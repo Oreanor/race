@@ -187,8 +187,9 @@ const models = new Map<string, Promise<THREE.Group>>();
  */
 const farPath = (path: string) => path.replace('/models/', '/models/lod/');
 /** past this (m from the camera) a car shows its far stand-in, and nearer than NEAR_AT its own model again */
-const FAR_AT = 70;
-const NEAR_AT = 60;
+// (at 70 / 60 m the swap could be seen: twice as far it cannot)
+const FAR_AT = 140;
+const NEAR_AT = 120;
 /** a car's two models (see carDetail), by the model copy loadCar returned */
 const detail = new WeakMap<THREE.Object3D, { near: THREE.Object3D; far: THREE.Object3D; isFar: boolean }>();
 
