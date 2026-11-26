@@ -1,5 +1,6 @@
 import type { City } from '../config/vehicle.config.ts';
 import { getLang } from '../i18n/index.ts';
+import { asset } from '../config/basePath.ts';
 
 const REGION: Record<string, string> = {
   pt: 'Portugal',
@@ -75,7 +76,7 @@ export function placesFromSearch(rows: PlaceHit[], lang: Lang = 'en'): City[] {
 }
 
 export async function findPlaces(query: string, signal: AbortSignal): Promise<City[]> {
-  const response = await fetch(`/api/places?q=${encodeURIComponent(query)}&lang=${getLang()}`, { signal });
+  const response = await fetch(asset(`/api/places?q=${encodeURIComponent(query)}&lang=${getLang()}`), { signal });
   if (!response.ok) throw new Error('search failed');
   const rows = await response.json() as City[];
   return Array.isArray(rows) ? rows.filter(place => place?.name && Array.isArray(place.coords) && place.coords.length === 2) : [];

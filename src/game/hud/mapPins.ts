@@ -2,7 +2,7 @@ import { ThreeMarker, type ThreeMap } from '@/world3d/map/ThreeMap';
 import type { Position } from '../VehicleController.ts';
 import { metersBetween } from '../meters.ts';
 import { MISSION_COLORS } from '../tuning.ts';
-import { formatRange } from './indicators.ts';
+import { formatRange, setText } from './indicators.ts';
 
 // The pins standing in the world (missions, goals, services, our own dot) and the
 // arrows at the screen's edge that point to them when they are out of frame.
@@ -63,7 +63,7 @@ export function makeMapLabel(
 export function setPinRange(marker: MapMarker | null | undefined, from: Position, target: [number, number] | null, show: boolean) {
   const el = marker?.getElement()?.querySelector('.map-pin-distance');
   if (!(el instanceof HTMLElement)) return;
-  el.textContent = show && target ? formatRange(metersBetween(from, target)) : '';
+  setText(el, show && target ? formatRange(metersBetween(from, target)) : '');
 }
 
 export function paintMissionIndicator(element: HTMLElement, kind: MissionColor) {

@@ -49,6 +49,11 @@ uniform sampler2D uBloom;
 uniform float uExposure;
 uniform float uBloomStrength;
 uniform float uVignette;
+uniform mat3 uSaturate;
+uniform float uContrast;
+uniform mat3 uSepia;
+uniform mat3 uHue;
+uniform float uBrightness;
 varying vec2 vUv;
 vec3 aces(vec3 x) {
   // Narkowicz's fit of the ACES filmic curve
@@ -61,8 +66,23 @@ void main() {
   vec3 mapped = pow(aces(lin), vec3(1.0 / 2.2));
   float edge = smoothstep(0.55, 1.05, length(vUv - 0.5) * 1.414);
   mapped *= 1.0 - edge * uVignette;
+  // the colour grade, step by step as the CSS filter did it (on sRGB values, clamped each
+  // step): saturate, contrast, sepia, hue-rotate, brightness
+  mapped = clamp(uSaturate * mapped, 0.0, 1.0);
+  mapped = clamp((mapped - 0.5) * uContrast + 0.5, 0.0, 1.0);
+  mapped = clamp(uSepia * mapped, 0.0, 1.0);
+  mapped = clamp(uHue * mapped, 0.0, 1.0);
+  mapped = clamp(mapped * uBrightness, 0.0, 1.0);
   gl_FragColor = vec4(mapped, 1.0);
 }`;
+
+/** A colour grade in CSS filter terms: saturate(), contrast(), sepia(), hue-rotate() (degrees), brightness(). */
+export type Grade = { saturate: number; contrast: number; sepia: number; hue: number; brightness: number };
+
+/** The grade as a CSS filter, for when the post pass is off and the compositor does it. */
+export function gradeFilter(g: Grade) {
+  return `saturate(${g.saturate.toFixed(3)}) contrast(${g.contrast.toFixed(3)}) sepia(${g.sepia.toFixed(3)}) hue-rotate(${g.hue.toFixed(1)}deg) brightness(${g.brightness.toFixed(3)})`;
+}
 
 export class PostFx {
   enabled = true;
@@ -79,7 +99,39 @@ export class PostFx {
   private readonly final = this.material(FINAL, {
     uFrame: { value: null }, uBloom: { value: null },
     uExposure: { value: 0.92 }, uBloomStrength: { value: 0.3 }, uVignette: { value: 0.06 },
+    uSaturate: { value: new THREE.Matrix3() }, uContrast: { value: 1 }, uSepia: { value: new THREE.Matrix3() },
+    uHue: { value: new THREE.Matrix3() }, uBrightness: { value: 1 },
   });
+
+  /**
+   * The colour grade, done here instead of by a CSS filter on the canvas: the filter made
+   * the compositor draw the whole canvas once more every frame. Same matrices and order
+   * as the CSS filter functions (Filter Effects spec), on the same sRGB values.
+   */
+  setGrade(grade: Grade) {
+    const u = this.final.uniforms;
+    // as the CSS string has them, so both ways match
+    const r = (v: number, d = 3) => Number(v.toFixed(d));
+    const s = r(grade.saturate), a = 1 - r(grade.sepia), h = r(grade.hue, 1) * Math.PI / 180;
+    const cos = Math.cos(h), sin = Math.sin(h);
+    (u.uSaturate.value as THREE.Matrix3).set(
+      0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s,
+      0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s,
+      0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s,
+    );
+    u.uContrast.value = r(grade.contrast);
+    (u.uSepia.value as THREE.Matrix3).set(
+      0.393 + 0.607 * a, 0.769 - 0.769 * a, 0.189 - 0.189 * a,
+      0.349 - 0.349 * a, 0.686 + 0.314 * a, 0.168 - 0.168 * a,
+      0.272 - 0.272 * a, 0.534 - 0.534 * a, 0.131 + 0.869 * a,
+    );
+    (u.uHue.value as THREE.Matrix3).set(
+      0.213 + cos * 0.787 - sin * 0.213, 0.715 - cos * 0.715 - sin * 0.715, 0.072 - cos * 0.072 + sin * 0.928,
+      0.213 - cos * 0.213 + sin * 0.143, 0.715 + cos * 0.285 + sin * 0.140, 0.072 - cos * 0.072 - sin * 0.283,
+      0.213 - cos * 0.213 - sin * 0.787, 0.715 - cos * 0.715 + sin * 0.715, 0.072 + cos * 0.928 + sin * 0.072,
+    );
+    u.uBrightness.value = r(grade.brightness);
+  }
 
   constructor() {
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.final);

@@ -1,3 +1,4 @@
+import { BASE_PATH } from '../config/basePath.ts';
 // Multiplayer wire format, shared by the server (server/multiplayer.ts) and
 // the client (net/NetClient). The world itself needs no syncing: every client
 // builds it from the same map tiles. Only the players travel over the wire.
@@ -7,7 +8,8 @@ export const NET_VERSION = 4;
 /** the relay's port: it serves the game (proxying Next) and the multiplayer socket */
 export const NET_PORT = 3001;
 /** the multiplayer socket's path on that port */
-export const NET_PATH = '/mp';
+/** the multiplayer socket, under the game's base path (config/basePath) */
+export const NET_PATH = `${BASE_PATH}/mp`;
 /** how often a client reports its car, and the server sends everyone a snapshot */
 export const NET_HZ = 10;
 /** chat line length */

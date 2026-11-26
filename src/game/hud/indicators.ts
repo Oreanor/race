@@ -19,10 +19,16 @@ export function formatRange(meters: number) {
 
 /** What placing needs from the map. */
 export type IndicatorView = {
-  getCanvas(): HTMLCanvasElement;
+  /** the canvas in CSS pixels, without asking the page for a layout (see ThreeMap.viewSize) */
+  viewSize(): { width: number; height: number };
   project(point: Position): { x: number; y: number };
   getBearing(): number;
 };
+
+/** Text into an element only when it changed: every write replaced its text node and re-laid the HUD. */
+export function setText(element: HTMLElement, text: string) {
+  if (element.textContent !== text) element.textContent = text;
+}
 
 /** A named indicator (bot, player): arrow, name, distance. */
 export function nameIndicator(className: string, color: string) {
@@ -48,18 +54,15 @@ export function nameIndicator(className: string, color: string) {
  * off-frame targets by where they project on screen, not by the car's compass.
  */
 export function placeIndicator(view: IndicatorView, marker: Indicator, from: Position, target: Position, pinMeters = MARKER_PIN_METERS, onMap = false) {
-  const canvas = view.getCanvas();
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
+  const { width, height } = view.viewSize();
   if (!width || !height) {
-    marker.element.style.display = 'none';
+    setDisplay(marker.element, 'none');
     return;
   }
   const meters = metersBetween(from, target);
   // Map view: the MapLibre plaque is the label — no range text stacked on it.
-  marker.distance.textContent = onMap ? '' : formatRange(meters);
+  setText(marker.distance, onMap ? '' : formatRange(meters));
   marker.element.classList.toggle('is-map', onMap);
-  marker.element.style.display = 'flex';
   const point = view.project(target);
   const projected = Number.isFinite(point.x) && Number.isFinite(point.y);
   const sideMargin = Math.min(64, width * 0.1);
@@ -75,15 +78,15 @@ export function placeIndicator(view: IndicatorView, marker: Indicator, from: Pos
   if (inFrame && (onMap || meters < pinMeters) && marker.element.classList.contains('mission-indicator')) {
     marker.element.classList.add('is-onscreen');
     marker.element.classList.remove('is-edge');
-    marker.element.style.display = 'none';
+    setDisplay(marker.element, 'none');
     return;
   }
+  setDisplay(marker.element, 'flex');
   if (inSafe && (onMap || meters < pinMeters)) {
     marker.element.classList.add('is-onscreen');
     marker.element.classList.remove('is-edge');
-    marker.element.style.left = `${point.x}px`;
-    marker.element.style.top = `${point.y}px`;
-    marker.arrow.style.transform = '';
+    moveTo(marker.element, point.x, point.y);
+    if (marker.arrow.style.transform) marker.arrow.style.transform = '';
     return;
   }
   const cx = width / 2;
@@ -101,7 +104,21 @@ export function placeIndicator(view: IndicatorView, marker: Indicator, from: Pos
   const scale = Math.min(dx ? xLimit / Math.abs(dx) : Infinity, dy ? yLimit / Math.abs(dy) : Infinity);
   marker.element.classList.remove('is-onscreen');
   marker.element.classList.add('is-edge');
-  marker.element.style.left = `${cx + dx * scale}px`;
-  marker.element.style.top = `${cy + dy * scale}px`;
-  marker.arrow.style.transform = `rotate(${angle * 180 / Math.PI}deg)`;
+  moveTo(marker.element, cx + dx * scale, cy + dy * scale);
+  const turn = `rotate(${(angle * 180 / Math.PI).toFixed(1)}deg)`;
+  if (marker.arrow.style.transform !== turn) marker.arrow.style.transform = turn;
+}
+
+function setDisplay(element: HTMLElement, display: string) {
+  if (element.style.display !== display) element.style.display = display;
+}
+
+/**
+ * Put an indicator at a screen point by its `translate` (CSS keeps centring it with its
+ * own transform). On its own compositor layer (will-change in the CSS) a move costs no
+ * repaint; moved by left / top, every arrow repainted the whole page every frame.
+ */
+function moveTo(element: HTMLElement, x: number, y: number) {
+  const to = `${x.toFixed(1)}px ${y.toFixed(1)}px`;
+  if (element.style.translate !== to) element.style.translate = to;
 }

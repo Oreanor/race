@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { Car } from '@/config/vehicle.config';
+import { asset } from '@/config/basePath';
 
 /** Holds LMB for a water jet instead of bullets. */
 export const WATER_TRUCK_ID = '18';
@@ -179,10 +180,22 @@ function polish(object: THREE.Object3D) {
  */
 const models = new Map<string, Promise<THREE.Group>>();
 
-export async function loadCar(car: Car) {
-  let built = models.get(car.path);
+/**
+ * The far stand-in of a model (public/models/lod: the same car simplified to ~12% of its
+ * triangles, a 256 px texture; made with gltf-transform simplify + resize). A car past
+ * FAR_AT is a few dozen pixels: its 30 000 triangles were as many as all the roads.
+ */
+const farPath = (path: string) => path.replace('/models/', '/models/lod/');
+/** past this (m from the camera) a car shows its far stand-in, and nearer than NEAR_AT its own model again */
+const FAR_AT = 70;
+const NEAR_AT = 60;
+/** a car's two models (see carDetail), by the model copy loadCar returned */
+const detail = new WeakMap<THREE.Object3D, { near: THREE.Object3D; far: THREE.Object3D; isFar: boolean }>();
+
+function build(car: Car, path: string, beacons: boolean) {
+  let built = models.get(path);
   if (!built) {
-    built = new GLTFLoader().loadAsync(car.path).then((gltf) => {
+    built = new GLTFLoader().loadAsync(asset(path)).then((gltf) => {
       const model = gltf.scene;
       const box = new THREE.Box3().setFromObject(model);
       const size = box.getSize(new THREE.Vector3());
@@ -190,27 +203,68 @@ export async function loadCar(car: Car) {
       const scale = car.length / Math.max(size.x, size.z);
       model.position.set(-center.x, -box.min.y, -center.z);
       const group = new THREE.Group();
+      group.name = 'car-model';
       group.add(model);
       group.scale.setScalar(scale);
       const root = new THREE.Group();
       root.add(group);
       root.rotation.y = car.yaw;
       polish(root);
-      addBeacons(root, car, size, scale);
+      if (beacons) addBeacons(root, car, size, scale);
       root.userData.width = Math.min(size.x, size.z) * scale;
       return root;
     });
-    models.set(car.path, built);
+    models.set(path, built);
   }
-  // a copy for every car: its own materials (it fades in, flashes when hit, chars when
-  // blown up — alone), the geometry and textures shared with the cached model
-  const copy = (await built).clone(true);
+  return built;
+}
+
+/** A copy with its own materials; the geometry and textures stay shared with the cached model. */
+function ownCopy(source: THREE.Group) {
+  const copy = source.clone(true);
   copy.traverse((child) => {
     if (!(child instanceof THREE.Mesh) || child.userData.beacon) return;
     child.material = Array.isArray(child.material) ? child.material.map((m) => m.clone()) : child.material.clone();
     child.userData.shared = true;
   });
   return copy;
+}
+
+/**
+ * A car model. `withFar`: also its far stand-in, hidden until carDetail switches to it
+ * (traffic and other players; our own car and the showroom are always near). Both sit in
+ * the one root, so fading in, a hit's flash and the char of a wreck reach either.
+ */
+export async function loadCar(car: Car, withFar = false) {
+  // a copy for every car: its own materials (it fades in, flashes when hit, chars when
+  // blown up — alone), the geometry and textures shared with the cached model
+  const copy = ownCopy(await build(car, car.path, true));
+  if (!withFar) return copy;
+  try {
+    const far = ownCopy(await build(car, farPath(car.path), false)).getObjectByName('car-model');
+    const near = copy.getObjectByName('car-model');
+    if (far && near) {
+      far.visible = false;
+      copy.add(far);
+      detail.set(copy, { near, far, isFar: false });
+    }
+  } catch {
+    // no stand-in for this model: it stays as it is
+  }
+  return copy;
+}
+
+/** Near model or far stand-in for the car model(s) in `holder`, by the distance to the camera (m). */
+export function carDetail(holder: THREE.Object3D, distance: number) {
+  for (const child of holder.children) {
+    const lod = detail.get(child);
+    if (!lod) continue;
+    const isFar = lod.isFar ? distance > NEAR_AT : distance > FAR_AT;
+    if (isFar === lod.isFar) continue;
+    lod.isFar = isFar;
+    lod.near.visible = !isFar;
+    lod.far.visible = isFar;
+  }
 }
 
 export function fallbackCar(color: string) {

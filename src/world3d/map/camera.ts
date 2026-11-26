@@ -45,9 +45,16 @@ export class MapCamera {
   worldSize = 1;
   pixelsPerMeter = 1;
   cameraToCenterDistance = 1;
+  /** the state the matrices were last built for (every marker and projection asks for them) */
+  private built = new Float64Array(9).fill(Number.NaN);
 
   update() {
     const s = this.state;
+    const b = this.built;
+    if (b[0] === s.center[0] && b[1] === s.center[1] && b[2] === s.zoom && b[3] === s.pitch && b[4] === s.bearing
+      && b[5] === s.elevation && b[6] === s.width && b[7] === s.height && b[8] === s.fov) return;
+    b[0] = s.center[0]; b[1] = s.center[1]; b[2] = s.zoom; b[3] = s.pitch; b[4] = s.bearing;
+    b[5] = s.elevation; b[6] = s.width; b[7] = s.height; b[8] = s.fov;
     const fovRad = (s.fov * Math.PI) / 180;
     this.worldSize = TILE_SIZE * 2 ** s.zoom;
     this.pixelsPerMeter = mercatorPerMeter(s.center[1]) * this.worldSize;

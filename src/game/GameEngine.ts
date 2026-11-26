@@ -19,7 +19,7 @@ import { SharedTraffic } from './net/SharedTraffic.ts';
 import { HealthMeters } from './hud/HealthMeters.ts';
 import { TestTargets } from './TestTargets.ts';
 import { HIT_DAMAGE } from '@/net/protocol';
-  import { formatRange, MARKER_PIN_METERS, nameIndicator, placeIndicator } from './hud/indicators.ts';
+  import { formatRange, MARKER_PIN_METERS, nameIndicator, placeIndicator, setText } from './hud/indicators.ts';
 import { createTrafficBot, TrafficRoadNetwork, type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, onLangChange, t } from '@/i18n';
 import { ThreeMap } from '@/world3d/map/ThreeMap';
@@ -318,7 +318,7 @@ export class GameEngine {
     const engine = this;
     this.players = new NetPlayers({
       host: el,
-      view: { getCanvas: () => this.map.getCanvas(), project: (point) => this.map.project(point), getBearing: () => this.map.getBearing() },
+      view: { viewSize: () => this.map.viewSize(), project: (point) => this.map.project(point), getBearing: () => this.map.getBearing() },
       get vehicle() { return engine.vehicle; },
       layer: () => this.combatLayer ?? null,
       car: () => this.car,
@@ -1275,7 +1275,7 @@ export class GameEngine {
       marker.element.style.display = 'none';
       return;
     }
-    if (titleText && marker.title) marker.title.textContent = titleText;
+    if (titleText && marker.title) setText(marker.title, titleText);
     // edge arrow only off-frame; in frame placeIndicator hides the HUD (map pin owns it)
     this.placeTargetIndicator(marker, target, Number.POSITIVE_INFINITY);
   }
@@ -1689,6 +1689,7 @@ export class GameEngine {
   tick = (now: number) => {
     if (this.disposed) return;
     const cpuStart = performance.now();
+    let reported = false;
     try {
     this.frame = requestAnimationFrame(this.tick);
     const dt = this.last ? Math.min((now - this.last) / 1000, 0.1) : 0;
@@ -1945,9 +1946,14 @@ export class GameEngine {
     }
     if (!this.mapShown) this.feed.settleBoot();
     if (!this.approachFrom) this.feed.tickStreamBurst(now);
-    this.map.triggerRepaint();
+    // the game's own share of the frame, before the draw (the draw reports itself)
+    if (this.map.perfMonitor) this.map.reportUpdateCpu(performance.now() - cpuStart);
+    reported = true;
+    // drawn in this very frame: a repaint asked for from here came a frame late and
+    // found the last one still booked, so only every other tick was ever drawn
+    this.map.renderFrame();
     } finally {
-      if (this.map.perfMonitor) this.map.reportUpdateCpu(performance.now() - cpuStart);
+      if (!reported && this.map.perfMonitor) this.map.reportUpdateCpu(performance.now() - cpuStart);
     }
   };
 

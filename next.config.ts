@@ -5,6 +5,8 @@ const isProd = process.env.NODE_ENV === 'production';
 const internalHost = process.env.TAURI_DEV_HOST || 'localhost';
 
 const config: NextConfig = {
+  // the game under a path of a shared host (src/config/basePath.ts); unset: at the root
+  ...(process.env.NEXT_PUBLIC_BASE_PATH ? { basePath: process.env.NEXT_PUBLIC_BASE_PATH.replace(/\/+$/, '') } : {}),
   // the dev server opened through a tunnel to server/multiplayer.ts (docs/multiplayer.md)
   allowedDevOrigins: ['*.trycloudflare.com', '*.ngrok-free.app', '*.ngrok.app', '*.ngrok.io', '*.loca.lt'],
   ...(tauri

@@ -8,6 +8,7 @@ import {
 } from './shaders/common.ts';
 import { baseUniforms, type BaseUniforms } from './shaders/uniforms.ts';
 import { SLEEPER_PITCH, TRACK_HALF } from '../tiles/roadStyle.ts';
+import { asset } from '../../config/basePath.ts';
 
 export type { BaseUniforms } from './shaders/uniforms.ts';
 export { baseUniforms } from './shaders/uniforms.ts';
@@ -71,7 +72,7 @@ let groundTexture: THREE.Texture | null = null;
 /** Put the ground texture on (public/textures/ground-realistic.png, scripts/ground-textures.py); loaded once. */
 export function useGroundTexture(anisotropy = 4, onLoad?: () => void) {
   if (!groundTexture) {
-    groundTexture = new THREE.TextureLoader().load('/textures/ground-realistic.png', () => onLoad?.());
+    groundTexture = new THREE.TextureLoader().load(asset('/textures/ground-realistic.png'), () => onLoad?.());
     groundTexture.wrapS = groundTexture.wrapT = THREE.RepeatWrapping;
     groundTexture.colorSpace = THREE.NoColorSpace; // data, not colour
     groundTexture.anisotropy = anisotropy;

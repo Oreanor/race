@@ -1,3 +1,4 @@
+import { asset } from '../config/basePath.ts';
 // The home server behind a tunnel (server/tunnel.ts announces it to /api/tunnel):
 // where it is and whether it answers. Used by the front page (follow it there) and
 // by the settings (show its state).
@@ -6,7 +7,7 @@
 export async function tunnelAddress(): Promise<string | null> {
   if (process.env.NEXT_PUBLIC_FOLLOW_TUNNEL !== '1') return null;
   try {
-    const { url } = await (await fetch('/api/tunnel', { cache: 'no-store', signal: AbortSignal.timeout(2500) })).json() as { url: string | null };
+    const { url } = await (await fetch(asset('/api/tunnel'), { cache: 'no-store', signal: AbortSignal.timeout(2500) })).json() as { url: string | null };
     return url;
   } catch {
     return null;

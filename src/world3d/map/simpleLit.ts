@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { asset } from '../../config/basePath.ts';
 
 // Self-lit material for world props (trees, fences, stations, chimneys…).
 // It ignores scene lights on purpose: the shared scene also holds the car's
@@ -43,7 +44,7 @@ export const snowCover = { value: 0 };
 const leafUniforms = { uLeaves: { value: null as THREE.Texture | null }, uLeavesOn: { value: 0 } };
 function leaves() {
   if (!leafUniforms.uLeaves.value && typeof window !== 'undefined') {
-    const texture = new THREE.TextureLoader().load('/textures/foliage.webp', () => { leafUniforms.uLeavesOn.value = 1; });
+    const texture = new THREE.TextureLoader().load(asset('/textures/foliage.webp'), () => { leafUniforms.uLeavesOn.value = 1; });
     texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
     texture.colorSpace = THREE.NoColorSpace;
     texture.anisotropy = 4;
@@ -80,9 +81,10 @@ const LEAF_FRAGMENT = /* glsl */ `
     w = w * w * w * w;
     w /= (w.x + w.y + w.z + 1e-4);
     vec3 p = vLeafPos / 3.2;
-    float leaf = 0.5;
-    if (uLeavesOn > 0.5) leaf = texture2D(uLeaves, p.zy).r * w.x + texture2D(uLeaves, p.xz).r * w.y + texture2D(uLeaves, p.xy).r * w.z;
     float near = 1.0 - smoothstep(35.0, 120.0, dist);
+    float leaf = 0.5;
+    // past 120 m the leaves count for nothing: no three texture reads for them there
+    if (uLeavesOn > 0.5 && near > 0.0) leaf = texture2D(uLeaves, p.zy).r * w.x + texture2D(uLeaves, p.xz).r * w.y + texture2D(uLeaves, p.xy).r * w.z;
     color *= 1.0 + (leaf - 0.5) * 1.15 * near;
     // some leaves warmer, some cooler: one crown is never one colour
     float patchy = sin(vLeafPos.x * 1.3 + vLeafPos.y * 0.9) * sin(vLeafPos.z * 1.1 - vLeafPos.y * 1.4);
@@ -112,13 +114,18 @@ export function standaloneUniforms(): SimpleLitUniforms {
   };
 }
 
-export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitUniforms, options: { side?: THREE.Side; foliage?: boolean; shiny?: boolean; glow?: boolean; broadleaf?: boolean; branches?: boolean } = {}) {
+/**
+ * `fade` (instanced only): [from, to] metres from the camera over which each instance shrinks
+ * away to nothing; past `to` its triangles are thrown out before they are drawn.
+ */
+export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitUniforms, options: { side?: THREE.Side; foliage?: boolean; shiny?: boolean; glow?: boolean; broadleaf?: boolean; branches?: boolean; fade?: readonly [number, number] } = {}) {
   const defines: Record<string, string> = {};
   if (options.broadleaf) defines.BROADLEAF = '';
   if (options.branches) defines.BRANCHES = '';
   if (options.foliage) defines.FOLIAGE = '';
   if (options.shiny) defines.SHINY = '';
   if (options.glow) defines.GLOW_PARTS = '';
+  if (options.fade) defines.FADE = '';
   return new THREE.ShaderMaterial({
     side: options.side ?? THREE.FrontSide,
     defines,
@@ -130,6 +137,8 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       // world BaseUniforms may already carry uSkin; keep a default for standalone hosts
       uSkin: 'uSkin' in uniforms ? (uniforms as { uSkin: { value: number } }).uSkin : { value: 0 },
       ...(options.foliage ? leaves() : {}),
+      // uFadePivot: the point (instance metres) a far prop shrinks into
+      ...(options.fade ? { uFade: { value: new THREE.Vector2(...options.fade) }, uFadePivot: { value: new THREE.Vector3() } } : {}),
     },
     vertexShader: /* glsl */ `
       uniform float uExag;
@@ -152,12 +161,27 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
         attribute float iOn;
         varying float vGlow;
       #endif
+      #ifdef FADE
+        uniform vec2 uFade;
+        uniform vec3 uFadePivot;
+        uniform vec3 uCameraPos;
+      #endif
       void main() {
         vLocalY = position.y;
         #ifdef GLOW_PARTS
           vGlow = aGlow * iOn;
         #endif
         vec3 local = position;
+        #if defined(FADE) && defined(USE_INSTANCING)
+          {
+            // small props shrink away with distance (a few pixels by then) and are dropped past it
+            vec4 at = modelMatrix * vec4(instanceMatrix[3].xyz, 1.0);
+            at.y += iGround * uExag;
+            float keep = 1.0 - smoothstep(uFade.x, uFade.y, distance(at.xyz, uCameraPos));
+            if (keep <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+            local = uFadePivot + (local - uFadePivot) * keep;
+          }
+        #endif
         vHash = 0.0;
         #ifdef USE_INSTANCING
           { float _h = dot(instanceMatrix[3].xz, vec2(0.1031, 0.11369)); _h = fract(_h * (_h + 33.33)); vHash = fract(_h); }

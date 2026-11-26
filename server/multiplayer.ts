@@ -16,6 +16,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { startTunnel } from './tunnel.ts';
+import { BASE_PATH } from '../src/config/basePath.ts';
 import { cleanChat, cleanName, HIT_DAMAGE, HIT_RANGE, NET_HZ, NET_PATH, NET_PORT, NET_VERSION, PLAYER_HP, TRAFFIC_MAX, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
 
 const port = Number(process.env.MP_PORT) || NET_PORT;
@@ -241,7 +242,7 @@ setInterval(() => {
 
 const server = http.createServer((req, res) => {
   // the public site checks we are up before sending players here
-  if ((req.url ?? '').split('?')[0] === '/health') {
+  if (['/health', `${BASE_PATH}/health`].includes((req.url ?? '').split('?')[0])) {
     res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
     res.end(JSON.stringify({ ok: true, version: NET_VERSION, players: clients.size }));
     return;

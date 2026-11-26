@@ -51,6 +51,13 @@ export type WorldTileData = {
   /** Exact upward-facing road triangles, shared by rendering and drive queries. */
   roadSurface: RoadSurfaceData;
   roads: MeshData;
+  /**
+   * Detail on the roads, drawn only near the camera (WorldTiles.roadDetail): the edges (the
+   * casings round the carriageways, under it) and the paint (lanes, crossings, over it).
+   * From a few hundred metres both are under a pixel, and they were ~40% of the road triangles.
+   */
+  roadEdges: MeshData;
+  roadMarks: MeshData;
   /** built for the map only (see WorldBuildOptions.lite): replaced by a full tile near the car */
   lite?: boolean;
   /** the railway beds on the ground: one textured strip a track (shoulder, ballast, sleepers, rails) */
@@ -398,13 +405,62 @@ function clipSegment(ax: number, ay: number, bx: number, by: number, extent: num
   return clipSegmentBox(ax, ay, bx, by, 0, extent);
 }
 
+/**
+ * The builder's mesh with every point stored once. Ribbons are cut into pieces along the
+ * terrain cells and each piece got corners of its own, so the same point (same place,
+ * height, ground and colour) stood in the buffer two or three times: about 2.4 corners a
+ * triangle, each shaded by the GPU again. Points are matched at 0.1 mm (tile units are
+ * about metres), the ground at a millimetre; a triangle that closes up on the way goes.
+ */
 function meshOf(builder: RoadBuilder): MeshData {
+  const { positions, ground, colors, uvs, index } = builder;
+  const count = ground.length;
+  let size = 1;
+  while (size < count * 2) size <<= 1;
+  const table = new Int32Array(size).fill(-1);
+  const STRIDE = 7;
+  const keys = new Int32Array(count * STRIDE);
+  const remap = new Uint32Array(count);
+  const outP = new Float32Array(count * 3), outG = new Float32Array(count), outC = new Uint8Array(count * 3);
+  const outUv = uvs ? new Float32Array(count * 2) : null;
+  let n = 0;
+  for (let v = 0; v < count; v++) {
+    const qx = Math.round(positions[v * 3] * 1e4), qy = Math.round(positions[v * 3 + 1] * 1e4), qz = Math.round(positions[v * 3 + 2] * 1e4);
+    const qg = Math.round(ground[v] * 1e3);
+    const rgb = (colors[v * 3] << 16) | (colors[v * 3 + 1] << 8) | colors[v * 3 + 2];
+    const qu = uvs ? Math.round(uvs[v * 2] * 1e4) : 0, qv = uvs ? Math.round(uvs[v * 2 + 1] * 1e4) : 0;
+    let h = Math.imul(qx, 0x9e3779b1) ^ Math.imul(qz, 0x85ebca77) ^ Math.imul(qy, 0xc2b2ae3d) ^ Math.imul(qg, 0x27d4eb2f) ^ Math.imul(rgb, 0x165667b1) ^ Math.imul(qu, 0x2545f491) ^ qv;
+    h = (h ^ (h >>> 15)) & (size - 1);
+    let at = -1;
+    for (; table[h] !== -1; h = (h + 1) & (size - 1)) {
+      const o = table[h] * STRIDE;
+      if (keys[o] === qx && keys[o + 1] === qy && keys[o + 2] === qz && keys[o + 3] === qg && keys[o + 4] === rgb && keys[o + 5] === qu && keys[o + 6] === qv) { at = table[h]; break; }
+    }
+    if (at < 0) {
+      at = n++;
+      table[h] = at;
+      const o = at * STRIDE;
+      keys[o] = qx; keys[o + 1] = qy; keys[o + 2] = qz; keys[o + 3] = qg; keys[o + 4] = rgb; keys[o + 5] = qu; keys[o + 6] = qv;
+      outP[at * 3] = positions[v * 3]; outP[at * 3 + 1] = positions[v * 3 + 1]; outP[at * 3 + 2] = positions[v * 3 + 2];
+      outG[at] = ground[v];
+      outC[at * 3] = colors[v * 3]; outC[at * 3 + 1] = colors[v * 3 + 1]; outC[at * 3 + 2] = colors[v * 3 + 2];
+      if (outUv) { outUv[at * 2] = uvs![v * 2]; outUv[at * 2 + 1] = uvs![v * 2 + 1]; }
+    }
+    remap[v] = at;
+  }
+  const outI = new Uint32Array(index.length);
+  let m = 0;
+  for (let t = 0; t < index.length; t += 3) {
+    const a = remap[index[t]], b = remap[index[t + 1]], c = remap[index[t + 2]];
+    if (a === b || b === c || a === c) continue;
+    outI[m++] = a; outI[m++] = b; outI[m++] = c;
+  }
   return {
-    positions: new Float32Array(builder.positions),
-    ground: new Float32Array(builder.ground),
-    colors: new Uint8Array(builder.colors),
-    index: new Uint32Array(builder.index),
-    ...(builder.uvs ? { uvs: new Float32Array(builder.uvs) } : {}),
+    positions: outP.slice(0, n * 3),
+    ground: outG.slice(0, n),
+    colors: outC.slice(0, n * 3),
+    index: outI.slice(0, m),
+    ...(outUv ? { uvs: outUv.slice(0, n * 2) } : {}),
   };
 }
 
@@ -1091,10 +1147,13 @@ function neighbourWays(neighbours: { dx: number; dy: number; vt: VectorTile }[],
   return out;
 }
 
-function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, bridges: number[], surface: number[], pitchLines: number[] = [], lawns: number[] = [], neighbours: { dx: number; dy: number; vt: VectorTile }[] = [], bed?: RoadBuilder, lite = false): MeshData {
+function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, bridges: number[], surface: number[], pitchLines: number[] = [], lawns: number[] = [], neighbours: { dx: number; dy: number; vt: VectorTile }[] = [], bed?: RoadBuilder, lite = false): { roads: MeshData; edges: MeshData; marks: MeshData } {
   const towerSpots = new Set<string>();
   const { driveAt, groundAt: bedAt } = at;
   const builder = new RoadBuilder(driveAt, span / grid, grid);
+  // the ground roads' casings and the paint: their own meshes, drawn near the camera only
+  const edges = new RoadBuilder(driveAt, span / grid, grid);
+  const marks = new RoadBuilder(driveAt, span / grid, grid);
   builder.surface = surface;
   // white pitch markings, painted on the ground under the roads' ribbons
   const chalk = hex('#f4f4ee');
@@ -1168,6 +1227,7 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
         // footpaths on the ground: the fill alone — a casing round a path a metre wide
         // was a second ribbon (and a fifth of the road triangles) for a hairline edge
         if (pass === 'casing' && style.width < 1.5) continue;
+        const out = pass === 'casing' ? edges : builder;
         for (const line of drawn.get(i) ?? planned?.rest ?? way.lines) {
           for (let j = 0; j + 1 < line.length; j++) {
             const c = clipSegment(line[j].x, line[j].y, line[j + 1].x, line[j + 1].y, layer.extent);
@@ -1184,34 +1244,34 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
                 bridges.push(ax, az, bx, bz, half, ha, hb);
               }
             }
-            builder.segment(ax, az, bx, bz, half, y, rgb);
+            out.segment(ax, az, bx, bz, half, y, rgb);
             const startsHere = c[0] === line[j].x && c[1] === line[j].y;
             if (!startsHere) continue;
             if (j === 0) {
-              if (!through.has(line[0].x + ',' + line[0].y)) builder.disc(ax, az, half, y, rgb, steps);
+              if (!through.has(line[0].x + ',' + line[0].y)) out.disc(ax, az, half, y, rgb, steps);
               continue;
             }
             const prev = line[j - 1], q = line[j], r = line[j + 1];
             const ux = q.x - prev.x, uy = q.y - prev.y, vx = r.x - q.x, vy = r.y - q.y;
             const cos = (ux * vx + uy * vy) / ((Math.hypot(ux, uy) * Math.hypot(vx, vy)) || 1);
             // round join for anything but a near-straight run — bevel alone left slits at bends
-            if (cos < 0.985) builder.disc(ax, az, half, y, rgb, steps);
-            else if (cos < 0.99999) builder.bevel(ax, az, ux, uy, vx, vy, half, y, rgb);
+            if (cos < 0.985) out.disc(ax, az, half, y, rgb, steps);
+            else if (cos < 0.99999) out.bevel(ax, az, ux, uy, vx, vy, half, y, rgb);
           }
           const last = line.length - 1;
           if (last > 0) {
             const e = line[last];
-            if (e.x >= 0 && e.y >= 0 && e.x <= layer.extent && e.y <= layer.extent && !through.has(e.x + ',' + e.y)) builder.disc(e.x * k, e.y * k, half, y, rgb, steps);
+            if (e.x >= 0 && e.y >= 0 && e.x <= layer.extent && e.y <= layer.extent && !through.has(e.x + ',' + e.y)) out.disc(e.x * k, e.y * k, half, y, rgb, steps);
           }
         }
         builder.groundAt = driveAt;
         builder.captureSurface = false;
       }
     }
-    laneMarkings(builder, layer, ways, drawn, plan, k, toMerc, driveAt);
-    zebraCrossings(builder, layer, ways, k, toMerc, driveAt);
+    laneMarkings(marks, layer, ways, drawn, plan, k, toMerc, driveAt);
+    zebraCrossings(marks, layer, ways, k, toMerc, driveAt);
   }
-  return meshOf(builder);
+  return { roads: meshOf(builder), edges: meshOf(edges), marks: meshOf(marks) };
 }
 
 /**
@@ -1472,7 +1532,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   // the tiles around: their roads go into the bridge plan (an unreadable one is left out)
   // the railway beds go into their own small textured mesh (a texture instead of sleepers and rails)
   const railBed = new RoadBuilder(driveAt, span / options.grid, options.grid, true);
-  const roads = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, toMerc: 1 / metersScale }, bridgeList, surfaceList, furniture.lines, hedgeLawns(streets.plants, 1 / metersScale), around, railBed, options.lite === true);
+  const { roads, edges: roadEdges, marks: roadMarks } = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, toMerc: 1 / metersScale }, bridgeList, surfaceList, furniture.lines, hedgeLawns(streets.plants, 1 / metersScale), around, railBed, options.lite === true);
   const rails = meshOf(railBed);
   // streams sit on the water surface — following the carved bed made torn blue ribbons
   const streamAt = (x: number, z: number) => {
@@ -1495,6 +1555,8 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
     bridges,
     roadSurface,
     roads,
+    roadEdges,
+    roadMarks,
     lite: options.lite === true,
     rails,
     streams,
@@ -1527,7 +1589,7 @@ export function worldTransferables(data: WorldTileData): ArrayBuffer[] {
   const out = [...buildingTransferables(data.buildings), ...vegetationTransferables(data.vegetation)];
   out.push(...groundTransferables(data.ground), data.bridges.buffer as ArrayBuffer);
   out.push(data.roadSurface.triangles.buffer as ArrayBuffer, data.roadSurface.offsets.buffer as ArrayBuffer, data.roadSurface.entries.buffer as ArrayBuffer);
-  for (const mesh of [data.roads, data.rails, data.streams]) {
+  for (const mesh of [data.roads, data.roadEdges, data.roadMarks, data.rails, data.streams]) {
     out.push(mesh.positions.buffer as ArrayBuffer, mesh.ground.buffer as ArrayBuffer, mesh.index.buffer as ArrayBuffer);
     if (mesh.colors) out.push(mesh.colors.buffer as ArrayBuffer);
     if (mesh.uvs) out.push(mesh.uvs.buffer as ArrayBuffer);

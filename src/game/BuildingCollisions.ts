@@ -12,6 +12,8 @@ export type BuildingSolid = {
   roof: RoofProfile;
 };
 
+const NONE: never[] = [];
+
 type CollisionPolygon = {
   rings: Polygon;
   bounds: number[];
@@ -66,10 +68,33 @@ function flatSolid(rings: Polygon): BuildingSolid {
   return { rings, crest: 0, roof: { eaves: 1e9, peak: 1e9, half: 0, ridgeA: null, ridgeB: null } };
 }
 
+/** grid cell (m) of the polygon index */
+const CELL = 20;
+const cellKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+
 export class BuildingCollisions {
   origin: Position = [0, 0];
   polygons: CollisionPolygon[] = [];
   private cos = 1;
+  /**
+   * The polygons by the CELL-metre cells their bounds touch. A probe looked at every
+   * building around (thousands in an old town), three probes a step, several steps a car,
+   * for every car of the traffic every frame: an eighth of the frame went there.
+   */
+  private grid = new Map<number, CollisionPolygon[]>();
+
+  /** The polygons whose cells a circle of `radius` round `point` touches (one may come twice). */
+  private near(point: Point, radius: number): CollisionPolygon[] {
+    const x0 = Math.floor((point[0] - radius) / CELL), x1 = Math.floor((point[0] + radius) / CELL);
+    const y0 = Math.floor((point[1] - radius) / CELL), y1 = Math.floor((point[1] + radius) / CELL);
+    if (x0 === x1 && y0 === y1) return this.grid.get(cellKey(x0, y0)) ?? NONE;
+    const out: CollisionPolygon[] = [];
+    for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) {
+      const list = this.grid.get(cellKey(cx, cy));
+      if (list) for (const polygon of list) out.push(polygon);
+    }
+    return out;
+  }
 
   local(position: Position): Point {
     return [
@@ -122,13 +147,25 @@ export class BuildingCollisions {
         roof,
       };
     });
+    this.grid.clear();
+    for (const polygon of this.polygons) {
+      const [x0, y0, x1, y1] = polygon.bounds;
+      if (!Number.isFinite(x0 + y0 + x1 + y1)) continue;
+      for (let cx = Math.floor(x0 / CELL); cx <= Math.floor(x1 / CELL); cx++) {
+        for (let cy = Math.floor(y0 / CELL); cy <= Math.floor(y1 / CELL); cy++) {
+          const key = cellKey(cx, cy);
+          const list = this.grid.get(key);
+          if (list) list.push(polygon); else this.grid.set(key, [polygon]);
+        }
+      }
+    }
   }
 
   /** Highest roof under a world position, or null. */
   supportAt(position: Position): number | null {
     const point = this.local(position);
     let best: number | null = null;
-    for (const polygon of this.polygons) {
+    for (const polygon of this.near(point, 0)) {
       const [x0, y0, x1, y1] = polygon.bounds;
       if (point[0] < x0 || point[0] > x1 || point[1] < y0 || point[1] > y1) continue;
       if (!inside(point, polygon.rings[0] ?? []) || polygon.rings.slice(1).some(ring => inside(point, ring))) continue;
@@ -158,7 +195,7 @@ export class BuildingCollisions {
     for (let step = 1; step < count; step++) {
       const t = step / count;
       const point: Point = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-      for (const polygon of this.polygons) {
+      for (const polygon of this.near(point, 0)) {
         const [x0, y0, x1, y1] = polygon.bounds;
         if (point[0] < x0 || point[0] > x1 || point[1] < y0 || point[1] > y1) continue;
         if (inside(point, polygon.rings[0] ?? []) && !polygon.rings.slice(1).some(ring => inside(point, ring))) return true;
@@ -223,7 +260,7 @@ export class BuildingCollisions {
     for (const shift of [-1.1, 0, 1.1]) {
       const scaledShift = shift * scale;
       const point: Point = [center[0] + Math.sin(heading) * scaledShift, center[1] + Math.cos(heading) * scaledShift];
-      for (const polygon of this.polygons) {
+      for (const polygon of this.near(point, radius)) {
         const [x0, y0, x1, y1] = polygon.bounds;
         if (point[0] + radius < x0 || point[0] - radius > x1 || point[1] + radius < y0 || point[1] - radius > y1) continue;
         if (this.clears(point, polygon, altitude)) continue;
@@ -239,7 +276,7 @@ export class BuildingCollisions {
     for (const shift of [-1.1, 0, 1.1]) {
       const scaledShift = shift * scale;
       const point: Point = [center[0] + Math.sin(heading) * scaledShift, center[1] + Math.cos(heading) * scaledShift];
-      for (const polygon of this.polygons) {
+      for (const polygon of this.near(point, radius)) {
         const [x0, y0, x1, y1] = polygon.bounds;
         if (point[0] + radius < x0 || point[0] - radius > x1 || point[1] + radius < y0 || point[1] - radius > y1) continue;
         if (this.clears(point, polygon, altitude)) continue;

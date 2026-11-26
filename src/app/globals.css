@@ -600,3 +600,7 @@
 .price .money-coin{width:9px;height:14px}
 .ui-btn .price{color:inherit}
 .is-broke .price{color:inherit}
+
+/* HUD arrows move every frame by their `translate` (hud/indicators.ts): each on its own
+   compositor layer, so a move repaints nothing (by left/top it repainted the whole page) */
+.traffic-indicator,.mission-indicator{left:0;top:0;will-change:transform}

@@ -1,4 +1,5 @@
 import { getLang } from '../i18n/index.ts';
+import { asset } from '../config/basePath.ts';
 import { eastNorth } from './meters.ts';
 import type { LocalityLabel } from './placeLabel.ts';
 
@@ -46,7 +47,7 @@ export class LocalityWatch {
     const ctrl = new AbortController();
     const language = getLang();
     this.busy = ctrl;
-    fetch(`/api/locality?lat=${from[1].toFixed(5)}&lng=${from[0].toFixed(5)}&lang=${language}`, { signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(10000)]) })
+    fetch(asset(`/api/locality?lat=${from[1].toFixed(5)}&lng=${from[0].toFixed(5)}&lang=${language}`), { signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(10000)]) })
       .then((response) => response.ok ? response.json() as Promise<Locality | null> : null)
       .then((found) => {
         if (this.disposed || language !== getLang() || !found || typeof found.name !== 'string' || !found.name) return;

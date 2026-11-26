@@ -24,6 +24,7 @@ import {
 import {
   WATER_TRUCK_ID,
   applyBeaconPower,
+  carDetail,
   disposeObject,
   faceHalos,
   fallbackCar,
@@ -538,7 +539,7 @@ export function vehicleLayer(
         remote = { spec, root, body, beam, shadow: makeShadow(spec.car.length, spec.car.length * 0.44), path: spec.car.path, flashUntil: 0, flashing: false };
         remotes.set(spec.id, remote);
         const mine = remote;
-        loadCar(spec.car).then((model) => {
+        loadCar(spec.car, true).then((model) => {
           if (disposed || remotes.get(spec.id) !== mine) { disposeObject(model); return; }
           disposeObject(mine.body);
           mine.body.clear();
@@ -645,7 +646,7 @@ export function vehicleLayer(
         loaded: false, shownAt: null, fadeMats: null,
       };
       targets.set(spec.id, target);
-      loadCar(spec.car).then(model => {
+      loadCar(spec.car, true).then(model => {
         if (disposed || targets.get(spec.id) !== target) { disposeObject(model); return; }
         if (typeof model.userData.width === 'number') shadowScale(target.shadow, spec.car.length, model.userData.width);
         disposeObject(root);
@@ -704,7 +705,7 @@ export function vehicleLayer(
     const center = map.getCenter();
     const pitchRad = map.getPitch() * Math.PI / 180;
     const bearingRad = map.getBearing() * Math.PI / 180;
-    const heightPx = map.getCanvas().clientHeight || 1;
+    const heightPx = map.viewSize().height || 1;
     const cos = Math.cos(center.lat * Math.PI / 180);
     const mercPerMeter = 1 / (2 * Math.PI * 6378137 * Math.max(0.05, cos));
     const pixelsPerMeter = mercPerMeter * 512 * 2 ** map.getZoom();
@@ -746,7 +747,7 @@ export function vehicleLayer(
         dirE = Math.sin(heading);
         dirN = Math.cos(heading);
       }
-      const canvasH = map.getCanvas().clientHeight || 1;
+      const canvasH = map.viewSize().height || 1;
       // top of screen → steep (~52°), bottom → flat (0°)
       const t = 1 - Math.max(0, Math.min(1, aim.screen[1] / canvasH));
       const elev = (t * 52) * Math.PI / 180;
@@ -1448,6 +1449,8 @@ export function vehicleLayer(
         const offset = scenePoint(here, spec.position, heading, spec.altitude - height());
         car.visible = Math.hypot(offset.x, offset.z) < 1600;
         car.position.copy(offset);
+        // far off: the simplified stand-in (the camera is about where our car is)
+        carDetail(remote.body, Math.hypot(offset.x, offset.y, offset.z));
         {
           const ground = (map.groundAt(spec.position) ?? spec.altitude) - height();
           layShadow(remote.shadow, offset.x, ground, offset.z, heading - spec.heading, offset.y - ground);
@@ -1484,6 +1487,7 @@ export function vehicleLayer(
         // held by the hauler: where it is put, not on its own ground
         const held = carried && carried.id === target.id && !target.destroyed ? carried : null;
         const offset = held ? scenePoint(here, held.position, heading, held.up) : scenePoint(here, target.position, heading, targetLift(target));
+        carDetail(target.root, Math.hypot(offset.x, offset.y, offset.z));
         // a wreck or a car up on the hauler casts none on the road
         if (target.destroyed || held) target.shadow.visible = false;
         else layShadow(target.shadow, offset.x, offset.y, offset.z, heading - target.heading, 0);

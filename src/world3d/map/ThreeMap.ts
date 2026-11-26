@@ -1,4 +1,4 @@
-import { PostFx } from './postFx.ts';
+import { PostFx, gradeFilter, type Grade } from './postFx.ts';
 import * as THREE from 'three';
 import { MapCamera, latFrom01, lngFrom01, mercatorPerMeter, mercatorX01, mercatorY01 } from './camera.ts';
 import { WorldTiles, defaultWorldOptions } from './WorldTiles.ts';
@@ -76,6 +76,8 @@ export class ThreeMarker {
   altitude: number | null = null;
   /** @internal set: it stands at this height (m, as drawn), not on the ground */
   fixed: number | null = null;
+  /** @internal the transform last written (a pin that has not moved is not written again) */
+  transform = '';
   constructor(options: { element?: HTMLElement; anchor?: string } = {}) {
     this.element = options.element ?? document.createElement('div');
     this.element.style.position = 'absolute';
@@ -183,6 +185,8 @@ export class ThreeMap {
   private gpuWarmTarget: THREE.WebGLRenderTarget | null = null;
   /** tone mapping, bloom and a vignette over the finished frame */
   private postFx = new PostFx();
+  /** the colour grade of the moment (time of day), see applyGrade */
+  private grade: Grade = { saturate: 1.2, contrast: 1.06, sepia: 0, hue: 0, brightness: 1 };
   private gpuWarmFence: WebGLSync | null = null;
   private gpuWarmSubmitted: THREE.Mesh[] = [];
   /** while the map is hidden: fill a full tile ring and drain GPU uploads faster */
@@ -212,8 +216,8 @@ export class ThreeMap {
     this.canvas.style.display = 'block';
     this.canvas.style.touchAction = 'none';
     // a light grade over the whole picture (world, sky, cars): richer colour, a touch more
-    // contrast. Done by the compositor, so it costs next to nothing
-    this.canvas.style.filter = 'saturate(1.2) contrast(1.06)';
+    // contrast. In the post pass; a CSS filter only while that is off (see applyGrade)
+    this.applyGrade();
     this.container.appendChild(this.canvas);
     this.markerLayer = document.createElement('div');
     this.markerLayer.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2';
@@ -491,6 +495,11 @@ export class ThreeMap {
   getPitch() { return this.camera.state.pitch; }
   getBearing() { return this.camera.state.bearing; }
   getCanvas() { return this.canvas; }
+  /**
+   * The canvas size in CSS pixels, as last laid out. Per-frame HUD code reads this instead
+   * of canvas.clientWidth: that read, after the frame's style writes, forced a layout each time.
+   */
+  viewSize() { return { width: this.camera.state.width, height: this.camera.state.height }; }
   getCanvasContainer() { return this.container; }
   getContainer() { return this.container; }
 
@@ -803,6 +812,9 @@ export class ThreeMap {
     const futuristic = u.uSkin.value > 1.5 && u.uSkin.value < 2.5;
     u.uLampOn.value = Math.min(1, Math.max(0, (night - 0.05) * 1.5));
     u.uLampOmni.value = futuristic ? 1 : 0;
+    // the cones show only from classic heads after dusk; by day they were thousands of
+    // cones of pixels drawn just to be discarded
+    this.world.setLampBeams(!futuristic && u.uLampOn.value > 0.01);
     u.uLampColor.value.setRGB(...(futuristic ? [0.35, 0.8, 1.15] : [1, 0.8, 0.52]) as [number, number, number]);
   }
 
@@ -872,7 +884,18 @@ export class ThreeMap {
   setPostFx(on: boolean) {
     if (this.postFx.enabled === on) return;
     this.postFx.enabled = on;
+    this.applyGrade();
     this.triggerRepaint();
+  }
+
+  /**
+   * The colour grade goes into the post pass; only without it does the compositor apply
+   * it as a CSS filter (that filter drew the whole canvas once more every frame).
+   */
+  private applyGrade() {
+    const filter = this.postFx.enabled ? 'none' : gradeFilter(this.grade);
+    if (this.postFx.enabled) this.postFx.setGrade(this.grade);
+    if (this.canvas.style.filter !== filter) this.canvas.style.filter = filter;
   }
 
   setPixelRatio(ratio: number) {
@@ -894,18 +917,28 @@ export class ThreeMap {
     const altitude = marker.altitude ?? this.camera.state.elevation;
     this.camera.update();
     const p = this.camera.project(lng, lat, altitude);
-    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) { el.style.visibility = 'hidden'; return; }
-    el.style.visibility = '';
+    const { width, height } = this.camera.state;
+    // behind the camera, or well off the screen (a label is a few hundred pixels at most):
+    // hidden, so the compositor does not move dozens of off-screen pins every frame
+    const margin = 400;
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < -margin || p.x > width + margin || p.y < -margin || p.y > height + margin) {
+      if (el.style.visibility !== 'hidden') el.style.visibility = 'hidden';
+      return;
+    }
+    if (el.style.visibility) el.style.visibility = '';
     const shift = el.dataset.anchor === 'bottom' ? 'translate(-50%,-100%)' : 'translate(-50%,-50%)';
     let { x, y } = p;
     // a goal pin whose point is in frame keeps its whole label on screen: the edge arrow
     // has already yielded to it, so a label hanging off the top would leave nothing to see
-    const { width, height } = this.camera.state;
     if (el.classList.contains('map-pin') && x >= 0 && x <= width && y >= 0 && y <= height) {
       x = Math.min(Math.max(x, 70), width - 70);
       y = Math.max(y, 62);
     }
-    el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) ${shift}`;
+    const transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) ${shift}`;
+    if (marker.transform !== transform) {
+      marker.transform = transform;
+      el.style.transform = transform;
+    }
   }
 
   // ---- rendering ----------------------------------------------------------
@@ -921,6 +954,21 @@ export class ThreeMap {
   redraw() {
     this.render();
     return this;
+  }
+
+  /**
+   * Draw now, in the caller's animation frame, and take back a frame already booked.
+   * The game calls this at the end of its tick: a triggerRepaint from there found the
+   * frame booked by the last tick still waiting, so the world was drawn every other
+   * frame (30 Hz under a 60 Hz tick). One draw a frame, in the frame it was asked for.
+   */
+  renderFrame() {
+    if (this.removed) return;
+    if (this.frame) {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    }
+    this.render();
   }
 
   private resize() {
@@ -1293,31 +1341,45 @@ export class ThreeMap {
       u.uClouds.value = Math.min(1, Math.max(0, l.sunPos.altitude * 180 / Math.PI / 12));
       u.uFogColor.value.copy(l.sky);
       this.renderer.setClearColor(new THREE.Color().setRGB(l.sky.r, l.sky.g, l.sky.b, THREE.SRGBColorSpace));
-      // colour grade by the time of day, done by the compositor (costs nothing): warmer and
-      // punchier at sunset, cooler and brighter at dawn, a little greyer at night
-      const grade = `saturate(${(1.2 + 0.12 * l.warm - 0.18 * l.night).toFixed(3)}) contrast(${(1.06 + 0.05 * l.warm + 0.03 * l.night).toFixed(3)}) sepia(${(0.12 * l.warm).toFixed(3)}) hue-rotate(${(-6 * l.cool).toFixed(1)}deg) brightness(${(1 + 0.03 * l.cool).toFixed(3)})`;
-      if (this.canvas.style.filter !== grade) this.canvas.style.filter = grade;
+      // colour grade by the time of day: warmer and punchier at sunset, cooler and brighter
+      // at dawn, a little greyer at night
+      this.grade = {
+        saturate: 1.2 + 0.12 * l.warm - 0.18 * l.night,
+        contrast: 1.06 + 0.05 * l.warm + 0.03 * l.night,
+        sepia: 0.12 * l.warm,
+        hue: -6 * l.cool,
+        brightness: 1 + 0.03 * l.cool,
+      };
+      this.applyGrade();
     }
     const eyeScene = new THREE.Vector3((eye.x - this.origin.x01) / perMeter, eye.z / perMeter, (eye.y - this.origin.y01) / perMeter);
     this.sky.update(eyeScene, this.lighting);
     this.lightLayers(this.lighting);
   }
 
+  /** each layer's lights, looked for again every two seconds (not a walk over every car each frame) */
+  private layerLights = new Map<THREE.Scene, { lights: THREE.Light[]; at: number }>();
+
   /** The car layer's own lights follow the sun: direction, colour and strength. */
   private lightLayers(l: Lighting) {
     const rotation = new THREE.Matrix4();
+    const now = performance.now();
     for (const layer of this.fused) {
       const scene = layer.scene!;
       rotation.extractRotation(scene.matrix).invert();
-      scene.traverse((object) => {
-        const light = object as THREE.Light;
-        if (!light.isLight) return;
+      let found = this.layerLights.get(scene);
+      if (!found || now - found.at > 2000) {
+        const lights: THREE.Light[] = [];
+        scene.traverse((object) => { if ((object as THREE.Light).isLight) lights.push(object as THREE.Light); });
+        this.layerLights.set(scene, found = { lights, at: now });
+      }
+      for (const light of found.lights) {
         light.userData.base ??= { intensity: light.intensity, color: light.color.clone() };
         const base = light.userData.base as { intensity: number; color: THREE.Color };
         if ((light as THREE.HemisphereLight).isHemisphereLight) {
           light.intensity = base.intensity * (0.38 + 0.62 * l.level); // the car stays readable at night
           light.color.copy(base.color).multiply(new THREE.Color(l.ambient.r / 0.72, l.ambient.g / 0.73, l.ambient.b / 0.75));
-          return;
+          continue;
         }
         if ((light as THREE.DirectionalLight).isDirectionalLight) {
           const dl = light as THREE.DirectionalLight;
@@ -1332,7 +1394,7 @@ export class ThreeMap {
           if (dl.userData.rim) local.set(-local.x, local.y, -local.z);
           dl.position.copy(local.multiplyScalar(40));
         }
-      });
+      }
     }
   }
 

@@ -12,7 +12,25 @@ export const FLORA_FAR = 450;
 /** and beyond this, shrubs, grass and succulents are not drawn at all */
 export const FLORA_SMALL_HIDE = 700;
 const SMALL = new Set(FLORA_MODELS.map((id, i) => (/^(bush|grass|succulent|hedge)/.test(id) ? i : -1)).filter((i) => i >= 0));
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+/**
+ * Small street and roof props shrink away between these distances (m from the camera):
+ * by then they are a few pixels (an antenna's bars, a bollard), and there were thousands
+ * of them a tile, drawn out to the fog — about as many triangles as all the roads. Past
+ * the far end a tile's whole batch of that kind is left out.
+ */
+export const PROP_FADE: Partial<Record<string, readonly [number, number]>> = {
+  ac: [150, 230], bollard: [150, 230], bin: [150, 230], vent: [180, 260],
+  dish: [200, 300], antenna: [220, 320], dumpster: [220, 320], post: [260, 380], rail: [260, 380],
+  chimney: [300, 420], shelter: [400, 550], shelterGlass: [400, 550],
+  // tall: the lamps shrink into their heads, so a row of lit heads at night does not sink
+  lamp: [650, 900], lampBeam: [350, 500],
+};
+/** classic lamp head: where a far lamp shrinks to (lamp metres) */
+const LAMP_HEAD = [1.42, 6.86, 0] as const;
+/** the glass post's middle */
+const NEON_MIDDLE = [0, 1.6, 0] as const;
 
 const pieces = createPieceGeometries();
 
@@ -23,12 +41,15 @@ const pieces = createPieceGeometries();
 type Kind = 'post' | 'rail' | 'chimney' | 'vent' | 'antenna' | 'dish' | 'ac' | 'lamp' | 'plinth' | 'plinthLong' | 'figure' | 'rider'
   | 'fountain' | 'fountainWater' | 'shelter' | 'shelterGlass' | 'goal' | 'bin' | 'dumpster' | 'bollard';
 
-/** Merge simple pieces into one shape, no uvs. */
+/**
+ * Merge simple pieces into one shape, no uvs: faceted (a normal per face), and indexed so
+ * the corners a face's triangles share are shaded once (thousands of instances a tile).
+ */
 function shape(pieces: THREE.BufferGeometry[]) {
   const merged = mergeGeometries(pieces.map((g) => g.toNonIndexed()), false)!;
   merged.deleteAttribute('uv');
   merged.computeVertexNormals();
-  return merged;
+  return mergeVertices(merged);
 }
 
 /** A street litter bin: a round can with a rim, on the pavement. */
@@ -225,10 +246,10 @@ function classicLampGeometry() {
   const pole = withGlow(new THREE.CylinderGeometry(0.07, 0.11, 7, 6).translate(0, 3.5, 0), 0);
   const base = withGlow(new THREE.CylinderGeometry(0.16, 0.18, 0.5, 6).translate(0, 0.25, 0), 0);
   const arm = withGlow(new THREE.BoxGeometry(1.5, 0.07, 0.07).translate(0.72, 6.95, 0), 0);
-  const head = withGlow(new THREE.BoxGeometry(0.62, 0.16, 0.3).translate(1.42, 6.86, 0), 1);
+  const head = withGlow(new THREE.BoxGeometry(0.62, 0.16, 0.3).translate(...LAMP_HEAD), 1);
   const merged = mergeGeometries([pole, base, arm, head].map((g) => g.toNonIndexed()), false)!;
   merged.deleteAttribute('uv');
-  return merged;
+  return mergeVertices(merged);
 }
 
 /**
@@ -241,7 +262,7 @@ function neonLampGeometry() {
   const cap = withGlow(new THREE.CylinderGeometry(0.17, 0.13, 0.08, 6).translate(0, 3.12, 0), 0);
   const merged = mergeGeometries([foot, glass, cap].map((g) => g.toNonIndexed()), false)!;
   merged.deleteAttribute('uv');
-  return merged;
+  return mergeVertices(merged);
 }
 
 function applyLampShape(mesh: THREE.InstancedMesh, shape: THREE.BufferGeometry) {
@@ -283,17 +304,26 @@ function beamGeometry() {
   return cone;
 }
 
-/** Additive, depth-tested, no depth writes; lit only at night, and not for the glass posts. */
+/**
+ * Additive, depth-tested, no depth writes; lit only at night, and not for the glass posts
+ * (the batches are not drawn at all then: see setBeams). Far cones fade out.
+ */
 function beamMaterial(uniforms: BaseUniforms) {
+  const fade = PROP_FADE.lampBeam!;
   return new THREE.ShaderMaterial({
-    uniforms: { uExag: uniforms.uExag, uLampOn: uniforms.uLampOn, uLampColor: uniforms.uLampColor, uLampOmni: uniforms.uLampOmni },
+    uniforms: { uExag: uniforms.uExag, uLampOn: uniforms.uLampOn, uLampColor: uniforms.uLampColor, uLampOmni: uniforms.uLampOmni, uCameraPos: uniforms.uCameraPos, uFade: { value: new THREE.Vector2(...fade) } },
     vertexShader: /* glsl */ `
       uniform float uExag;
+      uniform vec3 uCameraPos;
+      uniform vec2 uFade;
       attribute float iGround;
       attribute float aGlow;
       varying float vGlow;
       void main() {
-        vGlow = aGlow;
+        vec4 at = modelMatrix * vec4(instanceMatrix[3].xyz, 1.0);
+        float keep = 1.0 - smoothstep(uFade.x, uFade.y, distance(at.xyz + vec3(0.0, iGround * uExag, 0.0), uCameraPos));
+        if (keep <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        vGlow = aGlow * sqrt(keep);
         vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
         world.y += iGround * uExag;
         gl_Position = projectionMatrix * viewMatrix * world;
@@ -330,6 +360,7 @@ export class VegetationRenderer {
   private neonLamp: THREE.BufferGeometry;
   private lampMeshes = new Set<THREE.InstancedMesh>();
   private futuristic = false;
+  private beamsLit = false;
 
   constructor(uniforms: BaseUniforms) {
     this.classicLamp = classicLampGeometry();
@@ -346,20 +377,21 @@ export class VegetationRenderer {
       plinth: plinthGeometry(), plinthLong: plinthLongGeometry(), figure: figureGeometry(), rider: riderGeometry(),
       fountain: fountainGeometry(), fountainWater: fountainWaterGeometry(), shelter: shelterGeometry(), shelterGlass: shelterGlassGeometry(), goal: goalGeometry(),
     };
-    const lambert = (color: string | number) => simpleLit(color, uniforms);
+    const lambert = (color: string | number, kind?: Kind) => simpleLit(color, uniforms, { fade: kind && PROP_FADE[kind] });
     this.materials = {
-      post: lambert('#4a4036'), rail: lambert('#5c5145'),
-      chimney: lambert(0xffffff), vent: lambert(0xffffff),
-      antenna: lambert(0xffffff), dish: lambert(0xffffff), ac: lambert(0xffffff),
-      bin: lambert('#3f5a48'), dumpster: lambert('#4d6b52'), bollard: lambert('#3a3d40'),
-      lamp: simpleLit('#9aa1a8', uniforms, { shiny: true, glow: true }),
+      post: lambert('#4a4036', 'post'), rail: lambert('#5c5145', 'rail'),
+      chimney: lambert(0xffffff, 'chimney'), vent: lambert(0xffffff, 'vent'),
+      antenna: lambert(0xffffff, 'antenna'), dish: lambert(0xffffff, 'dish'), ac: lambert(0xffffff, 'ac'),
+      bin: lambert('#3f5a48', 'bin'), dumpster: lambert('#4d6b52', 'dumpster'), bollard: lambert('#3a3d40', 'bollard'),
+      lamp: simpleLit('#9aa1a8', uniforms, { shiny: true, glow: true, fade: PROP_FADE.lamp }),
       // pale stone, dark bronze
       plinth: lambert('#c9c1b3'), plinthLong: lambert('#c9c1b3'),
       figure: simpleLit('#5a4a33', uniforms, { shiny: true }), rider: simpleLit('#5a4a33', uniforms, { shiny: true }),
       fountain: lambert('#cfc6b6'), fountainWater: simpleLit('#4f8fa8', uniforms, { shiny: true }),
-      shelter: simpleLit('#59626b', uniforms, { shiny: true }), shelterGlass: simpleLit('#a9c4d2', uniforms, { shiny: true }),
+      shelter: simpleLit('#59626b', uniforms, { shiny: true, fade: PROP_FADE.shelter }), shelterGlass: simpleLit('#a9c4d2', uniforms, { shiny: true, fade: PROP_FADE.shelterGlass }),
       goal: lambert('#f2f2ee'),
     };
+    (this.materials.lamp as THREE.ShaderMaterial).uniforms.uFadePivot.value.set(...LAMP_HEAD);
     this.flora = createFloraModels();
     this.floraFar = createFarFloraModels(this.flora);
     this.floraMat = floraLit(uniforms);
@@ -429,7 +461,29 @@ export class VegetationRenderer {
     this.geometries.lamp = shape;
     const mat = this.materials.lamp as THREE.ShaderMaterial;
     mat.uniforms.uColor.value.set(on ? '#7a8894' : '#9aa1a8');
+    mat.uniforms.uFadePivot.value.set(...(on ? NEON_MIDDLE : LAMP_HEAD));
     for (const mesh of this.lampMeshes) applyLampShape(mesh, shape);
+  }
+
+  /** Lamp cones are drawn only while lit (night, classic heads); off, every one was a wasted cone of discarded pixels. */
+  setBeams(on: boolean) {
+    this.beamsLit = on;
+  }
+
+  get beamsShown() { return this.beamsLit; }
+
+  /**
+   * One tile's props by the camera's distance to the tile (m, its nearest point): a kind
+   * whose fade (PROP_FADE) is over before the tile begins is not drawn at all, the lamp
+   * cones only while lit. The shader shrinks the rest one by one.
+   */
+  propDetail(props: Map<string, THREE.InstancedMesh[]>, distance: number) {
+    for (const [name, meshes] of props) {
+      const fade = PROP_FADE[name];
+      if (!fade) continue;
+      const show = distance < fade[1] && (name !== 'lampBeam' || this.beamsLit);
+      for (const mesh of meshes) if (mesh.visible !== show) mesh.visible = show;
+    }
   }
 
   private instanced(name: string, base: THREE.BufferGeometry, material: THREE.Material, set: InstanceSet): THREE.InstancedMesh[] {

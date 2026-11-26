@@ -319,8 +319,8 @@ export class Combat {
   updateHealthMarkers(refill = true) {
     // M map: no floating HP bars (they read as green stripes over every car / traffic).
     if (!this.game.driving || this.game.mapInspecting()) { this.healthMeters.hide(); return; }
-    const canvas = this.game.map.getCanvas();
-    this.healthMeters.update(this.meterTargets(), (p) => this.game.map.project(p), canvas.clientWidth, canvas.clientHeight, refill);
+    const { width, height } = this.game.map.viewSize();
+    this.healthMeters.update(this.meterTargets(), (p) => this.game.map.project(p), width, height, refill);
   }
 
   ensureTrafficMarkers() {

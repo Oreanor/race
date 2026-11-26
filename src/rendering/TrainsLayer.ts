@@ -5,6 +5,7 @@ import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera
 import { simpleLit, standaloneUniforms, type SimpleLitUniforms } from '@/world3d/map/simpleLit';
 import type { CarPose } from '@/game/Trains';
 import type { Position } from '@/game/VehicleController';
+import { asset } from '@/config/basePath';
 
 // Trains and trams in our one scene. Rail cars and trams are the GLB models
 // (a locomotive with wagons, or a modern / vintage tram), one InstancedMesh
@@ -103,7 +104,16 @@ function hazed(material: THREE.Material, world: SimpleLitUniforms) {
   return m;
 }
 
-type ModelParts = { meshes: THREE.InstancedMesh[]; base: THREE.Matrix4[]; length: number };
+/** A model's parts as instanced meshes; `far`: its simplified stand-in (public/models/trains/lod), once loaded. */
+type ModelParts = { meshes: THREE.InstancedMesh[]; base: THREE.Matrix4[]; length: number; far?: { meshes: THREE.InstancedMesh[]; base: THREE.Matrix4[] } };
+
+/**
+ * A car farther than this from us (m) is drawn as its stand-in (~12% of the triangles,
+ * within a quarter of a metre of the shape); past TRAIN_HIDE it is in the fog and not drawn.
+ * Every car of every train was drawn in full (20 000-30 000 triangles), behind us too.
+ */
+const TRAIN_FAR = 200;
+const TRAIN_HIDE = 2000;
 
 export function trainsLayer(): MapLayer & {
   scene: THREE.Scene;
@@ -140,7 +150,7 @@ export function trainsLayer(): MapLayer & {
     loading = true;
     const loader = new GLTFLoader();
     for (const [name, url] of Object.entries(MODELS) as [ModelName, string][]) {
-      loader.loadAsync(url).then((gltf) => {
+      const instances = (gltf: { scene: THREE.Group }) => {
         const root = gltf.scene;
         root.updateMatrixWorld(true);
         const bounds = new THREE.Box3().setFromObject(root);
@@ -169,8 +179,17 @@ export function trainsLayer(): MapLayer & {
           parts.meshes.push(instanced);
           parts.base.push(normalise.clone().multiply(mesh.matrixWorld));
         });
+        return parts;
+      };
+      loader.loadAsync(asset(url)).then((gltf) => {
+        const parts = instances(gltf);
         models.set(name, parts);
         map?.triggerRepaint();
+        // the far stand-in, after the model itself; without one the model is drawn at every distance
+        loader.loadAsync(asset(url.replace('/models/trains/', '/models/trains/lod/'))).then((far) => {
+          const stand = instances(far);
+          parts.far = { meshes: stand.meshes, base: stand.base };
+        }).catch(() => { /* no stand-in */ });
       }).catch((error) => console.warn(`Train model ${url} did not load`, error));
     }
   }
@@ -181,6 +200,7 @@ export function trainsLayer(): MapLayer & {
   const local = new THREE.Matrix4();
   const color = new THREE.Color();
   const counts = new Map<ModelName, number>();
+  const farCounts = new Map<ModelName, number>();
 
   return {
     id: 'trains',
@@ -219,6 +239,7 @@ export function trainsLayer(): MapLayer & {
         return y + 0.1;
       };
       counts.clear();
+      farCounts.clear();
       let boxCount = 0;
       for (const car of cars) {
         const [fx, fz] = toLocal(car.front);
@@ -235,11 +256,16 @@ export function trainsLayer(): MapLayer & {
         object.updateMatrix();
         const name = modelFor(car);
         const model = models.get(name);
+        const distance = Math.hypot(object.position.x, object.position.z);
+        if (distance > TRAIN_HIDE) continue;
         if (model) {
-          const i = counts.get(name) ?? 0;
+          const far = model.far && distance > TRAIN_FAR ? model.far : null;
+          const tally = far ? farCounts : counts;
+          const i = tally.get(name) ?? 0;
           if (i >= MAX) continue;
-          counts.set(name, i + 1);
-          model.meshes.forEach((mesh, p) => mesh.setMatrixAt(i, local.multiplyMatrices(object.matrix, model.base[p])));
+          tally.set(name, i + 1);
+          const set = far ?? model;
+          set.meshes.forEach((mesh, p) => mesh.setMatrixAt(i, local.multiplyMatrices(object.matrix, set.base[p])));
           continue;
         }
         if (boxCount >= MAX) continue;
@@ -259,10 +285,11 @@ export function trainsLayer(): MapLayer & {
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }
       for (const [name, model] of models) {
-        const count = counts.get(name) ?? 0;
-        for (const mesh of model.meshes) {
-          mesh.count = count;
-          mesh.instanceMatrix.needsUpdate = true;
+        for (const [meshes, count] of [[model.meshes, counts.get(name) ?? 0], [model.far?.meshes ?? [], farCounts.get(name) ?? 0]] as const) {
+          for (const mesh of meshes) {
+            mesh.count = count;
+            mesh.instanceMatrix.needsUpdate = true;
+          }
         }
       }
     },
@@ -281,7 +308,7 @@ export function trainsLayer(): MapLayer & {
     onRemove() {
       box.dispose();
       for (const mesh of boxes) (mesh.material as THREE.Material).dispose();
-      for (const model of models.values()) for (const mesh of model.meshes) {
+      for (const model of models.values()) for (const mesh of [...model.meshes, ...(model.far?.meshes ?? [])]) {
         mesh.geometry.dispose();
         (mesh.material as THREE.Material).dispose();
       }

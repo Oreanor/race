@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { cars, carPrice, cities, GIFT_CARS, STARTING_CASH, type City } from '@/config/vehicle.config';
+import { asset } from '@/config/basePath';
 import { SKINS } from '@/world3d/buildings/skins';
 import { NetHud, type NetFeed } from './NetHud';
 import ServerStatus from './ServerStatus';
@@ -198,10 +199,14 @@ export default function Game() {
   // compass: the rose turns against the camera so N always points north
   useEffect(() => {
     let frame = 0;
+    let shown = '';
     const tick = () => {
       frame = requestAnimationFrame(tick);
       const bearing = engine.current?.map.getBearing();
-      if (compassRef.current && bearing != null) compassRef.current.style.transform = `rotate(${-bearing}deg)`;
+      if (!compassRef.current || bearing == null) return;
+      // written only when it turns: a write a frame restyled the HUD for nothing
+      const transform = `rotate(${(-bearing).toFixed(1)}deg)`;
+      if (transform !== shown) compassRef.current.style.transform = shown = transform;
     };
     tick();
     return () => cancelAnimationFrame(frame);
@@ -1147,7 +1152,7 @@ export default function Game() {
             setApproaching(false);
             setSearch(city.name);
             // land at the airport (or port) nearest to the chosen place
-            fetch(`/api/hub?kind=${kind}&lat=${city.coords[1]}&lng=${city.coords[0]}`, { signal: AbortSignal.timeout(12000) })
+            fetch(asset(`/api/hub?kind=${kind}&lat=${city.coords[1]}&lng=${city.coords[0]}`), { signal: AbortSignal.timeout(12000) })
               .then((response) => response.json() as Promise<[number, number] | null>)
               .catch(() => null)
               .then((hub) => setPlace(hub ? { ...city, coords: hub } : city));

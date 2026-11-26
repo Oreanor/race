@@ -45,9 +45,18 @@ export function t(key: MessageKey, params?: Record<string, string | number>): st
   return text;
 }
 
+/** one formatter per language and options: building one is slow, and HUD ranges format every frame */
+const formatters = new Map<string, Intl.NumberFormat>();
+
 /** Numbers in the current language's format (10 000 / 10,000). */
 export function formatNumber(value: number, options?: Intl.NumberFormatOptions) {
-  return new Intl.NumberFormat(LANGS.find((l) => l.id === current)?.locale ?? 'en-GB', options).format(value);
+  const key = options ? `${current}|${JSON.stringify(options)}` : current;
+  let format = formatters.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(LANGS.find((l) => l.id === current)?.locale ?? 'en-GB', options);
+    formatters.set(key, format);
+  }
+  return format.format(value);
 }
 
 /** "350 m" / "1.2 km" in the current language. */

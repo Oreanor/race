@@ -19,7 +19,7 @@ export class CameraRig {
 
   /** ~1.4 km across the screen height — 2 km of Manhattan rooftops murdered the GPU */
   overviewZoom(lat: number) {
-    const height = this.game.map.getCanvas().clientHeight || 800;
+    const height = this.game.map.viewSize().height || 800;
     const mercPerMeter = 1 / (2 * Math.PI * 6371008.8 * Math.cos(lat * Math.PI / 180));
     return Math.log2((height / 1400) / mercPerMeter / 512);
   }

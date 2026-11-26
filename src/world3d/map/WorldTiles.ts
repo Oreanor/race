@@ -103,8 +103,14 @@ const RESIDENT_BUDGET = 600 * 1048576;
 function tileBytes(data: WorldTileData) {
   return data.buildings.stats.bytes + data.raw.byteLength
     + [data.ground.terrain, ...data.ground.layers, data.ground.water].reduce((n, m) => n + m.positions.byteLength * 2, 0)
-    + data.roads.positions.byteLength * 2;
+    + [data.roads, data.roadEdges, data.roadMarks].reduce((n, m) => n + (m?.positions.byteLength ?? 0) * 2, 0);
 }
+
+/**
+ * A tile's road edges and paint are drawn only while its nearest point is closer than this
+ * (m): beyond it an 18 cm edge or a 15 cm lane line is well under a pixel.
+ */
+const ROAD_DETAIL = 400;
 
 type Live = {
   key: string;
@@ -119,6 +125,8 @@ type Live = {
   /** wall meshes — hidden on M-map (Manhattan fill-rate) */
   buildings: THREE.Mesh[];
   roads: THREE.Mesh | null;
+  /** the casings under the roads and the paint over them (WorldTileData.roadEdges / roadMarks), near tiles only */
+  roadDetail: THREE.Mesh[];
   disposables: { dispose(): void }[];
   /** lazily decoded non-gameplay layers (poi, housenumber, place…) */
   extra: Map<string, GeoFeature[]>;
@@ -287,6 +295,8 @@ export class WorldTiles {
   /** scene placement: mercator 0..1 origin and scene meters per WGS84 mercator meter */
   private origin01 = new THREE.Vector2();
   private sceneScale = 1;
+  /** where and when the detail of trees, props and road paint was last set (updateFloraDetail) */
+  private detailAt = { x: Number.NaN, z: Number.NaN, above: Number.NaN, revision: -1, beams: false, time: 0 };
   private metersPer01 = 1;
   private lastFadeMs = 0;
   /** after leaving M-map: hold the last screen tile set so toggle doesn't thrash GPU */
@@ -387,6 +397,9 @@ export class WorldTiles {
     live.group.position.set((x01 - this.origin01.x) * this.metersPer01, 0, (y01 - this.origin01.y) * this.metersPer01);
     live.group.scale.set(this.sceneScale, 1, this.sceneScale);
     live.group.updateMatrix();
+    // the group's own world matrix by hand: with matrixWorldAutoUpdate off (see install) three
+    // never sets it, not even forced; forced, it still sets the children's from it
+    live.group.matrixWorld.multiplyMatrices(this.root.matrixWorld, live.group.matrix);
     live.group.updateMatrixWorld(true);
   }
 
@@ -791,6 +804,9 @@ export class WorldTiles {
   private install(key: string, data: WorldTileData) {
     const group = new THREE.Group();
     group.matrixAutoUpdate = false;
+    // nothing in a tile moves by itself: its world matrices are set when it is placed and as
+    // meshes join it (updateMatrixWorld(true) there); the renderer's walk skips the subtree
+    group.matrixWorldAutoUpdate = false;
     group.name = `world ${key}`;
     const lampMap = new THREE.DataTexture(data.vegetation.lampLight, LAMP_MAP, LAMP_MAP, THREE.RedFormat, THREE.UnsignedByteType);
     // no mipmaps: generating them on the main thread hitchs every new tile on the first lap
@@ -799,7 +815,7 @@ export class WorldTiles {
     lampMap.generateMipmaps = false;
     lampMap.needsUpdate = true;
     const live: Live = {
-      key, bytes: tileBytes(data), usedAt: performance.now(), tile: data.tile, data, group, waiting: [], buildings: [], roads: null,
+      key, bytes: tileBytes(data), usedAt: performance.now(), tile: data.tile, data, group, waiting: [], buildings: [], roads: null, roadDetail: [],
       disposables: [lampMap], extra: new Map(), props: new Map(), floraMeshes: null, propCells: null,
       footprintCells: null, footprintSeen: null, lampMap, spires: null, fade: 0, base: 2,
     };
@@ -850,6 +866,15 @@ export class WorldTiles {
         group.add(roads);
         live.roads = roads;
         live.disposables.push(roads.geometry);
+      }
+      // the casings just before the roads, the paint just after (each wins a depth tie as before)
+      for (const [detail, order] of [[data.roadEdges, -1.05], [data.roadMarks, -0.95]] as const) {
+        if (!detail?.index.length) continue;
+        const mesh = this.lampLit(this.mesh(detail, this.roadMat, false), live);
+        mesh.renderOrder = order;
+        group.add(mesh);
+        live.roadDetail.push(mesh);
+        live.disposables.push(mesh.geometry);
       }
       if (data.rails?.index.length) {
         const rails = this.lampLit(this.mesh(data.rails, this.railMat, true), live);
@@ -907,16 +932,26 @@ export class WorldTiles {
   /**
    * The materials are shared by every tile; each tile has its own street-light map
    * and fade. Hand them to the material right before it draws.
+   *
+   * A change re-sends every uniform of the material (the façades have hundreds: shots,
+   * fires, skins), so only what this draw needs: the fade when it differs from the draw
+   * before (that one set it), the light map only while the lamps are on (the shaders do
+   * not read it by day). It used to re-send on every change of tile, many times a frame.
    */
   private lampLit<T extends THREE.Mesh>(mesh: T, live: Live): T {
     mesh.onBeforeRender = (_renderer, _scene, _camera, _geometry, material) => {
       const uniforms = (material as THREE.ShaderMaterial).uniforms;
       if (!uniforms) return;
-      if (uniforms.uTileFade) uniforms.uTileFade.value = live.fade;
-      if (uniforms.uLampMap && uniforms.uLampMap.value !== live.lampMap) {
-        uniforms.uLampMap.value = live.lampMap;
-        (material as THREE.ShaderMaterial).uniformsNeedUpdate = true;
+      let changed = false;
+      if (uniforms.uTileFade && uniforms.uTileFade.value !== live.fade) {
+        uniforms.uTileFade.value = live.fade;
+        changed = true;
       }
+      if (uniforms.uLampMap && uniforms.uLampMap.value !== live.lampMap && (this.uniforms.uLampOn.value >= 0.01 || !uniforms.uLampMap.value)) {
+        uniforms.uLampMap.value = live.lampMap;
+        changed = true;
+      }
+      if (changed) (material as THREE.ShaderMaterial).uniformsNeedUpdate = true;
     };
     this.onMesh(mesh);
     return mesh;
@@ -1030,9 +1065,23 @@ export class WorldTiles {
    * nearest point of the tile, so the tile under the car is always detailed.
    */
   updateFloraDetail(eye: THREE.Vector3, above: number) {
+    // only after 4 m of camera travel (or a new tile, the lamps going on, half a second):
+    // the thresholds are hundreds of metres, and the walk over every batch took ~6% of a frame
+    const d = this.detailAt, now = performance.now(), beams = this.vegetation.beamsShown;
+    if (Math.hypot(eye.x - d.x, eye.z - d.z) < 4 && Math.abs(above - d.above) < 4 && d.revision === this.revision && d.beams === beams && now - d.time < 500) return;
+    Object.assign(d, { x: eye.x, z: eye.z, above, revision: this.revision, beams, time: now });
     for (const live of this.tiles.values()) {
+      if (!live.group.visible) continue;
+      // small props by the tile's nearest point: across the ground only (a roof prop may be
+      // level with the camera), less the tallest roofs from a camera high above (the map)
+      const span = tileSpan(live.tile.z) * this.sceneScale;
+      const gx = live.group.position.x, gz = live.group.position.z;
+      const px = Math.max(gx - eye.x, 0, eye.x - gx - span), pz = Math.max(gz - eye.z, 0, eye.z - gz - span);
+      this.vegetation.propDetail(live.props, Math.hypot(px, pz, Math.max(0, above - 60)));
+      const nearRoads = Math.hypot(px, pz, above) < ROAD_DETAIL;
+      for (const mesh of live.roadDetail) if (mesh.visible !== nearRoads) mesh.visible = nearRoads;
       const meshes = live.floraMeshes;
-      if (!meshes?.length || !live.group.visible) continue;
+      if (!meshes?.length) continue;
       for (const mesh of meshes) {
         const b = mesh.userData.lodBounds as number[];
         const x0 = live.group.position.x + b[0] * this.sceneScale;
@@ -1043,6 +1092,11 @@ export class WorldTiles {
         this.vegetation.floraDetail([mesh], Math.hypot(dx, dz, above));
       }
     }
+  }
+
+  /** Street lamps' cones of light drawn (lit at night) or left out. */
+  setLampBeams(on: boolean) {
+    this.vegetation.setBeams(on);
   }
 
   cullBeyond(focus: LngLat, distance: number) {
