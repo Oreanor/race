@@ -13,7 +13,8 @@
     "server:tunnel": "node --env-file-if-exists=.env.tunnel --experimental-strip-types server/multiplayer.ts --tunnel",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "deploy": "node --env-file-if-exists=.env.deploy scripts/deploy.mjs"
   },
   "dependencies": {
     "@mapbox/vector-tile": "^3.0.0",
