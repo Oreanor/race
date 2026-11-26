@@ -76,7 +76,12 @@ export type TrafficHost = {
 type Parked = { id: string; spot: string; car: Car; controller: VehicleController };
 
 type Driven = { bot: TrafficBot; deadAt: number };
-type Seen = { from: string; car: Car; position: Position; heading: number; goal: Position; goalHeading: number; hp: number; at: number; parked: boolean };
+type Seen = { from: string; car: Car; position: Position; heading: number; goal: Position; goalHeading: number; speed: number; hp: number; at: number; parked: boolean };
+
+/** a driver of traffic not heard from for this long (ms: a tab in the background) leaves it to us */
+const SILENT_LEAD_MS = 1500;
+/** others' cars are carried on along their heading at most this long past the last word (s) */
+const COAST_S = 0.6;
 
 const playerNumber = (id: string) => Number(id.replace(/\D/g, '')) || 0;
 const carOf = (id: string) => carsConfig.find((c) => c.id === id) ?? carsConfig[0];
@@ -102,16 +107,29 @@ export class SharedTraffic {
   private taken = new Set<string>();
   /** the car of ours the hauler holds: nothing drives it, it stands where it is put */
   private held: string | null = null;
+  /** when each other player last sent traffic, and when we first met them (performance.now) */
+  private heardAt = new Map<string, number>();
+  private metAt = new Map<string, number>();
 
   constructor(private host: TrafficHost) {}
 
-  /** No player who joined before us is near: we drive the traffic here. */
+  /**
+   * No player who joined before us is near, or the one who is sends no traffic (their tab
+   * in the background draws nothing and sends nothing): we drive the traffic here. Their
+   * cars stood still, or jumped a few times a second, while ours had nobody to drive them.
+   */
   leading() {
     const me = this.host.myId();
     if (!me) return true;
     const mine = playerNumber(me);
     const here = this.host.vehicle.position;
-    return !this.host.others().some((p) => playerNumber(p.id) < mine && metersBetween(p.position, here) < LEAD_RANGE);
+    const now = performance.now();
+    return !this.host.others().some((p) => {
+      if (playerNumber(p.id) >= mine || metersBetween(p.position, here) >= LEAD_RANGE) return false;
+      if (!this.metAt.has(p.id)) this.metAt.set(p.id, now);
+      // a player just met has as long to start sending as a driver has to keep it up
+      return now - (this.heardAt.get(p.id) ?? this.metAt.get(p.id)!) < SILENT_LEAD_MS;
+    });
   }
 
   /** The cars we drive (for bumping into them). */
@@ -329,16 +347,18 @@ export class SharedTraffic {
   /** Another player's traffic, as they last sent it. */
   receive(from: string, cars: TrafficCar[]) {
     const now = performance.now();
+    // their extras (the police after them) alone do not make them the traffic's driver
+    if (cars.some((c) => /:[tk]\d+$/.test(c.id))) this.heardAt.set(from, now);
     const ids = new Set(cars.map((c) => c.id));
     for (const [id, s] of this.seen) if (s.from === from && !ids.has(id)) this.seen.delete(id);
     for (const c of cars) {
       const known = this.seen.get(c.id);
       if (this.taken.has(c.id)) continue; // we drove off in it; the owner hasn't heard yet
       if (known) {
-        known.goal = c.p; known.goalHeading = c.h; known.hp = c.hp; known.at = now; known.parked = c.pk === 1;
+        known.goal = c.p; known.goalHeading = c.h; known.speed = c.s; known.hp = c.hp; known.at = now; known.parked = c.pk === 1;
         continue;
       }
-      this.seen.set(c.id, { from, car: carOf(c.car), position: c.p, heading: c.h, goal: c.p, goalHeading: c.h, hp: c.hp, at: now, parked: c.pk === 1 });
+      this.seen.set(c.id, { from, car: carOf(c.car), position: c.p, heading: c.h, goal: c.p, goalHeading: c.h, speed: c.s, hp: c.hp, at: now, parked: c.pk === 1 });
     }
   }
 
@@ -432,14 +452,24 @@ export class SharedTraffic {
     ];
   }
 
-  /** Others' cars glide toward their last reported place; their health is the driver's word. */
+  /**
+   * Others' cars glide toward where they are now: the last reported place carried on along
+   * their heading at their speed for the time since (a little while at most), so between
+   * two words a car keeps going instead of stopping and jumping. Health is the driver's word.
+   */
   private follow(dt: number, now: number): TargetVehicle[] {
     const layer = this.host.layer();
     const out: TargetVehicle[] = [];
     const k = 1 - Math.exp(-dt * 8);
     for (const [id, s] of this.seen) {
       if (now - s.at > STALE_MS) { this.seen.delete(id); continue; }
-      s.position = [s.position[0] + (s.goal[0] - s.position[0]) * k, s.position[1] + (s.goal[1] - s.position[1]) * k];
+      const ahead = s.parked ? 0 : s.speed * Math.min(COAST_S, (now - s.at) / 1000);
+      const cos = Math.max(0.05, Math.cos(s.goal[1] * Math.PI / 180));
+      const goal: Position = [
+        s.goal[0] + Math.sin(s.goalHeading) * ahead / (METERS_PER_DEGREE * cos),
+        s.goal[1] + Math.cos(s.goalHeading) * ahead / METERS_PER_DEGREE,
+      ];
+      s.position = [s.position[0] + (goal[0] - s.position[0]) * k, s.position[1] + (goal[1] - s.position[1]) * k];
       let turn = (s.goalHeading - s.heading) % (Math.PI * 2);
       if (turn > Math.PI) turn -= Math.PI * 2;
       if (turn < -Math.PI) turn += Math.PI * 2;
