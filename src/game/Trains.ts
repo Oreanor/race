@@ -71,7 +71,8 @@ export class RailNetwork {
   }
 }
 
-export type CarPose = { trainId: string; index: number; kind: TrackKind; front: Position; back: Position };
+/** Index identifies the same car in either direction. Front and back follow the direction of travel. */
+export type CarPose = { trainId: string; index: number; kind: TrackKind; reversed: boolean; front: Position; back: Position };
 
 type Train = {
   id: string;
@@ -85,6 +86,7 @@ type Train = {
   cars: number;
   /** each car's own length (the models differ) */
   lengths: number[];
+  reversed: boolean;
   gap: number;
   maxSpeed: number;
   deadEnd: boolean;
@@ -178,24 +180,28 @@ export class TrainTraffic {
   }
 
   private turnBack(train: Train) {
-    const length = this.length(train);
     const total = train.cum[train.cum.length - 1];
+    const tail = train.head - this.length(train);
     train.path.reverse();
-    this.rebuild(train);
-    train.head = Math.min(total, total - (train.head - length));
+    train.points.reverse();
+    train.cum = train.cum.reverse().map((distance) => total - distance);
+    train.head = Math.min(total, total - tail);
+    train.reversed = !train.reversed;
     train.deadEnd = false;
     train.stoppedFor = 0;
     train.speed = 0;
   }
 
-  /** Every car of a train: front and back on the track. */
+  /** Every car of a train in travel order, from the leading car to the tail. */
   poses(): CarPose[] {
     const out: CarPose[] = [];
     for (const train of this.trains) {
+      let front = train.head;
       for (let i = 0; i < train.cars; i++) {
-        let front = train.head;
-        for (let k = 0; k < i; k++) front -= train.lengths[k] + train.gap;
-        out.push({ trainId: train.id, index: i, kind: train.kind, front: this.at(train, front), back: this.at(train, front - train.lengths[i]) });
+        const index = train.reversed ? train.cars - 1 - i : i;
+        const back = front - train.lengths[index];
+        out.push({ trainId: train.id, index, kind: train.kind, reversed: train.reversed, front: this.at(train, front), back: this.at(train, back) });
+        front = back - train.gap;
       }
     }
     return out;
@@ -287,7 +293,7 @@ export class TrainTraffic {
     const cars = spec.cars[0] + Math.floor(Math.random() * (spec.cars[1] - spec.cars[0] + 1));
     const train: Train = {
       id: `${kind}-${++this.serial}`, kind, path: [start.id, second], points: [], cum: [], head: 0, speed: spec.maxSpeed * 0.6,
-      cars, lengths: [], gap: spec.gap, maxSpeed: spec.maxSpeed, deadEnd: false, stoppedFor: 0, hazedFor: 0,
+      cars, lengths: [], reversed: false, gap: spec.gap, maxSpeed: spec.maxSpeed, deadEnd: false, stoppedFor: 0, hazedFor: 0,
     };
     train.lengths = Array.from({ length: cars }, () => spec.carLength);
     this.syncLengths(train);

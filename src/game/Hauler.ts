@@ -31,8 +31,8 @@ export type Haul = {
   at: number; from: Position; fromHeading: number; fromUp: number;
   /** wall: the hook (absolute height), and where we start reeling from */
   hookAlt?: number; self?: Position; selfAlt?: number;
-  /** train: which one, the rope's length (m) and whether we reeled in already */
-  trainId?: string; rope?: number; ropeFrom?: number; reeled?: boolean;
+  /** Train and direction at hooking, rope length (m), and whether we reeled in already. */
+  trainId?: string; trainReversed?: boolean; rope?: number; ropeFrom?: number; reeled?: boolean;
   /** coins: the ones on the hook and where each lay */
   coins?: { id: string; start: Position }[];
   /** hooked car fighting the winch: first moment the rope hit full stretch */
@@ -165,7 +165,7 @@ export class Hauler {
     }
     // a train car by the aim: the hook takes it, and the train takes us
     if (!best) {
-      let hit: { trainId: string; at: Position; d: number } | null = null;
+      let hit: { trainId: string; reversed: boolean; at: Position; d: number } | null = null;
       const kx = METERS_PER_DEGREE * Math.cos(point[1] * Math.PI / 180), ky = METERS_PER_DEGREE;
       for (const car of this.host.trainTraffic.poses()) {
         const ax = (car.back[0] - point[0]) * kx, ay = (car.back[1] - point[1]) * ky;
@@ -174,10 +174,10 @@ export class Hauler {
         const tt = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
         const cx = ax + dx * tt, cy = ay + dy * tt, d = Math.hypot(cx, cy);
         const at: Position = [point[0] + cx / kx, point[1] + cy / ky];
-        if (d < 3 && (!hit || d < hit.d) && metersBetween(nose, at) <= HAUL_REACH_M) hit = { trainId: car.trainId, at, d };
+        if (d < 3 && (!hit || d < hit.d) && metersBetween(nose, at) <= HAUL_REACH_M) hit = { trainId: car.trainId, reversed: car.reversed, at, d };
       }
       if (hit) {
-        this.haul = { id: '', kind: 'train', car: this.host.car, phase: 'fly', at: now, from: hit.at, fromHeading: heading, fromUp: groundUp(hit.at) + 1.4, trainId: hit.trainId };
+        this.haul = { id: '', kind: 'train', car: this.host.car, phase: 'fly', at: now, from: hit.at, fromHeading: heading, fromUp: groundUp(hit.at) + 1.4, trainId: hit.trainId, trainReversed: hit.reversed };
         return;
       }
     }
@@ -206,8 +206,9 @@ export class Hauler {
   private updateTow(haul: Haul, now: number, nose: Position) {
     const layer = this.host.combatLayer;
     const cars = this.host.trainTraffic.poses().filter(car => car.trainId === haul.trainId);
-    if (!cars.length) { this.releaseTrain(); return; }
-    const last = cars.reduce((a, b) => (b.index > a.index ? b : a));
+    const last = cars[cars.length - 1];
+    // Reversing moves the tail to the other end. Let go before the cable crosses the train.
+    if (!last || last.reversed !== haul.trainReversed) { this.releaseTrain(); return; }
     const kx = METERS_PER_DEGREE * Math.cos(last.back[1] * Math.PI / 180), ky = METERS_PER_DEGREE;
     const ex = (last.front[0] - last.back[0]) * kx, ny = (last.front[1] - last.back[1]) * ky;
     const len = Math.hypot(ex, ny) || 1;
@@ -254,11 +255,11 @@ export class Hauler {
 
   /** Off the train's cable: we roll on at the speed it dragged us. */
   private releaseTrain() {
+    if (this.towed) this.host.vehicle.speed = this.towSpeed;
     this.haul = null;
     this.towed = false;
     this.towClock = 0;
     this.host.combatLayer?.setCable(null);
-    this.host.vehicle.speed = this.towSpeed;
     this.towSpeed = 0;
   }
 

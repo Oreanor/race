@@ -13,7 +13,7 @@ export type SoundSceneGame = Pick<GameEngine, 'approachFrom' | 'audio' | 'beacon
 export class SoundScene {
   constructor(private game: SoundSceneGame) {}
 
-  /** trains' lead cars last frame: for their speed (Doppler, clack rate) */
+  /** Locomotive positions last frame, for speed (Doppler, clack rate). */
   trainHeard = new Map<string, { at: number; front: [number, number] }>();
 
   /** Trains run in the menu and while driving; born and retired out of sight. */
@@ -48,19 +48,20 @@ export class SoundScene {
       ...this.game.trafficBots.filter((bot) => !bot.id.startsWith('police') && alive(bot.id)),
       ...this.game.sharedTraffic.drivenBodies().map((body) => ({ id: body.id, position: body.controller.position, controller: body.controller })),
     ].map((bot) => ({ id: bot.id, position: bot.position as [number, number], velocity: velocityOf(bot.controller.speed, bot.controller.heading) }));
-    // trains: the lead car of each, its speed from the last frame
+    // Use the same end of the locomotive in both directions for the sound source.
     const trains = [];
     const seen = new Set<string>();
     for (const car of this.game.trainTraffic.poses()) {
       if (car.index !== 0) continue;
+      const front = car.reversed ? car.back : car.front;
       seen.add(car.trainId);
       const last = this.trainHeard.get(car.trainId);
       const dt = last ? (now - last.at) / 1000 : 0;
       const velocity: [number, number] = last && dt > 0
-        ? [(car.front[0] - last.front[0]) * 111_319.49 * Math.cos(car.front[1] * Math.PI / 180) / dt, (car.front[1] - last.front[1]) * 111_319.49 / dt]
+        ? [(front[0] - last.front[0]) * 111_319.49 * Math.cos(front[1] * Math.PI / 180) / dt, (front[1] - last.front[1]) * 111_319.49 / dt]
         : [0, 0];
-      this.trainHeard.set(car.trainId, { at: now, front: [...car.front] as [number, number] });
-      trains.push({ id: car.trainId, position: [...car.front] as [number, number], velocity, kind: car.kind, vintage: isVintageTrain(car.trainId) });
+      this.trainHeard.set(car.trainId, { at: now, front });
+      trains.push({ id: car.trainId, position: front, velocity, kind: car.kind, vintage: isVintageTrain(car.trainId) });
     }
     for (const id of this.trainHeard.keys()) if (!seen.has(id)) this.trainHeard.delete(id);
     // our own siren while our lights are on

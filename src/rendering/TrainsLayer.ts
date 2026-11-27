@@ -71,7 +71,7 @@ export function isVintageTrain(trainId: string) {
 /** Force every consist vintage (false = mix, ~1 in 3 vintage). */
 const ONLY_VINTAGE = false;
 
-function modelFor(car: CarPose): ModelName {
+function modelFor(car: Pick<CarPose, 'trainId' | 'index' | 'kind'>): ModelName {
   const vintage = isVintageTrain(car.trainId);
   if (car.kind === 'tram') return vintage ? 'tramOld' : 'tram';
   const passenger = hash(car.trainId) < 0.5;
@@ -126,7 +126,7 @@ export function trainsLayer(): MapLayer & {
   carAltitude: (trainId: string, index: number) => number | null;
 } {
   let map: ThreeMap | null = null;
-  /** last drawn height of every car end (trainId:index + f/b) */
+  /** Last drawn height of each physical car end, keyed in the original orientation. */
   let heights = new Map<string, number>();
   const scene = new THREE.Scene();
   let uniforms = standaloneUniforms();
@@ -232,6 +232,7 @@ export function trainsLayer(): MapLayer & {
       // bridge it stays on the deck, under an overpass it stays on the ground
       const seen = new Map<string, number>();
       let ahead = '';
+      let previousTrain = '';
       const ground = (p: Position, key: string) => {
         // a car seen for the first time takes the hint from the car ahead
         const y = terrain ? map?.groundAt(p, heights.get(key) ?? heights.get(ahead) ?? null) ?? 0 : 0;
@@ -242,13 +243,17 @@ export function trainsLayer(): MapLayer & {
       farCounts.clear();
       let boxCount = 0;
       for (const car of cars) {
+        if (car.trainId !== previousTrain) ahead = '';
+        previousTrain = car.trainId;
         const [fx, fz] = toLocal(car.front);
         const [bx, bz] = toLocal(car.back);
         const id = car.trainId + ':' + car.index;
-        ahead = car.trainId + ':' + (car.index - 1) + 'b';
-        const fy = ground(car.front, id + 'f');
-        ahead = id + 'f';
-        const by = ground(car.back, id + 'b');
+        const frontKey = id + (car.reversed ? 'b' : 'f');
+        const backKey = id + (car.reversed ? 'f' : 'b');
+        const fy = ground(car.front, frontKey);
+        ahead = frontKey;
+        const by = ground(car.back, backKey);
+        ahead = backKey;
         const length = Math.hypot(fx - bx, fz - bz) || 1;
         object.position.set((fx + bx) / 2, (fy + by) / 2, (fz + bz) / 2);
         // +z points from the back to the front; tilt with the slope
@@ -300,7 +305,7 @@ export function trainsLayer(): MapLayer & {
     },
     carLength(trainId, index, kind) {
       if (kind !== 'rail' && kind !== 'tram') return null;
-      return models.get(modelFor({ trainId, index, kind, front: [0, 0], back: [0, 0] }))?.length ?? null;
+      return models.get(modelFor({ trainId, index, kind }))?.length ?? null;
     },
     onAdd(nextMap) {
       map = nextMap;

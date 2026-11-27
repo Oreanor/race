@@ -60,20 +60,37 @@ test('switches pick a random fork', () => {
   assert.ok(seen.size >= 2, `switch should fork randomly, got ${[...seen]}`);
 });
 
-test('dead ends reverse', () => {
-  const stub = new RailNetwork();
-  stub.addFeatures([{ geometry: { type: 'LineString', coordinates: line(1500, 2500, 50) }, properties: { class: 'rail', subclass: 'rail' } }]);
-  const traffic = new TrainTraffic(stub, { rail: 1 });
-  const player: [number, number] = [2000 / M, 0.02];
-  let sawDeadEnd = false;
-  let turnedBack = false;
-  for (let t = 0; t < 400; t += 0.1) {
+test('at a dead end all cars reverse in place in the same update', (t) => {
+  t.mock.method(Math, 'random', () => 0);
+  const network = new RailNetwork();
+  const coordinates = [[450, 0], [530, 8], [590, 30], [655, 38], [735, 40]].map(([x, y]) => [x / M, y / M]);
+  network.addFeatures([{ geometry: { type: 'LineString', coordinates }, properties: { class: 'rail', subclass: 'rail' } }]);
+  const traffic = new TrainTraffic(network, { rail: 1 });
+  const lengths = [19, 9, 14, 11];
+  traffic.carLength = (_, index) => lengths[index];
+  const player: [number, number] = [0, 0];
+  traffic.update(0, player, () => true);
+  let before = traffic.poses();
+  assert.deepEqual(before.map((car) => car.index), [0, 1, 2, 3]);
+
+  let turns = 0;
+  for (let frame = 0; frame < 2_000 && turns < 2; frame++) {
     traffic.update(0.1, player, () => false);
-    for (const train of traffic.trains) {
-      if (train.deadEnd) sawDeadEnd = true;
-      if (sawDeadEnd && !train.deadEnd) turnedBack = true;
+    const after = traffic.poses();
+    assert.equal(after.length, before.length);
+    if (after[0].reversed !== before[0].reversed) {
+      assert.equal(traffic.trains[0].speed, 0);
+      for (let i = 0; i < after.length; i++) {
+        const previous = before[before.length - 1 - i];
+        const car = after[i];
+        assert.equal(car.index, previous.index);
+        assert.notEqual(car.reversed, previous.reversed);
+        assert.ok(Math.hypot(car.front[0] - previous.back[0], car.front[1] - previous.back[1]) * M < 1e-6);
+        assert.ok(Math.hypot(car.back[0] - previous.front[0], car.back[1] - previous.front[1]) * M < 1e-6);
+      }
+      turns++;
     }
+    before = after;
   }
-  assert.ok(sawDeadEnd, 'reached a dead end');
-  assert.ok(turnedBack, 'turned back after the dead end');
+  assert.equal(turns, 2, 'the train reaches both ends and turns back');
 });
