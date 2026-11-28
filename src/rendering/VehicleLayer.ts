@@ -88,9 +88,14 @@ const FADE_IN_MS = 600;
 /** Make every own material of `root` see-through for a fade-in; beacons share theirs: left alone. */
 function startFade(root: THREE.Object3D): FadeMat[] {
   const out: FadeMat[] = [];
+  // once per material: a mech's armour is one material on dozens of parts, and taking it a
+  // second time recorded the 0 just set as its opacity — it faded in to nothing
+  const seen = new Set<THREE.Material>();
   root.traverse((child) => {
     if (!(child instanceof THREE.Mesh) || child.userData.beacon) return;
     for (const material of Array.isArray(child.material) ? child.material : [child.material]) {
+      if (seen.has(material)) continue;
+      seen.add(material);
       out.push({ material, transparent: material.transparent, opacity: material.opacity, depthWrite: material.depthWrite });
       material.transparent = true;
       material.opacity = 0;
