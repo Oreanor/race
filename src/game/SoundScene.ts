@@ -4,7 +4,7 @@ import { AMBULANCE_ID, FIRE_TRUCK_ID, POLICE_IDS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type SoundSceneGame = Pick<GameEngine, 'approachFrom' | 'audio' | 'beaconsOn' | 'car' | 'coins' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'fuel' | 'ground' | 'keys' | 'map' | 'mapShown' | 'nitro' | 'paused' | 'settings' | 'sharedTraffic' | 'trafficBots' | 'trainLayer' | 'trainTraffic' | 'vehicle'>;
+export type SoundSceneGame = Pick<GameEngine, 'approachFrom' | 'audio' | 'beaconsOn' | 'car' | 'coins' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'fuel' | 'ground' | 'isMech' | 'keys' | 'map' | 'mapShown' | 'nitro' | 'paused' | 'settings' | 'sharedTraffic' | 'trafficBots' | 'trainLayer' | 'trainTraffic' | 'vehicle'>;
 
 /**
  * The world as heard each frame, and the trains on the real tracks: our engine and tyres,
@@ -72,6 +72,8 @@ export class SoundScene {
     this.game.audio.frame({
       active: this.game.driving && !this.game.paused && !this.game.approachFrom && !this.game.ground.plunge,
       revs: this.game.vehicle.revs,
+      walker: this.game.isMech(),
+      jet: this.game.isMech() ? this.game.vehicle.boost : 0,
       speed: this.game.vehicle.speed,
       throttle: this.game.keys.has('KeyW'),
       boost: this.game.nitro.active && !this.game.fuel.empty,

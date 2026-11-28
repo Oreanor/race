@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, type ReactNode } from 'react';
 import { cars, carPrice, STARTING_CASH, type Car } from '@/config/vehicle.config';
+import { MECH_ID } from '@/game/mech/MechSpec';
 import {
   RACE_FEE, RACE_PRIZE, ARENA_FEE, ARENA_PRIZE, LOAN_LIMIT, LOAN_RATE, CASH_BUNDLE, IMPOUND_REWARD,
   FIRE_WINDOW_COIN, AMBULANCE_VICTIM_COIN, TAXI_PER_KM, BUS_FARE_MIN, BUS_FARE_MAX, BUS_PER_PERSON_KM,
@@ -69,6 +70,7 @@ function copy(lang: Lang): Copy {
       [TAXI_ID]: 'Пассажиры — +' + TAXI_PER_KM + ' за км',
       [BUS_ID]: `Остановки (+${BUS_FARE_MIN}…${BUS_FARE_MAX}) и экскурсии (+${BUS_PER_PERSON_KM} за человеко-км)`,
       [BATMOBILE_ID]: 'Оружие, охота за разыскиваемыми, трос (ПКМ)',
+      [MECH_ID]: 'Шагает (WASD), кабина за курсором: пулемёты (ЛКМ), залп ракет (ПКМ)',
       police: 'Мигалки (F), охота за разыскиваемыми',
     },
     guns: 'Оружие',
@@ -111,6 +113,7 @@ function copy(lang: Lang): Copy {
       [TAXI_ID]: 'Passageiros — +' + TAXI_PER_KM + ' por km',
       [BUS_ID]: `Paragens (+${BUS_FARE_MIN}…${BUS_FARE_MAX}) e excursões (+${BUS_PER_PERSON_KM} por pessoa·km)`,
       [BATMOBILE_ID]: 'Armas, caça aos procurados, cabo (RMB)',
+      [MECH_ID]: 'Anda (WASD), a cabine segue o cursor: metralhadoras (LMB), salva de foguetes (RMB)',
       police: 'Luzes (F), caça aos procurados',
     },
     guns: 'Armas',
@@ -153,6 +156,7 @@ function copy(lang: Lang): Copy {
       [TAXI_ID]: 'Passenger fares — +' + TAXI_PER_KM + ' per km',
       [BUS_ID]: `Bus stops (+${BUS_FARE_MIN}…${BUS_FARE_MAX}) and tours (+${BUS_PER_PERSON_KM} per person·km)`,
       [BATMOBILE_ID]: 'Guns, wanted hunts, cable (RMB)',
+      [MECH_ID]: 'Walks (WASD), the cabin follows the cursor: machine guns (LMB), rocket salvo (RMB)',
       police: 'Police lights (F), wanted hunts',
     },
     guns: 'Guns',
@@ -204,7 +208,7 @@ export default function RulesDialog({ onClose }: { onClose: () => void }) {
                       <td className="rules-car">{car.name}</td>
                       <td><Price value={carPrice(car)} /></td>
                       <td>{formatNumber(Math.round(car.maxSpeed * 3.6))}</td>
-                      <td>{formatNumber(Math.round(100 / 3.6 / car.acceleration * 10) / 10)}</td>
+                      <td>{car.id === MECH_ID ? '—' : formatNumber(Math.round(100 / 3.6 / car.acceleration * 10) / 10)}</td>
                       <td>{formatNumber(car.engine)} L</td>
                       <td className="rules-special">{specialOf(car, c)}</td>
                     </tr>

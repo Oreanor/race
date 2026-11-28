@@ -1,3 +1,5 @@
+import type { MechLoadout } from './mech/MechSpec.ts';
+
 /** Progress: survives a reload and a return to the intro (money, garage, last spot). */
 export type GameSave = {
   money: number;
@@ -17,6 +19,24 @@ export type GameSave = {
 };
 
 const STORE = 'cityRider.save';
+/** the mech's parts, kept on their own (upgrades bought stay fitted) */
+const MECH_STORE = 'cityRider.mech';
+
+export function loadMechLoadout(): Partial<MechLoadout> | null {
+  try {
+    const raw = localStorage.getItem(MECH_STORE);
+    const data = raw ? JSON.parse(raw) as Partial<MechLoadout> : null;
+    return data && typeof data === 'object' ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeMechLoadout(loadout: MechLoadout) {
+  try {
+    localStorage.setItem(MECH_STORE, JSON.stringify(loadout));
+  } catch { /* private mode: this session only */ }
+}
 
 export function loadSave(): GameSave | null {
   try {
@@ -37,6 +57,7 @@ export function wipeProgress() {
   try {
     localStorage.removeItem(STORE);
     localStorage.removeItem('cityRider.bounty');
+    localStorage.removeItem(MECH_STORE);
   } catch { /* private mode: nothing stored */ }
 }
 

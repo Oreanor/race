@@ -100,6 +100,9 @@ export class ThreeMarker {
 /** how long a change of time of day takes (ms) */
 const TIME_ROLL_MS = 1000;
 
+/** Headlights not on a car's nose: turned to `heading`, `forward` and `up` metres from the car's point, aimed `dip` rad down, `spread` apart (half). */
+export type FocusLamps = { heading: number; forward: number; up: number; dip: number; spread?: number };
+
 export class ThreeMap {
   perfMonitor: PerfMonitor | null = null;
   private updateCpuMs = 0;
@@ -173,7 +176,7 @@ export class ThreeMap {
   private readonly headFwd = new THREE.Vector3();
   private readonly headUp = new THREE.Vector3();
   /** player car (lng/lat, altitude m) for the see-through buildings in front of it */
-  private focusCar: { at: [number, number]; altitude: number; heading: number; pitch: number } | null = null;
+  private focusCar: { at: [number, number]; altitude: number; heading: number; pitch: number; lamps?: FocusLamps } | null = null;
   /** first-frame shader compile so the opening lap does not hitch on program link */
   private programsWarmed = false;
   private gpuWarmQueue: THREE.Mesh[] = [];
@@ -628,12 +631,13 @@ export class ThreeMap {
   }
 
   /** Where the player car is; buildings between it and the camera become see-through. Null turns it off. */
-  setFocusCar(at: [number, number] | null, altitude = 0, heading = 0, pitch = 0) {
-    this.focusCar = at ? { at: [...at], altitude, heading, pitch } : null;
+  /** `lamps`: headlights mounted elsewhere than a car's nose (the mech's turning cabin) */
+  setFocusCar(at: [number, number] | null, altitude = 0, heading = 0, pitch = 0, lamps?: FocusLamps) {
+    this.focusCar = at ? { at: [...at], altitude, heading, pitch, lamps } : null;
   }
 
-  /** First building hit along a shot (like CityBuildings.shoot); `mark` leaves a bullet hole. */
-  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false): { point: [number, number]; altitude: number; glass?: boolean } | null {
+  /** First building hit along a shot (like CityBuildings.shoot); `mark` leaves a bullet hole, `holeScale` times the usual size. */
+  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1): { point: [number, number]; altitude: number; glass?: boolean } | null {
     const exaggeration = this.exaggeration;
     const hit = this.world.raycastBuildings(from, fromAlt, to, toAlt, exaggeration);
     // a tree or street lamp in front of the wall takes the bullet and goes down
@@ -659,7 +663,7 @@ export class ThreeMap {
       }
       return { point: prop.point, altitude: prop.altitude };
     }
-    if (hit && mark) this.addHole(hit.point, hit.altitude, hit.normal);
+    if (hit && mark) this.addHole(hit.point, hit.altitude, hit.normal, holeScale);
     return hit ? { point: hit.point, altitude: hit.altitude } : null;
   }
 
@@ -737,13 +741,13 @@ export class ThreeMap {
   }
 
   /** A bullet mark on the ground; the drive height is already the top of the pavement. */
-  markGround(point: [number, number], altitude: number) {
-    this.addHole(point, altitude + 0.06, [0, 1, 0]);
+  markGround(point: [number, number], altitude: number, scale = 1) {
+    this.addHole(point, altitude + 0.06, [0, 1, 0], scale);
   }
 
-  private addHole(at: [number, number], altitude: number, normal: [number, number, number]) {
+  private addHole(at: [number, number], altitude: number, normal: [number, number, number], scale = 1) {
     // its own size, kept for good (from its index it changed on every shot once the oldest went)
-    this.holes.push({ at: [...at], altitude, normal, size: 0.8 + Math.random() * 0.2 });
+    this.holes.push({ at: [...at], altitude, normal, size: (0.8 + Math.random() * 0.2) * scale });
     if (this.holes.length > MAX_HOLES) this.holes.shift(); // the oldest hole goes
     if (Math.abs(normal[1]) < 0.5) this.addBrokenPane(at, altitude);
     this.holesDirty = true;
@@ -1169,16 +1173,23 @@ export class ThreeMap {
       const c = this.focusCar.at;
       this.uniforms.uCar.value.set((mercatorX01(c[0]) - this.origin.x01) / perMeter, this.focusCar.altitude, (mercatorY01(c[1]) - this.origin.y01) / perMeter);
       // headlights: from the car's nose, aimed a little down the road
-      const h = this.focusCar.heading;
+      const lamps = this.focusCar.lamps;
+      const h = lamps?.heading ?? this.focusCar.heading;
       // the nose tilts with the car (ramps, hills, jumps), the beams with it
-      const p = this.focusCar.pitch;
+      const p = lamps ? -lamps.dip : this.focusCar.pitch;
       const cp = Math.cos(p), sp = Math.sin(p);
       this.headFlat.set(Math.sin(h), 0, -Math.cos(h));
       this.headFwd.copy(this.headFlat).multiplyScalar(cp).y += sp;
       this.headUp.copy(this.headFlat).multiplyScalar(-sp).y += cp;
-      this.uniforms.uHeadPos.value.copy(this.uniforms.uCar.value).addScaledVector(this.headFwd, 2.0).addScaledVector(this.headUp, 0.72);
-      this.uniforms.uHeadDir.value.copy(this.headFwd).addScaledVector(this.headUp, -0.1).normalize();
-      this.uniforms.uHeadSide.value.set(Math.cos(h), 0, Math.sin(h)).multiplyScalar(0.62);
+      if (lamps) {
+        this.uniforms.uHeadPos.value.copy(this.uniforms.uCar.value).addScaledVector(this.headFlat, lamps.forward);
+        this.uniforms.uHeadPos.value.y += lamps.up;
+        this.uniforms.uHeadDir.value.copy(this.headFwd).normalize();
+      } else {
+        this.uniforms.uHeadPos.value.copy(this.uniforms.uCar.value).addScaledVector(this.headFwd, 2.0).addScaledVector(this.headUp, 0.72);
+        this.uniforms.uHeadDir.value.copy(this.headFwd).addScaledVector(this.headUp, -0.1).normalize();
+      }
+      this.uniforms.uHeadSide.value.set(Math.cos(h), 0, Math.sin(h)).multiplyScalar(lamps?.spread ?? 0.62);
     }
 
     const gl = this.renderer.getContext() as WebGL2RenderingContext;

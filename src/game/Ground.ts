@@ -7,12 +7,19 @@ import { GRAVITY, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'map' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
+export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
 
 /**
  * Our car against the ground: the wheels planted on the terrain (height, pitch, roll), flying
  * off crests and ramps under gravity, bridge decks, falling into the river, and trains as walls.
  */
+/** the mech's jets: how hard they lift beyond holding it up (m/s²), how fast it may climb (m/s), how high (m) */
+const JET_ACCEL = 9;
+const JET_CLIMB = 7;
+const JET_CEILING = 35;
+/** the mech falls this many times harder than gravity alone would pull it */
+const MECH_FALL = 1.8;
+
 export class Ground {
   constructor(private game: GroundGame) {}
 
@@ -29,6 +36,20 @@ export class Ground {
 
   /** fell in the river: splash → sink → respawn on the nearest shore road */
   plunge: { at: number; waterAlt: number } | null = null;
+
+  /**
+   * The mech's jets pointing down (`lift` 0…1): they push it up, to a climb of a few metres a
+   * second and no higher than JET_CEILING over the ground; gravity and the landing are the
+   * flight's own (plantWheels).
+   */
+  jetLift(dt: number, lift: number) {
+    if (lift <= 0.05 || this.plunge) return;
+    const ground = this.game.map.groundAt(this.game.vehicle.position, this.game.altitude) ?? this.game.altitude;
+    const high = this.game.altitude - ground;
+    const push = high > JET_CEILING ? GRAVITY * 0.9 : GRAVITY + JET_ACCEL;
+    this.climb = Math.min(JET_CLIMB, this.climb + push * lift * dt);
+    if (this.climb > 0) this.airborne = true;
+  }
 
   plantWheels(dt: number, now = performance.now()) {
     const settle = (current: number, target: number) => {
@@ -119,14 +140,16 @@ export class Ground {
       return;
     }
     if (this.airborne) {
-      // flying: gravity only; the nose follows the flight path
-      this.climb -= GRAVITY * dt;
+      // flying: gravity only; the nose follows the flight path (the mech drops like the
+      // thirty tonnes it is, harder than a car, once its jets let go)
+      this.climb -= GRAVITY * (this.game.isMech() ? MECH_FALL : 1) * dt;
       this.game.altitude += this.climb * dt;
       this.game.modelPitch = settle(this.game.modelPitch, clamp(Math.atan2(this.climb, Math.max(4, speed)) * 0.8));
       this.game.modelRoll = settle(this.game.modelRoll, 0);
       if (this.game.altitude <= ground) {
         // touchdown: a thump as hard as the fall (climb is the vertical speed, m/s)
-        if (this.climb < -2) this.game.audio.land(-this.climb / 14);
+        if (this.game.isMech()) this.game.mechTouchdown(-this.climb);
+        else if (this.climb < -2) this.game.audio.land(-this.climb / 14);
         this.game.altitude = ground;
         this.airborne = false;
         this.climb = 0;

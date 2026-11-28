@@ -31,6 +31,10 @@ import {
   loadCar,
 } from './vehicleLayer/carModel.ts';
 import { eastNorth, puffMesh, smokeTexture } from './vehicleLayer/geo.ts';
+import { MECH_ID, resolveLoadout, type MechLoadout } from '@/game/mech/MechSpec';
+import { buildMech } from './mech/mechModel.ts';
+import { MechRig } from './mech/MechRig.ts';
+import { Rockets } from './mech/Rockets.ts';
 import { colorsForBeacon, makeBeacon, makeBox, makeCash, makeCoinInstances } from './vehicleLayer/missionVisuals.ts';
 
 export type { PickupVisual, TargetVehicle, VehicleSceneLayer } from './vehicleLayer/types.ts';
@@ -115,8 +119,8 @@ export function vehicleLayer(
   pitch: () => number,
   roll: () => number,
   status: (text: string) => void,
-  resolveShot: (cam: Position, camAlt: number, ground: Position, groundAlt: number, mark?: boolean) => { point: Position; altitude: number; glass?: boolean } | null = () => null,
-  markGround: (point: Position, altitude: number) => void = () => {},
+  resolveShot: (cam: Position, camAlt: number, ground: Position, groundAlt: number, mark?: boolean, holeScale?: number) => { point: Position; altitude: number; glass?: boolean } | null = () => null,
+  markGround: (point: Position, altitude: number, scale?: number) => void = () => {},
   /** a train car along a shot (from → to): where, and whether it is a vintage one that pays out */
   resolveTrain: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number; vintage: boolean } | null = () => null,
 ): VehicleSceneLayer {
@@ -265,6 +269,15 @@ export function vehicleLayer(
   let tracerUntil = 0;
   let playerFlashUntil = 0;
   let playerFlashing = false;
+  // the mech: its rig while we walk in one, its parts, its rockets in the air, a salvo going out
+  let mech: MechRig | null = null;
+  let mechLoadout: Partial<MechLoadout> | undefined;
+  const rockets = new Rockets(scene);
+  /** the next arm to fire (they take turns), and the tubes of a salvo still to go */
+  let mechArm = 0;
+  let salvo: { next: number; tubes: THREE.Object3D[] } | null = null;
+  let salvoReadyAt = 0;
+  let lastJetFx = 0;
 
   function pickupMaterial(color: string) {
     let material = pickupMaterials.get(color);
@@ -495,7 +508,8 @@ export function vehicleLayer(
   /** set by the game: our bullet hit a target */
   let targetHitHandler: (id: string) => void = () => {};
   let targetDestroyedHandler: (id: string, position: Position, reward?: boolean) => void = () => {};
-  let shotHandler: (kind: 'gun' | 'water') => void = () => {};
+  let shotHandler: (kind: 'gun' | 'water' | 'rocket' | 'launch', at?: Position) => void = () => {};
+  let stompHandler: (strength: number) => void = () => {};
   /** pickups just taken: hop up, spin, fall to the road and vanish */
   const popping: { position: Position; mesh: THREE.Object3D; ground: number | null; born: number; phase: number; instanced: boolean }[] = [];
   let hoodSmokeAt = 0;
@@ -723,8 +737,10 @@ export function vehicleLayer(
 
   function fire(now: number, heading: number, here: Position) {
     const water = currentCar.id === WATER_TRUCK_ID;
+    // the mech's arms take turns: each fires every fireMs, so a shot every half of it
+    const gap = mech ? mech.model.build.arms.fireMs / 2 : water ? 14 : 50;
     // hose drip / guns
-    if (!aim || !map || now - lastShot < (water ? 14 : 50)) return;
+    if (!aim || !map || now - lastShot < gap) return;
     lastShot = now;
     shotHandler(water ? 'water' : 'gun');
     const carAlt = height();
@@ -836,25 +852,36 @@ export function vehicleLayer(
       }
     }
 
-    // 2. Bullets leave the nose — Batmobile: twin guns just aft of the headlights (~2× DPS).
+    // 2. Bullets leave the nose — Batmobile: twin guns just aft of the headlights (~2× DPS);
+    //    the mech: the muzzle of the arm whose turn it is, wherever the cabin has it pointed.
     const bat = currentCar.id === BATMOBILE_ID;
-    const ports = bat
-      ? [
-          { side: -0.58, fwd: currentCar.length * 0.38 },
-          { side: 0.58, fwd: currentCar.length * 0.38 },
-        ]
-      : [{ side: 0, fwd: 1.7 }];
+    const carPort = (side: number, fwd: number): Enu => ({
+      e: Math.sin(heading) * fwd + Math.cos(heading) * side,
+      n: Math.cos(heading) * fwd - Math.sin(heading) * side,
+      u: 0.85,
+    });
+    let ports: Enu[];
+    let damage = targetDamagePerShot;
+    if (mech) {
+      const arm = mechArm;
+      mechArm = 1 - mechArm;
+      mech.kick(arm);
+      ports = [mech.muzzleEnu(mech.model.mgMuzzles[arm], heading)];
+      damage = mech.model.build.arms.damage;
+    } else ports = bat ? [carPort(-0.58, currentCar.length * 0.38), carPort(0.58, currentCar.length * 0.38)] : [carPort(0, 1.7)];
     const baseAimE = aimE, baseAimN = aimN, baseAimU = aimU;
     const baseAimGround = aimGround;
-    const gunUp = 0.85;
+    // the mech's guns are heavier: bigger holes
+    const holeScale = mech ? 2 : 1;
+    // …and twice the sparks, chips, clods and splashes
+    const hitFx = mech ? 2 : 1;
 
     for (const port of ports) {
       let shotE = baseAimE, shotN = baseAimN, shotU = baseAimU;
       const shotGround = baseAimGround;
-      const gunFwd = port.fwd;
-      const gunSide = port.side;
-      const gunEast = Math.sin(heading) * gunFwd + Math.cos(heading) * gunSide;
-      const gunNorth = Math.cos(heading) * gunFwd - Math.sin(heading) * gunSide;
+      const gunEast = port.e;
+      const gunNorth = port.n;
+      const gunUp = port.u;
       const gunAlt = gunUp;
 
       // Spread: farther aim → wider scatter. Averaged randoms keep most shots near centre.
@@ -951,7 +978,7 @@ export function vehicleLayer(
           hitUp = wall.altitude - carAlt;
           wallHit = true;
           glassHit = Boolean(wall.glass);
-          resolveShot(cam.position, cam.altitude, far, farAlt, true);
+          resolveShot(cam.position, cam.altitude, far, farAlt, true, holeScale);
         }
       }
       let trainHit: { vintage: boolean } | null = null;
@@ -973,11 +1000,11 @@ export function vehicleLayer(
         groundHit = true;
         // water takes no mark: it only splashes
         wetHit = map.wetAt(groundMark);
-        if (!wetHit) markGround(groundMark, markAlt);
+        if (!wetHit) markGround(groundMark, markAlt, holeScale);
       }
 
       const end = offsetPosition(here, cam.east + ux * bestT, cam.north + uz * bestT);
-      const muzzleAt: Enu = { e: gunEast + Math.sin(heading) * 0.2, n: gunNorth + Math.cos(heading) * 0.2, u: gunUp };
+      const muzzleAt: Enu = mech ? port : { e: gunEast + Math.sin(heading) * 0.2, n: gunNorth + Math.cos(heading) * 0.2, u: gunUp };
       const endEn = eastNorth(here, end);
       const hitAt: Enu = { e: endEn.east, n: endEn.north, u: hitUp };
       const shotLen = Math.hypot(hitAt.e - muzzleAt.e, hitAt.n - muzzleAt.n, hitAt.u - muzzleAt.u) || 1;
@@ -1020,30 +1047,114 @@ export function vehicleLayer(
         carAlt + hitUp,
       );
       if (remoteHit) {
-        fx.impact(here, hitAt, bounce, now, { scale: 1 });
+        fx.impact(here, hitAt, bounce, now, { scale: hitFx });
         const struck = remotes.get(remoteHit);
         if (remoteHitHandler(remoteHit) && struck) struck.flashUntil = now + 130;
       } else if (hit) {
         targetHitHandler(hit.id);
-        hit.hp = Math.max(0, hit.hp - targetDamagePerShot);
+        hit.hp = Math.max(0, hit.hp - damage);
         if (hit.hp === 0) {
           destroyTarget(hit, now, here, heading);
         } else {
           hit.flashUntil = now + 130;
-          fx.impact(here, hitAt, bounce, now, { scale: 1 });
+          fx.impact(here, hitAt, bounce, now, { scale: hitFx });
         }
       } else if (trainHit) {
-        if (!trainHit.vintage) fx.impact(here, hitAt, bounce, now, { scale: 0.8 });
+        if (!trainHit.vintage) fx.impact(here, hitAt, bounce, now, { scale: 0.8 * hitFx });
       } else if (glassHit) {
         fx.glassShatter(here, hitAt, bounce, now);
       } else if (wetHit) {
-        fx.splash(here, hitAt, { e: 0, n: 0, u: 1 }, now, 0.35);
+        fx.splash(here, hitAt, { e: 0, n: 0, u: 1 }, now, 0.35 * hitFx);
       } else if (wallHit || groundHit) {
         const normal: Enu = groundHit ? { e: bounce.e * 0.4, n: bounce.n * 0.4, u: 1 } : bounce;
         // the ground: paved chips and sparks, grass, earth and sand throw clods; a wall is stone
         const hard = !groundHit || (map?.pavedAt(end) ?? false);
-        fx.impact(here, hitAt, normal, now, { scale: groundHit ? 0.7 : 0.9, material: hard ? 'hard' : 'soil', surface: hard ? 'paved' : map?.surfaceAt(end) });
+        fx.impact(here, hitAt, normal, now, { scale: (groundHit ? 0.7 : 0.9) * hitFx, material: hard ? 'hard' : 'soil', surface: hard ? 'paved' : map?.surfaceAt(end) });
       }
+    }
+  }
+
+  /** A rocket went off: a blast, and every car within its reach hurt (the nearer, the worse). */
+  function rocketBlast(point: Position, altitude: number, on: 'ground' | 'wall' | 'car' | 'air') {
+    if (!map) return;
+    const now = performance.now();
+    const here = vehicle.position, heading = vehicle.heading;
+    const carAlt = height();
+    const shoulders = (mech?.model.build ?? resolveLoadout(mechLoadout)).shoulders;
+    const o = eastNorth(here, point);
+    const at: Enu = { e: o.east, n: o.north, u: altitude - carAlt + 0.3 };
+    fx.altitude = carAlt;
+    // a big one: the fireball, a second burst just after, a ring of dust thrown out low
+    fx.explosion(here, at, 1.6, now, true);
+    fx.explosion(here, { e: at.e + (Math.random() - 0.5) * 1.5, n: at.n + (Math.random() - 0.5) * 1.5, u: at.u + 0.8 }, 1.0, now + 90, false);
+    if (on === 'ground' && !map.wetAt(point)) fx.stomp(here, { e: at.e, n: at.n, u: at.u - 0.3 }, 3.2, now, map.surfaceAt(point));
+    shotHandler('rocket', point);
+    if (on === 'ground') {
+      if (map.wetAt(point)) fx.splash(here, at, { e: 0, n: 0, u: 1 }, now, 1.2);
+      else markGround(point, altitude, 3);
+    }
+    if (on === 'wall') {
+      // the façade takes the mark (and a bank its hit) as from a shot into it
+      const back = offsetPosition(point, -o.east / Math.max(1, Math.hypot(o.east, o.north)) * 2, -o.north / Math.max(1, Math.hypot(o.east, o.north)) * 2);
+      resolveShot(back, altitude, point, altitude, true, 3);
+    }
+    for (const target of targets.values()) {
+      if (target.destroyed) continue;
+      const d = eastNorth(point, target.position);
+      const rel = targetLift(target) + carAlt + 0.8;
+      const reach = Math.hypot(d.east, d.north, Math.max(0, Math.abs(altitude - rel) - 1));
+      if (reach > shoulders.blast) continue;
+      targetHitHandler(target.id);
+      target.hp = Math.max(0, target.hp - Math.round(shoulders.damage * (1 - 0.7 * reach / shoulders.blast)));
+      if (target.hp === 0) destroyTarget(target, now, here, heading);
+      else target.flashUntil = now + 200;
+    }
+    for (const remote of remotes.values()) {
+      const d = eastNorth(point, remote.spec.position);
+      if (Math.hypot(d.east, d.north, remote.spec.altitude + 0.8 - altitude) > shoulders.blast) continue;
+      if (remoteHitHandler(remote.spec.id)) remote.flashUntil = now + 200;
+    }
+  }
+
+  /** RMB in the mech: every tube of both pods, one after another, at the cursor. */
+  function fireSalvo() {
+    const now = performance.now();
+    if (!mech || !aim || salvo || now < salvoReadyAt) return false;
+    salvo = { next: now, tubes: [...mech.model.rocketMuzzles] };
+    return true;
+  }
+
+  function stepSalvo(now: number, here: Position, heading: number, carAlt: number) {
+    if (!salvo) return;
+    if (!mech) { salvo = null; return; }
+    while (salvo.tubes.length && now >= salvo.next) {
+      const tube = salvo.tubes.shift()!;
+      const at = mech.muzzleEnu(tube, heading);
+      // the tube's way, for the flash; the flight itself goes up and over (Rockets)
+      const dir = mech.muzzleDir(tube, heading);
+      // the salvo fans out in the air, each rocket its own side, and meets at the target
+      const fan = salvo.tubes.length / Math.max(1, mech.model.rocketMuzzles.length) * 2 - 1 + (Math.random() - 0.5) * 0.3;
+      let target = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt } : null;
+      if (target && aim && !aim.wall) {
+        // each one comes down a little off the sight, wider the further it flies: a salvo
+        // lands as a spread of hits, not one hole (a wall aim stays a wall aim)
+        const off = eastNorth(here, target.position);
+        const spread = Math.min(6, 1.5 + Math.hypot(off.east, off.north) * 0.04);
+        const a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
+        const position = offsetPosition(target.position, Math.cos(a) * r, Math.sin(a) * r) as Position;
+        target = { position, altitude: map.groundAt(position, target.altitude) ?? target.altitude };
+      }
+      if (target) {
+        rockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, target, now, fan);
+        fx.altitude = carAlt;
+        fx.muzzle(here, at, dir, now);
+        shotHandler('launch');
+      }
+      salvo.next += 90;
+    }
+    if (!salvo.tubes.length) {
+      salvoReadyAt = now + mech.model.build.shoulders.reload;
+      salvo = null;
     }
   }
 
@@ -1124,6 +1235,16 @@ export function vehicleLayer(
   function loadPlayerCar(next: Car, announce: boolean) {
     currentCar = next;
     const token = ++carLoadToken;
+    mech = null;
+    salvo = null;
+    if (next.id === MECH_ID) {
+      // built here from its parts, with its rig: it walks and turns its cabin
+      const model = buildMech(mechLoadout);
+      mech = new MechRig(model);
+      installCarModel(model.root);
+      if (announce) status(t('status.ready'));
+      return;
+    }
     loadCar(next).then((model) => {
       if (disposed || token !== carLoadToken) { disposeObject(model); return; }
       installCarModel(model);
@@ -1205,6 +1326,14 @@ export function vehicleLayer(
     setCar(next) {
       if (next.id === currentCar.id && next.path === currentCar.path) return;
       loadPlayerCar(next, false);
+    },
+    fireRockets: fireSalvo,
+    mechLamps: () => mech?.lamps() ?? null,
+    mechLanded(strength) { mech?.land(strength); },
+    setMechLoadout(loadout) {
+      mechLoadout = loadout ? { ...loadout } : undefined;
+      // in it now: rebuilt with the new parts on the spot
+      if (mech) loadPlayerCar(currentCar, false);
     },
     setTargets,
     setExtraTargets,
@@ -1310,8 +1439,10 @@ export function vehicleLayer(
       popping.push({ position: [...pickup.position] as Position, mesh: pickup.mesh, ground: pickup.ground, born: performance.now(), phase: pickup.phase, instanced: pickup.instanced });
       map?.triggerRepaint();
     },
+    get onStomp() { return stompHandler; },
+    set onStomp(handler: (strength: number) => void) { stompHandler = handler; },
     get onShot() { return shotHandler; },
-    set onShot(handler: (kind: 'gun' | 'water') => void) { shotHandler = handler; },
+    set onShot(handler: (kind: 'gun' | 'water' | 'rocket' | 'launch', at?: Position) => void) { shotHandler = handler; },
     movePickup(id, position) {
       const pickup = pickups.get(id);
       if (!pickup) return;
@@ -1434,6 +1565,48 @@ export function vehicleLayer(
           fx.altitude = height();
           fx.driftDust(here, heading, drift, speed, currentCar.length, now, surface);
         }
+      }
+      if (mech) {
+        const target = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt } : null;
+        const boost = vehicle.boost ?? 0, jetUp = vehicle.jetUp ?? 0;
+        mech.launching = salvo != null;
+        mech.update(dt, here, heading, carAlt, speed, (p, hint) => map.groundAt(p, hint), target, { boost, up: jetUp, night });
+        if (mech.stomp) {
+          const o = eastNorth(here, mech.stomp.position);
+          fx.altitude = carAlt;
+          fx.stomp(here, { e: o.east, n: o.north, u: mech.stomp.altitude - carAlt }, 1.2 + mech.stomp.strength * 0.6, now, map.surfaceAt(mech.stomp.position));
+          // a landing has its own, heavier sound (the game's touchdown): only the dust here
+          if (!mech.stomp.landing) stompHandler(mech.stomp.strength);
+        }
+        // the jets: fire and smoke out of both bells, and dust blown off the ground under them
+        if (boost > 0.08 && now - lastJetFx > 16) {
+          lastJetFx = now;
+          fx.altitude = carAlt;
+          for (let i = 0; i < 2; i++) {
+            const { at, dir } = mech.jetExhaust(i, heading);
+            fx.rocketTrail(here, at, { e: -dir.e, n: -dir.n, u: -dir.u }, now);
+          }
+          const under = map.groundAt(here, carAlt);
+          if (under != null && carAlt - under < 6 && jetUp > 0.4 && Math.random() < 0.35 * boost) {
+            fx.stomp(here, { e: 0, n: 0, u: under - carAlt }, 1.4, now, map.surfaceAt(here));
+          }
+        }
+        stepSalvo(now, here, heading, carAlt);
+      }
+      {
+        rockets.update(dt, now, here, heading, carAlt, {
+          ground: (p, hint) => map.groundAt(p, hint),
+          wall: (from, fromAlt, to, toAlt) => {
+            const train = resolveTrain(from, fromAlt, to, toAlt);
+            if (train) return train;
+            return resolveShot(from, fromAlt, to, toAlt, false);
+          },
+          cars: () => [
+            ...[...targets.values()].filter((target) => !target.destroyed).map((target) => ({ position: target.position, altitude: targetLift(target) + carAlt })),
+            ...[...remotes.values()].map((remote) => ({ position: remote.spec.position, altitude: remote.spec.altitude })),
+          ],
+          explode: rocketBlast,
+        }, fx);
       }
       if (firing) fire(now, heading, here);
       const flashPlayer = now < playerFlashUntil;
@@ -1665,7 +1838,7 @@ export function vehicleLayer(
         finishFlag.rotation.y = Math.sin(now * 0.003) * 0.15;
       }
       // wheels sit a little in from the body's sides
-      tireTracks.update(here, heading, 1, currentCar.length, height(), p => map.groundAt(p), Math.max(0.55, carWidth / 2 - 0.2));
+      if (!mech) tireTracks.update(here, heading, 1, currentCar.length, height(), p => map.groundAt(p), Math.max(0.55, carWidth / 2 - 0.2));
       for (const puff of puffs) {
         if (!puff.active) continue;
         const age = now - puff.born;
@@ -1699,6 +1872,8 @@ export function vehicleLayer(
       root.position.y = staging * (0.025 + 0.018 * Math.sin(now * 0.071) + 0.007 * Math.sin(now * 0.113));
       root.rotation.x = -pitch() + Math.cos(now * 0.073) * staging * 0.003;
       root.rotation.z = roll() + Math.sin(now * 0.055) * staging * 0.004;
+      // the mech stands on its own feet: no tilt of the body with the ground
+      if (mech) { root.position.y = 0; root.rotation.set(0, 0, 0); }
       const matrix = new THREE.Matrix4().makeTranslation(place.x, place.y, place.z).scale(new THREE.Vector3(meters, -meters, meters)).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2)).multiply(new THREE.Matrix4().makeRotationY(-vehicle.heading + Math.PI));
       placement.copy(matrix);
       // camera position in this layer's local frame, for camera-facing particles
@@ -1728,6 +1903,7 @@ export function vehicleLayer(
       disposeObject(scene);
       tracerGeometry.dispose();
       tracerMaterial.dispose();
+      rockets.dispose();
       fx.dispose();
       renderer?.dispose();
     },

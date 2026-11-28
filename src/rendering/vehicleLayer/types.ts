@@ -48,6 +48,16 @@ export type VehicleSceneLayer = MapLayer & {
   /** our engine is on fire (a disabled car): smoke and sparks from the hood, call every frame */
   burnPlayer: () => void;
   setCar: (next: Car) => void;
+  /** the mech: a salvo from the shoulder pods at the cursor; false while reloading or out of the mech */
+  fireRockets: () => boolean;
+  /** the mech came down off its jets (0…1): its knees give */
+  mechLanded: (strength: number) => void;
+  /** the mech's headlamps for the world's light (they turn with its cabin); null out of the mech */
+  mechLamps: () => import('@/world3d/map/ThreeMap').FocusLamps | null;
+  /** the mech's parts (an upgrade); undefined: the stock ones */
+  setMechLoadout: (loadout: Partial<import('@/game/mech/MechSpec').MechLoadout> | undefined) => void;
+  /** a mech's foot came down (for the thud) */
+  onStomp: (strength: number) => void;
   /** our police lights on (flashing) or off */
   setBeacons: (on: boolean) => void;
   setTargets: (vehicles: TargetVehicle[]) => void;
@@ -91,7 +101,7 @@ export type VehicleSceneLayer = MapLayer & {
   /** a pickup just taken: it hops up, spins and falls, then is gone */
   popPickup: (id: string) => void;
   /** each shot of our guns (for its sound) */
-  onShot: (kind: 'gun' | 'water') => void;
+  onShot: (kind: 'gun' | 'water' | 'rocket' | 'launch', at?: Position) => void;
   setMissionBeacons: (beacons: MissionBeaconSpec[]) => void;
   setRaceFinish: (goal: Position | null) => void;
   /** fire call: ignite these existing-façade panes; null clears */

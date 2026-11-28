@@ -23,6 +23,8 @@ export const cars = [
   { id: '01', name: 'Ferrari Diaboro', label: 'Первый характер', path: '/models/car.glb', length: 4.2, yaw: Math.PI/2, color: '#f1a453', acceleration: 16, maxSpeed: 349 / 3.6, mass: 1300, engine: 4.7, fuel: { tank: 45, perKm: 0.18 } },
   { id: '14', name: 'Optimus', label: 'Робот в маскировке', path: '/models/optimus.glb', length: 5.8, yaw: Math.PI/2, color: '#b71c1c', acceleration: 12, maxSpeed: 180 / 3.6, mass: 3800, engine: 14.0, fuel: { tank: 150, perKm: 0.4 } },
   { id: '13', name: 'Mustang GT 2018', label: 'Пятилитровый рык', path: '/models/mustang-2018.glb', length: 4.8, yaw: Math.PI/2, color: '#1a3a6b', acceleration: 13.5, maxSpeed: 250 / 3.6, mass: 1700, engine: 5.0, fuel: { tank: 59, perKm: 0.13 } },
+  // the mech: walks at one pace (MechSpec's chassis sets it), built in code from its parts
+  { id: '30', name: 'Walker Mech', label: 'Шагающий танк', path: 'mech:walker', length: 4.2, yaw: 0, color: '#5a5d52', acceleration: 8, maxSpeed: 20 / 3.6, mass: 32000, engine: 20.0, fuel: { tank: 250, perKm: 0.9 } },
   { id: '05', name: 'Ford GT40', label: 'Победитель Ле-Мана', path: '/models/gt40.glb', length: 4.1, yaw: Math.PI/2, color: '#4a78c2', acceleration: 15, maxSpeed: 300 / 3.6, mass: 1000, engine: 4.7, fuel: { tank: 70, perKm: 0.25 } },
   { id: '06', name: 'Batmobile', label: 'Ночной защитник', path: '/models/batmobile.glb', length: 5.2, yaw: Math.PI/2, color: '#30333a', acceleration: 17, maxSpeed: 320 / 3.6, mass: 2300, engine: 7.0, fuel: { tank: 80, perKm: 0.3 } },
   { id: '11', name: 'McLaren F1 GTR', label: 'Король Ле-Мана 95', path: '/models/mclaren-f1-gtr.glb', length: 4.4, yaw: Math.PI/2, color: '#e8e4da', acceleration: 16.5, maxSpeed: 330 / 3.6, mass: 1050, engine: 6.1, fuel: { tank: 90, perKm: 0.2 } },

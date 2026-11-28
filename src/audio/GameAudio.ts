@@ -39,6 +39,10 @@ export type AudioFrame = {
   engines: HeardCar[];
   /** trains and trams around: the lead car of each */
   trains: (HeardCar & { kind: 'rail' | 'tram'; vintage: boolean })[];
+  /** the mech: no engine hum at all (its steps and jets are its voice) */
+  walker?: boolean;
+  /** the mech's jets, 0 off … 1 full roar */
+  jet?: number;
 };
 
 const SOUND = 343; // m/s
@@ -82,6 +86,7 @@ export class GameAudio {
   private wind: { filter: BiquadFilterNode; gain: GainNode } | null = null;
   private town: { gain: GainNode } | null = null;
   private horn: GainNode | null = null;
+  private jets: { roar: GainNode; roarFilter: BiquadFilterNode; hiss: GainNode } | null = null;
   private sirens = new Map<string, { osc: OscillatorNode; gain: GainNode; pan: StereoPannerNode; kind: 'police' | 'ambulance'; phase: number }>();
   private motors = new Map<string, { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode }>();
   private trainVoices = new Map<string, { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode; clack: number; chuff: number; whistled: boolean; rang: number }>();
@@ -211,6 +216,16 @@ export class GameAudio {
     }
     hf.connect(hg); hg.connect(out);
     this.horn = hg;
+    // the mech's jets: a deep roar of brown noise and a hiss of white over it
+    const roarSrc = this.loop(this.brown!);
+    const rf = ctx.createBiquadFilter(); rf.type = 'lowpass'; rf.frequency.value = 600;
+    const rg = ctx.createGain(); rg.gain.value = 0;
+    roarSrc.connect(rf); rf.connect(rg); rg.connect(out);
+    const hissSrc = this.loop(this.noise!);
+    const sf = ctx.createBiquadFilter(); sf.type = 'bandpass'; sf.frequency.value = 2200; sf.Q.value = 0.6;
+    const sg = ctx.createGain(); sg.gain.value = 0;
+    hissSrc.connect(sf); sf.connect(sg); sg.connect(out);
+    this.jets = { roar: rg, roarFilter: rf, hiss: sg };
   }
 
   private curve(amount: number): Float32Array<ArrayBuffer> {
@@ -245,7 +260,13 @@ export class GameAudio {
       this.boosting = f.boost;
       this.engine.drive.curve = this.curve(f.boost ? 2.2 : 1.3);
     }
-    const engineLevel = (0.09 + (f.throttle ? 0.07 : 0) + clamp(f.revs) * 0.06 + (f.boost ? 0.05 : 0)) * on;
+    const engineLevel = f.walker ? 0 : (0.09 + (f.throttle ? 0.07 : 0) + clamp(f.revs) * 0.06 + (f.boost ? 0.05 : 0)) * on;
+    if (this.jets) {
+      const jet = clamp(f.jet ?? 0);
+      this.jets.roar.gain.setTargetAtTime(jet * 0.55 * on, t, 0.08);
+      this.jets.roarFilter.frequency.setTargetAtTime(350 + jet * 900, t, 0.1);
+      this.jets.hiss.gain.setTargetAtTime(jet * 0.07 * on, t, 0.08);
+    }
     this.engine.gain.gain.setTargetAtTime(engineLevel, t, smooth);
     // ---- tyres: squeal on a big slide at speed
     // a hard corner at speed whimpers (the everyday drift tops out at ~0.42 rad), a real
@@ -535,9 +556,41 @@ export class GameAudio {
     this.burst({ type: 'lowpass', from: 500, to: 120, level: 0.3 * k, length: 1.2, attack: 0.04 });
   }
 
-  /** one shot of our guns (the hose: a soft hiss) */
-  shot(kind: 'gun' | 'water') {
+  /** a mech's foot comes down: a deep thud and a low, heavy clunk of steel; `strength` 0 … 1 */
+  stomp(strength: number) {
+    const s = clamp(strength, 0.2, 1), k = this.nearness;
+    // the weight hitting the ground: a falling sub-bass thump and a dull rumble
+    this.tone(52, 0, 0.38 + s * 0.15, (0.3 + s * 0.3) * k, 'sine', 30);
+    this.burst({ type: 'lowpass', from: 320, to: 50, level: (0.16 + s * 0.2) * k, length: 0.3 });
+    // the leg's steel taking it: a short, low clunk (no ring), a little different every step
+    const tone = 0.9 + Math.random() * 0.2;
+    this.tone(95 * tone, 0, 0.12, 0.1 * s * k, 'square', 70 * tone);
+    this.burst({ type: 'bandpass', from: 420 * tone, to: 260, q: 3, level: 0.07 * s * k, length: 0.12 });
+    // grit under the sole
+    this.burst({ type: 'lowpass', from: 1200, to: 400, level: 0.025 * s * k, length: 0.18, attack: 0.02 });
+  }
+
+  /** the mech landing off its jets: a deep boom, steel ringing, the hydraulics hissing; `strength` 0 … 1 */
+  mechLand(strength: number) {
+    const s = clamp(strength, 0.25, 1), k = this.nearness;
+    this.tone(38, 0, 0.7 + s * 0.4, (0.4 + s * 0.45) * k, 'sine', 22);
+    this.burst({ type: 'lowpass', from: 900, to: 60, level: (0.3 + s * 0.35) * k, length: 0.6 + s * 0.4 });
+    // the plates and the frame ringing out, a few struck bells out of tune with each other
+    // the frame groaning under it: low, heavy, no chime
+    this.tone(72 * (0.95 + Math.random() * 0.1), 0.02, 0.6, 0.12 * s * k, 'square', 48);
+    this.burst({ type: 'bandpass', from: 380, to: 160, q: 2.5, level: 0.16 * s * k, length: 0.45 });
+    // the legs taking the weight: a hydraulic hiss a moment later
+    this.burst({ type: 'bandpass', from: 1600, to: 900, q: 1, level: 0.04 * s * k, length: 0.55, attack: 0.08 });
+  }
+
+  /** one shot of our guns (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */
+  shot(kind: 'gun' | 'water' | 'launch') {
     const k = this.nearness;
+    if (kind === 'launch') {
+      this.burst({ type: 'bandpass', from: 1800, to: 700, q: 0.7, level: 0.16 * k, length: 0.4, attack: 0.01 });
+      this.tone(110, 0, 0.12, 0.08 * k, 'sawtooth', 60);
+      return;
+    }
     if (kind === 'water') {
       this.burst({ type: 'highpass', from: 2500, to: 1800, level: 0.03 * k, length: 0.08 });
       return;

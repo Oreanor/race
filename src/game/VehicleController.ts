@@ -103,6 +103,34 @@ export class VehicleController {
   private braking = false;
   private brakeHeld = false;
   constructor(position: Position, heading:number) { this.position=[...position]; this.heading=heading*Math.PI/180; }
+  /** the mech's back-pack jets: 0 off … 1 full thrust (for the flames and the gait) */
+  boost=0;
+  /** where the jets point: 0 back (they push it along), 1 down (they lift it) */
+  jetUp=0;
+  /**
+   * The mech walks: one steady pace, no run-up — W walks, S backs off at half that; A/D
+   * turn it on the spot as well as on the move. Space lights the back-pack jets: with W
+   * they turn back and push it on to `jet` × the pace, gaining `thrust` m/s² (it slows back
+   * to a walk after them); without W they turn down and lift it (the game does the climb).
+   */
+  walk(dt:number, keys:Set<string>, pace:number, turnRate:number, jet=1, thrust=0) {
+    const forward=Number(keys.has('KeyW'))-Number(keys.has('KeyS'));
+    const jets=keys.has('Space') && thrust>0;
+    const up=jets && forward<=0;
+    this.boost+=((jets?1:0)-this.boost)*(1-Math.exp(-dt*(jets?6:4)));
+    if(jets) this.jetUp+=((up?1:0)-this.jetUp)*(1-Math.exp(-dt*5));
+    if(up) this.speed=Math.sign(this.speed)*Math.max(0, Math.abs(this.speed)-thrust*0.5*dt);
+    else if(jets) this.speed=Math.min(pace*jet, Math.max(this.speed, forward>0?pace:0)+thrust*dt);
+    else if(this.speed>pace && forward>0) this.speed=Math.max(pace, this.speed-thrust*1.4*dt);
+    else if(forward<=0 && this.speed>pace) this.speed=Math.max(0, this.speed-thrust*1.4*dt);
+    else this.speed=forward>0 ? pace : forward<0 ? -pace*0.5 : 0;
+    const steer=Number(keys.has('KeyD'))-Number(keys.has('KeyA'));
+    this.heading+=steer*turnRate*(this.speed>pace*1.2?0.55:1)*dt;
+    this.slip=0; this.launch=0; this.clutched=false; this.throttle=0;
+    this.revs+=((jets?0.95:this.speed===0?0.08:0.4)-this.revs)*(1-Math.exp(-dt*6));
+    const move=this.speed*dt; this.distance+=Math.abs(move);
+    this.position=offsetPosition(this.position,Math.sin(this.heading)*move,Math.cos(this.heading)*move);
+  }
   step(dt:number, keys:Set<string>, config:{maxSpeed:number; reverseSpeed:number; acceleration:number; braking:number; drag:number; handbrake:number; wheelbase:number; scale?:number}) {
     const scale=config.scale??1, maxSpeed=config.maxSpeed*scale, reverseSpeed=config.reverseSpeed*scale, acceleration=config.acceleration*scale, braking=config.braking*scale, drag=config.drag*scale, handbrakeForce=config.handbrake*scale;
     const gas=keys.has('KeyW'), brake=keys.has('KeyS');

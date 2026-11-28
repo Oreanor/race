@@ -1,4 +1,5 @@
 import { cars as carsConfig, vehicleConfig, type Car } from '@/config/vehicle.config';
+import { MECH_ID } from '../mech/MechSpec.ts';
 import { HIT_DAMAGE, NET_HZ, TRAFFIC_MAX, type TrafficCar } from '@/net/protocol';
 import type { TargetVehicle, VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { advanceTrafficBot, backOff, createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
@@ -37,7 +38,7 @@ const PARK_FAR = 700;
 /** about one kerb spot in three has a car */
 const PARK_SHARE = 0.35;
 /** police and other people's mission cars never stand parked */
-const NOT_PARKED = new Set(['09', '16', '14']);
+const NOT_PARKED = new Set(['09', '16', '14', MECH_ID]);
 
 /** Stable 0..1 from a spot id. */
 const spotHash = (text: string) => {
@@ -395,7 +396,9 @@ export class SharedTraffic {
     // a new car now and then, out of sight down some road
     if (this.driven.length < COUNT && now >= this.spawnAt) {
       this.spawnAt = now + 600;
-      const car = carsConfig[Math.floor(Math.random() * carsConfig.length)];
+      // the mech walks only under a player: never as traffic
+      const drivable = carsConfig.filter((c) => c.id !== MECH_ID);
+      const car = drivable[Math.floor(Math.random() * drivable.length)];
       const taken = new Set<string>();
       const bot = createTrafficBot(`${me}:t${this.serial++}`, car.name, car, this.host.network, here, this.host.vehicle.heading, taken, 'explore', Math.floor(Math.random() * 1e6), SPAWN);
       // no road found: it would sit on top of us

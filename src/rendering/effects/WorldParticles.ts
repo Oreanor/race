@@ -723,6 +723,32 @@ export class WorldParticles {
     }
   }
 
+  /**
+   * A rocket's exhaust, one frame of it at its tail: a short flame and a puff of grey
+   * smoke that hangs in the air where it was left, so the flight draws a trail.
+   * `dir` is the way the rocket flies (unit).
+   */
+  rocketTrail(here: Position, at: Enu, dir: Enu, now: number) {
+    this.add(here, at, { kind: 'flame', ve: -dir.e * 6, vn: -dir.n * 6, vu: -dir.u * 6, life: rand(40, 70), size0: rand(0.28, 0.38), size1: 0.12, drag: 4, gravity: 0, stretch: 0.03 }, now);
+    this.add(here, { e: at.e + rand(-0.06, 0.06), n: at.n + rand(-0.06, 0.06), u: at.u + rand(-0.06, 0.06) }, {
+      kind: 'smoke', tint: [0.4, 0.4, 0.39], ve: rand(-0.3, 0.3) - dir.e * 0.8, vn: rand(-0.3, 0.3) - dir.n * 0.8, vu: rand(0.1, 0.5),
+      life: rand(1600, 2600), size0: rand(0.3, 0.45), size1: rand(1.6, 2.4), drag: 1.4, gravity: -0.15, stretch: 0,
+    }, now);
+  }
+
+  /** A mech's foot coming down: a ring of dust thrown out low round the sole. */
+  stomp(here: Position, at: Enu, size: number, now: number, surface: Surface = 'paved') {
+    const colors = SURFACE_FX[surface];
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2 + rand(0, 0.6);
+      const out = rand(1.2, 2.4);
+      this.add(here, { e: at.e + Math.cos(a) * size * 0.5, n: at.n + Math.sin(a) * size * 0.5, u: at.u + 0.1 }, {
+        kind: 'dust', tint: colors.dust, ve: Math.cos(a) * out, vn: Math.sin(a) * out, vu: rand(0.2, 0.6),
+        life: rand(700, 1200), size0: rand(0.35, 0.5) * size, size1: rand(1.1, 1.6) * size, drag: 2.6, gravity: -0.1, stretch: 0,
+      }, now);
+    }
+  }
+
   /** Black smoke pouring out of a burning window (slightly outward + up). Kept light for FPS. */
   windowSmoke(here: Position, at: Enu, outward: { e: number; n: number }, now: number) {
     this.add(here, { e: at.e + rand(-0.1, 0.1), n: at.n + rand(-0.1, 0.1), u: at.u + rand(0, 0.1) }, {

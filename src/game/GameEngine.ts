@@ -55,6 +55,8 @@ import { kilometres, nearestHub } from './Travel.ts';
 import { BOUNTY_RANGE_KM, saveBounty } from './Bounty.ts';
 import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
+import { MECH_ID, resolveLoadout, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
 
 /** a tow, a ticket, a respawn: the ground this far (m) round the arrival must be in first */
@@ -64,7 +66,7 @@ const WALL_COIN_KMH = 100;
 /** …when the wall takes at least this much of the speed (m/s, ~40 km/h): a hit, not a graze */
 const WALL_COIN_HIT = 11;
 /** never a race / arena rival: the police, the emergency and work vehicles, the robot, the monster truck */
-const RIVAL_EXCLUDED = new Set(['09', '16', '21', '18', '19', '20', '14', '03']);
+const RIVAL_EXCLUDED = new Set(['09', '16', '21', '18', '19', '20', '14', '03', MECH_ID]);
 /** The camera as last left, within its limits; null if none was kept (or it is unreadable). */
 function savedCamera(): { distance: number; pitch: number; orbit: number } | null {
   try {
@@ -143,6 +145,11 @@ export class GameEngine {
   cleanups: (() => void)[] = [];
 
   car: Car;
+  /** the mech's parts (chassis, cabin, arms, shoulder pods): swapped one at a time as upgrades */
+  mechLoadout: MechLoadout = (() => {
+    const parts = resolveLoadout(loadMechLoadout() ?? undefined);
+    return { chassis: parts.chassis.id, cabin: parts.cabin.id, arms: parts.arms.id, shoulders: parts.shoulders.id };
+  })();
   combatLayer: VehicleSceneLayer | null = null;
   syncedAt: [number, number] | null = null;
   fps = 0;
@@ -414,12 +421,12 @@ export class GameEngine {
         () => this.modelPitch,
         () => this.modelRoll,
         (text) => this.say(text),
-        (cam, camAlt, ground, groundAlt, mark) => {
-          const hit = this.map.raycastBuildings(cam, camAlt, ground, groundAlt, mark);
+        (cam, camAlt, ground, groundAlt, mark, holeScale) => {
+          const hit = this.map.raycastBuildings(cam, camAlt, ground, groundAlt, mark, holeScale);
           if (mark && hit) this.crime.bankShot(hit.point);
           return hit;
         },
-        (point, altitude) => this.map.markGround(point, altitude),
+        (point, altitude, scale) => this.map.markGround(point, altitude, scale),
         (from, fromAlt, to, toAlt) => this.ground.trainShot(from, fromAlt, to, toAlt),
       );
       this.combatLayer.onRemoteHit = (id) => this.players.shot(id);
@@ -430,7 +437,16 @@ export class GameEngine {
       this.combatLayer.onTrainCoin = (point, altitude) => this.coins.trainCoin(point, altitude);
       this.combatLayer.onShotCoins = (from, fromAlt, to, toAlt) => this.coins.shotCollectCoins(from, fromAlt, to, toAlt);
       this.combatLayer.onFireWindowOut = (left) => this.jobs.onFireWindowOut(left);
-      this.combatLayer.onShot = (kind) => this.audio.shot(kind);
+      this.combatLayer.onShot = (kind, at) => {
+        if (kind === 'rocket') this.audio.explosion(at ?? null);
+        else this.audio.shot(kind);
+      };
+      this.combatLayer.onStomp = (strength) => {
+        this.audio.stomp(strength);
+        // every step of thirty tonnes nudges the camera a little
+        this.shake = Math.max(this.shake, 0.1 * strength);
+      };
+      this.combatLayer.setMechLoadout(this.mechLoadout);
       this.combatLayer.onTargetDestroyed = (id, position, reward = true) => {
         this.audio.explosion(position);
         if (reward) this.coins.dropCoins(position);
@@ -521,6 +537,17 @@ export class GameEngine {
           this.aimHud(x, y, true, false);
           return;
         }
+        // the mech: right click sends a salvo from the shoulder pods at the cursor
+        if (this.isMech()) {
+          const bounds = el.getBoundingClientRect();
+          const x = e.clientX - bounds.left;
+          const y = e.clientY - bounds.top;
+          this.aimScreen = [x, y];
+          this.updateAim();
+          this.combatLayer?.fireRockets();
+          this.aimHud(x, y, true, false);
+          return;
+        }
         this.dragging = true;
         el.setPointerCapture(e.pointerId);
         return;
@@ -573,6 +600,12 @@ export class GameEngine {
           this.aimHud(x, y, true, true);
         }
       }
+      // the mech's cabin follows the cursor all the time, not only while firing
+      if (this.isMech() && this.lookPointer == null && !this.dragging) {
+        this.aimScreen = [x, y];
+        this.updateAim();
+        this.aimHud(x, y, true, false);
+      }
       if (this.dragging) {
         this.orbit += e.movementX * 0.22 * this.settings.sensitivity;
         this.pitch = Math.max(cameraConfig.minPitch, Math.min(cameraConfig.maxPitch, this.pitch - e.movementY * 0.12 * this.settings.sensitivity));
@@ -604,9 +637,14 @@ export class GameEngine {
   }
 
   stopGun() {
-    this.aimScreen = null;
     this.aimingFire = false;
     this.combatLayer?.setFiring(false);
+    // the mech keeps its sight on the cursor when the trigger is let go (not on the map)
+    if (this.isMech() && this.driving && this.aimScreen && !this.overviewTarget) {
+      this.aimHud(this.aimScreen[0], this.aimScreen[1], true, false);
+      return;
+    }
+    this.aimScreen = null;
     this.combatLayer?.setAim(null);
     this.aimHud(0, 0, false, false);
   }
@@ -649,6 +687,26 @@ export class GameEngine {
   /** Police cruisers and the Batmobile — wanted hunts. */
   canHuntBounty(id = this.car.id) { return BOUNTY_CAR_IDS.has(id); }
   isFireTruck(id = this.car.id) { return id === FIRE_TRUCK_ID; }
+  /** Fit a part to the mech (an upgrade): kept, and swapped on the spot if we are in it. */
+  setMechPart(slot: MechSlot, id: string) {
+    this.mechLoadout = { ...this.mechLoadout, [slot]: id };
+    const parts = resolveLoadout(this.mechLoadout);
+    this.mechLoadout = { chassis: parts.chassis.id, cabin: parts.cabin.id, arms: parts.arms.id, shoulders: parts.shoulders.id };
+    writeMechLoadout(this.mechLoadout);
+    this.combatLayer?.setMechLoadout(this.mechLoadout);
+  }
+  /** the camera's shake (a mech's steps and landings), 0 still … 1 hard; dies away */
+  shake = 0;
+
+  /** The mech came down from its jets at `impact` m/s: a heavy clang, the camera shakes, it squats. */
+  mechTouchdown(impact: number) {
+    const s = Math.min(1, Math.max(0.25, impact / 14));
+    this.audio.mechLand(s);
+    this.shake = Math.max(this.shake, 0.35 + 0.65 * s);
+    this.combatLayer?.mechLanded(s);
+  }
+  /** the walking mech: WASD walks it, the cabin follows the cursor, RMB fires its rockets */
+  isMech(id = this.car.id) { return id === MECH_ID; }
   isHauler(id = this.car.id) { return id === HAULER_ID; }
   /** Howler + Batmobile: throw / yank / release the cable. */
   private canCable(id = this.car.id) { return canCable(id); }
@@ -1320,7 +1378,7 @@ export class GameEngine {
     // single car nosed into a house (car burns — house does not)
     const intoHouse = cars === 1 && canHouse && roll(0xc2) < 0.4;
     const choices = carsConfig.filter((car) =>
-      car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== AMBULANCE_ID && !POLICE_IDS.has(car.id));
+      car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== AMBULANCE_ID && car.id !== MECH_ID && !POLICE_IDS.has(car.id));
     const baseHeading = this.vehicle.heading + ((seed & 1) ? Math.PI / 2 : -Math.PI / 2);
     const bots: { bot: TrafficBot; overturned: boolean; burning: boolean }[] = [];
     for (let i = 0; i < cars; i++) {
@@ -1676,7 +1734,7 @@ export class GameEngine {
     this.map.setStreamCalm(true);
     this.map.setScreenStream(false);
     this.map.jumpTo(view);
-    this.map.setFocusCar(this.renderVehicle.position, this.altitude, this.renderVehicle.heading, this.modelPitch);
+    this.map.setFocusCar(this.renderVehicle.position, this.altitude, this.renderVehicle.heading, this.modelPitch, this.combatLayer?.mechLamps() ?? undefined);
     if (raw >= 1) {
       this.approachFrom = null;
       this.onApproach(false);
@@ -1717,7 +1775,11 @@ export class GameEngine {
         const held = this.nitro.active || !this.keys.has('Space') ? this.keys : new Set([...this.keys].filter(key => key !== 'Space'));
         const driveKeys = this.fuel.empty ? new Set([...held].filter(key => !NO_FUEL_KEYS.has(key))) : held;
         const travelled = this.vehicle.distance;
-        this.vehicle.step(1 / 60, driveKeys, { ...vehicleConfig, acceleration: this.car.acceleration, maxSpeed: this.car.maxSpeed });
+        if (this.isMech()) {
+          const legs = resolveLoadout(this.mechLoadout).chassis;
+          this.vehicle.walk(1 / 60, driveKeys, legs.speed, legs.turnRate, legs.jet, legs.thrust);
+          this.ground.jetLift(1 / 60, driveKeys.has('Space') ? this.vehicle.boost * this.vehicle.jetUp : 0);
+        } else this.vehicle.step(1 / 60, driveKeys, { ...vehicleConfig, acceleration: this.car.acceleration, maxSpeed: this.car.maxSpeed });
         if (gridded || this.hauler.hangAltitude != null || this.hauler.towed || this.ground.plunge) {
           // on the grid: revs may build (clutch launch), the car stays put; on the cable it hangs
           this.vehicle.position = previous;
@@ -1746,12 +1808,18 @@ export class GameEngine {
                 this.map.world.buildingsNear(this.vehicle.position, 260, this.map.exaggeration),
               );
             }
-            if (knocked.slowKmh > 0 && this.car.id !== BATMOBILE_ID) {
+            if (knocked.slowKmh > 0 && this.car.id !== BATMOBILE_ID && !this.isMech()) {
               // tree/shelter −50, bollard/bin/dumpster −10 — Batmobile shrugs it off
               const hit = knocked.slowKmh / 3.6;
               this.vehicle.speed = Math.sign(this.vehicle.speed) * Math.max(0, Math.abs(this.vehicle.speed) - hit);
             }
           }
+        }
+        // the mech on its jets: walls still stop it (over a roof they are below it), water does not
+        if (!this.ground.plunge && this.ground.airborne && this.isMech()) {
+          const building = this.collisions.resolve(previous, this.vehicle.position, this.vehicle.heading, 1, this.altitude);
+          if (building.stopped) { this.vehicle.position = building.position; this.vehicle.speed = 0; }
+          else if (building.slid) this.vehicle.position = building.position;
         }
         // airborne: let the car fly into the river; water only stops surface driving
         if (!this.ground.plunge && !this.ground.airborne) {
@@ -1891,8 +1959,16 @@ export class GameEngine {
         this.map.setScreenStream(false);
       }
       if (this.overview <= 0.4 && this.overviewTarget <= 0 && this.mapViewUi) this.setMapViewUi(false);
+      if (this.shake > 0.005 && this.overview < 0.05) {
+        // a short rattle: the view jolts in pitch, turn and a little sideways, fading fast
+        const k = this.shake * this.shake;
+        pitchNow += (Math.random() - 0.5) * 2.4 * k;
+        bearingNow += (Math.random() - 0.5) * 1.6 * k;
+        center = offsetPosition(center, (Math.random() - 0.5) * 0.5 * k, (Math.random() - 0.5) * 0.5 * k) as [number, number];
+        this.shake *= Math.exp(-dt * 5);
+      } else this.shake = 0;
       this.map.jumpTo({ center, zoom: zoomNow, pitch: pitchNow, bearing: bearingNow, elevation: this.altitude });
-      this.map.setFocusCar(this.renderVehicle.position, this.altitude, this.renderVehicle.heading, this.modelPitch);
+      this.map.setFocusCar(this.renderVehicle.position, this.altitude, this.renderVehicle.heading, this.modelPitch, this.combatLayer?.mechLamps() ?? undefined);
       this.updateAim();
     } else if (!this.driving) {
       this.map.setFocusCar(null);

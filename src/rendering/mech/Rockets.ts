@@ -1,0 +1,214 @@
+import * as THREE from 'three';
+import { offsetPosition, type Position } from '@/game/VehicleController';
+import { eastNorth } from '../vehicleLayer/geo.ts';
+import type { Enu, WorldParticles } from '../effects/WorldParticles.ts';
+
+/** What a rocket needs to know about the world it flies through. */
+export type RocketWorld = {
+  ground: (point: Position, hint: number) => number | null;
+  /** the first wall (or a train car) on a segment, if any */
+  wall: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number } | null;
+  /** cars a rocket bursts on when it touches one: where they stand (their ground) */
+  cars: () => { position: Position; altitude: number }[];
+  /** it went off here; `on`: what it hit */
+  explode: (point: Position, altitude: number, on: 'ground' | 'wall' | 'car' | 'air') => void;
+};
+
+type Vec = { e: number; n: number; u: number };
+
+type Rocket = {
+  /** the launch point: the flight is laid out in metres from it */
+  origin: Position;
+  originAlt: number;
+  /** the climb: a cubic curve from the tube (0) over c1, c2 to the top of the arc */
+  c1: Vec; c2: Vec; apex: Vec;
+  climb: number;
+  /** then a straight dive from the apex down `dive` (unit) for `reach` metres, onto the target */
+  dive: Vec;
+  reach: number;
+  /** how far down the dive (m) and how fast (m/s) */
+  along: number;
+  speed: number;
+  target: { position: Position; altitude: number };
+  born: number;
+  /** where it was last frame (for the trail, the nose, the hit test) */
+  position: Position;
+  altitude: number;
+  mesh: THREE.Group;
+};
+
+/**
+ * The flight, laid out at launch: straight up out of the tube, a smooth fast arc over the
+ * top (it slows into it, the nose tipping over toward the target), then from the apex a
+ * straight dive onto the point the sight was on, gaining DIVE_BOOST m/s² to TOP_SPEED.
+ */
+const DIVE_START = 12;
+const TOP_SPEED = 120;
+const DIVE_BOOST = 170;
+const LIFE_MS = 8000;
+/** it never arms in the tube: no hits for the first moment */
+const ARM_MS = 120;
+/** it bursts on touching a car (m round it) */
+const CAR_RADIUS = 2.1;
+
+const bezier = (a: Vec, b: Vec, c: Vec, d: Vec, t: number): Vec => {
+  const s = 1 - t, k0 = s * s * s, k1 = 3 * s * s * t, k2 = 3 * s * t * t, k3 = t * t * t;
+  return { e: a.e * k0 + b.e * k1 + c.e * k2 + d.e * k3, n: a.n * k0 + b.n * k1 + c.n * k2 + d.n * k3, u: a.u * k0 + b.u * k1 + c.u * k2 + d.u * k3 };
+};
+
+function rocketMesh() {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.85, 8), new THREE.MeshPhongMaterial({ color: '#c9c6bc', flatShading: true }));
+  body.rotation.x = Math.PI / 2;
+  group.add(body);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 8), new THREE.MeshPhongMaterial({ color: '#8c1f1a', flatShading: true }));
+  nose.rotation.x = Math.PI / 2;
+  nose.position.z = 0.55;
+  group.add(nose);
+  const fin = new THREE.MeshPhongMaterial({ color: '#2a2c2e', flatShading: true });
+  for (let i = 0; i < 4; i++) {
+    const f = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.26, 0.22), fin);
+    f.position.z = -0.32;
+    f.rotation.z = (i * Math.PI) / 2;
+    f.position.x = Math.sin((i * Math.PI) / 2) * 0.1;
+    f.position.y = Math.cos((i * Math.PI) / 2) * 0.1;
+    group.add(f);
+  }
+  const glow = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), new THREE.MeshBasicMaterial({ color: '#ffb347', transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
+  glow.position.z = -0.5;
+  glow.scale.set(1, 1, 2.2);
+  group.add(glow);
+  group.traverse((child) => { child.frustumCulled = false; });
+  group.visible = false;
+  return group;
+}
+
+/** The mech's rockets in flight. */
+export class Rockets {
+  private flying: Rocket[] = [];
+  private pool: THREE.Group[] = [];
+  private scene: THREE.Scene;
+
+  constructor(scene: THREE.Scene) {
+    this.scene = scene;
+  }
+
+  get count() { return this.flying.length; }
+
+  /**
+   * Fire one from `from` (alt in metres) at `target`, out of a tube looking along `dir`;
+   * `fan` (−1…1) sets it off to one side so a salvo spreads in the air and meets at the target.
+   */
+  launch(from: Position, altitude: number, dir: Enu, target: { position: Position; altitude: number }, now: number, fan = 0) {
+    const mesh = this.pool.pop() ?? rocketMesh();
+    if (!mesh.parent) this.scene.add(mesh);
+    mesh.visible = true;
+    const to = eastNorth(from, target.position);
+    const goal: Vec = { e: to.east, n: to.north, u: target.altitude - altitude };
+    const flat = Math.hypot(goal.e, goal.n);
+    const fe = flat > 1 ? goal.e / flat : dir.e, fn = flat > 1 ? goal.n / flat : dir.n;
+    // higher the further it goes; the top of the arc a fifth of the way there, fanned aside
+    const rise = Math.min(42, 11 + flat * 0.16);
+    const aside = fan * Math.min(5, 1.5 + flat * 0.04);
+    const apex: Vec = { e: fe * flat * 0.2 + fn * aside, n: fn * flat * 0.2 - fe * aside, u: Math.max(0, goal.u) + rise };
+    const toGoal = { e: goal.e - apex.e, n: goal.n - apex.n, u: goal.u - apex.u };
+    const reach = Math.hypot(toGoal.e, toGoal.n, toGoal.u) || 1;
+    const dive: Vec = { e: toGoal.e / reach, n: toGoal.n / reach, u: toGoal.u / reach };
+    // out of the tube nearly straight up; into the apex already pointing down the dive
+    const c1: Vec = { e: dir.e * 1.5 + fn * aside * 0.3, n: dir.n * 1.5 - fe * aside * 0.3, u: rise * 0.85 };
+    const c2: Vec = { e: apex.e - dive.e * rise * 0.45, n: apex.n - dive.n * rise * 0.45, u: apex.u - dive.u * rise * 0.45 };
+    this.flying.push({
+      origin: [...from] as Position, originAlt: altitude,
+      c1, c2, apex, climb: 0.55 + rise / 70, dive, reach, along: 0, speed: DIVE_START,
+      target: { position: [...target.position] as Position, altitude: target.altitude },
+      born: now, position: [...from] as Position, altitude, mesh,
+    });
+  }
+
+  /** Fly them all a frame, each down the path laid out when it left the tube. */
+  update(dt: number, now: number, here: Position, heading: number, carAlt: number, world: RocketWorld, fx: WorldParticles) {
+    if (!this.flying.length) return;
+    const sin = Math.sin(heading), cos = Math.cos(heading);
+    const cars = world.cars();
+    const zero: Vec = { e: 0, n: 0, u: 0 };
+    for (let i = this.flying.length - 1; i >= 0; i--) {
+      const r = this.flying[i];
+      const age = (now - r.born) / 1000;
+      // up the arc fast, easing into its top; then down the straight dive, faster and faster
+      let at: Vec;
+      let arrived = false;
+      if (age < r.climb) {
+        const s = age / r.climb;
+        // fast off the tube, a quarter of that pace over the top: no stall, no jolt into the dive
+        at = bezier(zero, r.c1, r.c2, r.apex, s * (1.6 - 0.6 * s));
+      } else {
+        r.speed = Math.min(TOP_SPEED, r.speed + DIVE_BOOST * dt);
+        r.along = Math.min(r.reach, r.along + r.speed * dt);
+        arrived = r.along >= r.reach - 1e-3;
+        at = { e: r.apex.e + r.dive.e * r.along, n: r.apex.n + r.dive.n * r.along, u: r.apex.u + r.dive.u * r.along };
+      }
+      const from = r.position, fromAlt = r.altitude;
+      const next = offsetPosition(r.origin, at.e, at.n) as Position;
+      const nextAlt = r.originAlt + at.u;
+      const step = eastNorth(from, next);
+      const move = { e: step.east, n: step.north, u: nextAlt - fromAlt };
+      const moved = Math.hypot(move.e, move.n, move.u);
+      const dir = moved > 1e-4 ? { e: move.e / moved, n: move.n / moved, u: move.u / moved } : r.dive;
+      // what it meets on the way: a wall, a car, the ground; else its target, or it runs out
+      let burst: { at: Position; altitude: number; on: 'ground' | 'wall' | 'car' | 'air' } | null = null;
+      const armed = now - r.born > ARM_MS;
+      const wall = armed && moved > 0.01 ? world.wall(from, fromAlt, next, nextAlt) : null;
+      if (wall) burst = { at: wall.point, altitude: wall.altitude, on: 'wall' };
+      if (!burst && armed) {
+        for (const car of cars) {
+          const off = eastNorth(next, car.position);
+          if (Math.hypot(off.east, off.north) < CAR_RADIUS && nextAlt > car.altitude - 0.3 && nextAlt < car.altitude + 2.4) {
+            burst = { at: next, altitude: nextAlt, on: 'car' };
+            break;
+          }
+        }
+      }
+      if (!burst && armed) {
+        const ground = world.ground(next, nextAlt);
+        if (ground != null && nextAlt <= ground) burst = { at: next, altitude: ground, on: 'ground' };
+      }
+      if (!burst && arrived) {
+        const ground = world.ground(r.target.position, r.target.altitude);
+        burst = { at: r.target.position, altitude: r.target.altitude, on: ground != null && Math.abs(ground - r.target.altitude) < 0.6 ? 'ground' : 'air' };
+      }
+      if (!burst && now - r.born > LIFE_MS) burst = { at: next, altitude: nextAlt, on: 'air' };
+      if (burst) {
+        world.explode(burst.at, burst.altitude, burst.on);
+        r.mesh.visible = false;
+        this.pool.push(r.mesh);
+        this.flying.splice(i, 1);
+        continue;
+      }
+      r.position = next;
+      r.altitude = nextAlt;
+      // the trail: from the tail, every frame
+      const o = eastNorth(here, r.position);
+      const tail: Enu = { e: o.east - dir.e * 0.5, n: o.north - dir.n * 0.5, u: r.altitude - carAlt - dir.u * 0.5 };
+      fx.altitude = carAlt;
+      fx.rocketTrail(here, tail, dir, now);
+      // its model in the layer's frame, nose along the flight
+      r.mesh.position.set(o.north * sin - o.east * cos, r.altitude - carAlt, o.north * cos + o.east * sin);
+      const local = new THREE.Vector3(dir.n * sin - dir.e * cos, dir.u, dir.n * cos + dir.e * sin);
+      r.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), local.normalize());
+    }
+  }
+
+  dispose() {
+    for (const r of this.flying) this.pool.push(r.mesh);
+    this.flying = [];
+    for (const mesh of this.pool) {
+      this.scene.remove(mesh);
+      mesh.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        child.geometry.dispose();
+        (child.material as THREE.Material).dispose();
+      });
+    }
+    this.pool = [];
+  }
+}

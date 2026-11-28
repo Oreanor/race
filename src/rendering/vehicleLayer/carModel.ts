@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { Car } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
+import { MECH_PATH } from '@/game/mech/MechSpec';
+import { buildMech } from '../mech/mechModel.ts';
 
 /** Holds LMB for a water jet instead of bullets. */
 export const WATER_TRUCK_ID = '18';
@@ -195,6 +197,19 @@ const detail = new WeakMap<THREE.Object3D, { near: THREE.Object3D; far: THREE.Ob
 
 function build(car: Car, path: string, beacons: boolean) {
   let built = models.get(path);
+  if (!built && path === MECH_PATH) {
+    // built in code, standing still in its stock parts (the showroom, other players)
+    const model = buildMech();
+    // no lamp beams or jet flames on a mech standing still: hidden, they still counted in its
+    // bounds (16 m of beam ahead) and the showroom spun it round a point far in front of it
+    for (const beam of model.beams) beam.removeFromParent();
+    for (const jet of model.jets) { jet.flame.removeFromParent(); jet.core.removeFromParent(); }
+    const root = new THREE.Group();
+    root.add(model.root);
+    root.userData.width = model.root.userData.width;
+    built = Promise.resolve(root);
+    models.set(path, built);
+  }
   if (!built) {
     built = new GLTFLoader().loadAsync(asset(path)).then((gltf) => {
       const model = gltf.scene;
@@ -240,7 +255,7 @@ export async function loadCar(car: Car, withFar = false) {
   // a copy for every car: its own materials (it fades in, flashes when hit, chars when
   // blown up — alone), the geometry and textures shared with the cached model
   const copy = ownCopy(await build(car, car.path, true));
-  if (!withFar) return copy;
+  if (!withFar || car.path === MECH_PATH) return copy;
   try {
     const far = ownCopy(await build(car, farPath(car.path), false)).getObjectByName('car-model');
     const near = copy.getObjectByName('car-model');
