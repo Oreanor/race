@@ -75,6 +75,10 @@ type TargetState = TargetVehicle & {
   shownAt: number | null;
   /** materials being faded in, with what they were; null once fully there */
   fadeMats: FadeMat[] | null;
+  /** a mech among the targets (an arena rival): its legs walk and its cabin turns to us */
+  rig?: MechRig;
+  /** where it stood last frame, for its walking pace */
+  lastAt?: Position;
 };
 
 type FadeMat = { material: THREE.Material; transparent: boolean; opacity: number; depthWrite: boolean };
@@ -278,6 +282,21 @@ export function vehicleLayer(
   let salvo: { next: number; tubes: THREE.Object3D[] } | null = null;
   let salvoReadyAt = 0;
   let lastJetFx = 0;
+  /** roofs that carry us (the game's building collisions): a mech walks on them too */
+  let roofAt: (point: Position) => number | null = () => null;
+  /**
+   * What a mech's foot stands on: the ground, or a roof no higher than a step above the body
+   * (the same rule the body keeps). Over a roof's edge the foot stays near the roof's level,
+   * never reaching a storey down (the hips would drop after it).
+   */
+  const footing = (point: Position, hint: number) => {
+    const terrain = map.groundAt(point, hint);
+    const top = roofAt(point);
+    const roof = top != null && top <= hint + 0.6 ? top : null;
+    const under = Math.max(terrain ?? -Infinity, roof ?? -Infinity);
+    if (!Number.isFinite(under)) return null;
+    return Math.max(under, hint - 1.2);
+  };
 
   function pickupMaterial(color: string) {
     let material = pickupMaterials.get(color);
@@ -660,6 +679,16 @@ export function vehicleLayer(
         loaded: false, shownAt: null, fadeMats: null,
       };
       targets.set(spec.id, target);
+      if (spec.car.id === MECH_ID) {
+        // built here with its rig, like ours: it walks on its own legs
+        const model = buildMech();
+        root.add(model.root);
+        target.rig = new MechRig(model);
+        shadowScale(target.shadow, spec.car.length, model.root.userData.width as number);
+        target.loaded = true;
+        target.fadeMats = startFade(root);
+        return;
+      }
       loadCar(spec.car, true).then(model => {
         if (disposed || targets.get(spec.id) !== target) { disposeObject(model); return; }
         if (typeof model.userData.width === 'number') shadowScale(target.shadow, spec.car.length, model.userData.width);
@@ -1283,7 +1312,12 @@ export function vehicleLayer(
       const here = vehicle.position;
       const o = eastNorth(here, target.position);
       const lift = targetLift(target);
-      const muzzleAt: Enu = { e: o.east + Math.sin(target.heading) * 1.9, n: o.north + Math.cos(target.heading) * 1.9, u: lift + 0.9 };
+      // a mech fires from the gun on one of its arms (they take turns); a car from its nose
+      const arm = Math.random() < 0.5 ? 0 : 1;
+      if (target.rig) target.rig.kick(arm);
+      const muzzleAt: Enu = target.rig
+        ? target.rig.muzzleEnu(target.rig.model.mgMuzzles[arm], vehicle.heading)
+        : { e: o.east + Math.sin(target.heading) * 1.9, n: o.north + Math.cos(target.heading) * 1.9, u: lift + 0.9 };
       // on us: somewhere on the body; a miss lands a couple of metres to the side
       const spread = hit ? 0.6 : 2 + Math.random() * 2.5;
       const side = Math.random() < 0.5 ? -1 : 1;
@@ -1330,6 +1364,7 @@ export function vehicleLayer(
     fireRockets: fireSalvo,
     mechLamps: () => mech?.lamps() ?? null,
     mechLanded(strength) { mech?.land(strength); },
+    setRoofs(fn) { roofAt = fn; },
     setMechLoadout(loadout) {
       mechLoadout = loadout ? { ...loadout } : undefined;
       // in it now: rebuilt with the new parts on the spot
@@ -1570,7 +1605,7 @@ export function vehicleLayer(
         const target = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt } : null;
         const boost = vehicle.boost ?? 0, jetUp = vehicle.jetUp ?? 0;
         mech.launching = salvo != null;
-        mech.update(dt, here, heading, carAlt, speed, (p, hint) => map.groundAt(p, hint), target, { boost, up: jetUp, night });
+        mech.update(dt, here, heading, carAlt, speed, footing, target, { boost, up: jetUp, night });
         if (mech.stomp) {
           const o = eastNorth(here, mech.stomp.position);
           fx.altitude = carAlt;
@@ -1750,6 +1785,21 @@ export function vehicleLayer(
         // a held car leans with the truck under it (pitch > 0: nose up)
         target.root.rotation.order = 'YXZ';
         target.root.rotation.set(held ? -(held.pitch ?? 0) : 0, heading - (held ? held.heading : target.heading), 0);
+        if (target.rig && !held) {
+          // its pace from how far it went; its cabin on us; a footfall throws up dust
+          const moved = target.lastAt ? eastNorth(target.lastAt, target.position) : { east: 0, north: 0 };
+          const pace = dt > 0 ? Math.hypot(moved.east, moved.north) / dt : 0;
+          const ahead = moved.east * Math.sin(target.heading) + moved.north * Math.cos(target.heading);
+          target.lastAt = [...target.position] as Position;
+          const standsAt = target.altitude ?? carAlt;
+          target.rig.update(dt, target.position, target.heading, standsAt, Math.sign(ahead) * Math.min(pace, 30),
+            footing, { position: here, altitude: carAlt + 2 }, { boost: 0, up: 0, night });
+          if (target.rig.stomp) {
+            const o = eastNorth(here, target.rig.stomp.position);
+            fx.altitude = carAlt;
+            fx.stomp(here, { e: o.east, n: o.north, u: target.rig.stomp.altitude - carAlt }, 1.2, now, map.surfaceAt(target.rig.stomp.position));
+          }
+        }
         tintTarget(target, now < target.flashUntil);
       }
       for (const pickup of pickups.values()) {

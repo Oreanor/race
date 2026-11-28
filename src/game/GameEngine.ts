@@ -441,6 +441,7 @@ export class GameEngine {
         if (kind === 'rocket') this.audio.explosion(at ?? null);
         else this.audio.shot(kind);
       };
+      this.combatLayer.setRoofs((point) => this.collisions.supportAt(point));
       this.combatLayer.onStomp = (strength) => {
         this.audio.stomp(strength);
         // every step of thirty tonnes nudges the camera a little
@@ -1234,6 +1235,8 @@ export class GameEngine {
    * Police, emergency and odd vehicles stay out.
    */
   rivalCars(n: number): Car[] {
+    // a mech fights mechs
+    if (this.isMech()) return Array.from({ length: n }, () => this.car);
     const ours = Math.max(1, carPrice(this.car));
     const pool = carsConfig
       .filter((car) => !RIVAL_EXCLUDED.has(car.id) && car.id !== this.car.id)

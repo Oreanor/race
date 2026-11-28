@@ -13,7 +13,7 @@ import { ARENA_FEE, ARENA_PRIZE, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type MissionsGame = Pick<GameEngine, 'canHuntBounty' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFireTruck' | 'isHauler' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'transfer' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
+export type MissionsGame = Pick<GameEngine, 'canHuntBounty' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFireTruck' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'transfer' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
 
 /**
  * The mission board: the four kinds of start on the map (race, arena, delivery, boxes), their
@@ -58,34 +58,31 @@ export class Missions {
 
   missionTypeIndicators = new Map<MissionKind, NonNullable<Missions['focusIndicator']>>();
 
-  /** Map mission kinds for the current car (no arena without guns). */
-  missionKinds(): MissionKind[] {
-    return this.game.carShoots()
+  /** Map mission kinds for the current car (no arena without guns; the mech fights only). */
+  missionKinds(id?: string): MissionKind[] {
+    if (this.game.isMech(id)) return ['arena'];
+    return this.game.carShoots(id)
       ? ['race', 'arena', 'delivery', 'collect']
       : ['race', 'delivery', 'collect'];
   }
 
-  /** Drop arena pins / offers when switching into a cable/hose car. */
+  /** Getting into another car: pins and offers of kinds it cannot take go, missing ones come. */
   syncArenaAvailability(prev: string, next: string) {
-    const wasArmed = this.game.carShoots(prev);
-    const armed = this.game.carShoots(next);
-    if (wasArmed === armed) return;
-    if (!armed) {
-      if (this.game.eventOffer === 'arena') {
-        this.game.eventOffer = null;
-        this.activeMissionId = null;
-        this.game.onEventOffer(null);
-      }
-      for (const mission of this.missions.filter((m) => m.kind === 'arena')) {
-        this.missionMarkers.get(mission.id)?.remove();
-        this.missionMarkers.delete(mission.id);
-      }
-      this.missions = this.missions.filter((m) => m.kind !== 'arena');
-      const n = this.focusGoals().length;
-      if (this.missionFocus >= n) this.missionFocus = Math.max(0, n - 1);
-      return;
+    const before = this.missionKinds(prev), after = this.missionKinds(next);
+    if (before.join() === after.join()) return;
+    if (this.game.eventOffer && !after.includes(this.game.eventOffer as MissionKind)) {
+      this.game.eventOffer = null;
+      this.activeMissionId = null;
+      this.game.onEventOffer(null);
     }
-    if (!this.missions.some((m) => m.kind === 'arena')) {
+    for (const mission of this.missions.filter((m) => !after.includes(m.kind))) {
+      this.missionMarkers.get(mission.id)?.remove();
+      this.missionMarkers.delete(mission.id);
+    }
+    this.missions = this.missions.filter((m) => after.includes(m.kind));
+    const n = this.focusGoals().length;
+    if (this.missionFocus >= n) this.missionFocus = Math.max(0, n - 1);
+    if (after.some((kind) => !this.missions.some((m) => m.kind === kind))) {
       this.missionRespawnAt = Math.min(this.missionRespawnAt || Infinity, performance.now() + 2500);
     }
   }
@@ -340,8 +337,11 @@ export class Missions {
     const nearCar = nearestOfEachKind(this.missions, here).filter(m => metersBetween(m.position, here) < 2500);
     const separated = (p: Position, gap: number) => !next.some(m => metersBetween(m.position, p) < gap);
     const counts = (kind: MissionKind) => next.filter(m => m.kind === kind).length;
+    // each kind its share of the sixteen spots; one kind alone (the mech: arenas) keeps the
+    // usual four, not all sixteen
+    const cap = kinds.length === 1 ? 4 : Math.ceil(16 / kinds.length);
     for (const [i, area] of missionAreas(bounds).entries()) {
-      const old = available.filter(m => kinds.includes(m.kind) && counts(m.kind) < Math.ceil(16 / kinds.length)
+      const old = available.filter(m => kinds.includes(m.kind) && counts(m.kind) < cap
         && metersBetween(m.position, area.at) < area.radius && separated(m.position, area.gap))
         .sort((a, b) => metersBetween(a.position, area.at) - metersBetween(b.position, area.at))[0];
       if (old) { next.push(old); available.splice(available.indexOf(old), 1); continue; }
@@ -356,6 +356,7 @@ export class Missions {
         && (this.game.map.waterLevelAt(p) == null || this.game.map.isDeckAt(p, this.game.map.groundAt(p)!))
         && !(this.game.lastCompletedAt && now < this.missionRespawnAt && metersBetween(p, this.game.lastCompletedAt) < 180));
       if (!spot) continue; // An unloaded area gets another try as its tiles arrive.
+      if (kinds.every(k => counts(k) >= cap)) continue;
       const kind = [...kinds].sort((a, b) => counts(a) - counts(b) || ((kinds.indexOf(a) - i + 16) % kinds.length) - ((kinds.indexOf(b) - i + 16) % kinds.length))[0];
       const n = this.missionSeq[kind] + 1;
       next.push({ id: `${kind}-${n}`, kind, label: this.nextMissionLabel(kind), n, position: spot });
@@ -456,8 +457,9 @@ export class Missions {
       usedStarts,
       'hunt',
       seedBase ^ (index * 7919),
-      // Spread across neighbouring districts, then they hunt the player and each other.
-      { min: 280, max: 1800 },
+      // Spread across neighbouring districts, then they hunt the player and each other;
+      // mechs walk, so theirs is the next few blocks, not the next districts
+      this.game.isMech() ? { min: 120, max: 350 } : { min: 280, max: 1800 },
     ));
     for (let i = 0; i < this.game.trafficBots.length; i++) this.game.trafficBots[i].repathAt = performance.now() + i * 160;
     this.game.mode = 'arena';

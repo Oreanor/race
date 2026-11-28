@@ -50,6 +50,8 @@ export type VehicleSceneLayer = MapLayer & {
   setCar: (next: Car) => void;
   /** the mech: a salvo from the shoulder pods at the cursor; false while reloading or out of the mech */
   fireRockets: () => boolean;
+  /** roof heights (m) where a building carries what stands on it, for the mech's feet */
+  setRoofs: (roofAt: (point: Position) => number | null) => void;
   /** the mech came down off its jets (0…1): its knees give */
   mechLanded: (strength: number) => void;
   /** the mech's headlamps for the world's light (they turn with its cabin); null out of the mech */

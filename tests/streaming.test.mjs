@@ -290,7 +290,7 @@ test('paused map population follows the inspected area, keeps starts apart and p
   } }));
   const game = {
     mode: 'roam', driving: true, paused: true, vehicle: { position: focus },
-    transfer: new PreparedTransfer(), carShoots: () => true,
+    transfer: new PreparedTransfer(), carShoots: () => true, isMech: () => false,
     mapInspecting: () => true,
     map: {
       visibleGroundBounds: bounds, groundAt: () => 10, waterLevelAt: () => null,

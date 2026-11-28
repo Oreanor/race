@@ -20,9 +20,9 @@ const scratchQ = new THREE.Quaternion();
  * the map hangs the layer's scene under its mercator placement, so getWorldPosition
  * there gives map units far off in the sky.
  */
-function inScene(object: THREE.Object3D, out = new THREE.Matrix4()) {
+function inScene(object: THREE.Object3D, out = new THREE.Matrix4(), stop: THREE.Object3D | null = null) {
   out.identity();
-  for (let o: THREE.Object3D | null = object; o && !(o as THREE.Scene).isScene; o = o.parent) {
+  for (let o: THREE.Object3D | null = object; o && o !== stop && !(o as THREE.Scene).isScene; o = o.parent) {
     o.updateMatrix();
     out.premultiply(o.matrix);
   }
@@ -184,7 +184,7 @@ export class MechRig {
     // arms and pods: up or down to the target, the arms toed in a little to converge on it
     let pitch = 0;
     if (target) {
-      const shoulder = new THREE.Vector3().setFromMatrixPosition(inScene(model.cabin, scratchM));
+      const shoulder = new THREE.Vector3().setFromMatrixPosition(inScene(model.cabin, scratchM, model.root.parent));
       const flat = Math.hypot(target.x - shoulder.x, target.z - shoulder.z);
       pitch = Math.max(-0.55, Math.min(0.75, Math.atan2(target.y - shoulder.y, Math.max(1, flat))));
     }
@@ -192,7 +192,7 @@ export class MechRig {
     model.arms.forEach((arm, i) => {
       let yaw = 0;
       if (target && arm.parent) {
-        const inArm = target.clone().applyMatrix4(inScene(arm.parent, scratchM).invert());
+        const inArm = target.clone().applyMatrix4(inScene(arm.parent, scratchM, model.root.parent).invert());
         yaw = Math.max(-0.3, Math.min(0.3, Math.atan2(inArm.x, Math.max(3, inArm.z))));
       }
       this.armYaw[i] += (yaw - this.armYaw[i]) * (1 - Math.exp(-dt * 6));
