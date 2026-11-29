@@ -7,7 +7,7 @@ import { WaterCollisionController, type MapFeature } from './WaterCollisionContr
 import { Fighter, FIGHTER_GUN_RANGE, FIGHTER_ID, fighterCameraPitch, ROCKET_DOUBLE_CLICK_MS } from './Fighter.ts';
 import { BATTLE_VIEW_DISTANCE } from './events/Battle.ts';
 import { Spider, SPIDER_ID, SPIDER_WEB_RANGE } from './Spider.ts';
-import { Saucer, SAUCER_ID, saucerSpawnAltitude } from './Saucer.ts';
+import { Saucer, SAUCER_ID, saucerHullClearance, saucerSpawnAltitude } from './Saucer.ts';
 import { INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_RADIUS } from './events/Invasion.ts';
 import { saucerCamera } from '@/world3d/map/camera';
 import { mapConfig, cars as carsConfig, carPrice, GIFT_CARS, STARTING_CASH, type City, type Car, vehicleConfig } from '@/config/vehicle.config';
@@ -1935,12 +1935,10 @@ export class GameEngine {
 
   private stepSaucer(dt: number, keys: ReadonlySet<string>) {
     this.saucerPreviousAltitude = this.altitude;
-    this.altitude = this.saucer.step(dt, this.vehicle, this.altitude, keys, (p, at) => {
-      const ground = this.map.groundAt(p, at) ?? this.map.waterLevelAt(p);
-      if (ground == null) return null;
-      const roof = this.map.world.roofAt(p[0], p[1], this.map.exaggeration) ?? -Infinity;
-      return { ground, roof };
-    }, (from, to, at) => Boolean(this.map.world.raycastBuildings(from, at, to, at, this.map.exaggeration)));
+    this.altitude = this.saucer.step(dt, this.vehicle, this.altitude, keys, (p, at) => ({
+      ground: this.map.groundAt(p, at) ?? this.map.waterLevelAt(p),
+      roof: this.map.world.roofSupportAt(p, UFO_RADIUS, this.map.exaggeration, saucerHullClearance),
+    }));
   }
 
   private stepFighter(dt: number, keys: ReadonlySet<string>) {

@@ -9,6 +9,11 @@ export const SAUCER_CEILING = 350;
 export const SAUCER_LIGHTNING_SPEED = 105;
 export const SAUCER_LIGHTNING_DIAMETER = 10;
 
+/** Clearance above the central landing surface at a given radius, just inside the curved hull. */
+export function saucerHullClearance(radius: number) {
+  return Math.max(0, (radius - 12.5) * 0.25);
+}
+
 export function saucerBeamSurface(terrain: number, roof: number | null, altitude: number) {
   return roof != null && roof <= altitude + 0.3 ? Math.max(terrain, Math.min(altitude, roof)) : terrain;
 }
@@ -37,8 +42,7 @@ export class Saucer {
   }
 
   step(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>,
-    support: (position: Position, altitude: number) => { ground: number; roof: number } | null,
-    blocked: (from: Position, to: Position, altitude: number) => boolean = () => false) {
+    support: (position: Position, altitude: number) => { ground: number | null; roof: number }) {
     const forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
     const steer = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
     const held = keys.has('Space');
@@ -59,15 +63,13 @@ export class Saucer {
     const distance = body.speed * dt;
     const next = offsetPosition(body.position, Math.sin(body.heading) * distance, Math.cos(body.heading) * distance);
     const current = support(body.position, altitude);
-    const beside = support(next, altitude) ?? current;
-    const ground = current?.ground ?? this.ground ?? altitude;
+    const beside = distance === 0 ? current : support(next, altitude);
+    const ground = current.ground ?? this.ground ?? altitude;
     const ceiling = Math.max(altitude, ground + SAUCER_CEILING);
     const wanted = Math.min(ceiling, altitude + this.vertical * dt);
-    const aheadRoof = beside?.roof ?? -Infinity;
-    const wall = Math.abs(distance) > 0.005 && aheadRoof > Math.max(altitude, wanted) + 0.35
-      && blocked(body.position, next, Math.max(altitude, wanted) + 0.15);
+    const wall = distance !== 0 && beside.roof > Math.max(altitude, wanted, current.roof) + 0.03;
     const supportHere = wall ? current : beside;
-    const floor = Math.max(supportHere?.ground ?? ground, supportHere && supportHere.roof <= altitude + 0.3 ? supportHere.roof : -Infinity);
+    const floor = Math.max(supportHere.ground ?? ground, supportHere.roof);
     const nextAltitude = Math.max(floor, wanted);
     if (nextAltitude === floor && this.vertical < 0) this.vertical = 0;
     if (!wall) {
@@ -76,8 +78,8 @@ export class Saucer {
     } else {
       body.speed = 0;
     }
-    this.ground = supportHere?.ground ?? ground;
-    this.lift = Math.max(0, nextAltitude - this.ground);
+    this.ground = supportHere.ground ?? ground;
+    this.lift = Math.max(0, nextAltitude - floor);
     return nextAltitude;
   }
 }

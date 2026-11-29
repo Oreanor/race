@@ -15,43 +15,75 @@ export function buildUfoShadow() {
   return texture;
 }
 
-function chromeEnvironment() {
-  const width = 256, height = 128;
-  const pixels = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const v = y / (height - 1), u = x / width;
-    const sky = THREE.MathUtils.smoothstep(v, 0.48, 0.68);
-    const skyline = Math.exp(-((v - 0.507) ** 2) * 710);
-    const highlight = Math.pow(Math.max(0, Math.cos((u - 0.23) * Math.PI * 2)), 16) * Math.exp(-((v - 0.74) ** 2) * 70);
-    const bounce = (0.5 + 0.5 * Math.cos((u + 0.15) * Math.PI * 2)) * Math.exp(-((v - 0.23) ** 2) * 44);
-    const value = 31 + 170 * sky + 115 * skyline + 191 * highlight + 62 * bounce;
-    const i = (y * width + x) * 4;
-    pixels[i] = Math.min(255, value);
-    pixels[i + 1] = Math.min(255, value + 2 * sky);
-    pixels[i + 2] = Math.min(255, value + 4 * sky);
-    pixels[i + 3] = 255;
+function glowFalloff() {
+  const height = 64;
+  const pixels = new Uint8Array(height * 4);
+  for (let y = 0; y < height; y++) {
+    const center = 1 - Math.abs(2 * y / (height - 1) - 1);
+    pixels.fill(Math.round(255 * center ** 2), y * 4, (y + 1) * 4);
   }
-  const texture = new THREE.DataTexture(pixels, width, height);
-  texture.mapping = THREE.EquirectangularReflectionMapping;
-  texture.colorSpace = THREE.SRGBColorSpace;
+  const texture = new THREE.DataTexture(pixels, 1, height);
   texture.magFilter = texture.minFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
   return texture;
 }
 
+// The map camera folds its view transform into the projection matrix.
+const localView = `
+  vec3 directionToEye(mat4 localToClip) {
+    vec4 eye = inverse(localToClip) * vec4(0.0, 0.0, 1.0, 0.0);
+    return abs(eye.w) > 1e-7 ? eye.xyz / eye.w - position : -eye.xyz;
+  }
+`;
+
 export function buildUfo(paint?: { primary: string; accent: string }) {
   const hull = new THREE.Group();
-  const envMap = chromeEnvironment();
-  const chrome = (color: string, roughness: number, metalness = 0.98) => new THREE.MeshStandardMaterial({
-    color, envMap, envMapIntensity: 1.36, roughness, metalness,
+  const chrome = (tint: string, reflectance: number) => new THREE.ShaderMaterial({
+    toneMapped: false,
+    uniforms: { tint: { value: new THREE.Color(tint) }, reflectance: { value: reflectance } },
+    vertexShader: `
+      varying vec3 surfaceNormal;
+      varying vec3 toEye;
+      ${localView}
+      void main() {
+        mat4 localToClip = projectionMatrix * modelViewMatrix;
+        surfaceNormal = normal;
+        toEye = directionToEye(localToClip);
+        gl_Position = localToClip * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 tint;
+      uniform float reflectance;
+      varying vec3 surfaceNormal;
+      varying vec3 toEye;
+      void main() {
+        vec3 n = normalize(surfaceNormal);
+        vec3 v = normalize(toEye);
+        vec3 r = reflect(-v, n);
+
+        // An approximate city skyline separates the dark ground from the bright sky.
+        float azimuth = atan(r.z, r.x);
+        float skyline = 0.48 + 0.12 * r.x + 0.019 * cos(azimuth * 7.0) + 0.008 * cos(azimuth * 19.0);
+        float sky = smoothstep(skyline - 0.035, skyline + 0.035, r.y);
+        float street = 1.0 - smoothstep(0.018, 0.16, abs(r.y - skyline + 0.22));
+        float highlight = 1.0 - smoothstep(0.025, 0.13, abs(r.y - skyline - 0.18));
+        float silver = mix(0.09 + 0.14 * street, 0.60 + 0.25 * smoothstep(0.55, 0.95, r.y), sky);
+        silver += 0.40 * highlight * (0.48 + 0.52 * smoothstep(-0.75, 0.55, r.z));
+        silver += 0.14 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 4.0);
+        gl_FragColor = vec4(silver * reflectance * tint, 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
   });
-  const metal = chrome(paint?.accent ?? '#d6d7d9', paint ? 0.30 : 0.16, paint ? 0.72 : 0.98);
-  const trim = chrome(paint?.primary ?? '#a9abad', paint ? 0.31 : 0.24, paint ? 0.72 : 0.98);
-  const dark = chrome('#5d6165', 0.29);
+  const metal = chrome(paint?.accent ?? '#fffefd', 1);
+  const trim = chrome(paint?.primary ?? '#f3f6f8', 0.86);
+  const dark = chrome('#e5ebf0', 0.65);
   const core = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.85, 1.45, 2.4), toneMapped: false });
   const stripe = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.42, 1.17, 2.3), toneMapped: false });
   const spill = new THREE.MeshBasicMaterial({
-    color: '#74d7ff', transparent: true, opacity: 0.26, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+    color: new THREE.Color(0.05, 0.58, 1.65), alphaMap: glowFalloff(), transparent: true,
+    opacity: 0.60, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
   });
   const sweep = (shape: [number, number][], material: THREE.Material, spillWidth = 0) => {
     const curve = new THREE.CatmullRomCurve3(shape.map(([radius, y]) => new THREE.Vector3(radius, y, 0)));
@@ -64,9 +96,39 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
   sweep([[49.65, 1.25], [48, 2.6], [43, 4.8], [35, 7.1], [25, 9.8], [21, 11.35]], metal);
   sweep([[21, 11.35], [18, 12.7], [13.5, 13.75], [8, 14.25], [0, 14.4]], paint ? metal : trim);
   sweep([[7.7, 14.38], [6.8, 14.48], [0, 14.49]], stripe);
-  sweep([[49.99, -0.95], [50.08, -0.74], [50.11, -0.56], [50, -0.40]], stripe, 0.12);
-  sweep([[50, -1.40], [50.15, -0.87], [50.18, -0.46], [50, 0.02]], spill, 0.2);
-  sweep([[8.12, 14.23], [7.8, 14.43], [6.9, 14.50]], spill);
+  sweep([[49.7, -1.9], [50.45, -1.55], [50.6, -0.55], [50.18, 0.15]], stripe, 0.65);
+  sweep([[48.3, -5.1], [52.2, -3.4], [53, -1.05], [52, 1.5], [48.3, 4.3]], spill, 3.1);
+  sweep([[10.2, 14.05], [9.1, 14.50], [7.3, 14.81], [5.5, 15.0], [3, 15.05]], spill);
+
+  // Render the back of the glow volume so the opaque hull masks it against the sky.
+  const aura = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 20), new THREE.ShaderMaterial({
+    side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+    uniforms: { strength: { value: 0.92 } },
+    vertexShader: `
+      varying vec3 shellPosition;
+      varying vec3 toEye;
+      ${localView}
+      void main() {
+        mat4 localToClip = projectionMatrix * modelViewMatrix;
+        shellPosition = position;
+        toEye = directionToEye(localToClip);
+        gl_Position = localToClip * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float strength;
+      varying vec3 shellPosition;
+      varying vec3 toEye;
+      void main() {
+        float chord = abs(dot(normalize(shellPosition), normalize(toEye)));
+        float alpha = chord * chord * chord * chord * strength;
+        gl_FragColor = vec4(0.06, 0.65, 1.6, alpha);
+        #include <colorspace_fragment>
+      }
+    `,
+  }));
+  aura.scale.set(UFO_RADIUS + 16, 26, UFO_RADIUS + 16);
+  hull.add(aura);
 
   const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(3.2, 0.76, 0.53), stripe, 32);
   const lamp = new THREE.Object3D();
@@ -120,7 +182,8 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
       core.color.setRGB(phase === 'hover' ? 0.6 : 1.6, 1.4 + 0.14 * Math.sin(now * 0.006), 2.6);
       const lightPower = 1 + 0.12 * Math.sin(now * 0.0035);
       stripe.color.setRGB(0.43 * lightPower, 1.17 * lightPower, 2.3 * lightPower);
-      spill.opacity = 0.25 * lightPower;
+      spill.opacity = 0.60 * lightPower;
+      aura.material.uniforms.strength.value = 0.92 * lightPower;
       beam.visible = phase !== 'hover';
       shaft.visible = inner.visible = phase === 'beam';
       const length = Math.max(1, -ground - 12);

@@ -36,7 +36,7 @@ const { buildUfo, buildUfoShadow } = await import('../src/rendering/mech/Ufo.ts'
 const { Rockets } = await import('../src/rendering/mech/Rockets.ts');
 const { Fighter, FIGHTER_CEILING, FIGHTER_ID, FIGHTER_ROLL_AXIS, TAKEOFF_SPEED, fighterCameraPitch } = await import('../src/game/Fighter.ts');
 const { Spider, SPIDER_ID } = await import('../src/game/Spider.ts');
-const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, SAUCER_SPEED, saucerSpawnAltitude } = await import('../src/game/Saucer.ts');
+const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, SAUCER_SPEED, saucerHullClearance, saucerSpawnAltitude } = await import('../src/game/Saucer.ts');
 const { cars, GIFT_CARS } = await import('../src/config/vehicle.config.ts');
 const { Hauler, canCable } = await import('../src/game/Hauler.ts');
 const { airBattleRoute, Battle, BATTLE_UNITS, reachesAirBattleGate } = await import('../src/game/events/Battle.ts');
@@ -607,13 +607,23 @@ test('the invasion saucer is 100 metres across and raids independently of the pl
   assert.equal(UFO_HP, 10_000);
   const ufo = buildUfo();
   const bounds = new THREE.Box3();
-  for (const part of ufo.hull.children) if (part.material?.envMap) bounds.expandByObject(part);
+  const chromeShells = ufo.hull.children.filter(part => part.material?.uniforms?.reflectance);
+  assert.equal(chromeShells.length, 4);
+  for (const part of chromeShells) bounds.expandByObject(part);
   assert.ok(Math.abs(bounds.max.x - bounds.min.x - UFO_RADIUS * 2) < 0.01);
   const smoothShells = ufo.hull.children.filter(part => part.geometry?.type === 'LatheGeometry');
   assert.ok(smoothShells.length >= 5 && smoothShells.every(part => part.geometry.parameters.segments >= 96));
-  assert.ok(smoothShells.filter(part => part.material.envMap).every(part => part.material.flatShading === false));
-  assert.ok(smoothShells.some(part => part.material.metalness > 0.9 && part.material.roughness < 0.2));
-  assert.ok(smoothShells.some(part => part.material.blending === THREE.AdditiveBlending && part.material.toneMapped === false));
+  const glow = smoothShells.find(part => part.material.alphaMap && part.material.blending === THREE.AdditiveBlending);
+  assert.equal(glow.material.depthWrite, false);
+  assert.equal(glow.material.toneMapped, false);
+  const glowBounds = new THREE.Box3().setFromObject(glow);
+  assert.ok(glowBounds.max.x > UFO_RADIUS + 2);
+  const aura = ufo.hull.children.find(part => part.geometry?.type === 'SphereGeometry');
+  assert.equal(aura.material.side, THREE.BackSide);
+  assert.equal(aura.material.depthTest, true);
+  assert.equal(aura.material.depthWrite, false);
+  const auraBounds = new THREE.Box3().setFromObject(aura);
+  assert.ok(auraBounds.max.x > glowBounds.max.x && auraBounds.max.y > bounds.max.y);
   const hit = intersectUfo({ e: 0, n: -250, u: 74 }, { e: 0, n: 1, u: 0 }, { e: 0, n: 0, u: 74 });
   assert.ok(Math.abs(hit - 200) < 1e-6);
   const beamStarts = [];
@@ -921,13 +931,46 @@ test('the saucer maintains speed and altitude when passing over an entire row of
     const n = metersBetween(origin, p);
     return { ground: 0, roof: Math.floor(n / 21) % 2 ? 112 : 154 };
   };
-  let casts = 0;
-  const blocker = () => { casts++; return true; };
-  for (let i = 0; i < 180; i++) altitude = saucer.step(1 / 60, body, altitude, new Set(['KeyW']), support, blocker);
-  assert.equal(casts, 0);
+  for (let i = 0; i < 180; i++) altitude = saucer.step(1 / 60, body, altitude, new Set(['KeyW']), support);
   assert.equal(altitude, 160);
   assert.ok(body.speed > SAUCER_SPEED * 0.98);
   assert.ok(metersBetween(origin, body.position) > 290);
+});
+
+test('a saucer lands on a roof under its rim, stops at a higher wall, and takes off again', () => {
+  const origin = [-8.8, 40.15];
+  const saucer = new Saucer(), body = new VehicleController(origin, 0);
+  const rectangle = (left, near, right, far) => [
+    offsetPosition(origin, left, near), offsetPosition(origin, right, near),
+    offsetPosition(origin, right, far), offsetPosition(origin, left, far),
+  ];
+  const slab = { peak: 40, eaves: 40, half: 0, ridgeA: null, ridgeB: null };
+  const world = {
+    eachFootprint: (_center, _radius, visit) => {
+      visit(() => [rectangle(32, -10, 42, 10)], 40, slab, 0);
+      visit(() => [rectangle(-10, 55, 10, 65)], 40, slab, 20);
+      visit(() => [rectangle(-60, -60, 60, 60), rectangle(-52, -52, 52, 52)], 40, slab, 80);
+    },
+  };
+  const support = position => ({
+    ground: null,
+    roof: WorldTiles.prototype.roofSupportAt.call(world, position, UFO_RADIUS, 1, saucerHullClearance),
+  });
+  let altitude = 85;
+  saucer.reset(0, altitude);
+  const ticks = (n, ...keys) => {
+    const held = new Set(keys);
+    for (let i = 0; i < n; i++) altitude = saucer.step(1 / 60, body, altitude, held, support);
+  };
+  ticks(180, 'ShiftLeft');
+  assert.ok(Math.abs(altitude - (40 - saucerHullClearance(32))) < 1e-5);
+  assert.equal(saucer.airborne, false);
+  ticks(100, 'KeyW');
+  assert.ok(metersBetween(origin, body.position) <= 5.04);
+  assert.equal(body.speed, 0);
+  const roofAltitude = altitude;
+  ticks(90, 'Space');
+  assert.ok(altitude > roofAltitude + 45 && saucer.airborne);
 });
 
 test('a saucer starts airborne with clearance over the tallest nearby roof', () => {

@@ -1519,6 +1519,35 @@ export class WorldTiles {
     return best;
   }
 
+  /** Height required to hold a round hull above the roofs touching its footprint. */
+  roofSupportAt(center: LngLat, radius: number, exaggeration: number, clearance: (distance: number) => number) {
+    const m = METERS_PER_DEGREE;
+    const east = m * Math.cos(center[1] * Math.PI / 180);
+    let floor = -Infinity;
+    this.eachFootprint(center, radius, (rings, _height, roof, crest) => {
+      const top = crest * exaggeration + roof.peak;
+      if (top <= floor) return;
+      const list = rings();
+      const inside = insideLngLat(center, list[0]) && !list.slice(1).some(ring => insideLngLat(center, ring));
+      let nearest = inside ? 0 : radius * radius;
+      let overlaps = inside;
+      if (!inside) for (const ring of list) {
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+          const ax = (ring[j][0] - center[0]) * east, az = (ring[j][1] - center[1]) * m;
+          const dx = (ring[i][0] - ring[j][0]) * east, dz = (ring[i][1] - ring[j][1]) * m;
+          const t = THREE.MathUtils.clamp(-(ax * dx + az * dz) / (dx * dx + dz * dz || 1), 0, 1);
+          const distance = (ax + t * dx) ** 2 + (az + t * dz) ** 2;
+          if (distance <= nearest) {
+            nearest = distance;
+            overlaps = true;
+          }
+        }
+      }
+      if (overlaps) floor = Math.max(floor, top - clearance(Math.sqrt(nearest)));
+    });
+    return floor;
+  }
+
   private footprintQuery = 0;
 
   /** Every building whose box comes within `radius` m of `center`, through the tile's bucket index. */
