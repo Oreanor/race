@@ -60,7 +60,7 @@ export type RideOffer = {
 };
 
 /** Arena/race finished — UI shows a result dialog. */
-export type MissionKind = 'arena' | 'race' | 'delivery' | 'collect';
+export type MissionKind = 'arena' | 'race' | 'delivery' | 'collect' | 'invasion' | 'dogfight' | 'battle';
 
 export type EventResult = {
   kind: MissionKind | 'arrest' | 'heist' | 'hijack' | 'fire' | 'impound' | 'taxi' | 'bus' | 'ambulance' | 'bounty';

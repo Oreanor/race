@@ -2,7 +2,7 @@ import type { Position } from '@/game/VehicleController';
 import type { FirePaneSpec, HouseFx } from './BurningHouse.ts';
 
 /**
- * Fires a rocket starts in a house's windows: the window it hit burns, and only that one —
+ * Fires started by rockets or fire jets in a house's windows: the window hit burns —
  * about a minute, then it goes out and leaves soot. Water puts it out at once. Panes are the
  * façade's own windows (fireFacadesNear), drawn by the façade shader like the fire-call house.
  */
@@ -43,11 +43,12 @@ export class WindowFires {
   /** windows burning now */
   get burning() { return this.panes.reduce((n, p) => n + (p.state === 'lit' ? 1 : 0), 0); }
 
-  private light(pane: FirePane, now: number) {
-    if (pane.state !== 'idle') return;
+  private light(pane: FirePane, now: number, relight = false) {
+    if (pane.state === 'lit' || (pane.state === 'out' && !relight)) return;
     pane.state = 'lit';
     pane.litAt = now;
     pane.outAt = now + BURN_MS * rand(0.8, 1.2);
+    pane.steamUntil = 0;
   }
 
   /** the known window nearest a point (m), with how far */
@@ -62,18 +63,18 @@ export class WindowFires {
   }
 
   /**
-   * A rocket burst on a wall at `at` / `altitude`: if a known window is right there it catches;
+   * A hit on a wall at `at` / `altitude`: if a known window is right there it catches;
    * else false (the caller fetches that house's windows and calls ignite).
    */
-  hit(at: Position, altitude: number, now: number) {
+  hit(at: Position, altitude: number, now: number, relight = false) {
     const near = this.nearest(at, altitude);
     if (!near || near.d > HIT_REACH) return false;
-    if (near.pane.state === 'idle') this.light(near.pane, now);
+    this.light(near.pane, now, relight);
     return true;
   }
 
   /** A house's façade windows (from the map), and the hit on it: the window nearest it catches. */
-  ignite(windows: FirePaneSpec[], at: Position, altitude: number, now: number) {
+  ignite(windows: FirePaneSpec[], at: Position, altitude: number, now: number, relight = false) {
     for (const w of windows) {
       // the same window twice (two hits on one house) is one pane
       if (this.panes.some((p) => Math.abs(p.altitude - w.altitude) < 0.5 && Math.hypot(metres(p.at, w.at).e, metres(p.at, w.at).n) < 0.3)) continue;
@@ -81,7 +82,7 @@ export class WindowFires {
     }
     const near = this.nearest(at, altitude);
     if (!near || near.d > HIT_REACH) return false;
-    this.light(near.pane, now);
+    this.light(near.pane, now, relight);
     this.trim();
     return true;
   }

@@ -175,6 +175,9 @@ export const TRAFFIC_MARKER_COLORS = ['#ff3b30', '#00e5ff', '#ffe600'];
 /** Map pins + off-screen arrows: each kind its own hue (label and tip share `main`). */
 export const MISSION_COLORS = {
   arena: { main: '#3d8bff', soft: '#8bbcff' },
+  dogfight: { main: '#82b7e6', soft: '#d0ebff' },
+  battle: { main: '#416eea', soft: '#dce7ff' },
+  invasion: { main: '#26d6ab', soft: '#a1f9db' },
   race: { main: '#ff7a1a', soft: '#ffb86b' },
   bounty: { main: '#ff3b4a', soft: '#ff8a96' },
   fire: { main: '#ff2bd6', soft: '#ff8ae8' },

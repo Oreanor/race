@@ -99,7 +99,7 @@ type Train = {
   /** seconds spent wholly inside the haze */
   hazedFor: number;
   /** blown off the rails: since when (s), the car the blast hit, the way it fell */
-  wreck?: { t: number; hit: number; side: number };
+  wreck?: { t: number; hit: number; side: number; burning: boolean; doused: Set<number> };
 };
 
 /** how long a derailed car takes to go over (s), and the wait between one car and the next */
@@ -255,8 +255,15 @@ export class TrainTraffic {
     const swing = Math.sin(twist) * len / 2;
     pose.front = [pose.front[0] + (dn / len) * swing / (METERS_PER_DEGREE * cos), pose.front[1] - (de / len) * swing / METERS_PER_DEGREE];
     pose.back = [pose.back[0] - (dn / len) * swing / (METERS_PER_DEGREE * cos), pose.back[1] + (de / len) * swing / METERS_PER_DEGREE];
-    const burning = from <= BURN_REACH ? Math.max(0, Math.min(1, (BURN_S - w.t) / (BURN_S * 0.25))) : 0;
+    const burning = w.burning && from <= BURN_REACH && !w.doused.has(pose.index) ? Math.max(0, Math.min(1, (BURN_S - w.t) / (BURN_S * 0.25))) : 0;
     pose.wreck = { roll: side * Math.PI / 2 * 0.96 * k, yaw: 0, burn: w.t > from * TIP_STAGGER ? burning : 0 };
+  }
+
+  douse(trainId: string, index: number) {
+    const wreck = this.trains.find(train => train.id === trainId)?.wreck;
+    if (!wreck?.burning || Math.abs(index - wreck.hit) > BURN_REACH || wreck.t >= BURN_S || wreck.doused.has(index)) return false;
+    wreck.doused.add(index);
+    return true;
   }
 
   /**
@@ -277,11 +284,27 @@ export class TrainTraffic {
       if (Math.hypot(cx, cy) > reach) continue;
       // the side of the track the blast is on: it falls the other way
       const right = (dy * cx - dx * cy) >= 0 ? 1 : -1;
-      train.wreck = { t: 0, hit: pose.index, side: -right };
-      train.speed = 0;
+      this.startWreck(train, pose.index, -right, true);
       hit = true;
     }
     return hit;
+  }
+
+  /** A web pulls a specific train toward its anchor point. */
+  derail(trainId: string, index: number, from: Position) {
+    const train = this.trains.find(entry => entry.id === trainId);
+    if (!train || train.wreck) return false;
+    const car = this.poses().find(pose => pose.trainId === trainId && pose.index === index);
+    if (!car) return false;
+    const east = car.front[0] - car.back[0], north = car.front[1] - car.back[1];
+    const pull = (from[0] - car.back[0]) * north - (from[1] - car.back[1]) * east;
+    this.startWreck(train, index, pull >= 0 ? 1 : -1, false);
+    return true;
+  }
+
+  private startWreck(train: Train, index: number, side: number, burning: boolean) {
+    train.wreck = { t: 0, hit: index, side, burning, doused: new Set() };
+    train.speed = 0;
   }
 
   /** derailed trains still ablaze, for the sound and the like */

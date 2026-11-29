@@ -447,12 +447,13 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
     const inset = (options.inset ?? 0) * toMerc / k; // meters → tile pixels
 
     // Pass 1. OSM often has a building outline plus its parts (building:part) with
-    // the same or overlapping footprints. Identical footprints keep only the
-    // tallest copy; buildings that contain or sit
-    // inside another one get no pitched roof, so roofs never cut through walls.
-    type Candidate = { id: string; fp: string; height: number; base: number; ring: { x: number; y: number }[]; cx: number; cy: number; box: number[] };
+    // the same or overlapping footprints. Cull duplicate volumes, never the lower
+    // storeys beneath a raised part. Overlapping outlines still rule out pitched roofs.
+    type Point = { x: number; y: number };
+    type Candidate = { id: string; height: number; base: number; ring: Point[]; cx: number; cy: number; box: [number, number, number, number]; area: number; hasHoles: boolean };
     const parsed: (ReturnType<typeof classifyRings> | null)[] = [];
-    const best = new Map<string, Candidate>();
+    const byFootprint = new Map<string, Candidate[]>();
+    const ringKey = (outline: Point[]) => [...new Set(outline.map(p => `${p.x},${p.y}`))].sort().join(';');
     for (let f = 0; f < layer.length; f++) {
       const feature = layer.feature(f);
       const props = feature.properties;
@@ -465,16 +466,29 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       polygons.forEach((polygon, pi) => {
         const ring = polygon[0];
         if (!ring || ring.length < 3) return;
-        const fp = [...new Set(ring.map((p) => `${p.x},${p.y}`))].sort().join(';');
+        const fp = [ringKey(ring), ...polygon.slice(1).map(ringKey).sort()].join('|');
         let sx = 0, sy = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (const p of ring) { sx += p.x; sy += p.y; x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
-        const candidate: Candidate = { id: `${f}:${pi}`, fp, height: height0, base: base0, ring, cx: sx / ring.length, cy: sy / ring.length, box: [x0, y0, x1, y1] };
-        const prior = best.get(fp);
-        if (!prior || height0 > prior.height + 0.05) best.set(fp, candidate);
+        const candidate: Candidate = {
+          id: `${f}:${pi}`, height: height0, base: base0, ring, cx: sx / ring.length, cy: sy / ring.length,
+          box: [x0, y0, x1, y1], area: ringArea(ring), hasHoles: polygon.length > 1,
+        };
+        const group = byFootprint.get(fp);
+        if (group) group.push(candidate);
+        else byFootprint.set(fp, [candidate]);
       });
     }
-    const keep = new Set([...best.values()].map((c) => c.id));
-    const styleParts = [...best.values()].map((c) => {
+    const containsHeight = (outer: Candidate, inner: Candidate) => outer.base <= inner.base + 0.05 && outer.height >= inner.height - 0.05;
+    const candidates: Candidate[] = [];
+    for (const group of byFootprint.values()) {
+      const visible: Candidate[] = [];
+      for (const part of group.sort((a, b) => a.base - b.base || b.height - a.height)) {
+        if (!visible.some(prior => containsHeight(prior, part))) visible.push(part);
+      }
+      candidates.push(...visible);
+    }
+    const keep = new Set(candidates.map(c => c.id));
+    const styleParts = candidates.map((c) => {
       const ring = prepareRing(c.ring, extent).map(([x, y]) => ({ x, y }));
       const ll = ring.map((p) => lngLatOf(tile, extent, p.x, p.y));
       const seam = primaryTileSeam(ring, extent).map((p) => lngLatOf(tile, extent, p.x, p.y));
@@ -501,33 +515,51 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
     {
       const cell = 64;
       const grid = new Map<string, Candidate[]>();
-      for (const c of best.values()) {
+      for (const c of candidates) {
         const key = `${Math.floor(c.cx / cell)},${Math.floor(c.cy / cell)}`;
         const list = grid.get(key);
         if (list) list.push(c); else grid.set(key, [c]);
       }
-      const insideRing = (x: number, y: number, ring: { x: number; y: number }[]) => {
+      const side = (a: Point, b: Point, p: Point) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+      const insideRing = (p: Point, ring: Point[]) => {
         let hit = false;
         for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
           const a = ring[i], b = ring[j];
-          if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) hit = !hit;
+          if (side(a, b, p) === 0 && p.x >= Math.min(a.x, b.x) && p.x <= Math.max(a.x, b.x)
+              && p.y >= Math.min(a.y, b.y) && p.y <= Math.max(a.y, b.y)) return true;
+          if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) hit = !hit;
         }
         return hit;
       };
-      for (const a of best.values()) {
+      const isConvex = (ring: Point[]) => {
+        // Vector-tile rings can repeat their first point at the end.
+        const first = ring[0], last = ring[ring.length - 1];
+        const count = first.x === last.x && first.y === last.y ? ring.length - 1 : ring.length;
+        let direction = 0;
+        for (let i = 0; i < count; i++) {
+          const turn = Math.sign(side(ring[i], ring[(i + 1) % count], ring[(i + 2) % count]));
+          if (turn === 0) continue;
+          if (direction && turn !== direction) return false;
+          direction = turn;
+        }
+        return direction !== 0;
+      };
+      const containers = new Set(candidates.filter(c => !c.hasHoles && isConvex(c.ring)));
+      const containsFootprint = (a: Candidate, b: Candidate) => {
+        if (!containers.has(a) || a.area < b.area || a.box[0] > b.box[0] || a.box[1] > b.box[1]
+            || a.box[2] < b.box[2] || a.box[3] < b.box[3]) return false;
+        return b.ring.every(point => insideRing(point, a.ring));
+      };
+      for (const a of candidates) {
         for (let gx = Math.floor(a.box[0] / cell); gx <= Math.floor(a.box[2] / cell); gx++) {
           for (let gy = Math.floor(a.box[1] / cell); gy <= Math.floor(a.box[3] / cell); gy++) {
             for (const b of grid.get(`${gx},${gy}`) ?? []) {
               if (b === a || b.cx < a.box[0] || b.cx > a.box[2] || b.cy < a.box[1] || b.cy > a.box[3]) continue;
-              if (!insideRing(b.cx, b.cy, a.ring)) continue;
+              if (!insideRing({ x: b.cx, y: b.cy }, a.ring)) continue;
               crowded.add(a.id);
               crowded.add(b.id);
-              // a part inside another building and not taller is buried in it
-              if (b.height <= a.height + 0.05) buried.add(b.id);
-              // contradictory: a tall ground-level part inside a short outline (mistagged
-              // full-height part) would draw 10-floor walls over a 1-floor roof; bury it,
-              // but keep legit towers-on-podiums (they start above ground: base > 1m)
-              if (b.height > a.height + 4 && b.base < 1 && a.height < 12) buried.add(b.id);
+              const larger = a.area > b.area || a.base < b.base - 0.05 || a.height > b.height + 0.05 || a.id < b.id;
+              if (larger && containsHeight(a, b) && containsFootprint(a, b)) buried.add(b.id);
             }
           }
         }

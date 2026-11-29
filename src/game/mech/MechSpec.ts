@@ -12,8 +12,16 @@
 export const MECH_ID = '30';
 /** The car list's `path` for a model built in code, not loaded from a file. */
 export const MECH_PATH = 'mech:walker';
+export const TANK_ID = '34';
+export const TANK_PATH = 'mech:tracked';
+export const TANK_PAINT = '#a58a5b';
+export const TANK_SPEED = 64 / 3.6;
+export const TANK_LENGTH = 8.3;
+export const TANK_TRACK_HALF = 2.46;
 export const MECH_COLLAPSE_MS = 1100;
 export const MECH_ARM_RANGE = 160;
+export const MECH_FLAME_RANGE = 40;
+export const MECH_ARM_MODES = ['mg', 'laser', 'flame', 'water'] as const;
 export const MECH_SINGLE_ROCKET_MS = 300;
 export const MECH_SALVO_STEP_MS = 90;
 
@@ -57,8 +65,7 @@ export interface CabinPart {
 export interface ArmsPart {
   id: string;
   name: string;
-  /** mg: machine guns; laser: red pulses */
-  weapon: 'mg' | 'laser';
+  weapon: typeof MECH_ARM_MODES[number];
   /** barrel length out of the forearm */
   barrel: number;
   /** ms between shots of each arm */
@@ -67,7 +74,11 @@ export interface ArmsPart {
 }
 
 export function mechShotInterval(arms: ArmsPart) {
-  return arms.weapon === 'laser' ? arms.fireMs : arms.fireMs / 2;
+  return arms.weapon === 'mg' ? arms.fireMs / 2 : arms.fireMs;
+}
+
+export function nextMechArmMode(weapon: ArmsPart['weapon']) {
+  return MECH_ARM_MODES[(MECH_ARM_MODES.indexOf(weapon) + 1) % MECH_ARM_MODES.length];
 }
 
 /** The shoulder pods: one part for the pair, the secondary weapon. */
@@ -104,6 +115,8 @@ export const ARMS: ArmsPart[] = [
   { id: 'mg', name: 'Machine guns', weapon: 'mg', barrel: 1.5, fireMs: 70, damage: 30 },
   { id: 'hmg', name: 'Heavy machine guns', weapon: 'mg', barrel: 1.9, fireMs: 85, damage: 52 },
   { id: 'laser', name: 'Red lasers', weapon: 'laser', barrel: 1.4, fireMs: 360, damage: 60 },
+  { id: 'flame', name: 'Fire jets', weapon: 'flame', barrel: 1.5, fireMs: 65, damage: 46 },
+  { id: 'water', name: 'Water jets', weapon: 'water', barrel: 1.5, fireMs: 28, damage: 0 },
 ];
 
 export const SHOULDERS: ShouldersPart[] = [

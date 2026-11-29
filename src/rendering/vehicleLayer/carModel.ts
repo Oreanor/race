@@ -2,8 +2,14 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { Car } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
-import { MECH_PATH } from '@/game/mech/MechSpec';
+import { MECH_PATH, TANK_PATH } from '@/game/mech/MechSpec';
 import { buildMech } from '../mech/mechModel.ts';
+import { FIGHTER_PATH } from '@/game/Fighter';
+import { buildFighter } from './fighterModel.ts';
+import { SPIDER_PATH } from '../../game/Spider.ts';
+import { buildSpider } from './spiderModel.ts';
+import { SAUCER_HULL_LIFT, SAUCER_PATH } from '../../game/Saucer.ts';
+import { buildUfo } from '../mech/Ufo.ts';
 
 /** Holds LMB for a water jet instead of bullets. */
 export const WATER_TRUCK_ID = '18';
@@ -139,7 +145,7 @@ function addBeacons(root: THREE.Group, car: Car, size: THREE.Vector3, scale: num
 
 export function disposeObject(object: THREE.Object3D) {
   object.traverse((child) => {
-    if (!(child instanceof THREE.Mesh)) return;
+    if (!(child instanceof THREE.Mesh || child instanceof THREE.Line)) return;
     // a copy of a cached car model: its own materials go, the shared geometry and textures stay
     const shared = child.userData.shared === true;
     if (!shared) child.geometry.dispose();
@@ -251,7 +257,22 @@ function ownCopy(source: THREE.Group) {
  * (traffic and other players; our own car and the showroom are always near). Both sit in
  * the one root, so fading in, a hit's flash and the char of a wreck reach either.
  */
-export async function loadCar(car: Car, withFar = false) {
+export async function loadCar(car: Car, withFar = false, accent?: string) {
+  if (car.path === FIGHTER_PATH) return buildFighter(car.color, accent);
+  if (car.path === SPIDER_PATH) return buildSpider(car.color, accent).root;
+  if (car.path === TANK_PATH) {
+    const model = buildMech({ paint: car.color, arms: 'laser', shoulders: 'rk6' }, true, accent);
+    for (const beam of model.beams) beam.visible = false;
+    return model.root;
+  }
+  if (car.path === SAUCER_PATH) {
+    const { hull, beam, lightning } = buildUfo(accent ? { primary: car.color, accent } : undefined);
+    disposeObject(beam);
+    lightning.forEach(disposeObject);
+    hull.position.y = SAUCER_HULL_LIFT;
+    hull.userData.width = car.length;
+    return hull;
+  }
   // a copy for every car: its own materials (it fades in, flashes when hit, chars when
   // blown up — alone), the geometry and textures shared with the cached model
   const copy = ownCopy(await build(car, car.path, true));

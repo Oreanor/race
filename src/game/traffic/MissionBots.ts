@@ -7,7 +7,7 @@ import { advanceTrafficBot, steerTrafficBot, trafficBotKeys, type TrafficBot, ty
 import { offsetPosition, type Position, type VehicleController } from '../VehicleController.ts';
 import { eastNorth, metersBetween } from '../meters.ts';
 import { policePace } from '../crime/Heist.ts';
-import { MECH_ARM_RANGE, MECH_ID, resolveLoadout, type MechLoadout } from '../mech/MechSpec.ts';
+import { MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, resolveLoadout, type MechLoadout } from '../mech/MechSpec.ts';
 import { Nitro, NITRO_BURN_S } from '../Nitro.ts';
 
 /** a racer looks this far (m) straight toward the flag: clear of houses and water → it cuts across */
@@ -85,23 +85,25 @@ export class MissionBotDriver {
 
   /** Sprint down a clear approach, then hold range and circle the player. */
   private moveArenaMech(bot: TrafficBot, player: Position, shortcut: Position | null) {
+    const { arms, chassis } = resolveLoadout(this.host.mechLoadout);
+    const flame = arms.weapon === 'flame';
     let keys: Set<string>;
     if (shortcut) {
       const { east, north } = eastNorth(bot.position, player);
       const range = Math.hypot(east, north);
       const bearing = Math.atan2(east, north);
       const side = (bot.id.charCodeAt(bot.id.length - 1) % 2) ? 1 : -1;
-      const retreat = range < 55;
-      const chase = range >= MECH_ARM_RANGE - 20;
+      const retreat = range < (flame ? 9 : 55);
+      const chase = range >= (flame ? MECH_FLAME_RANGE - 4 : MECH_ARM_RANGE - 20);
       const lead = eastNorth(bot.position, shortcut);
-      const orbit = Math.PI / 2 + Math.max(-0.9, Math.min(0.9, (85 - range) / 40));
+      const orbit = Math.PI / 2 + Math.max(-0.9, Math.min(0.9, flame ? (16 - range) / 8 : (85 - range) / 40));
       const desired = chase ? Math.atan2(lead.east, lead.north) : retreat ? bearing : bearing + side * orbit;
       const delta = desired - bot.heading;
       const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
       keys = new Set<string>();
       if (Math.abs(turn) > 0.045) keys.add(turn > 0 ? 'KeyD' : 'KeyA');
       if (Math.abs(turn) < 0.6) keys.add(retreat ? 'KeyS' : 'KeyW');
-      if (range > MECH_ARM_RANGE + 5 && Math.abs(turn) <= 0.045) keys.add('Space');
+      if (range > (flame ? 58 : MECH_ARM_RANGE + 5) && Math.abs(turn) <= 0.045) keys.add('Space');
     } else {
       steerTrafficBot(bot, this.host.trafficNetwork, [{ id: 'player', position: player, alive: true }]);
       keys = trafficBotKeys(bot, this.host.trafficNetwork);
@@ -109,7 +111,6 @@ export class MissionBotDriver {
     }
     bot.nitro ??= new Nitro();
     if (!bot.nitro.tick(1 / 60, keys.has('Space'), true, NITRO_BURN_S * 2)) keys.delete('Space');
-    const chassis = resolveLoadout(this.host.mechLoadout).chassis;
     bot.controller.walk(1 / 60, keys, chassis.speed, chassis.turnRate, chassis.jet, chassis.thrust);
     bot.position = bot.controller.position;
     bot.heading = bot.controller.heading;

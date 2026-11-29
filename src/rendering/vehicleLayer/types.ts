@@ -4,14 +4,21 @@ import type { Car } from '@/config/vehicle.config';
 import type { Position } from '@/game/VehicleController';
 import type { MechLoadout } from '@/game/mech/MechSpec';
 
+import type { FighterPose } from '@/game/events/Dogfight';
+import type { UfoPose } from '@/game/events/Invasion';
+import type { BattleTeam } from '@/game/events/Battle';
+
 export type TargetVehicle = {
   id: string;
   driver: string;
   car: Car;
   position: Position;
   heading: number;
+  ufo?: UfoPose;
+  fighter?: FighterPose;
   speed?: number;
   boost?: number;
+  battle?: { team: BattleTeam; altitude: number; aim: { position: Position; altitude: number } | null };
   mechLoadout?: MechLoadout;
   /** mission prop already lying as a wreck (ambulance crash, etc.) */
   propWreck?: { overturned?: boolean; burning?: boolean };
@@ -26,11 +33,13 @@ export type PickupVisual = { id: string; position: Position; color: string; kind
 export const DROP_MS = 1300;
 
 /** `altitude` / `wall` from map.pickScreen — without them guns aim at the ground plane and hit façades low */
-export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean };
+export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string };
+export type VehicleShotKind = 'gun' | 'water' | 'rocket' | 'launch' | 'laser' | 'flame';
 
 export type MissionBeaconSpec = {
   id: string;
   position: Position;
+  altitude?: number;
   kind?: 'arena' | 'race' | 'bounty' | 'fire' | 'impound' | 'taxi' | 'bus' | 'ambulance';
   colors?: { pole: string; glow: string; orb: string };
 };
@@ -57,6 +66,9 @@ export type VehicleSceneLayer = MapLayer & {
   setCar: (next: Car) => void;
   /** the mech: a salvo from the shoulder pods at the cursor; false while reloading or out of the mech */
   fireRockets: (all?: boolean) => boolean;
+  fireLightning: () => boolean;
+  setBattlePaint: (enabled: boolean) => void;
+  battleShot: (id: string, position: Position, altitude: number, kind: 'gun' | 'laser' | 'rocket', hit: boolean) => void;
   /** a rocket went off here */
   onBlast: (point: Position, altitude: number) => void;
   /** derailed train cars on fire now (by id; one missing from the list goes out) */
@@ -73,6 +85,8 @@ export type VehicleSceneLayer = MapLayer & {
   onStomp: (strength: number) => void;
   /** our police lights on (flashing) or off */
   setBeacons: (on: boolean) => void;
+  strikeUfo: (position: Position, bottom: number, top: number, radius: number) => void;
+  ufoCityTarget: (near: Position) => { position: Position; altitude: number } | null;
   setTargets: (vehicles: TargetVehicle[]) => void;
   /** targets beside the missions' (shared traffic, test cars): by id, never counted for a mission */
   setExtraTargets: (vehicles: TargetVehicle[]) => void;
@@ -114,7 +128,7 @@ export type VehicleSceneLayer = MapLayer & {
   /** a pickup just taken: it hops up, spins and falls, then is gone */
   popPickup: (id: string) => void;
   /** each shot of our guns (for its sound) */
-  onShot: (kind: 'gun' | 'water' | 'rocket' | 'launch' | 'laser', at?: Position) => void;
+  onShot: (kind: VehicleShotKind, at?: Position) => void;
   setMissionBeacons: (beacons: MissionBeaconSpec[]) => void;
   setRaceFinish: (goal: Position | null) => void;
   /** fire call: ignite these existing-façade panes; null clears */

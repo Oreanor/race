@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Position } from '@/game/VehicleController';
+import { HOSE_GRAVITY, type HosePath } from './hoseTrajectory.ts';
 
 // Small GPU particle system for weapon and explosion effects.
 // Particles live in world meters (east, north, up) around a fixed anchor, so
@@ -20,7 +21,7 @@ function eastNorth(origin: Position, point: Position) {
 /** World offset relative to the car, meters. */
 export type Enu = { e: number; n: number; u: number };
 
-type Kind = 'flash' | 'flame' | 'spark' | 'chipspark' | 'clod' | 'fire' | 'smoke' | 'dust' | 'ring' | 'ember' | 'tracer' | 'tiresmoke' | 'grit' | 'water' | 'mist';
+type Kind = 'flash' | 'flame' | 'spark' | 'chipspark' | 'clod' | 'fire' | 'smoke' | 'dust' | 'slideDust' | 'ring' | 'ember' | 'tracer' | 'tiresmoke' | 'grit' | 'water' | 'mist';
 
 /** What the rear wheels are on: asphalt and pavements smoke, the rest throws dust and grit. */
 export type Surface = 'paved' | 'dirt' | 'grass' | 'sand';
@@ -36,6 +37,8 @@ type Particle = {
   size0: number; size1: number;
   drag: number; gravity: number;
   stretch: number;
+  ballistic?: boolean;
+  opacity?: number;
   seed: number;
   /** colour of dust, grit and tyre smoke (linear) */
   tint?: [number, number, number];
@@ -43,8 +46,8 @@ type Particle = {
   e0: number; n0: number; u0: number;
 };
 
-const SHAPE: Record<Kind, number> = { flash: 0, flame: 0, spark: 0, chipspark: 0, clod: 4, ember: 0, fire: 0, smoke: 2, dust: 2, ring: 1, tracer: 0, tiresmoke: 2, grit: 0, water: 3, mist: 2 };
-const ADDITIVE: Record<Kind, boolean> = { flash: true, flame: true, spark: true, chipspark: true, clod: false, ember: true, fire: true, smoke: false, dust: false, ring: true, tracer: true, tiresmoke: false, grit: false, water: false, mist: false };
+const SHAPE: Record<Kind, number> = { flash: 0, flame: 0, spark: 0, chipspark: 0, clod: 4, ember: 0, fire: 0, smoke: 2, dust: 2, slideDust: 2, ring: 1, tracer: 0, tiresmoke: 2, grit: 0, water: 3, mist: 2 };
+const ADDITIVE: Record<Kind, boolean> = { flash: true, flame: true, spark: true, chipspark: true, clod: false, ember: true, fire: true, smoke: false, dust: false, slideDust: false, ring: true, tracer: true, tiresmoke: false, grit: false, water: false, mist: false };
 
 /** dust cloud, grit and tyre-smoke colours per surface (linear) */
 const SURFACE_FX: Record<Surface, { dust: [number, number, number]; grit: [number, number, number] }> = {
@@ -97,6 +100,11 @@ function shade(p: Particle, t: number): [number, number, number, number] {
       const c = p.tint ?? [0.42, 0.38, 0.32];
       // billows in, then thins out slowly
       return [c[0], c[1], c[2], 0.55 * Math.min(1, t * 8) * (1 - t) * (1 - t)];
+    }
+    case 'slideDust': {
+      const c = p.tint ?? [0.5, 0.46, 0.4];
+      const cloud = Math.min(1, t / 0.38) * (1 - t) ** 1.25;
+      return [c[0], c[1], c[2], (p.opacity ?? 1) * cloud];
     }
     case 'tiresmoke': {
       const c = p.tint ?? [0.68, 0.68, 0.66];
@@ -449,96 +457,49 @@ export class WorldParticles {
     }
   }
 
-  /**
-   * Fire hose: fixed muzzle speed, elevation from the player (mouse Y).
-   * Lands where the lob falls — short/long = aim higher/lower or drive closer/farther.
-   * Optional `clip` stops the jet early (train / façade) so spit does not pass through.
-   * Returns flight time (ms) and the ENU point where the spit meets the ground (u ≈ groundRel).
-   */
-  hose(here: Position, from: Enu, dirE: number, dirN: number, elev: number, groundRel: number, now: number, clip?: Enu | null): { flightMs: number; land: Enu } {
-    const g = 9.8;
-    const speedUp = 3;
-    const v0 = 26; // m/s real; particles run 3× faster on the same arc
-    const hl = Math.hypot(dirE, dirN) || 1;
-    const ue = dirE / hl, un = dirN / hl;
-    const theta = Math.max(-0.08, Math.min(1.05, elev)); // ~−5° … 60°
-    const cos = Math.cos(theta), sin = Math.sin(theta);
-    const ve = ue * v0 * cos * speedUp;
-    const vn = un * v0 * cos * speedUp;
-    const vu = v0 * sin * speedUp;
-    const particleG = g * speedUp * speedUp;
-    // real-time to drop from muzzle height to groundRel
-    const a = 0.5 * g;
-    const b = -(v0 * sin);
-    const c = from.u - groundRel;
-    let tLand = 0;
-    const disc = b * b - 4 * a * c;
-    if (disc >= 0 && a > 1e-6) {
-      const t1 = (-b - Math.sqrt(disc)) / (2 * a);
-      const t2 = (-b + Math.sqrt(disc)) / (2 * a);
-      tLand = Math.max(t1, t2);
-    }
-    if (!(tLand > 0.05)) tLand = Math.max(0.2, (2 * v0 * Math.max(0.05, sin)) / g);
-    tLand = Math.min(tLand, 2.2);
-    let land: Enu = {
-      e: from.e + ue * v0 * cos * tLand,
-      n: from.n + un * v0 * cos * tLand,
-      u: groundRel,
-    };
-    if (clip) {
-      const flat = v0 * Math.max(0.08, cos);
-      const reach = Math.hypot(clip.e - from.e, clip.n - from.n);
-      tLand = Math.min(tLand, Math.max(0.05, reach / flat));
-      land = { e: clip.e, n: clip.n, u: clip.u };
-    }
-    const flightMs = Math.min(900, Math.max(80, (tLand / speedUp) * 1000));
-    // dense rope of spit — many small stretched beads, staggered along the lob so gaps close
-    const gobs = 11 + Math.floor(Math.random() * 4);
-    for (let i = 0; i < gobs; i++) {
-      const wobble = 0.022;
-      const along = (i / gobs) * Math.min(0.09, tLand / speedUp); // seed a short lead along the jet
-      const spawn: Enu = {
-        e: from.e + ve * along,
-        n: from.n + vn * along,
-        u: from.u + vu * along - 0.5 * particleG * along * along,
-      };
+  /** Emit water beads on the same arc used by the contact sampling in the vehicle layer. */
+  hose(here: Position, path: HosePath, duration: number, now: number) {
+    const timeScale = 3;
+    const seconds = duration / timeScale;
+    const flightMs = seconds * 1000;
+    const { from, velocity } = path;
+    const beads = 11 + Math.floor(Math.random() * 4);
+    for (let i = 0; i < beads; i++) {
+      const lead = i / beads * Math.min(0.09, seconds);
+      const spawn = { e: from.e + rand(-0.06, 0.06), n: from.n + rand(-0.06, 0.06), u: from.u + rand(-0.06, 0.06) };
       this.add(here, spawn, {
-        kind: 'water',
-        ve: ve * (1 + rand(-wobble, wobble)) + rand(-0.12, 0.12) * speedUp,
-        vn: vn * (1 + rand(-wobble, wobble)) + rand(-0.12, 0.12) * speedUp,
-        vu: vu * (1 + rand(-wobble * 0.5, wobble)) + rand(-0.08, 0.12) * speedUp,
-        life: flightMs * rand(1.0, 1.12), size0: rand(0.16, 0.28), size1: rand(0.12, 0.22),
-        drag: 0.1, gravity: particleG, stretch: 0.042,
-      }, now);
+        kind: 'water', ballistic: true,
+        ve: velocity.e * timeScale, vn: velocity.n * timeScale, vu: velocity.u * timeScale,
+        life: flightMs, size0: rand(0.16, 0.28), size1: rand(0.12, 0.22),
+        drag: 0, gravity: HOSE_GRAVITY * timeScale * timeScale, stretch: 0.042,
+      }, now - lead * 1000);
     }
-    return { flightMs, land };
+    return flightMs;
   }
 
-  /** Sample points along the same lob as `hose` (real metres, for hit tests). */
-  hoseArc(from: Enu, dirE: number, dirN: number, elev: number, groundRel: number, steps = 20): Enu[] {
-    const g = 9.8, v0 = 26;
-    const hl = Math.hypot(dirE, dirN) || 1;
-    const ue = dirE / hl, un = dirN / hl;
-    const cos = Math.cos(elev), sin = Math.sin(elev);
-    const a = 0.5 * g, b = -(v0 * sin), c = from.u - groundRel;
-    let tLand = 0.8;
-    const disc = b * b - 4 * a * c;
-    if (disc >= 0 && a > 1e-6) {
-      const t1 = (-b - Math.sqrt(disc)) / (2 * a);
-      const t2 = (-b + Math.sqrt(disc)) / (2 * a);
-      tLand = Math.max(0.05, Math.max(t1, t2));
+  /** Emit a stream from the muzzle, then let it travel and spread up to the impact. */
+  flameJet(here: Position, from: Enu, to: Enu, now: number, elapsed = 0.055, speed = 72) {
+    const de = to.e - from.e, dn = to.n - from.n, du = to.u - from.u;
+    const length = Math.hypot(de, dn, du);
+    if (length < 0.05) return;
+    const ue = de / length, un = dn / length, uu = du / length;
+    const flat = Math.hypot(ue, un);
+    const sideE = flat > 0.001 ? un / flat : 1, sideN = flat > 0.001 ? -ue / flat : 0;
+    const liftE = -sideN * uu, liftN = sideE * uu, liftU = sideN * ue - sideE * un;
+    const life = length / speed * 1000;
+    const span = Math.min(elapsed * 1000, life);
+    const count = Math.max(1, Math.ceil(span * (45 + speed * 2.6) / 1000));
+    const spread = Math.min(speed * 0.034, 0.85 * speed / length);
+    for (let i = 0; i < count; i++) {
+      const side = rand(-spread, spread), lift = rand(-spread, spread);
+      this.add(here, from, {
+        kind: 'fire', ballistic: true,
+        ve: ue * speed + sideE * side + liftE * lift,
+        vn: un * speed + sideN * side + liftN * lift,
+        vu: uu * speed + liftU * lift,
+        life, size0: rand(0.32, 0.46), size1: rand(1.45, 1.9), drag: 0, gravity: 0, stretch: 0,
+      }, now - span * i / count);
     }
-    tLand = Math.min(tLand, 2.2);
-    const out: Enu[] = [];
-    for (let i = 1; i <= steps; i++) {
-      const t = (tLand * i) / steps;
-      out.push({
-        e: from.e + ue * v0 * cos * t,
-        n: from.n + un * v0 * cos * t,
-        u: from.u + v0 * sin * t - 0.5 * g * t * t,
-      });
-    }
-    return out;
   }
 
   /** Impact: same thick spit blobs as the hose, flung sideways off the surface. */
@@ -672,7 +633,7 @@ export class WorldParticles {
    * Car explosion: fireball, flying embers, a ground shockwave and rising black smoke.
    * `ring`: the shockwave flat on the ground (not for a blast on a wall).
    */
-  explosion(here: Position, at: Enu, size: number, now: number, major = true, ring = major) {
+  explosion(here: Position, at: Enu, size: number, now: number, major = true, ring = major, ringUp = at.u - 0.6) {
     this.add(here, at, { kind: 'flash', ve: 0, vn: 0, vu: 0, life: 120, size0: 2.2 * size, size1: 3.6 * size, drag: 0, gravity: 0, stretch: 0 }, now);
     const balls = major ? 9 : 4;
     for (let i = 0; i < balls; i++) {
@@ -692,7 +653,7 @@ export class WorldParticles {
           life: rand(700, 1300), size0: rand(0.07, 0.12), size1: 0.04, drag: 0.8, gravity: 9.8, stretch: 0.03,
         }, now);
       }
-      if (ring) this.add(here, { e: at.e, n: at.n, u: Math.max(0.05, at.u - 0.6) }, { kind: 'ring', ve: 0, vn: 0, vu: 0, life: 420, size0: 1.2 * size, size1: 9 * size, drag: 0, gravity: 0, stretch: 0 }, now);
+      if (ring) this.add(here, { e: at.e, n: at.n, u: ringUp }, { kind: 'ring', ve: 0, vn: 0, vu: 0, life: 420, size0: 1.2 * size, size1: 9 * size, drag: 0, gravity: 0, stretch: 0 }, now);
     }
     const puffs = major ? 7 : 3;
     for (let i = 0; i < puffs; i++) {
@@ -786,14 +747,39 @@ export class WorldParticles {
     }
   }
 
+  /** Deposit overlapping dust along the last bit of travel. Each cloud then rises in world space. */
+  footSlideDust(here: Position, from: Enu, slide: { direction: { e: number; n: number }; speed: number; strength: number; width: number }, dt: number, now: number, surface: Surface) {
+    if (!(dt > 0)) return;
+    const { direction, speed, strength, width } = slide;
+    const drift = 0.75;
+    const life = Math.min(450, 1700 / (speed + drift));
+    const span = speed * Math.min(dt, life / 1000);
+    const count = Math.ceil(span / 0.19);
+    const opacity = (0.38 + 0.27 * strength) * Math.min(1, span / (count * 0.19));
+    const tint: [number, number, number] = surface === 'paved' ? [0.5, 0.46, 0.4] : SURFACE_FX[surface].dust;
+    for (let i = 0; i < count; i++) {
+      const behind = span * (i + 0.5) / count;
+      const across = rand(-0.11, 0.11) * width;
+      this.add(here, {
+        e: from.e - direction.e * behind + direction.n * across,
+        n: from.n - direction.n * behind - direction.e * across,
+        u: from.u + rand(0.01, 0.07),
+      }, {
+        kind: 'slideDust', ballistic: true, tint, opacity,
+        ve: -direction.e * drift, vn: -direction.n * drift, vu: rand(0.48, 0.7) * 1000 / life,
+        life, size0: rand(0.54, 0.66) * width, size1: rand(0.85, 1.02) * width, drag: 0, gravity: 0, stretch: 0,
+      }, now - behind / speed * 1000);
+    }
+  }
+
   /** Thick black smoke rolling out of a burning window: out a little, then up the wall, billowing. */
-  windowSmoke(here: Position, at: Enu, outward: { e: number; n: number }, now: number) {
+  windowSmoke(here: Position, at: Enu, outward: { e: number; n: number }, now: number, size = 1) {
     this.add(here, { e: at.e + outward.e * 0.3 + rand(-0.15, 0.15), n: at.n + outward.n * 0.3 + rand(-0.15, 0.15), u: at.u + rand(0, 0.2) }, {
       kind: 'smoke', tint: [0.03, 0.028, 0.025],
       ve: outward.e * rand(0.6, 1.1) + rand(-0.2, 0.2),
       vn: outward.n * rand(0.6, 1.1) + rand(-0.2, 0.2),
-      vu: rand(2.0, 3.2),
-      life: rand(2400, 3400), size0: rand(0.55, 0.75), size1: rand(2.0, 2.8),
+      vu: rand(2.0, 3.2) * Math.sqrt(size),
+      life: rand(2400, 3400) * Math.sqrt(size), size0: rand(0.55, 0.75) * size, size1: rand(2.0, 2.8) * size,
       drag: 0.35, gravity: -0.5, stretch: 0,
     }, now);
   }
@@ -821,9 +807,9 @@ export class WorldParticles {
     this.eye.value.copy(eye);
     this.glow.begin();
     this.soft.begin();
+    const sin = Math.sin(heading), cos = Math.cos(heading);
     if (!this.particles.length || !this.anchor) { this.glow.end(); this.soft.end(); return; }
     const o = eastNorth(this.anchor, here);
-    const sin = Math.sin(heading), cos = Math.cos(heading);
     const alive: Particle[] = [];
     // newest first: a full batch drops the oldest particles, never a fresh tracer or flash
     // (near a burning wreck the embers filled it and new shots went undrawn)
@@ -834,10 +820,12 @@ export class WorldParticles {
       const t = age / p.life;
       if (t >= 1) continue;
       alive.push(p);
-      if (p.kind === 'tracer') {
-        // straight and steady: where it is at this age (frame steps ran it past the hit)
-        const s2 = Math.min(age, p.life) / 1000;
-        p.e = p.e0 + p.ve * s2; p.n = p.n0 + p.vn * s2; p.u = p.u0 + p.vu * s2;
+      const seconds = age / 1000;
+      if (p.kind === 'tracer' || p.ballistic) {
+        // Evaluate the path at the particle's age, so a slow frame cannot move it past the hit.
+        p.e = p.e0 + p.ve * seconds;
+        p.n = p.n0 + p.vn * seconds;
+        p.u = p.u0 + p.vu * seconds - p.gravity * seconds * seconds / 2;
       } else {
         // integrate (world meters)
         const k = Math.exp(-p.drag * dt);
@@ -849,7 +837,7 @@ export class WorldParticles {
       // grit lands and skids to a stop
       if (p.u < floor && p.kind === 'grit') { p.u = floor; p.vu = 0; p.ve *= 0.5; p.vn *= 0.5; }
       // water droplets splash once on the ground, then flatten into a short-lived puddle bead
-      if (p.u < floor && p.kind === 'water') { p.u = floor; p.vu = Math.abs(p.vu) * 0.25; p.ve *= 0.45; p.vn *= 0.45; p.life *= 0.85; }
+      if (p.u < floor && p.kind === 'water' && !p.ballistic) { p.u = floor; p.vu = Math.abs(p.vu) * 0.25; p.ve *= 0.45; p.vn *= 0.45; p.life *= 0.85; }
       // world → local frame of the layer (same mapping as scenePoint)
       const e = p.e - o.east, n = p.n - o.north;
       const x = n * sin - e * cos, z = n * cos + e * sin;
@@ -858,8 +846,8 @@ export class WorldParticles {
       if (!ADDITIVE[p.kind]) { c[0] *= this.light; c[1] *= this.light; c[2] *= this.light; }
       let ax = 0, ay = 0, az = 0;
       if (p.stretch > 0) {
-        ax = p.vn * sin - p.ve * cos; ay = p.vu; az = p.vn * cos + p.ve * sin;
-        const s = p.stretch;
+        ax = p.vn * sin - p.ve * cos; ay = p.ballistic ? p.vu - p.gravity * seconds : p.vu; az = p.vn * cos + p.ve * sin;
+        const s = p.ballistic ? Math.min(p.stretch, 2 * seconds, 2 * (p.life - age) / 1000) : p.stretch;
         ax *= s; ay *= s; az *= s;
       }
       const batch = ADDITIVE[p.kind] ? this.glow : this.soft;

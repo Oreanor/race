@@ -9,6 +9,9 @@ import { findPlaces } from '@/game/findPlaces';
 import { LocalityWatch } from '@/game/locality';
 import { healthColor } from '@/game/health';
 import { GameEngine } from '@/game/GameEngine';
+import { UFO_ID } from '@/game/events/Invasion';
+import { SPIDER_ID, SPIDER_PAINT } from '@/game/Spider';
+import { TANK_ID, TANK_PAINT } from '@/game/mech/MechSpec';
 import type { BountyOffer, DealerOffer, EventOffer, EventResult, FuelHud, HudParticipant, PlayerCarry, BankOffer, RideOffer, ServiceOffer, Settings, Theme, TravelOffer } from '@/game/offers';
 import { EVACUATION_COST } from '@/game/Fuel';
 import { loadSave, wipeProgress, writeSave, type GameSave } from '@/game/save';
@@ -36,6 +39,8 @@ const introCars = [...cars].sort((a, b) => carPrice(a) - carPrice(b));
 /** Saved mid-drive progress, ignored when the URL pins a test spot. */
 /** settings other than theme and language (they keep their own keys) */
 const SETTINGS_STORE = 'cityRider.settings';
+const PAINT_DEFAULTS: Record<string, string> = { [SPIDER_ID]: SPIDER_PAINT, [TANK_ID]: TANK_PAINT };
+const paintStore = (id: string) => id === SPIDER_ID ? 'cityRider.spiderPaint' : 'cityRider.tankPaint';
 
 function bootSave(): GameSave | null {
   if (typeof window === 'undefined') return null;
@@ -189,6 +194,7 @@ export default function Game() {
   const shownName = playerName.trim() || defaultName;
   const nameRef = useRef(shownName);
   nameRef.current = shownName;
+  const flightRef = useRef<HTMLElement>(null);
   const speedRef = useRef<HTMLElement>(null);
   const nitroRef = useRef<HTMLDivElement>(null);
   const fpsRef = useRef<HTMLElement>(null);
@@ -214,6 +220,9 @@ export default function Game() {
   const aimRef = useRef<HTMLDivElement>(null);
   const rosterRef = useRef<HTMLDivElement>(null);
   const rosterStoreRef = useRef(new Map<string, RosterNodes>());
+  const ufoHudRef = useRef<HTMLDivElement>(null);
+  const ufoHealthRef = useRef<HTMLProgressElement>(null);
+  const ufoHealthTextRef = useRef<HTMLSpanElement>(null);
   const drivingRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -243,6 +252,19 @@ export default function Game() {
     }
     return cheapestCarIndex();
   });
+  const [armorPaint, setArmorPaint] = useState(PAINT_DEFAULTS);
+  useEffect(() => {
+    try {
+      const paints = { ...PAINT_DEFAULTS };
+      for (const id of Object.keys(paints)) {
+        const color = localStorage.getItem(paintStore(id));
+        if (color && /^#[\da-f]{6}$/i.test(color)) paints[id] = color;
+      }
+      setArmorPaint(paints);
+    } catch { /* storage can be unavailable */ }
+  }, []);
+  const selectedCar = introCars[car];
+  const selectedPaint = armorPaint[selectedCar.id];
   const [driving, setDriving] = useState(false);
   const [approaching, setApproaching] = useState(false);
   const [booted, setBooted] = useState(false);
@@ -438,12 +460,20 @@ export default function Game() {
       game = new GameEngine(
         host.current!,
         place,
-        introCars[car],
+        selectedPaint ? { ...selectedCar, color: selectedPaint } : selectedCar,
         settings,
         (s, _d, frames, drivers) => {
           const shown = Math.round(Math.abs(s));
           if (speedRef.current) {
             speedRef.current.textContent = String(shown).padStart(2, '0');
+          }
+          if (flightRef.current && game) {
+            const flight = game.flightReadout();
+            flightRef.current.hidden = !flight;
+            if (flight) {
+              const vertical = flight.verticalSpeed.toFixed(1);
+              flightRef.current.textContent = t('fighter.readout', { height: Math.round(flight.height), vertical: (flight.verticalSpeed > 0 ? '+' : '') + vertical });
+            }
           }
           // the nitro bar under the speedometer
           if (nitroRef.current && game) {
@@ -475,7 +505,17 @@ export default function Game() {
             if (clockRef.current) clockRef.current.textContent = localClock(at, timeZone);
           }
           // not before the run's purse is in: a booting engine reports 0 coins
-          if (drivingRef.current && rosterRef.current && game?.runStarted) syncRoster(rosterRef.current, rosterStoreRef.current, drivers);
+          const ufo = drivingRef.current ? drivers.find(driver => driver.id === UFO_ID) : undefined;
+          if (ufoHudRef.current) ufoHudRef.current.hidden = !ufo;
+          if (ufo && ufoHealthRef.current && ufoHealthTextRef.current) {
+            const hp = Math.ceil(ufo.hp);
+            ufoHealthRef.current.max = ufo.maxHp;
+            ufoHealthRef.current.value = hp;
+            ufoHealthTextRef.current.textContent = `${formatNumber(hp)} / ${formatNumber(ufo.maxHp)}`;
+          }
+          if (drivingRef.current && rosterRef.current && game?.runStarted) {
+            syncRoster(rosterRef.current, rosterStoreRef.current, ufo ? drivers.filter(driver => driver.id !== UFO_ID) : drivers);
+          }
         },
         (text, toast) => {
           setStatus(text);
@@ -584,8 +624,8 @@ export default function Game() {
   }, [place]);
 
   useEffect(() => {
-    engine.current?.setCar(introCars[car]);
-  }, [car]);
+    engine.current?.setCar(selectedPaint ? { ...selectedCar, color: selectedPaint } : selectedCar);
+  }, [selectedCar, selectedPaint]);
 
   // City search
   useEffect(() => {
@@ -641,6 +681,7 @@ export default function Game() {
   useEffect(() => {
     drivingRef.current = driving;
     if (!driving) {
+      if (ufoHudRef.current) ufoHudRef.current.hidden = true;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
       setStatusToast('');
@@ -925,7 +966,16 @@ export default function Game() {
                             engine.current?.joinNetwork(value.trim() || defaultName);
                           }}
                         />
-                        <CarCarousel index={car} onIndex={setCar} cars={introCars} badge={ownsStarter ? t('intro.owned') : ''}>
+                        <CarCarousel index={car} onIndex={setCar} cars={introCars} badge={ownsStarter ? t('intro.owned') : ''}
+                          paint={selectedPaint}>
+                          {selectedPaint && <label>
+                            {t('car.paint')}{' '}
+                            <input type="color" value={selectedPaint} onChange={(event) => {
+                              const color = event.currentTarget.value;
+                              setArmorPaint(previous => ({ ...previous, [selectedCar.id]: color }));
+                              try { localStorage.setItem(paintStore(selectedCar.id), color); } catch { /* storage can be unavailable */ }
+                            }} />
+                          </label>}
                           <div className="car-deal">
                             <span>{t('dealer.price')}</span>
                             <strong className={canBuyStarter ? undefined : 'is-broke'}><Price value={starterPrice} /></strong>
@@ -1020,6 +1070,15 @@ export default function Game() {
         </button>
       </div>
       <div className="roster-hud" ref={rosterRef} aria-label={t('hud.racers')} />
+      <div className="ufo-health-hud" ref={ufoHudRef} hidden>
+        <div className="ufo-health-label">
+          <strong>{t('invasion.ufo')}</strong>
+          <span ref={ufoHealthTextRef} />
+        </div>
+        <div className="ufo-health-track">
+          <progress ref={ufoHealthRef} aria-label={t('roster.health', { name: t('invasion.ufo') })} />
+        </div>
+      </div>
 
       {driving && !approaching ? (
         <>
@@ -1028,6 +1087,7 @@ export default function Game() {
           <div className="speed-hud" aria-label={t('hud.speed')}>
             <strong ref={speedRef}>00</strong>
             <span>{t('hud.kmh')}</span>
+            <small ref={flightRef} hidden />
             <div className="nitro-bar" ref={nitroRef} aria-hidden="true"><i /></div>
           </div>
           {statusToast && <div className="mission-toast" role="status">{statusToast}</div>}
@@ -1223,8 +1283,8 @@ export default function Game() {
               ? t('event.delivery.text', { item: t(`item.${eventOffer.item ?? 'box'}`), km: formatNumber(eventOffer.km ?? 0) })
               : eventOffer.kind === 'collect'
                 ? t('event.collect.text', { n: eventOffer.boxes ?? 10 })
-                : eventOffer.kind === 'arena'
-                  ? t('event.arena.text', { fee: formatNumber(ARENA_FEE) })
+                : eventOffer.kind === 'arena' || eventOffer.kind === 'dogfight'
+                  ? t(`event.${eventOffer.kind}.text`, { fee: formatNumber(ARENA_FEE) })
                   : eventOffer.kind === 'race'
                     ? t('event.race.text', { fee: formatNumber(RACE_FEE) })
                     : t(`event.${eventOffer.kind}.text`)}
@@ -1250,7 +1310,9 @@ export default function Game() {
                       : eventResult.kind === 'bus' ? t('event.bus')
                         : eventResult.kind === 'ambulance' ? t('event.ambulance')
                           : t(`event.${eventResult.kind}`);
-        const text = eventResult.kind === 'arrest' ? eventResult.name ?? t('heist.arrested', { fine: formatNumber(cash) }) : busStop
+        const text = eventResult.kind === 'invasion' || eventResult.kind === 'dogfight' || eventResult.kind === 'battle'
+          ? t(`${eventResult.kind}.${eventResult.won ? 'won' : 'lost'}`)
+          : eventResult.kind === 'arrest' ? eventResult.name ?? t('heist.arrested', { fine: formatNumber(cash) }) : busStop
           ? t(busParts![0] === 'alight' ? 'bus.alight' : 'bus.board', {
               n: busParts![1] || String(Math.max(1, Math.round(cash / 10))),
             })

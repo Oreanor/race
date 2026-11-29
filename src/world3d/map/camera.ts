@@ -20,6 +20,7 @@ export type CameraState = {
   width: number;
   height: number;
   fov: number;
+  minFarMeters?: number;
 };
 
 export function mercatorX01(lng: number) { return (180 + lng) / 360; }
@@ -31,6 +32,28 @@ export function latFrom01(y: number) { return (360 / Math.PI) * Math.atan(Math.e
 /** Mercator units (0..1 world) per meter at a latitude, MapLibre convention. */
 export function mercatorPerMeter(lat: number) {
   return 1 / (2 * Math.PI * MAPLIBRE_EARTH_RADIUS * Math.cos((lat * Math.PI) / 180));
+}
+
+/** Frame the hull and the full beam footprint with a margin on every edge. */
+export function saucerCamera(lat: number, altitude: number, surface: number, hullRadius: number, impactRadius: number,
+  viewport: { width: number; height: number; fov?: number }, distanceScale: number) {
+  const pitch = 64;
+  const angle = pitch * Math.PI / 180;
+  const upper = altitude + 27;
+  const lower = Math.min(altitude, surface);
+  const elevation = (upper + lower) / 2;
+  const tan = Math.tan((viewport.fov ?? DEFAULT_FOV) * Math.PI / 360);
+  const height = Math.max(1, viewport.height);
+  const aspect = Math.max(1, viewport.width) / height;
+  const fit = (radius: number, offset: number) => {
+    const near = radius * Math.sin(angle) + offset * Math.cos(angle);
+    const vertical = (radius * Math.cos(angle) + Math.abs(offset) * Math.sin(angle)) / (tan * 0.76);
+    const horizontal = radius / (tan * aspect * 0.76);
+    return near + Math.max(vertical, horizontal);
+  };
+  const distance = Math.max(265 * distanceScale, fit(hullRadius, upper - elevation), fit(impactRadius, lower - elevation));
+  const zoom = Math.log2(height / (2 * tan * distance * TILE_SIZE * mercatorPerMeter(lat)));
+  return { zoom, pitch, elevation };
 }
 
 export class MapCamera {
@@ -46,15 +69,16 @@ export class MapCamera {
   pixelsPerMeter = 1;
   cameraToCenterDistance = 1;
   /** the state the matrices were last built for (every marker and projection asks for them) */
-  private built = new Float64Array(9).fill(Number.NaN);
+  private built = new Float64Array(10).fill(Number.NaN);
 
   update() {
     const s = this.state;
     const b = this.built;
     if (b[0] === s.center[0] && b[1] === s.center[1] && b[2] === s.zoom && b[3] === s.pitch && b[4] === s.bearing
-      && b[5] === s.elevation && b[6] === s.width && b[7] === s.height && b[8] === s.fov) return;
+      && b[5] === s.elevation && b[6] === s.width && b[7] === s.height && b[8] === s.fov && b[9] === (s.minFarMeters ?? 0)) return;
     b[0] = s.center[0]; b[1] = s.center[1]; b[2] = s.zoom; b[3] = s.pitch; b[4] = s.bearing;
     b[5] = s.elevation; b[6] = s.width; b[7] = s.height; b[8] = s.fov;
+    b[9] = s.minFarMeters ?? 0;
     const fovRad = (s.fov * Math.PI) / 180;
     this.worldSize = TILE_SIZE * 2 ** s.zoom;
     this.pixelsPerMeter = mercatorPerMeter(s.center[1]) * this.worldSize;
@@ -77,7 +101,7 @@ export class MapCamera {
     const minToHorizon = ((90 - MAX_HORIZON_ANGLE) * Math.PI) / 180;
     const toHorizon = horizonAngle > minToHorizon ? 2 * horizonAngle * 0.5 : minToHorizon;
     const topHalfHorizon = (Math.sin(toHorizon) * lowest) / Math.sin(clamp(Math.PI - groundAngle - toHorizon));
-    const farZ = (Math.cos(Math.PI / 2 - limitedPitch) * Math.min(topHalf, topHalfHorizon) + lowest) * 1.01;
+    const farZ = Math.max(b[9] * this.pixelsPerMeter, (Math.cos(Math.PI / 2 - limitedPitch) * Math.min(topHalf, topHalfHorizon) + lowest) * 1.01);
     // Near plane in *meters*, not raw screen px. `height/N` grows on tall canvases
     // and clips bumper-cam façades → a floating far wall / roof with a gap to the street.
     const nearMeters = 0.75;

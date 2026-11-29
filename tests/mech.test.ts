@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Gait, solveTwoBone } from '../src/game/mech/legIK.ts';
-import { CHASSIS, DEFAULT_LOADOUT, resolveLoadout, standHeight } from '../src/game/mech/MechSpec.ts';
+import { CHASSIS, DEFAULT_LOADOUT, MECH_FLAME_RANGE, mechShotInterval, nextMechArmMode, resolveLoadout, standHeight } from '../src/game/mech/MechSpec.ts';
 
 const dist = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
@@ -87,7 +87,23 @@ test('a loadout with unknown parts falls back to the stock ones', () => {
   assert.equal(resolveLoadout({ paint: 'red' }).paint, DEFAULT_LOADOUT.paint);
 });
 
-test('on the jets the feet slide along the ground under the body, in the air they tuck up', () => {
+test('the arm selector cycles through both jets and flame outdamages the machine gun in reach', () => {
+  let mode = nextMechArmMode('mg');
+  assert.equal(mode, 'laser');
+  mode = nextMechArmMode(mode);
+  assert.equal(mode, 'flame');
+  mode = nextMechArmMode(mode);
+  assert.equal(mode, 'water');
+  assert.equal(nextMechArmMode(mode), 'mg');
+  const gun = resolveLoadout({ arms: 'mg' }).arms;
+  const flame = resolveLoadout({ arms: 'flame' }).arms;
+  const water = resolveLoadout({ arms: 'water' }).arms;
+  assert.equal(MECH_FLAME_RANGE, 40);
+  assert.ok(2 * flame.damage / mechShotInterval(flame) > gun.damage / mechShotInterval(gun));
+  assert.equal(water.damage, 0);
+});
+
+test('on the jets the feet slide over the ground and extend when the mech falls', () => {
   const chassis = CHASSIS[0];
   const ground = (_e: number, n: number) => n * 0.1;
   const body = { e: 0, n: 0, heading: 0, ve: 0, vn: chassis.speed * chassis.jet };
@@ -101,10 +117,17 @@ test('on the jets the feet slide along the ground under the body, in the air the
       assert.ok(Math.abs(foot.n - body.n) < 1.5, 'a sliding foot left behind');
     }
   }
-  const flying = ground(0, body.n) + 10;
+  let flying = ground(0, body.n) + 20;
   for (let i = 0; i < 60; i++) gait.update(1 / 60, body, ground, 'air', flying);
   for (const foot of gait.feet) assert.ok(foot.u > flying, 'feet hang below the body in the air');
   assert.ok(Math.abs(gait.pelvis - flying - standHeight(chassis)) < 0.2);
+  for (let i = 0; i < 30; i++) {
+    flying -= 0.35;
+    gait.update(1 / 60, body, ground, 'air', flying);
+    if (i >= 7) for (const foot of gait.feet) {
+      assert.ok(Math.abs(foot.u - flying) < 0.02, 'feet descend with the body and stay extended');
+    }
+  }
 });
 
 test('walking, the feet take turns and stride evenly: no limping step-together', () => {

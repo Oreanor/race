@@ -1,5 +1,8 @@
 import { cars as carsConfig } from '@/config/vehicle.config';
-import { MECH_ID } from '../mech/MechSpec.ts';
+import { FIGHTER_ID } from '../Fighter.ts';
+import { SPIDER_ID } from '../Spider.ts';
+import { SAUCER_ID } from '../Saucer.ts';
+import { MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
 import { type Position } from '../VehicleController.ts';
 import { completeFireCall, createFireCallState, onFireWindowOut as noteFireWindowOut, startFireCall, suspendFireCall, updateFireCall, type FireCallWorld } from '../missions/fireCall.ts';
 import { acceptTaxiFare, createTaxiFareState, declineTaxiFare, suspendTaxiFare, updateTaxiFare, type TaxiFareWorld } from '../missions/taxiFare.ts';
@@ -12,11 +15,11 @@ import { atStation, nearestStation, SERVICE_REACH, type Station } from '../poi.t
 import { metersBetween } from '../meters.ts';
 import { JobPin } from '../hud/mapPins.ts';
 import type { RideOffer as RideOfferType } from '../offers.ts';
-import { AMBULANCE_HOSPITAL_M, isAmbulanceWreckId, BUS_ID, FIRE_TRUCK_ID, HAULER_ID, IMPOUND_ARRIVE_M, IMPOUND_REWARD, POLICE_IDS, TOW_CAR_ID } from '../tuning.ts';
+import { AMBULANCE_HOSPITAL_M, isAmbulanceWreckId, BUS_ID, FIRE_TRUCK_ID, HAULER_ID, IMPOUND_ARRIVE_M, IMPOUND_REWARD, MISSION_PICKUP_M, POLICE_IDS, TOW_CAR_ID } from '../tuning.ts';
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type JobsGame = Pick<GameEngine, 'board' | 'combat' | 'combatLayer' | 'dialogOpen' | 'driving' | 'hauler' | 'isAmbulance' | 'isBus' | 'isFireTruck' | 'isHauler' | 'isTaxi' | 'map' | 'mode' | 'onEventResult' | 'pickBeaconSpot' | 'places' | 'playerMoney' | 'say' | 'setAmbulanceScene' | 'trafficBots' | 'trafficNetwork' | 'vehicle' | 'wanted'>;
+export type JobsGame = Pick<GameEngine, 'board' | 'canFightFires' | 'combat' | 'combatLayer' | 'dialogOpen' | 'driving' | 'hauler' | 'isAmbulance' | 'isBus' | 'isHauler' | 'isMech' | 'isTaxi' | 'map' | 'mode' | 'onEventResult' | 'pickBeaconSpot' | 'places' | 'playerMoney' | 'say' | 'setAmbulanceScene' | 'trafficBots' | 'trafficNetwork' | 'vehicle' | 'wanted'>;
 
 /**
  * The special cars' jobs: fire calls for the fire truck, fares for the taxi, crash and fire
@@ -87,10 +90,13 @@ export class Jobs {
     };
   }
 
-  /** Fire truck: a house is already burning when the call appears — drive over and hose the windows. */
+  /** The fire truck takes calls immediately. The mech can choose a fire call or a combat mission. */
   updateFire() {
-    if (!this.game.isFireTruck()) return;
-    updateFireCall(this.fire, this.fireWorld());
+    if (!this.game.canFightFires()) return;
+    const world = this.fireWorld();
+    updateFireCall(this.fire, world, this.game.isMech());
+    if (this.fire.pickup && !world.onMission && !world.busy
+        && metersBetween(world.position, this.fire.pickup) <= MISSION_PICKUP_M) startFireCall(this.fire, world);
   }
 
   startFire() {
@@ -342,7 +348,7 @@ export class Jobs {
     this.impoundPickup = null;
     const heading = this.game.vehicle.heading;
     const seed = Math.round(this.impoundSpot[0] * 1e5) ^ Math.round(this.impoundSpot[1] * 1e5);
-    const choices = carsConfig.filter((car) => car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== MECH_ID && !POLICE_IDS.has(car.id));
+    const choices = carsConfig.filter((car) => car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== MECH_ID && car.id !== FIGHTER_ID && car.id !== SPIDER_ID && car.id !== SAUCER_ID && car.id !== TANK_ID && !POLICE_IDS.has(car.id));
     const car = choices[Math.abs(seed) % choices.length] ?? carsConfig[0];
     // plant a still car exactly on the pin (createTrafficBot would wander off)
     const bot = createTrafficBot(TOW_CAR_ID, t('impound.driver'), car, this.game.trafficNetwork, this.impoundSpot, heading, new Set(), 'explore', seed, { min: 0, max: 40 });
@@ -406,7 +412,7 @@ export class Jobs {
 
   updateFireMarkers() {
     const pin = this.fire.active ? this.fire.spot : this.fire.pickup;
-    this.jobPins.fire.show(this.game.map, this.jobPinShown(this.game.isFireTruck()) ? pin : null, this.fire.active ? t('fire.marker.active') : t('fire.marker'));
+    this.jobPins.fire.show(this.game.map, this.jobPinShown(this.game.canFightFires()) ? pin : null, this.fire.active ? t('fire.marker.active') : t('fire.marker'));
   }
 
   /** Map label for the Howler impound job; HUD tip comes from the focus cycle. */

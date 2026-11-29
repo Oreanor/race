@@ -21,7 +21,7 @@ export function formatRange(meters: number) {
 export type IndicatorView = {
   /** the canvas in CSS pixels, without asking the page for a layout (see ThreeMap.viewSize) */
   viewSize(): { width: number; height: number };
-  project(point: Position): { x: number; y: number };
+  project(point: Position, altitude?: number): { x: number; y: number };
   getBearing(): number;
 };
 
@@ -53,17 +53,17 @@ export function nameIndicator(className: string, color: string) {
  * `onMap`: the map view (camera high above): pin anything in frame, and point
  * off-frame targets by where they project on screen, not by the car's compass.
  */
-export function placeIndicator(view: IndicatorView, marker: Indicator, from: Position, target: Position, pinMeters = MARKER_PIN_METERS, onMap = false) {
+export function placeIndicator(view: IndicatorView, marker: Indicator, from: Position, target: Position, pinMeters = MARKER_PIN_METERS, onMap = false, altitude?: number, fromAltitude = altitude) {
   const { width, height } = view.viewSize();
   if (!width || !height) {
     setDisplay(marker.element, 'none');
     return;
   }
-  const meters = metersBetween(from, target);
+  const meters = Math.hypot(metersBetween(from, target), altitude == null ? 0 : altitude - (fromAltitude ?? altitude));
   // Map view: the MapLibre plaque is the label — no range text stacked on it.
   setText(marker.distance, onMap ? '' : formatRange(meters));
   marker.element.classList.toggle('is-map', onMap);
-  const point = view.project(target);
+  const point = view.project(target, altitude);
   const projected = Number.isFinite(point.x) && Number.isFinite(point.y);
   const sideMargin = Math.min(64, width * 0.1);
   const topMargin = Math.min(96, height * 0.15);

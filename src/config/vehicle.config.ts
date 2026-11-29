@@ -1,3 +1,8 @@
+import { FIGHTER_ID, FIGHTER_MAX_SPEED, FIGHTER_PATH } from '../game/Fighter.ts';
+import { SPIDER_ID, SPIDER_LENGTH, SPIDER_PAINT, SPIDER_PATH, SPIDER_SPEED } from '../game/Spider.ts';
+import { SAUCER_ID, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED } from '../game/Saucer.ts';
+import { TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
+
 export const vehicleConfig = { maxSpeed: 25, reverseSpeed: 25/3.6, acceleration: 7, braking: 12, drag: 1.7, handbrake: 22, wheelbase: 2.6 };
 // acceleration m/s², maxSpeed m/s, mass kg, engine litres (upgradable later); fuel: tank in litres, real-world mixed consumption in litres per km (range ≈ tank / perKm)
 /** Shelf order: cheapest → most expensive (see carPrice). */
@@ -33,6 +38,10 @@ export const cars = [
   { id: '24', name: 'Lada Niva', label: 'Свои тропы', path: '/models/lada-niva.glb', length: 3.9, yaw: Math.PI/2, color: '#8f9d8f', acceleration: 6.5, maxSpeed: 137 / 3.6, mass: 1210, engine: 1.7, fuel: { tank: 43, perKm: 0.11 } },
   { id: '28', name: 'BMW M3 E30', label: 'Бэха тридцатка', path: '/models/bmw-m3-e30.glb', length: 4.4, yaw: Math.PI/2, color: '#dc143c', acceleration: 4.8, maxSpeed: 280 / 3.6, mass: 960, engine: 2.3, fuel: { tank: 60, perKm: 0.1 } },
   { id: '29', name: 'VW Passat B3', label: 'Пассат третья', path: '/models/vw-passat-b3.glb', length: 4.5, yaw: Math.PI/2, color: '#1a3a6b', acceleration: 4.5, maxSpeed: 240 / 3.6, mass: 1050, engine: 2.0, fuel: { tank: 65, perKm: 0.09 } },
+  { id: FIGHTER_ID, name: 'Kestrel Fighter', label: 'Реактивный истребитель', path: FIGHTER_PATH, length: 15, yaw: 0, color: '#858481', acceleration: 18, maxSpeed: FIGHTER_MAX_SPEED, mass: 13000, engine: 0, fuel: { tank: 1200, perKm: 2.5 } },
+  { id: SPIDER_ID, name: 'Spider Walker', label: 'Шестилапый робот', path: SPIDER_PATH, length: SPIDER_LENGTH, yaw: 0, color: SPIDER_PAINT, acceleration: 8, maxSpeed: SPIDER_SPEED, mass: 96000, engine: 0, fuel: { tank: 650, perKm: 1.6 } },
+  { id: SAUCER_ID, name: 'Flying Saucer', label: 'Летающая тарелка', path: SAUCER_PATH, length: SAUCER_RADIUS * 2, yaw: 0, color: '#bccad3', acceleration: 80, maxSpeed: SAUCER_SPEED, mass: 180000, engine: 0, fuel: { tank: 1500, perKm: 2 } },
+  { id: TANK_ID, name: 'Tracked Tank', label: 'Гусеничный танк', path: TANK_PATH, length: TANK_LENGTH, yaw: 0, color: TANK_PAINT, acceleration: 5.2, maxSpeed: TANK_SPEED, mass: 43000, engine: 19.2, fuel: { tank: 450, perKm: 1.25 } },
 ];
 export const cities = [
   { name:'Coimbra', country:'Portugal', coords:[-8.42922,40.20805] as [number,number], heading:145, road:'Avenida Emídio Navarro', note:'У реки, среди холмов' },
@@ -49,15 +58,18 @@ export type Car = typeof cars[number];
 /** Coins on a fresh start; enough to buy one of the cheapest 3–4 cars. */
 export const STARTING_CASH = 5000;
 
-/** Always join the player's garage (gifts / unlocks), even on an old save. Full fleet only in local `next dev`. */
-export const GIFT_CARS =
-  process.env.NODE_ENV === 'development' ? cars.map((car) => car.id) : [];
+/** The full test fleet joins every player's garage, including existing saves. */
+export const GIFT_CARS = cars.map((car) => car.id);
 
 /**
  * Showroom price in coins. Pure nonlinear formula — faster / more powerful cars
  * cost disproportionately more (luxury curve), no hardcoded pins.
  */
 export function carPrice(car: Car): number {
+  if (car.id === FIGHTER_ID) return 85_000;
+  if (car.id === SPIDER_ID) return 95_000;
+  if (car.id === SAUCER_ID) return 100_000;
+  if (car.id === TANK_ID) return 77_000;
   const kph = car.maxSpeed * 3.6;
   const raw =
     (kph / 100) ** 3 * 1500 +

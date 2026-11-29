@@ -1,7 +1,10 @@
 'use client';
 import { useEffect, type ReactNode } from 'react';
 import { cars, carPrice, STARTING_CASH, type Car } from '@/config/vehicle.config';
-import { MECH_ID } from '@/game/mech/MechSpec';
+import { FIGHTER_ID } from '@/game/Fighter';
+import { SPIDER_ID } from '@/game/Spider';
+import { SAUCER_ID } from '@/game/Saucer';
+import { MECH_ID, TANK_ID } from '@/game/mech/MechSpec';
 import {
   RACE_FEE, RACE_PRIZE, ARENA_FEE, ARENA_PRIZE, LOAN_LIMIT, LOAN_RATE, CASH_BUNDLE, IMPOUND_REWARD,
   FIRE_WINDOW_COIN, AMBULANCE_VICTIM_COIN, TAXI_PER_KM, BUS_FARE_MIN, BUS_FARE_MAX, BUS_PER_PERSON_KM,
@@ -70,7 +73,11 @@ function copy(lang: Lang): Copy {
       [TAXI_ID]: 'Пассажиры — +' + TAXI_PER_KM + ' за км',
       [BUS_ID]: `Остановки (+${BUS_FARE_MIN}…${BUS_FARE_MAX}) и экскурсии (+${BUS_PER_PERSON_KM} за человеко-км)`,
       [BATMOBILE_ID]: 'Оружие, охота за разыскиваемыми, трос (ПКМ)',
-      [MECH_ID]: 'Шагает (WASD), кабина за курсором: пулемёты или лазеры (ЛКМ, смена — X), ракеты (ПКМ, двойной — залп), ранец (Space)',
+      [FIGHTER_ID]: 'W — тяга и взлёт выше 200 км/ч. Мышь — курс и высота, A/D — поворот с креном, S — торможение. AA/DD — бочка, SS — разворот на 180°, WW — петля. Аварии от жёсткой посадки на сушу временно отключены. ЛКМ — пулемёт, ПКМ — ракета, двойная ПКМ — четыре ракеты.',
+      [MECH_ID]: 'Шагает (WASD), кабина за курсором. ЛКМ — пулемёты, лазеры, огонь или вода (смена — X). ПКМ — ракеты, двойной ПКМ — залп. Space — ранец.',
+      [SPIDER_ID]: 'WASD — ходьба. W у фасада — подъём, S — спуск по стене. ЛКМ — два пулемёта, ПКМ — паутина.',
+      [SAUCER_ID]: 'WASD — движение. Удерживай Space для подъёма, отпусти для зависания, удерживай снова для снижения. ЛКМ — поджигающий луч вниз, ПКМ — шаровая молния.',
+      [TANK_ID]: 'WASD — гусеничный ход, A/D поворачивают даже на месте. ЛКМ — импульсные лазеры, ПКМ — ракета, двойное ПКМ — залп.',
       police: 'Мигалки (F), охота за разыскиваемыми',
     },
     guns: 'Оружие',
@@ -113,7 +120,11 @@ function copy(lang: Lang): Copy {
       [TAXI_ID]: 'Passageiros — +' + TAXI_PER_KM + ' por km',
       [BUS_ID]: `Paragens (+${BUS_FARE_MIN}…${BUS_FARE_MAX}) e excursões (+${BUS_PER_PERSON_KM} por pessoa·km)`,
       [BATMOBILE_ID]: 'Armas, caça aos procurados, cabo (RMB)',
-      [MECH_ID]: 'Anda (WASD), a cabine segue o cursor: metralhadoras ou lasers (LMB, troca — X), foguetes (RMB, duplo — salva), mochila a jato (Space)',
+      [FIGHTER_ID]: 'W acelera e descola acima dos 200 km/h. Rato controla o voo, A/D vira e S trava. AA/DD faz um tonneau, SS inverte o rumo e WW faz um looping. As aterragens duras em terra estão temporariamente protegidas. LMB dispara a metralhadora, RMB lança um foguete, duplo RMB lança quatro.',
+      [MECH_ID]: 'Anda (WASD), a cabine segue o cursor. LMB dispara metralhadoras, lasers, fogo ou água (X alterna). RMB lança foguetes, duplo RMB lança uma salva. Space aciona os jatos.',
+      [SPIDER_ID]: 'WASD para andar. W junto a uma fachada sobe, S desce pela parede. LMB dispara as metralhadoras e RMB lança a teia.',
+      [SAUCER_ID]: 'WASD para mover. Mantém Space para subir, solta para pairar e mantém de novo para descer. LMB dispara o raio incendiário para baixo e RMB lança um raio globular.',
+      [TANK_ID]: 'WASD para conduzir sobre lagartas. LMB dispara lasers, RMB lança um foguete e duplo RMB dispara uma salva.',
       police: 'Luzes (F), caça aos procurados',
     },
     guns: 'Armas',
@@ -156,7 +167,11 @@ function copy(lang: Lang): Copy {
       [TAXI_ID]: 'Passenger fares — +' + TAXI_PER_KM + ' per km',
       [BUS_ID]: `Bus stops (+${BUS_FARE_MIN}…${BUS_FARE_MAX}) and tours (+${BUS_PER_PERSON_KM} per person·km)`,
       [BATMOBILE_ID]: 'Guns, wanted hunts, cable (RMB)',
-      [MECH_ID]: 'Walks (WASD), the cabin follows the cursor: machine guns or lasers (LMB, swap — X), rockets (RMB, double — salvo), jet pack (Space)',
+      [FIGHTER_ID]: 'W accelerates and takes off above 200 km/h. Mouse steers, A/D bank and turn, S brakes. AA/DD rolls, SS reverses course, and WW loops. Hard landings on dry ground are temporarily safe. LMB fires the gun, RMB fires a rocket, double RMB fires four.',
+      [MECH_ID]: 'Walks (WASD), cabin follows the cursor. LMB fires guns, lasers, fire or water (X cycles). RMB launches rockets, double RMB fires a salvo. Space activates the jet pack.',
+      [SPIDER_ID]: 'WASD to walk. W at a façade climbs it, S backs down the wall. LMB fires the twin guns and RMB shoots a web.',
+      [SAUCER_ID]: 'WASD to move. Hold Space to rise, release to hover, then hold it again to descend. LMB fires the downward incendiary beam and RMB launches ball lightning.',
+      [TANK_ID]: 'WASD to drive and pivot on the tracks. LMB fires pulse lasers, RMB launches a rocket, and double RMB fires a salvo.',
       police: 'Police lights (F), wanted hunts',
     },
     guns: 'Guns',

@@ -1,0 +1,230 @@
+import { offsetPosition, type Position, type VehicleController } from './VehicleController.ts';
+
+export const FIGHTER_ID = '31';
+export const FIGHTER_PATH = 'fighter:jet';
+export const ROCKET_DOUBLE_CLICK_MS = 320;
+export const FIGHTER_MAX_SPEED = 620 / 3.6;
+export const FIGHTER_GUN_RANGE = 1800;
+export const FIGHTER_ROLL_AXIS = 1.64;
+export const FIGHTER_CEILING = 350;
+export const TAKEOFF_SPEED = 200 / 3.6;
+export const LANDING_MIN = 100 / 3.6;
+export const LANDING_MAX = 150 / 3.6;
+export const LANDING_SINK = 5;
+const APPROACH_SPEED = 125 / 3.6;
+const STRICT_TOUCHDOWNS = false;
+const TAP_WINDOW_MS = 330;
+const TURN = 2 * Math.PI;
+const LOOP_RATE = 2.35;
+export type FighterTapKey = 'KeyA' | 'KeyD' | 'KeyS' | 'KeyW';
+type Maneuver =
+  | { kind: 'roll'; side: number; angle: number; goal: number; rate: number; repeatFor: number; bank: number }
+  | { kind: 'reversal' | 'loop'; angle: number; start: number; radius: number | null; rate?: number };
+
+type Surface = { ground: number; water: boolean };
+type Vector = { e: number; n: number; u: number };
+type FlightWorld = {
+  surface: (position: Position) => Surface | null;
+  blocked: (from: Position, altitude: number, to: Position, nextAltitude: number) => boolean;
+};
+
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+const approach = (value: number, target: number, dt: number, response: number) =>
+  value + (target - value) * (1 - Math.exp(-dt * response));
+
+export function fighterCameraPitch(pitch: number) {
+  return 0.52 * Math.tanh(Math.sin(pitch) / 0.52);
+}
+
+export function fighterHitRay(center: Vector, ray: Vector) {
+  const along = center.e * ray.e + center.n * ray.n + center.u * ray.u;
+  const miss = center.e ** 2 + center.n ** 2 + center.u ** 2 - along ** 2;
+  if (along <= 0 || miss > 4.2 ** 2) return null;
+  return Math.max(0, along - Math.sqrt(4.2 ** 2 - Math.max(0, miss)));
+}
+
+/** Arcade flight. Pitch and roll are radians, velocity in m/s, altitude in map metres. */
+export class Fighter {
+  airborne = false;
+  pitch = 0;
+  roll = 0;
+  climb = 0;
+  private ground: number | null = null;
+  private liftOff = 0;
+  private loopExitSpeed: number | null = null;
+  private lastTap: { key: FighterTapKey; at: number } | null = null;
+  private maneuver: Maneuver | null = null;
+
+  heightAboveGround(altitude: number) { return Math.max(0, altitude - (this.ground ?? altitude)); }
+  get looping() { return this.maneuver?.kind === 'loop'; }
+  get evadesProjectiles() { return this.airborne && this.maneuver != null; }
+
+  tap(key: FighterTapKey, at: number) {
+    if (!this.airborne) return;
+    const active = this.maneuver;
+    if (active) {
+      if (active.kind === 'roll' && (key === 'KeyA' ? -1 : key === 'KeyD' ? 1 : 0) === active.side) active.repeatFor = 0.43;
+      return;
+    }
+    if (this.lastTap?.key !== key || at - this.lastTap.at > TAP_WINDOW_MS) {
+      this.lastTap = { key, at };
+      return;
+    }
+    this.lastTap = null;
+    this.liftOff = 0;
+    if (key === 'KeyS' || key === 'KeyW') {
+      const start = key === 'KeyS' ? Math.max(0, this.pitch) : this.pitch;
+      this.maneuver = { kind: key === 'KeyS' ? 'reversal' : 'loop', angle: start, start, radius: null };
+    } else {
+      this.maneuver = { kind: 'roll', side: key === 'KeyA' ? -1 : 1, angle: 0, goal: TURN, rate: 0, repeatFor: 0, bank: this.roll };
+    }
+  }
+
+  clearTaps() {
+    this.lastTap = null;
+    if (this.maneuver?.kind === 'roll') this.maneuver.repeatFor = 0;
+  }
+
+  private advanceManeuver(dt: number, body: VehicleController, altitude: number, ground: number) {
+    const active = this.maneuver;
+    if (!active) return;
+    if (active.kind !== 'roll') {
+      const before = active.angle;
+      const loop = active.kind === 'loop';
+      const finish = loop ? active.start + TURN : TURN;
+      // Fit the turn to whole physics ticks so the last tick covers a full stride.
+      if (loop) active.rate ??= TURN / (Math.round(TURN / (LOOP_RATE * dt)) * dt);
+      const rate = active.rate ?? (before < Math.PI ? LOOP_RATE : 5.2);
+      const next = before + dt * rate;
+      const angle = active.angle = next >= finish - 1e-9 ? finish : next;
+      const speedRadius = loop ? body.speed / rate : Math.min(body.speed / LOOP_RATE, 72);
+      active.radius ??= Math.max(0, Math.min(speedRadius, (ground + FIGHTER_CEILING - altitude) / (1 + Math.cos(before))));
+      if (loop || angle < Math.PI) {
+        this.pitch = angle;
+        this.roll = approach(this.roll, 0, dt, 8);
+      } else {
+        if (before < Math.PI) body.heading += Math.PI;
+        this.pitch = 0;
+        const t = (angle - Math.PI) / Math.PI;
+        this.roll = Math.PI * (1 - t * t * (3 - 2 * t));
+      }
+      if (angle >= finish) {
+        this.pitch = loop ? active.start : 0;
+        this.roll = 0;
+        if (loop) this.loopExitSpeed = active.radius * rate;
+        this.maneuver = null;
+      }
+      const end = loop ? angle : Math.min(Math.PI, angle);
+      const start = loop ? before : Math.min(Math.PI, before);
+      return {
+        lift: active.radius * (Math.cos(start) - Math.cos(end)),
+        forward: loop ? active.radius * (Math.sin(end) - Math.sin(start)) : undefined,
+      };
+    }
+    active.repeatFor = Math.max(0, active.repeatFor - dt);
+    if (active.repeatFor > 0 && active.goal - active.angle <= 1.25) active.goal += TURN;
+    const remaining = active.goal - active.angle;
+    active.rate = Math.min(10.4, active.rate + 54 * dt, Math.sqrt(108 * remaining));
+    active.angle += Math.min(remaining, active.rate * dt);
+    this.roll = active.angle * active.side + active.bank * Math.max(0, 1 - active.angle / TURN);
+    if (active.goal - active.angle < 1e-4) {
+      this.roll = 0;
+      this.maneuver = null;
+    }
+  }
+
+  reset() {
+    this.airborne = false;
+    this.pitch = this.roll = this.climb = this.liftOff = 0;
+    this.ground = null;
+    this.loopExitSpeed = null;
+    this.lastTap = this.maneuver = null;
+  }
+
+  step(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>,
+    cursor: { x: number; y: number }, world: FlightWorld, fueled = true): { altitude: number; event?: 'takeoff' | 'landing' | 'crash' } {
+    const maneuver = this.maneuver;
+    const brake = keys.has('KeyS') && (!maneuver || maneuver.kind === 'roll');
+    const power = fueled && keys.has('KeyW') && !brake;
+    const steer = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
+    body.speed = Math.max(0, body.speed);
+    body.throttle = Number(power);
+    body.slip = body.boost = body.strafe = 0;
+    body.revs = approach(body.revs, power ? 0.95 : brake ? 0.35 : 0.55, dt, 3);
+    if (maneuver?.kind !== 'loop') {
+      if (power) body.speed = Math.min(FIGHTER_MAX_SPEED, body.speed + (this.airborne ? 11 : 18) * dt);
+      else if (brake && this.airborne) body.speed = Math.max(Math.min(body.speed, APPROACH_SPEED), body.speed - 12 * dt);
+      else if (this.airborne && fueled) body.speed += Math.min(Math.max(0, TAKEOFF_SPEED - body.speed), 5.5 * dt);
+      else body.speed = Math.max(0, body.speed - (brake ? 19 : this.airborne ? 0.55 : 2) * dt);
+    }
+
+    const previous = body.position;
+    const fromGround = world.surface(previous)?.ground ?? this.ground ?? altitude;
+    const yaw = this.airborne
+      ? clamp(cursor.x * 0.85 + steer * 0.95, -1.3, 1.3) * clamp(70 / Math.max(35, body.speed), 0.45, 1)
+      : steer * clamp(body.speed / 7, 0.14, 1) * clamp(23 / Math.max(23, body.speed), 0.3, 1);
+    let speed = body.speed;
+    if (this.loopExitSpeed != null && maneuver?.kind !== 'loop') {
+      speed = approach(this.loopExitSpeed, speed, dt, 3);
+      this.loopExitSpeed = Math.abs(speed - body.speed) > 0.1 ? speed : null;
+    }
+    const arc = maneuver ? this.advanceManeuver(dt, body, altitude, fromGround) : undefined;
+    if (!maneuver) body.heading += yaw * dt;
+    const distance = arc?.forward ?? speed * dt * (this.airborne ? Math.cos(this.pitch) : 1);
+    const next = offsetPosition(previous, Math.sin(body.heading) * distance, Math.cos(body.heading) * distance);
+    const surface = world.surface(next);
+    const ground = surface?.ground ?? fromGround;
+    if (!this.airborne) {
+      this.pitch = this.roll = this.climb = 0;
+      this.ground = fromGround;
+      if (surface?.water || (distance > 0.01 && world.blocked(previous, fromGround, next, ground))) {
+        body.speed = 0;
+        return { altitude: fromGround };
+      }
+      // Do not taxi through a hole where the world tile has yet to load.
+      if (!surface) return { altitude: fromGround };
+      body.position = next;
+      body.distance += distance;
+      this.ground = ground;
+      if (body.speed > TAKEOFF_SPEED) {
+        this.airborne = true;
+        this.liftOff = 0.9;
+        this.climb = 4;
+        this.pitch = 0.09;
+        return { altitude: ground, event: 'takeoff' };
+      }
+      return { altitude: ground };
+    }
+
+    this.ground = ground;
+    this.liftOff = Math.max(0, this.liftOff - dt);
+    const stall = body.speed < LANDING_MIN;
+    const limit = ground + FIGHTER_CEILING;
+    const headroom = clamp((limit - altitude) / 35, 0, 1);
+    const pitchCommand = stall ? -0.24 : this.liftOff > 0 ? Math.max(0.11, cursor.y * 0.52) : cursor.y * 0.52;
+    const pitch = pitchCommand > 0 ? pitchCommand * headroom : pitchCommand;
+    if (!maneuver) {
+      this.pitch = approach(this.pitch, pitch, dt, 3.2);
+      this.roll = approach(this.roll, clamp(yaw * 0.73, -0.83, 0.83), dt, 4.5);
+    }
+    const vertical = Math.sin(this.pitch) * speed - (stall ? 12 : 0);
+    this.climb = arc ? arc.lift / dt : approach(this.climb, vertical, dt, 4.4);
+    // Clear a rising runway while the wheels are still close to it during rotation.
+    const rise = ground - fromGround;
+    const runwayRise = this.liftOff > 0 && rise > 0 && rise <= distance * 0.22 ? rise : 0;
+    const nextAltitude = Math.min(limit, altitude + this.climb * dt + runwayRise);
+    if (nextAltitude >= limit) this.climb = Math.min(0, this.climb);
+    if (world.blocked(previous, altitude, next, nextAltitude)) return { altitude, event: 'crash' };
+    body.position = next;
+    body.distance += arc?.forward == null ? Math.abs(distance) : Math.hypot(distance, nextAltitude - altitude);
+    if (surface && nextAltitude <= ground) {
+      const speedOK = body.speed >= LANDING_MIN && body.speed <= LANDING_MAX;
+      const sink = (altitude - nextAltitude + ground - fromGround) / dt;
+      const landed = !surface.water && (!STRICT_TOUCHDOWNS || (speedOK && sink <= LANDING_SINK));
+      if (landed && !STRICT_TOUCHDOWNS) body.speed = Math.min(body.speed, LANDING_MAX);
+      this.reset();
+      return { altitude: ground, event: landed ? 'landing' : 'crash' };
+    }
+    return { altitude: nextAltitude };
+  }
+}

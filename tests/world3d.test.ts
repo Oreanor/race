@@ -139,6 +139,37 @@ test('the tile builder gives adjoining building parts one stable style', () => {
   assert.deepEqual(buildTile(vt, { z: 14, x: 7808, y: 6190 }, { chunks: 1, windows: false }).chunks[0].style, style);
 });
 
+test('stacked building parts keep their foundations and duplicate volumes are removed', () => {
+  const parts = [
+    { bounds: [100, 100, 200, 200], base: 0, height: 70 },
+    { bounds: [100, 100, 200, 200], base: 70, height: 110 },
+    { bounds: [100, 100, 200, 200], base: 70, height: 110 },
+    { bounds: [120, 120, 180, 180], base: 20, height: 40 },
+    // Overhang with a different outline and a smaller foundation.
+    { bounds: [400, 400, 500, 500], base: 0, height: 65 },
+    { bounds: [380, 380, 520, 520], base: 65, height: 90 },
+    // Its center overlaps the previous foundations, but part of the footprint is exposed.
+    { bounds: [410, 410, 540, 490], base: 0, height: 50 },
+  ];
+  const vt = Object.create(VectorTile.prototype) as VectorTile;
+  vt.layers = { building: { extent: 4096, length: parts.length, feature: (i: number) => {
+    const { bounds: [x0, y0, x1, y1], base, height } = parts[i];
+    return {
+      type: 3,
+      properties: { render_min_height: base, render_height: height },
+      loadGeometry: () => [[{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }, { x: x0, y: y0 }]],
+    };
+  } } } as unknown as VectorTile['layers'];
+  const tile = { z: 14, x: 4823, y: 6156 };
+  for (const detailed of [undefined, { region: 'USA' }]) {
+    const data = buildTile(vt, tile, { chunks: 1, windows: false, detailed });
+    assert.equal(data.stats.buildings, 5);
+    assert.deepEqual([...data.footprints.bases], [0, 70, 0, 65, 0]);
+    // The collision footprint includes the thin roof cap above the tagged height.
+    assert.deepEqual(Array.from(data.footprints.heights, Math.floor), [70, 110, 65, 90, 50]);
+  }
+});
+
 const COIMBRA: [number, number] = [-8.42922, 40.20805];
 const tile = { z: 14, x: 7808, y: 6190 };
 const pbf = readFileSync(new URL('./fixtures/coimbra-14-7808-6190.pbf', import.meta.url));

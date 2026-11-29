@@ -39,8 +39,8 @@ export type AudioFrame = {
   engines: HeardCar[];
   /** trains and trams around: the lead car of each */
   trains: (HeardCar & { kind: 'rail' | 'tram'; vintage: boolean })[];
-  /** the mech: no engine hum at all (its steps and jets are its voice) */
-  walker?: boolean;
+  /** Vehicles that don't use the synthesized car engine. */
+  muteEngine?: boolean;
   /** the mech's jets, 0 off … 1 full roar */
   jet?: number;
 };
@@ -260,7 +260,7 @@ export class GameAudio {
       this.boosting = f.boost;
       this.engine.drive.curve = this.curve(f.boost ? 2.2 : 1.3);
     }
-    const engineLevel = f.walker ? 0 : (0.09 + (f.throttle ? 0.07 : 0) + clamp(f.revs) * 0.06 + (f.boost ? 0.05 : 0)) * on;
+    const engineLevel = f.muteEngine ? 0 : (0.09 + (f.throttle ? 0.07 : 0) + clamp(f.revs) * 0.06 + (f.boost ? 0.05 : 0)) * on;
     if (this.jets) {
       const jet = clamp(f.jet ?? 0);
       this.jets.roar.gain.setTargetAtTime(jet * 0.55 * on, t, 0.08);
@@ -584,7 +584,7 @@ export class GameAudio {
   }
 
   /** one shot of our guns (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */
-  shot(kind: 'gun' | 'water' | 'launch' | 'laser') {
+  shot(kind: 'gun' | 'water' | 'launch' | 'laser' | 'flame') {
     const k = this.nearness;
     if (kind === 'laser') {
       // A falling pitch sweep over a bass hit and a filtered noise tail.
@@ -602,6 +602,10 @@ export class GameAudio {
     }
     if (kind === 'water') {
       this.burst({ type: 'highpass', from: 2500, to: 1800, level: 0.03 * k, length: 0.08 });
+      return;
+    }
+    if (kind === 'flame') {
+      this.burst({ type: 'bandpass', from: 650, to: 280, q: 0.7, level: 0.15 * k, length: 0.16, attack: 0.012 });
       return;
     }
     this.burst({ type: 'bandpass', from: 2400, to: 400, q: 1.2, level: 0.18 * k, length: 0.07 });

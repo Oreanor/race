@@ -143,6 +143,22 @@ export class VehicleController {
     // forward along the heading, sideways to its right
     this.position=offsetPosition(this.position,fe*move+fn*side,fn*move-fe*side);
   }
+  driveTracks(dt: number, keys: ReadonlySet<string>, topSpeed: number, acceleration: number) {
+    const drive = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
+    const turn = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
+    const goal = drive * topSpeed * (drive < 0 ? 0.38 : 1);
+    const rate = drive && Math.sign(drive) === Math.sign(this.speed || drive) ? acceleration : 10;
+    this.speed += Math.max(-rate * dt, Math.min(rate * dt, goal - this.speed));
+    this.heading += turn * (1.35 - 0.55 * Math.min(1, Math.abs(this.speed) / topSpeed)) * dt;
+    this.slip = this.boost = this.strafe = this.launch = 0;
+    this.clutched = false;
+    this.throttle = Number(drive !== 0);
+    this.revs += ((drive || turn ? 0.34 + 0.55 * Math.abs(this.speed) / topSpeed : 0.15) - this.revs) * (1 - Math.exp(-dt * 5));
+    const travel = this.speed * dt;
+    this.distance += Math.abs(travel);
+    this.position = offsetPosition(this.position, Math.sin(this.heading) * travel, Math.cos(this.heading) * travel);
+  }
+
   step(dt:number, keys:Set<string>, config:{maxSpeed:number; reverseSpeed:number; acceleration:number; braking:number; drag:number; handbrake:number; wheelbase:number; scale?:number}) {
     const scale=config.scale??1, maxSpeed=config.maxSpeed*scale, reverseSpeed=config.reverseSpeed*scale, acceleration=config.acceleration*scale, braking=config.braking*scale, drag=config.drag*scale, handbrakeForce=config.handbrake*scale;
     const gas=keys.has('KeyW'), brake=keys.has('KeyS');

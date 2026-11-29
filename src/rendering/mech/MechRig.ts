@@ -5,6 +5,7 @@ import type { FocusLamps } from '@/world3d/map/ThreeMap';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import { eastNorth } from '../vehicleLayer/geo.ts';
 import type { Enu } from '../effects/WorldParticles.ts';
+import { updateJetFlame } from '../effects/JetFlame.ts';
 import { poseLeg, type MechModel } from './mechModel.ts';
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -66,6 +67,7 @@ export class MechRig {
   /** the lamps' height over the body's ground, the cabin's facing: for the world's headlights */
   private lampUp = 5;
   private collapseStart?: { hips: THREE.Vector3; rotation: THREE.Euler; feet: THREE.Vector3[]; footRotation: THREE.Euler[] };
+  private trackPose: { at: Position; heading: number } | null = null;
 
   constructor(model: MechModel) {
     this.model = model;
@@ -115,6 +117,29 @@ export class MechRig {
   /** how far the cabin still has to turn to face the aim (rad) */
   aimError = 0;
 
+  slideDust(boost: number, jetUp = 0) {
+    const { gait, anchor, motion } = this;
+    if (!gait || !anchor || this.mode !== 'skate' || boost < 0.15 || jetUp > 0.4) return null;
+    const speed = Math.hypot(motion.e, motion.n);
+    if (speed < 2) return null;
+    const direction = { e: motion.e / speed, n: motion.n / speed };
+    const { footLength, footWidth } = this.model.build.chassis;
+    return {
+      feet: gait.feet.map((foot) => {
+        const sin = Math.sin(foot.yaw), cos = Math.cos(foot.yaw);
+        const along = Math.abs(direction.e * sin + direction.n * cos);
+        const across = Math.abs(direction.e * cos - direction.n * sin);
+        // Follow the backwards ray from the sole's centre to the exit edge.
+        const rear = Math.min(footLength / along, footWidth / across) * 0.5;
+        return { position: offsetPosition(anchor, foot.e - rear * direction.e, foot.n - rear * direction.n), altitude: foot.u };
+      }),
+      direction,
+      speed,
+      strength: Math.min(1, speed / 14) * boost,
+      width: footWidth,
+    };
+  }
+
   update(
     dt: number, here: Position, heading: number, carAlt: number, speed: number,
     groundAt: (point: Position, hint: number) => number | null,
@@ -122,6 +147,21 @@ export class MechRig {
     jets: { boost: number; up: number; night: number; strafe?: number } = { boost: 0, up: 0, night: 0 },
   ) {
     const { model } = this;
+    if (model.tracks) {
+      if (this.trackPose) {
+        const move = eastNorth(this.trackPose.at, here);
+        const yaw = wrap(heading - this.trackPose.heading);
+        const mid = heading - yaw / 2;
+        const forward = move.east * Math.sin(mid) + move.north * Math.cos(mid);
+        if (Math.hypot(move.east, move.north) < TELEPORT_M && (Math.abs(forward) > 0.001 || Math.abs(yaw) > 0.001)) {
+          model.tracks.advance(forward / model.root.scale.x, yaw);
+        }
+      }
+      this.trackPose = { at: [...here], heading };
+      this.lampUp = (model.pelvis.position.y + 1.4) * model.root.scale.y;
+      this.aimWeapons(dt, here, carAlt, heading, aim, jets.night);
+      return;
+    }
     const c = model.build.chassis;
     if (!this.anchor) this.anchor = [...here] as Position;
     let at = eastNorth(this.anchor, here);
@@ -134,7 +174,7 @@ export class MechRig {
     const anchor = this.anchor;
     // where the ground is not in yet, the body's own height (never a foot at sea level)
     const ground = (e: number, n: number) => groundAt(offsetPosition(anchor, e, n), carAlt) ?? carAlt;
-    // up on the jets (clear of the ground): legs tucked; pushed along by them: feet slide
+    // Airborne legs follow the body. On the ground, thrust makes the feet slide.
     const under = groundAt(here, carAlt) ?? carAlt;
     const mode: GaitMode = carAlt - under > 0.8 ? 'air' : jets.boost > 0.15 || Math.abs(speed) > c.speed * 1.25 ? 'skate' : 'walk';
     const de = this.last ? at.east - this.last.e : 0;
@@ -203,19 +243,9 @@ export class MechRig {
       // sliding sideways: the bells swing to blow the other way (right slide, blast to the left: +x)
       const side = Math.max(-1, Math.min(1, (jets.strafe ?? 0) / (c.speed * 1.8)));
       jet.pivot.rotation.z += (side * 0.85 - jet.pivot.rotation.z) * (1 - Math.exp(-dt * 8));
-      const on = jets.boost > 0.03;
-      jet.flame.visible = jet.core.visible = on;
-      if (on) {
-        const flicker = 0.85 + Math.random() * 0.3;
-        jet.flame.scale.set(0.8 + 0.4 * jets.boost, (1.4 + 2.2 * jets.boost) * flicker, 0.8 + 0.4 * jets.boost);
-        jet.core.scale.set(1, (0.9 + 1.2 * jets.boost) * flicker, 1);
-      }
+      updateJetFlame(jet, jets.boost);
     }
     this.lampUp = hipY + 1.4;
-    for (const beam of model.beams) {
-      beam.visible = jets.night > 0.02;
-      (beam.material as THREE.MeshBasicMaterial).opacity = 0.2 * jets.night;
-    }
     // the hip joints ride with the pelvis as it shifts, rolls and leans
     model.pelvis.updateMatrix();
     gait.feet.forEach((foot, i) => {
@@ -228,7 +258,18 @@ export class MechRig {
         wrap(foot.yaw - heading), foot.pitch, foot.roll);
     });
 
-    // the cabin: toward the aim at its own pace, holding its heading while the legs turn
+    this.aimWeapons(dt, here, carAlt, heading, aim, jets.night);
+  }
+
+  private aimWeapons(dt: number, here: Position, carAlt: number, heading: number,
+    aim: { position: Position; altitude: number } | null, night: number) {
+    const { model } = this;
+    const sin = Math.sin(heading), cos = Math.cos(heading);
+    for (const beam of model.beams) {
+      beam.visible = night > 0.02;
+      (beam.material as THREE.MeshBasicMaterial).opacity = 0.2 * night;
+    }
+    // The cabin holds its own heading while the chassis turns below it.
     if (this.cabinHeading == null) this.cabinHeading = heading;
     let target: THREE.Vector3 | null = null;
     if (aim) {

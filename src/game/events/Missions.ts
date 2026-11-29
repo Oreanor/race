@@ -11,19 +11,32 @@ import { saveBounty } from '../Bounty.ts';
 import { BOX_REACH_M, COLLECT_BOXES, COLLECT_REWARD, deliveryReward, DELIVERY_MAX_M, DELIVERY_MIN_M, DELIVERY_REACH_M, randomItem, scatterBoxes, type DeliveryItem, type Errand } from '../Errands.ts';
 import type { EventOffer, EventResult, MissionKind } from '../offers.ts';
 import { ARENA_FEE, ARENA_PRIZE, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
+import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_ID } from './Invasion.ts';
+import { Dogfight } from './Dogfight.ts';
+import { Battle, BATTLE_PAINT, BATTLE_PRIZE, BATTLE_UNITS, BATTLE_VIEW_DISTANCE } from './Battle.ts';
+import { cars } from '@/config/vehicle.config';
+import { FIGHTER_ID } from '../Fighter.ts';
+import { SAUCER_ID } from '../Saucer.ts';
+import type { MissionBeaconSpec, TargetVehicle } from '@/rendering/vehicleLayer/types';
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type MissionsGame = Pick<GameEngine, 'canHuntBounty' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFireTruck' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'transfer' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
+export type MissionsGame = Pick<GameEngine, 'altitude' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'transfer' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
 
 /**
- * The mission board: the four kinds of start on the map (race, arena, delivery, boxes), their
- * offers, the arena fight, delivery and box errands, the goal in focus (Tab) and every pin and
- * edge arrow that points to them.
+ * Mission starts and offers, combat and errands, and the map pins and arrows that point to them.
  */
 export class Missions {
   constructor(private game: MissionsGame) {}
 
+  invasion: InvasionFlight | null = null;
+  dogfight: Dogfight | null = null;
+  battle: Battle | null = null;
+  private invasionHp = 0;
+  private invasionBeamHit = false;
+  private invasionMarker: MapMarker | null = null;
+  private invasionTip: Missions['focusIndicator'] = null;
+  private rivalMarkers = new Map<string, { pin: MapMarker; tip: NonNullable<Missions['focusIndicator']> }>();
   private arenaWinAt: number | null = null;
 
   /** `n`: the mission's number in its kind, for its label in any language */
@@ -45,7 +58,7 @@ export class Missions {
   /** last Tab-cycle goal set; a newly added mission becomes the focused tip */
   focusGoalsLatch: string | null = null;
 
-  missionSeq: Record<MissionKind, number> = { arena: 0, race: 0, delivery: 0, collect: 0 };
+  missionSeq: Record<MissionKind, number> = { arena: 0, race: 0, delivery: 0, collect: 0, invasion: 0, dogfight: 0, battle: 0 };
 
   activeMissionId: string | null = null;
 
@@ -62,8 +75,10 @@ export class Missions {
   missionTypeIndicators = new Map<MissionKind, NonNullable<Missions['focusIndicator']>>();
 
   /** Map mission kinds for the current car (no arena without guns; the mech fights only). */
-  missionKinds(id?: string): MissionKind[] {
-    if (this.game.isMech(id)) return ['arena'];
+  missionKinds(id = this.game.car?.id): MissionKind[] {
+    if (this.game.isFighter(id)) return ['arena', 'invasion', 'dogfight', 'battle'];
+    if (this.game.isMech(id)) return ['arena', 'invasion', 'battle'];
+    if (id != null && BATTLE_UNITS.has(id)) return ['battle'];
     return this.game.carShoots(id)
       ? ['race', 'arena', 'delivery', 'collect']
       : ['race', 'delivery', 'collect'];
@@ -99,16 +114,15 @@ export class Missions {
     // on a mission the others are out of sight (and out of reach) until it is over
     const free = showWorld && !this.onMission();
     const visible = free ? this.missions : [];
-    const beacons: {
-      id: string;
-      position: [number, number];
-      kind?: 'arena' | 'race' | 'bounty' | 'fire' | 'impound' | 'taxi' | 'bus' | 'ambulance';
-      colors?: { pole: string; glow: string; orb: string };
-    }[] = visible.map(mission => ({
+    const beacons: MissionBeaconSpec[] = visible.map(mission => ({
       id: mission.id,
       kind: mission.kind === 'arena' || mission.kind === 'race' ? mission.kind : undefined,
-      colors: mission.kind === 'delivery' || mission.kind === 'collect' ? ERRAND_BEACONS[mission.kind] : undefined,
+      colors: mission.kind === 'dogfight' ? { pole: '#82b7e6', glow: '#4575bc', orb: '#d0ebff' }
+        : mission.kind === 'battle' ? { pole: '#416eea', glow: '#224bd2', orb: '#dce7ff' }
+        : mission.kind === 'invasion' ? { pole: '#26d6ab', glow: '#169983', orb: '#a1f9db' }
+        : mission.kind === 'delivery' || mission.kind === 'collect' ? ERRAND_BEACONS[mission.kind] : undefined,
       position: mission.position,
+      altitude: this.missionAltitude(mission.position),
     }));
     const errand = this.errand;
     if (this.game.mode === 'race' && this.game.race.course && this.game.race.progress) {
@@ -130,9 +144,9 @@ export class Missions {
       } else if (this.game.canHuntBounty() && this.game.wanted.bounty?.spot) {
         beacons.push({ id: 'bounty', kind: 'bounty', position: this.game.wanted.bounty.spot });
       }
-      if (this.game.isFireTruck() && this.game.jobs.fire.active && this.game.jobs.fire.spot) {
+      if (this.game.canFightFires() && this.game.jobs.fire.active && this.game.jobs.fire.spot) {
         beacons.push({ id: 'fire', kind: 'fire', position: this.game.jobs.fire.spot });
-      } else if (this.game.isFireTruck() && this.game.jobs.fire.pickup && free) {
+      } else if (this.game.canFightFires() && this.game.jobs.fire.pickup && free) {
         beacons.push({ id: 'fire-pickup', kind: 'fire', position: this.game.jobs.fire.pickup });
       }
       if (this.game.isHauler() && this.game.jobs.impoundActive) {
@@ -214,7 +228,7 @@ export class Missions {
         });
       }
     }
-    if (this.game.isFireTruck()) {
+    if (this.game.canFightFires()) {
       if (this.game.jobs.fire.active && this.game.jobs.fire.spot) {
         goals.push({ id: 'role-fire', color: 'fire', label: t('fire.goal'), position: this.game.jobs.fire.spot, role: true });
       } else if (this.game.jobs.fire.pickup && !this.onMission()) {
@@ -267,10 +281,11 @@ export class Missions {
   }
 
   placeEventBeacons() {
+    this.clearAirCombat();
     for (const marker of this.missionMarkers.values()) marker.remove();
     this.missionMarkers.clear();
     this.missions = [];
-    this.missionSeq = { arena: 0, race: 0, delivery: 0, collect: 0 };
+    this.missionSeq = { arena: 0, race: 0, delivery: 0, collect: 0, invasion: 0, dogfight: 0, battle: 0 };
     this.clearErrand();
     this.missionFocus = 0;
     this.activeMissionId = null;
@@ -387,6 +402,9 @@ export class Missions {
       this.game.wanted.offerAt = performance.now() + 60000;
       return true;
     }
+    if (this.dogfight) { this.endDogfight(false); return true; }
+    if (this.invasion) { this.endInvasion(false); return true; }
+    if (this.battle) { this.endBattle(false); return true; }
     if (this.game.mode === 'arena') { this.endArena(false); return true; }
     if (this.game.mode === 'race') { this.game.race.forfeit(); return true; }
     if (this.game.jobs.taxi.active) {
@@ -400,6 +418,23 @@ export class Missions {
     return false;
   }
 
+  private missionAltitude(position: Position) {
+    if (!this.game.isFighter() && this.game.car?.id !== SAUCER_ID) return undefined;
+    const ground = this.game.map.groundAt(position, null);
+    return ground == null ? undefined : ground + (this.game.isFighter() ? 145 : 75);
+  }
+
+  private reachesMission(position: Position) {
+    const horizontal = metersBetween(this.game.vehicle.position, position);
+    if (this.game.car?.id === SAUCER_ID) {
+      const height = this.missionAltitude(position);
+      return height != null && Math.hypot(horizontal, height - this.game.altitude) <= 100;
+    }
+    if (!this.game.isFighter()) return horizontal <= MISSION_PICKUP_M;
+    const height = this.missionAltitude(position);
+    return this.game.fighterAirborne() && height != null && Math.hypot(horizontal, height - this.game.altitude) <= 100;
+  }
+
   acceptEvent() {
     if (this.game.mode !== 'roam' || !this.game.driving || !this.game.eventOffer) return;
     const kind = this.game.eventOffer;
@@ -407,12 +442,28 @@ export class Missions {
       this.declineEvent();
       return;
     }
-    const nearby = this.missions.find(mission => mission.kind === kind && metersBetween(this.game.vehicle.position, mission.position) <= 18)
+    const nearby = this.missions.find(mission => mission.id === this.activeMissionId && mission.kind === kind)
+      ?? this.missions.find(mission => mission.kind === kind && this.reachesMission(mission.position))
       ?? this.missions.find(mission => mission.kind === kind)
       ?? null;
+    if (this.game.isFighter() && (!nearby || !this.reachesMission(nearby.position))) { this.declineEvent(); return; }
     if (kind === 'delivery' || kind === 'collect') { this.startErrand(kind, nearby); return; }
+    if (kind === 'battle') {
+      if (nearby && BATTLE_UNITS.has(this.game.car.id) && this.game.combatLayer && this.reachesMission(nearby.position)) this.startBattle(nearby.id);
+      else this.declineEvent();
+      return;
+    }
+    if (kind === 'invasion') {
+      if (nearby && (this.game.isMech() || this.game.isFighter()) && this.game.combatLayer
+          && this.reachesMission(nearby.position)) {
+        this.startInvasion(nearby.id);
+      } else this.declineEvent();
+      return;
+    }
     // everyone chips in to start; the winner takes the prize
-    const fee = kind === 'arena' ? ARENA_FEE : RACE_FEE;
+    if (kind === 'dogfight' && (!nearby || !this.game.isFighter() || !this.game.combatLayer
+      || !this.reachesMission(nearby.position))) { this.declineEvent(); return; }
+    const fee = kind === 'race' ? RACE_FEE : ARENA_FEE;
     if (this.game.playerMoney < fee) {
       this.game.say(t('event.broke', { fee: formatNumber(fee) }), true);
       return;
@@ -422,7 +473,8 @@ export class Missions {
     this.game.eventOffer = null;
     this.game.onEventOffer(null);
     this.game.playerMoney -= fee;
-    this.startArena();
+    if (kind === 'dogfight') this.startDogfight();
+    else this.startArena();
   }
 
   declineEvent() {
@@ -494,8 +546,253 @@ export class Missions {
     this.game.onEventResult({ kind: 'arena', won, cash: won ? ARENA_PRIZE : undefined });
   }
 
-  updateEvents() {
+  private dogfightTargets(flight: Dogfight) {
+    return flight.rivals.map((rival, index) => ({
+      id: rival.id, driver: t('dogfight.rival', { n: index + 1 }), heading: rival.heading,
+      car: this.game.car, position: [...rival.position] as Position, fighter: rival.pose,
+    }));
+  }
+
+  private startDogfight() {
+    const { vehicle, altitude, map } = this.game;
+    this.dogfight = new Dogfight(vehicle.position, vehicle.heading, altitude, p => map.groundAt(p, null));
+    this.arenaWinAt = null;
+    this.game.mode = 'arena';
+    this.game.playerHp = this.game.playerMaxHp;
+    this.hideEventBeacons();
+    this.game.combatLayer?.setTargets(this.dogfightTargets(this.dogfight));
+    this.game.say(t('dogfight.start'), true);
+  }
+
+  private endDogfight(won: boolean) {
+    this.dogfight = null;
+    this.game.mode = 'roam';
+    this.game.eventCooldown = performance.now() + 8000;
+    if (won) this.game.playerMoney += ARENA_PRIZE;
+    this.game.playerHp = this.game.playerMaxHp;
+    this.game.clearEventBots();
+    this.completeActiveMission();
+    this.showEventBeacons();
+    this.game.onEventResult({ kind: 'dogfight', won, cash: won ? ARENA_PRIZE : undefined });
+  }
+
+  private updateDogfight(flight: Dogfight, dt: number) {
+    const { combatLayer, altitude, vehicle, map } = this.game;
+    if (!combatLayer) return;
+    if (!combatLayer.aliveTargetCount()) {
+      this.arenaWinAt ??= flight.time + 1.2;
+      if (flight.time >= this.arenaWinAt) this.endDogfight(true);
+      flight.time += dt;
+      return;
+    }
+    flight.time += dt;
+    const active = this.game.fighterAirborne();
+    const ready = flight.rivals.filter(rival => combatLayer.isTargetAlive(rival.id)
+      && flight.move(rival, dt, vehicle.position, altitude, map.groundAt(rival.position) ?? altitude - 50, active));
+    combatLayer.updateTargets(this.dogfightTargets(flight));
+
+    for (const rival of ready) {
+      if (flight.time < rival.nextShot) continue;
+      rival.nextShot = flight.time + 0.18 + Math.random() * 0.17;
+      if (map.raycastBuildings(rival.position, rival.pose.altitude + 1, vehicle.position, altitude + 1, false)) continue;
+      const hit = Math.random() < 0.42;
+      if (combatLayer.enemyShot(rival.id, hit) && hit) this.game.combat.projectileHit(30);
+      if (!this.dogfight) return;
+      if (flight.time >= rival.nextRocket && combatLayer.enemyRocket(rival.id, vehicle.position, altitude + 1.4)) {
+        rival.nextRocket = flight.time + 6 + Math.random() * 4;
+      }
+    }
+  }
+
+  private invasionTarget(flight: InvasionFlight) {
+    return { id: UFO_ID, driver: t('invasion.ufo'), car: this.game.car, position: [...flight.pose.position] as Position, heading: 0, ufo: flight.pose };
+  }
+
+  private startInvasion(id: string) {
+    const { vehicle, map, altitude } = this.game;
+    const flight = new InvasionFlight(vehicle.position, vehicle.heading, p => map.groundAt(p), map.groundAt(vehicle.position) ?? altitude, Math.random,
+      p => map.waterLevelAt(p) == null && Boolean(map.fireFacadesNear(p, 75, 1)));
+    this.invasion = flight;
+    this.activeMissionId = id;
+    this.game.eventOffer = null;
+    this.game.onEventOffer(null);
+    this.game.mode = 'arena';
+    this.game.playerHp = this.game.playerMaxHp;
+    this.hideEventBeacons();
+    map.setMinimumViewDistance(INVASION_VIEW_DISTANCE);
+    this.game.combatLayer?.setTargets([this.invasionTarget(flight)]);
+    this.invasionHp = this.game.combatLayer?.targetHp(UFO_ID) ?? 0;
+    this.invasionBeamHit = false;
+    this.invasionMarker = newMarker({
+      element: makeMapLabel('invasion-map-marker', t('invasion.ufo'), t('invasion.ufo'), MISSION_COLORS.invasion),
+      anchor: 'bottom',
+    }).setLngLat(flight.pose.position).setAltitude(flight.pose.altitude + 15).addTo(map);
+    this.invasionTip = makeOffscreenIndicator('focus', t('invasion.ufo'));
+    paintMissionIndicator(this.invasionTip.element, 'invasion');
+    this.game.indicatorLayer().appendChild(this.invasionTip.element);
+    this.game.say(t('invasion.start'), true);
+  }
+
+  clearAirCombat() {
+    this.dogfight = null;
+    if (this.battle) this.game.combatLayer?.setBattlePaint(false);
+    this.battle = null;
+    for (const { pin, tip } of this.rivalMarkers.values()) { pin.remove(); tip.element.remove(); }
+    this.rivalMarkers.clear();
+    if (this.invasion) this.game.map.setMinimumViewDistance(0);
+    this.invasion = null;
+    this.invasionMarker?.remove();
+    this.invasionMarker = null;
+    this.invasionTip?.element.remove();
+    this.invasionTip = null;
+  }
+
+  private endInvasion(won: boolean) {
+    this.game.mode = 'roam';
+    this.game.eventCooldown = performance.now() + 8000;
+    if (won) this.game.playerMoney += INVASION_PRIZE;
+    this.game.playerHp = this.game.playerMaxHp;
+    this.game.clearEventBots();
+    this.completeActiveMission();
+    this.showEventBeacons();
+    this.game.say(t(won ? 'invasion.won' : 'invasion.lost'), true);
+    this.game.onEventResult({ kind: 'invasion', won, cash: won ? INVASION_PRIZE : undefined });
+  }
+
+  private battleWorld() {
+    const { map } = this.game;
+    return {
+      ground: (p: Position) => {
+        const ground = map.groundAt(p, null);
+        if (ground == null || map.waterLevelAt(p) != null && !map.isDeckAt(p, ground)) return null;
+        const roof = map.world.roofAt(p[0], p[1], map.exaggeration);
+        return roof != null && roof > ground + 1.4 ? null : ground;
+      },
+      airFloor: (p: Position) => {
+        const terrain = map.groundAt(p, null) ?? map.waterLevelAt(p);
+        const roof = map.world.roofAt(p[0], p[1], map.exaggeration);
+        return roof == null ? terrain : Math.max(terrain ?? roof, roof);
+      },
+      clear: (from: { position: Position; altitude: number }, to: { position: Position; altitude: number }) =>
+        !map.world.raycastBuildings(from.position, from.altitude, to.position, to.altitude, map.exaggeration),
+    };
+  }
+
+  private battleTargets(battle: Battle): TargetVehicle[] {
+    return battle.units.map((unit, index) => ({
+      id: unit.id, driver: t(unit.team === 'blue' ? 'battle.ally' : 'battle.enemy', { n: index + 1 }),
+      car: { ...cars.find(car => car.id === unit.carId)!, color: BATTLE_PAINT[unit.team] },
+      position: [...unit.position], heading: unit.heading, speed: unit.speed,
+      fighter: unit.carId === FIGHTER_ID ? { altitude: unit.altitude, pitch: unit.pitch, roll: unit.roll } : undefined,
+      battle: { team: unit.team, altitude: unit.altitude, aim: unit.aim },
+    }));
+  }
+
+  private startBattle(id: string) {
+    const { vehicle, playerMaxHp, combatLayer, trafficNetwork } = this.game;
+    const world = this.battleWorld();
+    const player = { position: vehicle.position, altitude: this.game.altitude };
+    const battle = new Battle(player, vehicle.heading, world, (position, bearing) => {
+      const road = trafficNetwork.nearest(position, new Set(), 0, 170);
+      return road ? trafficNetwork.route(road.id, bearing, 17, player.position, performance.now() + 7) : [];
+    });
+    this.battle = battle;
+    this.arenaWinAt = null;
+    this.activeMissionId = id;
+    this.game.eventOffer = null;
+    this.game.onEventOffer(null);
+    this.game.mode = 'arena';
+    this.game.playerHp = playerMaxHp;
+    this.hideEventBeacons();
+    combatLayer?.setBattlePaint(true);
+    combatLayer?.setTargets(this.battleTargets(battle));
+    this.game.say(t(battle.support ? 'battle.rescue' : 'battle.attack'), true);
+  }
+
+  private endBattle(won: boolean) {
+    this.game.mode = 'roam';
+    this.game.eventCooldown = performance.now() + 8000;
+    this.game.playerHp = this.game.playerMaxHp;
+    this.game.clearEventBots();
+    this.completeActiveMission();
+    this.showEventBeacons();
+    if (won) {
+      this.game.playerMoney += BATTLE_PRIZE;
+      this.game.combat.addWin('player');
+    }
+    this.game.say(t(won ? 'battle.won' : 'battle.lost'), true);
+    this.game.onEventResult({ kind: 'battle', won, cash: won ? BATTLE_PRIZE : undefined });
+  }
+
+  private updateBattle(battle: Battle, dt: number) {
+    const { combatLayer, vehicle, combat } = this.game;
+    if (!combatLayer) return;
+    const alive = (id: string) => combatLayer.isTargetAlive(id);
+    if (!battle.units.some(unit => unit.team === 'red' && alive(unit.id))) {
+      this.arenaWinAt ??= battle.time + 1.2;
+      battle.time += dt;
+      if (battle.time >= this.arenaWinAt) this.endBattle(true);
+      return;
+    }
+    const player = { position: vehicle.position, altitude: this.game.altitude + (this.game.isMech() ? 3 : this.game.car.id === SAUCER_ID ? 12.5 : 1.3) };
+    const shots = battle.step(dt, player, this.battleWorld(), alive);
+    combatLayer.updateTargets(this.battleTargets(battle));
+    for (const { from, to, target, kind, hit } of shots) {
+      if (!alive(from.id)) continue;
+      if (!to && kind === 'rocket' && hit && combatLayer.enemyRocket(from.id, target.position, target.altitude)) continue;
+      combatLayer.battleShot(from.id, target.position, target.altitude, kind, hit);
+      if (!hit) continue;
+      const damage = kind === 'rocket' ? 200 : kind === 'laser' ? 60 : 30;
+      if (to) combatLayer.damageTarget(to.id, damage, false);
+      else combat.projectileHit(damage);
+      if (this.battle !== battle) return;
+    }
+  }
+
+  private updateInvasion(flight: InvasionFlight, dt: number) {
+    const { map, vehicle, altitude, combatLayer } = this.game;
+    if (!combatLayer) return;
+    const hp = combatLayer.targetHp(UFO_ID) ?? 0;
+    if (!hp) {
+      flight.wreckTime += dt;
+      if (flight.wreckTime >= 2.6) this.endInvasion(true);
+      return;
+    }
+    const beam = flight.update(dt, p => map.groundAt(p), hp < this.invasionHp);
+    this.invasionHp = hp;
+    const pose = flight.pose;
+    combatLayer.updateTargets([this.invasionTarget(flight)]);
+    if (beam) {
+      this.invasionBeamHit = false;
+      combatLayer.strikeUfo(pose.position, pose.ground, pose.altitude, UFO_BEAM_RADIUS);
+    }
+    if (pose.phase === 'beam' && !this.invasionBeamHit && altitude < pose.altitude - 12
+        && metersBetween(vehicle.position, pose.position) <= UFO_BEAM_RADIUS) {
+      this.invasionBeamHit = true;
+      this.game.combat.damagePlayer(320);
+      if (!this.invasion) return;
+    }
+    const hits = flight.updateLightning(dt, vehicle.position, altitude + 3,
+      () => {
+        const angle = Math.random() * Math.PI * 2;
+        const point = offsetPosition(pose.position, Math.cos(angle) * 75, Math.sin(angle) * 75);
+        return combatLayer.ufoCityTarget(point) ?? { position: point, altitude: map.groundAt(point) ?? pose.ground };
+      },
+      (from, to) => {
+        const hit = map.raycastBuildings(from.position, from.altitude, to.position, to.altitude, false);
+        if (hit) return { position: hit.point, altitude: hit.altitude };
+        const ground = map.groundAt(to.position);
+        return ground != null && to.altitude <= ground ? { position: to.position, altitude: ground } : null;
+      },
+      hit => combatLayer.strikeUfo(hit.position, hit.altitude - 5, hit.altitude + 3, 9));
+    if (hits) this.game.combat.damagePlayer(hits * 180);
+  }
+
+  updateEvents(dt = 0) {
     if (!this.game.driving) return;
+    if (this.battle) { this.updateBattle(this.battle, dt); return; }
+    if (this.dogfight) { this.updateDogfight(this.dogfight, dt); return; }
+    if (this.invasion) { this.updateInvasion(this.invasion, dt); return; }
     if (this.game.crime.heist) { this.game.crime.update(); return; }
     this.game.wanted.update();
     this.game.jobs.updateFire();
@@ -528,7 +825,7 @@ export class Missions {
     if (this.onMission() || this.game.eventOffer || performance.now() < this.game.eventCooldown) return;
     // the offer opens only right at the marker, not from the street beside it
     const nearby = this.missions.find(mission =>
-      metersBetween(this.game.vehicle.position, mission.position) <= MISSION_PICKUP_M
+      this.reachesMission(mission.position)
       && (mission.kind !== 'arena' || this.game.carShoots()));
     if (!nearby) return;
     const offer = this.offerFor(nearby);
@@ -569,7 +866,9 @@ export class Missions {
       return { kind: 'delivery', item, km: Math.round(meters / 100) / 10, reward };
     }
     if (mission.kind === 'collect') return { kind: 'collect', boxes: COLLECT_BOXES, reward: COLLECT_REWARD };
-    if (mission.kind === 'arena') return { kind: 'arena', reward: ARENA_PRIZE };
+    if (mission.kind === 'arena' || mission.kind === 'dogfight') return { kind: mission.kind, reward: ARENA_PRIZE };
+    if (mission.kind === 'invasion') return { kind: 'invasion', reward: INVASION_PRIZE };
+    if (mission.kind === 'battle') return { kind: 'battle', reward: BATTLE_PRIZE };
     if (mission.kind === 'race') return { kind: 'race', reward: RACE_PRIZE };
     return { kind: mission.kind };
   }
@@ -728,6 +1027,57 @@ export class Missions {
   }
 
   updateEventMarkers() {
+    const onMap = this.game.mapInspecting();
+    if (this.dogfight) for (const [index, rival] of this.dogfight.rivals.entries()) {
+      const alive = this.game.combatLayer?.isTargetAlive(rival.id);
+      const name = t('dogfight.rival', { n: index + 1 });
+      let marker = this.rivalMarkers.get(rival.id);
+      if (!marker && alive) {
+        const pin = newMarker({ element: makeMapLabel('dogfight-rival-marker', name, name, MISSION_COLORS.bounty), anchor: 'bottom' })
+          .setLngLat(rival.position).addTo(this.game.map);
+        const tip = makeOffscreenIndicator('focus', name);
+        paintMissionIndicator(tip.element, 'bounty');
+        this.game.indicatorLayer().appendChild(tip.element);
+        marker = { pin, tip };
+        this.rivalMarkers.set(rival.id, marker);
+      }
+      if (!marker) continue;
+      const height = onMap ? undefined : rival.pose.altitude + 5;
+      marker.pin.setLngLat(rival.position).setAltitude(height ?? null);
+      marker.pin.getElement().style.display = alive ? '' : 'none';
+      this.game.setMapPinRange(marker.pin, rival.position, Boolean(alive), height);
+      this.game.updateOffscreenMarker(marker.tip, rival.position, Boolean(alive), name, height);
+    }
+    if (this.battle) for (const [index, unit] of this.battle.units.entries()) {
+      const alive = this.game.combatLayer?.isTargetAlive(unit.id) === true;
+      const color = unit.team === 'blue' ? 'battle' : 'bounty';
+      const name = t(unit.team === 'blue' ? 'battle.ally' : 'battle.enemy', { n: index + 1 });
+      let marker = this.rivalMarkers.get(unit.id);
+      if (!marker && alive) {
+        const pin = newMarker({ element: makeMapLabel('battle-map-marker', name, name, MISSION_COLORS[color]), anchor: 'bottom' })
+          .setLngLat(unit.position).addTo(this.game.map);
+        const tip = makeOffscreenIndicator('focus', name);
+        paintMissionIndicator(tip.element, color);
+        this.game.indicatorLayer().appendChild(tip.element);
+        marker = { pin, tip };
+        this.rivalMarkers.set(unit.id, marker);
+      }
+      if (!marker) continue;
+      const height = onMap ? undefined : unit.altitude + 7;
+      marker.pin.setLngLat(unit.position).setAltitude(height ?? null);
+      marker.pin.getElement().style.display = alive ? '' : 'none';
+      this.game.setMapPinRange(marker.pin, unit.position, alive, height);
+      this.game.updateOffscreenMarker(marker.tip, unit.position, alive && unit.team === 'red', name, height);
+    }
+    if (this.invasion && this.invasionMarker) {
+      const pose = this.invasion.pose;
+      const altitude = this.game.mapInspecting() ? undefined : pose.altitude + 15;
+      const active = !this.invasion.wreckTime;
+      this.invasionMarker.setLngLat(pose.position).setAltitude(altitude ?? null);
+      this.invasionMarker.getElement().style.display = active ? '' : 'none';
+      this.game.setMapPinRange(this.invasionMarker, pose.position, active, altitude);
+      this.game.updateOffscreenMarker(this.invasionTip, pose.position, active, t('invasion.ufo'), altitude);
+    }
     this.game.wanted.syncMarkers();
     this.game.jobs.updateFireMarkers();
     this.game.jobs.updateImpoundMarkers();
@@ -760,7 +1110,8 @@ export class Missions {
         this.game.indicatorLayer().appendChild(tip.element);
         this.missionTypeIndicators.set(kind, tip);
       }
-      this.game.updateOffscreenMarker(tip ?? null, mission?.position ?? null, roaming && !this.onMission(), mission?.label);
+      const altitude = mission && !onMap ? this.missionAltitude(mission.position) : undefined;
+      this.game.updateOffscreenMarker(tip ?? null, mission?.position ?? null, roaming && !this.onMission(), mission?.label, altitude);
     }
     for (const [kind, tip] of this.missionTypeIndicators) if (!this.missionKinds().includes(kind)) tip.element.style.display = 'none';
     if (!this.focusIndicator && roaming && focused) {
@@ -800,12 +1151,14 @@ export class Missions {
     const pinsShown = roaming && !this.onMission();
     for (const mission of this.missions) {
       const marker = this.missionMarkers.get(mission.id);
+      const altitude = this.game.isFighter() && !onMap ? this.missionAltitude(mission.position) : undefined;
+      if (marker && pinsShown) marker.setAltitude(altitude ?? null);
       const el = marker?.getElement();
       if (el) {
         const display = pinsShown ? '' : 'none';
         if (el.style.display !== display) el.style.display = display;
       }
-      this.game.setMapPinRange(marker, mission.position, pinRange);
+      this.game.setMapPinRange(marker, mission.position, pinRange, altitude);
     }
     this.game.setMapPinRange(this.game.race.goalMarker, this.game.race.goal, pinRange && this.game.mode === 'race' && (this.game.race.progress?.passed('player') ?? 0) >= (this.game.race.course?.checkpoints.length ?? 0));
     if (this.game.race.course) for (const [index, marker] of this.game.race.checkpointMarkers) {
@@ -813,7 +1166,7 @@ export class Missions {
     }
     this.game.setMapPinRange(this.game.wanted.marker, this.game.wanted.pickup ?? this.game.wanted.bounty?.spot ?? null, pinRange && this.game.canHuntBounty());
     const jobRange = pinRange && !this.game.mapInspecting();
-    this.game.jobs.jobPins.fire.range(this.game.vehicle.position, jobRange && this.game.isFireTruck());
+    this.game.jobs.jobPins.fire.range(this.game.vehicle.position, jobRange && this.game.canFightFires());
     this.game.jobs.jobPins.impound.range(this.game.vehicle.position, jobRange && this.game.isHauler());
     this.game.jobs.jobPins.taxi.range(this.game.vehicle.position, jobRange && this.game.isTaxi());
     this.game.jobs.jobPins.ambulance.range(this.game.vehicle.position, jobRange && this.game.isAmbulance());

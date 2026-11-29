@@ -39,8 +39,8 @@ export type FireCallWorld = {
   onResult: (cash: number, windows: number) => void;
 };
 
-/** Spawn a burning house while in the fire truck (call every frame). Fire is lit as soon as the call appears. */
-export function updateFireCall(state: FireCallState, world: FireCallWorld) {
+/** Find a fire call. A mech accepts it by reaching its marker. */
+export function updateFireCall(state: FireCallState, world: FireCallWorld, requireArrival = false) {
   const now = performance.now();
   if (state.active || state.pickup) return;
   if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission) return;
@@ -51,6 +51,11 @@ export function updateFireCall(state: FireCallState, world: FireCallWorld) {
     const spot = world.pickBeaconSpot(here as [number, number], world.heading, seed ^ 0x51f3 ^ (attempt * 17), world.avoid);
     const facades = world.fireFacadesNear(spot, 70);
     if (!facades?.panes.length) continue;
+    if (requireArrival) {
+      state.pickup = spot;
+      world.syncMissionVisuals(true);
+      return;
+    }
     const specs: FirePaneSpec[] = facades.panes.map((p) => ({
       at: p.at as [number, number],
       altitude: p.altitude,
@@ -72,11 +77,10 @@ export function updateFireCall(state: FireCallState, world: FireCallWorld) {
   state.offerAt = now + 8000;
 }
 
-/** Kept for callers that still poke the call; fire now starts when the pin is offered. */
+/** Accept a fire call at its marker. */
 export function startFireCall(state: FireCallState, world: FireCallWorld) {
   if (state.active) return;
   if (state.pickup) {
-    // legacy path: pin without flames — ignite now
     const site = state.pickup;
     const facades = world.fireFacadesNear(site, 80);
     if (!facades?.panes.length) {

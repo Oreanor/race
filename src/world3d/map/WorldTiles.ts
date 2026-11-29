@@ -180,6 +180,7 @@ type Fallen = {
   relight?: () => void;
   /** shelter: restore the solid footprint when it stands again */
   restoreSolid?: () => void;
+  web?: { position: LngLat; altitude: number };
 };
 
 /** Bus-shelter glass shattered by a shot; the pane comes back once out of sight. */
@@ -1652,7 +1653,7 @@ export class WorldTiles {
    * raycastBuildings). `t` is the fraction along the segment. `reach` widens the
    * test (m), e.g. half a car's width: then the prop counts as a point.
    */
-  raycastProps(from: LngLat, fromAlt: number, to: LngLat, toAlt: number, exaggeration: number, reach = 0) {
+  raycastProps(from: LngLat, fromAlt: number, to: LngLat, toAlt: number, exaggeration: number, reach = 0, webOnly = false) {
     let best: { t: number; point: LngLat; altitude: number; key: string; live: Live; index: number; dirX: number; dirZ: number } | null = null;
     const fx = mercatorX(from[0]), fy = mercatorY(from[1]), tx = mercatorX(to[0]), ty = mercatorY(to[1]);
     for (const live of this.tiles.values()) {
@@ -1675,6 +1676,7 @@ export class WorldTiles {
       const j0 = Math.floor((Math.min(az, bz) - widest) / cell), j1 = Math.floor((Math.max(az, bz) + widest) / cell);
       for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) for (const i of cells.get(cellKey(ci, cj)) ?? []) {
         const kind = fell[i];
+        if (webOnly && kind !== 0 && kind !== 1) continue;
         // bullets: trunk/crown; car (reach>0): point + half-width. Shelters/statues/clutter are wider.
         const body = kind === 2 ? 1.4
           : kind === 3 || kind === 4 ? 0.9
@@ -1874,6 +1876,44 @@ export class WorldTiles {
     return 0;
   }
 
+  uprootForWeb(hit: NonNullable<ReturnType<WorldTiles['raycastProps']>>, now: number) {
+    if (this.tiles.get(hit.live.key) !== hit.live || this.fallen.has(hit.key)) return null;
+    this.topple(hit, now);
+    const fallen = this.fallen.get(hit.key);
+    if (!fallen) return null;
+    const values = fallen.live.data.vegetation.fell;
+    const [cx, cy] = fallen.live.data.corner;
+    const position: LngLat = [lngFromMercator(cx + values[fallen.index + 1]), latFromMercator(cy - values[fallen.index + 2])];
+    const altitude = values[fallen.index + 3] * this.uniforms.uExag.value;
+    fallen.web = { position, altitude };
+    return { position, altitude };
+  }
+
+  moveWebProp(key: string, position: LngLat, altitude: number, heading: number, tip: number, settled: boolean) {
+    const f = this.fallen.get(key);
+    if (!f?.web) return false;
+    const { corner: [cx, cy], metersScale: meters } = f.live.data;
+    const fell = f.live.data.vegetation.fell, i = f.index;
+    const toMerc = 1 / meters;
+    const x = mercatorX(position[0]) - cx, z = cy - mercatorY(position[1]);
+    const lift = altitude - fell[i + 3] * this.uniforms.uExag.value;
+    f.dirX = Math.sin(heading);
+    f.dirZ = -Math.cos(heading);
+    this.fallAxis.set(f.dirZ, 0, -f.dirX);
+    this.fallScaleIn.makeScale(toMerc, 1, toMerc);
+    this.fallScaleOut.makeScale(meters, 1, meters);
+    this.fallPivot.makeTranslation(x, lift, z).multiply(this.fallScaleIn);
+    this.fallBack.copy(this.fallScaleOut).multiply(this.fallShift.makeTranslation(-fell[i + 1], 0, -fell[i + 2]));
+    this.fallTurn.makeRotationAxis(this.fallAxis, tip);
+    for (const part of f.parts) {
+      this.fallMat.fromArray(part.standing).premultiply(this.fallBack).premultiply(this.fallTurn).premultiply(this.fallPivot);
+      this.write(part, this.fallMat.elements);
+    }
+    f.web = { position, altitude };
+    f.settled = settled;
+    return true;
+  }
+
   /**
    * Animate falling props; stand them up again only after they've been off-screen
    * a long while *and* the focus has driven far away — so a quick glance back
@@ -1895,12 +1935,14 @@ export class WorldTiles {
       const ms = f.live.data.metersScale;
       if (f.settled) {
         // fat sphere so “just off the edge of the screen” still counts as seen
-        p.set(x + f.dirX * top * 0.5 * toMerc, fell[i + 3] * exag, z + f.dirZ * top * 0.5 * toMerc).applyMatrix4(f.live.group.matrixWorld);
+        const [cx, cy] = f.live.data.corner;
+        const restX = f.web ? mercatorX(f.web.position[0]) - cx : x;
+        const restZ = f.web ? cy - mercatorY(f.web.position[1]) : z;
+        p.set(restX + f.dirX * top * 0.5 * toMerc, f.web?.altitude ?? fell[i + 3] * exag, restZ + f.dirZ * top * 0.5 * toMerc).applyMatrix4(f.live.group.matrixWorld);
         sphere.set(p, Math.max(top * 1.4, 18));
         if (this.frustum.intersectsSphere(sphere)) { f.unseenSince = 0; continue; }
         if (focusX != null && focusY != null) {
-          const [cx, cy] = f.live.data.corner;
-          const away = Math.hypot((cx + x) - focusX, (cy - z) - focusY) * ms;
+          const away = Math.min(Math.hypot((cx + x) - focusX, (cy - z) - focusY), Math.hypot((cx + restX) - focusX, (cy - restZ) - focusY)) * ms;
           if (away < RESTORE_AWAY_M) { f.unseenSince = 0; continue; }
         }
         if (!f.unseenSince) { f.unseenSince = now; continue; }
@@ -1911,6 +1953,7 @@ export class WorldTiles {
         f.restoreSolid?.();
         continue;
       }
+      if (f.web) continue;
       // falls like a cut tree: slow start, hits the ground fast (shelters finish quicker when hit hard)
       const k = Math.min(1, (now - f.started) / 1000 / f.fallS);
       // shelter flops flat onto a side; fence tips; bollard/bin/dumpster onto a face; statues off the plinth
@@ -2029,7 +2072,21 @@ export class WorldTiles {
       // a raised part (a canopy, a bridge between blocks, an overhang) has open space under
       // it: a shot passes below its underside (it was a solid block down to the ground, and
       // shots at the ground by houses went into it unseen)
-      candidates.push({ rings: rings(), crest: crest * exaggeration, roof, peak: crest * exaggeration + height, under: base > 0.3 ? crest * exaggeration + base : -Infinity });
+      const feet = crest * exaggeration;
+      const peak = feet + height;
+      const under = base > 0.3 ? feet + base : -Infinity;
+      if (Math.min(fromAlt, toAlt) > peak || Math.max(fromAlt, toAlt) < Math.max(under, feet - 0.5)) return;
+      const footprint = rings();
+      // A long shot's search circle contains entire neighbourhoods. Only keep footprints
+      // whose perimeter spans the shot's line before sampling along it.
+      if (length > 350) {
+        const outer = footprint[0];
+        if (!outer?.length) return;
+        const side = ([lng, lat]: LngLat) => (lng - from[0]) * (to[1] - from[1]) - (lat - from[1]) * (to[0] - from[0]);
+        const first = side(outer[0]);
+        if (first !== 0 && !outer.some(point => first * side(point) <= 0)) return;
+      }
+      candidates.push({ rings: footprint, crest: feet, roof, peak, under });
     });
     if (!candidates.length) return null;
     const steps = Math.ceil(length / 0.75);

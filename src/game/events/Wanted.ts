@@ -179,7 +179,7 @@ export class Wanted {
   /** The wanted car shows up at its spot and comes for the player. */
   private startFight(bounty: Bounty) {
     const spot = bounty.spot!;
-    const car = carsConfig.find((entry) => entry.id === bounty.car) ?? carsConfig[carsConfig.length - 1];
+    const car = carsConfig.find((entry) => entry.id === bounty.car) ?? carsConfig.find((entry) => entry.id === '29') ?? carsConfig[0];
     const seed = Math.round(spot[0] * 1e5) ^ Math.round(spot[1] * 1e5);
     this.host.trafficBots = [createTrafficBot('wanted', bounty.name, car, this.host.trafficNetwork, spot, 0, new Set(), 'hunt', seed, { min: 0, max: 160 })];
     this.host.mode = 'arena';

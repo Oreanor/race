@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { loadCar, disposeObject } from '@/rendering/VehicleLayer';
 import { applyBeaconPower } from '@/rendering/vehicleLayer/carModel';
 import type { Car } from '@/config/vehicle.config';
+import { TANK_ID } from '@/game/mech/MechSpec';
 
 /** Car preview: drag to spin; idle auto-turn resumes after a pause. */
 export default function CarPreview({ car }: { car: Car }) {
@@ -49,7 +50,9 @@ export default function CarPreview({ car }: { car: Car }) {
       const hTan = vTan * aspect;
       const vExtent = (height / 2) * Math.cos(ELEVATION) + reach * Math.sin(ELEVATION);
       const fit = Math.max(reach / hTan, vExtent / vTan);
-      const distance = (fit + reach * 1.05) * 1.12 / 1.16;
+      const distance = (fit + reach * 1.05) * (car.id === TANK_ID ? 0.89 : 1.12 / 1.16);
+      camera.far = Math.max(100, distance + 2 * reach);
+      camera.updateProjectionMatrix();
       camera.position.set(0, center.y + Math.sin(ELEVATION) * distance, Math.cos(ELEVATION) * distance);
       camera.lookAt(center);
     };
@@ -60,7 +63,11 @@ export default function CarPreview({ car }: { car: Car }) {
       pivot.add(m);
       model = pivot;
       scene.add(pivot);
-      const box = new THREE.Box3().setFromObject(m);
+      m.updateMatrixWorld(true);
+      const box = new THREE.Box3();
+      m.traverseVisible((part) => {
+        if (part instanceof THREE.Mesh) box.expandByObject(part);
+      });
       const mid = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
       m.position.x -= mid.x;

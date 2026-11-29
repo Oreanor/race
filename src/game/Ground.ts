@@ -5,6 +5,7 @@ import { t } from '@/i18n';
 import { isVintageTrain } from '@/rendering/TrainsLayer';
 import { GRAVITY, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
+import { TANK_ID, TANK_TRACK_HALF } from './mech/MechSpec.ts';
 
 /** What this part reads and drives in the game. */
 export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
@@ -16,7 +17,6 @@ export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'collis
 /** the mech's jets: how hard they lift beyond holding it up (m/s²), how fast it may climb (m/s), how high (m) */
 const JET_ACCEL = 18;
 const JET_CLIMB = 14;
-const JET_CEILING = 60;
 /** the mech falls this many times harder than gravity alone would pull it */
 const MECH_FALL = 1.8;
 
@@ -38,15 +38,11 @@ export class Ground {
   plunge: { at: number; waterAlt: number } | null = null;
 
   /**
-   * The mech's jets pointing down (`lift` 0…1): they push it up, to a climb of a few metres a
-   * second and no higher than JET_CEILING over the ground; gravity and the landing are the
-   * flight's own (plantWheels).
+   * Downward jets (`lift` 0…1) grant lift while the boost lasts.
    */
   jetLift(dt: number, lift: number) {
     if (lift <= 0.05 || this.plunge) return;
-    const ground = this.game.map.groundAt(this.game.vehicle.position, this.game.altitude) ?? this.game.altitude;
-    const high = this.game.altitude - ground;
-    const push = high > JET_CEILING ? GRAVITY * 0.9 : GRAVITY + JET_ACCEL;
+    const push = GRAVITY + JET_ACCEL;
     this.climb = Math.min(JET_CLIMB, this.climb + push * lift * dt);
     if (this.climb > 0) this.airborne = true;
   }
@@ -67,7 +63,7 @@ export class Ground {
       const rightEast = Math.cos(heading);
       const rightNorth = -Math.sin(heading);
       const reach = this.game.car.length * 0.38;
-      const track = 0.85;
+      const track = this.game.car.id === TANK_ID ? TANK_TRACK_HALF : 0.85;
       // terrain and roofs both support the car; clear a building only above its skin
       const sample = (along: number, side: number) => {
         const at = offsetPosition(this.game.renderVehicle.position, forwardEast * along + rightEast * side, forwardNorth * along + rightNorth * side);
@@ -235,13 +231,13 @@ export class Ground {
   /** Train cars near `around` as flat capsules in metres east/north of it, with their ground height. */
   trainBoxes(around: [number, number], reach: number) {
     const kx = METERS_PER_DEGREE * Math.cos(around[1] * Math.PI / 180), ky = METERS_PER_DEGREE;
-    const out: { ax: number; ay: number; bx: number; by: number; half: number; alt: number; vintage: boolean }[] = [];
+    const out: { ax: number; ay: number; bx: number; by: number; half: number; alt: number; vintage: boolean; trainId: string; index: number }[] = [];
     for (const car of this.game.trainTraffic.poses()) {
       const ax = (car.front[0] - around[0]) * kx, ay = (car.front[1] - around[1]) * ky;
       const bx = (car.back[0] - around[0]) * kx, by = (car.back[1] - around[1]) * ky;
       if (Math.min(Math.hypot(ax, ay), Math.hypot(bx, by)) > reach) continue;
       const alt = this.game.trainLayer?.carAltitude(car.trainId, car.index) ?? this.game.map.groundAt([(car.front[0] + car.back[0]) / 2, (car.front[1] + car.back[1]) / 2]) ?? this.game.altitude;
-      out.push({ ax, ay, bx, by, half: car.kind === 'tram' ? 1.3 : 1.6, alt, vintage: isVintageTrain(car.trainId) });
+      out.push({ ax, ay, bx, by, half: car.kind === 'tram' ? 1.3 : 1.6, alt, vintage: isVintageTrain(car.trainId), trainId: car.trainId, index: car.index });
     }
     return out;
   }
@@ -251,7 +247,7 @@ export class Ground {
     const kx = METERS_PER_DEGREE * Math.cos(from[1] * Math.PI / 180), ky = METERS_PER_DEGREE;
     const ex = (to[0] - from[0]) * kx, ey = (to[1] - from[1]) * ky;
     const length = Math.hypot(ex, ey);
-    if (length < 1) return null;
+    if (length < 0.05) return null;
     const boxes = this.trainBoxes(from, length + 30);
     if (!boxes.length) return null;
     const steps = Math.ceil(length / 0.5);
@@ -262,7 +258,8 @@ export class Ground {
         const t = Math.max(0, Math.min(1, ((x - box.ax) * dx + (y - box.ay) * dy) / l2));
         if (Math.hypot(x - box.ax - dx * t, y - box.ay - dy * t) > box.half) continue;
         if (alt < box.alt - 0.3 || alt > box.alt + 4.2) continue;
-        return { point: offsetPosition(from, x, y) as [number, number], altitude: alt, vintage: box.vintage };
+        return { point: offsetPosition(from, x, y) as [number, number], altitude: alt, vintage: box.vintage,
+          douse: () => this.game.trainTraffic.douse(box.trainId, box.index) };
       }
     }
     return null;

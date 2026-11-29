@@ -1,3 +1,4 @@
+import { ufoHullDistance } from '@/game/events/Invasion';
 import * as THREE from 'three';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import type { ShouldersPart } from '@/game/mech/MechSpec';
@@ -10,7 +11,7 @@ export type RocketWorld = {
   /** the first wall (or a train car) on a segment, if any */
   wall: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number } | null;
   /** cars a rocket bursts on when it touches one: where they stand (their ground) */
-  cars: () => { position: Position; altitude: number }[];
+  cars: () => { position: Position; altitude: number; ufo?: boolean; radius?: number }[];
   /** it went off here; `on`: what it hit; `from`: where it flew in from (the frame before) */
   explode: (point: Position, altitude: number, on: 'ground' | 'wall' | 'car' | 'air', warhead: ShouldersPart, from: { position: Position; altitude: number }) => void;
 };
@@ -30,6 +31,7 @@ type Rocket = {
   /** how far down the dive (m) and how fast (m/s) */
   along: number;
   speed: number;
+  topSpeed: number;
   /** `wall`: the sight was on a façade — arriving there is hitting it */
   target: { position: Position; altitude: number; wall?: boolean };
   warhead: ShouldersPart;
@@ -38,6 +40,7 @@ type Rocket = {
   position: Position;
   altitude: number;
   mesh: THREE.Group;
+  exhaust?: THREE.Mesh;
 };
 
 /**
@@ -86,6 +89,24 @@ function rocketMesh() {
   return group;
 }
 
+function aircraftExhaust() {
+  const geometry = new THREE.CylinderGeometry(0.13, 0.62, 14, 10, 6, true).rotateX(Math.PI / 2).translate(0, 0, -7.55);
+  const uv = geometry.getAttribute('uv');
+  const colors = new Float32Array(uv.count * 3);
+  for (let i = 0; i < uv.count; i++) {
+    const v = uv.getY(i);
+    const glow = v * v;
+    colors.set([glow, glow * (0.36 + v * 0.44), glow * v * 0.44], i * 3);
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const stream = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false,
+  }));
+  stream.name = 'aircraft-rocket-exhaust';
+  stream.frustumCulled = false;
+  return stream;
+}
+
 /** The mech's rockets in flight. */
 export class Rockets {
   private flying: Rocket[] = [];
@@ -104,30 +125,44 @@ export class Rockets {
    * Fire one from `from` (alt in metres) at `target`, out of a tube looking along `dir`;
    * `fan` (−1…1) sets it off to one side so a salvo spreads in the air and meets at the target.
    */
-  launch(from: Position, altitude: number, dir: Enu, target: { position: Position; altitude: number; wall?: boolean }, now: number, warhead: ShouldersPart, fan = 0) {
+  launch(from: Position, altitude: number, dir: Enu, target: { position: Position; altitude: number; wall?: boolean }, now: number, warhead: ShouldersPart, fan = 0, fromAircraft = false) {
     const mesh = this.pool.pop() ?? rocketMesh();
     if (!mesh.parent) this.scene.add(mesh);
     mesh.visible = true;
+    mesh.scale.setScalar(fromAircraft ? 2 : 1);
+    let exhaust = mesh.getObjectByName('aircraft-rocket-exhaust') as THREE.Mesh | undefined;
+    if (fromAircraft && !exhaust) {
+      exhaust = aircraftExhaust();
+      mesh.add(exhaust);
+    }
+    if (exhaust) {
+      exhaust.visible = fromAircraft;
+      exhaust.scale.z = 0.04;
+    }
     const to = eastNorth(from, target.position);
     const goal: Vec = { e: to.east, n: to.north, u: target.altitude - altitude };
     const flat = Math.hypot(goal.e, goal.n);
     const fe = flat > 1 ? goal.e / flat : dir.e, fn = flat > 1 ? goal.n / flat : dir.n;
     // a low arc, higher the further it goes; at a wall nearly flat, so it strikes the face
     // (diving from high above it came down on the roof edge, or past the wall)
-    const rise = target.wall ? Math.min(8, 2.5 + flat * 0.04) : Math.min(18, 4 + flat * 0.07);
+    const rise = fromAircraft ? 3 : target.wall ? Math.min(8, 2.5 + flat * 0.04) : Math.min(18, 4 + flat * 0.07);
     const aside = fan * Math.min(5, 1.5 + flat * 0.04);
-    const apex: Vec = { e: fe * flat * 0.2 + fn * aside, n: fn * flat * 0.2 - fe * aside, u: Math.max(0, goal.u) + rise };
+    const fraction = fromAircraft ? Math.min(0.2, 42 / Math.max(1, flat)) : 0.2;
+    const apex: Vec = { e: fe * flat * fraction + fn * aside, n: fn * flat * fraction - fe * aside,
+      u: (fromAircraft ? goal.u * fraction : Math.max(0, goal.u)) + rise };
     const toGoal = { e: goal.e - apex.e, n: goal.n - apex.n, u: goal.u - apex.u };
     const reach = Math.hypot(toGoal.e, toGoal.n, toGoal.u) || 1;
     const dive: Vec = { e: toGoal.e / reach, n: toGoal.n / reach, u: toGoal.u / reach };
     // out of the tube nearly straight up; into the apex already pointing down the dive
-    const c1: Vec = { e: dir.e * 1.5 + fn * aside * 0.3, n: dir.n * 1.5 - fe * aside * 0.3, u: rise * 0.85 };
+    const eject = fromAircraft ? Math.min(14, Math.hypot(apex.e, apex.n, apex.u) * 0.37) : 1.5;
+    const c1: Vec = { e: dir.e * eject + fn * aside * 0.3, n: dir.n * eject - fe * aside * 0.3, u: fromAircraft ? dir.u * eject : rise * 0.85 };
     const c2: Vec = { e: apex.e - dive.e * rise * 0.45, n: apex.n - dive.n * rise * 0.45, u: apex.u - dive.u * rise * 0.45 };
     this.flying.push({
       origin: [...from] as Position, originAlt: altitude,
-      c1, c2, apex, climb: 0.55 + rise / 70, dive, reach, along: 0, speed: DIVE_START,
+      c1, c2, apex, climb: fromAircraft ? 0.20 : 0.55 + rise / 70, dive, reach, along: 0,
+      speed: fromAircraft ? 185 : DIVE_START, topSpeed: fromAircraft ? 265 : TOP_SPEED,
       target: { position: [...target.position] as Position, altitude: target.altitude, wall: target.wall },
-      born: now, position: [...from] as Position, altitude, mesh, warhead,
+      born: now, position: [...from] as Position, altitude, mesh, warhead, exhaust: fromAircraft ? exhaust : undefined,
     });
   }
 
@@ -149,7 +184,7 @@ export class Rockets {
         // fast off the tube, a quarter of that pace over the top: no stall, no jolt into the dive
         at = bezier(zero, r.c1, r.c2, r.apex, s * (1.6 - 0.6 * s));
       } else {
-        r.speed = Math.min(TOP_SPEED, r.speed + DIVE_BOOST * dt);
+        r.speed = Math.min(r.topSpeed, r.speed + DIVE_BOOST * dt);
         r.along = Math.min(r.reach, r.along + r.speed * dt);
         arrived = r.along >= r.reach - 1e-3;
         at = { e: r.apex.e + r.dive.e * r.along, n: r.apex.n + r.dive.n * r.along, u: r.apex.u + r.dive.u * r.along };
@@ -169,7 +204,10 @@ export class Rockets {
       if (!burst && armed) {
         for (const car of cars) {
           const off = eastNorth(next, car.position);
-          if (Math.hypot(off.east, off.north) < CAR_RADIUS && nextAlt > car.altitude - 0.3 && nextAlt < car.altitude + 2.4) {
+          const hit = car.ufo ? ufoHullDistance(off.east, off.north, nextAlt - car.altitude) <= 0
+            : car.radius != null ? Math.hypot(off.east, off.north, nextAlt - car.altitude) <= car.radius
+            : Math.hypot(off.east, off.north) < CAR_RADIUS && nextAlt > car.altitude - 0.3 && nextAlt < car.altitude + 2.4;
+          if (hit) {
             burst = { at: next, altitude: nextAlt, on: 'car' };
             break;
           }
@@ -195,7 +233,9 @@ export class Rockets {
       r.altitude = nextAlt;
       // the trail: from the tail, every frame
       const o = eastNorth(here, r.position);
-      const tail: Enu = { e: o.east - dir.e * 0.5, n: o.north - dir.n * 0.5, u: r.altitude - carAlt - dir.u * 0.5 };
+      const tailBack = r.exhaust ? 1 : 0.5;
+      const tail: Enu = { e: o.east - dir.e * tailBack, n: o.north - dir.n * tailBack, u: r.altitude - carAlt - dir.u * tailBack };
+      if (r.exhaust) r.exhaust.scale.z = Math.max(0.04, Math.min(1, age * 6));
       fx.altitude = carAlt;
       fx.rocketTrail(here, tail, dir, now, (this.frame + i) % 2 === 0);
       // its model in the layer's frame, nose along the flight

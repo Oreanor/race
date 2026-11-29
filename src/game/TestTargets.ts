@@ -1,4 +1,8 @@
 import { cars as carsConfig } from '@/config/vehicle.config';
+import { FIGHTER_ID } from './Fighter.ts';
+import { SAUCER_ID } from './Saucer.ts';
+import { SPIDER_ID } from './Spider.ts';
+import { TANK_ID } from './mech/MechSpec.ts';
 import { t } from '@/i18n';
 import type { TargetVehicle } from '@/rendering/VehicleLayer';
 import { metersBetween, type Position } from './VehicleController.ts';
@@ -13,6 +17,8 @@ export function testCarCount() {
   const asked = new URLSearchParams(location.search).get('testcars');
   return asked == null ? 0 : Math.max(0, Math.min(20, Number(asked) || 0));
 }
+
+const roadTargets = carsConfig.filter(car => car.id !== FIGHTER_ID && car.id !== SAUCER_ID && car.id !== SPIDER_ID && car.id !== TANK_ID);
 
 export class TestTargets {
   private list: TargetVehicle[] = [];
@@ -43,7 +49,7 @@ export class TestTargets {
         ];
         if (targets.some((o) => metersBetween(o.position, at) < 7) || !this.canPark(position, at, angle)) continue;
         const i = targets.length;
-        targets.push({ id: `test-${this.serial++}`, driver: `${t('net.testCar')} ${i + 1}`, car: carsConfig[(i * 3 + 1) % carsConfig.length], position: at, heading: heading + i * 1.3 });
+        targets.push({ id: `test-${this.serial++}`, driver: `${t('net.testCar')} ${i + 1}`, car: roadTargets[(i * 3 + 1) % roadTargets.length], position: at, heading: heading + i * 1.3 });
       }
     }
     if (targets.length) this.list = targets; // walled in: try again after we move

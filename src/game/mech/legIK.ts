@@ -72,6 +72,8 @@ export class Gait {
   private idle = 0;
   /** the foot that stepped last: walking, the other one goes next (never the same twice) */
   private lastStep = -1;
+  private lastBodyU: number | undefined;
+  private airFootLift = 0;
   private chassis: ChassisPart;
 
   constructor(chassis: ChassisPart, body: GaitBody, ground: GroundFn) {
@@ -123,6 +125,8 @@ export class Gait {
     this.lastWay = null;
     this.lastHeading = body.heading;
     this.yawRate = 0;
+    this.lastBodyU = undefined;
+    this.airFootLift = 0;
     this.feet.forEach((foot, i) => {
       const home = this.home(body, i === 0 ? -1 : 1, 0);
       const u = ground(home.e, home.n) ?? foot.u;
@@ -141,12 +145,14 @@ export class Gait {
 
   /**
    * One frame. `mode`: 'walk' steps; 'skate' (the jets push it along) keeps both feet down
-   * under the body, sliding, one a little ahead; 'air' (the jets hold it up) tucks them
-   * under the body at `bodyU` (the body's ground height as it flies).
+   * under the body, sliding, one a little ahead; 'air' follows `bodyU` with the
+   * legs extended on descent.
    */
   update(dt: number, body: GaitBody, ground: GroundFn, mode: GaitMode = 'walk', bodyU?: number) {
     const c = this.chassis;
     const speed = Math.hypot(body.ve, body.vn);
+    const falling = mode === 'air' && bodyU != null && this.lastBodyU != null && this.lastBodyU - bodyU > 0.1 * dt;
+    this.lastBodyU = bodyU;
     if (this.lastHeading != null && dt > 0) this.yawRate += (wrap(body.heading - this.lastHeading) / dt - this.yawRate) * (1 - Math.exp(-dt * 10));
     this.lastHeading = body.heading;
     // a change of way (forward to back, or back): the rhythm starts over, like setting off
@@ -166,6 +172,9 @@ export class Gait {
     this.landed = null;
     if (mode !== 'walk') {
       const k = 1 - Math.exp(-dt * 12);
+      if (mode === 'air') {
+        this.airFootLift += ((falling ? 0 : 0.5) - this.airFootLift) * (1 - Math.exp(-dt * (falling ? 26 : 12)));
+      }
       // Track the hips faster at high speed to keep horizontal lag near one metre or less.
       const maxGlideLag = 1;
       const follow = 1 - Math.exp(-dt * Math.max(12, speed / maxGlideLag));
@@ -173,27 +182,29 @@ export class Gait {
       let sum = 0;
       this.feet.forEach((foot, i) => {
         const home = this.home(body, i === 0 ? -1 : 1, 0);
-        const lead = mode === 'skate' ? (i === 0 ? 0.5 : -0.4) : 0.15;
+        const lead = mode === 'skate' ? (i === 0 ? 0.5 : -0.4) : falling ? 0 : 0.15;
         foot.swing = null;
         foot.e += (home.e + fe * lead - foot.e) * follow;
         foot.n += (home.n + fn * lead - foot.n) * follow;
         foot.yaw += wrap(body.heading - foot.yaw) * k;
-        const under = ground(foot.e, foot.n) ?? foot.u;
-        foot.u = mode === 'skate' ? under : foot.u + ((bodyU ?? under) + 0.5 - foot.u) * k;
+        const under = (mode === 'air' ? bodyU : null) ?? ground(foot.e, foot.n) ?? foot.u;
+        foot.u = mode === 'skate' ? under : under + this.airFootLift;
         foot.pitch *= 1 - k;
         foot.roll *= 1 - k;
         sum += foot.u;
       });
       this.idle = 0;
       this.pace += (0 - this.pace) * (1 - Math.exp(-dt * 6));
-      if (mode === 'air') this.pelvis = (bodyU ?? sum / 2) + standHeight(c) - 0.05;
+      if (mode === 'air') this.pelvis = (bodyU ?? sum / 2) + standHeight(c);
       else {
+        this.airFootLift = 0;
         // crouched over the sliding feet, ready to take the push
         const wanted = sum / 2 + standHeight(c) - 0.45;
         this.pelvis += (wanted - this.pelvis) * (1 - Math.exp(-dt * 10));
       }
       return;
     }
+    this.airFootLift = 0;
     this.idle = speed < 0.2 ? this.idle + dt : 0;
     // swing the feet in the air
     this.feet.forEach((foot, i) => {

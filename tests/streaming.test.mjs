@@ -25,20 +25,118 @@ const { WorldTiles, defaultWorldOptions } = await import('../src/world3d/map/Wor
 const { ThreeMap } = await import('../src/world3d/map/ThreeMap.ts');
 const { tilesAround } = await import('../src/world3d/tiles/tilePlan.ts');
 const { offsetPosition, VehicleController } = await import('../src/game/VehicleController.ts');
-const { MapCamera } = await import('../src/world3d/map/camera.ts');
+const { MapCamera, saucerCamera } = await import('../src/world3d/map/camera.ts');
 const { GameEngine } = await import('../src/game/GameEngine.ts');
+const { Ground } = await import('../src/game/Ground.ts');
 const { Heist } = await import('../src/game/crime/Heist.ts');
 const { Race } = await import('../src/game/events/Race.ts');
 const { Missions } = await import('../src/game/events/Missions.ts');
+const { InvasionFlight, UFO_BEAM_RADIUS, UFO_HP, UFO_RADIUS, intersectUfo } = await import('../src/game/events/Invasion.ts');
+const { buildUfo } = await import('../src/rendering/mech/Ufo.ts');
+const { Rockets } = await import('../src/rendering/mech/Rockets.ts');
+const { Fighter, FIGHTER_CEILING, FIGHTER_ID, FIGHTER_ROLL_AXIS, TAKEOFF_SPEED, fighterCameraPitch } = await import('../src/game/Fighter.ts');
+const { Spider, SPIDER_ID } = await import('../src/game/Spider.ts');
+const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_SPEED } = await import('../src/game/Saucer.ts');
+const { cars, GIFT_CARS } = await import('../src/config/vehicle.config.ts');
+const { Hauler, canCable } = await import('../src/game/Hauler.ts');
+const { Battle, BATTLE_UNITS } = await import('../src/game/events/Battle.ts');
+const { buildSpider, SpiderRig } = await import('../src/rendering/vehicleLayer/spiderModel.ts');
+const { Dogfight } = await import('../src/game/events/Dogfight.ts');
+const { buildFighter, placeFighterRollPivot, updateFighterJets } = await import('../src/rendering/vehicleLayer/fighterModel.ts');
+const { metersBetween } = await import('../src/game/meters.ts');
+const { placeIndicator } = await import('../src/game/hud/indicators.ts');
+const { createFireCallState, startFireCall, updateFireCall } = await import('../src/game/missions/fireCall.ts');
 const { PreparedTransfer } = await import('../src/game/PreparedTransfer.ts');
 const { missionAreas } = await import('../src/game/missionPopulation.ts');
 const { cameraTransition } = await import('../src/game/cameraTransition.ts');
 const { raceCourse, RaceProgress } = await import('../src/game/RaceCourse.ts');
 const { Combat } = await import('../src/game/Combat.ts');
 const { MissionBotDriver } = await import('../src/game/traffic/MissionBots.ts');
-const { MECH_ID, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
+const { MECH_FLAME_RANGE, MECH_ID, TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
 const { MechRig } = await import('../src/rendering/mech/MechRig.ts');
-const { buildMech } = await import('../src/rendering/mech/mechModel.ts');
+const { buildMech, replaceArms } = await import('../src/rendering/mech/mechModel.ts');
+const { WindowFires } = await import('../src/rendering/WindowFires.ts');
+const { aimedHose, hosePoint, manualHose } = await import('../src/rendering/effects/hoseTrajectory.ts');
+const { WorldParticles } = await import('../src/rendering/effects/WorldParticles.ts');
+
+test('both mech hoses converge at the sight on the ground and on an elevated façade', () => {
+  const nozzles = [{ e: -3, n: 1, u: 5 }, { e: 3, n: 1, u: 5 }];
+  const targets = [{ e: 0, n: 7, u: 0 }, { e: 5, n: 26, u: 11 }, { e: -3, n: 1, u: 0 }];
+  for (const nozzle of nozzles) {
+    for (const target of targets) {
+      const path = aimedHose(nozzle, target);
+      assert.ok(path);
+      const end = hosePoint(path.from, path.velocity, path.duration);
+      assert.ok(Math.hypot(end.e - target.e, end.n - target.n, end.u - target.u) < 1e-8);
+      assert.ok(Math.abs(Math.hypot(path.velocity.e, path.velocity.n, path.velocity.u) - 26) < 1e-8);
+    }
+  }
+  const distant = aimedHose(nozzles[0], { e: -3, n: 120, u: 0 });
+  assert.ok(distant.impact.n < 120 && distant.impact.u < 5);
+  const manual = manualHose({ e: 0, n: 0, u: 1.15 }, 0, 1, 0, 0);
+  assert.equal(manual.velocity.u, 0);
+  assert.ok(Math.abs(hosePoint(manual.from, manual.velocity, manual.duration).u) < 1e-8);
+});
+
+test('aimed water follows the downward path in the particle renderer', () => {
+  const scene = new THREE.Scene();
+  const fx = new WorldParticles(scene);
+  fx.altitude = 40;
+  const path = aimedHose({ e: 0, n: 0, u: 3 }, { e: 0, n: 12, u: -7 });
+  const flightMs = fx.hose([0, 0], path, path.duration, 1000);
+  fx.update(1000 + flightMs * 0.9, 1 / 60, [0, 0], 0, new THREE.Vector3());
+  const water = scene.children[0].geometry;
+  const positions = water.getAttribute('iPos');
+  assert.ok(water.instanceCount > 0);
+  for (let i = 0; i < water.instanceCount; i++) {
+    assert.ok(positions.getY(i) < -5, 'water passes below the mech altitude');
+    assert.ok(positions.getZ(i) < 12.07, 'water stops at the target');
+  }
+  fx.dispose();
+});
+
+test('flame starts at the nozzle and travels forward before expiring at the impact', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  const scene = new THREE.Scene();
+  const fx = new WorldParticles(scene);
+  const dt = 1 / 60, eye = new THREE.Vector3(0, 5, -10);
+  fx.flameJet([0, 0], { e: 0, n: 0, u: 2 }, { e: 0, n: MECH_FLAME_RANGE, u: 2 }, 1000, dt);
+  const glow = scene.children[1].geometry;
+  const positions = glow.getAttribute('iPos');
+  const size = glow.getAttribute('iMeta');
+  fx.update(1000, dt, [0, 0], 0, eye);
+  assert.ok(glow.instanceCount > 1);
+  assert.ok(positions.getZ(0) >= 0 && positions.getZ(0) < 1.3);
+  const muzzleSize = size.getX(0);
+  fx.update(1150, dt, [0, 0], 0, eye);
+  assert.ok(positions.getZ(0) > 10 && positions.getZ(0) < 13);
+  assert.ok(size.getX(0) > muzzleSize);
+  fx.update(1530, dt, [0, 0], 0, eye);
+  assert.ok(positions.getZ(0) > 38 && positions.getZ(0) < MECH_FLAME_RANGE);
+  fx.update(1570, dt, [0, 0], 0, eye);
+  assert.equal(glow.instanceCount, 0);
+  fx.dispose();
+});
+
+test('mech jets reuse both stock arms and water puts out a window lit by flame', () => {
+  const model = buildMech();
+  const nozzles = [...model.mgMuzzles];
+  for (const arms of ['flame', 'water']) {
+    replaceArms(model, resolveLoadout({ arms }).arms);
+    assert.equal(model.build.arms.weapon, arms);
+    assert.equal(model.mgMuzzles.length, 2);
+    model.mgMuzzles.forEach((nozzle, index) => assert.equal(nozzle, nozzles[index]));
+  }
+
+  const fires = new WindowFires();
+  const pane = { at: [0, 0], altitude: 4, oe: 1, on: 0 };
+  assert.ok(fires.ignite([pane], pane.at, pane.altitude, 100, true));
+  assert.equal(fires.burning, 1);
+  assert.equal(fires.douseAt(pane.at, 0, { e: 0.5, n: 0, u: 4 }, 200)?.fresh, true);
+  assert.equal(fires.burning, 0);
+  assert.ok(fires.hit(pane.at, pane.altitude, 500, true));
+  assert.equal(fires.burning, 1);
+});
 
 test('an arena mech boosts toward a distant player, then moves across their line of fire', () => {
   const player = [0, 0];
@@ -77,6 +175,7 @@ test('arena mechs mirror the player weapon damage and cadence while keeping room
   t.mock.method(Math, 'random', () => random);
   const game = {
     driving: true, mode: 'arena', playerHp: 1000, car: { id: MECH_ID }, altitude: 0, ground: { airborne: false },
+    evadesProjectiles: () => false,
     mechLoadout: { arms: 'laser' },
     vehicle: { position: player, speed: 12, strafe: 0, heading: 0 }, trafficBots: [bot],
     sharedTraffic: { bots: () => [] }, carShoots: () => true,
@@ -159,6 +258,56 @@ test('a stationary mech takes a sideways recovery step when a vehicle pushes it'
     assert.ok(Math.abs(leg.foot.position.x) < model.build.chassis.hipWidth * 0.6);
     assert.ok(Math.abs(leg.foot.position.y - model.build.chassis.ankle) < 1e-3);
   }
+});
+
+test('boosted sliding emits dust at both soles and stops during flight', () => {
+  const rig = new MechRig(buildMech());
+  const move = (north, altitude) => rig.update(1 / 60, offsetPosition([0, 0], 0, north), 0, altitude, 12, () => 8, null,
+    { boost: 1, up: 0, night: 0 });
+  move(0, 8);
+  assert.equal(rig.slideDust(1), null);
+  move(0.2, 8);
+  const trail = rig.slideDust(1);
+  assert.equal(trail.feet.length, 2);
+  assert.deepEqual(trail.feet.map((foot) => foot.altitude), [8, 8]);
+  assert.ok(trail.feet[0].position[0] < 0 && trail.feet[1].position[0] > 0);
+  assert.ok(trail.feet.every((foot) => foot.position[1] * 111319 < -0.65));
+  assert.ok(trail.direction.n > 0.99);
+  assert.equal(trail.width, rig.model.build.chassis.footWidth);
+  move(0.4, 8);
+  assert.ok(rig.slideDust(1));
+  assert.equal(rig.slideDust(0), null);
+  assert.equal(rig.slideDust(1, 0.9), null);
+  move(0.6, 10);
+  assert.equal(rig.slideDust(1), null);
+});
+
+test('foot dust drifts up behind the mech, grows, and fades within two metres', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  const scene = new THREE.Scene();
+  const fx = new WorldParticles(scene);
+  const dt = 1 / 60, eye = new THREE.Vector3(0, 5, -10);
+  const slide = { direction: { e: 0, n: 1 }, speed: 30, strength: 1, width: 1.5 };
+  for (let frame = 0; frame < 7; frame++) {
+    const here = offsetPosition([0, 0], 0, frame * slide.speed * dt);
+    const now = 1000 + frame * dt * 1000;
+    for (const east of [-1.6, 1.6]) fx.footSlideDust(here, { e: east, n: 0, u: 0.11 }, slide, dt, now, 'paved');
+    fx.update(now, dt, here, 0, eye);
+  }
+  const geometry = scene.children[0].geometry;
+  const position = geometry.getAttribute('iPos');
+  const meta = geometry.getAttribute('iMeta');
+  const color = geometry.getAttribute('iColor');
+  assert.ok(geometry.instanceCount >= 14);
+  const oldest = geometry.instanceCount - 1;
+  assert.ok(position.getZ(oldest) < -1.4 && position.getZ(oldest) > -2);
+  assert.ok(position.getY(oldest) > position.getY(0) + 0.3);
+  assert.ok(meta.getX(oldest) > meta.getX(0));
+  const peak = Math.max(...Array.from({ length: geometry.instanceCount }, (_, i) => color.getW(i)));
+  assert.ok(color.getW(0) < peak && color.getW(oldest) < peak);
+  fx.update(1400, dt, [0, 0], 0, eye);
+  assert.equal(geometry.instanceCount, 0);
+  fx.dispose();
 });
 
 function testRaceCourse() {
@@ -416,7 +565,7 @@ test('paused map population follows the inspected area, keeps starts apart and p
   } }));
   const game = {
     mode: 'roam', driving: true, paused: true, vehicle: { position: focus },
-    transfer: new PreparedTransfer(), carShoots: () => true, isMech: () => false,
+    transfer: new PreparedTransfer(), carShoots: () => true, isMech: () => false, isFighter: () => false,
     mapInspecting: () => true,
     map: {
       visibleGroundBounds: bounds, groundAt: () => 10, waterLevelAt: () => null,
@@ -444,6 +593,705 @@ test('paused map population follows the inspected area, keeps starts apart and p
   engine.missionPopulationAt = 0;
   engine.refillMissions();
   assert.deepEqual(engine.missions.map(m => m.id), movedIds);
+});
+
+test('the invasion saucer is 100 metres across and raids independently of the player', () => {
+  const origin = [-8.8, 40.15];
+  const ground = () => 30;
+  const flight = new InvasionFlight(origin, 0, ground, 30, () => 0.5);
+  assert.ok(Math.abs(metersBetween(origin, flight.pose.position) - 1500) < 0.1);
+  for (const [random, expected] of [[0, 1000], [0.999, 1999]]) {
+    const edge = new InvasionFlight(origin, 0, ground, 30, () => random);
+    assert.ok(Math.abs(metersBetween(origin, edge.pose.position) - expected) < 0.25);
+  }
+  assert.equal(UFO_HP, 10_000);
+  const ufo = buildUfo();
+  const bounds = new THREE.Box3().setFromObject(ufo.hull);
+  assert.ok(Math.abs(bounds.max.x - bounds.min.x - UFO_RADIUS * 2) < 0.01);
+  const hit = intersectUfo({ e: 0, n: -250, u: 74 }, { e: 0, n: 1, u: 0 }, { e: 0, n: 0, u: 74 });
+  assert.ok(Math.abs(hit - 200) < 1e-6);
+  const beamStarts = [];
+  const initial = flight.pose.position;
+  for (let i = 1; i <= 300; i++) {
+    if (flight.update(0.05, ground, false)) beamStarts.push(i * 0.05);
+    ufo.update(i * 50, -74, flight.pose.phase);
+    assert.equal(ufo.beam.visible, flight.pose.phase !== 'hover');
+  }
+  assert.ok(metersBetween(initial, flight.pose.position) > 50);
+  assert.ok(Math.abs(beamStarts[0] - 7.5) <= 0.06);
+});
+
+test('the full vehicle catalogue is gifted to existing and new garages', () => {
+  assert.deepEqual(GIFT_CARS, cars.map(car => car.id));
+  assert.ok(GIFT_CARS.includes(SPIDER_ID));
+  assert.ok(GIFT_CARS.includes(SAUCER_ID));
+  assert.ok(GIFT_CARS.includes(TANK_ID));
+  assert.ok(canCable(SPIDER_ID));
+});
+
+test('the spider climbs a facade, backs down, and crosses the lip onto the roof', () => {
+  const origin = [-8.8, 40.15];
+  const edge = offsetPosition(origin, 0, 8)[1];
+  const ground = () => 0;
+  const roof = p => p[1] >= edge ? 32 : null;
+  const wall = (from, to, at) => from[1] < edge && to[1] >= edge && at < 32
+    ? { point: [from[0], edge], altitude: at, normal: [0, 0, -1] } : null;
+  const bot = new Spider(), body = new VehicleController(origin, 0);
+  let alt = 0;
+  const ticks = (count, key) => {
+    const keys = new Set(key ? [key] : []);
+    for (let i = 0; i < count; i++) alt = bot.step(1 / 60, body, alt, keys, { ground, roof, wall });
+  };
+  ticks(110, 'KeyW');
+  assert.ok(bot.climbing && alt > 4 && alt < 18);
+  assert.ok(Math.abs(bot.pitch - Math.PI / 2) < 0.2);
+  assert.ok(body.position[1] < edge, 'the body stays outside the face while the feet grip it');
+  const stopped = alt;
+  ticks(30);
+  assert.equal(alt, stopped);
+  ticks(170, 'KeyS');
+  assert.equal(alt, 0);
+  assert.equal(bot.climbing, false);
+  ticks(450, 'KeyW');
+  assert.ok(body.position[1] > edge);
+  assert.equal(bot.climbing, false);
+  assert.ok(Math.abs(alt - 32.12) < 0.01);
+});
+
+test('six spider feet support the body independently of its two repaintable guns', () => {
+  const model = buildSpider('#27a1d5');
+  assert.equal(model.legData.length, 6);
+  assert.equal(model.guns.length, 2);
+  assert.equal(model.armor.color.getHexString(), '27a1d5');
+  assert.ok(model.legData.every(leg => leg.lower.material === model.armor));
+  const rig = new SpiderRig(model);
+  const origin = [-8.8, 40.15];
+  const floor = position => ({ position, altitude: 0, normal: new THREE.Vector3(0, 1, 0) });
+  rig.update(1 / 60, origin, 0, 0, 0, floor, null);
+  const toe = leg => new THREE.Vector3(0, leg.spike.scale.y / 2, 0).applyQuaternion(leg.spike.quaternion).add(leg.spike.position);
+  const feet = model.legData.map(toe);
+  rig.update(1 / 60, offsetPosition(origin, 0, 0.5), 0, 0, 0, floor, null);
+  model.legData.forEach((leg, index) => {
+    assert.ok(toe(leg).add(new THREE.Vector3(0, 0, 0.5)).distanceTo(feet[index]) < 0.001);
+    assert.ok(Math.abs(toe(leg).y) < 0.001);
+  });
+});
+
+test('spider toes find the rim of a narrow roof instead of folding underneath', () => {
+  const model = buildSpider('#d93632');
+  const rig = new SpiderRig(model);
+  const at = [-8.8, 40.15], height = 75;
+  const west = offsetPosition(at, -2, 0)[0], east = offsetPosition(at, 2, 0)[0];
+  const roof = position => position[0] >= west && position[0] <= east
+    ? { position, altitude: height, normal: new THREE.Vector3(0, 1, 0) } : null;
+  rig.update(1 / 60, at, 0, height, 0, roof, null);
+  for (const leg of model.legData) {
+    const toe = new THREE.Vector3(0, leg.spike.scale.y / 2, 0).applyQuaternion(leg.spike.quaternion).add(leg.spike.position);
+    assert.ok(Math.abs(toe.y) < 0.005);
+    assert.ok(Math.abs(toe.x) >= 1.7 && Math.abs(toe.x) <= 2.01);
+  }
+});
+
+test('space crouches and jumps sideways from the ground, or releases a webbed wall', () => {
+  const origin = [-8.8, 40.15], body = new VehicleController(origin, 0), spider = new Spider();
+  const world = { ground: () => 0, roof: () => null, wall: () => null };
+  let altitude = 0, peak = 0;
+  const jump = new Set(['Space', 'KeyD']);
+  for (let i = 0; i < 6; i++) altitude = spider.step(1 / 60, body, altitude, jump, world);
+  assert.equal(altitude, 0);
+  assert.ok(spider.crouch > 0.4);
+  for (let i = 0; i < 170; i++) {
+    altitude = spider.step(1 / 60, body, altitude, jump, world);
+    peak = Math.max(peak, altitude);
+  }
+  assert.ok(peak > 10 && peak < 14);
+  assert.ok(metersBetween(origin, body.position) > 22);
+  assert.equal(altitude, 0, 'holding Space does not bounce on landing');
+  altitude = spider.attachWeb(body, origin, 18, [0, 0, -1], 45, 0);
+  altitude = spider.step(1 / 60, body, altitude, new Set(), world);
+  assert.equal(altitude, 18);
+  for (let i = 0; i < 140; i++) altitude = spider.step(1 / 60, body, altitude, new Set(), world);
+  assert.equal(altitude, 18, 'no input holds the facade');
+  spider.step(1 / 60, body, altitude, new Set(['Space']), world);
+  assert.equal(spider.climbing, false);
+});
+
+test('the spider web reaches a distant facade and the second click plants it there', () => {
+  const from = [-8.8, 40.15];
+  const target = { position: offsetPosition(from, 0, 292), altitude: 27, wall: true };
+  const body = new VehicleController(from, 0);
+  let anchored = false, cable = null;
+  const host = {
+    vehicle: body, renderVehicle: { position: body.position, heading: 0, reset: () => {} },
+    car: cars.find(c => c.id === SPIDER_ID), modelPitch: 0, altitude: 0, pickups: new Map(), trafficBots: [],
+    sharedTraffic: { holdable: () => [] }, trainTraffic: { poses: () => [] },
+    combatLayer: { aimTarget: () => target, setCable: value => { cable = value; } },
+    map: { groundAt: () => 0, exaggeration: 1, world: {
+      raycastBuildings: () => ({ point: target.position, altitude: target.altitude, normal: [0, 0, -1] }),
+      raycastProps: () => null,
+    } },
+    landSpiderWeb: (p, alt, normal) => {
+      anchored = metersBetween(p, target.position) < 0.01 && alt === 27 && normal[2] === -1;
+      return true;
+    },
+  };
+  const web = new Hauler(host);
+  web.click();
+  assert.equal(web.haul.kind, 'wall');
+  web.update(web.haul.at + 900);
+  assert.equal(web.haul.phase, 'anchored');
+  web.update(web.haul.at + 940);
+  assert.ok(cable && metersBetween(from, cable.position) > 290);
+  web.click();
+  web.update(web.haul.at + 4200);
+  assert.ok(anchored);
+  assert.equal(web.haul, null);
+  assert.equal(web.hangAltitude, null);
+  assert.equal(cable, null);
+});
+
+test('Battle has tight mixed formations and allied reinforcements that engage red units', () => {
+  const player = { position: [-8.8, 40.15], altitude: 3 };
+  const world = { ground: () => 0, airFloor: () => 0, clear: () => true };
+  const road = p => [p, offsetPosition(p, 0, -50), offsetPosition(p, 0, -140)];
+  const column = new Battle(player, 0, world, road, () => 0.3);
+  assert.equal(column.formation, 'column');
+  assert.equal(column.support, true);
+  const red = column.units.filter(unit => unit.team === 'red');
+  assert.ok(red.some(unit => unit.carId === FIGHTER_ID));
+  assert.ok(red.some(unit => unit.carId === SPIDER_ID));
+  assert.ok(red.some(unit => unit.carId === TANK_ID));
+  assert.ok(red.every(unit => metersBetween(red[0].position, unit.position) < 90));
+  assert.ok(metersBetween(red[0].position, player.position) >= 500);
+  const shots = [];
+  for (let i = 0; i < 260; i++) shots.push(...column.step(0.05, player, world, () => true));
+  assert.ok(shots.some(shot => shot.from.team === 'blue' && shot.to?.team === 'red'));
+  assert.ok(shots.some(shot => shot.from.team === 'red' && shot.to?.team === 'blue'));
+  const wedge = new Battle(player, 0, world, road, () => 0.8);
+  assert.equal(wedge.formation, 'wedge');
+  assert.equal(wedge.support, false);
+  assert.ok(wedge.units.every(unit => unit.team === 'red'));
+  const mission = new Missions({ isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true });
+  assert.ok([...BATTLE_UNITS].every(id => mission.missionKinds(id).includes('battle')));
+  assert.equal(mission.missionKinds('01').includes('battle'), false);
+});
+
+test('a player saucer lifts with Space and brakes to a stationary hover', () => {
+  const saucer = new Saucer(), body = new VehicleController([-8.8, 40.15], 0);
+  let altitude = 0;
+  const support = () => ({ ground: 0, roof: -Infinity });
+  const ticks = (seconds, ...keys) => {
+    const held = new Set(keys);
+    for (let i = 0; i < Math.round(seconds * 60); i++) altitude = saucer.step(1 / 60, body, altitude, held, support);
+  };
+  ticks(1, 'Space');
+  assert.equal(SAUCER_SPEED * 3.6, 500);
+  assert.ok(altitude > 24 && saucer.airborne);
+  ticks(0.45, 'KeyW');
+  assert.ok(body.speed > 0 && body.speed < SAUCER_SPEED * 0.7);
+  ticks(1.3, 'KeyW');
+  assert.ok(body.speed > SAUCER_SPEED * 0.95);
+  ticks(0.9);
+  assert.equal(body.speed, 0);
+  const hovering = altitude, spot = body.position;
+  ticks(2);
+  assert.equal(altitude, hovering);
+  assert.deepEqual(body.position, spot);
+  ticks(3, 'Space');
+  assert.equal(altitude, 0, 'the second hold lowers the saucer');
+  ticks(0.1);
+  ticks(15, 'Space');
+  assert.equal(altitude, SAUCER_CEILING);
+  ticks(0.1);
+  ticks(15, 'Space');
+  assert.equal(altitude, 0);
+  assert.equal(saucer.airborne, false);
+});
+
+test('the saucer camera fits the hull and the beam footprint even at the ceiling', () => {
+  const center = [-73.98, 40.75];
+  for (const [width, height] of [[1600, 900], [720, 1080]]) {
+    for (const [altitude, surface] of [[0, 0], [32, 18], [350, 0]]) {
+      const camera = new MapCamera();
+      Object.assign(camera.state, { center, width, height, bearing: 35,
+        ...saucerCamera(center[1], altitude, surface, UFO_RADIUS, UFO_BEAM_RADIUS, { width, height }, 1) });
+      camera.update();
+      for (const [level, radius] of [[altitude + 27, UFO_RADIUS], [surface, UFO_BEAM_RADIUS]]) {
+        for (let i = 0; i < 12; i++) {
+          const direction = i * Math.PI / 6;
+          const p = offsetPosition(center, radius * Math.cos(direction), radius * Math.sin(direction));
+          const { x, y } = camera.project(p[0], p[1], level);
+          assert.ok(x > width * 0.08 && x < width * 0.92 && y > height * 0.08 && y < height * 0.92);
+        }
+      }
+    }
+  }
+});
+
+test('tank pivots on its tracks and its turret retains the laser and rocket mounts', () => {
+  const origin = [-8.8, 40.15];
+  const tank = new VehicleController(origin, 0);
+  const model = buildMech({ paint: '#2e6797', arms: 'laser', shoulders: 'rk6' }, true);
+  const belts = model.root.children.filter(child => child.isInstancedMesh);
+  assert.equal(belts.length, 2);
+  const treadPoints = Array.from({ length: belts[0].count }, (_, index) => {
+    const matrix = new THREE.Matrix4();
+    belts[0].getMatrixAt(index, matrix);
+    return new THREE.Vector3().setFromMatrixPosition(matrix);
+  });
+  assert.ok(Math.max(...treadPoints.map(point => point.y)) > 2.75, 'the track runs up to a high shoulder');
+  assert.ok(treadPoints.some(point => point.y > 1.5 && point.y < 2.25 && point.z > 1.7), 'the front branch climbs diagonally');
+  assert.equal(model.legs.length, 0);
+  assert.equal(model.jets.length, 0);
+  assert.equal(model.build.paint, '#2e6797');
+  assert.equal(model.build.arms.weapon, 'laser');
+  assert.equal(model.rocketMuzzles.length, 12);
+  const rig = new MechRig(model);
+  const trackPosition = () => belts.map(belt => {
+    const matrix = new THREE.Matrix4();
+    belt.getMatrixAt(16, matrix);
+    return new THREE.Vector3().setFromMatrixPosition(matrix);
+  });
+  const contact = () => 0;
+  const aim = { position: offsetPosition(origin, 0, 25), altitude: 2 };
+  rig.update(1 / 60, origin, tank.heading, 0, 0, contact, aim);
+  const before = trackPosition();
+  tank.driveTracks(0.04, new Set(['KeyD']), TANK_SPEED, 5.2);
+  rig.update(0.04, tank.position, tank.heading, 0, 0, contact, aim);
+  const after = trackPosition();
+  assert.equal(tank.speed, 0);
+  assert.ok(metersBetween(origin, tank.position) < 0.0001);
+  assert.ok(tank.heading > 0);
+  assert.ok((after[0].z - before[0].z) * (after[1].z - before[1].z) < 0);
+  assert.ok(Math.abs(model.cabin.rotation.y - tank.heading) < 0.001);
+});
+
+test('lightning prefers a city target and breaks player homing before impact', () => {
+  const origin = [-8.8, 40.15];
+  const ground = () => 0;
+  const city = new InvasionFlight(origin, 0, ground, 0, () => 0.5);
+  for (let i = 0; i < 261; i++) city.update(0.05, ground, false);
+  const cityTarget = { position: city.pose.position, altitude: 0 };
+  city.updateLightning(0.05, origin, 3, () => cityTarget, () => null, () => {});
+  assert.equal(city.pose.lightning[0].target, cityTarget);
+  assert.equal(city.pose.lightning[0].diameter, 1.5);
+
+  const attack = new InvasionFlight(origin, 0, ground, 0, () => 0);
+  for (let i = 0; i < 261; i++) attack.update(0.05, ground, true);
+  const player = offsetPosition(attack.pose.position, 115, 0);
+  const update = (p) => attack.updateLightning(0.05, p, 3, () => cityTarget, () => null, () => {});
+  for (let i = 0; i < 51; i++) assert.equal(update(player), 0);
+  const sphere = attack.pose.lightning[0];
+  assert.equal(sphere.target, null);
+  assert.ok(sphere.coasting);
+  const velocity = { ...sphere.velocity };
+  assert.equal(update(offsetPosition(player, 0, 25)), 0);
+  assert.deepEqual(sphere.velocity, velocity);
+});
+
+test('the crosshair picks a distant saucer in the air and still respects an intervening wall', () => {
+  const origin = [-8.8, 40.15];
+  const camera = new MapCamera();
+  Object.assign(camera.state, { center: origin, zoom: 16, pitch: 65, bearing: 0, elevation: 0, width: 1280, height: 720 });
+  camera.update();
+  const ufo = { position: offsetPosition(origin, 0, 600), altitude: 74, ground: 0, phase: 'hover', lightning: [] };
+  const center = camera.project(...ufo.position, ufo.altitude);
+  const map = Object.assign(Object.create(ThreeMap.prototype), { camera, groundAt: () => 0, raycastBuildings: () => null });
+  const picked = map.pickScreen(center.x, center.y, ufo);
+  assert.equal(picked.air, true);
+  assert.ok(picked.altitude > 65);
+  const wall = { point: offsetPosition(origin, 0, 80), altitude: 32 };
+  map.raycastBuildings = () => wall;
+  assert.deepEqual(map.pickScreen(center.x, center.y, ufo), { ...wall, wall: true });
+});
+
+test('the saucer edge arrow stays visible when the ground below is in frame', () => {
+  const classes = new Set(['mission-indicator']);
+  const classList = {
+    contains: key => classes.has(key),
+    add: key => classes.add(key),
+    remove: key => classes.delete(key),
+    toggle: (key, active) => active ? classes.add(key) : classes.delete(key),
+  };
+  const marker = { element: { style: {}, classList }, arrow: { style: {} }, distance: {} };
+  const view = {
+    viewSize: () => ({ width: 900, height: 600 }),
+    project: (_point, altitude) => ({ x: 450, y: altitude == null ? 250 : -75 }),
+    getBearing: () => 0,
+  };
+  const origin = [-8.8, 40.15], target = offsetPosition(origin, 0, 600);
+  placeIndicator(view, marker, origin, target, Infinity, false, 94);
+  assert.equal(marker.element.style.display, 'flex');
+  assert.ok(classes.has('is-edge'));
+  placeIndicator(view, marker, origin, target, Infinity);
+  assert.equal(marker.element.style.display, 'none');
+});
+
+test('a long aircraft shot still intersects the target building beyond the old gun range', () => {
+  const origin = [-8.8, 40.15];
+  const rectangle = (east, north) => [
+    [-8, -8], [8, -8], [8, 8], [-8, 8], [-8, -8],
+  ].map(([e, n]) => offsetPosition(origin, east + e, north + n));
+  const roof = { eaves: 20, peak: 20, half: 0, ridgeA: null, ridgeB: null };
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    eachFootprint: (_center, _radius, visitor) => {
+      visitor(() => [rectangle(80, 620)], 20, roof, 0, 0);
+      visitor(() => [rectangle(0, 1110)], 20, roof, 0, 0);
+    },
+  });
+  const hit = world.raycastBuildings(origin, 285, offsetPosition(origin, 0, 1180), 0, 1);
+  assert.ok(hit && metersBetween(origin, hit.point) > 1100);
+  assert.ok(hit.altitude <= 20);
+});
+
+test('mechs can fight city fires and take the invasion mission', () => {
+  const mech = { car: { id: MECH_ID }, isFighter: () => false, isMech: GameEngine.prototype.isMech, isFireTruck: GameEngine.prototype.isFireTruck };
+  assert.equal(GameEngine.prototype.canFightFires.call(mech), true);
+  assert.equal(GameEngine.prototype.canFightFires.call(mech, 'other'), false);
+  assert.ok(new Missions(mech).missionKinds().includes('invasion'));
+  const state = createFireCallState(-1);
+  const spot = [-8.8, 40.15];
+  let fires = 0;
+  const world = {
+    mode: 'roam', position: spot, heading: 0, avoid: [],
+    pickBeaconSpot: () => spot,
+    fireFacadesNear: () => ({ panes: [{ at: spot, altitude: 4, oe: 1, on: 0 }] }),
+    setFireHouse: ({ panes }) => { fires += panes.length; },
+    say() {}, syncMissionVisuals() {},
+  };
+  updateFireCall(state, world, true);
+  assert.equal(fires, 0);
+  assert.equal(state.active, false);
+  assert.equal(state.pickup, spot);
+  startFireCall(state, world);
+  assert.equal(state.active, true);
+  assert.equal(fires, 1);
+});
+
+test('the fighter reaches takeoff speed, banks, stays under the ceiling and lands on approach', () => {
+  const fighter = new Fighter();
+  const body = new VehicleController([-8.8, 40.15], 0);
+  const world = { surface: () => ({ ground: 22, water: false }), blocked: () => false };
+  const dt = 1 / 60, power = new Set(['KeyW']);
+  let altitude = 22;
+  const step = (keys, x = 0, y = 0) => {
+    const result = fighter.step(dt, body, altitude, keys, { x, y }, world);
+    altitude = result.altitude;
+    return result.event;
+  };
+  for (let i = 0; i < 180; i++) assert.equal(step(power), undefined);
+  assert.ok(body.speed * 3.6 < 200);
+  while (!fighter.airborne) step(power);
+  assert.ok(body.speed * 3.6 >= 200);
+  for (let i = 0; i < 60; i++) step(new Set(['KeyW', 'KeyD']), 0, 0.35);
+  assert.ok(body.heading > 0.3 && fighter.roll > 0.2);
+  for (let i = 0; i < 750; i++) step(power, 0, 0.88);
+  assert.ok(fighter.heightAboveGround(altitude) > 340);
+  assert.ok(altitude <= 22 + FIGHTER_CEILING);
+
+  const brake = new Set(['KeyS']);
+  for (let i = 0; i < 800 && body.speed * 3.6 > 127; i++) step(brake);
+  for (let i = 0; i < 1850 && altitude > 40; i++) step(brake, 0, -0.72);
+  let contact;
+  for (let i = 0; i < 1100 && fighter.airborne; i++) contact = step(brake, 0, -0.13);
+  assert.equal(contact, 'landing');
+  assert.ok(body.speed * 3.6 >= 100 && body.speed * 3.6 <= 150);
+});
+
+test('obstacles and water stop the fighter on the runway without wrecking it', () => {
+  for (const water of [false, true]) {
+    const fighter = new Fighter();
+    const origin = [-8.8, 40.15];
+    const body = new VehicleController(origin, 0);
+    body.speed = TAKEOFF_SPEED;
+    const world = {
+      surface: p => ({ ground: 22, water: water && p[1] > origin[1] }),
+      blocked: () => !water,
+    };
+    const result = fighter.step(1 / 60, body, 22, new Set(['KeyW']), { x: 0, y: 0 }, world);
+    assert.deepEqual(result, { altitude: 22 });
+    assert.equal(fighter.airborne, false);
+    assert.equal(body.speed, 0);
+    assert.deepEqual(body.position, origin);
+  }
+});
+
+test('above 200 km/h the fighter lifts off by itself, including from a rising runway', () => {
+  const fighter = new Fighter();
+  const origin = [-8.8, 40.15];
+  const body = new VehicleController(origin, 0);
+  body.speed = TAKEOFF_SPEED + 0.15;
+  const world = {
+    surface: p => ({ ground: 22 + (p[1] - origin[1]) * 111319 * 0.18, water: false }),
+    blocked: () => false,
+  };
+  const keys = new Set();
+  const cursor = { x: 0, y: 0 };
+  const takeoff = fighter.step(1 / 60, body, 22, keys, cursor, world);
+  assert.equal(takeoff.event, 'takeoff');
+  const next = fighter.step(1 / 60, body, takeoff.altitude, keys, cursor, world);
+  assert.equal(next.event, undefined);
+  assert.ok(next.altitude > world.surface(body.position).ground);
+});
+
+test('the fighter rolls once per double tap and keeps rolling smoothly during repeated taps', () => {
+  for (const [key, side, repeat] of [['KeyA', -1, false], ['KeyD', 1, false], ['KeyA', -1, true]]) {
+    const fighter = new Fighter();
+    const body = new VehicleController([-8.8, 40.15], 0);
+    fighter.airborne = true;
+    body.speed = 80;
+    fighter.tap(key, 0);
+    fighter.tap(key, 150);
+    const world = { surface: () => ({ ground: 0, water: false }), blocked: () => false };
+    let rotation = 0, previous = 0;
+    for (let i = 1; i <= 240; i++) {
+      if (repeat && i < 148 && i % 13 === 0) fighter.tap(key, 150 + i * 1000 / 60);
+      fighter.step(1 / 60, body, 150, new Set(), { x: 0, y: 0 }, world);
+      const change = fighter.roll - previous;
+      const delta = side * Math.atan2(Math.sin(change), Math.cos(change));
+      assert.ok(delta >= -0.001 && delta < 0.19, 'the angle advances continuously through each full roll');
+      rotation += delta;
+      previous = fighter.roll;
+    }
+    assert.equal(fighter.roll, 0);
+    assert.equal(body.heading, 0);
+    if (repeat) assert.ok(rotation >= Math.PI * 6 - 0.001);
+    else assert.ok(Math.abs(rotation - Math.PI * 2) < 0.001);
+  }
+});
+
+test('SS reverses course after a half loop and WW makes a full loop on the original course', () => {
+  for (const key of ['KeyS', 'KeyW']) {
+    const fighter = new Fighter();
+    const body = new VehicleController([-8.8, 40.15], 20);
+    const heading = body.heading;
+    fighter.airborne = true;
+    body.speed = 95;
+    fighter.tap(key, 0);
+    fighter.tap(key, 180);
+    let altitude = 140, maxAltitude = altitude, maxPitch = 0, maxRoll = 0;
+    const world = { surface: () => ({ ground: 0, water: false }), blocked: () => false };
+    for (let i = 0; i < 200; i++) {
+      altitude = fighter.step(1 / 60, body, altitude, new Set(), { x: 0, y: 0 }, world).altitude;
+      maxAltitude = Math.max(maxAltitude, altitude);
+      maxPitch = Math.max(maxPitch, fighter.pitch);
+      maxRoll = Math.max(maxRoll, fighter.roll);
+      assert.ok(Math.abs(fighterCameraPitch(fighter.pitch)) <= 0.52);
+    }
+    assert.ok(maxAltitude > 200);
+    assert.equal(fighter.pitch, 0);
+    assert.equal(fighter.roll, 0);
+    if (key === 'KeyS') {
+      assert.ok(Math.abs(body.heading - heading - Math.PI) < 1e-9);
+      assert.ok(maxPitch > 3 && maxRoll > 3);
+    } else {
+      assert.equal(body.heading, heading);
+      assert.ok(maxPitch > 6);
+      assert.ok(Math.abs(altitude - 140) < 1);
+    }
+  }
+});
+
+test('WW follows a constant-speed arc even when the ceiling tightens the loop', () => {
+  const fighter = new Fighter(), body = new VehicleController([-8.8, 40.15], 0);
+  fighter.airborne = true;
+  body.speed = 95;
+  fighter.tap('KeyW', 0);
+  fighter.tap('KeyW', 140);
+  const world = { surface: () => ({ ground: 0, water: false }), blocked: () => false };
+  const origin = body.position;
+  let altitude = 320, stride = 0;
+  for (let i = 0; i < 200 && fighter.evadesProjectiles; i++) {
+    const from = body.position, height = altitude;
+    altitude = fighter.step(1 / 60, body, altitude, new Set(['KeyW']), { x: 0, y: 0 }, world).altitude;
+    const distance = Math.hypot(metersBetween(from, body.position), altitude - height);
+    if (i === 0) stride = distance;
+    assert.ok(Math.abs(distance - stride) < 0.002, 'the last loop tick covers the same distance as every other tick');
+  }
+  assert.equal(body.speed, 95);
+  assert.ok(Math.abs(altitude - 320) < 0.001 && metersBetween(origin, body.position) < 0.001);
+  const exit = fighter.step(1 / 60, body, altitude, new Set(), { x: 0, y: 0 }, world);
+  const exitStride = Math.hypot(metersBetween(origin, body.position), exit.altitude - altitude);
+  assert.ok(exitStride > stride && exitStride - stride < 0.1, 'normal flight resumes without jumping to full cruise speed');
+});
+
+test('rolling the fighter keeps the fuselage center on the flight path', () => {
+  const model = new THREE.Group();
+  const center = new THREE.Vector3(0, FIGHTER_ROLL_AXIS, 0);
+  const origin = new THREE.Vector3(5, 20, 3);
+  const fixed = origin.clone().add(center);
+  for (const roll of [0, Math.PI / 2, Math.PI, 3 * Math.PI / 2]) {
+    model.position.copy(origin);
+    model.rotation.set(0, 0, roll);
+    placeFighterRollPivot(model);
+    assert.ok(model.localToWorld(center.clone()).distanceTo(fixed) < 1e-9);
+  }
+});
+
+test('a fueled fighter coasts at speed and returns to 200 km/h after releasing the brake', () => {
+  const fighter = new Fighter(), body = new VehicleController([-8.8, 40.15], 0);
+  fighter.airborne = true;
+  body.speed = 90;
+  const world = { surface: () => ({ ground: 0, water: false }), blocked: () => false };
+  const cursor = { x: 0, y: 0 };
+  const step = keys => fighter.step(1 / 60, body, 120, keys, cursor, world);
+  step(new Set());
+  assert.equal(body.speed, 90);
+  const brake = new Set(['KeyS']);
+  for (let i = 0; i < 350; i++) step(brake);
+  assert.ok(Math.abs(body.speed * 3.6 - 125) < 0.001);
+  const idle = new Set();
+  for (let i = 0; i < 260; i++) step(idle);
+  assert.equal(body.speed, TAKEOFF_SPEED);
+});
+
+test('hard or fast fighter touchdowns on dry ground roll out without crashing', () => {
+  for (const [speed, down] of [[125, -14], [440, -2], [80, -14]]) {
+    const fighter = new Fighter(), body = new VehicleController([-8.8, 40.15], 0);
+    fighter.airborne = true;
+    fighter.pitch = down === -14 ? -0.42 : -0.04;
+    fighter.climb = down;
+    body.speed = speed / 3.6;
+    const world = { surface: () => ({ ground: 22, water: false }), blocked: () => false };
+    const result = fighter.step(1 / 60, body, 22.01, new Set(), { x: 0, y: -0.2 }, world);
+    assert.deepEqual(result, { altitude: 22, event: 'landing' });
+    assert.equal(fighter.airborne, false);
+    assert.ok(body.speed * 3.6 <= 150);
+  }
+});
+
+test('aircraft rockets leave visibly at double scale, carry a lit exhaust and still hit', () => {
+  const scene = new THREE.Scene();
+  const rockets = new Rockets(scene);
+  const origin = [-8.8, 40.15], target = offsetPosition(origin, 0, 250);
+  const dir = { e: 0, n: 1, u: 0 };
+  const warhead = resolveLoadout().shoulders;
+  rockets.launch(origin, 110, dir, { position: target, altitude: 1.8 }, 1000, warhead, 0, true);
+  const missile = scene.children[0];
+  const exhaust = missile.getObjectByName('aircraft-rocket-exhaust');
+  assert.deepEqual(missile.scale.toArray(), [2, 2, 2]);
+  assert.ok(exhaust.visible && exhaust.material.vertexColors);
+  const impacts = [];
+  const world = {
+    ground: () => 0, wall: () => null,
+    cars: () => [{ position: target, altitude: 1.8, radius: 4 }],
+    explode: (_point, _alt, on) => impacts.push(on),
+  };
+  const fx = { rocketTrail() {} };
+  const advance = tick => rockets.update(1 / 60, 1000 + 1000 * tick / 60, origin, 0, 110, world, fx);
+  advance(1);
+  assert.ok(missile.position.z > 3);
+  assert.ok(exhaust.scale.z > 0.04);
+  for (let tick = 2; tick < 120 && rockets.count; tick++) advance(tick);
+  assert.deepEqual(impacts, ['car']);
+  rockets.launch(origin, 110, dir, { position: target, altitude: 1.8 }, 4000, warhead);
+  assert.deepEqual(missile.scale.toArray(), [1, 1, 1]);
+  assert.equal(exhaust.visible, false);
+  rockets.dispose();
+});
+
+test('both fighter nozzles fire backwards and turn their flames off at idle', () => {
+  const model = buildFighter('#81888b');
+  const plumes = [];
+  model.traverse(part => { if (part.renderOrder === 6) plumes.push(part); });
+  assert.equal(plumes.length, 4);
+  assert.equal(new Set(plumes.map(p => p.parent)).size, 2);
+  assert.ok(plumes.every(p => !p.visible));
+  updateFighterJets(model, 1);
+  model.updateMatrixWorld();
+  for (const plume of plumes) {
+    assert.ok(plume.visible);
+    const mouth = plume.localToWorld(new THREE.Vector3());
+    const tip = plume.localToWorld(new THREE.Vector3(0, -1, 0));
+    assert.ok(Math.abs(mouth.z + 7.16) < 0.01);
+    assert.ok(tip.z < mouth.z - 2);
+    assert.ok(Math.abs(tip.y - mouth.y) < 0.01);
+  }
+  updateFighterJets(model, 0);
+  assert.ok(plumes.every(p => !p.visible));
+});
+
+test('the dogfight spreads four fighters around the start and exposes airborne hit targets', () => {
+  const start = [-8.8, 40.15];
+  const flight = new Dogfight(start, 0, 120, () => 22);
+  assert.equal(flight.rivals.length + 1, 4);
+  for (const rival of flight.rivals) {
+    const range = metersBetween(start, rival.position);
+    assert.ok(range > 880 && range < 1110);
+    assert.ok(rival.nextShot >= 8);
+  }
+  const rival = flight.rivals[0], before = rival.position;
+  flight.time += 0.05;
+  flight.move(rival, 0.05, start, 108, 22, true);
+  assert.ok(metersBetween(before, rival.position) > 3);
+  const camera = new MapCamera();
+  Object.assign(camera.state, { center: start, zoom: 18, pitch: 73, bearing: 0, width: 1280, height: 720 });
+  camera.update();
+  const screen = camera.project(...rival.position, rival.pose.altitude + 1.6);
+  const map = Object.assign(Object.create(ThreeMap.prototype), { camera, groundAt: () => 22, raycastBuildings: () => null });
+  assert.equal(map.pickScreen(screen.x, screen.y, undefined, 1800, flight.rivals).aircraftId, rival.id);
+  const model = buildFighter('#81888b');
+  assert.ok(model.getObjectByName('fighter-gear'));
+  assert.ok(new THREE.Box3().setFromObject(model).max.z >= 7.5);
+  const game = { isFighter: () => true, car: { id: FIGHTER_ID } };
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'invasion', 'dogfight', 'battle']);
+});
+
+test('a fighter can take an airborne mission only near the beacon in three dimensions', () => {
+  const point = [-8.8, 40.15];
+  const game = {
+    vehicle: { position: point }, altitude: 160, isFighter: () => true,
+    fighterAirborne: () => true, map: { groundAt: () => 15 },
+  };
+  const missions = new Missions(game);
+  assert.equal(missions.missionAltitude(point), 160);
+  assert.equal(missions.reachesMission(point), true);
+  game.altitude = 40;
+  assert.equal(missions.reachesMission(point), false);
+  game.altitude = 360;
+  assert.equal(missions.reachesMission(point), false);
+});
+
+test('fighter maneuvers block projectile damage while other hits still count', () => {
+  const fighter = new Fighter();
+  fighter.airborne = true;
+  const game = {
+    driving: true, mode: 'roam', wanted: { fight: false }, crime: {}, playerHp: 500, hitNoticeAt: Infinity,
+    evadesProjectiles: () => fighter.evadesProjectiles,
+  };
+  const combat = new Combat(game);
+  combat.projectileHit(10);
+  fighter.tap('KeyW', 0);
+  fighter.tap('KeyW', 220);
+  combat.projectileHit(40);
+  combat.hitByPlayer('Rival', 40);
+  assert.equal(game.playerHp, 490);
+  combat.damagePlayer(60);
+  assert.equal(game.playerHp, 430);
+  fighter.reset();
+  combat.projectileHit(20);
+  assert.equal(game.playerHp, 410);
+});
+
+test('the mech can re-launch from a high roof while its jets are on', () => {
+  const ground = new Ground({ altitude: 120, vehicle: { position: [0, 0] }, map: { groundAt: () => 0 } });
+  ground.jetLift(0.1, 1);
+  assert.equal(ground.airborne, true);
+  assert.ok(ground.climb > 2);
+});
+
+test('a rocket shockwave stays at the world impact height while the jet flies past', () => {
+  const scene = new THREE.Scene(), fx = new WorldParticles(scene);
+  const start = [0, 0];
+  fx.altitude = 120;
+  fx.explosion(start, { e: 0, n: 25, u: -102 }, 1.6, 0, true, true, -102.21);
+  const ring = fx.particles.find(particle => particle.kind === 'ring');
+  assert.ok(Math.abs(ring.u - 17.79) < 1e-8);
+  fx.altitude = 145;
+  fx.update(80, 1 / 60, offsetPosition(start, 0, 80), 0, new THREE.Vector3());
+  assert.equal(ring.n, 25);
+  assert.ok(Math.abs(ring.u - 17.79) < 1e-8);
+  fx.dispose();
 });
 
 test('cancelling distant tiles aborts unused network requests but preserves a neighbour shared with a driving tile', async () => {

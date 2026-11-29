@@ -60,10 +60,10 @@ export function makeMapLabel(
 }
 
 /** The range under a pin's label, from `from`; blank when not shown (the M map: plaque only). */
-export function setPinRange(marker: MapMarker | null | undefined, from: Position, target: [number, number] | null, show: boolean) {
+export function setPinRange(marker: MapMarker | null | undefined, from: Position, target: [number, number] | null, show: boolean, rise = 0) {
   const el = marker?.getElement()?.querySelector('.map-pin-distance');
   if (!(el instanceof HTMLElement)) return;
-  setText(el, show && target ? formatRange(metersBetween(from, target)) : '');
+  setText(el, show && target ? formatRange(Math.hypot(metersBetween(from, target), rise)) : '');
 }
 
 export function paintMissionIndicator(element: HTMLElement, kind: MissionColor) {

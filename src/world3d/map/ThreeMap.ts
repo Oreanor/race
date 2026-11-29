@@ -13,7 +13,9 @@ import { SkyBodies } from './sky.ts';
 import { LensFlare } from './LensFlare.ts';
 import { skyDirection } from '../astro.ts';
 import { PAINTED_SKINS, SKIN_DATA, type Skin, type SkinId } from '../buildings/skins.ts';
-import { METERS_PER_DEGREE } from '@/game/meters';
+import { eastNorth, METERS_PER_DEGREE } from '@/game/meters';
+import { fighterHitRay } from '@/game/Fighter';
+import { intersectUfo, UFO_ID, type UfoPose } from '@/game/events/Invasion';
 import type { PerfMonitor } from '../perf/PerfMonitor.ts';
 
 
@@ -124,7 +126,10 @@ export class ThreeMarker {
   }
   setLngLat(p: LngLatLike) { this.lngLat = toLngLat(p); this.altitude = null; this.map?.placeMarker(this); return this; }
   /** Stand at this height (m, as drawn: on a roof, say) instead of on the ground; null: the ground again. */
-  setAltitude(altitude: number | null) { this.fixed = altitude; this.map?.placeMarker(this); return this; }
+  setAltitude(altitude: number | null) {
+    if (this.fixed !== altitude) { this.fixed = altitude; this.map?.placeMarker(this); }
+    return this;
+  }
   getLngLat() { return { lng: this.lngLat[0], lat: this.lngLat[1] }; }
   addTo(map: ThreeMap) { this.map = map; map.addMarker(this); return this; }
   remove() { this.map?.removeMarker(this); this.map = null; return this; }
@@ -493,6 +498,15 @@ export class ThreeMap {
   }
 
   /** Load a transfer destination while keeping the old camera and car visible. */
+  private flightStream: { at: LngLat; radius: number } | null = null;
+  private flightView = 0;
+
+  setFlightView(amount: number) { this.flightView = amount; }
+
+  setFlightStream(at: LngLat | null) {
+    this.flightStream = at ? { at, radius: 1400 } : null;
+  }
+
   setStreamDestination(at: LngLat | null, radius = this.loadRadius) {
     this.streamDestination = at ? { at: [...at], radius } : undefined;
     this.triggerRepaint();
@@ -558,10 +572,10 @@ export class ThreeMap {
   getContainer() { return this.container; }
 
   /** Screen point of a place on the ground; where no tile is in yet, at the view centre's height (not sea level). */
-  project(p: LngLatLike) {
+  project(p: LngLatLike, height?: number) {
     this.camera.update();
     const [lng, lat] = toLngLat(p);
-    const altitude = this.groundAt([lng, lat]) ?? this.camera.state.elevation;
+    const altitude = height ?? this.groundAt([lng, lat]) ?? this.camera.state.elevation;
     return this.camera.project(lng, lat, altitude);
   }
   unproject(point: { x: number; y: number } | [number, number]) {
@@ -582,12 +596,16 @@ export class ThreeMap {
     return { lng: hit[0], lat: hit[1] };
   }
 
-  /**
-   * What the cursor sees in 3D: first façade on the real camera ray through the
-   * pixel, else the ground. Guns used to aim at the ground plane only — walls
-   * always took hits at bumper height.
-   */
-  pickScreen(x: number, y: number): { point: [number, number]; altitude: number; wall: boolean } {
+  setMinimumViewDistance(meters: number) {
+    if ((this.camera.state.minFarMeters ?? 0) === meters) return;
+    this.camera.state.minFarMeters = meters;
+    this.triggerRepaint();
+  }
+
+  /** Find the first façade, ground, or airborne target along the cursor's camera ray. */
+  pickScreen(x: number, y: number, ufo?: UfoPose, aimDistance?: number,
+    aircraft: { id: string; position: [number, number]; pose: { altitude: number } }[] = []):
+    { point: [number, number]; altitude: number; wall: boolean; air?: boolean; aircraftId?: string } {
     this.camera.update();
     const cam = this.camera;
     const nx = (x / cam.state.width) * 2 - 1;
@@ -605,7 +623,22 @@ export class ThreeMap {
     let dn = (toLat - from[1]) * METERS_PER_DEGREE;
     let du = b.z - a.z;
     const span = Math.hypot(de, dn, du) || 1;
-    const reach = 220;
+    let airHit = null;
+    let aircraftId: string | undefined;
+    const ray = { e: de / span, n: dn / span, u: du / span };
+    if (ufo) {
+      const center = eastNorth(from, ufo.position);
+      airHit = intersectUfo({ e: 0, n: 0, u: fromAlt }, ray,
+        { e: center.east, n: center.north, u: ufo.altitude });
+      if (airHit != null) aircraftId = UFO_ID;
+    }
+    for (const plane of aircraft) {
+      const d = eastNorth(from, plane.position);
+      const hit = fighterHitRay({ e: d.east, n: d.north, u: plane.pose.altitude + 1.6 - fromAlt }, ray);
+      if (hit != null && (airHit == null || hit < airHit)) { airHit = hit; aircraftId = plane.id; }
+    }
+    const airReach = airHit != null && airHit <= 2400 ? Math.max(0.1, airHit) : null;
+    const reach = airReach ?? aimDistance ?? 220;
     const s = reach / span;
     const to: [number, number] = [
       from[0] + (de * s) / (METERS_PER_DEGREE * Math.max(0.05, cos)),
@@ -621,6 +654,7 @@ export class ThreeMap {
       [from[0] + (to[0] - from[0]) * stop, from[1] + (to[1] - from[1]) * stop], fromAlt + (toAlt - fromAlt) * stop, false);
     if (wall) return { point: wall.point, altitude: wall.altitude, wall: true };
     if (ground) return { point: ground.point, altitude: ground.altitude, wall: false };
+    if (airReach != null || aimDistance != null) return { point: to, altitude: toAlt, wall: false, air: true, aircraftId: airReach == null ? undefined : aircraftId };
     const g = this.unproject([x, y]);
     const altitude = this.groundAt([g.lng, g.lat]) ?? cam.state.elevation;
     return { point: [g.lng, g.lat], altitude, wall: false };
@@ -1192,7 +1226,7 @@ export class ThreeMap {
       screen ?? undefined,
       this.streamingCalm(),
       this.focusCar?.at,
-      this.streamDestination,
+      this.streamDestination ?? this.flightStream ?? undefined,
     );
     // the M map draws on demand: while its tiles are still coming (fetching, building or
     // waiting to go up to the GPU) keep frames coming, or they trickle in a couple a second
@@ -1205,8 +1239,8 @@ export class ThreeMap {
     // Cap altitude fog growth — Manhattan skylines from height used to pull fog to 3–4 km
     // and fill the GPU with tower overdraw.
     const fogLift = Math.min(450, above * 0.35);
-    let fogNear = 900 + fogLift;
-    let fogFar = 1600 + fogLift * 1.15;
+    let fogNear = 900 + fogLift + 410 * this.flightView;
+    let fogFar = 1600 + fogLift * 1.15 + 650 * this.flightView;
     // M-map / top-down: ground sits ~`above` metres from the camera. Chase fog
     // (≤2.1 km) then paints the whole city as solid sky — pink at dusk. Push the
     // haze past the ground so the map underfoot stays readable.
@@ -1436,7 +1470,8 @@ export class ThreeMap {
       this.applyGrade();
     }
     const eyeScene = new THREE.Vector3((eye.x - this.origin.x01) / perMeter, eye.z / perMeter, (eye.y - this.origin.y01) / perMeter);
-    this.sky.update(eyeScene, this.lighting);
+    const { pitch, fov, width, height } = this.camera.state;
+    this.sky.update(eyeScene, this.lighting, pitch, fov, width / Math.max(1, height));
     this.lightLayers(this.lighting);
   }
 

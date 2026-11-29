@@ -116,6 +116,9 @@ test('a blast by the line throws the train off its rails: it stops, its cars go 
     assert.ok(Math.abs(pose.front[0] - before[i][0]) * M < 2, `car ${i} stopped`);
   }
   assert.ok(after[2].wreck!.burn > 0.9 && after[0].wreck!.burn === 0, 'the hit car burns, the far ones not');
+  assert.equal(traffic.douse(car.trainId, car.index), true);
+  assert.equal(traffic.douse(car.trainId, car.index), false);
+  assert.equal(traffic.poses().find(p => p.index === car.index)!.wreck!.burn, 0);
   // (seen close by, so it stays: a train long in the haze is retired)
   for (let t = 0; t < 40; t += 0.1) traffic.update(0.1, mid, () => false);
   const wreck = traffic.poses().filter((p) => p.trainId === car.trainId);

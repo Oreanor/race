@@ -8,6 +8,7 @@ import type { TrafficBot } from './TrafficBots.ts';
 import type { TrainTraffic } from './Trains.ts';
 import type { VehiclePose } from './VehiclePose.ts';
 import { metersBetween } from './meters.ts';
+import { SPIDER_BODY_DROP, SPIDER_ID, SPIDER_WALL_STANDOFF, SPIDER_WEB_RANGE } from './Spider.ts';
 import { t } from '@/i18n';
 import {
   BATMOBILE_ID, HAULER_ID, METERS_PER_DEGREE,
@@ -16,8 +17,8 @@ import {
   HAUL_REEL_MS, HAUL_SNAP_M, HAUL_TAUT_MS, HAUL_TILT, HAUL_WINCH_MS,
 } from './tuning.ts';
 
-/** The cars that carry a cable: the Howler (LMB) and the Batmobile (RMB). */
-export const canCable = (id: string) => id === HAULER_ID || id === BATMOBILE_ID;
+/** The Howler (LMB) and the Batmobile and Spider (RMB) carry cables. */
+export const canCable = (id: string) => id === HAULER_ID || id === BATMOBILE_ID || id === SPIDER_ID;
 
 /**
  * The cable's state. First click: it flies out (fly) and sticks to a car (hooked) or a
@@ -26,13 +27,17 @@ export const canCable = (id: string) => id === HAULER_ID || id === BATMOBILE_ID;
  * hang). Third click: the car slides off behind (drop), or we let go and fall.
  */
 export type Haul = {
-  id: string; kind: 'bot' | 'shared' | 'wall' | 'train' | 'coins'; car: Car;
+  id: string; kind: 'bot' | 'shared' | 'wall' | 'train' | 'coins' | 'prop'; car: Car;
   phase: 'fly' | 'hooked' | 'anchored' | 'pull' | 'carry' | 'drop' | 'miss' | 'reel' | 'hang' | 'towed';
   at: number; from: Position; fromHeading: number; fromUp: number;
   /** wall: the hook (absolute height), and where we start reeling from */
   hookAlt?: number; self?: Position; selfAlt?: number;
+  wallNormal?: readonly [number, number, number];
   /** Train and direction at hooking, rope length (m), and whether we reeled in already. */
-  trainId?: string; trainReversed?: boolean; rope?: number; ropeFrom?: number; reeled?: boolean;
+  trainId?: string; trainIndex?: number; trainReversed?: boolean; rope?: number; ropeFrom?: number; reeled?: boolean;
+  prop?: NonNullable<ReturnType<ThreeMap['world']['raycastProps']>>;
+  propAltitude?: number;
+  propPlace?: { position: Position; altitude: number; heading: number; tip: number };
   /** coins: the ones on the hook and where each lay */
   coins?: { id: string; start: Position }[];
   /** hooked car fighting the winch: first moment the rope hit full stretch */
@@ -64,6 +69,7 @@ export interface HaulHost {
   say(text: string, toast?: boolean): void;
   /** off a wall: we drop from where we hung */
   fall(): void;
+  landSpiderWeb(point: Position, altitude: number, normal: readonly [number, number, number]): boolean;
   /** the bots changed: tell the shooting layer */
   refreshTargets(): void;
 }
@@ -83,6 +89,16 @@ export class Hauler {
 
   constructor(private host: HaulHost) {}
 
+  private get cableHeight() {
+    return this.host.car.id === SPIDER_ID ? (3.85 - SPIDER_BODY_DROP) * Math.cos(this.host.modelPitch) + 3.9 * Math.sin(this.host.modelPitch) : 0.9;
+  }
+
+  private get maxReach() { return this.host.car.id === SPIDER_ID ? SPIDER_WEB_RANGE : HAUL_REACH_M; }
+  private get snapReach() { return this.maxReach + HAUL_SNAP_M - HAUL_REACH_M; }
+  private flyTime(from: Position, to: Position) {
+    return this.host.car.id === SPIDER_ID ? Math.max(HAUL_FLY_MS, metersBetween(from, to) * 2.4) : HAUL_FLY_MS;
+  }
+
   /** Cars the cable can take: our mission bots and the traffic and parked cars we keep. `speed` is signed (m/s). */
   private candidates() {
     const layer = this.host.combatLayer;
@@ -98,15 +114,29 @@ export class Hauler {
     return this.candidates().find((c) => c.id === id) ?? null;
   }
 
-  /** Howler (LMB) / Batmobile (RMB): throw the cable; yank what it holds; let go. Works mid-jump too. */
+  /** Throw the line, yank what it holds, or let go. Works mid-jump too. */
   click() {
     if (!canCable(this.host.car.id)) return;
     const now = performance.now();
     const haul = this.haul;
+    const spider = this.host.car.id === SPIDER_ID;
     if (haul) {
-      if (haul.phase === 'hooked') { haul.phase = 'pull'; haul.at = now; }
+      if (haul.phase === 'hooked') {
+        if (haul.kind === 'prop' && haul.prop) {
+          const prop = this.host.map.world.uprootForWeb(haul.prop, now);
+          if (!prop) { this.release(null); return; }
+          haul.from = prop.position;
+          haul.propAltitude = prop.altitude;
+        }
+        haul.phase = 'pull';
+        haul.at = now;
+      }
       else if (haul.phase === 'anchored') { haul.phase = 'reel'; haul.at = now; haul.self = [...this.host.vehicle.position] as Position; haul.selfAlt = this.host.altitude; haul.fromHeading = this.host.vehicle.heading; }
       else if (haul.phase === 'carry') { haul.phase = 'drop'; haul.at = now; }
+      else if (spider && haul.kind === 'train' && haul.phase === 'towed') {
+        if (haul.trainId && haul.trainIndex != null) this.host.trainTraffic.derail(haul.trainId, haul.trainIndex, this.host.vehicle.position);
+        this.releaseTrain();
+      }
       else if (haul.kind === 'train' && haul.phase === 'towed' && !haul.reeled) { haul.phase = 'reel'; haul.at = now; haul.ropeFrom = haul.rope; haul.reeled = true; }
       else if (haul.kind === 'train' && (haul.phase === 'towed' || haul.phase === 'reel')) this.releaseTrain();
       else if (haul.phase === 'hang' || haul.phase === 'reel') this.letGoWall();
@@ -116,10 +146,16 @@ export class Hauler {
     const heading = this.host.vehicle.heading;
     // the cable leaves from the middle of the car (its centre of mass)
     const nose = [...here] as Position;
-    const noseAlt = this.host.altitude + 0.9;
+    const noseAlt = this.host.altitude + this.cableHeight;
     const target = this.host.combatLayer?.aimTarget() ?? null;
-    const point: Position = target ? [...target.position] as Position : offsetPosition(here, Math.sin(heading) * HAUL_REACH_M, Math.cos(heading) * HAUL_REACH_M) as Position;
+    const maxReach = this.maxReach;
+    const point = target?.position ?? offsetPosition(here, Math.sin(heading) * maxReach, Math.cos(heading) * maxReach);
     const groundUp = (at: Position) => (this.host.map.groundAt(at) ?? this.host.altitude) - this.host.altitude;
+    const aimLength = metersBetween(nose, point);
+    const extension = aimLength > 0.5 ? 1 + 0.8 / aimLength : 1;
+    const endOfRay: Position = [nose[0] + (point[0] - nose[0]) * extension, nose[1] + (point[1] - nose[1]) * extension];
+    const wall = spider && target ? this.host.map.world.raycastBuildings(nose, noseAlt, endOfRay, target.altitude, this.host.map.exaggeration) : null;
+    const clear = (at: Position, altitude: number) => !spider || !this.host.map.world.raycastBuildings(nose, noseAlt, at, altitude, this.host.map.exaggeration);
     // a coin (or bundle of cash) right under the crosshair: the hook takes that one and
     // reels it in by itself
     if (this.host.aimScreen) {
@@ -127,14 +163,14 @@ export class Hauler {
       let best: { id: string; at: Position; d: number } | null = null;
       for (const [id, p] of this.host.pickups) {
         if ((p.kind !== 'coin' && p.kind !== 'cash') || (p.drop && now < p.drop.at + DROP_MS)) continue;
-        if (metersBetween(nose, p.position) > HAUL_REACH_M) continue;
+        if (metersBetween(nose, p.position) > maxReach) continue;
         const q = this.host.map.project(p.position);
         // how many pixels a metre is there: the coin hovers ~0.6 m up (higher on screen), and
         // near ones get a catch zone as big as ~2.5 m round them
         const r = this.host.map.project(offsetPosition(p.position, 1, 0) as Position);
         const perMeter = Math.hypot(r.x - q.x, r.y - q.y);
         const d = Math.hypot(q.x - sx, q.y - perMeter * 0.5 - sy);
-        if (d <= Math.max(HAUL_COIN_PX, perMeter * 2.5) && (!best || d < best.d)) best = { id, at: [...p.position] as Position, d };
+        if (d <= Math.max(HAUL_COIN_PX, perMeter * 2.5) && (!best || d < best.d) && clear(p.position, this.host.altitude + groundUp(p.position) + 0.6)) best = { id, at: [...p.position] as Position, d };
       }
       if (best) {
         this.haul = { id: '', kind: 'coins', car: this.host.car, phase: 'fly', at: now, from: best.at, fromHeading: heading, fromUp: groundUp(best.at) + 0.6, coins: [{ id: best.id, start: best.at }] };
@@ -146,16 +182,16 @@ export class Hauler {
     let best: ReturnType<Hauler['candidates']>[number] | null = null;
     let bestD = Infinity;
     for (const c of this.candidates()) {
-      if (metersBetween(nose, c.position) - c.car.length / 2 > HAUL_REACH_M) continue;
+      if (metersBetween(nose, c.position) - c.car.length / 2 > maxReach) continue;
       if (this.host.aimScreen) {
         const q = this.host.map.project(c.position);
         const tip = this.host.map.project(offsetPosition(c.position, Math.sin(c.heading) * c.car.length / 2, Math.cos(c.heading) * c.car.length / 2) as Position);
         const reach = Math.max(14, Math.hypot(tip.x - q.x, tip.y - q.y) * 0.9 + 6);
         const d = Math.hypot(q.x - this.host.aimScreen[0], q.y - 10 - this.host.aimScreen[1]); // aim at the body, a little above its ground point
-        if (d <= reach && d < bestD) { bestD = d; best = c; }
+        if (d <= reach && d < bestD && clear(c.position, this.host.altitude + groundUp(c.position) + 0.9)) { bestD = d; best = c; }
       } else {
         const d = metersBetween(point, c.position);
-        if (d <= HAUL_AIM_M && d < bestD) { bestD = d; best = c; }
+        if (d <= HAUL_AIM_M && d < bestD && clear(c.position, this.host.altitude + groundUp(c.position) + 0.9)) { bestD = d; best = c; }
       }
     }
     if (best) {
@@ -165,7 +201,7 @@ export class Hauler {
     }
     // a train car by the aim: the hook takes it, and the train takes us
     if (!best) {
-      let hit: { trainId: string; reversed: boolean; at: Position; d: number } | null = null;
+      let hit: { trainId: string; index: number; reversed: boolean; at: Position; d: number } | null = null;
       const kx = METERS_PER_DEGREE * Math.cos(point[1] * Math.PI / 180), ky = METERS_PER_DEGREE;
       for (const car of this.host.trainTraffic.poses()) {
         const ax = (car.back[0] - point[0]) * kx, ay = (car.back[1] - point[1]) * ky;
@@ -174,18 +210,31 @@ export class Hauler {
         const tt = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
         const cx = ax + dx * tt, cy = ay + dy * tt, d = Math.hypot(cx, cy);
         const at: Position = [point[0] + cx / kx, point[1] + cy / ky];
-        if (d < 3 && (!hit || d < hit.d) && metersBetween(nose, at) <= HAUL_REACH_M) hit = { trainId: car.trainId, reversed: car.reversed, at, d };
+        if ((!spider || !car.wreck) && d < 3 && (!hit || d < hit.d) && metersBetween(nose, at) <= maxReach
+            && clear(at, this.host.altitude + groundUp(at) + 1.4)) hit = { trainId: car.trainId, index: car.index, reversed: car.reversed, at, d };
       }
       if (hit) {
-        this.haul = { id: '', kind: 'train', car: this.host.car, phase: 'fly', at: now, from: hit.at, fromHeading: heading, fromUp: groundUp(hit.at) + 1.4, trainId: hit.trainId, trainReversed: hit.reversed };
+        this.haul = { id: '', kind: 'train', car: this.host.car, phase: 'fly', at: now, from: hit.at, fromHeading: heading, fromUp: groundUp(hit.at) + 1.4,
+          trainId: hit.trainId, trainIndex: hit.index, trainReversed: hit.reversed };
+        return;
+      }
+    }
+    if (spider && target) {
+      const prop = this.host.map.world.raycastProps(nose, noseAlt, endOfRay, target.altitude, this.host.map.exaggeration, 1.15, true);
+      if (prop && Math.hypot(metersBetween(nose, prop.point), prop.altitude - noseAlt) <= maxReach
+          && (!wall || metersBetween(nose, prop.point) < metersBetween(nose, wall.point))) {
+        this.haul = { id: '', kind: 'prop', car: this.host.car, phase: 'fly', at: now, from: prop.point, fromHeading: heading,
+          fromUp: prop.altitude - this.host.altitude, hookAlt: prop.altitude, prop };
         return;
       }
     }
     // a wall within reach: the hook bites into it
-    if (!best && target?.wall) {
-      const reach = Math.hypot(metersBetween(nose, target.position), target.altitude - noseAlt);
-      if (reach <= HAUL_REACH_M) {
-        this.haul = { id: '', kind: 'wall', car: this.host.car, phase: 'fly', at: now, from: [...target.position] as Position, fromHeading: heading, fromUp: target.altitude - this.host.altitude, hookAlt: target.altitude };
+    if (wall || !spider && target?.wall) {
+      const hit = wall ?? { point: target!.position, altitude: target!.altitude };
+      const reach = Math.hypot(metersBetween(nose, hit.point), hit.altitude - noseAlt);
+      if (reach <= maxReach) {
+        this.haul = { id: '', kind: 'wall', car: this.host.car, phase: 'fly', at: now, from: [...hit.point],
+          fromHeading: heading, fromUp: hit.altitude - this.host.altitude, hookAlt: hit.altitude, wallNormal: wall?.normal };
         return;
       }
     }
@@ -193,8 +242,8 @@ export class Hauler {
     // is on the car itself), a moment there, and back
     const far = metersBetween(nose, point);
     const end: Position = far > 1
-      ? [nose[0] + (point[0] - nose[0]) * HAUL_REACH_M / far, nose[1] + (point[1] - nose[1]) * HAUL_REACH_M / far]
-      : offsetPosition(nose, Math.sin(heading) * HAUL_REACH_M, Math.cos(heading) * HAUL_REACH_M) as Position;
+      ? [nose[0] + (point[0] - nose[0]) * maxReach / far, nose[1] + (point[1] - nose[1]) * maxReach / far]
+      : offsetPosition(nose, Math.sin(heading) * maxReach, Math.cos(heading) * maxReach);
     this.haul = { id: '', kind: 'wall', car: this.host.car, phase: 'miss', at: now, from: end, fromHeading: 0, fromUp: target?.wall ? Math.min(target.altitude - this.host.altitude, 4) : groundUp(end) + 0.4 };
   }
 
@@ -218,12 +267,12 @@ export class Hauler {
     const dt = this.towClock ? Math.min(0.1, (now - this.towClock) / 1000) : 0;
     this.towClock = now;
     if (haul.phase === 'fly') {
-      const t = Math.min(1, (now - haul.at) / HAUL_FLY_MS);
-      layer?.setCable({ position: [nose[0] + (haul.from[0] - nose[0]) * t, nose[1] + (haul.from[1] - nose[1]) * t], up: 0.9 + (haul.fromUp - 0.9) * t, wave: 1 });
+      const t = Math.min(1, (now - haul.at) / this.flyTime(nose, haul.from));
+      layer?.setCable({ position: [nose[0] + (haul.from[0] - nose[0]) * t, nose[1] + (haul.from[1] - nose[1]) * t], up: this.cableHeight + (haul.fromUp - this.cableHeight) * t, wave: 1 });
       if (t < 1) return;
       haul.phase = 'towed';
       haul.at = now;
-      haul.rope = Math.max(3, Math.min(HAUL_SNAP_M, metersBetween(this.host.vehicle.position, tail) - this.host.car.length / 2));
+      haul.rope = Math.max(3, Math.min(this.snapReach, metersBetween(this.host.vehicle.position, tail) - this.host.car.length / 2));
       haul.from = tail;
       this.towed = true;
       return;
@@ -287,6 +336,9 @@ export class Hauler {
       return a + d * k;
     };
     const nose = along(0);
+    const cableHeight = this.cableHeight;
+    const flyTime = this.flyTime(nose, haul.from);
+    const spider = this.host.car.id === SPIDER_ID;
     const k = (ms: number) => Math.min(1, (now - haul.at) / ms);
     /** a fresh bite still quivers a moment, then the line is taut */
     const quiver = (since: number) => 0.35 * Math.exp(-(now - since) / 180);
@@ -294,21 +346,24 @@ export class Hauler {
     if (haul.phase === 'miss') {
       // shoots out, hangs there a moment (still quivering), then winds back in
       const ms = now - haul.at;
-      const out = ms < HAUL_MISS_OUT_MS ? ms / HAUL_MISS_OUT_MS
-        : ms < HAUL_MISS_OUT_MS + HAUL_MISS_HOLD_MS ? 1
-        : Math.max(0, 1 - (ms - HAUL_MISS_OUT_MS - HAUL_MISS_HOLD_MS) / HAUL_MISS_BACK_MS);
-      const wave = ms < HAUL_MISS_OUT_MS ? 1 : 0.5;
-      layer?.setCable({ position: mix(nose, haul.from, out), up: 0.9 + (haul.fromUp - 0.9) * out, wave });
-      if (ms >= HAUL_MISS_OUT_MS + HAUL_MISS_HOLD_MS + HAUL_MISS_BACK_MS) { layer?.setCable(null); this.haul = null; }
+      const outward = Math.max(HAUL_MISS_OUT_MS, flyTime);
+      const inward = Math.max(HAUL_MISS_BACK_MS, flyTime);
+      const out = ms < outward ? ms / outward
+        : ms < outward + HAUL_MISS_HOLD_MS ? 1
+        : Math.max(0, 1 - (ms - outward - HAUL_MISS_HOLD_MS) / inward);
+      const wave = ms < outward ? 1 : 0.5;
+      layer?.setCable({ position: mix(nose, haul.from, out), up: cableHeight + (haul.fromUp - cableHeight) * out, wave });
+      if (ms >= outward + HAUL_MISS_HOLD_MS + inward) { layer?.setCable(null); this.haul = null; }
       return;
     }
 
     if (haul.kind === 'train') { this.updateTow(haul, now, nose); return; }
+    if (haul.kind === 'prop') { this.updateProp(haul, now, nose, heading); return; }
     if (haul.kind === 'coins') {
       // out to them, then straight back in with them hanging on (no click needed)
       if (haul.phase === 'fly') {
-        const t = k(HAUL_FLY_MS);
-        layer?.setCable({ position: mix(nose, haul.from, t), up: 0.9 + (haul.fromUp - 0.9) * t, wave: 1 });
+        const t = k(flyTime);
+        layer?.setCable({ position: mix(nose, haul.from, t), up: cableHeight + (haul.fromUp - cableHeight) * t, wave: 1 });
         if (t >= 1) { haul.phase = 'pull'; haul.at = now; }
         return;
       }
@@ -321,7 +376,7 @@ export class Hauler {
         pickup.position = at;
         layer?.movePickup(coin.id, at);
       }
-      layer?.setCable(t < 0.95 ? { position: mix(haul.from, here, t), up: haul.fromUp + (0.9 - haul.fromUp) * t, wave: 0 } : null);
+      layer?.setCable(t < 0.95 ? { position: mix(haul.from, here, t), up: haul.fromUp + (cableHeight - haul.fromUp) * t, wave: 0 } : null);
       // in reach of the car now: the next step picks them up as if we drove over them
       if (t >= 1) this.haul = null;
       return;
@@ -330,14 +385,14 @@ export class Hauler {
     if (haul.kind === 'wall') {
       const hookUp = (haul.hookAlt ?? this.host.altitude) - this.host.altitude;
       if (haul.phase === 'fly') {
-        const t = k(HAUL_FLY_MS);
-        layer?.setCable({ position: mix(nose, haul.from, t), up: 0.9 + (hookUp - 0.9) * t, wave: 1 });
+        const t = k(flyTime);
+        layer?.setCable({ position: mix(nose, haul.from, t), up: cableHeight + (hookUp - cableHeight) * t, wave: 1 });
         if (t >= 1) { haul.phase = 'anchored'; haul.at = now; }
         return;
       }
       layer?.setCable({ position: haul.from, up: hookUp, wave: haul.phase === 'anchored' ? quiver(haul.at) : 0 });
       if (haul.phase === 'anchored') {
-        if (metersBetween(this.host.vehicle.position, haul.from) > HAUL_SNAP_M) { this.haul = null; layer?.setCable(null); }
+        if (metersBetween(this.host.vehicle.position, haul.from) > this.snapReach) { this.haul = null; layer?.setCable(null); }
         return;
       }
       // reel: up to just under the hook, a step out from the wall, and hang there
@@ -353,17 +408,26 @@ export class Hauler {
         { heading: toWall + Math.PI / 2, gap: 1.4 },
         { heading: toWall - Math.PI / 2, gap: 1.4 },
       ];
-      const face = faces.reduce((a, b) => (off(b.heading) < off(a.heading) ? b : a));
+      const face = spider ? { heading: toWall, gap: haul.wallNormal?.[1] ? 0 : SPIDER_WALL_STANDOFF }
+        : faces.reduce((a, b) => (off(b.heading) < off(a.heading) ? b : a));
       const out = Math.min(1, face.gap / away);
       const spot: Position = [haul.from[0] + (self[0] - haul.from[0]) * out, haul.from[1] + (self[1] - haul.from[1]) * out];
-      const hangAlt = Math.max(this.host.map.groundAt(spot) ?? -Infinity, (haul.hookAlt ?? this.host.altitude) - 1.9);
-      const t = haul.phase === 'reel' ? ease(k(HAUL_REEL_MS)) : 1;
+      const offset = spider ? (haul.wallNormal?.[1] ? 0.12 : 0) : -1.9;
+      const hangAlt = Math.max(this.host.map.groundAt(spot) ?? -Infinity, (haul.hookAlt ?? this.host.altitude) + offset);
+      const reelTime = spider ? Math.max(HAUL_REEL_MS, away * 13) : HAUL_REEL_MS;
+      const t = haul.phase === 'reel' ? ease(k(reelTime)) : 1;
       this.host.vehicle.position = mix(self, spot, t);
       this.host.vehicle.heading = turn(haul.fromHeading, face.heading, t);
       this.host.vehicle.speed = 0;
       this.hangAltitude = (haul.selfAlt ?? this.host.altitude) + (hangAlt - (haul.selfAlt ?? this.host.altitude)) * t;
       this.host.renderVehicle.reset(this.host.vehicle);
-      if (haul.phase === 'reel' && t >= 1) haul.phase = 'hang';
+      if (haul.phase === 'reel' && t >= 1) {
+        if (spider && haul.wallNormal && haul.hookAlt != null && this.host.landSpiderWeb(haul.from, haul.hookAlt, haul.wallNormal)) {
+          this.haul = null;
+          this.hangAltitude = null;
+          layer?.setCable(null);
+        } else haul.phase = 'hang';
+      }
       return;
     }
 
@@ -372,8 +436,9 @@ export class Hauler {
       this.release(null);
       return;
     }
-    const deck = along(-this.host.car.length * HAUL_DECK_BACK);
-    const deckUp = this.host.car.length * HAUL_DECK_UP;
+    const deck = along(spider ? this.host.car.length * 0.37 : -this.host.car.length * HAUL_DECK_BACK);
+    const deckUp = spider ? 3.6 : this.host.car.length * HAUL_DECK_UP;
+    const pullTime = spider ? Math.max(HAUL_PULL_MS, metersBetween(nose, haul.from) * 12) : HAUL_PULL_MS;
     const groundUp = (at: Position) => (this.host.map.groundAt(at) ?? this.host.altitude) - this.host.altitude;
     let position: Position, up: number, facing: number;
     let heldSpeed = 0;
@@ -388,8 +453,8 @@ export class Hauler {
       }
       position = haul.from; up = haul.fromUp; facing = haul.fromHeading;
       if (haul.phase === 'fly') {
-        const t = k(HAUL_FLY_MS);
-        layer?.setCable({ position: mix(nose, haul.from, t), up: 0.9 + (haul.fromUp + 0.8 - 0.9) * t, wave: 1 });
+        const t = k(flyTime);
+        layer?.setCable({ position: mix(nose, haul.from, t), up: cableHeight + (haul.fromUp + 0.8 - cableHeight) * t, wave: 1 });
         if (t >= 1) { haul.phase = 'hooked'; haul.at = now; haul.tautAt = undefined; haul.dragAt = now; }
       } else {
         // hooked: winch vs car speed along the rope
@@ -406,17 +471,19 @@ export class Hauler {
         // +sep = car fleeing along the rope (against the winch)
         const sep = (carVe - haulVe) * ue + (carVn - haulVn) * un;
         heldSpeed = carSpeed;
-        if (sep > HAUL_WINCH_MS) {
+        if (spider) {
+          if (dt > 0) position = offsetPosition(position, carVe * dt, carVn * dt);
+        } else if (sep > HAUL_WINCH_MS) {
           // car wins: keep its motion, rope stretches toward max reach
           if (dt > 0) {
             position = offsetPosition(position, carVe * dt, carVn * dt) as Position;
             de = (position[0] - nose[0]) * kx; dn = (position[1] - nose[1]) * ky;
             dist = Math.hypot(de, dn) || 0.01;
           }
-          if (dist >= HAUL_REACH_M) {
-            const scale = HAUL_REACH_M / dist;
+          if (dist >= this.maxReach) {
+            const scale = this.maxReach / dist;
             position = [nose[0] + (position[0] - nose[0]) * scale, nose[1] + (position[1] - nose[1]) * scale] as Position;
-            dist = HAUL_REACH_M;
+            dist = this.maxReach;
             if (haul.tautAt == null) haul.tautAt = now;
             else if (now - haul.tautAt >= HAUL_TAUT_MS) {
               this.host.say(t('haul.snap'), true);
@@ -454,7 +521,7 @@ export class Hauler {
           wave: taut ? 0.2 : quiver(haul.at),
         });
         // absolute fail-safe if somehow beyond snap range
-        if (dist > HAUL_SNAP_M) {
+        if (dist > this.snapReach) {
           this.host.say(t('haul.snap'), true);
           this.release({ position, heading: facing });
           return;
@@ -462,28 +529,66 @@ export class Hauler {
       }
     } else if (haul.phase === 'pull') {
       // yanked: a quick high arc, landing square on the deck
-      const t = ease(k(HAUL_PULL_MS));
+      const t = ease(k(pullTime));
       position = mix(haul.from, deck, t);
       up = haul.fromUp + (deckUp - haul.fromUp) * t + Math.sin(Math.PI * t) * 2.4;
       facing = turn(haul.fromHeading, heading, t);
       layer?.setCable(t < 0.9 ? { position, up: up + 0.8 } : null);
-      if (t >= 1) haul.phase = 'carry';
+      if (t >= 1) {
+        haul.phase = spider ? 'drop' : 'carry';
+        if (spider) haul.at = now;
+      }
     } else if (haul.phase === 'carry') {
       position = deck; up = deckUp; facing = heading;
     } else {
       // slides off backwards and drops onto the road behind us
       const t = k(HAUL_DROP_MS);
-      const end = along(-(this.host.car.length / 2 + haul.car.length / 2 + 0.6));
+      const end = along(spider ? 18 + haul.car.length * 0.5 : -(this.host.car.length / 2 + haul.car.length / 2 + 0.6));
       const endUp = (this.host.map.groundAt(end) ?? this.host.altitude) - this.host.altitude;
       position = mix(deck, end, ease(t));
-      up = deckUp + (endUp - deckUp) * t * t;
+      up = deckUp + (endUp - deckUp) * t * t + (spider ? 3.1 * Math.sin(Math.PI * t) : 0);
       facing = heading;
-      if (t >= 1) { this.release({ position: end, heading }); return; }
+      if (t >= 1) { this.release({ position: end, heading }, spider ? 11 : 0); return; }
     }
     this.place(haul, position, facing, heldSpeed);
     // on the bed: tilted a little nose down (its tail would sink into the bed's raised back) and with the truck
-    const onBed = haul.phase === 'carry' ? 1 : haul.phase === 'pull' ? Math.min(1, (now - haul.at) / HAUL_PULL_MS) : haul.phase === 'drop' ? 1 - Math.min(1, (now - haul.at) / HAUL_DROP_MS) : 0;
+    const onBed = haul.phase === 'carry' ? 1 : haul.phase === 'pull' ? k(pullTime) : haul.phase === 'drop' ? 1 - k(HAUL_DROP_MS) : 0;
     layer?.setCarried({ id: haul.id, position, heading: facing, up: up + 0.08 * onBed, pitch: (this.host.modelPitch - HAUL_TILT) * onBed });
+  }
+
+  private updateProp(haul: Haul, now: number, nose: Position, heading: number) {
+    const { prop } = haul;
+    const layer = this.host.combatLayer;
+    if (!prop) { this.release(null); return; }
+    const alt = this.host.altitude;
+    const mix = (a: Position, b: Position, t: number): Position => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    const progress = (duration: number) => Math.min(1, (now - haul.at) / duration);
+    const ease = (t: number) => t * t * (3 - 2 * t);
+    if (haul.phase === 'fly' || haul.phase === 'hooked') {
+      const t = haul.phase === 'fly' ? progress(this.flyTime(nose, haul.from)) : 1;
+      const hook = (haul.hookAlt ?? alt) - alt;
+      layer?.setCable({ position: mix(nose, haul.from, t), up: this.cableHeight + (hook - this.cableHeight) * t, wave: 1 - t });
+      if (metersBetween(nose, haul.from) > this.snapReach) { this.release(null); return; }
+      if (t === 1) haul.phase = 'hooked';
+      return;
+    }
+    const along = (distance: number) => offsetPosition(nose, Math.sin(heading) * distance, Math.cos(heading) * distance);
+    const grab = along(5.2);
+    const throwing = haul.phase === 'drop';
+    const t = progress(throwing ? HAUL_DROP_MS : Math.max(HAUL_PULL_MS, metersBetween(nose, haul.from) * 12));
+    const end = along(21);
+    const landed = throwing && t >= 1;
+    const landing = (this.host.map.groundAt(end) ?? alt) + 0.28;
+    const startAltitude = haul.propAltitude ?? alt;
+    const position = throwing ? mix(grab, end, ease(t)) : mix(haul.from, grab, ease(t));
+    const altitude = throwing ? alt + 3.6 + (landing - alt - 3.6) * t * t + Math.sin(t * Math.PI) * 4.5
+      : startAltitude + (alt + 3.6 - startAltitude) * ease(t) + Math.sin(t * Math.PI) * 2;
+    const tip = throwing ? 0.65 + 0.9 * ease(t) : ease(t) * 0.65;
+    if (!this.host.map.world.moveWebProp(prop.key, position, altitude, heading, tip, landed)) { this.release(null); return; }
+    haul.propPlace = { position, altitude, heading, tip };
+    if (!throwing) layer?.setCable({ position, up: altitude - alt + 1.3, wave: 0 });
+    if (landed) this.release(null);
+    else if (!throwing && t >= 1) { haul.phase = 'drop'; haul.at = now; layer?.setCable(null); }
   }
 
   /** The catch's place in the world (so it bumps, is shot at and is seen by others where it is). */
@@ -500,7 +605,7 @@ export class Hauler {
   }
 
   /** Let the catch go, standing at `at` (or where it is), finding its way again from there. */
-  release(at: { position: Position; heading: number } | null) {
+  release(at: { position: Position; heading: number } | null, speed = 0) {
     const haul = this.haul;
     this.haul = null;
     this.host.combatLayer?.setCable(null);
@@ -508,8 +613,12 @@ export class Hauler {
     // off a wall: fall from where we hang; off a train: roll on
     if (this.hangAltitude != null) { this.hangAltitude = null; this.host.fall(); }
     if (this.towed) { this.towed = false; this.towClock = 0; this.towSpeed = 0; }
+    if (haul?.prop && haul.propPlace) {
+      const { position, altitude, heading } = haul.propPlace;
+      this.host.map.world.moveWebProp(haul.prop.key, position, (this.host.map.groundAt(position) ?? altitude) + 0.28, heading, 1.55, true);
+    }
     if (!haul || !haul.id) return;
-    if (at) this.place(haul, at.position, at.heading);
+    if (at) this.place(haul, at.position, at.heading, speed);
     if (haul.kind === 'shared') { this.host.sharedTraffic.hold(null); return; }
     const bot = this.host.trafficBots.find(entry => entry.id === haul.id);
     if (bot) { bot.route = []; bot.routeIndex = 1; bot.repathAt = 0; bot.lastRouteRevision = -1; }

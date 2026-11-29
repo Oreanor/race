@@ -7,14 +7,16 @@ import { PLAYER_HP } from '@/net/protocol';
 import { type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
 import { metersBetween } from './meters.ts';
-import { MECH_ARM_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, mechShotInterval, resolveLoadout } from './mech/MechSpec.ts';
+import { MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, mechShotInterval, resolveLoadout } from './mech/MechSpec.ts';
+import { FIGHTER_ID } from './Fighter.ts';
+import { UFO_ID } from './events/Invasion.ts';
 import { Wanted } from './events/Wanted.ts';
 import type { HudParticipant } from './offers.ts';
 import { TRAFFIC_MARKER_COLORS, WRECK_COSTS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
+export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
 
 /**
  * Cars against cars: who is a target, bumps and rams between them, the hunters' guns, damage
@@ -146,6 +148,7 @@ export class Combat {
 
   hudParticipants(): HudParticipant[] {
     const targetHealth = new Map((this.game.combatLayer?.targetHealth() ?? []).map(target => [target.id, target]));
+    const airborne = [...targetHealth.values()].filter(target => target.id === UFO_ID || target.id.startsWith('fighter-rival-'));
     return [
       {
         id: 'player',
@@ -156,6 +159,7 @@ export class Combat {
         money: Math.floor(this.game.playerMoney),
         wins: this.wins.get('player') ?? 0,
       },
+      ...airborne.map(target => ({ id: target.id, name: target.driver, color: target.color, hp: target.hp, maxHp: target.maxHp, money: NaN, wins: NaN })),
       // other players: their health as they report it; money and wins are their own business
       ...this.game.players.others().map((p) => ({
         id: `net:${p.id}`,
@@ -194,7 +198,7 @@ export class Combat {
    * zero we blow up, stop dead and come back with full health. True when it got us.
    */
   hitByPlayer(name: string, damage: number): boolean {
-    if (!this.game.driving || this.game.mode !== 'roam' || this.game.wanted.fight || this.game.playerHp <= 0) return false;
+    if (!this.game.driving || this.game.mode !== 'roam' || this.game.wanted.fight || this.game.playerHp <= 0 || this.game.evadesProjectiles()) return false;
     this.game.playerHp = Math.max(0, this.game.playerHp - damage);
     this.game.combatLayer?.flashPlayer(160);
     const now = performance.now();
@@ -245,7 +249,10 @@ export class Combat {
       const mech = bot.car.id === MECH_ID ? build : null;
       const arms = mech?.arms;
       const d = metersBetween(bot.position, me);
-      if (d > (arms ? MECH_ARM_RANGE : 70) || d < (arms ? 1 : 3)) continue;
+      const isJet = this.game.car.id === FIGHTER_ID;
+      const ground = isJet ? this.game.map.groundAt(bot.position) : null;
+      const reach = ground == null ? d : Math.hypot(d, this.game.altitude - ground);
+      if (reach > (arms ? MECH_ARM_RANGE : 70) || d < (arms ? 1 : 3)) continue;
       if (!arms) {
         const toMe = Math.atan2((me[0] - bot.position[0]) * Math.cos(me[1] * Math.PI / 180), me[1] - bot.position[1]);
         const off = Math.abs(((toMe - bot.heading) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI);
@@ -257,7 +264,8 @@ export class Combat {
         this.hunterGuns.set(bot.id, gun);
       }
       if (now >= gun.nextBurst && now >= gun.burstUntil) {
-        if (!arms && this.game.collisions.sightBlocked(bot.position, me)) { gun.nextBurst = now + 400; continue; }
+        if (!arms && (ground == null ? this.game.collisions.sightBlocked(bot.position, me)
+          : this.game.map.raycastBuildings(bot.position, ground + 1, me, this.game.altitude + 1.5))) { gun.nextBurst = now + 400; continue; }
         gun.burstUntil = now + 800 + Math.random() * 500;
         gun.nextBurst = gun.burstUntil + (arms ? 700 + Math.random() * 500 : 1100 + Math.random() * 1000);
       }
@@ -287,14 +295,21 @@ export class Combat {
           }
         }
       }
+      if (arms?.weapon === 'flame' && d > MECH_FLAME_RANGE) continue;
+      if (arms?.weapon === 'water') {
+        if (d <= 60) this.game.combatLayer.enemyShot(bot.id, false);
+        continue;
+      }
       const wanted = bot.id === 'wanted';
       const police = bot.id.startsWith('police');
       const baseChance = arms ? Math.max(0.22, 0.82 - d / 250) : Math.max(0.12, Math.min(0.85, 0.8 - d / 90));
       const chance = baseChance / (1 + Math.abs(this.game.vehicle.speed) / 30) * (police ? 1.4 : 1);
       const hit = Math.random() < chance;
-      const secondHit = arms?.weapon === 'laser' ? Math.random() < chance : undefined;
+      const secondHit = arms && arms.weapon !== 'mg' ? Math.random() < chance : undefined;
       if (this.game.combatLayer.enemyShot(bot.id, hit, secondHit) && (hit || secondHit)) {
-        this.damagePlayer(arms ? arms.damage * (Number(hit) + Number(secondHit ?? false)) : wanted ? 11 : police ? 15 : 6);
+        const damage = arms ? arms.damage * (Number(hit) + Number(secondHit ?? false)) : wanted ? 11 : police ? 15 : 6;
+        if (arms?.weapon === 'flame' || arms?.weapon === 'laser') this.damagePlayer(damage);
+        else this.projectileHit(damage);
       }
     }
   }
@@ -303,6 +318,10 @@ export class Combat {
    * Health off our car. In a fight (arena, bounty, chase) zero ends it there; anywhere
    * else at zero we blow up, stop dead and come back with full health.
    */
+  projectileHit(amount: number) {
+    if (!this.game.evadesProjectiles()) this.damagePlayer(amount);
+  }
+
   damagePlayer(amount: number, flash = 220) {
     if (!this.game.driving || amount <= 0 || this.game.playerHp <= 0) return;
     this.game.playerHp = Math.max(0, this.game.playerHp - amount);
