@@ -13,7 +13,7 @@ import type { EventOffer, EventResult, MissionKind } from '../offers.ts';
 import { ARENA_FEE, ARENA_PRIZE, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
 import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_ID } from './Invasion.ts';
 import { Dogfight } from './Dogfight.ts';
-import { Battle, BATTLE_PAINT, BATTLE_PRIZE, BATTLE_UNITS, BATTLE_VIEW_DISTANCE } from './Battle.ts';
+import { airBattleRoute, Battle, BATTLE_PAINT, BATTLE_PRIZE, BATTLE_UNITS, reachesAirBattleGate, type AirBattleGate } from './Battle.ts';
 import { cars } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { SAUCER_ID } from '../Saucer.ts';
@@ -32,6 +32,7 @@ export class Missions {
   invasion: InvasionFlight | null = null;
   dogfight: Dogfight | null = null;
   battle: Battle | null = null;
+  private battleCourse: { gates: AirBattleGate[]; index: number } | null = null;
   private invasionHp = 0;
   private invasionBeamHit = false;
   private invasionMarker: MapMarker | null = null;
@@ -125,6 +126,9 @@ export class Missions {
       altitude: this.missionAltitude(mission.position),
     }));
     const errand = this.errand;
+    const gate = this.nextBattleGate();
+    if (gate) beacons.push({ id: 'battle-air-gate', position: gate.position, altitude: gate.altitude,
+      colors: { pole: '#416eea', glow: '#224bd2', orb: '#dce7ff' } });
     if (this.game.mode === 'race' && this.game.race.course && this.game.race.progress) {
       const passed = this.game.race.progress.passed('player');
       this.game.race.course.checkpoints.forEach((position, index) => {
@@ -404,7 +408,7 @@ export class Missions {
     }
     if (this.dogfight) { this.endDogfight(false); return true; }
     if (this.invasion) { this.endInvasion(false); return true; }
-    if (this.battle) { this.endBattle(false); return true; }
+    if (this.battle || this.battleCourse) { this.endBattle(false); return true; }
     if (this.game.mode === 'arena') { this.endArena(false); return true; }
     if (this.game.mode === 'race') { this.game.race.forfeit(); return true; }
     if (this.game.jobs.taxi.active) {
@@ -635,16 +639,21 @@ export class Missions {
 
   clearAirCombat() {
     this.dogfight = null;
-    if (this.battle) this.game.combatLayer?.setBattlePaint(false);
+    if (this.battle || this.battleCourse) this.game.combatLayer?.setBattlePaint(false);
     this.battle = null;
-    for (const { pin, tip } of this.rivalMarkers.values()) { pin.remove(); tip.element.remove(); }
-    this.rivalMarkers.clear();
+    this.battleCourse = null;
+    this.clearRivalMarkers();
     if (this.invasion) this.game.map.setMinimumViewDistance(0);
     this.invasion = null;
     this.invasionMarker?.remove();
     this.invasionMarker = null;
     this.invasionTip?.element.remove();
     this.invasionTip = null;
+  }
+
+  private clearRivalMarkers() {
+    for (const { pin, tip } of this.rivalMarkers.values()) { pin.remove(); tip.element.remove(); }
+    this.rivalMarkers.clear();
   }
 
   private endInvasion(won: boolean) {
@@ -689,23 +698,42 @@ export class Missions {
   }
 
   private startBattle(id: string) {
-    const { vehicle, playerMaxHp, combatLayer, trafficNetwork } = this.game;
-    const world = this.battleWorld();
-    const player = { position: vehicle.position, altitude: this.game.altitude };
-    const battle = new Battle(player, vehicle.heading, world, (position, bearing) => {
-      const road = trafficNetwork.nearest(position, new Set(), 0, 170);
-      return road ? trafficNetwork.route(road.id, bearing, 17, player.position, performance.now() + 7) : [];
-    });
-    this.battle = battle;
+    const { vehicle, playerMaxHp, combatLayer, map } = this.game;
     this.arenaWinAt = null;
     this.activeMissionId = id;
     this.game.eventOffer = null;
     this.game.onEventOffer(null);
     this.game.mode = 'arena';
     this.game.playerHp = playerMaxHp;
+    const player = { position: vehicle.position, altitude: this.game.altitude };
+    if (this.game.isFighter()) {
+      this.battleCourse = { gates: airBattleRoute(player, vehicle.heading, p => map.groundAt(p, null),
+        p => map.world.roofAt(p[0], p[1], map.exaggeration)), index: 0 };
+    }
     this.hideEventBeacons();
     combatLayer?.setBattlePaint(true);
+    if (this.battleCourse) this.game.say(t('battle.route'), true);
+    else this.spawnBattle(player, vehicle.heading);
+  }
+
+  private nextBattleGate() {
+    const course = this.battleCourse;
+    return !this.battle && course ? course.gates[course.index] : undefined;
+  }
+
+  private spawnBattle(player: { position: Position; altitude: number }, heading: number, stage: number | null = null) {
+    const { trafficNetwork, combatLayer } = this.game;
+    const battle = new Battle(player, heading, this.battleWorld(), (position, bearing) => {
+      const road = trafficNetwork.nearest(position, new Set(), 0, 170);
+      return road ? trafficNetwork.route(road.id, bearing, 17, player.position, performance.now() + 7) : [];
+    }, Math.random, stage);
+    this.battle = battle;
+    this.arenaWinAt = null;
     combatLayer?.setTargets(this.battleTargets(battle));
+    if (stage != null) {
+      this.clearRivalMarkers();
+      this.syncMissionVisuals(false);
+    }
     this.game.say(t(battle.support ? 'battle.rescue' : 'battle.attack'), true);
   }
 
@@ -731,7 +759,18 @@ export class Missions {
     if (!battle.units.some(unit => unit.team === 'red' && alive(unit.id))) {
       this.arenaWinAt ??= battle.time + 1.2;
       battle.time += dt;
-      if (battle.time >= this.arenaWinAt) this.endBattle(true);
+      if (battle.time >= this.arenaWinAt) {
+        const course = this.battleCourse;
+        if (course && course.index + 1 < course.gates.length) {
+          course.index++;
+          this.battle = null;
+          this.arenaWinAt = null;
+          this.clearRivalMarkers();
+          combatLayer.setTargets([]);
+          this.syncMissionVisuals(false);
+          this.game.say(t('battle.next'), true);
+        } else this.endBattle(true);
+      }
       return;
     }
     const player = { position: vehicle.position, altitude: this.game.altitude + (this.game.isMech() ? 3 : this.game.car.id === SAUCER_ID ? 12.5 : 1.3) };
@@ -791,6 +830,12 @@ export class Missions {
   updateEvents(dt = 0) {
     if (!this.game.driving) return;
     if (this.battle) { this.updateBattle(this.battle, dt); return; }
+    if (this.battleCourse) {
+      const gate = this.nextBattleGate();
+      const player = { position: this.game.vehicle.position, altitude: this.game.altitude };
+      if (gate && this.game.fighterAirborne() && reachesAirBattleGate(player, gate)) this.spawnBattle(gate, gate.heading, this.battleCourse.index);
+      return;
+    }
     if (this.dogfight) { this.updateDogfight(this.dogfight, dt); return; }
     if (this.invasion) { this.updateInvasion(this.invasion, dt); return; }
     if (this.game.crime.heist) { this.game.crime.update(); return; }
@@ -1068,6 +1113,25 @@ export class Missions {
       marker.pin.getElement().style.display = alive ? '' : 'none';
       this.game.setMapPinRange(marker.pin, unit.position, alive, height);
       this.game.updateOffscreenMarker(marker.tip, unit.position, alive && unit.team === 'red', name, height);
+    }
+    const gate = this.nextBattleGate();
+    if (gate && this.battleCourse) {
+      const id = 'battle-air-gate';
+      const name = t('battle.checkpoint', { n: this.battleCourse.index + 1, total: this.battleCourse.gates.length });
+      let marker = this.rivalMarkers.get(id);
+      if (!marker) {
+        const pin = newMarker({ element: makeMapLabel('battle-map-marker', name, name, MISSION_COLORS.battle), anchor: 'bottom' })
+          .setLngLat(gate.position).addTo(this.game.map);
+        const tip = makeOffscreenIndicator('focus', name);
+        paintMissionIndicator(tip.element, 'battle');
+        this.game.indicatorLayer().appendChild(tip.element);
+        marker = { pin, tip };
+        this.rivalMarkers.set(id, marker);
+      }
+      const height = onMap ? undefined : gate.altitude;
+      marker.pin.setAltitude(height ?? null);
+      this.game.setMapPinRange(marker.pin, gate.position, true, height);
+      this.game.updateOffscreenMarker(marker.tip, gate.position, true, name, height);
     }
     if (this.invasion && this.invasionMarker) {
       const pose = this.invasion.pose;

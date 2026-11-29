@@ -12,6 +12,7 @@ export type BattleTeam = 'blue' | 'red';
 export const BATTLE_PAINT = { blue: '#2869d8', red: '#c52d27', white: '#f1f4fa' };
 
 type Place = { position: Position; altitude: number };
+export type AirBattleGate = Place & { heading: number };
 export type BattleUnit = Place & {
   id: string; carId: string; team: BattleTeam; heading: number; speed: number;
   pitch: number; roll: number; nextShot: number; nextRocket: number;
@@ -34,6 +35,23 @@ const wrapped = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle));
 const air = (unit: BattleUnit) => unit.carId === FIGHTER_ID;
 const centerUp = (unit: BattleUnit) => air(unit) ? 1.5 : unit.carId === MECH_ID || unit.carId === TANK_ID ? 3.2 : 2.65;
 
+export function airBattleRoute(start: Place, heading: number, terrain: (p: Position) => number | null,
+  rooftop: (p: Position) => number | null): AirBattleGate[] {
+  let position = start.position;
+  return [530, 750, 820].map((distance, index) => {
+    heading += index === 1 ? 0.58 : index === 2 ? -0.82 : 0;
+    position = along(position, heading, distance);
+    const ground = terrain(position) ?? start.altitude - 140;
+    const roof = rooftop(position) ?? ground;
+    const altitude = Math.min(ground + 310, Math.max(ground + 125, roof + 34, start.altitude - 25 + index * 15));
+    return { position, altitude, heading };
+  });
+}
+
+export function reachesAirBattleGate(player: Place, gate: AirBattleGate) {
+  return Math.hypot(metersBetween(player.position, gate.position), player.altitude - gate.altitude) <= 115;
+}
+
 export class Battle {
   readonly units: BattleUnit[] = [];
   readonly support: boolean;
@@ -45,9 +63,10 @@ export class Battle {
   private roadMeter = 0;
 
   constructor(origin: Place, heading: number, world: BattleWorld, buildRoad: (p: Position, h: number) => Position[],
-    private random = Math.random) {
-    const proposal = along(origin.position, heading + (random() - 0.5) * 0.9, 510 + random() * 210);
-    const candidateRoad = random() < 0.48 ? buildRoad(proposal, bearing(proposal, origin.position)) : [];
+    private random = Math.random, private airStage: number | null = null) {
+    const operation = airStage != null;
+    const proposal = along(origin.position, heading + (random() - 0.5) * (operation ? 0.4 : 0.9), (operation ? 370 : 510) + random() * (operation ? 120 : 210));
+    const candidateRoad = !operation && random() < 0.48 ? buildRoad(proposal, bearing(proposal, origin.position)) : [];
     this.road = candidateRoad.length > 2 && metersBetween(candidateRoad[0], origin.position) >= 350 ? candidateRoad : [];
     this.formation = this.road.length ? 'column' : 'wedge';
     this.support = random() < 0.55;
@@ -57,18 +76,22 @@ export class Battle {
     for (const team of teams) {
       const isRed = team === 'red';
       const types = isRed
-        ? [TANK_ID, MECH_ID, SPIDER_ID, random() < 0.5 ? SPIDER_ID : TANK_ID, FIGHTER_ID, FIGHTER_ID]
+        ? [TANK_ID, MECH_ID, SPIDER_ID, airStage === 1 ? FIGHTER_ID : random() < 0.5 ? MECH_ID : TANK_ID, FIGHTER_ID, FIGHTER_ID]
         : [MECH_ID, TANK_ID, SPIDER_ID, FIGHTER_ID];
       const face = this.heading + (isRed ? 0 : Math.PI);
       const base = isRed ? this.center : along(this.center, this.heading, 112, 27);
       types.forEach((carId, i) => {
         const column = isRed && this.formation === 'column';
         const row = Math.floor((i + 1) / 2);
-        const home = { side: column ? 0 : (i % 2 ? -1 : 1) * row * 10.5, forward: column ? -i * 11 : -row * 12 };
+        const home = operation
+          ? { side: [0, -54, 68, -148, 156, 32][i], forward: [0, -34, -57, -78, -124, -236][i] }
+          : { side: column ? 0 : (i % 2 ? -1 : 1) * row * 10.5, forward: column ? -i * 11 : -row * 12 };
         const position = this.openNear(along(base, face, home.forward, home.side), face, world);
         const ground = world.airFloor(position) ?? origin.altitude - 4;
         this.units.push({ id: `battle-${team}-${i}`, team, carId, position, home, heading: face, speed: 0,
-          altitude: carId === FIGHTER_ID ? ground + 51 + (i % 2) * 22 : world.ground(position) ?? ground,
+          altitude: carId === FIGHTER_ID
+            ? operation ? Math.max(ground + 48, origin.altitude + (i - 4) * 34) : ground + 51 + (i % 2) * 22
+            : world.ground(position) ?? ground,
           pitch: 0, roll: 0, aim: null, nextShot: 1 + random(), nextRocket: 4 + random() * 4 });
       });
     }
@@ -125,25 +148,29 @@ export class Battle {
       const distance = metersBetween(unit.position, target.position);
       const desired = bearing(unit.position, target.position);
       if (air(unit)) {
-        const pass = distance < 110 ? 1.45 : 0.23;
-        const yaw = Math.max(-1.2, Math.min(1.2, wrapped(desired + pass - unit.heading) * 1.8));
+        const lane = this.airStage == null ? 0 : Math.sign(unit.home.side) * 0.26 + unit.home.forward * 0.0007;
+        const pass = distance < 110 + Math.abs(unit.home.side) * 0.28 ? 1.45 : 0.23;
+        const yaw = Math.max(-1.2, Math.min(1.2, wrapped(desired + pass + lane - unit.heading) * 1.8));
         unit.heading += yaw * dt;
         unit.speed = 48;
         unit.position = along(unit.position, unit.heading, unit.speed * dt);
         const floor = world.airFloor(unit.position) ?? unit.altitude - 45;
-        const climb = Math.max(-16, Math.min(23, (Math.max(floor + 39, target.altitude + 21) - unit.altitude) * 0.7));
+        const heightLane = this.airStage == null ? 0 : unit.home.side * 0.14;
+        const climb = Math.max(-16, Math.min(23, (Math.max(floor + 39, target.altitude + 21 + heightLane) - unit.altitude) * 0.7));
         unit.altitude += climb * dt;
         unit.pitch += (Math.atan2(climb, unit.speed) - unit.pitch) * Math.min(1, dt * 4);
         unit.roll += (yaw * 0.48 - unit.roll) * Math.min(1, dt * 4);
       } else {
         const onRoad = unit.team === 'red' && this.road.length && this.time < 12;
         const inFormation = unit.team === 'red' && distance > 138;
+        const loose = this.airStage != null;
         const goal = onRoad ? this.roadAt(this.roadMeter + unit.home.forward)
-          : inFormation ? along(this.center, this.heading, unit.home.forward, unit.home.side) : target.position;
+          : inFormation ? along(this.center, this.heading, unit.home.forward, unit.home.side)
+            : loose ? along(target.position, desired + Math.PI, 65 + Math.abs(unit.home.forward) * 0.3, unit.home.side * 0.55) : target.position;
         const wanted = bearing(unit.position, goal);
         const range = metersBetween(unit.position, goal);
         unit.speed = 0;
-        if (range > (onRoad || inFormation ? 2.7 : 69)) {
+        if (range > (onRoad || inFormation ? 2.7 : loose ? 8 : 69)) {
           for (const bend of [0, 0.78, -0.78, 1.57, -1.57]) {
             const h = wanted + bend;
             const speed = unit.carId === MECH_ID ? 7 : 10;

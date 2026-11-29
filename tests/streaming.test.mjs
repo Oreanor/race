@@ -39,7 +39,7 @@ const { Spider, SPIDER_ID } = await import('../src/game/Spider.ts');
 const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_SPEED } = await import('../src/game/Saucer.ts');
 const { cars, GIFT_CARS } = await import('../src/config/vehicle.config.ts');
 const { Hauler, canCable } = await import('../src/game/Hauler.ts');
-const { Battle, BATTLE_UNITS } = await import('../src/game/events/Battle.ts');
+const { airBattleRoute, Battle, BATTLE_UNITS, reachesAirBattleGate } = await import('../src/game/events/Battle.ts');
 const { buildSpider, SpiderRig } = await import('../src/rendering/vehicleLayer/spiderModel.ts');
 const { Dogfight } = await import('../src/game/events/Dogfight.ts');
 const { buildFighter, placeFighterRollPivot, updateFighterJets } = await import('../src/rendering/vehicleLayer/fighterModel.ts');
@@ -776,6 +776,25 @@ test('Battle has tight mixed formations and allied reinforcements that engage re
   assert.equal(mission.missionKinds('01').includes('battle'), false);
 });
 
+test('air Battle has three ordered sectors with dispersed air cover over mixed ground forces', () => {
+  const player = { position: [-8.8, 40.15], altitude: 145 };
+  const world = { ground: () => 0, airFloor: () => 0, clear: () => true };
+  const gates = airBattleRoute(player, 0, () => 0, () => 38);
+  assert.equal(gates.length, 3);
+  for (const [index, gate] of gates.entries()) {
+    assert.ok(!reachesAirBattleGate(index ? gates[index - 1] : player, gate));
+    assert.ok(!reachesAirBattleGate({ position: gate.position, altitude: 0 }, gate));
+    assert.ok(reachesAirBattleGate(gate, gate));
+    const battle = new Battle(gate, gate.heading, world, () => [], () => 0.7, index);
+    const red = battle.units.filter(unit => unit.team === 'red');
+    assert.ok([TANK_ID, MECH_ID, SPIDER_ID, FIGHTER_ID].every(id => red.some(unit => unit.carId === id)));
+    const air = red.filter(unit => unit.carId === FIGHTER_ID);
+    assert.equal(air.length, index === 1 ? 3 : 2);
+    assert.ok(air.every((unit, i) => air.slice(i + 1).every(other =>
+      metersBetween(unit.position, other.position) >= 130 && Math.abs(unit.altitude - other.altitude) >= 30)));
+  }
+});
+
 test('a player saucer lifts with Space and brakes to a stationary hover', () => {
   const saucer = new Saucer(), body = new VehicleController([-8.8, 40.15], 0);
   let altitude = 0;
@@ -826,6 +845,23 @@ test('the saucer camera fits the hull and the beam footprint even at the ceiling
       }
     }
   }
+});
+
+test('the saucer maintains speed and altitude when passing over an entire row of roofs', () => {
+  const origin = [-8.8, 40.15];
+  const saucer = new Saucer(), body = new VehicleController(origin, 0);
+  let altitude = 160;
+  const support = p => {
+    const n = metersBetween(origin, p);
+    return { ground: 0, roof: Math.floor(n / 21) % 2 ? 112 : 154 };
+  };
+  let casts = 0;
+  const blocker = () => { casts++; return true; };
+  for (let i = 0; i < 180; i++) altitude = saucer.step(1 / 60, body, altitude, new Set(['KeyW']), support, blocker);
+  assert.equal(casts, 0);
+  assert.equal(altitude, 160);
+  assert.ok(body.speed > SAUCER_SPEED * 0.98);
+  assert.ok(metersBetween(origin, body.position) > 290);
 });
 
 test('tank pivots on its tracks and its turret retains the laser and rocket mounts', () => {
