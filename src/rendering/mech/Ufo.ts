@@ -1,6 +1,20 @@
 import * as THREE from 'three';
 import { UFO_BEAM_RADIUS, UFO_RADIUS, type UfoPhase } from '@/game/events/Invasion';
 
+export function buildUfoShadow() {
+  const size = 96;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const radius = Math.hypot(2 * (x + 0.5) / size - 1, 2 * (y + 0.5) / size - 1);
+    const value = Math.round(255 * (1 - THREE.MathUtils.smoothstep(radius, 0.72, 1)));
+    data.fill(value, (y * size + x) * 4, (y * size + x + 1) * 4);
+  }
+  const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  texture.magFilter = texture.minFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 function chromeEnvironment() {
   const width = 128, height = 64;
   const pixels = new Uint8Array(width * height * 4);
@@ -97,17 +111,18 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
   });
   return {
     hull, beam, lightning,
-    update(now: number, ground: number, phase: UfoPhase, showTarget = false) {
+    update(now: number, ground: number, phase: UfoPhase, showRing = true) {
       hull.rotation.y = now * 0.00014;
       core.color.setRGB(phase === 'hover' ? 0.6 : 1.6, 1.4 + 0.14 * Math.sin(now * 0.006), 2.6);
-      beam.visible = phase !== 'hover' || showTarget;
+      beam.visible = phase !== 'hover';
       shaft.visible = inner.visible = phase === 'beam';
       const length = Math.max(1, -ground - 12);
       for (const column of [shaft, inner]) { column.position.y = -12; column.scale.y = length; }
       halo.opacity = 0.17 + 0.04 * Math.sin(now * 0.025);
       bright.opacity = 0.32 + 0.08 * Math.sin(now * 0.033);
       ring.position.y = ground + 0.3;
-      ring.material.opacity = phase === 'hover' ? 0.30 : phase === 'charge' ? 0.48 + 0.28 * Math.sin(now * 0.011) : 0.85;
+      ring.visible = showRing;
+      ring.material.opacity = phase === 'charge' ? 0.48 + 0.28 * Math.sin(now * 0.011) : 0.85;
     },
   };
 }

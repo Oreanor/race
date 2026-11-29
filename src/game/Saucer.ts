@@ -6,6 +6,8 @@ export const SAUCER_SPEED = 500 / 3.6;
 export const SAUCER_RADIUS = 50;
 export const SAUCER_HULL_LIFT = 12.5;
 export const SAUCER_CEILING = 350;
+export const SAUCER_LIGHTNING_SPEED = 105;
+export const SAUCER_LIGHTNING_DIAMETER = 10;
 
 export function saucerBeamSurface(terrain: number, roof: number | null, altitude: number) {
   return roof != null && roof <= altitude + 0.3 ? Math.max(terrain, Math.min(altitude, roof)) : terrain;

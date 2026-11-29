@@ -31,12 +31,12 @@ const { Ground } = await import('../src/game/Ground.ts');
 const { Heist } = await import('../src/game/crime/Heist.ts');
 const { Race } = await import('../src/game/events/Race.ts');
 const { Missions } = await import('../src/game/events/Missions.ts');
-const { InvasionFlight, UFO_BEAM_RADIUS, UFO_HP, UFO_RADIUS, intersectUfo } = await import('../src/game/events/Invasion.ts');
-const { buildUfo } = await import('../src/rendering/mech/Ufo.ts');
+const { advanceLightning, InvasionFlight, UFO_BEAM_RADIUS, UFO_HP, UFO_RADIUS, intersectUfo } = await import('../src/game/events/Invasion.ts');
+const { buildUfo, buildUfoShadow } = await import('../src/rendering/mech/Ufo.ts');
 const { Rockets } = await import('../src/rendering/mech/Rockets.ts');
 const { Fighter, FIGHTER_CEILING, FIGHTER_ID, FIGHTER_ROLL_AXIS, TAKEOFF_SPEED, fighterCameraPitch } = await import('../src/game/Fighter.ts');
 const { Spider, SPIDER_ID } = await import('../src/game/Spider.ts');
-const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_SPEED } = await import('../src/game/Saucer.ts');
+const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, SAUCER_SPEED } = await import('../src/game/Saucer.ts');
 const { cars, GIFT_CARS } = await import('../src/config/vehicle.config.ts');
 const { Hauler, canCable } = await import('../src/game/Hauler.ts');
 const { airBattleRoute, Battle, BATTLE_UNITS, reachesAirBattleGate } = await import('../src/game/events/Battle.ts');
@@ -847,6 +847,21 @@ test('the saucer camera fits the hull and the beam footprint even at the ceiling
   }
 });
 
+test('the shared saucer shadow is transparent at every corner', () => {
+  const texture = buildUfoShadow();
+  const { width, height, data } = texture.image;
+  const shadow = (x, y) => data[(y * width + x) * 4 + 1];
+  assert.equal(shadow(width / 2, height / 2), 255);
+  for (const [x, y] of [[0, 0], [width - 1, 0], [0, height - 1], [width - 1, height - 1]]) assert.equal(shadow(x, y), 0);
+  texture.dispose();
+  const saucer = buildUfo();
+  saucer.update(100, -80, 'beam', false);
+  assert.equal(saucer.beam.visible, true);
+  assert.ok(saucer.beam.children.filter(part => part.visible).every(part => part.geometry.type === 'CylinderGeometry'));
+  saucer.update(200, -80, 'hover', false);
+  assert.equal(saucer.beam.visible, false);
+});
+
 test('the saucer maintains speed and altitude when passing over an entire row of roofs', () => {
   const origin = [-8.8, 40.15];
   const saucer = new Saucer(), body = new VehicleController(origin, 0);
@@ -862,6 +877,20 @@ test('the saucer maintains speed and altitude when passing over an entire row of
   assert.equal(altitude, 160);
   assert.ok(body.speed > SAUCER_SPEED * 0.98);
   assert.ok(metersBetween(origin, body.position) > 290);
+});
+
+test('player lightning cruises at nearly rocket speed with the larger visible core', () => {
+  const origin = [-8.8, 40.15];
+  const target = { position: offsetPosition(origin, 0, 300), altitude: 40 };
+  const ball = { position: origin, altitude: 40, diameter: SAUCER_LIGHTNING_DIAMETER,
+    age: 0, velocity: { e: 0, n: 81, u: 0 }, phase: 0, target, coasting: false };
+  for (let i = 0; i < 20; i++) {
+    ball.age += 0.05;
+    Object.assign(ball, advanceLightning(ball, target, 0.05, SAUCER_LIGHTNING_SPEED));
+  }
+  assert.equal(ball.diameter, 10);
+  assert.ok(metersBetween(origin, ball.position) > 90);
+  assert.ok(Math.hypot(ball.velocity.e, ball.velocity.n, ball.velocity.u) > 100);
 });
 
 test('tank pivots on its tracks and its turret retains the laser and rocket mounts', () => {

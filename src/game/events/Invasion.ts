@@ -21,7 +21,7 @@ export function lightningDistance(ball: VecTarget, target: VecTarget) {
   return Math.hypot(east, north, target.altitude - ball.altitude);
 }
 
-export function advanceLightning(ball: BallLightning, target: VecTarget, dt: number) {
+export function advanceLightning(ball: BallLightning, target: VecTarget, dt: number, cruise = 29) {
   const { east, north } = eastNorth(ball.position, target.position);
   const up = target.altitude - ball.altitude;
   const distance = Math.hypot(east, north, up) || 1;
@@ -30,9 +30,9 @@ export function advanceLightning(ball: BallLightning, target: VecTarget, dt: num
     const side = Math.sin(ball.age * 3.4 + ball.phase) * 9 * weave;
     const horizontal = Math.hypot(east, north) || 1;
     const turn = 1 - Math.exp(-dt * 2);
-    ball.velocity.e += (east / distance * 29 + north / horizontal * side - ball.velocity.e) * turn;
-    ball.velocity.n += (north / distance * 29 - east / horizontal * side - ball.velocity.n) * turn;
-    ball.velocity.u += (up / distance * 29 + Math.sin(ball.age * 2.7 + ball.phase) * 4 * weave - ball.velocity.u) * turn;
+    ball.velocity.e += (east / distance * cruise + north / horizontal * side - ball.velocity.e) * turn;
+    ball.velocity.n += (north / distance * cruise - east / horizontal * side - ball.velocity.n) * turn;
+    ball.velocity.u += (up / distance * cruise + Math.sin(ball.age * 2.7 + ball.phase) * 4 * weave - ball.velocity.u) * turn;
   }
   return {
     position: offsetPosition(ball.position, ball.velocity.e * dt, ball.velocity.n * dt),

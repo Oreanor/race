@@ -13,10 +13,10 @@ import { BATMOBILE_ID, MISSION_COLORS } from '@/game/tuning';
 import { advanceLightning, intersectUfo, lightningDistance, ufoHullDistance, UFO_BEAM_RADIUS, UFO_HP, UFO_ID, UFO_RADIUS, type BallLightning } from '@/game/events/Invasion';
 import { FIGHTER_GUN_RANGE, FIGHTER_ID, FIGHTER_ROLL_AXIS, fighterHitRay, ROCKET_DOUBLE_CLICK_MS } from '@/game/Fighter';
 import { SPIDER_ID } from '@/game/Spider';
-import { SAUCER_HULL_LIFT, SAUCER_ID, saucerBeamSurface } from '@/game/Saucer';
+import { SAUCER_HULL_LIFT, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, saucerBeamSurface } from '@/game/Saucer';
 import { metersBetween } from '@/game/meters';
 import { buildSpider, SpiderRig } from './vehicleLayer/spiderModel.ts';
-import { buildUfo } from './mech/Ufo.ts';
+import { buildUfo, buildUfoShadow } from './mech/Ufo.ts';
 import { BATTLE_PAINT } from '@/game/events/Battle';
 import { buildFighterShadow, placeFighterRollPivot, updateFighterJets } from './vehicleLayer/fighterModel.ts';
 
@@ -712,6 +712,7 @@ export function vehicleLayer(
           mine.body.add(model);
           applyBeaconPower(model, false); // other players' police lights stay off
           if (typeof model.userData.width === 'number') shadowScale(mine.shadow, spec.car.length, model.userData.width);
+          if (spec.car.id === SAUCER_ID) (mine.shadow.material as THREE.MeshBasicMaterial).alphaMap = ufoShadow ??= buildUfoShadow();
           map?.triggerRepaint();
         }).catch((error: unknown) => console.error(`Failed to load player car ${spec.car.path}`, error));
       }
@@ -824,18 +825,7 @@ export function vehicleLayer(
         target.ufoModel = model;
         target.loaded = true;
         shadowScale(target.shadow, UFO_RADIUS * 2, UFO_RADIUS * 2);
-        if (!ufoShadow) {
-          const size = 96, data = new Uint8Array(size * size * 4);
-          for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-            const radius = Math.hypot(2 * (x + 0.5) / size - 1, 2 * (y + 0.5) / size - 1);
-            const value = Math.round(255 * (1 - THREE.MathUtils.smoothstep(radius, 0.72, 1)));
-            data.fill(value, (y * size + x) * 4, (y * size + x + 1) * 4);
-          }
-          ufoShadow = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-          ufoShadow.magFilter = ufoShadow.minFilter = THREE.LinearFilter;
-          ufoShadow.needsUpdate = true;
-        }
-        (target.shadow.material as THREE.MeshBasicMaterial).alphaMap = ufoShadow;
+        (target.shadow.material as THREE.MeshBasicMaterial).alphaMap = ufoShadow ??= buildUfoShadow();
         return;
       }
       const accent = spec.battle ? BATTLE_PAINT.white : undefined;
@@ -1572,8 +1562,9 @@ export function vehicleLayer(
     const length = Math.hypot(horizontal, goal.altitude - alt) || 1;
     const origin = offsetPosition(here, d.east / (horizontal || 1) * Math.min(10, horizontal * 0.25),
       d.north / (horizontal || 1) * Math.min(10, horizontal * 0.25));
-    playerLightning.push({ position: origin, altitude: alt + 1, diameter: 5 * (1 + Math.random()), age: 0, lock,
-      velocity: { e: d.east / length * 24, n: d.north / length * 24, u: (goal.altitude - alt) / length * 24 },
+    const launchSpeed = SAUCER_LIGHTNING_SPEED * 0.77;
+    playerLightning.push({ position: origin, altitude: alt + 1, diameter: SAUCER_LIGHTNING_DIAMETER * (1 + Math.random()), age: 0, lock,
+      velocity: { e: d.east / length * launchSpeed, n: d.north / length * launchSpeed, u: (goal.altitude - alt) / length * launchSpeed },
       phase: Math.random() * Math.PI * 2, target: goal, coasting: false });
     lightningReload = now + 450;
     shotHandler('launch');
@@ -1586,7 +1577,7 @@ export function vehicleLayer(
     const roof = map.world.roofAt(here[0], here[1], map.exaggeration);
     const surface = saucerBeamSurface(terrain, roof, carAlt);
     const beam = firing && carAlt - surface > 0.65;
-    saucer.update(now, surface - carAlt - SAUCER_HULL_LIFT, beam ? 'beam' : firing ? 'charge' : 'hover', true);
+    saucer.update(now, surface - carAlt - SAUCER_HULL_LIFT, beam ? 'beam' : 'hover', false);
     if (beam && now - lastSaucerStrike >= 680) {
       lastSaucerStrike = now;
       strikeUfo(here, terrain, carAlt + 1, UFO_BEAM_RADIUS, true);
@@ -1598,7 +1589,7 @@ export function vehicleLayer(
       const target = locked && !locked.destroyed ? saucerTarget(locked) : ball.target;
       const distance = lightningDistance(ball, target);
       if (locked?.fighter && ball.age > 6) ball.coasting = true;
-      const next = advanceLightning(ball, target, dt);
+      const next = advanceLightning(ball, target, dt, SAUCER_LIGHTNING_SPEED);
       const wall = map.raycastBuildings(ball.position, ball.altitude, next.position, next.altitude);
       const floor = map.groundAt(next.position, next.altitude);
       const d = eastNorth(target.position, next.position);
@@ -1878,7 +1869,8 @@ export function vehicleLayer(
     if (typeof model.userData.width === 'number') carWidth = model.userData.width;
     const plane = currentCar.id === FIGHTER_ID;
     const shadowMat = playerShadow.material as THREE.MeshBasicMaterial;
-    shadowMat.alphaMap = plane ? (fighterShadow ??= buildFighterShadow()) : shadowTexture;
+    shadowMat.alphaMap = plane ? (fighterShadow ??= buildFighterShadow())
+      : currentCar.id === SAUCER_ID ? (ufoShadow ??= buildUfoShadow()) : shadowTexture;
     if (plane) shadowScale(playerShadow, 16, 11.4);
     else shadowScale(playerShadow, currentCar.length, carWidth);
     map?.triggerRepaint();
