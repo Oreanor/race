@@ -36,7 +36,7 @@ const { buildUfo, buildUfoShadow } = await import('../src/rendering/mech/Ufo.ts'
 const { Rockets } = await import('../src/rendering/mech/Rockets.ts');
 const { Fighter, FIGHTER_CEILING, FIGHTER_ID, FIGHTER_ROLL_AXIS, TAKEOFF_SPEED, fighterCameraPitch } = await import('../src/game/Fighter.ts');
 const { Spider, SPIDER_ID } = await import('../src/game/Spider.ts');
-const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, SAUCER_SPEED } = await import('../src/game/Saucer.ts');
+const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, SAUCER_SPEED, saucerSpawnAltitude } = await import('../src/game/Saucer.ts');
 const { cars, GIFT_CARS } = await import('../src/config/vehicle.config.ts');
 const { Hauler, canCable } = await import('../src/game/Hauler.ts');
 const { airBattleRoute, Battle, BATTLE_UNITS, reachesAirBattleGate } = await import('../src/game/events/Battle.ts');
@@ -608,6 +608,9 @@ test('the invasion saucer is 100 metres across and raids independently of the pl
   const ufo = buildUfo();
   const bounds = new THREE.Box3().setFromObject(ufo.hull);
   assert.ok(Math.abs(bounds.max.x - bounds.min.x - UFO_RADIUS * 2) < 0.01);
+  const smoothShells = ufo.hull.children.filter(part => part.geometry?.type === 'LatheGeometry');
+  assert.ok(smoothShells.length >= 5 && smoothShells.every(part => part.geometry.parameters.segments >= 96));
+  assert.ok(smoothShells.filter(part => part.material.envMap).every(part => part.material.flatShading === false));
   const hit = intersectUfo({ e: 0, n: -250, u: 74 }, { e: 0, n: 1, u: 0 }, { e: 0, n: 0, u: 74 });
   assert.ok(Math.abs(hit - 200) < 1e-6);
   const beamStarts = [];
@@ -877,6 +880,18 @@ test('the saucer maintains speed and altitude when passing over an entire row of
   assert.equal(altitude, 160);
   assert.ok(body.speed > SAUCER_SPEED * 0.98);
   assert.ok(metersBetween(origin, body.position) > 290);
+});
+
+test('a saucer starts airborne with clearance over the tallest nearby roof', () => {
+  const saucer = new Saucer();
+  const ground = 27;
+  assert.equal(saucerSpawnAltitude(ground, [28, 52]), 92);
+  const altitude = saucerSpawnAltitude(ground, [73, 235, 127]);
+  assert.equal(altitude, 251);
+  saucer.reset(ground, altitude);
+  assert.equal(saucer.airborne, true);
+  const body = new VehicleController([-8.8, 40.15], 0);
+  assert.equal(saucer.step(1 / 60, body, altitude, new Set(), () => ({ ground, roof: 235 })), altitude);
 });
 
 test('player lightning cruises at nearly rocket speed with the larger visible core', () => {

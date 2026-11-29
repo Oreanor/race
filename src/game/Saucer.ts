@@ -13,6 +13,12 @@ export function saucerBeamSurface(terrain: number, roof: number | null, altitude
   return roof != null && roof <= altitude + 0.3 ? Math.max(terrain, Math.min(altitude, roof)) : terrain;
 }
 
+export function saucerSpawnAltitude(ground: number, roofs: Iterable<number>) {
+  let altitude = ground + 65;
+  for (const roof of roofs) altitude = Math.max(altitude, roof + 16);
+  return altitude;
+}
+
 export class Saucer {
   private lift = 0;
   private vertical = 0;
@@ -22,9 +28,10 @@ export class Saucer {
   private nextLiftCommand = 1;
   get airborne() { return this.lift > 0.25; }
 
-  reset() {
-    this.lift = this.vertical = 0;
-    this.ground = null;
+  reset(ground: number | null = null, altitude = ground ?? 0) {
+    this.lift = ground == null ? 0 : Math.max(0, altitude - ground);
+    this.vertical = 0;
+    this.ground = ground;
     this.spaceHeld = false;
     this.liftCommand = this.nextLiftCommand = 1;
   }

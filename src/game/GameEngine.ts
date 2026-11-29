@@ -7,7 +7,7 @@ import { WaterCollisionController, type MapFeature } from './WaterCollisionContr
 import { Fighter, FIGHTER_GUN_RANGE, FIGHTER_ID, fighterCameraPitch, ROCKET_DOUBLE_CLICK_MS } from './Fighter.ts';
 import { BATTLE_VIEW_DISTANCE } from './events/Battle.ts';
 import { Spider, SPIDER_ID, SPIDER_WEB_RANGE } from './Spider.ts';
-import { Saucer, SAUCER_ID } from './Saucer.ts';
+import { Saucer, SAUCER_ID, saucerSpawnAltitude } from './Saucer.ts';
 import { INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_RADIUS } from './events/Invasion.ts';
 import { saucerCamera } from '@/world3d/map/camera';
 import { mapConfig, cars as carsConfig, carPrice, GIFT_CARS, STARTING_CASH, type City, type Car, vehicleConfig } from '@/config/vehicle.config';
@@ -790,6 +790,7 @@ export class GameEngine {
       this.vehicle.speed = 0;
     }
     this.car = car;
+    if (prev !== car.id && this.driving && this.isSaucer()) this.spawnSaucer();
     this.fuel.changeSpec(car.fuel);
     this.combatLayer?.setCar(car);
     this.onSpecialVehicleChange(prev, car.id);
@@ -1340,7 +1341,6 @@ export class GameEngine {
     this.ground.plunge = null;
     if (this.car?.id === FIGHTER_ID) this.resetFighter();
     if (this.car?.id === SPIDER_ID) this.spider.reset();
-    if (this.car?.id === SAUCER_ID) this.resetSaucer();
     this.ground.wheelTargets.ready = false;
     this.modelPitch = 0;
     this.modelRoll = 0;
@@ -1348,6 +1348,7 @@ export class GameEngine {
       const ground = this.map.groundAt(this.vehicle.position);
       if (ground != null) this.altitude = ground;
     }
+    if (this.car?.id === SAUCER_ID) this.spawnSaucer();
     // Commit the view in the same frame as the car. The UI is still paused
     // until React closes its modal; leaving the old camera here would let the
     // next streamer frame immediately evict the destination we just prepared.
@@ -1364,7 +1365,8 @@ export class GameEngine {
     const zoom = zoomForDistance(this.distance, this.vehicle.position[1]);
     const ahead = lookAheadFor(zoom, this.vehicle.position[1]);
     const center = offsetPosition(this.vehicle.position, Math.sin(this.vehicle.heading) * ahead, Math.cos(this.vehicle.heading) * ahead);
-    this.map.jumpTo({ center, zoom, pitch: this.pitch, bearing: this.bearing, elevation: this.altitude });
+    this.map.jumpTo({ center, zoom, pitch: this.pitch, bearing: this.bearing, elevation: this.altitude,
+      ...(this.car?.id === SAUCER_ID ? this.saucerViewAt(this.vehicle.position, this.altitude) : {}) });
     this.map.setFocusCar(this.vehicle.position, this.altitude, this.vehicle.heading, 0);
   }
 
@@ -1723,6 +1725,7 @@ export class GameEngine {
     }
     // Disable map interactivity while driving
     this.map.setInteractive({ pan: false, rotate: false });
+    if (starting && this.isSaucer()) this.spawnSaucer();
     if (starting && approach) {
       // Boot already warmed the ring. Keep upload work out of the fly-in, but
       // animate from the actual visible view instead of skipping its first half.
@@ -1753,6 +1756,7 @@ export class GameEngine {
         pitch: this.pitch,
         bearing: this.bearing,
         elevation: this.altitude,
+        ...(this.isSaucer() ? this.saucerViewAt(this.vehicle.position, this.altitude) : {}),
       });
       this.feed.bootBurstUntil = 0;
     }
@@ -1874,6 +1878,7 @@ export class GameEngine {
     const raw = this.approachElapsed / this.approachMs;
     const view = cameraTransition(this.approachFrom, {
       center: look, zoom, pitch: this.pitch, bearing: this.bearing, elevation: this.altitude,
+      ...(this.car?.id === SAUCER_ID ? this.saucerViewAt(this.renderVehicle.position, this.altitude) : {}),
     }, raw);
     this.map.setStreamCalm(true);
     this.map.setScreenStream(false);
@@ -1900,13 +1905,32 @@ export class GameEngine {
     this.flightDrawAltitude = null;
   }
 
-  private resetSaucer() {
-    this.saucer.reset();
+  private resetSaucer(ground: number | null = null) {
+    this.saucer.reset(ground, this.altitude);
     this.saucerPreviousAltitude = this.altitude;
     this.saucerCameraGround = null;
     this.flightDrawAltitude = null;
     this.fighterStreamAt = 0;
     this.map.setFlightStream(null);
+  }
+
+  private spawnSaucer() {
+    const at = this.vehicle.position;
+    const ground = this.map.groundAt(at, null) ?? this.map.waterLevelAt(at) ?? 0;
+    const nearby = this.map.world.buildingsNear(at, UFO_RADIUS + 10, this.map.exaggeration);
+    this.altitude = saucerSpawnAltitude(ground, nearby.map(building => building.crest + building.roof.peak));
+    this.resetSaucer(ground);
+    this.flightDrawAltitude = this.altitude;
+    this.saucerCameraGround = ground;
+  }
+
+  private saucerViewAt(center: Position, altitude: number, dt?: number) {
+    const ground = this.map.groundAt(center, null) ?? this.map.waterLevelAt(center) ?? this.saucerCameraGround ?? altitude;
+    const last = this.saucerCameraGround ?? ground;
+    // A passing roof stops the beam higher without pulling the camera up with it.
+    this.saucerCameraGround = dt == null ? ground : Math.min(ground + 8, last + (ground - last) * (1 - Math.exp(-dt * 2.4)));
+    return { center, ...saucerCamera(center[1], altitude, this.saucerCameraGround,
+      UFO_RADIUS, UFO_BEAM_RADIUS, this.map.viewSize(), Math.sqrt(this.distance / cameraConfig.distance)) };
   }
 
   private stepSaucer(dt: number, keys: ReadonlySet<string>) {
@@ -2163,16 +2187,7 @@ export class GameEngine {
       const bearingRad = this.bearing * Math.PI / 180;
       const here = this.renderVehicle.position;
       const drawAltitude = this.isFighter() || this.isSaucer() ? this.flightDrawAltitude ?? this.altitude : this.altitude;
-      let saucerView: ReturnType<typeof saucerCamera> | null = null;
-      if (this.isSaucer()) {
-        const ground = this.map.groundAt(here, null) ?? this.map.waterLevelAt(here) ?? this.saucerCameraGround ?? drawAltitude;
-        const last = this.saucerCameraGround ?? ground;
-        // Keep the whole beam in view through roof/street transitions. The roof
-        // stops the beam higher in this same frame without moving the camera.
-        this.saucerCameraGround = Math.min(ground + 8, last + (ground - last) * (1 - Math.exp(-dt * 2.4)));
-        saucerView = saucerCamera(here[1], drawAltitude, this.saucerCameraGround,
-          UFO_RADIUS, UFO_BEAM_RADIUS, this.map.viewSize(), Math.sqrt(this.distance / cameraConfig.distance));
-      }
+      const saucerView = this.isSaucer() ? this.saucerViewAt(here, drawAltitude, dt) : null;
       const zoom = saucerView?.zoom ?? zoomForDistance(chaseDistance, here[1]);
       const ahead = saucerView ? 0 : lookAheadFor(zoom, here[1]);
       let center: [number, number] = offsetPosition(here, Math.sin(bearingRad) * ahead, Math.cos(bearingRad) * ahead);

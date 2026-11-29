@@ -16,18 +16,18 @@ export function buildUfoShadow() {
 }
 
 function chromeEnvironment() {
-  const width = 128, height = 64;
+  const width = 256, height = 128;
   const pixels = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const v = y / (height - 1), u = x / width;
-    const sky = THREE.MathUtils.smoothstep(v, 0.46, 0.62);
-    const horizon = Math.exp(-((v - 0.53) ** 2) * 640);
-    const cloud = Math.pow(Math.max(0, Math.cos((u - 0.23) * Math.PI * 2)), 14) * Math.exp(-((v - 0.78) ** 2) * 48);
-    const ground = (0.5 + 0.5 * Math.sin(u * 42)) * (1 - sky);
+    const sky = THREE.MathUtils.smoothstep(v, 0.40, 0.77);
+    const horizon = Math.exp(-((v - 0.53) ** 2) * 310);
+    const cloud = Math.pow(Math.max(0, Math.cos((u - 0.23) * Math.PI * 2)), 9) * Math.exp(-((v - 0.75) ** 2) * 65);
+    const bounce = (0.5 + 0.5 * Math.cos((u + 0.15) * Math.PI * 2)) * Math.exp(-((v - 0.23) ** 2) * 29);
     const i = (y * width + x) * 4;
-    pixels[i] = Math.min(255, 46 + 86 * sky + 100 * horizon + 105 * cloud + ground * 30);
-    pixels[i + 1] = Math.min(255, 52 + 117 * sky + 90 * horizon + 88 * cloud + ground * 34);
-    pixels[i + 2] = Math.min(255, 54 + 163 * sky + 76 * horizon + 68 * cloud + ground * 21);
+    pixels[i] = Math.min(255, 35 + 96 * sky + 125 * horizon + 126 * cloud + bounce * 40);
+    pixels[i + 1] = Math.min(255, 44 + 123 * sky + 112 * horizon + 111 * cloud + bounce * 42);
+    pixels[i + 2] = Math.min(255, 58 + 168 * sky + 105 * horizon + 100 * cloud + bounce * 29);
     pixels[i + 3] = 255;
   }
   const texture = new THREE.DataTexture(pixels, width, height);
@@ -42,33 +42,30 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
   const hull = new THREE.Group();
   const envMap = chromeEnvironment();
   const chrome = (color: string, reflectivity: number) => new THREE.MeshPhongMaterial({
-    color, envMap, combine: THREE.MixOperation, reflectivity, shininess: 125, specular: '#f6faff', flatShading: true,
+    color, envMap, combine: THREE.MixOperation, reflectivity, shininess: 180, specular: '#f6faff',
   });
-  const metal = chrome(paint?.accent ?? '#bccad3', paint ? 0.34 : 0.92);
-  const trim = chrome(paint?.primary ?? '#697982', paint ? 0.27 : 0.74);
-  const dark = chrome('#334751', 0.48);
+  const metal = chrome(paint?.accent ?? '#d5dfe9', paint ? 0.34 : 0.94);
+  const trim = chrome(paint?.primary ?? '#97a7b5', paint ? 0.27 : 0.83);
+  const dark = chrome('#465d6d', 0.67);
   const core = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.85, 1.45, 2.4) });
   const stripe = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.44, 0.97, 1.85) });
-  const band = (top: number, bottom: number, low: number, high: number, material: THREE.Material) => {
-    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(top, bottom, high - low, 20), material);
-    mesh.position.y = (high + low) / 2;
-    hull.add(mesh);
+  const sweep = (shape: [number, number][], material: THREE.Material) => {
+    const curve = new THREE.CatmullRomCurve3(shape.map(([radius, y]) => new THREE.Vector3(radius, y, 0)));
+    const profile = curve.getPoints((shape.length - 1) * 7).map(p => new THREE.Vector2(THREE.MathUtils.clamp(p.x, 0, UFO_RADIUS), p.y));
+    hull.add(new THREE.Mesh(new THREE.LatheGeometry(profile, 112), material));
   };
-  band(UFO_RADIUS, 33, -6, -1, trim);
-  band(UFO_RADIUS, UFO_RADIUS, -1, 1, paint ? trim : dark);
-  band(22, UFO_RADIUS, 1, 9, metal);
-  band(14, 22, 9, 12.5, dark);
-  band(9, 14, 12.5, 13, metal);
-  band(30, 22, -9.5, -6, dark);
-  band(17, 15, -11.5, -9.5, trim);
-  band(15, 11, -12.5, -11.5, core);
-  band(8, 10, 13, 14, stripe);
+  sweep([[0, -12.5], [10.5, -12.5], [13.7, -12.1], [15.1, -11.2]], core);
+  sweep([[15.1, -11.2], [18, -10.9], [26, -8.9], [34, -6.5], [44, -3.8], [49.8, -1.5]], dark);
+  sweep([[49.8, -1.5], [50, -0.9], [50, 0.45], [49.65, 1.25]], trim);
+  sweep([[49.65, 1.25], [48, 2.6], [43, 4.8], [35, 7.1], [25, 9.8], [21, 11.35]], metal);
+  sweep([[21, 11.35], [18, 12.7], [13.5, 13.75], [8, 14.25], [0, 14.4]], paint ? metal : trim);
+  sweep([[7.7, 14.3], [6.8, 14.4], [0, 14.41]], stripe);
 
-  const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(4.8, 1.25, 0.7), stripe, 20);
+  const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(3.2, 0.76, 0.53), stripe, 32);
   const lamp = new THREE.Object3D();
   for (let i = 0; i < lamps.count; i++) {
     const angle = (i + 0.5) * Math.PI * 2 / lamps.count;
-    lamp.position.set(Math.sin(angle) * 36.3, -4.7, Math.cos(angle) * 36.3);
+    lamp.position.set(Math.sin(angle) * 47.1, -1.65, Math.cos(angle) * 47.1);
     lamp.rotation.set(0.26, angle, 0, 'YXZ');
     lamp.updateMatrix();
     lamps.setMatrixAt(i, lamp.matrix);
