@@ -20,14 +20,15 @@ function chromeEnvironment() {
   const pixels = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const v = y / (height - 1), u = x / width;
-    const sky = THREE.MathUtils.smoothstep(v, 0.40, 0.77);
-    const horizon = Math.exp(-((v - 0.53) ** 2) * 310);
-    const cloud = Math.pow(Math.max(0, Math.cos((u - 0.23) * Math.PI * 2)), 9) * Math.exp(-((v - 0.75) ** 2) * 65);
-    const bounce = (0.5 + 0.5 * Math.cos((u + 0.15) * Math.PI * 2)) * Math.exp(-((v - 0.23) ** 2) * 29);
+    const sky = THREE.MathUtils.smoothstep(v, 0.48, 0.68);
+    const skyline = Math.exp(-((v - 0.507) ** 2) * 710);
+    const highlight = Math.pow(Math.max(0, Math.cos((u - 0.23) * Math.PI * 2)), 16) * Math.exp(-((v - 0.74) ** 2) * 70);
+    const bounce = (0.5 + 0.5 * Math.cos((u + 0.15) * Math.PI * 2)) * Math.exp(-((v - 0.23) ** 2) * 44);
+    const value = 31 + 170 * sky + 115 * skyline + 191 * highlight + 62 * bounce;
     const i = (y * width + x) * 4;
-    pixels[i] = Math.min(255, 35 + 96 * sky + 125 * horizon + 126 * cloud + bounce * 40);
-    pixels[i + 1] = Math.min(255, 44 + 123 * sky + 112 * horizon + 111 * cloud + bounce * 42);
-    pixels[i + 2] = Math.min(255, 58 + 168 * sky + 105 * horizon + 100 * cloud + bounce * 29);
+    pixels[i] = Math.min(255, value);
+    pixels[i + 1] = Math.min(255, value + 2 * sky);
+    pixels[i + 2] = Math.min(255, value + 4 * sky);
     pixels[i + 3] = 255;
   }
   const texture = new THREE.DataTexture(pixels, width, height);
@@ -41,17 +42,20 @@ function chromeEnvironment() {
 export function buildUfo(paint?: { primary: string; accent: string }) {
   const hull = new THREE.Group();
   const envMap = chromeEnvironment();
-  const chrome = (color: string, reflectivity: number) => new THREE.MeshPhongMaterial({
-    color, envMap, combine: THREE.MixOperation, reflectivity, shininess: 180, specular: '#f6faff',
+  const chrome = (color: string, roughness: number, metalness = 0.98) => new THREE.MeshStandardMaterial({
+    color, envMap, envMapIntensity: 1.36, roughness, metalness,
   });
-  const metal = chrome(paint?.accent ?? '#d5dfe9', paint ? 0.34 : 0.94);
-  const trim = chrome(paint?.primary ?? '#97a7b5', paint ? 0.27 : 0.83);
-  const dark = chrome('#465d6d', 0.67);
-  const core = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.85, 1.45, 2.4) });
-  const stripe = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.44, 0.97, 1.85) });
-  const sweep = (shape: [number, number][], material: THREE.Material) => {
+  const metal = chrome(paint?.accent ?? '#d6d7d9', paint ? 0.30 : 0.16, paint ? 0.72 : 0.98);
+  const trim = chrome(paint?.primary ?? '#a9abad', paint ? 0.31 : 0.24, paint ? 0.72 : 0.98);
+  const dark = chrome('#5d6165', 0.29);
+  const core = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.85, 1.45, 2.4), toneMapped: false });
+  const stripe = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.42, 1.17, 2.3), toneMapped: false });
+  const spill = new THREE.MeshBasicMaterial({
+    color: '#74d7ff', transparent: true, opacity: 0.26, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+  });
+  const sweep = (shape: [number, number][], material: THREE.Material, spillWidth = 0) => {
     const curve = new THREE.CatmullRomCurve3(shape.map(([radius, y]) => new THREE.Vector3(radius, y, 0)));
-    const profile = curve.getPoints((shape.length - 1) * 7).map(p => new THREE.Vector2(THREE.MathUtils.clamp(p.x, 0, UFO_RADIUS), p.y));
+    const profile = curve.getPoints((shape.length - 1) * 7).map(p => new THREE.Vector2(THREE.MathUtils.clamp(p.x, 0, UFO_RADIUS + spillWidth), p.y));
     hull.add(new THREE.Mesh(new THREE.LatheGeometry(profile, 112), material));
   };
   sweep([[0, -12.5], [10.5, -12.5], [13.7, -12.1], [15.1, -11.2]], core);
@@ -59,7 +63,10 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
   sweep([[49.8, -1.5], [50, -0.9], [50, 0.45], [49.65, 1.25]], trim);
   sweep([[49.65, 1.25], [48, 2.6], [43, 4.8], [35, 7.1], [25, 9.8], [21, 11.35]], metal);
   sweep([[21, 11.35], [18, 12.7], [13.5, 13.75], [8, 14.25], [0, 14.4]], paint ? metal : trim);
-  sweep([[7.7, 14.3], [6.8, 14.4], [0, 14.41]], stripe);
+  sweep([[7.7, 14.38], [6.8, 14.48], [0, 14.49]], stripe);
+  sweep([[49.99, -0.95], [50.08, -0.74], [50.11, -0.56], [50, -0.40]], stripe, 0.12);
+  sweep([[50, -1.40], [50.15, -0.87], [50.18, -0.46], [50, 0.02]], spill, 0.2);
+  sweep([[8.12, 14.23], [7.8, 14.43], [6.9, 14.50]], spill);
 
   const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(3.2, 0.76, 0.53), stripe, 32);
   const lamp = new THREE.Object3D();
@@ -111,6 +118,9 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
     update(now: number, ground: number, phase: UfoPhase, showRing = true) {
       hull.rotation.y = now * 0.00014;
       core.color.setRGB(phase === 'hover' ? 0.6 : 1.6, 1.4 + 0.14 * Math.sin(now * 0.006), 2.6);
+      const lightPower = 1 + 0.12 * Math.sin(now * 0.0035);
+      stripe.color.setRGB(0.43 * lightPower, 1.17 * lightPower, 2.3 * lightPower);
+      spill.opacity = 0.25 * lightPower;
       beam.visible = phase !== 'hover';
       shaft.visible = inner.visible = phase === 'beam';
       const length = Math.max(1, -ground - 12);

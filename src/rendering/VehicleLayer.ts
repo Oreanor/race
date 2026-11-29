@@ -918,11 +918,13 @@ export function vehicleLayer(
     const roof = top != null && Math.abs(top - approx) < 4.2 ? top : null;
     const flat = roof ?? (top == null && floor != null && Math.abs(floor - approx) < 5 ? floor : null);
     const flatContact = flat == null ? null : { position: p, altitude: flat, normal: new THREE.Vector3(0, 1, 0) };
-    if (slope < 0.15) return flatContact;
-    const e = Math.sin(facing), n = Math.cos(facing);
+    const incline = Math.abs(slope);
+    if (incline < 0.15) return flatContact;
+    const inward = facing + (slope < 0 ? Math.PI : 0);
+    const e = Math.sin(inward), n = Math.cos(inward);
     const from = offsetPosition(p, -e * 6.5, -n * 6.5), to = offsetPosition(p, e * 4.8, n * 4.8);
     let hit = map.world.raycastBuildings(from, approx, to, approx, map.exaggeration);
-    if (!hit && slope > 0.55) {
+    if (!hit && incline > 0.55) {
       const rim = offsetPosition(p, e * 1.6, n * 1.6);
       for (const direction of [-1, 1]) {
         const edge = offsetPosition(rim, n * direction * 4.4, -e * direction * 4.4);
@@ -932,7 +934,7 @@ export function vehicleLayer(
       }
     }
     if (!hit || hit.normal[1] !== 0 || metersBetween(p, hit.point) > 5) return flatContact;
-    if (roof != null && Math.abs(roof - approx) < 0.3 && slope < 1.25) return flatContact;
+    if (roof != null && Math.abs(roof - approx) < 0.3 && incline < 1.25) return flatContact;
     return { position: hit.point, altitude: hit.altitude, normal: new THREE.Vector3(...hit.normal) };
   }
 

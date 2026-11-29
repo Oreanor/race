@@ -606,11 +606,14 @@ test('the invasion saucer is 100 metres across and raids independently of the pl
   }
   assert.equal(UFO_HP, 10_000);
   const ufo = buildUfo();
-  const bounds = new THREE.Box3().setFromObject(ufo.hull);
+  const bounds = new THREE.Box3();
+  for (const part of ufo.hull.children) if (part.material?.envMap) bounds.expandByObject(part);
   assert.ok(Math.abs(bounds.max.x - bounds.min.x - UFO_RADIUS * 2) < 0.01);
   const smoothShells = ufo.hull.children.filter(part => part.geometry?.type === 'LatheGeometry');
   assert.ok(smoothShells.length >= 5 && smoothShells.every(part => part.geometry.parameters.segments >= 96));
   assert.ok(smoothShells.filter(part => part.material.envMap).every(part => part.material.flatShading === false));
+  assert.ok(smoothShells.some(part => part.material.metalness > 0.9 && part.material.roughness < 0.2));
+  assert.ok(smoothShells.some(part => part.material.blending === THREE.AdditiveBlending && part.material.toneMapped === false));
   const hit = intersectUfo({ e: 0, n: -250, u: 74 }, { e: 0, n: 1, u: 0 }, { e: 0, n: 0, u: 74 });
   assert.ok(Math.abs(hit - 200) < 1e-6);
   const beamStarts = [];
@@ -661,6 +664,32 @@ test('the spider climbs a facade, backs down, and crosses the lip onto the roof'
   assert.ok(Math.abs(alt - 32.12) < 0.01);
 });
 
+test('a spider can descend from a roof nose first or rear first and pause on the wall', () => {
+  const origin = [-8.8, 40.15], roofHeight = 32;
+  const wallLat = origin[1];
+  const roof = p => p[1] >= wallLat ? roofHeight : null;
+  const world = {
+    ground: () => 0, roof,
+    wall: (from, to, altitude) => from[1] < wallLat && to[1] >= wallLat && altitude < roofHeight
+      ? { point: [from[0], wallLat], altitude, normal: [0, 0, -1] } : null,
+  };
+  for (const [key, heading, sign] of [['KeyW', 180, -1], ['KeyS', 0, 1]]) {
+    const spider = new Spider();
+    const body = new VehicleController(offsetPosition(origin, 0, 2.7), heading);
+    let height = roofHeight + 0.12;
+    for (let i = 0; i < 73; i++) height = spider.step(1 / 60, body, height, new Set([key]), world);
+    assert.ok(spider.climbing && body.position[1] < wallLat);
+    assert.ok(height < roofHeight - 1.2 && height > 15);
+    assert.ok(Math.abs(spider.pitch - sign * Math.PI / 2) < 0.03);
+    const holding = height;
+    for (let i = 0; i < 60; i++) height = spider.step(1 / 60, body, height, new Set(), world);
+    assert.equal(height, holding);
+    const reverse = key === 'KeyW' ? 'KeyS' : 'KeyW';
+    for (let i = 0; i < 80; i++) height = spider.step(1 / 60, body, height, new Set([reverse]), world);
+    assert.ok(body.position[1] > wallLat && Math.abs(height - (roofHeight + 0.12)) < 0.02);
+  }
+});
+
 test('six spider feet support the body independently of its two repaintable guns', () => {
   const model = buildSpider('#27a1d5');
   assert.equal(model.legData.length, 6);
@@ -693,6 +722,25 @@ test('spider toes find the rim of a narrow roof instead of folding underneath', 
     assert.ok(Math.abs(toe.y) < 0.005);
     assert.ok(Math.abs(toe.x) >= 1.7 && Math.abs(toe.x) <= 2.01);
   }
+});
+
+test('the outer front spider foot keeps finding the wall edge during a diagonal climb', () => {
+  const origin = [-8.8, 40.15];
+  const rim = offsetPosition(origin, 2, 0)[0];
+  const model = buildSpider('#d93632');
+  const rig = new SpiderRig(model);
+  const plane = offsetPosition(origin, 0, 1.1)[1];
+  const facade = (p, altitude) => p[0] <= rim
+    ? { position: [p[0], plane], altitude, normal: new THREE.Vector3(0, 0, -1) } : null;
+  const front = model.legData[0];
+  let contacts = 0;
+  for (let i = 0; i < 65; i++) {
+    rig.update(1 / 60, offsetPosition(origin, i * 0.027, 0), 0, 60 + i * 0.095, Math.PI / 2, facade, null);
+    const toe = new THREE.Vector3(0, front.spike.scale.y / 2, 0).applyQuaternion(front.spike.quaternion).add(front.spike.position);
+    if (Math.abs(toe.z - 1.1) < 0.03) contacts++;
+    assert.ok(toe.z > -0.02, 'the leading foot moves to an available site instead of dragging underneath');
+  }
+  assert.ok(contacts > 17, 'the toe regularly settles at the facade');
 });
 
 test('space crouches and jumps sideways from the ground, or releases a webbed wall', () => {

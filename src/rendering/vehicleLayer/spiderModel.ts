@@ -6,7 +6,7 @@ import { SPIDER_BODY_DROP } from '../../game/Spider.ts';
 
 type Contact = { position: Position; altitude: number; normal: THREE.Vector3; unsupported?: boolean };
 type Footing = (position: Position, altitude: number, heading: number, pitch: number) => Contact | null;
-type Foot = { planted: Contact; from: Contact; target: Contact; t: number };
+type Foot = { planted: Contact; from: Contact; target: Contact; t: number; duration: number };
 const UP = new THREE.Vector3(0, 1, 0);
 const GUN_LENGTH = 2.65;
 const stance = [
@@ -130,6 +130,7 @@ export class SpiderRig {
   private crouch = 0;
   private lean = 0;
   private shift = 0;
+  private time = 0;
   constructor(readonly model: ReturnType<typeof buildSpider>) {}
 
   muzzle(index: number, heading: number) {
@@ -145,7 +146,9 @@ export class SpiderRig {
 
   update(dt: number, here: Position, heading: number, altitude: number, pitch: number, ground: Footing,
     aim: { position: Position; altitude: number } | null, motion = { crouch: 0, airborne: false }) {
-    this.pitch += (pitch - this.pitch) * (1 - Math.exp(-dt * 12));
+    this.time += dt;
+    const reset = !this.origin || metersBetween(this.origin, here) > 30 || Math.abs(this.originUp - altitude) > 18;
+    this.pitch = reset ? pitch : this.pitch + (pitch - this.pitch) * (1 - Math.exp(-dt * 12));
     this.crouch += (motion.crouch - this.crouch) * (1 - Math.exp(-dt * 25));
     const { hull, guns, legData } = this.model;
     const stanceRotation = new THREE.Euler(-this.pitch, 0, 0);
@@ -158,13 +161,19 @@ export class SpiderRig {
       return new THREE.Vector3(north * s - east * c, up - altitude, east * s + north * c);
     };
     const toWorld = (point: THREE.Vector3) => offsetPosition(here, -c * point.x + s * point.z, s * point.x + c * point.z) as Position;
+    const localNormal = (normal: THREE.Vector3) => new THREE.Vector3(normal.z * s - normal.x * c, normal.y, normal.z * c + normal.x * s);
+    const hips = legData.map(leg => leg.hip.clone().applyEuler(hull.rotation).add(hull.position));
     const fallbackNormal = new THREE.Vector3(-s * Math.sin(this.pitch), Math.cos(this.pitch), -c * Math.sin(this.pitch));
-    const find = (leg: typeof legData[number], lead: number) => {
-      const home = leg.home.clone();
-      home.z += lead;
+    const find = (i: number, lead: THREE.Vector3) => {
+      const leg = legData[i];
+      const home = leg.home.clone().add(lead);
+      home.x = leg.side * Math.max(2, leg.side * home.x);
       const probe = (local: THREE.Vector3) => {
         const point = local.clone().applyEuler(stanceRotation);
-        return ground(toWorld(point), altitude + point.y, heading, this.pitch);
+        const contact = ground(toWorld(point), altitude + point.y, heading, this.pitch);
+        if (!contact) return null;
+        const ankle = toLocal(contact.position, contact.altitude).addScaledVector(localNormal(contact.normal), 0.56);
+        return ankle.distanceTo(hips[i]) <= leg.thigh + leg.shin - 0.36 ? contact : null;
       };
       const direct = probe(home);
       if (direct) return direct;
@@ -173,56 +182,69 @@ export class SpiderRig {
       const inner = new THREE.Vector3(leg.side * 0.24, 0, leg.hip.z);
       let best: Contact | null = null;
       let nearest = Infinity;
-      for (const turn of [0, 1.35, -1.35]) {
+      for (const turn of [0, 1.7, -1.7, 3.1, -3.1]) {
         const end = home.clone();
         end.z += turn;
         const start = inner.clone();
-        start.z += turn * 0.45;
-        let contact = probe(start);
+        start.z += turn * 0.7;
+        const edge = probe(end);
+        let contact = edge ?? probe(start);
         if (!contact) continue;
-        let good = 0, bad = 1;
-        for (let i = 0; i < 5; i++) {
-          const k = (good + bad) / 2;
-          const sampled = probe(start.clone().lerp(end, k));
-          if (sampled) { good = k; contact = sampled; } else bad = k;
+        if (!edge) {
+          let good = 0, bad = 1;
+          for (let step = 0; step < 5; step++) {
+            const k = (good + bad) / 2;
+            const sampled = probe(start.clone().lerp(end, k));
+            if (sampled) { good = k; contact = sampled; } else bad = k;
+          }
         }
-        const error = toLocal(contact.position, contact.altitude).distanceTo(home);
+        const error = toLocal(contact.position, contact.altitude).distanceTo(home.clone().applyEuler(stanceRotation));
         if (error < nearest) { nearest = error; best = contact; }
       }
       return best;
     };
+    const zero = new THREE.Vector3();
     const homes = legData.map(leg => leg.home.clone().applyEuler(stanceRotation));
-    if (!motion.airborne && (!this.origin || metersBetween(this.origin, here) > 30 || Math.abs(this.originUp - altitude) > 18)) {
-      this.pitch = pitch;
+    if (!motion.airborne && reset) {
       this.feet = legData.map((leg, i) => {
-        const contact = find(leg, 0) ?? { position: toWorld(homes[i]), altitude: altitude + homes[i].y, normal: fallbackNormal, unsupported: true };
-        return { planted: contact, from: contact, target: contact, t: 1 };
+        const contact = find(i, zero) ?? { position: toWorld(homes[i]), altitude: altitude + homes[i].y, normal: fallbackNormal, unsupported: true };
+        return { planted: contact, from: contact, target: contact, t: 1, duration: 0.2 };
       });
     }
-    const move = this.origin ? toLocal(this.origin, this.originUp).applyAxisAngle(new THREE.Vector3(1, 0, 0), this.pitch).z : 0;
+    const lead = this.origin && !reset
+      ? toLocal(this.origin, this.originUp).applyAxisAngle(new THREE.Vector3(1, 0, 0), this.pitch).multiplyScalar(-0.18 / Math.max(dt, 0.01))
+      : new THREE.Vector3();
+    lead.y = 0;
+    lead.x = THREE.MathUtils.clamp(lead.x, -1.3, 1.3);
+    lead.z = THREE.MathUtils.clamp(lead.z, -1.8, 2.1);
     this.origin = [...here];
     this.originUp = altitude;
     this.retry -= dt;
-    if (!motion.airborne && this.retry <= 0 && this.feet.every(foot => foot.t >= 1)) {
-      const lead = THREE.MathUtils.clamp(-move / Math.max(dt, 0.01) * 0.18, -1.8, 2.2);
-      const errors = this.feet.map((foot, index) => foot.planted.unsupported ? 99
-        : toLocal(foot.planted.position, foot.planted.altitude).distanceTo(homes[index]));
-      const groupError = (group: number) => Math.max(...errors.filter((_, i) => legData[i].group === group));
-      const launching = groupError(this.tripod) > 1.48 ? this.tripod : 1 - this.tripod;
-      if (groupError(launching) > 1.48) {
-        for (let i = 0; i < this.feet.length; i++) {
-          const leg = legData[i], foot = this.feet[i];
-          if (leg.group !== launching) continue;
-          const target = find(leg, lead) ?? find(leg, 0);
-          if (!target || toLocal(target.position, target.altitude).distanceTo(leg.hip.clone().applyEuler(hull.rotation).add(hull.position)) > leg.thigh + leg.shin - 0.15) continue;
-          if (!foot.planted.unsupported && Math.hypot(metersBetween(foot.planted.position, target.position), foot.planted.altitude - target.altitude) < 0.38) continue;
-          foot.from = foot.planted;
-          foot.target = target;
-          foot.t = 0;
-        }
-        this.tripod = 1 - launching;
-        this.retry = 0.08;
+    const inFlight = this.feet.filter(foot => foot.t < 1).length;
+    if (!motion.airborne && this.retry <= 0 && inFlight < 3) {
+      const available = this.feet.map((foot, i) => {
+        const leg = legData[i];
+        const at = toLocal(foot.planted.position, foot.planted.altitude);
+        const reach = at.clone().addScaledVector(localNormal(foot.planted.normal), 0.56).distanceTo(hips[i]);
+        const urgent = foot.planted.unsupported || reach >= leg.thigh + leg.shin - 1.05;
+        return { foot, i, urgent, lag: at.distanceTo(homes[i]), group: leg.group };
+      }).filter(candidate => candidate.foot.t >= 1 && (candidate.urgent || candidate.lag > 1.48))
+        .sort((a, b) => Number(b.urgent) - Number(a.urgent) || b.lag - a.lag);
+      const group = available.some(entry => entry.group === this.tripod) ? this.tripod : 1 - this.tripod;
+      let moved = 0;
+      for (const { foot, i, urgent, group: footGroup } of available) {
+        if (inFlight + moved >= 3) break;
+        if (!urgent && (inFlight || footGroup !== group)) continue;
+        const target = find(i, lead) ?? find(i, zero);
+        if (!target || !foot.planted.unsupported && Math.hypot(metersBetween(foot.planted.position, target.position), foot.planted.altitude - target.altitude) < 0.34) continue;
+        foot.from = foot.planted;
+        foot.target = target;
+        foot.t = 0;
+        foot.duration = urgent ? 0.135 : 0.19;
+        moved++;
       }
+      if (moved) this.tripod = 1 - group;
+      this.retry = 0.04;
     }
     if (motion.airborne) {
       this.origin = null;
@@ -238,16 +260,17 @@ export class SpiderRig {
     for (let i = 0; !motion.airborne && i < this.feet.length; i++) {
       const foot = this.feet[i];
       const leg = legData[i];
-      const normalAt = foot.target.normal;
-      const normal = new THREE.Vector3(normalAt.z * s - normalAt.x * c, normalAt.y, normalAt.z * c + normalAt.x * s);
-      foot.t = Math.min(1, foot.t + dt / 0.21);
+      const normal = localNormal(foot.target.normal);
+      foot.t = Math.min(1, foot.t + dt / foot.duration);
       if (foot.t >= 1) foot.planted = foot.target;
       const q = foot.t * foot.t * (3 - 2 * foot.t);
       const target = toLocal(foot.target.position, foot.target.altitude);
-      const hip = leg.hip.clone().applyEuler(hull.rotation).add(hull.position);
+      const hip = hips[i];
       const folded = leg.home.clone();
-      folded.x *= 0.67;
-      folded.y = 1.25;
+      const searching = this.time * 10 + i * 1.3;
+      folded.x *= 0.72 + Math.sin(searching) * 0.08;
+      folded.y = 0.8 + 0.24 * Math.cos(searching);
+      folded.z += Math.sin(searching * 0.8) * 0.62;
       folded.applyEuler(stanceRotation);
       const reached = !foot.target.unsupported && target.clone().addScaledVector(normal, 0.56).distanceTo(hip) < leg.thigh + leg.shin;
       if (!reached) {
