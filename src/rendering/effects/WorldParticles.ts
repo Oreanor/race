@@ -668,8 +668,11 @@ export class WorldParticles {
     }
   }
 
-  /** Car explosion: fireball, flying embers, a ground shockwave and rising black smoke. */
-  explosion(here: Position, at: Enu, size: number, now: number, major = true) {
+  /**
+   * Car explosion: fireball, flying embers, a ground shockwave and rising black smoke.
+   * `ring`: the shockwave flat on the ground (not for a blast on a wall).
+   */
+  explosion(here: Position, at: Enu, size: number, now: number, major = true, ring = major) {
     this.add(here, at, { kind: 'flash', ve: 0, vn: 0, vu: 0, life: 120, size0: 2.2 * size, size1: 3.6 * size, drag: 0, gravity: 0, stretch: 0 }, now);
     const balls = major ? 9 : 4;
     for (let i = 0; i < balls; i++) {
@@ -689,7 +692,7 @@ export class WorldParticles {
           life: rand(700, 1300), size0: rand(0.07, 0.12), size1: 0.04, drag: 0.8, gravity: 9.8, stretch: 0.03,
         }, now);
       }
-      this.add(here, { e: at.e, n: at.n, u: Math.max(0.05, at.u - 0.6) }, { kind: 'ring', ve: 0, vn: 0, vu: 0, life: 420, size0: 1.2 * size, size1: 9 * size, drag: 0, gravity: 0, stretch: 0 }, now);
+      if (ring) this.add(here, { e: at.e, n: at.n, u: Math.max(0.05, at.u - 0.6) }, { kind: 'ring', ve: 0, vn: 0, vu: 0, life: 420, size0: 1.2 * size, size1: 9 * size, drag: 0, gravity: 0, stretch: 0 }, now);
     }
     const puffs = major ? 7 : 3;
     for (let i = 0; i < puffs; i++) {
@@ -728,12 +731,46 @@ export class WorldParticles {
    * smoke that hangs in the air where it was left, so the flight draws a trail.
    * `dir` is the way the rocket flies (unit).
    */
-  rocketTrail(here: Position, at: Enu, dir: Enu, now: number) {
+  rocketTrail(here: Position, at: Enu, dir: Enu, now: number, smoke = true) {
     this.add(here, at, { kind: 'flame', ve: -dir.e * 6, vn: -dir.n * 6, vu: -dir.u * 6, life: rand(40, 70), size0: rand(0.28, 0.38), size1: 0.12, drag: 4, gravity: 0, stretch: 0.03 }, now);
+    // the smoke: every other frame is enough (bigger puffs, gone sooner) — a salvo of eighteen
+    // laid ~900 puffs at once and the frame rate felt it
+    if (!smoke) return;
     this.add(here, { e: at.e + rand(-0.06, 0.06), n: at.n + rand(-0.06, 0.06), u: at.u + rand(-0.06, 0.06) }, {
       kind: 'smoke', tint: [0.4, 0.4, 0.39], ve: rand(-0.3, 0.3) - dir.e * 0.8, vn: rand(-0.3, 0.3) - dir.n * 0.8, vu: rand(0.1, 0.5),
-      life: rand(1600, 2600), size0: rand(0.3, 0.45), size1: rand(1.6, 2.4), drag: 1.4, gravity: -0.15, stretch: 0,
+      life: rand(1100, 1700), size0: rand(0.45, 0.6), size1: rand(1.8, 2.5), drag: 1.4, gravity: -0.15, stretch: 0,
     }, now);
+  }
+
+  /**
+   * Something heavy coming down off its jets (`strength` 0…1): a wide ring of dust rolling out
+   * low over the ground, a cloud rising in the middle, and grit thrown up.
+   */
+  landingDust(here: Position, at: Enu, strength: number, now: number, surface: Surface = 'paved') {
+    const s = Math.max(0.3, Math.min(1, strength));
+    const colors = SURFACE_FX[surface];
+    const ring = Math.round(14 + 14 * s);
+    for (let i = 0; i < ring; i++) {
+      const a = (i / ring) * Math.PI * 2 + rand(0, 0.3);
+      const out = rand(4, 9) * s;
+      this.add(here, { e: at.e + Math.cos(a) * 1.5, n: at.n + Math.sin(a) * 1.5, u: at.u + 0.15 }, {
+        kind: 'dust', tint: colors.dust, ve: Math.cos(a) * out, vn: Math.sin(a) * out, vu: rand(0.3, 1.2),
+        life: rand(1600, 2600), size0: rand(0.9, 1.3), size1: rand(2.6, 3.8) * (0.6 + 0.4 * s), drag: 1.8, gravity: -0.15, stretch: 0,
+      }, now);
+    }
+    for (let i = 0; i < Math.round(5 + 5 * s); i++) {
+      this.add(here, { e: at.e + rand(-1.2, 1.2), n: at.n + rand(-1.2, 1.2), u: at.u + rand(0.2, 0.8) }, {
+        kind: 'dust', tint: colors.dust, ve: rand(-0.6, 0.6), vn: rand(-0.6, 0.6), vu: rand(1.2, 2.6) * s,
+        life: rand(2000, 3200), size0: rand(1.2, 1.8), size1: rand(3.5, 5) * (0.6 + 0.4 * s), drag: 1.2, gravity: -0.2, stretch: 0,
+      }, now);
+    }
+    for (let i = 0; i < Math.round(10 + 14 * s); i++) {
+      const a = Math.random() * Math.PI * 2, out = rand(2, 7) * s;
+      this.add(here, { e: at.e + Math.cos(a) * 1.2, n: at.n + Math.sin(a) * 1.2, u: at.u + 0.2 }, {
+        kind: 'grit', tint: colors.grit, ve: Math.cos(a) * out, vn: Math.sin(a) * out, vu: rand(2, 6) * s,
+        life: rand(500, 1000), size0: rand(0.04, 0.08), size1: 0.02, drag: 1, gravity: 9.8, stretch: 0.02,
+      }, now);
+    }
   }
 
   /** A mech's foot coming down: a ring of dust thrown out low round the sole. */
@@ -749,15 +786,15 @@ export class WorldParticles {
     }
   }
 
-  /** Black smoke pouring out of a burning window (slightly outward + up). Kept light for FPS. */
+  /** Thick black smoke rolling out of a burning window: out a little, then up the wall, billowing. */
   windowSmoke(here: Position, at: Enu, outward: { e: number; n: number }, now: number) {
-    this.add(here, { e: at.e + rand(-0.1, 0.1), n: at.n + rand(-0.1, 0.1), u: at.u + rand(0, 0.1) }, {
+    this.add(here, { e: at.e + outward.e * 0.3 + rand(-0.15, 0.15), n: at.n + outward.n * 0.3 + rand(-0.15, 0.15), u: at.u + rand(0, 0.2) }, {
       kind: 'smoke', tint: [0.03, 0.028, 0.025],
-      ve: outward.e * rand(0.3, 0.7) + rand(-0.15, 0.15),
-      vn: outward.n * rand(0.3, 0.7) + rand(-0.15, 0.15),
-      vu: rand(1.4, 2.4),
-      life: rand(1400, 2200), size0: rand(0.3, 0.45), size1: rand(1.0, 1.5),
-      drag: 0.3, gravity: -0.4, stretch: 0,
+      ve: outward.e * rand(0.6, 1.1) + rand(-0.2, 0.2),
+      vn: outward.n * rand(0.6, 1.1) + rand(-0.2, 0.2),
+      vu: rand(2.0, 3.2),
+      life: rand(2400, 3400), size0: rand(0.55, 0.75), size1: rand(2.0, 2.8),
+      drag: 0.35, gravity: -0.5, stretch: 0,
     }, now);
   }
 

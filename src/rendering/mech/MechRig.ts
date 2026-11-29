@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Gait, type GaitBody, type GaitMode } from '@/game/mech/legIK';
+import { standHeight } from '@/game/mech/MechSpec';
 import type { FocusLamps } from '@/world3d/map/ThreeMap';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import { eastNorth } from '../vehicleLayer/geo.ts';
@@ -14,6 +15,7 @@ const TELEPORT_M = 25;
 
 const scratch = new THREE.Vector3();
 const scratchQ = new THREE.Quaternion();
+const wreckPartBounds = new THREE.Box3();
 
 /**
  * An object's matrix in the layer's own frame (metres round the body), not the world's:
@@ -40,6 +42,8 @@ export class MechRig {
   private gait: Gait | null = null;
   private anchor: Position | null = null;
   private last: { e: number; n: number } | null = null;
+  private motion = { e: 0, n: 0 };
+  private motionTime = 0;
   /** where the cabin faces, as a heading (rad from north): it holds it while the legs turn */
   private cabinHeading: number | null = null;
   private armPitch = 0;
@@ -61,6 +65,7 @@ export class MechRig {
   launching = false;
   /** the lamps' height over the body's ground, the cabin's facing: for the world's headlights */
   private lampUp = 5;
+  private collapseStart?: { hips: THREE.Vector3; rotation: THREE.Euler; feet: THREE.Vector3[]; footRotation: THREE.Euler[] };
 
   constructor(model: MechModel) {
     this.model = model;
@@ -72,6 +77,41 @@ export class MechRig {
   /** the guns' kick: arm 0 left, 1 right */
   kick(arm: number) { this.recoil[arm] = 1; }
 
+  /** The hips drop and the knees fold before the whole chassis tips over. */
+  collapse(amount: number, side: number) {
+    const { pelvis, legs, build: { chassis } } = this.model;
+    const start = this.collapseStart ??= {
+      hips: pelvis.position.clone(), rotation: pelvis.rotation.clone(),
+      feet: legs.map((leg) => leg.foot.position.clone()),
+      footRotation: legs.map((leg) => leg.foot.rotation.clone()),
+    };
+    pelvis.position.copy(start.hips).lerp(new THREE.Vector3(side * 0.24, standHeight(chassis) * 0.48, 0.15), amount);
+    pelvis.rotation.set(start.rotation.x * (1 - amount) + 0.24 * amount, start.rotation.y * (1 - amount), start.rotation.z * (1 - amount) - side * 0.15 * amount);
+    pelvis.updateMatrix();
+    legs.forEach((leg, i) => {
+      const x = (i === 0 ? 1 : -1) * chassis.hipWidth / 2;
+      const hip = new THREE.Vector3(x, 0, 0).applyMatrix4(pelvis.matrix);
+      const near = Math.sign(x) === side;
+      const ankle = start.feet[i].clone().lerp(new THREE.Vector3(x * 1.12, chassis.ankle, near ? 0.3 : -0.45), amount);
+      const rotation = start.footRotation[i];
+      poseLeg(leg, chassis, hip, ankle, -rotation.y * (1 - amount), -rotation.x * (1 - amount), rotation.z * (1 - amount));
+    });
+  }
+
+  /** Lowest point of the collapsed frame, excluding the lamp cones and exhaust. */
+  wreckFloor() {
+    this.model.root.updateWorldMatrix(true, true);
+    let lowest = Infinity;
+    this.model.root.traverse((part) => {
+      if (!(part instanceof THREE.Mesh) || part.userData.beacon) return;
+      if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
+      if (!part.geometry.boundingBox) return;
+      wreckPartBounds.copy(part.geometry.boundingBox).applyMatrix4(part.matrixWorld);
+      lowest = Math.min(lowest, wreckPartBounds.min.y);
+    });
+    return lowest;
+  }
+
   /** how far the cabin still has to turn to face the aim (rad) */
   aimError = 0;
 
@@ -79,7 +119,7 @@ export class MechRig {
     dt: number, here: Position, heading: number, carAlt: number, speed: number,
     groundAt: (point: Position, hint: number) => number | null,
     aim: { position: Position; altitude: number } | null,
-    jets: { boost: number; up: number; night: number } = { boost: 0, up: 0, night: 0 },
+    jets: { boost: number; up: number; night: number; strafe?: number } = { boost: 0, up: 0, night: 0 },
   ) {
     const { model } = this;
     const c = model.build.chassis;
@@ -94,19 +134,39 @@ export class MechRig {
     const anchor = this.anchor;
     // where the ground is not in yet, the body's own height (never a foot at sea level)
     const ground = (e: number, n: number) => groundAt(offsetPosition(anchor, e, n), carAlt) ?? carAlt;
-    const body: GaitBody = { e: at.east, n: at.north, heading, ve: Math.sin(heading) * speed, vn: Math.cos(heading) * speed };
-    if (!this.gait) this.gait = new Gait(c, body, ground);
-    else if (this.last && Math.hypot(body.e - this.last.e, body.n - this.last.n) > TELEPORT_M) this.gait.reset(body, ground);
-    this.last = { e: body.e, n: body.n };
-    const gait = this.gait;
     // up on the jets (clear of the ground): legs tucked; pushed along by them: feet slide
     const under = groundAt(here, carAlt) ?? carAlt;
     const mode: GaitMode = carAlt - under > 0.8 ? 'air' : jets.boost > 0.15 || Math.abs(speed) > c.speed * 1.25 ? 'skate' : 'walk';
+    const de = this.last ? at.east - this.last.e : 0;
+    const dn = this.last ? at.north - this.last.n : 0;
+    const displacement = Math.hypot(de, dn);
+    const teleported = displacement > TELEPORT_M;
+    this.motionTime += dt;
+    // A collision can move the chassis sideways while the drive speed is zero.
+    // Bots can also share the same physics pose across two render frames.
+    if (teleported) {
+      this.motion = { e: 0, n: 0 };
+      this.motionTime = 0;
+    } else if (displacement > 0.001 && dt > 0) {
+      const elapsed = this.motion.e || this.motion.n ? this.motionTime : dt;
+      this.motion = { e: de / elapsed, n: dn / elapsed };
+      this.motionTime = 0;
+    } else if (this.motionTime > 0.05) {
+      this.motion = { e: 0, n: 0 };
+      this.motionTime = 0;
+    }
+    this.last = { e: at.east, n: at.north };
+    const pace = Math.hypot(this.motion.e, this.motion.n);
+    const scale = mode === 'walk' && pace > c.speed * 1.5 ? c.speed * 1.5 / pace : 1;
+    const body: GaitBody = { e: at.east, n: at.north, heading, ve: this.motion.e * scale, vn: this.motion.n * scale };
+    if (!this.gait) this.gait = new Gait(c, body, ground);
+    else if (teleported || (mode === 'walk' && displacement > c.stride)) this.gait.reset(body, ground);
+    const gait = this.gait;
     gait.update(dt, body, ground, mode, carAlt);
     this.stomp = null;
     if (gait.landed != null) {
       const foot = gait.feet[gait.landed];
-      const strength = Math.min(1, 0.4 + Math.abs(speed) / 8);
+      const strength = Math.min(1, 0.4 + pace / 8);
       this.stomp = { position: offsetPosition(anchor, foot.e, foot.n), altitude: foot.u, strength };
       // each footfall: the body sinks into it a touch and comes back up
       this.squatSpeed = Math.max(this.squatSpeed, 0.35 + 0.35 * strength);
@@ -140,6 +200,9 @@ export class MechRig {
     // the back-pack jets: swung back to push, down to lift; flames as long as the thrust
     for (const jet of model.jets) {
       jet.pivot.rotation.x = (1 - jets.up) * 1.35;
+      // sliding sideways: the bells swing to blow the other way (right slide, blast to the left: +x)
+      const side = Math.max(-1, Math.min(1, (jets.strafe ?? 0) / (c.speed * 1.8)));
+      jet.pivot.rotation.z += (side * 0.85 - jet.pivot.rotation.z) * (1 - Math.exp(-dt * 8));
       const on = jets.boost > 0.03;
       jet.flame.visible = jet.core.visible = on;
       if (on) {

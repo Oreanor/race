@@ -1,19 +1,20 @@
 import { MARKER_PIN_METERS, nameIndicator } from './hud/indicators.ts';
 import { type Car } from '@/config/vehicle.config';
-import { VehicleController, bumpDamage, vehicleImpact, resolveVehicleCollision, type Position } from './VehicleController.ts';
+import { VehicleController, bumpDamage, vehicleImpact, resolveVehicleCollision, offsetPosition, type Position } from './VehicleController.ts';
 import { PLAYER_MARKER_COLOR } from './net/NetPlayers.ts';
 import { HealthMeters, type Meter } from './hud/HealthMeters.ts';
 import { PLAYER_HP } from '@/net/protocol';
 import { type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
 import { metersBetween } from './meters.ts';
+import { MECH_ARM_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, mechShotInterval, resolveLoadout } from './mech/MechSpec.ts';
 import { Wanted } from './events/Wanted.ts';
 import type { HudParticipant } from './offers.ts';
 import { TRAFFIC_MARKER_COLORS, WRECK_COSTS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mode' | 'nearestRescue' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
+export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
 
 /**
  * Cars against cars: who is a target, bumps and rams between them, the hunters' guns, damage
@@ -34,7 +35,7 @@ export class Combat {
   wins = new Map<string, number>();
 
   /** each hunting bot's gun: bursts while it has us in front of it */
-  hunterGuns = new Map<string, { burstUntil: number; nextBurst: number; nextShot: number }>();
+  hunterGuns = new Map<string, { burstUntil: number; nextBurst: number; nextShot: number; nextRocket: number }>();
 
   /** Shared traffic and test cars: targets beside the missions', every frame. */
   syncExtraTargets(dt: number, now: number) {
@@ -56,6 +57,9 @@ export class Combat {
       row.car = bot.car;
       row.position = bot.position;
       row.heading = bot.heading;
+      row.speed = bot.controller.speed;
+      row.boost = bot.controller.boost;
+      row.mechLoadout = this.game.mode === 'arena' && bot.car.id === MECH_ID ? this.game.mechLoadout : undefined;
     }
     return out;
   }
@@ -224,12 +228,12 @@ export class Combat {
   }
 
   /**
-   * Hunters (arena, police, bounty, and anyone we provoked) shoot back: short
-   * bursts when we are within ~70 m, roughly ahead of them and not behind a
-   * building. Close and slow is easy to hit; far and fast mostly misses.
+   * Drivers aim their cars at us. Arena mechs track us with their cabin and
+   * shoot longer bursts from farther out, including while moving sideways.
    */
   updateHunterGuns(now: number) {
     if (this.game.playerHp <= 0 || !this.game.combatLayer || !this.game.driving) return;
+    const build = this.game.mode === 'arena' ? resolveLoadout(this.game.mechLoadout) : null;
     const me = this.game.vehicle.position;
     const hunters = [
       ...this.game.trafficBots,
@@ -238,27 +242,60 @@ export class Combat {
     for (const bot of hunters) {
       if (bot.mood !== 'hunt' || !this.game.carShoots(bot.car.id)) continue;
       if (!this.game.combatLayer.isTargetAlive(bot.id)) continue;
+      const mech = bot.car.id === MECH_ID ? build : null;
+      const arms = mech?.arms;
       const d = metersBetween(bot.position, me);
-      if (d > 70 || d < 3) continue;
-      const toMe = Math.atan2((me[0] - bot.position[0]) * Math.cos(me[1] * Math.PI / 180), me[1] - bot.position[1]);
-      const off = Math.abs(((toMe - bot.heading) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI);
-      if (off > 0.7) continue;
+      if (d > (arms ? MECH_ARM_RANGE : 70) || d < (arms ? 1 : 3)) continue;
+      if (!arms) {
+        const toMe = Math.atan2((me[0] - bot.position[0]) * Math.cos(me[1] * Math.PI / 180), me[1] - bot.position[1]);
+        const off = Math.abs(((toMe - bot.heading) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI);
+        if (off > 0.7) continue;
+      }
       let gun = this.hunterGuns.get(bot.id);
-      if (!gun) { gun = { burstUntil: 0, nextBurst: now + 600 + Math.random() * 900, nextShot: 0 }; this.hunterGuns.set(bot.id, gun); }
+      if (!gun) {
+        gun = { burstUntil: 0, nextBurst: now + (arms ? 180 + Math.random() * 250 : 600 + Math.random() * 900), nextShot: 0, nextRocket: arms ? now + 2600 + Math.random() * 2600 : Infinity };
+        this.hunterGuns.set(bot.id, gun);
+      }
       if (now >= gun.nextBurst && now >= gun.burstUntil) {
-        // no shooting through houses: look once per burst, try again soon if a wall is in the way
-        if (this.game.collisions.sightBlocked(bot.position, me)) { gun.nextBurst = now + 400; continue; }
+        if (!arms && this.game.collisions.sightBlocked(bot.position, me)) { gun.nextBurst = now + 400; continue; }
         gun.burstUntil = now + 800 + Math.random() * 500;
-        gun.nextBurst = gun.burstUntil + 1100 + Math.random() * 1000;
+        gun.nextBurst = gun.burstUntil + (arms ? 700 + Math.random() * 500 : 1100 + Math.random() * 1000);
       }
       if (now >= gun.burstUntil || now < gun.nextShot) continue;
-      gun.nextShot = now + 105;
+      gun.nextShot = now + (arms ? mechShotInterval(arms) + 40 + Math.random() * 60 : 105);
+      if (mech) {
+        const fromAlt = this.game.map.groundAt(bot.position, null);
+        const targetHeight = this.game.car.id === MECH_ID ? 4 : 0.9;
+        if (fromAlt == null) continue;
+        if (this.game.map.raycastBuildings(bot.position, fromAlt + 4.5, me, this.game.altitude + targetHeight)) {
+          gun.burstUntil = now;
+          gun.nextBurst = now + 350;
+          continue;
+        }
+        if (now >= gun.nextRocket && d >= 40 && d <= 150) {
+          const { speed, heading, strafe } = this.game.vehicle;
+          const lead = 0.85 + d / 120;
+          const sin = Math.sin(heading), cos = Math.cos(heading);
+          const spot = offsetPosition(me, (speed * sin + strafe * cos) * lead, (speed * cos - strafe * sin) * lead);
+          const landing = this.game.map.groundAt(spot, this.game.altitude) ?? this.game.altitude;
+          const shotAlt = this.game.ground.airborne ? this.game.altitude + targetHeight : landing + 0.2;
+          const salvo = d >= 65 && Math.random() < 0.2;
+          if (this.game.combatLayer.enemyRocket(bot.id, spot, shotAlt, salvo)) {
+            const [rows, columns] = mech.shoulders.tubes;
+            const cycle = salvo ? mech.shoulders.reload + 2 * rows * columns * MECH_SALVO_STEP_MS : MECH_SINGLE_ROCKET_MS;
+            gun.nextRocket = now + cycle + 4000 + Math.random() * 2000;
+          }
+        }
+      }
       const wanted = bot.id === 'wanted';
       const police = bot.id.startsWith('police');
-      const chance = Math.max(0.12, Math.min(0.85, 0.8 - d / 90)) / (1 + Math.abs(this.game.vehicle.speed) / 30) * (police ? 1.4 : 1);
+      const baseChance = arms ? Math.max(0.22, 0.82 - d / 250) : Math.max(0.12, Math.min(0.85, 0.8 - d / 90));
+      const chance = baseChance / (1 + Math.abs(this.game.vehicle.speed) / 30) * (police ? 1.4 : 1);
       const hit = Math.random() < chance;
-      this.game.combatLayer.enemyShot(bot.id, hit);
-      if (hit) this.damagePlayer(wanted ? 11 : police ? 15 : 6);
+      const secondHit = arms?.weapon === 'laser' ? Math.random() < chance : undefined;
+      if (this.game.combatLayer.enemyShot(bot.id, hit, secondHit) && (hit || secondHit)) {
+        this.damagePlayer(arms ? arms.damage * (Number(hit) + Number(secondHit ?? false)) : wanted ? 11 : police ? 15 : 6);
+      }
     }
   }
 

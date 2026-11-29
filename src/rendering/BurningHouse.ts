@@ -144,14 +144,14 @@ export class BurningHouse {
   fxEmitters(here: Position, carAlt: number, now: number, out: HouseFx[] = []): HouseFx[] {
     out.length = 0;
     if (!this.placed) return out;
-    let budget = 2;
+    let budget = 5;
     for (let t = 0; t < 10 && budget > 0; t++) {
       const pane = this.panes[(Math.random() * this.panes.length) | 0];
       if (!pane) break;
       const steaming = pane.steamUntil > now;
       const burning = !pane.out;
       if (!burning && !steaming) continue;
-      if (burning && Math.random() > 0.4) continue;
+      if (burning && Math.random() > 0.75) continue;
       if (steaming && Math.random() > 0.55) continue;
       const o = eastNorth(here, pane.at);
       const e = o.east + pane.oe * 0.2;

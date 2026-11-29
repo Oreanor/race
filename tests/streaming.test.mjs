@@ -24,7 +24,7 @@ registerHooks({ load(url, context, next) {
 const { WorldTiles, defaultWorldOptions } = await import('../src/world3d/map/WorldTiles.ts');
 const { ThreeMap } = await import('../src/world3d/map/ThreeMap.ts');
 const { tilesAround } = await import('../src/world3d/tiles/tilePlan.ts');
-const { offsetPosition } = await import('../src/game/VehicleController.ts');
+const { offsetPosition, VehicleController } = await import('../src/game/VehicleController.ts');
 const { MapCamera } = await import('../src/world3d/map/camera.ts');
 const { GameEngine } = await import('../src/game/GameEngine.ts');
 const { Heist } = await import('../src/game/crime/Heist.ts');
@@ -34,6 +34,132 @@ const { PreparedTransfer } = await import('../src/game/PreparedTransfer.ts');
 const { missionAreas } = await import('../src/game/missionPopulation.ts');
 const { cameraTransition } = await import('../src/game/cameraTransition.ts');
 const { raceCourse, RaceProgress } = await import('../src/game/RaceCourse.ts');
+const { Combat } = await import('../src/game/Combat.ts');
+const { MissionBotDriver } = await import('../src/game/traffic/MissionBots.ts');
+const { MECH_ID, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
+const { MechRig } = await import('../src/rendering/mech/MechRig.ts');
+const { buildMech } = await import('../src/rendering/mech/mechModel.ts');
+
+test('an arena mech boosts toward a distant player, then moves across their line of fire', () => {
+  const player = [0, 0];
+  const rival = offsetPosition(player, 0, -250);
+  const bot = {
+    id: 'arena-0', car: { id: MECH_ID }, mood: 'hunt', position: rival, heading: 0,
+    controller: new VehicleController(rival, 0), retryFrames: 0,
+  };
+  const host = {
+    mode: 'arena', trafficBots: [bot], vehicle: new VehicleController(player, 0), altitude: 0,
+    collisions: { sightBlocked: () => false, resolve: (_from, to) => ({ position: to }) },
+    water: { covers: () => false, resolve: (_from, to) => ({ position: to }) },
+    map: { groundAt: () => 0 }, onBridgeDeck: () => false,
+  };
+  const driver = new MissionBotDriver(host);
+  for (let i = 0; i < 90; i++) driver.step(1000 + i * 1000 / 60, () => false);
+  assert.ok(bot.controller.boost > 0.95);
+  assert.ok(bot.controller.speed > resolveLoadout().chassis.speed * 2);
+
+  const flank = offsetPosition(player, -85, 0);
+  bot.controller = new VehicleController(flank, 0);
+  bot.position = flank;
+  bot.heading = 0;
+  for (let i = 0; i < 120; i++) driver.step(3000 + i * 1000 / 60, () => false);
+  assert.ok(bot.position[1] > 0);
+  assert.ok(Math.abs(bot.position[0] - flank[0]) < 0.00003);
+  assert.equal(bot.controller.boost, 0);
+});
+
+test('arena mechs mirror the player weapon damage and cadence while keeping room to miss', (t) => {
+  const player = [0, 0];
+  const bot = { id: 'arena-0', car: { id: MECH_ID }, mood: 'hunt', position: offsetPosition(player, 0, -120), heading: Math.PI };
+  const shots = [], rockets = [], damage = [];
+  let cover = false;
+  let random = 0.1;
+  t.mock.method(Math, 'random', () => random);
+  const game = {
+    driving: true, mode: 'arena', playerHp: 1000, car: { id: MECH_ID }, altitude: 0, ground: { airborne: false },
+    mechLoadout: { arms: 'laser' },
+    vehicle: { position: player, speed: 12, strafe: 0, heading: 0 }, trafficBots: [bot],
+    sharedTraffic: { bots: () => [] }, carShoots: () => true,
+    map: { groundAt: () => 0, raycastBuildings: () => cover ? {} : null },
+    combatLayer: {
+      isTargetAlive: () => true,
+      enemyShot(id, first, second) { shots.push({ id, first, second }); return true; },
+      enemyRocket(id, at, altitude, salvo) { rockets.push({ id, at, altitude, salvo }); return true; },
+    },
+  };
+  const combat = new Combat(game);
+  combat.damagePlayer = (amount) => damage.push(amount);
+  combat.updateHunterGuns(1000);
+  combat.hunterGuns.get(bot.id).nextRocket = 1500;
+  combat.updateHunterGuns(1500);
+  assert.deepEqual(shots, [{ id: bot.id, first: true, second: true }]);
+  assert.deepEqual(damage, [120]);
+  assert.equal(rockets.length, 1);
+  assert.ok(rockets[0].at[1] > player[1]);
+  assert.equal(rockets[0].altitude, 0.2);
+  assert.equal(rockets[0].salvo, true);
+  combat.updateHunterGuns(1700);
+  assert.equal(shots.length, 1);
+  game.mechLoadout = { arms: 'mg' };
+  combat.updateHunterGuns(2000);
+  assert.deepEqual(shots[1], { id: bot.id, first: true, second: undefined });
+  assert.deepEqual(damage, [120, 30]);
+  random = 0.99;
+  combat.updateHunterGuns(2100);
+  assert.equal(shots[2].first, false);
+  assert.deepEqual(damage, [120, 30]);
+  cover = true;
+  combat.updateHunterGuns(2250);
+  assert.equal(shots.length, 3);
+  assert.equal(rockets.length, 1);
+});
+
+test('each pod applies its configured direct-hit damage and splash radius', () => {
+  const rk6 = resolveLoadout({ shoulders: 'rk6' }).shoulders;
+  const rk9 = resolveLoadout({ shoulders: 'rk9' }).shoulders;
+  assert.equal(mechRocketDamage(rk6, 0, 0), 200);
+  assert.equal(mechRocketDamage(rk9, 0, 0), 200);
+  assert.equal(mechRocketDamage(rk6, 6.5, 0), 0);
+  assert.ok(mechRocketDamage(rk9, 6.5, 0) > 0);
+});
+
+test('a wrecked mech lowers its hips and can rest on either side at ground height', () => {
+  for (const side of [-1, 1]) {
+    const model = buildMech();
+    const rig = new MechRig(model);
+    const hips = model.pelvis.position.y;
+    rig.collapse(1, side);
+    assert.ok(model.pelvis.position.y < hips * 0.6);
+    model.root.rotation.z = -side * Math.PI / 2;
+    model.root.position.y = 22;
+    const floor = rig.wreckFloor();
+    assert.ok(floor < 22);
+    model.root.position.y += 22 - floor;
+    assert.ok(Math.abs(rig.wreckFloor() - 22) < 1e-8);
+  }
+});
+
+test('a stationary mech takes a sideways recovery step when a vehicle pushes it', () => {
+  const model = buildMech();
+  const rig = new MechRig(model);
+  const origin = [0, 0];
+  const dt = 1 / 120;
+  const update = (east) => rig.update(dt, offsetPosition(origin, east, 0), 0, 0, 0, () => 0, null);
+  for (let i = 0; i < 120; i++) update(0);
+  // Physics moves it every other render frame, with zero forward drive speed.
+  let lifted = false;
+  for (let i = 1; i <= 24; i++) {
+    update(Math.ceil(i / 2) * 0.065);
+    lifted ||= model.legs.some((leg) => leg.foot.position.y > model.build.chassis.ankle + 0.2);
+  }
+  assert.ok(lifted, 'a foot lifted to catch the lateral push');
+
+  update(3);
+  for (const leg of model.legs) {
+    assert.ok(Math.abs(leg.foot.position.x) < model.build.chassis.hipWidth * 0.6);
+    assert.ok(Math.abs(leg.foot.position.y - model.build.chassis.ankle) < 1e-3);
+  }
+});
 
 function testRaceCourse() {
   const start = [-8.42, 40.2];

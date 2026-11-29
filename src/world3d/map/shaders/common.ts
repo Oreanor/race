@@ -3,7 +3,7 @@ import * as THREE from 'three';
 /** bullet-hit windows the facade shader knows about at once */
 export const MAX_SHOTS = 128;
 /** burning windows the facade shader knows about at once (one fire call is enough) */
-export const MAX_FIRES = 24;
+export const MAX_FIRES = 32;
 
 export const COMMON = /* glsl */ `
 #ifdef GL_FRAGMENT_PRECISION_HIGH

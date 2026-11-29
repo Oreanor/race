@@ -72,7 +72,12 @@ export class RailNetwork {
 }
 
 /** Index identifies the same car in either direction. Front and back follow the direction of travel. */
-export type CarPose = { trainId: string; index: number; kind: TrackKind; reversed: boolean; front: Position; back: Position };
+/**
+ * A derailed car (after a blast): how far it has rolled onto its side (rad, + to its right),
+ * its twist across the track (rad), and its fire (0 out … 1 ablaze).
+ */
+export type CarWreck = { roll: number; yaw: number; burn: number };
+export type CarPose = { trainId: string; index: number; kind: TrackKind; reversed: boolean; front: Position; back: Position; wreck?: CarWreck };
 
 type Train = {
   id: string;
@@ -93,6 +98,22 @@ type Train = {
   stoppedFor: number;
   /** seconds spent wholly inside the haze */
   hazedFor: number;
+  /** blown off the rails: since when (s), the car the blast hit, the way it fell */
+  wreck?: { t: number; hit: number; side: number };
+};
+
+/** how long a derailed car takes to go over (s), and the wait between one car and the next */
+const TIP_S = 1.1;
+const TIP_STAGGER = 0.14;
+/** how far a fallen car lies off the track (m) */
+const FALL_SHIFT = 2.4;
+/** the cars this close to the hit (in cars) catch fire; they burn this long (s) */
+const BURN_REACH = 1;
+const BURN_S = 30;
+const ease = (t: number) => {
+  // over it goes, a little bounce as it lands
+  const k = Math.max(0, Math.min(1, t));
+  return k < 0.8 ? (k / 0.8) ** 2 : 1 + Math.sin((k - 0.8) / 0.2 * Math.PI) * 0.04;
 };
 
 const SPEC: Record<TrackKind, { carLength: number; gap: number; maxSpeed: number; cars: [number, number]; max: number }> = {
@@ -200,12 +221,71 @@ export class TrainTraffic {
       for (let i = 0; i < train.cars; i++) {
         const index = train.reversed ? train.cars - 1 - i : i;
         const back = front - train.lengths[index];
-        out.push({ trainId: train.id, index, kind: train.kind, reversed: train.reversed, front: this.at(train, front), back: this.at(train, back) });
+        const pose: CarPose = { trainId: train.id, index, kind: train.kind, reversed: train.reversed, front: this.at(train, front), back: this.at(train, back) };
+        if (train.wreck) this.fallen(train, pose);
+        out.push(pose);
         front = back - train.gap;
       }
     }
     return out;
   }
+
+  /**
+   * A derailed car: from the one hit outward, each goes over in turn; most fall the blast's
+   * way, every third the other (a zigzag, as wagons pile up), and slide off the track.
+   */
+  private fallen(train: Train, pose: CarPose) {
+    const w = train.wreck!;
+    const from = Math.abs(pose.index - w.hit);
+    const side = w.side * (pose.index % 3 === 2 ? -1 : 1);
+    const k = ease((w.t - from * TIP_STAGGER) / TIP_S);
+    const cos = Math.cos(pose.front[1] * Math.PI / 180);
+    const de = (pose.front[0] - pose.back[0]) * METERS_PER_DEGREE * cos, dn = (pose.front[1] - pose.back[1]) * METERS_PER_DEGREE;
+    const len = Math.hypot(de, dn) || 1;
+    // off the track to its right (side +1) or left
+    const re = dn / len * side * FALL_SHIFT * k, rn = -de / len * side * FALL_SHIFT * k;
+    const twist = (pose.index % 2 ? 1 : -1) * 0.22 * k * side;
+    const shift = (p: Position, along: number): Position => [
+      p[0] + (re + de / len * along) / (METERS_PER_DEGREE * cos),
+      p[1] + (rn + dn / len * along) / METERS_PER_DEGREE,
+    ];
+    // the twist swings the ends opposite ways across the track
+    pose.front = shift(pose.front, 0);
+    pose.back = shift(pose.back, 0);
+    const swing = Math.sin(twist) * len / 2;
+    pose.front = [pose.front[0] + (dn / len) * swing / (METERS_PER_DEGREE * cos), pose.front[1] - (de / len) * swing / METERS_PER_DEGREE];
+    pose.back = [pose.back[0] - (dn / len) * swing / (METERS_PER_DEGREE * cos), pose.back[1] + (de / len) * swing / METERS_PER_DEGREE];
+    const burning = from <= BURN_REACH ? Math.max(0, Math.min(1, (BURN_S - w.t) / (BURN_S * 0.25))) : 0;
+    pose.wreck = { roll: side * Math.PI / 2 * 0.96 * k, yaw: 0, burn: w.t > from * TIP_STAGGER ? burning : 0 };
+  }
+
+  /**
+   * A blast at `at` (m reach): a train with a car that close goes off the rails, falling
+   * away from the blast. True if one did.
+   */
+  blast(at: Position, reach: number) {
+    let hit = false;
+    for (const pose of this.poses()) {
+      const train = this.trains.find((t) => t.id === pose.trainId);
+      if (!train || train.wreck) continue;
+      const cos = Math.cos(at[1] * Math.PI / 180);
+      const ax = (pose.front[0] - at[0]) * METERS_PER_DEGREE * cos, ay = (pose.front[1] - at[1]) * METERS_PER_DEGREE;
+      const bx = (pose.back[0] - at[0]) * METERS_PER_DEGREE * cos, by = (pose.back[1] - at[1]) * METERS_PER_DEGREE;
+      const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2));
+      const cx = ax + dx * t, cy = ay + dy * t;
+      if (Math.hypot(cx, cy) > reach) continue;
+      // the side of the track the blast is on: it falls the other way
+      const right = (dy * cx - dx * cy) >= 0 ? 1 : -1;
+      train.wreck = { t: 0, hit: pose.index, side: -right };
+      train.speed = 0;
+      hit = true;
+    }
+    return hit;
+  }
+
+  /** derailed trains still ablaze, for the sound and the like */
+  get wrecks() { return this.trains.filter((t) => t.wreck).length; }
 
   /** Distance along this train's track ahead to the first car of another train on it (within `look`). */
   private blockedAhead(train: Train, others: CarPose[], look: number) {
@@ -241,6 +321,8 @@ export class TrainTraffic {
     for (const train of this.trains) this.syncLengths(train);
     const poses = this.poses();
     for (const train of this.trains) {
+      // off the rails: it lies where it fell
+      if (train.wreck) { train.wreck.t += dt; train.speed = 0; continue; }
       this.extend(train, 400);
       const stopping = train.speed * train.speed / (2 * BRAKE);
       let target = train.maxSpeed;

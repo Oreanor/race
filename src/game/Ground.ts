@@ -14,9 +14,9 @@ export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'collis
  * off crests and ramps under gravity, bridge decks, falling into the river, and trains as walls.
  */
 /** the mech's jets: how hard they lift beyond holding it up (m/s²), how fast it may climb (m/s), how high (m) */
-const JET_ACCEL = 9;
-const JET_CLIMB = 7;
-const JET_CEILING = 35;
+const JET_ACCEL = 18;
+const JET_CLIMB = 14;
+const JET_CEILING = 60;
 /** the mech falls this many times harder than gravity alone would pull it */
 const MECH_FALL = 1.8;
 

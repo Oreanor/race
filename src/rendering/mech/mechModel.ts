@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { solveTwoBone, type V3 } from '@/game/mech/legIK';
 import {
   resolveLoadout, standHeight,
@@ -34,14 +35,23 @@ function hazardTexture() {
   return texture;
 }
 
-function makeMaterials() {
+/** The materials: every armour plate in the one paint (the plates differ only in their pattern). */
+function makeMaterials(paint: string) {
+  const mats = materialSet(paint);
+  // all the paint's plates draw as the hull's material, their own plate sizes per vertex
+  for (const m of [mats.panel, mats.dark, mats.red]) m.userData.master = mats.armor;
+  return mats;
+}
+
+function materialSet(paint: string) {
   const phong = (color: string, extra: THREE.MeshPhongMaterialParameters = {}) =>
     new THREE.MeshPhongMaterial({ color, shininess: 40, specular: new THREE.Color('#4a4f55'), ...extra });
   return {
-    // the armour plates: seams, rivets, hatches and wear painted by the shader
-    armor: armorMaterial('#a9ad9c', { panel: 0.45, hatches: 0.16, wear: 0.5 }),
-    panel: armorMaterial('#c2c399', { panel: 0.6, hatches: 0.3, wear: 0.45 }),
-    dark: armorMaterial('#6f7377', { panel: 0.8, hatches: 0.12, wear: 0.4, detail: 0.8 }),
+    // the armour plates, all one paint: seams, rivets, hatches and wear painted by the shader,
+    // big plates on the hull, smaller on the panels and the trim
+    armor: armorMaterial(paint, { panel: 0.45, hatches: 0.16, wear: 0.5 }),
+    panel: armorMaterial(paint, { panel: 0.6, hatches: 0.3, wear: 0.45 }),
+    dark: armorMaterial(paint, { panel: 0.8, hatches: 0.12, wear: 0.4, detail: 0.8 }),
     joint: phong('#45484c', { shininess: 60 }),
     steel: phong('#a4aab0', { shininess: 110, specular: new THREE.Color('#e4e8ec') }),
     rubber: phong('#1c1d1e', { shininess: 12, specular: new THREE.Color('#222222') }),
@@ -49,10 +59,13 @@ function makeMaterials() {
     // a jet's bell: steel outside, seen from inside too; its throat black with soot
     bell: phong('#a4aab0', { shininess: 110, specular: new THREE.Color('#e4e8ec'), side: THREE.DoubleSide }),
     soot: phong('#141312', { shininess: 8, side: THREE.BackSide }),
-    red: phong('#8a2019', { shininess: 50 }),
+    // the bands that were red: the paint too (one colour all over)
+    red: armorMaterial(paint, { panel: 1, hatches: 0, wear: 0.3, detail: 0.5 }),
     glass: phong('#c98b35', { emissive: new THREE.Color('#4a2a08'), shininess: 140, specular: new THREE.Color('#fff4dc') }),
     hazard: phong('#ffffff', { map: hazardTexture() }),
     lamp: new THREE.MeshBasicMaterial({ color: '#ffe2a0' }),
+    // the visor: lit from inside, brighter than white so the glow (bloom) takes it
+    visor: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.22, 0.12) }),
     redLamp: new THREE.MeshBasicMaterial({ color: '#ff3b2a' }),
   };
 }
@@ -70,9 +83,10 @@ function plate(w: number, h: number, d: number, r: number) {
   shape.lineTo(-x + k, y); shape.quadraticCurveTo(-x, y, -x, y - k);
   shape.lineTo(-x, -y + k); shape.quadraticCurveTo(-x, -y, -x + k, -y);
   const depth = d - 2 * r;
-  const geometry = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: r, bevelSize: r, bevelSegments: 3, curveSegments: 3 });
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: r, bevelSize: r, bevelSegments: 5, curveSegments: 6 });
   geometry.translate(0, 0, -depth / 2);
-  return geometry;
+  // the rounded edges shade smooth (their steps are under the crease angle), the faces stay flat
+  return toCreasedNormals(geometry, Math.PI / 4.5);
 }
 
 function mesh(geometry: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0) {
@@ -81,16 +95,19 @@ function mesh(geometry: THREE.BufferGeometry, material: THREE.Material, x = 0, y
   return m;
 }
 
+/** Round things a good deal rounder than the faceted count asked for (12 sides read as a polygon). */
+const round = (sides: number) => Math.max(8, Math.round(sides * 1.75));
+
 /** A cylinder lying along x (a joint's axle). */
 function axle(r: number, length: number, material: THREE.Material, x = 0, y = 0, z = 0, sides = 16) {
-  const m = mesh(new THREE.CylinderGeometry(r, r, length, sides), material, x, y, z);
+  const m = mesh(new THREE.CylinderGeometry(r, r, length, round(sides)), material, x, y, z);
   m.rotation.z = Math.PI / 2;
   return m;
 }
 
 /** A cylinder lying along z (a barrel), its near end at `z`. */
 function barrel(r: number, length: number, material: THREE.Material, x: number, y: number, z: number, sides = 16) {
-  const m = mesh(new THREE.CylinderGeometry(r, r, length, sides), material, x, y, z + length / 2);
+  const m = mesh(new THREE.CylinderGeometry(r, r, length, round(sides)), material, x, y, z + length / 2);
   m.rotation.x = Math.PI / 2;
   return m;
 }
@@ -111,8 +128,8 @@ function vents(group: THREE.Object3D, mats: Mats, axis: 'x' | 'z', x: number, y:
 /** A hose along a few points, with a collar at each end. */
 function hose(group: THREE.Object3D, mats: Mats, points: [number, number, number][], r = 0.07) {
   const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
-  group.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 16, r, 8, false), mats.rubber));
-  for (const p of [points[0], points[points.length - 1]]) group.add(mesh(new THREE.SphereGeometry(r * 1.6, 10, 8), mats.steel, ...p));
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 28, r, 12, false), mats.rubber));
+  for (const p of [points[0], points[points.length - 1]]) group.add(mesh(new THREE.SphereGeometry(r * 1.6, 16, 12), mats.steel, ...p));
 }
 
 /** Bolt heads in a row along x. */
@@ -125,6 +142,46 @@ function bolts(group: THREE.Object3D, mats: Mats, x0: number, x1: number, y: num
 }
 
 export type LegParts = { thigh: THREE.Group; shin: THREE.Group; foot: THREE.Group };
+
+/**
+ * Glue each part's pieces into one mesh per material: a part moves as one (a thigh, the
+ * cabin, an arm), so its ~30 bits need not be ~30 draws. Meshes that change on their own
+ * (flames, lamp beams: `beacon`) and everything that is not a mesh (mounts, muzzles, the
+ * jets' pivots, the parts hung below) stay as they are.
+ */
+function bake(group: THREE.Object3D) {
+  const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  for (const child of [...group.children]) {
+    if (!(child instanceof THREE.Mesh) || child.userData.beacon || child.children.length || Array.isArray(child.material)) continue;
+    child.updateMatrix();
+    const g = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
+    g.applyMatrix4(child.matrix);
+    for (const name of Object.keys(g.attributes)) if (name !== 'position' && name !== 'normal' && name !== 'uv' && name !== 'aArmor') g.deleteAttribute(name);
+    if (!g.getAttribute('normal')) g.computeVertexNormals();
+    if (!g.getAttribute('uv')) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.getAttribute('position').count * 2), 2));
+    g.morphAttributes = {};
+    g.clearGroups();
+    // armour plates of the one paint: under the hull's material, their plate sizes kept per vertex
+    const own = child.material.userData.armor as THREE.Vector4 | undefined;
+    const target = (child.material.userData.master as THREE.Material | undefined) ?? child.material;
+    if (own) {
+      const count = g.getAttribute('position').count;
+      const data = new Float32Array(count * 4);
+      for (let i = 0; i < count; i++) data.set([own.x, own.y, own.z, own.w], i * 4);
+      g.setAttribute('aArmor', new THREE.Float32BufferAttribute(data, 4));
+    }
+    const list = byMaterial.get(target) ?? [];
+    list.push(g);
+    byMaterial.set(target, list);
+    group.remove(child);
+    child.geometry.dispose();
+  }
+  for (const [material, list] of byMaterial) {
+    const merged = mergeGeometries(list, false);
+    for (const g of list) g.dispose();
+    if (merged) group.add(new THREE.Mesh(merged, material));
+  }
+}
 export type Jet = { pivot: THREE.Group; nozzle: THREE.Object3D; flame: THREE.Mesh; core: THREE.Mesh };
 
 /** A headlamp's beam: a long cone of light fading out, seen in the night air. */
@@ -268,25 +325,23 @@ function buildCabin(part: CabinPart, mats: Mats) {
   cabin.add(mesh(plate(w * 0.78, 0.95, 1.0, 0.28), mats.panel, 0, 0.62, 1.45));
   bolts(cabin, mats, -w * 0.3, w * 0.3, 0.98, 1.96, 5, 0.045);
   // the canopy: amber glass leaning back in a framed, bolted surround
-  const frame = mesh(plate(w * 0.52, 0.68, 1.15, 0.2), mats.dark, 0, 1.55, 0.85);
+  // the visor: a narrow slit glowing red in a dark armoured frame, leaning back
+  const frame = mesh(plate(w * 0.52, 0.42, 1.15, 0.16), mats.dark, 0, 1.5, 0.85);
   frame.rotation.x = 0.22;
   cabin.add(frame);
-  const glass = mesh(plate(w * 0.42, 0.5, 1.0, 0.16), mats.glass, 0, 1.6, 0.97);
-  glass.rotation.x = 0.22;
-  cabin.add(glass);
-  for (const bar of [-0.25, 0, 0.25]) {
-    const strut = mesh(new THREE.BoxGeometry(0.05, 0.06, 0.9), mats.joint, bar * w * 0.6, 1.86, 0.92);
-    strut.rotation.x = 0.22;
-    cabin.add(strut);
-  }
+  const visor = mesh(plate(w * 0.44, 0.16, 1.0, 0.06), mats.visor, 0, 1.53, 0.97);
+  visor.rotation.x = 0.22;
+  cabin.add(visor);
   for (const side of [-1, 1]) {
     // headlamps in hoods, and the side bulkheads with their grilles
     cabin.add(mesh(plate(0.5, 0.26, 0.3, 0.06), mats.joint, side * 1.0, 0.42, 1.84));
     cabin.add(mesh(new THREE.BoxGeometry(0.34, 0.11, 0.04), mats.lamp, side * 1.0, 0.42, 2.0));
     cabin.add(mesh(plate(0.6, 1.2, 1.8, 0.14), mats.dark, side * (w / 2 + 0.1), 0.82, 0.0));
     vents(cabin, mats, 'x', side * (w / 2 + 0.42), 0.82, 0.05, 1.1, 0.7, 5);
-    // a marker light on each rear corner
-    cabin.add(mesh(new THREE.SphereGeometry(0.06, 8, 6), mats.redLamp, side * (w / 2 - 0.2), 1.6, -1.5));
+    // a marker light at each end of the back wall, in a little housing set on it
+    // (on the rounded corner it hung in the air)
+    cabin.add(mesh(new THREE.BoxGeometry(0.26, 0.16, 0.06), mats.joint, side * (w / 2 - 0.75), 0.95, -1.575));
+    cabin.add(mesh(new THREE.BoxGeometry(0.18, 0.09, 0.03), mats.redLamp, side * (w / 2 - 0.75), 0.95, -1.615));
   }
   // the roof: a hatch with a hand wheel, a sensor dome, two whip antennas
   cabin.add(mesh(plate(1.1, 0.24, 0.9, 0.08), mats.dark, 0, 1.68, -0.6));
@@ -348,6 +403,60 @@ function buildArm(part: ArmsPart, mats: Mats, side: number) {
   return { arm, muzzle };
 }
 
+/**
+ * The laser arm: the same shoulder, then a segmented forearm with glowing red slits, a hose
+ * looped round it, and a long squared emitter with a red strip down its side and a lens
+ * glowing at its tip. Its "muzzle" is the lens.
+ */
+function buildLaserArm(part: ArmsPart, mats: Mats, side: number) {
+  const arm = new THREE.Group();
+  arm.name = side > 0 ? 'mech-arm-left' : 'mech-arm-right';
+  const x = side * 0.62;
+  arm.add(axle(0.52, 0.55, mats.joint, 0, 0, 0, 24));
+  arm.add(axle(0.3, 0.62, mats.steel, 0, 0, 0, 16));
+  // the shoulder block, its stripe
+  arm.add(mesh(plate(1.2, 1.2, 1.45, 0.22), mats.panel, x, -0.02, 0.1));
+  arm.add(mesh(new THREE.BoxGeometry(0.04, 0.4, 0.7), mats.hazard, side * 1.23, 0.1, 0.1));
+  // a dark elbow joint, then the forearm in two collars, each with three glowing slits
+  arm.add(mesh(plate(0.85, 0.85, 0.5, 0.12), mats.joint, x, -0.12, 0.9));
+  for (const [z, len] of [[1.3, 0.55], [1.85, 0.5]] as const) {
+    arm.add(mesh(plate(1.0, 0.95, len, 0.14), mats.panel, x, -0.12, z));
+    for (let k = -1; k <= 1; k++) {
+      arm.add(mesh(new THREE.BoxGeometry(0.06, 0.26, 0.03), mats.visor, x + k * 0.13, -0.05, z + len / 2 + 0.005));
+    }
+  }
+  // the emitter: long, squared, a red strip down its outer side
+  const emitZ = 2.1, emitLen = part.barrel;
+  arm.add(mesh(plate(0.5, 0.5, emitLen, 0.1), mats.dark, x, -0.16, emitZ + emitLen / 2));
+  arm.add(mesh(new THREE.BoxGeometry(0.03, 0.08, emitLen * 0.7), mats.visor, x + side * 0.255, -0.16, emitZ + emitLen * 0.45));
+  // the lens housing: a wider ring, the glowing lens set in it
+  arm.add(barrel(0.3, 0.28, mats.joint, x, -0.16, emitZ + emitLen - 0.05, 20));
+  arm.add(barrel(0.2, 0.05, mats.visor, x, -0.16, emitZ + emitLen + 0.2, 20));
+  // the coolant hose from the shoulder looping under the forearm into the emitter
+  hose(arm, mats, [[x - side * 0.35, -0.55, 0.5], [x - side * 0.55, -0.85, 1.3], [x - side * 0.4, -0.6, 2.2], [x - side * 0.2, -0.38, 2.6]], 0.08);
+  const muzzle = new THREE.Object3D();
+  muzzle.name = 'muzzle-laser';
+  muzzle.position.set(x, -0.16, emitZ + emitLen + 0.3);
+  arm.add(muzzle);
+  return { arm, muzzle };
+}
+
+/** Swap the arms for another pair (an upgrade, or X: guns ↔ lasers), the rest of the mech as it is. */
+export function replaceArms(model: MechModel, part: ArmsPart) {
+  model.arms.forEach((old, i) => {
+    const mount = old.parent;
+    old.removeFromParent();
+    old.traverse((child) => { if (child instanceof THREE.Mesh) child.geometry.dispose(); });
+    const built = (part.weapon === 'laser' ? buildLaserArm : buildArm)(part, model.mats, i === 0 ? 1 : -1);
+    bake(built.arm);
+    built.arm.traverse((child) => { if (child instanceof THREE.Mesh) child.frustumCulled = false; });
+    mount?.add(built.arm);
+    model.arms[i] = built.arm;
+    model.mgMuzzles[i] = built.muzzle;
+  });
+  model.build = { ...model.build, arms: part };
+}
+
 // ---- shoulders: the secondary weapon, a pair of rocket pods -------------------------
 
 function buildPod(part: ShouldersPart, mats: Mats, side: number) {
@@ -395,6 +504,8 @@ export type MechModel = {
   jets: Jet[];
   /** the cabin's headlamp beams (lit at night) */
   beams: THREE.Mesh[];
+  /** the materials, kept for parts built later (an arm swap) */
+  mats: Mats;
 };
 
 /**
@@ -434,7 +545,7 @@ export function standPose(model: MechModel) {
 /** Build the whole mech from a loadout. */
 export function buildMech(loadout?: Partial<MechLoadout>): MechModel {
   const build = resolveLoadout(loadout);
-  const mats = makeMaterials();
+  const mats = makeMaterials(build.paint);
   const root = new THREE.Group();
   root.name = 'car-model';
   const chassis = buildChassis(build.chassis, mats);
@@ -443,7 +554,7 @@ export function buildMech(loadout?: Partial<MechLoadout>): MechModel {
   const cabin = buildCabin(build.cabin, mats);
   chassis.mount.add(cabin.cabin);
   const arms = [1, -1].map((side, i) => {
-    const built = buildArm(build.arms, mats, side);
+    const built = (build.arms.weapon === 'laser' ? buildLaserArm : buildArm)(build.arms, mats, side);
     cabin.armMounts[i].add(built.arm);
     return built;
   });
@@ -452,6 +563,10 @@ export function buildMech(loadout?: Partial<MechLoadout>): MechModel {
     cabin.shoulderMounts[i].add(built.pod);
     return built;
   });
+  // every part (and every jet's pivot) glued into a few meshes, one per material
+  const parts: THREE.Object3D[] = [chassis.pelvis, cabin.cabin, ...chassis.jets.map((j) => j.pivot), ...arms.map((a) => a.arm), ...pods.map((p) => p.pod)];
+  for (const leg of chassis.legs) parts.push(leg.thigh, leg.shin, leg.foot);
+  for (const part of parts) bake(part);
   root.traverse((child) => { if (child instanceof THREE.Mesh) child.frustumCulled = false; });
   const model: MechModel = {
     root, build,
@@ -462,6 +577,7 @@ export function buildMech(loadout?: Partial<MechLoadout>): MechModel {
     rocketMuzzles: interleave(pods[0].muzzles, pods[1].muzzles),
     jets: chassis.jets,
     beams: cabin.beams,
+    mats,
   };
   standPose(model);
   root.userData.width = build.chassis.hipWidth + build.chassis.footWidth;

@@ -49,7 +49,7 @@ import { TravelDesk, type TravelHost } from './economy/TravelDesk.ts';
 import { CustomPins, type CustomPinsHost } from './hud/CustomPins.ts';
 import { Race, type RaceHost } from './events/Race.ts';
 import { Wanted, type WantedHost } from './events/Wanted.ts';
-import { Nitro } from './Nitro.ts';
+import { NITRO_BURN_S, Nitro } from './Nitro.ts';
 import { newMarker, setPinRange, type MapMarker } from './hud/mapPins.ts';
 import { kilometres, nearestHub } from './Travel.ts';
 import { BOUNTY_RANGE_KM, saveBounty } from './Bounty.ts';
@@ -66,6 +66,8 @@ const WALL_COIN_KMH = 100;
 /** …when the wall takes at least this much of the speed (m/s, ~40 km/h): a hit, not a graze */
 const WALL_COIN_HIT = 11;
 /** never a race / arena rival: the police, the emergency and work vehicles, the robot, the monster truck */
+/** two RMB clicks this close (ms) are a double click: the mech's whole salvo */
+const DOUBLE_CLICK_MS = 320;
 const RIVAL_EXCLUDED = new Set(['09', '16', '21', '18', '19', '20', '14', '03', MECH_ID]);
 /** The camera as last left, within its limits; null if none was kept (or it is unreadable). */
 function savedCamera(): { distance: number; pitch: number; orbit: number } | null {
@@ -148,7 +150,7 @@ export class GameEngine {
   /** the mech's parts (chassis, cabin, arms, shoulder pods): swapped one at a time as upgrades */
   mechLoadout: MechLoadout = (() => {
     const parts = resolveLoadout(loadMechLoadout() ?? undefined);
-    return { chassis: parts.chassis.id, cabin: parts.cabin.id, arms: parts.arms.id, shoulders: parts.shoulders.id };
+    return { chassis: parts.chassis.id, cabin: parts.cabin.id, arms: parts.arms.id, shoulders: parts.shoulders.id, paint: parts.paint };
   })();
   combatLayer: VehicleSceneLayer | null = null;
   syncedAt: [number, number] | null = null;
@@ -421,12 +423,12 @@ export class GameEngine {
         () => this.modelPitch,
         () => this.modelRoll,
         (text) => this.say(text),
-        (cam, camAlt, ground, groundAlt, mark, holeScale) => {
-          const hit = this.map.raycastBuildings(cam, camAlt, ground, groundAlt, mark, holeScale);
+        (cam, camAlt, ground, groundAlt, mark, holeScale, scorch) => {
+          const hit = this.map.raycastBuildings(cam, camAlt, ground, groundAlt, mark, holeScale, scorch);
           if (mark && hit) this.crime.bankShot(hit.point);
           return hit;
         },
-        (point, altitude, scale) => this.map.markGround(point, altitude, scale),
+        (point, altitude, scale, scorch) => this.map.markGround(point, altitude, scale, scorch),
         (from, fromAlt, to, toAlt) => this.ground.trainShot(from, fromAlt, to, toAlt),
       );
       this.combatLayer.onRemoteHit = (id) => this.players.shot(id);
@@ -442,6 +444,11 @@ export class GameEngine {
         else this.audio.shot(kind);
       };
       this.combatLayer.setRoofs((point) => this.collisions.supportAt(point));
+      // a rocket going off by the line knocks the train there off its rails
+      this.combatLayer.onBlast = (point) => { this.trainTraffic.blast(point, 7); };
+      this.combatLayer.onEnemyRocketHit = (damage) => {
+        if (this.mode === 'arena' && !this.paused) this.combat.damagePlayer(damage);
+      };
       this.combatLayer.onStomp = (strength) => {
         this.audio.stomp(strength);
         // every step of thirty tonnes nudges the camera a little
@@ -491,6 +498,12 @@ export class GameEngine {
       }
       if (e.code === 'KeyJ' && !e.repeat) this.rampTool.begin();
       if (e.code === 'KeyC' && !e.repeat) this.dealer.swapCar();
+      // the mech: X swaps the arms — machine guns ↔ lasers
+      if (e.code === 'KeyX' && !e.repeat && this.isMech()) {
+        const lasers = resolveLoadout(this.mechLoadout).arms.weapon !== 'laser';
+        this.setMechPart('arms', lasers ? 'laser' : 'mg');
+        this.say(t(lasers ? 'mech.arms.laser' : 'mech.arms.mg'), true);
+      }
       if (e.code === 'KeyH' && !e.repeat) this.crime.tryHijack();
       if (e.code === 'KeyF' && !e.repeat) { this.beaconsOn = !this.beaconsOn; this.combatLayer?.setBeacons(this.beaconsOn); }
       if (e.code === 'KeyG' && !e.repeat) this.audio.hornOn(true);
@@ -521,6 +534,31 @@ export class GameEngine {
     listen(window, 'blur', clear);
     listen(document, 'visibilitychange', clear);
     listen(el, 'contextmenu', (e) => e.preventDefault());
+
+    // HUD overlays are siblings of the map, so listen on their shared shell.
+    const gameShell = el.closest('.game-shell') ?? el;
+    const canFireRockets = (target: EventTarget | null) =>
+      this.driving && !this.paused && !this.approachFrom && !this.mapInspecting() && this.isMech()
+      && !(target instanceof Element && target.closest('input, textarea, select, [contenteditable], [role="dialog"]'));
+    listen(gameShell, 'contextmenu', (e) => {
+      if (canFireRockets(e.target)) e.preventDefault();
+    });
+    // mousedown also receives a right click made while the left button is held.
+    listen(gameShell, 'mousedown', ((e: MouseEvent) => {
+      if (e.button !== 2 || !canFireRockets(e.target)) return;
+      const bounds = el.getBoundingClientRect();
+      const x = e.clientX - bounds.left;
+      const y = e.clientY - bounds.top;
+      this.aimScreen = [x, y];
+      this.updateAim();
+      // One click fires a rocket; a double click fires the whole salvo.
+      const now = performance.now();
+      const double = this.lastRocketClick > 0 && now - this.lastRocketClick < DOUBLE_CLICK_MS;
+      this.lastRocketClick = double ? 0 : now;
+      this.combatLayer?.fireRockets(double);
+      this.aimHud(x, y, true, this.aimingFire);
+    }) as EventListener);
+
     listen(el, 'pointerdown', ((e: PointerEvent) => {
       if (this.paused) return;
       if (!this.driving || this.approachFrom) return;
@@ -538,17 +576,7 @@ export class GameEngine {
           this.aimHud(x, y, true, false);
           return;
         }
-        // the mech: right click sends a salvo from the shoulder pods at the cursor
-        if (this.isMech()) {
-          const bounds = el.getBoundingClientRect();
-          const x = e.clientX - bounds.left;
-          const y = e.clientY - bounds.top;
-          this.aimScreen = [x, y];
-          this.updateAim();
-          this.combatLayer?.fireRockets();
-          this.aimHud(x, y, true, false);
-          return;
-        }
+        if (this.isMech()) return;
         this.dragging = true;
         el.setPointerCapture(e.pointerId);
         return;
@@ -689,13 +717,15 @@ export class GameEngine {
   canHuntBounty(id = this.car.id) { return BOUNTY_CAR_IDS.has(id); }
   isFireTruck(id = this.car.id) { return id === FIRE_TRUCK_ID; }
   /** Fit a part to the mech (an upgrade): kept, and swapped on the spot if we are in it. */
-  setMechPart(slot: MechSlot, id: string) {
+  setMechPart(slot: MechSlot | 'paint', id: string) {
     this.mechLoadout = { ...this.mechLoadout, [slot]: id };
     const parts = resolveLoadout(this.mechLoadout);
-    this.mechLoadout = { chassis: parts.chassis.id, cabin: parts.cabin.id, arms: parts.arms.id, shoulders: parts.shoulders.id };
+    this.mechLoadout = { chassis: parts.chassis.id, cabin: parts.cabin.id, arms: parts.arms.id, shoulders: parts.shoulders.id, paint: parts.paint };
     writeMechLoadout(this.mechLoadout);
     this.combatLayer?.setMechLoadout(this.mechLoadout);
   }
+  /** when the mech's RMB was last clicked (a second click soon after: a full salvo) */
+  private lastRocketClick = 0;
   /** the camera's shake (a mech's steps and landings), 0 still … 1 hard; dies away */
   shake = 0;
 
@@ -719,7 +749,8 @@ export class GameEngine {
 
   /** Space held: the nitro burns its bar; let go, it refills (see Nitro). */
   private tickNitro(dt: number) {
-    this.nitro.tick(dt, this.keys.has('Space'), !this.fuel.empty);
+    const burnSeconds = this.isMech() ? NITRO_BURN_S * 2 : NITRO_BURN_S;
+    this.nitro.tick(dt, this.keys.has('Space'), !this.fuel.empty, burnSeconds);
   }
 
   /** The layer the edge arrows (off-frame goals) live in, made on first need. */
@@ -742,6 +773,7 @@ export class GameEngine {
       get vehicle() { return game.vehicle; },
       get renderVehicle() { return game.renderVehicle; },
       get car() { return game.car; },
+      get mechLoadout() { return game.mechLoadout; },
       get altitude() { return game.altitude; },
       get modelPitch() { return game.modelPitch; },
       get map() { return game.map; },
@@ -1780,7 +1812,7 @@ export class GameEngine {
         const travelled = this.vehicle.distance;
         if (this.isMech()) {
           const legs = resolveLoadout(this.mechLoadout).chassis;
-          this.vehicle.walk(1 / 60, driveKeys, legs.speed, legs.turnRate, legs.jet, legs.thrust);
+          this.vehicle.walk(1 / 60, driveKeys, legs.speed, legs.turnRate, legs.jet, legs.thrust, this.ground.airborne);
           this.ground.jetLift(1 / 60, driveKeys.has('Space') ? this.vehicle.boost * this.vehicle.jetUp : 0);
         } else this.vehicle.step(1 / 60, driveKeys, { ...vehicleConfig, acceleration: this.car.acceleration, maxSpeed: this.car.maxSpeed });
         if (gridded || this.hauler.hangAltitude != null || this.hauler.towed || this.ground.plunge) {

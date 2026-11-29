@@ -584,8 +584,17 @@ export class GameAudio {
   }
 
   /** one shot of our guns (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */
-  shot(kind: 'gun' | 'water' | 'launch') {
+  shot(kind: 'gun' | 'water' | 'launch' | 'laser') {
     const k = this.nearness;
+    if (kind === 'laser') {
+      // A falling pitch sweep over a bass hit and a filtered noise tail.
+      const pitch = 0.96 + Math.random() * 0.08;
+      this.tone(980 * pitch, 0, 0.145, 0.115 * k, 'triangle', 210 * pitch);
+      this.tone(405 * pitch, 0.012, 0.14, 0.22 * k, 'triangle', 105 * pitch);
+      this.tone(145 * pitch, 0, 0.105, 0.15 * k, 'sine', 65 * pitch);
+      this.burst({ type: 'bandpass', from: 3600, to: 460, q: 0.8, level: 0.17 * k, length: 0.165, attack: 0.035 });
+      return;
+    }
     if (kind === 'launch') {
       this.burst({ type: 'bandpass', from: 1800, to: 700, q: 0.7, level: 0.16 * k, length: 0.4, attack: 0.01 });
       this.tone(110, 0, 0.12, 0.08 * k, 'sawtooth', 60);

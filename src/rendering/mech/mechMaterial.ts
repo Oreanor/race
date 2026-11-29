@@ -23,11 +23,12 @@ export type ArmorOptions = {
 const SHADER_PARS = /* glsl */ `
 varying vec3 vMechPos;
 varying vec3 vMechNormal;
-uniform float uPanel;
-uniform float uHatches;
-uniform float uWear;
-uniform float uDetail;
+varying vec4 vArmor;
 uniform float uSeed;
+#define uPanel vArmor.x
+#define uHatches vArmor.y
+#define uWear vArmor.z
+#define uDetail vArmor.w
 
 float mechHash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21) + uSeed);
@@ -124,19 +125,19 @@ export function armorMaterial(color: string, options: ArmorOptions = {}) {
     shininess: options.shininess ?? 34,
     specular: new THREE.Color('#5a5f66'),
   });
+  const settings = new THREE.Vector4(options.panel ?? 1.1, options.hatches ?? 0.18, options.wear ?? 0.6, options.detail ?? 1);
   const uniforms = {
-    uPanel: { value: options.panel ?? 1.1 },
-    uHatches: { value: options.hatches ?? 0.18 },
-    uWear: { value: options.wear ?? 0.6 },
-    uDetail: { value: options.detail ?? 1 },
+    uArmor: { value: settings },
     uSeed: { value: options.seed ?? (serial++ * 0.137) % 1 },
   };
-  material.userData.armor = uniforms;
+  /** the plate settings, for a mesh glued under another armour material (as aArmor) */
+  material.userData.armor = settings;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vMechPos;\nvarying vec3 vMechNormal;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMechPos = position;\nvMechNormal = normal;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vMechPos;\nvarying vec3 vMechNormal;\nvarying vec4 vArmor;\nattribute vec4 aArmor;\nuniform vec4 uArmor;')
+      // per vertex where the mesh carries them (glued parts), else the material's own
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMechPos = position;\nvMechNormal = normal;\nvArmor = aArmor.x > 0.0 ? aArmor : uArmor;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + SHADER_PARS)
       .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
@@ -147,6 +148,12 @@ export function armorMaterial(color: string, options: ArmorOptions = {}) {
         diffuseColor.rgb *= 1.0 - mechP.x * 0.8;
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.8, 0.75, 0.68), uWear * clamp(mechGrime * 0.6 + mechLow * 0.3, 0.0, 1.0));
         float mechScuff = smoothstep(0.86, 0.98, mechNoise(vMechPos.xy * 2.6 + vMechPos.z * 1.3)) * uWear;
+        // the edges: where the surface turns fast (a rounded edge, a rim) the paint is worn
+        // through in patches and the bare metal catches the light
+        float mechCurve = clamp(length(fwidth(vMechNormal)) / max(length(fwidth(vMechPos)), 1e-4) * 0.09, 0.0, 1.0);
+        float mechEdge = mechCurve * smoothstep(0.25, 0.65, mechNoise(vMechPos.xz * 7.0 + vMechPos.y * 5.0)) * uWear;
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.25 + vec3(0.06, 0.06, 0.065), mechEdge * 0.9);
+        mechScuff = max(mechScuff, mechEdge * 0.8);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.63, 0.62), mechScuff * 0.3);`)
       .replace('#include <normal_fragment_maps>', /* glsl */ `#include <normal_fragment_maps>
         {

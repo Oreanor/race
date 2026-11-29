@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { offsetPosition, type Position } from '@/game/VehicleController';
+import type { ShouldersPart } from '@/game/mech/MechSpec';
 import { eastNorth } from '../vehicleLayer/geo.ts';
 import type { Enu, WorldParticles } from '../effects/WorldParticles.ts';
 
@@ -10,8 +11,8 @@ export type RocketWorld = {
   wall: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number } | null;
   /** cars a rocket bursts on when it touches one: where they stand (their ground) */
   cars: () => { position: Position; altitude: number }[];
-  /** it went off here; `on`: what it hit */
-  explode: (point: Position, altitude: number, on: 'ground' | 'wall' | 'car' | 'air') => void;
+  /** it went off here; `on`: what it hit; `from`: where it flew in from (the frame before) */
+  explode: (point: Position, altitude: number, on: 'ground' | 'wall' | 'car' | 'air', warhead: ShouldersPart, from: { position: Position; altitude: number }) => void;
 };
 
 type Vec = { e: number; n: number; u: number };
@@ -29,7 +30,9 @@ type Rocket = {
   /** how far down the dive (m) and how fast (m/s) */
   along: number;
   speed: number;
-  target: { position: Position; altitude: number };
+  /** `wall`: the sight was on a façade — arriving there is hitting it */
+  target: { position: Position; altitude: number; wall?: boolean };
+  warhead: ShouldersPart;
   born: number;
   /** where it was last frame (for the trail, the nose, the hit test) */
   position: Position;
@@ -86,6 +89,8 @@ function rocketMesh() {
 /** The mech's rockets in flight. */
 export class Rockets {
   private flying: Rocket[] = [];
+  /** frames flown, to share the smoke out (each rocket puffs every other frame) */
+  private frame = 0;
   private pool: THREE.Group[] = [];
   private scene: THREE.Scene;
 
@@ -99,7 +104,7 @@ export class Rockets {
    * Fire one from `from` (alt in metres) at `target`, out of a tube looking along `dir`;
    * `fan` (−1…1) sets it off to one side so a salvo spreads in the air and meets at the target.
    */
-  launch(from: Position, altitude: number, dir: Enu, target: { position: Position; altitude: number }, now: number, fan = 0) {
+  launch(from: Position, altitude: number, dir: Enu, target: { position: Position; altitude: number; wall?: boolean }, now: number, warhead: ShouldersPart, fan = 0) {
     const mesh = this.pool.pop() ?? rocketMesh();
     if (!mesh.parent) this.scene.add(mesh);
     mesh.visible = true;
@@ -107,8 +112,9 @@ export class Rockets {
     const goal: Vec = { e: to.east, n: to.north, u: target.altitude - altitude };
     const flat = Math.hypot(goal.e, goal.n);
     const fe = flat > 1 ? goal.e / flat : dir.e, fn = flat > 1 ? goal.n / flat : dir.n;
-    // higher the further it goes; the top of the arc a fifth of the way there, fanned aside
-    const rise = Math.min(42, 11 + flat * 0.16);
+    // a low arc, higher the further it goes; at a wall nearly flat, so it strikes the face
+    // (diving from high above it came down on the roof edge, or past the wall)
+    const rise = target.wall ? Math.min(8, 2.5 + flat * 0.04) : Math.min(18, 4 + flat * 0.07);
     const aside = fan * Math.min(5, 1.5 + flat * 0.04);
     const apex: Vec = { e: fe * flat * 0.2 + fn * aside, n: fn * flat * 0.2 - fe * aside, u: Math.max(0, goal.u) + rise };
     const toGoal = { e: goal.e - apex.e, n: goal.n - apex.n, u: goal.u - apex.u };
@@ -120,14 +126,15 @@ export class Rockets {
     this.flying.push({
       origin: [...from] as Position, originAlt: altitude,
       c1, c2, apex, climb: 0.55 + rise / 70, dive, reach, along: 0, speed: DIVE_START,
-      target: { position: [...target.position] as Position, altitude: target.altitude },
-      born: now, position: [...from] as Position, altitude, mesh,
+      target: { position: [...target.position] as Position, altitude: target.altitude, wall: target.wall },
+      born: now, position: [...from] as Position, altitude, mesh, warhead,
     });
   }
 
   /** Fly them all a frame, each down the path laid out when it left the tube. */
   update(dt: number, now: number, here: Position, heading: number, carAlt: number, world: RocketWorld, fx: WorldParticles) {
     if (!this.flying.length) return;
+    this.frame++;
     const sin = Math.sin(heading), cos = Math.cos(heading);
     const cars = world.cars();
     const zero: Vec = { e: 0, n: 0, u: 0 };
@@ -174,11 +181,11 @@ export class Rockets {
       }
       if (!burst && arrived) {
         const ground = world.ground(r.target.position, r.target.altitude);
-        burst = { at: r.target.position, altitude: r.target.altitude, on: ground != null && Math.abs(ground - r.target.altitude) < 0.6 ? 'ground' : 'air' };
+        burst = { at: r.target.position, altitude: r.target.altitude, on: r.target.wall ? 'wall' : ground != null && Math.abs(ground - r.target.altitude) < 0.6 ? 'ground' : 'air' };
       }
       if (!burst && now - r.born > LIFE_MS) burst = { at: next, altitude: nextAlt, on: 'air' };
       if (burst) {
-        world.explode(burst.at, burst.altitude, burst.on);
+        world.explode(burst.at, burst.altitude, burst.on, r.warhead, { position: from, altitude: fromAlt });
         r.mesh.visible = false;
         this.pool.push(r.mesh);
         this.flying.splice(i, 1);
@@ -190,7 +197,7 @@ export class Rockets {
       const o = eastNorth(here, r.position);
       const tail: Enu = { e: o.east - dir.e * 0.5, n: o.north - dir.n * 0.5, u: r.altitude - carAlt - dir.u * 0.5 };
       fx.altitude = carAlt;
-      fx.rocketTrail(here, tail, dir, now);
+      fx.rocketTrail(here, tail, dir, now, (this.frame + i) % 2 === 0);
       // its model in the layer's frame, nose along the flight
       r.mesh.position.set(o.north * sin - o.east * cos, r.altitude - carAlt, o.north * cos + o.east * sin);
       const local = new THREE.Vector3(dir.n * sin - dir.e * cos, dir.u, dir.n * cos + dir.e * sin);

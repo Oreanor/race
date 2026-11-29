@@ -82,6 +82,9 @@ test('a loadout with unknown parts falls back to the stock ones', () => {
   assert.equal(build.chassis.id, DEFAULT_LOADOUT.chassis);
   assert.equal(build.arms.id, 'hmg');
   assert.equal(build.shoulders.id, DEFAULT_LOADOUT.shoulders);
+  // one paint for all the armour: a real colour is kept, anything else is the stock one
+  assert.equal(resolveLoadout({ paint: '#AA3311' }).paint, '#aa3311');
+  assert.equal(resolveLoadout({ paint: 'red' }).paint, DEFAULT_LOADOUT.paint);
 });
 
 test('on the jets the feet slide along the ground under the body, in the air they tuck up', () => {
@@ -124,5 +127,51 @@ test('walking, the feet take turns and stride evenly: no limping step-together',
     const [l, r] = ahead.map(mean);
     assert.ok(l > 0.3 && r > 0.3, `feet land ahead: ${l.toFixed(2)} ${r.toFixed(2)}`);
     assert.ok(Math.abs(l - r) < 0.15, `uneven stride: ${l.toFixed(2)} vs ${r.toFixed(2)}`);
+  }
+});
+
+test('on the jets or in the air A/D strafe; just walking they turn', async () => {
+  const { VehicleController } = await import('../src/game/VehicleController.ts');
+  const M = 111319.49;
+  // jets held (Space) and D: it slides east (its right, facing north) without turning
+  const jetting = new VehicleController([0, 0], 0);
+  for (let i = 0; i < 60; i++) jetting.walk(1 / 60, new Set(['Space', 'KeyD']), 5, 1.1, 3, 9);
+  assert.equal(jetting.heading, 0);
+  assert.ok(jetting.position[0] * M > 2, `slid right: ${(jetting.position[0] * M).toFixed(2)} m`);
+  // in the air too, without the jets
+  const flying = new VehicleController([0, 0], 0);
+  for (let i = 0; i < 60; i++) flying.walk(1 / 60, new Set(['KeyA']), 5, 1.1, 3, 9, true);
+  assert.equal(flying.heading, 0);
+  assert.ok(flying.position[0] * M < -2, 'slid left');
+  // walking: D turns it
+  const walking = new VehicleController([0, 0], 0);
+  for (let i = 0; i < 60; i++) walking.walk(1 / 60, new Set(['KeyW', 'KeyD']), 5, 1.1, 3, 9);
+  assert.ok(walking.heading > 0.5, 'turned right');
+});
+
+test('the hips never sink deep: backing up, turning, turning back, changing way', () => {
+  const chassis = CHASSIS[0];
+  const ground = () => 0;
+  const cases: [string, (t: number) => { v: number; turn: number }][] = [
+    ['backward', () => ({ v: -chassis.speed * 0.5, turn: 0 })],
+    ['forward then back', (t) => ({ v: t < 3 ? chassis.speed : -chassis.speed * 0.5, turn: 0 })],
+    ['back then forward', (t) => ({ v: t < 3 ? -chassis.speed * 0.5 : chassis.speed, turn: 0 })],
+    ['forward and turning', () => ({ v: chassis.speed, turn: chassis.turnRate })],
+    ['backward and turning', () => ({ v: -chassis.speed * 0.5, turn: chassis.turnRate })],
+    ['turn on the spot', () => ({ v: 0, turn: chassis.turnRate })],
+  ];
+  for (const [name, plan] of cases) {
+    const body = { e: 0, n: 0, heading: 0, ve: 0, vn: 0 };
+    const gait = new Gait(chassis, body, ground);
+    let worst = 0;
+    for (let i = 0; i < 60 * 8; i++) {
+      const { v, turn } = plan(i / 60);
+      body.heading += turn / 60;
+      body.ve = Math.sin(body.heading) * v; body.vn = Math.cos(body.heading) * v;
+      body.e += body.ve / 60; body.n += body.vn / 60;
+      gait.update(1 / 60, body, ground);
+      worst = Math.max(worst, standHeight(chassis) - gait.pelvis);
+    }
+    assert.ok(worst < 0.3, `${name}: the hips sank ${worst.toFixed(2)} m`);
   }
 });

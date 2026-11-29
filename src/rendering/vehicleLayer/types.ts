@@ -2,6 +2,7 @@ import type { FirePaneSpec } from '../BurningHouse.ts';
 import type { MapLayer } from '@/world3d/map/ThreeMap';
 import type { Car } from '@/config/vehicle.config';
 import type { Position } from '@/game/VehicleController';
+import type { MechLoadout } from '@/game/mech/MechSpec';
 
 export type TargetVehicle = {
   id: string;
@@ -9,6 +10,9 @@ export type TargetVehicle = {
   car: Car;
   position: Position;
   heading: number;
+  speed?: number;
+  boost?: number;
+  mechLoadout?: MechLoadout;
   /** mission prop already lying as a wreck (ambulance crash, etc.) */
   propWreck?: { overturned?: boolean; burning?: boolean };
 };
@@ -44,12 +48,19 @@ export type VehicleSceneLayer = MapLayer & {
   setFiring: (firing: boolean) => void;
   flashPlayer: (duration: number) => void;
   /** a hunting target fires at our car: muzzle flash, a tracer, and sparks on us or beside us */
-  enemyShot: (fromId: string, hit: boolean) => void;
+  enemyShot: (fromId: string, hit: boolean, secondHit?: boolean) => boolean;
+  /** Launch one hostile rocket toward the predicted point. */
+  enemyRocket: (fromId: string, position: Position, altitude: number, salvo?: boolean) => boolean;
+  onEnemyRocketHit: (damage: number) => void;
   /** our engine is on fire (a disabled car): smoke and sparks from the hood, call every frame */
   burnPlayer: () => void;
   setCar: (next: Car) => void;
   /** the mech: a salvo from the shoulder pods at the cursor; false while reloading or out of the mech */
-  fireRockets: () => boolean;
+  fireRockets: (all?: boolean) => boolean;
+  /** a rocket went off here */
+  onBlast: (point: Position, altitude: number) => void;
+  /** derailed train cars on fire now (by id; one missing from the list goes out) */
+  setTrainFires: (fires: { id: string; position: Position; altitude: number; heading: number; strength: number; length: number }[]) => void;
   /** roof heights (m) where a building carries what stands on it, for the mech's feet */
   setRoofs: (roofAt: (point: Position) => number | null) => void;
   /** the mech came down off its jets (0…1): its knees give */
@@ -103,7 +114,7 @@ export type VehicleSceneLayer = MapLayer & {
   /** a pickup just taken: it hops up, spins and falls, then is gone */
   popPickup: (id: string) => void;
   /** each shot of our guns (for its sound) */
-  onShot: (kind: 'gun' | 'water' | 'rocket' | 'launch', at?: Position) => void;
+  onShot: (kind: 'gun' | 'water' | 'rocket' | 'launch' | 'laser', at?: Position) => void;
   setMissionBeacons: (beacons: MissionBeaconSpec[]) => void;
   setRaceFinish: (goal: Position | null) => void;
   /** fire call: ignite these existing-façade panes; null clears */

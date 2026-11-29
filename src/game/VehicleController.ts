@@ -113,23 +113,35 @@ export class VehicleController {
    * they turn back and push it on to `jet` × the pace, gaining `thrust` m/s² (it slows back
    * to a walk after them); without W they turn down and lift it (the game does the climb).
    */
-  walk(dt:number, keys:Set<string>, pace:number, turnRate:number, jet=1, thrust=0) {
+  /** the mech sliding sideways on its jets (m/s, + to its right) */
+  strafe=0;
+  /**
+   * `air`: up off the ground (the jets lifted it). On the jets or in the air A/D slide it
+   * sideways (a strafe); just walking they turn it.
+   */
+  walk(dt:number, keys:Set<string>, pace:number, turnRate:number, jet=1, thrust=0, air=false) {
     const forward=Number(keys.has('KeyW'))-Number(keys.has('KeyS'));
     const jets=keys.has('Space') && thrust>0;
     const up=jets && forward<=0;
-    this.boost+=((jets?1:0)-this.boost)*(1-Math.exp(-dt*(jets?6:4)));
-    if(jets) this.jetUp+=((up?1:0)-this.jetUp)*(1-Math.exp(-dt*5));
+    // the jets light at once and swing round fast: a kick, not a slow spool-up
+    this.boost+=((jets?1:0)-this.boost)*(1-Math.exp(-dt*(jets?14:5)));
+    if(jets) this.jetUp+=((up?1:0)-this.jetUp)*(1-Math.exp(-dt*12));
     if(up) this.speed=Math.sign(this.speed)*Math.max(0, Math.abs(this.speed)-thrust*0.5*dt);
     else if(jets) this.speed=Math.min(pace*jet, Math.max(this.speed, forward>0?pace:0)+thrust*dt);
     else if(this.speed>pace && forward>0) this.speed=Math.max(pace, this.speed-thrust*1.4*dt);
     else if(forward<=0 && this.speed>pace) this.speed=Math.max(0, this.speed-thrust*1.4*dt);
     else this.speed=forward>0 ? pace : forward<0 ? -pace*0.5 : 0;
     const steer=Number(keys.has('KeyD'))-Number(keys.has('KeyA'));
-    this.heading+=steer*turnRate*(this.speed>pace*1.2?0.55:1)*dt;
+    const sideways=jets || air;
+    if(!sideways) this.heading+=steer*turnRate*(this.speed>pace*1.2?0.55:1)*dt;
+    this.strafe+=((sideways?steer*pace*1.8:0)-this.strafe)*(1-Math.exp(-dt*6));
+    if(Math.abs(this.strafe)<0.01) this.strafe=0;
     this.slip=0; this.launch=0; this.clutched=false; this.throttle=0;
     this.revs+=((jets?0.95:this.speed===0?0.08:0.4)-this.revs)*(1-Math.exp(-dt*6));
-    const move=this.speed*dt; this.distance+=Math.abs(move);
-    this.position=offsetPosition(this.position,Math.sin(this.heading)*move,Math.cos(this.heading)*move);
+    const move=this.speed*dt, side=this.strafe*dt; this.distance+=Math.hypot(move, side);
+    const fe=Math.sin(this.heading), fn=Math.cos(this.heading);
+    // forward along the heading, sideways to its right
+    this.position=offsetPosition(this.position,fe*move+fn*side,fn*move-fe*side);
   }
   step(dt:number, keys:Set<string>, config:{maxSpeed:number; reverseSpeed:number; acceleration:number; braking:number; drag:number; handbrake:number; wheelbase:number; scale?:number}) {
     const scale=config.scale??1, maxSpeed=config.maxSpeed*scale, reverseSpeed=config.reverseSpeed*scale, acceleration=config.acceleration*scale, braking=config.braking*scale, drag=config.drag*scale, handbrakeForce=config.handbrake*scale;

@@ -5,6 +5,7 @@ import { mercatorX, mercatorY, tileCorner, tileSpan } from '@/world3d/mercator';
 import { createTrafficBot } from '../TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
 import { metersBetween } from '../meters.ts';
+import { MECH_COLLAPSE_MS } from '../mech/MechSpec.ts';
 import { makeMapLabel, makeOffscreenIndicator, newMarker, paintMissionIndicator, type MapMarker } from '../hud/mapPins.ts';
 import { saveBounty } from '../Bounty.ts';
 import { BOX_REACH_M, COLLECT_BOXES, COLLECT_REWARD, deliveryReward, DELIVERY_MAX_M, DELIVERY_MIN_M, DELIVERY_REACH_M, randomItem, scatterBoxes, type DeliveryItem, type Errand } from '../Errands.ts';
@@ -22,6 +23,8 @@ export type MissionsGame = Pick<GameEngine, 'canHuntBounty' | 'carShoots' | 'cle
  */
 export class Missions {
   constructor(private game: MissionsGame) {}
+
+  private arenaWinAt: number | null = null;
 
   /** `n`: the mission's number in its kind, for its label in any language */
   missions: { id: string; kind: MissionKind; label: string; n: number; position: [number, number] }[] = [];
@@ -441,6 +444,7 @@ export class Missions {
   }
 
   startArena() {
+    this.arenaWinAt = null;
     const center = this.game.vehicle.position as [number, number];
     const heading = this.game.vehicle.heading;
     const usedStarts = new Set<string>();
@@ -457,9 +461,8 @@ export class Missions {
       usedStarts,
       'hunt',
       seedBase ^ (index * 7919),
-      // Spread across neighbouring districts, then they hunt the player and each other;
-      // mechs walk, so theirs is the next few blocks, not the next districts
-      this.game.isMech() ? { min: 120, max: 350 } : { min: 280, max: 1800 },
+      // Mechs start a few blocks away, with room to approach under power.
+      this.game.isMech() ? { min: 100, max: 260 } : { min: 280, max: 1800 },
     ));
     for (let i = 0; i < this.game.trafficBots.length; i++) this.game.trafficBots[i].repathAt = performance.now() + i * 160;
     this.game.mode = 'arena';
@@ -473,6 +476,7 @@ export class Missions {
 
   endArena(won: boolean) {
     if (this.game.mode !== 'arena') return;
+    this.arenaWinAt = null;
     this.game.mode = 'roam';
     this.game.eventCooldown = performance.now() + 8000;
     // losing costs only the entry fee already paid
@@ -510,7 +514,10 @@ export class Missions {
         return;
       }
       if (this.game.trafficBots.length && this.game.combatLayer && this.game.combatLayer.aliveTargetCount() === 0) {
-        this.endArena(true);
+        const now = performance.now();
+        // Leave time for the last mech to fold up and hit the ground before the result.
+        this.arenaWinAt ??= now + (this.game.isMech() ? MECH_COLLAPSE_MS + 300 : 0);
+        if (now >= this.arenaWinAt) this.endArena(true);
       }
       return;
     }

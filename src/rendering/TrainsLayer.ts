@@ -258,6 +258,12 @@ export function trainsLayer(): MapLayer & {
         object.position.set((fx + bx) / 2, (fy + by) / 2, (fz + bz) / 2);
         // +z points from the back to the front; tilt with the slope
         object.rotation.set(-Math.atan2(fy - by, length), Math.atan2(fx - bx, fz - bz), 0);
+        if (car.wreck) {
+          // off the rails: over on its side about its length, lifted so it lies on that side
+          // (it turns about its wheels: half its width would sink into the ground)
+          object.rotation.z = car.wreck.roll;
+          object.position.y += (car.kind === 'tram' ? 1.3 : 1.5) * Math.abs(Math.sin(car.wreck.roll));
+        }
         object.updateMatrix();
         const name = modelFor(car);
         const model = models.get(name);

@@ -3,10 +3,12 @@ import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
 import type { BuildingCollisions } from '../BuildingCollisions.ts';
 import type { WaterCollisionController } from '../WaterCollisionController.ts';
-import { advanceTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
+import { advanceTrafficBot, steerTrafficBot, trafficBotKeys, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { offsetPosition, type Position, type VehicleController } from '../VehicleController.ts';
-import { metersBetween } from '../meters.ts';
+import { eastNorth, metersBetween } from '../meters.ts';
 import { policePace } from '../crime/Heist.ts';
+import { MECH_ARM_RANGE, MECH_ID, resolveLoadout, type MechLoadout } from '../mech/MechSpec.ts';
+import { Nitro, NITRO_BURN_S } from '../Nitro.ts';
 
 /** a racer looks this far (m) straight toward the flag: clear of houses and water → it cuts across */
 const RACE_LOOK_M = 400;
@@ -15,6 +17,7 @@ const RACE_LOOK_M = 400;
 export interface BotDriverHost {
   readonly trafficBots: TrafficBot[];
   readonly vehicle: VehicleController;
+  readonly mechLoadout: MechLoadout;
   readonly altitude: number;
   readonly mode: 'roam' | 'arena' | 'race';
   readonly combatLayer: VehicleSceneLayer | null;
@@ -51,11 +54,11 @@ export class MissionBotDriver {
    * at its prey, a racer at the flag — when it is within 350 m and no house stands between.
    * At us it leads the shot a little (where we will be in half a second).
    */
-  private shortcut(bot: { id: string; mood: string; goal: Position | null; huntId: string | null; position: Position }, now: number): Position | null {
+  private shortcut(bot: TrafficBot, now: number, arenaMech: boolean): Position | null {
     const racing = this.host.mode === 'race' && Boolean(bot.goal);
     if (bot.mood !== 'hunt' && !racing) return null;
     let target = bot.goal;
-    if (bot.mood === 'hunt' && bot.huntId === 'player') {
+    if (arenaMech || (bot.mood === 'hunt' && bot.huntId === 'player')) {
       const v = this.host.vehicle.speed * 0.5;
       target = offsetPosition(this.host.vehicle.position, Math.sin(this.host.vehicle.heading) * v, Math.cos(this.host.vehicle.heading) * v) as Position;
     }
@@ -78,6 +81,38 @@ export class MissionBotDriver {
       this.sight.set(bot.id, sight);
     }
     return sight.clear ? target : null;
+  }
+
+  /** Sprint down a clear approach, then hold range and circle the player. */
+  private moveArenaMech(bot: TrafficBot, player: Position, shortcut: Position | null) {
+    let keys: Set<string>;
+    if (shortcut) {
+      const { east, north } = eastNorth(bot.position, player);
+      const range = Math.hypot(east, north);
+      const bearing = Math.atan2(east, north);
+      const side = (bot.id.charCodeAt(bot.id.length - 1) % 2) ? 1 : -1;
+      const retreat = range < 55;
+      const chase = range >= MECH_ARM_RANGE - 20;
+      const lead = eastNorth(bot.position, shortcut);
+      const orbit = Math.PI / 2 + Math.max(-0.9, Math.min(0.9, (85 - range) / 40));
+      const desired = chase ? Math.atan2(lead.east, lead.north) : retreat ? bearing : bearing + side * orbit;
+      const delta = desired - bot.heading;
+      const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+      keys = new Set<string>();
+      if (Math.abs(turn) > 0.045) keys.add(turn > 0 ? 'KeyD' : 'KeyA');
+      if (Math.abs(turn) < 0.6) keys.add(retreat ? 'KeyS' : 'KeyW');
+      if (range > MECH_ARM_RANGE + 5 && Math.abs(turn) <= 0.045) keys.add('Space');
+    } else {
+      steerTrafficBot(bot, this.host.trafficNetwork, [{ id: 'player', position: player, alive: true }]);
+      keys = trafficBotKeys(bot, this.host.trafficNetwork);
+      keys.delete('Space');
+    }
+    bot.nitro ??= new Nitro();
+    if (!bot.nitro.tick(1 / 60, keys.has('Space'), true, NITRO_BURN_S * 2)) keys.delete('Space');
+    const chassis = resolveLoadout(this.host.mechLoadout).chassis;
+    bot.controller.walk(1 / 60, keys, chassis.speed, chassis.turnRate, chassis.jet, chassis.thrust);
+    bot.position = bot.controller.position;
+    bot.heading = bot.controller.heading;
   }
 
   /** Water anywhere on the straight line (bridges count as dry): no cutting across a river. */
@@ -127,6 +162,7 @@ export class MissionBotDriver {
       const previous: [number, number] = [...bot.position];
       const oldHeading = bot.heading;
       const police = bot.id.startsWith('police');
+      const arenaMech = this.host.mode === 'arena' && bot.car.id === MECH_ID;
       const pace = police ? policePace(bot) : {
         ...vehicleConfig,
         acceleration: bot.car.acceleration,
@@ -134,8 +170,12 @@ export class MissionBotDriver {
       };
       // the police and racers really drive at their car's pace (the town pace was ~55–70 km/h)
       const racer = this.host.mode === 'race' && bot.id.startsWith('race-');
-      advanceTrafficBot(bot, 1 / 60, this.host.trafficNetwork, pace, police ? peers.slice(0, 1) : peers, [], this.shortcut(bot, now), police || racer ? pace.maxSpeed : null);
-      if (bot.mood === 'hunt' || racer) this.unstick(bot, now);
+      const shortcut = this.shortcut(bot, now, arenaMech);
+      if (arenaMech) {
+        this.moveArenaMech(bot, peers[0].position, shortcut);
+      } else {
+        advanceTrafficBot(bot, 1 / 60, this.host.trafficNetwork, pace, police ? peers.slice(0, 1) : peers, [], shortcut, police || racer ? pace.maxSpeed : null);
+      }
       const building = this.host.collisions.resolve(previous, bot.position, bot.heading);
       if (building.stopped || building.slid) {
         bot.controller.position = building.position;
@@ -165,7 +205,7 @@ export class MissionBotDriver {
       } else {
         const botAlt = this.host.map.groundAt(previous) ?? this.host.altitude;
         const elev = this.host.onBridgeDeck(previous, botAlt);
-        if (this.host.water.covers(previous, elev)) {
+        if (arenaMech || this.host.water.covers(previous, elev)) {
           const hit = this.host.water.resolve(previous, bot.position, bot.heading, 1, elev);
           bot.controller.position = hit.position;
           if (hit.stopped) bot.controller.speed = 0;
@@ -176,6 +216,7 @@ export class MissionBotDriver {
       }
       bot.position = [...bot.controller.position];
       bot.heading = bot.controller.heading;
+      if (bot.mood === 'hunt' || racer) this.unstick(bot, now);
     }
   }
 }

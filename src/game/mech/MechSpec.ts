@@ -12,6 +12,10 @@
 export const MECH_ID = '30';
 /** The car list's `path` for a model built in code, not loaded from a file. */
 export const MECH_PATH = 'mech:walker';
+export const MECH_COLLAPSE_MS = 1100;
+export const MECH_ARM_RANGE = 160;
+export const MECH_SINGLE_ROCKET_MS = 300;
+export const MECH_SALVO_STEP_MS = 90;
 
 export type MechSlot = 'chassis' | 'cabin' | 'arms' | 'shoulders';
 
@@ -53,12 +57,17 @@ export interface CabinPart {
 export interface ArmsPart {
   id: string;
   name: string;
-  weapon: 'mg';
+  /** mg: machine guns; laser: red pulses */
+  weapon: 'mg' | 'laser';
   /** barrel length out of the forearm */
   barrel: number;
   /** ms between shots of each arm */
   fireMs: number;
   damage: number;
+}
+
+export function mechShotInterval(arms: ArmsPart) {
+  return arms.weapon === 'laser' ? arms.fireMs : arms.fireMs / 2;
 }
 
 /** The shoulder pods: one part for the pair, the secondary weapon. */
@@ -75,10 +84,15 @@ export interface ShouldersPart {
   reload: number;
 }
 
+export function mechRocketDamage(shoulders: ShouldersPart, distance: number, heightDelta: number) {
+  const reach = Math.hypot(distance, Math.max(0, Math.abs(heightDelta) - 1));
+  return reach > shoulders.blast ? 0 : Math.round(shoulders.damage * (1 - 0.7 * reach / shoulders.blast));
+}
+
 export const CHASSIS: ChassisPart[] = [
   // short, thick legs set wide apart: a walking tank, not a man in armour
-  { id: 'strider', name: 'Strider', thigh: 1.75, shin: 1.85, hipWidth: 3.2, ankle: 0.62, footLength: 2.2, footWidth: 1.5, stride: 1.5, lift: 0.8, speed: 16 / 3.6, turnRate: 1.1, jet: 3.2, thrust: 9 },
-  { id: 'trekker', name: 'Trekker', thigh: 1.95, shin: 2.05, hipWidth: 3.4, ankle: 0.66, footLength: 2.3, footWidth: 1.55, stride: 1.7, lift: 0.9, speed: 20 / 3.6, turnRate: 1.3, jet: 3.3, thrust: 12 },
+  { id: 'strider', name: 'Strider', thigh: 1.75, shin: 1.85, hipWidth: 3.2, ankle: 0.62, footLength: 2.2, footWidth: 1.5, stride: 1.5, lift: 0.8, speed: 16 / 3.6, turnRate: 1.1, jet: 6.4, thrust: 9 },
+  { id: 'trekker', name: 'Trekker', thigh: 1.95, shin: 2.05, hipWidth: 3.4, ankle: 0.66, footLength: 2.3, footWidth: 1.55, stride: 1.7, lift: 0.9, speed: 20 / 3.6, turnRate: 1.3, jet: 6.6, thrust: 12 },
 ];
 
 export const CABINS: CabinPart[] = [
@@ -89,18 +103,28 @@ export const CABINS: CabinPart[] = [
 export const ARMS: ArmsPart[] = [
   { id: 'mg', name: 'Machine guns', weapon: 'mg', barrel: 1.5, fireMs: 70, damage: 30 },
   { id: 'hmg', name: 'Heavy machine guns', weapon: 'mg', barrel: 1.9, fireMs: 85, damage: 52 },
+  { id: 'laser', name: 'Red lasers', weapon: 'laser', barrel: 1.4, fireMs: 360, damage: 60 },
 ];
 
 export const SHOULDERS: ShouldersPart[] = [
-  { id: 'rk6', name: 'Rocket pods ×6', weapon: 'rockets', tubes: [2, 3], damage: 260, blast: 6, reload: 2600 },
-  { id: 'rk9', name: 'Rocket pods ×9', weapon: 'rockets', tubes: [3, 3], damage: 300, blast: 7, reload: 2200 },
+  { id: 'rk6', name: 'Rocket pods ×6', weapon: 'rockets', tubes: [2, 3], damage: 200, blast: 6, reload: 2600 },
+  { id: 'rk9', name: 'Rocket pods ×9', weapon: 'rockets', tubes: [3, 3], damage: 200, blast: 7, reload: 2200 },
 ];
 
-export interface MechLoadout { chassis: string; cabin: string; arms: string; shoulders: string }
+/** The parts, and the one paint all the armour wears (a recolour is just another colour here). */
+export interface MechLoadout { chassis: string; cabin: string; arms: string; shoulders: string; paint?: string }
 
-export const DEFAULT_LOADOUT: MechLoadout = { chassis: 'strider', cabin: 'warden', arms: 'mg', shoulders: 'rk9' };
+/** the stock paint: a worn olive grey */
+export const DEFAULT_PAINT = '#9a9e8c';
 
-export interface MechBuild { chassis: ChassisPart; cabin: CabinPart; arms: ArmsPart; shoulders: ShouldersPart }
+export const DEFAULT_LOADOUT: MechLoadout = { chassis: 'strider', cabin: 'warden', arms: 'mg', shoulders: 'rk9', paint: DEFAULT_PAINT };
+
+export interface MechBuild { chassis: ChassisPart; cabin: CabinPart; arms: ArmsPart; shoulders: ShouldersPart; paint: string }
+
+/** a colour as #rrggbb, or the stock paint */
+export function paintOf(color: string | undefined) {
+  return color && /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : DEFAULT_PAINT;
+}
 
 /** The parts of a loadout; an unknown id (an old save, a removed part) falls back to the stock one. */
 export function resolveLoadout(loadout: Partial<MechLoadout> = DEFAULT_LOADOUT): MechBuild {
@@ -111,6 +135,7 @@ export function resolveLoadout(loadout: Partial<MechLoadout> = DEFAULT_LOADOUT):
     cabin: pick(CABINS, loadout.cabin, DEFAULT_LOADOUT.cabin),
     arms: pick(ARMS, loadout.arms, DEFAULT_LOADOUT.arms),
     shoulders: pick(SHOULDERS, loadout.shoulders, DEFAULT_LOADOUT.shoulders),
+    paint: paintOf(loadout.paint),
   };
 }
 

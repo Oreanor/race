@@ -4,7 +4,7 @@ import { AMBULANCE_ID, FIRE_TRUCK_ID, POLICE_IDS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type SoundSceneGame = Pick<GameEngine, 'approachFrom' | 'audio' | 'beaconsOn' | 'car' | 'coins' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'fuel' | 'ground' | 'isMech' | 'keys' | 'map' | 'mapShown' | 'nitro' | 'paused' | 'settings' | 'sharedTraffic' | 'trafficBots' | 'trainLayer' | 'trainTraffic' | 'vehicle'>;
+export type SoundSceneGame = Pick<GameEngine, 'altitude' | 'approachFrom' | 'audio' | 'beaconsOn' | 'car' | 'coins' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'fuel' | 'ground' | 'isMech' | 'keys' | 'map' | 'mapShown' | 'nitro' | 'paused' | 'settings' | 'sharedTraffic' | 'trafficBots' | 'trainLayer' | 'trainTraffic' | 'vehicle'>;
 
 /**
  * The world as heard each frame, and the trains on the real tracks: our engine and tyres,
@@ -28,7 +28,22 @@ export class SoundScene {
       return off > 110;
     };
     this.game.trainTraffic.update(dt, here, hidden);
-    this.game.trainLayer.setCars(this.game.trainTraffic.poses(), here, this.game.settings.terrain);
+    const poses = this.game.trainTraffic.poses();
+    this.game.trainLayer.setCars(poses, here, this.game.settings.terrain);
+    // derailed cars still burning: their flames (drawn by the vehicle layer)
+    const fires = [];
+    for (const car of poses) {
+      if (!car.wreck || car.wreck.burn <= 0) continue;
+      const mid: [number, number] = [(car.front[0] + car.back[0]) / 2, (car.front[1] + car.back[1]) / 2];
+      const cos = Math.cos(mid[1] * Math.PI / 180);
+      const de = (car.front[0] - car.back[0]) * cos, dn = car.front[1] - car.back[1];
+      fires.push({
+        id: car.trainId + ':' + car.index, position: mid,
+        altitude: this.game.trainLayer.carAltitude(car.trainId, car.index) ?? this.game.map.groundAt(mid) ?? this.game.altitude,
+        heading: Math.atan2(de, dn), strength: car.wreck.burn, length: Math.hypot(de, dn) * 111319.49,
+      });
+    }
+    this.game.combatLayer?.setTrainFires(fires);
   }
 
   /** The scene as heard this frame: our car, the street, sirens, engines and trains around. */

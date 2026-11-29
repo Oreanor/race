@@ -1,4 +1,5 @@
 import { BurningHouse } from './BurningHouse.ts';
+import { WindowFires } from './WindowFires.ts';
 import { TireTracks } from './TireTracks.ts';
 import { WorldParticles, type Enu, type Surface } from './effects/WorldParticles.ts';
 import { fireEye, WreckFire } from './effects/WreckFire.ts';
@@ -31,10 +32,10 @@ import {
   loadCar,
 } from './vehicleLayer/carModel.ts';
 import { eastNorth, puffMesh, smokeTexture } from './vehicleLayer/geo.ts';
-import { MECH_ID, resolveLoadout, type MechLoadout } from '@/game/mech/MechSpec';
-import { buildMech } from './mech/mechModel.ts';
+import { MECH_ARM_RANGE, MECH_COLLAPSE_MS, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, mechRocketDamage, mechShotInterval, resolveLoadout, standHeight, type MechLoadout, type ShouldersPart } from '@/game/mech/MechSpec';
+import { buildMech, replaceArms } from './mech/mechModel.ts';
 import { MechRig } from './mech/MechRig.ts';
-import { Rockets } from './mech/Rockets.ts';
+import { Rockets, type RocketWorld } from './mech/Rockets.ts';
 import { colorsForBeacon, makeBeacon, makeBox, makeCash, makeCoinInstances } from './vehicleLayer/missionVisuals.ts';
 
 export type { PickupVisual, TargetVehicle, VehicleSceneLayer } from './vehicleLayer/types.ts';
@@ -77,8 +78,11 @@ type TargetState = TargetVehicle & {
   fadeMats: FadeMat[] | null;
   /** a mech among the targets (an arena rival): its legs walk and its cabin turns to us */
   rig?: MechRig;
-  /** where it stood last frame, for its walking pace */
-  lastAt?: Position;
+  rocketPoseUntil?: number;
+  nextRocketTube?: number;
+  enemySalvo?: { next: number; remaining: number; position: Position; altitude: number };
+  nextGunArm?: number;
+  laserPulses?: ReturnType<typeof createLaserPulses>;
 };
 
 type FadeMat = { material: THREE.Material; transparent: boolean; opacity: number; depthWrite: boolean };
@@ -120,6 +124,27 @@ function endFade(mats: FadeMat[]) {
 
 /** how long a taken coin hops and falls before it is gone (ms) */
 const POP_MS = 640;
+const LASER_PULSE_LENGTH = 15; // metres
+const LASER_PULSE_TRAVEL_MS = 120;
+
+type ShotPoint = { position: Position; altitude: number };
+type LaserPulse = { from: ShotPoint; to: ShotPoint; firedAt: number };
+
+function createLaserPulses(scene: THREE.Scene) {
+  return [0, 1].map(() => {
+    const group = new THREE.Group();
+    const unit = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true).translate(0, 0.5, 0);
+    const core = new THREE.Mesh(unit, new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.45, 0.35), transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }));
+    core.scale.set(0.05, 1, 0.05);
+    const glow = new THREE.Mesh(unit, new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 0.03, 0.02), transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
+    glow.scale.set(0.2, 1, 0.2);
+    group.add(glow, core);
+    group.visible = false;
+    group.traverse((child) => { child.frustumCulled = false; child.renderOrder = 7; });
+    scene.add(group);
+    return { group, pulse: null as LaserPulse | null };
+  });
+}
 
 export function vehicleLayer(
   car: Car,
@@ -128,8 +153,8 @@ export function vehicleLayer(
   pitch: () => number,
   roll: () => number,
   status: (text: string) => void,
-  resolveShot: (cam: Position, camAlt: number, ground: Position, groundAlt: number, mark?: boolean, holeScale?: number) => { point: Position; altitude: number; glass?: boolean } | null = () => null,
-  markGround: (point: Position, altitude: number, scale?: number) => void = () => {},
+  resolveShot: (cam: Position, camAlt: number, ground: Position, groundAlt: number, mark?: boolean, holeScale?: number, scorch?: number) => { point: Position; altitude: number; glass?: boolean } | null = () => null,
+  markGround: (point: Position, altitude: number, scale?: number, scorch?: number) => void = () => {},
   /** a train car along a shot (from → to): where, and whether it is a vintage one that pays out */
   resolveTrain: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number; vintage: boolean } | null = () => null,
 ): VehicleSceneLayer {
@@ -192,6 +217,12 @@ export function vehicleLayer(
   };
   const playerShadow = makeShadow(car.length, car.length * 0.44);
   const burningHouse = new BurningHouse();
+  /** windows rockets set on fire (each burns a minute where it was hit) */
+  const windowFires = new WindowFires();
+  /** what the façades show burning: the fire call's house and the rockets' windows */
+  const pushFires = () => map?.setFirePanes([...burningHouse.fireMarkers(), ...windowFires.markers(performance.now())]);
+  /** last time the rockets' fires were sent to the façades (their soot grows as they burn) */
+  let firesSentAt = 0;
   scene.add(new THREE.HemisphereLight(0xfff6ec, 0x8a8172, 1.6));
   const sun = new THREE.DirectionalLight(0xffffff, 2.6);
   sun.position.set(6, 16, 8);
@@ -282,11 +313,18 @@ export function vehicleLayer(
   let mech: MechRig | null = null;
   let mechLoadout: Partial<MechLoadout> | undefined;
   const rockets = new Rockets(scene);
+  const enemyRockets = new Rockets(scene);
+  let clearEnemyRockets = false;
   /** the next arm to fire (they take turns), and the tubes of a salvo still to go */
   let mechArm = 0;
-  let salvo: { next: number; tubes: THREE.Object3D[] } | null = null;
+  let salvo: { next: number; tubes: THREE.Object3D[]; single: boolean } | null = null;
+  /** the tube the next single rocket leaves from (they take turns round both pods) */
+  let nextTube = 0;
+  /** the wait now running follows a single rocket (a salvo may still go), not a salvo */
+  let afterSingle = false;
   let salvoReadyAt = 0;
   let lastJetFx = 0;
+  const laserPulses = createLaserPulses(scene);
   /** roofs that carry us (the game's building collisions): a mech walks on them too */
   let roofAt: (point: Position) => number | null = () => null;
   /**
@@ -478,6 +516,17 @@ export function vehicleLayer(
   const wreckYawScratch = new THREE.Quaternion();
   const wreckEulerScratch = new THREE.Euler(0, 0, 0, 'XYZ');
 
+  function collapseMech(target: TargetState, rig: MechRig, offset: THREE.Vector3, heading: number, t: number) {
+    const fold = Math.min(1, t / 0.62);
+    const roll = Math.max(0, (t - 0.19) / 0.81);
+    rig.collapse(fold * fold * (3 - 2 * fold), -Math.sign(target.spinZ));
+    target.root.position.copy(offset);
+    target.root.rotation.set(0, heading - target.heading, target.spinZ * roll ** 1.7, 'YXZ');
+    const lowest = rig.wreckFloor();
+    target.wreckRestY = Number.isFinite(lowest) ? offset.y - lowest : 0;
+    target.root.position.y += target.wreckRestY;
+  }
+
   function bakeWreckPose(target: TargetState, playerHeading: number) {
     wreckEulerScratch.set(target.spinX, playerHeading - target.heading + target.spinY, target.spinZ, 'XYZ');
     target.wreckQuat = new THREE.Quaternion().setFromEuler(wreckEulerScratch);
@@ -502,17 +551,21 @@ export function vehicleLayer(
     target.deathPhase = 'tumble';
     target.root.visible = true;
     target.explodedAt = now;
-    // About one flip onto the side/roof — not a washing-machine spin.
-    const flip = (Math.random() < 0.5 ? 1 : -1) * Math.PI * (0.85 + Math.random() * 0.3);
-    if (Math.random() < 0.5) {
-      target.spinX = flip;
-      target.spinZ = (Math.random() * 2 - 1) * 0.45;
+    if (target.rig) {
+      target.altitude = map?.groundAt(target.position, target.altitude) ?? target.altitude;
+      target.spinZ = (Math.random() < 0.5 ? 1 : -1) * Math.PI / 2;
     } else {
-      target.spinZ = flip;
-      target.spinX = (Math.random() * 2 - 1) * 0.45;
+      const flip = (Math.random() < 0.5 ? 1 : -1) * Math.PI * (0.85 + Math.random() * 0.3);
+      if (Math.random() < 0.5) {
+        target.spinX = flip;
+        target.spinZ = (Math.random() * 2 - 1) * 0.45;
+      } else {
+        target.spinZ = flip;
+        target.spinX = (Math.random() * 2 - 1) * 0.45;
+      }
+      target.spinY = (Math.random() * 2 - 1) * 0.55;
+      target.velUp = 3.6 + Math.random() * 1.6;
     }
-    target.spinY = (Math.random() * 2 - 1) * 0.55;
-    target.velUp = 3.6 + Math.random() * 1.6;
     target.blastsLeft = 4 + Math.floor(Math.random() * 3);
     target.nextBlastAt = now;
     target.wreckQuat = null;
@@ -532,8 +585,14 @@ export function vehicleLayer(
   /** set by the game: our bullet hit a target */
   let targetHitHandler: (id: string) => void = () => {};
   let targetDestroyedHandler: (id: string, position: Position, reward?: boolean) => void = () => {};
-  let shotHandler: (kind: 'gun' | 'water' | 'rocket' | 'launch', at?: Position) => void = () => {};
+  let enemyRocketHitHandler: (damage: number) => void = () => {};
+  let shotHandler: (kind: 'gun' | 'water' | 'rocket' | 'launch' | 'laser', at?: Position) => void = () => {};
   let stompHandler: (strength: number) => void = () => {};
+  /** a rocket went off here (the game knocks trains off their rails) */
+  let blastHandler: (point: Position, altitude: number) => void = () => {};
+  /** burning derailed train cars, by id: their flames */
+  const trainFires = new Map<string, { fire: WreckFire; spec: { position: Position; altitude: number; heading: number; strength: number; length: number } }>();
+  let trainSmokeAt = 0;
   /** pickups just taken: hop up, spin, fall to the road and vanish */
   const popping: { position: Position; mesh: THREE.Object3D; ground: number | null; born: number; phase: number; instanced: boolean }[] = [];
   let hoodSmokeAt = 0;
@@ -616,11 +675,16 @@ export function vehicleLayer(
     (target.shadow.material as THREE.Material).dispose();
     scene.remove(target.explosion);
     target.explosion.material.dispose();
+    for (const { group } of target.laserPulses ?? []) {
+      scene.remove(group);
+      disposeObject(group);
+    }
     targets.delete(id);
   }
 
   /** The missions' targets, all replaced at once (the extra ones stay). */
   function setTargets(next: TargetVehicle[]) {
+    if (!next.length) clearEnemyRockets = true;
     // Keep existing ids (and wreck poses) — full wipe/rebuild stood upright ambulance props back up.
     const keep = new Set(next.map((spec) => spec.id));
     for (const id of [...targets.keys()]) {
@@ -633,6 +697,7 @@ export function vehicleLayer(
         if (!target.destroyed) {
           target.position = [...spec.position];
           target.heading = spec.heading;
+          target.boost = spec.boost;
         }
         continue;
       }
@@ -686,7 +751,7 @@ export function vehicleLayer(
       targets.set(spec.id, target);
       if (spec.car.id === MECH_ID) {
         // built here with its rig, like ours: it walks on its own legs
-        const model = buildMech();
+        const model = buildMech(spec.mechLoadout);
         root.add(model.root);
         target.rig = new MechRig(model);
         shadowScale(target.shadow, spec.car.length, model.root.userData.width as number);
@@ -731,6 +796,11 @@ export function vehicleLayer(
       p[0] = spec.position[0];
       p[1] = spec.position[1];
       target.heading = spec.heading;
+      target.speed = spec.speed;
+      target.boost = spec.boost;
+      if (target.rig && spec.mechLoadout && target.rig.model.build.arms.id !== spec.mechLoadout.arms) {
+        replaceArms(target.rig.model, resolveLoadout(spec.mechLoadout).arms);
+      }
     }
   }
 
@@ -771,12 +841,13 @@ export function vehicleLayer(
 
   function fire(now: number, heading: number, here: Position) {
     const water = currentCar.id === WATER_TRUCK_ID;
-    // the mech's arms take turns: each fires every fireMs, so a shot every half of it
-    const gap = mech ? mech.model.build.arms.fireMs / 2 : water ? 14 : 50;
+    // Lasers fire in pairs; machine guns take turns.
+    const laser = Boolean(mech && mech.model.build.arms.weapon === 'laser');
+    const gap = mech ? mechShotInterval(mech.model.build.arms) : water ? 14 : 50;
     // hose drip / guns
     if (!aim || !map || now - lastShot < gap) return;
     lastShot = now;
-    shotHandler(water ? 'water' : 'gun');
+    shotHandler(water ? 'water' : laser ? 'laser' : 'gun');
     const carAlt = height();
 
     // Hose: mouse Y = launch elevation; azimuth toward the aim. No auto-hit —
@@ -805,6 +876,8 @@ export function vehicleLayer(
       fx.altitude = carAlt;
       // walk the lob: train or burning façade stops the jet — water must not pass through cars
       let houseHit: { e: number; n: number; u: number; fresh: boolean; at: Position; altitude: number } | null = null;
+      /** the water met a window a rocket lit (not the fire call's house: no pay, no count) */
+      let rocketFire = false;
       let trainHit: Enu | null = null;
       let prevPos = offsetPosition(here, muzzleAt.e, muzzleAt.n);
       let prevAlt = carAlt + muzzleAt.u;
@@ -819,6 +892,8 @@ export function vehicleLayer(
         }
         const hit = burningHouse.douseAt(here, carAlt, pt, now, 1.85);
         if (hit) { houseHit = hit; break; }
+        const windowHit = windowFires.douseAt(here, carAlt, pt, now, 1.85);
+        if (windowHit) { houseHit = windowHit; rocketFire = true; break; }
         prevPos = at;
         prevAlt = alt;
       }
@@ -838,8 +913,8 @@ export function vehicleLayer(
           const from = offsetPosition(here, splashAt.e - (de / hl) * 1.4, splashAt.n - (dn / hl) * 1.4);
           map?.raycastBuildings(from, carAlt + splashAt.u, houseHit.at, houseHit.altitude, true);
         }
-        map?.setFirePanes(burningHouse.fireMarkers());
-        onFireWindowOut(burningHouse.burningLeft());
+        pushFires();
+        if (!rocketFire) onFireWindowOut(burningHouse.burningLeft());
       }
       return;
     }
@@ -896,7 +971,10 @@ export function vehicleLayer(
     });
     let ports: Enu[];
     let damage = targetDamagePerShot;
-    if (mech) {
+    if (mech && laser) {
+      ports = mech.model.mgMuzzles.map((muzzle) => mech!.muzzleEnu(muzzle, heading));
+      damage = mech.model.build.arms.damage;
+    } else if (mech) {
       const arm = mechArm;
       mechArm = 1 - mechArm;
       mech.kick(arm);
@@ -906,11 +984,10 @@ export function vehicleLayer(
     const baseAimE = aimE, baseAimN = aimN, baseAimU = aimU;
     const baseAimGround = aimGround;
     // the mech's guns are heavier: bigger holes
-    const holeScale = mech ? 2 : 1;
-    // …and twice the sparks, chips, clods and splashes
-    const hitFx = mech ? 2 : 1;
-
-    for (const port of ports) {
+    const holeScale = laser ? 0.35 : mech ? 2 : 1;
+    // …and twice the sparks, chips, clods and splashes (a laser: a fizz of sparks)
+    const hitFx = laser ? 0.45 : mech ? 2 : 1;
+    for (const [portIndex, port] of ports.entries()) {
       let shotE = baseAimE, shotN = baseAimN, shotU = baseAimU;
       const shotGround = baseAimGround;
       const gunEast = port.e;
@@ -919,7 +996,8 @@ export function vehicleLayer(
       const gunAlt = gunUp;
 
       // Spread: farther aim → wider scatter. Averaged randoms keep most shots near centre.
-      {
+      // (A laser goes where it is pointed.)
+      if (!laser) {
         const d = Math.hypot(shotE - gunEast, shotN - gunNorth);
         const scatter = 0.1 + d * 0.008 + d * d * 0.00005;
         const r = scatter * (Math.random() + Math.random());
@@ -946,7 +1024,8 @@ export function vehicleLayer(
       const ux = dx / rayLen;
       const uy = dy / rayLen;
       const uz = dz / rayLen;
-      const reach = shotGround ? Math.min(Math.max(rayLen * 1.02, 4), 160) : 160;
+      const range = mech ? MECH_ARM_RANGE : 160;
+      const reach = shotGround ? Math.min(Math.max(rayLen * 1.02, 4), range) : range;
       const far = offsetPosition(here, cam.east + ux * reach, cam.north + uz * reach) as Position;
       const farAlt = carAlt + cam.up + uy * reach;
 
@@ -956,23 +1035,26 @@ export function vehicleLayer(
       const minHit = 0.35;
       for (const target of targets.values()) {
         if (target.destroyed) continue;
+        const chassis = target.rig?.model.build.chassis;
+        const hitRadius = chassis ? chassis.hipWidth / 2 + 0.85 : radius;
+        const hitHeight = chassis ? standHeight(chassis) + 2.3 : 2.6;
         const delta = eastNorth(here, target.position);
         const ox = cam.east - delta.east;
         const oz = cam.north - delta.north;
         const a = ux * ux + uz * uz;
         if (a < 1e-8) continue;
         const b = 2 * (ox * ux + oz * uz);
-        const c = ox * ox + oz * oz - radius * radius;
+        const c = ox * ox + oz * oz - hitRadius * hitRadius;
         const disc = b * b - 4 * a * c;
         if (disc < 0) continue;
         const tHit = (-b - Math.sqrt(disc)) / (2 * a);
         if (tHit < minHit || tHit > bestT) continue;
         const up = cam.up + uy * tHit;
         const rel = targetLift(target);
-        if (up < rel - 0.4 || up > rel + 2.6) continue;
+        if (up < rel - 0.4 || up > rel + hitHeight) continue;
         bestT = tHit;
         hit = target;
-        hitUp = Math.max(rel + 0.35, Math.min(rel + 1.6, up));
+        hitUp = Math.max(rel + 0.35, Math.min(rel + (chassis ? hitHeight : 1.6), up));
       }
 
       let remoteHit: string | null = null;
@@ -1012,7 +1094,7 @@ export function vehicleLayer(
           hitUp = wall.altitude - carAlt;
           wallHit = true;
           glassHit = Boolean(wall.glass);
-          resolveShot(cam.position, cam.altitude, far, farAlt, true, holeScale);
+          resolveShot(cam.position, cam.altitude, far, farAlt, true, holeScale, laser ? 0.9 : 0);
         }
       }
       let trainHit: { vintage: boolean } | null = null;
@@ -1034,7 +1116,7 @@ export function vehicleLayer(
         groundHit = true;
         // water takes no mark: it only splashes
         wetHit = map.wetAt(groundMark);
-        if (!wetHit) markGround(groundMark, markAlt, holeScale);
+        if (!wetHit) markGround(groundMark, markAlt, holeScale, laser ? 0.9 : 0);
       }
 
       const end = offsetPosition(here, cam.east + ux * bestT, cam.north + uz * bestT);
@@ -1047,10 +1129,17 @@ export function vehicleLayer(
       fx.altitude = carAlt;
 
       const muzzle = offsetPosition(here, gunEast, gunNorth);
+      if (laser) {
+        laserPulses[portIndex].pulse = {
+          from: { position: muzzle, altitude: carAlt + gunUp },
+          to: { position: end, altitude: carAlt + hitUp },
+          firedAt: now,
+        };
+      }
       const startPoint = scenePoint(here, muzzle, heading, gunUp);
       const endPoint = scenePoint(here, end, heading, hitUp);
       const bulletLength = Math.min(2.2, Math.max(0.65, bestT * 0.12));
-      const dashCount = Math.random() < 0.55 ? 1 : 2;
+      const dashCount = laser ? 0 : Math.random() < 0.55 ? 1 : 2;
       for (let dash = 0; dash < dashCount; dash++) {
         const along = Math.min(bestT * 0.72, 5 + dash * 6 + Math.random() * 2);
         const from = new THREE.Vector3(
@@ -1070,8 +1159,10 @@ export function vehicleLayer(
       tracerGeometry.setDrawRange(0, dashCount * 2);
       tracer.visible = true;
       tracerUntil = now + 90;
-      fx.muzzle(here, muzzleAt, shotDir, now);
-      fx.tracer(here, muzzleAt, hitAt, now);
+      if (!laser) {
+        fx.muzzle(here, muzzleAt, shotDir, now);
+        fx.tracer(here, muzzleAt, hitAt, now);
+      }
       tracer.visible = false;
       // a shot takes the coins it passes
       shotCoinHandler(
@@ -1109,37 +1200,62 @@ export function vehicleLayer(
   }
 
   /** A rocket went off: a blast, and every car within its reach hurt (the nearer, the worse). */
-  function rocketBlast(point: Position, altitude: number, on: 'ground' | 'wall' | 'car' | 'air') {
+  function rocketBlast(point: Position, altitude: number, on: 'ground' | 'wall' | 'car' | 'air', shoulders: ShouldersPart, came: ShotPoint, hostile = false) {
     if (!map) return;
     const now = performance.now();
     const here = vehicle.position, heading = vehicle.heading;
     const carAlt = height();
-    const shoulders = (mech?.model.build ?? resolveLoadout(mechLoadout)).shoulders;
     const o = eastNorth(here, point);
     const at: Enu = { e: o.east, n: o.north, u: altitude - carAlt + 0.3 };
     fx.altitude = carAlt;
     // a big one: the fireball, a second burst just after, a ring of dust thrown out low
-    fx.explosion(here, at, 1.6, now, true);
+    // the flat shockwave only on the ground: on a wall the blast throws chips back off it
+    fx.explosion(here, at, 1.6, now, true, on === 'ground');
+    if (on === 'wall') {
+      const back = eastNorth(point, came.position);
+      const bl = Math.hypot(back.east, back.north, came.altitude - altitude) || 1;
+      fx.impact(here, at, { e: back.east / bl, n: back.north / bl, u: Math.max(0.2, (came.altitude - altitude) / bl) }, now, { scale: 3, material: 'hard' });
+    }
     fx.explosion(here, { e: at.e + (Math.random() - 0.5) * 1.5, n: at.n + (Math.random() - 0.5) * 1.5, u: at.u + 0.8 }, 1.0, now + 90, false);
     if (on === 'ground' && !map.wetAt(point)) fx.stomp(here, { e: at.e, n: at.n, u: at.u - 0.3 }, 3.2, now, map.surfaceAt(point));
     shotHandler('rocket', point);
+    if (hostile) {
+      const playerCenter = carAlt + (mech ? 3 : 0.8);
+      const damage = mechRocketDamage(shoulders, Math.hypot(o.east, o.north), altitude - playerCenter);
+      if (damage && !map.raycastBuildings(point, altitude + 0.3, here, playerCenter)) enemyRocketHitHandler(damage);
+      return;
+    }
+    blastHandler(point, altitude);
     if (on === 'ground') {
       if (map.wetAt(point)) fx.splash(here, at, { e: 0, n: 0, u: 1 }, now, 1.2);
-      else markGround(point, altitude, 3);
+      else markGround(point, altitude, 1.5, 4.5);
     }
     if (on === 'wall') {
-      // the façade takes the mark (and a bank its hit) as from a shot into it
-      const back = offsetPosition(point, -o.east / Math.max(1, Math.hypot(o.east, o.north)) * 2, -o.north / Math.max(1, Math.hypot(o.east, o.north)) * 2);
-      resolveShot(back, altitude, point, altitude, true, 3);
+      // the mark along its own flight (it dives: a level ray from our side skimmed over roofs),
+      // from a couple of metres back to a metre past the hit
+      const step = eastNorth(came.position, point);
+      const length = Math.max(0.01, Math.hypot(step.east, step.north, altitude - came.altitude));
+      const k = 2 / length;
+      const start = offsetPosition(point, -step.east * k, -step.north * k);
+      const end = offsetPosition(point, step.east / length, step.north / length);
+      resolveShot(start, altitude - (altitude - came.altitude) * k, end, altitude + (altitude - came.altitude) / length, true, 1.5, 4.5);
+      // the window it hit catches fire: one of this house's own (fetched once per house)
+      if (!windowFires.hit(point, altitude, now)) {
+        const len = Math.max(1, Math.hypot(o.east, o.north));
+        const inside = offsetPosition(point, o.east / len * 0.6, o.north / len * 0.6) as Position;
+        const house = map.fireFacadesNear(inside, 30, 400);
+        if (house) windowFires.ignite(house.panes as { at: Position; altitude: number; oe: number; on: number }[], point, altitude, now);
+      }
+      pushFires();
     }
     for (const target of targets.values()) {
       if (target.destroyed) continue;
       const d = eastNorth(point, target.position);
-      const rel = targetLift(target) + carAlt + 0.8;
-      const reach = Math.hypot(d.east, d.north, Math.max(0, Math.abs(altitude - rel) - 1));
-      if (reach > shoulders.blast) continue;
+      const center = targetLift(target) + carAlt + (target.rig ? 3 : 0.8);
+      const damage = mechRocketDamage(shoulders, Math.hypot(d.east, d.north), altitude - center);
+      if (!damage || (target.rig && map.raycastBuildings(point, altitude + 0.3, target.position, center))) continue;
       targetHitHandler(target.id);
-      target.hp = Math.max(0, target.hp - Math.round(shoulders.damage * (1 - 0.7 * reach / shoulders.blast)));
+      target.hp = Math.max(0, target.hp - damage);
       if (target.hp === 0) destroyTarget(target, now, here, heading);
       else target.flashUntil = now + 200;
     }
@@ -1150,11 +1266,40 @@ export function vehicleLayer(
     }
   }
 
+  function scatterRocket(from: Position, target: ShotPoint) {
+    const off = eastNorth(from, target.position);
+    const spread = Math.min(6, 1.5 + Math.hypot(off.east, off.north) * 0.04);
+    const a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
+    const position = offsetPosition(target.position, Math.cos(a) * r, Math.sin(a) * r);
+    const ground = map.groundAt(position, target.altitude);
+    return { position, altitude: ground ?? target.altitude };
+  }
+
   /** RMB in the mech: every tube of both pods, one after another, at the cursor. */
-  function fireSalvo() {
+  /**
+   * RMB in the mech: one rocket from the next tube in turn; `all` (a double click): every
+   * tube, one after another — a rocket already going out counts as the first of them.
+   */
+  function fireSalvo(all = false) {
     const now = performance.now();
-    if (!mech || !aim || salvo || now < salvoReadyAt) return false;
-    salvo = { next: now, tubes: [...mech.model.rocketMuzzles] };
+    if (!mech || !aim) return false;
+    const tubes = mech.model.rocketMuzzles;
+    if (all) {
+      if (salvo && !salvo.single) return false;
+      // the wait after a single rocket does not hold back the salvo (the second click of a
+      // double click lands in it); the wait after a salvo does
+      if (!salvo && now < salvoReadyAt && !afterSingle) return false;
+      // the rest of the tubes, starting where the single shots left off (not the one just fired)
+      const queued = new Set(salvo?.tubes ?? []);
+      if (!salvo && afterSingle) queued.add(tubes[(nextTube + tubes.length - 1) % tubes.length]);
+      const order = tubes.map((_, i) => tubes[(nextTube + i) % tubes.length]).filter((t) => !queued.has(t));
+      salvo = { next: salvo?.next ?? now, tubes: [...(salvo?.tubes ?? []), ...order], single: false };
+      nextTube = 0;
+      return true;
+    }
+    if (salvo || now < salvoReadyAt) return false;
+    salvo = { next: now, tubes: [tubes[nextTube % tubes.length]], single: true };
+    nextTube = (nextTube + 1) % tubes.length;
     return true;
   }
 
@@ -1168,28 +1313,47 @@ export function vehicleLayer(
       const dir = mech.muzzleDir(tube, heading);
       // the salvo fans out in the air, each rocket its own side, and meets at the target
       const fan = salvo.tubes.length / Math.max(1, mech.model.rocketMuzzles.length) * 2 - 1 + (Math.random() - 0.5) * 0.3;
-      let target = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt } : null;
+      let target: { position: Position; altitude: number; wall?: boolean } | null = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt, wall: Boolean(aim.wall) } : null;
       if (target && aim && !aim.wall) {
         // each one comes down a little off the sight, wider the further it flies: a salvo
         // lands as a spread of hits, not one hole (a wall aim stays a wall aim)
-        const off = eastNorth(here, target.position);
-        const spread = Math.min(6, 1.5 + Math.hypot(off.east, off.north) * 0.04);
-        const a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
-        const position = offsetPosition(target.position, Math.cos(a) * r, Math.sin(a) * r) as Position;
-        target = { position, altitude: map.groundAt(position, target.altitude) ?? target.altitude };
+        target = scatterRocket(here, target);
       }
       if (target) {
-        rockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, target, now, fan);
+        rockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, target, now, mech.model.build.shoulders, fan);
         fx.altitude = carAlt;
         fx.muzzle(here, at, dir, now);
         shotHandler('launch');
       }
-      salvo.next += 90;
+      salvo.next += MECH_SALVO_STEP_MS;
     }
     if (!salvo.tubes.length) {
-      salvoReadyAt = now + mech.model.build.shoulders.reload;
+      // a single rocket: the next may go a moment later; a full salvo: the pods reload
+      salvoReadyAt = now + (salvo.single ? MECH_SINGLE_ROCKET_MS : mech.model.build.shoulders.reload);
+      afterSingle = salvo.single;
       salvo = null;
     }
+  }
+
+  function stepEnemySalvo(target: TargetState, now: number, here: Position, heading: number, carAlt: number) {
+    const { enemySalvo, rig } = target;
+    if (!enemySalvo || !rig || target.destroyed || now < enemySalvo.next) return;
+    const tubes = rig.model.rocketMuzzles;
+    const index = target.nextRocketTube ?? 0;
+    const tube = tubes[index];
+    target.nextRocketTube = (index + 1) % tubes.length;
+    const at = rig.muzzleEnu(tube, heading);
+    const dir = rig.muzzleDir(tube, heading);
+    const aim = scatterRocket(target.position, enemySalvo);
+    aim.altitude = Math.max(aim.altitude, enemySalvo.altitude);
+    const fan = enemySalvo.remaining / tubes.length * 2 - 1;
+    enemyRockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, aim, now, rig.model.build.shoulders, fan);
+    fx.altitude = carAlt;
+    fx.muzzle(here, at, dir, now);
+    shotHandler('launch');
+    enemySalvo.remaining--;
+    if (!enemySalvo.remaining) target.enemySalvo = undefined;
+    else enemySalvo.next += MECH_SALVO_STEP_MS;
   }
 
   function tintTarget(target: TargetState, active: boolean) {
@@ -1271,6 +1435,7 @@ export function vehicleLayer(
     const token = ++carLoadToken;
     mech = null;
     salvo = null;
+    for (const laser of laserPulses) laser.pulse = null;
     if (next.id === MECH_ID) {
       // built here from its parts, with its rig: it walks and turns its cabin
       const model = buildMech(mechLoadout);
@@ -1310,42 +1475,65 @@ export function vehicleLayer(
       fx.altitude = height();
       fx.burning(vehicle.position, { e: Math.sin(h) * 1.5, n: Math.cos(h) * 1.5, u: 0.95 }, 0.8, now);
     },
-    enemyShot(fromId, hit) {
+    enemyShot(fromId, hit, secondHit) {
       const target = targets.get(fromId);
-      if (!target || target.destroyed || !map) return;
+      if (!target || target.destroyed || !map || (target.rig && target.rig.aimError > 0.4)) return false;
       const now = performance.now();
       const here = vehicle.position;
       const o = eastNorth(here, target.position);
       const lift = targetLift(target);
-      // a mech fires from the gun on one of its arms (they take turns); a car from its nose
-      const arm = Math.random() < 0.5 ? 0 : 1;
-      if (target.rig) target.rig.kick(arm);
-      const muzzleAt: Enu = target.rig
-        ? target.rig.muzzleEnu(target.rig.model.mgMuzzles[arm], vehicle.heading)
-        : { e: o.east + Math.sin(target.heading) * 1.9, n: o.north + Math.cos(target.heading) * 1.9, u: lift + 0.9 };
-      // on us: somewhere on the body; a miss lands a couple of metres to the side
-      const spread = hit ? 0.6 : 2 + Math.random() * 2.5;
-      const side = Math.random() < 0.5 ? -1 : 1;
-      const dx = -muzzleAt.e, dn = -muzzleAt.n;
-      const len = Math.hypot(dx, dn) || 1;
-      const hitAt: Enu = {
-        e: (Math.random() - 0.5) * 0.8 + (-dn / len) * spread * side * (hit ? 0.5 : 1),
-        n: (Math.random() - 0.5) * 0.8 + (dx / len) * spread * side * (hit ? 0.5 : 1),
-        u: hit ? 0.5 + Math.random() * 0.6 : 0.05,
-      };
-      const shotLen = Math.hypot(hitAt.e - muzzleAt.e, hitAt.n - muzzleAt.n, hitAt.u - muzzleAt.u) || 1;
-      const dir: Enu = { e: (hitAt.e - muzzleAt.e) / shotLen, n: (hitAt.n - muzzleAt.n) / shotLen, u: (hitAt.u - muzzleAt.u) / shotLen };
-      fx.altitude = height();
-      fx.muzzle(here, muzzleAt, dir, now);
-      fx.tracer(here, muzzleAt, hitAt, now);
-      if (hit) fx.impact(here, hitAt, { e: -dir.e, n: -dir.n, u: Math.max(0.35, -dir.u) }, now, { scale: 0.9 });
-      else {
-        const spot = offsetPosition(here, hitAt.e, hitAt.n) as Position;
-        if (map?.wetAt(spot)) { fx.splash(here, hitAt, { e: 0, n: 0, u: 1 }, now, 0.3); return; }
-        const hard = map?.pavedAt(spot) ?? false;
-        fx.impact(here, hitAt, { e: 0, n: 0, u: 1 }, now, { scale: 0.6, material: hard ? 'hard' : 'soil', surface: hard ? 'paved' : map?.surfaceAt(spot) });
+      const carAlt = height();
+      const rig = target.rig;
+      const laser = Boolean(rig && secondHit !== undefined);
+      const firstArm = laser ? 0 : target.nextGunArm ?? 0;
+      if (!laser) target.nextGunArm = 1 - firstArm;
+      for (const [index, landed] of (laser ? [hit, secondHit] : [hit]).entries()) {
+        const arm = firstArm + index;
+        const muzzleAt: Enu = rig
+          ? rig.muzzleEnu(rig.model.mgMuzzles[arm], vehicle.heading)
+          : { e: o.east + Math.sin(target.heading) * 1.9, n: o.north + Math.cos(target.heading) * 1.9, u: lift + 0.9 };
+        const spread = landed ? 0.3 : (2 + Math.random() * 2.5) * (Math.random() < 0.5 ? -1 : 1);
+        const len = Math.hypot(muzzleAt.e, muzzleAt.n) || 1;
+        const hitAt: Enu = {
+          e: (Math.random() - 0.5) * 0.8 + (muzzleAt.n / len) * spread,
+          n: (Math.random() - 0.5) * 0.8 - (muzzleAt.e / len) * spread,
+          u: landed ? (mech ? 3.2 : 0.5) + Math.random() * 0.6 : 0.05,
+        };
+        const spot = offsetPosition(here, hitAt.e, hitAt.n);
+        const shotLen = Math.hypot(hitAt.e - muzzleAt.e, hitAt.n - muzzleAt.n, hitAt.u - muzzleAt.u) || 1;
+        const dir: Enu = { e: (hitAt.e - muzzleAt.e) / shotLen, n: (hitAt.n - muzzleAt.n) / shotLen, u: (hitAt.u - muzzleAt.u) / shotLen };
+        fx.altitude = carAlt;
+        if (laser) {
+          const pulses = target.laserPulses ??= createLaserPulses(scene);
+          pulses[index].pulse = {
+            from: { position: offsetPosition(here, muzzleAt.e, muzzleAt.n), altitude: carAlt + muzzleAt.u },
+            to: { position: spot, altitude: carAlt + hitAt.u }, firedAt: now,
+          };
+        } else {
+          rig?.kick(arm);
+          fx.muzzle(here, muzzleAt, dir, now);
+          fx.tracer(here, muzzleAt, hitAt, now);
+        }
+        if (landed) fx.impact(here, hitAt, { e: -dir.e, n: -dir.n, u: Math.max(0.35, -dir.u) }, now, { scale: 0.9 });
+        else if (map.wetAt(spot)) fx.splash(here, hitAt, { e: 0, n: 0, u: 1 }, now, 0.3);
+        else {
+          const hard = map.pavedAt(spot);
+          fx.impact(here, hitAt, { e: 0, n: 0, u: 1 }, now, { scale: 0.6, material: hard ? 'hard' : 'soil', surface: map.surfaceAt(spot) });
+        }
       }
+      return true;
     },
+    enemyRocket(fromId, position, altitude, all = false) {
+      const target = targets.get(fromId);
+      const rig = target?.rig;
+      if (!target || !rig || target.destroyed || target.enemySalvo || !map) return false;
+      const now = performance.now();
+      const remaining = all ? rig.model.rocketMuzzles.length : 1;
+      target.enemySalvo = { next: now + 160, remaining, position, altitude };
+      target.rocketPoseUntil = now + 390 + remaining * MECH_SALVO_STEP_MS;
+      return true;
+    },
+    set onEnemyRocketHit(handler: (damage: number) => void) { enemyRocketHitHandler = handler; },
     get onRemoteHit() { return remoteHitHandler; },
     set onRemoteHit(handler: (id: string) => boolean) { remoteHitHandler = handler; },
     explodePlayer() {
@@ -1368,10 +1556,28 @@ export function vehicleLayer(
     },
     fireRockets: fireSalvo,
     mechLamps: () => mech?.lamps() ?? null,
-    mechLanded(strength) { mech?.land(strength); },
+    mechLanded(strength) {
+      mech?.land(strength);
+      // down off the jets: the dust it blows off the ground round its feet
+      if (!map) return;
+      const here = vehicle.position, carAlt = height();
+      if (map.wetAt(here)) { fx.altitude = carAlt; fx.carSplash(here, { e: 0, n: 0, u: 0.2 }, performance.now()); return; }
+      fx.altitude = carAlt;
+      fx.landingDust(here, { e: 0, n: 0, u: 0 }, strength, performance.now(), map.surfaceAt(here));
+    },
     setRoofs(fn) { roofAt = fn; },
     setMechLoadout(loadout) {
+      const before = resolveLoadout(mechLoadout), after = resolveLoadout(loadout);
       mechLoadout = loadout ? { ...loadout } : undefined;
+      const onlyArms = before.chassis === after.chassis && before.cabin === after.cabin && before.shoulders === after.shoulders && before.paint === after.paint;
+      if (mech && onlyArms) {
+        if (before.arms !== after.arms) {
+          replaceArms(mech.model, after.arms);
+          for (const laser of laserPulses) laser.pulse = null;
+        }
+        map?.triggerRepaint();
+        return;
+      }
       // in it now: rebuilt with the new parts on the spot
       if (mech) loadPlayerCar(currentCar, false);
     },
@@ -1479,10 +1685,31 @@ export function vehicleLayer(
       popping.push({ position: [...pickup.position] as Position, mesh: pickup.mesh, ground: pickup.ground, born: performance.now(), phase: pickup.phase, instanced: pickup.instanced });
       map?.triggerRepaint();
     },
+    get onBlast() { return blastHandler; },
+    set onBlast(handler: (point: Position, altitude: number) => void) { blastHandler = handler; },
+    setTrainFires(list) {
+      const seen = new Set<string>();
+      for (const spec of list) {
+        seen.add(spec.id);
+        let entry = trainFires.get(spec.id);
+        if (!entry) {
+          const fire = new WreckFire(spec.length * 0.7, 2.4);
+          scene.add(fire.group);
+          entry = { fire, spec };
+          trainFires.set(spec.id, entry);
+        }
+        entry.spec = { ...spec, position: [...spec.position] as Position };
+      }
+      for (const [id, entry] of trainFires) {
+        if (seen.has(id)) continue;
+        entry.fire.dispose();
+        trainFires.delete(id);
+      }
+    },
     get onStomp() { return stompHandler; },
     set onStomp(handler: (strength: number) => void) { stompHandler = handler; },
     get onShot() { return shotHandler; },
-    set onShot(handler: (kind: 'gun' | 'water' | 'rocket' | 'launch', at?: Position) => void) { shotHandler = handler; },
+    set onShot(handler: (kind: 'gun' | 'water' | 'rocket' | 'launch' | 'laser', at?: Position) => void) { shotHandler = handler; },
     movePickup(id, position) {
       const pickup = pickups.get(id);
       if (!pickup) return;
@@ -1495,17 +1722,17 @@ export function vehicleLayer(
     setFireHouse(site) {
       if (!site) {
         burningHouse.clear();
-        map?.setFirePanes([]);
+        pushFires();
         return;
       }
       burningHouse.ignite(site.panes, site.available ?? site.panes.length);
-      map?.setFirePanes(burningHouse.fireMarkers());
+      pushFires();
     },
     /** Skin swap mid-fire: snap burning panes onto the new façade grid, keep ~the same burn %. */
     remeshFireHouse(candidates, seed) {
       if (!burningHouse.placed || !candidates.length) return;
       burningHouse.remesh(candidates, seed);
-      map?.setFirePanes(burningHouse.fireMarkers());
+      pushFires();
     },
     fireWindowsLeft() { return burningHouse.placed ? burningHouse.burningLeft() : null; },
     fireWindowsTotal() { return burningHouse.placed ? burningHouse.total : null; },
@@ -1562,9 +1789,30 @@ export function vehicleLayer(
       }
       fx.altitude = carAlt;
       // façade smoke is throttled — every window every frame was killing FPS
-      if (burningHouse.placed && now - lastHouseFx > 90) {
+      if (windowFires.update(now) || (windowFires.burning > 0 && now - firesSentAt > 500)) {
+        firesSentAt = now;
+        pushFires();
+      }
+      // derailed train cars on fire: flames on each, black smoke rising off them
+      if (trainFires.size) {
+        const smoke = now - trainSmokeAt > 40;
+        if (smoke) trainSmokeAt = now;
+        for (const { fire, spec } of trainFires.values()) {
+          fire.group.position.copy(scenePoint(here, spec.position, heading, spec.altitude - carAlt + 0.4));
+          fire.group.rotation.y = heading - spec.heading;
+          fire.strength = spec.strength;
+          if (smoke) {
+            const o = eastNorth(here, spec.position);
+            fx.altitude = carAlt;
+            fx.burning(here, { e: o.east, n: o.north, u: spec.altitude - carAlt + 1.2 }, spec.strength, now);
+          }
+        }
+      }
+      if (now - lastHouseFx > 90) {
         lastHouseFx = now;
-        for (const puff of burningHouse.fxEmitters(here, carAlt, now)) {
+        const puffs = burningHouse.placed ? [...burningHouse.fxEmitters(here, carAlt, now)] : [];
+        puffs.push(...windowFires.fxEmitters(here, carAlt, now));
+        for (const puff of puffs) {
           if (puff.mode === 'smoke') fx.windowSmoke(here, puff, { e: puff.oe, n: puff.on }, now);
           else fx.windowSteam(here, puff, { e: puff.oe, n: puff.on }, puff.strength, now);
         }
@@ -1610,7 +1858,7 @@ export function vehicleLayer(
         const target = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt } : null;
         const boost = vehicle.boost ?? 0, jetUp = vehicle.jetUp ?? 0;
         mech.launching = salvo != null;
-        mech.update(dt, here, heading, carAlt, speed, footing, target, { boost, up: jetUp, night });
+        mech.update(dt, here, heading, carAlt, speed, footing, target, { boost, up: jetUp, night, strafe: vehicle.strafe ?? 0 });
         if (mech.stomp) {
           const o = eastNorth(here, mech.stomp.position);
           fx.altitude = carAlt;
@@ -1624,7 +1872,8 @@ export function vehicleLayer(
           fx.altitude = carAlt;
           for (let i = 0; i < 2; i++) {
             const { at, dir } = mech.jetExhaust(i, heading);
-            fx.rocketTrail(here, at, { e: -dir.e, n: -dir.n, u: -dir.u }, now);
+            // flame only: smoke from the jets was more to draw and nothing to see
+            fx.rocketTrail(here, at, { e: -dir.e, n: -dir.n, u: -dir.u }, now, false);
           }
           const under = map.groundAt(here, carAlt);
           if (under != null && carAlt - under < 6 && jetUp > 0.4 && Math.random() < 0.35 * boost) {
@@ -1634,21 +1883,48 @@ export function vehicleLayer(
         stepSalvo(now, here, heading, carAlt);
       }
       {
-        rockets.update(dt, now, here, heading, carAlt, {
+        const collision: Pick<RocketWorld, 'ground' | 'wall'> = {
           ground: (p, hint) => map.groundAt(p, hint),
           wall: (from, fromAlt, to, toAlt) => {
             const train = resolveTrain(from, fromAlt, to, toAlt);
             if (train) return train;
             return resolveShot(from, fromAlt, to, toAlt, false);
           },
+        };
+        rockets.update(dt, now, here, heading, carAlt, {
+          ...collision,
           cars: () => [
-            ...[...targets.values()].filter((target) => !target.destroyed).map((target) => ({ position: target.position, altitude: targetLift(target) + carAlt })),
+            ...[...targets.values()].filter((target) => !target.destroyed).map((target) => ({ position: target.position, altitude: targetLift(target) + carAlt + (target.rig ? 1.5 : 0) })),
             ...[...remotes.values()].map((remote) => ({ position: remote.spec.position, altitude: remote.spec.altitude })),
           ],
           explode: rocketBlast,
         }, fx);
+        if (clearEnemyRockets) { enemyRockets.dispose(); clearEnemyRockets = false; }
+        enemyRockets.update(dt, now, here, heading, carAlt, {
+          ...collision,
+          cars: () => [{ position: here, altitude: carAlt + (mech ? 1.5 : 0) }],
+          explode: (p, alt, on, warhead, from) => rocketBlast(p, alt, on, warhead, from, true),
+        }, fx);
       }
       if (firing) fire(now, heading, here);
+      const drawLaserPulses = (pulses: ReturnType<typeof createLaserPulses>) => pulses.forEach(({ group, pulse }, i) => {
+        group.visible = false;
+        if (!pulse) return;
+        const progress = (now - pulse.firedAt) / LASER_PULSE_TRAVEL_MS;
+        if (progress >= 1) return;
+        const from = scenePoint(here, pulse.from.position, heading, pulse.from.altitude - carAlt);
+        const span = scenePoint(here, pulse.to.position, heading, pulse.to.altitude - carAlt).sub(from);
+        const distance = span.length();
+        if (distance < 0.05) return;
+        const length = Math.min(LASER_PULSE_LENGTH, distance);
+        const direction = span.divideScalar(distance);
+        group.position.copy(from).addScaledVector(direction, (distance - length) * progress);
+        group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
+        const w = 1 + 0.25 * Math.sin(now * 0.05 + i * 2);
+        group.scale.set(w, length, w);
+        group.visible = true;
+      });
+      drawLaserPulses(laserPulses);
       const flashPlayer = now < playerFlashUntil;
       if (playerFlashing !== flashPlayer) {
         playerFlashing = flashPlayer;
@@ -1697,6 +1973,7 @@ export function vehicleLayer(
         cableGeometry.attributes.position.needsUpdate = true;
       }
       for (const target of targets.values()) {
+        if (target.laserPulses) drawLaserPulses(target.laserPulses);
         // held by the hauler: where it is put, not on its own ground
         const held = carried && carried.id === target.id && !target.destroyed ? carried : null;
         const offset = held ? scenePoint(here, held.position, heading, held.up) : scenePoint(here, target.position, heading, targetLift(target));
@@ -1718,7 +1995,7 @@ export function vehicleLayer(
         }
         if (target.destroyed) {
           const age = now - target.explodedAt;
-          const tumbleMs = 1100;
+          const tumbleMs = target.rig ? MECH_COLLAPSE_MS : 1100;
           if (target.blastsLeft > 0 && now >= target.nextBlastAt) {
             burstExplosion(target, here, heading, now, 0.75 + Math.random() * 0.55);
             target.blastsLeft -= 1;
@@ -1733,16 +2010,23 @@ export function vehicleLayer(
           }
           if (target.deathPhase === 'tumble') {
             const t = Math.min(1, age / tumbleMs);
-            const tip = Math.max(Math.abs(Math.sin(target.spinX * t)), Math.abs(Math.sin(target.spinZ * t)));
-            const rest = 0.45 + tip * 0.85;
-            const arc = Math.max(rest, target.velUp * t - 7.2 * t * t + rest * t * t);
             target.root.visible = true;
-            target.root.position.copy(offset);
-            target.root.position.y += arc;
-            target.root.rotation.set(target.spinX * t, heading - target.heading + target.spinY * t, target.spinZ * t);
+            if (target.rig) {
+              collapseMech(target, target.rig, offset, heading, t);
+            } else {
+              const tip = Math.max(Math.abs(Math.sin(target.spinX * t)), Math.abs(Math.sin(target.spinZ * t)));
+              const rest = 0.45 + tip * 0.85;
+              const arc = Math.max(rest, target.velUp * t - 7.2 * t * t + rest * t * t);
+              target.root.position.copy(offset);
+              target.root.position.y += arc;
+              target.root.rotation.set(target.spinX * t, heading - target.heading + target.spinY * t, target.spinZ * t);
+            }
             applyChar(target, t * 0.25, 0.55 * (1 - t));
             if (t >= 1) {
-              bakeWreckPose(target, heading);
+              if (target.rig) {
+                target.wreckQuat = target.root.quaternion.clone();
+                target.wreckBakeHeading = heading;
+              } else bakeWreckPose(target, heading);
               target.deathPhase = 'burn';
               target.root.position.copy(offset);
               target.root.position.y += target.wreckRestY;
@@ -1791,14 +2075,11 @@ export function vehicleLayer(
         target.root.rotation.order = 'YXZ';
         target.root.rotation.set(held ? -(held.pitch ?? 0) : 0, heading - (held ? held.heading : target.heading), 0);
         if (target.rig && !held) {
-          // its pace from how far it went; its cabin on us; a footfall throws up dust
-          const moved = target.lastAt ? eastNorth(target.lastAt, target.position) : { east: 0, north: 0 };
-          const pace = dt > 0 ? Math.hypot(moved.east, moved.north) / dt : 0;
-          const ahead = moved.east * Math.sin(target.heading) + moved.north * Math.cos(target.heading);
-          target.lastAt = [...target.position] as Position;
           const standsAt = target.altitude ?? carAlt;
-          target.rig.update(dt, target.position, target.heading, standsAt, Math.sign(ahead) * Math.min(pace, 30),
-            footing, { position: here, altitude: carAlt + 2 }, { boost: 0, up: 0, night });
+          target.rig.launching = now < (target.rocketPoseUntil ?? 0);
+          target.rig.update(dt, target.position, target.heading, standsAt, target.speed ?? 0,
+            footing, { position: here, altitude: carAlt + (mech ? 4 : 1) }, { boost: target.boost ?? 0, up: 0, night });
+          stepEnemySalvo(target, now, here, heading, carAlt);
           if (target.rig.stomp) {
             const o = eastNorth(here, target.rig.stomp.position);
             fx.altitude = carAlt;
@@ -1959,6 +2240,7 @@ export function vehicleLayer(
       tracerGeometry.dispose();
       tracerMaterial.dispose();
       rockets.dispose();
+      enemyRockets.dispose();
       fx.dispose();
       renderer?.dispose();
     },

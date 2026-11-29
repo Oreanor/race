@@ -19,6 +19,41 @@ import type { PerfMonitor } from '../perf/PerfMonitor.ts';
 
 /** bullet hole decals; the oldest one goes when a new one comes */
 const MAX_HOLES = 1024;
+/** rocket scorch marks kept at once (the oldest fades out first) */
+const MAX_SCORCHES = 160;
+
+/** A round soot stain with a ragged, soft edge: dark in the middle, blotches toward the rim. */
+function scorchTexture() {
+  if (typeof document === 'undefined') return null;
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d')!;
+  const mid = size / 2;
+  const core = g.createRadialGradient(mid, mid, 0, mid, mid, mid * 0.75);
+  core.addColorStop(0, 'rgba(0,0,0,0.85)');
+  core.addColorStop(0.45, 'rgba(0,0,0,0.6)');
+  core.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = core;
+  g.fillRect(0, 0, size, size);
+  // blotches and streaks thrown out round it, thinner the further out
+  for (let i = 0; i < 70; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = mid * (0.25 + Math.random() * 0.6);
+    const x = mid + Math.cos(a) * r, y = mid + Math.sin(a) * r;
+    const s = mid * (0.06 + Math.random() * 0.16) * (1.1 - r / mid);
+    const blot = g.createRadialGradient(x, y, 0, x, y, s);
+    blot.addColorStop(0, `rgba(0,0,0,${0.25 + Math.random() * 0.35})`);
+    blot.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = blot;
+    g.beginPath();
+    g.arc(x, y, s, 0, Math.PI * 2);
+    g.fill();
+  }
+  const texture = new THREE.CanvasTexture(c);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
 /** broken window panes remembered while they stay within the drawn area */
 const MAX_PANES = 4096;
 
@@ -156,6 +191,9 @@ export class ThreeMap {
   private lightClock = 0;
   /** bullet holes on walls, roofs and ground; world positions, oldest replaced first */
   private holes: { at: [number, number]; altitude: number; normal: [number, number, number]; size: number }[] = [];
+  /** rockets' scorch marks: round soot stains, each turned its own way */
+  private scorches: { at: [number, number]; altitude: number; normal: [number, number, number]; size: number; spin: number }[] = [];
+  private scorchMesh: THREE.InstancedMesh;
   /**
    * Bullet hits on walls, kept apart from the hole decals: the pane a hit broke
    * stays broken until it leaves the drawn area (past the fog), not when its hole
@@ -165,7 +203,7 @@ export class ThreeMap {
   private panesDirty = false;
   private panesAt = 0;
   /** burning / soot façade windows (scene markers via uFires; lit=false → soot only) */
-  private fires: { at: [number, number]; altitude: number; lit: boolean }[] = [];
+  private fires: { at: [number, number]; altitude: number; lit: boolean; soot: number }[] = [];
   private firesDirty = false;
   private firesOrigin = '';
   private holeMesh: THREE.InstancedMesh;
@@ -261,6 +299,15 @@ export class ThreeMap {
     this.holeMesh.frustumCulled = false;
     this.holeMesh.renderOrder = 5;
     this.scene.add(this.holeMesh);
+    this.scorchMesh = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ map: scorchTexture(), color: '#16120f', transparent: true, opacity: 0.32, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12, side: THREE.DoubleSide }),
+      MAX_SCORCHES,
+    );
+    this.scorchMesh.count = 0;
+    this.scorchMesh.frustumCulled = false;
+    this.scorchMesh.renderOrder = 4;
+    this.scene.add(this.scorchMesh);
     const wanted = new URLSearchParams(window.location.search).get('time');
     if (wanted && /^\d{1,2}:\d{2}$/.test(wanted)) {
       const [h, m] = wanted.split(':').map(Number);
@@ -392,12 +439,16 @@ export class ThreeMap {
     return this.world.fireFacadesNear(toLngLat(street), this.exaggeration, radius, this.skinId, maxPanes);
   }
 
-  /** Burning / soot window markers for the façade shader (cleared with empty list). */
-  setFirePanes(panes: { at: [number, number]; altitude: number; lit?: boolean }[]) {
+  /**
+   * Burning / soot window markers for the façade shader (cleared with empty list). `soot`:
+   * how much has blackened the wall above it, 0 … 1 (default: half while it burns, all once out).
+   */
+  setFirePanes(panes: { at: [number, number]; altitude: number; lit?: boolean; soot?: number }[]) {
     this.fires = panes.map((p) => ({
       at: [...p.at] as [number, number],
       altitude: p.altitude,
       lit: p.lit !== false,
+      soot: Math.max(0, Math.min(0.99, p.soot ?? (p.lit !== false ? 0.5 : 1))),
     }));
     this.firesDirty = true;
     this.firesOrigin = '';
@@ -637,7 +688,7 @@ export class ThreeMap {
   }
 
   /** First building hit along a shot (like CityBuildings.shoot); `mark` leaves a bullet hole, `holeScale` times the usual size. */
-  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1): { point: [number, number]; altitude: number; glass?: boolean } | null {
+  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1, scorch = 0): { point: [number, number]; altitude: number; glass?: boolean } | null {
     const exaggeration = this.exaggeration;
     const hit = this.world.raycastBuildings(from, fromAlt, to, toAlt, exaggeration);
     // a tree or street lamp in front of the wall takes the bullet and goes down
@@ -664,6 +715,7 @@ export class ThreeMap {
       return { point: prop.point, altitude: prop.altitude };
     }
     if (hit && mark) this.addHole(hit.point, hit.altitude, hit.normal, holeScale);
+    if (hit && mark && scorch > 0) this.addScorch(hit.point, hit.altitude, hit.normal, scorch);
     return hit ? { point: hit.point, altitude: hit.altitude } : null;
   }
 
@@ -741,8 +793,17 @@ export class ThreeMap {
   }
 
   /** A bullet mark on the ground; the drive height is already the top of the pavement. */
-  markGround(point: [number, number], altitude: number, scale = 1) {
+  markGround(point: [number, number], altitude: number, scale = 1, scorch = 0) {
     this.addHole(point, altitude + 0.06, [0, 1, 0], scale);
+    if (scorch > 0) this.addScorch(point, altitude + 0.04, [0, 1, 0], scorch);
+  }
+
+  /** A rocket's soot stain, `size` m across, on a wall or the ground. */
+  private addScorch(at: [number, number], altitude: number, normal: [number, number, number], size: number) {
+    this.scorches.push({ at: [...at], altitude, normal, size: size * (0.85 + Math.random() * 0.3), spin: Math.random() * Math.PI * 2 });
+    if (this.scorches.length > MAX_SCORCHES) this.scorches.shift();
+    this.holesDirty = true;
+    this.triggerRepaint();
   }
 
   private addHole(at: [number, number], altitude: number, normal: [number, number, number], scale = 1) {
@@ -803,6 +864,16 @@ export class ThreeMap {
     });
     this.holeMesh.count = this.holes.length;
     this.holeMesh.instanceMatrix.needsUpdate = true;
+    const spin = new THREE.Quaternion();
+    this.scorches.forEach((s, i) => {
+      n.set(s.normal[0], s.normal[1], -s.normal[2]).normalize();
+      p.set((mercatorX01(s.at[0]) - this.origin.x01) / perMeter, s.altitude, (mercatorY01(s.at[1]) - this.origin.y01) / perMeter).addScaledVector(n, 0.015);
+      q.setFromUnitVectors(z, n).multiply(spin.setFromAxisAngle(z, s.spin));
+      m.compose(p, q, one.setScalar(s.size));
+      this.scorchMesh.setMatrixAt(i, m);
+    });
+    this.scorchMesh.count = this.scorches.length;
+    this.scorchMesh.instanceMatrix.needsUpdate = true;
   }
 
   /**
@@ -867,14 +938,15 @@ export class ThreeMap {
     this.firesDirty = false;
     this.firesOrigin = key;
     const eye = this.uniforms.uCameraPos.value;
-    const near: { d: number; x: number; y: number; z: number; lit: number }[] = [];
+    const near: { d: number; x: number; y: number; z: number; lit: number; w: number }[] = [];
     for (const pane of this.fires) {
       const x = (mercatorX01(pane.at[0]) - this.origin.x01) / perMeter, z = (mercatorY01(pane.at[1]) - this.origin.y01) / perMeter;
-      near.push({ d: Math.hypot(x - eye.x, z - eye.z), x, y: pane.altitude, z, lit: pane.lit ? 1 : 0 });
+      near.push({ d: Math.hypot(x - eye.x, z - eye.z), x, y: pane.altitude, z, lit: pane.lit ? 1 : 0, w: (pane.lit ? 2 : 0) + pane.soot });
     }
-    if (near.length > fires.length) near.sort((a, b) => a.d - b.d);
+    // burning windows first, then soot, each nearest first (rockets leave many of both)
+    if (near.length > fires.length) near.sort((a, b) => b.lit - a.lit || a.d - b.d);
     const count = Math.min(fires.length, near.length);
-    for (let i = 0; i < count; i++) fires[i].set(near[i].x, near[i].y, near[i].z, near[i].lit);
+    for (let i = 0; i < count; i++) fires[i].set(near[i].x, near[i].y, near[i].z, near[i].w);
     this.uniforms.uFireCount.value = count;
   }
 

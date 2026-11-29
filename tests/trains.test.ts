@@ -94,3 +94,30 @@ test('at a dead end all cars reverse in place in the same update', (t) => {
   }
   assert.equal(turns, 2, 'the train reaches both ends and turns back');
 });
+
+test('a blast by the line throws the train off its rails: it stops, its cars go over on their sides, the hit ones burn a while', () => {
+  const network = new RailNetwork();
+  network.addFeatures([{ geometry: { type: 'LineString', coordinates: line(-3000, 3000) }, properties: { class: 'rail', subclass: 'rail' } }]);
+  const traffic = new TrainTraffic(network, { rail: 1 });
+  const player: [number, number] = [0, 0.01];
+  for (let t = 0; t < 600 && !traffic.trains.length; t += 0.1) traffic.update(0.1, player, () => false);
+  assert.equal(traffic.trains.length, 1, 'a train came');
+  const car = traffic.poses()[2];
+  const mid: [number, number] = [(car.front[0] + car.back[0]) / 2, 4 / M];
+  assert.equal(traffic.blast([mid[0], 40 / M], 7), false, 'a blast 40 m off does nothing');
+  assert.equal(traffic.blast(mid, 7), true);
+  const before = traffic.poses().map((p) => p.front);
+  for (let t = 0; t < 5; t += 0.1) traffic.update(0.1, player, () => false);
+  const after = traffic.poses();
+  // it moved no further along the line; every car lies over, off the track
+  for (const [i, pose] of after.entries()) {
+    assert.ok(Math.abs(pose.wreck!.roll) > 1.3, `car ${i} on its side`);
+    assert.ok(Math.abs(pose.front[1] + pose.back[1]) / 2 * M > 1.5, `car ${i} off the track`);
+    assert.ok(Math.abs(pose.front[0] - before[i][0]) * M < 2, `car ${i} stopped`);
+  }
+  assert.ok(after[2].wreck!.burn > 0.9 && after[0].wreck!.burn === 0, 'the hit car burns, the far ones not');
+  // (seen close by, so it stays: a train long in the haze is retired)
+  for (let t = 0; t < 40; t += 0.1) traffic.update(0.1, mid, () => false);
+  const wreck = traffic.poses().filter((p) => p.trainId === car.trainId);
+  assert.ok(wreck.length && wreck.every((p) => p.wreck!.burn === 0), 'the fire went out');
+});

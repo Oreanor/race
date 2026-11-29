@@ -319,7 +319,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         }
         return result;
       }
-      // Fire in this pane: returns heat 0..1 when a burning marker sits on the glass (w>0.5 = lit).
+      // Fire in this pane: returns heat 0..1 when a burning marker sits on the glass (w ≥ 1.5 = lit).
       float flaming(vec2 uv, vec2 cellM, vec2 paneOff, vec2 pane, vec3 n) {
         if (uFireCount == 0) return 0.0;
         vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n));
@@ -329,7 +329,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         float heat = 0.0;
         for (int i = 0; i < ${MAX_FIRES}; i++) {
           if (i >= uFireCount) break;
-          if (uFires[i].w < 0.5) continue;
+          if (uFires[i].w < 1.5) continue;
           vec3 d = uFires[i].xyz - vWorld;
           if (dot(d, d) > 12.0 || abs(dot(d, n)) > 0.55) continue;
           vec2 suv = uv + vec2(s * dot(d, t) / cellM.x, d.y / cellM.y);
@@ -383,6 +383,9 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         for (int i = 0; i < ${MAX_FIRES}; i++) {
           if (i >= uFireCount) break;
           vec3 d = vWorld - uFires[i].xyz;
+          // how much soot this window has laid on the wall so far (w: 2 + soot while it burns)
+          float amount = uFires[i].w >= 1.5 ? uFires[i].w - 2.0 : uFires[i].w;
+          if (amount < 0.01) continue;
           if (abs(dot(d, n)) > 0.5) continue;
           float up = d.y;
           if (up < 0.08 || up > 1.75) continue;
@@ -395,7 +398,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           dens *= 0.5 + 0.5 * seeded(vec3(vWorld.xz + float(i), 0.0), 92.0);
           // denser blotches near the lintel
           dens *= 0.65 + 0.35 * (1.0 - smoothstep(0.15, 0.55, up));
-          soot = max(soot, dens);
+          soot = max(soot, dens * amount);
         }
         return clamp(soot, 0.0, 1.0);
       }
@@ -669,7 +672,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               vec3 crackCol = mix(glass * 1.08, vec3(0.38, 0.4, 0.42), 0.42);
               pane = mix(pane, crackCol, crack.x * 0.88);
               pane = mix(pane, vec3(0.01), crack.y);
-              if (fireHeat > 0.01 && broken < 0.5) {
+              // a window blown in burns all the same (a rocket's hole is no reason for no flames)
+              if (fireHeat > 0.01) {
                 float local = fract(uv.y) + 0.15 * sin(uClock * 7.0 + uv.x * 9.0);
                 vec3 flame = mix(vec3(0.55, 0.08, 0.02), vec3(1.7, 0.55, 0.08), smoothstep(0.15, 0.75, local));
                 flame = mix(flame, vec3(2.1, 1.4, 0.35), smoothstep(0.55, 1.0, fireHeat * (1.1 - fract(uv.y))));
@@ -755,13 +759,13 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               float heat = 0.0;
               for (int i = 0; i < ${MAX_FIRES}; i++) {
                 if (i >= uFireCount) break;
-                if (uFires[i].w < 0.5) continue;
+                if (uFires[i].w < 1.5) continue;
                 vec3 d = uFires[i].xyz - vWorld;
                 if (dot(d, d) > 10.0 || abs(dot(d, nrm)) > 0.7) continue;
                 float flick = 0.55 + 0.45 * seeded(vec3(vWorld.xz, uClock * 3.1 + float(i)), 93.0);
                 heat = max(heat, flick);
               }
-              if (heat > 0.01 && broken < 0.5) {
+              if (heat > 0.01) {
                 fireHeat = heat;
                 fireGlass = mirror;
                 float local = fy + 0.15 * sin(uClock * 7.0 + wallM.x * 2.0);
@@ -777,7 +781,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         // soot streaks above burning / burned windows (ambulance + fire-truck calls)
         if (uFireCount > 0 && !roofFace) {
           float soot = sooting(n);
-          if (soot > 0.02) albedo = mix(albedo, albedo * vec3(0.07, 0.065, 0.06), soot * 0.95);
+          // smoke-grimed, not painted black: at its thickest about a third of the wall's own colour
+          if (soot > 0.02) albedo = mix(albedo, albedo * vec3(0.2, 0.19, 0.18), soot * 0.82);
         }
         // comic-like light, but sunlit walls stand clearly apart from the shaded ones
         float d = max(dot(n, uSun), 0.0) * cloudSun(vWorld);
@@ -832,7 +837,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           }
         }
         // fire emission: day and night, so burning panes read from the street
-        if (fireHeat > 0.01 && fireGlass > 0.01 && broken < 0.5) {
+        if (fireHeat > 0.01 && fireGlass > 0.01) {
           vec3 ember = mix(vec3(1.2, 0.28, 0.04), vec3(2.0, 1.1, 0.25), fireHeat);
           color += ember * fireGlass * fireHeat * 1.35;
         }
