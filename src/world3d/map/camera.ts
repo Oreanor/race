@@ -86,22 +86,24 @@ export class MapCamera {
     const x = mercatorX01(s.center[0]) * this.worldSize;
     const y = mercatorY01(s.center[1]) * this.worldSize;
     const pitchRad = (s.pitch * Math.PI) / 180;
-    const limitedPitch = (Math.min(s.pitch, MAX_HORIZON_ANGLE) * Math.PI) / 180;
+    const horizonPitch = Math.min(s.pitch, MAX_HORIZON_ANGLE);
+    const limitedPitch = (horizonPitch * Math.PI) / 180;
     const cameraToSeaLevel = Math.max(this.cameraToCenterDistance / 2, this.cameraToCenterDistance + (s.elevation * this.pixelsPerMeter) / Math.cos(limitedPitch));
 
     // far plane: same construction as MapLibre (horizon-limited)
     const minElevation = Math.min(s.elevation, this.cameraAltitude() - 100);
     const lowest = minElevation < 0 ? cameraToSeaLevel - (minElevation * this.pixelsPerMeter) / Math.cos(limitedPitch) : cameraToSeaLevel;
-    const groundAngle = Math.PI / 2 + pitchRad;
+    const groundAngle = Math.PI / 2 + limitedPitch;
     const fovAbove = fovRad * 0.5;
     const clamp = (v: number) => Math.min(Math.PI - 0.01, Math.max(0.01, v));
     const topHalf = (Math.sin(fovAbove) * lowest) / Math.sin(clamp(Math.PI - groundAngle - fovAbove));
-    const horizon = this.cameraToCenterDistance * Math.min(Math.tan(((90 - s.pitch) * Math.PI) / 180) * 0.85, Math.tan(((MAX_HORIZON_ANGLE - s.pitch) * Math.PI) / 180));
+    const horizon = this.cameraToCenterDistance * Math.min(Math.tan(((90 - horizonPitch) * Math.PI) / 180) * 0.85, Math.tan(((MAX_HORIZON_ANGLE - horizonPitch) * Math.PI) / 180));
     const horizonAngle = Math.atan(horizon / this.cameraToCenterDistance);
     const minToHorizon = ((90 - MAX_HORIZON_ANGLE) * Math.PI) / 180;
     const toHorizon = horizonAngle > minToHorizon ? 2 * horizonAngle * 0.5 : minToHorizon;
     const topHalfHorizon = (Math.sin(toHorizon) * lowest) / Math.sin(clamp(Math.PI - groundAngle - toHorizon));
-    const farZ = Math.max(b[9] * this.pixelsPerMeter, (Math.cos(Math.PI / 2 - limitedPitch) * Math.min(topHalf, topHalfHorizon) + lowest) * 1.01);
+    const skyRange = 3000 * THREE.MathUtils.smoothstep(s.pitch, 75, 96);
+    const farZ = Math.max(Math.max(b[9], skyRange) * this.pixelsPerMeter, (Math.cos(Math.PI / 2 - limitedPitch) * Math.min(topHalf, topHalfHorizon) + lowest) * 1.01);
     // Near plane in *meters*, not raw screen px. `height/N` grows on tall canvases
     // and clips bumper-cam façades → a floating far wall / roof with a gap to the street.
     const nearMeters = 0.75;
@@ -136,7 +138,7 @@ export class MapCamera {
 
   cameraAltitude() {
     const s = this.state;
-    const altitude = (Math.cos((Math.min(s.pitch, MAX_HORIZON_ANGLE) * Math.PI) / 180) * this.cameraToCenterDistance) / this.pixelsPerMeter;
+    const altitude = (Math.cos(s.pitch * Math.PI / 180) * this.cameraToCenterDistance) / this.pixelsPerMeter;
     return altitude + s.elevation;
   }
 

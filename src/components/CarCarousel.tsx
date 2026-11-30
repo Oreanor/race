@@ -1,10 +1,10 @@
 'use client';
-import { useMemo, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { Car } from '@/config/vehicle.config';
 import { formatNumber, t } from '@/i18n';
 import CarPreview from './CarPreview';
-import { MECH_ID } from '@/game/mech/MechSpec';
-import { SPIDER_ID } from '@/game/Spider';
+import { DINO_ID, MECH_ID } from '@/game/mech/MechSpec';
+import { isWallWalker } from '@/game/Spider';
 
 /**
  * One car at a time, turning in its preview, with arrows to flip through the
@@ -12,14 +12,12 @@ import { SPIDER_ID } from '@/game/Spider';
  * showroom sells one; `children` go under the numbers (a price, a button).
  * `cars` is the (possibly sorted) line-up to walk through; `index` addresses it.
  */
-export default function CarCarousel({ index, onIndex, children, cars: items, badge, paint }: {
+export default function CarCarousel({ index, onIndex, children, cars: items, badge }: {
   index: number; onIndex: (index: number) => void; children?: ReactNode; cars: Car[];
   /** a line centred under the car (e.g. "in your garage"); '' keeps its room so nothing jumps */
   badge?: string;
-  paint?: string;
 }) {
-  const entry = items[index];
-  const car = useMemo(() => paint ? { ...entry, color: paint } : entry, [entry, paint]);
+  const car = items[index];
   return (
     <div className="car-pick">
       <CarPreview car={car} />
@@ -31,7 +29,7 @@ export default function CarCarousel({ index, onIndex, children, cars: items, bad
         <span>{index + 1} / {items.length}</span>
       </div>
       <dl className="car-specs">
-        <div><dt>{t('car.accel')}</dt><dd>{car.id === MECH_ID || car.id === SPIDER_ID ? '—' : t('car.accelValue', { s: formatNumber(Math.round(100 / 3.6 / car.acceleration * 10) / 10) })}</dd></div>
+        <div><dt>{t('car.accel')}</dt><dd>{car.id === MECH_ID || isWallWalker(car.id) || car.id === DINO_ID ? '—' : t('car.accelValue', { s: formatNumber(Math.round(100 / 3.6 / car.acceleration * 10) / 10) })}</dd></div>
         <div><dt>{t('car.top')}</dt><dd>{t('car.topValue', { n: formatNumber(Math.round(car.maxSpeed * 3.6)) })}</dd></div>
         <div><dt>{t('car.engine')}</dt><dd>{car.engine === 0 ? '—' : t('car.engineValue', { l: formatNumber(car.engine) })}</dd></div>
         <div><dt>{t('car.mass')}</dt><dd>{t('car.massValue', { n: formatNumber(car.mass) })}</dd></div>

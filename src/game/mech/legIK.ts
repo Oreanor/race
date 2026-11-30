@@ -1,5 +1,5 @@
 import type { ChassisPart } from './MechSpec.ts';
-import { standHeight } from './MechSpec.ts';
+import { DINO_STRIDE_SCALE, standHeight } from './MechSpec.ts';
 
 /**
  * The mech's legs: a two-bone IK (hip → knee → ankle) and the gait that plants the feet
@@ -52,7 +52,7 @@ export type Foot = {
 export type GaitMode = 'walk' | 'skate' | 'air';
 export type GaitBody ={ e: number; n: number; heading: number; ve: number; vn: number };
 /** absolute ground height at a point of the frame, null where not known */
-export type GroundFn = (e: number, n: number) => number | null;
+export type GroundFn = (e: number, n: number, sole?: boolean) => number | null;
 
 /** the most a foot reaches out per step (m), whatever the speed */
 const MAX_STEP = 3.8;
@@ -75,9 +75,13 @@ export class Gait {
   private lastBodyU: number | undefined;
   private airFootLift = 0;
   private chassis: ChassisPart;
+  private readonly size: number;
+  private readonly maxStep: number;
 
-  constructor(chassis: ChassisPart, body: GaitBody, ground: GroundFn) {
+  constructor(chassis: ChassisPart, body: GaitBody, ground: GroundFn, size = 1) {
     this.chassis = chassis;
+    this.size = size;
+    this.maxStep = MAX_STEP * size * (size > 1 ? DINO_STRIDE_SCALE : 1);
     const make = (side: number): Foot => {
       const home = this.home(body, side, 0);
       const u = ground(home.e, home.n) ?? 0;
@@ -136,11 +140,12 @@ export class Gait {
   }
 
   /** How long a step takes at this speed (s): quicker the faster it goes. */
-  stepTime(speed: number) {
-    // unhurried: a long stride rather than a quick patter
+  stepTime(speed: number, turning = false) {
     // unhurried, but never so slow that a stride (2 × speed × time) outreaches the legs:
     // a clipped step leaves that foot behind every time — one leg strides, the other drags
-    return Math.max(0.2, Math.min(0.75, MAX_STEP * 0.9 / Math.max(0.01, 2 * speed)));
+    const longestSwing = this.size > 1 ? 0.9 : 0.75;
+    const reach = turning ? this.maxStep / DINO_STRIDE_SCALE : this.maxStep;
+    return Math.max(0.2, Math.min(longestSwing, reach * 0.9 / Math.max(0.01, 2 * speed)));
   }
 
   /**
@@ -150,23 +155,26 @@ export class Gait {
    */
   update(dt: number, body: GaitBody, ground: GroundFn, mode: GaitMode = 'walk', bodyU?: number) {
     const c = this.chassis;
+    const giant = this.size > 1;
     const speed = Math.hypot(body.ve, body.vn);
     const falling = mode === 'air' && bodyU != null && this.lastBodyU != null && this.lastBodyU - bodyU > 0.1 * dt;
     this.lastBodyU = bodyU;
     if (this.lastHeading != null && dt > 0) this.yawRate += (wrap(body.heading - this.lastHeading) / dt - this.yawRate) * (1 - Math.exp(-dt * 10));
     this.lastHeading = body.heading;
-    // a change of way (forward to back, or back): the rhythm starts over, like setting off
+    // A reversal restarts the regular walker. The giant keeps its stepping order.
     const way = Math.hypot(body.ve, body.vn) > 0.2 ? { e: body.ve, n: body.vn } : null;
     const reversed = Boolean(way && this.lastWay && way.e * this.lastWay.e + way.n * this.lastWay.n < 0);
-    if (reversed) this.lastStep = -1;
-    if (way) this.lastWay = way;
+    const halted = giant && !way && this.lastWay != null && Math.hypot(this.lastWay.e, this.lastWay.n) > 3;
+    if (reversed && !giant) this.lastStep = -1;
+    if (way || halted) this.lastWay = way;
     // the hips move with the body and swing round it as it turns: the outer one faster
-    const duration = this.stepTime(speed + Math.abs(this.yawRate) * this.chassis.hipWidth * 0.5);
+    const turning = giant && Math.abs(this.yawRate) > 0.12;
+    const duration = this.stepTime(speed + Math.abs(this.yawRate) * this.chassis.hipWidth * 0.5, turning);
     // …and a foot in the air, still bound for where the old way would have put it, turns for
     // the new one at once (else it came down a whole stride behind)
-    if (reversed && mode === 'walk') this.feet.forEach((foot, i) => {
+    if ((reversed || halted) && mode === 'walk') this.feet.forEach((foot, i) => {
       if (foot.swing == null) return;
-      this.step(i, body, ground, duration * 0.6, duration * 0.9);
+      this.step(i, body, ground, duration * 0.6, halted ? 0 : duration * 0.9);
       this.lastStep = i;
     });
     this.landed = null;
@@ -214,7 +222,8 @@ export class Gait {
       foot.e = foot.from.e + (foot.to.e - foot.from.e) * s;
       foot.n = foot.from.n + (foot.to.n - foot.from.n) * s;
       foot.yaw = foot.from.yaw + wrap(foot.to.yaw - foot.from.yaw) * s;
-      const under = ground(foot.e, foot.n);
+      const terrain = ground(foot.e, foot.n);
+      const under = giant && terrain != null ? Math.min(terrain, Math.max(foot.from.u, foot.to.u) + c.lift * 0.35) : terrain;
       const line = foot.from.u + (foot.to.u - foot.from.u) * s;
       foot.u = Math.max(line, under ?? -Infinity) + c.lift * Math.sin(Math.PI * foot.swing);
       foot.pitch = foot.to.pitch * s;
@@ -237,6 +246,7 @@ export class Gait {
     if (this.feet[0].swing == null && this.feet[1].swing == null) {
       let best = -1, worst = 0;
       const needs = [0, 0];
+      const moving = speed > 0.2;
       this.feet.forEach((foot, i) => {
         const home = this.home(body, i === 0 ? -1 : 1, 0);
         const off = Math.hypot(foot.e - home.e, foot.n - home.n);
@@ -244,35 +254,40 @@ export class Gait {
         const need = Math.max(off, turned);
         needs[i] = need;
         // walking: a stride's lag; standing: tidy up a sloppy stance after a moment
-        const limit = speed > 0.2 ? c.stride * 0.5 : this.idle > 0.25 ? 0.18 : Infinity;
+        const limit = turning ? c.stride * 0.30 : moving ? c.stride * 0.5 : this.idle > 0.25 ? 0.18 : Infinity;
         if (need > limit && need > worst) { worst = need; best = i; }
       });
       // walking, the feet take turns: the other one goes as soon as this one is down, so
       // each lands half a stride ahead of the body and leaves half a stride behind it
       // (the first step goes at once, the moment it sets off, so the rhythm starts even)
-      if (speed > 0.2) {
+      if (moving) {
         // setting off (or after a change of way): the foot furthest back along the way it goes
         const behind = (f: Foot) => (f.e - body.e) * body.ve + (f.n - body.n) * body.vn;
         let pick = this.lastStep >= 0 ? 1 - this.lastStep : behind(this.feet[0]) <= behind(this.feet[1]) ? 0 : 1;
-        // …unless the other foot is left far worse off (a turn, a change of way): that one goes,
-        // or it is left behind out of reach and the hips sink after it
-        if (needs[1 - pick] > needs[pick] + 0.5) pick = 1 - pick;
+        // The regular walker can recover an overdue foot on a turn.
+        if (!giant && needs[1 - pick] > needs[pick] + 0.5) pick = 1 - pick;
         best = pick;
+      }
+      if (giant && best >= 0 && best === this.lastStep) {
+        const other = 1 - best;
+        best = turning || needs[other] > 0.18 ? other : -1;
       }
       if (best >= 0) {
         // setting off: a half step first (half the time, landing half as far ahead), so the
         // other foot is not left a whole stride behind and both stride evenly from the start
         const first = speed > 0.2 && this.lastStep < 0;
-        // a foot left far behind hurries: a quicker step
-        const hurry = needs[best] > c.stride ? 0.7 : 1;
+        // Keep the dinosaur's full step while travelling straight. Tight turns can still
+        // hurry an overdue foot so it catches up with the moving hip.
+        const overdue = needs[best] > c.stride * (giant ? 1.45 : 1);
+        const hurry = overdue && (!giant || turning || !moving) ? (giant ? 0.82 : 0.7) : 1;
         this.step(best, body, ground, first ? duration * 0.5 : duration * hurry, first ? duration : duration * 1.5 * hurry);
         this.lastStep = best;
       }
-    } else if (speed <= 0.2 && this.idle > 1) this.lastStep = -1;
+    } else if (!giant && speed <= 0.2 && this.idle > 1) this.lastStep = -1;
     const swinging = this.feet.some((foot) => foot.swing != null);
     this.pace += ((swinging ? Math.min(1, speed / 4 + 0.35) : 0) - this.pace) * (1 - Math.exp(-dt * 6));
     // the pelvis: the stance height over the feet, lowered as far as either leg must to reach
-    const reach = (c.thigh + c.shin) * 0.985;
+    const reach = (c.thigh + c.shin) * (this.size > 1 ? 0.96 : 0.985);
     let top = Infinity, sum = 0;
     this.feet.forEach((foot, i) => {
       const half = c.hipWidth * 0.5 * (i === 0 ? -1 : 1);
@@ -285,9 +300,11 @@ export class Gait {
     const bob = 0.22 * this.pace * Math.abs(Math.cos(Math.PI * (this.feet[0].swing ?? this.feet[1].swing ?? 0)));
     // never more than half a metre down: a foot still out of reach straightens its leg (and
     // steps next) instead of the whole mech kneeling to it
-    const wanted = Math.max(Math.min(sum / 2 + standHeight(c) - bob, top), sum / 2 + standHeight(c) - 0.5);
+    const level = sum / 2 + standHeight(c);
+    const wanted = this.size > 1 ? Math.min(level - bob, top) : Math.max(Math.min(level - bob, top), level - 0.5);
     // down at once if a leg would come short, up gently
     this.pelvis = wanted < this.pelvis ? wanted + (this.pelvis - wanted) * Math.exp(-dt * 30) : this.pelvis + (wanted - this.pelvis) * (1 - Math.exp(-dt * 8));
+    if (this.size > 1) this.pelvis = Math.min(top, this.pelvis);
   }
 
   /** Lift foot `i` for a step of `duration` s, to land where the body will be `lead` s from now. */
@@ -299,15 +316,15 @@ export class Gait {
     // never further than a step from where it stands
     let de = home.e - foot.e, dn = home.n - foot.n;
     const reach = Math.hypot(de, dn);
-    if (reach > MAX_STEP) { de *= MAX_STEP / reach; dn *= MAX_STEP / reach; }
+    if (reach > this.maxStep) { de *= this.maxStep / reach; dn *= this.maxStep / reach; }
     const e = foot.e + de, n = foot.n + dn;
     const u = ground(e, n) ?? foot.u;
     // the slope under the sole: toe against heel, outside against inside
     const fe = Math.sin(body.heading), fn = Math.cos(body.heading);
     const re = Math.cos(body.heading), rn = -Math.sin(body.heading);
     const half = c.footLength * 0.45, side = c.footWidth * 0.45;
-    const toe = ground(e + fe * half, n + fn * half), heel = ground(e - fe * half, n - fn * half);
-    const right = ground(e + re * side, n + rn * side), left = ground(e - re * side, n - rn * side);
+    const toe = ground(e + fe * half, n + fn * half, false), heel = ground(e - fe * half, n - fn * half, false);
+    const right = ground(e + re * side, n + rn * side, false), left = ground(e - re * side, n - rn * side, false);
     const clamp = (a: number) => Math.max(-0.45, Math.min(0.45, a));
     const pitch = toe != null && heel != null ? clamp(Math.atan2(toe - heel, half * 2)) : 0;
     const roll = right != null && left != null ? clamp(Math.atan2(left - right, side * 2)) : 0;

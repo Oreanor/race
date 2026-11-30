@@ -91,6 +91,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       uniform vec3 uFrame;
       uniform vec3 uCar;
       uniform float uXray;
+      uniform float uFlightDetail;
       uniform vec4 uShots[${MAX_SHOTS}];
       uniform int uShotCount;
       uniform vec4 uFires[${MAX_FIRES}];
@@ -405,6 +406,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       void main() {
         // fully / nearly fogged: skip window/skin/mirror work (Manhattan towers eat fill-rate)
         float fogDist = distance(vWorld, uCameraPos);
+        float aerial = min(1.0, uFlightDetail * 1.25) * smoothstep(470.0, 1050.0, fogDist);
         float fogAmt = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, fogDist)) * uTileFade;
         if (fogAmt > 0.92) {
           gl_FragColor = linearToOutputTexel(vec4(toLinear(uFogColor), 1.0));
@@ -558,7 +560,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
             // dense / fogged towers: skip archetype/shutters (Manhattan fill-rate)
             float far = max(
               smoothstep(0.16, 0.4, max(fwidth(uv.x), fwidth(uv.y))),
-              fogAmt * 1.15
+              max(fogAmt * 1.15, aerial)
             );
             float fa = clamp(vWinSize.x * vWinSize.y / (cellM.x * cellM.y), 0.0, 1.0);
             if (far > 0.82) {
@@ -694,7 +696,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           float kind = seeded(vColor, 11.3);
           float floorH = vWin.x > 0.5 ? vWin.w : 3.4;
           float fy = fract(wallM.y / floorH);
-          float far = max(smoothstep(0.08, 0.28, max(fwidth(wallM.x), fwidth(wallM.y)) / floorH), fogAmt);
+          float far = max(smoothstep(0.08, 0.28, max(fwidth(wallM.x), fwidth(wallM.y)) / floorH), max(fogAmt, aerial));
           vec3 cool = glowTone(hb2);
           vec3 pane = slot(4, hb2) * 0.88;
           vec3 steel = toLinear(vec3(0.9, 0.92, 0.94));
@@ -810,7 +812,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
             float litShare = skin > 0.5 ? skinOpt.x : 0.38;
             float lit = step(1.0 - litShare, h) * uNight * (1.0 - broken);
             if (lit > 0.01) {
-              float farN = smoothstep(0.18, 0.45, max(fwidth(uv.x), fwidth(uv.y)));
+              float farN = max(smoothstep(0.18, 0.45, max(fwidth(uv.x), fwidth(uv.y))), aerial);
               float share;
               if (farN > 0.88) {
                 share = vWinSize.x * vWinSize.y / (vWin.z * vWin.w) * 0.72;

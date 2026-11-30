@@ -21,11 +21,17 @@ export class TireTracks {
     const mesh=new THREE.Mesh(geo,this.material);mesh.frustumCulled=false;mesh.renderOrder=1;return mesh;
   });
   constructor(scene: THREE.Scene){for(const mesh of this.meshes)scene.add(mesh);}
-  update(here: Position, heading:number, scale:number, carLength:number, carAltitude:number, ground:(p:Position)=>number|null, halfTrack=0.85) {
+  update(here: Position, heading:number, scale:number, carLength:number, carAltitude:number, ground:(p:Position)=>number|null, halfTrack=0.85, record=true) {
+    // The scene follows the active vehicle. Keep transforming old marks even when
+    // the new vehicle has no tyres, or the last mesh pose will move with it.
+    if (!record) {
+      this.last = this.direction = null;
+      if (!this.samples.some(list => list.length)) return;
+    }
     const step=this.last?local(this.last,here):null;
     const distance=step?Math.hypot(step.x,step.y):0;
-    if(!this.last || distance>6*scale || scale!==this.lastScale) {this.stroke++;this.last=[...here];this.direction=null;this.lastScale=scale;}
-    else if(step&&distance>=0.35*scale){
+    if(record && (!this.last || distance>6*scale || scale!==this.lastScale)) {this.stroke++;this.last=[...here];this.direction=null;this.lastScale=scale;}
+    else if(record && step&&distance>=0.35*scale){
       const direction={x:step.x/distance,y:step.y/distance};
       if(this.direction&&direction.x*this.direction.x+direction.y*this.direction.y<0.25)this.stroke++;
       this.direction=direction;this.last=[...here];

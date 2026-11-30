@@ -1,13 +1,13 @@
 import { FIGHTER_ID } from '../Fighter.ts';
 import { SAUCER_ID } from '../Saucer.ts';
-import { SPIDER_ID } from '../Spider.ts';
-import { MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
+import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
+import { DINO_ID, MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
 import { eastNorth, metersBetween, offsetMeters } from '../meters.ts';
 import type { Position } from '../VehicleController.ts';
 
 export const BATTLE_PRIZE = 16_000;
 export const BATTLE_VIEW_DISTANCE = 2300;
-export const BATTLE_UNITS = new Set([MECH_ID, TANK_ID, SPIDER_ID, FIGHTER_ID, SAUCER_ID]);
+export const BATTLE_UNITS = new Set([MECH_ID, TANK_ID, SPIDER_ID, FIGHTER_ID, SAUCER_ID, DINO_ID, LIZARD_ID]);
 export type BattleTeam = 'blue' | 'red';
 export const BATTLE_PAINT = { blue: '#2869d8', red: '#c52d27', white: '#f1f4fa' };
 

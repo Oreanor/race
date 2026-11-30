@@ -18,6 +18,21 @@ export const TANK_PAINT = '#a58a5b';
 export const TANK_SPEED = 64 / 3.6;
 export const TANK_LENGTH = 8.3;
 export const TANK_TRACK_HALF = 2.46;
+export const TANK_STEP_HEIGHT = 0.85;
+export const DINO_ID = '35';
+export const DINO_PATH = 'mech:dinosaur';
+export const DINO_PAINT = '#8795a3';
+/** Scale the 8.54 m standing model to 50 m. */
+export const DINO_SCALE = 50 / 8.54;
+export const DINO_LENGTH = 12.5 * DINO_SCALE;
+export const DINO_ROAR_SECONDS = 2.1;
+export const DINO_JUMP_HEIGHT = 60;
+export const DINO_JUMP_RANGE = 100;
+export const DINO_JUMP_GRAVITY = 125;
+export const DINO_JUMP_SPEED = DINO_JUMP_RANGE / (2 * Math.sqrt(2 * DINO_JUMP_HEIGHT / DINO_JUMP_GRAVITY));
+export const DINO_STEP_HEIGHT = 2.4;
+export const DINO_FLAME_RANGE = 105;
+export const DINO_FLAME_POWER = 2.8;
 export const MECH_COLLAPSE_MS = 1100;
 export const MECH_ARM_RANGE = 160;
 export const MECH_FLAME_RANGE = 40;
@@ -105,6 +120,11 @@ export const CHASSIS: ChassisPart[] = [
   { id: 'strider', name: 'Strider', thigh: 1.75, shin: 1.85, hipWidth: 3.2, ankle: 0.62, footLength: 2.2, footWidth: 1.5, stride: 1.5, lift: 0.8, speed: 16 / 3.6, turnRate: 1.1, jet: 6.4, thrust: 9 },
   { id: 'trekker', name: 'Trekker', thigh: 1.95, shin: 2.05, hipWidth: 3.4, ankle: 0.66, footLength: 2.3, footWidth: 1.55, stride: 1.7, lift: 0.9, speed: 20 / 3.6, turnRate: 1.3, jet: 6.6, thrust: 12 },
 ];
+export const DINO_STRIDE_SCALE = 1.3;
+export const DINO_CHASSIS = {
+  ...CHASSIS[1], stride: CHASSIS[1].stride * DINO_STRIDE_SCALE,
+  lift: 0.55, speed: 40 * DINO_STRIDE_SCALE / 3.6, turnRate: 0.85,
+};
 
 export const CABINS: CabinPart[] = [
   { id: 'warden', name: 'Warden', width: 3.6, slew: 2.2 },

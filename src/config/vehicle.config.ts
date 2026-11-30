@@ -1,9 +1,13 @@
 import { FIGHTER_ID, FIGHTER_MAX_SPEED, FIGHTER_PATH } from '../game/Fighter.ts';
-import { SPIDER_ID, SPIDER_LENGTH, SPIDER_PAINT, SPIDER_PATH, SPIDER_SPEED } from '../game/Spider.ts';
+import { isWallWalker, LIZARD_ID, LIZARD_LENGTH, LIZARD_PATH, LIZARD_SPEED, SPIDER_ID, SPIDER_LENGTH, SPIDER_PAINT, SPIDER_PATH, SPIDER_SPEED } from '../game/Spider.ts';
 import { SAUCER_ID, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED } from '../game/Saucer.ts';
-import { TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, MECH_ID, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
 
 export const vehicleConfig = { maxSpeed: 25, reverseSpeed: 25/3.6, acceleration: 7, braking: 12, drag: 1.7, handbrake: 22, wheelbase: 2.6 };
+
+export function isWheeledCar(id: string) {
+  return id !== MECH_ID && id !== DINO_ID && id !== TANK_ID && !isWallWalker(id) && id !== FIGHTER_ID && id !== SAUCER_ID;
+}
 // acceleration m/s², maxSpeed m/s, mass kg, engine litres (upgradable later); fuel: tank in litres, real-world mixed consumption in litres per km (range ≈ tank / perKm)
 /** Shelf order: cheapest → most expensive (see carPrice). */
 export const cars = [
@@ -42,6 +46,8 @@ export const cars = [
   { id: SPIDER_ID, name: 'Spider Walker', label: 'Шестилапый робот', path: SPIDER_PATH, length: SPIDER_LENGTH, yaw: 0, color: SPIDER_PAINT, acceleration: 8, maxSpeed: SPIDER_SPEED, mass: 96000, engine: 0, fuel: { tank: 650, perKm: 1.6 } },
   { id: SAUCER_ID, name: 'Flying Saucer', label: 'Летающая тарелка', path: SAUCER_PATH, length: SAUCER_RADIUS * 2, yaw: 0, color: '#bccad3', acceleration: 80, maxSpeed: SAUCER_SPEED, mass: 180000, engine: 0, fuel: { tank: 1500, perKm: 2 } },
   { id: TANK_ID, name: 'Tracked Tank', label: 'Гусеничный танк', path: TANK_PATH, length: TANK_LENGTH, yaw: 0, color: TANK_PAINT, acceleration: 5.2, maxSpeed: TANK_SPEED, mass: 43000, engine: 19.2, fuel: { tank: 450, perKm: 1.25 } },
+  { id: DINO_ID, name: 'Dinosaur Mech', label: 'Мех-динозавр', path: DINO_PATH, length: DINO_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 5, maxSpeed: DINO_CHASSIS.speed, mass: 48000, engine: 0, fuel: { tank: 500, perKm: 1.25 } },
+  { id: LIZARD_ID, name: 'Lizard Mech', label: 'Робот-ящерица', path: LIZARD_PATH, length: LIZARD_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 12, maxSpeed: LIZARD_SPEED, mass: 28000, engine: 0, fuel: { tank: 420, perKm: 0.95 } },
 ];
 export const cities = [
   { name:'Coimbra', country:'Portugal', coords:[-8.42922,40.20805] as [number,number], heading:145, road:'Avenida Emídio Navarro', note:'У реки, среди холмов' },
@@ -70,6 +76,8 @@ export function carPrice(car: Car): number {
   if (car.id === SPIDER_ID) return 95_000;
   if (car.id === SAUCER_ID) return 100_000;
   if (car.id === TANK_ID) return 77_000;
+  if (car.id === DINO_ID) return 82_000;
+  if (car.id === LIZARD_ID) return 88_000;
   const kph = car.maxSpeed * 3.6;
   const raw =
     (kph / 100) ** 3 * 1500 +

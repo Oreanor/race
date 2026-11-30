@@ -346,6 +346,7 @@ export function floraLit(uniforms: SimpleLitUniforms) {
       attribute float iGround;
       attribute vec3 iBark;
       attribute vec4 iTraits;
+      attribute float iChar;
       attribute float aPart;
       attribute float aShade;
       attribute vec3 aCenter;
@@ -379,16 +380,16 @@ export function floraLit(uniforms: SimpleLitUniforms) {
         }
         vLeaf = aPart;
         vShade = aShade;
-        vColor = aPart > 0.5 ? leaf : iBark;
+        vColor = aPart > 0.5 ? leaf : mix(iBark, vec3(0.014, 0.010, 0.008), iChar);
         vec3 local = position;
         // each foliage mass shrinks into its own centre (no sliding toward the trunk); at zero it is gone
-        if (aPart > 0.5) local = mix(aCenter, local, leafy);
+        if (aPart > 0.5) local = mix(aCenter, local, leafy * (1.0 - iChar));
         leafFrame(local, normal, instanceMatrix);
         vec4 p = instanceMatrix * vec4(local, 1.0);
         mat3 im = mat3(instanceMatrix);
         vec3 n = im * (normal / vec3(dot(im[0], im[0]), dot(im[1], im[1]), dot(im[2], im[2])));
         // gentle wind: crown tops sway, trunks stay put
-        float amp = aPart * aShade * aShade * 0.012 * position.y;
+        float amp = aPart * aShade * aShade * 0.012 * position.y * (1.0 - iChar);
         vec2 phase = instanceMatrix[3].xz * 0.37;
         p.x += sin(uTime * 1.25 + phase.x) * amp;
         p.z += cos(uTime * 0.95 + phase.y) * amp * 0.7;

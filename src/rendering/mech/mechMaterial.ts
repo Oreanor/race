@@ -104,6 +104,7 @@ vec2 mechPlate(vec2 uv) {
   return vec2(dark * uDetail, height * uDetail);
 }
 vec2 mechPattern(vec3 pos, vec3 n) {
+  if (uDetail <= 0.0) return vec2(0.0);
   vec3 a = abs(n);
   vec2 uv = a.x > a.y && a.x > a.z ? pos.zy : (a.y > a.z ? pos.xz : pos.xy);
   return mechPlate(uv);

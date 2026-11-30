@@ -7,21 +7,23 @@ import { fireEye, WreckFire } from './effects/WreckFire.ts';
 import * as THREE from 'three';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
 import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera';
-import type { Car } from '@/config/vehicle.config';
-import { METERS_PER_DEGREE, offsetPosition, type Position } from '@/game/VehicleController';
+import { isWheeledCar, type Car } from '@/config/vehicle.config';
+import { METERS_PER_DEGREE, offsetPosition, resolveVehicleCollision, type Position } from '@/game/VehicleController';
 import { BATMOBILE_ID, MISSION_COLORS } from '@/game/tuning';
 import { advanceLightning, intersectUfo, lightningDistance, ufoHullDistance, UFO_BEAM_RADIUS, UFO_HP, UFO_ID, UFO_RADIUS, type BallLightning } from '@/game/events/Invasion';
 import { FIGHTER_GUN_RANGE, FIGHTER_ID, FIGHTER_ROLL_AXIS, fighterHitRay, ROCKET_DOUBLE_CLICK_MS } from '@/game/Fighter';
-import { SPIDER_ID } from '@/game/Spider';
+import { isWallWalker, LIZARD_ID, LIZARD_SCALE, SPIDER_ID } from '@/game/Spider';
 import { SAUCER_HULL_LIFT, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, saucerBeamSurface } from '@/game/Saucer';
 import { metersBetween } from '@/game/meters';
-import { buildSpider, SpiderRig } from './vehicleLayer/spiderModel.ts';
+import { buildSpider, SpiderRig, type SpiderMotion } from './vehicleLayer/spiderModel.ts';
+import { buildLizard } from './vehicleLayer/lizardModel.ts';
+import { LizardShadow, type ShadowReceiver } from './vehicleLayer/lizardShadow.ts';
 import { buildUfo, buildUfoShadow } from './mech/Ufo.ts';
 import { BATTLE_PAINT } from '@/game/events/Battle';
 import { buildFighterShadow, placeFighterRollPivot, updateFighterJets } from './vehicleLayer/fighterModel.ts';
 
 import type { Pose } from '@/game/VehiclePose';
-import { fallingVehicle } from '../game/groundSupport.ts';
+import { fallingVehicle, tankWreckRise } from '../game/groundSupport.ts';
 import { t } from '@/i18n';
 import {
   DROP_MS,
@@ -45,8 +47,8 @@ import {
 } from './vehicleLayer/carModel.ts';
 import { eastNorth, puffMesh, smokeTexture } from './vehicleLayer/geo.ts';
 import { MECH_ARM_RANGE, MECH_COLLAPSE_MS, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, mechRocketDamage, mechShotInterval, resolveLoadout, standHeight, type MechLoadout, type ShouldersPart } from '@/game/mech/MechSpec';
-import { buildMech, replaceArms } from './mech/mechModel.ts';
-import { TANK_ID } from '@/game/mech/MechSpec';
+import { buildDinoMech, buildMech, replaceArms } from './mech/mechModel.ts';
+import { DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_ID, DINO_STEP_HEIGHT, TANK_ID, TANK_LENGTH, TANK_TRACK_HALF } from '@/game/mech/MechSpec';
 import { MechRig } from './mech/MechRig.ts';
 import { Rockets, type RocketWorld } from './mech/Rockets.ts';
 import { colorsForBeacon, makeBeacon, makeBox, makeCash, makeCoinInstances } from './vehicleLayer/missionVisuals.ts';
@@ -79,6 +81,7 @@ type TargetState = TargetVehicle & {
   wreckQuat: THREE.Quaternion | null;
   wreckBakeHeading: number;
   wreckRestY: number;
+  crushed?: boolean;
   /** the ground under it (m), its own: a bot under a bridge stays under it */
   altitude: number | null;
   fallVelocity: number;
@@ -143,9 +146,17 @@ function endFade(mats: FadeMat[]) {
 const POP_MS = 640;
 const LASER_PULSE_LENGTH = 15; // metres
 const LASER_PULSE_TRAVEL_MS = 120;
+const DINO_EYE_INTERVAL_MS = 180;
+const LIZARD_ROCKETS: ShouldersPart = { id: 'lizard-rockets', name: 'Lizard rocket pod', weapon: 'rockets', tubes: [2, 2], damage: 200, blast: 6, reload: 2400 };
+const LIZARD_FIREBALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'lizard-fireball', damage: 85, blast: 3.5 };
 
 type ShotPoint = { position: Position; altitude: number };
-type LaserPulse = { from: ShotPoint; to: ShotPoint; firedAt: number };
+type LaserPulse = { from: ShotPoint; to: ShotPoint; firedAt: number; width?: number };
+type LaserScorch = ShotPoint & {
+  startsAt: number; until: number; outward: { e: number; n: number };
+  nextSmokeAt?: number;
+  moving?: { read: () => ShotPoint; offset: Enu };
+};
 
 function createLaserPulses(scene: THREE.Scene) {
   return [0, 1].map(() => {
@@ -170,11 +181,12 @@ export function vehicleLayer(
   pitch: () => number,
   roll: () => number,
   status: (text: string) => void,
-  resolveShot: (cam: Position, camAlt: number, ground: Position, groundAlt: number, mark?: boolean, holeScale?: number, scorch?: number) => { point: Position; altitude: number; glass?: boolean } | null = () => null,
+  resolveShot: (cam: Position, camAlt: number, ground: Position, groundAlt: number, mark?: boolean, holeScale?: number, scorch?: number) => { point: Position; altitude: number; glass?: boolean; normal?: [number, number, number] } | null = () => null,
   markGround: (point: Position, altitude: number, scale?: number, scorch?: number) => void = () => {},
   /** a train car along a shot (from → to): where, and whether it is a vintage one that pays out */
   resolveTrain: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number; vintage: boolean; douse?: () => boolean } | null = () => null,
-  spiderMotion: () => { crouch: number; airborne: boolean } = () => ({ crouch: 0, airborne: false }),
+  spiderMotion: () => SpiderMotion = () => ({ crouch: 0, airborne: false }),
+  dinoMotion: () => { crouch: number; airborne: boolean; canAttack?: boolean } = () => ({ crouch: 0, airborne: false }),
 ): VehicleSceneLayer {
   const scene = new THREE.Scene();
   const camera = new THREE.Camera();
@@ -236,6 +248,11 @@ export function vehicleLayer(
   const playerShadow = makeShadow(car.length, car.length * 0.44);
   let fighterShadow: THREE.CanvasTexture | undefined;
   let ufoShadow: THREE.DataTexture | undefined;
+  const lizardShadows = new Map<THREE.Mesh, LizardShadow>();
+  const dropLizardShadow = (mesh: THREE.Mesh) => {
+    lizardShadows.get(mesh)?.dispose();
+    lizardShadows.delete(mesh);
+  };
   const burningHouse = new BurningHouse();
   /** windows rockets set on fire (each burns a minute where it was hit) */
   const windowFires = new WindowFires();
@@ -326,6 +343,14 @@ export function vehicleLayer(
   let carLoadToken = 0;
   let aim: AimPoint | null = null;
   let firing = false;
+  let playerFlame = 0;
+  const dinoClickGap = 300;
+  let dinoClickAt = -Infinity;
+  let dinoTapUntil = -Infinity;
+  let dinoEyesHeld = false;
+  let dinoEyeRequestUntil = -Infinity;
+  let lastDinoEyeShot = -Infinity;
+  let nextRoarEyeShot = -Infinity;
   let lastShot = 0;
   let tracerUntil = 0;
   let playerFlashUntil = 0;
@@ -333,6 +358,8 @@ export function vehicleLayer(
   // the mech: its rig while we walk in one, its parts, its rockets in the air, a salvo going out
   let mech: MechRig | null = null;
   let spider: SpiderRig | null = null;
+  let lizard: ReturnType<typeof buildLizard> | null = null;
+  let lizardFireAt = -Infinity;
   let spiderGun = 0;
   let saucer: ReturnType<typeof buildUfo> | null = null;
   let battlePaint = false;
@@ -358,21 +385,22 @@ export function vehicleLayer(
   let salvoReadyAt = 0;
   let lastJetFx = 0;
   const laserPulses = createLaserPulses(scene);
+  const laserScorches: LaserScorch[] = [];
   /** roofs that carry us (the game's building collisions): a mech walks on them too */
-  let roofAt: (point: Position) => number | null = () => null;
+  let roofAt: (point: Position, ceiling?: number, radius?: number) => number | null = () => null;
   /**
    * What a mech's foot stands on: the ground, or a roof no higher than a step above the body
    * (the same rule the body keeps). Over a roof's edge the foot stays near the roof's level,
    * never reaching a storey down (the hips would drop after it).
    */
-  const footing = (point: Position, hint: number) => {
+  const footing = (point: Position, hint: number, radius = 0, step = 0.6) => {
     const terrain = map.groundAt(point, hint);
-    const top = roofAt(point);
-    const roof = top != null && top <= hint + 0.6 ? top : null;
+    const roof = roofAt(point, hint + step, radius);
     const under = Math.max(terrain ?? -Infinity, roof ?? -Infinity);
     if (!Number.isFinite(under)) return null;
     return Math.max(under, hint - 1.2);
   };
+  const dinoFooting = (point: Position, hint: number, radius = 0) => footing(point, hint, radius, DINO_STEP_HEIGHT);
 
   function mechSlideDust(rig: MechRig, here: Position, carAlt: number, dt: number, now: number, boost: number, jetUp = 0) {
     const trail = rig.slideDust(boost, jetUp);
@@ -555,7 +583,11 @@ export function vehicleLayer(
   /** the flames on each burning wreck */
   const fires = new Map<TargetState, WreckFire>();
   const vehicleFires = new Map<TargetState, { until: number; nextDamage?: number }>();
+  const crushedTargets = new Set<TargetState>();
   let lastFlameIgnition = -Infinity;
+  let lastFlameScorchAt = -Infinity;
+  let lastTreeScorchAt = -Infinity;
+  const flameScorches: (ShotPoint & { normal: [number, number, number]; size: number; arrival: number })[] = [];
   function putOut(target: TargetState) {
     fires.get(target)?.dispose();
     fires.delete(target);
@@ -586,9 +618,45 @@ export function vehicleLayer(
   }
 
   function applyWreckPose(target: TargetState, playerHeading: number) {
+    if (target.crushed) {
+      target.root.rotation.set(0, playerHeading - target.heading, 0);
+      return;
+    }
     if (!target.wreckQuat) return;
     wreckYawScratch.setFromAxisAngle(new THREE.Vector3(0, 1, 0), playerHeading - target.wreckBakeHeading);
     target.root.quaternion.copy(target.wreckQuat).premultiply(wreckYawScratch);
+  }
+
+  function crushCar(target: TargetState, altitude: number, now: number) {
+    putOut(target);
+    tintTarget(target, false);
+    target.altitude = altitude;
+    target.hp = 0;
+    target.destroyed = target.crushed = true;
+    target.deathPhase = 'burn';
+    target.explodedAt = now;
+    target.wreckRestY = 0.03;
+    target.charMats = captureCharMats(target.root);
+    target.root.traverse(child => { if (child.userData.beacon) child.visible = false; });
+    crushedTargets.add(target);
+    targetDestroyedHandler(target.id, target.position, false);
+  }
+
+  function dinoRunOver(rig: MechRig, now: number) {
+    const feet = rig.plantedFeet();
+    if (!feet.length) return;
+    for (const target of targets.values()) {
+      if (target.destroyed || !isWheeledCar(target.car.id) || target.fighter || target.ufo || carried?.id === target.id) continue;
+      const car = { position: target.position, heading: target.heading, speed: 0, length: target.car.length };
+      for (const foot of feet) {
+        if (metersBetween(foot.position, target.position) > (foot.length + car.length) * 0.65) continue;
+        const base = target.altitude ?? map.groundAt(target.position, null);
+        if (base == null || foot.altitude - base > 1.9 || base - foot.altitude > 0.65) continue;
+        if (!resolveVehicleCollision(foot, car)) continue;
+        crushCar(target, base, now);
+        break;
+      }
+    }
   }
 
   function destroyTarget(target: TargetState, now: number, here: Position, heading: number, reward = true) {
@@ -648,7 +716,7 @@ export function vehicleLayer(
   }
 
   // ---- other players ------------------------------------------------------
-  const remotes = new Map<string, { spec: RemoteCar; root: THREE.Group; body: THREE.Group; beam: THREE.Mesh; shadow: THREE.Mesh; path: string; flashUntil: number; flashing: boolean }>();
+  const remotes = new Map<string, { spec: RemoteCar; root: THREE.Group; body: THREE.Group; beam: THREE.Mesh; shadow: THREE.Mesh; path: string; flashUntil: number; flashing: boolean; rig?: MechRig; spiderRig?: SpiderRig }>();
   /** set by the game: our bullet hit another player's car */
   let remoteHitHandler: (id: string) => boolean = () => false;
   /** set by the game: our bullet hit a target */
@@ -701,11 +769,11 @@ export function vehicleLayer(
         beam.renderOrder = 8;
         root.add(beam);
         scene.add(root);
-        if (remote) { scene.remove(remote.shadow); (remote.shadow.material as THREE.Material).dispose(); }
+        if (remote) { dropLizardShadow(remote.shadow); scene.remove(remote.shadow); (remote.shadow.material as THREE.Material).dispose(); }
         remote = { spec, root, body, beam, shadow: makeShadow(spec.car.length, spec.car.length * 0.44), path: spec.car.path, flashUntil: 0, flashing: false };
         remotes.set(spec.id, remote);
         const mine = remote;
-        loadCar(spec.car, true).then((model) => {
+        const install = (model: THREE.Group) => {
           if (disposed || remotes.get(spec.id) !== mine) { disposeObject(model); return; }
           disposeObject(mine.body);
           mine.body.clear();
@@ -714,7 +782,14 @@ export function vehicleLayer(
           if (typeof model.userData.width === 'number') shadowScale(mine.shadow, spec.car.length, model.userData.width);
           if (spec.car.id === SAUCER_ID) (mine.shadow.material as THREE.MeshBasicMaterial).alphaMap = ufoShadow ??= buildUfoShadow();
           map?.triggerRepaint();
-        }).catch((error: unknown) => console.error(`Failed to load player car ${spec.car.path}`, error));
+        };
+        if (spec.car.id === DINO_ID) {
+          mine.rig = new MechRig(buildDinoMech(spec.car.color));
+          install(mine.rig.model.root);
+        } else if (spec.car.id === LIZARD_ID) {
+          mine.spiderRig = new SpiderRig(buildLizard(spec.car.color));
+          install(mine.spiderRig.model.root);
+        } else loadCar(spec.car, true).then(install).catch((error: unknown) => console.error(`Failed to load player car ${spec.car.path}`, error));
       }
       remote.spec = spec;
     }
@@ -723,6 +798,7 @@ export function vehicleLayer(
       remote.root.remove(remote.beam);
       scene.remove(remote.root);
       scene.remove(remote.shadow);
+      dropLizardShadow(remote.shadow);
       (remote.shadow.material as THREE.Material).dispose();
       disposeObject(remote.body);
       remotes.delete(id);
@@ -739,9 +815,11 @@ export function vehicleLayer(
     const target = targets.get(id);
     if (!target) return;
     putOut(target);
+    crushedTargets.delete(target);
     scene.remove(target.root);
     disposeObject(target.root);
     scene.remove(target.shadow);
+    dropLizardShadow(target.shadow);
     (target.shadow.material as THREE.Material).dispose();
     scene.remove(target.explosion);
     target.explosion.material.dispose();
@@ -841,8 +919,8 @@ export function vehicleLayer(
         target.fadeMats = startFade(root);
         return;
       }
-      if (spec.battle && spec.car.id === SPIDER_ID) {
-        target.spiderRig = new SpiderRig(buildSpider(spec.car.color, accent));
+      if (spec.battle && isWallWalker(spec.car.id)) {
+        target.spiderRig = new SpiderRig(spec.car.id === LIZARD_ID ? buildLizard(spec.car.color, accent) : buildSpider(spec.car.color, accent));
         root.add(target.spiderRig.model.root);
         shadowScale(target.shadow, spec.car.length, target.spiderRig.model.root.userData.width);
         target.loaded = true;
@@ -912,30 +990,73 @@ export function vehicleLayer(
     );
   }
 
-  function spiderFooting(p: Position, approx: number, facing: number, slope: number) {
+  function spiderFooting(p: Position, approx: number, facing: number, slope: number, size = 1) {
     const floor = map.groundAt(p, approx);
     const top = map.world.roofAt(p[0], p[1], map.exaggeration);
-    const roof = top != null && Math.abs(top - approx) < 4.2 ? top : null;
-    const flat = roof ?? (top == null && floor != null && Math.abs(floor - approx) < 5 ? floor : null);
+    const roof = top != null && Math.abs(top - approx) < 4.2 * size ? top : null;
+    const flat = roof ?? (top == null && floor != null && Math.abs(floor - approx) < 5 * size ? floor : null);
     const flatContact = flat == null ? null : { position: p, altitude: flat, normal: new THREE.Vector3(0, 1, 0) };
     const incline = Math.abs(slope);
     if (incline < 0.15) return flatContact;
     const inward = facing + (slope < 0 ? Math.PI : 0);
     const e = Math.sin(inward), n = Math.cos(inward);
-    const from = offsetPosition(p, -e * 6.5, -n * 6.5), to = offsetPosition(p, e * 4.8, n * 4.8);
+    const from = offsetPosition(p, -e * 6.5 * size, -n * 6.5 * size), to = offsetPosition(p, e * 4.8 * size, n * 4.8 * size);
     let hit = map.world.raycastBuildings(from, approx, to, approx, map.exaggeration);
     if (!hit && incline > 0.55) {
-      const rim = offsetPosition(p, e * 1.6, n * 1.6);
+      const rim = offsetPosition(p, e * 1.6 * size, n * 1.6 * size);
       for (const direction of [-1, 1]) {
-        const edge = offsetPosition(rim, n * direction * 4.4, -e * direction * 4.4);
-        const other = offsetPosition(rim, -n * direction * 2.5, e * direction * 2.5);
+        const edge = offsetPosition(rim, n * direction * 4.4 * size, -e * direction * 4.4 * size);
+        const other = offsetPosition(rim, -n * direction * 2.5 * size, e * direction * 2.5 * size);
         const side = map.world.raycastBuildings(edge, approx, other, approx, map.exaggeration);
         if (side && side.normal[1] === 0 && (!hit || metersBetween(p, side.point) < metersBetween(p, hit.point))) hit = side;
       }
     }
-    if (!hit || hit.normal[1] !== 0 || metersBetween(p, hit.point) > 5) return flatContact;
+    if (!hit || hit.normal[1] !== 0 || metersBetween(p, hit.point) > 5 * size) return flatContact;
     if (roof != null && Math.abs(roof - approx) < 0.3 && incline < 1.25) return flatContact;
     return { position: hit.point, altitude: hit.altitude, normal: new THREE.Vector3(...hit.normal) };
+  }
+  const lizardFooting = (point: Position, approx: number, facing: number, slope: number) => spiderFooting(point, approx, facing, slope, LIZARD_SCALE);
+
+  function layLizardShadow(shadow: THREE.Mesh, rig: SpiderRig,
+    at: Position, altitude: number, heading: number, tilt: number, offset: THREE.Vector3, yaw: number) {
+    const vertical: [number, number, number] = [0, 1, 0];
+    const sun = map.shadowSun();
+    const onWall = Math.abs(tilt) > 0.30;
+    const light = sun && (onWall || sun[1] >= 0.15) ? sun : vertical;
+    const chest = -Math.sin(tilt) * 1.75;
+    const start = offsetPosition(at, Math.sin(heading) * chest, Math.cos(heading) * chest);
+    const startAlt = altitude + 1.75 * Math.cos(tilt);
+    const reach = 27;
+    if (onWall && sun) {
+      const toward = offsetPosition(start, sun[0] * reach, -sun[2] * reach);
+      if (map.world.raycastBuildings(start, startAlt, toward, startAlt + sun[1] * reach, map.exaggeration)) {
+        shadow.visible = false;
+        return;
+      }
+    }
+    // Give the vertical probe a small horizontal component so it can cross a roof face.
+    const end = offsetPosition(start, -light[0] * reach + (light === vertical ? 0.56 : 0), light[2] * reach);
+    const hit = map.world.raycastBuildings(start, startAlt, end, startAlt - light[1] * reach, map.exaggeration, true);
+    let receiver: ShadowReceiver | null = hit;
+    if (!receiver) {
+      const ground = map.groundAt(at, altitude);
+      if (ground != null && altitude - ground < 5.5) {
+        const floorDistance = Math.max(0, (startAlt - ground) / light[1]);
+        const point = offsetPosition(start, -light[0] * floorDistance, light[2] * floorDistance);
+        const floor = map.groundAt(point, altitude) ?? ground;
+        receiver = { point, altitude: floor, normal: [0, 1, 0] };
+      }
+    }
+    if (!receiver || (receiver.normal[1] > 0.5 && altitude - receiver.altitude > 5.5)) {
+      shadow.visible = false;
+      return;
+    }
+    let drawing = lizardShadows.get(shadow);
+    if (!drawing) {
+      drawing = new LizardShadow(rig.model.root);
+      lizardShadows.set(shadow, drawing);
+    }
+    drawing.draw(shadow, { position: at, altitude, heading }, receiver, light, offset, yaw);
   }
 
   function cameraPose(here: Position, carAlt: number) {
@@ -1049,19 +1170,30 @@ export function vehicleLayer(
     }
   }
 
-  function fire(now: number, dt: number, heading: number, here: Position) {
-    const weapon = mech?.model.build.arms.weapon;
+  function fire(now: number, dt: number, heading: number, here: Position, eyes = false) {
+    const weapon = eyes ? 'laser' : mech?.model.build.arms.weapon;
     const water = currentCar.id === WATER_TRUCK_ID || weapon === 'water';
     const laser = weapon === 'laser';
     const flame = weapon === 'flame';
-    const gap = mech ? mechShotInterval(mech.model.build.arms) : water ? 14 : 50;
+    const gap = eyes ? DINO_EYE_INTERVAL_MS : mech ? mechShotInterval(mech.model.build.arms) : water ? 14 : 50;
     // hose drip / guns
     if (!aim || !map) return;
-    const shotDue = now - lastShot >= gap;
+    const dino = mech?.model.dino;
+    if (eyes && !dino) return;
+    const dinoDir = dino && mech ? mech.muzzleDir(mech.model.mgMuzzles[0], heading) : null;
+    const roarBreathing = mech?.roarBreathing === true;
+    const rageEyes = eyes && roarBreathing;
+    if (dino && dinoDir && ((!mech?.canBreathe && !roarBreathing) || (flame && dino.jaw.rotation.x < 0.22))) return;
+    const shotDue = rageEyes ? now >= nextRoarEyeShot : now - (eyes ? lastDinoEyeShot : lastShot) >= gap;
     if (!flame && !shotDue) return;
     if (shotDue) {
-      lastShot = now;
-      shotHandler(water ? 'water' : laser ? 'laser' : flame ? 'flame' : 'gun');
+      if (eyes) {
+        lastDinoEyeShot = now;
+        dinoEyeRequestUntil = -Infinity;
+        if (rageEyes) nextRoarEyeShot = now + 145 + Math.random() * 140;
+      }
+      else lastShot = now;
+      if (!flame) shotHandler(water ? 'water' : laser ? 'laser' : 'gun');
     }
     const carAlt = height();
 
@@ -1108,7 +1240,7 @@ export function vehicleLayer(
       for (const target of targets.values()) {
         if ((water || target.battle?.team !== 'blue') && !target.ufo && !target.fighter && (!target.destroyed || (water && fires.has(target)))) test(target.position, targetLift(target), water && Boolean(target.rig));
       }
-      for (const remote of remotes.values()) test(remote.spec.position, remote.spec.altitude - carAlt);
+      for (const remote of remotes.values()) test(remote.spec.position, remote.spec.altitude - carAlt, Boolean(remote.rig));
       return best as { t: number; up: number } | null;
     };
 
@@ -1147,9 +1279,12 @@ export function vehicleLayer(
     });
     let ports: Enu[];
     let damage = targetDamagePerShot;
-    if (mech && (laser || flame)) {
+    if (eyes && dino && mech) {
+      ports = dino.eyes.map(muzzle => mech!.muzzleEnu(muzzle, heading));
+      damage = 120;
+    } else if (mech && (laser || flame)) {
       ports = mech.model.mgMuzzles.map((muzzle) => mech!.muzzleEnu(muzzle, heading));
-      damage = mech.model.build.arms.damage;
+      damage = dino ? Math.round(mech.model.build.arms.damage * DINO_FLAME_POWER) : mech.model.build.arms.damage;
     } else if (mech) {
       const arm = mechArm;
       mechArm = 1 - mechArm;
@@ -1173,13 +1308,34 @@ export function vehicleLayer(
         aimE = d.east; aimN = d.north; aimU = targetLift(plane) + 1.6; aimGround = false;
       }
     }
+    if (eyes && dinoDir && mech) {
+      // Both eyes converge on the centreline of the head, even on a close target.
+      const mouth = mech.muzzleEnu(mech.model.mgMuzzles[0], heading);
+      if (rageEyes) {
+        // Break up the sweep with a different direction for each pair of pulses.
+        const yaw = Math.atan2(dinoDir.e, dinoDir.n) + (Math.random() - 0.5) * 0.50;
+        const elevation = Math.atan2(dinoDir.u, Math.hypot(dinoDir.e, dinoDir.n)) + (Math.random() - 0.68) * 0.47;
+        const horizontal = MECH_ARM_RANGE * Math.cos(elevation);
+        aimE = mouth.e + horizontal * Math.sin(yaw);
+        aimN = mouth.n + horizontal * Math.cos(yaw);
+        aimU = mouth.u + MECH_ARM_RANGE * Math.sin(elevation);
+        aimGround = false;
+      } else {
+        const distance = Math.max(5, Math.hypot(aimE - mouth.e, aimN - mouth.n, aimU - mouth.u));
+        aimE = mouth.e + dinoDir.e * distance;
+        aimN = mouth.n + dinoDir.n * distance;
+        aimU = mouth.u + dinoDir.u * distance;
+      }
+    }
     const baseAimE = aimE, baseAimN = aimN, baseAimU = aimU;
     const baseAimGround = aimGround;
     // the mech's guns are heavier: bigger holes
-    const holeScale = laser ? 0.35 : mech ? 2 : jet ? 1.6 : 1;
+    const holeScale = eyes ? 0.9 : laser ? 0.35 : mech ? 2 : jet ? 1.6 : 1;
     // …and twice the sparks, chips, clods and splashes (a laser: a fizz of sparks)
-    const hitFx = laser ? 0.45 : mech ? 2 : 1;
-    const igniteNow = flame && now - lastFlameIgnition >= 200;
+    const hitFx = eyes ? 1.2 : laser ? 0.45 : mech ? 2 : 1;
+    const igniteNow = flame && now - lastFlameIgnition >= (dino ? 90 : 200);
+    const scorchTrees = flame && now - lastTreeScorchAt >= 160;
+    if (scorchTrees) lastTreeScorchAt = now;
     for (const [portIndex, port] of ports.entries()) {
       let shotE = baseAimE, shotN = baseAimN, shotU = baseAimU;
       const shotGround = baseAimGround;
@@ -1205,7 +1361,7 @@ export function vehicleLayer(
       // the ground's height where this shot actually lands (the scatter moves it up to a
       // metre): the aim point's height buried marks and clods on a slope under the ground
       const markAlt = shotGround ? (map.groundAt(groundMark) ?? groundAlt) : groundAlt;
-      if (shotGround) shotU = markAlt - carAlt;
+      if (shotGround && !eyes) shotU = markAlt - carAlt;
       const cam = { position: offsetPosition(here, gunEast, gunNorth) as Position, altitude: carAlt + gunAlt, east: gunEast, north: gunNorth, up: gunAlt };
       const dx = shotE - cam.east;
       // shotU may sit below the muzzle (negative uy) so we can hit the kerb beside us
@@ -1214,15 +1370,17 @@ export function vehicleLayer(
       const rayLen = Math.hypot(dx, dy, dz);
       // was 1 m — skipped every steep shot into the road next to the nose
       if (rayLen < 0.12) continue;
-      const ux = dx / rayLen;
-      const uy = dy / rayLen;
-      const uz = dz / rayLen;
-      const range = jet ? FIGHTER_GUN_RANGE : flame ? MECH_FLAME_RANGE : mech ? MECH_ARM_RANGE : 160;
-      const reach = shotGround ? Math.min(Math.max(rayLen * 1.02, 4), range) : range;
+      const breath = flame ? dinoDir : null;
+      const ux = breath?.e ?? dx / rayLen;
+      const uy = breath?.u ?? dy / rayLen;
+      const uz = breath?.n ?? dz / rayLen;
+      const range = jet ? FIGHTER_GUN_RANGE : flame ? dino ? DINO_FLAME_RANGE : MECH_FLAME_RANGE : MECH_ARM_RANGE;
+      const reach = shotGround && !dinoDir ? Math.min(Math.max(rayLen * 1.02, 4), range) : range;
       const far = offsetPosition(here, cam.east + ux * reach, cam.north + uz * reach) as Position;
       const farAlt = carAlt + cam.up + uy * reach;
 
-      let bestT = reach;
+      const terrain = eyes || (dinoDir && uy < 0) ? map.pickGround(cam.position, cam.altitude, far, farAlt, eyes) : null;
+      let bestT = terrain ? terrain.t * reach : reach;
       let hit: TargetState | null = null;
       let hitUp = cam.up + uy * bestT;
       const minHit = 0.35;
@@ -1272,18 +1430,21 @@ export function vehicleLayer(
         const a = ux * ux + uz * uz;
         if (a < 1e-8) continue;
         const b = 2 * (ox * ux + oz * uz);
-        const c = ox * ox + oz * oz - radius * radius;
+        const remoteModel = remote.rig?.model;
+        const hitRadius = remoteModel ? (remoteModel.build.chassis.hipWidth * 0.5 + 0.85) * remoteModel.root.scale.x : radius;
+        const c = ox * ox + oz * oz - hitRadius * hitRadius;
         const disc = b * b - 4 * a * c;
         if (disc < 0) continue;
         const tHit = (-b - Math.sqrt(disc)) / (2 * a);
         if (tHit < minHit || tHit > bestT) continue;
         const rel = remote.spec.altitude - carAlt;
         const up = cam.up + uy * tHit;
-        if (up < rel - 0.4 || up > rel + 2.6) continue;
+        const hitHeight = remoteModel ? (standHeight(remoteModel.build.chassis) + 4.5) * remoteModel.root.scale.y : 2.6;
+        if (up < rel - 0.4 || up > rel + hitHeight) continue;
         bestT = tHit;
         hit = null;
         remoteHit = remote.spec.id;
-        hitUp = Math.max(rel + 0.35, Math.min(rel + 1.6, up));
+        hitUp = Math.max(rel + 0.35, Math.min(rel + (remote.rig ? hitHeight : 1.6), up));
       }
 
       const wall = resolveShot(cam.position, cam.altitude, far, farAlt, false);
@@ -1317,7 +1478,14 @@ export function vehicleLayer(
           if (!flame && train.vintage) trainCoinHandler(train.point, train.altitude);
         }
       }
-      if (!hit && !wallHit && !remoteHit && !trainHit && shotGround && (!(jet || flame) || rayLen <= reach)) {
+      const closestIsSurface = !hit && !wallHit && !remoteHit && !trainHit;
+      if (terrain && closestIsSurface) {
+        hitUp = terrain.altitude - carAlt;
+        groundHit = true;
+        wetHit = map.wetAt(terrain.point);
+        if (eyes && !wetHit) markGround(terrain.point, terrain.altitude, holeScale, 0.9);
+      }
+      if (!dinoDir && closestIsSurface && shotGround && (!(jet || flame) || rayLen <= reach)) {
         bestT = Math.min(bestT, rayLen);
         hitUp = markAlt - carAlt;
         groundHit = true;
@@ -1336,7 +1504,21 @@ export function vehicleLayer(
       fx.altitude = carAlt;
 
       if (flame) {
-        fx.flameJet(here, muzzleAt, hitAt, now, dt);
+        let arrival: number | undefined;
+        if (dino) {
+          const normal = wallHit ? wall?.normal : undefined;
+          const surface = groundHit ? { e: 0, n: 0, u: 1 }
+            : normal ? { e: normal[0], n: normal[2], u: normal[1] }
+              : hit || remoteHit || wallHit || trainHit ? { e: -ux, n: -uz, u: -uy } : undefined;
+          arrival = fx.flameJet(here, muzzleAt, hitAt, now, dt, 104, DINO_FLAME_POWER, 2, surface);
+        } else arrival = fx.flameJet(here, muzzleAt, hitAt, now, dt);
+        if (arrival != null) playerFlame = dino ? 1 : 0.73;
+        if (arrival != null && scorchTrees) map.world.scorchTrees(cam.position, cam.altitude, end, carAlt + hitUp, dino ? 4.8 : 1.65, map.exaggeration);
+        const scorchNormal = wallHit ? wall?.normal : groundHit && !wetHit ? [0, 1, 0] as [number, number, number] : undefined;
+        if (scorchNormal && arrival != null && now - lastFlameScorchAt >= 145) {
+          lastFlameScorchAt = now;
+          flameScorches.push({ position: end, altitude: carAlt + hitUp, normal: scorchNormal, size: dino ? 24 : 7.8, arrival });
+        }
         if (wallHit && wall && igniteNow) {
           lastFlameIgnition = now;
           igniteFacade(wall.point, wall.altitude, cam.position, now, true);
@@ -1349,7 +1531,25 @@ export function vehicleLayer(
             from: { position: muzzle, altitude: carAlt + gunUp },
             to: { position: end, altitude: carAlt + hitUp },
             firedAt: now,
+            width: eyes ? 6 : undefined,
           };
+          if (eyes && (hit || remoteHit || wallHit || trainHit || groundHit)) {
+            const startsAt = now + LASER_PULSE_TRAVEL_MS;
+            const scorch: LaserScorch = {
+              position: end, altitude: carAlt + hitUp, startsAt, until: startsAt + 5000,
+              outward: { e: bounce.e, n: bounce.n },
+            };
+            const struckTarget = hit;
+            const struckPlayer = remoteHit ? remotes.get(remoteHit) : undefined;
+            const read = struckTarget ? () => ({ position: struckTarget.position, altitude: height() + targetLift(struckTarget) })
+              : struckPlayer ? () => struckPlayer.spec : null;
+            if (read) {
+              const base = read(), offset = eastNorth(base.position, end);
+              scorch.moving = { read, offset: { e: offset.east, n: offset.north, u: scorch.altitude - base.altitude } };
+            }
+            if (laserScorches.length >= 48) laserScorches.shift();
+            laserScorches.push(scorch);
+          }
         }
         const startPoint = scenePoint(here, muzzle, heading, gunUp);
         const endPoint = scenePoint(here, end, heading, hitUp);
@@ -1452,6 +1652,7 @@ export function vehicleLayer(
     const now = performance.now();
     const here = vehicle.position;
     const carAlt = height();
+    map.world.scorchTrees(point, bottom, point, top, radius, map.exaggeration);
     fx.altitude = carAlt;
     const d = eastNorth(here, point);
     fx.explosion(here, { e: d.east, n: d.north, u: bottom - carAlt + 1 }, radius / 5, now, true, radius > 10, bottom - carAlt + 0.09);
@@ -1617,39 +1818,47 @@ export function vehicleLayer(
     const carAlt = height();
     const o = eastNorth(here, point);
     const at: Enu = { e: o.east, n: o.north, u: altitude - carAlt + 0.3 };
+    const fireball = shoulders === LIZARD_FIREBALL;
     fx.altitude = carAlt;
-    // a big one: the fireball, a second burst just after, a ring of dust thrown out low
-    // the flat shockwave only on the ground: on a wall the blast throws chips back off it
-    fx.explosion(here, at, 1.6, now, true, on === 'ground', altitude - carAlt + 0.09);
-    if (on === 'wall') {
-      const back = eastNorth(point, came.position);
-      const bl = Math.hypot(back.east, back.north, came.altitude - altitude) || 1;
-      fx.impact(here, at, { e: back.east / bl, n: back.north / bl, u: Math.max(0.2, (came.altitude - altitude) / bl) }, now, { scale: 3, material: 'hard' });
-    }
-    fx.explosion(here, { e: at.e + (Math.random() - 0.5) * 1.5, n: at.n + (Math.random() - 0.5) * 1.5, u: at.u + 0.8 }, 1.0, now + 90, false);
-    if (on === 'ground' && !map.wetAt(point)) fx.stomp(here, { e: at.e, n: at.n, u: at.u - 0.3 }, 3.2, now, map.surfaceAt(point));
-    shotHandler('rocket', point);
-    if (hostile) {
-      const playerCenter = carAlt + (mech ? 3 : currentCar.id === FIGHTER_ID ? 1.4 : 0.8);
-      const damage = mechRocketDamage(shoulders, Math.hypot(o.east, o.north), altitude - playerCenter);
-      if (damage && !map.raycastBuildings(point, altitude + 0.3, here, playerCenter)) enemyRocketHitHandler(damage);
-      return;
-    }
-    blastHandler(point, altitude);
-    if (on === 'ground') {
-      if (map.wetAt(point)) fx.splash(here, at, { e: 0, n: 0, u: 1 }, now, 1.2);
-      else markGround(point, altitude, 1.5, 4.5);
-    }
-    if (on === 'wall') {
-      // the mark along its own flight (it dives: a level ray from our side skimmed over roofs),
-      // from a couple of metres back to a metre past the hit
-      const step = eastNorth(came.position, point);
-      const length = Math.max(0.01, Math.hypot(step.east, step.north, altitude - came.altitude));
-      const k = 2 / length;
-      const start = offsetPosition(point, -step.east * k, -step.north * k);
-      const end = offsetPosition(point, step.east / length, step.north / length);
-      resolveShot(start, altitude - (altitude - came.altitude) * k, end, altitude + (altitude - came.altitude) / length, true, 1.5, 4.5);
-      igniteFacade(point, altitude, came.position, now);
+    if (fireball) {
+      fx.explosion(here, at, 0.87, now, false);
+      map.world.scorchTrees(came.position, came.altitude, point, altitude, 3.5, map.exaggeration);
+      if (on === 'wall') igniteFacade(point, altitude, came.position, now, true);
+      if (on === 'ground' && !map.wetAt(point)) map.markFlameScorch(point, altitude, [0, 1, 0], 3.2);
+    } else {
+      // a big one: the fireball, a second burst just after, a ring of dust thrown out low
+      // the flat shockwave only on the ground: on a wall the blast throws chips back off it
+      fx.explosion(here, at, 1.6, now, true, on === 'ground', altitude - carAlt + 0.09);
+      if (on === 'wall') {
+        const back = eastNorth(point, came.position);
+        const bl = Math.hypot(back.east, back.north, came.altitude - altitude) || 1;
+        fx.impact(here, at, { e: back.east / bl, n: back.north / bl, u: Math.max(0.2, (came.altitude - altitude) / bl) }, now, { scale: 3, material: 'hard' });
+      }
+      fx.explosion(here, { e: at.e + (Math.random() - 0.5) * 1.5, n: at.n + (Math.random() - 0.5) * 1.5, u: at.u + 0.8 }, 1.0, now + 90, false);
+      if (on === 'ground' && !map.wetAt(point)) fx.stomp(here, { e: at.e, n: at.n, u: at.u - 0.3 }, 3.2, now, map.surfaceAt(point));
+      shotHandler('rocket', point);
+      if (hostile) {
+        const playerCenter = carAlt + (mech ? 3 : currentCar.id === FIGHTER_ID ? 1.4 : 0.8);
+        const damage = mechRocketDamage(shoulders, Math.hypot(o.east, o.north), altitude - playerCenter);
+        if (damage && !map.raycastBuildings(point, altitude + 0.3, here, playerCenter)) enemyRocketHitHandler(damage);
+        return;
+      }
+      blastHandler(point, altitude);
+      if (on === 'ground') {
+        if (map.wetAt(point)) fx.splash(here, at, { e: 0, n: 0, u: 1 }, now, 1.2);
+        else markGround(point, altitude, 1.5, 4.5);
+      }
+      if (on === 'wall') {
+        // the mark along its own flight (it dives: a level ray from our side skimmed over roofs),
+        // from a couple of metres back to a metre past the hit
+        const step = eastNorth(came.position, point);
+        const length = Math.max(0.01, Math.hypot(step.east, step.north, altitude - came.altitude));
+        const k = 2 / length;
+        const start = offsetPosition(point, -step.east * k, -step.north * k);
+        const end = offsetPosition(point, step.east / length, step.north / length);
+        resolveShot(start, altitude - (altitude - came.altitude) * k, end, altitude + (altitude - came.altitude) / length, true, 1.5, 4.5);
+        igniteFacade(point, altitude, came.position, now);
+      }
     }
     for (const target of targets.values()) {
       if (target.destroyed || target.battle?.team === 'blue') continue;
@@ -1661,7 +1870,14 @@ export function vehicleLayer(
       targetHitHandler(target.id);
       target.hp = Math.max(0, target.hp - damage);
       if (target.hp === 0) destroyTarget(target, now, here, heading);
-      else target.flashUntil = now + 200;
+      else {
+        target.flashUntil = now + 200;
+        if (fireball && !target.ufo && !target.fighter) {
+          const fire = vehicleFires.get(target);
+          if (fire) fire.until = Math.max(now + 2400, fire.until);
+          else vehicleFires.set(target, { until: now + 2400 });
+        }
+      }
     }
     for (const remote of remotes.values()) {
       const d = eastNorth(point, remote.spec.position);
@@ -1723,8 +1939,9 @@ export function vehicleLayer(
       jetSalvo = { at: now + (all ? 0 : ROCKET_DOUBLE_CLICK_MS), count: all ? 4 : 1, sight: aim };
       return true;
     }
-    if (!mech || !aim) return false;
-    const tubes = mech.model.rocketMuzzles;
+    if (!aim) return false;
+    const tubes = lizard?.rocketMuzzles ?? mech?.model.rocketMuzzles ?? [];
+    if (!tubes.length) return false;
     if (all) {
       if (salvo && !salvo.single) return false;
       // the wait after a single rocket does not hold back the salvo (the second click of a
@@ -1746,14 +1963,16 @@ export function vehicleLayer(
 
   function stepSalvo(now: number, here: Position, heading: number, carAlt: number) {
     if (!salvo) return;
-    if (!mech) { salvo = null; return; }
+    const tubes = lizard?.rocketMuzzles ?? mech?.model.rocketMuzzles;
+    const warhead = lizard ? LIZARD_ROCKETS : mech?.model.build.shoulders;
+    if (!tubes?.length || !warhead) { salvo = null; return; }
     while (salvo.tubes.length && now >= salvo.next) {
       const tube = salvo.tubes.shift()!;
-      const at = mech.muzzleEnu(tube, heading);
+      const at = lizard && spider ? spider.partEnu(tube, heading, 0.2) : mech!.muzzleEnu(tube, heading);
       // the tube's way, for the flash; the flight itself goes up and over (Rockets)
-      const dir = mech.muzzleDir(tube, heading);
+      const dir = lizard && spider ? spider.partEnu(tube, heading, 0, true) : mech!.muzzleDir(tube, heading);
       // the salvo fans out in the air, each rocket its own side, and meets at the target
-      const fan = salvo.tubes.length / Math.max(1, mech.model.rocketMuzzles.length) * 2 - 1 + (Math.random() - 0.5) * 0.3;
+      const fan = salvo.tubes.length / tubes.length * 2 - 1 + (Math.random() - 0.5) * 0.3;
       let target: { position: Position; altitude: number; wall?: boolean } | null = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt, wall: Boolean(aim.wall) } : null;
       const ufo = aim?.aircraftId === UFO_ID ? targets.get(UFO_ID) : null;
       if (ufo?.ufo && !ufo.destroyed) target = { position: ufo.position, altitude: ufo.ufo.altitude };
@@ -1763,7 +1982,7 @@ export function vehicleLayer(
         target = scatterRocket(here, target);
       }
       if (target) {
-        rockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, target, now, mech.model.build.shoulders, fan);
+        rockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, target, now, warhead, fan);
         fx.altitude = carAlt;
         fx.muzzle(here, at, dir, now);
         shotHandler('launch');
@@ -1772,10 +1991,28 @@ export function vehicleLayer(
     }
     if (!salvo.tubes.length) {
       // a single rocket: the next may go a moment later; a full salvo: the pods reload
-      salvoReadyAt = now + (salvo.single ? MECH_SINGLE_ROCKET_MS : mech.model.build.shoulders.reload);
+      salvoReadyAt = now + (salvo.single ? MECH_SINGLE_ROCKET_MS : warhead.reload);
       afterSingle = salvo.single;
       salvo = null;
     }
+  }
+
+  function fireLizard(now: number, here: Position, heading: number, altitude: number) {
+    if (!lizard || !spider || !aim || now < lizardFireAt) return;
+    lizardFireAt = now + 230;
+    const muzzle = spider.partEnu(lizard.fireMuzzle, heading);
+    let direction = spider.partEnu(lizard.fireMuzzle, heading, 0, true);
+    const off = eastNorth(here, aim.ground);
+    const e = off.east - muzzle.e, n = off.north - muzzle.n, u = (aim.altitude ?? altitude) - altitude - muzzle.u;
+    const distance = Math.hypot(e, n, u);
+    if (distance > 1 && (direction.e * e + direction.n * n + direction.u * u) / distance > 0.82) {
+      direction = { e: e / distance, n: n / distance, u: u / distance };
+    }
+    rockets.launchFireball(offsetPosition(here, muzzle.e, muzzle.n), altitude + muzzle.u, direction, now, LIZARD_FIREBALL);
+    lizard.spit();
+    fx.altitude = altitude;
+    fx.muzzle(here, muzzle, direction, now);
+    shotHandler('fireball');
   }
 
   function stepEnemySalvo(target: TargetState, now: number, here: Position, heading: number, carAlt: number) {
@@ -1871,6 +2108,8 @@ export function vehicleLayer(
     if (typeof model.userData.width === 'number') carWidth = model.userData.width;
     const plane = currentCar.id === FIGHTER_ID;
     const shadowMat = playerShadow.material as THREE.MeshBasicMaterial;
+    dropLizardShadow(playerShadow);
+    playerShadow.rotation.set(0, 0, 0);
     shadowMat.alphaMap = plane ? (fighterShadow ??= buildFighterShadow())
       : currentCar.id === SAUCER_ID ? (ufoShadow ??= buildUfoShadow()) : shadowTexture;
     if (plane) shadowScale(playerShadow, 16, 11.4);
@@ -1880,12 +2119,18 @@ export function vehicleLayer(
 
   function loadPlayerCar(next: Car, announce: boolean) {
     currentCar = next;
+    playerFlame = 0;
+    dinoClickAt = dinoTapUntil = -Infinity;
+    dinoEyesHeld = false;
+    dinoEyeRequestUntil = lastDinoEyeShot = -Infinity;
     fighterThrust = 0;
     jetSalvo = null;
     jetReload = jetTube = 0;
     const token = ++carLoadToken;
     mech = null;
     spider = null;
+    lizard = null;
+    lizardFireAt = -Infinity;
     saucer = null;
     playerLightning = [];
     lightningReload = 0;
@@ -1896,18 +2141,19 @@ export function vehicleLayer(
     for (const laser of laserPulses) laser.pulse = null;
     const accent = battlePaint ? BATTLE_PAINT.white : undefined;
     const primary = battlePaint ? BATTLE_PAINT.blue : next.color;
-    if (next.id === MECH_ID || next.id === TANK_ID) {
+    if (next.id === MECH_ID || next.id === TANK_ID || next.id === DINO_ID) {
       // built here from its parts, with its rig: it walks and turns its cabin
       const tracked = next.id === TANK_ID;
-      const model = buildMech(tracked ? { paint: primary, arms: 'laser', shoulders: 'rk6' }
+      const model = next.id === DINO_ID ? buildDinoMech(primary, accent) : buildMech(tracked ? { paint: primary, arms: 'laser', shoulders: 'rk6' }
         : battlePaint ? { ...mechLoadout, paint: primary } : mechLoadout, tracked, accent);
       mech = new MechRig(model);
       installCarModel(model.root);
       if (announce) status(t('status.ready'));
       return;
     }
-    if (next.id === SPIDER_ID) {
-      spider = new SpiderRig(buildSpider(primary, accent));
+    if (isWallWalker(next.id)) {
+      lizard = next.id === LIZARD_ID ? buildLizard(primary, accent) : null;
+      spider = new SpiderRig(lizard ?? buildSpider(primary, accent));
       installCarModel(spider.model.root);
       if (announce) status(t('status.ready'));
       return;
@@ -1943,7 +2189,31 @@ export function vehicleLayer(
       const altitude = aim.altitude ?? map.groundAt(aim.ground) ?? height();
       return { position: [...aim.ground] as Position, altitude, wall: Boolean(aim.wall) };
     },
-    setFiring(value) { firing = value; },
+    setFiring(value) {
+      firing = value;
+      if (!value) dinoTapUntil = -Infinity;
+    },
+    flameIntensity: () => playerFlame,
+    dinoPrimaryDown() {
+      if (!mech?.model.dino || mech.roaring) return;
+      const now = performance.now();
+      if (now - dinoClickAt < dinoClickGap) {
+        dinoClickAt = dinoTapUntil = -Infinity;
+        firing = false;
+        if (mech.startDinoRoar()) {
+          nextRoarEyeShot = now + 260;
+          shotHandler('roar');
+        }
+      } else {
+        dinoClickAt = now;
+        firing = true;
+      }
+    },
+    dinoPrimaryUp() {
+      if (mech?.model.dino && !mech.roaring && performance.now() - dinoClickAt < dinoClickGap) {
+        dinoTapUntil = dinoClickAt + dinoClickGap + 145;
+      }
+    },
     flashPlayer(duration) { playerFlashUntil = Math.max(playerFlashUntil, performance.now() + duration); },
     burnPlayer() {
       const now = performance.now();
@@ -2059,7 +2329,7 @@ export function vehicleLayer(
     },
     setCar(next) {
       if (next.id === currentCar.id && next.path === currentCar.path && next.color === currentCar.color) return;
-      if (spider && next.id === SPIDER_ID) {
+      if (spider && currentCar.id === SPIDER_ID && next.id === SPIDER_ID) {
         currentCar = next;
         spider.model.armor.color.set(next.color);
         map?.triggerRepaint();
@@ -2068,6 +2338,16 @@ export function vehicleLayer(
       loadPlayerCar(next, false);
     },
     fireRockets: fireSalvo,
+    dinoSecondaryDown() {
+      if (!mech?.model.dino) return;
+      dinoEyesHeld = true;
+      if (!mech.roaring) dinoEyeRequestUntil = performance.now() + 200;
+    },
+    dinoSecondaryUp(cancel = false) {
+      dinoEyesHeld = false;
+      if (cancel) dinoEyeRequestUntil = -Infinity;
+    },
+    dinoRoarShake: () => mech?.roarShake ?? 0,
     fireLightning,
     setBattlePaint(enabled) {
       if (battlePaint === enabled) return;
@@ -2114,7 +2394,7 @@ export function vehicleLayer(
     setMechLoadout(loadout) {
       const before = resolveLoadout(mechLoadout), after = resolveLoadout(loadout);
       mechLoadout = loadout ? { ...loadout } : undefined;
-      if (currentCar.id === TANK_ID) return;
+      if (currentCar.id === TANK_ID || currentCar.id === DINO_ID) return;
       const onlyArms = before.chassis === after.chassis && before.cabin === after.cabin && before.shoulders === after.shoulders && before.paint === after.paint;
       if (mech && onlyArms) {
         if (before.arms !== after.arms) {
@@ -2210,6 +2490,33 @@ export function vehicleLayer(
         destroyTarget(target, performance.now(), here, vehicle.heading, reward);
       }
       return true;
+    },
+    tankRunOver(position, heading, speed, altitude) {
+      if (!map) return false;
+      const tank = { position, heading, speed, length: TANK_LENGTH, width: TANK_TRACK_HALF * 2 + 0.8 };
+      let crushed = false;
+      for (const target of targets.values()) {
+        if (target.destroyed || target.rig || target.spiderRig || target.fighter || target.ufo || target.car.length > 6.4
+          || carried?.id === target.id || metersBetween(position, target.position) > 9) continue;
+        const base = map.groundAt(target.position, target.altitude ?? altitude);
+        if (base == null || altitude - base > 1.45 || base - altitude > 0.9) continue;
+        if (!resolveVehicleCollision(tank, { position: target.position, heading: target.heading, speed: 0, length: target.car.length })) continue;
+        crushCar(target, base, performance.now());
+        crushed = true;
+      }
+      return crushed;
+    },
+    tankWreckSupport(position, altitude) {
+      let top: number | null = null;
+      for (const target of crushedTargets) {
+        const base = target.altitude;
+        if (base == null || Math.abs(base - altitude) > 2 || metersBetween(position, target.position) > 4) continue;
+        const { east, north } = eastNorth(target.position, position);
+        const sin = Math.sin(target.heading), cos = Math.cos(target.heading);
+        const rise = tankWreckRise(east * sin + north * cos, east * cos - north * sin, target.car.length);
+        if (rise > 0) top = Math.max(top ?? -Infinity, base + rise);
+      }
+      return top;
     },
     aliveTargetCount: () => [...targets.values()].filter(target => !target.destroyed && !extraIds.has(target.id)).length,
     isTargetAlive: id => {
@@ -2356,12 +2663,39 @@ export function vehicleLayer(
           }
         }
       }
+      for (let i = laserScorches.length - 1; i >= 0; i--) {
+        const scorch = laserScorches[i];
+        if (now >= scorch.until) { laserScorches.splice(i, 1); continue; }
+        if (now < (scorch.nextSmokeAt ?? scorch.startsAt)) continue;
+        if (scorch.nextSmokeAt == null) {
+          const hit = eastNorth(here, scorch.position);
+          fx.explosion(here, {
+            e: hit.east + scorch.outward.e * 0.5, n: hit.north + scorch.outward.n * 0.5,
+            u: scorch.altitude - carAlt + 0.25,
+          }, 2.1, now, false);
+        }
+        scorch.nextSmokeAt = now + 90;
+        const base = scorch.moving?.read();
+        const offset = scorch.moving?.offset;
+        const position = base && offset ? offsetPosition(base.position, offset.e, offset.n) : scorch.position;
+        const altitude = base && offset ? base.altitude + offset.u : scorch.altitude;
+        const d = eastNorth(here, position);
+        if (Math.hypot(d.east, d.north) <= 1000) {
+          fx.scorchSmoke(here, { e: d.east, n: d.north, u: altitude - carAlt }, scorch.outward, now, scorch.until - now);
+        }
+      }
+      for (let i = flameScorches.length - 1; i >= 0; i--) {
+        const scorch = flameScorches[i];
+        if (now < scorch.arrival) continue;
+        map.markFlameScorch(scorch.position, scorch.altitude, scorch.normal, scorch.size);
+        flameScorches.splice(i, 1);
+      }
       if (now - lastHouseFx > 90) {
         lastHouseFx = now;
         const puffs = burningHouse.placed ? [...burningHouse.fxEmitters(here, carAlt, now)] : [];
         puffs.push(...windowFires.fxEmitters(here, carAlt, now));
         for (const puff of puffs) {
-          if (puff.mode === 'smoke') fx.windowSmoke(here, puff, { e: puff.oe, n: puff.on }, now);
+          if (puff.mode === 'smoke') fx.windowSmoke(here, puff, { e: puff.oe * 1.45, n: puff.on * 1.45 }, now, { size: 2, opacity: 1.18 });
           else fx.windowSteam(here, puff, { e: puff.oe, n: puff.on }, puff.strength, now);
         }
         for (const [id, fire] of roofFires) {
@@ -2370,7 +2704,7 @@ export function vehicleLayer(
           if (Math.hypot(d.east, d.north) > 1250) continue;
           const at = { e: d.east, n: d.north, u: fire.altitude - carAlt + 0.45 };
           fx.altitude = carAlt;
-          fx.windowSmoke(here, at, { e: 0.5, n: 0.2 }, now, 3.3);
+          fx.windowSmoke(here, at, { e: 0.5, n: 0.2 }, now, { size: 3.3 });
           fx.flameJet(here, at, { ...at, u: at.u + 3.5 }, now, 0.24, 4.2);
         }
         for (const [target, fire] of vehicleFires) {
@@ -2425,13 +2759,24 @@ export function vehicleLayer(
       }
       if (spider) {
         const target = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt } : null;
-        spider.update(dt, here, heading, carAlt, pitch(), spiderFooting, target, spiderMotion());
+        spider.update(dt, here, heading, carAlt, pitch(), lizard ? lizardFooting : spiderFooting, target, spiderMotion());
       }
+      const dinoPose = mech?.model.dino ? dinoMotion() : null;
+      // A tap waits for the double-click window before committing to ordinary aim.
+      const primaryFire = dinoPose && mech
+        ? dinoPose.canAttack !== false && (mech.roaring ? mech.roarBreathing
+          : Number.isFinite(dinoClickAt) && now - dinoClickAt >= dinoClickGap && (firing || now < dinoTapUntil))
+        : firing;
       if (mech) {
         const target = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt } : null;
         const boost = vehicle.boost ?? 0, jetUp = vehicle.jetUp ?? 0;
         mech.launching = salvo != null;
-        mech.update(dt, here, heading, carAlt, speed, footing, target, { boost, up: jetUp, night, strafe: vehicle.strafe ?? 0 });
+        const dino = mech.model.dino;
+        mech.update(dt, here, heading, carAlt, speed, dino ? dinoFooting : footing, target, {
+          boost, up: jetUp, night, strafe: vehicle.strafe ?? 0, breathing: primaryFire,
+          ...dinoPose,
+        });
+        if (dino && dinoPose?.canAttack !== false) dinoRunOver(mech, now);
         mechSlideDust(mech, here, carAlt, dt, now, boost, jetUp);
         if (mech.stomp) {
           const o = eastNorth(here, mech.stomp.position);
@@ -2441,10 +2786,10 @@ export function vehicleLayer(
           if (!mech.stomp.landing) stompHandler(mech.stomp.strength);
         }
         // the jets: fire and smoke out of both bells, and dust blown off the ground under them
-        if (!mech.model.tracks && boost > 0.08 && now - lastJetFx > 16) {
+        if (mech.model.jets.length && boost > 0.08 && now - lastJetFx > 16) {
           lastJetFx = now;
           fx.altitude = carAlt;
-          for (let i = 0; i < 2; i++) {
+          for (let i = 0; i < mech.model.jets.length; i++) {
             const { at, dir } = mech.jetExhaust(i, heading);
             // flame only: smoke from the jets was more to draw and nothing to see
             fx.rocketTrail(here, at, { e: -dir.e, n: -dir.n, u: -dir.u }, now, false);
@@ -2454,8 +2799,8 @@ export function vehicleLayer(
             fx.stomp(here, { e: 0, n: 0, u: under - carAlt }, 1.4, now, map.surfaceAt(here));
           }
         }
-        stepSalvo(now, here, heading, carAlt);
       }
+      stepSalvo(now, here, heading, carAlt);
       stepJetSalvo(now, here, heading, carAlt);
       {
         const collision: Pick<RocketWorld, 'ground' | 'wall'> = {
@@ -2481,8 +2826,14 @@ export function vehicleLayer(
           explode: (p, alt, on, warhead, from) => rocketBlast(p, alt, on, warhead, from, true),
         }, fx);
       }
+      playerFlame = 0;
       if (saucer) updatePlayerSaucer(dt, now, here, carAlt, heading);
-      else if (firing) fire(now, dt, heading, here);
+      else if (primaryFire) {
+        if (lizard) fireLizard(now, here, heading, carAlt);
+        else fire(now, dt, heading, here);
+      }
+      const fireEyes = mech?.roaring ? mech.roarBreathing : dinoEyesHeld || now <= dinoEyeRequestUntil;
+      if (dinoPose?.canAttack !== false && fireEyes) fire(now, dt, heading, here, true);
       const drawLaserPulses = (pulses: ReturnType<typeof createLaserPulses>) => pulses.forEach(({ group, pulse }, i) => {
         group.visible = false;
         if (!pulse) return;
@@ -2496,7 +2847,7 @@ export function vehicleLayer(
         const direction = span.divideScalar(distance);
         group.position.copy(from).addScaledVector(direction, (distance - length) * progress);
         group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
-        const w = 1 + 0.25 * Math.sin(now * 0.05 + i * 2);
+        const w = (pulse.width ?? 1) * (1 + 0.25 * Math.sin(now * 0.05 + i * 2));
         group.scale.set(w, length, w);
         group.visible = true;
       });
@@ -2518,7 +2869,8 @@ export function vehicleLayer(
         carDetail(remote.body, Math.hypot(offset.x, offset.y, offset.z));
         {
           const ground = (map.groundAt(spec.position) ?? spec.altitude) - height();
-          layShadow(remote.shadow, offset.x, ground, offset.z, heading - spec.heading, offset.y - ground);
+          if (remote.spiderRig) remote.shadow.visible = false;
+          else layShadow(remote.shadow, offset.x, ground, offset.z, heading - spec.heading, offset.y - ground);
           remote.shadow.visible &&= car.visible;
         }
         // hit: a red flash (their health is the overhead meter, as for bots)
@@ -2526,9 +2878,16 @@ export function vehicleLayer(
         if (flashing !== remote.flashing) { remote.flashing = flashing; tintVehicle(remote.body, flashing); }
         // yaw, then the lean on slopes: pitch about the car's side, roll about its length
         car.rotation.order = 'YXZ';
-        car.rotation.set(-spec.pitch, heading - spec.heading, spec.roll);
+        const walker = remote.rig || remote.spiderRig;
+        car.rotation.set(walker ? 0 : -spec.pitch, heading - spec.heading, walker ? 0 : spec.roll);
+        if (remote.rig && car.visible) remote.rig.update(dt, spec.position, spec.heading, spec.altitude, 0, footing, null);
+        if (remote.spiderRig && car.visible) {
+          remote.spiderRig.update(dt, spec.position, spec.heading, spec.altitude, spec.pitch, lizardFooting, null);
+          if (Math.hypot(offset.x, offset.z) < 105) layLizardShadow(remote.shadow, remote.spiderRig, spec.position,
+            spec.altitude, spec.heading, spec.pitch, offset, heading - spec.heading);
+        }
         if (spec.car.id === FIGHTER_ID) placeFighterRollPivot(car);
-        beam.visible = night > 0.02;
+        beam.visible = !walker && night > 0.02;
       }
       // the cable: from our car's middle (its centre of mass) to the hook, in a travelling wave
       cable.visible = Boolean(cableTo);
@@ -2586,7 +2945,7 @@ export function vehicleLayer(
         }
         carDetail(target.root, Math.hypot(offset.x, offset.y, offset.z));
         // a wreck or a car up on the hauler casts none on the road
-        if (target.destroyed || held) target.shadow.visible = false;
+        if (target.destroyed || held || target.car.id === LIZARD_ID) target.shadow.visible = false;
         else layShadow(target.shadow, offset.x, offset.y, offset.z, heading - target.heading, 0);
         // fade in once the model is in and it stands on its own ground; a wreck is just there
         if (target.fadeMats && (target.destroyed || held)) { endFade(target.fadeMats); target.fadeMats = null; }
@@ -2602,7 +2961,8 @@ export function vehicleLayer(
         }
         if (target.destroyed) {
           const age = now - target.explodedAt;
-          const tumbleMs = target.rig ? MECH_COLLAPSE_MS : 1100;
+          const tumbleMs = target.crushed ? 0 : target.rig ? MECH_COLLAPSE_MS : 1100;
+          if (target.crushed) target.root.scale.y = 1 - 0.53 * THREE.MathUtils.smoothstep(age, 0, 180);
           if (target.blastsLeft > 0 && now >= target.nextBlastAt) {
             burstExplosion(target, here, heading, now, 0.75 + Math.random() * 0.55);
             target.blastsLeft -= 1;
@@ -2681,8 +3041,14 @@ export function vehicleLayer(
         // a held car leans with the truck under it (pitch > 0: nose up)
         target.root.rotation.order = 'YXZ';
         target.root.rotation.set(held ? -(held.pitch ?? 0) : 0, heading - (held ? held.heading : target.heading), 0);
-        if (target.spiderRig && !held) target.spiderRig.update(dt, target.position, target.heading, target.altitude ?? carAlt,
-          0, spiderFooting, target.battle?.aim ?? null);
+        if (target.spiderRig && !held) {
+          const targetAltitude = target.altitude ?? carAlt;
+          const isLizard = target.car.id === LIZARD_ID;
+          target.spiderRig.update(dt, target.position, target.heading, targetAltitude,
+            0, isLizard ? lizardFooting : spiderFooting, target.battle?.aim ?? null);
+          if (isLizard && Math.hypot(offset.x, offset.z) < 105) layLizardShadow(target.shadow, target.spiderRig, target.position,
+            targetAltitude, target.heading, 0, offset, heading - target.heading);
+        }
         if (target.rig && !held) {
           const standsAt = target.altitude ?? carAlt;
           target.rig.launching = now < (target.rocketPoseUntil ?? 0);
@@ -2785,7 +3151,8 @@ export function vehicleLayer(
         finishFlag.rotation.y = Math.sin(now * 0.003) * 0.15;
       }
       // wheels sit a little in from the body's sides
-      if (!mech && !spider && !saucer && currentCar.id !== FIGHTER_ID) tireTracks.update(here, heading, 1, currentCar.length, height(), p => map.groundAt(p), Math.max(0.55, carWidth / 2 - 0.2));
+      const hasTyres = !mech && !spider && !saucer && currentCar.id !== FIGHTER_ID;
+      tireTracks.update(here, heading, 1, currentCar.length, carAlt, p => map.groundAt(p), Math.max(0.55, carWidth / 2 - 0.2), hasTyres);
       for (const puff of puffs) {
         if (!puff.active) continue;
         const age = now - puff.born;
@@ -2811,7 +3178,8 @@ export function vehicleLayer(
       {
         // ours: on the ground under us, fading as we fly
         const ground = (map.groundAt(vehicle.position) ?? height()) - height();
-        layShadow(playerShadow, 0, ground, 0, 0, currentCar.id === FIGHTER_ID ? -ground / 14 : saucer ? -ground / 45 : -ground);
+        if (lizard && spider) layLizardShadow(playerShadow, spider, here, carAlt, heading, pitch(), new THREE.Vector3(), 0);
+        else layShadow(playerShadow, 0, ground, 0, 0, currentCar.id === FIGHTER_ID ? -ground / 14 : saucer ? -ground / 45 : -ground);
         const gear = root.getObjectByName('fighter-gear');
         if (gear) gear.visible = ground > -12;
       }
@@ -2856,6 +3224,8 @@ export function vehicleLayer(
       disposed = true;
       fighterShadow?.dispose();
       ufoShadow?.dispose();
+      for (const shadow of lizardShadows.values()) shadow.dispose();
+      lizardShadows.clear();
       disposeObject(scene);
       tracerGeometry.dispose();
       tracerMaterial.dispose();

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { solveTwoBone, type V3 } from '@/game/mech/legIK';
 import {
-  resolveLoadout, standHeight,
+  DINO_CHASSIS, DINO_SCALE, resolveLoadout, standHeight,
   type ArmsPart, type CabinPart, type ChassisPart, type MechBuild, type MechLoadout, type ShouldersPart,
 } from '@/game/mech/MechSpec';
 import { armorMaterial } from './mechMaterial.ts';
@@ -74,7 +74,7 @@ function materialSet(paint: string) {
 }
 
 /** A box with rounded-off edges: armour that looks cast and machined, not folded card. */
-function plate(w: number, h: number, d: number, r: number) {
+export function plate(w: number, h: number, d: number, r: number) {
   r = Math.min(r, w / 2 - 0.01, h / 2 - 0.01, d / 2 - 0.01);
   const x = w / 2 - r, y = h / 2 - r;
   const shape = new THREE.Shape();
@@ -206,7 +206,7 @@ function beamMesh() {
 
 // ---- chassis: pelvis, legs and the back-pack jets -----------------------------------
 
-function buildChassis(part: ChassisPart, mats: Mats) {
+function buildChassis(part: ChassisPart, mats: Mats, jetPack = true) {
   const pelvis = new THREE.Group();
   pelvis.name = 'mech-chassis';
   const half = part.hipWidth / 2;
@@ -233,12 +233,16 @@ function buildChassis(part: ChassisPart, mats: Mats) {
   pelvis.add(mount);
 
   // the back pack: two jets that swing from pointing back (a dash) to pointing down (lift)
-  pelvis.add(mesh(plate(2.4, 1.25, 1.0, 0.22), mats.dark, 0, 0.27, -1.38));
-  pelvis.add(mesh(new THREE.BoxGeometry(1.9, 0.14, 0.04), mats.red, 0, 0.72, -1.9));
-  vents(pelvis, mats, 'z', 0, 0.28, -1.9, 1.0, 0.55, 5);
-  hose(pelvis, mats, [[-0.9, 0.7, -0.95], [-1.1, 0.85, -0.6], [-1.0, 0.6, -0.3]], 0.08);
-  hose(pelvis, mats, [[0.9, 0.7, -0.95], [1.1, 0.85, -0.6], [1.0, 0.6, -0.3]], 0.08);
-  const jets: Jet[] = [1, -1].map((side) => {
+  if (jetPack) {
+    pelvis.add(mesh(plate(2.4, 1.25, 1.0, 0.22), mats.dark, 0, 0.27, -1.38));
+    pelvis.add(mesh(new THREE.BoxGeometry(1.9, 0.14, 0.04), mats.red, 0, 0.72, -1.9));
+    vents(pelvis, mats, 'z', 0, 0.28, -1.9, 1.0, 0.55, 5);
+    hose(pelvis, mats, [[-0.9, 0.7, -0.95], [-1.1, 0.85, -0.6], [-1.0, 0.6, -0.3]], 0.08);
+    hose(pelvis, mats, [[0.9, 0.7, -0.95], [1.1, 0.85, -0.6], [1.0, 0.6, -0.3]], 0.08);
+  } else {
+    pelvis.add(mesh(plate(2.65, 1.28, 2.55, 0.27), mats.armor, 0, 0.13, -0.38));
+  }
+  const jets: Jet[] = (jetPack ? [1, -1] : []).map((side) => {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.82, 0.0, -2.02);
     pivot.add(axle(0.27, 0.62, mats.joint, 0, 0, 0, 16));
@@ -507,6 +511,11 @@ export type MechModel = {
   /** the materials, kept for parts built later (an arm swap) */
   mats: Mats;
   tracks?: { advance: (forward: number, yaw: number) => void };
+  dino?: {
+    neck: THREE.Group; head: THREE.Group; jaw: THREE.Group;
+    eyes: THREE.Object3D[];
+    tail: THREE.Group[]; tailSkid: THREE.Object3D; tailRestPitch: number;
+  };
 };
 
 /**
@@ -670,6 +679,220 @@ export function buildMech(loadout?: Partial<MechLoadout>, tracked = false, accen
   if (tracked) root.scale.setScalar(1.22);
   else standPose(model);
   root.userData.width = tracked ? 6.64 : build.chassis.hipWidth + build.chassis.footWidth;
+  return model;
+}
+
+/** Join chamfered sections from the hinge forward, leaving flat facets on the armor. */
+function taperedArmor(sections: readonly [z: number, width: number, lower: number, upper: number][]) {
+  const corners = sections.flatMap(([z, width, lower, upper]) => {
+    const x = width / 2, h = upper - lower;
+    return [
+      [-x * 0.72, lower, z], [x * 0.72, lower, z],
+      [x, lower + h * 0.20, z], [x * 0.77, upper - h * 0.27, z],
+      [x * 0.32, upper, z], [-x * 0.32, upper, z],
+      [-x * 0.77, upper - h * 0.27, z], [-x, lower + h * 0.20, z],
+    ];
+  });
+  const vertices: number[] = [];
+  const triangle = (a: number, b: number, c: number) => vertices.push(...corners[a], ...corners[b], ...corners[c]);
+  const sides = 8;
+  for (let section = 1; section < sections.length; section++) {
+    const rear = (section - 1) * sides, front = section * sides;
+    for (let i = 0; i < sides; i++) {
+      const next = (i + 1) % sides;
+      triangle(rear + i, rear + next, front + i);
+      triangle(rear + next, front + next, front + i);
+    }
+  }
+  const last = corners.length - sides;
+  for (let i = 1; i < sides - 1; i++) {
+    triangle(0, i + 1, i);
+    triangle(last, last + i, last + i + 1);
+  }
+  const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+export function dinoMaterials(paint: string, accent?: string) {
+  const mats = makeMaterials(paint, accent);
+  for (const metal of [mats.armor, mats.panel]) {
+    metal.shininess = 56;
+    metal.specular.set('#b2c0cc');
+  }
+  mats.joint.color.set('#30373e');
+  mats.steel.color.set('#b8c5d0');
+  mats.visor.color.setRGB(2.8, 1.23, 0.12);
+  mats.redLamp.color.setRGB(2.8, 0.045, 0.025);
+  return mats;
+}
+
+export function buildDinoMech(paint: string, accent?: string): MechModel {
+  const build = resolveLoadout({ chassis: DINO_CHASSIS.id, arms: 'flame', shoulders: 'rk6', paint });
+  const mats = dinoMaterials(build.paint, accent);
+  const { pelvis, mount, legs, jets } = buildChassis(build.chassis, mats, false);
+  const root = new THREE.Group();
+  root.name = 'car-model';
+  root.add(pelvis);
+  const cabin = new THREE.Group();
+  cabin.name = 'dino-waist';
+  mount.add(cabin);
+  const armor = (at: THREE.Object3D, w: number, h: number, d: number, x: number, y: number, z: number,
+    material: THREE.Material = mats.armor, bevel = 0.16) => {
+    const skin = mesh(plate(w, h, d, bevel), material, x, y, z);
+    at.add(skin);
+    return skin;
+  };
+  armor(cabin, 2.62, 1.73, 2.34, 0, 0.76, -0.24, mats.joint, 0.26);
+  armor(cabin, 2.42, 0.9, 2.17, 0, 1.56, -0.2, mats.armor, 0.24);
+  armor(cabin, 1.5, 0.98, 0.51, 0, 0.7, 1.07, mats.panel).rotation.x = -0.29;
+  vents(cabin, mats, 'z', 0, 0.76, 1.35, 0.82, 0.4, 4);
+  armor(cabin, 0.86, 0.10, 0.12, 0, 0.29, 1.29, mats.visor, 0.025);
+
+  const neck = new THREE.Group();
+  neck.name = 'dino-neck';
+  neck.position.set(0, 1.47, 0.85);
+  cabin.add(neck);
+  armor(neck, 1.18, 0.98, 1.44, 0, 0.28, 0.46, mats.joint, 0.23).rotation.x = -0.40;
+  armor(neck, 1.28, 0.37, 1.15, 0, 0.75, 0.37, mats.panel).rotation.x = -0.42;
+  for (const side of [-1, 1]) {
+    neck.add(axle(0.29, 0.19, mats.steel, side * 0.57, 0.24, 0.45));
+    armor(neck, 0.16, 0.15, 0.54, side * 0.63, 0.22, 0.62, mats.visor, 0.025).rotation.x = -0.45;
+  }
+  const head = new THREE.Group();
+  head.name = 'dino-head';
+  const throatY = -0.30;
+  head.position.set(0, 0.63 + throatY, 0.97);
+  neck.add(head);
+  // The head pivots around the flame's axis while the skull sits above it.
+  const skull = new THREE.Group();
+  skull.position.y = -throatY;
+  head.add(skull);
+  armor(skull, 1.44, 1.02, 1.25, 0, 0.29, 0.29, mats.joint, 0.23);
+  skull.add(mesh(taperedArmor([
+    [-0.34, 1.20, -0.04, 0.93],
+    [0.25, 1.63, -0.12, 1.44],
+    [0.89, 1.47, -0.13, 1.28],
+    [1.46, 1.08, -0.13, 1.02],
+    [2.11, 0.68, -0.11, 0.73],
+    [2.40, 0.40, -0.01, 0.43],
+  ]), mats.armor));
+  const jaw = new THREE.Group();
+  jaw.name = 'dino-jaw';
+  jaw.position.set(0, -0.16, 0.35);
+  jaw.rotation.x = 0.13;
+  skull.add(jaw);
+  jaw.add(mesh(taperedArmor([
+    [-0.10, 1.08, -0.40, -0.05],
+    [0.62, 1.16, -0.46, -0.035],
+    [1.24, 0.90, -0.40, -0.035],
+    [1.82, 0.55, -0.29, -0.02],
+    [2.02, 0.34, -0.16, -0.015],
+  ]), mats.panel));
+  skull.add(mesh(taperedArmor([
+    [0.55, 1.02, -0.19, -0.08], [1.42, 0.84, -0.19, -0.08], [2.34, 0.35, -0.16, -0.03],
+  ]), mats.tube));
+  skull.add(barrel(0.22, 0.14, mats.steel, 0, throatY, 0.50), barrel(0.14, 0.16, mats.visor, 0, throatY, 0.52));
+  const mouth = new THREE.Object3D();
+  mouth.name = 'muzzle-dino-mouth';
+  mouth.position.z = 0.70;
+  head.add(mouth);
+
+  const claws: THREE.Group[] = [];
+  const eyes: THREE.Object3D[] = [];
+  for (const side of [-1, 1]) {
+    skull.add(axle(0.24, 0.15, mats.joint, side * 0.70, -0.12, 0.40));
+    armor(skull, 0.13, 0.23, 0.57, side * 0.70, 0.64, 0.81, mats.tube, 0.04).rotation.set(0.20, -side * 0.24, 0);
+    const eye = armor(skull, 0.10, 0.10, 0.46, side * 0.75, 0.64, 0.84, mats.redLamp, 0.035);
+    eye.rotation.set(0.22, -side * 0.24, 0);
+    const eyeMuzzle = new THREE.Object3D();
+    eyeMuzzle.name = 'muzzle-dino-eye';
+    eyeMuzzle.position.set(0, 0, 0.25).applyEuler(eye.rotation).add(eye.position);
+    skull.add(eyeMuzzle);
+    eyes.push(eyeMuzzle);
+    armor(skull, 0.20, 0.20, 0.71, side * 0.68, 0.82, 0.80, mats.panel, 0.065).rotation.set(0.29, -side * 0.23, 0);
+    armor(skull, 0.075, 0.095, 0.18, side * 0.26, 0.25, 2.24, mats.tube, 0.027).rotation.y = -side * 0.43;
+    for (let tooth = 0; tooth < 6; tooth++) {
+      const z = 0.72 + tooth * 0.267;
+      const x = side * (0.49 - tooth * 0.043);
+      const fang = mesh(new THREE.ConeGeometry(0.081, 0.19, 5), mats.steel, x, -0.23, z);
+      fang.rotation.z = Math.PI;
+      skull.add(fang);
+      jaw.add(mesh(new THREE.ConeGeometry(0.064, 0.14, 5), mats.steel, x, 0.01, z - 0.28));
+    }
+
+    const claw = new THREE.Group();
+    claw.position.set(side * 1.39, 1.04, 0.57);
+    claw.rotation.x = -0.27;
+    cabin.add(claw);
+    claws.push(claw);
+    claw.add(axle(0.41, 0.64, mats.joint, 0, 0, 0));
+    armor(claw, 0.65, 0.7, 0.69, 0, 0.08, -0.05, mats.armor);
+    armor(claw, 0.38, 0.77, 0.39, 0, -0.40, 0.20, mats.joint).rotation.x = -0.30;
+    armor(claw, 0.49, 0.41, 0.83, 0, -0.75, 0.61, mats.panel).rotation.x = 0.13;
+    for (const x of [-0.135, 0.135]) {
+      armor(claw, 0.17, 0.19, 0.37, x, -0.83, 1.10, mats.steel, 0.06).rotation.x = 0.34;
+      armor(claw, 0.13, 0.28, 0.16, x, -0.99, 1.21, mats.steel, 0.04).rotation.x = -0.42;
+    }
+    bake(claw);
+  }
+
+  for (const leg of legs) {
+    const c = build.chassis;
+    root.add(leg.thigh, leg.shin, leg.foot);
+    armor(leg.thigh, 1.48, 0.92, 0.56, 0, -0.74, 0.49, mats.panel, 0.20).rotation.x = -0.17;
+    armor(leg.shin, 1.12, 0.43, 0.28, 0, -0.33, 0.58, mats.panel, 0.11);
+    armor(leg.shin, 0.55, 0.12, 0.11, 0, -0.31, 0.73, mats.visor, 0.025);
+    for (const x of [-0.35, 0.35]) {
+      armor(leg.foot, 0.54, 0.33, 0.65, x, -c.ankle + 0.18, 1.02, mats.steel, 0.10).rotation.x = 0.18;
+    }
+  }
+
+  const tail: THREE.Group[] = [];
+  const links = [
+    { length: 1.52, width: 2.30, pitch: -0.52, depth: 0.67, drop: 0.07 },
+    { length: 1.45, width: 2.10, pitch: -0.65, depth: 0.67, drop: 0.07 },
+    { length: 1.35, width: 1.88, pitch: -0.67, depth: 0.67, drop: 0.07 },
+    { length: 1.26, width: 1.62, pitch: -0.64, depth: 0.62, drop: 0.06 },
+    { length: 1.15, width: 1.38, pitch: -0.50, depth: 0.52, drop: 0.05 },
+    { length: 1.03, width: 1.10, pitch: -0.20, depth: 0.36, drop: 0.015 },
+    { length: 0.94, width: 0.84, pitch: 0, depth: 0.40, drop: 0.045 },
+  ].map(({ length, width, pitch, depth, drop }) => ({
+    length: length * 0.9, width, pitch: pitch - 0.067, depth, drop,
+  }));
+  let parent = pelvis;
+  for (const [i, { length, width, pitch, depth, drop }] of links.entries()) {
+    const previous = links[i - 1];
+    const segment = new THREE.Group();
+    segment.position.set(0, previous ? 0 : 0.23, -(previous?.length ?? 1.35));
+    segment.rotation.x = pitch - (previous?.pitch ?? 0);
+    parent.add(segment);
+    tail.push(segment);
+    parent = segment;
+    armor(segment, width * 0.87, width * depth, length + 0.12, 0, -drop, -length / 2, mats.joint);
+    armor(segment, width, width * 0.55, length * 0.97, 0, width * 0.14, -length / 2, mats.armor, 0.145);
+    armor(segment, width * 0.42, 0.15, length * 0.56, 0, width * 0.43, -length / 2, mats.panel, 0.055);
+    for (const side of [-1, 1]) armor(segment, 0.056, width * 0.24, 0.25, side * width / 2, width * 0.12, -length * 0.47, mats.visor, 0.025);
+    bake(segment);
+  }
+  const tailSkid = new THREE.Object3D();
+  tailSkid.name = 'dino-tail-skid';
+  tailSkid.position.set(0, -0.24, -0.50);
+  armor(parent, 0.62, 0.17, 0.60, 0, tailSkid.position.y + 0.085, tailSkid.position.z, mats.steel, 0.07);
+  parent.add(tailSkid);
+
+  armor(cabin, 1.55, 0.46, 1.2, 0, 1.84, -0.70, mats.panel).rotation.x = -0.22;
+  vents(cabin, mats, 'z', 0, 1.19, -1.43, 1.33, 0.48, 5);
+  for (const part of [pelvis, cabin, neck, skull, jaw, ...legs.flatMap(leg => [leg.thigh, leg.shin, leg.foot])]) bake(part);
+  root.scale.setScalar(DINO_SCALE);
+  root.userData.width = (build.chassis.hipWidth + build.chassis.footWidth) * DINO_SCALE;
+  root.updateMatrix();
+  const model: MechModel = {
+    root, build, pelvis, legs, cabin, arms: claws, pods: [],
+    mgMuzzles: [mouth], rocketMuzzles: [], jets, beams: [],
+    mats, dino: { neck, head, jaw, eyes, tail, tailSkid, tailRestPitch: links[0].pitch },
+  };
+  standPose(model);
   return model;
 }
 

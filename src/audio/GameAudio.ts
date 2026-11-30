@@ -2,6 +2,8 @@
 // One AudioContext, made on the first key or click (browsers keep audio locked until then).
 // The engine sets the scene once a frame (`frame`); short sounds are one-shot calls.
 
+import { synthesizeDinoRoar } from './dinoRoar.ts';
+
 type Position = [number, number];
 
 /** a car heard around us: where it is, how it moves (m/s east / north) */
@@ -43,6 +45,8 @@ export type AudioFrame = {
   muteEngine?: boolean;
   /** the mech's jets, 0 off … 1 full roar */
   jet?: number;
+  /** Active flamethrower, scaled by the strength of the jet. */
+  flame?: number;
 };
 
 const SOUND = 343; // m/s
@@ -80,6 +84,7 @@ export class GameAudio {
   private volume = 0.5;
   private noise: AudioBuffer | null = null;
   private brown: AudioBuffer | null = null;
+  private dinoVoice: AudioBuffer | null = null;
   // our car
   private engine: { a: OscillatorNode; b: OscillatorNode; drive: WaveShaperNode; filter: BiquadFilterNode; gain: GainNode } | null = null;
   private tyres: { a: OscillatorNode; b: OscillatorNode; lfo: OscillatorNode; gain: GainNode } | null = null;
@@ -87,6 +92,7 @@ export class GameAudio {
   private town: { gain: GainNode } | null = null;
   private horn: GainNode | null = null;
   private jets: { roar: GainNode; roarFilter: BiquadFilterNode; hiss: GainNode } | null = null;
+  private flame: { gain: GainNode; air: BiquadFilterNode } | null = null;
   private sirens = new Map<string, { osc: OscillatorNode; gain: GainNode; pan: StereoPannerNode; kind: 'police' | 'ambulance'; phase: number }>();
   private motors = new Map<string, { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode }>();
   private trainVoices = new Map<string, { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode; clack: number; chuff: number; whistled: boolean; rang: number }>();
@@ -226,6 +232,23 @@ export class GameAudio {
     const sg = ctx.createGain(); sg.gain.value = 0;
     hissSrc.connect(sf); sf.connect(sg); sg.connect(out);
     this.jets = { roar: rg, roarFilter: rf, hiss: sg };
+
+    const fireGain = ctx.createGain();
+    fireGain.gain.value = 0;
+    const fireBody = ctx.createBiquadFilter();
+    fireBody.type = 'lowpass';
+    fireBody.frequency.value = 460;
+    fireBody.Q.value = 0.65;
+    this.loop(this.brown!).connect(fireBody).connect(fireGain);
+    const fireAir = ctx.createBiquadFilter();
+    fireAir.type = 'bandpass';
+    fireAir.frequency.value = 1400;
+    fireAir.Q.value = 0.65;
+    const airGain = ctx.createGain();
+    airGain.gain.value = 0.37;
+    this.loop(this.noise!).connect(fireAir).connect(airGain).connect(fireGain);
+    fireGain.connect(out);
+    this.flame = { gain: fireGain, air: fireAir };
   }
 
   private curve(amount: number): Float32Array<ArrayBuffer> {
@@ -266,6 +289,12 @@ export class GameAudio {
       this.jets.roar.gain.setTargetAtTime(jet * 0.55 * on, t, 0.08);
       this.jets.roarFilter.frequency.setTargetAtTime(350 + jet * 900, t, 0.1);
       this.jets.hiss.gain.setTargetAtTime(jet * 0.07 * on, t, 0.08);
+    }
+    if (this.flame) {
+      const flame = f.active ? clamp(f.flame ?? 0) : 0;
+      const turbulence = 0.94 + 0.04 * Math.sin(t * 16) + 0.02 * Math.sin(t * 37);
+      this.flame.gain.gain.setTargetAtTime(0.85 * flame * Math.sqrt(near) * turbulence, t, flame > 0 ? 0.028 : 0.06);
+      if (flame > 0) this.flame.air.frequency.setTargetAtTime(1780 - 580 * flame + 155 * Math.sin(t * 13), t, 0.04);
     }
     this.engine.gain.gain.setTargetAtTime(engineLevel, t, smooth);
     // ---- tyres: squeal on a big slide at speed
@@ -583,9 +612,33 @@ export class GameAudio {
     this.burst({ type: 'bandpass', from: 1600, to: 900, q: 1, level: 0.04 * s * k, length: 0.55, attack: 0.08 });
   }
 
+  dinoRoar() {
+    const ctx = this.ctx, out = this.master;
+    if (!ctx || !out) return;
+    if (!this.dinoVoice) {
+      const rate = 24000;
+      const samples = synthesizeDinoRoar(rate);
+      this.dinoVoice = ctx.createBuffer(1, samples.length, rate);
+      this.dinoVoice.copyToChannel(samples, 0);
+    }
+    const voice = ctx.createBufferSource();
+    voice.buffer = this.dinoVoice;
+    voice.playbackRate.value = 0.97 + Math.random() * 0.06;
+    const gain = ctx.createGain();
+    gain.gain.value = 1.25 * Math.sqrt(this.nearness);
+    voice.connect(gain).connect(out);
+    voice.onended = () => { voice.disconnect(); gain.disconnect(); };
+    voice.start(ctx.currentTime + 0.055);
+  }
+
   /** one shot of our guns (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */
-  shot(kind: 'gun' | 'water' | 'launch' | 'laser' | 'flame') {
+  shot(kind: 'gun' | 'water' | 'launch' | 'laser' | 'fireball') {
     const k = this.nearness;
+    if (kind === 'fireball') {
+      this.burst({ type: 'bandpass', from: 1180, to: 410, q: 0.7, level: 0.36 * k, length: 0.2, attack: 0.014 });
+      this.tone(135, 0, 0.11, 0.13 * k, 'sine', 55);
+      return;
+    }
     if (kind === 'laser') {
       // A falling pitch sweep over a bass hit and a filtered noise tail.
       const pitch = 0.96 + Math.random() * 0.08;
@@ -602,10 +655,6 @@ export class GameAudio {
     }
     if (kind === 'water') {
       this.burst({ type: 'highpass', from: 2500, to: 1800, level: 0.03 * k, length: 0.08 });
-      return;
-    }
-    if (kind === 'flame') {
-      this.burst({ type: 'bandpass', from: 650, to: 280, q: 0.7, level: 0.15 * k, length: 0.16, attack: 0.012 });
       return;
     }
     this.burst({ type: 'bandpass', from: 2400, to: 400, q: 1.2, level: 0.18 * k, length: 0.07 });

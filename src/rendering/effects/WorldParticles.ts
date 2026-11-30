@@ -91,7 +91,7 @@ function shade(p: Particle, t: number): [number, number, number, number] {
       if (p.tint) {
         // thick black smoke over a fire, greying a little as it thins
         const c = lerp3(p.tint, [p.tint[0] * 2.2, p.tint[1] * 2.2, p.tint[2] * 2.2], t);
-        return [c[0], c[1], c[2], 0.85 * Math.min(1, t * 5) * (1 - t)];
+        return [c[0], c[1], c[2], (p.opacity ?? 0.85) * Math.min(1, t * 5) * (1 - t)];
       }
       const c = lerp3([0.05, 0.045, 0.04], [0.22, 0.21, 0.2], t);
       return [c[0], c[1], c[2], 0.62 * Math.min(1, t * 6) * (1 - t)];
@@ -478,7 +478,7 @@ export class WorldParticles {
   }
 
   /** Emit a stream from the muzzle, then let it travel and spread up to the impact. */
-  flameJet(here: Position, from: Enu, to: Enu, now: number, elapsed = 0.055, speed = 72) {
+  flameJet(here: Position, from: Enu, to: Enu, now: number, elapsed = 0.055, speed = 72, power = 1, widthScale = 1, surface?: Enu) {
     const de = to.e - from.e, dn = to.n - from.n, du = to.u - from.u;
     const length = Math.hypot(de, dn, du);
     if (length < 0.05) return;
@@ -488,8 +488,9 @@ export class WorldParticles {
     const liftE = -sideN * uu, liftN = sideE * uu, liftU = sideN * ue - sideE * un;
     const life = length / speed * 1000;
     const span = Math.min(elapsed * 1000, life);
-    const count = Math.max(1, Math.ceil(span * (45 + speed * 2.6) / 1000));
-    const spread = Math.min(speed * 0.034, 0.85 * speed / length);
+    const count = Math.max(1, Math.ceil(span * (45 + speed * 2.6) * power / 1000));
+    const width = Math.sqrt(power) * widthScale;
+    const spread = Math.min(speed * 0.034, 0.85 * speed / length) * width;
     for (let i = 0; i < count; i++) {
       const side = rand(-spread, spread), lift = rand(-spread, spread);
       this.add(here, from, {
@@ -497,8 +498,41 @@ export class WorldParticles {
         ve: ue * speed + sideE * side + liftE * lift,
         vn: un * speed + sideN * side + liftN * lift,
         vu: uu * speed + liftU * lift,
-        life, size0: rand(0.32, 0.46), size1: rand(1.45, 1.9), drag: 0, gravity: 0, stretch: 0,
+        life, size0: rand(0.32, 0.46) * width, size1: rand(1.45, 1.9) * width, drag: 0, gravity: 0, stretch: 0,
       }, now - span * i / count);
+    }
+    if (surface) {
+      const jetWidth = 1.9 * width + 2 * spread * length / speed;
+      this.flameImpact(here, to, surface, jetWidth, now + life, span);
+    }
+    return now + life;
+  }
+
+  /** The jet fans out along the struck surface as its leading flame arrives. */
+  private flameImpact(here: Position, at: Enu, normal: Enu, jetWidth: number, arrival: number, span: number) {
+    const flat = Math.hypot(normal.e, normal.n);
+    const sideE = flat > 0.001 ? normal.n / flat : 1;
+    const sideN = flat > 0.001 ? -normal.e / flat : 0;
+    const liftE = -sideN * normal.u, liftN = sideE * normal.u;
+    const liftU = sideN * normal.e - sideE * normal.n;
+    const count = Math.max(2, Math.ceil(span / 8));
+    const rotation = rand(0, Math.PI * 2);
+    for (let i = 0; i < count; i++) {
+      const angle = rotation + i * Math.PI * 2 / count;
+      const life = rand(180, 270);
+      const expansion = rand(0.55, 0.85) * jetWidth * 1000 / life;
+      const side = Math.cos(angle) * expansion;
+      const lift = Math.sin(angle) * expansion;
+      this.add(here, {
+        e: at.e + normal.e * 0.25, n: at.n + normal.n * 0.25, u: at.u + normal.u * 0.25,
+      }, {
+        kind: 'fire', ballistic: true,
+        ve: sideE * side + liftE * lift + normal.e * 1.5,
+        vn: sideN * side + liftN * lift + normal.n * 1.5,
+        vu: liftU * lift + normal.u * 1.5,
+        life, size0: jetWidth * 1.2, size1: jetWidth * 1.65,
+        drag: 0, gravity: 0, stretch: 0,
+      }, arrival - span * i / count);
     }
   }
 
@@ -773,14 +807,28 @@ export class WorldParticles {
   }
 
   /** Thick black smoke rolling out of a burning window: out a little, then up the wall, billowing. */
-  windowSmoke(here: Position, at: Enu, outward: { e: number; n: number }, now: number, size = 1) {
+  windowSmoke(here: Position, at: Enu, outward: { e: number; n: number }, now: number, { size = 1, opacity = 0.85 } = {}) {
     this.add(here, { e: at.e + outward.e * 0.3 + rand(-0.15, 0.15), n: at.n + outward.n * 0.3 + rand(-0.15, 0.15), u: at.u + rand(0, 0.2) }, {
-      kind: 'smoke', tint: [0.03, 0.028, 0.025],
+      kind: 'smoke', tint: [0.03, 0.028, 0.025], opacity,
       ve: outward.e * rand(0.6, 1.1) + rand(-0.2, 0.2),
       vn: outward.n * rand(0.6, 1.1) + rand(-0.2, 0.2),
       vu: rand(2.0, 3.2) * Math.sqrt(size),
       life: rand(2400, 3400) * Math.sqrt(size), size0: rand(0.55, 0.75) * size, size1: rand(2.0, 2.8) * size,
       drag: 0.35, gravity: -0.5, stretch: 0,
+    }, now);
+  }
+
+  /** A rising plume sized to read from the dinosaur's chase camera. */
+  scorchSmoke(here: Position, at: Enu, outward: { e: number; n: number }, now: number, timeLeft: number) {
+    if (timeLeft < 100) return;
+    const scale = 3;
+    this.add(here, { e: at.e + outward.e * 0.17, n: at.n + outward.n * 0.17, u: at.u + 0.1 }, {
+      kind: 'smoke', tint: [0.13, 0.125, 0.12],
+      ve: (outward.e * 0.5 + rand(-0.12, 0.12)) * scale,
+      vn: (outward.n * 0.5 + rand(-0.12, 0.12)) * scale,
+      vu: rand(1.5, 2.2) * scale,
+      life: Math.min(timeLeft, rand(900, 1450)), size0: rand(0.22, 0.33) * scale, size1: rand(0.65, 0.92) * scale,
+      drag: 0.26, gravity: -0.4 * scale, stretch: 0,
     }, now);
   }
 

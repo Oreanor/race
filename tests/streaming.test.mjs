@@ -22,12 +22,16 @@ registerHooks({ load(url, context, next) {
   return next(specifier, context);
 } });
 const { WorldTiles, defaultWorldOptions } = await import('../src/world3d/map/WorldTiles.ts');
+const { mercatorX, mercatorY } = await import('../src/world3d/mercator.ts');
 const { ThreeMap } = await import('../src/world3d/map/ThreeMap.ts');
 const { tilesAround } = await import('../src/world3d/tiles/tilePlan.ts');
 const { offsetPosition, VehicleController } = await import('../src/game/VehicleController.ts');
 const { MapCamera, saucerCamera } = await import('../src/world3d/map/camera.ts');
 const { GameEngine } = await import('../src/game/GameEngine.ts');
+const { CameraRig } = await import('../src/game/CameraRig.ts');
+const { Dealership } = await import('../src/game/economy/Dealership.ts');
 const { Ground } = await import('../src/game/Ground.ts');
+const { BuildingCollisions } = await import('../src/game/BuildingCollisions.ts');
 const { Heist } = await import('../src/game/crime/Heist.ts');
 const { Race } = await import('../src/game/events/Race.ts');
 const { Missions } = await import('../src/game/events/Missions.ts');
@@ -35,12 +39,13 @@ const { advanceLightning, InvasionFlight, UFO_BEAM_RADIUS, UFO_HP, UFO_RADIUS, i
 const { buildUfo, buildUfoShadow } = await import('../src/rendering/mech/Ufo.ts');
 const { Rockets } = await import('../src/rendering/mech/Rockets.ts');
 const { Fighter, FIGHTER_CEILING, FIGHTER_ID, FIGHTER_ROLL_AXIS, TAKEOFF_SPEED, fighterCameraPitch } = await import('../src/game/Fighter.ts');
-const { Spider, SPIDER_ID } = await import('../src/game/Spider.ts');
+const { LIZARD_ID, LIZARD_SCALE, LIZARD_SPEED, Spider, SPIDER_ID } = await import('../src/game/Spider.ts');
 const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, SAUCER_SPEED, saucerHullClearance, saucerSpawnAltitude } = await import('../src/game/Saucer.ts');
 const { cars, GIFT_CARS } = await import('../src/config/vehicle.config.ts');
 const { Hauler, canCable } = await import('../src/game/Hauler.ts');
 const { airBattleRoute, Battle, BATTLE_UNITS, reachesAirBattleGate } = await import('../src/game/events/Battle.ts');
 const { buildSpider, SpiderRig } = await import('../src/rendering/vehicleLayer/spiderModel.ts');
+const { buildLizard } = await import('../src/rendering/vehicleLayer/lizardModel.ts');
 const { Dogfight } = await import('../src/game/events/Dogfight.ts');
 const { buildFighter, placeFighterRollPivot, updateFighterJets } = await import('../src/rendering/vehicleLayer/fighterModel.ts');
 const { metersBetween } = await import('../src/game/meters.ts');
@@ -52,9 +57,310 @@ const { cameraTransition } = await import('../src/game/cameraTransition.ts');
 const { raceCourse, RaceProgress } = await import('../src/game/RaceCourse.ts');
 const { Combat } = await import('../src/game/Combat.ts');
 const { MissionBotDriver } = await import('../src/game/traffic/MissionBots.ts');
-const { MECH_FLAME_RANGE, MECH_ID, TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
+const { DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_ID, DINO_JUMP_HEIGHT, DINO_JUMP_SPEED, DINO_SCALE, MECH_FLAME_RANGE, MECH_ID, TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
 const { MechRig } = await import('../src/rendering/mech/MechRig.ts');
-const { buildMech, replaceArms } = await import('../src/rendering/mech/mechModel.ts');
+const { buildDinoMech, buildMech, replaceArms } = await import('../src/rendering/mech/mechModel.ts');
+const { TireTracks } = await import('../src/rendering/TireTracks.ts');
+const { loadCar } = await import('../src/rendering/vehicleLayer/carModel.ts');
+const { tankWreckRise } = await import('../src/game/groundSupport.ts');
+
+test('the dinosaur walks with a trailing tail and aims in all directions with three joints', async () => {
+  const car = cars.find(entry => entry.id === DINO_ID);
+  assert.ok(GIFT_CARS.includes(car.id) && BATTLE_UNITS.has(car.id));
+  const model = buildDinoMech('#3e64a1');
+  const rig = new MechRig(model);
+  const { head, neck, jaw, tail } = model.dino;
+  assert.equal(model.build.paint, '#3e64a1');
+  assert.equal(model.legs.length, 2);
+  assert.equal(tail.length, 7);
+  assert.equal(model.mgMuzzles[0].parent, head);
+  assert.ok(model.mgMuzzles[0].position.z < 1);
+  assert.equal(model.rocketMuzzles.length, 0);
+  assert.equal(model.pods.length, 0);
+  assert.equal(model.dino.eyes.length, 2);
+  assert.ok(model.dino.eyes.every(eye => eye.parent.parent === head));
+  assert.ok(DINO_FLAME_RANGE >= 2.5 * MECH_FLAME_RANGE && DINO_FLAME_POWER > 2);
+  assert.equal((await loadCar(car)).getObjectByName('dino-head').name, head.name);
+  const origin = [-8.8, 40.15];
+  const body = new VehicleController(origin, 0);
+  const target = offsetPosition(origin, 22, 25);
+  const update = (point, ticks) => {
+    for (let i = 0; i < ticks; i++) rig.update(1 / 60, body.position, body.heading, 0, body.speed, () => 0,
+      { position: point, altitude: 3.1 }, { boost: 0, up: 0, night: 0, breathing: true });
+  };
+  update(target, 1);
+  assert.ok(Math.abs(model.cabin.rotation.y) < 0.12);
+  assert.ok([model.cabin, neck, head].every(joint => joint.rotation.y < -0.002 && joint.rotation.x > 0.002));
+  update(target, 119);
+  assert.ok([model.cabin, neck, head].every(joint => joint.rotation.y < -0.18 && joint.rotation.x > 0.04));
+  assert.ok(head.children.some(group => group.children.some(part => part.material === model.mats.redLamp)));
+  const muzzle = model.mgMuzzles[0];
+  const dir = rig.muzzleDir(muzzle, body.heading), port = rig.muzzleEnu(muzzle, body.heading);
+  const to = { e: 22 - port.e, n: 25 - port.n, u: 3.1 - port.u };
+  assert.ok((dir.e * to.e + dir.n * to.n + dir.u * to.u) / Math.hypot(to.e, to.n, to.u) > 0.995);
+  assert.ok(rig.canBreathe && jaw.rotation.x > 0.35);
+  model.root.updateMatrixWorld(true);
+  const throat = muzzle.getWorldPosition(new THREE.Vector3());
+  const forward = new THREE.Vector3(0, 0, 1).transformDirection(muzzle.matrixWorld);
+  const mouthRay = new THREE.Raycaster(throat, forward, 0.02, 2.65 * DINO_SCALE);
+  assert.equal(mouthRay.intersectObject(head, true).length, 0, 'the throat has a clear path between the open jaws');
+  update(offsetPosition(origin, -4, -64), 110);
+  assert.ok(Math.abs(model.cabin.rotation.y) <= Math.PI / 2);
+  assert.ok(rig.canBreathe && jaw.rotation.x > 0.35);
+  const rearDir = rig.muzzleDir(muzzle, body.heading), rearPort = rig.muzzleEnu(muzzle, body.heading);
+  const rear = { e: -4 - rearPort.e, n: -64 - rearPort.n, u: 3.1 - rearPort.u };
+  assert.ok((rearDir.e * rear.e + rearDir.n * rear.n + rearDir.u * rear.u) / Math.hypot(rear.e, rear.n, rear.u) > 0.98);
+  const waistBefore = model.cabin.rotation.y;
+  update(offsetPosition(origin, 4, -64), 60);
+  assert.ok(Math.abs(model.cabin.rotation.y - waistBefore) < 0.1, 'the joints keep turning on the same side around due rear');
+  let step = false, tailDrifts = false;
+  for (let i = 0; i < 160; i++) {
+    body.walk(1 / 60, new Set(['KeyW']), model.build.chassis.speed, model.build.chassis.turnRate);
+    update(target, 1);
+    step ||= rig.stomp != null;
+    tailDrifts ||= Math.abs(tail[1].rotation.y) > 0.025;
+  }
+  assert.ok(step && tailDrifts);
+});
+
+test('the dinosaur sweeps fire and shakes the camera during its roar', () => {
+  const origin = [-8.8, 40.15];
+  const model = buildDinoMech('#8795a3');
+  const rig = new MechRig(model);
+  const sight = { position: offsetPosition(origin, 0, 45), altitude: 7 };
+  assert.ok(rig.startDinoRoar());
+  assert.equal(rig.startDinoRoar(), false);
+  let left = false, right = false, fireLeft = false, fireRight = false;
+  for (let i = 0; i < 120; i++) {
+    rig.update(1 / 60, origin, 0, 0, 0, () => 0, sight, { boost: 0, up: 0, night: 0, breathing: true });
+    assert.ok(rig.roaring && !rig.canBreathe);
+    left ||= model.dino.tail[0].rotation.y < -0.18;
+    right ||= model.dino.tail[0].rotation.y > 0.18;
+    fireLeft ||= rig.roarBreathing && model.dino.head.rotation.y < -0.25;
+    fireRight ||= rig.roarBreathing && model.dino.head.rotation.y > 0.25;
+    if (i === 51) {
+      assert.ok(model.dino.head.rotation.x < -0.3 && model.dino.jaw.rotation.x > 0.75);
+      assert.ok(Math.abs(model.arms[0].rotation.x - model.arms[1].rotation.x) > 0.15);
+      assert.ok(rig.roarBreathing && rig.roarShake > 0.9);
+    }
+  }
+  assert.ok(left && right && fireLeft && fireRight);
+  assert.ok(!rig.roarBreathing && rig.roarShake < 0.15);
+  for (let i = 0; i < 16; i++) rig.update(1 / 60, origin, 0, 0, 0, () => 0, sight);
+  assert.ok(!rig.roaring && rig.canBreathe);
+  assert.equal(model.arms[0].rotation.x, -0.27);
+});
+
+test('the dinosaur springs sixty metres from a crouch and controls range by holding a direction', () => {
+  const origin = [-8.8, 40.15];
+  const run = (directionFrames, downhill = false) => {
+    const vehicle = new VehicleController(origin, 0);
+    let landings = 0;
+    const game = {
+      car: cars.find(car => car.id === DINO_ID), altitude: 0, vehicle, renderVehicle: vehicle, modelPitch: 0, modelRoll: 0,
+      map: { groundAt: point => downhill && point[1] > offsetPosition(origin, 0, 30)[1] ? -30 : 0, isDeckAt: () => false },
+      collisions: { supportAt: () => null },
+      water: { covers: () => false }, hauler: { hangAltitude: null }, settings: { terrain: true },
+      rampTool: { lift: () => null }, wheelSampleTime: 0, isMech: () => false, mechTouchdown: () => landings++,
+    };
+    const ground = new Ground(game);
+    const diagonal = new Set(['KeyW', 'KeyD']), neutral = new Set();
+    let peak = 0, crouch = 0, airborneFrames = 0;
+    for (let frame = 0; frame < 600; frame++) {
+      const takeoff = ground.dinoJump(1 / 60, true, true);
+      if (ground.dinoInLeap) vehicle.leap(1 / 60, airborneFrames < directionFrames ? diagonal : neutral, DINO_JUMP_SPEED, takeoff, ground.dinoLeapRemaining);
+      ground.plantWheels(1 / 60, frame * (1000 / 60));
+      airborneFrames += Number(ground.airborne);
+      peak = Math.max(peak, game.altitude);
+      crouch = Math.max(crouch, ground.dinoCrouch);
+    }
+    assert.ok(crouch > 0.95 && Math.abs(peak - DINO_JUMP_HEIGHT) < 0.5);
+    if (downhill) assert.ok(airborneFrames / 60 > 2.1);
+    else assert.ok(Math.abs(airborneFrames / 60 - 1.96) < 0.045);
+    assert.equal(game.altitude, downhill ? -30 : 0);
+    assert.equal(vehicle.strafe, 0);
+    assert.equal(landings, 1);
+    if (directionFrames) assert.ok(vehicle.position[0] > origin[0] && vehicle.position[1] > origin[1]);
+    return metersBetween(origin, vehicle.position);
+  };
+  assert.equal(run(0), 0);
+  const short = run(1), partial = run(60), full = run(Infinity);
+  assert.ok(short > 0 && short < 6);
+  assert.ok(partial > 54 && partial < 59);
+  assert.ok(Math.abs(full - 100) < 0.5);
+  assert.ok(Math.abs(run(Infinity, true) - 100) < 0.5);
+});
+
+test('the dinosaur stands fifty metres tall and its tail stays on the road at that scale', () => {
+  const here = [-8.8, 40.15];
+  const model = buildDinoMech('#b69a65');
+  const rig = new MechRig(model);
+  const skid = model.dino.tailSkid;
+  const position = new THREE.Vector3();
+  const dinoRoof = new THREE.Box3().setFromObject(model.root).max.y;
+  assert.ok(Math.abs(dinoRoof - 50) < 0.1);
+  skid.getWorldPosition(position);
+  assert.ok(position.z / DINO_SCALE < -7.3 && position.z / DINO_SCALE > -7.7);
+  assert.ok(Math.abs(position.y) < 0.14);
+  rig.update(1 / 60, here, 0, 0, 0, () => 0, null);
+  const foot = model.legs[0].foot.getWorldPosition(new THREE.Vector3());
+  assert.ok(Math.abs(foot.y - model.build.chassis.ankle * DINO_SCALE) < 0.05);
+  const edge = offsetPosition(here, 0, -6)[1];
+  for (const height of [0.55, -0.55]) {
+    for (let frame = 0; frame < 75; frame++) {
+      rig.update(1 / 60, here, 0, 0, 0, p => p[1] < edge ? height : 0, null);
+    }
+    skid.getWorldPosition(position);
+    assert.ok(Math.abs(position.y - height - 0.025) < 0.05);
+  }
+});
+
+test('dinosaur feet stay planted across a low roof gap until the body actually falls', () => {
+  const here = [-8.8, 40.15], altitude = 8;
+  const rig = new MechRig(buildDinoMech('#8795a3'));
+  const foothold = point => Math.abs(point[0] - here[0]) > 0.000025 ? altitude : altitude - 1.2;
+  rig.update(1 / 60, here, 0, altitude, 0, foothold, null, { boost: 0, up: 0, night: 0, airborne: false });
+  const feet = rig.plantedFeet();
+  assert.equal(feet.length, 2);
+  assert.ok(feet.every(foot => foot.altitude === altitude && foot.width > 8 && foot.length > 12));
+  rig.update(1 / 60, here, 0, altitude, 0, foothold, null, { boost: 0, up: 0, night: 0, airborne: true });
+  assert.equal(rig.plantedFeet().length, 0);
+});
+
+test('the dinosaur lands on a narrow roof under the edge of one sole', () => {
+  const here = [-8.8, 40.15];
+  const vehicle = new VehicleController(here, 0);
+  const collisions = new BuildingCollisions();
+  const rings = [[[13, -6], [14.25, -6], [14.25, 6], [13, 6]].map(([e, n]) => offsetPosition(here, e, n))];
+  const roof = height => ({ rings, crest: 0, roof: { eaves: height, peak: height, half: 0, ridgeA: null, ridgeB: null } });
+  collisions.update(here, [roof(34), roof(16)]);
+  assert.equal(collisions.supportAt(offsetPosition(here, 10, 0)), null);
+  let landings = 0;
+  const game = {
+    car: cars.find(car => car.id === DINO_ID), altitude: 17, vehicle, renderVehicle: vehicle, modelPitch: 0, modelRoll: 0,
+    collisions, map: { groundAt: () => 0, isDeckAt: () => false },
+    water: { covers: () => false }, hauler: { hangAltitude: null }, settings: { terrain: true },
+    rampTool: { lift: () => null }, wheelSampleTime: 0, isMech: () => false, mechTouchdown: () => landings++,
+  };
+  const ground = new Ground(game);
+  ground.airborne = true;
+  ground.climb = -100;
+  ground.plantWheels(1 / 30, 100);
+  assert.equal(game.altitude, 16);
+  assert.equal(landings, 1);
+  assert.equal(ground.airborne, false);
+  ground.plantWheels(1 / 60, 160);
+  assert.equal(game.altitude, 16);
+  vehicle.position = offsetPosition(here, 0, 20);
+  ground.plantWheels(1 / 60, 220);
+  assert.equal(ground.airborne, true);
+  assert.ok(game.altitude < 16);
+});
+
+test('the giant dinosaur takes full strides and keeps its weighted foot on the ground while turning', () => {
+  const origin = [-8.8, 40.15];
+  const body = new VehicleController(origin, 0);
+  const model = buildDinoMech('#b69a65');
+  const rig = new MechRig(model);
+  const straightStrides = [];
+  const straightFootfalls = [];
+  let largestSlip = 0, slipFrame = 0, supportChecks = 0, previousFoot = null;
+  for (let frame = 0; frame < 1170; frame++) {
+    const keys = new Set(frame < 800 ? ['KeyW'] : frame < 1010 ? ['KeyS'] : []);
+    if (frame >= 540 && frame < 800 || frame >= 1010 && frame < 1125) keys.add('KeyD');
+    body.walk(1 / 60, keys, DINO_CHASSIS.speed, DINO_CHASSIS.turnRate, 1, 0, false, 5.5);
+    rig.update(1 / 60, body.position, body.heading, 0, body.speed, () => 0, null);
+    if (rig.gait.landed != null) {
+      assert.notEqual(rig.gait.landed, previousFoot);
+      previousFoot = rig.gait.landed;
+      if (frame >= 200 && frame < 540) {
+        const { from, to } = rig.gait.feet[previousFoot];
+        straightStrides.push(Math.hypot(to.e - from.e, to.n - from.n));
+        straightFootfalls.push(frame);
+      }
+    }
+    rig.gait.feet.forEach((foot, index) => {
+      if (foot.swing != null) return;
+      const ankle = model.legs[index].foot.getWorldPosition(new THREE.Vector3());
+      const cos = Math.cos(body.heading), sin = Math.sin(body.heading);
+      const planted = offsetPosition(origin, foot.e, foot.n);
+      const drawn = offsetPosition(body.position, ankle.z * sin - ankle.x * cos, ankle.z * cos + ankle.x * sin);
+      const slip = metersBetween(planted, drawn);
+      if (slip > largestSlip) { largestSlip = slip; slipFrame = frame; }
+      assert.ok(Math.abs(ankle.y - DINO_CHASSIS.ankle * DINO_SCALE) < 0.07);
+      supportChecks++;
+    });
+  }
+  assert.equal(DINO_CHASSIS.speed * 3.6, 52);
+  assert.ok(straightStrides.length >= 5 && straightStrides.every(stride => stride >= 25.5 && stride <= 27),
+    `full strides should be about 26 metres, got ${straightStrides.join(', ')}`);
+  assert.ok(straightFootfalls.slice(1).every((frame, i) => frame - straightFootfalls[i] <= 56));
+  assert.ok(largestSlip < 0.07 && supportChecks >= 1170, `foot drifted ${largestSlip} m at frame ${slipFrame}`);
+});
+
+test('dinosaur steps clear low roofs and the swinging foot comes back in on an abrupt stop', () => {
+  const here = [-8.8, 40.15];
+  const model = buildDinoMech('#8795a3');
+  const rig = new MechRig(model);
+  const northOf = (point, origin = here) => (point[1] - origin[1]) * 111319.49;
+  const roof = (point, _hint, radius = 0) => northOf(point) + radius >= 16 && northOf(point) - radius <= 55 ? 2.4 : 0;
+  let stopAt = here, highFootfalls = 0;
+  for (let frame = 0; frame < 158; frame++) {
+    const position = offsetPosition(here, 0, DINO_CHASSIS.speed * frame / 60);
+    rig.update(1 / 60, position, 0, 0, DINO_CHASSIS.speed, roof, null);
+    stopAt = position;
+    for (const [i, foot] of rig.gait.feet.entries()) {
+      if (foot.swing != null || foot.u !== 2.4) continue;
+      highFootfalls++;
+      const ankle = model.legs[i].foot.getWorldPosition(new THREE.Vector3());
+      assert.ok(Math.abs(ankle.y - (2.4 + DINO_CHASSIS.ankle * DINO_SCALE)) < 0.07);
+    }
+  }
+  assert.ok(highFootfalls > 30);
+  for (let frame = 0; frame < 40; frame++) rig.update(1 / 60, stopAt, 0, 0, 0, roof, null);
+  assert.ok(rig.plantedFeet().some(foot => Math.abs(northOf(foot.position, stopAt)) < 0.25));
+});
+
+test('existing tyre tracks stay on the road when switching to a flying vehicle', () => {
+  const scene = new THREE.Scene();
+  const tracks = new TireTracks(scene);
+  const origin = [-8.8, 40.15];
+  for (let i = 0; i < 5; i++) tracks.update(offsetPosition(origin, 0, i), 0, 1, 4, 0, () => 0);
+  const geometry = scene.children[0].geometry;
+  const positions = geometry.getAttribute('position');
+  const count = geometry.drawRange.count;
+  assert.ok(count > 0);
+  assert.ok(Math.abs(positions.getY(0) - 0.19) < 1e-5);
+  tracks.update(offsetPosition(origin, 4, 8), Math.PI / 2, 1, 10, 18, () => assert.fail('the aircraft has no tyre contacts'), 1, false);
+  assert.equal(geometry.drawRange.count, count);
+  assert.ok(Math.abs(positions.getY(0) - (0.19 - 18)) < 1e-5);
+  tracks.update(offsetPosition(origin, 0, 100), 0, 1, 10, 18, () => null, 1, false);
+  assert.equal(geometry.drawRange.count, 0);
+});
+
+test('tank support follows a low crushed car and keeps the tank grounded on the way down', () => {
+  const origin = [-8.8, 40.15];
+  const tank = cars.find(car => car.id === TANK_ID);
+  const vehicle = new VehicleController(origin, 0);
+  vehicle.speed = 5;
+  const game = {
+    car: tank, altitude: 0, vehicle, renderVehicle: vehicle, modelPitch: 0, modelRoll: 0,
+    map: { groundAt: () => 0, isDeckAt: () => false }, collisions: { supportAt: () => null },
+    water: { covers: () => false }, hauler: { hangAltitude: null }, settings: { terrain: true },
+    combatLayer: { tankWreckSupport: at => tankWreckRise((at[1] - origin[1]) * 111319.49, (at[0] - origin[0]) * 85000, 4.4) },
+    rampTool: { lift: () => null }, wheelSampleTime: 0,
+  };
+  const ground = new Ground(game);
+  let highest = 0;
+  for (let frame = 0; frame <= 225; frame++) {
+    vehicle.position = offsetPosition(origin, 0, -7 + frame / 12);
+    ground.plantWheels(1 / 60, 16.667 * frame);
+    highest = Math.max(highest, game.altitude);
+    assert.equal(ground.airborne, false);
+  }
+  assert.ok(highest >= 0.78 && highest < 1.15);
+  assert.ok(game.altitude < 0.1);
+});
 const { WindowFires } = await import('../src/rendering/WindowFires.ts');
 const { aimedHose, hosePoint, manualHose } = await import('../src/rendering/effects/hoseTrajectory.ts');
 const { WorldParticles } = await import('../src/rendering/effects/WorldParticles.ts');
@@ -115,6 +421,62 @@ test('flame starts at the nozzle and travels forward before expiring at the impa
   assert.ok(positions.getZ(0) > 38 && positions.getZ(0) < MECH_FLAME_RANGE);
   fx.update(1570, dt, [0, 0], 0, eye);
   assert.equal(glow.instanceCount, 0);
+  fx.dispose();
+});
+
+test('dinosaur fire fans out across a wall when the jet reaches it', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  const here = [0, 0], eye = new THREE.Vector3(0, 5, -10);
+  const scene = new THREE.Scene(), fx = new WorldParticles(scene);
+  const dt = 1 / 60;
+  const wall = { e: 0, n: 52, u: 20 };
+  const muzzle = { e: 0, n: 0, u: 20 };
+  fx.flameJet(here, muzzle, wall, 1000, dt, 104, DINO_FLAME_POWER, 2, { e: 0, n: -1, u: 0 });
+  const glow = scene.children[1].geometry;
+  const positions = glow.getAttribute('iPos');
+  const meta = glow.getAttribute('iMeta');
+  fx.update(1475, dt, here, 0, eye);
+  assert.ok(glow.instanceCount > 0);
+  assert.ok(positions.getZ(0) < wall.n - 0.5);
+  fx.update(1565, dt, here, 0, eye);
+  assert.equal(glow.instanceCount, 3);
+  for (let i = 0; i < glow.instanceCount; i++) {
+    assert.ok(positions.getZ(i) < wall.n && positions.getZ(i) > wall.n - 0.5);
+  }
+  const left = Math.min(...Array.from({ length: glow.instanceCount }, (_, i) => positions.getX(i) - meta.getX(i) / 2));
+  const right = Math.max(...Array.from({ length: glow.instanceCount }, (_, i) => positions.getX(i) + meta.getX(i) / 2));
+  const jetWidth = 2 * (1.9 + 2 * 0.85) * Math.sqrt(DINO_FLAME_POWER);
+  assert.ok((right - left) / jetWidth > 1.75 && (right - left) / jetWidth < 2.25);
+  fx.update(1800, dt, here, 0, eye);
+  assert.equal(glow.instanceCount, 0);
+  fx.flameJet(here, muzzle, wall, 2000, dt, 104, DINO_FLAME_POWER, 2);
+  fx.update(2250, dt, here, 0, eye);
+  const wide = meta.getX(0);
+  fx.update(2565, dt, here, 0, eye);
+  assert.equal(glow.instanceCount, 0, 'a jet into empty air has no impact flare');
+  fx.flameJet(here, muzzle, wall, 3000, dt, 104, DINO_FLAME_POWER);
+  fx.update(3250, dt, here, 0, eye);
+  assert.ok(Math.abs(wide / meta.getX(0) - 2) < 0.001);
+  fx.dispose();
+});
+
+test('eye lasers can hit the water surface and impact smoke fades by five seconds', () => {
+  const here = [0, 0], to = offsetPosition(here, 0, 20);
+  const map = { groundAt: () => -5, waterLevelAt: () => 2 };
+  assert.equal(ThreeMap.prototype.pickGround.call(map, here, 10, to, 0), null);
+  const water = ThreeMap.prototype.pickGround.call(map, here, 10, to, 0, true);
+  assert.equal(water.altitude, 2);
+  assert.ok(Math.abs(water.t - 0.8) < 0.02);
+  const scene = new THREE.Scene(), fx = new WorldParticles(scene);
+  const at = { e: 0, n: water.t * 20, u: water.altitude };
+  fx.scorchSmoke(here, at, { e: 0, n: -1 }, 4750, 250);
+  fx.update(4850, 0.1, here, 0, new THREE.Vector3());
+  const batch = scene.children[0].geometry;
+  assert.equal(batch.instanceCount, 1);
+  assert.ok(batch.getAttribute('iPos').getY(0) > at.u + 0.5);
+  assert.ok(batch.getAttribute('iMeta').getX(0) > 1.4);
+  fx.update(5000, 0.15, here, 0, new THREE.Vector3());
+  assert.equal(batch.instanceCount, 0);
   fx.dispose();
 });
 
@@ -408,7 +770,7 @@ test('engine starts fly-in on the visible frame and resumes after pause without 
   const engine = Object.assign(Object.create(GameEngine.prototype), { feed: {},
     disposed: false, ready: true, last: 0, driving: true, paused: false,
     approachFrom: source, approachElapsed: 0, approachMs: 2200,
-    vehicle: { position: [-8.8, 40.15], heading: 0 }, altitude: 25,
+    vehicle: { position: [-8.8, 40.15], heading: 0 }, altitude: 25, car: { id: DINO_ID },
     renderVehicle: { position: [-8.8, 40.15], reset() {} },
     map: { setStreamCalm() {}, setScreenStream() {}, jumpTo(view) { captured = view; throw stopAfterView; } },
   });
@@ -439,11 +801,80 @@ test('engine starts fly-in on the visible frame and resumes after pause without 
     assert.deepEqual(completed, [false]);
     assert.equal(captured.pitch, 73);
     assert.equal(captured.elevation, 25);
-    assert.ok(captured.zoom > 20);
+    assert.deepEqual(captured, engine.chaseViewAt(engine.renderVehicle.position, engine.altitude, 1 / 60));
+    assert.ok(captured.zoom < 19, 'fly-in already frames the whole dinosaur at chase distance');
   } finally {
     if (originalDocument === undefined) delete globalThis.document;
     else globalThis.document = originalDocument;
   }
+});
+
+test('mouse edge look keeps the eye above the ground and can aim at an aircraft overhead', () => {
+  const here = [-8.8, 40.15], altitude = 25;
+  const camera = new MapCamera();
+  Object.assign(camera.state, { width: 1600, height: 900 });
+  const engine = Object.assign(Object.create(GameEngine.prototype), {
+    car: { id: MECH_ID }, distance: 15, pitch: 80, bearing: 0, mouseSkyEdge: 1, keys: new Set(),
+    settings: { sensitivity: 1 }, map: { viewSize: () => camera.state },
+  });
+  Object.assign(camera.state, engine.chaseViewAt(here, altitude));
+  camera.update();
+  const levelEye = camera.cameraMercator.clone();
+  const eyeAltitude = camera.cameraAltitude();
+  const rig = new CameraRig(engine);
+  for (let i = 0; i < 120; i++) rig.nudgeCamera(1 / 60);
+  assert.equal(engine.pitch, 172);
+  engine.mouseSkyEdge = 0;
+  rig.nudgeCamera(1);
+  assert.equal(engine.pitch, 172);
+  Object.assign(camera.state, engine.chaseViewAt(here, altitude));
+  camera.update();
+  assert.ok(Math.abs(camera.cameraAltitude() - eyeAltitude) < 0.01);
+  // cameraMercator tracks the near-plane point, which rotates with the view.
+  assert.ok(camera.cameraMercator.distanceTo(levelEye) < 5e-8);
+  const point = camera.project(here[0], here[1], 280);
+  assert.ok(point.y > 0 && point.y < camera.state.height);
+  const map = { camera, pickGround: () => null, raycastBuildings: () => null };
+  const pick = ThreeMap.prototype.pickScreen.call(map, point.x, point.y, undefined, undefined,
+    [{ id: 'overhead', position: here, pose: { altitude: 278.4 } }]);
+  assert.equal(pick.aircraftId, 'overhead');
+  engine.mouseSkyEdge = -1;
+  for (let i = 0; i < 120; i++) rig.nudgeCamera(1 / 60);
+  assert.equal(engine.pitch, 73);
+});
+
+test('garage swaps from flight preserve height, with a real fall for ground vehicles', () => {
+  const here = [-8.8, 40.15], pilot = new VehicleController(here, 0);
+  const car = id => cars.find(entry => entry.id === id);
+  const makeEngine = (from, to) => {
+    const engine = Object.assign(Object.create(GameEngine.prototype), {
+      car: car(from), vehicle: pilot, renderVehicle: pilot, altitude: 120, driving: true, mode: 'roam',
+      settings: { terrain: true }, board: {}, fighter: new Fighter(), saucer: new Saucer(),
+      garage: new Set([from, to]), hauler: { hangAltitude: null }, fuel: { changeSpec() {} },
+      map: { setFlightStream() {}, setMinimumViewDistance() {}, groundAt: () => 0, isDeckAt: () => false },
+      collisions: { supportAt: () => null }, rampTool: { lift: () => null }, water: { covers: () => false },
+      audio: { land() {} }, onSpecialVehicleChange() {}, onCarBought() {}, say() {},
+    });
+    engine.ground = new Ground(engine);
+    engine.fighter.airborne = from === FIGHTER_ID;
+    engine.fighter.climb = -3;
+    engine.saucer.reset(0, from === SAUCER_ID ? 120 : 0);
+    new Dealership(engine).swapCar();
+    assert.equal(engine.car.id, to);
+    assert.equal(engine.altitude, 120);
+    return engine;
+  };
+  for (const from of [SAUCER_ID, FIGHTER_ID]) {
+    const engine = makeEngine(from, TANK_ID);
+    assert.ok(engine.ground.airborne);
+    for (let frame = 0; frame < 400; frame++) engine.ground.plantWheels(1 / 60, frame * 1000 / 60);
+    assert.equal(engine.altitude, 0);
+    assert.equal(engine.ground.airborne, false);
+  }
+  const engine = makeEngine(SAUCER_ID, FIGHTER_ID);
+  assert.ok(engine.fighter.airborne);
+  assert.equal(pilot.speed, TAKEOFF_SPEED);
+  assert.equal(engine.ground.airborne, false);
 });
 
 test('map streaming expands the driving ring, cancels distant work on close, and prioritises a transfer', () => {
@@ -643,6 +1074,203 @@ test('the full vehicle catalogue is gifted to existing and new garages', () => {
   assert.ok(GIFT_CARS.includes(SAUCER_ID));
   assert.ok(GIFT_CARS.includes(TANK_ID));
   assert.ok(canCable(SPIDER_ID));
+});
+
+test('the four-legged lizard keeps its takeoff speed and steers in a shorter 12-meter jump', async () => {
+  const here = [-8.8, 40.15];
+  const car = cars.find(entry => entry.id === LIZARD_ID);
+  assert.ok(GIFT_CARS.includes(LIZARD_ID) && BATTLE_UNITS.has(LIZARD_ID));
+  const preview = await loadCar(car);
+  assert.ok(preview.getObjectByName('lizard-spine'));
+  const model = buildLizard('#254d83');
+  const rig = new SpiderRig(model);
+  assert.equal(LIZARD_SCALE, 0.7);
+  assert.ok(model.root.scale.equals(new THREE.Vector3(0.7, 0.7, 0.7)));
+  assert.equal(car.length, 23 * 0.7);
+  assert.equal(model.armor.color.getHexString(), '254d83');
+  assert.equal(model.armor.userData.armor.w, 0);
+  const panels = model.root.getObjectsByProperty('name', 'lizard-center-panel');
+  assert.equal(panels.length, 5);
+  assert.ok(panels.every(panel => panel.position.x === 0));
+  assert.equal(model.legData.length, 4);
+  assert.equal(model.rocketMuzzles.length, 4);
+  assert.equal(model.tail.length, 7);
+  const body = new VehicleController(here, 0), lizard = new Spider();
+  const plain = { ground: () => 0, roof: () => null, wall: () => null };
+  const keys = new Set(['KeyW']);
+  let altitude = 0;
+  for (let i = 0; i < 120; i++) altitude = lizard.step(1 / 60, body, altitude, keys, plain, true);
+  assert.ok(Math.abs(body.speed - LIZARD_SPEED) < 0.1);
+  const contact = (position) => ({ position, altitude: 0, normal: new THREE.Vector3(0, 1, 0) });
+  const sight = { position: offsetPosition(body.position, -15, 28), altitude: 1 };
+  for (let i = 0; i < 100; i++) {
+    if (i === 65) keys.add('KeyD');
+    altitude = lizard.step(1 / 60, body, altitude, keys, plain, true);
+    rig.update(1 / 60, body.position, body.heading, altitude, 0, contact, sight);
+  }
+  assert.ok(Math.abs(body.speed * 3.6 - 200) < 0.1 && altitude === 0 && !lizard.airborne);
+  assert.ok(Math.abs(model.rear.rotation.y) > 0.24);
+  assert.ok(Math.abs(model.neck.rotation.y) > 0.1 && Math.abs(model.head.rotation.y) > 0.1);
+  assert.ok(Math.abs(model.tail[0].rotation.y - model.tail[6].rotation.y) > 0.05);
+  const face = rig.partEnu(model.fireMuzzle, body.heading);
+  const muzzle = model.fireMuzzle.getWorldPosition(new THREE.Vector3());
+  assert.ok(Math.abs(face.u - muzzle.y) < 1e-6);
+  assert.ok(Math.abs(Math.hypot(face.e, face.n) - Math.hypot(muzzle.x, muzzle.z)) < 1e-6);
+
+  const runSpeed = body.speed, oldHeading = body.heading, jumpStartDistance = body.distance;
+  altitude = lizard.step(1 / 60, body, 0, new Set(['Space']), plain, true);
+  assert.ok(altitude > 0 && lizard.airborne && Math.abs(body.speed - runSpeed) < 0.001);
+  const toes = model.root.getObjectsByProperty('name', 'lizard-toes');
+  const frontSpan = () => Math.abs(toes[1].position.x - toes[0].position.x);
+  const legLength = () => (toes[0].position.z + toes[1].position.z - toes[2].position.z - toes[3].position.z) / 2;
+  const poseJump = () => rig.update(1 / 60, body.position, body.heading, altitude, lizard.pitch, contact, null,
+    { crouch: lizard.crouch, airborne: lizard.airborne, jumpSpread: lizard.jumpSpread });
+  poseJump();
+  const takeoffSpan = frontSpan(), takeoffLength = legLength();
+  let peak = altitude, widest = takeoffSpan, longest = takeoffLength, landingSpan = Infinity;
+  for (let i = 0; i < 128 && lizard.airborne; i++) {
+    altitude = lizard.step(1 / 60, body, altitude, i < 24 ? new Set(['KeyD']) : new Set(), plain, true);
+    peak = Math.max(peak, altitude);
+    poseJump();
+    if (lizard.airborne) {
+      widest = Math.max(widest, frontSpan());
+      longest = Math.max(longest, legLength());
+      if (peak > 11 && altitude < 1) landingSpan = frontSpan();
+    }
+  }
+  assert.ok(Math.abs(peak - 12) < 0.05);
+  assert.ok(Math.abs(body.distance - jumpStartDistance - 70.6) < runSpeed / 60);
+  assert.ok(widest > takeoffSpan + 1 && Math.abs(landingSpan - takeoffSpan) < 0.2);
+  assert.ok(longest > takeoffLength + 0.9);
+  assert.ok(body.heading > oldHeading + 0.65 && Math.abs(body.speed - runSpeed) < 0.001);
+  assert.equal(altitude, 0);
+
+  const wallPoint = offsetPosition(here, 0, 1);
+  const wall = { ground: () => 0, roof: p => p[1] >= wallPoint[1] ? 29 : null,
+    wall: (from, to, at) => from[1] < wallPoint[1] && to[1] >= wallPoint[1] && at <= 29
+      ? { point: [from[0], wallPoint[1]], altitude: at, normal: [0, 0, -1] } : null };
+  body.position = here;
+  body.speed = body.heading = 0;
+  lizard.reset();
+  altitude = 0;
+  for (let i = 0; i < 105; i++) altitude = lizard.step(1 / 60, body, altitude, new Set(['KeyW']), wall, true);
+  assert.ok(lizard.climbing && altitude > 21);
+  const attachedAt = [...body.position];
+  altitude = lizard.step(1 / 60, body, altitude, new Set(), wall, true);
+  altitude = lizard.step(1 / 60, body, altitude, new Set(['Space']), wall, true);
+  assert.ok(!lizard.climbing && lizard.airborne);
+  for (let i = 0; i < 20; i++) altitude = lizard.step(1 / 60, body, altitude, new Set(['Space']), wall, true);
+  assert.ok(metersBetween(attachedAt, body.position) > 3);
+});
+
+test('a jumping lizard grabs a facade with the front feet before bringing up the hind feet', () => {
+  const here = [-8.8, 40.15], edge = offsetPosition(here, 0, 17)[1];
+  const world = { ground: () => 0, roof: p => p[1] >= edge ? 30 : null,
+    wall: (from, to, at) => from[1] < edge && to[1] >= edge && at <= 30
+      ? { point: [from[0], edge], altitude: at, normal: [0, 0, -1] } : null };
+  const body = new VehicleController(here, 0), lizard = new Spider();
+  const model = buildLizard('#254d83'), rig = new SpiderRig(model);
+  const toes = model.root.getObjectsByProperty('name', 'lizard-toes');
+  const onWall = toe => metersBetween(offsetPosition(body.position, 0, toe.position.z * LIZARD_SCALE), [body.position[0], edge]) < 0.06;
+  const footing = (p, at, _heading, pitch) => pitch > 1
+    ? { position: [p[0], edge], altitude: at, normal: new THREE.Vector3(0, 0, -1) }
+    : { position: p, altitude: 0, normal: new THREE.Vector3(0, 1, 0) };
+  let altitude = 0;
+  const step = keys => {
+    altitude = lizard.step(1 / 60, body, altitude, new Set(keys), world, true);
+    rig.update(1 / 60, body.position, body.heading, altitude, lizard.pitch, footing, null,
+      { crouch: 0, airborne: lizard.airborne, jumpSpread: lizard.jumpSpread, wallGrip: lizard.wallGrip });
+  };
+  body.speed = 42;
+  step(['Space']);
+  for (let i = 0; i < 60 && !lizard.wallGrip; i++) step([]);
+  assert.ok(lizard.wallGrip && lizard.climbing && !lizard.airborne && altitude > 4);
+  for (let i = 0; i < 11; i++) step([]);
+  assert.ok(toes.slice(0, 2).every(onWall) && toes.slice(2).every(toe => !onWall(toe)));
+  for (let i = 0; i < 14; i++) step([]);
+  assert.ok(toes.every(onWall) && body.position[1] < edge);
+  for (let i = 0; i < 30; i++) step([]);
+  assert.ok(lizard.climbing && !lizard.wallGrip && body.speed === 0);
+  const grabbedAt = altitude;
+  step(['KeyW']);
+  assert.ok(altitude > grabbedAt);
+  step(['Space']);
+  assert.ok(lizard.airborne && !lizard.climbing);
+});
+
+test('the lizard finds the edge of a one-storey roof when the forward wall ray misses', () => {
+  const here = [-8.8, 40.15], edge = offsetPosition(here, 0, 2.7)[1];
+  const body = new VehicleController(here, 0), lizard = new Spider();
+  body.speed = LIZARD_SPEED;
+  const world = { ground: () => 0, roof: p => p[1] >= edge ? 2.35 : null, wall: () => null };
+  let altitude = 0;
+  for (let i = 0; i < 15; i++) altitude = lizard.step(1 / 60, body, altitude, new Set(['KeyW']), world, true);
+  assert.ok(lizard.climbing);
+  assert.ok(body.position[1] < edge && altitude > 0);
+});
+
+test('the shadow receiver ray distinguishes the roof from the facade of the same building', () => {
+  const origin = [-8.8, 40.15];
+  const point = (e, n) => offsetPosition(origin, e, n);
+  const ring = [[0, 0], [10, 0], [10, 9], [0, 9]].map(([e, n]) => point(e, n));
+  const roof = { eaves: 8, peak: 8, half: 0, ridgeA: null, ridgeB: null };
+  const world = { eachFootprint: (_center, _radius, visit) => visit(() => [ring], 8, roof, 0, 0) };
+  const trace = WorldTiles.prototype.raycastBuildings;
+  const below = trace.call(world, point(5, 5), 12, point(5.6, 5), -10, 1, true);
+  assert.equal(below.altitude, 8);
+  assert.deepEqual(below.normal, [0, 1, 0]);
+  assert.equal(below.shadowBoundary[0].length, 4);
+  const side = trace.call(world, point(-3, 5), 5, point(3, 5), 3, 1, true);
+  assert.ok(side.normal[0] < -0.99);
+  assert.deepEqual(side.shadowBoundary[0].map(p => p.altitude), [0, 0, 8, 8]);
+});
+
+test('a lizard fireball hits a car along its flight segment', () => {
+  const here = [-8.8, 40.15];
+  const rockets = new Rockets(new THREE.Scene());
+  const fx = new WorldParticles(new THREE.Scene());
+  const warhead = { id: 'test', name: 'test', weapon: 'rockets', tubes: [2, 2], damage: 85, blast: 3.5, reload: 0 };
+  rockets.launchFireball(here, 1.2, { e: 0, n: 1, u: 0 }, 0, warhead);
+  let impact;
+  rockets.update(0.05, 50, here, 0, 0, {
+    ground: () => 0, wall: () => null, cars: () => [{ position: offsetPosition(here, 0, 2.4), altitude: 0 }],
+    explode: (point, altitude, kind, power) => { impact = { point, altitude, kind, power }; },
+  }, fx);
+  assert.equal(impact.kind, 'car');
+  assert.equal(impact.power, warhead);
+  assert.ok(Math.abs(metersBetween(here, impact.point) - 2.4) < 0.02);
+  assert.equal(rockets.count, 0);
+  rockets.dispose();
+  fx.dispose();
+});
+
+test('flames char tree instances without removing the trunks or affecting nearby props', () => {
+  const here = [0, 0];
+  const geometry = new THREE.BufferGeometry();
+  const chars = new THREE.InstancedBufferAttribute(new Float32Array(2), 1);
+  geometry.setAttribute('iChar', chars);
+  const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), 2);
+  mesh.name = 'flora0';
+  mesh.userData.instanceSlots = new Map([[0, 0], [1, 1]]);
+  const [x, y] = [mercatorX(here[0]), mercatorY(here[1])];
+  const live = { key: 'fixture', tile: { z: 14 }, propCells: null, props: new Map([[mesh.name, [mesh]]]),
+    data: { corner: [x - 10, y + 10], metersScale: 1, vegetation: { fell: new Float32Array([
+      0, 10, 10, 0, 12, 0, 0, -1,
+      0, 19, 10, 0, 12, 1, 0, -1,
+      1, 10, 11, 0, 14, 0, 0, -1,
+    ]) } } };
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    charredTrees: new Map(), tiles: new Map([[live.key, live]]), fallen: new Map(),
+  });
+  assert.equal(world.scorchTrees(here, 24, here, 0, 3, 1), 1);
+  assert.deepEqual(Array.from(chars.array), [1, 0]);
+  assert.equal(world.scorchTrees(here, 24, here, 0, 3, 1), 0);
+  const left = offsetPosition(here, -2, 0), right = offsetPosition(here, 2, 0);
+  assert.equal(world.raycastProps(left, 11, right, 11, 1), null);
+  assert.ok(world.raycastProps(left, 1, right, 1, 1));
+  chars.setX(0, 0);
+  for (const index of world.charredTrees.get(live.key)) world.charTreeMesh(live, index, mesh);
+  assert.equal(chars.getX(0), 1);
 });
 
 test('the spider climbs a facade, backs down, and crosses the lip onto the roof', () => {

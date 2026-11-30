@@ -494,6 +494,7 @@ export class VegetationRenderer {
     geometry.setAttribute('iGround', new THREE.InstancedBufferAttribute(set.ground, 1));
     if (set.bark) geometry.setAttribute('iBark', new THREE.InstancedBufferAttribute(set.bark, 3));
     if (set.traits) geometry.setAttribute('iTraits', new THREE.InstancedBufferAttribute(set.traits, 4));
+    if (name.startsWith('flora')) geometry.setAttribute('iChar', new THREE.InstancedBufferAttribute(new Float32Array(set.count), 1).setUsage(THREE.DynamicDrawUsage));
     const mesh = new THREE.InstancedMesh(geometry, material, set.count);
     mesh.name = name; // gunfire and cars find a tree or lamp by its mesh name
     mesh.instanceMatrix = new THREE.InstancedBufferAttribute(set.matrices, 16);

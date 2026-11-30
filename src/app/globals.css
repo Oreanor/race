@@ -175,6 +175,7 @@
 }
 .brand-stage.is-revealing,
 .brand-stage.is-ready{padding-top:max(68px,7vh)}
+.brand-stage:has(.city-list){z-index:41}
 .brand-stage-stack{
   position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:6px;
   width:min(var(--hud-width),calc(100vw - 24px));
@@ -223,6 +224,8 @@
 .game-shell[data-theme='night'] .brand-stage .boot-preload{color:var(--ui-muted)}
 .game-shell[data-theme='night'] .brand-stage .live-dot{background:var(--ui-accent,#7aa8c8)}
 .game-shell[data-theme='night'] .stage-brand{color:var(--ui-ink)}
+.brand-stage.is-map-dark .stage-brand{color:#f4f7ff;text-shadow:0 1px 3px #091224,0 3px 12px #091224b3}
+.brand-stage.is-map-dark .brand-icon{filter:drop-shadow(0 1px 3px #091224)}
 @media(max-width:800px){
   .brand-stage{padding-top:calc(50vh - 72px)}
   .brand-stage.is-revealing,

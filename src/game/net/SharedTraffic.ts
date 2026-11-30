@@ -1,8 +1,8 @@
 import { cars as carsConfig, vehicleConfig, type Car } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
-import { SPIDER_ID } from '../Spider.ts';
+import { isWallWalker, LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 import { SAUCER_ID } from '../Saucer.ts';
-import { MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
+import { DINO_ID, MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
 import { HIT_DAMAGE, NET_HZ, TRAFFIC_MAX, type TrafficCar } from '@/net/protocol';
 import type { TargetVehicle, VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { advanceTrafficBot, backOff, createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
@@ -41,7 +41,7 @@ const PARK_FAR = 700;
 /** about one kerb spot in three has a car */
 const PARK_SHARE = 0.35;
 /** police and other people's mission cars never stand parked */
-const NOT_PARKED = new Set(['09', '16', '14', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID]);
+const NOT_PARKED = new Set(['09', '16', '14', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID, DINO_ID, LIZARD_ID]);
 
 /** Stable 0..1 from a spot id. */
 const spotHash = (text: string) => {
@@ -400,7 +400,7 @@ export class SharedTraffic {
     if (this.driven.length < COUNT && now >= this.spawnAt) {
       this.spawnAt = now + 600;
       // the mech walks only under a player: never as traffic
-      const drivable = carsConfig.filter((c) => c.id !== MECH_ID && c.id !== FIGHTER_ID && c.id !== SPIDER_ID && c.id !== SAUCER_ID && c.id !== TANK_ID);
+      const drivable = carsConfig.filter((c) => c.id !== MECH_ID && c.id !== FIGHTER_ID && !isWallWalker(c.id) && c.id !== SAUCER_ID && c.id !== TANK_ID && c.id !== DINO_ID);
       const car = drivable[Math.floor(Math.random() * drivable.length)];
       const taken = new Set<string>();
       const bot = createTrafficBot(`${me}:t${this.serial++}`, car.name, car, this.host.network, here, this.host.vehicle.heading, taken, 'explore', Math.floor(Math.random() * 1e6), SPAWN);

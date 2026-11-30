@@ -4,12 +4,12 @@ import { PreparedTransfer } from './PreparedTransfer.ts';
 import { VehiclePose } from './VehiclePose.ts';
 import { BuildingCollisions } from './BuildingCollisions.ts';
 import { WaterCollisionController, type MapFeature } from './WaterCollisionController.ts';
-import { Fighter, FIGHTER_GUN_RANGE, FIGHTER_ID, fighterCameraPitch, ROCKET_DOUBLE_CLICK_MS } from './Fighter.ts';
+import { Fighter, FIGHTER_GUN_RANGE, FIGHTER_ID, fighterCameraPitch, ROCKET_DOUBLE_CLICK_MS, TAKEOFF_SPEED } from './Fighter.ts';
 import { BATTLE_VIEW_DISTANCE } from './events/Battle.ts';
-import { Spider, SPIDER_ID, SPIDER_WEB_RANGE } from './Spider.ts';
+import { isWallWalker, LIZARD_ID, LIZARD_SCALE, Spider, SPIDER_ID, SPIDER_WEB_RANGE } from './Spider.ts';
 import { Saucer, SAUCER_ID, saucerHullClearance, saucerSpawnAltitude } from './Saucer.ts';
 import { INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_RADIUS } from './events/Invasion.ts';
-import { saucerCamera } from '@/world3d/map/camera';
+import { DEFAULT_FOV, mercatorPerMeter, saucerCamera } from '@/world3d/map/camera';
 import { mapConfig, cars as carsConfig, carPrice, GIFT_CARS, STARTING_CASH, type City, type Car, vehicleConfig } from '@/config/vehicle.config';
 import { cameraConfig, lookAheadFor, zoomForDistance } from '@/config/camera.config';
 import { VehicleController, offsetPosition, type Position } from './VehicleController.ts';
@@ -61,7 +61,7 @@ import { kilometres, nearestHub } from './Travel.ts';
 import { BOUNTY_RANGE_KM, saveBounty } from './Bounty.ts';
 import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
-import { MECH_ID, TANK_ID, nextMechArmMode, resolveLoadout, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DINO_JUMP_SPEED, DINO_SCALE, DINO_STEP_HEIGHT, MECH_ID, TANK_ID, TANK_STEP_HEIGHT, nextMechArmMode, resolveLoadout, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
 
@@ -73,7 +73,7 @@ const WALL_COIN_KMH = 100;
 const WALL_COIN_HIT = 11;
 /** never a race / arena rival: the police, the emergency and work vehicles, the robot, the monster truck */
 /** two RMB clicks this close (ms) are a double click: the mech's whole salvo */
-const RIVAL_EXCLUDED = new Set(['09', '16', '21', '18', '19', '20', '14', '03', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID]);
+const RIVAL_EXCLUDED = new Set(['09', '16', '21', '18', '19', '20', '14', '03', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID, DINO_ID, LIZARD_ID]);
 /** The camera as last left, within its limits; null if none was kept (or it is unreadable). */
 function savedCamera(): { distance: number; pitch: number; orbit: number } | null {
   try {
@@ -313,6 +313,7 @@ export class GameEngine {
   lookPointer: number | null = null;
   lookOrigin: { x: number; y: number } | null = null;
   lookDragging = false;
+  mouseSkyEdge = 0;
   private city: City;
   constructor(el: HTMLElement, city: City, car: Car, settings: Settings, private hud: (speed: number, distance: number, fps: number, participants: HudParticipant[]) => void, private status: (s: string, toast?: boolean) => void, private aimHud: (x: number, y: number, visible: boolean, firing?: boolean) => void, carry: PlayerCarry | null = null) {
     this.city = city;
@@ -393,7 +394,7 @@ export class GameEngine {
       zoom: 16.8,
       pitch: 57,
       bearing: bootHeadingDeg - 25,
-      maxPitch: 80,
+      maxPitch: cameraConfig.maxPitch,
       dem: mapConfig.dem.tiles[0],
       region: city.country,
     });
@@ -445,7 +446,12 @@ export class GameEngine {
         },
         (point, altitude, scale, scorch) => this.map.markGround(point, altitude, scale, scorch),
         (from, fromAlt, to, toAlt) => this.ground.trainShot(from, fromAlt, to, toAlt),
-        () => ({ crouch: this.spider.crouch, airborne: this.spider.airborne }),
+        () => ({ crouch: this.spider.crouch, airborne: this.spider.airborne,
+          jumpSpread: this.car.id === LIZARD_ID ? this.spider.jumpSpread : undefined, wallGrip: this.spider.wallGrip }),
+        () => ({
+          crouch: this.ground.dinoCrouch, airborne: this.ground.airborne,
+          canAttack: this.driving && !this.paused && !this.approachFrom && !this.mapInspecting(),
+        }),
       );
       this.combatLayer.onRemoteHit = (id) => this.players.shot(id);
       this.combatLayer.onTargetHit = (id) => {
@@ -457,9 +463,10 @@ export class GameEngine {
       this.combatLayer.onFireWindowOut = (left) => this.jobs.onFireWindowOut(left);
       this.combatLayer.onShot = (kind, at) => {
         if (kind === 'rocket') this.audio.explosion(at ?? null);
+        else if (kind === 'roar') this.audio.dinoRoar();
         else this.audio.shot(kind);
       };
-      this.combatLayer.setRoofs((point) => this.collisions.supportAt(point));
+      this.combatLayer.setRoofs((point, ceiling, radius) => this.collisions.supportAt(point, ceiling, radius));
       // a rocket going off by the line knocks the train there off its rails
       this.combatLayer.onBlast = (point) => { this.trainTraffic.blast(point, 7); };
       this.combatLayer.onEnemyRocketHit = (damage) => {
@@ -518,7 +525,7 @@ export class GameEngine {
       }
       if (e.code === 'KeyJ' && !e.repeat) this.rampTool.begin();
       if (e.code === 'KeyC' && !e.repeat) {
-        if (this.fighterAirborne() || this.isSaucer() && this.saucer.airborne || this.isSpider() && this.spider.climbing) this.say(t('garage.locked'), true);
+        if (this.isSpider() && this.spider.climbing) this.say(t('garage.locked'), true);
         else this.dealer.swapCar();
       }
       // X cycles the mech's primary weapon.
@@ -554,8 +561,10 @@ export class GameEngine {
       this.lookPointer = null;
       this.lookOrigin = null;
       this.lookDragging = false;
+      this.mouseSkyEdge = 0;
       this.aimingFire = false;
       this.combatLayer?.setFiring(false);
+      this.combatLayer?.dinoSecondaryUp(true);
       this.combatLayer?.setAim(null);
       this.aimHud(0, 0, false, false);
     };
@@ -566,7 +575,7 @@ export class GameEngine {
     // HUD overlays are siblings of the map, so listen on their shared shell.
     const gameShell = el.closest('.game-shell') ?? el;
     const canUseSecondary = (target: EventTarget | null) =>
-      this.driving && !this.paused && !this.approachFrom && !this.mapInspecting() && (this.isMech() || this.isFighter() || this.isSpider() || this.isSaucer() || this.isTank())
+      this.driving && !this.paused && !this.approachFrom && !this.mapInspecting() && (this.isWalker() || this.isFighter() || this.isSpider() || this.isSaucer() || this.isTank())
       && !(target instanceof Element && target.closest('input, textarea, select, [contenteditable], [role="dialog"]'));
     listen(gameShell, 'contextmenu', (e) => {
       if (canUseSecondary(e.target)) e.preventDefault();
@@ -578,8 +587,8 @@ export class GameEngine {
       const x = e.clientX - bounds.left;
       const y = e.clientY - bounds.top;
       this.aimScreen = [x, y];
-      this.updateAim(this.isSpider() ? SPIDER_WEB_RANGE + 100 : this.isSaucer() ? 1500 : undefined);
-      if (this.isSpider()) {
+      this.updateAim(this.car.id === SPIDER_ID ? SPIDER_WEB_RANGE + 100 : this.isSaucer() ? 1500 : undefined);
+      if (this.car.id === SPIDER_ID) {
         this.hauler.click();
         this.aimHud(x, y, true, this.aimingFire);
         return;
@@ -589,12 +598,25 @@ export class GameEngine {
         this.aimHud(x, y, true, this.aimingFire);
         return;
       }
+      if (this.isDino()) {
+        this.combatLayer?.dinoSecondaryDown();
+        this.aimHud(x, y, true, this.aimingFire);
+        return;
+      }
       // One click fires a rocket; a double click fires the whole salvo.
       const now = performance.now();
       const double = this.lastRocketClick > 0 && now - this.lastRocketClick < ROCKET_DOUBLE_CLICK_MS;
       const queued = this.combatLayer?.fireRockets(double);
       this.lastRocketClick = queued && !double ? now : 0;
       this.aimHud(x, y, true, this.aimingFire);
+    }) as EventListener, { capture: true });
+    listen(window, 'mouseup', ((e: MouseEvent) => {
+      if (e.button === 2) this.combatLayer?.dinoSecondaryUp();
+      if (e.button === 0 && (e.buttons & 2) && this.isDino() && this.lookPointer != null) {
+        const tap = this.aimingFire && !this.lookDragging;
+        this.endLookPointer(false);
+        if (tap) this.combatLayer?.dinoPrimaryUp();
+      }
     }) as EventListener, { capture: true });
 
     listen(el, 'pointerdown', ((e: PointerEvent) => {
@@ -625,7 +647,7 @@ export class GameEngine {
           this.aimHud(x, y, true, false);
           return;
         }
-        if (this.isMech() || this.isSpider() || this.isSaucer() || this.isTank()) return;
+        if (this.isWalker() || this.isSpider() || this.isSaucer() || this.isTank()) return;
         this.dragging = true;
         el.setPointerCapture(e.pointerId);
         return;
@@ -644,6 +666,7 @@ export class GameEngine {
       this.updateAim();
       this.aimingFire = true;
       if (this.car.id === HAULER_ID) this.hauler.click();
+      else if (this.isDino()) this.combatLayer?.dinoPrimaryDown();
       else this.combatLayer?.setFiring(true);
       this.aimHud(x, y, true, true);
       el.setPointerCapture(e.pointerId);
@@ -651,15 +674,23 @@ export class GameEngine {
     listen(el, 'pointerup', ((e: PointerEvent) => {
       if (this.isFighter() && e.button === 0) this.stopGun();
       if (e.button === 2) this.dragging = false;
-      if (e.pointerId === this.lookPointer) this.endLookPointer(false);
+      if (e.pointerId === this.lookPointer) {
+        const dinoTap = this.isDino() && e.button === 0 && this.aimingFire && !this.lookDragging;
+        this.endLookPointer(false);
+        if (dinoTap) this.combatLayer?.dinoPrimaryUp();
+      }
     }) as EventListener);
     listen(window, 'pointermove', ((e: PointerEvent) => {
       if (this.paused || !this.driving || this.approachFrom || this.mapInspecting()) return;
       const bounds = this.host.getBoundingClientRect();
       const x = e.clientX - bounds.left;
       const y = e.clientY - bounds.top;
+      const inside = x >= 0 && y >= 0 && x <= bounds.width && y <= bounds.height;
+      const band = Math.max(1, bounds.height * 0.1);
+      this.mouseSkyEdge = inside && e.pointerType === 'mouse' && e.target instanceof Node && el.contains(e.target)
+        ? Math.max(0, 1 - y / band) ** 2 - Math.max(0, 1 - (bounds.height - y) / band) ** 2
+        : 0;
       if (this.isFighter()) {
-        const inside = x >= 0 && y >= 0 && x <= bounds.width && y <= bounds.height;
         this.aimScreen = inside ? [x, y] : null;
         this.aimHud(x, y, inside, this.aimingFire);
         return;
@@ -686,7 +717,7 @@ export class GameEngine {
         }
       }
       // the mech's cabin follows the cursor all the time, not only while firing
-      if ((this.isMech() || this.isSpider() || this.isSaucer() || this.isTank()) && this.lookPointer == null && !this.dragging) {
+      if ((this.isWalker() || this.isSpider() || this.isSaucer() || this.isTank()) && this.lookPointer == null && !this.dragging) {
         this.aimScreen = [x, y];
         this.updateAim();
         this.aimHud(x, y, true, false);
@@ -697,12 +728,14 @@ export class GameEngine {
       }
     }) as EventListener);
     listen(el, 'pointerleave', () => {
+      this.mouseSkyEdge = 0;
       if (this.lookPointer != null) return; // capture keeps look/fire going
       if (this.isFighter()) this.aimScreen = null;
       this.stopGun();
     });
     listen(window, 'pointercancel', ((e: PointerEvent) => {
       if (e.pointerId === this.lookPointer) this.endLookPointer(true);
+      this.combatLayer?.dinoSecondaryUp(true);
       this.dragging = false;
     }) as EventListener);
     listen(el, 'wheel', ((e: WheelEvent) => {
@@ -722,11 +755,12 @@ export class GameEngine {
     this.status(text, toast);
   }
 
-  stopGun() {
+  stopGun(cancelSecondary = true) {
     this.aimingFire = false;
     this.combatLayer?.setFiring(false);
+    if (cancelSecondary) this.combatLayer?.dinoSecondaryUp(true);
     // the mech keeps its sight on the cursor when the trigger is let go (not on the map)
-    if ((this.isMech() || this.isFighter() || this.isSpider() || this.isSaucer() || this.isTank()) && this.driving && this.aimScreen && !this.overviewTarget) {
+    if ((this.isWalker() || this.isFighter() || this.isSpider() || this.isSaucer() || this.isTank()) && this.driving && this.aimScreen && !this.overviewTarget) {
       this.aimHud(this.aimScreen[0], this.aimScreen[1], true, false);
       return;
     }
@@ -735,11 +769,11 @@ export class GameEngine {
     this.aimHud(0, 0, false, false);
   }
 
-  private endLookPointer(_force: boolean) {
+  private endLookPointer(force: boolean) {
     this.lookPointer = null;
     this.lookOrigin = null;
     this.lookDragging = false;
-    this.stopGun();
+    this.stopGun(force);
   }
 
   private updateAim(distance?: number) {
@@ -771,7 +805,11 @@ export class GameEngine {
   setCar(car: Car) {
     if (this.car.id === car.id && this.car.path === car.path && this.car.color === car.color) return;
     const prev = this.car.id;
-    const spiderChanged = prev !== car.id && (this.isSpider(prev) || this.isSpider(car.id));
+    const changed = prev !== car.id;
+    const leavingFlight = changed && this.driving
+      && (this.fighterAirborne() || (this.isSaucer(prev) && this.saucer.airborne));
+    const climb = leavingFlight && this.isFighter(prev) ? this.fighter.climb : 0;
+    const spiderChanged = changed && (this.isSpider(prev) || this.isSpider(car.id));
     if (this.hauler.haul && (spiderChanged || !this.canCable(car.id))) this.hauler.lose();
     if (spiderChanged) {
       this.spider.reset();
@@ -779,9 +817,10 @@ export class GameEngine {
       this.ground.wheelTargets.ready = false;
       this.modelPitch = this.modelRoll = this.vehicle.speed = 0;
     }
-    if (prev !== car.id && (this.isSaucer(prev) || this.isSaucer(car.id))) {
+    if (changed && (this.isSaucer(prev) || this.isSaucer(car.id))) {
       this.resetSaucer();
-      this.ground.airborne = this.isSaucer(prev);
+      this.ground.airborne = false;
+      this.ground.climb = 0;
       this.ground.wheelTargets.ready = false;
       this.modelPitch = this.modelRoll = this.vehicle.speed = 0;
     }
@@ -789,8 +828,23 @@ export class GameEngine {
       this.resetFighter();
       this.vehicle.speed = 0;
     }
+    if (changed && (this.isDino(prev) || this.isDino(car.id))) {
+      this.ground.resetDinoJump();
+      this.ground.wheelTargets.ready = false;
+      this.vehicle.speed = this.vehicle.boost = this.vehicle.strafe = 0;
+    }
     this.car = car;
-    if (prev !== car.id && this.driving && this.isSaucer()) this.spawnSaucer();
+    if (changed && this.driving && this.isSaucer()) this.spawnSaucer(leavingFlight ? this.altitude : undefined);
+    if (leavingFlight && this.isFighter()) {
+      this.fighter.airborne = true;
+      this.fighter.climb = climb;
+      this.vehicle.speed = TAKEOFF_SPEED;
+    } else if (leavingFlight && !this.isSaucer() && !this.isSpider()) {
+      this.ground.airborne = true;
+      this.ground.climb = Math.min(0, climb);
+      this.ground.wasOnRamp = false;
+      this.ground.wheelTargets.ready = false;
+    }
     this.fuel.changeSpec(car.fuel);
     this.combatLayer?.setCar(car);
     this.onSpecialVehicleChange(prev, car.id);
@@ -817,7 +871,7 @@ export class GameEngine {
   mechTouchdown(impact: number) {
     const s = Math.min(1, Math.max(0.25, impact / 14));
     this.audio.mechLand(s);
-    this.shake = Math.max(this.shake, 0.35 + 0.65 * s);
+    this.shake = Math.max(this.shake, (0.35 + 0.65 * s) * (this.isDino() ? 1.15 : 1));
     this.combatLayer?.mechLanded(s);
   }
   /** the walking mech: WASD walks it, the cabin follows the cursor, RMB fires its rockets */
@@ -829,7 +883,9 @@ export class GameEngine {
     return { height: this.fighter.heightAboveGround(this.altitude), verticalSpeed: this.fighter.climb };
   }
   isMech(id = this.car.id) { return id === MECH_ID; }
-  isSpider(id = this.car.id) { return id === SPIDER_ID; }
+  isDino(id = this.car.id) { return id === DINO_ID; }
+  isWalker(id = this.car.id) { return this.isMech(id) || this.isDino(id); }
+  isSpider(id = this.car.id) { return isWallWalker(id); }
   isSaucer(id = this.car.id) { return id === SAUCER_ID; }
   isTank(id = this.car.id) { return id === TANK_ID; }
   isHauler(id = this.car.id) { return id === HAULER_ID; }
@@ -1339,8 +1395,9 @@ export class GameEngine {
     this.ground.airborne = false;
     this.ground.climb = 0;
     this.ground.plunge = null;
+    if (this.car?.id === DINO_ID) this.ground.resetDinoJump();
     if (this.car?.id === FIGHTER_ID) this.resetFighter();
-    if (this.car?.id === SPIDER_ID) this.spider.reset();
+    if (this.car && this.isSpider()) this.spider.reset();
     this.ground.wheelTargets.ready = false;
     this.modelPitch = 0;
     this.modelRoll = 0;
@@ -1362,11 +1419,7 @@ export class GameEngine {
     this.orbit = 0;
     this.distance = cameraConfig.distance;
     this.pitch = cameraConfig.pitch;
-    const zoom = zoomForDistance(this.distance, this.vehicle.position[1]);
-    const ahead = lookAheadFor(zoom, this.vehicle.position[1]);
-    const center = offsetPosition(this.vehicle.position, Math.sin(this.vehicle.heading) * ahead, Math.cos(this.vehicle.heading) * ahead);
-    this.map.jumpTo({ center, zoom, pitch: this.pitch, bearing: this.bearing, elevation: this.altitude,
-      ...(this.car?.id === SAUCER_ID ? this.saucerViewAt(this.vehicle.position, this.altitude) : {}) });
+    this.map.jumpTo(this.chaseViewAt(this.vehicle.position, this.altitude));
     this.map.setFocusCar(this.vehicle.position, this.altitude, this.vehicle.heading, 0);
   }
 
@@ -1523,7 +1576,7 @@ export class GameEngine {
     // single car nosed into a house (car burns — house does not)
     const intoHouse = cars === 1 && canHouse && roll(0xc2) < 0.4;
     const choices = carsConfig.filter((car) =>
-      car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== AMBULANCE_ID && car.id !== MECH_ID && car.id !== FIGHTER_ID && car.id !== SPIDER_ID && car.id !== SAUCER_ID && car.id !== TANK_ID && !POLICE_IDS.has(car.id));
+      car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== AMBULANCE_ID && !this.isWalker(car.id) && car.id !== FIGHTER_ID && !isWallWalker(car.id) && car.id !== SAUCER_ID && car.id !== TANK_ID && !POLICE_IDS.has(car.id));
     const baseHeading = this.vehicle.heading + ((seed & 1) ? Math.PI / 2 : -Math.PI / 2);
     const bots: { bot: TrafficBot; overturned: boolean; burning: boolean }[] = [];
     for (let i = 0; i < cars; i++) {
@@ -1638,8 +1691,10 @@ export class GameEngine {
     this.map.setStreamCalm(false);
     this.keys.clear();
     this.dragging = false;
+    this.mouseSkyEdge = 0;
     this.aimingFire = false;
     this.combatLayer?.setFiring(false);
+    this.combatLayer?.dinoSecondaryUp(true);
     this.aimHud(0, 0, false, false);
   }
 
@@ -1656,12 +1711,17 @@ export class GameEngine {
     this.overviewLeave = null;
     this.map.setScreenStream(false);
     this.menuView = null;
+    this.mouseSkyEdge = 0;
     const starting = value && !this.driving;
     this.driving = value;
     if (this.isFighter()) this.resetFighter();
     // after driving flips: keep / drop world plaques with the new mode
     this.setMapViewUi(false);
     this.paused = false;
+    if (starting) {
+      this.northUp = false;
+      this.fighterView = 0;
+    }
     if (!value) {
       this.eventOffer = null;
       this.onEventOffer(null);
@@ -1687,6 +1747,7 @@ export class GameEngine {
       this.aimScreen = null;
       this.aimingFire = false;
       this.combatLayer?.setFiring(false);
+      this.combatLayer?.dinoSecondaryUp(true);
       this.combatLayer?.setAim(null);
       this.aimHud(0, 0, false, false);
       if (this.spawn.spawnMarker) {
@@ -1746,18 +1807,7 @@ export class GameEngine {
       this.distance = cameraConfig.distance;
       this.pitch = cameraConfig.pitch;
       this.bearing = this.vehicle.heading * 180 / Math.PI;
-      const bearingRad = this.bearing * Math.PI / 180;
-      const zoom = zoomForDistance(this.distance, this.vehicle.position[1]);
-      const ahead = lookAheadFor(zoom, this.vehicle.position[1]);
-      const look = offsetPosition(this.vehicle.position, Math.sin(bearingRad) * ahead, Math.cos(bearingRad) * ahead);
-      this.map.jumpTo({
-        center: look as [number, number],
-        zoom,
-        pitch: this.pitch,
-        bearing: this.bearing,
-        elevation: this.altitude,
-        ...(this.isSaucer() ? this.saucerViewAt(this.vehicle.position, this.altitude) : {}),
-      });
+      this.map.jumpTo(this.chaseViewAt(this.vehicle.position, this.altitude));
       this.feed.bootBurstUntil = 0;
     }
     // no fly-in this time (already driving, or straight into the chase cam): the page must
@@ -1868,18 +1918,11 @@ export class GameEngine {
     this.distance = cameraConfig.distance;
     this.pitch = cameraConfig.pitch;
     this.bearing = this.vehicle.heading * 180 / Math.PI;
-    const bearingRad = this.bearing * Math.PI / 180;
-    const zoom = zoomForDistance(this.distance, this.renderVehicle.position[1]);
-    const ahead = lookAheadFor(zoom, this.renderVehicle.position[1]);
-    const look = offsetPosition(this.renderVehicle.position, Math.sin(bearingRad) * ahead, Math.cos(bearingRad) * ahead);
     // Advance only while this branch is active: settings, a hidden tab or a
     // suspended frame must not consume the animation and skip ahead on resume.
     this.approachElapsed = Math.min(this.approachMs, this.approachElapsed + dt * 1000);
     const raw = this.approachElapsed / this.approachMs;
-    const view = cameraTransition(this.approachFrom, {
-      center: look, zoom, pitch: this.pitch, bearing: this.bearing, elevation: this.altitude,
-      ...(this.car?.id === SAUCER_ID ? this.saucerViewAt(this.renderVehicle.position, this.altitude) : {}),
-    }, raw);
+    const view = cameraTransition(this.approachFrom, this.chaseViewAt(this.renderVehicle.position, this.altitude), raw);
     this.map.setStreamCalm(true);
     this.map.setScreenStream(false);
     this.map.jumpTo(view);
@@ -1914,11 +1957,11 @@ export class GameEngine {
     this.map.setFlightStream(null);
   }
 
-  private spawnSaucer() {
+  private spawnSaucer(minAltitude = -Infinity) {
     const at = this.vehicle.position;
     const ground = this.map.groundAt(at, null) ?? this.map.waterLevelAt(at) ?? 0;
     const nearby = this.map.world.buildingsNear(at, UFO_RADIUS + 10, this.map.exaggeration);
-    this.altitude = saucerSpawnAltitude(ground, nearby.map(building => building.crest + building.roof.peak));
+    this.altitude = Math.max(minAltitude, saucerSpawnAltitude(ground, nearby.map(building => building.crest + building.roof.peak)));
     this.resetSaucer(ground);
     this.flightDrawAltitude = this.altitude;
     this.saucerCameraGround = ground;
@@ -1931,6 +1974,45 @@ export class GameEngine {
     this.saucerCameraGround = dt == null ? ground : Math.min(ground + 8, last + (ground - last) * (1 - Math.exp(-dt * 2.4)));
     return { center, ...saucerCamera(center[1], altitude, this.saucerCameraGround,
       UFO_RADIUS, UFO_BEAM_RADIUS, this.map.viewSize(), Math.sqrt(this.distance / cameraConfig.distance)) };
+  }
+
+  private chaseViewAt(here: Position, altitude: number, dt?: number): CameraView {
+    const id = this.car?.id;
+    const bearing = this.bearing;
+    if (id === SAUCER_ID) {
+      const view = this.saucerViewAt(here, altitude, dt);
+      return this.tiltChaseView({ ...view, bearing }, this.pitch - cameraConfig.pitch, view.pitch);
+    }
+    const distance = id === FIGHTER_ID
+      ? (38 + 22 * this.fighterView) * Math.sqrt(this.distance / cameraConfig.distance)
+      : id === LIZARD_ID ? this.distance * 2.05 * LIZARD_SCALE : id === SPIDER_ID ? this.distance * 1.55
+        : id === DINO_ID ? this.distance * 1.3 * DINO_SCALE : this.distance;
+    const zoom = zoomForDistance(distance, here[1]);
+    const ahead = lookAheadFor(zoom, here[1]);
+    const bearingRad = bearing * Math.PI / 180;
+    const center = offsetPosition(here, Math.sin(bearingRad) * ahead, Math.cos(bearingRad) * ahead);
+    let normalPitch = cameraConfig.pitch;
+    if (id === FIGHTER_ID) {
+      const flightPitch = 77 + fighterCameraPitch(this.modelPitch) * 14 * (1 - this.fighterLoopView);
+      normalPitch += (flightPitch - normalPitch) * this.fighterView;
+    }
+    return this.tiltChaseView({ center, zoom, pitch: normalPitch, bearing, elevation: altitude },
+      this.pitch - cameraConfig.pitch, Math.max(cameraConfig.skyPivotPitch, normalPitch));
+  }
+
+  private tiltChaseView(view: CameraView, adjustment: number, pivotPitch: number): CameraView {
+    const pitch = Math.max(cameraConfig.minPitch, Math.min(cameraConfig.maxPitch, view.pitch + adjustment));
+    if (pitch <= pivotPitch) return { ...view, pitch };
+    const { height } = this.map.viewSize();
+    const distance = height / (2 * Math.tan(DEFAULT_FOV * Math.PI / 360) * 512 * 2 ** view.zoom * mercatorPerMeter(view.center[1]));
+    const before = pivotPitch * Math.PI / 180, after = pitch * Math.PI / 180;
+    const along = distance * (Math.sin(after) - Math.sin(before));
+    const bearing = view.bearing * Math.PI / 180;
+    return {
+      ...view, pitch,
+      center: offsetPosition(view.center, Math.sin(bearing) * along, Math.cos(bearing) * along),
+      elevation: view.elevation + distance * (Math.cos(before) - Math.cos(after)),
+    };
   }
 
   private stepSaucer(dt: number, keys: ReadonlySet<string>) {
@@ -2002,9 +2084,13 @@ export class GameEngine {
         const previous: [number, number] = [...this.vehicle.position];
         const oldHeading = this.vehicle.heading;
         // An empty tank: no throttle, no boost; the car rolls out.
-        if (!this.isFighter() && !this.isSpider() && !this.isSaucer() && !this.isTank()) this.tickNitro(1 / 60);
+        const dino = this.isDino();
+        const contactScale = dino ? DINO_SCALE : 1;
+        if (!this.isFighter() && !this.isSpider() && !this.isSaucer() && !this.isTank() && !dino) this.tickNitro(1 / 60);
         const held = this.isSaucer() || this.isSpider() || this.nitro.active || !this.keys.has('Space') ? this.keys : new Set([...this.keys].filter(key => key !== 'Space'));
-        const driveKeys = this.fuel.empty ? new Set([...held].filter(key => !NO_FUEL_KEYS.has(key))) : held;
+        const driveKeys = this.fuel.empty || dino && held.has('Space')
+          ? new Set([...held].filter(key => !(this.fuel.empty && NO_FUEL_KEYS.has(key)) && !(dino && key === 'Space')))
+          : held;
         const travelled = this.vehicle.distance;
         if (this.isFighter()) this.stepFighter(1 / 60, driveKeys);
         else if (this.isTank()) this.vehicle.driveTracks(1 / 60, driveKeys, this.car.maxSpeed, this.car.acceleration);
@@ -2018,14 +2104,17 @@ export class GameEngine {
               ground: (p, at) => this.map.waterLevelAt(p) != null && !this.map.isDeckAt(p, at) ? null : this.map.groundAt(p, at),
               roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration),
               wall: (from, to, at) => this.map.world.raycastBuildings(from, at, to, at, this.map.exaggeration),
-            });
+            }, this.car.id === LIZARD_ID);
           }
           this.modelPitch = this.spider.pitch;
         }
-        else if (this.isMech()) {
-          const legs = resolveLoadout(this.mechLoadout).chassis;
-          this.vehicle.walk(1 / 60, driveKeys, legs.speed, legs.turnRate, legs.jet, legs.thrust, this.ground.airborne);
-          this.ground.jetLift(1 / 60, driveKeys.has('Space') ? this.vehicle.boost * this.vehicle.jetUp : 0);
+        else if (this.isWalker()) {
+          const legs = dino ? DINO_CHASSIS : resolveLoadout(this.mechLoadout).chassis;
+          const takeoff = dino && this.ground.dinoJump(1 / 60, this.keys.has('Space'),
+            !this.fuel.empty && !gridded && this.hauler.hangAltitude == null && !this.hauler.towed);
+          if (dino && this.ground.dinoInLeap) this.vehicle.leap(1 / 60, driveKeys, DINO_JUMP_SPEED, takeoff, this.ground.dinoLeapRemaining);
+          else this.vehicle.walk(1 / 60, driveKeys, legs.speed, legs.turnRate, legs.jet, legs.thrust, this.ground.airborne, dino ? 5.5 : 0);
+          if (!dino) this.ground.jetLift(1 / 60, driveKeys.has('Space') ? this.vehicle.boost * this.vehicle.jetUp : 0);
         } else this.vehicle.step(1 / 60, driveKeys, { ...vehicleConfig, acceleration: this.car.acceleration, maxSpeed: this.car.maxSpeed });
         if (gridded || this.hauler.hangAltitude != null || this.hauler.towed || this.ground.plunge) {
           // on the grid: revs may build (clutch launch), the car stays put; on the cable it hangs
@@ -2043,11 +2132,11 @@ export class GameEngine {
           const ground = this.map.groundAt(intended, this.altitude) ?? this.altitude;
           const nearGround = !this.ground.airborne || this.altitude - ground < 3.5;
           if (nearGround) {
-            const len = this.car.length;
+            const len = dino ? 8.15 * DINO_SCALE : this.car.length;
             const se = Math.sin(this.vehicle.heading), ne = Math.cos(this.vehicle.heading);
             const from = offsetPosition(previous, -se * len * 0.2, -ne * len * 0.2) as [number, number];
             const to = offsetPosition(intended, se * len * 0.55, ne * len * 0.55) as [number, number];
-            const knocked = this.map.knockDown(from, to, this.altitude, 1.7, Math.abs(this.vehicle.speed));
+            const knocked = this.map.knockDown(from, to, this.altitude, 1.7 * contactScale, Math.abs(this.vehicle.speed));
             if (knocked.clearedSolid) {
               // shelter / dumpster footprint gone — refresh walls this frame so we don't stick
               this.collisions.update(
@@ -2055,7 +2144,7 @@ export class GameEngine {
                 this.map.world.buildingsNear(this.vehicle.position, 260, this.map.exaggeration),
               );
             }
-            if (knocked.slowKmh > 0 && this.car.id !== BATMOBILE_ID && !this.isMech()) {
+            if (knocked.slowKmh > 0 && this.car.id !== BATMOBILE_ID && !this.isWalker() && !this.isTank()) {
               // tree/shelter −50, bollard/bin/dumpster −10 — Batmobile shrugs it off
               const hit = knocked.slowKmh / 3.6;
               this.vehicle.speed = Math.sign(this.vehicle.speed) * Math.max(0, Math.abs(this.vehicle.speed) - hit);
@@ -2063,14 +2152,16 @@ export class GameEngine {
           }
         }
         // the mech on its jets: walls still stop it (over a roof they are below it), water does not
-        if (!this.ground.plunge && this.ground.airborne && this.isMech()) {
-          const building = this.collisions.resolve(previous, this.vehicle.position, this.vehicle.heading, 1, this.altitude);
+        if (!this.ground.plunge && this.ground.airborne && this.isWalker()) {
+          const building = this.collisions.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, this.altitude);
           if (building.stopped) { this.vehicle.position = building.position; this.vehicle.speed = 0; }
           else if (building.slid) this.vehicle.position = building.position;
         }
         // airborne: let the car fly into the river; water only stops surface driving
         if (!this.isFighter() && !this.isSpider() && !this.isSaucer() && !this.ground.plunge && !this.ground.airborne) {
-          const building = this.collisions.resolve(previous, this.vehicle.position, this.vehicle.heading, 1, this.altitude);
+          const clearance = this.isTank() ? Math.max(this.altitude, (this.map.groundAt(previous, this.altitude) ?? this.altitude) + TANK_STEP_HEIGHT)
+            : this.altitude + (dino ? DINO_STEP_HEIGHT : 0);
+          const building = this.collisions.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, clearance);
           // how hard the wall hit: the speed it took off our step (m/s); a head-on hit at speed
           // often comes back as a slide along the wall, so both cases are measured the same way
           const wanted = this.vehicle.position as [number, number];
@@ -2100,7 +2191,7 @@ export class GameEngine {
             // either end of the step on the deck → water must not wall or drown us
             const elevated = this.ground.onBridgeDeck(this.vehicle.position, this.altitude)
               || this.ground.onBridgeDeck(previous, this.altitude);
-            const hit = this.water.resolve(previous, this.vehicle.position, this.vehicle.heading, 1, elevated);
+            const hit = this.water.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, elevated);
             this.vehicle.position = hit.position;
             if (hit.stopped) {
               this.vehicle.speed = 0;
@@ -2170,9 +2261,6 @@ export class GameEngine {
       }
       this.map.setMinimumViewDistance(this.isFighter() || this.isSaucer() ? 2400
         : this.board.invasion ? INVASION_VIEW_DISTANCE : this.board.battle ? BATTLE_VIEW_DISTANCE : 0);
-      const chaseDistance = this.isFighter()
-        ? (38 + 22 * this.fighterView) * Math.sqrt(this.distance / cameraConfig.distance)
-        : this.isSpider() ? this.distance * 1.55 : this.distance;
       // north up (compass double-click) until the player turns the view themselves
       if (this.northUp && this.orbit !== 0) {
         this.northUp = false;
@@ -2182,18 +2270,11 @@ export class GameEngine {
       const delta = ((targetBearing - this.bearing + 540) % 360) - 180;
       if (flying || this.northUp || this.settings.follow) this.bearing += delta * (1 - Math.exp(-dt * 5));
       else { this.bearing += this.orbit; this.orbit = 0; }
-      const bearingRad = this.bearing * Math.PI / 180;
       const here = this.renderVehicle.position;
       const drawAltitude = this.isFighter() || this.isSaucer() ? this.flightDrawAltitude ?? this.altitude : this.altitude;
-      const saucerView = this.isSaucer() ? this.saucerViewAt(here, drawAltitude, dt) : null;
-      const zoom = saucerView?.zoom ?? zoomForDistance(chaseDistance, here[1]);
-      const ahead = saucerView ? 0 : lookAheadFor(zoom, here[1]);
-      let center: [number, number] = offsetPosition(here, Math.sin(bearingRad) * ahead, Math.cos(bearingRad) * ahead);
-      let zoomNow = zoom;
       this.fighterLoopView += (Number(flying && this.fighter.looping) - this.fighterLoopView) * (1 - Math.exp(-dt * 9));
-      const flightPitch = 77 + fighterCameraPitch(this.modelPitch) * 14 * (1 - this.fighterLoopView);
-      let pitchNow = saucerView?.pitch ?? this.pitch + (flightPitch - this.pitch) * this.fighterView;
-      let bearingNow = this.bearing;
+      const chase = this.chaseViewAt(here, drawAltitude, dt);
+      let { center, zoom: zoomNow, pitch: pitchNow, bearing: bearingNow } = chase;
       // map view from above: blend in, then free pan/zoom; blend out from where you were looking
       const step = dt / 1.2;
       this.overview = this.overviewTarget > this.overview ? Math.min(this.overviewTarget, this.overview + step) : Math.max(this.overviewTarget, this.overview - step);
@@ -2251,9 +2332,17 @@ export class GameEngine {
         center = offsetPosition(center, (Math.random() - 0.5) * 0.5 * k, (Math.random() - 0.5) * 0.5 * k) as [number, number];
         this.shake *= Math.exp(-dt * 5);
       } else this.shake = 0;
-      const cameraElevation = saucerView
-        ? saucerView.elevation + (drawAltitude - saucerView.elevation) * this.overview
-        : drawAltitude;
+      if (this.overview < 0.05 && this.isDino()) {
+        const rumble = this.combatLayer?.dinoRoarShake() ?? 0;
+        if (rumble > 0) {
+          const angle = bearingNow * Math.PI / 180;
+          const sideways = rumble * 0.19 * Math.sin(now * 0.049);
+          pitchNow += rumble * 0.08 * Math.sin(now * 0.063);
+          bearingNow += rumble * (0.28 * Math.sin(now * 0.038) + 0.09 * Math.sin(now * 0.075));
+          center = offsetPosition(center, Math.cos(angle) * sideways, -Math.sin(angle) * sideways);
+        }
+      }
+      const cameraElevation = chase.elevation + (drawAltitude - chase.elevation) * this.overview;
       this.map.jumpTo({ center, zoom: zoomNow, pitch: pitchNow, bearing: bearingNow, elevation: cameraElevation });
       this.map.setFocusCar(this.renderVehicle.position, drawAltitude, this.renderVehicle.heading, this.modelPitch, this.combatLayer?.mechLamps() ?? undefined);
       this.updateAim();

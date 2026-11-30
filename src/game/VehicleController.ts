@@ -1,7 +1,7 @@
 export type Position = [number, number];
 const radius = 6378137;
 export function offsetPosition(origin: Position, east: number, north: number): Position { return [origin[0]+east/(radius*Math.cos(origin[1]*Math.PI/180))*180/Math.PI, origin[1]+north/radius*180/Math.PI]; }
-export type VehicleBody = { position: Position; heading: number; speed: number; length: number };
+export type VehicleBody = { position: Position; heading: number; speed: number; length: number; width?: number };
 /** Long vehicles grow in length, not proportionally in width. */
 export function vehicleWidth(length: number) { return Math.min(2.6, Math.max(1.6, length * 0.45)); }
 
@@ -32,8 +32,8 @@ export function resolveVehicleCollision(a: VehicleBody, b: VehicleBody, scale = 
   const axes = [forwardA, rightA, forwardB, rightB];
   const halfLengthA = a.length * scale * 0.5;
   const halfLengthB = b.length * scale * 0.5;
-  const halfWidthA = vehicleWidth(a.length) * scale * 0.5;
-  const halfWidthB = vehicleWidth(b.length) * scale * 0.5;
+  const halfWidthA = (a.width ?? vehicleWidth(a.length)) * scale * 0.5;
+  const halfWidthB = (b.width ?? vehicleWidth(b.length)) * scale * 0.5;
   let minimumOverlap = Infinity;
   let collisionAxis: [number, number] | null = null;
 
@@ -119,7 +119,7 @@ export class VehicleController {
    * `air`: up off the ground (the jets lifted it). On the jets or in the air A/D slide it
    * sideways (a strafe); just walking they turn it.
    */
-  walk(dt:number, keys:Set<string>, pace:number, turnRate:number, jet=1, thrust=0, air=false) {
+  walk(dt:number, keys:Set<string>, pace:number, turnRate:number, jet=1, thrust=0, air=false, paceResponse=0) {
     const forward=Number(keys.has('KeyW'))-Number(keys.has('KeyS'));
     const jets=keys.has('Space') && thrust>0;
     const up=jets && forward<=0;
@@ -130,7 +130,11 @@ export class VehicleController {
     else if(jets) this.speed=Math.min(pace*jet, Math.max(this.speed, forward>0?pace:0)+thrust*dt);
     else if(this.speed>pace && forward>0) this.speed=Math.max(pace, this.speed-thrust*1.4*dt);
     else if(forward<=0 && this.speed>pace) this.speed=Math.max(0, this.speed-thrust*1.4*dt);
-    else this.speed=forward>0 ? pace : forward<0 ? -pace*0.5 : 0;
+    else {
+      const goal = forward > 0 ? pace : forward < 0 ? -pace * 0.5 : 0;
+      this.speed = paceResponse > 0 ? goal + (this.speed - goal) * Math.exp(-dt * paceResponse) : goal;
+      if (goal === 0 && Math.abs(this.speed) < 0.06) this.speed = 0;
+    }
     const steer=Number(keys.has('KeyD'))-Number(keys.has('KeyA'));
     const sideways=jets || air;
     if(!sideways) this.heading+=steer*turnRate*(this.speed>pace*1.2?0.55:1)*dt;
@@ -138,10 +142,33 @@ export class VehicleController {
     if(Math.abs(this.strafe)<0.01) this.strafe=0;
     this.slip=0; this.launch=0; this.clutched=false; this.throttle=0;
     this.revs+=((jets?0.95:this.speed===0?0.08:0.4)-this.revs)*(1-Math.exp(-dt*6));
-    const move=this.speed*dt, side=this.strafe*dt; this.distance+=Math.hypot(move, side);
-    const fe=Math.sin(this.heading), fn=Math.cos(this.heading);
+    this.travelOnFoot(dt);
+  }
+
+  /** Holding a direction drives the leap horizontally. Releasing it brakes in the air. */
+  leap(dt: number, keys: ReadonlySet<string>, pace: number, takeoff: boolean, remaining: number) {
+    const forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
+    const right = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
+    const direction = Math.hypot(forward, right);
+    const targetPace = pace / Math.max(1, direction);
+    const blend = takeoff ? 1 : 1 - Math.exp(-dt * (direction > 0 ? 3.75 : 11.25));
+    this.speed += (forward * targetPace - this.speed) * blend;
+    this.strafe += (right * targetPace - this.strafe) * blend;
+    const travel = Math.hypot(this.speed, this.strafe) * dt;
+    if (travel > remaining) {
+      const fraction = remaining / travel;
+      this.speed *= fraction;
+      this.strafe *= fraction;
+    }
+    this.travelOnFoot(dt);
+  }
+
+  private travelOnFoot(dt: number) {
+    const move = this.speed * dt, side = this.strafe * dt;
+    this.distance += Math.hypot(move, side);
+    const fe = Math.sin(this.heading), fn = Math.cos(this.heading);
     // forward along the heading, sideways to its right
-    this.position=offsetPosition(this.position,fe*move+fn*side,fn*move-fe*side);
+    this.position = offsetPosition(this.position, fe * move + fn * side, fn * move - fe * side);
   }
   driveTracks(dt: number, keys: ReadonlySet<string>, topSpeed: number, acceleration: number) {
     const drive = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));

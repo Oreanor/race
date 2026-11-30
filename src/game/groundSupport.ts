@@ -1,4 +1,13 @@
+import { vehicleWidth } from './VehicleController.ts';
+
 export type GroundSample = { along: number; side: number; height: number };
+
+/** The compressed roof rises gently from the ends and sides as a track rolls over it. */
+export function tankWreckRise(along: number, side: number, length: number) {
+  const inset = Math.min(length * 0.5 + 0.25 - Math.abs(along), vehicleWidth(length) * 0.5 + 0.25 - Math.abs(side));
+  const t = Math.max(0, Math.min(1, inset / 0.78));
+  return 0.78 * t * t * (3 - 2 * t);
+}
 
 /** Losing a large support drop is a fall even at rest or at walking speed. */
 export function leavesSupport(altitude: number, ground: number, velocity: number, dt: number, speed: number, ramp: boolean) {

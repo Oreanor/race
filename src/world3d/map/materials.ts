@@ -342,6 +342,7 @@ export function roadMaterial(u: BaseUniforms, track = false) {
       ${DETAIL}
       varying vec3 vColor;
       varying vec3 vWorld;
+      uniform float uFlightDetail;
       #ifdef TRACK
         uniform sampler2D uTrack;
         varying vec2 vTrack;
@@ -353,6 +354,11 @@ export function roadMaterial(u: BaseUniforms, track = false) {
           gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(bed) * light, vWorld), 1.0));
           return;
         #endif
+        float aerial = min(1.0, uFlightDetail * 1.25) * smoothstep(280.0, 720.0, distance(vWorld, uCameraPos));
+        if (aerial > 0.99) {
+          gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * 0.98 * light, vWorld), 1.0));
+          return;
+        }
         // asphalt is worn unevenly: broad lighter and darker stretches, and darker patched spots
         vec2 wa = anchored(vWorld.xz);
         float wear = 0.94 + 0.1 * vnoise(wa * 0.08) + 0.04 * vnoise(wa * 0.9);
@@ -366,7 +372,7 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         float green = smoothstep(0.02, 0.1, vColor.g - max(vColor.r, vColor.b));
         vec4 grain = groundGrain(vWorld);
         float detail = 1.0 + grain.a * asphalt * 0.7 + grain.r * green * 0.6;
-        gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * (wear - mend) * detail * light, vWorld), 1.0));
+        gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * mix((wear - mend) * detail, 0.98, aerial) * light, vWorld), 1.0));
       }
     `,
     polygonOffset: true,

@@ -1,5 +1,5 @@
 import { MARKER_PIN_METERS, nameIndicator } from './hud/indicators.ts';
-import { type Car } from '@/config/vehicle.config';
+import { isWheeledCar, type Car } from '@/config/vehicle.config';
 import { VehicleController, bumpDamage, vehicleImpact, resolveVehicleCollision, offsetPosition, type Position } from './VehicleController.ts';
 import { PLAYER_MARKER_COLOR } from './net/NetPlayers.ts';
 import { HealthMeters, type Meter } from './hud/HealthMeters.ts';
@@ -7,7 +7,7 @@ import { PLAYER_HP } from '@/net/protocol';
 import { type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
 import { metersBetween } from './meters.ts';
-import { MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, mechShotInterval, resolveLoadout } from './mech/MechSpec.ts';
+import { DINO_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, TANK_ID, mechShotInterval, resolveLoadout } from './mech/MechSpec.ts';
 import { FIGHTER_ID } from './Fighter.ts';
 import { UFO_ID } from './events/Invasion.ts';
 import { Wanted } from './events/Wanted.ts';
@@ -67,6 +67,12 @@ export class Combat {
   }
 
   resolveVehicleContacts(now: number) {
+    const { vehicle, combatLayer } = this.game;
+    if (this.game.car.id === TANK_ID && !this.game.ground.airborne && !this.game.ground.plunge && Math.abs(vehicle.speed) > 0.5
+      && combatLayer?.tankRunOver(vehicle.position, vehicle.heading, vehicle.speed, this.game.altitude)) {
+      vehicle.speed *= 0.78;
+      this.game.ground.wheelTargets.ready = false;
+    }
     // movers vs movers + movers vs parked — never parked×parked (O(n²) waste on kerb props)
     type Body = { id: string; controller: VehicleController; car: Car };
     const haulId = this.game.hauler.haul?.id;
@@ -89,6 +95,8 @@ export class Combat {
     };
 
     const pair = (a: Body, b: Body) => {
+      // Road cars meet the dinosaur's feet in the rig, without pushing its body away first.
+      if (a.id === 'player' && a.car.id === DINO_ID && isWheeledCar(b.car.id)) return;
       // cheap reject before SAT — most parked cars are hundreds of metres away
       const reach = (a.car.length + b.car.length) * 0.85;
       if (metersBetween(a.controller.position, b.controller.position) > reach) return;

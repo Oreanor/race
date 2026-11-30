@@ -41,6 +41,7 @@ type Rocket = {
   altitude: number;
   mesh: THREE.Group;
   exhaust?: THREE.Mesh;
+  fireball?: boolean;
 };
 
 /**
@@ -107,12 +108,26 @@ function aircraftExhaust() {
   return stream;
 }
 
+function fireballMesh() {
+  const group = new THREE.Group();
+  const sphere = new THREE.SphereGeometry(1, 14, 10);
+  const core = new THREE.Mesh(sphere, new THREE.MeshBasicMaterial({ color: new THREE.Color(3.0, 1.14, 0.17) }));
+  const glow = new THREE.Mesh(sphere.clone(), new THREE.MeshBasicMaterial({
+    color: '#ff600e', opacity: 0.44, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+  }));
+  core.scale.setScalar(0.48);
+  glow.scale.setScalar(0.73);
+  group.add(core, glow);
+  return group;
+}
+
 /** The mech's rockets in flight. */
 export class Rockets {
   private flying: Rocket[] = [];
   /** frames flown, to share the smoke out (each rocket puffs every other frame) */
   private frame = 0;
   private pool: THREE.Group[] = [];
+  private firePool: THREE.Group[] = [];
   private scene: THREE.Scene;
 
   constructor(scene: THREE.Scene) {
@@ -166,6 +181,21 @@ export class Rockets {
     });
   }
 
+  launchFireball(from: Position, altitude: number, direction: Enu, now: number, warhead: ShouldersPart) {
+    const mesh = this.firePool.pop() ?? fireballMesh();
+    if (!mesh.parent) this.scene.add(mesh);
+    mesh.visible = false;
+    const range = 145;
+    const end = offsetPosition(from, direction.e * range, direction.n * range);
+    const zero = { e: 0, n: 0, u: 0 };
+    this.flying.push({
+      fireball: true, origin: from, originAlt: altitude, c1: zero, c2: zero, apex: zero, climb: 0,
+      dive: direction, reach: range, along: 0, speed: 95, topSpeed: 95,
+      target: { position: end, altitude: altitude + direction.u * range }, warhead, born: now,
+      position: from, altitude, mesh,
+    });
+  }
+
   /** Fly them all a frame, each down the path laid out when it left the tube. */
   update(dt: number, now: number, here: Position, heading: number, carAlt: number, world: RocketWorld, fx: WorldParticles) {
     if (!this.flying.length) return;
@@ -198,17 +228,22 @@ export class Rockets {
       const dir = moved > 1e-4 ? { e: move.e / moved, n: move.n / moved, u: move.u / moved } : r.dive;
       // what it meets on the way: a wall, a car, the ground; else its target, or it runs out
       let burst: { at: Position; altitude: number; on: 'ground' | 'wall' | 'car' | 'air' } | null = null;
-      const armed = now - r.born > ARM_MS;
+      const armed = r.fireball || now - r.born > ARM_MS;
       const wall = armed && moved > 0.01 ? world.wall(from, fromAlt, next, nextAlt) : null;
       if (wall) burst = { at: wall.point, altitude: wall.altitude, on: 'wall' };
       if (!burst && armed) {
         for (const car of cars) {
-          const off = eastNorth(next, car.position);
-          const hit = car.ufo ? ufoHullDistance(off.east, off.north, nextAlt - car.altitude) <= 0
-            : car.radius != null ? Math.hypot(off.east, off.north, nextAlt - car.altitude) <= car.radius
-            : Math.hypot(off.east, off.north) < CAR_RADIUS && nextAlt > car.altitude - 0.3 && nextAlt < car.altitude + 2.4;
+          const off = eastNorth(from, car.position);
+          const centerAlt = car.altitude + (car.ufo || car.radius != null ? 0 : 1);
+          const t = r.fireball && moved > 0.001
+            ? THREE.MathUtils.clamp((dir.e * off.east + dir.n * off.north + dir.u * (centerAlt - fromAlt)) / moved, 0, 1) : 1;
+          const he = off.east - move.e * t, hn = off.north - move.n * t;
+          const hitAlt = fromAlt + move.u * t;
+          const hit = car.ufo ? ufoHullDistance(he, hn, hitAlt - car.altitude) <= 0
+            : car.radius != null ? Math.hypot(he, hn, hitAlt - car.altitude) <= car.radius
+            : Math.hypot(he, hn) < CAR_RADIUS && hitAlt > car.altitude - 0.3 && hitAlt < car.altitude + 2.4;
           if (hit) {
-            burst = { at: next, altitude: nextAlt, on: 'car' };
+            burst = { at: t === 1 ? next : offsetPosition(from, move.e * t, move.n * t), altitude: hitAlt, on: 'car' };
             break;
           }
         }
@@ -219,13 +254,19 @@ export class Rockets {
       }
       if (!burst && arrived) {
         const ground = world.ground(r.target.position, r.target.altitude);
+        if (r.fireball) {
+          r.mesh.visible = false;
+          this.firePool.push(r.mesh);
+          this.flying.splice(i, 1);
+          continue;
+        }
         burst = { at: r.target.position, altitude: r.target.altitude, on: r.target.wall ? 'wall' : ground != null && Math.abs(ground - r.target.altitude) < 0.6 ? 'ground' : 'air' };
       }
       if (!burst && now - r.born > LIFE_MS) burst = { at: next, altitude: nextAlt, on: 'air' };
       if (burst) {
         world.explode(burst.at, burst.altitude, burst.on, r.warhead, { position: from, altitude: fromAlt });
         r.mesh.visible = false;
-        this.pool.push(r.mesh);
+        (r.fireball ? this.firePool : this.pool).push(r.mesh);
         this.flying.splice(i, 1);
         continue;
       }
@@ -237,8 +278,9 @@ export class Rockets {
       const tail: Enu = { e: o.east - dir.e * tailBack, n: o.north - dir.n * tailBack, u: r.altitude - carAlt - dir.u * tailBack };
       if (r.exhaust) r.exhaust.scale.z = Math.max(0.04, Math.min(1, age * 6));
       fx.altitude = carAlt;
-      fx.rocketTrail(here, tail, dir, now, (this.frame + i) % 2 === 0);
+      fx.rocketTrail(here, tail, dir, now, !r.fireball && (this.frame + i) % 2 === 0);
       // its model in the layer's frame, nose along the flight
+      r.mesh.visible = true;
       r.mesh.position.set(o.north * sin - o.east * cos, r.altitude - carAlt, o.north * cos + o.east * sin);
       const local = new THREE.Vector3(dir.n * sin - dir.e * cos, dir.u, dir.n * cos + dir.e * sin);
       r.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), local.normalize());
@@ -246,9 +288,9 @@ export class Rockets {
   }
 
   dispose() {
-    for (const r of this.flying) this.pool.push(r.mesh);
+    for (const r of this.flying) (r.fireball ? this.firePool : this.pool).push(r.mesh);
     this.flying = [];
-    for (const mesh of this.pool) {
+    for (const mesh of [...this.pool, ...this.firePool]) {
       this.scene.remove(mesh);
       mesh.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
@@ -257,5 +299,6 @@ export class Rockets {
       });
     }
     this.pool = [];
+    this.firePool = [];
   }
 }

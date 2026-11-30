@@ -13,7 +13,7 @@ import { SkyBodies } from './sky.ts';
 import { LensFlare } from './LensFlare.ts';
 import { skyDirection } from '../astro.ts';
 import { PAINTED_SKINS, SKIN_DATA, type Skin, type SkinId } from '../buildings/skins.ts';
-import { eastNorth, METERS_PER_DEGREE } from '@/game/meters';
+import { eastNorth, metersBetween, METERS_PER_DEGREE } from '@/game/meters';
 import { fighterHitRay } from '@/game/Fighter';
 import { intersectUfo, UFO_ID, type UfoPose } from '@/game/events/Invasion';
 import type { PerfMonitor } from '../perf/PerfMonitor.ts';
@@ -556,6 +556,11 @@ export class ThreeMap {
   }
   /** how dark it is now: 0 day … 1 night */
   nightLevel() { return this.lighting?.night ?? 0; }
+  shadowSun() {
+    const sun = this.lighting?.sunPos;
+    return sun && sun.altitude > 0.06 ? skyDirection(sun) : null;
+  }
+  isDark() { return this.nightLevel() >= 0.45; }
   /** metres from the camera to the point it looks at (the car while driving): where we 'hear' from */
   cameraRange() { this.camera.update(); return this.camera.cameraToCenterDistance / Math.max(1e-9, this.camera.pixelsPerMeter); }
   getCenter() { const [lng, lat] = this.camera.state.center; return { lng, lat }; }
@@ -654,7 +659,7 @@ export class ThreeMap {
       [from[0] + (to[0] - from[0]) * stop, from[1] + (to[1] - from[1]) * stop], fromAlt + (toAlt - fromAlt) * stop, false);
     if (wall) return { point: wall.point, altitude: wall.altitude, wall: true };
     if (ground) return { point: ground.point, altitude: ground.altitude, wall: false };
-    if (airReach != null || aimDistance != null) return { point: to, altitude: toAlt, wall: false, air: true, aircraftId: airReach == null ? undefined : aircraftId };
+    if (airReach != null || aimDistance != null || du > 0) return { point: to, altitude: toAlt, wall: false, air: true, aircraftId: airReach == null ? undefined : aircraftId };
     const g = this.unproject([x, y]);
     const altitude = this.groundAt([g.lng, g.lat]) ?? cam.state.elevation;
     return { point: [g.lng, g.lat], altitude, wall: false };
@@ -665,14 +670,19 @@ export class ThreeMap {
    * Plane unproject misses / returns null on steep near-car aims (the gun needs to pitch
    * below horizontal to hit the kerb).
    */
-  private pickGround(from: [number, number], fromAlt: number, to: [number, number], toAlt: number): { point: [number, number]; altitude: number; t: number } | null {
+  pickGround(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, includeWater = false): { point: [number, number]; altitude: number; t: number } | null {
+    const surface = (point: [number, number]) => {
+      const ground = this.groundAt(point);
+      const water = includeWater ? this.waterLevelAt(point) : null;
+      return water == null ? ground : Math.max(ground ?? -Infinity, water);
+    };
     let prevAlt = fromAlt;
-    let prevG = this.groundAt(from);
+    let prevG = surface(from);
     for (let i = 1; i <= 24; i++) {
       const t = i / 24;
       const p: [number, number] = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
       const rayAlt = fromAlt + (toAlt - fromAlt) * t;
-      const g = this.groundAt(p);
+      const g = surface(p);
       if (g == null) { prevAlt = rayAlt; prevG = g; continue; }
       const above = prevG == null || prevAlt >= prevG - 0.4;
       const below = rayAlt <= g + 0.15;
@@ -684,7 +694,7 @@ export class ThreeMap {
           (from[0] + (to[0] - from[0]) * ((i - 1) / 24)) * (1 - u) + p[0] * u,
           (from[1] + (to[1] - from[1]) * ((i - 1) / 24)) * (1 - u) + p[1] * u,
         ];
-        const alt = this.groundAt(hit) ?? g;
+        const alt = surface(hit) ?? g;
         return { point: hit, altitude: alt, t: (i - 1 + u) / 24 };
       }
       prevAlt = rayAlt;
@@ -722,7 +732,7 @@ export class ThreeMap {
   }
 
   /** First building hit along a shot (like CityBuildings.shoot); `mark` leaves a bullet hole, `holeScale` times the usual size. */
-  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1, scorch = 0): { point: [number, number]; altitude: number; glass?: boolean } | null {
+  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1, scorch = 0): { point: [number, number]; altitude: number; glass?: boolean; normal?: [number, number, number] } | null {
     const exaggeration = this.exaggeration;
     const hit = this.world.raycastBuildings(from, fromAlt, to, toAlt, exaggeration);
     // a tree or street lamp in front of the wall takes the bullet and goes down
@@ -750,7 +760,7 @@ export class ThreeMap {
     }
     if (hit && mark) this.addHole(hit.point, hit.altitude, hit.normal, holeScale);
     if (hit && mark && scorch > 0) this.addScorch(hit.point, hit.altitude, hit.normal, scorch);
-    return hit ? { point: hit.point, altitude: hit.altitude } : null;
+    return hit;
   }
 
   /**
@@ -832,7 +842,17 @@ export class ThreeMap {
     if (scorch > 0) this.addScorch(point, altitude + 0.04, [0, 1, 0], scorch);
   }
 
-  /** A rocket's soot stain, `size` m across, on a wall or the ground. */
+  /** A soot stain on a wall, roof or the pavement. */
+  markFlameScorch(at: LngLat, altitude: number, normal: [number, number, number], size: number) {
+    if (this.scorches.some(s => Math.abs(s.altitude - altitude) < size * 0.24
+      && s.normal[0] * normal[0] + s.normal[1] * normal[1] + s.normal[2] * normal[2] > 0.85
+      && s.size > size * 0.7
+      && Math.abs(s.at[0] - at[0]) < 0.001 && Math.abs(s.at[1] - at[1]) < 0.001
+      && metersBetween(at, s.at) < size * 0.24)) return;
+    this.addScorch(at, altitude, normal, size);
+  }
+
+  /** A soot stain `size` m across, on a wall or the ground. */
   private addScorch(at: [number, number], altitude: number, normal: [number, number, number], size: number) {
     this.scorches.push({ at: [...at], altitude, normal, size: size * (0.85 + Math.random() * 0.3), spin: Math.random() * Math.PI * 2 });
     if (this.scorches.length > MAX_SCORCHES) this.scorches.shift();
@@ -1264,8 +1284,12 @@ export class ThreeMap {
     const perMeter = mercatorPerMeter(this.origin.lat);
     const eye = cam.cameraMercator;
     this.uniforms.uCameraPos.value.set((eye.x - this.origin.x01) / perMeter, eye.z / perMeter, (eye.y - this.origin.y01) / perMeter);
-    // M-map / high cam: flora LOD is invisible under the pitch — skip the tile walk
-    this.world.updateFloraDetail(this.uniforms.uCameraPos.value, above);
+    const focus = this.focusCar;
+    const terrain = !mapView && this.flightView > 0.03 && focus ? this.groundAt(focus.at, null) : null;
+    const flightHeight = terrain != null && focus ? Math.max(0, focus.altitude - terrain) : 0;
+    const flightDetail = THREE.MathUtils.smoothstep(flightHeight, 60, 240) * THREE.MathUtils.smoothstep(this.flightView, 0.03, 0.60);
+    this.uniforms.uFlightDetail.value = flightDetail;
+    this.world.updateFloraDetail(this.uniforms.uCameraPos.value, Math.max(above, flightHeight), flightDetail);
     this.placeLamps();
     this.updateLighting(eye, perMeter);
     this.updateFlare(eye, perMeter);
@@ -1447,8 +1471,11 @@ export class ThreeMap {
       this.lightClock = now;
       const [lng, lat] = this.camera.state.center;
       const date = this.shownTime(lat, lng);
+      const wasDark = this.isDark();
       this.lighting = computeLighting(date, lat, lng);
       const l = this.lighting;
+      const dark = this.isDark();
+      if (wasDark !== dark) this.emit('darknesschange', { dark });
       const u = this.uniforms;
       u.uSun.value.copy(l.dir);
       u.uSunColor.value.copy(l.sun);

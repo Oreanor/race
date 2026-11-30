@@ -10,8 +10,6 @@ import { LocalityWatch } from '@/game/locality';
 import { healthColor } from '@/game/health';
 import { GameEngine } from '@/game/GameEngine';
 import { UFO_ID } from '@/game/events/Invasion';
-import { SPIDER_ID, SPIDER_PAINT } from '@/game/Spider';
-import { TANK_ID, TANK_PAINT } from '@/game/mech/MechSpec';
 import type { BountyOffer, DealerOffer, EventOffer, EventResult, FuelHud, HudParticipant, PlayerCarry, BankOffer, RideOffer, ServiceOffer, Settings, Theme, TravelOffer } from '@/game/offers';
 import { EVACUATION_COST } from '@/game/Fuel';
 import { loadSave, wipeProgress, writeSave, type GameSave } from '@/game/save';
@@ -39,8 +37,6 @@ const introCars = [...cars].sort((a, b) => carPrice(a) - carPrice(b));
 /** Saved mid-drive progress, ignored when the URL pins a test spot. */
 /** settings other than theme and language (they keep their own keys) */
 const SETTINGS_STORE = 'cityRider.settings';
-const PAINT_DEFAULTS: Record<string, string> = { [SPIDER_ID]: SPIDER_PAINT, [TANK_ID]: TANK_PAINT };
-const paintStore = (id: string) => id === SPIDER_ID ? 'cityRider.spiderPaint' : 'cityRider.tankPaint';
 
 function bootSave(): GameSave | null {
   if (typeof window === 'undefined') return null;
@@ -252,22 +248,73 @@ export default function Game() {
     }
     return cheapestCarIndex();
   });
-  const [armorPaint, setArmorPaint] = useState(PAINT_DEFAULTS);
-  useEffect(() => {
-    try {
-      const paints = { ...PAINT_DEFAULTS };
-      for (const id of Object.keys(paints)) {
-        const color = localStorage.getItem(paintStore(id));
-        if (color && /^#[\da-f]{6}$/i.test(color)) paints[id] = color;
-      }
-      setArmorPaint(paints);
-    } catch { /* storage can be unavailable */ }
-  }, []);
   const selectedCar = introCars[car];
-  const selectedPaint = armorPaint[selectedCar.id];
   const [driving, setDriving] = useState(false);
   const [approaching, setApproaching] = useState(false);
   const [booted, setBooted] = useState(false);
+  const [darkMap, setDarkMap] = useState(false);
+  const loadingWheel = useRef<SVGSVGElement>(null);
+  const loadingLogo = useRef<HTMLAnchorElement>(null);
+  const wheelMotion = useRef<Animation | null>(null);
+  const logoMotion = useRef<Animation | null>(null);
+  useEffect(() => {
+    const wheel = loadingWheel.current;
+    const logo = loadingLogo.current;
+    const wheelPose = booted && wheel && wheelMotion.current ? getComputedStyle(wheel).transform : null;
+    const logoPose = booted && logo && logoMotion.current ? getComputedStyle(logo).transform : null;
+    wheelMotion.current?.cancel();
+    logoMotion.current?.cancel();
+    wheelMotion.current = null;
+    logoMotion.current = null;
+    if (driving || !wheel || !logo || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const steeringEase = 'cubic-bezier(.37, 0, .63, 1)';
+    if (!booted) {
+      const turns = [{ angle: 0, time: 0 }, { angle: 0, time: 550 }];
+      let time = 550;
+      for (let i = 0; i < 10; i++) {
+        const maneuver = Math.random();
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const strength = Math.random();
+        const angle = side * (maneuver < 0.55 ? 38 + 92 * strength : maneuver < 0.86 ? 145 + 105 * strength : 270 + 90 * strength);
+        const steps = maneuver < 0.55 ? [angle, angle * 0.78, 0]
+          : maneuver < 0.86 ? [angle, angle * 0.42, 0] : [angle, angle * 0.73, -angle * 0.08, 0];
+        const start = time;
+        for (const next of steps) {
+          time += 170 + Math.abs(next - turns[turns.length - 1].angle) / 0.55;
+          turns.push({ angle: next, time });
+        }
+        time += 1.3 * (time - start) + 200 + 330 * Math.random();
+        turns.push({ angle: 0, time });
+      }
+      wheelMotion.current = wheel.animate(turns.map(({ angle, time: at }) => ({
+        transform: `rotate(${angle - 10}deg)`, offset: at / time, easing: steeringEase,
+      })), { duration: time, iterations: Infinity });
+      logoMotion.current = logo.animate([
+        { transform: 'translateY(0)', offset: 0 },
+        { transform: 'translateY(0)', offset: 0.30 },
+        { transform: 'translateY(-2px)', offset: 0.49 },
+        { transform: 'translateY(1px)', offset: 0.68 },
+        { transform: 'translateY(0)', offset: 0.89 },
+        { transform: 'translateY(0)', offset: 1 },
+      ].map(frame => ({ ...frame, easing: steeringEase })), { duration: 3600, iterations: Infinity });
+    } else {
+      const settle = { duration: 390, easing: 'cubic-bezier(.2, .6, .3, 1)' };
+      if (wheelPose && wheelPose !== 'none') {
+        const orientation = new DOMMatrixReadOnly(wheelPose);
+        const angle = Math.atan2(orientation.b, orientation.a) * 180 / Math.PI;
+        const delta = ((angle + 190) % 360 + 360) % 360 - 180;
+        wheelMotion.current = wheel.animate([{ transform: `rotate(${delta - 10}deg)` }, { transform: 'rotate(-10deg)' }], settle);
+      }
+      if (logoPose && logoPose !== 'none') {
+        const y = new DOMMatrixReadOnly(logoPose).m42;
+        logoMotion.current = logo.animate([{ transform: `translateY(${y}px)` }, { transform: 'translateY(0)' }], settle);
+      }
+    }
+  }, [booted, driving]);
+  useEffect(() => () => {
+    wheelMotion.current?.cancel();
+    logoMotion.current?.cancel();
+  }, []);
   /** after status fades: logo may rise */
   const [brandRising, setBrandRising] = useState(false);
   /** after logo settles: plaque fades in under the logo */
@@ -446,6 +493,7 @@ export default function Game() {
     setStatus(t('loading.city'));
     setApproaching(false);
     setBooted(false);
+    setDarkMap(false);
     setBrandRising(false);
     setIntroIn(false);
     let game: GameEngine | undefined;
@@ -460,7 +508,7 @@ export default function Game() {
       game = new GameEngine(
         host.current!,
         place,
-        selectedPaint ? { ...selectedCar, color: selectedPaint } : selectedCar,
+        selectedCar,
         settings,
         (s, _d, frames, drivers) => {
           const shown = Math.round(Math.abs(s));
@@ -542,6 +590,8 @@ export default function Game() {
       );
       carryRef.current = null;
       const live = game;
+      setDarkMap(live.map.isDark());
+      live.map.on('darknesschange', event => setDarkMap(event.dark === true));
       live.places.setMapLabelFilters(mapLabels);
       live.onApproach = (active) => setApproaching(active);
       live.onBoot = (ready) => {
@@ -624,8 +674,8 @@ export default function Game() {
   }, [place]);
 
   useEffect(() => {
-    engine.current?.setCar(selectedPaint ? { ...selectedCar, color: selectedPaint } : selectedCar);
-  }, [selectedCar, selectedPaint]);
+    engine.current?.setCar(selectedCar);
+  }, [selectedCar]);
 
   // City search
   useEffect(() => {
@@ -924,12 +974,12 @@ export default function Game() {
       </div>
       {perfOn && <PerfOverlay mode={t('settings.stats')} perf={perf} bench={bench} onBench={runBench} />}
       {!driving && (
-        <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}`}>
+        <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>
           <div className="map-loader-bg" aria-hidden={brandRising} />
           <div className="brand-stage-stack">
-            <a className="brand stage-brand" href="/" aria-label="City Rider">
+            <a ref={loadingLogo} className="brand stage-brand" href="/" aria-label="City Rider">
               <span className="brand-icon" aria-hidden="true">
-                <svg viewBox="0 0 64 64" fill="none" focusable="false">
+                <svg ref={loadingWheel} viewBox="0 0 64 64" fill="none" focusable="false">
                   <path fillRule="evenodd" d="M6 28h9c7 0 9-6 17-6s10 6 17 6h9v8h-9c-8 0-13 5-13 13v9h-8v-9c0-8-5-13-13-13H6ZM32 26a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z" fill="currentColor" />
                   <circle cx="32" cy="32" r="27" stroke="currentColor" strokeWidth="6.5" />
                 </svg>
@@ -966,16 +1016,7 @@ export default function Game() {
                             engine.current?.joinNetwork(value.trim() || defaultName);
                           }}
                         />
-                        <CarCarousel index={car} onIndex={setCar} cars={introCars} badge={ownsStarter ? t('intro.owned') : ''}
-                          paint={selectedPaint}>
-                          {selectedPaint && <label>
-                            {t('car.paint')}{' '}
-                            <input type="color" value={selectedPaint} onChange={(event) => {
-                              const color = event.currentTarget.value;
-                              setArmorPaint(previous => ({ ...previous, [selectedCar.id]: color }));
-                              try { localStorage.setItem(paintStore(selectedCar.id), color); } catch { /* storage can be unavailable */ }
-                            }} />
-                          </label>}
+                        <CarCarousel index={car} onIndex={setCar} cars={introCars} badge={ownsStarter ? t('intro.owned') : ''}>
                           <div className="car-deal">
                             <span>{t('dealer.price')}</span>
                             <strong className={canBuyStarter ? undefined : 'is-broke'}><Price value={starterPrice} /></strong>

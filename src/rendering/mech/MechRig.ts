@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Gait, type GaitBody, type GaitMode } from '@/game/mech/legIK';
-import { standHeight } from '@/game/mech/MechSpec';
+import { DINO_ROAR_SECONDS, standHeight } from '@/game/mech/MechSpec';
 import type { FocusLamps } from '@/world3d/map/ThreeMap';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import { eastNorth } from '../vehicleLayer/geo.ts';
@@ -40,6 +40,7 @@ const scratchM = new THREE.Matrix4();
  */
 export class MechRig {
   readonly model: MechModel;
+  private readonly gaitChassis: MechModel['build']['chassis'];
   private gait: Gait | null = null;
   private anchor: Position | null = null;
   private last: { e: number; n: number } | null = null;
@@ -68,13 +69,50 @@ export class MechRig {
   private lampUp = 5;
   private collapseStart?: { hips: THREE.Vector3; rotation: THREE.Euler; feet: THREE.Vector3[]; footRotation: THREE.Euler[] };
   private trackPose: { at: Position; heading: number } | null = null;
+  private tailHeading: number | null = null;
+  private dinoAimYaw = 0;
+  private dinoAimPitch = 0;
+  private roarTime: number | null = null;
+  canBreathe = false;
+  get roaring() { return this.roarTime != null; }
+  get roarBreathing() { return this.roarTime != null && this.roarTime >= 0.24 && this.roarTime <= 1.8; }
+  get roarShake() {
+    const t = this.roarTime ?? 0;
+    return THREE.MathUtils.smoothstep(t, 0.04, 0.32) * (1 - THREE.MathUtils.smoothstep(t, 1.48, DINO_ROAR_SECONDS));
+  }
+
+  startDinoRoar() {
+    if (!this.model.dino || this.roaring) return false;
+    this.roarTime = 0;
+    this.canBreathe = false;
+    return true;
+  }
 
   constructor(model: MechModel) {
     this.model = model;
+    const c = model.build.chassis;
+    const size = model.root.scale.x;
+    this.gaitChassis = size === 1 || model.tracks ? c : {
+      ...c, thigh: c.thigh * size, shin: c.shin * size, hipWidth: c.hipWidth * size,
+      ankle: c.ankle * size, footLength: c.footLength * size, footWidth: c.footWidth * size,
+      stride: c.stride * size, lift: c.lift * size,
+    };
   }
 
   /** It came down off its jets (`strength` 0…1): the knees give. */
-  land(strength: number) { this.squatSpeed = -0; this.squat = 0; this.squatSpeed = 2.2 + 3 * strength; }
+  land(strength: number) {
+    this.squat = 0;
+    this.squatSpeed = (2.2 + 3 * strength) * (this.model.dino ? 1.28 : 1);
+  }
+
+  plantedFeet() {
+    const { gait, anchor } = this;
+    if (!gait || !anchor || this.mode !== 'walk') return [];
+    return gait.feet.filter(foot => foot.swing == null).map(foot => ({
+      position: offsetPosition(anchor, foot.e, foot.n), heading: foot.yaw, altitude: foot.u,
+      speed: 0, length: this.gaitChassis.footLength, width: this.gaitChassis.footWidth,
+    }));
+  }
 
   /** the guns' kick: arm 0 left, 1 right */
   kick(arm: number) { this.recoil[arm] = 1; }
@@ -142,9 +180,9 @@ export class MechRig {
 
   update(
     dt: number, here: Position, heading: number, carAlt: number, speed: number,
-    groundAt: (point: Position, hint: number) => number | null,
+    groundAt: (point: Position, hint: number, radius?: number) => number | null,
     aim: { position: Position; altitude: number } | null,
-    jets: { boost: number; up: number; night: number; strafe?: number } = { boost: 0, up: 0, night: 0 },
+    jets: { boost: number; up: number; night: number; strafe?: number; breathing?: boolean; crouch?: number; airborne?: boolean } = { boost: 0, up: 0, night: 0 },
   ) {
     const { model } = this;
     if (model.tracks) {
@@ -163,6 +201,7 @@ export class MechRig {
       return;
     }
     const c = model.build.chassis;
+    const size = model.root.scale.x;
     if (!this.anchor) this.anchor = [...here] as Position;
     let at = eastNorth(this.anchor, here);
     if (Math.hypot(at.east, at.north) > REANCHOR_M) {
@@ -173,10 +212,13 @@ export class MechRig {
     }
     const anchor = this.anchor;
     // where the ground is not in yet, the body's own height (never a foot at sea level)
-    const ground = (e: number, n: number) => groundAt(offsetPosition(anchor, e, n), carAlt) ?? carAlt;
+    const soleRadius = model.dino ? this.gaitChassis.footWidth * 0.45 : 0;
+    const ground = (e: number, n: number, sole = true) => groundAt(offsetPosition(anchor, e, n), carAlt, sole ? soleRadius : 0) ?? carAlt;
     // Airborne legs follow the body. On the ground, thrust makes the feet slide.
     const under = groundAt(here, carAlt) ?? carAlt;
-    const mode: GaitMode = carAlt - under > 0.8 ? 'air' : jets.boost > 0.15 || Math.abs(speed) > c.speed * 1.25 ? 'skate' : 'walk';
+    const skating = !model.dino && (jets.boost > 0.15 || Math.abs(speed) > c.speed * 1.25);
+    const airborne = model.dino ? (jets.airborne ?? carAlt - under > 0.8) : jets.airborne || carAlt - under > 0.8;
+    const mode: GaitMode = airborne ? 'air' : skating ? 'skate' : 'walk';
     const de = this.last ? at.east - this.last.e : 0;
     const dn = this.last ? at.north - this.last.n : 0;
     const displacement = Math.hypot(de, dn);
@@ -199,8 +241,8 @@ export class MechRig {
     const pace = Math.hypot(this.motion.e, this.motion.n);
     const scale = mode === 'walk' && pace > c.speed * 1.5 ? c.speed * 1.5 / pace : 1;
     const body: GaitBody = { e: at.east, n: at.north, heading, ve: this.motion.e * scale, vn: this.motion.n * scale };
-    if (!this.gait) this.gait = new Gait(c, body, ground);
-    else if (teleported || (mode === 'walk' && displacement > c.stride)) this.gait.reset(body, ground);
+    if (!this.gait) this.gait = new Gait(this.gaitChassis, body, ground, size);
+    else if (teleported || (mode === 'walk' && displacement > this.gaitChassis.stride)) this.gait.reset(body, ground);
     const gait = this.gait;
     gait.update(dt, body, ground, mode, carAlt);
     this.stomp = null;
@@ -221,9 +263,9 @@ export class MechRig {
     const sin = Math.sin(heading), cos = Math.cos(heading);
     const local = (e: number, n: number, u: number) => {
       const de = e - body.e, dn = n - body.n;
-      return { x: dn * sin - de * cos, y: u - carAlt, z: dn * cos + de * sin };
+      return { x: (dn * sin - de * cos) / size, y: (u - carAlt) / size, z: (dn * cos + de * sin) / size };
     };
-    const hipY = gait.pelvis - carAlt - this.squat;
+    const hipY = (gait.pelvis - carAlt) / size - this.squat - 0.9 * (jets.crouch ?? 0);
     model.pelvis.position.set(0, hipY, 0);
     // a little forward lean on the move, and a sway onto the foot that carries the weight
     // the weight goes over the standing foot as the other one swings (most mid-swing),
@@ -245,7 +287,7 @@ export class MechRig {
       jet.pivot.rotation.z += (side * 0.85 - jet.pivot.rotation.z) * (1 - Math.exp(-dt * 8));
       updateJetFlame(jet, jets.boost);
     }
-    this.lampUp = hipY + 1.4;
+    this.lampUp = (hipY + 1.4) * size;
     // the hip joints ride with the pelvis as it shifts, rolls and leans
     model.pelvis.updateMatrix();
     gait.feet.forEach((foot, i) => {
@@ -258,7 +300,92 @@ export class MechRig {
         wrap(foot.yaw - heading), foot.pitch, foot.roll);
     });
 
-    this.aimWeapons(dt, here, carAlt, heading, aim, jets.night);
+    if (model.dino) {
+      const dino = model.dino;
+      if (this.roarTime != null) {
+        this.roarTime += dt;
+        if (this.roarTime >= DINO_ROAR_SECONDS) this.roarTime = null;
+      }
+      const roarTime = this.roarTime ?? 0;
+      const display = THREE.MathUtils.smoothstep(roarTime, 0, 0.28)
+        * (1 - THREE.MathUtils.smoothstep(roarTime, 1.58, DINO_ROAR_SECONDS));
+      const turn = this.tailHeading == null || teleported ? 0 : wrap(heading - this.tailHeading) / Math.max(0.001, dt);
+      this.tailHeading = heading;
+      let bend = THREE.MathUtils.clamp(-this.sway * 0.19 + turn * 0.10, -0.27, 0.27)
+        + 0.52 * Math.sin(roarTime * 12) * display;
+      for (const segment of dino.tail) {
+        segment.rotation.y += (bend - segment.rotation.y) * (1 - Math.exp(-dt * 8));
+        bend = segment.rotation.y * 0.78;
+      }
+      const base = dino.tail[0];
+      let tailPitch = dino.tailRestPitch;
+      if (mode !== 'air') {
+        const tip = scratch.setFromMatrixPosition(inScene(dino.tailSkid, scratchM, model.root.parent));
+        const at = offsetPosition(here, -tip.x * cos + tip.z * sin, tip.x * sin + tip.z * cos);
+        const surface = groundAt(at, carAlt);
+        if (surface != null) {
+          // The skid is several metres behind the hinge, so small pitch changes take up the height.
+          const lever = Math.max(2, base.position.z * size - tip.z);
+          tailPitch = base.rotation.x + (surface - carAlt + 0.025 - tip.y) / lever;
+        }
+      }
+      tailPitch = THREE.MathUtils.clamp(tailPitch, dino.tailRestPitch - 0.3, dino.tailRestPitch + 0.3);
+      base.rotation.x += (tailPitch - base.rotation.x) * (1 - Math.exp(-dt * 22));
+      const off = aim ? eastNorth(here, aim.position) : null;
+      const target = off && aim ? new THREE.Vector3(off.north * sin - off.east * cos, aim.altitude - carAlt, off.north * cos + off.east * sin) : null;
+      this.aimDino(dt, heading, target, dino, jets.breathing ?? false, display);
+    } else this.aimWeapons(dt, here, carAlt, heading, aim, jets.night);
+  }
+
+  private aimDino(dt: number, heading: number, target: THREE.Vector3 | null, dino: NonNullable<MechModel['dino']>, breathing: boolean, display: number) {
+    const { model } = this;
+    const { neck, head, jaw } = dino;
+    const ease = (current: number, wanted: number, rate: number) => current + (wanted - current) * (1 - Math.exp(-dt * rate));
+    const yaw = target ? Math.atan2(target.x, target.z) : 0;
+    // Keep the same side through small movements around the point directly behind us.
+    const nearestYaw = this.dinoAimYaw + wrap(yaw - this.dinoAimYaw);
+    const wantedYaw = target && Math.abs(nearestYaw) <= Math.PI + 0.28 ? nearestYaw : yaw;
+    const referenceY = (model.pelvis.position.y + (model.cabin.parent?.position.y ?? 0) + neck.position.y + head.position.y) * model.root.scale.y;
+    const rise = target ? target.y - referenceY : 0;
+    const flat = target ? Math.hypot(target.x, target.z) : 0;
+    const pitch = target ? Math.atan2(rise, flat) : 0;
+    this.dinoAimYaw = ease(this.dinoAimYaw, wantedYaw, 7);
+    this.dinoAimPitch = ease(this.dinoAimPitch, pitch, 7);
+
+    // Filter the direction once so all three joints move together. The head solves
+    // the remaining angle from its actual pivot, including the offset of the bent neck.
+    const aimYaw = this.dinoAimYaw, aimPitch = this.dinoAimPitch;
+    const waist = model.cabin.rotation;
+    waist.set(-aimPitch * 0.16, aimYaw * 0.34, 0, 'YXZ');
+    neck.rotation.set(-aimPitch * 0.30, aimYaw * 0.32, 0, 'YXZ');
+    const span = target ? Math.hypot(flat, rise) : 60;
+    const projected = Math.max(3 * model.root.scale.x, span) * Math.cos(aimPitch);
+    const nearHead = new THREE.Vector3(
+      Math.sin(aimYaw) * projected, referenceY + Math.sin(aimPitch) * span, Math.cos(aimYaw) * projected,
+    ).applyMatrix4(inScene(neck, scratchM, model.root.parent).invert()).sub(head.position);
+    const headYaw = Math.atan2(nearHead.x, nearHead.z);
+    const headPitch = Math.atan2(nearHead.y, Math.hypot(nearHead.x, nearHead.z));
+    head.rotation.set(THREE.MathUtils.clamp(-headPitch, -0.80, 1.05), THREE.MathUtils.clamp(headYaw, -1.5, 1.5), 0, 'YXZ');
+    this.canBreathe = !this.roaring && target != null;
+    jaw.rotation.x = ease(jaw.rotation.x, breathing && this.canBreathe ? 0.42 : 0.13, 12);
+    const roarTime = this.roarTime ?? 0;
+    if (display > 0) {
+      const sweep = Math.sin((roarTime - 0.28) * Math.PI * 2 / 1.08);
+      waist.x = THREE.MathUtils.lerp(waist.x, -0.16, display);
+      waist.y = THREE.MathUtils.lerp(waist.y, sweep * 0.10, display);
+      neck.rotation.x = THREE.MathUtils.lerp(neck.rotation.x, -0.13, display);
+      neck.rotation.y = THREE.MathUtils.lerp(neck.rotation.y, sweep * 0.21, display);
+      head.rotation.x = THREE.MathUtils.lerp(head.rotation.x, -0.36 + 0.09 * Math.cos(roarTime * 6), display);
+      head.rotation.y = THREE.MathUtils.lerp(head.rotation.y, sweep * 0.33, display);
+      jaw.rotation.x = Math.max(jaw.rotation.x, (0.83 + Math.sin(roarTime * 24) * 0.035) * display);
+    }
+    for (const [i, claw] of model.arms.entries()) {
+      const beat = Math.sin(roarTime * 14 + i * 2.1);
+      claw.rotation.set(-0.27 + (-0.69 + beat * 0.53) * display, 0, (i === 0 ? 1 : -1) * (0.23 + beat * 0.15) * display);
+    }
+
+    this.cabinHeading = wrap(heading - waist.y);
+    this.lampUp = (model.pelvis.position.y + 2.3) * model.root.scale.y;
   }
 
   private aimWeapons(dt: number, here: Position, carAlt: number, heading: number,
@@ -316,7 +443,8 @@ export class MechRig {
   /** The world's headlights from the cabin's lamps: they turn with it, high up, aimed down the road. */
   lamps(): FocusLamps | null {
     if (this.cabinHeading == null) return null;
-    return { heading: this.cabinHeading, forward: 2.1, up: this.lampUp, dip: 0.3, spread: 1.6 };
+    const size = this.model.dino ? this.model.root.scale.x : 1;
+    return { heading: this.cabinHeading, forward: 2.1 * size, up: this.lampUp, dip: 0.3, spread: 1.6 };
   }
 
   /** A jet's exhaust: where its mouth is, and the way the blast goes (east/north/up). */

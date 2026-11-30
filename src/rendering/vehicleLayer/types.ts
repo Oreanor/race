@@ -34,7 +34,7 @@ export const DROP_MS = 1300;
 
 /** `altitude` / `wall` from map.pickScreen — without them guns aim at the ground plane and hit façades low */
 export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string };
-export type VehicleShotKind = 'gun' | 'water' | 'rocket' | 'launch' | 'laser' | 'flame';
+export type VehicleShotKind = 'gun' | 'water' | 'rocket' | 'launch' | 'laser' | 'roar' | 'fireball';
 
 export type MissionBeaconSpec = {
   id: string;
@@ -55,6 +55,9 @@ export type VehicleSceneLayer = MapLayer & {
   /** what the cursor points at as the camera sees it: the first wall on its ray, else the ground */
   aimTarget: () => { position: Position; altitude: number; wall: boolean } | null;
   setFiring: (firing: boolean) => void;
+  flameIntensity: () => number;
+  dinoPrimaryDown: () => void;
+  dinoPrimaryUp: () => void;
   flashPlayer: (duration: number) => void;
   /** a hunting target fires at our car: muzzle flash, a tracer, and sparks on us or beside us */
   enemyShot: (fromId: string, hit: boolean, secondHit?: boolean) => boolean;
@@ -66,6 +69,9 @@ export type VehicleSceneLayer = MapLayer & {
   setCar: (next: Car) => void;
   /** the mech: a salvo from the shoulder pods at the cursor; false while reloading or out of the mech */
   fireRockets: (all?: boolean) => boolean;
+  dinoSecondaryDown: () => void;
+  dinoSecondaryUp: (cancel?: boolean) => void;
+  dinoRoarShake: () => number;
   fireLightning: () => boolean;
   setBattlePaint: (enabled: boolean) => void;
   battleShot: (id: string, position: Position, altitude: number, kind: 'gun' | 'laser' | 'rocket', hit: boolean) => void;
@@ -74,7 +80,7 @@ export type VehicleSceneLayer = MapLayer & {
   /** derailed train cars on fire now (by id; one missing from the list goes out) */
   setTrainFires: (fires: { id: string; position: Position; altitude: number; heading: number; strength: number; length: number }[]) => void;
   /** roof heights (m) where a building carries what stands on it, for the mech's feet */
-  setRoofs: (roofAt: (point: Position) => number | null) => void;
+  setRoofs: (roofAt: (point: Position, ceiling?: number, radius?: number) => number | null) => void;
   /** the mech came down off its jets (0…1): its knees give */
   mechLanded: (strength: number) => void;
   /** the mech's headlamps for the world's light (they turn with its cabin); null out of the mech */
@@ -121,6 +127,8 @@ export type VehicleSceneLayer = MapLayer & {
   damageTarget: (id: string, amount: number, reward?: boolean) => boolean;
   aliveTargetCount: () => number;
   isTargetAlive: (id: string) => boolean;
+  tankRunOver: (position: Position, heading: number, speed: number, altitude: number) => boolean;
+  tankWreckSupport: (position: Position, altitude: number) => number | null;
   targetHealth: () => TargetHealth[];
   setPickups: (pickups: PickupVisual[]) => void;
   /** move a pickup already shown (the hauler's cable reels it in) */

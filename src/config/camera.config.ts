@@ -6,8 +6,9 @@ export const cameraConfig = {
   maxDistance: 110,
   pitch: 73,
   minPitch: 28,
-  /** low chase — nearly looking along the road behind the car */
-  maxPitch: 85,
+  /** Above the horizon, tilt around the eye so it stays above the road. */
+  skyPivotPitch: 80,
+  maxPitch: 172,
   lookAheadFactor: 1.32,
   maxZoom: 21.7,
   minZoom: 15.6,

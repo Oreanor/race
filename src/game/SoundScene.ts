@@ -89,6 +89,7 @@ export class SoundScene {
       revs: this.game.vehicle.revs,
       muteEngine: this.game.isMech() || this.game.car.engine === 0,
       jet: this.game.isMech() ? this.game.vehicle.boost : 0,
+      flame: this.game.combatLayer?.flameIntensity(),
       speed: this.game.vehicle.speed,
       throttle: this.game.keys.has('KeyW'),
       boost: this.game.nitro.active && !this.game.fuel.empty,

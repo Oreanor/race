@@ -293,11 +293,12 @@ export class WorldTiles {
   private overlayMats: THREE.ShaderMaterial[];
   private waterMat: THREE.ShaderMaterial;
   private vegetation: VegetationRenderer;
+  private charredTrees = new Map<string, Set<number>>();
   /** scene placement: mercator 0..1 origin and scene meters per WGS84 mercator meter */
   private origin01 = new THREE.Vector2();
   private sceneScale = 1;
   /** where and when the detail of trees, props and road paint was last set (updateFloraDetail) */
-  private detailAt = { x: Number.NaN, z: Number.NaN, above: Number.NaN, revision: -1, beams: false, time: 0 };
+  private detailAt = { x: Number.NaN, z: Number.NaN, above: Number.NaN, flight: 0, revision: -1, beams: false, time: 0 };
   private metersPer01 = 1;
   private lastFadeMs = 0;
   /** after leaving M-map: hold the last screen tile set so toggle doesn't thrash GPU */
@@ -902,7 +903,10 @@ export class WorldTiles {
         group.add(mesh);
         const list = live.props.get(mesh.name);
         if (list) list.push(mesh); else live.props.set(mesh.name, [mesh]);
-        if (mesh.name.startsWith('flora')) live.floraMeshes!.push(mesh);
+        if (mesh.name.startsWith('flora')) {
+          live.floraMeshes!.push(mesh);
+          for (const index of this.charredTrees.get(live.key) ?? []) this.charTreeMesh(live, index, mesh);
+        }
       }
       group.updateMatrixWorld(true);
       if (!step.done) live.waiting.unshift(uploadProps);
@@ -1065,12 +1069,15 @@ export class WorldTiles {
    * `above` the camera's height over the ground (m). The distance is to the
    * nearest point of the tile, so the tile under the car is always detailed.
    */
-  updateFloraDetail(eye: THREE.Vector3, above: number) {
+  updateFloraDetail(eye: THREE.Vector3, above: number, flight = 0) {
     // only after 4 m of camera travel (or a new tile, the lamps going on, half a second):
     // the thresholds are hundreds of metres, and the walk over every batch took ~6% of a frame
     const d = this.detailAt, now = performance.now(), beams = this.vegetation.beamsShown;
-    if (Math.hypot(eye.x - d.x, eye.z - d.z) < 4 && Math.abs(above - d.above) < 4 && d.revision === this.revision && d.beams === beams && now - d.time < 500) return;
-    Object.assign(d, { x: eye.x, z: eye.z, above, revision: this.revision, beams, time: now });
+    if (Math.hypot(eye.x - d.x, eye.z - d.z) < 4 && Math.abs(above - d.above) < 4 && Math.abs(flight - d.flight) < 0.03
+        && d.revision === this.revision && d.beams === beams && now - d.time < 500) return;
+    Object.assign(d, { x: eye.x, z: eye.z, above, flight, revision: this.revision, beams, time: now });
+    const roadReach = ROAD_DETAIL * (1 - 0.44 * flight);
+    const floraScale = 1 + 0.75 * flight;
     for (const live of this.tiles.values()) {
       if (!live.group.visible) continue;
       // small props by the tile's nearest point: across the ground only (a roof prop may be
@@ -1079,7 +1086,7 @@ export class WorldTiles {
       const gx = live.group.position.x, gz = live.group.position.z;
       const px = Math.max(gx - eye.x, 0, eye.x - gx - span), pz = Math.max(gz - eye.z, 0, eye.z - gz - span);
       this.vegetation.propDetail(live.props, Math.hypot(px, pz, Math.max(0, above - 60)));
-      const nearRoads = Math.hypot(px, pz, above) < ROAD_DETAIL;
+      const nearRoads = Math.hypot(px, pz, above) < roadReach;
       for (const mesh of live.roadDetail) if (mesh.visible !== nearRoads) mesh.visible = nearRoads;
       const meshes = live.floraMeshes;
       if (!meshes?.length) continue;
@@ -1090,7 +1097,7 @@ export class WorldTiles {
         const x1 = live.group.position.x + b[2] * this.sceneScale;
         const z1 = live.group.position.z + b[3] * this.sceneScale;
         const dx = Math.max(x0 - eye.x, 0, eye.x - x1), dz = Math.max(z0 - eye.z, 0, eye.z - z1);
-        this.vegetation.floraDetail([mesh], Math.hypot(dx, dz, above));
+        this.vegetation.floraDetail([mesh], Math.hypot(dx, dz, above) * floraScale);
       }
     }
   }
@@ -1706,13 +1713,14 @@ export class WorldTiles {
       for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) for (const i of cells.get(cellKey(ci, cj)) ?? []) {
         const kind = fell[i];
         if (webOnly && kind !== 0 && kind !== 1) continue;
+        const charred = kind === 0 && this.charredTrees?.get(live.key)?.has(i);
         // bullets: trunk/crown; car (reach>0): point + half-width. Shelters/statues/clutter are wider.
         const body = kind === 2 ? 1.4
           : kind === 3 || kind === 4 ? 0.9
             : kind === 5 ? 0.25
               : kind === 6 || kind === 7 ? 0.55
                 : kind === 8 ? 1.05
-                  : kind === 1 ? 0.3 : 0.75;
+                  : kind === 1 || charred ? 0.3 : 0.75;
         const r = (reach > 0 ? Math.max(reach * (kind >= 5 ? 0.55 : 1), body * 0.5) : body) / live.data.metersScale;
         const ox = ax - fell[i + 1], oz = az - fell[i + 2];
         const b = 2 * (ox * dx + oz * dz), c = ox * ox + oz * oz - r * r;
@@ -1723,7 +1731,8 @@ export class WorldTiles {
         const altitude = fromAlt + (toAlt - fromAlt) * t;
         const base = fell[i + 3] * exaggeration;
         // car bumper (reach>0): DEM / driveHeights can sit a metre off the trunk base
-        const top = reach > 0 ? Math.max(fell[i + 4], 3) : fell[i + 4];
+        const height = fell[i + 4] * (charred ? 0.62 : 1);
+        const top = reach > 0 ? Math.max(height, 3) : height;
         const loft = reach > 0 ? 2.5 : 0.3;
         if (altitude < base - loft || altitude > base + top) continue;
         const key = `${live.key}#${i}`;
@@ -1733,6 +1742,59 @@ export class WorldTiles {
       }
     }
     return best;
+  }
+
+  private charTreeMesh(live: Live, index: number, mesh: THREE.InstancedMesh) {
+    const fell = live.data.vegetation.fell;
+    if (mesh.name !== `flora${fell[index + 6]}`) return;
+    const slot = (mesh.userData.instanceSlots as Map<number, number>).get(fell[index + 5]);
+    if (slot == null) return;
+    const chars = mesh.geometry.getAttribute('iChar');
+    if (!chars || chars.getX(slot) > 0) return;
+    chars.setX(slot, 1);
+    chars.needsUpdate = true;
+  }
+
+  /** Scorch all standing trees touched by a flame stream or a vertical heat beam. */
+  scorchTrees(from: LngLat, fromAlt: number, to: LngLat, toAlt: number, radius: number, exaggeration: number) {
+    const fx = mercatorX(from[0]), fy = mercatorY(from[1]);
+    const tx = mercatorX(to[0]), ty = mercatorY(to[1]);
+    let count = 0;
+    for (const live of this.tiles.values()) {
+      const fell = live.data.vegetation.fell;
+      if (!fell.length) continue;
+      const [cx, cy] = live.data.corner;
+      const ax = fx - cx, az = cy - fy, bx = tx - cx, bz = cy - ty;
+      const reach = radius / live.data.metersScale;
+      const span = tileSpan(live.tile.z);
+      const west = Math.min(ax, bx) - reach, east = Math.max(ax, bx) + reach;
+      const south = Math.min(az, bz) - reach, north = Math.max(az, bz) + reach;
+      if (west > span || east < 0 || south > span || north < 0) continue;
+      const cell = PROP_CELL / live.data.metersScale;
+      const cells = this.propIndex(live, cell);
+      const dx = bx - ax, dz = bz - az, square = dx * dx + dz * dz;
+      let trees = this.charredTrees.get(live.key);
+      for (let z = Math.floor(south / cell); z <= Math.floor(north / cell); z++) {
+        for (let x = Math.floor(west / cell); x <= Math.floor(east / cell); x++) {
+          for (const index of cells.get(cellKey(x, z)) ?? []) {
+            if (fell[index] !== 0 || trees?.has(index)) continue;
+            const ox = fell[index + 1] - ax, oz = fell[index + 2] - az;
+            const t = square > 1e-9 ? THREE.MathUtils.clamp((ox * dx + oz * dz) / square, 0, 1) : 0;
+            if ((ox - t * dx) ** 2 + (oz - t * dz) ** 2 > reach * reach) continue;
+            const altitude = fromAlt + (toAlt - fromAlt) * t;
+            const low = square > 1e-9 ? altitude : Math.min(fromAlt, toAlt);
+            const high = square > 1e-9 ? altitude : Math.max(fromAlt, toAlt);
+            const base = fell[index + 3] * exaggeration;
+            if (high < base - radius || low > base + fell[index + 4] + radius) continue;
+            if (!trees) { trees = new Set(); this.charredTrees.set(live.key, trees); }
+            trees.add(index);
+            for (const mesh of live.props.get(`flora${fell[index + 6]}`) ?? []) this.charTreeMesh(live, index, mesh);
+            count++;
+          }
+        }
+      }
+    }
+    return count;
   }
 
   /** The tile's trees and lamps by bucket (tile-local mercator cells of `cell`). */
@@ -2086,7 +2148,10 @@ export class WorldTiles {
    * First building hit on the segment from → to (lng/lat + altitude in meters,
    * altitudes as drawn, like ThreeMap.groundAt). Used for gunfire.
    */
-  raycastBuildings(from: LngLat, fromAlt: number, to: LngLat, toAlt: number, exaggeration: number) {
+  raycastBuildings(from: LngLat, fromAlt: number, to: LngLat, toAlt: number, exaggeration: number, shadowReceiver = false): {
+    point: LngLat; altitude: number; normal: [number, number, number];
+    shadowBoundary?: { point: LngLat; altitude: number }[][];
+  } | null {
     const cos = Math.cos(from[1] * Math.PI / 180);
     const dx = (to[0] - from[0]) * METERS_PER_DEGREE * cos, dy = (to[1] - from[1]) * METERS_PER_DEGREE;
     const length = Math.hypot(dx, dy);
@@ -2118,7 +2183,7 @@ export class WorldTiles {
       candidates.push({ rings: footprint, crest: feet, roof, peak, under });
     });
     if (!candidates.length) return null;
-    const steps = Math.ceil(length / 0.75);
+    const steps = Math.ceil((shadowReceiver ? Math.hypot(length, toAlt - fromAlt) : length) / 0.75);
     const m = (q: LngLat): [number, number] => [(q[0] - from[0]) * METERS_PER_DEGREE * cos, (q[1] - from[1]) * METERS_PER_DEGREE];
     for (let s = 1; s <= steps; s++) {
       const t = s / steps;
@@ -2134,9 +2199,12 @@ export class WorldTiles {
         const q: LngLat = [from[0] + (to[0] - from[0]) * prevT, from[1] + (to[1] - from[1]) * prevT];
         const prevAlt = fromAlt + (toAlt - fromAlt) * prevT;
         // came in through the roof, or through a wall: find the crossed edge
-        if (prevAlt > roofHere + 0.05) return { point: p, altitude: roofHere, normal: [0, 1, 0] as [number, number, number] };
+        if (prevAlt > roofHere + 0.05) return {
+          point: p, altitude: roofHere, normal: [0, 1, 0],
+          shadowBoundary: shadowReceiver ? c.rings.map(ring => ring.map(point => ({ point, altitude: roofHere }))) : undefined,
+        };
         const [qx, qz] = m(q), [px, pz] = m(p);
-        let best: { t: number; nx: number; nz: number } | null = null;
+        let best: { t: number; nx: number; nz: number; a: LngLat; b: LngLat } | null = null;
         for (const ring of c.rings) {
           for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
             const [ax, az] = m(ring[j]), [bx, bz] = m(ring[i]);
@@ -2148,13 +2216,20 @@ export class WorldTiles {
             const ex = bx - ax, ez = bz - az, len = Math.hypot(ex, ez) || 1;
             let nx = -ez / len, nz = ex / len;
             if (nx * (qx - px) + nz * (qz - pz) < 0) { nx = -nx; nz = -nz; } // face the shooter
-            best = { t: u, nx, nz };
+            best = { t: u, nx, nz, a: ring[j], b: ring[i] };
           }
         }
         const hitT = best ? prevT + (t - prevT) * best.t : t;
         const point: LngLat = [from[0] + (to[0] - from[0]) * hitT, from[1] + (to[1] - from[1]) * hitT];
         // east, up, north
-        return { point, altitude: fromAlt + (toAlt - fromAlt) * hitT, normal: (best ? [best.nx, 0, best.nz] : [0, 1, 0]) as [number, number, number] };
+        let shadowBoundary;
+        if (shadowReceiver && best) {
+          const base = Math.max(c.crest, c.under);
+          const top = (at: LngLat) => c.crest + roofClearanceAt(0, 0, roofInMeters(c.roof, at[0], at[1]));
+          shadowBoundary = [[{ point: best.a, altitude: base }, { point: best.b, altitude: base },
+            { point: best.b, altitude: top(best.b) }, { point: best.a, altitude: top(best.a) }]];
+        }
+        return { point, altitude: fromAlt + (toAlt - fromAlt) * hitT, normal: best ? [best.nx, 0, best.nz] : [0, 1, 0], shadowBoundary };
       }
     }
     return null;

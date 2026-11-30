@@ -15,7 +15,8 @@ export function cameraTransition(from: CameraView, to: CameraView, progress: num
   return {
     center: [mix(from.center[0], to.center[0]), mix(from.center[1], to.center[1])],
     zoom: mix(from.zoom, to.zoom),
-    pitch: mix(from.pitch, to.pitch),
+    // Stay above the vehicle longer, then tilt into the chase view.
+    pitch: from.pitch + (to.pitch - from.pitch) * eased * (0.45 + 0.55 * eased),
     bearing: from.bearing + turn * eased,
     elevation: mix(from.elevation, to.elevation),
   };

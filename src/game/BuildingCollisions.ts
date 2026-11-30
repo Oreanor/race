@@ -161,16 +161,34 @@ export class BuildingCollisions {
     }
   }
 
-  /** Highest roof under a world position, or null. */
-  supportAt(position: Position): number | null {
+  /** Highest roof within the contact patch and below the given altitude. */
+  supportAt(position: Position, ceiling = Infinity, radius = 0): number | null {
     const point = this.local(position);
     let best: number | null = null;
-    for (const polygon of this.near(point, 0)) {
+    for (const polygon of this.near(point, radius)) {
       const [x0, y0, x1, y1] = polygon.bounds;
-      if (point[0] < x0 || point[0] > x1 || point[1] < y0 || point[1] > y1) continue;
-      if (!inside(point, polygon.rings[0] ?? []) || polygon.rings.slice(1).some(ring => inside(point, ring))) continue;
-      const top = this.roofAlt(point, polygon);
-      if (best == null || top > best) best = top;
+      if (point[0] + radius < x0 || point[0] - radius > x1 || point[1] + radius < y0 || point[1] - radius > y1) continue;
+      if (polygon.crest + polygon.roof.eaves > ceiling) continue;
+      const covered = inside(point, polygon.rings[0] ?? []) && !polygon.rings.slice(1).some(ring => inside(point, ring));
+      let contact = covered ? point : null;
+      if (!contact && radius > 0) {
+        let nearest = radius * radius;
+        for (const ring of polygon.rings) {
+          for (let i = 0; i < ring.length; i++) {
+            const a = ring[i], b = ring[(i + 1) % ring.length];
+            const dx = b[0] - a[0], dy = b[1] - a[1];
+            const t = Math.max(0, Math.min(1, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+            const x = a[0] + t * dx, y = a[1] + t * dy;
+            const distance = (point[0] - x) ** 2 + (point[1] - y) ** 2;
+            if (distance > nearest) continue;
+            nearest = distance;
+            contact = [x, y];
+          }
+        }
+      }
+      if (!contact) continue;
+      const top = this.roofAlt(contact, polygon);
+      if (top <= ceiling && (best == null || top > best)) best = top;
     }
     return best;
   }

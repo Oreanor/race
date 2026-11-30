@@ -8,7 +8,7 @@ export const wrapDegrees = (deg: number) => ((deg + 180) % 360 + 360) % 360 - 18
 export const CAMERA_STORE = 'race.camera';
 
 /** What this part reads and drives in the game. */
-export type CameraRigGame = Pick<GameEngine, 'altitude' | 'cameraSaved' | 'cameraSavedAt' | 'disposed' | 'distance' | 'dragging' | 'driving' | 'feed' | 'host' | 'keys' | 'lookDragging' | 'lookOrigin' | 'lookPointer' | 'map' | 'mapShown' | 'menuView' | 'northUp' | 'onBoot' | 'orbit' | 'overview' | 'overviewFree' | 'overviewLeave' | 'overviewTarget' | 'pitch' | 'places' | 'runReady' | 'say' | 'setMapViewUi' | 'setTargetVehicles' | 'settings' | 'stopGun' | 'vehicle'>;
+export type CameraRigGame = Pick<GameEngine, 'altitude' | 'cameraSaved' | 'cameraSavedAt' | 'disposed' | 'distance' | 'dragging' | 'driving' | 'feed' | 'host' | 'keys' | 'lookDragging' | 'lookOrigin' | 'lookPointer' | 'map' | 'mapShown' | 'menuView' | 'mouseSkyEdge' | 'northUp' | 'onBoot' | 'orbit' | 'overview' | 'overviewFree' | 'overviewLeave' | 'overviewTarget' | 'pitch' | 'places' | 'runReady' | 'say' | 'setMapViewUi' | 'setTargetVehicles' | 'settings' | 'stopGun' | 'vehicle'>;
 
 /**
  * The camera's moves outside the chase itself: the M map from above (in, free pan and zoom,
@@ -50,6 +50,7 @@ export class CameraRig {
       this.game.lookOrigin = null;
       this.game.lookDragging = false;
       this.game.dragging = false;
+      this.game.mouseSkyEdge = 0;
       this.game.setMapViewUi(true);
       this.game.map.setScreenStream(true);
       this.game.map.setStreamCalm(true);
@@ -59,6 +60,12 @@ export class CameraRig {
   nudgeCamera(dt: number) {
     const yaw = Number(this.game.keys.has('ArrowRight')) - Number(this.game.keys.has('ArrowLeft'));
     if (yaw) this.game.orbit += yaw * dt * 75 * this.game.settings.sensitivity;
+    const edge = this.game.mouseSkyEdge;
+    if (edge && !this.game.overviewTarget && !this.game.dragging && !this.game.lookDragging) {
+      const tilt = this.game.pitch + edge * dt * 86 * this.game.settings.sensitivity;
+      if (edge > 0) this.game.pitch = Math.min(cameraConfig.maxPitch, tilt);
+      else if (this.game.pitch > cameraConfig.pitch) this.game.pitch = Math.max(cameraConfig.pitch, tilt);
+    }
     const zoom = Number(this.game.keys.has('ArrowDown')) - Number(this.game.keys.has('ArrowUp'));
     if (!zoom) return;
     const next = this.game.distance * Math.exp(zoom * dt * 0.9 * this.game.settings.sensitivity);

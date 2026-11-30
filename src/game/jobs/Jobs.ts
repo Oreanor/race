@@ -1,8 +1,8 @@
 import { cars as carsConfig } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
-import { SPIDER_ID } from '../Spider.ts';
+import { isWallWalker } from '../Spider.ts';
 import { SAUCER_ID } from '../Saucer.ts';
-import { MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
+import { DINO_ID, MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
 import { type Position } from '../VehicleController.ts';
 import { completeFireCall, createFireCallState, onFireWindowOut as noteFireWindowOut, startFireCall, suspendFireCall, updateFireCall, type FireCallWorld } from '../missions/fireCall.ts';
 import { acceptTaxiFare, createTaxiFareState, declineTaxiFare, suspendTaxiFare, updateTaxiFare, type TaxiFareWorld } from '../missions/taxiFare.ts';
@@ -348,7 +348,7 @@ export class Jobs {
     this.impoundPickup = null;
     const heading = this.game.vehicle.heading;
     const seed = Math.round(this.impoundSpot[0] * 1e5) ^ Math.round(this.impoundSpot[1] * 1e5);
-    const choices = carsConfig.filter((car) => car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== MECH_ID && car.id !== FIGHTER_ID && car.id !== SPIDER_ID && car.id !== SAUCER_ID && car.id !== TANK_ID && !POLICE_IDS.has(car.id));
+    const choices = carsConfig.filter((car) => car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== MECH_ID && car.id !== FIGHTER_ID && !isWallWalker(car.id) && car.id !== SAUCER_ID && car.id !== TANK_ID && car.id !== DINO_ID && !POLICE_IDS.has(car.id));
     const car = choices[Math.abs(seed) % choices.length] ?? carsConfig[0];
     // plant a still car exactly on the pin (createTrafficBot would wander off)
     const bot = createTrafficBot(TOW_CAR_ID, t('impound.driver'), car, this.game.trafficNetwork, this.impoundSpot, heading, new Set(), 'explore', seed, { min: 0, max: 40 });

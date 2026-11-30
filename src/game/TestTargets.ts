@@ -1,8 +1,8 @@
 import { cars as carsConfig } from '@/config/vehicle.config';
 import { FIGHTER_ID } from './Fighter.ts';
 import { SAUCER_ID } from './Saucer.ts';
-import { SPIDER_ID } from './Spider.ts';
-import { TANK_ID } from './mech/MechSpec.ts';
+import { isWallWalker } from './Spider.ts';
+import { DINO_ID, TANK_ID } from './mech/MechSpec.ts';
 import { t } from '@/i18n';
 import type { TargetVehicle } from '@/rendering/VehicleLayer';
 import { metersBetween, type Position } from './VehicleController.ts';
@@ -18,7 +18,7 @@ export function testCarCount() {
   return asked == null ? 0 : Math.max(0, Math.min(20, Number(asked) || 0));
 }
 
-const roadTargets = carsConfig.filter(car => car.id !== FIGHTER_ID && car.id !== SAUCER_ID && car.id !== SPIDER_ID && car.id !== TANK_ID);
+const roadTargets = carsConfig.filter(car => car.id !== FIGHTER_ID && car.id !== SAUCER_ID && !isWallWalker(car.id) && car.id !== TANK_ID && car.id !== DINO_ID);
 
 export class TestTargets {
   private list: TargetVehicle[] = [];

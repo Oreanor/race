@@ -33,6 +33,7 @@ export type BaseUniforms = {
   /** 0 … 1: how much the clouds' shadows show (by day only) */
   uClouds: { value: number };
   uFogFar: { value: number };
+  uFlightDetail: { value: number };
   /** per-tile ease-in (set just before each mesh draws); 1 = fully present */
   uTileFade: { value: number };
   /** player car in scene space; buildings between it and the camera turn see-through */
@@ -80,6 +81,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uClock: { value: 0 },
     uClouds: { value: 0 },
     uFogFar: { value: 2000 },
+    uFlightDetail: { value: 0 },
     uTileFade: { value: 1 },
     uCar: { value: new THREE.Vector3() },
     uXray: { value: 0 },
