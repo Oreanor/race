@@ -725,6 +725,7 @@ export function vehicleLayer(
   let enemyRocketHitHandler: (damage: number) => void = () => {};
   let shotHandler: (kind: VehicleShotKind, at?: Position) => void = () => {};
   let stompHandler: (strength: number) => void = () => {};
+  let lizardStepHandler: (onWall: boolean) => void = () => {};
   /** a rocket went off here (the game knocks trains off their rails) */
   let blastHandler: (point: Position, altitude: number) => void = () => {};
   /** burning derailed train cars, by id: their flames */
@@ -2563,6 +2564,8 @@ export function vehicleLayer(
     },
     get onStomp() { return stompHandler; },
     set onStomp(handler: (strength: number) => void) { stompHandler = handler; },
+    get onLizardStep() { return lizardStepHandler; },
+    set onLizardStep(handler: (onWall: boolean) => void) { lizardStepHandler = handler; },
     get onShot() { return shotHandler; },
     set onShot(handler: (kind: VehicleShotKind, at?: Position) => void) { shotHandler = handler; },
     movePickup(id, position) {
@@ -2759,7 +2762,8 @@ export function vehicleLayer(
       }
       if (spider) {
         const target = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt } : null;
-        spider.update(dt, here, heading, carAlt, pitch(), lizard ? lizardFooting : spiderFooting, target, spiderMotion());
+        const footfall = spider.update(dt, here, heading, carAlt, pitch(), lizard ? lizardFooting : spiderFooting, target, spiderMotion());
+        if (lizard && footfall) lizardStepHandler(footfall === 'wall');
       }
       const dinoPose = mech?.model.dino ? dinoMotion() : null;
       // A tap waits for the double-click window before committing to ordinary aim.

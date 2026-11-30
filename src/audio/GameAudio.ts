@@ -599,6 +599,15 @@ export class GameAudio {
     this.burst({ type: 'lowpass', from: 1200, to: 400, level: 0.025 * s * k, length: 0.18, attack: 0.02 });
   }
 
+  lizardStep(onWall: boolean) {
+    const level = this.nearness * (0.85 + Math.random() * 0.3);
+    if (level < 0.01) return;
+    const pitch = 0.9 + Math.random() * 0.2;
+    this.tone((onWall ? 170 : 110) * pitch, 0, 0.065, (onWall ? 0.036 : 0.05) * level, 'sine', 63 * pitch);
+    this.burst({ type: 'bandpass', from: (onWall ? 1150 : 680) * pitch, to: onWall ? 460 : 270,
+      q: 1.3, level: 0.038 * level, length: 0.07 });
+  }
+
   /** the mech landing off its jets: a deep boom, steel ringing, the hydraulics hissing; `strength` 0 … 1 */
   mechLand(strength: number) {
     const s = clamp(strength, 0.25, 1), k = this.nearness;

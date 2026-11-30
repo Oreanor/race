@@ -9,6 +9,8 @@ type Footing = (position: Position, altitude: number, heading: number, pitch: nu
 type Foot = { planted: Contact; from: Contact; target: Contact; t: number; duration: number };
 const UP = new THREE.Vector3(0, 1, 0);
 const GUN_LENGTH = 2.65;
+const FRONT_GRIP_LANDS = 0.36;
+const HIND_GRIP_LANDS = 0.93;
 const stance = [
   { hip: [1.38, 3.35, 2.1], foot: [5.8, 0, 5.6], thigh: 3.8, shin: 4.25 },
   { hip: [1.74, 3.5, 0.1], foot: [7, 0, 0.45], thigh: 4.0, shin: 4.65 },
@@ -160,7 +162,8 @@ export class SpiderRig {
   private time = 0;
   private heading: number | null = null;
   private lastPose: Contact[] = [];
-  private grip: { edge: Position; from: Contact[]; to: Contact[] } | null = null;
+  private grip: { edge: Position; from: Contact[]; to: Contact[]; time: number } | null = null;
+  private wasAirborne = false;
   constructor(readonly model: SpiderModel) {}
 
   muzzle(index: number, heading: number) {
@@ -180,6 +183,9 @@ export class SpiderRig {
 
   update(dt: number, here: Position, heading: number, altitude: number, pitch: number, ground: Footing,
     aim: { position: Position; altitude: number } | null, motion: SpiderMotion = { crouch: 0, airborne: false }) {
+    let footfall: 'ground' | 'wall' | undefined;
+    const landed = this.wasAirborne && !motion.airborne;
+    this.wasAirborne = motion.airborne;
     this.time += dt;
     const reset = !this.origin || metersBetween(this.origin, here) > 30 || Math.abs(this.originUp - altitude) > 18;
     this.pitch = reset ? pitch : this.pitch + (pitch - this.pitch) * (1 - Math.exp(-dt * 12));
@@ -272,15 +278,17 @@ export class SpiderRig {
           return { position: wallGrip.edge, altitude: height, normal };
         });
         const from = homes.map((home, i) => this.lastPose[i] ?? { position: toWorld(home), altitude: altitude + home.y * size, normal: UP });
-        this.grip = { edge: wallGrip.edge, to, from };
+        this.grip = { edge: wallGrip.edge, to, from, time: 0 };
         this.feet = to.map(contact => ({ planted: contact, target: contact, from: contact, t: 1, duration: 0.2 }));
         this.retry = 0;
       }
-      const { from, to } = this.grip;
+      const { from, to, time: previousTime } = this.grip;
       const time = wallGrip.elapsed / LIZARD_GRIP_TIME;
+      if ([FRONT_GRIP_LANDS, HIND_GRIP_LANDS].some(when => previousTime < when && time >= when)) footfall = 'wall';
+      this.grip.time = time;
       for (const [i, leg] of legData.entries()) {
         const front = leg.home.z > 0;
-        const mix = THREE.MathUtils.smoothstep(time, front ? 0 : 0.47, front ? 0.36 : 0.93);
+        const mix = THREE.MathUtils.smoothstep(time, front ? 0 : 0.47, front ? FRONT_GRIP_LANDS : HIND_GRIP_LANDS);
         const targetNormal = localNormal(to[i].normal);
         const point = toLocal(from[i].position, from[i].altitude).lerp(toLocal(to[i].position, to[i].altitude), mix);
         point.addScaledVector(targetNormal, 0.48 * Math.sin(Math.PI * mix));
@@ -353,6 +361,7 @@ export class SpiderRig {
       const foot = this.feet[i];
       const leg = legData[i];
       const normal = localNormal(foot.target.normal);
+      const wasSwinging = foot.t < 1;
       foot.t = Math.min(1, foot.t + dt / foot.duration);
       if (foot.t >= 1) foot.planted = foot.target;
       const q = foot.t * foot.t * (3 - 2 * foot.t);
@@ -374,7 +383,11 @@ export class SpiderRig {
       const point = (wasReached ? previous : folded).lerp(target, q);
       point.addScaledVector(normal, 0.93 * Math.sin(Math.PI * foot.t));
       pose(i, point, normal);
-      if (foot.t >= 1) { supportSide += target.x; supports++; }
+      if (foot.t >= 1) {
+        if (wasSwinging || landed) footfall = Math.abs(foot.target.normal.y) < 0.5 ? 'wall' : 'ground';
+        supportSide += target.x;
+        supports++;
+      }
     }
     const balance = supports ? supportSide / supports : 0;
     const shift = THREE.MathUtils.clamp(balance * 0.16, -0.52, 0.52);
@@ -391,5 +404,6 @@ export class SpiderRig {
       gun.rotation.y += (yaw - gun.rotation.y) * blend;
       gun.rotation.x += (-elevation - gun.rotation.x) * blend;
     }
+    return footfall;
   }
 }

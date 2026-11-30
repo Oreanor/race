@@ -1175,20 +1175,25 @@ test('a jumping lizard grabs a facade with the front feet before bringing up the
   const footing = (p, at, _heading, pitch) => pitch > 1
     ? { position: [p[0], edge], altitude: at, normal: new THREE.Vector3(0, 0, -1) }
     : { position: p, altitude: 0, normal: new THREE.Vector3(0, 1, 0) };
+  const footfalls = [];
   let altitude = 0;
   const step = keys => {
     altitude = lizard.step(1 / 60, body, altitude, new Set(keys), world, true);
-    rig.update(1 / 60, body.position, body.heading, altitude, lizard.pitch, footing, null,
+    const footfall = rig.update(1 / 60, body.position, body.heading, altitude, lizard.pitch, footing, null,
       { crouch: 0, airborne: lizard.airborne, jumpSpread: lizard.jumpSpread, wallGrip: lizard.wallGrip });
+    if (footfall) footfalls.push(footfall);
   };
   body.speed = 42;
   step(['Space']);
   for (let i = 0; i < 60 && !lizard.wallGrip; i++) step([]);
   assert.ok(lizard.wallGrip && lizard.climbing && !lizard.airborne && altitude > 4);
+  assert.deepEqual(footfalls, []);
   for (let i = 0; i < 11; i++) step([]);
   assert.ok(toes.slice(0, 2).every(onWall) && toes.slice(2).every(toe => !onWall(toe)));
+  assert.deepEqual(footfalls, ['wall']);
   for (let i = 0; i < 14; i++) step([]);
   assert.ok(toes.every(onWall) && body.position[1] < edge);
+  assert.deepEqual(footfalls, ['wall', 'wall']);
   for (let i = 0; i < 30; i++) step([]);
   assert.ok(lizard.climbing && !lizard.wallGrip && body.speed === 0);
   const grabbedAt = altitude;

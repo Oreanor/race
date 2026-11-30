@@ -89,6 +89,7 @@ export type VehicleSceneLayer = MapLayer & {
   setMechLoadout: (loadout: Partial<import('@/game/mech/MechSpec').MechLoadout> | undefined) => void;
   /** a mech's foot came down (for the thud) */
   onStomp: (strength: number) => void;
+  onLizardStep: (onWall: boolean) => void;
   /** our police lights on (flashing) or off */
   setBeacons: (on: boolean) => void;
   strikeUfo: (position: Position, bottom: number, top: number, radius: number) => void;

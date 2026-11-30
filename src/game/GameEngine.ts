@@ -477,6 +477,9 @@ export class GameEngine {
         // every step of thirty tonnes nudges the camera a little
         this.shake = Math.max(this.shake, 0.1 * strength);
       };
+      this.combatLayer.onLizardStep = (onWall) => {
+        if (this.driving && !this.paused && !this.approachFrom && !this.mapInspecting()) this.audio.lizardStep(onWall);
+      };
       this.combatLayer.setMechLoadout(this.mechLoadout);
       this.combatLayer.onTargetDestroyed = (id, position, reward = true) => {
         this.audio.explosion(position);
