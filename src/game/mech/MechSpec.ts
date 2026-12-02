@@ -14,24 +14,37 @@ export const MECH_ID = '30';
 export const MECH_PATH = 'mech:walker';
 export const TANK_ID = '34';
 export const TANK_PATH = 'mech:tracked';
-export const TANK_PAINT = '#a58a5b';
+/** Olive drab: mechs, tanks and the fighter, in battle and out of it. */
+export const MILITARY_PAINT = '#4f5c2e';
+/** The red team's colour on markers, health bars and the HUD. */
+export const BEAST_PAINT = '#c42e24';
+/** Spiders, lizards and the dinosaur: dark grey hulls with light grey and yellow panels, black joints. */
+export const BEAST_BODY_PAINT = '#5b5e63';
+export const BEAST_PANEL = '#c3c5c8';
+/** Their trim: yellow plates and stripes. Eyes and warheads are red. */
+export const BEAST_TRIM = '#f4c21b';
+export const TANK_PAINT = MILITARY_PAINT;
 export const TANK_SPEED = 64 / 3.6;
-export const TANK_LENGTH = 8.3;
-export const TANK_TRACK_HALF = 2.46;
-export const TANK_STEP_HEIGHT = 0.85;
+/** The tracked model stands about twice as tall as the stock walker. */
+export const TANK_SCALE = 2.54;
+export const TANK_LENGTH = 6.8 * TANK_SCALE;
+export const TANK_WIDTH = 5.44 * TANK_SCALE;
+export const TANK_TRACK_HALF = 2.02 * TANK_SCALE;
+export const TANK_STEP_HEIGHT = 0.7 * TANK_SCALE;
 export const DINO_ID = '35';
 export const DINO_PATH = 'mech:dinosaur';
-export const DINO_PAINT = '#8795a3';
-/** Scale the 8.54 m standing model to 50 m. */
-export const DINO_SCALE = 50 / 8.54;
+export const DINO_PAINT = BEAST_BODY_PAINT;
+export const DINO_GROWTH = 1.4;
+export const DINO_SCALE = 50 * DINO_GROWTH / 8.54;
 export const DINO_LENGTH = 12.5 * DINO_SCALE;
 export const DINO_ROAR_SECONDS = 2.1;
-export const DINO_JUMP_HEIGHT = 60;
-export const DINO_JUMP_RANGE = 100;
-export const DINO_JUMP_GRAVITY = 125;
+export const DINO_JUMP_HEIGHT = 60 * DINO_GROWTH;
+export const DINO_JUMP_RANGE = 100 * DINO_GROWTH;
+export const DINO_JUMP_GRAVITY = 125 * DINO_GROWTH;
 export const DINO_JUMP_SPEED = DINO_JUMP_RANGE / (2 * Math.sqrt(2 * DINO_JUMP_HEIGHT / DINO_JUMP_GRAVITY));
-export const DINO_STEP_HEIGHT = 2.4;
-export const DINO_FLAME_RANGE = 105;
+/** How high (and how low) a 70 m dinosaur steps without a jump: onto a roof of about five storeys and back down. */
+export const DINO_STEP_HEIGHT = 11.5 * DINO_GROWTH;
+export const DINO_FLAME_RANGE = 105 * DINO_GROWTH;
 export const DINO_FLAME_POWER = 2.8;
 export const MECH_COLLAPSE_MS = 1100;
 export const MECH_ARM_RANGE = 160;
@@ -123,7 +136,7 @@ export const CHASSIS: ChassisPart[] = [
 export const DINO_STRIDE_SCALE = 1.3;
 export const DINO_CHASSIS = {
   ...CHASSIS[1], stride: CHASSIS[1].stride * DINO_STRIDE_SCALE,
-  lift: 0.55, speed: 40 * DINO_STRIDE_SCALE / 3.6, turnRate: 0.85,
+  lift: 0.65, speed: 40 * DINO_STRIDE_SCALE * DINO_GROWTH / 3.6, turnRate: 0.85,
 };
 
 export const CABINS: CabinPart[] = [
@@ -147,8 +160,8 @@ export const SHOULDERS: ShouldersPart[] = [
 /** The parts, and the one paint all the armour wears (a recolour is just another colour here). */
 export interface MechLoadout { chassis: string; cabin: string; arms: string; shoulders: string; paint?: string }
 
-/** the stock paint: a worn olive grey */
-export const DEFAULT_PAINT = '#9a9e8c';
+/** the stock paint: protective green */
+export const DEFAULT_PAINT = MILITARY_PAINT;
 
 export const DEFAULT_LOADOUT: MechLoadout = { chassis: 'strider', cabin: 'warden', arms: 'mg', shoulders: 'rk9', paint: DEFAULT_PAINT };
 

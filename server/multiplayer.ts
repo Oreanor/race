@@ -17,11 +17,18 @@ import net from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { startTunnel } from './tunnel.ts';
 import { BASE_PATH } from '../src/config/basePath.ts';
-import { cleanChat, cleanName, HIT_DAMAGE, HIT_RANGE, NET_HZ, NET_PATH, NET_PORT, NET_VERSION, PLAYER_HP, TRAFFIC_MAX, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
+import { vehicleMaxHp } from '../src/config/vehicle.config.ts';
+import { DINO_ID, MECH_ID, TANK_ID } from '../src/game/mech/MechSpec.ts';
+import { LIZARD_ID, SPIDER_ID } from '../src/game/Spider.ts';
+import { cleanChat, cleanName, readWalkerPose, HIT_DAMAGE, HIT_RANGE, NET_HZ, NET_PATH, NET_PORT, NET_VERSION, TRAFFIC_MAX, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
 
 const port = Number(process.env.MP_PORT) || NET_PORT;
 const next = { host: process.env.MP_NEXT_HOST || '127.0.0.1', port: Number(process.env.MP_NEXT_PORT) || 3000 };
 const MAX_PLAYERS = Number(process.env.MP_MAX_PLAYERS) || 100;
+/** Includes the owner prefix and the serial number of a dispatched vehicle. */
+const TRAFFIC_ID_MAX = 48;
+/** Traffic that may carry a city pose (altitude, wall grip, shots): the walkers, the tank and the beasts. */
+const CITY_CARS = new Set([MECH_ID, SPIDER_ID, TANK_ID, DINO_ID, LIZARD_ID]);
 /** connections from one address at most (a few tabs, not a flood) */
 const MAX_PER_ADDRESS = 8;
 /** a page that has not said hello within this long is dropped */
@@ -54,6 +61,7 @@ type Client = {
   lastHitBy: string;
   lastHitAt: number;
   helloAt: number;
+  trafficHits: Map<string, { shooter: string; at: number }>;
 };
 
 const clients = new Map<string, Client>();
@@ -91,7 +99,7 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
     return;
   }
   const id = `p${nextId++}`;
-  const client: Client = { socket, address, player: null, heardAt: Date.now(), alive: true, window: 0, count: 0, chatAt: 0, helloAt: 0, hitWindow: 0, hits: 0, lastHitBy: '', lastHitAt: 0 };
+  const client: Client = { socket, address, player: null, heardAt: Date.now(), alive: true, window: 0, count: 0, chatAt: 0, helloAt: 0, hitWindow: 0, hits: 0, lastHitBy: '', lastHitAt: 0, trafficHits: new Map() };
   clients.set(id, client);
   send(socket, { t: 'welcome', id });
   console.log(`[mp] ${id} connected from ${address} (${clients.size} online)`);
@@ -115,8 +123,8 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
       const name = cleanName(message.name, `Player ${id.slice(1)}`);
       const car = String(message.car ?? '01').slice(0, 8);
       // a second hello is a rename: keep the place
-      if (client.player) Object.assign(client.player, { name, car });
-      else client.player = { id, name, car, p: [0, 0], a: 0, h: 0, s: 0, pt: 0, rl: 0, busy: false, hp: PLAYER_HP };
+      if (client.player) client.player.name = name;
+      else client.player = { id, name, car, p: [0, 0], a: 0, h: 0, s: 0, pt: 0, rl: 0, busy: false, hp: vehicleMaxHp(car) };
       console.log(`[mp] ${id} is "${name}"`);
       return;
     }
@@ -131,9 +139,12 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
       if (finite(message.s, -200, 200)) player.s = message.s;
       player.pt = finite(message.pt, -1.6, 1.6) ? message.pt : 0;
       player.rl = finite(message.rl, -1.6, 1.6) ? message.rl : 0;
+      const previousMaxHp = vehicleMaxHp(player.car);
       if (typeof message.car === 'string') player.car = message.car.slice(0, 8);
       player.busy = message.busy === true;
-      player.hp = finite(message.hp, 0, PLAYER_HP) ? Math.round(message.hp) : PLAYER_HP;
+      player.walker = player.busy ? undefined : readWalkerPose(message.walker);
+      const maxHp = vehicleMaxHp(player.car);
+      player.hp = finite(message.hp, 0, maxHp) ? message.hp : (player.hp / previousMaxHp) * maxHp;
       return;
     }
     if (message.t === 'hit') {
@@ -160,10 +171,29 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
       if (!Array.isArray(message.cars)) return;
       const cars: TrafficCar[] = [];
       for (const c of message.cars.slice(0, TRAFFIC_MAX)) {
-        if (!c || typeof c.id !== 'string' || !c.id.startsWith(id + ':') || c.id.length > 24) continue;
+        if (!c || typeof c.id !== 'string' || !c.id.startsWith(id + ':') || c.id.length > TRAFFIC_ID_MAX) continue;
         if (!Array.isArray(c.p) || !finite(c.p[0], -180, 180) || !finite(c.p[1], -85.1, 85.1)) continue;
         if (meters(c.p, client.player.p) > 3000) continue;
-        cars.push({ id: c.id, car: String(c.car ?? '01').slice(0, 8), p: [c.p[0], c.p[1]], h: finite(c.h, -100, 100) ? c.h : 0, s: finite(c.s, -200, 200) ? c.s : 0, hp: finite(c.hp, 0, 10000) ? c.hp : 0, ...(c.pk === 1 ? { pk: 1 as const } : {}) });
+        const car = String(c.car ?? '01').slice(0, 8), hp = finite(c.hp, 0, 10000) ? c.hp : 0;
+        const last = client.trafficHits.get(c.id);
+        const city = c.city && finite(c.city.altitude, -1000, 20000) && finite(c.city.pitch, -1.6, 1.6)
+          && CITY_CARS.has(car) ? { altitude: c.city.altitude, pitch: c.city.pitch } as NonNullable<TrafficCar['city']> : undefined;
+        const shot = c.city?.shot;
+        const web = c.city?.web;
+        if (city && c.city?.grip) city.grip = readWalkerPose({ airborne: false, crouch: 0, wallGrip: c.city.grip })?.wallGrip;
+        if (city && car === SPIDER_ID && web && Array.isArray(web.point) && finite(web.point[0], -180, 180) && finite(web.point[1], -85.1, 85.1)
+          && finite(web.altitude, -1000, 20000) && meters(c.p, web.point) < 160) {
+          city.web = { point: [web.point[0], web.point[1]], altitude: web.altitude };
+        }
+        if (city && shot && Array.isArray(shot.point) && finite(shot.point[0], -180, 180) && finite(shot.point[1], -85.1, 85.1)
+          && finite(shot.altitude, -1000, 20000) && finite(shot.seq, 0, 1e12) && meters(c.p, shot.point) < 450) {
+          const victim = last && shot.victim === last.shooter && now - last.at < 9500 ? shot.victim : undefined;
+          city.shot = { point: [shot.point[0], shot.point[1]], altitude: shot.altitude, seq: shot.seq, victim,
+            kind: car === DINO_ID && shot.kind === 'eyes' ? 'eyes' : undefined };
+        }
+        const by = city && hp === 0 && last && c.by === last.shooter && now - last.at < 12500 ? c.by : undefined;
+        cars.push({ id: c.id, car, p: [c.p[0], c.p[1]], h: finite(c.h, -100, 100) ? c.h : 0,
+          s: finite(c.s, -200, 200) ? c.s : 0, hp, ...(c.pk === 1 ? { pk: 1 as const } : {}), city, by });
       }
       const out = JSON.stringify({ t: 'traffic', from: id, at: now, cars } satisfies ServerMessage);
       for (const [other, c] of clients) if (other !== id && c.player && c.socket.readyState === c.socket.OPEN) c.socket.send(out);
@@ -181,12 +211,15 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
     if (message.t === 'thit') {
       // to the player driving that car, if the shooter could see it
       const carId = String(message.id);
+      if (carId.length > TRAFFIC_ID_MAX) return;
       const owner = clients.get(carId.split(':')[0]);
       if (!owner?.player || owner === client) return;
       const second = Math.floor(now / 1000);
       if (second !== client.hitWindow) { client.hitWindow = second; client.hits = 0; }
       if (++client.hits > HITS_PER_SECOND) return;
       if (meters(client.player.p, owner.player.p) > 3000) return;
+      owner.trafficHits.set(carId, { shooter: id, at: now });
+      if (owner.trafficHits.size > 256) owner.trafficHits.delete(owner.trafficHits.keys().next().value!);
       send(owner.socket, { t: 'thit', id: carId, from: id });
       return;
     }

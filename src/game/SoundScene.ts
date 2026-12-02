@@ -1,10 +1,11 @@
 import { isVintageTrain } from '@/rendering/TrainsLayer';
 import { bearingTo } from './Bounty.ts';
-import { AMBULANCE_ID, FIRE_TRUCK_ID, POLICE_IDS } from './tuning.ts';
+import { TIME_MACHINE_ID } from './Saucer.ts';
+import { AMBULANCE_ID, emergencySirenKind, FIRE_TRUCK_ID, isEmergencyResponse, POLICE_IDS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type SoundSceneGame = Pick<GameEngine, 'altitude' | 'approachFrom' | 'audio' | 'beaconsOn' | 'car' | 'coins' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'fuel' | 'ground' | 'isFighter' | 'isMech' | 'keys' | 'map' | 'mapShown' | 'nitro' | 'paused' | 'settings' | 'sharedTraffic' | 'trafficBots' | 'trainLayer' | 'trainTraffic' | 'vehicle'>;
+export type SoundSceneGame = Pick<GameEngine, 'altitude' | 'approachFrom' | 'audio' | 'beaconsOn' | 'car' | 'coins' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'fuel' | 'ground' | 'isFighter' | 'isMech' | 'keys' | 'map' | 'mapShown' | 'nitro' | 'paused' | 'settings' | 'sharedTraffic' | 'timeMachineThrust' | 'trafficBots' | 'trainLayer' | 'trainTraffic' | 'vehicle'>;
 
 /**
  * The world as heard each frame, and the trains on the real tracks: our engine and tyres,
@@ -55,10 +56,13 @@ export class SoundScene {
       this.game.coins.urbanLevel = Math.min(1, this.game.collisions.polygons.length / 400);
     }
     const alive = (id: string) => this.game.combatLayer?.isTargetAlive(id) !== false;
-    const police = this.game.crime.heist
-      ? this.game.trafficBots.filter((bot) => bot.id.startsWith('police') && alive(bot.id))
-        .map((bot) => ({ id: bot.id, position: bot.position as [number, number], velocity: velocityOf(bot.controller.speed, bot.controller.heading) }))
-      : [];
+    const police = this.game.trafficBots.filter(bot =>
+      (isEmergencyResponse(bot.id) || this.game.crime.heist && bot.id.startsWith('police-')) && alive(bot.id))
+      .map(bot => ({
+        id: bot.id, position: bot.position, velocity: velocityOf(bot.controller.speed, bot.controller.heading),
+        kind: emergencySirenKind(bot.car.id),
+      }));
+    police.push(...this.game.sharedTraffic.responseSirens(now));
     const engines = [
       ...this.game.trafficBots.filter((bot) => !bot.id.startsWith('police') && alive(bot.id)),
       ...this.game.sharedTraffic.drivenBodies().map((body) => ({ id: body.id, position: body.controller.position, controller: body.controller })),
@@ -80,19 +84,20 @@ export class SoundScene {
     }
     for (const id of this.trainHeard.keys()) if (!seen.has(id)) this.trainHeard.delete(id);
     // our own siren while our lights are on
-    const ownSiren = !this.game.beaconsOn ? null
-      : this.game.car.id === AMBULANCE_ID ? 'ambulance' as const
-        : POLICE_IDS.has(this.game.car.id) || this.game.car.id === FIRE_TRUCK_ID ? 'police' as const : null;
+    const ownCar = this.game.car.id;
+    const ownSiren = this.game.beaconsOn && (ownCar === AMBULANCE_ID || ownCar === FIRE_TRUCK_ID || POLICE_IDS.has(ownCar))
+      ? emergencySirenKind(ownCar) : null;
     const travel = this.game.vehicle.heading - this.game.vehicle.slip;
+    const hoverJet = this.game.timeMachineThrust();
     this.game.audio.frame({
       active: this.game.driving && !this.game.paused && !this.game.approachFrom && !this.game.ground.plunge,
       revs: this.game.vehicle.revs,
-      muteEngine: this.game.isMech() || this.game.car.engine === 0,
-      jet: this.game.isMech() ? this.game.vehicle.boost : 0,
+      muteEngine: this.game.isMech() || this.game.car.engine === 0 || hoverJet > 0,
+      jet: this.game.isMech() ? this.game.vehicle.boost : hoverJet,
       flame: this.game.combatLayer?.flameIntensity(),
       speed: this.game.vehicle.speed,
       throttle: this.game.keys.has('KeyW'),
-      boost: this.game.nitro.active && !this.game.fuel.empty,
+      boost: this.game.nitro.active && !this.game.fuel.empty && this.game.car.id !== TIME_MACHINE_ID,
       slip: this.game.vehicle.slip,
       litres: this.game.car.engine,
       position: this.game.vehicle.position as [number, number],

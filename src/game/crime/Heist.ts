@@ -14,7 +14,7 @@ import { offsetPosition, type Position, type VehicleController } from '../Vehicl
 import type { VehiclePose } from '../VehiclePose.ts';
 import { metersBetween } from '../meters.ts';
 import {
-  ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, POLICE_GIVE_UP_M, POLICE_GIVE_UP_MS,
+  ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, POLICE_GIVE_UP_M, POLICE_GIVE_UP_MS, POLICE_IDS,
 } from '../tuning.ts';
 
 // Crime: robbing a bank (shoot it open, grab the cash), hijacking a parked car, and the
@@ -89,6 +89,7 @@ export interface HeistHost {
   nearestCivic(): { station: Station; kind: CivicKind; distance: number } | null;
   nearbyRoadSpot(): Position | null;
   placeCarAt(position: Position): void;
+  queueDrop(position: Position): void;
   say(text: string, toast?: boolean): void;
 }
 
@@ -232,7 +233,7 @@ export class Heist {
     const me = this.host.vehicle.position as [number, number];
     const used = new Set<string>();
     const base = Math.random() * Math.PI * 2;
-    const police = carsConfig.filter((car) => car.id === '09' || car.id === '16');
+    const police = carsConfig.filter((car) => POLICE_IDS.has(car.id));
     const spots: [number, number][] = [];
     for (let k = 0; k < count && heist.sent < 14; k++) {
       const angle = base + (k / count) * Math.PI * 2;
@@ -358,11 +359,11 @@ export class Heist {
     const fine = (kind ? ARREST_COSTS[kind] : ARREST_FINE) + stolen;
     this.host.playerMoney = Math.max(0, this.host.playerMoney - fine);
     this.host.playerHp = this.host.playerMaxHp;
+    this.host.vehicle.speed = 0;
+    this.host.vehicle.throttle = 0;
     const arrestSpot = drop ? drop.station.position : this.host.nearbyRoadSpot();
-    if (arrestSpot && this.host.mapLoaded) this.host.placeCarAt(arrestSpot);
+    if (arrestSpot && this.host.mapLoaded) this.host.queueDrop(arrestSpot);
     else {
-      this.host.vehicle.speed = 0;
-      this.host.vehicle.throttle = 0;
       this.host.renderVehicle.reset(this.host.vehicle);
       this.host.accumulator = 0;
     }

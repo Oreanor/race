@@ -3,6 +3,8 @@ import type { RoadDeck, RoadPoint } from './roadNetwork.ts';
 /** The actual upward-facing pavement triangles: x, height, z per vertex. */
 export type RoadSurfaceData = {
   triangles: Float32Array;
+  /** Float offset where the elevated decks begin. */
+  groundEnd: number;
   cell: number; x0: number; z0: number; nx: number; nz: number;
   offsets: Uint32Array;
   entries: Uint32Array;
@@ -56,10 +58,10 @@ export function deckSideOpening(deck: RoadDeck, i: number, side: number, half: n
 }
 
 /** Build the collision index in the worker, never during the first wheel query. */
-export function buildRoadSurface(data: Float32Array): RoadSurfaceData {
+export function buildRoadSurface(data: Float32Array, groundEnd = 0): RoadSurfaceData {
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
   for (let i = 0; i < data.length; i += 3) { x0 = Math.min(x0, data[i]); x1 = Math.max(x1, data[i]); z0 = Math.min(z0, data[i + 2]); z1 = Math.max(z1, data[i + 2]); }
-  if (!data.length) return { triangles: data, cell: 32, x0: 0, z0: 0, nx: 0, nz: 0, offsets: new Uint32Array(1), entries: new Uint32Array() };
+  if (!data.length) return { triangles: data, groundEnd, cell: 32, x0: 0, z0: 0, nx: 0, nz: 0, offsets: new Uint32Array(1), entries: new Uint32Array() };
   const cell = Math.max(16, (x1 - x0) / 96, (z1 - z0) / 96);
   x0 = Math.floor(x0 / cell) * cell; z0 = Math.floor(z0 / cell) * cell;
   const nx = Math.floor((x1 - x0) / cell) + 1, nz = Math.floor((z1 - z0) / cell) + 1;
@@ -76,17 +78,19 @@ export function buildRoadSurface(data: Float32Array): RoadSurfaceData {
   for (let i = 0; i < counts.length; i++) offsets[i + 1] = offsets[i] + counts[i];
   const entries = new Uint32Array(offsets[offsets.length - 1]); counts.fill(0);
   each((key, i) => { entries[offsets[key] + counts[key]++] = i; });
-  return { triangles: data, cell, x0, z0, nx, nz, offsets, entries };
+  return { triangles: data, groundEnd, cell, x0, z0, nx, nz, offsets, entries };
 }
 
 /** Exact triangle height, selecting the nearest storey when an altitude is supplied. */
-export function surfaceHeight(data: RoadSurfaceData, x: number, z: number, altitude?: number): number | null {
+export function surfaceHeight(data: RoadSurfaceData, x: number, z: number, altitude?: number, kind?: 'ground' | 'deck'): number | null {
+  if ((kind === 'ground' && data.groundEnd === 0) || (kind === 'deck' && data.groundEnd === data.triangles.length)) return null;
   const cx = Math.floor((x - data.x0) / data.cell), cz = Math.floor((z - data.z0) / data.cell);
   if (cx < 0 || cz < 0 || cx >= data.nx || cz >= data.nz) return null;
   const key = cz * data.nx + cx, triangles = data.triangles;
   let best: number | null = null, score = Infinity;
   for (let entry = data.offsets[key]; entry < data.offsets[key + 1]; entry++) {
     const i = data.entries[entry];
+    if (kind && (i < data.groundEnd) !== (kind === 'ground')) continue;
     const ax = triangles[i], az = triangles[i + 2], ux = triangles[i + 3] - ax, uz = triangles[i + 5] - az, vx = triangles[i + 6] - ax, vz = triangles[i + 8] - az;
     const den = ux * vz - uz * vx; if (Math.abs(den) < 1e-10) continue;
     const u = ((x - ax) * vz - (z - az) * vx) / den, v = (ux * (z - az) - uz * (x - ax)) / den;

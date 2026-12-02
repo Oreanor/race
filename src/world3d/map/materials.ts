@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { seasonWeights, snowCover, worldTime } from './simpleLit.ts';
 import {
+  AERIAL_DETAIL,
   COMMON,
   LAMP_FRAGMENT,
   LAMP_VERTEX,
@@ -117,6 +118,7 @@ const GROUND_FRAGMENT = /* glsl */ `
   ${COMMON}
   ${LAMP_FRAGMENT}
   ${DETAIL}
+  ${AERIAL_DETAIL}
   uniform vec4 uSeason;
   uniform float uSnow;
   varying vec3 vColor;
@@ -128,19 +130,28 @@ const GROUND_FRAGMENT = /* glsl */ `
     // uSnow is 0 equatorward of ~42° so mild winters stay green
     float greenish = smoothstep(0.02, 0.1, vColor.g - max(vColor.r, vColor.b))
       * smoothstep(0.4, 0.55, vColor.g);
+    float aerial = aerialDetail(distance(vWorld, uCameraPos), 160.0, 430.0);
     vec2 wa = anchored(vWorld.xz);
-    float mottled = 0.5 + 0.5 * sin(wa.x * 1.55) * sin(wa.y * 1.7);
-    vec3 snow = vec3(0.91, 0.935, 0.96) * mix(0.93, 1.03, mottled);
-    // grass is never one flat green: drier and lusher patches, a finer mottle
-    float tone = 0.86 + 0.2 * vnoise(wa * 0.05) + 0.08 * vnoise(wa * 0.4);
+    float snowShare = uSeason.w * uSnow * greenish;
+    vec3 snow = vec3(0.91, 0.935, 0.96) * 0.98;
+    if (snowShare > 0.0 && aerial < 1.0) {
+      snow *= 1.0 + 0.051 * sin(wa.x * 1.55) * sin(wa.y * 1.7) * (1.0 - aerial);
+    }
     // the texture's grain on grass, sand and earth only: warm (yellow-brown) ground is sand
     // when light, earth when dark; grey city ground and concrete keep their plain colour
     float warm = smoothstep(0.05, 0.08, vColor.g - vColor.b) * step(vColor.g, vColor.r + 0.02) * (1.0 - greenish);
     float lum = dot(vColor, vec3(0.2126, 0.7152, 0.0722));
     float sandy = warm * smoothstep(0.7, 0.74, lum);
-    vec4 grain = groundGrain(vWorld);
-    float detail = 1.0 + grain.r * greenish * (grain.r > 0.0 ? 0.3 : 0.6) + grain.g * sandy * 0.5 + grain.b * (warm - sandy) * 0.55;
-    vec3 albedo = mix(vColor * mix(1.0, tone, greenish) * detail, snow, uSeason.w * uSnow * greenish);
+    float tone = greenish > 0.0 ? 0.90 + 0.2 * vnoise(wa * 0.05) : 1.0;
+    float detail = 1.0;
+    if (aerial < 1.0) {
+      if (greenish > 0.0) tone += (0.08 * vnoise(wa * 0.4) - 0.04) * (1.0 - aerial);
+      if (greenish + warm > 0.0) {
+        vec4 grain = groundGrain(vWorld);
+        detail += (grain.r * greenish * (grain.r > 0.0 ? 0.3 : 0.6) + grain.g * sandy * 0.5 + grain.b * (warm - sandy) * 0.55) * (1.0 - aerial);
+      }
+    }
+    vec3 albedo = mix(vColor * mix(1.0, tone, greenish) * detail, snow, snowShare);
     // sky light plus sunlight on the slope (hillshade comes from the real sun)
     vec3 light = uAmbient * 0.9 + uSunColor * 0.55 * max(dot(n, uSun), 0.0) * cloudSun(vWorld) + (headlight(vWorld, n) + lampLight()) * 0.91;
     gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(albedo) * light / 0.91, vWorld), 1.0));
@@ -216,20 +227,23 @@ export function waterMaterial(u: BaseUniforms) {
         float t = uTime;
         float dist = distance(vWorld, uCameraPos);
         // calm the chop far away so distant rivers don't shimmer into a mesh
-        float near = smoothstep(420.0, 60.0, dist);
+        float near = 1.0 - smoothstep(60.0, 420.0, dist);
 
-        // two drifting domains, slightly sheared so ripples never lock to the axes
-        vec2 flowA = p * 0.055 + vec2(t * 0.035, t * 0.018);
-        vec2 flowB = p * vec2(0.09, 0.07) + vec2(-t * 0.022, t * 0.031);
-        flowA += (vec2(swell(flowB + 2.0), swell(flowB.yx - 1.3)) - 0.5) * 0.45;
-        float h = swell(flowA) * 0.72 + swell(flowB * 1.35 + 5.0) * 0.28;
+        float h = 0.5;
+        vec3 n = vec3(0.0, 1.0, 0.0);
+        if (near > 0.0) {
+          // two drifting domains, slightly sheared so ripples never lock to the axes
+          vec2 flowA = p * 0.055 + vec2(t * 0.035, t * 0.018);
+          vec2 flowB = p * vec2(0.09, 0.07) + vec2(-t * 0.022, t * 0.031);
+          flowA += (vec2(swell(flowB + 2.0), swell(flowB.yx - 1.3)) - 0.5) * 0.45;
+          h = mix(0.5, swell(flowA) * 0.72 + swell(flowB * 1.35 + 5.0) * 0.28, 1.0 - smoothstep(300.0, 420.0, dist));
 
-        // finite-difference normal from the height field
-        float e = mix(1.8, 0.55, near);
-        float hx = swell(flowA + vec2(e * 0.055, 0.0)) - swell(flowA - vec2(e * 0.055, 0.0));
-        float hz = swell(flowA + vec2(0.0, e * 0.055)) - swell(flowA - vec2(0.0, e * 0.055));
-        float chop = 0.55 * near;
-        vec3 n = normalize(vec3(-hx * chop, 1.0, -hz * chop));
+          float e = mix(1.8, 0.55, near) * 0.055;
+          float hx = swell(flowA + vec2(e, 0.0)) - swell(flowA - vec2(e, 0.0));
+          float hz = swell(flowA + vec2(0.0, e)) - swell(flowA - vec2(0.0, e));
+          float chop = 0.55 * near;
+          n = normalize(vec3(-hx * chop, 1.0, -hz * chop));
+        }
 
         vec3 toEye = normalize(uCameraPos - vWorld);
         float depth = smoothstep(0.0, 28.0, vShore);
@@ -251,16 +265,18 @@ export function waterMaterial(u: BaseUniforms) {
         float sunPath = pow(max(dot(n, halfV), 0.0), 28.0) * sunAmt;
         sunPath *= smoothstep(0.15, 0.55, fresnel + 0.2);
         // a few sparse sparkles up close only
-        float spark = smoothstep(0.82, 0.95, vnoise(p * 1.7 + t * 0.4)) * near * sunAmt * 0.35;
+        float spark = near > 0.0 && sunAmt > 0.0 ? smoothstep(0.82, 0.95, vnoise(p * 1.7 + t * 0.4)) * near * sunAmt * 0.35 : 0.0;
 
         vec3 color = mix(base, sky, 0.08 + 0.42 * fresnel);
         color += uSunColor * (1.1 * sunPath + spark);
 
         // foam: noisy broken lace along the bank — never sin(x)*sin(y)
         float edge = 1.0 - smoothstep(0.05, 1.15, vShore);
-        float lace = vnoise(p * 0.55 + t * 0.12) * 0.55 + vnoise(p * 1.4 - t * 0.2) * 0.45;
-        float foam = edge * smoothstep(0.35, 0.72, lace) * (vPool > 0.5 ? 0.25 : 0.55) * near;
-        color = mix(color, toLinear(vec3(0.93, 0.97, 0.98)) * (uAmbient + uSunColor * 0.35), foam);
+        if (near > 0.0 && edge > 0.0) {
+          float lace = vnoise(p * 0.55 + t * 0.12) * 0.55 + vnoise(p * 1.4 - t * 0.2) * 0.45;
+          float foam = edge * smoothstep(0.35, 0.72, lace) * (vPool > 0.5 ? 0.25 : 0.55) * near;
+          color = mix(color, toLinear(vec3(0.93, 0.97, 0.98)) * (uAmbient + uSunColor * 0.35), foam);
+        }
 
         gl_FragColor = linearToOutputTexel(vec4(fogged(color, vWorld), 1.0));
       }
@@ -342,7 +358,7 @@ export function roadMaterial(u: BaseUniforms, track = false) {
       ${DETAIL}
       varying vec3 vColor;
       varying vec3 vWorld;
-      uniform float uFlightDetail;
+      ${AERIAL_DETAIL}
       #ifdef TRACK
         uniform sampler2D uTrack;
         varying vec2 vTrack;
@@ -354,7 +370,7 @@ export function roadMaterial(u: BaseUniforms, track = false) {
           gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(bed) * light, vWorld), 1.0));
           return;
         #endif
-        float aerial = min(1.0, uFlightDetail * 1.25) * smoothstep(280.0, 720.0, distance(vWorld, uCameraPos));
+        float aerial = aerialDetail(distance(vWorld, uCameraPos), 230.0, 620.0);
         if (aerial > 0.99) {
           gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * 0.98 * light, vWorld), 1.0));
           return;

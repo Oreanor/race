@@ -303,7 +303,7 @@ export class WorldTiles {
   private lastFadeMs = 0;
   /** after leaving M-map: hold the last screen tile set so toggle doesn't thrash GPU */
   /** M-map / calm: only ground+roads upload; buildings wait until chase */
-  private streamPlan: { key: string; wanted: PlannedTile[]; keep: Set<string> } | null = null;
+  private streamPlan: { key: string; wanted: PlannedTile[]; keep: Set<string>; arrival: Set<string> } | null = null;
   /** hide trees/lamps while looking straight down (London fill-rate) */
   onTile: (key: string) => void = () => {};
   onMesh: (mesh: THREE.Mesh) => void = () => {};
@@ -421,7 +421,8 @@ export class WorldTiles {
     calm = false,
     /** where the player is: on the map, the tiles round them load first */
     player?: LngLat,
-    destination?: { at: LngLat; radius: number },
+    destination?: { at: LngLat; radius: number; visualOnly?: boolean },
+    flightDetail = 0,
   ) {
     if (this.disposed || !this.template) return;
     const o = this.options;
@@ -450,14 +451,17 @@ export class WorldTiles {
       Math.floor(mercatorX(focus[0]) * cosLat / 20), Math.floor(mercatorY(focus[1]) * cosLat / 20),
       Math.round(heading / 0.08), screen ? `${screen.west},${screen.south},${screen.east},${screen.north}` : '',
       player ? `${Math.round(player[0] * 2000)},${Math.round(player[1] * 2000)}` : '',
-      destination ? `${destination.at}:${destination.radius}` : ''].join(':');
+      destination ? `${destination.at}:${destination.radius}:${Boolean(destination.visualOnly)}` : ''].join(':');
     let wanted: PlannedTile[];
     let keep: Set<string>;
+    let arrival: Set<string>;
     if (this.streamPlan?.key === planKey) {
       wanted = this.streamPlan.wanted;
       keep = new Set(this.streamPlan.keep);
+      arrival = this.streamPlan.arrival;
     } else {
     keep = new Set<string>();
+    arrival = new Set<string>();
     if (screen) {
       // same pad for load + keep — old loadPad≪keepPad left edge tiles "kept" but never requested.
       // calm blend: tighter pad so we don't request a city block mid-lerp
@@ -477,34 +481,43 @@ export class WorldTiles {
       this.ringKeys = inRing;
       for (const t of wanted) keep.add(t.key);
     } else {
+      this.ringKeys = new Set<string>();
       wanted = tilesAround(stream, o.loadRadius, o.zoom);
       // prefer tiles in front of travel when several are equally near
       if (!burst) {
         const he = Math.sin(heading), hn = Math.cos(heading);
         const mx = mercatorX(stream[0]), my = mercatorY(stream[1]);
         const mScale = Math.cos(stream[1] * Math.PI / 180);
-        wanted.sort((a, b) => {
-          const score = (p: PlannedTile) => {
-            const [cx, cy] = tileCorner(p.tile);
-            const span = tileSpan(p.tile.z);
-            const te = ((cx + span / 2) - mx) * mScale;
-            const tn = (my - (cy - span / 2)) * mScale; // mercator y south → north
-            const ahead = te * he + tn * hn;
-            return p.distance - Math.max(0, ahead) * 0.5;
-          };
-          return score(a) - score(b);
-        });
+        // Score each tile once: in flight the plan is rebuilt several times a second.
+        const span = tileSpan(o.zoom);
+        const scores = new Map<PlannedTile, number>();
+        for (const p of wanted) {
+          const [cx, cy] = tileCorner(p.tile);
+          const te = ((cx + span / 2) - mx) * mScale;
+          const tn = (my - (cy - span / 2)) * mScale; // mercator y south → north
+          scores.set(p, p.distance - Math.max(0, te * he + tn * hn) * 0.5);
+        }
+        wanted.sort((a, b) => scores.get(a)! - scores.get(b)!);
       }
       for (const t of tilesAround(focus, o.unloadRadius, o.zoom)) keep.add(t.key);
     }
     if (destination) {
       const priority = tilesAround(destination.at, destination.radius, o.zoom);
       const keys = new Set(priority.map(t => t.key));
-      wanted = [...priority, ...wanted.filter(t => !keys.has(t.key))];
-      for (const key of keys) this.ringKeys.add(key);
+      if (destination.visualOnly) {
+        const start = player ?? focus;
+        const mx = mercatorX(start[0]), my = mercatorY(start[1]);
+        const local = wanted.filter(t => distanceToTile(mx, my, t.tile, cosLat) < 800);
+        const localKeys = new Set(local.map(tile => tile.key));
+        wanted = [...local, ...priority.filter(t => !localKeys.has(t.key)), ...wanted.filter(t => !localKeys.has(t.key) && !keys.has(t.key))];
+      } else {
+        wanted = [...priority, ...wanted.filter(t => !keys.has(t.key))];
+        arrival = keys;
+        for (const key of keys) this.ringKeys.add(key);
+      }
     }
     for (const p of wanted) keep.add(p.key);
-    this.streamPlan = { key: planKey, wanted, keep: new Set(keep) };
+    this.streamPlan = { key: planKey, wanted, keep: new Set(keep), arrival };
     }
     // Loaded tiles stay as long as there is memory for them: what is wanted now (in view, round
     // the car) is never let go, the rest goes oldest-needed first once the budget is full —
@@ -550,12 +563,11 @@ export class WorldTiles {
     // start ring) a tile is full, replacing a lite one already there.
     const fmx = mercatorX(focus[0]), fmy = mercatorY(focus[1]);
     // ~12 s of travel for a full build to come in (500 km/h: ~2.7 km), the rest of the circle lite
-    const fullNear = FULL_NEAR_M + Math.min(1700, this.speed * 12);
-    const arrival = destination ? new Set(tilesAround(destination.at, destination.radius, o.zoom).map((t) => t.key)) : null;
+    const fullNear = FULL_NEAR_M + Math.min(1700, this.speed * 12) * (1 - 0.72 * flightDetail);
     for (const plan of wanted) {
       const full = screen
         ? this.ringKeys.has(plan.key)
-        : burst || !!arrival?.has(plan.key) || distanceToTile(fmx, fmy, plan.tile, cosLat) <= fullNear;
+        : burst || arrival.has(plan.key) || distanceToTile(fmx, fmy, plan.tile, cosLat) <= fullNear;
       const have = this.tiles.get(plan.key);
       if ((have && !(have.data?.lite && full)) || this.pending.has(plan.key)) continue;
       const failed = this.failures.get(plan.key);
@@ -1073,8 +1085,12 @@ export class WorldTiles {
     // only after 4 m of camera travel (or a new tile, the lamps going on, half a second):
     // the thresholds are hundreds of metres, and the walk over every batch took ~6% of a frame
     const d = this.detailAt, now = performance.now(), beams = this.vegetation.beamsShown;
-    if (Math.hypot(eye.x - d.x, eye.z - d.z) < 4 && Math.abs(above - d.above) < 4 && Math.abs(flight - d.flight) < 0.03
-        && d.revision === this.revision && d.beams === beams && now - d.time < 500) return;
+    const travel = Math.hypot(eye.x - d.x, eye.z - d.z);
+    const climb = Math.abs(above - d.above);
+    if (d.revision === this.revision && d.beams === beams) {
+      if (flight > 0.22 && travel < 45 && climb < 35 && now - d.time < 85) return;
+      if (travel < 4 && climb < 4 && Math.abs(flight - d.flight) < 0.03 && now - d.time < 500) return;
+    }
     Object.assign(d, { x: eye.x, z: eye.z, above, flight, revision: this.revision, beams, time: now });
     const roadReach = ROAD_DETAIL * (1 - 0.44 * flight);
     const floraScale = 1 + 0.75 * flight;
@@ -1097,7 +1113,7 @@ export class WorldTiles {
         const x1 = live.group.position.x + b[2] * this.sceneScale;
         const z1 = live.group.position.z + b[3] * this.sceneScale;
         const dx = Math.max(x0 - eye.x, 0, eye.x - x1), dz = Math.max(z0 - eye.z, 0, eye.z - z1);
-        this.vegetation.floraDetail([mesh], Math.hypot(dx, dz, above) * floraScale);
+        this.vegetation.floraDetail(mesh, Math.hypot(dx, dz, above) * floraScale);
       }
     }
   }
@@ -1151,10 +1167,11 @@ export class WorldTiles {
     const visual = gridGround(live.data.ground.driveHeights, this.options.grid, u, v);
     const water = gridWaterLevel(live.data.ground.waterLevel, this.options.grid, u, v);
     const ground = driveTerrainHeight(visual, water);
-    // The exact triangles drawn as pavement, including their shoulder widths and
-    // bends. Select a storey with the car's height rather than always the top deck.
-    const deck = surfaceHeight(live.data.roadSurface, x, z, atAltitude ?? ground + ROAD_TOP);
-    return pickDriveHeight(ground + ROAD_TOP, deck, atAltitude);
+    // Graded ground roads can bridge a dip in the terrain without creating an underpass.
+    const pavement = surfaceHeight(live.data.roadSurface, x, z, undefined, 'ground');
+    const base = Math.max(ground + ROAD_TOP, pavement ?? -Infinity);
+    const deck = surfaceHeight(live.data.roadSurface, x, z, atAltitude ?? base, 'deck');
+    return pickDriveHeight(base, deck, atAltitude);
   }
 
   /**
@@ -1166,13 +1183,13 @@ export class WorldTiles {
     if (!live?.data.bridges.length) return false;
     const [cx, cy] = live.data.corner;
     const x = mercatorX(lng) - cx, z = cy - mercatorY(lat);
-    const deck = surfaceHeight(live.data.roadSurface, x, z, altitude);
-    if (deck == null) return false;
     const span = tileSpan(live.tile.z);
     const bed = gridGround(live.data.ground.heights, this.options.grid, x / span, z / span);
-    if (deck - bed < 0.3) return false;
-    // near the deck surface — under the bridge altitude is far below
-    return altitude >= deck - 2.8 && altitude <= deck + 6;
+    const carriedBy = (surface: number | null) => surface != null && surface - bed >= 0.3
+      && altitude >= surface - 2.8 && altitude <= surface + 6;
+    return carriedBy(surfaceHeight(live.data.roadSurface, x, z, altitude, 'deck'))
+      // Ground roads raised over a water shelf also carry vehicles through the wet polygon.
+      || (this.waterLevelAt(lng, lat) != null && carriedBy(surfaceHeight(live.data.roadSurface, x, z, undefined, 'ground')));
   }
 
   /** Actual wet bed, as distinct from the dry-bank grid used for driving. */
@@ -1208,7 +1225,9 @@ export class WorldTiles {
     const span = tileSpan(live.tile.z), [cx, cy] = live.data.corner;
     const u = (mercatorX(lng) - cx) / span, v = (cy - mercatorY(lat)) / span;
     const water = gridWaterLevel(live.data.ground.waterLevel, this.options.grid, u, v);
-    return water != null && gridGround(live.data.ground.heights, this.options.grid, u, v) < water - 0.1 ? water : null;
+    if (water == null || gridGround(live.data.ground.heights, this.options.grid, u, v) >= water - 0.1) return null;
+    // The water grid reaches onto the bank. Verify the same shoreline the mesh is cut to.
+    return live.data.features.water.some(feature => this.inFeature(feature, lng, lat)) ? water : null;
   }
 
   /**

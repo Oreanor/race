@@ -1,12 +1,17 @@
 import type { FirePaneSpec } from '../BurningHouse.ts';
+import type { FireIncident } from '../WindowFires.ts';
 import type { MapLayer } from '@/world3d/map/ThreeMap';
 import type { Car } from '@/config/vehicle.config';
 import type { Position } from '@/game/VehicleController';
 import type { MechLoadout } from '@/game/mech/MechSpec';
+import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
+import type { WalkerPose } from '@/net/protocol';
+import type { CityPose, CityThreat } from '@/game/traffic/CityPatrol';
 
-import type { FighterPose } from '@/game/events/Dogfight';
 import type { UfoPose } from '@/game/events/Invasion';
-import type { BattleTeam } from '@/game/events/Battle';
+import type { BattleTeam, BattleWeapon } from '@/game/events/Battle';
+
+export type FighterPose = { altitude: number; pitch: number; roll: number };
 
 export type TargetVehicle = {
   id: string;
@@ -18,14 +23,16 @@ export type TargetVehicle = {
   fighter?: FighterPose;
   speed?: number;
   boost?: number;
+  sharedHp?: number;
+  city?: CityPose;
   battle?: { team: BattleTeam; altitude: number; aim: { position: Position; altitude: number } | null };
   mechLoadout?: MechLoadout;
   /** mission prop already lying as a wreck (ambulance crash, etc.) */
   propWreck?: { overturned?: boolean; burning?: boolean };
 };
 /** Another player's car (multiplayer): drawn only, never shot or hit here. Altitude in meters as drawn. */
-export type RemoteCar = { id: string; car: Car; position: Position; heading: number; altitude: number; pitch: number; roll: number; hp?: number };
-export type TargetHealth = { id: string; driver: string; color: string; hp: number; maxHp: number };
+export type RemoteCar = { id: string; car: Car; position: Position; heading: number; altitude: number; pitch: number; roll: number; hp?: number; speed?: number; walker?: WalkerPose };
+export type TargetHealth = { id: string; driver: string; color: string; hp: number; maxHp: number; car: Car; position: Position; altitude?: number; team?: BattleTeam };
 /** `drop`: a coin thrown out of a wreck — it flies from `from` to `position` from time `at`, bouncing */
 export type PickupVisual = { id: string; position: Position; color: string; kind?: 'ball' | 'coin' | 'cash' | 'box'; drop?: { from: Position; at: number; up?: number } };
 
@@ -52,6 +59,9 @@ export type VehicleSceneLayer = MapLayer & {
   /** headlamp glow, 0 off … 1 full (night) */
   setHeadlights: (on: number) => void;
   setAim: (aim: AimPoint | null) => void;
+  playerFireIncidents: () => FireIncident[];
+  sprayFire: (from: Position, incident: FireIncident, now: number) => boolean;
+  walkerAim: (from: Position, altitude: number, direction: { e: number; n: number; u: number }, max: number) => number | null;
   /** what the cursor points at as the camera sees it: the first wall on its ray, else the ground */
   aimTarget: () => { position: Position; altitude: number; wall: boolean } | null;
   setFiring: (firing: boolean) => void;
@@ -74,7 +84,7 @@ export type VehicleSceneLayer = MapLayer & {
   dinoRoarShake: () => number;
   fireLightning: () => boolean;
   setBattlePaint: (enabled: boolean) => void;
-  battleShot: (id: string, position: Position, altitude: number, kind: 'gun' | 'laser' | 'rocket', hit: boolean) => void;
+  battleShot: (id: string, position: Position, altitude: number, kind: BattleWeapon, hit: boolean) => void;
   /** a rocket went off here */
   onBlast: (point: Position, altitude: number) => void;
   /** derailed train cars on fire now (by id; one missing from the list goes out) */
@@ -103,10 +113,10 @@ export type VehicleSceneLayer = MapLayer & {
    */
   plantPropWreck: (id: string, opts?: { overturned?: boolean; burning?: boolean }) => void;
   /** a target's health as its owner says (shared traffic); 0 blows it up */
-  setTargetHp: (id: string, hp: number) => void;
+  setTargetHp: (id: string, hp: number, reward?: boolean) => void;
   targetHp: (id: string) => number | null;
   /** the extra targets still standing, for the HUD's health meters */
-  extraHealth: () => (TargetHealth & { position: Position })[];
+  extraHealth: () => (TargetHealth & { city?: boolean })[];
   /** our bullet hit a target */
   onTargetHit: (id: string) => void;
   /** any target blew up (shot, rammed, or reported by its owner) */
@@ -129,8 +139,11 @@ export type VehicleSceneLayer = MapLayer & {
   aliveTargetCount: () => number;
   isTargetAlive: (id: string) => boolean;
   tankRunOver: (position: Position, heading: number, speed: number, altitude: number) => boolean;
+  dinoRunOver: (feet: DinoFootContact[], now: number) => void;
   tankWreckSupport: (position: Position, altitude: number) => number | null;
+  lizardCarSupport: (position: Position, altitude: number) => number | null;
   targetHealth: () => TargetHealth[];
+  cityCivilianTargets: () => CityThreat[];
   setPickups: (pickups: PickupVisual[]) => void;
   /** move a pickup already shown (the hauler's cable reels it in) */
   movePickup: (id: string, position: Position) => void;

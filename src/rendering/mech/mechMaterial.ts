@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { cityHaze } from '../cityHaze.ts';
 
 /**
  * The mech's armour: a Phong material with a pattern painted in its shader instead of a
@@ -8,6 +9,8 @@ import * as THREE from 'three';
  * it rides with each part and needs no UVs.
  */
 export type ArmorOptions = {
+  /** even plates mirrored left to right (beasts), instead of staggered, split ones */
+  symmetric?: boolean;
   /** panels across a metre (bigger: smaller plates) */
   panel?: number;
   /** 0…1: how many plates carry a hatch */
@@ -45,13 +48,20 @@ vec2 mechPlate(vec2 uv) {
   // big plates in staggered rows; many are split again, unevenly, across or along, so no
   // two look alike (a grid of equal squares read as brickwork)
   vec2 p = uv * uPanel * vec2(0.7, 1.0);
+#ifndef MECH_SYMMETRIC
   float row = floor(p.y);
   p.x += mechHash(vec2(row, 7.0)) * 0.8;
+#endif
   vec2 cell = floor(p), f = fract(p);
   float px = (fwidth(p.x) + fwidth(p.y));
   // sub-plates: the cell split once or twice at an off-centre line
   vec2 lo = vec2(0.0), hi = vec2(1.0);
+#ifdef MECH_SYMMETRIC
+  // even plates in square rows, mirrored left to right: no stagger, no bricks
+  float k = 1.0;
+#else
   float k = mechHash(cell + 1.7);
+#endif
   if (k < 0.45) {
     float cut = 0.3 + 0.4 * mechHash(cell + 4.2);
     if (f.x < cut) hi.x = cut; else lo.x = cut;
@@ -107,6 +117,10 @@ vec2 mechPattern(vec3 pos, vec3 n) {
   if (uDetail <= 0.0) return vec2(0.0);
   vec3 a = abs(n);
   vec2 uv = a.x > a.y && a.x > a.z ? pos.zy : (a.y > a.z ? pos.xz : pos.xy);
+#ifdef MECH_SYMMETRIC
+  // across the body the pattern is measured from the middle out: the two sides mirror
+  if (!(a.x > a.y && a.x > a.z)) uv.x = abs(uv.x);
+#endif
   return mechPlate(uv);
 }
 vec3 mechBump(vec3 surfPos, vec3 surfNorm, vec2 dHdxy, float faceDir) {
@@ -118,6 +132,13 @@ vec3 mechBump(vec3 surfPos, vec3 surfNorm, vec2 dHdxy, float faceDir) {
 }
 `;
 
+/** Even plates mirrored left to right (three reads `defines` on every material, its types only on shader ones). */
+export function symmetricPlating(material: THREE.Material) {
+  const withDefines = material as THREE.Material & { defines?: Record<string, string> };
+  withDefines.defines = { ...withDefines.defines, MECH_SYMMETRIC: '' };
+  material.needsUpdate = true;
+}
+
 let serial = 0;
 
 export function armorMaterial(color: string, options: ArmorOptions = {}) {
@@ -126,6 +147,7 @@ export function armorMaterial(color: string, options: ArmorOptions = {}) {
     shininess: options.shininess ?? 34,
     specular: new THREE.Color('#5a5f66'),
   });
+  if (options.symmetric) symmetricPlating(material);
   const settings = new THREE.Vector4(options.panel ?? 1.1, options.hatches ?? 0.18, options.wear ?? 0.6, options.detail ?? 1);
   const uniforms = {
     uArmor: { value: settings },
@@ -165,5 +187,5 @@ export function armorMaterial(color: string, options: ArmorOptions = {}) {
         specularStrength *= 1.0 - clamp(mechP.x * 1.2, 0.0, 0.8) + mechScuff * 0.8;`);
   };
   material.customProgramCacheKey = () => 'mech-armor';
-  return material;
+  return cityHaze(material);
 }

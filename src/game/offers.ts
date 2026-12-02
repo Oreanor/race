@@ -1,6 +1,7 @@
 import type { ArchitectureSetting, BuildingDetail } from './buildings/BuildingStyles.ts';
 import type { DeliveryItem } from './Errands.ts';
 import type { HubKind } from './Travel.ts';
+import type { FutureVariant, InvasionVariant } from './events/RaiderInvasion.ts';
 import type { SkinId } from '@/world3d/buildings/skins';
 
 /** Fuel gauge + purse + nearest travel hub, pushed to the HUD. */
@@ -18,14 +19,16 @@ export type FuelHud = {
 export type PlayerCarry = {
   money: number;
   fuel: number;
+  hpRatio: number;
   /** page reload: keep the car where it was */
-  at?: { position: [number, number]; heading: number; hp: number };
+  at?: { position: [number, number]; heading: number };
   /** road coins already collected (reload only) */
   collected?: string[];
   /** what we owe the bank (one network, one loan at a time) */
   loan?: number;
   /** ids of every car we own (the garage); C swaps between them on the road */
   garage?: string[];
+  earnedMilitary?: string[];
 };
 
 /** At a bank, peacefully: borrow (when nothing is owed) or pay back. */
@@ -60,18 +63,22 @@ export type RideOffer = {
 };
 
 /** Arena/race finished — UI shows a result dialog. */
-export type MissionKind = 'arena' | 'race' | 'delivery' | 'collect' | 'invasion' | 'dogfight' | 'battle';
+export type MissionKind = 'arena' | 'race' | 'delivery' | 'collect' | 'invasion' | 'battle' | 'future';
 
 export type EventResult = {
-  kind: MissionKind | 'arrest' | 'heist' | 'hijack' | 'fire' | 'impound' | 'taxi' | 'bus' | 'ambulance' | 'bounty';
+  kind: MissionKind | 'arrest' | 'heist' | 'hijack' | 'fire' | 'impound' | 'taxi' | 'bus' | 'ambulance' | 'bounty' | 'wreck';
   won: boolean;
   name?: string;
   cash?: number;
+  unlocked?: string;
+  text?: string;
 };
 
 /** What the marker's dialog offers; a delivery says what, how far and for how much. */
 export type EventOffer = {
   kind: MissionKind;
+  invasionVariant?: InvasionVariant;
+  futureVariant?: FutureVariant;
   preparing?: boolean;
   item?: DeliveryItem;
   km?: number;

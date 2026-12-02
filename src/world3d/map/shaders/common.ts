@@ -21,11 +21,13 @@ uniform vec3 uHeadPos;
 uniform vec3 uHeadDir;
 uniform vec3 uHeadSide;
 uniform float uHeadOn;
+uniform float uHeadRangeScale;
 vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
   vec3 d = world - lamp;
-  float dist = length(d);
+  float metres = length(d);
+  float dist = metres / uHeadRangeScale;
   if (dist > 42.0) return vec3(0.0);
-  vec3 l = d / max(dist, 0.001);
+  vec3 l = d / max(metres, 0.001);
   // a soft-edged cone, a bit wider across than up and down
   vec3 side = normalize(cross(uHeadDir, vec3(0.0, 1.0, 0.0)));
   float across = dot(l, side);
@@ -81,6 +83,15 @@ vec3 fogged(vec3 color, vec3 world) {
 export function hex(value: string) {
   return new THREE.Color().setStyle(value, THREE.NoColorSpace);
 }
+
+export const AERIAL_DETAIL = /* glsl */ `
+  uniform float uFlightDetail;
+  float aerialDetail(float distanceToEye, float start, float end) {
+    if (uFlightDetail < 0.02) return 0.0;
+    float reach = mix(4.2, 1.0, uFlightDetail);
+    return smoothstep(start * reach, end * reach, distanceToEye);
+  }
+`;
 
 /**
  * Street light baked per tile (tiles/vegetationTile lampLight): the vertex passes

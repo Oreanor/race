@@ -26,11 +26,11 @@ export function manualHose(from: Enu, dirE: number, dirN: number, elevation: num
 }
 
 /** Aim the low arc at a point, or at the farthest reachable point along that direction. */
-export function aimedHose(from: Enu, target: Enu): HosePath | null {
+export function aimedHose(from: Enu, target: Enu, speed = SPEED): HosePath | null {
   let e = target.e - from.e, n = target.n - from.n, u = target.u - from.u;
   const distance = Math.hypot(e, n, u);
   if (distance < 0.05) return null;
-  const speedSquared = SPEED * SPEED;
+  const speedSquared = speed * speed;
   const limit = Math.min(1, speedSquared / (HOSE_GRAVITY * (distance + u)));
   e *= limit;
   n *= limit;

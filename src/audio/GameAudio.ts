@@ -3,6 +3,7 @@
 // The engine sets the scene once a frame (`frame`); short sounds are one-shot calls.
 
 import { synthesizeDinoRoar } from './dinoRoar.ts';
+import { synthesizeSiren, type SirenKind } from './siren.ts';
 
 type Position = [number, number];
 
@@ -33,10 +34,10 @@ export type AudioFrame = {
   night: number;
   /** 0 open country … 1 dense town */
   urban: number;
-  /** police after us (a wail) */
-  police: HeardCar[];
+  /** Emergency vehicles with active sirens. */
+  police: (HeardCar & { kind?: SirenKind })[];
   /** our own siren while our lights are on */
-  ownSiren: 'police' | 'ambulance' | null;
+  ownSiren: SirenKind | null;
   /** rivals and traffic close by (their engines) */
   engines: HeardCar[];
   /** trains and trams around: the lead car of each */
@@ -93,7 +94,8 @@ export class GameAudio {
   private horn: GainNode | null = null;
   private jets: { roar: GainNode; roarFilter: BiquadFilterNode; hiss: GainNode } | null = null;
   private flame: { gain: GainNode; air: BiquadFilterNode } | null = null;
-  private sirens = new Map<string, { osc: OscillatorNode; gain: GainNode; pan: StereoPannerNode; kind: 'police' | 'ambulance'; phase: number }>();
+  private sirenBuffers = new Map<SirenKind, AudioBuffer>();
+  private sirens = new Map<string, { source: AudioBufferSourceNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode; kind: SirenKind }>();
   private motors = new Map<string, { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode }>();
   private trainVoices = new Map<string, { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode; clack: number; chuff: number; whistled: boolean; rang: number }>();
   private lastFrame = 0;
@@ -149,6 +151,19 @@ export class GameAudio {
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility);
     void this.ctx?.close();
     this.ctx = null;
+    this.sirenBuffers.clear();
+    this.sirens.clear();
+  }
+
+  private sirenBuffer(ctx: AudioContext, kind: SirenKind) {
+    const cached = this.sirenBuffers.get(kind);
+    if (cached) return cached;
+    const rate = 24_000;
+    const samples = synthesizeSiren(kind, rate);
+    const buffer = ctx.createBuffer(1, samples.length, rate);
+    buffer.getChannelData(0).set(samples);
+    this.sirenBuffers.set(kind, buffer);
+    return buffer;
   }
 
   private makeNoise(brown: boolean) {
@@ -314,40 +329,41 @@ export class GameAudio {
     // ---- the town by day, softer at night; nearly nothing out in the fields
     this.town.gain.gain.setTargetAtTime(f.urban * (0.11 - 0.07 * f.night) * on, t, 0.8);
     // ---- sirens: the police after us, and ours
-    const wanted = new Map<string, { kind: 'police' | 'ambulance'; s: ReturnType<typeof spatial> }>();
+    const wanted = new Map<string, { kind: SirenKind; s: ReturnType<typeof spatial> }>();
     if (f.active) {
       for (const car of f.police) {
         const s = spatial(f, car, 1500);
-        if (s.gain > 0.01) wanted.set(car.id, { kind: 'police', s });
+        if (s.gain > 0.01) wanted.set(car.id, { kind: car.kind ?? 'police', s });
       }
       if (f.ownSiren) wanted.set('__own', { kind: f.ownSiren, s: { d: 0, gain: 0.55 * near, pan: 0, doppler: 1 } });
     }
     for (const [id, voice] of this.sirens) {
       if (wanted.has(id)) continue;
       voice.gain.gain.setTargetAtTime(0, t, 0.1);
-      voice.osc.stop(t + 0.5);
+      voice.source.stop(t + 0.5);
       this.sirens.delete(id);
     }
     for (const [id, want] of wanted) {
       let voice = this.sirens.get(id);
       if (!voice || voice.kind !== want.kind) {
-        if (voice) { voice.gain.gain.setTargetAtTime(0, t, 0.05); voice.osc.stop(t + 0.3); }
-        const osc = ctx.createOscillator(); osc.type = 'sawtooth';
-        const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 2600;
+        if (voice) { voice.gain.gain.setTargetAtTime(0, t, 0.05); voice.source.stop(t + 0.3); }
+        const source = ctx.createBufferSource();
+        const buffer = this.sirenBuffer(ctx, want.kind);
+        source.buffer = buffer;
+        source.loop = true;
+        source.playbackRate.value = want.s.doppler;
+        const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.Q.value = 0.2;
         const gain = ctx.createGain(); gain.gain.value = 0;
         const pan = ctx.createStereoPanner();
-        osc.connect(filter); filter.connect(gain); gain.connect(pan); pan.connect(this.master!);
-        osc.start();
-        voice = { osc, gain, pan, kind: want.kind, phase: Math.random() * 10 };
+        source.connect(filter); filter.connect(gain); gain.connect(pan); pan.connect(this.master!);
+        source.onended = () => { source.disconnect(); filter.disconnect(); gain.disconnect(); pan.disconnect(); };
+        source.start(t, id === '__own' ? 0 : Math.random() * buffer.duration);
+        voice = { source, filter, gain, pan, kind: want.kind };
         this.sirens.set(id, voice);
       }
-      const clock = t + voice.phase;
-      // police: a rising and falling wail; ambulance: hi-lo two tones
-      const pitch = want.kind === 'police'
-        ? 640 + 520 * (0.5 - 0.5 * Math.cos(clock * Math.PI * 2 / 2.4))
-        : (Math.floor(clock / 0.65) % 2 ? 770 : 960);
-      voice.osc.frequency.setTargetAtTime(pitch * want.s.doppler, t, want.kind === 'police' ? 0.03 : 0.01);
-      voice.gain.gain.setTargetAtTime(want.s.gain * 0.13, t, 0.08);
+      voice.source.playbackRate.setTargetAtTime(want.s.doppler, t, 0.08);
+      voice.filter.frequency.setTargetAtTime(1250 + 3000 / (1 + want.s.d / 145), t, 0.1);
+      voice.gain.gain.setTargetAtTime(want.s.gain * 0.22, t, 0.08);
       voice.pan.pan.setTargetAtTime(want.s.pan, t, 0.08);
     }
     // ---- other cars' engines nearby (the closest few)

@@ -1147,14 +1147,14 @@ function neighbourWays(neighbours: { dx: number; dy: number; vt: VectorTile }[],
   return out;
 }
 
-function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, bridges: number[], surface: number[], pitchLines: number[] = [], lawns: number[] = [], neighbours: { dx: number; dy: number; vt: VectorTile }[] = [], bed?: RoadBuilder, lite = false): { roads: MeshData; edges: MeshData; marks: MeshData } {
+function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, bridges: number[], groundSurface: number[], deckSurface: number[], pitchLines: number[] = [], lawns: number[] = [], neighbours: { dx: number; dy: number; vt: VectorTile }[] = [], bed?: RoadBuilder, lite = false): { roads: MeshData; edges: MeshData; marks: MeshData } {
   const towerSpots = new Set<string>();
   const { driveAt, groundAt: bedAt } = at;
   const builder = new RoadBuilder(driveAt, span / grid, grid);
   // the ground roads' casings and the paint: their own meshes, drawn near the camera only
   const edges = new RoadBuilder(driveAt, span / grid, grid);
   const marks = new RoadBuilder(driveAt, span / grid, grid);
-  builder.surface = surface;
+  builder.surface = deckSurface;
   // white pitch markings, painted on the ground under the roads' ribbons
   const chalk = hex('#f4f4ee');
   for (let i = 0; i < pitchLines.length; i += 5) builder.segment(pitchLines[i], pitchLines[i + 1], pitchLines[i + 2], pitchLines[i + 3], 0.06 * at.toMerc, 0.04, chalk);
@@ -1185,7 +1185,7 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
         for (let n = 1; n < sections.length; n++) {
           const a = sections[n - 1], b = sections[n], pad = Math.max(a.half, b.half) * 2;
           if (Math.max(a.x, b.x) < -pad || Math.max(a.z, b.z) < -pad || Math.min(a.x, b.x) > span + pad || Math.min(a.z, b.z) > span + pad) continue;
-          for (const [p, h] of [[a.left, a.h], [b.left, b.h], [b.right, b.h], [a.left, a.h], [b.right, b.h], [a.right, a.h]] as [Pt, number][]) surface.push(p[0], h + lift, p[1]);
+          for (const [p, h] of [[a.left, a.h], [b.left, b.h], [b.right, b.h], [a.left, a.h], [b.right, b.h], [a.right, a.h]] as [Pt, number][]) deckSurface.push(p[0], h + lift, p[1]);
         }
       }
     }
@@ -1208,6 +1208,7 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
         // a road bridge has a shoulder each side, out to the parapets: room to drive on it
         // without dropping off (footbridges keep a narrow edge)
         const edge = (style.width < 1.5 ? style.width / 2 + 0.53 : roadDeckHalf(style)) * toMerc;
+        builder.surface = deckSurface;
         for (const deck of planned?.decks ?? []) {
           builder.captureSurface = false;
           if (pass === 'casing') {
@@ -1223,6 +1224,7 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
           builder.captureSurface = pass === 'fill';
           deckRibbon(builder, deck, half, pass === 'fill' ? 0.18 : 0.14, rgb, steps);
         }
+        builder.surface = groundSurface;
         builder.captureSurface = pass === 'fill';
         // footpaths on the ground: the fill alone — a casing round a path a metre wide
         // was a second ribbon (and a fifth of the road triangles) for a hairline edge
@@ -1502,20 +1504,26 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
     const { ground: g, u, v } = terrainAt(x, z);
     return gridGround(g.heights, options.grid, u, v);
   };
-  // roads stay a finger above any nearby water — bank dips must not drown the pavement
+  // Roads lie on the ground as drawn (driveHeights: the dry grid as it is, the shore's level
+  // bank), the same ground the cars drive on. Only over the water itself (the carved bed) do
+  // they keep a finger above the surface. Lifting every grid point within a cell and a half of
+  // a shore to the water level left paths floating metres over low riverside parks and round ponds.
   const ROAD_CLEAR = 0.18;
   const driveAt = (x: number, z: number) => {
     const { ground: sample, u, v } = terrainAt(x, z);
-    const g = gridGround(sample.heights, options.grid, u, v);
+    const drawn = gridGround(sample.driveHeights, options.grid, u, v);
     const water = gridWaterLevel(sample.waterLevel, options.grid, u, v);
-    return water == null ? g : Math.max(g, water + ROAD_CLEAR);
+    if (water == null) return drawn;
+    const bed = gridGround(sample.heights, options.grid, u, v);
+    return bed < water - 0.5 ? Math.max(drawn, water + ROAD_CLEAR) : drawn;
   };
   const waterAt = (x: number, z: number) => {
     const { ground: g, u, v } = terrainAt(x, z);
     return gridWaterLevel(g.waterLevel, options.grid, u, v);
   };
   const bridgeList: number[] = [];
-  const surfaceList: number[] = [];
+  const groundSurface: number[] = [];
+  const deckSurface: number[] = [];
   // statues, fountains, bus shelters, pitch lines and goals
   // a map-only tile has no benches, shelters or pitch lines (nobody stands next to them)
   const furniture = options.lite ? emptyFurniture() : streetFurniture(vt, span, metersScale);
@@ -1532,7 +1540,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   // the tiles around: their roads go into the bridge plan (an unreadable one is left out)
   // the railway beds go into their own small textured mesh (a texture instead of sleepers and rails)
   const railBed = new RoadBuilder(driveAt, span / options.grid, options.grid, true);
-  const { roads, edges: roadEdges, marks: roadMarks } = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, toMerc: 1 / metersScale }, bridgeList, surfaceList, furniture.lines, hedgeLawns(streets.plants, 1 / metersScale), around, railBed, options.lite === true);
+  const { roads, edges: roadEdges, marks: roadMarks } = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, toMerc: 1 / metersScale }, bridgeList, groundSurface, deckSurface, furniture.lines, hedgeLawns(streets.plants, 1 / metersScale), around, railBed, options.lite === true);
   const rails = meshOf(railBed);
   // streams sit on the water surface — following the carved bed made torn blue ribbons
   const streamAt = (x: number, z: number) => {
@@ -1542,7 +1550,10 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   };
   const streams = streamMesh(vt, span, metersScale, streamAt, options.grid);
   const bridges = new Float32Array(bridgeList);
-  const roadSurface = buildRoadSurface(new Float32Array(surfaceList));
+  const pavement = new Float32Array(groundSurface.length + deckSurface.length);
+  pavement.set(groundSurface);
+  pavement.set(deckSurface, groundSurface.length);
+  const roadSurface = buildRoadSurface(pavement, groundSurface.length);
   // on a bridge / causeway the surface is the deck
   const surfaceAt = (x: number, z: number) => Math.max(groundAt(x, z), surfaceHeight(roadSurface, x, z) ?? -Infinity);
 

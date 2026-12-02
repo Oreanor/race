@@ -1,10 +1,12 @@
-import { cars as carsConfig, type Car } from '@/config/vehicle.config';
+import { cars as carsConfig, isLowRoadCar, type Car } from '@/config/vehicle.config';
 import { t } from '@/i18n';
 import { createNet, type ChatLine, type Net, type NetNotice, type RemotePlayer } from '@/net/NetClient';
-import type { TrafficCar } from '@/net/protocol';
+import type { TrafficCar, WalkerPose } from '@/net/protocol';
 import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { bumpDamage, metersBetween, resolveVehicleCollision, type Position, type VehicleController } from '../VehicleController.ts';
 import { nameIndicator, placeIndicator, type IndicatorView } from '../hud/indicators.ts';
+import { LIZARD_ID } from '../Spider.ts';
+import { TANK_ID, TANK_WIDTH } from '../mech/MechSpec.ts';
 
 /** other players' map marker and the name over their health bar */
 export const PLAYER_MARKER_COLOR = '#7cf0b0';
@@ -30,6 +32,7 @@ export type NetHost = {
   /** we knocked into another player's car: our share of the damage */
   bumped(damage: number): void;
   lean(): { pitch: number; roll: number };
+  walker(): WalkerPose | undefined;
   driving(): boolean;
   /** the map view (M) is open: pins wherever the target is in frame */
   mapView(): boolean;
@@ -46,7 +49,7 @@ export type NetHost = {
   news(text: string): void;
   /** the traffic another player drives; a bullet hit one of ours */
   traffic(from: string, cars: TrafficCar[]): void;
-  trafficHit(id: string): void;
+  trafficHit(id: string, from: string): void;
   /** somebody hijacked a car we parked */
   trafficTaken(id: string): void;
 };
@@ -78,7 +81,7 @@ export class NetPlayers {
       if (this.game.hitBy(name, damage)) this.net?.down(from);
     };
     this.net.onTraffic = (from, cars) => this.game.traffic(from, cars);
-    this.net.onTrafficHit = (id) => this.game.trafficHit(id);
+    this.net.onTrafficHit = (id, from) => this.game.trafficHit(id, from);
     this.net.onTake = (id) => this.game.trafficTaken(id);
     this.net.onDown = (event) => {
       const text = event.me ? t('pvp.downMe', { by: event.byName })
@@ -120,7 +123,7 @@ export class NetPlayers {
       const anchor = this.anchor;
       const lean = anchor ? { pitch: 0, roll: 0 } : this.game.lean();
       net.report(anchor?.position ?? [...vehicle.position], anchor?.altitude ?? this.game.altitude(), anchor?.heading ?? vehicle.heading,
-        anchor ? 0 : vehicle.speed, lean.pitch, lean.roll, this.game.car().id, busy, this.game.hp());
+        anchor ? 0 : vehicle.speed, lean.pitch, lean.roll, this.game.car().id, busy, this.game.hp(), anchor ? undefined : this.game.walker());
     }
     const players = net.players();
     this.remotes = players;
@@ -133,6 +136,7 @@ export class NetPlayers {
     }
     this.game.layer()?.setRemotes(players.map((p) => ({
       id: p.id, car: carOf(p.car), position: p.position, heading: p.heading, altitude: p.altitude, pitch: p.pitch, roll: p.roll, hp: p.hp,
+      speed: p.speed, walker: p.walker,
     })));
     this.point(players);
   }
@@ -145,11 +149,14 @@ export class NetPlayers {
     if (!this.remotes.length || this.anchor) return; // on a mission we are "parked" for the others
     const { vehicle } = this.game;
     const altitude = this.game.altitude();
+    const ownCar = this.game.car();
     for (const remote of this.remotes) {
       if (remote.busy || Math.abs(remote.altitude - altitude) > 3) continue; // a bridge above, a road below
+      const remoteCar = carOf(remote.car);
+      if (ownCar.id === LIZARD_ID && isLowRoadCar(remoteCar) || remoteCar.id === LIZARD_ID && isLowRoadCar(ownCar)) continue;
       const hit = resolveVehicleCollision(
-        { position: vehicle.position, heading: vehicle.heading, speed: vehicle.speed, length: this.game.car().length },
-        { position: remote.position, heading: remote.heading, speed: remote.speed, length: carOf(remote.car).length },
+        { position: vehicle.position, heading: vehicle.heading, speed: vehicle.speed, length: ownCar.length, width: ownCar.id === TANK_ID ? TANK_WIDTH : undefined },
+        { position: remote.position, heading: remote.heading, speed: remote.speed, length: remoteCar.length, width: remoteCar.id === TANK_ID ? TANK_WIDTH : undefined },
       );
       if (!hit) continue;
       // our share plus theirs: where they would have been pushed, we go the other way

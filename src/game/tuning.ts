@@ -1,3 +1,4 @@
+import type { SirenKind } from '../audio/siren.ts';
 import type { CivicKind } from './poi.ts';
 
 export { METERS_PER_DEGREE } from './meters.ts';
@@ -38,6 +39,8 @@ export const POLICE_GIVE_UP_MS = 1500;
 
 /** how close to a mission marker the offer opens (m) */
 export const MISSION_PICKUP_M = 6;
+/** How close a flying mission marker counts, in metres. */
+export const MISSION_AIR_REACH_M = 10;
 /** missions on the map at once: one of each kind */
 export const MISSION_COUNT = 4;
 
@@ -47,6 +50,18 @@ export const HAULER_ID = '03';
 export const FIRE_TRUCK_ID = '18';
 /** Cadillac ambulance — crash / burned-house victims to hospital */
 export const AMBULANCE_ID = '20';
+
+export function emergencySirenKind(carId: string): SirenKind {
+  return carId === FIRE_TRUCK_ID ? 'fire' : carId === AMBULANCE_ID ? 'ambulance' : 'police';
+}
+
+export function isEmergencyResponse(id: string) {
+  return /(?:^|:)(?:fire|medical|police)-response-\d+$/.test(id);
+}
+
+export function hasEmergencySiren(id: string) {
+  return isEmergencyResponse(id) || /(?:^|:)police-\d+$/.test(id);
+}
 /** Chevy Taxi — passenger fares */
 export const TAXI_ID = '10';
 /** Double Decker — stop board / alight coins */
@@ -175,9 +190,9 @@ export const TRAFFIC_MARKER_COLORS = ['#ff3b30', '#00e5ff', '#ffe600'];
 /** Map pins + off-screen arrows: each kind its own hue (label and tip share `main`). */
 export const MISSION_COLORS = {
   arena: { main: '#3d8bff', soft: '#8bbcff' },
-  dogfight: { main: '#82b7e6', soft: '#d0ebff' },
   battle: { main: '#416eea', soft: '#dce7ff' },
   invasion: { main: '#26d6ab', soft: '#a1f9db' },
+  future: { main: '#d487ff', soft: '#efc3ff' },
   race: { main: '#ff7a1a', soft: '#ffb86b' },
   bounty: { main: '#ff3b4a', soft: '#ff8a96' },
   fire: { main: '#ff2bd6', soft: '#ff8ae8' },
@@ -198,6 +213,7 @@ export const CUSTOM_PIN_COLORS = [
 ] as const;
 
 export const GRAVITY = 9.81;
+export const MECH_JET_SWING = 1.35;
 
 /** key J: hold to grow, release to place. Grade is rise/run (30%). */
 export const RAMP = {

@@ -3,6 +3,7 @@ import { FIGHTER_ROLL_AXIS } from '@/game/Fighter';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildJetFlame, updateJetFlame, type JetFlame } from '../effects/JetFlame.ts';
 import { fighterAlloy, fighterCanopy } from './fighterMaterial.ts';
+import { cityHaze } from '../cityHaze.ts';
 
 type Point = [number, number, number];
 const wingOutline = [[0.85, 3], [2.22, 1.45], [5.28, -1.5], [5.28, -2.65], [3.55, -3.59], [1.68, -4.27]];
@@ -58,9 +59,9 @@ export function buildFighter(color: string, accent?: string) {
   root.userData.width = 10.6;
   const skin = fighterAlloy(color, 1, 0.78, 1);
   const trim = fighterAlloy(accent ?? '#626d75', 0.48, 0.6, 0.45);
-  const titanium = new THREE.MeshPhongMaterial({ color: '#646669', specular: '#c3b4a3', shininess: 85, side: THREE.DoubleSide });
-  const barrel = new THREE.MeshPhongMaterial({ color: '#313c42', specular: '#838f94', shininess: 62, side: THREE.DoubleSide });
-  const black = new THREE.MeshPhongMaterial({ color: '#20262b', flatShading: true, side: THREE.DoubleSide });
+  const titanium = cityHaze(new THREE.MeshPhongMaterial({ color: '#646669', specular: '#c3b4a3', shininess: 85, side: THREE.DoubleSide }));
+  const barrel = cityHaze(new THREE.MeshPhongMaterial({ color: '#313c42', specular: '#838f94', shininess: 62, side: THREE.DoubleSide }));
+  const black = cityHaze(new THREE.MeshPhongMaterial({ color: '#20262b', flatShading: true, side: THREE.DoubleSide }));
   const glass = fighterCanopy();
   const stencil = new THREE.MeshBasicMaterial({ color: '#c4cbd0', side: THREE.DoubleSide });
   const panels = new Map<THREE.Material, THREE.BufferGeometry[]>();

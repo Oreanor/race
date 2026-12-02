@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { cityHaze } from '../cityHaze.ts';
 
 const surface = /* glsl */ `
 varying vec3 vAirframe;
@@ -73,7 +74,7 @@ export function fighterAlloy(color: string, panels: number, wear: number, heat: 
       .replace('#include <specularmap_fragment>', '#include <specularmap_fragment>\nspecularStrength *= 1.0 - grooves * 0.72 + finishWear * 0.46;');
   };
   material.customProgramCacheKey = () => 'fighter-alloy';
-  return material;
+  return cityHaze(material);
 }
 
 export function fighterCanopy() {
@@ -86,5 +87,5 @@ export function fighterCanopy() {
       diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.06, 0.17, 0.20), vec3(0.20, 0.43, 0.48), sky), 0.22 + reflection * 0.69);`);
   };
   material.customProgramCacheKey = () => 'fighter-canopy';
-  return material;
+  return cityHaze(material);
 }

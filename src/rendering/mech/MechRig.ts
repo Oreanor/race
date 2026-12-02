@@ -1,11 +1,14 @@
 import * as THREE from 'three';
-import { Gait, type GaitBody, type GaitMode } from '@/game/mech/legIK';
+import { Gait, scaleGaitChassis, type GaitBody, type GaitMode } from '@/game/mech/legIK';
 import { DINO_ROAR_SECONDS, standHeight } from '@/game/mech/MechSpec';
 import type { FocusLamps } from '@/world3d/map/ThreeMap';
 import { offsetPosition, type Position } from '@/game/VehicleController';
+import { MECH_JET_SWING } from '@/game/tuning';
 import { eastNorth } from '../vehicleLayer/geo.ts';
+import { modelFloor } from '../vehicleLayer/modelFloor.ts';
 import type { Enu } from '../effects/WorldParticles.ts';
 import { updateJetFlame } from '../effects/JetFlame.ts';
+import { eyeLampPose } from '../effects/eyeHeadlights.ts';
 import { poseLeg, type MechModel } from './mechModel.ts';
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -17,6 +20,33 @@ const TELEPORT_M = 25;
 const scratch = new THREE.Vector3();
 const scratchQ = new THREE.Quaternion();
 const wreckPartBounds = new THREE.Box3();
+const hitBounds = new WeakMap<THREE.Object3D, THREE.Box3>();
+const hitTransform = new THREE.Matrix4();
+const hitRay = new THREE.Ray();
+const localHitRay = new THREE.Ray();
+const hitPoint = new THREE.Vector3();
+const localHitPoint = new THREE.Vector3();
+
+function partBounds(part: THREE.Object3D, cabin: boolean) {
+  let box = hitBounds.get(part);
+  if (box) return box;
+  box = new THREE.Box3();
+  for (const child of part.children) {
+    if (!(child instanceof THREE.Mesh) || child.userData.beacon) continue;
+    child.updateMatrix();
+    if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+    if (child.geometry.boundingBox) box.union(wreckPartBounds.copy(child.geometry.boundingBox).applyMatrix4(child.matrix));
+  }
+  // The roof is below the thin whip antennas. They should not fill the air between the pods.
+  if (cabin) box.max.y = Math.min(box.max.y, 1.95);
+  hitBounds.set(part, box);
+  return box;
+}
+
+function mechLocal(out: THREE.Vector3, vector: Enu, heading: number) {
+  const sin = Math.sin(heading), cos = Math.cos(heading);
+  return out.set(vector.n * sin - vector.e * cos, vector.u, vector.n * cos + vector.e * sin);
+}
 
 /**
  * An object's matrix in the layer's own frame (metres round the body), not the world's:
@@ -67,7 +97,8 @@ export class MechRig {
   launching = false;
   /** the lamps' height over the body's ground, the cabin's facing: for the world's headlights */
   private lampUp = 5;
-  private collapseStart?: { hips: THREE.Vector3; rotation: THREE.Euler; feet: THREE.Vector3[]; footRotation: THREE.Euler[] };
+  private collapseStart?: { hips: THREE.Vector3; rotation: THREE.Euler; feet: THREE.Vector3[]; footRotation: THREE.Euler[];
+    neck?: THREE.Euler; head?: THREE.Euler; jaw?: THREE.Euler };
   private trackPose: { at: Position; heading: number } | null = null;
   private tailHeading: number | null = null;
   private dinoAimYaw = 0;
@@ -92,11 +123,55 @@ export class MechRig {
     this.model = model;
     const c = model.build.chassis;
     const size = model.root.scale.x;
-    this.gaitChassis = size === 1 || model.tracks ? c : {
-      ...c, thigh: c.thigh * size, shin: c.shin * size, hipWidth: c.hipWidth * size,
-      ankle: c.ankle * size, footLength: c.footLength * size, footWidth: c.footWidth * size,
-      stride: c.stride * size, lift: c.lift * size,
-    };
+    this.gaitChassis = model.tracks ? c : scaleGaitChassis(c, size);
+  }
+
+  private *hitParts() {
+    const { pelvis, cabin, legs, arms, pods, jets, dino } = this.model;
+    yield pelvis;
+    yield cabin;
+    yield* arms;
+    yield* pods;
+    for (const leg of legs) { yield leg.thigh; yield leg.shin; yield leg.foot; }
+    for (const jet of jets) yield jet.pivot;
+    if (dino) {
+      yield dino.neck;
+      yield dino.head;
+      yield dino.jaw;
+      yield* dino.tail;
+    }
+  }
+
+  /** Nearest intersection with the posed armour, weapons or legs. */
+  hitRay = (origin: Enu, direction: Enu, heading: number, min: number, max: number, padding = 0) => {
+    if (max < min) return null;
+    const size = this.model.root.scale.x;
+    const start = min / size, end = max / size, margin = padding / size;
+    mechLocal(hitRay.origin, origin, heading).divideScalar(size).addScaledVector(mechLocal(hitRay.direction, direction, heading), start);
+    // Reject rays outside the body's full reach before walking the part transforms.
+    hitPoint.set(0, 4, 0).sub(hitRay.origin);
+    const approach = Math.min(end - start, Math.max(0, hitPoint.dot(hitRay.direction)));
+    const radius = this.model.dino ? 9 : 8;
+    if (hitPoint.addScaledVector(hitRay.direction, -approach).lengthSq() > (radius + margin) ** 2) return null;
+    let first = Infinity;
+    for (const part of this.hitParts()) {
+      localHitRay.copy(hitRay).applyMatrix4(inScene(part, hitTransform, this.model.root).invert());
+      const box = wreckPartBounds.copy(partBounds(part, !this.model.dino && part === this.model.cabin)).expandByScalar(margin);
+      if (box.containsPoint(localHitRay.origin)) return min;
+      if (localHitRay.intersectBox(box, hitPoint)) first = Math.min(first, hitPoint.distanceTo(localHitRay.origin) + start);
+    }
+    return first <= end ? first * size : null;
+  }
+
+  hitDistance(point: Enu, heading: number) {
+    const size = this.model.root.scale.x;
+    mechLocal(hitPoint, point, heading).divideScalar(size);
+    let nearest = Infinity;
+    for (const part of this.hitParts()) {
+      localHitPoint.copy(hitPoint).applyMatrix4(inScene(part, hitTransform, this.model.root).invert());
+      nearest = Math.min(nearest, partBounds(part, !this.model.dino && part === this.model.cabin).distanceToPoint(localHitPoint));
+    }
+    return nearest * size;
   }
 
   /** It came down off its jets (`strength` 0…1): the knees give. */
@@ -117,39 +192,64 @@ export class MechRig {
   /** the guns' kick: arm 0 left, 1 right */
   kick(arm: number) { this.recoil[arm] = 1; }
 
+  copyPose(source: MechRig) {
+    const parts = [...source.hitParts()];
+    [...this.hitParts()].forEach((part, i) => {
+      part.position.copy(parts[i].position);
+      part.quaternion.copy(parts[i].quaternion);
+    });
+  }
+
+  /** Height of the hips above the contact point in the final pose. */
+  collapseRestHeight(pitch: number, roll: number) {
+    const root = this.model.root;
+    const rotation = root.quaternion.clone();
+    const pose = [...this.hitParts()].map(part => ({ part, point: part.position.clone(), rotation: part.quaternion.clone() }));
+    this.collapse(1, -Math.sign(roll), pitch > 0);
+    root.rotation.set(pitch, 0, roll, 'YXZ');
+    const floor = this.wreckFloor();
+    const rest = this.model.pelvis.getWorldPosition(scratch).y - floor;
+    root.quaternion.copy(rotation);
+    for (const { part, point, rotation: facing } of pose) {
+      part.position.copy(point);
+      part.quaternion.copy(facing);
+    }
+    return rest;
+  }
+
   /** The hips drop and the knees fold before the whole chassis tips over. */
-  collapse(amount: number, side: number) {
-    const { pelvis, legs, build: { chassis } } = this.model;
+  collapse(amount: number, side: number, forward = false) {
+    const { pelvis, legs, dino, build: { chassis } } = this.model;
     const start = this.collapseStart ??= {
       hips: pelvis.position.clone(), rotation: pelvis.rotation.clone(),
       feet: legs.map((leg) => leg.foot.position.clone()),
       footRotation: legs.map((leg) => leg.foot.rotation.clone()),
+      neck: dino?.neck.rotation.clone(), head: dino?.head.rotation.clone(), jaw: dino?.jaw.rotation.clone(),
     };
-    pelvis.position.copy(start.hips).lerp(new THREE.Vector3(side * 0.24, standHeight(chassis) * 0.48, 0.15), amount);
+    if (amount <= 0) return;
+    const crouch = dino ? 0.68 : 0.48;
+    pelvis.position.copy(start.hips).lerp(new THREE.Vector3(side * 0.24, standHeight(chassis) * crouch, 0.15), amount);
     pelvis.rotation.set(start.rotation.x * (1 - amount) + 0.24 * amount, start.rotation.y * (1 - amount), start.rotation.z * (1 - amount) - side * 0.15 * amount);
     pelvis.updateMatrix();
     legs.forEach((leg, i) => {
       const x = (i === 0 ? 1 : -1) * chassis.hipWidth / 2;
       const hip = new THREE.Vector3(x, 0, 0).applyMatrix4(pelvis.matrix);
       const near = Math.sign(x) === side;
-      const ankle = start.feet[i].clone().lerp(new THREE.Vector3(x * 1.12, chassis.ankle, near ? 0.3 : -0.45), amount);
+      const ankle = start.feet[i].clone().lerp(new THREE.Vector3(x * 1.12, chassis.ankle, forward ? 0.2 : near ? 0.3 : -0.45), amount);
       const rotation = start.footRotation[i];
       poseLeg(leg, chassis, hip, ankle, -rotation.y * (1 - amount), -rotation.x * (1 - amount), rotation.z * (1 - amount));
     });
+    if (forward && dino && start.neck && start.head && start.jaw) {
+      // On contact the neck gives, so the snout cannot lever the hips back into the air.
+      dino.neck.rotation.set(THREE.MathUtils.lerp(start.neck.x, -0.78, amount), start.neck.y * (1 - amount), start.neck.z * (1 - amount));
+      dino.head.rotation.set(THREE.MathUtils.lerp(start.head.x, -0.53, amount), start.head.y * (1 - amount), start.head.z * (1 - amount));
+      dino.jaw.rotation.x = THREE.MathUtils.lerp(start.jaw.x, 0.13, amount);
+    }
   }
 
   /** Lowest point of the collapsed frame, excluding the lamp cones and exhaust. */
   wreckFloor() {
-    this.model.root.updateWorldMatrix(true, true);
-    let lowest = Infinity;
-    this.model.root.traverse((part) => {
-      if (!(part instanceof THREE.Mesh) || part.userData.beacon) return;
-      if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-      if (!part.geometry.boundingBox) return;
-      wreckPartBounds.copy(part.geometry.boundingBox).applyMatrix4(part.matrixWorld);
-      lowest = Math.min(lowest, wreckPartBounds.min.y);
-    });
-    return lowest;
+    return modelFloor(this.model.root, Boolean(this.model.dino));
   }
 
   /** how far the cabin still has to turn to face the aim (rad) */
@@ -281,7 +381,7 @@ export class MechRig {
     model.pelvis.position.x = 0.14 * this.sway;
     // the back-pack jets: swung back to push, down to lift; flames as long as the thrust
     for (const jet of model.jets) {
-      jet.pivot.rotation.x = (1 - jets.up) * 1.35;
+      jet.pivot.rotation.x = (1 - jets.up) * MECH_JET_SWING;
       // sliding sideways: the bells swing to blow the other way (right slide, blast to the left: +x)
       const side = Math.max(-1, Math.min(1, (jets.strafe ?? 0) / (c.speed * 1.8)));
       jet.pivot.rotation.z += (side * 0.85 - jet.pivot.rotation.z) * (1 - Math.exp(-dt * 8));
@@ -333,11 +433,12 @@ export class MechRig {
       base.rotation.x += (tailPitch - base.rotation.x) * (1 - Math.exp(-dt * 22));
       const off = aim ? eastNorth(here, aim.position) : null;
       const target = off && aim ? new THREE.Vector3(off.north * sin - off.east * cos, aim.altitude - carAlt, off.north * cos + off.east * sin) : null;
-      this.aimDino(dt, heading, target, dino, jets.breathing ?? false, display);
+      this.aimDino(dt, target, dino, jets.breathing ?? false, display);
+      dino.setHeadlights(jets.night);
     } else this.aimWeapons(dt, here, carAlt, heading, aim, jets.night);
   }
 
-  private aimDino(dt: number, heading: number, target: THREE.Vector3 | null, dino: NonNullable<MechModel['dino']>, breathing: boolean, display: number) {
+  private aimDino(dt: number, target: THREE.Vector3 | null, dino: NonNullable<MechModel['dino']>, breathing: boolean, display: number) {
     const { model } = this;
     const { neck, head, jaw } = dino;
     const ease = (current: number, wanted: number, rate: number) => current + (wanted - current) * (1 - Math.exp(-dt * rate));
@@ -384,8 +485,6 @@ export class MechRig {
       claw.rotation.set(-0.27 + (-0.69 + beat * 0.53) * display, 0, (i === 0 ? 1 : -1) * (0.23 + beat * 0.15) * display);
     }
 
-    this.cabinHeading = wrap(heading - waist.y);
-    this.lampUp = (model.pelvis.position.y + 2.3) * model.root.scale.y;
   }
 
   private aimWeapons(dt: number, here: Position, carAlt: number, heading: number,
@@ -440,11 +539,19 @@ export class MechRig {
     }
   }
 
-  /** The world's headlights from the cabin's lamps: they turn with it, high up, aimed down the road. */
-  lamps(): FocusLamps | null {
+  /** The world shader's lamps follow the eyes or the rotating cabin. */
+  lamps(heading: number): FocusLamps | null {
+    const { dino, root } = this.model;
+    if (dino) {
+      const [left, right] = dino.eyeLamps;
+      const sin = Math.sin(heading), cos = Math.cos(heading);
+      const enu = (p: THREE.Vector3) => ({ e: -p.x * cos + p.z * sin, n: p.x * sin + p.z * cos, u: p.y });
+      const at = (eye: THREE.Object3D) => enu(scratch.setFromMatrixPosition(inScene(eye, scratchM, root.parent)));
+      const direction = enu(scratch.set(0, 0, 1).transformDirection(inScene(left, scratchM, root.parent)));
+      return eyeLampPose(at(left), at(right), direction, 4);
+    }
     if (this.cabinHeading == null) return null;
-    const size = this.model.dino ? this.model.root.scale.x : 1;
-    return { heading: this.cabinHeading, forward: 2.1 * size, up: this.lampUp, dip: 0.3, spread: 1.6 };
+    return { heading: this.cabinHeading, forward: 2.1, up: this.lampUp, dip: 0.3, spread: 1.6 };
   }
 
   /** A jet's exhaust: where its mouth is, and the way the blast goes (east/north/up). */
@@ -460,9 +567,10 @@ export class MechRig {
     };
   }
 
-  /** Where a muzzle is, as east/north/up metres from the body (up from its ground). */
-  muzzleEnu(muzzle: THREE.Object3D, heading: number): Enu {
-    const p = scratch.setFromMatrixPosition(inScene(muzzle, scratchM));
+  /** Convert to east/north/up from the observer's scene origin or from the rig's own body. */
+  muzzleEnu(muzzle: THREE.Object3D, heading: number, frame: 'scene' | 'body' = 'scene'): Enu {
+    const stop = frame === 'body' ? this.model.root.parent : null;
+    const p = scratch.setFromMatrixPosition(inScene(muzzle, scratchM, stop));
     const sin = Math.sin(heading), cos = Math.cos(heading);
     return { e: -p.x * cos + p.z * sin, n: p.x * sin + p.z * cos, u: p.y };
   }

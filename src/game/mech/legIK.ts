@@ -54,6 +54,14 @@ export type GaitBody ={ e: number; n: number; heading: number; ve: number; vn: n
 /** absolute ground height at a point of the frame, null where not known */
 export type GroundFn = (e: number, n: number, sole?: boolean) => number | null;
 
+export function scaleGaitChassis(chassis: ChassisPart, size: number): ChassisPart {
+  if (size === 1) return chassis;
+  const c = chassis;
+  return { ...c, thigh: c.thigh * size, shin: c.shin * size, hipWidth: c.hipWidth * size,
+    ankle: c.ankle * size, footLength: c.footLength * size, footWidth: c.footWidth * size,
+    stride: c.stride * size, lift: c.lift * size };
+}
+
 /** the most a foot reaches out per step (m), whatever the speed */
 const MAX_STEP = 3.8;
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -144,7 +152,8 @@ export class Gait {
     // unhurried, but never so slow that a stride (2 × speed × time) outreaches the legs:
     // a clipped step leaves that foot behind every time — one leg strides, the other drags
     const longestSwing = this.size > 1 ? 0.9 : 0.75;
-    const reach = turning ? this.maxStep / DINO_STRIDE_SCALE : this.maxStep;
+    // On a turn the outer hip travels farther, and the next foothold curves away.
+    const reach = turning ? this.maxStep * 0.6 : this.maxStep;
     return Math.max(0.2, Math.min(longestSwing, reach * 0.9 / Math.max(0.01, 2 * speed)));
   }
 
@@ -223,7 +232,7 @@ export class Gait {
       foot.n = foot.from.n + (foot.to.n - foot.from.n) * s;
       foot.yaw = foot.from.yaw + wrap(foot.to.yaw - foot.from.yaw) * s;
       const terrain = ground(foot.e, foot.n);
-      const under = giant && terrain != null ? Math.min(terrain, Math.max(foot.from.u, foot.to.u) + c.lift * 0.35) : terrain;
+      const under = giant && terrain != null ? Math.min(terrain, Math.max(foot.from.u, foot.to.u) + c.lift * 0.65) : terrain;
       const line = foot.from.u + (foot.to.u - foot.from.u) * s;
       foot.u = Math.max(line, under ?? -Infinity) + c.lift * Math.sin(Math.PI * foot.swing);
       foot.pitch = foot.to.pitch * s;
@@ -301,10 +310,13 @@ export class Gait {
     // never more than half a metre down: a foot still out of reach straightens its leg (and
     // steps next) instead of the whole mech kneeling to it
     const level = sum / 2 + standHeight(c);
-    const wanted = this.size > 1 ? Math.min(level - bob, top) : Math.max(Math.min(level - bob, top), level - 0.5);
+    // One foot over a depression must not pull the entire chassis through the surface.
+    // With both feet on the same level, keep their exact reach while turning and walking.
+    const heightFloor = !giant ? level - 0.5 : bodyU != null && bodyU - sum / 2 > 2.4 ? bodyU + standHeight(c) - 1.8 : -Infinity;
+    const wanted = Math.max(heightFloor, Math.min(level - bob, top));
     // down at once if a leg would come short, up gently
     this.pelvis = wanted < this.pelvis ? wanted + (this.pelvis - wanted) * Math.exp(-dt * 30) : this.pelvis + (wanted - this.pelvis) * (1 - Math.exp(-dt * 8));
-    if (this.size > 1) this.pelvis = Math.min(top, this.pelvis);
+    if (giant) this.pelvis = Math.max(heightFloor, Math.min(top, this.pelvis));
   }
 
   /** Lift foot `i` for a step of `duration` s, to land where the body will be `lead` s from now. */

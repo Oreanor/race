@@ -22,7 +22,6 @@ type Maneuver =
   | { kind: 'reversal' | 'loop'; angle: number; start: number; radius: number | null; rate?: number };
 
 type Surface = { ground: number; water: boolean };
-type Vector = { e: number; n: number; u: number };
 type FlightWorld = {
   surface: (position: Position) => Surface | null;
   blocked: (from: Position, altitude: number, to: Position, nextAltitude: number) => boolean;
@@ -34,13 +33,6 @@ const approach = (value: number, target: number, dt: number, response: number) =
 
 export function fighterCameraPitch(pitch: number) {
   return 0.52 * Math.tanh(Math.sin(pitch) / 0.52);
-}
-
-export function fighterHitRay(center: Vector, ray: Vector) {
-  const along = center.e * ray.e + center.n * ray.n + center.u * ray.u;
-  const miss = center.e ** 2 + center.n ** 2 + center.u ** 2 - along ** 2;
-  if (along <= 0 || miss > 4.2 ** 2) return null;
-  return Math.max(0, along - Math.sqrt(4.2 ** 2 - Math.max(0, miss)));
 }
 
 /** Arcade flight. Pitch and roll are radians, velocity in m/s, altitude in map metres. */

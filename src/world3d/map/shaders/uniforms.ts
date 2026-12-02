@@ -19,6 +19,7 @@ export type BaseUniforms = {
   /** half the distance between the two lamps, to the right */
   uHeadSide: { value: THREE.Vector3 };
   uHeadOn: { value: number };
+  uHeadRangeScale: { value: number };
   /** the nearest lit street lamps (scene xyz of the head, w = intensity), their count and colour */
   /** street light at night: its colour (by skin), 0..1 how lit (night), the tile size the baked maps cover */
   uLampColor: { value: THREE.Color };
@@ -42,9 +43,11 @@ export type BaseUniforms = {
   /** recent bullet hits on walls (scene xyz, w = crack seed): the pane they hit shows cracks */
   uShots: { value: THREE.Vector4[] };
   uShotCount: { value: number };
+  uShotBounds: { value: THREE.Vector4 };
   /** burning façade windows (scene xyz): that pane glows with fire */
   uFires: { value: THREE.Vector4[] };
   uFireCount: { value: number };
+  uFireBounds: { value: THREE.Vector4 };
   /** architecture skin (buildings/skins): 0 city, 1 modern, 2 futuristic, 3 victorian, 4 mixed (per building) */
   uSkin: { value: number };
   /** weighted palettes × 3 banks (modern/futuristic/victorian): rgb (linear) + cumulative weight 0..1 */
@@ -71,6 +74,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uHeadDir: { value: new THREE.Vector3(0, 0, -1) },
     uHeadSide: { value: new THREE.Vector3(0.6, 0, 0) },
     uHeadOn: { value: 0 },
+    uHeadRangeScale: { value: 1 },
     uLampColor: { value: new THREE.Color(1, 0.8, 0.52) },
     uLampOn: { value: 0 },
     uTileSpan: { value: tileSpan(14) },
@@ -87,8 +91,10 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uXray: { value: 0 },
     uShots: { value: Array.from({ length: MAX_SHOTS }, () => new THREE.Vector4()) },
     uShotCount: { value: 0 },
+    uShotBounds: { value: new THREE.Vector4() },
     uFires: { value: Array.from({ length: MAX_FIRES }, () => new THREE.Vector4()) },
     uFireCount: { value: 0 },
+    uFireBounds: { value: new THREE.Vector4() },
     uSkin: { value: 0 },
     uSkinWall: { value: Array.from({ length: 15 }, () => new THREE.Vector4()) },
     uSkinRoof: { value: Array.from({ length: 15 }, () => new THREE.Vector4()) },

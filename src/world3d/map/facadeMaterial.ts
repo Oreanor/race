@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { portuguesePastel } from '@/game/buildings/BuildingStyles';
 import type { BaseUniforms } from './shaders/uniforms.ts';
-import { COMMON, LAMP_FRAGMENT, LAMP_VERTEX, MAX_FIRES, MAX_SHOTS, hex, lampMapUniform } from './shaders/common.ts';
+import { AERIAL_DETAIL, COMMON, LAMP_FRAGMENT, LAMP_VERTEX, MAX_FIRES, MAX_SHOTS, hex, lampMapUniform } from './shaders/common.ts';
 
 
 /** Window mask, same layout as the detailed facade texture. */
@@ -91,11 +91,13 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       uniform vec3 uFrame;
       uniform vec3 uCar;
       uniform float uXray;
-      uniform float uFlightDetail;
+      ${AERIAL_DETAIL}
       uniform vec4 uShots[${MAX_SHOTS}];
       uniform int uShotCount;
       uniform vec4 uFires[${MAX_FIRES}];
       uniform int uFireCount;
+      uniform vec4 uFireBounds;
+      uniform vec4 uShotBounds;
       uniform float uSkin;
       uniform vec4 uSkinWall[15];
       uniform vec4 uSkinRoof[15];
@@ -144,6 +146,9 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       varying float vHeight;
       varying vec4 vWin;
       varying vec2 vWinSize;
+      bool inEffectBounds(vec4 bounds) {
+        return all(greaterThanEqual(vWorld.xz, bounds.xy)) && all(lessThanEqual(vWorld.xz, bounds.zw));
+      }
       // Mixed city: a stable building seed favours one style; height limits the choices.
       // 0 old city, 1 modern, 2 futuristic, 3 victorian.
       float resolveMixedSkin() {
@@ -374,39 +379,60 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         }
         return result;
       }
-      // Soot fan on the wall just above a fire pane (lit or put out). World-space so it
-      // lands on the masonry above the glass, not only inside the window UV cell.
-      float sooting(vec3 n) {
-        if (uFireCount == 0 || n.y > 0.35) return 0.0;
+      // The wall round a fire pane (lit or put out), in world space so it climbs the masonry
+      // above the glass rather than staying in the window's UV cell: a broad soot fan up the
+      // wall with a halo round the frame (alpha), and, while it burns, flame tongues licking
+      // out of the window and up the wall (rgb, emissive). One pass over the fires for both.
+      vec4 fireWall(vec3 n) {
+        if (uFireCount == 0 || n.y > 0.35) return vec4(0.0);
         vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n));
-        if (dot(t, t) < 1e-4) return 0.0;
+        if (dot(t, t) < 1e-4) return vec4(0.0);
         float soot = 0.0;
+        vec3 flame = vec3(0.0);
         for (int i = 0; i < ${MAX_FIRES}; i++) {
           if (i >= uFireCount) break;
           vec3 d = vWorld - uFires[i].xyz;
-          // how much soot this window has laid on the wall so far (w: 2 + soot while it burns)
-          float amount = uFires[i].w >= 1.5 ? uFires[i].w - 2.0 : uFires[i].w;
-          if (amount < 0.01) continue;
           if (abs(dot(d, n)) > 0.5) continue;
           float up = d.y;
-          if (up < 0.08 || up > 1.75) continue;
-          float along = abs(dot(d, t));
-          // stain fans out a little, then tapers as it climbs
-          float halfW = mix(0.62, 0.12, smoothstep(0.12, 1.55, up));
-          float edge = 1.0 - smoothstep(halfW * 0.4, halfW, along);
-          float heightFade = (1.0 - smoothstep(0.15, 1.6, up)) * smoothstep(0.06, 0.22, up);
-          float dens = edge * heightFade;
-          dens *= 0.5 + 0.5 * seeded(vec3(vWorld.xz + float(i), 0.0), 92.0);
-          // denser blotches near the lintel
-          dens *= 0.65 + 0.35 * (1.0 - smoothstep(0.15, 0.55, up));
-          soot = max(soot, dens * amount);
+          float side = dot(d, t);
+          float along = abs(side);
+          if (up < -1.1 || up > 4.2 || along > 2.3) continue;
+          bool lit = uFires[i].w >= 1.5;
+          // how much soot this window has laid on the wall so far (w: 2 + soot while it burns)
+          float amount = lit ? uFires[i].w - 2.0 : uFires[i].w;
+          if (amount > 0.01) {
+            // a fan about two metres wide over the lintel, tapering as it climbs four metres
+            float halfW = mix(1.15, 0.35, smoothstep(0.2, 3.6, up));
+            float fan = (1.0 - smoothstep(halfW * 0.45, halfW, along))
+              * smoothstep(-0.1, 0.25, up) * (1.0 - smoothstep(0.6, 3.9, up));
+            float halo = (1.0 - smoothstep(0.55, 1.05, max(along / 1.1, -up / 0.9))) * step(up, 0.25) * 0.5;
+            float dens = max(fan, halo);
+            dens *= 0.55 + 0.45 * seeded(vec3(vWorld.xz + float(i), 0.0), 92.0);
+            // densest over the lintel
+            dens *= 0.75 + 0.25 * (1.0 - smoothstep(0.2, 1.2, up));
+            soot = max(soot, dens * amount);
+          }
+          if (lit) {
+            // tongues from mid-pane up to about two and a half metres: columns that rise and flicker
+            float h = up + 0.35;
+            if (h > 0.0 && h < 2.6) {
+              float k = h / 2.6;
+              float halfF = mix(0.72, 0.12, k);
+              float column = floor(side * 3.2);
+              float rise = seeded(vec3(column, floor(h * 2.5 - uClock * 6.0), float(i)), 95.0);
+              float reach = 0.45 + 0.55 * seeded(vec3(column, floor(uClock * 4.0), float(i) + 7.0), 96.0);
+              float heat = (1.0 - smoothstep(halfF * 0.5, halfF, along)) * (1.0 - smoothstep(reach * 0.6, reach, k))
+                * (0.6 + 0.4 * rise);
+              flame = max(flame, mix(vec3(1.9, 0.35, 0.04), vec3(2.6, 1.6, 0.35), (1.0 - k) * heat) * heat);
+            }
+          }
         }
-        return clamp(soot, 0.0, 1.0);
+        return vec4(flame, clamp(soot, 0.0, 1.0));
       }
       void main() {
         // fully / nearly fogged: skip window/skin/mirror work (Manhattan towers eat fill-rate)
         float fogDist = distance(vWorld, uCameraPos);
-        float aerial = min(1.0, uFlightDetail * 1.25) * smoothstep(470.0, 1050.0, fogDist);
+        float aerial = aerialDetail(fogDist, 340.0, 810.0);
         float fogAmt = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, fogDist)) * uTileFade;
         if (fogAmt > 0.92) {
           gl_FragColor = linearToOutputTexel(vec4(toLinear(uFogColor), 1.0));
@@ -429,6 +455,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         float broken = 0.0;
         float fireHeat = 0.0;
         float fireGlass = 0.0;
+        bool fireNearby = uFireCount > 0 && inEffectBounds(uFireBounds);
+        bool shotNearby = uShotCount > 0 && inEffectBounds(uShotBounds);
         // ---- architecture skin: one wall and one roof tone per building, the style's patterns
         // mixed (uSkin=4) picks 0–3 per building from district + height; otherwise the global skin
         float skin = uSkin;
@@ -468,8 +496,10 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               }
               albedo = toLinear(tone) * (1.0 + (hb2 - 0.5) * 2.0 * skinRoofRange);
               // slate: courses along the slope, faint, fading out with distance
-              float rows = step(0.44, abs(fract(vWorld.y / 0.32) - 0.5));
-              albedo *= 1.0 - 0.07 * rows * (1.0 - smoothstep(0.02, 0.06, fwidth(vWorld.y)));
+              if (aerial < 1.0) {
+                float rows = step(0.44, abs(fract(vWorld.y / 0.32) - 0.5));
+                albedo *= 1.0 - 0.07 * rows * (1.0 - smoothstep(0.02, 0.06, fwidth(vWorld.y))) * (1.0 - aerial);
+              }
             }
 
           } else {
@@ -501,18 +531,24 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               // victorian: five facade families; joints are large and faint, and fade out
               // before they get finer than a few pixels, so nothing shimmers at a distance
               float px = max(fwidth(wallM.x), fwidth(wallM.y));
-              float brickDetail = 1.0 - smoothstep(0.012, 0.035, px);
-              float stoneDetail = 1.0 - smoothstep(0.03, 0.09, px);
-              vec2 cellB = floor(vec2(wallM.x / 0.5 + mod(floor(wallM.y / 0.2), 2.0) * 0.5, wallM.y / 0.2));
-              float brickTone = 1.0 + 0.06 * (seeded(vec3(cellB, hb), 1.3) - 0.5) * brickDetail;
-              vec3 brick = vicBrick(hb2) * brickTone * (1.0 - 0.08 * joints(wallM, vec2(0.5, 0.2), vec2(0.04, 0.08)) * brickDetail);
+              float brickDetail = (1.0 - smoothstep(0.012, 0.035, px)) * (1.0 - aerial);
+              float stoneDetail = (1.0 - smoothstep(0.03, 0.09, px)) * (1.0 - aerial);
               vec3 stucco = vicStucco(hb2);
               if (fam < 0.35) albedo = stucco;
-              else if (fam < 0.6) albedo = brick;
-              else if (fam < 0.7) albedo = vicStone(hb2) * (1.0 - 0.05 * joints(wallM, vec2(1.2, 0.6), vec2(0.015, 0.03)) * stoneDetail);
+              else if (fam < 0.6 || (fam >= 0.9 && wallM.y >= floorM)) {
+                albedo = vicBrick(hb2);
+                if (brickDetail > 0.0) {
+                  vec2 cellB = floor(vec2(wallM.x / 0.5 + mod(floor(wallM.y / 0.2), 2.0) * 0.5, wallM.y / 0.2));
+                  float brickTone = 1.0 + 0.06 * (seeded(vec3(cellB, hb), 1.3) - 0.5) * brickDetail;
+                  albedo *= brickTone * (1.0 - 0.08 * joints(wallM, vec2(0.5, 0.2), vec2(0.04, 0.08)) * brickDetail);
+                }
+              } else if (fam < 0.7) {
+                albedo = vicStone(hb2);
+                if (stoneDetail > 0.0) albedo *= 1.0 - 0.05 * joints(wallM, vec2(1.2, 0.6), vec2(0.015, 0.03)) * stoneDetail;
+              }
               else if (fam < 0.9) albedo = vicPaint(hb2);
               // brick body over a stucco ground floor with rusticated grooves
-              else albedo = wallM.y < floorM ? stucco * (1.0 - 0.06 * step(0.46, abs(fract(wallM.y / 0.45) - 0.5)) * stoneDetail) : brick;
+              else albedo = stucco * (1.0 - 0.06 * step(0.46, abs(fract(wallM.y / 0.45) - 0.5)) * stoneDetail);
               albedo *= 0.96 + 0.08 * hb3;
               // a stone plinth along the foot of the wall
               if (wallM.y < 0.6) albedo = toLinear(vec3(0.56, 0.54, 0.51)) * (0.95 + 0.1 * hb);
@@ -663,9 +699,9 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               else if (useMod) { paneOff = mwAvg.off; paneHalf = mwAvg.size; }
               else if (skin > 2.5) paneHalf = vWinSize * vec2(0.8, 1.06) * 0.46;
               vec3 crack = vec3(0.0);
-              if (uShotCount > 0) crack = cracked(uv, cellM, paneOff, paneHalf, normalize(vNormal));
+              if (shotNearby) crack = cracked(uv, cellM, paneOff, paneHalf, normalize(vNormal));
               broken = crack.z * g;
-              if (uFireCount > 0) {
+              if (fireNearby) {
                 fireHeat = flaming(uv, cellM, paneOff, paneHalf, normalize(vNormal));
                 fireGlass = g;
               }
@@ -746,7 +782,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           fireGlass = 0.0;
           if (!roofFace && mirror > 0.04) {
             vec3 nrm = normalize(vNormal);
-            if (uShotCount > 0) {
+            if (shotNearby) {
               vec3 crack = crackedMeters(nrm, 0.55, 0.45);
               float mark = max(crack.x, crack.y);
               // only the web + hole — no flat chalk square under them
@@ -757,7 +793,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                 albedo = mix(albedo, vec3(0.015), crack.y);
               }
             }
-            if (uFireCount > 0) {
+            if (fireNearby) {
               float heat = 0.0;
               for (int i = 0; i < ${MAX_FIRES}; i++) {
                 if (i >= uFireCount) break;
@@ -780,11 +816,13 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           mirror *= (1.0 - broken) * (1.0 - fogAmt * 0.85);
         }
         vec3 n = normalize(vNormal);
-        // soot streaks above burning / burned windows (ambulance + fire-truck calls)
-        if (uFireCount > 0 && !roofFace) {
-          float soot = sooting(n);
-          // smoke-grimed, not painted black: at its thickest about a third of the wall's own colour
-          if (soot > 0.02) albedo = mix(albedo, albedo * vec3(0.2, 0.19, 0.18), soot * 0.82);
+        // soot over burning / burned windows, flames licking out of the burning ones
+        vec3 fireLick = vec3(0.0);
+        if (fireNearby && !roofFace) {
+          vec4 wall = fireWall(n);
+          fireLick = wall.rgb;
+          // charred: at its thickest about a tenth of the wall's own colour
+          if (wall.a > 0.02) albedo = mix(albedo, albedo * vec3(0.1, 0.095, 0.09), wall.a * 0.94);
         }
         // comic-like light, but sunlit walls stand clearly apart from the shaded ones
         float d = max(dot(n, uSun), 0.0) * cloudSun(vWorld);
@@ -803,6 +841,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           color += uSunColor * (0.35 * mirror * max(dot(n, uSun), 0.0));
         }
         color += futureLit * 1.1 * uNight;
+        color += fireLick;
         // at night a share of the windows is lit, each window its own warm tone
         if (uNight > 0.01 && vWin.x > 0.5 && !(skin > 1.5 && skin < 2.5 && !roofFace)) {
           vec2 uv = vFacade.xy;

@@ -1,10 +1,12 @@
 import { BASE_PATH } from '../config/basePath.ts';
+import type { LizardWallGrip } from '../game/Spider.ts';
+import type { CityPose } from '../game/traffic/CityPatrol.ts';
 // Multiplayer wire format, shared by the server (server/multiplayer.ts) and
 // the client (net/NetClient). The world itself needs no syncing: every client
 // builds it from the same map tiles. Only the players travel over the wire.
 
 /** bump when the messages change: an old tab is told to reload instead of sending junk */
-export const NET_VERSION = 4;
+export const NET_VERSION = 5;
 /** the relay's port: it serves the game (proxying Next) and the multiplayer socket */
 export const NET_PORT = 3001;
 /** the multiplayer socket's path on that port */
@@ -16,15 +18,37 @@ export const NET_HZ = 10;
 export const CHAT_MAX = 160;
 /** one bullet's damage to another player (the same as to a bot) */
 export const HIT_DAMAGE = 15;
-/** a player's health */
-export const PLAYER_HP = 1000;
 /** farther than this, a hit is not believed (m) */
 export const HIT_RANGE = 250;
 /** shared traffic: cars one player drives (and parks, and the police after them) for everybody around */
 export const TRAFFIC_MAX = 40;
 
 /** A car of the shared traffic. Its id starts with the driving player's id and a colon. */
-export type TrafficCar = { id: string; car: string; p: [number, number]; h: number; s: number; hp: number; /** parked: can be hijacked */ pk?: 1 };
+export type TrafficCar = { id: string; car: string; p: [number, number]; h: number; s: number; hp: number;
+  /** parked: can be hijacked */ pk?: 1; city?: CityPose; by?: string };
+
+export type WalkerPose = {
+  airborne: boolean; crouch: number; jumpSpread?: number; wallGrip?: LizardWallGrip;
+  boost?: number; jetUp?: number; strafe?: number;
+};
+
+export function readWalkerPose(raw: unknown): WalkerPose | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const pose = raw as Partial<WalkerPose>;
+  const within = (x: unknown, low: number, high: number): x is number => typeof x === 'number' && x >= low && x <= high;
+  if (typeof pose.airborne !== 'boolean' || !within(pose.crouch, 0, 1)) return;
+  const grip = pose.wallGrip;
+  const goodGrip = grip && Array.isArray(grip.edge) && within(grip.edge[0], -180, 180) && within(grip.edge[1], -85.1, 85.1)
+    && within(grip.elapsed, 0, 0.5) && within(grip.heading, -Math.PI, Math.PI)
+    && within(grip.base, -1000, 20000) && within(grip.top, grip.base, 20000)
+    && within(grip.entryAltitude, grip.base - 1, grip.top + 1) && within(grip.hangAltitude, grip.base, grip.top);
+  return { airborne: pose.airborne, crouch: pose.crouch,
+    jumpSpread: within(pose.jumpSpread, 0, 1) ? pose.jumpSpread : undefined,
+    wallGrip: !pose.airborne && goodGrip ? { edge: [grip.edge[0], grip.edge[1]], elapsed: grip.elapsed, heading: grip.heading,
+      base: grip.base, top: grip.top, entryAltitude: grip.entryAltitude, hangAltitude: grip.hangAltitude } : undefined,
+    boost: within(pose.boost, 0, 1) ? pose.boost : undefined, jetUp: within(pose.jetUp, 0, 1) ? pose.jetUp : undefined,
+    strafe: within(pose.strafe, -100, 100) ? pose.strafe : undefined };
+}
 
 /** One player as everybody sees them. Position is lng/lat, altitude in meters (as drawn). */
 export type NetPlayer = {
@@ -42,13 +66,14 @@ export type NetPlayer = {
   rl: number;
   /** busy with a mission: others see the car parked at the mission's marker */
   busy: boolean;
-  /** health, out of PLAYER_HP */
+  /** health points, capped by the current car's maxHp */
   hp: number;
+  walker?: WalkerPose;
 };
 
 export type ClientMessage =
   | { t: 'hello'; v: number; name: string; car: string }
-  | { t: 'state'; p: [number, number]; a: number; h: number; s: number; pt: number; rl: number; car: string; busy: boolean; hp: number }
+  | { t: 'state'; p: [number, number]; a: number; h: number; s: number; pt: number; rl: number; car: string; busy: boolean; hp: number; walker?: WalkerPose }
   | { t: 'chat'; text: string }
   /** our bullet hit player `id` */
   | { t: 'hit'; id: string }

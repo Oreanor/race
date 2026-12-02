@@ -1,16 +1,20 @@
 import { FIGHTER_ID, FIGHTER_MAX_SPEED, FIGHTER_PATH } from '../game/Fighter.ts';
 import { isWallWalker, LIZARD_ID, LIZARD_LENGTH, LIZARD_PATH, LIZARD_SPEED, SPIDER_ID, SPIDER_LENGTH, SPIDER_PAINT, SPIDER_PATH, SPIDER_SPEED } from '../game/Spider.ts';
-import { SAUCER_ID, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED } from '../game/Saucer.ts';
-import { DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, MECH_ID, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
+import { SAUCER_ID, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_SPEED } from '../game/Saucer.ts';
+import { DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
 
 export const vehicleConfig = { maxSpeed: 25, reverseSpeed: 25/3.6, acceleration: 7, braking: 12, drag: 1.7, handbrake: 22, wheelbase: 2.6 };
 
 export function isWheeledCar(id: string) {
   return id !== MECH_ID && id !== DINO_ID && id !== TANK_ID && !isWallWalker(id) && id !== FIGHTER_ID && id !== SAUCER_ID;
 }
+/** Sold for coins. Walkers and beasts stay mission rewards; the fighter is on the lot. */
+export function isShopCar(id: string) {
+  return isWheeledCar(id) || id === FIGHTER_ID;
+}
 // acceleration m/s², maxSpeed m/s, mass kg, engine litres (upgradable later); fuel: tank in litres, real-world mixed consumption in litres per km (range ≈ tank / perKm)
 /** Shelf order: cheapest → most expensive (see carPrice). */
-export const cars = [
+const carSpecs = [
   { id: '15', name: 'VW Beetle', label: 'Народный жук', path: '/models/vw-bug.glb', length: 4.0, yaw: Math.PI/2, color: '#e8c547', acceleration: 7.5, maxSpeed: 125 / 3.6, mass: 820, engine: 1.6, fuel: { tank: 40, perKm: 0.09 } },
   { id: '25', name: 'VW Golf Mk2', label: 'Гольф второй', path: '/models/golf-mk2.glb', length: 4.0, yaw: Math.PI/2, color: '#e8c547', acceleration: 9, maxSpeed: 208 / 3.6, mass: 960, engine: 1.8, fuel: { tank: 55, perKm: 0.085 } },
   { id: '26', name: 'Audi Sport quattro S1 E2', label: 'Кваттро S1 E2', path: '/models/audi-quattro-87.glb', length: 4.2, yaw: Math.PI/2, color: '#dc143c', acceleration: 19, maxSpeed: 250 / 3.6, mass: 1090, engine: 2.1, fuel: { tank: 60, perKm: 0.2 } },
@@ -20,7 +24,7 @@ export const cars = [
   { id: '16', name: 'ГАЗ-24 Милиция', label: 'Волга на страже порядка', path: '/models/gaz-24-militia.glb', length: 4.73, yaw: Math.PI/2, color: '#f2b705', acceleration: 7, maxSpeed: 145 / 3.6, mass: 1420, engine: 2.4, fuel: { tank: 55, perKm: 0.13 } },
   { id: '08', name: 'Ford 32 Tudor', label: 'Хот-род тридцатых', path: '/models/ford-32-tudor.glb', length: 4.1, yaw: Math.PI/2, color: '#7a2f2a', acceleration: 8, maxSpeed: 130 / 3.6, mass: 1100, engine: 3.6, fuel: { tank: 53, perKm: 0.18 } },
   { id: '10', name: 'Chevy Taxi', label: 'Такси по всему миру', path: '/models/chevy-taxi.glb', length: 4.9, yaw: Math.PI/2, color: '#f2c230', acceleration: 9, maxSpeed: 140 / 3.6, mass: 1500, engine: 3.9, fuel: { tank: 65, perKm: 0.16 } },
-  { id: '07', name: 'ВАЗ-2108 Time Machine', label: 'Назад в будущее по-нашему', path: '/models/vaz2108.glb', length: 4.0, yaw: Math.PI/2, color: '#b9bcc0', acceleration: 8.5, maxSpeed: 160 / 3.6, mass: 900, engine: 1.3, fuel: { tank: 43, perKm: 0.075 } },
+  { id: TIME_MACHINE_ID, name: 'ВАЗ-2108 Time Machine', label: 'Назад в будущее по-нашему', path: '/models/vaz2108.glb', length: 4.0, yaw: Math.PI/2, color: '#b9bcc0', acceleration: 8.5, maxSpeed: TIME_MACHINE_SPEED, mass: 900, engine: 1.3, fuel: { tank: 43, perKm: 0.075 } },
   { id: '03', name: 'Howler', label: 'Громкий характер', path: '/models/car-3.glb', length: 7.5, yaw: Math.PI/2, color: '#c4b7a2', acceleration: 9.5, maxSpeed: 120 / 3.6, mass: 2400, engine: 6.2, fuel: { tank: 70, perKm: 0.3 } },
   { id: '18', name: 'Fire Truck №5', label: 'Вода под давлением', path: '/models/fire-truck-no5.glb', length: 5.5, yaw: Math.PI/2, color: '#c62828', acceleration: 5.8, maxSpeed: 100 / 3.6, mass: 12500, engine: 8.8, fuel: { tank: 220, perKm: 0.45 } },
   { id: '20', name: 'Cadillac Ambulance', label: 'Пострадавших — в больницу', path: '/models/cadillac-ambulance.glb', length: 5.6, yaw: Math.PI/2, color: '#f5f5f0', acceleration: 7.2, maxSpeed: 130 / 3.6, mass: 2800, engine: 5.7, fuel: { tank: 90, perKm: 0.22 } },
@@ -33,7 +37,7 @@ export const cars = [
   { id: '14', name: 'Optimus', label: 'Робот в маскировке', path: '/models/optimus.glb', length: 5.8, yaw: Math.PI/2, color: '#b71c1c', acceleration: 12, maxSpeed: 180 / 3.6, mass: 3800, engine: 14.0, fuel: { tank: 150, perKm: 0.4 } },
   { id: '13', name: 'Mustang GT 2018', label: 'Пятилитровый рык', path: '/models/mustang-2018.glb', length: 4.8, yaw: Math.PI/2, color: '#1a3a6b', acceleration: 13.5, maxSpeed: 250 / 3.6, mass: 1700, engine: 5.0, fuel: { tank: 59, perKm: 0.13 } },
   // the mech: walks at one pace (MechSpec's chassis sets it), built in code from its parts
-  { id: '30', name: 'Walker Mech', label: 'Шагающий танк', path: 'mech:walker', length: 4.2, yaw: 0, color: '#5a5d52', acceleration: 8, maxSpeed: 20 / 3.6, mass: 32000, engine: 20.0, fuel: { tank: 250, perKm: 0.9 } },
+  { id: MECH_ID, name: 'Walker Mech', label: 'Шагающий танк', path: 'mech:walker', length: 4.2, yaw: 0, color: MILITARY_PAINT, acceleration: 8, maxSpeed: 20 / 3.6, maxHp: 3000, mass: 32000, engine: 20.0, fuel: { tank: 250, perKm: 0.9 } },
   { id: '05', name: 'Ford GT40', label: 'Победитель Ле-Мана', path: '/models/gt40.glb', length: 4.1, yaw: Math.PI/2, color: '#4a78c2', acceleration: 15, maxSpeed: 300 / 3.6, mass: 1000, engine: 4.7, fuel: { tank: 70, perKm: 0.25 } },
   { id: '06', name: 'Batmobile', label: 'Ночной защитник', path: '/models/batmobile.glb', length: 5.2, yaw: Math.PI/2, color: '#30333a', acceleration: 17, maxSpeed: 320 / 3.6, mass: 2300, engine: 7.0, fuel: { tank: 80, perKm: 0.3 } },
   { id: '11', name: 'McLaren F1 GTR', label: 'Король Ле-Мана 95', path: '/models/mclaren-f1-gtr.glb', length: 4.4, yaw: Math.PI/2, color: '#e8e4da', acceleration: 16.5, maxSpeed: 330 / 3.6, mass: 1050, engine: 6.1, fuel: { tank: 90, perKm: 0.2 } },
@@ -42,13 +46,25 @@ export const cars = [
   { id: '24', name: 'Lada Niva', label: 'Свои тропы', path: '/models/lada-niva.glb', length: 3.9, yaw: Math.PI/2, color: '#8f9d8f', acceleration: 6.5, maxSpeed: 137 / 3.6, mass: 1210, engine: 1.7, fuel: { tank: 43, perKm: 0.11 } },
   { id: '28', name: 'BMW M3 E30', label: 'Бэха тридцатка', path: '/models/bmw-m3-e30.glb', length: 4.4, yaw: Math.PI/2, color: '#dc143c', acceleration: 4.8, maxSpeed: 280 / 3.6, mass: 960, engine: 2.3, fuel: { tank: 60, perKm: 0.1 } },
   { id: '29', name: 'VW Passat B3', label: 'Пассат третья', path: '/models/vw-passat-b3.glb', length: 4.5, yaw: Math.PI/2, color: '#1a3a6b', acceleration: 4.5, maxSpeed: 240 / 3.6, mass: 1050, engine: 2.0, fuel: { tank: 65, perKm: 0.09 } },
-  { id: FIGHTER_ID, name: 'Kestrel Fighter', label: 'Реактивный истребитель', path: FIGHTER_PATH, length: 15, yaw: 0, color: '#858481', acceleration: 18, maxSpeed: FIGHTER_MAX_SPEED, mass: 13000, engine: 0, fuel: { tank: 1200, perKm: 2.5 } },
-  { id: SPIDER_ID, name: 'Spider Walker', label: 'Шестилапый робот', path: SPIDER_PATH, length: SPIDER_LENGTH, yaw: 0, color: SPIDER_PAINT, acceleration: 8, maxSpeed: SPIDER_SPEED, mass: 96000, engine: 0, fuel: { tank: 650, perKm: 1.6 } },
-  { id: SAUCER_ID, name: 'Flying Saucer', label: 'Летающая тарелка', path: SAUCER_PATH, length: SAUCER_RADIUS * 2, yaw: 0, color: '#bccad3', acceleration: 80, maxSpeed: SAUCER_SPEED, mass: 180000, engine: 0, fuel: { tank: 1500, perKm: 2 } },
-  { id: TANK_ID, name: 'Tracked Tank', label: 'Гусеничный танк', path: TANK_PATH, length: TANK_LENGTH, yaw: 0, color: TANK_PAINT, acceleration: 5.2, maxSpeed: TANK_SPEED, mass: 43000, engine: 19.2, fuel: { tank: 450, perKm: 1.25 } },
-  { id: DINO_ID, name: 'Dinosaur Mech', label: 'Мех-динозавр', path: DINO_PATH, length: DINO_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 5, maxSpeed: DINO_CHASSIS.speed, mass: 48000, engine: 0, fuel: { tank: 500, perKm: 1.25 } },
-  { id: LIZARD_ID, name: 'Lizard Mech', label: 'Робот-ящерица', path: LIZARD_PATH, length: LIZARD_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 12, maxSpeed: LIZARD_SPEED, mass: 28000, engine: 0, fuel: { tank: 420, perKm: 0.95 } },
+  { id: FIGHTER_ID, name: 'Kestrel Fighter', label: 'Реактивный истребитель', path: FIGHTER_PATH, length: 15, yaw: 0, color: MILITARY_PAINT, acceleration: 18, maxSpeed: FIGHTER_MAX_SPEED, maxHp: 1500, mass: 13000, engine: 0, fuel: { tank: 1200, perKm: 2.5 } },
+  { id: SPIDER_ID, name: 'Spider Walker', label: 'Шестилапый робот', path: SPIDER_PATH, length: SPIDER_LENGTH, yaw: 0, color: SPIDER_PAINT, acceleration: 8, maxSpeed: SPIDER_SPEED, maxHp: 2000, mass: 96000, engine: 0, fuel: { tank: 650, perKm: 1.6 } },
+  { id: SAUCER_ID, name: 'Flying Saucer', label: 'Летающая тарелка', path: SAUCER_PATH, length: SAUCER_RADIUS * 2, yaw: 0, color: '#bccad3', acceleration: 80, maxSpeed: SAUCER_SPEED, maxHp: 10000, mass: 180000, engine: 0, fuel: { tank: 1500, perKm: 2 } },
+  { id: TANK_ID, name: 'Tracked Tank', label: 'Гусеничный танк', path: TANK_PATH, length: TANK_LENGTH, yaw: 0, color: TANK_PAINT, acceleration: 5.2, maxSpeed: TANK_SPEED, maxHp: 5000, mass: 43000, engine: 19.2, fuel: { tank: 450, perKm: 1.25 } },
+  { id: DINO_ID, name: 'Dinosaur Mech', label: 'Мех-динозавр', path: DINO_PATH, length: DINO_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 5, maxSpeed: DINO_CHASSIS.speed, maxHp: 8000, mass: 48000, engine: 0, fuel: { tank: 500, perKm: 1.25 } },
+  { id: LIZARD_ID, name: 'Lizard Mech', label: 'Робот-ящерица', path: LIZARD_PATH, length: LIZARD_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 12, maxSpeed: LIZARD_SPEED, maxHp: 2000, mass: 28000, engine: 0, fuel: { tank: 420, perKm: 0.95 } },
 ];
+
+type CarSpec = typeof carSpecs[number];
+const roadPrices = carSpecs.filter(car => isWheeledCar(car.id)).map(carPrice);
+const cheapestRoadPrice = Math.min(...roadPrices);
+const roadPriceSpread = Math.max(1, Math.max(...roadPrices) - cheapestRoadPrice);
+
+// Map road prices onto 1000–3000 HP in 100 HP increments.
+export const cars = carSpecs.map(car => ({
+  ...car,
+  maxHp: car.maxHp ?? Math.round((1000 + 2000 * (carPrice(car) - cheapestRoadPrice) / roadPriceSpread) / 100) * 100,
+}));
+
 export const cities = [
   { name:'Coimbra', country:'Portugal', coords:[-8.42922,40.20805] as [number,number], heading:145, road:'Avenida Emídio Navarro', note:'У реки, среди холмов' },
   { name:'Lisbon', country:'Portugal', coords:[-9.14517,38.71923] as [number,number], heading:330, road:'Avenida da Liberdade', note:'Свет, холмы и Атлантика' },
@@ -61,17 +77,51 @@ export const cities = [
 export type City = typeof cities[number];
 export type Car = typeof cars[number];
 
+export function vehicleMaxHp(id: string) {
+  return cars.find(car => car.id === id)?.maxHp ?? cars[0].maxHp;
+}
+
+export function isLowRoadCar(car: Car) {
+  return isWheeledCar(car.id) && car.length <= 6.4;
+}
+
 /** Coins on a fresh start; enough to buy one of the cheapest 3–4 cars. */
 export const STARTING_CASH = 5000;
 
-/** The full test fleet joins every player's garage, including existing saves. */
-export const GIFT_CARS = cars.map((car) => car.id);
+/** Cars by price, then the fighter. Mechs, beasts and the saucer are not for sale. */
+const FLEET_AFTER_CARS = [FIGHTER_ID, MECH_ID, TANK_ID, SPIDER_ID, LIZARD_ID, DINO_ID, SAUCER_ID];
+
+export function fleetRank(id: string) {
+  if (isWheeledCar(id)) return 0;
+  const at = FLEET_AFTER_CARS.indexOf(id);
+  return at < 0 ? FLEET_AFTER_CARS.length + 1 : at + 1;
+}
+
+/** Cars cheapest first, then fighter, mech, tank, spider, lizard, dinosaur, saucer. */
+export function compareFleet(a: { id: string }, b: { id: string }) {
+  const rank = fleetRank(a.id) - fleetRank(b.id);
+  if (rank) return rank;
+  const left = cars.find(car => car.id === a.id);
+  const right = cars.find(car => car.id === b.id);
+  if (!left || !right) return 0;
+  return carPrice(left) - carPrice(right);
+}
+
+export const dealershipCars = cars.filter(car => isShopCar(car.id)).sort(compareFleet);
+/** Temporary access to the full fleet while the mission rewards are being tested. */
+export const TEST_GARAGE = true;
+export const GIFT_CARS = TEST_GARAGE ? cars.map(car => car.id) : [];
+
+export function ownedVehicles(saved: readonly string[], earned: readonly string[], testing = TEST_GARAGE) {
+  const owned = new Set(saved);
+  return cars.filter(car => testing || (isShopCar(car.id) ? owned.has(car.id) : earned.includes(car.id))).map(car => car.id);
+}
 
 /**
  * Showroom price in coins. Pure nonlinear formula — faster / more powerful cars
  * cost disproportionately more (luxury curve), no hardcoded pins.
  */
-export function carPrice(car: Car): number {
+export function carPrice(car: CarSpec): number {
   if (car.id === FIGHTER_ID) return 85_000;
   if (car.id === SPIDER_ID) return 95_000;
   if (car.id === SAUCER_ID) return 100_000;

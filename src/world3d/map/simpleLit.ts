@@ -16,6 +16,7 @@ export type SimpleLitUniforms = {
   uHeadDir: { value: THREE.Vector3 };
   uHeadSide: { value: THREE.Vector3 };
   uHeadOn: { value: number };
+  uHeadRangeScale: { value: number };
   uLampColor: { value: THREE.Color };
   /** 0 lamps light a cone down (classic heads), 1 all around (glass posts) */
   uLampOmni: { value: number };
@@ -104,6 +105,7 @@ export function standaloneUniforms(): SimpleLitUniforms {
     uHeadDir: { value: new THREE.Vector3(0, 0, -1) },
     uHeadSide: { value: new THREE.Vector3(0.6, 0, 0) },
     uHeadOn: { value: 0 },
+    uHeadRangeScale: { value: 1 },
     uLampColor: { value: new THREE.Color(1, 0.8, 0.52) },
     uLampOmni: { value: 0 },
     uCameraPos: { value: new THREE.Vector3() },
@@ -240,11 +242,13 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       uniform vec3 uHeadDir;
       uniform vec3 uHeadSide;
       uniform float uHeadOn;
+      uniform float uHeadRangeScale;
       vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
         vec3 d = world - lamp;
-        float dist = length(d);
+        float metres = length(d);
+        float dist = metres / uHeadRangeScale;
         if (dist > 55.0) return vec3(0.0);
-        vec3 l = d / max(dist, 0.001);
+        vec3 l = d / max(metres, 0.001);
         // a soft-edged cone, a bit wider across than up and down
         vec3 side = normalize(cross(uHeadDir, vec3(0.0, 1.0, 0.0)));
         float across = dot(l, side);
@@ -408,6 +412,7 @@ export function floraLit(uniforms: SimpleLitUniforms) {
       uniform vec3 uHeadDir;
       uniform vec3 uHeadSide;
       uniform float uHeadOn;
+      uniform float uHeadRangeScale;
       uniform vec3 uCameraPos;
       uniform vec3 uFogColor;
       uniform float uFogNear;
@@ -421,9 +426,10 @@ export function floraLit(uniforms: SimpleLitUniforms) {
       ${LEAF_FRAGMENT}
       vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
         vec3 d = world - lamp;
-        float dist = length(d);
+        float metres = length(d);
+        float dist = metres / uHeadRangeScale;
         if (dist > 55.0) return vec3(0.0);
-        vec3 l = d / max(dist, 0.001);
+        vec3 l = d / max(metres, 0.001);
         vec3 side = normalize(cross(uHeadDir, vec3(0.0, 1.0, 0.0)));
         float across = dot(l, side);
         float along = dot(l, uHeadDir);

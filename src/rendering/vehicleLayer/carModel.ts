@@ -11,6 +11,7 @@ import { buildLizard } from './lizardModel.ts';
 import { buildSpider } from './spiderModel.ts';
 import { SAUCER_HULL_LIFT, SAUCER_PATH } from '../../game/Saucer.ts';
 import { buildUfo } from '../mech/Ufo.ts';
+import { cityHaze } from '../cityHaze.ts';
 
 /** Holds LMB for a water jet instead of bullets. */
 export const WATER_TRUCK_ID = '18';
@@ -22,6 +23,7 @@ export const WATER_TRUCK_ID = '18';
 const POLICE_LIGHTS: Record<string, ('red' | 'blue')[]> = {
   '09': ['red'],
   '16': ['blue', 'red', 'blue'],
+  '18': ['blue', 'blue'],
   /** Gallardo patrol: single blue beacon */
   '21': ['blue'],
   /** Cadillac ambulance: one red flasher aft of the roof middle */
@@ -150,7 +152,7 @@ export function disposeObject(object: THREE.Object3D) {
     // a copy of a cached car model: its own materials go, the shared geometry and textures stay
     const shared = child.userData.shared === true;
     if (!shared) child.geometry.dispose();
-    if (child.userData.beacon) return;
+    if (child.userData.beacon && !child.userData.ownMaterial) return;
     const materials = Array.isArray(child.material) ? child.material : [child.material];
     for (const material of materials) {
       if (!shared) for (const value of Object.values(material)) if (value instanceof THREE.Texture) value.dispose();
@@ -170,7 +172,7 @@ function glossy(material: THREE.Material) {
   });
   source.map = null;
   source.dispose();
-  return paint;
+  return cityHaze(paint);
 }
 
 function polish(object: THREE.Object3D) {
@@ -235,6 +237,7 @@ function build(car: Car, path: string, beacons: boolean) {
       polish(root);
       if (beacons) addBeacons(root, car, size, scale);
       root.userData.width = Math.min(size.x, size.z) * scale;
+      root.userData.height = size.y * scale;
       return root;
     });
     models.set(path, built);
@@ -309,14 +312,14 @@ export function carDetail(holder: THREE.Object3D, distance: number) {
 
 export function fallbackCar(color: string) {
   const root = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.65, 4.2), new THREE.MeshStandardMaterial({ color }));
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.65, 4.2), cityHaze(new THREE.MeshStandardMaterial({ color })));
   body.position.y = 0.7;
   root.add(body);
-  const top = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.65, 2), new THREE.MeshStandardMaterial({ color: '#5a7475' }));
+  const top = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.65, 2), cityHaze(new THREE.MeshStandardMaterial({ color: '#5a7475' })));
   top.position.set(0, 1.3, -0.2);
   root.add(top);
   for (const x of [-0.9, 0.9]) for (const z of [-1.3, 1.3]) {
-    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.25, 16), new THREE.MeshStandardMaterial({ color: '#232b2b', roughness: 0.85, metalness: 0 }));
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.25, 16), cityHaze(new THREE.MeshStandardMaterial({ color: '#232b2b', roughness: 0.85, metalness: 0 })));
     wheel.rotation.z = Math.PI / 2;
     wheel.position.set(x, 0.35, z);
     root.add(wheel);

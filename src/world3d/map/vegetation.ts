@@ -438,19 +438,17 @@ export class VegetationRenderer {
    * full shapes near, far stand-ins beyond FLORA_FAR, small plants gone beyond
    * FLORA_SMALL_HIDE. Only the shape attributes are swapped; instances stay.
    */
-  floraDetail(meshes: Iterable<THREE.InstancedMesh>, distance: number) {
+  floraDetail(mesh: THREE.InstancedMesh, distance: number) {
     const level = distance < FLORA_FAR ? 0 : distance < FLORA_SMALL_HIDE ? 1 : 2;
-    for (const mesh of meshes) {
-      if (mesh.userData.floraLevel === level) continue;
-      const index = Number(mesh.name.slice(5));
-      const was = mesh.userData.floraLevel ?? 0;
-      mesh.userData.floraLevel = level;
-      mesh.visible = !(level === 2 && SMALL.has(index));
-      if ((was === 0) === (level === 0)) continue; // same shape (far at 1 and 2)
-      const shape = level === 0 ? this.flora[index] : this.floraFar[index];
-      for (const name of ['position', 'normal', 'aPart', 'aShade', 'aCenter']) mesh.geometry.setAttribute(name, shape.getAttribute(name));
-      mesh.geometry.setIndex(shape.getIndex());
-    }
+    if (mesh.userData.floraLevel === level) return;
+    const index = Number(mesh.name.slice(5));
+    const was = mesh.userData.floraLevel ?? 0;
+    mesh.userData.floraLevel = level;
+    mesh.visible = !(level === 2 && SMALL.has(index));
+    if ((was === 0) === (level === 0)) return;
+    const shape = level === 0 ? this.flora[index] : this.floraFar[index];
+    for (const name of ['position', 'normal', 'aPart', 'aShade', 'aCenter']) mesh.geometry.setAttribute(name, shape.getAttribute(name));
+    mesh.geometry.setIndex(shape.getIndex());
   }
 
   /** Swap street lamps to neon tubes (futuristic skin) or back to classic heads. */

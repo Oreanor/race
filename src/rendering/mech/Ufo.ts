@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { UFO_BEAM_RADIUS, UFO_RADIUS, type UfoPhase } from '@/game/events/Invasion';
+import { cityHazeUniforms } from '../cityHaze.ts';
 
 export function buildUfoShadow() {
   const size = 96;
@@ -38,25 +39,36 @@ const localView = `
 
 export function buildUfo(paint?: { primary: string; accent: string }) {
   const hull = new THREE.Group();
+  const fog = cityHazeUniforms();
   const chrome = (tint: string, reflectance: number) => new THREE.ShaderMaterial({
     toneMapped: false,
-    uniforms: { tint: { value: new THREE.Color(tint) }, reflectance: { value: reflectance } },
+    uniforms: {
+      tint: { value: new THREE.Color(tint) }, reflectance: { value: reflectance },
+      uCameraPos: fog.uCameraPos, uFogColor: fog.uFogColor, uFogNear: fog.uFogNear, uFogFar: fog.uFogFar,
+    },
     vertexShader: `
       varying vec3 surfaceNormal;
       varying vec3 toEye;
+      varying vec3 vHazeWorld;
       ${localView}
       void main() {
         mat4 localToClip = projectionMatrix * modelViewMatrix;
         surfaceNormal = normal;
         toEye = directionToEye(localToClip);
+        vHazeWorld = (modelMatrix * vec4(position, 1.0)).xyz;
         gl_Position = localToClip * vec4(position, 1.0);
       }
     `,
     fragmentShader: `
       uniform vec3 tint;
       uniform float reflectance;
+      uniform vec3 uCameraPos;
+      uniform vec3 uFogColor;
+      uniform float uFogNear;
+      uniform float uFogFar;
       varying vec3 surfaceNormal;
       varying vec3 toEye;
+      varying vec3 vHazeWorld;
       void main() {
         vec3 n = normalize(surfaceNormal);
         vec3 v = normalize(toEye);
@@ -73,6 +85,8 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
         silver += 0.14 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 4.0);
         gl_FragColor = vec4(silver * reflectance * tint, 1.0);
         #include <colorspace_fragment>
+        float hazeAmt = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, hazeAmt);
       }
     `,
   });

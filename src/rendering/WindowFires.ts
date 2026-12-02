@@ -19,6 +19,8 @@ const HIT_REACH = 5;
 const MAX_PANES = 400;
 
 type FirePane = FirePaneSpec & {
+  house?: string;
+  playerStarted?: boolean;
   state: 'idle' | 'lit' | 'out';
   litAt: number;
   outAt: number;
@@ -26,6 +28,8 @@ type FirePane = FirePaneSpec & {
   /** when it went out (soot clock) */
   doneAt: number;
 };
+
+export type FireIncident = { house: string; pane: FirePaneSpec; started: number; windows: number; roof?: boolean };
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
@@ -43,11 +47,12 @@ export class WindowFires {
   /** windows burning now */
   get burning() { return this.panes.reduce((n, p) => n + (p.state === 'lit' ? 1 : 0), 0); }
 
-  private light(pane: FirePane, now: number, relight = false) {
+  private light(pane: FirePane, now: number, relight = false, player = false) {
     if (pane.state === 'lit' || (pane.state === 'out' && !relight)) return;
     pane.state = 'lit';
     pane.litAt = now;
-    pane.outAt = now + BURN_MS * rand(0.8, 1.2);
+    pane.playerStarted = player;
+    pane.outAt = now + (player ? 90_000 : BURN_MS * rand(0.8, 1.2));
     pane.steamUntil = 0;
   }
 
@@ -66,25 +71,41 @@ export class WindowFires {
    * A hit on a wall at `at` / `altitude`: if a known window is right there it catches;
    * else false (the caller fetches that house's windows and calls ignite).
    */
-  hit(at: Position, altitude: number, now: number, relight = false) {
+  hit(at: Position, altitude: number, now: number, relight = false, player = false) {
     const near = this.nearest(at, altitude);
     if (!near || near.d > HIT_REACH) return false;
-    this.light(near.pane, now, relight);
+    this.light(near.pane, now, relight, player);
     return true;
   }
 
   /** A house's façade windows (from the map), and the hit on it: the window nearest it catches. */
-  ignite(windows: FirePaneSpec[], at: Position, altitude: number, now: number, relight = false) {
+  ignite(windows: FirePaneSpec[], at: Position, altitude: number, now: number, relight = false, house?: string, player = false) {
     for (const w of windows) {
       // the same window twice (two hits on one house) is one pane
-      if (this.panes.some((p) => Math.abs(p.altitude - w.altitude) < 0.5 && Math.hypot(metres(p.at, w.at).e, metres(p.at, w.at).n) < 0.3)) continue;
-      this.panes.push({ ...w, at: [...w.at] as Position, state: 'idle', litAt: 0, outAt: 0, steamUntil: 0, doneAt: 0 });
+      const known = this.panes.find((p) => Math.abs(p.altitude - w.altitude) < 0.5 && Math.hypot(metres(p.at, w.at).e, metres(p.at, w.at).n) < 0.3);
+      if (known) { known.house ??= house; continue; }
+      this.panes.push({ ...w, house, at: [...w.at] as Position, state: 'idle', litAt: 0, outAt: 0, steamUntil: 0, doneAt: 0 });
     }
     const near = this.nearest(at, altitude);
     if (!near || near.d > HIT_REACH) return false;
-    this.light(near.pane, now, relight);
+    this.light(near.pane, now, relight, player);
     this.trim();
     return true;
+  }
+
+  playerIncidents(): FireIncident[] {
+    const incidents = new Map<string, FireIncident>();
+    for (const pane of this.panes) {
+      if (pane.state !== 'lit' || !pane.house || !pane.playerStarted) continue;
+      const incident = incidents.get(pane.house);
+      if (!incident) incidents.set(pane.house, { house: pane.house, pane, started: pane.litAt, windows: 1 });
+      else {
+        incident.windows++;
+        incident.started = Math.min(incident.started, pane.litAt);
+        if (pane.altitude < incident.pane.altitude) incident.pane = pane;
+      }
+    }
+    return [...incidents.values()];
   }
 
   /** Burn out, forget old soot. True when what the façades show changed. */
@@ -155,7 +176,7 @@ export class WindowFires {
     for (const pane of live.slice(0, 16)) {
       const burning = pane.state === 'lit';
       // not every tick: enough to read as a steady plume, not a wall hiding the flames
-      if (burning && Math.random() > 0.6) continue;
+      if (burning && Math.random() > 0.45) continue;
       const o = metres(here, pane.at);
       const e = o.e + pane.oe * 0.2, n = o.n + pane.on * 0.2, u = pane.altitude - carAlt + 0.1;
       out.push(burning

@@ -1,3 +1,5 @@
+import { MECH_JET_SWING } from './tuning.ts';
+
 export type Position = [number, number];
 const radius = 6378137;
 export function offsetPosition(origin: Position, east: number, north: number): Position { return [origin[0]+east/(radius*Math.cos(origin[1]*Math.PI/180))*180/Math.PI, origin[1]+north/radius*180/Math.PI]; }
@@ -94,6 +96,10 @@ export class VehicleController {
   get staging() { return this.clutched ? Math.max(0, (this.revs - 0.15) / 0.8) : 0; }
   /** 0..1 while a clutch launch is still pushing the car off (its tyres spin and smoke) */
   get launching() { return Math.min(1, this.launch); }
+  interruptClutch() {
+    this.clutched = false;
+    this.launch = 0;
+  }
   /**
    * The player's brake: S held from moving forward stops the car and holds it there;
    * reverse takes a fresh press at a standstill. Bots keep S as brake-into-reverse.
@@ -110,24 +116,28 @@ export class VehicleController {
   /**
    * The mech walks: one steady pace, no run-up — W walks, S backs off at half that; A/D
    * turn it on the spot as well as on the move. Space lights the back-pack jets: with W
-   * they turn back and push it on to `jet` × the pace, gaining `thrust` m/s² (it slows back
-   * to a walk after them); without W they turn down and lift it (the game does the climb).
+   * they turn back to accelerate it. In the air they angle downward at 45 degrees
+   * to soften the descent. Without W they point down for vertical lift.
    */
-  /** the mech sliding sideways on its jets (m/s, + to its right) */
+  /** Lateral velocity on foot or on jets (m/s, positive to the right). */
   strafe=0;
   /**
    * `air`: up off the ground (the jets lifted it). On the jets or in the air A/D slide it
-   * sideways (a strafe); just walking they turn it.
+   * sideways. On foot, Shift+A/D step sideways and A/D alone turn.
    */
   walk(dt:number, keys:Set<string>, pace:number, turnRate:number, jet=1, thrust=0, air=false, paceResponse=0) {
     const forward=Number(keys.has('KeyW'))-Number(keys.has('KeyS'));
     const jets=keys.has('Space') && thrust>0;
     const up=jets && forward<=0;
+    const targetJetUp = up ? 1 : air ? 1 - Math.PI / (4 * MECH_JET_SWING) : 0;
     // the jets light at once and swing round fast: a kick, not a slow spool-up
     this.boost+=((jets?1:0)-this.boost)*(1-Math.exp(-dt*(jets?14:5)));
-    if(jets) this.jetUp+=((up?1:0)-this.jetUp)*(1-Math.exp(-dt*12));
+    if(jets) this.jetUp+=(targetJetUp-this.jetUp)*(1-Math.exp(-dt*12));
     if(up) this.speed=Math.sign(this.speed)*Math.max(0, Math.abs(this.speed)-thrust*0.5*dt);
-    else if(jets) this.speed=Math.min(pace*jet, Math.max(this.speed, forward>0?pace:0)+thrust*dt);
+    else if(jets) {
+      const push = air ? this.boost * Math.sin((1 - this.jetUp) * MECH_JET_SWING) : 1;
+      this.speed = Math.min(pace * jet, Math.max(this.speed, air ? 0 : pace) + push * thrust * dt);
+    }
     else if(this.speed>pace && forward>0) this.speed=Math.max(pace, this.speed-thrust*1.4*dt);
     else if(forward<=0 && this.speed>pace) this.speed=Math.max(0, this.speed-thrust*1.4*dt);
     else {
@@ -136,12 +146,13 @@ export class VehicleController {
       if (goal === 0 && Math.abs(this.speed) < 0.06) this.speed = 0;
     }
     const steer=Number(keys.has('KeyD'))-Number(keys.has('KeyA'));
-    const sideways=jets || air;
+    const airborneStrafe=jets || air;
+    const sideways=airborneStrafe || keys.has('ShiftLeft') || keys.has('ShiftRight');
     if(!sideways) this.heading+=steer*turnRate*(this.speed>pace*1.2?0.55:1)*dt;
-    this.strafe+=((sideways?steer*pace*1.8:0)-this.strafe)*(1-Math.exp(-dt*6));
+    this.strafe+=((sideways?steer*pace*(airborneStrafe?1.8:0.65):0)-this.strafe)*(1-Math.exp(-dt*6));
     if(Math.abs(this.strafe)<0.01) this.strafe=0;
     this.slip=0; this.launch=0; this.clutched=false; this.throttle=0;
-    this.revs+=((jets?0.95:this.speed===0?0.08:0.4)-this.revs)*(1-Math.exp(-dt*6));
+    this.revs+=((jets?0.95:this.speed===0 && this.strafe===0?0.08:0.4)-this.revs)*(1-Math.exp(-dt*6));
     this.travelOnFoot(dt);
   }
 

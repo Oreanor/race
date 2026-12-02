@@ -1,9 +1,19 @@
-import { ufoHullDistance } from '@/game/events/Invasion';
+import { intersectUfo, ufoHullDistance } from '@/game/events/Invasion';
 import * as THREE from 'three';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import type { ShouldersPart } from '@/game/mech/MechSpec';
 import { eastNorth } from '../vehicleLayer/geo.ts';
 import type { Enu, WorldParticles } from '../effects/WorldParticles.ts';
+import { walkerHitRay } from '@/game/WalkerHitbox';
+import { cityHaze } from '../cityHaze.ts';
+
+export type RocketWalker = {
+  id: string;
+  heading: number;
+  pitch: number;
+  roll?: number;
+  trace?: (origin: Enu, direction: Enu, heading: number, min: number, max: number, padding: number) => number | null;
+};
 
 /** What a rocket needs to know about the world it flies through. */
 export type RocketWorld = {
@@ -11,7 +21,7 @@ export type RocketWorld = {
   /** the first wall (or a train car) on a segment, if any */
   wall: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number } | null;
   /** cars a rocket bursts on when it touches one: where they stand (their ground) */
-  cars: () => { position: Position; altitude: number; ufo?: boolean; radius?: number }[];
+  cars: () => { position: Position; altitude: number; ufo?: boolean; radius?: number; walker?: RocketWalker }[];
   /** it went off here; `on`: what it hit; `from`: where it flew in from (the frame before) */
   explode: (point: Position, altitude: number, on: 'ground' | 'wall' | 'car' | 'air', warhead: ShouldersPart, from: { position: Position; altitude: number }) => void;
 };
@@ -65,14 +75,14 @@ const bezier = (a: Vec, b: Vec, c: Vec, d: Vec, t: number): Vec => {
 
 function rocketMesh() {
   const group = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.85, 8), new THREE.MeshPhongMaterial({ color: '#c9c6bc', flatShading: true }));
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.85, 8), cityHaze(new THREE.MeshPhongMaterial({ color: '#c9c6bc', flatShading: true })));
   body.rotation.x = Math.PI / 2;
   group.add(body);
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 8), new THREE.MeshPhongMaterial({ color: '#8c1f1a', flatShading: true }));
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 8), cityHaze(new THREE.MeshPhongMaterial({ color: '#8c1f1a', flatShading: true })));
   nose.rotation.x = Math.PI / 2;
   nose.position.z = 0.55;
   group.add(nose);
-  const fin = new THREE.MeshPhongMaterial({ color: '#2a2c2e', flatShading: true });
+  const fin = cityHaze(new THREE.MeshPhongMaterial({ color: '#2a2c2e', flatShading: true }));
   for (let i = 0; i < 4; i++) {
     const f = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.26, 0.22), fin);
     f.position.z = -0.32;
@@ -108,6 +118,8 @@ function aircraftExhaust() {
   return stream;
 }
 
+export const FIREBALL_RADIUS = 0.48;
+
 function fireballMesh() {
   const group = new THREE.Group();
   const sphere = new THREE.SphereGeometry(1, 14, 10);
@@ -115,7 +127,7 @@ function fireballMesh() {
   const glow = new THREE.Mesh(sphere.clone(), new THREE.MeshBasicMaterial({
     color: '#ff600e', opacity: 0.44, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
   }));
-  core.scale.setScalar(0.48);
+  core.scale.setScalar(FIREBALL_RADIUS);
   glow.scale.setScalar(0.73);
   group.add(core, glow);
   return group;
@@ -230,10 +242,29 @@ export class Rockets {
       let burst: { at: Position; altitude: number; on: 'ground' | 'wall' | 'car' | 'air' } | null = null;
       const armed = r.fireball || now - r.born > ARM_MS;
       const wall = armed && moved > 0.01 ? world.wall(from, fromAlt, next, nextAlt) : null;
-      if (wall) burst = { at: wall.point, altitude: wall.altitude, on: 'wall' };
-      if (!burst && armed) {
+      let closest = moved;
+      if (wall) {
+        burst = { at: wall.point, altitude: wall.altitude, on: 'wall' };
+        const w = eastNorth(from, wall.point);
+        closest = Math.min(moved, Math.hypot(w.east, w.north, wall.altitude - fromAlt));
+      }
+      if (armed) {
         for (const car of cars) {
           const off = eastNorth(from, car.position);
+          if ((car.walker || car.ufo) && moved > 0.001) {
+            const origin = { e: -off.east, n: -off.north, u: fromAlt - car.altitude };
+            const padding = r.fireball ? FIREBALL_RADIUS : 0;
+            const walker = car.walker;
+            const hit = car.ufo ? ufoHullDistance(origin.e, origin.n, origin.u) === 0 ? 0
+              : intersectUfo(origin, dir, zero, padding)
+              : walker?.trace ? walker.trace(origin, dir, walker.heading, 0, closest, padding)
+                : walker ? walkerHitRay(walker.id, origin, dir, walker.heading, walker.pitch, 0, closest, padding, walker.roll) : null;
+            if (hit != null && hit <= closest && (!burst || hit < closest)) {
+              burst = { at: offsetPosition(from, dir.e * hit, dir.n * hit), altitude: fromAlt + dir.u * hit, on: 'car' };
+              closest = hit;
+            }
+            continue;
+          }
           const centerAlt = car.altitude + (car.ufo || car.radius != null ? 0 : 1);
           const t = r.fireball && moved > 0.001
             ? THREE.MathUtils.clamp((dir.e * off.east + dir.n * off.north + dir.u * (centerAlt - fromAlt)) / moved, 0, 1) : 1;
@@ -242,9 +273,9 @@ export class Rockets {
           const hit = car.ufo ? ufoHullDistance(he, hn, hitAlt - car.altitude) <= 0
             : car.radius != null ? Math.hypot(he, hn, hitAlt - car.altitude) <= car.radius
             : Math.hypot(he, hn) < CAR_RADIUS && hitAlt > car.altitude - 0.3 && hitAlt < car.altitude + 2.4;
-          if (hit) {
+          if (hit && (!burst || moved * t < closest)) {
             burst = { at: t === 1 ? next : offsetPosition(from, move.e * t, move.n * t), altitude: hitAlt, on: 'car' };
-            break;
+            closest = moved * t;
           }
         }
       }

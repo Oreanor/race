@@ -5,7 +5,9 @@ export type GameSave = {
   money: number;
   /** tank fill 0…1 */
   fuel: number;
-  hp: number;
+  /** Health fraction. Older saves stored points against the former 1000 HP cap. */
+  hpRatio?: number;
+  hp?: number;
   carId: string;
   position: [number, number];
   heading: number;
@@ -16,11 +18,17 @@ export type GameSave = {
   loan?: number;
   /** ids of the cars we own */
   garage?: string[];
+  earnedMilitary?: string[];
 };
 
 const STORE = 'cityRider.save';
 /** the mech's parts, kept on their own (upgrades bought stay fitted) */
 const MECH_STORE = 'cityRider.mech';
+
+export function savedHealthRatio(save: GameSave) {
+  const ratio = save.hpRatio ?? (save.hp ?? 1000) / 1000;
+  return Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 1;
+}
 
 export function loadMechLoadout(): Partial<MechLoadout> | null {
   try {
@@ -46,6 +54,7 @@ export function loadSave(): GameSave | null {
     if (!data || !Array.isArray(data.position) || data.position.length !== 2) return null;
     if (!Number.isFinite(data.money) || !data.carId) return null;
     if (data.collected != null && !Array.isArray(data.collected)) return null;
+    if (!Array.isArray(data.earnedMilitary)) data.earnedMilitary = undefined;
     return data;
   } catch {
     return null;

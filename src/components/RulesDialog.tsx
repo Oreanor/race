@@ -1,9 +1,9 @@
 'use client';
 import { useEffect, type ReactNode } from 'react';
-import { cars, carPrice, STARTING_CASH, type Car } from '@/config/vehicle.config';
+import { cars, carPrice, compareFleet, isShopCar, STARTING_CASH, type Car } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '@/game/Fighter';
 import { LIZARD_ID, SPIDER_ID } from '@/game/Spider';
-import { SAUCER_ID } from '@/game/Saucer';
+import { SAUCER_ID, TIME_MACHINE_ID } from '@/game/Saucer';
 import { DINO_ID, MECH_ID, TANK_ID } from '@/game/mech/MechSpec';
 import {
   RACE_FEE, RACE_PRIZE, ARENA_FEE, ARENA_PRIZE, LOAN_LIMIT, LOAN_RATE, CASH_BUNDLE, IMPOUND_REWARD,
@@ -12,6 +12,9 @@ import {
 } from '@/game/tuning';
 import { COLLECT_REWARD, COLLECT_BOXES } from '@/game/Errands';
 import { FUEL_PRICE, REPAIR_PRICE, EVACUATION_COST } from '@/game/Fuel';
+import { BATTLE_PAY_MAX, BATTLE_PAY_MIN } from '@/game/events/Battle';
+import { INVASION_PRIZE } from '@/game/events/Invasion';
+import { FUTURE_PRIZE } from '@/game/events/RaiderInvasion';
 import { formatNumber, getLang, t } from '@/i18n';
 import { useLang } from '@/i18n/react';
 import { Price } from './Price';
@@ -26,7 +29,7 @@ type Lang = 'en' | 'ru' | 'pt';
 type Copy = {
   intro: ReactNode[];
   sections: { title: string; items: ReactNode[] }[];
-  table: { title: string; car: string; price: string; top: string; accel: string; engine: string; special: string; note: string };
+  table: { title: string; car: string; price: string; hp: string; top: string; accel: string; engine: string; special: string; note: string; reward: string };
   special: Record<string, string>;
   guns: string;
 };
@@ -42,17 +45,20 @@ function copy(lang: Lang): Copy {
     ],
     sections: [
       { title: 'Миссии', items: [
-        <>На карте всегда висят четыре метки: гонка, арена, доставка и коробки. Подъедьте к метке — и миссия начнётся. <b>Tab</b> — к следующей.</>,
+        <>На карте висят метки миссий, доступных вашей машине: гонка, доставка и коробки — для всех; арена и «Гости из будущего» — для машин с оружием. Подъедьте к метке — и миссия начнётся. <b>Tab</b> — к следующей.</>,
         <><b>Гонка</b>: взнос {P(RACE_FEE)}, извилистый курс ~5 км, пять чекпоинтов и финиш, три соперника, 10 минут. Первым — {P(RACE_PRIZE)}.</>,
         <><b>Арена</b>: взнос {P(ARENA_FEE)}, уничтожить три вооружённые машины. Победа — {P(ARENA_PRIZE)}. Только на машине с оружием.</>,
         <><b>Доставка</b>: отвезти посылку по адресу в 1–2,5 км — от 1 300 до 2 850 монет, чем дальше, тем больше.</>,
         <><b>Коробки</b>: {COLLECT_BOXES} коробок в радиусе 2 км, собрать все наездом — {P(COLLECT_REWARD)}.</>,
+        <><b>Вторжение</b> (мех или танк): тарелка над городом, огромный динозавр, десять пауков или десять ящериц. Победа — {P(INVASION_PRIZE)}, а побеждённая техника переходит к вам в гараж.</>,
+        <><b>Гости из будущего</b> (машина с оружием, истребитель, танк, тарелка): три боевых меха или тяжёлый танк. Победа — {P(FUTURE_PRIZE)} и этот мех или танк в гараж.</>,
+        <><b>Бой</b> (истребитель, мехи, танк, тарелка, звери): синие против красных зверей. Платят {P(BATTLE_PAY_MIN)}–{P(BATTLE_PAY_MAX)} — чем сильнее красные, тем больше.</>,
         <>Особые машины получают свою работу: такси, автобус, скорая, пожарная, эвакуатор, полиция — см. таблицу ниже.</>,
       ] },
       { title: 'Места на карте', items: [
         <><b>Заправка</b>: топливо по {FUEL_PRICE} монете за литр, бак тратится по реальному расходу машины, нитро (Space) жжёт больше. Кончилось — эвакуатор (<b>E</b>) довезёт до ближайшей заправки и зальёт бак за {P(EVACUATION_COST)}.</>,
         <><b>Автосервис</b>: ремонт — {REPAIR_PRICE} монета за единицу прочности, можно чинить частично.</>,
-        <><b>Автосалон</b>: купить новую машину или пересесть на любую из гаража. <b>C</b> — следующая машина из гаража прямо на ходу.</>,
+        <><b>Автосалон</b>: машины и истребитель за монеты, пересесть на любую из гаража. Мехи, звери и тарелка не продаются — их дают за миссии. <b>C</b> / <b>Shift+C</b> — следующая / предыдущая машина из гаража прямо на ходу.</>,
         <><b>Банк</b>: кредит до {P(LOAN_LIMIT)} под {pct}% без срока, один за раз. А можно и ограбить: стрелять по банку 3 секунды — пачки по {P(CASH_BUNDLE)}, и за вами полиция. Оторваться от каждой машины на 2 км — деньги ваши; поймают — штраф 18–25 тыс. плюс украденное.</>,
         <><b>Аэропорт, порт, вокзал</b>: перелёт, рейс или поезд в другой город мира, цена зависит от расстояния (поезд дешевле самолёта).</>,
         <><b>Больница, полиция</b>: туда везут пострадавших и эвакуированные машины; там же вы очнётесь, если машину разбили.</>,
@@ -65,7 +71,7 @@ function copy(lang: Lang): Copy {
         <>Деньги, гараж и прогресс сохраняются. «Начать заново» в настройках стирает всё.</>,
       ] },
     ],
-    table: { title: 'Машины', car: 'Машина', price: 'Цена', top: 'Макс.', accel: '0–100', engine: 'Двиг.', special: 'Особенность', note: 'Скорость в км/ч, разгон в секундах.' },
+    table: { title: 'Машины', car: 'Машина', price: 'Цена', hp: 'HP', top: 'Макс.', accel: '0–100', engine: 'Двиг.', special: 'Особенность', note: 'Скорость в км/ч, разгон в секундах. HP — прочность: у дорогих машин больше.', reward: 'за миссию' },
     special: {
       [HAULER_ID]: 'Эвакуатор: трос (ЛКМ) цепляет машины, задания «забрать на штрафстоянку» — +' + formatNumber(IMPOUND_REWARD),
       [FIRE_TRUCK_ID]: 'Брандспойт; тушить пожары — +' + FIRE_WINDOW_COIN + ' за окно',
@@ -74,12 +80,13 @@ function copy(lang: Lang): Copy {
       [BUS_ID]: `Остановки (+${BUS_FARE_MIN}…${BUS_FARE_MAX}) и экскурсии (+${BUS_PER_PERSON_KM} за человеко-км)`,
       [BATMOBILE_ID]: 'Оружие, охота за разыскиваемыми, трос (ПКМ)',
       [FIGHTER_ID]: 'W — тяга и взлёт выше 200 км/ч. Мышь — курс и высота, A/D — поворот с креном, S — торможение. AA/DD — бочка, SS — разворот на 180°, WW — петля. Аварии от жёсткой посадки на сушу временно отключены. ЛКМ — пулемёт, ПКМ — ракета, двойная ПКМ — четыре ракеты.',
-      [MECH_ID]: 'Шагает (WASD), кабина за курсором. ЛКМ — пулемёты, лазеры, огонь или вода (смена — X). ПКМ — ракеты, двойной ПКМ — залп. Space — ранец.',
-      [SPIDER_ID]: 'WASD — ходьба. W у фасада — подъём, S — спуск по стене. ЛКМ — два пулемёта, ПКМ — паутина.',
-      [LIZARD_ID]: 'WASD — бег, лазание и управление в прыжке. Пробел — прыжок или отрыв от стены. ЛКМ — огненные шары, ПКМ — ракета, двойное ПКМ — залп.',
+      [MECH_ID]: 'Шагает (WASD), Shift+A/D — шаг вбок, кабина за курсором. ЛКМ — пулемёты, лазеры, огонь или вода (смена — X). ПКМ — ракеты, двойной ПКМ — залп. Space — ранец.',
+      [SPIDER_ID]: 'WASD — ходьба, Shift+A/D — шаг вбок. W у фасада — подъём, S — спуск по стене. ЛКМ — два пулемёта, ПКМ — паутина.',
+      [LIZARD_ID]: 'WASD — бег, лазание и управление в прыжке. Shift+A/D — шаг вбок. Пробел — прыжок или отрыв от стены. ЛКМ — огненные шары, ПКМ — ракета, двойное ПКМ — залп.',
       [SAUCER_ID]: 'WASD — движение. Удерживай Space для подъёма, отпусти для зависания, удерживай снова для снижения. ЛКМ — поджигающий луч вниз, ПКМ — шаровая молния.',
+      [TIME_MACHINE_ID]: 'Удерживай пробел для взлёта на соплах, отпусти для зависания. Следующее удержание пробела или Shift снижает машину. W/S — тяга вперёд и назад, A/D — поворот. В воздухе до 160 км/ч.',
       [TANK_ID]: 'WASD — гусеничный ход, A/D поворачивают даже на месте. ЛКМ — импульсные лазеры, ПКМ — ракета, двойное ПКМ — залп.',
-      [DINO_ID]: 'WASD — ходьба, пробел — высокий прыжок. ЛКМ — огонь из пасти, двойное ЛКМ — рёв с огнём и лазерами. Удерживай ПКМ для серии лазерных импульсов.',
+      [DINO_ID]: 'WASD — ходьба, Shift+A/D — шаг вбок, пробел — высокий прыжок. ЛКМ — огонь из пасти, двойное ЛКМ — рёв с огнём и лазерами. Удерживай ПКМ для серии лазерных импульсов, двойное ПКМ — залп обеих ракетниц.',
       police: 'Мигалки (F), охота за разыскиваемыми',
     },
     guns: 'Оружие',
@@ -91,17 +98,20 @@ function copy(lang: Lang): Copy {
     ],
     sections: [
       { title: 'Missões', items: [
-        <>No mapa há sempre quatro marcas: corrida, arena, entrega e caixas. Chegue à marca e a missão começa. <b>Tab</b> — a seguinte.</>,
+        <>No mapa ficam as marcas das missões que o seu veículo pode fazer: corrida, entrega e caixas para todos; arena e «Visitantes do Futuro» para carros armados. Chegue à marca e a missão começa. <b>Tab</b> — a seguinte.</>,
         <><b>Corrida</b>: inscrição {P(RACE_FEE)}, ~5 km sinuosos, cinco pontos de controlo e a meta, três rivais, 10 minutos. Em primeiro — {P(RACE_PRIZE)}.</>,
         <><b>Arena</b>: inscrição {P(ARENA_FEE)}, destruir três carros armados. Vitória — {P(ARENA_PRIZE)}. Só com um carro armado.</>,
         <><b>Entrega</b>: levar um pacote a uma morada a 1–2,5 km — 1 300 a 2 850 moedas, quanto mais longe, mais.</>,
         <><b>Caixas</b>: {COLLECT_BOXES} caixas num raio de 2 km, apanhe todas — {P(COLLECT_REWARD)}.</>,
+        <><b>Invasão</b> (robô ou tanque): um disco voador, um dinossauro gigante, dez aranhas ou dez lagartos. Vitória — {P(INVASION_PRIZE)}, e o veículo derrotado vai para a sua garagem.</>,
+        <><b>Visitantes do Futuro</b> (carro armado, caça, tanque, disco): três robôs de combate ou um tanque pesado. Vitória — {P(FUTURE_PRIZE)} e esse robô ou tanque na garagem.</>,
+        <><b>Batalha</b> (caça, robôs, tanque, disco, feras): azuis contra feras vermelhas. Paga {P(BATTLE_PAY_MIN)}–{P(BATTLE_PAY_MAX)} — quanto mais fortes os vermelhos, mais.</>,
         <>Os carros especiais têm o seu trabalho: táxi, autocarro, ambulância, bombeiros, reboque, polícia — veja a tabela.</>,
       ] },
       { title: 'Lugares no mapa', items: [
         <><b>Posto de combustível</b>: {FUEL_PRICE} moeda por litro, o consumo é o real do carro, o nitro (Space) gasta mais. Sem combustível — o reboque (<b>E</b>) leva-o ao posto mais próximo e enche o depósito por {P(EVACUATION_COST)}.</>,
         <><b>Oficina</b>: reparação a {REPAIR_PRICE} moeda por ponto, também parcial.</>,
-        <><b>Stand</b>: comprar um carro ou trocar para outro da garagem. <b>C</b> — o próximo carro da garagem a andar.</>,
+        <><b>Stand</b>: carros e o caça por moedas, ou trocar para outro da garagem. Robôs, feras e o disco não estão à venda — ganham-se em missões. <b>C</b> / <b>Shift+C</b> — o próximo / anterior carro da garagem a andar.</>,
         <><b>Banco</b>: empréstimo até {P(LOAN_LIMIT)} a {pct}%, sem prazo, um de cada vez. Ou assalte-o: dispare 3 segundos — maços de {P(CASH_BUNDLE)} e a polícia atrás. Fuja 2 km de cada carro e o dinheiro é seu; apanhado — multa de 18–25 mil mais o roubado.</>,
         <><b>Aeroporto, porto, estação</b>: avião, barco ou comboio para outra cidade do mundo; o preço depende da distância.</>,
         <><b>Hospital, polícia</b>: para lá vão os feridos e os carros rebocados; e é lá que acorda se o carro for destruído.</>,
@@ -114,7 +124,7 @@ function copy(lang: Lang): Copy {
         <>Dinheiro, garagem e progresso ficam guardados. «Recomeçar» nas definições apaga tudo.</>,
       ] },
     ],
-    table: { title: 'Carros', car: 'Carro', price: 'Preço', top: 'Máx.', accel: '0–100', engine: 'Motor', special: 'Especial', note: 'Velocidade em km/h, aceleração em segundos.' },
+    table: { title: 'Carros', car: 'Carro', price: 'Preço', hp: 'HP', top: 'Máx.', accel: '0–100', engine: 'Motor', special: 'Especial', note: 'Velocidade em km/h, aceleração em segundos. HP é a resistência: os carros mais caros aguentam mais.', reward: 'missão' },
     special: {
       [HAULER_ID]: 'Reboque: cabo (LMB) prende carros, trabalhos de apreensão — +' + formatNumber(IMPOUND_REWARD),
       [FIRE_TRUCK_ID]: 'Mangueira; apagar incêndios — +' + FIRE_WINDOW_COIN + ' por janela',
@@ -123,12 +133,13 @@ function copy(lang: Lang): Copy {
       [BUS_ID]: `Paragens (+${BUS_FARE_MIN}…${BUS_FARE_MAX}) e excursões (+${BUS_PER_PERSON_KM} por pessoa·km)`,
       [BATMOBILE_ID]: 'Armas, caça aos procurados, cabo (RMB)',
       [FIGHTER_ID]: 'W acelera e descola acima dos 200 km/h. Rato controla o voo, A/D vira e S trava. AA/DD faz um tonneau, SS inverte o rumo e WW faz um looping. As aterragens duras em terra estão temporariamente protegidas. LMB dispara a metralhadora, RMB lança um foguete, duplo RMB lança quatro.',
-      [MECH_ID]: 'Anda (WASD), a cabine segue o cursor. LMB dispara metralhadoras, lasers, fogo ou água (X alterna). RMB lança foguetes, duplo RMB lança uma salva. Space aciona os jatos.',
-      [SPIDER_ID]: 'WASD para andar. W junto a uma fachada sobe, S desce pela parede. LMB dispara as metralhadoras e RMB lança a teia.',
-      [LIZARD_ID]: 'WASD para correr, escalar e dirigir no ar. Espaço salta ou solta da parede. LMB cospe bolas de fogo, RMB lança um foguete e duplo RMB dispara uma salva.',
+      [MECH_ID]: 'Anda (WASD), Shift+A/D para andar de lado, a cabine segue o cursor. LMB dispara metralhadoras, lasers, fogo ou água (X alterna). RMB lança foguetes, duplo RMB lança uma salva. Space aciona os jatos.',
+      [SPIDER_ID]: 'WASD para andar, Shift+A/D para andar de lado. W junto a uma fachada sobe, S desce pela parede. LMB dispara as metralhadoras e RMB lança a teia.',
+      [LIZARD_ID]: 'WASD para correr, escalar e dirigir no ar. Shift+A/D para andar de lado. Espaço salta ou solta da parede. LMB cospe bolas de fogo, RMB lança um foguete e duplo RMB dispara uma salva.',
       [SAUCER_ID]: 'WASD para mover. Mantém Space para subir, solta para pairar e mantém de novo para descer. LMB dispara o raio incendiário para baixo e RMB lança um raio globular.',
+      [TIME_MACHINE_ID]: 'Mantém Espaço para descolar e solta para pairar. Mantém Espaço novamente ou Shift para descer. W/S controla a propulsão e A/D vira. Até 160 km/h no ar.',
       [TANK_ID]: 'WASD para conduzir sobre lagartas. LMB dispara lasers, RMB lança um foguete e duplo RMB dispara uma salva.',
-      [DINO_ID]: 'WASD para andar, Espaço para saltar. LMB cospe fogo, duplo LMB ruge. RMB dispara lasers pelos olhos.',
+      [DINO_ID]: 'WASD para andar, Shift+A/D para andar de lado, Espaço para saltar. LMB cospe fogo, duplo LMB ruge. RMB dispara lasers pelos olhos, duplo RMB dispara uma salva das duas baterias de foguetes.',
       police: 'Luzes (F), caça aos procurados',
     },
     guns: 'Armas',
@@ -140,17 +151,20 @@ function copy(lang: Lang): Copy {
     ],
     sections: [
       { title: 'Missions', items: [
-        <>Four markers are always on the map: race, arena, delivery and boxes. Drive up to one and it starts. <b>Tab</b> — the next one.</>,
+        <>The map shows markers for the missions your vehicle can take: race, delivery and boxes for everyone; arena and Visitors from the Future for armed cars. Drive up to one and it starts. <b>Tab</b> — the next one.</>,
         <><b>Race</b>: entry {P(RACE_FEE)}, a winding ~5 km course, five checkpoints then the finish, three rivals, 10 minutes. Win — {P(RACE_PRIZE)}.</>,
         <><b>Arena</b>: entry {P(ARENA_FEE)}, destroy three armed cars. Win — {P(ARENA_PRIZE)}. Armed cars only.</>,
         <><b>Delivery</b>: take a parcel to an address 1–2.5 km away — 1,300 to 2,850 coins, the farther the more.</>,
         <><b>Boxes</b>: {COLLECT_BOXES} boxes within 2 km, drive over them all — {P(COLLECT_REWARD)}.</>,
+        <><b>Invasion</b> (mech or tank): a saucer over the city, a giant dinosaur, ten spiders or ten lizards. Win — {P(INVASION_PRIZE)}, and the vehicle you beat joins your garage.</>,
+        <><b>Visitors from the Future</b> (armed car, fighter, tank, saucer): three combat mechs or a heavy tank. Win — {P(FUTURE_PRIZE)} plus that mech or tank for your garage.</>,
+        <><b>Battle</b> (fighter, mechs, tank, saucer, beasts): blue against red beasts. Pays {P(BATTLE_PAY_MIN)}–{P(BATTLE_PAY_MAX)} — the stronger the red side, the more.</>,
         <>Special cars get their own jobs: taxi, bus, ambulance, fire truck, tow truck, police — see the table.</>,
       ] },
       { title: 'Places on the map', items: [
         <><b>Fuel station</b>: {FUEL_PRICE} coin per litre; the tank drains at the car's real consumption, the nitro (Space) burns more. Run dry — the tow truck (<b>E</b>) takes you to the nearest station and fills up for {P(EVACUATION_COST)}.</>,
         <><b>Car service</b>: repairs at {REPAIR_PRICE} coin per point, partial repairs too.</>,
-        <><b>Dealership</b>: buy a new car or switch to any car in your garage. <b>C</b> — the next garage car on the go.</>,
+        <><b>Dealership</b>: cars and the fighter for coins, or switch to any car in your garage. Mechs, beasts and the saucer are not for sale — missions award them. <b>C</b> / <b>Shift+C</b> — the next / previous garage car on the go.</>,
         <><b>Bank</b>: a loan up to {P(LOAN_LIMIT)} at {pct}%, no term, one at a time. Or rob it: fire at it for 3 seconds — bundles of {P(CASH_BUNDLE)} and the police on you. Get 2 km ahead of each car and the cash is yours; caught — a fine of 18–25k plus the loot.</>,
         <><b>Airport, port, station</b>: fly, sail or ride to another city in the world; the price depends on the distance.</>,
         <><b>Hospital, police</b>: where victims and towed cars go — and where you wake up if your car is wrecked.</>,
@@ -163,7 +177,7 @@ function copy(lang: Lang): Copy {
         <>Money, garage and progress are saved. «Start over» in the settings wipes it all.</>,
       ] },
     ],
-    table: { title: 'Cars', car: 'Car', price: 'Price', top: 'Top', accel: '0–100', engine: 'Engine', special: 'Special', note: 'Speed in km/h, 0–100 in seconds.' },
+    table: { title: 'Cars', car: 'Car', price: 'Price', hp: 'HP', top: 'Top', accel: '0–100', engine: 'Engine', special: 'Special', note: 'Speed in km/h, 0–100 in seconds. HP is toughness: pricier cars take more.', reward: 'mission' },
     special: {
       [HAULER_ID]: 'Tow truck: the cable (LMB) hooks cars; impound jobs — +' + formatNumber(IMPOUND_REWARD),
       [FIRE_TRUCK_ID]: 'Water hose; fire calls — +' + FIRE_WINDOW_COIN + ' per window',
@@ -172,12 +186,13 @@ function copy(lang: Lang): Copy {
       [BUS_ID]: `Bus stops (+${BUS_FARE_MIN}…${BUS_FARE_MAX}) and tours (+${BUS_PER_PERSON_KM} per person·km)`,
       [BATMOBILE_ID]: 'Guns, wanted hunts, cable (RMB)',
       [FIGHTER_ID]: 'W accelerates and takes off above 200 km/h. Mouse steers, A/D bank and turn, S brakes. AA/DD rolls, SS reverses course, and WW loops. Hard landings on dry ground are temporarily safe. LMB fires the gun, RMB fires a rocket, double RMB fires four.',
-      [MECH_ID]: 'Walks (WASD), cabin follows the cursor. LMB fires guns, lasers, fire or water (X cycles). RMB launches rockets, double RMB fires a salvo. Space activates the jet pack.',
-      [SPIDER_ID]: 'WASD to walk. W at a façade climbs it, S backs down the wall. LMB fires the twin guns and RMB shoots a web.',
-      [LIZARD_ID]: 'WASD to run, climb walls and steer in the air. Space jumps or pushes off a wall. LMB spits fireballs, RMB launches a rocket, and double RMB fires a salvo.',
+      [MECH_ID]: 'Walks (WASD), Shift+A/D to sidestep. The cabin follows the cursor. LMB fires guns, lasers, fire or water (X cycles). RMB launches rockets, double RMB fires a salvo. Space activates the jet pack.',
+      [SPIDER_ID]: 'WASD to walk, Shift+A/D to sidestep. W at a façade climbs it, S backs down the wall. LMB fires the twin guns and RMB shoots a web.',
+      [LIZARD_ID]: 'WASD to run, climb walls and steer in the air. Shift+A/D to sidestep. Space jumps or pushes off a wall. LMB spits fireballs, RMB launches a rocket, and double RMB fires a salvo.',
       [SAUCER_ID]: 'WASD to move. Hold Space to rise, release to hover, then hold it again to descend. LMB fires the downward incendiary beam and RMB launches ball lightning.',
+      [TIME_MACHINE_ID]: 'Hold Space to lift off and release it to hover. Hold Space again or hold Shift to descend. W/S controls thrust and A/D steers. Up to 160 km/h in the air.',
       [TANK_ID]: 'WASD to drive and pivot on the tracks. LMB fires pulse lasers, RMB launches a rocket, and double RMB fires a salvo.',
-      [DINO_ID]: 'WASD to walk, Space to jump. LMB breathes fire, double LMB roars and sweeps fire and lasers. Hold RMB for repeated eye laser pulses.',
+      [DINO_ID]: 'WASD to walk, Shift+A/D to sidestep, Space to jump. LMB breathes fire, double LMB roars and sweeps fire and lasers. Hold RMB for repeated eye laser pulses, double RMB fires both rocket pods.',
       police: 'Police lights (F), wanted hunts',
     },
     guns: 'Guns',
@@ -203,7 +218,7 @@ export default function RulesDialog({ onClose }: { onClose: () => void }) {
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
-  const shelf = [...cars].sort((a, b) => carPrice(a) - carPrice(b));
+  const shelf = [...cars].sort(compareFleet);
   return (
     <div className="ui-backdrop" role="presentation" onPointerDown={onClose}>
       <section className="ui-dialog rules" role="dialog" aria-label={t('rules.title')} onPointerDown={(e) => e.stopPropagation()}>
@@ -221,16 +236,17 @@ export default function RulesDialog({ onClose }: { onClose: () => void }) {
             <div className="rules-table">
               <table>
                 <thead>
-                  <tr><th>{c.table.car}</th><th>{c.table.price}</th><th>{c.table.top}</th><th>{c.table.accel}</th><th>{c.table.engine}</th><th>{c.table.special}</th></tr>
+                  <tr><th>{c.table.car}</th><th>{c.table.price}</th><th>{c.table.hp}</th><th>{c.table.top}</th><th>{c.table.accel}</th><th>{c.table.engine}</th><th>{c.table.special}</th></tr>
                 </thead>
                 <tbody>
                   {shelf.map((car) => (
                     <tr key={car.id}>
                       <td className="rules-car">{car.name}</td>
-                      <td><Price value={carPrice(car)} /></td>
+                      <td>{isShopCar(car.id) ? <Price value={carPrice(car)} /> : c.table.reward}</td>
+                      <td>{formatNumber(car.maxHp)}</td>
                       <td>{formatNumber(Math.round(car.maxSpeed * 3.6))}</td>
                       <td>{car.id === MECH_ID || car.id === DINO_ID ? '—' : formatNumber(Math.round(100 / 3.6 / car.acceleration * 10) / 10)}</td>
-                      <td>{formatNumber(car.engine)} L</td>
+                      <td>{car.engine ? `${formatNumber(car.engine)} L` : '—'}</td>
                       <td className="rules-special">{specialOf(car, c)}</td>
                     </tr>
                   ))}

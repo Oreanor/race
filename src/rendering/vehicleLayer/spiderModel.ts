@@ -1,10 +1,18 @@
+import { BEAST_PANEL, BEAST_TRIM } from '../../game/mech/MechSpec.ts';
+import { drum, facet, wedge, wedgeTaper } from '../mech/facets.ts';
 import * as THREE from 'three';
 import { eastNorth, metersBetween } from '../../game/meters.ts';
 import { offsetPosition, type Position } from '../../game/VehicleController.ts';
 import { solveTwoBone } from '../../game/mech/legIK.ts';
 import { LIZARD_GRIP_TIME, SPIDER_BODY_DROP, type LizardWallGrip } from '../../game/Spider.ts';
+import type { FocusLamps } from '@/world3d/map/ThreeMap';
+import type { Enu } from '../effects/WorldParticles.ts';
+import { eyeLampPose, setEyeBeams } from '../effects/eyeHeadlights.ts';
+import { headlampBeam } from '../mech/mechModel.ts';
+import { modelFloor } from './modelFloor.ts';
+import { cityHaze } from '../cityHaze.ts';
 
-type Contact = { position: Position; altitude: number; normal: THREE.Vector3; unsupported?: boolean };
+type Contact = { position: Position; altitude: number; normal: THREE.Vector3; unsupported?: boolean; onVehicle?: boolean };
 type Footing = (position: Position, altitude: number, heading: number, pitch: number) => Contact | null;
 type Foot = { planted: Contact; from: Contact; target: Contact; t: number; duration: number };
 const UP = new THREE.Vector3(0, 1, 0);
@@ -27,12 +35,16 @@ export type SpiderMotion = { crouch: number; airborne: boolean; jumpSpread?: num
 export type SpiderModel = {
   root: THREE.Group; hull: THREE.Group; armor: THREE.MeshStandardMaterial | THREE.MeshPhongMaterial; guns: THREE.Group[];
   legData: SpiderLeg[]; pose: (index: number, foot: THREE.Vector3, normal: THREE.Vector3) => void;
-  bodyDrop?: number; gunLength?: number; rocketMuzzles?: THREE.Group[]; swingLimit?: number;
-  articulate?: (motion: { dt: number; time: number; travel: number; turn: number; pitch: number; aim: THREE.Vector3 | null }) => void;
+  bodyDrop?: number; legScale?: number; gunLength?: number; rocketMuzzles?: THREE.Group[]; swingLimit?: number;
+  eyeLamps?: readonly [THREE.Object3D, THREE.Object3D];
+  setHeadlights?: (night: number) => void;
+  articulate?: (motion: { dt: number; time: number; travel: number; turn: number; pitch: number; aim: THREE.Vector3 | null; gripping: boolean }) => void;
+  /** A tail of segments, root first; each carries `tailReach` and `tailUnder` (its plate's length and underside) in userData. */
+  tail?: THREE.Group[];
 };
 
-export function spiderPartMatrix(part: THREE.Object3D, root: THREE.Object3D) {
-  const matrix = new THREE.Matrix4();
+export function spiderPartMatrix(part: THREE.Object3D, root: THREE.Object3D, matrix = new THREE.Matrix4()) {
+  matrix.identity();
   for (let object: THREE.Object3D | null = part; object && object !== root; object = object.parent) {
     object.updateMatrix();
     matrix.premultiply(object.matrix);
@@ -40,22 +52,37 @@ export function spiderPartMatrix(part: THREE.Object3D, root: THREE.Object3D) {
   return matrix;
 }
 
+const hullMatrix = new THREE.Matrix4(), hullInverse = new THREE.Matrix4();
+const hullRay = new THREE.Ray(), hullPartRay = new THREE.Ray();
+const hullPoint = new THREE.Vector3(), hullNearest = new THREE.Vector3(), hullScale = new THREE.Vector3();
+const hullBox = new THREE.Box3();
+
+function hullLocal(result: THREE.Vector3, v: Enu, heading: number) {
+  const c = Math.cos(heading), s = Math.sin(heading);
+  return result.set(v.n * s - v.e * c, v.u, v.e * s + v.n * c);
+}
+
 export function spiderHip(leg: SpiderLeg, hull: THREE.Group, root: THREE.Group) {
   return leg.hip.clone().applyMatrix4(spiderPartMatrix(leg.frame ?? hull, root));
 }
 
-export function buildSpider(color: string, accent?: string) {
+export function buildSpider(color: string, _accent?: string) {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   hull.position.y = -SPIDER_BODY_DROP;
   root.add(hull);
   root.userData.width = 14;
-  const armor = new THREE.MeshStandardMaterial({ color, metalness: 0.48, roughness: 0.42 });
-  const panels = accent ? new THREE.MeshStandardMaterial({ color: accent, metalness: 0.35, roughness: 0.47 }) : armor;
-  const dark = new THREE.MeshStandardMaterial({ color: '#252a2c', metalness: 0.68, roughness: 0.46 });
-  const hardware = new THREE.MeshStandardMaterial({ color: '#545555', metalness: 0.75, roughness: 0.38 });
-  const lamps = new THREE.MeshStandardMaterial({ color: '#ff6952', emissive: '#ff2814', emissiveIntensity: 2.2 });
-  const marking = new THREE.MeshStandardMaterial({ color: '#f3ebe0', roughness: 0.72 });
+  const armor = cityHaze(new THREE.MeshStandardMaterial({ color, metalness: 0.48, roughness: 0.42, flatShading: true }));
+  const dark = cityHaze(new THREE.MeshStandardMaterial({ color: '#252a2c', metalness: 0.68, roughness: 0.46, flatShading: true }));
+  /** The underside of the abdomen and the head: light grey, as on the lizard and the dinosaur. */
+  const belly = cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_PANEL, metalness: 0.35, roughness: 0.5, flatShading: true }));
+  const hardware = cityHaze(new THREE.MeshStandardMaterial({ color: '#545555', metalness: 0.75, roughness: 0.38 }));
+  const lamps = cityHaze(new THREE.MeshStandardMaterial({ color: '#ff6952', emissive: '#ff2814', emissiveIntensity: 2.2 }));
+  const eyes = new THREE.MeshBasicMaterial({ color: '#ff4136' });
+  const eyesOff = eyes.color.clone();
+  const eyesOn = new THREE.Color().setRGB(2.8, 2.45, 1.95);
+  const eyeLamps: ReturnType<typeof headlampBeam>[] = [];
+  const marking = cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_TRIM, metalness: 0.3, roughness: 0.5 }));
   const mesh = (parent: THREE.Group, geometry: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0) => {
     const item = new THREE.Mesh(geometry, material);
     item.position.set(x, y, z);
@@ -65,40 +92,87 @@ export function buildSpider(color: string, accent?: string) {
   };
   const box = (parent: THREE.Group, material: THREE.Material, size: number[], x: number, y: number, z: number) =>
     mesh(parent, new THREE.BoxGeometry(size[0], size[1], size[2]), material, x, y, z);
-  const shell = (radiusTop: number, radiusBottom: number, height: number, x: number, y: number, z: number, material: THREE.Material) => {
-    const part = mesh(hull, new THREE.CylinderGeometry(radiusTop, radiusBottom, height, 8, 1, false, Math.PI / 8), material, 0, y, z);
-    part.scale.set(x, 1, 1);
+  /** Faceted armour: flat faces and hard creases, as on the lizard and the dinosaur. */
+  const F = (parent: THREE.Group, material: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number,
+    chamfer = 0.16, back = 1, front = 1) => mesh(parent, facet(w, h, d, chamfer, back, front), material, x, y, z);
+  /** A yellow dash lying on a surface whose outward normal is `normal`, its length along `along`. */
+  const dash = (point: THREE.Vector3, normal: THREE.Vector3, along: THREE.Vector3, length: number) => {
+    const part = mesh(hull, facet(0.3, 0.1, length, 0.04), marking, 0, 0, 0);
+    part.position.copy(point).addScaledVector(normal, -0.03);
+    const forward = along.clone().addScaledVector(normal, -along.dot(normal)).normalize();
+    const side = new THREE.Vector3().crossVectors(normal, forward);
+    part.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(side, normal, forward));
     return part;
   };
-  shell(3.1, 2.7, 1.3, 0.9, 3.75, -1.7, dark);
-  shell(2.8, 3.15, 1.65, 0.9, 5.0, -2.2, armor);
-  shell(1.68, 2.83, 0.85, 0.9, 6.22, -2.2, panels);
-  box(hull, dark, [1.1, 0.19, 4.0], 0, 6.53, -2.08);
-  shell(1.38, 1.95, 0.85, 0.84, 3.9, 2.47, dark).scale.z = 1.38;
-  shell(1.12, 1.68, 0.66, 0.9, 4.5, 2.6, panels).scale.z = 1.4;
-  box(hull, dark, [0.7, 0.15, 2.95], 0, 4.79, 2.78);
-  box(hull, dark, [0.85, 0.36, 0.40], 0, 3.96, 4.55);
-  box(hull, lamps, [0.62, 0.11, 0.05], 0, 3.97, 4.78);
+  /** Rows of dashes that keep their share of the body's width, so they draw together where it narrows. */
+  const rowsOfDashes = (rows: readonly number[], stations: readonly number[], halfWidth: (z: number) => number,
+    surface: (x: number, z: number) => { point: THREE.Vector3; normal: THREE.Vector3 }, length: number) => {
+    const widest = Math.max(...stations.map(halfWidth)) || 1;
+    for (const share of rows) for (const z of stations) {
+      const x = (z: number) => share * halfWidth(z) / widest;
+      const { point, normal } = surface(x(z), z);
+      const step = 0.05;
+      dash(point, normal, new THREE.Vector3(x(z + step) - x(z - step), 0, step * 2), length);
+    }
+  };
+
+  // ── abdomen: a faceted egg, dark grey on top and light grey underneath, a plate low on each flank
+  // and three rows of yellow dashes down the back
+  const ABDOMEN = { center: new THREE.Vector3(0, 5.0, -2.3), radius: new THREE.Vector3(2.6, 1.75, 3.0) };
+  const BELT = Math.PI * 0.62;
+  for (const [material, from, span] of [[armor, 0, BELT], [belly, BELT, Math.PI - BELT]] as const) {
+    const shellGeometry = new THREE.SphereGeometry(1, 10, 8, 0, Math.PI * 2, from, span);
+    const part = mesh(hull, shellGeometry, material, ABDOMEN.center.x, ABDOMEN.center.y, ABDOMEN.center.z);
+    part.scale.copy(ABDOMEN.radius);
+  }
   for (const side of [-1, 1]) {
-    const cheek = box(hull, armor, [0.43, 0.31, 1.75], side * 1.18, 4.3, 2.9);
-    cheek.rotation.y = -side * 0.24;
-    const lamp = box(hull, lamps, [0.37, 0.12, 0.55], side * 0.58, 4.13, 4.32);
+    F(hull, dark, 0.26, 1.05, 3.4, side * 2.5, 4.85, -2.3, 0.1, 0.8, 0.9).rotation.z = -side * 0.12;
+  }
+  const { center, radius } = ABDOMEN;
+  // the egg narrows toward both ends: the outer rows follow it in
+  rowsOfDashes([-0.85, 0, 0.85], [center.z - 1.1, center.z, center.z + 1.1],
+    z => radius.x * Math.sqrt(Math.max(0, 1 - ((z - center.z) / radius.z) ** 2)),
+    (x, z) => {
+      const rest = Math.max(0.05, 1 - (x / radius.x) ** 2 - ((z - center.z) / radius.z) ** 2);
+      const point = new THREE.Vector3(x, center.y + radius.y * Math.sqrt(rest), z);
+      const normal = new THREE.Vector3(x / radius.x ** 2, (point.y - center.y) / radius.y ** 2, (z - center.z) / radius.z ** 2).normalize();
+      return { point, normal };
+    }, 0.72);
+
+  // ── waist and head: a dark collar, then a wedge level over the crown and sloping to the face,
+  // light grey underneath, plated cheeks, three rows of dashes, red eyes and the mouth lamp
+  mesh(hull, drum(1.05, 1.0), dark, 0, 4.45, 0.4);
+  const HEAD = { back: 0.35, length: 4.3, width: 3.2, height: 1.55, floor: 3.6,
+    frontWidth: 0.62, frontHeight: 0.62, holdWidth: 0.4, holdTop: 0.32 };
+  const headAt = (z: number) => {
+    const t = THREE.MathUtils.clamp((z - HEAD.back) / HEAD.length, 0, 1);
+    return { half: HEAD.width / 2 * wedgeTaper(t, HEAD.holdWidth, HEAD.frontWidth),
+      top: HEAD.floor + HEAD.height * wedgeTaper(t, HEAD.holdTop, HEAD.frontHeight) };
+  };
+  mesh(hull, wedge(HEAD.width, HEAD.height, HEAD.length, 0.42, HEAD.frontWidth, HEAD.frontHeight, HEAD.holdWidth, HEAD.holdTop),
+    armor, 0, HEAD.floor + HEAD.height / 2, HEAD.back + HEAD.length / 2);
+  F(hull, belly, 2.4, 0.26, 3.7, 0, HEAD.floor - 0.08, 2.4, 0.1, 1, 0.72);
+  const front = HEAD.back + HEAD.length;
+  F(hull, dark, 1.7, 0.72, 0.16, 0, HEAD.floor + 0.45, front - 0.02, 0.08);
+  const crease = HEAD.back + HEAD.length * HEAD.holdTop;
+  const slope = Math.atan(HEAD.height * (1 - HEAD.frontHeight) / (HEAD.length * (1 - HEAD.holdTop)));
+  // the head narrows to the face: the outer rows close in toward it
+  rowsOfDashes([-0.65, 0, 0.65], [1.45, 2.4, 3.35], z => headAt(z).half, (x, z) => {
+    const sloped = z > crease;
+    return { point: new THREE.Vector3(x, headAt(z).top, z), normal: new THREE.Vector3(0, Math.cos(sloped ? slope : 0), Math.sin(sloped ? slope : 0)) };
+  }, 0.66);
+  box(hull, lamps, [0.62, 0.11, 0.05], 0, HEAD.floor + 0.25, front + 0.03);
+  for (const side of [-1, 1]) {
+    F(hull, dark, 0.18, 0.72, 2.6, side * (headAt(2.0).half + 0.02), HEAD.floor + 0.62, 2.0, 0.07).rotation.y = -side * 0.08;
+    const lamp = box(hull, eyes, [0.37, 0.12, 0.5], side * 0.45, HEAD.floor + 0.62, front + 0.02);
     lamp.rotation.y = side * 0.27;
-    const flank = box(hull, dark, [0.18, 0.52, 2.1], side * 2.52, 4.7, -2);
-    flank.rotation.z = -side * 0.21;
-    for (let i = 0; i < 4; i++) box(hull, hardware, [0.20, 0.23, 0.21], side * 2.61, 4.70, -2.72 + 0.43 * i);
-    const seam = box(hull, dark, [0.14, 0.15, 2.1], side * 1.37, 6.22, -2.2);
-    seam.rotation.z = -side * 0.53;
-    for (const z of [-3.4, -1.24, 2.5]) {
-      mesh(hull, new THREE.CylinderGeometry(0.10, 0.10, 0.08, 6), hardware, side * (z > 0 ? 0.44 : 0.58), z > 0 ? 4.89 : 6.62, z);
-    }
-    const aerial = mesh(hull, new THREE.CylinderGeometry(0.045, 0.075, 0.94, 6), dark, side * 0.49, 6.98, -2.85 - side * 0.23);
-    mesh(hull, new THREE.SphereGeometry(0.081, 6, 4), lamps, aerial.position.x, 7.46, aerial.position.z);
-    for (let i = 0; i < 3; i++) {
-      const stripe = box(hull, marking, [0.04, 0.14, 0.43], side * 2.35, 5.48, -1.3 - i * 0.19);
-      stripe.rotation.z = -side * 0.42;
-      stripe.rotation.x = -0.43;
-    }
+    const beam = headlampBeam(6);
+    beam.name = 'spider-eye-headlight';
+    beam.position.set(side * 0.45, HEAD.floor + 0.62, front + 0.25);
+    beam.rotation.x = 0.27;
+    beam.scale.set(0.9, 0.9, 1.7);
+    hull.add(beam);
+    eyeLamps.push(beam);
   }
   const guns = [-1, 1].map(side => {
     const gun = new THREE.Group();
@@ -114,16 +188,19 @@ export function buildSpider(color: string, accent?: string) {
     mesh(gun, new THREE.CircleGeometry(0.15, 9), dark, 0, 0, GUN_LENGTH - 0.024);
     return gun;
   });
-  const joint = new THREE.SphereGeometry(0.49, 9, 6);
-  const upper = new THREE.CylinderGeometry(0.31, 0.51, 1, 6);
-  const lower = new THREE.CylinderGeometry(0.47, 0.26, 1, 6);
-  const tip = new THREE.CylinderGeometry(0.15, 0.27, 1, 5);
+  const joint = new THREE.DodecahedronGeometry(0.5, 0);
+  const bone = (w: number, h: number, chamfer: number, start: number, end: number) =>
+    facet(w, h, 1, chamfer, start, end).rotateX(-Math.PI / 2);
+  // dark grey thighs thinning to the knee, dark grey shins thinning to the foot, dark claws
+  const upper = bone(0.95, 0.85, 0.2, 1, 0.62);
+  const lower = bone(0.92, 0.85, 0.2, 1, 0.5);
+  const tip = bone(0.5, 0.5, 0.12, 1, 0.3);
   const legData = stance.flatMap((spec, row) => [-1, 1].map((side, index) => ({
     group: (row + index) % 2, side, thigh: spec.thigh, shin: spec.shin,
     hip: new THREE.Vector3(side * spec.hip[0], spec.hip[1], spec.hip[2]),
     home: new THREE.Vector3(side * spec.foot[0], spec.foot[1], spec.foot[2]),
-    upper: mesh(root, upper, dark), lower: mesh(root, lower, armor), spike: mesh(root, tip, dark),
-    hinge: mesh(root, joint, hardware), socket: mesh(root, joint, dark),
+    upper: mesh(root, upper, armor), lower: mesh(root, lower, armor), spike: mesh(root, tip, dark),
+    hinge: mesh(root, joint, dark), socket: mesh(root, joint, dark),
   })));
   const segment = (part: THREE.Mesh, from: THREE.Vector3, to: THREE.Vector3) => {
     const axis = new THREE.Vector3().subVectors(to, from);
@@ -146,7 +223,12 @@ export function buildSpider(color: string, accent?: string) {
     leg.socket.position.copy(hip);
   };
   legData.forEach((leg, index) => pose(index, leg.home, UP));
-  return { root, hull, armor, guns, legData, pose };
+  return { root, hull, armor, guns, legData, pose, eyeLamps: [eyeLamps[0], eyeLamps[1]] as const,
+    setHeadlights(night: number) {
+      eyes.color.copy(eyesOff).lerp(eyesOn, THREE.MathUtils.smoothstep(night, 0.03, 0.45));
+      setEyeBeams(eyeLamps, night, 0.1);
+    },
+  };
 }
 
 export class SpiderRig {
@@ -164,10 +246,109 @@ export class SpiderRig {
   private lastPose: Contact[] = [];
   private grip: { edge: Position; from: Contact[]; to: Contact[]; time: number } | null = null;
   private wasAirborne = false;
-  constructor(readonly model: SpiderModel) {}
+  private readonly renderedFeet: { point: THREE.Vector3; normal: THREE.Vector3 }[];
+  private collapseStart?: { position: THREE.Vector3; rotation: THREE.Quaternion };
+  private readonly collisionMeshes: THREE.Mesh[] = [];
+
+  constructor(readonly model: SpiderModel) {
+    this.renderedFeet = model.legData.map(leg => ({
+      point: leg.frame ? leg.home.clone().applyMatrix4(spiderPartMatrix(leg.frame, model.hull)) : leg.home.clone(),
+      normal: UP.clone(),
+    }));
+    model.root.traverse(part => {
+      if (!(part instanceof THREE.Mesh) || part.userData.beacon) return;
+      if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
+      this.collisionMeshes.push(part);
+    });
+  }
+
+  copyPose(source: SpiderRig) {
+    const parts: THREE.Object3D[] = [];
+    source.model.root.traverse(part => { parts.push(part); });
+    let i = 0;
+    this.model.root.traverse(part => {
+      const from = parts[i++];
+      part.position.copy(from.position);
+      part.quaternion.copy(from.quaternion);
+      part.scale.copy(from.scale);
+    });
+    for (const [index, foot] of this.renderedFeet.entries()) {
+      foot.point.copy(source.renderedFeet[index].point);
+      foot.normal.copy(source.renderedFeet[index].normal);
+    }
+  }
+
+  collapseBelly(amount: number) {
+    const { hull, root, legData, articulate } = this.model;
+    const start = this.collapseStart ??= { position: hull.position.clone(), rotation: hull.quaternion.clone() };
+    if (amount <= 0) return;
+    hull.position.copy(start.position).lerp(new THREE.Vector3(0, articulate ? -(this.model.bodyDrop ?? 1.12) - 0.5 : -2.96, 0), amount);
+    hull.quaternion.copy(start.rotation).slerp(new THREE.Quaternion(), amount);
+    legData.forEach((leg, index) => {
+      const { point, normal } = this.renderedFeet[index];
+      const hip = spiderHip(leg, hull, root);
+      const home = leg.frame ? leg.home.clone().applyMatrix4(spiderPartMatrix(leg.frame, hull)) : leg.home;
+      const along = new THREE.Vector3(home.x - hip.x, 0, home.z - hip.z).normalize();
+      const foot = hip.addScaledVector(along, (leg.thigh + leg.shin) * 0.96);
+      foot.y = 0.12;
+      this.model.pose(index, point.clone().lerp(foot, amount), normal.clone().lerp(UP, amount).normalize());
+    });
+  }
+
+  wreckFloor() { return modelFloor(this.model.root, true); }
+
+  hitRay = (origin: Enu, direction: Enu, heading: number, min: number, max: number, padding = 0) => {
+    if (max < min) return null;
+    const root = this.model.root, size = root.scale.x, start = min / size, end = max / size;
+    hullLocal(hullRay.origin, origin, heading).divideScalar(size);
+    hullLocal(hullRay.direction, direction, heading);
+    hullRay.origin.addScaledVector(hullRay.direction, start);
+    hullPoint.set(0, 2, 0).sub(hullRay.origin);
+    const approach = Math.min(end - start, Math.max(0, hullPoint.dot(hullRay.direction)));
+    if (hullPoint.addScaledVector(hullRay.direction, -approach).lengthSq() > (17 + padding / size) ** 2) return null;
+    let first = Infinity;
+    for (const mesh of this.collisionMeshes) {
+      if (!mesh.geometry.boundingBox) continue;
+      spiderPartMatrix(mesh, root, hullMatrix);
+      hullPartRay.copy(hullRay).applyMatrix4(hullInverse.copy(hullMatrix).invert());
+      const box = hullBox.copy(mesh.geometry.boundingBox);
+      if (padding > 0) {
+        hullScale.setFromMatrixScale(hullMatrix);
+        hullScale.set(padding / (size * hullScale.x), padding / (size * hullScale.y), padding / (size * hullScale.z));
+        box.min.sub(hullScale);
+        box.max.add(hullScale);
+      }
+      if (box.containsPoint(hullPartRay.origin)) return min;
+      if (hullPartRay.intersectBox(box, hullPoint)) {
+        first = Math.min(first, hullPoint.applyMatrix4(hullMatrix).distanceTo(hullRay.origin) + start);
+      }
+    }
+    return first <= end ? first * size : null;
+  };
+
+  hitDistance(point: Enu, heading: number) {
+    const root = this.model.root, size = root.scale.x;
+    hullLocal(hullPoint, point, heading).divideScalar(size);
+    let nearest = Infinity;
+    for (const mesh of this.collisionMeshes) {
+      const box = mesh.geometry.boundingBox;
+      if (!box) continue;
+      spiderPartMatrix(mesh, root, hullMatrix);
+      hullNearest.copy(hullPoint).applyMatrix4(hullInverse.copy(hullMatrix).invert());
+      box.clampPoint(hullNearest, hullNearest).applyMatrix4(hullMatrix);
+      nearest = Math.min(nearest, hullNearest.distanceTo(hullPoint));
+    }
+    return nearest * size;
+  }
 
   muzzle(index: number, heading: number) {
     return this.partEnu(this.model.guns[index], heading, this.model.gunLength ?? GUN_LENGTH);
+  }
+
+  headlights(heading: number): FocusLamps | null {
+    const eyes = this.model.eyeLamps;
+    if (!eyes) return null;
+    return eyeLampPose(this.partEnu(eyes[0], heading), this.partEnu(eyes[1], heading), this.partEnu(eyes[0], heading, 0, true));
   }
 
   partEnu(joint: THREE.Object3D, heading: number, forward = 0, direction = false) {
@@ -192,6 +373,8 @@ export class SpiderRig {
     this.crouch += (motion.crouch - this.crouch) * (1 - Math.exp(-dt * 25));
     const { hull, guns, legData, root } = this.model;
     const size = root.scale.x;
+    const legScale = this.model.legScale ?? 1;
+    const ankleHeight = 0.56 * legScale;
     const stanceRotation = new THREE.Euler(-this.pitch, 0, 0);
     hull.rotation.set(-this.pitch, 0, this.lean);
     const drop = (this.model.bodyDrop ?? SPIDER_BODY_DROP) + this.crouch * 0.95;
@@ -207,14 +390,35 @@ export class SpiderRig {
     if (this.model.articulate) {
       const yaw = heading - (this.heading ?? heading);
       this.model.articulate({ dt, time: this.time, travel, turn: reset ? 0 : Math.atan2(Math.sin(yaw), Math.cos(yaw)) / Math.max(dt, 0.01),
-        pitch: this.pitch, aim: aim ? toLocal(aim.position, aim.altitude) : null });
+        pitch: this.pitch, aim: aim ? toLocal(aim.position, aim.altitude) : null, gripping: motion.wallGrip !== undefined });
+      // the tail swings to its animation; where its tip would go under the ground or a roof, lift it to lie on top
+      const tail = this.model.tail;
+      if (tail && !motion.airborne && !motion.wallGrip && Math.abs(this.pitch) < 0.5) {
+        const clearance = 0.06 / size;
+        for (const segment of tail) {
+          const reach = segment.userData.tailReach as number | undefined, under = segment.userData.tailUnder as number | undefined;
+          if (reach == null || under == null) continue;
+          const matrix = spiderPartMatrix(segment, root);
+          const pivot = new THREE.Vector3().setFromMatrixPosition(matrix);
+          const tip = new THREE.Vector3(0, -under, -reach).applyMatrix4(matrix);
+          const contact = ground(toWorld(tip), altitude + tip.y * size, heading, this.pitch);
+          if (!contact) continue;
+          const floor = (contact.altitude - altitude) / size + clearance;
+          if (tip.y >= floor) continue;
+          const arm = Math.max(0.2, Math.hypot(tip.x - pivot.x, tip.y - pivot.y, tip.z - pivot.z));
+          segment.rotation.x += Math.min(0.7, Math.asin(Math.min(1, (floor - tip.y) / arm)));
+          segment.updateMatrix();
+        }
+      }
     }
     this.heading = heading;
     const hips = legData.map(leg => spiderHip(leg, hull, root));
     const homeAt = (leg: SpiderLeg) => leg.frame ? leg.home.clone().applyMatrix4(spiderPartMatrix(leg.frame, hull)) : leg.home.clone();
     const pose = (i: number, point: THREE.Vector3, normal: THREE.Vector3) => {
       this.model.pose(i, point, normal);
-      if (motion.jumpSpread !== undefined) this.lastPose[i] = { position: toWorld(point), altitude: altitude + point.y * size,
+      this.renderedFeet[i].point.copy(point);
+      this.renderedFeet[i].normal.copy(normal);
+      if (this.model.articulate) this.lastPose[i] = { position: toWorld(point), altitude: altitude + point.y * size,
         normal: new THREE.Vector3(normal.z * s - normal.x * c, normal.y, normal.z * c + normal.x * s) };
     };
     const fallbackNormal = new THREE.Vector3(-s * Math.sin(this.pitch), Math.cos(this.pitch), -c * Math.sin(this.pitch));
@@ -222,15 +426,25 @@ export class SpiderRig {
       const leg = legData[i];
       const base = homeAt(leg);
       const home = base.clone().add(lead);
-      home.x = leg.side * Math.max(2, leg.side * home.x);
+      home.x = leg.side * Math.max(2 * legScale, leg.side * home.x);
       const probe = (local: THREE.Vector3) => {
         const point = local.clone().applyEuler(stanceRotation);
         const contact = ground(toWorld(point), altitude + point.y * size, heading, this.pitch);
         if (!contact) return null;
-        const ankle = toLocal(contact.position, contact.altitude).addScaledVector(localNormal(contact.normal), 0.56);
-        return ankle.distanceTo(hips[i]) <= leg.thigh + leg.shin - 0.36 ? contact : null;
+        const ankle = toLocal(contact.position, contact.altitude).addScaledVector(localNormal(contact.normal), ankleHeight);
+        return ankle.distanceTo(hips[i]) <= leg.thigh + leg.shin - 0.36 * legScale ? contact : null;
       };
       const direct = probe(home);
+      if (motion.jumpSpread !== undefined && Math.abs(this.pitch) < 0.15) {
+        let vehicleTop = direct?.onVehicle ? direct : null;
+        for (const z of [home.z, base.z, base.z - Math.sign(base.z)]) {
+          for (const inset of [0.4, 0.24]) {
+            const contact = probe(new THREE.Vector3(home.x * inset, home.y, z));
+            if (contact?.onVehicle && (!vehicleTop || contact.altitude > vehicleTop.altitude + 0.1)) vehicleTop = contact;
+          }
+        }
+        if (vehicleTop) return vehicleTop;
+      }
       if (direct) return direct;
       // If the usual step extends past a roof, keep its direction and find the lip.
       // Try longitudinal offsets first so the toes spread along a narrow roof.
@@ -262,15 +476,15 @@ export class SpiderRig {
     const homes = legData.map(leg => homeAt(leg).applyEuler(stanceRotation));
     const wallGrip = motion.wallGrip;
     if (wallGrip) {
-      if (this.grip?.edge !== wallGrip.edge) {
+      if (!this.grip || this.grip.edge[0] !== wallGrip.edge[0] || this.grip.edge[1] !== wallGrip.edge[1]) {
         const east = Math.sin(wallGrip.heading), north = Math.cos(wallGrip.heading);
         const normal = new THREE.Vector3(-east, 0, -north);
         const to = legData.map(leg => {
           const front = leg.home.z > 0;
-          const height = THREE.MathUtils.clamp(front ? wallGrip.entryAltitude + 3 : wallGrip.hangAltitude - 2.4,
+          const height = THREE.MathUtils.clamp(front ? wallGrip.entryAltitude + 3 : wallGrip.hangAltitude - 3.1,
             wallGrip.base + 0.16, wallGrip.top - 0.10);
           for (const width of [1, 0.65, 0.35, 0]) {
-            const across = leg.home.x * size * 0.8 * width;
+            const across = leg.home.x * size * 0.72 * width;
             const at = offsetPosition(wallGrip.edge, -north * across, east * across);
             const contact = ground(at, height, wallGrip.heading, Math.PI / 2);
             if (contact && contact.normal.dot(normal) > 0.5) return contact;
@@ -307,21 +521,29 @@ export class SpiderRig {
       ? toLocal(this.origin, this.originUp).applyAxisAngle(new THREE.Vector3(1, 0, 0), this.pitch).multiplyScalar(-0.18 * size / Math.max(dt, 0.01))
       : new THREE.Vector3();
     lead.y = 0;
-    lead.x = THREE.MathUtils.clamp(lead.x, -1.3, 1.3);
-    lead.z = THREE.MathUtils.clamp(lead.z, this.model.articulate ? -3.4 : -1.8, this.model.articulate ? 5.0 : 2.1);
+    lead.x = THREE.MathUtils.clamp(lead.x, -1.3 * legScale, 1.3 * legScale);
+    lead.z = THREE.MathUtils.clamp(lead.z, (this.model.articulate ? -3.4 : -1.8) * legScale, (this.model.articulate ? 5 : 2.1) * legScale);
     this.origin = [...here];
     this.originUp = altitude;
     this.retry -= dt;
+    if (!wallGrip && !motion.airborne) {
+      for (const foot of this.feet) {
+        if (!foot.target.onVehicle) continue;
+        const contact = ground(foot.target.position, foot.target.altitude, heading, this.pitch);
+        foot.target = contact ?? { ...foot.target, onVehicle: false, unsupported: true };
+        if (foot.t >= 1) foot.planted = foot.target;
+      }
+    }
     const inFlight = this.feet.filter(foot => foot.t < 1).length;
     const swingLimit = this.model.swingLimit ?? 3;
     if (!wallGrip && !motion.airborne && this.retry <= 0 && inFlight < swingLimit) {
       const available = this.feet.map((foot, i) => {
         const leg = legData[i];
         const at = toLocal(foot.planted.position, foot.planted.altitude);
-        const reach = at.clone().addScaledVector(localNormal(foot.planted.normal), 0.56).distanceTo(hips[i]);
-        const urgent = foot.planted.unsupported || reach >= leg.thigh + leg.shin - 1.05;
+        const reach = at.clone().addScaledVector(localNormal(foot.planted.normal), ankleHeight).distanceTo(hips[i]);
+        const urgent = foot.planted.unsupported || reach >= leg.thigh + leg.shin - 1.05 * legScale;
         return { foot, i, urgent, lag: at.distanceTo(homes[i]), group: leg.group };
-      }).filter(candidate => candidate.foot.t >= 1 && (candidate.urgent || candidate.lag > 1.48))
+      }).filter(candidate => candidate.foot.t >= 1 && (candidate.urgent || candidate.lag > 1.48 * legScale))
         .sort((a, b) => Number(b.urgent) - Number(a.urgent) || b.lag - a.lag);
       const group = available.some(entry => entry.group === this.tripod) ? this.tripod : 1 - this.tripod;
       let moved = 0;
@@ -334,7 +556,7 @@ export class SpiderRig {
         foot.target = target;
         foot.t = 0;
         const sprint = this.model.articulate ? 1 - 0.26 * THREE.MathUtils.smoothstep(Math.abs(travel), 40, 55) : 1;
-        foot.duration = (this.model.articulate ? urgent ? 0.105 : 0.14 : urgent ? 0.135 : 0.19) * size * sprint;
+        foot.duration = (this.model.articulate ? urgent ? 0.105 : 0.14 : urgent ? 0.135 : 0.19) * size * legScale * sprint;
         moved++;
       }
       if (moved) this.tripod = 1 - group;
@@ -373,7 +595,7 @@ export class SpiderRig {
       folded.y = 0.8 + 0.24 * Math.cos(searching);
       folded.z += Math.sin(searching * 0.8) * 0.62;
       folded.applyEuler(stanceRotation);
-      const reached = !foot.target.unsupported && target.clone().addScaledVector(normal, 0.56).distanceTo(hip) < leg.thigh + leg.shin;
+      const reached = !foot.target.unsupported && target.clone().addScaledVector(normal, ankleHeight).distanceTo(hip) < leg.thigh + leg.shin;
       if (!reached) {
         pose(i, folded, UP.clone().applyEuler(stanceRotation));
         continue;
@@ -381,7 +603,7 @@ export class SpiderRig {
       const previous = toLocal(foot.from.position, foot.from.altitude);
       const wasReached = !foot.from.unsupported && previous.distanceTo(hip) < leg.thigh + leg.shin + 0.5;
       const point = (wasReached ? previous : folded).lerp(target, q);
-      point.addScaledVector(normal, 0.93 * Math.sin(Math.PI * foot.t));
+      point.addScaledVector(normal, 0.93 * legScale * Math.sin(Math.PI * foot.t));
       pose(i, point, normal);
       if (foot.t >= 1) {
         if (wasSwinging || landed) footfall = Math.abs(foot.target.normal.y) < 0.5 ? 'wall' : 'ground';

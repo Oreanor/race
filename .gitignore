@@ -8,3 +8,4 @@ src/app/_api.desktop-stash/
 .browser-render-check/
 render-check*.png
 .env*
+.claude/

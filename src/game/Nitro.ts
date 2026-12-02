@@ -12,15 +12,16 @@ export class Nitro {
   active = false;
   /** ran dry with the boost still held: it waits to be let go (else every refilled drop would flicker it on) */
   private spent = false;
+  get available() { return !this.spent && this.level > 0; }
 
-  /** One step: `held` the boost is wanted; `can` it may burn at all (an empty tank: no). */
-  tick(dt: number, held: boolean, can = true, burnSeconds = NITRO_BURN_S) {
+  /** One step of requested boost. Vehicles that recharge only on landing can pause refill. */
+  tick(dt: number, held: boolean, can = true, burnSeconds = NITRO_BURN_S, refill = true) {
     if (!held) this.spent = false;
-    this.active = held && can && !this.spent && this.level > 0;
+    this.active = held && can && this.available;
     if (this.active) {
       this.level = Math.max(0, this.level - dt / burnSeconds);
       if (this.level <= 0) { this.spent = true; this.active = false; }
-    } else this.level = Math.min(1, this.level + dt / NITRO_REFILL_S);
+    } else if (refill) this.level = Math.min(1, this.level + dt / NITRO_REFILL_S);
     return this.active;
   }
 }

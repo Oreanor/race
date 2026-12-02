@@ -295,12 +295,15 @@ export class WorldParticles {
   private eye = { value: new THREE.Vector3() };
   private glow: Batch;
   private soft: Batch;
+  private waveGeometry?: THREE.SphereGeometry;
+  private waves: { mesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>; position: Position; altitude: number;
+    radius: number; born: number; life: number }[] = [];
   /** car altitude (m) right now: spawn heights are relative to it, storage is absolute */
   altitude = 0;
   /** daylight on smoke and dust (they are not lit by the scene): 1 by day, dim at night */
   light = 1;
 
-  constructor(scene: THREE.Scene) {
+  constructor(private scene: THREE.Scene) {
     this.glow = new Batch(1200, true, this.eye);
     this.soft = new Batch(1200, false, this.eye);
     scene.add(this.soft.mesh, this.glow.mesh);
@@ -698,6 +701,44 @@ export class WorldParticles {
     }
   }
 
+  sphericalShockwave(position: Position, altitude: number, radius: number, now: number) {
+    const geometry = this.waveGeometry ??= new THREE.SphereGeometry(1, 32, 20);
+    for (const [index, color] of ['#dff6ff', '#80c6ff', '#ffd6a8'].entries()) {
+      const material = new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+        uniforms: { tint: { value: new THREE.Color(color) }, strength: { value: 0 }, eye: this.eye },
+        vertexShader: `
+          uniform vec3 eye;
+          varying vec3 normalView;
+          varying vec3 direction;
+          void main() {
+            vec4 world = modelMatrix * vec4(position, 1.0);
+            normalView = mat3(modelMatrix) * normal;
+            direction = eye - world.xyz;
+            gl_Position = projectionMatrix * viewMatrix * world;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 tint;
+          uniform float strength;
+          varying vec3 normalView;
+          varying vec3 direction;
+          void main() {
+            float edge = 1.0 - abs(dot(normalize(normalView), normalize(direction)));
+            gl_FragColor = vec4(tint, strength * pow(edge, 3.5));
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      mesh.renderOrder = 15;
+      this.scene.add(mesh);
+      this.waves.push({ mesh, position: [...position], altitude, radius: radius * (1 - 0.09 * index), born: now + 100 * index, life: 950 });
+    }
+  }
+
   /**
    * A wreck on fire, one puff of it (call a few dozen times a second): now and
    * then a spark and a column of black smoke (the flames are WreckFire). strength goes 1 → 0 as the fire dies down.
@@ -819,9 +860,9 @@ export class WorldParticles {
   }
 
   /** A rising plume sized to read from the dinosaur's chase camera. */
-  scorchSmoke(here: Position, at: Enu, outward: { e: number; n: number }, now: number, timeLeft: number) {
+  scorchSmoke(here: Position, at: Enu, outward: { e: number; n: number }, now: number, timeLeft: number, size = 1) {
     if (timeLeft < 100) return;
-    const scale = 3;
+    const scale = 3 * size;
     this.add(here, { e: at.e + outward.e * 0.17, n: at.n + outward.n * 0.17, u: at.u + 0.1 }, {
       kind: 'smoke', tint: [0.13, 0.125, 0.12],
       ve: (outward.e * 0.5 + rand(-0.12, 0.12)) * scale,
@@ -856,6 +897,21 @@ export class WorldParticles {
     this.glow.begin();
     this.soft.begin();
     const sin = Math.sin(heading), cos = Math.cos(heading);
+    this.waves = this.waves.filter(({ mesh, position, altitude, radius, born, life }) => {
+      const t = (now - born) / life;
+      if (t >= 1) {
+        mesh.removeFromParent();
+        mesh.material.dispose();
+        return false;
+      }
+      if (t < 0) return true;
+      const { east, north } = eastNorth(here, position);
+      mesh.visible = true;
+      mesh.position.set(north * sin - east * cos, altitude - this.altitude, north * cos + east * sin);
+      mesh.scale.setScalar(radius * (0.12 + 0.88 * t));
+      mesh.material.uniforms.strength.value = 0.78 * (1 - t) ** 1.5;
+      return true;
+    });
     if (!this.particles.length || !this.anchor) { this.glow.end(); this.soft.end(); return; }
     const o = eastNorth(this.anchor, here);
     const alive: Particle[] = [];
@@ -909,5 +965,11 @@ export class WorldParticles {
   dispose() {
     this.glow.dispose();
     this.soft.dispose();
+    for (const { mesh } of this.waves) {
+      mesh.removeFromParent();
+      mesh.material.dispose();
+    }
+    this.waves = [];
+    this.waveGeometry?.dispose();
   }
 }

@@ -14,9 +14,11 @@ import { LensFlare } from './LensFlare.ts';
 import { skyDirection } from '../astro.ts';
 import { PAINTED_SKINS, SKIN_DATA, type Skin, type SkinId } from '../buildings/skins.ts';
 import { eastNorth, metersBetween, METERS_PER_DEGREE } from '@/game/meters';
-import { fighterHitRay } from '@/game/Fighter';
+import { FIGHTER_ID } from '@/game/Fighter';
+import { walkerHitRay } from '@/game/WalkerHitbox';
 import { intersectUfo, UFO_ID, type UfoPose } from '@/game/events/Invasion';
 import type { PerfMonitor } from '../perf/PerfMonitor.ts';
+import { FlightResolution } from '../perf/FlightResolution.ts';
 
 
 /** bullet hole decals; the oldest one goes when a new one comes */
@@ -141,7 +143,12 @@ export class ThreeMarker {
 const TIME_ROLL_MS = 1000;
 
 /** Headlights not on a car's nose: turned to `heading`, `forward` and `up` metres from the car's point, aimed `dip` rad down, `spread` apart (half). */
-export type FocusLamps = { heading: number; forward: number; up: number; dip: number; spread?: number };
+export type FocusLamps = {
+  heading: number; forward: number; up: number; dip: number; spread?: number;
+  offset?: { e: number; n: number };
+  separation?: { e: number; n: number; u: number };
+  rangeScale?: number;
+};
 
 export class ThreeMap {
   perfMonitor: PerfMonitor | null = null;
@@ -272,7 +279,8 @@ export class ThreeMap {
 
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setClearColor(new THREE.Color(SKY));
     this.scene.matrixAutoUpdate = false;
     this.sceneCamera.matrixAutoUpdate = false;
@@ -498,13 +506,15 @@ export class ThreeMap {
   }
 
   /** Load a transfer destination while keeping the old camera and car visible. */
-  private flightStream: { at: LngLat; radius: number } | null = null;
+  private flightStream: { at: LngLat; radius: number; visualOnly: true } | null = null;
   private flightView = 0;
+  private readonly flightResolution = new FlightResolution();
+  private pixelRatio = 1;
 
   setFlightView(amount: number) { this.flightView = amount; }
 
   setFlightStream(at: LngLat | null) {
-    this.flightStream = at ? { at, radius: 1400 } : null;
+    this.flightStream = at ? { at, radius: 1400, visualOnly: true } : null;
   }
 
   setStreamDestination(at: LngLat | null, radius = this.loadRadius) {
@@ -609,7 +619,8 @@ export class ThreeMap {
 
   /** Find the first façade, ground, or airborne target along the cursor's camera ray. */
   pickScreen(x: number, y: number, ufo?: UfoPose, aimDistance?: number,
-    aircraft: { id: string; position: [number, number]; pose: { altitude: number } }[] = []):
+    aircraft: { id: string; position: [number, number]; heading?: number; pose: { altitude: number; pitch?: number; roll?: number } }[] = [],
+    walkers?: (from: LngLat, altitude: number, ray: { e: number; n: number; u: number }, max: number) => number | null):
     { point: [number, number]; altitude: number; wall: boolean; air?: boolean; aircraftId?: string } {
     this.camera.update();
     const cam = this.camera;
@@ -639,9 +650,12 @@ export class ThreeMap {
     }
     for (const plane of aircraft) {
       const d = eastNorth(from, plane.position);
-      const hit = fighterHitRay({ e: d.east, n: d.north, u: plane.pose.altitude + 1.6 - fromAlt }, ray);
+      const hit = walkerHitRay(FIGHTER_ID, { e: -d.east, n: -d.north, u: fromAlt - plane.pose.altitude }, ray,
+        plane.heading ?? 0, plane.pose.pitch ?? 0, 0.1, airHit ?? 2400, 0, plane.pose.roll);
       if (hit != null && (airHit == null || hit < airHit)) { airHit = hit; aircraftId = plane.id; }
     }
+    const walker = walkers?.(from, fromAlt, ray, Math.min(airHit ?? 2400, aimDistance ?? 1400));
+    if (walker != null && (airHit == null || walker < airHit)) { airHit = walker; aircraftId = undefined; }
     const airReach = airHit != null && airHit <= 2400 ? Math.max(0.1, airHit) : null;
     const reach = airReach ?? aimDistance ?? 220;
     const s = reach / span;
@@ -977,6 +991,7 @@ export class ThreeMap {
     const count = Math.min(shots.length, near.length);
     for (let i = 0; i < count; i++) shots[i].set(near[i].x, near[i].y, near[i].z, near[i].seed);
     this.uniforms.uShotCount.value = count;
+    this.setFacadeEffectBounds(this.uniforms.uShotBounds.value, shots, count);
   }
 
   /** Burning / soot windows: nearest ones to the camera → façade shader (w: 1 lit, 0 soot only). */
@@ -1002,6 +1017,18 @@ export class ThreeMap {
     const count = Math.min(fires.length, near.length);
     for (let i = 0; i < count; i++) fires[i].set(near[i].x, near[i].y, near[i].z, near[i].w);
     this.uniforms.uFireCount.value = count;
+    this.setFacadeEffectBounds(this.uniforms.uFireBounds.value, fires, count);
+  }
+
+  private setFacadeEffectBounds(bounds: THREE.Vector4, points: THREE.Vector4[], count: number) {
+    if (!count) return;
+    let { x: west, z: north } = points[0];
+    let east = west, south = north;
+    for (let i = 1; i < count; i++) {
+      west = Math.min(west, points[i].x); east = Math.max(east, points[i].x);
+      north = Math.min(north, points[i].z); south = Math.max(south, points[i].z);
+    }
+    bounds.set(west - 4, north - 4, east + 4, south + 4);
   }
 
   /** The ground texture on (grass, sand, earth, asphalt grain). */
@@ -1029,7 +1056,8 @@ export class ThreeMap {
   }
 
   setPixelRatio(ratio: number) {
-    this.renderer.setPixelRatio(ratio);
+    this.pixelRatio = ratio;
+    this.renderer.setPixelRatio(ratio * this.flightResolution.scale);
     this.resize();
   }
 
@@ -1038,19 +1066,21 @@ export class ThreeMap {
   /** @internal */ removeMarker(marker: ThreeMarker) { this.markers.delete(marker); marker.getElement().remove(); }
   /** @internal */ placeMarker(marker: ThreeMarker) {
     const el = marker.getElement();
+    const goalPin = el.classList.contains('map-pin');
     const [lng, lat] = marker.position();
     // stands on the ground under it: known once its tile is in (kept after the tile goes);
     // until then (a far goal) it stands at the camera's ground height — a slight guess beats
     // an invisible goal: the player must always see where to drive
     const ground = marker.fixed ?? this.groundAt([lng, lat]);
     if (ground != null) marker.altitude = ground;
-    const altitude = marker.altitude ?? this.camera.state.elevation;
+    const altitude = (goalPin ? ground : marker.altitude) ?? this.camera.state.elevation;
     this.camera.update();
     const p = this.camera.project(lng, lat, altitude);
     const { width, height } = this.camera.state;
     // behind the camera, or well off the screen (a label is a few hundred pixels at most):
     // hidden, so the compositor does not move dozens of off-screen pins every frame
-    const margin = 400;
+    // Goal pins and their edge arrows use the same viewport boundary.
+    const margin = goalPin ? 0 : 400;
     if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < -margin || p.x > width + margin || p.y < -margin || p.y > height + margin) {
       if (el.style.visibility !== 'hidden') el.style.visibility = 'hidden';
       return;
@@ -1060,9 +1090,10 @@ export class ThreeMap {
     let { x, y } = p;
     // a goal pin whose point is in frame keeps its whole label on screen: the edge arrow
     // has already yielded to it, so a label hanging off the top would leave nothing to see
-    if (el.classList.contains('map-pin') && x >= 0 && x <= width && y >= 0 && y <= height) {
-      x = Math.min(Math.max(x, 70), width - 70);
-      y = Math.max(y, 62);
+    if (goalPin) {
+      const side = Math.min(70, width / 2);
+      x = Math.min(Math.max(x, side), width - side);
+      y = Math.max(y, Math.min(62, height));
     }
     const transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) ${shift}`;
     if (marker.transform !== transform) {
@@ -1098,6 +1129,9 @@ export class ThreeMap {
       cancelAnimationFrame(this.frame);
       this.frame = 0;
     }
+    const scale = this.flightResolution.update(performance.now(), !this.screenStream);
+    const ratio = this.pixelRatio * scale;
+    if (ratio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(ratio);
     this.render();
   }
 
@@ -1239,6 +1273,12 @@ export class ThreeMap {
     const above = Math.max(0, cam.cameraAltitude() - cam.state.elevation);
     const mapView = this.screenStream || (cam.state.pitch < 25 && above > 900);
     const screen = mapView ? this.screenGroundBounds() : null;
+    const focus = this.focusCar;
+    const inFlightView = !mapView && this.flightView > 0.03 && focus;
+    const terrain = inFlightView ? this.groundAt(focus.at, null) : null;
+    const flightHeight = terrain != null && focus ? Math.max(0, focus.altitude - terrain) : 0;
+    const flightDetail = inFlightView && terrain == null ? this.uniforms.uFlightDetail.value
+      : THREE.MathUtils.smoothstep(flightHeight, 45, 185) * THREE.MathUtils.smoothstep(this.flightView, 0.03, 0.60);
     this.world.update(
       cam.state.center,
       streamHeading,
@@ -1247,6 +1287,7 @@ export class ThreeMap {
       this.streamingCalm(),
       this.focusCar?.at,
       this.streamDestination ?? this.flightStream ?? undefined,
+      flightDetail,
     );
     // the M map draws on demand: while its tiles are still coming (fetching, building or
     // waiting to go up to the GPU) keep frames coming, or they trickle in a couple a second
@@ -1284,10 +1325,6 @@ export class ThreeMap {
     const perMeter = mercatorPerMeter(this.origin.lat);
     const eye = cam.cameraMercator;
     this.uniforms.uCameraPos.value.set((eye.x - this.origin.x01) / perMeter, eye.z / perMeter, (eye.y - this.origin.y01) / perMeter);
-    const focus = this.focusCar;
-    const terrain = !mapView && this.flightView > 0.03 && focus ? this.groundAt(focus.at, null) : null;
-    const flightHeight = terrain != null && focus ? Math.max(0, focus.altitude - terrain) : 0;
-    const flightDetail = THREE.MathUtils.smoothstep(flightHeight, 60, 240) * THREE.MathUtils.smoothstep(this.flightView, 0.03, 0.60);
     this.uniforms.uFlightDetail.value = flightDetail;
     this.world.updateFloraDetail(this.uniforms.uCameraPos.value, Math.max(above, flightHeight), flightDetail);
     this.placeLamps();
@@ -1304,6 +1341,7 @@ export class ThreeMap {
       this.uniforms.uCar.value.set((mercatorX01(c[0]) - this.origin.x01) / perMeter, this.focusCar.altitude, (mercatorY01(c[1]) - this.origin.y01) / perMeter);
       // headlights: from the car's nose, aimed a little down the road
       const lamps = this.focusCar.lamps;
+      this.uniforms.uHeadRangeScale.value = lamps?.rangeScale ?? 1;
       const h = lamps?.heading ?? this.focusCar.heading;
       // the nose tilts with the car (ramps, hills, jumps), the beams with it
       const p = lamps ? -lamps.dip : this.focusCar.pitch;
@@ -1312,14 +1350,20 @@ export class ThreeMap {
       this.headFwd.copy(this.headFlat).multiplyScalar(cp).y += sp;
       this.headUp.copy(this.headFlat).multiplyScalar(-sp).y += cp;
       if (lamps) {
-        this.uniforms.uHeadPos.value.copy(this.uniforms.uCar.value).addScaledVector(this.headFlat, lamps.forward);
+        this.uniforms.uHeadPos.value.copy(this.uniforms.uCar.value);
+        if (lamps.offset) {
+          this.uniforms.uHeadPos.value.x += lamps.offset.e;
+          this.uniforms.uHeadPos.value.z -= lamps.offset.n;
+        } else this.uniforms.uHeadPos.value.addScaledVector(this.headFlat, lamps.forward);
         this.uniforms.uHeadPos.value.y += lamps.up;
         this.uniforms.uHeadDir.value.copy(this.headFwd).normalize();
       } else {
         this.uniforms.uHeadPos.value.copy(this.uniforms.uCar.value).addScaledVector(this.headFwd, 2.0).addScaledVector(this.headUp, 0.72);
         this.uniforms.uHeadDir.value.copy(this.headFwd).addScaledVector(this.headUp, -0.1).normalize();
       }
-      this.uniforms.uHeadSide.value.set(Math.cos(h), 0, Math.sin(h)).multiplyScalar(lamps?.spread ?? 0.62);
+      const separation = lamps?.separation;
+      if (separation) this.uniforms.uHeadSide.value.set(separation.e, separation.u, -separation.n);
+      else this.uniforms.uHeadSide.value.set(Math.cos(h), 0, Math.sin(h)).multiplyScalar(lamps?.spread ?? 0.62);
     }
 
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
@@ -1504,14 +1548,16 @@ export class ThreeMap {
 
   /** each layer's lights, looked for again every two seconds (not a walk over every car each frame) */
   private layerLights = new Map<THREE.Scene, { lights: THREE.Light[]; at: number }>();
+  private lightRotation = new THREE.Matrix4();
+  private lightDir = new THREE.Vector3();
+  private lightTint = new THREE.Color();
 
   /** The car layer's own lights follow the sun: direction, colour and strength. */
   private lightLayers(l: Lighting) {
-    const rotation = new THREE.Matrix4();
     const now = performance.now();
     for (const layer of this.fused) {
       const scene = layer.scene!;
-      rotation.extractRotation(scene.matrix).invert();
+      this.lightRotation.extractRotation(scene.matrix).invert();
       let found = this.layerLights.get(scene);
       if (!found || now - found.at > 2000) {
         const lights: THREE.Light[] = [];
@@ -1522,22 +1568,25 @@ export class ThreeMap {
         light.userData.base ??= { intensity: light.intensity, color: light.color.clone() };
         const base = light.userData.base as { intensity: number; color: THREE.Color };
         if ((light as THREE.HemisphereLight).isHemisphereLight) {
-          light.intensity = base.intensity * (0.38 + 0.62 * l.level); // the car stays readable at night
-          light.color.copy(base.color).multiply(new THREE.Color(l.ambient.r / 0.72, l.ambient.g / 0.73, l.ambient.b / 0.75));
+          // Day stays as tuned. At night the fill follows the sky, with just enough left to read the body.
+          light.intensity = base.intensity * (0.12 + 0.88 * l.level);
+          this.lightTint.setRGB(l.ambient.r / 0.72, l.ambient.g / 0.73, l.ambient.b / 0.75);
+          light.color.copy(base.color).multiply(this.lightTint);
           continue;
         }
         if ((light as THREE.DirectionalLight).isDirectionalLight) {
           const dl = light as THREE.DirectionalLight;
           const strength = (l.sun.r + l.sun.g + l.sun.b) / 3 / 0.61;
-          dl.intensity = base.intensity * Math.max(0.22, strength);
-          dl.color.setRGB(l.sun.r / 0.64, l.sun.g / 0.62, l.sun.b / 0.57).multiplyScalar(1 / Math.max(1, Math.max(l.sun.r / 0.64, l.sun.g / 0.62, l.sun.b / 0.57)));
+          dl.intensity = base.intensity * Math.max(0.06, strength);
+          const sunR = l.sun.r / 0.64, sunG = l.sun.g / 0.62, sunB = l.sun.b / 0.57;
+          dl.color.setRGB(sunR, sunG, sunB).multiplyScalar(1 / Math.max(1, sunR, sunG, sunB));
           if (!dl.target.parent) scene.add(dl.target);
           dl.target.position.set(0, 0, 0);
           // the key light comes from the sun; the rim keeps its offset around it
-          const local = l.dir.clone().applyMatrix4(rotation).normalize();
-          if (!dl.userData.rim) dl.userData.rim = dl.position.lengthSq() > 0 && dl.position.x < 0;
-          if (dl.userData.rim) local.set(-local.x, local.y, -local.z);
-          dl.position.copy(local.multiplyScalar(40));
+          this.lightDir.copy(l.dir).applyMatrix4(this.lightRotation).normalize();
+          if (dl.userData.rim === undefined) dl.userData.rim = dl.position.x < 0;
+          if (dl.userData.rim) this.lightDir.set(-this.lightDir.x, this.lightDir.y, -this.lightDir.z);
+          dl.position.copy(this.lightDir).multiplyScalar(40);
         }
       }
     }

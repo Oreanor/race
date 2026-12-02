@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { cars, carPrice } from '@/config/vehicle.config';
+import { dealershipCars, carPrice } from '@/config/vehicle.config';
 import type { DealerOffer } from '@/game/offers';
 import { t } from '@/i18n';
 import { useLang } from '@/i18n/react';
@@ -19,8 +19,8 @@ export default function DealershipDialog({ offer, onBuy, onLeave }: {
   onLeave: () => void;
 }) {
   useLang();
-  /** showroom order: cheapest → most expensive */
-  const dealerCars = [...cars].sort((a, b) => carPrice(a) - carPrice(b));
+  /** Cars by price, then the fighter. Nothing else is sold here. */
+  const dealerCars = dealershipCars;
   // open on the car you came in
   const [index, setIndex] = useState(() => Math.max(0, dealerCars.findIndex((car) => car.id === offer.currentId)));
   const car = dealerCars[index];

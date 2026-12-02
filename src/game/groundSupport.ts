@@ -9,6 +9,14 @@ export function tankWreckRise(along: number, side: number, length: number) {
   return 0.78 * t * t * (3 - 2 * t);
 }
 
+/** A continuous surface from the bumpers and sides up to the roof. */
+export function carStepRise(along: number, side: number, length: number, width: number, height: number) {
+  const end = length / 2 + 0.25 - Math.abs(along);
+  const flank = width / 2 + 0.15 - Math.abs(side);
+  const t = Math.max(0, Math.min(1, end / 1.65, flank / 0.6));
+  return height * t * t * (3 - 2 * t);
+}
+
 /** Losing a large support drop is a fall even at rest or at walking speed. */
 export function leavesSupport(altitude: number, ground: number, velocity: number, dt: number, speed: number, ramp: boolean) {
   const predicted = altitude + velocity * dt - 0.5 * 9.81 * dt * dt;

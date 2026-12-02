@@ -3,7 +3,7 @@ import { leavesSupport, supportAltitude, type GroundSample } from './groundSuppo
 import { offsetPosition, type Position } from './VehicleController.ts';
 import { t } from '@/i18n';
 import { isVintageTrain } from '@/rendering/TrainsLayer';
-import { GRAVITY, METERS_PER_DEGREE, RAMP } from './tuning.ts';
+import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 import { DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_SCALE, DINO_STEP_HEIGHT, TANK_ID, TANK_STEP_HEIGHT, TANK_TRACK_HALF } from './mech/MechSpec.ts';
 
@@ -81,14 +81,17 @@ export class Ground {
   /**
    * Downward jets (`lift` 0…1) grant lift while the boost lasts.
    */
-  jetLift(dt: number, lift: number) {
-    if (lift <= 0.05 || this.plunge) return;
-    const push = GRAVITY + JET_ACCEL;
-    this.climb = Math.min(JET_CLIMB, this.climb + push * lift * dt);
+  jetLift(dt: number, strength: number, jetUp = 1, forward = false) {
+    if (strength <= 0.05 || this.plunge || forward && !this.airborne) return;
+    const lift = strength * Math.cos((1 - jetUp) * MECH_JET_SWING);
+    const push = (GRAVITY + JET_ACCEL) * (forward ? 0.8 : 1) * lift;
+    if (!this.airborne && push <= GRAVITY * MECH_FALL) return;
+    const brake = forward ? Math.max(0, -this.climb - 4) * lift * 1.8 : 0;
+    this.climb = Math.min(JET_CLIMB, this.climb + (push + brake) * dt);
     if (this.climb > 0) this.airborne = true;
   }
 
-  plantWheels(dt: number, now = performance.now()) {
+  plantWheels(dt: number, now = performance.now(), pose: { position: Position; heading: number } = this.game.renderVehicle) {
     const tank = this.game.car.id === TANK_ID;
     const dino = this.game.car.id === DINO_ID;
     const settle = (current: number, target: number) => {
@@ -98,9 +101,10 @@ export class Ground {
     };
     // A moving car needs the surface every frame. Reusing a 48 ms old wheel
     // target turns a continuous incline into a series of vertical steps.
-    if (!this.wheelTargets.ready || dino && this.airborne || Math.abs(this.game.vehicle.speed) > 0.5 || now - this.game.wheelSampleTime >= 48) {
+    if (!this.wheelTargets.ready || dino && (this.airborne || Math.abs(this.game.vehicle.strafe) > 0.5)
+      || Math.abs(this.game.vehicle.speed) > 0.5 || now - this.game.wheelSampleTime >= 48) {
       this.game.wheelSampleTime = now;
-      const heading = this.game.renderVehicle.heading;
+      const heading = pose.heading;
       const forwardEast = Math.sin(heading);
       const forwardNorth = Math.cos(heading);
       const rightEast = Math.cos(heading);
@@ -112,7 +116,7 @@ export class Ground {
       let dinoRoof: number | null = null;
       // terrain and roofs both support the car; clear a building only above its skin
       const sample = (along: number, side: number) => {
-        const at = offsetPosition(this.game.renderVehicle.position, forwardEast * along + rightEast * side, forwardNorth * along + rightNorth * side);
+        const at = offsetPosition(pose.position, forwardEast * along + rightEast * side, forwardNorth * along + rightNorth * side);
         // pass altitude so overpass seams keep the deck (bare groundAt drops to the road below)
         const terrain = this.game.map.groundAt(at, this.game.altitude);
         // a roof carries the car only if it came from above (a jump, a landing): one far above
@@ -163,7 +167,7 @@ export class Ground {
         }
         this.wheelTargets = {
           // The walker can land on a single sole. Cars lose support when their belly leaves the deck.
-          altitude: dinoRoof != null ? Math.max(dinoRoof, center ?? -Infinity)
+          altitude: dino ? Math.max(dinoRoof ?? -Infinity, center ?? -Infinity, ...known)
             : center != null && this.game.altitude - center > 1 ? center : supportAltitude(supports, pitch, roll),
           pitch: this.game.settings.terrain ? pitch : 0,
           roll: this.game.settings.terrain ? roll : 0,
@@ -173,7 +177,7 @@ export class Ground {
     }
     if (!this.wheelTargets.ready) return;
     const clamp = (value: number) => Math.max(-0.5, Math.min(0.5, value));
-    const lift = this.game.driving ? this.game.rampTool.lift(this.game.renderVehicle.position) : null;
+    const lift = this.game.driving ? this.game.rampTool.lift(pose.position) : null;
     let ground = this.wheelTargets.altitude + (lift ?? 0);
     const speed = Math.abs(this.game.vehicle.speed);
     if (this.game.hauler.hangAltitude != null) {
@@ -193,8 +197,7 @@ export class Ground {
       return;
     }
     if (this.airborne) {
-      // flying: gravity only; the nose follows the flight path (the mech drops like the
-      // thirty tonnes it is, harder than a car, once its jets let go)
+      // Apply gravity after any jet impulse. The nose follows the flight path.
       const gravity = this.dinoLeaping ? DINO_JUMP_GRAVITY : GRAVITY * (this.game.isMech() ? MECH_FALL : 1);
       const change = gravity * dt;
       this.climb -= change;

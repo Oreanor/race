@@ -9,6 +9,7 @@ export const UFO_HP = 10_000;
 export const UFO_BEAM_RADIUS = 26;
 export const INVASION_PRIZE = 20_000;
 export const INVASION_VIEW_DISTANCE = 2400;
+export const UFO_WRECK_SECONDS = 3.2;
 
 type Vec = { e: number; n: number; u: number };
 export type UfoPhase = 'hover' | 'charge' | 'beam';
@@ -41,11 +42,12 @@ export function advanceLightning(ball: BallLightning, target: VecTarget, dt: num
 }
 
 /** First intersection in metres along a unit ray with the flattened saucer hull. */
-export function intersectUfo(origin: Vec, direction: Vec, center: Vec) {
-  const e = (origin.e - center.e) / UFO_RADIUS;
-  const n = (origin.n - center.n) / UFO_RADIUS;
-  const u = (origin.u - center.u) / UFO_HALF_HEIGHT;
-  const de = direction.e / UFO_RADIUS, dn = direction.n / UFO_RADIUS, du = direction.u / UFO_HALF_HEIGHT;
+export function intersectUfo(origin: Vec, direction: Vec, center: Vec, padding = 0) {
+  const radius = UFO_RADIUS + padding, halfHeight = UFO_HALF_HEIGHT + padding;
+  const e = (origin.e - center.e) / radius;
+  const n = (origin.n - center.n) / radius;
+  const u = (origin.u - center.u) / halfHeight;
+  const de = direction.e / radius, dn = direction.n / radius, du = direction.u / halfHeight;
   const a = de * de + dn * dn + du * du;
   const b = e * de + n * dn + u * du;
   const c = e * e + n * n + u * u - 1;

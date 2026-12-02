@@ -1,4 +1,5 @@
-import { NET_HZ, NET_PATH, NET_PORT, NET_VERSION, PLAYER_HP, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar } from './protocol.ts';
+import { vehicleMaxHp } from '../config/vehicle.config.ts';
+import { NET_HZ, NET_PATH, NET_PORT, NET_VERSION, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar, type WalkerPose } from './protocol.ts';
 
 // Client side of multiplayer, through our relay (server/multiplayer.ts): we
 // report our car ten times a second, keep the last snapshots of everybody else
@@ -10,8 +11,9 @@ export type RemotePlayer = {
   id: string; name: string; car: string;
   position: [number, number]; altitude: number; heading: number; speed: number;
   pitch: number; roll: number; busy: boolean;
-  /** health, out of PLAYER_HP */
+  /** health points, capped by the car's maxHp */
   hp: number;
+  walker?: WalkerPose;
 };
 export type ChatLine = { id: string; name: string; text: string; at: number; mine: boolean };
 /** what the server told us about the connection itself */
@@ -20,7 +22,7 @@ export type NetNotice = 'online' | 'offline' | 'outdated' | 'full';
 export interface Net {
   readonly online: boolean;
   /** our car; sent at most NET_HZ times a second */
-  report(position: [number, number], altitude: number, heading: number, speed: number, pitch: number, roll: number, car: string, busy: boolean, hp: number): void;
+  report(position: [number, number], altitude: number, heading: number, speed: number, pitch: number, roll: number, car: string, busy: boolean, hp: number, walker?: WalkerPose): void;
   rename(name: string): void;
   say(text: string): void;
   /** everybody else, smoothly placed for this moment */
@@ -44,7 +46,7 @@ export interface Net {
   /** the traffic another player drives */
   onTraffic: (from: string, cars: TrafficCar[]) => void;
   /** a bullet hit a traffic car we drive */
-  onTrafficHit: (id: string) => void;
+  onTrafficHit: (id: string, from: string) => void;
   /** somebody hijacked a car we parked */
   onTake: (id: string) => void;
   /** somebody was blown up by somebody (`mine`: by us) */
@@ -53,6 +55,18 @@ export interface Net {
 }
 
 const KEEP = 12;
+
+export function interpolateWalker(from: WalkerPose | undefined, to: WalkerPose | undefined, t: number): WalkerPose | undefined {
+  const pose = t < 0.5 ? from : to;
+  if (!pose || !from || !to) return pose;
+  const a = from.wallGrip, b = to.wallGrip;
+  const sameGrip = a && b && a.edge[0] === b.edge[0] && a.edge[1] === b.edge[1] && b.elapsed >= a.elapsed;
+  const mix = (x = 0, y = 0) => x + (y - x) * t;
+  return { ...pose, crouch: mix(from.crouch, to.crouch),
+    jumpSpread: pose.jumpSpread === undefined ? undefined : mix(from.jumpSpread, to.jumpSpread),
+    boost: mix(from.boost, to.boost), jetUp: mix(from.jetUp, to.jetUp), strafe: mix(from.strafe, to.strafe),
+    wallGrip: sameGrip ? { ...b, elapsed: mix(a.elapsed, b.elapsed) } : pose.wallGrip };
+}
 
 const lerpAngle = (a: number, b: number, t: number) => {
   let d = (b - a) % (Math.PI * 2);
@@ -100,7 +114,8 @@ class Playback {
         pitch: mix(q.pt, p.pt),
         roll: mix(q.rl, p.rl),
         busy: p.busy,
-        hp: p.hp ?? PLAYER_HP,
+        hp: p.hp ?? vehicleMaxHp(p.car),
+        walker: interpolateWalker(q.car === p.car ? q.walker : undefined, p.walker, k),
       });
     }
     return out;
@@ -169,7 +184,7 @@ export class SocketNet implements Net {
       }
       if (message.t === 'hit') { this.onHit(message.from, message.name, message.dmg); return; }
       if (message.t === 'traffic') { this.onTraffic(message.from, message.cars); return; }
-      if (message.t === 'thit') { this.onTrafficHit(message.id); return; }
+      if (message.t === 'thit') { this.onTrafficHit(message.id, message.from); return; }
       if (message.t === 'take') { this.onTake(message.id); return; }
       if (message.t === 'down') {
         this.onDown({ id: message.id, name: message.name, by: message.by, byName: message.byName, mine: message.by === this.id, me: message.id === this.id });
@@ -201,13 +216,13 @@ export class SocketNet implements Net {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
   }
 
-  report(position: [number, number], altitude: number, heading: number, speed: number, pitch: number, roll: number, car: string, busy: boolean, hp: number) {
+  report(position: [number, number], altitude: number, heading: number, speed: number, pitch: number, roll: number, car: string, busy: boolean, hp: number, walker?: WalkerPose) {
     const now = performance.now();
     if (now - this.lastSent < 1000 / NET_HZ) return;
     this.lastSent = now;
     this.car = car;
     const r = (v: number, k = 1000) => Math.round(v * k) / k; // a smaller message
-    this.send({ t: 'state', p: [r(position[0], 1e7), r(position[1], 1e7)], a: r(altitude, 100), h: r(heading), s: r(speed, 100), pt: r(pitch), rl: r(roll), car, busy, hp: Math.round(hp) });
+    this.send({ t: 'state', p: [r(position[0], 1e7), r(position[1], 1e7)], a: r(altitude, 100), h: r(heading), s: r(speed, 100), pt: r(pitch), rl: r(roll), car, busy, hp: r(hp, 10), walker });
   }
 
   rename(name: string) { this.name = name; this.send({ t: 'hello', v: NET_VERSION, name, car: this.car }); }

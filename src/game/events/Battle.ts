@@ -1,24 +1,74 @@
 import { FIGHTER_ID } from '../Fighter.ts';
 import { SAUCER_ID } from '../Saucer.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
-import { DINO_ID, MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
+import { BEAST_BODY_PAINT, BEAST_PAINT, DINO_GROWTH, DINO_ID, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
 import { eastNorth, metersBetween, offsetMeters } from '../meters.ts';
 import type { Position } from '../VehicleController.ts';
 
-export const BATTLE_PRIZE = 16_000;
+export const BATTLE_PAY_MIN = 25_000;
+export const BATTLE_PAY_MAX = 50_000;
+const BEASTS = [DINO_ID, SPIDER_ID, LIZARD_ID];
+const MILITARY = [MECH_ID, TANK_ID, FIGHTER_ID];
+const UNIT_POWER: Record<string, number> = {
+  [SPIDER_ID]: 1, [LIZARD_ID]: 1.6, [DINO_ID]: 3.2,
+  [MECH_ID]: 1.6, [TANK_ID]: 2.2, [FIGHTER_ID]: 2,
+};
+
+/** A stable 0..1 stream so the offer and the fight price the same battle. */
+export function battleRandom(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = state + 0x6D2B79F5 | 0;
+    let t = Math.imul(state ^ state >>> 15, 1 | state);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function fillSide(pool: readonly string[], count: number, random: () => number) {
+  const shift = Math.floor(random() * pool.length);
+  const spun = [...pool.slice(shift), ...pool.slice(0, shift)];
+  const out = count >= pool.length ? [...spun] : spun.slice(0, count);
+  while (out.length < count) out.push(spun[Math.floor(random() * spun.length)] ?? spun[0]);
+  return out;
+}
+
+/** Either side may lead by up to four units. Pay tracks how much heavier the beasts are. */
+export function rollBattleSides(random: () => number, allies: boolean) {
+  const swing = Math.floor(random() * 9) - 4;
+  const red = fillSide(BEASTS, 3 + Math.max(0, swing), random);
+  const blue = allies ? fillSide(MILITARY, 3 + Math.max(0, -swing), random) : [];
+  const power = (ids: string[]) => ids.reduce((sum, id) => sum + (UNIT_POWER[id] ?? 1), 0);
+  const pressure = Math.max(0, Math.min(1, (power(red) - power(blue) + 8) / 18));
+  const prize = Math.round((BATTLE_PAY_MIN + pressure * (BATTLE_PAY_MAX - BATTLE_PAY_MIN)) / 1000) * 1000;
+  return { red, blue, prize };
+}
+
+export function battlePlan(seed: number, air: boolean) {
+  const random = battleRandom(seed);
+  const allies = air || random() < 0.55;
+  return { allies, ...rollBattleSides(random, allies) };
+}
 export const BATTLE_VIEW_DISTANCE = 2300;
 export const BATTLE_UNITS = new Set([MECH_ID, TANK_ID, SPIDER_ID, FIGHTER_ID, SAUCER_ID, DINO_ID, LIZARD_ID]);
 export type BattleTeam = 'blue' | 'red';
-export const BATTLE_PAINT = { blue: '#2869d8', red: '#c52d27', white: '#f1f4fa' };
+export const BATTLE_PAINT = { blue: MILITARY_PAINT, red: BEAST_PAINT, white: '#f1f4fa' };
+
+/** Body paint by faction: mechs, tanks and fighters olive; spiders, lizards and the dinosaur neutral grey (their team shows red on markers). */
+export function factionPaint(id: string) {
+  if (id === MECH_ID || id === TANK_ID || id === FIGHTER_ID) return MILITARY_PAINT;
+  if (id === SPIDER_ID || id === LIZARD_ID || id === DINO_ID) return BEAST_BODY_PAINT;
+  return null;
+}
 
 type Place = { position: Position; altitude: number };
-export type AirBattleGate = Place & { heading: number };
 export type BattleUnit = Place & {
   id: string; carId: string; team: BattleTeam; heading: number; speed: number;
   pitch: number; roll: number; nextShot: number; nextRocket: number;
-  home: { side: number; forward: number }; aim: Place | null;
+  home: { side: number; forward: number; up: number }; aim: Place | null;
 };
-export type BattleShot = { from: BattleUnit; to: BattleUnit | null; target: Place; kind: 'gun' | 'laser' | 'rocket'; hit: boolean };
+export type BattleWeapon = 'gun' | 'laser' | 'rocket' | 'flame' | 'eyes' | 'fireball';
+export type BattleShot = { from: BattleUnit; to: BattleUnit | null; target: Place; kind: BattleWeapon; hit: boolean };
 type BattleWorld = {
   ground(point: Position): number | null;
   airFloor(point: Position): number | null;
@@ -33,66 +83,61 @@ const along = (p: Position, heading: number, forward: number, side = 0) =>
   offsetMeters(p, Math.sin(heading) * forward + Math.cos(heading) * side, Math.cos(heading) * forward - Math.sin(heading) * side);
 const wrapped = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle));
 const air = (unit: BattleUnit) => unit.carId === FIGHTER_ID;
-const centerUp = (unit: BattleUnit) => air(unit) ? 1.5 : unit.carId === MECH_ID || unit.carId === TANK_ID ? 3.2 : 2.65;
+const centerUp = (unit: BattleUnit) => air(unit) ? 1.5 : unit.carId === TANK_ID ? 3.2 * TANK_SCALE
+  : unit.carId === DINO_ID ? 30 * DINO_GROWTH : unit.carId === MECH_ID ? 3.2 : 2.65;
 
-export function airBattleRoute(start: Place, heading: number, terrain: (p: Position) => number | null,
-  rooftop: (p: Position) => number | null): AirBattleGate[] {
-  let position = start.position;
-  return [530, 750, 820].map((distance, index) => {
-    heading += index === 1 ? 0.58 : index === 2 ? -0.82 : 0;
-    position = along(position, heading, distance);
-    const ground = terrain(position) ?? start.altitude - 140;
-    const roof = rooftop(position) ?? ground;
-    const altitude = Math.min(ground + 310, Math.max(ground + 125, roof + 34, start.altitude - 25 + index * 15));
-    return { position, altitude, heading };
-  });
-}
-
-export function reachesAirBattleGate(player: Place, gate: AirBattleGate) {
-  return Math.hypot(metersBetween(player.position, gate.position), player.altitude - gate.altitude) <= 115;
+/** Square patch of `span` metres (100–250) so a group is a crowd, not a stack. */
+function patchSlot(index: number, count: number, span: number) {
+  const cols = Math.max(1, Math.ceil(Math.sqrt(count)));
+  const rows = Math.ceil(count / cols);
+  const col = index % cols;
+  const row = Math.floor(index / cols);
+  return {
+    side: (col - (cols - 1) / 2) * (cols > 1 ? span / (cols - 1) : 0),
+    forward: (row - (rows - 1) / 2) * (rows > 1 ? span / (rows - 1) : 0),
+  };
 }
 
 export class Battle {
   readonly units: BattleUnit[] = [];
   readonly support: boolean;
-  readonly formation: 'column' | 'wedge';
+  readonly prize: number;
   time = 0;
-  private center: Position;
-  private heading: number;
-  private road: Position[];
-  private roadMeter = 0;
+  /** Footprint of each group, metres. The open ground between them is wider. */
+  private span: number;
+  /** Points from the player toward the far (red) group. */
+  private axis: number;
+  private redAnchor: Position;
+  private blueAnchor: Position | null;
 
-  constructor(origin: Place, heading: number, world: BattleWorld, buildRoad: (p: Position, h: number) => Position[],
-    private random = Math.random, private airStage: number | null = null) {
-    const operation = airStage != null;
-    const proposal = along(origin.position, heading + (random() - 0.5) * (operation ? 0.4 : 0.9), (operation ? 370 : 510) + random() * (operation ? 120 : 210));
-    const candidateRoad = !operation && random() < 0.48 ? buildRoad(proposal, bearing(proposal, origin.position)) : [];
-    this.road = candidateRoad.length > 2 && metersBetween(candidateRoad[0], origin.position) >= 350 ? candidateRoad : [];
-    this.formation = this.road.length ? 'column' : 'wedge';
-    this.support = random() < 0.55;
-    this.center = this.road[0] ?? this.openNear(proposal, heading, world);
-    this.heading = bearing(this.center, origin.position);
-    const teams = this.support ? ['red', 'blue'] as const : ['red'] as const;
-    for (const team of teams) {
-      const isRed = team === 'red';
-      const types = isRed
-        ? [TANK_ID, MECH_ID, SPIDER_ID, airStage === 1 ? FIGHTER_ID : random() < 0.5 ? MECH_ID : TANK_ID, FIGHTER_ID, FIGHTER_ID]
-        : [MECH_ID, TANK_ID, SPIDER_ID, FIGHTER_ID];
-      const face = this.heading + (isRed ? 0 : Math.PI);
-      const base = isRed ? this.center : along(this.center, this.heading, 112, 27);
+  constructor(origin: Place, heading: number, world: BattleWorld, _buildRoad: (p: Position, h: number) => Position[],
+    private random = Math.random,
+    planned?: { red: string[]; blue: string[]; prize: number; allies: boolean }) {
+    this.support = planned ? planned.allies : random() < 0.55;
+    const sides = planned ?? rollBattleSides(random, this.support);
+    this.prize = sides.prize;
+    // One fight, just ahead of the marker: allies nearest, beasts beyond a 200–300 m gap.
+    this.span = 100 + random() * 150;
+    const gap = 200 + random() * 100;
+    const near = 48 + random() * 42;
+    this.axis = heading + (random() - 0.5) * 0.35;
+    const allyDist = near + this.span / 2;
+    this.blueAnchor = sides.blue.length ? along(origin.position, this.axis, allyDist) : null;
+    this.redAnchor = along(origin.position, this.axis, sides.blue.length ? near + this.span + gap + this.span / 2 : allyDist);
+    const lineups = { red: sides.red, blue: sides.blue } as const;
+    for (const team of ['red', 'blue'] as const) {
+      const types = lineups[team];
+      const anchor = team === 'red' ? this.redAnchor : this.blueAnchor;
+      if (!types.length || !anchor) continue;
+      const face = this.axis + (team === 'red' ? Math.PI : 0);
       types.forEach((carId, i) => {
-        const column = isRed && this.formation === 'column';
-        const row = Math.floor((i + 1) / 2);
-        const home = operation
-          ? { side: [0, -54, 68, -148, 156, 32][i], forward: [0, -34, -57, -78, -124, -236][i] }
-          : { side: column ? 0 : (i % 2 ? -1 : 1) * row * 10.5, forward: column ? -i * 11 : -row * 12 };
-        const position = this.openNear(along(base, face, home.forward, home.side), face, world);
+        const slot = patchSlot(i, types.length, this.span);
+        const home = { ...slot, up: carId === FIGHTER_ID ? 42 + i * 32 : 0 };
+        const position = this.openNear(along(anchor, this.axis, home.forward, home.side), face, world);
         const ground = world.airFloor(position) ?? origin.altitude - 4;
         this.units.push({ id: `battle-${team}-${i}`, team, carId, position, home, heading: face, speed: 0,
-          altitude: carId === FIGHTER_ID
-            ? operation ? Math.max(ground + 48, origin.altitude + (i - 4) * 34) : ground + 51 + (i % 2) * 22
-            : world.ground(position) ?? ground,
-          pitch: 0, roll: 0, aim: null, nextShot: 1 + random(), nextRocket: 4 + random() * 4 });
+          altitude: carId === FIGHTER_ID ? ground + home.up : world.ground(position) ?? ground,
+          pitch: 0, roll: 0, aim: null, nextShot: 1 + this.random(), nextRocket: 4 + this.random() * 4 });
       });
     }
   }
@@ -108,15 +153,24 @@ export class Battle {
     return point;
   }
 
-  private roadAt(distance: number) {
-    let left = distance;
-    for (let i = 1; i < this.road.length; i++) {
-      const from = this.road[i - 1], to = this.road[i];
-      const run = metersBetween(from, to);
-      if (left <= run) return along(from, bearing(from, to), Math.max(left, -60));
-      left -= run;
+  /** Slide each group toward the other until the front ranks meet. A lone red group comes at the player. */
+  private closeGroups(dt: number, player: Place, blueAlive: boolean, redAlive: boolean) {
+    if (this.blueAnchor && blueAlive && redAlive) {
+      const dist = metersBetween(this.redAnchor, this.blueAnchor);
+      const hold = this.span * 0.8;
+      if (dist > hold) {
+        const step = Math.min(dt * 6.5, (dist - hold) / 2);
+        this.redAnchor = along(this.redAnchor, this.axis + Math.PI, step);
+        this.blueAnchor = along(this.blueAnchor, this.axis, step);
+      }
+      return;
     }
-    return this.road.at(-1) ?? this.center;
+    if (!redAlive) return;
+    const dist = metersBetween(this.redAnchor, player.position);
+    if (dist > 85) {
+      const h = bearing(this.redAnchor, player.position);
+      this.redAnchor = along(this.redAnchor, h, Math.min(dt * 6.5, dist - 85));
+    }
   }
 
   step(dt: number, player: Place, world: BattleWorld, alive: (id: string) => boolean): BattleShot[] {
@@ -124,15 +178,10 @@ export class Battle {
     const current = this.units.filter(unit => alive(unit.id));
     const blue = current.filter(unit => unit.team === 'blue');
     const red = current.filter(unit => unit.team === 'red');
-    const advanceToward = blue[0]?.position ?? player.position;
-    if (this.road.length && this.time < 12) {
-      this.roadMeter += dt * 8.2;
-      this.center = this.roadAt(this.roadMeter);
-      this.heading = bearing(this.center, this.roadAt(this.roadMeter + 8));
-    } else {
-      this.heading += wrapped(bearing(this.center, advanceToward) - this.heading) * Math.min(1, dt * 1.8);
-      if (metersBetween(this.center, advanceToward) > 98) this.center = along(this.center, this.heading, dt * 5.3);
-    }
+    this.closeGroups(dt, player, blue.length > 0, red.length > 0);
+    const holdShape = this.blueAnchor
+      ? metersBetween(this.redAnchor, this.blueAnchor) > this.span * 0.8
+      : metersBetween(this.redAnchor, player.position) > 90;
     const shots: BattleShot[] = [];
     for (const unit of current) {
       const opponents = unit.team === 'blue' ? red : blue;
@@ -147,30 +196,28 @@ export class Battle {
       unit.aim = target;
       const distance = metersBetween(unit.position, target.position);
       const desired = bearing(unit.position, target.position);
+      const anchor = unit.team === 'red' ? this.redAnchor : this.blueAnchor ?? this.redAnchor;
+      const slot = along(anchor, this.axis, unit.home.forward, unit.home.side);
+      const marching = holdShape || (!enemy && unit.team === 'blue');
       if (air(unit)) {
-        const lane = this.airStage == null ? 0 : Math.sign(unit.home.side) * 0.26 + unit.home.forward * 0.0007;
-        const pass = distance < 110 + Math.abs(unit.home.side) * 0.28 ? 1.45 : 0.23;
-        const yaw = Math.max(-1.2, Math.min(1.2, wrapped(desired + pass + lane - unit.heading) * 1.8));
+        const goal = marching ? slot : target.position;
+        const wanted = bearing(unit.position, goal);
+        const yaw = Math.max(-1.15, Math.min(1.15, wrapped(wanted - unit.heading) * 1.7));
         unit.heading += yaw * dt;
-        unit.speed = 48;
+        const gap = metersBetween(unit.position, goal);
+        unit.speed = marching && gap < 36 ? 14 : 46;
         unit.position = along(unit.position, unit.heading, unit.speed * dt);
         const floor = world.airFloor(unit.position) ?? unit.altitude - 45;
-        const heightLane = this.airStage == null ? 0 : unit.home.side * 0.14;
-        const climb = Math.max(-16, Math.min(23, (Math.max(floor + 39, target.altitude + 21 + heightLane) - unit.altitude) * 0.7));
+        const climb = Math.max(-16, Math.min(22, (Math.max(floor + 34, floor + unit.home.up) - unit.altitude) * 0.7));
         unit.altitude += climb * dt;
-        unit.pitch += (Math.atan2(climb, unit.speed) - unit.pitch) * Math.min(1, dt * 4);
-        unit.roll += (yaw * 0.48 - unit.roll) * Math.min(1, dt * 4);
+        unit.pitch += (Math.atan2(climb, Math.max(unit.speed, 8)) - unit.pitch) * Math.min(1, dt * 4);
+        unit.roll += (yaw * 0.45 - unit.roll) * Math.min(1, dt * 4);
       } else {
-        const onRoad = unit.team === 'red' && this.road.length && this.time < 12;
-        const inFormation = unit.team === 'red' && distance > 138;
-        const loose = this.airStage != null;
-        const goal = onRoad ? this.roadAt(this.roadMeter + unit.home.forward)
-          : inFormation ? along(this.center, this.heading, unit.home.forward, unit.home.side)
-            : loose ? along(target.position, desired + Math.PI, 65 + Math.abs(unit.home.forward) * 0.3, unit.home.side * 0.55) : target.position;
+        const goal = marching ? slot : target.position;
         const wanted = bearing(unit.position, goal);
         const range = metersBetween(unit.position, goal);
         unit.speed = 0;
-        if (range > (onRoad || inFormation ? 2.7 : loose ? 8 : 69)) {
+        if (range > (marching ? 4 : 40)) {
           for (const bend of [0, 0.78, -0.78, 1.57, -1.57]) {
             const h = wanted + bend;
             const speed = unit.carId === MECH_ID ? 7 : 10;
@@ -190,10 +237,12 @@ export class Battle {
       unit.nextShot = this.time + 0.29 + this.random() * 0.31;
       const firePoint = { position: unit.position, altitude: unit.altitude + centerUp(unit) };
       if (!world.clear(firePoint, target)) continue;
-      const rocket = unit.carId !== SPIDER_ID && this.time >= unit.nextRocket;
+      const rocket = unit.carId !== SPIDER_ID && unit.carId !== DINO_ID && this.time >= unit.nextRocket;
       if (rocket) unit.nextRocket = this.time + 6.5 + this.random() * 4;
       const chance = enemy ? 0.5 : Math.max(0.16, 0.48 - distance / 700);
-      shots.push({ from: unit, to: enemy, target, kind: rocket ? 'rocket' : unit.carId === TANK_ID ? 'laser' : 'gun', hit: this.random() < chance });
+      const kind = rocket ? 'rocket' : unit.carId === DINO_ID ? (distance > 135 || this.random() < 0.55 ? 'eyes' : 'flame')
+        : unit.carId === LIZARD_ID ? 'fireball' : unit.carId === TANK_ID ? 'laser' : 'gun';
+      shots.push({ from: unit, to: enemy, target, kind, hit: this.random() < chance });
     }
     return shots;
   }

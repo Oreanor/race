@@ -1,6 +1,6 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { cars, carPrice, cities, GIFT_CARS, STARTING_CASH, type City } from '@/config/vehicle.config';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { cars, carPrice, cities, compareFleet, isShopCar, ownedVehicles, STARTING_CASH, type City } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
 import { SKINS } from '@/world3d/buildings/skins';
 import { NetHud, type NetFeed } from './NetHud';
@@ -9,10 +9,9 @@ import { findPlaces } from '@/game/findPlaces';
 import { LocalityWatch } from '@/game/locality';
 import { healthColor } from '@/game/health';
 import { GameEngine } from '@/game/GameEngine';
-import { UFO_ID } from '@/game/events/Invasion';
 import type { BountyOffer, DealerOffer, EventOffer, EventResult, FuelHud, HudParticipant, PlayerCarry, BankOffer, RideOffer, ServiceOffer, Settings, Theme, TravelOffer } from '@/game/offers';
 import { EVACUATION_COST } from '@/game/Fuel';
-import { loadSave, wipeProgress, writeSave, type GameSave } from '@/game/save';
+import { loadSave, savedHealthRatio, wipeProgress, writeSave, type GameSave } from '@/game/save';
 import {
   loadMapLabelFilters,
   MAP_LABEL_KINDS,
@@ -31,8 +30,15 @@ function cheapestCarIndex() {
   return best;
 }
 
-/** showroom order for the intro carousel: cheapest → most expensive */
-const introCars = [...cars].sort((a, b) => carPrice(a) - carPrice(b));
+/** Intro carousel: cars by price, then fighter, mech, tank, beasts, saucer. */
+const introCars = [...cars].sort(compareFleet);
+
+/** The logo's steering wheel: its tilt at rest, how far it turns each way, and how fast it turns. */
+const WHEEL_REST = -10;
+const WHEEL_LOCK = 540;
+const WHEEL_EASE = 'cubic-bezier(.37, 0, .63, 1)';
+/** A turn of `degrees` takes a beat plus 0.55° per millisecond, during loading and after a release alike. */
+const wheelTurnMs = (degrees: number) => 170 + Math.abs(degrees) / 0.55;
 
 /** Saved mid-drive progress, ignored when the URL pins a test spot. */
 /** settings other than theme and language (they keep their own keys) */
@@ -216,9 +222,6 @@ export default function Game() {
   const aimRef = useRef<HTMLDivElement>(null);
   const rosterRef = useRef<HTMLDivElement>(null);
   const rosterStoreRef = useRef(new Map<string, RosterNodes>());
-  const ufoHudRef = useRef<HTMLDivElement>(null);
-  const ufoHealthRef = useRef<HTMLProgressElement>(null);
-  const ufoHealthTextRef = useRef<HTMLSpanElement>(null);
   const drivingRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -242,7 +245,7 @@ export default function Game() {
   // open on the cheapest car — with STARTING_CASH only beaters are affordable
   const [car, setCar] = useState(() => {
     const save = bootSave();
-    if (save) {
+    if (save && (isShopCar(save.carId) || ownedVehicles([], save.earnedMilitary ?? []).includes(save.carId))) {
       const index = introCars.findIndex((entry) => entry.id === save.carId);
       if (index >= 0) return index;
     }
@@ -257,17 +260,25 @@ export default function Game() {
   const loadingLogo = useRef<HTMLAnchorElement>(null);
   const wheelMotion = useRef<Animation | null>(null);
   const logoMotion = useRef<Animation | null>(null);
+  /** The logo's wheel in the player's hand: steer is the turn from rest in degrees. */
+  const wheelDrag = useRef<{ pointer: number; center: [number, number]; last: number; steer: number } | null>(null);
+  /** What the wheel does again once it is let go and back at rest (the loading loop, or nothing). */
+  const wheelResume = useRef<() => void>(() => {});
   useEffect(() => {
     const wheel = loadingWheel.current;
     const logo = loadingLogo.current;
-    const wheelPose = booted && wheel && wheelMotion.current ? getComputedStyle(wheel).transform : null;
+    const held = wheelDrag.current != null;
+    const wheelPose = booted && wheel && wheelMotion.current && !held ? getComputedStyle(wheel).transform : null;
     const logoPose = booted && logo && logoMotion.current ? getComputedStyle(logo).transform : null;
-    wheelMotion.current?.cancel();
+    wheelResume.current = () => {};
+    if (!held) {
+      wheelMotion.current?.cancel();
+      wheelMotion.current = null;
+    }
     logoMotion.current?.cancel();
-    wheelMotion.current = null;
     logoMotion.current = null;
     if (driving || !wheel || !logo || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const steeringEase = 'cubic-bezier(.37, 0, .63, 1)';
+    const steeringEase = WHEEL_EASE;
     if (!booted) {
       const turns = [{ angle: 0, time: 0 }, { angle: 0, time: 550 }];
       let time = 550;
@@ -280,15 +291,19 @@ export default function Game() {
           : maneuver < 0.86 ? [angle, angle * 0.42, 0] : [angle, angle * 0.73, -angle * 0.08, 0];
         const start = time;
         for (const next of steps) {
-          time += 170 + Math.abs(next - turns[turns.length - 1].angle) / 0.55;
+          time += wheelTurnMs(next - turns[turns.length - 1].angle);
           turns.push({ angle: next, time });
         }
         time += 1.3 * (time - start) + 200 + 330 * Math.random();
         turns.push({ angle: 0, time });
       }
-      wheelMotion.current = wheel.animate(turns.map(({ angle, time: at }) => ({
-        transform: `rotate(${angle - 10}deg)`, offset: at / time, easing: steeringEase,
-      })), { duration: time, iterations: Infinity });
+      const drive = () => {
+        wheelMotion.current = wheel.animate(turns.map(({ angle, time: at }) => ({
+          transform: `rotate(${angle + WHEEL_REST}deg)`, offset: at / time, easing: steeringEase,
+        })), { duration: time, iterations: Infinity });
+      };
+      wheelResume.current = drive;
+      if (!held) drive();
       logoMotion.current = logo.animate([
         { transform: 'translateY(0)', offset: 0 },
         { transform: 'translateY(0)', offset: 0.30 },
@@ -302,8 +317,8 @@ export default function Game() {
       if (wheelPose && wheelPose !== 'none') {
         const orientation = new DOMMatrixReadOnly(wheelPose);
         const angle = Math.atan2(orientation.b, orientation.a) * 180 / Math.PI;
-        const delta = ((angle + 190) % 360 + 360) % 360 - 180;
-        wheelMotion.current = wheel.animate([{ transform: `rotate(${delta - 10}deg)` }, { transform: 'rotate(-10deg)' }], settle);
+        const delta = ((angle - WHEEL_REST + 180) % 360 + 360) % 360 - 180;
+        wheelMotion.current = wheel.animate([{ transform: `rotate(${delta + WHEEL_REST}deg)` }, { transform: `rotate(${WHEEL_REST}deg)` }], settle);
       }
       if (logoPose && logoPose !== 'none') {
         const y = new DOMMatrixReadOnly(logoPose).m42;
@@ -315,6 +330,54 @@ export default function Game() {
     wheelMotion.current?.cancel();
     logoMotion.current?.cancel();
   }, []);
+  /** Grab the logo's wheel and turn it round its centre; let go and it comes back at its usual pace. */
+  const wheelAngle = (drag: { center: [number, number] }, e: { clientX: number; clientY: number }) =>
+    Math.atan2(e.clientY - drag.center[1], e.clientX - drag.center[0]) * 180 / Math.PI;
+  const grabWheel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const wheel = e.currentTarget;
+    if (e.button !== 0 || wheelDrag.current) return;
+    e.preventDefault();
+    const pose = getComputedStyle(wheel).transform;
+    const matrix = pose && pose !== 'none' ? new DOMMatrixReadOnly(pose) : null;
+    const shown = matrix ? Math.atan2(matrix.b, matrix.a) * 180 / Math.PI : WHEEL_REST;
+    const steer = ((shown - WHEEL_REST + 180) % 360 + 360) % 360 - 180;
+    wheelMotion.current?.cancel();
+    wheelMotion.current = null;
+    wheel.style.transform = `rotate(${steer + WHEEL_REST}deg)`;
+    wheel.style.cursor = 'grabbing';
+    wheel.setPointerCapture(e.pointerId);
+    const box = wheel.getBoundingClientRect();
+    const center: [number, number] = [box.left + box.width / 2, box.top + box.height / 2];
+    wheelDrag.current = { pointer: e.pointerId, center, last: wheelAngle({ center }, e), steer };
+  };
+  const turnWheel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const drag = wheelDrag.current;
+    if (!drag || drag.pointer !== e.pointerId) return;
+    const angle = wheelAngle(drag, e);
+    const step = ((angle - drag.last + 180) % 360 + 360) % 360 - 180;
+    drag.last = angle;
+    // a real wheel stops after a turn and a half each way
+    drag.steer = Math.max(-WHEEL_LOCK, Math.min(WHEEL_LOCK, drag.steer + step));
+    e.currentTarget.style.transform = `rotate(${drag.steer + WHEEL_REST}deg)`;
+  };
+  const releaseWheel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const drag = wheelDrag.current;
+    if (!drag || drag.pointer !== e.pointerId) return;
+    const wheel = e.currentTarget;
+    wheelDrag.current = null;
+    wheel.style.transform = '';
+    wheel.style.cursor = '';
+    if (wheel.hasPointerCapture(e.pointerId)) wheel.releasePointerCapture(e.pointerId);
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { wheelResume.current(); return; }
+    const back = wheel.animate([{ transform: `rotate(${drag.steer + WHEEL_REST}deg)` }, { transform: `rotate(${WHEEL_REST}deg)` }],
+      { duration: wheelTurnMs(drag.steer), easing: WHEEL_EASE });
+    wheelMotion.current = back;
+    back.onfinish = () => {
+      if (wheelMotion.current !== back) return;
+      wheelMotion.current = null;
+      wheelResume.current();
+    };
+  };
   /** after status fades: logo may rise */
   const [brandRising, setBrandRising] = useState(false);
   /** after logo settles: plaque fades in under the logo */
@@ -376,11 +439,11 @@ export default function Game() {
   const [purse, setPurse] = useState(() => bootSave()?.money ?? STARTING_CASH);
   const [garageIds, setGarageIds] = useState<string[]>(() => {
     const save = bootSave();
-    if (!save) return [...GIFT_CARS];
+    if (!save) return ownedVehicles([], []);
     const owned = Array.isArray(save.garage)
       ? save.garage.filter((id): id is string => typeof id === 'string')
       : [save.carId];
-    return [...new Set([...owned, ...GIFT_CARS])];
+    return ownedVehicles(owned, save.earnedMilitary ?? []);
   });
   // one-time: restore purse / garage / last spot from localStorage into the intro
   const progressBoot = useRef(false);
@@ -391,13 +454,12 @@ export default function Game() {
       carryRef.current = {
         money: save.money,
         fuel: save.fuel,
-        at: { position: save.position, heading: save.heading, hp: save.hp },
+        hpRatio: savedHealthRatio(save),
+        at: { position: save.position, heading: save.heading },
         collected: save.collected ?? [],
         loan: Number.isFinite(save.loan) ? save.loan : 0,
-        garage: [
-          ...(Array.isArray(save.garage) ? save.garage.filter((id): id is string => typeof id === 'string') : [save.carId]),
-          ...GIFT_CARS,
-        ],
+        garage: ownedVehicles(Array.isArray(save.garage) ? save.garage : [save.carId], save.earnedMilitary ?? []),
+        earnedMilitary: save.earnedMilitary,
       };
     }
   }
@@ -425,10 +487,12 @@ export default function Game() {
         fuel: save.fuel,
         loan: save.loan ?? 0,
         // keep owned cars so a city hop does not re-charge the menu car (that needs `at`)
-        garage: [...new Set([...(save.garage ?? [save.carId]), save.carId, ...GIFT_CARS])],
+        garage: ownedVehicles(save.garage ?? [save.carId], save.earnedMilitary ?? []),
+        earnedMilitary: save.earnedMilitary,
         collected: save.collected,
         // resume-style `at` at the destination — skips intro re-buy, map opens on the new city
-        at: { position, heading, hp: save.hp },
+        hpRatio: savedHealthRatio(save),
+        at: { position, heading },
       };
       return;
     }
@@ -438,11 +502,10 @@ export default function Game() {
       cityHopRef.current = true;
       carryRef.current = {
         ...prev,
-        garage: [...new Set([...(prev.garage ?? []), ...GIFT_CARS])],
+        garage: ownedVehicles(prev.garage ?? [], prev.earnedMilitary ?? []),
         at: {
           position: [...where.coords] as [number, number],
           heading: where.heading * Math.PI / 180,
-          hp: prev.at?.hp ?? 1000,
         },
       };
     }
@@ -553,16 +616,8 @@ export default function Game() {
             if (clockRef.current) clockRef.current.textContent = localClock(at, timeZone);
           }
           // not before the run's purse is in: a booting engine reports 0 coins
-          const ufo = drivingRef.current ? drivers.find(driver => driver.id === UFO_ID) : undefined;
-          if (ufoHudRef.current) ufoHudRef.current.hidden = !ufo;
-          if (ufo && ufoHealthRef.current && ufoHealthTextRef.current) {
-            const hp = Math.ceil(ufo.hp);
-            ufoHealthRef.current.max = ufo.maxHp;
-            ufoHealthRef.current.value = hp;
-            ufoHealthTextRef.current.textContent = `${formatNumber(hp)} / ${formatNumber(ufo.maxHp)}`;
-          }
           if (drivingRef.current && rosterRef.current && game?.runStarted) {
-            syncRoster(rosterRef.current, rosterStoreRef.current, ufo ? drivers.filter(driver => driver.id !== UFO_ID) : drivers);
+            syncRoster(rosterRef.current, rosterStoreRef.current, drivers);
           }
         },
         (text, toast) => {
@@ -629,7 +684,16 @@ export default function Game() {
       game.wanted.onOffer = (offer) => setBountyOffer(offer);
       game.jobs.onRideOffer = (offer) => setRideOffer(offer);
       game.onEventOffer = (offer) => setEventOffer(offer);
-      game.onEventResult = (result) => setEventResult(result);
+      game.setResultListener((result) => {
+        if (result?.unlocked && game) {
+          const save = game.snapshot(place);
+          if (save) {
+            setGarageIds(save.garage ?? []);
+            writeSave(save);
+          }
+        }
+        setEventResult(result);
+      });
       game.onTransfer = setTransfer;
       game.onFuel = (fuel) => fuelListener.current?.(fuel);
       game.onOnline = (players) => netFeed.current?.online(players);
@@ -655,10 +719,12 @@ export default function Game() {
           carryRef.current = {
             money: save.money,
             fuel: save.fuel,
-            at: { position: save.position, heading: save.heading, hp: save.hp },
+            hpRatio: savedHealthRatio(save),
+            at: { position: save.position, heading: save.heading },
             collected: save.collected ?? [],
             loan: save.loan ?? 0,
             garage: save.garage ?? [save.carId],
+            earnedMilitary: save.earnedMilitary,
           };
         }
       } else if (bootCarry && !carryRef.current) {
@@ -731,7 +797,6 @@ export default function Game() {
   useEffect(() => {
     drivingRef.current = driving;
     if (!driving) {
-      if (ufoHudRef.current) ufoHudRef.current.hidden = true;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
       setStatusToast('');
@@ -739,14 +804,14 @@ export default function Game() {
       setEventResult(null);
       setTransfer(null);
       setRideOffer(null);
-      // menu: keep the player plaque in the corner (purse + full HP)
+      // The menu plaque previews the selected car with the carried health fraction.
       if (rosterRef.current) {
         syncRoster(rosterRef.current, rosterStoreRef.current, [{
           id: 'player',
           name: shownName,
           color: '',
-          hp: 1000,
-          maxHp: 1000,
+          hp: selectedCar.maxHp * (carryRef.current?.hpRatio ?? 1),
+          maxHp: selectedCar.maxHp,
           money: purse,
           wins: 0,
         }]);
@@ -754,7 +819,7 @@ export default function Game() {
         engine.current?.joinNetwork(shownName);
       }
     }
-  }, [driving, playerName, defaultName, shownName, purse]);
+  }, [driving, playerName, defaultName, shownName, purse, selectedCar.maxHp]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
@@ -796,9 +861,17 @@ export default function Game() {
         setTowAsk((open) => !open);
         return;
       }
+      if (e.code === 'KeyC' && !e.repeat && booted && !drivingRef.current
+        && !settingsOpen && !keysOpen && !exitConfirm && !e.ctrlKey && !e.metaKey && !e.altKey
+        && !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input, select, textarea')))) {
+        e.preventDefault();
+        const step = e.shiftKey ? -1 : 1;
+        setCar(index => (index + step + introCars.length) % introCars.length);
+        return;
+      }
       if (e.code !== 'KeyW' || e.repeat) return;
       if (drivingRef.current || !booted) return;
-      if (!(garageIds.includes(introCars[car].id) || carPrice(introCars[car]) <= purse)) return;
+      if (!(garageIds.includes(introCars[car].id) || isShopCar(introCars[car].id) && carPrice(introCars[car]) <= purse)) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
       e.preventDefault();
       setApproaching(true);
@@ -807,7 +880,7 @@ export default function Game() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [booted, car]);
+  }, [booted, car, garageIds, purse, settingsOpen, keysOpen, exitConfirm]);
   useEffect(() => () => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     window.clearTimeout(placeFlashTimer.current);
@@ -908,7 +981,8 @@ export default function Game() {
   const query = search.trim().toLowerCase();
   const starterPrice = carPrice(introCars[car]);
   const ownsStarter = garageIds.includes(introCars[car].id);
-  const canBuyStarter = ownsStarter || starterPrice <= purse;
+  const missionLocked = !ownsStarter && !isShopCar(introCars[car].id);
+  const canBuyStarter = ownsStarter || !missionLocked && starterPrice <= purse;
   const chosen = (c: City) => c.name === place.name && Math.abs(c.coords[0] - place.coords[0]) < 1e-4 && Math.abs(c.coords[1] - place.coords[1]) < 1e-4;
   const option = (c: City) => (
     <button
@@ -977,9 +1051,12 @@ export default function Game() {
         <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>
           <div className="map-loader-bg" aria-hidden={brandRising} />
           <div className="brand-stage-stack">
-            <a ref={loadingLogo} className="brand stage-brand" href="/" aria-label="City Rider">
+            <a ref={loadingLogo} className="brand stage-brand" href="/" aria-label="City Rider"
+              onClick={(e) => { if (e.target instanceof Element && e.target.closest('.brand-icon')) e.preventDefault(); }}>
               <span className="brand-icon" aria-hidden="true">
-                <svg ref={loadingWheel} viewBox="0 0 64 64" fill="none" focusable="false">
+                <svg ref={loadingWheel} viewBox="0 0 64 64" fill="none" focusable="false"
+                  onPointerDown={grabWheel} onPointerMove={turnWheel} onPointerUp={releaseWheel} onPointerCancel={releaseWheel}
+                  onDragStart={(e) => e.preventDefault()}>
                   <path fillRule="evenodd" d="M6 28h9c7 0 9-6 17-6s10 6 17 6h9v8h-9c-8 0-13 5-13 13v9h-8v-9c0-8-5-13-13-13H6ZM32 26a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z" fill="currentColor" />
                   <circle cx="32" cy="32" r="27" stroke="currentColor" strokeWidth="6.5" />
                 </svg>
@@ -1019,7 +1096,7 @@ export default function Game() {
                         <CarCarousel index={car} onIndex={setCar} cars={introCars} badge={ownsStarter ? t('intro.owned') : ''}>
                           <div className="car-deal">
                             <span>{t('dealer.price')}</span>
-                            <strong className={canBuyStarter ? undefined : 'is-broke'}><Price value={starterPrice} /></strong>
+                            <strong className={canBuyStarter ? undefined : 'is-broke'}>{missionLocked ? t('garage.missionOnly') : <Price value={starterPrice} />}</strong>
                           </div>
                         </CarCarousel>
                         <div className="city-search">
@@ -1049,7 +1126,7 @@ export default function Game() {
                         <button
                           className="ui-btn drive"
                           disabled={!canBuyStarter}
-                          title={canBuyStarter ? undefined : t('dialog.broke')}
+                          title={canBuyStarter ? undefined : missionLocked ? t('garage.missionOnly') : t('dialog.broke')}
                           onClick={() => { setApproaching(true); setDriving(true); setSettingsOpen(false); }}
                         >
                           {t('drive')}
@@ -1111,15 +1188,6 @@ export default function Game() {
         </button>
       </div>
       <div className="roster-hud" ref={rosterRef} aria-label={t('hud.racers')} />
-      <div className="ufo-health-hud" ref={ufoHudRef} hidden>
-        <div className="ufo-health-label">
-          <strong>{t('invasion.ufo')}</strong>
-          <span ref={ufoHealthTextRef} />
-        </div>
-        <div className="ufo-health-track">
-          <progress ref={ufoHealthRef} aria-label={t('roster.health', { name: t('invasion.ufo') })} />
-        </div>
-      </div>
 
       {driving && !approaching ? (
         <>
@@ -1324,11 +1392,15 @@ export default function Game() {
               ? t('event.delivery.text', { item: t(`item.${eventOffer.item ?? 'box'}`), km: formatNumber(eventOffer.km ?? 0) })
               : eventOffer.kind === 'collect'
                 ? t('event.collect.text', { n: eventOffer.boxes ?? 10 })
-                : eventOffer.kind === 'arena' || eventOffer.kind === 'dogfight'
-                  ? t(`event.${eventOffer.kind}.text`, { fee: formatNumber(ARENA_FEE) })
+                : eventOffer.kind === 'arena'
+                  ? t('event.arena.text', { fee: formatNumber(ARENA_FEE) })
                   : eventOffer.kind === 'race'
                     ? t('event.race.text', { fee: formatNumber(RACE_FEE) })
-                    : t(`event.${eventOffer.kind}.text`)}
+                    : eventOffer.kind === 'invasion' && eventOffer.invasionVariant && eventOffer.invasionVariant !== 'ufo'
+                      ? t(`invasion.${eventOffer.invasionVariant}.text`)
+                      : eventOffer.kind === 'future'
+                        ? t(`invasion.${eventOffer.futureVariant ?? 'mechs'}.text`)
+                        : t(`event.${eventOffer.kind}.text`)}
           </p>
           {eventOffer.reward != null && (
             <div className="ui-row ui-wallet is-reward"><span>{t('bounty.reward')}</span><Price value={eventOffer.reward} /></div>
@@ -1351,7 +1423,7 @@ export default function Game() {
                       : eventResult.kind === 'bus' ? t('event.bus')
                         : eventResult.kind === 'ambulance' ? t('event.ambulance')
                           : t(`event.${eventResult.kind}`);
-        const text = eventResult.kind === 'invasion' || eventResult.kind === 'dogfight' || eventResult.kind === 'battle'
+        const text = eventResult.kind === 'invasion' || eventResult.kind === 'battle'
           ? t(`${eventResult.kind}.${eventResult.won ? 'won' : 'lost'}`)
           : eventResult.kind === 'arrest' ? eventResult.name ?? t('heist.arrested', { fine: formatNumber(cash) }) : busStop
           ? t(busParts![0] === 'alight' ? 'bus.alight' : 'bus.board', {
@@ -1374,12 +1446,13 @@ export default function Game() {
           <Dialog
             title={title}
             tone={eventResult.won ? 'default' : 'alert'}
-            onBackdrop={() => setEventResult(null)}
+            onBackdrop={() => { setEventResult(null); engine.current?.finishResult(); }}
             actions={
-              <button type="button" className="ui-btn" autoFocus onClick={() => setEventResult(null)}>{t('event.result.ok')}</button>
+              <button type="button" className="ui-btn" autoFocus onClick={() => { setEventResult(null); engine.current?.finishResult(); }}>{t('event.result.ok')}</button>
             }
           >
-            <p className="ui-text">{text}</p>
+            <p className="ui-text">{eventResult.text ?? text}</p>
+            {eventResult.unlocked && <p className="ui-text">{t('garage.reward', { car: eventResult.unlocked })}</p>}
             {eventResult.won && cash > 0 && (
               <div className="ui-row ui-wallet is-payout"><span>+ <Price value={cash} /></span></div>
             )}
