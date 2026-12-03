@@ -75,7 +75,12 @@ export function placeIndicator(view: IndicatorView, marker: Indicator, from: Pos
     && point.y >= topMargin && point.y <= height - bottomMargin;
   // Mission HUD yields to the map pin as soon as the target is anywhere in the viewport —
   // one marker, never two (the pin keeps itself inside the screen, see ThreeMap.placeMarker)
-  if (inFrame && (onMap || meters < pinMeters) && marker.element.classList.contains('mission-indicator')) {
+  // A named car's marker on screen is the name over its health bar (HealthMeters) — the same marker,
+  // so in frame the HUD tag goes (a wreck has no bar and keeps its grey tag; the M map has no bars)
+  const classes = marker.element.classList;
+  const yields = classes.contains('mission-indicator') ? onMap || meters < pinMeters
+    : classes.contains('traffic-indicator') && !onMap && !classes.contains('is-dead');
+  if (inFrame && yields) {
     marker.element.classList.add('is-onscreen');
     marker.element.classList.remove('is-edge');
     setDisplay(marker.element, 'none');

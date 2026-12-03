@@ -48,6 +48,10 @@ vec2 mechPlate(vec2 uv) {
   // big plates in staggered rows; many are split again, unevenly, across or along, so no
   // two look alike (a grid of equal squares read as brickwork)
   vec2 p = uv * uPanel * vec2(0.7, 1.0);
+#ifdef MECH_SYMMETRIC
+  // the middle plate straddles the axis: no seam down the centre, as if glued from halves
+  p.x += 0.5;
+#endif
 #ifndef MECH_SYMMETRIC
   float row = floor(p.y);
   p.x += mechHash(vec2(row, 7.0)) * 0.8;

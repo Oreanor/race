@@ -6,7 +6,6 @@ import type { BountyOffer, EventResult } from '../offers.ts';
 import { kilometres } from '../Travel.ts';
 import { createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import type { VehicleController } from '../VehicleController.ts';
-import { MARKER_PIN_METERS } from '../hud/indicators.ts';
 import { makeMapLabel, makeOffscreenIndicator, newMarker, paintMissionIndicator, type MapMarker } from '../hud/mapPins.ts';
 import { metersBetween } from '../meters.ts';
 import { MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
@@ -265,6 +264,7 @@ export class Wanted {
       return;
     }
     this.indicator.title.textContent = title;
-    this.host.placeTargetIndicator(this.indicator, target, near ? MARKER_PIN_METERS : 0);
+    // the bandit's car carries its name over its health bar: the arrow is only for off screen
+    this.host.placeTargetIndicator(this.indicator, target, near ? Number.POSITIVE_INFINITY : 0);
   }
 }

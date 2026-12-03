@@ -74,6 +74,7 @@ const { EmergencyResponse } = await import('../src/game/traffic/EmergencyRespons
 const { BEAST_BODY_PAINT, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, DINO_SCALE, MECH_FLAME_RANGE, MECH_ID, TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
 const { MechRig } = await import('../src/rendering/mech/MechRig.ts');
 const { buildDinoMech, buildMech, replaceArms } = await import('../src/rendering/mech/mechModel.ts');
+const { buildTank } = await import('../src/rendering/mech/tankModel.ts');
 const { TireTracks } = await import('../src/rendering/TireTracks.ts');
 const { loadCar } = await import('../src/rendering/vehicleLayer/carModel.ts');
 const { vehicleLayer } = await import('../src/rendering/VehicleLayer.ts');
@@ -272,7 +273,7 @@ test('buses skip Arena and Future, while walkers and beasts can take Battle', ()
   };
   const mission = new Missions(game);
   assert.deepEqual(mission.missionKinds(), ['race', 'delivery', 'collect']);
-  assert.deepEqual(mission.missionKinds(MECH_ID), ['arena', 'invasion', 'battle']);
+  assert.deepEqual(mission.missionKinds(MECH_ID), ['arena', 'invasion', 'battle', 'dragon']);
   for (const id of [DINO_ID, SPIDER_ID, LIZARD_ID]) assert.deepEqual(mission.missionKinds(id), ['battle']);
   assert.ok(mission.missionKinds('01').includes('future'));
 
@@ -533,9 +534,10 @@ test('the dinosaur stands seventy metres tall and its tail stays on the road at 
 });
 
 test('the tracked tank stands twice as high as the stock walker', () => {
-  const tank = buildMech({ arms: 'laser', shoulders: 'rk6' }, true);
+  const tank = buildTank('#4f5c2e');
   const walker = buildMech();
-  const height = ({ root }) => new THREE.Box3().setFromObject(root).max.y;
+  // the body's height, not its lamps' light cones
+  const height = ({ root }) => visibleBodyBounds(root).max.y;
   assert.ok(Math.abs(height(tank) / height(walker) - 2) < 0.025);
 });
 
@@ -1076,7 +1078,7 @@ test('a laser hit lowers the spider HP and flashes its armour before restoring i
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
     createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
-    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
   }) }) };
   let now = 1000, layer;
   t.mock.method(performance, 'now', () => now);
@@ -1086,7 +1088,7 @@ test('a laser hit lowers the spider HP and flashes its armour before restoring i
     layer = vehicleLayer(mech, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, world: { roofAt: () => null },
+      groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, world: { roofAt: () => null, raycastBuildings: () => null },
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ height: 800 }),
     });
@@ -1128,7 +1130,7 @@ test('a fire engine keeps spraying water and only extinguishes the window once t
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
     createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
-    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
   }) }) };
   let now = 1000, blocked = true, layer;
   t.mock.method(performance, 'now', () => now);
@@ -1140,7 +1142,7 @@ test('a fire engine keeps spraying water and only extinguishes the window once t
     layer.fuse();
     layer.onAdd({
       groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, setFirePanes() {},
-      world: { roofAt: () => null, scorchTrees() {} },
+      shadowSun: () => null, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
       fireFacadesNear: () => ({ middle: position, crest: 20, top: 28, panes: [pane] }),
       raycastBuildings: (from, _fromAltitude, to) => blocked && from[1] < barrier[1] && to[1] >= barrier[1]
         ? { point: barrier, altitude: 4 } : null,
@@ -1176,7 +1178,7 @@ test('a destroyed dinosaur stays on its roof after the fight, and the invasion s
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
     createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
-    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
   }) }) };
   let now = 1000, carAltitude = 0, layer;
   t.mock.method(performance, 'now', () => now);
@@ -1186,8 +1188,13 @@ test('a destroyed dinosaur stays on its roof after the fight, and the invasion s
     const vehicle = new VehicleController(here, 0);
     layer = vehicleLayer(mech, vehicle, () => carAltitude, () => 0, () => 0, () => {});
     layer.fuse();
-    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {} });
+    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, world: { raycastBuildings: () => null } });
     const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
+    // in the game the layer's scene sits inside the map's, lifted to the car's height: the wreck
+    // must still lie on its roof, not that far below it
+    const LIFT = 300, outer = new THREE.Scene();
+    outer.position.y = LIFT;
+    outer.add(layer.scene);
     layer.setRoofs(() => 24);
     layer.setTargets([{ id: 'enemy-dino', position, heading: 0, car: dino, driver: 'Dino', speed: 14,
       battle: { team: 'red', altitude: 24, aim: null } }]);
@@ -1209,7 +1216,8 @@ test('a destroyed dinosaur stays on its roof after the fight, and the invasion s
       lowestHip = Math.min(lowestHip, height);
       biggestRebound = Math.max(biggestRebound, height - lowestHip);
     }
-    assert.ok(wreck.rotation.x > 1.4 && Math.abs(wreck.rotation.z) < 0.01);
+    // on cotton legs: it slumps forward onto its chest, not over onto its back
+    assert.ok(wreck.rotation.x > 0.6 && Math.abs(wreck.rotation.z) < 0.01);
     assert.ok(biggestRebound < 0.5, `hip rose ${biggestRebound} m after dropping: ${hipTrack.join(', ')}`);
     for (let frame = 0; frame < 22; frame++, now += 150) render();
     let charred = false;
@@ -1217,7 +1225,7 @@ test('a destroyed dinosaur stays on its roof after the fight, and the invasion s
       if (part.material instanceof THREE.MeshPhongMaterial && part.material.color.r === 0.12) charred = true;
     });
     assert.ok(charred);
-    assert.ok(Math.abs(visibleBodyBounds(wreck).min.y - 24) < 0.1);
+    assert.ok(Math.abs(visibleBodyBounds(wreck).min.y - LIFT - 24) < 0.1, `floor at ${visibleBodyBounds(wreck).min.y - LIFT}`);
     now += 16000;
     layer.setExtraTargets([]);
     assert.equal(wreck.parent, layer.scene);
@@ -1255,7 +1263,7 @@ test('a destroyed dinosaur stays on its roof after the fight, and the invasion s
       low = Math.min(low, height);
       if (height - low > rise) { rise = height - low; reboundAt = frame * 40; }
     }
-    assert.ok(Math.abs(side.rotation.z + Math.PI / 2) < 0.01 && Math.abs(side.rotation.x) < 0.01);
+    assert.ok(Math.abs(side.rotation.z + Math.PI / 2 * 0.42) < 0.01 && Math.abs(side.rotation.x) < 0.01);
     assert.ok(rise < 0.5, `sideways collapse bounced by ${rise} m at ${reboundAt} ms`);
   } finally {
     layer?.onRemove();
@@ -1832,7 +1840,8 @@ test('the four-legged lizard keeps its takeoff speed and steers in a shorter 12-
   const [front, , hind] = model.legData;
   assert.ok(Math.abs(front.hip.z - (model.rear.position.z + hind.hip.z) - 6.04 * 1.25 * LIZARD_BODY_LENGTH) < 1e-9);
   assert.ok(model.legData.every(leg => leg.thigh === 2.7 * 0.67 && leg.shin === 3.15 * 0.67));
-  assert.equal(model.rocketMuzzles.length, 4);
+  // the lizard lays mines instead of firing rockets
+  assert.equal(model.rocketMuzzles.length, 0);
   assert.equal(model.tail.length, 7);
   const body = new VehicleController(here, 0), lizard = new Spider();
   const plain = { ground: () => 0, roof: () => null, wall: () => null };
@@ -2725,7 +2734,7 @@ test('player lightning cruises at nearly rocket speed with the larger visible co
 test('tank pivots on its tracks and its turret retains the laser and rocket mounts', () => {
   const origin = [-8.8, 40.15];
   const tank = new VehicleController(origin, 0);
-  const model = buildMech({ paint: '#2e6797', arms: 'laser', shoulders: 'rk6' }, true);
+  const model = buildTank('#2e6797');
   const belts = model.root.children.filter(child => child.isInstancedMesh);
   assert.equal(belts.length, 2);
   const treadPoints = Array.from({ length: belts[0].count }, (_, index) => {
@@ -3063,7 +3072,8 @@ test('aircraft rockets leave visibly at double scale, carry a lit exhaust and st
   rockets.launch(origin, 110, dir, { position: target, altitude: 1.8 }, 1000, warhead, 0, true);
   const missile = scene.children[0];
   const exhaust = missile.getObjectByName('aircraft-rocket-exhaust');
-  assert.deepEqual(missile.scale.toArray(), [2, 2, 2]);
+  // ground rockets are drawn at twice their model, the aircraft's half as much again
+  assert.deepEqual(missile.scale.toArray(), [3, 3, 3]);
   assert.ok(exhaust.visible && exhaust.material.vertexColors);
   const impacts = [];
   const world = {
@@ -3079,7 +3089,7 @@ test('aircraft rockets leave visibly at double scale, carry a lit exhaust and st
   for (let tick = 2; tick < 120 && rockets.count; tick++) advance(tick);
   assert.deepEqual(impacts, ['car']);
   rockets.launch(origin, 110, dir, { position: target, altitude: 1.8 }, 4000, warhead);
-  assert.deepEqual(missile.scale.toArray(), [1, 1, 1]);
+  assert.deepEqual(missile.scale.toArray(), [2, 2, 2]);
   assert.equal(exhaust.visible, false);
   rockets.dispose();
 });
@@ -3118,7 +3128,7 @@ test('an airborne fighter can be picked as the aim target', () => {
   assert.ok(model.getObjectByName('fighter-gear'));
   assert.ok(new THREE.Box3().setFromObject(model).max.z >= 7.5);
   const game = { isFighter: () => true, car: { id: FIGHTER_ID } };
-  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'battle', 'future']);
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'battle', 'future', 'dragon']);
 });
 
 test('a fighter can take an airborne mission only near the beacon in three dimensions', () => {

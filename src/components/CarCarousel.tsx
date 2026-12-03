@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import type { Car } from '@/config/vehicle.config';
 import { formatNumber, t } from '@/i18n';
 import CarPreview from './CarPreview';
-import { DINO_ID, MECH_ID } from '@/game/mech/MechSpec';
+import { DINO_ID, DRAGON_ID, MECH_ID } from '@/game/mech/MechSpec';
 import { isWallWalker } from '@/game/Spider';
 
 /**
@@ -29,7 +29,7 @@ export default function CarCarousel({ index, onIndex, children, cars: items, bad
         <span>{index + 1} / {items.length}</span>
       </div>
       <dl className="car-specs">
-        <div><dt>{t('car.accel')}</dt><dd>{car.id === MECH_ID || isWallWalker(car.id) || car.id === DINO_ID ? '—' : t('car.accelValue', { s: formatNumber(Math.round(100 / 3.6 / car.acceleration * 10) / 10) })}</dd></div>
+        <div><dt>{t('car.accel')}</dt><dd>{car.id === MECH_ID || isWallWalker(car.id) || car.id === DINO_ID || car.id === DRAGON_ID ? '—' : t('car.accelValue', { s: formatNumber(Math.round(100 / 3.6 / car.acceleration * 10) / 10) })}</dd></div>
         <div><dt>{t('car.top')}</dt><dd>{t('car.topValue', { n: formatNumber(Math.round(car.maxSpeed * 3.6)) })}</dd></div>
         <div><dt>{t('car.engine')}</dt><dd>{car.engine === 0 ? '—' : t('car.engineValue', { l: formatNumber(car.engine) })}</dd></div>
         <div><dt>{t('car.mass')}</dt><dd>{t('car.massValue', { n: formatNumber(car.mass) })}</dd></div>

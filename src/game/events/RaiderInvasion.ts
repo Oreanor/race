@@ -3,23 +3,26 @@ import { CityPatrol, cityDamage, type CityThreat, type CityWorld } from '../traf
 import { createTrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
 import { metersBetween } from '../meters.ts';
-import { DINO_ID, MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
+import { DINO_ID, DRAGON_ID, DRAGON_PORTAL_HEIGHT, MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 
 /** Pay for beating the mechs or the tank of a "future" mission. */
 export const FUTURE_PRIZE = 16_000;
+/** Pay for bringing down the dragon. */
+export const DRAGON_PRIZE = 40_000;
 const VARIANTS = ['ufo', 'dino', 'spiders', 'lizards'] as const;
 export type InvasionVariant = typeof VARIANTS[number];
 export const invasionVariant = (number: number) => VARIANTS[(Math.max(1, number) - 1) % VARIANTS.length];
 export type FutureVariant = 'mechs' | 'tank';
 export const futureVariant = (number: number): FutureVariant => number % 2 === 0 ? 'tank' : 'mechs';
-export type GroundEncounter = Exclude<InvasionVariant, 'ufo'> | FutureVariant;
+export type GroundEncounter = Exclude<InvasionVariant, 'ufo'> | FutureVariant | 'dragon';
 const ENCOUNTERS: Record<GroundEncounter, { carId: string; count: number }> = {
   dino: { carId: DINO_ID, count: 1 },
   spiders: { carId: SPIDER_ID, count: 10 },
   lizards: { carId: LIZARD_ID, count: 10 },
   mechs: { carId: MECH_ID, count: 3 },
   tank: { carId: TANK_ID, count: 1 },
+  dragon: { carId: DRAGON_ID, count: 1 },
 };
 
 export class RaiderInvasion {
@@ -27,14 +30,15 @@ export class RaiderInvasion {
   endedAt: number | null = null;
 
   readonly rewardCarId: string;
-  readonly missionKind: 'invasion' | 'future';
+  readonly missionKind: 'invasion' | 'future' | 'dragon';
 
   constructor(readonly variant: GroundEncounter, origin: Position, heading: number, altitude: number,
     network: TrafficRoadNetwork, world: CityWorld, seed: number) {
     const { carId, count } = ENCOUNTERS[variant];
     this.rewardCarId = carId;
-    this.missionKind = variant === 'mechs' || variant === 'tank' ? 'future' : 'invasion';
-    const range = this.missionKind === 'future' ? { min: 180, max: 370 } : { min: 360, max: 850 };
+    this.missionKind = variant === 'dragon' ? 'dragon' : variant === 'mechs' || variant === 'tank' ? 'future' : 'invasion';
+    // the dragon comes down close by: you watch it fall
+    const range = variant === 'dragon' ? { min: 380, max: 560 } : this.missionKind === 'future' ? { min: 180, max: 370 } : { min: 360, max: 850 };
     const car = cars.find(entry => entry.id === carId)!;
     const taken = new Set<string>();
     this.units = Array.from({ length: count }, (_, index) => {
@@ -54,7 +58,8 @@ export class RaiderInvasion {
         }
       }
       const base = world.ground(bot.position, altitude) ?? altitude;
-      return { bot, patrol: new CityPatrol(bot, Math.max(base, world.roof(bot.position) ?? base), true) };
+      const drop = variant === 'dragon' ? { start: performance.now(), height: DRAGON_PORTAL_HEIGHT } : undefined;
+      return { bot, patrol: new CityPatrol(bot, Math.max(base, world.roof(bot.position) ?? base), true, drop) };
     });
   }
 

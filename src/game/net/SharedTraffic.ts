@@ -2,7 +2,7 @@ import { cars as carsConfig, vehicleConfig, type Car } from '@/config/vehicle.co
 import { FIGHTER_ID } from '../Fighter.ts';
 import { isWallWalker, LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 import { SAUCER_ID } from '../Saucer.ts';
-import { DINO_GROWTH, DINO_ID, MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
+import { DINO_GROWTH, DINO_ID, DRAGON_ID, MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
 import { HIT_DAMAGE, NET_HZ, TRAFFIC_MAX, type TrafficCar } from '@/net/protocol';
 import type { TargetVehicle, VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { advanceTrafficBot, backOff, createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
@@ -11,7 +11,7 @@ import { cityDamage, isCityRaider, type CityPatrol, type CityPose, type CityThre
 import { emergencySirenKind, hasEmergencySiren } from '../tuning.ts';
 
 export const CITY_RAIDER_REWARD = 1000;
-const roadTraffic = carsConfig.filter(c => c.id !== MECH_ID && c.id !== FIGHTER_ID && !isWallWalker(c.id) && c.id !== SAUCER_ID && c.id !== TANK_ID && c.id !== DINO_ID);
+const roadTraffic = carsConfig.filter(c => c.id !== MECH_ID && c.id !== FIGHTER_ID && !isWallWalker(c.id) && c.id !== SAUCER_ID && c.id !== TANK_ID && c.id !== DINO_ID && c.id !== DRAGON_ID);
 
 // Light traffic everybody around sees and can shoot at. Among players near each
 // other, the one who joined first drives it: a couple of cars going about their
@@ -46,7 +46,7 @@ const PARK_FAR = 700;
 /** about one kerb spot in three has a car */
 const PARK_SHARE = 0.35;
 /** police and other people's mission cars never stand parked */
-const NOT_PARKED = new Set(['09', '16', '14', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID, DINO_ID, LIZARD_ID]);
+const NOT_PARKED = new Set(['09', '16', '14', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID, DINO_ID, DRAGON_ID, LIZARD_ID]);
 
 /** Stable 0..1 from a spot id. */
 const spotHash = (text: string) => {

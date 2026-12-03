@@ -657,8 +657,30 @@ export class GameAudio {
   }
 
   /** one shot of our guns (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */
-  shot(kind: 'gun' | 'water' | 'launch' | 'laser' | 'fireball') {
+  shot(kind: 'gun' | 'water' | 'launch' | 'laser' | 'fireball' | 'mine' | 'bite' | 'tail') {
     const k = this.nearness;
+    if (kind === 'bite') {
+      // a dragon's jaws: a deep growl as the neck lunges, then steel slamming shut
+      this.tone(70, 0, 0.32, 0.22 * k, 'sawtooth', 48);
+      this.burst({ type: 'lowpass', from: 900, to: 220, q: 0.8, level: 0.28 * k, length: 0.22, attack: 0.18 });
+      this.tone(160, 0.22, 0.12, 0.26 * k, 'square', 60);
+      window.setTimeout(() => this.burst({ type: 'bandpass', from: 2400, to: 900, q: 1.6, level: 0.22 * k, length: 0.09 }), 220);
+      return;
+    }
+    if (kind === 'tail') {
+      // the tail: a long rushing swing
+      this.burst({ type: 'bandpass', from: 220, to: 1300, q: 1.1, level: 0.26 * k, length: 0.55, attack: 0.12 });
+      this.tone(52, 0.18, 0.45, 0.18 * k, 'sine', 34);
+      return;
+    }
+    if (kind === 'mine') {
+      // a mine set down: a heavy clunk on the ground, a metal click, then two rising arming beeps
+      this.tone(95, 0, 0.14, 0.2 * k, 'sine', 48);
+      this.burst({ type: 'bandpass', from: 2600, to: 1500, q: 2.2, level: 0.1 * k, length: 0.05 });
+      this.tone(1320, 0.16, 0.06, 0.05 * k, 'sine', 1320);
+      this.tone(1760, 0.26, 0.08, 0.05 * k, 'sine', 1760);
+      return;
+    }
     if (kind === 'fireball') {
       this.burst({ type: 'bandpass', from: 1180, to: 410, q: 0.7, level: 0.36 * k, length: 0.2, attack: 0.014 });
       this.tone(135, 0, 0.11, 0.13 * k, 'sine', 55);

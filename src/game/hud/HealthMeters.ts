@@ -1,7 +1,7 @@
 import { t } from '@/i18n';
 import { healthColor } from '../health.ts';
 import { FIGHTER_ID } from '../Fighter.ts';
-import { DINO_GROWTH, DINO_ID, MECH_ID, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
+import { DINO_GROWTH, DINO_ID, DRAGON_ID, DRAGON_SCALE, MECH_ID, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
 import { SAUCER_HULL_LIFT, SAUCER_ID } from '../Saucer.ts';
 import { UFO_HALF_HEIGHT } from '../events/Invasion.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
@@ -19,6 +19,7 @@ const VEHICLE_HEIGHTS: Partial<Record<string, number>> = {
   [MECH_ID]: 8.5,
   [TANK_ID]: 6.5 * TANK_SCALE,
   [DINO_ID]: 50 * DINO_GROWTH,
+  [DRAGON_ID]: 11 * DRAGON_SCALE,
   [FIGHTER_ID]: 4.5,
   [SPIDER_ID]: 5.3,
   [LIZARD_ID]: 3.6,
@@ -67,7 +68,7 @@ export class HealthMeters {
       const above = top.x >= 0 && top.x <= width && top.y >= 11 && top.y <= height;
       const point = above || entry.bodyAltitude == null ? top : project(entry.position, entry.bodyAltitude);
       if (!(point.x >= 0 && point.x <= width && point.y >= 0 && point.y <= height)) continue;
-      const barWidth = Math.min(48 * entry.maxHp / 1000, Math.max(1, width - 12));
+      const barWidth = Math.min(48 * entry.maxHp / 1000, 240, Math.max(1, width - 12));
       const inset = barWidth / 2 + 5;
       const x = Math.max(inset, Math.min(width - inset, point.x));
       const y = Math.max(5, Math.min(height - 5, point.y - (above ? 7 : 0)));
@@ -140,7 +141,8 @@ export class HealthMeters {
       label.className = 'overhead-health-name';
       Object.assign(label.style, {
         position: 'absolute', left: '0', top: '0', display: 'none', transform: 'translate(-50%, -100%)', willChange: 'transform', whiteSpace: 'nowrap',
-        font: '700 12px/1.1 system-ui, sans-serif', textShadow: '0 0 3px #000, 0 1px 2px #000',
+        // drawn like the off-screen tag (.traffic-indicator-name): one marker, on screen and off
+        fontSize: '15px', fontWeight: '800', lineHeight: '1.1', textShadow: '0 1px 3px #000, 0 0 6px #000',
       });
       this.layer.appendChild(label);
       this.layer.appendChild(element);

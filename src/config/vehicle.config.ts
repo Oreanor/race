@@ -1,12 +1,12 @@
 import { FIGHTER_ID, FIGHTER_MAX_SPEED, FIGHTER_PATH } from '../game/Fighter.ts';
 import { isWallWalker, LIZARD_ID, LIZARD_LENGTH, LIZARD_PATH, LIZARD_SPEED, SPIDER_ID, SPIDER_LENGTH, SPIDER_PAINT, SPIDER_PATH, SPIDER_SPEED } from '../game/Spider.ts';
 import { SAUCER_ID, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_SPEED } from '../game/Saucer.ts';
-import { DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, DRAGON_ID, DRAGON_LENGTH, DRAGON_PATH, DRAGON_FLY_MAX, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
 
 export const vehicleConfig = { maxSpeed: 25, reverseSpeed: 25/3.6, acceleration: 7, braking: 12, drag: 1.7, handbrake: 22, wheelbase: 2.6 };
 
 export function isWheeledCar(id: string) {
-  return id !== MECH_ID && id !== DINO_ID && id !== TANK_ID && !isWallWalker(id) && id !== FIGHTER_ID && id !== SAUCER_ID;
+  return id !== MECH_ID && id !== DINO_ID && id !== DRAGON_ID && id !== TANK_ID && !isWallWalker(id) && id !== FIGHTER_ID && id !== SAUCER_ID;
 }
 /** Sold for coins. Walkers and beasts stay mission rewards; the fighter is on the lot. */
 export function isShopCar(id: string) {
@@ -51,6 +51,7 @@ const carSpecs = [
   { id: SAUCER_ID, name: 'Flying Saucer', label: 'Летающая тарелка', path: SAUCER_PATH, length: SAUCER_RADIUS * 2, yaw: 0, color: '#bccad3', acceleration: 80, maxSpeed: SAUCER_SPEED, maxHp: 10000, mass: 180000, engine: 0, fuel: { tank: 1500, perKm: 2 } },
   { id: TANK_ID, name: 'Tracked Tank', label: 'Гусеничный танк', path: TANK_PATH, length: TANK_LENGTH, yaw: 0, color: TANK_PAINT, acceleration: 5.2, maxSpeed: TANK_SPEED, maxHp: 5000, mass: 43000, engine: 19.2, fuel: { tank: 450, perKm: 1.25 } },
   { id: DINO_ID, name: 'Dinosaur Mech', label: 'Мех-динозавр', path: DINO_PATH, length: DINO_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 5, maxSpeed: DINO_CHASSIS.speed, maxHp: 8000, mass: 48000, engine: 0, fuel: { tank: 500, perKm: 1.25 } },
+  { id: DRAGON_ID, name: 'Three-Headed Dragon', label: 'Трёхглавый дракон', path: DRAGON_PATH, length: DRAGON_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 4, maxSpeed: DRAGON_FLY_MAX, maxHp: 32000, mass: 400000, engine: 0, fuel: { tank: 2000, perKm: 4 } },
   { id: LIZARD_ID, name: 'Lizard Mech', label: 'Робот-ящерица', path: LIZARD_PATH, length: LIZARD_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 12, maxSpeed: LIZARD_SPEED, maxHp: 2000, mass: 28000, engine: 0, fuel: { tank: 420, perKm: 0.95 } },
 ];
 
@@ -89,7 +90,7 @@ export function isLowRoadCar(car: Car) {
 export const STARTING_CASH = 5000;
 
 /** Cars by price, then the fighter. Mechs, beasts and the saucer are not for sale. */
-const FLEET_AFTER_CARS = [FIGHTER_ID, MECH_ID, TANK_ID, SPIDER_ID, LIZARD_ID, DINO_ID, SAUCER_ID];
+const FLEET_AFTER_CARS = [FIGHTER_ID, MECH_ID, TANK_ID, SPIDER_ID, LIZARD_ID, DINO_ID, DRAGON_ID, SAUCER_ID];
 
 export function fleetRank(id: string) {
   if (isWheeledCar(id)) return 0;
@@ -97,7 +98,7 @@ export function fleetRank(id: string) {
   return at < 0 ? FLEET_AFTER_CARS.length + 1 : at + 1;
 }
 
-/** Cars cheapest first, then fighter, mech, tank, spider, lizard, dinosaur, saucer. */
+/** Cars cheapest first, then fighter, mech, tank, spider, lizard, dinosaur, dragon, saucer. */
 export function compareFleet(a: { id: string }, b: { id: string }) {
   const rank = fleetRank(a.id) - fleetRank(b.id);
   if (rank) return rank;
@@ -127,6 +128,7 @@ export function carPrice(car: CarSpec): number {
   if (car.id === SAUCER_ID) return 100_000;
   if (car.id === TANK_ID) return 77_000;
   if (car.id === DINO_ID) return 82_000;
+  if (car.id === DRAGON_ID) return 150_000;
   if (car.id === LIZARD_ID) return 88_000;
   const kph = car.maxSpeed * 3.6;
   const raw =

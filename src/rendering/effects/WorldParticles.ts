@@ -64,7 +64,7 @@ function lerp3(a: number[], b: number[], t: number) {
 /** Colour (linear, already intensity-scaled) and alpha of a particle at age t ∈ [0,1]. */
 function shade(p: Particle, t: number): [number, number, number, number] {
   switch (p.kind) {
-    case 'flash': return [4, 3.3, 2.2, (1 - t) * (1 - t)];
+    case 'flash': return p.tint ? [p.tint[0], p.tint[1], p.tint[2], (1 - t) * (1 - t)] : [4, 3.3, 2.2, (1 - t) * (1 - t)];
     case 'flame': {
       // muzzle fire: hot yellow, warming to amber as it goes
       const c = lerp3([3.4, 2.9, 1.1], [2.8, 1.6, 0.3], t);
@@ -318,6 +318,14 @@ export class WorldParticles {
   }
 
   /** Muzzle flash: a hot core, flame tongues along the shot, a couple of sparks. */
+  /** A laser shot's flash at the emitter: a round white core inside a softer white glow, `size` m across. */
+  laserFlash(here: Position, at: Enu, size: number, now: number) {
+    this.add(here, at, { kind: 'flash', tint: [2.6, 2.65, 2.8], ve: 0, vn: 0, vu: 0, life: rand(95, 125),
+      size0: size * 0.9, size1: size * 1.6, drag: 0, gravity: 0, stretch: 0 }, now);
+    this.add(here, at, { kind: 'flash', tint: [6, 6, 6], ve: 0, vn: 0, vu: 0, life: rand(60, 80),
+      size0: size * 0.5, size1: size * 0.8, drag: 0, gravity: 0, stretch: 0 }, now);
+  }
+
   muzzle(here: Position, at: Enu, dir: Enu, now: number) {
     // a flickering flower of flame right at the muzzle: a yellow core, petals evenly round
     // the barrel (turned a little each shot) and one along it. Nothing flies off.

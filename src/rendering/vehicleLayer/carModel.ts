@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { Car } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
-import { DINO_PATH, MECH_PATH, TANK_PATH } from '@/game/mech/MechSpec';
+import { DINO_PATH, DRAGON_PATH, MECH_PATH, TANK_PATH } from '@/game/mech/MechSpec';
+import { buildDragon } from './dragonModel.ts';
 import { buildDinoMech, buildMech } from '../mech/mechModel.ts';
+import { buildTank } from '../mech/tankModel.ts';
 import { FIGHTER_PATH } from '@/game/Fighter';
 import { buildFighter } from './fighterModel.ts';
 import { LIZARD_PATH, SPIDER_PATH } from '../../game/Spider.ts';
@@ -263,11 +265,12 @@ function ownCopy(source: THREE.Group) {
  */
 export async function loadCar(car: Car, withFar = false, accent?: string) {
   if (car.path === DINO_PATH) return buildDinoMech(car.color, accent).root;
+  if (car.path === DRAGON_PATH) return buildDragon(car.color, accent).root;
   if (car.path === FIGHTER_PATH) return buildFighter(car.color, accent);
   if (car.path === SPIDER_PATH) return buildSpider(car.color, accent).root;
   if (car.path === LIZARD_PATH) return buildLizard(car.color, accent).root;
   if (car.path === TANK_PATH) {
-    const model = buildMech({ paint: car.color, arms: 'laser', shoulders: 'rk6' }, true, accent);
+    const model = buildTank(car.color, accent);
     for (const beam of model.beams) beam.visible = false;
     return model.root;
   }

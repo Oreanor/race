@@ -208,7 +208,12 @@ export class MechRig {
     this.collapse(1, -Math.sign(roll), pitch > 0);
     root.rotation.set(pitch, 0, roll, 'YXZ');
     const floor = this.wreckFloor();
-    const rest = this.model.pelvis.getWorldPosition(scratch).y - floor;
+    // the floor is in the frame of the layer's scene: the hips too
+    const hips = this.model.pelvis.getWorldPosition(scratch);
+    let scene = root.parent;
+    while (scene && !(scene as THREE.Scene).isScene) scene = scene.parent;
+    scene?.worldToLocal(hips);
+    const rest = hips.y - floor;
     root.quaternion.copy(rotation);
     for (const { part, point, rotation: facing } of pose) {
       part.position.copy(point);

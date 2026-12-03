@@ -4,7 +4,7 @@ import { cars, carPrice, compareFleet, isShopCar, STARTING_CASH, type Car } from
 import { FIGHTER_ID } from '@/game/Fighter';
 import { LIZARD_ID, SPIDER_ID } from '@/game/Spider';
 import { SAUCER_ID, TIME_MACHINE_ID } from '@/game/Saucer';
-import { DINO_ID, MECH_ID, TANK_ID } from '@/game/mech/MechSpec';
+import { DINO_ID, DRAGON_ID, MECH_ID, TANK_ID } from '@/game/mech/MechSpec';
 import {
   RACE_FEE, RACE_PRIZE, ARENA_FEE, ARENA_PRIZE, LOAN_LIMIT, LOAN_RATE, CASH_BUNDLE, IMPOUND_REWARD,
   FIRE_WINDOW_COIN, AMBULANCE_VICTIM_COIN, TAXI_PER_KM, BUS_FARE_MIN, BUS_FARE_MAX, BUS_PER_PERSON_KM,
@@ -82,10 +82,11 @@ function copy(lang: Lang): Copy {
       [FIGHTER_ID]: 'W — тяга и взлёт выше 200 км/ч. Мышь — курс и высота, A/D — поворот с креном, S — торможение. AA/DD — бочка, SS — разворот на 180°, WW — петля. Аварии от жёсткой посадки на сушу временно отключены. ЛКМ — пулемёт, ПКМ — ракета, двойная ПКМ — четыре ракеты.',
       [MECH_ID]: 'Шагает (WASD), Shift+A/D — шаг вбок, кабина за курсором. ЛКМ — пулемёты, лазеры, огонь или вода (смена — X). ПКМ — ракеты, двойной ПКМ — залп. Space — ранец.',
       [SPIDER_ID]: 'WASD — ходьба, Shift+A/D — шаг вбок. W у фасада — подъём, S — спуск по стене. ЛКМ — два пулемёта, ПКМ — паутина.',
-      [LIZARD_ID]: 'WASD — бег, лазание и управление в прыжке. Shift+A/D — шаг вбок. Пробел — прыжок или отрыв от стены. ЛКМ — огненные шары, ПКМ — ракета, двойное ПКМ — залп.',
+      [LIZARD_ID]: 'WASD — бег, лазание и управление в прыжке. Shift+A/D — шаг вбок. Пробел — прыжок или отрыв от стены. ЛКМ — огненные шары. ПКМ — мина на земле или на стене (до 10), двойное ПКМ — подрыв всех; через минуту мина взрывается сама.',
       [SAUCER_ID]: 'WASD — движение. Удерживай Space для подъёма, отпусти для зависания, удерживай снова для снижения. ЛКМ — поджигающий луч вниз, ПКМ — шаровая молния.',
       [TIME_MACHINE_ID]: 'Удерживай пробел для взлёта на соплах, отпусти для зависания. Следующее удержание пробела или Shift снижает машину. W/S — тяга вперёд и назад, A/D — поворот. В воздухе до 160 км/ч.',
       [TANK_ID]: 'WASD — гусеничный ход, A/D поворачивают даже на месте. ЛКМ — импульсные лазеры, ПКМ — ракета, двойное ПКМ — залп.',
+      [DRAGON_ID]: 'A/D — поворот, S — шаг назад; W — разбег: шаги всё быстрее и шире, переходит в галоп и взлетает. ЛКМ — укус ближней головой, удерживай ЛКМ — огонь из трёх пастей. ПКМ — удар хвостом в сторону прицела с разворотом, двойное ПКМ — встаёт на дыбы с рыком и огнём. В воздухе: W/S — быстрее/медленнее, пробел — вверх, сбрось скорость кнопкой S — сядет. ЛКМ — три огненных шара веером, удерживай — 5 залпов в секунду; ПКМ — удар хвостом под себя.',
       [DINO_ID]: 'WASD — ходьба, Shift+A/D — шаг вбок, пробел — высокий прыжок. ЛКМ — огонь из пасти, двойное ЛКМ — рёв с огнём и лазерами. Удерживай ПКМ для серии лазерных импульсов, двойное ПКМ — залп обеих ракетниц.',
       police: 'Мигалки (F), охота за разыскиваемыми',
     },
@@ -135,10 +136,11 @@ function copy(lang: Lang): Copy {
       [FIGHTER_ID]: 'W acelera e descola acima dos 200 km/h. Rato controla o voo, A/D vira e S trava. AA/DD faz um tonneau, SS inverte o rumo e WW faz um looping. As aterragens duras em terra estão temporariamente protegidas. LMB dispara a metralhadora, RMB lança um foguete, duplo RMB lança quatro.',
       [MECH_ID]: 'Anda (WASD), Shift+A/D para andar de lado, a cabine segue o cursor. LMB dispara metralhadoras, lasers, fogo ou água (X alterna). RMB lança foguetes, duplo RMB lança uma salva. Space aciona os jatos.',
       [SPIDER_ID]: 'WASD para andar, Shift+A/D para andar de lado. W junto a uma fachada sobe, S desce pela parede. LMB dispara as metralhadoras e RMB lança a teia.',
-      [LIZARD_ID]: 'WASD para correr, escalar e dirigir no ar. Shift+A/D para andar de lado. Espaço salta ou solta da parede. LMB cospe bolas de fogo, RMB lança um foguete e duplo RMB dispara uma salva.',
+      [LIZARD_ID]: 'WASD para correr, escalar e dirigir no ar. Shift+A/D para andar de lado. Espaço salta ou solta da parede. LMB cospe bolas de fogo. RMB deixa uma mina no chão ou na parede (até 10), duplo RMB rebenta todas; ao fim de um minuto rebentam sozinhas.',
       [SAUCER_ID]: 'WASD para mover. Mantém Space para subir, solta para pairar e mantém de novo para descer. LMB dispara o raio incendiário para baixo e RMB lança um raio globular.',
       [TIME_MACHINE_ID]: 'Mantém Espaço para descolar e solta para pairar. Mantém Espaço novamente ou Shift para descer. W/S controla a propulsão e A/D vira. Até 160 km/h no ar.',
       [TANK_ID]: 'WASD para conduzir sobre lagartas. LMB dispara lasers, RMB lança um foguete e duplo RMB dispara uma salva.',
+      [DRAGON_ID]: 'A/D para virar, S recua; W arranca a correr, passos cada vez mais rápidos e largos, passa a galope e levanta voo. LMB morde com a cabeça mais próxima, mantém LMB para cuspir fogo pelas três bocas. RMB dá uma chicotada com a cauda para o lado da mira, rodando; duplo RMB empina-se a rugir e a cuspir fogo. No ar: W/S mais rápido/mais devagar, Espaço sobe, abranda com S para aterrar. LMB lança três bolas de fogo em leque, mantém para 5 salvas por segundo; RMB bate com a cauda por baixo.',
       [DINO_ID]: 'WASD para andar, Shift+A/D para andar de lado, Espaço para saltar. LMB cospe fogo, duplo LMB ruge. RMB dispara lasers pelos olhos, duplo RMB dispara uma salva das duas baterias de foguetes.',
       police: 'Luzes (F), caça aos procurados',
     },
@@ -188,10 +190,11 @@ function copy(lang: Lang): Copy {
       [FIGHTER_ID]: 'W accelerates and takes off above 200 km/h. Mouse steers, A/D bank and turn, S brakes. AA/DD rolls, SS reverses course, and WW loops. Hard landings on dry ground are temporarily safe. LMB fires the gun, RMB fires a rocket, double RMB fires four.',
       [MECH_ID]: 'Walks (WASD), Shift+A/D to sidestep. The cabin follows the cursor. LMB fires guns, lasers, fire or water (X cycles). RMB launches rockets, double RMB fires a salvo. Space activates the jet pack.',
       [SPIDER_ID]: 'WASD to walk, Shift+A/D to sidestep. W at a façade climbs it, S backs down the wall. LMB fires the twin guns and RMB shoots a web.',
-      [LIZARD_ID]: 'WASD to run, climb walls and steer in the air. Shift+A/D to sidestep. Space jumps or pushes off a wall. LMB spits fireballs, RMB launches a rocket, and double RMB fires a salvo.',
+      [LIZARD_ID]: 'WASD to run, climb walls and steer in the air. Shift+A/D to sidestep. Space jumps or pushes off a wall. LMB spits fireballs. RMB lays a mine on the ground or a wall (up to 10), double RMB sets them all off; left alone, a mine goes off after a minute.',
       [SAUCER_ID]: 'WASD to move. Hold Space to rise, release to hover, then hold it again to descend. LMB fires the downward incendiary beam and RMB launches ball lightning.',
       [TIME_MACHINE_ID]: 'Hold Space to lift off and release it to hover. Hold Space again or hold Shift to descend. W/S controls thrust and A/D steers. Up to 160 km/h in the air.',
       [TANK_ID]: 'WASD to drive and pivot on the tracks. LMB fires pulse lasers, RMB launches a rocket, and double RMB fires a salvo.',
+      [DRAGON_ID]: 'A/D turn, S backs up; W sets it off on a run, its steps quicker and longer into a gallop, and up it goes. LMB bites with the nearest head, hold LMB to breathe fire from all three. RMB whips the tail toward the sight, swinging round; double RMB rears up roaring and breathing fire. In the air: W/S faster/slower, Space climbs, slow down with S to land. LMB spits three fireballs in a fan, hold for 5 volleys a second; RMB strikes down under it with the tail.',
       [DINO_ID]: 'WASD to walk, Shift+A/D to sidestep, Space to jump. LMB breathes fire, double LMB roars and sweeps fire and lasers. Hold RMB for repeated eye laser pulses, double RMB fires both rocket pods.',
       police: 'Police lights (F), wanted hunts',
     },
@@ -245,7 +248,7 @@ export default function RulesDialog({ onClose }: { onClose: () => void }) {
                       <td>{isShopCar(car.id) ? <Price value={carPrice(car)} /> : c.table.reward}</td>
                       <td>{formatNumber(car.maxHp)}</td>
                       <td>{formatNumber(Math.round(car.maxSpeed * 3.6))}</td>
-                      <td>{car.id === MECH_ID || car.id === DINO_ID ? '—' : formatNumber(Math.round(100 / 3.6 / car.acceleration * 10) / 10)}</td>
+                      <td>{car.id === MECH_ID || car.id === DINO_ID || car.id === DRAGON_ID ? '—' : formatNumber(Math.round(100 / 3.6 / car.acceleration * 10) / 10)}</td>
                       <td>{car.engine ? `${formatNumber(car.engine)} L` : '—'}</td>
                       <td className="rules-special">{specialOf(car, c)}</td>
                     </tr>

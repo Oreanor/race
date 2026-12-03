@@ -6,9 +6,10 @@ import { applyBeaconPower } from '@/rendering/vehicleLayer/carModel';
 import type { Car } from '@/config/vehicle.config';
 import { TANK_ID } from '@/game/mech/MechSpec';
 
-/** Car preview: drag to spin; idle auto-turn resumes after a pause. */
+/** Car preview: drag to spin, wheel to zoom; idle auto-turn resumes after a pause. */
 export default function CarPreview({ car }: { car: Car }) {
   const host = useRef<HTMLDivElement>(null);
+  const zoom = useRef(1);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     const el = host.current!;
@@ -50,7 +51,7 @@ export default function CarPreview({ car }: { car: Car }) {
       const hTan = vTan * aspect;
       const vExtent = (height / 2) * Math.cos(ELEVATION) + reach * Math.sin(ELEVATION);
       const fit = Math.max(reach / hTan, vExtent / vTan);
-      const distance = (fit + reach * 1.05) * (car.id === TANK_ID ? 0.89 : 1.12 / 1.16);
+      const distance = (fit + reach * 1.05) * (car.id === TANK_ID ? 0.89 : 1.12 / 1.16) * zoom.current;
       camera.far = Math.max(100, distance + 2 * reach);
       camera.updateProjectionMatrix();
       camera.position.set(0, center.y + Math.sin(ELEVATION) * distance, Math.cos(ELEVATION) * distance);
@@ -105,10 +106,23 @@ export default function CarPreview({ car }: { car: Car }) {
       autoResumeAt = performance.now() + 1800;
       try { el.releasePointerCapture(e.pointerId); } catch { /* already released */ }
     };
+    const scope = el.parentElement?.classList.contains('car-pick') ? el.parentElement : el;
+    const onWheel = (e: WheelEvent) => {
+      const target = e.target;
+      const overCar = target instanceof Node && el.contains(target);
+      const overArrow = target instanceof Element && target.classList.contains('car-arrow');
+      if (!overCar && !overArrow) return;
+      e.preventDefault();
+      const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+      // A short half-turn of the wheel (~250px, two or three notches) scales the car by 1.5.
+      zoom.current = Math.max(0.4, Math.min(2.6, zoom.current * Math.exp(delta * Math.log(1.5) / 250)));
+      frameCar();
+    };
     el.addEventListener('pointerdown', onDown);
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
     el.addEventListener('pointercancel', onUp);
+    scope.addEventListener('wheel', onWheel, { passive: false });
 
     const resize = () => {
       renderer.setSize(el.clientWidth, el.clientHeight);
@@ -133,6 +147,7 @@ export default function CarPreview({ car }: { car: Car }) {
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
+      scope.removeEventListener('wheel', onWheel);
       disposeObject(scene);
       renderer.dispose();
       renderer.domElement.remove();

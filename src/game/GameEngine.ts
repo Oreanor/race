@@ -62,7 +62,8 @@ import { kilometres, nearestHub } from './Travel.ts';
 import { BOUNTY_RANGE_KM, saveBounty } from './Bounty.ts';
 import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
-import { DINO_CHASSIS, DINO_ID, DINO_JUMP_SPEED, DINO_SCALE, DINO_STEP_HEIGHT, MECH_ID, TANK_ID, TANK_SCALE, TANK_STEP_HEIGHT, nextMechArmMode, resolveLoadout, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { DragonFlight } from './mech/DragonFlight.ts';
+import { DINO_ID, DRAGON_ID, DRAGON_REAR_MS, DRAGON_TAIL_MS, DINO_JUMP_SPEED, DINO_SCALE, giantOf, MECH_ID, TANK_ID, TANK_SCALE, TANK_STEP_HEIGHT, nextMechArmMode, resolveLoadout, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
@@ -75,7 +76,7 @@ const WALL_COIN_KMH = 100;
 const WALL_COIN_HIT = 11;
 /** never a race / arena rival: the police, the emergency and work vehicles, the robot, the monster truck */
 /** two RMB clicks this close (ms) are a double click: the mech's whole salvo */
-const RIVAL_EXCLUDED = new Set(['09', '16', '21', '18', '19', '20', '14', '03', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID, DINO_ID, LIZARD_ID]);
+const RIVAL_EXCLUDED = new Set(['09', '16', '21', '18', '19', '20', '14', '03', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID, DINO_ID, DRAGON_ID, LIZARD_ID]);
 /** The camera as last left, within its limits; null if none was kept (or it is unreadable). */
 function savedCamera(): { distance: number; pitch: number; orbit: number } | null {
   try {
@@ -390,6 +391,7 @@ export class GameEngine {
         if (this.isSpider()) return { airborne: this.spider.airborne, crouch: this.spider.crouch,
           jumpSpread: this.car.id === LIZARD_ID ? this.spider.jumpSpread : undefined, wallGrip: this.spider.wallGrip };
         if (this.isDino()) return { airborne: this.ground.airborne, crouch: this.ground.dinoCrouch };
+        if (this.isDragon()) return this.dragonMotion();
         if (this.isMech()) return { airborne: this.ground.airborne, crouch: 0, boost: this.vehicle.boost,
           jetUp: this.vehicle.jetUp, strafe: this.vehicle.strafe };
         if (this.timeMachineFlight) return { airborne: true, crouch: 0, boost: this.timeMachineThrust() };
@@ -500,7 +502,7 @@ export class GameEngine {
         },
         (point, altitude, scale, scorch) => this.map.markGround(point, altitude, scale, scorch),
         (from, fromAlt, to, toAlt) => this.ground.trainShot(from, fromAlt, to, toAlt),
-        () => ({ crouch: this.spider.crouch, airborne: this.spider.airborne,
+        () => this.isDragon() ? this.dragonMotion() : ({ crouch: this.spider.crouch, airborne: this.spider.airborne,
           jumpSpread: this.car.id === LIZARD_ID ? this.spider.jumpSpread : undefined, wallGrip: this.spider.wallGrip }),
         () => ({
           crouch: this.ground.dinoCrouch, airborne: this.ground.airborne,
@@ -662,6 +664,30 @@ export class GameEngine {
         this.aimHud(x, y, true, this.aimingFire);
         return;
       }
+      if (this.isDragon()) {
+        // In the air: the tail down under it. On the ground: a tail strike to the sight's side
+        // (once the double-click window passes); a double click rears it up.
+        if (this.dragonFlight.airborne) this.combatLayer?.dragonTail(1, true);
+        else {
+          const now = performance.now();
+          const double = this.pendingTail != null && now - this.lastRocketClick < ROCKET_DOUBLE_CLICK_MS;
+          if (this.pendingTail != null) { window.clearTimeout(this.pendingTail); this.pendingTail = null; }
+          if (double) {
+            this.lastRocketClick = 0;
+            if (this.combatLayer?.dragonRear()) this.dragonRearUntil = now + DRAGON_REAR_MS;
+          } else {
+            this.lastRocketClick = now;
+            const side = this.aimSide();
+            this.pendingTail = window.setTimeout(() => {
+              this.pendingTail = null;
+              // the tail sweeps that side as the body swings the other way about
+              if (this.driving && !this.dragonFlight.airborne && this.combatLayer?.dragonTail(side)) this.dragonTurn = -side * Math.PI / 2;
+            }, ROCKET_DOUBLE_CLICK_MS);
+          }
+        }
+        this.aimHud(x, y, true, this.aimingFire);
+        return;
+      }
       if (this.isDino()) {
         // A press or a hold fires the eye lasers; a double click empties both rocket pods.
         const now = performance.now();
@@ -673,6 +699,22 @@ export class GameEngine {
         } else {
           this.combatLayer?.dinoSecondaryDown();
           this.lastRocketClick = now;
+        }
+        this.aimHud(x, y, true, this.aimingFire);
+        return;
+      }
+      if (this.car.id === LIZARD_ID) {
+        // A click lays a mine once the double-click window has passed; a double click sets every
+        // mine off and lays none (its first click no longer drops one under us).
+        const now = performance.now();
+        const double = this.pendingMine != null && now - this.lastRocketClick < ROCKET_DOUBLE_CLICK_MS;
+        if (this.pendingMine != null) { window.clearTimeout(this.pendingMine); this.pendingMine = null; }
+        if (double) {
+          this.combatLayer?.detonateMines();
+          this.lastRocketClick = 0;
+        } else {
+          this.lastRocketClick = now;
+          this.pendingMine = window.setTimeout(() => { this.pendingMine = null; if (this.driving) this.combatLayer?.layMine(); }, ROCKET_DOUBLE_CLICK_MS);
         }
         this.aimHud(x, y, true, this.aimingFire);
         return;
@@ -902,7 +944,8 @@ export class GameEngine {
       this.resetFighter();
       this.vehicle.speed = 0;
     }
-    if (changed && (this.isDino(prev) || this.isDino(car.id))) {
+    if (changed && (giantOf(prev) || giantOf(car.id))) {
+      this.resetDragon();
       this.dinoFeet.reset();
       this.ground.resetDinoJump();
       this.ground.wheelTargets.ready = false;
@@ -939,6 +982,13 @@ export class GameEngine {
   }
   /** when the mech's RMB was last clicked (a second click soon after: a full salvo) */
   private lastRocketClick = 0;
+  /** the lizard's mine waiting out the double-click window */
+  private pendingMine: number | null = null;
+  /** the dragon: on the wing or not; a tail strike's quarter turn still to make (rad); a single RMB waiting out the double-click window; standing reared until */
+  private dragonFlight = new DragonFlight();
+  private dragonTurn = 0;
+  private pendingTail: number | null = null;
+  private dragonRearUntil = 0;
   /** the camera's shake (a mech's steps and landings), 0 still … 1 hard; dies away */
   shake = 0;
 
@@ -960,7 +1010,8 @@ export class GameEngine {
   }
   isMech(id = this.car.id) { return id === MECH_ID; }
   isDino(id = this.car.id) { return id === DINO_ID; }
-  isWalker(id = this.car.id) { return this.isMech(id) || this.isDino(id); }
+  isDragon(id = this.car.id) { return id === DRAGON_ID; }
+  isWalker(id = this.car.id) { return this.isMech(id) || this.isDino(id) || this.isDragon(id); }
   isSpider(id = this.car.id) { return isWallWalker(id); }
   isSaucer(id = this.car.id) { return id === SAUCER_ID; }
   private hoverFlight() { return (this.isSaucer() || this.timeMachineFlight) && this.saucer.airborne; }
@@ -1392,13 +1443,14 @@ export class GameEngine {
     return offsetMeters(position, Math.sin(heading + turn) * 420, Math.cos(heading + turn) * 420);
   }
 
-  /** parked cars to shoot at (?testcars=N) */
+  /** parked cars to shoot at (?testcars=N), and the giants beside them (?testgiants) */
   testCars = new TestTargets((from, at, heading) => {
     if (this.collisions.blocked(from, at, heading, 1, this.altitude) || this.water.resolve(from, at, heading, 1, this.ground.onBridgeDeck(at, this.altitude)).stopped) return false;
     // on the same surface as us (not the river beside a bridge, not a roof)
     const ground = this.map.groundAt(at, this.altitude);
     return ground != null && Math.abs(ground - this.altitude) <= 2;
-  });
+  }, at => this.map.groundAt(at, null) != null && this.map.world.roofAt(at[0], at[1], this.map.exaggeration) == null
+    && !this.water.covers(at, false));
 
   hitNoticeAt = 0;
 
@@ -1492,7 +1544,8 @@ export class GameEngine {
     this.ground.airborne = false;
     this.ground.climb = 0;
     this.ground.plunge = null;
-    if (this.car?.id === DINO_ID) {
+    if (this.car && giantOf(this.car.id)) {
+      this.resetDragon();
       this.dinoFeet.reset();
       this.ground.resetDinoJump();
     }
@@ -2051,6 +2104,70 @@ export class GameEngine {
     }
   }
 
+  private resetDragon() {
+    this.dragonFlight.reset();
+    this.dragonTurn = 0;
+    this.dragonRearUntil = 0;
+    if (this.pendingTail != null) { window.clearTimeout(this.pendingTail); this.pendingTail = null; }
+  }
+
+  /** The dragon's legs and wings: flying, in a bound of its run-up, or on foot. */
+  private dragonMotion() {
+    const flight = this.dragonFlight;
+    if (flight.airborne) return { airborne: true, crouch: 0, flying: true, bank: flight.bank };
+    if (flight.running) return { airborne: true, crouch: 0, run: flight.runMotion };
+    return { airborne: this.ground.airborne, crouch: 0 };
+  }
+
+  /** Which side of the dragon the sight is on: 1 right, -1 left. */
+  private aimSide() {
+    const target = this.combatLayer?.aimTarget();
+    if (!target) return 1;
+    const here = this.vehicle.position;
+    const east = (target.position[0] - here[0]) * Math.cos(here[1] * Math.PI / 180), north = target.position[1] - here[1];
+    const right = east * Math.cos(this.vehicle.heading) - north * Math.sin(this.vehicle.heading);
+    return right < 0 ? -1 : 1;
+  }
+
+  /** The dragon on the wing, one step. */
+  private stepDragonFlight(dt: number, keys: ReadonlySet<string>) {
+    this.saucerPreviousAltitude = this.altitude;
+    if (this.dragonFlight.running) {
+      const result = this.dragonFlight.run(dt, this.vehicle, this.altitude, keys, {
+        ground: p => this.map.groundAt(p, null) ?? this.map.waterLevelAt(p),
+        roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration),
+      });
+      this.altitude = result.altitude;
+      this.modelPitch = this.dragonFlight.pitch;
+      // stopped, back on its feet it walks again
+      if (result.event === 'stop') {
+        this.ground.airborne = false;
+        this.ground.climb = 0;
+        this.ground.wheelTargets.ready = false;
+        this.flightDrawAltitude = null;
+      }
+      return;
+    }
+    // the cursor in the top or bottom third of the screen climbs or dives, harder toward the edge;
+    // the middle is left to aim in
+    const { height } = this.map.viewSize();
+    const y = this.aimScreen && !this.mapInspecting() && height > 0 ? 1 - this.aimScreen[1] / height * 2 : 0;
+    const mouse = Math.sign(y) * Math.min(1, Math.max(0, (Math.abs(y) - 0.38) / 0.45));
+    const result = this.dragonFlight.step(dt, this.vehicle, this.altitude, keys, {
+      ground: p => this.map.groundAt(p, null) ?? this.map.waterLevelAt(p),
+      roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration),
+    }, mouse);
+    this.altitude = result.altitude;
+    this.modelPitch = this.dragonFlight.pitch;
+    if (result.event === 'landing') {
+      this.ground.airborne = false;
+      this.ground.climb = 0;
+      this.ground.wheelTargets.ready = false;
+      this.flightDrawAltitude = null;
+      this.shake = Math.max(this.shake, 1);
+    }
+  }
+
   private resetFighter() {
     this.fighter.reset();
     this.fighterLoopView = 0;
@@ -2103,7 +2220,7 @@ export class GameEngine {
     const distance = id === FIGHTER_ID
       ? (38 + 22 * this.fighterView) * Math.sqrt(this.distance / cameraConfig.distance)
       : id === LIZARD_ID ? this.distance * 2.05 * LIZARD_SCALE : id === SPIDER_ID ? this.distance * 1.55
-        : id === DINO_ID ? this.distance * 1.3 * DINO_SCALE : id === TANK_ID ? this.distance * TANK_SCALE / 1.22 : this.distance;
+        : id === DINO_ID ? this.distance * 1.3 * DINO_SCALE : id === DRAGON_ID ? this.distance * 4.6 * DINO_SCALE : id === TANK_ID ? this.distance * TANK_SCALE / 1.22 : this.distance;
     const zoom = zoomForDistance(distance, here[1]);
     const ahead = lookAheadFor(zoom, here[1]);
     const bearingRad = bearing * Math.PI / 180;
@@ -2231,21 +2348,24 @@ export class GameEngine {
         const oldHeading = this.vehicle.heading;
         // An empty tank: no throttle, no boost; the car rolls out.
         const dino = this.isDino();
+        const giant = giantOf(this.car.id);
         const timeMachine = this.car.id === TIME_MACHINE_ID;
         if (timeMachine) this.tryTimeMachineTakeoff(1 / 60, gridded);
-        const hover = this.isSaucer() || this.timeMachineFlight;
-        const contactScale = dino ? DINO_SCALE : this.isTank() ? TANK_SCALE : 1;
-        if (!this.isFighter() && !this.isSpider() && !hover && !this.isTank() && !dino && !timeMachine) this.tickNitro(1 / 60);
+        const dragonAir = this.isDragon() && this.dragonFlight.aloft;
+        const hover = this.isSaucer() || this.timeMachineFlight || dragonAir;
+        const contactScale = giant ? giant.scale : this.isTank() ? TANK_SCALE : 1;
+        if (!this.isFighter() && !this.isSpider() && !hover && !this.isTank() && !giant && !timeMachine) this.tickNitro(1 / 60);
         const held = hover || this.isSpider() || (!timeMachine && this.nitro.active) || !this.keys.has('Space')
           ? this.keys : new Set([...this.keys].filter(key => key !== 'Space'));
-        const driveKeys = this.fuel.empty || dino && held.has('Space')
-          ? new Set([...held].filter(key => !(this.fuel.empty && NO_FUEL_KEYS.has(key)) && !(dino && key === 'Space')))
+        const driveKeys = this.fuel.empty || giant && held.has('Space')
+          ? new Set([...held].filter(key => !(this.fuel.empty && NO_FUEL_KEYS.has(key)) && !(giant && key === 'Space')))
           : held;
         const travelled = this.vehicle.distance;
         if (this.isFighter()) this.stepFighter(1 / 60, driveKeys);
         else if (this.isTank()) this.vehicle.driveTracks(1 / 60, driveKeys, this.car.maxSpeed, this.car.acceleration);
         else if (hover) {
           if (gridded) this.saucerPreviousAltitude = this.altitude;
+          else if (dragonAir) this.stepDragonFlight(1 / 60, driveKeys);
           else this.stepHover(1 / 60, driveKeys);
         }
         else if (this.isSpider()) {
@@ -2260,12 +2380,31 @@ export class GameEngine {
           this.modelPitch = this.spider.pitch;
         }
         else if (this.isWalker()) {
-          const legs = dino ? DINO_CHASSIS : resolveLoadout(this.mechLoadout).chassis;
+          const legs = giant ?? resolveLoadout(this.mechLoadout).chassis;
+          const jet = 'jet' in legs ? legs : null;
           const takeoff = dino && this.ground.dinoJump(1 / 60, this.keys.has('Space'),
             !this.fuel.empty && !gridded && this.hauler.hangAltitude == null && !this.hauler.towed);
+          const dragon = this.isDragon();
+          // the dragon: reared up it stands; a tail strike swings it a quarter turn (its own A/D wait)
+          const reared = dragon && now < this.dragonRearUntil;
+          const legKeys = reared ? new Set<string>()
+            : dragon && this.dragonTurn !== 0 ? new Set([...driveKeys].filter(key => key !== 'KeyA' && key !== 'KeyD')) : driveKeys;
           if (dino && this.ground.dinoInLeap) this.vehicle.leap(1 / 60, driveKeys, DINO_JUMP_SPEED, takeoff, this.ground.dinoLeapRemaining);
-          else this.vehicle.walk(1 / 60, driveKeys, legs.speed, legs.turnRate, legs.jet, legs.thrust, this.ground.airborne, dino ? 5.5 : 0);
-          if (!dino && driveKeys.has('Space')) {
+          else this.vehicle.walk(1 / 60, legKeys, legs.speed, legs.turnRate,
+            jet?.jet ?? 1, jet?.thrust ?? 0, this.ground.airborne, dino ? 5.5 : dragon ? 3.2 : giant ? 1.1 : 0);
+          if (dragon && this.dragonTurn !== 0) {
+            const rate = Math.PI / 2 / (0.55 * DRAGON_TAIL_MS / 1000) / 60;
+            const turn = Math.sign(this.dragonTurn) * Math.min(Math.abs(this.dragonTurn), rate);
+            this.vehicle.heading += turn;
+            this.dragonTurn -= turn;
+          }
+          // W from its feet: off on its run-up, quicker and longer strides, and up into the air
+          if (dragon && !reared && this.dragonTurn === 0 && !gridded && !this.fuel.empty && this.dragonFlight.startRun(legKeys)) {
+            this.ground.airborne = true;
+            this.saucerPreviousAltitude = this.altitude;
+            this.flightDrawAltitude = this.altitude;
+          }
+          if (!giant && driveKeys.has('Space')) {
             const forward = driveKeys.has('KeyW') && !driveKeys.has('KeyS');
             this.ground.jetLift(1 / 60, this.vehicle.boost, this.vehicle.jetUp, forward);
           }
@@ -2286,7 +2425,7 @@ export class GameEngine {
           const ground = this.map.groundAt(intended, this.altitude) ?? this.altitude;
           const nearGround = !this.ground.airborne || this.altitude - ground < 3.5;
           if (nearGround) {
-            const len = dino ? 8.15 * DINO_SCALE : this.car.length;
+            const len = giant ? giant.length : this.car.length;
             const se = Math.sin(this.vehicle.heading), ne = Math.cos(this.vehicle.heading);
             const from = offsetPosition(previous, -se * len * 0.2, -ne * len * 0.2) as [number, number];
             const to = offsetPosition(intended, se * len * 0.55, ne * len * 0.55) as [number, number];
@@ -2306,7 +2445,7 @@ export class GameEngine {
           }
         }
         // the mech on its jets: walls still stop it (over a roof they are below it), water does not
-        if (!this.ground.plunge && this.ground.airborne && this.isWalker()) {
+        if (!this.ground.plunge && this.ground.airborne && this.isWalker() && !dragonAir) {
           const building = this.collisions.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, this.altitude);
           if (building.stopped) { this.vehicle.position = building.position; this.vehicle.speed = 0; }
           else if (building.slid) this.vehicle.position = building.position;
@@ -2314,7 +2453,7 @@ export class GameEngine {
         // airborne: let the car fly into the river; water only stops surface driving
         if (!this.isFighter() && !this.isSpider() && !hover && !this.ground.plunge && !this.ground.airborne) {
           const clearance = this.isTank() ? Math.max(this.altitude, (this.map.groundAt(previous, this.altitude) ?? this.altitude) + TANK_STEP_HEIGHT)
-            : this.altitude + (dino ? DINO_STEP_HEIGHT : 0);
+            : this.altitude + (giant ? giant.step : 0);
           const building = this.collisions.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, clearance);
           // how hard the wall hit: the speed it took off our step (m/s); a head-on hit at speed
           // often comes back as a slide along the wall, so both cases are measured the same way
@@ -2364,13 +2503,14 @@ export class GameEngine {
         for (const bot of this.trafficBots) {
           if (this.ground.trainBlock(bot.controller, this.map.groundAt(bot.position) ?? this.altitude)) bot.position = [...bot.controller.position];
         }
-        if (dino) {
+        if (giant && !dragonAir) {
           this.ground.plantWheels(1 / 60, now, this.vehicle);
-          if (!gridded && !this.approachFrom && !this.mapInspecting() && !this.ground.plunge
+          // the dragon's feet crush what they come down on in the layer (its rig knows where they land)
+          if (dino && !gridded && !this.approachFrom && !this.mapInspecting() && !this.ground.plunge
             && this.hauler.hangAltitude == null && !this.hauler.towed) {
             const feet = this.dinoFeet.step(1 / 60, this.vehicle.position, this.vehicle.heading, this.altitude, this.ground.airborne, (point, radius) => {
               const terrain = this.map.groundAt(point, this.altitude);
-              const roof = this.collisions.supportAt(point, this.altitude + DINO_STEP_HEIGHT, radius);
+              const roof = this.collisions.supportAt(point, this.altitude + giant.step, radius);
               if (terrain == null) return roof;
               return roof == null ? terrain : Math.max(terrain, roof);
             });
@@ -2403,8 +2543,8 @@ export class GameEngine {
         this.flightDrawAltitude = previous.altitude + (this.altitude - previous.altitude) * blend;
         this.modelPitch = angle(previous.pitch, this.fighter.pitch);
         this.modelRoll = angle(previous.roll, this.fighter.roll);
-      } else if (this.isSaucer() || this.timeMachineFlight) this.flightDrawAltitude = this.saucerPreviousAltitude + (this.altitude - this.saucerPreviousAltitude) * blend;
-      else if (!this.isSpider() && !this.isDino()) this.ground.plantWheels(dt, now);
+      } else if (this.isSaucer() || this.timeMachineFlight || this.isDragon() && this.dragonFlight.aloft) this.flightDrawAltitude = this.saucerPreviousAltitude + (this.altitude - this.saucerPreviousAltitude) * blend;
+      else if (!this.isSpider() && !giantOf(this.car.id)) this.ground.plantWheels(dt, now);
       this.hauler.update(now);
       if (this.isSpider() && this.hauler.hangAltitude != null) {
         this.spider.reset();
@@ -2503,8 +2643,8 @@ export class GameEngine {
         center = offsetPosition(center, (Math.random() - 0.5) * 0.5 * k, (Math.random() - 0.5) * 0.5 * k) as [number, number];
         this.shake *= Math.exp(-dt * 5);
       } else this.shake = 0;
-      if (this.overview < 0.05 && this.isDino()) {
-        const rumble = this.combatLayer?.dinoRoarShake() ?? 0;
+      if (this.overview < 0.05 && (this.isDino() || this.isDragon())) {
+        const rumble = (this.isDragon() ? this.combatLayer?.dragonShake() : this.combatLayer?.dinoRoarShake()) ?? 0;
         if (rumble > 0) {
           const angle = bearingNow * Math.PI / 180;
           const sideways = rumble * 0.19 * Math.sin(now * 0.049);

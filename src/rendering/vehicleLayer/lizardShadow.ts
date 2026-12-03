@@ -65,7 +65,8 @@ export class LizardShadow {
       if (x || y || z) directions.push(new THREE.Vector3(x, y, z));
     }
     model.traverse(mesh => {
-      if (!(mesh instanceof THREE.Mesh) || !mesh.castShadow) return;
+      // an instanced mesh (the tank's track links) is one link at its own origin: leave it out
+      if (!(mesh instanceof THREE.Mesh) || mesh instanceof THREE.InstancedMesh || !mesh.castShadow) return;
       const geometry = mesh.geometry;
       geometry.computeBoundingBox();
       const dimensions = geometry.boundingBox?.getSize(new THREE.Vector3());

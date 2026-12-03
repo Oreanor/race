@@ -392,7 +392,8 @@ export class Combat {
       if (layer && !layer.isTargetAlive(bot.id)) return;
       const h = health.get(bot.id);
       out.push({ id: bot.id, name: bot.driver, hp: h?.hp ?? bot.car.maxHp, maxHp: h?.maxHp ?? bot.car.maxHp,
-        position: bot.position, color: TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length], ...meterAnchor(bot.car.id, h?.altitude) });
+        position: bot.position, color: bot.id === 'wanted' ? MISSION_COLORS.bounty.main : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length],
+        ...meterAnchor(bot.car.id, h?.altitude) });
     });
     for (const e of layer?.extraHealth() ?? []) {
       if (e.id.includes(':k') && e.hp >= e.maxHp) continue; // a parked car shows no meter until it is hit

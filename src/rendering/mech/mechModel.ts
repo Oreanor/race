@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { solveTwoBone, type V3 } from '@/game/mech/legIK';
 import {
-  BEAST_PANEL, BEAST_TRIM, DINO_CHASSIS, DINO_SCALE, TANK_SCALE, TANK_WIDTH, resolveLoadout, standHeight,
+  BEAST_PANEL, BEAST_TRIM, DINO_CHASSIS, DINO_SCALE, resolveLoadout, standHeight,
   type ArmsPart, type CabinPart, type ChassisPart, type MechBuild, type MechLoadout, type ShouldersPart,
 } from '@/game/mech/MechSpec';
 import { cityHaze } from '../cityHaze.ts';
@@ -18,7 +18,7 @@ import { setEyeBeams } from '../effects/eyeHeadlights.ts';
  * the root sits on the ground under the body's middle. A walking tank: broad, low, heavy.
  */
 
-type Mats = ReturnType<typeof makeMaterials>;
+export type Mats = ReturnType<typeof makeMaterials>;
 
 function hazardTexture() {
   if (typeof document === 'undefined') return null;
@@ -40,7 +40,7 @@ function hazardTexture() {
 }
 
 /** The materials: every armour plate in the one paint (the plates differ only in their pattern). */
-function makeMaterials(paint: string, accent?: string) {
+export function makeMaterials(paint: string, accent?: string) {
   const mats = materialSet(paint);
   if (accent) mats.panel.color.set(accent);
   // all the paint's plates draw as the hull's material, their own plate sizes per vertex
@@ -69,6 +69,8 @@ function materialSet(paint: string) {
     red: armorMaterial(paint, { panel: 1, hatches: 0, wear: 0.3, detail: 0.5 }),
     glass: phong('#c98b35', { emissive: new THREE.Color('#4a2a08'), shininess: 140, specular: new THREE.Color('#fff4dc') }),
     hazard: phong('#ffffff', { map: hazardTexture() }),
+    orange: phong('#e5761c', { shininess: 60 }),
+    warhead: phong('#e2261b', { emissive: new THREE.Color('#5a0a04'), shininess: 90 }),
     lamp: new THREE.MeshBasicMaterial({ color: '#ffe2a0' }),
     // the visor: lit from inside, brighter than white so the glow (bloom) takes it
     visor: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.22, 0.12) }),
@@ -76,26 +78,12 @@ function materialSet(paint: string) {
   };
 }
 
-/** A box with rounded-off edges: armour that looks cast and machined, not folded card. */
+/** An armour block: chamfered edges and flat faces (the beasts' and the tank's style), `r` the old rounding's size. */
 export function plate(w: number, h: number, d: number, r: number) {
-  r = Math.min(r, w / 2 - 0.01, h / 2 - 0.01, d / 2 - 0.01);
-  const x = w / 2 - r, y = h / 2 - r;
-  const shape = new THREE.Shape();
-  // the outline's own corners rounded too (seen from the front)
-  const k = Math.min(r * 0.8, x * 0.5, y * 0.5);
-  shape.moveTo(-x + k, -y);
-  shape.lineTo(x - k, -y); shape.quadraticCurveTo(x, -y, x, -y + k);
-  shape.lineTo(x, y - k); shape.quadraticCurveTo(x, y, x - k, y);
-  shape.lineTo(-x + k, y); shape.quadraticCurveTo(-x, y, -x, y - k);
-  shape.lineTo(-x, -y + k); shape.quadraticCurveTo(-x, -y, -x + k, -y);
-  const depth = d - 2 * r;
-  const geometry = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: r, bevelSize: r, bevelSegments: 5, curveSegments: 6 });
-  geometry.translate(0, 0, -depth / 2);
-  // the rounded edges shade smooth (their steps are under the crease angle), the faces stay flat
-  return toCreasedNormals(geometry, Math.PI / 4.5);
+  return facet(w, h, d, Math.max(0.03, r * 1.5));
 }
 
-function mesh(geometry: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0) {
+export function mesh(geometry: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0) {
   const m = new THREE.Mesh(geometry, material);
   m.position.set(x, y, z);
   return m;
@@ -105,14 +93,14 @@ function mesh(geometry: THREE.BufferGeometry, material: THREE.Material, x = 0, y
 const round = (sides: number) => Math.max(8, Math.round(sides * 1.75));
 
 /** A cylinder lying along x (a joint's axle). */
-function axle(r: number, length: number, material: THREE.Material, x = 0, y = 0, z = 0, sides = 16) {
+export function axle(r: number, length: number, material: THREE.Material, x = 0, y = 0, z = 0, sides = 16) {
   const m = mesh(new THREE.CylinderGeometry(r, r, length, round(sides)), material, x, y, z);
   m.rotation.z = Math.PI / 2;
   return m;
 }
 
 /** A cylinder lying along z (a barrel), its near end at `z`. */
-function barrel(r: number, length: number, material: THREE.Material, x: number, y: number, z: number, sides = 16) {
+export function barrel(r: number, length: number, material: THREE.Material, x: number, y: number, z: number, sides = 16) {
   const m = mesh(new THREE.CylinderGeometry(r, r, length, round(sides)), material, x, y, z + length / 2);
   m.rotation.x = Math.PI / 2;
   return m;
@@ -155,7 +143,7 @@ export type LegParts = { thigh: THREE.Group; shin: THREE.Group; foot: THREE.Grou
  * (flames, lamp beams: `beacon`) and everything that is not a mesh (mounts, muzzles, the
  * jets' pivots, the parts hung below) stay as they are.
  */
-function bake(group: THREE.Object3D) {
+export function bake(group: THREE.Object3D) {
   const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
   for (const child of [...group.children]) {
     if (!(child instanceof THREE.Mesh) || child.userData.beacon || child.children.length || Array.isArray(child.material)) continue;
@@ -315,6 +303,7 @@ function buildChassis(part: ChassisPart, mats: Mats, jetPack = true) {
     }
     foot.add(mesh(plate(part.footWidth * 0.7, 0.4, part.footLength * 0.32, 0.12), mats.dark, 0, sole + 0.2, -part.footLength * 0.36));
     foot.add(mesh(plate(part.footWidth * 0.9, 0.08, part.footLength * 0.95, 0.03), mats.rubber, 0, sole + 0.04, 0.02));
+    foot.add(mesh(facet(0.5, 0.1, 0.06, 0.02), mats.orange, 0, sole + 0.5, part.footLength * 0.38));
     return { thigh, shin, foot };
   });
   return { pelvis, legs, mount, jets };
@@ -351,6 +340,9 @@ function buildCabin(part: CabinPart, mats: Mats) {
   }
   // the roof: a hatch with a hand wheel, a sensor dome, two whip antennas
   cabin.add(mesh(plate(1.1, 0.24, 0.9, 0.08), mats.dark, 0, 1.68, -0.6));
+  // an orange grab handle over the brow
+  for (const side of [-1, 1]) cabin.add(mesh(facet(0.1, 0.22, 0.1, 0.02), mats.orange, side * 0.42, 1.72, 0.55));
+  cabin.add(mesh(facet(0.94, 0.1, 0.1, 0.02), mats.orange, 0, 1.84, 0.55));
   cabin.add(mesh(new THREE.TorusGeometry(0.2, 0.035, 6, 18).rotateX(Math.PI / 2), mats.steel, 0, 1.83, -0.6));
   cabin.add(mesh(new THREE.SphereGeometry(0.22, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), mats.glass, 0.75, 1.6, -0.2));
   cabin.add(mesh(new THREE.CylinderGeometry(0.02, 0.035, 2.0, 6), mats.joint, -0.65, 2.55, -0.9));
@@ -364,6 +356,8 @@ function buildCabin(part: CabinPart, mats: Mats) {
     beam.position.set(side * 1.0, 0.42, 2.02);
     beam.rotation.order = 'YXZ';
     beam.rotation.set(0.3, side * 0.22, 0);
+    // as wide as the light it casts on the ground (the shader's cone: ~24° across, ~20° up and down)
+    beam.scale.set(2.74, 2.24, 1);
     cabin.add(beam);
     return beam;
   });
@@ -398,6 +392,7 @@ function buildArm(part: ArmsPart, mats: Mats, side: number) {
   arm.add(mesh(plate(0.85, 0.78, 1.2, 0.14), mats.dark, x, -0.12, 1.2));
   const gunZ = 1.8;
   arm.add(barrel(0.27, 0.6, mats.joint, x, -0.12, gunZ - 0.05, 20));
+  arm.add(barrel(0.34, 0.16, mats.orange, x, -0.12, gunZ - 0.38, 8));
   // the cooling jacket: rings down the barrel
   arm.add(barrel(0.15, part.barrel, mats.joint, x, -0.12, gunZ, 16));
   for (let i = 0; i < 5; i++) arm.add(barrel(0.2, 0.06, mats.dark, x, -0.12, gunZ + 0.15 + i * (part.barrel - 0.5) / 5, 16));
@@ -467,7 +462,7 @@ export function replaceArms(model: MechModel, part: ArmsPart) {
 
 // ---- shoulders: the secondary weapon, a pair of rocket pods -------------------------
 
-function buildPod(part: ShouldersPart, mats: Mats, side: number) {
+export function buildPod(part: ShouldersPart, mats: Mats, side: number) {
   const pod = new THREE.Group();
   pod.name = side > 0 ? 'mech-pod-left' : 'mech-pod-right';
   const [rows, cols] = part.tubes;
@@ -490,6 +485,10 @@ function buildPod(part: ShouldersPart, mats: Mats, side: number) {
     const muzzle = new THREE.Object3D();
     muzzle.name = 'muzzle-rocket';
     muzzle.position.set(x, y, d / 2 + 0.1);
+    // the loaded rocket's red warhead in the tube: gone when it is fired, back once reloaded
+    const head = mesh(new THREE.ConeGeometry(0.12, 0.24, 8).rotateX(Math.PI / 2), mats.warhead, 0, 0, -0.08);
+    muzzle.add(head);
+    muzzle.userData.warhead = head;
     pod.add(muzzle);
     muzzles.push(muzzle);
   }
@@ -558,99 +557,15 @@ export function standPose(model: MechModel) {
   });
 }
 
-function buildTracks(root: THREE.Group, mats: Mats) {
-  const pelvis = new THREE.Group();
-  const mount = new THREE.Group();
-  const trackSpan = 2.02;
-  // Side elevation from the bottom rear. The front climbs into a high shoulder,
-  // with a shorter angled return dropping from the rear to the ground.
-  const outline = [
-    [0.15, -2.52], [0.15, 2.63], [0.76, 3.24], [2.88, 1.07], [2.62, -1.84], [0.76, -3.05],
-  ].map(([y, z]) => new THREE.Vector3(0, y, z));
-  const path = new THREE.CurvePath<THREE.Vector3>();
-  for (let i = 0; i < outline.length; i++) {
-    const previous = outline[(i + outline.length - 1) % outline.length];
-    const a = outline[i], b = outline[(i + 1) % outline.length];
-    const before = a.clone().lerp(previous, 0.28 / a.distanceTo(previous));
-    const after = a.clone().lerp(b, 0.28 / a.distanceTo(b));
-    const end = b.clone().lerp(a, 0.28 / a.distanceTo(b));
-    path.add(new THREE.QuadraticBezierCurve3(before, a, after));
-    path.add(new THREE.LineCurve3(after, end));
-  }
-  const loop = path.getLength();
-  const count = Math.round(loop / 0.26);
-  const shoes = new THREE.BoxGeometry(1.15, 0.24, 0.246);
-  const head = new THREE.Object3D();
-  const at = new THREE.Vector3(), ahead = new THREE.Vector3(), behind = new THREE.Vector3();
-  const skirtShape = new THREE.Shape();
-  skirtShape.moveTo(-2.18, 0.49);
-  skirtShape.lineTo(2.53, 0.49);
-  skirtShape.lineTo(2.82, 0.76);
-  skirtShape.lineTo(1.03, 2.49);
-  skirtShape.lineTo(-1.63, 2.29);
-  skirtShape.lineTo(-2.61, 0.78);
-  skirtShape.closePath();
-  const skirtGeometry = new THREE.ExtrudeGeometry(skirtShape, { depth: 0.2, bevelEnabled: true, bevelSize: 0.055, bevelThickness: 0.045, bevelSegments: 1 })
-    .translate(0, 0, -0.10).rotateY(-Math.PI / 2);
-  const tread = [1, -1].map(side => {
-    const band = new THREE.InstancedMesh(shoes, mats.joint, count);
-    band.frustumCulled = false;
-    band.castShadow = band.receiveShadow = true;
-    band.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    root.add(band);
-    const wheels = [[0.84, -2.28, 0.58], [0.82, -1.23, 0.60], [0.82, -0.06, 0.60], [0.82, 1.13, 0.60],
-      [0.76, 2.41, 0.53], [2.01, -1.51, 0.44], [2.20, 0.93, 0.46]];
-    for (const [y, z, radius] of wheels) {
-      const wheel = axle(radius, 0.86, mats.rubber, side * trackSpan, y, z, 12);
-      const hub = axle(radius * 0.56, 0.18, mats.steel, side * (trackSpan + 0.47), y, z, 10);
-      root.add(wheel, hub);
-    }
-    root.add(mesh(skirtGeometry, mats.armor, side * (trackSpan + 0.54)));
-    for (const [y, z] of [[0.67, -2.12], [0.67, -1.24], [0.67, -0.33], [0.67, 0.59], [0.67, 1.48],
-      [0.67, 2.38], [1.18, 2.18], [1.81, 1.52], [2.24, 0.89], [2.14, -0.44], [1.99, -1.42], [1.34, -1.90]]) {
-      root.add(axle(0.064, 0.08, mats.joint, side * (trackSpan + 0.66), y, z, 5));
-    }
-    return { side, band, offset: 0 };
-  });
-  root.add(mesh(plate(3.2, 1.45, 5.45, 0.20), mats.dark, 0, 1.23, 0));
-  const glacis = mesh(plate(3.1, 0.64, 3.1, 0.16), mats.armor, 0, 1.85, 1.40);
-  glacis.rotation.x = 0.42;
-  root.add(glacis, mesh(plate(3.21, 0.6, 3.8, 0.11), mats.armor, 0, 2.38, -0.9));
-  root.add(axle(1.36, 0.34, mats.joint, 0, 2.82, -0.22).rotateZ(Math.PI / 2));
-  root.add(mesh(plate(2.6, 0.44, 0.4, 0.08), mats.armor, 0, 0.97, 2.86));
-  for (const side of [1, -1]) root.add(mesh(plate(0.3, 0.13, 0.16, 0.02), mats.lamp, side * 0.96, 1.15, 3.06));
-  pelvis.position.y = 2.92;
-  mount.position.z = -0.18;
-  pelvis.add(mount);
-  const advance = (forward: number, yaw: number) => {
-    for (const state of tread) {
-      const { side, band } = state;
-      state.offset = ((state.offset - forward - side * yaw * trackSpan) % loop + loop) % loop;
-      for (let i = 0; i < count; i++) {
-        const t = (i / count + state.offset / loop) % 1;
-        at.copy(path.getPoint(t));
-        ahead.copy(path.getPoint((t + 0.001) % 1));
-        behind.copy(path.getPoint((t + 0.999) % 1));
-        head.position.set(side * trackSpan, at.y, at.z);
-        head.rotation.x = Math.atan2(behind.y - ahead.y, ahead.z - behind.z);
-        head.updateMatrix();
-        band.setMatrixAt(i, head.matrix);
-      }
-      band.instanceMatrix.needsUpdate = true;
-    }
-  };
-  advance(0, 0);
-  return { pelvis, mount, legs: [], jets: [], tracks: { advance } };
-}
-
-/** Build the mech or fit its weapons and turret to a tracked chassis. */
-export function buildMech(loadout?: Partial<MechLoadout>, tracked = false, accent?: string): MechModel {
+/** Build the walking mech from its loadout (the tank is built in tankModel). */
+export function buildMech(loadout?: Partial<MechLoadout>, accent?: string): MechModel {
   const build = resolveLoadout(loadout);
   const mats = makeMaterials(build.paint, accent);
+  // even, mirrored panels, as on the tank and the dinosaur
+  for (const plating of [mats.armor, mats.panel, mats.dark, mats.red]) symmetricPlating(plating);
   const root = new THREE.Group();
   root.name = 'car-model';
-  const trackedChassis = tracked ? buildTracks(root, mats) : null;
-  const chassis = trackedChassis ?? buildChassis(build.chassis, mats);
+  const chassis = buildChassis(build.chassis, mats);
   root.add(chassis.pelvis);
   for (const leg of chassis.legs) root.add(leg.thigh, leg.shin, leg.foot);
   const cabin = buildCabin(build.cabin, mats);
@@ -680,11 +595,10 @@ export function buildMech(loadout?: Partial<MechLoadout>, tracked = false, accen
     jets: chassis.jets,
     beams: cabin.beams,
     mats,
-    tracks: trackedChassis?.tracks,
   };
-  if (tracked) root.scale.setScalar(TANK_SCALE);
-  else standPose(model);
-  root.userData.width = tracked ? TANK_WIDTH : build.chassis.hipWidth + build.chassis.footWidth;
+  root.traverse(part => { if (part instanceof THREE.Mesh && !part.userData.beacon) part.castShadow = true; });
+  standPose(model);
+  root.userData.width = build.chassis.hipWidth + build.chassis.footWidth;
   return model;
 }
 
@@ -807,10 +721,10 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
     const nose = new THREE.ConeGeometry(0.11, 0.18, 8).rotateX(Math.PI / 2);
     const tubes: THREE.Object3D[] = [];
     for (const y of [0.53, 0.17]) for (const x of [-0.27, 0, 0.27]) {
-      put(pod, nose, warhead, x, y, 0.96);
       const tube = new THREE.Object3D();
       tube.name = 'dino-rocket-tube';
       tube.position.set(x, y, 1.08);
+      tube.userData.warhead = put(tube, nose, warhead, 0, 0, -0.12);
       pod.add(tube);
       tubes.push(tube);
     }
@@ -893,7 +807,8 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
     const beam = headlampBeam(6);
     beam.name = 'dino-eye-headlight';
     beam.rotation.x = 0.47;
-    beam.scale.set(0.65, 0.65, 1.3);
+    // as wide as the light it casts on the ground (the shader's cone: ~24° across, ~20° up and down)
+    beam.scale.set(3.56, 2.9, 1.3);
     eyeMuzzle.add(beam);
     eyeLamps.push(beam);
     F(skull, mats.panel, 0.06, 0.3, 0.55, side * (headAt(0.15).half + 0.01), 0.18, 0.15, 0.03);
@@ -1011,7 +926,7 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
 }
 
 /** left, right, left, right…: a salvo alternates the pods */
-function interleave<T>(a: T[], b: T[]) {
+export function interleave<T>(a: T[], b: T[]) {
   const out: T[] = [];
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     if (a[i]) out.push(a[i]);

@@ -1,13 +1,18 @@
 import { eastNorth, metersBetween } from '../meters.ts';
 import { Spider, LIZARD_ID, SPIDER_ID, SPIDER_WALL_STANDOFF, type LizardWallGrip } from '../Spider.ts';
-import { DINO_CHASSIS, DINO_GROWTH, DINO_ID, TANK_ID } from '../mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ID, DRAGON_SCALE, DRAGON_SPEED, DRAGON_STEP_HEIGHT, TANK_ID } from '../mech/MechSpec.ts';
 import { DinoFootContacts } from '../mech/DinoFootContacts.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
 import { trafficBotKeys, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 
-export const isCityRaider = (car: string) => car === SPIDER_ID || car === LIZARD_ID || car === DINO_ID;
-export type CityShot = { point: Position; altitude: number; seq: number; victim?: string; kind?: 'eyes' };
-export type CityPose = { altitude: number; pitch: number; shot?: CityShot; grip?: LizardWallGrip; web?: Pick<CityShot, 'point' | 'altitude'> };
+export const isCityRaider = (car: string) => car === SPIDER_ID || car === LIZARD_ID || car === DINO_ID || car === DRAGON_ID;
+export type CityShot = { point: Position; altitude: number; seq: number; victim?: string; kind?: 'eyes' | 'bite' };
+/** `arrival`: how far a dragon is through its drop out of the portal (0…1); `portal`: where the portal hangs. */
+export type CityPose = { altitude: number; pitch: number; shot?: CityShot; grip?: LizardWallGrip; web?: Pick<CityShot, 'point' | 'altitude'>;
+  arrival?: number; portal?: { position: Position; altitude: number } };
+/** Of a dragon's drop: the portal opens until this share of DRAGON_ARRIVAL_MS, the dragon lands at DRAGON_LANDS. */
+export const DRAGON_PORTAL_OPEN = 0.17;
+export const DRAGON_LANDS = 0.8;
 export type CityThreat = { id: string; position: Position; altitude: number; player?: boolean };
 type Wall = { point: Position; altitude: number; normal: readonly [number, number, number] };
 export type CityWorld = {
@@ -17,6 +22,7 @@ export type CityWorld = {
   breakProps: (from: Position, to: Position, altitude: number) => void;
 };
 const ahead = (p: Position, angle: number, m: number) => offsetPosition(p, Math.sin(angle) * m, Math.cos(angle) * m);
+const unit = (v: number) => Math.max(0, Math.min(1, v));
 
 export class CityPatrol {
   pose: CityPose;
@@ -34,9 +40,16 @@ export class CityPatrol {
   private nextWarningAt = 0;
   private clearRoute = false;
   private attacker: { id: string; until: number } | null = null;
+  private dragon: boolean;
+  private arrival: { start: number; ground: number; height: number } | null = null;
 
-  constructor(private bot: TrafficBot, altitude: number, private invasion = false) {
+  constructor(private bot: TrafficBot, altitude: number, private invasion = false, drop?: { start: number; height: number }) {
     this.pose = { altitude, pitch: 0 };
+    this.dragon = bot.car.id === DRAGON_ID;
+    if (drop) {
+      this.arrival = { start: drop.start, ground: altitude, height: drop.height };
+      this.pose = { altitude: altitude + drop.height, pitch: 0, arrival: 0, portal: { position: [...bot.position], altitude: altitude + drop.height } };
+    }
     this.spider = bot.car.id === SPIDER_ID || bot.car.id === LIZARD_ID ? new Spider() : null;
     this.feet = bot.car.id === DINO_ID ? new DinoFootContacts() : null;
   }
@@ -72,9 +85,21 @@ export class CityPatrol {
 
   step(dt: number, now: number, network: TrafficRoadNetwork, world: CityWorld,
     enemies: readonly CityThreat[], threat: (id: string) => CityThreat | undefined = () => undefined, civilians: readonly CityThreat[] = []) {
-    const { bot, spider, feet } = this;
+    const { bot, spider, feet, dragon } = this;
     const body = bot.controller;
     const before = body.position;
+    // out of the portal: it opens, the dragon comes down through it reared up (about half as fast as a fall) and lands; nothing else meanwhile
+    if (this.arrival) {
+      const { start, ground, height } = this.arrival;
+      const t = Math.max(0, (now - start) / DRAGON_ARRIVAL_MS);
+      const fall = unit((t - DRAGON_PORTAL_OPEN) / (DRAGON_LANDS - DRAGON_PORTAL_OPEN));
+      this.pose.altitude = ground + height * (1 - fall * fall);
+      this.pose.arrival = Math.min(1, t);
+      body.speed = 0;
+      if (t >= 1) { this.arrival = null; this.pose.portal = undefined; this.fireAt = now + 1200; }
+      return {};
+    }
+    const giant = feet != null || dragon;
     const raider = isCityRaider(bot.car.id);
     const retaliation = this.attacker && now < this.attacker.until ? threat(this.attacker.id) : undefined;
     if (spider?.climbing === false && now >= Math.max(this.lookAt, this.retreatUntil) && !this.climb && !this.webPull) {
@@ -119,14 +144,14 @@ export class CityPatrol {
     }
     let enemy = retaliation;
     if (!enemy) {
-      let distance = this.invasion ? 215 : 160;
+      let distance = dragon ? 420 : this.invasion ? 215 : 160;
       for (const target of enemies) {
         const d = metersBetween(before, target.position);
         if (d < distance) { enemy = target; distance = d; }
       }
     }
     const player = this.invasion ? threat('player') : undefined;
-    if (!enemy && player && metersBetween(before, player.position) < (!raider ? 440 : feet ? 230 : 140)) enemy = player;
+    if (!enemy && player && metersBetween(before, player.position) < (!raider ? 440 : dragon ? 520 : feet ? 230 : 140)) enemy = player;
     let keys: Set<string>;
     if (enemy && now >= this.routeSightAt) {
       this.routeSightAt = now + 320;
@@ -155,8 +180,8 @@ export class CityPatrol {
         keys = new Set(['KeyS']);
       }
     } else if (spider && now < this.retreatUntil) keys = new Set(['KeyS']);
-    else keys = enemy && this.clearRoute && metersBetween(before, enemy.position) < 115
-      ? this.keysToward(enemy.position, 19) : trafficBotKeys(bot, network);
+    else keys = enemy && (dragon || this.clearRoute) && metersBetween(before, enemy.position) < (dragon ? 600 : 115)
+      ? this.keysToward(enemy.position, dragon ? 9 * DRAGON_SCALE : 19) : trafficBotKeys(bot, network);
 
     if (spider) {
       const previousAltitude = this.pose.altitude;
@@ -175,13 +200,20 @@ export class CityPatrol {
       }
     } else {
       if (bot.car.id === TANK_ID) body.driveTracks(dt, keys, 8, bot.car.acceleration);
+      else if (dragon) body.walk(dt, keys, DRAGON_SPEED, 0.45, 1, 0, false, 1.1);
       else body.walk(dt, keys, feet ? DINO_CHASSIS.speed : 5, 1.15, 1, 0, false, 4);
-      const wall = metersBetween(before, body.position) > 0.03 ? world.wall(before, body.position, this.pose.altitude + (feet ? 3 : 0.8)) : null;
+      const wall = metersBetween(before, body.position) > 0.03
+        ? world.wall(before, body.position, this.pose.altitude + (dragon ? DRAGON_STEP_HEIGHT : feet ? 3 : 0.8)) : null;
       const ground = world.ground(body.position, this.pose.altitude);
       if (wall || ground == null) {
         body.position = before;
         body.speed = 0;
         bot.routeIndex = bot.route.length;
+      } else if (dragon) {
+        // it walks over the houses: onto any roof within a step, eased so the body does not jump
+        const roof = world.roof(body.position);
+        const floor = roof != null && roof - this.pose.altitude < DRAGON_STEP_HEIGHT ? Math.max(ground, roof) : ground;
+        this.pose.altitude += (floor - this.pose.altitude) * Math.min(1, dt * 2.5);
       } else this.pose.altitude = ground;
     }
     bot.position = body.position;
@@ -195,13 +227,13 @@ export class CityPatrol {
     }
     let hit: CityThreat | undefined;
     if (now >= this.fireAt) {
-      this.fireAt = now + (feet ? 490 : this.invasion ? 550 + bot.routeSeed % 180 : 850);
-      const muzzle = this.pose.altitude + (feet ? 26 * DINO_GROWTH : 2.1);
+      this.fireAt = now + (dragon ? 700 : feet ? 490 : this.invasion ? 550 + bot.routeSeed % 180 : 850);
+      const muzzle = this.pose.altitude + (dragon ? 9 * DRAGON_SCALE : feet ? 26 * DINO_GROWTH : 2.1);
       let civilian: CityThreat | undefined;
-      let civilianRange = feet ? 180 : 92;
+      let civilianRange = dragon ? 300 : feet ? 180 : 92;
       if (raider) for (const car of civilians) {
         const distance = metersBetween(body.position, car.position);
-        if (distance <= (feet ? 9 : 3) || distance >= civilianRange
+        if (distance <= (giant ? 9 : 3) || distance >= civilianRange
           || world.wall(body.position, car.position, muzzle, car.altitude)) continue;
         civilian = car;
         civilianRange = distance;
@@ -209,22 +241,25 @@ export class CityPatrol {
       const nearbyPlayer = !enemy && raider && now >= this.nextWarningAt ? threat('player') : undefined;
       const priority = enemy ?? (nearbyPlayer && metersBetween(body.position, nearbyPlayer.position) < 37 ? nearbyPlayer : undefined);
       const priorityRange = priority ? metersBetween(body.position, priority.position) : Infinity;
-      const cover = priority && priorityRange < (feet ? 210 : 130) ? world.wall(body.position, priority.position, muzzle, priority.altitude) : null;
-      const mark = priority && priorityRange < (feet ? 210 : 130) && (!cover || metersBetween(cover.point, priority.position) < 2)
+      const reach = dragon ? 330 : feet ? 210 : 130;
+      const cover = priority && priorityRange < reach && !dragon ? world.wall(body.position, priority.position, muzzle, priority.altitude) : null;
+      const mark = priority && priorityRange < reach && (!cover || metersBetween(cover.point, priority.position) < 2)
         ? priority : civilian;
       if (mark) {
         const eyes = feet && (this.eyeShot || metersBetween(body.position, mark.position) > 140);
         if (feet) this.eyeShot = !this.eyeShot;
         const miss = this.invasion && mark.player && ((Math.floor(now) + bot.routeSeed) % 11 < 4);
         const point = miss ? offsetPosition(mark.position, 5, -4) : mark.position;
+        // the dragon bites what its necks reach, and breathes fire at the rest
+        const bite = dragon && metersBetween(body.position, mark.position) < 13 * DRAGON_SCALE;
         this.pose.shot = { point, altitude: mark.altitude, seq: Math.floor(now), victim: !miss && mark.player ? mark.id : undefined,
-          kind: eyes ? 'eyes' : undefined };
+          kind: eyes ? 'eyes' : bite ? 'bite' : undefined };
         if (!miss) hit = mark;
         if (!enemy) this.nextWarningAt = now + 4300;
       } else if (raider) {
-        const range = feet ? 58 * DINO_GROWTH : 55;
+        const range = dragon ? 250 : feet ? 58 * DINO_GROWTH : 55;
         const facade = this.findWall(world, muzzle, range) ?? this.findWall(world, this.pose.altitude + 1.8, range);
-        const point = facade?.point ?? (feet ? ahead(body.position, body.heading, 26 * DINO_GROWTH) : null);
+        const point = facade?.point ?? (dragon ? ahead(body.position, body.heading, 18 * DRAGON_SCALE) : feet ? ahead(body.position, body.heading, 26 * DINO_GROWTH) : null);
         if (point) this.pose.shot = { point, altitude: facade?.altitude ?? (world.ground(point, this.pose.altitude) ?? this.pose.altitude) + 0.3, seq: Math.floor(now) };
       }
     }
@@ -234,5 +269,7 @@ export class CityPatrol {
 
 export function cityDamage(id: string, kind?: CityShot['kind']) {
   if (kind === 'eyes') return 120;
+  if (kind === 'bite') return 900;
+  if (id === DRAGON_ID) return 150;
   return id === DINO_ID ? 70 : id === TANK_ID ? 75 : id === LIZARD_ID ? 44 : id === SPIDER_ID ? 32 : 48;
 }

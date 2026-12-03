@@ -5,7 +5,7 @@ import { t } from '@/i18n';
 import { isVintageTrain } from '@/rendering/TrainsLayer';
 import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
-import { DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_SCALE, DINO_STEP_HEIGHT, TANK_ID, TANK_STEP_HEIGHT, TANK_TRACK_HALF } from './mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, giantOf, TANK_ID, TANK_STEP_HEIGHT, TANK_TRACK_HALF } from './mech/MechSpec.ts';
 
 /** What this part reads and drives in the game. */
 export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
@@ -93,7 +93,8 @@ export class Ground {
 
   plantWheels(dt: number, now = performance.now(), pose: { position: Position; heading: number } = this.game.renderVehicle) {
     const tank = this.game.car.id === TANK_ID;
-    const dino = this.game.car.id === DINO_ID;
+    const giant = giantOf(this.game.car.id);
+    const dino = giant != null;
     const settle = (current: number, target: number) => {
       const gap = target - current;
       const rate = 14 + Math.min(22, Math.abs(gap) * 8);
@@ -110,9 +111,9 @@ export class Ground {
       const rightEast = Math.cos(heading);
       const rightNorth = -Math.sin(heading);
       // Two overlapping discs cover the heel and toe of each broad sole.
-      const soleRadius = DINO_CHASSIS.footWidth * DINO_SCALE * 0.45;
-      const reach = dino ? DINO_CHASSIS.footLength * DINO_SCALE * 0.5 - soleRadius : this.game.car.length * 0.38;
-      const track = dino ? DINO_CHASSIS.hipWidth * DINO_SCALE * 0.5 : tank ? TANK_TRACK_HALF : 0.85;
+      const soleRadius = giant?.soleRadius ?? 0;
+      const reach = giant ? giant.reach : this.game.car.length * 0.38;
+      const track = giant ? giant.track : tank ? TANK_TRACK_HALF : 0.85;
       let dinoRoof: number | null = null;
       // terrain and roofs both support the car; clear a building only above its skin
       const sample = (along: number, side: number) => {
@@ -123,7 +124,7 @@ export class Ground {
         // its wheels is a wall it is touching — long cars' bumpers reach past the wall
         // test, and taking that roof as ground used to lift them onto houses like a ramp
         const limit = tank ? Math.max(this.game.altitude + 0.05, (terrain ?? this.game.altitude) + TANK_STEP_HEIGHT)
-          : this.game.altitude + (dino && !this.airborne ? DINO_STEP_HEIGHT : 0.6);
+          : this.game.altitude + (giant && !this.airborne ? giant.step : 0.6);
         const top = this.game.collisions.supportAt(at, dino ? limit : Infinity, dino && side !== 0 ? soleRadius : 0);
         const roof = top != null && top <= limit ? top : null;
         if (dino && roof != null) dinoRoof = Math.max(dinoRoof ?? -Infinity, roof);
@@ -206,7 +207,7 @@ export class Ground {
       this.game.modelRoll = settle(this.game.modelRoll, 0);
       if (this.game.altitude <= ground && (!dino || this.climb <= 0)) {
         // touchdown: a thump as hard as the fall (climb is the vertical speed, m/s)
-        if (this.game.isMech() || this.game.car.id === DINO_ID) this.game.mechTouchdown(-this.climb);
+        if (this.game.isMech() || dino) this.game.mechTouchdown(-this.climb);
         else if (this.climb < -2) this.game.audio.land(-this.climb / 14);
         this.game.altitude = ground;
         this.airborne = false;

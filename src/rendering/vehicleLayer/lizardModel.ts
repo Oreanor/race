@@ -149,37 +149,22 @@ export function buildLizard(_paint?: string, _accent?: string) {
     block(socket, mats.pupil, 0.06, 0.3, 0.09, side * 0.1, -0.01, 0.06, 0.02);
     const beam = headlampBeam(6);
     beam.name = 'lizard-eye-headlight';
-    beam.position.set(side * headAt(1.05).half, 0.2, 1.3);
+    // the beam leaves the front edge of the eye, at its height (the head carries it, so it turns with the head)
+    beam.position.set(side * (headAt(1.05).half + 0.05), 0.3, 1.39);
     beam.rotation.x = 0.24;
-    beam.scale.set(0.85, 0.85, 1.5);
+    // as wide as the light it casts on the ground (the shader's cone: ~24° across, ~20° up and down)
+    beam.scale.set(4.1, 3.36, 1.5);
     head.add(beam);
     return beam;
   };
   const eyeLamps: [ReturnType<typeof headlampBeam>, ReturnType<typeof headlampBeam>] = [makeEye(-1), makeEye(1)];
 
-  // ── rocket pod on a turret: dark mount and trunnion, grey box, yellow chevrons, red noses
-  const launcher = joint(hull, 'lizard-launcher', 0.15, 3.6);
-  block(launcher, mats.joint, 1.3, 0.66, 1.3, 0, 0.33, -0.16, 0.22);
-  place(launcher, toCreasedNormals(new THREE.CylinderGeometry(0.42, 0.42, 2.0, 8).rotateZ(Math.PI / 2), Math.PI / 7), mats.dark, 0, 1.05, -0.16);
-  const pod = joint(launcher, 'lizard-rocket-pod', 0, 1.05);
-  block(pod, mats.armor, 2.5, 1.7, 2.9, 0, 0, 0, 0.34);
-  block(pod, mats.dark, 2.18, 1.4, 0.3, 0, 0, 1.38, 0.14);
-  block(pod, mats.panel, 1.3, 0.1, 1.1, 0, 0.87, -0.5, 0.05);
-  vents(pod, 0.94, -0.5, 0.85, 3, 0.22);
-  for (const side of [-1, 1]) for (const z of [-0.05, 0.45]) {
-    decal(pod, mats.stripe, side, 1.25, 0.05, z, 0.8, 0.26).rotation.x = -0.5;
-  }
+  // ── the mine layer on its back: a low box on a dark base, a yellow stripe, the hatch at the rear
+  block(hull, mats.joint, 1.5, 0.5, 1.6, 0, 3.72, -0.3, 0.16);
+  block(hull, mats.armor, 1.7, 0.6, 2.0, 0, 4.2, -0.35, 0.2, 1, 0.9);
+  block(hull, mats.stripe, 0.5, 0.08, 1.4, 0, 4.53, -0.35, 0.03);
+  block(hull, mats.dark, 1.2, 0.46, 0.12, 0, 4.15, -1.37, 0.05);
   const rocketMuzzles: THREE.Group[] = [];
-  const port = toCreasedNormals(new THREE.CylinderGeometry(0.31, 0.31, 0.2, 8).rotateX(Math.PI / 2), Math.PI / 7);
-  const noseShape = new THREE.ConeGeometry(0.22, 0.34, 8).rotateX(Math.PI / 2);
-  for (const x of [-0.51, 0.51]) for (const y of [-0.35, 0.35]) {
-    const tube = joint(pod, 'lizard-rocket-tube', 1.67, y);
-    tube.position.x = x;
-    const nose = new THREE.Mesh(noseShape, mats.nose);
-    nose.position.z = 0.085;
-    tube.add(new THREE.Mesh(port, mats.tube), nose);
-    rocketMuzzles.push(tube);
-  }
 
   // ── tail: seven tapering plates on dark rings, a yellow tag on each flank
   const tail: THREE.Group[] = [];
@@ -305,8 +290,6 @@ export function buildLizard(_paint?: string, _accent?: string) {
       head.rotation.x = ease(head.rotation.x, tilt * 0.58, 15);
       spit = Math.max(0, spit - dt * 5.5);
       jaw.rotation.x = ease(jaw.rotation.x, spit * 0.56, 36);
-      launcher.rotation.y = ease(launcher.rotation.y, yaw, 14);
-      pod.rotation.x = ease(pod.rotation.x, tilt * 0.7, 14);
       tail.forEach((segment, i) => {
         segment.rotation.y = ease(segment.rotation.y, steer * (0.42 - i * 0.035) + Math.sin(wave - i * 0.66) * (0.05 + pace * 0.11));
         const relaxedCurve = i < 3 ? -0.082 : 0.035;

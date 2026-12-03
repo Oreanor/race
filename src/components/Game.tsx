@@ -1423,7 +1423,7 @@ export default function Game() {
                       : eventResult.kind === 'bus' ? t('event.bus')
                         : eventResult.kind === 'ambulance' ? t('event.ambulance')
                           : t(`event.${eventResult.kind}`);
-        const text = eventResult.kind === 'invasion' || eventResult.kind === 'battle'
+        const text = eventResult.kind === 'invasion' || eventResult.kind === 'battle' || eventResult.kind === 'dragon'
           ? t(`${eventResult.kind}.${eventResult.won ? 'won' : 'lost'}`)
           : eventResult.kind === 'arrest' ? eventResult.name ?? t('heist.arrested', { fine: formatNumber(cash) }) : busStop
           ? t(busParts![0] === 'alight' ? 'bus.alight' : 'bus.board', {

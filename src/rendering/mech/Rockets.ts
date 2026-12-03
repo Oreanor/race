@@ -52,6 +52,8 @@ type Rocket = {
   mesh: THREE.Group;
   exhaust?: THREE.Mesh;
   fireball?: boolean;
+  /** a fireball's radius (m): what it touches, it bursts on */
+  radius?: number;
 };
 
 /**
@@ -78,7 +80,7 @@ function rocketMesh() {
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.85, 8), cityHaze(new THREE.MeshPhongMaterial({ color: '#c9c6bc', flatShading: true })));
   body.rotation.x = Math.PI / 2;
   group.add(body);
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 8), cityHaze(new THREE.MeshPhongMaterial({ color: '#8c1f1a', flatShading: true })));
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 8), cityHaze(new THREE.MeshPhongMaterial({ color: '#e2261b', emissive: '#5a0a04', shininess: 90, flatShading: true })));
   nose.rotation.x = Math.PI / 2;
   nose.position.z = 0.55;
   group.add(nose);
@@ -156,7 +158,8 @@ export class Rockets {
     const mesh = this.pool.pop() ?? rocketMesh();
     if (!mesh.parent) this.scene.add(mesh);
     mesh.visible = true;
-    mesh.scale.setScalar(fromAircraft ? 2 : 1);
+    // twice the size they were, the aircraft's half as much again
+    mesh.scale.setScalar(fromAircraft ? 3 : 2);
     let exhaust = mesh.getObjectByName('aircraft-rocket-exhaust') as THREE.Mesh | undefined;
     if (fromAircraft && !exhaust) {
       exhaust = aircraftExhaust();
@@ -193,18 +196,19 @@ export class Rockets {
     });
   }
 
-  launchFireball(from: Position, altitude: number, direction: Enu, now: number, warhead: ShouldersPart) {
+  launchFireball(from: Position, altitude: number, direction: Enu, now: number, warhead: ShouldersPart,
+    { scale = 1, range = 145, speed = 95 }: { scale?: number; range?: number; speed?: number } = {}) {
     const mesh = this.firePool.pop() ?? fireballMesh();
     if (!mesh.parent) this.scene.add(mesh);
     mesh.visible = false;
-    const range = 145;
+    mesh.scale.setScalar(scale);
     const end = offsetPosition(from, direction.e * range, direction.n * range);
     const zero = { e: 0, n: 0, u: 0 };
     this.flying.push({
       fireball: true, origin: from, originAlt: altitude, c1: zero, c2: zero, apex: zero, climb: 0,
-      dive: direction, reach: range, along: 0, speed: 95, topSpeed: 95,
+      dive: direction, reach: range, along: 0, speed, topSpeed: speed,
       target: { position: end, altitude: altitude + direction.u * range }, warhead, born: now,
-      position: from, altitude, mesh,
+      position: from, altitude, mesh, radius: FIREBALL_RADIUS * scale,
     });
   }
 
@@ -253,7 +257,7 @@ export class Rockets {
           const off = eastNorth(from, car.position);
           if ((car.walker || car.ufo) && moved > 0.001) {
             const origin = { e: -off.east, n: -off.north, u: fromAlt - car.altitude };
-            const padding = r.fireball ? FIREBALL_RADIUS : 0;
+            const padding = r.fireball ? r.radius ?? FIREBALL_RADIUS : 0;
             const walker = car.walker;
             const hit = car.ufo ? ufoHullDistance(origin.e, origin.n, origin.u) === 0 ? 0
               : intersectUfo(origin, dir, zero, padding)
@@ -272,7 +276,7 @@ export class Rockets {
           const hitAlt = fromAlt + move.u * t;
           const hit = car.ufo ? ufoHullDistance(he, hn, hitAlt - car.altitude) <= 0
             : car.radius != null ? Math.hypot(he, hn, hitAlt - car.altitude) <= car.radius
-            : Math.hypot(he, hn) < CAR_RADIUS && hitAlt > car.altitude - 0.3 && hitAlt < car.altitude + 2.4;
+            : Math.hypot(he, hn) < CAR_RADIUS + (r.radius ?? 0) * 0.6 && hitAlt > car.altitude - 0.3 - (r.radius ?? 0) && hitAlt < car.altitude + 2.4 + (r.radius ?? 0);
           if (hit && (!burst || moved * t < closest)) {
             burst = { at: t === 1 ? next : offsetPosition(from, move.e * t, move.n * t), altitude: hitAlt, on: 'car' };
             closest = moved * t;
@@ -309,7 +313,13 @@ export class Rockets {
       const tail: Enu = { e: o.east - dir.e * tailBack, n: o.north - dir.n * tailBack, u: r.altitude - carAlt - dir.u * tailBack };
       if (r.exhaust) r.exhaust.scale.z = Math.max(0.04, Math.min(1, age * 6));
       fx.altitude = carAlt;
-      fx.rocketTrail(here, tail, dir, now, !r.fireball && (this.frame + i) % 2 === 0);
+      if ((r.radius ?? 0) > 2) {
+        // a dragon's fireball: a trail of flame as thick as it is
+        const back = r.radius! * 0.9;
+        const center: Enu = { e: o.east, n: o.north, u: r.altitude - carAlt };
+        fx.flameJet(here, center, { e: center.e - dir.e * back * 5, n: center.n - dir.n * back * 5, u: center.u - dir.u * back * 5 },
+          now, dt, 40, 0.6, r.radius! * 0.55);
+      } else fx.rocketTrail(here, tail, dir, now, !r.fireball && (this.frame + i) % 2 === 0);
       // its model in the layer's frame, nose along the flight
       r.mesh.visible = true;
       r.mesh.position.set(o.north * sin - o.east * cos, r.altitude - carAlt, o.north * cos + o.east * sin);

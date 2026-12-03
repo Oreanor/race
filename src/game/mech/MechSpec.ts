@@ -46,6 +46,63 @@ export const DINO_JUMP_SPEED = DINO_JUMP_RANGE / (2 * Math.sqrt(2 * DINO_JUMP_HE
 export const DINO_STEP_HEIGHT = 11.5 * DINO_GROWTH;
 export const DINO_FLAME_RANGE = 105 * DINO_GROWTH;
 export const DINO_FLAME_POWER = 2.8;
+
+/** The three-headed dragon: a quadruped built like the lizard, four times the dinosaur nose to tail. */
+export const DRAGON_ID = '37';
+export const DRAGON_PATH = 'mech:dragon';
+/** How many dinosaurs long it is (one number to tune its size by). */
+export const DRAGON_SIZE = 4;
+/** The model is drawn this many units from the noses to the tip of the tail. */
+export const DRAGON_MODEL_LENGTH = 34;
+export const DRAGON_LENGTH = DRAGON_SIZE * 12.5 * DINO_SCALE;
+/** Metres per model unit. */
+export const DRAGON_SCALE = DRAGON_LENGTH / DRAGON_MODEL_LENGTH;
+/** What it steps onto without slowing down: most houses (its feet find the roofs). */
+export const DRAGON_STEP_HEIGHT = 3.3 * DRAGON_SCALE;
+/** Its walk; held W, it breaks into a gallop, and past DRAGON_TAKEOFF it is in the air. */
+export const DRAGON_SPEED = 55 / 3.6;
+/** The run-up from a standstill: its steps quicken and lengthen from a walk into a gallop over
+ * DRAGON_RUN_S, and at DRAGON_TAKEOFF it goes up. */
+export const DRAGON_RUN_S = 4;
+export const DRAGON_TAKEOFF = 600 / 3.6;
+/** How far it goes in one stride of all four legs, at the start and at the end of the run-up (model units). */
+export const DRAGON_STRIDE = [4, 12];
+/** In the air: the slowest it flies (it sinks to land), its cruise, its top speed (m/s). */
+export const DRAGON_FLY_MIN = 100 / 3.6;
+export const DRAGON_FLY_CRUISE = 350 / 3.6;
+export const DRAGON_FLY_MAX = 650 / 3.6;
+/** Rearing up on the hind legs (double RMB): how long from rising to back on all fours. */
+export const DRAGON_REAR_MS = 3800;
+/** In the air LMB spits fireballs, three at a time: how big, how fast, how far, how often held. */
+export const DRAGON_FIREBALL_SCALE = 40;
+export const DRAGON_FIREBALL_SPEED = 260;
+export const DRAGON_FIREBALL_RANGE = 1100;
+export const DRAGON_FIREBALL_MS = 200;
+export const DRAGON_FIREBALL_SPREAD = 0.3;
+export const DRAGON_TURN_RATE = 0.55;
+/** Its breath: three jets, each as strong as the dinosaur's and as much bigger as the dragon is. */
+export const DRAGON_FLAME_RANGE = 5 * DINO_FLAME_RANGE;
+/** The outer heads' jets turn this far off the middle one, which is on the sight. */
+export const DRAGON_FLAME_SPREAD = 20 * Math.PI / 180;
+/** How far a neck lunges past its rest for a bite (m), and what the jaws do to whatever they close on. */
+export const DRAGON_BITE_REACH = 5 * DRAGON_SCALE;
+export const DRAGON_BITE_RADIUS = 1.6 * DRAGON_SCALE;
+export const DRAGON_BITE_DAMAGE = 2500;
+export const DRAGON_BITE_MS = 520;
+/** The tail strike: it swings a quarter turn about itself and the tail sweeps that side. */
+export const DRAGON_TAIL_MS = 900;
+export const DRAGON_TAIL_DAMAGE = 3500;
+export const DRAGON_TAIL_REACH = 17 * DRAGON_SCALE;
+/** The portal it falls out of: how high over the street, how long the drop takes. */
+export const DRAGON_PORTAL_HEIGHT = 520;
+export const DRAGON_ARRIVAL_MS = 7000;
+
+/**
+ * The giants: walkers that step up onto roofs and back down. What the ground, the walls and the
+ * camera need to know of each (metres).
+ */
+export type Giant = { scale: number; step: number; soleRadius: number; reach: number; track: number; length: number;
+  speed: number; turnRate: number; jump: boolean };
 export const MECH_COLLAPSE_MS = 1100;
 export const MECH_ARM_RANGE = 160;
 export const MECH_FLAME_RANGE = 40;
@@ -138,6 +195,19 @@ export const DINO_CHASSIS = {
   ...CHASSIS[1], stride: CHASSIS[1].stride * DINO_STRIDE_SCALE,
   lift: 0.65, speed: 40 * DINO_STRIDE_SCALE * DINO_GROWTH / 3.6, turnRate: 0.85,
 };
+
+export function giantOf(id: string): Giant | null {
+  if (id === DINO_ID) return { scale: DINO_SCALE, step: DINO_STEP_HEIGHT, soleRadius: DINO_CHASSIS.footWidth * DINO_SCALE * 0.45,
+    reach: DINO_CHASSIS.footLength * DINO_SCALE * 0.5 - DINO_CHASSIS.footWidth * DINO_SCALE * 0.45, track: DINO_CHASSIS.hipWidth * DINO_SCALE * 0.5,
+    length: 8.15 * DINO_SCALE, speed: DINO_CHASSIS.speed, turnRate: DINO_CHASSIS.turnRate, jump: true };
+  // the dragon's feet stand about a body apart: the ground under the four of them carries it
+  if (id === DRAGON_ID) return { scale: DRAGON_SCALE, step: DRAGON_STEP_HEIGHT, soleRadius: 1.1 * DRAGON_SCALE,
+    reach: 4.6 * DRAGON_SCALE, track: 3.6 * DRAGON_SCALE, length: 13 * DRAGON_SCALE, speed: DRAGON_SPEED, turnRate: DRAGON_TURN_RATE, jump: false };
+  return null;
+}
+
+/** The tank's laser pair: its own weapon, firing twice as often as the walker's red lasers. */
+export const TANK_LASER: ArmsPart = { id: 'tank-laser', name: 'Tank lasers', weapon: 'laser', barrel: 1.4, fireMs: 180, damage: 60 };
 
 export const CABINS: CabinPart[] = [
   { id: 'warden', name: 'Warden', width: 3.6, slew: 2.2 },
