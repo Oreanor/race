@@ -13,6 +13,7 @@ import { createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../T
 import { offsetPosition, type Position, type VehicleController } from '../VehicleController.ts';
 import type { VehiclePose } from '../VehiclePose.ts';
 import { metersBetween } from '../meters.ts';
+import { FIGHTER_ID } from '../Fighter.ts';
 import {
   ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, POLICE_GIVE_UP_M, POLICE_GIVE_UP_MS, POLICE_IDS,
 } from '../tuning.ts';
@@ -63,6 +64,8 @@ export interface HeistHost {
   readonly garage: Set<string>;
   setCar(car: Car): void;
   onCarBought(car: Car): void;
+  /** a mission vehicle (or a stolen plane) joins the garage: its name, or undefined if it was there */
+  unlockMissionVehicle(id: string): string | undefined;
   readonly collisions: BuildingCollisions;
   readonly water: WaterCollisionController;
   readonly map: ThreeMap;
@@ -188,7 +191,7 @@ export class Heist {
     this.host.renderVehicle.reset(this.host.vehicle);
     this.host.accumulator = 0;
     this.startChase({ carId: near.car.id, previousId: previous.id, owned, fuel: ourFuel });
-    this.host.say(t('hijack.started', { car: near.car.name }), true);
+    this.host.say(t(near.car.id === FIGHTER_ID ? 'hijack.plane.started' : 'hijack.started', { car: near.car.name }), true);
   }
 
   /** A word when we stop beside a parked car. */
@@ -197,7 +200,7 @@ export class Heist {
     const near = this.host.sharedTraffic.parkedNear(this.host.vehicle.position, 4.5);
     if (!near || near.id === this.hijackHintFor) return;
     this.hijackHintFor = near.id;
-    this.host.say(t('hijack.hint', { car: near.car.name }), true);
+    this.host.say(t(near.car.id === FIGHTER_ID ? 'hijack.plane.hint' : 'hijack.hint', { car: near.car.name }), true);
   }
 
   /**
@@ -322,7 +325,13 @@ export class Heist {
     this.host.clearEventBots();
     this.host.showEventBeacons();
     this.host.eventCooldown = performance.now() + 8000;
-    if (stolen) {
+    if (stolen?.carId === FIGHTER_ID) {
+      // a plane off an airfield is ours once we get away: into the garage, and we fly on in it
+      const plane = carsConfig.find((car) => car.id === FIGHTER_ID);
+      const unlocked = this.host.unlockMissionVehicle(FIGHTER_ID);
+      this.host.onEventResult({ kind: 'hijack', won: true, name: plane?.name ?? '', unlocked,
+        text: t(unlocked ? 'hijack.plane.won' : 'hijack.plane.again', { car: plane?.name ?? '' }) });
+    } else if (stolen) {
       // got away in a stolen car: the fence pays half its price and we split it with the crew —
       // a quarter is ours; we're back in our own car
       const sold = carsConfig.find((car) => car.id === stolen.carId);

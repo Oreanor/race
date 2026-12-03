@@ -216,6 +216,8 @@ export function buildVegetation(
       ...(features.water ?? []),
       ...landuse.filter((f) => /^(pitch|playground|track|stadium|parking)$/.test(String(f.properties?.class ?? ''))),
       ...(features.building ?? []),
+      // airfields are paved: no trees on the field or the aprons
+      ...(features.airfields ?? []),
     ],
     roads: features.transportation ?? [],
     focus: center,

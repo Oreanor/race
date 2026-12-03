@@ -194,6 +194,7 @@ export const MISSION_COLORS = {
   invasion: { main: '#26d6ab', soft: '#a1f9db' },
   future: { main: '#d487ff', soft: '#efc3ff' },
   dragon: { main: '#ff5a1f', soft: '#ffb08a' },
+  tanks: { main: '#8fa34a', soft: '#d3df9c' },
   race: { main: '#ff7a1a', soft: '#ffb86b' },
   bounty: { main: '#ff3b4a', soft: '#ff8a96' },
   fire: { main: '#ff2bd6', soft: '#ff8ae8' },

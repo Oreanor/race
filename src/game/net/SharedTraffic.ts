@@ -45,6 +45,8 @@ const PARK_BEHIND = 150;
 const PARK_FAR = 700;
 /** about one kerb spot in three has a car */
 const PARK_SHARE = 0.35;
+/** planes at an airfield: put there this far out (m), kept to twice that; they stand whichever way we go */
+const PLANE_FAR = 2500;
 /** police and other people's mission cars never stand parked */
 const NOT_PARKED = new Set(['09', '16', '14', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID, BATTLE_TANK_ID, DINO_ID, DRAGON_ID, LIZARD_ID, WORM_ID]);
 
@@ -81,12 +83,16 @@ export type TrafficHost = {
   hitWalls(from: Position, to: Position, heading: number): { position: Position; stopped: boolean; slid: boolean };
   /** parking lots nearby (POIs) */
   lots(): Position[];
+  /** where planes stand at the airfields about us */
+  planeStands(): { id: string; position: Position; heading: number }[];
+  /** a plane could stand at `at` (no hangar there): asks the houses round the spot itself, it may be far off */
+  canStandPlane(at: Position, heading: number): boolean;
   /** tell the player who parked `id` that we took it */
   take(id: string): void;
 };
 
 /** A car we parked: it stands still until hit or hijacked. */
-type Parked = { id: string; spot: string; car: Car; controller: VehicleController };
+type Parked = { id: string; spot: string; car: Car; controller: VehicleController; plane?: boolean };
 
 type Driven = { bot: TrafficBot; deadAt: number; patrol?: CityPatrol; killer?: string };
 type Seen = { from: string; car: Car; position: Position; heading: number; goal: Position; goalHeading: number; speed: number; hp: number; at: number; parked: boolean; city?: CityPose };
@@ -97,6 +103,8 @@ const SILENT_LEAD_MS = 1500;
 const COAST_S = 0.6;
 
 const playerNumber = (id: string) => Number(id.replace(/\D/g, '')) || 0;
+/** how much farther than a car's the middle of a long one is from its end (m) */
+const longer = (car: Car) => Math.max(0, car.length / 2 - 2.5);
 const carOf = (id: string) => carsConfig.find((c) => c.id === id) ?? carsConfig[0];
 
 export class SharedTraffic {
@@ -181,19 +189,19 @@ export class SharedTraffic {
     return [...this.drivenBodies(), ...this.parkedBodies()];
   }
 
-  /** The nearest parked car (ours or somebody else's) still standing within `reach` m. */
+  /** The nearest parked car (ours or somebody else's) still standing within `reach` m (of its body: a plane is long). */
   parkedNear(at: Position, reach: number): { id: string; car: Car; position: Position; heading: number } | null {
     const layer = this.host.layer();
     let best: { id: string; car: Car; position: Position; heading: number } | null = null;
     let bestD = reach;
     for (const p of this.parked) {
       if (layer?.isTargetAlive(p.id) === false) continue;
-      const d = metersBetween(at, p.controller.position);
+      const d = metersBetween(at, p.controller.position) - longer(p.car);
       if (d < bestD) { bestD = d; best = { id: p.id, car: p.car, position: [...p.controller.position] as Position, heading: p.controller.heading }; }
     }
     for (const [id, s] of this.seen) {
       if (!s.parked || this.taken.has(id) || layer?.isTargetAlive(id) === false) continue;
-      const d = metersBetween(at, s.position);
+      const d = metersBetween(at, s.position) - longer(s.car);
       if (d < bestD) { bestD = d; best = { id, car: s.car, position: [...s.position] as Position, heading: s.heading }; }
     }
     return best;
@@ -303,6 +311,7 @@ export class SharedTraffic {
     this.parked = this.parked.filter((p) => {
       if (layer && !layer.isTargetAlive(p.id) && layer.targetHp(p.id) === 0) this.spent.set(p.spot, [...p.controller.position] as Position);
       const d = metersBetween(p.controller.position, here);
+      if (p.plane) return d < PLANE_FAR * 2;
       // left well behind (out of the chase camera's view): its place goes to a kerb ahead
       return d < PARK_KEEP && !(d > PARK_BEHIND && ahead(p.controller.position) < -PARK_BEHIND * 0.7);
     });
@@ -319,6 +328,23 @@ export class SharedTraffic {
       used.add(spot);
       this.parked.push({ id: `${me}:k${this.serial++}`, spot, car, controller: new VehicleController(position, heading * 180 / Math.PI) });
     };
+    // planes on the airfield aprons: always there, a few to each airport
+    const fighter = carsConfig.find((car) => car.id === FIGHTER_ID);
+    if (fighter) for (const stand of this.host.planeStands()) {
+      if (used.has(stand.id) || this.spent.has(stand.id) || metersBetween(stand.position, here) > PLANE_FAR) continue;
+      // an apron's middle may be under a hangar: a few steps out until the plane fits
+      let position: Position | null = null;
+      for (const r of [0, 25, 50, 80]) {
+        for (const a of r ? [0, 1, 2, 3, 4, 5, 6, 7] : [0]) {
+          const at: Position = r ? [stand.position[0] + Math.sin(a * Math.PI / 4) * r / (METERS_PER_DEGREE * cos), stand.position[1] + Math.cos(a * Math.PI / 4) * r / METERS_PER_DEGREE] : stand.position;
+          if ([-6.5, 0, 6.5].every((m) => this.host.canStandPlane([at[0] + Math.sin(stand.heading) * m / (METERS_PER_DEGREE * cos), at[1] + Math.cos(stand.heading) * m / METERS_PER_DEGREE], stand.heading))) { position = at; break; }
+        }
+        if (position) break;
+      }
+      if (!position) continue;
+      used.add(stand.id);
+      this.parked.push({ id: `${me}:k${this.serial++}`, spot: stand.id, car: fighter, controller: new VehicleController(position, stand.heading * 180 / Math.PI), plane: true });
+    }
     // the nearest spots ahead of us first: the cars stand where we are going
     const spots = this.host.network.kerbSpots(here, PARK_FAR).filter((spot) => spotHash(spot.id) < PARK_SHARE);
     const score = (p: Position) => metersBetween(p, here) - Math.max(0, ahead(p)) * 0.7 + Math.max(0, -ahead(p));

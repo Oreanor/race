@@ -1,6 +1,6 @@
 import { eastNorth, metersBetween } from '../meters.ts';
 import { Spider, LIZARD_ID, SPIDER_ID, SPIDER_WALL_STANDOFF, type LizardWallGrip } from '../Spider.ts';
-import { DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ID, DRAGON_SCALE, DRAGON_SPEED, DRAGON_STEP_HEIGHT, TANK_ID, WORM_ID, WORM_RADIUS, WORM_SPEED, WORM_TURN_RATE } from '../mech/MechSpec.ts';
+import { BATTLE_TANK_ID, DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ID, DRAGON_SCALE, DRAGON_SPEED, DRAGON_STEP_HEIGHT, TANK_ID, trackedOf, WORM_ID, WORM_RADIUS, WORM_SPEED, WORM_TURN_RATE } from '../mech/MechSpec.ts';
 import { WORM_PEEK_S } from '../mech/Worm.ts';
 import { DinoFootContacts } from '../mech/DinoFootContacts.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
@@ -271,7 +271,7 @@ export class CityPatrol {
         bot.routeIndex = bot.route.length;
       }
     } else if (!burrowing) {
-      if (bot.car.id === TANK_ID) body.driveTracks(dt, keys, 8, bot.car.acceleration);
+      if (trackedOf(bot.car.id)) body.driveTracks(dt, keys, bot.car.id === TANK_ID ? 8 : 10, bot.car.acceleration);
       else if (dragon) body.walk(dt, keys, DRAGON_SPEED, 0.45, 1, 0, false, 1.1);
       else if (worm) body.walk(dt, keys, WORM_SPEED * 0.55, WORM_TURN_RATE, 1, 0, false, 2);
       else body.walk(dt, keys, feet ? DINO_CHASSIS.speed : 5, 1.15, 1, 0, false, 4);
@@ -347,5 +347,5 @@ export function cityDamage(id: string, kind?: CityShot['kind']) {
   if (kind === 'bite') return 900;
   if (id === DRAGON_ID) return 150;
   if (id === WORM_ID) return 110;
-  return id === DINO_ID ? 70 : id === TANK_ID ? 75 : id === LIZARD_ID ? 44 : id === SPIDER_ID ? 32 : 48;
+  return id === DINO_ID ? 70 : id === TANK_ID ? 75 : id === BATTLE_TANK_ID ? 60 : id === LIZARD_ID ? 44 : id === SPIDER_ID ? 32 : 48;
 }

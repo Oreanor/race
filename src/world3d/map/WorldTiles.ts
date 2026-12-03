@@ -315,7 +315,8 @@ export class WorldTiles {
     this.railMat = roadMaterial(uniforms, true);
     this.farMat = farBuildingMaterial(uniforms, mask);
     this.groundMat = groundMaterial(uniforms);
-    this.overlayMats = [0, 1, 2].map((layer) => overlayMaterial(uniforms, layer));
+    // landuse, landcover, park, and the airfields' paving on top
+    this.overlayMats = [0, 1, 2, 3].map((layer) => overlayMaterial(uniforms, layer));
     this.waterMat = waterMaterial(uniforms);
     this.vegetation = new VegetationRenderer(uniforms);
     tileTemplate().then((t) => { this.template = t; });

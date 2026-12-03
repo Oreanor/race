@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { FIGHTER_ID } from '@/game/Fighter';
 import { cars, carPrice, cities, compareFleet, isShopCar, ownedVehicles, STARTING_CASH, type City } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
 import { SKINS } from '@/world3d/buildings/skins';
@@ -982,6 +983,8 @@ export default function Game() {
   const starterPrice = carPrice(introCars[car]);
   const ownsStarter = garageIds.includes(introCars[car].id);
   const missionLocked = !ownsStarter && !isShopCar(introCars[car].id);
+  // the fighter is not won but stolen off an airfield
+  const lockedText = introCars[car].id === FIGHTER_ID ? t('garage.stealOnly') : t('garage.missionOnly');
   const canBuyStarter = ownsStarter || !missionLocked && starterPrice <= purse;
   const chosen = (c: City) => c.name === place.name && Math.abs(c.coords[0] - place.coords[0]) < 1e-4 && Math.abs(c.coords[1] - place.coords[1]) < 1e-4;
   const option = (c: City) => (
@@ -1096,7 +1099,7 @@ export default function Game() {
                         <CarCarousel index={car} onIndex={setCar} cars={introCars} badge={ownsStarter ? t('intro.owned') : ''}>
                           <div className="car-deal">
                             <span>{t('dealer.price')}</span>
-                            <strong className={canBuyStarter ? undefined : 'is-broke'}>{missionLocked ? t('garage.missionOnly') : <Price value={starterPrice} />}</strong>
+                            <strong className={canBuyStarter ? undefined : 'is-broke'}>{missionLocked ? lockedText : <Price value={starterPrice} />}</strong>
                           </div>
                         </CarCarousel>
                         <div className="city-search">
@@ -1126,7 +1129,7 @@ export default function Game() {
                         <button
                           className="ui-btn drive"
                           disabled={!canBuyStarter}
-                          title={canBuyStarter ? undefined : missionLocked ? t('garage.missionOnly') : t('dialog.broke')}
+                          title={canBuyStarter ? undefined : missionLocked ? lockedText : t('dialog.broke')}
                           onClick={() => { setApproaching(true); setDriving(true); setSettingsOpen(false); }}
                         >
                           {t('drive')}
@@ -1414,7 +1417,8 @@ export default function Game() {
         const cash = eventResult.cash ?? 0;
         const title =
           eventResult.kind === 'arrest' ? t('arrest.title')
-            : eventResult.kind === 'hijack' ? t('hijack.title')
+            // a stolen car goes to the black market; a stolen plane (the one with its own text) is kept
+            : eventResult.kind === 'hijack' ? t(eventResult.text ? 'hijack.plane.title' : 'hijack.title')
             : eventResult.kind === 'heist' ? t('heist.title')
               : eventResult.kind === 'bounty' ? t('bounty.title')
                 : eventResult.kind === 'fire' ? t('event.fire')

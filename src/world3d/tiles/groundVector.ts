@@ -44,6 +44,22 @@ const BACKGROUND = '#93c272';
 const BANK = '#cdc4ad';
 const GREEN = '#93c272';
 const WOOD = '#68a25e';
+/** an airfield's ground, its aprons and its strips (grey keeps the plain colour in the ground shader) */
+const CONCRETE = '#cfcdc6';
+const APRON = '#bdbbb3';
+const RUNWAY = '#606366';
+const TAXIWAY = '#7c7f82';
+
+/** An airfield's paving from the `aeroway` layer: the field and its aprons; null for the rest. */
+export function aerowayColor(cls: string): string | null {
+  if (cls === 'aerodrome') return CONCRETE;
+  if (cls === 'apron') return APRON;
+  if (cls === 'runway') return RUNWAY;
+  if (cls === 'taxiway') return TAXIWAY;
+  return null;
+}
+/** strips drawn from the aeroway lines, metres across */
+const STRIP_WIDTH: Record<string, number> = { runway: 45, taxiway: 18 };
 
 function hex(c: string): Rgb {
   const v = Number.parseInt(c.slice(1), 16);
@@ -643,6 +659,40 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       if (!color) continue;
       const rgb = hex(color);
       drape(rings, (piece, ci, cj, upper) => b.polygon(piece.map((p) => [p[0], p[1], plane(p, ci, cj, upper)]), rgb));
+    }
+    layers.push(b.done());
+  }
+  // the airfield over everything else on the ground (its grass would read as a meadow):
+  // the field, then its aprons, then runways and taxiways as strips along their lines
+  {
+    const b = new Builder();
+    const fields = polygonsOf('aeroway').map(({ rings, props }) => ({ rings, cls: String(props.class ?? '') }));
+    for (const cls of ['aerodrome', 'apron']) {
+      const rgb = hex(aerowayColor(cls)!);
+      for (const field of fields) if (field.cls === cls) {
+        drape(field.rings, (piece, ci, cj, upper) => b.polygon(piece.map((p) => [p[0], p[1], plane(p, ci, cj, upper)]), rgb));
+      }
+    }
+    const layer = vt.layers.aeroway;
+    if (layer) {
+      const k = span / layer.extent;
+      for (const cls of ['taxiway', 'runway']) {
+        const rgb = hex(aerowayColor(cls)!);
+        const half = STRIP_WIDTH[cls] / 2 / metersScale;
+        for (let f = 0; f < layer.length; f++) {
+          const feature = layer.feature(f);
+          if (feature.type !== 2 || String(feature.properties.class ?? '') !== cls) continue;
+          for (const line of feature.loadGeometry()) for (let i = 0; i + 1 < line.length; i++) {
+            const ax = line[i].x * k, az = line[i].y * k, bx = line[i + 1].x * k, bz = line[i + 1].y * k;
+            const len = Math.hypot(bx - ax, bz - az);
+            if (len < 1e-6) continue;
+            // a little past each end, so the pieces of a bent strip overlap at the joints
+            const ux = (bx - ax) / len, uz = (bz - az) / len, ox = -uz * half, oz = ux * half, ex = ux * half * 0.5, ez = uz * half * 0.5;
+            const quad: Pt[] = [[ax - ex + ox, az - ez + oz], [bx + ex + ox, bz + ez + oz], [bx + ex - ox, bz + ez - oz], [ax - ex - ox, az - ez - oz]];
+            drape([quad], (piece, ci, cj, upper) => b.polygon(piece.map((p) => [p[0], p[1], plane(p, ci, cj, upper)]), rgb));
+          }
+        }
+      }
     }
     layers.push(b.done());
   }

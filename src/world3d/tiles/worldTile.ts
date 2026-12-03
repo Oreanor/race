@@ -1589,11 +1589,23 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
         return foot < deck + 1.2 && top > underside;
       },
     }),
-    vegetation: buildVegetation(corner, span, metersScale, features as unknown as Record<string, MapFeature[]>, surfaceAt, furniture, streets),
+    vegetation: buildVegetation(corner, span, metersScale, { ...features, airfields: airfieldAreas(vt, tile) } as unknown as Record<string, MapFeature[]>, surfaceAt, furniture, streets),
     features,
     layers: Object.keys(vt.layers),
     raw: buffer,
   };
+}
+
+/** The airfields' ground (the field itself, its aprons): paved, nothing grows there. */
+function airfieldAreas(vt: VectorTile, tile: { x: number; y: number; z: number }): GeoFeature[] {
+  const layer = vt.layers.aeroway;
+  const out: GeoFeature[] = [];
+  if (layer) for (let i = 0; i < layer.length; i++) {
+    const feature = layer.feature(i);
+    if (feature.type !== 3 || !/^(aerodrome|apron)$/.test(String(feature.properties.class ?? ''))) continue;
+    out.push(feature.toGeoJSON(tile.x, tile.y, tile.z) as unknown as GeoFeature);
+  }
+  return out;
 }
 
 export function worldTransferables(data: WorldTileData): ArrayBuffer[] {

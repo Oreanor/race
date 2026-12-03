@@ -14,7 +14,7 @@ import { COLLECT_REWARD, COLLECT_BOXES } from '@/game/Errands';
 import { FUEL_PRICE, REPAIR_PRICE, EVACUATION_COST } from '@/game/Fuel';
 import { BATTLE_PAY_MAX, BATTLE_PAY_MIN } from '@/game/events/Battle';
 import { INVASION_PRIZE } from '@/game/events/Invasion';
-import { FUTURE_PRIZE } from '@/game/events/RaiderInvasion';
+import { FUTURE_PRIZE, TANKS_PRIZE } from '@/game/events/RaiderInvasion';
 import { formatNumber, getLang, t } from '@/i18n';
 import { useLang } from '@/i18n/react';
 import { Price } from './Price';
@@ -52,15 +52,17 @@ function copy(lang: Lang): Copy {
         <><b>Коробки</b>: {COLLECT_BOXES} коробок в радиусе 2 км, собрать все наездом — {P(COLLECT_REWARD)}.</>,
         <><b>Вторжение</b> (мех или танк): тарелка над городом, огромный динозавр, десять пауков или десять ящериц. Победа — {P(INVASION_PRIZE)}, а побеждённая техника переходит к вам в гараж.</>,
         <><b>Гости из будущего</b> (машина с оружием, истребитель, танк, тарелка): три боевых меха или тяжёлый танк. Победа — {P(FUTURE_PRIZE)} и этот мех или танк в гараж.</>,
+        <><b>Колонна танков</b> (истребитель): пять боевых танков в городе, разбить их с воздуха. Победа — {P(TANKS_PRIZE)}, а в первый раз ещё и боевой танк в гараж.</>,
         <><b>Бой</b> (истребитель, мехи, танк, тарелка, звери): синие против красных зверей. Платят {P(BATTLE_PAY_MIN)}–{P(BATTLE_PAY_MAX)} — чем сильнее красные, тем больше.</>,
         <>Особые машины получают свою работу: такси, автобус, скорая, пожарная, эвакуатор, полиция — см. таблицу ниже.</>,
       ] },
       { title: 'Места на карте', items: [
         <><b>Заправка</b>: топливо по {FUEL_PRICE} монете за литр, бак тратится по реальному расходу машины, нитро (Space) жжёт больше. Кончилось — эвакуатор (<b>E</b>) довезёт до ближайшей заправки и зальёт бак за {P(EVACUATION_COST)}.</>,
         <><b>Автосервис</b>: ремонт — {REPAIR_PRICE} монета за единицу прочности, можно чинить частично.</>,
-        <><b>Автосалон</b>: машины и истребитель за монеты, пересесть на любую из гаража. Мехи, звери и тарелка не продаются — их дают за миссии. <b>C</b> / <b>Shift+C</b> — следующая / предыдущая машина из гаража прямо на ходу.</>,
+        <><b>Автосалон</b>: машины за монеты, пересесть на любую из гаража. Самолёты, танки, мехи, звери и тарелка не продаются — их угоняют или дают за миссии. <b>C</b> / <b>Shift+C</b> — следующая / предыдущая машина из гаража прямо на ходу.</>,
         <><b>Банк</b>: кредит до {P(LOAN_LIMIT)} под {pct}% без срока, один за раз. А можно и ограбить: стрелять по банку 3 секунды — пачки по {P(CASH_BUNDLE)}, и за вами полиция. Оторваться от каждой машины на 2 км — деньги ваши; поймают — штраф 18–25 тыс. плюс украденное.</>,
         <><b>Аэропорт, порт, вокзал</b>: перелёт, рейс или поезд в другой город мира, цена зависит от расстояния (поезд дешевле самолёта).</>,
+        <><b>Аэродром</b>: на перронах любого аэропорта стоят истребители. Подъедьте вплотную и нажмите <b>H</b> — угон, за вами полиция; уйдёте от погони — истребитель ваш, он в гараже.</>,
         <><b>Больница, полиция</b>: туда везут пострадавших и эвакуированные машины; там же вы очнётесь, если машину разбили.</>,
       ] },
       { title: 'Ещё', items: [
@@ -83,7 +85,7 @@ function copy(lang: Lang): Copy {
       [MECH_ID]: 'Шагает (WASD), Shift+A/D — шаг вбок, кабина за курсором. ЛКМ — пулемёты, лазеры, огонь или вода (смена — X). ПКМ — ракеты, двойной ПКМ — залп. Space — ранец.',
       [SPIDER_ID]: 'WASD — ходьба, Shift+A/D — шаг вбок. W у фасада — подъём, S — спуск по стене. ЛКМ — два пулемёта, ПКМ — паутина.',
       [LIZARD_ID]: 'WASD — бег, лазание и управление в прыжке. Shift+A/D — шаг вбок. Пробел — прыжок или отрыв от стены. ЛКМ — огненные шары. ПКМ — мина на земле или на стене (до 10), двойное ПКМ — подрыв всех; через минуту мина взрывается сама.',
-      [SAUCER_ID]: 'WASD — движение. Удерживай Space для подъёма, отпусти для зависания, удерживай снова для снижения. ЛКМ — поджигающий луч вниз, ПКМ — шаровая молния.',
+      [SAUCER_ID]: 'WASD — движение. Удерживай Space для подъёма, отпусти для зависания, удерживай снова для снижения. Удерживай ЛКМ — луч поднимает машину под тарелкой: дотянул до НЛО — машина твоя, деньги как за угон; отпустил раньше — машина падает. Зверей, мехов и танки луч не поднимает. ПКМ — шаровая молния.',
       [TIME_MACHINE_ID]: 'Удерживай пробел для взлёта на соплах, отпусти для зависания. Следующее удержание пробела или Shift снижает машину. W/S — тяга вперёд и назад, A/D — поворот. В воздухе до 160 км/ч.',
       [TANK_ID]: 'WASD — гусеничный ход, A/D поворачивают даже на месте. ЛКМ — импульсные лазеры, ПКМ — ракета, двойное ПКМ — залп.',
       [BATTLE_TANK_ID]: 'WASD — гусеничный ход, A/D поворачивают даже на месте. Башня следует за прицелом. ЛКМ — толстый лазер из пушки, удерживай ПКМ — пулемёт с башни.',
@@ -108,15 +110,17 @@ function copy(lang: Lang): Copy {
         <><b>Caixas</b>: {COLLECT_BOXES} caixas num raio de 2 km, apanhe todas — {P(COLLECT_REWARD)}.</>,
         <><b>Invasão</b> (robô ou tanque): um disco voador, um dinossauro gigante, dez aranhas ou dez lagartos. Vitória — {P(INVASION_PRIZE)}, e o veículo derrotado vai para a sua garagem.</>,
         <><b>Visitantes do Futuro</b> (carro armado, caça, tanque, disco): três robôs de combate ou um tanque pesado. Vitória — {P(FUTURE_PRIZE)} e esse robô ou tanque na garagem.</>,
+        <><b>Coluna de tanques</b> (caça): cinco tanques de combate na cidade, destrua-os do ar. Vitória — {P(TANKS_PRIZE)}, e da primeira vez um tanque de combate na garagem.</>,
         <><b>Batalha</b> (caça, robôs, tanque, disco, feras): azuis contra feras vermelhas. Paga {P(BATTLE_PAY_MIN)}–{P(BATTLE_PAY_MAX)} — quanto mais fortes os vermelhos, mais.</>,
         <>Os carros especiais têm o seu trabalho: táxi, autocarro, ambulância, bombeiros, reboque, polícia — veja a tabela.</>,
       ] },
       { title: 'Lugares no mapa', items: [
         <><b>Posto de combustível</b>: {FUEL_PRICE} moeda por litro, o consumo é o real do carro, o nitro (Space) gasta mais. Sem combustível — o reboque (<b>E</b>) leva-o ao posto mais próximo e enche o depósito por {P(EVACUATION_COST)}.</>,
         <><b>Oficina</b>: reparação a {REPAIR_PRICE} moeda por ponto, também parcial.</>,
-        <><b>Stand</b>: carros e o caça por moedas, ou trocar para outro da garagem. Robôs, feras e o disco não estão à venda — ganham-se em missões. <b>C</b> / <b>Shift+C</b> — o próximo / anterior carro da garagem a andar.</>,
+        <><b>Stand</b>: carros por moedas, ou trocar para outro da garagem. Aviões, tanques, robôs, feras e o disco não estão à venda — roubam-se ou ganham-se em missões. <b>C</b> / <b>Shift+C</b> — o próximo / anterior carro da garagem a andar.</>,
         <><b>Banco</b>: empréstimo até {P(LOAN_LIMIT)} a {pct}%, sem prazo, um de cada vez. Ou assalte-o: dispare 3 segundos — maços de {P(CASH_BUNDLE)} e a polícia atrás. Fuja 2 km de cada carro e o dinheiro é seu; apanhado — multa de 18–25 mil mais o roubado.</>,
         <><b>Aeroporto, porto, estação</b>: avião, barco ou comboio para outra cidade do mundo; o preço depende da distância.</>,
+        <><b>Aeródromo</b>: há caças estacionados nas placas de qualquer aeroporto. Encoste-se a um e carregue em <b>H</b> — a polícia persegue; fuja e o caça é seu, fica na garagem.</>,
         <><b>Hospital, polícia</b>: para lá vão os feridos e os carros rebocados; e é lá que acorda se o carro for destruído.</>,
       ] },
       { title: 'Mais', items: [
@@ -139,7 +143,7 @@ function copy(lang: Lang): Copy {
       [MECH_ID]: 'Anda (WASD), Shift+A/D para andar de lado, a cabine segue o cursor. LMB dispara metralhadoras, lasers, fogo ou água (X alterna). RMB lança foguetes, duplo RMB lança uma salva. Space aciona os jatos.',
       [SPIDER_ID]: 'WASD para andar, Shift+A/D para andar de lado. W junto a uma fachada sobe, S desce pela parede. LMB dispara as metralhadoras e RMB lança a teia.',
       [LIZARD_ID]: 'WASD para correr, escalar e dirigir no ar. Shift+A/D para andar de lado. Espaço salta ou solta da parede. LMB cospe bolas de fogo. RMB deixa uma mina no chão ou na parede (até 10), duplo RMB rebenta todas; ao fim de um minuto rebentam sozinhas.',
-      [SAUCER_ID]: 'WASD para mover. Mantém Space para subir, solta para pairar e mantém de novo para descer. LMB dispara o raio incendiário para baixo e RMB lança um raio globular.',
+      [SAUCER_ID]: 'WASD para mover. Mantém Space para subir, solta para pairar e mantém de novo para descer. Mantém LMB: o raio levanta o carro por baixo do disco — se chegar ao disco, é teu e pagam como por um roubo; solta antes e o carro cai. Feras, robôs e tanques são pesados demais. RMB lança um raio globular.',
       [TIME_MACHINE_ID]: 'Mantém Espaço para descolar e solta para pairar. Mantém Espaço novamente ou Shift para descer. W/S controla a propulsão e A/D vira. Até 160 km/h no ar.',
       [TANK_ID]: 'WASD para conduzir sobre lagartas. LMB dispara lasers, RMB lança um foguete e duplo RMB dispara uma salva.',
       [BATTLE_TANK_ID]: 'WASD para conduzir sobre lagartas; a torre segue a mira. LMB dispara o laser grosso do canhão, mantém RMB para a metralhadora da torre.',
@@ -164,15 +168,17 @@ function copy(lang: Lang): Copy {
         <><b>Boxes</b>: {COLLECT_BOXES} boxes within 2 km, drive over them all — {P(COLLECT_REWARD)}.</>,
         <><b>Invasion</b> (mech or tank): a saucer over the city, a giant dinosaur, ten spiders or ten lizards. Win — {P(INVASION_PRIZE)}, and the vehicle you beat joins your garage.</>,
         <><b>Visitors from the Future</b> (armed car, fighter, tank, saucer): three combat mechs or a heavy tank. Win — {P(FUTURE_PRIZE)} plus that mech or tank for your garage.</>,
+        <><b>Tank Column</b> (fighter): five battle tanks in the city, break them up from the air. Win — {P(TANKS_PRIZE)}, and the first time a battle tank for your garage.</>,
         <><b>Battle</b> (fighter, mechs, tank, saucer, beasts): blue against red beasts. Pays {P(BATTLE_PAY_MIN)}–{P(BATTLE_PAY_MAX)} — the stronger the red side, the more.</>,
         <>Special cars get their own jobs: taxi, bus, ambulance, fire truck, tow truck, police — see the table.</>,
       ] },
       { title: 'Places on the map', items: [
         <><b>Fuel station</b>: {FUEL_PRICE} coin per litre; the tank drains at the car's real consumption, the nitro (Space) burns more. Run dry — the tow truck (<b>E</b>) takes you to the nearest station and fills up for {P(EVACUATION_COST)}.</>,
         <><b>Car service</b>: repairs at {REPAIR_PRICE} coin per point, partial repairs too.</>,
-        <><b>Dealership</b>: cars and the fighter for coins, or switch to any car in your garage. Mechs, beasts and the saucer are not for sale — missions award them. <b>C</b> / <b>Shift+C</b> — the next / previous garage car on the go.</>,
+        <><b>Dealership</b>: cars for coins, or switch to any car in your garage. Planes, tanks, mechs, beasts and the saucer are not for sale — steal them or win them in missions. <b>C</b> / <b>Shift+C</b> — the next / previous garage car on the go.</>,
         <><b>Bank</b>: a loan up to {P(LOAN_LIMIT)} at {pct}%, no term, one at a time. Or rob it: fire at it for 3 seconds — bundles of {P(CASH_BUNDLE)} and the police on you. Get 2 km ahead of each car and the cash is yours; caught — a fine of 18–25k plus the loot.</>,
         <><b>Airport, port, station</b>: fly, sail or ride to another city in the world; the price depends on the distance.</>,
+        <><b>Airfield</b>: fighters stand parked on the aprons of every airport. Pull up next to one and press <b>H</b> — the police give chase; get away and the fighter is yours, in your garage.</>,
         <><b>Hospital, police</b>: where victims and towed cars go — and where you wake up if your car is wrecked.</>,
       ] },
       { title: 'More', items: [
@@ -195,7 +201,7 @@ function copy(lang: Lang): Copy {
       [MECH_ID]: 'Walks (WASD), Shift+A/D to sidestep. The cabin follows the cursor. LMB fires guns, lasers, fire or water (X cycles). RMB launches rockets, double RMB fires a salvo. Space activates the jet pack.',
       [SPIDER_ID]: 'WASD to walk, Shift+A/D to sidestep. W at a façade climbs it, S backs down the wall. LMB fires the twin guns and RMB shoots a web.',
       [LIZARD_ID]: 'WASD to run, climb walls and steer in the air. Shift+A/D to sidestep. Space jumps or pushes off a wall. LMB spits fireballs. RMB lays a mine on the ground or a wall (up to 10), double RMB sets them all off; left alone, a mine goes off after a minute.',
-      [SAUCER_ID]: 'WASD to move. Hold Space to rise, release to hover, then hold it again to descend. LMB fires the downward incendiary beam and RMB launches ball lightning.',
+      [SAUCER_ID]: 'WASD to move. Hold Space to rise, release to hover, then hold it again to descend. Hold LMB: the beam lifts the car under the saucer — if it reaches the saucer it is yours and pays like a stolen car; let go early and it drops. Beasts, mechs and tanks are too heavy. RMB launches ball lightning.',
       [TIME_MACHINE_ID]: 'Hold Space to lift off and release it to hover. Hold Space again or hold Shift to descend. W/S controls thrust and A/D steers. Up to 160 km/h in the air.',
       [TANK_ID]: 'WASD to drive and pivot on the tracks. LMB fires pulse lasers, RMB launches a rocket, and double RMB fires a salvo.',
       [BATTLE_TANK_ID]: 'WASD to drive and pivot on the tracks; the turret follows the sight. LMB fires the thick cannon laser, hold RMB for the turret machine gun.',

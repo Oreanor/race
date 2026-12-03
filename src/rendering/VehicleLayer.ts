@@ -10,7 +10,7 @@ import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera
 import { isLowRoadCar, isWheeledCar, type Car } from '@/config/vehicle.config';
 import { METERS_PER_DEGREE, offsetPosition, resolveVehicleCollision, vehicleWidth, type Position } from '@/game/VehicleController';
 import { BATMOBILE_ID, hasEmergencySiren, isEmergencyResponse, MISSION_COLORS } from '@/game/tuning';
-import { advanceLightning, intersectUfo, lightningDistance, ufoHullDistance, UFO_BEAM_RADIUS, UFO_HP, UFO_ID, UFO_RADIUS, type BallLightning } from '@/game/events/Invasion';
+import { advanceLightning, intersectUfo, lightningDistance, ufoHullDistance, UFO_HP, UFO_ID, UFO_RADIUS, type BallLightning } from '@/game/events/Invasion';
 import { FIGHTER_GUN_RANGE, FIGHTER_ID, FIGHTER_ROLL_AXIS, ROCKET_DOUBLE_CLICK_MS } from '@/game/Fighter';
 import { isWallWalker, LIZARD_ID, LIZARD_SCALE, SPIDER_ID } from '@/game/Spider';
 import { SAUCER_HULL_LIFT, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, TIME_MACHINE_ID, saucerBeamSurface } from '@/game/Saucer';
@@ -225,6 +225,14 @@ const DINO_EYE_INTERVAL_MS = 180;
 /** The dinosaur's breath as drawn: about this wide at the mouth (radius, m), widening this much a metre (its fire's spread). */
 const DINO_FLAME_CORE_M = 1.5;
 const DINO_FLAME_FLARE = 0.16;
+/**
+ * The dinosaur's jet as drawn: fewer, bigger, faster particles than its power alone would emit
+ * (as wide as before). A held jet of the old many small ones filled the particle pool, which
+ * then dropped the far end and its splash: the flame stuck in the mouth until let go.
+ */
+const DINO_JET_SPEED = 104 * DINO_GROWTH * 2;
+const DINO_JET_POWER = 1.2;
+const DINO_JET_WIDTH = 2 * DINO_GROWTH * Math.sqrt(DINO_FLAME_POWER / DINO_JET_POWER);
 const LIZARD_ROCKETS: ShouldersPart = { id: 'lizard-rockets', name: 'Lizard rocket pod', weapon: 'rockets', tubes: [2, 2], damage: 200, blast: 6, reload: 2400 };
 const LIZARD_FIREBALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'lizard-fireball', damage: 85, blast: 3.5 };
 /** The dragon's fireball, spat from the air: a house-sized ball of fire that bursts on what it meets. */
@@ -412,6 +420,25 @@ export function vehicleLayer(
   const playerShadow = makeShadow(car.length, car.length * 0.44);
   let fighterShadow: THREE.CanvasTexture | undefined;
   let ufoShadow: THREE.DataTexture | undefined;
+  /**
+   * A shadow the shape of the vehicle, for ours, other players' and every target alike: a jet's
+   * swept wings, a saucer's disc, a car's rounded footprint (walkers, tanks and beasts cast
+   * theirs from their own silhouette instead, see layLizardShadow).
+   */
+  const shapeShadow = (shadow: THREE.Mesh, id: string, length: number, width: number) => {
+    const material = shadow.material as THREE.MeshBasicMaterial;
+    if (id === FIGHTER_ID) {
+      material.alphaMap = fighterShadow ??= buildFighterShadow();
+      shadowScale(shadow, 16, 11.4);
+    } else if (id === SAUCER_ID) {
+      material.alphaMap = ufoShadow ??= buildUfoShadow();
+      shadowScale(shadow, length, length);
+    } else {
+      material.alphaMap = shadowTexture;
+      shadowScale(shadow, length, width);
+    }
+    material.needsUpdate = true;
+  };
   const lizardShadows = new Map<THREE.Mesh, LizardShadow>();
   const dropLizardShadow = (mesh: THREE.Mesh) => {
     lizardShadows.get(mesh)?.dispose();
@@ -645,7 +672,6 @@ export function vehicleLayer(
   let battlePaint = false;
   let playerLightning: (BallLightning & { lock?: string })[] = [];
   let lightningReload = 0;
-  let lastSaucerStrike = -Infinity;
   const roofFires = new Map<string, { position: Position; altitude: number; until: number; response?: FireIncident }>();
   let mechLoadout: Partial<MechLoadout> | undefined;
   const rockets = new Rockets(scene);
@@ -1155,8 +1181,7 @@ export function vehicleLayer(
           }
           hazeObject(model);
           applyBeaconPower(model, false); // other players' police lights stay off
-          if (typeof model.userData.width === 'number') shadowScale(mine.shadow, spec.car.length, model.userData.width);
-          if (spec.car.id === SAUCER_ID) (mine.shadow.material as THREE.MeshBasicMaterial).alphaMap = ufoShadow ??= buildUfoShadow();
+          shapeShadow(mine.shadow, spec.car.id, spec.car.length, typeof model.userData.width === 'number' ? model.userData.width : spec.car.length * 0.44);
           map?.triggerRepaint();
         };
         if (spec.car.id === DINO_ID) {
@@ -1396,7 +1421,7 @@ export function vehicleLayer(
       }
       loadCar(spec.car, true, accent).then(model => {
         if (disposed || targets.get(spec.id) !== target) { disposeObject(model); return; }
-        if (typeof model.userData.width === 'number') shadowScale(target.shadow, spec.car.length, model.userData.width);
+        shapeShadow(target.shadow, spec.car.id, spec.car.length, typeof model.userData.width === 'number' ? model.userData.width : spec.car.length * 0.44);
         disposeObject(root);
         root.clear();
         root.add(model);
@@ -2046,7 +2071,7 @@ export function vehicleLayer(
           const surface = groundHit ? { e: 0, n: 0, u: 1 }
             : normal ? { e: normal[0], n: normal[2], u: normal[1] }
               : hit || remoteHit || wallHit || trainHit ? { e: -ux, n: -uz, u: -uy } : undefined;
-          arrival = fx.flameJet(here, muzzleAt, hitAt, now, dt, 104 * DINO_GROWTH, DINO_FLAME_POWER, 2 * DINO_GROWTH, surface);
+          arrival = fx.flameJet(here, muzzleAt, hitAt, now, dt, DINO_JET_SPEED, DINO_JET_POWER, DINO_JET_WIDTH, surface);
         } else arrival = fx.flameJet(here, muzzleAt, hitAt, now, dt);
         if (arrival != null) playerFlame = dino ? 1 : 0.73;
         if (arrival != null && scorchTrees) map.world.scorchTrees(cam.position, cam.altitude, end, carAlt + hitUp, dino ? 4.8 * DINO_GROWTH : 1.65, map.exaggeration);
@@ -2602,7 +2627,7 @@ export function vehicleLayer(
       const to = eastNorth(here, shot.point);
       const length = Math.max(20, Math.hypot(to.east - origin.e, to.north - origin.n, shot.altitude - carAlt - origin.u));
       fx.flameJet(here, origin, { e: origin.e + dir.e * length, n: origin.n + dir.n * length, u: origin.u + dir.u * length },
-        now, dt, 104 * DINO_GROWTH * 1.7, DINO_FLAME_POWER, 2 * DINO_GROWTH * 1.8);
+        now, dt, DINO_JET_SPEED * 1.3, DINO_JET_POWER * 0.5, DINO_JET_WIDTH * 1.8 * Math.sqrt(2));
     }
     if (!fresh) return;
     const mouth = rig.partEnu(model.heads[1].mouth, target.heading);
@@ -2698,7 +2723,7 @@ export function vehicleLayer(
       return;
     }
     // Sample the animated mouth on each frame of the burst so it follows the head.
-    const arrival = fx.flameJet(here, origin, impact, now, dt, 104 * DINO_GROWTH, DINO_FLAME_POWER * 0.8, 2 * DINO_GROWTH);
+    const arrival = fx.flameJet(here, origin, impact, now, dt, DINO_JET_SPEED, DINO_JET_POWER * 0.8, DINO_JET_WIDTH);
     if (!fresh) return;
     map.world.scorchTrees(from, fromAlt, shot.point, shot.altitude, 5 * DINO_GROWTH, map.exaggeration);
     const wall = map.raycastBuildings(from, fromAlt, probe, probeAlt, false);
@@ -2882,11 +2907,8 @@ export function vehicleLayer(
     const roof = map.world.roofAt(here[0], here[1], map.exaggeration);
     const surface = saucerBeamSurface(terrain, roof, carAlt);
     const beam = firing && carAlt - surface > 0.65;
+    // the beam no longer burns: it takes a car up (the game's TractorBeam)
     saucer.update(now, surface - carAlt - SAUCER_HULL_LIFT, beam ? 'beam' : 'hover', false);
-    if (beam && now - lastSaucerStrike >= 680) {
-      lastSaucerStrike = now;
-      strikeUfo(here, terrain, carAlt + 1, UFO_BEAM_RADIUS, true);
-    }
     playerLightning = playerLightning.filter(ball => {
       ball.age += dt;
       if (ball.age > 15 || !ball.target) return false;
@@ -3289,14 +3311,9 @@ export function vehicleLayer(
     applyBeacons();
     hazeObject(model);
     if (typeof model.userData.width === 'number') carWidth = model.userData.width;
-    const plane = currentCar.id === FIGHTER_ID;
-    const shadowMat = playerShadow.material as THREE.MeshBasicMaterial;
     dropLizardShadow(playerShadow);
     playerShadow.rotation.set(0, 0, 0);
-    shadowMat.alphaMap = plane ? (fighterShadow ??= buildFighterShadow())
-      : currentCar.id === SAUCER_ID ? (ufoShadow ??= buildUfoShadow()) : shadowTexture;
-    if (plane) shadowScale(playerShadow, 16, 11.4);
-    else shadowScale(playerShadow, currentCar.length, carWidth);
+    shapeShadow(playerShadow, currentCar.id, currentCar.length, carWidth);
     map?.triggerRepaint();
   }
 
@@ -3443,7 +3460,6 @@ export function vehicleLayer(
     saucer = null;
     playerLightning = [];
     lightningReload = 0;
-    lastSaucerStrike = -Infinity;
     spiderGun = 0;
     (cable.material as THREE.LineBasicMaterial).color.set(next.id === SPIDER_ID ? '#f3f8ff' : '#000000');
     salvo = null;

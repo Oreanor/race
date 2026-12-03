@@ -36,6 +36,7 @@ import { fuelStationsLayer } from '@/rendering/FuelStationsLayer';
 import { trainsLayer } from '@/rendering/TrainsLayer';
 import { RailNetwork, TrainTraffic } from './Trains.ts';
 import { canCable, Hauler, type HaulHost } from './Hauler.ts';
+import { TractorBeam } from './TractorBeam.ts';
 import { Heist, type HeistHost } from './crime/Heist.ts';
 import { MissionBotDriver, type BotDriverHost } from './traffic/MissionBots.ts';
 import { EmergencyResponse } from './traffic/EmergencyResponse.ts';
@@ -252,6 +253,8 @@ export class GameEngine {
   crime = new Heist(this.ctx);
   /** the Howler's and the Batmobile's cable (see Hauler) */
   hauler = new Hauler(this.ctx);
+  /** the saucer's beam: takes the car under it up */
+  tractor = new TractorBeam(this.ctx);
   /** us on the map (M): a dot with an arrow along our heading */
   private selfMarker: MapMarker | null = null;
   /** a new language: every map label and marker title says it again */
@@ -441,6 +444,13 @@ export class GameEngine {
       canPark: (at, heading) => !this.collisions.blocked(at, at, heading) && !this.water.covers(at, this.ground.onBridgeDeck(at, this.altitude)),
       hitWalls: (from, to, heading) => this.collisions.resolve(from, to, heading),
       lots: () => [...this.places.parkingLots.values()].filter((lot) => metersBetween(lot, this.vehicle.position) < 600),
+      planeStands: () => this.places.planeStands(),
+      canStandPlane: (at, heading) => {
+        // our collision set reaches only a few hundred metres: ask the houses round the stand itself
+        const walls = new BuildingCollisions();
+        walls.update(at, this.map.world.buildingsNear(at, 30, this.map.exaggeration));
+        return !walls.blocked(at, at, heading) && !this.water.covers(at, false);
+      },
       take: (id) => this.players.takeTraffic(id),
     });
     this.renderVehicle.reset(this.vehicle);
@@ -1136,6 +1146,7 @@ export class GameEngine {
       get garage() { return game.garage; },
       setCar: (car) => game.setCar(car),
       onCarBought: (car) => game.onCarBought(car),
+      unlockMissionVehicle: (id) => game.unlockMissionVehicle(id),
       get collisions() { return game.collisions; },
       get water() { return game.water; },
       get mapLoaded() { return game.mapLoaded; },
@@ -1985,7 +1996,7 @@ export class GameEngine {
     if (starting && !this.garage.has(this.car.id)) {
       if (!isShopCar(this.car.id)) {
         this.driving = false;
-        this.say(t('garage.missionOnly'), true);
+        this.say(t(this.car.id === FIGHTER_ID ? 'garage.stealOnly' : 'garage.missionOnly'), true);
         return false;
       }
       const price = carPrice(this.car);
@@ -2630,6 +2641,8 @@ export class GameEngine {
         this.modelPitch = this.modelRoll = 0;
       } else if (!this.isSpider() && !giantOf(this.car.id)) this.ground.plantWheels(dt, now);
       this.hauler.update(now);
+      if (this.isSaucer()) this.tractor.update(now, dt, this.driving && !this.paused && this.aimingFire && this.saucer.airborne);
+      else this.tractor.drop();
       if (this.isSpider() && this.hauler.hangAltitude != null) {
         this.spider.reset();
         this.modelPitch = 0;

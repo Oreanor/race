@@ -167,7 +167,7 @@ test('Future missions award the defeated model and test access stays separate fr
   const mission = new Missions(game);
   mission.completeActiveMission = () => {};
   mission.showEventBeacons = () => {};
-  for (const [variant, id, count] of [['mechs', MECH_ID, 3], ['tank', TANK_ID, 1], ['spiders', SPIDER_ID, 10]]) {
+  for (const [variant, id, count] of [['mechs', MECH_ID, 3], ['tank', TANK_ID, 1], ['spiders', SPIDER_ID, 10], ['tanks', BATTLE_TANK_ID, 5]]) {
     const raid = new RaiderInvasion(variant, origin, 0, 0, network, world, 42);
     assert.equal(raid.units.length, count);
     assert.ok(raid.units.every(({ bot }) => bot.car.id === id));
@@ -176,15 +176,15 @@ test('Future missions award the defeated model and test access stays separate fr
     assert.equal(engine.earnedMilitary.has(id), false);
     mission.raiderInvasion = raid;
     mission.endInvasion(true);
-    assert.equal(result.kind, variant === 'spiders' ? 'invasion' : 'future');
+    assert.equal(result.kind, variant === 'spiders' ? 'invasion' : variant === 'tanks' ? 'tanks' : 'future');
     assert.equal(result.unlocked, cars.find(car => car.id === id).name);
     assert.ok(engine.earnedMilitary.has(id));
   }
-  assert.ok(dealershipCars.some(car => car.id === FIGHTER_ID));
-  assert.ok([...BATTLE_UNITS].every(id => id === FIGHTER_ID || !dealershipCars.some(car => car.id === id)));
+  // planes are stolen and tanks won: none of the battle units is on the lot
+  assert.ok([...BATTLE_UNITS, BATTLE_TANK_ID].every(id => !dealershipCars.some(car => car.id === id)));
   assert.equal(ownedVehicles([], []).length, cars.length);
   assert.deepEqual(new Set(ownedVehicles(['15', SAUCER_ID], [...engine.earnedMilitary], false)),
-    new Set(['15', MECH_ID, TANK_ID, SPIDER_ID]));
+    new Set(['15', MECH_ID, TANK_ID, SPIDER_ID, BATTLE_TANK_ID]));
 });
 
 test('city bounty credits the recorded finisher once and ignores allies and observers', () => {
@@ -3128,7 +3128,10 @@ test('an airborne fighter can be picked as the aim target', () => {
   assert.ok(model.getObjectByName('fighter-gear'));
   assert.ok(new THREE.Box3().setFromObject(model).max.z >= 7.5);
   const game = { beastsOpen: () => true, isFighter: () => true, car: { id: FIGHTER_ID } };
-  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'battle', 'future', 'dragon']);
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'battle', 'tanks', 'future', 'dragon']);
+  // battles and the dragon wait until every beast is won
+  game.beastsOpen = () => false;
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'tanks', 'future']);
 });
 
 test('a fighter can take an airborne mission only near the beacon in three dimensions', () => {
@@ -3262,4 +3265,63 @@ test('cancelling distant tiles aborts unused network requests but preserves a ne
     requests[2].resolve(new Response(new Uint8Array([4])));
     await retry;
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test('the saucer beam lifts a car into the saucer for cash, drops one let go, and cannot lift a tank', async () => {
+  const { TractorBeam } = await import('../src/game/TractorBeam.ts');
+  const { carPrice } = await import('../src/config/vehicle.config.ts');
+  const { BLACK_MARKET_SHARE } = await import('../src/game/tuning.ts');
+  const sedan = cars.find((car) => car.id === '15');
+  const tank = cars.find((car) => car.id === BATTLE_TANK_ID);
+  const here = [-8.6852, 41.237];
+  const make = (list) => {
+    const parked = new Map(list.map((c) => [c.id, c]));
+    const said = [];
+    const carried = [];
+    const host = {
+      vehicle: { position: here }, altitude: 60, playerMoney: 0, trafficBots: [],
+      map: { groundAt: () => 10 },
+      combatLayer: { isTargetAlive: () => true, setCarried: (pose) => carried.push(pose) },
+      sharedTraffic: {
+        held: null,
+        holdable: () => [...parked.values()].map((c) => ({ ...c, speed: 0 })),
+        hold(id) { this.held = id; },
+        place: (id, position, heading) => { const c = parked.get(id); if (c) Object.assign(c, { position, heading }); },
+        drop: (id) => parked.delete(id),
+      },
+      say: (text) => said.push(text),
+      refreshTargets: () => {},
+    };
+    return { host, beam: new TractorBeam(host), parked, said, carried };
+  };
+  // held all the way up: into the saucer, gone from the street, paid like a stolen car
+  {
+    const { host, beam, parked } = make([{ id: 'p1', car: sedan, position: [here[0] + 0.0001, here[1]], heading: 0 }]);
+    beam.update(0, 0.05, true);
+    assert.equal(beam.holding, 'p1');
+    assert.equal(host.sharedTraffic.held, 'p1');
+    for (let i = 0; i < 200 && beam.holding; i++) beam.update(i * 50, 0.05, true);
+    assert.equal(beam.holding, null);
+    assert.equal(parked.has('p1'), false);
+    assert.equal(host.playerMoney, Math.round(carPrice(sedan) * BLACK_MARKET_SHARE));
+  }
+  // let go half way: it falls back to its ground and stays in the street
+  {
+    const { host, beam, parked, carried } = make([{ id: 'p2', car: sedan, position: here, heading: 0 }]);
+    for (let i = 0; i < 40; i++) beam.update(i * 50, 0.05, true);
+    const top = carried.at(-1).up;
+    assert.ok(top > -45 && top < -2, `half way up: ${top}`);
+    for (let i = 0; i < 200 && beam.holding; i++) beam.update(2000 + i * 50, 0.05, false);
+    assert.equal(beam.holding, null);
+    assert.equal(parked.has('p2'), true);
+    assert.equal(host.sharedTraffic.held, null);
+    assert.equal(host.playerMoney, 0);
+  }
+  // a tank is too heavy
+  {
+    const { beam, said } = make([{ id: 't1', car: tank, position: here, heading: 0 }]);
+    beam.update(0, 0.05, true);
+    assert.equal(beam.holding, null);
+    assert.equal(said.length, 1);
+  }
 });

@@ -167,8 +167,8 @@ export function groundMaterial(u: BaseUniforms) {
 }
 
 /**
- * Land-use polygons lying exactly on the terrain triangles; layer 0..2 are
- * stacked with growing polygon offsets (landuse < landcover < park).
+ * Land-use polygons lying exactly on the terrain triangles; layer 0..3 are
+ * stacked in draw order (landuse < landcover < park < airfield paving).
  */
 export function overlayMaterial(u: BaseUniforms, layer: number) {
   return new THREE.ShaderMaterial({

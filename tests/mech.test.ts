@@ -326,3 +326,18 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
   assert.ok(metersBetween(hole, car.position) > WORM_ARCH_SPAN, 'its head on ahead of the new hole');
   void offsetPosition;
 });
+
+test('planes and tanks are not sold; a fighter bought before that stays in the garage', async () => {
+  const { dealershipCars, isShopCar, ownedVehicles } = await import('../src/config/vehicle.config.ts');
+  const { keepFormerShopBuys } = await import('../src/game/save.ts');
+  const { FIGHTER_ID } = await import('../src/game/Fighter.ts');
+  const { BATTLE_TANK_ID } = await import('../src/game/mech/MechSpec.ts');
+  assert.ok(!isShopCar(FIGHTER_ID) && !isShopCar(BATTLE_TANK_ID));
+  assert.ok(!dealershipCars.some((car) => car.id === FIGHTER_ID || car.id === BATTLE_TANK_ID));
+  // not earned yet: a bare garage entry is not enough
+  assert.ok(!ownedVehicles([FIGHTER_ID], [], false).includes(FIGHTER_ID));
+  const save = keepFormerShopBuys({ money: 0, fuel: 1, carId: '15', position: [0, 0], heading: 0,
+    place: { name: '', country: '', coords: [0, 0] }, garage: ['15', FIGHTER_ID] });
+  assert.deepEqual(save.earnedMilitary, [FIGHTER_ID]);
+  assert.ok(ownedVehicles(save.garage!, save.earnedMilitary!, false).includes(FIGHTER_ID));
+});

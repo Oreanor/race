@@ -12,7 +12,7 @@ import { BOX_REACH_M, COLLECT_BOXES, COLLECT_REWARD, deliveryReward, DELIVERY_MA
 import type { EventOffer, EventResult, MissionKind } from '../offers.ts';
 import { ARENA_FEE, ARENA_PRIZE, BUS_ID, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_AIR_REACH_M, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
 import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_ID, UFO_WRECK_SECONDS } from './Invasion.ts';
-import { DRAGON_PRIZE, FUTURE_PRIZE, RaiderInvasion, futureVariant, invasionVariant, type FutureVariant, type InvasionVariant } from './RaiderInvasion.ts';
+import { DRAGON_PRIZE, FUTURE_PRIZE, RaiderInvasion, TANKS_PRIZE, futureVariant, invasionVariant, type FutureVariant, type InvasionVariant } from './RaiderInvasion.ts';
 import { Battle, battlePlan, BATTLE_PAINT, BATTLE_UNITS, factionPaint, isBeast } from './Battle.ts';
 import { cars } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
@@ -60,7 +60,7 @@ export class Missions {
   /** last Tab-cycle goal set; a newly added mission becomes the focused tip */
   focusGoalsLatch: string | null = null;
 
-  missionSeq: Record<MissionKind, number> = { arena: 0, race: 0, delivery: 0, collect: 0, invasion: 0, battle: 0, future: 0, dragon: 0 };
+  missionSeq: Record<MissionKind, number> = { arena: 0, race: 0, delivery: 0, collect: 0, invasion: 0, battle: 0, future: 0, dragon: 0, tanks: 0 };
 
   activeMissionId: string | null = null;
 
@@ -79,15 +79,19 @@ export class Missions {
   /** Map missions the selected vehicle can start. */
   missionKinds(id = this.game.car?.id): MissionKind[] {
     // the dragon's coming: only for the jet, the mech and the tank, once every beast is open
-    const dragon = this.game.beastsOpen() ? ['dragon' as const] : [];
-    if (this.game.isFighter(id)) return ['arena', 'battle', 'future', ...dragon];
-    if (this.game.isMech(id)) return ['arena', 'invasion', 'battle', ...dragon];
-    if (id === TANK_ID) return ['invasion', 'battle', 'future', ...dragon];
+    // so are the group-on-group battles: both open once the spider, the lizard and the dinosaur are won
+    const open = this.game.beastsOpen();
+    const dragon = open ? ['dragon' as const] : [];
+    const battle = open ? ['battle' as const] : [];
+    // the jet breaks up columns of tanks (the first win puts a battle tank in the garage)
+    if (this.game.isFighter(id)) return ['arena', ...battle, 'tanks', 'future', ...dragon];
+    if (this.game.isMech(id)) return ['arena', 'invasion', ...battle, ...dragon];
+    if (id === TANK_ID) return ['invasion', ...battle, 'future', ...dragon];
     if (id === BATTLE_TANK_ID) return ['invasion', 'future', ...dragon];
-    if (id === SAUCER_ID) return ['battle', 'future'];
-    if (id === DRAGON_ID) return ['battle'];
+    if (id === SAUCER_ID) return [...battle, 'future'];
+    if (id === DRAGON_ID) return [...battle];
     if (id === WORM_ID) return [];
-    if (id != null && BATTLE_UNITS.has(id)) return ['battle'];
+    if (id != null && BATTLE_UNITS.has(id)) return [...battle];
     if (id === BUS_ID) return ['race', 'delivery', 'collect'];
     return this.game.carShoots(id)
       ? ['race', 'arena', 'delivery', 'collect', 'future']
@@ -131,6 +135,7 @@ export class Missions {
         : mission.kind === 'invasion' ? { pole: '#26d6ab', glow: '#169983', orb: '#a1f9db' }
         : mission.kind === 'future' ? { pole: '#d487ff', glow: '#813ab5', orb: '#efc3ff' }
         : mission.kind === 'dragon' ? { pole: '#ff5a1f', glow: '#c2410c', orb: '#ffd7a8' }
+        : mission.kind === 'tanks' ? { pole: '#8fa34a', glow: '#5b6b25', orb: '#e3eeb0' }
         : mission.kind === 'delivery' || mission.kind === 'collect' ? ERRAND_BEACONS[mission.kind] : undefined,
       position: mission.position,
       altitude: this.missionAltitude(mission.position),
@@ -296,7 +301,7 @@ export class Missions {
     for (const marker of this.missionMarkers.values()) marker.remove();
     this.missionMarkers.clear();
     this.missions = [];
-    this.missionSeq = { arena: 0, race: 0, delivery: 0, collect: 0, invasion: 0, battle: 0, future: 0, dragon: 0 };
+    this.missionSeq = { arena: 0, race: 0, delivery: 0, collect: 0, invasion: 0, battle: 0, future: 0, dragon: 0, tanks: 0 };
     this.clearErrand();
     this.missionFocus = 0;
     this.activeMissionId = null;
@@ -475,6 +480,11 @@ export class Missions {
       } else this.declineEvent();
       return;
     }
+    if (kind === 'tanks') {
+      if (nearby && this.game.combatLayer && this.reachesMission(nearby.position)) this.startInvasion(nearby.id, 'tanks');
+      else this.declineEvent();
+      return;
+    }
     if (kind === 'dragon') {
       if (nearby && this.game.combatLayer && this.reachesMission(nearby.position)) this.startInvasion(nearby.id, 'dragon');
       else this.declineEvent();
@@ -567,7 +577,7 @@ export class Missions {
     return { id: UFO_ID, driver: t('invasion.ufo'), car: this.game.car, position: [...flight.pose.position] as Position, heading: 0, ufo: flight.pose };
   }
 
-  private startInvasion(id: string, variant: InvasionVariant | FutureVariant | 'dragon') {
+  private startInvasion(id: string, variant: InvasionVariant | FutureVariant | 'dragon' | 'tanks') {
     const { vehicle, map, altitude } = this.game;
     this.activeMissionId = id;
     this.game.eventOffer = null;
@@ -621,7 +631,7 @@ export class Missions {
   private endInvasion(won: boolean) {
     const raid = this.raiderInvasion;
     const kind = raid?.missionKind ?? 'invasion';
-    const reward = kind === 'dragon' ? DRAGON_PRIZE : kind === 'future' ? FUTURE_PRIZE : INVASION_PRIZE;
+    const reward = kind === 'dragon' ? DRAGON_PRIZE : kind === 'future' ? FUTURE_PRIZE : kind === 'tanks' ? TANKS_PRIZE : INVASION_PRIZE;
     const unlocked = won ? this.game.unlockMissionVehicle(raid?.rewardCarId ?? SAUCER_ID) : undefined;
     this.game.mode = 'roam';
     this.game.eventCooldown = performance.now() + 8000;
@@ -631,6 +641,7 @@ export class Missions {
     this.completeActiveMission();
     this.showEventBeacons();
     const text = kind === 'dragon' ? t(won ? 'dragon.won' : 'dragon.lost') : kind === 'future' ? t(won ? 'future.won' : 'future.lost')
+      : kind === 'tanks' ? t(won ? 'tanks.won' : 'tanks.lost')
       : raid ? t(won ? 'invasion.raiders.won' : 'invasion.raiders.lost') : t(won ? 'invasion.won' : 'invasion.lost');
     this.game.say(text, true);
     this.game.onEventResult({ kind, won, cash: won ? reward : undefined, text, unlocked });
@@ -898,6 +909,7 @@ export class Missions {
     if (mission.kind === 'invasion') return { kind: 'invasion', reward: INVASION_PRIZE, invasionVariant: invasionVariant(mission.n ?? 1) };
     if (mission.kind === 'future') return { kind: 'future', reward: FUTURE_PRIZE, futureVariant: futureVariant(mission.n ?? 1) };
     if (mission.kind === 'dragon') return { kind: 'dragon', reward: DRAGON_PRIZE };
+    if (mission.kind === 'tanks') return { kind: 'tanks', reward: TANKS_PRIZE };
     if (mission.kind === 'battle') return { kind: 'battle', reward: battlePlan(mission.n ?? 1, this.game.isFighter(), isBeast(this.game.car?.id)).prize };
     if (mission.kind === 'race') return { kind: 'race', reward: RACE_PRIZE };
     return { kind: mission.kind };

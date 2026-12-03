@@ -66,6 +66,72 @@ export function hubsFromFeatures(aerodromes: Feature[], pois: Feature[]): Hub[] 
   return out;
 }
 
+/** An airport apron from the `aeroway` layer: its middle and its rough size (m²). */
+export type Apron = { id: string; position: Position; area: number };
+/** A parked plane's place on an apron, with the way its nose points (radians from north). */
+export type PlaneStand = { id: string; position: Position; heading: number };
+
+/** planes stand on aprons this close to the airport's label (m) */
+const APRON_REACH_M = 4000;
+/** the airfield we are on or near: within this of its label (m) */
+const AIRFIELD_NEAR_M = 3500;
+/** aprons with planes per airport, and planes on each */
+const APRONS_WITH_PLANES = 2;
+const PLANES_PER_APRON = 2;
+/** between two planes standing side by side (m): the fighter is about 10 m across */
+const PLANE_GAP_M = 22;
+/** an apron smaller than this (m²) is a helipad or a stand for one plane */
+const APRON_MIN_AREA = 3000;
+
+/** Aprons from the `aeroway` layer (polygons of class apron), the big ones. */
+export function apronsFromFeatures(features: Feature[]): Apron[] {
+  const out: Apron[] = [];
+  for (const f of features) {
+    if (String(f.properties?.class ?? '') !== 'apron') continue;
+    const g = f.geometry;
+    const ring = g.type === 'Polygon' ? (g.coordinates as Position[][])[0] : g.type === 'MultiPolygon' ? (g.coordinates as Position[][][])[0]?.[0] : null;
+    if (!ring?.length) continue;
+    const position = pointOf(f);
+    if (!position) continue;
+    // a shoelace area in metres, on the flat about the middle
+    const kx = 111_320 * Math.cos(position[1] * Math.PI / 180), ky = 110_540;
+    let area = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      area += (a[0] - position[0]) * kx * (b[1] - position[1]) * ky - (b[0] - position[0]) * kx * (a[1] - position[1]) * ky;
+    }
+    area = Math.abs(area) / 2;
+    if (area < APRON_MIN_AREA) continue;
+    out.push({ id: `apron:${position[0].toFixed(4)},${position[1].toFixed(4)}`, position, area });
+  }
+  return out;
+}
+
+/**
+ * Where planes stand at the airports near `here`: on the airport's biggest aprons, a couple
+ * side by side on each; an airport with no apron in the data has them by its label.
+ * The same everywhere for everybody (only the map data decides).
+ */
+export function planeStands(here: Position, hubs: Iterable<Hub>, aprons: Iterable<Apron>): PlaneStand[] {
+  const all = [...aprons];
+  const out: PlaneStand[] = [];
+  for (const hub of hubs) {
+    if (hub.kind !== 'airport' || kilometres(here, hub.position) * 1000 > AIRFIELD_NEAR_M) continue;
+    const near = all.filter((apron) => kilometres(apron.position, hub.position) * 1000 < APRON_REACH_M)
+      .sort((a, b) => b.area - a.area || a.id.localeCompare(b.id))
+      .slice(0, APRONS_WITH_PLANES);
+    const spots = near.length ? near.map((apron) => ({ id: apron.id, position: apron.position })) : [{ id: hub.id, position: hub.position }];
+    for (const spot of spots) {
+      const kx = 111_320 * Math.cos(spot.position[1] * Math.PI / 180);
+      for (let k = 0; k < PLANES_PER_APRON; k++) {
+        const east = (k - (PLANES_PER_APRON - 1) / 2) * PLANE_GAP_M;
+        out.push({ id: `plane:${spot.id}:${k}`, position: [spot.position[0] + east / kx, spot.position[1]], heading: 0 });
+      }
+    }
+  }
+  return out;
+}
+
 export function nearestHub(position: Position, hubs: readonly Hub[]) {
   let best: Hub | null = null;
   let distance = Infinity;

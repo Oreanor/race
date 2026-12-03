@@ -6,7 +6,7 @@ import { metersBetween } from '../meters.ts';
 import { defaultMapLabelFilters, type MapLabelFilters, type MapLabelKind } from '../mapLabels.ts';
 import { Heist } from '../crime/Heist.ts';
 import { makeMapLabel, newMarker, type MapMarker } from '../hud/mapPins.ts';
-import { hubsFromFeatures } from '../Travel.ts';
+import { apronsFromFeatures, hubsFromFeatures, planeStands, type Apron } from '../Travel.ts';
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
@@ -33,6 +33,9 @@ export class Places {
 
   /** parking lots from the POI layer */
   parkingLots = new Map<string, [number, number]>();
+
+  /** airport aprons from the aeroway layer: planes stand on them */
+  aprons = new Map<string, Apron>();
 
   /** Police stations, prisons, courts, hospitals — arrest drop-off points. */
   civics = new Map<string, Station & { kind: CivicKind }>();
@@ -292,5 +295,13 @@ export class Places {
   /** Ports, airports and railway stations from real data, with a map label each. */
   collectHubs(pois: MapFeature[]) {
     this.game.travel.collect(hubsFromFeatures(this.game.feed.readSourceLayer('aerodrome_label'), pois));
+    for (const apron of apronsFromFeatures(this.game.feed.readSourceLayer('aeroway'))) {
+      if (!this.aprons.has(apron.id)) this.aprons.set(apron.id, apron);
+    }
+  }
+
+  /** Where the planes stand at the airports about us (see planeStands). */
+  planeStands() {
+    return planeStands(this.game.vehicle.position, this.game.travel.hubs.values(), this.aprons.values());
   }
 }

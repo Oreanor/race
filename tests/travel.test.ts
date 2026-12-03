@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hubsFromFeatures, hubAt, kilometres, nearestHub, ticketPrice, TARIFF } from '../src/game/Travel.ts';
+import { apronsFromFeatures, hubsFromFeatures, hubAt, kilometres, nearestHub, planeStands, ticketPrice, TARIFF, type Hub } from '../src/game/Travel.ts';
 
 const lisbon: [number, number] = [-9.14517, 38.71923];
 const newYork: [number, number] = [-73.98548, 40.75803];
@@ -34,3 +34,30 @@ test('hubs: public airports, ferry terminals and railway stations; private strip
   assert.equal(hubAt([-9.133, 38.714], hubs)?.kind, 'station');
   assert.equal(nearestHub([-9.1, 38.701], hubs)?.hub.kind, 'port');
 });
+
+test('planes stand on the biggest aprons of a nearby airport, two on each; none at a far one', () => {
+  const square = (lng: number, lat: number, m: number, cls = 'apron') => {
+    const dx = m / (111_320 * Math.cos(lat * Math.PI / 180)), dy = m / 110_540;
+    return { geometry: { type: 'Polygon', coordinates: [[[lng, lat], [lng + dx, lat], [lng + dx, lat + dy], [lng, lat + dy], [lng, lat]]] }, properties: { class: cls } };
+  };
+  const aprons = apronsFromFeatures([
+    square(-9.135, 38.770, 300), square(-9.130, 38.772, 200), square(-9.128, 38.775, 100),
+    square(-9.129, 38.771, 20), // a helipad: too small
+    square(-9.131, 38.773, 400, 'runway'),
+  ]);
+  assert.equal(aprons.length, 3);
+  const lisbonAirport: Hub = { id: 'airport:lis', kind: 'airport', position: [-9.1342, 38.7742] };
+  const far: Hub = { id: 'airport:far', kind: 'airport', position: [-8.0, 38.0] };
+  const stands = planeStands([-9.14, 38.77], [lisbonAirport, far], aprons);
+  assert.equal(stands.length, 4);
+  // on the two biggest aprons, the 100 m one left empty
+  const biggest = aprons.filter((a) => a.area > 30_000).map((a) => a.id);
+  assert.ok(stands.every((s) => biggest.some((id) => s.id.includes(id))), JSON.stringify(stands));
+  assert.ok(Math.abs(metersApart(stands[0].position, stands[1].position) - 22) < 0.5);
+  assert.deepEqual(planeStands([-9.14, 38.77], [lisbonAirport], aprons), stands, 'the same stands every time');
+  // an airport with no apron in the data: by its label
+  assert.equal(planeStands([-8.0, 38.0], [far], aprons).length, 2);
+  assert.equal(planeStands([-9.6, 38.77], [lisbonAirport], aprons).length, 0, 'too far from the airport');
+});
+
+const metersApart = (a: [number, number], b: [number, number]) => kilometres(a, b) * 1000;

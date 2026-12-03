@@ -57,6 +57,10 @@ const SURFACE_FX: Record<Surface, { dust: [number, number, number]; grit: [numbe
   sand: { dust: [0.7, 0.6, 0.43], grit: [0.58, 0.48, 0.33] },
 };
 
+/** particles drawn per batch (glowing, soft), newest first; and particles kept alive in all */
+const PARTICLES_DRAWN = 2000;
+const PARTICLES_KEPT = 4000;
+
 function lerp3(a: number[], b: number[], t: number) {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
@@ -304,8 +308,8 @@ export class WorldParticles {
   light = 1;
 
   constructor(private scene: THREE.Scene) {
-    this.glow = new Batch(1200, true, this.eye);
-    this.soft = new Batch(1200, false, this.eye);
+    this.glow = new Batch(PARTICLES_DRAWN, true, this.eye);
+    this.soft = new Batch(PARTICLES_DRAWN, false, this.eye);
     scene.add(this.soft.mesh, this.glow.mesh);
   }
 
@@ -314,7 +318,7 @@ export class WorldParticles {
     const o = eastNorth(this.anchor, here);
     const e = o.east + at.e, n = o.north + at.n, u = this.altitude + at.u;
     this.particles.push({ ...p, e, n, u, e0: e, n0: n, u0: u, born: now, seed: p.seed ?? Math.random() });
-    if (this.particles.length > 2400) this.particles.splice(0, this.particles.length - 2400);
+    if (this.particles.length > PARTICLES_KEPT) this.particles.splice(0, this.particles.length - PARTICLES_KEPT);
   }
 
   /** Muzzle flash: a hot core, flame tongues along the shot, a couple of sparks. */

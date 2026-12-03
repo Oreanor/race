@@ -1,4 +1,5 @@
 import type { MechLoadout } from './mech/MechSpec.ts';
+import { FORMER_SHOP_IDS } from '../config/vehicle.config.ts';
 
 /** Progress: survives a reload and a return to the intro (money, garage, last spot). */
 export type GameSave = {
@@ -46,6 +47,19 @@ export function writeMechLoadout(loadout: MechLoadout) {
   } catch { /* private mode: this session only */ }
 }
 
+/**
+ * The fighter and the battle tank were once bought at a dealership; now they are earned. One
+ * bought back then is in the save's garage only: it counts as earned, so it stays ours.
+ */
+export function keepFormerShopBuys(save: GameSave): GameSave {
+  const bought = (save.garage ?? []).filter((id) => FORMER_SHOP_IDS.includes(id));
+  if (!bought.length) return save;
+  const earned = new Set(save.earnedMilitary ?? []);
+  if (bought.every((id) => earned.has(id))) return save;
+  for (const id of bought) earned.add(id);
+  return { ...save, earnedMilitary: [...earned] };
+}
+
 export function loadSave(): GameSave | null {
   try {
     const raw = localStorage.getItem(STORE);
@@ -55,7 +69,7 @@ export function loadSave(): GameSave | null {
     if (!Number.isFinite(data.money) || !data.carId) return null;
     if (data.collected != null && !Array.isArray(data.collected)) return null;
     if (!Array.isArray(data.earnedMilitary)) data.earnedMilitary = undefined;
-    return data;
+    return keepFormerShopBuys(data);
   } catch {
     return null;
   }

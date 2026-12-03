@@ -19,7 +19,7 @@ export default function DealershipDialog({ offer, onBuy, onLeave }: {
   onLeave: () => void;
 }) {
   useLang();
-  /** Cars by price, then the fighter. Nothing else is sold here. */
+  /** Cars by price. Nothing else is sold here: planes are stolen, tanks won. */
   const dealerCars = dealershipCars;
   // open on the car you came in
   const [index, setIndex] = useState(() => Math.max(0, dealerCars.findIndex((car) => car.id === offer.currentId)));

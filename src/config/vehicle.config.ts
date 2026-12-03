@@ -8,10 +8,16 @@ export const vehicleConfig = { maxSpeed: 25, reverseSpeed: 25/3.6, acceleration:
 export function isWheeledCar(id: string) {
   return id !== MECH_ID && id !== DINO_ID && id !== DRAGON_ID && id !== WORM_ID && !trackedOf(id) && !isWallWalker(id) && id !== FIGHTER_ID && id !== SAUCER_ID;
 }
-/** Sold for coins. Walkers and beasts stay mission rewards; the fighter and the battle tank are on the lot. */
+/**
+ * Sold for coins: the cars only. The fighter is stolen off an airfield, and the battle tank is
+ * won with the fighter against a column of tanks; walkers and beasts are mission rewards.
+ */
 export function isShopCar(id: string) {
-  return isWheeledCar(id) || id === FIGHTER_ID || id === BATTLE_TANK_ID;
+  return isWheeledCar(id);
 }
+
+/** Once on the dealership lot: a save that bought one keeps it. */
+export const FORMER_SHOP_IDS: readonly string[] = [FIGHTER_ID, BATTLE_TANK_ID];
 // acceleration m/s², maxSpeed m/s, mass kg, engine litres (upgradable later); fuel: tank in litres, real-world mixed consumption in litres per km (range ≈ tank / perKm)
 /** Shelf order: cheapest → most expensive (see carPrice). */
 const carSpecs = [
