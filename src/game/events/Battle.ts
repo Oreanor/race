@@ -1,7 +1,7 @@
 import { FIGHTER_ID } from '../Fighter.ts';
 import { SAUCER_ID } from '../Saucer.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
-import { BEAST_BODY_PAINT, BEAST_PAINT, DINO_GROWTH, DINO_ID, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
+import { BEAST_BODY_PAINT, BEAST_PAINT, DINO_GROWTH, DINO_ID, DRAGON_ID, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
 import { eastNorth, metersBetween, offsetMeters } from '../meters.ts';
 import type { Position } from '../VehicleController.ts';
 
@@ -33,21 +33,27 @@ function fillSide(pool: readonly string[], count: number, random: () => number) 
   return out;
 }
 
-/** Either side may lead by up to four units. Pay tracks how much heavier the beasts are. */
-export function rollBattleSides(random: () => number, allies: boolean) {
+/** Either side may lead by up to four units. Pay tracks how much heavier the enemy is. The
+ * enemy (red) is the beasts, or, for a player who is a beast (`beast`), the machines. */
+export function rollBattleSides(random: () => number, allies: boolean, beast = false) {
   const swing = Math.floor(random() * 9) - 4;
-  const red = fillSide(BEASTS, 3 + Math.max(0, swing), random);
-  const blue = allies ? fillSide(MILITARY, 3 + Math.max(0, -swing), random) : [];
+  const red = fillSide(beast ? MILITARY : BEASTS, 3 + Math.max(0, swing), random);
+  const blue = allies ? fillSide(beast ? BEASTS : MILITARY, 3 + Math.max(0, -swing), random) : [];
   const power = (ids: string[]) => ids.reduce((sum, id) => sum + (UNIT_POWER[id] ?? 1), 0);
   const pressure = Math.max(0, Math.min(1, (power(red) - power(blue) + 8) / 18));
   const prize = Math.round((BATTLE_PAY_MIN + pressure * (BATTLE_PAY_MAX - BATTLE_PAY_MIN)) / 1000) * 1000;
   return { red, blue, prize };
 }
 
-export function battlePlan(seed: number, air: boolean) {
+/** `beast`: the player is one of the beasts, and fights on their side against the machines. */
+export function battlePlan(seed: number, air: boolean, beast = false) {
   const random = battleRandom(seed);
   const allies = air || random() < 0.55;
-  return { allies, ...rollBattleSides(random, allies) };
+  return { allies, ...rollBattleSides(random, allies, beast) };
+}
+/** The beasts' side: the creatures, the dragon among them. */
+export function isBeast(id: string | undefined) {
+  return id === DINO_ID || id === SPIDER_ID || id === LIZARD_ID || id === DRAGON_ID;
 }
 export const BATTLE_VIEW_DISTANCE = 2300;
 export const BATTLE_UNITS = new Set([MECH_ID, TANK_ID, SPIDER_ID, FIGHTER_ID, SAUCER_ID, DINO_ID, LIZARD_ID]);

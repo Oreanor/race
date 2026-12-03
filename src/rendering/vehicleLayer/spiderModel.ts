@@ -11,6 +11,7 @@ import { eyeLampPose, setEyeBeams } from '../effects/eyeHeadlights.ts';
 import { headlampBeam } from '../mech/mechModel.ts';
 import { modelFloor } from './modelFloor.ts';
 import { cityHaze } from '../cityHaze.ts';
+import { metalSheen } from '../metalSheen.ts';
 
 type Contact = { position: Position; altitude: number; normal: THREE.Vector3; unsupported?: boolean; onVehicle?: boolean };
 type Footing = (position: Position, altitude: number, heading: number, pitch: number) => Contact | null;
@@ -94,17 +95,17 @@ export function buildSpider(color: string, _accent?: string) {
   hull.position.y = -SPIDER_BODY_DROP;
   root.add(hull);
   root.userData.width = 14;
-  const armor = cityHaze(new THREE.MeshStandardMaterial({ color, metalness: 0.48, roughness: 0.42, flatShading: true }));
-  const dark = cityHaze(new THREE.MeshStandardMaterial({ color: '#252a2c', metalness: 0.68, roughness: 0.46, flatShading: true }));
+  const armor = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color, metalness: 0.48, roughness: 0.42, flatShading: true })), 0.5);
+  const dark = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: '#252a2c', metalness: 0.68, roughness: 0.46, flatShading: true })), 0.55);
   /** The underside of the abdomen and the head: light grey, as on the lizard and the dinosaur. */
-  const belly = cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_PANEL, metalness: 0.35, roughness: 0.5, flatShading: true }));
-  const hardware = cityHaze(new THREE.MeshStandardMaterial({ color: '#545555', metalness: 0.75, roughness: 0.38 }));
+  const belly = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_PANEL, metalness: 0.35, roughness: 0.5, flatShading: true })), 0.45);
+  const hardware = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: '#545555', metalness: 0.75, roughness: 0.38 })), 0.65);
   const lamps = cityHaze(new THREE.MeshStandardMaterial({ color: '#ff6952', emissive: '#ff2814', emissiveIntensity: 2.2 }));
   const eyes = new THREE.MeshBasicMaterial({ color: '#ff4136' });
   const eyesOff = eyes.color.clone();
   const eyesOn = new THREE.Color().setRGB(2.8, 2.45, 1.95);
   const eyeLamps: ReturnType<typeof headlampBeam>[] = [];
-  const marking = cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_TRIM, metalness: 0.3, roughness: 0.5 }));
+  const marking = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_TRIM, metalness: 0.3, roughness: 0.5 })), 0.35);
   const mesh = (parent: THREE.Group, geometry: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0) => {
     const item = new THREE.Mesh(geometry, material);
     item.position.set(x, y, z);

@@ -7,6 +7,7 @@ import {
 } from '@/game/mech/MechSpec';
 import { cityHaze } from '../cityHaze.ts';
 import { armorMaterial, symmetricPlating } from './mechMaterial.ts';
+import { metalSheen } from '../metalSheen.ts';
 import { axleDrum, facet, wedge, wedgeTaper } from './facets.ts';
 import { buildJetFlame, type JetFlame } from '../effects/JetFlame.ts';
 import { setEyeBeams } from '../effects/eyeHeadlights.ts';
@@ -52,7 +53,7 @@ export function makeMaterials(paint: string, accent?: string) {
 function materialSet(paint: string) {
   const phong = (color: string, extra: THREE.MeshPhongMaterialParameters = {}) =>
     cityHaze(new THREE.MeshPhongMaterial({ color, shininess: 40, specular: new THREE.Color('#4a4f55'), ...extra }));
-  return {
+  return polishGiant({
     // the armour plates, all one paint: seams, rivets, hatches and wear painted by the shader,
     // big plates on the hull, smaller on the panels and the trim
     armor: armorMaterial(paint, { panel: 0.45, hatches: 0.16, wear: 0.5 }),
@@ -75,7 +76,19 @@ function materialSet(paint: string) {
     // the visor: lit from inside, brighter than white so the glow (bloom) takes it
     visor: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.22, 0.12) }),
     redLamp: new THREE.MeshBasicMaterial({ color: '#ff3b2a' }),
-  };
+  });
+}
+
+/** How polished each of the giants' materials is (see metalSheen): paint and steel shine, rubber, soot and glass do not. */
+const POLISH: Record<string, number> = {
+  armor: 0.5, panel: 0.45, dark: 0.5, red: 0.5, joint: 0.55, ball: 0.55, stripe: 0.35, steel: 0.7, bell: 0.7,
+  tip: 0.3, nose: 0.3, orange: 0.3, warhead: 0.3, membrane: 0.12,
+};
+
+/** Polish a giant's materials, each by its name's share in POLISH (the rest left as they are). */
+export function polishGiant<T extends Record<string, THREE.Material>>(mats: T, polish: Record<string, number> = POLISH): T {
+  for (const [name, material] of Object.entries(mats)) metalSheen(material, polish[name] ?? 0);
+  return mats;
 }
 
 /** An armour block: chamfered edges and flat faces (the beasts' and the tank's style), `r` the old rounding's size. */
@@ -654,8 +667,8 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   const build = resolveLoadout({ chassis: DINO_CHASSIS.id, arms: 'flame', shoulders: 'rk6', paint });
   const mats = dinoMaterials(build.paint, accent);
   /** The underside, jaw to tail tip: light grey like the lizard's belly. */
-  const belly = armorMaterial(BEAST_PANEL, { panel: 0.6, hatches: 0.2, wear: 0, symmetric: true });
-  const warhead = cityHaze(new THREE.MeshPhongMaterial({ color: '#e2261b', emissive: '#4a0802', shininess: 90, specular: '#ffd2c8' }));
+  const belly = metalSheen(armorMaterial(BEAST_PANEL, { panel: 0.6, hatches: 0.2, wear: 0, symmetric: true }), 0.45);
+  const warhead = metalSheen(cityHaze(new THREE.MeshPhongMaterial({ color: '#e2261b', emissive: '#4a0802', shininess: 90, specular: '#ffd2c8' })), 0.3);
   const c = build.chassis;
   const { pelvis, mount, legs, jets } = buildChassis(c, mats, false);
   // The chassis' own plates are the walker's: the dinosaur keeps the joints and dresses them anew.

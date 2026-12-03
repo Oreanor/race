@@ -4,7 +4,7 @@ import { drum, facet, wedge, wedgeTaper } from '../mech/facets.ts';
 import { LIZARD_BODY_EXTENSION, LIZARD_BODY_LENGTH, LIZARD_SCALE, LIZARD_TAIL_LENGTH } from '../../game/Spider.ts';
 import { BEAST_BODY_PAINT, BEAST_PANEL, BEAST_TRIM } from '../../game/mech/MechSpec.ts';
 import { solveTwoBone } from '../../game/mech/legIK.ts';
-import { headlampBeam } from '../mech/mechModel.ts';
+import { headlampBeam, polishGiant } from '../mech/mechModel.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { spiderHip, spiderPartMatrix, type SpiderLeg, type SpiderModel } from './spiderModel.ts';
 import { setEyeBeams } from '../effects/eyeHeadlights.ts';
@@ -21,7 +21,7 @@ const TAIL = LIZARD_TAIL_LENGTH;
 function lizardMaterials() {
   const phong = (color: string, extra: THREE.MeshPhongMaterialParameters = {}) =>
     cityHaze(new THREE.MeshPhongMaterial({ color, shininess: 34, specular: new THREE.Color('#5a5650'), ...extra }));
-  return {
+  return polishGiant({
     // dark grey hull, light grey and yellow panels, charcoal belly, black joints
     armor: phong(BEAST_BODY_PAINT),
     panel: phong(BEAST_PANEL),
@@ -34,7 +34,7 @@ function lizardMaterials() {
     glow: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.7, 0.42, 0.1) }),
     eye: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 0.16, 0.06) }),
     pupil: new THREE.MeshBasicMaterial({ color: '#120d04' }),
-  };
+  });
 }
 
 /** The lizard keeps its own livery whatever the faction paint: the team shows on its markers. */

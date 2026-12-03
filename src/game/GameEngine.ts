@@ -63,7 +63,7 @@ import { BOUNTY_RANGE_KM, saveBounty } from './Bounty.ts';
 import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
 import { DragonFlight } from './mech/DragonFlight.ts';
-import { DINO_ID, DRAGON_ID, DRAGON_REAR_MS, DRAGON_TAIL_MS, DINO_JUMP_SPEED, DINO_SCALE, giantOf, MECH_ID, TANK_ID, TANK_SCALE, TANK_STEP_HEIGHT, nextMechArmMode, resolveLoadout, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_TAIL_MS, DINO_JUMP_SPEED, DINO_SCALE, giantOf, MECH_ID, TANK_ID, TANK_SCALE, TANK_STEP_HEIGHT, nextMechArmMode, resolveLoadout, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
@@ -665,25 +665,15 @@ export class GameEngine {
         return;
       }
       if (this.isDragon()) {
-        // In the air: the tail down under it. On the ground: a tail strike to the sight's side
-        // (once the double-click window passes); a double click rears it up.
+        // In the air: the tail down under it. On the ground: a click strikes with the tail to the
+        // sight's side (on release); held a while, it rears up on its hind legs and roars.
         if (this.dragonFlight.airborne) this.combatLayer?.dragonTail(1, true);
         else {
-          const now = performance.now();
-          const double = this.pendingTail != null && now - this.lastRocketClick < ROCKET_DOUBLE_CLICK_MS;
-          if (this.pendingTail != null) { window.clearTimeout(this.pendingTail); this.pendingTail = null; }
-          if (double) {
-            this.lastRocketClick = 0;
-            if (this.combatLayer?.dragonRear()) this.dragonRearUntil = now + DRAGON_REAR_MS;
-          } else {
-            this.lastRocketClick = now;
-            const side = this.aimSide();
-            this.pendingTail = window.setTimeout(() => {
-              this.pendingTail = null;
-              // the tail sweeps that side as the body swings the other way about
-              if (this.driving && !this.dragonFlight.airborne && this.combatLayer?.dragonTail(side)) this.dragonTurn = -side * Math.PI / 2;
-            }, ROCKET_DOUBLE_CLICK_MS);
-          }
+          if (this.pendingTail != null) window.clearTimeout(this.pendingTail);
+          this.pendingTail = window.setTimeout(() => {
+            this.pendingTail = null;
+            if (this.driving && !this.dragonFlight.airborne && this.combatLayer?.dragonRear()) this.dragonRearUntil = performance.now() + DRAGON_REAR_MS;
+          }, DRAGON_REAR_HOLD_MS);
         }
         this.aimHud(x, y, true, this.aimingFire);
         return;
@@ -728,6 +718,14 @@ export class GameEngine {
     }) as EventListener, { capture: true });
     listen(window, 'mouseup', ((e: MouseEvent) => {
       if (e.button === 2) this.combatLayer?.dinoSecondaryUp();
+      if (e.button === 2 && this.pendingTail != null) {
+        // the dragon's RMB let go before it reared: a tail strike, the tail sweeping the sight's side
+        // as the body swings the other way about (one at a time: a strike under way ignores the click)
+        window.clearTimeout(this.pendingTail);
+        this.pendingTail = null;
+        const side = this.aimSide();
+        if (this.driving && this.isDragon() && !this.dragonFlight.airborne && this.combatLayer?.dragonTail(side)) this.dragonTurn = -side * Math.PI / 2;
+      }
       if (e.button === 0 && (e.buttons & 2) && this.isDino() && this.lookPointer != null) {
         const tap = this.aimingFire && !this.lookDragging;
         this.endLookPointer(false);

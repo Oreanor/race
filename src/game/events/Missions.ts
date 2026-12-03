@@ -13,7 +13,7 @@ import type { EventOffer, EventResult, MissionKind } from '../offers.ts';
 import { ARENA_FEE, ARENA_PRIZE, BUS_ID, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_AIR_REACH_M, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
 import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_ID, UFO_WRECK_SECONDS } from './Invasion.ts';
 import { DRAGON_PRIZE, FUTURE_PRIZE, RaiderInvasion, futureVariant, invasionVariant, type FutureVariant, type InvasionVariant } from './RaiderInvasion.ts';
-import { Battle, battlePlan, BATTLE_PAINT, BATTLE_UNITS } from './Battle.ts';
+import { Battle, battlePlan, BATTLE_PAINT, BATTLE_UNITS, factionPaint, isBeast } from './Battle.ts';
 import { cars } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { SAUCER_ID } from '../Saucer.ts';
@@ -83,7 +83,7 @@ export class Missions {
     if (this.game.isMech(id)) return ['arena', 'invasion', 'battle', 'dragon'];
     if (id === TANK_ID) return ['invasion', 'battle', 'future', 'dragon'];
     if (id === SAUCER_ID) return ['battle', 'future'];
-    if (id === DRAGON_ID) return [];
+    if (id === DRAGON_ID) return ['battle'];
     if (id != null && BATTLE_UNITS.has(id)) return ['battle'];
     if (id === BUS_ID) return ['race', 'delivery', 'collect'];
     return this.game.carShoots(id)
@@ -698,7 +698,7 @@ export class Missions {
   private battleTargets(battle: Battle): TargetVehicle[] {
     return battle.units.map((unit, index) => ({
       id: unit.id, driver: t(unit.team === 'blue' ? 'battle.ally' : 'battle.enemy', { n: index + 1 }),
-      car: { ...cars.find(car => car.id === unit.carId)!, color: BATTLE_PAINT[unit.team] },
+      car: { ...cars.find(car => car.id === unit.carId)!, color: factionPaint(unit.carId) ?? BATTLE_PAINT[unit.team] },
       position: [...unit.position], heading: unit.heading, speed: unit.speed,
       fighter: unit.carId === FIGHTER_ID ? { altitude: unit.altitude, pitch: unit.pitch, roll: unit.roll } : undefined,
       battle: { team: unit.team, altitude: unit.altitude, aim: unit.aim },
@@ -721,7 +721,7 @@ export class Missions {
 
   private spawnBattle(player: { position: Position; altitude: number }, heading: number) {
     const { trafficNetwork, combatLayer } = this.game;
-    const plan = battlePlan(this.battleSeed, this.game.isFighter());
+    const plan = battlePlan(this.battleSeed, this.game.isFighter(), isBeast(this.game.car?.id));
     const battle = new Battle(player, heading, this.battleWorld(), (position, bearing) => {
       const road = trafficNetwork.nearest(position, new Set(), 0, 170);
       return road ? trafficNetwork.route(road.id, bearing, 17, player.position, performance.now() + 7) : [];
@@ -895,7 +895,7 @@ export class Missions {
     if (mission.kind === 'invasion') return { kind: 'invasion', reward: INVASION_PRIZE, invasionVariant: invasionVariant(mission.n ?? 1) };
     if (mission.kind === 'future') return { kind: 'future', reward: FUTURE_PRIZE, futureVariant: futureVariant(mission.n ?? 1) };
     if (mission.kind === 'dragon') return { kind: 'dragon', reward: DRAGON_PRIZE };
-    if (mission.kind === 'battle') return { kind: 'battle', reward: battlePlan(mission.n ?? 1, this.game.isFighter()).prize };
+    if (mission.kind === 'battle') return { kind: 'battle', reward: battlePlan(mission.n ?? 1, this.game.isFighter(), isBeast(this.game.car?.id)).prize };
     if (mission.kind === 'race') return { kind: 'race', reward: RACE_PRIZE };
     return { kind: mission.kind };
   }

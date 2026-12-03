@@ -4,6 +4,7 @@ import { drum, facet, wedge, wedgeTaper } from '../mech/facets.ts';
 import { BEAST_BODY_PAINT, BEAST_PANEL, BEAST_TRIM, DRAGON_BITE_MS, DRAGON_REAR_MS, DRAGON_SCALE, DRAGON_TAIL_MS } from '../../game/mech/MechSpec.ts';
 import { solveTwoBone } from '../../game/mech/legIK.ts';
 import { cityHaze } from '../cityHaze.ts';
+import { polishGiant } from '../mech/mechModel.ts';
 import { spiderHip, spiderPartMatrix, type SpiderLeg, type SpiderModel } from './spiderModel.ts';
 
 // The three-headed dragon: a heavy quadruped in the lizard's faceted armour, standing up on its
@@ -86,7 +87,7 @@ export type DragonModel = SpiderModel & {
 function dragonMaterials() {
   const phong = (color: string, extra: THREE.MeshPhongMaterialParameters = {}) =>
     cityHaze(new THREE.MeshPhongMaterial({ color, shininess: 34, specular: new THREE.Color('#5a5650'), flatShading: false, ...extra }));
-  return {
+  return polishGiant({
     armor: phong(BEAST_BODY_PAINT),
     panel: phong(BEAST_PANEL),
     dark: phong('#34373b', { shininess: 46 }),
@@ -100,7 +101,7 @@ function dragonMaterials() {
     glow: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.7, 0.42, 0.1) }),
     eye: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 0.16, 0.06) }),
     throat: new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 0.9, 0.15) }),
-  };
+  });
 }
 
 export function buildDragon(_paint?: string, _accent?: string): DragonModel {

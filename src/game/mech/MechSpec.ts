@@ -71,8 +71,9 @@ export const DRAGON_STRIDE = [4, 12];
 export const DRAGON_FLY_MIN = 100 / 3.6;
 export const DRAGON_FLY_CRUISE = 350 / 3.6;
 export const DRAGON_FLY_MAX = 650 / 3.6;
-/** Rearing up on the hind legs (double RMB): how long from rising to back on all fours. */
+/** Rearing up on the hind legs and roaring (RMB held this long): how long from rising to back on all fours. */
 export const DRAGON_REAR_MS = 3800;
+export const DRAGON_REAR_HOLD_MS = 1000;
 /** In the air LMB spits fireballs, three at a time: how big, how fast, how far, how often held. */
 export const DRAGON_FIREBALL_SCALE = 40;
 export const DRAGON_FIREBALL_SPEED = 260;
@@ -89,8 +90,9 @@ export const DRAGON_BITE_REACH = 5 * DRAGON_SCALE;
 export const DRAGON_BITE_RADIUS = 1.6 * DRAGON_SCALE;
 export const DRAGON_BITE_DAMAGE = 2500;
 export const DRAGON_BITE_MS = 520;
-/** The tail strike: it swings a quarter turn about itself and the tail sweeps that side. */
-export const DRAGON_TAIL_MS = 900;
+/** The tail strike (an RMB click): it swings a quarter turn about itself and the tail sweeps that
+ * side; one at a time, so this is also how often it can strike. */
+export const DRAGON_TAIL_MS = 650;
 export const DRAGON_TAIL_DAMAGE = 3500;
 export const DRAGON_TAIL_REACH = 17 * DRAGON_SCALE;
 /** The portal it falls out of: how high over the street, how long the drop takes. */
