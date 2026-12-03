@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Gait, scaleGaitChassis, type GaitBody, type GaitMode } from '@/game/mech/legIK';
-import { DINO_ROAR_SECONDS, standHeight } from '@/game/mech/MechSpec';
+import { DINO_ROAR_SECONDS, SEARCHLIGHT_DIP, SEARCHLIGHT_POWER, SEARCHLIGHT_RANGE, standHeight } from '@/game/mech/MechSpec';
 import type { FocusLamps } from '@/world3d/map/ThreeMap';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import { MECH_JET_SWING } from '@/game/tuning';
@@ -93,6 +93,9 @@ export class MechRig {
   private mode: GaitMode = 'walk';
   /** the rocket pods swung up for a salvo (0…1) */
   private podsUp = 0;
+  /** the battle tank's searchlight on its yoke: turned (+ left) and tilted (+ up) to the sight */
+  private lightYaw = 0;
+  private lightTilt = -SEARCHLIGHT_DIP;
   /** a salvo is going out (or just went): the pods point up */
   launching = false;
   /** the lamps' height over the body's ground, the cabin's facing: for the world's headlights */
@@ -536,6 +539,26 @@ export class MechRig {
       arm.rotation.set(-this.armPitch, this.armYaw[i], 0);
       arm.position.z = -0.14 * this.recoil[i];
     });
+    if (model.roofGun) {
+      model.roofGun.mount.rotation.order = 'YXZ';
+      model.roofGun.mount.rotation.set(-this.armPitch, 0, 0);
+    }
+    if (model.searchlight) {
+      // the searchlight swivels on its yoke to the sight (the turret does the rest of the turning);
+      // with nothing to aim at it looks a little down the way the turret faces
+      const { mount } = model.searchlight;
+      let yaw = 0, tilt = -SEARCHLIGHT_DIP;
+      if (target && mount.parent) {
+        const at = target.clone().applyMatrix4(inScene(mount.parent, scratchM, model.root.parent).invert()).sub(mount.position);
+        yaw = Math.max(-0.45, Math.min(0.45, Math.atan2(at.x, Math.max(0.5, at.z))));
+        tilt = Math.max(-0.7, Math.min(0.6, Math.atan2(at.y, Math.max(0.5, Math.hypot(at.x, at.z)))));
+      }
+      const ease = 1 - Math.exp(-dt * 8);
+      this.lightYaw += (yaw - this.lightYaw) * ease;
+      this.lightTilt += (tilt - this.lightTilt) * ease;
+      mount.rotation.order = 'YXZ';
+      mount.rotation.set(-this.lightTilt, this.lightYaw, 0);
+    }
     // the pods swing up for a salvo (the rockets go out steeply), else follow the arms a little
     this.podsUp += ((this.launching ? 1 : 0) - this.podsUp) * (1 - Math.exp(-dt * (this.launching ? 10 : 3)));
     for (const pod of model.pods) {
@@ -556,6 +579,20 @@ export class MechRig {
       return eyeLampPose(at(left), at(right), direction, 4);
     }
     if (this.cabinHeading == null) return null;
+    if (this.model.searchlight) {
+      // the battle tank lights the street from its searchlight: one narrow, far-reaching,
+      // several-times-brighter beam out of the lens, wherever the turret looks
+      const lens = this.muzzleEnu(this.model.searchlight.lens, heading);
+      const way = this.muzzleDir(this.model.searchlight.lens, heading);
+      return { heading: Math.atan2(way.e, way.n), forward: 0, offset: { e: lens.e, n: lens.n }, up: lens.u,
+        dip: -Math.atan2(way.u, Math.hypot(way.e, way.n)),
+        spread: 0.05, rangeScale: SEARCHLIGHT_RANGE, power: SEARCHLIGHT_POWER, narrow: 1 };
+    }
+    if (this.model.tracks && this.model.beams[0]) {
+      // the giant tank: its light comes out of the lit slit in the turret's brow, where its beam is
+      const slit = this.muzzleEnu(this.model.beams[0], heading);
+      return { heading: this.cabinHeading, forward: 0, offset: { e: slit.e, n: slit.n }, up: slit.u, dip: 0.3, spread: 1.2 };
+    }
     return { heading: this.cabinHeading, forward: 2.1, up: this.lampUp, dip: 0.3, spread: 1.6 };
   }
 

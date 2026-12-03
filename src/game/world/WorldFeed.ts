@@ -143,7 +143,7 @@ export class WorldFeed {
   }
 
   /** Pull one resident tile into gameplay caches / traffic / rails / POIs. */
-  absorbTile(key: string) {
+  *absorbTile(key: string): Generator<null, void> {
     // features are ready at onTile; GPU waiting queue is unrelated
     if (this.ingestedTiles.has(key) || !this.game.map.world.hasTile(key)) return;
     const world = this.game.map.world;
@@ -158,8 +158,9 @@ export class WorldFeed {
       this.game.trafficNetwork.addFeatures(roads);
     }
     if (landuse.length) this.game.cachedLanduse.push(...landuse);
-    if (poi.length) this.game.places.collectStations(poi);
+    // marked before the stations: they take frames, and the tile must not be queued twice
     this.ingestedTiles.add(key);
+    if (poi.length) yield* this.game.places.collectStationsSteps(poi);
   }
 
   /** After a full scoop: mark every tile in feature range so we don't re-absorb it. */

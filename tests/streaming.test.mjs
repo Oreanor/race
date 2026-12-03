@@ -71,7 +71,7 @@ const { raceCourse, RaceProgress } = await import('../src/game/RaceCourse.ts');
 const { Combat } = await import('../src/game/Combat.ts');
 const { MissionBotDriver } = await import('../src/game/traffic/MissionBots.ts');
 const { EmergencyResponse } = await import('../src/game/traffic/EmergencyResponse.ts');
-const { BEAST_BODY_PAINT, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, DINO_SCALE, MECH_FLAME_RANGE, MECH_ID, TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
+const { BEAST_BODY_PAINT, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, DINO_SCALE, MECH_FLAME_RANGE, MECH_ID, TANK_ID, BATTLE_TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
 const { MechRig } = await import('../src/rendering/mech/MechRig.ts');
 const { buildDinoMech, buildMech, replaceArms } = await import('../src/rendering/mech/mechModel.ts');
 const { buildTank } = await import('../src/rendering/mech/tankModel.ts');
@@ -125,7 +125,7 @@ test('city patrol climbs facades and switches to the latest attacker', () => {
 test('invasion rotates distinct waves and Godzilla alternates eyes and flames against traffic', () => {
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
-  assert.deepEqual([1, 2, 3, 4, 5].map(invasionVariant), ['ufo', 'dino', 'spiders', 'lizards', 'ufo']);
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(invasionVariant), ['ufo', 'dino', 'spiders', 'lizards', 'worm', 'ufo']);
   const mission = new Missions({});
   assert.equal(mission.offerFor({ kind: 'invasion', position: origin, n: 4 }).invasionVariant, 'lizards');
   for (const [variant, car, count] of [['dino', DINO_ID, 1], ['spiders', SPIDER_ID, 10], ['lizards', LIZARD_ID, 10]]) {
@@ -267,7 +267,7 @@ test('Battle roster lists living blue and red units with their current health', 
 });
 
 test('buses skip Arena and Future, while walkers and beasts can take Battle', () => {
-  const game = {
+  const game = { beastsOpen: () => true,
     car: { id: '19' }, mode: 'roam', driving: true, eventOffer: 'arena',
     isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true,
   };
@@ -287,16 +287,16 @@ test('buses skip Arena and Future, while walkers and beasts can take Battle', ()
   assert.equal(declined, 3);
 });
 
-test('only the walker and tank can start any invasion variant', () => {
+test('only the walker and the tanks can start any invasion variant', () => {
   const position = [-8.8, 40.15];
-  const game = {
+  const game = { beastsOpen: () => true,
     car: cars.find(car => car.id === TANK_ID), mode: 'roam', driving: true, eventOffer: 'invasion',
     isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true,
     vehicle: { position }, combatLayer: {},
   };
   const mission = new Missions(game);
   const available = cars.filter(car => mission.missionKinds(car.id).includes('invasion')).map(car => car.id);
-  assert.deepEqual(available, [MECH_ID, TANK_ID]);
+  assert.deepEqual(available, [MECH_ID, TANK_ID, BATTLE_TANK_ID]);
 
   mission.missions = [{ id: 'invasion-3', kind: 'invasion', label: 'Invasion 3', n: 3, position }];
   const launches = [];
@@ -1690,7 +1690,7 @@ test('paused map population follows the inspected area, keeps starts apart and p
   const features = () => missionAreas(bounds()).map(area => ({ properties: { class: 'minor' }, geometry: {
     type: 'LineString', coordinates: [offsetPosition(area.at, -100, 0), offsetPosition(area.at, 100, 0)],
   } }));
-  const game = {
+  const game = { beastsOpen: () => true,
     mode: 'roam', driving: true, paused: true, vehicle: { position: focus },
     transfer: new PreparedTransfer(), carShoots: () => true, isMech: () => false, isFighter: () => false,
     mapInspecting: () => true,
@@ -2451,7 +2451,7 @@ test('Battle spawns spread groups that close on each other, allies nearer the pl
     blueLead ||= gap <= -3;
   }
   assert.ok(redLead && blueLead);
-  const mission = new Missions({ isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true });
+  const mission = new Missions({ beastsOpen: () => true, isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true });
   assert.ok([...BATTLE_UNITS].every(id => mission.missionKinds(id).includes('battle')));
   assert.equal(mission.missionKinds('01').includes('battle'), false);
 });
@@ -2848,7 +2848,7 @@ test('a long aircraft shot still intersects the target building beyond the old g
 });
 
 test('mechs can fight city fires and take the invasion mission', () => {
-  const mech = { car: { id: MECH_ID }, isFighter: () => false, isMech: GameEngine.prototype.isMech, isFireTruck: GameEngine.prototype.isFireTruck };
+  const mech = { beastsOpen: () => true, car: { id: MECH_ID }, isFighter: () => false, isMech: GameEngine.prototype.isMech, isFireTruck: GameEngine.prototype.isFireTruck };
   assert.equal(GameEngine.prototype.canFightFires.call(mech), true);
   assert.equal(GameEngine.prototype.canFightFires.call(mech, 'other'), false);
   assert.ok(new Missions(mech).missionKinds().includes('invasion'));
@@ -3127,7 +3127,7 @@ test('an airborne fighter can be picked as the aim target', () => {
   const model = buildFighter('#81888b');
   assert.ok(model.getObjectByName('fighter-gear'));
   assert.ok(new THREE.Box3().setFromObject(model).max.z >= 7.5);
-  const game = { isFighter: () => true, car: { id: FIGHTER_ID } };
+  const game = { beastsOpen: () => true, isFighter: () => true, car: { id: FIGHTER_ID } };
   assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'battle', 'future', 'dragon']);
 });
 

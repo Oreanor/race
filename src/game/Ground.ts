@@ -5,7 +5,7 @@ import { t } from '@/i18n';
 import { isVintageTrain } from '@/rendering/TrainsLayer';
 import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
-import { DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, giantOf, TANK_ID, TANK_STEP_HEIGHT, TANK_TRACK_HALF } from './mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, giantOf, trackedOf } from './mech/MechSpec.ts';
 
 /** What this part reads and drives in the game. */
 export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
@@ -92,7 +92,7 @@ export class Ground {
   }
 
   plantWheels(dt: number, now = performance.now(), pose: { position: Position; heading: number } = this.game.renderVehicle) {
-    const tank = this.game.car.id === TANK_ID;
+    const tank = trackedOf(this.game.car.id);
     const giant = giantOf(this.game.car.id);
     const dino = giant != null;
     const settle = (current: number, target: number) => {
@@ -113,7 +113,7 @@ export class Ground {
       // Two overlapping discs cover the heel and toe of each broad sole.
       const soleRadius = giant?.soleRadius ?? 0;
       const reach = giant ? giant.reach : this.game.car.length * 0.38;
-      const track = giant ? giant.track : tank ? TANK_TRACK_HALF : 0.85;
+      const track = giant ? giant.track : tank ? tank.trackHalf : 0.85;
       let dinoRoof: number | null = null;
       // terrain and roofs both support the car; clear a building only above its skin
       const sample = (along: number, side: number) => {
@@ -123,7 +123,7 @@ export class Ground {
         // a roof carries the car only if it came from above (a jump, a landing): one far above
         // its wheels is a wall it is touching — long cars' bumpers reach past the wall
         // test, and taking that roof as ground used to lift them onto houses like a ramp
-        const limit = tank ? Math.max(this.game.altitude + 0.05, (terrain ?? this.game.altitude) + TANK_STEP_HEIGHT)
+        const limit = tank ? Math.max(this.game.altitude + 0.05, (terrain ?? this.game.altitude) + tank.step)
           : this.game.altitude + (giant && !this.airborne ? giant.step : 0.6);
         const top = this.game.collisions.supportAt(at, dino ? limit : Infinity, dino && side !== 0 ? soleRadius : 0);
         const roof = top != null && top <= limit ? top : null;
@@ -167,9 +167,11 @@ export class Ground {
           add(-bumper, 0, sample(-bumper, 0));
         }
         this.wheelTargets = {
-          // The walker can land on a single sole. Cars lose support when their belly leaves the deck.
+          // The walker can land on a single sole. Cars lose support when their belly leaves the deck;
+          // a tank stands on its tracks (on a steep slope its ends hold it more than a metre over the
+          // ground at its middle, and dropping it to there shook it up and down while it stood)
           altitude: dino ? Math.max(dinoRoof ?? -Infinity, center ?? -Infinity, ...known)
-            : center != null && this.game.altitude - center > 1 ? center : supportAltitude(supports, pitch, roll),
+            : !tank && center != null && this.game.altitude - center > 1 ? center : supportAltitude(supports, pitch, roll),
           pitch: this.game.settings.terrain ? pitch : 0,
           roll: this.game.settings.terrain ? roll : 0,
           ready: true,
@@ -226,7 +228,7 @@ export class Ground {
     }
     // the ground falls away faster than gravity can pull the car down: it flies
     const predicted = this.game.altitude + this.climb * dt - 0.5 * GRAVITY * dt * dt;
-    const smallTrackDrop = tank && !this.wasOnRamp && this.game.altitude - ground <= TANK_STEP_HEIGHT + 0.35;
+    const smallTrackDrop = tank && !this.wasOnRamp && this.game.altitude - ground <= tank.step + 0.35;
     if (lift == null && !smallTrackDrop && leavesSupport(this.game.altitude, ground, this.climb, dt, speed, this.wasOnRamp)) {
       this.airborne = true;
       this.game.altitude = predicted;

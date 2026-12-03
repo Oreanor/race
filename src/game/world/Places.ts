@@ -55,6 +55,43 @@ export class Places {
 
   /** Real petrol stations from the POI layer; remembered as the player drives on. */
   collectStations(pois = this.game.feed.readSourceLayer('poi')) {
+    for (const _ of this.collectStationsSteps(pois)) { /* all at once */ }
+  }
+
+  /**
+   * placeService results by POI id. The lists are trimmed to the nearest few hundred, and
+   * every full scoop used to place the trimmed ones all over again (Moscow: 3 s in a frame).
+   */
+  private placedCache = new Map<string, Station>();
+
+  /** set by place() when it had to do the real (few ms) road + house search */
+  private placedFresh = false;
+
+  private place(station: Station): Station {
+    const known = this.placedCache.get(station.id);
+    if (known) return { ...known };
+    const placed = this.placeService(station);
+    this.placedFresh = true;
+    // before the map is up placeService returns the POI as it is: not worth remembering
+    if (this.game.mapLoaded) {
+      this.placedCache.set(station.id, placed);
+      if (this.placedCache.size > 4000) this.placedCache.delete(this.placedCache.keys().next().value!);
+    }
+    return { ...placed };
+  }
+
+  /** after each real placement: hand the frame back (the caller runs these on a time budget) */
+  private freshPlaced() {
+    const fresh = this.placedFresh;
+    this.placedFresh = false;
+    return fresh;
+  }
+
+  /**
+   * collectStations a step at a time: placing a POI costs a few ms (road search, house lookup)
+   * and a big city has hundreds of them — all in one go froze the game for seconds.
+   */
+  *collectStationsSteps(pois = this.game.feed.readSourceLayer('poi')): Generator<null, void> {
     this.collectHubs(pois);
     for (const feature of pois) {
       const p = feature.properties ?? {};
@@ -66,60 +103,68 @@ export class Places {
       if (this.parkingLots.has(key) || [...this.parkingLots.values()].some((lot) => metersBetween(lot, at) < 40)) continue;
       this.parkingLots.set(key, [at[0], at[1]]);
     }
+    const pos = () => this.game.vehicle.position;
     for (const station of stationsFromFeatures(pois)) {
       if (this.stations.has(station.id)) continue;
       if ([...this.stations.values()].some(known => metersBetween(known.place ?? known.position, station.position) < 35)) continue;
-      this.stations.set(station.id, this.placeService(station));
+      this.stations.set(station.id, this.place(station));
+      if (this.freshPlaced()) yield null;
     }
     // keep the nearest few hundred; far ones come back when we drive there again
     if (this.stations.size > 300) {
-      const keep = [...this.stations.values()].sort((a, b) => metersBetween(a.position, this.game.vehicle.position) - metersBetween(b.position, this.game.vehicle.position)).slice(0, 300);
+      const keep = [...this.stations.values()].sort((a, b) => metersBetween(a.position, pos()) - metersBetween(b.position, pos())).slice(0, 300);
       this.stations = new Map(keep.map(station => [station.id, station]));
     }
     for (const shop of repairShopsFromFeatures(pois)) {
       if (this.repairShops.has(shop.id)) continue;
       if ([...this.repairShops.values()].some(known => metersBetween(known.place ?? known.position, shop.position) < 35)) continue;
-      this.repairShops.set(shop.id, this.placeService(shop));
+      this.repairShops.set(shop.id, this.place(shop));
+      if (this.freshPlaced()) yield null;
     }
     for (const bank of banksFromFeatures(pois)) {
       if (this.banks.has(bank.id)) continue;
       if ([...this.banks.values()].some(known => metersBetween(known.place ?? known.position, bank.position) < 35)) continue;
-      this.banks.set(bank.id, this.placeService(bank));
+      this.banks.set(bank.id, this.place(bank));
+      if (this.freshPlaced()) yield null;
     }
     for (const shop of dealershipsFromFeatures(pois)) {
       if (this.dealerships.has(shop.id)) continue;
       if ([...this.dealerships.values()].some(known => metersBetween(known.place ?? known.position, shop.position) < 35)) continue;
-      this.dealerships.set(shop.id, this.placeService(shop));
+      this.dealerships.set(shop.id, this.place(shop));
+      if (this.freshPlaced()) yield null;
     }
-    const addCivic = (kind: CivicKind, list: Station[]) => {
+    const civics: [CivicKind, Station[]][] = [
+      ['police', policeFromFeatures(pois)],
+      ['prison', prisonsFromFeatures(pois)],
+      ['court', courtsFromFeatures(pois)],
+      ['hospital', hospitalsFromFeatures(pois)],
+    ];
+    for (const [kind, list] of civics) {
       for (const station of list) {
         if (this.civics.has(station.id)) continue;
         if ([...this.civics.values()].some(known => known.kind === kind && metersBetween(known.place ?? known.position, station.position) < 35)) continue;
-        const placed = this.placeService(station);
-        this.civics.set(station.id, { ...placed, kind });
+        this.civics.set(station.id, { ...this.place(station), kind });
+        if (this.freshPlaced()) yield null;
       }
-    };
-    addCivic('police', policeFromFeatures(pois));
-    addCivic('prison', prisonsFromFeatures(pois));
-    addCivic('court', courtsFromFeatures(pois));
-    addCivic('hospital', hospitalsFromFeatures(pois));
+    }
     for (const stop of busStopsFromFeatures(pois)) {
       if (this.game.jobs.busStops.has(stop.id)) continue;
       if ([...this.game.jobs.busStops.values()].some(known => metersBetween(known.place ?? known.position, stop.position) < 25)) continue;
-      this.game.jobs.busStops.set(stop.id, this.placeService(stop));
+      this.game.jobs.busStops.set(stop.id, this.place(stop));
+      if (this.freshPlaced()) yield null;
     }
     if (this.game.jobs.busStops.size > 400) {
-      const keep = [...this.game.jobs.busStops.values()].sort((a, b) => metersBetween(a.position, this.game.vehicle.position) - metersBetween(b.position, this.game.vehicle.position)).slice(0, 400);
+      const keep = [...this.game.jobs.busStops.values()].sort((a, b) => metersBetween(a.position, pos()) - metersBetween(b.position, pos())).slice(0, 400);
       this.game.jobs.busStops = new Map(keep.map(stop => [stop.id, stop]));
     }
     for (const spot of landmarksFromFeatures(pois)) {
       if (this.landmarks.has(spot.id)) continue;
       if ([...this.landmarks.values()].some(known => known.kind === spot.kind && metersBetween(known.place ?? known.position, spot.position) < 40)) continue;
-      const placed = this.placeService(spot);
-      this.landmarks.set(spot.id, { ...placed, kind: spot.kind, name: spot.name });
+      this.landmarks.set(spot.id, { ...this.place(spot), kind: spot.kind, name: spot.name });
+      if (this.freshPlaced()) yield null;
     }
     if (this.landmarks.size > 250) {
-      const keep = [...this.landmarks.values()].sort((a, b) => metersBetween(a.position, this.game.vehicle.position) - metersBetween(b.position, this.game.vehicle.position)).slice(0, 250);
+      const keep = [...this.landmarks.values()].sort((a, b) => metersBetween(a.position, pos()) - metersBetween(b.position, pos())).slice(0, 250);
       this.landmarks = new Map(keep.map(spot => [spot.id, spot]));
     }
   }

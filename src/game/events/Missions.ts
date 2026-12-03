@@ -5,7 +5,7 @@ import { mercatorX, mercatorY, tileCorner, tileSpan } from '@/world3d/mercator';
 import { createTrafficBot } from '../TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
 import { metersBetween } from '../meters.ts';
-import { DRAGON_ID, MECH_COLLAPSE_MS, TANK_ID } from '../mech/MechSpec.ts';
+import { DRAGON_ID, MECH_COLLAPSE_MS, TANK_ID, BATTLE_TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
 import { makeMapLabel, makeOffscreenIndicator, newMarker, paintMissionIndicator, type MapMarker } from '../hud/mapPins.ts';
 import { saveBounty } from '../Bounty.ts';
 import { BOX_REACH_M, COLLECT_BOXES, COLLECT_REWARD, deliveryReward, DELIVERY_MAX_M, DELIVERY_MIN_M, DELIVERY_REACH_M, randomItem, scatterBoxes, type DeliveryItem, type Errand } from '../Errands.ts';
@@ -21,7 +21,7 @@ import type { MissionBeaconSpec, TargetVehicle } from '@/rendering/vehicleLayer/
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type MissionsGame = Pick<GameEngine, 'altitude' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'transfer' | 'unlockMissionVehicle' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
+export type MissionsGame = Pick<GameEngine, 'altitude' | 'beastsOpen' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'transfer' | 'unlockMissionVehicle' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
 
 /**
  * Mission starts and offers, combat and errands, and the map pins and arrows that point to them.
@@ -78,12 +78,15 @@ export class Missions {
 
   /** Map missions the selected vehicle can start. */
   missionKinds(id = this.game.car?.id): MissionKind[] {
-    // the dragon's coming: only for the jet, the mech and the tank
-    if (this.game.isFighter(id)) return ['arena', 'battle', 'future', 'dragon'];
-    if (this.game.isMech(id)) return ['arena', 'invasion', 'battle', 'dragon'];
-    if (id === TANK_ID) return ['invasion', 'battle', 'future', 'dragon'];
+    // the dragon's coming: only for the jet, the mech and the tank, once every beast is open
+    const dragon = this.game.beastsOpen() ? ['dragon' as const] : [];
+    if (this.game.isFighter(id)) return ['arena', 'battle', 'future', ...dragon];
+    if (this.game.isMech(id)) return ['arena', 'invasion', 'battle', ...dragon];
+    if (id === TANK_ID) return ['invasion', 'battle', 'future', ...dragon];
+    if (id === BATTLE_TANK_ID) return ['invasion', 'future', ...dragon];
     if (id === SAUCER_ID) return ['battle', 'future'];
     if (id === DRAGON_ID) return ['battle'];
+    if (id === WORM_ID) return [];
     if (id != null && BATTLE_UNITS.has(id)) return ['battle'];
     if (id === BUS_ID) return ['race', 'delivery', 'collect'];
     return this.game.carShoots(id)
@@ -665,7 +668,7 @@ export class Missions {
       if (now - raid.endedAt >= 1800) this.endInvasion(true);
       return;
     }
-    const player = { id: 'player', position: vehicle.position, altitude: altitude + (this.game.isMech() ? 3 : 1.5), player: true };
+    const player = { id: 'player', position: vehicle.position, altitude: altitude + (this.game.isMech() ? 3 : this.game.car.id === WORM_ID ? 4 : 1.5), player: true };
     const actions = raid.step(dt, now, trafficNetwork, this.raiderWorld(), player, combatLayer.cityCivilianTargets(), alive);
     combatLayer.updateTargets(this.raiderTargets(raid));
     for (const { hit, stomp, damage } of actions) {
@@ -1069,7 +1072,7 @@ export class Missions {
         this.rivalMarkers.set(bot.id, marker);
       }
       if (!marker) continue;
-      const height = onMap ? undefined : patrol.pose.altitude + (this.raiderInvasion.variant === 'dragon' ? 150 : this.raiderInvasion.variant === 'dino' ? 65 : 6);
+      const height = onMap ? undefined : patrol.pose.altitude + (this.raiderInvasion.variant === 'dragon' ? 150 : this.raiderInvasion.variant === 'dino' ? 65 : this.raiderInvasion.variant === 'worm' ? 14 : 6);
       marker.pin.setLngLat(bot.position).setAltitude(height ?? null);
       marker.pin.getElement().style.display = alive ? '' : 'none';
       this.game.setMapPinRange(marker.pin, bot.position, alive, height);

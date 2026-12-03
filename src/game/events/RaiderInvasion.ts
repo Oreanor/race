@@ -1,16 +1,16 @@
 import { cars } from '../../config/vehicle.config.ts';
 import { CityPatrol, cityDamage, type CityThreat, type CityWorld } from '../traffic/CityPatrol.ts';
-import { createTrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
+import { createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
 import { metersBetween } from '../meters.ts';
-import { DINO_ID, DRAGON_ID, DRAGON_PORTAL_HEIGHT, MECH_ID, TANK_ID } from '../mech/MechSpec.ts';
+import { DINO_ID, DRAGON_ID, DRAGON_PORTAL_HEIGHT, MECH_ID, TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 
 /** Pay for beating the mechs or the tank of a "future" mission. */
 export const FUTURE_PRIZE = 16_000;
 /** Pay for bringing down the dragon. */
 export const DRAGON_PRIZE = 40_000;
-const VARIANTS = ['ufo', 'dino', 'spiders', 'lizards'] as const;
+const VARIANTS = ['ufo', 'dino', 'spiders', 'lizards', 'worm'] as const;
 export type InvasionVariant = typeof VARIANTS[number];
 export const invasionVariant = (number: number) => VARIANTS[(Math.max(1, number) - 1) % VARIANTS.length];
 export type FutureVariant = 'mechs' | 'tank';
@@ -20,10 +20,39 @@ const ENCOUNTERS: Record<GroundEncounter, { carId: string; count: number }> = {
   dino: { carId: DINO_ID, count: 1 },
   spiders: { carId: SPIDER_ID, count: 10 },
   lizards: { carId: LIZARD_ID, count: 10 },
+  worm: { carId: WORM_ID, count: 1 },
   mechs: { carId: MECH_ID, count: 3 },
   tank: { carId: TANK_ID, count: 1 },
   dragon: { carId: DRAGON_ID, count: 1 },
 };
+
+/** How wide a clear patch the dragon needs to land on (m round its middle). */
+const DRAGON_CLEARING = 45;
+
+/**
+ * The dragon comes down where the player can watch: ahead of the car (the camera looks that way),
+ * within a field of view either side, on open ground with nothing built within DRAGON_CLEARING.
+ * Failing that, wherever the bot already stands.
+ */
+function placeInView(bot: TrafficBot, origin: Position, heading: number, altitude: number, world: CityWorld,
+  range: { min: number; max: number }) {
+  const clear = (p: Position) => world.ground(p, altitude) != null && world.roof(p) == null
+    && Array.from({ length: 8 }, (_, k) => k / 8 * Math.PI * 2)
+      .every(a => world.roof(offsetPosition(p, Math.sin(a) * DRAGON_CLEARING, Math.cos(a) * DRAGON_CLEARING)) == null);
+  for (let attempt = 0; attempt < 40; attempt++) {
+    // straight ahead first, then out to either side, nearer and farther
+    const side = (attempt % 2 ? 1 : -1) * Math.ceil(attempt / 2) * 0.04;
+    const angle = heading + Math.max(-0.4, Math.min(0.4, side));
+    const distance = range.min + (range.max - range.min) * ((attempt * 0.37) % 1);
+    const p = offsetPosition(origin, Math.sin(angle) * distance, Math.cos(angle) * distance);
+    if (!clear(p)) continue;
+    bot.position = bot.controller.position = p;
+    // facing the player
+    bot.heading = bot.controller.heading = angle + Math.PI;
+    bot.route = [];
+    return;
+  }
+}
 
 export class RaiderInvasion {
   readonly units;
@@ -57,11 +86,15 @@ export class RaiderInvasion {
           if (world.ground(p, altitude) != null && world.roof(p) == null) break;
         }
       }
+      if (variant === 'dragon') placeInView(bot, origin, heading, altitude, world, range);
       const base = world.ground(bot.position, altitude) ?? altitude;
       const drop = variant === 'dragon' ? { start: performance.now(), height: DRAGON_PORTAL_HEIGHT } : undefined;
       return { bot, patrol: new CityPatrol(bot, Math.max(base, world.roof(bot.position) ?? base), true, drop) };
     });
   }
+
+  /** where the dragon comes down */
+  get dragonAt() { return this.variant === 'dragon' ? this.units[0]?.bot.position : undefined; }
 
   attacked(id: string, now: number) {
     this.units.find(unit => unit.bot.id === id)?.patrol.attackedBy('player', now);

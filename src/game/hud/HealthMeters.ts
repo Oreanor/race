@@ -1,7 +1,7 @@
 import { t } from '@/i18n';
 import { healthColor } from '../health.ts';
 import { FIGHTER_ID } from '../Fighter.ts';
-import { DINO_GROWTH, DINO_ID, DRAGON_ID, DRAGON_SCALE, MECH_ID, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
+import { DINO_GROWTH, DINO_ID, DRAGON_ID, DRAGON_SCALE, MECH_ID, WORM_ID, WORM_RADIUS, TANK_ID, TANK_SCALE, BATTLE_TANK_ID, BATTLE_TANK_SCALE } from '../mech/MechSpec.ts';
 import { SAUCER_HULL_LIFT, SAUCER_ID } from '../Saucer.ts';
 import { UFO_HALF_HEIGHT } from '../events/Invasion.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
@@ -18,8 +18,10 @@ export type Meter = MeterAnchor & { id: string; name: string; hp: number; maxHp:
 const VEHICLE_HEIGHTS: Partial<Record<string, number>> = {
   [MECH_ID]: 8.5,
   [TANK_ID]: 6.5 * TANK_SCALE,
+  [BATTLE_TANK_ID]: 6.5 * BATTLE_TANK_SCALE,
   [DINO_ID]: 50 * DINO_GROWTH,
   [DRAGON_ID]: 11 * DRAGON_SCALE,
+  [WORM_ID]: WORM_RADIUS * 2.6,
   [FIGHTER_ID]: 4.5,
   [SPIDER_ID]: 5.3,
   [LIZARD_ID]: 3.6,

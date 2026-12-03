@@ -2,7 +2,7 @@ import { cars as carsConfig } from '@/config/vehicle.config';
 import { FIGHTER_ID } from './Fighter.ts';
 import { SAUCER_ID } from './Saucer.ts';
 import { isWallWalker } from './Spider.ts';
-import { DINO_ID, DRAGON_ID, MECH_ID, TANK_ID } from './mech/MechSpec.ts';
+import { DINO_ID, DRAGON_ID, MECH_ID, TANK_ID, trackedOf, WORM_ID } from './mech/MechSpec.ts';
 import { t } from '@/i18n';
 import type { TargetVehicle } from '@/rendering/VehicleLayer';
 import { metersBetween, type Position } from './VehicleController.ts';
@@ -27,7 +27,7 @@ export function testGiants() {
 const GIANTS = [DINO_ID, TANK_ID, MECH_ID, DINO_ID, TANK_ID, MECH_ID];
 const GIANT_DISTANCE = 170;
 
-const roadTargets = carsConfig.filter(car => car.id !== FIGHTER_ID && car.id !== SAUCER_ID && !isWallWalker(car.id) && car.id !== TANK_ID && car.id !== DINO_ID && car.id !== DRAGON_ID);
+const roadTargets = carsConfig.filter(car => car.id !== FIGHTER_ID && car.id !== SAUCER_ID && !isWallWalker(car.id) && !trackedOf(car.id) && car.id !== DINO_ID && car.id !== DRAGON_ID && car.id !== WORM_ID);
 
 export class TestTargets {
   private list: TargetVehicle[] = [];

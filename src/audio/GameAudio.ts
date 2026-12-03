@@ -637,23 +637,54 @@ export class GameAudio {
     this.burst({ type: 'bandpass', from: 1600, to: 900, q: 1, level: 0.04 * s * k, length: 0.55, attack: 0.08 });
   }
 
-  dinoRoar() {
-    const ctx = this.ctx, out = this.master;
-    if (!ctx || !out) return;
+  /** the throat both the dino and the worm roar with, made once */
+  private roarVoice(ctx: AudioContext) {
     if (!this.dinoVoice) {
       const rate = 24000;
       const samples = synthesizeDinoRoar(rate);
       this.dinoVoice = ctx.createBuffer(1, samples.length, rate);
       this.dinoVoice.copyToChannel(samples, 0);
     }
+    return this.dinoVoice;
+  }
+
+  dinoRoar() {
+    const ctx = this.ctx, out = this.master;
+    if (!ctx || !out) return;
     const voice = ctx.createBufferSource();
-    voice.buffer = this.dinoVoice;
+    voice.buffer = this.roarVoice(ctx);
     voice.playbackRate.value = 0.97 + Math.random() * 0.06;
     const gain = ctx.createGain();
     gain.gain.value = 1.25 * Math.sqrt(this.nearness);
     voice.connect(gain).connect(out);
     voice.onended = () => { voice.disconnect(); gain.disconnect(); };
     voice.start(ctx.currentTime + 0.055);
+  }
+
+  /** the worm: the same throat, slowed into a deeper, longer bellow, with the ground grinding under it */
+  wormRoar() {
+    const ctx = this.ctx, out = this.master;
+    if (!ctx || !out) return;
+    const k = Math.sqrt(this.nearness);
+    const voice = ctx.createBufferSource();
+    voice.buffer = this.roarVoice(ctx);
+    voice.playbackRate.value = 0.64 + Math.random() * 0.05;
+    // a hollow, tube-like throat: the low growl kept, a resonance pushed down where the dino's is bright
+    const throat = ctx.createBiquadFilter();
+    throat.type = 'peaking'; throat.frequency.value = 260; throat.Q.value = 2.2; throat.gain.value = 9;
+    const dull = ctx.createBiquadFilter();
+    dull.type = 'lowpass'; dull.frequency.value = 1300;
+    // a short bark of it: the swell of the roar, then cut off fast (slowed whole it drags on over three seconds)
+    const start = ctx.currentTime + 0.055, length = 1.15;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(1.5 * k, start);
+    gain.gain.setValueAtTime(1.5 * k, start + length - 0.3);
+    gain.gain.linearRampToValueAtTime(0, start + length);
+    voice.connect(throat).connect(dull).connect(gain).connect(out);
+    voice.onended = () => { voice.disconnect(); throat.disconnect(); dull.disconnect(); gain.disconnect(); };
+    voice.start(start, 0, length * voice.playbackRate.value);
+    // earth grinding round it as it heaves
+    this.burst({ type: 'lowpass', from: 420, to: 90, q: 0.7, level: 0.3 * this.nearness, length: 0.8, attack: 0.15 });
   }
 
   /** one shot of our guns (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */

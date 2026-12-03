@@ -63,6 +63,12 @@ export type SpiderModel = {
   /** On a run (SpiderMotion.run): when in the stride each leg sets down (0…1), walking and galloping. */
   runPhases?: { walk: number[]; gallop: number[] };
   slumpKeepsFeet?: boolean;
+  /** Dead, the body comes down over this share of the slump (the rest is the limbs settling round it). */
+  slumpBodyShare?: number;
+  /** Dead (without slumpKeepsFeet), how far out from the hip each foot comes to rest, a share of the leg's length. */
+  slumpReach?: number;
+  /** Dead, the feet slide back under the body instead of out to the sides: how far out they go per unit back. */
+  slumpBack?: number;
   slump?: (amount: number) => void;
 };
 
@@ -255,6 +261,9 @@ export function buildSpider(color: string, _accent?: string) {
   };
 }
 
+/** How long the feet take to go from where they stand into a run's stride (s). */
+const RUN_BLEND_S = 0.3;
+
 export class SpiderRig {
   private feet: Foot[] = [];
   private origin: Position | null = null;
@@ -264,6 +273,9 @@ export class SpiderRig {
   private gaitNext = 0;
   /** on a run: how far round its own stride each leg was last frame */
   private runAt: number[] = [];
+  /** on a run: where the feet were as it set off (they blend from there into the stride over RUN_BLEND_S) */
+  private runFrom: THREE.Vector3[] | null = null;
+  private runBlend = 0;
   private retry = 0;
   private pitch = 0;
   private crouch = 0;
@@ -311,9 +323,13 @@ export class SpiderRig {
     const start = this.collapseStart ??= { position: hull.position.clone(), rotation: hull.quaternion.clone() };
     if (amount <= 0) return;
     const drop = this.model.slumpDrop ?? (articulate ? (this.model.bodyDrop ?? 1.12) + 0.5 : 2.96);
-    hull.position.copy(start.position).lerp(new THREE.Vector3(0, -drop, 0), amount);
-    hull.quaternion.copy(start.rotation).slerp(new THREE.Quaternion(), amount);
+    // the body first (the legs giving way under it as it comes down), then the rest settles
+    const share = this.model.slumpBodyShare ?? 1;
+    const body = share < 1 ? THREE.MathUtils.smoothstep(amount, 0, share) : amount;
+    hull.position.copy(start.position).lerp(new THREE.Vector3(0, -drop, 0), body);
+    hull.quaternion.copy(start.rotation).slerp(new THREE.Quaternion(), body);
     this.model.slump?.(amount);
+    amount = body;
     legData.forEach((leg, index) => {
       const { point, normal } = this.renderedFeet[index];
       if (this.model.slumpKeepsFeet) {
@@ -322,8 +338,10 @@ export class SpiderRig {
       }
       const hip = spiderHip(leg, hull, root);
       const home = leg.frame ? leg.home.clone().applyMatrix4(spiderPartMatrix(leg.frame, hull)) : leg.home;
-      const along = new THREE.Vector3(home.x - hip.x, 0, home.z - hip.z).normalize();
-      const foot = hip.addScaledVector(along, (leg.thigh + leg.shin) * 0.96);
+      const back = this.model.slumpBack;
+      const along = back != null ? new THREE.Vector3(leg.side * back, 0, -1).normalize()
+        : new THREE.Vector3(home.x - hip.x, 0, home.z - hip.z).normalize();
+      const foot = hip.addScaledVector(along, (leg.thigh + leg.shin) * (this.model.slumpReach ?? 0.96));
       foot.y = 0.12;
       this.model.pose(index, point.clone().lerp(foot, amount), normal.clone().lerp(UP, amount).normalize());
     });
@@ -403,7 +421,11 @@ export class SpiderRig {
     this.wasAirborne = motion.airborne;
     this.time += dt;
     const scale = this.model.root.scale.x;
-    const reset = !this.origin || metersBetween(this.origin, here) > Math.max(30, 4 * scale) || Math.abs(this.originUp - altitude) > Math.max(18, 3 * scale);
+    // off a run the feet come down where they are (below), not all at once back home
+    const leftRun = this.runFrom != null && !motion.run;
+    const reset = this.origin
+      ? metersBetween(this.origin, here) > Math.max(30, 4 * scale) || Math.abs(this.originUp - altitude) > Math.max(18, 3 * scale)
+      : !leftRun;
     this.pitch = reset ? pitch : this.pitch + (pitch - this.pitch) * (1 - Math.exp(-dt * 12));
     this.crouch += (motion.crouch - this.crouch) * (1 - Math.exp(-dt * 25));
     const { hull, guns, legData, root } = this.model;
@@ -546,6 +568,20 @@ export class SpiderRig {
     } else {
       this.grip = null;
     }
+    if (leftRun) {
+      this.runFrom = null;
+      if (!wallGrip && !motion.airborne) {
+        // each foot from where the stride left it down onto the ground under it
+        this.feet = legData.map((leg, i) => {
+          const point = this.renderedFeet[i].point.clone();
+          const air: Contact = { position: toWorld(point), altitude: altitude + point.y * size, normal: fallbackNormal };
+          const under = ground(air.position, air.altitude + legScale * size, heading, this.pitch) ?? find(i, zero);
+          if (!under) return { planted: air, from: air, target: air, t: 1, duration: 0.2 };
+          const high = air.altitude - under.altitude > 0.15 * legScale * size;
+          return { planted: high ? air : under, from: air, target: under, t: high ? 0 : 1, duration: 0.22 };
+        });
+      }
+    }
     if (!wallGrip && !motion.airborne && reset) {
       this.feet = legData.map((leg, i) => {
         const contact = find(i, zero) ?? { position: toWorld(homes[i]), altitude: altitude + homes[i].y * size, normal: fallbackNormal, unsupported: true };
@@ -640,6 +676,10 @@ export class SpiderRig {
       // A gallop has the feet down for less of the stride and its legs in pairs.
       this.origin = null;
       const { phase, stride, gallop } = motion.run;
+      // setting off: from where the feet stood into the stride, not a jump
+      if (!this.runFrom) { this.runFrom = this.renderedFeet.map(foot => foot.point.clone()); this.runBlend = 0; }
+      this.runBlend = Math.min(1, this.runBlend + dt / RUN_BLEND_S);
+      const blend = this.runBlend * this.runBlend * (3 - 2 * this.runBlend);
       const phases = this.model.runPhases;
       const duty = THREE.MathUtils.lerp(0.62, 0.4, gallop);
       const sweep = stride * duty;
@@ -657,7 +697,8 @@ export class SpiderRig {
         }
         if (this.runAt[i] !== undefined && u < this.runAt[i]) footfall = 'ground';
         this.runAt[i] = u;
-        pose(i, foot.applyEuler(stanceRotation), normal);
+        foot.applyEuler(stanceRotation);
+        pose(i, blend < 1 ? this.runFrom![i].clone().lerp(foot, blend) : foot, normal);
       });
     } else if (motion.airborne) {
       this.runAt = [];

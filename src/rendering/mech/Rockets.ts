@@ -54,7 +54,11 @@ type Rocket = {
   fireball?: boolean;
   /** a fireball's radius (m): what it touches, it bursts on */
   radius?: number;
+  /** a lobbed fireball: thrown up at `v` (m/s) and falling at `g` (m/s²) onto the sight, instead of the climb and dive */
+  lob?: { v: Vec; g: number };
 };
+/** A lobbed fireball leaves the jaws this steeply (rad above the horizontal): up like a mortar's shell, then down onto the sight. */
+const LOB_ANGLE = 1.0;
 
 /**
  * The flight, laid out at launch: straight up out of the tube, a smooth fast arc over the
@@ -212,6 +216,33 @@ export class Rockets {
     });
   }
 
+/**
+   * A fireball spat up and over onto `goal`: steeply up out of the jaws, over the top of a high
+   * parabola and down onto the sight. It lands where the sight was unless it meets something first.
+   */
+  lobFireball(from: Position, altitude: number, goal: { position: Position; altitude: number }, now: number, warhead: ShouldersPart,
+    { scale = 1 }: { scale?: number } = {}) {
+    const mesh = this.firePool.pop() ?? fireballMesh();
+    if (!mesh.parent) this.scene.add(mesh);
+    mesh.visible = false;
+    mesh.scale.setScalar(scale);
+    const to = eastNorth(from, goal.position);
+    const rise = goal.altitude - altitude;
+    const flat = Math.hypot(to.east, to.north);
+    const time = Math.max(0.75, Math.min(2.1, flat / 90 + 0.35));
+    // the fall that, in that time, makes it leave at LOB_ANGLE and still come down on the sight
+    const g = Math.max(20, 2 * (Math.tan(LOB_ANGLE) * Math.max(flat, 25) - rise) / (time * time));
+    const v = { e: to.east / time, n: to.north / time, u: (rise + g * time * time / 2) / time };
+    const zero = { e: 0, n: 0, u: 0 };
+    const speed = Math.hypot(v.e, v.n, v.u);
+    this.flying.push({
+      fireball: true, origin: from, originAlt: altitude, c1: zero, c2: zero, apex: zero, climb: 0,
+      dive: { e: v.e / speed, n: v.n / speed, u: v.u / speed }, reach: Infinity, along: 0, speed, topSpeed: speed,
+      target: { position: goal.position, altitude: goal.altitude }, warhead, born: now,
+      position: from, altitude, mesh, radius: FIREBALL_RADIUS * scale, lob: { v, g },
+    });
+  }
+
   /** Fly them all a frame, each down the path laid out when it left the tube. */
   update(dt: number, now: number, here: Position, heading: number, carAlt: number, world: RocketWorld, fx: WorldParticles) {
     if (!this.flying.length) return;
@@ -225,7 +256,10 @@ export class Rockets {
       // up the arc fast, easing into its top; then down the straight dive, faster and faster
       let at: Vec;
       let arrived = false;
-      if (age < r.climb) {
+      if (r.lob) {
+        const { v, g } = r.lob;
+        at = { e: v.e * age, n: v.n * age, u: v.u * age - g * age * age / 2 };
+      } else if (age < r.climb) {
         const s = age / r.climb;
         // fast off the tube, a quarter of that pace over the top: no stall, no jolt into the dive
         at = bezier(zero, r.c1, r.c2, r.apex, s * (1.6 - 0.6 * s));

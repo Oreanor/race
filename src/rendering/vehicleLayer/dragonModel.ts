@@ -41,6 +41,10 @@ function foldBlade(outer: THREE.Object3D, unfold: number) {
   outer.position.z = (outer.userData.side ?? 1) * (0.12 + 0.5 * folded);
 }
 /** Dead: the necks hang down to the ground, the tail lies along it. */
+/** Dead, it sits down on its bent legs, the feet folded back under it and a little out (share of the leg's length from the hip). */
+const SLUMP_REACH = 0.75;
+/** How fast a roaring head tosses forward and back (rad/s): each about this, a few per cent apart, so they drift in and out of step. */
+const ROAR_TOSS = 2.6;
 const NECK_LIMP = [0.15, 0.35, 0.4, 0.35, 0.2];
 const TAIL_LIMP = [-0.05, 0.03, 0.02, 0.01, 0, 0, 0, 0, 0];
 /** Reared, the tail comes down off the tilted hips and lies back along the ground behind it. */
@@ -75,7 +79,8 @@ export type DragonModel = SpiderModel & {
   /** Hold all three mouths open (breathing fire). */
   breathe: (on: boolean) => void;
   /** On the wing (wings out, legs tucked) or not; `bank` rolls it into a turn. */
-  fly: (on: boolean, bank: number) => void;
+  /** on the wing (`hovering`: beating hard to come straight down) */
+  fly: (on: boolean, bank: number, hovering?: boolean) => void;
   /** Up on the hind legs: the front ones flail, the heads loop and burn. */
   rearUp: () => void;
   /** Stay up on the hind legs while held (coming down out of the portal); let go, it settles onto all fours. */
@@ -523,11 +528,27 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
   };
   legs.forEach(({ spec }, index) => pose(index, spec.home.clone().applyMatrix4(spiderPartMatrix(spec.frame ?? hull, hull)), up));
 
+  /** how high a dead head's lowest point lies over the ground (model units, root frame) */
+  const HEAD_REST = 0.08;
+  const rootInverse = new THREE.Matrix4(), partToRoot = new THREE.Matrix4(), partBox = new THREE.Box3();
+  /** the lowest point of a part's meshes in the root's own frame (its height over the ground at the feet) */
+  const lowestIn = (part: THREE.Object3D) => {
+    root.updateWorldMatrix(true, true);
+    rootInverse.copy(root.matrixWorld).invert();
+    let lowest = Infinity;
+    part.traverseVisible(mesh => {
+      if (!(mesh instanceof THREE.Mesh)) return;
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      partToRoot.multiplyMatrices(rootInverse, mesh.matrixWorld);
+      lowest = Math.min(lowest, partBox.copy(mesh.geometry.boundingBox!).applyMatrix4(partToRoot).min.y);
+    });
+    return lowest;
+  };
   let limp: { necks: THREE.Euler[][]; heads: number[]; jaws: number[]; tail: THREE.Euler[];
     wings: { z: number; plane: THREE.Quaternion; outer: number }[] } | undefined;
   let biteIndex = -1, biteTime = 0, breathing = false;
   let strikeSide = 0, strikeTime = 0, strikeUnder = false;
-  let flying = false, bank = 0, bankNow = 0, rearTime = -1, rearHeld = false, held = 0;
+  let flying = false, hover = false, bank = 0, bankNow = 0, rearTime = -1, rearHeld = false, held = 0;
   const rearSeconds = DRAGON_REAR_MS / 1000;
   const rearHeight = (t: number) => t < REAR_UP ? smooth(t / REAR_UP) : t < REAR_DOWN ? 1 : 1 - smooth((t - REAR_DOWN) / (1 - REAR_DOWN));
   const pivot = new THREE.Vector3(0, 5.5, -4.3), turned = new THREE.Vector3(), xAxis = new THREE.Vector3(1, 0, 0);
@@ -547,7 +568,9 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     // the hinds close together and then the fores (legs: right fore, left fore, right hind, left hind)
     runPhases: { walk: [0.75, 0.25, 0.5, 0], gallop: [0.62, 0.5, 0.12, 0] },
     // dead, it settles onto its bent legs: the chest down near the ground, necks, tail and wings limp
-    slumpDrop: 3.9, slumpKeepsFeet: true,
+    // the carcass first: down on its belly, the legs sliding out from under it; then the heads lie down
+    // in a fan before it, the tail curls round its side and the wings fold over its back
+    slumpDrop: 3.9, slumpKeepsFeet: false, slumpBodyShare: 0.45, slumpReach: SLUMP_REACH, slumpBack: 0.6,
     slump(amount) {
       const start = limp ??= {
         necks: heads.map(entry => entry.segments.map(segment => segment.rotation.clone())),
@@ -555,19 +578,40 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
         tail: tail.map(segment => segment.rotation.clone()),
         wings: wings.map(({ wing, plane, outer }) => ({ z: wing.rotation.z, plane: plane.quaternion.clone(), outer: 1 - outer.rotation.z / BLADE_FOLD })),
       };
-      const k = smooth(amount);
+      const k = smooth(THREE.MathUtils.smoothstep(amount, 0.35, 1));
       heads.forEach((entry, h) => {
         entry.segments.forEach((segment, i) => {
           const from = start.necks[h][i];
-          segment.rotation.set(THREE.MathUtils.lerp(from.x, NECK_LIMP[i], k), from.y * (1 - k) + entry.side * 0.12 * k, from.z);
+          segment.rotation.set(THREE.MathUtils.lerp(from.x, NECK_LIMP[i], k), from.y * (1 - k) + entry.side * 0.2 * k, from.z);
         });
         entry.head.rotation.x = THREE.MathUtils.lerp(start.heads[h], 0.45, k);
         entry.jaw.rotation.x = THREE.MathUtils.lerp(start.jaws[h], 0.32, k);
+        // the head lies on the ground, never through it: where the limp neck would bury it, the neck
+        // is lifted at its root just enough (the body has sunk onto its belly, the ground at its feet, y 0)
+        const base = entry.segments[0];
+        if (lowestIn(entry.base) < HEAD_REST) {
+          let low = -1.6, high = base.rotation.x;
+          for (let step = 0; step < 12; step++) {
+            base.rotation.x = (low + high) / 2;
+            if (lowestIn(entry.base) < HEAD_REST) high = base.rotation.x; else low = base.rotation.x;
+          }
+          base.rotation.x = low;
+        }
       });
       tail.forEach((segment, i) => {
         const from = start.tail[i];
-        segment.rotation.set(THREE.MathUtils.lerp(from.x, TAIL_LIMP[i], k), from.y * (1 - k) + 0.05 * k, from.z);
+        // curled round to one side of the body, more toward the tip
+        segment.rotation.set(THREE.MathUtils.lerp(from.x, TAIL_LIMP[i], k), from.y * (1 - k) + (0.1 + 0.025 * i) * k, from.z);
       });
+      // nor the tail through the ground as the body comes down onto it: lifted at its root (up: +x)
+      if (lowestIn(tail[0]) < HEAD_REST) {
+        let low = tail[0].rotation.x, high = low + 1.5;
+        for (let step = 0; step < 12; step++) {
+          tail[0].rotation.x = (low + high) / 2;
+          if (lowestIn(tail[0]) < HEAD_REST) low = tail[0].rotation.x; else high = tail[0].rotation.x;
+        }
+        tail[0].rotation.x = high;
+      }
       wings.forEach(({ wing, plane, outer, folded, side }, i) => {
         plane.quaternion.copy(start.wings[i].plane).slerp(folded, k);
         foldBlade(outer, start.wings[i].outer * (1 - k));
@@ -585,7 +629,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     tailStrike(side, under = false) { strikeSide = side || 1; strikeUnder = under; strikeTime = 0; },
     tailState: () => strikeSide === 0 ? null : { side: strikeSide, under: strikeUnder, progress: Math.min(1, strikeTime / strikeSeconds) },
     breathe(on) { breathing = on; },
-    fly(on, roll) { flying = on; bank = roll; },
+    fly(on, roll, hovering = false) { flying = on; bank = roll; hover = hovering; },
     rearUp() { if (rearTime < 0) rearTime = 0; },
     holdRear(on) { rearHeld = on; },
     rearState: () => rearTime < 0 ? null : { progress: Math.min(1, rearTime / rearSeconds), height: rise },
@@ -616,7 +660,8 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       // reared, the wings flung high and arched into a crown over its back: swept a little forward, the
       // fingers curling up and in; a slow, small beat keeps them alive
       const crown = rise * (1 - flight);
-      const flap = Math.sin(time * (flight > 0.5 ? 2.1 : 3.4)) * (0.42 * flight + 0.16 * rise);
+      // hovering (coming down on the spot) the strokes are quicker and deeper: it holds itself up
+      const flap = Math.sin(time * (hover ? 4.2 : flight > 0.5 ? 2.1 : 3.4)) * ((hover ? 0.62 : 0.42) * flight + 0.16 * rise);
       const beat = flap + 0.25 * crown;
       // first the folded wing swings out to the side, then the outer blade opens on its hinge
       const unfold = THREE.MathUtils.smoothstep(open, 0.35, 1);
@@ -658,10 +703,11 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
           yaw = THREE.MathUtils.clamp(Math.atan2(lookAt.x, lookAt.z), -1.25, 1.25);
           elevation = THREE.MathUtils.clamp(Math.atan2(lookAt.y - 3.6 * (1 - lunge), Math.hypot(lookAt.x, lookAt.z)), -1.1, 0.9);
         }
+        // reared and roaring: each head on its own beat thrusts forward, pulls back and tosses up,
+        // spread a little to its side, burning
         if (rise > 0) {
-          // reared: each head loops on its own, up and out, burning
-          yaw += (side * 0.45 + Math.sin(time * 2.1 + index * 2.3) * 0.75 - yaw) * rise;
-          elevation += (0.75 + Math.sin(time * 2.7 + index * 1.3) * 0.4 - elevation) * rise;
+          yaw += (side * 0.45 + Math.sin(time * ROAR_TOSS * (1 + 0.06 * (index - 1)) + index * 2.1 + 0.6) * 0.2 - yaw) * rise;
+          elevation += (0.8 + 0.4 * Math.sin(time * ROAR_TOSS * (1 + 0.06 * (index - 1)) + index * 2.1 + 1.3) - elevation) * rise;
         }
         const response = bite >= 0 ? 22 : rise > 0 ? 9 : 6;
         let bent = 0;
@@ -670,7 +716,9 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
           const rest = (NECK_REST[i] + (NECK_FLY[i] - NECK_REST[i]) * flight) * (1 - lunge);
           // a lunge straightens the neck along the line to the target
           const reachPitch = -elevation * lunge / NECK_SEGMENTS * 1.6;
-          segment.rotation.x = ease(segment.rotation.x, rest + reachPitch + Math.sin(wave - i * 0.6) * 0.015 * pace, response);
+          // the toss runs up the neck from its root, a whip: thrust (+) and pull back (-)
+          const thrust = rise * 0.2 * Math.sin(time * ROAR_TOSS * (1 + 0.06 * (index - 1)) + index * 2.1 - i * 0.45);
+          segment.rotation.x = ease(segment.rotation.x, rest + reachPitch + thrust + Math.sin(wave - i * 0.6) * 0.015 * pace, response);
           if (i > 0) segment.position.z = NECK_LENGTH * (1 + 0.7 * lunge);
           bent += segment.rotation.x;
         }

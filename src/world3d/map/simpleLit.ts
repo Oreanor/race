@@ -17,6 +17,10 @@ export type SimpleLitUniforms = {
   uHeadSide: { value: THREE.Vector3 };
   uHeadOn: { value: number };
   uHeadRangeScale: { value: number };
+  /** brightness of the player's lamps (a searchlight is several headlights) */
+  uHeadPower: { value: number };
+  /** 0: headlights' wide cone; 1: a searchlight's narrow one */
+  uHeadNarrow: { value: number };
   uLampColor: { value: THREE.Color };
   /** 0 lamps light a cone down (classic heads), 1 all around (glass posts) */
   uLampOmni: { value: number };
@@ -106,6 +110,8 @@ export function standaloneUniforms(): SimpleLitUniforms {
     uHeadSide: { value: new THREE.Vector3(0.6, 0, 0) },
     uHeadOn: { value: 0 },
     uHeadRangeScale: { value: 1 },
+    uHeadPower: { value: 1 },
+    uHeadNarrow: { value: 0 },
     uLampColor: { value: new THREE.Color(1, 0.8, 0.52) },
     uLampOmni: { value: 0 },
     uCameraPos: { value: new THREE.Vector3() },
@@ -243,6 +249,8 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       uniform vec3 uHeadSide;
       uniform float uHeadOn;
       uniform float uHeadRangeScale;
+      uniform float uHeadPower;
+      uniform float uHeadNarrow;
       vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
         vec3 d = world - lamp;
         float metres = length(d);
@@ -253,7 +261,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
         vec3 side = normalize(cross(uHeadDir, vec3(0.0, 1.0, 0.0)));
         float across = dot(l, side);
         float along = dot(l, uHeadDir);
-        float cone = smoothstep(0.86, 0.97, along - across * across * 0.35);
+        float cone = smoothstep(mix(0.86, 0.985, uHeadNarrow), mix(0.97, 0.997, uHeadNarrow), along - across * across * 0.35);
         float fall = 1.0 / (1.0 + dist * dist * 0.008) * smoothstep(55.0, 18.0, dist);
         float facing = clamp(dot(n, -l) * 0.85 + 0.3, 0.0, 1.0);
         return vec3(1.0, 0.92, 0.78) * cone * fall * facing;
@@ -261,7 +269,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       // the car's two headlights, warm, fading with distance
       vec3 headlight(vec3 world, vec3 n) {
         if (uHeadOn < 0.01) return vec3(0.0);
-        return (headBeam(world, n, uHeadPos + uHeadSide) + headBeam(world, n, uHeadPos - uHeadSide)) * 1.35 * uHeadOn;
+        return (headBeam(world, n, uHeadPos + uHeadSide) + headBeam(world, n, uHeadPos - uHeadSide)) * 1.35 * uHeadOn * uHeadPower;
       }
       
       uniform vec3 uCameraPos;
@@ -413,6 +421,8 @@ export function floraLit(uniforms: SimpleLitUniforms) {
       uniform vec3 uHeadSide;
       uniform float uHeadOn;
       uniform float uHeadRangeScale;
+      uniform float uHeadPower;
+      uniform float uHeadNarrow;
       uniform vec3 uCameraPos;
       uniform vec3 uFogColor;
       uniform float uFogNear;
@@ -433,14 +443,14 @@ export function floraLit(uniforms: SimpleLitUniforms) {
         vec3 side = normalize(cross(uHeadDir, vec3(0.0, 1.0, 0.0)));
         float across = dot(l, side);
         float along = dot(l, uHeadDir);
-        float cone = smoothstep(0.86, 0.97, along - across * across * 0.35);
+        float cone = smoothstep(mix(0.86, 0.985, uHeadNarrow), mix(0.97, 0.997, uHeadNarrow), along - across * across * 0.35);
         float fall = 1.0 / (1.0 + dist * dist * 0.008) * smoothstep(55.0, 18.0, dist);
         float facing = clamp(dot(n, -l) * 0.85 + 0.3, 0.0, 1.0);
         return vec3(1.0, 0.92, 0.78) * cone * fall * facing;
       }
       vec3 headlight(vec3 world, vec3 n) {
         if (uHeadOn < 0.01) return vec3(0.0);
-        return (headBeam(world, n, uHeadPos + uHeadSide) + headBeam(world, n, uHeadPos - uHeadSide)) * 1.35 * uHeadOn;
+        return (headBeam(world, n, uHeadPos + uHeadSide) + headBeam(world, n, uHeadPos - uHeadSide)) * 1.35 * uHeadOn * uHeadPower;
       }
       void main() {
         vec3 n = normalize(vNormal);

@@ -30,7 +30,10 @@ export type TrafficCar = { id: string; car: string; p: [number, number]; h: numb
 export type WalkerPose = {
   airborne: boolean; crouch: number; jumpSpread?: number; wallGrip?: LizardWallGrip;
   boost?: number; jetUp?: number; strafe?: number;
+  /** the worm: under the ground (and a count of its dives and surfacings), half way up out of it (and a count of those, a roar each) */
+  worm?: WormPose;
 };
+export type WormPose = { under: boolean; seq: number; peek: number; peekSeq: number };
 
 export function readWalkerPose(raw: unknown): WalkerPose | undefined {
   if (!raw || typeof raw !== 'object') return;
@@ -47,7 +50,16 @@ export function readWalkerPose(raw: unknown): WalkerPose | undefined {
     wallGrip: !pose.airborne && goodGrip ? { edge: [grip.edge[0], grip.edge[1]], elapsed: grip.elapsed, heading: grip.heading,
       base: grip.base, top: grip.top, entryAltitude: grip.entryAltitude, hangAltitude: grip.hangAltitude } : undefined,
     boost: within(pose.boost, 0, 1) ? pose.boost : undefined, jetUp: within(pose.jetUp, 0, 1) ? pose.jetUp : undefined,
-    strafe: within(pose.strafe, -100, 100) ? pose.strafe : undefined };
+    strafe: within(pose.strafe, -100, 100) ? pose.strafe : undefined,
+    worm: readWormPose(pose.worm) };
+}
+
+function readWormPose(raw: unknown): WormPose | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const w = raw as Partial<WormPose>;
+  const count = (x: unknown): x is number => Number.isInteger(x) && (x as number) >= 0 && (x as number) < 1e9;
+  if (typeof w.under !== 'boolean' || !count(w.seq) || !count(w.peekSeq) || typeof w.peek !== 'number' || !(w.peek >= 0 && w.peek <= 1)) return;
+  return { under: w.under, seq: w.seq, peek: w.peek, peekSeq: w.peekSeq };
 }
 
 /** One player as everybody sees them. Position is lng/lat, altitude in meters (as drawn). */

@@ -163,17 +163,14 @@ function buildTurret(mats: Mats, w: number) {
   // two whip antennas on the rear (they also set the tank's height: twice the walker's)
   cabin.add(mesh(new THREE.CylinderGeometry(0.02, 0.035, 2.0, 6), mats.joint, -0.65, 2.55, -0.9));
   cabin.add(mesh(new THREE.CylinderGeometry(0.015, 0.03, 1.4, 6), mats.joint, -0.85, 2.25, -1.0));
-  // the lamp beams from the lit slit, a little down the road ahead
-  const beams = [-1, 1].map((side) => {
-    const beam = headlampBeam();
-    beam.position.set(side * 1.0, 0.42, 2.02);
-    beam.rotation.order = 'YXZ';
-    beam.rotation.set(0.3, side * 0.22, 0);
-    // as wide as the light it casts on the ground (the shader's cone: ~24° across, ~20° up and down)
-    beam.scale.set(2.74, 2.24, 1);
-    cabin.add(beam);
-    return beam;
-  });
+  // the lamp beam out of the lit slit itself, a little down the road ahead: one beam, as wide as
+  // the slit where it leaves it and as wide as the light it casts on the ground (the shader's cone)
+  const beam = headlampBeam();
+  beam.position.set(0, 0.32, 1.88);
+  beam.rotation.set(0.3, 0, 0);
+  beam.scale.set(3.4, 2.0, 1);
+  cabin.add(beam);
+  const beams = [beam];
   const mount = (name: string, x: number, y: number, z: number) => {
     const o = new THREE.Object3D();
     o.name = name;

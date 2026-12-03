@@ -148,6 +148,10 @@ export type FocusLamps = {
   offset?: { e: number; n: number };
   separation?: { e: number; n: number; u: number };
   rangeScale?: number;
+  /** brightness against a pair of headlights (a searchlight: several) */
+  power?: number;
+  /** 0 (headlights) … 1 (a searchlight): how narrow the cone of light */
+  narrow?: number;
 };
 
 export class ThreeMap {
@@ -1342,6 +1346,8 @@ export class ThreeMap {
       // headlights: from the car's nose, aimed a little down the road
       const lamps = this.focusCar.lamps;
       this.uniforms.uHeadRangeScale.value = lamps?.rangeScale ?? 1;
+      this.uniforms.uHeadPower.value = lamps?.power ?? 1;
+      this.uniforms.uHeadNarrow.value = lamps?.narrow ?? 0;
       const h = lamps?.heading ?? this.focusCar.heading;
       // the nose tilts with the car (ramps, hills, jumps), the beams with it
       const p = lamps ? -lamps.dip : this.focusCar.pitch;

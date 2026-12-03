@@ -527,6 +527,10 @@ export type MechModel = {
   /** the materials, kept for parts built later (an arm swap) */
   mats: Mats;
   tracks?: { advance: (forward: number, yaw: number) => void };
+  /** the battle tank's machine gun on the turret roof: it pitches with the cannon */
+  roofGun?: { mount: THREE.Group; muzzle: THREE.Object3D };
+  /** the battle tank's searchlight: its swivel (turned to the sight) and its lens, where the world's lamp light comes from */
+  searchlight?: { mount: THREE.Object3D; lens: THREE.Object3D };
   dino?: {
     neck: THREE.Group; head: THREE.Group; jaw: THREE.Group;
     eyes: THREE.Object3D[];

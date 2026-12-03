@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { loadCar, disposeObject } from '@/rendering/VehicleLayer';
 import { applyBeaconPower } from '@/rendering/vehicleLayer/carModel';
 import type { Car } from '@/config/vehicle.config';
-import { TANK_ID } from '@/game/mech/MechSpec';
+import { isTracked } from '@/game/mech/MechSpec';
 
 /** Car preview: drag to spin, wheel to zoom; idle auto-turn resumes after a pause. */
 export default function CarPreview({ car }: { car: Car }) {
@@ -51,7 +51,7 @@ export default function CarPreview({ car }: { car: Car }) {
       const hTan = vTan * aspect;
       const vExtent = (height / 2) * Math.cos(ELEVATION) + reach * Math.sin(ELEVATION);
       const fit = Math.max(reach / hTan, vExtent / vTan);
-      const distance = (fit + reach * 1.05) * (car.id === TANK_ID ? 0.89 : 1.12 / 1.16) * zoom.current;
+      const distance = (fit + reach * 1.05) * (isTracked(car.id) ? 0.89 : 1.12 / 1.16) * zoom.current;
       camera.far = Math.max(100, distance + 2 * reach);
       camera.updateProjectionMatrix();
       camera.position.set(0, center.y + Math.sin(ELEVATION) * distance, Math.cos(ELEVATION) * distance);

@@ -22,6 +22,8 @@ uniform vec3 uHeadDir;
 uniform vec3 uHeadSide;
 uniform float uHeadOn;
 uniform float uHeadRangeScale;
+uniform float uHeadPower;
+uniform float uHeadNarrow;
 vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
   vec3 d = world - lamp;
   float metres = length(d);
@@ -32,7 +34,7 @@ vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
   vec3 side = normalize(cross(uHeadDir, vec3(0.0, 1.0, 0.0)));
   float across = dot(l, side);
   float along = dot(l, uHeadDir);
-  float cone = smoothstep(0.86, 0.97, along - across * across * 0.35);
+  float cone = smoothstep(mix(0.86, 0.985, uHeadNarrow), mix(0.97, 0.997, uHeadNarrow), along - across * across * 0.35);
   float fall = 1.0 / (1.0 + dist * dist * 0.01) * smoothstep(42.0, 16.0, dist);
   float facing = clamp(dot(n, -l) * 0.85 + 0.3, 0.0, 1.0);
   return vec3(1.0, 0.92, 0.78) * cone * fall * facing;
@@ -40,7 +42,7 @@ vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
 // the car's two headlights, warm, fading with distance
 vec3 headlight(vec3 world, vec3 n) {
   if (uHeadOn < 0.01) return vec3(0.0);
-  return (headBeam(world, n, uHeadPos + uHeadSide) + headBeam(world, n, uHeadPos - uHeadSide)) * 1.35 * uHeadOn;
+  return (headBeam(world, n, uHeadPos + uHeadSide) + headBeam(world, n, uHeadPos - uHeadSide)) * 1.35 * uHeadOn * uHeadPower;
 }
 
 uniform float uClock;

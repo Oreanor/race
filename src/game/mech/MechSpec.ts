@@ -24,13 +24,40 @@ export const BEAST_PANEL = '#c3c5c8';
 /** Their trim: yellow plates and stripes. Eyes and warheads are red. */
 export const BEAST_TRIM = '#f4c21b';
 export const TANK_PAINT = MILITARY_PAINT;
-export const TANK_SPEED = 64 / 3.6;
+export const TANK_SPEED = 150 / 3.6;
 /** The tracked model stands about twice as tall as the stock walker. */
 export const TANK_SCALE = 2.54;
 export const TANK_LENGTH = 6.8 * TANK_SCALE;
 export const TANK_WIDTH = 5.44 * TANK_SCALE;
 export const TANK_TRACK_HALF = 2.02 * TANK_SCALE;
 export const TANK_STEP_HEIGHT = 0.7 * TANK_SCALE;
+/** The battle tank: a hull and tracks of its own (battleTankModel), about two cars long, one
+ * long cannon with a thick laser and a machine gun on the turret roof. Sold on the lot. */
+export const BATTLE_TANK_ID = '38';
+export const BATTLE_TANK_PATH = 'mech:battle-tank';
+export const BATTLE_TANK_SCALE = 1.42;
+export const BATTLE_TANK_SPEED = 150 / 3.6;
+/** The roof gun (RMB held). The cannon's laser is BATTLE_TANK_CANNON. */
+export const BATTLE_TANK_MG_MS = 75;
+export const BATTLE_TANK_MG_DAMAGE = 28;
+/** Its searchlight: how much farther than a pair of headlights it reaches, and how much brighter. */
+export const SEARCHLIGHT_RANGE = 3;
+export const SEARCHLIGHT_POWER = 3.5;
+/** …aimed this far down (rad): the beam meets the ground some 35 m out, where its lit spot lies. */
+export const SEARCHLIGHT_DIP = 0.14;
+/** The beam's half-angle (rad), the same for the cone seen in the air and the light on the ground. */
+export const SEARCHLIGHT_HALF_ANGLE = 0.17;
+/** What the hull, the ground and the camera need of a tracked vehicle (metres). */
+export type Tracked = { scale: number; length: number; width: number; trackHalf: number; step: number };
+const TRACKED: Record<string, Tracked> = {
+  [TANK_ID]: { scale: TANK_SCALE, length: TANK_LENGTH, width: TANK_WIDTH, trackHalf: TANK_TRACK_HALF, step: TANK_STEP_HEIGHT },
+  // its hull is 6.6 model units long and 3.44 across the fenders, the tracks 1.1 off the middle
+  [BATTLE_TANK_ID]: { scale: BATTLE_TANK_SCALE, length: 6.6 * BATTLE_TANK_SCALE, width: 3.44 * BATTLE_TANK_SCALE,
+    trackHalf: 1.1 * BATTLE_TANK_SCALE, step: 0.5 * BATTLE_TANK_SCALE },
+};
+/** The giant tank or the battle tank: their measures; anything else: null. */
+export function trackedOf(id: string): Tracked | null { return TRACKED[id] ?? null; }
+export function isTracked(id: string) { return id in TRACKED; }
 export const DINO_ID = '35';
 export const DINO_PATH = 'mech:dinosaur';
 export const DINO_PAINT = BEAST_BODY_PAINT;
@@ -96,8 +123,35 @@ export const DRAGON_TAIL_MS = 650;
 export const DRAGON_TAIL_DAMAGE = 3500;
 export const DRAGON_TAIL_REACH = 17 * DRAGON_SCALE;
 /** The portal it falls out of: how high over the street, how long the drop takes. */
-export const DRAGON_PORTAL_HEIGHT = 520;
-export const DRAGON_ARRIVAL_MS = 7000;
+export const DRAGON_PORTAL_HEIGHT = 200;
+export const DRAGON_ARRIVAL_MS = 8000;
+
+/** The mech worm: fifty metres of armoured rings that crawl flat along the ground, burrow and come up again. */
+export const WORM_ID = '39';
+export const WORM_PATH = 'mech:worm';
+export const WORM_LENGTH = 50;
+/** The thickest ring's radius (m): the body is about nine metres high at its middle. */
+export const WORM_RADIUS = 4.4;
+/** One pace while W is held (m/s); A/D alone it creeps on at this share of it while it turns. */
+export const WORM_SPEED = 144 / 3.6;
+export const WORM_CREEP = 0.4;
+export const WORM_TURN_RATE = 0.5;
+/** How deep it runs underground (m to the ring's middle), and over how much of its path it goes down or comes up. */
+export const WORM_DEPTH = 11;
+export const WORM_RAMP = 20;
+/** Rearing up on its tail (S held): how long to rise or settle. */
+export const WORM_REAR_S = 0.7;
+/** Its fireballs (RMB): how often while held, how big, how fast and how far. */
+export const WORM_FIREBALL_MS = 260;
+export const WORM_FIREBALL_SCALE = 9;
+export const WORM_FIREBALL_SPEED = 340;
+export const WORM_FIREBALL_RANGE = 700;
+/** What a bite as it bursts out of the ground does to whatever is over the hole. */
+export const WORM_BURST_DAMAGE = 2200;
+export const WORM_BURST_RADIUS = 9;
+/** What its jaws do, slammed down onto the ground from up on its tail. */
+export const WORM_SLAM_DAMAGE = 1800;
+export const WORM_SLAM_RADIUS = 11;
 
 /**
  * The giants: walkers that step up onto roofs and back down. What the ground, the walls and the
@@ -210,6 +264,8 @@ export function giantOf(id: string): Giant | null {
 
 /** The tank's laser pair: its own weapon, firing twice as often as the walker's red lasers. */
 export const TANK_LASER: ArmsPart = { id: 'tank-laser', name: 'Tank lasers', weapon: 'laser', barrel: 1.4, fireMs: 180, damage: 60 };
+/** The battle tank's cannon: one thick beam out of the long barrel. */
+export const BATTLE_TANK_CANNON: ArmsPart = { id: 'tank-cannon', name: 'Laser cannon', weapon: 'laser', barrel: 3.4, fireMs: 320, damage: 140 };
 
 export const CABINS: CabinPart[] = [
   { id: 'warden', name: 'Warden', width: 3.6, slew: 2.2 },

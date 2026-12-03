@@ -65,7 +65,8 @@ export function interpolateWalker(from: WalkerPose | undefined, to: WalkerPose |
   return { ...pose, crouch: mix(from.crouch, to.crouch),
     jumpSpread: pose.jumpSpread === undefined ? undefined : mix(from.jumpSpread, to.jumpSpread),
     boost: mix(from.boost, to.boost), jetUp: mix(from.jetUp, to.jetUp), strafe: mix(from.strafe, to.strafe),
-    wallGrip: sameGrip ? { ...b, elapsed: mix(a.elapsed, b.elapsed) } : pose.wallGrip };
+    wallGrip: sameGrip ? { ...b, elapsed: mix(a.elapsed, b.elapsed) } : pose.wallGrip,
+    worm: pose.worm && from.worm && to.worm ? { ...pose.worm, peek: mix(from.worm.peek, to.worm.peek) } : pose.worm };
 }
 
 const lerpAngle = (a: number, b: number, t: number) => {

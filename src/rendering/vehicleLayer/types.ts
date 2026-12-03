@@ -3,6 +3,7 @@ import type { FireIncident } from '../WindowFires.ts';
 import type { MapLayer } from '@/world3d/map/ThreeMap';
 import type { Car } from '@/config/vehicle.config';
 import type { Position } from '@/game/VehicleController';
+import type { WormArch, WormSlam } from '@/game/mech/Worm';
 import type { MechLoadout } from '@/game/mech/MechSpec';
 import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
 import type { WalkerPose } from '@/net/protocol';
@@ -40,8 +41,15 @@ export type PickupVisual = { id: string; position: Position; color: string; kind
 export const DROP_MS = 1300;
 
 /** `altitude` / `wall` from map.pickScreen — without them guns aim at the ground plane and hit façades low */
+/** The worm we ride, for its model: underground or not (and `seq`, a count of its dives and surfacings), up on its tail (0…1), its speed; `emerge`: under, whether it can come up where it is. */
+export type WormMotion = { under: boolean; seq: number; rear: number; speed: number;
+  /** half way up out of the ground (0…1), and a count of the times it came up so (a roar each) */
+  peek: number; peekSeq: number;
+  /** arching over from half way up into the ground ahead, and a count of those done; slamming a bite down from up on its tail, and a count of those */
+  arch: WormArch | null; archSeq: number; slam: WormSlam | null; slamSeq: number;
+  emerge: { ok: boolean } | null };
 export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string };
-export type VehicleShotKind = 'gun' | 'water' | 'rocket' | 'launch' | 'laser' | 'roar' | 'fireball' | 'mine' | 'bite' | 'tail';
+export type VehicleShotKind = 'gun' | 'water' | 'rocket' | 'launch' | 'laser' | 'roar' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
 
 export type MissionBeaconSpec = {
   id: string;
@@ -84,12 +92,18 @@ export type VehicleSceneLayer = MapLayer & {
   /** The dragon whips its tail to `side` (1 right, -1 left); false while a strike is still going. */
   /** RMB: a tail strike to `side` (on the ground) or down under it (`under`, in the air) */
   dragonTail: (side: number, under?: boolean) => boolean;
+  /** the worm: RMB held spits fireballs at the sight */
+  setWormSpit: (on: boolean) => void;
+  /** the worm went into the ground (false) or came up out of it (true) */
+  wormHole: (out: boolean) => void;
   /** double RMB: up on the hind legs, roaring and burning */
   dragonRear: () => boolean;
   /** how much the dragon's rear-up shakes the ground now (0…1) */
   dragonShake: () => number;
   detonateMines: () => void;
   dinoSecondaryDown: () => void;
+  /** RMB held in the battle tank: its roof machine gun fires while on */
+  setRoofGun: (on: boolean) => void;
   dinoSecondaryUp: (cancel?: boolean) => void;
   dinoRoarShake: () => number;
   fireLightning: () => boolean;

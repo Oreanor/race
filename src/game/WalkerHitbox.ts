@@ -1,4 +1,4 @@
-import { DINO_GROWTH, DINO_ID, TANK_ID, TANK_SCALE } from './mech/MechSpec.ts';
+import { DINO_GROWTH, DINO_ID, TANK_ID, TANK_SCALE, BATTLE_TANK_ID, BATTLE_TANK_SCALE } from './mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from './Spider.ts';
 import { FIGHTER_ID, FIGHTER_ROLL_AXIS } from './Fighter.ts';
 
@@ -12,6 +12,7 @@ const volumes: Record<string, readonly Volume[]> = {
   [LIZARD_ID]: [[0, 1.35, 2.3, 1.75, 2.75], [3.35, 1.2, 1.4, 1.15, 1.75], [-4.25, 0.85, 0.95, 1.05, 3.3]],
   [DINO_ID]: scaled(DINO_GROWTH, [[0, 13, 12, 13, 8.5], [0, 30, 11, 12, 9.5], [14, 36, 7.2, 8.8, 11], [-19, 13, 7, 8, 18]]),
   [TANK_ID]: scaled(TANK_SCALE, [[0, 1.35, 2.65, 1.35, 3.2], [0, 4.1, 2.35, 1.35, 1.8], [-0.5, 5.85, 2.3, 0.62, 1.25]]),
+  [BATTLE_TANK_ID]: scaled(BATTLE_TANK_SCALE, [[0, 0.85, 1.72, 0.82, 3.3], [-0.3, 2.25, 1.3, 0.62, 1.85]]),
   [FIGHTER_ID]: [
     [-2.7, 1.63, 1.83, 0.83, 4.48], [2.78, 1.77, 1.16, 1.33, 2.1], [6.11, 1.5, 0.46, 0.38, 1.38],
     ...[-1, 1].flatMap((side): Volume[] => [

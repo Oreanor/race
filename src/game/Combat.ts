@@ -6,7 +6,7 @@ import { HealthMeters, meterAnchor, type Meter } from './hud/HealthMeters.ts';
 import { type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
 import { metersBetween } from './meters.ts';
-import { DINO_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, TANK_ID, TANK_WIDTH, mechShotInterval, resolveLoadout } from './mech/MechSpec.ts';
+import { DINO_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout } from './mech/MechSpec.ts';
 import { FIGHTER_ID } from './Fighter.ts';
 import { UFO_ID } from './events/Invasion.ts';
 import { BATTLE_PAINT } from './events/Battle.ts';
@@ -69,7 +69,7 @@ export class Combat {
 
   resolveVehicleContacts(now: number) {
     const { vehicle, combatLayer } = this.game;
-    if (this.game.car.id === TANK_ID && !this.game.ground.airborne && !this.game.ground.plunge && Math.abs(vehicle.speed) > 0.5
+    if (trackedOf(this.game.car.id) && !this.game.ground.airborne && !this.game.ground.plunge && Math.abs(vehicle.speed) > 0.5
       && combatLayer?.tankRunOver(vehicle.position, vehicle.heading, vehicle.speed, this.game.altitude)) {
       vehicle.speed *= 0.78;
       this.game.ground.wheelTargets.ready = false;
@@ -107,13 +107,13 @@ export class Combat {
         heading: a.controller.heading,
         speed: a.controller.speed,
         length: a.car.length,
-        width: a.car.id === TANK_ID ? TANK_WIDTH : undefined,
+        width: trackedOf(a.car.id)?.width,
       }, {
         position: b.controller.position,
         heading: b.controller.heading,
         speed: b.controller.speed,
         length: b.car.length,
-        width: b.car.id === TANK_ID ? TANK_WIDTH : undefined,
+        width: trackedOf(b.car.id)?.width,
       });
       if (!collision) return;
 

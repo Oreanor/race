@@ -20,6 +20,10 @@ export type BaseUniforms = {
   uHeadSide: { value: THREE.Vector3 };
   uHeadOn: { value: number };
   uHeadRangeScale: { value: number };
+  /** brightness of the player's lamps (a searchlight is several headlights) */
+  uHeadPower: { value: number };
+  /** 0: headlights' wide cone; 1: a searchlight's narrow one */
+  uHeadNarrow: { value: number };
   /** the nearest lit street lamps (scene xyz of the head, w = intensity), their count and colour */
   /** street light at night: its colour (by skin), 0..1 how lit (night), the tile size the baked maps cover */
   uLampColor: { value: THREE.Color };
@@ -75,6 +79,8 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uHeadSide: { value: new THREE.Vector3(0.6, 0, 0) },
     uHeadOn: { value: 0 },
     uHeadRangeScale: { value: 1 },
+    uHeadPower: { value: 1 },
+    uHeadNarrow: { value: 0 },
     uLampColor: { value: new THREE.Color(1, 0.8, 0.52) },
     uLampOn: { value: 0 },
     uTileSpan: { value: tileSpan(14) },

@@ -6,7 +6,7 @@ import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { bumpDamage, metersBetween, resolveVehicleCollision, type Position, type VehicleController } from '../VehicleController.ts';
 import { nameIndicator, placeIndicator, type IndicatorView } from '../hud/indicators.ts';
 import { LIZARD_ID } from '../Spider.ts';
-import { TANK_ID, TANK_WIDTH } from '../mech/MechSpec.ts';
+import { trackedOf } from '../mech/MechSpec.ts';
 
 /** other players' map marker and the name over their health bar */
 export const PLAYER_MARKER_COLOR = '#7cf0b0';
@@ -155,8 +155,8 @@ export class NetPlayers {
       const remoteCar = carOf(remote.car);
       if (ownCar.id === LIZARD_ID && isLowRoadCar(remoteCar) || remoteCar.id === LIZARD_ID && isLowRoadCar(ownCar)) continue;
       const hit = resolveVehicleCollision(
-        { position: vehicle.position, heading: vehicle.heading, speed: vehicle.speed, length: ownCar.length, width: ownCar.id === TANK_ID ? TANK_WIDTH : undefined },
-        { position: remote.position, heading: remote.heading, speed: remote.speed, length: remoteCar.length, width: remoteCar.id === TANK_ID ? TANK_WIDTH : undefined },
+        { position: vehicle.position, heading: vehicle.heading, speed: vehicle.speed, length: ownCar.length, width: trackedOf(ownCar.id)?.width },
+        { position: remote.position, heading: remote.heading, speed: remote.speed, length: remoteCar.length, width: trackedOf(remoteCar.id)?.width },
       );
       if (!hit) continue;
       // our share plus theirs: where they would have been pushed, we go the other way
