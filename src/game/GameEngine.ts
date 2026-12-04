@@ -65,7 +65,7 @@ import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
 import { DragonFlight } from './mech/DragonFlight.ts';
 import { WormDrive } from './mech/Worm.ts';
-import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_TAIL_MS, DINO_JUMP_SPEED, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_TAIL_MS, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
@@ -2487,7 +2487,7 @@ export class GameEngine {
           const reared = dragon && now < this.dragonRearUntil;
           const legKeys = reared ? new Set<string>()
             : dragon && this.dragonTurn !== 0 ? new Set([...driveKeys].filter(key => key !== 'KeyA' && key !== 'KeyD')) : driveKeys;
-          if (dino && this.ground.dinoInLeap) this.vehicle.leap(1 / 60, driveKeys, DINO_JUMP_SPEED, takeoff, this.ground.dinoLeapRemaining);
+          if (dino && this.ground.dinoInLeap) this.vehicle.leap(1 / 60, driveKeys, this.ground.dinoLeapPace, takeoff, this.ground.dinoLeapRemaining);
           else {
             // the dinosaur's run-up: W held on, faster and longer strides, then bounds; the faster
             // it runs, the wider it has to turn

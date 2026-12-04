@@ -165,13 +165,9 @@ export class VehicleController {
     const blend = takeoff ? 1 : 1 - Math.exp(-dt * (direction > 0 ? 3.75 : 11.25));
     this.speed += (forward * targetPace - this.speed) * blend;
     this.strafe += (right * targetPace - this.strafe) * blend;
+    // the end of the leap: cover only what is left of it, but keep the pace (off a run it lands running)
     const travel = Math.hypot(this.speed, this.strafe) * dt;
-    if (travel > remaining) {
-      const fraction = remaining / travel;
-      this.speed *= fraction;
-      this.strafe *= fraction;
-    }
-    this.travelOnFoot(dt);
+    this.travelOnFoot(travel > remaining ? dt * remaining / travel : dt);
   }
 
   private travelOnFoot(dt: number) {

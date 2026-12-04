@@ -3401,3 +3401,48 @@ test('the dinosaur runs up to its top speed, bounds off one foot then the other,
   assert.ok(sag < 1.5, `the body sank ${sag.toFixed(1)} m on the ground`);
   assert.ok(atRelease * 3.6 > 250 && vehicle.speed < 1, `let go at ${(atRelease * 3.6).toFixed(0)} km/h, still at ${(vehicle.speed * 3.6).toFixed(0)} km/h`);
 });
+
+test('the dinosaur jumps at a run: Space mid-bound goes off at the next footfall, it flies further and lands running', () => {
+  const vehicle = new VehicleController([-8.8, 40.15], 0);
+  const game = {
+    car: cars.find(car => car.id === DINO_ID), altitude: 0, vehicle, renderVehicle: vehicle, modelPitch: 0, modelRoll: 0,
+    collisions: new BuildingCollisions(), map: { groundAt: () => 0, isDeckAt: () => false },
+    water: { covers: () => false }, hauler: { hangAltitude: null }, settings: { terrain: true },
+    rampTool: { lift: () => null }, wheelSampleTime: 0, isMech: () => false, mechTouchdown() {}, audio: { land() {} },
+  };
+  const ground = new Ground(game);
+  const keys = new Set(['KeyW']);
+  let t = 0, space = false, pressedAt = null, leapFrom = null, leapLength = 0, peak = 0, landed = null;
+  // the game's own order: the jump first, then a leap or the run
+  const tick = () => {
+    t += 1 / 60;
+    const takeoff = ground.dinoJump(1 / 60, space, true);
+    if (takeoff) leapFrom = vehicle.distance;
+    if (ground.dinoInLeap) vehicle.leap(1 / 60, keys, ground.dinoLeapPace, takeoff, ground.dinoLeapRemaining);
+    else {
+      const pace = ground.dinoRun(1 / 60, true, true);
+      vehicle.walk(1 / 60, keys, pace, 0.85, 1, 0, ground.airborne, Math.abs(vehicle.speed) > DINO_CHASSIS.speed * 1.1 && pace < Math.abs(vehicle.speed) ? 1.1 : 5.5);
+    }
+    const leaping = ground.dinoInLeap;
+    ground.plantWheels(1 / 60, t * 1000, vehicle);
+    if (leaping) peak = Math.max(peak, game.altitude);
+    if (leaping && !ground.dinoInLeap) { leapLength = vehicle.distance - leapFrom; landed = vehicle.speed; }
+  };
+  // run up to speed
+  while (t < 9) tick();
+  const runSpeed = vehicle.speed;
+  // wait for a bound, then tap Space in the air
+  while (!ground.airborne) tick();
+  space = true; pressedAt = t; tick(); space = false;
+  assert.ok(!ground.dinoInLeap, 'mid-bound it does not leap off thin air');
+  while (leapFrom == null && t < pressedAt + 1) tick();
+  assert.ok(leapFrom != null, 'the jump goes off at the next footfall');
+  while (landed == null && t < pressedAt + 6) tick();
+  assert.ok(peak > DINO_JUMP_HEIGHT * 0.9, `it rose ${peak.toFixed(0)} m`);
+  // the time in the air is the same: it goes as much further as it runs faster than it jumps
+  assert.ok(runSpeed > DINO_JUMP_SPEED * 1.15 && leapLength > DINO_JUMP_RANGE * runSpeed / DINO_JUMP_SPEED * 0.9, `a running leap of ${leapLength.toFixed(0)} m (standing: ${DINO_JUMP_RANGE.toFixed(0)} m)`);
+  assert.ok(landed > runSpeed * 0.8, `landed at ${(landed * 3.6).toFixed(0)} km/h, ran at ${(runSpeed * 3.6).toFixed(0)} km/h`);
+  // and it runs on after it
+  for (let i = 0; i < 60; i++) tick();
+  assert.ok(vehicle.speed > runSpeed * 0.8, `a second later: ${(vehicle.speed * 3.6).toFixed(0)} km/h`);
+});

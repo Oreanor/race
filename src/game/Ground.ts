@@ -5,7 +5,7 @@ import { t } from '@/i18n';
 import { isVintageTrain } from '@/rendering/TrainsLayer';
 import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
-import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, giantOf, trackedOf } from './mech/MechSpec.ts';
+import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, giantOf, trackedOf } from './mech/MechSpec.ts';
 
 /** What this part reads and drives in the game. */
 export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
@@ -36,8 +36,15 @@ export class Ground {
   private dinoJumpTime: number | null = null;
   private dinoLeaping = false;
   private dinoLeapStartDistance = 0;
+  /** Space pressed mid-bound of a run: the jump goes off at the next footfall */
+  private dinoJumpQueued = false;
+  /** a leap off a run keeps its pace (and goes as much further: the time in the air is the same) */
+  private dinoLeapSpeed = DINO_JUMP_SPEED;
+  private dinoLeapRange = DINO_JUMP_RANGE;
+  private dinoRunningLeap = false;
   get dinoInLeap() { return this.dinoLeaping; }
-  get dinoLeapRemaining() { return Math.max(0, DINO_JUMP_RANGE - (this.game.vehicle.distance - this.dinoLeapStartDistance)); }
+  get dinoLeapPace() { return this.dinoLeapSpeed; }
+  get dinoLeapRemaining() { return Math.max(0, this.dinoLeapRange - (this.game.vehicle.distance - this.dinoLeapStartDistance)); }
 
   get dinoCrouch() {
     if (this.dinoJumpTime == null) return 0;
@@ -50,6 +57,8 @@ export class Ground {
     this.dinoJumpHeld = false;
     this.dinoJumpTime = null;
     this.dinoLeaping = false;
+    this.dinoJumpQueued = false;
+    this.dinoRunningLeap = false;
     this.dinoRunTime = 0;
     this.dinoBounding = false;
     this.dinoStance = 0;
@@ -100,18 +109,34 @@ export class Ground {
   dinoJump(dt: number, held: boolean, ready: boolean) {
     const pressed = held && !this.dinoJumpHeld;
     this.dinoJumpHeld = held;
-    if (!ready || this.airborne || this.plunge) {
+    if (!ready || this.plunge || this.dinoLeaping) {
+      this.dinoJumpTime = null;
+      this.dinoJumpQueued = false;
+      return false;
+    }
+    if (this.airborne) {
+      // between two footfalls of a run: the jump waits for the next one (off a roof or a ramp it does not)
+      if (pressed && this.dinoBounding) this.dinoJumpQueued = true;
+      if (!this.dinoBounding) this.dinoJumpQueued = false;
       this.dinoJumpTime = null;
       return false;
     }
-    if (pressed && this.dinoJumpTime == null) this.dinoJumpTime = 0;
+    const speed = this.game.vehicle.speed;
+    const running = speed > DINO_BOUND_FROM;
+    // at a run it springs straight off the stride, no crouch
+    if ((pressed || this.dinoJumpQueued) && this.dinoJumpTime == null) this.dinoJumpTime = running ? DINO_CROUCH_SECONDS : 0;
+    this.dinoJumpQueued = false;
     if (this.dinoJumpTime == null) return false;
     this.dinoJumpTime += dt;
     if (this.dinoJumpTime >= DINO_CROUCH_SECONDS) {
       this.dinoJumpTime = null;
       this.climb = Math.sqrt(2 * DINO_JUMP_GRAVITY * DINO_JUMP_HEIGHT);
       this.dinoLeapStartDistance = this.game.vehicle.distance;
+      this.dinoLeapSpeed = Math.max(DINO_JUMP_SPEED, speed);
+      this.dinoLeapRange = DINO_JUMP_RANGE * this.dinoLeapSpeed / DINO_JUMP_SPEED;
+      this.dinoRunningLeap = running;
       this.dinoLeaping = true;
+      this.dinoBounding = false;
       this.airborne = true;
       return true;
     }
@@ -262,8 +287,11 @@ export class Ground {
         this.airborne = false;
         if (this.dinoLeaping) {
           const vehicle = this.game.vehicle;
-          vehicle.speed = Math.max(-DINO_CHASSIS.speed * 0.5, Math.min(DINO_CHASSIS.speed, vehicle.speed));
+          // off a run it lands running on; from a standing jump, at a walk
+          const top = this.dinoRunningLeap ? this.dinoPace() : DINO_CHASSIS.speed;
+          vehicle.speed = Math.max(-DINO_CHASSIS.speed * 0.5, Math.min(top, vehicle.speed));
           vehicle.strafe = 0;
+          this.dinoRunningLeap = false;
         }
         this.dinoLeaping = false;
         this.climb = 0;
