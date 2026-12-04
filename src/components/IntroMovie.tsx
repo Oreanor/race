@@ -33,6 +33,8 @@ const SHOTS: Shot[] = [
 const LEAVE_MS = 700;
 /** the track dies away this long after the story is skipped or over */
 const MUSIC_FADE_MS = 900;
+/** the track's own ending is a hard swoosh: it dies away over this many last seconds instead */
+const MUSIC_TAIL_S = 3.5;
 
 export function introSeen() {
   try { return localStorage.getItem(INTRO_SEEN_KEY) === '1'; } catch { return true; }
@@ -91,8 +93,17 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
   useEffect(() => {
     if (volume <= 0) return;
     const audio = new Audio(asset('/intro/theme.mp3'));
-    audio.volume = Math.min(1, volume);
+    const base = Math.min(1, volume);
+    audio.volume = base;
     music.current = audio;
+    let tail = 0;
+    const ease = () => {
+      if (music.current !== audio) return;
+      const left = audio.duration - audio.currentTime;
+      if (Number.isFinite(left)) audio.volume = base * Math.max(0, Math.min(1, left / MUSIC_TAIL_S)) ** 2;
+      tail = requestAnimationFrame(ease);
+    };
+    tail = requestAnimationFrame(ease);
     const start = () => { if (music.current === audio) audio.play().catch(() => {}); };
     audio.play().catch(() => {
       window.addEventListener('pointerdown', start, { once: true, capture: true });
@@ -101,6 +112,7 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
     return () => {
       window.removeEventListener('pointerdown', start, true);
       window.removeEventListener('keydown', start, true);
+      cancelAnimationFrame(tail);
       if (music.current === audio) { fadeOut(audio); music.current = null; }
     };
     // the volume it starts at; the settings are not open while the story runs
