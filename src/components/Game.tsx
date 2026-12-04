@@ -1059,7 +1059,7 @@ export default function Game() {
         <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>
           <div className="map-loader-bg" aria-hidden={brandRising} />
           <div className="brand-stage-stack">
-            <a ref={loadingLogo} className="brand stage-brand" href="/" aria-label="City Rider"
+            <a ref={loadingLogo} className="brand stage-brand" href="/" aria-label="Omni Rider"
               onClick={(e) => { if (e.target instanceof Element && e.target.closest('.brand-icon')) e.preventDefault(); }}>
               <span className="brand-icon" aria-hidden="true">
                 <svg ref={loadingWheel} viewBox="0 0 64 64" fill="none" focusable="false"
@@ -1068,7 +1068,7 @@ export default function Game() {
                   <path fillRule="evenodd" d="M6 28h9c7 0 9-6 17-6s10 6 17 6h9v8h-9c-8 0-13 5-13 13v9h-8v-9c0-8-5-13-13-13H6ZM32 26a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z" fill="currentColor" />
                   <circle cx="32" cy="32" r="27" stroke="currentColor" strokeWidth="6.5" />
                 </svg>
-              </span> city rider
+              </span> omni rider
             </a>
             <div className="brand-stage-slot" aria-live="polite">
               <div className={`boot-preload${booted ? ' is-out' : ''}`}>
