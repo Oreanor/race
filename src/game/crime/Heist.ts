@@ -14,6 +14,7 @@ import { offsetPosition, type Position, type VehicleController } from '../Vehicl
 import type { VehiclePose } from '../VehiclePose.ts';
 import { metersBetween } from '../meters.ts';
 import { FIGHTER_ID } from '../Fighter.ts';
+import { SAUCER_ID } from '../Saucer.ts';
 import {
   ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, POLICE_GIVE_UP_M, POLICE_GIVE_UP_MS, POLICE_IDS,
 } from '../tuning.ts';
@@ -196,7 +197,8 @@ export class Heist {
 
   /** A word when we stop beside a parked car. */
   hijackHint() {
-    if (!this.host.driving || this.host.mode !== 'roam' || this.host.onMission() || Math.abs(this.host.vehicle.speed) > 2.5) return;
+    // (the saucer lifts cars with its beam: no word about H for it)
+    if (!this.host.driving || this.host.car.id === SAUCER_ID || this.host.mode !== 'roam' || this.host.onMission() || Math.abs(this.host.vehicle.speed) > 2.5) return;
     const near = this.host.sharedTraffic.parkedNear(this.host.vehicle.position, 4.5);
     if (!near || near.id === this.hijackHintFor) return;
     this.hijackHintFor = near.id;
