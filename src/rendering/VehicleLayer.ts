@@ -719,7 +719,6 @@ export function vehicleLayer(
   let lizardFireAt = -Infinity;
   let spiderGun = 0;
   let saucer: ReturnType<typeof buildUfo> | null = null;
-  let battlePaint = false;
   let playerLightning: (BallLightning & { lock?: string })[] = [];
   let lightningReload = 0;
   const roofFires = new Map<string, { position: Position; altitude: number; until: number; response?: FireIncident }>();
@@ -1422,11 +1421,10 @@ export function vehicleLayer(
         (target.shadow.material as THREE.MeshBasicMaterial).alphaMap = ufoShadow ??= buildUfoShadow();
         return;
       }
-      const accent = spec.battle || spec.city ? BATTLE_PAINT.white : undefined;
-      const paint = factionPaint(spec.car.id) ?? (spec.battle ? BATTLE_PAINT[spec.battle.team]
-        : spec.city ? (isCityRaider(spec.car.id) ? BATTLE_PAINT.red : BATTLE_PAINT.blue) : spec.car.color);
+      // every unit in its own paint, on a mission or in a battle as well (no team colours)
+      const paint = factionPaint(spec.car.id) ?? spec.car.color;
       if (spec.car.id === DINO_ID) {
-        const model = buildDinoMech(paint, accent);
+        const model = buildDinoMech(paint);
         root.add(model.root);
         hazeObject(model.root);
         target.rig = new MechRig(model);
@@ -1436,8 +1434,8 @@ export function vehicleLayer(
       }
       if (spec.car.id === MECH_ID || trackedOf(spec.car.id)) {
         // built here with its rig, like ours: it walks on its own legs
-        const model = spec.car.id === TANK_ID ? buildTank(paint, accent) : spec.car.id === BATTLE_TANK_ID ? buildBattleTank(paint, accent)
-          : buildMech(spec.battle || spec.city ? { ...spec.mechLoadout, paint } : spec.mechLoadout, accent);
+        const model = spec.car.id === TANK_ID ? buildTank(paint) : spec.car.id === BATTLE_TANK_ID ? buildBattleTank(paint)
+          : buildMech(spec.battle || spec.city ? { ...spec.mechLoadout, paint } : spec.mechLoadout);
         root.add(model.root);
         hazeObject(model.root);
         target.rig = new MechRig(model);
@@ -1465,14 +1463,14 @@ export function vehicleLayer(
         return;
       }
     if (isWallWalker(spec.car.id)) {
-        target.spiderRig = new SpiderRig(spec.car.id === LIZARD_ID ? buildLizard(paint, accent) : buildSpider(paint, accent));
+        target.spiderRig = new SpiderRig(spec.car.id === LIZARD_ID ? buildLizard(paint) : buildSpider(paint));
         root.add(target.spiderRig.model.root);
         hazeObject(target.spiderRig.model.root);
         shadowScale(target.shadow, spec.car.length, target.spiderRig.model.root.userData.width);
         target.loaded = true;
         return;
       }
-      loadCar(spec.car, true, accent).then(model => {
+      loadCar(spec.car, true).then(model => {
         if (disposed || targets.get(spec.id) !== target) { disposeObject(model); return; }
         shapeShadow(target.shadow, spec.car.id, spec.car.length, typeof model.userData.width === 'number' ? model.userData.width : spec.car.length * 0.44);
         disposeObject(root);
@@ -3517,13 +3515,12 @@ export function vehicleLayer(
     (cable.material as THREE.LineBasicMaterial).color.set(next.id === SPIDER_ID ? '#f3f8ff' : '#000000');
     salvo = null;
     for (const laser of laserPulses) laser.pulse = null;
-    const accent = battlePaint ? BATTLE_PAINT.white : undefined;
-    const primary = factionPaint(next.id) ?? (battlePaint ? BATTLE_PAINT.blue : next.color);
+    const primary = factionPaint(next.id) ?? next.color;
     if (next.id === MECH_ID || trackedOf(next.id) || next.id === DINO_ID) {
       // built here from its parts, with its rig: it walks and turns its cabin
-      const model = next.id === DINO_ID ? buildDinoMech(primary, accent) : next.id === TANK_ID ? buildTank(primary, accent)
-        : next.id === BATTLE_TANK_ID ? buildBattleTank(primary, accent)
-        : buildMech({ ...mechLoadout, paint: primary }, accent);
+      const model = next.id === DINO_ID ? buildDinoMech(primary) : next.id === TANK_ID ? buildTank(primary)
+        : next.id === BATTLE_TANK_ID ? buildBattleTank(primary)
+        : buildMech({ ...mechLoadout, paint: primary });
       mech = new MechRig(model);
       installCarModel(model.root);
       if (announce) status(t('status.ready'));
@@ -3544,14 +3541,14 @@ export function vehicleLayer(
       return;
     }
     if (isWallWalker(next.id)) {
-      lizard = next.id === LIZARD_ID ? buildLizard(primary, accent) : null;
-      spider = new SpiderRig(lizard ?? buildSpider(primary, accent));
+      lizard = next.id === LIZARD_ID ? buildLizard(primary) : null;
+      spider = new SpiderRig(lizard ?? buildSpider(primary));
       installCarModel(spider.model.root);
       if (announce) status(t('status.ready'));
       return;
     }
     if (next.id === SAUCER_ID) {
-      saucer = buildUfo(accent ? { primary, accent } : undefined);
+      saucer = buildUfo();
       const model = new THREE.Group();
       model.userData.width = next.length;
       model.position.y = SAUCER_HULL_LIFT;
@@ -3560,7 +3557,7 @@ export function vehicleLayer(
       if (announce) status(t('status.ready'));
       return;
     }
-    loadCar(battlePaint ? { ...next, color: primary } : next, false, accent).then((model) => {
+    loadCar(next, false).then((model) => {
       if (disposed || token !== carLoadToken) { disposeObject(model); return; }
       installCarModel(model);
       if (announce) status(t('status.ready'));
@@ -3833,11 +3830,6 @@ export function vehicleLayer(
       return rear ? Math.min(1, rear.height * 1.4) * (0.6 + 0.4 * Math.abs(Math.sin(performance.now() / 90))) : 0;
     },
     fireLightning,
-    setBattlePaint(enabled) {
-      if (battlePaint === enabled) return;
-      battlePaint = enabled;
-      if (map) loadPlayerCar(currentCar, false);
-    },
     battleShot(id, position, altitude, kind, hit) {
       const unit = targets.get(id);
       if (!unit || unit.destroyed || !map) return;

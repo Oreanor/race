@@ -205,6 +205,7 @@ test('a traffic follower dispatches shared responders that observers can hear an
   const position = [-8.8, 40.15];
   const engine = Object.assign(Object.create(GameEngine.prototype), {
     crime: { heist: null },
+    board: { sharedUnits: () => [{ id: 'invasion-raider-1', car: SPIDER_ID, p: position, h: 0, s: 0, hp: 900, city: { altitude: 0, pitch: 0 } }] },
     trafficBots: [['fire-response-1', '18'], ['medical-response-2', '20'], ['police-response-3', '09'], ['local-mission', '15']]
       .map(([id, carId]) => ({ id, car: cars.find(car => car.id === carId), position, heading: 0, controller: { speed: 5 } })),
   });
@@ -223,13 +224,15 @@ test('a traffic follower dispatches shared responders that observers can hear an
   });
   assert.equal(dispatcher.leading(), false);
   dispatcher.update(1 / 60, performance.now() + 200);
-  const ids = ['p2:fire-response-1', 'p2:medical-response-2', 'p2:police-response-3'];
+  // …and the spider of p2's mission: p3 sees it and may shoot it with them
+  const ids = ['p2:fire-response-1', 'p2:medical-response-2', 'p2:police-response-3', 'p2:invasion-raider-1'];
   assert.deepEqual(packet.map(car => car.id), ids);
   observer.receive('p2', packet);
   assert.deepEqual(observer.update(1 / 60, performance.now()).map(car => car.id), ids);
   assert.deepEqual(observer.responseSirens(performance.now()).map(car => car.kind), ['fire', 'ambulance', 'police']);
   observer.ourHit(ids[2]);
-  assert.deepEqual(hits, ['police-response-3']);
+  observer.ourHit(ids[3]);
+  assert.deepEqual(hits, ['police-response-3', 'invasion-raider-1']);
   observer.receive('p2', packet.map(car => ({ ...car, hp: 0 })));
   assert.equal(observer.responseSirens(performance.now()).length, 0);
   observer.receive('p2', []);
@@ -291,7 +294,7 @@ test('buses skip Arena and Future, while walkers and beasts can take Battle', ()
   assert.equal(declined, 3);
 });
 
-test('only the walker and the tanks can start any invasion variant', () => {
+test('the walker and the tanks take the beasts, the fighter the UFO', () => {
   const position = [-8.8, 40.15];
   const game = { beastsOpen: () => true,
     car: cars.find(car => car.id === TANK_ID), mode: 'roam', driving: true, eventOffer: 'invasion',
@@ -300,19 +303,23 @@ test('only the walker and the tanks can start any invasion variant', () => {
   };
   const mission = new Missions(game);
   const available = cars.filter(car => mission.missionKinds(car.id).includes('invasion')).map(car => car.id);
-  assert.deepEqual(available, [MECH_ID, TANK_ID, BATTLE_TANK_ID]);
+  assert.deepEqual(new Set(available), new Set([FIGHTER_ID, MECH_ID, TANK_ID, BATTLE_TANK_ID]));
 
   mission.missions = [{ id: 'invasion-3', kind: 'invasion', label: 'Invasion 3', n: 3, position }];
   const launches = [];
   mission.startInvasion = (id, variant) => launches.push([id, variant]);
   mission.acceptEvent();
   assert.deepEqual(launches, [['invasion-3', 'spiders']]);
-  game.car = cars.find(car => car.id === FIGHTER_ID);
-  let declined = false;
-  mission.declineEvent = () => { declined = true; };
+  // on the ground the UFO's turn goes to the beasts
+  mission.missions = [{ id: 'invasion-1', kind: 'invasion', label: 'Invasion 1', n: 1, position }];
   mission.acceptEvent();
-  assert.equal(declined, true);
-  assert.equal(launches.length, 1);
+  assert.deepEqual(launches[1], ['invasion-1', 'dino']);
+  game.car = cars.find(car => car.id === FIGHTER_ID);
+  game.isFighter = id => (id ?? game.car.id) === FIGHTER_ID;
+  // (flying over the marker at its height)
+  Object.assign(game, { map: { groundAt: () => 0 }, fighterAirborne: () => true, altitude: 145 });
+  mission.acceptEvent();
+  assert.deepEqual(launches[2], ['invasion-1', 'ufo']);
 });
 
 test('walkers take hits above car height, including vertical rays and elevated wall walkers', () => {
@@ -3135,10 +3142,18 @@ test('an airborne fighter can be picked as the aim target', () => {
   assert.ok(model.getObjectByName('fighter-gear'));
   assert.ok(new THREE.Box3().setFromObject(model).max.z >= 7.5);
   const game = { beastsOpen: () => true, isFighter: () => true, car: { id: FIGHTER_ID } };
-  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'battle', 'tanks', 'future', 'dragon']);
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'invasion', 'battle', 'tanks', 'future', 'dragon']);
   // battles and the dragon wait until every beast is won
   game.beastsOpen = () => false;
-  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'tanks', 'future']);
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'invasion', 'tanks', 'future']);
+  // the way up: no mech fights before the fighter and the battle tank, no beasts before a mech
+  game.futureOpen = () => false;
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'invasion', 'tanks']);
+  const early = new Missions({ beastsOpen: () => false, futureOpen: () => false, invasionOpen: () => false,
+    isFighter: () => false, isMech: id => id === MECH_ID, carShoots: () => true });
+  assert.deepEqual(early.missionKinds('01'), ['race', 'arena', 'delivery', 'collect']);
+  assert.deepEqual(early.missionKinds(MECH_ID), ['arena']);
+  assert.deepEqual(early.missionKinds(BATTLE_TANK_ID), []);
 });
 
 test('a fighter can take an airborne mission only near the beacon in three dimensions', () => {

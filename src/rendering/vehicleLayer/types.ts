@@ -107,7 +107,6 @@ export type VehicleSceneLayer = MapLayer & {
   dinoSecondaryUp: (cancel?: boolean) => void;
   dinoRoarShake: () => number;
   fireLightning: () => boolean;
-  setBattlePaint: (enabled: boolean) => void;
   battleShot: (id: string, position: Position, altitude: number, kind: BattleWeapon, hit: boolean) => void;
   /** a rocket went off here */
   onBlast: (point: Position, altitude: number) => void;

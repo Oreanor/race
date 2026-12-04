@@ -36,7 +36,7 @@ export type NetHost = {
   driving(): boolean;
   /** the map view (M) is open: pins wherever the target is in frame */
   mapView(): boolean;
-  /** on a mission: others see us parked where it began */
+  /** on a mission: others see us drive it (and may help), but nobody's bullets or bumpers touch us */
   busy(): boolean;
   /** may our car move here (no wall, no water in the way)? */
   canMove(from: Position, to: Position, heading: number): boolean;
@@ -61,8 +61,8 @@ export class NetPlayers {
   private net: Net | null = null;
   private layer: HTMLDivElement | null = null;
   private markers = new Map<string, ReturnType<typeof nameIndicator>>();
-  /** where a mission began: others see us parked there until it is over */
-  private anchor: { position: Position; heading: number; altitude: number } | null = null;
+  /** on a mission (see NetHost.busy) */
+  private busy = false;
   private remotes: RemotePlayer[] = [];
   private listedAt = 0;
   private bumpedAt = new Map<string, number>();
@@ -77,7 +77,7 @@ export class NetPlayers {
     this.net.onChat = (line) => this.game.chat(line);
     this.net.onNotice = (notice) => this.game.notice(notice);
     this.net.onHit = (from, name, damage) => {
-      if (this.anchor) return; // parked on a mission: out of the fight
+      if (this.busy) return; // on a mission: out of the fight between players
       if (this.game.hitBy(name, damage)) this.net?.down(from);
     };
     this.net.onTraffic = (from, cars) => this.game.traffic(from, cars);
@@ -103,10 +103,10 @@ export class NetPlayers {
   hitTraffic(id: string) { this.net?.trafficHit(id); }
   takeTraffic(id: string) { this.net?.take(id); }
 
-  /** Our bullet hit another player's car (not one parked on a mission). True when it counts. */
+  /** Our bullet hit another player's car (not one on a mission). True when it counts. */
   shot(id: string) {
     const remote = this.remotes.find((r) => r.id === id);
-    if (!this.net || !remote || remote.busy || this.anchor) return false;
+    if (!this.net || !remote || remote.busy || this.busy) return false;
     this.net.hit(id);
     return true;
   }
@@ -116,14 +116,11 @@ export class NetPlayers {
     const net = this.net;
     const { vehicle } = this.game;
     if (!net) return;
-    const busy = this.game.busy();
-    if (busy && !this.anchor) this.anchor = { position: [...vehicle.position], heading: vehicle.heading, altitude: this.game.altitude() };
-    if (!busy) this.anchor = null;
+    const busy = this.busy = this.game.busy();
     if (this.game.driving()) {
-      const anchor = this.anchor;
-      const lean = anchor ? { pitch: 0, roll: 0 } : this.game.lean();
-      net.report(anchor?.position ?? [...vehicle.position], anchor?.altitude ?? this.game.altitude(), anchor?.heading ?? vehicle.heading,
-        anchor ? 0 : vehicle.speed, lean.pitch, lean.roll, this.game.car().id, busy, this.game.hp(), anchor ? undefined : this.game.walker());
+      const lean = this.game.lean();
+      net.report([...vehicle.position], this.game.altitude(), vehicle.heading,
+        vehicle.speed, lean.pitch, lean.roll, this.game.car().id, busy, this.game.hp(), this.game.walker());
     }
     const players = net.players();
     this.remotes = players;
@@ -146,7 +143,7 @@ export class NetPlayers {
    * separation and lose some pace; the other side does the same on its screen.
    */
   bump(now: number) {
-    if (!this.remotes.length || this.anchor) return; // on a mission we are "parked" for the others
+    if (!this.remotes.length || this.busy) return; // on a mission nobody's bumper touches us
     const { vehicle } = this.game;
     const altitude = this.game.altitude();
     const ownCar = this.game.car();

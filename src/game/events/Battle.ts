@@ -58,7 +58,8 @@ export function isBeast(id: string | undefined) {
 export const BATTLE_VIEW_DISTANCE = 2300;
 export const BATTLE_UNITS = new Set([MECH_ID, TANK_ID, SPIDER_ID, FIGHTER_ID, SAUCER_ID, DINO_ID, LIZARD_ID]);
 export type BattleTeam = 'blue' | 'red';
-export const BATTLE_PAINT = { blue: MILITARY_PAINT, red: BEAST_PAINT, white: '#f1f4fa' };
+/** team colours for the HUD only (bars, roster, markers): the units themselves keep their own paint */
+export const BATTLE_PAINT = { blue: MILITARY_PAINT, red: BEAST_PAINT };
 
 /** Body paint by faction: mechs, tanks and fighters olive; spiders, lizards and the dinosaur neutral grey (their team shows red on markers). */
 export function factionPaint(id: string) {

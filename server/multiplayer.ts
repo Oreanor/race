@@ -18,7 +18,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { startTunnel } from './tunnel.ts';
 import { BASE_PATH } from '../src/config/basePath.ts';
 import { vehicleMaxHp } from '../src/config/vehicle.config.ts';
-import { DINO_ID, MECH_ID, TANK_ID } from '../src/game/mech/MechSpec.ts';
+import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, MECH_ID, TANK_ID, WORM_ID } from '../src/game/mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from '../src/game/Spider.ts';
 import { cleanChat, cleanName, readWalkerPose, HIT_DAMAGE, HIT_RANGE, NET_HZ, NET_PATH, NET_PORT, NET_VERSION, TRAFFIC_MAX, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
 
@@ -27,8 +27,8 @@ const next = { host: process.env.MP_NEXT_HOST || '127.0.0.1', port: Number(proce
 const MAX_PLAYERS = Number(process.env.MP_MAX_PLAYERS) || 100;
 /** Includes the owner prefix and the serial number of a dispatched vehicle. */
 const TRAFFIC_ID_MAX = 48;
-/** Traffic that may carry a city pose (altitude, wall grip, shots): the walkers, the tank and the beasts. */
-const CITY_CARS = new Set([MECH_ID, SPIDER_ID, TANK_ID, DINO_ID, LIZARD_ID]);
+/** Traffic that may carry a city pose (altitude, wall grip, shots): the walkers, the tanks and the beasts (on a mission too). */
+const CITY_CARS = new Set([MECH_ID, SPIDER_ID, TANK_ID, BATTLE_TANK_ID, DINO_ID, LIZARD_ID, DRAGON_ID, WORM_ID]);
 /** connections from one address at most (a few tabs, not a flood) */
 const MAX_PER_ADDRESS = 8;
 /** a page that has not said hello within this long is dropped */

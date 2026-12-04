@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { FIGHTER_ID } from '@/game/Fighter';
 import { cars, carPrice, cities, compareFleet, isShopCar, ownedVehicles, SERVICE_IDS, STARTING_CASH, type City } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
@@ -450,6 +450,13 @@ export default function Game() {
       : [save.carId];
     return ownedVehicles(owned, save.earnedTransport ?? []);
   });
+  // the carousel shows what can be bought and what is ours: nothing yet to be found or won
+  const shownCars = useMemo(() => introCars.filter(entry => isShopCar(entry.id) || garageIds.includes(entry.id)), [garageIds]);
+  const shownIndex = Math.max(0, shownCars.indexOf(introCars[car]));
+  // (a pick that is not on show, say a car that has left the garage, moves to one that is)
+  useEffect(() => {
+    if (shownCars.length && !shownCars.includes(introCars[car])) setCar(introCars.indexOf(shownCars[0]));
+  }, [car, shownCars]);
   // one-time: restore purse / garage / last spot from localStorage into the intro
   const progressBoot = useRef(false);
   if (!progressBoot.current) {
@@ -870,7 +877,10 @@ export default function Game() {
         && !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input, select, textarea')))) {
         e.preventDefault();
         const step = e.shiftKey ? -1 : 1;
-        setCar(index => (index + step + introCars.length) % introCars.length);
+        setCar(index => {
+          const at = Math.max(0, shownCars.indexOf(introCars[index]));
+          return introCars.indexOf(shownCars[(at + step + shownCars.length) % shownCars.length]);
+        });
         return;
       }
       if (e.code !== 'KeyW' || e.repeat) return;
@@ -884,7 +894,7 @@ export default function Game() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [booted, car, garageIds, purse, settingsOpen, keysOpen, exitConfirm]);
+  }, [booted, car, garageIds, shownCars, purse, settingsOpen, keysOpen, exitConfirm]);
   useEffect(() => () => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     window.clearTimeout(placeFlashTimer.current);
@@ -1099,7 +1109,7 @@ export default function Game() {
                             engine.current?.joinNetwork(value.trim() || defaultName);
                           }}
                         />
-                        <CarCarousel index={car} onIndex={setCar} cars={introCars} badge={ownsStarter ? t('intro.owned') : ''}>
+                        <CarCarousel index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))} cars={shownCars} badge={ownsStarter ? t('intro.owned') : ''}>
                           <div className="car-deal">
                             <span>{t('dealer.price')}</span>
                             <strong className={canBuyStarter ? undefined : 'is-broke'}>{missionLocked ? lockedText : <Price value={starterPrice} />}</strong>

@@ -1,4 +1,5 @@
 import { missionAreas, missionRoadSpot, nearestOfEachKind } from '../missionPopulation.ts';
+import type { TrafficCar } from '@/net/protocol';
 import { type MapFeature } from '../WaterCollisionController.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
 import { mercatorX, mercatorY, tileCorner, tileSpan } from '@/world3d/mercator';
@@ -13,7 +14,7 @@ import type { EventOffer, EventResult, MissionKind } from '../offers.ts';
 import { ARENA_FEE, ARENA_PRIZE, BUS_ID, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_AIR_REACH_M, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
 import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_ID, UFO_WRECK_SECONDS } from './Invasion.ts';
 import { DRAGON_PRIZE, FUTURE_PRIZE, RaiderInvasion, TANKS_PRIZE, futureVariant, invasionVariant, type FutureVariant, type InvasionVariant } from './RaiderInvasion.ts';
-import { Battle, battlePlan, BATTLE_PAINT, BATTLE_UNITS, factionPaint, isBeast } from './Battle.ts';
+import { Battle, battlePlan, BATTLE_UNITS, isBeast } from './Battle.ts';
 import { cars } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { SAUCER_ID } from '../Saucer.ts';
@@ -21,7 +22,7 @@ import type { MissionBeaconSpec, TargetVehicle } from '@/rendering/vehicleLayer/
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type MissionsGame = Pick<GameEngine, 'altitude' | 'beastsOpen' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'transfer' | 'unlockMissionVehicle' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
+export type MissionsGame = Pick<GameEngine, 'altitude' | 'beastsOpen' | 'futureOpen' | 'invasionOpen' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'transfer' | 'unlockMissionVehicle' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
 
 /**
  * Mission starts and offers, combat and errands, and the map pins and arrows that point to them.
@@ -80,22 +81,34 @@ export class Missions {
   missionKinds(id = this.game.car?.id): MissionKind[] {
     // the dragon's coming: only for the jet, the mech and the tank, once every beast is open
     // so are the group-on-group battles: both open once the spider, the lizard and the dinosaur are won
+    // the way up (see GameEngine.futureOpen): the fighter and the battle tank open the mech fights,
+    // a mech the beasts, the beasts the dragon; a game that does not say (a test) has them all open
     const open = this.game.beastsOpen();
     const dragon = open ? ['dragon' as const] : [];
     const battle = open ? ['battle' as const] : [];
+    const future = this.game.futureOpen?.() !== false ? ['future' as const] : [];
+    const invasion = this.game.invasionOpen?.() !== false ? ['invasion' as const] : [];
     // the jet breaks up columns of tanks (the first win puts a battle tank in the garage)
-    if (this.game.isFighter(id)) return ['arena', ...battle, 'tanks', 'future', ...dragon];
-    if (this.game.isMech(id)) return ['arena', 'invasion', ...battle, ...dragon];
-    if (id === TANK_ID) return ['invasion', ...battle, 'future', ...dragon];
-    if (id === BATTLE_TANK_ID) return ['invasion', 'future', ...dragon];
-    if (id === SAUCER_ID) return [...battle, 'future'];
+    // …and the saucer's invasion is the fighter's from the first: it takes on the UFO in the air
+    if (this.game.isFighter(id)) return ['arena', 'invasion', ...battle, 'tanks', ...future, ...dragon];
+    if (this.game.isMech(id)) return ['arena', ...invasion, ...battle, ...dragon];
+    if (id === TANK_ID) return [...invasion, ...battle, ...future, ...dragon];
+    if (id === BATTLE_TANK_ID) return [...invasion, ...future, ...dragon];
+    if (id === SAUCER_ID) return [...battle, ...future];
     if (id === DRAGON_ID) return [...battle];
     if (id === WORM_ID) return [];
     if (id != null && BATTLE_UNITS.has(id)) return [...battle];
     if (id === BUS_ID) return ['race', 'delivery', 'collect'];
     return this.game.carShoots(id)
-      ? ['race', 'arena', 'delivery', 'collect', 'future']
+      ? ['race', 'arena', 'delivery', 'collect', ...future]
       : ['race', 'delivery', 'collect'];
+  }
+
+  /** The fighter's invasion is the UFO; on the ground it is the beasts (the UFO's turn goes to the next of them). */
+  private invasionFor(n = 1): InvasionVariant {
+    if (this.game.isFighter?.()) return 'ufo';
+    const variant = invasionVariant(n);
+    return variant === 'ufo' ? invasionVariant(n + 1) : variant;
   }
 
   /** Getting into another car: pins and offers of kinds it cannot take go, missing ones come. */
@@ -476,7 +489,7 @@ export class Missions {
     }
     if (kind === 'invasion') {
       if (nearby && this.game.combatLayer && this.reachesMission(nearby.position)) {
-        this.startInvasion(nearby.id, invasionVariant(nearby.n));
+        this.startInvasion(nearby.id, this.invasionFor(nearby.n));
       } else this.declineEvent();
       return;
     }
@@ -611,7 +624,6 @@ export class Missions {
   }
 
   clearAirCombat() {
-    if (this.battle) this.game.combatLayer?.setBattlePaint(false);
     this.battle = null;
     this.clearRivalMarkers();
     if (this.invasionActive) this.game.map.setMinimumViewDistance(0);
@@ -659,6 +671,26 @@ export class Missions {
       wall: (from: Position, to: Position, at: number, toAltitude = at) => map.world.raycastBuildings(from, at, to, toAltitude, map.exaggeration),
       breakProps: (from: Position, to: Position, at: number) => { map.knockDown(from, to, at, 5.2, 23); },
     };
+  }
+
+  /**
+   * What we fight on a mission, for the players round us to see and shoot at with us (they go out
+   * with our emergency vehicles; their hits come back to us, and our health bars count them).
+   * The flying ones (the UFO, battle fighters) stay ours alone for now.
+   */
+  sharedUnits(): TrafficCar[] {
+    const layer = this.game.combatLayer;
+    const hp = (id: string, max: number) => Math.round(layer?.targetHp(id) ?? max);
+    const raid = this.raiderInvasion;
+    if (raid) return raid.units.map(({ bot, patrol }) => ({
+      id: bot.id, car: bot.car.id, p: bot.position, h: bot.heading, s: bot.controller.speed, hp: hp(bot.id, bot.car.maxHp), city: patrol.pose,
+    }));
+    if (this.battle) return this.battle.units.filter(unit => unit.carId !== FIGHTER_ID).map(unit => {
+      const car = cars.find(entry => entry.id === unit.carId)!;
+      return { id: unit.id, car: unit.carId, p: unit.position, h: unit.heading, s: unit.speed, hp: hp(unit.id, car.maxHp),
+        city: { altitude: unit.altitude, pitch: 0 } };
+    });
+    return [];
   }
 
   private raiderTargets(raid: RaiderInvasion): TargetVehicle[] {
@@ -712,7 +744,7 @@ export class Missions {
   private battleTargets(battle: Battle): TargetVehicle[] {
     return battle.units.map((unit, index) => ({
       id: unit.id, driver: t(unit.team === 'blue' ? 'battle.ally' : 'battle.enemy', { n: index + 1 }),
-      car: { ...cars.find(car => car.id === unit.carId)!, color: factionPaint(unit.carId) ?? BATTLE_PAINT[unit.team] },
+      car: cars.find(car => car.id === unit.carId)!,
       position: [...unit.position], heading: unit.heading, speed: unit.speed,
       fighter: unit.carId === FIGHTER_ID ? { altitude: unit.altitude, pitch: unit.pitch, roll: unit.roll } : undefined,
       battle: { team: unit.team, altitude: unit.altitude, aim: unit.aim },
@@ -729,7 +761,6 @@ export class Missions {
     this.game.playerHp = playerMaxHp;
     this.battleSeed = this.missions.find(mission => mission.id === id)?.n ?? 1;
     this.hideEventBeacons();
-    combatLayer?.setBattlePaint(true);
     this.spawnBattle({ position: vehicle.position, altitude: this.game.altitude }, vehicle.heading);
   }
 
@@ -906,7 +937,7 @@ export class Missions {
     }
     if (mission.kind === 'collect') return { kind: 'collect', boxes: COLLECT_BOXES, reward: COLLECT_REWARD };
     if (mission.kind === 'arena') return { kind: mission.kind, reward: ARENA_PRIZE };
-    if (mission.kind === 'invasion') return { kind: 'invasion', reward: INVASION_PRIZE, invasionVariant: invasionVariant(mission.n ?? 1) };
+    if (mission.kind === 'invasion') return { kind: 'invasion', reward: INVASION_PRIZE, invasionVariant: this.invasionFor(mission.n ?? 1) };
     if (mission.kind === 'future') return { kind: 'future', reward: FUTURE_PRIZE, futureVariant: futureVariant(mission.n ?? 1) };
     if (mission.kind === 'dragon') return { kind: 'dragon', reward: DRAGON_PRIZE };
     if (mission.kind === 'tanks') return { kind: 'tanks', reward: TANKS_PRIZE };

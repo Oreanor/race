@@ -24,7 +24,7 @@ import { NetPlayers, type OnlinePlayer } from './net/NetPlayers.ts';
 import { CITY_RAIDER_REWARD, SharedTraffic } from './net/SharedTraffic.ts';
 import { HealthMeters } from './hud/HealthMeters.ts';
 import { TestTargets } from './TestTargets.ts';
-import { HIT_DAMAGE } from '@/net/protocol';
+import { HIT_DAMAGE, type TrafficCar } from '@/net/protocol';
   import { formatRange, MARKER_PIN_METERS, nameIndicator, placeIndicator, setText } from './hud/indicators.ts';
 import { createTrafficBot, TrafficRoadNetwork, type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, onLangChange, t } from '@/i18n';
@@ -1371,7 +1371,20 @@ export class GameEngine {
     };
   }
 
-  /** Every beast won and in the garage (the spider, the lizard, the dinosaur): the dragon's mission opens. */
+  /**
+   * The way up: plain cars first (a service car stolen brings its own jobs); the fighter, found on an
+   * airfield, wins the battle tank off a column of tanks; the two of them open the mech fights…
+   */
+  futureOpen() {
+    return this.garage.has(FIGHTER_ID) && this.garage.has(BATTLE_TANK_ID);
+  }
+
+  /** …a mech won opens the beasts' invasions… */
+  invasionOpen() {
+    return this.garage.has(MECH_ID);
+  }
+
+  /** …and every beast won and in the garage (the spider, the lizard, the dinosaur): the dragon's mission opens. */
   beastsOpen() {
     return [SPIDER_ID, LIZARD_ID, DINO_ID].every(id => this.garage.has(id));
   }
@@ -1850,12 +1863,14 @@ export class GameEngine {
   }
 
   /** A client owns its calls and chases even when it follows another player's road traffic. */
-  private responseTraffic() {
-    return this.trafficBots
+  private responseTraffic(): TrafficCar[] {
+    return [...this.trafficBots
       .filter(bot => isEmergencyResponse(bot.id) || (this.crime.heist && bot.id.startsWith('police-')
         && this.combatLayer?.isTargetAlive(bot.id) !== false))
       .map(bot => ({ id: bot.id, car: bot.car.id, p: bot.position, h: bot.heading, s: bot.controller.speed,
-        hp: Math.round(this.combatLayer?.targetHp(bot.id) ?? bot.car.maxHp) }));
+        hp: Math.round(this.combatLayer?.targetHp(bot.id) ?? bot.car.maxHp) })),
+      // what we fight on a mission: the players round us see it and may join in
+      ...this.board.sharedUnits()];
   }
 
   private updateFuel(_dt: number) {
