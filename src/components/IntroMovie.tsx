@@ -14,17 +14,22 @@ import { useLang } from '@/i18n/react';
 export const INTRO_SEEN_KEY = 'cityRider.introSeen';
 
 type Move = 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
-type Shot = { move: Move; caption: 'top' | 'bottom'; ms: number };
+/**
+ * img: /public/intro/<img>.webp; story: its caption (story.<n>), none for the cover;
+ * cover: shown whole on black (a portrait comic cover), not cropped to the screen
+ */
+type Shot = { img: string; move: Move; caption?: 'top' | 'bottom'; story?: number; cover?: boolean; ms: number };
 
-/** one per /public/intro/<i>.webp, in story order */
+/** in story order */
 const SHOTS: Shot[] = [
-  { move: 'zoom-in', caption: 'top', ms: 7500 },     // a quiet city
-  { move: 'pan-right', caption: 'bottom', ms: 9000 }, // the mech beasts arrive
-  { move: 'pan-left', caption: 'top', ms: 8000 },     // the army strikes back
-  { move: 'zoom-in', caption: 'top', ms: 8000 },      // and loses
-  { move: 'zoom-out', caption: 'bottom', ms: 8500 },  // help through the portal
-  { move: 'pan-right', caption: 'top', ms: 8000 },    // side by side
-  { move: 'zoom-in', caption: 'top', ms: 9500 },      // the three-headed dragon
+  { img: 'cover', move: 'zoom-in', cover: true, ms: 6000 },            // the old comic the game is from
+  { img: '0', story: 0, move: 'zoom-in', caption: 'top', ms: 7500 },     // a quiet city
+  { img: '1', story: 1, move: 'pan-right', caption: 'bottom', ms: 9000 }, // the mech beasts arrive
+  { img: '2', story: 2, move: 'pan-left', caption: 'top', ms: 8000 },     // the army strikes back
+  { img: '3', story: 3, move: 'zoom-in', caption: 'top', ms: 8000 },      // and loses
+  { img: '4', story: 4, move: 'zoom-out', caption: 'bottom', ms: 8500 },  // help through the portal
+  { img: '5', story: 5, move: 'pan-right', caption: 'top', ms: 8000 },    // side by side
+  { img: '6', story: 6, move: 'zoom-in', caption: 'top', ms: 9500 },      // the three-headed dragon
 ];
 
 const LEAVE_MS = 700;
@@ -74,7 +79,7 @@ export default function IntroMovie({ onClose }: { onClose: () => void }) {
 
   // warm the next stills so none of them pops in half loaded
   useEffect(() => {
-    for (let i = 0; i < SHOTS.length; i++) { const img = new Image(); img.src = asset(`/intro/${i}.webp`); }
+    for (const shot of SHOTS) { const img = new Image(); img.src = asset(`/intro/${shot.img}.webp`); }
   }, []);
 
   // the real fullscreen where the browser allows it (from a click it does; on first load it may not)
@@ -100,8 +105,8 @@ export default function IntroMovie({ onClose }: { onClose: () => void }) {
   return (
     <div ref={root} className="intro-movie" role="dialog" aria-modal="true" aria-label={t('story.title')} onClick={next}>
       <div key={index} className={`intro-movie-shot${leaving ? ' is-leaving' : ''}`} style={{ ['--shot-ms' as string]: `${shot.ms + LEAVE_MS}ms` }}>
-        <img className={`intro-movie-img is-${shot.move}`} src={asset(`/intro/${index}.webp`)} alt="" draggable={false} />
-        <p className={`intro-movie-caption is-${shot.caption}`}>{t(`story.${index}` as MessageKey)}</p>
+        <img className={`intro-movie-img is-${shot.move}${shot.cover ? ' is-cover' : ''}`} src={asset(`/intro/${shot.img}.webp`)} alt="" draggable={false} />
+        {shot.story != null && <p className={`intro-movie-caption is-${shot.caption ?? 'top'}`}>{t(`story.${shot.story}` as MessageKey)}</p>}
       </div>
       <div className="intro-movie-dots" aria-hidden="true">
         {SHOTS.map((_, i) => <i key={i} className={i === index ? 'is-on' : i < index ? 'is-past' : undefined} />)}
