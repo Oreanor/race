@@ -3446,3 +3446,51 @@ test('the dinosaur jumps at a run: Space mid-bound goes off at the next footfall
   for (let i = 0; i < 60; i++) tick();
   assert.ok(vehicle.speed > runSpeed * 0.8, `a second later: ${(vehicle.speed * 3.6).toFixed(0)} km/h`);
 });
+
+test('the dinosaur\'s legs hold still in the air of its bounds and its running leap, at an uneven frame rate', () => {
+  const vehicle = new VehicleController([-8.8, 40.15], 0);
+  const game = {
+    car: cars.find(car => car.id === DINO_ID), altitude: 0, vehicle, renderVehicle: vehicle, modelPitch: 0, modelRoll: 0,
+    collisions: new BuildingCollisions(), map: { groundAt: () => 0, isDeckAt: () => false },
+    water: { covers: () => false }, hauler: { hangAltitude: null }, settings: { terrain: true },
+    rampTool: { lift: () => null }, wheelSampleTime: 0, isMech: () => false, mechTouchdown() {}, audio: { land() {} },
+  };
+  const ground = new Ground(game);
+  const rig = new MechRig(buildDinoMech('#b69a65'));
+  const keys = new Set(['KeyW']);
+  let clock = 0, physics = 0, frame = 0;
+  const rows = [];
+  // the drive at 60 Hz, the picture at an uneven 45–75 frames a second: a run in bounds, then a leap off it
+  while (clock < 14) {
+    const dt = frame++ % 2 ? 1 / 45 : 1 / 75;
+    clock += dt;
+    while (physics < clock) {
+      physics += 1 / 60;
+      const takeoff = ground.dinoJump(1 / 60, physics > 11 && physics < 11.05, true);
+      if (ground.dinoInLeap) vehicle.leap(1 / 60, keys, ground.dinoLeapPace, takeoff, ground.dinoLeapRemaining);
+      else vehicle.walk(1 / 60, keys, ground.dinoRun(1 / 60, true, true), 0.85, 1, 0, ground.airborne, 5.5);
+      ground.plantWheels(1 / 60, physics * 1000, vehicle);
+    }
+    rig.update(dt, vehicle.position, vehicle.heading, game.altitude, vehicle.speed, () => 0, null,
+      { boost: 0, up: 0, night: 0, airborne: ground.airborne, crouch: ground.dinoCrouch });
+    const g = rig.gait;
+    rows.push({ air: ground.airborne, feet: g.feet.map(f => ({ e: f.e, n: f.n, u: f.u })), pelvis: g.pelvis, body: { ...rig.last } });
+  }
+  const fe = Math.sin(vehicle.heading), fn = Math.cos(vehicle.heading);
+  // each foot as the body carries it: ahead of it, and under the hips
+  const ahead = (r, k) => (r.feet[k].e - r.body.e) * fe + (r.feet[k].n - r.body.n) * fn;
+  const below = (r, k) => r.feet[k].u - r.pelvis;
+  let shakes = 0, frames = 0, worst = 0;
+  for (let i = 3; i < rows.length; i++) {
+    if (!rows.slice(i - 3, i + 1).every(r => r.air)) continue;
+    frames++;
+    for (const get of [ahead, below]) for (const k of [0, 1]) {
+      const d1 = get(rows[i], k) - get(rows[i - 1], k), d0 = get(rows[i - 1], k) - get(rows[i - 2], k);
+      // a shake: back and forth from one frame to the next
+      if (d1 * d0 < 0 && Math.min(Math.abs(d1), Math.abs(d0)) > 0.05) { shakes++; worst = Math.max(worst, Math.min(Math.abs(d1), Math.abs(d0))); }
+    }
+  }
+  assert.ok(frames > 200, `${frames} frames in the air`);
+  // it shook back and forth on about every other frame, by up to 1.3 m
+  assert.ok(shakes < frames * 0.02, `the feet shook ${shakes} times in ${frames} frames, by up to ${worst.toFixed(2)} m`);
+});

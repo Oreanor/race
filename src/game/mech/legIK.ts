@@ -89,6 +89,14 @@ export class Gait {
   /** in a bound: the leg reaching out ahead to land on (null: not bounding) */
   private boundFront: number | null = null;
   private lastBoundFront: number | null = null;
+  /**
+   * in a bound, each foot as the body carries it: ahead of the hip (m) and over the body's ground
+   * height (m). Eased there, not in the world: at a run the body flies on metres a frame, and a
+   * foot chasing it in the world lagged by a different amount each uneven frame — it shook.
+   */
+  private boundPose: { along: number; up: number }[] | null = null;
+  /** in a bound, the pace the legs open for, smoothed: read off uneven frames it jumps by ±20 m/s */
+  private boundSpeed = 0;
   private chassis: ChassisPart;
   private readonly size: number;
   private readonly maxStep: number;
@@ -226,21 +234,28 @@ export class Gait {
       if (this.boundFront == null) this.boundFront = this.lastBoundFront != null ? 1 - this.lastBoundFront
         : along(this.feet[0]) >= along(this.feet[1]) ? 0 : 1;
       const k = 1 - Math.exp(-dt * 14);
+      const baseOf = (foot: Foot) => bodyU ?? ground(foot.e, foot.n) ?? foot.u;
+      // off the ground: the feet start from where they were, as the body carries them
+      if (!this.boundPose) {
+        this.boundPose = this.feet.map(foot => ({ along: along(foot), up: foot.u - baseOf(foot) }));
+        this.boundSpeed = speed;
+      } else this.boundSpeed += (speed - this.boundSpeed) * (1 - Math.exp(-dt * 3));
+      const stride = this.boundSpeed;
       let sum = 0;
       this.feet.forEach((foot, i) => {
         const front = i === this.boundFront;
         const home = this.home(body, i === 0 ? -1 : 1, 0);
-        const now = along(foot);
+        const pose = this.boundPose![i];
         // the faster, the wider the legs open
-        const goal = front ? c.stride * 0.6 + speed * 0.06 : -(c.stride * 0.55 + speed * 0.09);
-        const next = now + (goal - now) * k;
+        const goal = front ? c.stride * 0.6 + stride * 0.06 : -(c.stride * 0.55 + stride * 0.09);
+        pose.along += (goal - pose.along) * k;
         foot.swing = null;
-        foot.e = home.e + fe * next;
-        foot.n = home.n + fn * next;
+        foot.e = home.e + fe * pose.along;
+        foot.n = home.n + fn * pose.along;
         foot.yaw += wrap(body.heading - foot.yaw) * k;
-        const base = bodyU ?? ground(foot.e, foot.n) ?? foot.u;
         const lift = front ? c.lift * 0.2 : c.lift * 1.3;
-        foot.u += (base + lift - foot.u) * k;
+        pose.up += (lift - pose.up) * k;
+        foot.u = baseOf(foot) + pose.up;
         foot.pitch = front ? -0.25 : 0.5;
         foot.roll *= 1 - k;
         sum += foot.u;
@@ -250,6 +265,7 @@ export class Gait {
       this.pelvis = (bodyU ?? sum / 2) + standHeight(c);
       return;
     }
+    this.boundPose = null;
     if (this.boundFront != null && mode === 'walk') {
       // down on the leading foot: it takes the weight, the trailing one comes through
       const front = this.boundFront, rear = 1 - front;
