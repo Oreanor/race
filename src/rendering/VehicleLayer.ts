@@ -416,6 +416,53 @@ export function vehicleLayer(
     const fade = Math.max(0, 1 - Math.max(0, lift) / 6);
     (shadow.material as THREE.MeshBasicMaterial).opacity = 0.42 * fade;
     shadow.visible = fade > 0.02;
+    if (shadow.visible && shadow.userData.drape) drapeShadow(shadow);
+  };
+  /**
+   * A saucer's shadow is a hundred metres across: a flat plane at the height under its middle
+   * sank into a hillside (the slope cut a side off it). It lies on the ground instead, a grid
+   * each point of which is at the ground's own height there.
+   */
+  const DRAPE_CELLS = 24;
+  type Drape = { heights: Float32Array; key: string };
+  const drapes = new WeakMap<THREE.Mesh, Drape>();
+  const drapeShadow = (shadow: THREE.Mesh) => {
+    if (shadow.geometry === shadowGeometry) shadow.geometry = new THREE.PlaneGeometry(1, 1, DRAPE_CELLS, DRAPE_CELLS).rotateX(-Math.PI / 2);
+    const positions = shadow.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const here = vehicle.position, heading = vehicle.heading, carAlt = height();
+    const sin = Math.sin(heading), cos = Math.cos(heading);
+    // the scene turns with our car: back to east / north round it
+    const toEastNorth = (x: number, z: number) => ({ e: -x * cos + z * sin, n: x * sin + z * cos });
+    const middle = toEastNorth(shadow.position.x, shadow.position.z);
+    const centre = offsetPosition(here, middle.e, middle.n);
+    // the ground is sampled again only once the shadow has moved over it (or turned under the view)
+    const key = `${centre[0].toFixed(5)},${centre[1].toFixed(5)},${heading.toFixed(3)},${shadow.rotation.y.toFixed(3)},${shadow.scale.x},${shadow.scale.z}`;
+    let drape = drapes.get(shadow);
+    if (!drape || drape.key !== key) {
+      const heights = drape?.heights ?? new Float32Array(positions.count);
+      const rs = Math.sin(shadow.rotation.y), rc = Math.cos(shadow.rotation.y);
+      // (the unit grid's own x / z, kept apart from the heights written into it)
+      const grid = (shadow.geometry.userData.grid ??= Float32Array.from({ length: positions.count * 2 }, (_, i) => i % 2 ? positions.getZ(i >> 1) : positions.getX(i >> 1))) as Float32Array;
+      const centreAlt = carAlt + shadow.position.y;
+      for (let i = 0; i < positions.count; i++) {
+        const lx = grid[i * 2] * shadow.scale.x, lz = grid[i * 2 + 1] * shadow.scale.z;
+        const { e, n } = toEastNorth(shadow.position.x + lx * rc + lz * rs, shadow.position.z - lx * rs + lz * rc);
+        heights[i] = map.groundAt(offsetPosition(here, e, n), centreAlt) ?? centreAlt;
+      }
+      drape = { heights, key };
+      drapes.set(shadow, drape);
+    }
+    // a little over the ground between the samples, so a crest between two of them does not poke through
+    const base = carAlt + shadow.position.y - 0.4;
+    for (let i = 0; i < positions.count; i++) positions.setY(i, drape.heights[i] - base);
+    positions.needsUpdate = true;
+  };
+  /** back to the flat shared plane (a shadow that no longer drapes, or is going away) */
+  const flattenShadow = (shadow: THREE.Mesh) => {
+    if (shadow.geometry === shadowGeometry) return;
+    shadow.geometry.dispose();
+    shadow.geometry = shadowGeometry;
+    drapes.delete(shadow);
   };
   const playerShadow = makeShadow(car.length, car.length * 0.44);
   let fighterShadow: THREE.CanvasTexture | undefined;
@@ -427,6 +474,9 @@ export function vehicleLayer(
    */
   const shapeShadow = (shadow: THREE.Mesh, id: string, length: number, width: number) => {
     const material = shadow.material as THREE.MeshBasicMaterial;
+    // only the saucer is wide enough to need laying over the hills
+    shadow.userData.drape = id === SAUCER_ID;
+    if (id !== SAUCER_ID) flattenShadow(shadow);
     if (id === FIGHTER_ID) {
       material.alphaMap = fighterShadow ??= buildFighterShadow();
       shadowScale(shadow, 16, 11.4);
@@ -1167,7 +1217,7 @@ export function vehicleLayer(
         beam.renderOrder = 8;
         root.add(beam);
         scene.add(root);
-        if (remote) { dropLizardShadow(remote.shadow); scene.remove(remote.shadow); (remote.shadow.material as THREE.Material).dispose(); }
+        if (remote) { dropLizardShadow(remote.shadow); flattenShadow(remote.shadow); scene.remove(remote.shadow); (remote.shadow.material as THREE.Material).dispose(); }
         remote = { spec, root, body, beam, shadow: makeShadow(spec.car.length, spec.car.length * 0.44), path: spec.car.path, flashUntil: 0, flashing: false };
         remotes.set(spec.id, remote);
         const mine = remote;
@@ -1219,6 +1269,7 @@ export function vehicleLayer(
       if (seen.has(id)) continue;
       remote.root.remove(remote.beam);
       scene.remove(remote.root);
+      flattenShadow(remote.shadow);
       scene.remove(remote.shadow);
       dropLizardShadow(remote.shadow);
       (remote.shadow.material as THREE.Material).dispose();
@@ -1240,6 +1291,7 @@ export function vehicleLayer(
     crushedTargets.delete(target);
     scene.remove(target.root);
     disposeObject(target.root);
+    flattenShadow(target.shadow);
     scene.remove(target.shadow);
     dropLizardShadow(target.shadow);
     (target.shadow.material as THREE.Material).dispose();
@@ -1366,6 +1418,7 @@ export function vehicleLayer(
         target.ufoModel = model;
         target.loaded = true;
         shadowScale(target.shadow, UFO_RADIUS * 2, UFO_RADIUS * 2);
+        target.shadow.userData.drape = true;
         (target.shadow.material as THREE.MeshBasicMaterial).alphaMap = ufoShadow ??= buildUfoShadow();
         return;
       }
