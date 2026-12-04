@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { FIGHTER_ID } from '@/game/Fighter';
-import { cars, carPrice, cities, compareFleet, isShopCar, ownedVehicles, STARTING_CASH, type City } from '@/config/vehicle.config';
+import { cars, carPrice, cities, compareFleet, isShopCar, ownedVehicles, SERVICE_IDS, STARTING_CASH, type City } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
 import { SKINS } from '@/world3d/buildings/skins';
 import { NetHud, type NetFeed } from './NetHud';
@@ -247,7 +247,7 @@ export default function Game() {
   // open on the cheapest car — with STARTING_CASH only beaters are affordable
   const [car, setCar] = useState(() => {
     const save = bootSave();
-    if (save && (isShopCar(save.carId) || ownedVehicles([], save.earnedMilitary ?? []).includes(save.carId))) {
+    if (save && (isShopCar(save.carId) || ownedVehicles([], save.earnedTransport ?? []).includes(save.carId))) {
       const index = introCars.findIndex((entry) => entry.id === save.carId);
       if (index >= 0) return index;
     }
@@ -448,7 +448,7 @@ export default function Game() {
     const owned = Array.isArray(save.garage)
       ? save.garage.filter((id): id is string => typeof id === 'string')
       : [save.carId];
-    return ownedVehicles(owned, save.earnedMilitary ?? []);
+    return ownedVehicles(owned, save.earnedTransport ?? []);
   });
   // one-time: restore purse / garage / last spot from localStorage into the intro
   const progressBoot = useRef(false);
@@ -463,8 +463,8 @@ export default function Game() {
         at: { position: save.position, heading: save.heading },
         collected: save.collected ?? [],
         loan: Number.isFinite(save.loan) ? save.loan : 0,
-        garage: ownedVehicles(Array.isArray(save.garage) ? save.garage : [save.carId], save.earnedMilitary ?? []),
-        earnedMilitary: save.earnedMilitary,
+        garage: ownedVehicles(Array.isArray(save.garage) ? save.garage : [save.carId], save.earnedTransport ?? []),
+        earnedTransport: save.earnedTransport,
       };
     }
   }
@@ -492,8 +492,8 @@ export default function Game() {
         fuel: save.fuel,
         loan: save.loan ?? 0,
         // keep owned cars so a city hop does not re-charge the menu car (that needs `at`)
-        garage: ownedVehicles(save.garage ?? [save.carId], save.earnedMilitary ?? []),
-        earnedMilitary: save.earnedMilitary,
+        garage: ownedVehicles(save.garage ?? [save.carId], save.earnedTransport ?? []),
+        earnedTransport: save.earnedTransport,
         collected: save.collected,
         // resume-style `at` at the destination — skips intro re-buy, map opens on the new city
         hpRatio: savedHealthRatio(save),
@@ -507,7 +507,7 @@ export default function Game() {
       cityHopRef.current = true;
       carryRef.current = {
         ...prev,
-        garage: ownedVehicles(prev.garage ?? [], prev.earnedMilitary ?? []),
+        garage: ownedVehicles(prev.garage ?? [], prev.earnedTransport ?? []),
         at: {
           position: [...where.coords] as [number, number],
           heading: where.heading * Math.PI / 180,
@@ -728,7 +728,7 @@ export default function Game() {
             collected: save.collected ?? [],
             loan: save.loan ?? 0,
             garage: save.garage ?? [save.carId],
-            earnedMilitary: save.earnedMilitary,
+            earnedTransport: save.earnedTransport,
           };
         }
       } else if (bootCarry && !carryRef.current) {
@@ -986,8 +986,8 @@ export default function Game() {
   const starterPrice = carPrice(introCars[car]);
   const ownsStarter = garageIds.includes(introCars[car].id);
   const missionLocked = !ownsStarter && !isShopCar(introCars[car].id);
-  // the fighter is not won but stolen off an airfield
-  const lockedText = introCars[car].id === FIGHTER_ID ? t('garage.stealOnly') : t('garage.missionOnly');
+  // the fighter is not won but stolen off an airfield, the service cars off the kerb
+  const lockedText = t(introCars[car].id === FIGHTER_ID ? 'garage.stealOnly' : SERVICE_IDS.has(introCars[car].id) ? 'garage.stealService' : 'garage.missionOnly');
   const canBuyStarter = ownsStarter || !missionLocked && starterPrice <= purse;
   const chosen = (c: City) => c.name === place.name && Math.abs(c.coords[0] - place.coords[0]) < 1e-4 && Math.abs(c.coords[1] - place.coords[1]) < 1e-4;
   const option = (c: City) => (

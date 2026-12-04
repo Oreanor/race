@@ -10,7 +10,7 @@ import { isWallWalker, LIZARD_ID, LIZARD_SCALE, Spider, SPIDER_ID, SPIDER_WEB_RA
 import { Saucer, SAUCER_ID, TIME_MACHINE_ID, TIME_MACHINE_MOTION, saucerHullClearance, saucerSpawnAltitude } from './Saucer.ts';
 import { INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_RADIUS } from './events/Invasion.ts';
 import { DEFAULT_FOV, mercatorPerMeter, saucerCamera } from '@/world3d/map/camera';
-import { mapConfig, cars as carsConfig, carPrice, isShopCar, isWheeledCar, ownedVehicles, STARTING_CASH, type City, type Car, vehicleConfig } from '@/config/vehicle.config';
+import { mapConfig, cars as carsConfig, carPrice, isShopCar, isWheeledCar, ownedVehicles, SERVICE_IDS, STARTING_CASH, type City, type Car, vehicleConfig } from '@/config/vehicle.config';
 import { cameraConfig, lookAheadFor, zoomForDistance } from '@/config/camera.config';
 import { VehicleController, offsetPosition, type Position } from './VehicleController.ts';
 import { GameAudio } from '@/audio/GameAudio';
@@ -323,7 +323,7 @@ export class GameEngine {
   private offeredService: string | null = null;
   /** cars we own: bought ones pile up here, none is sold back */
   private garage = new Set<string>();
-  private earnedMilitary = new Set<string>();
+  private earnedTransport = new Set<string>();
   /** key M: camera rises straight up for a ~2 × 2 km view from above (0 chase … 1 overview) */
   overview = 0;
   overviewTarget = 0;
@@ -1189,7 +1189,7 @@ export class GameEngine {
       mapViewOpen: () => game.mapViewOpen(),
       labelOn: (kind) => game.places.mapLabelOn(kind),
       carry: () => ({ money: game.playerMoney, fuel: game.fuel.ratio, hpRatio: game.playerHealthRatio, loan: game.shops.loanDebt,
-        garage: [...game.garage], earnedMilitary: [...game.earnedMilitary] }),
+        garage: [...game.garage], earnedTransport: [...game.earnedTransport] }),
       inspecting: () => game.mapInspecting(),
       indicatorLayer: () => game.indicatorLayer(),
       changed: () => game.board.syncMissionVisuals(),
@@ -1327,8 +1327,8 @@ export class GameEngine {
       // Test vehicles join the garage before the player starts driving.
       this.fuel.level = this.fuel.spec.tank * (carry?.fuel ?? 1);
       this.shops.loanDebt = Math.max(0, Math.round(carry?.loan ?? 0));
-      this.earnedMilitary = new Set((carry?.earnedMilitary ?? []).filter(id => !isWheeledCar(id)));
-      this.garage = new Set(ownedVehicles(carry?.garage ?? [], [...this.earnedMilitary]));
+      this.earnedTransport = new Set((carry?.earnedTransport ?? []).filter(id => !isShopCar(id)));
+      this.garage = new Set(ownedVehicles(carry?.garage ?? [], [...this.earnedTransport]));
       if (carry?.at && isShopCar(this.car.id)) this.garage.add(this.car.id);
       this.playerMoney = carry
         ? Math.max(0, Math.floor(carry.money))
@@ -1367,7 +1367,7 @@ export class GameEngine {
       collected,
       loan: this.shops.loanDebt,
       garage: [...this.garage],
-      earnedMilitary: [...this.earnedMilitary],
+      earnedTransport: [...this.earnedTransport],
     };
   }
 
@@ -1377,9 +1377,9 @@ export class GameEngine {
   }
 
   unlockMissionVehicle(id: string) {
-    const car = carsConfig.find(entry => entry.id === id && !isWheeledCar(entry.id));
-    if (!car || this.earnedMilitary.has(id)) return undefined;
-    this.earnedMilitary.add(id);
+    const car = carsConfig.find(entry => entry.id === id && !isShopCar(entry.id));
+    if (!car || this.earnedTransport.has(id)) return undefined;
+    this.earnedTransport.add(id);
     this.garage.add(id);
     return car.name;
   }
@@ -1438,7 +1438,7 @@ export class GameEngine {
     this.coins.collectedPickups.clear();
     this.shops.loanDebt = 0;
     this.garage.clear();
-    this.earnedMilitary.clear();
+    this.earnedTransport.clear();
     this.coins.pickups.clear();
     this.combatLayer?.setPickups([]);
     this.fuel.level = this.fuel.spec.tank;
@@ -2003,7 +2003,7 @@ export class GameEngine {
     if (starting && !this.garage.has(this.car.id)) {
       if (!isShopCar(this.car.id)) {
         this.driving = false;
-        this.say(t(this.car.id === FIGHTER_ID ? 'garage.stealOnly' : 'garage.missionOnly'), true);
+        this.say(t(this.car.id === FIGHTER_ID ? 'garage.stealOnly' : SERVICE_IDS.has(this.car.id) ? 'garage.stealService' : 'garage.missionOnly'), true);
         return false;
       }
       const price = carPrice(this.car);

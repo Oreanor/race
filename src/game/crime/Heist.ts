@@ -1,4 +1,4 @@
-import { cars as carsConfig, carPrice, vehicleConfig, type Car } from '@/config/vehicle.config';
+import { cars as carsConfig, carPrice, isStealOnly, vehicleConfig, type Car } from '@/config/vehicle.config';
 import type { GameAudio } from '@/audio/GameAudio';
 import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
@@ -178,7 +178,7 @@ export class Heist {
     const previous = this.host.car;
     // our own tank waits with our car; the stolen one has whatever its owner left in it
     const ourFuel = this.host.fuel.level;
-    // a stolen car never joins the garage: get away and it goes to the black market
+    // an ordinary stolen car goes to the black market once we get away; a plane or a service car is ours
     const owned = this.host.garage.has(near.car.id);
     this.host.setCar(near.car);
     this.host.onCarBought(near.car);
@@ -327,10 +327,10 @@ export class Heist {
     this.host.clearEventBots();
     this.host.showEventBeacons();
     this.host.eventCooldown = performance.now() + 8000;
-    if (stolen?.carId === FIGHTER_ID) {
-      // a plane off an airfield is ours once we get away: into the garage, and we fly on in it
-      const plane = carsConfig.find((car) => car.id === FIGHTER_ID);
-      const unlocked = this.host.unlockMissionVehicle(FIGHTER_ID);
+    if (stolen && isStealOnly(stolen.carId)) {
+      // a plane off an airfield or a service car off the kerb is ours once we get away: into the garage, and we drive on in it
+      const plane = carsConfig.find((car) => car.id === stolen.carId);
+      const unlocked = this.host.unlockMissionVehicle(stolen.carId);
       this.host.onEventResult({ kind: 'hijack', won: true, name: plane?.name ?? '', unlocked,
         text: t(unlocked ? 'hijack.plane.won' : 'hijack.plane.again', { car: plane?.name ?? '' }) });
     } else if (stolen) {

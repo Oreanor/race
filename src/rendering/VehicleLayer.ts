@@ -4107,6 +4107,7 @@ export function vehicleLayer(
     set onFireWindowOut(handler: (left: number) => void) { onFireWindowOut = handler; },
     setBeacons(on) { beaconsOn = on; applyBeacons(); },
     setCarried(pose) { carried = pose ? { ...pose, position: [...pose.position] as Position } : null; map?.triggerRepaint(); },
+    carriedPose() { return carried; },
     setCable(to) { cableTo = to ? { position: [...to.position] as Position, up: to.up, wave: to.wave ?? 0 } : null; map?.triggerRepaint(); },
     setRamp,
     scene,

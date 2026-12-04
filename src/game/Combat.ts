@@ -381,24 +381,28 @@ export class Combat {
     for (const p of this.game.players.others()) out.push({ id: `net:${p.id}`, name: p.name, hp: p.hp, maxHp: vehicleMaxHp(p.car),
       position: p.position, color: PLAYER_MARKER_COLOR, ...meterAnchor(p.car, p.altitude) });
     const health = new Map((layer?.targetHealth() ?? []).map((h) => [h.id, h]));
+    // a car up in the saucer's beam or on the hauler's hook: its meter goes up with it
+    const held = layer?.carriedPose() ?? null;
+    const at = (id: string, carId: string, position: Position, altitude: number | undefined, invasion = false) => held?.id === id
+      ? { position: held.position, ...meterAnchor(carId, this.game.altitude + held.up) }
+      : { position, ...meterAnchor(carId, altitude, invasion) };
     for (const h of health.values()) {
       const invasion = h.id === UFO_ID;
       if (h.hp <= 0 || (!invasion && !h.team)) continue;
-      out.push({ id: h.id, name: h.driver, hp: h.hp, maxHp: h.maxHp,
-        position: h.position, ...meterAnchor(h.car.id, h.altitude, invasion) });
+      out.push({ id: h.id, name: h.driver, hp: h.hp, maxHp: h.maxHp, ...at(h.id, h.car.id, h.position, h.altitude, invasion) });
     }
     this.game.trafficBots.forEach((bot, index) => {
       if (this.game.isPropBot(bot.id)) return;
       if (layer && !layer.isTargetAlive(bot.id)) return;
       const h = health.get(bot.id);
       out.push({ id: bot.id, name: bot.driver, hp: h?.hp ?? bot.car.maxHp, maxHp: h?.maxHp ?? bot.car.maxHp,
-        position: bot.position, color: bot.id === 'wanted' ? MISSION_COLORS.bounty.main : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length],
-        ...meterAnchor(bot.car.id, h?.altitude) });
+        color: bot.id === 'wanted' ? MISSION_COLORS.bounty.main : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length],
+        ...at(bot.id, bot.car.id, bot.position, h?.altitude) });
     });
     for (const e of layer?.extraHealth() ?? []) {
       if (e.id.includes(':k') && e.hp >= e.maxHp) continue; // a parked car shows no meter until it is hit
-      out.push({ id: e.id, name: e.driver, hp: e.hp, maxHp: e.maxHp, position: e.position,
-        color: e.city ? e.color : undefined, ...meterAnchor(e.car.id, e.altitude, e.id === UFO_ID) });
+      out.push({ id: e.id, name: e.driver, hp: e.hp, maxHp: e.maxHp,
+        color: e.city ? e.color : undefined, ...at(e.id, e.car.id, e.position, e.altitude, e.id === UFO_ID) });
     }
     return out;
   }

@@ -131,7 +131,8 @@ test('invasion rotates distinct waves and Godzilla alternates eyes and flames ag
   for (const [variant, car, count] of [['dino', DINO_ID, 1], ['spiders', SPIDER_ID, 10], ['lizards', LIZARD_ID, 10]]) {
     const raid = new RaiderInvasion(variant, origin, 0, 0, network, world, 42);
     assert.equal(raid.units.length, count);
-    assert.ok(raid.units.every(({ bot }) => bot.car.id === car && metersBetween(bot.position, origin) > 280));
+    assert.ok(raid.units.every(({ bot }) => bot.car.id === car && metersBetween(bot.position, origin) > 280
+      && metersBetween(bot.position, origin) <= 1000));
     assert.equal(new Set(raid.units.map(({ bot }) => bot.position.join(','))).size, count);
     const { bot, patrol } = raid.units[0];
     const traffic = { id: 'taxi', position: offsetPosition(bot.position, 0, -55), altitude: 1.15 };
@@ -156,7 +157,7 @@ test('Future missions award the defeated model and test access stays separate fr
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
   assert.deepEqual([1, 2, 3].map(futureVariant), ['mechs', 'tank', 'mechs']);
-  const engine = Object.assign(Object.create(GameEngine.prototype), { garage: new Set(GIFT_CARS), earnedMilitary: new Set() });
+  const engine = Object.assign(Object.create(GameEngine.prototype), { garage: new Set(GIFT_CARS), earnedTransport: new Set() });
   let result;
   const game = {
     map: { setMinimumViewDistance() {} }, playerMaxHp: 1200, playerMoney: 0,
@@ -173,17 +174,20 @@ test('Future missions award the defeated model and test access stays separate fr
     assert.ok(raid.units.every(({ bot }) => bot.car.id === id));
     mission.raiderInvasion = raid;
     mission.endInvasion(false);
-    assert.equal(engine.earnedMilitary.has(id), false);
+    assert.equal(engine.earnedTransport.has(id), false);
     mission.raiderInvasion = raid;
     mission.endInvasion(true);
     assert.equal(result.kind, variant === 'spiders' ? 'invasion' : variant === 'tanks' ? 'tanks' : 'future');
     assert.equal(result.unlocked, cars.find(car => car.id === id).name);
-    assert.ok(engine.earnedMilitary.has(id));
+    assert.ok(engine.earnedTransport.has(id));
   }
   // planes are stolen and tanks won: none of the battle units is on the lot
   assert.ok([...BATTLE_UNITS, BATTLE_TANK_ID].every(id => !dealershipCars.some(car => car.id === id)));
+  // service cars and the hauler are stolen off the kerb, never sold
+  assert.ok(['09', '16', '18', '19', '20', '10', '03'].every(id => !dealershipCars.some(car => car.id === id)));
+  assert.ok(dealershipCars.some(car => car.id === '15'));
   assert.equal(ownedVehicles([], []).length, cars.length);
-  assert.deepEqual(new Set(ownedVehicles(['15', SAUCER_ID], [...engine.earnedMilitary], false)),
+  assert.deepEqual(new Set(ownedVehicles(['15', SAUCER_ID], [...engine.earnedTransport], false)),
     new Set(['15', MECH_ID, TANK_ID, SPIDER_ID, BATTLE_TANK_ID]));
 });
 

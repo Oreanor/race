@@ -9,15 +9,24 @@ export function isWheeledCar(id: string) {
   return id !== MECH_ID && id !== DINO_ID && id !== DRAGON_ID && id !== WORM_ID && !trackedOf(id) && !isWallWalker(id) && id !== FIGHTER_ID && id !== SAUCER_ID;
 }
 /**
- * Sold for coins: the cars only. The fighter is stolen off an airfield, and the battle tank is
- * won with the fighter against a column of tanks; walkers and beasts are mission rewards.
+ * Service cars (police, fire truck, ambulance, bus, taxi) and the hauler: never on the lot.
+ * They stand parked about town; one stolen with H stays in the garage, like the fighter.
+ */
+export const SERVICE_IDS: ReadonlySet<string> = new Set(['09', '16', '18', '19', '20', '10', '03']);
+/** stolen, not bought or won: the fighter off an airfield and the service cars off the kerb */
+export function isStealOnly(id: string) {
+  return id === FIGHTER_ID || SERVICE_IDS.has(id);
+}
+/**
+ * Sold for coins: the ordinary cars and trucks. The fighter and the service cars are stolen, the
+ * battle tank is won with the fighter against a column of tanks; walkers and beasts are mission rewards.
  */
 export function isShopCar(id: string) {
-  return isWheeledCar(id);
+  return isWheeledCar(id) && !SERVICE_IDS.has(id);
 }
 
 /** Once on the dealership lot: a save that bought one keeps it. */
-export const FORMER_SHOP_IDS: readonly string[] = [FIGHTER_ID, BATTLE_TANK_ID];
+export const FORMER_SHOP_IDS: readonly string[] = [FIGHTER_ID, BATTLE_TANK_ID, ...SERVICE_IDS];
 // acceleration m/s², maxSpeed m/s, mass kg, engine litres (upgradable later); fuel: tank in litres, real-world mixed consumption in litres per km (range ≈ tank / perKm)
 /** Shelf order: cheapest → most expensive (see carPrice). */
 const carSpecs = [

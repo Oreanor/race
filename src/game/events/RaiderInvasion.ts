@@ -71,18 +71,19 @@ export class RaiderInvasion {
     this.missionKind = variant === 'dragon' || variant === 'tanks' ? variant : variant === 'mechs' || variant === 'tank' ? 'future' : 'invasion';
     // the dragon comes down close by: you watch it fall; the tanks roll in from a few blocks off
     const range = variant === 'dragon' ? { min: 380, max: 560 } : this.missionKind === 'future' ? { min: 180, max: 370 }
-      : variant === 'tanks' ? { min: 300, max: 600 } : { min: 360, max: 850 };
+      : variant === 'tanks' ? { min: 300, max: 600 } : { min: 360, max: 1000 };
     const car = cars.find(entry => entry.id === carId)!;
     const taken = new Set<string>();
     this.units = Array.from({ length: count }, (_, index) => {
       const bot = createTrafficBot(`${this.missionKind}-raider-${index + 1}`, car.name, car, network, origin, heading, taken, 'explore',
         seed + index * 7919, range);
-      if (metersBetween(origin, bot.position) < range.min * 0.8 || world.ground(bot.position, altitude) == null
+      // (and none past the range: with few roads loaded the pick falls back to anywhere — the swarm stays within a kilometre)
+      if (metersBetween(origin, bot.position) < range.min * 0.8 || metersBetween(origin, bot.position) > range.max || world.ground(bot.position, altitude) == null
         || world.roof(bot.position) != null) {
         // Even with few loaded road nodes, keep the wave spread out and off the player's spawn.
         for (let attempt = 0; attempt < 12; attempt++) {
           const angle = heading + (index + attempt * 0.618) * Math.PI * 2 / 10;
-          const distance = range.min + index % 4 * 60 + attempt * 16;
+          const distance = Math.min(range.max, range.min + index % 4 * 60 + attempt * 16);
           const p = offsetPosition(origin, Math.sin(angle) * distance, Math.cos(angle) * distance);
           bot.position = bot.controller.position = p;
           bot.heading = bot.controller.heading = angle + Math.PI;

@@ -19,7 +19,7 @@ export type GameSave = {
   loan?: number;
   /** ids of the cars we own */
   garage?: string[];
-  earnedMilitary?: string[];
+  earnedTransport?: string[];
 };
 
 const STORE = 'cityRider.save';
@@ -48,16 +48,16 @@ export function writeMechLoadout(loadout: MechLoadout) {
 }
 
 /**
- * The fighter and the battle tank were once bought at a dealership; now they are earned. One
+ * The fighter, the battle tank and the service cars were once bought at a dealership; now they are earned. One
  * bought back then is in the save's garage only: it counts as earned, so it stays ours.
  */
 export function keepFormerShopBuys(save: GameSave): GameSave {
   const bought = (save.garage ?? []).filter((id) => FORMER_SHOP_IDS.includes(id));
   if (!bought.length) return save;
-  const earned = new Set(save.earnedMilitary ?? []);
+  const earned = new Set(save.earnedTransport ?? []);
   if (bought.every((id) => earned.has(id))) return save;
   for (const id of bought) earned.add(id);
-  return { ...save, earnedMilitary: [...earned] };
+  return { ...save, earnedTransport: [...earned] };
 }
 
 export function loadSave(): GameSave | null {
@@ -68,7 +68,11 @@ export function loadSave(): GameSave | null {
     if (!data || !Array.isArray(data.position) || data.position.length !== 2) return null;
     if (!Number.isFinite(data.money) || !data.carId) return null;
     if (data.collected != null && !Array.isArray(data.collected)) return null;
-    if (!Array.isArray(data.earnedMilitary)) data.earnedMilitary = undefined;
+    // (the list was earnedMilitary once, before cars were stolen into it as well)
+    const old = (data as { earnedMilitary?: unknown }).earnedMilitary;
+    if (Array.isArray(old)) data.earnedTransport = [...new Set([...(Array.isArray(data.earnedTransport) ? data.earnedTransport : []), ...old])];
+    delete (data as { earnedMilitary?: unknown }).earnedMilitary;
+    if (!Array.isArray(data.earnedTransport)) data.earnedTransport = undefined;
     return keepFormerShopBuys(data);
   } catch {
     return null;

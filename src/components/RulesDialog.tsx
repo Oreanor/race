@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, type ReactNode } from 'react';
-import { cars, carPrice, compareFleet, isShopCar, STARTING_CASH, type Car } from '@/config/vehicle.config';
+import { cars, carPrice, compareFleet, isShopCar, isStealOnly, STARTING_CASH, type Car } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '@/game/Fighter';
 import { LIZARD_ID, SPIDER_ID } from '@/game/Spider';
 import { SAUCER_ID, TIME_MACHINE_ID } from '@/game/Saucer';
@@ -29,7 +29,7 @@ type Lang = 'en' | 'ru' | 'pt';
 type Copy = {
   intro: ReactNode[];
   sections: { title: string; items: ReactNode[] }[];
-  table: { title: string; car: string; price: string; hp: string; top: string; accel: string; engine: string; special: string; note: string; reward: string };
+  table: { title: string; car: string; price: string; hp: string; top: string; accel: string; engine: string; special: string; note: string; reward: string; steal: string };
   special: Record<string, string>;
   guns: string;
 };
@@ -59,21 +59,21 @@ function copy(lang: Lang): Copy {
       { title: 'Места на карте', items: [
         <><b>Заправка</b>: топливо по {FUEL_PRICE} монете за литр, бак тратится по реальному расходу машины, нитро (Space) жжёт больше. Кончилось — эвакуатор (<b>E</b>) довезёт до ближайшей заправки и зальёт бак за {P(EVACUATION_COST)}.</>,
         <><b>Автосервис</b>: ремонт — {REPAIR_PRICE} монета за единицу прочности, можно чинить частично.</>,
-        <><b>Автосалон</b>: машины за монеты, пересесть на любую из гаража. Самолёты, танки, мехи, звери и тарелка не продаются — их угоняют или дают за миссии. <b>C</b> / <b>Shift+C</b> — следующая / предыдущая машина из гаража прямо на ходу.</>,
+        <><b>Автосалон</b>: обычные машины и грузовики за монеты, пересесть на любую из гаража. Служебные (полиция, такси, автобус, скорая, пожарная, эвакуатор), самолёты, танки, мехи, звери и тарелка не продаются — их угоняют или дают за миссии. <b>C</b> / <b>Shift+C</b> — следующая / предыдущая машина из гаража прямо на ходу.</>,
         <><b>Банк</b>: кредит до {P(LOAN_LIMIT)} под {pct}% без срока, один за раз. А можно и ограбить: стрелять по банку 3 секунды — пачки по {P(CASH_BUNDLE)}, и за вами полиция. Оторваться от каждой машины на 2 км — деньги ваши; поймают — штраф 18–25 тыс. плюс украденное.</>,
         <><b>Аэропорт, порт, вокзал</b>: перелёт, рейс или поезд в другой город мира, цена зависит от расстояния (поезд дешевле самолёта).</>,
         <><b>Аэродром</b>: на перронах любого аэропорта стоят истребители. Подъедьте вплотную и нажмите <b>H</b> — угон, за вами полиция; уйдёте от погони — истребитель ваш, он в гараже.</>,
         <><b>Больница, полиция</b>: туда везут пострадавших и эвакуированные машины; там же вы очнётесь, если машину разбили.</>,
       ] },
       { title: 'Ещё', items: [
-        <><b>H</b> — угнать припаркованную машину рядом: полиция в погоню, оторвётесь — машина уйдёт на чёрный рынок за полцены.</>,
+        <><b>H</b> — угнать припаркованную машину рядом: полиция в погоню, оторвётесь — машина уйдёт на чёрный рынок за полцены. Служебная (полиция, такси, автобус, скорая, пожарная, эвакуатор) так и попадает в гараж: они часто стоят у обочины.</>,
         <><b>Space</b> — нитро, пока держите: тратит полоску под спидометром (полной хватает на 10 секунд); отпустили — она сама набирается, с нуля за 20 секунд.</>,
         <><b>J</b> — поставить трамплин, <b>T</b> — время суток (Shift+T — сезон), <b>Y</b> — стиль архитектуры, <b>M</b> — карта, клик ставит цель.</>,
         <>Онлайн вы ездите в одном мире с другими игроками; <b>Enter</b> — чат. Трафик мирный, но если по нему стрелять или таранить, он может разозлиться.</>,
         <>Деньги, гараж и прогресс сохраняются. «Начать заново» в настройках стирает всё.</>,
       ] },
     ],
-    table: { title: 'Машины', car: 'Машина', price: 'Цена', hp: 'HP', top: 'Макс.', accel: '0–100', engine: 'Двиг.', special: 'Особенность', note: 'Скорость в км/ч, разгон в секундах. HP — прочность: у дорогих машин больше.', reward: 'за миссию' },
+    table: { title: 'Машины', car: 'Машина', price: 'Цена', hp: 'HP', top: 'Макс.', accel: '0–100', engine: 'Двиг.', special: 'Особенность', note: 'Скорость в км/ч, разгон в секундах. HP — прочность: у дорогих машин больше.', reward: 'за миссию', steal: 'угон' },
     special: {
       [HAULER_ID]: 'Эвакуатор: трос (ЛКМ) цепляет машины, задания «забрать на штрафстоянку» — +' + formatNumber(IMPOUND_REWARD),
       [FIRE_TRUCK_ID]: 'Брандспойт; тушить пожары — +' + FIRE_WINDOW_COIN + ' за окно',
@@ -117,21 +117,21 @@ function copy(lang: Lang): Copy {
       { title: 'Lugares no mapa', items: [
         <><b>Posto de combustível</b>: {FUEL_PRICE} moeda por litro, o consumo é o real do carro, o nitro (Space) gasta mais. Sem combustível — o reboque (<b>E</b>) leva-o ao posto mais próximo e enche o depósito por {P(EVACUATION_COST)}.</>,
         <><b>Oficina</b>: reparação a {REPAIR_PRICE} moeda por ponto, também parcial.</>,
-        <><b>Stand</b>: carros por moedas, ou trocar para outro da garagem. Aviões, tanques, robôs, feras e o disco não estão à venda — roubam-se ou ganham-se em missões. <b>C</b> / <b>Shift+C</b> — o próximo / anterior carro da garagem a andar.</>,
+        <><b>Stand</b>: carros comuns e camiões por moedas, ou trocar para outro da garagem. Os de serviço (polícia, táxi, autocarro, ambulância, bombeiros, reboque), aviões, tanques, robôs, feras e o disco não estão à venda — roubam-se ou ganham-se em missões. <b>C</b> / <b>Shift+C</b> — o próximo / anterior carro da garagem a andar.</>,
         <><b>Banco</b>: empréstimo até {P(LOAN_LIMIT)} a {pct}%, sem prazo, um de cada vez. Ou assalte-o: dispare 3 segundos — maços de {P(CASH_BUNDLE)} e a polícia atrás. Fuja 2 km de cada carro e o dinheiro é seu; apanhado — multa de 18–25 mil mais o roubado.</>,
         <><b>Aeroporto, porto, estação</b>: avião, barco ou comboio para outra cidade do mundo; o preço depende da distância.</>,
         <><b>Aeródromo</b>: há caças estacionados nas placas de qualquer aeroporto. Encoste-se a um e carregue em <b>H</b> — a polícia persegue; fuja e o caça é seu, fica na garagem.</>,
         <><b>Hospital, polícia</b>: para lá vão os feridos e os carros rebocados; e é lá que acorda se o carro for destruído.</>,
       ] },
       { title: 'Mais', items: [
-        <><b>H</b> — roubar um carro estacionado ao lado: a polícia persegue; fuja e o carro vai para o mercado negro por metade do preço.</>,
+        <><b>H</b> — roubar um carro estacionado ao lado: a polícia persegue; fuja e o carro vai para o mercado negro por metade do preço. Um de serviço (polícia, táxi, autocarro, ambulância, bombeiros, reboque) fica na garagem: há muitos estacionados.</>,
         <><b>Space</b> — nitro enquanto segurar: gasta a barra sob o velocímetro (cheia dura 10 segundos); ao soltar, enche sozinha, do zero em 20 segundos.</>,
         <><b>J</b> — rampa, <b>T</b> — hora do dia (Shift+T — estação), <b>Y</b> — estilo de arquitetura, <b>M</b> — mapa, clique para marcar o destino.</>,
         <>Online conduz no mesmo mundo que outros jogadores; <b>Enter</b> — chat. O trânsito é calmo, mas se disparar ou bater nele pode zangar-se.</>,
         <>Dinheiro, garagem e progresso ficam guardados. «Recomeçar» nas definições apaga tudo.</>,
       ] },
     ],
-    table: { title: 'Carros', car: 'Carro', price: 'Preço', hp: 'HP', top: 'Máx.', accel: '0–100', engine: 'Motor', special: 'Especial', note: 'Velocidade em km/h, aceleração em segundos. HP é a resistência: os carros mais caros aguentam mais.', reward: 'missão' },
+    table: { title: 'Carros', car: 'Carro', price: 'Preço', hp: 'HP', top: 'Máx.', accel: '0–100', engine: 'Motor', special: 'Especial', note: 'Velocidade em km/h, aceleração em segundos. HP é a resistência: os carros mais caros aguentam mais.', reward: 'missão', steal: 'roubo' },
     special: {
       [HAULER_ID]: 'Reboque: cabo (LMB) prende carros, trabalhos de apreensão — +' + formatNumber(IMPOUND_REWARD),
       [FIRE_TRUCK_ID]: 'Mangueira; apagar incêndios — +' + FIRE_WINDOW_COIN + ' por janela',
@@ -175,21 +175,21 @@ function copy(lang: Lang): Copy {
       { title: 'Places on the map', items: [
         <><b>Fuel station</b>: {FUEL_PRICE} coin per litre; the tank drains at the car's real consumption, the nitro (Space) burns more. Run dry — the tow truck (<b>E</b>) takes you to the nearest station and fills up for {P(EVACUATION_COST)}.</>,
         <><b>Car service</b>: repairs at {REPAIR_PRICE} coin per point, partial repairs too.</>,
-        <><b>Dealership</b>: cars for coins, or switch to any car in your garage. Planes, tanks, mechs, beasts and the saucer are not for sale — steal them or win them in missions. <b>C</b> / <b>Shift+C</b> — the next / previous garage car on the go.</>,
+        <><b>Dealership</b>: ordinary cars and trucks for coins, or switch to any car in your garage. Service cars (police, taxi, bus, ambulance, fire truck, tow truck), planes, tanks, mechs, beasts and the saucer are not for sale — steal them or win them in missions. <b>C</b> / <b>Shift+C</b> — the next / previous garage car on the go.</>,
         <><b>Bank</b>: a loan up to {P(LOAN_LIMIT)} at {pct}%, no term, one at a time. Or rob it: fire at it for 3 seconds — bundles of {P(CASH_BUNDLE)} and the police on you. Get 2 km ahead of each car and the cash is yours; caught — a fine of 18–25k plus the loot.</>,
         <><b>Airport, port, station</b>: fly, sail or ride to another city in the world; the price depends on the distance.</>,
         <><b>Airfield</b>: fighters stand parked on the aprons of every airport. Pull up next to one and press <b>H</b> — the police give chase; get away and the fighter is yours, in your garage.</>,
         <><b>Hospital, police</b>: where victims and towed cars go — and where you wake up if your car is wrecked.</>,
       ] },
       { title: 'More', items: [
-        <><b>H</b> — hijack a parked car beside you: the police give chase; lose them and it goes to the black market for half its price.</>,
+        <><b>H</b> — hijack a parked car beside you: the police give chase; lose them and it goes to the black market for half its price. A service car (police, taxi, bus, ambulance, fire truck, tow truck) goes to your garage instead: plenty stand parked.</>,
         <><b>Space</b> — nitro while held: burns the bar under the speedometer (a full one lasts 10 seconds); let go and it refills by itself, from empty in 20 seconds.</>,
         <><b>J</b> — a ramp, <b>T</b> — time of day (Shift+T — season), <b>Y</b> — architecture style, <b>M</b> — the map, click to pin a target.</>,
         <>Online you share the world with other players; <b>Enter</b> — chat. Traffic is calm, but shoot or ram it and it may turn on you.</>,
         <>Money, garage and progress are saved. «Start over» in the settings wipes it all.</>,
       ] },
     ],
-    table: { title: 'Cars', car: 'Car', price: 'Price', hp: 'HP', top: 'Top', accel: '0–100', engine: 'Engine', special: 'Special', note: 'Speed in km/h, 0–100 in seconds. HP is toughness: pricier cars take more.', reward: 'mission' },
+    table: { title: 'Cars', car: 'Car', price: 'Price', hp: 'HP', top: 'Top', accel: '0–100', engine: 'Engine', special: 'Special', note: 'Speed in km/h, 0–100 in seconds. HP is toughness: pricier cars take more.', reward: 'mission', steal: 'steal' },
     special: {
       [HAULER_ID]: 'Tow truck: the cable (LMB) hooks cars; impound jobs — +' + formatNumber(IMPOUND_REWARD),
       [FIRE_TRUCK_ID]: 'Water hose; fire calls — +' + FIRE_WINDOW_COIN + ' per window',
@@ -257,7 +257,7 @@ export default function RulesDialog({ onClose }: { onClose: () => void }) {
                   {shelf.map((car) => (
                     <tr key={car.id}>
                       <td className="rules-car">{car.name}</td>
-                      <td>{isShopCar(car.id) ? <Price value={carPrice(car)} /> : c.table.reward}</td>
+                      <td>{isShopCar(car.id) ? <Price value={carPrice(car)} /> : isStealOnly(car.id) ? c.table.steal : c.table.reward}</td>
                       <td>{formatNumber(car.maxHp)}</td>
                       <td>{formatNumber(Math.round(car.maxSpeed * 3.6))}</td>
                       <td>{car.id === MECH_ID || car.id === DINO_ID || car.id === DRAGON_ID || car.id === WORM_ID ? '—' : formatNumber(Math.round(100 / 3.6 / car.acceleration * 10) / 10)}</td>

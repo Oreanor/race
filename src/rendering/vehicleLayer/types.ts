@@ -189,6 +189,8 @@ export type VehicleSceneLayer = MapLayer & {
   onFireWindowOut: (left: number) => void;
   /** the hauler: a car of ours held at this pose (`up`: m above our car), drawn there and not on its own ground */
   setCarried: (pose: { id: string; position: Position; heading: number; up: number; pitch?: number } | null) => void;
+  /** the car the hauler or the saucer's beam holds now, as setCarried put it (null: none) */
+  carriedPose: () => { id: string; position: Position; up: number } | null;
   /** the hauler's cable from our car's middle to a point (`up`: m above our car); `wave`: 0 taut … 1 whipping; null hides it */
   setCable: (to: { position: Position; up: number; wave?: number } | null) => void;
   /** the J ramp: low edge at `position`, rising along `heading`; null takes it away */

@@ -28,7 +28,7 @@ export type PlayerCarry = {
   loan?: number;
   /** ids of every car we own (the garage); C swaps between them on the road */
   garage?: string[];
-  earnedMilitary?: string[];
+  earnedTransport?: string[];
 };
 
 /** At a bank, peacefully: borrow (when nothing is owed) or pay back. */

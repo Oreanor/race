@@ -1,4 +1,4 @@
-import { cars as carsConfig, vehicleConfig, type Car } from '@/config/vehicle.config';
+import { cars as carsConfig, vehicleConfig, SERVICE_IDS, type Car } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { isWallWalker, LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 import { SAUCER_ID } from '../Saucer.ts';
@@ -7,7 +7,7 @@ import { HIT_DAMAGE, NET_HZ, TRAFFIC_MAX, type TrafficCar } from '@/net/protocol
 import type { TargetVehicle, VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { advanceTrafficBot, backOff, createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { METERS_PER_DEGREE, metersBetween, VehicleController, type Position } from '../VehicleController.ts';
-import { cityDamage, isCityRaider, type CityPatrol, type CityPose, type CityThreat, type CityWorld } from '../traffic/CityPatrol.ts';
+import { CityPatrol, cityDamage, isCityRaider, type CityPose, type CityThreat, type CityWorld } from '../traffic/CityPatrol.ts';
 import { emergencySirenKind, hasEmergencySiren } from '../tuning.ts';
 
 export const CITY_RAIDER_REWARD = 1000;
@@ -31,6 +31,9 @@ const FAR_STEP = 350;
 const DROP = 1100;
 /** a wreck stays this long before a new car comes (ms) */
 const RESPAWN_MS = 10_000;
+/** a lone lizard or spider in the traffic, now and then (ms between one gone and the next) */
+const RAIDER_GAP = { min: 90_000, max: 200_000 };
+const raiderCars = carsConfig.filter(c => c.id === LIZARD_ID || c.id === SPIDER_ID);
 /** others' traffic not heard of for this long is gone (ms) */
 const STALE_MS = 2500;
 /** traffic takes it easy */
@@ -47,8 +50,8 @@ const PARK_FAR = 700;
 const PARK_SHARE = 0.35;
 /** planes at an airfield: put there this far out (m), kept to twice that; they stand whichever way we go */
 const PLANE_FAR = 2500;
-/** police and other people's mission cars never stand parked */
-const NOT_PARKED = new Set(['09', '16', '14', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID, BATTLE_TANK_ID, DINO_ID, DRAGON_ID, LIZARD_ID, WORM_ID]);
+/** other people's mission cars never stand parked (police and service cars do: they are stolen there) */
+const NOT_PARKED = new Set(['14', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID, BATTLE_TANK_ID, DINO_ID, DRAGON_ID, LIZARD_ID, WORM_ID]);
 
 /** Stable 0..1 from a spot id. */
 const spotHash = (text: string) => {
@@ -113,6 +116,8 @@ export class SharedTraffic {
   private serial = 0;
   private claimedRaids = new Set<string>();
   private spawnAt = 0;
+  /** when the next lone raider may come (the first some time after the start) */
+  private raiderAt = performance.now() + 45_000 + Math.random() * 60_000;
   private sentAt = 0;
   private parked: Parked[] = [];
   /** spots that had a car which got hijacked or wrecked (they stay empty while we are around) */
@@ -323,8 +328,10 @@ export class SharedTraffic {
       const d = metersBetween(position, here);
       if (d < near || d > PARK_FAR) return;
       if (!this.host.canPark(position, heading)) return;
-      const choices = carsConfig.filter((car) => !NOT_PARKED.has(car.id));
-      const car = choices[Math.floor(spotHash(spot + ':car') * choices.length)] ?? carsConfig[0];
+      // about one kerb in three holds a service car: the only way to get one is to steal it
+      const pick = spotHash(spot + ':car'), service = pick < 1 / 3;
+      const choices = carsConfig.filter((car) => !NOT_PARKED.has(car.id) && SERVICE_IDS.has(car.id) === service);
+      const car = choices[Math.floor((service ? pick * 3 : (pick - 1 / 3) * 1.5) * choices.length)] ?? carsConfig[0];
       used.add(spot);
       this.parked.push({ id: `${me}:k${this.serial++}`, spot, car, controller: new VehicleController(position, heading * 180 / Math.PI) });
     };
@@ -474,6 +481,18 @@ export class SharedTraffic {
       const bot = createTrafficBot(`${me}:t${this.serial++}`, car.name, car, this.host.network, here, this.host.vehicle.heading, taken, 'explore', Math.floor(Math.random() * 1e6), SPAWN);
       // no road found: it would sit on top of us
       if (metersBetween(bot.position, here) >= SPAWN.min * 0.6) this.driven.push({ bot, deadAt: 0 });
+    }
+    // a lone lizard or spider about town: it prowls, climbs the houses and sets them and the cars
+    // alight; fighting them is the missions' job, this one only shows they are here
+    if (this.host.city && raiderCars.length && this.driven.some(d => d.patrol)) this.raiderAt = now + RAIDER_GAP.min + Math.random() * (RAIDER_GAP.max - RAIDER_GAP.min);
+    else if (this.host.city && raiderCars.length && now >= this.raiderAt) {
+      this.raiderAt = now + 5000;
+      const car = raiderCars[Math.floor(Math.random() * raiderCars.length)];
+      const bot = createTrafficBot(`${me}:t${this.serial++}`, car.name, car, this.host.network, here, this.host.vehicle.heading, new Set<string>(), 'explore', Math.floor(Math.random() * 1e6), SPAWN);
+      const base = this.host.city.ground(bot.position, this.host.altitude?.() ?? 0);
+      if (base != null && metersBetween(bot.position, here) >= SPAWN.min * 0.6) {
+        this.driven.push({ bot, deadAt: 0, patrol: new CityPatrol(bot, base) });
+      }
     }
     this.frame++;
     const npc = (entry: Driven): CityThreat | undefined => entry.patrol && !entry.deadAt && layer?.isTargetAlive(entry.bot.id) !== false
