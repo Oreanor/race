@@ -101,7 +101,6 @@ export type Theme = 'light' | 'night';
 
 export type Settings = {
   terrain: boolean;
-  follow: boolean;
   /** Major street names drawn along the road (L). */
   streetNames: boolean;
   sensitivity: number;

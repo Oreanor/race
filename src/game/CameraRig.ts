@@ -82,8 +82,10 @@ export class CameraRig {
     try { localStorage.setItem(CAMERA_STORE, text); } catch { /* private mode: this session only */ }
   }
 
+  /** R: the view swings round behind the car again (out of north up as well) */
   resetCamera() {
     this.game.orbit = 0;
+    this.game.northUp = false;
     this.game.distance = cameraConfig.distance;
     this.game.pitch = cameraConfig.pitch;
   }

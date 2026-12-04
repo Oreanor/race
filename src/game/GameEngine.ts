@@ -2688,12 +2688,12 @@ export class GameEngine {
       // north up (compass double-click) until the player turns the view themselves
       if (this.northUp && this.orbit !== 0) {
         this.northUp = false;
-        if (this.settings.follow) this.orbit += this.bearing - this.renderVehicle.heading * 180 / Math.PI;
+        this.orbit += this.bearing - this.renderVehicle.heading * 180 / Math.PI;
       }
-      const targetBearing = flying ? this.renderVehicle.heading * 180 / Math.PI : this.northUp ? 0 : (this.settings.follow ? this.renderVehicle.heading * 180 / Math.PI : this.bearing) + this.orbit;
+      // the view turns with the car (A / D swing it round behind), the player's own turn of it on top
+      const targetBearing = flying ? this.renderVehicle.heading * 180 / Math.PI : this.northUp ? 0 : this.renderVehicle.heading * 180 / Math.PI + this.orbit;
       const delta = ((targetBearing - this.bearing + 540) % 360) - 180;
-      if (flying || this.northUp || this.settings.follow) this.bearing += delta * (1 - Math.exp(-dt * 5));
-      else { this.bearing += this.orbit; this.orbit = 0; }
+      this.bearing += delta * (1 - Math.exp(-dt * 5));
       const here = this.renderVehicle.position;
       const drawAltitude = this.flightDrawAltitude ?? this.altitude;
       this.fighterLoopView += (Number(flying && this.fighter.looping) - this.fighterLoopView) * (1 - Math.exp(-dt * 9));
