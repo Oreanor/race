@@ -5,7 +5,7 @@ import { t } from '@/i18n';
 import { isVintageTrain } from '@/rendering/TrainsLayer';
 import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
-import { DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, giantOf, trackedOf } from './mech/MechSpec.ts';
+import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, giantOf, trackedOf } from './mech/MechSpec.ts';
 
 /** What this part reads and drives in the game. */
 export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
@@ -50,6 +50,51 @@ export class Ground {
     this.dinoJumpHeld = false;
     this.dinoJumpTime = null;
     this.dinoLeaping = false;
+    this.dinoRunTime = 0;
+    this.dinoBounding = false;
+    this.dinoStance = 0;
+  }
+
+  /** the run-up: how long W has been held running (s), off a foot in a bound, on it for how long (s) */
+  private dinoRunTime = 0;
+  private dinoBounding = false;
+  private dinoStance = 0;
+  get dinoInBound() { return this.dinoBounding; }
+
+  /**
+   * The dinosaur's pace this tick: a walk, or with W held on, a run-up that keeps lengthening its
+   * strides (slowly at first) up to DINO_RUN_MAX. Fast enough, it no longer steps: it pushes off
+   * one foot and bounds through the air onto the other, and again, further at a higher pace.
+   */
+  dinoRun(dt: number, forward: boolean, ready: boolean) {
+    const speed = this.game.vehicle.speed;
+    // the run-up goes on while it keeps up with it; let go, back up or get stopped and it is over
+    if (!forward || !ready || this.plunge || this.dinoLeaping) this.dinoRunTime = 0;
+    else if (this.dinoRunTime === 0 && speed < DINO_CHASSIS.speed * 0.85) this.dinoRunTime = 0;
+    else {
+      const pace = this.dinoPace();
+      this.dinoRunTime = speed < pace - 12 ? Math.max(0, this.dinoRunTime - dt * 2) : this.dinoRunTime + dt;
+    }
+    if (!this.airborne && !this.dinoLeaping) {
+      if (this.dinoBounding) this.dinoBounding = false;
+      this.dinoStance += dt;
+      // (let go of W at a run, it bounds on while it slows: at that pace steps could not keep up)
+      if (ready && speed > DINO_BOUND_FROM && this.dinoStance >= DINO_BOUND_STANCE) {
+        // push off: the faster, the longer in the air (it covers the ground between footfalls)
+        const k = Math.min(1, (speed - DINO_BOUND_FROM) / (DINO_RUN_MAX - DINO_BOUND_FROM));
+        const air = DINO_BOUND_AIR[0] + (DINO_BOUND_AIR[1] - DINO_BOUND_AIR[0]) * k;
+        this.climb = DINO_JUMP_GRAVITY * air / 2;
+        this.airborne = true;
+        this.dinoBounding = true;
+        this.dinoStance = 0;
+      }
+    } else this.dinoStance = 0;
+    return this.dinoPace();
+  }
+
+  private dinoPace() {
+    const k = Math.min(1, this.dinoRunTime / DINO_RUN_S);
+    return DINO_CHASSIS.speed + (DINO_RUN_MAX - DINO_CHASSIS.speed) * k * k;
   }
 
   dinoJump(dt: number, held: boolean, ready: boolean) {
@@ -201,15 +246,17 @@ export class Ground {
     }
     if (this.airborne) {
       // Apply gravity after any jet impulse. The nose follows the flight path.
-      const gravity = this.dinoLeaping ? DINO_JUMP_GRAVITY : GRAVITY * (this.game.isMech() ? MECH_FALL : 1);
+      const gravity = this.dinoLeaping || this.dinoBounding ? DINO_JUMP_GRAVITY : GRAVITY * (this.game.isMech() ? MECH_FALL : 1);
       const change = gravity * dt;
       this.climb -= change;
       this.game.altitude += (this.climb + (this.dinoLeaping ? change * 0.5 : 0)) * dt;
-      this.game.modelPitch = settle(this.game.modelPitch, clamp(Math.atan2(this.climb, Math.max(4, speed)) * 0.8));
+      // (a bound only rocks it a little: it runs level, nose a touch up off the push, down to land)
+      this.game.modelPitch = settle(this.game.modelPitch, clamp(Math.atan2(this.climb, Math.max(4, speed)) * (this.dinoBounding ? 0.3 : 0.8)));
       this.game.modelRoll = settle(this.game.modelRoll, 0);
       if (this.game.altitude <= ground && (!dino || this.climb <= 0)) {
         // touchdown: a thump as hard as the fall (climb is the vertical speed, m/s)
-        if (this.game.isMech() || dino) this.game.mechTouchdown(-this.climb);
+        // (each footfall of a run in bounds is a thud, not a landing from a leap)
+        if (this.game.isMech() || dino) this.game.mechTouchdown(-this.climb, this.dinoBounding);
         else if (this.climb < -2) this.game.audio.land(-this.climb / 14);
         this.game.altitude = ground;
         this.airborne = false;

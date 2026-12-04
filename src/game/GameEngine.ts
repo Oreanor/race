@@ -65,7 +65,7 @@ import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
 import { DragonFlight } from './mech/DragonFlight.ts';
 import { WormDrive } from './mech/Worm.ts';
-import { DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_TAIL_MS, DINO_JUMP_SPEED, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_TAIL_MS, DINO_JUMP_SPEED, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
@@ -1040,11 +1040,18 @@ export class GameEngine {
   shake = 0;
 
   /** The mech came down from its jets at `impact` m/s: a heavy clang, the camera shakes, it squats. */
-  mechTouchdown(impact: number) {
+  /** how quickly the dinosaur's speed follows its pace: at once at a walk, but a run takes a while to pull up */
+  private dinoPaceResponse(pace: number, keys: ReadonlySet<string>) {
+    const goal = keys.has('KeyW') && !keys.has('KeyS') ? pace : 0;
+    return Math.abs(this.vehicle.speed) > DINO_CHASSIS.speed * 1.1 && goal < Math.abs(this.vehicle.speed) ? 1.1 : 5.5;
+  }
+
+  mechTouchdown(impact: number, bound = false) {
     const s = Math.min(1, Math.max(0.25, impact / 14));
-    this.audio.mechLand(s);
-    this.shake = Math.max(this.shake, (0.35 + 0.65 * s) * (this.isDino() ? 1.15 : 1));
-    this.combatLayer?.mechLanded(s);
+    // a footfall of the dinosaur's run in bounds: a solid thud, the ground shaking a little
+    this.audio.mechLand(bound ? 0.55 : s);
+    this.shake = Math.max(this.shake, bound ? 0.32 : (0.35 + 0.65 * s) * (this.isDino() ? 1.15 : 1));
+    this.combatLayer?.mechLanded(bound ? 0.4 : s);
   }
   /** the walking mech: WASD walks it, the cabin follows the cursor, RMB fires its rockets */
   isFighter(id = this.car.id) { return id === FIGHTER_ID; }
@@ -2481,8 +2488,17 @@ export class GameEngine {
           const legKeys = reared ? new Set<string>()
             : dragon && this.dragonTurn !== 0 ? new Set([...driveKeys].filter(key => key !== 'KeyA' && key !== 'KeyD')) : driveKeys;
           if (dino && this.ground.dinoInLeap) this.vehicle.leap(1 / 60, driveKeys, DINO_JUMP_SPEED, takeoff, this.ground.dinoLeapRemaining);
-          else this.vehicle.walk(1 / 60, legKeys, legs.speed, legs.turnRate,
-            jet?.jet ?? 1, jet?.thrust ?? 0, this.ground.airborne, dino ? 5.5 : dragon ? 3.2 : giant ? 1.1 : 0);
+          else {
+            // the dinosaur's run-up: W held on, faster and longer strides, then bounds; the faster
+            // it runs, the wider it has to turn
+            const running = dino ? this.ground.dinoRun(1 / 60, legKeys.has('KeyW') && !legKeys.has('KeyS'),
+              !this.fuel.empty && !gridded && this.hauler.hangAltitude == null && !this.hauler.towed) : legs.speed;
+            // let go of W at a run: it pulls up (walk() only sheds pace over the walking one with jets)
+            const pace = dino && !legKeys.has('KeyW') ? Math.max(running, Math.abs(this.vehicle.speed)) : running;
+            const turnRate = dino ? legs.turnRate * Math.max(0.3, Math.min(1, legs.speed * 1.6 / Math.max(1, Math.abs(this.vehicle.speed)))) : legs.turnRate;
+            this.vehicle.walk(1 / 60, legKeys, pace, turnRate,
+            jet?.jet ?? 1, jet?.thrust ?? 0, this.ground.airborne, dino ? this.dinoPaceResponse(pace, legKeys) : dragon ? 3.2 : giant ? 1.1 : 0);
+          }
           if (dragon && this.dragonTurn !== 0) {
             const rate = Math.PI / 2 / (0.55 * DRAGON_TAIL_MS / 1000) / 60;
             const turn = Math.sign(this.dragonTurn) * Math.min(Math.abs(this.dragonTurn), rate);

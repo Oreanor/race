@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Gait, scaleGaitChassis, type GaitBody, type GaitMode } from '@/game/mech/legIK';
-import { DINO_ROAR_SECONDS, SEARCHLIGHT_DIP, SEARCHLIGHT_POWER, SEARCHLIGHT_RANGE, standHeight } from '@/game/mech/MechSpec';
+import { DINO_ROAR_SECONDS, DINO_RUN_MAX, SEARCHLIGHT_DIP, SEARCHLIGHT_POWER, SEARCHLIGHT_RANGE, standHeight } from '@/game/mech/MechSpec';
 import type { FocusLamps } from '@/world3d/map/ThreeMap';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import { MECH_JET_SWING } from '@/game/tuning';
@@ -76,6 +76,9 @@ export class MechRig {
   private last: { e: number; n: number } | null = null;
   private motion = { e: 0, n: 0 };
   private motionTime = 0;
+  /** speeding up or slowing down (m/s², from the drive's speed, smoothed), and that speed last frame */
+  private accel = 0;
+  private lastSpeed: number | null = null;
   /** where the cabin faces, as a heading (rad from north): it holds it while the legs turn */
   private cabinHeading: number | null = null;
   private armPitch = 0;
@@ -347,8 +350,18 @@ export class MechRig {
     }
     this.last = { e: at.east, n: at.north };
     const pace = Math.hypot(this.motion.e, this.motion.n);
-    const scale = mode === 'walk' && pace > c.speed * 1.5 ? c.speed * 1.5 / pace : 1;
-    const body: GaitBody = { e: at.east, n: at.north, heading, ve: this.motion.e * scale, vn: this.motion.n * scale };
+    // (a teleport-ish jump is not a pace; the dinosaur's own pace runs up to DINO_RUN_MAX)
+    const fastest = model.dino ? DINO_RUN_MAX * 1.15 : c.speed * 1.5;
+    const scale = mode === 'walk' && pace > fastest ? fastest / pace : 1;
+    // how fast it is speeding up or slowing down, from the drive's own speed (the motion read off the frames
+    // wobbles too much for that): the feet land where the body will be, setting off or pulling up
+    if (this.lastSpeed != null && dt > 0 && !teleported) {
+      const raw = (Math.abs(speed) - Math.abs(this.lastSpeed)) / dt;
+      this.accel += (Math.max(-200, Math.min(200, raw)) - this.accel) * (1 - Math.exp(-dt * 10));
+    } else this.accel = 0;
+    this.lastSpeed = speed;
+    const body: GaitBody = { e: at.east, n: at.north, heading, ve: this.motion.e * scale, vn: this.motion.n * scale,
+      accel: mode === 'walk' && speed >= 0 ? this.accel : 0 };
     if (!this.gait) this.gait = new Gait(this.gaitChassis, body, ground, size);
     else if (teleported || (mode === 'walk' && displacement > this.gaitChassis.stride)) this.gait.reset(body, ground);
     const gait = this.gait;

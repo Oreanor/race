@@ -47,10 +47,14 @@ export type Foot = {
   from: { e: number; n: number; u: number; yaw: number };
   to: { e: number; n: number; u: number; yaw: number; pitch: number; roll: number };
   duration: number;
+  /** how far past its landing (s of the body's travel) the step aims */
+  beyond?: number;
 };
 
 export type GaitMode = 'walk' | 'skate' | 'air';
-export type GaitBody ={ e: number; n: number; heading: number; ve: number; vn: number };
+export type GaitBody ={ e: number; n: number; heading: number; ve: number; vn: number;
+  /** speeding up (+) or slowing down (−) along its heading (m/s², from the drive's own speed, not read off the frames) */
+  accel?: number };
 /** absolute ground height at a point of the frame, null where not known */
 export type GroundFn = (e: number, n: number, sole?: boolean) => number | null;
 
@@ -82,6 +86,9 @@ export class Gait {
   private lastStep = -1;
   private lastBodyU: number | undefined;
   private airFootLift = 0;
+  /** in a bound: the leg reaching out ahead to land on (null: not bounding) */
+  private boundFront: number | null = null;
+  private lastBoundFront: number | null = null;
   private chassis: ChassisPart;
   private readonly size: number;
   private readonly maxStep: number;
@@ -112,8 +119,29 @@ export class Gait {
     const h = body.heading + yaw;
     const re = Math.cos(h), rn = -Math.sin(h);
     // the travel turns with it
-    const ve = body.ve * Math.cos(yaw) + body.vn * Math.sin(yaw), vn = body.vn * Math.cos(yaw) - body.ve * Math.sin(yaw);
-    return { e: body.e + re * half * side + ve * lead, n: body.n + rn * half * side + vn * lead };
+    const way = this.travel(body, lead);
+    const te = way.e * Math.cos(yaw) + way.n * Math.sin(yaw), tn = way.n * Math.cos(yaw) - way.e * Math.sin(yaw);
+    return { e: body.e + re * half * side + te, n: body.n + rn * half * side + tn };
+  }
+
+  /**
+   * How far the body goes in `lead` seconds, speeding up or slowing down as it is now (up to
+   * its pace, never past a stop). Setting off, it is at full pace a moment after the key: a foot
+   * put down by the speed of the moment landed short, and the body ran on over it and sank.
+   */
+  private travel(body: GaitBody, lead: number) {
+    const e = body.ve * lead, n = body.vn * lead;
+    const accel = body.accel ?? 0;
+    if (Math.abs(accel) < 2 || lead <= 0) return { e, n };
+    // the change in pace ahead, along the heading: up to its pace setting off, down to a stop
+    // pulling up (a foot lifted at full pace landed a stride ahead of a body that had stopped,
+    // and it stood there legs apart, sunk between them); at a steady pace nothing changes
+    const fe = Math.sin(body.heading), fn = Math.cos(body.heading);
+    const now = Math.max(0, body.ve * fe + body.vn * fn);
+    const room = accel > 0 ? Math.max(0, this.chassis.speed - now) : now;
+    const until = Math.min(lead, room / Math.abs(accel));
+    const gain = 0.5 * accel * until * until + accel * until * (lead - until);
+    return { e: e + fe * gain, n: n + fn * gain };
   }
 
   /** how fast the body turns (rad/s), smoothed, for where the feet should land */
@@ -187,6 +215,55 @@ export class Gait {
       this.lastStep = i;
     });
     this.landed = null;
+    // a run in bounds: in the air the leading leg reaches out ahead to land on, the one it pushed
+    // off with trails behind, lifted; down on the leading foot, the trailing one swings straight
+    // through for the next push (one foot at a time on the ground, as a runner's)
+    const bounding = giant && mode === 'air' && speed > 12;
+    if (bounding) {
+      const fe = Math.sin(body.heading), fn = Math.cos(body.heading);
+      const along = (foot: Foot) => (foot.e - body.e) * fe + (foot.n - body.n) * fn;
+      // the legs take turns: the one that swung through last time is the one reaching out now
+      if (this.boundFront == null) this.boundFront = this.lastBoundFront != null ? 1 - this.lastBoundFront
+        : along(this.feet[0]) >= along(this.feet[1]) ? 0 : 1;
+      const k = 1 - Math.exp(-dt * 14);
+      let sum = 0;
+      this.feet.forEach((foot, i) => {
+        const front = i === this.boundFront;
+        const home = this.home(body, i === 0 ? -1 : 1, 0);
+        const now = along(foot);
+        // the faster, the wider the legs open
+        const goal = front ? c.stride * 0.6 + speed * 0.06 : -(c.stride * 0.55 + speed * 0.09);
+        const next = now + (goal - now) * k;
+        foot.swing = null;
+        foot.e = home.e + fe * next;
+        foot.n = home.n + fn * next;
+        foot.yaw += wrap(body.heading - foot.yaw) * k;
+        const base = bodyU ?? ground(foot.e, foot.n) ?? foot.u;
+        const lift = front ? c.lift * 0.2 : c.lift * 1.3;
+        foot.u += (base + lift - foot.u) * k;
+        foot.pitch = front ? -0.25 : 0.5;
+        foot.roll *= 1 - k;
+        sum += foot.u;
+      });
+      this.idle = 0;
+      this.pace += (1 - this.pace) * (1 - Math.exp(-dt * 6));
+      this.pelvis = (bodyU ?? sum / 2) + standHeight(c);
+      return;
+    }
+    if (this.boundFront != null && mode === 'walk') {
+      // down on the leading foot: it takes the weight, the trailing one comes through
+      const front = this.boundFront, rear = 1 - front;
+      this.boundFront = null;
+      this.lastBoundFront = front;
+      const under = ground(this.feet[front].e, this.feet[front].n);
+      if (under != null) this.feet[front].u = under;
+      this.feet[front].pitch = 0;
+      this.landed = front;
+      this.lastStep = rear;
+      this.step(rear, body, ground, 0.28, 0.5);
+    } else if (mode !== 'walk') this.boundFront = null;
+    // walking on, the bounds' order starts afresh
+    if (mode === 'walk' && speed < 12) this.lastBoundFront = null;
     if (mode !== 'walk') {
       const k = 1 - Math.exp(-dt * 12);
       if (mode === 'air') {
@@ -223,6 +300,23 @@ export class Gait {
     }
     this.airFootLift = 0;
     this.idle = speed < 0.2 ? this.idle + dt : 0;
+    // the giant's foot in the air keeps aiming for where the body will be when it lands: the
+    // body speeds up, pulls up, turns or sidesteps mid-stride, and a foot bound for where it
+    // was going to be came down far behind or ahead of it (it stumbled and sank between them)
+    if (giant) this.feet.forEach((foot, i) => {
+      if (foot.swing == null) return;
+      const left = (1 - foot.swing) * foot.duration;
+      const home = this.home(body, i === 0 ? -1 : 1, left + (foot.beyond ?? 0));
+      let de = home.e - foot.from.e, dn = home.n - foot.from.n;
+      const reach = Math.hypot(de, dn);
+      if (reach > this.maxStep) { de *= this.maxStep / reach; dn *= this.maxStep / reach; }
+      const k = 1 - Math.exp(-dt * 6);
+      foot.to.e += (foot.from.e + de - foot.to.e) * k;
+      foot.to.n += (foot.from.n + dn - foot.to.n) * k;
+      foot.to.yaw += wrap(body.heading - foot.to.yaw) * k;
+      const u = ground(foot.to.e, foot.to.n);
+      if (u != null) foot.to.u = u;
+    });
     // swing the feet in the air
     this.feet.forEach((foot, i) => {
       if (foot.swing == null) return;
@@ -298,8 +392,15 @@ export class Gait {
     // the pelvis: the stance height over the feet, lowered as far as either leg must to reach
     const reach = (c.thigh + c.shin) * (this.size > 1 ? 0.96 : 0.985);
     let top = Infinity, sum = 0;
+    // the giant's foot in the air bends its knee as it comes through: only a foot on the ground
+    // holds the hips down (a running stride's back foot, far behind, pulled it to its knees)
+    const planted = this.feet.filter(foot => foot.swing == null).length;
     this.feet.forEach((foot, i) => {
       const half = c.hipWidth * 0.5 * (i === 0 ? -1 : 1);
+      if (giant && planted === 1 && foot.swing != null && speed > 12) {
+        sum += foot.to.u;
+        return;
+      }
       const he = body.e + Math.cos(body.heading) * half, hn = body.n - Math.sin(body.heading) * half;
       const flat = Math.hypot(foot.e - he, foot.n - hn);
       const ankle = (foot.swing == null ? foot.u : Math.min(foot.u, foot.to.u)) + c.ankle;
@@ -343,6 +444,7 @@ export class Gait {
     foot.from = { e: foot.e, n: foot.n, u: foot.u, yaw: foot.yaw };
     foot.to = { e, n, u, yaw: body.heading, pitch, roll };
     foot.duration = duration;
+    foot.beyond = Math.max(0, lead - duration);
     foot.swing = 0;
   }
 }

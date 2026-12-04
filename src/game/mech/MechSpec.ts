@@ -68,6 +68,17 @@ export const DINO_ROAR_SECONDS = 2.1;
 export const DINO_JUMP_HEIGHT = 60 * DINO_GROWTH;
 export const DINO_JUMP_RANGE = 100 * DINO_GROWTH;
 export const DINO_JUMP_GRAVITY = 125 * DINO_GROWTH;
+/**
+ * The run-up: W held, its pace grows from a walk to DINO_RUN_MAX over DINO_RUN_S (slowly at first),
+ * its strides lengthening; from DINO_BOUND_FROM on, each step is a push off one foot and a bound
+ * through the air onto the other, DINO_BOUND_AIR long at the slowest and the fastest (s).
+ */
+export const DINO_RUN_MAX = 350 / 3.6;
+export const DINO_RUN_S = 9;
+export const DINO_BOUND_FROM = 110 / 3.6;
+export const DINO_BOUND_AIR: readonly [number, number] = [0.32, 0.7];
+/** on its foot between two bounds (s): the push */
+export const DINO_BOUND_STANCE = 0.11;
 export const DINO_JUMP_SPEED = DINO_JUMP_RANGE / (2 * Math.sqrt(2 * DINO_JUMP_HEIGHT / DINO_JUMP_GRAVITY));
 /** How high (and how low) a 70 m dinosaur steps without a jump: onto a roof of about five storeys and back down. */
 export const DINO_STEP_HEIGHT = 11.5 * DINO_GROWTH;

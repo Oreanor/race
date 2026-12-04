@@ -3328,3 +3328,76 @@ test('the saucer beam lifts a car into the saucer for cash, drops one let go, an
     assert.equal(said.length, 1);
   }
 });
+
+test('the walking dinosaur stays on its feet over uneven frames: setting off, at pace, turning, strafing and stopping', () => {
+  const origin = [-8.8, 40.15];
+  const body = new VehicleController(origin, 0);
+  const model = buildDinoMech('#b69a65');
+  const rig = new MechRig(model);
+  let clock = 0, physics = 0, frame = 0, stand = null, sag = 0, sagAt = 0;
+  // the game's drive runs at 60 Hz; the picture comes at an uneven 45–75 frames a second
+  while (clock < 12) {
+    const dt = frame++ % 2 ? 1 / 45 : 1 / 75;
+    clock += dt;
+    while (physics < clock) {
+      physics += 1 / 60;
+      const keys = new Set(physics < 10 ? ['KeyW'] : []);
+      if (physics > 4 && physics < 5.5) keys.add('KeyA');
+      if (physics > 6.5 && physics < 8) { keys.add('ShiftLeft'); keys.add('KeyD'); }
+      body.walk(1 / 60, keys, DINO_CHASSIS.speed, DINO_CHASSIS.turnRate, 1, 0, false, 5.5);
+    }
+    rig.update(dt, body.position, body.heading, 0, body.speed, () => 0, null);
+    if (clock < 0.3) { stand = Math.max(stand ?? -Infinity, rig.gait.pelvis); continue; }
+    const drop = stand - rig.gait.pelvis;
+    if (drop > sag) { sag = drop; sagAt = clock; }
+  }
+  // a stride's bob is a few decimetres; stumbling at a start, a turn or a stop it sank 5–7 m
+  assert.ok(sag < 1.5, `the body sank ${sag.toFixed(1)} m at ${sagAt.toFixed(2)} s`);
+});
+
+test('the dinosaur runs up to its top speed, bounds off one foot then the other, and pulls up when W is let go', () => {
+  const vehicle = new VehicleController([-8.8, 40.15], 0);
+  let thuds = 0;
+  const game = {
+    car: cars.find(car => car.id === DINO_ID), altitude: 0, vehicle, renderVehicle: vehicle, modelPitch: 0, modelRoll: 0,
+    collisions: new BuildingCollisions(), map: { groundAt: () => 0, isDeckAt: () => false },
+    water: { covers: () => false }, hauler: { hangAltitude: null }, settings: { terrain: true },
+    rampTool: { lift: () => null }, wheelSampleTime: 0, isMech: () => false, mechTouchdown: () => thuds++, audio: { land() {} },
+  };
+  const ground = new Ground(game);
+  const rig = new MechRig(buildDinoMech('#b69a65'));
+  let clock = 0, physics = 0, frame = 0, stand = null, sag = 0, top = 0, bounds = 0, wasAir = false, atRelease = 0;
+  const fronts = [];
+  while (clock < 14) {
+    const dt = frame++ % 2 ? 1 / 45 : 1 / 75;
+    clock += dt;
+    while (physics < clock) {
+      physics += 1 / 60;
+      const held = physics < 9;
+      const keys = new Set(held ? ['KeyW'] : []);
+      const running = ground.dinoRun(1 / 60, held, true);
+      const pace = held ? running : Math.max(running, Math.abs(vehicle.speed));
+      const goal = held ? running : 0;
+      vehicle.walk(1 / 60, keys, pace, 0.85, 1, 0, ground.airborne, Math.abs(vehicle.speed) > DINO_CHASSIS.speed * 1.1 && goal < Math.abs(vehicle.speed) ? 1.1 : 5.5);
+      ground.plantWheels(1 / 60, physics * 1000, vehicle);
+      if (ground.airborne && !wasAir) bounds++;
+      wasAir = ground.airborne;
+      top = Math.max(top, vehicle.speed);
+      if (held) atRelease = vehicle.speed;
+    }
+    rig.update(dt, vehicle.position, vehicle.heading, game.altitude, vehicle.speed, () => 0, null, { boost: 0, up: 0, night: 0, airborne: ground.airborne });
+    const gait = rig.gait;
+    if (stand == null) stand = gait.pelvis - game.altitude;
+    // which foot is ahead as it lands from a bound
+    if (!ground.airborne && wasAir === false && fronts.length < bounds) {
+      const along = gait.feet.map(foot => foot.n - rig.last.n);
+      fronts.push(along[0] > along[1] ? 0 : 1);
+    }
+    if (!ground.airborne && clock > 0.3) sag = Math.max(sag, stand - (gait.pelvis - game.altitude));
+  }
+  assert.ok(top * 3.6 > 300, `top speed ${(top * 3.6).toFixed(0)} km/h`);
+  assert.ok(bounds >= 8 && thuds >= 8, `${bounds} bounds, ${thuds} thuds`);
+  assert.ok(fronts.some((foot, i) => i > 0 && foot !== fronts[i - 1]), 'it bounds off both feet, not one');
+  assert.ok(sag < 1.5, `the body sank ${sag.toFixed(1)} m on the ground`);
+  assert.ok(atRelease * 3.6 > 250 && vehicle.speed < 1, `let go at ${(atRelease * 3.6).toFixed(0)} km/h, still at ${(vehicle.speed * 3.6).toFixed(0)} km/h`);
+});

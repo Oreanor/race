@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Gait, solveTwoBone } from '../src/game/mech/legIK.ts';
+import { Gait, scaleGaitChassis, solveTwoBone } from '../src/game/mech/legIK.ts';
+import { DINO_CHASSIS, DINO_SCALE } from '../src/game/mech/MechSpec.ts';
 import { CHASSIS, DEFAULT_LOADOUT, MECH_FLAME_RANGE, mechShotInterval, nextMechArmMode, resolveLoadout, standHeight } from '../src/game/mech/MechSpec.ts';
 
 const dist = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
@@ -340,4 +341,26 @@ test('planes and tanks are not sold; a fighter bought before that stays in the g
     place: { name: '', country: '', coords: [0, 0] }, garage: ['15', FIGHTER_ID] });
   assert.deepEqual(save.earnedMilitary, [FIGHTER_ID]);
   assert.ok(ownedVehicles(save.garage!, save.earnedMilitary!, false).includes(FIGHTER_ID));
+});
+
+test('the dinosaur setting off at once puts its first feet ahead: the body does not run on over them and sink', () => {
+  const c = scaleGaitChassis(DINO_CHASSIS, DINO_SCALE);
+  const stand = standHeight(c);
+  let n = 0, vn = 0, accel = 0;
+  const body = () => ({ e: 0, n, heading: 0, ve: 0, vn, accel });
+  const gait = new Gait(c, body(), () => 0, DINO_SCALE);
+  for (let i = 0; i < 60; i++) gait.update(1 / 60, body(), () => 0, 'walk');
+  let sag = 0, behind = 0;
+  for (let i = 0; i < 180; i++) {
+    // the game's pace response: most of full pace a fifth of a second after the key
+    const before = vn;
+    vn += (DINO_CHASSIS.speed - vn) * (1 - Math.exp(-5.5 / 60));
+    accel = (vn - before) * 60;
+    n += vn / 60;
+    gait.update(1 / 60, body(), () => 0, 'walk');
+    sag = Math.max(sag, stand - gait.pelvis);
+    behind = Math.max(behind, n - Math.max(...gait.feet.map(foot => foot.n)));
+  }
+  assert.ok(sag < 1, `the body sank ${sag} m`);
+  assert.ok(behind < 3, `both feet fell ${behind} m behind`);
 });
