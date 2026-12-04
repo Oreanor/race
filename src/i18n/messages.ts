@@ -9,6 +9,16 @@ export const LANGS: { id: Lang; name: string; locale: string }[] = [
 ];
 
 const en = {
+  'story.open': 'Intro',
+  'story.title': 'The story',
+  'story.skip': 'Skip',
+  'story.0': 'It was an ordinary day. No one knew it would be the last.',
+  'story.1': 'They came without warning. Mech beasts. Spiders, lizards, T-rexes. Worms from below.',
+  'story.2': 'The army hit them with everything it had.',
+  'story.3': 'There were more of them. They were stronger. They showed no mercy.',
+  'story.4': 'Machines from the future came to help. Because the lizards threatened their future too.',
+  'story.5': 'People and machines. Side by side.',
+  'story.6': 'Now there is only one choice: the dragon or us.',
   'hijack.title': 'Black market',
   'hijack.sold': 'You lost the police. The {car} went to the black market for half its price, split with the crew: +{cash} coins. You are back in your own car.',
   'hijack.won': 'The {car} went to the black market. You are back in your own car.',
@@ -542,6 +552,16 @@ const en = {
 export type MessageKey = keyof typeof en;
 
 const pt: Partial<Record<MessageKey, string>> = {
+  'story.open': 'Introdução',
+  'story.title': 'A história',
+  'story.skip': 'Saltar',
+  'story.0': 'Era um dia normal. Ninguém sabia que seria o último.',
+  'story.1': 'Vieram sem aviso. Feras mecânicas. Aranhas, lagartos, T-rex. Vermes das profundezas.',
+  'story.2': 'O exército atacou com tudo o que tinha.',
+  'story.3': 'Eram mais. Eram mais fortes. Não tinham piedade.',
+  'story.4': 'Máquinas do futuro vieram ajudar. Porque os lagartos ameaçavam também o futuro delas.',
+  'story.5': 'Pessoas e máquinas. Lado a lado.',
+  'story.6': 'Agora só há uma escolha: o dragão ou nós.',
   'hijack.title': 'Mercado negro',
   'hijack.sold': 'Despistou a polícia. O {car} foi para o mercado negro por metade do preço, dividida com o bando: +{cash} moedas. Voltou ao seu carro.',
   'hijack.won': 'O {car} foi para o mercado negro. Voltou ao seu carro.',
@@ -1064,6 +1084,16 @@ const pt: Partial<Record<MessageKey, string>> = {
 };
 
 const ru: Partial<Record<MessageKey, string>> = {
+  'story.open': 'Заставка',
+  'story.title': 'История',
+  'story.skip': 'Пропустить',
+  'story.0': 'Это был обычный день. Никто не знал, что он — последний.',
+  'story.1': 'Они пришли без предупреждения. Мехи-звери. Пауки, ящеры, тирексы. Черви — из-под земли.',
+  'story.2': 'Армия ударила всем, что было.',
+  'story.3': 'Их было больше. Они были сильнее. Они не знали жалости.',
+  'story.4': 'Машины из будущего пришли на помощь. Потому что ящеры угрожали и их будущему.',
+  'story.5': 'Люди и машины. Плечом к плечу.',
+  'story.6': 'Теперь выбор только один: или дракон, или мы.',
   'hijack.title': 'Чёрный рынок',
   'hijack.sold': 'Вы ушли от полиции. {car} ушёл на чёрном рынке за полцены, поделились с подельниками: +{cash} монет. Вы снова в своей машине.',
   'hijack.won': '{car} ушёл на чёрный рынок. Вы снова в своей машине.',

@@ -609,3 +609,33 @@
    compositor layer, so a move repaints nothing (by left/top it repainted the whole page) */
 .traffic-indicator,.mission-indicator{left:0;top:0;will-change:transform}
 
+
+/* The opening story (IntroMovie.tsx): fullscreen stills out of black, a slow pan or push-in
+   of a percent or two, and a comic caption on a white box */
+.intro-movie{position:fixed;inset:0;z-index:1000;background:#000;overflow:hidden;cursor:pointer;-webkit-user-select:none;user-select:none}
+.intro-movie-shot{position:absolute;inset:0;transition:opacity .7s ease-in}
+.intro-movie-shot.is-leaving{opacity:0}
+.intro-movie-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;will-change:transform,opacity;
+  animation:intro-fade 1.8s ease-out forwards,var(--intro-move) var(--shot-ms) linear forwards}
+.intro-movie-img.is-zoom-in{--intro-move:intro-zoom-in}
+.intro-movie-img.is-zoom-out{--intro-move:intro-zoom-out}
+.intro-movie-img.is-pan-left{--intro-move:intro-pan-left}
+.intro-movie-img.is-pan-right{--intro-move:intro-pan-right}
+@keyframes intro-fade{from{opacity:0}to{opacity:1}}
+@keyframes intro-zoom-in{from{transform:scale(1.02)}to{transform:scale(1.07)}}
+@keyframes intro-zoom-out{from{transform:scale(1.07)}to{transform:scale(1.02)}}
+@keyframes intro-pan-left{from{transform:scale(1.06) translateX(1.6%)}to{transform:scale(1.06) translateX(-1.6%)}}
+@keyframes intro-pan-right{from{transform:scale(1.06) translateX(-1.6%)}to{transform:scale(1.06) translateX(1.6%)}}
+.intro-movie-caption{position:absolute;margin:0;max-width:min(560px,calc(100% - 32px));padding:14px 20px 15px;background:#fff;color:#111;border:3px solid #111;box-shadow:5px 6px 0 #111;
+  font-family:"Comic Sans MS","Comic Sans","Chalkboard SE","Comic Neue",cursive;font-size:clamp(15px,2.1vw,24px);line-height:1.3;font-weight:700;text-transform:uppercase;letter-spacing:.3px;
+  opacity:0;animation:intro-caption .5s cubic-bezier(.2,1.4,.4,1) 1.3s forwards}
+.intro-movie-caption.is-top{top:clamp(16px,5vh,48px);left:clamp(16px,4vw,56px)}
+.intro-movie-caption.is-bottom{bottom:clamp(40px,8vh,72px);right:clamp(16px,4vw,56px)}
+@keyframes intro-caption{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+.intro-movie-dots{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:7px;pointer-events:none}
+.intro-movie-dots i{width:7px;height:7px;border-radius:50%;background:#fff5;transition:background .4s}
+.intro-movie-dots i.is-on{background:#fff}
+.intro-movie-dots i.is-past{background:#fffa}
+.intro-movie-skip{position:absolute;right:14px;bottom:10px;padding:7px 12px;border-radius:6px;background:#0007;color:#fffd;font:600 12px/1 Arial,Helvetica,sans-serif;letter-spacing:.6px}
+.intro-movie-skip:hover{background:#000b;color:#fff}
+@media(prefers-reduced-motion:reduce){.intro-movie-img{animation:intro-fade 1.2s ease-out forwards}}

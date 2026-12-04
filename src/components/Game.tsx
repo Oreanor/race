@@ -89,6 +89,7 @@ import CarCarousel from './CarCarousel';
 import FuelGauge from './FuelGauge';
 import KeysHelp from './KeysHelp';
 import RulesDialog from './RulesDialog';
+import IntroMovie, { introSeen } from './IntroMovie';
 import TravelDialog from './TravelDialog';
 import ServiceDialog from './ServiceDialog';
 import BankDialog from './BankDialog';
@@ -425,6 +426,9 @@ export default function Game() {
   // K, or the settings entry: the list of keys
   const [keysOpen, setKeysOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
+  // the opening story: by itself on the very first visit, then from Settings
+  const [storyOpen, setStoryOpen] = useState(false);
+  useEffect(() => { if (!introSeen()) setStoryOpen(true); }, []);
   const closeKeys = useCallback(() => setKeysOpen(false), []);
   const [travelOffer, setTravelOffer] = useState<TravelOffer | null>(null);
   const [serviceOffer, setServiceOffer] = useState<ServiceOffer | null>(null);
@@ -793,8 +797,8 @@ export default function Game() {
     });
   }, []);
   useEffect(() => {
-    engine.current?.setPaused((settingsOpen || exitConfirm || Boolean(eventOffer) || Boolean(eventResult) || Boolean(bountyOffer) || Boolean(rideOffer) || fuelOut || Boolean(travelOffer) || Boolean(serviceOffer) || Boolean(dealerOffer) || towAsk || keysOpen || Boolean(bankOffer) || Boolean(transfer)) && driving);
-  }, [settingsOpen, exitConfirm, eventOffer, eventResult, bountyOffer, rideOffer, fuelOut, travelOffer, serviceOffer, dealerOffer, towAsk, keysOpen, bankOffer, transfer, driving]);
+    engine.current?.setPaused((settingsOpen || exitConfirm || Boolean(eventOffer) || Boolean(eventResult) || Boolean(bountyOffer) || Boolean(rideOffer) || fuelOut || Boolean(travelOffer) || Boolean(serviceOffer) || Boolean(dealerOffer) || towAsk || keysOpen || Boolean(bankOffer) || Boolean(transfer) || storyOpen) && driving);
+  }, [settingsOpen, exitConfirm, eventOffer, eventResult, bountyOffer, rideOffer, fuelOut, travelOffer, serviceOffer, dealerOffer, towAsk, keysOpen, bankOffer, transfer, storyOpen, driving]);
   useEffect(() => {
     drivingRef.current = driving;
     if (!driving) {
@@ -1034,6 +1038,7 @@ export default function Game() {
       <div className="ui-form-buttons">
         <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setKeysOpen(true); }}>{t('keys.open')} · K</button>
         <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setRulesOpen(true); }}>{t('rules.open')}</button>
+        <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setStoryOpen(true); }}>{t('story.open')}</button>
         <button type="button" className="ui-btn is-ghost" onClick={() => setRestartConfirm(true)}>{t('settings.restart')}</button>
       </div>
     </div>
@@ -1221,6 +1226,7 @@ export default function Game() {
 
       {keysOpen && <KeysHelp onClose={closeKeys} />}
       {rulesOpen && <RulesDialog onClose={() => setRulesOpen(false)} />}
+      {storyOpen && <IntroMovie onClose={() => setStoryOpen(false)} />}
 
       {exitConfirm && (
         <Dialog
