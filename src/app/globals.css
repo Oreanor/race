@@ -618,8 +618,6 @@
 .intro-movie-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;will-change:transform,opacity;
   animation:intro-fade 1.8s ease-out forwards,var(--intro-move) var(--shot-ms) linear forwards}
 .intro-movie-img.is-zoom-in{--intro-move:intro-zoom-in}
-/* the comic cover: whole, upright, on black */
-.intro-movie-img.is-cover{object-fit:contain;padding:clamp(12px,3vh,32px) 0}
 .intro-movie-img.is-zoom-out{--intro-move:intro-zoom-out}
 .intro-movie-img.is-pan-left{--intro-move:intro-pan-left}
 .intro-movie-img.is-pan-right{--intro-move:intro-pan-right}
@@ -633,6 +631,7 @@
   opacity:0;animation:intro-caption .5s cubic-bezier(.2,1.4,.4,1) 1.3s forwards}
 .intro-movie-caption.is-top{top:clamp(16px,5vh,48px);left:clamp(16px,4vw,56px)}
 .intro-movie-caption.is-bottom{bottom:clamp(40px,8vh,72px);right:clamp(16px,4vw,56px)}
+.intro-movie-caption.is-bottom-left{bottom:clamp(40px,8vh,72px);left:clamp(16px,4vw,56px)}
 @keyframes intro-caption{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
 .intro-movie-dots{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:7px;pointer-events:none}
 .intro-movie-dots i{width:7px;height:7px;border-radius:50%;background:#fff5;transition:background .4s}

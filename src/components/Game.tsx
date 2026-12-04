@@ -1234,7 +1234,7 @@ export default function Game() {
 
       {keysOpen && <KeysHelp onClose={closeKeys} />}
       {rulesOpen && <RulesDialog onClose={() => setRulesOpen(false)} />}
-      {storyOpen && <IntroMovie onClose={() => setStoryOpen(false)} />}
+      {storyOpen && <IntroMovie volume={settings.volume} onClose={() => setStoryOpen(false)} />}
 
       {exitConfirm && (
         <Dialog

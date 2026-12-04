@@ -5,9 +5,9 @@ import { t, type MessageKey } from '@/i18n';
 import { useLang } from '@/i18n/react';
 
 /**
- * The opening story: seven stills, each rising out of black with a barely moving pan or
+ * The opening story: six stills, about a minute in all, each rising out of black with a barely moving pan or
  * push-in, under a comic caption. Shown fullscreen the first time the game opens and
- * again from Settings. Click / Space / Enter / → goes to the next still, Esc skips.
+ * again from Settings, over its own track (public/intro/theme.mp3, a minute long like the stills). Click / Space / Enter / → goes to the next still, Esc skips.
  */
 
 /** remembered once the story was seen (or skipped), so it does not open on its own again */
@@ -15,30 +15,31 @@ export const INTRO_SEEN_KEY = 'cityRider.introSeen';
 
 type Move = 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
 /**
- * img: /public/intro/<img>.webp; story: its caption (story.<n>), none for the cover;
- * cover: shown whole on black (a portrait comic cover), not cropped to the screen
+ * img: /public/intro/<img>.webp; story: its caption (story.<n>);
+ * ms: how long it stays up, before the LEAVE_MS fade to the next
  */
-type Shot = { img: string; move: Move; caption?: 'top' | 'bottom'; story?: number; cover?: boolean; ms: number };
+type Shot = { img: string; move: Move; caption: 'top' | 'bottom' | 'bottom-left'; story: number; ms: number };
 
-/** in story order */
+/** in story order; with the fades, a minute end to end */
 const SHOTS: Shot[] = [
-  { img: 'cover', move: 'zoom-in', cover: true, ms: 6000 },            // the old comic the game is from
-  { img: '0', story: 0, move: 'zoom-in', caption: 'top', ms: 7500 },     // a quiet city
-  { img: '1', story: 1, move: 'pan-right', caption: 'bottom', ms: 9000 }, // the mech beasts arrive
-  { img: '2', story: 2, move: 'pan-left', caption: 'top', ms: 8000 },     // the army strikes back
-  { img: '3', story: 3, move: 'zoom-in', caption: 'top', ms: 8000 },      // and loses
-  { img: '4', story: 4, move: 'zoom-out', caption: 'bottom', ms: 8500 },  // help through the portal
-  { img: '5', story: 5, move: 'pan-right', caption: 'top', ms: 8000 },    // side by side
-  { img: '6', story: 6, move: 'zoom-in', caption: 'top', ms: 9500 },      // the three-headed dragon
+  { img: '0', story: 0, move: 'zoom-in', caption: 'top', ms: 9500 },      // a quiet city
+  { img: '1', story: 1, move: 'pan-right', caption: 'bottom-left', ms: 10000 }, // the mech beasts arrive
+  { img: '2', story: 2, move: 'pan-left', caption: 'top', ms: 7000 },      // the army strikes back
+  { img: '3', story: 3, move: 'zoom-in', caption: 'bottom-left', ms: 9000 },       // and loses
+  { img: '4', story: 4, move: 'zoom-out', caption: 'bottom', ms: 9800 },   // help through the portal
+  { img: '5', story: 5, move: 'zoom-in', caption: 'bottom-left', ms: 10500 },      // side by side against the three-headed dragon
 ];
 
 const LEAVE_MS = 700;
+/** the track dies away this long after the story is skipped or over */
+const MUSIC_FADE_MS = 900;
 
 export function introSeen() {
   try { return localStorage.getItem(INTRO_SEEN_KEY) === '1'; } catch { return true; }
 }
 
-export default function IntroMovie({ onClose }: { onClose: () => void }) {
+/** volume: the game's own setting, 0..1 (0: the story runs silent) */
+export default function IntroMovie({ onClose, volume }: { onClose: () => void; volume: number }) {
   useLang();
   const root = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
@@ -47,12 +48,15 @@ export default function IntroMovie({ onClose }: { onClose: () => void }) {
   const [leaving, setLeaving] = useState(false);
   const leaveTimer = useRef(0);
   const closed = useRef(false);
+  const music = useRef<HTMLAudioElement | null>(null);
 
   const close = useCallback(() => {
     if (closed.current) return;
     closed.current = true;
     try { localStorage.setItem(INTRO_SEEN_KEY, '1'); } catch { /* private mode */ }
     if (document.fullscreenElement === root.current) document.exitFullscreen().catch(() => {});
+    fadeOut(music.current);
+    music.current = null;
     onClose();
   }, [onClose]);
 
@@ -82,6 +86,26 @@ export default function IntroMovie({ onClose }: { onClose: () => void }) {
     for (const shot of SHOTS) { const img = new Image(); img.src = asset(`/intro/${shot.img}.webp`); }
   }, []);
 
+  // the track: from the first still; where the browser holds back sound until the player
+  // touches the page (the story opening on its own), from that first click or key
+  useEffect(() => {
+    if (volume <= 0) return;
+    const audio = new Audio(asset('/intro/theme.mp3'));
+    audio.volume = Math.min(1, volume);
+    music.current = audio;
+    const start = () => { if (music.current === audio) audio.play().catch(() => {}); };
+    audio.play().catch(() => {
+      window.addEventListener('pointerdown', start, { once: true, capture: true });
+      window.addEventListener('keydown', start, { once: true, capture: true });
+    });
+    return () => {
+      window.removeEventListener('pointerdown', start, true);
+      window.removeEventListener('keydown', start, true);
+      if (music.current === audio) { fadeOut(audio); music.current = null; }
+    };
+    // the volume it starts at; the settings are not open while the story runs
+  }, []);
+
   // the real fullscreen where the browser allows it (from a click it does; on first load it may not)
   useEffect(() => {
     const el = root.current;
@@ -105,8 +129,8 @@ export default function IntroMovie({ onClose }: { onClose: () => void }) {
   return (
     <div ref={root} className="intro-movie" role="dialog" aria-modal="true" aria-label={t('story.title')} onClick={next}>
       <div key={index} className={`intro-movie-shot${leaving ? ' is-leaving' : ''}`} style={{ ['--shot-ms' as string]: `${shot.ms + LEAVE_MS}ms` }}>
-        <img className={`intro-movie-img is-${shot.move}${shot.cover ? ' is-cover' : ''}`} src={asset(`/intro/${shot.img}.webp`)} alt="" draggable={false} />
-        {shot.story != null && <p className={`intro-movie-caption is-${shot.caption ?? 'top'}`}>{t(`story.${shot.story}` as MessageKey)}</p>}
+        <img className={`intro-movie-img is-${shot.move}`} src={asset(`/intro/${shot.img}.webp`)} alt="" draggable={false} />
+        <p className={`intro-movie-caption is-${shot.caption}`}>{t(`story.${shot.story}` as MessageKey)}</p>
       </div>
       <div className="intro-movie-dots" aria-hidden="true">
         {SHOTS.map((_, i) => <i key={i} className={i === index ? 'is-on' : i < index ? 'is-past' : undefined} />)}
@@ -114,4 +138,16 @@ export default function IntroMovie({ onClose }: { onClose: () => void }) {
       <button type="button" className="intro-movie-skip" onClick={(e) => { e.stopPropagation(); close(); }}>{t('story.skip')} · Esc</button>
     </div>
   );
+}
+
+/** let the track die away, then let it go */
+function fadeOut(audio: HTMLAudioElement | null) {
+  if (!audio) return;
+  const from = audio.volume, start = performance.now();
+  const step = () => {
+    const k = Math.min(1, (performance.now() - start) / MUSIC_FADE_MS);
+    audio.volume = from * (1 - k);
+    if (k < 1) requestAnimationFrame(step); else { audio.pause(); audio.src = ''; }
+  };
+  requestAnimationFrame(step);
 }
