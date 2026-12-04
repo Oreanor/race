@@ -668,7 +668,10 @@ export function dinoMaterials(paint: string, accent?: string) {
 
 export function buildDinoMech(paint: string, _accent?: string): MechModel {
   const accent = BEAST_TRIM;
-  const build = resolveLoadout({ chassis: DINO_CHASSIS.id, arms: 'flame', shoulders: 'rk6', paint });
+  // its own chassis, not the stock one it is built on: the legs pace to its speed and stride
+  // (with the stock 20 km/h one they planned steps for a third of its pace: the body ran on
+  // ahead of the feet and sank down to reach them)
+  const build = { ...resolveLoadout({ chassis: DINO_CHASSIS.id, arms: 'flame', shoulders: 'rk6', paint }), chassis: DINO_CHASSIS };
   const mats = dinoMaterials(build.paint, accent);
   /** The underside, jaw to tail tip: light grey like the lizard's belly. */
   const belly = metalSheen(armorMaterial(BEAST_PANEL, { panel: 0.6, hatches: 0.2, wear: 0, symmetric: true }), 0.45);

@@ -4078,6 +4078,9 @@ export function vehicleLayer(
     render(_gl, args) {
       const now = performance.now();
       const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 0;
+      // the legs keep time with the body: the game moves it up to 0.1 s a frame, and legs held to
+      // 0.05 s fell behind it below 20 fps (the body pulled ahead, the steps dragged and it sagged)
+      const gaitDt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 0;
       lastFrame = now;
       const here = vehicle.position;
       const heading = vehicle.heading;
@@ -4268,7 +4271,7 @@ export function vehicleLayer(
         const boost = vehicle.boost ?? 0, jetUp = vehicle.jetUp ?? 0;
         mech.launching = salvo != null;
         const dino = mech.model.dino;
-        mech.update(dt, here, heading, carAlt, speed, dino ? dinoFooting : footing, target, {
+        mech.update(gaitDt, here, heading, carAlt, speed, dino ? dinoFooting : footing, target, {
           boost, up: jetUp, night, strafe: vehicle.strafe ?? 0, breathing: primaryFire,
           ...dinoPose,
         });
@@ -4413,7 +4416,7 @@ export function vehicleLayer(
         car.rotation.set(walker ? 0 : -spec.pitch, heading - spec.heading, walker ? 0 : spec.roll);
         if (remote.rig && car.visible) {
           const pose = spec.walker;
-          remote.rig.update(dt, spec.position, spec.heading, spec.altitude, spec.speed ?? 0,
+          remote.rig.update(gaitDt, spec.position, spec.heading, spec.altitude, spec.speed ?? 0,
             remote.rig.model.dino ? dinoFooting : footing, null,
             { boost: pose?.boost ?? 0, up: pose?.jetUp ?? 0, night, strafe: pose?.strafe, crouch: pose?.crouch, airborne: pose?.airborne });
           const size = SILHOUETTE_SIZE[spec.car.id] ?? 1;
@@ -4688,7 +4691,7 @@ export function vehicleLayer(
           const cityAim = target.city?.shot ?? target.battleBreath;
           const breathing = Boolean(cityAim && cityAim.kind !== 'eyes' && target.rig.model.dino
             && (cityAim.seq !== target.lastCityShot || now < (target.cityBreathUntil ?? 0)));
-          target.rig.update(dt, target.position, target.heading, standsAt, target.speed ?? 0,
+          target.rig.update(gaitDt, target.position, target.heading, standsAt, target.speed ?? 0,
             target.rig.model.dino ? dinoFooting : footing, cityAim ? { position: cityAim.point, altitude: cityAim.altitude }
               : target.battle ? target.battle.aim : { position: here, altitude: carAlt + (mech ? 4 : 1) }, { boost: target.boost ?? 0, up: 0, night, breathing });
           mechSlideDust(target.rig, here, carAlt, dt, now, target.boost ?? 0);

@@ -226,6 +226,18 @@ export class Ground {
       }
       return;
     }
+    // the dinosaur stepping onto a house and off it again: the body rides up and down with
+    // its soles in a moment, not at once (it snapped up a storey and dropped back, and the
+    // camera, following it, made the whole street jump)
+    if (giant && lift == null && Math.abs(ground - this.game.altitude) <= giant.step + 1) {
+      const before = this.game.altitude;
+      this.game.altitude += (ground - this.game.altitude) * (1 - Math.exp(-dt * 5));
+      this.climb = (this.game.altitude - before) / Math.max(dt, 1e-3);
+      this.game.modelPitch = settle(this.game.modelPitch, this.wheelTargets.pitch);
+      this.game.modelRoll = settle(this.game.modelRoll, this.wheelTargets.roll);
+      this.wasOnRamp = false;
+      return;
+    }
     // the ground falls away faster than gravity can pull the car down: it flies
     const predicted = this.game.altitude + this.climb * dt - 0.5 * GRAVITY * dt * dt;
     const smallTrackDrop = tank && !this.wasOnRamp && this.game.altitude - ground <= tank.step + 0.35;

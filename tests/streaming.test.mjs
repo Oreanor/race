@@ -617,8 +617,11 @@ test('the dinosaur lands on a narrow roof under the edge of one sole', () => {
   assert.equal(game.altitude, 16);
   vehicle.position = offsetPosition(here, 0, 20);
   ground.plantWheels(1 / 60, 220);
-  assert.equal(ground.airborne, true);
-  assert.ok(game.altitude < 16);
+  // a storey or five down is a step, not a fall: the body comes down with it, smoothly
+  assert.equal(ground.airborne, false);
+  assert.ok(game.altitude < 16 && game.altitude > 14);
+  for (let i = 0; i < 120; i++) ground.plantWheels(1 / 60, 240 + i * 17);
+  assert.ok(game.altitude < 0.1);
 });
 
 test('the giant dinosaur takes full strides and keeps its weighted foot on the ground while turning', () => {
@@ -656,8 +659,8 @@ test('the giant dinosaur takes full strides and keeps its weighted foot on the g
     });
   }
   assert.equal(DINO_CHASSIS.speed * 3.6, 72.8);
-  assert.ok(straightStrides.length >= 5 && straightStrides.every(stride => stride >= 25.5 * DINO_GROWTH && stride <= 27 * DINO_GROWTH),
-    `full strides should be about 36 metres, got ${straightStrides.join(', ')}`);
+  assert.ok(straightStrides.length >= 5 && straightStrides.every(stride => stride >= 25.5 * DINO_GROWTH && stride <= 29 * DINO_GROWTH),
+    `full strides should be 36–40 metres, got ${straightStrides.join(', ')}`);
   assert.ok(straightFootfalls.slice(1).every((frame, i) => frame - straightFootfalls[i] <= 56));
   assert.ok(largestSlip < 0.07 && supportChecks >= 1170, `foot drifted ${largestSlip} m at frame ${slipFrame}`);
 });
