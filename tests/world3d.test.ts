@@ -440,3 +440,33 @@ test('a world mesh culling sphere sits on its drawn ground and follows relief on
   liftSphere(geometry, 1);
   covers(1);
 });
+
+test('parks and landuse at the river lie on the bank as drawn, not under it', async () => {
+  const { buildWorldTile } = await import('../src/world3d/tiles/worldTile.ts');
+  const raw = pbf.buffer.slice(pbf.byteOffset, pbf.byteOffset + pbf.byteLength) as ArrayBuffer;
+  const dem = new Float32Array(256 * 256);
+  for (let j = 0; j < 256; j++) for (let i = 0; i < 256; i++) dem[j * 256 + i] = 40 + i * 0.05 + Math.sin(j * 0.3) * 2;
+  const grid = 32, n = grid + 1, cs = tileSpan(14) / grid;
+  const g = buildWorldTile(raw, tile, { dem, chunks: 4, inset: 0, grid, region: 'Portugal' }).ground;
+  const dryAt = (x: number, z: number) => {
+    const u = Math.min(grid, Math.max(0, x / cs)), v = Math.min(grid, Math.max(0, z / cs));
+    const i = Math.min(grid - 1, Math.floor(u)), j = Math.min(grid - 1, Math.floor(v));
+    const fu = u - i, fv = v - j, D = g.driveHeights;
+    const ha = D[j * n + i], hb = D[j * n + i + 1], hc = D[(j + 1) * n + i], hd = D[(j + 1) * n + i + 1];
+    return { cell: [i, j], h: fu + fv <= 1 ? ha + (hb - ha) * fu + (hc - ha) * fv : hd + (hc - hd) * (1 - fu) + (hb - hd) * (1 - fv) };
+  };
+  const wet = (i: number, j: number) => !Number.isNaN(g.waterLevel[j * n + i]);
+  let checked = 0, sunk = 0;
+  for (const layer of g.layers) {
+    for (let v = 0; v < layer.ground.length; v++) {
+      const x = layer.positions[v * 3], z = layer.positions[v * 3 + 2];
+      const { cell: [i, j], h } = dryAt(x, z);
+      const corners = [wet(i, j), wet(i + 1, j), wet(i, j + 1), wet(i + 1, j + 1)];
+      if (corners.every(c => c) || corners.every(c => !c)) continue; // not a shore cell
+      checked++;
+      if (layer.ground[v] < h - 0.01) sunk++;
+    }
+  }
+  assert.ok(checked > 0, 'the fixture has overlays at the shore');
+  assert.equal(sunk, 0, `${sunk} of ${checked} shore overlay vertices under the bank`);
+});

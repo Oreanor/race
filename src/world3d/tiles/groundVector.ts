@@ -564,6 +564,16 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     return upper ? hd + (hc - hd) * (1 - u) + (hb - hd) * (1 - v) : ha + (hb - ha) * u + (hc - ha) * v;
   };
 
+  /**
+   * An overlay piece (park, landuse, airfield) laid on the ground as drawn. In a shore
+   * cell the land is drawn on driveHeights (see below), not on H: the piece is cut along
+   * the shore the same way, its land side follows that land and its water side is left
+   * out, else it sinks under the bank in a saw of triangles.
+   */
+  let overlay = (piece: Pt[], ci: number, cj: number, upper: boolean, emit: (points: [number, number, number][]) => void) => {
+    emit(piece.map((p) => [p[0], p[1], plane(p, ci, cj, upper)]));
+  };
+
   // ---- shore cells: each terrain triangle split along the shore lines in it -----
   // Every piece then lies wholly on land or wholly in the water: land keeps the
   // terrain, the water side is held just under the surface, and where the bank
@@ -614,6 +624,19 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       const ha = dry[cj * n + ci], hb = dry[cj * n + ci + 1], hc = dry[(cj + 1) * n + ci], hd = dry[(cj + 1) * n + ci + 1];
       return upper ? hd + (hc - hd) * (1 - u) + (hb - hd) * (1 - v) : ha + (hb - ha) * u + (hc - ha) * v;
     };
+    const flat = overlay;
+    overlay = (piece, ci, cj, upper, emit) => {
+      const segments = shoreCells.get(cj * grid + ci);
+      if (!segments) return flat(piece, ci, cj, upper, emit);
+      let pieces: Pt[][] = [piece];
+      for (const segment of segments) pieces = split(pieces, segment);
+      for (const part of pieces) {
+        let cx = 0, cz = 0;
+        for (const p of part) { cx += p[0]; cz += p[1]; }
+        if (Number.isFinite(level(cx / part.length, cz / part.length))) continue;
+        emit(part.map((p) => [p[0], p[1], dryPlane(p, ci, cj, upper)]));
+      }
+    };
     for (const [key, segments] of shoreCells) {
       const ci = key % grid, cj = Math.floor(key / grid), x0 = ci * cs, z0 = cj * cs;
       // the two triangles of the cell, wound as in the grid index above
@@ -658,7 +681,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       const color = landColor(name, String(props.class ?? ''), String(props.subclass ?? ''));
       if (!color) continue;
       const rgb = hex(color);
-      drape(rings, (piece, ci, cj, upper) => b.polygon(piece.map((p) => [p[0], p[1], plane(p, ci, cj, upper)]), rgb));
+      drape(rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb)));
     }
     layers.push(b.done());
   }
@@ -670,7 +693,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     for (const cls of ['aerodrome', 'apron']) {
       const rgb = hex(aerowayColor(cls)!);
       for (const field of fields) if (field.cls === cls) {
-        drape(field.rings, (piece, ci, cj, upper) => b.polygon(piece.map((p) => [p[0], p[1], plane(p, ci, cj, upper)]), rgb));
+        drape(field.rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb)));
       }
     }
     const layer = vt.layers.aeroway;
@@ -689,7 +712,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
             // a little past each end, so the pieces of a bent strip overlap at the joints
             const ux = (bx - ax) / len, uz = (bz - az) / len, ox = -uz * half, oz = ux * half, ex = ux * half * 0.5, ez = uz * half * 0.5;
             const quad: Pt[] = [[ax - ex + ox, az - ez + oz], [bx + ex + ox, bz + ez + oz], [bx + ex - ox, bz + ez - oz], [ax - ex - ox, az - ez - oz]];
-            drape([quad], (piece, ci, cj, upper) => b.polygon(piece.map((p) => [p[0], p[1], plane(p, ci, cj, upper)]), rgb));
+            drape([quad], (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb)));
           }
         }
       }

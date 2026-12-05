@@ -37,6 +37,13 @@ function distanceSquared(point: Point, a: Point, b: Point) {
   return (point[0] - a[0] - t * dx) ** 2 + (point[1] - a[1] - t * dy) ** 2;
 }
 
+/** Inside the outer ring and in none of the holes (no copy of the rings: this runs per probe). */
+function insideSolid(point: Point, rings: Polygon) {
+  if (!inside(point, rings[0] ?? [])) return false;
+  for (let i = 1; i < rings.length; i++) if (inside(point, rings[i])) return false;
+  return true;
+}
+
 export function polygonPenetrationDepth(point: Point, radius: number, polygon: Polygon) {
   let nearestSquared = Infinity;
   for (const ring of polygon) {
@@ -46,15 +53,13 @@ export function polygonPenetrationDepth(point: Point, radius: number, polygon: P
   }
   if (!Number.isFinite(nearestSquared)) return 0;
 
-  const insideSolid = inside(point, polygon[0] ?? [])
-    && !polygon.slice(1).some(ring => inside(point, ring));
   const distance = Math.sqrt(nearestSquared);
-  if (insideSolid) return radius + distance;
+  if (insideSolid(point, polygon)) return radius + distance;
   return distance < radius ? radius - distance : 0;
 }
 
 export function circleHitsPolygon(point: Point, radius: number, polygon: Polygon) {
-  if (inside(point, polygon[0] ?? []) && !polygon.slice(1).some(ring => inside(point, ring))) return true;
+  if (insideSolid(point, polygon)) return true;
   for (const ring of polygon) {
     for (let i = 0; i < ring.length; i++) {
       if (distanceSquared(point, ring[i], ring[(i + 1) % ring.length]) <= radius * radius) return true;
@@ -96,6 +101,11 @@ export class BuildingCollisions {
     return out;
   }
 
+  private localXZ(at: { x: number; z: number }) {
+    const [x, z] = this.local([at.x, at.z]);
+    return { x, z };
+  }
+
   local(position: Position): Point {
     return [
       (position[0] - this.origin[0]) * METERS_PER_DEGREE * this.cos,
@@ -131,8 +141,8 @@ export class BuildingCollisions {
           eaves: building.roof.eaves,
           peak: building.roof.peak,
           half: building.roof.half,
-          ridgeA: { x: this.local([building.roof.ridgeA.x, building.roof.ridgeA.z])[0], z: this.local([building.roof.ridgeA.x, building.roof.ridgeA.z])[1] },
-          ridgeB: { x: this.local([building.roof.ridgeB.x, building.roof.ridgeB.z])[0], z: this.local([building.roof.ridgeB.x, building.roof.ridgeB.z])[1] },
+          ridgeA: this.localXZ(building.roof.ridgeA),
+          ridgeB: this.localXZ(building.roof.ridgeB),
         }
         : { eaves: building.roof.eaves, peak: building.roof.peak, half: 0, ridgeA: null, ridgeB: null };
       return {
@@ -169,7 +179,7 @@ export class BuildingCollisions {
       const [x0, y0, x1, y1] = polygon.bounds;
       if (point[0] + radius < x0 || point[0] - radius > x1 || point[1] + radius < y0 || point[1] - radius > y1) continue;
       if (polygon.crest + polygon.roof.eaves > ceiling) continue;
-      const covered = inside(point, polygon.rings[0] ?? []) && !polygon.rings.slice(1).some(ring => inside(point, ring));
+      const covered = insideSolid(point, polygon.rings);
       let contact = covered ? point : null;
       if (!contact && radius > 0) {
         let nearest = radius * radius;
@@ -216,7 +226,7 @@ export class BuildingCollisions {
       for (const polygon of this.near(point, 0)) {
         const [x0, y0, x1, y1] = polygon.bounds;
         if (point[0] < x0 || point[0] > x1 || point[1] < y0 || point[1] > y1) continue;
-        if (inside(point, polygon.rings[0] ?? []) && !polygon.rings.slice(1).some(ring => inside(point, ring))) return true;
+        if (insideSolid(point, polygon.rings)) return true;
       }
     }
     return false;
@@ -381,8 +391,7 @@ export class BuildingCollisions {
         nx /= length;
         ny /= length;
       }
-      const solid = inside(point, polygon.rings[0] ?? [])
-        && !polygon.rings.slice(1).some(hole => inside(point, hole));
+      const solid = insideSolid(point, polygon.rings);
       if (solid || inside([closest[0] + nx * 0.35, closest[1] + ny * 0.35], polygon.rings[0] ?? [])) {
         nx = -nx;
         ny = -ny;
