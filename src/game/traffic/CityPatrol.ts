@@ -1,6 +1,6 @@
 import { eastNorth, metersBetween } from '../meters.ts';
 import { Spider, LIZARD_ID, SPIDER_ID, SPIDER_WALL_STANDOFF, type LizardWallGrip } from '../Spider.ts';
-import { BATTLE_TANK_ID, DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ID, DRAGON_SCALE, DRAGON_SPEED, DRAGON_STEP_HEIGHT, TANK_ID, trackedOf, WORM_ID, WORM_RADIUS, WORM_SPEED, WORM_TURN_RATE } from '../mech/MechSpec.ts';
+import { BATTLE_TANK_ID, DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ARRIVAL_STEPS, DRAGON_EMERGE, DRAGON_ID, DRAGON_SCALE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_EVERY_MS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_TICK_MS, DRAGON_SPEED, DRAGON_STEP_HEIGHT, TANK_ID, trackedOf, WORM_ID, WORM_RADIUS, WORM_SPEED, WORM_TURN_RATE } from '../mech/MechSpec.ts';
 import { WORM_PEEK_S } from '../mech/Worm.ts';
 import { DinoFootContacts } from '../mech/DinoFootContacts.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
@@ -11,6 +11,8 @@ export type CityShot = { point: Position; altitude: number; seq: number; victim?
 /** `arrival`: how far a dragon is through its drop out of the portal (0…1); `portal`: where the portal hangs. */
 export type CityPose = { altitude: number; pitch: number; shot?: CityShot; grip?: LizardWallGrip; web?: Pick<CityShot, 'point' | 'altitude'>;
   arrival?: number; portal?: { position: Position; altitude: number };
+  /** a dragon turning its fire spiral: a count of them (each new one starts the fireballs over) */
+  spiral?: { seq: number };
   /** a worm's burrowing: under the ground, a count of its dives and surfacings, how far it is up out of a hole (0…1) and a count of those */
   worm?: { under: boolean; seq: number; peek: number; peekSeq: number } };
 /** A boss worm: how long it crawls before it bores down, how long it may hunt under the ground, and how long it stays up spitting (ms). */
@@ -19,10 +21,19 @@ const WORM_HUNT_MS = 11000;
 const WORM_SPIT_MS = 4600;
 /** it comes up half way this close to what it hunts (m) */
 const WORM_STRIKE_RANGE = 40;
-/** Of a dragon's drop: the portal opens until this share of DRAGON_ARRIVAL_MS, the dragon lands at DRAGON_LANDS. */
-export const DRAGON_PORTAL_OPEN = 0.17;
-export const DRAGON_LANDS = 0.8;
+/** Of a dragon's arrival (shares of DRAGON_ARRIVAL_MS): the portal starts to tear open, is wide open,
+ * the dragon starts down, the portal shuts (from, to), the dragon lands. */
+export const DRAGON_PORTAL_FROM = DRAGON_ARRIVAL_STEPS.portal / DRAGON_ARRIVAL_MS;
+export const DRAGON_PORTAL_OPEN = DRAGON_ARRIVAL_STEPS.open / DRAGON_ARRIVAL_MS;
+export const DRAGON_FALL_FROM = DRAGON_ARRIVAL_STEPS.fall / DRAGON_ARRIVAL_MS;
+export const DRAGON_PORTAL_SHUT = [DRAGON_ARRIVAL_STEPS.shut / DRAGON_ARRIVAL_MS, DRAGON_ARRIVAL_STEPS.shut2 / DRAGON_ARRIVAL_MS] as const;
+export const DRAGON_LANDS = DRAGON_ARRIVAL_STEPS.lands / DRAGON_ARRIVAL_MS;
+/** A fireball of a dragon's fire spiral, as the game flies it: from where, which way (unit ENU). */
+export type SpiralBall = { position: Position; altitude: number; dir: { e: number; n: number; u: number } };
 export type CityThreat = { id: string; position: Position; altitude: number; player?: boolean };
+/** A unit sent in on the player's side (the army against the dragon): it goes for its enemies from this far
+ * (m), fires from `reach`, closes no nearer than `standoff`, and fires every `fireMs`. */
+export type CityAlly = { hunt: number; reach: number; standoff: number; fireMs: number };
 type Wall = { point: Position; altitude: number; normal: readonly [number, number, number] };
 export type CityWorld = {
   ground: (p: Position, altitude: number) => number | null;
@@ -53,16 +64,28 @@ export class CityPatrol {
   /** a mech worm: it crawls the streets at a steady pace and spits fireballs */
   private worm: boolean;
   private arrival: { start: number; ground: number; height: number } | null = null;
+  /** the fire spiral: turning now (from which heading, when it began, when its next round goes), and when it may next */
+  private spin: { start: number; heading: number; next: number } | null = null;
+  private spinAt = Infinity;
+  /** just down out of its portal: roaring on the spot till then */
+  private roarUntil = 0;
+  /** a dragon with nobody to fight goes off across the city: where it is headed, how long it has not got on, how many legs so far */
+  private roam: Position | null = null;
+  private roamStuck = 0;
+  private roamSeq = 0;
+  /** it was striding on (not turning on the spot) last step */
+  private roamPush = false;
   /** the worm: crawling about, hunting under the ground, or up half way out of a hole, spitting */
   private burrow = { mode: 'crawl' as 'crawl' | 'under' | 'peek', until: 0, seq: 0, peek: 0, peekSeq: 0, side: 0 };
 
-  constructor(private bot: TrafficBot, altitude: number, private invasion = false, drop?: { start: number; height: number }) {
+  constructor(private bot: TrafficBot, altitude: number, private invasion = false, drop?: { start: number; height: number },
+    private ally: CityAlly | null = null) {
     this.pose = { altitude, pitch: 0 };
     this.dragon = bot.car.id === DRAGON_ID;
     this.worm = bot.car.id === WORM_ID;
     if (drop) {
       this.arrival = { start: drop.start, ground: altitude, height: drop.height };
-      this.pose = { altitude: altitude + drop.height, pitch: 0, arrival: 0, portal: { position: [...bot.position], altitude: altitude + drop.height } };
+      this.pose = { altitude: altitude + drop.height + DRAGON_EMERGE, pitch: 0, arrival: 0, portal: { position: [...bot.position], altitude: altitude + drop.height } };
     }
     this.spider = bot.car.id === SPIDER_ID || bot.car.id === LIZARD_ID ? new Spider() : null;
     this.feet = bot.car.id === DINO_ID ? new DinoFootContacts() : null;
@@ -143,6 +166,42 @@ export class CityPatrol {
     return b.mode !== 'crawl';
   }
 
+  /**
+   * Nobody to fight: it does not stand about. A car in reach of its fire it goes after and burns; else it
+   * strides off across the city to somewhere new (burning what it passes), and on from there, turning
+   * away whenever it cannot get on.
+   */
+  private dragonRoams(dt: number, world: CityWorld, civilians: readonly CityThreat[]) {
+    const body = this.bot.controller;
+    const here = body.position;
+    let prey: CityThreat | undefined;
+    let nearest = 420;
+    for (const car of civilians) {
+      const d = metersBetween(here, car.position);
+      if (d > 12 * DRAGON_SCALE && d < nearest) { prey = car; nearest = d; }
+    }
+    if (prey) return this.keysToward(prey.position, 14 * DRAGON_SCALE);
+    // not getting on (a wall too high, the edge of what is loaded): somewhere else
+    this.roamStuck = this.roamPush && Math.abs(body.speed) < 1 ? this.roamStuck + dt : 0;
+    if (!this.roam || metersBetween(here, this.roam) < 80 || this.roamStuck > 3) {
+      this.roamStuck = 0;
+      this.roam = null;
+      for (let attempt = 0; attempt < 8 && !this.roam; attempt++) {
+        const k = ++this.roamSeq;
+        // a fresh way each leg, mostly onward, now and then right about
+        const spread = ((Math.sin((this.bot.routeSeed + k) * 12.9898) * 43758.5453) % 1 + 1) % 1;
+        const turn = attempt < 5 ? (spread - 0.5) * 2.6 : Math.PI + (spread - 0.5) * 1.4;
+        const distance = 450 + spread * 400;
+        const p = ahead(here, body.heading + turn, distance);
+        if (world.ground(p, this.pose.altitude) != null) this.roam = p;
+      }
+      this.roam ??= ahead(here, body.heading + Math.PI, 300);
+    }
+    const keys = this.keysToward(this.roam, 30);
+    this.roamPush = keys.has('KeyW');
+    return keys;
+  }
+
   private findWall(world: CityWorld, height: number, range: number) {
     const { position, heading } = this.bot.controller;
     for (const turn of [0, -0.55, 0.55, -1.08, 1.08]) {
@@ -157,17 +216,53 @@ export class CityPatrol {
     const { bot, spider, feet, dragon, worm } = this;
     const body = bot.controller;
     const before = body.position;
-    // out of the portal: it opens, the dragon comes down through it on beating wings, straight down,
-    // easing off as it nears the ground, and lands on all fours; nothing else meanwhile
+    // out of the portal: it opens, the dragon sinks out of it upright on slow beats of its wings,
+    // straight down, easing off as it nears the ground, and lands on all fours; nothing else meanwhile
     if (this.arrival) {
       const { start, ground, height } = this.arrival;
       const t = Math.max(0, (now - start) / DRAGON_ARRIVAL_MS);
-      const fall = unit((t - DRAGON_PORTAL_OPEN) / (DRAGON_LANDS - DRAGON_PORTAL_OPEN));
-      this.pose.altitude = ground + height * (1 - fall * fall * (3 - 2 * fall));
+      // a slow start out of the hole, then an even sink, braked to a stop at the ground
+      const fall = unit((t - DRAGON_FALL_FROM) / (DRAGON_LANDS - DRAGON_FALL_FROM));
+      // from over the portal (hidden above it), out through it and down to the street
+      this.pose.altitude = ground + (height + DRAGON_EMERGE) * (1 - fall * fall * (3 - 2 * fall));
       this.pose.arrival = Math.min(1, t);
       body.speed = 0;
-      if (t >= 1) { this.arrival = null; this.pose.portal = undefined; this.fireAt = now + 1200; }
+      if (t >= 1) { this.arrival = null; this.pose.portal = undefined; this.fireAt = now + 3000; this.spinAt = now + 9000; this.roarUntil = now + 1800; }
       return {};
+    }
+    // landed, it stands its ground and roars (reared up) before it goes about the city
+    if (now < this.roarUntil) { body.speed = 0; return {}; }
+    // the fire spiral: now and then, with something to aim it at, it stops and turns a whole circle on the
+    // spot, all three heads spitting fireballs out round it
+    if (dragon && !this.spin && now >= this.spinAt) {
+      const player = this.invasion ? threat('player') : undefined;
+      const near = (player && metersBetween(before, player.position) < 700) || enemies.some(e => metersBetween(before, e.position) < 600);
+      if (near) {
+        this.spin = { start: now, heading: body.heading, next: now + DRAGON_SPIRAL_LEAD_MS };
+        this.pose.spiral = { seq: (this.pose.spiral?.seq ?? 0) + 1 };
+        this.spinAt = now + DRAGON_SPIRAL_EVERY_MS + bot.routeSeed % 8000;
+      } else this.spinAt = now + 2000;
+    }
+    if (this.spin) {
+      const spin = this.spin;
+      const turned = (at: number) => spin.heading + Math.PI * 2 * Math.min(1, (at - spin.start) / DRAGON_SPIRAL_MS);
+      body.speed = 0;
+      body.heading = bot.heading = turned(now);
+      const spiral: SpiralBall[] = [];
+      while (spin.next <= now && spin.next < spin.start + DRAGON_SPIRAL_MS) {
+        const heading = turned(spin.next);
+        spin.next += DRAGON_SPIRAL_TICK_MS;
+        // the mouths, about: well out ahead of the chest and high up (the drawn ones throw the same way)
+        [-1, 0, 1].forEach((side, i) => {
+          const angle = heading - side * DRAGON_SPIRAL_SPLAY, dip = DRAGON_SPIRAL_DIP[i];
+          const mouth = offsetPosition(before, Math.sin(heading) * 12 * DRAGON_SCALE + Math.cos(heading) * side * 2 * DRAGON_SCALE,
+            Math.cos(heading) * 12 * DRAGON_SCALE - Math.sin(heading) * side * 2 * DRAGON_SCALE);
+          spiral.push({ position: mouth, altitude: this.pose.altitude + 8 * DRAGON_SCALE,
+            dir: { e: Math.sin(angle) * Math.cos(dip), n: Math.cos(angle) * Math.cos(dip), u: Math.sin(dip) } });
+        });
+      }
+      if (now - spin.start >= DRAGON_SPIRAL_MS) this.spin = null;
+      return { spiral };
     }
     const giant = feet != null || dragon || worm;
     const raider = isCityRaider(bot.car.id);
@@ -214,7 +309,7 @@ export class CityPatrol {
     }
     let enemy = retaliation;
     if (!enemy) {
-      let distance = dragon ? 420 : this.invasion ? 215 : 160;
+      let distance = this.ally?.hunt ?? (dragon ? 420 : this.invasion ? 215 : 160);
       for (const target of enemies) {
         const d = metersBetween(before, target.position);
         if (d < distance) { enemy = target; distance = d; }
@@ -228,7 +323,7 @@ export class CityPatrol {
     if (enemy && now >= this.routeSightAt) {
       this.routeSightAt = now + 320;
       const range = metersBetween(before, enemy.position);
-      this.clearRoute = range < 130 && !world.wall(before, enemy.position, this.pose.altitude + 0.8);
+      this.clearRoute = range < (this.ally?.reach ?? 130) && !world.wall(before, enemy.position, this.pose.altitude + 0.8);
       if (!this.clearRoute && (!bot.goal || metersBetween(bot.goal, enemy.position) > 30)) {
         bot.goal = enemy.position;
         bot.routeIndex = bot.route.length;
@@ -252,8 +347,11 @@ export class CityPatrol {
         keys = new Set(['KeyS']);
       }
     } else if (spider && now < this.retreatUntil) keys = new Set(['KeyS']);
-    else keys = enemy && (dragon || this.clearRoute) && metersBetween(before, enemy.position) < (dragon ? 600 : 115)
-      ? this.keysToward(enemy.position, dragon ? 9 * DRAGON_SCALE : worm ? 45 : 19) : trafficBotKeys(bot, network);
+    // the dragon steps over the houses: it goes straight for whoever it fights, however far
+    else if (dragon && enemy) keys = this.keysToward(enemy.position, 9 * DRAGON_SCALE);
+    else if (dragon) keys = this.dragonRoams(dt, world, civilians);
+    else keys = enemy && this.clearRoute && metersBetween(before, enemy.position) < (this.ally?.reach ?? 115)
+      ? this.keysToward(enemy.position, worm ? 45 : this.ally?.standoff ?? 19) : trafficBotKeys(bot, network);
 
     if (spider) {
       const previousAltitude = this.pose.altitude;
@@ -302,7 +400,7 @@ export class CityPatrol {
     // the worm spits only above the ground: crawling, or (faster) up half way out of a hole
     const spitting = this.burrow.mode === 'peek' && this.burrow.peek > 0.85;
     if (now >= this.fireAt && !(worm && burrowing && !spitting)) {
-      this.fireAt = now + (dragon ? 700 : worm ? spitting ? 420 : 950 : feet ? 490 : this.invasion ? 550 + bot.routeSeed % 180 : 850);
+      this.fireAt = now + (this.ally ? this.ally.fireMs + bot.routeSeed % 200 : dragon ? 700 : worm ? spitting ? 420 : 950 : feet ? 490 : this.invasion ? 550 + bot.routeSeed % 180 : 850);
       const muzzle = this.pose.altitude + (dragon ? 9 * DRAGON_SCALE : worm ? spitting ? 20 : WORM_RADIUS : feet ? 26 * DINO_GROWTH : 2.1);
       let civilian: CityThreat | undefined;
       let civilianRange = dragon ? 300 : feet || worm ? 180 : 92;
@@ -316,7 +414,7 @@ export class CityPatrol {
       const nearbyPlayer = !enemy && raider && now >= this.nextWarningAt ? threat('player') : undefined;
       const priority = enemy ?? (nearbyPlayer && metersBetween(body.position, nearbyPlayer.position) < 37 ? nearbyPlayer : undefined);
       const priorityRange = priority ? metersBetween(body.position, priority.position) : Infinity;
-      const reach = dragon ? 330 : feet || worm ? 210 : 130;
+      const reach = this.ally?.reach ?? (dragon ? 330 : feet || worm ? 210 : 130);
       const cover = priority && priorityRange < reach && !dragon ? world.wall(body.position, priority.position, muzzle, priority.altitude) : null;
       const mark = priority && priorityRange < reach && (!cover || metersBetween(cover.point, priority.position) < 2)
         ? priority : civilian;

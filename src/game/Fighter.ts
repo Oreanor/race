@@ -16,6 +16,8 @@ const STRICT_TOUCHDOWNS = false;
 const TAP_WINDOW_MS = 330;
 const TURN = 2 * Math.PI;
 const LOOP_RATE = 2.35;
+/** the S-S reversal's half loop is a little tighter than the W-W loop at the same speed */
+const REVERSAL_TIGHTEN = 0.8;
 export type FighterTapKey = 'KeyA' | 'KeyD' | 'KeyS' | 'KeyW';
 type Maneuver =
   | { kind: 'roll'; side: number; angle: number; goal: number; rate: number; repeatFor: number; bank: number }
@@ -41,6 +43,8 @@ export class Fighter {
   pitch = 0;
   roll = 0;
   climb = 0;
+  /** Shot down: nose over, spinning, until the ground. */
+  falling = false;
   private ground: number | null = null;
   private liftOff = 0;
   private loopExitSpeed: number | null = null;
@@ -49,7 +53,10 @@ export class Fighter {
 
   heightAboveGround(altitude: number) { return Math.max(0, altitude - (this.ground ?? altitude)); }
   get looping() { return this.maneuver?.kind === 'loop'; }
-  get evadesProjectiles() { return this.airborne && this.maneuver != null; }
+  /** a loop or a reversal under way (not a roll): the guns are quiet */
+  get turningOver() { return this.maneuver?.kind === 'loop' || this.maneuver?.kind === 'reversal'; }
+  /** a barrel roll (A-A, D-D) slips what is fired at it; a loop or a reversal does not */
+  get evadesProjectiles() { return this.airborne && this.maneuver?.kind === 'roll'; }
 
   tap(key: FighterTapKey, at: number) {
     if (!this.airborne) return;
@@ -89,7 +96,7 @@ export class Fighter {
       const rate = active.rate ?? (before < Math.PI ? LOOP_RATE : 5.2);
       const next = before + dt * rate;
       const angle = active.angle = next >= finish - 1e-9 ? finish : next;
-      const speedRadius = loop ? body.speed / rate : Math.min(body.speed / LOOP_RATE, 72);
+      const speedRadius = loop ? body.speed / rate : Math.min(body.speed / LOOP_RATE, 72) * REVERSAL_TIGHTEN;
       active.radius ??= Math.max(0, Math.min(speedRadius, (ground + FIGHTER_CEILING - altitude) / (1 + Math.cos(before))));
       if (loop || angle < Math.PI) {
         this.pitch = angle;
@@ -131,6 +138,12 @@ export class Fighter {
     this.ground = null;
     this.loopExitSpeed = null;
     this.lastTap = this.maneuver = null;
+    this.falling = false;
+  }
+
+  fall() {
+    this.falling = true;
+    this.maneuver = null;
   }
 
   step(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>,
@@ -195,7 +208,10 @@ export class Fighter {
     const headroom = clamp((limit - altitude) / 35, 0, 1);
     const pitchCommand = stall ? -0.24 : this.liftOff > 0 ? Math.max(0.11, cursor.y * 0.52) : cursor.y * 0.52;
     const pitch = pitchCommand > 0 ? pitchCommand * headroom : pitchCommand;
-    if (!maneuver) {
+    if (this.falling) {
+      this.pitch = approach(this.pitch, -0.95, dt, 1.1);
+      this.roll += 2.6 * dt;
+    } else if (!maneuver) {
       this.pitch = approach(this.pitch, pitch, dt, 3.2);
       this.roll = approach(this.roll, clamp(yaw * 0.73, -0.83, 0.83), dt, 4.5);
     }
@@ -212,7 +228,7 @@ export class Fighter {
     if (surface && nextAltitude <= ground) {
       const speedOK = body.speed >= LANDING_MIN && body.speed <= LANDING_MAX;
       const sink = (altitude - nextAltitude + ground - fromGround) / dt;
-      const landed = !surface.water && (!STRICT_TOUCHDOWNS || (speedOK && sink <= LANDING_SINK));
+      const landed = !this.falling && !surface.water && (!STRICT_TOUCHDOWNS || (speedOK && sink <= LANDING_SINK));
       if (landed && !STRICT_TOUCHDOWNS) body.speed = Math.min(body.speed, LANDING_MAX);
       this.reset();
       return { altitude: ground, event: landed ? 'landing' : 'crash' };

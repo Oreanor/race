@@ -29,7 +29,7 @@ import { mountTimeMachineJets, updateTimeMachineJets } from './vehicleLayer/time
 
 import type { Pose } from '@/game/VehiclePose';
 import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
-import { DRAGON_LANDS, DRAGON_PORTAL_OPEN, isCityRaider } from '@/game/traffic/CityPatrol';
+import { DRAGON_FALL_FROM, DRAGON_LANDS, DRAGON_PORTAL_FROM, DRAGON_PORTAL_OPEN, DRAGON_PORTAL_SHUT, isCityRaider } from '@/game/traffic/CityPatrol';
 import { hasWalkerHull, walkerHitRay, walkerHullDistance } from '@/game/WalkerHitbox';
 import { carStepRise, fallingVehicle, tankWreckRise } from '../game/groundSupport.ts';
 import { t } from '@/i18n';
@@ -61,7 +61,7 @@ import { buildTank } from './mech/tankModel.ts';
 import { buildBattleTank } from './mech/battleTankModel.ts';
 import { BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_STEP_HEIGHT, TANK_ID, trackedOf } from '@/game/mech/MechSpec';
 import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_FLAME_SPREAD, DRAGON_FIREBALL_MS, DRAGON_FIREBALL_RANGE, DRAGON_FIREBALL_SCALE, DRAGON_FIREBALL_SPEED,
-  DRAGON_FIREBALL_SPREAD, DRAGON_FLAME_RANGE, DRAGON_ID, DRAGON_LENGTH, DRAGON_SCALE, DRAGON_STEP_HEIGHT, DRAGON_TAIL_DAMAGE,
+  DRAGON_ARRIVAL_MS, DRAGON_SPIRAL_DAMAGE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_RANGE, DRAGON_SPIRAL_SCALE, DRAGON_SPIRAL_SPEED, DRAGON_SPIRAL_TICK_MS, DRAGON_FIREBALL_SPREAD, DRAGON_FLAME_RANGE, DRAGON_ID, DRAGON_LENGTH, DRAGON_SCALE, DRAGON_STEP_HEIGHT, DRAGON_TAIL_DAMAGE,
   WORM_BURST_DAMAGE, WORM_BURST_RADIUS, WORM_FIREBALL_MS, WORM_FIREBALL_RANGE, WORM_FIREBALL_SCALE, WORM_FIREBALL_SPEED, WORM_ID, WORM_RADIUS, WORM_SLAM_DAMAGE, WORM_SLAM_RADIUS } from '@/game/mech/MechSpec';
 import type { CityShot } from '@/game/traffic/CityPatrol';
 import { MechRig } from './mech/MechRig.ts';
@@ -142,6 +142,10 @@ type TargetState = TargetVehicle & {
   crushed?: boolean;
   lastCityShot?: number;
   cityBreathUntil?: number;
+  /** a city dragon's fire spiral: which one, when its next round and its end are due (this frame's clock) */
+  spiralSeq?: number;
+  spiralNext?: number;
+  spiralEnd?: number;
   /** a dragon has come down out of its portal (its landing shook the ground) */
   dragonLanded?: boolean;
   battleBreath?: CityShot;
@@ -237,6 +241,8 @@ const LIZARD_ROCKETS: ShouldersPart = { id: 'lizard-rockets', name: 'Lizard rock
 const LIZARD_FIREBALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'lizard-fireball', damage: 85, blast: 3.5 };
 /** The dragon's fireball, spat from the air: a house-sized ball of fire that bursts on what it meets. */
 const DRAGON_FIREBALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'dragon-fireball', damage: 1800, blast: 70 };
+/** the fire spiral's fireballs: many, smaller, each a lighter blow */
+const DRAGON_SPIRAL_BALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'dragon-fireball', damage: DRAGON_SPIRAL_DAMAGE, blast: 40 };
 /** The worm's fireball, spat from its jaws: smaller than the dragon's, bigger than the lizard's. */
 const WORM_FIREBALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'worm-fireball', damage: 650, blast: 20 };
 
@@ -1766,7 +1772,10 @@ export function vehicleLayer(
   }
 
   /** `eyes`: the dinosaur's eye lasers; `roof`: the battle tank's roof machine gun (both on RMB). */
+  /** the jet in a loop or a reversal (W-W, S-S): it holds its fire till it is out of it */
+  let holdFire = false;
   function fire(now: number, dt: number, heading: number, here: Position, eyes = false, roof = false) {
+    if (holdFire) return;
     const roofGun = roof ? mech?.model.roofGun : undefined;
     if (roof && !roofGun) return;
     const weapon = eyes ? 'laser' : roof ? 'mg' : mech?.model.build.arms.weapon;
@@ -2292,20 +2301,32 @@ export function vehicleLayer(
   const DRAGON_FLAME_FLARE = 0.18;
   /** Each of the three jets does this much a tick to whatever it swallows. */
   const DRAGON_FLAME_DAMAGE = 120;
-  const DRAGON_PORTAL_RADIUS = 0.55 * DRAGON_LENGTH;
+  const DRAGON_PORTAL_RADIUS = 0.75 * DRAGON_LENGTH;
+  /** the portal's edge glow spreads this far out (share of its radius) */
+  const RIM_SPAN = 1.5;
   let dragonDownAt = -Infinity;
   /** on the wing (fireballs, not bites and breath), and when the held button spits the next three */
   let dragonAir = false;
   let dragonVolleyAt = -Infinity;
   let dragonRoared = false;
+  /** the fire spiral: when it began, when the next fireballs go, how many rounds so far */
+  let dragonSpiralAt = -Infinity;
+  let dragonSpiralNext = 0;
+  let dragonSpiralRound = 0;
   let dragonLanded = true;
   let dragonBreathTick = 0;
   let dragonBiteDone = true;
   const dragonTailStruck = new Set<string>();
   let dragonTailTip: ShotPoint | null = null;
   let dragonTailDustAt = 0;
-  const portals = new Map<string, { group: THREE.Group; rings: THREE.Mesh[]; disc: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial> }>();
-  let portalTexture: THREE.CanvasTexture | null = null;
+  type Portal = { group: THREE.Group; hole: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
+    vortex: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>[];
+    halo: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>; rim: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>; sparks: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial> };
+  const portals = new Map<string, Portal>();
+  let portalTextures: { vortex: THREE.CanvasTexture; glow: THREE.CanvasTexture; rim: THREE.CanvasTexture; spark: THREE.CanvasTexture; hole: THREE.CanvasTexture } | null = null;
+  /** a dragon coming out of its portal: nothing of it above the portal is drawn (one plane per dragon, on all its materials) */
+  const portalClips = new Map<string, THREE.Plane>();
+  const portalFace = new THREE.Vector3();
 
   /** Whatever is near `point` (ENU from us) within `reach` (plus its own size): targets and other players. */
   /** How fast the dragon's tail sends what it kills flying (m/s across, up) and how hard it comes down. */
@@ -2391,7 +2412,60 @@ export function vehicleLayer(
     shotHandler('fireball');
   }
 
+  /** One round of a fire spiral: from each mouth a fireball out along the way that head faces, dipping toward the ground. */
+  function spiralRound(model: DragonModel, rig: SpiderRig, from: Position, base: number, heading: number, now: number,
+    launcher: Rockets, here: Position, carAlt: number) {
+    model.heads.forEach((head, i) => {
+      const mouth = rig.partEnu(head.mouth, heading);
+      const angle = heading - head.side * DRAGON_SPIRAL_SPLAY;
+      const dip = DRAGON_SPIRAL_DIP[i % DRAGON_SPIRAL_DIP.length];
+      const flat = Math.cos(dip);
+      const dir = { e: Math.sin(angle) * flat, n: Math.cos(angle) * flat, u: Math.sin(dip) };
+      launcher.launchFireball(offsetPosition(from, mouth.e, mouth.n), base + mouth.u, dir, now, DRAGON_SPIRAL_BALL,
+        { scale: DRAGON_SPIRAL_SCALE, range: DRAGON_SPIRAL_RANGE, speed: DRAGON_SPIRAL_SPEED });
+      const at = eastNorth(here, from);
+      const origin = { e: at.east + mouth.e, n: at.north + mouth.n, u: base + mouth.u - carAlt };
+      fx.altitude = carAlt;
+      fx.flameJet(here, origin, { e: origin.e + dir.e * 30, n: origin.n + dir.n * 30, u: origin.u + dir.u * 30 }, now, 0.06, 120, 1.2, 3);
+    });
+  }
+
+  /** The city's dragon turning its fire spiral (the game times it and counts the hits; this draws the fireballs as it goes). */
+  function cityDragonSpiral(target: TargetState, here: Position, carAlt: number, now: number) {
+    const spiral = target.city?.spiral;
+    const model = target.spiderRig?.model as DragonModel | undefined;
+    if (!spiral || !target.spiderRig || !model?.dragon) return;
+    if (target.spiralSeq !== spiral.seq) {
+      target.spiralSeq = spiral.seq;
+      target.spiralNext = now + DRAGON_SPIRAL_LEAD_MS;
+      target.spiralEnd = now + DRAGON_SPIRAL_MS;
+      if (metersBetween(here, target.position) < 2500) shotHandler('roar');
+    }
+    const end = target.spiralEnd ?? 0;
+    while (now >= (target.spiralNext ?? Infinity) && target.spiralNext! < end) {
+      target.spiralNext! += DRAGON_SPIRAL_TICK_MS;
+      spiralRound(model, target.spiderRig, target.position, target.altitude ?? carAlt, target.heading, now, cityRockets, here, carAlt);
+      shotHandler('fireball', target.position);
+    }
+  }
+
+  /** The fire spiral, a round at a time. */
+  function dragonSpiral(model: DragonModel, rig: SpiderRig, now: number, here: Position, heading: number, carAlt: number) {
+    const spinning = now - dragonSpiralAt < DRAGON_SPIRAL_MS;
+    model.breathe(spinning);
+    if (!spinning || now < dragonSpiralNext) return spinning;
+    dragonSpiralNext = Math.max(now, dragonSpiralNext + DRAGON_SPIRAL_TICK_MS);
+    spiralRound(model, rig, here, carAlt, heading, now, rockets, here, carAlt);
+    // the spit's sound every few rounds, not every one
+    if (dragonSpiralRound++ % 3 === 0) shotHandler('fireball');
+    return true;
+  }
+
   function updateDragon(model: DragonModel, rig: SpiderRig, dt: number, now: number, here: Position, heading: number, carAlt: number) {
+    if (now - dragonSpiralAt < DRAGON_SPIRAL_MS + 200) {
+      dragonSpiral(model, rig, now, here, heading, carAlt);
+      return;
+    }
     if (dragonAir) {
       // on the wing: a press spits three fireballs, a hold keeps spitting
       model.breathe(false);
@@ -2596,59 +2670,215 @@ export function vehicleLayer(
           u: (target.altitude ?? carAlt) - carAlt }, 14, now, map.surfaceAt(target.position));
       }
       if (metersBetween(here, target.position) < 1500) stompHandler(1);
+      // down: up on its hind legs, one great roar over the city
+      const beast = target.spiderRig?.model as DragonModel | undefined;
+      if (beast?.dragon) beast.rearUp();
+      if (metersBetween(here, target.position) < 4000) shotHandler('roar');
     }
     let entry = portals.get(target.id);
-    if (!portal || arrival == null) {
-      if (entry) {
+    if (!portal || arrival == null) clipAtPortal(target, null);
+    if (!portal || arrival == null || arrival < DRAGON_PORTAL_FROM) {
+      if (entry && (!portal || arrival == null)) {
         scene.remove(entry.group);
-        entry.group.traverse(part => { if (part instanceof THREE.Mesh) part.geometry.dispose(); });
+        entry.group.traverse(part => {
+          if (part instanceof THREE.Mesh || part instanceof THREE.Points) { part.geometry.dispose(); (part.material as THREE.Material).dispose(); }
+        });
         portals.delete(target.id);
       }
+      if (entry) entry.group.visible = false;
       return;
     }
-    if (!entry) {
-      const glow = (r: number, g: number, b: number, opacity = 1) => new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b),
-        transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
-      portalTexture ??= (() => {
-        const canvas = document.createElement('canvas');
-        canvas.width = canvas.height = 128;
-        const g = canvas.getContext('2d')!;
-        const fill = g.createRadialGradient(64, 64, 4, 64, 64, 64);
-        fill.addColorStop(0, 'rgba(255,240,220,1)');
-        fill.addColorStop(0.35, 'rgba(255,140,60,0.75)');
-        fill.addColorStop(0.75, 'rgba(150,40,200,0.45)');
-        fill.addColorStop(1, 'rgba(60,0,90,0)');
-        g.fillStyle = fill;
-        g.fillRect(0, 0, 128, 128);
-        return new THREE.CanvasTexture(canvas);
-      })();
-      const group = new THREE.Group();
-      const rings = [
-        new THREE.Mesh(new THREE.TorusGeometry(1, 0.045, 8, 72), glow(3.2, 1.3, 0.35)),
-        new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.02, 6, 72, Math.PI * 1.5), glow(1.6, 0.5, 2.4)),
-        new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.015, 6, 72, Math.PI * 1.2), glow(2.4, 0.9, 0.3, 0.8)),
-      ];
-      const disc = new THREE.Mesh(new THREE.CircleGeometry(1, 48),
-        new THREE.MeshBasicMaterial({ map: portalTexture, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false }));
-      for (const part of [...rings, disc]) { part.rotation.x = -Math.PI / 2; part.renderOrder = 11; part.frustumCulled = false; group.add(part); }
-      scene.add(group);
-      entry = { group, rings, disc };
-      portals.set(target.id, entry);
-    }
-    // opens, holds while the dragon drops through it, closes after
-    const close = 1 - THREE.MathUtils.smoothstep(arrival, DRAGON_LANDS - 0.1, 1);
-    // it tears open as a slit first, then pulls wide; tipped toward the player, a hole in the sky
-    const across = THREE.MathUtils.smoothstep(arrival, 0, DRAGON_PORTAL_OPEN * 0.45);
-    const wide = THREE.MathUtils.smoothstep(arrival, DRAGON_PORTAL_OPEN * 0.3, DRAGON_PORTAL_OPEN * 0.85);
+    if (!entry) entry = makePortal(target.id);
+    entry.group.visible = true;
+    // the music plays alone a while; then a point of light flares, tears into a slit, pulls wide into a
+    // ring with a flash; it hangs there while the dragon sinks out of it, and shuts once it is clear
+    const open = THREE.MathUtils.smoothstep(arrival, DRAGON_PORTAL_FROM, DRAGON_PORTAL_OPEN);
+    const close = 1 - THREE.MathUtils.smoothstep(arrival, DRAGON_PORTAL_SHUT[0], DRAGON_PORTAL_SHUT[1]);
+    const spark = THREE.MathUtils.smoothstep(open, 0, 0.25) * (1 - THREE.MathUtils.smoothstep(open, 0.3, 0.6));
+    const across = THREE.MathUtils.smoothstep(open, 0.15, 0.5);
+    const wide = THREE.MathUtils.smoothstep(open, 0.45, 0.95);
+    // the flash as it snaps fully open, dying away over a couple of seconds
+    const sinceOpen = (arrival - DRAGON_PORTAL_OPEN) * DRAGON_ARRIVAL_MS / 1000;
+    const flash = open < 0.85 ? 0 : sinceOpen < 0 ? THREE.MathUtils.smoothstep(open, 0.85, 1) : Math.exp(-sinceOpen * 1.6);
     const size = DRAGON_PORTAL_RADIUS * close;
     entry.group.position.copy(scenePoint(here, portal.position, heading, portal.altitude - carAlt));
-    entry.group.scale.set(size * Math.max(0.02, across), size, size * Math.max(0.02, 0.04 + 0.96 * wide));
-    entry.group.rotation.set(0.7, Math.atan2(-entry.group.position.x, -entry.group.position.z), 0, 'YXZ');
-    entry.rings[0].rotation.z = now * 0.0006;
-    entry.rings[1].rotation.z = -now * 0.0011;
-    entry.rings[2].rotation.z = now * 0.0016;
-    entry.disc.rotation.z = now * 0.0004;
-    entry.disc.material.opacity = 0.55 + 0.25 * Math.sin(now * 0.006);
+    entry.group.scale.set(size * Math.max(0.015, across), size, size * Math.max(0.015, 0.03 + 0.97 * wide));
+    // its underside turned to the player (the far edge lower): we look up into a hole in the sky, and what
+    // comes down out of it comes toward us, in front of it (tipped the other way, its top faces us and the
+    // dragon sinks away behind the disc)
+    entry.group.rotation.set(-0.7, Math.atan2(-entry.group.position.x, -entry.group.position.z), 0, 'YXZ');
+    // the dragon is drawn only on our side of the hole: it comes out of the middle of it toward us
+    clipAtPortal(target, arrival < DRAGON_PORTAL_SHUT[1] ? entry.group : null);
+    // it spins up as it opens and keeps turning, the layers against each other
+    const spin = now * 0.001 * (0.6 + 1.4 * (1 - wide));
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.004);
+    entry.hole.material.opacity = 0.9 * wide;
+    entry.vortex[0].rotation.z = spin * 0.9;
+    entry.vortex[1].rotation.z = -spin * 1.5;
+    entry.vortex[0].material.opacity = (0.75 + 0.2 * pulse) * Math.max(wide, spark * 0.5) + flash * 0.25;
+    entry.vortex[1].material.opacity = (0.45 + 0.2 * (1 - pulse)) * wide;
+    entry.rim.material.opacity = Math.min(1, (0.8 + 0.2 * pulse) * across + 0.5 * flash);
+    entry.rim.rotation.z = spin * 0.3;
+    // the glow round it: the first spark of light, then a soft bloom that breathes, the flash on top
+    entry.halo.scale.setScalar(Math.max(0.35, 2.1 + 0.25 * pulse + 1.4 * flash) * (spark > wide ? 0.35 + 0.65 * across : 1));
+    entry.halo.material.opacity = Math.min(1, 0.55 * wide + 0.9 * spark + 0.9 * flash);
+    entry.sparks.rotation.y = -spin * 0.7;
+    entry.sparks.material.opacity = wide * (0.7 + 0.3 * Math.sin(now * 0.013));
+    entry.sparks.material.size = 3.2 + 2.5 * flash;
+  }
+
+  /** Hide whatever of a dragon is still behind the portal's disc (from the player), or (null) show all of it again. */
+  function clipAtPortal(target: TargetState, portal: THREE.Object3D | null) {
+    let plane = portalClips.get(target.id);
+    if (portal == null) {
+      if (!plane) return;
+      portalClips.delete(target.id);
+      target.root.traverse(part => {
+        if (!(part instanceof THREE.Mesh)) return;
+        for (const material of Array.isArray(part.material) ? part.material : [part.material]) {
+          if (material.clippingPlanes?.includes(plane!)) material.clippingPlanes = null;
+        }
+      });
+      return;
+    }
+    if (!plane) {
+      plane = new THREE.Plane();
+      portalClips.set(target.id, plane);
+      const planes = [plane];
+      target.root.traverse(part => {
+        if (!(part instanceof THREE.Mesh)) return;
+        for (const material of Array.isArray(part.material) ? part.material : [part.material]) material.clippingPlanes = planes;
+      });
+    }
+    // the disc's face (its layers lie flat in the group: up is its normal), turned to the player (the scene's
+    // origin); kept: what is on our side of it. Clipping planes are in world space, and fused into the world
+    // map this scene has a placement of its own (last frame's: a jet's stride, against a 300 m portal)
+    portalFace.set(0, 1, 0).applyQuaternion(portal.quaternion);
+    if (portalFace.dot(portal.position) > 0) portalFace.negate();
+    plane.setFromNormalAndCoplanarPoint(portalFace, portal.position).applyMatrix4(scene.matrixWorld);
+  }
+
+  /** A dragon's portal: a dark hole, two swirling layers of fire over it, a soft glowing rim with threads of light, sparks. */
+  function makePortal(id: string): Portal {
+    portalTextures ??= (() => {
+      const canvas = (size: number, draw: (g: CanvasRenderingContext2D) => void) => {
+        const c = document.createElement('canvas');
+        c.width = c.height = size;
+        draw(c.getContext('2d')!);
+        const texture = new THREE.CanvasTexture(c);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        return texture;
+      };
+      const vortex = canvas(256, g => {
+        g.translate(128, 128);
+        // dark and smoky in the middle, a hot rim of fire round the edge
+        const fill = g.createRadialGradient(0, 0, 0, 0, 0, 128);
+        fill.addColorStop(0, 'rgba(30,15,10,0)');
+        fill.addColorStop(0.45, 'rgba(90,40,20,0.15)');
+        fill.addColorStop(0.72, 'rgba(255,110,40,0.6)');
+        fill.addColorStop(0.88, 'rgba(255,190,110,0.9)');
+        fill.addColorStop(1, 'rgba(255,120,40,0)');
+        g.fillStyle = fill;
+        g.beginPath();
+        g.arc(0, 0, 128, 0, Math.PI * 2);
+        g.fill();
+        // arms of fire spiralling in off the rim, thinning and fading toward the middle
+        g.globalCompositeOperation = 'lighter';
+        g.lineCap = 'round';
+        for (let arm = 0; arm < 7; arm++) {
+          let last: [number, number] | null = null;
+          for (let k = 0; k <= 60; k++) {
+            const t = k / 60, r = 120 * (1 - 0.85 * t), angle = arm * Math.PI * 2 / 7 + t * 4.4;
+            const p: [number, number] = [Math.cos(angle) * r, Math.sin(angle) * r];
+            if (last) {
+              g.strokeStyle = `rgba(255,${Math.round(190 - 100 * t)},${Math.round(90 - 60 * t)},${(0.8 * (1 - t)).toFixed(3)})`;
+              g.lineWidth = 1 + 9 * (1 - t);
+              g.beginPath();
+              g.moveTo(last[0], last[1]);
+              g.lineTo(p[0], p[1]);
+              g.stroke();
+            }
+            last = p;
+          }
+        }
+      });
+      const glow = canvas(128, g => {
+        const fill = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+        fill.addColorStop(0, 'rgba(255,170,90,0.8)');
+        fill.addColorStop(0.3, 'rgba(255,110,50,0.35)');
+        fill.addColorStop(0.6, 'rgba(200,70,30,0.12)');
+        fill.addColorStop(1, 'rgba(120,30,10,0)');
+        g.fillStyle = fill;
+        g.fillRect(0, 0, 128, 128);
+      });
+      // a soft band of light round the edge (on a disc RIM_SPAN times the portal's size): no hard line
+      const rim = canvas(256, g => {
+        const fill = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+        const at = 1 / RIM_SPAN;
+        fill.addColorStop(0, 'rgba(255,120,60,0)');
+        fill.addColorStop(at * 0.7, 'rgba(255,110,60,0)');
+        fill.addColorStop(at * 0.88, 'rgba(255,130,60,0.35)');
+        fill.addColorStop(at, 'rgba(255,205,140,0.95)');
+        fill.addColorStop(at * 1.12, 'rgba(255,120,50,0.4)');
+        fill.addColorStop(at * 1.3, 'rgba(200,80,30,0.12)');
+        fill.addColorStop(1, 'rgba(120,40,10,0)');
+        g.fillStyle = fill;
+        g.fillRect(0, 0, 256, 256);
+      });
+      const spark = canvas(32, g => {
+        const fill = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+        fill.addColorStop(0, 'rgba(255,255,240,1)');
+        fill.addColorStop(0.35, 'rgba(255,170,90,0.8)');
+        fill.addColorStop(1, 'rgba(255,90,30,0)');
+        g.fillStyle = fill;
+        g.fillRect(0, 0, 32, 32);
+      });
+      // the hole: dark right across, fading out before the vortex's edge, no rim of its own
+      const hole = canvas(128, g => {
+        const fill = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+        fill.addColorStop(0, 'rgba(255,255,255,1)');
+        fill.addColorStop(0.7, 'rgba(255,255,255,0.95)');
+        fill.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = fill;
+        g.fillRect(0, 0, 128, 128);
+      });
+      return { vortex, glow, rim, spark, hole };
+    })();
+    const additive = (params: THREE.MeshBasicMaterialParameters) => new THREE.MeshBasicMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false, ...params });
+    const flat = <T extends THREE.Object3D>(part: T, order: number) => {
+      part.rotation.x = -Math.PI / 2;
+      part.renderOrder = order;
+      part.frustumCulled = false;
+      return part;
+    };
+    const group = new THREE.Group();
+    // the hole itself: nearly black, a little warm, in front of the sky
+    const hole = flat(new THREE.Mesh(new THREE.CircleGeometry(0.92, 64), new THREE.MeshBasicMaterial({
+      color: '#0d0907', alphaMap: portalTextures.hole, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, fog: false })), 10);
+    const vortex = [
+      flat(new THREE.Mesh(new THREE.CircleGeometry(1, 64), additive({ map: portalTextures.vortex, color: new THREE.Color(1.2, 1, 0.9) })), 11),
+      flat(new THREE.Mesh(new THREE.CircleGeometry(0.82, 64), additive({ map: portalTextures.vortex, color: new THREE.Color(0.8, 0.5, 0.35) })), 11),
+    ];
+    const rim = flat(new THREE.Mesh(new THREE.CircleGeometry(RIM_SPAN, 64), additive({ map: portalTextures.rim, color: new THREE.Color(1.5, 1.1, 1), opacity: 0 })), 11);
+    const halo = flat(new THREE.Mesh(new THREE.CircleGeometry(1, 48), additive({ map: portalTextures.glow, opacity: 0 })), 9);
+    // embers whirling round the rim, a little in and out of it
+    const count = 140, positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2, r = 0.95 + Math.random() * 0.35;
+      positions.set([Math.cos(angle) * r, (Math.random() - 0.5) * 0.25, Math.sin(angle) * r], i * 3);
+    }
+    const sparkGeometry = new THREE.BufferGeometry();
+    sparkGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const sparks = new THREE.Points(sparkGeometry, new THREE.PointsMaterial({ map: portalTextures.spark, color: new THREE.Color(2.6, 1.5, 0.8),
+      size: 3.2, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
+    sparks.renderOrder = 12;
+    sparks.frustumCulled = false;
+    group.add(halo, hole, ...vortex, rim, sparks);
+    scene.add(group);
+    const entry: Portal = { group, hole, vortex, halo, rim, sparks };
+    portals.set(id, entry);
+    return entry;
   }
 
   /** A dragon of the city's: three jets from its mouths for a breath, a lunge of one head for a bite. */
@@ -2726,10 +2956,12 @@ export function vehicleLayer(
       target.cityBreathUntil = now + 450;
       if ((target.city?.worm?.peek ?? 0) > 0.5) {
         cityRockets.lobFireball(from, fromAlt, { position: shot.point, altitude: shot.altitude }, now, WORM_FIREBALL, { scale: WORM_FIREBALL_SCALE * 0.8 });
+        shotHandler('fireball', from);
         return;
       }
       cityRockets.launchFireball(from, fromAlt, { e: to.east / length, n: to.north / length, u: (shot.altitude - fromAlt) / length }, now,
         WORM_FIREBALL, { scale: WORM_FIREBALL_SCALE * 0.8, range: Math.max(200, length + 40), speed: WORM_FIREBALL_SPEED * 0.8 });
+      shotHandler('fireball', from);
       return;
     }
     const muzzle = target.rig?.model.mgMuzzles[0];
@@ -2763,6 +2995,7 @@ export function vehicleLayer(
     }
     if (id === LIZARD_ID) {
       cityRockets.launchFireball(from, fromAlt, { e: offset.east / length, n: offset.north / length, u: (shot.altitude - fromAlt) / length }, now, LIZARD_FIREBALL);
+      shotHandler('fireball', from);
       return;
     }
     const probe = offsetPosition(shot.point, offset.east / length * 0.8, offset.north / length * 0.8);
@@ -3152,6 +3385,8 @@ export function vehicleLayer(
 
   function stepJetSalvo(now: number, here: Position, heading: number, carAlt: number) {
     if (!jetSalvo || now < jetSalvo.at) return;
+    // a salvo still waiting when a loop starts does not go
+    if (holdFire) { jetSalvo = null; return; }
     const { count, sight } = jetSalvo;
     jetSalvo = null;
     const target = { position: sight.ground, altitude: sight.altitude ?? carAlt, wall: sight.wall };
@@ -3176,7 +3411,7 @@ export function vehicleLayer(
   function fireSalvo(all = false) {
     const now = performance.now();
     if (currentCar.id === FIGHTER_ID) {
-      if (!aim || now < jetReload || jetSalvo?.count === 4) return false;
+      if (!aim || holdFire || now < jetReload || jetSalvo?.count === 4) return false;
       jetSalvo = { at: now + (all ? 0 : ROCKET_DOUBLE_CLICK_MS), count: all ? 4 : 1, sight: aim };
       return true;
     }
@@ -3623,6 +3858,7 @@ export function vehicleLayer(
       const altitude = aim.altitude ?? map.groundAt(aim.ground) ?? height();
       return { position: [...aim.ground] as Position, altitude, wall: Boolean(aim.wall) };
     },
+    setHoldFire(on) { holdFire = on; },
     setFiring(value) {
       // the dragon: a click bites, a hold breathes fire
       if (dragon && value && !firing) { dragonDownAt = performance.now(); dragonVolleyAt = dragonDownAt; }
@@ -3753,6 +3989,7 @@ export function vehicleLayer(
         const dir = { e: Math.sin(target.heading), n: Math.cos(target.heading), u: Math.sin(target.fighter.pitch) };
         enemyRockets.launch(offsetPosition(target.position, at.e, at.n), target.fighter.altitude + at.u,
           dir, { position, altitude }, now, FIGHTER_ROCKETS, 0, true);
+        shotHandler('launch', target.position);
         return true;
       }
       const rig = target?.rig;
@@ -3766,9 +4003,16 @@ export function vehicleLayer(
     set onEnemyRocketHit(handler: (damage: number) => void) { enemyRocketHitHandler = handler; },
     get onRemoteHit() { return remoteHitHandler; },
     set onRemoteHit(handler: (id: string) => boolean) { remoteHitHandler = handler; },
-    explodePlayer() {
+    explodePlayer(size = 1) {
       const here = vehicle.position;
       const now = performance.now();
+      if (size < 1) {
+        // the burning trail of a falling wreck
+        fx.altitude = height();
+        fx.explosion(here, { e: Math.random() * 2 - 1, n: Math.random() * 2 - 1, u: 0.6 }, size, now, false, false);
+        playerFlashUntil = Math.max(playerFlashUntil, now + 200);
+        return;
+      }
       if (currentCar.id === DINO_ID && mech || spider) {
         const id = `player-wreck-${++playerWreckSerial}`;
         addTarget({ id, car: currentCar, driver: '', position: [...here], heading: vehicle.heading });
@@ -3785,9 +4029,11 @@ export function vehicleLayer(
         }
       }
       fx.altitude = height();
-      fx.explosion(here, { e: 0, n: 0, u: 0.9 }, 1.1, now, true);
-      fx.explosion(here, { e: 0.8, n: -0.6, u: 1.2 }, 0.8, now + 140, false);
-      playerFlashUntil = Math.max(playerFlashUntil, now + 600);
+      fx.explosion(here, { e: 0, n: 0, u: 0.9 }, 2.2 * size, now, true);
+      fx.explosion(here, { e: 1.4, n: -1, u: 1.6 }, 1.5 * size, now + 160, true, false);
+      fx.explosion(here, { e: -1.2, n: 1.1, u: 1.2 }, 1.3 * size, now + 380, false);
+      fx.explosion(here, { e: 0.3, n: 0.6, u: 2.2 }, 1.1 * size, now + 650, false);
+      playerFlashUntil = Math.max(playerFlashUntil, now + 1400);
     },
     plungeSplash() {
       const here = vehicle.position;
@@ -3825,6 +4071,16 @@ export function vehicleLayer(
       dragon.rearUp();
       return true;
     },
+    dragonSpiral() {
+      const now = performance.now();
+      if (!dragon || dragonAir || dragon.rearState() || dragon.tailState() || now - dragonSpiralAt < DRAGON_SPIRAL_MS) return false;
+      dragonSpiralAt = now;
+      // a beat to draw breath (and the roar), then the fireballs
+      dragonSpiralNext = now + DRAGON_SPIRAL_LEAD_MS;
+      dragonSpiralRound = 0;
+      shotHandler('roar');
+      return true;
+    },
     dragonShake: () => {
       const rear = dragon?.rearState();
       return rear ? Math.min(1, rear.height * 1.4) * (0.6 + 0.4 * Math.abs(Math.sin(performance.now() / 90))) : 0;
@@ -3858,7 +4114,8 @@ export function vehicleLayer(
         fx.muzzle(here, from, dir, now);
         fx.tracer(here, from, to, now);
       }
-      if (kind === 'rocket' && hit) fx.explosion(here, to, 1.45, now, true);
+      if (kind === 'rocket') shotHandler('launch', unit.position);
+      if (kind === 'rocket' && hit) { fx.explosion(here, to, 1.45, now, true); shotHandler('rocket', offsetPosition(here, to.e, to.n)); }
       else if (hit) fx.impact(here, to, dir, now);
     },
     mechLamps: () => spider?.headlights(vehicle.heading) ?? mech?.lamps(vehicle.heading) ?? null,
@@ -4030,6 +4287,7 @@ export function vehicleLayer(
       position: target.position,
       altitude: target.ufo?.altitude ?? target.fighter?.altitude ?? target.altitude ?? undefined,
       team: target.battle?.team,
+      arriving: target.city?.arrival != null && target.city.arrival < DRAGON_LANDS,
     })),
     cityCivilianTargets,
     strikeUfo,
@@ -4118,6 +4376,8 @@ export function vehicleLayer(
       if (!fused) {
         renderer = new THREE.WebGLRenderer({ canvas: nextMap.getCanvas(), context: gl as WebGL2RenderingContext, antialias: true });
         renderer.autoClear = false;
+        // a dragon coming out of its portal is cut off at it
+        renderer.localClippingEnabled = true;
       }
       loadPlayerCar(currentCar, true);
     },
@@ -4389,6 +4649,7 @@ export function vehicleLayer(
             }
             const p = eastNorth(here, point);
             fx.explosion(here, { e: p.east, n: p.north, u: altitude - carAlt }, 2.8, now, false);
+            shotHandler('rocket', point);
           },
         }, fx);
       }
@@ -4718,17 +4979,21 @@ export function vehicleLayer(
           const size = SILHOUETTE_SIZE[target.car.id] ?? 1.5;
           // a dragon still dropping out of its portal hangs its legs
           const falling = target.city?.arrival != null && target.city.arrival < DRAGON_LANDS;
+          // …and before it starts down it is not there at all: only the music, then the portal
+          const unborn = target.car.id === DRAGON_ID && target.city?.arrival != null && target.city.arrival < DRAGON_FALL_FROM;
+          target.root.visible = !unborn;
           const beast = target.spiderRig.model as Partial<DragonModel>;
           beast.breathe?.(now < (target.cityBreathUntil ?? 0));
-          // down out of the portal on beating wings, legs hanging; landed, it folds them and stands on all fours
-          if (target.car.id === DRAGON_ID) beast.fly?.(falling, 0, falling);
+          // down out of the portal upright on slow wingbeats, legs hanging, the heads looking about;
+          // landed, it tips forward onto all fours
+          if (target.car.id === DRAGON_ID) { beast.fly?.(falling, 0, falling); beast.descend?.(falling); }
           target.spiderRig.update(dt, target.position, target.heading, targetAltitude,
             target.city?.pitch ?? 0, wallWalkerFooting(target.car.id),
             target.city?.shot ? { position: target.city.shot.point, altitude: target.city.shot.altitude } : target.battle?.aim ?? null,
             target.city ? { airborne: falling, crouch: 0, wallGrip: target.city.grip } : undefined);
-          if (Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layLizardShadow(target.shadow, target.spiderRig.model.root, target.position,
+          if (!unborn && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layLizardShadow(target.shadow, target.spiderRig.model.root, target.position,
             targetAltitude, target.heading, 0, offset, heading - target.heading, size);
-          if (target.car.id === DRAGON_ID) dragonArrival(target, here, heading, carAlt, now);
+          if (target.car.id === DRAGON_ID) { dragonArrival(target, here, heading, carAlt, now); cityDragonSpiral(target, here, carAlt, now); }
         }
         if (target.wormRig && !held) liveWorm(target, target.wormRig, target.city?.worm, 0, dt, now, here, carAlt);
         if (target.rig && !held) {

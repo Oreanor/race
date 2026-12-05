@@ -40,7 +40,7 @@ export const POLICE_GIVE_UP_MS = 1500;
 /** how close to a mission marker the offer opens (m) */
 export const MISSION_PICKUP_M = 6;
 /** How close a flying mission marker counts, in metres. */
-export const MISSION_AIR_REACH_M = 10;
+export const MISSION_AIR_REACH_M = 20;
 /** missions on the map at once: one of each kind */
 export const MISSION_COUNT = 4;
 

@@ -112,6 +112,30 @@ export const DRAGON_FLY_MAX = 650 / 3.6;
 /** Rearing up on the hind legs and roaring (RMB held this long): how long from rising to back on all fours. */
 export const DRAGON_REAR_MS = 3800;
 export const DRAGON_REAR_HOLD_MS = 1000;
+/** What RMB held does on the ground (X picks): rear up and roar, or the fire spiral. */
+export const DRAGON_SPECIALS = ['rear', 'spiral'] as const;
+export type DragonSpecial = typeof DRAGON_SPECIALS[number];
+/**
+ * The fire spiral: it turns a whole circle on the spot while all three heads spit fireballs, one each
+ * every DRAGON_SPIRAL_TICK_MS: three arms of a spiral wave rolling out round it, as in a bullet hell.
+ * How long the turn takes, the fireballs' size, speed and reach, and how hard each one hits.
+ */
+export const DRAGON_SPIRAL_MS = 2600;
+export const DRAGON_SPIRAL_TICK_MS = 70;
+export const DRAGON_SPIRAL_SCALE = 22;
+export const DRAGON_SPIRAL_SPEED = 150;
+export const DRAGON_SPIRAL_RANGE = 900;
+export const DRAGON_SPIRAL_DAMAGE = 700;
+/** the first fireballs go this long after the spiral begins (a breath and a roar) */
+export const DRAGON_SPIRAL_LEAD_MS = 180;
+/** each head's fireballs dip a little differently (heads left, middle, right): three rings of bursts */
+export const DRAGON_SPIRAL_DIP = [-0.2, -0.16, -0.24] as const;
+/** the outer heads spit this far off straight ahead (rad): the three arms close up into one dense wave */
+export const DRAGON_SPIRAL_SPLAY = 0.45;
+/** The city's dragon turns its spiral on you and the army too: how often (ms, a little more), and what a
+ * fireball of it takes off whoever it hits or bursts by. */
+export const DRAGON_SPIRAL_EVERY_MS = 20000;
+export const DRAGON_SPIRAL_HIT = 300;
 /** In the air LMB spits fireballs, three at a time: how big, how fast, how far, how often held. */
 export const DRAGON_FIREBALL_SCALE = 40;
 export const DRAGON_FIREBALL_SPEED = 260;
@@ -133,9 +157,18 @@ export const DRAGON_BITE_MS = 520;
 export const DRAGON_TAIL_MS = 650;
 export const DRAGON_TAIL_DAMAGE = 3500;
 export const DRAGON_TAIL_REACH = 17 * DRAGON_SCALE;
-/** The portal it falls out of: how high over the street, how long the drop takes. */
-export const DRAGON_PORTAL_HEIGHT = 200;
-export const DRAGON_ARRIVAL_MS = 8000;
+/** The portal it falls out of: how high over the street, how long the whole arrival takes. */
+export const DRAGON_PORTAL_HEIGHT = 450;
+/** It starts down this far over the portal (hanging upright, the heads are about this high over its root):
+ * everything above the portal is not drawn, so it comes out of the hole rather than appearing whole. */
+export const DRAGON_EMERGE = 26 * DRAGON_SCALE;
+export const DRAGON_ARRIVAL_MS = 22000;
+/**
+ * The arrival, ms from the fight's start: only the music for a while; then the portal tears open;
+ * it hangs there a moment; the dragon sinks out of it on slow beats of its wings and lands; the
+ * portal shuts behind it once it is well clear.
+ */
+export const DRAGON_ARRIVAL_STEPS = { portal: 5000, open: 7500, fall: 10000, shut: 17500, shut2: 19500, lands: 20000 };
 
 /** The mech worm: fifty metres of armoured rings that crawl flat along the ground, burrow and come up again. */
 export const WORM_ID = '39';

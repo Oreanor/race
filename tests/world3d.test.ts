@@ -415,3 +415,28 @@ test('grid under a road is smoothed, slopes and tile borders are kept', async ()
   assert.equal(H[5 * n], border, 'tile border untouched');
   assert.equal(H[1 * n + 5], 2.5, 'far from the road untouched');
 });
+
+test('a world mesh culling sphere sits on its drawn ground and follows relief on and off', async () => {
+  const THREE = await import('three');
+  const { liftSphere } = await import('../src/world3d/map/cullSphere.ts');
+  // a 400 m square on ground 1600–1660 m (Denver): positions are above the ground
+  const positions = new Float32Array([0, 0, 0, 400, 30, 0, 0, 0, 400, 400, 0, 400]);
+  const ground = new Float32Array([1600, 1660, 1620, 1640]);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('aGround', new THREE.BufferAttribute(ground, 1));
+  geometry.computeBoundingSphere();
+  const covers = (exag: number) => {
+    for (let v = 0; v < 4; v++) {
+      const p = new THREE.Vector3(positions[v * 3], positions[v * 3 + 1] + ground[v] * exag, positions[v * 3 + 2]);
+      assert.ok(geometry.boundingSphere!.containsPoint(p), `vertex ${v} at exaggeration ${exag}`);
+    }
+  };
+  liftSphere(geometry, 1);
+  covers(1);
+  assert.ok(geometry.boundingSphere!.radius < 400, 'no whole-mountain padding');
+  liftSphere(geometry, 0);
+  covers(0);
+  liftSphere(geometry, 1);
+  covers(1);
+});

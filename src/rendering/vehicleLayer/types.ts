@@ -33,7 +33,9 @@ export type TargetVehicle = {
 };
 /** Another player's car (multiplayer): drawn only, never shot or hit here. Altitude in meters as drawn. */
 export type RemoteCar = { id: string; car: Car; position: Position; heading: number; altitude: number; pitch: number; roll: number; hp?: number; speed?: number; walker?: WalkerPose };
-export type TargetHealth = { id: string; driver: string; color: string; hp: number; maxHp: number; car: Car; position: Position; altitude?: number; team?: BattleTeam };
+/** `arriving`: still on its way down out of a portal (not in the fight yet, so not on the roster) */
+export type TargetHealth = { id: string; driver: string; color: string; hp: number; maxHp: number; car: Car; position: Position; altitude?: number; team?: BattleTeam;
+  arriving?: boolean };
 /** `drop`: a coin thrown out of a wreck — it flies from `from` to `position` from time `at`, bouncing */
 export type PickupVisual = { id: string; position: Position; color: string; kind?: 'ball' | 'coin' | 'cash' | 'box'; drop?: { from: Position; at: number; up?: number } };
 
@@ -73,6 +75,8 @@ export type VehicleSceneLayer = MapLayer & {
   /** what the cursor points at as the camera sees it: the first wall on its ray, else the ground */
   aimTarget: () => { position: Position; altitude: number; wall: boolean } | null;
   setFiring: (firing: boolean) => void;
+  /** the jet's loop or reversal: no guns, no rockets till it is through */
+  setHoldFire: (on: boolean) => void;
   flameIntensity: () => number;
   dinoPrimaryDown: () => void;
   dinoPrimaryUp: () => void;
@@ -98,6 +102,8 @@ export type VehicleSceneLayer = MapLayer & {
   wormHole: (out: boolean) => void;
   /** double RMB: up on the hind legs, roaring and burning */
   dragonRear: () => boolean;
+  /** RMB held with the spiral picked: a whole turn on the spot, all three heads spitting fireballs round it */
+  dragonSpiral: () => boolean;
   /** how much the dragon's rear-up shakes the ground now (0…1) */
   dragonShake: () => number;
   detonateMines: () => void;
@@ -153,7 +159,8 @@ export type VehicleSceneLayer = MapLayer & {
   /** true when the hit counts (no damage, e.g. on a player busy on a mission: no red flash) */
   onRemoteHit: (id: string) => boolean;
   /** our own car blows up (another player got us): a burst on the spot */
-  explodePlayer: () => void;
+  /** A blast on our own car; under 1 is a small burst (a falling wreck's fire trail). */
+  explodePlayer: (size?: number) => void;
   /** fell in the river: big splash at the car */
   plungeSplash: () => void;
   updateTargets: (vehicles: TargetVehicle[]) => void;

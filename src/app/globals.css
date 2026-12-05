@@ -633,6 +633,12 @@
 .intro-movie-caption.is-bottom{bottom:clamp(40px,8vh,72px);right:clamp(16px,4vw,56px)}
 .intro-movie-caption.is-bottom-left{bottom:clamp(40px,8vh,72px);left:clamp(16px,4vw,56px)}
 @keyframes intro-caption{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+/* while the stills and the track load: three dots breathing on black */
+.intro-movie-loading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;gap:10px}
+.intro-movie-loading i{width:9px;height:9px;border-radius:50%;background:#fff;opacity:.25;animation:intro-loading 1.2s ease-in-out infinite}
+.intro-movie-loading i:nth-child(2){animation-delay:.2s}
+.intro-movie-loading i:nth-child(3){animation-delay:.4s}
+@keyframes intro-loading{50%{opacity:.9}}
 .intro-movie-dots{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:7px;pointer-events:none}
 .intro-movie-dots i{width:7px;height:7px;border-radius:50%;background:#fff5;transition:background .4s}
 .intro-movie-dots i.is-on{background:#fff}

@@ -283,6 +283,8 @@ export class ThreeMap {
 
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    // a dragon coming out of its portal is cut off at it (materials without planes are unaffected)
+    this.renderer.localClippingEnabled = true;
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setClearColor(new THREE.Color(SKY));
@@ -397,6 +399,7 @@ export class ThreeMap {
   setRelief(on: boolean) {
     this.relief = on;
     this.uniforms.uExag.value = on ? 1 : 0;
+    this.world.refitSpheres(this.uniforms.uExag.value);
     this.triggerRepaint();
   }
   /** How tall heights are drawn: 1 with relief, 0 flat. */

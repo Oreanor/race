@@ -17,7 +17,7 @@ import { AMBULANCE_ID, FIRE_TRUCK_ID, isEmergencyResponse, MISSION_COLORS, POLIC
 import type { GameEngine } from './GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
+export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'fighterAirborne' | 'resetFighterNow' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
 
 /**
  * Cars against cars: who is a target, bumps and rams between them, the hunters' guns, damage
@@ -160,7 +160,8 @@ export class Combat {
 
   hudParticipants(): HudParticipant[] {
     const targetHealth = new Map((this.game.combatLayer?.targetHealth() ?? []).map(target => [target.id, target]));
-    const combatants = [...targetHealth.values()].filter(target => target.team && target.hp > 0)
+    // (a dragon joins the roster once it is down on the ground, not while it comes out of its portal)
+    const combatants = [...targetHealth.values()].filter(target => target.team && target.hp > 0 && !target.arriving)
       .sort((a, b) => Number(a.team === 'red') - Number(b.team === 'red'));
     return [
       {
@@ -352,9 +353,47 @@ export class Combat {
    * hospital or filling station, whichever is closer, with the bill for it.
    */
   wreck() {
+    if (this.death) return;
     this.game.combatLayer?.explodePlayer();
     this.game.audio.explosion(null);
     this.game.hauler.release(null);
+    this.game.vehicle.throttle = 0;
+    const falling = this.game.fighterAirborne();
+    if (!falling) this.game.vehicle.speed = 0;
+    const now = performance.now();
+    // Let the blast (and a jet's fall) play before the bill and the move.
+    this.death = { until: now + (falling ? 12000 : 2600), falling, puffAt: now + 250 };
+  }
+
+  /** Dying: the controls are dead and nothing more can hurt us. */
+  get dying() { return this.death != null; }
+  private death: { until: number; falling: boolean; puffAt: number } | null = null;
+
+  /** A falling jet hit the ground: one more blast, then the result. */
+  deathImpact() {
+    const death = this.death;
+    if (!death) return;
+    this.game.combatLayer?.explodePlayer(1.3);
+    this.game.audio.explosion(null);
+    this.game.vehicle.speed = 0;
+    death.falling = false;
+    death.until = performance.now() + 1800;
+  }
+
+  /** Every frame: the fire trail of a falling jet, then the rest of the wreck once it has been seen. */
+  updateDeath(now: number) {
+    const death = this.death;
+    if (!death) return;
+    if (death.falling && now >= death.puffAt) {
+      death.puffAt = now + 140;
+      this.game.combatLayer?.explodePlayer(0.6);
+    }
+    if (now < death.until) return;
+    this.death = null;
+    this.finishWreck();
+  }
+
+  private finishWreck() {
     const failed = this.game.board.failMission();
     this.game.playerHp = this.game.playerMaxHp;
     const drop = this.game.nearestRescue();
@@ -362,6 +401,7 @@ export class Combat {
     const fine = WRECK_COSTS[kind];
     this.game.playerMoney = Math.max(0, this.game.playerMoney - fine);
     const wreckSpot = drop ? drop.position : this.game.spawn.nearbyRoadSpot();
+    if (this.game.fighterAirborne()) this.game.resetFighterNow();
     this.game.vehicle.speed = 0;
     this.game.vehicle.throttle = 0;
     if (wreckSpot && this.game.mapLoaded) this.game.queueDrop(wreckSpot);

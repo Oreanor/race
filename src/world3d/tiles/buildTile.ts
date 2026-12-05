@@ -197,13 +197,14 @@ class ChunkBuilder {
     return this.positions.length / 3 - 1;
   }
 
-  quad(ax: number, az: number, bx: number, bz: number, y0: number, y1: number, nx: number, nz: number, rgb: Pt3, u1: number, v0: number, v1: number, glass: number, textured: boolean, g: [number, number, number, number], u0 = 0) {
+  quad(ax: number, az: number, bx: number, bz: number, y0: number, y1: number, nx: number, nz: number, rgb: Pt3, u1: number, v0: number, v1: number, glass: number, textured: boolean, g: [number, number, number, number], u0 = 0, v0b = v0) {
     const uA = textured ? u0 : SOLID_U;
     const uB = textured ? u1 : SOLID_U;
     const vA = textured ? v0 : SOLID_V;
+    const vAb = textured ? v0b : SOLID_V;
     const vB = textured ? v1 : SOLID_V;
     const i = this.vertex(ax, y0, az, nx, 0, nz, rgb, uA, vA, glass, g[0]);
-    this.vertex(bx, y0, bz, nx, 0, nz, rgb, uB, vA, glass, g[1]);
+    this.vertex(bx, y0, bz, nx, 0, nz, rgb, uB, vAb, glass, g[1]);
     this.vertex(bx, y1, bz, nx, 0, nz, rgb, uB, vB, glass, g[2]);
     this.vertex(ax, y1, az, nx, 0, nz, rgb, uA, vB, glass, g[3]);
     // triangle (A0, B1, B0) faces (dz, -dx); flip when the outward normal is opposite
@@ -897,9 +898,12 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       chunk.grid = grid ? [grid.n, grid.m, grid.step, grid.rowStep, grid.w, grid.h] : [0, 0, 0, 0, 0, 0];
       const u0 = grid ? (face.facadeOffset + face.length * t0 - grid.u0) / grid.step : 0;
       const u1 = grid ? (face.facadeOffset + face.length * t1 - grid.u0) / grid.step : 0;
-      const v0 = grid ? (y0 - grid.v0) / grid.rowStep : 0;
+      // the rows count from the drawn height (y over the ground at that corner), so on a
+      // slope they stay level: the bottom corners stand on ga and gb, the top on the crest
+      const v0 = grid ? (y0 + ga - face.crest - grid.v0) / grid.rowStep : 0;
+      const v0b = grid ? (y0 + gb - face.crest - grid.v0) / grid.rowStep : 0;
       const v1 = grid ? (wallTop - grid.v0) / grid.rowStep : 0;
-      chunk.quad(ax, az, bx, bz, y0, wallTop, face.nx, face.nz, face.wall, u1, v0, v1, face.glass, true, [ga, gb, face.crest, face.crest], u0);
+      chunk.quad(ax, az, bx, bz, y0, wallTop, face.nx, face.nz, face.wall, u1, v0, v1, face.glass, true, [ga, gb, face.crest, face.crest], u0, v0b);
       chunk.grid = [0, 0, 0, 0, 0, 0];
       // air conditioners on some walls of two floors or more: one or two boxes hung out on
       // the upper floors, never on the ground floor

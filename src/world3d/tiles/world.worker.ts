@@ -34,7 +34,10 @@ const running = new Map<number, AbortController>();
 
 async function loadDem(url: string, signal: AbortSignal): Promise<Float32Array | null> {
   const response = await fetch(url, { signal });
-  if (!response.ok) return null; // sea / no data: flat ground
+  // sea / no data: flat ground. A busy or broken server (429, 5xx) is a failure to retry,
+  // not a tile flattened to sea level until the page reloads.
+  if (response.status === 204 || response.status === 404) return null;
+  if (!response.ok) throw new Error(`DEM HTTP ${response.status}`);
   return decodeDem(await response.blob());
 }
 
@@ -55,7 +58,9 @@ const dems = new Map<string, Promise<Float32Array | null>>();
 function cachedDem(url: string) {
   let hit = dems.get(url);
   if (hit) { dems.delete(url); dems.set(url, hit); return hit; } // most recent last
-  hit = loadDem(url, new AbortController().signal).catch(() => null);
+  // a failure is not kept: the tile fails and comes back later (WorldTiles' retry)
+  const request = loadDem(url, AbortSignal.timeout(15000)).catch(error => { if (dems.get(url) === request) dems.delete(url); throw error; });
+  hit = request;
   dems.set(url, hit);
   while (dems.size > 64) dems.delete(dems.keys().next().value!);
   return hit;
@@ -102,7 +107,7 @@ scope.onmessage = async (event: MessageEvent<Request>) => {
     const [buffer, center, neighbourDems] = await Promise.all([
       cachedVector(message.vectorUrl),
       message.demUrl ? cachedDem(message.demUrl) : Promise.resolve(null),
-      Promise.all((message.demNeighbours ?? []).concat(Array(8).fill(null)).slice(0, 8).map(url => url ? cachedDem(url) : Promise.resolve(null))),
+      Promise.all((message.demNeighbours ?? []).concat(Array(8).fill(null)).slice(0, 8).map(url => url ? cachedDem(url).catch(() => null) : Promise.resolve(null))),
     ]);
     const [w, e, n, s, nw, ne, sw, se] = neighbourDems;
     const dem = center ? padDem(center, { w, e, n, s, nw, ne, sw, se }) : null;

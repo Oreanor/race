@@ -1,4 +1,5 @@
 ﻿import * as THREE from 'three';
+import { liftSphere } from './cullSphere.ts';
 import { releaseWorkerJobs } from '../tiles/workerRecovery.ts';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
@@ -666,8 +667,9 @@ export class WorldTiles {
     }
     const controller = new AbortController();
     hit = fetch(url, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) }).then((response) => {
-      if (kind === 'dem') return response.ok ? response.arrayBuffer() : null;
-      if (response.status === 204 || response.status === 404) return new ArrayBuffer(0);
+      if (kind === 'dem' && response.ok) return response.arrayBuffer();
+      if (response.status === 204 || response.status === 404) return kind === 'dem' ? null : new ArrayBuffer(0);
+      // a DEM that failed (429, 5xx) is not "no data": it is left to the worker, which retries
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response.arrayBuffer();
     });
@@ -932,6 +934,14 @@ export class WorldTiles {
     this.onTile(key);
   }
 
+  /** Relief went on or off: every world mesh's culling sphere moves with its ground. */
+  refitSpheres(exaggeration: number) {
+    this.root.traverse(object => {
+      const geometry = (object as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+      if (geometry?.userData.groundSpan) liftSphere(geometry, exaggeration);
+    });
+  }
+
   private mesh(data: MeshData, material: THREE.Material, uvs: boolean) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
@@ -940,8 +950,8 @@ export class WorldTiles {
     if (uvs && data.uvs) geometry.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
     geometry.setIndex(new THREE.BufferAttribute(data.index, 1));
     geometry.computeBoundingSphere();
-    // ground lifts with exaggeration in the vertex shader — pad for DEM, not whole-tile fog
-    if (geometry.boundingSphere) geometry.boundingSphere.radius += 180;
+    // The ground lifts in the vertex shader (aGround·uExag): the culling sphere follows it.
+    liftSphere(geometry, this.uniforms.uExag.value);
     const mesh = new THREE.Mesh(geometry, material);
     mesh.matrixAutoUpdate = false;
     return mesh;
@@ -986,12 +996,13 @@ export class WorldTiles {
     geometry.setAttribute('aWinSize', new THREE.BufferAttribute(chunk.winSize, 2));
     geometry.setAttribute('aStyle', new THREE.BufferAttribute(chunk.style, 3));
     geometry.setIndex(new THREE.BufferAttribute(chunk.index, 1));
-    // aGround*uExag lifts walls in the vertex shader (not in positions); pad for DEM.
-    // Keep pad modest so off-screen Manhattan blocks actually cull.
+    // aGround*uExag lifts walls in the vertex shader (not in positions): the sphere is
+    // raised to the chunk's ground, else a city 600 m up culls the houses by the car.
     geometry.boundingSphere = new THREE.Sphere(
       new THREE.Vector3(chunk.cx, chunk.maxHeight / 2, chunk.cz),
-      Math.hypot(chunk.radius * Math.SQRT2, chunk.maxHeight) + 120,
+      Math.hypot(chunk.radius * Math.SQRT2, chunk.maxHeight) + 20,
     );
+    liftSphere(geometry, this.uniforms.uExag.value);
     const mesh = this.lampLit(new THREE.Mesh(geometry, this.farMat), live);
     mesh.matrixAutoUpdate = false;
     mesh.visible = true;

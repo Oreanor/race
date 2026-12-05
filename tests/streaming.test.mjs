@@ -122,6 +122,81 @@ test('city patrol climbs facades and switches to the latest attacker', () => {
   assert.equal(defence.step(1 / 60, 1000, network, clear, [ally]).hit, ally);
 });
 
+test('the army comes to fight the dragon once it lands and keeps its numbers up', () => {
+  const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
+  // a street grid round the player, a couple of hundred metres apart, two kilometres across
+  const lines = [];
+  for (let k = -12; k <= 12; k++) {
+    lines.push([[origin[0] - 0.024, origin[1] + k * 0.002], [origin[0] + 0.024, origin[1] + k * 0.002]]);
+    lines.push([[origin[0] + k * 0.0025, origin[1] - 0.02], [origin[0] + k * 0.0025, origin[1] + 0.02]]);
+  }
+  network.addFeatures(lines.map(coordinates => ({ properties: { class: 'minor' }, geometry: { type: 'LineString', coordinates } })));
+  network.flushRebuild();
+  const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
+  const raid = new RaiderInvasion('dragon', origin, 0, 0, network, world, 42);
+  const dragon = raid.units[0].bot;
+  const dead = new Set();
+  const alive = id => !dead.has(id);
+  const player = { id: 'player', position: origin, altitude: 2, player: true };
+  let now = performance.now();
+  let jetDamage = 0, jetShots = 0;
+  const run = seconds => { for (let i = 0; i < seconds * 10; i++) {
+    now += 100;
+    const { actions, shots } = raid.step(0.1, now, network, world, player, [], alive);
+    jetShots += shots.length;
+    for (const shot of shots) if (shot.hit) jetDamage += actions.find(a => a.hit?.id === dragon.id)?.damage ?? 0;
+  } };
+  // nobody comes while it is still on its way down out of the portal
+  run(15);
+  assert.equal(raid.army.length, 0);
+  run(25);
+  assert.equal(raid.army.length, 4);
+  assert.deepEqual(new Set(raid.army.map(({ bot }) => bot.car.id)), new Set([MECH_ID, BATTLE_TANK_ID]));
+  // they turn up some way off, not on top of it
+  for (const { bot } of raid.army) assert.ok(metersBetween(bot.position, dragon.position) > 150);
+  // …and a pair of jets overhead, making runs at it: they chip at it, no more
+  assert.equal(raid.jets.length, 2);
+  jetDamage = jetShots = 0;
+  run(60);
+  assert.ok(jetShots > 10);
+  assert.ok(jetDamage < 32000 / 8, 'a minute of the jets takes well under an eighth of the dragon');
+  // one knocked out: another comes in its place
+  dead.add(raid.army[0].bot.id);
+  run(3);
+  assert.equal(raid.army.filter(unit => !unit.deadAt).length, 3);
+  run(20);
+  assert.equal(raid.army.filter(unit => !unit.deadAt).length, 4);
+});
+
+test('the city dragon turns its fire spiral on a player near it, and roams the city when nobody is', () => {
+  const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
+  const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
+  const raid = new RaiderInvasion('dragon', origin, 0, 0, network, world, 42);
+  const { bot, patrol } = raid.units[0];
+  const alive = () => true;
+  let player = { id: 'player', position: origin, altitude: 2, player: true };
+  let now = performance.now(), hits = 0;
+  const run = seconds => { for (let i = 0; i < seconds * 30; i++) {
+    now += 1000 / 30;
+    hits += raid.step(1 / 30, now, network, world, player, [], alive).actions.filter(a => a.hit?.player && a.damage > 0).length;
+  } };
+  run(30);
+  assert.equal(patrol.pose.spiral, undefined);
+  // landed nine seconds since, the player in reach: a spiral
+  run(4);
+  assert.equal(patrol.pose.spiral?.seq, 1);
+  // …a bullet-hell wave that sweeps its ring: stood where its fireballs come down, it is hard not to be hit
+  const ring = offsetPosition(bot.position, 0, 480);
+  player = { ...player, position: ring };
+  run(8);
+  assert.ok(hits > 0);
+  // nobody about: it walks off across the city instead of standing there
+  player = { ...player, position: offsetPosition(origin, 0, -20000) };
+  const from = [...bot.position];
+  run(60);
+  assert.ok(metersBetween(from, bot.position) > 150);
+});
+
 test('invasion rotates distinct waves and Godzilla alternates eyes and flames against traffic', () => {
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
@@ -138,12 +213,12 @@ test('invasion rotates distinct waves and Godzilla alternates eyes and flames ag
     const traffic = { id: 'taxi', position: offsetPosition(bot.position, 0, -55), altitude: 1.15 };
     const player = { id: 'player', position: origin, altitude: 2, player: true };
     const alive = id => id === bot.id;
-    const first = raid.step(1 / 60, 1000, network, world, player, [traffic], alive);
+    const first = raid.step(1 / 60, 1000, network, world, player, [traffic], alive).actions;
     assert.equal(first[0].hit, traffic);
     if (variant === 'dino') {
       assert.equal(patrol.pose.shot.kind, 'eyes');
       assert.equal(first[0].damage, 120);
-      assert.equal(raid.step(1 / 60, 1600, network, world, player, [traffic], alive)[0].hit, traffic);
+      assert.equal(raid.step(1 / 60, 1600, network, world, player, [traffic], alive).actions[0].hit, traffic);
       assert.equal(patrol.pose.shot.kind, undefined);
       const defender = { ...player, position: offsetPosition(bot.position, -30, -40) };
       raid.attacked(bot.id, 1650);
@@ -3018,7 +3093,7 @@ test('WW follows a constant-speed arc even when the ceiling tightens the loop', 
   const world = { surface: () => ({ ground: 0, water: false }), blocked: () => false };
   const origin = body.position;
   let altitude = 320, stride = 0;
-  for (let i = 0; i < 200 && fighter.evadesProjectiles; i++) {
+  for (let i = 0; i < 200 && fighter.looping; i++) {
     const from = body.position, height = altitude;
     altitude = fighter.step(1 / 60, body, altitude, new Set(['KeyW']), { x: 0, y: 0 }, world).altitude;
     const distance = Math.hypot(metersBetween(from, body.position), altitude - height);
@@ -3171,7 +3246,7 @@ test('a fighter can take an airborne mission only near the beacon in three dimen
   assert.equal(missions.reachesMission(point), false);
 });
 
-test('fighter maneuvers block projectile damage while other hits still count', () => {
+test('fighter rolls block projectile damage, loops do not, and other hits still count', () => {
   const fighter = new Fighter();
   fighter.airborne = true;
   const game = {
@@ -3180,8 +3255,8 @@ test('fighter maneuvers block projectile damage while other hits still count', (
   };
   const combat = new Combat(game);
   combat.projectileHit(10);
-  fighter.tap('KeyW', 0);
-  fighter.tap('KeyW', 220);
+  fighter.tap('KeyD', 0);
+  fighter.tap('KeyD', 220);
   combat.projectileHit(40);
   combat.hitByPlayer('Rival', 40);
   assert.equal(game.playerHp, 490);
@@ -3190,6 +3265,13 @@ test('fighter maneuvers block projectile damage while other hits still count', (
   fighter.reset();
   combat.projectileHit(20);
   assert.equal(game.playerHp, 410);
+  // a loop (or a reversal) is no shield
+  fighter.airborne = true;
+  fighter.tap('KeyW', 1000);
+  fighter.tap('KeyW', 1200);
+  assert.equal(fighter.looping, true);
+  combat.projectileHit(30);
+  assert.equal(game.playerHp, 380);
 });
 
 test('the mech can re-launch from a high roof while its jets are on', () => {

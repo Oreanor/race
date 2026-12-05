@@ -65,7 +65,7 @@ import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
 import { DragonFlight } from './mech/DragonFlight.ts';
 import { WormDrive } from './mech/Worm.ts';
-import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_TAIL_MS, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
@@ -540,6 +540,8 @@ export class GameEngine {
       this.combatLayer.onFireWindowOut = (left) => this.jobs.onFireWindowOut(left);
       this.combatLayer.onShot = (kind, at) => {
         if (kind === 'rocket') this.audio.explosion(at ?? null);
+        // something else's launch out in the world: heard from where it is
+        else if (at && (kind === 'launch' || kind === 'fireball')) this.audio.launchAt(at, kind);
         else if (kind === 'roar') this.audio.dinoRoar();
         else if (kind === 'wormRoar') this.audio.wormRoar();
         else this.audio.shot(kind);
@@ -608,6 +610,11 @@ export class GameEngine {
       if (e.code === 'KeyC' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (this.isSpider() && this.spider.climbing) this.say(t('garage.locked'), true);
         else this.dealer.swapCar(e.shiftKey ? -1 : 1);
+      }
+      // X picks the dragon's special: what RMB held does on the ground
+      if (e.code === 'KeyX' && !e.repeat && this.isDragon()) {
+        this.dragonSpecial = DRAGON_SPECIALS[(DRAGON_SPECIALS.indexOf(this.dragonSpecial) + 1) % DRAGON_SPECIALS.length];
+        this.say(t(`dragon.special.${this.dragonSpecial}`), true);
       }
       // X cycles the mech's primary weapon.
       if (e.code === 'KeyX' && !e.repeat && this.isMech()) {
@@ -693,7 +700,9 @@ export class GameEngine {
           if (this.pendingTail != null) window.clearTimeout(this.pendingTail);
           this.pendingTail = window.setTimeout(() => {
             this.pendingTail = null;
-            if (this.driving && !this.dragonFlight.airborne && this.combatLayer?.dragonRear()) this.dragonRearUntil = performance.now() + DRAGON_REAR_MS;
+            if (!this.driving || this.dragonFlight.airborne || this.dragonSpin > 0) return;
+            if (this.dragonSpecial === 'spiral') { if (this.combatLayer?.dragonSpiral()) this.dragonSpin = Math.PI * 2; }
+            else if (this.combatLayer?.dragonRear()) this.dragonRearUntil = performance.now() + DRAGON_REAR_MS;
           }, DRAGON_REAR_HOLD_MS);
         }
         this.aimHud(x, y, true, this.aimingFire);
@@ -1036,6 +1045,9 @@ export class GameEngine {
   private dragonTurn = 0;
   private pendingTail: number | null = null;
   private dragonRearUntil = 0;
+  /** what RMB held does on the ground (X picks), and the fire spiral's turn still to make (rad) */
+  dragonSpecial: DragonSpecial = 'rear';
+  private dragonSpin = 0;
   /** the camera's shake (a mech's steps and landings), 0 still … 1 hard; dies away */
   shake = 0;
 
@@ -2219,6 +2231,7 @@ export class GameEngine {
     this.dragonFlight.reset();
     this.dragonTurn = 0;
     this.dragonRearUntil = 0;
+    this.dragonSpin = 0;
     if (this.pendingTail != null) { window.clearTimeout(this.pendingTail); this.pendingTail = null; }
   }
 
@@ -2278,6 +2291,9 @@ export class GameEngine {
       this.shake = Math.max(this.shake, 1);
     }
   }
+
+  /** Out of a dead jet's fall before the move to the hospital. */
+  resetFighterNow() { this.resetFighter(); }
 
   private resetFighter() {
     this.fighter.reset();
@@ -2405,7 +2421,9 @@ export class GameEngine {
     const cursor = point && !this.mapInspecting()
       ? { x: point[0] / Math.max(1, width) * 2 - 1, y: 1 - point[1] / Math.max(1, height) * 2 }
       : { x: 0, y: 0 };
-    const result = this.fighter.step(dt, this.vehicle, this.altitude, keys, cursor, {
+    const dying = this.combat.dying;
+    if (dying && this.fighter.airborne && !this.fighter.falling) this.fighter.fall();
+    const result = this.fighter.step(dt, this.vehicle, this.altitude, dying ? new Set<string>() : keys, dying ? { x: 0, y: 0 } : cursor, {
       surface: p => {
         const water = this.map.waterLevelAt(p);
         const ground = this.map.groundAt(p, this.altitude);
@@ -2427,7 +2445,8 @@ export class GameEngine {
     else if (result.event === 'crash') {
       this.resetFighter();
       this.vehicle.speed = 0;
-      this.combat.damagePlayer(this.playerMaxHp);
+      if (dying) this.combat.deathImpact();
+      else this.combat.damagePlayer(this.playerMaxHp);
     }
   }
 
@@ -2469,7 +2488,7 @@ export class GameEngine {
         if (!this.isFighter() && !this.isSpider() && !hover && !this.isTank() && !giant && !timeMachine && !worm) this.tickNitro(1 / 60);
         const held = hover || this.isSpider() || (!timeMachine && this.nitro.active) || !this.keys.has('Space')
           ? this.keys : new Set([...this.keys].filter(key => key !== 'Space'));
-        const driveKeys = this.fuel.empty || giant && held.has('Space')
+        const driveKeys = this.combat.dying ? new Set<string>() : this.fuel.empty || giant && held.has('Space')
           ? new Set([...held].filter(key => !(this.fuel.empty && NO_FUEL_KEYS.has(key)) && !(giant && key === 'Space')))
           : held;
         const travelled = this.vehicle.distance;
@@ -2499,7 +2518,8 @@ export class GameEngine {
             !this.fuel.empty && !gridded && this.hauler.hangAltitude == null && !this.hauler.towed);
           const dragon = this.isDragon();
           // the dragon: reared up it stands; a tail strike swings it a quarter turn (its own A/D wait)
-          const reared = dragon && now < this.dragonRearUntil;
+          // …and turning its circle of the fire spiral it stands on the spot too
+          const reared = dragon && (now < this.dragonRearUntil || this.dragonSpin > 0);
           const legKeys = reared ? new Set<string>()
             : dragon && this.dragonTurn !== 0 ? new Set([...driveKeys].filter(key => key !== 'KeyA' && key !== 'KeyD')) : driveKeys;
           if (dino && this.ground.dinoInLeap) this.vehicle.leap(1 / 60, driveKeys, this.ground.dinoLeapPace, takeoff, this.ground.dinoLeapRemaining);
@@ -2513,6 +2533,11 @@ export class GameEngine {
             const turnRate = dino ? legs.turnRate * Math.max(0.3, Math.min(1, legs.speed * 1.6 / Math.max(1, Math.abs(this.vehicle.speed)))) : legs.turnRate;
             this.vehicle.walk(1 / 60, legKeys, pace, turnRate,
             jet?.jet ?? 1, jet?.thrust ?? 0, this.ground.airborne, dino ? this.dinoPaceResponse(pace, legKeys) : dragon ? 3.2 : giant ? 1.1 : 0);
+          }
+          if (dragon && this.dragonSpin > 0) {
+            const turn = Math.min(this.dragonSpin, Math.PI * 2 / (DRAGON_SPIRAL_MS / 1000) / 60);
+            this.vehicle.heading += turn;
+            this.dragonSpin -= turn;
           }
           if (dragon && this.dragonTurn !== 0) {
             const rate = Math.PI / 2 / (0.55 * DRAGON_TAIL_MS / 1000) / 60;
@@ -2649,6 +2674,7 @@ export class GameEngine {
       if (this.mode === 'roam' && !this.crime.heist) this.emergency.update(now);
       if (this.trafficBots.length) this.combatLayer?.updateTargets(this.combat.targetVehicles());
       this.combat.updateHunterGuns(now);
+      this.combat.updateDeath(now);
       this.crime.hijackHint();
       this.combat.syncExtraTargets(dt, now);
       this.updateFuel(dt);
@@ -2712,6 +2738,7 @@ export class GameEngine {
       const here = this.renderVehicle.position;
       const drawAltitude = this.flightDrawAltitude ?? this.altitude;
       this.fighterLoopView += (Number(flying && this.fighter.looping) - this.fighterLoopView) * (1 - Math.exp(-dt * 9));
+      this.combatLayer?.setHoldFire(this.combat.dying || this.isFighter() && this.fighter.turningOver);
       const chase = this.chaseViewAt(here, drawAltitude, dt);
       let { center, zoom: zoomNow, pitch: pitchNow, bearing: bearingNow } = chase;
       // map view from above: blend in, then free pan/zoom; blend out from where you were looking

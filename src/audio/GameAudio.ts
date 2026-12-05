@@ -1,9 +1,14 @@
-// All game sound is synthesised with Web Audio — no files to load, nothing to license.
+// Game sound is synthesised with Web Audio; the one file is the boss fight's track (public/music).
 // One AudioContext, made on the first key or click (browsers keep audio locked until then).
 // The engine sets the scene once a frame (`frame`); short sounds are one-shot calls.
 
 import { synthesizeDinoRoar } from './dinoRoar.ts';
 import { synthesizeSiren, type SirenKind } from './siren.ts';
+import { asset } from '@/config/basePath';
+
+/** the boss track's loudness against the game's own volume, and how long it takes to die away */
+const MUSIC_LEVEL = 0.55;
+const MUSIC_FADE_S = 2;
 
 type Position = [number, number];
 
@@ -104,7 +109,13 @@ export class GameAudio {
   private nearness = 1;
   /** the last frame (for placing one-shots out in the world) */
   private heard: AudioFrame | null = null;
+  /** the last blast and the last launch out in the world: a dragon's fire spiral is a hundred of each in
+   * a few seconds, heard as a rolling barrage rather than a hundred sounds on top of one another */
+  private lastBoom = -Infinity;
+  private lastLaunch = -Infinity;
   private hidden = false;
+  /** the track under a boss fight (Overload Protocol), looped; its gain dies away when it stops */
+  private music: { element: HTMLAudioElement; gain: GainNode } | null = null;
 
   constructor() {
     if (typeof document !== 'undefined') {
@@ -123,6 +134,38 @@ export class GameAudio {
   setVolume(v: number) {
     this.volume = clamp(v);
     if (this.master && this.ctx) this.master.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.05);
+    if (this.music && this.ctx) this.music.gain.gain.setTargetAtTime(this.volume * MUSIC_LEVEL, this.ctx.currentTime, 0.05);
+  }
+
+  /** The boss fight's track: on, it rises in over a second and loops; off, it dies away. */
+  fightMusic(on: boolean) {
+    // the fight starts from a key press, so the context may be made (or woken) here
+    if (on) this.unlock();
+    const ctx = this.ctx;
+    if (!on) {
+      const old = this.music;
+      if (!old) return;
+      this.music = null;
+      if (ctx) {
+        const now = ctx.currentTime;
+        old.gain.gain.cancelScheduledValues(now);
+        old.gain.gain.setValueAtTime(old.gain.gain.value, now);
+        old.gain.gain.linearRampToValueAtTime(0, now + MUSIC_FADE_S);
+      }
+      window.setTimeout(() => { old.element.pause(); old.element.removeAttribute('src'); old.gain.disconnect(); }, MUSIC_FADE_S * 1000 + 100);
+      return;
+    }
+    if (this.music || !ctx) return;
+    const element = new Audio(asset('/music/overload-protocol.mp3'));
+    element.loop = true;
+    const gain = ctx.createGain();
+    // past the limiter: it would pump the music under every shot
+    ctx.createMediaElementSource(element).connect(gain);
+    gain.connect(ctx.destination);
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(this.volume * MUSIC_LEVEL, ctx.currentTime + 1.2);
+    element.play().catch(() => {});
+    this.music = { element, gain };
   }
 
   /** Call from a key / click: makes (or wakes) the audio context. */
@@ -148,6 +191,8 @@ export class GameAudio {
   }
 
   dispose() {
+    this.music?.element.pause();
+    this.music = null;
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility);
     void this.ctx?.close();
     this.ctx = null;
@@ -577,13 +622,11 @@ export class GameAudio {
 
   /** a car blows up — `at` out in the world (null: ours, right here) */
   explosion(at: Position | null) {
-    let gain = this.nearness, pan = 0;
-    if (at && this.heard) {
-      const s = spatial(this.heard, { id: 'boom', position: at, velocity: [0, 0] }, 2500);
-      gain = Math.min(1, s.gain * 1.6);
-      pan = s.pan;
-    }
+    const now = performance.now();
+    if (now - this.lastBoom < 70) return;
+    const { gain, pan } = this.placed(at, 2500);
     if (gain < 0.01) return;
+    this.lastBoom = now;
     // the crack, the long roar, the deep boom under it
     this.burstAt(0, { type: 'lowpass', from: 6000, to: 1200, level: 0.5 * gain, length: 0.12 }, pan);
     this.burstAt(0, { type: 'lowpass', from: 2200, to: 70, level: 0.55 * gain, length: 1.8, attack: 0.01 }, pan);
@@ -592,6 +635,31 @@ export class GameAudio {
     for (let i = 0; i < 5; i++) {
       this.burstAt(0.35 + Math.random() * 0.9, { type: 'bandpass', from: 2500, to: 1200, q: 3, level: (0.05 + Math.random() * 0.06) * gain, length: 0.06 }, pan);
     }
+  }
+
+  /** how loud (and which side) a sound out in the world is to us: `at` null is ours, right here */
+  private placed(at: Position | null, reach: number) {
+    if (!at || !this.heard) return { gain: this.nearness, pan: 0 };
+    const s = spatial(this.heard, { id: 'placed', position: at, velocity: [0, 0] }, reach);
+    return { gain: Math.min(1, s.gain * 1.6), pan: s.pan };
+  }
+
+  /** something else's rocket off its rail, or a fireball spat, out in the world */
+  launchAt(at: Position, kind: 'launch' | 'fireball') {
+    const now = performance.now();
+    if (now - this.lastLaunch < 45) return;
+    const { gain, pan } = this.placed(at, 1500);
+    if (gain < 0.01) return;
+    this.lastLaunch = now;
+    if (kind === 'fireball') {
+      // a big gout of flame: a roaring whoosh, low under it
+      this.burstAt(0, { type: 'bandpass', from: 900, to: 300, q: 0.7, level: 0.4 * gain, length: 0.32, attack: 0.02 }, pan);
+      this.tone(90, 0, 0.2, 0.16 * gain, 'sine', 45);
+      return;
+    }
+    // the rocket motor's hiss tearing away, a thump as it leaves
+    this.burstAt(0, { type: 'bandpass', from: 2200, to: 600, q: 0.7, level: 0.3 * gain, length: 0.55, attack: 0.01 }, pan);
+    this.tone(110, 0, 0.12, 0.12 * gain, 'sawtooth', 60);
   }
 
   /** into the water */

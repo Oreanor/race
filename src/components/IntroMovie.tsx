@@ -35,6 +35,8 @@ const LEAVE_MS = 700;
 const MUSIC_FADE_MS = 900;
 /** the track's own ending is a hard swoosh: it dies away over this many last seconds instead */
 const MUSIC_TAIL_S = 3.5;
+/** the most the story waits for its stills and track (a slow line): then it runs with what it has */
+const LOAD_WAIT_MS = 15000;
 
 export function introSeen() {
   try { return localStorage.getItem(INTRO_SEEN_KEY) === '1'; } catch { return true; }
@@ -51,6 +53,10 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
   const leaveTimer = useRef(0);
   const closed = useRef(false);
   const music = useRef<HTMLAudioElement | null>(null);
+  // the first still waits for all of them and the track: on a slow line it would run on black and in silence
+  const [ready, setReady] = useState(false);
+  const readyRef = useRef(false);
+  readyRef.current = ready;
 
   const close = useCallback(() => {
     if (closed.current) return;
@@ -64,7 +70,7 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
 
   /** fade the current still to black, then the next one (or the end) */
   const next = useCallback(() => {
-    if (leaveTimer.current) return;
+    if (leaveTimer.current || !readyRef.current) return;
     setLeaving(true);
     leaveTimer.current = window.setTimeout(() => {
       leaveTimer.current = 0;
@@ -77,25 +83,47 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
 
   // each still runs its time, then hands over
   useEffect(() => {
+    if (!ready) return;
     const id = window.setTimeout(next, SHOTS[index].ms);
     return () => window.clearTimeout(id);
-  }, [index, next]);
+  }, [index, next, ready]);
 
   useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
 
-  // warm the next stills so none of them pops in half loaded
+  // load every still and the track before the first frame (or give up waiting after LOAD_WAIT_MS)
   useEffect(() => {
-    for (const shot of SHOTS) { const img = new Image(); img.src = asset(`/intro/${shot.img}.webp`); }
+    let live = true;
+    const stills = SHOTS.map(shot => {
+      const img = new Image();
+      img.src = asset(`/intro/${shot.img}.webp`);
+      return img.decode().catch(() => {});
+    });
+    if (volume > 0) {
+      const audio = new Audio();
+      audio.preload = 'auto';
+      audio.src = asset('/intro/theme.mp3');
+      audio.volume = Math.min(1, volume);
+      music.current = audio;
+    }
+    const audio = music.current;
+    const track = audio ? new Promise<void>(done => {
+      if (audio.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) { done(); return; }
+      audio.addEventListener('canplaythrough', () => done(), { once: true });
+      audio.addEventListener('error', () => done(), { once: true });
+      audio.load();
+    }) : Promise.resolve();
+    const timeout = new Promise<void>(done => window.setTimeout(done, LOAD_WAIT_MS));
+    void Promise.race([Promise.all([...stills, track]), timeout]).then(() => { if (live) setReady(true); });
+    return () => { live = false; };
+    // the volume it starts at; the settings are not open while the story runs
   }, []);
 
   // the track: from the first still; where the browser holds back sound until the player
   // touches the page (the story opening on its own), from that first click or key
   useEffect(() => {
-    if (volume <= 0) return;
-    const audio = new Audio(asset('/intro/theme.mp3'));
-    const base = Math.min(1, volume);
-    audio.volume = base;
-    music.current = audio;
+    const audio = music.current;
+    if (!ready || !audio) return;
+    const base = audio.volume;
     let tail = 0;
     const ease = () => {
       if (music.current !== audio) return;
@@ -115,8 +143,7 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
       cancelAnimationFrame(tail);
       if (music.current === audio) { fadeOut(audio); music.current = null; }
     };
-    // the volume it starts at; the settings are not open while the story runs
-  }, []);
+  }, [ready]);
 
   // the real fullscreen where the browser allows it (from a click it does; on first load it may not)
   useEffect(() => {
@@ -140,13 +167,14 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
   const shot = SHOTS[index];
   return (
     <div ref={root} className="intro-movie" role="dialog" aria-modal="true" aria-label={t('story.title')} onClick={next}>
-      <div key={index} className={`intro-movie-shot${leaving ? ' is-leaving' : ''}`} style={{ ['--shot-ms' as string]: `${shot.ms + LEAVE_MS}ms` }}>
+      {!ready && <div className="intro-movie-loading" aria-hidden="true"><i /><i /><i /></div>}
+      {ready && <div key={index} className={`intro-movie-shot${leaving ? ' is-leaving' : ''}`} style={{ ['--shot-ms' as string]: `${shot.ms + LEAVE_MS}ms` }}>
         <img className={`intro-movie-img is-${shot.move}`} src={asset(`/intro/${shot.img}.webp`)} alt="" draggable={false} />
         <p className={`intro-movie-caption is-${shot.caption}`}>{t(`story.${shot.story}` as MessageKey)}</p>
-      </div>
-      <div className="intro-movie-dots" aria-hidden="true">
+      </div>}
+      {ready && <div className="intro-movie-dots" aria-hidden="true">
         {SHOTS.map((_, i) => <i key={i} className={i === index ? 'is-on' : i < index ? 'is-past' : undefined} />)}
-      </div>
+      </div>}
       <button type="button" className="intro-movie-skip" onClick={(e) => { e.stopPropagation(); close(); }}>{t('story.skip')} · Esc</button>
     </div>
   );

@@ -1,10 +1,11 @@
 import { cars } from '../../config/vehicle.config.ts';
-import { CityPatrol, cityDamage, type CityThreat, type CityWorld } from '../traffic/CityPatrol.ts';
+import { CityPatrol, cityDamage, type CityAlly, type CityThreat, type CityWorld, type SpiralBall } from '../traffic/CityPatrol.ts';
 import { createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
-import { metersBetween } from '../meters.ts';
-import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, DRAGON_PORTAL_HEIGHT, MECH_ID, TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
+import { eastNorth, metersBetween } from '../meters.ts';
+import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, DRAGON_PORTAL_HEIGHT, DRAGON_SCALE, DRAGON_SPIRAL_HIT, DRAGON_SPIRAL_RANGE, DRAGON_SPIRAL_SPEED, MECH_ID, TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
+import { FIGHTER_ID } from '../Fighter.ts';
 
 /** Pay for beating the mechs or the tank of a "future" mission. */
 export const FUTURE_PRIZE = 16_000;
@@ -55,22 +56,96 @@ function placeInView(bot: TrafficBot, origin: Position, heading: number, altitud
     bot.route = [];
     return;
   }
+  // no clear patch: still ahead, on whatever ground there is, the farthest first
+  // (and if the city is not loaded that far yet, as far ahead as it is)
+  for (let distance = range.max; distance >= Math.min(range.min, 400); distance -= 60) {
+    const p = offsetPosition(origin, Math.sin(heading) * distance, Math.cos(heading) * distance);
+    if (world.ground(p, altitude) == null) continue;
+    bot.position = bot.controller.position = p;
+    bot.heading = bot.controller.heading = heading + Math.PI;
+    bot.route = [];
+    return;
+  }
 }
+
+/** Where the dragon comes down for a player in the air: a jet covers 400 m in a few seconds, and the
+ * portal takes a quarter of a minute to open and let the dragon out: far enough ahead not to fly into it. */
+export const DRAGON_AHEAD_IN_AIR = { min: 2800, max: 3600 };
+
+/**
+ * The army against the dragon: once it is down, mechs and battle tanks come in down the streets like a
+ * police call, and as they are knocked out others come to keep about this many in the fight.
+ */
+const ARMY = [MECH_ID, BATTLE_TANK_ID, MECH_ID, BATTLE_TANK_ID];
+/** the first of them turn up this soon after the dragon lands, one this often after another (ms) */
+const ARMY_FIRST_MS = 3000;
+const ARMY_GAP_MS = 1800;
+/** a knocked-out unit is replaced after this long (ms), a little more or less */
+const ARMY_REPLACE_MS = 9000;
+/** its wreck stays on the street this long (ms) */
+const ARMY_WRECK_MS = 14000;
+/** they come in from this far off the dragon (m): out of sight round a corner, not long on the way */
+const ARMY_SPAWN = { min: 330, max: 520 };
+const ARMY_FIGHT: CityAlly = { hunt: 1400, reach: 300, standoff: 190, fireMs: 650 };
+/** what a shot of theirs takes off the dragon: they help; bringing it down is still the player's work */
+const ARMY_DAMAGE = 25;
+type ArmyUnit = { bot: TrafficBot; patrol: CityPatrol; deadAt: number };
+/** A fire spiral's fireball strikes what it passes this close to (m), and bursts on the ground over this much round it. */
+const SPIRAL_STRIKE = 14;
+const SPIRAL_BLAST = 40;
+type FlyingBall = SpiralBall & { travel: number };
+/**
+ * A pair of jets on our side against the dragon: they make run after run at it, guns and now and then a
+ * rocket, pull through past it and come round again. Half-hearted on purpose: they keep it busy and chip
+ * at it, the kill is the player's. Speed (m/s), height over the street (m), how hard they turn (rad/s).
+ */
+const JETS = 2;
+const JET_SPEED = 75;
+const JET_HEIGHT = 230;
+const JET_TURN = 0.8;
+/** they open fire inside this (m), lined up on it; and pull through once this close, back round past this */
+const JET_RANGE = 650;
+const JET_PASS = 220;
+const JET_TURNAROUND = 900;
+/** gun bursts and rockets: how often (ms), how often a round tells, what it takes off */
+const JET_GUN_MS = 320;
+const JET_GUN_HITS = 0.5;
+const JET_GUN_DAMAGE = 10;
+const JET_ROCKET_MS = 8000;
+const JET_ROCKET_DAMAGE = 60;
+/** the first pair turn up this long after the army; a lost jet is replaced after this long; its wreck goes after this long (ms) */
+const JET_FIRST_MS = 6000;
+const JET_REPLACE_MS = 15000;
+const JET_WRECK_MS = 10000;
+export type ArmyJet = { id: string; position: Position; altitude: number; heading: number; pitch: number; roll: number;
+  run: boolean; nextShot: number; nextRocket: number; deadAt: number };
+/** a shot of an army jet's, for the layer to draw */
+export type ArmyShot = { from: string; position: Position; altitude: number; kind: 'gun' | 'rocket'; hit: boolean };
+const wrap = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle));
+type Action = { hit?: CityThreat; damage: number; stomp?: ReturnType<CityPatrol['step']>['stomp'] };
 
 export class RaiderInvasion {
   readonly units;
+  readonly army: ArmyUnit[] = [];
+  private armyAt: number | null = null;
+  private armySerial = 0;
+  /** the dragon's fire spiral in flight */
+  private spiral: FlyingBall[] = [];
+  readonly jets: ArmyJet[] = [];
+  private jetsAt: number | null = null;
+  private jetSerial = 0;
   endedAt: number | null = null;
 
   readonly rewardCarId: string;
   readonly missionKind: 'invasion' | 'future' | 'dragon' | 'tanks';
 
   constructor(readonly variant: GroundEncounter, origin: Position, heading: number, altitude: number,
-    network: TrafficRoadNetwork, world: CityWorld, seed: number) {
+    network: TrafficRoadNetwork, world: CityWorld, seed: number, dragonRange?: { min: number; max: number }) {
     const { carId, count } = ENCOUNTERS[variant];
     this.rewardCarId = carId;
     this.missionKind = variant === 'dragon' || variant === 'tanks' ? variant : variant === 'mechs' || variant === 'tank' ? 'future' : 'invasion';
     // the dragon comes down close by: you watch it fall; the tanks roll in from a few blocks off
-    const range = variant === 'dragon' ? { min: 380, max: 560 } : this.missionKind === 'future' ? { min: 180, max: 370 }
+    const range = variant === 'dragon' ? dragonRange ?? { min: 380, max: 560 } : this.missionKind === 'future' ? { min: 180, max: 370 }
       : variant === 'tanks' ? { min: 300, max: 600 } : { min: 360, max: 1000 };
     const car = cars.find(entry => entry.id === carId)!;
     const taken = new Set<string>();
@@ -105,12 +180,166 @@ export class RaiderInvasion {
     this.units.find(unit => unit.bot.id === id)?.patrol.attackedBy('player', now);
   }
 
+  /**
+   * The army: wrecks cleared away after a while, and (the dragon down and still fighting) a fresh unit
+   * whenever there are fewer than ARMY in the fight. True when the roster changed.
+   */
+  private muster(now: number, network: TrafficRoadNetwork, world: CityWorld, alive: (id: string) => boolean) {
+    const dragon = this.units[0];
+    if (this.variant !== 'dragon' || !dragon) return false;
+    let changed = false;
+    for (let i = this.army.length - 1; i >= 0; i--) {
+      const unit = this.army[i];
+      if (!unit.deadAt && !alive(unit.bot.id)) {
+        unit.deadAt = now;
+        // the next one is on its way
+        this.armyAt = Math.max(this.armyAt ?? 0, now + ARMY_REPLACE_MS * (0.7 + 0.6 * Math.random()));
+      }
+      if (unit.deadAt && now - unit.deadAt > ARMY_WRECK_MS) { this.army.splice(i, 1); changed = true; }
+    }
+    const landed = (dragon.patrol.pose.arrival ?? 1) >= 1 && alive(dragon.bot.id);
+    if (!landed) return changed;
+    this.armyAt ??= now + ARMY_FIRST_MS;
+    const fighting = this.army.filter(unit => !unit.deadAt).length;
+    if (fighting >= ARMY.length || now < this.armyAt) return changed;
+    this.armyAt = now + ARMY_GAP_MS;
+    const carId = ARMY[this.armySerial % ARMY.length];
+    const car = cars.find(entry => entry.id === carId);
+    if (!car) return changed;
+    const serial = ++this.armySerial;
+    const bot = createTrafficBot(`dragon-army-${serial}`, car.name, car, network, dragon.bot.position, dragon.bot.heading, new Set(), 'hunt',
+      serial * 7919 + 13, ARMY_SPAWN);
+    const distance = metersBetween(bot.position, dragon.bot.position);
+    const ground = world.ground(bot.position, dragon.patrol.pose.altitude);
+    // no road far enough off (or none loaded there): try again in a moment
+    if (distance < ARMY_SPAWN.min * 0.7 || distance > ARMY_SPAWN.max * 1.5 || ground == null || world.roof(bot.position) != null) {
+      this.armyAt = now + 600;
+      return changed;
+    }
+    bot.goal = dragon.bot.position;
+    bot.goalLocked = true;
+    this.army.push({ bot, patrol: new CityPatrol(bot, ground, false, undefined, ARMY_FIGHT), deadAt: 0 });
+    return true;
+  }
+
+  /** what the dragon sees of the army (the jets among them), and what the army sees of the dragon */
+  private armyThreats(alive: (id: string) => boolean) {
+    return [...this.army.flatMap(({ bot, patrol, deadAt }) => !deadAt && alive(bot.id)
+      ? [{ id: bot.id, position: bot.position, altitude: patrol.pose.altitude + 2.5 }] : []),
+    ...this.jets.flatMap(jet => !jet.deadAt && alive(jet.id) ? [{ id: jet.id, position: jet.position, altitude: jet.altitude }] : [])];
+  }
+
+  /**
+   * The jets: wrecks cleared, a fresh one when there are fewer than JETS (the dragon down and fighting),
+   * each flown a step, its guns and rockets fired when it is lined up on the dragon. True if the roster changed.
+   */
+  private flyJets(dt: number, now: number, world: CityWorld, alive: (id: string) => boolean, dragon: CityThreat | undefined,
+    actions: Action[], shots: ArmyShot[]) {
+    let changed = false;
+    for (let i = this.jets.length - 1; i >= 0; i--) {
+      const jet = this.jets[i];
+      if (!jet.deadAt && !alive(jet.id)) { jet.deadAt = now; this.jetsAt = Math.max(this.jetsAt ?? 0, now + JET_REPLACE_MS); }
+      if (jet.deadAt && now - jet.deadAt > JET_WRECK_MS) { this.jets.splice(i, 1); changed = true; }
+    }
+    if (dragon) {
+      this.jetsAt ??= now + ARMY_FIRST_MS + JET_FIRST_MS;
+      if (this.jets.filter(jet => !jet.deadAt).length < JETS && now >= this.jetsAt) {
+        // in from well off, high, already headed for it
+        this.jetsAt = now + 1500;
+        const side = this.jetSerial % 2 ? 1 : -1;
+        const from = Math.PI * 2 * ((this.jetSerial * 0.37 + 0.1) % 1);
+        const position = offsetPosition(dragon.position, Math.sin(from) * 1600 + side * 60, Math.cos(from) * 1600);
+        const ground = world.ground(position, dragon.altitude) ?? world.ground(dragon.position, dragon.altitude) ?? 0;
+        this.jets.push({ id: `dragon-jet-${++this.jetSerial}`, position, altitude: ground + JET_HEIGHT + side * 25,
+          heading: from + Math.PI, pitch: 0, roll: 0, run: true, nextShot: now + 1500, nextRocket: now + 4000 + Math.random() * 3000, deadAt: 0 });
+        changed = true;
+      }
+    }
+    for (const jet of this.jets) {
+      if (jet.deadAt) continue;
+      // a run in at it; once over it, on through and away; far enough off, round for the next
+      const goal = dragon?.position ?? jet.position;
+      const offset = eastNorth(jet.position, goal);
+      const range = Math.hypot(offset.east, offset.north);
+      if (jet.run && range < JET_PASS) jet.run = false;
+      else if (!jet.run && range > JET_TURNAROUND) jet.run = true;
+      const bearing = Math.atan2(offset.east, offset.north);
+      const yaw = jet.run && dragon ? Math.max(-JET_TURN, Math.min(JET_TURN, wrap(bearing - jet.heading) * 1.4)) : 0;
+      jet.heading += yaw * dt;
+      jet.roll += (yaw * 0.7 - jet.roll) * Math.min(1, dt * 3);
+      jet.position = offsetPosition(jet.position, Math.sin(jet.heading) * JET_SPEED * dt, Math.cos(jet.heading) * JET_SPEED * dt);
+      const floor = Math.max(world.ground(jet.position, jet.altitude) ?? jet.altitude - JET_HEIGHT, world.roof(jet.position) ?? -Infinity);
+      const climb = Math.max(-15, Math.min(15, (floor + JET_HEIGHT - jet.altitude) * 0.5));
+      jet.altitude += climb * dt;
+      jet.pitch += (Math.atan2(climb, JET_SPEED) - jet.pitch) * Math.min(1, dt * 3);
+      if (!dragon || !jet.run || range > JET_RANGE || Math.cos(bearing - jet.heading) < 0.9) continue;
+      const rocket = now >= jet.nextRocket;
+      if (!rocket && now < jet.nextShot) continue;
+      if (rocket) jet.nextRocket = now + JET_ROCKET_MS * (0.8 + 0.4 * Math.random());
+      else jet.nextShot = now + JET_GUN_MS;
+      const hit = rocket || Math.random() < JET_GUN_HITS;
+      shots.push({ from: jet.id, position: dragon.position, altitude: dragon.altitude, kind: rocket ? 'rocket' : 'gun', hit });
+      if (hit) actions.push({ hit: dragon, damage: rocket ? JET_ROCKET_DAMAGE : JET_GUN_DAMAGE });
+    }
+    return changed;
+  }
+
   step(dt: number, now: number, network: TrafficRoadNetwork, world: CityWorld, player: CityThreat,
     civilians: readonly CityThreat[], alive: (id: string) => boolean) {
-    return this.units.flatMap(({ bot, patrol }) => {
+    const armyChanged = this.muster(now, network, world, alive);
+    const army = this.armyThreats(alive);
+    const threat = (id: string) => id === player.id ? player : army.find(unit => unit.id === id);
+    const actions: Action[] = this.units.flatMap(({ bot, patrol }) => {
       if (!alive(bot.id)) return [];
-      const action = patrol.step(dt, now, network, world, [], id => id === player.id ? player : undefined, civilians);
-      return [{ ...action, damage: cityDamage(bot.car.id, patrol.pose.shot?.kind) }];
+      // the dragon has the army to fight as well as the player and the houses
+      const action = patrol.step(dt, now, network, world, this.variant === 'dragon' ? army : [], threat, civilians);
+      if (action.hit && !action.hit.player) this.army.find(unit => unit.bot.id === action.hit!.id)?.patrol.attackedBy(bot.id, now);
+      for (const ball of action.spiral ?? []) this.spiral.push({ ...ball, travel: 0 });
+      return [{ hit: action.hit, stomp: action.stomp, damage: cityDamage(bot.car.id, patrol.pose.shot?.kind) }];
     });
+    actions.push(...this.flySpiral(dt, world, [player, ...army]));
+    // the army goes for the dragon (once it is down out of its portal)
+    const dragon = this.units[0];
+    const target = dragon && alive(dragon.bot.id) && (dragon.patrol.pose.arrival ?? 1) >= 1
+      ? [{ id: dragon.bot.id, position: dragon.bot.position, altitude: dragon.patrol.pose.altitude + 9 * DRAGON_SCALE }] : [];
+    for (const { bot, patrol, deadAt } of this.army) {
+      if (deadAt || !alive(bot.id)) continue;
+      if (target.length && (!bot.goal || metersBetween(bot.goal, target[0].position) > 40)) bot.goal = target[0].position;
+      const action = patrol.step(dt, now, network, world, target, id => target.find(unit => unit.id === id));
+      if (action.hit) {
+        actions.push({ ...action, damage: ARMY_DAMAGE });
+        // it notices who is shooting at it
+        if (Math.random() < 0.08) dragon?.patrol.attackedBy(bot.id, now);
+      }
+    }
+    const shots: ArmyShot[] = [];
+    const jetsChanged = this.variant === 'dragon' && this.flyJets(dt, now, world, alive, target[0], actions, shots);
+    return { actions, armyChanged: armyChanged || jetsChanged, shots };
+  }
+
+  /** The spiral's fireballs, a step on: what one passes close to it strikes; on the ground it bursts and burns round it. */
+  private flySpiral(dt: number, world: CityWorld, targets: readonly CityThreat[]): Action[] {
+    const out: Action[] = [];
+    const move = DRAGON_SPIRAL_SPEED * dt;
+    this.spiral = this.spiral.filter(ball => {
+      ball.position = offsetPosition(ball.position, ball.dir.e * move, ball.dir.n * move);
+      ball.altitude += ball.dir.u * move;
+      ball.travel += move;
+      for (const target of targets) {
+        const d = eastNorth(ball.position, target.position);
+        if (Math.hypot(d.east, d.north, target.altitude - ball.altitude) > SPIRAL_STRIKE) continue;
+        out.push({ hit: target, damage: DRAGON_SPIRAL_HIT });
+        return false;
+      }
+      const ground = world.ground(ball.position, ball.altitude);
+      if (ground != null && ball.altitude <= ground) {
+        for (const target of targets) {
+          if (metersBetween(ball.position, target.position) <= SPIRAL_BLAST && target.altitude - ground < SPIRAL_BLAST) out.push({ hit: target, damage: DRAGON_SPIRAL_HIT });
+        }
+        return false;
+      }
+      return ball.travel < DRAGON_SPIRAL_RANGE;
+    });
+    return out;
   }
 }

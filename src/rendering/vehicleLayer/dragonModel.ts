@@ -51,6 +51,13 @@ const TAIL_LIMP = [-0.05, 0.03, 0.02, 0.01, 0, 0, 0, 0, 0];
 const TAIL_REARED = [-0.2, 0.32, 0.3, 0.22, 0, 0, 0, 0, 0];
 /** Rearing: how far the chest comes up (rad), turning about the hind hips. */
 const REAR_RISE = 1.2;
+/** Sinking out of its portal it hangs upright (rad, chest up about the hips), the wings beating
+ * slowly up and down (rad/s; how far each way, rad) to hold it back. */
+const DESCENT_RISE = 1.5;
+const DESCENT_BEAT = 2.4;
+const DESCENT_SWING = 0.55;
+/** …about a raised middle (in units of the swing): high up, only a little down past level */
+const DESCENT_RAISE = 0.35;
 /** The share of a rear-up spent rising, and where it starts coming back down. */
 const REAR_UP = 0.18, REAR_DOWN = 0.8;
 const HEAD = { back: -0.45, length: 2.9, width: 2.05, height: 1.3, floor: -0.55,
@@ -83,8 +90,10 @@ export type DragonModel = SpiderModel & {
   fly: (on: boolean, bank: number, hovering?: boolean) => void;
   /** Up on the hind legs: the front ones flail, the heads loop and burn. */
   rearUp: () => void;
-  /** Stay up on the hind legs while held (coming down out of the portal); let go, it settles onto all fours. */
+  /** Stay up on the hind legs while held; let go, it settles onto all fours. */
   holdRear: (on: boolean) => void;
+  /** Sinking out of its portal: upright, slow deep wingbeats, the heads looking round and down at the ground. */
+  descend: (on: boolean) => void;
   /** How far through a rear-up (0…1), and how high the chest is now (0…1). */
   rearState: () => { progress: number; height: number } | null;
 };
@@ -479,6 +488,8 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
   const ANKLE = 0.6;
   // what overrides where the rig puts a foot: tucked up on the wing, flailing when reared
   let flight = 0, rise = 0, clock = 0;
+  /** how far into the upright pose of sinking out of the portal (0…1) */
+  let down = 0;
   const override = new THREE.Vector3(), overrideNormal = new THREE.Vector3();
   const pose = (index: number, given: THREE.Vector3, givenNormal: THREE.Vector3) => {
     const leg = legs[index];
@@ -503,6 +514,15 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       overrideNormal.set(0, -0.3, 1).transformDirection(toRoot);
       point = point.clone().lerp(override, flight);
       normal = normal.clone().lerp(overrideNormal, flight).normalize();
+    }
+    // upright on its way down, the forelegs come up past the shoulders, a little out in front of the
+    // chest, paws open and pawing slowly at the air; the hind ones keep hanging
+    if (down > 0.01 && !leg.hind) {
+      const phase = clock * 1.3 + side * 1.1;
+      override.set(side * 3.4, CHEST.y - 2.2 + Math.sin(phase) * 0.4, CHEST.z + 4.6 + Math.cos(phase) * 0.5).applyMatrix4(toRoot);
+      overrideNormal.set(0, -0.5, 0.85).transformDirection(toRoot);
+      point = point.clone().lerp(override, down);
+      normal = normal.clone().lerp(overrideNormal, down).normalize();
     }
     const hip = spiderHip(leg.spec, hull, root);
     const bend = new THREE.Vector3(leg.spec.side * 0.22, 0, leg.hind ? 0.9 : -0.9).transformDirection(spiderPartMatrix(leg.spec.frame ?? hull, root));
@@ -549,6 +569,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
   let biteIndex = -1, biteTime = 0, breathing = false;
   let strikeSide = 0, strikeTime = 0, strikeUnder = false;
   let flying = false, hover = false, bank = 0, bankNow = 0, rearTime = -1, rearHeld = false, held = 0;
+  let descending = false;
   const rearSeconds = DRAGON_REAR_MS / 1000;
   const rearHeight = (t: number) => t < REAR_UP ? smooth(t / REAR_UP) : t < REAR_DOWN ? 1 : 1 - smooth((t - REAR_DOWN) / (1 - REAR_DOWN));
   const pivot = new THREE.Vector3(0, 5.5, -4.3), turned = new THREE.Vector3(), xAxis = new THREE.Vector3(1, 0, 0);
@@ -632,6 +653,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     fly(on, roll, hovering = false) { flying = on; bank = roll; hover = hovering; },
     rearUp() { if (rearTime < 0) rearTime = 0; },
     holdRear(on) { rearHeld = on; },
+    descend(on) { descending = on; },
     rearState: () => rearTime < 0 ? null : { progress: Math.min(1, rearTime / rearSeconds), height: rise },
     articulate({ dt, time, travel, turn, pitch, aim }) {
       const ease = (current: number, target: number, response = 7) => current + (target - current) * (1 - Math.exp(-dt * response));
@@ -643,9 +665,13 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       held = ease(held, rearHeld ? 1 : 0, rearHeld ? 3 : 1.8);
       if (!rearHeld && held < 0.01) held = 0;
       rise = Math.max(rearTime < 0 ? 0 : rearHeight(rearTime / rearSeconds), held);
-      // reared: the chest swings up about the hind hips; banked: the whole body rolls into the turn
-      if (rise > 0) {
-        const angle = -REAR_RISE * rise;
+      // sinking out of the portal it hangs upright; landed, it tips forward onto its front feet
+      down = ease(down, descending ? 1 : 0, descending ? 2 : 1.3);
+      if (!descending && down < 0.01) down = 0;
+      // reared (or sinking): the chest swings up about the hind hips; banked: the whole body rolls into the turn
+      const tilt = Math.max(REAR_RISE * rise, DESCENT_RISE * down);
+      if (tilt > 0) {
+        const angle = -tilt;
         hull.rotation.x += angle;
         turned.copy(pivot).applyAxisAngle(xAxis, angle);
         hull.position.add(pivot).sub(turned);
@@ -663,6 +689,9 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       // hovering (coming down on the spot) the strokes are quicker and deeper: it holds itself up
       const flap = Math.sin(time * (hover ? 4.2 : flight > 0.5 ? 2.1 : 3.4)) * ((hover ? 0.62 : 0.42) * flight + 0.16 * rise);
       const beat = flap + 0.25 * crown;
+      // upright, the wings stand out level and beat up and down (about the body's own up, now level
+      // and pointing back): slow and deep, the blades lagging into a whip
+      const stroke = Math.sin(time * DESCENT_BEAT) - DESCENT_RAISE;
       // first the folded wing swings out to the side, then the outer blade opens on its hinge
       const unfold = THREE.MathUtils.smoothstep(open, 0.35, 1);
       for (const { wing, plane, outer, folded, spread, side } of wings) {
@@ -671,10 +700,10 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
         plane.scale.set(1.05 + 0.5 * open, 1.1 + 0.9 * open, 1);
         // the blade lags the beat a little: the tip whips
         foldBlade(outer, unfold);
-        outer.rotation.y = flap * 0.3 * unfold + side * 0.75 * crown;
-        wing.rotation.z = side * (beat + 0.08 * open);
+        outer.rotation.y = (flap * 0.3 * (1 - down) + side * 0.4 * down * Math.sin(time * DESCENT_BEAT - 0.7)) * unfold + side * 0.75 * crown;
+        wing.rotation.z = side * (beat * (1 - down) + 0.08 * open);
         // reared, the body stands upright: its forward is the sky, so the wings swing forward to rise
-        wing.rotation.y = -side * 1.1 * crown;
+        wing.rotation.y = -side * 1.1 * crown + side * DESCENT_SWING * down * stroke;
       }
       const pace = Math.min(1, Math.abs(travel) / 25);
       const wave = time * (1.3 + pace * 1.5);
@@ -709,6 +738,22 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
           yaw += (side * 0.45 + Math.sin(time * ROAR_TOSS * (1 + 0.06 * (index - 1)) + index * 2.1 + 0.6) * 0.2 - yaw) * rise;
           elevation += (0.8 + 0.4 * Math.sin(time * ROAR_TOSS * (1 + 0.06 * (index - 1)) + index * 2.1 + 1.3) - elevation) * rise;
         }
+        // sinking upright: each head on its own slow round looks about and down at the ground
+        // (a direction in the world, turned into the tilted body's frame)
+        let stoop = 0;
+        if (down > 0) {
+          const below = -0.3 - 0.4 * (0.5 + 0.5 * Math.sin(time * 0.37 + index * 1.9));
+          const round = side * 0.55 + Math.sin(time * 0.29 + index * 2.4) * 0.8;
+          const level = Math.cos(below);
+          const x = Math.sin(round) * level, y = Math.sin(below), z = Math.cos(round) * level;
+          const c = Math.cos(tilt), s = Math.sin(tilt);
+          const upward = y * c - z * s, onward = y * s + z * c;
+          const lookYaw = Math.atan2(x, Math.hypot(upward, onward)), lookElevation = Math.atan2(upward, onward);
+          yaw += (lookYaw - yaw) * down;
+          elevation += (lookElevation - elevation) * down;
+          // most of the bend down is the neck's, the head takes the rest
+          stoop = down * Math.max(0, -elevation) * 0.8 / NECK_SEGMENTS;
+        }
         const response = bite >= 0 ? 22 : rise > 0 ? 9 : 6;
         let bent = 0;
         for (const [i, segment] of segments.entries()) {
@@ -718,7 +763,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
           const reachPitch = -elevation * lunge / NECK_SEGMENTS * 1.6;
           // the toss runs up the neck from its root, a whip: thrust (+) and pull back (-)
           const thrust = rise * 0.2 * Math.sin(time * ROAR_TOSS * (1 + 0.06 * (index - 1)) + index * 2.1 - i * 0.45);
-          segment.rotation.x = ease(segment.rotation.x, rest + reachPitch + thrust + Math.sin(wave - i * 0.6) * 0.015 * pace, response);
+          segment.rotation.x = ease(segment.rotation.x, rest + reachPitch + thrust + stoop + Math.sin(wave - i * 0.6) * 0.015 * pace, response);
           if (i > 0) segment.position.z = NECK_LENGTH * (1 + 0.7 * lunge);
           bent += segment.rotation.x;
         }
