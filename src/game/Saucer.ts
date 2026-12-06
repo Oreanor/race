@@ -61,7 +61,7 @@ export class Saucer {
   step(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>,
     support: (position: Position, altitude: number) => { ground: number | null; roof: number },
     blocked?: (from: Position, to: Position, altitude: number) => boolean,
-    motion = SAUCER_MOTION, powered = true) {
+    motion = SAUCER_MOTION, powered = true, terrain?: (position: Position) => number | null) {
     const forward = powered ? Number(keys.has('KeyW')) - Number(keys.has('KeyS')) : 0;
     const steer = powered ? Number(keys.has('KeyD')) - Number(keys.has('KeyA')) : 0;
     const held = keys.has('Space');
@@ -99,7 +99,21 @@ export class Saucer {
     const wall = distance !== 0 && (beside.roof > Math.max(sweepAltitude, current.roof) + 0.03
       || blocked?.(body.position, next, sweepAltitude));
     const supportHere = wall ? current : beside;
-    const floor = Math.max(supportHere.ground ?? ground, supportHere.roof);
+    // the hull is 100 m across: a hillside under its rim, or just ahead of it, lifts it so it rides
+    // up the slope instead of ploughing into it (the centre alone saw the ground only under itself)
+    let rim = -Infinity;
+    if (terrain && !followsTerrain && !wall) {
+      const dir = body.speed >= 0 ? body.heading : body.heading + Math.PI;
+      const reach = SAUCER_RADIUS + Math.min(120, Math.abs(body.speed) * 0.6);
+      for (const r of [SAUCER_RADIUS * 0.5, SAUCER_RADIUS, reach]) {
+        for (const turn of [0, 0.7, -0.7]) {
+          const g = terrain(offsetPosition(next, Math.sin(dir + turn) * r, Math.cos(dir + turn) * r));
+          if (g != null) rim = Math.max(rim, g - saucerHullClearance(Math.min(r, SAUCER_RADIUS)));
+        }
+      }
+    }
+    const under = Math.max(supportHere.ground ?? ground, supportHere.roof);
+    const floor = Math.max(under, rim);
     const nextAltitude = Math.max(floor, wall ? wantedHere : wantedBeside);
     if (nextAltitude === floor && this.vertical < 0) this.vertical = 0;
     if (!wall) {
@@ -109,7 +123,8 @@ export class Saucer {
       body.speed = 0;
     }
     this.ground = supportHere.ground ?? ground;
-    this.lift = Math.max(0, nextAltitude - floor);
+    // (over the ground under its middle: carried up a slope by its rim it is still flying, not landed)
+    this.lift = Math.max(0, nextAltitude - under);
     return nextAltitude;
   }
 }

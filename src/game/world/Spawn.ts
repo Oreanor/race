@@ -1,5 +1,5 @@
 import { roadStart } from '../roadStart.ts';
-import { type Position } from '../VehicleController.ts';
+import { METERS_PER_DEGREE, type Position } from '../VehicleController.ts';
 import { t } from '@/i18n';
 import { metersBetween } from '../meters.ts';
 import { newMarker, type MapMarker } from '../hud/mapPins.ts';
@@ -136,6 +136,28 @@ export class Spawn {
     return null;
   }
 
+  /**
+   * The nearest dry ground, no road needed: rings out from `origin` every 15 m (a canyon floor, a
+   * wide river with no road near). Clear of houses and water; null if all is wet that far.
+   */
+  dryLand(origin: Position, maxDistance = 800): { position: Position; heading: number } | null {
+    if (!this.game.mapLoaded) return null;
+    this.loadSpawnCollisions(origin, maxDistance + 40);
+    const cos = Math.max(0.05, Math.cos(origin[1] * Math.PI / 180));
+    for (let r = 0; r <= maxDistance; r += 15) {
+      const count = r ? Math.max(8, Math.round(r * Math.PI * 2 / 15)) : 1;
+      for (let k = 0; k < count; k++) {
+        const a = k / count * Math.PI * 2;
+        const position: Position = [origin[0] + Math.sin(a) * r / (METERS_PER_DEGREE * cos), origin[1] + Math.cos(a) * r / METERS_PER_DEGREE];
+        // facing away from where we came (out of the water)
+        for (const heading of [a, a + Math.PI / 2, a - Math.PI / 2]) {
+          if (!this.spawnSpotTaken(position, heading)) return { position, heading };
+        }
+      }
+    }
+    return null;
+  }
+
   placeDefaultOnRoad(start: { position: Position; heading: number }, retarget: boolean) {
     this.defaultSpawn = { position: [...start.position], heading: start.heading };
     this.game.vehicle.position = [...start.position];
@@ -174,7 +196,9 @@ export class Spawn {
     this.spawnWaits++;
     // Keep waiting for roads/buildings — do not drop the car onto a plaza or rooftop.
     if (this.spawnWaits > 24) {
-      const anyRoad = roadStart(this.game.map, this.game.vehicle.position, () => false, 800);
+      // no road that near (a canyon, a river): any road farther, else dry ground — never in the water
+      const anyRoad = this.findFreeRoad(this.game.vehicle.position, 800) ?? this.dryLand(this.game.vehicle.position)
+        ?? roadStart(this.game.map, this.game.vehicle.position, () => false, 800);
       if (anyRoad) this.placeDefaultOnRoad(anyRoad, true);
     }
   }

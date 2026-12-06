@@ -2411,7 +2411,7 @@ export class GameEngine {
         this.map.groundAt(p, at) ?? -Infinity)
         : this.map.world.roofSupportAt(p, UFO_RADIUS, this.map.exaggeration, saucerHullClearance),
     }), timeMachine ? (from, to, altitude) => this.collisions.blocked(from, to, this.vehicle.heading, 1, altitude) : undefined,
-    timeMachine ? TIME_MACHINE_MOTION : undefined, powered);
+    timeMachine ? TIME_MACHINE_MOTION : undefined, powered, (p) => this.map.groundAt(p, null));
     if (timeMachine) {
       const settle = Math.exp(-dt * 10);
       this.modelPitch *= settle;

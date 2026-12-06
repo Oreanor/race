@@ -379,8 +379,10 @@ export class Ground {
     this.game.modelRoll = 0.22 * Math.sin(t * Math.PI) * (t > 0.15 ? 1 : 0);
     if (age < 1700) return true;
     // wide rivers: search farther than a normal wreck drop
+    // no road near (a canyon floor): the nearest dry ground — never back into the water, or we sink again and again
     const start = this.game.spawn.findFreeRoad(this.game.vehicle.position, 280)
-      ?? roadStart(this.game.map, this.game.vehicle.position, () => false, 280);
+      ?? this.game.spawn.dryLand(this.game.vehicle.position)
+      ?? roadStart(this.game.map, this.game.vehicle.position, () => false, 800);
     if (start) this.game.placeCarAt(start.position);
     else this.game.placeCarAt(this.game.vehicle.position);
     this.game.modelPitch = 0;

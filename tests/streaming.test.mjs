@@ -3101,6 +3101,38 @@ test('the fighter reaches takeoff speed, banks, stays under the ceiling and land
   assert.ok(body.speed * 3.6 >= 100 && body.speed * 3.6 <= 150);
 });
 
+test('a jet and a saucer keep their height over a hillside rising ahead instead of flying into it', () => {
+  // flat to 400 m north, then a 35% slope up
+  const origin = [-112.1, 36.1];
+  const hill = (p) => Math.max(0, (p[1] - origin[1]) * 110_540 - 400) * 0.35;
+  const fighter = new Fighter();
+  const body = new VehicleController(origin, 0);
+  const world = { surface: (p) => ({ ground: hill(p), water: false }), blocked: () => false };
+  let altitude = 0;
+  while (!fighter.airborne) altitude = fighter.step(1 / 60, body, altitude, new Set(['KeyW']), { x: 0, y: 0 }, world).altitude;
+  for (let i = 0; i < 60; i++) altitude = fighter.step(1 / 60, body, altitude, new Set(['KeyW']), { x: 0, y: 0.2 }, world).altitude;
+  let lowest = Infinity;
+  for (let i = 0; i < 60 * 12; i++) {
+    const result = fighter.step(1 / 60, body, altitude, new Set(['KeyW']), { x: 0, y: 0 }, world);
+    assert.notEqual(result.event, 'crash', 'flew into the hill at ' + Math.round((body.position[1] - origin[1]) * 110_540) + ' m');
+    altitude = result.altitude;
+    if (hill(body.position) > 50) lowest = Math.min(lowest, altitude - hill(body.position));
+  }
+  assert.ok(fighter.airborne && lowest >= 5, 'over the slope at ' + lowest.toFixed(1) + ' m');
+
+  const saucer = new Saucer(), ufo = new VehicleController(origin, 0);
+  let height = 0;
+  const support = (p) => ({ ground: hill(p), roof: -Infinity });
+  for (let i = 0; i < 60; i++) height = saucer.step(1 / 60, ufo, height, new Set(['Space']), support, undefined, undefined, true, hill);
+  let worst = Infinity;
+  for (let i = 0; i < 60 * 8; i++) {
+    height = saucer.step(1 / 60, ufo, height, new Set(['KeyW']), support, undefined, undefined, true, hill);
+    // the rim 50 m ahead stays clear of the slope
+    worst = Math.min(worst, height + saucerHullClearance(50) - hill(offsetPosition(ufo.position, 0, 50)));
+  }
+  assert.ok(hill(ufo.position) > 150 && worst >= -0.5, 'rim into the slope by ' + (-worst).toFixed(1) + ' m, went ' + Math.round((ufo.position[1] - origin[1]) * 110_540) + ' m, speed ' + Math.round(ufo.speed));
+});
+
 test('obstacles and water stop the fighter on the runway without wrecking it', () => {
   for (const water of [false, true]) {
     const fighter = new Fighter();

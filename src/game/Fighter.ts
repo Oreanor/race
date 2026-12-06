@@ -14,6 +14,10 @@ export const LANDING_SINK = 5;
 const APPROACH_SPEED = 125 / 3.6;
 /** how deep (m) a shot-down jet's nose goes into the ground */
 const BURIED_DEPTH = 1.6;
+/** rising ground ahead: the jet climbs to keep its height over it, at least this much (m) and at most this much is held (m) */
+const TERRAIN_CLEARANCE = { min: 8, max: 40 };
+/** how far ahead it looks for a hillside (seconds of flight) */
+const TERRAIN_LOOKAHEAD = [0.5, 1, 1.6, 2.4];
 const STRICT_TOUCHDOWNS = false;
 const TAP_WINDOW_MS = 330;
 const TURN = 2 * Math.PI;
@@ -233,6 +237,22 @@ export class Fighter {
     // Clear a rising runway while the wheels are still close to it during rotation.
     const rise = ground - fromGround;
     const runwayRise = this.liftOff > 0 && rise > 0 && rise <= distance * 0.22 ? rise : 0;
+    // a hillside or a mountain ahead: climb to keep our height over it instead of flying into it
+    // (only for rising ground, so a landing on the flat still comes down)
+    if (!this.falling && !maneuver && this.liftOff <= 0) {
+      let ahead = -Infinity;
+      for (const s of TERRAIN_LOOKAHEAD) {
+        const d = speed * s;
+        const g = world.surface(offsetPosition(previous, Math.sin(body.heading) * d, Math.cos(body.heading) * d))?.ground;
+        if (g != null) ahead = Math.max(ahead, g);
+      }
+      const held = clamp(altitude - ground, TERRAIN_CLEARANCE.min, TERRAIN_CLEARANCE.max);
+      if (ahead > ground + 1 && altitude < ahead + held) {
+        const need = Math.min((ahead + held - altitude) / 1.2, speed * 0.8);
+        this.climb = Math.max(this.climb, need);
+        this.pitch = Math.max(this.pitch, Math.atan2(this.climb, Math.max(1, speed)));
+      }
+    }
     const nextAltitude = Math.min(limit, altitude + this.climb * dt + runwayRise);
     if (nextAltitude >= limit) this.climb = Math.min(0, this.climb);
     if (world.blocked(previous, altitude, next, nextAltitude)) {

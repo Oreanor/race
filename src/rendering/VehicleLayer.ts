@@ -471,6 +471,8 @@ export function vehicleLayer(
     drapes.delete(shadow);
   };
   const playerShadow = makeShadow(car.length, car.length * 0.44);
+  /** sinking in a river (Ground.tickPlunge, 1.7 s): no shadow on the water */
+  let sinkingUntil = 0;
   let fighterShadow: THREE.CanvasTexture | undefined;
   let ufoShadow: THREE.DataTexture | undefined;
   /**
@@ -4059,6 +4061,7 @@ export function vehicleLayer(
       const now = performance.now();
       fx.altitude = height();
       fx.carSplash(here, { e: 0, n: 0, u: 0.25 }, now);
+      sinkingUntil = now + 1700;
     },
     setCar(next) {
       if (next.id === currentCar.id && next.path === currentCar.path && next.color === currentCar.color) return;
@@ -5165,6 +5168,7 @@ export function vehicleLayer(
         else if (mech) layLizardShadow(playerShadow, mech.model.root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, SILHOUETTE_SIZE[currentCar.id] ?? 1);
         else if (worm) playerShadow.visible = false;
         else layShadow(playerShadow, 0, ground, 0, 0, currentCar.id === FIGHTER_ID ? -ground / 14 : saucer ? -ground / 45 : -ground);
+        if (now < sinkingUntil) playerShadow.visible = false;
         const gear = root.getObjectByName('fighter-gear');
         if (gear) gear.visible = ground > -12;
       }

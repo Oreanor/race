@@ -45,8 +45,10 @@ export class WorldFeed {
     if (!this.game.spawn.spawnResolved) {
       this.game.say(t('status.placing'));
       if (waited > 12000) {
-        // Last resort: any nearby road segment, even if solids are still thin.
+        // Last resort: any nearby road segment, even if solids are still thin; no road (a canyon,
+        // a river): dry ground — never the water, the car would sink there again and again
         const start = this.game.spawn.findFreeRoad(this.game.vehicle.position, 800)
+          ?? this.game.spawn.dryLand(this.game.vehicle.position)
           ?? roadStart(this.game.map, this.game.vehicle.position, () => false, 800);
         if (start) this.game.spawn.placeDefaultOnRoad(start, true);
         else {
