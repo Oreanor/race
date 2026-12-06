@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { asset } from '@/config/basePath';
 import { t, type MessageKey } from '@/i18n';
 import { useLang } from '@/i18n/react';
+import { LoadingScreen } from './LoadingScreen';
 
 /**
  * The opening story: six stills, about a minute in all, each rising out of black with a barely moving pan or
@@ -167,7 +168,7 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
   const shot = SHOTS[index];
   return (
     <div ref={root} className="intro-movie" role="dialog" aria-modal="true" aria-label={t('story.title')} onClick={next}>
-      {!ready && <div className="intro-movie-loading" aria-hidden="true"><i /><i /><i /></div>}
+      {!ready && <LoadingScreen text={t('loading.title')} />}
       {ready && <div key={index} className={`intro-movie-shot${leaving ? ' is-leaving' : ''}`} style={{ ['--shot-ms' as string]: `${shot.ms + LEAVE_MS}ms` }}>
         <img className={`intro-movie-img is-${shot.move}`} src={asset(`/intro/${shot.img}.webp`)} alt="" draggable={false} />
         <p className={`intro-movie-caption is-${shot.caption}`}>{t(`story.${shot.story}` as MessageKey)}</p>

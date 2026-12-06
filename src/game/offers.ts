@@ -1,7 +1,7 @@
 import type { ArchitectureSetting, BuildingDetail } from './buildings/BuildingStyles.ts';
 import type { DeliveryItem } from './Errands.ts';
 import type { HubKind } from './Travel.ts';
-import type { FutureVariant, InvasionVariant } from './events/RaiderInvasion.ts';
+import type { StoryFight } from './events/RaiderInvasion.ts';
 import type { SkinId } from '@/world3d/buildings/skins';
 
 /** Fuel gauge + purse + nearest travel hub, pushed to the HUD. */
@@ -29,6 +29,8 @@ export type PlayerCarry = {
   /** ids of every car we own (the garage); C swaps between them on the road */
   garage?: string[];
   earnedTransport?: string[];
+  /** the story's fights against the robomonsters won so far */
+  story?: number;
 };
 
 /** At a bank, peacefully: borrow (when nothing is owed) or pay back. */
@@ -63,7 +65,8 @@ export type RideOffer = {
 };
 
 /** Arena/race finished — UI shows a result dialog. */
-export type MissionKind = 'arena' | 'race' | 'delivery' | 'collect' | 'invasion' | 'battle' | 'future' | 'dragon' | 'tanks';
+/** 'invasion': the story's fights against the robomonsters (the dragon's is 'dragon'); 'ufo': the fighter's saucer */
+export type MissionKind = 'arena' | 'race' | 'delivery' | 'collect' | 'invasion' | 'ufo' | 'battle' | 'future' | 'dragon' | 'tanks';
 
 export type EventResult = {
   kind: MissionKind | 'arrest' | 'heist' | 'hijack' | 'fire' | 'impound' | 'taxi' | 'bus' | 'ambulance' | 'bounty' | 'wreck';
@@ -72,13 +75,14 @@ export type EventResult = {
   cash?: number;
   unlocked?: string;
   text?: string;
+  /** a stolen car to keep or sell: the dialog asks (see Heist.keepSpoils / sellSpoils) */
+  spoils?: { price: number; owned: boolean };
 };
 
 /** What the marker's dialog offers; a delivery says what, how far and for how much. */
 export type EventOffer = {
   kind: MissionKind;
-  invasionVariant?: InvasionVariant;
-  futureVariant?: FutureVariant;
+  invasionVariant?: StoryFight;
   preparing?: boolean;
   item?: DeliveryItem;
   km?: number;

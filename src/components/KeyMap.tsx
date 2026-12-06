@@ -99,7 +99,6 @@ interface Callout {
 
 const CALLOUTS: Callout[] = [
   { keys: ['Escape'], rows: [['keys.settings', 'keys.settings.what']] },
-  { keys: ['Tab'], rows: [['keys.tab', 'keys.tab.what']] },
   { keys: ['KeyW', 'KeyS'], rows: [['keys.gas', 'keys.gas.what']] },
   { keys: ['KeyA', 'KeyD'], rows: [['keys.steer', 'keys.steer.what']] },
   { keys: ['ShiftLeft'], rows: [['keys.handbrake', 'keys.handbrake.what']] },
@@ -110,6 +109,7 @@ const CALLOUTS: Callout[] = [
   { keys: ['KeyY'], rows: [['keys.style', 'keys.style.what']], side: 'top' },
   { keys: ['KeyJ'], rows: [['keys.ramp', 'keys.ramp.what']] },
   { keys: ['KeyC'], rows: [['keys.swap', 'keys.swap.what']] },
+  { keys: ['KeyX'], rows: [['keys.weapon', 'keys.weapon.what']] },
   { keys: ['KeyH'], rows: [['keys.hijack', 'keys.hijack.what']] },
   { keys: ['KeyF'], rows: [['keys.beacons', 'keys.beacons.what']] },
   { keys: ['KeyG'], rows: [['keys.horn', 'keys.horn.what']] },
@@ -119,7 +119,7 @@ const CALLOUTS: Callout[] = [
   { keys: ['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight'], rows: [['keys.look', 'keys.look.what']] },
   { keys: ['MouseBody'], rows: [['keys.zoom', 'keys.zoom.what']] },
   { keys: ['MouseL'], rows: [['keys.fire', 'keys.fire.what']] },
-  { keys: ['MouseR'], rows: [['keys.orbit', 'keys.orbit.what'], ['keys.cable', 'keys.cable.what']] },
+  { keys: ['MouseR'], rows: [['keys.second', 'keys.second.what'], ['keys.orbit', 'keys.orbit.what']] },
 ]
 
 interface KeyBox {

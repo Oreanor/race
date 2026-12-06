@@ -66,28 +66,33 @@ export function hubsFromFeatures(aerodromes: Feature[], pois: Feature[]): Hub[] 
   return out;
 }
 
-/** An airport apron from the `aeroway` layer: its middle and its rough size (m²). */
-export type Apron = { id: string; position: Position; area: number };
-/** A parked plane's place on an apron, with the way its nose points (radians from north). */
-export type PlaneStand = { id: string; position: Position; heading: number };
+/** A military area from the `landuse` layer: its middle and its rough size (m²). */
+export type Base = { id: string; position: Position; area: number };
+/**
+ * A vehicle standing on a military base: where, which way its nose points (radians from north), and
+ * what it is (a fighter or a battle tank, stolen there with H).
+ */
+export type MilitaryStand = { id: string; position: Position; heading: number; carId: string };
 
-/** planes stand on aprons this close to the airport's label (m) */
-const APRON_REACH_M = 4000;
-/** the airfield we are on or near: within this of its label (m) */
-const AIRFIELD_NEAR_M = 3500;
-/** aprons with planes per airport, and planes on each */
-const APRONS_WITH_PLANES = 2;
-const PLANES_PER_APRON = 2;
-/** between two planes standing side by side (m): the fighter is about 10 m across */
-const PLANE_GAP_M = 22;
-/** an apron smaller than this (m²) is a helipad or a stand for one plane */
-const APRON_MIN_AREA = 3000;
+/** the bases this near us (m) have their jets and tanks out; the nearest few of them */
+const BASE_NEAR_M = 3000;
+const BASES_MANNED = 4;
+/** an area smaller than this (m²) is a guard post or a depot: nothing stands there */
+const BASE_MIN_AREA = 4000;
+/** one this big (m²) has room for jets as well as tanks */
+const AIRBASE_MIN_AREA = 15000;
+/** jets side by side in the middle, the fighter about 10 m across; a row of tanks off to the south */
+const JETS_PER_BASE = 2;
+const JET_GAP_M = 22;
+const TANKS_PER_BASE = 3;
+const TANK_GAP_M = 12;
+const TANK_ROW_M = 40;
 
-/** Aprons from the `aeroway` layer (polygons of class apron), the big ones. */
-export function apronsFromFeatures(features: Feature[]): Apron[] {
-  const out: Apron[] = [];
+/** Military areas from the `landuse` layer (polygons of class military), the ones big enough to hold something. */
+export function basesFromFeatures(features: Feature[]): Base[] {
+  const out: Base[] = [];
   for (const f of features) {
-    if (String(f.properties?.class ?? '') !== 'apron') continue;
+    if (String(f.properties?.class ?? '') !== 'military') continue;
     const g = f.geometry;
     const ring = g.type === 'Polygon' ? (g.coordinates as Position[][])[0] : g.type === 'MultiPolygon' ? (g.coordinates as Position[][][])[0]?.[0] : null;
     if (!ring?.length) continue;
@@ -97,36 +102,36 @@ export function apronsFromFeatures(features: Feature[]): Apron[] {
     const kx = 111_320 * Math.cos(position[1] * Math.PI / 180), ky = 110_540;
     let area = 0;
     for (let i = 0; i < ring.length; i++) {
-      const a = ring[i], b = ring[(i + 1) % ring.length];
-      area += (a[0] - position[0]) * kx * (b[1] - position[1]) * ky - (b[0] - position[0]) * kx * (a[1] - position[1]) * ky;
+      const p = ring[i], q = ring[(i + 1) % ring.length];
+      area += (p[0] - position[0]) * kx * (q[1] - position[1]) * ky - (q[0] - position[0]) * kx * (p[1] - position[1]) * ky;
     }
     area = Math.abs(area) / 2;
-    if (area < APRON_MIN_AREA) continue;
-    out.push({ id: `apron:${position[0].toFixed(4)},${position[1].toFixed(4)}`, position, area });
+    if (area < BASE_MIN_AREA) continue;
+    out.push({ id: `base:${position[0].toFixed(4)},${position[1].toFixed(4)}`, position, area });
   }
   return out;
 }
 
 /**
- * Where planes stand at the airports near `here`: on the airport's biggest aprons, a couple
- * side by side on each; an airport with no apron in the data has them by its label.
- * The same everywhere for everybody (only the map data decides).
+ * What stands on the military bases near `here`: on each, a row of tanks, and on a big one a pair of
+ * jets beside them. The same everywhere for everybody (only the map data decides).
  */
-export function planeStands(here: Position, hubs: Iterable<Hub>, aprons: Iterable<Apron>): PlaneStand[] {
-  const all = [...aprons];
-  const out: PlaneStand[] = [];
-  for (const hub of hubs) {
-    if (hub.kind !== 'airport' || kilometres(here, hub.position) * 1000 > AIRFIELD_NEAR_M) continue;
-    const near = all.filter((apron) => kilometres(apron.position, hub.position) * 1000 < APRON_REACH_M)
-      .sort((a, b) => b.area - a.area || a.id.localeCompare(b.id))
-      .slice(0, APRONS_WITH_PLANES);
-    const spots = near.length ? near.map((apron) => ({ id: apron.id, position: apron.position })) : [{ id: hub.id, position: hub.position }];
-    for (const spot of spots) {
-      const kx = 111_320 * Math.cos(spot.position[1] * Math.PI / 180);
-      for (let k = 0; k < PLANES_PER_APRON; k++) {
-        const east = (k - (PLANES_PER_APRON - 1) / 2) * PLANE_GAP_M;
-        out.push({ id: `plane:${spot.id}:${k}`, position: [spot.position[0] + east / kx, spot.position[1]], heading: 0 });
-      }
+export function militaryStands(here: Position, bases: Iterable<Base>, ids: { jet: string; tank: string }): MilitaryStand[] {
+  const near = [...bases].map((base) => ({ base, d: kilometres(here, base.position) * 1000 }))
+    .filter(({ d }) => d <= BASE_NEAR_M)
+    .sort((a, b) => a.d - b.d || a.base.id.localeCompare(b.base.id))
+    .slice(0, BASES_MANNED);
+  const out: MilitaryStand[] = [];
+  for (const { base } of near) {
+    const kx = 111_320 * Math.cos(base.position[1] * Math.PI / 180), ky = 110_540;
+    const at = (east: number, north: number): Position => [base.position[0] + east / kx, base.position[1] + north / ky];
+    const jets = base.area >= AIRBASE_MIN_AREA ? JETS_PER_BASE : 0;
+    for (let k = 0; k < jets; k++) {
+      out.push({ id: `jet:${base.id}:${k}`, position: at((k - (jets - 1) / 2) * JET_GAP_M, 0), heading: 0, carId: ids.jet });
+    }
+    for (let k = 0; k < TANKS_PER_BASE; k++) {
+      out.push({ id: `tank:${base.id}:${k}`, position: at((k - (TANKS_PER_BASE - 1) / 2) * TANK_GAP_M, jets ? -TANK_ROW_M : 0),
+        heading: 0, carId: ids.tank });
     }
   }
   return out;

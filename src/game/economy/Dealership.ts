@@ -40,7 +40,7 @@ export class Dealership {
     return { money: Math.floor(this.host.playerMoney), currentId: this.host.car.id, owned: [...this.host.garage] };
   }
 
-  /** Open the showroom when standing on a dealership lot (Tab, or slow arrival). */
+  /** Open the showroom on arriving (slowly) at a dealership lot, once per visit. */
   tryOpen() {
     if (!this.host.runReady) return false;
     if (!this.host.driving || this.host.mode !== 'roam' || this.open || this.host.counterOpen()) return false;

@@ -39,8 +39,6 @@ export interface WantedHost {
   readonly playerMaxHp: number;
   playerMoney: number;
   addWin(id: string): void;
-  focusGoals(): { id: string }[];
-  missionFocus: number;
   hideEventBeacons(): void;
   showEventBeacons(): void;
   clearEventBots(): void;
@@ -160,9 +158,6 @@ export class Wanted {
     saveBounty(this.bounty);
     this.onOffer(null);
     this.host.syncMissionVisuals(true);
-    const goals = this.host.focusGoals();
-    const bountyIndex = goals.findIndex(goal => goal.id === 'role-bounty');
-    if (bountyIndex >= 0) this.host.missionFocus = bountyIndex;
     const target = this.bounty.spot ?? this.bounty.place.coords;
     const km = Math.max(1, Math.round(kilometres(this.host.vehicle.position, target)));
     this.host.say(t('bounty.accepted', { place: this.bounty.place.name, km: formatNumber(km) }), true);

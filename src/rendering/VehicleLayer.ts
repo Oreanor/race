@@ -1517,6 +1517,7 @@ export function vehicleLayer(
       target.ufo = spec.ufo;
       target.fighter = spec.fighter;
       target.boost = spec.boost;
+      target.parked = spec.parked;
       target.battle = spec.battle;
       target.city = spec.city;
       if (spec.city) target.altitude = spec.city.altitude;
@@ -2439,7 +2440,7 @@ export function vehicleLayer(
       target.spiralSeq = spiral.seq;
       target.spiralNext = now + DRAGON_SPIRAL_LEAD_MS;
       target.spiralEnd = now + DRAGON_SPIRAL_MS;
-      if (metersBetween(here, target.position) < 2500) shotHandler('roar');
+      if (metersBetween(here, target.position) < 2500) shotHandler('roar', target.position);
     }
     const end = target.spiralEnd ?? 0;
     while (now >= (target.spiralNext ?? Infinity) && target.spiralNext! < end) {
@@ -2673,7 +2674,7 @@ export function vehicleLayer(
       // down: up on its hind legs, one great roar over the city
       const beast = target.spiderRig?.model as DragonModel | undefined;
       if (beast?.dragon) beast.rearUp();
-      if (metersBetween(here, target.position) < 4000) shotHandler('roar');
+      if (metersBetween(here, target.position) < 4000) shotHandler('roar', target.position);
     }
     let entry = portals.get(target.id);
     if (!portal || arrival == null) clipAtPortal(target, null);
@@ -2882,6 +2883,24 @@ export function vehicleLayer(
   }
 
   /** A dragon of the city's: three jets from its mouths for a breath, a lunge of one head for a bite. */
+  /** The city's dragon roaring: a jet of flame out of each mouth, wherever the heads are looking (nothing hit). */
+  function cityDragonRoarFire(target: TargetState, here: Position, carAlt: number, now: number, dt: number) {
+    const rig = target.spiderRig;
+    const model = rig?.model as DragonModel | undefined;
+    if (!rig || !model?.dragon) return;
+    const base = target.altitude ?? carAlt;
+    const from0 = eastNorth(here, target.position);
+    fx.altitude = carAlt;
+    for (const head of model.heads) {
+      const mouth = rig.partEnu(head.mouth, target.heading);
+      const dir = rig.partEnu(head.mouth, target.heading, 0, true);
+      const origin: Enu = { e: from0.east + mouth.e, n: from0.north + mouth.n, u: base + mouth.u - carAlt };
+      const length = 55;
+      fx.flameJet(here, origin, { e: origin.e + dir.e * length, n: origin.n + dir.n * length, u: origin.u + dir.u * length },
+        now, dt, DINO_JET_SPEED * 1.3, DINO_JET_POWER * 0.5, DINO_JET_WIDTH * 1.8 * Math.sqrt(2));
+    }
+  }
+
   function dragonCityFire(target: TargetState, shot: CityShot, fresh: boolean, here: Position, carAlt: number, now: number, dt: number) {
     const rig = target.spiderRig;
     const model = rig?.model as DragonModel | undefined;
@@ -4974,7 +4993,7 @@ export function vehicleLayer(
         target.root.rotation.order = 'YXZ';
         target.root.rotation.set(held ? -(held.pitch ?? 0) : 0, heading - (held ? held.heading : target.heading), 0);
         if (target.spiderRig && !held) {
-          target.spiderRig.model.setHeadlights?.(night);
+          target.spiderRig.model.setHeadlights?.(target.parked ? 0 : night);
           const targetAltitude = target.altitude ?? carAlt;
           const size = SILHOUETTE_SIZE[target.car.id] ?? 1.5;
           // a dragon still dropping out of its portal hangs its legs
@@ -4983,14 +5002,19 @@ export function vehicleLayer(
           const unborn = target.car.id === DRAGON_ID && target.city?.arrival != null && target.city.arrival < DRAGON_FALL_FROM;
           target.root.visible = !unborn;
           const beast = target.spiderRig.model as Partial<DragonModel>;
-          beast.breathe?.(now < (target.cityBreathUntil ?? 0));
+          // reared up roaring (just down out of its portal): all three heads throw fire into the sky
+          const roaring = target.car.id === DRAGON_ID && (beast.rearState?.()?.height ?? 0) > 0.35;
+          beast.breathe?.(roaring || now < (target.cityBreathUntil ?? 0));
+          if (roaring && metersBetween(here, target.position) < 1500) cityDragonRoarFire(target, here, carAlt, now, dt);
           // down out of the portal upright on slow wingbeats, legs hanging, the heads looking about;
           // landed, it tips forward onto all fours
-          if (target.car.id === DRAGON_ID) { beast.fly?.(falling, 0, falling); beast.descend?.(falling); }
+          // and now and then it takes wing across town (or after the player): wings out, legs tucked
+          const flying = target.car.id === DRAGON_ID && target.city?.flying != null;
+          if (target.car.id === DRAGON_ID) { beast.fly?.(falling || flying, target.city?.flying?.bank ?? 0, falling); beast.descend?.(falling); }
           target.spiderRig.update(dt, target.position, target.heading, targetAltitude,
             target.city?.pitch ?? 0, wallWalkerFooting(target.car.id),
             target.city?.shot ? { position: target.city.shot.point, altitude: target.city.shot.altitude } : target.battle?.aim ?? null,
-            target.city ? { airborne: falling, crouch: 0, wallGrip: target.city.grip } : undefined);
+            target.city ? { airborne: falling || flying, crouch: 0, wallGrip: target.city.grip } : undefined);
           if (!unborn && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layLizardShadow(target.shadow, target.spiderRig.model.root, target.position,
             targetAltitude, target.heading, 0, offset, heading - target.heading, size);
           if (target.car.id === DRAGON_ID) { dragonArrival(target, here, heading, carAlt, now); cityDragonSpiral(target, here, carAlt, now); }
@@ -5003,8 +5027,8 @@ export function vehicleLayer(
           const breathing = Boolean(cityAim && cityAim.kind !== 'eyes' && target.rig.model.dino
             && (cityAim.seq !== target.lastCityShot || now < (target.cityBreathUntil ?? 0)));
           target.rig.update(gaitDt, target.position, target.heading, standsAt, target.speed ?? 0,
-            target.rig.model.dino ? dinoFooting : footing, cityAim ? { position: cityAim.point, altitude: cityAim.altitude }
-              : target.battle ? target.battle.aim : { position: here, altitude: carAlt + (mech ? 4 : 1) }, { boost: target.boost ?? 0, up: 0, night, breathing });
+            target.rig.model.dino ? dinoFooting : footing, target.parked ? null : cityAim ? { position: cityAim.point, altitude: cityAim.altitude }
+              : target.battle ? target.battle.aim : { position: here, altitude: carAlt + (mech ? 4 : 1) }, { boost: target.boost ?? 0, up: 0, night: target.parked ? 0 : night, breathing });
           mechSlideDust(target.rig, here, carAlt, dt, now, target.boost ?? 0);
           const size = SILHOUETTE_SIZE[target.car.id] ?? 1;
           if (!target.destroyed && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layLizardShadow(target.shadow,

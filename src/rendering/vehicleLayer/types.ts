@@ -24,6 +24,8 @@ export type TargetVehicle = {
   fighter?: FighterPose;
   speed?: number;
   boost?: number;
+  /** standing parked, nobody in it: lamps and searchlight off, guns at rest */
+  parked?: boolean;
   sharedHp?: number;
   city?: CityPose;
   battle?: { team: BattleTeam; altitude: number; aim: { position: Position; altitude: number } | null };

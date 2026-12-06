@@ -72,6 +72,8 @@ import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse
 
 /** a tow, a ticket, a respawn: the ground this far (m) round the arrival must be in first */
 const ARRIVAL_M = 400;
+/** how long a dragon's roar shakes the ground */
+const ROAR_QUAKE_MS = 2200;
 /** hit a wall faster than this (km/h) and coins jump out of it (3; 5 from 150, 10 from 200) */
 const WALL_COIN_KMH = 100;
 /** …when the wall takes at least this much of the speed (m/s, ~40 km/h): a hit, not a graze */
@@ -444,7 +446,7 @@ export class GameEngine {
       canPark: (at, heading) => !this.collisions.blocked(at, at, heading) && !this.water.covers(at, this.ground.onBridgeDeck(at, this.altitude)),
       hitWalls: (from, to, heading) => this.collisions.resolve(from, to, heading),
       lots: () => [...this.places.parkingLots.values()].filter((lot) => metersBetween(lot, this.vehicle.position) < 600),
-      planeStands: () => this.places.planeStands(),
+      militaryStands: () => this.places.militaryStands(),
       canStandPlane: (at, heading) => {
         // our collision set reaches only a few hundred metres: ask the houses round the stand itself
         const walls = new BuildingCollisions();
@@ -542,7 +544,11 @@ export class GameEngine {
         if (kind === 'rocket') this.audio.explosion(at ?? null);
         // something else's launch out in the world: heard from where it is
         else if (at && (kind === 'launch' || kind === 'fireball')) this.audio.launchAt(at, kind);
-        else if (kind === 'roar') this.audio.dinoRoar();
+        else if (kind === 'roar') {
+          this.audio.dinoRoar();
+          // the enemy dragon's roar: the ground shakes under the player, harder the nearer it is
+          if (at) this.roarQuake(metersBetween(this.vehicle.position, at));
+        }
         else if (kind === 'wormRoar') this.audio.wormRoar();
         else this.audio.shot(kind);
       };
@@ -602,10 +608,6 @@ export class GameEngine {
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyR', 'Tab', 'KeyM', 'KeyJ', 'KeyE'].includes(e.code)) e.preventDefault();
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) this.keys.add(e.code);
       if (e.code === 'KeyR') this.camera.resetCamera();
-      if (e.code === 'Tab' && !e.repeat) {
-        if (this.dealer.tryOpen()) { /* showroom takes Tab on the lot */ }
-        else this.board.cycleMissionFocus();
-      }
       if (e.code === 'KeyJ' && !e.repeat) this.rampTool.begin();
       if (e.code === 'KeyC' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (this.isSpider() && this.spider.climbing) this.say(t('garage.locked'), true);
@@ -1048,6 +1050,16 @@ export class GameEngine {
   /** what RMB held does on the ground (X picks), and the fire spiral's turn still to make (rad) */
   dragonSpecial: DragonSpecial = 'rear';
   private dragonSpin = 0;
+  /** a roar out in the world shaking the ground: how hard (0…1) and when it ends */
+  private quake = { strength: 0, start: 0, until: 0 };
+
+  roarQuake(distance: number) {
+    const strength = Math.max(0, Math.min(1, 1.15 - distance / 2200));
+    if (strength <= 0.05) return;
+    const now = performance.now();
+    this.quake = { strength: Math.max(strength, now < this.quake.until ? this.quake.strength : 0), start: now, until: now + ROAR_QUAKE_MS };
+  }
+
   /** the camera's shake (a mech's steps and landings), 0 still … 1 hard; dies away */
   shake = 0;
 
@@ -1201,7 +1213,7 @@ export class GameEngine {
       mapViewOpen: () => game.mapViewOpen(),
       labelOn: (kind) => game.places.mapLabelOn(kind),
       carry: () => ({ money: game.playerMoney, fuel: game.fuel.ratio, hpRatio: game.playerHealthRatio, loan: game.shops.loanDebt,
-        garage: [...game.garage], earnedTransport: [...game.earnedTransport] }),
+        garage: [...game.garage], earnedTransport: [...game.earnedTransport], story: game.storyWins }),
       inspecting: () => game.mapInspecting(),
       indicatorLayer: () => game.indicatorLayer(),
       changed: () => game.board.syncMissionVisuals(),
@@ -1222,8 +1234,6 @@ export class GameEngine {
       get city() { return game.city; },
       get missions() { return game.board.missions; },
       pickBeaconSpot: (here, heading, seed, avoid, band) => game.pickBeaconSpot(here, heading, seed, avoid, band),
-      focusGoals: () => game.board.focusGoals(),
-      set missionFocus(index: number) { game.board.missionFocus = index; },
       placeTargetIndicator: (marker, target, pinMeters) => game.placeTargetIndicator(marker, target, pinMeters),
     };
   }
@@ -1341,6 +1351,7 @@ export class GameEngine {
       this.shops.loanDebt = Math.max(0, Math.round(carry?.loan ?? 0));
       this.earnedTransport = new Set((carry?.earnedTransport ?? []).filter(id => !isShopCar(id)));
       this.garage = new Set(ownedVehicles(carry?.garage ?? [], [...this.earnedTransport]));
+      this.storyWins = Math.max(0, Math.floor(carry?.story ?? 0));
       if (carry?.at && isShopCar(this.car.id)) this.garage.add(this.car.id);
       this.playerMoney = carry
         ? Math.max(0, Math.floor(carry.money))
@@ -1372,7 +1383,7 @@ export class GameEngine {
       money: Math.floor(this.playerMoney),
       fuel: this.fuel.ratio,
       hpRatio: this.playerHealthRatio,
-      carId: this.crime.heist?.stolen?.previousId ?? this.car.id, // a stolen car is never kept
+      carId: this.crime.heist?.stolen?.previousId ?? this.crime.spoils?.previousId ?? this.car.id, // a stolen car not yet kept is not ours
       position: [...this.vehicle.position] as [number, number],
       heading: this.vehicle.heading,
       place: { name: place.name, country: place.country, coords: [...place.coords] as [number, number] },
@@ -1380,6 +1391,7 @@ export class GameEngine {
       loan: this.shops.loanDebt,
       garage: [...this.garage],
       earnedTransport: [...this.earnedTransport],
+      story: this.storyWins,
     };
   }
 
@@ -1391,15 +1403,13 @@ export class GameEngine {
     return this.garage.has(FIGHTER_ID) && this.garage.has(BATTLE_TANK_ID);
   }
 
-  /** …a mech won opens the beasts' invasions… */
-  invasionOpen() {
-    return this.garage.has(MECH_ID);
+  /** …and the visitors beaten (their mech and tank in the garage), the story against the robomonsters opens */
+  storyOpen() {
+    return this.garage.has(MECH_ID) && this.garage.has(TANK_ID);
   }
 
-  /** …and every beast won and in the garage (the spider, the lizard, the dinosaur): the dragon's mission opens. */
-  beastsOpen() {
-    return [SPIDER_ID, LIZARD_ID, DINO_ID].every(id => this.garage.has(id));
-  }
+  /** how many of the story's fights are won (see RaiderInvasion's STORY) */
+  storyWins = 0;
 
   unlockMissionVehicle(id: string) {
     const car = carsConfig.find(entry => entry.id === id && !isShopCar(entry.id));
@@ -1464,6 +1474,7 @@ export class GameEngine {
     this.shops.loanDebt = 0;
     this.garage.clear();
     this.earnedTransport.clear();
+    this.storyWins = 0;
     this.coins.pickups.clear();
     this.combatLayer?.setPickups([]);
     this.fuel.level = this.fuel.spec.tank;
@@ -2443,7 +2454,8 @@ export class GameEngine {
     if (result.event === 'takeoff') this.say(t('fighter.takeoff'), true);
     else if (result.event === 'landing') { this.map.setFlightStream(null); this.say(t('fighter.landed'), true); }
     else if (result.event === 'crash') {
-      this.resetFighter();
+      // shot down: the jet stays where it went in, nose in the ground, till the wreck is cleared
+      if (!this.fighter.buried) this.resetFighter();
       this.vehicle.speed = 0;
       if (dying) this.combat.deathImpact();
       else this.combat.damagePlayer(this.playerMaxHp);
@@ -2790,6 +2802,7 @@ export class GameEngine {
         this.map.setScreenStream(false);
       }
       if (this.overview <= 0.4 && this.overviewTarget <= 0 && this.mapViewUi) this.setMapViewUi(false);
+      if (this.overview >= 0.8 && this.overviewTarget > 0 && !this.mapViewUi) this.setMapViewUi(true);
       if (this.shake > 0.005 && this.overview < 0.05) {
         // a short rattle: the view jolts in pitch, turn and a little sideways, fading fast
         const k = this.shake * this.shake;
@@ -2798,6 +2811,16 @@ export class GameEngine {
         center = offsetPosition(center, (Math.random() - 0.5) * 0.5 * k, (Math.random() - 0.5) * 0.5 * k) as [number, number];
         this.shake *= Math.exp(-dt * 5);
       } else this.shake = 0;
+      if (this.overview < 0.05 && now < this.quake.until) {
+        // the roar's quake: swells in a quarter second, rumbles, fades out
+        const into = now - this.quake.start, left = this.quake.until - now;
+        const q = this.quake.strength * Math.min(1, into / 250) * Math.min(1, left / 900);
+        const angle = bearingNow * Math.PI / 180;
+        const sideways = q * 0.35 * (Math.sin(now * 0.071) + 0.5 * Math.sin(now * 0.13));
+        pitchNow += q * 0.5 * (Math.sin(now * 0.083) + 0.4 * Math.sin(now * 0.157));
+        bearingNow += q * 0.3 * Math.sin(now * 0.061);
+        center = offsetPosition(center, Math.cos(angle) * sideways, -Math.sin(angle) * sideways);
+      }
       if (this.overview < 0.05 && (this.isDino() || this.isDragon())) {
         const rumble = (this.isDragon() ? this.combatLayer?.dragonShake() : this.combatLayer?.dinoRoarShake()) ?? 0;
         if (rumble > 0) {

@@ -488,6 +488,12 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
   const ANKLE = 0.6;
   // what overrides where the rig puts a foot: tucked up on the wing, flailing when reared
   let flight = 0, rise = 0, clock = 0;
+  /** a head's `n`th look-around while sinking out of the portal: −1…1, the same every time it is asked */
+  const glanceAt = (head: number, n: number) => {
+    const h = Math.sin(n * 12.9898 + head * 78.233) * 43758.5453;
+    return (h - Math.floor(h)) * 2 - 1;
+  };
+  const headRight = new THREE.Vector3();
   /** how far into the upright pose of sinking out of the portal (0…1) */
   let down = 0;
   const override = new THREE.Vector3(), overrideNormal = new THREE.Vector3();
@@ -515,12 +521,13 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       point = point.clone().lerp(override, flight);
       normal = normal.clone().lerp(overrideNormal, flight).normalize();
     }
-    // upright on its way down, the forelegs come up past the shoulders, a little out in front of the
-    // chest, paws open and pawing slowly at the air; the hind ones keep hanging
+    // upright on its way down, the forelegs held at the level of its chest, out in front of it, the
+    // two paws taking turns clawing at the air: reach out and down, rake back in and up; the hind ones keep hanging
     if (down > 0.01 && !leg.hind) {
-      const phase = clock * 1.3 + side * 1.1;
-      override.set(side * 3.4, CHEST.y - 2.2 + Math.sin(phase) * 0.4, CHEST.z + 4.6 + Math.cos(phase) * 0.5).applyMatrix4(toRoot);
-      overrideNormal.set(0, -0.5, 0.85).transformDirection(toRoot);
+      const phase = clock * 2.3 + (side > 0 ? 0 : Math.PI);
+      const reach = Math.sin(phase), lift = Math.cos(phase);
+      override.set(side * (3.0 + 0.3 * reach), CHEST.y - 3.6 - 1.0 * reach, CHEST.z + 0.6 + 0.9 * lift).applyMatrix4(toRoot);
+      overrideNormal.set(0, 0.3 - 0.25 * reach, 0.95).transformDirection(toRoot);
       point = point.clone().lerp(override, down);
       normal = normal.clone().lerp(overrideNormal, down).normalize();
     }
@@ -725,25 +732,37 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
         let elevation = -0.1 + Math.sin(time * 0.55 + index) * 0.06;
         if (aim && rise < 0.05) {
           // the middle head looks at the aim, the outer ones a little to either side of it
+          // (breathing fire, nearly twice as wide: three jets sweep a broad fan)
           lookAt.copy(aimHull);
           const reach = lookAt.length();
-          lateral.set(lookAt.z, 0, -lookAt.x).normalize().multiplyScalar(side * reach * 0.18);
+          lateral.set(lookAt.z, 0, -lookAt.x).normalize().multiplyScalar(side * reach * (breathing ? 0.33 : 0.18));
           lookAt.add(lateral).applyMatrix4(lookMatrix.copy(spiderPartMatrix(base, hull)).invert());
           yaw = THREE.MathUtils.clamp(Math.atan2(lookAt.x, lookAt.z), -1.25, 1.25);
           elevation = THREE.MathUtils.clamp(Math.atan2(lookAt.y - 3.6 * (1 - lunge), Math.hypot(lookAt.x, lookAt.z)), -1.1, 0.9);
         }
+        // breathing with nothing to aim at: the outer heads swing out to their sides
+        else if (breathing && rise < 0.05) yaw += side * 0.35;
         // reared and roaring: each head on its own beat thrusts forward, pulls back and tosses up,
         // spread a little to its side, burning
         if (rise > 0) {
-          yaw += (side * 0.45 + Math.sin(time * ROAR_TOSS * (1 + 0.06 * (index - 1)) + index * 2.1 + 0.6) * 0.2 - yaw) * rise;
+          yaw += (side * 0.75 + Math.sin(time * ROAR_TOSS * (1 + 0.06 * (index - 1)) + index * 2.1 + 0.6) * 0.2 - yaw) * rise;
           elevation += (0.8 + 0.4 * Math.sin(time * ROAR_TOSS * (1 + 0.06 * (index - 1)) + index * 2.1 + 1.3) - elevation) * rise;
         }
         // sinking upright: each head on its own slow round looks about and down at the ground
         // (a direction in the world, turned into the tilted body's frame)
         let stoop = 0;
         if (down > 0) {
-          const below = -0.3 - 0.4 * (0.5 + 0.5 * Math.sin(time * 0.37 + index * 1.9));
-          const round = side * 0.55 + Math.sin(time * 0.29 + index * 2.4) * 0.8;
+          // each kept a little to its own side (a trident, not three necks crossing over the chest), looking
+          // out and a little down; every couple of seconds a head snaps round to look somewhere else
+          // and holds there, swaying a little on its neck meanwhile
+          const beat = (time + index * 1.7) / (2.2 + index * 0.35);
+          const glanceFrom = glanceAt(index, Math.floor(beat) - 1), glanceTo = glanceAt(index, Math.floor(beat));
+          const turnTo = THREE.MathUtils.smoothstep(beat - Math.floor(beat), 0, 0.18);
+          const glance = glanceFrom + (glanceTo - glanceFrom) * turnTo;
+          const sway = Math.sin(time * 1.1 + index * 2.4) * 0.1;
+          const nod = Math.sin(time * 1.6 + index * 1.3) * 0.08;
+          const below = -0.1 - 0.12 * (0.5 + 0.5 * Math.sin(time * 0.37 + index * 1.9)) + nod;
+          const round = side * 0.4 + glance * 0.35 + sway;
           const level = Math.cos(below);
           const x = Math.sin(round) * level, y = Math.sin(below), z = Math.cos(round) * level;
           const c = Math.cos(tilt), s = Math.sin(tilt);
@@ -752,7 +771,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
           yaw += (lookYaw - yaw) * down;
           elevation += (lookElevation - elevation) * down;
           // most of the bend down is the neck's, the head takes the rest
-          stoop = down * Math.max(0, -elevation) * 0.8 / NECK_SEGMENTS;
+          stoop = down * Math.max(0, -elevation) * 0.4 / NECK_SEGMENTS;
         }
         const response = bite >= 0 ? 22 : rise > 0 ? 9 : 6;
         let bent = 0;
@@ -769,6 +788,14 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
         }
         head.rotation.x = ease(head.rotation.x, THREE.MathUtils.clamp(-elevation - bent, -0.9, 0.9), response + 2);
         head.rotation.y = ease(head.rotation.y, Math.sin(time * 0.9 + index) * 0.05, 4);
+        // upright, a turned neck lays its head over on its side: each head rolls itself level again
+        // (its own right kept flat to the world), a little more every frame
+        if (down > 0.01) {
+          head.updateWorldMatrix(true, false);
+          headRight.setFromMatrixColumn(head.matrixWorld, 0).normalize();
+          const lean = Math.asin(THREE.MathUtils.clamp(headRight.y, -1, 1));
+          head.rotation.z -= lean * down * Math.min(1, dt * 8);
+        } else head.rotation.z = ease(head.rotation.z, 0, 4);
         const open = breathing || rise > 0.3 ? 0.42 + Math.sin(time * 9 + index) * 0.03
           : bite >= 0 ? (bite < DRAGON_BITE_SNAP ? 0.75 * smooth(Math.min(1, bite / (DRAGON_BITE_SNAP * 0.7))) : 0)
           : 0.04 + Math.max(0, Math.sin(time * 0.8 + index * 1.7)) * 0.05;

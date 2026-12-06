@@ -51,7 +51,7 @@ export class CameraRig {
       this.game.lookDragging = false;
       this.game.dragging = false;
       this.game.mouseSkyEdge = 0;
-      this.game.setMapViewUi(true);
+      // the map's plaques and chips come up near the end of the climb (GameEngine), not at its start
       this.game.map.setScreenStream(true);
       this.game.map.setStreamCalm(true);
     }

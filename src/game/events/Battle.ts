@@ -93,7 +93,7 @@ const air = (unit: BattleUnit) => unit.carId === FIGHTER_ID;
 const centerUp = (unit: BattleUnit) => air(unit) ? 1.5 : unit.carId === TANK_ID ? 3.2 * TANK_SCALE
   : unit.carId === DINO_ID ? 30 * DINO_GROWTH : unit.carId === MECH_ID ? 3.2 : 2.65;
 
-/** Square patch of `span` metres (100–250) so a group is a crowd, not a stack. */
+/** Square patch of `span` metres (160–300): a group spread out, not a crowd to shoot into. */
 function patchSlot(index: number, count: number, span: number) {
   const cols = Math.max(1, Math.ceil(Math.sqrt(count)));
   const rows = Math.ceil(count / cols);
@@ -104,6 +104,15 @@ function patchSlot(index: number, count: number, span: number) {
     forward: (row - (rows - 1) / 2) * (rows > 1 ? span / (rows - 1) : 0),
   };
 }
+
+/** The gap between the front ranks where the two sides stop and trade fire (m). */
+const BATTLE_STANDOFF_M = 150;
+/** A lone beast group stops this far from the player (m): it comes for you, still not on top of you. */
+const LONE_HOLD_M = 150;
+/** In the fight a ground unit closes only to this range of its enemy (m)… */
+const ENGAGE_M = 130;
+/** …and fires from up to this far (m). */
+const GROUND_RANGE_M = 220;
 
 export class Battle {
   readonly units: BattleUnit[] = [];
@@ -123,10 +132,11 @@ export class Battle {
     this.support = planned ? planned.allies : random() < 0.55;
     const sides = planned ?? rollBattleSides(random, this.support);
     this.prize = sides.prize;
-    // One fight, just ahead of the marker: allies nearest, beasts beyond a 200–300 m gap.
-    this.span = 100 + random() * 150;
-    const gap = 200 + random() * 100;
-    const near = 48 + random() * 42;
+    // One fight well ahead of the marker, to be watched from afar: allies 380–540 m off, the beasts
+    // 350–500 m beyond them. Nobody fights yet: the two sides march in and meet out there.
+    this.span = 160 + random() * 140;
+    const gap = 350 + random() * 150;
+    const near = 380 + random() * 160;
     this.axis = heading + (random() - 0.5) * 0.35;
     const allyDist = near + this.span / 2;
     this.blueAnchor = sides.blue.length ? along(origin.position, this.axis, allyDist) : null;
@@ -160,13 +170,16 @@ export class Battle {
     return point;
   }
 
-  /** Slide each group toward the other until the front ranks meet. A lone red group comes at the player. */
+  /** Where the marching stops: the centres this far apart, the front ranks about BATTLE_STANDOFF_M. */
+  private get hold() { return this.span + BATTLE_STANDOFF_M; }
+
+  /** Slide each group toward the other until the front ranks are in range. A lone red group comes at the player. */
   private closeGroups(dt: number, player: Place, blueAlive: boolean, redAlive: boolean) {
     if (this.blueAnchor && blueAlive && redAlive) {
       const dist = metersBetween(this.redAnchor, this.blueAnchor);
-      const hold = this.span * 0.8;
+      const hold = this.hold;
       if (dist > hold) {
-        const step = Math.min(dt * 6.5, (dist - hold) / 2);
+        const step = Math.min(dt * 5, (dist - hold) / 2);
         this.redAnchor = along(this.redAnchor, this.axis + Math.PI, step);
         this.blueAnchor = along(this.blueAnchor, this.axis, step);
       }
@@ -174,9 +187,9 @@ export class Battle {
     }
     if (!redAlive) return;
     const dist = metersBetween(this.redAnchor, player.position);
-    if (dist > 85) {
+    if (dist > LONE_HOLD_M) {
       const h = bearing(this.redAnchor, player.position);
-      this.redAnchor = along(this.redAnchor, h, Math.min(dt * 6.5, dist - 85));
+      this.redAnchor = along(this.redAnchor, h, Math.min(dt * 5, dist - LONE_HOLD_M));
     }
   }
 
@@ -187,8 +200,8 @@ export class Battle {
     const red = current.filter(unit => unit.team === 'red');
     this.closeGroups(dt, player, blue.length > 0, red.length > 0);
     const holdShape = this.blueAnchor
-      ? metersBetween(this.redAnchor, this.blueAnchor) > this.span * 0.8
-      : metersBetween(this.redAnchor, player.position) > 90;
+      ? metersBetween(this.redAnchor, this.blueAnchor) > this.hold + 5
+      : metersBetween(this.redAnchor, player.position) > LONE_HOLD_M + 5;
     const shots: BattleShot[] = [];
     for (const unit of current) {
       const opponents = unit.team === 'blue' ? red : blue;
@@ -224,7 +237,8 @@ export class Battle {
         const wanted = bearing(unit.position, goal);
         const range = metersBetween(unit.position, goal);
         unit.speed = 0;
-        if (range > (marching ? 4 : 40)) {
+        // in the fight a walker keeps its distance and shoots: no closing to point blank
+        if (range > (marching ? 4 : unit.team === 'red' && !enemy ? 60 : ENGAGE_M)) {
           for (const bend of [0, 0.78, -0.78, 1.57, -1.57]) {
             const h = wanted + bend;
             const speed = unit.carId === MECH_ID ? 7 : 10;
@@ -240,7 +254,7 @@ export class Battle {
           }
         } else unit.heading += wrapped(desired - unit.heading) * Math.min(1, dt * 3);
       }
-      if (this.time < unit.nextShot || distance > (air(unit) ? 360 : 182) || air(unit) && Math.cos(desired - unit.heading) < 0.58) continue;
+      if (this.time < unit.nextShot || distance > (air(unit) ? 360 : GROUND_RANGE_M) || air(unit) && Math.cos(desired - unit.heading) < 0.58) continue;
       unit.nextShot = this.time + 0.29 + this.random() * 0.31;
       const firePoint = { position: unit.position, altitude: unit.altitude + centerUp(unit) };
       if (!world.clear(firePoint, target)) continue;

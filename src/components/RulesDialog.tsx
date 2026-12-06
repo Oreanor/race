@@ -45,7 +45,7 @@ function copy(lang: Lang): Copy {
     ],
     sections: [
       { title: 'Миссии', items: [
-        <>На карте висят метки миссий, доступных вашей машине: гонка, доставка и коробки — для всех; арена и «Гости из будущего» — для машин с оружием. Подъедьте к метке — и миссия начнётся. <b>Tab</b> — к следующей.</>,
+        <>На карте висят метки миссий, доступных вашей машине: гонка, доставка и коробки — для всех; арена и «Гости из будущего» — для машин с оружием. Подъедьте к метке — и миссия начнётся. Стрелки на краю экрана показывают, где ближайшая миссия каждого вида.</>,
         <><b>Гонка</b>: взнос {P(RACE_FEE)}, извилистый курс ~5 км, пять чекпоинтов и финиш, три соперника, 10 минут. Первым — {P(RACE_PRIZE)}.</>,
         <><b>Арена</b>: взнос {P(ARENA_FEE)}, уничтожить три вооружённые машины. Победа — {P(ARENA_PRIZE)}. Только на машине с оружием.</>,
         <><b>Доставка</b>: отвезти посылку по адресу в 1–2,5 км — от 1 300 до 2 850 монет, чем дальше, тем больше.</>,
@@ -62,11 +62,11 @@ function copy(lang: Lang): Copy {
         <><b>Автосалон</b>: обычные машины и грузовики за монеты, пересесть на любую из гаража. Служебные (полиция, такси, автобус, скорая, пожарная, эвакуатор), самолёты, танки, мехи, звери и тарелка не продаются — их угоняют или дают за миссии. <b>C</b> / <b>Shift+C</b> — следующая / предыдущая машина из гаража прямо на ходу.</>,
         <><b>Банк</b>: кредит до {P(LOAN_LIMIT)} под {pct}% без срока, один за раз. А можно и ограбить: стрелять по банку 3 секунды — пачки по {P(CASH_BUNDLE)}, и за вами полиция. Оторваться от каждой машины на 2 км — деньги ваши; поймают — штраф 18–25 тыс. плюс украденное.</>,
         <><b>Аэропорт, порт, вокзал</b>: перелёт, рейс или поезд в другой город мира, цена зависит от расстояния (поезд дешевле самолёта).</>,
-        <><b>Аэродром</b>: на перронах любого аэропорта стоят истребители. Подъедьте вплотную и нажмите <b>H</b> — угон, за вами полиция; уйдёте от погони — истребитель ваш, он в гараже.</>,
+        <><b>Военная база</b>: на военных территориях города стоят группами боевые танки, а на больших — ещё и истребители. Подъедьте вплотную и нажмите <b>H</b> — угон, как и любой другой (см. ниже).</>,
         <><b>Больница, полиция</b>: туда везут пострадавших и эвакуированные машины; там же вы очнётесь, если машину разбили.</>,
       ] },
       { title: 'Ещё', items: [
-        <><b>H</b> — угнать припаркованную машину рядом: полиция в погоню, оторвётесь — машина уйдёт на чёрный рынок за полцены. Служебная (полиция, такси, автобус, скорая, пожарная, эвакуатор) так и попадает в гараж: они часто стоят у обочины.</>,
+        <><b>H</b> — угнать припаркованную машину рядом (и служебную, и танк или самолёт с военной базы). Если в ~450 м есть полицейская машина, она вас заметит: погоня, оторвитесь от каждой на 2 км, поймают — штраф. Не заметили или ушли — машина ваша: оставить в гараже или сбыть на чёрном рынке за четверть цены и вернуться в свою. Если такая уже есть в гараже — только сбыть.</>,
         <><b>Space</b> — нитро, пока держите: тратит полоску под спидометром (полной хватает на 10 секунд); отпустили — она сама набирается, с нуля за 20 секунд.</>,
         <><b>J</b> — поставить трамплин, <b>T</b> — время суток (Shift+T — сезон), <b>Y</b> — стиль архитектуры, <b>M</b> — карта, клик ставит цель.</>,
         <>Онлайн вы ездите в одном мире с другими игроками; <b>Enter</b> — чат. Трафик мирный, но если по нему стрелять или таранить, он может разозлиться.</>,
@@ -103,7 +103,7 @@ function copy(lang: Lang): Copy {
     ],
     sections: [
       { title: 'Missões', items: [
-        <>No mapa ficam as marcas das missões que o seu veículo pode fazer: corrida, entrega e caixas para todos; arena e «Visitantes do Futuro» para carros armados. Chegue à marca e a missão começa. <b>Tab</b> — a seguinte.</>,
+        <>No mapa ficam as marcas das missões que o seu veículo pode fazer: corrida, entrega e caixas para todos; arena e «Visitantes do Futuro» para carros armados. Chegue à marca e a missão começa. As setas na borda do ecrã mostram a missão mais próxima de cada tipo.</>,
         <><b>Corrida</b>: inscrição {P(RACE_FEE)}, ~5 km sinuosos, cinco pontos de controlo e a meta, três rivais, 10 minutos. Em primeiro — {P(RACE_PRIZE)}.</>,
         <><b>Arena</b>: inscrição {P(ARENA_FEE)}, destruir três carros armados. Vitória — {P(ARENA_PRIZE)}. Só com um carro armado.</>,
         <><b>Entrega</b>: levar um pacote a uma morada a 1–2,5 km — 1 300 a 2 850 moedas, quanto mais longe, mais.</>,
@@ -120,11 +120,11 @@ function copy(lang: Lang): Copy {
         <><b>Stand</b>: carros comuns e camiões por moedas, ou trocar para outro da garagem. Os de serviço (polícia, táxi, autocarro, ambulância, bombeiros, reboque), aviões, tanques, robôs, feras e o disco não estão à venda — roubam-se ou ganham-se em missões. <b>C</b> / <b>Shift+C</b> — o próximo / anterior carro da garagem a andar.</>,
         <><b>Banco</b>: empréstimo até {P(LOAN_LIMIT)} a {pct}%, sem prazo, um de cada vez. Ou assalte-o: dispare 3 segundos — maços de {P(CASH_BUNDLE)} e a polícia atrás. Fuja 2 km de cada carro e o dinheiro é seu; apanhado — multa de 18–25 mil mais o roubado.</>,
         <><b>Aeroporto, porto, estação</b>: avião, barco ou comboio para outra cidade do mundo; o preço depende da distância.</>,
-        <><b>Aeródromo</b>: há caças estacionados nas placas de qualquer aeroporto. Encoste-se a um e carregue em <b>H</b> — a polícia persegue; fuja e o caça é seu, fica na garagem.</>,
+        <><b>Base militar</b>: nas zonas militares da cidade há tanques de combate em grupo, e nas grandes também caças. Encoste-se a um e carregue em <b>H</b> — um roubo como outro qualquer (ver abaixo).</>,
         <><b>Hospital, polícia</b>: para lá vão os feridos e os carros rebocados; e é lá que acorda se o carro for destruído.</>,
       ] },
       { title: 'Mais', items: [
-        <><b>H</b> — roubar um carro estacionado ao lado: a polícia persegue; fuja e o carro vai para o mercado negro por metade do preço. Um de serviço (polícia, táxi, autocarro, ambulância, bombeiros, reboque) fica na garagem: há muitos estacionados.</>,
+        <><b>H</b> — roubar um carro estacionado ao lado (também um de serviço, ou um tanque ou caça de uma base militar). Se houver um carro da polícia a ~450 m, ele vê: perseguição, fique a 2 km de cada um; apanhado — multa. Sem ser visto ou depois de fugir, é seu: guarde-o na garagem ou venda-o no mercado negro por um quarto do preço e volte ao seu carro. Se já tem um igual — só vender.</>,
         <><b>Space</b> — nitro enquanto segurar: gasta a barra sob o velocímetro (cheia dura 10 segundos); ao soltar, enche sozinha, do zero em 20 segundos.</>,
         <><b>J</b> — rampa, <b>T</b> — hora do dia (Shift+T — estação), <b>Y</b> — estilo de arquitetura, <b>M</b> — mapa, clique para marcar o destino.</>,
         <>Online conduz no mesmo mundo que outros jogadores; <b>Enter</b> — chat. O trânsito é calmo, mas se disparar ou bater nele pode zangar-se.</>,
@@ -161,7 +161,7 @@ function copy(lang: Lang): Copy {
     ],
     sections: [
       { title: 'Missions', items: [
-        <>The map shows markers for the missions your vehicle can take: race, delivery and boxes for everyone; arena and Visitors from the Future for armed cars. Drive up to one and it starts. <b>Tab</b> — the next one.</>,
+        <>The map shows markers for the missions your vehicle can take: race, delivery and boxes for everyone; arena and Visitors from the Future for armed cars. Drive up to one and it starts. Arrows at the screen edge point to the nearest mission of each kind.</>,
         <><b>Race</b>: entry {P(RACE_FEE)}, a winding ~5 km course, five checkpoints then the finish, three rivals, 10 minutes. Win — {P(RACE_PRIZE)}.</>,
         <><b>Arena</b>: entry {P(ARENA_FEE)}, destroy three armed cars. Win — {P(ARENA_PRIZE)}. Armed cars only.</>,
         <><b>Delivery</b>: take a parcel to an address 1–2.5 km away — 1,300 to 2,850 coins, the farther the more.</>,
@@ -178,11 +178,11 @@ function copy(lang: Lang): Copy {
         <><b>Dealership</b>: ordinary cars and trucks for coins, or switch to any car in your garage. Service cars (police, taxi, bus, ambulance, fire truck, tow truck), planes, tanks, mechs, beasts and the saucer are not for sale — steal them or win them in missions. <b>C</b> / <b>Shift+C</b> — the next / previous garage car on the go.</>,
         <><b>Bank</b>: a loan up to {P(LOAN_LIMIT)} at {pct}%, no term, one at a time. Or rob it: fire at it for 3 seconds — bundles of {P(CASH_BUNDLE)} and the police on you. Get 2 km ahead of each car and the cash is yours; caught — a fine of 18–25k plus the loot.</>,
         <><b>Airport, port, station</b>: fly, sail or ride to another city in the world; the price depends on the distance.</>,
-        <><b>Airfield</b>: fighters stand parked on the aprons of every airport. Pull up next to one and press <b>H</b> — the police give chase; get away and the fighter is yours, in your garage.</>,
+        <><b>Military base</b>: battle tanks stand in groups on the city's military grounds, and fighters too on the big ones. Pull up next to one and press <b>H</b> — a theft like any other (see below).</>,
         <><b>Hospital, police</b>: where victims and towed cars go — and where you wake up if your car is wrecked.</>,
       ] },
       { title: 'More', items: [
-        <><b>H</b> — hijack a parked car beside you: the police give chase; lose them and it goes to the black market for half its price. A service car (police, taxi, bus, ambulance, fire truck, tow truck) goes to your garage instead: plenty stand parked.</>,
+        <><b>H</b> — hijack a parked car beside you (a service car too, or a tank or a jet off a military base). A police car within ~450 m sees it: the chase is on, lose each one by 2 km; caught — a fine. Unseen, or once you get away, it is yours: keep it in your garage, or sell it on the black market for a quarter of its price and get back in your own car. One you already have — sell only.</>,
         <><b>Space</b> — nitro while held: burns the bar under the speedometer (a full one lasts 10 seconds); let go and it refills by itself, from empty in 20 seconds.</>,
         <><b>J</b> — a ramp, <b>T</b> — time of day (Shift+T — season), <b>Y</b> — architecture style, <b>M</b> — the map, click to pin a target.</>,
         <>Online you share the world with other players; <b>Enter</b> — chat. Traffic is calm, but shoot or ram it and it may turn on you.</>,

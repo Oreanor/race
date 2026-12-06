@@ -12,6 +12,8 @@ export const LANDING_MIN = 100 / 3.6;
 export const LANDING_MAX = 150 / 3.6;
 export const LANDING_SINK = 5;
 const APPROACH_SPEED = 125 / 3.6;
+/** how deep (m) a shot-down jet's nose goes into the ground */
+const BURIED_DEPTH = 1.6;
 const STRICT_TOUCHDOWNS = false;
 const TAP_WINDOW_MS = 330;
 const TURN = 2 * Math.PI;
@@ -45,6 +47,8 @@ export class Fighter {
   climb = 0;
   /** Shot down: nose over, spinning, until the ground. */
   falling = false;
+  /** shot down and come down: stuck nose first in the ground (or a wall) where it hit, till the wreck is cleared */
+  buried = false;
   private ground: number | null = null;
   private liftOff = 0;
   private loopExitSpeed: number | null = null;
@@ -139,6 +143,14 @@ export class Fighter {
     this.loopExitSpeed = null;
     this.lastTap = this.maneuver = null;
     this.falling = false;
+    this.buried = false;
+  }
+
+  private bury() {
+    this.buried = true;
+    this.pitch = Math.min(this.pitch, -0.8);
+    this.climb = 0;
+    this.maneuver = null;
   }
 
   fall() {
@@ -148,6 +160,7 @@ export class Fighter {
 
   step(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>,
     cursor: { x: number; y: number }, world: FlightWorld, fueled = true): { altitude: number; event?: 'takeoff' | 'landing' | 'crash' } {
+    if (this.buried) { body.speed = 0; body.throttle = 0; return { altitude }; }
     const maneuver = this.maneuver;
     const brake = keys.has('KeyS') && (!maneuver || maneuver.kind === 'roll');
     const power = fueled && keys.has('KeyW') && !brake;
@@ -222,7 +235,10 @@ export class Fighter {
     const runwayRise = this.liftOff > 0 && rise > 0 && rise <= distance * 0.22 ? rise : 0;
     const nextAltitude = Math.min(limit, altitude + this.climb * dt + runwayRise);
     if (nextAltitude >= limit) this.climb = Math.min(0, this.climb);
-    if (world.blocked(previous, altitude, next, nextAltitude)) return { altitude, event: 'crash' };
+    if (world.blocked(previous, altitude, next, nextAltitude)) {
+      if (this.falling) this.bury();
+      return { altitude, event: 'crash' };
+    }
     body.position = next;
     body.distance += arc?.forward == null ? Math.abs(distance) : Math.hypot(distance, nextAltitude - altitude);
     if (surface && nextAltitude <= ground) {
@@ -230,6 +246,8 @@ export class Fighter {
       const sink = (altitude - nextAltitude + ground - fromGround) / dt;
       const landed = !this.falling && !surface.water && (!STRICT_TOUCHDOWNS || (speedOK && sink <= LANDING_SINK));
       if (landed && !STRICT_TOUCHDOWNS) body.speed = Math.min(body.speed, LANDING_MAX);
+      // falling: it goes in nose first and stays there, tail up, as it hit
+      if (this.falling) { this.bury(); return { altitude: ground - BURIED_DEPTH, event: 'crash' }; }
       this.reset();
       return { altitude: ground, event: landed ? 'landing' : 'crash' };
     }

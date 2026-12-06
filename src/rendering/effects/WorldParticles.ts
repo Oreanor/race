@@ -779,7 +779,7 @@ export class WorldParticles {
    * smoke that hangs in the air where it was left, so the flight draws a trail.
    * `dir` is the way the rocket flies (unit).
    */
-  rocketTrail(here: Position, at: Enu, dir: Enu, now: number, smoke = true) {
+  rocketTrail(here: Position, at: Enu, dir: Enu, now: number, smoke = true, thick = 0) {
     this.add(here, at, { kind: 'flame', ve: -dir.e * 6, vn: -dir.n * 6, vu: -dir.u * 6, life: rand(40, 70), size0: rand(0.28, 0.38), size1: 0.12, drag: 4, gravity: 0, stretch: 0.03 }, now);
     // the smoke: every other frame is enough (bigger puffs, gone sooner) — a salvo of eighteen
     // laid ~900 puffs at once and the frame rate felt it
@@ -788,6 +788,14 @@ export class WorldParticles {
       kind: 'smoke', tint: [0.4, 0.4, 0.39], ve: rand(-0.3, 0.3) - dir.e * 0.8, vn: rand(-0.3, 0.3) - dir.n * 0.8, vu: rand(0.1, 0.5),
       life: rand(1100, 1700), size0: rand(0.45, 0.6), size1: rand(1.8, 2.5), drag: 1.4, gravity: -0.15, stretch: 0,
     }, now);
+    // a launch: denser, paler, fatter puffs that linger (`thick` 0…1 fades it out along the flight)
+    for (let k = 0; k < Math.round(2 * thick); k++) {
+      const back = rand(0, 2.5);
+      this.add(here, { e: at.e - dir.e * back + rand(-0.3, 0.3), n: at.n - dir.n * back + rand(-0.3, 0.3), u: at.u - dir.u * back + rand(-0.3, 0.3) }, {
+        kind: 'smoke', tint: [0.78, 0.77, 0.75], ve: rand(-0.4, 0.4), vn: rand(-0.4, 0.4), vu: rand(0.05, 0.3),
+        life: rand(2600, 4000) * (0.6 + 0.4 * thick), size0: rand(0.9, 1.3), size1: rand(3.2, 4.6) * (0.6 + 0.4 * thick), drag: 1.6, gravity: -0.05, stretch: 0,
+      }, now);
+    }
   }
 
   /**

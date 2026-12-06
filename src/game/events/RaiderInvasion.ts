@@ -13,22 +13,58 @@ export const FUTURE_PRIZE = 16_000;
 export const TANKS_PRIZE = 12_000;
 /** Pay for bringing down the dragon. */
 export const DRAGON_PRIZE = 40_000;
-const VARIANTS = ['ufo', 'dino', 'spiders', 'lizards', 'worm'] as const;
-export type InvasionVariant = typeof VARIANTS[number];
-export const invasionVariant = (number: number) => VARIANTS[(Math.max(1, number) - 1) % VARIANTS.length];
-export type FutureVariant = 'mechs' | 'tank';
-export const futureVariant = (number: number): FutureVariant => number % 2 === 0 ? 'tank' : 'mechs';
-export type GroundEncounter = Exclude<InvasionVariant, 'ufo'> | FutureVariant | 'dragon' | 'tanks';
-const ENCOUNTERS: Record<GroundEncounter, { carId: string; count: number }> = {
-  dino: { carId: DINO_ID, count: 1 },
-  spiders: { carId: SPIDER_ID, count: 10 },
-  lizards: { carId: LIZARD_ID, count: 10 },
-  worm: { carId: WORM_ID, count: 1 },
-  mechs: { carId: MECH_ID, count: 3 },
-  tank: { carId: TANK_ID, count: 1 },
-  dragon: { carId: DRAGON_ID, count: 1 },
-  tanks: { carId: BATTLE_TANK_ID, count: 5 },
+/**
+ * The story against the robomonsters, a stage at a time: three fights with a swarm scattered over the
+ * district, then its boss. Spiders and lizards; then a few worms among them and the worm's boss before
+ * that, the T-rex after; then the T-rexes among them too; and last the dragon, the boss of them all.
+ */
+export type StoryFight = 'swarm1' | 'worm' | 'swarm2' | 'dino' | 'swarm3' | 'dragon';
+export const STORY: readonly StoryFight[] = ['swarm1', 'swarm1', 'swarm1', 'worm', 'swarm2', 'swarm2', 'swarm2', 'dino',
+  'swarm3', 'swarm3', 'swarm3', 'dragon'];
+/** the fight the story is at after `won` wins; once it is over, the last stage's swarms and the dragon again, by turns */
+export const storyFight = (won: number): StoryFight => won < STORY.length ? STORY[won] : (won - STORY.length) % 4 === 3 ? 'dragon' : 'swarm3';
+/**
+ * Which of a stage's three swarm fights this is (0, 1, 2): each is half as big again as the one before
+ * (see SWARM_GROWTH), so no two in a row are alike. Past the end, the last stage's three over again.
+ */
+export const storyWave = (won: number) => {
+  if (won >= STORY.length) return (won - STORY.length) % 4 === 3 ? 0 : (won - STORY.length) % 4;
+  let wave = 0;
+  while (won - wave - 1 >= 0 && STORY[won - wave - 1] === STORY[won]) wave++;
+  return wave;
 };
+/** each next swarm fight of a stage has this many times as many of each kind as the one before */
+const SWARM_GROWTH = 1.5;
+/** what the story's `won`th win (counted from 0) puts in the garage: the spiders and lizards after the first three, each boss itself */
+export const storyReward = (won: number): string[] => won === 2 ? [SPIDER_ID, LIZARD_ID]
+  : STORY[won] === 'worm' ? [WORM_ID] : STORY[won] === 'dino' ? [DINO_ID] : STORY[won] === 'dragon' ? [DRAGON_ID] : [];
+export type GroundEncounter = StoryFight | 'future' | 'tanks';
+const ENCOUNTERS: Record<GroundEncounter, { carId: string; count: number }[]> = {
+  // a swarm's first fight; the next two grow by half each time (SWARM_GROWTH): 8, 12, 18 in the first stage
+  swarm1: [{ carId: SPIDER_ID, count: 4 }, { carId: LIZARD_ID, count: 4 }],
+  worm: [{ carId: WORM_ID, count: 1 }],
+  swarm2: [{ carId: SPIDER_ID, count: 3 }, { carId: LIZARD_ID, count: 3 }, { carId: WORM_ID, count: 1 }],
+  dino: [{ carId: DINO_ID, count: 1 }],
+  swarm3: [{ carId: SPIDER_ID, count: 3 }, { carId: LIZARD_ID, count: 3 }, { carId: WORM_ID, count: 1 }, { carId: DINO_ID, count: 1 }],
+  dragon: [{ carId: DRAGON_ID, count: 1 }],
+  // the visitors from the future: two mechs and a heavy tank
+  future: [{ carId: MECH_ID, count: 2 }, { carId: TANK_ID, count: 1 }],
+  tanks: [{ carId: BATTLE_TANK_ID, count: 5 }],
+};
+/**
+ * A roster grown by `grow`: the whole of it by that much (rounded), shared out among the kinds as they
+ * stand, the odd ones to the kinds nearest the next whole one.
+ */
+export function swarmRoster(base: readonly { carId: string; count: number }[], grow: number) {
+  const total = Math.round(base.reduce((sum, entry) => sum + entry.count, 0) * grow);
+  const out = base.map(entry => ({ carId: entry.carId, count: Math.floor(entry.count * grow), rest: entry.count * grow % 1 }));
+  let left = total - out.reduce((sum, entry) => sum + entry.count, 0);
+  for (const entry of [...out].sort((a, b) => b.rest - a.rest)) { if (left <= 0) break; entry.count++; left--; }
+  return out.map(({ carId, count }) => ({ carId, count }));
+}
+const isSwarm = (variant: GroundEncounter) => variant === 'swarm1' || variant === 'swarm2' || variant === 'swarm3';
+/** a swarm is spread over the district, no two of them nearer than this (m): not a pack to mow down */
+const SWARM_SPREAD = 160;
 
 /** How wide a clear patch the dragon needs to land on (m round its middle). */
 const DRAGON_CLEARING = 45;
@@ -73,10 +109,12 @@ function placeInView(bot: TrafficBot, origin: Position, heading: number, altitud
 export const DRAGON_AHEAD_IN_AIR = { min: 2800, max: 3600 };
 
 /**
- * The army against the dragon: once it is down, mechs and battle tanks come in down the streets like a
- * police call, and as they are knocked out others come to keep about this many in the fight.
+ * Our side, in every fight: mechs and battle tanks come in down the streets like a police call to
+ * whichever of the enemy is nearest the player, and as they are knocked out others come to keep about
+ * this many in the fight (more against the dragon); the player is never the only one fighting.
  */
 const ARMY = [MECH_ID, BATTLE_TANK_ID, MECH_ID, BATTLE_TANK_ID];
+const ARMY_SMALL = [MECH_ID, BATTLE_TANK_ID, MECH_ID];
 /** the first of them turn up this soon after the dragon lands, one this often after another (ms) */
 const ARMY_FIRST_MS = 3000;
 const ARMY_GAP_MS = 1800;
@@ -95,11 +133,13 @@ const SPIRAL_STRIKE = 14;
 const SPIRAL_BLAST = 40;
 type FlyingBall = SpiralBall & { travel: number };
 /**
- * A pair of jets on our side against the dragon: they make run after run at it, guns and now and then a
+ * Four jets on our side against the dragon: they make run after run at it, guns and now and then a
  * rocket, pull through past it and come round again. Half-hearted on purpose: they keep it busy and chip
  * at it, the kill is the player's. Speed (m/s), height over the street (m), how hard they turn (rad/s).
  */
-const JETS = 2;
+const JETS = 4;
+/** …two of them in the other fights */
+const JETS_SMALL = 2;
 const JET_SPEED = 75;
 const JET_HEIGHT = 230;
 const JET_TURN = 0.8;
@@ -107,12 +147,12 @@ const JET_TURN = 0.8;
 const JET_RANGE = 650;
 const JET_PASS = 220;
 const JET_TURNAROUND = 900;
-/** gun bursts and rockets: how often (ms), how often a round tells, what it takes off */
+/** gun bursts and rockets: how often (ms), how often a round tells, what it takes off (four of them now, so each hits softer) */
 const JET_GUN_MS = 320;
 const JET_GUN_HITS = 0.5;
-const JET_GUN_DAMAGE = 10;
+const JET_GUN_DAMAGE = 6;
 const JET_ROCKET_MS = 8000;
-const JET_ROCKET_DAMAGE = 60;
+const JET_ROCKET_DAMAGE = 40;
 /** the first pair turn up this long after the army; a lost jet is replaced after this long; its wreck goes after this long (ms) */
 const JET_FIRST_MS = 6000;
 const JET_REPLACE_MS = 15000;
@@ -122,6 +162,14 @@ export type ArmyJet = { id: string; position: Position; altitude: number; headin
 /** a shot of an army jet's, for the layer to draw */
 export type ArmyShot = { from: string; position: Position; altitude: number; kind: 'gun' | 'rocket'; hit: boolean };
 const wrap = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle));
+const nearest = <T extends { position: Position }>(list: readonly T[], to: Position) => {
+  let best: T | undefined, distance = Infinity;
+  for (const entry of list) {
+    const d = metersBetween(entry.position, to);
+    if (d < distance) { best = entry; distance = d; }
+  }
+  return best;
+};
 type Action = { hit?: CityThreat; damage: number; stomp?: ReturnType<CityPatrol['step']>['stomp'] };
 
 export class RaiderInvasion {
@@ -136,36 +184,43 @@ export class RaiderInvasion {
   private jetSerial = 0;
   endedAt: number | null = null;
 
-  readonly rewardCarId: string;
+  /** what a win puts in the garage (the story's fights: see storyReward) */
+  readonly rewardCarIds: string[];
   readonly missionKind: 'invasion' | 'future' | 'dragon' | 'tanks';
 
   constructor(readonly variant: GroundEncounter, origin: Position, heading: number, altitude: number,
-    network: TrafficRoadNetwork, world: CityWorld, seed: number, dragonRange?: { min: number; max: number }) {
-    const { carId, count } = ENCOUNTERS[variant];
-    this.rewardCarId = carId;
-    this.missionKind = variant === 'dragon' || variant === 'tanks' ? variant : variant === 'mechs' || variant === 'tank' ? 'future' : 'invasion';
-    // the dragon comes down close by: you watch it fall; the tanks roll in from a few blocks off
-    const range = variant === 'dragon' ? dragonRange ?? { min: 380, max: 560 } : this.missionKind === 'future' ? { min: 180, max: 370 }
-      : variant === 'tanks' ? { min: 300, max: 600 } : { min: 360, max: 1000 };
-    const car = cars.find(entry => entry.id === carId)!;
+    network: TrafficRoadNetwork, world: CityWorld, seed: number, dragonRange?: { min: number; max: number }, wave = 0) {
+    this.rewardCarIds = variant === 'future' ? [MECH_ID, TANK_ID] : variant === 'tanks' ? [BATTLE_TANK_ID] : [];
+    this.missionKind = variant === 'dragon' || variant === 'tanks' || variant === 'future' ? variant : 'invasion';
+    // the dragon comes down close by: you watch it fall; the tanks roll in from a few blocks off;
+    // a swarm is all over the district
+    const range = variant === 'dragon' ? dragonRange ?? { min: 380, max: 560 } : variant === 'future' ? { min: 180, max: 370 }
+      : variant === 'tanks' ? { min: 300, max: 600 } : isSwarm(variant) ? { min: 350, max: 1300 } : { min: 360, max: 800 };
+    const spread = isSwarm(variant) ? SWARM_SPREAD : 30;
+    const roster = swarmRoster(ENCOUNTERS[variant], isSwarm(variant) ? SWARM_GROWTH ** wave : 1)
+      .flatMap(({ carId, count }) => Array.from({ length: count }, () => cars.find(entry => entry.id === carId)!));
+    const count = roster.length;
     const taken = new Set<string>();
-    this.units = Array.from({ length: count }, (_, index) => {
+    const placed: Position[] = [];
+    this.units = roster.map((car, index) => {
       const bot = createTrafficBot(`${this.missionKind}-raider-${index + 1}`, car.name, car, network, origin, heading, taken, 'explore',
         seed + index * 7919, range);
-      // (and none past the range: with few roads loaded the pick falls back to anywhere — the swarm stays within a kilometre)
+      const crowded = (p: Position) => placed.some(other => metersBetween(other, p) < spread);
+      // (and none past the range: with few roads loaded the pick falls back to anywhere — the swarm stays within the district)
       if (metersBetween(origin, bot.position) < range.min * 0.8 || metersBetween(origin, bot.position) > range.max || world.ground(bot.position, altitude) == null
-        || world.roof(bot.position) != null) {
+        || world.roof(bot.position) != null || crowded(bot.position)) {
         // Even with few loaded road nodes, keep the wave spread out and off the player's spawn.
-        for (let attempt = 0; attempt < 12; attempt++) {
-          const angle = heading + (index + attempt * 0.618) * Math.PI * 2 / 10;
-          const distance = Math.min(range.max, range.min + index % 4 * 60 + attempt * 16);
+        for (let attempt = 0; attempt < 24; attempt++) {
+          const angle = heading + (index + attempt * 0.618) * Math.PI * 2 / Math.max(6, count);
+          const distance = Math.min(range.max, range.min + (index * 0.37 % 1) * (range.max - range.min) + attempt * 16);
           const p = offsetPosition(origin, Math.sin(angle) * distance, Math.cos(angle) * distance);
           bot.position = bot.controller.position = p;
           bot.heading = bot.controller.heading = angle + Math.PI;
           bot.route = [];
-          if (world.ground(p, altitude) != null && world.roof(p) == null) break;
+          if (world.ground(p, altitude) != null && world.roof(p) == null && !crowded(p)) break;
         }
       }
+      placed.push(bot.position);
       if (variant === 'dragon') placeInView(bot, origin, heading, altitude, world, range);
       const base = world.ground(bot.position, altitude) ?? altitude;
       const drop = variant === 'dragon' ? { start: performance.now(), height: DRAGON_PORTAL_HEIGHT } : undefined;
@@ -180,13 +235,17 @@ export class RaiderInvasion {
     this.units.find(unit => unit.bot.id === id)?.patrol.attackedBy('player', now);
   }
 
+  /** the enemy still fighting (a dragon once it is down out of its portal), as our side sees them */
+  private enemies(alive: (id: string) => boolean): CityThreat[] {
+    return this.units.flatMap(({ bot, patrol }) => alive(bot.id) && (patrol.pose.arrival ?? 1) >= 1
+      ? [{ id: bot.id, position: bot.position, altitude: patrol.pose.altitude + (bot.car.id === DRAGON_ID ? 9 * DRAGON_SCALE : 2.5) }] : []);
+  }
+
   /**
-   * The army: wrecks cleared away after a while, and (the dragon down and still fighting) a fresh unit
-   * whenever there are fewer than ARMY in the fight. True when the roster changed.
+   * The army: wrecks cleared away after a while, and (the enemy there and still fighting) a fresh unit
+   * whenever there are fewer than ARMY in the fight, sent to the enemy nearest the player. True when the roster changed.
    */
-  private muster(now: number, network: TrafficRoadNetwork, world: CityWorld, alive: (id: string) => boolean) {
-    const dragon = this.units[0];
-    if (this.variant !== 'dragon' || !dragon) return false;
+  private muster(now: number, network: TrafficRoadNetwork, world: CityWorld, alive: (id: string) => boolean, player: CityThreat) {
     let changed = false;
     for (let i = this.army.length - 1; i >= 0; i--) {
       const unit = this.army[i];
@@ -197,26 +256,29 @@ export class RaiderInvasion {
       }
       if (unit.deadAt && now - unit.deadAt > ARMY_WRECK_MS) { this.army.splice(i, 1); changed = true; }
     }
-    const landed = (dragon.patrol.pose.arrival ?? 1) >= 1 && alive(dragon.bot.id);
-    if (!landed) return changed;
+    const enemies = this.enemies(alive);
+    const focus = nearest(enemies, player.position);
+    const unit = focus && this.units.find(entry => entry.bot.id === focus.id);
+    if (!focus || !unit) return changed;
     this.armyAt ??= now + ARMY_FIRST_MS;
-    const fighting = this.army.filter(unit => !unit.deadAt).length;
-    if (fighting >= ARMY.length || now < this.armyAt) return changed;
+    const army = this.variant === 'dragon' ? ARMY : ARMY_SMALL;
+    const fighting = this.army.filter(entry => !entry.deadAt).length;
+    if (fighting >= army.length || now < this.armyAt) return changed;
     this.armyAt = now + ARMY_GAP_MS;
-    const carId = ARMY[this.armySerial % ARMY.length];
+    const carId = army[this.armySerial % army.length];
     const car = cars.find(entry => entry.id === carId);
     if (!car) return changed;
     const serial = ++this.armySerial;
-    const bot = createTrafficBot(`dragon-army-${serial}`, car.name, car, network, dragon.bot.position, dragon.bot.heading, new Set(), 'hunt',
+    const bot = createTrafficBot(`army-${serial}`, car.name, car, network, focus.position, unit.bot.heading, new Set(), 'hunt',
       serial * 7919 + 13, ARMY_SPAWN);
-    const distance = metersBetween(bot.position, dragon.bot.position);
-    const ground = world.ground(bot.position, dragon.patrol.pose.altitude);
+    const distance = metersBetween(bot.position, focus.position);
+    const ground = world.ground(bot.position, unit.patrol.pose.altitude);
     // no road far enough off (or none loaded there): try again in a moment
     if (distance < ARMY_SPAWN.min * 0.7 || distance > ARMY_SPAWN.max * 1.5 || ground == null || world.roof(bot.position) != null) {
       this.armyAt = now + 600;
       return changed;
     }
-    bot.goal = dragon.bot.position;
+    bot.goal = focus.position;
     bot.goalLocked = true;
     this.army.push({ bot, patrol: new CityPatrol(bot, ground, false, undefined, ARMY_FIGHT), deadAt: 0 });
     return true;
@@ -230,11 +292,13 @@ export class RaiderInvasion {
   }
 
   /**
-   * The jets: wrecks cleared, a fresh one when there are fewer than JETS (the dragon down and fighting),
-   * each flown a step, its guns and rockets fired when it is lined up on the dragon. True if the roster changed.
+   * The jets: wrecks cleared, a fresh one when there are fewer than JETS (the enemy there and fighting),
+   * each flown a step at the enemy nearest it, its guns and rockets fired when it is lined up. True if the roster changed.
    */
-  private flyJets(dt: number, now: number, world: CityWorld, alive: (id: string) => boolean, dragon: CityThreat | undefined,
-    actions: Action[], shots: ArmyShot[]) {
+  private flyJets(dt: number, now: number, world: CityWorld, alive: (id: string) => boolean, enemies: CityThreat[],
+    player: CityThreat, actions: Action[], shots: ArmyShot[]) {
+    const dragon = nearest(enemies, player.position);
+    const jets = this.variant === 'dragon' ? JETS : JETS_SMALL;
     let changed = false;
     for (let i = this.jets.length - 1; i >= 0; i--) {
       const jet = this.jets[i];
@@ -243,28 +307,31 @@ export class RaiderInvasion {
     }
     if (dragon) {
       this.jetsAt ??= now + ARMY_FIRST_MS + JET_FIRST_MS;
-      if (this.jets.filter(jet => !jet.deadAt).length < JETS && now >= this.jetsAt) {
+      if (this.jets.filter(jet => !jet.deadAt).length < jets && now >= this.jetsAt) {
         // in from well off, high, already headed for it
         this.jetsAt = now + 1500;
         const side = this.jetSerial % 2 ? 1 : -1;
         const from = Math.PI * 2 * ((this.jetSerial * 0.37 + 0.1) % 1);
         const position = offsetPosition(dragon.position, Math.sin(from) * 1600 + side * 60, Math.cos(from) * 1600);
         const ground = world.ground(position, dragon.altitude) ?? world.ground(dragon.position, dragon.altitude) ?? 0;
-        this.jets.push({ id: `dragon-jet-${++this.jetSerial}`, position, altitude: ground + JET_HEIGHT + side * 25,
+        // each a little higher or lower than the last, so four of them do not fly in one layer
+        const layer = (this.jetSerial % 4) - 1.5;
+        this.jets.push({ id: `army-jet-${++this.jetSerial}`, position, altitude: ground + JET_HEIGHT + layer * 22,
           heading: from + Math.PI, pitch: 0, roll: 0, run: true, nextShot: now + 1500, nextRocket: now + 4000 + Math.random() * 3000, deadAt: 0 });
         changed = true;
       }
     }
     for (const jet of this.jets) {
       if (jet.deadAt) continue;
-      // a run in at it; once over it, on through and away; far enough off, round for the next
-      const goal = dragon?.position ?? jet.position;
+      // a run in at the nearest of them; once over it, on through and away; far enough off, round for the next
+      const mark = jet.run ? nearest(enemies, jet.position) ?? dragon : dragon;
+      const goal = mark?.position ?? jet.position;
       const offset = eastNorth(jet.position, goal);
       const range = Math.hypot(offset.east, offset.north);
       if (jet.run && range < JET_PASS) jet.run = false;
       else if (!jet.run && range > JET_TURNAROUND) jet.run = true;
       const bearing = Math.atan2(offset.east, offset.north);
-      const yaw = jet.run && dragon ? Math.max(-JET_TURN, Math.min(JET_TURN, wrap(bearing - jet.heading) * 1.4)) : 0;
+      const yaw = jet.run && mark ? Math.max(-JET_TURN, Math.min(JET_TURN, wrap(bearing - jet.heading) * 1.4)) : 0;
       jet.heading += yaw * dt;
       jet.roll += (yaw * 0.7 - jet.roll) * Math.min(1, dt * 3);
       jet.position = offsetPosition(jet.position, Math.sin(jet.heading) * JET_SPEED * dt, Math.cos(jet.heading) * JET_SPEED * dt);
@@ -272,48 +339,47 @@ export class RaiderInvasion {
       const climb = Math.max(-15, Math.min(15, (floor + JET_HEIGHT - jet.altitude) * 0.5));
       jet.altitude += climb * dt;
       jet.pitch += (Math.atan2(climb, JET_SPEED) - jet.pitch) * Math.min(1, dt * 3);
-      if (!dragon || !jet.run || range > JET_RANGE || Math.cos(bearing - jet.heading) < 0.9) continue;
+      if (!mark || !jet.run || range > JET_RANGE || Math.cos(bearing - jet.heading) < 0.9) continue;
       const rocket = now >= jet.nextRocket;
       if (!rocket && now < jet.nextShot) continue;
       if (rocket) jet.nextRocket = now + JET_ROCKET_MS * (0.8 + 0.4 * Math.random());
       else jet.nextShot = now + JET_GUN_MS;
       const hit = rocket || Math.random() < JET_GUN_HITS;
-      shots.push({ from: jet.id, position: dragon.position, altitude: dragon.altitude, kind: rocket ? 'rocket' : 'gun', hit });
-      if (hit) actions.push({ hit: dragon, damage: rocket ? JET_ROCKET_DAMAGE : JET_GUN_DAMAGE });
+      shots.push({ from: jet.id, position: mark.position, altitude: mark.altitude, kind: rocket ? 'rocket' : 'gun', hit });
+      if (hit) actions.push({ hit: mark, damage: rocket ? JET_ROCKET_DAMAGE : JET_GUN_DAMAGE });
     }
     return changed;
   }
 
   step(dt: number, now: number, network: TrafficRoadNetwork, world: CityWorld, player: CityThreat,
     civilians: readonly CityThreat[], alive: (id: string) => boolean) {
-    const armyChanged = this.muster(now, network, world, alive);
+    const armyChanged = this.muster(now, network, world, alive, player);
     const army = this.armyThreats(alive);
     const threat = (id: string) => id === player.id ? player : army.find(unit => unit.id === id);
     const actions: Action[] = this.units.flatMap(({ bot, patrol }) => {
       if (!alive(bot.id)) return [];
-      // the dragon has the army to fight as well as the player and the houses
-      const action = patrol.step(dt, now, network, world, this.variant === 'dragon' ? army : [], threat, civilians);
+      // they have the army to fight as well as the player and the houses
+      const action = patrol.step(dt, now, network, world, army, threat, civilians);
       if (action.hit && !action.hit.player) this.army.find(unit => unit.bot.id === action.hit!.id)?.patrol.attackedBy(bot.id, now);
       for (const ball of action.spiral ?? []) this.spiral.push({ ...ball, travel: 0 });
       return [{ hit: action.hit, stomp: action.stomp, damage: cityDamage(bot.car.id, patrol.pose.shot?.kind) }];
     });
     actions.push(...this.flySpiral(dt, world, [player, ...army]));
-    // the army goes for the dragon (once it is down out of its portal)
-    const dragon = this.units[0];
-    const target = dragon && alive(dragon.bot.id) && (dragon.patrol.pose.arrival ?? 1) >= 1
-      ? [{ id: dragon.bot.id, position: dragon.bot.position, altitude: dragon.patrol.pose.altitude + 9 * DRAGON_SCALE }] : [];
+    // the army goes for the enemy nearest each of them (a dragon once it is down out of its portal)
+    const enemies = this.enemies(alive);
     for (const { bot, patrol, deadAt } of this.army) {
       if (deadAt || !alive(bot.id)) continue;
-      if (target.length && (!bot.goal || metersBetween(bot.goal, target[0].position) > 40)) bot.goal = target[0].position;
-      const action = patrol.step(dt, now, network, world, target, id => target.find(unit => unit.id === id));
+      const mark = nearest(enemies, bot.position);
+      if (mark && (!bot.goal || metersBetween(bot.goal, mark.position) > 40)) bot.goal = mark.position;
+      const action = patrol.step(dt, now, network, world, enemies, id => enemies.find(unit => unit.id === id));
       if (action.hit) {
         actions.push({ ...action, damage: ARMY_DAMAGE });
         // it notices who is shooting at it
-        if (Math.random() < 0.08) dragon?.patrol.attackedBy(bot.id, now);
+        if (Math.random() < 0.08) this.units.find(unit => unit.bot.id === action.hit!.id)?.patrol.attackedBy(bot.id, now);
       }
     }
     const shots: ArmyShot[] = [];
-    const jetsChanged = this.variant === 'dragon' && this.flyJets(dt, now, world, alive, target[0], actions, shots);
+    const jetsChanged = this.flyJets(dt, now, world, alive, enemies, player, actions, shots);
     return { actions, armyChanged: armyChanged || jetsChanged, shots };
   }
 

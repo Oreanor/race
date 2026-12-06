@@ -13,6 +13,8 @@ export type CityPose = { altitude: number; pitch: number; shot?: CityShot; grip?
   arrival?: number; portal?: { position: Position; altitude: number };
   /** a dragon turning its fire spiral: a count of them (each new one starts the fireballs over) */
   spiral?: { seq: number };
+  /** a dragon on the wing (a hop across town or after the player): how it banks */
+  flying?: { bank: number };
   /** a worm's burrowing: under the ground, a count of its dives and surfacings, how far it is up out of a hole (0…1) and a count of those */
   worm?: { under: boolean; seq: number; peek: number; peekSeq: number } };
 /** A boss worm: how long it crawls before it bores down, how long it may hunt under the ground, and how long it stays up spitting (ms). */
@@ -35,6 +37,18 @@ export type CityThreat = { id: string; position: Position; altitude: number; pla
  * (m), fires from `reach`, closes no nearer than `standoff`, and fires every `fireMs`. */
 export type CityAlly = { hunt: number; reach: number; standoff: number; fireMs: number };
 type Wall = { point: Position; altitude: number; normal: readonly [number, number, number] };
+/**
+ * Now and then the dragon takes wing: a hop to somewhere else in town, or after the player when
+ * they are near (lands this far short of them). First flight after landing, then every so often (ms);
+ * how fast it flies (m/s), how long the climb and the landing each take (s), and the
+ * tallest roof it has to clear on the way, plus this much (m).
+ */
+export const DRAGON_FLY_FIRST_MS = 16000;
+export const DRAGON_FLY_EVERY_MS = 30000;
+const DRAGON_FLY_SPEED = 38;
+const DRAGON_FLY_RISE_S = 3;
+const DRAGON_FLY_FOLLOW = { near: 180, far: 900, short: 170 };
+
 export type CityWorld = {
   ground: (p: Position, altitude: number) => number | null;
   roof: (p: Position) => number | null;
@@ -75,6 +89,10 @@ export class CityPatrol {
   private roamSeq = 0;
   /** it was striding on (not turning on the spot) last step */
   private roamPush = false;
+  /** the dragon on the wing: from where to where, when it took off, how long it takes, the ground at
+   * both ends and the height it flies at; and when it may next take off */
+  private flight: { from: Position; to: Position; start: number; ms: number; ground0: number; ground1: number; top: number } | null = null;
+  private flyAt = Infinity;
   /** the worm: crawling about, hunting under the ground, or up half way out of a hole, spitting */
   private burrow = { mode: 'crawl' as 'crawl' | 'under' | 'peek', until: 0, seq: 0, peek: 0, peekSeq: 0, side: 0 };
 
@@ -202,6 +220,78 @@ export class CityPatrol {
     return keys;
   }
 
+  /**
+   * Off it goes: after the player when they are near enough to be worth it (it comes down a little
+   * short of them), else a hop of 400–700 m somewhere else in town. Too high a roof on the way or
+   * nowhere to land: it tries again a little later.
+   */
+  private takeWing(now: number, world: CityWorld, player: CityThreat | undefined) {
+    const body = this.bot.controller;
+    const here = body.position;
+    const ground0 = this.pose.altitude;
+    const seed = (k: number) => ((Math.sin((this.bot.routeSeed + k * 7.31 + this.roamSeq) * 12.9898) * 43758.5453) % 1 + 1) % 1;
+    const goals: Position[] = [];
+    const toPlayer = player ? metersBetween(here, player.position) : Infinity;
+    if (player && toPlayer > DRAGON_FLY_FOLLOW.near && toPlayer < DRAGON_FLY_FOLLOW.far) {
+      // down a little short of the player, on the side it comes from (a few tries round about)
+      const back = eastNorth(player.position, here);
+      const angle = Math.atan2(back.east, back.north);
+      for (const turn of [0, 0.5, -0.5, 1, -1]) goals.push(ahead(player.position, angle + turn, DRAGON_FLY_FOLLOW.short));
+    }
+    for (let k = 0; k < 6; k++) goals.push(ahead(here, body.heading + (seed(k) - 0.5) * 3.4, 400 + seed(k + 11) * 300));
+    for (const to of goals) {
+      const ground1 = world.ground(to, ground0);
+      if (ground1 == null) continue;
+      // over everything on the way: the tallest roof under the path, and well clear of it
+      let highest = Math.max(ground0, ground1);
+      const d = eastNorth(here, to);
+      for (let i = 1; i < 12; i++) {
+        const p = offsetPosition(here, d.east * i / 12, d.north * i / 12);
+        highest = Math.max(highest, world.roof(p) ?? world.ground(p, highest) ?? highest);
+      }
+      const distance = Math.hypot(d.east, d.north);
+      this.flight = { from: [...here], to, start: now, ms: (distance / DRAGON_FLY_SPEED + 2 * DRAGON_FLY_RISE_S) * 1000,
+        ground0, ground1, top: highest + 10 * DRAGON_SCALE };
+      this.roam = null;
+      this.flyAt = Infinity;
+      return;
+    }
+    this.flyAt = now + 5000;
+  }
+
+  /** Up on its wings, across, and down: a climb, a level glide well over the roofs, a settling descent. */
+  private dragonFlies(now: number, dt: number) {
+    const flight = this.flight!;
+    const body = this.bot.controller;
+    const t = unit((now - flight.start) / flight.ms);
+    const rise = DRAGON_FLY_RISE_S * 1000 / flight.ms;
+    const smooth = (v: number) => v * v * (3 - 2 * v);
+    // it gets going only once it is off the ground, and is over the spot before it settles
+    const across = smooth(unit((t - rise * 0.5) / (1 - rise)));
+    const d = eastNorth(flight.from, flight.to);
+    body.position = offsetPosition(flight.from, d.east * across, d.north * across);
+    const ground = flight.ground0 + (flight.ground1 - flight.ground0) * across;
+    const up = smooth(unit(t / rise)) * (1 - smooth(unit((t - (1 - rise)) / rise)));
+    this.pose.altitude = ground + (flight.top - ground) * up;
+    // turns to face where it is going as it lifts off
+    const want = Math.atan2(d.east, d.north);
+    const turn = Math.atan2(Math.sin(want - body.heading), Math.cos(want - body.heading));
+    body.heading += turn * Math.min(1, dt * 1.6);
+    body.speed = 0;
+    this.pose.pitch = 0;
+    this.pose.flying = { bank: Math.max(-0.5, Math.min(0.5, turn * 0.8)) };
+    this.bot.position = body.position;
+    this.bot.heading = body.heading;
+    if (t >= 1) {
+      this.flight = null;
+      this.pose.flying = undefined;
+      this.pose.altitude = flight.ground1;
+      this.flyAt = now + DRAGON_FLY_EVERY_MS + this.bot.routeSeed % 10000;
+      this.fireAt = now + 1200;
+    }
+    return {};
+  }
+
   private findWall(world: CityWorld, height: number, range: number) {
     const { position, heading } = this.bot.controller;
     for (const turn of [0, -0.55, 0.55, -1.08, 1.08]) {
@@ -227,7 +317,10 @@ export class CityPatrol {
       this.pose.altitude = ground + (height + DRAGON_EMERGE) * (1 - fall * fall * (3 - 2 * fall));
       this.pose.arrival = Math.min(1, t);
       body.speed = 0;
-      if (t >= 1) { this.arrival = null; this.pose.portal = undefined; this.fireAt = now + 3000; this.spinAt = now + 9000; this.roarUntil = now + 1800; }
+      if (t >= 1) {
+        this.arrival = null; this.pose.portal = undefined; this.fireAt = now + 3000; this.spinAt = now + 9000; this.roarUntil = now + 1800;
+        this.flyAt = now + DRAGON_FLY_FIRST_MS + bot.routeSeed % 6000;
+      }
       return {};
     }
     // landed, it stands its ground and roars (reared up) before it goes about the city
@@ -243,6 +336,10 @@ export class CityPatrol {
         this.spinAt = now + DRAGON_SPIRAL_EVERY_MS + bot.routeSeed % 8000;
       } else this.spinAt = now + 2000;
     }
+    // on the wing: nothing else till it is down again
+    if (dragon && this.flight) { this.dragonFlies(now, dt); return {}; }
+    if (dragon && !this.spin && now >= this.flyAt) this.takeWing(now, world, this.invasion ? threat('player') : undefined);
+    if (dragon && this.flight) { this.dragonFlies(now, dt); return {}; }
     if (this.spin) {
       const spin = this.spin;
       const turned = (at: number) => spin.heading + Math.PI * 2 * Math.min(1, (at - spin.start) / DRAGON_SPIRAL_MS);

@@ -6,7 +6,9 @@ import { metersBetween } from '../meters.ts';
 import { defaultMapLabelFilters, type MapLabelFilters, type MapLabelKind } from '../mapLabels.ts';
 import { Heist } from '../crime/Heist.ts';
 import { makeMapLabel, newMarker, type MapMarker } from '../hud/mapPins.ts';
-import { apronsFromFeatures, hubsFromFeatures, planeStands, type Apron } from '../Travel.ts';
+import { basesFromFeatures, hubsFromFeatures, militaryStands, type Base } from '../Travel.ts';
+import { FIGHTER_ID } from '../Fighter.ts';
+import { BATTLE_TANK_ID } from '../mech/MechSpec.ts';
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
@@ -34,8 +36,10 @@ export class Places {
   /** parking lots from the POI layer */
   parkingLots = new Map<string, [number, number]>();
 
-  /** airport aprons from the aeroway layer: planes stand on them */
-  aprons = new Map<string, Apron>();
+  /** military areas from the landuse layer: jets and tanks stand on them */
+  bases = new Map<string, Base>();
+  /** a plaque for each base on the map (its own spot: the label may move onto a house in it) */
+  baseSpots = new Map<string, Station>();
 
   /** Police stations, prisons, courts, hospitals — arrest drop-off points. */
   civics = new Map<string, Station & { kind: CivicKind }>();
@@ -188,7 +192,7 @@ export class Places {
     const here: [number, number] = c ? [c.lng, c.lat] : [...this.game.vehicle.position];
     const reach = this.game.mapViewOpen() ? 3000 : 1200;
     const cap = this.game.mapViewOpen() ? 10 : 6;
-    type ServiceKind = 'fuel' | 'repair' | 'dealer' | 'bank' | CivicKind | 'hotel' | 'museum';
+    type ServiceKind = 'fuel' | 'repair' | 'dealer' | 'bank' | CivicKind | 'hotel' | 'museum' | 'military';
     const nearest = (list: Station[], limit = cap) => list
       .map(station => ({ station, d: metersBetween(station.position, here) }))
       .filter(item => item.d < reach)
@@ -213,6 +217,7 @@ export class Places {
     for (const kind of ['hotel', 'museum'] as const) {
       take(kind, [...this.landmarks.values()].filter((spot) => spot.kind === kind), 8);
     }
+    take('military', [...this.baseSpots.values()], 6);
     for (const [id, marker] of this.serviceMarkers) {
       if (wanted.has(id)) continue;
       marker.remove();
@@ -221,7 +226,7 @@ export class Places {
     const label: Record<ServiceKind, string> = {
       fuel: t('poi.fuel'), repair: t('poi.service'), dealer: t('poi.dealer'), bank: t('poi.bank'),
       police: t('poi.police'), prison: t('poi.prison'), court: t('poi.court'), hospital: t('poi.hospital'),
-      hotel: t('poi.hotel'), museum: t('poi.museum'),
+      hotel: t('poi.hotel'), museum: t('poi.museum'), military: t('poi.military'),
     };
     for (const [id, { station, kind, title }] of wanted) {
       // the houses come in after the roads: find the shop's house when they do
@@ -295,13 +300,15 @@ export class Places {
   /** Ports, airports and railway stations from real data, with a map label each. */
   collectHubs(pois: MapFeature[]) {
     this.game.travel.collect(hubsFromFeatures(this.game.feed.readSourceLayer('aerodrome_label'), pois));
-    for (const apron of apronsFromFeatures(this.game.feed.readSourceLayer('aeroway'))) {
-      if (!this.aprons.has(apron.id)) this.aprons.set(apron.id, apron);
+    for (const base of basesFromFeatures(this.game.feed.readSourceLayer('landuse'))) {
+      if (this.bases.has(base.id)) continue;
+      this.bases.set(base.id, base);
+      this.baseSpots.set(base.id, { id: base.id, position: base.position });
     }
   }
 
-  /** Where the planes stand at the airports about us (see planeStands). */
-  planeStands() {
-    return planeStands(this.game.vehicle.position, this.game.travel.hubs.values(), this.aprons.values());
+  /** What stands on the military bases about us: jets and tanks to steal (see militaryStands). */
+  militaryStands() {
+    return militaryStands(this.game.vehicle.position, this.bases.values(), { jet: FIGHTER_ID, tank: BATTLE_TANK_ID });
   }
 }

@@ -20,6 +20,8 @@ export type GameSave = {
   /** ids of the cars we own */
   garage?: string[];
   earnedTransport?: string[];
+  /** how many of the story's fights against the robomonsters are won */
+  story?: number;
 };
 
 const STORE = 'cityRider.save';

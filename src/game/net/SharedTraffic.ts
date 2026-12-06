@@ -8,7 +8,7 @@ import type { TargetVehicle, VehicleSceneLayer } from '@/rendering/VehicleLayer'
 import { advanceTrafficBot, backOff, createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { METERS_PER_DEGREE, metersBetween, VehicleController, type Position } from '../VehicleController.ts';
 import { CityPatrol, cityDamage, isCityRaider, type CityPose, type CityThreat, type CityWorld } from '../traffic/CityPatrol.ts';
-import { emergencySirenKind, hasEmergencySiren } from '../tuning.ts';
+import { emergencySirenKind, hasEmergencySiren, POLICE_IDS } from '../tuning.ts';
 
 export const CITY_RAIDER_REWARD = 1000;
 const roadTraffic = carsConfig.filter(c => c.id !== MECH_ID && c.id !== FIGHTER_ID && !isWallWalker(c.id) && c.id !== SAUCER_ID && !trackedOf(c.id) && c.id !== DINO_ID && c.id !== DRAGON_ID && c.id !== WORM_ID);
@@ -86,9 +86,9 @@ export type TrafficHost = {
   hitWalls(from: Position, to: Position, heading: number): { position: Position; stopped: boolean; slid: boolean };
   /** parking lots nearby (POIs) */
   lots(): Position[];
-  /** where planes stand at the airfields about us */
-  planeStands(): { id: string; position: Position; heading: number }[];
-  /** a plane could stand at `at` (no hangar there): asks the houses round the spot itself, it may be far off */
+  /** what stands on the military bases about us (jets, tanks) */
+  militaryStands(): { id: string; position: Position; heading: number; carId: string }[];
+  /** a plane or a tank could stand at `at` (no hangar there): asks the houses round the spot itself, it may be far off */
   canStandPlane(at: Position, heading: number): boolean;
   /** tell the player who parked `id` that we took it */
   take(id: string): void;
@@ -174,6 +174,11 @@ export class SharedTraffic {
   bots(): TrafficBot[] {
     const layer = this.host.layer();
     return this.driven.filter((d) => !d.deadAt && layer?.isTargetAlive(d.bot.id) !== false).map((d) => d.bot);
+  }
+
+  /** A police car in our traffic within `reach` m of `at` (it sees what we do there). */
+  policeWithin(at: Position, reach: number) {
+    return this.bots().some((bot) => POLICE_IDS.has(bot.car.id) && metersBetween(bot.position, at) <= reach);
   }
 
   /** Driven traffic only (for bumper contacts — parked are handled separately). */
@@ -335,22 +340,27 @@ export class SharedTraffic {
       used.add(spot);
       this.parked.push({ id: `${me}:k${this.serial++}`, spot, car, controller: new VehicleController(position, heading * 180 / Math.PI) });
     };
-    // planes on the airfield aprons: always there, a few to each airport
-    const fighter = carsConfig.find((car) => car.id === FIGHTER_ID);
-    if (fighter) for (const stand of this.host.planeStands()) {
-      if (used.has(stand.id) || this.spent.has(stand.id) || metersBetween(stand.position, here) > PLANE_FAR) continue;
-      // an apron's middle may be under a hangar: a few steps out until the plane fits
+    // jets and tanks on the military bases: always there, in groups
+    const standing: Position[] = this.parked.filter((p) => p.plane).map((p) => p.controller.position);
+    for (const stand of this.host.militaryStands()) {
+      const car = carsConfig.find((c) => c.id === stand.carId);
+      if (!car || used.has(stand.id) || this.spent.has(stand.id) || metersBetween(stand.position, here) > PLANE_FAR) continue;
+      // a base's middle may be under a hangar: a few steps out until it fits, clear of the others
+      const reach = stand.carId === FIGHTER_ID ? [-6.5, 0, 6.5] : [-3.5, 0, 3.5];
+      const room = stand.carId === FIGHTER_ID ? 14 : 8;
       let position: Position | null = null;
       for (const r of [0, 25, 50, 80]) {
         for (const a of r ? [0, 1, 2, 3, 4, 5, 6, 7] : [0]) {
           const at: Position = r ? [stand.position[0] + Math.sin(a * Math.PI / 4) * r / (METERS_PER_DEGREE * cos), stand.position[1] + Math.cos(a * Math.PI / 4) * r / METERS_PER_DEGREE] : stand.position;
-          if ([-6.5, 0, 6.5].every((m) => this.host.canStandPlane([at[0] + Math.sin(stand.heading) * m / (METERS_PER_DEGREE * cos), at[1] + Math.cos(stand.heading) * m / METERS_PER_DEGREE], stand.heading))) { position = at; break; }
+          if (standing.some((p) => metersBetween(p, at) < room)) continue;
+          if (reach.every((m) => this.host.canStandPlane([at[0] + Math.sin(stand.heading) * m / (METERS_PER_DEGREE * cos), at[1] + Math.cos(stand.heading) * m / METERS_PER_DEGREE], stand.heading))) { position = at; break; }
         }
         if (position) break;
       }
       if (!position) continue;
       used.add(stand.id);
-      this.parked.push({ id: `${me}:k${this.serial++}`, spot: stand.id, car: fighter, controller: new VehicleController(position, stand.heading * 180 / Math.PI), plane: true });
+      standing.push(position);
+      this.parked.push({ id: `${me}:k${this.serial++}`, spot: stand.id, car, controller: new VehicleController(position, stand.heading * 180 / Math.PI), plane: true });
     }
     // the nearest spots ahead of us first: the cars stand where we are going
     const spots = this.host.network.kerbSpots(here, PARK_FAR).filter((spot) => spotHash(spot.id) < PARK_SHARE);
@@ -567,7 +577,7 @@ export class SharedTraffic {
     return [
       ...this.driven.map(({ bot, patrol }) => ({ id: bot.id, driver: bot.driver, car: bot.car, position: bot.position,
         heading: bot.heading, speed: bot.controller.speed, city: patrol?.pose })),
-      ...this.parked.map((p) => ({ id: p.id, driver: p.car.name, car: p.car, position: p.controller.position, heading: p.controller.heading })),
+      ...this.parked.map((p) => ({ id: p.id, driver: p.car.name, car: p.car, position: p.controller.position, heading: p.controller.heading, parked: true })),
     ];
   }
 
@@ -592,7 +602,7 @@ export class SharedTraffic {
       if (turn > Math.PI) turn -= Math.PI * 2;
       if (turn < -Math.PI) turn += Math.PI * 2;
       s.heading += turn * k;
-      out.push({ id, driver: s.car.name, car: s.car, position: s.position, heading: s.heading, speed: s.speed, city: s.city, sharedHp: s.hp });
+      out.push({ id, driver: s.car.name, car: s.car, position: s.position, heading: s.heading, speed: s.speed, city: s.city, sharedHp: s.hp, parked: s.parked });
     }
     return out;
   }

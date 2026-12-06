@@ -32,6 +32,12 @@ export const WRECK_COSTS = { hospital: 1500, station: 1000, here: 1000 } as cons
 /** shooting at a bank this long (ms, in one go) cracks it */
 export const BANK_CRACK_MS = 3000;
 
+/**
+ * A police car in the traffic this near (m) sees a hijack: the chase is on. Else the theft is clean.
+ * About an even chance with ~30 cars about and two police models among ~29.
+ */
+export const POLICE_SEES_M = 450;
+
 /** police that far behind give up the chase (m) */
 export const POLICE_GIVE_UP_M = 2000;
 /** …after staying that far this long (ms): just enough not to count a blip — the hint says 2 km */
@@ -192,6 +198,7 @@ export const MISSION_COLORS = {
   arena: { main: '#3d8bff', soft: '#8bbcff' },
   battle: { main: '#416eea', soft: '#dce7ff' },
   invasion: { main: '#26d6ab', soft: '#a1f9db' },
+  ufo: { main: '#5ec8ff', soft: '#bfe8ff' },
   future: { main: '#d487ff', soft: '#efc3ff' },
   dragon: { main: '#ff5a1f', soft: '#ffb08a' },
   tanks: { main: '#8fa34a', soft: '#d3df9c' },

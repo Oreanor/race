@@ -31,7 +31,7 @@ const { offsetPosition, resolveVehicleCollision, VehicleController } = await imp
 const { DinoFootContacts } = await import('../src/game/mech/DinoFootContacts.ts');
 const { CityPatrol } = await import('../src/game/traffic/CityPatrol.ts');
 const { TrafficRoadNetwork } = await import('../src/game/TrafficBots.ts');
-const { RaiderInvasion, futureVariant, invasionVariant } = await import('../src/game/events/RaiderInvasion.ts');
+const { RaiderInvasion, STORY, storyFight, storyReward, storyWave } = await import('../src/game/events/RaiderInvasion.ts');
 const { walkerHitRay, walkerHullDistance } = await import('../src/game/WalkerHitbox.ts');
 const { SharedTraffic, CITY_RAIDER_REWARD } = await import('../src/game/net/SharedTraffic.ts');
 const { readWalkerPose } = await import('../src/net/protocol.ts');
@@ -71,7 +71,7 @@ const { raceCourse, RaceProgress } = await import('../src/game/RaceCourse.ts');
 const { Combat } = await import('../src/game/Combat.ts');
 const { MissionBotDriver } = await import('../src/game/traffic/MissionBots.ts');
 const { EmergencyResponse } = await import('../src/game/traffic/EmergencyResponse.ts');
-const { BEAST_BODY_PAINT, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, DINO_SCALE, MECH_FLAME_RANGE, MECH_ID, TANK_ID, BATTLE_TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
+const { BEAST_BODY_PAINT, DRAGON_ID, WORM_ID, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, DINO_SCALE, MECH_FLAME_RANGE, MECH_ID, TANK_ID, BATTLE_TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
 const { MechRig } = await import('../src/rendering/mech/MechRig.ts');
 const { buildDinoMech, buildMech, replaceArms } = await import('../src/rendering/mech/mechModel.ts');
 const { buildTank } = await import('../src/rendering/mech/tankModel.ts');
@@ -122,6 +122,76 @@ test('city patrol climbs facades and switches to the latest attacker', () => {
   assert.equal(defence.step(1 / 60, 1000, network, clear, [ally]).hit, ally);
 });
 
+test('sinking out of its portal, the dragon holds its heads level, not laid over on their sides', async () => {
+  const { buildDragon } = await import('../src/rendering/vehicleLayer/dragonModel.ts');
+  const model = buildDragon(), rig = new SpiderRig(model);
+  model.fly(true, 0, true);
+  model.descend(true);
+  const right = new THREE.Vector3();
+  let worst = 0;
+  for (let f = 0; f < 600; f++) {
+    rig.update(1 / 60, [-8.8, 40.15], 0, 60, 0, () => 0, null, { crouch: 0, airborne: true });
+    if (f < 120 || f % 10) continue;
+    model.root.updateWorldMatrix(true, true);
+    for (const { head } of model.heads) {
+      right.setFromMatrixColumn(head.matrixWorld, 0).normalize();
+      worst = Math.max(worst, Math.abs(Math.asin(right.y)));
+    }
+  }
+  assert.ok(worst < 0.2, `a head leans ${(worst * 180 / Math.PI).toFixed(0)}° over`);
+});
+
+test('the city dragon takes wing now and then, and lands near a player who is close', async () => {
+  const { DRAGON_ARRIVAL_MS, DRAGON_ID: DRAGON } = await import('../src/game/mech/MechSpec.ts');
+  const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
+  const lines = [];
+  for (let k = -12; k <= 12; k++) {
+    lines.push([[origin[0] - 0.024, origin[1] + k * 0.002], [origin[0] + 0.024, origin[1] + k * 0.002]]);
+    lines.push([[origin[0] + k * 0.0025, origin[1] - 0.02], [origin[0] + k * 0.0025, origin[1] + 0.02]]);
+  }
+  network.addFeatures(lines.map(coordinates => ({ properties: { class: 'minor' }, geometry: { type: 'LineString', coordinates } })));
+  network.flushRebuild();
+  const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
+  const bot = { id: 'raid:dragon', car: cars.find(entry => entry.id === DRAGON), position: origin, heading: 0, routeSeed: 0,
+    controller: new VehicleController(origin, 0), route: [origin, offsetPosition(origin, 0, 110)], routeIndex: 1, mood: 'explore', repathAt: 1e9 };
+  const patrol = new CityPatrol(bot, 0, true, { start: 0, height: 80 });
+  const player = { id: 'player', position: offsetPosition(origin, 0, 500), altitude: 0, player: true };
+  let flew = false, peak = 0, landedNear = Infinity;
+  for (let now = 0; now < DRAGON_ARRIVAL_MS + 70000; now += 1000 / 30) {
+    patrol.step(1 / 30, now, network, world, [], id => id === 'player' ? player : undefined);
+    if (patrol.pose.flying) { flew = true; peak = Math.max(peak, patrol.pose.altitude); }
+    else if (flew && landedNear === Infinity) landedNear = metersBetween(bot.controller.position, player.position);
+  }
+  assert.ok(flew, 'the dragon must take off at some point');
+  assert.ok(peak > 20, `it flies over the roofs, not along the street (peak ${peak.toFixed(1)} m)`);
+  assert.ok(landedNear < 300, `with the player 500 m off it comes down near them (${landedNear.toFixed(0)} m)`);
+});
+
+test('in a fight with a swarm our side comes too: three on the ground and a pair of jets, at the nearest of them', () => {
+  const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
+  // a street grid round the player, a couple of hundred metres apart, two kilometres across
+  const lines = [];
+  for (let k = -12; k <= 12; k++) {
+    lines.push([[origin[0] - 0.024, origin[1] + k * 0.002], [origin[0] + 0.024, origin[1] + k * 0.002]]);
+    lines.push([[origin[0] + k * 0.0025, origin[1] - 0.02], [origin[0] + k * 0.0025, origin[1] + 0.02]]);
+  }
+  network.addFeatures(lines.map(coordinates => ({ properties: { class: 'minor' }, geometry: { type: 'LineString', coordinates } })));
+  network.flushRebuild();
+  const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
+  const raid = new RaiderInvasion('swarm1', origin, 0, 0, network, world, 42);
+  const alive = () => true;
+  const player = { id: 'player', position: origin, altitude: 2, player: true };
+  let now = performance.now(), hits = 0;
+  for (let i = 0; i < 400; i++) {
+    now += 100;
+    const { actions } = raid.step(0.1, now, network, world, player, [], alive);
+    hits += actions.filter(action => action.hit && !action.hit.player && raid.units.some(unit => unit.bot.id === action.hit.id)).length;
+  }
+  assert.equal(raid.army.length, 3);
+  assert.equal(raid.jets.length, 2);
+  assert.ok(hits > 0, 'they hit the swarm');
+});
+
 test('the army comes to fight the dragon once it lands and keeps its numbers up', () => {
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   // a street grid round the player, a couple of hundred metres apart, two kilometres across
@@ -154,8 +224,8 @@ test('the army comes to fight the dragon once it lands and keeps its numbers up'
   assert.deepEqual(new Set(raid.army.map(({ bot }) => bot.car.id)), new Set([MECH_ID, BATTLE_TANK_ID]));
   // they turn up some way off, not on top of it
   for (const { bot } of raid.army) assert.ok(metersBetween(bot.position, dragon.position) > 150);
-  // …and a pair of jets overhead, making runs at it: they chip at it, no more
-  assert.equal(raid.jets.length, 2);
+  // …and four jets overhead, making runs at it: they chip at it, no more
+  assert.equal(raid.jets.length, 4);
   jetDamage = jetShots = 0;
   run(60);
   assert.ok(jetShots > 10);
@@ -197,45 +267,63 @@ test('the city dragon turns its fire spiral on a player near it, and roams the c
   assert.ok(metersBetween(from, bot.position) > 150);
 });
 
-test('invasion rotates distinct waves and Godzilla alternates eyes and flames against traffic', () => {
+test('the story swarms come mixed and scattered, its bosses alone, and the T-rex alternates eyes and flames', () => {
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
-  assert.deepEqual([1, 2, 3, 4, 5, 6].map(invasionVariant), ['ufo', 'dino', 'spiders', 'lizards', 'worm', 'ufo']);
-  const mission = new Missions({});
-  assert.equal(mission.offerFor({ kind: 'invasion', position: origin, n: 4 }).invasionVariant, 'lizards');
-  for (const [variant, car, count] of [['dino', DINO_ID, 1], ['spiders', SPIDER_ID, 10], ['lizards', LIZARD_ID, 10]]) {
-    const raid = new RaiderInvasion(variant, origin, 0, 0, network, world, 42);
-    assert.equal(raid.units.length, count);
-    assert.ok(raid.units.every(({ bot }) => bot.car.id === car && metersBetween(bot.position, origin) > 280
-      && metersBetween(bot.position, origin) <= 1000));
-    assert.equal(new Set(raid.units.map(({ bot }) => bot.position.join(','))).size, count);
-    const { bot, patrol } = raid.units[0];
-    const traffic = { id: 'taxi', position: offsetPosition(bot.position, 0, -55), altitude: 1.15 };
-    const player = { id: 'player', position: origin, altitude: 2, player: true };
-    const alive = id => id === bot.id;
-    const first = raid.step(1 / 60, 1000, network, world, player, [traffic], alive).actions;
-    assert.equal(first[0].hit, traffic);
-    if (variant === 'dino') {
-      assert.equal(patrol.pose.shot.kind, 'eyes');
-      assert.equal(first[0].damage, 120);
-      assert.equal(raid.step(1 / 60, 1600, network, world, player, [traffic], alive).actions[0].hit, traffic);
-      assert.equal(patrol.pose.shot.kind, undefined);
-      const defender = { ...player, position: offsetPosition(bot.position, -30, -40) };
-      raid.attacked(bot.id, 1650);
-      raid.step(1 / 60, 2000, network, world, defender, [traffic], alive);
-      assert.ok(metersBetween(defender.position, patrol.pose.shot.point) < 8);
+  assert.deepEqual(STORY, ['swarm1', 'swarm1', 'swarm1', 'worm', 'swarm2', 'swarm2', 'swarm2', 'dino', 'swarm3', 'swarm3', 'swarm3', 'dragon']);
+  // over, it goes on: the last swarm and the dragon by turns
+  assert.deepEqual([12, 13, 14, 15, 16].map(storyFight), ['swarm3', 'swarm3', 'swarm3', 'dragon', 'swarm3']);
+  assert.deepEqual(storyReward(0), []);
+  assert.deepEqual(storyReward(2), [SPIDER_ID, LIZARD_ID]);
+  assert.deepEqual([3, 7, 11].map(storyReward), [[WORM_ID], [DINO_ID], [DRAGON_ID]]);
+  const mission = new Missions({ storyWins: 4 });
+  assert.equal(mission.offerFor({ kind: 'invasion', position: origin }).invasionVariant, 'swarm2');
+  const tally = raid => raid.units.reduce((out, { bot }) => ({ ...out, [bot.car.id]: (out[bot.car.id] ?? 0) + 1 }), {});
+  // a stage's three swarm fights grow by half each time: no two alike in a row
+  assert.deepEqual(STORY.map((_, won) => storyWave(won)), [0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 2, 0]);
+  assert.deepEqual([12, 13, 14, 15, 16].map(storyWave), [0, 1, 2, 0, 0]);
+  for (const [variant, wave, roster] of [
+    ['swarm1', 0, { [SPIDER_ID]: 4, [LIZARD_ID]: 4 }], ['swarm1', 1, { [SPIDER_ID]: 6, [LIZARD_ID]: 6 }],
+    ['swarm1', 2, { [SPIDER_ID]: 9, [LIZARD_ID]: 9 }],
+    ['swarm2', 0, { [SPIDER_ID]: 3, [LIZARD_ID]: 3, [WORM_ID]: 1 }], ['swarm2', 1, { [SPIDER_ID]: 5, [LIZARD_ID]: 5, [WORM_ID]: 1 }],
+    ['swarm2', 2, { [SPIDER_ID]: 7, [LIZARD_ID]: 7, [WORM_ID]: 2 }],
+    ['swarm3', 0, { [SPIDER_ID]: 3, [LIZARD_ID]: 3, [WORM_ID]: 1, [DINO_ID]: 1 }],
+    ['swarm3', 1, { [SPIDER_ID]: 5, [LIZARD_ID]: 5, [WORM_ID]: 1, [DINO_ID]: 1 }],
+    ['swarm3', 2, { [SPIDER_ID]: 7, [LIZARD_ID]: 7, [WORM_ID]: 2, [DINO_ID]: 2 }],
+    ['worm', 0, { [WORM_ID]: 1 }], ['dino', 0, { [DINO_ID]: 1 }]]) {
+    const raid = new RaiderInvasion(variant, origin, 0, 0, network, world, 42, undefined, wave);
+    assert.deepEqual(tally(raid), roster);
+    assert.ok(raid.units.every(({ bot }) => metersBetween(bot.position, origin) > 280 && metersBetween(bot.position, origin) <= 1300));
+    // a swarm is spread over the district, not a pack
+    if (variant.startsWith('swarm')) for (const [i, { bot }] of raid.units.entries()) {
+      for (const { bot: other } of raid.units.slice(i + 1)) assert.ok(metersBetween(bot.position, other.position) >= 150, variant);
     }
   }
+  const raid = new RaiderInvasion('dino', origin, 0, 0, network, world, 42);
+  const { bot, patrol } = raid.units[0];
+  const traffic = { id: 'taxi', position: offsetPosition(bot.position, 0, -55), altitude: 1.15 };
+  const player = { id: 'player', position: origin, altitude: 2, player: true };
+  const alive = id => id === bot.id;
+  const first = raid.step(1 / 60, 1000, network, world, player, [traffic], alive).actions;
+  assert.equal(first[0].hit, traffic);
+  assert.equal(patrol.pose.shot.kind, 'eyes');
+  assert.equal(first[0].damage, 120);
+  assert.equal(raid.step(1 / 60, 1600, network, world, player, [traffic], alive).actions[0].hit, traffic);
+  assert.equal(patrol.pose.shot.kind, undefined);
+  const defender = { ...player, position: offsetPosition(bot.position, -30, -40) };
+  raid.attacked(bot.id, 1650);
+  raid.step(1 / 60, 2000, network, world, defender, [traffic], alive);
+  assert.ok(metersBetween(defender.position, patrol.pose.shot.point) < 8);
 });
 
-test('Future missions award the defeated model and test access stays separate from earned vehicles', () => {
+test('the visitors from the future give their mech and tank, the tank column its tank, and the story its beasts', () => {
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
-  assert.deepEqual([1, 2, 3].map(futureVariant), ['mechs', 'tank', 'mechs']);
-  const engine = Object.assign(Object.create(GameEngine.prototype), { garage: new Set(GIFT_CARS), earnedTransport: new Set() });
+  const engine = Object.assign(Object.create(GameEngine.prototype), { garage: new Set(GIFT_CARS), earnedTransport: new Set(), storyWins: 0 });
   let result;
   const game = {
     map: { setMinimumViewDistance() {} }, playerMaxHp: 1200, playerMoney: 0,
+    get storyWins() { return engine.storyWins; }, set storyWins(n) { engine.storyWins = n; },
     unlockMissionVehicle: id => engine.unlockMissionVehicle(id),
     clearEventBots: () => mission.clearAirCombat(), say() {},
     onEventResult: data => { result = data; },
@@ -243,19 +331,36 @@ test('Future missions award the defeated model and test access stays separate fr
   const mission = new Missions(game);
   mission.completeActiveMission = () => {};
   mission.showEventBeacons = () => {};
-  for (const [variant, id, count] of [['mechs', MECH_ID, 3], ['tank', TANK_ID, 1], ['spiders', SPIDER_ID, 10], ['tanks', BATTLE_TANK_ID, 5]]) {
+  const name = id => cars.find(car => car.id === id).name;
+  for (const [variant, ids, count] of [['future', [MECH_ID, TANK_ID], 3], ['tanks', [BATTLE_TANK_ID], 5]]) {
     const raid = new RaiderInvasion(variant, origin, 0, 0, network, world, 42);
     assert.equal(raid.units.length, count);
-    assert.ok(raid.units.every(({ bot }) => bot.car.id === id));
     mission.raiderInvasion = raid;
     mission.endInvasion(false);
-    assert.equal(engine.earnedTransport.has(id), false);
+    assert.ok(ids.every(id => !engine.earnedTransport.has(id)));
     mission.raiderInvasion = raid;
     mission.endInvasion(true);
-    assert.equal(result.kind, variant === 'spiders' ? 'invasion' : variant === 'tanks' ? 'tanks' : 'future');
-    assert.equal(result.unlocked, cars.find(car => car.id === id).name);
-    assert.ok(engine.earnedTransport.has(id));
+    assert.equal(result.kind, variant);
+    assert.equal(result.unlocked, ids.map(name).join(', '));
+    assert.ok(ids.every(id => engine.earnedTransport.has(id)));
   }
+  // the story: a fight lost or one it is not at moves nothing; each won is a step, and the steps give the beasts
+  mission.raiderInvasion = new RaiderInvasion('swarm1', origin, 0, 0, network, world, 42);
+  mission.endInvasion(false);
+  assert.equal(engine.storyWins, 0);
+  mission.raiderInvasion = new RaiderInvasion('swarm2', origin, 0, 0, network, world, 42);
+  mission.endInvasion(true);
+  assert.equal(engine.storyWins, 0);
+  const unlockedAt = {};
+  for (let step = 0; step < STORY.length; step++) {
+    mission.raiderInvasion = new RaiderInvasion(storyFight(engine.storyWins), origin, 0, 0, network, world, 42 + step);
+    mission.endInvasion(true);
+    assert.equal(engine.storyWins, step + 1);
+    assert.equal(result.kind, STORY[step] === 'dragon' ? 'dragon' : 'invasion');
+    if (result.unlocked) unlockedAt[step] = result.unlocked;
+  }
+  assert.deepEqual(unlockedAt, { 2: [SPIDER_ID, LIZARD_ID].map(name).join(', '), 3: name(WORM_ID), 7: name(DINO_ID), 11: name(DRAGON_ID) });
+  assert.match(result.text, /Earth is safe/);
   // planes are stolen and tanks won: none of the battle units is on the lot
   assert.ok([...BATTLE_UNITS, BATTLE_TANK_ID].every(id => !dealershipCars.some(car => car.id === id)));
   // service cars and the hauler are stolen off the kerb, never sold
@@ -263,7 +368,7 @@ test('Future missions award the defeated model and test access stays separate fr
   assert.ok(dealershipCars.some(car => car.id === '15'));
   assert.equal(ownedVehicles([], []).length, cars.length);
   assert.deepEqual(new Set(ownedVehicles(['15', SAUCER_ID], [...engine.earnedTransport], false)),
-    new Set(['15', MECH_ID, TANK_ID, SPIDER_ID, BATTLE_TANK_ID]));
+    new Set(['15', MECH_ID, TANK_ID, BATTLE_TANK_ID, SPIDER_ID, LIZARD_ID, WORM_ID, DINO_ID, DRAGON_ID]));
 });
 
 test('city bounty credits the recorded finisher once and ignores allies and observers', () => {
@@ -348,16 +453,16 @@ test('Battle roster lists living blue and red units with their current health', 
   assert.deepEqual(combat.hudParticipants().slice(1).map(driver => [driver.id, driver.hp]), [['blue-1', 700], ['red-1', 300]]);
 });
 
-test('buses skip Arena and Future, while walkers and beasts can take Battle', () => {
-  const game = { beastsOpen: () => true,
+test('buses skip the Arena, the robomonsters won have no missions, and the story is for the military', () => {
+  const game = { storyOpen: () => true, futureOpen: () => true, storyWins: 0,
     car: { id: '19' }, mode: 'roam', driving: true, eventOffer: 'arena',
     isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true,
   };
   const mission = new Missions(game);
   assert.deepEqual(mission.missionKinds(), ['race', 'delivery', 'collect']);
-  assert.deepEqual(mission.missionKinds(MECH_ID), ['arena', 'invasion', 'battle', 'dragon']);
-  for (const id of [DINO_ID, SPIDER_ID, LIZARD_ID]) assert.deepEqual(mission.missionKinds(id), ['battle']);
-  assert.ok(mission.missionKinds('01').includes('future'));
+  assert.deepEqual(mission.missionKinds(MECH_ID), ['arena', 'invasion']);
+  for (const id of [DINO_ID, SPIDER_ID, LIZARD_ID, WORM_ID, DRAGON_ID]) assert.deepEqual(mission.missionKinds(id), []);
+  assert.deepEqual(mission.missionKinds('01'), ['race', 'arena', 'delivery', 'collect']);
 
   let declined = 0;
   mission.declineEvent = () => { declined++; };
@@ -369,9 +474,9 @@ test('buses skip Arena and Future, while walkers and beasts can take Battle', ()
   assert.equal(declined, 3);
 });
 
-test('the walker and the tanks take the beasts, the fighter the UFO', () => {
+test('the fighter, the mech and both tanks take the story fight it is at; the fighter also the UFO', () => {
   const position = [-8.8, 40.15];
-  const game = { beastsOpen: () => true,
+  const game = { storyOpen: () => true, futureOpen: () => true, storyWins: 0,
     car: cars.find(car => car.id === TANK_ID), mode: 'roam', driving: true, eventOffer: 'invasion',
     isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true,
     vehicle: { position }, combatLayer: {},
@@ -380,21 +485,23 @@ test('the walker and the tanks take the beasts, the fighter the UFO', () => {
   const available = cars.filter(car => mission.missionKinds(car.id).includes('invasion')).map(car => car.id);
   assert.deepEqual(new Set(available), new Set([FIGHTER_ID, MECH_ID, TANK_ID, BATTLE_TANK_ID]));
 
-  mission.missions = [{ id: 'invasion-3', kind: 'invasion', label: 'Invasion 3', n: 3, position }];
+  mission.missions = [{ id: 'invasion-3', kind: 'invasion', label: 'Robomonsters 3', n: 3, position }];
   const launches = [];
   mission.startInvasion = (id, variant) => launches.push([id, variant]);
   mission.acceptEvent();
-  assert.deepEqual(launches, [['invasion-3', 'spiders']]);
-  // on the ground the UFO's turn goes to the beasts
-  mission.missions = [{ id: 'invasion-1', kind: 'invasion', label: 'Invasion 1', n: 1, position }];
+  assert.deepEqual(launches, [['invasion-3', 'swarm1']]);
+  // three won: the worm, the stage's boss
+  game.storyWins = 3;
   mission.acceptEvent();
-  assert.deepEqual(launches[1], ['invasion-1', 'dino']);
+  assert.deepEqual(launches[1], ['invasion-3', 'worm']);
   game.car = cars.find(car => car.id === FIGHTER_ID);
   game.isFighter = id => (id ?? game.car.id) === FIGHTER_ID;
+  game.eventOffer = 'ufo';
+  mission.missions = [{ id: 'ufo-1', kind: 'ufo', label: 'Saucer Attack 1', n: 1, position }];
   // (flying over the marker at its height)
   Object.assign(game, { map: { groundAt: () => 0 }, fighterAirborne: () => true, altitude: 145 });
   mission.acceptEvent();
-  assert.deepEqual(launches[2], ['invasion-1', 'ufo']);
+  assert.deepEqual(launches[2], ['ufo-1', 'ufo']);
 });
 
 test('walkers take hits above car height, including vertical rays and elevated wall walkers', () => {
@@ -1792,7 +1899,7 @@ test('paused map population follows the inspected area, keeps starts apart and p
   Object.assign(engine, { onMission: () => active, syncMissionVisuals() {} });
   engine.refillMissions();
   assert.equal(engine.missions.length, 16);
-  assert.deepEqual(new Set(engine.missions.map(m => m.kind)), new Set(['race', 'arena', 'delivery', 'collect', 'future']));
+  assert.deepEqual(new Set(engine.missions.map(m => m.kind)), new Set(['race', 'arena', 'delivery', 'collect']));
   const originalIds = engine.missions.map(m => m.id);
   engine.missionPopulationAt = 0;
   engine.refillMissions();
@@ -2510,24 +2617,28 @@ test('Battle spawns spread groups that close on each other, allies nearer the pl
   assert.ok(red.every(unit => unit.carId === DINO_ID || unit.carId === SPIDER_ID || unit.carId === LIZARD_ID));
   assert.ok([MECH_ID, TANK_ID, FIGHTER_ID].every(id => blue.some(unit => unit.carId === id)));
   assert.ok(blue.every(unit => unit.carId === MECH_ID || unit.carId === TANK_ID || unit.carId === FIGHTER_ID));
-  assert.ok(groupSpan(red) >= 100 && groupSpan(red) <= 360);
-  assert.ok(groupSpan(blue) >= 100 && groupSpan(blue) <= 360);
+  assert.ok(groupSpan(red) >= 150 && groupSpan(red) <= 450);
+  assert.ok(groupSpan(blue) >= 150 && groupSpan(blue) <= 450);
   const fromPlayer = unit => metersBetween(unit.position, player.position);
   const allyFar = Math.max(...blue.map(fromPlayer));
   const enemyNear = Math.min(...red.map(fromPlayer));
   const allyNear = Math.min(...blue.map(fromPlayer));
   assert.ok(allyFar < enemyNear);
-  assert.ok(enemyNear - allyFar >= 140 && enemyNear - allyFar <= 380);
-  assert.ok(allyNear >= 30 && allyNear <= 180);
+  // several hundred metres between the sides: no shot until they have marched in
+  assert.ok(enemyNear - allyFar >= 250 && enemyNear - allyFar <= 560);
+  // the fight is out ahead, to be watched from afar
+  assert.ok(allyNear >= 250 && allyNear <= 560);
   const shots = [];
-  for (let i = 0; i < 260; i++) shots.push(...battle.step(0.05, player, world, () => true));
+  for (let i = 0; i < 40; i++) shots.push(...battle.step(0.05, player, world, () => true));
+  assert.equal(shots.length, 0);
+  for (let i = 0; i < 1400; i++) shots.push(...battle.step(0.05, player, world, () => true));
   assert.ok(shots.some(shot => shot.from.team === 'blue' && shot.to?.team === 'red'));
   assert.ok(shots.some(shot => shot.from.team === 'red' && shot.to?.team === 'blue'));
   const alone = new Battle(player, 0, world, road, () => 0.8);
   assert.equal(alone.support, false);
   assert.ok(alone.units.every(unit => unit.team === 'red'));
-  assert.ok(groupSpan(alone.units) >= 100 && groupSpan(alone.units) <= 360);
-  assert.ok(Math.min(...alone.units.map(fromPlayer)) <= 220);
+  assert.ok(groupSpan(alone.units) >= 150 && groupSpan(alone.units) <= 450);
+  assert.ok(Math.min(...alone.units.map(fromPlayer)) >= 250);
   assert.ok(battle.prize >= 25_000 && battle.prize <= 50_000);
   let redLead = false, blueLead = false;
   for (let seed = 1; seed <= 80; seed++) {
@@ -2540,9 +2651,9 @@ test('Battle spawns spread groups that close on each other, allies nearer the pl
     blueLead ||= gap <= -3;
   }
   assert.ok(redLead && blueLead);
-  const mission = new Missions({ beastsOpen: () => true, isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true });
-  assert.ok([...BATTLE_UNITS].every(id => mission.missionKinds(id).includes('battle')));
-  assert.equal(mission.missionKinds('01').includes('battle'), false);
+  // (the blue-and-red battles are not offered on the map any more)
+  const mission = new Missions({ storyOpen: () => true, storyWins: 0, isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true });
+  assert.ok(cars.every(car => !mission.missionKinds(car.id).includes('battle')));
 });
 
 test('an air battle is one nearby fight, allies closer, fighters spread inside the near group', () => {
@@ -2557,7 +2668,7 @@ test('an air battle is one nearby fight, allies closer, fighters spread inside t
   const blue = battle.units.filter(unit => unit.team === 'blue');
   const fromPlayer = unit => metersBetween(unit.position, player.position);
   assert.ok(Math.max(...blue.map(fromPlayer)) < Math.min(...red.map(fromPlayer)));
-  assert.ok(groupSpan(red) >= 100 && groupSpan(blue) >= 100);
+  assert.ok(groupSpan(red) >= 150 && groupSpan(blue) >= 150);
   const fighters = blue.filter(unit => unit.carId === FIGHTER_ID);
   assert.equal(fighters.length, 2);
   assert.ok(metersBetween(fighters[0].position, fighters[1].position) >= 80);
@@ -3216,19 +3327,22 @@ test('an airborne fighter can be picked as the aim target', () => {
   const model = buildFighter('#81888b');
   assert.ok(model.getObjectByName('fighter-gear'));
   assert.ok(new THREE.Box3().setFromObject(model).max.z >= 7.5);
-  const game = { beastsOpen: () => true, isFighter: () => true, car: { id: FIGHTER_ID } };
-  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'invasion', 'battle', 'tanks', 'future', 'dragon']);
-  // battles and the dragon wait until every beast is won
-  game.beastsOpen = () => false;
-  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'invasion', 'tanks', 'future']);
-  // the way up: no mech fights before the fighter and the battle tank, no beasts before a mech
+  const game = { storyOpen: () => true, storyWins: 0, isFighter: () => true, car: { id: FIGHTER_ID } };
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'ufo', 'tanks', 'future', 'invasion']);
+  // the story at its last fight: the dragon's mission in place of the robomonsters'
+  game.storyWins = 11;
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'ufo', 'tanks', 'future', 'dragon']);
+  // the way up: no robomonsters before the visitors from the future are beaten, no visitors before the fighter and the battle tank
+  game.storyOpen = () => false;
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'ufo', 'tanks', 'future']);
   game.futureOpen = () => false;
-  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'invasion', 'tanks']);
-  const early = new Missions({ beastsOpen: () => false, futureOpen: () => false, invasionOpen: () => false,
+  assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'ufo', 'tanks']);
+  const early = new Missions({ storyOpen: () => false, futureOpen: () => false, storyWins: 0,
     isFighter: () => false, isMech: id => id === MECH_ID, carShoots: () => true });
   assert.deepEqual(early.missionKinds('01'), ['race', 'arena', 'delivery', 'collect']);
   assert.deepEqual(early.missionKinds(MECH_ID), ['arena']);
   assert.deepEqual(early.missionKinds(BATTLE_TANK_ID), []);
+  assert.deepEqual(early.missionKinds(TANK_ID), []);
 });
 
 test('a fighter can take an airborne mission only near the beacon in three dimensions', () => {

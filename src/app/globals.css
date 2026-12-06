@@ -371,6 +371,7 @@
 .travel-hub-marker.is-hospital{color:#c23a5a}
 .travel-hub-marker.is-hotel{color:#8a5a9e}
 .travel-hub-marker.is-museum{color:#6a6a3a}
+.travel-hub-marker.is-military{color:#5a6b2f}
 
 /* ---- intro card in the shared UI style ---- */
 .intro .trip-card{display:flex;flex-direction:column;gap:8px;padding:14px;border:0;border-radius:var(--ui-radius);background:var(--ui-bg);box-shadow:var(--ui-shadow);font-family:var(--ui-font);color:var(--ui-ink)}
@@ -411,6 +412,7 @@
 .map-label-chip.is-hospital{--chip:#c23a5a}
 .map-label-chip.is-hotel{--chip:#8a5a9e}
 .map-label-chip.is-museum{--chip:#6a6a3a}
+.map-label-chip.is-military{--chip:#5a6b2f}
 .map-label-chip.is-airport{--chip:var(--ui-accent)}
 .map-label-chip.is-port{--chip:#2a7f9e}
 .map-label-chip.is-station{--chip:#8a5a2b}
@@ -426,6 +428,7 @@
 .game-shell[data-theme='night'] .map-label-chip.is-hospital{--chip:#e07090}
 .game-shell[data-theme='night'] .map-label-chip.is-hotel{--chip:#c090d0}
 .game-shell[data-theme='night'] .map-label-chip.is-museum{--chip:#b0b070}
+.game-shell[data-theme='night'] .map-label-chip.is-military{--chip:#9fb565}
 .game-shell[data-theme='night'] .map-label-chip.is-airport{--chip:#d4e878}
 .game-shell[data-theme='night'] .map-label-chip.is-port{--chip:#6ab8d0}
 .game-shell[data-theme='night'] .map-label-chip.is-station{--chip:#c49a60}
@@ -646,3 +649,41 @@
 .intro-movie-skip{position:absolute;right:14px;bottom:10px;padding:7px 12px;border-radius:6px;background:#0007;color:#fffd;font:600 12px/1 Arial,Helvetica,sans-serif;letter-spacing:.6px}
 .intro-movie-skip:hover{background:#000b;color:#fff}
 @media(prefers-reduced-motion:reduce){.intro-movie-img{animation:intro-fade 1.2s ease-out forwards}}
+
+/* the start screen: no player plaque, place plaque or map labels; the name and the city stand out */
+/* nothing pops: plaques, chips and map labels fade in and out */
+.roster-hud,.map-marker-layer,.map-label-filters{transition:opacity .45s ease,visibility 0s}
+.game-shell:not(.is-driving) .roster-hud,.game-shell:not(.is-driving) .map-marker-layer,.map-label-filters.is-hidden{opacity:0;visibility:hidden;transition:opacity .45s ease,visibility 0s .45s}
+.trip-card .ui-input.intro-name,.trip-card .ui-input.intro-city{font-weight:800;font-size:17px;color:var(--ui-ink)}
+.trip-card .ui-input.intro-name{text-align:center;font-size:19px}
+.trip-card .ui-input.intro-name::placeholder,.trip-card .ui-input.intro-city::placeholder{color:var(--ui-ink);opacity:1;font-weight:800}
+.trip-card .search.intro-dest{display:flex;align-items:center;gap:10px}
+.trip-card .intro-dest-label{flex:none;font-size:12px;font-weight:700;letter-spacing:.3px;color:var(--ui-ink);opacity:.7;white-space:nowrap}
+
+/* loading: a still from public/loading over everything, the caption along the bottom */
+.loading-screen{position:fixed;inset:0;z-index:3;background:#0b0f14;overflow:hidden;pointer-events:none;opacity:1;transition:opacity .7s ease,visibility 0s}
+.loading-screen.is-out{opacity:0;visibility:hidden;transition:opacity .7s ease,visibility 0s .7s}
+.intro-movie .loading-screen{position:absolute;z-index:1}
+.loading-screen-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transform:scale(1.04);transition:opacity .6s ease,transform 12s linear}
+.loading-screen-img.is-shown{opacity:1;transform:scale(1)}
+.loading-screen-caption{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:14px;padding:56px 20px 30px;background:linear-gradient(transparent,#000c);color:#fff7e0;font:800 22px/1.2 var(--ui-font,Arial,sans-serif);letter-spacing:.6px;text-shadow:0 2px 6px #000}
+/* the city's loading screen sits under the brand stage: the logo stays on it, light on the picture */
+.brand-stage .map-loader-bg,.game-shell[data-theme='night'] .brand-stage .map-loader-bg{background:transparent}
+.brand-stage .stage-brand{transition:color .7s ease,text-shadow .7s ease,margin-bottom var(--brand-rise)}
+.brand-stage.is-booting .stage-brand{color:#fff7e0;text-shadow:0 2px 4px #000a,0 4px 18px #0008}
+.brand-stage.is-booting .brand-icon{filter:drop-shadow(0 2px 4px #000a)}
+.brand-stage.is-booting .boot-preload{visibility:hidden}
+.trip-card .search .ui-input.intro-city{background:var(--ui-soft);border:1px solid var(--ui-line);padding:0 12px}
+/* the start screen: the logo halfway between the top of the screen and the card (the gap above it
+   equals the gap below it), the card about the middle of the screen when there is room */
+.brand-stage{--stage-gap:max(10px,calc(25vh - 164px))}
+.brand-stage.is-revealing,.brand-stage.is-ready{padding-top:var(--stage-gap)}
+.brand-stage.is-revealing .stage-brand,.brand-stage.is-ready .stage-brand{margin-bottom:calc(var(--stage-gap) - 6px)}
+@media(max-width:800px){.brand-stage{--stage-gap:max(10px,calc(25vh - 140px))}}
+/* the rules' car table fits the dialog: no sideways scroll, long names and notes wrap */
+.rules-table{overflow-x:visible}
+.rules-table table{table-layout:auto;font-size:12.5px}
+.rules-table th,.rules-table td{padding:5px 5px}
+.rules-table td.rules-car{white-space:normal;min-width:84px}
+.rules-table th:last-child,.rules-table td.rules-special{min-width:0;overflow-wrap:anywhere}
+@media(max-width:560px){.rules-table th:nth-child(6),.rules-table td:nth-child(6){display:none}}

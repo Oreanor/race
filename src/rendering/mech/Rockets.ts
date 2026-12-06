@@ -180,7 +180,8 @@ export class Rockets {
     // a low arc, higher the further it goes; at a wall nearly flat, so it strikes the face
     // (diving from high above it came down on the roof edge, or past the wall)
     const rise = fromAircraft ? 3 : target.wall ? Math.min(8, 2.5 + flat * 0.04) : Math.min(18, 4 + flat * 0.07);
-    const aside = fan * Math.min(5, 1.5 + flat * 0.04);
+    // the jet's salvo fans out wide off the wings before it closes on the target
+    const aside = fan * (fromAircraft ? Math.min(16, 6 + flat * 0.05) : Math.min(5, 1.5 + flat * 0.04));
     const fraction = fromAircraft ? Math.min(0.2, 42 / Math.max(1, flat)) : 0.2;
     const apex: Vec = { e: fe * flat * fraction + fn * aside, n: fn * flat * fraction - fe * aside,
       u: (fromAircraft ? goal.u * fraction : Math.max(0, goal.u)) + rise };
@@ -189,7 +190,8 @@ export class Rockets {
     const dive: Vec = { e: toGoal.e / reach, n: toGoal.n / reach, u: toGoal.u / reach };
     // out of the tube nearly straight up; into the apex already pointing down the dive
     const eject = fromAircraft ? Math.min(14, Math.hypot(apex.e, apex.n, apex.u) * 0.37) : 1.5;
-    const c1: Vec = { e: dir.e * eject + fn * aside * 0.3, n: dir.n * eject - fe * aside * 0.3, u: fromAircraft ? dir.u * eject : rise * 0.85 };
+    const spread = fromAircraft ? 0.7 : 0.3;
+    const c1: Vec = { e: dir.e * eject + fn * aside * spread, n: dir.n * eject - fe * aside * spread, u: fromAircraft ? dir.u * eject : rise * 0.85 };
     const c2: Vec = { e: apex.e - dive.e * rise * 0.45, n: apex.n - dive.n * rise * 0.45, u: apex.u - dive.u * rise * 0.45 };
     this.flying.push({
       origin: [...from] as Position, originAlt: altitude,
@@ -353,6 +355,9 @@ export class Rockets {
         const center: Enu = { e: o.east, n: o.north, u: r.altitude - carAlt };
         fx.flameJet(here, center, { e: center.e - dir.e * back * 5, n: center.n - dir.n * back * 5, u: center.u - dir.u * back * 5 },
           now, dt, 40, 0.6, r.radius! * 0.55);
+      } else if (r.exhaust && age < 1.1) {
+        // off the jet: a thick white smoke tail for the first second, left hanging where it lit
+        fx.rocketTrail(here, tail, dir, now, true, 1 - age / 1.1);
       } else fx.rocketTrail(here, tail, dir, now, !r.fireball && (this.frame + i) % 2 === 0);
       // its model in the layer's frame, nose along the flight
       r.mesh.visible = true;

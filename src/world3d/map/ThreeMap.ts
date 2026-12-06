@@ -277,6 +277,7 @@ export class ThreeMap {
     this.applyGrade();
     this.container.appendChild(this.canvas);
     this.markerLayer = document.createElement('div');
+    this.markerLayer.className = 'map-marker-layer';
     this.markerLayer.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2';
     this.container.appendChild(this.markerLayer);
     this.flare = new LensFlare(this.container, this.markerLayer);

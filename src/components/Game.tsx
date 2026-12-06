@@ -98,6 +98,7 @@ import Dialog from './ui/Dialog';
 import PerfOverlay from './PerfOverlay';
 import { PerfMonitor, benchmark, type BenchResult, type PerfSnapshot } from '@/world3d/perf/PerfMonitor';
 import { Price } from './Price';
+import { LoadingScreen } from './LoadingScreen';
 
 type RosterNodes = {
   entry: HTMLDivElement;
@@ -257,6 +258,9 @@ export default function Game() {
   const [driving, setDriving] = useState(false);
   const [approaching, setApproaching] = useState(false);
   const [booted, setBooted] = useState(false);
+  // counts the loads: each one gets its own loading screen (and its own random still)
+  const [loadRound, setLoadRound] = useState(0);
+  useEffect(() => { if (!booted) setLoadRound((round) => round + 1); }, [booted]);
   const [darkMap, setDarkMap] = useState(false);
   const loadingWheel = useRef<SVGSVGElement>(null);
   const loadingLogo = useRef<HTMLAnchorElement>(null);
@@ -472,6 +476,7 @@ export default function Game() {
         loan: Number.isFinite(save.loan) ? save.loan : 0,
         garage: ownedVehicles(Array.isArray(save.garage) ? save.garage : [save.carId], save.earnedTransport ?? []),
         earnedTransport: save.earnedTransport,
+        story: save.story,
       };
     }
   }
@@ -501,6 +506,7 @@ export default function Game() {
         // keep owned cars so a city hop does not re-charge the menu car (that needs `at`)
         garage: ownedVehicles(save.garage ?? [save.carId], save.earnedTransport ?? []),
         earnedTransport: save.earnedTransport,
+        story: save.story,
         collected: save.collected,
         // resume-style `at` at the destination — skips intro re-buy, map opens on the new city
         hpRatio: savedHealthRatio(save),
@@ -736,6 +742,7 @@ export default function Game() {
             loan: save.loan ?? 0,
             garage: save.garage ?? [save.carId],
             earnedTransport: save.earnedTransport,
+            story: save.story,
           };
         }
       } else if (bootCarry && !carryRef.current) {
@@ -1062,6 +1069,8 @@ export default function Game() {
           <b className="compass-n">N</b>
         </div>
       </div>
+      {/* a new still each time the city loads again (a trip, a reload of the world) */}
+      <LoadingScreen key={loadRound} text={status || t('loading.city')} out={booted && brandRising} />
       {perfOn && <PerfOverlay mode={t('settings.stats')} perf={perf} bench={bench} onBench={runBench} />}
       {!driving && (
         <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>
@@ -1097,7 +1106,7 @@ export default function Game() {
                     ) : (
                       <>
                         <input
-                          className="ui-input"
+                          className="ui-input intro-name"
                           aria-label={t('net.name')}
                           placeholder={defaultName}
                           maxLength={24}
@@ -1116,11 +1125,12 @@ export default function Game() {
                           </div>
                         </CarCarousel>
                         <div className="city-search">
-                          <label className="search">
+                          <label className="search intro-dest">
+                            <span className="intro-dest-label">{t('intro.destination')}</span>
                             <input
-                              className="ui-input"
+                              className="ui-input intro-city"
                               aria-label={t('intro.destination')}
-                              placeholder={t('intro.destination')}
+                              placeholder={place.name}
                               value={search}
                               onFocus={() => setSearchOpen(search.trim().length >= 2)}
                               onChange={e => {
@@ -1157,8 +1167,8 @@ export default function Game() {
         </div>
       )}
       <header className={driving ? 'game-header is-driving' : 'game-header'} />
-      {booted && mapViewOpen && (
-        <div className="map-label-filters" role="toolbar" aria-label={t('map.labels')}>
+      {booted && (
+        <div className={`map-label-filters${mapViewOpen && driving && !approaching ? '' : ' is-hidden'}`} role="toolbar" aria-label={t('map.labels')}>
           {mapLabelRows.map((row, rowIndex) => (
             <div key={rowIndex} className="map-label-row">
               {row.map((kind, index) => {
@@ -1182,8 +1192,8 @@ export default function Game() {
         </div>
       )}
       {booted && (
-        // on the intro and the M map only: on the road it would hide the view
-        <div className={`clock-hud${driving && !mapViewOpen && !placeFlash ? ' is-hidden' : ''}`} aria-hidden="true">
+        // on the M map, and for a moment on coming to a new place (not on the intro screen)
+        <div className={`clock-hud${!driving || approaching || !mapViewOpen && !placeFlash ? ' is-hidden' : ''}`} aria-hidden="true">
           <span className="local-place" ref={placeRef} />
           <span className="local-district" ref={districtRef} hidden />
           <span className="local-clock" ref={clockRef} />
@@ -1413,11 +1423,9 @@ export default function Game() {
                   ? t('event.arena.text', { fee: formatNumber(ARENA_FEE) })
                   : eventOffer.kind === 'race'
                     ? t('event.race.text', { fee: formatNumber(RACE_FEE) })
-                    : eventOffer.kind === 'invasion' && eventOffer.invasionVariant && eventOffer.invasionVariant !== 'ufo'
+                    : eventOffer.kind === 'invasion' && eventOffer.invasionVariant
                       ? t(`invasion.${eventOffer.invasionVariant}.text`)
-                      : eventOffer.kind === 'future'
-                        ? t(`invasion.${eventOffer.futureVariant ?? 'mechs'}.text`)
-                        : t(`event.${eventOffer.kind}.text`)}
+                      : t(`event.${eventOffer.kind}.text`)}
           </p>
           {eventOffer.reward != null && (
             <div className="ui-row ui-wallet is-reward"><span>{t('bounty.reward')}</span><Price value={eventOffer.reward} /></div>
@@ -1431,8 +1439,8 @@ export default function Game() {
         const cash = eventResult.cash ?? 0;
         const title =
           eventResult.kind === 'arrest' ? t('arrest.title')
-            // a stolen car goes to the black market; a stolen plane (the one with its own text) is kept
-            : eventResult.kind === 'hijack' ? t(eventResult.text ? 'hijack.plane.title' : 'hijack.title')
+            // a stolen car to keep or sell is a trophy; one sold after a chase, the black market
+            : eventResult.kind === 'hijack' ? t(eventResult.spoils ? 'hijack.plane.title' : 'hijack.title')
             : eventResult.kind === 'heist' ? t('heist.title')
               : eventResult.kind === 'bounty' ? t('bounty.title')
                 : eventResult.kind === 'fire' ? t('event.fire')
@@ -1441,7 +1449,10 @@ export default function Game() {
                       : eventResult.kind === 'bus' ? t('event.bus')
                         : eventResult.kind === 'ambulance' ? t('event.ambulance')
                           : t(`event.${eventResult.kind}`);
-        const text = eventResult.kind === 'invasion' || eventResult.kind === 'battle' || eventResult.kind === 'dragon'
+        const fight = ['invasion', 'ufo', 'dragon', 'future', 'tanks'].includes(eventResult.kind);
+        // a fight's own words (where the story stands now, what comes next)
+        const text = fight && eventResult.text ? eventResult.text
+          : eventResult.kind === 'invasion' || eventResult.kind === 'battle' || eventResult.kind === 'dragon'
           ? t(`${eventResult.kind}.${eventResult.won ? 'won' : 'lost'}`)
           : eventResult.kind === 'arrest' ? eventResult.name ?? t('heist.arrested', { fine: formatNumber(cash) }) : busStop
           ? t(busParts![0] === 'alight' ? 'bus.alight' : 'bus.board', {
@@ -1460,14 +1471,34 @@ export default function Game() {
                     : eventResult.kind === 'race' && !eventResult.won
                       ? (eventResult.name ? t('race.lost', { name: eventResult.name }) : t('race.timeout'))
                       : t('event.success');
+        // a stolen car: into the garage (saved at once), or sold
+        const keepSpoils = () => {
+          const game = engine.current;
+          if (game?.crime.keepSpoils()) {
+            const save = game.snapshot(place);
+            if (save) { setGarageIds(save.garage ?? []); writeSave(save); }
+          }
+          setEventResult(null);
+          game?.finishResult();
+        };
+        const sellSpoils = () => {
+          engine.current?.crime.sellSpoils();
+          setEventResult(null);
+          engine.current?.finishResult();
+        };
         return (
           <Dialog
             title={title}
             tone={eventResult.won ? 'default' : 'alert'}
-            onBackdrop={() => { setEventResult(null); engine.current?.finishResult(); }}
-            actions={
+            onBackdrop={() => { if (eventResult.spoils) (eventResult.spoils.owned ? sellSpoils : keepSpoils)(); else { setEventResult(null); engine.current?.finishResult(); } }}
+            actions={eventResult.spoils ? (
+              <>
+                {!eventResult.spoils.owned && <button type="button" className="ui-btn" autoFocus onClick={keepSpoils}>{t('hijack.keep')}</button>}
+                <button type="button" className="ui-btn" autoFocus={eventResult.spoils.owned} onClick={sellSpoils}>{t('hijack.sell')} · <Price value={eventResult.spoils.price} /></button>
+              </>
+            ) : (
               <button type="button" className="ui-btn" autoFocus onClick={() => { setEventResult(null); engine.current?.finishResult(); }}>{t('event.result.ok')}</button>
-            }
+            )}
           >
             <p className="ui-text">{eventResult.text ?? text}</p>
             {eventResult.unlocked && <p className="ui-text">{t('garage.reward', { car: eventResult.unlocked })}</p>}

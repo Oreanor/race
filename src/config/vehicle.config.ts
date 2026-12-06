@@ -13,9 +13,9 @@ export function isWheeledCar(id: string) {
  * They stand parked about town; one stolen with H stays in the garage, like the fighter.
  */
 export const SERVICE_IDS: ReadonlySet<string> = new Set(['09', '16', '18', '19', '20', '10', '03']);
-/** stolen, not bought or won: the fighter off an airfield and the service cars off the kerb */
+/** stolen, not bought or won: the fighter and the battle tank off a military base, the service cars off the kerb */
 export function isStealOnly(id: string) {
-  return id === FIGHTER_ID || SERVICE_IDS.has(id);
+  return id === FIGHTER_ID || id === BATTLE_TANK_ID || SERVICE_IDS.has(id);
 }
 /**
  * Sold for coins: the ordinary cars and trucks. The fighter and the service cars are stolen, the

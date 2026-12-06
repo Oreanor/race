@@ -10,6 +10,7 @@ export const MAP_LABEL_KINDS = [
   'hospital',
   'hotel',
   'museum',
+  'military',
   'airport',
   'port',
   'station',
@@ -19,8 +20,8 @@ export type MapLabelKind = (typeof MAP_LABEL_KINDS)[number];
 
 export type MapLabelFilters = Record<MapLabelKind, boolean>;
 
-/** Default: everyday stops — fuel, service, dealer, ports and stations. */
-const DEFAULT_ON: ReadonlySet<MapLabelKind> = new Set(['fuel', 'repair', 'dealer', 'port', 'station']);
+/** Default: everyday stops — fuel, service, dealer, ports and stations — and the military bases (jets and tanks to steal). */
+const DEFAULT_ON: ReadonlySet<MapLabelKind> = new Set(['fuel', 'repair', 'dealer', 'military', 'port', 'station']);
 /** Always shown on the map (travel hubs); chip can still hide the rest. */
 const ALWAYS_ON: ReadonlySet<MapLabelKind> = new Set(['port', 'station']);
 
@@ -52,7 +53,7 @@ export function saveMapLabelFilters(filters: MapLabelFilters) {
 export function mapLabelMessageKey(kind: MapLabelKind):
   | 'poi.fuel' | 'poi.service' | 'poi.dealer' | 'poi.bank'
   | 'poi.police' | 'poi.prison' | 'poi.court' | 'poi.hospital'
-  | 'poi.hotel' | 'poi.museum'
+  | 'poi.hotel' | 'poi.museum' | 'poi.military'
   | 'hub.airport' | 'hub.port' | 'hub.station' {
   if (kind === 'airport' || kind === 'port' || kind === 'station') return `hub.${kind}`;
   if (kind === 'repair') return 'poi.service';

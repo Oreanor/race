@@ -1,4 +1,4 @@
-import { cars as carsConfig, carPrice, isStealOnly, vehicleConfig, type Car } from '@/config/vehicle.config';
+import { cars as carsConfig, carPrice, vehicleConfig, type Car } from '@/config/vehicle.config';
 import type { GameAudio } from '@/audio/GameAudio';
 import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
@@ -13,10 +13,9 @@ import { createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../T
 import { offsetPosition, type Position, type VehicleController } from '../VehicleController.ts';
 import type { VehiclePose } from '../VehiclePose.ts';
 import { metersBetween } from '../meters.ts';
-import { FIGHTER_ID } from '../Fighter.ts';
 import { SAUCER_ID } from '../Saucer.ts';
 import {
-  ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, POLICE_GIVE_UP_M, POLICE_GIVE_UP_MS, POLICE_IDS,
+  ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, POLICE_GIVE_UP_M, POLICE_GIVE_UP_MS, POLICE_IDS, POLICE_SEES_M,
 } from '../tuning.ts';
 
 // Crime: robbing a bank (shoot it open, grab the cash), hijacking a parked car, and the
@@ -157,6 +156,42 @@ export class Heist {
     this.host.say(t('heist.alarm'), true);
   }
 
+  /** A car we got away with, waiting on our word: into the garage, or to the black market (and back into our own). */
+  spoils: { carId: string; previousId: string; fuel: number; price: number } | null = null;
+
+  /** Got away with a stolen car (unseen, or the police lost): ask whether to keep it or sell it (one we have already: sell only). */
+  private offerSpoils(stolen: { carId: string; previousId: string; fuel: number }) {
+    const car = carsConfig.find((entry) => entry.id === stolen.carId);
+    if (!car) return;
+    // the fence pays half its price and we split it with the crew
+    const price = Math.round(carPrice(car) * BLACK_MARKET_SHARE);
+    this.spoils = { ...stolen, price };
+    const owned = this.host.garage.has(car.id);
+    this.host.onEventResult({ kind: 'hijack', won: true, name: car.name, spoils: { price, owned },
+      text: t(owned ? 'hijack.spoils.owned' : 'hijack.spoils', { car: car.name }) });
+  }
+
+  /** Keep the stolen car: into the garage, and we drive on in it. True when it is new there. */
+  keepSpoils() {
+    const spoils = this.spoils;
+    if (!spoils) return false;
+    this.spoils = null;
+    this.host.unlockMissionVehicle(spoils.carId);
+    const fresh = !this.host.garage.has(spoils.carId);
+    this.host.garage.add(spoils.carId);
+    return fresh;
+  }
+
+  /** Sell the stolen car on the black market: the money, and we are back in our own car. */
+  sellSpoils() {
+    const spoils = this.spoils;
+    if (!spoils) return;
+    this.spoils = null;
+    this.host.playerMoney += spoils.price;
+    const previous = carsConfig.find((car) => car.id === spoils.previousId);
+    if (previous) { this.host.setCar(previous); this.host.onCarBought(previous); this.host.fuel.level = Math.min(this.host.fuel.spec.tank, spoils.fuel); }
+  }
+
   /** Three police cars come for us (a bank job or a hijack); `stolen`: the car we took. */
   private startChase(stolen?: { carId: string; previousId: string; owned: boolean; fuel: number }) {
     this.host.trafficBots = [];
@@ -167,18 +202,21 @@ export class Heist {
     this.sendPolice(3);
   }
 
-  /** H beside a parked car (ours or somebody else's): get in and drive off — the police come. */
+  /**
+   * H beside a parked car (ours or somebody else's), a jet or a tank on a base: get in and drive off.
+   * A police car about (POLICE_SEES_M) sees it and the chase is on; else it is clean, ours to keep or sell.
+   */
   tryHijack() {
     if (!this.host.driving || this.host.paused || this.host.mode !== 'roam' || this.host.bountyFight) return;
     if (this.host.onMission()) { this.host.say(t('mission.busy'), true); return; }
     const near = this.host.sharedTraffic.parkedNear(this.host.vehicle.position, 4.5);
     if (!near) { this.host.say(t('hijack.none'), true); return; }
     if (Math.abs(this.host.vehicle.speed) > 2.5) { this.host.say(t('hijack.slow'), true); return; }
+    if (this.spoils) return;
     this.host.sharedTraffic.takeParked(near.id);
     const previous = this.host.car;
     // our own tank waits with our car; the stolen one has whatever its owner left in it
     const ourFuel = this.host.fuel.level;
-    // an ordinary stolen car goes to the black market once we get away; a plane or a service car is ours
     const owned = this.host.garage.has(near.car.id);
     this.host.setCar(near.car);
     this.host.onCarBought(near.car);
@@ -191,8 +229,10 @@ export class Heist {
     this.host.bearing = this.host.vehicle.heading * 180 / Math.PI;
     this.host.renderVehicle.reset(this.host.vehicle);
     this.host.accumulator = 0;
-    this.startChase({ carId: near.car.id, previousId: previous.id, owned, fuel: ourFuel });
-    this.host.say(t(near.car.id === FIGHTER_ID ? 'hijack.plane.started' : 'hijack.started', { car: near.car.name }), true);
+    const stolen = { carId: near.car.id, previousId: previous.id, owned, fuel: ourFuel };
+    if (!this.host.sharedTraffic.policeWithin(near.position, POLICE_SEES_M)) { this.offerSpoils(stolen); return; }
+    this.startChase(stolen);
+    this.host.say(t('hijack.started', { car: near.car.name }), true);
   }
 
   /** A word when we stop beside a parked car. */
@@ -202,7 +242,7 @@ export class Heist {
     const near = this.host.sharedTraffic.parkedNear(this.host.vehicle.position, 4.5);
     if (!near || near.id === this.hijackHintFor) return;
     this.hijackHintFor = near.id;
-    this.host.say(t(near.car.id === FIGHTER_ID ? 'hijack.plane.hint' : 'hijack.hint', { car: near.car.name }), true);
+    this.host.say(t('hijack.hint', { car: near.car.name }), true);
   }
 
   /**
@@ -327,22 +367,9 @@ export class Heist {
     this.host.clearEventBots();
     this.host.showEventBeacons();
     this.host.eventCooldown = performance.now() + 8000;
-    if (stolen && isStealOnly(stolen.carId)) {
-      // a plane off an airfield or a service car off the kerb is ours once we get away: into the garage, and we drive on in it
-      const plane = carsConfig.find((car) => car.id === stolen.carId);
-      const unlocked = this.host.unlockMissionVehicle(stolen.carId);
-      this.host.onEventResult({ kind: 'hijack', won: true, name: plane?.name ?? '', unlocked,
-        text: t(unlocked ? 'hijack.plane.won' : 'hijack.plane.again', { car: plane?.name ?? '' }) });
-    } else if (stolen) {
-      // got away in a stolen car: the fence pays half its price and we split it with the crew —
-      // a quarter is ours; we're back in our own car
-      const sold = carsConfig.find((car) => car.id === stolen.carId);
-      const price = sold ? Math.round(carPrice(sold) * BLACK_MARKET_SHARE) : 0;
-      this.host.playerMoney += price;
-      const previous = carsConfig.find((car) => car.id === stolen.previousId);
-      if (previous) { this.host.setCar(previous); this.host.onCarBought(previous); this.host.fuel.level = Math.min(this.host.fuel.spec.tank, stolen.fuel); }
-      this.host.onEventResult({ kind: 'hijack', won: true, cash: price, name: sold?.name ?? '' });
-    } else this.host.onEventResult({ kind: 'heist', won: true, cash });
+    // got away in a stolen car: keep it or sell it
+    if (stolen) this.offerSpoils(stolen);
+    else this.host.onEventResult({ kind: 'heist', won: true, cash });
   }
 
   /** Arrested: car blows up; wake at the nearest police / prison / court / hospital with a fat bill. */

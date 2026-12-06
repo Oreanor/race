@@ -428,7 +428,8 @@ export class Combat {
       : { position, ...meterAnchor(carId, altitude, invasion) };
     for (const h of health.values()) {
       const invasion = h.id === UFO_ID;
-      if (h.hp <= 0 || (!invasion && !h.team)) continue;
+      // a dragon gets its bar once it is down out of its portal
+      if (h.hp <= 0 || h.arriving || (!invasion && !h.team)) continue;
       out.push({ id: h.id, name: h.driver, hp: h.hp, maxHp: h.maxHp, ...at(h.id, h.car.id, h.position, h.altitude, invasion) });
     }
     this.game.trafficBots.forEach((bot, index) => {
