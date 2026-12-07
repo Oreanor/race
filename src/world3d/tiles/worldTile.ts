@@ -19,6 +19,7 @@ import { roadStyle, isPedestrian, roadDeckHalf, SLEEPER_PITCH, TRACK_HALF } from
 import { planRoadNetwork, type RoadDeck as Deck, type RoadWay as Way, type PlannedRoad as Planned, type RoadSurfaces as Surfaces, type RoadXY as XY } from './roadNetwork.ts';
 import { buildRoadSurface, deckSections, deckSideOpening, surfaceHeight, type RoadSurfaceData } from './roadSurface.ts';
 import { emptyFurniture, streetFurniture } from './furniture.ts';
+import { openBuildingPassages } from './buildingPassages.ts';
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
 
 /** Layers decoded to GeoJSON up front: gameplay reads them every few seconds. */
@@ -218,6 +219,8 @@ class RoadBuilder {
   colors: number[] = [];
   index: number[] = [];
   surface: number[] = [];
+  /** cut the triangles at the tile's edge too (a road running on into the next tile) */
+  edgeClip = false;
   captureSurface = false;
 
   private surfaceTriangle(a: number, b: number, c: number) {
@@ -258,11 +261,13 @@ class RoadBuilder {
     for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) {
       const x0 = ci * cs, z0 = cj * cs;
       let piece: Pt[] = [a, b, c];
-      // cells at the tile edge keep what sticks out (round caps reach a little past it)
-      if (ci > 0) piece = clipHalf(piece, 1, 0, -x0);
-      if (ci < g - 1) piece = clipHalf(piece, -1, 0, x0 + cs);
-      if (cj > 0) piece = clipHalf(piece, 0, 1, -z0);
-      if (cj < g - 1) piece = clipHalf(piece, 0, -1, z0 + cs);
+      // cells at the tile edge keep what sticks out (round caps reach a little past it),
+      // unless the piece runs on into the next tile (`edgeClip`): cut along the seam there
+      const edge = this.edgeClip;
+      if (ci > 0 || edge) piece = clipHalf(piece, 1, 0, -x0);
+      if (ci < g - 1 || edge) piece = clipHalf(piece, -1, 0, x0 + cs);
+      if (cj > 0 || edge) piece = clipHalf(piece, 0, 1, -z0);
+      if (cj < g - 1 || edge) piece = clipHalf(piece, 0, -1, z0 + cs);
       if (piece.length < 3) continue;
       for (const half of [clipHalf(piece, -1 / cs, -1 / cs, 1 + x0 / cs + z0 / cs), clipHalf(piece, 1 / cs, 1 / cs, -1 - x0 / cs - z0 / cs)]) {
         if (half.length < 3) continue;
@@ -706,6 +711,43 @@ function deckSideCovered(deck: Deck, i: number, side: number, half: number, plan
 }
 
 /**
+ * The stretches (fractions 0..1 along piece i) of a deck side where its parapet stands: not where
+ * the wall's line lies on another deck's pavement at about the same height. Ramps that merge, a
+ * carriageway that splits, parallel decks drawn overlapping: one wide surface, no walls across it.
+ */
+function parapetRuns(deck: Deck, i: number, side: number, half: number, toMerc: number, plan: Map<number, Planned> | undefined, selfId: number): [number, number][] {
+  if (!plan) return [[0, 1]];
+  const sections = deckSections(deck, half, true);
+  const a = sections[i - 1], b = sections[i];
+  const pa = side > 0 ? a.left : a.right, pb = side > 0 ? b.left : b.right;
+  const count = Math.max(1, Math.min(24, Math.ceil(Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) / (1.5 * toMerc))));
+  const runs: [number, number][] = [];
+  for (let k = 0; k < count; k++) {
+    const t = (k + 0.5) / count;
+    const x = pa[0] + (pb[0] - pa[0]) * t, z = pa[1] + (pb[1] - pa[1]) * t, h = a.h + (b.h - a.h) * t;
+    let covered = false;
+    for (const { id, deck: other, n } of deckPiecesAt(plan, x, z)) {
+      if (id === selfId && other === deck) continue;
+      const [ax, az] = other.pts[n - 1], [bx, bz] = other.pts[n];
+      const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz;
+      if (len2 < 1e-10) continue;
+      const u = ((x - ax) * dx + (z - az) * dz) / len2;
+      if (u < 0 || u > 1) continue;
+      const w = (other.half?.[n - 1] ?? half) + ((other.half?.[n] ?? half) - (other.half?.[n - 1] ?? half)) * u;
+      const oh = other.h[n - 1] + (other.h[n] - other.h[n - 1]) * u;
+      if (Math.hypot(x - ax - u * dx, z - az - u * dz) < w - 0.05 * toMerc && Math.abs(h - oh) < 0.45) { covered = true; break; }
+    }
+    if (covered) continue;
+    const last = runs[runs.length - 1];
+    if (last && last[1] === k / count) last[1] = (k + 1) / count; else runs.push([k / count, (k + 1) / count]);
+  }
+  // a stub of wall left standing in the middle of the asphalt (under 2.5 m, ending short of the
+  // piece's ends on both sides) is an artefact of the overlap, not a parapet
+  const metres = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) / toMerc;
+  return runs.filter(([t0, t1]) => t0 === 0 || t1 === 1 || (t1 - t0) * metres >= 2.5);
+}
+
+/**
  * The bridge itself where it stands clear of the ground: the slab's sides and
  * underside, a low parapet on each side and concrete piers down into the river.
  * Parapets open where another deck crosses coplanarly (steep angle).
@@ -740,11 +782,19 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
       const ia: Pt = [pa[0] - a.normal[0] * wall * sgn, pa[1] - a.normal[1] * wall * sgn];
       const ib: Pt = [pb[0] - b.normal[0] * wall * sgn, pb[1] - b.normal[1] * wall * sgn];
       const f = side(a.normal[0] * sgn, a.normal[1] * sgn);
-      const open = deckSideCovered(deck, i, sgn, half, plan, selfId);
-      builder.quad([[...pa, a.h, -SLAB], [...pb, b.h, -SLAB], [...pb, b.h, open ? 0.05 : PARAPET], [...pa, a.h, open ? 0.05 : PARAPET]], shade(CONCRETE, f));
-      if (!open) {
-        builder.quad([[...pa, a.h, PARAPET], [...pb, b.h, PARAPET], [...ib, b.h, PARAPET], [...ia, a.h, PARAPET]], PARAPET_TOP, 'up');
-        builder.quad([[...ia, a.h, PARAPET], [...ib, b.h, PARAPET], [...ib, b.h, 0.05], [...ia, a.h, 0.05]], shade(CONCRETE, 1.05 - f * 0.25));
+      // the slab's edge, then the parapet over it only where it does not stand on another deck
+      builder.quad([[...pa, a.h, -SLAB], [...pb, b.h, -SLAB], [...pb, b.h, 0.05], [...pa, a.h, 0.05]], shade(CONCRETE, f));
+      const lerp = (p: Pt, q: Pt, t: number): Pt => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+      for (const [t0, t1] of parapetRuns(deck, i, sgn, half, toMerc, plan, selfId)) {
+        const p0 = lerp(pa, pb, t0), p1 = lerp(pa, pb, t1), i0 = lerp(ia, ib, t0), i1 = lerp(ia, ib, t1);
+        const h0 = a.h + (b.h - a.h) * t0, h1 = a.h + (b.h - a.h) * t1;
+        builder.quad([[...p0, h0, 0.05], [...p1, h1, 0.05], [...p1, h1, PARAPET], [...p0, h0, PARAPET]], shade(CONCRETE, f));
+        builder.quad([[...p0, h0, PARAPET], [...p1, h1, PARAPET], [...i1, h1, PARAPET], [...i0, h0, PARAPET]], PARAPET_TOP, 'up');
+        builder.quad([[...i0, h0, PARAPET], [...i1, h1, PARAPET], [...i1, h1, 0.05], [...i0, h0, 0.05]], shade(CONCRETE, 1.05 - f * 0.25));
+        // the cut ends of a run: a short cap so the wall does not read as a hollow sheet
+        for (const [p, q, h] of [[p0, i0, h0], [p1, i1, h1]] as [Pt, Pt, number][]) {
+          if ((p === p0 && t0 > 0) || (p === p1 && t1 < 1)) builder.quad([[...p, h, 0.05], [...q, h, 0.05], [...q, h, PARAPET], [...p, h, PARAPET]], shade(CONCRETE, 0.8));
+        }
       }
     }
     const sidePoint = (section: typeof a, sgn: number): Pt => {
@@ -814,6 +864,34 @@ function beside(
     if (across < 2.5 * toMerc || across > 8 * toMerc) continue;
     // beside us, not ahead or behind
     if (Math.abs(vx * dx + vz * dz) > across) continue;
+    if (best == null || across < best) best = across;
+  }
+  return best;
+}
+
+/** two road decks alongside with a gap up to this (m) between them are one slab (a gore filled) */
+const GORE_GAP_M = 6;
+
+type RoadPiece = { id: number; ax: number; az: number; bx: number; bz: number; h: number; edge: number };
+
+/**
+ * Distance (mercator) to the nearest road deck running alongside a→b on side sgn: parallel, at
+ * about the same height, its edge within GORE_GAP_M of ours (or over it). Null if none.
+ */
+function besideRoad(pieces: RoadPiece[], self: number, ax: number, az: number, bx: number, bz: number, h: number, edge: number, sgn: number, toMerc: number): number | null {
+  const len = Math.hypot(bx - ax, bz - az) || 1;
+  const dx = (bx - ax) / len, dz = (bz - az) / len, nx = -dz, nz = dx;
+  const mx = (ax + bx) / 2, mz = (az + bz) / 2;
+  let best: number | null = null;
+  for (const p of pieces) {
+    if (p.id === self || Math.abs(p.h - h) > 0.6) continue;
+    const ex = p.bx - p.ax, ez = p.bz - p.az, el = Math.hypot(ex, ez) || 1;
+    if (Math.abs((ex * dx + ez * dz) / el) < 0.95) continue;
+    const t = Math.max(0, Math.min(1, ((mx - p.ax) * ex + (mz - p.az) * ez) / (el * el)));
+    const vx = p.ax + ex * t - mx, vz = p.az + ez * t - mz;
+    const across = (vx * nx + vz * nz) * sgn;
+    if (across < 1.5 * toMerc || across > edge + p.edge + GORE_GAP_M * toMerc) continue;
+    if (Math.abs(vx * dx + vz * dz) > Math.max(across, len / 2)) continue;
     if (best == null || across < best) best = across;
   }
   return best;
@@ -1147,6 +1225,66 @@ function neighbourWays(neighbours: { dx: number; dy: number; vt: VectorTile }[],
   return out;
 }
 
+/** a road's two copies (this tile's and the neighbour's) this far (m) apart at the seam are one road */
+const SEAM_TOLERANCE_M = 2;
+
+/**
+ * Where a road crosses the tile's edge, each tile has its own copy of it, rounded to its own
+ * grid and simplified its own way: the two can cross the seam up to a metre or so apart, a step
+ * in the road. Returns, for a piece a→b of way `id` that crosses the edge once, the piece
+ * turned to cross it at the point half way between the two copies' crossings (the neighbour
+ * does the same: both meet there), its outside end carried on in the new direction. A road with
+ * no copy across within `tolerance` (tile units) keeps its own crossing.
+ */
+export function seamJoins(ways: Map<number, Way>, extra: Map<number, Way> | undefined, extent: number, tolerance: number) {
+  // the neighbours' crossings: their lines are cut at their own tile's box, so an end on our edge
+  const kindOf = (way: Way) => (way.source ?? '').split(':')[0];
+  const crossings: { edge: number; at: number; kind: string; source?: string }[] = [];
+  const onEdge = (p: XY) => p.x === 0 ? 0 : p.x === extent ? 1 : p.y === 0 ? 2 : p.y === extent ? 3 : -1;
+  for (const way of extra?.values() ?? []) for (const line of way.lines) for (const end of [line[0], line[line.length - 1]]) {
+    const edge = onEdge(end);
+    if (edge >= 0) crossings.push({ edge, at: edge < 2 ? end.y : end.x, kind: kindOf(way), source: way.source });
+  }
+  return (id: number, a: XY, b: XY): [number, number, number, number] => {
+    const own: [number, number, number, number] = [a.x, a.y, b.x, b.y];
+    // strictly inside; a point on the edge is where the line was cut at the seam (it runs on)
+    const inside = (p: XY) => p.x > 0 && p.y > 0 && p.x < extent && p.y < extent;
+    if (inside(a) === inside(b)) return own;
+    const [p, q] = inside(a) ? [a, b] : [b, a]; // p inside, q on the edge or out
+    // where p→q leaves the box, and on which edge
+    let t = Infinity, edge = -1;
+    for (const [e, num, den] of [[0, -p.x, q.x - p.x], [1, extent - p.x, q.x - p.x], [2, -p.y, q.y - p.y], [3, extent - p.y, q.y - p.y]] as [number, number, number][]) {
+      if (den === 0) continue;
+      const u = num / den;
+      if (u > 0 && u <= 1 + 1e-9 && u < t) { t = u; edge = e; }
+    }
+    if (edge < 0) return own;
+    const mx = p.x + (q.x - p.x) * t, my = p.y + (q.y - p.y) * t, at = edge < 2 ? my : mx;
+    const way = ways.get(id), kind = way ? kindOf(way) : '';
+    let best: number | null = null, gap = tolerance;
+    for (const c of crossings) {
+      if (c.edge !== edge || !kind || c.kind !== kind) continue;
+      // the same road (by its id) wins over another of its kind just as close
+      const d = Math.abs(c.at - at) - (c.source && c.source === way?.source ? tolerance : 0);
+      if (d < gap) { gap = d; best = c.at; }
+    }
+    // carried on past the seam (the ribbon is cut along it): at least well past the road's width
+    const reach = Math.max(Math.hypot(q.x - p.x, q.y - p.y), Math.hypot(mx - p.x, my - p.y) + extent / 32);
+    if (best == null) {
+      const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+      const ox = p.x + (q.x - p.x) / len * reach, oy = p.y + (q.y - p.y) / len * reach;
+      return p === a ? [p.x, p.y, ox, oy] : [ox, oy, p.x, p.y];
+    }
+    const meet = (at + best) / 2;
+    const jx = edge < 2 ? mx : meet, jy = edge < 2 ? meet : my;
+    // from p through the meeting point, on as far as q was
+    const dx = jx - p.x, dy = jy - p.y, len = Math.hypot(dx, dy);
+    if (len < 1e-9) return own;
+    const ox = p.x + dx / len * reach, oy = p.y + dy / len * reach;
+    return p === a ? [p.x, p.y, ox, oy] : [ox, oy, p.x, p.y];
+  };
+}
+
 function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, bridges: number[], groundSurface: number[], deckSurface: number[], pitchLines: number[] = [], lawns: number[] = [], neighbours: { dx: number; dy: number; vt: VectorTile }[] = [], bed?: RoadBuilder, lite = false): { roads: MeshData; edges: MeshData; marks: MeshData } {
   const towerSpots = new Set<string>();
   const { driveAt, groundAt: bedAt } = at;
@@ -1172,6 +1310,9 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
     for (const way of ways.values()) for (const line of way.lines) for (let n = 1; n + 1 < line.length; n++) through.add(line[n].x + ',' + line[n].y);
     // bridges, overpasses and their ramps, worked out once for rails and both road passes
     const extra = neighbours.length ? neighbourWays(neighbours, layer.extent) : undefined;
+    const seam = seamJoins(ways, extra, layer.extent, SEAM_TOLERANCE_M * toMerc / k);
+    /** a line point on the tile's edge: the line was cut there and runs on into the next tile */
+    const onEdge = (q: XY) => (q.x === 0 || q.y === 0 || q.x === layer.extent || q.y === layer.extent) && q.x >= 0 && q.y >= 0 && q.x <= layer.extent && q.y <= layer.extent;
     // a map-only tile draws every road on the ground: no deck to solve
     const plan = lite ? new Map<number, Planned>() : planBridges(ways, layer.extent, span, at, extra);
     // a neighbour's deck that reaches our edge: not drawn here (its tile draws it), but the
@@ -1190,6 +1331,22 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
       }
     }
     railTracks(builder, layer, k, at, bridges, ways, plan, bed);
+    // every road deck piece with its edge, to find the decks that run side by side
+    const roadPieces: RoadPiece[] = [];
+    for (const [i, way] of ways) {
+      if (way.rail || way.foot) continue;
+      const p = layer.feature(i).properties;
+      const style = roadStyle(String(p.class ?? ''), String(p.subclass ?? ''), Number(p.ramp) === 1);
+      if (!style || style.width < 1.5) continue;
+      const edge = roadDeckHalf(style) * toMerc;
+      for (const deck of plan.get(i)?.decks ?? []) for (let n = 1; n < deck.pts.length; n++) {
+        roadPieces.push({ id: i, ax: deck.pts[n - 1][0], az: deck.pts[n - 1][1], bx: deck.pts[n][0], bz: deck.pts[n][1], h: (deck.h[n - 1] + deck.h[n]) / 2, edge });
+      }
+    }
+    const roadBeside = (deck: Deck, self: number, edge: number) => (n: number, sgn: number) => {
+      const [ax, az] = deck.pts[n - 1], [bx, bz] = deck.pts[n];
+      return besideRoad(roadPieces, self, ax, az, bx, bz, (deck.h[n - 1] + deck.h[n]) / 2, edge, sgn, toMerc);
+    };
     // the drawn roads round their corners (the plan's lines stay as they are for the rest)
     const drawn = roundedRoadLines(ways, plan, toMerc / k);
     // casings first (lower), then fills, each a flat ribbon slightly above ground
@@ -1212,8 +1369,9 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
         for (const deck of planned?.decks ?? []) {
           builder.captureSurface = false;
           if (pass === 'casing') {
-            // the parapets stand just outside the shoulders, on a concrete edge
-            deckStructure(builder, deck, edge, toMerc, plan, i);
+            // the parapets stand just outside the shoulders, on a concrete edge; a deck alongside
+            // (the bridge's other carriageway) is joined by one plate, no parapets between
+            deckStructure(builder, deck, edge, toMerc, plan, i, style.width < 1.5 ? {} : { beside: roadBeside(deck, i, edge), plate: hex(style.fill) });
             // footbridges: stair towers where an end hangs in the air
             if (style.width < 1.5) stairTowers(builder, deck, toMerc, span, towerSpots, plan);
             // the shoulders out to the parapets in the carriageway's own asphalt (one surface,
@@ -1246,11 +1404,32 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
                 bridges.push(ax, az, bx, bz, half, ha, hb);
               }
             }
-            out.segment(ax, az, bx, bz, half, y, rgb);
+            if (c[0] !== line[j].x || c[1] !== line[j].y || c[2] !== line[j + 1].x || c[3] !== line[j + 1].y || onEdge(line[j]) || onEdge(line[j + 1])) {
+              // it runs on into the next tile: the whole piece, cut along the seam, so its
+              // end there is the seam itself (a cut across the road left a step at a slant);
+              // through the point both tiles agree on, where the neighbour has the same road
+              let [sx, sy, ex, ey] = seam(i, line[j], line[j + 1]);
+              // a road meeting the seam at a slant from a bend close to it: the piece from the bend is
+              // short, and its square start left part of the road's width at the seam uncovered.
+              // Start it further back, so its strip spans the seam across the road's whole width
+              const into = (q: number) => q > 0 && q < layer.extent;
+              const fromStart = into(sx) && into(sy), len = Math.hypot(ex - sx, ey - sy);
+              if (len > 1e-9) {
+                const ux = (ex - sx) / len, uy = (ey - sy) / len;
+                const [ox, oy] = fromStart ? [ex, ey] : [sx, sy];
+                // the edge it leaves by: across x or across y
+                const sin = Math.max(0.05, ox < 0 || ox > layer.extent ? Math.abs(ux) : Math.abs(uy));
+                const halfUnits = half / k, back = Math.min(3 * halfUnits, halfUnits * Math.sqrt(1 - Math.min(1, sin * sin)) / sin);
+                if (fromStart) { sx -= ux * back; sy -= uy * back; } else { ex += ux * back; ey += uy * back; }
+              }
+              out.edgeClip = true;
+              out.segment(sx * k, sy * k, ex * k, ey * k, half, y, rgb);
+              out.edgeClip = false;
+            } else out.segment(ax, az, bx, bz, half, y, rgb);
             const startsHere = c[0] === line[j].x && c[1] === line[j].y;
             if (!startsHere) continue;
             if (j === 0) {
-              if (!through.has(line[0].x + ',' + line[0].y)) out.disc(ax, az, half, y, rgb, steps);
+              if (!through.has(line[0].x + ',' + line[0].y) && !onEdge(line[0])) out.disc(ax, az, half, y, rgb, steps);
               continue;
             }
             const prev = line[j - 1], q = line[j], r = line[j + 1];
@@ -1263,14 +1442,15 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
           const last = line.length - 1;
           if (last > 0) {
             const e = line[last];
-            if (e.x >= 0 && e.y >= 0 && e.x <= layer.extent && e.y <= layer.extent && !through.has(e.x + ',' + e.y)) out.disc(e.x * k, e.y * k, half, y, rgb, steps);
+            // (an end on the tile's edge is where the line was cut: it runs on, no cap)
+            if (e.x > 0 && e.y > 0 && e.x < layer.extent && e.y < layer.extent && !through.has(e.x + ',' + e.y)) out.disc(e.x * k, e.y * k, half, y, rgb, steps);
           }
         }
         builder.groundAt = driveAt;
         builder.captureSurface = false;
       }
     }
-    laneMarkings(marks, layer, ways, drawn, plan, k, toMerc, driveAt);
+    laneMarkings(marks, layer, ways, drawn, plan, k, toMerc, driveAt, seam);
     zebraCrossings(marks, layer, ways, k, toMerc, driveAt);
   }
   return { roads: meshOf(builder), edges: meshOf(edges), marks: meshOf(marks) };
@@ -1321,11 +1501,11 @@ function roundedRoadLines(ways: Map<number, Way>, plan: Map<number, Planned>, un
 /**
  * Painted lines on the asphalt, by the kind of road: a motorway a dashed lane line and solid
  * edges, a trunk or primary road a solid centre line and edges, secondary / tertiary a dashed
- * centre line, a minor street a sparse thin dash. Lanes, tracks, ramps, paths and bridge decks
- * stay plain; the paint stops 7 m short of a junction so lines do not cross it. Flat strips
+ * centre line, a minor street a sparse thin dash, on the ground and on bridge decks alike.
+ * Lanes, tracks, ramps and paths stay plain; the paint stops 7 m short of a junction so lines do not cross it. Flat strips
  * in the one road mesh — no extra draw calls.
  */
-function laneMarkings(builder: RoadBuilder, layer: VectorTile['layers'][string], ways: Map<number, Way>, drawn: Map<number, XY[][]>, plan: Map<number, Planned>, k: number, toMerc: number, driveAt: (x: number, z: number) => number) {
+function laneMarkings(builder: RoadBuilder, layer: VectorTile['layers'][string], ways: Map<number, Way>, drawn: Map<number, XY[][]>, plan: Map<number, Planned>, k: number, toMerc: number, driveAt: (x: number, z: number) => number, seam?: ReturnType<typeof seamJoins>) {
   // junctions: points where three or more arms of drivable roads meet
   const arms = new Map<string, number>();
   for (const [i, way] of ways) {
@@ -1357,10 +1537,43 @@ function laneMarkings(builder: RoadBuilder, layer: VectorTile['layers'][string],
     }
     return false;
   };
+  // every ground carriageway's pieces, by cell: paint lying on another road's asphalt (a ramp
+  // merging in, a carriageway splitting off) is cut there, so lines never run across each other
+  const ribbonCell = 16 * toMerc;
+  const ribbons = new Map<string, { id: number; ax: number; az: number; bx: number; bz: number; half: number }[]>();
+  for (const [i, way] of ways) {
+    if (way.foot) continue;
+    const p = layer.feature(i).properties;
+    const style = roadStyle(String(p.class ?? ''), String(p.subclass ?? ''), Number(p.ramp) === 1);
+    if (!style || style.width < 2) continue;
+    const half = style.width / 2 * toMerc;
+    for (const line of drawn.get(i) ?? plan.get(i)?.rest ?? way.lines) for (let j = 0; j + 1 < line.length; j++) {
+      const piece = { id: i, ax: line[j].x * k, az: line[j].y * k, bx: line[j + 1].x * k, bz: line[j + 1].y * k, half };
+      for (let cx = Math.floor((Math.min(piece.ax, piece.bx) - half) / ribbonCell); cx <= Math.floor((Math.max(piece.ax, piece.bx) + half) / ribbonCell); cx++) {
+        for (let cz = Math.floor((Math.min(piece.az, piece.bz) - half) / ribbonCell); cz <= Math.floor((Math.max(piece.az, piece.bz) + half) / ribbonCell); cz++) {
+          const key = `${cx},${cz}`, list = ribbons.get(key);
+          if (list) list.push(piece); else ribbons.set(key, [piece]);
+        }
+      }
+    }
+  }
+  const onOtherRoad = (self: number, x: number, z: number) => {
+    for (const r of ribbons.get(`${Math.floor(x / ribbonCell)},${Math.floor(z / ribbonCell)}`) ?? []) {
+      if (r.id === self) continue;
+      const dx = r.bx - r.ax, dz = r.bz - r.az, len2 = dx * dx + dz * dz;
+      if (len2 < 1e-12) continue;
+      const u = ((x - r.ax) * dx + (z - r.az) * dz) / len2;
+      // inside the piece, not past its end: a road that carries on from ours does not cut it
+      if (u <= 0 || u >= 1) continue;
+      if (Math.hypot(x - r.ax - u * dx, z - r.az - u * dz) < r.half - 0.1 * toMerc) return true;
+    }
+    return false;
+  };
   const paint = hex('#e8e6dc');
   builder.groundAt = driveAt;
+  const span = layer.extent * k;
   for (const [i, way] of ways) {
-    if (way.foot || way.bridge) continue;
+    if (way.foot) continue;
     const p = layer.feature(i).properties;
     const cls = String(p.class ?? '');
     if (Number(p.ramp) === 1 || p.brunnel === 'tunnel') continue;
@@ -1376,10 +1589,63 @@ function laneMarkings(builder: RoadBuilder, layer: VectorTile['layers'][string],
     if (!centre) continue;
     const edge = motorway || main ? style.width / 2 - 0.35 : null;
     const y = style.lift + 0.05;
+    /** a strip of paint, in ≤ 1 m bits, leaving out the bits on another road's asphalt */
+    const strip = (self: number, sx: number, sz: number, ex: number, ez: number, w: number) => {
+      const count = Math.max(1, Math.ceil(Math.hypot(ex - sx, ez - sz) / toMerc));
+      let from = -1;
+      for (let q = 0; q <= count; q++) {
+        const on = q < count && !onOtherRoad(self, sx + (ex - sx) * (q + 0.5) / count, sz + (ez - sz) * (q + 0.5) / count);
+        if (on && from < 0) from = q;
+        if (!on && from >= 0) {
+          builder.segment(sx + (ex - sx) * from / count, sz + (ez - sz) * from / count, sx + (ex - sx) * q / count, sz + (ez - sz) * q / count, w, y, paint);
+          from = -1;
+        }
+      }
+    };
+    // the same paint on the road's decks (its bridge, its raised stretches), at the deck's height:
+    // a centre line does not stop where the road goes up onto a bridge
+    for (const deck of plan.get(i)?.decks ?? []) {
+      const [half, dash, gap] = centre;
+      const period = dash + gap;
+      let phase = 0;
+      const lay = (ax: number, az: number, ah: number, bx: number, bz: number, bh: number, nx: number, nz: number, w: number) => {
+        // inside this tile only: the neighbour paints its own side
+        const mx = (ax + bx) / 2, mz = (az + bz) / 2;
+        if (mx < 0 || mz < 0 || mx > span || mz > span) return;
+        const top = 0.18 + 0.03;
+        builder.quad([[ax + nx * w, az + nz * w, ah, top], [bx + nx * w, bz + nz * w, bh, top], [bx - nx * w, bz - nz * w, bh, top], [ax - nx * w, az - nz * w, ah, top]], paint, 'up');
+      };
+      for (let n = 1; n < deck.pts.length; n++) {
+        const [ax, az] = deck.pts[n - 1], [bx, bz] = deck.pts[n], ha = deck.h[n - 1], hb = deck.h[n];
+        const len = Math.hypot(bx - ax, bz - az);
+        if (len < 1e-9) continue;
+        const ux = (bx - ax) / len, uz = (bz - az) / len, nx = -uz, nz = ux;
+        const lenM = len / toMerc;
+        let s0 = 0;
+        while (s0 < lenM) {
+          let e: number, on: boolean;
+          if (!gap) { e = Math.min(lenM, s0 + 3); on = true; }
+          else { const at = (phase + s0) % period; on = at < dash; e = Math.min(lenM, s0 + (on ? dash - at : period - at)); }
+          if (e - s0 > 0.2) {
+            const sx = ax + ux * s0 * toMerc, sz = az + uz * s0 * toMerc, ex = ax + ux * e * toMerc, ez = az + uz * e * toMerc;
+            const sh = ha + (hb - ha) * s0 / lenM, eh = ha + (hb - ha) * e / lenM;
+            if (on) lay(sx, sz, sh, ex, ez, eh, nx, nz, half * toMerc);
+            if (edge) for (const side of [-1, 1]) {
+              const ox = nx * edge * side * toMerc, oz = nz * edge * side * toMerc;
+              lay(sx + ox, sz + oz, sh, ex + ox, ez + oz, eh, nx, nz, 0.06 * toMerc);
+            }
+          }
+          s0 = e;
+        }
+        phase = (phase + lenM) % (period || 1);
+      }
+    }
     for (const line of drawn.get(i) ?? plan.get(i)?.rest ?? way.lines) {
       let phase = 0; // metres into the dash pattern, carried along the line
       for (let j = 0; j + 1 < line.length; j++) {
-        const c = clipSegment(line[j].x, line[j].y, line[j + 1].x, line[j + 1].y, layer.extent);
+        // a piece running on into the next tile goes through the point both tiles agree on (as its ribbon)
+        const own = seam ? seam(i, line[j], line[j + 1]) : [line[j].x, line[j].y, line[j + 1].x, line[j + 1].y];
+        const c = clipSegment(own[0], own[1], own[2], own[3], layer.extent);
         if (!c) continue;
         const [ax, az, bx, bz] = [c[0] * k, c[1] * k, c[2] * k, c[3] * k];
         const len = Math.hypot(bx - ax, bz - az);
@@ -1402,12 +1668,12 @@ function laneMarkings(builder: RoadBuilder, layer: VectorTile['layers'][string],
             const sx = ax + ux * s * toMerc, sz = az + uz * s * toMerc;
             const ex = ax + ux * e * toMerc, ez = az + uz * e * toMerc;
             if (!nearJunction((sx + ex) / 2, (sz + ez) / 2)) {
-              builder.segment(sx, sz, ex, ez, half * toMerc, y, paint);
+              strip(i, sx, sz, ex, ez, half * toMerc);
               if (edge) {
                 for (const side of [-1, 1]) {
                   const ox = nx * edge * side * toMerc, oz = nz * edge * side * toMerc;
                   // edges are solid: under a dashed centre line they fill the gaps too
-                  builder.segment(sx + ox, sz + oz, ex + ox, ez + oz, 0.06 * toMerc, y, paint);
+                  strip(i, sx + ox, sz + oz, ex + ox, ez + oz, 0.06 * toMerc);
                 }
               }
             }
@@ -1418,7 +1684,7 @@ function laneMarkings(builder: RoadBuilder, layer: VectorTile['layers'][string],
             if (!nearJunction((sx + ex) / 2, (sz + ez) / 2)) {
               for (const side of [-1, 1]) {
                 const ox = nx * edge * side * toMerc, oz = nz * edge * side * toMerc;
-                builder.segment(sx + ox, sz + oz, ex + ox, ez + oz, 0.06 * toMerc, y, paint);
+                strip(i, sx + ox, sz + oz, ex + ox, ez + oz, 0.06 * toMerc);
               }
             }
           }
@@ -1493,11 +1759,19 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   const corner = tileCorner(tile);
   const metersScale = Math.cos(latFromMercator(corner[1] - span / 2) * Math.PI / 180);
   const vt = new VectorTile(new PbfReader(buffer));
+  // roads through buildings are streets at ground level, not tunnels (here and in the tiles around)
+  const tileMeters = 40_075_016.686 * metersScale / 2 ** tile.z;
+  openBuildingPassages(vt, tileMeters);
   const dem = options.dem;
   // vector ground; everything placed on it follows the (water-carved) terrain mesh
   const ground = buildGround(vt, span, options.grid, dem, metersScale);
   const around = (options.neighbours ?? []).flatMap(({ dx, dy, buffer: b, dem }) => {
-    try { return b.byteLength ? [{ dx, dy, dem, vt: new VectorTile(new PbfReader(new Uint8Array(b))) }] : []; } catch { return []; }
+    try {
+      if (!b.byteLength) return [];
+      const near = new VectorTile(new PbfReader(new Uint8Array(b)));
+      openBuildingPassages(near, tileMeters);
+      return [{ dx, dy, dem, vt: near }];
+    } catch { return []; }
   });
   const terrainAt = roadTerrain(ground, dem, around, span, options.grid, metersScale);
   const groundAt = (x: number, z: number) => {

@@ -10,7 +10,12 @@ export type BuildingSolid = {
   rings: Polygon;
   crest: number;
   roof: RoofProfile;
+  /** a raised part (min_height): open below this height over the crest (m) */
+  base?: number;
 };
+
+/** a car drives under a raised part whose underside is this high over its wheels (m) */
+const UNDER_CLEARANCE = 3;
 
 const NONE: never[] = [];
 
@@ -19,6 +24,7 @@ type CollisionPolygon = {
   bounds: number[];
   crest: number;
   roof: RoofProfile;
+  base: number;
 };
 
 function inside(point: Point, ring: Point[]) {
@@ -124,6 +130,9 @@ export class BuildingCollisions {
 
   /** Belly clears this building at `point` (small margin so we don't clip the skin). */
   private clears(point: Point, polygon: CollisionPolygon, altitude: number) {
+    // under a raised part (a building on posts, a passage through a block): room to drive below it
+    // (no altitude given: we are on the ground it stands on)
+    if (polygon.base > 0 && polygon.crest + polygon.base > (Number.isFinite(altitude) ? altitude : polygon.crest) + UNDER_CLEARANCE) return true;
     return altitude > this.roofAlt(point, polygon) - 0.05;
   }
 
@@ -155,6 +164,7 @@ export class BuildingCollisions {
         ],
         crest: building.crest,
         roof,
+        base: building.base ?? 0,
       };
     });
     this.grid.clear();

@@ -1,5 +1,7 @@
 ﻿import * as THREE from 'three';
 import { liftSphere } from './cullSphere.ts';
+import { tileBuildingOrder } from './drawOrder.ts';
+import { insideFootprint, roofProfileOf } from './footprintQuery.ts';
 import { releaseWorkerJobs } from '../tiles/workerRecovery.ts';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
@@ -15,6 +17,7 @@ import { farBuildingMaterial, groundMaterial, overlayMaterial, roadMaterial, wat
 import { VegetationRenderer } from './vegetation.ts';
 import { simpleLit } from './simpleLit.ts';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { canFly, flightPose, FLY_KMH, heftOf, knockDirection, planFlight, shortenFlight, type Flight } from './propFlight.ts';
 import { bakeLampLight, FELL_STRIDE, GLASS_STRIDE, LAMP_ARM, LAMP_MAP, lampRegion, SOLID_STRIDE } from '../tiles/vegetationTile.ts';
 import { roofClearanceAt, type RoofProfile } from '@/game/buildings/RoofGenerator';
 import { METERS_PER_DEGREE } from '@/game/meters';
@@ -40,6 +43,8 @@ export type BuildingCollider = {
   rings: [number, number][][];
   crest: number;
   roof: RoofProfile;
+  /** a raised part (min_height): its underside this high (m, exaggerated) over the crest — open below */
+  base?: number;
 };
 
 export type WorldTilesOptions = {
@@ -172,6 +177,12 @@ type Fallen = {
   fallS: number;
   /** raise while tipping so a flat face sits on the ground instead of burying */
   restLift: number;
+  /** broken off and thrown (hit at FLY_KMH and up): flies along dirX/dirZ, tumbling */
+  flight?: Flight;
+  /** where it came to rest relative to its foot (tile-local units; y in meters), for the restore check */
+  restDX: number;
+  restDZ: number;
+  restDY: number;
   /** the instance matrices it moves, with their standing copies */
   parts: { matrices: Float32Array; offset: number; standing: Float32Array; meshes: THREE.InstancedMesh[] }[];
   settled: boolean;
@@ -304,7 +315,8 @@ export class WorldTiles {
   private lastFadeMs = 0;
   /** after leaving M-map: hold the last screen tile set so toggle doesn't thrash GPU */
   /** M-map / calm: only ground+roads upload; buildings wait until chase */
-  private streamPlan: { key: string; wanted: PlannedTile[]; keep: Set<string>; arrival: Set<string> } | null = null;
+  /** the stream plan of the last frame; reused (not copied) while its key holds: it is read only */
+  private streamPlan: { key: string; wanted: PlannedTile[]; wantedKeys: Set<string>; keep: Set<string>; arrival: Set<string> } | null = null;
   /** hide trees/lamps while looking straight down (London fill-rate) */
   onTile: (key: string) => void = () => {};
   onMesh: (mesh: THREE.Mesh) => void = () => {};
@@ -459,7 +471,7 @@ export class WorldTiles {
     let arrival: Set<string>;
     if (this.streamPlan?.key === planKey) {
       wanted = this.streamPlan.wanted;
-      keep = new Set(this.streamPlan.keep);
+      keep = this.streamPlan.keep;
       arrival = this.streamPlan.arrival;
     } else {
     keep = new Set<string>();
@@ -519,7 +531,7 @@ export class WorldTiles {
       }
     }
     for (const p of wanted) keep.add(p.key);
-    this.streamPlan = { key: planKey, wanted, keep: new Set(keep), arrival };
+    this.streamPlan = { key: planKey, wanted, wantedKeys: new Set(wanted.map((t) => t.key)), keep, arrival };
     }
     // Loaded tiles stay as long as there is memory for them: what is wanted now (in view, round
     // the car) is never let go, the rest goes oldest-needed first once the budget is full —
@@ -545,7 +557,7 @@ export class WorldTiles {
       // A job not wanted any more (a tile the car has driven past) that no worker has
       // started yet goes too, even if its tile would still be kept once loaded: at full speed
       // those held the slots while the tiles ahead waited behind them
-      const wantedKeys = new Set(wanted.map((t) => t.key));
+      const wantedKeys = this.streamPlan!.wantedKeys;
       for (const [key, job] of this.pending) {
         if (keep.has(key) && (wantedKeys.has(key) || (this.jobs.get(job.id)?.worker ?? 0) >= 0)) continue;
         this.cancel(job.id);
@@ -965,6 +977,8 @@ export class WorldTiles {
    * fires, skins), so only what this draw needs: the fade when it differs from the draw
    * before (that one set it), the light map only while the lamps are on (the shaders do
    * not read it by day). It used to re-send on every change of tile, many times a frame.
+   * At night the map still changes from tile to tile: the houses of one tile share a
+   * renderOrder (updateFloraDetail, drawOrder.ts) so that happens once per tile.
    */
   private lampLit<T extends THREE.Mesh>(mesh: T, live: Live): T {
     mesh.onBeforeRender = (_renderer, _scene, _camera, _geometry, material) => {
@@ -993,7 +1007,7 @@ export class WorldTiles {
     geometry.setAttribute('aFacade', new THREE.BufferAttribute(chunk.facade, 3));
     geometry.setAttribute('aGround', new THREE.BufferAttribute(chunk.ground, 1));
     geometry.setAttribute('aWin', new THREE.BufferAttribute(chunk.win, 4));
-    geometry.setAttribute('aWinSize', new THREE.BufferAttribute(chunk.winSize, 2));
+    geometry.setAttribute('aWinSize', new THREE.BufferAttribute(chunk.winSize, 4));
     geometry.setAttribute('aStyle', new THREE.BufferAttribute(chunk.style, 3));
     geometry.setIndex(new THREE.BufferAttribute(chunk.index, 1));
     // aGround*uExag lifts walls in the vertex shader (not in positions): the sphere is
@@ -1114,6 +1128,10 @@ export class WorldTiles {
       const gx = live.group.position.x, gz = live.group.position.z;
       const px = Math.max(gx - eye.x, 0, eye.x - gx - span), pz = Math.max(gz - eye.z, 0, eye.z - gz - span);
       this.vegetation.propDetail(live.props, Math.hypot(px, pz, Math.max(0, above - 60)));
+      // the tile's houses drawn one after another, nearest tiles first: one change of the
+      // shared façade material's lamp map per tile, not per chunk (see drawOrder.ts)
+      const order = tileBuildingOrder(Math.hypot(gx + span / 2 - eye.x, gz + span / 2 - eye.z));
+      for (const mesh of live.buildings) mesh.renderOrder = order;
       const nearRoads = Math.hypot(px, pz, above) < roadReach;
       for (const mesh of live.roadDetail) if (mesh.visible !== nearRoads) mesh.visible = nearRoads;
       const meshes = live.floraMeshes;
@@ -1506,8 +1524,8 @@ export class WorldTiles {
   /** Footprints with roof skins for vehicle collisions (`crest` already exaggerated). */
   buildingsNear(center: LngLat, radius: number, exaggeration: number): BuildingCollider[] {
     const out: BuildingCollider[] = [];
-    this.eachFootprint(center, radius, (rings, _height, roof, crest) => {
-      out.push({ rings: rings(), crest: crest * exaggeration, roof });
+    this.eachFootprint(center, radius, (rings, _height, roof, crest, base) => {
+      out.push({ rings: rings(), crest: crest * exaggeration, roof, base: base * exaggeration });
     });
     // street furniture: pedestals, basins, bus shelters (a car stops at them, flies over on a jump)
     const mx = mercatorX(center[0]), my = mercatorY(center[1]);
@@ -1546,14 +1564,29 @@ export class WorldTiles {
    * Matches the drawn roof: flat slab or pitch falling from the ridge to the eaves.
    */
   roofAt(lng: number, lat: number, exaggeration: number): number | null {
+    // Asked many times a frame (bots, spiders, the saucer, shots): only the one index cell
+    // under the point, the rings tested in the tile's own frame, the roof built for a hit.
     let best: number | null = null;
-    const point: LngLat = [lng, lat];
-    this.eachFootprint(point, 4, (rings, _height, roof, crest) => {
-      const list = rings();
-      if (!insideLngLat(point, list[0]) || list.slice(1).some((hole) => insideLngLat(point, hole))) return;
-      const top = crest * exaggeration + roofClearanceAt(0, 0, roofInMeters(roof, lng, lat));
-      if (best == null || top > best) best = top;
-    });
+    const mx = mercatorX(lng), my = mercatorY(lat);
+    for (const live of this.tiles.values()) {
+      const data = live.data.buildings;
+      const f = data.footprints;
+      const [cx, cy] = data.corner;
+      const lx = mx - cx, lz = cy - my;
+      const span = tileSpan(data.tile.z), edge = 0.5 / data.metersScale;
+      if (lx < -edge || lz < -edge || lx > span + edge || lz > span + edge) continue;
+      const cell = FOOTPRINT_CELL / data.metersScale;
+      const list = this.footprintIndex(live, cell).get(cellKey(Math.floor(lx / cell), Math.floor(lz / cell)));
+      if (!list) continue;
+      for (const b of list) {
+        const i = b * 4;
+        if (f.bounds[i] > lx || f.bounds[i + 2] < lx || f.bounds[i + 1] > lz || f.bounds[i + 3] < lz) continue;
+        if (!insideFootprint(f, b, lx, lz)) continue;
+        const crest = f.roofs[b * ROOF_STRIDE + 7];
+        const top = crest * exaggeration + roofClearanceAt(0, 0, roofInMeters(roofProfileOf(f, b, cx, cy), lng, lat));
+        if (best == null || top > best) best = top;
+      }
+    }
     return best;
   }
 
@@ -1625,20 +1658,9 @@ export class WorldTiles {
               }
               return list;
             };
-            const o = b * ROOF_STRIDE;
-            const roofs = f.roofs;
-            const half = roofs[o + 6];
-            const crest = roofs[o + 7];
-            const eaves = roofs[o], peak = roofs[o + 1];
             // ridge endpoints as lng/lat (stored in RoofPoint.x/z)
-            const roof: RoofProfile = half > 0
-              ? {
-                eaves, peak, half,
-                ridgeA: { x: lngFromMercator(cx + roofs[o + 2]), z: latFromMercator(cy - roofs[o + 3]) },
-                ridgeB: { x: lngFromMercator(cx + roofs[o + 4]), z: latFromMercator(cy - roofs[o + 5]) },
-              }
-              : { eaves, peak, half: 0, ridgeA: null, ridgeB: null };
-            visit(rings, f.heights[b], roof, crest, f.bases?.[b] ?? 0);
+            const roof = roofProfileOf(f, b, cx, cy);
+            visit(rings, f.heights[b], roof, f.roofs[b * ROOF_STRIDE + 7], f.bases?.[b] ?? 0);
           }
     }
   }
@@ -1721,7 +1743,7 @@ export class WorldTiles {
    * test (m), e.g. half a car's width: then the prop counts as a point.
    */
   raycastProps(from: LngLat, fromAlt: number, to: LngLat, toAlt: number, exaggeration: number, reach = 0, webOnly = false) {
-    let best: { t: number; point: LngLat; altitude: number; key: string; live: Live; index: number; dirX: number; dirZ: number } | null = null;
+    let best: { t: number; point: LngLat; altitude: number; key: string; live: Live; index: number; dirX: number; dirZ: number; side: number } | null = null;
     const fx = mercatorX(from[0]), fy = mercatorY(from[1]), tx = mercatorX(to[0]), ty = mercatorY(to[1]);
     for (const live of this.tiles.values()) {
       const fell = live.data.vegetation.fell;
@@ -1769,7 +1791,10 @@ export class WorldTiles {
         const key = `${live.key}#${i}`;
         if (this.fallen.has(key)) continue; // already down
         const point: LngLat = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
-        best = { t, point, altitude, key, live, index: i, dirX: dx / len, dirZ: dz / len };
+        // which side of the path it stood on: +1 toward (-dz, dx), -1 the other way
+        const lateral = ((fell[i + 1] - ax) * -dz + (fell[i + 2] - az) * dx) / len * live.data.metersScale;
+        const side = Math.abs(lateral) > 0.1 ? Math.sign(lateral) : ((i * 0.618034) % 1 < 0.5 ? 1 : -1);
+        best = { t, point, altitude, key, live, index: i, dirX: dx / len, dirZ: dz / len, side };
       }
     }
     return best;
@@ -1962,8 +1987,12 @@ export class WorldTiles {
       take([`flora${fell[index + 6]}`], fell[index + 5]); // the whole tree is one instance
     }
     if (!parts.length) return 0;
-    // bin / dumpster: tip onto a box face; shelter: forward + a bit aside (car path)
+    // a car (speed > 0) pushes it forward and aside, away from its path; from FLY_KMH up a
+    // light prop breaks off and is thrown. Trees keep their roots: they tip along the hit.
+    const flying = speed >= FLY_KMH / 3.6 && canFly(kind);
     let dirX = hit.dirX, dirZ = hit.dirZ;
+    if (speed > 0 && kind !== 0) [dirX, dirZ] = knockDirection(dirX, dirZ, hit.side, speed, flying);
+    // bin / dumpster: tip (or land) onto a box face
     if (kind === 6 || kind === 7) {
       const m = parts[0].standing;
       const yaw = Math.atan2(m[8], m[10]);
@@ -1971,31 +2000,69 @@ export class WorldTiles {
       const snapped = yaw + Math.round((hitYaw - yaw) / (Math.PI / 2)) * (Math.PI / 2);
       dirX = Math.sin(snapped);
       dirZ = Math.cos(snapped);
-    } else if (kind === 2) {
-      // mostly along the car, ~25° aside so it clears the lane in view
-      const hitYaw = Math.atan2(dirX, dirZ);
-      const side = (Math.sin(hitYaw * 12.9898) >= 0 ? 1 : -1);
-      const yaw = hitYaw + side * 0.42;
-      dirX = Math.sin(yaw);
-      dirZ = Math.cos(yaw);
     }
     // shelters/bollards: farther + faster the harder the hit
     const v = Math.max(speed, 4);
     const slideM = kind === 5 ? Math.min(55, 3 + v * 1.35)
       : kind === 2 ? Math.min(48, 5 + v * 1.15)
         : kind === 8 ? 1.6
-          : kind === 6 || kind === 7 ? 1.2
-            : 0;
+          : kind === 6 || kind === 7 ? 1.2 + (speed > 0 ? Math.min(3, v * 0.08) : 0)
+            : kind !== 0 && speed > 0 ? Math.min(4, 0.4 + v * 0.1) // lamps, statues: shoved off their spot
+              : 0;
     const fallS = kind === 2 ? Math.max(0.32, FALL_TIME - v * 0.012) : FALL_TIME;
     // shelter depth ~0.75 m past the foot — lift so the side rests on the ground
     const restLift = kind === 2 ? 0.95 : kind === 5 || kind === 6 || kind === 7 ? 0.35 : 0;
+    const toMerc = 1 / live.data.metersScale;
+    const top = fell[index + 4];
+    let flight: Flight | undefined;
+    let restDX = (slideM + top * 0.5) * dirX * toMerc, restDZ = (slideM + top * 0.5) * dirZ * toMerc, restDY = 0;
+    if (flying) {
+      flight = this.planThrow(live, index, dirX, dirZ, speed, top, restLift, heftOf(kind));
+      const far = (flight.range + flight.skid) * toMerc;
+      restDX = dirX * far;
+      restDZ = dirZ * far;
+      restDY = flight.drop;
+      // the batch's bounds must reach where it lands, or it vanishes with its street off-screen
+      const fx = fell[index + 1] + restDX, fz = fell[index + 2] + restDZ;
+      for (const part of parts) for (const mesh of part.meshes) {
+        const sphere = mesh.boundingSphere;
+        if (!sphere) continue;
+        const reach = Math.hypot(fx - sphere.center.x, restDY - sphere.center.y, fz - sphere.center.z) + top + 2;
+        if (reach > sphere.radius) sphere.radius = reach;
+      }
+    }
     this.fallen.set(hit.key, {
-      live, index, kind, started: now, dirX, dirZ, slideM, fallS, restLift,
+      live, index, kind, started: now, dirX, dirZ, slideM, fallS, restLift, flight, restDX, restDZ, restDY,
       parts, settled: false, unseenSince: 0, relight, restoreSolid,
     });
     if (kind === 0 || kind === 2) return 50;
     if (kind === 5 || kind === 6 || kind === 7 || kind === 8) return 10;
     return 0;
+  }
+
+  /** A thrown prop's arc: lands on the ground where it comes down, short of any wall in the way. */
+  private planThrow(live: Live, index: number, dirX: number, dirZ: number, speed: number, height: number, rest: number, heft: number): Flight {
+    const fell = live.data.vegetation.fell;
+    const [cx, cy] = live.data.corner;
+    const toMerc = 1 / live.data.metersScale;
+    const exag = this.uniforms.uExag.value;
+    const x = fell[index + 1], z = fell[index + 2];
+    const base = fell[index + 3] * exag;
+    const at = (m: number): LngLat => [lngFromMercator(cx + x + dirX * m * toMerc), latFromMercator(cy - (z + dirZ * m * toMerc))];
+    let flight = planFlight(speed, height, rest, 0, heft);
+    for (let pass = 0; pass < 2; pass++) {
+      const [lng, lat] = at(flight.range);
+      const ground = this.groundAt(lng, lat, base);
+      flight = planFlight(speed, height, rest, ground == null ? 0 : ground - base, heft);
+    }
+    const from = at(0);
+    const wall = this.raycastBuildings(from, base + 1.5, at(flight.range + flight.skid), base + 1.5, exag);
+    if (wall) {
+      const cos = Math.cos(from[1] * Math.PI / 180);
+      const dist = Math.hypot((wall.point[0] - from[0]) * METERS_PER_DEGREE * cos, (wall.point[1] - from[1]) * METERS_PER_DEGREE);
+      flight = shortenFlight(flight, dist - 1.5);
+    }
+    return flight;
   }
 
   uprootForWeb(hit: NonNullable<ReturnType<WorldTiles['raycastProps']>>, now: number) {
@@ -2058,9 +2125,9 @@ export class WorldTiles {
       if (f.settled) {
         // fat sphere so “just off the edge of the screen” still counts as seen
         const [cx, cy] = f.live.data.corner;
-        const restX = f.web ? mercatorX(f.web.position[0]) - cx : x;
-        const restZ = f.web ? cy - mercatorY(f.web.position[1]) : z;
-        p.set(restX + f.dirX * top * 0.5 * toMerc, f.web?.altitude ?? fell[i + 3] * exag, restZ + f.dirZ * top * 0.5 * toMerc).applyMatrix4(f.live.group.matrixWorld);
+        const restX = f.web ? mercatorX(f.web.position[0]) - cx + f.dirX * top * 0.5 * toMerc : x + f.restDX;
+        const restZ = f.web ? cy - mercatorY(f.web.position[1]) + f.dirZ * top * 0.5 * toMerc : z + f.restDZ;
+        p.set(restX, f.web?.altitude ?? fell[i + 3] * exag + f.restDY, restZ).applyMatrix4(f.live.group.matrixWorld);
         sphere.set(p, Math.max(top * 1.4, 18));
         if (this.frustum.intersectsSphere(sphere)) { f.unseenSince = 0; continue; }
         if (focusX != null && focusY != null) {
@@ -2076,6 +2143,23 @@ export class WorldTiles {
         continue;
       }
       if (f.web) continue;
+      if (f.flight) {
+        // thrown: tumbles about its middle along the arc, lands lying and skids to rest
+        const pose = flightPose(f.flight, (now - f.started) / 1000);
+        const along = pose.along * toMerc;
+        axis.set(f.dirZ, 0, -f.dirX);
+        scaleIn.makeScale(toMerc, 1, toMerc);
+        scaleOut.makeScale(1 / toMerc, 1, 1 / toMerc);
+        pivot.makeTranslation(x + f.dirX * along, pose.y, z + f.dirZ * along).multiply(scaleIn);
+        back.copy(scaleOut).multiply(this.fallShift.makeTranslation(-x, -f.flight.half, -z));
+        turn.makeRotationAxis(axis, pose.angle);
+        for (const part of f.parts) {
+          m.fromArray(part.standing).premultiply(back).premultiply(turn).premultiply(pivot);
+          this.write(part, m.elements);
+        }
+        if (pose.done) f.settled = true;
+        continue;
+      }
       // falls like a cut tree: slow start, hits the ground fast (shelters finish quicker when hit hard)
       const k = Math.min(1, (now - f.started) / 1000 / f.fallS);
       // shelter flops flat onto a side; fence tips; bollard/bin/dumpster onto a face; statues off the plinth

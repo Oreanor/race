@@ -189,6 +189,52 @@ function solveHeights(nodes: Node[], arcs: Arc[]) {
   }
 }
 
+/** even-deck smoothing: dips this wide (m) either side are filled, and the result averaged over this (m) either side */
+const EVEN_FILL = 12, EVEN_AVERAGE = 8;
+/** and it fades out over this (m) towards a station on the ground, which stays put */
+const EVEN_FADE = 24;
+
+/**
+ * The raised stretches of one route (a bridge all along; stations over a metre above the ground)
+ * smoothed in place: each station takes the highest height within EVEN_FILL of it (bumps
+ * and dips of the ground under the deck filled), averaged over EVEN_AVERAGE. The fill reaches
+ * further than the average, so no station goes down; crests round off instead of breaking. Where
+ * it raises a station, `target` gets the height.
+ */
+function evenDeck(ids: number[], nodes: Node[], target: Map<number, number>, bridge: boolean, toMerc: number) {
+  // a bridge all along; on the ground, only a real ramp up to one (a junction snapped a few
+  // centimetres up on a slope is a street, and evening it raised a hump in it)
+  const raised = (id: number) => bridge || nodes[id].h - nodes[id].base > 1;
+  const onGround = (id: number) => nodes[id].h - nodes[id].base < 0.3;
+  let i = 0;
+  while (i < ids.length) {
+    if (!raised(ids[i])) { i++; continue; }
+    let j = i;
+    while (j + 1 < ids.length && raised(ids[j + 1])) j++;
+    const lo = Math.max(0, i - 1), hi = Math.min(ids.length - 1, j + 1);
+    const s = [0];
+    for (let n = lo + 1; n <= hi; n++) s.push(s[s.length - 1] + distance(nodes[ids[n - 1]].p, nodes[ids[n]].p) / toMerc);
+    const h = ids.slice(lo, hi + 1).map(id => nodes[id].h);
+    const fill = h.map((_, n) => {
+      let top = h[n];
+      for (let m = n - 1; m >= 0 && s[n] - s[m] <= EVEN_FILL; m--) top = Math.max(top, h[m]);
+      for (let m = n + 1; m < h.length && s[m] - s[n] <= EVEN_FILL; m++) top = Math.max(top, h[m]);
+      return top;
+    });
+    // the stations on the ground either side (not a route end that runs on raised) hold
+    const groundLo = lo < i || onGround(ids[lo]) ? 0 : -Infinity, groundHi = hi > j || onGround(ids[hi]) ? s[s.length - 1] : Infinity;
+    for (let n = i - lo; n <= j - lo; n++) {
+      let sum = 0, weight = 0;
+      for (let m = 0; m < h.length; m++) if (Math.abs(s[m] - s[n]) <= EVEN_AVERAGE) { sum += fill[m]; weight++; }
+      const fade = Math.min(1, Math.min(s[n] - groundLo, groundHi - s[n]) / EVEN_FADE);
+      const even = h[n] + (sum / weight - h[n]) * fade;
+      const id = ids[lo + n];
+      if (even > h[n] + 0.01) target.set(id, Math.max(target.get(id) ?? -Infinity, even));
+    }
+    i = j + 1;
+  }
+}
+
 /** One network, one height at each junction, independent of feature iteration order. */
 /**
  * `outputs` picks the routes whose plan is returned (by their points, in span units): the
@@ -353,6 +399,16 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
     for (const side of [-1, 1]) n.floor = Math.max(n.floor, at.driveAt(n.p[0] + f[0] * n.half * side, n.p[1] + f[1] * n.half * side));
   });
   solveHeights(nodes, arcs);
+  // Overpasses are built even: the lower bound above follows every bump of the ground under
+  // the deck and breaks sharply at every crest. Smooth each raised stretch locally (never
+  // down), then solve again so whatever crosses over a raised deck clears it.
+  for (let pass = 0; pass < 2; pass++) {
+    const target = new Map<number, number>();
+    for (const route of routes) evenDeck(route.nodes, nodes, target, route.way.bridge, at.toMerc);
+    if (!target.size) break;
+    for (const [id, h] of target) nodes[id].floor = Math.max(nodes[id].floor, h);
+    solveHeights(nodes, arcs);
+  }
   const plan = new Map<number, PlannedRoad>();
   for (const r of routes) {
     if (outputs && !outputs(r.pts)) continue;

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { InstanceSet, VegetationData } from '../tiles/vegetationTile.ts';
 import type { BaseUniforms } from './materials.ts';
-import { floraLit, simpleLit } from './simpleLit.ts';
+import { floraLit, simpleLit, type PropSurface } from './simpleLit.ts';
+import { ATLAS } from './buildingAtlas.ts';
 import { createPieceGeometries } from '@/game/buildings/BuildingGeometry';
 import { createFarFloraModels, createFloraModels } from './floraModels.ts';
 import { FLORA_MODELS } from '../tiles/flora.ts';
@@ -377,18 +378,24 @@ export class VegetationRenderer {
       plinth: plinthGeometry(), plinthLong: plinthLongGeometry(), figure: figureGeometry(), rider: riderGeometry(),
       fountain: fountainGeometry(), fountainWater: fountainWaterGeometry(), shelter: shelterGeometry(), shelterGlass: shelterGlassGeometry(), goal: goalGeometry(),
     };
-    const lambert = (color: string | number, kind?: Kind) => simpleLit(color, uniforms, { fade: kind && PROP_FADE[kind] });
+    // surfaces from the building atlases (one texture read set near the camera, none far off)
+    const lambert = (color: string | number, kind?: Kind, surface?: PropSurface) => simpleLit(color, uniforms, { fade: kind && PROP_FADE[kind], surface });
+    const metal = (tile: number, strength: number): PropSurface => ({ m: ATLAS.metal, tile, strength });
     this.materials = {
-      post: lambert('#4a4036', 'post'), rail: lambert('#5c5145', 'rail'),
-      chimney: lambert(0xffffff, 'chimney'), vent: lambert(0xffffff, 'vent'),
-      antenna: lambert(0xffffff, 'antenna'), dish: lambert(0xffffff, 'dish'), ac: lambert(0xffffff, 'ac'),
-      bin: lambert('#3f5a48', 'bin'), dumpster: lambert('#4d6b52', 'dumpster'), bollard: lambert('#3a3d40', 'bollard'),
-      lamp: simpleLit('#9aa1a8', uniforms, { shiny: true, glow: true, fade: PROP_FADE.lamp }),
-      // pale stone, dark bronze
-      plinth: lambert('#c9c1b3'), plinthLong: lambert('#c9c1b3'),
-      figure: simpleLit('#5a4a33', uniforms, { shiny: true }), rider: simpleLit('#5a4a33', uniforms, { shiny: true }),
-      fountain: lambert('#cfc6b6'), fountainWater: simpleLit('#4f8fa8', uniforms, { shiny: true }),
-      shelter: simpleLit('#59626b', uniforms, { shiny: true, fade: PROP_FADE.shelter }), shelterGlass: simpleLit('#a9c4d2', uniforms, { shiny: true, fade: PROP_FADE.shelterGlass }),
+      // fence posts and rails: weathered, grainy
+      post: lambert('#4a4036', 'post', { m: ATLAS.bitumen, tile: 1.2, strength: 0.55 }), rail: lambert('#5c5145', 'rail', { m: ATLAS.bitumen, tile: 1.2, strength: 0.55 }),
+      // roof clutter: brick chimneys, ribbed vents, panelled air conditioners and dishes
+      chimney: lambert(0xffffff, 'chimney', { m: ATLAS.brick, strength: 0.85 }), vent: lambert(0xffffff, 'vent', { m: ATLAS.corrugated, tile: 1.0, strength: 0.6 }),
+      antenna: lambert(0xffffff, 'antenna'), dish: lambert(0xffffff, 'dish', metal(1.5, 0.4)), ac: lambert(0xffffff, 'ac', metal(1.2, 0.7)),
+      bin: lambert('#3f5a48', 'bin', metal(1.0, 0.6)), dumpster: lambert('#4d6b52', 'dumpster', { m: ATLAS.corrugated, tile: 1.4, strength: 0.8 }),
+      bollard: lambert('#3a3d40', 'bollard', metal(1.5, 0.5)),
+      lamp: simpleLit('#9aa1a8', uniforms, { shiny: true, glow: true, fade: PROP_FADE.lamp, surface: metal(3, 0.45) }),
+      // pale stone, dark bronze (cast, mottled)
+      plinth: lambert('#c9c1b3', undefined, { m: ATLAS.stone, strength: 0.9 }), plinthLong: lambert('#c9c1b3', undefined, { m: ATLAS.stone, strength: 0.9 }),
+      figure: simpleLit('#5a4a33', uniforms, { shiny: true, surface: { m: ATLAS.plaster, tile: 0.8, strength: 0.6 } }),
+      rider: simpleLit('#5a4a33', uniforms, { shiny: true, surface: { m: ATLAS.plaster, tile: 0.8, strength: 0.6 } }),
+      fountain: lambert('#cfc6b6', undefined, { m: ATLAS.stone, strength: 0.9 }), fountainWater: simpleLit('#4f8fa8', uniforms, { shiny: true }),
+      shelter: simpleLit('#59626b', uniforms, { shiny: true, fade: PROP_FADE.shelter, surface: metal(2.5, 0.5) }), shelterGlass: simpleLit('#a9c4d2', uniforms, { shiny: true, fade: PROP_FADE.shelterGlass }),
       goal: lambert('#f2f2ee'),
     };
     (this.materials.lamp as THREE.ShaderMaterial).uniforms.uFadePivot.value.set(...LAMP_HEAD);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { asset } from '../../config/basePath.ts';
+import { ATLAS_GLSL, ATLAS_TILE_M, buildingAtlas } from './buildingAtlas.ts';
 
 // Self-lit material for world props (trees, fences, stations, chimneys…).
 // It ignores scene lights on purpose: the shared scene also holds the car's
@@ -97,6 +98,50 @@ const LEAF_FRAGMENT = /* glsl */ `
   }
 `;
 
+/**
+ * A prop's surface from the building atlases (buildingAtlas): metal, brick, stone, concrete…
+ * projected from three sides in the prop's own frame (it stays put on the prop at a rebase),
+ * fading out with distance, so far props cost no texture reads.
+ */
+export type PropSurface = {
+  /** atlas material (ATLAS) */
+  m: number;
+  /** metres per tile; defaults to the material's own */
+  tile?: number;
+  /** how strong its light and shade show (0..1) */
+  strength?: number;
+};
+
+const SURFACE_VERTEX = /* glsl */ `
+  varying vec3 vSurfPos;
+  varying vec3 vSurfN;
+  void surfaceFrame(vec3 local, vec3 localNormal, mat4 inst) {
+    vec3 scale = vec3(length(inst[0].xyz), length(inst[1].xyz), length(inst[2].xyz));
+    // each prop its own patch of the texture
+    float h = fract(sin(dot(inst[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
+    vSurfPos = local * scale + vec3(h * 13.0, h * 7.0, h * 29.0);
+    vSurfN = localNormal;
+  }
+`;
+
+const SURFACE_FRAGMENT = /* glsl */ `
+  ${ATLAS_GLSL}
+  uniform vec3 uSurf;
+  varying vec3 vSurfPos;
+  varying vec3 vSurfN;
+  vec3 surfaced(vec3 color, float dist) {
+    float near = 1.0 - smoothstep(60.0, 160.0, dist);
+    if (uAtlasOn < 0.5 || near <= 0.0) return color;
+    vec3 w = abs(normalize(vSurfN));
+    w = w * w * w * w;
+    w /= (w.x + w.y + w.z + 1e-4);
+    vec3 p = vSurfPos / uSurf.y;
+    // walls read the texture upright (v down the wall), tops lie flat
+    float v = atlasShade(uSurf.x, vec2(p.z, -p.y)) * w.x + atlasShade(uSurf.x, p.xz) * w.y + atlasShade(uSurf.x, vec2(p.x, -p.y)) * w.z;
+    return color * mix(1.0, 2.0 * v, uSurf.z * near);
+  }
+`;
+
 /** Uniforms with fog effectively off, for hosts without a world (MapLibre mode). */
 export function standaloneUniforms(): SimpleLitUniforms {
   return {
@@ -126,7 +171,7 @@ export function standaloneUniforms(): SimpleLitUniforms {
  * `fade` (instanced only): [from, to] metres from the camera over which each instance shrinks
  * away to nothing; past `to` its triangles are thrown out before they are drawn.
  */
-export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitUniforms, options: { side?: THREE.Side; foliage?: boolean; shiny?: boolean; glow?: boolean; broadleaf?: boolean; branches?: boolean; fade?: readonly [number, number] } = {}) {
+export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitUniforms, options: { side?: THREE.Side; foliage?: boolean; shiny?: boolean; glow?: boolean; broadleaf?: boolean; branches?: boolean; fade?: readonly [number, number]; surface?: PropSurface } = {}) {
   const defines: Record<string, string> = {};
   if (options.broadleaf) defines.BROADLEAF = '';
   if (options.branches) defines.BRANCHES = '';
@@ -134,6 +179,8 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
   if (options.shiny) defines.SHINY = '';
   if (options.glow) defines.GLOW_PARTS = '';
   if (options.fade) defines.FADE = '';
+  if (options.surface) defines.SURFACE = '';
+  const surface = options.surface;
   return new THREE.ShaderMaterial({
     side: options.side ?? THREE.FrontSide,
     defines,
@@ -145,6 +192,8 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       // world BaseUniforms may already carry uSkin; keep a default for standalone hosts
       uSkin: 'uSkin' in uniforms ? (uniforms as { uSkin: { value: number } }).uSkin : { value: 0 },
       ...(options.foliage ? leaves() : {}),
+      // uSurf: material, metres per tile, strength
+      ...(surface ? { ...buildingAtlas(), uSurf: { value: new THREE.Vector3(surface.m, surface.tile ?? ATLAS_TILE_M[surface.m] ?? 2, surface.strength ?? 0.7) } } : {}),
       // uFadePivot: the point (instance metres) a far prop shrinks into
       ...(options.fade ? { uFade: { value: new THREE.Vector2(...options.fade) }, uFadePivot: { value: new THREE.Vector3() } } : {}),
     },
@@ -163,6 +212,9 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
         ${LEAF_VERTEX}
       #endif
       varying float vLocalY;
+      #ifdef SURFACE
+        ${SURFACE_VERTEX}
+      #endif
       #ifdef GLOW_PARTS
         attribute float aGlow;
         // per lamp: 1 lit, 0 knocked down (dark)
@@ -176,6 +228,13 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       #endif
       void main() {
         vLocalY = position.y;
+        #ifdef SURFACE
+          #ifdef USE_INSTANCING
+            surfaceFrame(position, normal, instanceMatrix);
+          #else
+            surfaceFrame(position, normal, mat4(1.0));
+          #endif
+        #endif
         #ifdef GLOW_PARTS
           vGlow = aGlow * iOn;
         #endif
@@ -287,6 +346,9 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
         ${LEAF_FRAGMENT}
       #endif
       varying float vLocalY;
+      #ifdef SURFACE
+        ${SURFACE_FRAGMENT}
+      #endif
       #ifdef GLOW_PARTS
         varying float vGlow;
         uniform float uSkin;
@@ -317,6 +379,9 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
         #else
           vec3 light = uAmbient * (0.69 + 0.25 * n.y) + uSunColor * 0.68 * max(dot(n, uSun), 0.0) + headlight(vWorld, n);
           vec3 color = uColor * tint * light;
+          #ifdef SURFACE
+            color = surfaced(color, distance(vWorld, uCameraPos));
+          #endif
         #endif
         #ifdef SHINY
           // a little metal: soft sun highlight plus a cool sky sheen on top

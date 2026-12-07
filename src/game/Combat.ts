@@ -1,6 +1,7 @@
 import { MARKER_PIN_METERS, nameIndicator } from './hud/indicators.ts';
 import { isLowRoadCar, isWheeledCar, vehicleMaxHp, type Car } from '@/config/vehicle.config';
 import { VehicleController, bumpDamage, vehicleImpact, resolveVehicleCollision, offsetPosition, type Position } from './VehicleController.ts';
+import { shoveFromHit, stepShove, type Shove } from './carShove.ts';
 import { PLAYER_MARKER_COLOR } from './net/NetPlayers.ts';
 import { HealthMeters, meterAnchor, type Meter } from './hud/HealthMeters.ts';
 import { type TrafficBot } from './TrafficBots.ts';
@@ -27,6 +28,10 @@ export class Combat {
   constructor(private game: CombatGame) {}
 
   vehicleContactTimes = new Map<string, number>();
+
+  /** cars we rammed, sliding and spinning off (see carShove) */
+  private shoves = new Map<string, Shove>();
+  private shoveStep = { de: 0, dn: 0, turn: 0 };
 
   trafficMarkerLayer: HTMLElement | null = null;
 
@@ -95,6 +100,22 @@ export class Combat {
       if (!water.stopped) controller.position = water.position;
     };
 
+    // the cars we rammed slide on and spin before they come to rest (walls and water still stop them)
+    if (this.shoves.size) {
+      const bodies = new Map([...movers, ...parked].map((body) => [body.id, body]));
+      for (const [id, shove] of this.shoves) {
+        const body = bodies.get(id);
+        const step = this.shoveStep;
+        if (!body || body.id === 'player' || !stepShove(shove, 1 / 60, step)) { this.shoves.delete(id); continue; }
+        const { controller } = body;
+        const before = controller.position;
+        applyPosition(body, offsetPosition(before, step.de, step.dn) as [number, number]);
+        if (controller.position === before) { shove.ve *= -0.25; shove.vn *= -0.25; } // hit a wall: bounces off, dead
+        controller.heading += step.turn;
+        controller.speed *= 0.85; // its driver is no longer driving
+      }
+    }
+
     const pair = (a: Body, b: Body) => {
       // Road cars meet the dinosaur's feet in the rig, without pushing its body away first.
       if (a.id === 'player' && a.car.id === DINO_ID && isWheeledCar(b.car.id)) return;
@@ -116,6 +137,20 @@ export class Combat {
         width: trackedOf(b.car.id)?.width,
       });
       if (!collision) return;
+      // we rammed it: it is shoved off along our way and, off-centre or fast, spins
+      if (a.id === 'player' && collision.slower === 'b' && !this.shoves.has(b.id)) {
+        const shove = shoveFromHit({
+          heading: a.controller.heading, speed: a.controller.speed, length: a.car.length,
+          victimHeading: b.controller.heading, victimSpeed: b.controller.speed, victimLength: b.car.length,
+          axis: collision.axis, offset: [-collision.delta[0], -collision.delta[1]],
+        });
+        if (shove) {
+          this.shoves.set(b.id, shove);
+          // what it took off us
+          const share = Math.min(0.45, 0.25 * b.car.length / Math.max(1, a.car.length));
+          a.controller.speed -= Math.sign(a.controller.speed) * Math.hypot(shove.ve, shove.vn) * share;
+        }
+      }
 
       applyPosition(a, collision.a);
       applyPosition(b, collision.b);

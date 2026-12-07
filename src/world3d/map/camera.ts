@@ -70,6 +70,11 @@ export class MapCamera {
   cameraToCenterDistance = 1;
   /** the state the matrices were last built for (every marker and projection asks for them) */
   private built = new Float64Array(10).fill(Number.NaN);
+  /** temporaries reused: update() runs every frame the camera moves, project() per marker */
+  private readonly scratchM = new THREE.Matrix4();
+  private readonly scratchT = new THREE.Matrix4();
+  private readonly scratchA = new THREE.Vector4();
+  private readonly scratchB = new THREE.Vector4();
 
   update() {
     const s = this.state;
@@ -119,20 +124,21 @@ export class MapCamera {
 
     const top = nearZ * Math.tan(fovRad / 2);
     const right = top * (s.width / s.height);
-    const m = new THREE.Matrix4().makePerspective(-right, right, top, -top, nearZ, farZ);
-    m.multiply(new THREE.Matrix4().makeScale(1, -1, 1));
-    m.multiply(new THREE.Matrix4().makeTranslation(0, 0, -this.cameraToCenterDistance));
-    m.multiply(new THREE.Matrix4().makeRotationX(pitchRad));
-    m.multiply(new THREE.Matrix4().makeRotationZ((-s.bearing * Math.PI) / 180));
-    m.multiply(new THREE.Matrix4().makeTranslation(-x, -y, 0));
-    m.multiply(new THREE.Matrix4().makeScale(1, 1, this.pixelsPerMeter));
-    m.multiply(new THREE.Matrix4().makeTranslation(0, 0, -s.elevation));
+    const m = this.scratchM.makePerspective(-right, right, top, -top, nearZ, farZ);
+    const t = this.scratchT;
+    m.multiply(t.makeScale(1, -1, 1));
+    m.multiply(t.makeTranslation(0, 0, -this.cameraToCenterDistance));
+    m.multiply(t.makeRotationX(pitchRad));
+    m.multiply(t.makeRotationZ((-s.bearing * Math.PI) / 180));
+    m.multiply(t.makeTranslation(-x, -y, 0));
+    m.multiply(t.makeScale(1, 1, this.pixelsPerMeter));
+    m.multiply(t.makeTranslation(0, 0, -s.elevation));
     this.viewProj.copy(m);
     this.invViewProj.copy(m).invert();
     // custom layer matrix: mercator 0..1 and z in mercator units
-    this.mainMatrix.copy(m).multiply(new THREE.Matrix4().makeScale(this.worldSize, this.worldSize, this.worldSize / this.pixelsPerMeter));
+    this.mainMatrix.copy(m).multiply(t.makeScale(this.worldSize, this.worldSize, this.worldSize / this.pixelsPerMeter));
 
-    const eye = new THREE.Vector4(0, 0, -1, 1).applyMatrix4(this.invViewProj);
+    const eye = this.scratchA.set(0, 0, -1, 1).applyMatrix4(this.invViewProj);
     this.cameraMercator.set(eye.x / eye.w / this.worldSize, eye.y / eye.w / this.worldSize, (eye.z / eye.w) * mercatorPerMeter(s.center[1]));
   }
 
@@ -144,7 +150,7 @@ export class MapCamera {
 
   /** lng/lat at `altitude` meters → CSS pixels. Behind the camera gives non-finite values. */
   project(lng: number, lat: number, altitude = 0) {
-    const v = new THREE.Vector4(mercatorX01(lng) * this.worldSize, mercatorY01(lat) * this.worldSize, altitude, 1).applyMatrix4(this.viewProj);
+    const v = this.scratchA.set(mercatorX01(lng) * this.worldSize, mercatorY01(lat) * this.worldSize, altitude, 1).applyMatrix4(this.viewProj);
     if (v.w <= 0) return { x: Number.NaN, y: Number.NaN };
     return { x: (v.x / v.w + 1) * 0.5 * this.state.width, y: (1 - v.y / v.w) * 0.5 * this.state.height };
   }
@@ -153,8 +159,8 @@ export class MapCamera {
   unproject(px: number, py: number, altitude = this.state.elevation): [number, number] | null {
     const nx = (px / this.state.width) * 2 - 1;
     const ny = 1 - (py / this.state.height) * 2;
-    const a = new THREE.Vector4(nx, ny, -1, 1).applyMatrix4(this.invViewProj);
-    const b = new THREE.Vector4(nx, ny, 1, 1).applyMatrix4(this.invViewProj);
+    const a = this.scratchA.set(nx, ny, -1, 1).applyMatrix4(this.invViewProj);
+    const b = this.scratchB.set(nx, ny, 1, 1).applyMatrix4(this.invViewProj);
     a.divideScalar(a.w);
     b.divideScalar(b.w);
     const dz = b.z - a.z;

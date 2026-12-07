@@ -386,8 +386,10 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
           waterLevel[j * n + i] = Number.isFinite(waterLevel[j * n + i])
             ? Math.max(waterLevel[j * n + i], w.level)
             : w.level;
-        } else if (!w.pool && !(onRoad[j * n + i] && H[j * n + i] > w.level + 1.5) && nearShore(i * cs, j * cs)) {
-          // (a high embankment under a road keeps its height; low banks dip as usual)
+        } else if (!w.pool && !(onRoad[j * n + i] && H[j * n + i] > w.level + 1.5) && H[j * n + i] > w.level - 1.5 && nearShore(i * cs, j * cs)) {
+          // (a high embankment under a road keeps its height; low banks dip as usual. Ground
+          // well under the water's level is no bank of it: a pond up in a garden over a street
+          // half a cell away lifted the street to its level, a 6 m plateau in the road)
           // slight bank dip so terrain triangles don't poke through the water
           H[j * n + i] = Math.min(H[j * n + i], w.level - 0.08);
           // remember the water next door so roads can stay above it

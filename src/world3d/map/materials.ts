@@ -10,6 +10,7 @@ import {
 import { baseUniforms, type BaseUniforms } from './shaders/uniforms.ts';
 import { SLEEPER_PITCH, TRACK_HALF } from '../tiles/roadStyle.ts';
 import { asset } from '../../config/basePath.ts';
+import { ATLAS, ATLAS_GLSL, buildingAtlas } from './buildingAtlas.ts';
 
 export type { BaseUniforms } from './shaders/uniforms.ts';
 export { baseUniforms } from './shaders/uniforms.ts';
@@ -329,7 +330,7 @@ function trackMap() {
  */
 export function roadMaterial(u: BaseUniforms, track = false) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, ...lampMapUniform(), ...groundDetail, ...(track ? { uTrack: { value: trackMap() } } : {}) },
+    uniforms: { ...u, ...lampMapUniform(), ...groundDetail, ...buildingAtlas(), ...(track ? { uTrack: { value: trackMap() } } : {}) },
     defines: track ? { TRACK: 1 } : {},
     vertexShader: /* glsl */ `
       uniform float uExag;
@@ -356,9 +357,33 @@ export function roadMaterial(u: BaseUniforms, track = false) {
       ${COMMON}
       ${LAMP_FRAGMENT}
       ${DETAIL}
+      ${ATLAS_GLSL}
       varying vec3 vColor;
       varying vec3 vWorld;
       ${AERIAL_DETAIL}
+      /**
+       * Kerbs, pavements and footpaths in flagstones, and every wall of the road mesh (parapets,
+       * deck sides, piers, kerb faces) in concrete, from the building atlases; near only.
+       * The mesh has no normals: the slope comes from the screen derivatives.
+       */
+      float pavedSurface(float asphalt, float green, float lum, float aerial) {
+        float near = (1.0 - smoothstep(90.0, 260.0, distance(vWorld, uCameraPos))) * (1.0 - aerial);
+        if (uAtlasOn < 0.5 || near <= 0.0) return 1.0;
+        vec3 fn = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+        float wall = 1.0 - smoothstep(0.45, 0.7, abs(fn.y));
+        vec2 at = anchored(vWorld.xz);
+        float f = 1.0;
+        if (wall > 0.01) {
+          vec2 h = normalize(fn.xz + vec2(1e-5, 0.0));
+          float along = dot(at, vec2(-h.y, h.x));
+          float c = atlasShade(${ATLAS.concrete.toFixed(1)}, vec2(along, -vWorld.y * uDetailScale) / 3.0);
+          f = mix(f, mix(1.0, 2.0 * c, 0.6 * near), wall);
+        }
+        // light, not paint (paint is lighter still), not asphalt, not lawn: kerbs and pavements
+        float paving = (1.0 - wall) * (1.0 - asphalt) * (1.0 - green) * smoothstep(0.6, 0.66, lum) * (1.0 - smoothstep(0.86, 0.88, lum));
+        if (paving > 0.01) f *= mix(1.0, 2.0 * atlasShade(${ATLAS.stone.toFixed(1)}, at / 2.0), 0.55 * near * paving);
+        return f;
+      }
       #ifdef TRACK
         uniform sampler2D uTrack;
         varying vec2 vTrack;
@@ -387,7 +412,7 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         // and grass on the lawn strips under hedges
         float green = smoothstep(0.02, 0.1, vColor.g - max(vColor.r, vColor.b));
         vec4 grain = groundGrain(vWorld);
-        float detail = 1.0 + grain.a * asphalt * 0.7 + grain.r * green * 0.6;
+        float detail = (1.0 + grain.a * asphalt * 0.7 + grain.r * green * 0.6) * pavedSurface(asphalt, green, lum, aerial);
         gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * mix((wear - mend) * detail, 0.98, aerial) * light, vWorld), 1.0));
       }
     `,

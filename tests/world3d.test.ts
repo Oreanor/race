@@ -311,7 +311,7 @@ test('world tile: terrain, roads facing up, gameplay features and raw data kept'
   for (const c of data.buildings.chunks) {
     for (let i = 0; i < c.win.length; i += 4) if (c.win[i] > 0) withWindows++;
     assert.equal(c.win.length / 4, c.positions.length / 3);
-    assert.equal(c.winSize.length / 2, c.positions.length / 3);
+    assert.equal(c.winSize.length / 4, c.positions.length / 3);
   }
   assert.ok(withWindows > 1000, `wall vertices with windows: ${withWindows}`);
   assert.ok(data.buildings.accents.chimney.count + data.buildings.accents.vent.count > 50);

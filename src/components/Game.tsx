@@ -202,7 +202,6 @@ export default function Game() {
   const flightRef = useRef<HTMLElement>(null);
   const speedRef = useRef<HTMLElement>(null);
   const nitroRef = useRef<HTMLDivElement>(null);
-  const fpsRef = useRef<HTMLElement>(null);
   const placeRef = useRef<HTMLElement>(null);
   const districtRef = useRef<HTMLElement>(null);
   const clockRef = useRef<HTMLElement>(null);
@@ -590,7 +589,7 @@ export default function Game() {
         place,
         selectedCar,
         settings,
-        (s, _d, frames, drivers) => {
+        (s, _d, _frames, drivers) => {
           const shown = Math.round(Math.abs(s));
           if (speedRef.current) {
             speedRef.current.textContent = String(shown).padStart(2, '0');
@@ -610,7 +609,6 @@ export default function Game() {
             nitroRef.current.classList.toggle('is-on', nitro.active);
             nitroRef.current.classList.toggle('is-full', !nitro.active && nitro.level >= 1);
           }
-          if (fpsRef.current) fpsRef.current.textContent = (frames || '—') + ' FPS';
           // local date and time where the car is, a few times a second at most
           const now = performance.now();
           if ((placeRef.current || clockRef.current) && now - clockAt > 500 && game) {
@@ -1063,7 +1061,8 @@ export default function Game() {
     <main className={`game-shell${driving ? ' is-driving' : ''}`} data-theme={settings.theme}>
       <div ref={host} className="map" />
       <div ref={aimRef} className="aim-reticle" aria-hidden="true"><span /></div>
-      <div className="compass" role="button" tabIndex={-1} title={t('compass.north')} onDoubleClick={() => engine.current?.camera.faceNorth()}>
+      {/* in the game and on its map only, not over the intro (hidden, not unmounted: the rose keeps its turn) */}
+      <div className="compass" role="button" tabIndex={-1} title={t('compass.north')} style={driving ? undefined : { display: 'none' }} onDoubleClick={() => engine.current?.camera.faceNorth()}>
         <div className="compass-rose" ref={compassRef}>
           <i className="compass-needle" />
           <b className="compass-n">N</b>
@@ -1199,20 +1198,6 @@ export default function Game() {
           <span className="local-clock" ref={clockRef} />
         </div>
       )}
-      <div className="meta-hud">
-        <span className="fps" ref={fpsRef} aria-hidden="true">— FPS</span>
-        <button
-          type="button"
-          className={`meta-settings${settingsOpen ? ' is-on' : ''}`}
-          aria-label={t('settings.title')}
-          aria-pressed={settingsOpen}
-          onClick={() => setSettingsOpen((open) => !open)}
-        >
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.2 7.2 0 0 0-1.62-.94l-.36-2.54A.48.48 0 0 0 14 2h-4a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.55-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.65 8.47a.49.49 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.77 14.5a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.3.59.22l2.39-.96c.5.39 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h4c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.55 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.03-1.58ZM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Z"/>
-          </svg>
-        </button>
-      </div>
       <div className="roster-hud" ref={rosterRef} aria-label={t('hud.racers')} />
 
       {driving && !approaching ? (

@@ -62,7 +62,8 @@ export type ChunkData = {
   style: Float32Array;
   /** window grid per wall vertex: columns, rows, column step (m), row step (m); 0 columns = no windows */
   win: Float32Array;
-  /** window frame width and height (m) */
+  /** window frame width and height (m); the ground in window rows (0 = the grid's foot, below it negative)
+   * at this vertex, and how much it changes per column, so a fragment finds the ground under any column */
   winSize: Float32Array;
   index: Uint32Array;
   windows: WindowData;
@@ -175,6 +176,8 @@ class ChunkBuilder {
   index: number[] = [];
   /** window grid applied to the vertices being written */
   grid: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  /** the ground in window rows at the wall's ends A and B, and its change per column */
+  feet: [number, number, number] = [0, 0, 0];
   /** per-building context for vertices */
   cx = 0;
   cz = 0;
@@ -183,14 +186,14 @@ class ChunkBuilder {
   buildings = 0;
   maxHeight = 0;
 
-  vertex(x: number, y: number, z: number, nx: number, ny: number, nz: number, rgb: Pt3, u: number, v: number, glass: number, ground = 0) {
+  vertex(x: number, y: number, z: number, nx: number, ny: number, nz: number, rgb: Pt3, u: number, v: number, glass: number, ground = 0, foot = 0) {
     this.positions.push(x, y, z);
     this.ground.push(ground);
     this.center.push(this.cx, this.cz);
     this.style.push(...this.styleValues);
     const g = this.grid;
     this.win.push(g[0], g[1], g[2], g[3]);
-    this.winSize.push(g[4], g[5]);
+    this.winSize.push(g[4], g[5], foot, this.feet[2]);
     this.normals.push(Math.round(nx * 127), Math.round(ny * 127), Math.round(nz * 127));
     this.colors.push(rgb[0], rgb[1], rgb[2]);
     this.facade.push(u, v, glass);
@@ -203,10 +206,11 @@ class ChunkBuilder {
     const vA = textured ? v0 : SOLID_V;
     const vAb = textured ? v0b : SOLID_V;
     const vB = textured ? v1 : SOLID_V;
-    const i = this.vertex(ax, y0, az, nx, 0, nz, rgb, uA, vA, glass, g[0]);
-    this.vertex(bx, y0, bz, nx, 0, nz, rgb, uB, vAb, glass, g[1]);
-    this.vertex(bx, y1, bz, nx, 0, nz, rgb, uB, vB, glass, g[2]);
-    this.vertex(ax, y1, az, nx, 0, nz, rgb, uA, vB, glass, g[3]);
+    const [fa, fb] = this.feet;
+    const i = this.vertex(ax, y0, az, nx, 0, nz, rgb, uA, vA, glass, g[0], fa);
+    this.vertex(bx, y0, bz, nx, 0, nz, rgb, uB, vAb, glass, g[1], fb);
+    this.vertex(bx, y1, bz, nx, 0, nz, rgb, uB, vB, glass, g[2], fb);
+    this.vertex(ax, y1, az, nx, 0, nz, rgb, uA, vB, glass, g[3], fa);
     // triangle (A0, B1, B0) faces (dz, -dx); flip when the outward normal is opposite
     const facesOut = (bz - az) * nx - (bx - ax) * nz > 0;
     if (facesOut) this.index.push(i, i + 2, i + 1, i, i + 3, i + 2);
@@ -903,8 +907,14 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       const v0 = grid ? (y0 + ga - face.crest - grid.v0) / grid.rowStep : 0;
       const v0b = grid ? (y0 + gb - face.crest - grid.v0) / grid.rowStep : 0;
       const v1 = grid ? (wallTop - grid.v0) / grid.rowStep : 0;
+      // where the ground is in rows (doors stand on it only where it is near the grid's foot)
+      if (grid) {
+        const fa = (ga - face.crest - grid.v0) / grid.rowStep, fb = (gb - face.crest - grid.v0) / grid.rowStep;
+        chunk.feet = [fa, fb, Math.abs(u1 - u0) > 1e-6 ? (fb - fa) / (u1 - u0) : 0];
+      }
       chunk.quad(ax, az, bx, bz, y0, wallTop, face.nx, face.nz, face.wall, u1, v0, v1, face.glass, true, [ga, gb, face.crest, face.crest], u0, v0b);
       chunk.grid = [0, 0, 0, 0, 0, 0];
+      chunk.feet = [0, 0, 0];
       // air conditioners on some walls of two floors or more: one or two boxes hung out on
       // the upper floors, never on the ground floor
       {

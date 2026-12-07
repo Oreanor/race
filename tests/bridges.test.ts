@@ -227,3 +227,17 @@ test('parapets open onto a connected side road, not nearby spans or the air past
   assert.equal(deckSideOpening(main, 1, 1, 2, { ...branch, nodes: [7, 8] }, 1), false, 'nearby unconnected deck');
   assert.equal(deckSideOpening(main, 1, 1, 2, { ...branch, h: [4, 4] }, 1), false, 'lower road');
 });
+
+test('an overpass over bumpy ground is laid even, not along the bumps', () => {
+  // a viaduct 400 m long over ground that rises and falls by a metre every 16 m
+  const bumpy = { ...flat, driveAt: (x: number) => 10 + Math.sin(x / 16 * Math.PI) * 1 + (x > 150 && x < 250 ? 6 : 0), groundAt: (x: number) => 10 + Math.sin(x / 16 * Math.PI) * 1 };
+  const ways = new Map<number, Way>([[1, { lines: [[{ x: 0, y: 200 }, { x: 400, y: 200 }]], bridge: true, level: 1, foot: false }]]);
+  const deck = planRoadNetwork(ways, 400, 400, bumpy).get(1)!.decks[0];
+  assert.ok(deck, 'a deck');
+  // the bumps (a metre up and down every 16 m) mostly gone: the deck bends far less than the ground
+  const bend = (h: (i: number) => number) => { let sum = 0; for (let i = 1; i + 1 < deck.h.length; i++) sum += Math.abs(h(i + 1) - 2 * h(i) + h(i - 1)); return sum; };
+  const deckBend = bend(i => deck.h[i]), groundBend = bend(i => bumpy.driveAt(deck.pts[i][0]));
+  assert.ok(deckBend < groundBend / 2, `deck bends ${deckBend.toFixed(2)} m, ground ${groundBend.toFixed(2)} m`);
+  // and still never under the ground
+  deck.pts.forEach(([x], i) => assert.ok(deck.h[i] >= bumpy.driveAt(x) - 1e-6));
+});

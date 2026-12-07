@@ -60,13 +60,17 @@ export function resolveVehicleCollision(a: VehicleBody, b: VehicleBody, scale = 
   const impulse = Math.min(1.5, Math.max(0.35, Math.abs(speedA - speedB) * 0.08));
   const separation = minimumOverlap + impulse;
   if (speedA > speedB + 0.1) {
-    return { slower: 'b' as const, a: a.position, b: offsetPosition(b.position, collisionAxis[0] * separation, collisionAxis[1] * separation) };
+    return { slower: 'b' as const, axis: collisionAxis, delta, a: a.position, b: offsetPosition(b.position, collisionAxis[0] * separation, collisionAxis[1] * separation) };
   }
   if (speedB > speedA + 0.1) {
-    return { slower: 'a' as const, a: offsetPosition(a.position, -collisionAxis[0] * separation, -collisionAxis[1] * separation), b: b.position };
+    return { slower: 'a' as const, axis: collisionAxis, delta, a: offsetPosition(a.position, -collisionAxis[0] * separation, -collisionAxis[1] * separation), b: b.position };
   }
   return {
     slower: 'both' as const,
+    /** unit, from a toward b (m east, north) */
+    axis: collisionAxis,
+    /** b's centre from a's (m east, north) */
+    delta,
     a: offsetPosition(a.position, -collisionAxis[0] * separation * 0.5, -collisionAxis[1] * separation * 0.5),
     b: offsetPosition(b.position, collisionAxis[0] * separation * 0.5, collisionAxis[1] * separation * 0.5),
   };

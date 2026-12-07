@@ -2,6 +2,93 @@ import * as THREE from 'three';
 import { portuguesePastel } from '@/game/buildings/BuildingStyles';
 import type { BaseUniforms } from './shaders/uniforms.ts';
 import { AERIAL_DETAIL, COMMON, LAMP_FRAGMENT, LAMP_VERTEX, MAX_FIRES, MAX_SHOTS, hex, lampMapUniform } from './shaders/common.ts';
+import { asset } from '../../config/basePath.ts';
+import { OPENINGS, OPENING_ATLAS } from './buildingOpenings.ts';
+import { atlasUniforms, buildingAtlas } from './buildingAtlas.ts';
+
+/**
+ * The building textures: the shared wall and roof material atlases (buildingAtlas.ts, the same
+ * textures the street props and kerbs use) and the facades' own windows and doors atlas
+ * (r frame brightness, g glass, b cover). Loaded once; off until all of them are in.
+ */
+const atlas = atlasUniforms;
+const buildingTextures = {
+  uMatA: atlas.uMatA, uMatB: atlas.uMatB, uMatC: atlas.uMatC,
+  uOpenings: { value: null as THREE.Texture | null }, uTexOn: { value: 0 },
+};
+function loadBuildingTextures() {
+  if (buildingTextures.uOpenings.value || typeof window === 'undefined') return buildingTextures;
+  buildingAtlas();
+  const texture = new THREE.TextureLoader().load(asset('/textures/building-openings.png'), () => {
+    // on once the material atlases are in too
+    const on = () => { if (atlas.uAtlasOn.value > 0.5) buildingTextures.uTexOn.value = 1; else setTimeout(on, 100); };
+    on();
+  });
+  texture.colorSpace = THREE.NoColorSpace;
+  texture.flipY = false;
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.anisotropy = 4;
+  buildingTextures.uOpenings.value = texture;
+  return buildingTextures;
+}
+
+const glslFloat = (v: number) => (Number.isInteger(v) ? v.toFixed(1) : String(+v.toFixed(6)));
+const GLSL_LINE = String.fromCharCode(10) + ' '.repeat(8);
+/** GLSL `if` chain over the pictures: k < 0.5 → the first, …, else the last */
+const byPicture = (value: (o: (typeof OPENINGS)[number]) => string) =>
+  OPENINGS.map((o, k) => `${k < OPENINGS.length - 1 ? `if (k < ${k}.5) ` : ''}return ${value(o)};`).join(GLSL_LINE);
+/**
+ * GLSL: the pictures' ids (OP_<id>), each one's glass box (u0, v0, u1, v1 from its top left), the
+ * glass's and the picture's width over height, and where it lies in the atlas.
+ */
+const OPENING_GLSL = /* glsl */ `
+      ${OPENINGS.map((o, k) => `const float OP_${o.id} = ${k}.0;`).join(GLSL_LINE.slice(0, -2))}
+      vec4 openingPane(float k) {
+        ${byPicture((o) => `vec4(${o.pane.map(glslFloat).join(', ')})`)}
+      }
+      float openingGlassAspect(float k) {
+        ${byPicture((o) => glslFloat((o.pane[2] - o.pane[0]) / (o.pane[3] - o.pane[1]) * o.aspect))}
+      }
+      float openingAspect(float k) {
+        ${byPicture((o) => glslFloat(o.aspect))}
+      }
+      vec4 openingRect(float k) {
+        ${byPicture((o) => `vec4(${o.rect.map(glslFloat).join(', ')})`)}
+      }
+      // picture k at uv (0..1 over the picture, from its top left): r frame brightness, g glass, b cover
+      vec3 openingAt(float k, vec2 uv) {
+        if (uTexOn < 0.5 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return vec3(0.0);
+        vec4 r = openingRect(k);
+        vec2 margin = 0.5 / vec2(${OPENING_ATLAS[0]}.0, ${OPENING_ATLAS[1]}.0);
+        return texture2D(uOpenings, clamp(r.xy + uv * r.zw, r.xy + margin, r.xy + r.zw - margin)).rgb;
+      }
+      // a window picture over a glass of half size h centred at q = 0 (q in metres, up positive)
+      vec3 openingGlass(float k, vec2 q, vec2 h) {
+        vec4 pb = openingPane(k);
+        vec2 uv = (pb.xy + pb.zw) * 0.5 + vec2(q.x, -q.y) / (2.0 * h) * (pb.zw - pb.xy);
+        return openingAt(k, uv);
+      }
+      // a picture that repeats along the wall (a ribbon window, a curtain wall): its glass spans the
+      // window's height 2·h.y, and it repeats every so many metres along the wall from \`along\` (m)
+      vec3 openingRepeat(float k, vec2 q, vec2 h, float along) {
+        vec4 pb = openingPane(k);
+        float tall = 2.0 * h.y / (pb.w - pb.y);
+        return openingAt(k, vec2(fract(along / (tall * openingAspect(k))), (pb.y + pb.w) * 0.5 - q.y / tall));
+      }
+      // the glass a picture k gets for a window of half size h and offset off in a cell of cellM metres:
+      // the picture's own shape (within 30% of the window's width), and all of it inside the cell
+      vec4 fitOpening(float k, vec2 h, vec2 off, vec2 cellM) {
+        vec4 pb = openingPane(k);
+        vec2 ps = pb.zw - pb.xy;
+        h.x = clamp(h.y * openingGlassAspect(k), h.x * 0.7, h.x * 1.3);
+        vec2 pic = 2.0 * h / ps;
+        float s = min(1.0, min(0.96 * cellM.x / pic.x, 0.96 * cellM.y / pic.y));
+        h *= s; pic *= s;
+        float top = h.y + pb.y * pic.y, bottom = -h.y - (1.0 - pb.w) * pic.y;
+        off.y = clamp(off.y, -0.49 * cellM.y - bottom, 0.49 * cellM.y - top);
+        return vec4(h, off);
+      }
+`;
 
 
 /** Window mask, same layout as the detailed facade texture. */
@@ -41,6 +128,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       ...u,
       ...lampMapUniform(),
       uMask: { value: mask },
+      ...loadBuildingTextures(),
       uGlass0: { value: hex(portuguesePastel.windowColors[0]) },
       uGlass1: { value: hex(portuguesePastel.windowColors[1]) },
       uGlass2: { value: hex(portuguesePastel.windowColors[2]) },
@@ -55,7 +143,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       attribute vec3 aFacade;
       attribute float aGround;
       attribute vec4 aWin;
-      attribute vec2 aWinSize;
+      attribute vec4 aWinSize;
       attribute vec3 aStyle;
       varying vec3 vStyle;
       varying vec3 vColor;
@@ -65,6 +153,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       varying float vHeight;
       varying vec4 vWin;
       varying vec2 vWinSize;
+      varying vec2 vFoot;
       ${LAMP_VERTEX}
       void main() {
         vColor = aColor;
@@ -72,7 +161,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         vFacade = aFacade;
         vLampUv = position.xz / uTileSpan;
         vWin = aWin;
-        vWinSize = aWinSize;
+        vWinSize = aWinSize.xy;
+        vFoot = aWinSize.zw;
         vNormal = normalize(mat3(modelMatrix) * normal);
         vHeight = position.y;
         vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
@@ -84,6 +174,11 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       ${COMMON}
       ${LAMP_FRAGMENT}
       uniform sampler2D uMask;
+      uniform sampler2D uMatA;
+      uniform sampler2D uMatB;
+      uniform sampler2D uMatC;
+      uniform sampler2D uOpenings;
+      uniform float uTexOn;
       uniform vec3 uGlass0;
       uniform vec3 uGlass1;
       uniform vec3 uGlass2;
@@ -132,13 +227,6 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       vec3 vicBrick(float r) { return pick4(r, vec3(0.48, 0.33, 0.27), vec3(0.43, 0.38, 0.35), vec3(0.54, 0.31, 0.26), vec3(0.5, 0.38, 0.31)); }
       vec3 vicStone(float r) { return pick4(r, vec3(0.8, 0.72, 0.58), vec3(0.72, 0.68, 0.61), vec3(0.77, 0.76, 0.73), vec3(0.76, 0.7, 0.6)); }
       vec3 vicPaint(float r) { return pick4(r, vec3(0.62, 0.71, 0.77), vec3(0.65, 0.71, 0.6), vec3(0.66, 0.67, 0.66), vec3(0.82, 0.76, 0.64)); }
-      // joint lines of a running-bond pattern of cell size (1 on a joint)
-      float joints(vec2 m, vec2 size, vec2 width) {
-        vec2 b = m / size;
-        b.x += mod(floor(b.y), 2.0) * 0.5;
-        vec2 q = abs(fract(b) - 0.5);
-        return max(step(0.5 - width.y, q.y), step(0.5 - width.x, q.x));
-      }
       varying vec3 vColor;
       varying vec3 vFacade;
       varying vec3 vNormal;
@@ -146,6 +234,19 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       varying float vHeight;
       varying vec4 vWin;
       varying vec2 vWinSize;
+      varying vec2 vFoot;
+      ${OPENING_GLSL}
+      // material m (0 brick, 1 plaster, 2 stone, 3 corrugated steel, 4 bitumen roofing, 5 barrel
+      // tiles, 6 concrete panels, 7 slate, 8 metal panels) at a point in metres on the wall or roof: the factor on its tone
+      float materialShade(float m, vec2 at) {
+        float size = m < 0.5 ? 0.9 : m < 1.5 ? 2.5 : m < 2.5 ? 2.0 : m < 3.5 ? 2.4 : m < 4.5 ? 4.0 : m < 5.5 ? 2.6 : m < 6.5 ? 6.0 : m < 7.5 ? 2.4 : 4.5;
+        float strength = m < 0.5 ? 1.0 : m < 1.5 ? 0.7 : m < 2.5 ? 0.9 : m < 3.5 ? 0.9 : m < 4.5 ? 0.8 : m < 5.5 ? 1.0 : m < 6.5 ? 0.8 : m < 7.5 ? 1.0 : 0.8;
+        vec2 uv = at / size;
+        vec4 t = m < 3.5 ? texture2D(uMatA, uv) : m < 7.5 ? texture2D(uMatB, uv) : texture2D(uMatC, uv);
+        float c = m < 3.5 ? m : m < 7.5 ? m - 4.0 : m - 8.0;
+        float v = c < 0.5 ? t.r : c < 1.5 ? t.g : c < 2.5 ? t.b : t.a;
+        return mix(1.0, 2.0 * v, strength * uTexOn);
+      }
       bool inEffectBounds(vec4 bounds) {
         return all(greaterThanEqual(vWorld.xz, bounds.xy)) && all(lessThanEqual(vWorld.xz, bounds.zw));
       }
@@ -279,6 +380,90 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         }
         w.size = h;
         return w;
+      }
+      // ---- window and door pictures (OP_*), one family per building from its seed, so neighbours
+      // differ. Old city windows by kind: plain (casement, cross, framed or three-pane), tall
+      // (three-pane), framed (framed or cross), shutters (plain shutters, now and then ornate),
+      // French (balcony door with a railing; a casement on the ground floor).
+      float cityPicture(CityWin w, vec2 cell) {
+        float hp = seeded(vColor, 57.3);
+        if (w.kind == 3.0) return hp < 0.75 ? OP_OLD_SHUTTERS : OP_PT_SHUTTERS;
+        if (w.kind == 4.0) return cell.y > 0.0 ? OP_FRENCH : OP_OLD_CASEMENT;
+        if (w.kind == 1.0) return hp < 0.6 ? OP_OLD_THREE : OP_CROSS;
+        if (w.kind == 2.0) return hp < 0.6 ? OP_OLD_EURO : OP_CROSS;
+        return hp < 0.3 ? OP_OLD_CASEMENT : hp < 0.55 ? OP_CROSS : hp < 0.8 ? OP_OLD_EURO : OP_OLD_THREE;
+      }
+      // modern: shopfronts, glazed loggias, ribbons (repeating along the wall); windows: offices and
+      // public buildings the six-pane curtain or wide three-pane windows, homes plain, charcoal,
+      // wide where the window is, and Juliet balconies upstairs on some
+      float modPicture(ModWin w, vec2 cell) {
+        if (w.kind == 3.0) return OP_SHOPFRONT;
+        if (w.kind == 2.0) return OP_MOD_BALCONY;
+        if (w.kind == 1.0) return OP_RIBBON;
+        float type = modType(), hp = seeded(vColor, 59.1);
+        bool wide = w.size.x > w.size.y * 1.2;
+        if (type == 1.0 || type == 4.0) return wide ? OP_MOD_WIDE : hp < 0.6 ? OP_CURTAIN6 : OP_MOD_CHARCOAL;
+        if (wide) return OP_MOD_WIDE;
+        return hp < 0.35 ? OP_MOD_MIN : hp < 0.75 || cell.y < 0.5 ? OP_MOD_CHARCOAL : OP_MOD_JULIET;
+      }
+      // victorian: sash windows, round-arched on some houses
+      float vicPicture() { return seeded(vColor, 61.7) < 0.7 ? OP_VIC_SASH : OP_VIC_ARCHED; }
+      vec3 leafTone(float hk) {
+        return toLinear(hk < 0.075 ? vec3(0.37, 0.48, 0.35) : hk < 0.15 ? vec3(0.31, 0.42, 0.49) : hk < 0.22 ? vec3(0.48, 0.34, 0.25) : vec3(0.55, 0.54, 0.37));
+      }
+      // the door of a ground-floor cell (-1: none) for a style (0 old city, 1 modern, 2 futuristic,
+      // 3 victorian): an entrance in the middle of one facade in five (a house has several),
+      // a garage door at one end of a few; victorian terraces a door every twelve bays
+      float doorKind(vec2 cell, float cols, float style) {
+        // no doors on piers, columns and short walls: a facade of three bays and six metres at least
+        if (cell.y > 0.5 || cols < 3.0 || cols * vWin.z < 6.0) return -1.0;
+        float hf = seeded(vColor + vNormal * 0.37, 8.1), hg = seeded(vColor + vNormal * 0.37, 9.7);
+        float hk = seeded(vColor, 23.3);
+        if (style > 2.5) return mod(cell.x + floor(seeded(vColor, 0.0) * 7.0), 12.0) == 0.0 ? (hk < 0.75 ? OP_DOOR_VIC : OP_DOOR_DOUBLE) : -1.0;
+        if (style > 1.5) return hf < 0.25 && cell.x == floor(cols * 0.5) ? OP_DOOR_REVOLVING : -1.0;
+        if (cols >= 3.0 && cell.x == 0.0 && hg < 0.07 && vStyle.z < 14.0) return OP_GARAGE;
+        if (hf > 0.2 || cell.x != floor(cols * 0.5)) return -1.0;
+        if (style < 0.5) {
+          // small houses plank doors, town houses double doors, now and then a carved portal
+          if (vStyle.z < 8.0) return hk < 0.6 ? OP_DOOR_PLANK : OP_DOOR_WOOD;
+          return hk < 0.4 ? OP_DOOR_DOUBLE : hk < 0.8 ? OP_DOOR_WOOD : hk < 0.9 ? OP_DOOR_PLANK : OP_DOOR_PORTAL;
+        }
+        return modType() == 2.0 && hk < 0.4 ? OP_DOOR_STEEL : OP_DOOR_GLASS;
+      }
+      // the ground under the middle of column col, in rows from the window grid's foot (the grid
+      // starts a floor's sill above the ground, and on a slope the ground drops further)
+      float groundRow(float col) { return vFoot.x + (col + 0.5 - vFacade.x) * vFoot.y; }
+      // the door standing on the ground at the foot of column col (-1: none), and how tall it is:
+      // only where it fits under the first floor's windows and the ground is not far below the grid
+      float doorColumn(float col, float style, out float tall) {
+        tall = 0.0;
+        float k = doorKind(vec2(col, 0.0), vWin.x, style);
+        if (k < 0.0) return -1.0;
+        float g = groundRow(col);
+        float room = (1.0 - g) * vWin.w + (vWin.w - vWinSize.y) * 0.5 - 0.3;
+        float want = k == OP_DOOR_PORTAL || k == OP_DOOR_REVOLVING ? 3.0 : k == OP_DOOR_VIC ? 2.9 : k == OP_DOOR_DOUBLE ? 2.8 : k == OP_GARAGE ? 2.3 : 2.5;
+        tall = min(room, want);
+        return g * vWin.w < -2.2 || tall < 1.9 ? -1.0 : k;
+      }
+      // a ground-floor cell taken by a door (no window there, lit or not)
+      bool doorIn(vec2 cell, float style) { float tall; return cell.y < 0.5 && doorColumn(cell.x, style, tall) >= 0.0; }
+      // a door picture of height tall (at most) at q: metres from the column's middle and up from the ground
+      vec3 doorPicture(float k, vec2 q, float colW, float tall) {
+        float a = openingAspect(k);
+        float wide = min(tall * a, colW * 0.92);
+        tall = wide / a;
+        return openingAt(k, vec2(q.x / wide + 0.5, (tall - q.y) / tall));
+      }
+      // wooden doors: the leaves painted (one colour a facade), the lighter stone or white surround in
+      // the trim's; glass, garage and steel doors grey as drawn
+      vec3 doorColour(float k, float lum, vec3 trim) {
+        float l = toLinear(vec3(lum)).x;
+        bool wooden = k == OP_DOOR_WOOD || k == OP_DOOR_PORTAL || k == OP_DOOR_PLANK || k == OP_DOOR_DOUBLE || k == OP_DOOR_VIC;
+        if (!wooden) return vec3(l * 1.1);
+        float hd = seeded(vColor + vNormal * 0.37, 12.9);
+        vec3 paint = toLinear(hd < 0.2 ? vec3(0.2, 0.3, 0.22) : hd < 0.4 ? vec3(0.38, 0.15, 0.13) : hd < 0.6 ? vec3(0.2, 0.27, 0.36) : hd < 0.8 ? vec3(0.42, 0.33, 0.24) : vec3(0.16, 0.16, 0.17));
+        float wood = 1.0 - smoothstep(0.5, 0.62, lum);
+        return mix(trim * l / 0.55, paint * l / 0.2, wood);
       }
       // 4×4 ordered dither: screen-door transparency without sorting
       float bayer(vec2 p) {
@@ -496,7 +681,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               }
               albedo = toLinear(tone) * (1.0 + (hb2 - 0.5) * 2.0 * skinRoofRange);
               // slate: courses along the slope, faint, fading out with distance
-              if (aerial < 1.0) {
+              if (aerial < 1.0 && uTexOn < 0.5) {
                 float rows = step(0.44, abs(fract(vWorld.y / 0.32) - 0.5));
                 albedo *= 1.0 - 0.07 * rows * (1.0 - smoothstep(0.02, 0.06, fwidth(vWorld.y))) * (1.0 - aerial);
               }
@@ -528,24 +713,15 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                 }
               }
             } else if (skin > 2.5) {
-              // victorian: five facade families; joints are large and faint, and fade out
-              // before they get finer than a few pixels, so nothing shimmers at a distance
+              // victorian: five facade families; the rusticated grooves fade out before they
+              // get finer than a few pixels, so nothing shimmers at a distance
               float px = max(fwidth(wallM.x), fwidth(wallM.y));
-              float brickDetail = (1.0 - smoothstep(0.012, 0.035, px)) * (1.0 - aerial);
               float stoneDetail = (1.0 - smoothstep(0.03, 0.09, px)) * (1.0 - aerial);
               vec3 stucco = vicStucco(hb2);
               if (fam < 0.35) albedo = stucco;
-              else if (fam < 0.6 || (fam >= 0.9 && wallM.y >= floorM)) {
-                albedo = vicBrick(hb2);
-                if (brickDetail > 0.0) {
-                  vec2 cellB = floor(vec2(wallM.x / 0.5 + mod(floor(wallM.y / 0.2), 2.0) * 0.5, wallM.y / 0.2));
-                  float brickTone = 1.0 + 0.06 * (seeded(vec3(cellB, hb), 1.3) - 0.5) * brickDetail;
-                  albedo *= brickTone * (1.0 - 0.08 * joints(wallM, vec2(0.5, 0.2), vec2(0.04, 0.08)) * brickDetail);
-                }
-              } else if (fam < 0.7) {
-                albedo = vicStone(hb2);
-                if (stoneDetail > 0.0) albedo *= 1.0 - 0.05 * joints(wallM, vec2(1.2, 0.6), vec2(0.015, 0.03)) * stoneDetail;
-              }
+              // brick and stone get their grain from the material textures (below)
+              else if (fam < 0.6 || (fam >= 0.9 && wallM.y >= floorM)) albedo = vicBrick(hb2);
+              else if (fam < 0.7) albedo = vicStone(hb2);
               else if (fam < 0.9) albedo = vicPaint(hb2);
               // brick body over a stucco ground floor with rusticated grooves
               else albedo = stucco * (1.0 - 0.06 * step(0.46, abs(fract(wallM.y / 0.45) - 0.5)) * stoneDetail);
@@ -583,6 +759,51 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               albedo = mix(albedo, trim, step(abs(fy - 1.0) * vWin.w, 0.08) * detail);
             }
           }
+        }
+        // ---- materials: brick, plaster, stone, corrugated steel or concrete panels on the walls,
+        // bitumen on flat roofs and barrel tiles on pitched ones, one per building from its seed and
+        // style (slate on the victorian roofs); glass towers paint their own below. Mipmaps average a texture to
+        // the house's tone far away, so it only stops where nothing of it shows any more.
+        if (aerial < 0.98 && fogAmt < 0.9 && !(skin > 1.5 && skin < 2.5)) {
+          vec3 nn = normalize(vNormal);
+          float hm = seeded(vColor, 101.3);
+          float m = 1.0;
+          vec2 at = vec2(wallM.x, -wallM.y);
+          if (roofFace) {
+            if (nn.y > 0.97) { m = 4.0; at = vWorld.xz; }
+            else {
+              // tiles (slate on the victorian houses) in rows along the eaves, down the slope
+              vec2 down = normalize(nn.xz);
+              m = skin > 2.5 ? 7.0 : 5.0;
+              at = vec2(dot(vWorld.xz, vec2(-down.y, down.x)), dot(vWorld.xz, down) / max(nn.y, 0.35));
+            }
+          } else if (skin > 2.5) {
+            m = wallM.y < 0.6 ? 2.0 : fam < 0.35 ? 1.0 : (fam < 0.6 || (fam >= 0.9 && wallM.y >= floorM)) ? 0.0 : fam < 0.7 ? 2.0 : 1.0;
+          } else {
+            // windowless low walls are sheds and garages
+            if (vWin.x < 0.5 && vStyle.z < 8.0) m = hm < 0.4 ? 3.0 : hm < 0.7 ? 6.0 : 0.0;
+            else if (skin > 0.5) {
+              float type = modType();
+              m = type == 0.0 ? (hm < 0.6 ? 1.0 : hm < 0.85 ? 6.0 : 0.0)
+                : type == 1.0 ? (hm < 0.7 ? 6.0 : 2.0)
+                : type == 2.0 ? (hm < 0.5 ? 6.0 : vStyle.z < 8.0 && hm < 0.8 ? 3.0 : 1.0)
+                : type == 3.0 ? (hm < 0.7 ? 1.0 : 2.0)
+                : (hm < 0.6 ? 2.0 : 6.0);
+            } else {
+              float arch = cityArch();
+              m = arch == 1.0 ? (hm < 0.7 ? 1.0 : 2.0)
+                : arch == 2.0 ? (hm < 0.85 ? 1.0 : 2.0)
+                : arch == 3.0 ? (hm < 0.6 ? 1.0 : hm < 0.8 ? 6.0 : 0.0)
+                : arch == 4.0 ? (hm < 0.45 ? 1.0 : hm < 0.75 ? 0.0 : 2.0)
+                : 1.0;
+            }
+            // brick, stone and concrete show their own colour through most of the house's tone
+            float hc = seeded(vColor, 103.7);
+            if (m == 0.0) albedo = mix(albedo, toLinear(hc < 0.5 ? vec3(0.55, 0.33, 0.26) : hc < 0.75 ? vec3(0.62, 0.45, 0.33) : vec3(0.5, 0.48, 0.45)), 0.75);
+            else if (m == 2.0) albedo = mix(albedo, toLinear(vec3(0.74, 0.7, 0.63)), 0.6);
+            else if (m == 6.0) albedo = mix(albedo, toLinear(vec3(0.64, 0.63, 0.6)), 0.6);
+          }
+          if (m >= 0.0) albedo *= mix(materialShade(m, at), 1.0, max(aerial, fogAmt));
         }
         if (vWin.x > 0.5) {
           vec2 uv = vFacade.xy;
@@ -622,21 +843,38 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               vec2 aa = max(fwidth(uv) * cellM, vec2(1e-4)) * 0.75;
               float f = box(p, vWinSize * 0.5, aa);
               float g = box(p, vWinSize * 0.46, aa);
+              vec3 framePaint = frame;
               if (skin > 2.5) {
                 // victorian: taller, narrower sash windows in white or cream surrounds,
                 // a lintel above and a sill below, string courses on some houses, doors below
                 vec2 ws = vWinSize * vec2(0.8, 1.06);
                 f = box(p, ws * 0.5 + 0.04, aa);
                 g = box(p, ws * 0.46, aa);
-                float surround = box(p, ws * 0.5 + vec2(0.12, 0.12), aa);
-                float lintel = box(p - vec2(0.0, ws.y * 0.5 + 0.13), vec2(ws.x * 0.5 + 0.18, 0.08), aa);
-                float sill = box(p - vec2(0.0, -ws.y * 0.5 - 0.12), vec2(ws.x * 0.5 + 0.16, 0.05), aa);
-                albedo = mix(albedo, skinTrim, max(surround, max(lintel, sill)));
+                float doorTall;
+                float keep = uTexOn > 0.5 && uv.y < 1.0 && doorColumn(floor(uv.x), 3.0, doorTall) >= 0.0 ? 0.0 : 1.0;
+                // drawn surround, lintel and sill (the pictures bring their own)
+                if (uTexOn < 0.5) {
+                  float surround = box(p, ws * 0.5 + vec2(0.12, 0.12), aa);
+                  float lintel = box(p - vec2(0.0, ws.y * 0.5 + 0.13), vec2(ws.x * 0.5 + 0.18, 0.08), aa);
+                  float sill = box(p - vec2(0.0, -ws.y * 0.5 - 0.12), vec2(ws.x * 0.5 + 0.16, 0.05), aa);
+                  albedo = mix(albedo, skinTrim, max(surround, max(lintel, sill)));
+                }
                 if (hb2 < skinOpt.z && fract(uv.y) < 0.05) albedo = skinTrim * 0.96;
-                float barDetail = 1.0 - smoothstep(0.012, 0.03, max(fwidth(p.x), fwidth(p.y)));
-                float bars = max(step(abs(p.x), 0.03), step(abs(p.y + ws.y * 0.06), 0.035)) * barDetail;
-                glass = mix(glass, frame, bars);
-                if (floor(uv.y) == 0.0 && mod(floor(uv.x) + floor(hb * 7.0), 5.0) == 0.0) {
+                if (uTexOn > 0.5) {
+                  // the window picture, its sashes in the frame colour; the doors are pictures
+                  // standing on the ground (below)
+                  float k = vicPicture();
+                  vec4 fit = fitOpening(k, ws * 0.46, vec2(0.0), cellM);
+                  vec3 pic = openingGlass(k, p - fit.zw, fit.xy);
+                  g = pic.g; f = pic.b;
+                  framePaint *= toLinear(vec3(pic.r)).x / 0.6;
+                  if (keep < 0.5) { f = 0.0; g = 0.0; }
+                } else {
+                  float barDetail = 1.0 - smoothstep(0.012, 0.03, max(fwidth(p.x), fwidth(p.y)));
+                  float bars = max(step(abs(p.x), 0.03), step(abs(p.y + ws.y * 0.06), 0.035)) * barDetail;
+                  glass = mix(glass, frame, bars);
+                }
+                if (uTexOn < 0.5 && floor(uv.y) == 0.0 && mod(floor(uv.x) + floor(hb * 7.0), 5.0) == 0.0) {
                   vec2 door = vec2(min(0.6, cellM.x * 0.32), min(1.15, cellM.y * 0.4));
                   float d = box(p - vec2(0.0, -cellM.y * 0.5 + door.y + 0.05), door, aa);
                   float frameD = box(p - vec2(0.0, -cellM.y * 0.5 + door.y + 0.05), door + 0.1, aa);
@@ -649,10 +887,22 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                 if (hb3 < skinOpt.y && fract(uv.y) < 0.035) albedo = slot(16, hb);
                 f = box(p, vWinSize * 0.47, aa);
               } else if (useMod) {
+                float k = uTexOn > 0.5 ? modPicture(mwAvg, floor(uv)) : -1.0;
+                if (k >= 0.0 && k != OP_RIBBON) {
+                  vec4 fit = fitOpening(k, mwAvg.size, mwAvg.off, cellM);
+                  mwAvg.size = fit.xy; mwAvg.off = fit.zw;
+                }
                 vec2 q = p - mwAvg.off;
                 g = box(q, mwAvg.size, aa) * mwAvg.open;
                 f = mwAvg.kind == 0.0 ? box(q, mwAvg.size + 0.04, aa) * mwAvg.open : 0.0;
-                if (mwAvg.kind == 2.0) {
+                if (k >= 0.0) {
+                  // a ribbon repeats along the wall, across the bays
+                  vec3 pic = (k == OP_RIBBON ? openingRepeat(k, q, mwAvg.size, wallM.x) : openingGlass(k, q, mwAvg.size)) * mwAvg.open;
+                  g = pic.g; f = pic.b;
+                  framePaint *= toLinear(vec3(pic.r)).x / 0.6;
+                }
+                if (k >= 0.0) {
+                } else if (mwAvg.kind == 2.0) {
                   vec3 recess = albedo * 0.3;
                   float slab = step(q.y, -mwAvg.size.y + 0.1);
                   float rail = step(abs(q.y + mwAvg.size.y - 1.0), 0.035);
@@ -661,7 +911,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                   glass *= 0.62;
                 }
                 float hbal = seeded(vColor, 71.1);
-                if (modType() == 0.0 && hbal < 0.1 && floor(uv.y) > 0.0 && mwAvg.kind == 0.0 && mwAvg.open > 0.5
+                if (k < 0.0 && modType() == 0.0 && hbal < 0.1 && floor(uv.y) > 0.0 && mwAvg.kind == 0.0 && mwAvg.open > 0.5
                     && abs(floor(uv.x) - (vWin.x - 1.0) * 0.5) < 0.6) {
                   vec2 bal = vec2(mwAvg.size.x + 0.35, 0.07);
                   float plate = box(q - vec2(0.0, -mwAvg.size.y - 0.05), bal, aa);
@@ -670,6 +920,19 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                   albedo = mix(albedo, frame, max(plate, min(1.0, railing)));
                   glass = mix(glass, frame, min(1.0, railing));
                 }
+              } else if (useCity && uTexOn > 0.5) {
+                // the window pictures, their frames in the house's frame colour (dark on a few
+                // framed ones), the shutters in its shutter colour
+                float k = cityPicture(cwAvg, floor(uv));
+                vec4 fit = fitOpening(k, cwAvg.size, cwAvg.off, cellM);
+                cwAvg.size = fit.xy; cwAvg.off = fit.zw;
+                vec2 q = p - cwAvg.off;
+                vec3 pic = openingGlass(k, q, cwAvg.size) * cwAvg.open;
+                g = pic.g; f = pic.b;
+                float hk = seeded(vColor, 23.3);
+                if (cwAvg.kind == 2.0 && hk < 0.12) framePaint = albedo * 0.55;
+                if (k == OP_PT_SHUTTERS || k == OP_OLD_SHUTTERS) framePaint = mix(framePaint, leafTone(hk), step(cwAvg.size.x * 1.08, abs(q.x)) * step(abs(q.y), cwAvg.size.y * 1.02));
+                framePaint *= toLinear(vec3(pic.r)).x / 0.6;
               } else if (useCity) {
                 vec2 q = p - cwAvg.off;
                 g = box(q, cwAvg.size, aa) * cwAvg.open;
@@ -677,12 +940,12 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                 float hk = seeded(vColor, 23.3);
                 if (kind == 2.0) {
                   f = box(q, cwAvg.size + 0.11, aa) * cwAvg.open;
-                  if (hk < 0.12) frame = albedo * 0.55;
+                  if (hk < 0.12) framePaint = albedo * 0.55;
                 } else {
                   f = box(q, cwAvg.size + 0.045, aa) * cwAvg.open;
                 }
                 if (kind == 3.0) {
-                  vec3 leaf = toLinear(hk < 0.075 ? vec3(0.37, 0.48, 0.35) : hk < 0.15 ? vec3(0.31, 0.42, 0.49) : hk < 0.22 ? vec3(0.48, 0.34, 0.25) : vec3(0.55, 0.54, 0.37));
+                  vec3 leaf = leafTone(hk);
                   float sw = cwAvg.size.x * 0.55;
                   float leaves = box(vec2(abs(q.x) - (cwAvg.size.x + 0.06 + sw), q.y), vec2(sw, cwAvg.size.y + 0.04), aa) * cwAvg.open;
                   albedo = mix(albedo, leaf, leaves);
@@ -690,6 +953,14 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                 if (kind == 4.0 && floor(uv.y) > 0.0) {
                   float rail = step(abs(q.y + cwAvg.size.y - 0.95), 0.035) + step(abs(q.y + cwAvg.size.y - 0.08), 0.03);
                   glass = mix(glass, toLinear(vec3(0.16, 0.17, 0.18)), min(1.0, rail));
+                }
+              }
+              // a door at the foot of the column takes the ground-floor cell instead of its window
+              // (drawn below, on the ground)
+              if (uTexOn > 0.5 && (useCity || useMod) && uv.y < 1.0) {
+                float tall;
+                if (doorColumn(floor(uv.x), useCity ? 0.0 : 1.0, tall) >= 0.0) {
+                  f = 0.0; g = 0.0;
                 }
               }
               // glass hit box must match what this skin actually drew (offset + size)
@@ -717,7 +988,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                 flame = mix(flame, vec3(2.1, 1.4, 0.35), smoothstep(0.55, 1.0, fireHeat * (1.1 - fract(uv.y))));
                 pane = mix(pane, flame, fireHeat);
               }
-              vec3 sharp = mix(mix(albedo, frame, f), pane, g);
+              vec3 sharp = mix(mix(albedo, framePaint, f), pane, g);
               vec3 fireAvg = mix(glass, vec3(1.5, 0.45, 0.06), fireHeat);
               vec3 average = albedo * (1.0 - fa) + frame * (fa - ga) + fireAvg * ga;
               albedo = mix(sharp, average, far);
@@ -740,6 +1011,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
             albedo = hb2 < 0.62
               ? toLinear(vec3(0.92, 0.94, 0.93)) * (0.98 + 0.05 * hb3)
               : pickRoof(hb) * (1.0 + (hb2 - 0.5) * 2.0 * skinRoofRange);
+            // concrete panels on the flat roofs, metal panels on the sloped ones
+            if (far < 0.98) albedo *= mix(materialShade(normalize(vNormal).y > 0.97 ? 6.0 : 8.0, vWorld.xz), 1.0, far);
           } else if (far > 0.55) {
             // mid/far towers: two-tone stripe only (no lattice/fins/diagrid)
             float band = step(0.38, fy);
@@ -756,6 +1029,12 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               steel = toLinear(vec3(0.92, 0.88, 0.8));
               env_tint = vec3(1.08, 1.02, 0.94);
             }
+            if (uTexOn > 0.5) {
+              // the curtain wall picture, one floor high, repeating along the wall
+              vec3 pic = openingAt(OP_FUT_CURTAIN, vec2(fract(wallM.x / (floorH * openingAspect(OP_FUT_CURTAIN))), 1.0 - fy));
+              lines = 1.0 - pic.g;
+              steel *= toLinear(vec3(pic.r)).x / 0.45;
+            }
             albedo = mix(pane, steel, lines);
             mirror = 0.42 * (1.0 - lines);
             futureLit = cool * step(0.8, hb) * (1.0 - lines) * 0.5;
@@ -764,15 +1043,32 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
             float split = 0.32 + hb2 * 0.14;
             float band = step(split, fy);
             float mull = step(0.46, abs(fract(wallM.x / 1.4) - 0.5)) * band;
+            if (uTexOn > 0.5) {
+              // the ribbon window picture over the band, repeating along the wall
+              vec4 pb = openingPane(OP_RIBBON);
+              float tall = (1.0 - split) * floorH / (pb.w - pb.y);
+              vec3 pic = openingAt(OP_RIBBON, vec2(fract(wallM.x / (tall * openingAspect(OP_RIBBON))), pb.y + (1.0 - fy) / (1.0 - split) * (pb.w - pb.y)));
+              mull = band * (1.0 - pic.g);
+              steel *= mix(1.0, toLinear(vec3(pic.r)).x / 0.45, band);
+            }
             albedo = mix(mix(steel, pane, band), steel * 0.92, mull);
+            // metal panels on the steel
+            albedo *= mix(materialShade(8.0, vec2(wallM.x, -wallM.y)), 1.0, band * (1.0 - mull));
             mirror = band * (1.0 - mull) * 0.32;
             futureLit = cool * step(0.78, hb3) * band * 0.45;
           } else {
             // white fins / modules
             float fin = step(0.32, abs(fract(wallM.x / (0.95 + hb2 * 0.5)) - 0.5));
             float win = step(0.36, fy) * step(fy, 0.84) * (1.0 - fin);
+            if (uTexOn > 0.5) {
+              // the slots between the fins glazed with the curtain wall picture (its mullions and transoms)
+              float pitch = 0.95 + hb2 * 0.5;
+              vec4 pb = openingPane(OP_FUT_CURTAIN);
+              vec3 pic = openingAt(OP_FUT_CURTAIN, vec2(pb.x + (fract(wallM.x / pitch) - 0.18) / 0.64 * (pb.z - pb.x), pb.y + (0.84 - fy) / 0.48 * (pb.w - pb.y)));
+              win *= pic.g;
+            }
             vec3 white = toLinear(vec3(0.97, 0.98, 0.96));
-            albedo = mix(white, pane, win);
+            albedo = mix(white * materialShade(8.0, vec2(wallM.x, -wallM.y)), pane, win);
             mirror = win * 0.28;
             futureLit = cool * step(0.55, hb) * win * 0.4;
           }
@@ -814,6 +1110,27 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
             }
           }
           mirror *= (1.0 - broken) * (1.0 - fogAmt * 0.85);
+        }
+        // ---- doors: each stands on the ground under its column, which may lie below the window
+        // grid's foot (on a slope well below), so this is outside the grid's own rows
+        if (uTexOn > 0.5 && vWin.x > 0.5 && !roofFace && vFacade.y < 1.2 && vFacade.x >= 0.0 && vFacade.x < vWin.x
+            && max(fwidth(vFacade.x), fwidth(vFacade.y)) < 0.3 && fogAmt < 0.9) {
+          bool city = skin < 0.5;
+          float style = skin < 0.5 ? 0.0 : skin < 1.5 ? 1.0 : skin < 2.5 ? 2.0 : 3.0;
+          float col = floor(vFacade.x);
+          float tall;
+          float dk = doorColumn(col, style, tall);
+          if (dk >= 0.0) {
+            vec2 q = vec2((fract(vFacade.x) - 0.5) * vWin.z, (vFacade.y - groundRow(col)) * vWin.w);
+            vec3 d = doorPicture(dk, q, vWin.z, tall);
+            // the same glass as the house's windows (and on the glass towers their pane, mirroring the sky)
+            float hg = seeded(vColor, 13.3);
+            vec3 doorGlass = city ? toLinear(hg < 0.3 ? uGlass0 : hg < 0.6 ? uGlass1 : hg < 0.8 ? uGlass3 : uGlass2) * 0.85
+              : style < 1.5 ? modGlass(hg) * 0.9 : style < 2.5 ? slot(4, hb2) * 0.88 : skinGlass * 0.85;
+            vec3 trim = city ? toLinear(uFrame) : skinTrim;
+            albedo = mix(albedo, mix(doorColour(dk, d.r, trim), doorGlass, d.g), d.b * (1.0 - aerial));
+            mirror *= 1.0 - d.b * (1.0 - d.g);
+          }
         }
         vec3 n = normalize(vNormal);
         // soot over burning / burned windows, flames licking out of the burning ones
@@ -864,10 +1181,27 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                   CityWin cw = cityWindow(cell, vWin.zw, vWinSize, vWin.x);
                   g = box(p - cw.off, cw.size, aa) * cw.open;
                   full = 4.0 * cw.size.x * cw.size.y / (vWin.z * vWin.w) * cw.share;
+                  // the pictures' own panes light up (not their bars), doors stay dark
+                  if (uTexOn > 0.5) {
+                    float k = cityPicture(cw, cell);
+                    vec4 fit = fitOpening(k, cw.size, cw.off, vWin.zw);
+                    g = doorIn(cell, 0.0) ? 0.0 : openingGlass(k, p - fit.zw, fit.xy).g * cw.open;
+                  }
                 } else if (skin < 1.5) {
                   ModWin mw = modernWindow(cell, vWin.zw, vWinSize, vWin.x);
                   g = box(p - mw.off, mw.size, aa) * mw.open * (mw.kind == 2.0 ? 0.0 : 1.0);
                   full = 4.0 * mw.size.x * mw.size.y / (vWin.z * vWin.w) * mw.share;
+                  float k = uTexOn > 0.5 ? modPicture(mw, cell) : -1.0;
+                  if (k == OP_RIBBON) g = openingRepeat(k, p - mw.off, mw.size, vFacade.x * vWin.z).g * mw.open;
+                  else if (k >= 0.0) {
+                    vec4 fit = fitOpening(k, mw.size, mw.off, vWin.zw);
+                    g = openingGlass(k, p - fit.zw, fit.xy).g * mw.open;
+                  }
+                  if (uTexOn > 0.5 && doorIn(cell, 1.0)) g = 0.0;
+                } else if (skin > 2.5 && uTexOn > 0.5) {
+                  float k = vicPicture();
+                  vec4 fit = fitOpening(k, vWinSize * vec2(0.8, 1.06) * 0.46, vec2(0.0), vWin.zw);
+                  g = doorIn(cell, 3.0) ? 0.0 : openingGlass(k, p - fit.zw, fit.xy).g;
                 }
                 share = mix(g, full, farN);
               }
