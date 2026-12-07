@@ -442,3 +442,25 @@ test('chase zoom pulls back at Vorkuta so the car stays in front of the camera',
   assert.equal(zoomForDistance(15), mid);
   assert.ok(mid - vorkuta > 0.8 && mid - vorkuta < 1.3);
 });
+test('collisions rebuilt over several steps keep the old walls until the new set is whole',()=>{
+  const meters=111319.49;
+  const box=(x:number):[number,number][][]=>[[[x/meters,-5/meters],[(x+4)/meters,-5/meters],[(x+4)/meters,5/meters],[x/meters,5/meters],[x/meters,-5/meters]]];
+  const old=new BuildingCollisions();
+  old.update([0,0],[box(-40)]);
+  const fresh=Array.from({length:25},(_,i)=>box(10+i*8));
+  const steps=old.updateSteps([0,0],fresh,4);
+  let yielded=0;
+  for(let r=steps.next();!r.done;r=steps.next()){
+    yielded++;
+    assert.equal(old.blocked([-45/meters,0],[-30/meters,0],Math.PI/2),true,'the old wall holds mid-rebuild');
+    assert.equal(old.blocked([5/meters,0],[13/meters,0],Math.PI/2),false,'the new one is not there yet');
+  }
+  assert.ok(yielded>=5,'the work was spread over steps');
+  const direct=new BuildingCollisions();
+  direct.update([0,0],fresh);
+  for(let x=-50;x<230;x+=3){
+    const from:[number,number]=[x/meters,0],to:[number,number]=[(x+3)/meters,0];
+    assert.equal(old.blocked(from,to,Math.PI/2),direct.blocked(from,to,Math.PI/2),`same walls at ${x} m`);
+  }
+  assert.equal(old.blocked([-45/meters,0],[-30/meters,0],Math.PI/2),false,'the old wall is gone after the swap');
+});

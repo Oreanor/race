@@ -83,6 +83,29 @@ function flatSolid(rings: Polygon): BuildingSolid {
 const CELL = 20;
 const cellKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
 
+function solidsOf(buildings: BuildingSolid[] | Polygon[]): BuildingSolid[] {
+  return buildings.length && buildings[0] != null && 'roof' in (buildings[0] as BuildingSolid)
+    ? buildings as BuildingSolid[]
+    : (buildings as Polygon[]).map(flatSolid);
+}
+
+/** The polygons by the CELL-metre cells their bounds touch. */
+function gridOf(polygons: CollisionPolygon[]) {
+  const grid = new Map<number, CollisionPolygon[]>();
+  for (const polygon of polygons) {
+    const [x0, y0, x1, y1] = polygon.bounds;
+    if (!Number.isFinite(x0 + y0 + x1 + y1)) continue;
+    for (let cx = Math.floor(x0 / CELL); cx <= Math.floor(x1 / CELL); cx++) {
+      for (let cy = Math.floor(y0 / CELL); cy <= Math.floor(y1 / CELL); cy++) {
+        const key = cellKey(cx, cy);
+        const list = grid.get(key);
+        if (list) list.push(polygon); else grid.set(key, [polygon]);
+      }
+    }
+  }
+  return grid;
+}
+
 export class BuildingCollisions {
   origin: Position = [0, 0];
   polygons: CollisionPolygon[] = [];
@@ -139,46 +162,52 @@ export class BuildingCollisions {
   update(origin: Position, buildings: BuildingSolid[] | Polygon[]) {
     this.origin = [...origin];
     this.cos = Math.cos(this.origin[1] * Math.PI / 180);
-    const solids: BuildingSolid[] = buildings.length && buildings[0] != null && 'roof' in (buildings[0] as BuildingSolid)
-      ? buildings as BuildingSolid[]
-      : (buildings as Polygon[]).map(flatSolid);
-    this.polygons = solids.map((building) => {
-      const localRings = building.rings.map(ring => ring.map(point => this.local(point)));
-      const outer = localRings[0];
-      const roof: RoofProfile = building.roof.half > 0 && building.roof.ridgeA && building.roof.ridgeB
-        ? {
-          eaves: building.roof.eaves,
-          peak: building.roof.peak,
-          half: building.roof.half,
-          ridgeA: this.localXZ(building.roof.ridgeA),
-          ridgeB: this.localXZ(building.roof.ridgeB),
-        }
-        : { eaves: building.roof.eaves, peak: building.roof.peak, half: 0, ridgeA: null, ridgeB: null };
-      return {
-        rings: localRings,
-        bounds: [
-          Math.min(...outer.map(point => point[0])),
-          Math.min(...outer.map(point => point[1])),
-          Math.max(...outer.map(point => point[0])),
-          Math.max(...outer.map(point => point[1])),
-        ],
-        crest: building.crest,
-        roof,
-        base: building.base ?? 0,
-      };
-    });
-    this.grid.clear();
-    for (const polygon of this.polygons) {
-      const [x0, y0, x1, y1] = polygon.bounds;
-      if (!Number.isFinite(x0 + y0 + x1 + y1)) continue;
-      for (let cx = Math.floor(x0 / CELL); cx <= Math.floor(x1 / CELL); cx++) {
-        for (let cy = Math.floor(y0 / CELL); cy <= Math.floor(y1 / CELL); cy++) {
-          const key = cellKey(cx, cy);
-          const list = this.grid.get(key);
-          if (list) list.push(polygon); else this.grid.set(key, [polygon]);
-        }
-      }
+    this.polygons = solidsOf(buildings).map((building) => this.toPolygon(building));
+    this.grid = gridOf(this.polygons);
+  }
+
+  /**
+   * update() spread over frames, `perStep` buildings a step: a few hundred metres of an old
+   * town in one go was a hitch every ~90 m of driving. The walls in force stay as they are
+   * until the new set is whole, then it takes over at once.
+   */
+  *updateSteps(origin: Position, buildings: BuildingSolid[] | Polygon[], perStep = 200): Generator<null, void> {
+    const staged = new BuildingCollisions();
+    staged.origin = [...origin];
+    staged.cos = Math.cos(staged.origin[1] * Math.PI / 180);
+    const solids = solidsOf(buildings);
+    const polygons: CollisionPolygon[] = [];
+    for (let i = 0; i < solids.length; i++) {
+      polygons.push(staged.toPolygon(solids[i]));
+      if ((i + 1) % perStep === 0 && i + 1 < solids.length) yield null;
     }
+    const grid = gridOf(polygons);
+    this.origin = staged.origin;
+    this.cos = staged.cos;
+    this.polygons = polygons;
+    this.grid = grid;
+  }
+
+  private toPolygon(building: BuildingSolid): CollisionPolygon {
+    const localRings = building.rings.map(ring => ring.map(point => this.local(point)));
+    const outer = localRings[0] ?? [];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of outer) {
+      if (x < x0) x0 = x;
+      if (y < y0) y0 = y;
+      if (x > x1) x1 = x;
+      if (y > y1) y1 = y;
+    }
+    const roof: RoofProfile = building.roof.half > 0 && building.roof.ridgeA && building.roof.ridgeB
+      ? {
+        eaves: building.roof.eaves,
+        peak: building.roof.peak,
+        half: building.roof.half,
+        ridgeA: this.localXZ(building.roof.ridgeA),
+        ridgeB: this.localXZ(building.roof.ridgeB),
+      }
+      : { eaves: building.roof.eaves, peak: building.roof.peak, half: 0, ridgeA: null, ridgeB: null };
+    return { rings: localRings, bounds: [x0, y0, x1, y1], crest: building.crest, roof, base: building.base ?? 0 };
   }
 
   /** Highest roof within the contact patch and below the given altitude. */

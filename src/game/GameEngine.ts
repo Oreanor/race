@@ -2102,7 +2102,12 @@ export class GameEngine {
   private *collectWorldThree(refreshTiles: boolean): Generator<null, void> {
     const world = this.map.world;
     if (refreshTiles) this.tilesIngested = true;
-    this.collisions.update(this.vehicle.position, world.buildingsNear(this.vehicle.position, 260, this.map.exaggeration));
+    // a few hundred houses: read in one step, turned into walls over the next ones (the
+    // old walls hold meanwhile), within the frame budget of pumpWorld
+    const at: [number, number] = [this.vehicle.position[0], this.vehicle.position[1]];
+    const solids = world.buildingsNear(at, 260, this.map.exaggeration);
+    yield null;
+    yield* this.collisions.updateSteps(at, solids);
     yield null;
     const center = this.map.getCenter();
     const focus: [number, number] = this.driving ? this.vehicle.position : [center.lng, center.lat];

@@ -250,7 +250,13 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
   }
   // Stable geometry ordering also makes ambiguous same-layer crossings stable
   // when neighbouring tiles assign different local feature indexes.
-  const routeKey = (r: Route) => r.way.source ?? r.pts.map(p => p.join(',')).sort().join(';');
+  // the key once per route, not twice per comparison (a geometry key joins every point)
+  const keys = new Map<Route, string>();
+  const routeKey = (r: Route) => {
+    let key = keys.get(r);
+    if (key == null) keys.set(r, key = r.way.source ?? r.pts.map(p => p.join(',')).sort().join(';'));
+    return key;
+  };
   routes.sort((a, b) => a.way.level - b.way.level || routeKey(a).localeCompare(routeKey(b)) || a.id - b.id);
   const rank = new Map(routes.map((r, i) => [r, i]));
   connectEnds(routes, at.toMerc);
