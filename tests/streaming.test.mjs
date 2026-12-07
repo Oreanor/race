@@ -53,7 +53,7 @@ const { Rockets } = await import('../src/rendering/mech/Rockets.ts');
 const { Fighter, FIGHTER_CEILING, FIGHTER_ID, FIGHTER_ROLL_AXIS, TAKEOFF_SPEED, fighterCameraPitch } = await import('../src/game/Fighter.ts');
 const { LIZARD_BODY_LENGTH, LIZARD_ID, LIZARD_SCALE, LIZARD_SPEED, Spider, SPIDER_ID } = await import('../src/game/Spider.ts');
 const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_MOTION, saucerHullClearance, saucerSpawnAltitude } = await import('../src/game/Saucer.ts');
-const { cars, dealershipCars, GIFT_CARS, ownedVehicles } = await import('../src/config/vehicle.config.ts');
+const { cars, dealershipCars, ownedVehicles } = await import('../src/config/vehicle.config.ts');
 const { mountTimeMachineJets, updateTimeMachineJets } = await import('../src/rendering/vehicleLayer/timeMachineJets.ts');
 const { Hauler, canCable } = await import('../src/game/Hauler.ts');
 const { Battle, battlePlan, BATTLE_UNITS } = await import('../src/game/events/Battle.ts');
@@ -319,7 +319,7 @@ test('the story swarms come mixed and scattered, its bosses alone, and the T-rex
 test('the visitors from the future give their mech and tank, the tank column its tank, and the story its beasts', () => {
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
-  const engine = Object.assign(Object.create(GameEngine.prototype), { garage: new Set(GIFT_CARS), earnedTransport: new Set(), storyWins: 0 });
+  const engine = Object.assign(Object.create(GameEngine.prototype), { garage: new Set(), earnedTransport: new Set(), storyWins: 0 });
   let result;
   const game = {
     map: { setMinimumViewDistance() {} }, playerMaxHp: 1200, playerMoney: 0,
@@ -366,8 +366,8 @@ test('the visitors from the future give their mech and tank, the tank column its
   // service cars and the hauler are stolen off the kerb, never sold
   assert.ok(['09', '16', '18', '19', '20', '10', '03'].every(id => !dealershipCars.some(car => car.id === id)));
   assert.ok(dealershipCars.some(car => car.id === '15'));
-  assert.equal(ownedVehicles([], []).length, cars.length);
-  assert.deepEqual(new Set(ownedVehicles(['15', SAUCER_ID], [...engine.earnedTransport], false)),
+  assert.deepEqual(ownedVehicles([], []), []);
+  assert.deepEqual(new Set(ownedVehicles(['15', SAUCER_ID], [...engine.earnedTransport])),
     new Set(['15', MECH_ID, TANK_ID, BATTLE_TANK_ID, SPIDER_ID, LIZARD_ID, WORM_ID, DINO_ID, DRAGON_ID]));
 });
 
@@ -548,7 +548,7 @@ test('walker snapshots carry wall grips, crouch and mech jets with optional back
 
 test('the dinosaur walks with a trailing tail and aims in all directions with three joints', async () => {
   const car = cars.find(entry => entry.id === DINO_ID);
-  assert.ok(GIFT_CARS.includes(car.id) && BATTLE_UNITS.has(car.id));
+  assert.ok(BATTLE_UNITS.has(car.id));
   const model = buildDinoMech('#3e64a1');
   const rig = new MechRig(model);
   const { head, neck, jaw, tail } = model.dino;
@@ -1960,11 +1960,7 @@ test('the invasion saucer is 100 metres across and raids independently of the pl
   assert.ok(Math.abs(beamStarts[0] - 7.5) <= 0.06);
 });
 
-test('the full vehicle catalogue is gifted to existing and new garages', () => {
-  assert.deepEqual(GIFT_CARS, cars.map(car => car.id));
-  assert.ok(GIFT_CARS.includes(SPIDER_ID));
-  assert.ok(GIFT_CARS.includes(SAUCER_ID));
-  assert.ok(GIFT_CARS.includes(TANK_ID));
+test('the spider can cable', () => {
   assert.ok(canCable(SPIDER_ID));
 });
 
@@ -2022,7 +2018,7 @@ test('Shift+A/D sidesteps with planted feet on both bipeds and wall walkers', ()
 test('the four-legged lizard keeps its takeoff speed and steers in a shorter 12-meter jump', async () => {
   const here = [-8.8, 40.15];
   const car = cars.find(entry => entry.id === LIZARD_ID);
-  assert.ok(GIFT_CARS.includes(LIZARD_ID) && BATTLE_UNITS.has(LIZARD_ID));
+  assert.ok(BATTLE_UNITS.has(LIZARD_ID));
   const preview = await loadCar(car);
   assert.ok(preview.getObjectByName('lizard-spine'));
   const model = buildLizard('#254d83');

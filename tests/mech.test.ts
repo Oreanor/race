@@ -336,11 +336,11 @@ test('planes and tanks are not sold; a fighter bought before that stays in the g
   assert.ok(!isShopCar(FIGHTER_ID) && !isShopCar(BATTLE_TANK_ID));
   assert.ok(!dealershipCars.some((car) => car.id === FIGHTER_ID || car.id === BATTLE_TANK_ID));
   // not earned yet: a bare garage entry is not enough
-  assert.ok(!ownedVehicles([FIGHTER_ID], [], false).includes(FIGHTER_ID));
+  assert.ok(!ownedVehicles([FIGHTER_ID], []).includes(FIGHTER_ID));
   const save = keepFormerShopBuys({ money: 0, fuel: 1, carId: '15', position: [0, 0], heading: 0,
     place: { name: '', country: '', coords: [0, 0] }, garage: ['15', FIGHTER_ID] });
   assert.deepEqual(save.earnedTransport, [FIGHTER_ID]);
-  assert.ok(ownedVehicles(save.garage!, save.earnedTransport!, false).includes(FIGHTER_ID));
+  assert.ok(ownedVehicles(save.garage!, save.earnedTransport!).includes(FIGHTER_ID));
 });
 
 test('the dinosaur setting off at once puts its first feet ahead: the body does not run on over them and sink', () => {

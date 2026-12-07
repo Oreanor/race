@@ -1346,7 +1346,6 @@ export class GameEngine {
       this.playerHealthRatio = health > 0 ? health : 1 / this.playerMaxHp;
       this.coins.collectedPickups = new Map((carry?.collected?.filter((id) => typeof id === 'string') ?? []).map((id) => [id, null] as [string, Position | null]));
       this.collectedFrom = carry?.at?.position ? [...carry.at.position] as Position : null;
-      // Test vehicles join the garage before the player starts driving.
       this.fuel.level = this.fuel.spec.tank * (carry?.fuel ?? 1);
       this.shops.loanDebt = Math.max(0, Math.round(carry?.loan ?? 0));
       this.earnedTransport = new Set((carry?.earnedTransport ?? []).filter(id => !isShopCar(id)));

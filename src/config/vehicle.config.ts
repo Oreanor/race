@@ -126,13 +126,10 @@ export function compareFleet(a: { id: string }, b: { id: string }) {
 }
 
 export const dealershipCars = cars.filter(car => isShopCar(car.id)).sort(compareFleet);
-/** Temporary access to the full fleet while the mission rewards are being tested. */
-export const TEST_GARAGE = true;
-export const GIFT_CARS = TEST_GARAGE ? cars.map(car => car.id) : [];
 
-export function ownedVehicles(saved: readonly string[], earned: readonly string[], testing = TEST_GARAGE) {
+export function ownedVehicles(saved: readonly string[], earned: readonly string[]) {
   const owned = new Set(saved);
-  return cars.filter(car => testing || (isShopCar(car.id) ? owned.has(car.id) : earned.includes(car.id))).map(car => car.id);
+  return cars.filter(car => isShopCar(car.id) ? owned.has(car.id) : earned.includes(car.id)).map(car => car.id);
 }
 
 /**
