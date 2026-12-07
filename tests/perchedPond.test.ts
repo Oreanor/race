@@ -27,3 +27,22 @@ test('a pond up in a garden does not lift the street below it to its level', () 
   assert.ok(ground.driveHeights[j * n + i] < 36, `street at ${ground.driveHeights[j * n + i]}`);
   assert.ok(!Number.isFinite(ground.waterLevel[j * n + i]), 'no water level on the street');
 });
+
+test('a hillside pond preserves the dry slope and carves a shallow bed', () => {
+  const span = 640, grid = 64, n = grid + 1, u = 4096 / span;
+  const dem = new Float32Array(DEM_SIZE * DEM_SIZE);
+  for (let j = 0; j < DEM_SIZE; j++) for (let i = 0; i < DEM_SIZE; i++) {
+    dem[j * DEM_SIZE + i] = (i + 0.5) / DEM_SIZE * span * 0.5;
+  }
+  const pond = [[{ x: 205 * u, y: 285 * u }, { x: 235 * u, y: 285 * u }, { x: 235 * u, y: 315 * u }, { x: 205 * u, y: 315 * u }]];
+  const vt = { layers: { water: layer([{ type: 3, properties: { class: 'lake' }, geometry: pond }]) } };
+  const ground = buildGround(vt as never, span, grid, dem, 1);
+  const j = 30;
+  const uphill = j * n + 24, downhill = j * n + 20, bed = j * n + 23;
+  assert.equal(ground.heights[uphill], 120);
+  assert.equal(ground.heights[downhill], 100);
+  assert.equal(ground.driveHeights[uphill], 120);
+  assert.equal(ground.waterLevel[bed], 102.5);
+  assert.ok(Math.abs(ground.heights[bed] - 100.1) < 1e-4);
+  assert.ok(ground.water.index.length > 0);
+});

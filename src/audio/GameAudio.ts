@@ -1,4 +1,4 @@
-// Game sound is synthesised with Web Audio; the one file is the boss fight's track (public/music).
+// Web Audio mixes synthesised sounds and recorded effects with the game's music.
 // One AudioContext, made on the first key or click (browsers keep audio locked until then).
 // The engine sets the scene once a frame (`frame`); short sounds are one-shot calls.
 
@@ -9,6 +9,8 @@ import { asset } from '@/config/basePath';
 /** the boss track's loudness against the game's own volume, and how long it takes to die away */
 const MUSIC_LEVEL = 0.55;
 const MUSIC_FADE_S = 2;
+const SAMPLES = ['window-break-crash', 'window-break-sfx', 'zap-hiphop-a', 'zap-huntemann', 'big-gun-blast'] as const;
+type Sample = typeof SAMPLES[number];
 
 type Position = [number, number];
 
@@ -113,6 +115,11 @@ export class GameAudio {
    * a few seconds, heard as a rolling barrage rather than a hundred sounds on top of one another */
   private lastBoom = -Infinity;
   private lastLaunch = -Infinity;
+  private lastGlass = -Infinity;
+  private lastGlassSample: Sample | null = null;
+  private sampleBuffers = new Map<Sample, AudioBuffer>();
+  private sampleLoads = new Map<Sample, Promise<AudioBuffer | null>>();
+  private samplePending = new Map<Sample, symbol>();
   private hidden = false;
   /** the track under a boss fight (Overload Protocol), looped; its gain dies away when it stops */
   private music: { element: HTMLAudioElement; gain: GainNode } | null = null;
@@ -188,6 +195,7 @@ export class GameAudio {
     this.noise = this.makeNoise(false);
     this.brown = this.makeNoise(true);
     this.buildCar();
+    for (const sample of SAMPLES) this.loadSample(ctx, sample);
   }
 
   dispose() {
@@ -198,6 +206,63 @@ export class GameAudio {
     this.ctx = null;
     this.sirenBuffers.clear();
     this.sirens.clear();
+    this.sampleBuffers.clear();
+    this.sampleLoads.clear();
+    this.samplePending.clear();
+  }
+
+  private loadSample(ctx: AudioContext, name: Sample) {
+    let loading = this.sampleLoads.get(name);
+    if (!loading) {
+      loading = fetch(asset(`/sfx/${name}.wav`))
+        .then(response => {
+          if (!response.ok) return null;
+          return response.arrayBuffer().then(bytes => ctx.decodeAudioData(bytes));
+        })
+        .then(buffer => {
+          if (buffer && this.ctx === ctx) this.sampleBuffers.set(name, buffer);
+          return buffer;
+        })
+        .catch(() => null);
+      this.sampleLoads.set(name, loading);
+    }
+    return loading;
+  }
+
+  private sample(name: Sample, gain: number, pan: number, rate: number, duration?: number) {
+    const ctx = this.ctx, out = this.master;
+    if (!ctx || !out || gain < 0.01) return;
+    const play = (buffer: AudioBuffer) => {
+      const source = ctx.createBufferSource(), level = ctx.createGain(), panner = ctx.createStereoPanner();
+      const now = ctx.currentTime;
+      source.buffer = buffer;
+      source.playbackRate.value = rate;
+      panner.pan.value = pan;
+      level.gain.setValueAtTime(gain, now);
+      const fade = duration !== undefined && duration < buffer.duration / rate;
+      if (fade) {
+        level.gain.setValueAtTime(gain, now + duration * 0.65);
+        level.gain.linearRampToValueAtTime(0, now + duration);
+      }
+      source.connect(level).connect(panner).connect(out);
+      source.onended = () => { source.disconnect(); level.disconnect(); panner.disconnect(); };
+      source.start(now);
+      if (fade) source.stop(now + duration);
+    };
+    const buffer = this.sampleBuffers.get(name);
+    if (buffer) {
+      play(buffer);
+      return;
+    }
+    // Keep only the newest shot per file while it is decoding.
+    const started = performance.now();
+    const request = Symbol();
+    this.samplePending.set(name, request);
+    void this.loadSample(ctx, name).then(decoded => {
+      if (this.ctx !== ctx || this.samplePending.get(name) !== request) return;
+      this.samplePending.delete(name);
+      if (decoded && performance.now() - started < 180) play(decoded);
+    });
   }
 
   private sirenBuffer(ctx: AudioContext, kind: SirenKind) {
@@ -644,6 +709,19 @@ export class GameAudio {
     return { gain: Math.min(1, s.gain * 1.6), pan: s.pan };
   }
 
+  /** Alternate the two recordings on fresh panes; cracked panes use the shorter take. */
+  glassBreak(at: Position, cracked = false) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.currentTime - this.lastGlass < (cracked ? 0.26 : 0.08)) return;
+    const { gain, pan } = this.placed(at, 280);
+    if (gain < 0.01) return;
+    this.lastGlass = ctx.currentTime;
+    const name = cracked || this.lastGlassSample === 'window-break-crash' ? 'window-break-sfx' : 'window-break-crash';
+    if (!cracked) this.lastGlassSample = name;
+    const level = cracked ? 0.65 : name === 'window-break-crash' ? 0.95 : 1.15;
+    this.sample(name, Math.sqrt(gain) * level, pan, 0.96 + Math.random() * 0.08);
+  }
+
   /** something else's rocket off its rail, or a fireball spat, out in the world */
   launchAt(at: Position, kind: 'launch' | 'fireball') {
     const now = performance.now();
@@ -756,7 +834,7 @@ export class GameAudio {
   }
 
   /** one shot of our guns (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */
-  shot(kind: 'gun' | 'water' | 'launch' | 'laser' | 'fireball' | 'mine' | 'bite' | 'tail') {
+  shot(kind: 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'launch' | 'heavyLaunch' | 'laser' | 'laserEyes' | 'fireball' | 'mine' | 'bite' | 'tail') {
     const k = this.nearness;
     if (kind === 'bite') {
       // a dragon's jaws: a deep growl as the neck lunges, then steel slamming shut
@@ -785,26 +863,31 @@ export class GameAudio {
       this.tone(135, 0, 0.11, 0.13 * k, 'sine', 55);
       return;
     }
-    if (kind === 'laser') {
-      // A falling pitch sweep over a bass hit and a filtered noise tail.
-      const pitch = 0.96 + Math.random() * 0.08;
-      this.tone(980 * pitch, 0, 0.145, 0.115 * k, 'triangle', 210 * pitch);
-      this.tone(405 * pitch, 0.012, 0.14, 0.22 * k, 'triangle', 105 * pitch);
-      this.tone(145 * pitch, 0, 0.105, 0.15 * k, 'sine', 65 * pitch);
-      this.burst({ type: 'bandpass', from: 3600, to: 460, q: 0.8, level: 0.17 * k, length: 0.165, attack: 0.035 });
+    if (kind === 'cannon' || kind === 'heavyCannon') {
+      const heavy = kind === 'heavyCannon';
+      this.sample('big-gun-blast', (heavy ? 1.55 : 1.15) * k, 0, (heavy ? 0.94 : 1.08) + Math.random() * 0.06, heavy ? 1.2 : 0.62);
       return;
     }
-    if (kind === 'launch') {
-      this.burst({ type: 'bandpass', from: 1800, to: 700, q: 0.7, level: 0.16 * k, length: 0.4, attack: 0.01 });
-      this.tone(110, 0, 0.12, 0.08 * k, 'sawtooth', 60);
+    if (kind === 'laser' || kind === 'laserEyes') {
+      const eyes = kind === 'laserEyes';
+      this.sample(eyes ? 'zap-huntemann' : 'zap-hiphop-a', (eyes ? 0.88 : 1.05) * k, 0,
+        (eyes ? 0.84 : 0.96) + Math.random() * 0.08);
+      return;
+    }
+    if (kind === 'launch' || kind === 'heavyLaunch') {
+      if (kind === 'heavyLaunch') this.sample('big-gun-blast', 0.85 * k, 0, 1.15, 0.55);
+      this.burst({ type: 'bandpass', from: 3000, to: 540, q: 0.7, level: 0.42 * k, length: 0.45, attack: 0.005 });
+      this.tone(132, 0, 0.17, 0.23 * k, 'triangle', 51);
       return;
     }
     if (kind === 'water') {
       this.burst({ type: 'highpass', from: 2500, to: 1800, level: 0.03 * k, length: 0.08 });
       return;
     }
-    this.burst({ type: 'bandpass', from: 2400, to: 400, q: 1.2, level: 0.18 * k, length: 0.07 });
-    this.tone(160, 0, 0.05, 0.08 * k, 'square', 60);
+    const pitch = 0.93 + Math.random() * 0.14;
+    this.burst({ type: 'highpass', from: 3200 * pitch, to: 1300, level: 0.5 * k, length: 0.065, attack: 0.001 });
+    this.burst({ type: 'lowpass', from: 1500 * pitch, to: 180, level: 0.4 * k, length: 0.13, attack: 0.003 });
+    this.tone(172 * pitch, 0, 0.095, 0.25 * k, 'triangle', 67 * pitch);
   }
 
   /** the horn held / let go */

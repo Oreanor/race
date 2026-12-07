@@ -7,6 +7,25 @@ import { tilesAround, tilesCovering } from '../src/world3d/tiles/tilePlan.ts';
 import { VectorTile } from '@mapbox/vector-tile';
 import { releaseWorkerJobs } from '../src/world3d/tiles/workerRecovery.ts';
 import { PerfMonitor } from '../src/world3d/perf/PerfMonitor.ts';
+import { facadeGlassAt } from '../src/world3d/map/facadeGlass.ts';
+
+test('facade glass follows the rendered grid on sloping ground', () => {
+  const chunk = {
+    positions: Float32Array.of(0, 0, 0, 4, 0, 0, 4, 6, 0, 0, 6, 0),
+    normals: Int8Array.from([0, 0, 127, 0, 0, 127, 0, 0, 127, 0, 0, 127]),
+    colors: new Uint8Array(12),
+    style: new Float32Array(12),
+    ground: Float32Array.of(10, 12, 10, 10),
+    facade: Float32Array.of(0, 0, 0, 2, 2 / 3, 0, 2, 2, 0, 0, 2, 0),
+    win: Float32Array.of(2, 2, 2, 3, 2, 2, 2, 3, 2, 2, 2, 3, 2, 2, 2, 3),
+    winSize: Float32Array.of(1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0),
+  };
+  assert.equal(facadeGlassAt(chunk, 1, 0, 11.5, [0, 0, -1], 1, 1, 'original'), true);
+  assert.equal(facadeGlassAt(chunk, 3, 0, 14.5, [0, 0, -1], 1, 1, 'original'), true);
+  assert.equal(facadeGlassAt(chunk, 2, 0, 11.5, [0, 0, -1], 1, 1, 'original'), false);
+  assert.equal(facadeGlassAt(chunk, 1, 1, 11.5, [0, 0, -1], 1, 1, 'original'), false);
+  assert.equal(facadeGlassAt(chunk, 1, 0, 11.5, [0, 0, 1], 1, 1, 'original'), false);
+});
 
 test('frame diagnostics preserve the worst stage cost and reset the sampling window', () => {
   const raf = globalThis.requestAnimationFrame, cancel = globalThis.cancelAnimationFrame;

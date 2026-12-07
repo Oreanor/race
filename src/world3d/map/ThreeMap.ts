@@ -215,7 +215,7 @@ export class ThreeMap {
    * stays broken until it leaves the drawn area (past the fog), not when its hole
    * gives way to newer ones.
    */
-  private panes: { at: [number, number]; altitude: number; seed: number }[] = [];
+  private panes: { at: [number, number]; altitude: number; seed: number; sounded: boolean }[] = [];
   private panesDirty = false;
   private panesAt = 0;
   /** burning / soot façade windows (scene markers via uFires; lit=false → soot only) */
@@ -768,7 +768,7 @@ export class ThreeMap {
     const glassT = glass?.t ?? Infinity;
     if (glassT < wallT && glassT < propT) {
       if (mark) {
-        this.world.shatterGlass(glass!);
+        if (this.world.shatterGlass(glass!)) this.emit('glassbreak', { point: glass!.point });
         this.triggerRepaint();
       }
       return { point: glass!.point, altitude: glass!.altitude, glass: true };
@@ -780,8 +780,11 @@ export class ThreeMap {
       }
       return { point: prop.point, altitude: prop.altitude };
     }
-    if (hit && mark) this.addHole(hit.point, hit.altitude, hit.normal, holeScale);
-    if (hit && mark && scorch > 0) this.addScorch(hit.point, hit.altitude, hit.normal, scorch);
+    if (hit && mark) {
+      this.addHole(hit.point, hit.altitude, hit.normal, holeScale);
+      if (scorch > 0) this.addScorch(hit.point, hit.altitude, hit.normal, scorch);
+      if (Math.abs(hit.normal[1]) < 0.5 && this.addBrokenPane(hit.point, hit.altitude, hit.normal)) return { ...hit, glass: true };
+    }
     return hit;
   }
 
@@ -886,7 +889,6 @@ export class ThreeMap {
     // its own size, kept for good (from its index it changed on every shot once the oldest went)
     this.holes.push({ at: [...at], altitude, normal, size: (0.8 + Math.random() * 0.2) * scale });
     if (this.holes.length > MAX_HOLES) this.holes.shift(); // the oldest hole goes
-    if (Math.abs(normal[1]) < 0.5) this.addBrokenPane(at, altitude);
     this.holesDirty = true;
     this.triggerRepaint();
   }
@@ -895,7 +897,8 @@ export class ThreeMap {
    * One shader slot per window: spray on the same pane used to burn the MAX_SHOTS
    * budget so farther glass stayed lit with no cracks while hole decals still showed.
    */
-  private addBrokenPane(at: [number, number], altitude: number) {
+  private addBrokenPane(at: [number, number], altitude: number, normal: [number, number, number]) {
+    const glass = this.world.windowAt(at, altitude, normal, this.exaggeration, this.skinId);
     const cos = Math.cos(at[1] * Math.PI / 180);
     const MERGE_M = 1.2;
     const MERGE_UP = 1.0;
@@ -904,20 +907,31 @@ export class ThreeMap {
       const de = (pane.at[0] - at[0]) * METERS_PER_DEGREE * cos;
       const dn = (pane.at[1] - at[1]) * METERS_PER_DEGREE;
       if (Math.hypot(de, dn) < MERGE_M && Math.abs(pane.altitude - altitude) < MERGE_UP) {
+        if (glass) {
+          if (!pane.sounded) {
+            pane.at = [...at];
+            pane.altitude = altitude;
+          }
+          this.emit('glassbreak', { point: at, cracked: pane.sounded });
+          pane.sounded = true;
+        }
         // refresh: keep it near the end so prune keeps recently shot glass
         this.panes.splice(i, 1);
         this.panes.push(pane);
         this.panesDirty = true;
-        return;
+        return glass;
       }
     }
     this.panes.push({
       at: [...at],
       altitude,
       seed: Math.abs(Math.sin(at[0] * 12.9898 + at[1] * 78.233) * 43758.5453) % 1,
+      sounded: glass,
     });
+    if (glass) this.emit('glassbreak', { point: at });
     if (this.panes.length > MAX_PANES) this.panes.shift();
     this.panesDirty = true;
+    return glass;
   }
 
   private placeHoles(perMeter: number) {
@@ -1132,7 +1146,7 @@ export class ThreeMap {
    * frame (30 Hz under a 60 Hz tick). One draw a frame, in the frame it was asked for.
    */
   renderFrame() {
-    if (this.removed) return;
+    if (this.removed || document.hidden) return;
     if (this.frame) {
       cancelAnimationFrame(this.frame);
       this.frame = 0;
@@ -1267,7 +1281,7 @@ export class ThreeMap {
   }
 
   private render() {
-    if (this.removed) return;
+    if (this.removed || document.hidden) return;
     const cpuStart = performance.now();
     this.rebase();
     const cam = this.camera;
@@ -1608,6 +1622,7 @@ export class ThreeMap {
       target.addEventListener(type, fn, options);
       this.cleanups.push(() => target.removeEventListener(type, fn, options));
     };
+    listen(document, 'visibilitychange', () => { if (!document.hidden) this.triggerRepaint(); });
     let drag: { button: number; x: number; y: number; moved: boolean } | null = null;
     listen(this.canvas, 'pointerdown', ((e: PointerEvent) => {
       drag = { button: e.button, x: e.clientX, y: e.clientY, moved: false };

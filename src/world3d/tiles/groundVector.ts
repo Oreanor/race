@@ -322,7 +322,6 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     return hit;
   };
 
-  // roads are dry land: banks next to them are never dipped to the water
   const onRoad = roadMask(grid, cs, roadSegments(vt, span, metersScale));
 
   // ---- water: level from the banks, carve the bed --------------------------
@@ -386,11 +385,9 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
           waterLevel[j * n + i] = Number.isFinite(waterLevel[j * n + i])
             ? Math.max(waterLevel[j * n + i], w.level)
             : w.level;
-        } else if (!w.pool && !(onRoad[j * n + i] && H[j * n + i] > w.level + 1.5) && H[j * n + i] > w.level - 1.5 && nearShore(i * cs, j * cs)) {
-          // (a high embankment under a road keeps its height; low banks dip as usual. Ground
-          // well under the water's level is no bank of it: a pond up in a garden over a street
-          // half a cell away lifted the street to its level, a 6 m plateau in the road)
-          // slight bank dip so terrain triangles don't poke through the water
+        } else if (!w.pool && Math.abs(H[j * n + i] - w.level) < 1.5 && nearShore(i * cs, j * cs)) {
+          // Only the low bank shares the water's height range. A hillside or a lower
+          // terrace beside the pond keeps its own elevation.
           H[j * n + i] = Math.min(H[j * n + i], w.level - 0.08);
           // remember the water next door so roads can stay above it
           waterLevel[j * n + i] = Number.isFinite(waterLevel[j * n + i])
@@ -400,51 +397,24 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       }
   }
 
-  // soften the wet/dry cliff: edge of the bed rises to a shelf just under the water
-  // so terrain triangles don't pierce the surface (torn blue strips) and the car
-  // isn't launched by a 2 m step at the shore
+  // Raise the bed to a shallow shelf near low banks. The shore mesh clips the
+  // bed at the water's edge and draws the wall at high banks.
   {
-    const soft = Float32Array.from(H);
     for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
       const k = j * n + i;
-      let dryN = 0, wetN = 0;
+      if (!wet[k]) continue;
+      let dryN = 0, bank = -Infinity;
       for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-        if (di === 0 && dj === 0) continue;
-        if (wet[(j + dj) * n + (i + di)]) wetN++; else dryN++;
+        const neighbour = (j + dj) * n + (i + di);
+        if (wet[neighbour]) continue;
+        dryN++;
+        bank = Math.max(bank, H[neighbour]);
       }
-      if (wet[k]) {
-        if (dryN === 0) continue; // deep interior stays carved
-        const level = Number.isFinite(waterLevel[k]) ? waterLevel[k] : H[k];
-        let bank = -Infinity;
-        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-          const kk = (j + dj) * n + (i + di);
-          if (!wet[kk]) bank = Math.max(bank, H[kk]);
-        }
-        if (bank > level + 0.4) {
-          // a high bank (embankment): the bed drops steeply, so the slope meets the
-          // water right at the bank instead of reaching out over it in grid teeth
-          soft[k] = Math.min(H[k], level - (bank - level) * 8);
-          continue;
-        }
-        // low bank: shelf just under the water — wider dry contact → closer to the surface
-        const shelf = level - (0.12 + 0.35 * (1 - dryN / 8));
-        soft[k] = Math.max(H[k], shelf);
-        continue;
-      }
-      if (wetN === 0 || onRoad[k] && H[k] > (Number.isFinite(waterLevel[k]) ? waterLevel[k] : -Infinity) + 1.5) continue;
-      // dry bank next to water: ease toward the water without going under it
-      let sum = 0, count = 0;
-      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-        const kk = (j + dj) * n + (i + di);
-        if (wet[kk]) continue;
-        sum += H[kk];
-        count++;
-      }
-      if (!count) continue;
-      const level = Number.isFinite(waterLevel[k]) ? waterLevel[k] : -Infinity;
-      soft[k] = Math.max(sum / count, level - 0.1);
+      const level = waterLevel[k];
+      if (dryN === 0 || bank > level + 0.4) continue;
+      const shelf = level - (0.12 + 0.35 * (1 - dryN / 8));
+      H[k] = Math.max(H[k], shelf);
     }
-    H.set(soft);
   }
 
   flattenUnderRoads(H, grid, onRoad, wet, 3);

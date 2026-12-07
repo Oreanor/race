@@ -478,6 +478,7 @@ export class GameEngine {
       this.collisionDirty = true;
     });
     this.map.on('error', () => this.say(t('status.mapError')));
+    this.map.on('glassbreak', (event) => this.audio.glassBreak(event.point as Position, event.cracked === true));
     // a felled tree now and then drops a coin
     this.map.on('topple', (event) => {
       const point = event.point as [number, number] | undefined;
@@ -2472,6 +2473,10 @@ export class GameEngine {
     let reported = false;
     try {
     this.frame = requestAnimationFrame(this.tick);
+    if (document.hidden) {
+      this.last = 0;
+      return;
+    }
     const dt = this.last ? Math.min((now - this.last) / 1000, 0.1) : 0;
     this.last = now;
     this.noteFrame(now);

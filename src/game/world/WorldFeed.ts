@@ -9,6 +9,7 @@ import type { GameEngine } from '../GameEngine.ts';
 
 /** tiles this close to the car feed gameplay (the world's feature radius, plus slack) */
 const NEAR_TILE_METERS = 2600;
+const BOOT_TILE_METERS = 1000;
 
 /** What this part reads and drives in the game. */
 export type WorldFeedGame = Pick<GameEngine, 'altitude' | 'bootAt' | 'bootChaseWarmed' | 'cachedLanduse' | 'cachedRoads' | 'cachedWater' | 'camera' | 'collectWorldSteps' | 'collisionDirty' | 'collisionTime' | 'distance' | 'driving' | 'featureReadFailures' | 'focusTime' | 'ground' | 'groundHits' | 'map' | 'mapLoaded' | 'mapShown' | 'overview' | 'places' | 'rails' | 'ready' | 'say' | 'setTargetVehicles' | 'settings' | 'spawn' | 'syncedAt' | 'tilesIngested' | 'trafficNetwork' | 'vehicle' | 'water'>;
@@ -85,8 +86,7 @@ export class WorldFeed {
     } else {
       this.game.altitude = 0;
     }
-    // Chase zoom/pitch, centred on the car (still invisible): burst loads the full
-    // loadRadius ring — looking left/right on start must not hitch on cold tiles.
+    // Warm the tiles around the spawn while the chase view is still hidden.
     if (!this.game.bootChaseWarmed) {
       this.game.map.beginStreamBurst();
       const bearing = this.game.vehicle.heading * 180 / Math.PI;
@@ -103,14 +103,8 @@ export class WorldFeed {
       this.game.say(t('status.streets'));
       return;
     }
-    // Full isotropic loadRadius ring must be fetched + uploaded before "ready"
-    const ring = this.game.map.loadRadius;
     const warmCap = 55000;
-    if (!this.game.map.areTilesLoaded(ring) && waited < warmCap) {
-      this.game.say(t('status.streets'));
-      return;
-    }
-    if (!this.game.map.areTilesLoadedAround(this.game.vehicle.position as [number, number], ring) && waited < warmCap) {
+    if (!this.game.map.areTilesLoadedAround(this.game.vehicle.position as [number, number], BOOT_TILE_METERS) && waited < warmCap) {
       this.game.say(t('status.streets'));
       return;
     }

@@ -1809,7 +1809,10 @@ export function vehicleLayer(
         if (rageEyes) nextRoarEyeShot = now + 145 + Math.random() * 140;
       }
       else if (!roof) lastShot = now;
-      if (!flame) shotHandler(water ? 'water' : laser ? 'laser' : 'gun');
+      if (!flame) {
+        const sound = water ? 'water' : cannonBeam ? 'heavyCannon' : tankGuns ? 'cannon' : eyes ? 'laserEyes' : laser ? 'laser' : 'gun';
+        shotHandler(sound);
+      }
     }
     const carAlt = height();
 
@@ -2086,7 +2089,6 @@ export function vehicleLayer(
           hitUp = wall.altitude - carAlt;
           wallHit = true;
           glassHit = Boolean(wall.glass);
-          if (!flame) resolveShot(cam.position, cam.altitude, far, farAlt, true, holeScale, laser ? 0.9 : 0);
         }
       }
       let trainHit: { vintage: boolean } | null = null;
@@ -2101,6 +2103,10 @@ export function vehicleLayer(
           trainHit = { vintage: train.vintage };
           if (!flame && train.vintage) trainCoinHandler(train.point, train.altitude);
         }
+      }
+      if (wallHit && !flame) {
+        const marked = resolveShot(cam.position, cam.altitude, far, farAlt, true, holeScale, laser ? 0.9 : 0);
+        glassHit = Boolean(marked?.glass ?? glassHit);
       }
       const closestIsSurface = !hit && !wallHit && !remoteHit && !trainHit;
       if (terrain && closestIsSurface) {
@@ -3425,7 +3431,7 @@ export function vehicleLayer(
       fx.altitude = carAlt;
       fx.muzzle(here, at, dir, now);
     }
-    shotHandler('launch');
+    shotHandler(count > 1 ? 'heavyLaunch' : 'launch');
     jetReload = now + (count === 1 ? MECH_SINGLE_ROCKET_MS : FIGHTER_ROCKETS.reload);
   }
 

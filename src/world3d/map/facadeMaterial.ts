@@ -629,9 +629,10 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           float t = dot(vWorld - uCameraPos, seg) / max(dot(seg, seg), 1e-3);
           if (t > 0.0 && t < 1.0) {
             float d = length(vWorld - (uCameraPos + seg * t));
-            // wide, soft falloff: walls fade gradually as the view line sweeps across them
-            float radius = mix(1.5, 8.0, t);
-            float keep = mix(0.3, 1.0, smoothstep(radius * 0.25, radius * 1.6, d));
+            // only what really hides the car (about its size around the view line): a wider cone
+            // dithered whole neighbouring houses beside the car, flickering as the camera moved
+            float radius = mix(1.2, 3.5, t);
+            float keep = mix(0.3, 1.0, smoothstep(radius * 0.4, radius * 1.5, d));
             keep = mix(1.0, keep, smoothstep(0.02, 0.2, t) * (1.0 - smoothstep(0.85, 1.0, t)));
             if (bayer(gl_FragCoord.xy) > keep) discard;
           }

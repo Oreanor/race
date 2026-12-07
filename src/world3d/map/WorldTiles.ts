@@ -23,6 +23,7 @@ import { roofClearanceAt, type RoofProfile } from '@/game/buildings/RoofGenerato
 import { METERS_PER_DEGREE } from '@/game/meters';
 import { roadStyle } from '../tiles/roadStyle.ts';
 import type { SkinId } from '../buildings/skins.ts';
+import { facadeGlassAt } from './facadeGlass.ts';
 
 /** Window rhythm for fire markers — must track what the façade shader draws per skin. */
 function fireWindowRhythm(skin: SkinId): { floor: number; spacing: number; yMid: number } {
@@ -337,7 +338,7 @@ export class WorldTiles {
     // the page (two from 6 cores up: the GPU driver needs one too), at most 6 workers
     // (4 left half of an 8-core machine idle while the road ahead was still black).
     const cores = navigator.hardwareConcurrency || 4;
-    const size = Math.min(6, Math.max(2, cores - (cores >= 6 ? 2 : 1)));
+    const size = Math.min(4, Math.max(1, cores - 2));
     for (let i = 0; i < size; i++) {
       this.load.push(0);
       this.workerRestarts.push(0);
@@ -438,7 +439,7 @@ export class WorldTiles {
     destination?: { at: LngLat; radius: number; visualOnly?: boolean },
     flightDetail = 0,
   ) {
-    if (this.disposed || !this.template) return;
+    if (this.disposed || !this.template || globalThis.document?.hidden) return;
     const o = this.options;
     // pull the load centre a few hundred metres forward so hitching stays behind the car
     // (boot: stay on the spawn so the whole first-lap ring is warm, not just ahead)
@@ -568,8 +569,8 @@ export class WorldTiles {
     // camera blends must stay smooth — never storm the GPU mid-lerp (was 5–7 FPS on M open)
     const mapBurst = !!screen && !calm;
     // intro fly-in: zero new fetches / uploads — even one tower chunk was the 17 fps hitch
-    const flightCap = calm ? 0
-        : Math.max(o.maxInFlight, this.workers.length * (WORKER_QUEUE + 1));
+    const flightCap = calm ? 0 : burst ? Math.min(o.maxInFlight, this.workers.length * 2)
+      : Math.max(o.maxInFlight, this.workers.length * (WORKER_QUEUE + 1));
     // Lite tiles (no furniture, no bridge solve: about twice as quick to build) wherever the
     // car is not about to be: the map's rectangle outside the ring round the car, and, driving,
     // the far side of the load circle — at full speed the black edge came on faster than full
@@ -581,7 +582,7 @@ export class WorldTiles {
     for (const plan of wanted) {
       const full = screen
         ? this.ringKeys.has(plan.key)
-        : burst || arrival.has(plan.key) || distanceToTile(fmx, fmy, plan.tile, cosLat) <= fullNear;
+        : arrival.has(plan.key) || distanceToTile(fmx, fmy, plan.tile, cosLat) <= fullNear;
       const have = this.tiles.get(plan.key);
       if ((have && !(have.data?.lite && full)) || this.pending.has(plan.key)) continue;
       const failed = this.failures.get(plan.key);
@@ -596,14 +597,11 @@ export class WorldTiles {
       this.request(plan.key, plan.tile, !full);
     }
     this.pump();
-    let backlog = 0;
-    for (const live of this.tiles.values()) backlog += live.waiting.length;
     let budget = o.uploadsPerFrame;
     if (calm) {
       budget = 0;
     } else if (burst) {
-      // boot only (map still hidden / settled) — keep visible play under ~8
-      budget = backlog > 24 ? 12 : backlog > 12 ? 9 : backlog > 5 ? 7 : 5;
+      budget = 4;
     } else if (mapBurst) {
       // M-map / top-down: a still map can take more per frame than driving can (it used to
       // trickle in at 2), but not a storm (that was 5–7 FPS)
@@ -613,7 +611,7 @@ export class WorldTiles {
       budget = 2;
     }
     // wanted tiles first; the rest only when not calm (leftovers hitched the intro fly-in)
-    const uploadDeadline = performance.now() + (burst || mapBurst ? 8 : 2);
+    const uploadDeadline = performance.now() + (mapBurst ? 8 : burst ? 4 : 2);
     // every tile in view gets its ground, water and roads first, then the buildings and the
     // plants: one tile at a time (all its detail before the next one's ground) left the map
     // black for a minute behind a thousand queued steps
@@ -715,7 +713,7 @@ export class WorldTiles {
   private ready: { id: number; key: string; tile: TileId; lite: boolean; vectorUrl: string; demUrl: string | null; demNeighbours: (string | null)[] | null; vectors: Record<string, ArrayBuffer>; demBytes: Record<string, ArrayBuffer | null> }[] = [];
 
   private pump() {
-    if (this.disposed || !this.ready?.length) return;
+    if (this.disposed || globalThis.document?.hidden || !this.ready?.length) return;
     this.ready = this.ready.filter((r) => this.pending.get(r.key)?.id === r.id && this.jobs.has(r.id));
     const order = new Map((this.streamPlan?.wanted ?? []).map((t, i) => [t.key, i]));
     this.ready.sort((a, b) => (order.get(a.key) ?? 1e9) - (order.get(b.key) ?? 1e9));
@@ -1177,6 +1175,17 @@ export class WorldTiles {
   private liveAt(lng: number, lat: number) {
     const tile = tileAt(lng, lat, this.options.zoom);
     return this.tiles.get(`${tile.z}/${tile.x}/${tile.y}`) ?? null;
+  }
+
+  windowAt(point: LngLat, altitude: number, normal: [number, number, number], exaggeration: number, skin: SkinId) {
+    // Sample just inside the hit facade to select its tile when the wall is on a seam.
+    const metersScale = Math.cos(point[1] * Math.PI / 180);
+    const live = this.liveAt(point[0] - normal[0] * 0.05 / (METERS_PER_DEGREE * metersScale),
+      point[1] - normal[2] * 0.05 / METERS_PER_DEGREE);
+    if (!live) return false;
+    const [west, north] = live.data.corner;
+    const x = mercatorX(point[0]) - west, z = north - mercatorY(point[1]);
+    return live.data.buildings.chunks.some(chunk => facadeGlassAt(chunk, x, z, altitude, normal, exaggeration, metersScale, skin));
   }
 
   /**

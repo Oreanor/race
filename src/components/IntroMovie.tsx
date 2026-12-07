@@ -146,9 +146,12 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
     };
   }, [ready]);
 
-  // the real fullscreen where the browser allows it (from a click it does; on first load it may not)
+  // the real fullscreen where the browser allows it (from a click it does; on first load it may not);
+  // not in the desktop app: its window is already maximized, and an element going fullscreen
+  // in its webview freezes the picture on the first still while the track plays on
   useEffect(() => {
     const el = root.current;
+    if ('__TAURI_INTERNALS__' in window) return;
     if (el && !document.fullscreenElement && el.requestFullscreen) el.requestFullscreen().catch(() => {});
     return () => { if (document.fullscreenElement === el) document.exitFullscreen().catch(() => {}); };
   }, []);

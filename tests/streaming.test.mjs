@@ -38,6 +38,7 @@ const { readWalkerPose } = await import('../src/net/protocol.ts');
 const { interpolateWalker } = await import('../src/net/NetClient.ts');
 const { MapCamera, saucerCamera } = await import('../src/world3d/map/camera.ts');
 const { GameEngine } = await import('../src/game/GameEngine.ts');
+const { GameAudio } = await import('../src/audio/GameAudio.ts');
 const { Nitro } = await import('../src/game/Nitro.ts');
 const { CameraRig } = await import('../src/game/CameraRig.ts');
 const { Dealership } = await import('../src/game/economy/Dealership.ts');
@@ -1760,6 +1761,79 @@ test('resolution drops on sustained slow frames and restores when the driving vi
   assert.equal(frames(165, 16), 0.88);
   assert.equal(frames(1, 16, false), 1);
   assert.equal(frames(30, 50, false), 1);
+});
+
+test('a background tab holds fetched tiles until it is visible', () => {
+  const document = globalThis.document;
+  const job = { id: 1, key: 'tile', tile: { z: 14, x: 7808, y: 6190 } };
+  const posted = [];
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    pending: new Map([[job.key, job]]), jobs: new Map([[job.id, { key: job.key, worker: -1 }]]),
+    ready: [job], workers: [{}], workerReady: [true], load: [0],
+    post(worker, id) { posted.push({ worker, id }); },
+  });
+  try {
+    globalThis.document = { hidden: true };
+    world.pump();
+    assert.equal(world.ready.length, 1);
+    assert.deepEqual(posted, []);
+    globalThis.document.hidden = false;
+    world.pump();
+    assert.equal(world.ready.length, 0);
+    assert.deepEqual(posted, [{ worker: 0, id: 1 }]);
+  } finally {
+    if (document === undefined) delete globalThis.document;
+    else globalThis.document = document;
+  }
+});
+
+test('recorded effects alternate glass and give each laser and the heavy salvo its sound', () => {
+  const audio = new GameAudio(), played = [];
+  audio.ctx = { currentTime: 0 };
+  audio.sample = (name, gain, _pan, rate, duration) => played.push({ name, gain, rate, duration });
+  audio.burst = () => {};
+  audio.tone = () => {};
+  audio.glassBreak([0, 0]);
+  audio.ctx.currentTime = 1;
+  audio.glassBreak([0, 0]);
+  audio.ctx.currentTime = 2;
+  audio.glassBreak([0, 0], true);
+  audio.shot('laser');
+  audio.shot('laserEyes');
+  audio.shot('cannon');
+  audio.shot('heavyCannon');
+  audio.shot('heavyLaunch');
+  assert.deepEqual(played.map(effect => effect.name), [
+    'window-break-crash', 'window-break-sfx', 'window-break-sfx', 'zap-hiphop-a', 'zap-huntemann',
+    'big-gun-blast', 'big-gun-blast', 'big-gun-blast',
+  ]);
+  assert.ok(played[2].gain < played[1].gain);
+  assert.ok(played[6].duration > played[5].duration);
+  for (const { name } of played) {
+    assert.equal(readFileSync(new URL(`../public/sfx/${name}.wav`, import.meta.url)).toString('ascii', 0, 4), 'RIFF');
+  }
+});
+
+test('marking shots at a facade window reports the first break and repeat hits', () => {
+  const point = [0, 0], wall = { point, altitude: 2, normal: [0, 0, -1] };
+  const events = [];
+  let window = true;
+  const map = Object.assign(Object.create(ThreeMap.prototype), {
+    relief: true, holes: [], panes: [], triggerRepaint() {},
+    world: {
+      raycastBuildings: () => wall, raycastProps: () => null, raycastGlass: () => null,
+      windowAt: () => window,
+    },
+    emit(type, payload) { events.push([type, payload]); },
+  });
+  const shoot = mark => map.raycastBuildings([0, -0.001], 2, [0, 0.001], 2, mark);
+  assert.equal(shoot(false).glass, undefined);
+  assert.deepEqual(events, []);
+  assert.equal(shoot(true).glass, true);
+  assert.equal(shoot(true).glass, true);
+  window = false;
+  assert.equal(shoot(true).glass, undefined);
+  assert.deepEqual(events, [['glassbreak', { point }], ['glassbreak', { point, cracked: true }]]);
 });
 
 test('map streaming expands the driving ring, cancels distant work on close, and prioritises a transfer', () => {
