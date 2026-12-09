@@ -40,7 +40,7 @@ test('facade glass follows the rendered grid on sloping ground', () => {
   assert.equal(facadeGlassAt(chunk, 2, 0, 11.5, [0, 0, -1], 1, 1, 'original'), false);
   assert.equal(facadeGlassAt(chunk, 1, 1, 11.5, [0, 0, -1], 1, 1, 'original'), false);
   assert.equal(facadeGlassAt(chunk, 1, 0, 11.5, [0, 0, 1], 1, 1, 'original'), false);
-  chunk.windowStart.fill(1);
+  chunk.windowStart.fill(8); // a hump of one row along the wall
   assert.equal(facadeGlassAt(chunk, 1, 0, 11.5, [0, 0, -1], 1, 1, 'original'), false);
   assert.equal(facadeGlassAt(chunk, 3, 0, 14.5, [0, 0, -1], 1, 1, 'original'), true);
 });
@@ -360,6 +360,7 @@ test('the car drives the ground as drawn: on the bank, never under the river', a
 
 test('world tile: terrain, roads facing up, gameplay features and raw data kept', async () => {
   const { buildWorldTile, GAMEPLAY_LAYERS } = await import('../src/world3d/tiles/worldTile.ts');
+  const { unpackLayer } = await import('../src/world3d/tiles/packedLayer.ts');
   const raw = pbf.buffer.slice(pbf.byteOffset, pbf.byteOffset + pbf.byteLength) as ArrayBuffer;
   const dem = new Float32Array(256 * 256).fill(50);
   const data = buildWorldTile(raw, tile, { dem, chunks: 4, inset: 0, grid: 32, region: 'Portugal' });
@@ -372,9 +373,18 @@ test('world tile: terrain, roads facing up, gameplay features and raw data kept'
   }
   assert.ok(withWindows > 1000, `wall vertices with windows: ${withWindows}`);
   assert.ok(data.buildings.accents.chimney.count + data.buildings.accents.vent.count > 50);
-  for (const name of GAMEPLAY_LAYERS) assert.ok(Array.isArray(data.features[name]), name);
-  assert.ok(data.features.building.length > 0 && data.features.transportation.length > 100);
+  // every gameplay layer is sent packed, but the buildings: their GeoJSON stays in the worker
+  for (const name of GAMEPLAY_LAYERS) assert.equal(name in data.features, name !== 'building', name);
+  assert.ok(data.features.transportation.count > 100);
   assert.ok(data.layers.includes('poi') && data.layers.includes('housenumber'));
+  // the POIs gameplay reads come decoded from the worker, only those, with only the shown names
+  const poi = unpackLayer(data.features.poi);
+  const classes = new Set(poi.map((f) => `${f.properties.class}/${f.properties.subclass}`));
+  for (const kind of ['fuel/fuel', 'parking/parking', 'bus/bus_stop', 'police/police', 'bank/bank']) assert.ok(classes.has(kind), kind);
+  for (const kind of ['gate/gate', 'restaurant/restaurant', 'cafe/cafe']) assert.ok(!classes.has(kind), kind);
+  assert.ok(poi.length > 100 && poi.length < 1500, `game POIs: ${poi.length}`);
+  for (const f of poi) for (const key of Object.keys(f.properties)) assert.ok(!key.startsWith('name') || ['name', 'name:en', 'name:ru', 'name:pt'].includes(key), key);
+  assert.ok(data.features.aerodrome_label.count >= 0);
   assert.ok(data.raw.byteLength > 1000);
   const r = data.roads;
   assert.ok(r.index.length > 3000);

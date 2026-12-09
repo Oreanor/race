@@ -165,7 +165,9 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         vWin = aWin;
         vWinSize = aWinSize.xy;
         vFoot = aWinSize.zw;
-        vWindowStart = aWindowStart * uExag;
+        // the terrain's hump over the wall's ground line in rows; -1: rows from the grid's foot
+        // (no terrain drawn, raised parts)
+        vWindowStart = uExag < 0.5 || aWindowStart > 254.5 ? -1.0 : aWindowStart * 0.125;
         vNormal = normalize(mat3(modelMatrix) * normal);
         vHeight = position.y;
         vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
@@ -312,6 +314,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         float c = min(cell.x, cols - 1.0 - cell.x);
         float rhythm = arch == 0.0 ? 1.0 + floor(hr * 2.999) : hr < 0.45 ? 0.0 : hr < 0.65 ? 1.0 : hr < 0.85 ? 2.0 : 3.0;
         if (cols < 3.0) rhythm = 0.0;
+        // every other bay only where the bays are narrow: on a full-size bay it leaves the wall bare
+        if (rhythm == 1.0 && cellM.x > 2.6) rhythm = arch == 0.0 ? 3.0 : 0.0;
         float open = 1.0, share = 1.0, widen = 1.0;
         if (rhythm == 1.0) { open = 1.0 - mod(c, 2.0); share = 0.55; widen = 1.3; }
         else if (rhythm == 2.0) { open = step(0.5, abs(mod(c, 3.0) - 2.0)); share = 0.67; }
@@ -368,8 +372,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         else { w.open = mod(c, 4.0) < 2.0 ? 1.0 : 0.0; w.share = 0.5; h *= vec2(1.2, 1.0); }
         if (scheme != 3.0) h.x = min(h.x, cellM.x * 0.45);
         h.y = min(h.y, cellM.y * 0.44);
-        // short (side) walls: mostly blank, one window column in the middle
-        if (cols <= 3.0 && hl < 0.6 && scheme != 3.0) { w.open *= step(abs(cell.x - (cols - 1.0) * 0.5), 0.1); w.share *= 0.4; }
+        // short (side) walls, two bays: mostly blank (one bay keeps its window in the middle)
+        if (cols <= 2.0 && hl < 0.6 && scheme != 3.0) { w.open *= step(abs(cell.x - (cols - 1.0) * 0.5), 0.1); w.share *= 0.4; }
         // a loggia instead of the window in some bays of a few residential houses
         if (type == 0.0 && hl > 0.7 && cell.y > 0.0 && scheme != 3.0 && mod(c, 3.0) == 1.0) {
           w.kind = 2.0; w.open = 1.0;
@@ -437,6 +441,9 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       // the ground under the middle of column col, in rows from the window grid's foot (the grid
       // starts a floor's sill above the ground, and on a slope the ground drops further)
       float groundRow(float col) { return vFoot.x + (col + 0.5 - vFacade.x) * vFoot.y; }
+      // the lowest window row of column col: the first one standing above the ground there and
+      // above any hump along the wall (on the downhill end below the grid's foot, row < 0)
+      float firstRow(float col) { return vWindowStart < 0.0 ? 0.0 : ceil(groundRow(col) + vWindowStart - 0.15); }
       // the door standing on the ground at the foot of column col (-1: none), and how tall it is:
       // only where it fits under the first floor's windows and the ground is not far below the grid
       float doorColumn(float col, float style, out float tall) {
@@ -810,11 +817,12 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           }
           if (m >= 0.0) albedo *= mix(materialShade(m, at), 1.0, max(aerial, fogAmt));
         }
-        float wallRow = vWin.x > 0.5 ? vFacade.y : vHeight / 3.4;
-        bool windowAboveTerrain = wallRow >= floor(vWindowStart + 0.5);
-        if (vWin.x > 0.5 && windowAboveTerrain) {
+        bool gridded = vWin.x > 0.5;
+        float wallRow = gridded ? floor(vFacade.y) : vHeight / 3.4;
+        bool windowAboveTerrain = wallRow >= firstRow(gridded ? floor(vFacade.x) : 0.0);
+        if (gridded && windowAboveTerrain) {
           vec2 uv = vFacade.xy;
-          if (uv.x >= 0.0 && uv.x < vWin.x && uv.y >= 0.0 && uv.y < vWin.y) {
+          if (uv.x >= 0.0 && uv.x < vWin.x && uv.y < vWin.y) {
             vec3 frame = skin > 0.5 ? skinFrame : toLinear(uFrame);
             float hg = seeded(vColor, 13.3);
             vec3 cityGlass = hg < 0.3 ? uGlass0 : hg < 0.6 ? uGlass1 : hg < 0.8 ? uGlass3 : uGlass2;
@@ -1151,7 +1159,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           if (wall.a > 0.02) albedo = mix(albedo, albedo * vec3(0.1, 0.095, 0.09), wall.a * 0.94);
         }
         // comic-like light, but sunlit walls stand clearly apart from the shaded ones
-        float d = max(dot(n, uSun), 0.0) * cloudSun(vWorld);
+        float d = max(dot(n, uSun), 0.0);
+        if (d > 0.0) d *= sunLight(vWorld, n);
         vec3 light = n.y > 0.5
           ? (uAmbient + uSunColor * d) / 1.2
           : (uAmbient + uSunColor * 0.5 * d) / 0.84;
@@ -1164,14 +1173,14 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           vec3 sky = toLinear(uFogColor) * env_tint;
           float facing = 0.35 + 0.4 * max(0.0, 1.0 - abs(n.y));
           color = mix(color, sky * 1.15, mirror * facing);
-          color += uSunColor * (0.35 * mirror * max(dot(n, uSun), 0.0));
+          color += uSunColor * (0.35 * mirror * d);
         }
         color += futureLit * 1.1 * uNight;
         color += fireLick;
         // at night a share of the windows is lit, each window its own warm tone
         if (uNight > 0.01 && vWin.x > 0.5 && windowAboveTerrain && !(skin > 1.5 && skin < 2.5 && !roofFace)) {
           vec2 uv = vFacade.xy;
-          if (uv.x >= 0.0 && uv.x < vWin.x && uv.y >= 0.0 && uv.y < vWin.y) {
+          if (uv.x >= 0.0 && uv.x < vWin.x && uv.y < vWin.y) {
             vec2 cell = floor(uv);
             float h = seeded(vec3(cell + vColor.rg * 37.0, 0.0), 94.0);
             float litShare = skin > 0.5 ? skinOpt.x : 0.38;
@@ -1216,7 +1225,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               }
               vec3 warm = mix(vec3(1.0, 0.72, 0.38), vec3(1.0, 0.86, 0.6), fract(h * 7.0));
               if (skin > 0.5) warm = glowTone(fract(h * 7.0));
-              color += warm * 1.1 * share * lit;
+              // a light, not a pale wall: above white, tone mapping and bloom make it glow
+              color += glowing(warm) * 1.1 * share * lit;
             }
           }
         }

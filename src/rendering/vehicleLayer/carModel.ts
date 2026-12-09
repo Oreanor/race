@@ -46,9 +46,11 @@ const BEACON_FIT: Record<string, { forward: number; drop: number }> = {
   // past mid toward the tail — on the ambulance roof beacon
   '20': { forward: -0.7, drop: 0.14 },
 };
+/** a lit beacon is a light: twice as bright as white, so it rolls off and blooms (HDR frame) */
+const BEACON_GLOW = 2;
 const beaconMats = {
-  red: new THREE.MeshBasicMaterial({ color: '#ff2a1f', transparent: true }),
-  blue: new THREE.MeshBasicMaterial({ color: '#2f6dff', transparent: true }),
+  red: new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff2a1f').multiplyScalar(BEACON_GLOW), transparent: true }),
+  blue: new THREE.MeshBasicMaterial({ color: new THREE.Color('#2f6dff').multiplyScalar(BEACON_GLOW), transparent: true }),
 };
 const beaconOffMats = {
   red: new THREE.MeshBasicMaterial({ color: '#5a1a16' }),

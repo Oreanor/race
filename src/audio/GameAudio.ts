@@ -2,14 +2,25 @@
 // One AudioContext, made on the first key or click (browsers keep audio locked until then).
 // The engine sets the scene once a frame (`frame`); short sounds are one-shot calls.
 
-import { synthesizeDinoRoar } from './dinoRoar.ts';
 import { synthesizeSiren, type SirenKind } from './siren.ts';
 import { asset } from '@/config/basePath';
 
 /** the boss track's loudness against the game's own volume, and how long it takes to die away */
 const MUSIC_LEVEL = 0.55;
 const MUSIC_FADE_S = 2;
-const SAMPLES = ['window-break-crash', 'window-break-sfx', 'zap-hiphop-a', 'zap-huntemann', 'big-gun-blast'] as const;
+const SAMPLES = ['window-break-crash', 'window-break-sfx', 'zap-hiphop-a', 'zap-huntemann', 'big-gun-blast', 'missile-launch', 'explosion', 'monster-roar',
+  'pole-hit', 'stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4'] as const;
+const STOP_CRASHES = ['stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4'] as const;
+/** recordings kept as mp3 (the rest are wav) */
+const MP3_SAMPLES: ReadonlySet<string> = new Set(['monster-roar']);
+/** the roar recording opens on a strained rasp: start a fifth of the way in, where the roar itself begins */
+const ROAR_SKIP = 0.2;
+
+/** Run when the page has a spare moment (a timer where idle callbacks are missing). */
+function idle(fn: () => void) {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 2000 });
+  else setTimeout(fn, 50);
+}
 type Sample = typeof SAMPLES[number];
 
 type Position = [number, number];
@@ -93,7 +104,6 @@ export class GameAudio {
   private volume = 0.5;
   private noise: AudioBuffer | null = null;
   private brown: AudioBuffer | null = null;
-  private dinoVoice: AudioBuffer | null = null;
   // our car
   private engine: { a: OscillatorNode; b: OscillatorNode; drive: WaveShaperNode; filter: BiquadFilterNode; gain: GainNode } | null = null;
   private tyres: { a: OscillatorNode; b: OscillatorNode; lfo: OscillatorNode; gain: GainNode } | null = null;
@@ -115,6 +125,7 @@ export class GameAudio {
   /** the last blast and the last launch out in the world: a dragon's fire spiral is a hundred of each in
    * a few seconds, heard as a rolling barrage rather than a hundred sounds on top of one another */
   private lastBoom = -Infinity;
+  private lastImpact = -Infinity;
   private lastLaunch = -Infinity;
   private lastGlass = -Infinity;
   private lastGlassSample: Sample | null = null;
@@ -197,6 +208,16 @@ export class GameAudio {
     this.brown = this.makeNoise(true);
     this.buildCar();
     for (const sample of SAMPLES) this.loadSample(ctx, sample);
+    // the sirens are synthesized now, one at a time when the page is idle: the first patrol of
+    // a chase used to render one (~10-20 ms of sines) in the frame it switched on
+    const kinds: SirenKind[] = ['police', 'ambulance', 'fire'];
+    const next = () => {
+      const kind = kinds.shift();
+      if (!kind || this.ctx !== ctx) return;
+      this.sirenBuffer(ctx, kind);
+      idle(next);
+    };
+    idle(next);
   }
 
   dispose() {
@@ -215,7 +236,7 @@ export class GameAudio {
   private loadSample(ctx: AudioContext, name: Sample) {
     let loading = this.sampleLoads.get(name);
     if (!loading) {
-      loading = fetch(asset(`/sfx/${name}.wav`))
+      loading = fetch(asset(`/sfx/${name}.${MP3_SAMPLES.has(name) ? 'mp3' : 'wav'}`))
         .then(response => {
           if (!response.ok) return null;
           return response.arrayBuffer().then(bytes => ctx.decodeAudioData(bytes));
@@ -230,24 +251,39 @@ export class GameAudio {
     return loading;
   }
 
-  private sample(name: Sample, gain: number, pan: number, rate: number, duration?: number) {
+  /**
+   * One recording: `duration` (s) cuts it short with a fade; `skip` starts that fraction of the way in
+   * (faded in, so the cut does not click); `delay` (s) holds it back; `lowpass` (Hz) dulls it.
+   */
+  private sample(name: Sample, gain: number, pan: number, rate: number, duration?: number,
+    opts: { skip?: number; delay?: number; lowpass?: number } = {}) {
     const ctx = this.ctx, out = this.master;
     if (!ctx || !out || gain < 0.01) return;
     const play = (buffer: AudioBuffer) => {
       const source = ctx.createBufferSource(), level = ctx.createGain(), panner = ctx.createStereoPanner();
-      const now = ctx.currentTime;
+      const now = ctx.currentTime + (opts.delay ?? 0);
+      const offset = (opts.skip ?? 0) * buffer.duration;
       source.buffer = buffer;
       source.playbackRate.value = rate;
-      panner.pan.value = pan;
-      level.gain.setValueAtTime(gain, now);
-      const fade = duration !== undefined && duration < buffer.duration / rate;
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      if (offset > 0) {
+        level.gain.setValueAtTime(0, now);
+        level.gain.linearRampToValueAtTime(gain, now + 0.03);
+      } else level.gain.setValueAtTime(gain, now);
+      const fade = duration !== undefined && duration < (buffer.duration - offset) / rate;
       if (fade) {
         level.gain.setValueAtTime(gain, now + duration * 0.65);
         level.gain.linearRampToValueAtTime(0, now + duration);
       }
-      source.connect(level).connect(panner).connect(out);
-      source.onended = () => { source.disconnect(); level.disconnect(); panner.disconnect(); };
-      source.start(now);
+      const filter = opts.lowpass ? ctx.createBiquadFilter() : null;
+      if (filter) {
+        filter.type = 'lowpass';
+        filter.frequency.value = opts.lowpass!;
+        source.connect(filter).connect(level);
+      } else source.connect(level);
+      level.connect(panner).connect(out);
+      source.onended = () => { source.disconnect(); filter?.disconnect(); level.disconnect(); panner.disconnect(); };
+      source.start(now, offset);
       if (fade) source.stop(now + duration);
     };
     const buffer = this.sampleBuffers.get(name);
@@ -677,6 +713,23 @@ export class GameAudio {
     this.tone(70 + s * 30, 0, 0.18 + s * 0.2, (0.15 + s * 0.3) * k, 'sine', 40);
   }
 
+  /**
+   * Something by the road knocked over by our car (fell kind: 1 a lamp post, 2 a bus shelter; `speed` m/s):
+   * a post rings with one clang of scrap metal, a shelter goes over in one of four crashes, never the same twice running.
+   */
+  knocked(kind: number, speed: number) {
+    const hard = clamp(speed / 25, 0.45, 1) * this.nearness;
+    if (kind === 1) {
+      this.sample('pole-hit', 0.85 * hard, 0, 0.94 + Math.random() * 0.12);
+    } else if (kind === 2) {
+      let pick: number;
+      do pick = Math.floor(Math.random() * STOP_CRASHES.length); while (pick === this.lastStopCrash && STOP_CRASHES.length > 1);
+      this.lastStopCrash = pick;
+      this.sample(STOP_CRASHES[pick], 0.95 * hard, 0, 0.95 + Math.random() * 0.1);
+    }
+  }
+  private lastStopCrash = -1;
+
   /** the car comes down on the ground after a jump or a drop; `strength` 0 … 1 */
   land(strength: number) {
     const s = clamp(strength, 0.15, 1), k = this.nearness;
@@ -693,14 +746,23 @@ export class GameAudio {
     const { gain, pan } = this.placed(at, 2500);
     if (gain < 0.01) return;
     this.lastBoom = now;
-    // the crack, the long roar, the deep boom under it
-    this.burstAt(0, { type: 'lowpass', from: 6000, to: 1200, level: 0.5 * gain, length: 0.12 }, pan);
-    this.burstAt(0, { type: 'lowpass', from: 2200, to: 70, level: 0.55 * gain, length: 1.8, attack: 0.01 }, pan);
+    // the recorded blast slowed right down into a long roar, the deep boom under it
+    this.sample('explosion', 1.25 * gain, pan, 0.58 + Math.random() * 0.08);
     this.tone(55, 0, 1.1, 0.5 * gain, 'sine', 24);
     // debris patter
     for (let i = 0; i < 5; i++) {
       this.burstAt(0.35 + Math.random() * 0.9, { type: 'bandpass', from: 2500, to: 1200, q: 3, level: (0.05 + Math.random() * 0.06) * gain, length: 0.06 }, pan);
     }
+  }
+
+  /** a warhead going off against a wall or the ground: the recorded blast, quicker and cut short */
+  impact(at: Position | null) {
+    const now = performance.now();
+    if (now - this.lastImpact < 45) return;
+    const { gain, pan } = this.placed(at, 1800);
+    if (gain < 0.01) return;
+    this.lastImpact = now;
+    this.sample('explosion', 0.9 * gain, pan, 1.05 + Math.random() * 0.15, 0.7);
   }
 
   /** how loud (and which side) a sound out in the world is to us: `at` null is ours, right here */
@@ -724,7 +786,7 @@ export class GameAudio {
   }
 
   /** something else's rocket off its rail, or a fireball spat, out in the world */
-  launchAt(at: Position, kind: 'launch' | 'fireball') {
+  launchAt(at: Position, kind: 'launch' | 'jetLaunch' | 'fireball') {
     const now = performance.now();
     if (now - this.lastLaunch < 45) return;
     const { gain, pan } = this.placed(at, 1500);
@@ -736,9 +798,14 @@ export class GameAudio {
       this.tone(90, 0, 0.2, 0.16 * gain, 'sine', 45);
       return;
     }
-    // the rocket motor's hiss tearing away, a thump as it leaves
-    this.burstAt(0, { type: 'bandpass', from: 2200, to: 600, q: 0.7, level: 0.3 * gain, length: 0.55, attack: 0.01 }, pan);
-    this.tone(110, 0, 0.12, 0.12 * gain, 'sawtooth', 60);
+    this.rocketLaunch(kind === 'jetLaunch', gain, pan);
+  }
+
+  /** a rocket off its rail: a jet's is the whole recording, a mech's or a monster's pod the same higher and cut short */
+  private rocketLaunch(jet: boolean, gain: number, pan: number) {
+    const jitter = Math.random() * 0.06;
+    if (jet) this.sample('missile-launch', 0.95 * gain, pan, 0.97 + jitter);
+    else this.sample('missile-launch', 0.62 * gain, pan, 1.42 + jitter, 0.75);
   }
 
   /** into the water */
@@ -784,58 +851,78 @@ export class GameAudio {
     this.burst({ type: 'bandpass', from: 1600, to: 900, q: 1, level: 0.04 * s * k, length: 0.55, attack: 0.08 });
   }
 
-  /** the throat both the dino and the worm roar with, made once */
-  private roarVoice(ctx: AudioContext) {
-    if (!this.dinoVoice) {
-      const rate = 24000;
-      const samples = synthesizeDinoRoar(rate);
-      this.dinoVoice = ctx.createBuffer(1, samples.length, rate);
-      this.dinoVoice.copyToChannel(samples, 0);
-    }
-    return this.dinoVoice;
-  }
-
+  /** our T-rex: the recorded roar, as it is (it is mastered right up to full scale: kept under the limiter) */
   dinoRoar() {
-    const ctx = this.ctx, out = this.master;
-    if (!ctx || !out) return;
-    const voice = ctx.createBufferSource();
-    voice.buffer = this.roarVoice(ctx);
-    voice.playbackRate.value = 0.97 + Math.random() * 0.06;
-    const gain = ctx.createGain();
-    gain.gain.value = 1.25 * Math.sqrt(this.nearness);
-    voice.connect(gain).connect(out);
-    voice.onended = () => { voice.disconnect(); gain.disconnect(); };
-    voice.start(ctx.currentTime + 0.055);
+    this.sample('monster-roar', 0.75 * Math.sqrt(this.nearness), 0, 0.97 + Math.random() * 0.06, undefined,
+      { skip: ROAR_SKIP, delay: 0.055 });
   }
 
-  /** the worm: the same throat, slowed into a deeper, longer bellow, with the ground grinding under it */
+  /** the dragon: the same roar from all three throats, deeper, each a little apart in pitch, time and side */
+  dragonRoar(at: Position | null) {
+    const { gain, pan } = this.placed(at, 4000);
+    if (gain < 0.01) return;
+    // three full-scale voices add up: each kept low enough that the limiter does not flatten them
+    const level = 0.42 * Math.sqrt(gain);
+    const heads = [
+      { rate: 0.74, delay: 0.055, side: 0 },
+      { rate: 0.67, delay: 0.16, side: -0.4 },
+      { rate: 0.81, delay: 0.27, side: 0.4 },
+    ];
+    for (const head of heads) {
+      this.sample('monster-roar', level, pan + head.side * (1 - Math.abs(pan)), head.rate + Math.random() * 0.03, undefined,
+        { skip: ROAR_SKIP, delay: head.delay, lowpass: 6000 });
+    }
+  }
+
+  /**
+   * The worm: the dino's recorded roar pitched up and torn into a stuttering, throaty bark: a rasp of
+   * distortion, the throat's resonance pushed up, the level fluttering with two out-of-step wobbles, the ground grinding under it.
+   */
   wormRoar() {
-    const ctx = this.ctx, out = this.master;
-    if (!ctx || !out) return;
+    const ctx = this.ctx, out = this.master, buffer = this.sampleBuffers.get('monster-roar');
+    if (!ctx || !out || !buffer) return;
     const k = Math.sqrt(this.nearness);
+    const start = ctx.currentTime + 0.055, length = 1.1;
     const voice = ctx.createBufferSource();
-    voice.buffer = this.roarVoice(ctx);
-    voice.playbackRate.value = 0.64 + Math.random() * 0.05;
-    // a hollow, tube-like throat: the low growl kept, a resonance pushed down where the dino's is bright
+    voice.buffer = buffer;
+    voice.playbackRate.value = 1.3 + Math.random() * 0.08;
+    // the rasp: soft-clip it so the roar crackles
+    const rasp = ctx.createWaveShaper();
+    const curve = new Float32Array(1024);
+    for (let n = 0; n < curve.length; n++) curve[n] = Math.tanh((n / (curve.length - 1) * 2 - 1) * 3.5);
+    rasp.curve = curve;
+    rasp.oversample = '2x';
+    // a narrow throat: the low end thinned, a nasal ring up where the dino's chest is
+    const thin = ctx.createBiquadFilter();
+    thin.type = 'highpass'; thin.frequency.value = 260;
     const throat = ctx.createBiquadFilter();
-    throat.type = 'peaking'; throat.frequency.value = 260; throat.Q.value = 2.2; throat.gain.value = 9;
-    const dull = ctx.createBiquadFilter();
-    dull.type = 'lowpass'; dull.frequency.value = 1300;
-    // a short bark of it: the swell of the roar, then cut off fast (slowed whole it drags on over three seconds)
-    const start = ctx.currentTime + 0.055, length = 1.15;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(1.5 * k, start);
-    gain.gain.setValueAtTime(1.5 * k, start + length - 0.3);
-    gain.gain.linearRampToValueAtTime(0, start + length);
-    voice.connect(throat).connect(dull).connect(gain).connect(out);
-    voice.onended = () => { voice.disconnect(); throat.disconnect(); dull.disconnect(); gain.disconnect(); };
-    voice.start(start, 0, length * voice.playbackRate.value);
+    throat.type = 'peaking'; throat.frequency.value = 900; throat.Q.value = 2.5; throat.gain.value = 9;
+    // the flutter: the level wobbles, softly, twice out of step, so the bark comes in gulps with a rattle in it
+    const chop = ctx.createGain();
+    chop.gain.value = 0.7;
+    const rattle = ctx.createOscillator(), rattleDepth = ctx.createGain();
+    rattle.type = 'sine'; rattle.frequency.value = 15 + Math.random() * 4; rattleDepth.gain.value = 0.16;
+    const gulp = ctx.createOscillator(), gulpDepth = ctx.createGain();
+    gulp.type = 'sine'; gulp.frequency.value = 5 + Math.random() * 1.5; gulpDepth.gain.value = 0.12;
+    rattle.connect(rattleDepth).connect(chop.gain);
+    gulp.connect(gulpDepth).connect(chop.gain);
+    const level = ctx.createGain();
+    level.gain.setValueAtTime(0, start);
+    level.gain.linearRampToValueAtTime(0.65 * k, start + 0.03);
+    level.gain.setValueAtTime(0.65 * k, start + length - 0.3);
+    level.gain.linearRampToValueAtTime(0, start + length);
+    voice.connect(rasp).connect(thin).connect(throat).connect(chop).connect(level).connect(out);
+    const nodes: AudioNode[] = [voice, rasp, thin, throat, chop, rattle, rattleDepth, gulp, gulpDepth, level];
+    voice.onended = () => { rattle.stop(); gulp.stop(); for (const node of nodes) node.disconnect(); };
+    rattle.start(start); gulp.start(start);
+    voice.start(start, ROAR_SKIP * buffer.duration);
+    voice.stop(start + length);
     // earth grinding round it as it heaves
     this.burst({ type: 'lowpass', from: 420, to: 90, q: 0.7, level: 0.3 * this.nearness, length: 0.8, attack: 0.15 });
   }
 
   /** one shot of our guns (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */
-  shot(kind: 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'launch' | 'laser' | 'laserEyes' | 'fireball' | 'mine' | 'bite' | 'tail') {
+  shot(kind: 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'laserEyes' | 'fireball' | 'mine' | 'bite' | 'tail') {
     const k = this.nearness;
     if (kind === 'bite') {
       // a dragon's jaws: a deep growl as the neck lunges, then steel slamming shut
@@ -875,7 +962,11 @@ export class GameAudio {
         (eyes ? 0.84 : 0.96) + Math.random() * 0.08);
       return;
     }
-    if (kind === 'launch') {
+    if (kind === 'launch' || kind === 'jetLaunch') {
+      this.rocketLaunch(kind === 'jetLaunch', k, 0);
+      return;
+    }
+    if (kind === 'bolt') {
       this.burst({ type: 'bandpass', from: 3000, to: 540, q: 0.7, level: 0.42 * k, length: 0.45, attack: 0.005 });
       this.tone(132, 0, 0.17, 0.23 * k, 'triangle', 51);
       return;

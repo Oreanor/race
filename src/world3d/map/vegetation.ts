@@ -351,7 +351,8 @@ function beamMaterial(uniforms: BaseUniforms) {
       void main() {
         float a = vGlow * vGlow * uLampOn * (1.0 - uLampOmni) * 0.22;
         if (a < 0.002) discard;
-        gl_FragColor = vec4(uLampColor * a, 1.0);
+        // tuned as canvas colour: to linear light, then out as the scene writes
+        gl_FragColor = linearToOutputTexel(sRGBTransferEOTF(vec4(uLampColor * a, 1.0)));
       }
     `,
     transparent: true,

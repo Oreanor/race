@@ -142,6 +142,13 @@ function fireballMesh() {
   return group;
 }
 
+/** One of each shape rockets draw (body, exhaust, fireball), only for compiling their shaders ahead. */
+export function rocketWarmMeshes() {
+  const group = new THREE.Group();
+  group.add(rocketMesh(), aircraftExhaust(), fireballMesh());
+  return group;
+}
+
 /** The mech's rockets in flight. */
 export class Rockets {
   private flying: Rocket[] = [];

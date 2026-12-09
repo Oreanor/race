@@ -21,6 +21,7 @@ import { buildRoadSurface, deckSections, deckSideOpening, surfaceHeight, type Ro
 import { emptyFurniture, streetFurniture } from './furniture.ts';
 import { openBuildingPassages } from './buildingPassages.ts';
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
+import { packLayer, packedTransferables, type PackedLayer } from './packedLayer.ts';
 
 /** Layers decoded to GeoJSON up front: gameplay reads them every few seconds. */
 export const GAMEPLAY_LAYERS = ['building', 'transportation', 'water', 'waterway', 'landuse', 'landcover', 'park'] as const;
@@ -69,7 +70,13 @@ export type WorldTileData = {
   streams: MeshData;
   buildings: TileData;
   vegetation: VegetationData;
-  features: Record<string, GeoFeature[]>;
+  /**
+   * The layers gameplay reads on the main thread, packed (packedLayer.ts): roads, water,
+   * waterways, land use and cover, parks, the game's POIs, airfield labels. The buildings'
+   * GeoJSON stays in the worker (the main thread reads them from the built tile instead):
+   * it was most of what every tile copied across.
+   */
+  features: Record<string, PackedLayer>;
   /** every layer name present in the tile, for later visualisation */
   layers: string[];
   raw: ArrayBuffer;
@@ -1879,10 +1886,50 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
       },
     }),
     vegetation: buildVegetation(corner, span, metersScale, { ...features, airfields: airfieldAreas(vt, tile) } as unknown as Record<string, MapFeature[]>, surfaceAt, furniture, streets, masts),
-    features,
+    // the game's points of interest decoded here too: on the main thread every tile's PBF was
+    // parsed again for them (thousands of POIs a tile in a big city), in one frame
+    features: packSent({ ...features, poi: gameplayPois(vt, tile), aerodrome_label: layerFeatures(vt, 'aerodrome_label', tile) }),
     layers: Object.keys(vt.layers),
     raw: buffer,
   };
+}
+
+/** The layers sent to the main thread, packed; all but the buildings. */
+function packSent(layers: Record<string, GeoFeature[]>): Record<string, PackedLayer> {
+  const out: Record<string, PackedLayer> = {};
+  for (const [name, list] of Object.entries(layers)) if (name !== 'building') out[name] = packLayer(list);
+  return out;
+}
+
+function layerFeatures(vt: VectorTile, name: string, tile: TileId): GeoFeature[] {
+  const layer = vt.layers[name];
+  const out: GeoFeature[] = [];
+  if (layer) for (let i = 0; i < layer.length; i++) out.push(layer.feature(i).toGeoJSON(tile.x, tile.y, tile.z) as unknown as GeoFeature);
+  return out;
+}
+
+/** POI classes the game reads (game/poi.ts, Travel.ts hubs, Places parking): stations, shops, civic, hubs, landmarks. */
+const GAME_POI_CLASS = new Set(['parking', 'fuel', 'car', 'bank', 'police', 'prison', 'town_hall', 'courthouse', 'hospital', 'bus', 'lodging', 'hotel', 'museum', 'ferry_terminal', 'harbor', 'railway']);
+const GAME_POI_SUBCLASS = new Set(['parking', 'bank', 'police', 'prison', 'courthouse', 'hospital', 'clinic', 'car_repair', 'hotel', 'motel', 'hostel', 'museum', 'ferry_terminal', 'station', 'bus_stop']);
+/** the names poi.ts may show; the dozens of other name:xx tags stay behind */
+const GAME_POI_NAMES = new Set(['name', 'name:en', 'name:ru', 'name:pt']);
+
+/** Only the POIs gameplay uses, with only the names it shows (the rest was copied for nothing). */
+export function gameplayPois(vt: VectorTile, tile: TileId): GeoFeature[] {
+  const layer = vt.layers.poi;
+  const out: GeoFeature[] = [];
+  if (!layer) return out;
+  for (let i = 0; i < layer.length; i++) {
+    const feature = layer.feature(i);
+    const p = feature.properties;
+    if (!GAME_POI_CLASS.has(String(p.class ?? '')) && !GAME_POI_SUBCLASS.has(String(p.subclass ?? ''))) continue;
+    const geo = feature.toGeoJSON(tile.x, tile.y, tile.z) as unknown as GeoFeature;
+    const properties: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(p)) if (!key.startsWith('name') || GAME_POI_NAMES.has(key)) properties[key] = value;
+    geo.properties = properties;
+    out.push(geo);
+  }
+  return out;
 }
 
 /** The airfields' ground (the field itself, its aprons): paved, nothing grows there. */
@@ -1908,6 +1955,7 @@ export function worldTransferables(data: WorldTileData): ArrayBuffer[] {
     if (mesh.uvs) out.push(mesh.uvs.buffer as ArrayBuffer);
   }
   if (data.dem) out.push(data.dem.buffer as ArrayBuffer);
+  for (const layer of Object.values(data.features)) out.push(...packedTransferables(layer));
   out.push(data.raw);
   return out;
 }

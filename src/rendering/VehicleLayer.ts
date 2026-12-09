@@ -7,9 +7,10 @@ import { fireEye, WreckFire } from './effects/WreckFire.ts';
 import * as THREE from 'three';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
 import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera';
-import { isLowRoadCar, isWheeledCar, type Car } from '@/config/vehicle.config';
+import { cars, isLowRoadCar, isWheeledCar, type Car } from '@/config/vehicle.config';
 import { METERS_PER_DEGREE, offsetPosition, resolveVehicleCollision, vehicleWidth, type Position } from '@/game/VehicleController';
-import { BATMOBILE_ID, hasEmergencySiren, isEmergencyResponse, MISSION_COLORS } from '@/game/tuning';
+import { AMBULANCE_ID, BATMOBILE_ID, BUS_ID, FIRE_TRUCK_ID, hasEmergencySiren, isEmergencyResponse, MISSION_COLORS, POLICE_IDS, TAXI_ID } from '@/game/tuning';
+import { buildJetFlame } from './effects/JetFlame.ts';
 import { advanceLightning, intersectUfo, lightningDistance, ufoHullDistance, UFO_HP, UFO_ID, UFO_RADIUS, type BallLightning } from '@/game/events/Invasion';
 import { FIGHTER_GUN_RANGE, FIGHTER_ID, FIGHTER_ROLL_AXIS, ROCKET_DOUBLE_CLICK_MS } from '@/game/Fighter';
 import { isWallWalker, LIZARD_ID, LIZARD_SCALE, SPIDER_ID } from '@/game/Spider';
@@ -65,9 +66,10 @@ import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_FLAME_SPREAD, DRAGON_FIR
   WORM_BURST_DAMAGE, WORM_BURST_RADIUS, WORM_FIREBALL_MS, WORM_FIREBALL_RANGE, WORM_FIREBALL_SCALE, WORM_FIREBALL_SPEED, WORM_ID, WORM_RADIUS, WORM_SLAM_DAMAGE, WORM_SLAM_RADIUS } from '@/game/mech/MechSpec';
 import type { CityShot } from '@/game/traffic/CityPatrol';
 import { MechRig } from './mech/MechRig.ts';
-import { FIREBALL_RADIUS, Rockets, type RocketSurface, type RocketWalker, type RocketWorld } from './mech/Rockets.ts';
+import { FIREBALL_RADIUS, Rockets, rocketWarmMeshes, type RocketSurface, type RocketWalker, type RocketWorld } from './mech/Rockets.ts';
 import { colorsForBeacon, makeBeacon, makeBox, makeCash, makeCoinInstances } from './vehicleLayer/missionVisuals.ts';
 import { bindCityHaze, cityHaze, hazeObject } from './cityHaze.ts';
+import { darkDecal } from '@/world3d/map/darkDecal';
 
 export type { PickupVisual, TargetVehicle, VehicleSceneLayer } from './vehicleLayer/types.ts';
 export { DROP_MS } from './vehicleLayer/types.ts';
@@ -182,9 +184,11 @@ type TargetState = TargetVehicle & {
   laserPulses?: ReturnType<typeof createLaserPulses>;
 };
 
-type FadeMat = { material: THREE.Material; transparent: boolean; opacity: number; depthWrite: boolean };
+type FadeMat = { material: THREE.Material; transparent: boolean; opacity: number; depthWrite: boolean; hashed: boolean };
 /** a car comes in out of thin air over this long (ms) */
 const FADE_IN_MS = 600;
+/** the cars prepared while the world loads: the patrols, the emergency services, taxis and buses */
+const WARM_CAR_IDS = [...POLICE_IDS, AMBULANCE_ID, FIRE_TRUCK_ID, TAXI_ID, BUS_ID];
 const FIGHTER_ROCKETS: ShouldersPart = { id: 'jet-rockets', name: 'Wing rockets', weapon: 'rockets', tubes: [1, 2], damage: 200, blast: 9, reload: 2300 };
 const FIGHTER_TUBES = [-3.55, -2.5, 2.5, 3.55];
 
@@ -199,13 +203,31 @@ function startFade(root: THREE.Object3D): FadeMat[] {
     for (const material of Array.isArray(child.material) ? child.material : [child.material]) {
       if (seen.has(material)) continue;
       seen.add(material);
-      out.push({ material, transparent: material.transparent, opacity: material.opacity, depthWrite: material.depthWrite });
-      material.transparent = true;
+      const hashed = dithersIn(material);
+      out.push({ material, transparent: material.transparent, opacity: material.opacity, depthWrite: material.depthWrite, hashed });
+      if (hashed) {
+        // An opaque built-in material fades in dithered (alpha hash) and stays that way: switching
+        // it to transparent and back is another shader variant (#define OPAQUE) each time, and the
+        // first police car of a chase compiled them mid-frame. Opacity alone is just a uniform.
+        if (!material.alphaHash) {
+          material.alphaHash = true;
+          material.needsUpdate = true;
+        }
+      } else {
+        material.transparent = true;
+        material.needsUpdate = true;
+      }
       material.opacity = 0;
-      material.needsUpdate = true;
     }
   });
   return out;
+}
+
+/** Opaque three.js built-in materials (the GLB cars) dither in; shader materials and glass blend as before. */
+function dithersIn(material: THREE.Material) {
+  return !material.transparent && !(material instanceof THREE.ShaderMaterial)
+    && (material instanceof THREE.MeshStandardMaterial || material instanceof THREE.MeshPhongMaterial
+      || material instanceof THREE.MeshLambertMaterial || material instanceof THREE.MeshBasicMaterial);
 }
 
 function stepFade(mats: FadeMat[], k: number) {
@@ -214,8 +236,9 @@ function stepFade(mats: FadeMat[], k: number) {
 
 function endFade(mats: FadeMat[]) {
   for (const f of mats) {
-    f.material.transparent = f.transparent;
     f.material.opacity = f.opacity;
+    if (f.hashed) continue; // alpha hash at full opacity draws solid: nothing to switch back
+    f.material.transparent = f.transparent;
     f.material.depthWrite = f.depthWrite;
     f.material.needsUpdate = true;
   }
@@ -374,6 +397,42 @@ export function vehicleLayer(
   const upAxis = new THREE.Vector3(0, 1, 0);
   let disposed = false;
   let map: ThreeMap;
+  /**
+   * One of each car the city sends after you (patrols, emergency calls, taxis, buses) and of the
+   * effects that only appear in a fight, prepared during loading: fetched, parsed, textures sent
+   * to the GPU and shaders compiled. The first chase did all that in the frames it began.
+   * Kept (never drawn): disposing their materials would free the programs the real ones reuse.
+   */
+  const warmKept: THREE.Object3D[] = [];
+  async function prewarm() {
+    const group = new THREE.Group();
+    for (const id of WARM_CAR_IDS) {
+      const spec = cars.find((c) => c.id === id);
+      if (!spec || disposed) continue;
+      try {
+        const model = await loadCar(spec, true);
+        if (disposed) { disposeObject(model); return; }
+        // as a spawned car draws: in the city's haze, dithering in (startFade)
+        hazeObject(model);
+        model.traverse((child) => {
+          if (!(child instanceof THREE.Mesh) || child.userData.beacon) return;
+          for (const material of Array.isArray(child.material) ? child.material : [child.material]) {
+            if (dithersIn(material)) material.alphaHash = true;
+          }
+        });
+        group.add(model);
+      } catch {
+        // a model that fails to load is loaded (or replaced) when its car comes, as before
+      }
+    }
+    if (disposed) return;
+    const fire = new WreckFire(4);
+    group.add(fire.group, rocketWarmMeshes());
+    const jet = buildJetFlame();
+    group.add(jet.flame, jet.core);
+    warmKept.push(group);
+    await map.prepareObject(group);
+  }
   const root = new THREE.Group();
   root.add(fallbackCar(car.color));
   scene.add(root);
@@ -399,11 +458,11 @@ export function vehicleLayer(
     return texture;
   })();
   const shadowGeometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-  const shadowMaterial = new THREE.MeshBasicMaterial({
+  const shadowMaterial = darkDecal(new THREE.MeshBasicMaterial({
     alphaMap: shadowTexture, color: 0x000000, transparent: true, opacity: 0.42, depthWrite: false,
     // pull slightly toward the camera so a low plane doesn't z-fight the ground
     polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,
-  });
+  }));
   /** the shadow's size for a car: its footprint plus a hand's width of soft edge round it */
   const shadowScale = (mesh: THREE.Object3D, length: number, width: number) => mesh.scale.set(width + 0.3, 1, length + 0.24);
   /** a shadow for a car `length` m long and `width` wide */
@@ -2451,7 +2510,7 @@ export function vehicleLayer(
       target.spiralSeq = spiral.seq;
       target.spiralNext = now + DRAGON_SPIRAL_LEAD_MS;
       target.spiralEnd = now + DRAGON_SPIRAL_MS;
-      if (metersBetween(here, target.position) < 2500) shotHandler('roar', target.position);
+      if (metersBetween(here, target.position) < 2500) shotHandler('dragonRoar', target.position);
     }
     const end = target.spiralEnd ?? 0;
     while (now >= (target.spiralNext ?? Infinity) && target.spiralNext! < end) {
@@ -2489,7 +2548,7 @@ export function vehicleLayer(
     const rear = model.rearState();
     if (rear) {
       // reared up: a roar, and all three heads burn as they loop
-      if (!dragonRoared) { dragonRoared = true; shotHandler('roar'); stompHandler(1); }
+      if (!dragonRoared) { dragonRoared = true; shotHandler('dragonRoar'); stompHandler(1); }
       if (rear.height > 0.6) dragonLanded = false;
       if (rear.height > 0.35) { model.breathe(true); dragonBreath(model, rig, dt, now, here, heading, carAlt); }
       else model.breathe(false);
@@ -2685,7 +2744,7 @@ export function vehicleLayer(
       // down: up on its hind legs, one great roar over the city
       const beast = target.spiderRig?.model as DragonModel | undefined;
       if (beast?.dragon) beast.rearUp();
-      if (metersBetween(here, target.position) < 4000) shotHandler('roar', target.position);
+      if (metersBetween(here, target.position) < 4000) shotHandler('dragonRoar', target.position);
     }
     let entry = portals.get(target.id);
     if (!portal || arrival == null) clipAtPortal(target, null);
@@ -2866,8 +2925,8 @@ export function vehicleLayer(
     };
     const group = new THREE.Group();
     // the hole itself: nearly black, a little warm, in front of the sky
-    const hole = flat(new THREE.Mesh(new THREE.CircleGeometry(0.92, 64), new THREE.MeshBasicMaterial({
-      color: '#0d0907', alphaMap: portalTextures.hole, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, fog: false })), 10);
+    const hole = flat(new THREE.Mesh(new THREE.CircleGeometry(0.92, 64), darkDecal(new THREE.MeshBasicMaterial({
+      color: '#0d0907', alphaMap: portalTextures.hole, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, fog: false }))), 10);
     const vortex = [
       flat(new THREE.Mesh(new THREE.CircleGeometry(1, 64), additive({ map: portalTextures.vortex, color: new THREE.Color(1.2, 1, 0.9) })), 11),
       flat(new THREE.Mesh(new THREE.CircleGeometry(0.82, 64), additive({ map: portalTextures.vortex, color: new THREE.Color(0.8, 0.5, 0.35) })), 11),
@@ -3088,7 +3147,7 @@ export function vehicleLayer(
     const d = eastNorth(here, point);
     fx.explosion(here, { e: d.east, n: d.north, u: bottom - carAlt + 1 }, radius / 5, now, true, radius > 10, bottom - carAlt + 0.09);
     if (radius > 10 && !map.wetAt(point)) markGround(point, bottom, 2, 7);
-    shotHandler('rocket', point);
+    shotHandler('impact', point);
 
     const houses = new Set<string>();
     for (let i = 0; i < 7; i++) {
@@ -3211,7 +3270,7 @@ export function vehicleLayer(
       velocity: { e: d.east / length * launchSpeed, n: d.north / length * launchSpeed, u: (goal.altitude - alt) / length * launchSpeed },
       phase: Math.random() * Math.PI * 2, target: goal, coasting: false });
     lightningReload = now + 450;
-    shotHandler('launch');
+    shotHandler('bolt');
     return true;
   }
 
@@ -3312,7 +3371,7 @@ export function vehicleLayer(
     }
     fx.altitude = carAlt;
     fx.explosion(here, at, size, now, true, on === 'ground', altitude - carAlt + 0.09);
-    shotHandler('rocket', point);
+    shotHandler('impact', point);
     return at;
   }
 
@@ -3456,7 +3515,7 @@ export function vehicleLayer(
       fx.altitude = carAlt;
       fx.muzzle(here, at, dir, now);
     }
-    shotHandler('launch');
+    shotHandler('jetLaunch');
     jetReload = now + (count === 1 ? MECH_SINGLE_ROCKET_MS : FIGHTER_ROCKETS.reload);
   }
 
@@ -4045,7 +4104,7 @@ export function vehicleLayer(
         const dir = { e: Math.sin(target.heading), n: Math.cos(target.heading), u: Math.sin(target.fighter.pitch) };
         enemyRockets.launch(offsetPosition(target.position, at.e, at.n), target.fighter.altitude + at.u,
           dir, { position, altitude }, now, FIGHTER_ROCKETS, 0, true);
-        shotHandler('launch', target.position);
+        shotHandler('jetLaunch', target.position);
         return true;
       }
       const rig = target?.rig;
@@ -4135,7 +4194,7 @@ export function vehicleLayer(
       // a beat to draw breath (and the roar), then the fireballs
       dragonSpiralNext = now + DRAGON_SPIRAL_LEAD_MS;
       dragonSpiralRound = 0;
-      shotHandler('roar');
+      shotHandler('dragonRoar');
       return true;
     },
     dragonShake: () => {
@@ -4449,6 +4508,7 @@ export function vehicleLayer(
         renderer.localClippingEnabled = true;
       }
       loadPlayerCar(currentCar, true);
+      if (fused) void prewarm();
     },
     render(_gl, args) {
       const now = performance.now();
@@ -5278,6 +5338,8 @@ export function vehicleLayer(
     },
     onRemove() {
       disposed = true;
+      for (const object of warmKept) disposeObject(object);
+      warmKept.length = 0;
       fighterShadow?.dispose();
       ufoShadow?.dispose();
       for (const shadow of lizardShadows.values()) shadow.dispose();

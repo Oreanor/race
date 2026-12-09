@@ -1,4 +1,4 @@
-import type { ChunkData } from '../tiles/buildTile.ts';
+import { HUMP_STEPS, ROWS_FROM_FOOT, type ChunkData } from '../tiles/buildTile.ts';
 import type { SkinId } from '../buildings/skins.ts';
 
 type FacadeChunk = Pick<ChunkData, 'positions' | 'normals' | 'facade' | 'ground' | 'win' | 'winSize' | 'windowStart' | 'colors' | 'style'>;
@@ -37,7 +37,7 @@ export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude
   const { positions, normals, facade, ground, win, winSize, colors } = chunk;
   const tolerance = 0.25 / metersScale;
   for (let vertex = 0; vertex < ground.length; vertex++) {
-    const w = vertex * 4, firstRow = chunk.windowStart[vertex] * exaggeration;
+    const w = vertex * 4, start = chunk.windowStart[vertex];
     if (win[w] < 1) continue;
     // Window grid attributes are emitted on four consecutive corners of a wall quad.
     const a = vertex * 3, b = a + 3, d = a + 9;
@@ -60,9 +60,13 @@ export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude
     const bottomBWeight = normals[a] * dz - normals[a + 2] * dx > 0
       ? Math.max(0, along - upperWeight) : Math.min(along, 1 - upperWeight);
     const v = facade[a + 1] * (1 - upperWeight - bottomBWeight) + facade[b + 1] * bottomBWeight + facade[d + 1] * upperWeight;
-    if (u < 0 || u >= win[w] || v < firstRow || v >= win[w + 1]) continue;
-
     const column = Math.floor(u), row = Math.floor(v), columns = win[w];
+    // as the shader's firstRow: the ground under the column (on the line between the wall's
+    // ends) plus the terrain's hump along the wall; rows from the grid's foot without terrain
+    const firstRow = exaggeration < 0.5 || start === ROWS_FROM_FOOT ? 0
+      : Math.ceil(winSize[w + 2] + (column + 0.5 - facade[a]) * winSize[w + 3] + start / HUMP_STEPS - 0.15);
+    if (u < 0 || u >= columns || row < firstRow || v >= win[w + 1]) continue;
+
     const c = Math.min(column, columns - 1 - column);
     const cellWidth = win[w + 2], cellHeight = win[w + 3];
     const horizontal = Math.abs(fract(u) - 0.5) * cellWidth, vertical = (fract(v) - 0.5) * cellHeight;
@@ -70,8 +74,9 @@ export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude
     const style = skin === 'mixed' ? mixedSkin(chunk, a) : skin;
     if (style === 'original') {
       const arch = seeded(colors, a, 31.3), rhythmRoll = seeded(colors, a, 17.9), kind = seeded(colors, a, 23.3);
-      const rhythm = win[w] < 3 ? 0 : arch < 0.3 ? 1 + Math.floor(rhythmRoll * 2.999)
+      let rhythm = win[w] < 3 ? 0 : arch < 0.3 ? 1 + Math.floor(rhythmRoll * 2.999)
         : rhythmRoll < 0.45 ? 0 : rhythmRoll < 0.65 ? 1 : rhythmRoll < 0.85 ? 2 : 3;
+      if (rhythm === 1 && cellWidth > 2.6) rhythm = arch < 0.3 ? 3 : 0;
       if (rhythm === 1 && c % 2 !== 0 || rhythm === 2 && c % 3 === 2 || rhythm === 3 && c % 4 === 3) continue;
       const tall = arch >= 0.85 && kind <= 0.88;
       halfWidth = Math.min(winSize[w] * 0.5 * (rhythm === 1 ? 1.3 : 1) * (tall ? 0.75 : 1)
@@ -97,7 +102,7 @@ export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude
           halfHeight = cellHeight * 0.38;
           offsetY = -cellHeight * 0.06;
         } else {
-          if (layout !== 3 && columns <= 3 && detail < 0.6 && Math.abs(column - (columns - 1) * 0.5) > 0.1) continue;
+          if (layout !== 3 && columns <= 2 && detail < 0.6 && Math.abs(column - (columns - 1) * 0.5) > 0.1) continue;
           if (layout === 2 && c % 3 === 2 || layout === 4 && c % 4 >= 2) continue;
           halfWidth = Math.min(winSize[w] * (layout === 0 ? (type < 0.4 ? 0.31 : 0.36) : layout === 1 ? 0.725 : layout === 4 ? 0.6 : 0.5), cellWidth * 0.45);
           halfHeight = Math.min(winSize[w + 1] * (layout === 0 ? 0.56 : layout === 1 ? 0.36 : layout === 3 ? 0.4 : 0.5), cellHeight * 0.44);

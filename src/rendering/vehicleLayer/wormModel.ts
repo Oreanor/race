@@ -198,7 +198,8 @@ function silhouetteMaterial() {
       uniform vec3 color;
       varying float vDepth;
       void main() {
-        gl_FragColor = vec4(color, 0.08 * smoothstep(0.55, 0.85, vDepth));
+        // tuned as canvas colour: to linear light, then out as the scene writes
+        gl_FragColor = linearToOutputTexel(sRGBTransferEOTF(vec4(color, 0.08 * smoothstep(0.55, 0.85, vDepth))));
       }`,
     transparent: true, depthTest: false, depthWrite: false, side: THREE.FrontSide,
   });

@@ -1,5 +1,5 @@
 import { PIECES, type Placement } from './pieces.ts';
-import { sillRatio, type BuildingDetail, type BuildingRecipe } from './BuildingStyles.ts';
+import { sillRatio, unitRand, type BuildingDetail, type BuildingRecipe } from './BuildingStyles.ts';
 
 export type Band = { y0: number; y1: number; mode: 'solid' | 'windows' };
 
@@ -88,8 +88,9 @@ export function layoutFacade(length: number, y0a: number, y0b: number, yTop: num
   const store = Boolean(options.front && recipe.features.storefront && length > 5.5 && storey.y1 - storey.y0 > 2.45);
   const base = openingFor(recipe, simple, false);
   const ground = openingFor(recipe, simple, store);
-  const columns = fitColumns(length, base.w, recipe.window === 'narrow' ? 0.34 : recipe.window === 'wide' ? 0.62 : 0.46);
-  const groundColumns = store ? fitColumns(length, ground.w, 0.42) : columns;
+  const bay = bayOf(recipe);
+  const columns = fitColumns(length, base.w, bay, quietEnds(recipe));
+  const groundColumns = store ? fitColumns(length, ground.w, Math.max(bay, ground.w + 0.6)) : columns;
   if (!columns) {
     if (options.downspout && rich && recipe.features.downspout) addSpout(out, length, yBase, yTop);
     return clip(out, length, yBase, yTop);
@@ -138,27 +139,66 @@ export function layoutFacade(length: number, y0a: number, y0b: number, yTop: num
   return clip(out, length, yBase, yTop);
 }
 
-function fitColumns(length: number, windowW: number, minGap: number) {
-  const margin0 = Math.min(0.46, Math.max(0.16, length * 0.045));
-  const usable = length - margin0 * 2;
-  if (usable < windowW * 0.64) return null;
-  let count = Math.max(1, Math.floor((usable + minGap) / (windowW + minGap)));
-  let width = windowW;
-  while (count > 1 && count * width + (count - 1) * minGap > usable + 1e-4) count--;
-  if (count * width + (count - 1) * minGap > usable) {
-    width = (usable - (count - 1) * minGap) / count;
-    if (width < windowW * 0.64) return null;
-  }
-  let gap = count > 1 ? minGap : 0;
-  let row = count * width + (count - 1) * gap;
-  const spare = usable - row;
-  if (count > 1 && spare > 0) {
-    gap += Math.min(spare, (count - 1) * minGap) / (count - 1);
-    row = count * width + (count - 1) * gap;
-  }
-  const margin = (length - row) / 2;
-  if (!(margin >= 0.08)) return null;
+/** Window pitch (m, centre to centre) by window kind: a window takes 35–50% of its bay. */
+const BAY: Record<BuildingRecipe['window'], number> = { narrow: 2.2, eu: 2.8, wide: 3.6 };
+/** Blank wall kept at each corner, from the corner to the nearest window's edge (m). */
+export const CORNER_PIER = 0.95;
+/** A wall that takes a single window only and is shorter than this stays blank on some houses. */
+const QUIET_WALL = 4.6;
+
+/** The building's window pitch: one per house (every wall keeps the same rhythm), ±7% by its seed. */
+export function bayOf(recipe: BuildingRecipe) {
+  return BAY[recipe.window] * (0.93 + 0.14 * unitRand(recipe.seed ^ 0xba7));
+}
+
+/**
+ * Window columns along a wall: one per bay of the building's rhythm, never closer than
+ * CORNER_PIER to a corner. The bay stretches by up to 12% or shrinks by 10% to fit the wall,
+ * what is left widens the corner piers. A wall with room for one window only gets it in
+ * the middle, or stays blank when it is short and the house keeps quiet ends.
+ */
+export function fitColumns(length: number, windowW: number, bay: number, quietEnds = false) {
+  const pier = Math.max(CORNER_PIER, (bay - windowW) * 0.5);
+  const span = length - pier * 2;
+  if (span < windowW * 0.85) return null;
+  const width = Math.min(windowW, span);
+  const count = 1 + Math.max(0, Math.floor((span - width) / (bay * 0.9) + 1e-6));
+  if (count === 1 && quietEnds && length < QUIET_WALL) return null;
+  const step = count > 1 ? Math.min(bay * 1.12, (span - width) / (count - 1)) : 0;
+  const gap = count > 1 ? step - width : 0;
+  const margin = (length - count * width - (count - 1) * gap) / 2;
   return { count, width, gap, margin };
+}
+
+/** Houses whose short walls (one window's worth) stay blank: about two in five. */
+export function quietEnds(recipe: BuildingRecipe) {
+  return unitRand(recipe.seed ^ 0x9e1) < 0.4;
+}
+
+/**
+ * The window grid one wall gets at lod 1 (what layoutFacade places there, without building
+ * the pieces): evenly spaced columns, one row per floor, all panes the same size.
+ */
+export function facadeGrid(length: number, base: number, top: number, recipe: BuildingRecipe) {
+  if (length < 1.55) return null;
+  const floors = facadeBands(length, base, base, top, recipe.floorHeight).filter((band) => band.mode === 'windows');
+  if (!floors.length) return null;
+  const spec = openingFor(recipe, true, false);
+  const cols = fitColumns(length, spec.w, bayOf(recipe), quietEnds(recipe));
+  if (!cols) return null;
+  const band = floors[0];
+  const bandH = band.y1 - band.y0;
+  const padTop = Math.max(0.1, bandH * 0.08);
+  const padBottom = Math.max(0.16, bandH * sillRatio(recipe.style) * 0.42);
+  const avail = bandH - padTop - padBottom;
+  if (avail < 0.7) return null;
+  const h = Math.min(spec.h, avail);
+  const w = Math.min(spec.w, cols.width);
+  const y = band.y0 + padBottom + (avail - h) * 0.42 + h / 2;
+  const x = cols.margin + cols.width / 2;
+  const step = cols.count > 1 ? cols.width + cols.gap : Math.max(w * 2, length);
+  const rowStep = floors.length > 1 ? bandH : Math.max(h * 2, top - base);
+  return { n: cols.count, m: floors.length, step, rowStep, w, h, u0: x - step / 2, v0: y - rowStep / 2 };
 }
 
 function addDoor(out: Placement[], along: number, doorBottom: number, band: Band, slotW: number, recipe: BuildingRecipe, simple: boolean) {

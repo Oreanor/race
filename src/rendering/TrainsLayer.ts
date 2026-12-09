@@ -96,9 +96,10 @@ function hazed(material: THREE.Material, world: SimpleLitUniforms) {
         vHazeWorld = (modelMatrix * hazeAt).xyz;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;')
-      .replace('#include <dithering_fragment>', `float haze = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, haze);
-        #include <dithering_fragment>`);
+      // in linear light before the colour-space write, as the city's fog (uFogColor is sRGB)
+      .replace('#include <tonemapping_fragment>', `float haze = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, pow(uFogColor, vec3(2.2)), haze);
+        #include <tonemapping_fragment>`);
   };
   m.customProgramCacheKey = () => 'hazed';
   return m;

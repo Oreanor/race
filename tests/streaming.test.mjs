@@ -2164,25 +2164,34 @@ test('startup shader readiness polls the outstanding programs without resubmitti
   const program = { isReady: () => map.linked };
   const texture = new THREE.DataTexture(new Uint8Array(4), 1, 1);
   texture.needsUpdate = true;
+  let bound = null;
   const map = Object.assign(Object.create(ThreeMap.prototype), {
     startupPreparation: null, linked: false,
+    // the frame's own targets and passes are made in a step of their own
+    postFx: { prepare() { steps.push('frame'); } },
     renderer: {
-      compile() { steps.push('compile'); return [new THREE.MeshBasicMaterial({ map: texture })]; },
+      // compiled against a render target: the variant the off-screen frame draws with
+      compile() { steps.push(bound ? 'compile' : 'compile on the canvas'); return [new THREE.MeshBasicMaterial({ map: texture })]; },
+      getRenderTarget: () => bound,
+      setRenderTarget(target) { bound = target; },
       properties: { get(value) { return value instanceof THREE.Material ? { currentProgram: program } : {}; } },
       initTexture() { steps.push('texture'); },
     },
   });
   assert.equal(map.startupProgramsReady(), false);
   assert.deepEqual(steps, ['compile']);
+  assert.equal(bound, null, 'the target is put back');
   assert.equal(map.startupProgramsReady(), false);
-  assert.deepEqual(steps, ['compile', 'texture']);
+  assert.deepEqual(steps, ['compile', 'frame']);
+  assert.equal(map.startupProgramsReady(), false);
+  assert.deepEqual(steps, ['compile', 'frame', 'texture']);
   assert.equal(map.startupProgramsReady(), false);
   map.linked = true;
   assert.equal(map.startupProgramsReady(), true);
-  assert.deepEqual(steps, ['compile', 'texture']);
+  assert.deepEqual(steps, ['compile', 'frame', 'texture']);
 });
 
-test('recorded effects alternate glass and distinguish lasers and cannons, while rockets use synthesis', () => {
+test('recorded effects alternate glass and distinguish lasers, cannons and rocket pods, while the saucer bolt uses synthesis', () => {
   const audio = new GameAudio(), played = [], bursts = [], tones = [];
   audio.ctx = { currentTime: 0 };
   audio.sample = (name, gain, _pan, rate, duration) => played.push({ name, gain, rate, duration });
@@ -2197,11 +2206,16 @@ test('recorded effects alternate glass and distinguish lasers and cannons, while
   audio.shot('laserEyes');
   audio.shot('cannon');
   audio.shot('heavyCannon');
+  audio.shot('jetLaunch');
   audio.shot('launch');
+  audio.shot('bolt');
   assert.deepEqual(played.map(effect => effect.name), [
     'window-break-crash', 'window-break-sfx', 'window-break-sfx', 'zap-hiphop-a', 'zap-huntemann',
-    'big-gun-blast', 'big-gun-blast',
+    'big-gun-blast', 'big-gun-blast', 'missile-launch', 'missile-launch',
   ]);
+  // a mech's or a monster's pod: the jet's recording, higher and cut short
+  assert.equal(played[7].duration, undefined);
+  assert.ok(played[8].rate > played[7].rate && played[8].duration > 0);
   assert.equal(bursts.length, 1);
   assert.equal(tones.length, 1);
   assert.ok(played[2].gain < played[1].gain);
@@ -4056,7 +4070,7 @@ test('jet rockets make a visible explosion and emit its sound on glass, roofs, g
         layer.fuse();
         layer.onAdd({ groundAt: () => 0, waterLevelAt: () => water, wetAt: () => water != null,
           surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, fireFacadesNear: () => null });
-        layer.onShot = (kind, point) => { if (kind === 'rocket') sounds.push(point); };
+        layer.onShot = (kind, point) => { if (kind === 'impact') sounds.push(point); };
         layer.setAim({ screen: [0, 0], ground: target, altitude: 0 });
         assert.ok(layer.fireRockets());
         sounds.length = explosions.length = 0;

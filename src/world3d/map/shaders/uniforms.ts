@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { tileSpan } from '../../mercator.ts';
 
-import { MAX_FIRES, MAX_SHOTS } from './common.ts';
+import { LIGHT_GLOW, MAX_FIRES, MAX_SHOTS } from './common.ts';
+import { shadowUniforms, type ShadowUniforms } from '../sunShadow.ts';
 
 export type BaseUniforms = {
   uExag: { value: number };
@@ -13,6 +14,11 @@ export type BaseUniforms = {
   uAmbient: { value: THREE.Color };
   /** 0 day … 1 night: lit windows */
   uNight: { value: number };
+  /**
+   * How many times brighter than before light sources shine (lit windows, lamp heads): the
+   * frame has room above white now, and a source at white only ever looked like a white wall.
+   */
+  uGlow: { value: number };
   /** player headlights: position and direction in scene space, on (0..1) at night */
   uHeadPos: { value: THREE.Vector3 };
   uHeadDir: { value: THREE.Vector3 };
@@ -63,7 +69,7 @@ export type BaseUniforms = {
   uSkinOpt: { value: THREE.Vector4[] };
   /** per bank: roof lightness range */
   uSkinRoofRange: { value: THREE.Vector3 };
-};
+} & ShadowUniforms;
 
 
 export function baseUniforms(fogColor: string): BaseUniforms {
@@ -74,6 +80,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uSunColor: { value: new THREE.Color(0.64, 0.62, 0.57) },
     uAmbient: { value: new THREE.Color(0.72, 0.73, 0.75) },
     uNight: { value: 0 },
+    uGlow: { value: LIGHT_GLOW },
     uHeadPos: { value: new THREE.Vector3() },
     uHeadDir: { value: new THREE.Vector3(0, 0, -1) },
     uHeadSide: { value: new THREE.Vector3(0.6, 0, 0) },
@@ -107,6 +114,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uSkinColors: { value: Array.from({ length: 72 }, () => new THREE.Vector3()) },
     uSkinOpt: { value: Array.from({ length: 3 }, () => new THREE.Vector4(0.38, 0, 0, 0)) },
     uSkinRoofRange: { value: new THREE.Vector3() },
+    ...shadowUniforms(),
   };
 }
 

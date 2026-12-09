@@ -77,6 +77,9 @@ class MinQueue {
   }
 }
 
+/** a road feature's drivable lines with their keys, worked out once */
+const featureLines = new WeakMap<MapFeature, { key: string; line: Position[] }[]>();
+
 /** a line's lng/lat box, worked out once */
 const lineBoxes = new WeakMap<Position[], [number, number, number, number]>();
 function lineBox(line: Position[]) {
@@ -117,11 +120,20 @@ export class TrafficRoadNetwork {
   addFeatures(features: Iterable<MapFeature>) {
     let changed = false;
     for (const feature of features) {
-      if (!ROAD_CLASSES.has(String(feature.properties?.class ?? ''))) continue;
-      for (const rawLine of linesOf(feature)) {
-        const line = rawLine.filter(point => Number.isFinite(point[0]) && Number.isFinite(point[1]));
-        if (line.length < 2) continue;
-        const key = lineKey(line);
+      // A feature object is the same one on every read of its tile: its lines are cleaned and
+      // keyed once (every scoop used to key every road of the city again: ~1 M toFixed a time)
+      let lines = featureLines.get(feature);
+      if (!lines) {
+        lines = [];
+        if (ROAD_CLASSES.has(String(feature.properties?.class ?? ''))) {
+          for (const rawLine of linesOf(feature)) {
+            const line = rawLine.filter(point => Number.isFinite(point[0]) && Number.isFinite(point[1]));
+            if (line.length >= 2) lines.push({ key: lineKey(line), line });
+          }
+        }
+        featureLines.set(feature, lines);
+      }
+      for (const { key, line } of lines) {
         if (this.lines.has(key)) continue;
         const copy = line.map(point => [point[0], point[1]] as Position);
         this.lines.set(key, copy);
@@ -161,8 +173,7 @@ export class TrafficRoadNetwork {
     const dy = radius / METERS_PER_DEGREE;
     let changed = false;
     for (const [key, line] of this.lines) {
-      let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
-      for (const p of line) { west = Math.min(west, p[0]); east = Math.max(east, p[0]); south = Math.min(south, p[1]); north = Math.max(north, p[1]); }
+      const [west, south, east, north] = lineBox(line);
       if (east >= center[0] - dx && west <= center[0] + dx && north >= center[1] - dy && south <= center[1] + dy) continue;
       this.lines.delete(key);
       this.pendingLines.delete(key);

@@ -35,8 +35,8 @@ export const groundDetail = {
   /** fixed pattern metres per scene metre (the scene's metre changes with the origin's latitude) */
   uDetailScale: { value: 1 },
   /**
-   * The origin in fixed pattern metres, folded every 10 km, for the shaders' noise (grass
-   * tone, asphalt wear, water chop): on raw scene positions it jumped at every rebase
+   * The origin in fixed pattern metres from a fixed epoch (see setGroundDetailOrigin), for the
+   * shaders' noise (grass tone, asphalt wear, water chop): on raw scene positions it jumped at every rebase
    */
   uWorldShift: { value: new THREE.Vector2() },
 };
@@ -56,12 +56,25 @@ export function setGroundDetailOrigin(x01: number, y01: number, metersPer01: num
   const fold = (v: number) => ((v % period) + period) % period;
   groundDetail.uDetailShift.value.set(fold(x01 * detailMetersPer01), fold(y01 * detailMetersPer01));
   groundDetail.uDetailScale.value = detailMetersPer01 / metersPer01;
-  const wide = (v: number) => ((v % WORLD_FOLD) + WORLD_FOLD) % WORLD_FOLD;
-  groundDetail.uWorldShift.value.set(wide(x01 * detailMetersPer01), wide(y01 * detailMetersPer01));
+  // The noise's zero (the epoch) stays where it is while the origin moves about it: folding the
+  // origin itself every 10 km moved every point's noise coordinate by 10 km whenever a rebase
+  // crossed a fold line — the whole ground's pattern (grass tone, asphalt, water) jumped at once.
+  // Only a jump far away (a flight, another city) takes a new epoch, so float32 keeps its detail.
+  const x = x01 * detailMetersPer01, y = y01 * detailMetersPer01;
+  if (Math.abs(x - worldEpoch[0]) > WORLD_REACH || Math.abs(y - worldEpoch[1]) > WORLD_REACH || !worldEpochSet) {
+    worldEpoch[0] = Math.floor(x / WORLD_FOLD) * WORLD_FOLD;
+    worldEpoch[1] = Math.floor(y / WORLD_FOLD) * WORLD_FOLD;
+    worldEpochSet = true;
+  }
+  groundDetail.uWorldShift.value.set(x - worldEpoch[0], y - worldEpoch[1]);
 }
 
-/** how far (m) the world-anchored noise runs before it folds (a step there; float32 keeps cm detail) */
+/** where a new epoch of the world-anchored noise is put (a multiple of this, m) */
 const WORLD_FOLD = 10000;
+/** how far (m) the origin may move from the epoch before a new one is taken (float32 still keeps cm detail) */
+const WORLD_REACH = 60000;
+const worldEpoch: [number, number] = [0, 0];
+let worldEpochSet = false;
 
 /** GLSL: a world-anchored ground position (east, south metres) for noise, steady across rebases. */
 const ANCHOR = /* glsl */ `
@@ -154,7 +167,9 @@ const GROUND_FRAGMENT = /* glsl */ `
     }
     vec3 albedo = mix(vColor * mix(1.0, tone, greenish) * detail, snow, snowShare);
     // sky light plus sunlight on the slope (hillshade comes from the real sun)
-    vec3 light = uAmbient * 0.9 + uSunColor * 0.55 * max(dot(n, uSun), 0.0) * cloudSun(vWorld) + (headlight(vWorld, n) + lampLight()) * 0.91;
+    float sunOn = max(dot(n, uSun), 0.0);
+    if (sunOn > 0.0) sunOn *= sunLight(vWorld, n);
+    vec3 light = uAmbient * 0.9 + uSunColor * 0.55 * sunOn + (headlight(vWorld, n) + lampLight()) * 0.91;
     gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(albedo) * light / 0.91, vWorld), 1.0));
   }
 `;
@@ -255,7 +270,8 @@ export function waterMaterial(u: BaseUniforms) {
         vec3 deep = toLinear(vPool > 0.5 ? vec3(0.22, 0.58, 0.72) : vec3(0.08, 0.28, 0.42));
         // dusk-friendly: lean on ambient, keep a little sun on the surface
         float sunAmt = max(uSun.y, 0.0);
-        vec3 lit = uAmbient * 1.05 + uSunColor * (0.22 + 0.28 * sunAmt) * cloudSun(vWorld);
+        float sunVis = sunLight(vWorld, vec3(0.0, 1.0, 0.0));
+        vec3 lit = uAmbient * 1.05 + uSunColor * (0.22 + 0.28 * sunAmt) * sunVis;
         vec3 base = mix(shallow, deep, depth) * body * lit;
 
         float nde = max(dot(n, toEye), 0.0);
@@ -263,10 +279,10 @@ export function waterMaterial(u: BaseUniforms) {
         vec3 sky = toLinear(uFogColor) * vec3(0.82, 0.9, 1.02) * (0.55 + 0.45 * uAmbient.g / 0.73);
         // wide soft sun path (low exponent) instead of a hard specular grid
         vec3 halfV = normalize(uSun + toEye);
-        float sunPath = pow(max(dot(n, halfV), 0.0), 28.0) * sunAmt;
+        float sunPath = pow(max(dot(n, halfV), 0.0), 28.0) * sunAmt * sunVis;
         sunPath *= smoothstep(0.15, 0.55, fresnel + 0.2);
         // a few sparse sparkles up close only
-        float spark = near > 0.0 && sunAmt > 0.0 ? smoothstep(0.82, 0.95, vnoise(p * 1.7 + t * 0.4)) * near * sunAmt * 0.35 : 0.0;
+        float spark = near > 0.0 && sunAmt > 0.0 ? smoothstep(0.82, 0.95, vnoise(p * 1.7 + t * 0.4)) * near * sunAmt * sunVis * 0.35 : 0.0;
 
         vec3 color = mix(base, sky, 0.08 + 0.42 * fresnel);
         color += uSunColor * (1.1 * sunPath + spark);
@@ -389,7 +405,7 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         varying vec2 vTrack;
       #endif
       void main() {
-        vec3 light = (uAmbient * 0.9 + uSunColor * 0.55 * max(uSun.y, 0.0) * cloudSun(vWorld)) / 0.91 + headlight(vWorld, vec3(0.0, 1.0, 0.0)) + lampLight();
+        vec3 light = (uAmbient * 0.9 + uSunColor * 0.55 * max(uSun.y, 0.0) * sunLight(vWorld, vec3(0.0, 1.0, 0.0))) / 0.91 + headlight(vWorld, vec3(0.0, 1.0, 0.0)) + lampLight();
         #ifdef TRACK
           vec3 bed = texture2D(uTrack, vec2(vTrack.x * 0.5 + 0.5, vTrack.y)).rgb;
           gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(bed) * light, vWorld), 1.0));

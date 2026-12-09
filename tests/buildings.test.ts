@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRecipe, HOUSE_PALETTE, indexFor, portuguesePastel } from '../src/game/buildings/BuildingStyles.ts';
-import { facadeBands, layoutFacade, pieceExtents } from '../src/game/buildings/FacadeGenerator.ts';
+import { CORNER_PIER, facadeBands, facadeGrid, fitColumns, layoutFacade, pieceExtents } from '../src/game/buildings/FacadeGenerator.ts';
 import { buildRoof, canPitch } from '../src/game/buildings/RoofGenerator.ts';
 import { PIECES } from '../src/game/buildings/pieces.ts';
 import { buildingStyleKey, primaryTileSeam } from '../src/game/buildings/wallOverlap.ts';
@@ -59,6 +59,26 @@ test('short walls and odd heights do not emit a partial window', () => {
     assert.ok(box.y1 <= 9.18);
     assert.ok(box.x0 >= -0.05 && box.x1 <= 6.45);
   }
+});
+
+test('windows keep a pier at each corner and one bay of wall between them', () => {
+  for (let n = 0; n < 60; n++) {
+    const plan = recipe(12, `bay-${n}`);
+    for (const length of [3.2, 4.4, 6, 9.5, 14, 23]) {
+      const grid = facadeGrid(length, 0, 12, plan);
+      if (!grid) continue;
+      const first = grid.u0 + grid.step / 2, last = first + (grid.n - 1) * grid.step;
+      assert.ok(first - grid.w / 2 >= CORNER_PIER - 1e-6, `pier ${first - grid.w / 2} on ${length} m`);
+      assert.ok(length - last - grid.w / 2 >= CORNER_PIER - 1e-6);
+      if (grid.n > 1) assert.ok(grid.w / grid.step <= 0.6, `glass ${grid.w / grid.step} of the bay`);
+    }
+    assert.equal(facadeGrid(2.6, 0, 12, plan), null, 'no window on a 2.6 m wall');
+  }
+  const columns = fitColumns(14, 1.14, 2.8);
+  assert.ok(columns);
+  assert.ok(columns.count >= 4 && columns.count <= 5);
+  assert.equal(fitColumns(4, 1.14, 2.8, true), null, 'a quiet house keeps its short walls blank');
+  assert.equal(fitColumns(4, 1.14, 2.8, false)?.count, 1);
 });
 
 test('buildings use the Portuguese Pastel palette on walls, roofs and windows', () => {

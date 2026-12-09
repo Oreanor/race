@@ -190,6 +190,9 @@ export class GameEngine {
   tilesIngested = false;
   /** last full features() scoop — rare prune, not every tile upload */
   private fullScoopAt = 0;
+  /** how many roads / water areas the last full scoop found (the cache may grow past it a while) */
+  private scoopRoads = 0;
+  private scoopWater = 0;
   focusTime = 0;
   private overlayTime = 0;
   wheelSampleTime = 0;
@@ -548,10 +551,13 @@ export class GameEngine {
       this.combatLayer.onFireWindowOut = (left) => this.jobs.onFireWindowOut(left);
       this.combatLayer.onShot = (kind, at) => {
         if (kind === 'rocket') this.audio.explosion(at ?? null);
+        // a rocket into a wall or the ground: nothing there to blow up but the warhead
+        else if (kind === 'impact') this.audio.impact(at ?? null);
         // something else's launch out in the world: heard from where it is
-        else if (at && (kind === 'launch' || kind === 'fireball')) this.audio.launchAt(at, kind);
-        else if (kind === 'roar') {
-          this.audio.dinoRoar();
+        else if (at && (kind === 'launch' || kind === 'jetLaunch' || kind === 'fireball')) this.audio.launchAt(at, kind);
+        else if (kind === 'roar') this.audio.dinoRoar();
+        else if (kind === 'dragonRoar') {
+          this.audio.dragonRoar(at ?? null);
           // the enemy dragon's roar: the ground shakes under the player, harder the nearer it is
           if (at) this.roarQuake(metersBetween(this.vehicle.position, at));
         }
@@ -1309,8 +1315,12 @@ export class GameEngine {
     const dpr = window.devicePixelRatio || 1;
     const ratio = settings.quality === 'low' ? 0.85 : settings.quality === 'medium' ? 1 : Math.min(dpr, 1.25);
     this.map.setPixelRatio(ratio);
-    // the filmic pass costs a copy and three small passes: off on low quality
+    // bloom (three small passes) off on low quality; the frame in half floats on high only,
+    // elsewhere in a float format as light on memory traffic as the old 8-bit canvas
     this.map.setPostFx(settings.quality !== 'low');
+    this.map.setFramePrecision(settings.quality === 'high');
+    // the sun's shadows: soft on high, hard edged on medium (one read a pixel), none on low
+    this.map.setShadows(settings.quality === 'high' ? 'soft' : settings.quality === 'medium' ? 'hard' : 'off');
     this.map.useGroundTexture();
     if (terrainChanged) { this.collisionDirty = true; this.syncedAt = null; }
   }
@@ -2133,17 +2143,23 @@ export class GameEngine {
       const batch = [...this.feed.pendingIngest];
       this.feed.pendingIngest.clear();
       // Full features() only on boot / rare prune / cache bloat — not on every dirty bit.
+      // Bloat is measured against the last scoop: a fixed cap (8000 roads) was below what a
+      // big city has in reach, so there every tile that came in re-read the whole city.
       const forceFull = !this.tilesIngested
         || now - this.fullScoopAt > 60000
-        || this.cachedRoads.length > 8000
-        || this.cachedWater.length > 4000;
+        || this.cachedRoads.length > this.scoopRoads * 1.6 + 4000
+        || this.cachedWater.length > this.scoopWater * 1.6 + 2000;
 
       if (forceFull) {
         this.cachedWater = this.feed.readSourceLayer('water');
         yield null;
         this.cachedRoads = this.feed.readSourceLayer('transportation');
+        this.scoopRoads = this.cachedRoads.length;
+        this.scoopWater = this.cachedWater.length;
+        yield null;
         this.rails.addFeatures(this.cachedRoads);
         this.rails.prune(focus, 6000);
+        yield null;
         this.trafficNetwork.addFeatures(this.cachedRoads);
         yield null;
         this.trafficNetwork.flushRebuild();
@@ -2488,7 +2504,9 @@ export class GameEngine {
     if (this.driving && !this.paused && !document.hidden && this.approachFrom) {
       this.updateApproach(dt);
     } else if (this.driving && !this.paused && !this.transfer.pending && !document.hidden) {
-      this.accumulator += dt;
+      // after a long frame at most four steps catch up (the rest of the time is let go): six
+      // steps of the car, the bots and their walls made the next frame long as well, and the one after
+      this.accumulator = Math.min(this.accumulator + dt, 4 / 60 + 1e-6);
       let blocked = false;
       let shore = false;
       if (!this.isFighter() && !this.isSaucer() && !this.isSpider()) this.ground.tickPlunge(now);
@@ -2599,12 +2617,18 @@ export class GameEngine {
             const from = offsetPosition(previous, -se * len * 0.2, -ne * len * 0.2) as [number, number];
             const to = offsetPosition(intended, se * len * 0.55, ne * len * 0.55) as [number, number];
             const knocked = this.map.knockDown(from, to, this.altitude, 1.7 * contactScale, Math.abs(this.vehicle.speed));
+            if (knocked.kind != null) this.audio.knocked(knocked.kind, Math.abs(this.vehicle.speed));
             if (knocked.clearedSolid) {
-              // shelter / dumpster footprint gone — refresh walls this frame so we don't stick
-              this.collisions.update(
-                this.vehicle.position,
-                this.map.world.buildingsNear(this.vehicle.position, 260, this.map.exaggeration),
-              );
+              // shelter / dumpster footprint gone — drop it from the walls this step so we don't
+              // stick (rebuilding every house within 260 m here was a spike each hit in a chase);
+              // the regular refresh soon after rebuilds the set as it now is
+              if (!knocked.clearedAt || !this.collisions.dropSmallAt(knocked.clearedAt, 5)) {
+                this.collisions.update(
+                  this.vehicle.position,
+                  this.map.world.buildingsNear(this.vehicle.position, 260, this.map.exaggeration),
+                );
+              }
+              this.collisionDirty = true;
             }
             if (knocked.slowKmh > 0 && this.car.id !== BATMOBILE_ID && !this.isWalker() && !this.isTank() && !worm) {
               // tree/shelter −50, bollard/bin/dumpster −10 — Batmobile shrugs it off

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { asset } from '../../config/basePath.ts';
 import { ATLAS_GLSL, ATLAS_TILE_M, buildingAtlas } from './buildingAtlas.ts';
+import { LIGHT_GLOW } from './shaders/common.ts';
+import { SUN_SHADOW, shadowUniforms, type ShadowUniforms } from './sunShadow.ts';
 
 // Self-lit material for world props (trees, fences, stations, chimneys…).
 // It ignores scene lights on purpose: the shared scene also holds the car's
@@ -13,6 +15,11 @@ export type SimpleLitUniforms = {
   uSunColor: { value: THREE.Color };
   uAmbient: { value: THREE.Color };
   uNight: { value: number };
+  /**
+   * How many times brighter than before light sources shine (lit windows, lamp heads): the
+   * frame has room above white now, and a source at white only ever looked like a white wall.
+   */
+  uGlow: { value: number };
   uHeadPos: { value: THREE.Vector3 };
   uHeadDir: { value: THREE.Vector3 };
   uHeadSide: { value: THREE.Vector3 };
@@ -31,7 +38,7 @@ export type SimpleLitUniforms = {
   uFogNear: { value: number };
   uFogFar: { value: number };
   uTileFade: { value: number };
-};
+} & ShadowUniforms;
 
 const SUN = new THREE.Vector3(0.45, 0.8, 0.3).normalize();
 
@@ -150,6 +157,7 @@ export function standaloneUniforms(): SimpleLitUniforms {
     uSunColor: { value: new THREE.Color(0.64, 0.62, 0.57) },
     uAmbient: { value: new THREE.Color(0.72, 0.73, 0.75) },
     uNight: { value: 0 },
+    uGlow: { value: LIGHT_GLOW },
     uHeadPos: { value: new THREE.Vector3() },
     uHeadDir: { value: new THREE.Vector3(0, 0, -1) },
     uHeadSide: { value: new THREE.Vector3(0.6, 0, 0) },
@@ -164,6 +172,7 @@ export function standaloneUniforms(): SimpleLitUniforms {
     uFogNear: { value: 1e9 },
     uFogFar: { value: 2e9 },
     uTileFade: { value: 1 },
+    ...shadowUniforms(),
   };
 }
 
@@ -303,6 +312,11 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       uniform vec3 uSunColor;
       uniform vec3 uAmbient;
       uniform float uNight;
+      uniform float uGlow;
+      // A light source's colour at its glow (uGlow): brighter, and deeper in hue by as much, since
+      // the tone curve whitens what is bright channel by channel (a warm window at twice the light
+      // would come out near white, not warm)
+      vec3 glowing(vec3 tone) { return pow(max(tone, vec3(0.0)), vec3(1.0 + 0.6 * (uGlow - 1.0))) * uGlow; }
       uniform vec3 uHeadPos;
       uniform vec3 uHeadDir;
       uniform vec3 uHeadSide;
@@ -310,6 +324,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       uniform float uHeadRangeScale;
       uniform float uHeadPower;
       uniform float uHeadNarrow;
+      ${SUN_SHADOW}
       vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
         vec3 d = world - lamp;
         float metres = length(d);
@@ -369,7 +384,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
           // soft foliage: wrapped light (no hard terminator), gentle top-to-bottom
           // shading, leaf-clump dapple and a bright rim like light through leaves
           float wrap = dot(n, uSun) * 0.5 + 0.5;
-          vec3 light = uAmbient * (0.8 + 0.11 * n.y) + uSunColor * 0.68 * wrap * wrap + headlight(vWorld, n);
+          vec3 light = uAmbient * (0.8 + 0.11 * n.y) + uSunColor * 0.68 * wrap * wrap * sunShadow(vWorld, n) + headlight(vWorld, n);
           vec3 color = uColor * tint * light;
           color *= mix(0.74, 1.08, vShade);
           color = leafy(color, distance(vWorld, uCameraPos));
@@ -377,7 +392,9 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
           float rim = pow(1.0 - max(dot(n, toEye), 0.0), 2.0);
           color += uColor * tint * vec3(0.18, 0.22, 0.1) * rim;
         #else
-          vec3 light = uAmbient * (0.69 + 0.25 * n.y) + uSunColor * 0.68 * max(dot(n, uSun), 0.0) + headlight(vWorld, n);
+          float sunOn = max(dot(n, uSun), 0.0);
+          if (sunOn > 0.0) sunOn *= sunShadow(vWorld, n);
+          vec3 light = uAmbient * (0.69 + 0.25 * n.y) + uSunColor * 0.68 * sunOn + headlight(vWorld, n);
           vec3 color = uColor * tint * light;
           #ifdef SURFACE
             color = surfaced(color, distance(vWorld, uCameraPos));
@@ -394,7 +411,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
           float futuristic = step(1.5, uSkin) * (1.0 - step(2.5, uSkin));
           vec3 lampGlow = mix(vec3(1.0, 0.78, 0.45), vec3(0.35, 0.92, 1.2), futuristic);
           float strength = mix(2.2 * uNight, 0.65 + 3.1 * uNight, futuristic);
-          color += lampGlow * strength * vGlow;
+          color += glowing(lampGlow) * strength * vGlow;
           color = mix(color, lampGlow * 0.55, vGlow * futuristic * (0.35 + 0.45 * uNight));
         #endif
         float fog = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos))) * uTileFade;
@@ -436,6 +453,9 @@ export function floraLit(uniforms: SimpleLitUniforms) {
       void main() {
         float hash = dot(instanceMatrix[3].xz, vec2(0.1031, 0.11369)); hash = fract(hash * (hash + 33.33));
         float habit = iTraits.x;
+        #ifdef SHADOW_PASS
+          if (habit > 2.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        #endif
         vec3 summer = instanceColor;
         vec3 autumn = iTraits.yzw * mix(0.82, 1.15, fract(hash * 7.31));
         vec3 leaf = summer;
@@ -488,6 +508,7 @@ export function floraLit(uniforms: SimpleLitUniforms) {
       uniform float uHeadRangeScale;
       uniform float uHeadPower;
       uniform float uHeadNarrow;
+      ${SUN_SHADOW}
       uniform vec3 uCameraPos;
       uniform vec3 uFogColor;
       uniform float uFogNear;
@@ -524,13 +545,15 @@ export function floraLit(uniforms: SimpleLitUniforms) {
         if (vLeaf > 0.5) {
           // soft foliage: wrapped light, darker inside and below, leaf dapple, a bright rim
           float wrap = dot(n, uSun) * 0.5 + 0.5;
-          vec3 light = uAmbient * (0.8 + 0.11 * n.y) + uSunColor * 0.68 * wrap * wrap + headlight(vWorld, n);
+          vec3 light = uAmbient * (0.8 + 0.11 * n.y) + uSunColor * 0.68 * wrap * wrap * sunShadow(vWorld, n) + headlight(vWorld, n);
           color = vColor * light * mix(0.72, 1.08, vShade);
           color = leafy(color, distance(vWorld, uCameraPos));
           float rim = pow(1.0 - max(dot(n, normalize(uCameraPos - vWorld)), 0.0), 2.0);
           color += vColor * vec3(0.18, 0.22, 0.1) * rim;
         } else {
-          vec3 light = uAmbient * (0.69 + 0.25 * n.y) + uSunColor * 0.68 * max(dot(n, uSun), 0.0) + headlight(vWorld, n);
+          float sunOn = max(dot(n, uSun), 0.0);
+          if (sunOn > 0.0) sunOn *= sunShadow(vWorld, n);
+          vec3 light = uAmbient * (0.69 + 0.25 * n.y) + uSunColor * 0.68 * sunOn + headlight(vWorld, n);
           color = vColor * light;
         }
         float fog = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos))) * uTileFade;

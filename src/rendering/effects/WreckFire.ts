@@ -59,7 +59,8 @@ const FRAGMENT = /* glsl */ `
     vec3 color = mix(vec3(0.9, 0.12, 0.02), vec3(1.6, 0.55, 0.08), smoothstep(0.18, 0.45, heat));
     color = mix(color, vec3(2.0, 1.6, 0.7), smoothstep(0.55, 0.95, heat));
     float alpha = smoothstep(0.18, 0.4, heat);
-    gl_FragColor = vec4(color * alpha, 1.0);
+    // tuned as canvas colour: to linear light, then out as the scene writes (above 1 stays)
+    gl_FragColor = linearToOutputTexel(sRGBTransferEOTF(vec4(color * alpha, 1.0)));
   }
 `;
 

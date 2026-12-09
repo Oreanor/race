@@ -1,11 +1,12 @@
 import * as THREE from 'three';
+import { SUN_SHADOW, type ShadowUniforms } from '@/world3d/map/sunShadow';
 
 type HazeUniforms = {
   uCameraPos: { value: THREE.Vector3 };
   uFogColor: { value: THREE.Color };
   uFogNear: { value: number };
   uFogFar: { value: number };
-};
+} & Partial<ShadowUniforms & { uSun: { value: THREE.Vector3 } }>;
 
 const fallback: HazeUniforms = {
   uCameraPos: { value: new THREE.Vector3() },
@@ -27,7 +28,12 @@ export function cityHazeUniforms() {
 
 /**
  * The same fog as the city, measured from the camera in scene metres.
- * Mixed after the colour-space write, where `uFogColor` is already sRGB.
+ * Mixed in linear light before the colour-space write, as the city's own shaders do
+ * (`uFogColor` is sRGB): the frame is linear now, and a mix after the write put an sRGB
+ * colour into it.
+ *
+ * With the city's sun shadow map bound too, a car in a building's shadow loses the direct light
+ * (the sun and the rim that follows it), keeping the sky's.
  */
 export function cityHaze<T extends THREE.Material>(material: T): T {
   if (!haze || material.userData.cityHaze) return material;
@@ -44,17 +50,35 @@ export function cityHaze<T extends THREE.Material>(material: T): T {
     shader.uniforms.uFogColor = world.uFogColor;
     shader.uniforms.uFogNear = world.uFogNear;
     shader.uniforms.uFogFar = world.uFogFar;
+    const shadowed = world.uShadowMap && world.uShadowMatrix && world.uShadowArea && world.uShadowParams && world.uSun;
+    if (shadowed) {
+      shader.uniforms.uSun = world.uSun!;
+      shader.uniforms.uShadowMap = world.uShadowMap!;
+      shader.uniforms.uShadowMatrix = world.uShadowMatrix!;
+      shader.uniforms.uShadowArea = world.uShadowArea!;
+      shader.uniforms.uShadowParams = world.uShadowParams!;
+    }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;')
       .replace('#include <project_vertex>', `#include <project_vertex>
         vHazeWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;')
-      .replace('#include <dithering_fragment>', `float hazeAmt = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, hazeAmt);
-        #include <dithering_fragment>`);
+      .replace('#include <common>', shadowed ? `#include <common>
+uniform vec3 uSun;
+${SUN_SHADOW}` : '#include <common>')
+      .replace('#include <lights_fragment_end>', shadowed ? `#include <lights_fragment_end>
+        {
+          float sunVis = sunShadow(vHazeWorld, normalize(inverseTransformDirection(normal, viewMatrix)));
+          reflectedLight.directDiffuse *= sunVis;
+          reflectedLight.directSpecular *= sunVis;
+        }` : '#include <lights_fragment_end>')
+      .replace('#include <tonemapping_fragment>', `float hazeAmt = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, pow(uFogColor, vec3(2.2)), hazeAmt);
+        #include <tonemapping_fragment>`);
   };
-  material.customProgramCacheKey = () => priorSource + '|haze';
+  const shadowKey = world.uShadowMap ? '|sun-shadow' : '';
+  material.customProgramCacheKey = () => priorSource + '|haze-linear' + shadowKey;
   material.needsUpdate = true;
   return material;
 }

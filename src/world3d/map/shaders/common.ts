@@ -1,9 +1,15 @@
 import * as THREE from 'three';
+import { SUN_SHADOW } from '../sunShadow.ts';
 
 /** bullet-hit windows the facade shader knows about at once */
 export const MAX_SHOTS = 128;
 /** burning windows the facade shader knows about at once (one fire call is enough) */
 export const MAX_FIRES = 32;
+/**
+ * Light sources (lit windows, lamp heads) this many times as bright as they were tuned at
+ * when the frame stopped at white: they now go past it, roll off in the tone curve and bloom.
+ */
+export const LIGHT_GLOW = 2;
 
 export const COMMON = /* glsl */ `
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -17,6 +23,11 @@ uniform vec3 uSun;
 uniform vec3 uSunColor;
 uniform vec3 uAmbient;
 uniform float uNight;
+uniform float uGlow;
+// A light source's colour at its glow (uGlow): brighter, and deeper in hue by as much, since
+// the tone curve whitens what is bright channel by channel (a warm window at twice the light
+// would come out near white, not warm)
+vec3 glowing(vec3 tone) { return pow(max(tone, vec3(0.0)), vec3(1.0 + 0.6 * (uGlow - 1.0))) * uGlow; }
 uniform vec3 uHeadPos;
 uniform vec3 uHeadDir;
 uniform vec3 uHeadSide;
@@ -67,6 +78,9 @@ float cloudSun(vec3 w) {
   float c = uClouds < 0.35 ? vnoise(p) : vnoise(p) * 0.65 + vnoise(p * 2.3 + 7.1) * 0.35;
   return 1.0 - uClouds * 0.55 * smoothstep(0.5, 0.72, c);
 }
+${SUN_SHADOW}
+// the share of sunlight reaching a point: under the clouds, out of the buildings' and trees' shadows
+float sunLight(vec3 w, vec3 n) { return cloudSun(w) * sunShadow(w, n); }
 
 uniform vec3 uFogColor;
 uniform float uFogNear;

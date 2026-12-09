@@ -10,7 +10,7 @@ import { PbfReader } from 'pbf';
 import { VectorTile, classifyRings } from '@mapbox/vector-tile';
 import earcut from 'earcut';
 import { createRecipe, hashSeed, HOUSE_PALETTE, indexFor, portuguesePastel, type BuildingRecipe } from '../../game/buildings/BuildingStyles.ts';
-import { layoutFacade } from '../../game/buildings/FacadeGenerator.ts';
+import { facadeGrid } from '../../game/buildings/FacadeGenerator.ts';
 import { buildRoof, canPitch, simplifyRing, type RoofKind as PitchedKind, type RoofPoint } from '../../game/buildings/RoofGenerator.ts';
 import { PIECES, ROOF_LIP } from '../../game/buildings/pieces.ts';
 import type { InstanceSet } from './vegetationTile.ts';
@@ -160,22 +160,41 @@ function sampleTerrainGrid(heights: Float32Array, grid: number, u: number, v: nu
 }
 
 /** Each piece of the wall over one terrain triangle has a linear ground profile. */
+/** Visit the wall's ends and every crossing of the height grid's lines (t from 0 at A to 1 at B). */
+function alongWall(ax: number, az: number, bx: number, bz: number, cell: number, visit: (t: number) => void) {
+  visit(0);
+  visit(1);
+  const lines = (from: number, to: number) => {
+    const min = Math.min(from, to), max = Math.max(from, to);
+    for (let line = Math.floor(min / cell) + 1; line * cell < max; line++) visit((line * cell - from) / (to - from));
+  };
+  lines(ax, bx);
+  lines(az, bz);
+  lines(ax + az, bx + bz);
+}
+
 function highestAlongWall(ax: number, az: number, bx: number, bz: number, cell: number,
   at: (x: number, z: number) => number) {
-  let high = Math.max(at(ax, az), at(bx, bz));
-  const dx = bx - ax, dz = bz - az;
-  const checkLines = (from: number, to: number) => {
-    const min = Math.min(from, to), max = Math.max(from, to);
-    for (let line = Math.floor(min / cell) + 1; line * cell < max; line++) {
-      const t = (line * cell - from) / (to - from);
-      high = Math.max(high, at(ax + dx * t, az + dz * t));
-    }
-  };
-  checkLines(ax, bx);
-  checkLines(az, bz);
-  checkLines(ax + az, bx + bz);
+  let high = -Infinity;
+  alongWall(ax, az, bx, bz, cell, (t) => { high = Math.max(high, at(ax + (bx - ax) * t, az + (bz - az) * t)); });
   return high;
 }
+
+/**
+ * How far the terrain rises above the straight line from ga (at A) to gb (at B) anywhere along
+ * the wall (m, 0 if never): a hump the shader's per-column ground cannot see.
+ */
+function humpAlongWall(ax: number, az: number, bx: number, bz: number, cell: number,
+  at: (x: number, z: number) => number, ga: number, gb: number) {
+  let hump = 0;
+  alongWall(ax, az, bx, bz, cell, (t) => { hump = Math.max(hump, at(ax + (bx - ax) * t, az + (bz - az) * t) - (ga + (gb - ga) * t)); });
+  return hump;
+}
+
+/** windowStart for a wall whose rows count from the grid's foot whatever the ground (raised parts). */
+export const ROWS_FROM_FOOT = 255;
+/** windowStart is the terrain's hump over the wall's ground line in eighths of a row. */
+export const HUMP_STEPS = 8;
 
 /** reach below sampled crest so walls still meet DEM on slopes / tile seams */
 const WALL_SKIRT = 3.5;
@@ -396,24 +415,6 @@ class Props {
   done(): InstanceSet {
     return { count: this.ground.length, matrices: new Float32Array(this.matrices), ground: new Float32Array(this.ground), colors: new Float32Array(this.colors) };
   }
-}
-
-/**
- * Window grid of one wall from layoutFacade (as the detailed layer painted it):
- * columns are evenly spaced, rows are one per floor, all panes the same size.
- */
-function windowGrid(length: number, base: number, top: number, recipe: BuildingRecipe) {
-  const panes = layoutFacade(length, base, base, top, recipe, { lod: 1, detail: 'medium', door: false, front: false, downspout: false })
-    .filter((p) => p.mesh === 'glassSimple' || p.mesh === 'glass');
-  if (!panes.length) return null;
-  const xs = [...new Set(panes.map((p) => Math.round(p.along * 1000) / 1000))].sort((a, b) => a - b);
-  const ys = [...new Set(panes.map((p) => Math.round(p.y * 1000) / 1000))].sort((a, b) => a - b);
-  const frame = PIECES.windowSimple;
-  const w = frame.w * panes[0].sx;
-  const h = frame.h * panes[0].sy;
-  const step = xs.length > 1 ? xs[1] - xs[0] : Math.max(w * 2, length);
-  const rowStep = ys.length > 1 ? ys[1] - ys[0] : Math.max(h * 2, top - base);
-  return { n: xs.length, m: ys.length, step, rowStep, w, h, u0: xs[0] - step / 2, v0: ys[0] - rowStep / 2 };
 }
 
 // Instanced window size in true meters.
@@ -928,12 +929,20 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       // under a raised part the wall stops where that part begins (no roof lip up there)
       const capped = cap != null && cap - face.crest < face.top - 0.05;
       const wallTop = capped ? Math.max(y0 + 0.1, cap - face.crest) : face.top;
-      const grid = windowGrid(face.facadeLength, face.base, face.top, face.recipe);
+      const grid = facadeGrid(face.facadeLength, face.base, face.top, face.recipe);
       chunk.grid = grid ? [grid.n, grid.m, grid.step, grid.rowStep, grid.w, grid.h] : [0, 0, 0, 0, 0, 0];
-      if (terrain || dem) {
-        const high = highestAlongWall(face.ax, face.az, face.bx, face.bz, span / (terrain?.grid ?? DEM_SIZE), terrainAt);
-        const groundRow = (high - face.crest - (grid?.v0 ?? 0)) / (grid?.rowStep ?? 3.4);
-        chunk.firstWindowRow = Math.min(255, Math.max(0, Math.ceil(groundRow - 1e-4)));
+      if (face.base > 0.3) chunk.firstWindowRow = ROWS_FROM_FOOT;
+      else if (terrain || dem) {
+        const cell = span / (terrain?.grid ?? DEM_SIZE);
+        if (grid) {
+          // the shader finds the ground under each column on the line from ga to gb (so the
+          // downhill end shows its lower storeys); a hump along the wall lifts every column
+          const hump = humpAlongWall(ax, az, bx, bz, cell, terrainAt, ga, gb);
+          chunk.firstWindowRow = Math.min(254, Math.ceil(hump / grid.rowStep * HUMP_STEPS - 1e-3));
+        } else {
+          const high = highestAlongWall(face.ax, face.az, face.bx, face.bz, cell, terrainAt);
+          chunk.firstWindowRow = Math.min(31, Math.max(0, Math.ceil((high - face.crest) / 3.4 - 1e-4))) * HUMP_STEPS;
+        }
       }
       const u0 = grid ? (face.facadeOffset + face.length * t0 - grid.u0) / grid.step : 0;
       const u1 = grid ? (face.facadeOffset + face.length * t1 - grid.u0) / grid.step : 0;

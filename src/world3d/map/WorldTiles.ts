@@ -10,6 +10,7 @@ import { ROOF_STRIDE } from '../tiles/buildTile.ts';
 import type { GeoFeature, MeshData, WorldTileData } from '../tiles/worldTile.ts';
 import { BRIDGE_SOLID_STRIDE, driveTerrainHeight, gridGround, pickDriveHeight } from '../tiles/worldTile.ts';
 import { waterLevelIn } from '../tiles/groundVector.ts';
+import { packedContains, packedLineWithin, unpackLayer } from '../tiles/packedLayer.ts';
 import { surfaceHeight } from '../tiles/roadSurface.ts';
 import { tileTemplate } from '../tiles/tileSource.ts';
 import { tilesAround, tilesCovering, distanceToTile, STARTUP_TILE_RADIUS, type PlannedTile } from '../tiles/tilePlan.ts';
@@ -25,7 +26,19 @@ import { METERS_PER_DEGREE } from '@/game/meters';
 import { RAIL_MAST_KIND, roadStyle } from '../tiles/roadStyle.ts';
 import type { SkinId } from '../buildings/skins.ts';
 import { facadeGlassAt } from './facadeGlass.ts';
+import { SHADOW_LAYER } from './sunShadow.ts';
 import type { BuildingSolid } from '@/game/BuildingCollisions';
+
+/**
+ * Casts the sun's shadow: drawn into the shadow map too (sunShadow.ts). Not what light passes
+ * through (a street lamp's beam).
+ */
+function caster<T extends THREE.Mesh>(mesh: T): T {
+  if (!Array.isArray(mesh.material) && mesh.material.transparent) return mesh;
+  mesh.castShadow = true;
+  mesh.layers.enable(SHADOW_LAYER);
+  return mesh;
+}
 
 /** Window rhythm for fire markers — must track what the façade shader draws per skin. */
 function fireWindowRhythm(skin: SkinId): { floor: number; spacing: number; yMid: number } {
@@ -131,7 +144,7 @@ type Live = {
   /** the casings under the roads and the paint over them (WorldTileData.roadEdges / roadMarks), near tiles only */
   roadDetail: THREE.Mesh[];
   disposables: { dispose(): void }[];
-  /** lazily decoded non-gameplay layers (poi, housenumber, place…) */
+  /** layers as GeoJSON, made on first use: the sent ones from their packed arrays, any other from the PBF */
   extra: Map<string, GeoFeature[]>;
   /** vegetation meshes by kind (trunk, leaf0…, lamp), for knocking things over */
   props: Map<string, THREE.InstancedMesh[]>;
@@ -318,6 +331,8 @@ export class WorldTiles {
   /** hide trees/lamps while looking straight down (London fill-rate) */
   onTile: (key: string) => void = () => {};
   onMesh: (mesh: THREE.Mesh) => void = () => {};
+  /** something that casts the sun's shadow moved, came or went (the shadow map may redraw) */
+  onShape: (object: THREE.Object3D) => void = () => {};
   revision = 0;
 
   constructor(private uniforms: BaseUniforms, mask: THREE.Texture, readonly options: WorldTilesOptions = defaultWorldOptions) {
@@ -926,7 +941,7 @@ export class WorldTiles {
       const meshes = step.done ? this.vegetation.buildAccents(data.buildings.accents) : step.value;
       uploadedProps.push(...meshes);
       for (const mesh of meshes) {
-        this.lampLit(mesh, live);
+        this.lampLit(caster(mesh), live);
         mesh.visible = true;
         group.add(mesh);
         const list = live.props.get(mesh.name);
@@ -953,6 +968,7 @@ export class WorldTiles {
       const geometry = (object as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
       if (geometry?.userData.groundSpan) liftSphere(geometry, exaggeration);
     });
+    this.onShape(this.root);
   }
 
   private mesh(data: MeshData, material: THREE.Material, uvs: boolean) {
@@ -1019,7 +1035,7 @@ export class WorldTiles {
       Math.hypot(chunk.radius * Math.SQRT2, chunk.maxHeight) + 20,
     );
     liftSphere(geometry, this.uniforms.uExag.value);
-    const mesh = this.lampLit(new THREE.Mesh(geometry, this.farMat), live);
+    const mesh = this.lampLit(caster(new THREE.Mesh(geometry, this.farMat)), live);
     mesh.matrixAutoUpdate = false;
     mesh.visible = true;
     live.group.add(mesh);
@@ -1033,6 +1049,7 @@ export class WorldTiles {
     for (const [id, f] of this.fallen) if (f.live === live) this.fallen.delete(id);
     for (const [id, g] of this.shattered) if (g.live === live) this.shattered.delete(id);
     this.root.remove(live.group);
+    this.onShape(live.group);
     for (const fn of live.waiting.splice(0)) void fn; // never uploaded
     live.buildings.length = 0;
     for (const d of live.disposables) d.dispose();
@@ -1250,20 +1267,15 @@ export class WorldTiles {
     if (this.waterLevelAt(lng, lat) != null) return true;
     const live = this.liveAt(lng, lat);
     if (!live) return false;
+    const waterways = live.data.features.waterway;
+    if (!waterways) return false;
     const kx = METERS_PER_DEGREE * Math.cos(lat * Math.PI / 180), ky = METERS_PER_DEGREE;
-    for (const feature of live.data.features.waterway ?? []) {
-      const p = feature.properties ?? {};
+    for (let f = 0; f < waterways.count; f++) {
+      const p = waterways.properties[f];
       if (p.brunnel === 'tunnel') continue;
       // the widths streamMesh draws them at
       const half = (String(p.class ?? '') === 'canal' ? 4 : 1.3) + 0.2;
-      const g = feature.geometry;
-      const lines = (g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : []) as [number, number][][];
-      for (const line of lines) for (let i = 1; i < line.length; i++) {
-        const ax = (line[i - 1][0] - lng) * kx, ay = (line[i - 1][1] - lat) * ky;
-        const dx = (line[i][0] - line[i - 1][0]) * kx, dy = (line[i][1] - line[i - 1][1]) * ky;
-        const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
-        if (Math.hypot(ax + dx * t, ay + dy * t) <= half) return true;
-      }
+      if (packedLineWithin(waterways, f, lng, lat, half, kx, ky)) return true;
     }
     return false;
   }
@@ -1284,12 +1296,14 @@ export class WorldTiles {
     if (!live) return 'paved';
     let found: 'paved' | 'grass' | 'sand' = 'paved';
     for (const layer of ['landcover', 'park', 'landuse'] as const) {
-      for (const feature of live.data.features[layer] ?? []) {
-        const cls = String(feature.properties?.class ?? '');
+      const packed = live.data.features[layer];
+      if (!packed) continue;
+      for (let f = 0; f < packed.count; f++) {
+        const cls = String(packed.properties[f].class ?? '');
         const kind = layer === 'park' || /^(grass|wood|forest|farmland|meadow|wetland|scrub|cemetery|recreation_ground|village_green|allotments|orchard|vineyard)$/.test(cls)
           ? 'grass' : cls === 'sand' || cls === 'beach' ? 'sand' : null;
         if (!kind || (kind === 'grass' && found !== 'paved')) continue;
-        if (!this.inFeature(feature, lng, lat)) continue;
+        if (!packedContains(packed, f, lng, lat)) continue;
         if (kind === 'sand') return 'sand';
         found = kind;
       }
@@ -1305,40 +1319,18 @@ export class WorldTiles {
   pavedAt(lng: number, lat: number): boolean {
     const live = this.liveAt(lng, lat);
     if (!live) return false;
+    const roads = live.data.features.transportation;
+    if (!roads) return false;
     const kx = METERS_PER_DEGREE * Math.cos(lat * Math.PI / 180), ky = METERS_PER_DEGREE;
-    for (const feature of live.data.features.transportation ?? []) {
-      const p = feature.properties ?? {};
+    for (let f = 0; f < roads.count; f++) {
+      const p = roads.properties[f];
       const cls = String(p.class ?? ''), sub = String(p.subclass ?? '');
       if (cls === 'track' || p.surface === 'unpaved') continue;
       const style = roadStyle(cls, sub, Number(p.ramp) === 1);
       if (!style) continue;
-      const half = style.width / 2 + 0.3;
-      const g = feature.geometry;
-      const lines = (g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : []) as [number, number][][];
-      for (const line of lines) for (let i = 1; i < line.length; i++) {
-        const ax = (line[i - 1][0] - lng) * kx, ay = (line[i - 1][1] - lat) * ky;
-        const dx = (line[i][0] - line[i - 1][0]) * kx, dy = (line[i][1] - line[i - 1][1]) * ky;
-        const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
-        if (Math.hypot(ax + dx * t, ay + dy * t) <= half) return true;
-      }
+      if (packedLineWithin(roads, f, lng, lat, style.width / 2 + 0.3, kx, ky)) return true;
     }
     return false;
-  }
-
-  private featureBox = new WeakMap<GeoFeature, [number, number, number, number]>();
-
-  /** Point in a (multi)polygon feature, with its bounding box cached. */
-  private inFeature(feature: GeoFeature, lng: number, lat: number) {
-    const g = feature.geometry;
-    const polys = (g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : []) as [number, number][][][];
-    let box = this.featureBox.get(feature);
-    if (!box) {
-      box = [Infinity, Infinity, -Infinity, -Infinity];
-      for (const poly of polys) for (const [x, y] of poly[0] ?? []) { box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); }
-      this.featureBox.set(feature, box);
-    }
-    if (lng < box[0] || lng > box[2] || lat < box[1] || lat > box[3]) return false;
-    return polys.some((poly) => insideLngLat([lng, lat], poly[0]) && !poly.slice(1).some((hole) => insideLngLat([lng, lat], hole)));
   }
 
   hasDemAt(lng: number, lat: number) {
@@ -1352,8 +1344,7 @@ export class WorldTiles {
     const scale = Math.cos(focus[1] * Math.PI / 180);
     for (const live of this.tiles.values()) {
       if (distanceToTile(mx, my, live.tile, scale) > this.options.featureRadius) continue;
-      const list = live.data.features[layer] ?? this.extraLayer(live, layer);
-      for (const f of list) out.push(f);
+      for (const f of this.layerOf(live, layer)) out.push(f);
     }
     return out;
   }
@@ -1362,7 +1353,7 @@ export class WorldTiles {
   featuresOf(key: string, layer: string): GeoFeature[] {
     const live = this.tiles.get(key);
     if (!live) return [];
-    return live.data.features[layer] ?? this.extraLayer(live, layer);
+    return this.layerOf(live, layer);
   }
 
   /** Keys of tiles currently resident (for gameplay ingest bookkeeping). */
@@ -1374,10 +1365,19 @@ export class WorldTiles {
     return this.tiles.has(key);
   }
 
-  /** Any other layer of the tile, decoded on first use from the kept PBF bytes. */
-  private extraLayer(live: Live, name: string): GeoFeature[] {
+  /**
+   * A layer of the tile as GeoJSON, made once and kept (gameplay keys caches on the features):
+   * a sent layer from its packed arrays, any other decoded from the kept PBF bytes.
+   */
+  private layerOf(live: Live, name: string): GeoFeature[] {
     const cached = live.extra.get(name);
     if (cached) return cached;
+    const packed = live.data.features[name];
+    if (packed) {
+      const list = unpackLayer(packed);
+      live.extra.set(name, list);
+      return list;
+    }
     const list: GeoFeature[] = [];
     try {
       const layer = new VectorTile(new PbfReader(live.data.raw)).layers[name];
@@ -1760,7 +1760,7 @@ export class WorldTiles {
     mesh.computeBoundingSphere();
     if (mesh.boundingSphere) mesh.boundingSphere.radius += 400;
     mesh.visible = this.spiresOn;
-    this.lampLit(mesh, live);
+    this.lampLit(caster(mesh), live);
     live.group.add(mesh);
     live.group.updateMatrixWorld(true);
     live.spires = mesh;
@@ -2290,6 +2290,7 @@ export class WorldTiles {
   private write(part: Fallen['parts'][number], values: ArrayLike<number>) {
     for (let j = 0; j < 16; j++) part.matrices[part.offset + j] = values[j];
     for (const mesh of part.meshes) mesh.instanceMatrix.needsUpdate = true;
+    if (part.meshes[0]) this.onShape(part.meshes[0]);
   }
 
   /**

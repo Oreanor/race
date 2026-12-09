@@ -182,6 +182,30 @@ export class BuildingCollisions {
     return altitude > this.roofAlt(point, polygon) - 0.05;
   }
 
+  /**
+   * A bus shelter or dumpster just knocked aside: drop the small solids (a few metres across, no
+   * roof slope, not a bridge) whose middle is within `radius` m of `at`, from the set and its grid.
+   * Rebuilding the whole set for that (every house within 260 m) was a spike in the physics step
+   * each time one was hit; the next regular refresh rebuilds it anyway.
+   */
+  dropSmallAt(at: Position, radius = 5) {
+    const [px, py] = this.local(at);
+    const gone = new Set<CollisionPolygon>();
+    for (const polygon of this.polygons) {
+      const [x0, y0, x1, y1] = polygon.bounds;
+      if (polygon.bridge || polygon.base > 0 || polygon.roof.half > 0 || Math.max(x1 - x0, y1 - y0) > 8) continue;
+      if (Math.hypot((x0 + x1) / 2 - px, (y0 + y1) / 2 - py) <= radius) gone.add(polygon);
+    }
+    if (!gone.size) return false;
+    this.polygons = this.polygons.filter((polygon) => !gone.has(polygon));
+    for (const [key, list] of this.grid) {
+      const kept = list.filter((polygon) => !gone.has(polygon));
+      if (kept.length === list.length) continue;
+      if (kept.length) this.grid.set(key, kept); else this.grid.delete(key);
+    }
+    return true;
+  }
+
   update(origin: Position, buildings: BuildingSolid[] | Polygon[]) {
     this.origin = [...origin];
     this.cos = Math.cos(this.origin[1] * Math.PI / 180);

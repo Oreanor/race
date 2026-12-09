@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { METERS_PER_DEGREE, offsetPosition, type Position } from '@/game/VehicleController';
 import { ribbonEdges } from '@/game/trailGeometry';
+import { darkDecal } from '@/world3d/map/darkDecal';
 
 type Sample = { position: Position; elevation: number; stroke: number; width: number };
 /** how far behind the car the tracks reach (m), and the points kept per wheel (one per 0.35 m or more) */
@@ -12,7 +13,8 @@ export class TireTracks {
   private direction: {x:number;y:number}|null=null;
   private stroke=0;
   private lastScale=1;
-  private material=new THREE.MeshBasicMaterial({color:'#302e2a',vertexColors:true,transparent:true,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-6,polygonOffsetUnits:-12});
+  // as dark on the road as when it was blended on the sRGB canvas (see darkDecal)
+  private material=darkDecal(new THREE.MeshBasicMaterial({color:'#302e2a',vertexColors:true,transparent:true,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-6,polygonOffsetUnits:-12}));
   private meshes=[0,1].map(()=>{
     const geo=new THREE.BufferGeometry();
     geo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(KEEP*2*3),3).setUsage(THREE.DynamicDrawUsage));
