@@ -33,3 +33,20 @@ export function isPedestrian(cls: string, sub: string) {
 
 /** The textured railway bed: this far (m) either side of the track centre, one sleeper pitch (m) a repeat. */
 export const TRACK_HALF = 1.65, SLEEPER_PITCH = 1.15;
+
+export const RAIL_MAST_KIND = 9;
+export const RAIL_MAST_HEIGHT = 6.6;
+export const RAIL_MAST_OFFSET = 2.5;
+export const RAIL_CONTACT_HEIGHT = 5.6;
+export const RAIL_CATENARY_HEIGHT = 6.3;
+export type RailMast = { x: number; z: number; yaw: number; ground: number };
+
+/** A railway or tram line, or null for anything else. */
+export function railKind(p: Record<string, unknown>) {
+  const sub = String(p.subclass ?? '');
+  const tram = p.class === 'transit' && sub === 'tram';
+  const rail = (p.class === 'rail' || p.class === 'transit') && /^(rail|narrow_gauge|light_rail|preserved|subway|funicular)$/.test(sub);
+  if (!tram && !rail) return null;
+  // Tiles carry no electrification tag. Main lines and light rail get the overhead line.
+  return { tram, gauge: sub === 'narrow_gauge' || sub === 'funicular' ? 0.5 : 0.72, wired: sub === 'rail' || sub === 'light_rail' };
+}

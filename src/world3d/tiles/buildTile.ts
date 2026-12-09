@@ -65,6 +65,8 @@ export type ChunkData = {
   /** window frame width and height (m); the ground in window rows (0 = the grid's foot, below it negative)
    * at this vertex, and how much it changes per column, so a fragment finds the ground under any column */
   winSize: Float32Array;
+  /** First window row entirely above the terrain along this facade. */
+  windowStart: Uint8Array;
   index: Uint32Array;
   windows: WindowData;
 };
@@ -128,7 +130,7 @@ export type BuildOptions = {
    * When set, building feet sample this instead of raw DEM — otherwise houses float
    * above plazas/roads where the mesh was lowered under the DEM.
    */
-  terrain?: { heights: Float32Array; grid: number };
+  terrain?: { heights: Float32Array; grid: number; shoreHeights?: Float32Array };
   /** shrink footprints and roofs by this many meters, so a detailed copy drawn
    *  on top hides this one completely (no z-fighting) */
   inset?: number;
@@ -147,7 +149,7 @@ export type BuildOptions = {
   onElevatedBridge?: (x: number, z: number, crest: number, foot: number, top: number) => boolean;
 };
 
-/** Bilinear sample of the terrain height grid at tile fraction (u, v). */
+/** Sample the two terrain triangles at tile fraction (u, v). */
 function sampleTerrainGrid(heights: Float32Array, grid: number, u: number, v: number) {
   const n = grid + 1;
   const x = Math.min(grid, Math.max(0, u * grid)), y = Math.min(grid, Math.max(0, v * grid));
@@ -155,6 +157,24 @@ function sampleTerrainGrid(heights: Float32Array, grid: number, u: number, v: nu
   const fu = x - i, fv = y - j;
   const ha = heights[j * n + i], hb = heights[j * n + i + 1], hc = heights[(j + 1) * n + i], hd = heights[(j + 1) * n + i + 1];
   return fu + fv <= 1 ? ha + (hb - ha) * fu + (hc - ha) * fv : hd + (hc - hd) * (1 - fu) + (hb - hd) * (1 - fv);
+}
+
+/** Each piece of the wall over one terrain triangle has a linear ground profile. */
+function highestAlongWall(ax: number, az: number, bx: number, bz: number, cell: number,
+  at: (x: number, z: number) => number) {
+  let high = Math.max(at(ax, az), at(bx, bz));
+  const dx = bx - ax, dz = bz - az;
+  const checkLines = (from: number, to: number) => {
+    const min = Math.min(from, to), max = Math.max(from, to);
+    for (let line = Math.floor(min / cell) + 1; line * cell < max; line++) {
+      const t = (line * cell - from) / (to - from);
+      high = Math.max(high, at(ax + dx * t, az + dz * t));
+    }
+  };
+  checkLines(ax, bx);
+  checkLines(az, bz);
+  checkLines(ax + az, bx + bz);
+  return high;
 }
 
 /** reach below sampled crest so walls still meet DEM on slopes / tile seams */
@@ -173,6 +193,8 @@ class ChunkBuilder {
   styleValues: [number, number, number] = [0, 0, 0];
   win: number[] = [];
   winSize: number[] = [];
+  windowStart: number[] = [];
+  firstWindowRow = 0;
   index: number[] = [];
   /** window grid applied to the vertices being written */
   grid: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
@@ -194,6 +216,7 @@ class ChunkBuilder {
     const g = this.grid;
     this.win.push(g[0], g[1], g[2], g[3]);
     this.winSize.push(g[4], g[5], foot, this.feet[2]);
+    this.windowStart.push(this.firstWindowRow);
     this.normals.push(Math.round(nx * 127), Math.round(ny * 127), Math.round(nz * 127));
     this.colors.push(rgb[0], rgb[1], rgb[2]);
     this.facade.push(u, v, glass);
@@ -440,6 +463,13 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
   const layer = vt.layers.building;
   const dem = options.dem ?? null;
   const terrain = options.terrain ?? null;
+  const terrainAt = (x: number, z: number) => {
+    if (!terrain) return dem ? sampleDem(dem, x / span * DEM_SIZE, z / span * DEM_SIZE) : 0;
+    const height = sampleTerrainGrid(terrain.heights, terrain.grid, x / span, z / span);
+    return terrain.shoreHeights
+      ? Math.max(height, sampleTerrainGrid(terrain.shoreHeights, terrain.grid, x / span, z / span))
+      : height;
+  };
   if (layer) {
     const extent = layer.extent;
     const k = span / extent; // tile pixels → mercator meters
@@ -900,6 +930,11 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       const wallTop = capped ? Math.max(y0 + 0.1, cap - face.crest) : face.top;
       const grid = windowGrid(face.facadeLength, face.base, face.top, face.recipe);
       chunk.grid = grid ? [grid.n, grid.m, grid.step, grid.rowStep, grid.w, grid.h] : [0, 0, 0, 0, 0, 0];
+      if (terrain || dem) {
+        const high = highestAlongWall(face.ax, face.az, face.bx, face.bz, span / (terrain?.grid ?? DEM_SIZE), terrainAt);
+        const groundRow = (high - face.crest - (grid?.v0 ?? 0)) / (grid?.rowStep ?? 3.4);
+        chunk.firstWindowRow = Math.min(255, Math.max(0, Math.ceil(groundRow - 1e-4)));
+      }
       const u0 = grid ? (face.facadeOffset + face.length * t0 - grid.u0) / grid.step : 0;
       const u1 = grid ? (face.facadeOffset + face.length * t1 - grid.u0) / grid.step : 0;
       // the rows count from the drawn height (y over the ground at that corner), so on a
@@ -913,6 +948,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         chunk.feet = [fa, fb, Math.abs(u1 - u0) > 1e-6 ? (fb - fa) / (u1 - u0) : 0];
       }
       chunk.quad(ax, az, bx, bz, y0, wallTop, face.nx, face.nz, face.wall, u1, v0, v1, face.glass, true, [ga, gb, face.crest, face.crest], u0, v0b);
+      chunk.firstWindowRow = 0;
       chunk.grid = [0, 0, 0, 0, 0, 0];
       chunk.feet = [0, 0, 0];
       // air conditioners on some walls of two floors or more: one or two boxes hung out on
@@ -970,13 +1006,15 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       style: new Float32Array(b.style),
       win: new Float32Array(b.win),
       winSize: new Float32Array(b.winSize),
+      windowStart: new Uint8Array(b.windowStart),
       index: new Uint32Array(b.index),
       windows,
     };
     stats.triangles += chunk.index.length / 3;
     stats.windows += windows.count;
     stats.bytes += chunk.positions.byteLength + chunk.normals.byteLength + chunk.colors.byteLength
-      + chunk.facade.byteLength + chunk.ground.byteLength + chunk.center.byteLength + chunk.style.byteLength + chunk.win.byteLength + chunk.winSize.byteLength + chunk.index.byteLength + windows.offsets.byteLength + windows.axes.byteLength;
+      + chunk.facade.byteLength + chunk.ground.byteLength + chunk.center.byteLength + chunk.style.byteLength + chunk.win.byteLength + chunk.winSize.byteLength
+      + chunk.windowStart.byteLength + chunk.index.byteLength + windows.offsets.byteLength + windows.axes.byteLength;
     chunks.push(chunk);
   });
   stats.decodeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
@@ -1004,7 +1042,7 @@ export function transferables(data: TileData): ArrayBuffer[] {
   for (const c of data.chunks) {
     out.push(c.positions.buffer as ArrayBuffer, c.normals.buffer as ArrayBuffer, c.colors.buffer as ArrayBuffer,
       c.facade.buffer as ArrayBuffer, c.ground.buffer as ArrayBuffer, c.center.buffer as ArrayBuffer, c.index.buffer as ArrayBuffer,
-      c.win.buffer as ArrayBuffer, c.winSize.buffer as ArrayBuffer, c.style.buffer as ArrayBuffer,
+      c.win.buffer as ArrayBuffer, c.winSize.buffer as ArrayBuffer, c.style.buffer as ArrayBuffer, c.windowStart.buffer as ArrayBuffer,
       c.windows.offsets.buffer as ArrayBuffer, c.windows.axes.buffer as ArrayBuffer);
   }
   return out;

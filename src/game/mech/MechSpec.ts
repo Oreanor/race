@@ -48,12 +48,12 @@ export const SEARCHLIGHT_DIP = 0.14;
 /** The beam's half-angle (rad), the same for the cone seen in the air and the light on the ground. */
 export const SEARCHLIGHT_HALF_ANGLE = 0.17;
 /** What the hull, the ground and the camera need of a tracked vehicle (metres). */
-export type Tracked = { scale: number; length: number; width: number; trackHalf: number; step: number };
+export type Tracked = { scale: number; length: number; width: number; height: number; trackHalf: number; step: number };
 const TRACKED: Record<string, Tracked> = {
-  [TANK_ID]: { scale: TANK_SCALE, length: TANK_LENGTH, width: TANK_WIDTH, trackHalf: TANK_TRACK_HALF, step: TANK_STEP_HEIGHT },
+  [TANK_ID]: { scale: TANK_SCALE, length: TANK_LENGTH, width: TANK_WIDTH, height: 4.2 * TANK_SCALE, trackHalf: TANK_TRACK_HALF, step: TANK_STEP_HEIGHT },
   // its hull is 6.6 model units long and 3.44 across the fenders, the tracks 1.1 off the middle
   [BATTLE_TANK_ID]: { scale: BATTLE_TANK_SCALE, length: 6.6 * BATTLE_TANK_SCALE, width: 3.44 * BATTLE_TANK_SCALE,
-    trackHalf: 1.1 * BATTLE_TANK_SCALE, step: 0.5 * BATTLE_TANK_SCALE },
+    height: 3.1 * BATTLE_TANK_SCALE, trackHalf: 1.1 * BATTLE_TANK_SCALE, step: 0.5 * BATTLE_TANK_SCALE },
 };
 /** The giant tank or the battle tank: their measures; anything else: null. */
 export function trackedOf(id: string): Tracked | null { return TRACKED[id] ?? null; }

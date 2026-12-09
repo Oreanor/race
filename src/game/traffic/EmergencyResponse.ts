@@ -3,7 +3,7 @@ import type { FireIncident } from '@/rendering/WindowFires';
 import type { GameEngine } from '../GameEngine.ts';
 import { metersBetween } from '../meters.ts';
 import { createTrafficBot, type TrafficBot } from '../TrafficBots.ts';
-import { AMBULANCE_ID, FIRE_TRUCK_ID, POLICE_IDS } from '../tuning.ts';
+import { AMBULANCE_ID, FIRE_TRUCK_ID, POLICE_IDS, PURSUIT_ESCAPE_M } from '../tuning.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
 
 type Host = Pick<GameEngine, 'trafficBots' | 'vehicle' | 'trafficNetwork' | 'combatLayer' | 'combat'>;
@@ -148,8 +148,12 @@ export class EmergencyResponse {
       }
     }
 
-    if (now - this.lastDamage >= PURSUIT_MS) {
-      for (const bot of this.host.trafficBots) if (bot.id.startsWith('police-response-')) retire.add(bot.id);
+    const pursuitExpired = now - this.lastDamage >= PURSUIT_MS;
+    for (const bot of this.host.trafficBots) {
+      if (bot.id.startsWith('police-response-')
+        && (pursuitExpired || metersBetween(bot.position, this.host.vehicle.position) > PURSUIT_ESCAPE_M)) retire.add(bot.id);
+    }
+    if (pursuitExpired) {
       this.policeAt = this.nextReinforcementAt = undefined;
       this.policeSent = 0;
       this.additionalDamage = false;

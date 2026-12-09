@@ -5,6 +5,7 @@ import { t } from '@/i18n';
 import { isVintageTrain } from '@/rendering/TrainsLayer';
 import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
+import type { WallClearance } from './BuildingCollisions.ts';
 import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, giantOf, trackedOf } from './mech/MechSpec.ts';
 
 /** What this part reads and drives in the game. */
@@ -345,6 +346,26 @@ export class Ground {
     this.wasOnRamp = lift != null;
   }
 
+  wallClearance(scale: number, stepAltitude = this.game.altitude): WallClearance {
+    const { car, altitude, modelPitch } = this.game;
+    const tank = trackedOf(car.id);
+    const giant = giantOf(car.id);
+    return {
+      altitude, stepAltitude, pitch: modelPitch,
+      height: tank?.height ?? (giant ? giant.step * 2.3 : this.game.isMech() ? 4.5 : car.length >= 7 ? 3.2 * scale : 1.8 * scale),
+      length: tank?.length ?? (car.length >= 7 ? car.length : undefined),
+      width: tank?.width,
+    };
+  }
+
+  /** A jump clears roofs below the car, but its horizontal sweep still hits walls. */
+  resolveAirborneWall(from: Position, scale: number) {
+    const { collisions, vehicle } = this.game;
+    const contact = collisions.resolve(from, vehicle.position, vehicle.heading, scale, this.wallClearance(scale));
+    if (contact.stopped || contact.slid) vehicle.position = contact.position;
+    if (contact.stopped) vehicle.speed = 0;
+  }
+
   /**
    * True when the car is riding an overpass deck (not the road / river under it).
    * Bridge water exemptions only apply up here — must be true as soon as XY is on
@@ -352,6 +373,15 @@ export class Ground {
    */
   onBridgeDeck(at: Position, altitude: number) {
     return this.game.map.isDeckAt(at, altitude);
+  }
+
+  /** Resolve water against the bumper or wheels that reached it first. */
+  waterBridgeSupport(altitude: number, heading: number) {
+    const east = Math.sin(heading), north = Math.cos(heading);
+    const onDeck = (at: Position) => this.game.map.isDeckAt(at, altitude, true);
+    return (at: Position, reach: number) => onDeck(at) || (reach > 0
+      && (onDeck(offsetPosition(at, east * reach, north * reach))
+        || onDeck(offsetPosition(at, -east * reach, -north * reach))));
   }
 
   /** Splash, sink under the surface, then appear on the nearest dry road. */

@@ -1,7 +1,7 @@
 import { roadStart } from '../roadStart.ts';
 import { type MapFeature } from '../WaterCollisionController.ts';
 import { cameraConfig, zoomForDistance } from '@/config/camera.config';
-import { distanceToTile } from '@/world3d/tiles/tilePlan';
+import { distanceToTile, STARTUP_TILE_RADIUS } from '@/world3d/tiles/tilePlan';
 import { mercatorX, mercatorY } from '@/world3d/mercator';
 import { t } from '@/i18n';
 import { METERS_PER_DEGREE } from '../tuning.ts';
@@ -9,7 +9,6 @@ import type { GameEngine } from '../GameEngine.ts';
 
 /** tiles this close to the car feed gameplay (the world's feature radius, plus slack) */
 const NEAR_TILE_METERS = 2600;
-const BOOT_TILE_METERS = 1000;
 
 /** What this part reads and drives in the game. */
 export type WorldFeedGame = Pick<GameEngine, 'altitude' | 'bootAt' | 'bootChaseWarmed' | 'cachedLanduse' | 'cachedRoads' | 'cachedWater' | 'camera' | 'collectWorldSteps' | 'collisionDirty' | 'collisionTime' | 'distance' | 'driving' | 'featureReadFailures' | 'focusTime' | 'ground' | 'groundHits' | 'map' | 'mapLoaded' | 'mapShown' | 'overview' | 'places' | 'rails' | 'ready' | 'say' | 'setTargetVehicles' | 'settings' | 'spawn' | 'syncedAt' | 'tilesIngested' | 'trafficNetwork' | 'vehicle' | 'water'>;
@@ -104,7 +103,8 @@ export class WorldFeed {
       return;
     }
     const warmCap = 55000;
-    if (!this.game.map.areTilesLoadedAround(this.game.vehicle.position as [number, number], BOOT_TILE_METERS) && waited < warmCap) {
+    const programsReady = this.game.map.startupProgramsReady();
+    if (!this.game.map.areTilesLoadedAround(this.game.vehicle.position as [number, number], STARTUP_TILE_RADIUS) && waited < warmCap) {
       this.game.say(t('status.streets'));
       return;
     }
@@ -121,6 +121,7 @@ export class WorldFeed {
       this.settleFrames++;
       return;
     }
+    if (!programsReady && waited < warmCap) return;
     this.game.camera.revealMap();
   }
 
@@ -212,8 +213,7 @@ export class WorldFeed {
     }
 
     if (!this.worldWork) return;
-    // background reading gets a slice of the frame; the map view (M) keeps it small
-    const deadline = performance.now() + (this.game.driving || this.game.overview > 0 ? 2.2 : 8);
+    const deadline = performance.now() + 2.2;
     while (this.worldWork && performance.now() < deadline) {
       if (this.worldWork.next().done) this.worldWork = null;
     }

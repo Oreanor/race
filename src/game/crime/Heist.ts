@@ -1,4 +1,4 @@
-import { cars as carsConfig, carPrice, vehicleConfig, type Car } from '@/config/vehicle.config';
+import { cars as carsConfig, carPrice, vehicleConfig, vehicleName, type Car } from '@/config/vehicle.config';
 import type { GameAudio } from '@/audio/GameAudio';
 import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
@@ -15,7 +15,7 @@ import type { VehiclePose } from '../VehiclePose.ts';
 import { metersBetween } from '../meters.ts';
 import { SAUCER_ID } from '../Saucer.ts';
 import {
-  ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, POLICE_GIVE_UP_M, POLICE_GIVE_UP_MS, POLICE_IDS, POLICE_SEES_M,
+  ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, POLICE_GIVE_UP_MS, POLICE_IDS, PURSUIT_ESCAPE_M,
 } from '../tuning.ts';
 
 // Crime: robbing a bank (shoot it open, grab the cash), hijacking a parked car, and the
@@ -29,6 +29,10 @@ const POLICE_JOIN_CHANCE = 0.25;
 const POLICE_JOIN_NEAR_M = 350;
 /** the patrol car's top speed (Fleetline, m/s): a stolen car slower than this draws one patrol car at a time */
 const POLICE_CAR_SPEED = 150 / 3.6;
+const POLICE_START_RADII = [150, 120, 180, 105, 195];
+const POLICE_REINFORCE_RADII = [550, 480, 620, 450, 650];
+const MAX_HIJACK_SPAWN_SCALE = 2;
+const HIJACK_REACH = 8;
 
 /** the car we took in a hijack, and ours waiting for us (with its fuel) */
 export type StolenCar = { carId: string; previousId: string; owned: boolean; fuel: number };
@@ -159,7 +163,9 @@ export class Heist {
   /** A car we got away with, waiting on our word: into the garage, or to the black market (and back into our own). */
   spoils: { carId: string; previousId: string; fuel: number; price: number } | null = null;
 
-  /** Got away with a stolen car (unseen, or the police lost): ask whether to keep it or sell it (one we have already: sell only). */
+  get pendingHijack() { return this.heist?.stolen ?? this.spoils; }
+
+  /** After escaping, offer to keep the stolen car or sell it. A duplicate can only be sold. */
   private offerSpoils(stolen: { carId: string; previousId: string; fuel: number }) {
     const car = carsConfig.find((entry) => entry.id === stolen.carId);
     if (!car) return;
@@ -167,8 +173,9 @@ export class Heist {
     const price = Math.round(carPrice(car) * BLACK_MARKET_SHARE);
     this.spoils = { ...stolen, price };
     const owned = this.host.garage.has(car.id);
-    this.host.onEventResult({ kind: 'hijack', won: true, name: car.name, spoils: { price, owned },
-      text: t(owned ? 'hijack.spoils.owned' : 'hijack.spoils', { car: car.name }) });
+    const name = vehicleName(car);
+    this.host.onEventResult({ kind: 'hijack', won: true, name, spoils: { price, owned },
+      text: t(owned ? 'hijack.spoils.owned' : 'hijack.spoils', { car: name }) });
   }
 
   /** Keep the stolen car: into the garage, and we drive on in it. True when it is new there. */
@@ -176,9 +183,10 @@ export class Heist {
     const spoils = this.spoils;
     if (!spoils) return false;
     this.spoils = null;
-    this.host.unlockMissionVehicle(spoils.carId);
     const fresh = !this.host.garage.has(spoils.carId);
+    this.host.unlockMissionVehicle(spoils.carId);
     this.host.garage.add(spoils.carId);
+    this.host.onCarBought(this.host.car);
     return fresh;
   }
 
@@ -188,8 +196,23 @@ export class Heist {
     if (!spoils) return;
     this.spoils = null;
     this.host.playerMoney += spoils.price;
-    const previous = carsConfig.find((car) => car.id === spoils.previousId);
-    if (previous) { this.host.setCar(previous); this.host.onCarBought(previous); this.host.fuel.level = Math.min(this.host.fuel.spec.tank, spoils.fuel); }
+    this.restoreOwnCar(spoils);
+  }
+
+  /** Leaving the run forfeits an unclaimed vehicle, including one awaiting the trophy decision. */
+  abandon() {
+    const pending = this.pendingHijack;
+    this.heist = null;
+    this.spoils = null;
+    if (pending) this.restoreOwnCar(pending);
+  }
+
+  private restoreOwnCar(stolen: Pick<StolenCar, 'previousId' | 'fuel'>) {
+    const previous = carsConfig.find((car) => car.id === stolen.previousId);
+    if (!previous) return;
+    this.host.setCar(previous);
+    this.host.onCarBought(previous);
+    this.host.fuel.level = Math.min(this.host.fuel.spec.tank, stolen.fuel);
   }
 
   /** Three police cars come for us (a bank job or a hijack); `stolen`: the car we took. */
@@ -204,12 +227,12 @@ export class Heist {
 
   /**
    * H beside a parked car (ours or somebody else's), a jet or a tank on a base: get in and drive off.
-   * A police car about (POLICE_SEES_M) sees it and the chase is on; else it is clean, ours to keep or sell.
+   * Taking a vehicle starts a police chase. Keep or sell it once we get away.
    */
   tryHijack() {
     if (!this.host.driving || this.host.paused || this.host.mode !== 'roam' || this.host.bountyFight) return;
     if (this.host.onMission()) { this.host.say(t('mission.busy'), true); return; }
-    const near = this.host.sharedTraffic.parkedNear(this.host.vehicle.position, 4.5);
+    const near = this.hijackTarget();
     if (!near) { this.host.say(t('hijack.none'), true); return; }
     if (Math.abs(this.host.vehicle.speed) > 2.5) { this.host.say(t('hijack.slow'), true); return; }
     if (this.spoils) return;
@@ -219,7 +242,6 @@ export class Heist {
     const ourFuel = this.host.fuel.level;
     const owned = this.host.garage.has(near.car.id);
     this.host.setCar(near.car);
-    this.host.onCarBought(near.car);
     this.host.fuel.level = this.host.fuel.spec.tank * (0.25 + Math.random() * 0.6);
     // we sit in it where it stood; our own car waits in the garage
     this.host.vehicle.position = [...near.position] as [number, number];
@@ -230,35 +252,37 @@ export class Heist {
     this.host.renderVehicle.reset(this.host.vehicle);
     this.host.accumulator = 0;
     const stolen = { carId: near.car.id, previousId: previous.id, owned, fuel: ourFuel };
-    if (!this.host.sharedTraffic.policeWithin(near.position, POLICE_SEES_M)) { this.offerSpoils(stolen); return; }
     this.startChase(stolen);
-    this.host.say(t('hijack.started', { car: near.car.name }), true);
+    this.host.say(t('hijack.started', { car: vehicleName(near.car) }), true);
+  }
+
+  private hijackTarget() {
+    // Measure from the driver's vehicle centre, so a long hull needs extra reach.
+    const extra = Math.max(0, (this.host.car.length - 4.5) / 2);
+    return this.host.sharedTraffic.parkedNear(this.host.vehicle.position, HIJACK_REACH + extra);
   }
 
   /** A word when we stop beside a parked car. */
   hijackHint() {
     // (the saucer lifts cars with its beam: no word about H for it)
     if (!this.host.driving || this.host.car.id === SAUCER_ID || this.host.mode !== 'roam' || this.host.onMission() || Math.abs(this.host.vehicle.speed) > 2.5) return;
-    const near = this.host.sharedTraffic.parkedNear(this.host.vehicle.position, 4.5);
+    const near = this.hijackTarget();
     if (!near || near.id === this.hijackHintFor) return;
     this.hijackHintFor = near.id;
-    this.host.say(t('hijack.hint', { car: near.car.name }), true);
+    this.host.say(t('hijack.hint', { car: vehicleName(near.car) }), true);
   }
 
   /**
-   * Free ground 100–200 m from us, roughly toward `angle`: no road needed (they cut across
-   * yards and squares anyway), just not inside a house or in the water. The old road pick
-   * (sampled randomAway) missed and fell back to any node, often ~1 km off.
+   * Find clear ground around the requested radius, roughly toward `angle`.
    */
-  private policeSpawn(me: [number, number], angle: number, taken: [number, number][], far = false): [number, number] | null {
-    // the first call: 100–200 m, they pull away at once; reinforcements drive in from farther
-    for (const r of far ? [550, 480, 620, 450, 650] : [150, 120, 180, 105, 195]) {
+  private policeSpawn(me: [number, number], angle: number, taken: [number, number][], radii: readonly number[]): [number, number] | null {
+    for (const r of radii) {
       for (const turn of [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05]) {
         const a = angle + turn;
         const spot = offsetPosition(me, Math.sin(a) * r, Math.cos(a) * r) as [number, number];
-        // our collision set only reaches 260 m: farther, ask the houses round the spot itself
+        // The local collision set can be centred behind us. Check farther spawns against nearby buildings.
         let walls = this.host.collisions;
-        if (far) {
+        if (r > 200) {
           walls = new BuildingCollisions();
           walls.update(spot, this.host.map.world.buildingsNear(spot, 30, this.host.map.exaggeration));
         }
@@ -271,7 +295,7 @@ export class Heist {
     return null;
   }
 
-  /** Police cars 100–200 m out (reinforcements: 450–650 m), spread round us, coming in. */
+  /** Slow stolen cars get a longer initial head start against each patrol model. */
   private sendPolice(count: number, far = false) {
     const heist = this.heist;
     if (!heist) return;
@@ -282,10 +306,14 @@ export class Heist {
     const spots: [number, number][] = [];
     for (let k = 0; k < count && heist.sent < 14; k++) {
       const angle = base + (k / count) * Math.PI * 2;
-      const spot = this.policeSpawn(me, angle, spots, far);
-      const r = far ? 550 : 150;
-      const around = spot ?? offsetPosition(me, Math.sin(angle) * r, Math.cos(angle) * r) as [number, number];
       const car = police[(heist.sent + k) % police.length] ?? carsConfig[0];
+      const spawnScale = heist.stolen && !far
+        ? Math.max(1, Math.min(MAX_HIJACK_SPAWN_SCALE, car.maxSpeed / this.host.car.maxSpeed))
+        : 1;
+      const radii = far ? POLICE_REINFORCE_RADII : POLICE_START_RADII.map(r => r * spawnScale);
+      const spot = this.policeSpawn(me, angle, spots, radii);
+      const radius = radii[0];
+      const around = spot ?? offsetPosition(me, Math.sin(angle) * radius, Math.cos(angle) * radius) as [number, number];
       const bot = createTrafficBot(`police-${heist.sent}`, t('heist.police'), car, this.host.trafficNetwork, around, angle + Math.PI, used, 'hunt', (heist.sent + 1) * 7919, { min: 0, max: 70 });
       if (spot) {
         // stand exactly there, facing us; the first path is found from here
@@ -308,7 +336,7 @@ export class Heist {
     this.host.botsChanged();
   }
 
-  /** The chase: police shoot to kill; a touch or a wrecked car is an arrest. 1 km ahead = freedom. */
+  /** A collision with police or a wreck ends the chase in arrest. Lose every patrol to escape. */
   update() {
     const heist = this.heist!;
     if (heist.reinforce > 0) {
@@ -345,7 +373,7 @@ export class Heist {
     const chasing = this.host.trafficBots.filter((bot) => this.host.combatLayer?.isTargetAlive(bot.id) !== false);
     const now = performance.now();
     for (const bot of chasing) {
-      if (metersBetween(bot.position, me) > POLICE_GIVE_UP_M) { if (!this.policeFar.has(bot.id)) this.policeFar.set(bot.id, now); }
+      if (metersBetween(bot.position, me) > PURSUIT_ESCAPE_M) { if (!this.policeFar.has(bot.id)) this.policeFar.set(bot.id, now); }
       else this.policeFar.delete(bot.id);
     }
     const behind = chasing.filter((bot) => now - (this.policeFar.get(bot.id) ?? now) > POLICE_GIVE_UP_MS);
@@ -376,12 +404,7 @@ export class Heist {
   private arrest() {
     const heist = this.heist!;
     const stolen = heist.cash;
-    // a hijacked car goes back to its owner; we are in our own again
-    if (heist.stolen) {
-      const previous = carsConfig.find((car) => car.id === heist.stolen!.previousId);
-      // our own car, with our own fuel as we left it
-      if (previous) { this.host.setCar(previous); this.host.onCarBought(previous); this.host.fuel.level = Math.min(this.host.fuel.spec.tank, heist.stolen.fuel); }
-    }
+    if (heist.stolen) this.restoreOwnCar(heist.stolen);
     this.heist = null;
     this.host.mode = 'roam';
     this.host.clearEventBots();

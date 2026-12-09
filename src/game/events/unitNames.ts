@@ -1,5 +1,4 @@
 import { t } from '../../i18n/index.ts';
-import type { MessageKey } from '../../i18n/messages.ts';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, MECH_ID, TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
 import { SAUCER_ID } from '../Saucer.ts';
@@ -26,17 +25,18 @@ export function unitKind(carId: string) {
  * its name for life (one that falls does not renumber the rest); a new one gets the next.
  */
 export class UnitNames {
-  private names = new Map<string, string>();
+  private numbers = new Map<string, { kind: ReturnType<typeof unitKind>; n: number }>();
   private counts = new Map<string, number>();
 
   name(id: string, carId: string) {
-    let name = this.names.get(id);
-    if (name) return name;
-    const kind = unitKind(carId);
-    const n = (this.counts.get(kind) ?? 0) + 1;
-    this.counts.set(kind, n);
-    name = t(`unit.${kind}` as MessageKey, { n });
-    this.names.set(id, name);
-    return name;
+    let number = this.numbers.get(id);
+    if (!number) {
+      const kind = unitKind(carId);
+      const n = (this.counts.get(kind) ?? 0) + 1;
+      this.counts.set(kind, n);
+      number = { kind, n };
+      this.numbers.set(id, number);
+    }
+    return t(`unit.${number.kind}`, { n: number.n });
   }
 }

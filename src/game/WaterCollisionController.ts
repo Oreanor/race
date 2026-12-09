@@ -4,6 +4,7 @@ import { type Position, metersBetween, METERS_PER_DEGREE } from './VehicleContro
 type Point = [number, number];
 type LocalPolygon = { rings: Polygon; bounds: number[] };
 type LocalBridge = { ax: number; ay: number; bx: number; by: number; half: number };
+type BridgeSupport = boolean | ((at: Position, reach: number) => boolean);
 
 export type MapFeature = {
   id?: string | number;
@@ -95,7 +96,7 @@ export class WaterCollisionController {
    * `elevated`: car is on a bridge deck — only then the deck ribbon counts as dry.
    * Under a bridge (same XY, river below) must stay wet.
    */
-  covers(position: Position, elevated = false) {
+  covers(position: Position, elevated: BridgeSupport = false) {
     if (!this.ready) return false;
     return this.wet(this.local(position), 1.1, elevated) != null;
   }
@@ -168,7 +169,7 @@ export class WaterCollisionController {
     }
   }
 
-  resolve(from: Position, to: Position, heading: number, scale = 1, elevated = false) {
+  resolve(from: Position, to: Position, heading: number, scale = 1, elevated: BridgeSupport = false) {
     const start = this.local(from);
     const end = this.local(to);
     const size = Math.max(0.35, scale);
@@ -201,23 +202,25 @@ export class WaterCollisionController {
     return [-1.5, 0, 1.5].map((along): Point => [center[0] + Math.sin(heading) * along * scale, center[1] + Math.cos(heading) * along * scale]);
   }
 
-  private onBridge(point: Point, elevated: boolean) {
+  private onBridge(point: Point, elevated: BridgeSupport, reach: number) {
+    if (typeof elevated === 'function') return elevated(this.world(point), reach);
     // XY ribbon alone is not enough — under-river traffic shares that footprint
     if (!elevated) return false;
     return this.bridges.some((bridge) => distanceToSegment(point, [bridge.ax, bridge.ay], [bridge.bx, bridge.by]) <= bridge.half);
   }
 
-  private wet(point: Point, radius: number, elevated = false) {
-    if (this.onBridge(point, elevated)) return null;
+  private wet(point: Point, radius: number, elevated: BridgeSupport = false) {
     for (const polygon of this.polygons) {
       const [x0, y0, x1, y1] = polygon.bounds;
       if (point[0] + radius < x0 || point[0] - radius > x1 || point[1] + radius < y0 || point[1] - radius > y1) continue;
-      if (circleHitsPolygon(point, radius, polygon.rings)) return polygon;
+      if (!circleHitsPolygon(point, radius, polygon.rings)) continue;
+      const reach = typeof elevated === 'function' && !contained(point, polygon.rings) ? radius : 0;
+      if (!this.onBridge(point, elevated, reach)) return polygon;
     }
     return null;
   }
 
-  private hits(from: Point, to: Point, heading: number, scale: number, elevated = false) {
+  private hits(from: Point, to: Point, heading: number, scale: number, elevated: BridgeSupport = false) {
     const count = this.steps(from, to);
     const radius = 1.1 * scale;
     for (let step = 0; step <= count; step++) {
@@ -228,21 +231,22 @@ export class WaterCollisionController {
     return false;
   }
 
-  private depth(center: Point, heading: number, scale: number, elevated = false) {
+  private depth(center: Point, heading: number, scale: number, elevated: BridgeSupport = false) {
     let best = 0;
     for (const sample of this.footprint(center, heading, scale)) {
-      if (this.onBridge(sample, elevated)) continue;
       for (const polygon of this.polygons) {
         const within = contained(sample, polygon.rings);
         let edge = Infinity;
         for (const ring of polygon.rings) for (let i = 0; i < ring.length; i++) edge = Math.min(edge, distanceToSegment(sample, ring[i], ring[(i + 1) % ring.length]));
-        if (edge < Infinity) best = Math.max(best, 1.1 * scale + (within ? edge : -edge));
+        if (edge === Infinity) continue;
+        const depth = 1.1 * scale + (within ? edge : -edge);
+        if (depth > best && !this.onBridge(sample, elevated, within ? 0 : 1.1 * scale)) best = depth;
       }
     }
     return best;
   }
 
-  private deepens(from: Point, to: Point, heading: number, scale: number, elevated = false) {
+  private deepens(from: Point, to: Point, heading: number, scale: number, elevated: BridgeSupport = false) {
     const start = this.depth(from, heading, scale, elevated);
     const count = this.steps(from, to);
     for (let step = 1; step <= count; step++) {
@@ -299,7 +303,7 @@ export class WaterCollisionController {
     return [nx, ny];
   }
 
-  private slide(from: Point, to: Point, heading: number, scale: number, elevated = false) {
+  private slide(from: Point, to: Point, heading: number, scale: number, elevated: BridgeSupport = false) {
     const count = this.steps(from, to);
     const radius = 1.1 * scale;
     let normal: Point | null = null;
@@ -323,7 +327,7 @@ export class WaterCollisionController {
     return [from[0] + sx, from[1] + sy] as Point;
   }
 
-  private clamp(from: Point, to: Point, heading: number, scale: number, elevated = false) {
+  private clamp(from: Point, to: Point, heading: number, scale: number, elevated: BridgeSupport = false) {
     let lo = 0;
     let hi = 1;
     for (let i = 0; i < 10; i++) {

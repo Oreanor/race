@@ -3,6 +3,7 @@ import type { Position } from '../VehicleController.ts';
 import { metersBetween } from '../meters.ts';
 import { MISSION_COLORS } from '../tuning.ts';
 import { formatRange, setText } from './indicators.ts';
+import { t } from '@/i18n';
 
 // The pins standing in the world (missions, goals, services, our own dot) and the
 // arrows at the screen's edge that point to them when they are out of frame.
@@ -20,6 +21,21 @@ export type MissionColor = keyof typeof MISSION_COLORS;
 
 export function newMarker(options: { element: HTMLElement; anchor: 'bottom' | 'center' }): MapMarker {
   return new ThreeMarker(options) as unknown as MapMarker;
+}
+
+export function makePlayerMarker(spawn = false) {
+  const element = document.createElement('div');
+  element.className = spawn ? 'self-map-marker spawn-marker' : 'self-map-marker';
+  element.innerHTML = '<b></b><svg viewBox="0 0 28 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M14 0C6.268 0 0 6.268 0 14c0 9.8 14 26 14 26S28 23.8 28 14C28 6.268 21.732 0 14 0z" fill="#d8f06a" stroke="#1a2818" stroke-width="1.5"/></svg>';
+  relabelPlayerMarker(element);
+  return newMarker({ element, anchor: 'bottom' });
+}
+
+export function relabelPlayerMarker(element: HTMLElement) {
+  const text = t('marker.you');
+  element.setAttribute('aria-label', text);
+  const label = element.querySelector('b');
+  if (label) label.textContent = text;
 }
 
 /**

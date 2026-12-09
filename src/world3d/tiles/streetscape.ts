@@ -7,7 +7,7 @@
 
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import { mercatorX, mercatorY } from '../mercator.ts';
-import { isPedestrian, roadStyle } from './roadStyle.ts';
+import { isPedestrian, railKind, roadStyle, TRACK_HALF } from './roadStyle.ts';
 
 type Pt = [number, number];
 
@@ -80,7 +80,7 @@ export function planStreets(
   span: number,
   metersScale: number,
   features: Record<string, MapFeature[]>,
-): { plants: StreetPlant[]; lamps: Lamp[] } {
+) {
   const toMerc = 1 / metersScale;
   const local = (p: number[]): Pt => [mercatorX(p[0]) - corner[0], corner[1] - mercatorY(p[1])];
   const inTile = (x: number, z: number) => x >= 0 && z >= 0 && x < span && z < span;
@@ -103,16 +103,30 @@ export function planStreets(
   type Road = { line: Pt[]; half: number; cls: string; sub: string; bridge: boolean };
   const roads: Road[] = [];
   const segs = new Grid<{ a: Pt; b: Pt; half: number }>(30 * toMerc);
+  const tracks = new Grid<{ a: Pt; b: Pt; half: number }>(30 * toMerc);
   for (const f of features.transportation ?? []) {
     const p = f.properties ?? {};
     if (p.brunnel === 'tunnel') continue;
     const cls = String(p.class ?? ''), sub = String(p.subclass ?? '');
     const style = roadStyle(cls, sub, Number(p.ramp) === 1);
-    if (!style) continue;
+    const rail = railKind(p);
+    if (!style && !rail) continue;
     const g = f.geometry;
     const lines = g.type === 'LineString' ? [g.coordinates as number[][]] : g.type === 'MultiLineString' ? g.coordinates as number[][][] : [];
     for (const raw of lines) {
       const line = raw.map(local);
+      if (rail) {
+        const half = (rail.tram ? rail.gauge + 0.25 : TRACK_HALF) * toMerc;
+        // Include the breadth of the largest props we test against the track.
+        const pad = half + 4 * toMerc;
+        for (let i = 1; i < line.length; i++) {
+          const a = line[i - 1], b = line[i];
+          tracks.addBox(Math.min(a[0], b[0]) - pad, Math.min(a[1], b[1]) - pad,
+            Math.max(a[0], b[0]) + pad, Math.max(a[1], b[1]) + pad, { a, b, half });
+        }
+        continue;
+      }
+      if (!style) continue;
       const half = style.width / 2 * toMerc;
       roads.push({ line, half, cls, sub, bridge: p.brunnel === 'bridge' });
       for (let i = 1; i < line.length; i++) {
@@ -121,6 +135,9 @@ export function planStreets(
       }
     }
   }
+
+  const clearOfRails = (x: number, z: number, radius: number) => tracks.at(x, z)
+    .every(({ a, b, half }) => segmentDistance(x, z, a, b) >= half + radius * toMerc);
 
   const clear = (x: number, z: number, kerb: number, radius: number) => {
     for (const s of segs.at(x, z)) if (segmentDistance(x, z, s.a, s.b) < s.half + kerb) return false;
@@ -161,6 +178,7 @@ export function planStreets(
         for (let d = (treeStep - (walked % treeStep)) % treeStep; d < len; d += treeStep) {
           for (const side of [1, -1]) {
             const x = a[0] + ux * d + nx * treeOffset * side, z = a[1] + uz * d + nz * treeOffset * side;
+            if (!clearOfRails(x, z, style.species === 'hedge' ? 3.6 : 1)) continue;
             if (!inTile(x, z) || !clear(x, z, (style.species === 'hedge' ? 0.6 : 1.5) * toMerc, (style.species === 'hedge' ? 0.7 : 1.6) * toMerc)) continue;
             // hedge sections lie along the street (+X of the bush model = road direction)
             const along = Math.atan2(-uz, ux);
@@ -173,7 +191,7 @@ export function planStreets(
       for (let d = ((lampStep - ((walked + offset) % lampStep)) % lampStep); d < len; d += lampStep) {
         for (const side of lampSides) {
           const x = a[0] + ux * d + nx * lampOffset * side, z = a[1] + uz * d + nz * lampOffset * side;
-          if (!inTile(x, z) || !clear(x, z, 0.3 * toMerc, 0.4 * toMerc)) continue;
+          if (!inTile(x, z) || !clearOfRails(x, z, 0.3) || !clear(x, z, 0.3 * toMerc, 0.4 * toMerc)) continue;
           // the arm reaches over the road: from the pole toward the centre line
           // lamp model: arm along +X; Y rotation by θ sends +X to (cos θ, −sin θ)
           lamps.push({ x, z, yaw: Math.atan2(nz * side, -nx * side) });
@@ -182,5 +200,5 @@ export function planStreets(
       walked += len;
     }
   }
-  return { plants, lamps };
+  return { plants, lamps, clearOfRails };
 }

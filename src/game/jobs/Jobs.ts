@@ -1,4 +1,4 @@
-import { cars as carsConfig } from '@/config/vehicle.config';
+import { cars as carsConfig, vehicleName } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { isWallWalker } from '../Spider.ts';
 import { SAUCER_ID } from '../Saucer.ts';
@@ -362,7 +362,7 @@ export class Jobs {
     this.game.trafficBots = [...this.game.trafficBots.filter((b) => b.id !== TOW_CAR_ID), bot];
     this.game.combatLayer?.setTargets(this.game.combat.targetVehicles());
     this.game.board.syncMissionVisuals(true);
-    this.game.say(t('impound.start', { car: car.name, reward: formatNumber(IMPOUND_REWARD) }), true);
+    this.game.say(t('impound.start', { car: vehicleName(car), reward: formatNumber(IMPOUND_REWARD) }), true);
   }
 
   completeImpound() {

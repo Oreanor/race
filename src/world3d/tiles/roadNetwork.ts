@@ -155,9 +155,9 @@ class HeightQueue {
 }
 
 /**
- * h[to] >= h[from] + rise, to convergence. A clearance constraint can expose
- * an impossibly short approach in source data. In that case relax the grade on
- * that cycle only; never repeatedly raise the whole interchange or erase clearance.
+ * h[to] >= h[from] + rise, to convergence. If roads meet too close to a
+ * grade-separated crossing, reduce the requested clearance just enough to
+ * fit the approach. Keep the grade constraints on the connected roadway.
  */
 function solveHeights(nodes: Node[], arcs: Arc[]) {
   const outgoing: Arc[][] = nodes.map(() => []);
@@ -183,9 +183,11 @@ function solveHeights(nodes: Node[], arcs: Arc[]) {
     }
     if (!cycle) return;
     const excess = cycle.reduce((sum, e) => sum + e.rise, 0);
-    const length = cycle.reduce((sum, e) => sum + e.length, 0);
-    if (length < EPS || excess <= 0) throw new Error('Contradictory road clearance topology');
-    for (const e of cycle) if (e.length > 0) e.rise -= (excess + 0.01) * e.length / length;
+    const clearances = cycle.filter(e => e.length === 0 && e.rise > 0);
+    const requested = clearances.reduce((sum, e) => sum + e.rise, 0);
+    if (requested === 0 || excess <= 0) throw new Error('Contradictory road clearance topology');
+    const scale = Math.max(0, 1 - (excess + EPS) / requested);
+    for (const clearance of clearances) clearance.rise *= scale;
   }
 }
 

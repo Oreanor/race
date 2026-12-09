@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { asset } from '@/config/basePath';
-import { t, type MessageKey } from '@/i18n';
+import { t } from '@/i18n';
 import { useLang } from '@/i18n/react';
 import { LoadingScreen } from './LoadingScreen';
 
@@ -19,7 +19,7 @@ type Move = 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
  * img: /public/intro/<img>.webp; story: its caption (story.<n>);
  * ms: how long it stays up, before the LEAVE_MS fade to the next
  */
-type Shot = { img: string; move: Move; caption: 'top' | 'bottom' | 'bottom-left'; story: number; ms: number };
+type Shot = { img: string; move: Move; caption: 'top' | 'bottom' | 'bottom-left'; story: 0 | 1 | 2 | 3 | 4 | 5; ms: number };
 
 /** in story order; with the fades, a minute end to end */
 const SHOTS: Shot[] = [
@@ -54,10 +54,27 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
   const leaveTimer = useRef(0);
   const closed = useRef(false);
   const music = useRef<HTMLAudioElement | null>(null);
-  // the first still waits for all of them and the track: on a slow line it would run on black and in silence
+  // The first still waits for its image and the track. Later stills preload one at a time.
   const [ready, setReady] = useState(false);
   const readyRef = useRef(false);
   readyRef.current = ready;
+  const stills = useRef(new Map<number, Promise<void>>());
+  const loadStill = useCallback((frame: number) => {
+    const shot = SHOTS[frame];
+    if (!shot) return Promise.resolve();
+    let decoded = stills.current.get(frame);
+    if (!decoded) {
+      const img = new Image();
+      img.src = asset(`/intro/${shot.img}.webp`);
+      decoded = new Promise<void>(resolve => {
+        const timer = window.setTimeout(resolve, LOAD_WAIT_MS);
+        const done = () => { window.clearTimeout(timer); resolve(); };
+        void img.decode().then(done, done);
+      });
+      stills.current.set(frame, decoded);
+    }
+    return decoded;
+  }, []);
 
   const close = useCallback(() => {
     if (closed.current) return;
@@ -73,32 +90,31 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
   const next = useCallback(() => {
     if (leaveTimer.current || !readyRef.current) return;
     setLeaving(true);
-    leaveTimer.current = window.setTimeout(() => {
-      leaveTimer.current = 0;
+    const following = indexRef.current + 1;
+    leaveTimer.current = window.setTimeout(async () => {
       // closing calls the parent's setState: never from inside a state updater
-      if (indexRef.current + 1 >= SHOTS.length) { close(); return; }
+      if (following >= SHOTS.length) { close(); return; }
+      await loadStill(following);
+      leaveTimer.current = 0;
+      if (closed.current) return;
       setLeaving(false);
-      setIndex(indexRef.current + 1);
+      setIndex(following);
     }, LEAVE_MS);
-  }, [close]);
+  }, [close, loadStill]);
 
   // each still runs its time, then hands over
   useEffect(() => {
     if (!ready) return;
+    void loadStill(index + 1);
     const id = window.setTimeout(next, SHOTS[index].ms);
     return () => window.clearTimeout(id);
-  }, [index, next, ready]);
+  }, [index, next, ready, loadStill]);
 
   useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
 
-  // load every still and the track before the first frame (or give up waiting after LOAD_WAIT_MS)
+  // Load just the first still and the track before playback.
   useEffect(() => {
     let live = true;
-    const stills = SHOTS.map(shot => {
-      const img = new Image();
-      img.src = asset(`/intro/${shot.img}.webp`);
-      return img.decode().catch(() => {});
-    });
     if (volume > 0) {
       const audio = new Audio();
       audio.preload = 'auto';
@@ -113,9 +129,13 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
       audio.addEventListener('error', () => done(), { once: true });
       audio.load();
     }) : Promise.resolve();
-    const timeout = new Promise<void>(done => window.setTimeout(done, LOAD_WAIT_MS));
-    void Promise.race([Promise.all([...stills, track]), timeout]).then(() => { if (live) setReady(true); });
-    return () => { live = false; };
+    let timer = 0;
+    const timeout = new Promise<void>(done => { timer = window.setTimeout(done, LOAD_WAIT_MS); });
+    void Promise.race([Promise.all([loadStill(0), track]), timeout]).then(() => {
+      window.clearTimeout(timer);
+      if (live) setReady(true);
+    });
+    return () => { live = false; window.clearTimeout(timer); };
     // the volume it starts at; the settings are not open while the story runs
   }, []);
 
@@ -174,7 +194,7 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
       {!ready && <LoadingScreen text={t('loading.title')} />}
       {ready && <div key={index} className={`intro-movie-shot${leaving ? ' is-leaving' : ''}`} style={{ ['--shot-ms' as string]: `${shot.ms + LEAVE_MS}ms` }}>
         <img className={`intro-movie-img is-${shot.move}`} src={asset(`/intro/${shot.img}.webp`)} alt="" draggable={false} />
-        <p className={`intro-movie-caption is-${shot.caption}`}>{t(`story.${shot.story}` as MessageKey)}</p>
+        <p className={`intro-movie-caption is-${shot.caption}`}>{t(`story.${shot.story}`)}</p>
       </div>}
       {ready && <div className="intro-movie-dots" aria-hidden="true">
         {SHOTS.map((_, i) => <i key={i} className={i === index ? 'is-on' : i < index ? 'is-past' : undefined} />)}

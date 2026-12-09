@@ -1,6 +1,7 @@
 import { mercatorX, mercatorY, tileCorner, tileSpan, tileAt, type LngLat, type TileId } from '../mercator.ts';
 
 export type PlannedTile = { tile: TileId; key: string; distance: number };
+export const STARTUP_TILE_RADIUS = 1000;
 
 /** Distance in true meters from a mercator point to a tile square (0 inside). */
 export function distanceToTile(mx: number, my: number, tile: TileId, metersScale: number) {

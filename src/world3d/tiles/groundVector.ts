@@ -12,6 +12,11 @@ import { roadStyle } from './roadStyle.ts';
 
 type Pt = [number, number];
 type Rgb = [number, number, number];
+type WaterArea = {
+  rings: Pt[][];
+  box: readonly [number, number, number, number];
+  level: number;
+};
 
 export type GroundMesh = {
   positions: Float32Array;
@@ -33,12 +38,34 @@ export type GroundData = {
   driveHeights: Float32Array;
   /** water surface level per grid point (NaN on dry land) */
   waterLevel: Float32Array;
+  /** The same polygons and levels used to draw the water and cut its banks. */
+  waterAreas: WaterArea[];
   terrain: GroundMesh;
   /** overlays, drawn over the terrain in this order */
   layers: GroundMesh[];
   water: GroundMesh;
 };
-export type GroundHeights = Pick<GroundData, 'heights' | 'driveHeights' | 'waterLevel'>;
+export type GroundHeights = Pick<GroundData, 'heights' | 'driveHeights' | 'waterLevel' | 'waterAreas'>;
+
+function inside(x: number, z: number, rings: Pt[][]) {
+  let hit = false;
+  for (const ring of rings) for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i], b = ring[j];
+    if ((a[1] > z) !== (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0]) hit = !hit;
+  }
+  return hit;
+}
+
+export function waterLevelIn(areas: readonly WaterArea[], x: number, z: number): number | null {
+  let level: number | null = null;
+  for (const area of areas) {
+    const [x0, z0, x1, z1] = area.box;
+    if (x >= x0 && x <= x1 && z >= z0 && z <= z1 && inside(x, z, area.rings)) {
+      if (level === null || area.level > level) level = area.level;
+    }
+  }
+  return level;
+}
 
 const BACKGROUND = '#93c272';
 const BANK = '#cdc4ad';
@@ -313,15 +340,6 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     }
     return out;
   };
-  const inside = (x: number, z: number, rings: Pt[][]) => {
-    let hit = false;
-    for (const ring of rings) for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      const a = ring[i], b = ring[j];
-      if ((a[1] > z) !== (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0]) hit = !hit;
-    }
-    return hit;
-  };
-
   const onRoad = roadMask(grid, cs, roadSegments(vt, span, metersScale));
 
   // ---- water: level from the banks, carve the bed --------------------------
@@ -439,7 +457,8 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     driveHeights[k] = count ? Math.max(sum / count, surface) : surface;
   }
 
-  if (heightsOnly) return { heights: H, driveHeights, waterLevel };
+  const waterAreas = waters.map(({ rings, box, level }) => ({ rings, box, level }));
+  if (heightsOnly) return { heights: H, driveHeights, waterLevel, waterAreas };
 
   // ---- the cells a shoreline runs through, with the shore segments in each ----
   // The 20 m grid can't follow a bank: a slope between a dry and a wet grid point
@@ -551,15 +570,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   // terrain, the water side is held just under the surface, and where the bank
   // stands higher a wall drops from it straight to the water, right on the shoreline.
   {
-    const level = (x: number, z: number) => {
-      let out = Number.NaN;
-      for (const w of waters) {
-        const [x0, z0, x1, z1] = w.box;
-        if (x < x0 || x > x1 || z < z0 || z > z1 || !inside(x, z, w.rings)) continue;
-        out = Number.isFinite(out) ? Math.max(out, w.level) : w.level;
-      }
-      return out;
-    };
+    const level = (x: number, z: number) => waterLevelIn(waterAreas, x, z);
     const area = (poly: Pt[]) => {
       let sum = 0;
       for (let i = 0; i < poly.length; i++) { const p = poly[i], q = poly[(i + 1) % poly.length]; sum += p[0] * q[1] - q[0] * p[1]; }
@@ -605,7 +616,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       for (const part of pieces) {
         let cx = 0, cz = 0;
         for (const p of part) { cx += p[0]; cz += p[1]; }
-        if (Number.isFinite(level(cx / part.length, cz / part.length))) continue;
+        if (level(cx / part.length, cz / part.length) !== null) continue;
         emit(part.map((p) => [p[0], p[1], dryPlane(p, ci, cj, upper)]));
       }
     };
@@ -623,7 +634,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
           let cx = 0, cz = 0;
           for (const p of piece) { cx += p[0]; cz += p[1]; }
           const surface = level(cx / piece.length, cz / piece.length);
-          const wet = Number.isFinite(surface);
+          const wet = surface !== null;
           const land = piece.map((p) => dryPlane(p, ci, cj, upper));
           const heights = wet ? piece.map((p) => Math.min(plane(p, ci, cj, upper), surface - 0.05)) : land;
           const ids = piece.map((p, i) => vertex(p, heights[i]));
@@ -636,7 +647,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
             const dx = q[0] - p[0], dz = q[1] - p[1], len = Math.hypot(dx, dz);
             if (len < 1e-9) continue;
             const mx = (p[0] + q[0]) / 2, mz = (p[1] + q[1]) / 2, ox = -dz / len * nudge, oz = dx / len * nudge;
-            if (Number.isFinite(level(mx + ox, mz + oz)) && Number.isFinite(level(mx - ox, mz - oz))) continue; // water on both sides
+            if (level(mx + ox, mz + oz) !== null && level(mx - ox, mz - oz) !== null) continue; // water on both sides
             const a = vertex(p, heights[i]), b = vertex(q, heights[k]), c = vertex(p, land[i]), d = vertex(q, land[k]);
             index.push(a, b, c, b, d, c, a, c, b, b, c, d);
           }
@@ -710,7 +721,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     drape(w.rings, (piece) => water.polygon(piece.map((p) => [p[0], p[1], w.level]), rgb, piece.map(shoreOf)));
   });
 
-  return { heights: H, driveHeights, waterLevel, terrain: terrain.done(), layers, water: water.done(true) };
+  return { heights: H, driveHeights, waterLevel, waterAreas, terrain: terrain.done(), layers, water: water.done(true) };
 }
 
 export function groundTransferables(g: GroundData): ArrayBuffer[] {

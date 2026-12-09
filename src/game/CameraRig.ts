@@ -1,14 +1,14 @@
 import { cameraConfig } from '@/config/camera.config';
 import { t } from '@/i18n';
+import { offsetMeters } from './meters.ts';
+import { wrapDegrees } from './cameraTransition.ts';
 import type { GameEngine } from './GameEngine.ts';
 
-/** An angle in degrees as −180 … 180 (the same turn, the short way). */
-export const wrapDegrees = (deg: number) => ((deg + 180) % 360 + 360) % 360 - 180;
 /** where the camera (zoom, tilt, turn) is kept between reloads */
 export const CAMERA_STORE = 'race.camera';
 
 /** What this part reads and drives in the game. */
-export type CameraRigGame = Pick<GameEngine, 'altitude' | 'cameraSaved' | 'cameraSavedAt' | 'disposed' | 'distance' | 'dragging' | 'driving' | 'feed' | 'host' | 'keys' | 'lookDragging' | 'lookOrigin' | 'lookPointer' | 'map' | 'mapShown' | 'menuView' | 'mouseSkyEdge' | 'northUp' | 'onBoot' | 'orbit' | 'overview' | 'overviewFree' | 'overviewLeave' | 'overviewTarget' | 'pitch' | 'places' | 'runReady' | 'say' | 'setMapViewUi' | 'setTargetVehicles' | 'settings' | 'stopGun' | 'vehicle'>;
+export type CameraRigGame = Pick<GameEngine, 'altitude' | 'cameraSaved' | 'cameraSavedAt' | 'disposed' | 'distance' | 'dragging' | 'driving' | 'feed' | 'host' | 'keys' | 'lookDragging' | 'lookOrigin' | 'lookPointer' | 'map' | 'mapShown' | 'menuView' | 'mouseSkyEdge' | 'northUp' | 'onBoot' | 'orbit' | 'overview' | 'overviewFree' | 'overviewLeave' | 'overviewTarget' | 'pitch' | 'places' | 'runReady' | 'say' | 'setMapViewUi' | 'setTargetVehicles' | 'settings' | 'spawn' | 'stopGun' | 'vehicle'>;
 
 /**
  * The camera's moves outside the chase itself: the M map from above (in, free pan and zoom,
@@ -124,7 +124,15 @@ export class CameraRig {
 
   /** Intro menu: top-down city map (same as M while driving) — pan/zoom, click to place spawn. */
   showIntroMap() {
-    const center = this.game.vehicle.position as [number, number];
+    const position = this.game.spawn.getSpawnPosition();
+    const { width, height } = this.game.map.viewSize();
+    const metresPerPixel = 1400 / Math.max(1, height);
+    // Put the car to the right of the centred menu card, above the card on narrow screens.
+    const narrow = width < 510;
+    const dx = Math.max(0, Math.min(245, width / 2 - 28));
+    const dy = narrow ? Math.min(0, 76 - height / 2) : 0;
+    const center = offsetMeters(position, -dx * metresPerPixel, dy * metresPerPixel);
+    this.game.spawn.placeSpawnMarker(position);
     this.game.overview = 1;
     this.game.overviewTarget = 1;
     this.game.overviewFree = true;
@@ -134,7 +142,7 @@ export class CameraRig {
     this.game.map.setStreamCalm(false);
     this.game.map.jumpTo({
       center,
-      zoom: this.overviewZoom(center[1]),
+      zoom: this.overviewZoom(position[1]),
       pitch: 0,
       bearing: 0,
       elevation: this.game.altitude,
@@ -150,7 +158,7 @@ export class CameraRig {
     // was settled): the intro and the engine must agree on what we own
     if (!this.game.runReady) this.game.setTargetVehicles([...this.game.vehicle.position] as [number, number], this.game.vehicle.heading);
     this.game.mapShown = true;
-    // The ring is prepared while hidden. Visible frames use the normal upload budget.
+    this.game.map.finishStartup();
     this.game.map.endStreamBurst();
     this.game.feed.bootBurstUntil = 0;
     this.showIntroMap();

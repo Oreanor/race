@@ -16,7 +16,7 @@ const UP = v(0, 1, 0);
 class Shape {
   private parts: { g: THREE.BufferGeometry; leaf: boolean }[] = [];
   private s: number;
-  constructor(seed: number) { this.s = seed >>> 0 || 1; }
+  constructor(seed: number, private close = false) { this.s = seed >>> 0 || 1; }
   /** deterministic 0..1 */
   rnd() { this.s = (Math.imul(this.s, 1664525) + 1013904223) >>> 0; return this.s / 4294967296; }
   /** deterministic -1..1 */
@@ -58,11 +58,11 @@ class Shape {
   }
 
   /**
-   * One faceted foliage mass: a lumpy icosahedron. Its normals lean toward
-   * `centre` so the whole crown shades as one soft volume.
+   * One foliage mass. Close trees use 42 faces per mass instead of 20.
+   * Normals lean toward `centre` so the whole crown shades as one soft volume.
    */
   blob(c: V, rx: number, ry: number, rz: number, centre: V = c, lump = 0.22) {
-    const g = new THREE.IcosahedronGeometry(1, 0);
+    const g = this.close ? new THREE.SphereGeometry(1, 7, 4) : new THREE.IcosahedronGeometry(1, 0);
     const pos = g.getAttribute('position');
     const normals = new Float32Array(pos.count * 3);
     const salt = this.rnd() * 1000;
@@ -83,7 +83,7 @@ class Shape {
 
   /** A conifer tier: a cone with a ragged, drooping rim. */
   tier(c: V, r: number, h: number, sides = 7) {
-    const g = new THREE.ConeGeometry(r, h, sides, 1, false);
+    const g = new THREE.ConeGeometry(r, h, this.close ? sides * 2 : sides, 1, false);
     const pos = g.getAttribute('position');
     const salt = this.rnd() * 1000;
     const tip = v(this.j() * r * 0.08, 0, this.j() * r * 0.08);
@@ -120,7 +120,7 @@ class Shape {
   frond(base: V, yaw: number, length: number, lift: number, droop: number, width: number) {
     const dir = v(Math.cos(yaw), 0, Math.sin(yaw));
     const side = v(-dir.z, 0, dir.x);
-    const segs = 5;
+    const segs = this.close ? 10 : 5;
     const spine: V[] = [], left: V[] = [], right: V[] = [];
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
@@ -196,10 +196,10 @@ function fan(t: Shape, from: V, count: number, reach: number, rise: number, r0: 
   return tips;
 }
 
-const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
+const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
   // maple, linden, plane: straight stem, rounded slightly lopsided crown
-  tree_round() {
-    const t = new Shape(11);
+  tree_round(close) {
+    const t = new Shape(11, close);
     t.stem([v(0, 0, 0), v(0.1, 1.7, 0.05), v(0.05, 3.3, -0.05)], [0.27, 0.21, 0.16]);
     fan(t, v(0.05, 3.0, -0.05), 3, 1.5, 2.0, 0.12, 0.04);
     t.limb(v(0.05, 3.3, -0.05), v(0.15, 6.6, 0.1), 0.12, 0.03);
@@ -212,8 +212,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // oak, beech, cork oak, ficus: thick forked trunk, low heavy limbs, wide crown
-  tree_spreading() {
-    const t = new Shape(23);
+  tree_spreading(close) {
+    const t = new Shape(23, close);
     t.stem([v(0, 0, 0), v(0.15, 1.3, 0), v(0, 2.4, 0.1)], [0.48, 0.42, 0.36], 7);
     const tips = fan(t, v(0, 2.3, 0.1), 4, 2.7, 2.4, 0.24, 0.09);
     const c = v(0, 6.2, 0);
@@ -223,8 +223,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // Lombardy poplar, Mediterranean cypress: a tall narrow flame
-  tree_columnar() {
-    const t = new Shape(37);
+  tree_columnar(close) {
+    const t = new Shape(37, close);
     t.stem([v(0, 0, 0), v(0, 1.6, 0), v(0.05, 9.5, 0)], [0.22, 0.18, 0.05]);
     for (let i = 0; i < 4; i++) t.limb(v(0, 2.5 + i * 1.8, 0), v(Math.cos(i * 2.4) * 0.8, 4.2 + i * 1.9, Math.sin(i * 2.4) * 0.8), 0.06, 0.02, 4);
     const c = v(0, 7, 0);
@@ -235,8 +235,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // birch, alder, willow: slim leaning stem, airy crown with gaps
-  tree_birch_airy() {
-    const t = new Shape(41);
+  tree_birch_airy(close) {
+    const t = new Shape(41, close);
     const top = [v(0, 0, 0), v(0.18, 3.0, 0.05), v(0.38, 6.5, 0.1), v(0.42, 9.6, 0), v(0.3, 11.2, 0.1)];
     t.stem(top, [0.17, 0.13, 0.09, 0.05, 0.02]);
     const c = v(0.3, 7.6, 0);
@@ -249,8 +249,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // spruce, fir, larch: a ragged tiered cone, not a perfect pyramid
-  tree_spruce() {
-    const t = new Shape(53);
+  tree_spruce(close) {
+    const t = new Shape(53, close);
     t.stem([v(0, 0, 0), v(0, 1.4, 0), v(0, 13, 0)], [0.3, 0.26, 0.05]);
     const tiers = 6;
     for (let i = 0; i < tiers; i++) {
@@ -261,8 +261,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // Scots, maritime, ponderosa pine: tall bare trunk, separate needle clouds up top
-  tree_pine() {
-    const t = new Shape(67);
+  tree_pine(close) {
+    const t = new Shape(67, close);
     const stem = [v(0, 0, 0), v(0.22, 4, 0.1), v(0.1, 8, -0.2), v(0.42, 11.5, 0), v(0.32, 14.2, 0.2)];
     t.stem(stem, [0.36, 0.3, 0.24, 0.16, 0.07]);
     const c = v(0.3, 13, 0);
@@ -275,8 +275,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // stone pine: long leaning trunk, limbs fanning up under a broad uneven canopy
-  tree_pine_umbrella() {
-    const t = new Shape(79);
+  tree_pine_umbrella(close) {
+    const t = new Shape(79, close);
     t.stem([v(0, 0, 0), v(0.35, 2.8, 0.1), v(0.7, 5.6, 0), v(0.8, 6.4, 0.05)], [0.4, 0.34, 0.28, 0.25], 7);
     const fork = v(0.8, 6.3, 0.05);
     const tips = fan(t, fork, 5, 3.0, 2.6, 0.2, 0.07);
@@ -290,8 +290,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // olive, argan, mesquite: short twisted trunk, wide fork, small grey-green tufts
-  tree_gnarled() {
-    const t = new Shape(83);
+  tree_gnarled(close) {
+    const t = new Shape(83, close);
     t.stem([v(0, 0, 0), v(0.38, 0.9, 0.12), v(0.08, 1.7, -0.22), v(0.4, 2.3, 0)], [0.34, 0.29, 0.25, 0.21], 6);
     const tips = fan(t, v(0.4, 2.2, 0), 4, 1.8, 1.6, 0.16, 0.06);
     const c = v(0.4, 4.4, 0);
@@ -304,8 +304,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // savanna acacia: zigzag limbs holding a flat table-top crown
-  tree_acacia() {
-    const t = new Shape(97);
+  tree_acacia(close) {
+    const t = new Shape(97, close);
     t.stem([v(0, 0, 0), v(0.15, 1.0, 0.05), v(0.2, 1.6, 0)], [0.24, 0.2, 0.18]);
     const fork = v(0.2, 1.55, 0);
     const turn = t.rnd() * Math.PI * 2;
@@ -322,8 +322,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // date, coconut, fan palm: curved ringed trunk and arching fronds
-  tree_palm() {
-    const t = new Shape(101);
+  tree_palm(close) {
+    const t = new Shape(101, close);
     const pts: V[] = [], radii: number[] = [];
     for (let i = 0; i <= 6; i++) {
       const k = i / 6;
@@ -344,8 +344,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // rainforest giant: straight tall trunk, buttress roots, layered crown
-  tree_tropical() {
-    const t = new Shape(113);
+  tree_tropical(close) {
+    const t = new Shape(113, close);
     t.stem([v(0, 0, 0), v(0, 6, 0), v(0.1, 13.5, 0)], [0.6, 0.45, 0.32], 7);
     for (let i = 0; i < 4; i++) {
       const a = i * Math.PI / 2 + 0.4;
@@ -360,8 +360,8 @@ const BUILD: Record<FloraModel, () => THREE.BufferGeometry> = {
     return t.build();
   },
   // eucalyptus: pale crooked trunk, tall wandering limbs, loose drooping crown
-  tree_eucalyptus() {
-    const t = new Shape(127);
+  tree_eucalyptus(close) {
+    const t = new Shape(127, close);
     const stem = [v(0, 0, 0), v(0.32, 4, 0.1), v(0, 8, -0.3), v(0.5, 11, 0)];
     t.stem(stem, [0.36, 0.29, 0.21, 0.14]);
     const c = v(0.3, 14.5, 0);
@@ -508,6 +508,10 @@ function hedgeShape(fine: boolean) {
 /** Geometry of every base shape, in FLORA_MODELS order. */
 export function createFloraModels(): THREE.BufferGeometry[] {
   return FLORA_MODELS.map((id) => BUILD[id]());
+}
+
+export function createCloseTreeModels() {
+  return FLORA_MODELS.map((id) => id.startsWith('tree_') ? BUILD[id](true) : undefined);
 }
 
 /**

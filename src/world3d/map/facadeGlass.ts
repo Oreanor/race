@@ -1,7 +1,7 @@
 import type { ChunkData } from '../tiles/buildTile.ts';
 import type { SkinId } from '../buildings/skins.ts';
 
-type FacadeChunk = Pick<ChunkData, 'positions' | 'normals' | 'facade' | 'ground' | 'win' | 'winSize' | 'colors' | 'style'>;
+type FacadeChunk = Pick<ChunkData, 'positions' | 'normals' | 'facade' | 'ground' | 'win' | 'winSize' | 'windowStart' | 'colors' | 'style'>;
 
 const fract = (value: number) => value - Math.floor(value);
 const skins = ['original', 'modern', 'futuristic', 'victorian'] as const;
@@ -37,7 +37,7 @@ export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude
   const { positions, normals, facade, ground, win, winSize, colors } = chunk;
   const tolerance = 0.25 / metersScale;
   for (let vertex = 0; vertex < ground.length; vertex++) {
-    const w = vertex * 4;
+    const w = vertex * 4, firstRow = chunk.windowStart[vertex] * exaggeration;
     if (win[w] < 1) continue;
     // Window grid attributes are emitted on four consecutive corners of a wall quad.
     const a = vertex * 3, b = a + 3, d = a + 9;
@@ -60,7 +60,7 @@ export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude
     const bottomBWeight = normals[a] * dz - normals[a + 2] * dx > 0
       ? Math.max(0, along - upperWeight) : Math.min(along, 1 - upperWeight);
     const v = facade[a + 1] * (1 - upperWeight - bottomBWeight) + facade[b + 1] * bottomBWeight + facade[d + 1] * upperWeight;
-    if (u < 0 || u >= win[w] || v < 0 || v >= win[w + 1]) continue;
+    if (u < 0 || u >= win[w] || v < firstRow || v >= win[w + 1]) continue;
 
     const column = Math.floor(u), row = Math.floor(v), columns = win[w];
     const c = Math.min(column, columns - 1 - column);

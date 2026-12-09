@@ -61,6 +61,7 @@ const SOUND = 343; // m/s
 const METERS_PER_DEGREE = 111_319.49;
 
 const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
+const ENGINE_PITCH_RATIO = 2 ** (-4 / 12);
 
 /** east / north metres from `a` to `b` */
 function offset(a: Position, b: Position): [number, number] {
@@ -397,9 +398,9 @@ export class GameAudio {
     const on = (f.active ? 1 : 0) * near;
     this.nearness = near;
     // ---- our engine: pitch from revs; a bigger engine sits lower (a small four buzzes,
-    // a V8 rumbles) — the tone stays under ~280 Hz and the filter keeps it warm
+    // a V8 rumbles) — the tone stays under ~225 Hz and the filter keeps it warm
     const size = f.litres < 1.9 ? 1.2 : f.litres < 3.2 ? 1 : f.litres < 5.5 ? 0.82 : 0.7;
-    const pitch = (48 + clamp(f.revs) * 185) * size;
+    const pitch = (48 + clamp(f.revs) * 185) * size * ENGINE_PITCH_RATIO;
     this.engine.a.frequency.setTargetAtTime(pitch, t, 0.03);
     this.engine.b.frequency.setTargetAtTime(pitch / 2, t, 0.03);
     this.engine.filter.frequency.setTargetAtTime(220 + clamp(f.revs) * 1300 + (f.boost ? 450 : 0), t, smooth);
@@ -500,7 +501,7 @@ export class GameAudio {
         this.motors.set(car.id, voice);
       }
       const speed = Math.hypot(car.velocity[0], car.velocity[1]);
-      const pitch = (40 + speed * 3.2) * s.doppler;
+      const pitch = (40 + speed * 3.2) * s.doppler * ENGINE_PITCH_RATIO;
       voice.osc.frequency.setTargetAtTime(pitch, t, 0.08);
       voice.filter.frequency.setTargetAtTime(400 + speed * 30, t, 0.1);
       voice.gain.gain.setTargetAtTime(s.gain * 0.07, t, 0.1);
@@ -834,7 +835,7 @@ export class GameAudio {
   }
 
   /** one shot of our guns (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */
-  shot(kind: 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'launch' | 'heavyLaunch' | 'laser' | 'laserEyes' | 'fireball' | 'mine' | 'bite' | 'tail') {
+  shot(kind: 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'launch' | 'laser' | 'laserEyes' | 'fireball' | 'mine' | 'bite' | 'tail') {
     const k = this.nearness;
     if (kind === 'bite') {
       // a dragon's jaws: a deep growl as the neck lunges, then steel slamming shut
@@ -874,8 +875,7 @@ export class GameAudio {
         (eyes ? 0.84 : 0.96) + Math.random() * 0.08);
       return;
     }
-    if (kind === 'launch' || kind === 'heavyLaunch') {
-      if (kind === 'heavyLaunch') this.sample('big-gun-blast', 0.85 * k, 0, 1.15, 0.55);
+    if (kind === 'launch') {
       this.burst({ type: 'bandpass', from: 3000, to: 540, q: 0.7, level: 0.42 * k, length: 0.45, attack: 0.005 });
       this.tone(132, 0, 0.17, 0.23 * k, 'triangle', 51);
       return;

@@ -1,8 +1,7 @@
 import { roadStart } from '../roadStart.ts';
 import { METERS_PER_DEGREE, type Position } from '../VehicleController.ts';
-import { t } from '@/i18n';
 import { metersBetween } from '../meters.ts';
-import { newMarker, type MapMarker } from '../hud/mapPins.ts';
+import { makePlayerMarker, type MapMarker } from '../hud/mapPins.ts';
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
@@ -61,10 +60,7 @@ export class Spawn {
       return;
     }
     if (!this.spawnMarker) {
-      const el = document.createElement('div');
-      el.className = 'spawn-marker';
-      el.innerHTML = `<svg width="18" height="26" viewBox="0 0 28 40" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M14 0C6.268 0 0 6.268 0 14c0 9.8 14 26 14 26S28 23.8 28 14C28 6.268 21.732 0 14 0z" fill="#d8f06a" stroke="#1a2818" stroke-width="1.5"/></svg>`;
-      this.spawnMarker = newMarker({ element: el, anchor: 'bottom' })
+      this.spawnMarker = makePlayerMarker(true)
         .setLngLat(position)
         .addTo(this.game.map);
     } else {
@@ -88,7 +84,7 @@ export class Spawn {
       this.game.setTargetVehicles(this.defaultSpawn.position, this.defaultSpawn.heading);
       if (this.game.mapShown && !this.game.driving) this.game.camera.showIntroMap();
     } else {
-      this.placeSpawnMarker(null);
+      this.placeSpawnMarker(this.game.vehicle.position);
     }
     this.onSpawnSet(null);
   }

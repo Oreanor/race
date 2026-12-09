@@ -1,6 +1,6 @@
 'use client';
 import type { ReactNode } from 'react';
-import type { Car } from '@/config/vehicle.config';
+import { vehicleName, type Car } from '@/config/vehicle.config';
 import { formatNumber, t } from '@/i18n';
 import CarPreview from './CarPreview';
 import { DINO_ID, DRAGON_ID, MECH_ID, WORM_ID } from '@/game/mech/MechSpec';
@@ -25,7 +25,7 @@ export default function CarCarousel({ index, onIndex, children, cars: items, bad
       <button type="button" className="car-arrow is-prev" aria-label="←" onClick={() => onIndex((index + items.length - 1) % items.length)}>‹</button>
       <button type="button" className="car-arrow is-next" aria-label="→" onClick={() => onIndex((index + 1) % items.length)}>›</button>
       <div className="car-pick-name">
-        <strong>{car.name}</strong>
+        <strong>{vehicleName(car)}</strong>
         <span>{index + 1} / {items.length}</span>
       </div>
       <dl className="car-specs">

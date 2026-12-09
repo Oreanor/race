@@ -2,6 +2,7 @@ import { FIGHTER_ID, FIGHTER_MAX_SPEED, FIGHTER_PATH } from '../game/Fighter.ts'
 import { isWallWalker, LIZARD_ID, LIZARD_LENGTH, LIZARD_PATH, LIZARD_SPEED, SPIDER_ID, SPIDER_LENGTH, SPIDER_PAINT, SPIDER_PATH, SPIDER_SPEED } from '../game/Spider.ts';
 import { SAUCER_ID, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_SPEED } from '../game/Saucer.ts';
 import { BATTLE_TANK_ID, BATTLE_TANK_PATH, BATTLE_TANK_SPEED, trackedOf, DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, DRAGON_ID, DRAGON_LENGTH, DRAGON_PATH, DRAGON_FLY_MAX, MECH_ID, MILITARY_PAINT, WORM_ID, WORM_LENGTH, WORM_PATH, WORM_SPEED, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
+import { t, type MessageKey } from '../i18n/index.ts';
 
 export const vehicleConfig = { maxSpeed: 25, reverseSpeed: 25/3.6, acceleration: 7, braking: 12, drag: 1.7, handbrake: 22, wheelbase: 2.6 };
 
@@ -94,6 +95,36 @@ export const cities = [
 ];
 export type City = typeof cities[number];
 export type Car = typeof cars[number];
+
+const vehicleNameKeys: Partial<Record<string, Extract<MessageKey, `vehicle.${string}`>>> = {
+  '17': 'vehicle.family',
+  '16': 'vehicle.militia',
+  '10': 'vehicle.taxi',
+  [TIME_MACHINE_ID]: 'vehicle.timeMachine',
+  '03': 'vehicle.howler',
+  '18': 'vehicle.fireTruck',
+  '20': 'vehicle.ambulance',
+  '19': 'vehicle.bus',
+  '09': 'vehicle.fleetlinePolice',
+  '21': 'vehicle.gallardoPolice',
+  '06': 'vehicle.batmobile',
+  [MECH_ID]: 'vehicle.mech',
+  [FIGHTER_ID]: 'vehicle.fighter',
+  [SPIDER_ID]: 'vehicle.spider',
+  [SAUCER_ID]: 'vehicle.saucer',
+  [TANK_ID]: 'vehicle.tank',
+  [BATTLE_TANK_ID]: 'vehicle.battleTank',
+  [DINO_ID]: 'vehicle.dino',
+  [DRAGON_ID]: 'vehicle.dragon',
+  [WORM_ID]: 'vehicle.worm',
+  [LIZARD_ID]: 'vehicle.lizard',
+};
+
+/** Localize descriptive names; keep the catalogue names of branded models. */
+export function vehicleName(car: Pick<Car, 'id' | 'name'>) {
+  const key = vehicleNameKeys[car.id];
+  return key ? t(key) : car.name;
+}
 
 export function vehicleMaxHp(id: string) {
   return cars.find(car => car.id === id)?.maxHp ?? cars[0].maxHp;

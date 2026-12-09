@@ -8,6 +8,20 @@ import { VectorTile } from '@mapbox/vector-tile';
 import { releaseWorkerJobs } from '../src/world3d/tiles/workerRecovery.ts';
 import { PerfMonitor } from '../src/world3d/perf/PerfMonitor.ts';
 import { facadeGlassAt } from '../src/world3d/map/facadeGlass.ts';
+import { isZebraJunction } from '../src/world3d/tiles/worldTile.ts';
+
+test('zebras stay on square junctions and skip skewed forks or duplicate arms', () => {
+  const arms = (...degrees: number[]) => degrees.map(angle => {
+    const radians = angle * Math.PI / 180;
+    return { dx: Math.cos(radians), dy: Math.sin(radians) };
+  });
+  assert.equal(isZebraJunction(arms(0, 90, 180)), true);
+  assert.equal(isZebraJunction(arms(0, 82, 180, 268)), true);
+  assert.equal(isZebraJunction(arms(0, 135, 250)), false);
+  assert.equal(isZebraJunction(arms(0, 25, 180)), false);
+  assert.equal(isZebraJunction(arms(0, 0, 90, 180)), false);
+  assert.equal(isZebraJunction(arms(0, 45, 90, 180, 270)), false);
+});
 
 test('facade glass follows the rendered grid on sloping ground', () => {
   const chunk = {
@@ -19,12 +33,16 @@ test('facade glass follows the rendered grid on sloping ground', () => {
     facade: Float32Array.of(0, 0, 0, 2, 2 / 3, 0, 2, 2, 0, 0, 2, 0),
     win: Float32Array.of(2, 2, 2, 3, 2, 2, 2, 3, 2, 2, 2, 3, 2, 2, 2, 3),
     winSize: Float32Array.of(1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0),
+    windowStart: new Uint8Array(4),
   };
   assert.equal(facadeGlassAt(chunk, 1, 0, 11.5, [0, 0, -1], 1, 1, 'original'), true);
   assert.equal(facadeGlassAt(chunk, 3, 0, 14.5, [0, 0, -1], 1, 1, 'original'), true);
   assert.equal(facadeGlassAt(chunk, 2, 0, 11.5, [0, 0, -1], 1, 1, 'original'), false);
   assert.equal(facadeGlassAt(chunk, 1, 1, 11.5, [0, 0, -1], 1, 1, 'original'), false);
   assert.equal(facadeGlassAt(chunk, 1, 0, 11.5, [0, 0, 1], 1, 1, 'original'), false);
+  chunk.windowStart.fill(1);
+  assert.equal(facadeGlassAt(chunk, 1, 0, 11.5, [0, 0, -1], 1, 1, 'original'), false);
+  assert.equal(facadeGlassAt(chunk, 3, 0, 14.5, [0, 0, -1], 1, 1, 'original'), true);
 });
 
 test('frame diagnostics preserve the worst stage cost and reset the sampling window', () => {
@@ -81,6 +99,26 @@ function buildingPbf(rings: number[][][]) {
   }, undefined);
   return pbf.finish().slice().buffer as ArrayBuffer;
 }
+
+test('a hillside crest between corners masks an entire lower facade row', () => {
+  const tile = { z: 14, x: 7808, y: 6190 };
+  const ring = [[128, 512], [3968, 512], [3968, 1500], [128, 1500]];
+  const buffer = buildingPbf([ring]);
+  const grid = 8, heights = new Float32Array((grid + 1) ** 2);
+  const options = { chunks: 1, windows: false, detailed: { region: 'Portugal' } };
+  const flat = buildTile(buffer, tile, { ...options, terrain: { heights, grid } }).chunks[0];
+  assert.ok(flat.windowStart.every(row => row === 0));
+  const shoreHeights = Float32Array.from(heights);
+  shoreHeights[1 * (grid + 1) + 4] = 4;
+  const slope = buildTile(buffer, tile, { ...options, terrain: { heights, grid, shoreHeights } }).chunks[0];
+  const north = tileSpan(tile.z) * 512 / 4096;
+  const rows = [...slope.windowStart].filter((_, i) => slope.win[i * 4] > 0 && Math.abs(slope.positions[i * 3 + 2] - north) < 0.01
+    && slope.normals[i * 3 + 2] < -120);
+  assert.equal(rows.length, 4);
+  assert.ok(rows.every(row => row === rows[0] && row > 0));
+  assert.ok(slope.windowStart.some((row, i) => row === 0 && slope.win[i * 4] > 0));
+  assert.deepEqual(flat.positions, slope.positions);
+});
 
 test('assembly follows a long building past the immediate neighbour', () => {
   const sources = [
@@ -366,6 +404,28 @@ test('world tile: terrain, roads facing up, gameplay features and raw data kept'
   assert.ok(g.heights.some((h) => h < 49), 'water beds are carved');
   assert.ok(g.waterLevel.some((h) => Number.isFinite(h)), 'water surface levels recorded');
   assert.ok(data.bridges.length % 7 === 0);
+});
+
+test('pavement at the tile edge follows the terrain under its triangles', async () => {
+  const { buildWorldTile, gridGround, gridWaterLevel } = await import('../src/world3d/tiles/worldTile.ts');
+  const raw = pbf.buffer.slice(pbf.byteOffset, pbf.byteOffset + pbf.byteLength) as ArrayBuffer;
+  const span = tileSpan(tile.z), grid = 32;
+  const dem = Float32Array.from({ length: 256 * 256 }, (_, i) => 80 + (i % 256) / 8 - Math.floor(i / 256) / 16);
+  const data = buildWorldTile(raw, tile, {
+    dem, chunks: 4, inset: 0, grid, region: 'Portugal',
+    neighbours: [{ dx: 1, dy: 0, buffer: raw, dem: null }, { dx: 0, dy: 1, buffer: raw, dem: null }],
+  });
+  const { triangles, groundEnd } = data.roadSurface;
+  let checked = 0;
+  for (let i = 0; i < groundEnd; i += 3) {
+    const [x, h, z] = triangles.subarray(i, i + 3);
+    if (Math.abs(x - span) > 0.001 && Math.abs(z - span) > 0.001) continue;
+    if (gridWaterLevel(data.ground.waterLevel, grid, x / span, z / span) != null) continue;
+    const ground = gridGround(data.ground.heights, grid, x / span, z / span);
+    assert.ok(h >= ground && h - ground < 0.2, `pavement at (${x}, ${z}) is ${h - ground} m from the terrain`);
+    checked++;
+  }
+  assert.ok(checked > 10, 'fixture exercises roads reaching the tile boundary');
 });
 
 test('bridge decks are only under the ribbon, not a parallel lower road', async () => {

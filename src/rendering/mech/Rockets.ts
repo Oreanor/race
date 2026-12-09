@@ -15,15 +15,18 @@ export type RocketWalker = {
   trace?: (origin: Enu, direction: Enu, heading: number, min: number, max: number, padding: number) => number | null;
 };
 
+type ImpactNormal = [number, number, number];
+export type RocketSurface = 'ground' | 'wall' | 'car' | 'air';
+
 /** What a rocket needs to know about the world it flies through. */
 export type RocketWorld = {
   ground: (point: Position, hint: number) => number | null;
   /** the first wall (or a train car) on a segment, if any */
-  wall: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number } | null;
+  wall: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number; normal?: ImpactNormal } | null;
   /** cars a rocket bursts on when it touches one: where they stand (their ground) */
   cars: () => { position: Position; altitude: number; ufo?: boolean; radius?: number; walker?: RocketWalker }[];
   /** it went off here; `on`: what it hit; `from`: where it flew in from (the frame before) */
-  explode: (point: Position, altitude: number, on: 'ground' | 'wall' | 'car' | 'air', warhead: ShouldersPart, from: { position: Position; altitude: number }) => void;
+  explode: (point: Position, altitude: number, on: RocketSurface, warhead: ShouldersPart, from: { position: Position; altitude: number }, normal?: ImpactNormal) => void;
 };
 
 type Vec = { e: number; n: number; u: number };
@@ -279,16 +282,28 @@ export class Rockets {
       const moved = Math.hypot(move.e, move.n, move.u);
       const dir = moved > 1e-4 ? { e: move.e / moved, n: move.n / moved, u: move.u / moved } : r.dive;
       // what it meets on the way: a wall, a car, the ground; else its target, or it runs out
-      let burst: { at: Position; altitude: number; on: 'ground' | 'wall' | 'car' | 'air' } | null = null;
+      let burst: { at: Position; altitude: number; on: RocketSurface; normal?: ImpactNormal } | null = null;
       const armed = r.fireball || now - r.born > ARM_MS;
       const wall = armed && moved > 0.01 ? world.wall(from, fromAlt, next, nextAlt) : null;
       let closest = moved;
       if (wall) {
-        burst = { at: wall.point, altitude: wall.altitude, on: 'wall' };
+        burst = { at: wall.point, altitude: wall.altitude, on: 'wall', normal: wall.normal };
         const w = eastNorth(from, wall.point);
         closest = Math.min(moved, Math.hypot(w.east, w.north, wall.altitude - fromAlt));
       }
       if (armed) {
+        const ground = world.ground(next, nextAlt);
+        if (ground != null && nextAlt <= ground) {
+          const previousGround = world.ground(from, fromAlt);
+          const above = previousGround == null ? 0 : Math.max(0, fromAlt - previousGround);
+          const t = above > 0 ? above / (above + ground - nextAlt) : 1;
+          if (!burst || moved * t < closest) {
+            const point = offsetPosition(from, move.e * t, move.n * t);
+            const altitude = fromAlt + move.u * t;
+            burst = { at: point, altitude: world.ground(point, altitude) ?? ground, on: 'ground' };
+            closest = moved * t;
+          }
+        }
         for (const car of cars) {
           const off = eastNorth(from, car.position);
           if ((car.walker || car.ufo) && moved > 0.001) {
@@ -319,10 +334,6 @@ export class Rockets {
           }
         }
       }
-      if (!burst && armed) {
-        const ground = world.ground(next, nextAlt);
-        if (ground != null && nextAlt <= ground) burst = { at: next, altitude: ground, on: 'ground' };
-      }
       if (!burst && arrived) {
         const ground = world.ground(r.target.position, r.target.altitude);
         if (r.fireball) {
@@ -335,7 +346,7 @@ export class Rockets {
       }
       if (!burst && now - r.born > LIFE_MS) burst = { at: next, altitude: nextAlt, on: 'air' };
       if (burst) {
-        world.explode(burst.at, burst.altitude, burst.on, r.warhead, { position: from, altitude: fromAlt });
+        world.explode(burst.at, burst.altitude, burst.on, r.warhead, { position: from, altitude: fromAlt }, burst.normal);
         r.mesh.visible = false;
         (r.fireball ? this.firePool : this.pool).push(r.mesh);
         this.flying.splice(i, 1);

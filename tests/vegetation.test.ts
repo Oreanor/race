@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planVegetation, PLANT_CAP, ThicketCollision, type VegetationInput } from '../src/game/Vegetation.ts';
 import type { MapFeature } from '../src/game/WaterCollisionController.ts';
+import { buildVegetation } from '../src/world3d/tiles/vegetationTile.ts';
+import { latFromMercator, lngFromMercator } from '../src/world3d/mercator.ts';
 const M=111319.49;
 const p=(x:number,y:number): [number,number]=>[x/M,y/M];
 const ring=(x:number,y:number,w:number,h:number)=>[p(x,y),p(x+w,y),p(x+w,y+h),p(x,y+h),p(x,y)];
@@ -10,6 +12,28 @@ function run(input: Partial<VegetationInput>={}) {
   const job=planVegetation({origin:[0,0],focus:[0,0],green:[feature([ring(-100,-100,200,200)])],obstacles:[],roads:[],...input});
   let result=job.next();while(!result.done)result=job.next();return result.value;
 }
+test('surface tracks keep foliage and complete bus shelters clear, including their colliders', () => {
+  const corner: [number, number] = [-100, 100];
+  const landcover = [feature([ring(-100, -100, 200, 200)], 'wood')];
+  const control = buildVegetation(corner, 200, 1, { landcover }, () => 0);
+  const populated = control.flora.find(set => set.count > 0)!;
+  const z = populated.matrices[14];
+  const track: MapFeature = { geometry: { type: 'LineString', coordinates: [-100, 100]
+    .map(x => [lngFromMercator(x), latFromMercator(100 - z)]) }, properties: { class: 'rail', subclass: 'rail' } };
+  const safeZ = z + (z < 100 ? 12 : -12);
+  const shelter = (z: number) => ({ x: 100, z, yaw: 0, seed: 1 });
+  const data = buildVegetation(corner, 200, 1, { landcover, transportation: [track] }, () => 0,
+    { monuments: [], fountains: [], goals: [], lines: [], shelters: [shelter(z + 2.2), shelter(safeZ)] });
+  assert.ok(data.flora.some(set => set.count > 0));
+  assert.ok(data.flora.reduce((n, set) => n + set.count, 0) < control.flora.reduce((n, set) => n + set.count, 0));
+  for (const set of data.flora) for (let i = 0; i < set.count; i++) {
+    assert.ok(Math.abs(set.matrices[i * 16 + 14] - z) >= 2.64);
+  }
+  assert.equal(data.shelters.count, 1);
+  assert.equal(data.shelterGlass.count, 1);
+  assert.equal(data.solids.length, 7);
+  assert.ok(Math.abs(data.shelters.matrices[14] - safeZ) < 0.001);
+});
 test('vegetation is stable across duplicate tiles, source order and camera movement',()=>{
   const a=feature([ring(-100,-100,200,200)]);
   const b=feature([ring(-40,-40,80,80)],'wood');

@@ -8,7 +8,7 @@ import type { TargetVehicle, VehicleSceneLayer } from '@/rendering/VehicleLayer'
 import { advanceTrafficBot, backOff, createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { METERS_PER_DEGREE, metersBetween, VehicleController, type Position } from '../VehicleController.ts';
 import { CityPatrol, cityDamage, isCityRaider, type CityPose, type CityThreat, type CityWorld } from '../traffic/CityPatrol.ts';
-import { emergencySirenKind, hasEmergencySiren, POLICE_IDS } from '../tuning.ts';
+import { emergencySirenKind, hasEmergencySiren, PURSUIT_ESCAPE_M } from '../tuning.ts';
 
 export const CITY_RAIDER_REWARD = 1000;
 const roadTraffic = carsConfig.filter(c => c.id !== MECH_ID && c.id !== FIGHTER_ID && !isWallWalker(c.id) && c.id !== SAUCER_ID && !trackedOf(c.id) && c.id !== DINO_ID && c.id !== DRAGON_ID && c.id !== WORM_ID);
@@ -84,6 +84,7 @@ export type TrafficHost = {
   canPark(at: Position, heading: number): boolean;
   /** a move from → to against the houses: where the car ends up, and whether a wall stopped or turned it */
   hitWalls(from: Position, to: Position, heading: number): { position: Position; stopped: boolean; slid: boolean };
+  sightBlocked(from: Position, to: Position): boolean;
   /** parking lots nearby (POIs) */
   lots(): Position[];
   /** what stands on the military bases about us (jets, tanks) */
@@ -98,7 +99,7 @@ export type TrafficHost = {
 type Parked = { id: string; spot: string; car: Car; controller: VehicleController; plane?: boolean };
 
 type Driven = { bot: TrafficBot; deadAt: number; patrol?: CityPatrol; killer?: string };
-type Seen = { from: string; car: Car; position: Position; heading: number; goal: Position; goalHeading: number; speed: number; hp: number; at: number; parked: boolean; city?: CityPose };
+type Seen = { from: string; car: Car; position: Position; heading: number; goal: Position; goalHeading: number; speed: number; hp: number; at: number; parked: boolean; city?: CityPose; hasThreatenedPlayer?: boolean };
 
 /** a driver of traffic not heard from for this long (ms: a tab in the background) leaves it to us */
 const SILENT_LEAD_MS = 1500;
@@ -176,14 +177,23 @@ export class SharedTraffic {
     return this.driven.filter((d) => !d.deadAt && layer?.isTargetAlive(d.bot.id) !== false).map((d) => d.bot);
   }
 
-  /** A police car in our traffic within `reach` m of `at` (it sees what we do there). */
-  policeWithin(at: Position, reach: number) {
-    return this.bots().some((bot) => POLICE_IDS.has(bot.car.id) && metersBetween(bot.position, at) <= reach);
+  hudThreatIds(now: number) {
+    const ids = new Set<string>();
+    for (const { bot, deadAt, patrol } of this.driven) {
+      if (!deadAt && (bot.mood === 'hunt' || patrol?.hasThreatenedPlayer)) ids.add(bot.id);
+    }
+    for (const [id, car] of this.seen) {
+      if (car.hp <= 0 || now - car.at > STALE_MS || !car.hasThreatenedPlayer) continue;
+      if (metersBetween(car.position, this.host.vehicle.position) <= PURSUIT_ESCAPE_M) ids.add(id);
+      else car.hasThreatenedPlayer = false;
+    }
+    return ids;
   }
 
   /** Driven traffic only (for bumper contacts — parked are handled separately). */
-  drivenBodies(): { id: string; controller: VehicleController; car: Car }[] {
-    return this.bots().filter(bot => !isCityRaider(bot.car.id)).map((bot) => ({ id: bot.id, controller: bot.controller, car: bot.car }));
+  drivenBodies() {
+    return this.bots().filter(bot => !isCityRaider(bot.car.id))
+      .map(({ id, controller, car, ram }) => ({ id, controller, car, ram }));
   }
 
   /** Parked props that still stand (player/movers bump them; they do not bump each other). */
@@ -429,13 +439,18 @@ export class SharedTraffic {
         if (this.claimedRaids.size > 1024) this.claimedRaids.delete(this.claimedRaids.values().next().value!);
         this.host.raidReward?.();
       }
-      if (known && c.hp > 0 && c.city?.shot?.victim && c.city.shot.victim === this.host.myId() && c.city.shot.seq !== known.city?.shot?.seq
-        && metersBetween(c.city.shot.point, this.host.vehicle.position) < 12) this.host.raidHit?.(cityDamage(c.car, c.city.shot.kind));
+      const shot = c.city?.shot;
+      const targetsPlayer = c.hp > 0 && shot?.victim && shot.victim === this.host.myId() && shot.seq !== known?.city?.shot?.seq;
+      if (known && targetsPlayer && metersBetween(shot.point, this.host.vehicle.position) < 12) {
+        this.host.raidHit?.(cityDamage(c.car, shot.kind));
+      }
       if (known) {
+        if (targetsPlayer) known.hasThreatenedPlayer = true;
         known.goal = c.p; known.goalHeading = c.h; known.speed = c.s; known.hp = c.hp; known.at = now; known.parked = c.pk === 1; known.city = c.city;
         continue;
       }
-      this.seen.set(c.id, { from, car: carOf(c.car), position: c.p, heading: c.h, goal: c.p, goalHeading: c.h, speed: c.s, hp: c.hp, at: now, parked: c.pk === 1, city: c.city });
+      this.seen.set(c.id, { from, car: carOf(c.car), position: c.p, heading: c.h, goal: c.p, goalHeading: c.h, speed: c.s, hp: c.hp, at: now, parked: c.pk === 1, city: c.city,
+        hasThreatenedPlayer: Boolean(targetsPlayer) });
     }
   }
 
@@ -481,7 +496,8 @@ export class SharedTraffic {
     this.driven = this.driven.filter((d) => {
       if (!d.deadAt && layer && !layer.isTargetAlive(d.bot.id) && layer.targetHp(d.bot.id) === 0) d.deadAt = now;
       if (d.deadAt) return now - d.deadAt < RESPAWN_MS;
-      return metersBetween(d.bot.position, here) < DROP;
+      const pursuit = d.bot.mood === 'hunt' || d.patrol?.hasThreatenedPlayer;
+      return metersBetween(d.bot.position, here) < (pursuit ? PURSUIT_ESCAPE_M : DROP);
     });
     // a new car now and then, out of sight down some road
     if (this.driven.length < COUNT && now >= this.spawnAt) {
@@ -548,16 +564,14 @@ export class SharedTraffic {
       const peers = hunting
         ? [{ id: 'player', position: here, alive: true }]
         : [];
-      // calm traffic yields; hunters ignore us and cut in
-      // …and the other cars of the traffic, so they queue instead of ramming each other
+      // Calm traffic queues behind players and other cars.
       const obstacles = hunting ? [] : [here, ...this.host.others().map((p) => p.position),
         ...this.driven.filter((o) => o !== d && !o.deadAt).map((o) => o.bot.position)];
       const before: Position = [...d.bot.position] as Position;
-      // close chase: drive straight at the player instead of looping the block
-      const direct = hunting && metersBetween(d.bot.position, here) < 120
+      const direct = hunting && metersBetween(d.bot.position, here) < 120 && !this.host.sightBlocked(before, here)
         ? ([...here] as Position)
         : null;
-      advanceTrafficBot(d.bot, step, this.host.network, config, peers, obstacles, direct);
+      advanceTrafficBot(d.bot, step, this.host.network, config, peers, obstacles, direct, null, now);
       // never through a house (going round us or turning about it may leave the road)
       const hit = this.host.hitWalls(before, d.bot.controller.position, d.bot.controller.heading);
       if (hit.stopped || hit.slid) {

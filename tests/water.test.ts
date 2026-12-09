@@ -69,6 +69,20 @@ test('a bridge deck crosses the channel and the side of the bridge does not', ()
   assert.equal(under.stopped, true);
 });
 
+test('a bridge at the shoreline supports the bumper before the car centre reaches its deck', () => {
+  const water = shore();
+  const deck = (point: Position, reach: number) => Math.abs(eastOf(point)) <= 3
+    && northOf(point) + reach >= 30 && northOf(point) <= 80;
+  const from = at(0, 27);
+  const approach = water.resolve(from, at(0, 29.5), 0, 1, deck);
+  assert.equal(approach.stopped, false);
+  assert.equal(water.covers(approach.position, deck), false);
+  const onDeck = water.resolve(approach.position, at(0, 36), 0, 1, deck);
+  assert.equal(onDeck.stopped, false);
+  assert.equal(water.resolve(at(6, 27), at(6, 36), 0, 1, deck).stopped, true);
+  assert.equal(water.resolve(from, at(0, 36), 0, 1, false).stopped, true);
+});
+
 test('water geometry stays cached near the car and expires farther away', () => {
   const water = shore();
   assert.equal(water.near(at(100, 0)), true);

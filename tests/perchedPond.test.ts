@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildGround } from '../src/world3d/tiles/groundVector.ts';
 import { DEM_SIZE } from '../src/world3d/tiles/dem.ts';
+import { tileSpan } from '../src/world3d/mercator.ts';
+import { buildWorldTile, gridGround, gridWaterLevel } from '../src/world3d/tiles/worldTile.ts';
+import { surfaceHeight } from '../src/world3d/tiles/roadSurface.ts';
+import { PbfWriter } from 'pbf';
 
 // a mock tile layer: features with a type, properties and geometry in tile units (extent 4096)
 const layer = (features: { type: number; properties: Record<string, unknown>; geometry: { x: number; y: number }[][] }[]) => ({
@@ -45,4 +49,36 @@ test('a hillside pond preserves the dry slope and carves a shallow bed', () => {
   assert.equal(ground.waterLevel[bed], 102.5);
   assert.ok(Math.abs(ground.heights[bed] - 100.1) < 1e-4);
   assert.ok(ground.water.index.length > 0);
+});
+
+test('pavement below a perched pond stays on dry ground', () => {
+  const tile = { z: 14, x: 7808, y: 6190 }, span = tileSpan(tile.z), grid = 64;
+  const extent = 4096;
+  const vector = new PbfWriter();
+  for (const [layer, kind, type, geometry] of [
+    ['transportation', 'secondary', 2, [9, 2 * 2280, 2 * 1700, 10, 0, 2 * 700]],
+    ['water', 'lake', 3, [9, 2 * 2350, 2 * 2000, 26, 2 * 80, 0, 0, 2 * 80, 2 * 80 - 1, 0, 15]],
+  ] as const) {
+    vector.writeMessage(3, (_, writer) => {
+      writer.writeStringField(1, layer);
+      writer.writeStringField(3, 'class');
+      writer.writeMessage(4, (_, value) => value.writeStringField(1, kind), null);
+      writer.writeVarintField(5, extent);
+      writer.writeVarintField(15, 2);
+      writer.writeMessage(2, (_, feature) => {
+        feature.writePackedVarint(2, [0, 0]);
+        feature.writeVarintField(3, type);
+        feature.writePackedVarint(4, [...geometry]);
+      }, null);
+    }, null);
+  }
+  const dem = Float32Array.from({ length: DEM_SIZE * DEM_SIZE }, (_, i) =>
+    ((i % DEM_SIZE) + 0.5) * extent / DEM_SIZE > 2315 ? 40 : 34);
+  const buffer = vector.finish().slice().buffer as ArrayBuffer;
+  const data = buildWorldTile(buffer, tile, { dem, grid, chunks: 1, inset: 0, region: 'Portugal' });
+  const u = 2280 / extent, v = 2040 / extent;
+  assert.ok(gridWaterLevel(data.ground.waterLevel, grid, u, v)! > 38, 'the coarse water query reaches the street');
+  const ground = gridGround(data.ground.driveHeights, grid, u, v);
+  const paving = surfaceHeight(data.roadSurface, u * span, v * span, undefined, 'ground');
+  assert.ok(paving !== null && paving >= ground && paving - ground < 0.2, `pavement is at ${paving}, ground is at ${ground}`);
 });

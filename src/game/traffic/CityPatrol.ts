@@ -74,6 +74,7 @@ export class CityPatrol {
   private nextWarningAt = 0;
   private clearRoute = false;
   private attacker: { id: string; until: number } | null = null;
+  hasThreatenedPlayer = false;
   private dragon: boolean;
   /** a mech worm: it crawls the streets at a steady pace and spits fireballs */
   private worm: boolean;
@@ -414,6 +415,7 @@ export class CityPatrol {
     }
     const player = this.invasion ? threat('player') : undefined;
     if (!enemy && player && metersBetween(before, player.position) < (!raider ? 440 : dragon ? 520 : feet || worm ? 230 : 140)) enemy = player;
+    if (raider && enemy?.id === 'player') this.hasThreatenedPlayer = true;
     // the worm hunts under the ground and comes up out of it; crawling, it goes about like the rest
     const burrowing = worm && this.wormBurrows(dt, now, world, enemy ?? player);
     let keys: Set<string>;
@@ -516,6 +518,7 @@ export class CityPatrol {
       const mark = priority && priorityRange < reach && (!cover || metersBetween(cover.point, priority.position) < 2)
         ? priority : civilian;
       if (mark) {
+        if (raider && mark.id === 'player') this.hasThreatenedPlayer = true;
         const eyes = feet && (this.eyeShot || metersBetween(body.position, mark.position) > 140);
         if (feet) this.eyeShot = !this.eyeShot;
         const miss = this.invasion && mark.player && ((Math.floor(now) + bot.routeSeed) % 11 < 4);

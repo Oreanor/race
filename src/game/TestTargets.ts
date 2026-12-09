@@ -75,7 +75,7 @@ export class TestTargets {
       if (targets.some((o) => metersBetween(o.position, at) < 60) || !this.canStand(at)) continue;
       const car = carsConfig.find(entry => entry.id === GIANTS[placed]);
       if (!car) { placed++; continue; }
-      targets.push({ id: `test-${this.serial++}`, driver: car.label, car, position: at, heading: angle + Math.PI });
+      targets.push({ id: `test-${this.serial++}`, driver: car.name, car, position: at, heading: angle + Math.PI });
       placed++;
     }
     if (targets.length) this.list = targets; // walled in: try again after we move

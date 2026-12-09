@@ -8,14 +8,14 @@ import { PbfReader } from 'pbf';
 import { VectorTile, classifyRings } from '@mapbox/vector-tile';
 import { buildTile, transferables as buildingTransferables, type TileData } from './buildTile.ts';
 import type { BuildingAssembly } from './buildingAssembly.ts';
-import { buildGround, clipHalf, groundTransferables, type GroundData } from './groundVector.ts';
+import { buildGround, clipHalf, groundTransferables, waterLevelIn, type GroundData, type GroundHeights } from './groundVector.ts';
 import { roadTerrain } from './roadTerrain.ts';
 
 type Pt = [number, number];
 import { latFromMercator, tileCorner, tileSpan, type TileId } from '../mercator.ts';
 import { buildVegetation, vegetationTransferables, type VegetationData } from './vegetationTile.ts';
 import { planStreets } from './streetscape.ts';
-import { roadStyle, isPedestrian, roadDeckHalf, SLEEPER_PITCH, TRACK_HALF } from './roadStyle.ts';
+import { roadStyle, isPedestrian, roadDeckHalf, railKind, RAIL_MAST_OFFSET, RAIL_CONTACT_HEIGHT, RAIL_CATENARY_HEIGHT, SLEEPER_PITCH, TRACK_HALF, type RailMast } from './roadStyle.ts';
 import { planRoadNetwork, type RoadDeck as Deck, type RoadWay as Way, type PlannedRoad as Planned, type RoadSurfaces as Surfaces, type RoadXY as XY } from './roadNetwork.ts';
 import { buildRoadSurface, deckSections, deckSideOpening, surfaceHeight, type RoadSurfaceData } from './roadSurface.ts';
 import { emptyFurniture, streetFurniture } from './furniture.ts';
@@ -49,6 +49,8 @@ export type WorldTileData = {
   ground: GroundData;
   /** bridge decks: x0, z0, x1, z1, half width, deck height at 0 and at 1 (tile-local mercator meters, m) */
   bridges: Float32Array;
+  /** Bridge obstacles: four footprint corners, then bottom / top height at each end. */
+  bridgeSolids: Float32Array;
   /** Exact upward-facing road triangles, shared by rendering and drive queries. */
   roadSurface: RoadSurfaceData;
   roads: MeshData;
@@ -219,6 +221,7 @@ class RoadBuilder {
   colors: number[] = [];
   index: number[] = [];
   surface: number[] = [];
+  bridgeSolids: number[] = [];
   /** cut the triangles at the tile's edge too (a road running on into the next tile) */
   edgeClip = false;
   captureSurface = false;
@@ -540,6 +543,7 @@ function streamMesh(vt: VectorTile, span: number, metersScale: number, groundAt:
 // ---- bridges ----------------------------------------------------------------
 
 const SLAB = 0.9, PARAPET = 0.75, PIER_GAP = 28;
+export const BRIDGE_SOLID_STRIDE = 12;
 const CONCRETE = hex('#8c8880');
 const PARAPET_TOP = hex('#aaa59c');
 const UNDERSIDE = hex('#4c4a46');
@@ -788,6 +792,7 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
       for (const [t0, t1] of parapetRuns(deck, i, sgn, half, toMerc, plan, selfId)) {
         const p0 = lerp(pa, pb, t0), p1 = lerp(pa, pb, t1), i0 = lerp(ia, ib, t0), i1 = lerp(ia, ib, t1);
         const h0 = a.h + (b.h - a.h) * t0, h1 = a.h + (b.h - a.h) * t1;
+        builder.bridgeSolids.push(...p0, ...p1, ...i1, ...i0, h0 + 0.05, h0 + PARAPET, h1 + 0.05, h1 + PARAPET);
         builder.quad([[...p0, h0, 0.05], [...p1, h1, 0.05], [...p1, h1, PARAPET], [...p0, h0, PARAPET]], shade(CONCRETE, f));
         builder.quad([[...p0, h0, PARAPET], [...p1, h1, PARAPET], [...i1, h1, PARAPET], [...i0, h0, PARAPET]], PARAPET_TOP, 'up');
         builder.quad([[...i0, h0, PARAPET], [...i1, h1, PARAPET], [...i1, h1, 0.05], [...i0, h0, 0.05]], shade(CONCRETE, 1.05 - f * 0.25));
@@ -802,6 +807,7 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
       return [section.x + section.normal[0] * w * sgn, section.z + section.normal[1] * w * sgn];
     };
     const al = sidePoint(a, 1), ar = sidePoint(a, -1), bl = sidePoint(b, 1), br = sidePoint(b, -1);
+    builder.bridgeSolids.push(...al, ...bl, ...br, ...ar, a.h - SLAB, a.h, b.h - SLAB, b.h);
     builder.quad([[...al, a.h, -SLAB], [...bl, b.h, -SLAB], [...br, b.h, -SLAB], [...ar, a.h, -SLAB]], UNDERSIDE, 'down');
     if (sides.plate) {
       const saved = builder.captureSurface; builder.captureSurface = true;
@@ -830,6 +836,7 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
     const along = 0.8 * toMerc, across = half * 0.8;
     const corner = (a: number, b: number): Pt => [cx + ux * along * a + vx * across * b, cz + uz * along * a + vz * across * b];
     const ring = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
+    builder.bridgeSolids.push(...ring[0], ...ring[1], ...ring[2], ...ring[3], bed - 1.5, h - SLAB, bed - 1.5, h - SLAB);
     for (let e = 0; e < 4; e++) {
       const [px, pz] = ring[e], [qx, qz] = ring[(e + 1) % 4];
       const ex = qx - px, ez = qz - pz, el = Math.hypot(ex, ez) || 1;
@@ -961,22 +968,12 @@ function pushDeck(bridges: number[], deck: Deck, half: number) {
   }
 }
 
-/** A railway or tram line, or null for anything else. */
-function railKind(p: Record<string, unknown>): { tram: boolean; gauge: number; wired: boolean } | null {
-  const sub = String(p.subclass ?? '');
-  const tram = p.class === 'transit' && sub === 'tram';
-  const rail = (p.class === 'rail' || p.class === 'transit') && /^(rail|narrow_gauge|light_rail|preserved|subway|funicular)$/.test(sub);
-  if (!tram && !rail) return null;
-  // the tiles carry no `electrified` tag: main lines and light rail get the overhead line
-  return { tram, gauge: sub === 'narrow_gauge' || sub === 'funicular' ? 0.5 : 0.72, wired: sub === 'rail' || sub === 'light_rail' };
-}
-
 /**
  * Railway track: a pale shoulder, a darker ballast bed, sparse sleepers and two rails
  * (dark foot, bright head); trams get the rails only, in a dark groove in the street.
  * Everything goes into the one road mesh — more flat triangles, no extra draw calls.
  */
-function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k: number, at: Surfaces, bridges: number[], ways: Map<number, Way>, plan: Map<number, Planned>, bed?: RoadBuilder) {
+function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k: number, at: Surfaces, bridges: number[], ways: Map<number, Way>, plan: Map<number, Planned>, masts: RailMast[], bed?: RoadBuilder) {
   const toMerc = at.toMerc, groundAt = at.driveAt;
   const shoulder = hex('#8b847a');
   const ballast = hex('#6c665f');
@@ -986,30 +983,16 @@ function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k
   const groove = hex('#26282b');
   /** sleeper pitch (m): sparse on purpose — reads as a track from the car, costs little */
   const SLEEPER_STEP = 1.15;
-  // overhead line: masts with a cantilever, a contact wire and a catenary above it
-  const mast = hex('#6d7378');
+  // The wires stay in the road mesh. Masts can move independently.
   const wire = hex('#2a2d30');
-  const MAST_STEP = 55, MAST_OFF = 2.5, MAST_H = 6.6, CONTACT_Y = 5.6, CATENARY_Y = 6.3;
-  /** a mast beside the track at (x, z), its arm reaching over the track centre */
-  const overheadMast = (x: number, z: number, nx: number, nz: number, dx: number, dz: number) => {
-    const g = (px: number, pz: number) => builder.groundAt(px, pz);
-    const mx = x + nx * MAST_OFF * toMerc, mz = z + nz * MAST_OFF * toMerc;
-    const w = 0.09 * toMerc;
-    // two crossed walls make a post that reads from every side (both faces drawn)
-    for (const [ux, uz] of [[nx, nz], [dx, dz]]) {
-      const ax = mx - ux * w, az = mz - uz * w, bx = mx + ux * w, bz = mz + uz * w;
-      builder.quad([[ax, az, g(ax, az), 0], [bx, bz, g(bx, bz), 0], [bx, bz, g(bx, bz), MAST_H], [ax, az, g(ax, az), MAST_H]], mast);
-    }
-    // the cantilever: a thin wall from the mast out over the track, from catenary down to contact height
-    const ex = x - nx * 0.3 * toMerc, ez = z - nz * 0.3 * toMerc;
-    builder.quad([[mx, mz, g(mx, mz), CONTACT_Y - 0.05], [ex, ez, g(ex, ez), CONTACT_Y - 0.05], [ex, ez, g(ex, ez), CATENARY_Y + 0.05], [mx, mz, g(mx, mz), CATENARY_Y + 0.05]], mast);
-  };
-  // the two rails of a piece: wide dark foot (or tram groove) under a thin bright head
-  const railPair = (lay: (ox: number, oz: number, half: number, y: number, rgb: [number, number, number]) => void, nx: number, nz: number, gauge: number, tram: boolean) => {
+  const MAST_STEP = 55;
+  // The foot can come from the bed texture, but the steel head needs its own height.
+  const railPair = (lay: (ox: number, oz: number, half: number, y: number, rgb: [number, number, number]) => void,
+    nx: number, nz: number, gauge: number, tram: boolean, headY: number, textured = false) => {
     for (const side of [-1, 1]) {
       const ox = nx * gauge * side, oz = nz * gauge * side;
-      lay(ox, oz, (tram ? 0.07 : 0.06) * toMerc, tram ? 0.185 : 0.1, tram ? groove : foot);
-      lay(ox, oz, 0.025 * toMerc, tram ? 0.19 : 0.115, head);
+      if (!textured) lay(ox, oz, (tram ? 0.07 : 0.06) * toMerc, tram ? 0.185 : 0.1, tram ? groove : foot);
+      lay(ox, oz, 0.025 * toMerc, headY, head);
     }
   };
   // every railway deck piece in the tile, to find the tracks that run side by side
@@ -1089,11 +1072,11 @@ function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k
         const [ax, az] = deck.pts[n - 1], [bx, bz] = deck.pts[n];
         const len = Math.hypot(bx - ax, bz - az) || 1;
         const nx = -(bz - az) / len, nz = (bx - ax) / len;
-        railPair((ox, oz, w, y, rgb) => deckRibbon(builder, { pts: [[ax + ox, az + oz], [bx + ox, bz + oz]], h: [deck.h[n - 1], deck.h[n]] }, w, y, rgb, 0), nx, nz, gauge, tram);
+        railPair((ox, oz, w, y, rgb) => deckRibbon(builder, { pts: [[ax + ox, az + oz], [bx + ox, bz + oz]], h: [deck.h[n - 1], deck.h[n]] }, w, y, rgb, 0), nx, nz, gauge, tram, tram ? 0.19 : 0.115);
       }
       if (kind.wired) {
-        deckRibbon(builder, deck, 0.03 * toMerc, CONTACT_Y, wire, 0);
-        deckRibbon(builder, deck, 0.03 * toMerc, CATENARY_Y, wire, 0);
+        deckRibbon(builder, deck, 0.03 * toMerc, RAIL_CONTACT_HEIGHT, wire, 0);
+        deckRibbon(builder, deck, 0.03 * toMerc, RAIL_CATENARY_HEIGHT, wire, 0);
       }
     }
     for (const line of planned?.rest ?? way.lines) {
@@ -1150,17 +1133,20 @@ function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k
             toSleeper = ((toSleeper - lenM) % SLEEPER_STEP + SLEEPER_STEP) % SLEEPER_STEP;
           }
           if (kind.wired) {
-            builder.segment(ax, az, bx, bz, 0.03 * toMerc, CONTACT_Y, wire);
-            builder.segment(ax, az, bx, bz, 0.03 * toMerc, CATENARY_Y, wire);
-            const dx = (bx - ax) / len, dz = (bz - az) / len;
+            builder.segment(ax, az, bx, bz, 0.03 * toMerc, RAIL_CONTACT_HEIGHT, wire);
+            builder.segment(ax, az, bx, bz, 0.03 * toMerc, RAIL_CATENARY_HEIGHT, wire);
+            const yaw = Math.atan2(nz, -nx);
             for (let s = toMast; s < lenM; s += MAST_STEP) {
-              overheadMast(ax + (bx - ax) * s / lenM, az + (bz - az) * s / lenM, nx, nz, dx, dz);
+              const x = ax + (bx - ax) * s / lenM + nx * RAIL_MAST_OFFSET * toMerc;
+              const z = az + (bz - az) * s / lenM + nz * RAIL_MAST_OFFSET * toMerc;
+              masts.push({ x, z, yaw, ground: groundAt(x, z) });
             }
             toMast = ((toMast - lenM) % MAST_STEP + MAST_STEP) % MAST_STEP;
           }
         }
-        // the rails (on the textured bed at standard gauge; trams and narrow gauge drawn)
-        if (tram || !bed || kind.gauge !== 0.72) railPair((ox, oz, w, y, rgb) => builder.segment(ax + ox, az + oz, bx + ox, bz + oz, w, y, rgb), nx, nz, gauge, tram);
+        // Keep both heads above the asphalt at level crossings. The ballast stays below it.
+        railPair((ox, oz, w, y, rgb) => builder.segment(ax + ox, az + oz, bx + ox, bz + oz, w, y, rgb),
+          nx, nz, gauge, tram, 0.22, !tram && bed != null && kind.gauge === 0.72);
       }
     }
     builder.groundAt = groundAt;
@@ -1285,9 +1271,10 @@ export function seamJoins(ways: Map<number, Way>, extra: Map<number, Way> | unde
   };
 }
 
-function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, bridges: number[], groundSurface: number[], deckSurface: number[], pitchLines: number[] = [], lawns: number[] = [], neighbours: { dx: number; dy: number; vt: VectorTile }[] = [], bed?: RoadBuilder, lite = false): { roads: MeshData; edges: MeshData; marks: MeshData } {
+function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driveAt: Surfaces['driveAt'], bridges: number[], groundSurface: number[], deckSurface: number[], pitchLines: number[] = [], lawns: number[] = [], neighbours: { dx: number; dy: number; vt: VectorTile }[] = [], bed?: RoadBuilder, lite = false) {
   const towerSpots = new Set<string>();
-  const { driveAt, groundAt: bedAt } = at;
+  const masts: RailMast[] = [];
+  const { groundAt: bedAt } = at;
   const builder = new RoadBuilder(driveAt, span / grid, grid);
   // the ground roads' casings and the paint: their own meshes, drawn near the camera only
   const edges = new RoadBuilder(driveAt, span / grid, grid);
@@ -1330,7 +1317,7 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
         }
       }
     }
-    railTracks(builder, layer, k, at, bridges, ways, plan, bed);
+    railTracks(builder, layer, k, { ...at, driveAt }, bridges, ways, plan, masts, bed);
     // every road deck piece with its edge, to find the decks that run side by side
     const roadPieces: RoadPiece[] = [];
     for (const [i, way] of ways) {
@@ -1451,9 +1438,9 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, brid
       }
     }
     laneMarkings(marks, layer, ways, drawn, plan, k, toMerc, driveAt, seam);
-    zebraCrossings(marks, layer, ways, k, toMerc, driveAt);
+    zebraCrossings(marks, layer, ways, drawn, k, toMerc, driveAt);
   }
-  return { roads: meshOf(builder), edges: meshOf(edges), marks: meshOf(marks) };
+  return { roads: meshOf(builder), edges: meshOf(edges), marks: meshOf(marks), masts, bridgeSolids: Float32Array.from(builder.bridgeSolids) };
 }
 
 /**
@@ -1699,14 +1686,24 @@ function laneMarkings(builder: RoadBuilder, layer: VectorTile['layers'][string],
 /** streets that get zebra crossings at their junctions (not motorways, not lanes and tracks) */
 const ZEBRA_CLASSES = /^(primary|secondary|tertiary|minor)$/;
 
+/** Only infer crossings at simple T or four-way junctions with near-right angles. */
+export function isZebraJunction(arms: readonly { dx: number; dy: number }[]) {
+  if (arms.length !== 3 && arms.length !== 4) return false;
+  const tolerance = 20 * Math.PI / 180;
+  const across = Math.sin(tolerance), opposite = -Math.cos(tolerance);
+  for (let i = 0; i < arms.length; i++) for (let j = i + 1; j < arms.length; j++) {
+    const dot = arms[i].dx * arms[j].dx + arms[i].dy * arms[j].dy;
+    if (dot > opposite && Math.abs(dot) > across) return false;
+  }
+  return true;
+}
+
 /**
- * Zebra crossings. The map data has no crossings at this zoom, so they go where a city
- * has them: on every arm of a junction of ordinary streets, just before the junction
- * (clear of the crossing road). White stripes along the road, a metre apart, painted
- * a hair above the asphalt.
+ * The map data has no crossings at this zoom. Infer them on straight approaches
+ * to simple junctions, using the same rounded road lines as the pavement.
  */
-function zebraCrossings(builder: RoadBuilder, layer: VectorTile['layers'][string], ways: Map<number, Way>, k: number, toMerc: number, driveAt: (x: number, z: number) => number) {
-  type Arm = { x: number; y: number; dx: number; dy: number; len: number; half: number; lift: number };
+function zebraCrossings(builder: RoadBuilder, layer: VectorTile['layers'][string], ways: Map<number, Way>, drawn: Map<number, XY[][]>, k: number, toMerc: number, driveAt: (x: number, z: number) => number) {
+  type Arm = { x: number; y: number; dx: number; dy: number; len: number; half: number; lift: number; end: string };
   const nodes = new Map<string, Arm[]>();
   for (const [i, way] of ways) {
     if (way.bridge || way.foot) continue;
@@ -1715,33 +1712,46 @@ function zebraCrossings(builder: RoadBuilder, layer: VectorTile['layers'][string
     if (!ZEBRA_CLASSES.test(cls) || p.brunnel === 'tunnel') continue;
     const style = roadStyle(cls, String(p.subclass ?? ''), Number(p.ramp) === 1);
     if (!style) continue;
-    for (const line of way.lines) for (let n = 0; n < line.length; n++) {
+    const keyOf = (q: XY) => `${q.x},${q.y},${way.level}`;
+    for (const line of drawn.get(i) ?? way.lines) for (let n = 0; n < line.length; n++) {
       const q = line[n];
-      if (q.x < 0 || q.y < 0 || q.x > layer.extent || q.y > layer.extent) continue;
-      const key = q.x + ',' + q.y;
+      if (q.x <= 0 || q.y <= 0 || q.x >= layer.extent || q.y >= layer.extent) continue;
+      const key = keyOf(q);
       const list = nodes.get(key) ?? [];
       // the arms leaving this point: back along the line and on along it
       for (const o of [line[n - 1], line[n + 1]]) {
         if (!o) continue;
         const dx = o.x - q.x, dy = o.y - q.y, len = Math.hypot(dx, dy);
-        if (len > 0) list.push({ x: q.x, y: q.y, dx: dx / len, dy: dy / len, len: len * k, half: style.width / 2, lift: style.lift });
+        if (len > 0) list.push({ x: q.x, y: q.y, dx: dx / len, dy: dy / len, len: len * k, half: style.width / 2, lift: style.lift, end: keyOf(o) });
       }
       nodes.set(key, list);
     }
   }
   const white = hex('#f2f1ea');
   const stripe = 0.25 * toMerc, run = 1.5 * toMerc;
-  for (const arms of nodes.values()) {
-    if (arms.length < 3) continue; // a bend or a plain joint, no junction
-    const widest = Math.max(...arms.map((a) => a.half));
+  const setbacks = new Map<string, number>();
+  for (const [key, arms] of nodes) {
+    if (isZebraJunction(arms)) setbacks.set(key, (Math.max(...arms.map(a => a.half)) + 2.6) * toMerc);
+  }
+  for (const [key, back] of setbacks) {
+    const arms = nodes.get(key)!;
     for (const arm of arms) {
-      // past the crossing road's edge, with a step of kerb
-      const back = (widest + 2.6) * toMerc;
-      if (arm.len < back + run * 1.5) continue; // too short an arm to fit one
+      if (arm.len < back + run * 1.5) continue;
+      const otherBack = setbacks.get(arm.end);
+      if (otherBack !== undefined && arm.len < back + otherBack + 2 * run + toMerc) continue;
+      const count = Math.max(2, Math.floor(arm.half * 2 * 0.86));
+      const paintHalf = (count - 1) / 2 * toMerc + stripe;
+      const overlapsRoad = arms.some(other => {
+        if (other === arm) return false;
+        const dot = arm.dx * other.dx + arm.dy * other.dy;
+        if (dot < -0.5) return false; // the opposite approach lies behind the junction
+        const cross = Math.abs(arm.dx * other.dy - arm.dy * other.dx);
+        const clearance = (back - run) * cross - paintHalf * Math.abs(dot);
+        return clearance < (other.half + 0.2) * toMerc;
+      });
+      if (overlapsRoad) continue;
       const cx = arm.x * k + arm.dx * back, cz = arm.y * k + arm.dy * back;
       const px = -arm.dy, pz = arm.dx; // across the road
-      const across = arm.half * 2 * 0.86;
-      const count = Math.max(2, Math.floor(across / 1.0));
       builder.groundAt = driveAt;
       for (let s = 0; s < count; s++) {
         const off = (s - (count - 1) / 2) * 1.0 * toMerc;
@@ -1778,22 +1788,26 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
     const { ground: g, u, v } = terrainAt(x, z);
     return gridGround(g.heights, options.grid, u, v);
   };
-  // Roads lie on the ground as drawn (driveHeights: the dry grid as it is, the shore's level
-  // bank), the same ground the cars drive on. Only over the water itself (the carved bed) do
-  // they keep a finger above the surface. Lifting every grid point within a cell and a half of
-  // a shore to the water level left paths floating metres over low riverside parks and round ponds.
+  // Only submerged pavement needs water clearance. The same polygon also
+  // sets the bank cut; nearby terraces can be metres below a perched pond.
   const ROAD_CLEAR = 0.18;
-  const driveAt = (x: number, z: number) => {
-    const { ground: sample, u, v } = terrainAt(x, z);
+  const roadHeight = (sample: GroundHeights, u: number, v: number) => {
     const drawn = gridGround(sample.driveHeights, options.grid, u, v);
-    const water = gridWaterLevel(sample.waterLevel, options.grid, u, v);
+    const water = waterLevelIn(sample.waterAreas, u * span, v * span);
     if (water == null) return drawn;
     const bed = gridGround(sample.heights, options.grid, u, v);
     return bed < water - 0.5 ? Math.max(drawn, water + ROAD_CLEAR) : drawn;
   };
+  const driveAt = (x: number, z: number) => {
+    const { ground: sample, u, v } = terrainAt(x, z);
+    return roadHeight(sample, u, v);
+  };
+  // Draped triangles are cut along this tile's terrain grid. Every vertex
+  // in a clipped triangle, including those on the shared edge, uses that grid.
+  const pavementAt = (x: number, z: number) => roadHeight(ground, x / span, z / span);
   const waterAt = (x: number, z: number) => {
     const { ground: g, u, v } = terrainAt(x, z);
-    return gridWaterLevel(g.waterLevel, options.grid, u, v);
+    return waterLevelIn(g.waterAreas, u * span, v * span);
   };
   const bridgeList: number[] = [];
   const groundSurface: number[] = [];
@@ -1812,9 +1826,9 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   // lawn a hedge stands on for the road mesh
   const streets = planStreets(corner, span, metersScale, features as unknown as Record<string, MapFeature[]>);
   // the tiles around: their roads go into the bridge plan (an unreadable one is left out)
-  // the railway beds go into their own small textured mesh (a texture instead of sleepers and rails)
-  const railBed = new RoadBuilder(driveAt, span / options.grid, options.grid, true);
-  const { roads, edges: roadEdges, marks: roadMarks } = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, toMerc: 1 / metersScale }, bridgeList, groundSurface, deckSurface, furniture.lines, hedgeLawns(streets.plants, 1 / metersScale), around, railBed, options.lite === true);
+  // the railway beds and sleepers go into their own small textured mesh
+  const railBed = new RoadBuilder(pavementAt, span / options.grid, options.grid, true);
+  const { roads, edges: roadEdges, marks: roadMarks, masts, bridgeSolids } = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, toMerc: 1 / metersScale }, pavementAt, bridgeList, groundSurface, deckSurface, furniture.lines, hedgeLawns(streets.plants, 1 / metersScale), around, railBed, options.lite === true);
   const rails = meshOf(railBed);
   // streams sit on the water surface — following the carved bed made torn blue ribbons
   const streamAt = (x: number, z: number) => {
@@ -1838,6 +1852,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
     dem,
     ground,
     bridges,
+    bridgeSolids,
     roadSurface,
     roads,
     roadEdges,
@@ -1851,7 +1866,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
       windows: false,
       dem,
       // same height field as the visible ground mesh — keeps feet on the plaza
-      terrain: { heights: ground.heights, grid: options.grid },
+      terrain: { heights: ground.heights, shoreHeights: ground.driveHeights, grid: options.grid },
       inset: options.inset,
       legacyColors: true,
       detailed: { region: options.region },
@@ -1863,7 +1878,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
         return foot < deck + 1.2 && top > underside;
       },
     }),
-    vegetation: buildVegetation(corner, span, metersScale, { ...features, airfields: airfieldAreas(vt, tile) } as unknown as Record<string, MapFeature[]>, surfaceAt, furniture, streets),
+    vegetation: buildVegetation(corner, span, metersScale, { ...features, airfields: airfieldAreas(vt, tile) } as unknown as Record<string, MapFeature[]>, surfaceAt, furniture, streets, masts),
     features,
     layers: Object.keys(vt.layers),
     raw: buffer,
@@ -1885,6 +1900,7 @@ function airfieldAreas(vt: VectorTile, tile: { x: number; y: number; z: number }
 export function worldTransferables(data: WorldTileData): ArrayBuffer[] {
   const out = [...buildingTransferables(data.buildings), ...vegetationTransferables(data.vegetation)];
   out.push(...groundTransferables(data.ground), data.bridges.buffer as ArrayBuffer);
+  out.push(data.bridgeSolids.buffer as ArrayBuffer);
   out.push(data.roadSurface.triangles.buffer as ArrayBuffer, data.roadSurface.offsets.buffer as ArrayBuffer, data.roadSurface.entries.buffer as ArrayBuffer);
   for (const mesh of [data.roads, data.roadEdges, data.roadMarks, data.rails, data.streams]) {
     out.push(mesh.positions.buffer as ArrayBuffer, mesh.ground.buffer as ArrayBuffer, mesh.index.buffer as ArrayBuffer);

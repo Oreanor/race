@@ -1,4 +1,4 @@
-import { cars as carsConfig, carPrice, compareFleet, dealershipCars, type Car } from '@/config/vehicle.config';
+import { cars as carsConfig, carPrice, compareFleet, dealershipCars, vehicleName, type Car } from '@/config/vehicle.config';
 import { t } from '@/i18n';
 import type { VehicleController } from '../VehicleController.ts';
 import type { DealerOffer } from '../offers.ts';
@@ -13,6 +13,7 @@ export interface DealershipHost {
   readonly mode: 'roam' | 'arena' | 'race';
   /** another counter's dialog (fuel, service, a ticket) or the empty-tank call is up */
   counterOpen(): boolean;
+  canChangeVehicle(id: string): boolean;
   readonly dealerships: Map<string, Station>;
   readonly vehicle: VehicleController;
   readonly keys: Set<string>;
@@ -64,6 +65,7 @@ export class Dealership {
     if (!this.open) return;
     const next = dealershipCars.find((c) => c.id === carId);
     if (!next || next.id === this.host.car.id) return;
+    if (!this.host.canChangeVehicle(next.id)) { this.host.say(t('garage.locked'), true); return; }
     if (!this.host.garage.has(next.id)) {
       const price = carPrice(next);
       if (price > this.host.playerMoney) return;
@@ -77,19 +79,17 @@ export class Dealership {
 
   /** C and Shift+C cycle through the garage in either direction. */
   swapCar(direction: 1 | -1 = 1) {
-    // a race or a fight is driven in the car it started in (the rivals were matched to it)
-    if (this.host.driving && !this.host.paused && this.host.mode !== 'roam') { this.host.say(t('garage.locked'), true); return; }
-    if (!this.host.driving || this.host.paused || this.host.mode !== 'roam' || this.host.garage.size < 2) {
-      if (this.host.driving && this.host.garage.size < 2) this.host.say(t('garage.one'), true);
-      return;
-    }
-    const owned = carsConfig.filter((car) => this.host.garage.has(car.id)).sort(compareFleet);
-    const at = owned.findIndex((car) => car.id === this.host.car.id);
-    const nextIndex = at < 0 ? (direction === 1 ? 0 : owned.length - 1) : (at + direction + owned.length) % owned.length;
-    const next = owned[nextIndex];
-    if (!next || next.id === this.host.car.id) return;
+    if (!this.host.driving || this.host.paused) return;
+    if (this.host.garage.size < 2) { this.host.say(t('garage.one'), true); return; }
+    const current = this.host.car.id;
+    const choices = carsConfig.filter(car => this.host.garage.has(car.id)
+      && (car.id === current || this.host.canChangeVehicle(car.id))).sort(compareFleet);
+    const at = choices.findIndex(car => car.id === current);
+    const nextIndex = at < 0 ? (direction === 1 ? 0 : choices.length - 1) : (at + direction + choices.length) % choices.length;
+    const next = choices[nextIndex];
+    if (!next || next.id === current) { this.host.say(t('garage.locked'), true); return; }
     this.host.setCar(next);
     this.host.onCarBought(next);
-    this.host.say(t('garage.swap', { car: next.name }), true);
+    this.host.say(t('garage.swap', { car: vehicleName(next) }), true);
   }
 }

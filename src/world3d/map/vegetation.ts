@@ -4,11 +4,15 @@ import type { BaseUniforms } from './materials.ts';
 import { floraLit, simpleLit, type PropSurface } from './simpleLit.ts';
 import { ATLAS } from './buildingAtlas.ts';
 import { createPieceGeometries } from '@/game/buildings/BuildingGeometry';
-import { createFarFloraModels, createFloraModels } from './floraModels.ts';
+import { createCloseTreeModels, createFarFloraModels, createFloraModels } from './floraModels.ts';
 import { FLORA_MODELS } from '../tiles/flora.ts';
+import { RAIL_CATENARY_HEIGHT, RAIL_CONTACT_HEIGHT, RAIL_MAST_HEIGHT, RAIL_MAST_OFFSET } from '../tiles/roadStyle.ts';
 import { instanceGroups } from './instanceGroups.ts';
 
-/** beyond this (m from the camera to the tile) trees switch to their far stand-ins */
+/** Distance to the nearest point of a batch, in metres. */
+const FLORA_CLOSE = 110;
+const FLORA_CLOSE_EXIT = 130;
+/** Beyond this, trees switch to their far stand-ins. */
 export const FLORA_FAR = 450;
 /** and beyond this, shrubs, grass and succulents are not drawn at all */
 export const FLORA_SMALL_HIDE = 700;
@@ -26,7 +30,7 @@ export const PROP_FADE: Partial<Record<string, readonly [number, number]>> = {
   dish: [200, 300], antenna: [220, 320], dumpster: [220, 320], post: [260, 380], rail: [260, 380],
   chimney: [300, 420], shelter: [400, 550], shelterGlass: [400, 550],
   // tall: the lamps shrink into their heads, so a row of lit heads at night does not sink
-  lamp: [650, 900], lampBeam: [350, 500],
+  lamp: [650, 900], lampBeam: [350, 500], railMast: [650, 900],
 };
 /** classic lamp head: where a far lamp shrinks to (lamp metres) */
 const LAMP_HEAD = [1.42, 6.86, 0] as const;
@@ -40,7 +44,7 @@ const pieces = createPieceGeometries();
 // roof props. Ground height and fog in the shader.
 
 type Kind = 'post' | 'rail' | 'chimney' | 'vent' | 'antenna' | 'dish' | 'ac' | 'lamp' | 'plinth' | 'plinthLong' | 'figure' | 'rider'
-  | 'fountain' | 'fountainWater' | 'shelter' | 'shelterGlass' | 'goal' | 'bin' | 'dumpster' | 'bollard';
+  | 'fountain' | 'fountainWater' | 'shelter' | 'shelterGlass' | 'goal' | 'bin' | 'dumpster' | 'bollard' | 'railMast';
 
 /**
  * Merge simple pieces into one shape, no uvs: faceted (a normal per face), and indexed so
@@ -253,6 +257,15 @@ function classicLampGeometry() {
   return mergeVertices(merged);
 }
 
+function railMastGeometry() {
+  const arm = RAIL_MAST_OFFSET + 0.3;
+  return shape([
+    new THREE.BoxGeometry(0.18, RAIL_MAST_HEIGHT, 0.18).translate(0, RAIL_MAST_HEIGHT / 2, 0),
+    new THREE.BoxGeometry(arm, RAIL_CATENARY_HEIGHT - RAIL_CONTACT_HEIGHT + 0.1, 0.09)
+      .translate(arm / 2, (RAIL_CATENARY_HEIGHT + RAIL_CONTACT_HEIGHT) / 2, 0),
+  ]);
+}
+
 /**
  * Futuristic lamp: a glass post about 3 m tall, glowing blue all over, on a short
  * steel foot; it lights the street all around (no arm, no head).
@@ -352,6 +365,7 @@ export class VegetationRenderer {
   private geometries: Record<Kind, THREE.BufferGeometry>;
   private materials: Record<Kind, THREE.Material>;
   private flora: THREE.BufferGeometry[];
+  private floraClose: ReturnType<typeof createCloseTreeModels>;
   private floraFar: THREE.BufferGeometry[];
   private floraMat: THREE.ShaderMaterial;
   /** the soft cone of light under every classic lamp head, shown at night */
@@ -375,6 +389,7 @@ export class VegetationRenderer {
       antenna: antennaGeometry(), dish: dishGeometry(), ac: acGeometry(),
       bin: binGeometry(), dumpster: dumpsterGeometry(), bollard: bollardGeometry(),
       lamp: this.classicLamp,
+      railMast: railMastGeometry(),
       plinth: plinthGeometry(), plinthLong: plinthLongGeometry(), figure: figureGeometry(), rider: riderGeometry(),
       fountain: fountainGeometry(), fountainWater: fountainWaterGeometry(), shelter: shelterGeometry(), shelterGlass: shelterGlassGeometry(), goal: goalGeometry(),
     };
@@ -390,6 +405,7 @@ export class VegetationRenderer {
       bin: lambert('#3f5a48', 'bin', metal(1.0, 0.6)), dumpster: lambert('#4d6b52', 'dumpster', { m: ATLAS.corrugated, tile: 1.4, strength: 0.8 }),
       bollard: lambert('#3a3d40', 'bollard', metal(1.5, 0.5)),
       lamp: simpleLit('#9aa1a8', uniforms, { shiny: true, glow: true, fade: PROP_FADE.lamp, surface: metal(3, 0.45) }),
+      railMast: lambert('#6d7378', 'railMast', metal(3, 0.45)),
       // pale stone, dark bronze (cast, mottled)
       plinth: lambert('#c9c1b3', undefined, { m: ATLAS.stone, strength: 0.9 }), plinthLong: lambert('#c9c1b3', undefined, { m: ATLAS.stone, strength: 0.9 }),
       figure: simpleLit('#5a4a33', uniforms, { shiny: true, surface: { m: ATLAS.plaster, tile: 0.8, strength: 0.6 } }),
@@ -401,6 +417,11 @@ export class VegetationRenderer {
     (this.materials.lamp as THREE.ShaderMaterial).uniforms.uFadePivot.value.set(...LAMP_HEAD);
     this.flora = createFloraModels();
     this.floraFar = createFarFloraModels(this.flora);
+    this.floraClose = createCloseTreeModels();
+    for (let i = 0; i < this.flora.length; i++) {
+      const close = this.floraClose[i]?.boundingSphere;
+      if (close) this.flora[i].boundingSphere?.union(close);
+    }
     this.floraMat = floraLit(uniforms);
     this.beam = beamGeometry();
     this.beamMat = beamMaterial(uniforms);
@@ -426,13 +447,17 @@ export class VegetationRenderer {
     for (let i = 0; i < data.flora.length; i++) {
       for (const group of instanceGroups(data.flora[i], metersScale)) {
         const meshes = this.instanced(`flora${i}`, this.flora[i], this.floraMat, group.data);
-        for (const mesh of meshes) { mesh.userData.instanceSlots = group.slots; mesh.userData.lodBounds = group.bounds; }
+        for (const mesh of meshes) {
+          mesh.userData.floraIndex = i;
+          mesh.userData.instanceSlots = group.slots;
+          mesh.userData.lodBounds = group.bounds;
+        }
         yield meshes;
       }
     }
     for (const [kind, set] of [['post', data.posts], ['rail', data.rails], ['lamp', data.lamps], ['plinth', data.plinths], ['plinthLong', data.plinthsLong], ['figure', data.figures], ['rider', data.riders],
       ['fountain', data.fountains], ['fountainWater', data.fountainWater], ['shelter', data.shelters], ['shelterGlass', data.shelterGlass], ['goal', data.goals],
-      ['bin', data.bins], ['dumpster', data.dumpsters], ['bollard', data.bollards]] as [Kind, InstanceSet | undefined][]) {
+      ['bin', data.bins], ['dumpster', data.dumpsters], ['bollard', data.bollards], ['railMast', data.railMasts]] as [Kind, InstanceSet | undefined][]) {
       if (set) yield this.instanced(kind, this.geometries[kind], this.materials[kind], set);
     }
     // every lamp's cone of light, on its own copy of the matrices: a lamp knocked down puts it out
@@ -440,20 +465,19 @@ export class VegetationRenderer {
     yield out;
   }
 
-  /**
-   * Level of detail of one tile's trees, from the camera's distance to the tile (m):
-   * full shapes near, far stand-ins beyond FLORA_FAR, small plants gone beyond
-   * FLORA_SMALL_HIDE. Only the shape attributes are swapped; instances stay.
-   */
+  /** Swap a batch's shape attributes while keeping its instances and draw call. */
   floraDetail(mesh: THREE.InstancedMesh, distance: number) {
-    const level = distance < FLORA_FAR ? 0 : distance < FLORA_SMALL_HIDE ? 1 : 2;
-    if (mesh.userData.floraLevel === level) return;
-    const index = Number(mesh.name.slice(5));
-    const was = mesh.userData.floraLevel ?? 0;
+    const index = mesh.userData.floraIndex as number;
+    const close = this.floraClose[index];
+    const was = mesh.userData.floraLevel ?? 'normal';
+    const closeRange = was === 'close' ? FLORA_CLOSE_EXIT : FLORA_CLOSE;
+    const level = close && distance < closeRange ? 'close' : distance < FLORA_FAR ? 'normal'
+      : distance >= FLORA_SMALL_HIDE && SMALL.has(index) ? 'hidden' : 'far';
+    if (level === was) return;
     mesh.userData.floraLevel = level;
-    mesh.visible = !(level === 2 && SMALL.has(index));
-    if ((was === 0) === (level === 0)) return;
-    const shape = level === 0 ? this.flora[index] : this.floraFar[index];
+    mesh.visible = level !== 'hidden';
+    if (level === 'hidden' && was === 'far' || level === 'far' && was === 'hidden') return;
+    const shape = level === 'close' && close ? close : level === 'normal' ? this.flora[index] : this.floraFar[index];
     for (const name of ['position', 'normal', 'aPart', 'aShade', 'aCenter']) mesh.geometry.setAttribute(name, shape.getAttribute(name));
     mesh.geometry.setIndex(shape.getIndex());
   }
@@ -496,6 +520,7 @@ export class VegetationRenderer {
     const geometry = new THREE.BufferGeometry();
     for (const attr of Object.keys(base.attributes)) geometry.setAttribute(attr, base.getAttribute(attr));
     geometry.setIndex(base.getIndex());
+    geometry.boundingSphere = base.boundingSphere?.clone() ?? null;
     geometry.setAttribute('iGround', new THREE.InstancedBufferAttribute(set.ground, 1));
     if (set.bark) geometry.setAttribute('iBark', new THREE.InstancedBufferAttribute(set.bark, 3));
     if (set.traits) geometry.setAttribute('iTraits', new THREE.InstancedBufferAttribute(set.traits, 4));
@@ -541,6 +566,7 @@ export class VegetationRenderer {
       g.dispose();
     }
     for (const g of this.flora) g.dispose();
+    for (const g of this.floraClose) g?.dispose();
     for (const g of this.floraFar) g.dispose();
     for (const m of new Set(Object.values(this.materials))) m.dispose();
     this.floraMat.dispose();

@@ -3,7 +3,7 @@ import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
 import type { BuildingCollisions } from '../BuildingCollisions.ts';
 import type { WaterCollisionController } from '../WaterCollisionController.ts';
-import { advanceTrafficBot, steerTrafficBot, trafficBotKeys, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
+import { advanceTrafficBot, isHeistPursuer, ROAD_HUNTER_RANGE, steerTrafficBot, trafficBotKeys, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { offsetPosition, type Position, type VehicleController } from '../VehicleController.ts';
 import { eastNorth, metersBetween } from '../meters.ts';
 import { policePace } from '../crime/Heist.ts';
@@ -87,26 +87,30 @@ export class MissionBotDriver {
   private moveArenaMech(bot: TrafficBot, player: Position, shortcut: Position | null) {
     const { arms, chassis } = resolveLoadout(this.host.mechLoadout);
     const flame = arms.weapon === 'flame';
+    const water = arms.weapon === 'water';
+    const retreatAt = flame ? 18 : water ? 25 : 55;
+    const circleAt = flame ? 27 : water ? 39 : 85;
+    const reach = flame ? MECH_FLAME_RANGE : water ? 60 : MECH_ARM_RANGE;
     let keys: Set<string>;
     if (shortcut) {
       const { east, north } = eastNorth(bot.position, player);
       const range = Math.hypot(east, north);
       const bearing = Math.atan2(east, north);
       const side = (bot.id.charCodeAt(bot.id.length - 1) % 2) ? 1 : -1;
-      const retreat = range < (flame ? 9 : 55);
-      const chase = range >= (flame ? MECH_FLAME_RANGE - 4 : MECH_ARM_RANGE - 20);
+      const retreat = range < retreatAt;
+      const chase = range >= reach - (flame || water ? 4 : 20);
       const lead = eastNorth(bot.position, shortcut);
-      const orbit = Math.PI / 2 + Math.max(-0.9, Math.min(0.9, flame ? (16 - range) / 8 : (85 - range) / 40));
+      const orbit = Math.PI / 2 + Math.max(-0.9, Math.min(0.9, (circleAt - range) / (circleAt - retreatAt)));
       const desired = chase ? Math.atan2(lead.east, lead.north) : retreat ? bearing : bearing + side * orbit;
       const delta = desired - bot.heading;
       const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
       keys = new Set<string>();
       if (Math.abs(turn) > 0.045) keys.add(turn > 0 ? 'KeyD' : 'KeyA');
       if (Math.abs(turn) < 0.6) keys.add(retreat ? 'KeyS' : 'KeyW');
-      if (range > (flame ? 58 : MECH_ARM_RANGE + 5) && Math.abs(turn) <= 0.045) keys.add('Space');
+      if (range > reach + 15 && Math.abs(turn) <= 0.045) keys.add('Space');
     } else {
       steerTrafficBot(bot, this.host.trafficNetwork, [{ id: 'player', position: player, alive: true }]);
-      keys = trafficBotKeys(bot, this.host.trafficNetwork);
+      keys = bot.huntRange < retreatAt ? new Set() : trafficBotKeys(bot, this.host.trafficNetwork);
       keys.delete('Space');
     }
     bot.nitro ??= new Nitro();
@@ -130,10 +134,10 @@ export class MissionBotDriver {
    * A hunter that has hardly moved for 2.5 s (not while it is on top of us) is stuck:
    * no cutting across for 6 s, and a fresh road route round the obstacle.
    */
-  private unstick(bot: TrafficBot, now: number) {
+  private unstick(bot: TrafficBot, now: number, holdingRange: boolean) {
     const seen = this.progress.get(bot.id);
     const close = metersBetween(bot.position, this.host.vehicle.position) < 15;
-    if (!seen || close || metersBetween(seen.position, bot.position) > 4) {
+    if (!seen || close || holdingRange || metersBetween(seen.position, bot.position) > 4) {
       this.progress.set(bot.id, { at: now, position: [...bot.position] as Position });
       return;
     }
@@ -171,13 +175,15 @@ export class MissionBotDriver {
       };
       // the police and racers really drive at their car's pace (the town pace was ~55–70 km/h)
       const racer = this.host.mode === 'race' && bot.id.startsWith('race-');
+      const arenaRival = this.host.mode === 'arena' && bot.id.startsWith('arena-');
       const shortcut = this.shortcut(bot, now, arenaMech);
       if (arenaMech) {
         this.moveArenaMech(bot, peers[0].position, shortcut);
       } else {
-        advanceTrafficBot(bot, 1 / 60, this.host.trafficNetwork, pace, police ? peers.slice(0, 1) : peers, [], shortcut, police || racer ? pace.maxSpeed : null);
+        advanceTrafficBot(bot, 1 / 60, this.host.trafficNetwork, pace, police || arenaRival ? peers.slice(0, 1) : peers, [], shortcut, police || racer ? pace.maxSpeed : null, now);
       }
-      const building = this.host.collisions.resolve(previous, bot.position, bot.heading);
+      const botAlt = this.host.map.groundAt(previous) ?? this.host.altitude;
+      const building = this.host.collisions.resolve(previous, bot.position, bot.heading, 1, botAlt);
       if (building.stopped || building.slid) {
         bot.controller.position = building.position;
         bot.retryFrames += building.stopped ? 6 : 2;
@@ -204,7 +210,6 @@ export class MissionBotDriver {
           bot.controller.heading += side * 0.9;
         }
       } else {
-        const botAlt = this.host.map.groundAt(previous) ?? this.host.altitude;
         const elev = this.host.onBridgeDeck(previous, botAlt);
         if (arenaMech || this.host.water.covers(previous, elev)) {
           const hit = this.host.water.resolve(previous, bot.position, bot.heading, 1, elev);
@@ -217,7 +222,9 @@ export class MissionBotDriver {
       }
       bot.position = [...bot.controller.position];
       bot.heading = bot.controller.heading;
-      if (bot.mood === 'hunt' || racer) this.unstick(bot, now);
+      const holdingRange = shortcut != null && !building.stopped && !isHeistPursuer(bot.id)
+        && (arenaMech ? metersBetween(bot.position, peers[0].position) < MECH_ARM_RANGE : bot.huntRange <= ROAD_HUNTER_RANGE);
+      if (bot.mood === 'hunt' || racer) this.unstick(bot, now, holdingRange);
     }
   }
 }

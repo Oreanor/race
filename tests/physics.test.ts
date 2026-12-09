@@ -2,6 +2,25 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveVehicleCollision, vehicleImpact, vehicleWidth, VehicleController } from '../src/game/VehicleController.ts';
 import { VehiclePose } from '../src/game/VehiclePose.ts';
+import { CarAirRoll } from '../src/game/CarAirRoll.ts';
+
+test('cars start a barrel roll only in the air and finish it after landing', () => {
+  for (const [key, side] of [['KeyA', -1], ['KeyD', 1]] as const) {
+    const roll = new CarAirRoll();
+    roll.tap(key, 0, false);
+    roll.tap(key, 150, true);
+    roll.step(0.1, true);
+    assert.equal(roll.angle, 0, 'a tap on the ground does not count');
+    roll.tap(key, 300, true);
+    roll.step(0.2, true);
+    const touchdown = roll.angle;
+    assert.ok(touchdown * side > 0 && touchdown * side < Math.PI);
+    roll.step(0.4, false);
+    assert.ok(roll.angle * side > Math.PI * 1.9, 'the roll keeps turning after touchdown');
+    roll.step(0.06, false);
+    assert.equal(roll.angle, 0, 'the finished roll is upright');
+  }
+});
 
 test('render motion is uniform across 60, 120 and 144 Hz frames', () => {
   for (const hz of [60, 120, 144]) {

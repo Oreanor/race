@@ -65,7 +65,7 @@ import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_FLAME_SPREAD, DRAGON_FIR
   WORM_BURST_DAMAGE, WORM_BURST_RADIUS, WORM_FIREBALL_MS, WORM_FIREBALL_RANGE, WORM_FIREBALL_SCALE, WORM_FIREBALL_SPEED, WORM_ID, WORM_RADIUS, WORM_SLAM_DAMAGE, WORM_SLAM_RADIUS } from '@/game/mech/MechSpec';
 import type { CityShot } from '@/game/traffic/CityPatrol';
 import { MechRig } from './mech/MechRig.ts';
-import { FIREBALL_RADIUS, Rockets, type RocketWalker, type RocketWorld } from './mech/Rockets.ts';
+import { FIREBALL_RADIUS, Rockets, type RocketSurface, type RocketWalker, type RocketWorld } from './mech/Rockets.ts';
 import { colorsForBeacon, makeBeacon, makeBox, makeCash, makeCoinInstances } from './vehicleLayer/missionVisuals.ts';
 import { bindCityHaze, cityHaze, hazeObject } from './cityHaze.ts';
 
@@ -354,6 +354,7 @@ export function vehicleLayer(
   dinoMotion: () => { crouch: number; airborne: boolean; canAttack?: boolean } = () => ({ crouch: 0, airborne: false }),
   timeMachineThrust: () => number = () => 0,
   wormMotion: () => WormMotion = () => ({ under: false, seq: 0, rear: 0, speed: 0, peek: 0, peekSeq: 0, arch: null, archSeq: 0, slam: null, slamSeq: 0, emerge: null }),
+  carAirRoll: () => number = () => 0,
 ): VehicleSceneLayer {
   const scene = new THREE.Scene();
   const camera = new THREE.Camera();
@@ -1339,6 +1340,7 @@ export function vehicleLayer(
         if (!target.destroyed) {
           target.position = [...spec.position];
           target.heading = spec.heading;
+          target.driver = spec.driver;
           target.boost = spec.boost;
         }
         continue;
@@ -1515,6 +1517,7 @@ export function vehicleLayer(
       p[0] = spec.position[0];
       p[1] = spec.position[1];
       target.heading = spec.heading;
+      target.driver = spec.driver;
       target.speed = spec.speed;
       target.ufo = spec.ufo;
       target.fighter = spec.fighter;
@@ -3292,7 +3295,29 @@ export function vehicleLayer(
     }
   }
 
-  function rocketBlast(point: Position, altitude: number, on: 'ground' | 'wall' | 'car' | 'air', shoulders: ShouldersPart, came: ShotPoint, hostile = false) {
+  function showRocketExplosion(point: Position, altitude: number, on: RocketSurface, came: ShotPoint, size: number, now: number,
+    normal?: [number, number, number]) {
+    const here = vehicle.position, carAlt = height();
+    const offset = eastNorth(here, point);
+    const at = { e: offset.east, n: offset.north, u: altitude - carAlt + 0.3 };
+    if (on === 'wall') {
+      // Move the center of the explosion out of the struck surface so depth testing doesn't hide it.
+      const back = eastNorth(point, came.position);
+      const length = Math.hypot(back.east, back.north, came.altitude - altitude) || 1;
+      const [e, u, n] = normal ?? [back.east / length, (came.altitude - altitude) / length, back.north / length];
+      const clearance = Math.min(3, size * 0.7);
+      at.e += e * clearance;
+      at.n += n * clearance;
+      at.u += u * clearance;
+    }
+    fx.altitude = carAlt;
+    fx.explosion(here, at, size, now, true, on === 'ground', altitude - carAlt + 0.09);
+    shotHandler('rocket', point);
+    return at;
+  }
+
+  function rocketBlast(point: Position, altitude: number, on: RocketSurface, shoulders: ShouldersPart, came: ShotPoint,
+    normal?: [number, number, number], hostile = false) {
     if (!map) return;
     const now = performance.now();
     const here = vehicle.position, heading = vehicle.heading;
@@ -3311,7 +3336,8 @@ export function vehicleLayer(
       // the flat shockwave only on the ground: on a wall the blast throws chips back off it
       const dragonBall = shoulders === DRAGON_FIREBALL;
       const wormBall = shoulders === WORM_FIREBALL;
-      fx.explosion(here, at, dragonBall ? 16 : wormBall ? 6 : 1.6, now, true, on === 'ground', altitude - carAlt + 0.09);
+      const size = dragonBall ? 16 : wormBall ? 6 : shoulders === FIGHTER_ROCKETS ? 2.8 : on === 'wall' ? 2.2 : 1.6;
+      const blast = showRocketExplosion(point, altitude, on, came, size, now, normal);
       if (dragonBall || wormBall) {
         map.world.scorchTrees(came.position, came.altitude, point, altitude, dragonBall ? 30 : 11, map.exaggeration);
         if (on === 'wall') igniteFacade(point, altitude, came.position, now, true, !hostile);
@@ -3323,9 +3349,8 @@ export function vehicleLayer(
         fx.impact(here, at, { e: back.east / bl, n: back.north / bl, u: Math.max(0.2, (came.altitude - altitude) / bl) }, now, { scale: 3, material: 'hard' });
       }
       const spread = dragonBall ? 30 : wormBall ? 9 : 1.5;
-      fx.explosion(here, { e: at.e + (Math.random() - 0.5) * spread, n: at.n + (Math.random() - 0.5) * spread, u: at.u + spread * 0.5 }, dragonBall ? 11 : wormBall ? 4 : 1.0, now + 90, false);
+      fx.explosion(here, { e: blast.e + (Math.random() - 0.5) * spread, n: blast.n + (Math.random() - 0.5) * spread, u: blast.u + spread * 0.5 }, dragonBall ? 11 : wormBall ? 4 : size * 0.65, now + 90, false);
       if (on === 'ground' && !map.wetAt(point)) fx.stomp(here, { e: at.e, n: at.n, u: at.u - 0.3 }, dragonBall ? 22 : wormBall ? 8 : 3.2, now, map.surfaceAt(point));
-      shotHandler('rocket', point);
       if (hostile) {
         const playerCenter = carAlt + (mech ? 3 : currentCar.id === FIGHTER_ID ? 1.4 : 0.8);
         const distance = hullDistance(currentCar.id, { e: o.east, n: o.north, u: altitude - carAlt }, heading, pitch(), roll(), mech ?? spider ?? worm ?? undefined);
@@ -3431,7 +3456,7 @@ export function vehicleLayer(
       fx.altitude = carAlt;
       fx.muzzle(here, at, dir, now);
     }
-    shotHandler(count > 1 ? 'heavyLaunch' : 'launch');
+    shotHandler('launch');
     jetReload = now + (count === 1 ? MECH_SINGLE_ROCKET_MS : FIGHTER_ROCKETS.reload);
   }
 
@@ -3611,12 +3636,16 @@ export function vehicleLayer(
     applyBeaconPower(root, beaconsOn);
     map?.triggerRepaint();
   }
+  let carRollHalfHeight = 0.75;
   function installCarModel(model: THREE.Group) {
     for (const child of [...root.children]) {
       root.remove(child);
       disposeObject(child);
     }
     root.clear();
+    if (isWheeledCar(currentCar.id)) {
+      carRollHalfHeight = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).y / 2;
+    }
     root.add(model);
     if (currentCar.id === TIME_MACHINE_ID) {
       mountTimeMachineJets(model, currentCar.length, model.userData.width ?? currentCar.length * 0.44);
@@ -4130,7 +4159,21 @@ export function vehicleLayer(
       const from = muzzle && unit.rig ? unit.rig.muzzleEnu(muzzle, vehicle.heading)
         : { e: a.east + Math.sin(unit.heading) * 2.2, n: a.north + Math.cos(unit.heading) * 2.2,
           u: targetLift(unit) + (unit.spiderRig ? 2.9 : 1.5) };
-      const to = { e: b.east + (hit ? 0 : 4 * (Math.random() - 0.5)), n: b.north + (hit ? 0 : 4 * (Math.random() - 0.5)), u: altitude - carAltitude };
+      let to = { e: b.east + (hit ? 0 : 4 * (Math.random() - 0.5)), n: b.north + (hit ? 0 : 4 * (Math.random() - 0.5)), u: altitude - carAltitude };
+      if (kind === 'rocket') {
+        const start = { position: offsetPosition(here, from.e, from.n), altitude: carAltitude + from.u };
+        const end = offsetPosition(here, to.e, to.n);
+        const ground = map.pickGround(start.position, start.altitude, end, altitude, true);
+        const wall = resolveShot(start.position, start.altitude, ground?.point ?? end, ground?.altitude ?? altitude);
+        const impact = wall ?? ground;
+        if (impact) {
+          const offset = eastNorth(here, impact.point);
+          to = { e: offset.east, n: offset.north, u: impact.altitude - carAltitude };
+        }
+        shotHandler('launch', unit.position);
+        if (impact || hit) showRocketExplosion(impact?.point ?? end, impact?.altitude ?? altitude,
+          wall ? 'wall' : ground ? 'ground' : 'car', start, 1.65, now, wall?.normal);
+      }
       const d = Math.hypot(to.e - from.e, to.n - from.n, to.u - from.u) || 1;
       const dir = { e: (to.e - from.e) / d, n: (to.n - from.n) / d, u: (to.u - from.u) / d };
       fx.altitude = carAltitude;
@@ -4142,9 +4185,7 @@ export function vehicleLayer(
         fx.muzzle(here, from, dir, now);
         fx.tracer(here, from, to, now);
       }
-      if (kind === 'rocket') shotHandler('launch', unit.position);
-      if (kind === 'rocket' && hit) { fx.explosion(here, to, 1.45, now, true); shotHandler('rocket', offsetPosition(here, to.e, to.n)); }
-      else if (hit) fx.impact(here, to, dir, now);
+      if (hit && kind !== 'rocket') fx.impact(here, to, dir, now);
     },
     mechLamps: () => spider?.headlights(vehicle.heading) ?? mech?.lamps(vehicle.heading) ?? null,
     mechLanded(strength) {
@@ -4637,7 +4678,11 @@ export function vehicleLayer(
       stepJetSalvo(now, here, heading, carAlt);
       {
         const collision: Pick<RocketWorld, 'ground' | 'wall'> = {
-          ground: (p, hint) => map.groundAt(p, hint),
+          ground: (p, hint) => {
+            const ground = map.groundAt(p, hint);
+            const water = map.waterLevelAt(p);
+            return water == null ? ground : Math.max(ground ?? -Infinity, water);
+          },
           wall: (from, fromAlt, to, toAlt) => {
             const train = resolveTrain(from, fromAlt, to, toAlt);
             if (train) return train;
@@ -4666,18 +4711,16 @@ export function vehicleLayer(
             return [{ position: here, altitude: carAlt + (!walker && (mech || currentCar.id === FIGHTER_ID) ? 1.5 : 0),
               radius: currentCar.id === FIGHTER_ID ? 4 : undefined, walker }];
           },
-          explode: (p, alt, on, warhead, from) => rocketBlast(p, alt, on, warhead, from, true),
+          explode: (p, alt, on, warhead, from, normal) => rocketBlast(p, alt, on, warhead, from, normal, true),
         }, fx);
         cityRockets.update(dt, now, here, heading, carAlt, {
           ...collision, cars: () => cityCivilianTargets().map(car => ({ position: car.position, altitude: car.altitude - 1.15 })),
-          explode: (point, altitude, on, _warhead, from) => {
+          explode: (point, altitude, on, _warhead, from, normal) => {
+            showRocketExplosion(point, altitude, on, from, 2.8, now, normal);
             if (on === 'wall') {
               igniteFacade(point, altitude, from.position, now, true);
               map.raycastBuildings(from.position, from.altitude, point, altitude, true, 1, 3);
             }
-            const p = eastNorth(here, point);
-            fx.explosion(here, { e: p.east, n: p.north, u: altitude - carAlt }, 2.8, now, false);
-            shotHandler('rocket', point);
           },
         }, fx);
       }
@@ -4867,8 +4910,8 @@ export function vehicleLayer(
           continue;
         }
         carDetail(target.root, Math.hypot(offset.x, offset.y, offset.z));
-        // a wreck or a car up on the hauler casts none on the road
-        if (target.destroyed || held || SILHOUETTE_SIZE[target.car.id] != null) target.shadow.visible = false;
+        // Wrecks, carried cars and burrowed worms don't draw the ground shadow.
+        if (target.destroyed || held || target.city?.worm?.under || SILHOUETTE_SIZE[target.car.id] != null) target.shadow.visible = false;
         else layShadow(target.shadow, offset.x, offset.y, offset.z, heading - target.heading, 0);
         // fade in once the model is in and it stands on its own ground; a wreck is just there
         if (target.fadeMats && (target.destroyed || held)) { endFade(target.fadeMats); target.fadeMats = null; }
@@ -5165,9 +5208,9 @@ export function vehicleLayer(
       const perMeter = mercatorPerMeter(vehicle.position[1]);
       const place = { x: mercatorX01(vehicle.position[0]), y: mercatorY01(vehicle.position[1]), z: height() * perMeter };
       const meters = perMeter;
+      const ground = (map.groundAt(vehicle.position) ?? height()) - height();
       {
         // ours: on the ground under us, fading as we fly
-        const ground = (map.groundAt(vehicle.position) ?? height()) - height();
         if (lizard && spider) layLizardShadow(playerShadow, spider.model.root, here, carAlt, heading, pitch(), shadowOffset.set(0, 0, 0), 0);
         else if (spider) layLizardShadow(playerShadow, spider.model.root, here, carAlt, heading, pitch(), shadowOffset.set(0, 0, 0), 0,
           SILHOUETTE_SIZE[currentCar.id] ?? SILHOUETTE_SIZE[SPIDER_ID]);
@@ -5180,7 +5223,7 @@ export function vehicleLayer(
       }
       if (currentCar.id === FIGHTER_ID) {
         // in the air the engines always burn; the throttle only drives them harder
-        const aloft = height() - (map.groundAt(vehicle.position) ?? height()) > 3;
+        const aloft = ground < -3;
         const thrust = aloft ? 0.45 + 0.55 * Math.max(0, vehicle.throttle) : vehicle.throttle;
         fighterThrust += (thrust - fighterThrust) * (1 - Math.exp(-dt * 10));
         updateFighterJets(root.children[0], fighterThrust);
@@ -5192,6 +5235,15 @@ export function vehicleLayer(
       root.position.set(0, staging * (0.025 + 0.018 * Math.sin(now * 0.071) + 0.007 * Math.sin(now * 0.113)), 0);
       root.rotation.x = -pitch() + Math.cos(now * 0.073) * staging * 0.003;
       root.rotation.z = roll() + Math.sin(now * 0.055) * staging * 0.004;
+      const airRoll = carAirRoll();
+      if (airRoll !== 0) {
+        root.rotation.z += airRoll;
+        const c = Math.cos(airRoll), s = Math.sin(airRoll);
+        const belowAxle = Math.abs(s) * carWidth / 2 + Math.max(0, -c) * carRollHalfHeight * 2;
+        // Keep the chassis visible while it finishes rotating after touchdown.
+        root.position.x += s * carRollHalfHeight;
+        root.position.y += Math.max(carRollHalfHeight * (1 - c), Math.min(0, ground) + belowAxle);
+      }
       if (currentCar.id === FIGHTER_ID) placeFighterRollPivot(root);
       // the mech stands on its own feet: no tilt of the body with the ground
       if (mech && !mech.model.tracks || spider || worm) { root.position.y = 0; root.rotation.set(0, 0, 0); }

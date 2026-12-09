@@ -12,7 +12,7 @@ import { makeMapLabel, makeOffscreenIndicator, newMarker, paintMissionIndicator,
 import { saveBounty } from '../Bounty.ts';
 import { BOX_REACH_M, COLLECT_BOXES, COLLECT_REWARD, deliveryReward, DELIVERY_MAX_M, DELIVERY_MIN_M, DELIVERY_REACH_M, randomItem, scatterBoxes, type DeliveryItem, type Errand } from '../Errands.ts';
 import type { EventOffer, EventResult, MissionKind } from '../offers.ts';
-import { ARENA_FEE, ARENA_PRIZE, BUS_ID, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_AIR_REACH_M, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
+import { ARENA_FEE, ARENA_PRIZE, BATMOBILE_ID, BUS_ID, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_AIR_REACH_M, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
 import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_ID, UFO_WRECK_SECONDS } from './Invasion.ts';
 import { DRAGON_AHEAD_IN_AIR, DRAGON_PRIZE, FUTURE_PRIZE, RaiderInvasion, STORY, TANKS_PRIZE, storyFight, storyReward, storyWave, type GroundEncounter, type StoryFight } from './RaiderInvasion.ts';
 import { Battle, battlePlan, BATTLE_UNITS, isBeast } from './Battle.ts';
@@ -77,9 +77,8 @@ export class Missions {
   /** Map missions the selected vehicle can start. */
   missionKinds(id = this.game.car?.id): MissionKind[] {
     const test = testMissionKind();
-    // the way up (see GameEngine): the fighter, found on an airfield, breaks up a column of tanks and wins
-    // a battle tank; the two of them take on the visitors from the future (two mechs and a heavy tank);
-    // those won, all four fight the robomonsters, stage after stage (RaiderInvasion's STORY), the dragon last.
+    // Either the fighter or the battle tank opens the visitors from the future.
+    // The rewards from that fight open the story against the robomonsters.
     // a game that does not say (a test) has the asked-for kind open
     const storyOpen = this.game.storyOpen?.() !== false || test === 'invasion' || test === 'dragon';
     const story: MissionKind[] = !storyOpen ? []
@@ -94,6 +93,7 @@ export class Missions {
     // the robomonsters won in the story are for driving about in: no missions of their own
     if (id === DRAGON_ID || id === WORM_ID || id != null && BATTLE_UNITS.has(id)) return [];
     if (id === BUS_ID) return ['race', 'delivery', 'collect'];
+    if (id === BATMOBILE_ID) return ['race', 'arena', 'delivery', 'collect', ...future, ...story];
     return this.game.carShoots(id)
       ? ['race', 'arena', 'delivery', 'collect']
       : ['race', 'delivery', 'collect'];
@@ -105,7 +105,25 @@ export class Missions {
     return fight === 'dragon' ? 'swarm3' : fight;
   }
 
-  /** Getting into another car: pins and offers of kinds it cannot take go, missing ones come. */
+  /** Use the same vehicle requirements during a job as at its starting point. */
+  canChangeVehicle(id: string) {
+    const game = this.game;
+    if (game.crime.heist || game.crime.spoils) return false;
+    if (game.jobs.fire.active && !game.canFightFires(id)
+      || game.jobs.impoundActive && !game.isHauler(id)
+      || game.jobs.taxi.active && !game.isTaxi(id)
+      || game.jobs.ambulance.active && !game.isAmbulance(id)
+      || game.jobs.busTour.active && !game.isBus(id)) return false;
+    if (game.wanted.fight || game.wanted.bounty && game.canHuntBounty()) return game.canHuntBounty(id);
+
+    const kind = this.errand?.kind ?? game.eventOffer
+      ?? (game.mode === 'race' ? 'race' : game.mode === 'arena'
+        ? this.raiderInvasion?.missionKind ?? (this.invasion ? 'ufo' : this.battle ? 'battle' : 'arena')
+        : null);
+    return kind == null || this.missionKinds(id).includes(kind);
+  }
+
+  /** Refresh availability after a vehicle change, keeping compatible starts. */
   syncArenaAvailability(prev: string, next: string) {
     const before = this.missionKinds(prev), after = this.missionKinds(next);
     if (before.join() === after.join()) return;
@@ -119,9 +137,8 @@ export class Missions {
       this.missionMarkers.delete(mission.id);
     }
     this.missions = this.missions.filter((m) => after.includes(m.kind));
-    if (after.some((kind) => !this.missions.some((m) => m.kind === kind))) {
-      this.missionRespawnAt = Math.min(this.missionRespawnAt || Infinity, performance.now() + 2500);
-    }
+    this.missionPopulationAt = 0;
+    this.missionPopulationKey = '';
   }
 
   nextMissionLabel(kind: MissionKind) {
@@ -345,7 +362,8 @@ export class Missions {
       ?? { west: westSouth[0], south: westSouth[1], east: eastNorth[0], north: eastNorth[1] };
     const inside = (p: Position) => p[0] >= bounds.west && p[0] <= bounds.east && p[1] >= bounds.south && p[1] <= bounds.north;
     const tileKeys = this.game.map.world.tileKeys();
-    const key = `${Object.values(bounds).map(v => v.toFixed(4))}:${tileKeys.join()}:${this.missionKinds()}:${now < this.missionRespawnAt}`;
+    const kinds = this.missionKinds();
+    const key = `${Object.values(bounds).map(v => v.toFixed(4))}:${tileKeys.join()}:${kinds}:${now < this.missionRespawnAt}`;
     if (key === this.missionPopulationKey) return;
     this.missionPopulationKey = key;
     // Read the visible tiles directly. Gameplay's road graph intentionally only
@@ -358,31 +376,40 @@ export class Missions {
       if (cornerX > east || cornerX + span < west || cornerY < south || cornerY - span > north) continue;
       roadTiles.push({ x: cornerX, y: cornerY, span, roads: this.game.map.world.featuresOf(tile, 'transportation') as MapFeature[] });
     }
-    const kinds = this.missionKinds();
-    const next: typeof this.missions = [];
-    const available = this.missions.filter(m => inside(m.position));
+    const eligible = this.missions.filter(m => kinds.includes(m.kind));
+    // Reserve existing pins before filling gaps, even if a swap changes a kind's quota.
+    const next = eligible.filter(m => inside(m.position));
     // Also keep nearest jobs around the car while inspecting somewhere else.
-    const nearCar = nearestOfEachKind(this.missions, here).filter(m => metersBetween(m.position, here) < 2500);
+    const nearCar = nearestOfEachKind(eligible, here).filter(m => metersBetween(m.position, here) < 2500);
     const separated = (p: Position, gap: number) => !next.some(m => metersBetween(m.position, p) < gap);
     const counts = (kind: MissionKind) => next.filter(m => m.kind === kind).length;
     // each kind its share of the sixteen spots; one kind alone (the mech: arenas) keeps the
     // usual four, not all sixteen
-    const cap = kinds.length === 1 ? 4 : Math.ceil(16 / kinds.length);
+    const areas = missionAreas(bounds);
+    const cap = kinds.length === 1 ? 4 : Math.ceil(areas.length / kinds.length);
     // the dragon is the boss of the whole game: one fight on the map, never a choice of several
     const capOf = (kind: MissionKind) => kind === 'dragon' ? 1 : cap;
     // …and it stays where it was put while it is in view or near the car: else every move of the
     // view planned it afresh in the first free area, and the marker ran off ahead of the player
-    const dragon = kinds.includes('dragon') ? this.missions.find(m => m.kind === 'dragon'
-      && (inside(m.position) || metersBetween(m.position, here) < 2500)) : undefined;
-    if (dragon) {
-      next.push(dragon);
-      if (available.includes(dragon)) available.splice(available.indexOf(dragon), 1);
+    const dragon = nearCar.find(m => m.kind === 'dragon');
+    if (dragon && !next.some(m => m.kind === 'dragon')) next.push(dragon);
+    const occupiedAreas = new Set<number>();
+    for (const mission of next) {
+      if (!inside(mission.position)) continue;
+      let closest = 0, distance = Infinity;
+      for (const [i, area] of areas.entries()) {
+        const d = metersBetween(mission.position, area.at);
+        if (d < distance) { distance = d; closest = i; }
+      }
+      occupiedAreas.add(closest);
     }
-    for (const [i, area] of missionAreas(bounds).entries()) {
-      const old = available.filter(m => kinds.includes(m.kind) && counts(m.kind) < capOf(m.kind)
-        && metersBetween(m.position, area.at) < area.radius && separated(m.position, area.gap))
-        .sort((a, b) => metersBetween(a.position, area.at) - metersBetween(b.position, area.at))[0];
-      if (old) { next.push(old); available.splice(available.indexOf(old), 1); continue; }
+    for (const [i, area] of areas.entries()) {
+      const kind = kinds.filter(k => {
+        const existing = counts(k);
+        // A newly available kind can use a separate road in an occupied area.
+        return existing < capOf(k) && (existing === 0 || !occupiedAreas.has(i) && next.length < areas.length);
+      }).sort((a, b) => counts(a) - counts(b) || ((kinds.indexOf(a) - i + areas.length) % kinds.length) - ((kinds.indexOf(b) - i + areas.length) % kinds.length))[0];
+      if (!kind) continue;
       const mx = mercatorX(area.at[0]), my = mercatorY(area.at[1]);
       const reach = area.radius / Math.cos(area.at[1] * Math.PI / 180);
       // Search only intersecting tiles; a zoomed-out city's full road set is
@@ -394,8 +421,6 @@ export class Missions {
         && (this.game.map.waterLevelAt(p) == null || this.game.map.isDeckAt(p, this.game.map.groundAt(p)!))
         && !(this.game.lastCompletedAt && now < this.missionRespawnAt && metersBetween(p, this.game.lastCompletedAt) < 180));
       if (!spot) continue; // An unloaded area gets another try as its tiles arrive.
-      if (kinds.every(k => counts(k) >= capOf(k))) continue;
-      const kind = kinds.filter(k => counts(k) < capOf(k)).sort((a, b) => counts(a) - counts(b) || ((kinds.indexOf(a) - i + 16) % kinds.length) - ((kinds.indexOf(b) - i + 16) % kinds.length))[0];
       const n = this.missionSeq[kind] + 1;
       next.push({ id: `${kind}-${n}`, kind, label: this.nextMissionLabel(kind), n, position: spot });
     }
@@ -656,21 +681,14 @@ export class Missions {
     this.game.clearEventBots();
     this.completeActiveMission();
     this.showEventBeacons();
-    const text = (kind === 'dragon' ? t(won ? (storyWon && step === STORY.length - 1 ? 'story.done' : 'dragon.won') : 'dragon.lost')
+    let text = kind === 'dragon' ? t(won ? (storyWon && step === STORY.length - 1 ? 'story.done' : 'dragon.won') : 'dragon.lost')
       : kind === 'future' ? t(won ? 'future.won' : 'future.lost')
       : kind === 'tanks' ? t(won ? 'tanks.won' : 'tanks.lost')
-      : raid ? t(won ? 'invasion.raiders.won' : 'invasion.raiders.lost') : t(won ? 'invasion.won' : 'invasion.lost'))
-      + (storyWon && step < STORY.length - 1 ? ` ${this.storyNext(step + 1)}` : '');
+      : raid ? t(won ? 'invasion.raiders.won' : 'invasion.raiders.lost') : t(won ? 'invasion.won' : 'invasion.lost');
+    const next = STORY[step + 1];
+    if (storyWon && (next === 'worm' || next === 'dino' || next === 'dragon')) text += ` ${t(`story.next.${next}`)}`;
     this.game.say(text, true);
     this.game.onEventResult({ kind, won, cash: won ? reward : undefined, text, unlocked });
-  }
-
-  /** what the story has next, after `won` wins: so many more fights with the swarm, or the boss */
-  private storyNext(won: number) {
-    const next = STORY[won];
-    if (next === 'worm' || next === 'dino' || next === 'dragon') return t(`story.next.${next}`);
-    const boss = STORY.findIndex((fight, i) => i >= won && fight !== next);
-    return t('story.next.swarm', { n: boss - won });
   }
 
   raiderAttacked(id: string) {

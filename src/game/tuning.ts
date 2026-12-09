@@ -32,14 +32,8 @@ export const WRECK_COSTS = { hospital: 1500, station: 1000, here: 1000 } as cons
 /** shooting at a bank this long (ms, in one go) cracks it */
 export const BANK_CRACK_MS = 3000;
 
-/**
- * A police car in the traffic this near (m) sees a hijack: the chase is on. Else the theft is clean.
- * About an even chance with ~30 cars about and two police models among ~29.
- */
-export const POLICE_SEES_M = 450;
-
-/** police that far behind give up the chase (m) */
-export const POLICE_GIVE_UP_M = 2000;
+/** Distance at which a pursuer loses the player (m). */
+export const PURSUIT_ESCAPE_M = 2000;
 /** …after staying that far this long (ms): just enough not to count a blip — the hint says 2 km */
 export const POLICE_GIVE_UP_MS = 1500;
 

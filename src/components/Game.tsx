@@ -99,6 +99,8 @@ import PerfOverlay from './PerfOverlay';
 import { PerfMonitor, benchmark, type BenchResult, type PerfSnapshot } from '@/world3d/perf/PerfMonitor';
 import { Price } from './Price';
 import { LoadingScreen } from './LoadingScreen';
+import { BrandWheel } from './BrandWheel';
+import { formatRange } from '@/game/hud/indicators';
 
 type RosterNodes = {
   entry: HTMLDivElement;
@@ -106,8 +108,7 @@ type RosterNodes = {
   meter: HTMLElement;
   fill: HTMLElement;
   hp: HTMLElement;
-  money: HTMLElement;
-  moneyValue: Text;
+  distance: HTMLElement;
 };
 
 function syncRoster(root: HTMLElement, store: Map<string, RosterNodes>, drivers: HudParticipant[]) {
@@ -142,22 +143,20 @@ function syncRoster(root: HTMLElement, store: Map<string, RosterNodes>, drivers:
       const hp = document.createElement('span');
       hp.className = 'roster-hp';
       hpGroup.append(meter, hp);
-      const money = document.createElement('span');
-      money.className = 'roster-money';
-      const coin = document.createElement('span');
-      coin.className = 'money-coin';
-      coin.setAttribute('aria-hidden', 'true');
-      const moneyValue = document.createTextNode('0');
-      money.append(coin, moneyValue);
-      heading.append(name, hpGroup, money);
+      const distance = document.createElement('span');
+      distance.className = 'roster-distance';
+      heading.append(name, hpGroup, distance);
       entry.appendChild(heading);
       root.appendChild(entry);
-      nodes = { entry, name, meter, fill, hp, money, moneyValue };
+      nodes = { entry, name, meter, fill, hp, distance };
       store.set(driver.id, nodes);
     }
     nodes.name.textContent = driver.name;
     const dead = driver.id !== 'player' && driver.hp <= 0;
     nodes.entry.classList.toggle('is-dead', dead);
+    nodes.entry.classList.toggle('is-hostile', driver.hostile === true);
+    const distance = driver.distance == null ? '' : formatRange(driver.distance);
+    if (nodes.distance.textContent !== distance) nodes.distance.textContent = distance;
     // the player's own line takes the theme's ink (its marker colour is near-black, unreadable at night)
     nodes.name.style.color = dead ? '#8b9198' : driver.id === 'player' ? '' : (driver.color || '');
     nodes.meter.className = `roster-health ${dead ? 'dead' : healthColor(driver.hp, driver.maxHp)}`;
@@ -165,10 +164,6 @@ function syncRoster(root: HTMLElement, store: Map<string, RosterNodes>, drivers:
     nodes.meter.setAttribute('aria-valuenow', String(Math.ceil(driver.hp)));
     nodes.fill.style.width = `${Math.max(0, Math.min(100, driver.hp / driver.maxHp * 100))}%`;
     nodes.hp.textContent = String(Math.ceil(driver.hp));
-    // other players: their money is not ours to show
-    nodes.money.style.visibility = Number.isFinite(driver.money) ? '' : 'hidden';
-    nodes.moneyValue.data = String(driver.money);
-    nodes.money.setAttribute('aria-label', t('roster.coins', { n: driver.money }));
     root.appendChild(nodes.entry);
   }
 }
@@ -259,7 +254,7 @@ export default function Game() {
   const [booted, setBooted] = useState(false);
   // counts the loads: each one gets its own loading screen (and its own random still)
   const [loadRound, setLoadRound] = useState(0);
-  useEffect(() => { if (!booted) setLoadRound((round) => round + 1); }, [booted]);
+  const [travelLoad, setTravelLoad] = useState<'pending' | 'arrived' | null>(null);
   const [darkMap, setDarkMap] = useState(false);
   const loadingWheel = useRef<SVGSVGElement>(null);
   const loadingLogo = useRef<HTMLAnchorElement>(null);
@@ -445,6 +440,10 @@ export default function Game() {
   const cityHopRef = useRef(false);
   const arriveRef = useRef(false);
   const [purse, setPurse] = useState(() => bootSave()?.money ?? STARTING_CASH);
+  const [menuHealthRatio, setMenuHealthRatio] = useState(() => {
+    const save = bootSave();
+    return save ? savedHealthRatio(save) : 1;
+  });
   const [garageIds, setGarageIds] = useState<string[]>(() => {
     const save = bootSave();
     if (!save) return ownedVehicles([], []);
@@ -458,8 +457,8 @@ export default function Game() {
   const shownIndex = Math.max(0, shownCars.indexOf(introCars[car]));
   // (a pick that is not on show, say a car that has left the garage, moves to one that is)
   useEffect(() => {
-    if (shownCars.length && !shownCars.includes(introCars[car])) setCar(introCars.indexOf(shownCars[0]));
-  }, [car, shownCars]);
+    if (!driving && shownCars.length && !shownCars.includes(introCars[car])) setCar(introCars.indexOf(shownCars[0]));
+  }, [car, driving, shownCars]);
   // one-time: restore purse / garage / last spot from localStorage into the intro
   const progressBoot = useRef(false);
   if (!progressBoot.current) {
@@ -496,6 +495,7 @@ export default function Game() {
         heading,
       });
       setPurse(save.money);
+      setMenuHealthRatio(savedHealthRatio(save));
       setGarageIds(save.garage ?? [save.carId]);
       if (nextPlace) cityHopRef.current = true;
       carryRef.current = {
@@ -569,6 +569,10 @@ export default function Game() {
 
   // Recreate the engine only when the city changes. Car swaps reuse the live map.
   useEffect(() => {
+    if (!arriveRef.current) {
+      setLoadRound((round) => round + 1);
+      setTravelLoad(null);
+    }
     setStatus(t('loading.city'));
     setApproaching(false);
     setBooted(false);
@@ -577,6 +581,7 @@ export default function Game() {
     setIntroIn(false);
     let game: GameEngine | undefined;
     let clockAt = 0;
+    let hudMoney: number | undefined;
     let riseTimer = 0;
     let introTimer = 0;
     // the town / village under the car, for the HUD (the chosen city until it answers)
@@ -630,9 +635,13 @@ export default function Game() {
             }
             if (clockRef.current) clockRef.current.textContent = localClock(at, timeZone);
           }
-          // not before the run's purse is in: a booting engine reports 0 coins
-          if (drivingRef.current && rosterRef.current && game?.runStarted) {
-            syncRoster(rosterRef.current, rosterStoreRef.current, drivers);
+          if (drivingRef.current && game?.runStarted) {
+            const money = Math.floor(game.playerMoney);
+            if (money !== hudMoney) {
+              hudMoney = money;
+              setPurse(money);
+            }
+            if (rosterRef.current) syncRoster(rosterRef.current, rosterStoreRef.current, drivers);
           }
         },
         (text, toast) => {
@@ -681,10 +690,9 @@ export default function Game() {
         // Same calm intro for reload and a fresh city — only a bought ticket auto-drives in.
         if (arriveRef.current) {
           arriveRef.current = false;
-          setDriving(true);
-          // ticket / arrive: sit in chase cam, no intro fly-in
-          live.setDriving(true, false);
+          setDriving(live.setDriving(true, false));
           setApproaching(live.approaching);
+          setTravelLoad('arrived');
         }
       };
       game.travel.onOffer = (offer) => setTravelOffer(offer);
@@ -756,8 +764,9 @@ export default function Game() {
   }, [place]);
 
   useEffect(() => {
-    engine.current?.setCar(selectedCar);
-  }, [selectedCar]);
+    // On the road the engine can drive a vehicle that isn't in the garage yet.
+    if (!driving) engine.current?.setCar(selectedCar);
+  }, [driving, selectedCar]);
 
   // City search
   useEffect(() => {
@@ -808,8 +817,8 @@ export default function Game() {
     });
   }, []);
   useEffect(() => {
-    engine.current?.setPaused((settingsOpen || exitConfirm || Boolean(eventOffer) || Boolean(eventResult) || Boolean(bountyOffer) || Boolean(rideOffer) || fuelOut || Boolean(travelOffer) || Boolean(serviceOffer) || Boolean(dealerOffer) || towAsk || keysOpen || Boolean(bankOffer) || Boolean(transfer) || storyOpen) && driving);
-  }, [settingsOpen, exitConfirm, eventOffer, eventResult, bountyOffer, rideOffer, fuelOut, travelOffer, serviceOffer, dealerOffer, towAsk, keysOpen, bankOffer, transfer, storyOpen, driving]);
+    engine.current?.setPaused((settingsOpen || exitConfirm || Boolean(eventOffer) || Boolean(eventResult) || Boolean(bountyOffer) || Boolean(rideOffer) || fuelOut || Boolean(travelOffer) || Boolean(serviceOffer) || Boolean(dealerOffer) || towAsk || keysOpen || Boolean(bankOffer) || Boolean(transfer) || storyOpen || travelLoad === 'pending') && driving);
+  }, [settingsOpen, exitConfirm, eventOffer, eventResult, bountyOffer, rideOffer, fuelOut, travelOffer, serviceOffer, dealerOffer, towAsk, keysOpen, bankOffer, transfer, storyOpen, travelLoad, driving]);
   useEffect(() => {
     drivingRef.current = driving;
     if (!driving) {
@@ -826,18 +835,20 @@ export default function Game() {
           id: 'player',
           name: shownName,
           color: '',
-          hp: selectedCar.maxHp * (carryRef.current?.hpRatio ?? 1),
+          hp: selectedCar.maxHp * menuHealthRatio,
           maxHp: selectedCar.maxHp,
           money: purse,
           wins: 0,
+          distance: null,
         }]);
       } else {
         engine.current?.joinNetwork(shownName);
       }
     }
-  }, [driving, playerName, defaultName, shownName, purse, selectedCar.maxHp]);
+  }, [driving, playerName, defaultName, shownName, purse, selectedCar.maxHp, menuHealthRatio]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (arriveRef.current) return;
       if (e.code === 'Escape') {
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
           (e.target as HTMLElement).blur();
@@ -857,7 +868,7 @@ export default function Game() {
             const { theme: _theme, ...rest } = next;
             localStorage.setItem(SETTINGS_STORE, JSON.stringify(rest));
           } catch { /* private mode */ }
-          const text = t('skin.switched', { name: t(`skin.${skin}` as MessageKey) });
+          const text = t('skin.switched', { name: t(`skin.${skin}`) });
           setStatusToast(text);
           if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
           toastTimerRef.current = setTimeout(() => { setStatusToast(''); toastTimerRef.current = null; }, 2500);
@@ -975,7 +986,7 @@ export default function Game() {
   useEffect(() => {
     if (!driving) return;
     const persist = () => {
-      if (wipingRef.current) return; // starting over: do not write the old run back
+      if (wipingRef.current || arriveRef.current) return;
       const game = engine.current;
       // null while the engine is still booting — keep the old save untouched
       const save = game?.snapshot({ name: place.name, country: place.country, coords: place.coords });
@@ -1069,7 +1080,8 @@ export default function Game() {
         </div>
       </div>
       {/* a new still each time the city loads again (a trip, a reload of the world) */}
-      <LoadingScreen key={loadRound} text={status || t('loading.city')} out={booted && brandRising} />
+      <LoadingScreen key={loadRound} text={status || t('loading.city')}
+        out={booted && brandRising && travelLoad !== 'pending'} travel={travelLoad != null} />
       {perfOn && <PerfOverlay mode={t('settings.stats')} perf={perf} bench={bench} onBench={runBench} />}
       {!driving && (
         <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>
@@ -1077,14 +1089,9 @@ export default function Game() {
           <div className="brand-stage-stack">
             <a ref={loadingLogo} className="brand stage-brand" href="/" aria-label="Omni Rider"
               onClick={(e) => { if (e.target instanceof Element && e.target.closest('.brand-icon')) e.preventDefault(); }}>
-              <span className="brand-icon" aria-hidden="true">
-                <svg ref={loadingWheel} viewBox="0 0 64 64" fill="none" focusable="false"
-                  onPointerDown={grabWheel} onPointerMove={turnWheel} onPointerUp={releaseWheel} onPointerCancel={releaseWheel}
-                  onDragStart={(e) => e.preventDefault()}>
-                  <path fillRule="evenodd" d="M6 28h9c7 0 9-6 17-6s10 6 17 6h9v8h-9c-8 0-13 5-13 13v9h-8v-9c0-8-5-13-13-13H6ZM32 26a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z" fill="currentColor" />
-                  <circle cx="32" cy="32" r="27" stroke="currentColor" strokeWidth="6.5" />
-                </svg>
-              </span> omni rider
+              <BrandWheel ref={loadingWheel}
+                onPointerDown={grabWheel} onPointerMove={turnWheel} onPointerUp={releaseWheel} onPointerCancel={releaseWheel}
+                onDragStart={(e) => e.preventDefault()} /> omni rider
             </a>
             <div className="brand-stage-slot" aria-live="polite">
               <div className={`boot-preload${booted ? ' is-out' : ''}`}>
@@ -1198,7 +1205,11 @@ export default function Game() {
           <span className="local-clock" ref={clockRef} />
         </div>
       )}
-      <div className="roster-hud" ref={rosterRef} aria-label={t('hud.racers')} />
+      <div className={`roster-hud${!driving && !introIn ? ' is-hidden' : ''}`} ref={rosterRef} aria-label={t('hud.racers')} />
+      <div className={`wallet-hud${!driving && !introIn ? ' is-hidden' : ''}`}
+        role="group" aria-label={t('roster.coins', { n: formatNumber(purse) })}>
+        <span aria-hidden="true"><Price value={purse} /></span>
+      </div>
 
       {driving && !approaching ? (
         <>
@@ -1327,9 +1338,13 @@ export default function Game() {
             if (!carry) return;
             cityHopRef.current = true;
             carryRef.current = carry;
+            setPurse(carry.money);
+            setMenuHealthRatio(carry.hpRatio);
             arriveRef.current = true;
+            setLoadRound((round) => round + 1);
+            setTravelLoad('pending');
+            setStatus(t('loading.city'));
             setTravelOffer(null);
-            setDriving(false);
             setApproaching(false);
             setSearch(city.name);
             // land at the airport (or port) nearest to the chosen place

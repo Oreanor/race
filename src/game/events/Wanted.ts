@@ -1,4 +1,4 @@
-import { cars as carsConfig, type City } from '@/config/vehicle.config';
+import { cars as carsConfig, vehicleName, type City } from '@/config/vehicle.config';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
 import { formatNumber, t } from '@/i18n';
 import { BOUNTY_RANGE_KM, loadBounty, makeBounty, saveBounty, type Bounty } from '../Bounty.ts';
@@ -136,10 +136,11 @@ export class Wanted {
   }
 
   private offerOf(bounty: Bounty): BountyOffer {
+    const car = carsConfig.find(entry => entry.id === bounty.car);
     const target = bounty.spot ?? bounty.place.coords;
     return {
       name: bounty.name,
-      car: carsConfig.find((car) => car.id === bounty.car)?.name ?? '',
+      car: car ? vehicleName(car) : '',
       place: bounty.place.name,
       country: bounty.place.country,
       km: Math.max(1, Math.round(kilometres(this.host.vehicle.position, target))),

@@ -1,10 +1,10 @@
 import { MARKER_PIN_METERS, nameIndicator } from './hud/indicators.ts';
-import { isLowRoadCar, isWheeledCar, vehicleMaxHp, type Car } from '@/config/vehicle.config';
+import { isLowRoadCar, isWheeledCar, vehicleMaxHp, vehicleName, type Car } from '@/config/vehicle.config';
 import { VehicleController, bumpDamage, vehicleImpact, resolveVehicleCollision, offsetPosition, type Position } from './VehicleController.ts';
 import { shoveFromHit, stepShove, type Shove } from './carShove.ts';
 import { PLAYER_MARKER_COLOR } from './net/NetPlayers.ts';
 import { HealthMeters, meterAnchor, type Meter } from './hud/HealthMeters.ts';
-import { type TrafficBot } from './TrafficBots.ts';
+import { isHeistPursuer, ROAD_HUNTER_RANGE, type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
 import { metersBetween } from './meters.ts';
 import { DINO_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout } from './mech/MechSpec.ts';
@@ -14,8 +14,13 @@ import { BATTLE_PAINT } from './events/Battle.ts';
 import { LIZARD_ID } from './Spider.ts';
 import { Wanted } from './events/Wanted.ts';
 import type { HudParticipant } from './offers.ts';
-import { AMBULANCE_ID, FIRE_TRUCK_ID, isEmergencyResponse, MISSION_COLORS, POLICE_IDS, TRAFFIC_MARKER_COLORS, WRECK_COSTS } from './tuning.ts';
+import { AMBULANCE_ID, FIRE_TRUCK_ID, isEmergencyResponse, MISSION_COLORS, POLICE_IDS, PURSUIT_ESCAPE_M, TRAFFIC_MARKER_COLORS, WRECK_COSTS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
+
+function driverLabel({ id, driver, car }: { id: string; driver: string; car: Car }) {
+  if (id.startsWith('police-')) return t('heist.police');
+  return driver === car.name ? vehicleName(car) : driver;
+}
 
 /** What this part reads and drives in the game. */
 export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'fighterAirborne' | 'resetFighterNow' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
@@ -44,6 +49,7 @@ export class Combat {
 
   /** each hunting bot's gun: bursts while it has us in front of it */
   hunterGuns = new Map<string, { burstUntil: number; nextBurst: number; nextShot: number; nextRocket: number }>();
+  private playerThreats = new Map<string, number>();
 
   /** Shared traffic and test cars: targets beside the missions', every frame. */
   syncExtraTargets(dt: number, now: number) {
@@ -80,14 +86,14 @@ export class Combat {
       this.game.ground.wheelTargets.ready = false;
     }
     // movers vs movers + movers vs parked — never parked×parked (O(n²) waste on kerb props)
-    type Body = { id: string; controller: VehicleController; car: Car };
+    type Body = { id: string; controller: VehicleController; car: Car; ram?: TrafficBot['ram'] };
     const haulId = this.game.hauler.haul?.id;
     const movers: Body[] = [
       { id: 'player', controller: this.game.vehicle, car: this.game.car },
       ...this.game.sharedTraffic.drivenBodies(),
       ...this.game.trafficBots
         .filter(bot => !this.game.combatLayer || this.game.combatLayer.isTargetAlive(bot.id))
-        .map(bot => ({ id: bot.id, controller: bot.controller, car: bot.car })),
+        .map(({ id, controller, car, ram }) => ({ id, controller, car, ram })),
     ].filter(participant => participant.id !== haulId);
     const parked: Body[] = this.game.sharedTraffic.parkedBodies().filter(p => p.id !== haulId);
 
@@ -116,6 +122,11 @@ export class Combat {
       }
     }
 
+    const finishRam = (ram: Body['ram']) => {
+      if (!ram || ram.until <= now) return false;
+      ram.until = now;
+      return true;
+    };
     const pair = (a: Body, b: Body) => {
       // Road cars meet the dinosaur's feet in the rig, without pushing its body away first.
       if (a.id === 'player' && a.car.id === DINO_ID && isWheeledCar(b.car.id)) return;
@@ -158,6 +169,8 @@ export class Combat {
         this.game.crime.heist.caught = true;
       }
       const key = `${a.id}:${b.id}`;
+      const ramA = finishRam(a.ram);
+      const ramB = finishRam(b.ram);
       if (now - (this.vehicleContactTimes.get(key) ?? 0) < 280) return;
       this.vehicleContactTimes.set(key, now);
       // every knock that flashes a car red takes health off it: the slower side takes
@@ -165,10 +178,8 @@ export class Combat {
       const impact = vehicleImpact(a.controller, b.controller);
       if (impact < 1.5) return;
       if (a.id === 'player' || b.id === 'player') this.game.audio.crash(impact / 40);
-      const hunting = (id: string) => this.findBot(id)?.mood === 'hunt';
-      const ramming = (id: string) => impact > 6 && hunting(id);
-      const hurt = (victim: Body, attacker: Body, slower: boolean) => {
-        const rammed = ramming(attacker.id);
+      const hurt = (victim: Body, attacker: Body, slower: boolean, ram: boolean) => {
+        const rammed = impact > 6 && (ram || isHeistPursuer(attacker.id));
         if (!slower && !rammed) return;
         const amount = rammed ? Math.max(bumpDamage(impact), Math.min(55, 12 + impact * 2.2)) : bumpDamage(impact);
         if (victim.id === 'player') this.damagePlayer(amount, 180);
@@ -178,8 +189,8 @@ export class Combat {
           if (attacker.id === 'player') this.provoke(victim.id);
         }
       };
-      hurt(a, b, collision.slower === 'a' || collision.slower === 'both');
-      hurt(b, a, collision.slower === 'b' || collision.slower === 'both');
+      hurt(a, b, collision.slower === 'a' || collision.slower === 'both', ramB);
+      hurt(b, a, collision.slower === 'b' || collision.slower === 'both', ramA);
     };
 
     for (let i = 0; i < movers.length; i++) {
@@ -194,10 +205,15 @@ export class Combat {
   }
 
   hudParticipants(): HudParticipant[] {
+    const now = performance.now();
+    const distanceTo = (position: Position) => metersBetween(this.game.vehicle.position, position);
     const targetHealth = new Map((this.game.combatLayer?.targetHealth() ?? []).map(target => [target.id, target]));
     // (a dragon joins the roster once it is down on the ground, not while it comes out of its portal)
-    const combatants = [...targetHealth.values()].filter(target => target.team && target.hp > 0 && !target.arriving)
+    const combatants = [...targetHealth.values()].filter(target => (target.team || target.id === UFO_ID) && target.hp > 0 && !target.arriving)
       .sort((a, b) => Number(a.team === 'red') - Number(b.team === 'red'));
+    const specialIds = new Set(combatants.map(target => target.id));
+    const threatIds = this.game.sharedTraffic.hudThreatIds(now);
+    for (const [id, until] of this.playerThreats) if (now >= until) this.playerThreats.delete(id);
     return [
       {
         id: 'player',
@@ -207,37 +223,44 @@ export class Combat {
         maxHp: this.game.playerMaxHp,
         money: Math.floor(this.game.playerMoney),
         wins: this.wins.get('player') ?? 0,
+        distance: null,
       },
-      ...combatants.map(target => ({ id: target.id, name: target.driver, color: target.team === 'blue' ? BATTLE_PAINT.blue : BATTLE_PAINT.red,
-        hp: target.hp, maxHp: target.maxHp, money: NaN, wins: NaN })),
+      ...combatants.map(target => ({ id: target.id, name: driverLabel(target), color: target.team === 'blue' ? BATTLE_PAINT.blue : BATTLE_PAINT.red,
+        hp: target.hp, maxHp: target.maxHp, money: NaN, wins: NaN, distance: distanceTo(target.position), hostile: target.team !== 'blue' })),
       // other players: their health as they report it; money and wins are their own business
-      ...this.game.players.others().map((p) => ({
-        id: `net:${p.id}`,
-        name: p.name,
-        color: PLAYER_MARKER_COLOR,
-        hp: p.hp,
-        maxHp: vehicleMaxHp(p.car),
-        money: Number.NaN,
-        wins: Number.NaN,
-      })),
+      ...this.game.players.others().map((p) => {
+        const distance = distanceTo(p.position);
+        const hostile = p.hp > 0 && distance <= PURSUIT_ESCAPE_M && this.playerThreats.has(p.id);
+        return {
+          id: `net:${p.id}`, name: p.name, color: PLAYER_MARKER_COLOR, hp: p.hp,
+          maxHp: vehicleMaxHp(p.car), money: NaN, wins: NaN, distance, hostile,
+        };
+      }),
       ...this.game.trafficBots
         .flatMap((bot, index) => {
           const target = targetHealth.get(bot.id);
           const dead = Boolean(target && target.hp <= 0);
           const police = bot.id.startsWith('police-');
-          if (police ? bot.mood !== 'hunt' || dead
-            : isEmergencyResponse(bot.id) || POLICE_IDS.has(bot.car.id) || bot.car.id === FIRE_TRUCK_ID
-              || bot.car.id === AMBULANCE_ID || bot.id === 'wanted' || this.game.isPropBot(bot.id)) return [];
+          const hostile = bot.mood === 'hunt' && !dead;
+          if (specialIds.has(bot.id) || this.game.isPropBot(bot.id)) return [];
+          if (!hostile && (police || isEmergencyResponse(bot.id) || POLICE_IDS.has(bot.car.id)
+            || bot.car.id === FIRE_TRUCK_ID || bot.car.id === AMBULANCE_ID || bot.id === 'wanted')) return [];
           return [{
             id: bot.id,
-            name: police ? t('heist.police') : bot.driver,
+            name: driverLabel(bot),
             color: police ? MISSION_COLORS.bounty.main : dead ? '#8b9198' : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length],
             hp: target?.hp ?? bot.car.maxHp,
             maxHp: target?.maxHp ?? bot.car.maxHp,
             money: police ? NaN : bot.money,
             wins: police ? NaN : this.wins.get(bot.id) ?? 0,
+            distance: distanceTo(bot.position),
+            hostile,
           }];
         }),
+      ...(threatIds.size ? this.game.combatLayer?.extraHealth() ?? [] : []).filter(target => threatIds.has(target.id)).map(target => ({
+        id: target.id, name: driverLabel(target), color: BATTLE_PAINT.red,
+        hp: target.hp, maxHp: target.maxHp, money: NaN, wins: NaN, distance: distanceTo(target.position), hostile: true,
+      })),
     ];
   }
 
@@ -249,11 +272,12 @@ export class Combat {
    * Another player's bullet. Only while roaming (a mission is our own fight); at
    * zero we blow up, stop dead and come back with full health. True when it got us.
    */
-  hitByPlayer(name: string, damage: number): boolean {
+  hitByPlayer(name: string, damage: number, from?: string): boolean {
     if (!this.game.driving || this.game.mode !== 'roam' || this.game.wanted.fight || this.game.playerHp <= 0 || this.game.evadesProjectiles()) return false;
     this.game.playerHp = Math.max(0, this.game.playerHp - damage);
     this.game.combatLayer?.flashPlayer(160);
     const now = performance.now();
+    if (from) this.playerThreats.set(from, now + 8000);
     if (now - this.game.hitNoticeAt > 3000) { this.game.hitNoticeAt = now; this.game.say(t('pvp.hit', { name })); }
     if (this.game.playerHp > 0) return false;
     this.wreck();
@@ -304,7 +328,7 @@ export class Combat {
       const isJet = this.game.car.id === FIGHTER_ID;
       const ground = isJet || bot.id.startsWith('police-response-') ? this.game.map.groundAt(bot.position) : null;
       const reach = ground == null ? d : Math.hypot(d, this.game.altitude - ground);
-      if (reach > (arms ? MECH_ARM_RANGE : 70) || d < (arms ? 1 : 3)) continue;
+      if (reach > (arms ? MECH_ARM_RANGE : ROAD_HUNTER_RANGE) || d < (arms ? 8 : 15)) continue;
       if (!arms) {
         const toMe = Math.atan2((me[0] - bot.position[0]) * Math.cos(me[1] * Math.PI / 180), me[1] - bot.position[1]);
         const off = Math.abs(((toMe - bot.heading) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI);
@@ -465,19 +489,19 @@ export class Combat {
       const invasion = h.id === UFO_ID;
       // a dragon gets its bar once it is down out of its portal
       if (h.hp <= 0 || h.arriving || (!invasion && !h.team)) continue;
-      out.push({ id: h.id, name: h.driver, hp: h.hp, maxHp: h.maxHp, ...at(h.id, h.car.id, h.position, h.altitude, invasion) });
+      out.push({ id: h.id, name: driverLabel(h), hp: h.hp, maxHp: h.maxHp, ...at(h.id, h.car.id, h.position, h.altitude, invasion) });
     }
     this.game.trafficBots.forEach((bot, index) => {
       if (this.game.isPropBot(bot.id)) return;
       if (layer && !layer.isTargetAlive(bot.id)) return;
       const h = health.get(bot.id);
-      out.push({ id: bot.id, name: bot.driver, hp: h?.hp ?? bot.car.maxHp, maxHp: h?.maxHp ?? bot.car.maxHp,
+      out.push({ id: bot.id, name: driverLabel(bot), hp: h?.hp ?? bot.car.maxHp, maxHp: h?.maxHp ?? bot.car.maxHp,
         color: bot.id === 'wanted' ? MISSION_COLORS.bounty.main : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length],
         ...at(bot.id, bot.car.id, bot.position, h?.altitude) });
     });
     for (const e of layer?.extraHealth() ?? []) {
       if (e.id.includes(':k') && e.hp >= e.maxHp) continue; // a parked car shows no meter until it is hit
-      out.push({ id: e.id, name: e.driver, hp: e.hp, maxHp: e.maxHp,
+      out.push({ id: e.id, name: driverLabel(e), hp: e.hp, maxHp: e.maxHp,
         color: e.city ? e.color : undefined, ...at(e.id, e.car.id, e.position, e.altitude, e.id === UFO_ID) });
     }
     return out;
@@ -510,7 +534,7 @@ export class Combat {
       if (bot.id === 'wanted' || this.game.isPropBot(bot.id)) return;
       if (this.trafficMarkers.has(bot.id)) return;
       const marker = nameIndicator('traffic-indicator', TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length]);
-      marker.name.textContent = bot.driver;
+      marker.name.textContent = driverLabel(bot);
       markerLayer.appendChild(marker.element);
       this.trafficMarkers.set(bot.id, marker);
     });
@@ -532,7 +556,7 @@ export class Combat {
         dead ? '#8b9198' : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length],
       );
       marker.element.classList.toggle('is-dead', dead);
-      marker.name.textContent = bot.driver;
+      marker.name.textContent = driverLabel(bot);
       this.game.placeTargetIndicator(marker, bot.position, MARKER_PIN_METERS);
     });
   }

@@ -175,6 +175,26 @@ test('surface queries interpolate the rendered triangles and select each storey'
   assert.equal(surfaceHeight(surface, 10, 10.2), null, 'no imaginary widened pavement');
 });
 
+test('a crossing too close to a shared junction keeps a driveable approach', () => {
+  const plan = planRoadNetwork(new Map([
+    [1, line([[0, 50], [100, 50]])],
+    [2, line([[100, 50], [98.4, 49.8], [98.4, 62]], { bridge: false, level: 0 })],
+  ]), 200, 200, { ...flat, groundAt: flat.driveAt });
+  const upper = plan.get(1)!.decks[0];
+  const groundRoad = plan.get(2)!;
+  for (const deck of [upper, ...groundRoad.decks]) {
+    for (let i = 1; i < deck.h.length; i++) {
+      const grade = Math.abs(deck.h[i] - deck.h[i - 1]) / (deck.s[i] - deck.s[i - 1]);
+      assert.ok(grade <= ROAD_GRADE + 1e-6, `approach grade rose to ${grade}`);
+    }
+  }
+  assert.equal(groundRoad.decks.length, 0, 'the lower road stays on the ground');
+  assert.ok(Math.abs(upper.h.at(-1)! - 10) < 0.15, 'the deck returns to ground level at the junction');
+  const crossing = upper.pts.findIndex(([x, z]) => Math.abs(x - 98.4) < 1e-6 && Math.abs(z - 50) < 1e-6);
+  const clearance = upper.h[crossing] - 10;
+  assert.ok(clearance > 0.2 && clearance < 0.3, `the short approach can provide only ${clearance} m of clearance`);
+});
+
 test('a short connected loop cannot make the height solver diverge', () => {
   const ways = new Map([
     [1, line([[30, 30], [70, 30], [70, 70], [30, 70], [30, 30]])],

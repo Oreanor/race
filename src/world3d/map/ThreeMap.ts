@@ -14,6 +14,7 @@ import { LensFlare } from './LensFlare.ts';
 import { skyDirection } from '../astro.ts';
 import { PAINTED_SKINS, SKIN_DATA, type Skin, type SkinId } from '../buildings/skins.ts';
 import { eastNorth, metersBetween, METERS_PER_DEGREE } from '@/game/meters';
+import { wrapDegrees } from '@/game/cameraTransition';
 import { FIGHTER_ID } from '@/game/Fighter';
 import { walkerHitRay } from '@/game/WalkerHitbox';
 import { intersectUfo, UFO_ID, type UfoPose } from '@/game/events/Invasion';
@@ -92,6 +93,7 @@ export type ThreeMapOptions = {
   zoom: number;
   pitch: number;
   bearing: number;
+  starting?: boolean;
   maxPitch?: number;
   /** terrarium DEM url template */
   dem?: string | null;
@@ -167,6 +169,7 @@ export class ThreeMap {
   private container: HTMLElement;
   private canvas: HTMLCanvasElement;
   private markerLayer: HTMLDivElement;
+  private spawnMarkerLayer: HTMLDivElement;
   private flare: LensFlare;
   private markers = new Set<ThreeMarker>();
   private scene = new THREE.Scene();
@@ -231,8 +234,11 @@ export class ThreeMap {
   private readonly headUp = new THREE.Vector3();
   /** player car (lng/lat, altitude m) for the see-through buildings in front of it */
   private focusCar: { at: [number, number]; altitude: number; heading: number; pitch: number; lamps?: FocusLamps } | null = null;
-  /** first-frame shader compile so the opening lap does not hitch on program link */
-  private programsWarmed = false;
+  private starting: boolean;
+  private lastStartupFrame = -Infinity;
+  private startupPreparation: Generator<void, void> | null = null;
+  private startupWarmPrograms: { isReady: () => boolean }[] = [];
+  private startupWarmVariants = new WeakMap<THREE.Material | THREE.Material[], Set<number>>();
   private gpuWarmQueue: THREE.Mesh[] = [];
   /** when / at what length the warm queue was last put in order (see warmGpu) */
   private gpuWarmSortedAt = 0;
@@ -240,6 +246,8 @@ export class ThreeMap {
   private gpuWarmLayers = new WeakMap<THREE.Mesh, number>();
   private gpuWarmScene = new THREE.Scene();
   private gpuWarmTarget: THREE.WebGLRenderTarget | null = null;
+  private readonly gpuWarmViewport = new THREE.Vector4();
+  private readonly gpuWarmScissor = new THREE.Vector4();
   /** tone mapping, bloom and a vignette over the finished frame */
   private postFx = new PostFx();
   /** the colour grade of the moment (time of day), see applyGrade */
@@ -262,6 +270,7 @@ export class ThreeMap {
   loaded = false;
 
   constructor(options: ThreeMapOptions) {
+    this.starting = options.starting ?? false;
     this.container = options.container;
     this.maxPitch = options.maxPitch ?? 85;
     this.canvas = document.createElement('canvas');
@@ -280,6 +289,9 @@ export class ThreeMap {
     this.markerLayer.className = 'map-marker-layer';
     this.markerLayer.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2';
     this.container.appendChild(this.markerLayer);
+    this.spawnMarkerLayer = this.markerLayer.cloneNode(false) as HTMLDivElement;
+    this.spawnMarkerLayer.className = 'map-spawn-layer';
+    this.container.appendChild(this.spawnMarkerLayer);
     this.flare = new LensFlare(this.container, this.markerLayer);
 
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
@@ -416,9 +428,9 @@ export class ThreeMap {
     return this.world.groundAt(lng, lat, atAltitude === undefined ? this.focusCar?.altitude : atAltitude ?? undefined);
   }
   /** Riding a bridge deck (for water exemptions), not the road under it. */
-  isDeckAt(p: LngLatLike, altitude: number) {
+  isDeckAt(p: LngLatLike, altitude: number, waterContact = false) {
     const [lng, lat] = toLngLat(p);
-    return this.world.isDeckAt(lng, lat, altitude);
+    return this.world.isDeckAt(lng, lat, altitude, waterContact);
   }
   waterLevelAt(p: LngLatLike) {
     if (!this.relief) return null;
@@ -492,6 +504,63 @@ export class ThreeMap {
 
   /** Boot: isotropic ring + faster uploads while the canvas is still hidden / settled. */
   beginStreamBurst() { this.streamBurst = true; this.streamCalm = false; }
+  finishStartup() {
+    this.starting = false;
+    this.startupPreparation = null;
+    this.startupWarmPrograms = [];
+    this.triggerRepaint();
+  }
+
+  /** Submit shader links, then poll on subsequent frames instead of blocking the first draw. */
+  private linkPrograms(scene: THREE.Object3D) {
+    const renderer = this.renderer;
+    if (!renderer.extensions.has('KHR_parallel_shader_compile')) return [];
+    try {
+      const materials = renderer.compile(scene, this.sceneCamera);
+      return [...materials].flatMap(material => {
+        const { currentProgram } = renderer.properties.get(material) as { currentProgram?: { isReady: () => boolean } };
+        return currentProgram ? [currentProgram] : [];
+      });
+    } catch (error) {
+      console.warn('Could not prepare map shaders before drawing', error);
+      return [];
+    }
+  }
+
+  startupProgramsReady() {
+    this.startupPreparation ??= this.prepareStartupPrograms();
+    return this.startupPreparation.next().done === true;
+  }
+
+  private *prepareStartupPrograms() {
+    const renderer = this.renderer;
+    const textures = new Set<THREE.Texture>();
+    const programs = new Set<{ isReady: () => boolean }>();
+    try {
+      for (const material of renderer.compile(this.scene, this.sceneCamera)) {
+        const { currentProgram } = renderer.properties.get(material) as { currentProgram?: { isReady: () => boolean } };
+        if (currentProgram) programs.add(currentProgram);
+        const values = material instanceof THREE.ShaderMaterial
+          ? Object.values(material.uniforms).map(uniform => uniform.value)
+          : Object.values(material);
+        for (const value of values) {
+          if (value instanceof THREE.Texture && value.image && !value.isRenderTargetTexture) textures.add(value);
+        }
+      }
+    } catch (error) {
+      console.warn('Could not prepare the first map frame', error);
+      return;
+    }
+    yield;
+    // Linking does not upload textures. Spread the transfers over loader frames.
+    for (const texture of textures) {
+      const state = renderer.properties.get(texture) as { __version?: number };
+      if (state.__version === texture.version) continue;
+      renderer.initTexture(texture);
+      yield;
+    }
+    while ([...programs].some(program => !program.isReady())) yield;
+  }
   /** Leave burst streaming once the chase cam has settled. */
   endStreamBurst() { this.streamBurst = false; }
   /** Camera blends (intro fly-in, M open/close): starve uploads so the lerp doesn't hitch. */
@@ -566,7 +635,7 @@ export class ThreeMap {
     if (options.center) s.center = toLngLat(options.center);
     if (options.zoom != null) s.zoom = options.zoom;
     if (options.pitch != null) s.pitch = Math.min(this.maxPitch, Math.max(0, options.pitch));
-    if (options.bearing != null) s.bearing = ((options.bearing + 540) % 360) - 180;
+    if (options.bearing != null) s.bearing = wrapDegrees(options.bearing);
     if (options.elevation != null) s.elevation = options.elevation;
     this.emit('move', {});
     this.triggerRepaint();
@@ -1084,7 +1153,13 @@ export class ThreeMap {
   }
 
   // ---- markers ------------------------------------------------------------
-  /** @internal */ addMarker(marker: ThreeMarker) { this.markers.add(marker); this.markerLayer.appendChild(marker.getElement()); this.placeMarker(marker); }
+  /** @internal */ addMarker(marker: ThreeMarker) {
+    this.markers.add(marker);
+    const element = marker.getElement();
+    const layer = element.classList.contains('spawn-marker') ? this.spawnMarkerLayer : this.markerLayer;
+    layer.appendChild(element);
+    this.placeMarker(marker);
+  }
   /** @internal */ removeMarker(marker: ThreeMarker) { this.markers.delete(marker); marker.getElement().remove(); }
   /** @internal */ placeMarker(marker: ThreeMarker) {
     const el = marker.getElement();
@@ -1201,6 +1276,8 @@ export class ThreeMap {
       this.gpuWarmSubmitted = [];
     }
     if (this.streamingCalm() || !this.gpuWarmQueue.length) return;
+    if (!this.startupWarmPrograms.every(program => program.isReady())) return;
+    this.startupWarmPrograms = [];
     // A mesh is hidden until it is warmed, so the order is what the player sees first: the
     // ground, water and roads (negative render order) before buildings and plants, and the
     // tiles nearest the car (or where it is being taken) before far ones. First come first
@@ -1226,12 +1303,24 @@ export class ThreeMap {
       this.gpuWarmSortedAt = nowWarm;
     }
     const target = renderer.getRenderTarget();
-    this.gpuWarmTarget ??= new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+    const warmCanvas = this.starting && target === null;
+    const scissorTest = warmCanvas && renderer.getScissorTest();
+    if (warmCanvas) {
+      // Three.js uses a linear shader variant for render targets and an sRGB
+      // variant for the canvas. Warm the latter while the loader covers it.
+      renderer.getViewport(this.gpuWarmViewport);
+      renderer.getScissor(this.gpuWarmScissor);
+      renderer.setViewport(0, 0, 1, 1);
+      renderer.setScissor(0, 0, 1, 1);
+      renderer.setScissorTest(true);
+    } else {
+      this.gpuWarmTarget ??= new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+    }
     // driving: several small uploads a frame (one a frame left a 10 000 mesh backlog)
-    const deadline = performance.now() + (this.streamBurst ? 5 : 2.5);
-    let remaining = this.streamBurst ? 6 : 8;
+    const deadline = performance.now() + (this.starting ? 2 : this.streamBurst ? 5 : 2.5);
+    let remaining = this.starting ? 2 : this.streamBurst ? 6 : 8;
     try {
-      renderer.setRenderTarget(this.gpuWarmTarget);
+      if (!warmCanvas) renderer.setRenderTarget(this.gpuWarmTarget);
       while (remaining-- > 0 && this.gpuWarmQueue.length && performance.now() < deadline) {
         const source = this.gpuWarmQueue.shift()!;
         this.gpuWarmSortedLength--;
@@ -1250,6 +1339,20 @@ export class ThreeMap {
         proxy.matrixAutoUpdate = false;
         proxy.matrix.copy(source.matrixWorld);
         proxy.onBeforeRender = source.onBeforeRender;
+        if (this.starting) {
+          const variant = source instanceof THREE.InstancedMesh ? (source.instanceColor ? 2 : 1) : 0;
+          let known = this.startupWarmVariants.get(source.material);
+          if (!known) this.startupWarmVariants.set(source.material, known = new Set());
+          if (!known.has(variant)) {
+            known.add(variant);
+            this.startupWarmPrograms = this.linkPrograms(proxy);
+            if (!this.startupWarmPrograms.every(program => program.isReady())) {
+              this.gpuWarmQueue.unshift(source);
+              this.gpuWarmSortedLength++;
+              break;
+            }
+          }
+        }
         const { start, count } = geometry.drawRange;
         this.gpuWarmScene.add(proxy);
         try {
@@ -1268,10 +1371,19 @@ export class ThreeMap {
         }
       }
     } finally {
-      renderer.setRenderTarget(target);
+      if (warmCanvas) {
+        renderer.setViewport(this.gpuWarmViewport);
+        renderer.setScissor(this.gpuWarmScissor);
+        renderer.setScissorTest(scissorTest);
+      } else {
+        renderer.setRenderTarget(target);
+      }
     }
-    this.gpuWarmFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    gl.flush(); // poll completion on a later frame, never block with finish/readPixels
+    if (this.gpuWarmSubmitted.length) {
+      this.gpuWarmFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (this.gpuWarmFence) gl.flush(); // poll completion on a later frame
+      else this.gpuWarmSubmitted = [];
+    }
   }
 
   private streamingCalm() {
@@ -1283,6 +1395,10 @@ export class ThreeMap {
   private render() {
     if (this.removed || document.hidden) return;
     const cpuStart = performance.now();
+    if (this.starting) {
+      if (cpuStart - this.lastStartupFrame < 32) return;
+      this.lastStartupFrame = cpuStart;
+    }
     this.rebase();
     const cam = this.camera;
     cam.update();
@@ -1293,7 +1409,7 @@ export class ThreeMap {
     // top-down map: stream the whole screen rectangle so corners don't go black
     // (circular load/unload drops tiles while they are still on screen)
     const above = Math.max(0, cam.cameraAltitude() - cam.state.elevation);
-    const mapView = this.screenStream || (cam.state.pitch < 25 && above > 900);
+    const mapView = !this.starting && (this.screenStream || (cam.state.pitch < 25 && above > 900));
     const screen = mapView ? this.screenGroundBounds() : null;
     const focus = this.focusCar;
     const inFlightView = !mapView && this.flightView > 0.03 && focus;
@@ -1310,7 +1426,19 @@ export class ThreeMap {
       this.focusCar?.at,
       this.streamDestination ?? this.flightStream ?? undefined,
       flightDetail,
+      this.starting,
     );
+    if (this.starting) {
+      // The DOM loader covers the canvas. Stream and upload assets without drawing
+      // vehicles, the city, or post-processing at screen resolution.
+      const clip = this.clipScratch.copy(cam.mainMatrix).multiply(this.sceneToMercator);
+      const side = clip.determinant() > 0 ? THREE.BackSide : THREE.FrontSide;
+      if (side !== this.side) { this.side = side; this.world.setMaterialSide(side); }
+      this.sceneCamera.projectionMatrix.copy(clip);
+      this.sceneCamera.projectionMatrixInverse.copy(clip).invert();
+      this.warmGpu();
+      return;
+    }
     // the M map draws on demand: while its tiles are still coming (fetching, building or
     // waiting to go up to the GPU) keep frames coming, or they trickle in a couple a second
     if (mapView && this.world.busy()) this.triggerRepaint();
@@ -1401,10 +1529,6 @@ export class ThreeMap {
       layer.scene!.matrixWorldNeedsUpdate = true;
     }
     this.renderer.autoClear = true;
-    if (!this.programsWarmed) {
-      this.programsWarmed = true;
-      try { this.renderer.compile(this.scene, this.sceneCamera); } catch { /* ignore */ }
-    }
     this.perfMonitor?.beginGpu();
     const layersEnd = performance.now();
     let warmEnd = layersEnd, drawEnd = layersEnd;
@@ -1694,5 +1818,6 @@ export class ThreeMap {
     this.renderer.dispose();
     this.canvas.remove();
     this.markerLayer.remove();
+    this.spawnMarkerLayer.remove();
   }
 }

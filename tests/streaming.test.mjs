@@ -4,6 +4,7 @@ import ts from 'typescript';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
+import { PbfWriter } from 'pbf';
 // Exercise the production streamer without WebGL or browser workers. Resolve
 // the same aliases as Next, and compile TS parameter properties for Node.
 registerHooks({ load(url, context, next) {
@@ -22,11 +23,16 @@ registerHooks({ load(url, context, next) {
   return next(specifier, context);
 } });
 const { WorldTiles, defaultWorldOptions } = await import('../src/world3d/map/WorldTiles.ts');
-const { mercatorX, mercatorY } = await import('../src/world3d/mercator.ts');
-const { buildRoadSurface } = await import('../src/world3d/tiles/roadSurface.ts');
+const { buildWorldTile } = await import('../src/world3d/tiles/worldTile.ts');
+const { RAIL_CONTACT_HEIGHT, RAIL_CATENARY_HEIGHT, RAIL_MAST_KIND } = await import('../src/world3d/tiles/roadStyle.ts');
+const { buildRoadSurface, surfaceHeight } = await import('../src/world3d/tiles/roadSurface.ts');
+const { createCloseTreeModels, createFarFloraModels, createFloraModels } = await import('../src/world3d/map/floraModels.ts');
+const { VegetationRenderer } = await import('../src/world3d/map/vegetation.ts');
+const { FLORA_MODELS } = await import('../src/world3d/tiles/flora.ts');
+const { mercatorX, mercatorY, lngFromMercator, latFromMercator, tileSpan } = await import('../src/world3d/mercator.ts');
 const { ThreeMap } = await import('../src/world3d/map/ThreeMap.ts');
 const { FlightResolution } = await import('../src/world3d/perf/FlightResolution.ts');
-const { tilesAround } = await import('../src/world3d/tiles/tilePlan.ts');
+const { tilesAround, STARTUP_TILE_RADIUS } = await import('../src/world3d/tiles/tilePlan.ts');
 const { offsetPosition, resolveVehicleCollision, VehicleController } = await import('../src/game/VehicleController.ts');
 const { DinoFootContacts } = await import('../src/game/mech/DinoFootContacts.ts');
 const { CityPatrol } = await import('../src/game/traffic/CityPatrol.ts');
@@ -38,6 +44,7 @@ const { readWalkerPose } = await import('../src/net/protocol.ts');
 const { interpolateWalker } = await import('../src/net/NetClient.ts');
 const { MapCamera, saucerCamera } = await import('../src/world3d/map/camera.ts');
 const { GameEngine } = await import('../src/game/GameEngine.ts');
+const { FuelTank } = await import('../src/game/Fuel.ts');
 const { GameAudio } = await import('../src/audio/GameAudio.ts');
 const { Nitro } = await import('../src/game/Nitro.ts');
 const { CameraRig } = await import('../src/game/CameraRig.ts');
@@ -48,13 +55,15 @@ const { Heist } = await import('../src/game/crime/Heist.ts');
 const { Race } = await import('../src/game/events/Race.ts');
 const { Missions } = await import('../src/game/events/Missions.ts');
 const { advanceLightning, InvasionFlight, UFO_BEAM_RADIUS, UFO_HP, UFO_RADIUS, intersectUfo } = await import('../src/game/events/Invasion.ts');
-const { MECH_JET_SWING } = await import('../src/game/tuning.ts');
+const { BATMOBILE_ID, MECH_JET_SWING } = await import('../src/game/tuning.ts');
 const { buildUfo, buildUfoShadow } = await import('../src/rendering/mech/Ufo.ts');
 const { Rockets } = await import('../src/rendering/mech/Rockets.ts');
 const { Fighter, FIGHTER_CEILING, FIGHTER_ID, FIGHTER_ROLL_AXIS, TAKEOFF_SPEED, fighterCameraPitch } = await import('../src/game/Fighter.ts');
 const { LIZARD_BODY_LENGTH, LIZARD_ID, LIZARD_SCALE, LIZARD_SPEED, Spider, SPIDER_ID } = await import('../src/game/Spider.ts');
 const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_MOTION, saucerHullClearance, saucerSpawnAltitude } = await import('../src/game/Saucer.ts');
-const { cars, dealershipCars, ownedVehicles } = await import('../src/config/vehicle.config.ts');
+const { cars, dealershipCars, ownedVehicles, vehicleName } = await import('../src/config/vehicle.config.ts');
+const { getLang, setLang } = await import('../src/i18n/index.ts');
+const { UnitNames } = await import('../src/game/events/unitNames.ts');
 const { mountTimeMachineJets, updateTimeMachineJets } = await import('../src/rendering/vehicleLayer/timeMachineJets.ts');
 const { Hauler, canCable } = await import('../src/game/Hauler.ts');
 const { Battle, battlePlan, BATTLE_UNITS } = await import('../src/game/events/Battle.ts');
@@ -67,7 +76,7 @@ const { placeIndicator } = await import('../src/game/hud/indicators.ts');
 const { createFireCallState, startFireCall, updateFireCall } = await import('../src/game/missions/fireCall.ts');
 const { PreparedTransfer } = await import('../src/game/PreparedTransfer.ts');
 const { missionAreas } = await import('../src/game/missionPopulation.ts');
-const { cameraTransition } = await import('../src/game/cameraTransition.ts');
+const { cameraTransition, wrapDegrees } = await import('../src/game/cameraTransition.ts');
 const { raceCourse, RaceProgress } = await import('../src/game/RaceCourse.ts');
 const { Combat } = await import('../src/game/Combat.ts');
 const { MissionBotDriver } = await import('../src/game/traffic/MissionBots.ts');
@@ -420,41 +429,103 @@ test('a traffic follower dispatches shared responders that observers can hear an
   assert.deepEqual(observer.update(1 / 60, performance.now()), []);
 });
 
-test('the roster shows active local police pursuits without listing other emergency vehicles', () => {
+test('the roster shows live distances for rivals, police and other players', () => {
+  const origin = [0, 0];
   const trafficBots = [
     ['fire-response-1', '18', 'explore'], ['medical-response-2', '20', 'explore'],
     ['police-response-3', '09', 'hunt'], ['police-1', '16', 'hunt'],
     ['police-response-4', '09', 'hunt'], ['idle-patrol', '09', 'explore'],
     ['racer-1', '15', 'race'],
-  ].map(([id, carId, mood]) => ({ id, car: cars.find(car => car.id === carId), mood, money: 50 }));
+  ].map(([id, carId, mood], i) => ({ id, car: cars.find(car => car.id === carId), mood, money: 50,
+    position: offsetPosition(origin, (i + 1) * 100, 0) }));
+  const vehicle = { position: origin };
   const combat = new Combat({
-    trafficBots, isPropBot: () => false, playerHp: 1200, playerMaxHp: 1200, playerMoney: 50,
-    players: { others: () => [] },
+    vehicle, trafficBots, isPropBot: () => false, playerHp: 1200, playerMaxHp: 1200, playerMoney: 50,
+    players: { others: () => [{ id: 'p2', name: 'Rival', car: '15', hp: 100, position: offsetPosition(origin, 30, 0) }] },
+    sharedTraffic: { hudThreatIds: () => new Set() },
     combatLayer: { targetHealth: () => [
       { id: 'police-response-3', hp: 700, maxHp: 1200 },
       { id: 'police-response-4', hp: 0, maxHp: 1200 },
-    ] },
+    ], extraHealth: () => [] },
   });
   const drivers = combat.hudParticipants();
-  assert.deepEqual(drivers.map(driver => driver.id), ['player', 'police-response-3', 'police-1', 'racer-1']);
-  assert.equal(drivers[1].hp, 700);
-  assert.ok(Number.isNaN(drivers[1].money));
-  assert.equal(drivers[3].money, 50);
+  assert.deepEqual(drivers.map(driver => [driver.id, driver.distance == null ? null : Math.round(driver.distance)]),
+    [['player', null], ['net:p2', 30], ['police-response-3', 300], ['police-1', 400], ['racer-1', 700]]);
+  assert.equal(drivers[2].hp, 700);
+  assert.ok(drivers[2].hostile && Number.isNaN(drivers[2].money));
+  assert.equal(drivers[4].money, 50);
+  vehicle.position = offsetPosition(origin, 100, 0);
+  assert.equal(Math.round(combat.hudParticipants().find(driver => driver.id === 'police-1').distance), 300);
 });
 
 test('Battle roster lists living blue and red units with their current health', () => {
+  const car = cars.find(entry => entry.id === MECH_ID);
   const combat = new Combat({
-    trafficBots: [], players: { others: () => [] },
+    vehicle: { position: [0, 0] }, trafficBots: [], players: { others: () => [] },
+    sharedTraffic: { hudThreatIds: () => new Set() },
     combatLayer: { targetHealth: () => [
-      { id: 'red-1', team: 'red', hp: 300, maxHp: 1200 },
-      { id: 'blue-1', team: 'blue', hp: 700, maxHp: 1200 },
-      { id: 'red-2', team: 'red', hp: 0, maxHp: 1200 },
-    ] },
+      { id: 'red-1', car, driver: 'Mech 1', team: 'red', hp: 300, maxHp: 1200, position: offsetPosition([0, 0], 500, 0) },
+      { id: 'blue-1', car, driver: 'Mech 2', team: 'blue', hp: 700, maxHp: 1200, position: offsetPosition([0, 0], 350, 0) },
+      { id: 'red-2', car, driver: 'Mech 3', team: 'red', hp: 0, maxHp: 1200, position: offsetPosition([0, 0], 100, 0) },
+    ], extraHealth: () => [] },
   });
-  assert.deepEqual(combat.hudParticipants().slice(1).map(driver => [driver.id, driver.hp]), [['blue-1', 700], ['red-1', 300]]);
+  assert.deepEqual(combat.hudParticipants().slice(1).map(driver => [driver.id, driver.hp, Math.round(driver.distance), driver.hostile]),
+    [['blue-1', 700, 350, false], ['red-1', 300, 500, true]]);
 });
 
-test('buses skip the Arena, the robomonsters won have no missions, and the story is for the military', () => {
+test('changing language updates vehicle names and keeps numbered mission units stable', () => {
+  const savedDocument = globalThis.document, savedLang = getLang();
+  const spider = cars.find(car => car.id === SPIDER_ID), beetle = cars.find(car => car.id === '15');
+  const names = new UnitNames(), position = [0, 0];
+  const bots = [
+    { id: 'me:t1', driver: spider.name, car: spider, hp: 100, maxHp: 1200, position },
+    { id: 'me:t2', driver: 'Rival', car: spider, hp: 100, maxHp: 1200, position },
+  ];
+  const combat = new Combat({ vehicle: { position }, trafficBots: [], players: { others: () => [] },
+    sharedTraffic: { hudThreatIds: () => new Set(bots.map(bot => bot.id)) },
+    combatLayer: { targetHealth: () => [], extraHealth: () => bots } });
+  globalThis.document = { documentElement: { lang: savedLang } };
+  try {
+    setLang('en');
+    assert.equal(names.name('a', spider.id), 'Spider 1');
+    assert.equal(combat.hudParticipants()[1].name, 'Spider Walker');
+    setLang('ru');
+    assert.equal(vehicleName(spider), 'Шагающий паук');
+    assert.equal(vehicleName(beetle), 'VW Beetle');
+    assert.deepEqual(combat.hudParticipants().slice(1).map(driver => driver.name), ['Шагающий паук', 'Rival']);
+    assert.equal(names.name('a', spider.id), 'Паук 1');
+    assert.equal(names.name('b', spider.id), 'Паук 2');
+    setLang('pt');
+    assert.equal(vehicleName(spider), 'Aranha mecânica');
+    assert.equal(names.name('b', spider.id), 'Aranha 2');
+  } finally {
+    setLang(savedLang);
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('a hostile traffic lizard stays on the roster at 1.5 km and is removed past 2 km', () => {
+  const origin = [0, 0], vehicle = { position: offsetPosition(origin, 1500, 0) };
+  const traffic = new SharedTraffic({ vehicle, layer: () => null, myId: () => null });
+  const lizard = { id: 'me:t1', position: origin, car: cars.find(car => car.id === LIZARD_ID), driver: 'Lizard', mood: 'explore' };
+  traffic.spawnAt = Infinity;
+  traffic.driven = [{ bot: lizard, deadAt: 0, patrol: { hasThreatenedPlayer: true } }];
+  traffic.hold(lizard.id);
+  const combat = new Combat({
+    vehicle, trafficBots: [], players: { others: () => [] }, sharedTraffic: traffic,
+    combatLayer: { targetHealth: () => [], extraHealth: () => traffic.bots().map(bot => ({ ...bot, hp: 100, maxHp: 1200 })) },
+  });
+  traffic.drive(1 / 60, performance.now());
+  const threat = combat.hudParticipants().find(driver => driver.id === lizard.id);
+  assert.ok(threat.hostile);
+  assert.equal(Math.round(threat.distance), 1500);
+  vehicle.position = offsetPosition(origin, 2001, 0);
+  traffic.drive(1 / 60, performance.now());
+  assert.equal(combat.hudParticipants().some(driver => driver.id === lizard.id), false);
+});
+
+test('buses skip the Arena and the robomonsters won have no missions', () => {
   const game = { storyOpen: () => true, futureOpen: () => true, storyWins: 0,
     car: { id: '19' }, mode: 'roam', driving: true, eventOffer: 'arena',
     isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true,
@@ -475,7 +546,7 @@ test('buses skip the Arena, the robomonsters won have no missions, and the story
   assert.equal(declined, 3);
 });
 
-test('the fighter, the mech and both tanks take the story fight it is at; the fighter also the UFO', () => {
+test('the fighter, the mech, both tanks and the Batmobile take the current story fight', () => {
   const position = [-8.8, 40.15];
   const game = { storyOpen: () => true, futureOpen: () => true, storyWins: 0,
     car: cars.find(car => car.id === TANK_ID), mode: 'roam', driving: true, eventOffer: 'invasion',
@@ -484,7 +555,7 @@ test('the fighter, the mech and both tanks take the story fight it is at; the fi
   };
   const mission = new Missions(game);
   const available = cars.filter(car => mission.missionKinds(car.id).includes('invasion')).map(car => car.id);
-  assert.deepEqual(new Set(available), new Set([FIGHTER_ID, MECH_ID, TANK_ID, BATTLE_TANK_ID]));
+  assert.deepEqual(new Set(available), new Set([FIGHTER_ID, MECH_ID, TANK_ID, BATTLE_TANK_ID, BATMOBILE_ID]));
 
   mission.missions = [{ id: 'invasion-3', kind: 'invasion', label: 'Robomonsters 3', n: 3, position }];
   const launches = [];
@@ -503,6 +574,16 @@ test('the fighter, the mech and both tanks take the story fight it is at; the fi
   Object.assign(game, { map: { groundAt: () => 0 }, fighterAirborne: () => true, altitude: 145 });
   mission.acceptEvent();
   assert.deepEqual(launches[2], ['ufo-1', 'ufo']);
+
+  game.car = cars.find(car => car.id === BATMOBILE_ID);
+  game.eventOffer = 'future';
+  mission.missions = [{ id: 'future-1', kind: 'future', label: 'Visitors from the Future 1', n: 1, position }];
+  mission.acceptEvent();
+  assert.deepEqual(launches[3], ['future-1', 'future']);
+  game.storyWins = STORY.length - 1;
+  assert.deepEqual(mission.missionKinds(), ['race', 'arena', 'delivery', 'collect', 'future', 'dragon']);
+  game.futureOpen = game.storyOpen = () => false;
+  assert.deepEqual(mission.missionKinds(), ['race', 'arena', 'delivery', 'collect']);
 });
 
 test('walkers take hits above car height, including vertical rays and elevated wall walkers', () => {
@@ -747,6 +828,34 @@ test('dinosaur feet stay planted across a low roof gap until the body actually f
   assert.equal(rig.plantedFeet().length, 0);
 });
 
+test('a fast airborne car hits a 4–6 m building below the roof and clears it above', () => {
+  const origin = [0, 0];
+  for (const [thickness, kmh] of [[4, 120], [6, 300]]) {
+    const footprint = [[7, -8], [7 + thickness, -8], [7 + thickness, 8], [7, 8], [7, -8]];
+    const collisions = new BuildingCollisions();
+    collisions.update(origin, [{
+      rings: [footprint.map(([east, north]) => offsetPosition(origin, east, north))],
+      crest: 0,
+      roof: { eaves: 8, peak: 8, half: 0, ridgeA: null, ridgeB: null },
+    }]);
+    for (const altitude of [1, 10]) {
+      const vehicle = new VehicleController(origin, 90);
+      const ground = new Ground({ altitude, collisions, vehicle, car: cars.find(car => car.id === '15'),
+        modelPitch: 0, isMech: () => false });
+      ground.airborne = true;
+      vehicle.speed = kmh / 3.6;
+      for (let frame = 0; frame < 36; frame++) {
+        const from = [...vehicle.position];
+        vehicle.position = offsetPosition(from, vehicle.speed / 60, 0);
+        ground.resolveAirborneWall(from, 1);
+      }
+      const { east } = eastNorth(origin, vehicle.position);
+      if (altitude < 8) assert.ok(east > 3 && east < 7, `at ${kmh} km/h the car ended at ${east} m, wall starts at 7 m`);
+      else assert.ok(east > 7 + thickness, `at ${kmh} km/h the roof blocked a clear jump`);
+    }
+  }
+});
+
 test('a narrow depression beneath the dinosaur leaves its supported soles at street level', () => {
   const here = [-8.8, 40.15], vehicle = new VehicleController(here, 0);
   const surface = at => Math.abs(eastNorth(here, at).east) < 1 ? -5 : 0;
@@ -765,15 +874,16 @@ test('a narrow depression beneath the dinosaur leaves its supported soles at str
 test('graded shore pavement supports vehicles below the deck, and only the wet polygon counts as water', () => {
   const point = [0, 0];
   const west = offsetPosition(point, -2, 0)[0], east = offsetPosition(point, 2, 0)[0];
-  const south = offsetPosition(point, 0, -2)[1], north = offsetPosition(point, 0, 2)[1];
   const roadSurface = buildRoadSurface(Float32Array.from([
     0, 9, 0, 24, 9, 0, 0, 9, 24,
     0, 20, 0, 24, 20, 0, 0, 20, 24,
   ]), 9);
   const live = { tile: { z: 15 }, data: {
     corner: [mercatorX(0) - 8, mercatorY(0) + 8], dem: {}, roadSurface, bridges: new Float32Array(7),
-    ground: { heights: new Float32Array(4).fill(-3), driveHeights: new Float32Array(4), waterLevel: new Float32Array(4).fill(1) },
-    features: { water: [{ geometry: { type: 'Polygon', coordinates: [[[west, south], [0, south], [0, north], [west, north], [west, south]]] } }] },
+    ground: {
+      heights: new Float32Array(4).fill(-3), driveHeights: new Float32Array(4),
+      waterAreas: [{ box: [6, 6, 8, 10], rings: [[[6, 6], [8, 6], [8, 10], [6, 10]]], level: 1 }],
+    },
   } };
   const world = Object.assign(Object.create(WorldTiles.prototype), {
     options: { grid: 1 }, liveAt: () => live, featureBox: new WeakMap(),
@@ -1371,6 +1481,46 @@ test('a fire engine keeps spraying water and only extinguishes the window once t
   }
 });
 
+test('the worm loses its ground shadow while burrowed and regains it on the surface', (t) => {
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
+  }) }) };
+  let now = 1000, layer;
+  t.mock.method(performance, 'now', () => now);
+  try {
+    const here = [0, 0], position = offsetPosition(here, 0, 120);
+    const car = cars.find(car => car.id === MECH_ID), worm = cars.find(car => car.id === WORM_ID);
+    layer = vehicleLayer(car, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
+    layer.fuse();
+    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'paved', wetAt: () => false, triggerRepaint() {}, shadowSun: () => null,
+      world: { raycastBuildings: () => null } });
+    const sceneObjects = new Set(layer.scene.children);
+    const setWorm = (under, seq) => layer.setExtraTargets([{ id: 'enemy-worm', position, heading: 0, car: worm, driver: 'Worm',
+      city: { altitude: 0, pitch: 0, worm: { under, seq, peek: 0, peekSeq: 0 } } }]);
+    const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
+
+    setWorm(false, 0);
+    const shadow = layer.scene.children.find(object => !sceneObjects.has(object) && object.isMesh && object.renderOrder === 1);
+    assert.ok(shadow);
+    render();
+    now += 1000;
+    render();
+    assert.equal(shadow.visible, true);
+    setWorm(true, 1);
+    render();
+    assert.equal(shadow.visible, false);
+    setWorm(false, 2);
+    render();
+    assert.equal(shadow.visible, true);
+  } finally {
+    layer?.onRemove();
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
 test('a destroyed dinosaur stays on its roof after the fight, and the invasion saucer ends with three waves', (t) => {
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
@@ -1630,6 +1780,16 @@ test('camera fly-in preserves both endpoints, settles softly, and rotates throug
   }
 });
 
+test('map and chase bearings stay on the short arc after several revolutions', () => {
+  const map = { camera: new MapCamera(), emit() {}, triggerRepaint() {} };
+  ThreeMap.prototype.jumpTo.call(map, { bearing: -1085 });
+  assert.equal(map.camera.state.bearing, -5);
+  ThreeMap.prototype.jumpTo.call(map, { bearing: 725 });
+  assert.equal(map.camera.state.bearing, 5);
+  assert.equal(wrapDegrees(-1085 - 725), -10);
+  assert.equal(wrapDegrees(725 - (-1085)), 10);
+});
+
 test('engine starts fly-in on the visible frame and resumes after pause without consuming the paused time', () => {
   const originalDocument = globalThis.document;
   globalThis.document = { hidden: false };
@@ -1722,7 +1882,7 @@ test('garage swaps from flight preserve height, with a real fall for ground vehi
       garage: new Set([from, to]), hauler: { hangAltitude: null }, fuel: { changeSpec() {} },
       map: { setFlightStream() {}, setMinimumViewDistance() {}, groundAt: () => 0, isDeckAt: () => false },
       collisions: { supportAt: () => null }, rampTool: { lift: () => null }, water: { covers: () => false },
-      audio: { land() {} }, onSpecialVehicleChange() {}, onCarBought() {}, say() {},
+      audio: { land() {} }, onSpecialVehicleChange() {}, onCarBought() {}, say() {}, canChangeVehicle: () => true,
     });
     engine.ground = new Ground(engine);
     engine.fighter.airborne = from === FIGHTER_ID;
@@ -1787,12 +1947,247 @@ test('a background tab holds fetched tiles until it is visible', () => {
   }
 });
 
-test('recorded effects alternate glass and give each laser and the heavy salvo its sound', () => {
-  const audio = new GameAudio(), played = [];
+test('railheads stay above crossing pavement and masts fall independently of the wires', () => {
+  const pbf = new PbfWriter();
+  pbf.writeMessage(3, (_, layer) => {
+    layer.writeStringField(1, 'transportation');
+    layer.writeStringField(3, 'class');
+    layer.writeStringField(3, 'subclass');
+    layer.writeMessage(4, (_, value) => value.writeStringField(1, 'rail'));
+    layer.writeMessage(4, (_, value) => value.writeStringField(1, 'primary'));
+    layer.writeVarintField(5, 4096);
+    layer.writeVarintField(15, 2);
+    layer.writeMessage(2, (_, feature) => {
+      feature.writePackedVarint(2, [0, 0, 1, 0]);
+      feature.writeVarintField(3, 2);
+      feature.writePackedVarint(4, [9, 512 * 2, 2048 * 2, 10, 3072 * 2, 0]);
+    });
+    layer.writeMessage(2, (_, feature) => {
+      feature.writePackedVarint(2, [0, 1]);
+      feature.writeVarintField(3, 2);
+      feature.writePackedVarint(4, [9, 2048 * 2, 512 * 2, 10, 0, 3072 * 2]);
+    });
+  });
+  const tile = { z: 14, x: 7808, y: 6190 };
+  const data = buildWorldTile(pbf.finish().slice().buffer, tile, { dem: null, grid: 8, chunks: 1, inset: 0, region: 'Portugal' });
+  const masts = data.vegetation.railMasts;
+  assert.ok(masts.count > 1);
+  const wires = data.roads.positions.slice();
+  for (const height of [RAIL_CONTACT_HEIGHT, RAIL_CATENARY_HEIGHT]) {
+    assert.ok(wires.some((value, i) => i % 3 === 1 && Math.abs(value - height) < 1e-4));
+  }
+  const railTriangles = [];
+  for (let i = 0; i < data.roads.index.length; i += 3) {
+    const corners = Array.from(data.roads.index.subarray(i, i + 3), index => index * 3);
+    if (corners.some(offset => wires[offset + 1] > 1)) continue;
+    for (const offset of corners) railTriangles.push(wires[offset], wires[offset + 1] + data.roads.ground[offset / 3], wires[offset + 2]);
+  }
+  const drawnSurface = buildRoadSurface(Float32Array.from(railTriangles));
+  const mid = tileSpan(tile.z) / 2;
+  for (const side of [-1, 1]) {
+    const z = mid + side * 0.72 / data.metersScale;
+    const pavement = surfaceHeight(data.roadSurface, mid, z);
+    const head = surfaceHeight(drawnSurface, mid, z);
+    assert.ok(pavement != null && head > pavement + 0.02);
+  }
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), masts.count);
+  mesh.instanceMatrix.array.set(masts.matrices);
+  const live = { key: 'tile', tile, data, props: new Map([['railMast', [mesh]]]), propCells: null };
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    tiles: new Map([[live.key, live]]), fallen: new Map(),
+  });
+  const x = masts.matrices[12], z = masts.matrices[14];
+  const point = delta => [lngFromMercator(data.corner[0] + x), latFromMercator(data.corner[1] - z - delta)];
+  const hit = world.raycastProps(point(-5), 1, point(5), 1, 1, 1);
+  assert.ok(hit);
+  assert.equal(data.vegetation.fell[hit.index], RAIL_MAST_KIND);
+  assert.equal(world.topple(hit, 0, 12), 0);
+  assert.equal(world.fallen.get(hit.key).parts[0].meshes[0], mesh);
+  assert.equal(world.raycastProps(point(-5), 1, point(5), 1, 1, 1), null);
+  assert.deepEqual(data.roads.positions, wires);
+  mesh.geometry.dispose();
+  mesh.material.dispose();
+});
+
+test('bridge geometry blocks parapets and piers, and checks vehicle height under the deck', () => {
+  const pbf = new PbfWriter();
+  pbf.writeMessage(3, (_, layer) => {
+    layer.writeStringField(1, 'transportation');
+    for (const key of ['class', 'brunnel', 'layer']) layer.writeStringField(3, key);
+    for (const value of ['primary', 'bridge']) layer.writeMessage(4, (_, entry) => entry.writeStringField(1, value));
+    layer.writeMessage(4, (_, entry) => entry.writeVarintField(4, 1));
+    layer.writeVarintField(5, 4096);
+    layer.writeVarintField(15, 2);
+    layer.writeMessage(2, (_, feature) => {
+      feature.writeVarintField(1, 1);
+      feature.writePackedVarint(2, [0, 0, 1, 1, 2, 2]);
+      feature.writeVarintField(3, 2);
+      feature.writePackedVarint(4, [9, 512 * 2, 2048 * 2, 10, 3072 * 2, 0]);
+    });
+    layer.writeMessage(2, (_, feature) => {
+      feature.writeVarintField(1, 2);
+      feature.writePackedVarint(2, [0, 0]);
+      feature.writeVarintField(3, 2);
+      feature.writePackedVarint(4, [9, 2048 * 2, 512 * 2, 10, 0, 3072 * 2]);
+    });
+  });
+  const tile = { z: 14, x: 7808, y: 6190 };
+  const data = buildWorldTile(pbf.finish().slice().buffer, tile, { dem: null, grid: 8, chunks: 1, inset: 0, region: 'Portugal' });
+  const middle = tileSpan(tile.z) / 2;
+  const origin = [lngFromMercator(data.corner[0] + middle), latFromMercator(data.corner[1] - middle)];
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    tiles: new Map([['bridge', { tile, data }]]), eachFootprint() {},
+  });
+  const obstacles = world.buildingsNear(origin, 180, 1);
+  const slab = obstacles.find(solid => solid.bridge.bottom.every(height => height > 2.5)
+    && Math.abs(solid.bridge.top[0] - solid.bridge.bottom[0] - 0.9) < 0.001);
+  const edge = obstacles.find(solid => Math.abs(solid.bridge.top[0] - solid.bridge.bottom[0] - 0.7) < 0.001);
+  const pier = obstacles.find(solid => solid.bridge.bottom[0] < 0);
+  assert.ok(slab && edge && pier);
+  const barrier = new BuildingCollisions();
+  const sweep = (solid, altitude, height, stepAltitude = altitude, width) => {
+    const point = solid.rings[0].reduce(([x, y], [lng, lat]) => [x + lng / 4, y + lat / 4], [0, 0]);
+    barrier.update(origin, [solid]);
+    return barrier.blocked(offsetPosition(point, 0, -25), offsetPosition(point, 0, 25), 0, 1,
+      { altitude, height, stepAltitude, pitch: 0, width });
+  };
+  assert.equal(sweep(slab, 0, 1.8), false, 'a low car fits under the slab');
+  assert.equal(sweep(slab, 0, 10, 2, 8), true, 'the hull of a large tank hits the underside');
+  assert.equal(sweep(slab, Math.max(...slab.bridge.top) + 0.18, 10), false, 'the slab can be driven over');
+  assert.equal(sweep(edge, edge.bridge.top[0] - 0.5, 10, edge.bridge.top[0] + 2, 8), true,
+    'the step height of a tank does not let it ignore the parapet');
+  assert.equal(sweep(pier, 0, 1.8), true, 'the pier blocks even a short car');
+});
+
+test('close tree crowns use about twice the triangles in the existing instance batch', () => {
+  const flora = createFloraModels(), floraClose = createCloseTreeModels(), floraFar = createFarFloraModels(flora);
+  const index = FLORA_MODELS.indexOf('tree_round');
+  const [normal, close, far] = [flora[index], floraClose[index], floraFar[index]];
+  const leafTriangles = geometry => geometry.getAttribute('aPart').array.reduce((sum, part) => sum + part, 0) / 3;
+  assert.equal(leafTriangles(normal), 100);
+  assert.equal(leafTriangles(close), 210);
+  assert.ok(floraClose.every((model, i) => Boolean(model) === FLORA_MODELS[i].startsWith('tree_')));
+  const renderer = Object.assign(Object.create(VegetationRenderer.prototype), { flora, floraClose, floraFar });
+  const mesh = new THREE.InstancedMesh(normal.clone(), new THREE.MeshBasicMaterial(), 12);
+  mesh.userData.floraIndex = index;
+  const placements = mesh.instanceMatrix;
+  renderer.floraDetail(mesh, 105);
+  assert.equal(mesh.geometry.getAttribute('position'), close.getAttribute('position'));
+  renderer.floraDetail(mesh, 120);
+  assert.equal(mesh.geometry.getAttribute('position'), close.getAttribute('position'));
+  renderer.floraDetail(mesh, 135);
+  assert.equal(mesh.geometry.getAttribute('position'), normal.getAttribute('position'));
+  renderer.floraDetail(mesh, 500);
+  assert.equal(mesh.geometry.getAttribute('position'), far.getAttribute('position'));
+  assert.equal(mesh.instanceMatrix, placements);
+  assert.equal(mesh.count, 12);
+  mesh.dispose();
+  mesh.geometry.dispose();
+  mesh.material.dispose();
+  for (const geometry of [...flora, ...floraClose, ...floraFar]) geometry?.dispose();
+});
+
+test('the menu puts the current car pin on visible map beside the centre card', () => {
+  const position = [-8.42922, 40.20805];
+  for (const [width, height] of [[1280, 800], [375, 740]]) {
+    const camera = new MapCamera();
+    Object.assign(camera.state, { width, height });
+    const markers = [];
+    const rig = new CameraRig({
+      vehicle: { position }, altitude: 20,
+      spawn: { getSpawnPosition: () => position, placeSpawnMarker: at => markers.push(at) },
+      map: { viewSize: () => ({ width, height }), setScreenStream() {}, setStreamCalm() {},
+        setInteractive() {}, jumpTo: view => Object.assign(camera.state, view) },
+      places: { refreshMapLabels() {} }, setMapViewUi() {},
+    });
+    rig.showIntroMap();
+    assert.deepEqual(markers, [position]);
+    camera.update();
+    const pin = camera.project(...position, 20);
+    assert.ok(pin.x < width - 18 && pin.x > width / 2);
+    if (width > 510) assert.ok(pin.x > width / 2 + 185, 'outside the desktop card');
+    else assert.ok(pin.y > 32 && pin.y < 95, 'above the narrow card');
+  }
+});
+
+test('the spawn pin is mounted outside the gameplay marker layer', () => {
+  const menu = [], gameplay = [];
+  const map = Object.assign(Object.create(ThreeMap.prototype), {
+    markers: new Set(), placeMarker() {},
+    spawnMarkerLayer: { appendChild: element => menu.push(element) },
+    markerLayer: { appendChild: element => gameplay.push(element) },
+  });
+  const pin = { classList: { contains: cls => cls === 'spawn-marker' } };
+  const service = { classList: { contains: () => false } };
+  map.addMarker({ getElement: () => pin });
+  map.addMarker({ getElement: () => service });
+  assert.deepEqual(menu, [pin]);
+  assert.deepEqual(gameplay, [service]);
+});
+
+test('while the loader covers the map, only nearby tiles are built and the visible scene is not drawn', () => {
+  const focus = [-8.8, 40.15], document = globalThis.document;
+  const nearby = tilesAround(focus, STARTUP_TILE_RADIUS, defaultWorldOptions.zoom);
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    template: 'tiles', options: defaultWorldOptions, tiles: new Map(), pending: new Map(),
+    jobs: new Map(), workers: [{}, {}, {}, {}], failures: new Map(),
+    requests: [],
+    request(key, tile, lite) { this.requests.push({ key, lite }); this.pending.set(key, { key, tile }); },
+    setMaterialSide() {},
+  });
+  const camera = new MapCamera();
+  Object.assign(camera.state, { center: focus, zoom: 16.8, pitch: 57, width: 1280, height: 720 });
+  let warmPasses = 0;
+  const map = Object.assign(Object.create(ThreeMap.prototype), {
+    camera, world, starting: true, streamBurst: true, lastStartupFrame: -Infinity,
+    sceneToMercator: new THREE.Matrix4(), clipScratch: new THREE.Matrix4(), sceneCamera: new THREE.Camera(),
+    rebase() {}, warmGpu() { warmPasses++; },
+  });
+  Object.defineProperty(map, 'renderer', { get() { throw new Error('startup must leave the visible draw alone'); } });
+  try {
+    globalThis.document = { hidden: false };
+    map.render();
+    assert.deepEqual(world.requests.map(request => request.key), nearby.slice(0, 2).map(entry => entry.key));
+    assert.ok(world.requests.every(request => !request.lite));
+    assert.equal(warmPasses, 1);
+    map.lastStartupFrame = performance.now();
+    map.render();
+    assert.equal(warmPasses, 1, 'startup waits at least 32 ms before another warm pass');
+  } finally {
+    if (document === undefined) delete globalThis.document;
+    else globalThis.document = document;
+  }
+});
+
+test('startup shader readiness polls the outstanding programs without resubmitting them', () => {
+  const steps = [];
+  const program = { isReady: () => map.linked };
+  const texture = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+  texture.needsUpdate = true;
+  const map = Object.assign(Object.create(ThreeMap.prototype), {
+    startupPreparation: null, linked: false,
+    renderer: {
+      compile() { steps.push('compile'); return [new THREE.MeshBasicMaterial({ map: texture })]; },
+      properties: { get(value) { return value instanceof THREE.Material ? { currentProgram: program } : {}; } },
+      initTexture() { steps.push('texture'); },
+    },
+  });
+  assert.equal(map.startupProgramsReady(), false);
+  assert.deepEqual(steps, ['compile']);
+  assert.equal(map.startupProgramsReady(), false);
+  assert.deepEqual(steps, ['compile', 'texture']);
+  assert.equal(map.startupProgramsReady(), false);
+  map.linked = true;
+  assert.equal(map.startupProgramsReady(), true);
+  assert.deepEqual(steps, ['compile', 'texture']);
+});
+
+test('recorded effects alternate glass and distinguish lasers and cannons, while rockets use synthesis', () => {
+  const audio = new GameAudio(), played = [], bursts = [], tones = [];
   audio.ctx = { currentTime: 0 };
   audio.sample = (name, gain, _pan, rate, duration) => played.push({ name, gain, rate, duration });
-  audio.burst = () => {};
-  audio.tone = () => {};
+  audio.burst = (...args) => bursts.push(args);
+  audio.tone = (...args) => tones.push(args);
   audio.glassBreak([0, 0]);
   audio.ctx.currentTime = 1;
   audio.glassBreak([0, 0]);
@@ -1802,11 +2197,13 @@ test('recorded effects alternate glass and give each laser and the heavy salvo i
   audio.shot('laserEyes');
   audio.shot('cannon');
   audio.shot('heavyCannon');
-  audio.shot('heavyLaunch');
+  audio.shot('launch');
   assert.deepEqual(played.map(effect => effect.name), [
     'window-break-crash', 'window-break-sfx', 'window-break-sfx', 'zap-hiphop-a', 'zap-huntemann',
-    'big-gun-blast', 'big-gun-blast', 'big-gun-blast',
+    'big-gun-blast', 'big-gun-blast',
   ]);
+  assert.equal(bursts.length, 1);
+  assert.equal(tones.length, 1);
   assert.ok(played[2].gain < played[1].gain);
   assert.ok(played[6].duration > played[5].duration);
   for (const { name } of played) {
@@ -1905,6 +2302,30 @@ test('transfer readiness waits for destination uploads and their GPU fence, inde
   assert.equal(map.areTilesLoadedAround(destination, 2800), true);
 });
 
+test('a shoreline deck can carry the bumper when the coarse bed still samples dry land', () => {
+  const origin = [-8.8, 40.15], corner = [mercatorX(origin[0]), mercatorY(origin[1])];
+  const roadSurface = buildRoadSurface(Float32Array.of(
+    10, 5, 0, 14, 5, 0, 10, 5, 30,
+    14, 5, 0, 14, 5, 30, 10, 5, 30,
+  ), 0);
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    options: { grid: 1 },
+    liveAt: () => ({ tile: { z: 14 }, data: {
+      corner, roadSurface, bridges: Float32Array.of(1),
+      ground: {
+        heights: Float32Array.of(5, 5, 5, 5),
+        waterAreas: [{ box: [0, 0, 30, 30], rings: [[[0, 0], [30, 0], [30, 30], [0, 30]]], level: 0 }],
+      },
+    } }),
+    waterLevelAt: () => null,
+  });
+  const point = [lngFromMercator(corner[0] + 12), latFromMercator(corner[1] - 3)];
+  assert.equal(world.isDeckAt(...point, 4.7), false);
+  assert.equal(world.isDeckAt(...point, 4.7, true), true);
+  assert.equal(world.isDeckAt(...point, 0, true), false, 'under the deck');
+  assert.equal(world.isDeckAt(lngFromMercator(corner[0] + 17), point[1], 4.7, true), false, 'beside the deck');
+});
+
 test('a paused tow commits the loaded camera, car and payment together', () => {
   const origin = [-8.8, 40.15], destination = [-8.7, 40.15];
   let ready = false, center = origin, paid = false, streamAt = null;
@@ -1933,6 +2354,134 @@ test('a paused tow commits the loaded camera, car and payment together', () => {
   assert.ok(Math.abs(center[0] - destination[0]) < 0.001, 'camera follows the transfer in the same frame, even though simulation is paused');
   assert.equal(paid, true);
   assert.equal(streamAt, null);
+});
+
+test('hijack hints and H allow more reach from a tank than from a road car', () => {
+  const origin = [0, 0];
+  const compact = cars.find(car => car.id === '15');
+  const tank = cars.find(car => car.id === BATTLE_TANK_ID);
+  for (const [current, distance, canTake] of [[compact, 7, true], [compact, 9.8, false], [tank, 9.8, true]]) {
+    const target = new VehicleController(offsetPosition(origin, 0, distance), 0);
+    const sharedTraffic = Object.assign(Object.create(SharedTraffic.prototype), {
+      host: { layer: () => null }, parked: [{ id: 'target', spot: 'target', controller: target, car: compact }],
+      seen: new Map(), spent: new Map(),
+    });
+    const notices = [];
+    const host = {
+      mode: 'roam', driving: true, onMission: () => false, garage: new Set(),
+      car: current, fuel: new FuelTank(current.fuel), vehicle: new VehicleController(origin, 0),
+      renderVehicle: { reset() {} }, sharedTraffic,
+      setCar(car) { this.car = car; }, say(message) { notices.push(message); },
+    };
+    const crime = new Heist(host);
+    crime.startChase = () => {};
+    crime.hijackHint();
+    assert.equal(notices.length > 0, canTake);
+    crime.tryHijack();
+    assert.equal(sharedTraffic.parked.length === 0, canTake);
+  }
+});
+
+test('every successful hijack calls police and slower cars get a proportional head start', () => {
+  const origin = [0, 0];
+  for (const maxKmh of [60, 90, 125, 350]) {
+    const stolen = { ...cars.find(car => car.id === '01'), maxSpeed: maxKmh / 3.6 };
+    const farChecks = [];
+    const host = {
+      mode: 'roam', driving: true, onMission: () => false, garage: new Set(),
+      car: cars.find(car => car.id === '15'), fuel: { level: 20, spec: { tank: 50 } },
+      vehicle: new VehicleController(origin, 0), renderVehicle: { reset() {} },
+      sharedTraffic: {
+        parkedNear: () => ({ id: 'parked', position: origin, heading: 0, car: stolen }),
+        takeParked() {},
+      },
+      setCar(car) { this.car = car; }, onCarBought() {}, botsChanged() {},
+      forgetContacts() {}, hideEventBeacons() {}, say() {},
+      trafficNetwork: new TrafficRoadNetwork(), collisions: new BuildingCollisions(), water: { covers: () => false },
+      map: { exaggeration: 1, world: { buildingsNear(at) { farChecks.push(metersBetween(origin, at)); return []; } } },
+    };
+    const crime = new Heist(host);
+    crime.tryHijack();
+    assert.equal(crime.heist?.stolen?.carId, stolen.id);
+    assert.equal(host.trafficBots.length, 3);
+    for (const bot of host.trafficBots) {
+      const expected = 150 * Math.min(2, Math.max(1, bot.car.maxSpeed / stolen.maxSpeed));
+      assert.ok(Math.abs(metersBetween(origin, bot.position) - expected) < 0.01);
+    }
+    assert.equal(farChecks.length > 0, maxKmh <= 90, 'distant spawns check their local buildings');
+    crime.sendPolice(1, true);
+    assert.ok(Math.abs(metersBetween(origin, host.trafficBots.at(-1).position) - 550) < 0.01);
+    crime.startChase();
+    assert.ok(host.trafficBots.every(bot => Math.abs(metersBetween(origin, bot.position) - 150) < 0.01));
+  }
+});
+
+test('hijacked aircraft, tanks and service vehicles stay active until the trophy decision', () => {
+  const place = { name: 'Test city', country: '', coords: [0, 0] };
+  const original = cars.find(car => car.id === '15');
+  for (const id of [FIGHTER_ID, BATTLE_TANK_ID, '18']) {
+    const target = cars.find(car => car.id === id);
+    for (const outcome of ['keep', 'sell', 'leave chase', 'leave trophy']) {
+      const selected = [], rendered = [], taken = [];
+      const spot = offsetPosition(place.coords, 3, 0);
+      const engine = Object.assign(Object.create(GameEngine.prototype), {
+        car: original, driving: true, mode: 'roam', runReady: true, garage: new Set([original.id]),
+        earnedTransport: new Set(), playerMoney: 500, playerHealthRatio: 1,
+        vehicle: new VehicleController(place.coords, 0), altitude: 0,
+        fighter: new Fighter(), fuel: new FuelTank(original.fuel, 0.4), board: {},
+        hauler: { haul: null }, renderVehicle: { reset() {} },
+        map: { setFlightStream() {}, setMinimumViewDistance() {} },
+        trafficNetwork: new TrafficRoadNetwork(), collisions: new BuildingCollisions(), water: { covers: () => false },
+        combatLayer: { setCar: car => rendered.push(car.id) },
+        sharedTraffic: {
+          parkedNear: () => ({ id: 'parked', position: spot, heading: 1.2, car: target }),
+          takeParked: id => taken.push(id),
+        },
+        coins: { collectedPickups: new Map() }, shops: { loanDebt: 0 },
+        onCarBought: car => selected.push(car.id), onSpecialVehicleChange() {},
+        onMission: () => false, clearEventBots() {}, onEventResult() {},
+        forgetContacts() {}, hideEventBeacons() {}, showEventBeacons() {}, botsChanged() {}, say() {},
+      });
+      engine.map.world = { buildingsNear: () => [] };
+      engine.crime = new Heist(engine);
+      engine.crime.tryHijack();
+      assert.deepEqual(taken, ['parked']);
+      assert.deepEqual(engine.vehicle.position, spot);
+      assert.equal(engine.vehicle.heading, 1.2);
+      assert.equal(engine.car.id, id);
+      assert.equal(engine.isFighter(), id === FIGHTER_ID);
+      assert.equal(engine.isTank(), id === BATTLE_TANK_ID);
+      assert.deepEqual(rendered, [id]);
+      assert.deepEqual(selected, [], 'an unclaimed vehicle is not sent to the garage picker');
+      assert.equal(engine.snapshot(place).carId, original.id);
+      assert.equal(engine.snapshot(place).fuel, 0.4);
+      assert.ok(!engine.garage.has(id));
+      if (outcome !== 'leave chase') {
+        engine.crime.endHeist();
+        assert.equal(engine.car.id, id);
+        assert.equal(engine.snapshot(place).carId, original.id);
+      }
+
+      if (outcome === 'keep') {
+        assert.equal(engine.crime.keepSpoils(), true, 'the UI can save a newly earned vehicle immediately');
+        assert.deepEqual(selected, [id]);
+        assert.deepEqual(rendered, [id]);
+        const save = engine.snapshot(place);
+        assert.equal(save.carId, id);
+        assert.ok(save.garage.includes(id) && save.earnedTransport.includes(id));
+      } else {
+        if (outcome === 'sell') engine.crime.sellSpoils();
+        else engine.crime.abandon();
+        assert.equal(engine.car.id, original.id);
+        assert.equal(engine.fuel.ratio, 0.4);
+        assert.deepEqual(selected, [original.id]);
+        assert.deepEqual(rendered, [id, original.id]);
+        assert.ok(!engine.garage.has(id));
+        assert.equal(engine.playerMoney > 500, outcome === 'sell');
+      }
+      assert.equal(engine.crime.pendingHijack, null);
+    }
+  }
 });
 
 test('police capture raises an arrest modal result instead of only a toast', () => {
@@ -1990,6 +2539,84 @@ test('paused map population follows the inspected area, keeps starts apart and p
   engine.missionPopulationAt = 0;
   engine.refillMissions();
   assert.deepEqual(engine.missions.map(m => m.id), movedIds);
+});
+
+test('switching mission types keeps shared starts when their population cap drops', () => {
+  const here = [-8.8, 40.15];
+  const sw = offsetPosition(here, -2000, -1600), ne = offsetPosition(here, 2000, 1600);
+  const bounds = { west: sw[0], south: sw[1], east: ne[0], north: ne[1] };
+  const roads = missionAreas(bounds).flatMap(({ at }) => [0, 320].map(north => ({
+    properties: { class: 'minor' }, geometry: {
+      type: 'LineString', coordinates: [offsetPosition(at, -120, north), offsetPosition(at, 120, north)],
+    },
+  })));
+  const game = {
+    mode: 'roam', vehicle: { position: here }, car: { id: MECH_ID }, transfer: new PreparedTransfer(),
+    storyOpen: () => true, futureOpen: () => true, storyWins: 0,
+    isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID,
+    mapInspecting: () => true,
+    map: { visibleGroundBounds: () => bounds, groundAt: () => 10, waterLevelAt: () => null,
+      world: { tileKeys: () => tilesAround(here, 6000, 14).map(t => t.key), featuresOf: () => roads } },
+  };
+  const board = new Missions(game);
+  Object.assign(board, { onMission: () => false, syncMissionVisuals() {} });
+  board.refillMissions();
+  const original = [...board.missions];
+  assert.equal(original.length, 16);
+  assert.ok(original.filter(m => m.kind === 'arena').length > 4);
+
+  game.car = { id: FIGHTER_ID };
+  board.syncArenaAvailability(MECH_ID, FIGHTER_ID);
+  board.refillMissions();
+  assert.ok(original.every(m => board.missions.includes(m)));
+  assert.ok(board.missions.some(m => m.kind === 'future'));
+  board.missionPopulationAt = 0;
+  board.missionPopulationKey = '';
+  board.refillMissions();
+  assert.ok(original.every(m => board.missions.includes(m)));
+
+  game.car = { id: MECH_ID };
+  board.syncArenaAvailability(FIGHTER_ID, MECH_ID);
+  board.refillMissions();
+  assert.deepEqual(board.missions, original);
+});
+
+test('garage cycling during a mission skips incompatible vehicles without dropping the active mission', () => {
+  const car = id => cars.find(entry => entry.id === id);
+  const selected = [];
+  const game = {
+    mode: 'arena', driving: true, paused: false, car: car(FIGHTER_ID),
+    crime: {}, wanted: {}, jobs: { fire: {}, taxi: {}, ambulance: {}, busTour: {} },
+    isFighter: id => id === FIGHTER_ID, isMech: id => id === MECH_ID,
+    carShoots: id => id !== '18', canFightFires: id => id === MECH_ID || id === '18',
+    garage: new Set(['15', BATTLE_TANK_ID, FIGHTER_ID]),
+    setCar(next) { this.car = next; },
+    onCarBought: next => selected.push(next.id), say() {},
+  };
+  const board = new Missions(game);
+  game.canChangeVehicle = id => board.canChangeVehicle(id);
+  const dealer = new Dealership(game);
+  board.raiderInvasion = { missionKind: 'future' };
+  board.activeMissionId = 'future-1';
+  const active = board.raiderInvasion;
+  dealer.swapCar(1);
+  dealer.swapCar(-1);
+  assert.deepEqual(selected, [BATTLE_TANK_ID, FIGHTER_ID]);
+  assert.equal(board.raiderInvasion, active);
+  assert.equal(board.activeMissionId, 'future-1');
+  dealer.open = true;
+  dealer.buy('15');
+  assert.equal(game.car.id, FIGHTER_ID);
+
+  board.raiderInvasion = null;
+  game.mode = 'race';
+  assert.equal(board.canChangeVehicle('15'), true);
+  assert.equal(board.canChangeVehicle(FIGHTER_ID), false);
+  game.mode = 'roam';
+  game.jobs.fire.active = true;
+  assert.equal(board.canChangeVehicle(MECH_ID), true);
+  assert.equal(board.canChangeVehicle('18'), true);
+  assert.equal(board.canChangeVehicle('15'), false);
 });
 
 test('the invasion saucer is 100 metres across and raids independently of the player', () => {
@@ -3396,6 +4023,68 @@ test('aircraft rockets leave visibly at double scale, carry a lit exhaust and st
   rockets.dispose();
 });
 
+test('jet rockets make a visible explosion and emit its sound on glass, roofs, ground and water', (t) => {
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
+  }) }) };
+  const origin = [0, 0], target = offsetPosition(origin, 0, 140), car = cars.find(car => car.id === FIGHTER_ID);
+  const explosions = [], sounds = [];
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(WorldParticles.prototype, 'explosion', (_, center, size, _now, _major, ring) => explosions.push({ center, size, ring }));
+  try {
+    for (const surface of ['glass', 'roof', 'ground', 'water']) {
+      const water = surface === 'water' ? 8 : null;
+      let struck, marked = false;
+      const resolve = (from, fromAlt, to, toAlt, mark) => {
+        const wall = surface === 'glass';
+        if (!wall && surface !== 'roof') return null;
+        const a = wall ? from[1] : fromAlt, b = wall ? to[1] : toAlt;
+        const plane = wall ? offsetPosition(origin, 0, 90)[1] : 20;
+        if (wall ? a >= plane || b < plane : a <= plane || b > plane) return null;
+        const f = (plane - a) / (b - a);
+        const point = [from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f];
+        const altitude = fromAlt + (toAlt - fromAlt) * f;
+        if (mark) marked = true;
+        else struck = { point, altitude };
+        return { point, altitude, glass: wall, normal: wall ? [0, 0, -1] : [0, 1, 0] };
+      };
+      const layer = vehicleLayer(car, new VehicleController(origin, 0), () => 55, () => 0, () => 0, () => {}, resolve);
+      try {
+        layer.fuse();
+        layer.onAdd({ groundAt: () => 0, waterLevelAt: () => water, wetAt: () => water != null,
+          surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, fireFacadesNear: () => null });
+        layer.onShot = (kind, point) => { if (kind === 'rocket') sounds.push(point); };
+        layer.setAim({ screen: [0, 0], ground: target, altitude: 0 });
+        assert.ok(layer.fireRockets());
+        sounds.length = explosions.length = 0;
+        for (let frame = 0; frame < 110 && !sounds.length; frame++) {
+          now += 20;
+          layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
+        }
+        assert.equal(sounds.length, 1, surface);
+        assert.ok(explosions[0].size > 2, surface);
+        const { center, ring } = explosions[0];
+        if (surface === 'glass' || surface === 'roof') {
+          assert.ok(marked);
+          assert.deepEqual(sounds[0], struck.point);
+          assert.equal(ring, false);
+          if (surface === 'glass') assert.ok(center.n < 89, 'flash is outside the facade');
+          else assert.ok(center.u + 55 > 21, 'flash is above the roof');
+        } else {
+          assert.equal(ring, true);
+          assert.ok(Math.abs(center.u + 55 - 0.3 - (water ?? 0)) < 0.01);
+        }
+      } finally { layer.onRemove(); }
+    }
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
 test('both fighter nozzles fire backwards and turn their flames off at idle', () => {
   const model = buildFighter('#81888b');
   const plumes = [];
@@ -3434,7 +4123,7 @@ test('an airborne fighter can be picked as the aim target', () => {
   // the story at its last fight: the dragon's mission in place of the robomonsters'
   game.storyWins = 11;
   assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'ufo', 'tanks', 'future', 'dragon']);
-  // the way up: no robomonsters before the visitors from the future are beaten, no visitors before the fighter and the battle tank
+  // The robomonster fights open after the visitors are beaten.
   game.storyOpen = () => false;
   assert.deepEqual(new Missions(game).missionKinds(), ['arena', 'ufo', 'tanks', 'future']);
   game.futureOpen = () => false;
@@ -3445,6 +4134,22 @@ test('an airborne fighter can be picked as the aim target', () => {
   assert.deepEqual(early.missionKinds(MECH_ID), ['arena']);
   assert.deepEqual(early.missionKinds(BATTLE_TANK_ID), []);
   assert.deepEqual(early.missionKinds(TANK_ID), []);
+});
+
+test('either the fighter or the battle tank in the garage unlocks Visitors from the Future', () => {
+  const game = Object.assign(Object.create(GameEngine.prototype), {
+    garage: new Set(), isMech: () => false, carShoots: () => true,
+  });
+  const missions = new Missions(game);
+  assert.equal(game.futureOpen(), false);
+  assert.ok(!missions.missionKinds(FIGHTER_ID).includes('future'));
+  assert.ok(!missions.missionKinds(BATTLE_TANK_ID).includes('future'));
+  for (const id of [BATTLE_TANK_ID, FIGHTER_ID]) {
+    game.garage = new Set([id]);
+    assert.equal(game.futureOpen(), true);
+    assert.ok(missions.missionKinds(id).includes('future'));
+    assert.ok(!missions.missionKinds('15').includes('future'));
+  }
 });
 
 test('a fighter can take an airborne mission only near the beacon in three dimensions', () => {

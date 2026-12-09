@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { dealershipCars, carPrice } from '@/config/vehicle.config';
+import { dealershipCars, carPrice, vehicleName } from '@/config/vehicle.config';
 import type { DealerOffer } from '@/game/offers';
 import { t } from '@/i18n';
 import { useLang } from '@/i18n/react';
@@ -36,8 +36,8 @@ export default function DealershipDialog({ offer, onBuy, onLeave }: {
       title={<>🚗 {t('dealer.title')}</>}
       actions={<>
         <button type="button" className="ui-btn" disabled={current || !affordable} onClick={() => onBuy(car.id)}
-          title={current ? t('dealer.yours') : affordable ? t('dealer.buy', { car: car.name }) : t('dialog.broke')}>
-          {current ? t('dealer.yours') : owned ? t('dealer.drive', { car: car.name }) : t('dealer.buy', { car: car.name })}
+          title={current ? t('dealer.yours') : affordable ? t('dealer.buy', { car: vehicleName(car) }) : t('dialog.broke')}>
+          {current ? t('dealer.yours') : owned ? t('dealer.drive', { car: vehicleName(car) }) : t('dealer.buy', { car: vehicleName(car) })}
         </button>
         <button type="button" className="ui-btn is-ghost" onClick={onLeave}>{t('dialog.leave')}</button>
       </>}

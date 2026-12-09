@@ -44,7 +44,7 @@ export type NetHost = {
   chat(line: ChatLine): void;
   notice(notice: NetNotice): void;
   /** another player's bullet hit us; true when it blew us up */
-  hitBy(name: string, damage: number): boolean;
+  hitBy(name: string, damage: number, from: string): boolean;
   /** a line for the screen: who blew up whom */
   news(text: string): void;
   /** the traffic another player drives; a bullet hit one of ours */
@@ -78,7 +78,7 @@ export class NetPlayers {
     this.net.onNotice = (notice) => this.game.notice(notice);
     this.net.onHit = (from, name, damage) => {
       if (this.busy) return; // on a mission: out of the fight between players
-      if (this.game.hitBy(name, damage)) this.net?.down(from);
+      if (this.game.hitBy(name, damage, from)) this.net?.down(from);
     };
     this.net.onTraffic = (from, cars) => this.game.traffic(from, cars);
     this.net.onTrafficHit = (id, from) => this.game.trafficHit(id, from);

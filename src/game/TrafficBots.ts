@@ -3,6 +3,7 @@ import { Nitro } from './Nitro.ts';
 import type { MapFeature } from './WaterCollisionController.ts';
 import { VehicleController, type Position, metersBetween, METERS_PER_DEGREE, offsetPosition } from './VehicleController.ts';
 import { raceCourse, RACE_CHECKPOINTS, type RaceCourse } from './RaceCourse.ts';
+import { carShootsGuns } from './tuning.ts';
 
 const ROAD_CLASSES = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service']);
 const NODE_SNAP_METERS = 2.5;
@@ -24,7 +25,8 @@ function headingTo(a: Position, b: Position) {
 }
 
 function angleDifference(a: number, b: number) {
-  return ((a - b + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  const delta = a - b;
+  return Math.atan2(Math.sin(delta), Math.cos(delta));
 }
 
 function linesOf(feature: MapFeature): Position[][] {
@@ -606,7 +608,12 @@ export type TrafficBot = {
   mood: BotMood;
   huntId: string | null;
   huntRange: number;
+  ram?: { until: number; readyAt: number };
 };
+
+// Heist officers have to make contact to arrest the player.
+export const isHeistPursuer = (id: string) => /^police-\d+$/.test(id);
+export const ROAD_HUNTER_RANGE = 70;
 
 export function createTrafficBot(
   id: string,
@@ -800,13 +807,38 @@ export function trafficBotKeys(bot: TrafficBot, network: TrafficRoadNetwork, hun
   if (bot.routeIndex === bot.route.length - 1 && !hunting && !paced) targetSpeed = Math.min(targetSpeed, Math.max(3, metersBetween(bot.position, target) * 0.45));
   if (bot.controller.speed < targetSpeed) keys.add('KeyW');
   else if (bot.controller.speed > targetSpeed + 1.4) keys.add('KeyS');
-  // town hunters lunge with the boost up close; a pursuer (the police) uses it like we do —
-  // on the straights, never while braking (same 1.5× limit as the player's Space)
-  if (paced) {
-    if (keys.has('KeyW') && targetSpeed > huntTop) keys.add('Space');
-  } else if (closing && bot.huntRange < 45) keys.add('Space');
+  if (paced && keys.has('KeyW') && targetSpeed > huntTop) keys.add('Space');
   if (error > 0.04) keys.add('KeyD');
   else if (error < -0.04) keys.add('KeyA');
+  return keys;
+}
+
+function hunterKeys(bot: TrafficBot, aim: Position, clear: boolean, now: number): Set<string> | null {
+  const range = bot.huntRange;
+  if (range > ROAD_HUNTER_RANGE || (!clear && range > 18)) return null;
+  const armed = carShootsGuns(bot.car.id);
+  const error = angleDifference(headingTo(bot.position, aim), bot.heading);
+  const off = Math.abs(error);
+  const speed = bot.controller.speed;
+  const ready = now >= (bot.ram?.readyAt ?? 0);
+  if (!armed && ready && clear && range >= 16 && range <= 27 && off < 0.35) {
+    bot.ram = { until: now + 2200, readyAt: now + 7000 };
+  }
+  if (bot.ram && (!clear || off > 1)) bot.ram.until = now;
+  const ramming = now < (bot.ram?.until ?? 0);
+  const retreat = range < (armed ? 28 : ready ? 16 : 27);
+  const reverse = retreat && off <= Math.PI / 2;
+  const gap = range - (armed ? 42 : 23);
+  const targetSpeed = ramming ? 24 : retreat ? (reverse ? -5 : 6) : off > 0.35
+    ? 4 : Math.min(12, Math.max(0, gap * 0.65));
+  const keys = new Set<string>();
+  const turn = retreat && !reverse ? angleDifference(error + Math.PI, 0) : error;
+  if (Math.abs(turn) > 0.045) {
+    keys.add(turn * (speed < -0.3 || (speed <= 0.3 && reverse) ? -1 : 1) > 0 ? 'KeyD' : 'KeyA');
+  }
+  if (speed < targetSpeed - 0.4) keys.add('KeyW');
+  if (speed > targetSpeed + 0.4) keys.add('KeyS');
+  if (ramming && keys.has('KeyW')) keys.add('Space');
   return keys;
 }
 
@@ -822,12 +854,13 @@ export function advanceTrafficBot(
   direct: Position | null = null,
   /** pursuit speed on the straights (m/s), see trafficBotKeys */
   huntTop: number | null = null,
+  now = performance.now(),
 ) {
   steerTrafficBot(bot, network, peers);
   if (direct) {
     bot.route = [[...bot.position] as Position, [...direct] as Position];
     bot.routeIndex = 1;
-    bot.repathAt = performance.now() + 300;
+    bot.repathAt = now + 300;
     bot.cutting = true;
   } else if (bot.cutting) {
     // lost sight: back onto the roads
@@ -836,7 +869,6 @@ export function advanceTrafficBot(
     bot.routeIndex = 1;
   }
   const calm = bot.mood !== 'hunt';
-  const now = performance.now();
   if (calm && bot.backingUntil && now < bot.backingUntil) {
     // backing out: slow, wheel turned so the nose swings away
     const back = new Set(['KeyS', (bot.backingSide ?? 1) > 0 ? 'KeyD' : 'KeyA']);
@@ -845,7 +877,10 @@ export function advanceTrafficBot(
     bot.heading = bot.controller.heading;
     return;
   }
-  let keys = trafficBotKeys(bot, network, huntTop);
+  const aim = bot.goal;
+  let keys = !calm && bot.huntId && aim && !isHeistPursuer(bot.id) && bot.retryFrames <= 8
+    ? hunterKeys(bot, aim, direct != null, now) : null;
+  keys ??= trafficBotKeys(bot, network, huntTop);
   const block = calm ? inTheWay(bot, obstacles) : null;
   if (block) {
     bot.blockedFor = (bot.blockedFor ?? 0) + dt;

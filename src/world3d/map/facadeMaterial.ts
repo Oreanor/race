@@ -144,6 +144,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       attribute float aGround;
       attribute vec4 aWin;
       attribute vec4 aWinSize;
+      attribute float aWindowStart;
       attribute vec3 aStyle;
       varying vec3 vStyle;
       varying vec3 vColor;
@@ -154,6 +155,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       varying vec4 vWin;
       varying vec2 vWinSize;
       varying vec2 vFoot;
+      varying float vWindowStart;
       ${LAMP_VERTEX}
       void main() {
         vColor = aColor;
@@ -163,6 +165,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         vWin = aWin;
         vWinSize = aWinSize.xy;
         vFoot = aWinSize.zw;
+        vWindowStart = aWindowStart * uExag;
         vNormal = normalize(mat3(modelMatrix) * normal);
         vHeight = position.y;
         vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
@@ -234,6 +237,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       varying float vHeight;
       varying vec4 vWin;
       varying vec2 vWinSize;
+      varying float vWindowStart;
       varying vec2 vFoot;
       ${OPENING_GLSL}
       // material m (0 brick, 1 plaster, 2 stone, 3 corrugated steel, 4 bitumen roofing, 5 barrel
@@ -806,7 +810,9 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           }
           if (m >= 0.0) albedo *= mix(materialShade(m, at), 1.0, max(aerial, fogAmt));
         }
-        if (vWin.x > 0.5) {
+        float wallRow = vWin.x > 0.5 ? vFacade.y : vHeight / 3.4;
+        bool windowAboveTerrain = wallRow >= floor(vWindowStart + 0.5);
+        if (vWin.x > 0.5 && windowAboveTerrain) {
           vec2 uv = vFacade.xy;
           if (uv.x >= 0.0 && uv.x < vWin.x && uv.y >= 0.0 && uv.y < vWin.y) {
             vec3 frame = skin > 0.5 ? skinFrame : toLinear(uFrame);
@@ -1014,6 +1020,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               : pickRoof(hb) * (1.0 + (hb2 - 0.5) * 2.0 * skinRoofRange);
             // concrete panels on the flat roofs, metal panels on the sloped ones
             if (far < 0.98) albedo *= mix(materialShade(normalize(vNormal).y > 0.97 ? 6.0 : 8.0, vWorld.xz), 1.0, far);
+          } else if (!windowAboveTerrain) {
+            albedo = steel * materialShade(8.0, vec2(wallM.x, -wallM.y));
           } else if (far > 0.55) {
             // mid/far towers: two-tone stripe only (no lattice/fins/diagrid)
             float band = step(0.38, fy);
@@ -1161,7 +1169,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         color += futureLit * 1.1 * uNight;
         color += fireLick;
         // at night a share of the windows is lit, each window its own warm tone
-        if (uNight > 0.01 && vWin.x > 0.5 && !(skin > 1.5 && skin < 2.5 && !roofFace)) {
+        if (uNight > 0.01 && vWin.x > 0.5 && windowAboveTerrain && !(skin > 1.5 && skin < 2.5 && !roofFace)) {
           vec2 uv = vFacade.xy;
           if (uv.x >= 0.0 && uv.x < vWin.x && uv.y >= 0.0 && uv.y < vWin.y) {
             vec2 cell = floor(uv);

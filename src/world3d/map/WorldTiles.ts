@@ -8,10 +8,11 @@ import { PbfReader } from 'pbf';
 import type { ChunkData } from '../tiles/buildTile.ts';
 import { ROOF_STRIDE } from '../tiles/buildTile.ts';
 import type { GeoFeature, MeshData, WorldTileData } from '../tiles/worldTile.ts';
-import { driveTerrainHeight, gridGround, gridWaterLevel, pickDriveHeight } from '../tiles/worldTile.ts';
+import { BRIDGE_SOLID_STRIDE, driveTerrainHeight, gridGround, pickDriveHeight } from '../tiles/worldTile.ts';
+import { waterLevelIn } from '../tiles/groundVector.ts';
 import { surfaceHeight } from '../tiles/roadSurface.ts';
 import { tileTemplate } from '../tiles/tileSource.ts';
-import { tilesAround, tilesCovering, distanceToTile, type PlannedTile } from '../tiles/tilePlan.ts';
+import { tilesAround, tilesCovering, distanceToTile, STARTUP_TILE_RADIUS, type PlannedTile } from '../tiles/tilePlan.ts';
 import { latFromMercator, lngFromMercator, mercatorX, mercatorY, tileAt, tileCorner, tileSpan, WORLD_SIZE, type LngLat, type TileId } from '../mercator.ts';
 import { farBuildingMaterial, groundMaterial, overlayMaterial, roadMaterial, waterMaterial, type BaseUniforms } from './materials.ts';
 import { VegetationRenderer } from './vegetation.ts';
@@ -21,9 +22,10 @@ import { canFly, flightPose, FLY_KMH, heftOf, knockDirection, planFlight, shorte
 import { bakeLampLight, FELL_STRIDE, GLASS_STRIDE, LAMP_ARM, LAMP_MAP, lampRegion, SOLID_STRIDE } from '../tiles/vegetationTile.ts';
 import { roofClearanceAt, type RoofProfile } from '@/game/buildings/RoofGenerator';
 import { METERS_PER_DEGREE } from '@/game/meters';
-import { roadStyle } from '../tiles/roadStyle.ts';
+import { RAIL_MAST_KIND, roadStyle } from '../tiles/roadStyle.ts';
 import type { SkinId } from '../buildings/skins.ts';
 import { facadeGlassAt } from './facadeGlass.ts';
+import type { BuildingSolid } from '@/game/BuildingCollisions';
 
 /** Window rhythm for fire markers — must track what the façade shader draws per skin. */
 function fireWindowRhythm(skin: SkinId): { floor: number; spacing: number; yMid: number } {
@@ -40,13 +42,7 @@ function fireWindowRhythm(skin: SkinId): { floor: number; spacing: number; yMid:
 const ROAD_TOP = 0.12;
 
 /** A nearby building for vehicle collisions: footprint + roof skin (crest already exaggerated). */
-export type BuildingCollider = {
-  rings: [number, number][][];
-  crest: number;
-  roof: RoofProfile;
-  /** a raised part (min_height): its underside this high (m, exaggerated) over the crest — open below */
-  base?: number;
-};
+export type BuildingCollider = BuildingSolid;
 
 export type WorldTilesOptions = {
   zoom: number;
@@ -318,6 +314,7 @@ export class WorldTiles {
   /** M-map / calm: only ground+roads upload; buildings wait until chase */
   /** the stream plan of the last frame; reused (not copied) while its key holds: it is read only */
   private streamPlan: { key: string; wanted: PlannedTile[]; wantedKeys: Set<string>; keep: Set<string>; arrival: Set<string> } | null = null;
+  private starting = false;
   /** hide trees/lamps while looking straight down (London fill-rate) */
   onTile: (key: string) => void = () => {};
   onMesh: (mesh: THREE.Mesh) => void = () => {};
@@ -438,8 +435,10 @@ export class WorldTiles {
     player?: LngLat,
     destination?: { at: LngLat; radius: number; visualOnly?: boolean },
     flightDetail = 0,
+    starting = false,
   ) {
     if (this.disposed || !this.template || globalThis.document?.hidden) return;
+    this.starting = starting;
     const o = this.options;
     // pull the load centre a few hundred metres forward so hitching stays behind the car
     // (boot: stay on the spawn so the whole first-lap ring is warm, not just ahead)
@@ -462,7 +461,7 @@ export class WorldTiles {
       focus[0] + Math.sin(heading) * aheadM / (METERS_PER_DEGREE * cosLat),
       focus[1] + Math.cos(heading) * aheadM / METERS_PER_DEGREE,
     ];
-    const planKey = [o.zoom, o.loadRadius, o.unloadRadius, burst, calm,
+    const planKey = [o.zoom, o.loadRadius, o.unloadRadius, burst, calm, starting,
       Math.floor(mercatorX(focus[0]) * cosLat / 20), Math.floor(mercatorY(focus[1]) * cosLat / 20),
       Math.round(heading / 0.08), screen ? `${screen.west},${screen.south},${screen.east},${screen.north}` : '',
       player ? `${Math.round(player[0] * 2000)},${Math.round(player[1] * 2000)}` : '',
@@ -497,7 +496,7 @@ export class WorldTiles {
       for (const t of wanted) keep.add(t.key);
     } else {
       this.ringKeys = new Set<string>();
-      wanted = tilesAround(stream, o.loadRadius, o.zoom);
+      wanted = tilesAround(stream, starting ? STARTUP_TILE_RADIUS : o.loadRadius, o.zoom);
       // prefer tiles in front of travel when several are equally near
       if (!burst) {
         const he = Math.sin(heading), hn = Math.cos(heading);
@@ -569,7 +568,8 @@ export class WorldTiles {
     // camera blends must stay smooth — never storm the GPU mid-lerp (was 5–7 FPS on M open)
     const mapBurst = !!screen && !calm;
     // intro fly-in: zero new fetches / uploads — even one tower chunk was the 17 fps hitch
-    const flightCap = calm ? 0 : burst ? Math.min(o.maxInFlight, this.workers.length * 2)
+    const flightCap = calm ? 0 : starting ? Math.min(o.maxInFlight, this.workers.length, 2)
+      : burst ? Math.min(o.maxInFlight, this.workers.length * 2)
       : Math.max(o.maxInFlight, this.workers.length * (WORKER_QUEUE + 1));
     // Lite tiles (no furniture, no bridge solve: about twice as quick to build) wherever the
     // car is not about to be: the map's rectangle outside the ring round the car, and, driving,
@@ -582,7 +582,7 @@ export class WorldTiles {
     for (const plan of wanted) {
       const full = screen
         ? this.ringKeys.has(plan.key)
-        : arrival.has(plan.key) || distanceToTile(fmx, fmy, plan.tile, cosLat) <= fullNear;
+        : starting || arrival.has(plan.key) || distanceToTile(fmx, fmy, plan.tile, cosLat) <= fullNear;
       const have = this.tiles.get(plan.key);
       if ((have && !(have.data?.lite && full)) || this.pending.has(plan.key)) continue;
       const failed = this.failures.get(plan.key);
@@ -600,6 +600,8 @@ export class WorldTiles {
     let budget = o.uploadsPerFrame;
     if (calm) {
       budget = 0;
+    } else if (starting) {
+      budget = 2;
     } else if (burst) {
       budget = 4;
     } else if (mapBurst) {
@@ -611,7 +613,7 @@ export class WorldTiles {
       budget = 2;
     }
     // wanted tiles first; the rest only when not calm (leftovers hitched the intro fly-in)
-    const uploadDeadline = performance.now() + (mapBurst ? 8 : burst ? 4 : 2);
+    const uploadDeadline = performance.now() + (starting ? 2 : mapBurst ? 8 : burst ? 4 : 2);
     // every tile in view gets its ground, water and roads first, then the buildings and the
     // plants: one tile at a time (all its detail before the next one's ground) left the map
     // black for a minute behind a thousand queued steps
@@ -717,10 +719,11 @@ export class WorldTiles {
     this.ready = this.ready.filter((r) => this.pending.get(r.key)?.id === r.id && this.jobs.has(r.id));
     const order = new Map((this.streamPlan?.wanted ?? []).map((t, i) => [t.key, i]));
     this.ready.sort((a, b) => (order.get(a.key) ?? 1e9) - (order.get(b.key) ?? 1e9));
+    const queueSize = this.starting ? 1 : WORKER_QUEUE;
     while (this.ready.length) {
       let worker = -1;
       for (let i = 0; i < this.workers.length; i++) {
-        if (this.workerReady[i] && this.load[i] < WORKER_QUEUE && (worker < 0 || this.load[i] < this.load[worker])) worker = i;
+        if (this.workerReady[i] && this.load[i] < queueSize && (worker < 0 || this.load[i] < this.load[worker])) worker = i;
       }
       if (worker < 0) return;
       const r = this.ready.shift()!;
@@ -1006,6 +1009,7 @@ export class WorldTiles {
     geometry.setAttribute('aGround', new THREE.BufferAttribute(chunk.ground, 1));
     geometry.setAttribute('aWin', new THREE.BufferAttribute(chunk.win, 4));
     geometry.setAttribute('aWinSize', new THREE.BufferAttribute(chunk.winSize, 4));
+    geometry.setAttribute('aWindowStart', new THREE.BufferAttribute(chunk.windowStart, 1));
     geometry.setAttribute('aStyle', new THREE.BufferAttribute(chunk.style, 3));
     geometry.setIndex(new THREE.BufferAttribute(chunk.index, 1));
     // aGround*uExag lifts walls in the vertex shader (not in positions): the sphere is
@@ -1204,7 +1208,7 @@ export class WorldTiles {
     // cells' level bank included (the plain grid there dives to the river bed, and the
     // car sank into the sand within a cell of the water).
     const visual = gridGround(live.data.ground.driveHeights, this.options.grid, u, v);
-    const water = gridWaterLevel(live.data.ground.waterLevel, this.options.grid, u, v);
+    const water = waterLevelIn(live.data.ground.waterAreas, x, z);
     const ground = driveTerrainHeight(visual, water);
     // Graded ground roads can bridge a dip in the terrain without creating an underpass.
     const pavement = surfaceHeight(live.data.roadSurface, x, z, undefined, 'ground');
@@ -1217,18 +1221,24 @@ export class WorldTiles {
    * True when `altitude` sits on a bridge deck ribbon (not the river road under it).
    * Used so water collision doesn't wall off the on-ramp the moment XY crosses water.
    */
-  isDeckAt(lng: number, lat: number, altitude: number): boolean {
+  isDeckAt(lng: number, lat: number, altitude: number, waterContact = false): boolean {
     const live = this.liveAt(lng, lat);
-    if (!live?.data.bridges.length) return false;
+    if (!live || (!waterContact && !live.data.bridges.length)) return false;
     const [cx, cy] = live.data.corner;
     const x = mercatorX(lng) - cx, z = cy - mercatorY(lat);
     const span = tileSpan(live.tile.z);
-    const bed = gridGround(live.data.ground.heights, this.options.grid, x / span, z / span);
-    const carriedBy = (surface: number | null) => surface != null && surface - bed >= 0.3
-      && altitude >= surface - 2.8 && altitude <= surface + 6;
+    const u = x / span, v = z / span;
+    // At the shoreline a grid cell may still sample dry ground above the bed.
+    // The footprint test already found the water polygon, so use its level here.
+    const water = waterContact ? waterLevelIn(live.data.ground.waterAreas, x, z) : null;
+    const bed = waterContact ? 0 : gridGround(live.data.ground.heights, this.options.grid, u, v);
+    const carriedBy = (surface: number | null) => surface != null
+      && altitude >= surface - 2.8 && altitude <= surface + 6
+      && (waterContact ? water == null || surface > water + 0.05 : surface - bed >= 0.3);
     return carriedBy(surfaceHeight(live.data.roadSurface, x, z, altitude, 'deck'))
       // Ground roads raised over a water shelf also carry vehicles through the wet polygon.
-      || (this.waterLevelAt(lng, lat) != null && carriedBy(surfaceHeight(live.data.roadSurface, x, z, undefined, 'ground')));
+      || ((waterContact ? water != null : this.waterLevelAt(lng, lat) != null)
+        && carriedBy(surfaceHeight(live.data.roadSurface, x, z, undefined, 'ground')));
   }
 
   /** Actual wet bed, as distinct from the dry-bank grid used for driving. */
@@ -1261,12 +1271,8 @@ export class WorldTiles {
   waterLevelAt(lng: number, lat: number): number | null {
     const live = this.liveAt(lng, lat);
     if (!live) return null;
-    const span = tileSpan(live.tile.z), [cx, cy] = live.data.corner;
-    const u = (mercatorX(lng) - cx) / span, v = (cy - mercatorY(lat)) / span;
-    const water = gridWaterLevel(live.data.ground.waterLevel, this.options.grid, u, v);
-    if (water == null || gridGround(live.data.ground.heights, this.options.grid, u, v) >= water - 0.1) return null;
-    // The water grid reaches onto the bank. Verify the same shoreline the mesh is cut to.
-    return live.data.features.water.some(feature => this.inFeature(feature, lng, lat)) ? water : null;
+    const [cx, cy] = live.data.corner;
+    return waterLevelIn(live.data.ground.waterAreas, mercatorX(lng) - cx, cy - mercatorY(lat));
   }
 
   /**
@@ -1541,14 +1547,29 @@ export class WorldTiles {
     const cos = Math.cos(center[1] * Math.PI / 180);
     for (const live of this.tiles.values()) {
       const m = live.data.vegetation.solids;
-      if (!m?.length) continue;
+      const bridges = live.data.bridgeSolids;
+      if (!m?.length && !bridges?.length) continue;
       // skip whole tiles whose nearest corner is outside the query radius
       if (distanceToTile(mx, my, live.tile, cos) > radius + 80) continue;
       const [cx, cy] = live.data.corner;
       const k = 1 / live.data.metersScale;
       const ms = live.data.metersScale;
       const r2 = (radius / ms) * (radius / ms);
-      for (let i = 0; i < m.length; i += SOLID_STRIDE) {
+      if (exaggeration > 0 && bridges?.length) {
+        const x = mx - cx, z = cy - my, reach = radius / ms;
+        const roof = { eaves: 0, peak: 0, half: 0, ridgeA: null, ridgeB: null };
+        for (let i = 0; i < bridges.length; i += BRIDGE_SOLID_STRIDE) {
+          const x0 = bridges[i], x1 = bridges[i + 2], x2 = bridges[i + 4], x3 = bridges[i + 6];
+          const z0 = bridges[i + 1], z1 = bridges[i + 3], z2 = bridges[i + 5], z3 = bridges[i + 7];
+          if (x + reach < Math.min(x0, x1, x2, x3) || x - reach > Math.max(x0, x1, x2, x3)
+            || z + reach < Math.min(z0, z1, z2, z3) || z - reach > Math.max(z0, z1, z2, z3)) continue;
+          const ring = [[x0, z0], [x1, z1], [x2, z2], [x3, z3]]
+            .map(([px, pz]): LngLat => [lngFromMercator(cx + px), latFromMercator(cy - pz)]);
+          out.push({ rings: [ring], crest: 0, roof,
+            bridge: { bottom: [bridges[i + 8], bridges[i + 10]], top: [bridges[i + 9], bridges[i + 11]] } });
+        }
+      }
+      for (let i = 0; m && i < m.length; i += SOLID_STRIDE) {
         // knocked-aside shelter: half-sizes zeroed so the car can drive through
         if (m[i + 3] < 1e-4 || m[i + 4] < 1e-4) continue;
         const x = cx + m[i], y = cy - m[i + 1];
@@ -1774,7 +1795,8 @@ export class WorldTiles {
       const j0 = Math.floor((Math.min(az, bz) - widest) / cell), j1 = Math.floor((Math.max(az, bz) + widest) / cell);
       for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) for (const i of cells.get(cellKey(ci, cj)) ?? []) {
         const kind = fell[i];
-        if (webOnly && kind !== 0 && kind !== 1) continue;
+        const pole = kind === 1 || kind === RAIL_MAST_KIND;
+        if (webOnly && kind !== 0 && !pole) continue;
         const charred = kind === 0 && this.charredTrees?.get(live.key)?.has(i);
         // bullets: trunk/crown; car (reach>0): point + half-width. Shelters/statues/clutter are wider.
         const body = kind === 2 ? 1.4
@@ -1782,8 +1804,8 @@ export class WorldTiles {
             : kind === 5 ? 0.25
               : kind === 6 || kind === 7 ? 0.55
                 : kind === 8 ? 1.05
-                  : kind === 1 || charred ? 0.3 : 0.75;
-        const r = (reach > 0 ? Math.max(reach * (kind >= 5 ? 0.55 : 1), body * 0.5) : body) / live.data.metersScale;
+                  : pole || charred ? 0.3 : 0.75;
+        const r = (reach > 0 ? Math.max(reach * (kind >= 5 && !pole ? 0.55 : 1), body * 0.5) : body) / live.data.metersScale;
         const ox = ax - fell[i + 1], oz = az - fell[i + 2];
         const b = 2 * (ox * dx + oz * dz), c = ox * ox + oz * oz - r * r;
         const disc = b * b - 4 * a * c;
@@ -1973,6 +1995,8 @@ export class WorldTiles {
     if (kind === 1) {
       take(['lamp'], fell[index + 5]);
       relight = this.lampOut(live, index);
+    } else if (kind === RAIL_MAST_KIND) {
+      take(['railMast'], fell[index + 5]);
     } else if (kind === 2) {
       take(['shelter'], fell[index + 5]);
       take(['shelterGlass'], fell[index + 6]);

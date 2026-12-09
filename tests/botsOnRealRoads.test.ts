@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { PbfReader } from 'pbf';
 import { VectorTile } from '@mapbox/vector-tile';
 import { advanceTrafficBot, createTrafficBot, TrafficRoadNetwork } from '../src/game/TrafficBots.ts';
-import { metersBetween } from '../src/game/VehicleController.ts';
+import { metersBetween, offsetPosition } from '../src/game/VehicleController.ts';
 import { cars, vehicleConfig } from '../src/config/vehicle.config.ts';
 import type { MapFeature } from '../src/game/WaterCollisionController.ts';
 
@@ -18,6 +18,47 @@ const realNow = performance.now.bind(performance);
 performance.now = () => simulated;
 process.on('exit', () => { performance.now = realNow; });
 const step = (dt: number) => { simulated += dt * 1000; };
+
+test('armed pursuers stop in firing range and back away when the player closes in', () => {
+  const network = new TrafficRoadNetwork();
+  const start: [number, number] = [0, 0];
+  const bot = createTrafficBot('arena-0', 'Rival', cars.find(car => car.id === '01')!, network, start, 0, new Set(), 'hunt');
+  const player = { id: 'player', position: offsetPosition(start, 0, 95), alive: true };
+  const drive = (seconds: number) => {
+    for (let frame = 0; frame < 60 * seconds; frame++) {
+      step(1 / 60);
+      advanceTrafficBot(bot, 1 / 60, network, vehicleConfig, [player], [], player.position);
+    }
+  };
+  drive(12);
+  const range = metersBetween(bot.position, player.position);
+  assert.ok(range >= 39 && range <= 45, `stopped ${range} m from the player`);
+  assert.ok(Math.abs(bot.controller.speed) < 0.6);
+  player.position = offsetPosition(bot.position, 0, 10);
+  drive(5);
+  assert.ok(metersBetween(bot.position, player.position) >= 26, 'the bot creates space again');
+});
+
+test('a ram is a short burst with a cooldown even if the driver misses', () => {
+  const network = new TrafficRoadNetwork();
+  const start: [number, number] = [0, 0];
+  const bot = createTrafficBot('provoked', 'Driver', cars.find(car => car.id === '03')!, network, start, 0, new Set(), 'hunt');
+  const player = { id: 'player', position: offsetPosition(start, 0, 24), alive: true };
+  advanceTrafficBot(bot, 1 / 60, network, vehicleConfig, [player], [], player.position);
+  assert.ok(bot.ram && bot.ram.until > simulated);
+  player.position = offsetPosition(start, 0, 35);
+  step(2.3);
+  advanceTrafficBot(bot, 1 / 60, network, vehicleConfig, [player], [], player.position);
+  const firstRam = bot.ram;
+  assert.ok(firstRam.until < simulated);
+  player.position = offsetPosition(bot.position, 0, 24);
+  for (let frame = 0; frame < 20; frame++) {
+    step(1 / 60);
+    advanceTrafficBot(bot, 1 / 60, network, vehicleConfig, [player], [], player.position);
+  }
+  assert.equal(bot.ram, firstRam);
+  assert.ok(bot.controller.speed < 0, 'the driver backs away instead of starting another ram');
+});
 
 test('route planning can defer bots for a busy frame and resume on the next', () => {
   const network = new TrafficRoadNetwork();

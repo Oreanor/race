@@ -1,8 +1,8 @@
 import type { Position } from './VehicleController.ts';
-import { carPrice, isWheeledCar, type Car } from '@/config/vehicle.config';
+import { carPrice, isWheeledCar, vehicleName, type Car } from '@/config/vehicle.config';
 import { metersBetween } from './meters.ts';
 import { BLACK_MARKET_SHARE } from './tuning.ts';
-import { t } from '@/i18n';
+import { formatNumber, t } from '@/i18n';
 import type { HaulHost } from './Hauler.ts';
 
 // The saucer's beam (LMB held): it takes the car under the saucer up into it. A car that
@@ -141,7 +141,7 @@ export class TractorBeam {
     }
     const cash = Math.round(carPrice(caught.car) * BLACK_MARKET_SHARE);
     this.host.playerMoney += cash;
-    this.host.say(t('ufo.abducted', { car: caught.car.name, cash: cash.toLocaleString() }), true);
+    this.host.say(t('ufo.abducted', { car: vehicleName(caught.car), cash: formatNumber(cash) }), true);
   }
 
   /** Down on the ground: it finds its way again from there. */

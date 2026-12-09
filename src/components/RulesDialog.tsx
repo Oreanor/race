@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, type ReactNode } from 'react';
-import { cars, carPrice, compareFleet, isShopCar, isStealOnly, STARTING_CASH, type Car } from '@/config/vehicle.config';
+import { cars, carPrice, compareFleet, isShopCar, isStealOnly, STARTING_CASH, vehicleName, type Car } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '@/game/Fighter';
 import { LIZARD_ID, SPIDER_ID } from '@/game/Spider';
 import { SAUCER_ID, TIME_MACHINE_ID } from '@/game/Saucer';
@@ -45,13 +45,13 @@ function copy(lang: Lang): Copy {
     ],
     sections: [
       { title: 'Миссии', items: [
-        <>На карте висят метки миссий, доступных вашей машине: гонка, доставка и коробки — для всех; арена и «Гости из будущего» — для машин с оружием. Подъедьте к метке — и миссия начнётся. Стрелки на краю экрана показывают, где ближайшая миссия каждого вида.</>,
+        <>На карте висят метки миссий, доступных вашей машине. Подъедьте к метке — и миссия начнётся. Стрелки на краю экрана показывают, где ближайшая миссия каждого вида.</>,
         <><b>Гонка</b>: взнос {P(RACE_FEE)}, извилистый курс ~5 км, пять чекпоинтов и финиш, три соперника, 10 минут. Первым — {P(RACE_PRIZE)}.</>,
         <><b>Арена</b>: взнос {P(ARENA_FEE)}, уничтожить три вооружённые машины. Победа — {P(ARENA_PRIZE)}. Только на машине с оружием.</>,
         <><b>Доставка</b>: отвезти посылку по адресу в 1–2,5 км — от 1 300 до 2 850 монет, чем дальше, тем больше.</>,
         <><b>Коробки</b>: {COLLECT_BOXES} коробок в радиусе 2 км, собрать все наездом — {P(COLLECT_REWARD)}.</>,
         <><b>Вторжение</b> (мех или танк): тарелка над городом, огромный динозавр, десять пауков или десять ящериц. Победа — {P(INVASION_PRIZE)}, а побеждённая техника переходит к вам в гараж.</>,
-        <><b>Гости из будущего</b> (машина с оружием, истребитель, танк, тарелка): три боевых меха или тяжёлый танк. Победа — {P(FUTURE_PRIZE)} и этот мех или танк в гараж.</>,
+        <><b>Гости из будущего</b> открываются, когда в гараже появляется истребитель или боевой танк. Начать бой можно на истребителе, боевом танке, тарелке или Бэтмобиле. Победите двух мехов и тяжёлый танк, чтобы получить {P(FUTURE_PRIZE)}, меха и тяжёлый танк.</>,
         <><b>Колонна танков</b> (истребитель): пять боевых танков в городе, разбить их с воздуха. Победа — {P(TANKS_PRIZE)}, а в первый раз ещё и боевой танк в гараж.</>,
         <><b>Бой</b> (истребитель, мехи, танк, тарелка, звери): синие против красных зверей. Платят {P(BATTLE_PAY_MIN)}–{P(BATTLE_PAY_MAX)} — чем сильнее красные, тем больше.</>,
         <>Особые машины получают свою работу: такси, автобус, скорая, пожарная, эвакуатор, полиция — см. таблицу ниже.</>,
@@ -66,7 +66,7 @@ function copy(lang: Lang): Copy {
         <><b>Больница, полиция</b>: туда везут пострадавших и эвакуированные машины; там же вы очнётесь, если машину разбили.</>,
       ] },
       { title: 'Ещё', items: [
-        <><b>H</b> — угнать припаркованную машину рядом (и служебную, и танк или самолёт с военной базы). Если в ~450 м есть полицейская машина, она вас заметит: погоня, оторвитесь от каждой на 2 км, поймают — штраф. Не заметили или ушли — машина ваша: оставить в гараже или сбыть на чёрном рынке за четверть цены и вернуться в свою. Если такая уже есть в гараже — только сбыть.</>,
+        <><b>H</b> — угнать припаркованную машину рядом (и служебную, и танк или самолёт с военной базы). После угона сразу начинается погоня. Чем медленнее угнанная машина по сравнению с патрульной, тем дальше появляется первый патруль. Оторвитесь от каждой машины на 2 км. Если поймают, выпишут штраф. После погони можно оставить машину в гараже или сбыть на чёрном рынке за четверть цены и вернуться в свою. Если такая уже есть в гараже, её можно только сбыть.</>,
         <><b>Space</b> — нитро, пока держите: тратит полоску под спидометром (полной хватает на 10 секунд); отпустили — она сама набирается, с нуля за 20 секунд.</>,
         <><b>J</b> — поставить трамплин, <b>T</b> — время суток (Shift+T — сезон), <b>Y</b> — стиль архитектуры, <b>M</b> — карта, клик ставит цель.</>,
         <>Онлайн вы ездите в одном мире с другими игроками; <b>Enter</b> — чат. Трафик мирный, но если по нему стрелять или таранить, он может разозлиться.</>,
@@ -103,13 +103,13 @@ function copy(lang: Lang): Copy {
     ],
     sections: [
       { title: 'Missões', items: [
-        <>No mapa ficam as marcas das missões que o seu veículo pode fazer: corrida, entrega e caixas para todos; arena e «Visitantes do Futuro» para carros armados. Chegue à marca e a missão começa. As setas na borda do ecrã mostram a missão mais próxima de cada tipo.</>,
+        <>No mapa ficam as marcas das missões que o seu veículo pode fazer. Chegue à marca e a missão começa. As setas na borda do ecrã mostram a missão mais próxima de cada tipo.</>,
         <><b>Corrida</b>: inscrição {P(RACE_FEE)}, ~5 km sinuosos, cinco pontos de controlo e a meta, três rivais, 10 minutos. Em primeiro — {P(RACE_PRIZE)}.</>,
         <><b>Arena</b>: inscrição {P(ARENA_FEE)}, destruir três carros armados. Vitória — {P(ARENA_PRIZE)}. Só com um carro armado.</>,
         <><b>Entrega</b>: levar um pacote a uma morada a 1–2,5 km — 1 300 a 2 850 moedas, quanto mais longe, mais.</>,
         <><b>Caixas</b>: {COLLECT_BOXES} caixas num raio de 2 km, apanhe todas — {P(COLLECT_REWARD)}.</>,
         <><b>Invasão</b> (robô ou tanque): um disco voador, um dinossauro gigante, dez aranhas ou dez lagartos. Vitória — {P(INVASION_PRIZE)}, e o veículo derrotado vai para a sua garagem.</>,
-        <><b>Visitantes do Futuro</b> (carro armado, caça, tanque, disco): três robôs de combate ou um tanque pesado. Vitória — {P(FUTURE_PRIZE)} e esse robô ou tanque na garagem.</>,
+        <><b>Visitantes do Futuro</b> fica disponível quando há um caça ou um tanque de combate na garagem. Pode começar a missão com um caça, um tanque de combate, um disco voador ou o Batmóvel. Derrote dois robôs de combate e um tanque pesado para ganhar {P(FUTURE_PRIZE)}, um robô e um tanque pesado.</>,
         <><b>Coluna de tanques</b> (caça): cinco tanques de combate na cidade, destrua-os do ar. Vitória — {P(TANKS_PRIZE)}, e da primeira vez um tanque de combate na garagem.</>,
         <><b>Batalha</b> (caça, robôs, tanque, disco, feras): azuis contra feras vermelhas. Paga {P(BATTLE_PAY_MIN)}–{P(BATTLE_PAY_MAX)} — quanto mais fortes os vermelhos, mais.</>,
         <>Os carros especiais têm o seu trabalho: táxi, autocarro, ambulância, bombeiros, reboque, polícia — veja a tabela.</>,
@@ -124,7 +124,7 @@ function copy(lang: Lang): Copy {
         <><b>Hospital, polícia</b>: para lá vão os feridos e os carros rebocados; e é lá que acorda se o carro for destruído.</>,
       ] },
       { title: 'Mais', items: [
-        <><b>H</b> — roubar um carro estacionado ao lado (também um de serviço, ou um tanque ou caça de uma base militar). Se houver um carro da polícia a ~450 m, ele vê: perseguição, fique a 2 km de cada um; apanhado — multa. Sem ser visto ou depois de fugir, é seu: guarde-o na garagem ou venda-o no mercado negro por um quarto do preço e volte ao seu carro. Se já tem um igual — só vender.</>,
+        <><b>H</b> — roubar um carro estacionado ao lado (também um de serviço, ou um tanque ou caça de uma base militar). A perseguição começa logo após o roubo. Quanto mais lento for o veículo roubado em relação ao da polícia, mais longe aparece a primeira patrulha. Afaste-se 2 km de cada carro da polícia. Se for apanhado, paga uma multa. Depois de escapar, pode guardar o veículo na garagem ou vendê-lo no mercado negro por um quarto do preço e voltar ao seu carro. Se já tiver um igual, só o pode vender.</>,
         <><b>Space</b> — nitro enquanto segurar: gasta a barra sob o velocímetro (cheia dura 10 segundos); ao soltar, enche sozinha, do zero em 20 segundos.</>,
         <><b>J</b> — rampa, <b>T</b> — hora do dia (Shift+T — estação), <b>Y</b> — estilo de arquitetura, <b>M</b> — mapa, clique para marcar o destino.</>,
         <>Online conduz no mesmo mundo que outros jogadores; <b>Enter</b> — chat. O trânsito é calmo, mas se disparar ou bater nele pode zangar-se.</>,
@@ -161,13 +161,13 @@ function copy(lang: Lang): Copy {
     ],
     sections: [
       { title: 'Missions', items: [
-        <>The map shows markers for the missions your vehicle can take: race, delivery and boxes for everyone; arena and Visitors from the Future for armed cars. Drive up to one and it starts. Arrows at the screen edge point to the nearest mission of each kind.</>,
+        <>The map shows markers for the missions your vehicle can take. Drive up to one and it starts. Arrows at the screen edge point to the nearest mission of each kind.</>,
         <><b>Race</b>: entry {P(RACE_FEE)}, a winding ~5 km course, five checkpoints then the finish, three rivals, 10 minutes. Win — {P(RACE_PRIZE)}.</>,
         <><b>Arena</b>: entry {P(ARENA_FEE)}, destroy three armed cars. Win — {P(ARENA_PRIZE)}. Armed cars only.</>,
         <><b>Delivery</b>: take a parcel to an address 1–2.5 km away — 1,300 to 2,850 coins, the farther the more.</>,
         <><b>Boxes</b>: {COLLECT_BOXES} boxes within 2 km, drive over them all — {P(COLLECT_REWARD)}.</>,
         <><b>Invasion</b> (mech or tank): a saucer over the city, a giant dinosaur, ten spiders or ten lizards. Win — {P(INVASION_PRIZE)}, and the vehicle you beat joins your garage.</>,
-        <><b>Visitors from the Future</b> (armed car, fighter, tank, saucer): three combat mechs or a heavy tank. Win — {P(FUTURE_PRIZE)} plus that mech or tank for your garage.</>,
+        <><b>Visitors from the Future</b> unlocks when you have a fighter or a battle tank in your garage. You can start the fight in a fighter, battle tank, saucer or Batmobile. Defeat two combat mechs and a heavy tank to win {P(FUTURE_PRIZE)}, a mech and a heavy tank.</>,
         <><b>Tank Column</b> (fighter): five battle tanks in the city, break them up from the air. Win — {P(TANKS_PRIZE)}, and the first time a battle tank for your garage.</>,
         <><b>Battle</b> (fighter, mechs, tank, saucer, beasts): blue against red beasts. Pays {P(BATTLE_PAY_MIN)}–{P(BATTLE_PAY_MAX)} — the stronger the red side, the more.</>,
         <>Special cars get their own jobs: taxi, bus, ambulance, fire truck, tow truck, police — see the table.</>,
@@ -182,7 +182,7 @@ function copy(lang: Lang): Copy {
         <><b>Hospital, police</b>: where victims and towed cars go — and where you wake up if your car is wrecked.</>,
       ] },
       { title: 'More', items: [
-        <><b>H</b> — hijack a parked car beside you (a service car too, or a tank or a jet off a military base). A police car within ~450 m sees it: the chase is on, lose each one by 2 km; caught — a fine. Unseen, or once you get away, it is yours: keep it in your garage, or sell it on the black market for a quarter of its price and get back in your own car. One you already have — sell only.</>,
+        <><b>H</b> — hijack a parked car beside you (a service car too, or a tank or a jet off a military base). The chase starts as soon as you take the vehicle. The slower it is compared with the patrol car, the farther away the first patrol starts. Get 2 km away from every patrol car. If they catch you, you pay a fine. After escaping, keep the vehicle in your garage or sell it on the black market for a quarter of its price and get back in your own car. You can only sell a duplicate.</>,
         <><b>Space</b> — nitro while held: burns the bar under the speedometer (a full one lasts 10 seconds); let go and it refills by itself, from empty in 20 seconds.</>,
         <><b>J</b> — a ramp, <b>T</b> — time of day (Shift+T — season), <b>Y</b> — architecture style, <b>M</b> — the map, click to pin a target.</>,
         <>Online you share the world with other players; <b>Enter</b> — chat. Traffic is calm, but shoot or ram it and it may turn on you.</>,
@@ -256,7 +256,7 @@ export default function RulesDialog({ onClose }: { onClose: () => void }) {
                 <tbody>
                   {shelf.map((car) => (
                     <tr key={car.id}>
-                      <td className="rules-car">{car.name}</td>
+                      <td className="rules-car">{vehicleName(car)}</td>
                       <td>{isShopCar(car.id) ? <Price value={carPrice(car)} /> : isStealOnly(car.id) ? c.table.steal : c.table.reward}</td>
                       <td>{formatNumber(car.maxHp)}</td>
                       <td>{formatNumber(Math.round(car.maxSpeed * 3.6))}</td>

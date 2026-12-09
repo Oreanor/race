@@ -126,4 +126,6 @@ export type HudParticipant = {
   maxHp: number;
   money: number;
   wins: number;
+  distance: number | null;
+  hostile?: boolean;
 };

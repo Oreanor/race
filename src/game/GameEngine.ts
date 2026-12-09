@@ -1,5 +1,6 @@
 import { roadStart } from './roadStart.ts';
-import { cameraTransition, type CameraView } from './cameraTransition.ts';
+import { cameraTransition, wrapDegrees, type CameraView } from './cameraTransition.ts';
+import { CarAirRoll } from './CarAirRoll.ts';
 import { PreparedTransfer } from './PreparedTransfer.ts';
 import { VehiclePose } from './VehiclePose.ts';
 import { BuildingCollisions } from './BuildingCollisions.ts';
@@ -10,7 +11,7 @@ import { isWallWalker, LIZARD_ID, LIZARD_SCALE, Spider, SPIDER_ID, SPIDER_WEB_RA
 import { Saucer, SAUCER_ID, TIME_MACHINE_ID, TIME_MACHINE_MOTION, saucerHullClearance, saucerSpawnAltitude } from './Saucer.ts';
 import { INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_RADIUS } from './events/Invasion.ts';
 import { DEFAULT_FOV, mercatorPerMeter, saucerCamera } from '@/world3d/map/camera';
-import { mapConfig, cars as carsConfig, carPrice, isShopCar, isWheeledCar, ownedVehicles, SERVICE_IDS, STARTING_CASH, type City, type Car, vehicleConfig } from '@/config/vehicle.config';
+import { mapConfig, cars as carsConfig, carPrice, isShopCar, isWheeledCar, ownedVehicles, SERVICE_IDS, STARTING_CASH, type City, type Car, vehicleConfig, vehicleName } from '@/config/vehicle.config';
 import { cameraConfig, lookAheadFor, zoomForDistance } from '@/config/camera.config';
 import { VehicleController, offsetPosition, type Position } from './VehicleController.ts';
 import { GameAudio } from '@/audio/GameAudio';
@@ -43,7 +44,7 @@ import { EmergencyResponse } from './traffic/EmergencyResponse.ts';
 import { Shops, type ShopsHost } from './economy/Shops.ts';
 import { Dealership, type DealershipHost } from './economy/Dealership.ts';
 import { Ramp, type RampHost } from './Ramp.ts';
-import { CameraRig, CAMERA_STORE, wrapDegrees } from './CameraRig.ts';
+import { CameraRig, CAMERA_STORE } from './CameraRig.ts';
 import { SoundScene } from './SoundScene.ts';
 import { WorldFeed } from './world/WorldFeed.ts';
 import { Ground } from './Ground.ts';
@@ -58,7 +59,7 @@ import { CustomPins, type CustomPinsHost } from './hud/CustomPins.ts';
 import { Race, type RaceHost } from './events/Race.ts';
 import { Wanted, type WantedHost } from './events/Wanted.ts';
 import { NITRO_BURN_S, Nitro } from './Nitro.ts';
-import { newMarker, setPinRange, type MapMarker } from './hud/mapPins.ts';
+import { makePlayerMarker, relabelPlayerMarker, setPinRange, type MapMarker } from './hud/mapPins.ts';
 import { kilometres, nearestHub } from './Travel.ts';
 import { BOUNTY_RANGE_KM, saveBounty } from './Bounty.ts';
 import type { GameSave } from './save.ts';
@@ -140,6 +141,7 @@ export class GameEngine {
   private flightDrawAltitude: number | null = null;
   modelPitch = 0;
   modelRoll = 0;
+  private carAirRoll = new CarAirRoll();
   frame = 0;
   disposed = false;
   ready = false;
@@ -411,7 +413,7 @@ export class GameEngine {
       online: (list) => this.onOnline(list),
       chat: (line) => this.onChat(line),
       notice: (notice) => this.onNetNotice(notice),
-      hitBy: (name, damage) => this.combat.hitByPlayer(name, damage),
+      hitBy: (name, damage, from) => this.combat.hitByPlayer(name, damage, from),
       hp: () => this.playerHp,
       bumped: (damage) => this.combat.damagePlayer(damage, 180),
       news: (text) => this.say(text, true),
@@ -444,7 +446,8 @@ export class GameEngine {
       hitExtra: (id) => { this.combatLayer?.damageTarget(id, HIT_DAMAGE); },
       provoke: (id) => this.combat.provoke(id),
       canPark: (at, heading) => !this.collisions.blocked(at, at, heading) && !this.water.covers(at, this.ground.onBridgeDeck(at, this.altitude)),
-      hitWalls: (from, to, heading) => this.collisions.resolve(from, to, heading),
+      hitWalls: (from, to, heading) => this.collisions.resolve(from, to, heading, 1, this.map.groundAt(from, null) ?? -Infinity),
+      sightBlocked: (from, to) => this.collisions.sightBlocked(from, to),
       lots: () => [...this.places.parkingLots.values()].filter((lot) => metersBetween(lot, this.vehicle.position) < 600),
       militaryStands: () => this.places.militaryStands(),
       canStandPlane: (at, heading) => {
@@ -465,6 +468,7 @@ export class GameEngine {
       zoom: 16.8,
       pitch: 57,
       bearing: bootHeadingDeg - 25,
+      starting: true,
       maxPitch: cameraConfig.maxPitch,
       dem: mapConfig.dem.tiles[0],
       region: city.country,
@@ -526,6 +530,7 @@ export class GameEngine {
         }),
         () => this.timeMachineThrust(),
         () => this.wormMotion(),
+        () => this.carAirRoll.angle,
       );
       this.combatLayer.onRemoteHit = (id) => {
         const hit = this.players.shot(id);
@@ -602,16 +607,20 @@ export class GameEngine {
         return;
       }
       if (!this.driving || this.paused) return;
-      if (!e.repeat && !this.keys.has(e.code) && this.fighterAirborne() && !this.mapInspecting()
-          && (e.code === 'KeyA' || e.code === 'KeyD' || e.code === 'KeyS' || e.code === 'KeyW')) {
-        this.fighter.tap(e.code, performance.now());
+      if (!e.repeat && !this.keys.has(e.code) && !this.mapInspecting()) {
+        if (this.fighterAirborne() && (e.code === 'KeyA' || e.code === 'KeyD' || e.code === 'KeyS' || e.code === 'KeyW')) {
+          this.fighter.tap(e.code, performance.now());
+        } else if ((e.code === 'KeyA' || e.code === 'KeyD') && isWheeledCar(this.car.id)
+            && !this.timeMachineFlight && !this.ground.plunge && !this.combat.dying && !this.approaching) {
+          this.carAirRoll.tap(e.code, performance.now(), this.ground.airborne);
+        }
       }
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyR', 'Tab', 'KeyM', 'KeyJ', 'KeyE'].includes(e.code)) e.preventDefault();
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) this.keys.add(e.code);
       if (e.code === 'KeyR') this.camera.resetCamera();
       if (e.code === 'KeyJ' && !e.repeat) this.rampTool.begin();
       if (e.code === 'KeyC' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (this.isSpider() && this.spider.climbing) this.say(t('garage.locked'), true);
+        if (this.crime.spoils || this.isSpider() && this.spider.climbing) this.say(t('garage.locked'), true);
         else this.dealer.swapCar(e.shiftKey ? -1 : 1);
       }
       // X picks the dragon's special: what RMB held does on the ground
@@ -971,6 +980,7 @@ export class GameEngine {
     if (this.car.id === car.id && this.car.path === car.path && this.car.color === car.color) return;
     const prev = this.car.id;
     const changed = prev !== car.id;
+    if (changed) this.carAirRoll?.reset();
     const leavingFlight = changed && this.driving
       && (this.fighterAirborne() || this.hoverFlight() || this.isDragon(prev) && this.dragonFlight.aloft);
     const climb = leavingFlight && this.isFighter(prev) ? this.fighter.climb : 0;
@@ -1207,6 +1217,7 @@ export class GameEngine {
       get keys() { return game.keys; },
       get runReady() { return game.runReady; },
       counterOpen: () => Boolean(game.shops.serviceOpen || game.travel.open || game.fuelOut),
+      canChangeVehicle: (id: string) => game.board.canChangeVehicle(id),
       get dealerships() { return game.places.dealerships; },
       offered: (id) => { game.offeredService = id; },
       get airborne() { return game.ground.airborne; },
@@ -1376,14 +1387,16 @@ export class GameEngine {
   /** Snapshot for localStorage so a refresh lands back mid-drive. */
   snapshot(place: { name: string; country: string; coords: [number, number] }): GameSave | null {
     if (!this.runReady) return null;
+    const pendingHijack = this.crime.pendingHijack;
+    const savedCar = pendingHijack && carsConfig.find(car => car.id === pendingHijack.previousId);
     const collected = [...this.coins.collectedPickups.keys()];
     // keep the newest ids if the list grows huge (localStorage quota)
     if (collected.length > 4000) collected.splice(0, collected.length - 4000);
     return {
       money: Math.floor(this.playerMoney),
-      fuel: this.fuel.ratio,
+      fuel: pendingHijack && savedCar ? pendingHijack.fuel / savedCar.fuel.tank : this.fuel.ratio,
       hpRatio: this.playerHealthRatio,
-      carId: this.crime.heist?.stolen?.previousId ?? this.crime.spoils?.previousId ?? this.car.id, // a stolen car not yet kept is not ours
+      carId: savedCar ? savedCar.id : this.car.id,
       position: [...this.vehicle.position] as [number, number],
       heading: this.vehicle.heading,
       place: { name: place.name, country: place.country, coords: [...place.coords] as [number, number] },
@@ -1395,12 +1408,9 @@ export class GameEngine {
     };
   }
 
-  /**
-   * The way up: plain cars first (a service car stolen brings its own jobs); the fighter, found on an
-   * airfield, wins the battle tank off a column of tanks; the two of them open the mech fights…
-   */
+  /** Either military vehicle opens the fight against the Visitors from the Future. */
   futureOpen() {
-    return this.garage.has(FIGHTER_ID) && this.garage.has(BATTLE_TANK_ID);
+    return this.garage.has(FIGHTER_ID) || this.garage.has(BATTLE_TANK_ID);
   }
 
   /** …and the visitors beaten (their mech and tank in the garage), the story against the robomonsters opens */
@@ -1416,7 +1426,7 @@ export class GameEngine {
     if (!car || this.earnedTransport.has(id)) return undefined;
     this.earnedTransport.add(id);
     this.garage.add(id);
-    return car.name;
+    return vehicleName(car);
   }
 
   /** Put the car back where a save left it (before setDriving from the menu). */
@@ -1445,7 +1455,7 @@ export class GameEngine {
     if (this.jobs.taxi.pending || this.jobs.taxi.active) this.jobs.suspendTaxi();
     if (this.jobs.busTour.pending || this.jobs.busTour.active) this.jobs.suspendBusTour();
     this.mode = 'roam';
-    this.crime.heist = null;
+    this.crime.abandon();
     this.race.dropFinish();
     this.clearEventBots();
     this.eventOffer = null;
@@ -1625,6 +1635,7 @@ export class GameEngine {
   }
 
   private commitCarPlacement(position: Position) {
+    this.carAirRoll?.reset();
     this.feed.worldWork = null;
     // Destination data may be far outside the old gameplay caches.
     this.cachedWater = this.map.features('water', position) as MapFeature[];
@@ -1726,18 +1737,10 @@ export class GameEngine {
       return;
     }
     if (!this.selfMarker) {
-      const element = document.createElement('div');
-      element.className = 'self-map-marker';
-      element.setAttribute('aria-label', t('you'));
-      element.innerHTML = `<b></b><svg width="18" height="26" viewBox="0 0 28 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M14 0C6.268 0 0 6.268 0 14c0 9.8 14 26 14 26S28 23.8 28 14C28 6.268 21.732 0 14 0z" fill="#d8f06a" stroke="#1a2818" stroke-width="1.5"/></svg>`;
-      const label = element.querySelector('b');
-      if (label) label.textContent = t('you');
-      this.selfMarker = newMarker({ element, anchor: 'bottom' }).addTo(this.map);
+      this.selfMarker = makePlayerMarker().addTo(this.map);
     }
     const element = this.selfMarker.getElement();
     element.style.display = '';
-    const label = element.querySelector('b');
-    if (label) label.textContent = t('you');
     this.selfMarker.setLngLat(this.renderVehicle.position as [number, number]);
   }
 
@@ -1761,7 +1764,8 @@ export class GameEngine {
     this.race.removeMarkers();
     this.race.syncMarkers();
     if (this.board.focusIndicator) this.board.focusIndicator.element.setAttribute('aria-label', t('marker.target'));
-    this.selfMarker?.getElement().setAttribute('aria-label', t('you'));
+    if (this.selfMarker) relabelPlayerMarker(this.selfMarker.getElement());
+    if (this.spawn.spawnMarker) relabelPlayerMarker(this.spawn.spawnMarker.getElement());
     this.pins.relabel();
     this.board.syncMissionVisuals();
     this.board.updateEventMarkers();
@@ -1967,7 +1971,12 @@ export class GameEngine {
 
   /** Into the car (or out). False when it could not start (the car is not affordable). */
   setDriving(value: boolean, approach = true): boolean {
-    if (!value) { this.cancelTransfer(); this.race.cancelPreparation(); }
+    if (!value) {
+      this.cancelTransfer();
+      this.race.cancelPreparation();
+      if (this.driving) this.crime.abandon();
+      this.carAirRoll.reset();
+    }
     // the view from above belongs to one mode; switching modes lands back on the ground
     this.overview = 0;
     this.overviewTarget = 0;
@@ -1995,7 +2004,6 @@ export class GameEngine {
       if (this.board.errand) { this.board.clearErrand(); this.board.completeActiveMission(); }
       if (this.mode !== 'roam') {
         this.mode = 'roam';
-        this.crime.heist = null;
         this.race.dropFinish();
         this.clearEventBots();
         this.playerHp = this.playerMaxHp;
@@ -2014,19 +2022,11 @@ export class GameEngine {
       this.combatLayer?.dinoSecondaryUp(true);
       this.combatLayer?.setAim(null);
       this.aimHud(0, 0, false, false);
-      if (this.spawn.spawnMarker) {
-        const el = this.spawn.spawnMarker.getElement();
-        if (el) el.style.display = '';
-      }
       const moving = this.approachFrom != null;
       this.approachFrom = null;
       if (moving) this.onApproach(false);
       if (this.mapShown) this.camera.showIntroMap();
       return true;
-    }
-    if (this.spawn.spawnMarker) {
-      const el = this.spawn.spawnMarker.getElement();
-      if (el) el.style.display = 'none';
     }
     // Apply custom / save spawn before driving starts
     if (starting && this.spawn.customSpawn) {
@@ -2053,6 +2053,7 @@ export class GameEngine {
       this.playerMoney -= price;
       this.garage.add(this.car.id);
     }
+    if (this.spawn.spawnMarker) this.spawn.spawnMarker.getElement().style.display = 'none';
     // Disable map interactivity while driving
     this.map.setInteractive({ pan: false, rotate: false });
     if (starting && this.isSaucer()) this.spawnSaucer();
@@ -2612,17 +2613,15 @@ export class GameEngine {
             }
           }
         }
-        // the mech on its jets: walls still stop it (over a roof they are below it), water does not
-        if (!this.ground.plunge && this.ground.airborne && this.isWalker() && !dragonAir) {
-          const building = this.collisions.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, this.altitude);
-          if (building.stopped) { this.vehicle.position = building.position; this.vehicle.speed = 0; }
-          else if (building.slid) this.vehicle.position = building.position;
+        const checksStreetCollisions = !this.isFighter() && !this.isSpider() && !hover
+          && !this.ground.plunge && !(worm && this.worm.under);
+        if (checksStreetCollisions && this.ground.airborne) {
+          this.ground.resolveAirborneWall(previous, contactScale);
         }
-        // airborne: let the car fly into the river; water only stops surface driving
-        if (!this.isFighter() && !this.isSpider() && !hover && !this.ground.plunge && !this.ground.airborne && !(worm && this.worm.under)) {
+        if (checksStreetCollisions && !this.ground.airborne) {
           const clearance = this.isTank() ? Math.max(this.altitude, (this.map.groundAt(previous, this.altitude) ?? this.altitude) + trackedOf(this.car.id)!.step)
             : this.altitude + (giant ? giant.step : 0);
-          const building = this.collisions.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, clearance);
+          const building = this.collisions.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, this.ground.wallClearance(contactScale, clearance));
           // how hard the wall hit: the speed it took off our step (m/s); a head-on hit at speed
           // often comes back as a slide along the wall, so both cases are measured the same way
           const wanted = this.vehicle.position as [number, number];
@@ -2649,15 +2648,13 @@ export class GameEngine {
             // on a ramp out over a river: no shore, no water under the wheels — up it and off
             // its lip into the air (from there the jump decides: the far bank, or a splash)
           } else {
-            // either end of the step on the deck → water must not wall or drown us
-            const elevated = this.ground.onBridgeDeck(this.vehicle.position, this.altitude)
-              || this.ground.onBridgeDeck(previous, this.altitude);
-            const hit = this.water.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, elevated);
+            const bridgeSupport = this.ground.waterBridgeSupport(this.altitude, this.vehicle.heading);
+            const hit = this.water.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, bridgeSupport);
             this.vehicle.position = hit.position;
             if (hit.stopped) {
               this.vehicle.speed = 0;
               shore = true;
-            } else if (this.water.covers(this.vehicle.position, elevated)) {
+            } else if (this.water.covers(this.vehicle.position, bridgeSupport)) {
               // under a bridge / already in the bath — splash and pull out on shore
               this.ground.beginPlunge(this.altitude);
             }
@@ -2718,6 +2715,7 @@ export class GameEngine {
         this.altitude = this.map.groundAt(this.vehicle.position, this.altitude) ?? this.altitude;
         this.modelPitch = this.modelRoll = 0;
       } else if (!this.isSpider() && !giantOf(this.car.id)) this.ground.plantWheels(dt, now);
+      this.carAirRoll.step(dt, this.ground.airborne && !this.ground.plunge);
       this.hauler.update(now);
       if (this.isSaucer()) this.tractor.update(now, dt, this.driving && !this.paused && this.aimingFire && this.saucer.airborne);
       else this.tractor.drop();
@@ -2754,7 +2752,7 @@ export class GameEngine {
       }
       // the view turns with the car (A / D swing it round behind), the player's own turn of it on top
       const targetBearing = flying ? this.renderVehicle.heading * 180 / Math.PI : this.northUp ? 0 : this.renderVehicle.heading * 180 / Math.PI + this.orbit;
-      const delta = ((targetBearing - this.bearing + 540) % 360) - 180;
+      const delta = wrapDegrees(targetBearing - this.bearing);
       this.bearing += delta * (1 - Math.exp(-dt * 5));
       const here = this.renderVehicle.position;
       const drawAltitude = this.flightDrawAltitude ?? this.altitude;
@@ -2801,7 +2799,7 @@ export class GameEngine {
           zoomNow += (topZoom - zoomNow) * e;
         }
         pitchNow += (0 - pitchNow) * e;
-        bearingNow -= (((bearingNow + 540) % 360) - 180) * e;
+        bearingNow -= wrapDegrees(bearingNow) * e;
         if (this.overviewFree) {
           this.overviewFree = false;
           this.camera.setOverviewMapNav(false);

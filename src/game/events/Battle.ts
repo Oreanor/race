@@ -221,7 +221,7 @@ export class Battle {
       const marching = holdShape || (!enemy && unit.team === 'blue');
       if (air(unit)) {
         const goal = marching ? slot : target.position;
-        const wanted = bearing(unit.position, goal);
+        const wanted = distance < 110 ? desired + Math.PI : bearing(unit.position, goal);
         const yaw = Math.max(-1.15, Math.min(1.15, wrapped(wanted - unit.heading) * 1.7));
         unit.heading += yaw * dt;
         const gap = metersBetween(unit.position, goal);
@@ -234,15 +234,16 @@ export class Battle {
         unit.roll += (yaw * 0.45 - unit.roll) * Math.min(1, dt * 4);
       } else {
         const goal = marching ? slot : target.position;
-        const wanted = bearing(unit.position, goal);
+        const retreat = distance < 45;
+        const holdRange = unit.team === 'red' && !enemy ? 60 : ENGAGE_M;
+        const wanted = retreat ? desired + Math.PI : bearing(unit.position, goal);
         const range = metersBetween(unit.position, goal);
         unit.speed = 0;
-        // in the fight a walker keeps its distance and shoots: no closing to point blank
-        if (range > (marching ? 4 : unit.team === 'red' && !enemy ? 60 : ENGAGE_M)) {
+        if (retreat || (distance > holdRange && range > (marching ? 4 : holdRange))) {
           for (const bend of [0, 0.78, -0.78, 1.57, -1.57]) {
             const h = wanted + bend;
             const speed = unit.carId === MECH_ID ? 7 : 10;
-            const next = along(unit.position, h, Math.min(range, speed * dt));
+            const next = along(unit.position, h, retreat ? speed * dt : Math.min(range, speed * dt));
             const floor = world.ground(next);
             if (floor == null || Math.abs(floor - unit.altitude) > 2.6) continue;
             if (!world.clear({ position: unit.position, altitude: unit.altitude + 1.2 }, { position: along(next, h, 1.4), altitude: floor + 1.2 })) continue;
