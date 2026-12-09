@@ -101,6 +101,8 @@ export class TrafficRoadNetwork {
   private endpointIds = new Set<string>();
   private scaleX = METERS_PER_DEGREE;
   private pendingLines = new Map<string, Position[]>();
+  /** line ends taken into the graph and not yet joined to the roads they meet */
+  private unstitched: RoadNode[] = [];
   private lineNodes = new Map<string, Set<string>>();
   private nodeOwners = new Map<string, number>();
   private spatialCells = new Map<string, Set<RoadNode>>();
@@ -150,19 +152,20 @@ export class TrafficRoadNetwork {
   /**
    * The roads that have come in, taken into the graph a slice at a time (a city's worth in one
    * go was 225 ms inside a single frame): yields between slices, returns whether anything
-   * changed. Until it ends, routes run over the part of the graph that is in.
+   * changed. Until it ends, routes run over the part of the graph that is in. A run dropped
+   * half-way (the car was carried elsewhere and the world's work begun again) loses nothing:
+   * the next one joins the ends it left.
    */
   *flushSteps(sliceMs = 1.5): Generator<null, boolean> {
-    if (!this.pendingLines.size) return false;
+    if (!this.pendingLines.size && !this.unstitched.length) return false;
     if (!this.nodes.size && this.pendingLines.size === this.lines.size) {
       const firstLine = this.lines.values().next().value as Position[] | undefined;
       if (firstLine?.length) this.scaleX = METERS_PER_DEGREE * Math.cos(firstLine[0][1] * Math.PI / 180);
     }
-    const freshEndpoints: RoadNode[] = [];
     let sliceFrom = performance.now();
     for (const [key, line] of this.pendingLines) {
       const owned = new Set<string>();
-      for (const endpoint of this.ingestLine(line, owned)) freshEndpoints.push(endpoint);
+      for (const endpoint of this.ingestLine(line, owned)) this.unstitched.push(endpoint);
       this.lineNodes.set(key, owned);
       for (const id of owned) this.nodeOwners.set(id, (this.nodeOwners.get(id) ?? 0) + 1);
       this.pendingLines.delete(key);
@@ -170,7 +173,9 @@ export class TrafficRoadNetwork {
     }
     // once, at the end (a T-junction onto a line of a later slice would be missed), and only
     // the ends still in the graph: a prune may have run between slices
-    this.stitchEndpoints(freshEndpoints.filter(node => this.nodes.get(node.id) === node));
+    const ends = this.unstitched;
+    this.unstitched = [];
+    this.stitchEndpoints(ends.filter(node => this.nodes.get(node.id) === node));
     // once: coins and the bots' routes are worked out again by it
     this.revision++;
     return true;

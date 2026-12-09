@@ -754,6 +754,13 @@ export default function Game() {
     } catch (error) {
       console.error('Failed to initialize the game engine', error);
       setStatus(t('webgl.failed'));
+      // A trip that could not land: off the road with the error, as on any failed start — not a
+      // loading screen for ever with the keys and the saves held for an arrival that never comes.
+      if (arriveRef.current) {
+        arriveRef.current = false;
+        setTravelLoad(null);
+        setDriving(false);
+      }
     }
     return () => {
       // StrictMode remount: stash purse + road resume. City hop / ticket already prepared
@@ -910,6 +917,8 @@ export default function Game() {
       if (e.code === 'KeyE' && !e.repeat && drivingRef.current
         && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement)) {
         e.preventDefault();
+        // the police after us: no tow (the engine says why)
+        if (engine.current?.refuseTow()) return;
         setTowAsk((open) => !open);
         return;
       }

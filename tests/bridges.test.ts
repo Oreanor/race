@@ -298,6 +298,24 @@ test('decks side by side at different heights give up shoulder instead of runnin
   assert.equal(a.half![0], 4.2, 'full width where both lie at one height');
 });
 
+test('a short bridge with nothing under it lies on the sloping street, not as a slab over it', () => {
+  // a 12 % street with a cross fall, an 8 m "bridge" (a culvert) in the middle of it
+  const slope = { driveAt: (x: number, z: number) => 10 + 0.12 * x + 0.1 * z, groundAt: (x: number, z: number) => 10 + 0.12 * x + 0.1 * z, waterAt: () => null as number | null, toMerc: 1 };
+  const ways = (crossing: boolean) => new Map<number, RoadWay>([
+    [1, line([[0, 100], [96, 100]], { bridge: false, level: 0 })],
+    [2, line([[96, 100], [104, 100]])],
+    [3, line([[104, 100], [200, 100]], { bridge: false, level: 0 })],
+    ...(crossing ? [[4, line([[100, 60], [100, 140]], { bridge: false, level: 0 })] as [number, RoadWay]] : []),
+  ]);
+  const plan = planRoadNetwork(ways(false), 200, 200, slope);
+  for (const id of [1, 2, 3]) {
+    assert.equal(plan.get(id)!.decks.length, 0, `way ${id} is no deck`);
+    assert.ok(plan.get(id)!.rest.length > 0, `way ${id} is drawn on the ground`);
+  }
+  // with a road to clear it is a bridge as before
+  assert.ok(planRoadNetwork(ways(true), 200, 200, slope).get(2)!.decks.length > 0, 'a bridge over a road keeps its deck');
+});
+
 test('a short connected loop cannot make the height solver diverge', () => {
   const ways = new Map([
     [1, line([[30, 30], [70, 30], [70, 70], [30, 70], [30, 30]])],

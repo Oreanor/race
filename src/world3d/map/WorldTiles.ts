@@ -190,6 +190,11 @@ type Fallen = {
   fallS: number;
   /** raise while tipping so a flat face sits on the ground instead of burying */
   restLift: number;
+  /** how far (rad) it ends up turned about the vertical (a fence panel spins off askew), and how far its fall tilts sideways */
+  twist?: number;
+  roll?: number;
+  /** a share of the full tip it stops at (a panel leaning on its neighbour, one flat on the ground) */
+  reach?: number;
   /** broken off and thrown (hit at FLY_KMH and up): flies along dirX/dirZ, tumbling */
   flight?: Flight;
   /** where it came to rest relative to its foot (tile-local units; y in meters), for the restore check */
@@ -297,6 +302,7 @@ export class WorldTiles {
   private fallScaleIn = new THREE.Matrix4();
   private fallScaleOut = new THREE.Matrix4();
   private fallShift = new THREE.Matrix4();
+  private fallSpin = new THREE.Matrix4();
   private fallAxis = new THREE.Vector3();
   private fallPoint = new THREE.Vector3();
   private fallSphere = new THREE.Sphere();
@@ -1608,7 +1614,7 @@ export class WorldTiles {
           const ring = [[x0, z0], [x1, z1], [x2, z2], [x3, z3]]
             .map(([px, pz]): LngLat => [lngFromMercator(cx + px), latFromMercator(cy - pz)]);
           out.push({ rings: [ring], crest: 0, roof,
-            bridge: { bottom: [bridges[i + 8], bridges[i + 10]], top: [bridges[i + 9], bridges[i + 11]] } });
+            bridge: { bottom: [bridges[i + 8], bridges[i + 10]], top: [bridges[i + 9], bridges[i + 11]], deck: bridges[i + 12] === 1 } });
         }
       }
       for (let i = 0; m && i < m.length; i += SOLID_STRIDE) {
@@ -2138,6 +2144,14 @@ export class WorldTiles {
     const flying = speed >= FLY_KMH / 3.6 && canFly(kind);
     let dirX = hit.dirX, dirZ = hit.dirZ;
     if (speed > 0 && kind !== 0) [dirX, dirZ] = knockDirection(dirX, dirZ, hit.side, speed, flying);
+    // fence panels knocked one after another: each goes its own way (in step, a run of them
+    // went down like a row of dominoes on a cue)
+    const loose = kind === 8;
+    const jitter = (spread: number) => loose ? (Math.random() * 2 - 1) * spread : 0;
+    if (loose) {
+      const turnBy = jitter(0.45), c = Math.cos(turnBy), s = Math.sin(turnBy);
+      [dirX, dirZ] = [dirX * c - dirZ * s, dirX * s + dirZ * c];
+    }
     // bin / dumpster: tip (or land) onto a box face
     if (kind === 6 || kind === 7) {
       const m = parts[0].standing;
@@ -2151,11 +2165,11 @@ export class WorldTiles {
     const v = Math.max(speed, 4);
     const slideM = kind === 5 ? Math.min(55, 3 + v * 1.35)
       : kind === 2 ? Math.min(48, 5 + v * 1.15)
-        : kind === 8 ? 1.6
+        : kind === 8 ? (0.6 + Math.random() * 1.8) * (speed > 0 ? Math.min(2.2, 0.7 + v * 0.03) : 1)
           : kind === 6 || kind === 7 ? 1.2 + (speed > 0 ? Math.min(3, v * 0.08) : 0)
             : kind !== 0 && speed > 0 ? Math.min(4, 0.4 + v * 0.1) // lamps, statues: shoved off their spot
               : 0;
-    const fallS = kind === 2 ? Math.max(0.32, FALL_TIME - v * 0.012) : FALL_TIME;
+    const fallS = kind === 2 ? Math.max(0.32, FALL_TIME - v * 0.012) : FALL_TIME * (1 + jitter(0.3));
     // shelter depth ~0.75 m past the foot — lift so the side rests on the ground
     const restLift = kind === 2 ? 0.95 : kind === 5 || kind === 6 || kind === 7 ? 0.35 : 0;
     const toMerc = 1 / live.data.metersScale;
@@ -2163,7 +2177,7 @@ export class WorldTiles {
     let flight: Flight | undefined;
     let restDX = (slideM + top * 0.5) * dirX * toMerc, restDZ = (slideM + top * 0.5) * dirZ * toMerc, restDY = 0;
     if (flying) {
-      flight = this.planThrow(live, index, dirX, dirZ, speed, top, restLift, heftOf(kind));
+      flight = this.planThrow(live, index, dirX, dirZ, speed, top, restLift, heftOf(kind) * (1 + jitter(0.3)));
       const far = (flight.range + flight.skid) * toMerc;
       restDX = dirX * far;
       restDZ = dirZ * far;
@@ -2179,11 +2193,23 @@ export class WorldTiles {
     }
     this.fallen.set(hit.key, {
       live, index, kind, started: now, dirX, dirZ, slideM, fallS, restLift, flight, restDX, restDZ, restDY,
+      ...(loose ? { twist: jitter(flying ? 1.6 : 0.7), roll: jitter(0.35), reach: 0.8 + Math.random() * 0.25 } : {}),
       parts, settled: false, unseenSince: 0, relight, restoreSolid,
     });
     if (kind === 0 || kind === 2) return 50;
     if (kind === 5 || kind === 6 || kind === 7 || kind === 8) return 10;
     return 0;
+  }
+
+  /**
+   * A prop's own twist and roll on top of its tip (fallTurn), `k` of the way through the fall:
+   * it turns about the vertical as it goes, and its fall leans to one side.
+   */
+  private spinFallen(f: { twist?: number; roll?: number; dirX: number; dirZ: number }, k: number) {
+    if (!f.twist && !f.roll) return;
+    const ease = 1 - (1 - k) * (1 - k);
+    if (f.roll) this.fallTurn.premultiply(this.fallSpin.makeRotationAxis(this.fallAxis.set(f.dirX, 0, f.dirZ), f.roll * ease));
+    if (f.twist) this.fallTurn.premultiply(this.fallSpin.makeRotationY(f.twist * ease));
   }
 
   /** A thrown prop's arc: lands on the ground where it comes down, short of any wall in the way. */
@@ -2299,6 +2325,7 @@ export class WorldTiles {
         pivot.makeTranslation(x + f.dirX * along, pose.y, z + f.dirZ * along).multiply(scaleIn);
         back.copy(scaleOut).multiply(this.fallShift.makeTranslation(-x, -f.flight.half, -z));
         turn.makeRotationAxis(axis, pose.angle);
+        this.spinFallen(f, Math.min(1, (now - f.started) / 1000 / (f.flight.time + f.flight.skidTime)));
         for (const part of f.parts) {
           m.fromArray(part.standing).premultiply(back).premultiply(turn).premultiply(pivot);
           this.write(part, m.elements);
@@ -2310,7 +2337,7 @@ export class WorldTiles {
       const k = Math.min(1, (now - f.started) / 1000 / f.fallS);
       // shelter flops flat onto a side; fence tips; bollard/bin/dumpster onto a face; statues off the plinth
       const maxAngle = f.kind === 2 || f.kind === 5 || f.kind === 6 || f.kind === 7 ? FALL_ANGLE
-        : f.kind === 8 ? FALL_ANGLE * 0.85
+        : f.kind === 8 ? FALL_ANGLE * (f.reach ?? 0.85)
           : FALL_ANGLE;
       const angle = maxAngle * k * k;
       // shelters/bollards ease out so they keep sailing forward late in the tip
@@ -2325,6 +2352,7 @@ export class WorldTiles {
       pivot.makeTranslation(x + f.dirX * slide, lift, z + f.dirZ * slide).multiply(scaleIn);
       back.copy(scaleOut).multiply(this.fallShift.makeTranslation(-x, 0, -z));
       turn.makeRotationAxis(axis, angle);
+      this.spinFallen(f, k);
       for (const part of f.parts) {
         m.fromArray(part.standing).premultiply(back).premultiply(turn).premultiply(pivot);
         this.write(part, m.elements);

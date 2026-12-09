@@ -592,7 +592,12 @@ function streamMesh(vt: VectorTile, span: number, metersScale: number, groundAt:
 // ---- bridges ----------------------------------------------------------------
 
 const SLAB = 0.9, PARAPET = 0.75, PIER_GAP = 28;
-export const BRIDGE_SOLID_STRIDE = 12;
+/**
+ * A bridge obstacle for collisions: its four corners (x, z each), then bottom and top at its first
+ * end, bottom and top at its second, then 1 for the deck's own slab (what cars ride on) and 0 for
+ * the rest (parapets, retaining walls, piers).
+ */
+export const BRIDGE_SOLID_STRIDE = 13;
 const CONCRETE = hex('#8c8880');
 const PARAPET_TOP = hex('#aaa59c');
 const UNDERSIDE = hex('#4c4a46');
@@ -893,10 +898,10 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
           builder.quad([[...p0, g0, -EMBANK_DEPTH], [...p1, g1, -EMBANK_DEPTH], [...p1, h1, 0.05], [...p0, h0, 0.05]], shade(EMBANK, f));
           // the wall stops a car, and only the wall: a body under the whole width also stood
           // across every road that joins this one a hand lower at its edge
-          if (high) builder.bridgeSolids.push(...p0, ...p1, ...i1, ...i0, g0 - 1.5, h0 + 0.05, g1 - 1.5, h1 + 0.05);
+          if (high) builder.bridgeSolids.push(...p0, ...p1, ...i1, ...i0, g0 - 1.5, h0 + 0.05, g1 - 1.5, h1 + 0.05, 0);
         } else builder.quad([[...p0, h0, -SLAB], [...p1, h1, -SLAB], [...p1, h1, 0.05], [...p0, h0, 0.05]], shade(CONCRETE, f));
         if (!high) continue;
-        builder.bridgeSolids.push(...p0, ...p1, ...i1, ...i0, h0 + 0.05, h0 + PARAPET, h1 + 0.05, h1 + PARAPET);
+        builder.bridgeSolids.push(...p0, ...p1, ...i1, ...i0, h0 + 0.05, h0 + PARAPET, h1 + 0.05, h1 + PARAPET, 0);
         builder.quad([[...p0, h0, 0.05], [...p1, h1, 0.05], [...p1, h1, PARAPET], [...p0, h0, PARAPET]], shade(CONCRETE, f));
         builder.quad([[...p0, h0, PARAPET], [...p1, h1, PARAPET], [...i1, h1, PARAPET], [...i0, h0, PARAPET]], PARAPET_TOP, 'up');
         builder.quad([[...i0, h0, PARAPET], [...i1, h1, PARAPET], [...i1, h1, 0.05], [...i0, h0, 0.05]], shade(CONCRETE, 1.05 - f * 0.25));
@@ -912,7 +917,7 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
     };
     const al = sidePoint(a, 1), ar = sidePoint(a, -1), bl = sidePoint(b, 1), br = sidePoint(b, -1);
     if (!solid) {
-      builder.bridgeSolids.push(...al, ...bl, ...br, ...ar, a.h - SLAB, a.h, b.h - SLAB, b.h);
+      builder.bridgeSolids.push(...al, ...bl, ...br, ...ar, a.h - SLAB, a.h, b.h - SLAB, b.h, 1);
       builder.quad([[...al, a.h, -SLAB], [...bl, b.h, -SLAB], [...br, b.h, -SLAB], [...ar, a.h, -SLAB]], UNDERSIDE, 'down');
     }
     if (sides.plate) {
@@ -977,7 +982,7 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
     const along = PIER_ALONG * toMerc, across = half * 0.8;
     const corner = (a: number, b: number): Pt => [cx + ux * along * a + vx * across * b, cz + uz * along * a + vz * across * b];
     const ring = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
-    builder.bridgeSolids.push(...ring[0], ...ring[1], ...ring[2], ...ring[3], bed - 1.5, h - SLAB, bed - 1.5, h - SLAB);
+    builder.bridgeSolids.push(...ring[0], ...ring[1], ...ring[2], ...ring[3], bed - 1.5, h - SLAB, bed - 1.5, h - SLAB, 0);
     for (let e = 0; e < 4; e++) {
       const [px, pz] = ring[e], [qx, qz] = ring[(e + 1) % 4];
       const ex = qx - px, ez = qz - pz, el = Math.hypot(ex, ez) || 1;

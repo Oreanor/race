@@ -8,11 +8,12 @@ import { asset } from '@/config/basePath';
 /**
  * The music under a fight, tracks in public/music (the soundtrack, docs/ost): the dragon has its own
  * (Overload Protocol), the visitors from the future theirs (MAP-), every robomonster fight plays the rest at random.
+ * The intro's theme (public/intro/theme.mp3, Fixed Mechanical Ostinato) is the intro's alone: no fight plays it.
  */
 export const FIGHT_MUSIC = {
   dragon: ['overload-protocol'],
   future: ['map'],
-  robomonsters: ['acid-metal-assault', 'blade-of-the-future', 'fixed-mechanical-ostinato', 'map-mechanical-cosmos',
+  robomonsters: ['acid-metal-assault', 'blade-of-the-future', 'map-mechanical-cosmos',
     'mechanical-cosmos', 'overload-protocol-cover', 'overload-protocol-goa', 'ritual-of-the-machine', 'warehouse-ostinato'],
 } as const satisfies Record<string, readonly string[]>;
 export type FightMusic = keyof typeof FIGHT_MUSIC;

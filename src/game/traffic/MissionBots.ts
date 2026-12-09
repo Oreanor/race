@@ -183,7 +183,7 @@ export class MissionBotDriver {
         advanceTrafficBot(bot, 1 / 60, this.host.trafficNetwork, pace, police || arenaRival ? peers.slice(0, 1) : peers, [], shortcut, police || racer ? pace.maxSpeed : null, now);
       }
       const botAlt = this.host.map.groundAt(previous) ?? this.host.altitude;
-      const building = this.host.collisions.resolve(previous, bot.position, bot.heading, 1, botAlt);
+      const building = this.host.collisions.resolve(previous, bot.position, bot.heading, 1, { ground: botAlt });
       if (building.stopped || building.slid) {
         bot.controller.position = building.position;
         bot.retryFrames += building.stopped ? 6 : 2;

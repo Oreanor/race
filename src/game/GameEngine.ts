@@ -463,7 +463,7 @@ export class GameEngine {
       hitExtra: (id) => { this.combatLayer?.damageTarget(id, HIT_DAMAGE); },
       provoke: (id) => this.combat.provoke(id),
       canPark: (at, heading) => !this.collisions.blocked(at, at, heading) && !this.water.covers(at, this.ground.onBridgeDeck(at, this.altitude)),
-      hitWalls: (from, to, heading) => this.collisions.resolve(from, to, heading, 1, this.map.groundAt(from, null) ?? -Infinity),
+      hitWalls: (from, to, heading) => this.collisions.resolve(from, to, heading, 1, { ground: this.map.groundAt(from, null) ?? -Infinity }),
       sightBlocked: (from, to) => this.collisions.sightBlocked(from, to),
       lots: () => [...this.places.parkingLots.values()].filter((lot) => metersBetween(lot, this.vehicle.position) < 600),
       militaryStands: () => this.places.militaryStands(),
@@ -1942,16 +1942,27 @@ export class GameEngine {
       else if (bank && here.id === bank.id) this.shops.openBank();
       else this.shops.openService(station ? 'fuel' : 'repair');
     }
-    if (this.fuel.empty && Math.abs(this.vehicle.speed) < 0.3 && !this.fuelOut && !this.resultOpen && !station) {
+    // (not in a chase: dry, we sit there for the police; the tow would only carry us off)
+    if (this.fuel.empty && Math.abs(this.vehicle.speed) < 0.3 && !this.fuelOut && !this.resultOpen && !station && !this.crime.heist) {
       this.fuelOut = true;
       this.keys.clear();
       this.onFuelOut(true);
     }
   }
 
+  /**
+   * No tow while the police are after us: it would carry us out of the chase. Says so and
+   * answers true; false when a tow may come.
+   */
+  refuseTow() {
+    if (!this.crime.heist) return false;
+    this.say(t('tow.chase'), true);
+    return true;
+  }
+
   /** Tow truck (empty tank, or stuck — E): to the nearest known station, tank filled, for EVACUATION_COST coins. */
   evacuate() {
-    if (!this.driving || this.transfer.pending) return;
+    if (!this.driving || this.transfer.pending || this.refuseTow()) return;
     // the nearest station whose ground is already loaded (the tow arrives at once)
     const nearStation = this.nearestReady(this.places.stations.values(), (s) => s.position);
     const near = nearStation ? { station: nearStation } : null;
@@ -2473,7 +2484,8 @@ export class GameEngine {
     const flying = this.isFighter() ? this.fighter.airborne || this.fighter.buried
       : saucer ? !this.saucer.landed
       : this.isSpider() && this.spider.climbing;
-    if (flying) return;
+    // (the worm under the ground passes below a river: it only cannot come up there)
+    if (flying || this.isWorm() && this.worm.under) return;
     const at = this.vehicle.position;
     const level = this.map.waterLevelAt(at);
     if (level == null || this.altitude > level + 0.7) return;

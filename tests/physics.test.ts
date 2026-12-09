@@ -483,3 +483,59 @@ test('collisions rebuilt over several steps keep the old walls until the new set
   }
   assert.equal(old.blocked([-45/meters,0],[-30/meters,0],Math.PI/2),false,'the old wall is gone after the swap');
 });
+
+test('traffic rides a low bridge approach through its slab; parapets and a body with its own altitude still meet it', () => {
+  const meters = 111319.49;
+  const at = (east: number, north: number): [number, number] => [east / meters, north / meters];
+  const roof = { eaves: 0, peak: 0, half: 0, ridgeA: null, ridgeB: null };
+  // a deck 8 m wide running north, its top 2 m over the ground (at 100 m), a parapet along its east edge
+  const slab = { rings: [[at(-4, 0), at(-4, 40), at(4, 40), at(4, 0)]], crest: 0, roof, bridge: { bottom: [101.1, 101.1] as [number, number], top: [102, 102] as [number, number], deck: true } };
+  const parapet = { rings: [[at(4, 0), at(4, 40), at(4.4, 40), at(4.4, 0)]], crest: 0, roof, bridge: { bottom: [102.05, 102.05] as [number, number], top: [102.75, 102.75] as [number, number] } };
+  const walls = new BuildingCollisions();
+  walls.update([0, 0], [slab, parapet]);
+  // a bot knows only the ground under the deck
+  for (const [from, to] of [[at(0, -6), at(0, -5.6)], [at(0, 10), at(0, 10.4)]]) {
+    const hit = walls.resolve(from, to, 0, 1, { ground: 100 });
+    assert.equal(hit.stopped || hit.slid, false, 'the slab does not stop traffic');
+  }
+  assert.equal(walls.blocked(at(0, 10), at(3.5, 10), Math.PI / 2, 1, { ground: 102 }), true, 'the parapet does');
+  // a body that says where it really is: inside the slab is a hit, on top of it is not
+  assert.equal(walls.blocked(at(0, -6), at(0, -2), 0, 1, 100), true, 'driving into the slab from the ground');
+  assert.equal(walls.blocked(at(0, 10), at(0, 14), 0, 1, 102), false, 'riding the deck');
+});
+
+test('a road graph ingest dropped half-way still joins the ends it took in', () => {
+  // a side street ending on the middle of an avenue (no shared vertex: only the stitch joins them)
+  const street = { geometry: { type: 'LineString', coordinates: [[0.0005, 0.0008], [0.0005, 0.00001]] }, properties: { class: 'secondary' } };
+  const avenue = { geometry: { type: 'LineString', coordinates: [[0, 0], [0.003, 0]] }, properties: { class: 'secondary' } };
+  const joined = (network: TrafficRoadNetwork) => {
+    const start = network.nearest([0.0005, 0.0008]);
+    assert.ok(start);
+    const route = network.route(start!.id, Math.PI, 0, [0.003, 0]);
+    const last = route[route.length - 1];
+    // (a route stops within 40 m of where it is sent; unjoined, it ends 280 m short)
+    return !!last && Math.hypot(last[0] - 0.003, last[1]) * 111319.49 < 60;
+  };
+  const whole = new TrafficRoadNetwork();
+  whole.addFeatures([street, avenue]);
+  assert.equal(whole.flushRebuild(), true);
+  assert.ok(joined(whole), 'the street reaches the far end of the avenue');
+
+  const cut = new TrafficRoadNetwork();
+  cut.addFeatures([street, avenue]);
+  const revision = cut.revision;
+  const run = cut.flushSteps(-1); // a slice a line
+  assert.equal(run.next().done, false, 'stopped after the street'); // …and the run is dropped here
+  assert.equal(cut.flushRebuild(), true);
+  assert.ok(joined(cut), 'the street is joined to the avenue all the same');
+  assert.ok(cut.revision > revision, 'and the routes are told');
+
+  // nothing new came in, yet the ends left by a dropped run are still owed a stitch
+  const late = new TrafficRoadNetwork();
+  late.addFeatures([avenue, street]);
+  const dropped = late.flushSteps(-1);
+  dropped.next(); dropped.next();
+  assert.equal(late.flushRebuild(), true, 'the next run finishes the job');
+  assert.ok(joined(late));
+  assert.equal(late.flushRebuild(), false);
+});

@@ -12,11 +12,19 @@ export type BuildingSolid = {
   roof: RoofProfile;
   /** a raised part (min_height): open below this height over the crest (m) */
   base?: number;
-  /** Absolute bottom and top at the two ends of a bridge obstacle. */
-  bridge?: { bottom: Point; top: Point };
+  /**
+   * Absolute bottom and top at the two ends of a bridge obstacle. `deck`: the slab cars ride on
+   * (not a parapet, a retaining wall or a pier).
+   */
+  bridge?: { bottom: Point; top: Point; deck?: boolean };
 };
 
-export type WallClearance = number | {
+/**
+ * How high a body stands against the walls around it. A bare number: its altitude, 1.8 m tall.
+ * `ground`: a car that keeps no level of its own (traffic) — the ground under it, whether it
+ * drives there or on a deck above. The full form: the player's car, with its pitch and size.
+ */
+export type WallClearance = number | { ground: number } | {
   stepAltitude: number;
   altitude: number;
   height: number;
@@ -27,6 +35,9 @@ export type WallClearance = number | {
 
 /** a car drives under a raised part whose underside is this high over its wheels (m) */
 const UNDER_CLEARANCE = 3;
+
+/** The clearance is an altitude alone, with the default body around it. */
+const bare = (clearance: WallClearance): clearance is number | { ground: number } => typeof clearance === 'number' || 'ground' in clearance;
 
 const NONE: never[] = [];
 
@@ -165,17 +176,23 @@ export class BuildingCollisions {
 
   /** Belly clears this building at `point` (small margin so we don't clip the skin). */
   private clears(point: Point, polygon: CollisionPolygon, clearance: WallClearance, shift: number) {
+    const body = bare(clearance) ? null : clearance;
+    const flat = typeof clearance === 'number' ? clearance : 'ground' in clearance ? clearance.ground : 0;
     if (polygon.bridge) {
-      const { bottom, top, origin, gradient } = polygon.bridge;
-      const altitude = typeof clearance === 'number' ? clearance : clearance.altitude + Math.tan(clearance.pitch) * shift;
+      const { bottom, top, origin, gradient, deck } = polygon.bridge;
+      const altitude = body ? body.altitude + Math.tan(body.pitch) * shift : flat;
       if (!Number.isFinite(altitude)) return true;
+      // Traffic rides the deck with only the ground under it for an altitude: on a low approach
+      // that reads as a body inside the slab. The slab lets it by; parapets, walls and piers
+      // still stop it.
+      if (deck && typeof clearance === 'object' && 'ground' in clearance) return true;
       const t = Math.max(0, Math.min(1, (point[0] - origin[0]) * gradient[0] + (point[1] - origin[1]) * gradient[1]));
       const underside = bottom[0] + (bottom[1] - bottom[0]) * t;
       const surface = top[0] + (top[1] - top[0]) * t;
-      const height = typeof clearance === 'number' ? 1.8 : clearance.height;
+      const height = body ? body.height : 1.8;
       return altitude >= surface - 0.06 || altitude + height <= underside;
     }
-    const altitude = typeof clearance === 'number' ? clearance : clearance.stepAltitude;
+    const altitude = body ? body.stepAltitude : flat;
     // under a raised part (a building on posts, a passage through a block): room to drive below it
     // (no altitude given: we are on the ground it stands on)
     if (polygon.base > 0 && polygon.crest + polygon.base > (Number.isFinite(altitude) ? altitude : polygon.crest) + UNDER_CLEARANCE) return true;
@@ -381,8 +398,8 @@ export class BuildingCollisions {
 
   private depth(center: Point, heading: number, scale: number, altitude: WallClearance) {
     let deepest = 0;
-    const radius = typeof altitude === 'number' || altitude.width == null ? 1.2 * scale : altitude.width / 2;
-    const reach = typeof altitude === 'number' || altitude.length == null ? 1.1 * scale : Math.max(0, altitude.length / 2 - radius);
+    const radius = bare(altitude) || altitude.width == null ? 1.2 * scale : altitude.width / 2;
+    const reach = bare(altitude) || altitude.length == null ? 1.1 * scale : Math.max(0, altitude.length / 2 - radius);
     for (let shift = -1; shift <= 1; shift++) {
       const scaledShift = shift * reach;
       const point: Point = [center[0] + Math.sin(heading) * scaledShift, center[1] + Math.cos(heading) * scaledShift];
@@ -397,8 +414,8 @@ export class BuildingCollisions {
   }
 
   private contact(center: Point, heading: number, scale: number, altitude: WallClearance) {
-    const radius = typeof altitude === 'number' || altitude.width == null ? 1.2 * scale : altitude.width / 2;
-    const reach = typeof altitude === 'number' || altitude.length == null ? 1.1 * scale : Math.max(0, altitude.length / 2 - radius);
+    const radius = bare(altitude) || altitude.width == null ? 1.2 * scale : altitude.width / 2;
+    const reach = bare(altitude) || altitude.length == null ? 1.1 * scale : Math.max(0, altitude.length / 2 - radius);
     let best: { point: Point; polygon: CollisionPolygon; depth: number } | null = null;
     for (let shift = -1; shift <= 1; shift++) {
       const scaledShift = shift * reach;
