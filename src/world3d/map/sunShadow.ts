@@ -59,6 +59,11 @@ uniform sampler2DShadow uShadowMap;
 uniform mat4 uShadowMatrix;
 uniform vec4 uShadowArea;
 uniform vec4 uShadowParams;
+// The share of the sky's light left in a cast shadow: what casts it hides part of the sky too.
+// The city is lit mostly by the sky: without this a shadow on the ground lost only the sun's
+// share, a fifth of the light under a low winter sun, and barely showed.
+const float SHADE_SKY = 0.7;
+float shadeSky(float lit) { return mix(SHADE_SKY, 1.0, lit); }
 float sunShadow(vec3 world, vec3 n) {
   if (uShadowParams.x < 0.01) return 1.0;
   float reach = 1.0 - smoothstep(uShadowArea.z, uShadowArea.w, distance(world.xz, uShadowArea.xy));
@@ -71,13 +76,14 @@ float sunShadow(vec3 world, vec3 n) {
   float z = s.z - uShadowParams.z;
   float lit;
   if (uShadowParams.w > 0.5) {
-    // four filtered reads around the point: a soft edge about two texels wide
-    vec2 d = vec2(0.7) / vec2(textureSize(uShadowMap, 0));
+    // four filtered reads on a rotated grid: a soft edge about two texels wide, without the
+    // texels' stair steps an axis-aligned square of reads leaves along a slanted edge
+    vec2 t = 1.0 / vec2(textureSize(uShadowMap, 0));
     lit = 0.25 * (
-      texture(uShadowMap, vec3(s.xy + vec2(-d.x, -d.y), z)) +
-      texture(uShadowMap, vec3(s.xy + vec2(d.x, -d.y), z)) +
-      texture(uShadowMap, vec3(s.xy + vec2(-d.x, d.y), z)) +
-      texture(uShadowMap, vec3(s.xy + vec2(d.x, d.y), z)));
+      texture(uShadowMap, vec3(s.xy + vec2(-0.4, -1.2) * t, z)) +
+      texture(uShadowMap, vec3(s.xy + vec2(1.2, -0.4) * t, z)) +
+      texture(uShadowMap, vec3(s.xy + vec2(0.4, 1.2) * t, z)) +
+      texture(uShadowMap, vec3(s.xy + vec2(-1.2, 0.4) * t, z)));
   } else {
     lit = texture(uShadowMap, vec3(s.xy, z));
   }
@@ -102,7 +108,7 @@ const REACH = 1200;
 /** redraw once the sun has turned by this much (radians, about a quarter of a degree) */
 const SUN_TURN = 0.004;
 /** at most this often for things changing in the map (ms): a falling tree, streaming tiles */
-const CONTENT_EVERY = 180;
+const CONTENT_EVERY = 300;
 
 export class SunShadow {
   private target: THREE.WebGLRenderTarget | null = null;
@@ -122,12 +128,17 @@ export class SunShadow {
   private waiting: Program[] = [];
   private drawnAt = -Infinity;
   private readonly variants = new WeakMap<THREE.Material, THREE.ShaderMaterial | null>();
+  /** per caster: its depth variant and shader, looked up once (thousands of plant batches) */
+  private readonly casters = new WeakMap<THREE.Mesh, { material: THREE.Material | THREE.Material[]; variant: THREE.ShaderMaterial | null; program: Program | null }>();
   private readonly programs = new Map<string, Program>();
   private readonly compileScene = new THREE.Scene();
   /** how many times the map has been drawn (tests, stats) */
   draws = 0;
 
-  constructor(private readonly uniforms: ShadowUniforms) {
+  private readonly uniforms: ShadowUniforms;
+
+  constructor(uniforms: ShadowUniforms) {
+    this.uniforms = uniforms;
     this.camera.layers.set(SHADOW_LAYER);
     this.camera.matrixAutoUpdate = true;
   }
@@ -256,8 +267,15 @@ export class SunShadow {
       root.traverse((object) => {
         const mesh = object as THREE.Mesh;
         if (!mesh.isMesh || !mesh.visible || !mesh.layers.isEnabled(SHADOW_LAYER)) return;
-        const variant = Array.isArray(mesh.material) ? null : this.variant(mesh.material);
-        const program = variant && this.program(renderer, mesh, variant);
+        // outside the map three culls it too (the same frustum): nothing to swap
+        if (mesh.frustumCulled && !this.frustum.intersectsObject(mesh)) return;
+        let entry = this.casters.get(mesh);
+        if (!entry || entry.material !== mesh.material) {
+          const variant = Array.isArray(mesh.material) ? null : this.variant(mesh.material);
+          entry = { material: mesh.material, variant, program: variant && this.program(renderer, mesh, variant) };
+          this.casters.set(mesh, entry);
+        }
+        const { variant, program } = entry;
         if (!variant || !program?.isReady()) {
           if (program) waiting.push(program);
           mesh.visible = false;

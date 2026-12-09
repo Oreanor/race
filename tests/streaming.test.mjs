@@ -2169,6 +2169,8 @@ test('startup shader readiness polls the outstanding programs without resubmitti
     startupPreparation: null, linked: false,
     // the frame's own targets and passes are made in a step of their own
     postFx: { prepare() { steps.push('frame'); } },
+    // the sun's shadow shaders join the programs waited on
+    sunShadow: { prepare() { return []; } }, world: { root: new THREE.Group() },
     renderer: {
       // compiled against a render target: the variant the off-screen frame draws with
       compile() { steps.push(bound ? 'compile' : 'compile on the canvas'); return [new THREE.MeshBasicMaterial({ map: texture })]; },

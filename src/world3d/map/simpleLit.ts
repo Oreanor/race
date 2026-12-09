@@ -384,7 +384,8 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
           // soft foliage: wrapped light (no hard terminator), gentle top-to-bottom
           // shading, leaf-clump dapple and a bright rim like light through leaves
           float wrap = dot(n, uSun) * 0.5 + 0.5;
-          vec3 light = uAmbient * (0.8 + 0.11 * n.y) + uSunColor * 0.68 * wrap * wrap * sunShadow(vWorld, n) + headlight(vWorld, n);
+          float sunSeen = sunShadow(vWorld, n);
+          vec3 light = uAmbient * (0.8 + 0.11 * n.y) * shadeSky(sunSeen) + uSunColor * 0.68 * wrap * wrap * sunSeen + headlight(vWorld, n);
           vec3 color = uColor * tint * light;
           color *= mix(0.74, 1.08, vShade);
           color = leafy(color, distance(vWorld, uCameraPos));
@@ -392,9 +393,9 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
           float rim = pow(1.0 - max(dot(n, toEye), 0.0), 2.0);
           color += uColor * tint * vec3(0.18, 0.22, 0.1) * rim;
         #else
-          float sunOn = max(dot(n, uSun), 0.0);
-          if (sunOn > 0.0) sunOn *= sunShadow(vWorld, n);
-          vec3 light = uAmbient * (0.69 + 0.25 * n.y) + uSunColor * 0.68 * sunOn + headlight(vWorld, n);
+          // read on the shaded side too: a prop in a house's shadow is as dim as the ground there
+          float sunSeen = sunShadow(vWorld, n);
+          vec3 light = uAmbient * (0.69 + 0.25 * n.y) * shadeSky(sunSeen) + uSunColor * 0.68 * max(dot(n, uSun), 0.0) * sunSeen + headlight(vWorld, n);
           vec3 color = uColor * tint * light;
           #ifdef SURFACE
             color = surfaced(color, distance(vWorld, uCameraPos));
@@ -545,15 +546,16 @@ export function floraLit(uniforms: SimpleLitUniforms) {
         if (vLeaf > 0.5) {
           // soft foliage: wrapped light, darker inside and below, leaf dapple, a bright rim
           float wrap = dot(n, uSun) * 0.5 + 0.5;
-          vec3 light = uAmbient * (0.8 + 0.11 * n.y) + uSunColor * 0.68 * wrap * wrap * sunShadow(vWorld, n) + headlight(vWorld, n);
+          float sunSeen = sunShadow(vWorld, n);
+          vec3 light = uAmbient * (0.8 + 0.11 * n.y) * shadeSky(sunSeen) + uSunColor * 0.68 * wrap * wrap * sunSeen + headlight(vWorld, n);
           color = vColor * light * mix(0.72, 1.08, vShade);
           color = leafy(color, distance(vWorld, uCameraPos));
           float rim = pow(1.0 - max(dot(n, normalize(uCameraPos - vWorld)), 0.0), 2.0);
           color += vColor * vec3(0.18, 0.22, 0.1) * rim;
         } else {
-          float sunOn = max(dot(n, uSun), 0.0);
-          if (sunOn > 0.0) sunOn *= sunShadow(vWorld, n);
-          vec3 light = uAmbient * (0.69 + 0.25 * n.y) + uSunColor * 0.68 * sunOn + headlight(vWorld, n);
+          // read on the shaded side too: a prop in a house's shadow is as dim as the ground there
+          float sunSeen = sunShadow(vWorld, n);
+          vec3 light = uAmbient * (0.69 + 0.25 * n.y) * shadeSky(sunSeen) + uSunColor * 0.68 * max(dot(n, uSun), 0.0) * sunSeen + headlight(vWorld, n);
           color = vColor * light;
         }
         float fog = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos))) * uTileFade;

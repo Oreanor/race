@@ -168,8 +168,9 @@ const GROUND_FRAGMENT = /* glsl */ `
     vec3 albedo = mix(vColor * mix(1.0, tone, greenish) * detail, snow, snowShare);
     // sky light plus sunlight on the slope (hillshade comes from the real sun)
     float sunOn = max(dot(n, uSun), 0.0);
-    if (sunOn > 0.0) sunOn *= sunLight(vWorld, n);
-    vec3 light = uAmbient * 0.9 + uSunColor * 0.55 * sunOn + (headlight(vWorld, n) + lampLight()) * 0.91;
+    float sunSeen = sunOn > 0.0 ? sunShadow(vWorld, n) : 1.0;
+    sunOn *= cloudSun(vWorld) * sunSeen;
+    vec3 light = uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * sunOn + (headlight(vWorld, n) + lampLight()) * 0.91;
     gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(albedo) * light / 0.91, vWorld), 1.0));
   }
 `;
@@ -270,8 +271,9 @@ export function waterMaterial(u: BaseUniforms) {
         vec3 deep = toLinear(vPool > 0.5 ? vec3(0.22, 0.58, 0.72) : vec3(0.08, 0.28, 0.42));
         // dusk-friendly: lean on ambient, keep a little sun on the surface
         float sunAmt = max(uSun.y, 0.0);
-        float sunVis = sunLight(vWorld, vec3(0.0, 1.0, 0.0));
-        vec3 lit = uAmbient * 1.05 + uSunColor * (0.22 + 0.28 * sunAmt) * sunVis;
+        float sunSeen = sunShadow(vWorld, vec3(0.0, 1.0, 0.0));
+        float sunVis = cloudSun(vWorld) * sunSeen;
+        vec3 lit = uAmbient * 1.05 * shadeSky(sunSeen) + uSunColor * (0.22 + 0.28 * sunAmt) * sunVis;
         vec3 base = mix(shallow, deep, depth) * body * lit;
 
         float nde = max(dot(n, toEye), 0.0);
@@ -405,7 +407,8 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         varying vec2 vTrack;
       #endif
       void main() {
-        vec3 light = (uAmbient * 0.9 + uSunColor * 0.55 * max(uSun.y, 0.0) * sunLight(vWorld, vec3(0.0, 1.0, 0.0))) / 0.91 + headlight(vWorld, vec3(0.0, 1.0, 0.0)) + lampLight();
+        float sunSeen = sunShadow(vWorld, vec3(0.0, 1.0, 0.0));
+        vec3 light = (uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * max(uSun.y, 0.0) * cloudSun(vWorld) * sunSeen) / 0.91 + headlight(vWorld, vec3(0.0, 1.0, 0.0)) + lampLight();
         #ifdef TRACK
           vec3 bed = texture2D(uTrack, vec2(vTrack.x * 0.5 + 0.5, vTrack.y)).rgb;
           gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(bed) * light, vWorld), 1.0));
