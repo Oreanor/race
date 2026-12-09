@@ -96,12 +96,18 @@ const DEPTH_FRAGMENT = /* glsl */ `void main() { gl_FragColor = vec4(1.0); }`;
 
 type Program = { isReady: () => boolean };
 
-const MAP_SIZE = 2048;
-/** half the side of the covered square, metres (a texel is about 17 cm) */
-const HALF = 170;
-/** the map moves once the spot it should cover is this share of HALF away */
+const MAP_SIZE = 3072;
+/** half the side of the covered square on the ground, metres (a texel is about 22 cm) */
+const HALF = 340;
+/** the square grows with the height over the ground (m of half side per m up): from a plane the
+ * shadows should not start just under its nose. In steps of HALF_STEP (each a redraw), at most
+ * HALF_STEPS of them (about 1 km) */
+const HALF_PER_HEIGHT = 4;
+const HALF_STEP = 1.2;
+const HALF_STEPS = 6;
+/** the map moves once the spot it should cover is this share of the half side away */
 const MOVE = 0.22;
-/** how far ahead of the car (toward where the camera looks) the map is centred, share of HALF */
+/** how far ahead of the car (toward where the camera looks) the map is centred, share of the half side */
 const AHEAD = 0.3;
 /** the light looks from this far up the sun's rays; the map's depth runs twice that */
 const REACH = 1200;
@@ -113,6 +119,9 @@ const CONTENT_EVERY = 300;
 export class SunShadow {
   private target: THREE.WebGLRenderTarget | null = null;
   private readonly camera = new THREE.OrthographicCamera(-HALF, HALF, HALF, -HALF, 0, REACH * 2);
+  /** the covered square's half side now (m), and its step over HALF */
+  private half = HALF;
+  private step = 0;
   private mode: ShadowMode = 'off';
   private readonly center = new THREE.Vector3();
   private placed = false;
@@ -191,7 +200,6 @@ export class SunShadow {
       depthTexture: depth, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
     });
     this.uniforms.uShadowMap.value = depth;
-    this.uniforms.uShadowParams.value.y = (HALF * 2) / MAP_SIZE;
     // a few centimetres, in map depth
     this.uniforms.uShadowParams.value.z = 0.06 / (REACH * 2);
     return this.target;
@@ -199,16 +207,27 @@ export class SunShadow {
 
   /**
    * Per frame. `focus`: the car (scene metres), `ahead`: where the camera looks, flat;
-   * `sun`: toward the sun; `strength`: 0 hides the shadows (night, high above the city).
+   * `sun`: toward the sun; `strength`: 0 hides the shadows (night, high above the city);
+   * `height`: the car's height over the ground (m), the higher the further the shadows reach.
    * Draws the map when it must; returns whether it did.
    */
-  update(renderer: THREE.WebGLRenderer, root: THREE.Object3D, focus: THREE.Vector3, ahead: THREE.Vector3, sun: THREE.Vector3, strength: number, now = performance.now()) {
+  update(renderer: THREE.WebGLRenderer, root: THREE.Object3D, focus: THREE.Vector3, ahead: THREE.Vector3, sun: THREE.Vector3, strength: number, now = performance.now(), height = 0) {
     const params = this.uniforms.uShadowParams.value;
     if (this.mode === 'off' || strength < 0.01) { params.x = 0; return false; }
     params.x = strength;
-    this.desired.set(focus.x + ahead.x * AHEAD * HALF, focus.y, focus.z + ahead.z * AHEAD * HALF);
-    const moved = !this.placed
-      || Math.hypot(this.desired.x - this.center.x, this.desired.z - this.center.z) > MOVE * HALF
+    // the step for this height: a new one only once the height is well past the current step's
+    // edge, so hovering round one does not redraw the map back and forth
+    const want = Math.log((HALF + Math.max(0, height) * HALF_PER_HEIGHT) / HALF) / Math.log(HALF_STEP);
+    const step = want > this.step + 1.15 || want < this.step - 0.15 ? Math.min(HALF_STEPS, Math.max(0, Math.floor(want))) : this.step;
+    const grown = step !== this.step;
+    if (grown) {
+      this.step = step;
+      this.half = HALF * HALF_STEP ** step;
+    }
+    const half = this.half;
+    this.desired.set(focus.x + ahead.x * AHEAD * half, focus.y, focus.z + ahead.z * AHEAD * half);
+    const moved = !this.placed || grown
+      || Math.hypot(this.desired.x - this.center.x, this.desired.z - this.center.z) > MOVE * half
       || Math.abs(this.desired.y - this.center.y) > 60;
     const turned = !this.placed || this.sun.angleTo(sun) > SUN_TURN;
     const changed = this.changed && now - this.drawnAt >= CONTENT_EVERY;
@@ -234,7 +253,10 @@ export class SunShadow {
     camera.updateMatrix();
     this.right.setFromMatrixColumn(camera.matrix, 0);
     this.up.setFromMatrixColumn(camera.matrix, 1);
-    const texel = (HALF * 2) / MAP_SIZE;
+    const half = this.half, texel = (half * 2) / MAP_SIZE;
+    camera.left = -half; camera.right = half; camera.top = half; camera.bottom = -half;
+    // the shader's offset along the normal: about a texel
+    this.uniforms.uShadowParams.value.y = texel;
     const x = this.center.dot(this.right), y = this.center.dot(this.up);
     const at = this.desired.copy(this.center)
       .addScaledVector(this.right, Math.round(x / texel) * texel - x)
@@ -252,7 +274,7 @@ export class SunShadow {
       0, 0, 0, 1,
     ).multiply(this.scratch);
     // the shadows fade out well inside the square, wherever the sun stands
-    this.uniforms.uShadowArea.value.set(at.x, at.z, HALF * 0.7, HALF * 0.95);
+    this.uniforms.uShadowArea.value.set(at.x, at.z, half * 0.7, half * 0.95);
     this.placed = true;
   }
 

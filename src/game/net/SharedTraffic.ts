@@ -98,7 +98,8 @@ export type TrafficHost = {
 /** A car we parked: it stands still until hit or hijacked. */
 type Parked = { id: string; spot: string; car: Car; controller: VehicleController; plane?: boolean };
 
-type Driven = { bot: TrafficBot; deadAt: number; patrol?: CityPatrol; killer?: string };
+type DriveConfig = Parameters<typeof advanceTrafficBot>[3];
+type Driven = { bot: TrafficBot; deadAt: number; patrol?: CityPatrol; killer?: string; calmConfig?: DriveConfig; huntConfig?: DriveConfig };
 type Seen = { from: string; car: Car; position: Position; heading: number; goal: Position; goalHeading: number; speed: number; hp: number; at: number; parked: boolean; city?: CityPose; hasThreatenedPlayer?: boolean };
 
 /** a driver of traffic not heard from for this long (ms: a tab in the background) leaves it to us */
@@ -113,6 +114,8 @@ const carOf = (id: string) => carsConfig.find((c) => c.id === id) ?? carsConfig[
 
 export class SharedTraffic {
   private driven: Driven[] = [];
+  /** what a calm car gives way to, filled for each car in turn (see drive) */
+  private obstacles: Position[] = [];
   private seen = new Map<string, Seen>();
   private serial = 0;
   private claimedRaids = new Set<string>();
@@ -558,15 +561,22 @@ export class SharedTraffic {
         continue;
       }
       // provoked cars push harder so they can catch up and return fire
+      // (made once a car, not every frame)
       const config = hunting
-        ? { ...vehicleConfig, acceleration: Math.max(d.bot.car.acceleration, 11), maxSpeed: Math.max(Math.min(d.bot.car.maxSpeed, 22), 18) }
-        : { ...vehicleConfig, acceleration: Math.min(d.bot.car.acceleration, 9), maxSpeed: Math.min(d.bot.car.maxSpeed, TOP_SPEED) };
+        ? d.huntConfig ??= { ...vehicleConfig, acceleration: Math.max(d.bot.car.acceleration, 11), maxSpeed: Math.max(Math.min(d.bot.car.maxSpeed, 22), 18) }
+        : d.calmConfig ??= { ...vehicleConfig, acceleration: Math.min(d.bot.car.acceleration, 9), maxSpeed: Math.min(d.bot.car.maxSpeed, TOP_SPEED) };
       const peers = hunting
         ? [{ id: 'player', position: here, alive: true }]
         : [];
       // Calm traffic queues behind players and other cars.
-      const obstacles = hunting ? [] : [here, ...this.host.others().map((p) => p.position),
-        ...this.driven.filter((o) => o !== d && !o.deadAt).map((o) => o.bot.position)];
+      // (one list, filled again for each car: thirty cars made thirty arrays of thirty a frame)
+      const obstacles = this.obstacles;
+      obstacles.length = 0;
+      if (!hunting) {
+        obstacles.push(here);
+        for (const other of this.host.others()) obstacles.push(other.position);
+        for (const o of this.driven) if (o !== d && !o.deadAt) obstacles.push(o.bot.position);
+      }
       const before: Position = [...d.bot.position] as Position;
       const direct = hunting && metersBetween(d.bot.position, here) < 120 && !this.host.sightBlocked(before, here)
         ? ([...here] as Position)

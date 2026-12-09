@@ -5,10 +5,19 @@
 
 export const DEM_SIZE = 256;
 
+/**
+ * Below this a pixel is "no data", not a depth (the deepest sea is ~11 km). Out in the open
+ * ocean the DEM comes back black, i.e. -32768 m: the sea there was drawn 16 km down, and the
+ * water of the tiles beside it sloped down to it — a pale line across the sea from a plane.
+ */
+const NO_DATA = -12000;
+
 export function decodeTerrarium(rgba: Uint8ClampedArray, size = DEM_SIZE): Float32Array {
   const out = new Float32Array(size * size);
   for (let i = 0; i < size * size; i++) {
-    out[i] = rgba[i * 4] * 256 + rgba[i * 4 + 1] + rgba[i * 4 + 2] / 256 - 32768;
+    const h = rgba[i * 4] * 256 + rgba[i * 4 + 1] + rgba[i * 4 + 2] / 256 - 32768;
+    // no data: sea level (only the open ocean has it; the sea's own handling takes it from there)
+    out[i] = h < NO_DATA ? 0 : h;
   }
   return out;
 }

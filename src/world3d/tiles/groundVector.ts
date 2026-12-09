@@ -47,22 +47,107 @@ export type GroundData = {
 };
 export type GroundHeights = Pick<GroundData, 'heights' | 'driveHeights' | 'waterLevel' | 'waterAreas'>;
 
+/**
+ * A big outline's edges (a river: thousands of them) sorted into bands of z, once an outline:
+ * a point is then tried against the edges of its own band, not all of them. The test itself
+ * and its answer are the same (an edge can only be crossed at a z between its two ends).
+ */
+type EdgeBands = { z0: number; perZ: number; bands: Float64Array[] };
+const edgeBands = new WeakMap<Pt[][], EdgeBands | null>();
+function bandsOf(rings: Pt[][]): EdgeBands | null {
+  let edges = 0, z0 = Infinity, z1 = -Infinity;
+  for (const ring of rings) {
+    edges += ring.length;
+    for (const point of ring) { if (point[1] < z0) z0 = point[1]; if (point[1] > z1) z1 = point[1]; }
+  }
+  if (edges < 48 || !(z1 > z0)) return null;
+  const count = Math.min(512, Math.ceil(edges / 6));
+  const perZ = count / (z1 - z0);
+  const band = (z: number) => Math.max(0, Math.min(count - 1, Math.floor((z - z0) * perZ)));
+  const lists: number[][] = Array.from({ length: count }, () => []);
+  for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[i], b = ring[j];
+      if (!(a[1] === a[1] && b[1] === b[1])) return null;
+      const from = band(Math.min(a[1], b[1])), to = band(Math.max(a[1], b[1]));
+      for (let k = from; k <= to; k++) lists[k].push(a[0], a[1], b[0], b[1]);
+    }
+  }
+  return { z0, perZ, bands: lists.map((list) => new Float64Array(list)) };
+}
+
 function inside(x: number, z: number, rings: Pt[][]) {
+  let index = edgeBands.get(rings);
+  if (index === undefined) edgeBands.set(rings, index = bandsOf(rings));
+  if (index) {
+    const edges = index.bands[Math.max(0, Math.min(index.bands.length - 1, Math.floor((z - index.z0) * index.perZ)))];
+    let crossed = false;
+    for (let e = 0; e < edges.length; e += 4) {
+      const az = edges[e + 1], bz = edges[e + 3];
+      if ((az > z) !== (bz > z) && x < (edges[e + 2] - edges[e]) * (z - az) / (bz - az) + edges[e]) crossed = !crossed;
+    }
+    return crossed;
+  }
   let hit = false;
-  for (const ring of rings) for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const a = ring[i], b = ring[j];
-    if ((a[1] > z) !== (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0]) hit = !hit;
+  for (let r = 0; r < rings.length; r++) {
+    const ring = rings[r];
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[i], b = ring[j];
+      if ((a[1] > z) !== (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0]) hit = !hit;
+    }
   }
   return hit;
 }
 
+const AREA_CELLS_FROM = 6, AREA_GRID = 16;
+type AreaCells = { x0: number; z0: number; x1: number; z1: number; perX: number; perZ: number; lists: Int32Array[] };
+const areaCells = new WeakMap<readonly WaterArea[], AreaCells | null>();
+/** The areas by the cells of a 16 × 16 grid over all of them (null: boxes that cannot be gridded). */
+function cellsOf(areas: readonly WaterArea[]): AreaCells | null {
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (const { box } of areas) {
+    if (!(box[0] <= box[2] && box[1] <= box[3])) return null;
+    x0 = Math.min(x0, box[0]); z0 = Math.min(z0, box[1]); x1 = Math.max(x1, box[2]); z1 = Math.max(z1, box[3]);
+  }
+  if (!(x1 > x0 && z1 > z0) || !Number.isFinite(x1 - x0) || !Number.isFinite(z1 - z0)) return null;
+  const perX = AREA_GRID / (x1 - x0), perZ = AREA_GRID / (z1 - z0);
+  const cell = (v: number, from: number, per: number) => Math.max(0, Math.min(AREA_GRID - 1, Math.floor((v - from) * per)));
+  const lists: number[][] = Array.from({ length: AREA_GRID * AREA_GRID }, () => []);
+  areas.forEach(({ box }, i) => {
+    for (let cz = cell(box[1], z0, perZ); cz <= cell(box[3], z0, perZ); cz++) {
+      for (let cx = cell(box[0], x0, perX); cx <= cell(box[2], x0, perX); cx++) lists[cz * AREA_GRID + cx].push(i);
+    }
+  });
+  return { x0, z0, x1, z1, perX, perZ, lists: lists.map((list) => Int32Array.from(list)) };
+}
+
+// Called for every road vertex of a tile and many times a frame in the game: plain indexed
+// reads (destructuring the box here was the hottest line of the whole tile build).
 export function waterLevelIn(areas: readonly WaterArea[], x: number, z: number): number | null {
   let level: number | null = null;
-  for (const area of areas) {
-    const [x0, z0, x1, z1] = area.box;
-    if (x >= x0 && x <= x1 && z >= z0 && z <= z1 && inside(x, z, area.rings)) {
-      if (level === null || area.level > level) level = area.level;
+  if (areas.length > AREA_CELLS_FROM) {
+    // a tile with many ponds and river pieces: only those whose box reaches the point's cell
+    let cells = areaCells.get(areas);
+    if (cells === undefined) areaCells.set(areas, cells = cellsOf(areas));
+    if (cells) {
+      if (!(x >= cells.x0 && x <= cells.x1 && z >= cells.z0 && z <= cells.z1)) return null;
+      const cx = Math.min(AREA_GRID - 1, Math.floor((x - cells.x0) * cells.perX)), cz = Math.min(AREA_GRID - 1, Math.floor((z - cells.z0) * cells.perZ));
+      const list = cells.lists[cz * AREA_GRID + cx];
+      for (let k = 0; k < list.length; k++) {
+        const area = areas[list[k]], box = area.box;
+        if (x < box[0] || x > box[2] || z < box[1] || z > box[3]) continue;
+        if (level !== null && !(area.level > level)) continue;
+        if (inside(x, z, area.rings)) level = area.level;
+      }
+      return level;
     }
+  }
+  for (let i = 0; i < areas.length; i++) {
+    const area = areas[i], box = area.box;
+    if (x < box[0] || x > box[2] || z < box[1] || z > box[3]) continue;
+    // an area no higher than the answer cannot change it
+    if (level !== null && !(area.level > level)) continue;
+    if (inside(x, z, area.rings)) level = area.level;
   }
   return level;
 }

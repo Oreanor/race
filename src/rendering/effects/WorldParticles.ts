@@ -755,21 +755,24 @@ export class WorldParticles {
    * A wreck on fire, one puff of it (call a few dozen times a second): now and
    * then a spark and a column of black smoke (the flames are WreckFire). strength goes 1 → 0 as the fire dies down.
    */
-  burning(here: Position, at: Enu, strength: number, now: number) {
+  /** `scale`: the burning thing against an ordinary car (1): a giant smokes over its whole body, in bigger puffs, higher */
+  burning(here: Position, at: Enu, strength: number, now: number, scale = 1) {
     if (strength <= 0.02) return;
+    const big = Math.min(6, Math.max(1, scale)), spread = big > 1 ? 0.55 * big : 0.35;
     if (Math.random() < 0.08 * strength) {
-      this.add(here, { e: at.e + rand(-0.8, 0.8), n: at.n + rand(-0.8, 0.8), u: at.u + 0.6 }, {
+      this.add(here, { e: at.e + rand(-0.8, 0.8) * big, n: at.n + rand(-0.8, 0.8) * big, u: at.u + 0.6 }, {
         kind: 'ember', ve: rand(-1.2, 1.2), vn: rand(-1.2, 1.2), vu: rand(2, 4.5),
         life: rand(600, 1100), size0: rand(0.04, 0.07), size1: 0.025, drag: 0.6, gravity: 2.5, stretch: 0.02,
       }, now);
     }
     // a column of thick black smoke: narrow puffs, close together, rising fast and
     // straight, widening only slowly as they climb
-    for (let i = 0; i < 2; i++) {
+    const puffs = Math.round(2 * Math.min(big, 2.5));
+    for (let i = 0; i < puffs; i++) {
       if (Math.random() > 0.55 + strength * 0.4) continue;
-      this.add(here, { e: at.e + rand(-0.35, 0.35), n: at.n + rand(-0.35, 0.35), u: at.u + rand(0.9, 1.3) }, {
-        kind: 'smoke', tint: [0.02, 0.018, 0.016], ve: rand(-0.15, 0.15), vn: rand(-0.15, 0.15), vu: rand(3.2, 4.4) * (0.6 + strength * 0.4),
-        life: rand(3200, 4600), size0: rand(0.7, 1.0), size1: rand(2.0, 2.8), drag: 0.25, gravity: -0.5, stretch: 0,
+      this.add(here, { e: at.e + rand(-spread, spread), n: at.n + rand(-spread, spread), u: at.u + rand(0.9, 1.3) * big }, {
+        kind: 'smoke', tint: [0.02, 0.018, 0.016], ve: rand(-0.15, 0.15), vn: rand(-0.15, 0.15), vu: rand(3.2, 4.4) * (0.6 + strength * 0.4) * Math.sqrt(big),
+        life: rand(3200, 4600) * Math.sqrt(big), size0: rand(0.7, 1.0) * big, size1: rand(2.0, 2.8) * big, drag: 0.25, gravity: -0.5, stretch: 0,
       }, now);
     }
   }

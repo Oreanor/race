@@ -85,13 +85,32 @@ function beaconLevel(color: 'red' | 'blue') {
 const haloParent = new THREE.Quaternion(), haloAxes = new THREE.Matrix4(), haloPos = new THREE.Vector3();
 const haloX = new THREE.Vector3(), haloY = new THREE.Vector3(), haloZ = new THREE.Vector3(), haloUp = new THREE.Vector3(0, 1, 0);
 
+const haloLists = new WeakMap<THREE.Scene, { at: number; list: THREE.Object3D[] }>();
+const haloChain: THREE.Object3D[] = [];
+
 /** Turn every glow card in `scene` to face `eye` (scene-local). */
 export function faceHalos(scene: THREE.Scene, eye: THREE.Vector3) {
-  scene.traverse((halo) => {
-    if (!halo.userData.halo || !halo.visible) return;
+  // The glow cards are looked for a few times a second, not every frame (the walk of the whole
+  // scene, every part of every car, was a visible share of the frame): a car that has just
+  // come in turns its glows a moment later, one that has gone is skipped below.
+  const now = performance.now();
+  let found = haloLists.get(scene);
+  if (!found || now - found.at > 400) {
+    const list: THREE.Object3D[] = [];
+    scene.traverse((part) => { if (part.userData.halo) list.push(part); });
+    haloLists.set(scene, found = { at: now, list });
+  }
+  const chain = haloChain;
+  for (const halo of found.list) {
+    if (!halo.visible) continue;
     haloParent.identity();
-    const chain: THREE.Object3D[] = [];
-    for (let o = halo.parent; o && o !== scene; o = o.parent) { o.updateMatrix(); chain.unshift(o); }
+    chain.length = 0;
+    let shown = true, top: THREE.Object3D | null = halo.parent;
+    for (; top && top !== scene; top = top.parent) { if (!top.visible) { shown = false; break; } chain.push(top); }
+    // hidden with its car, or taken out of the scene since the list was made
+    if (!shown || top !== scene) continue;
+    chain.reverse();
+    for (const o of chain) o.updateMatrix();
     haloPos.copy(halo.position);
     for (let i = chain.length - 1; i >= 0; i--) haloPos.applyMatrix4(chain[i].matrix);
     for (const o of chain) haloParent.multiply(o.quaternion);
@@ -101,7 +120,7 @@ export function faceHalos(scene: THREE.Scene, eye: THREE.Vector3) {
     haloY.crossVectors(haloZ, haloX);
     haloAxes.makeBasis(haloX, haloY, haloZ);
     halo.quaternion.setFromRotationMatrix(haloAxes).premultiply(haloParent.invert());
-  });
+  }
 }
 
 /** Show/hide police glow and swap lamp materials on a car root. */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEM_SIZE, padDem, sampleDem } from '../src/world3d/tiles/dem.ts';
+import { decodeTerrarium, DEM_SIZE, padDem, sampleDem } from '../src/world3d/tiles/dem.ts';
 
 // a hill sloping and curving across two tiles side by side (west and east)
 const S = DEM_SIZE;
@@ -27,4 +27,17 @@ test('without a neighbour the edge is carried on along the slope', () => {
   assert.ok(Math.abs(edge - terrain(S, 100)) < 0.2, `edge ${edge} vs ${terrain(S, 100)}`);
   // and a bare DEM still samples as before inside
   assert.ok(Math.abs(sampleDem(west, 100.5, 50.5) - terrain(100.5, 50.5)) < 1e-3);
+});
+
+test('a black DEM pixel (no data, out in the open ocean) is sea level, not 32 km down', () => {
+  const rgba = new Uint8ClampedArray(4 * 4 * 4);
+  // pixel 1: 120 m below the sea (a real depth): 32768 - 120 = 32648 = 127 * 256 + 136
+  rgba.set([127, 136, 0, 255], 4);
+  // pixel 2: 250 m above it: 33018 = 128 * 256 + 250
+  rgba.set([128, 250, 0, 255], 8);
+  const h = decodeTerrarium(rgba, 4);
+  assert.equal(h[0], 0);
+  assert.equal(h[1], -120);
+  assert.equal(h[2], 250);
+  assert.equal(h[3], 0);
 });

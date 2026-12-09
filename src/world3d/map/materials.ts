@@ -151,18 +151,23 @@ const GROUND_FRAGMENT = /* glsl */ `
     if (snowShare > 0.0 && aerial < 1.0) {
       snow *= 1.0 + 0.051 * sin(wa.x * 1.55) * sin(wa.y * 1.7) * (1.0 - aerial);
     }
-    // the texture's grain on grass, sand and earth only: warm (yellow-brown) ground is sand
-    // when light, earth when dark; grey city ground and concrete keep their plain colour
+    // the texture's grain on grass, sand and earth: warm (yellow-brown) ground is sand when light,
+    // earth when dark; grey city ground and concrete take the asphalt grain, softer than the road's,
+    // and wear in broad lighter and darker stretches (ice and snow-white ground stay plain)
     float warm = smoothstep(0.05, 0.08, vColor.g - vColor.b) * step(vColor.g, vColor.r + 0.02) * (1.0 - greenish);
     float lum = dot(vColor, vec3(0.2126, 0.7152, 0.0722));
     float sandy = warm * smoothstep(0.7, 0.74, lum);
+    float spread = max(vColor.r, max(vColor.g, vColor.b)) - min(vColor.r, min(vColor.g, vColor.b));
+    float paved = (1.0 - greenish) * (1.0 - warm) * (1.0 - smoothstep(0.06, 0.1, spread)) * (1.0 - smoothstep(0.92, 0.95, lum));
     float tone = greenish > 0.0 ? 0.90 + 0.2 * vnoise(wa * 0.05) : 1.0;
     float detail = 1.0;
     if (aerial < 1.0) {
       if (greenish > 0.0) tone += (0.08 * vnoise(wa * 0.4) - 0.04) * (1.0 - aerial);
-      if (greenish + warm > 0.0) {
+      if (greenish + warm + paved > 0.0) {
         vec4 grain = groundGrain(vWorld);
-        detail += (grain.r * greenish * (grain.r > 0.0 ? 0.3 : 0.6) + grain.g * sandy * 0.5 + grain.b * (warm - sandy) * 0.55) * (1.0 - aerial);
+        float wear = paved > 0.0 ? 0.06 * vnoise(wa * 0.07) + 0.03 * vnoise(wa * 0.6) - 0.045 : 0.0;
+        detail += (grain.r * greenish * (grain.r > 0.0 ? 0.3 : 0.6) + grain.g * sandy * 0.5 + grain.b * (warm - sandy) * 0.55
+          + (grain.a * 0.45 + wear) * paved) * (1.0 - aerial);
       }
     }
     vec3 albedo = mix(vColor * mix(1.0, tone, greenish) * detail, snow, snowShare);

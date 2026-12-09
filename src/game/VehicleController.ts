@@ -197,7 +197,8 @@ export class VehicleController {
     this.position = offsetPosition(this.position, Math.sin(this.heading) * travel, Math.cos(this.heading) * travel);
   }
 
-  step(dt:number, keys:Set<string>, config:{maxSpeed:number; reverseSpeed:number; acceleration:number; braking:number; drag:number; handbrake:number; wheelbase:number; scale?:number}) {
+  /** `clutch`: Shift + gas at a standstill revs the engine for a launch; a car's only (not planes, walkers, beasts) */
+  step(dt:number, keys:Set<string>, config:{maxSpeed:number; reverseSpeed:number; acceleration:number; braking:number; drag:number; handbrake:number; wheelbase:number; scale?:number}, clutch=true) {
     const scale=config.scale??1, maxSpeed=config.maxSpeed*scale, reverseSpeed=config.reverseSpeed*scale, acceleration=config.acceleration*scale, braking=config.braking*scale, drag=config.drag*scale, handbrakeForce=config.handbrake*scale;
     const gas=keys.has('KeyW'), brake=keys.has('KeyS');
     const brakePressed = brake && !this.brakeHeld;
@@ -222,7 +223,7 @@ export class VehicleController {
     if(handbrake && Math.abs(this.speed) <= 0.1 && !gas) this.speed=0;
     // clutch launch: Shift + gas standing still revs the engine up; let go of Shift with the gas
     // still down and the car leaps off — the harder, the higher the revs were
-    const clutching=gas && handbrake && Math.abs(this.speed)<1;
+    const clutching=clutch && gas && handbrake && Math.abs(this.speed)<1;
     if(this.clutched && !clutching && gas && !handbrake && this.speed>=0 && this.revs>0.3){
       this.launch=this.revs;
       // the clutch bites at once: a hard shove, then the tyres keep hauling for ~half a second

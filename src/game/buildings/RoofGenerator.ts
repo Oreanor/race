@@ -47,9 +47,19 @@ export function canPitch(points: RoofPoint[]) {
 
 type V3 = { x: number; y: number; z: number };
 
+/** What each roof triangle is, for its colour: a slope, a gable end (the wall's), a board or soffit under the eaves. */
+export const ROOF_SLOPE = 0;
+export const ROOF_GABLE = 1;
+export const ROOF_TRIM = 2;
+
+/** How far the eaves stand out past the walls, and the slopes past a gable end (m). */
+export type RoofOverhang = { eaves: number; rake: number };
+
 export type RoofMesh = {
   positions: number[];
   normals: number[];
+  /** one per triangle: ROOF_SLOPE, ROOF_GABLE or ROOF_TRIM */
+  parts: number[];
   ridgeY: number;
   eavesY: number;
   halfWidth: number;
@@ -79,29 +89,66 @@ export function roofClearanceAt(x: number, z: number, roof: RoofProfile) {
   return roof.peak - fall * (roof.peak - roof.eaves);
 }
 
+/** Depth of the boards along the eaves and up the gable ends (m). */
+const FASCIA = 0.14;
+
+class Mesh {
+  positions: number[] = [];
+  normals: number[] = [];
+  parts: number[] = [];
+  tri(a: V3, b: V3, c: V3, upward: boolean, center?: V3, part = ROOF_SLOPE) {
+    pushTri(this.positions, this.normals, a, b, c, upward, center);
+    this.parts.push(part);
+  }
+  /** a slope quad; with `under`, also its underside, seen from below where it hangs past the walls */
+  slope(a: V3, b: V3, c: V3, d: V3, under: boolean) {
+    const last = Math.hypot(c.x - d.x, c.z - d.z) > 0.05;
+    this.tri(a, b, c, true);
+    if (last) this.tri(a, c, d, true);
+    if (!under) return;
+    const above = { x: (a.x + c.x) / 2, y: Math.max(a.y, b.y, c.y, d.y) + 100, z: (a.z + c.z) / 2 };
+    this.tri(a, b, c, false, above, ROOF_TRIM);
+    if (last) this.tri(a, c, d, false, above, ROOF_TRIM);
+  }
+  /** a board hanging FASCIA below the edge a→b, facing away from `inside` */
+  fascia(a: V3, b: V3, inside: V3) {
+    const a1 = { ...a, y: a.y - FASCIA }, b1 = { ...b, y: b.y - FASCIA };
+    this.tri(a, b, b1, false, inside, ROOF_TRIM);
+    this.tri(a, b1, a1, false, inside, ROOF_TRIM);
+  }
+  done(rest: Omit<RoofMesh, 'positions' | 'normals' | 'parts'>): RoofMesh {
+    return { positions: this.positions, normals: this.normals, parts: this.parts, ...rest };
+  }
+}
+
 /**
  * A low-poly roof over a footprint, or null when the shape doesn't take one.
  * gable / tile (gable + ridge cap) / hip on near-rectangles; gableFront turns the ridge
  * across (the gable end on the long side) on squat footprints; mansard has steep lower
  * slopes all round, a low hip on top and, from `seed`, 0–2 small dormers; compound puts
- * two crossing gables on an L-shaped footprint.
+ * two crossing gables on an L-shaped footprint. With `over` the slopes run on down past
+ * the walls (soffit beneath, a board along the edge); yBase stays the height at the walls.
  */
-export function buildRoof(points: RoofPoint[], yBase: number, kind: RoofKind, seed = 0): RoofMesh | null {
+export function buildRoof(points: RoofPoint[], yBase: number, kind: RoofKind, seed = 0, over?: RoofOverhang): RoofMesh | null {
   const ring = simplifyRing(points);
-  if (kind === 'compound') return buildCompound(ring, yBase) ?? (canPitch(ring) ? pitched(ring, yBase, 'gable') : null);
+  if (kind === 'compound') return buildCompound(ring, yBase, over) ?? (canPitch(ring) ? pitched(ring, yBase, 'gable', 'long', Infinity, over) : null);
   if (!canPitch(ring)) return null;
-  if (kind === 'mansard') return buildMansard(ring, yBase, seed);
+  if (kind === 'mansard') return buildMansard(ring, yBase, seed, over);
   if (kind === 'gableFront') {
     const lens = ring.map((point, index) => edgeLength(point, ring[(index + 1) % 4]));
     const ratio = Math.max(lens[0] + lens[2], lens[1] + lens[3]) / Math.max(1e-6, Math.min(lens[0] + lens[2], lens[1] + lens[3]));
     // a ridge across a long block would tower over it: only squat footprints turn
-    return pitched(ring, yBase, 'gable', ratio < 1.5 ? 'short' : 'long');
+    return pitched(ring, yBase, 'gable', ratio < 1.5 ? 'short' : 'long', Infinity, over);
   }
-  return pitched(ring, yBase, kind);
+  return pitched(ring, yBase, kind, 'long', Infinity, over);
 }
 
-/** Gable, tile or hip over a 4-corner ring; `axis` picks the ridge direction, `riseCap` limits its height. */
-function pitched(ring: RoofPoint[], yBase: number, kind: 'gable' | 'hip' | 'tile', axis: 'long' | 'short' | 'edge0' = 'long', riseCap = Infinity): RoofMesh {
+/**
+ * Gable, tile or hip over a 4-corner ring; `axis` picks the ridge direction, `riseCap` limits its height.
+ * `rakeA` / `rakeB`: whether the gable end at ridgeA / ridgeB gets its overhang (not where it runs into another roof).
+ */
+function pitched(ring: RoofPoint[], yBase: number, kind: 'gable' | 'hip' | 'tile', axis: 'long' | 'short' | 'edge0' = 'long',
+  riseCap = Infinity, over?: RoofOverhang, rakeA = true, rakeB = true): RoofMesh {
   const lens = ring.map((point, index) => edgeLength(point, ring[(index + 1) % 4]));
   const longest = lens[0] + lens[2] >= lens[1] + lens[3];
   const longIs0 = axis === 'edge0' ? true : axis === 'long' ? longest : !longest;
@@ -112,8 +159,7 @@ function pitched(ring: RoofPoint[], yBase: number, kind: 'gable' | 'hip' | 'tile
   const length = edgeLength(eave1a, eave1b);
   const width = Math.hypot((eave1a.x + eave1b.x) / 2 - (eave2a.x + eave2b.x) / 2, (eave1a.z + eave1b.z) / 2 - (eave2a.z + eave2b.z) / 2);
   const rise = Math.min(riseCap, Math.max(0.75, Math.min(3.3, width * (kind === 'hip' ? 0.34 : 0.38))));
-  const positions: number[] = [];
-  const normals: number[] = [];
+  const mesh = new Mesh();
   const center = {
     x: ring.reduce((sum, point) => sum + point.x, 0) / ring.length,
     y: yBase,
@@ -137,25 +183,49 @@ function pitched(ring: RoofPoint[], yBase: number, kind: 'gable' | 'hip' | 'tile
     ridgeA = { x: (eave1a.x + eave2a.x) / 2, y, z: (eave1a.z + eave2a.z) / 2 };
     ridgeB = { x: (eave1b.x + eave2b.x) / 2, y, z: (eave1b.z + eave2b.z) / 2 };
   }
-  const slope = (a: V3, b: V3, c: V3, d: V3) => {
-    pushTri(positions, normals, a, b, c, true);
-    if (Math.hypot(c.x - d.x, c.z - d.z) > 0.05) pushTri(positions, normals, a, c, d, true);
-  };
-  slope(at(eave1a, yBase), at(eave1b, yBase), ridgeB, ridgeA);
-  slope(at(eave2b, yBase), at(eave2a, yBase), ridgeA, ridgeB);
+  // Overhang: each corner slides out along the line from its ridge end (the slopes keep their
+  // pitch, the eaves drop below yBase), the gable ends' corners and the ridge on along the ridge.
+  const half = Math.max(0.5, width / 2);
+  const eaves = over ? over.eaves : 0;
+  const grow = 1 + eaves / half, drop = rise * eaves / half;
+  const ridgeLen = Math.hypot(ridgeB.x - ridgeA.x, ridgeB.z - ridgeA.z);
+  const ux = ridgeLen > 1e-6 ? (ridgeB.x - ridgeA.x) / ridgeLen : 0, uz = ridgeLen > 1e-6 ? (ridgeB.z - ridgeA.z) / ridgeLen : 0;
+  const ra = over && kind !== 'hip' && rakeA ? over.rake : 0, rb = over && kind !== 'hip' && rakeB ? over.rake : 0;
+  const out = (c: RoofPoint, r: V3, along: number): V3 => ({
+    x: r.x + (c.x - r.x) * grow + ux * along, y: yBase - drop, z: r.z + (c.z - r.z) * grow + uz * along,
+  });
+  const e1a = out(eave1a, ridgeA, -ra), e2a = out(eave2a, ridgeA, -ra);
+  const e1b = out(eave1b, ridgeB, rb), e2b = out(eave2b, ridgeB, rb);
+  const rA = { x: ridgeA.x - ux * ra, y, z: ridgeA.z - uz * ra };
+  const rB = { x: ridgeB.x + ux * rb, y, z: ridgeB.z + uz * rb };
+  const hangs = Boolean(over);
+  mesh.slope(e1a, e1b, rB, rA, hangs);
+  mesh.slope(e2b, e2a, rA, rB, hangs);
   if (kind === 'hip') {
-    pushTri(positions, normals, at(eave1a, yBase), ridgeA, at(eave2a, yBase), true);
-    pushTri(positions, normals, at(eave1b, yBase), at(eave2b, yBase), ridgeB, true);
+    mesh.slope(e1a, rA, e2a, e2a, hangs);
+    mesh.slope(e1b, e2b, rB, rB, hangs);
   } else {
-    pushTri(positions, normals, at(eave1a, yBase), at(eave2a, yBase), ridgeA, false, center);
-    pushTri(positions, normals, at(eave1b, yBase), ridgeB, at(eave2b, yBase), false, center);
+    // the gable ends stand in the walls' plane, under the slopes
+    mesh.tri(at(eave1a, yBase), at(eave2a, yBase), ridgeA, false, center, ROOF_GABLE);
+    mesh.tri(at(eave1b, yBase), ridgeB, at(eave2b, yBase), false, center, ROOF_GABLE);
   }
-  if (kind === 'tile') addRidge(positions, normals, ridgeA, ridgeB);
-  return { positions, normals, ridgeY: y, eavesY: yBase, halfWidth: width / 2, ridgeA, ridgeB };
+  if (hangs) {
+    mesh.fascia(e1a, e1b, center);
+    mesh.fascia(e2b, e2a, center);
+    if (kind === 'hip') {
+      mesh.fascia(e2a, e1a, center);
+      mesh.fascia(e1b, e2b, center);
+    } else {
+      mesh.fascia(e1a, rA, center); mesh.fascia(rA, e2a, center);
+      mesh.fascia(e1b, rB, center); mesh.fascia(rB, e2b, center);
+    }
+  }
+  if (kind === 'tile') addRidge(mesh, rA, rB);
+  return mesh.done({ ridgeY: y, eavesY: yBase, halfWidth: width / 2, ridgeA, ridgeB });
 }
 
 /** Mansard: steep lower slopes on all four sides, a low hip over them, a few dormers. */
-function buildMansard(ring: RoofPoint[], yBase: number, seed: number): RoofMesh {
+function buildMansard(ring: RoofPoint[], yBase: number, seed: number, over?: RoofOverhang): RoofMesh {
   const lens = ring.map((point, index) => edgeLength(point, ring[(index + 1) % 4]));
   const d = Math.min(1.5, Math.min(...lens) * 0.2);
   const h1 = Math.min(2.6, Math.max(1.6, d * 1.9));
@@ -164,18 +234,22 @@ function buildMansard(ring: RoofPoint[], yBase: number, seed: number): RoofMesh 
     const ul = edgeLength(p, next) || 1, vl = edgeLength(p, prev) || 1;
     return { x: p.x + ((next.x - p.x) / ul + (prev.x - p.x) / vl) * d, z: p.z + ((next.z - p.z) / ul + (prev.z - p.z) / vl) * d };
   });
-  const positions: number[] = [];
-  const normals: number[] = [];
+  const mesh = new Mesh();
   const y1 = yBase + h1;
+  // the steep slopes only just past the walls: their pitch would take a wider eave far down
+  const eaves = over ? Math.min(0.18, over.eaves) : 0;
+  const low = ring.map((p, i) => ({ x: p.x + (p.x - inner[i].x) * eaves / d, y: yBase - h1 * eaves / d, z: p.z + (p.z - inner[i].z) * eaves / d }));
+  const middle = { x: ring.reduce((s, p) => s + p.x, 0) / 4, y: yBase, z: ring.reduce((s, p) => s + p.z, 0) / 4 };
   for (let i = 0; i < 4; i++) {
-    const a = ring[i], b = ring[(i + 1) % 4], ib = inner[(i + 1) % 4], ia = inner[i];
-    pushTri(positions, normals, { x: a.x, y: yBase, z: a.z }, { x: b.x, y: yBase, z: b.z }, { x: ib.x, y: y1, z: ib.z }, true);
-    pushTri(positions, normals, { x: a.x, y: yBase, z: a.z }, { x: ib.x, y: y1, z: ib.z }, { x: ia.x, y: y1, z: ia.z }, true);
+    const a = low[i], b = low[(i + 1) % 4], ib = inner[(i + 1) % 4], ia = inner[i];
+    mesh.slope(a, b, { x: ib.x, y: y1, z: ib.z }, { x: ia.x, y: y1, z: ia.z }, Boolean(over));
+    if (over) mesh.fascia(a, b, middle);
   }
   const innerLens = inner.map((point, index) => edgeLength(point, inner[(index + 1) % 4]));
   const top = pitched(inner, y1, 'hip', 'long', Math.min(0.7, Math.min(...innerLens) * 0.12));
-  positions.push(...top.positions);
-  normals.push(...top.normals);
+  mesh.positions.push(...top.positions);
+  mesh.normals.push(...top.normals);
+  mesh.parts.push(...top.parts);
   // dormers: small shed boxes on the two long lower slopes (none on a third of the roofs)
   const count = seed % 3 === 0 ? 0 : (seed >> 3) % 2 + 1;
   const longIs0 = lens[0] + lens[2] >= lens[1] + lens[3];
@@ -199,25 +273,25 @@ function buildMansard(ring: RoofPoint[], yBase: number, seed: number): RoofMesh 
       const px = a.x + (b.x - a.x) * t, pz = a.z + (b.z - a.z) * t;
       const P = (along: number, depth: number, y: number): V3 => ({ x: px + ux * along + nx * depth, y, z: pz + uz * along + nz * depth });
       const dc = { x: px + nx * d * 2, y: yt, z: pz + nz * d * 2 };   // a point inside, for facing
-      // front
-      pushTri(positions, normals, P(-w, xf, yf), P(w, xf, yf), P(w, xf, yt), false, dc);
-      pushTri(positions, normals, P(-w, xf, yf), P(w, xf, yt), P(-w, xf, yt), false, dc);
+      // front, in the wall's colour
+      mesh.tri(P(-w, xf, yf), P(w, xf, yf), P(w, xf, yt), false, dc, ROOF_GABLE);
+      mesh.tri(P(-w, xf, yf), P(w, xf, yt), P(-w, xf, yt), false, dc, ROOF_GABLE);
       // top
-      pushTri(positions, normals, P(-w, xf, yt), P(w, xf, yt), P(w, xb, yt), true);
-      pushTri(positions, normals, P(-w, xf, yt), P(w, xb, yt), P(-w, xb, yt), true);
+      mesh.tri(P(-w, xf, yt), P(w, xf, yt), P(w, xb, yt), true);
+      mesh.tri(P(-w, xf, yt), P(w, xb, yt), P(-w, xb, yt), true);
       // cheeks
-      pushTri(positions, normals, P(-w, xf, yf), P(-w, xf, yt), P(-w, xb, yt), false, P(0, xb, yt));
-      pushTri(positions, normals, P(w, xf, yf), P(w, xb, yt), P(w, xf, yt), false, P(0, xb, yt));
+      mesh.tri(P(-w, xf, yf), P(-w, xf, yt), P(-w, xb, yt), false, P(0, xb, yt));
+      mesh.tri(P(w, xf, yf), P(w, xb, yt), P(w, xf, yt), false, P(0, xb, yt));
     }
   }
-  return { positions, normals, ridgeY: top.ridgeY, eavesY: yBase, halfWidth: Math.min(...lens) / 2, ridgeA: top.ridgeA, ridgeB: top.ridgeB };
+  return mesh.done({ ridgeY: top.ridgeY, eavesY: yBase, halfWidth: Math.min(...lens) / 2, ridgeA: top.ridgeA, ridgeB: top.ridgeB });
 }
 
 /**
  * Two crossing gables on an L-shaped footprint (6 right-angled corners): the long arm
  * keeps its ridge along it, the short arm runs across and meets the main ridge, never higher.
  */
-function buildCompound(ring: RoofPoint[], yBase: number): RoofMesh | null {
+function buildCompound(ring: RoofPoint[], yBase: number, over?: RoofOverhang): RoofMesh | null {
   if (ring.length !== 6) return null;
   const lens = ring.map((point, index) => edgeLength(point, ring[(index + 1) % 6]));
   if (lens.some((l) => l < 2.5) || Math.max(...lens) > 44) return null;
@@ -254,11 +328,13 @@ function buildCompound(ring: RoofPoint[], yBase: number): RoofMesh | null {
   const rectA = [back(s0, at0), back(s1, at0), back(s1, at1), back(s0, at1)];
   const rectB = [back(bs0, bt0), back(bs0, bt1), back(bs1, bt1), back(bs1, bt0)];
   if (s1 - s0 < 3.2 || at1 - at0 < 3.2 || bs1 - bs0 < 3.2) return null;
-  const main = pitched(rectA, yBase, 'gable', 'edge0');
-  const arm = pitched(rectB, yBase, 'gable', 'edge0', main.ridgeY - yBase);
+  const main = pitched(rectA, yBase, 'gable', 'edge0', Infinity, over);
+  // the arm's inner end runs into the main roof: no overhang there
+  const arm = pitched(rectB, yBase, 'gable', 'edge0', main.ridgeY - yBase, over, !highT, highT);
   return {
     positions: [...main.positions, ...arm.positions],
     normals: [...main.normals, ...arm.normals],
+    parts: [...main.parts, ...arm.parts],
     ridgeY: main.ridgeY, eavesY: yBase, halfWidth: main.halfWidth, ridgeA: main.ridgeA, ridgeB: main.ridgeB,
   };
 }
@@ -288,7 +364,7 @@ function pushTri(positions: number[], normals: number[], a: V3, b: V3, c: V3, up
   normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
 }
 
-function addRidge(positions: number[], normals: number[], a: V3, b: V3) {
+function addRidge(mesh: Mesh, a: V3, b: V3) {
   const dx = b.x - a.x;
   const dz = b.z - a.z;
   const length = Math.hypot(dx, dz) || 1;
@@ -305,8 +381,8 @@ function addRidge(positions: number[], normals: number[], a: V3, b: V3) {
   const b1t = { ...b1, y: top };
   const b2t = { ...b2, y: top };
   const quad = (p: V3, q: V3, r: V3, s: V3) => {
-    pushTri(positions, normals, p, q, r, false);
-    pushTri(positions, normals, p, r, s, false);
+    mesh.tri(p, q, r, false);
+    mesh.tri(p, r, s, false);
   };
   quad(a1t, b1t, b2t, a2t);
   quad(a1, b1, b1t, a1t);

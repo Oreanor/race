@@ -900,11 +900,12 @@ export class ThreeMap {
   }
 
   /** First building hit along a shot (like CityBuildings.shoot); `mark` leaves a bullet hole, `holeScale` times the usual size. */
-  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1, scorch = 0): { point: [number, number]; altitude: number; glass?: boolean; normal?: [number, number, number] } | null {
+  /** `bullets`: machine-gun fire, which goes through a fence and leaves it standing (anything heavier breaks the bay it hits). */
+  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1, scorch = 0, bullets = false): { point: [number, number]; altitude: number; glass?: boolean; normal?: [number, number, number] } | null {
     const exaggeration = this.exaggeration;
     const hit = this.world.raycastBuildings(from, fromAlt, to, toAlt, exaggeration);
     // a tree or street lamp in front of the wall takes the bullet and goes down
-    const prop = this.world.raycastProps(from, fromAlt, to, toAlt, exaggeration);
+    const prop = this.world.raycastProps(from, fromAlt, to, toAlt, exaggeration, 0, false, bullets);
     // bus-shelter glass panes shatter instead of taking a wall hole
     const glass = this.world.raycastGlass(from, fromAlt, to, toAlt, exaggeration);
     const dx = to[0] - from[0], dy = to[1] - from[1];
@@ -937,8 +938,13 @@ export class ThreeMap {
   /**
    * A car moving from → to at `altitude` knocks over the first tree, lamp,
    * statue, bollard/bin, or (above ~100 km/h) bus shelter in its way.
-   * `speed` is m/s. Returns km/h to shave off, whether a solid was cleared and the fell kind knocked (null: none).
+   * `speed` is m/s. Returns km/h to shave off, whether a solid was cleared, the fell kind knocked (null: none) and its height (m).
    */
+  /** A blast, a flame or a giant's foot at `point`: the fence bays within `radius` (m) go down, away from it. */
+  blastFences(point: [number, number], altitude: number, radius: number) {
+    if (this.world.blastFences(point, altitude, point, altitude, radius, this.exaggeration)) this.triggerRepaint();
+  }
+
   knockDown(from: [number, number], to: [number, number], altitude: number, halfWidth = 0.9, speed = 0) {
     const cos = Math.cos(from[1] * Math.PI / 180);
     const de = (to[0] - from[0]) * METERS_PER_DEGREE * cos;
@@ -949,6 +955,7 @@ export class ThreeMap {
     let clearedSolid = false;
     let clearedAt: [number, number] | null = null;
     let knocked: number | null = null;
+    let height = 0;
     const shelterMin = 100 / 3.6; // bus stops only fly aside above 100 km/h
     for (let s = 0; s < steps; s++) {
       const t0 = s / steps, t1 = (s + 1) / steps;
@@ -961,12 +968,13 @@ export class ThreeMap {
       if (kind === 2 && speed < shelterMin) continue;
       slowKmh = this.world.topple(prop, performance.now(), speed);
       knocked = kind;
+      height = prop.live.data.vegetation.fell[prop.index + 4];
       if (slowKmh >= 50) this.emit('topple', { point: prop.point });
       if (kind === 2 || kind === 7) { clearedSolid = true; clearedAt = [prop.point[0], prop.point[1]]; }
       break; // one prop per move step — next physics tick can fell another
     }
     if (slowKmh > 0 || clearedSolid) this.triggerRepaint();
-    return { slowKmh, clearedSolid, clearedAt, kind: knocked };
+    return { slowKmh, clearedSolid, clearedAt, kind: knocked, height };
   }
 
   /** Repaint every building in an architecture skin (or the city's own look); instant, nothing reloads. */
@@ -1530,8 +1538,10 @@ export class ThreeMap {
     // Cap altitude fog growth — Manhattan skylines from height used to pull fog to 3–4 km
     // and fill the GPU with tower overdraw.
     const fogLift = Math.min(450, above * 0.35);
-    let fogNear = 900 + fogLift + 410 * this.flightView;
-    let fogFar = 1600 + fogLift * 1.15 + 650 * this.flightView;
+    // In flight the haze stands further off (up to ~3.3 km): the land came out of it in plain
+    // layers close under the nose. The tiles load wider for it (WorldTiles: reachExtra).
+    let fogNear = 900 + fogLift + 760 * this.flightView;
+    let fogFar = 1600 + fogLift * 1.15 + 1250 * this.flightView;
     // M-map / top-down: ground sits ~`above` metres from the camera. Chase fog
     // (≤2.1 km) then paints the whole city as solid sky — pink at dusk. Push the
     // haze past the ground so the map underfoot stays readable.
@@ -1752,7 +1762,13 @@ export class ThreeMap {
     }
     const ahead = this.shadowAhead.subVectors(focus, this.uniforms.uCameraPos.value).setY(0);
     if (ahead.lengthSq() > 1) ahead.normalize(); else ahead.set(0, 0, 0);
-    this.sunShadow.update(this.renderer, this.world.root, focus, ahead, this.uniforms.uSun.value, strength);
+    // the car's height over the ground: the higher, the further the shadows reach
+    let height = 0;
+    if (this.focusCar && strength >= 0.01) {
+      const ground = this.groundAt(this.focusCar.at, null);
+      if (ground != null) height = this.focusCar.altitude - ground;
+    }
+    this.sunShadow.update(this.renderer, this.world.root, focus, ahead, this.uniforms.uSun.value, strength, undefined, height);
   }
 
   /** Sun or moon light for this place and moment; recomputed twice a second. */

@@ -53,12 +53,38 @@ test('a curved front cut into different facets by two outlines is one wall', () 
 });
 
 test('back to back at one height: both walls are inside the block and go', () => {
+  // the houses overlap by 10 cm: each wall stands inside the other house
   const a = { ax: 0, az: 0, bx: 20, bz: 0, y0: -1e6, y1: 9, order: 0, nx: 0, nz: 1 };
-  const b = { ax: 20, az: 0.1, bx: 0, bz: 0.1, y0: -1e6, y1: 9.1, order: 1, nx: 0, nz: -1 };
+  const b = { ax: 20, az: -0.1, bx: 0, bz: -0.1, y0: -1e6, y1: 9.1, order: 1, nx: 0, nz: -1 };
   assert.equal(cutCoveredWalls([a, b], 0.4).length, 0);
   // one block taller: its wall shows above the other roof and stays
   const tall = { ...b, y1: 15 };
   assert.deepEqual(cutCoveredWalls([a, tall], 0.4).map((p) => p.wall), [tall]);
+});
+
+test('back to back with a gap between the houses: each keeps its wall (no slot into a hollow box)', () => {
+  const a = { ax: 0, az: 0, bx: 20, bz: 0, y0: -1e6, y1: 9, order: 0, nx: 0, nz: 1 };
+  const b = { ax: 20, az: 0.2, bx: 0, bz: 0.2, y0: -1e6, y1: 15, order: 1, nx: 0, nz: -1 };
+  assert.equal(cutCoveredWalls([a, b], 0.4).length, 2);
+});
+
+test('a wall facing the same way well in front of a taller one stays; a hair in front goes', () => {
+  const tall = { ax: 0, az: 0, bx: 20, bz: 0, y0: -1e6, y1: 20, order: 0, nx: 0, nz: -1 };
+  const front = { ax: 0, az: -0.3, bx: 20, bz: -0.3, y0: -1e6, y1: 9, order: 1, nx: 0, nz: -1 };
+  const hair = { ...front, az: -0.04, bz: -0.04 };
+  const behind = { ...front, az: 0.3, bz: 0.3 };
+  assert.equal(cutCoveredWalls([tall, front], 0.4).filter((p) => p.wall === front).length, 1);
+  assert.equal(cutCoveredWalls([tall, hair], 0.4).filter((p) => p.wall === hair).length, 0);
+  assert.equal(cutCoveredWalls([tall, behind], 0.4).filter((p) => p.wall === behind).length, 0);
+});
+
+test('a lower wall is cut exactly where the taller neighbour ends', () => {
+  // the neighbour's corner at 6.1 m, between two of the old 40 cm steps
+  const tall = { ax: 0, az: 0, bx: 6.1, bz: 0, y0: -1e6, y1: 20, order: 0, nx: 0, nz: -1 };
+  const low = { ax: 0, az: 0, bx: 10, bz: 0, y0: -1e6, y1: 9, order: 1, nx: 0, nz: -1 };
+  const rest = cutCoveredWalls([tall, low], 0.4).filter((p) => p.wall === low);
+  assert.equal(rest.length, 1);
+  assert.ok(Math.abs(rest[0].t0 * 10 - 6.1) < 0.03, `low wall resumes at ${rest[0].t0 * 10} m`);
 });
 
 test('two houses in a narrow wedge keep a wall where they part (no hole to the ground)', () => {

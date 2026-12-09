@@ -514,6 +514,8 @@ export class Combat {
     this.healthMeters.update(this.meterTargets(), (p, altitude) => this.game.map.project(p, altitude), width, height, refill);
   }
 
+  private placedMarkers = new Set<string>();
+
   ensureTrafficMarkers() {
     if (!this.trafficMarkerLayer) {
       this.trafficMarkerLayer = document.createElement('div');
@@ -541,23 +543,31 @@ export class Combat {
   }
 
   updateTrafficMarkers() {
-    for (const marker of this.trafficMarkers.values()) marker.element.style.display = 'none';
+    const hide = (marker: { element: HTMLElement }) => { if (marker.element.style.display !== 'none') marker.element.style.display = 'none'; };
     // Named mission bots (arena / race / …) — on the HUD and on the M map.
     // Wanted uses bounty-indicator; ambient shared traffic stays unmarked.
-    if (!this.game.driving || !this.game.trafficBots.length) return;
+    if (!this.game.driving || !this.game.trafficBots.length) { this.trafficMarkers.forEach(hide); return; }
     this.ensureTrafficMarkers();
+    // (every marker used to be hidden and then shown again each frame: a restyle of them all)
+    const placed = this.placedMarkers;
+    placed.clear();
     this.game.trafficBots.forEach((bot, index) => {
       if (bot.id === 'wanted' || this.game.isPropBot(bot.id)) return;
       const marker = this.trafficMarkers.get(bot.id);
       if (!marker) return;
+      placed.add(bot.id);
       const dead = !(this.game.combatLayer?.isTargetAlive(bot.id) ?? true);
-      marker.element.style.setProperty(
-        '--traffic-color',
-        dead ? '#8b9198' : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length],
-      );
-      marker.element.classList.toggle('is-dead', dead);
-      marker.name.textContent = driverLabel(bot);
+      const color = dead ? '#8b9198' : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length];
+      const label = driverLabel(bot);
+      // written only when it changes
+      if (marker.element.dataset.paint !== color) {
+        marker.element.dataset.paint = color;
+        marker.element.style.setProperty('--traffic-color', color);
+        marker.element.classList.toggle('is-dead', dead);
+      }
+      if (marker.name.textContent !== label) marker.name.textContent = label;
       this.game.placeTargetIndicator(marker, bot.position, MARKER_PIN_METERS);
     });
+    for (const [id, marker] of this.trafficMarkers) if (!placed.has(id)) hide(marker);
   }
 }

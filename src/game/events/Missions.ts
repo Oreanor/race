@@ -623,7 +623,8 @@ export class Missions {
         // the story's swarm fights grow one after another
         variant === storyFight(this.game.storyWins ?? 0) ? storyWave(this.game.storyWins ?? 0) : 0);
       this.raiderInvasion = raid;
-      if (variant === 'dragon') this.game.audio?.fightMusic(true);
+      // the dragon and the visitors from the future have their own tracks, the robomonsters the rest by chance; the tanks none
+      if (variant !== 'tanks') this.game.audio?.fightMusic(variant === 'dragon' || variant === 'future' ? variant : 'robomonsters');
       this.game.combatLayer?.setTargets(this.raiderTargets(raid));
       this.game.say(t(`invasion.${variant}.start`), true);
       return;
@@ -645,7 +646,7 @@ export class Missions {
   }
 
   clearAirCombat() {
-    this.game.audio?.fightMusic(false);
+    this.game.audio?.fightMusic(null);
     this.battle = null;
     this.clearRivalMarkers();
     if (this.invasionActive) this.game.map.setMinimumViewDistance(0);
@@ -673,7 +674,7 @@ export class Missions {
     const rewards = !won ? [] : storyWon ? storyReward(step) : raid ? raid.rewardCarIds : [SAUCER_ID];
     const names = rewards.map(id => this.game.unlockMissionVehicle(id)).filter((name): name is string => Boolean(name));
     const unlocked = names.length ? names.join(', ') : undefined;
-    this.game.audio?.fightMusic(false);
+    this.game.audio?.fightMusic(null);
     this.game.mode = 'roam';
     this.game.eventCooldown = performance.now() + 8000;
     if (won) this.game.playerMoney += reward;

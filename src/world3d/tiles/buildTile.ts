@@ -11,13 +11,14 @@ import { VectorTile, classifyRings } from '@mapbox/vector-tile';
 import earcut from 'earcut';
 import { createRecipe, hashSeed, HOUSE_PALETTE, indexFor, portuguesePastel, type BuildingRecipe } from '../../game/buildings/BuildingStyles.ts';
 import { facadeGrid } from '../../game/buildings/FacadeGenerator.ts';
-import { buildRoof, canPitch, simplifyRing, type RoofKind as PitchedKind, type RoofPoint } from '../../game/buildings/RoofGenerator.ts';
+import { buildRoof, canPitch, simplifyRing, ROOF_GABLE, ROOF_TRIM, type RoofKind as PitchedKind, type RoofPoint } from '../../game/buildings/RoofGenerator.ts';
 import { PIECES, ROOF_LIP } from '../../game/buildings/pieces.ts';
 import type { InstanceSet } from './vegetationTile.ts';
 import { buildingStyleKey, primaryTileSeam } from '../../game/buildings/wallOverlap.ts';
 import { clusterBuildingStyleKeys, ringArea } from '../../game/buildings/buildingStyleCluster.ts';
 import { assembledWall, type BuildingAssembly } from './buildingAssembly.ts';
 import { cutCoveredWalls } from './wallCut.ts';
+import { doorSteps, STEP_DEPTH, STEP_RISE, STEP_ROWS, STEP_SINK } from './doorSteps.ts';
 import { tileCorner, tileSpan, latFromMercator, type TileId } from '../mercator.ts';
 import { DEM_SIZE, sampleDem } from './dem.ts';
 
@@ -196,23 +197,47 @@ export const ROWS_FROM_FOOT = 255;
 /** windowStart is the terrain's hump over the wall's ground line in eighths of a row. */
 export const HUMP_STEPS = 8;
 
+/** Wall kept clear round every window: nothing (a roof, a neighbour's wall, the wall's top) comes closer (m). */
+const WINDOW_CLEAR = 0.12;
+/** The farthest a roof's trim stands out past its walls (m): 50 cm eaves and their board. */
+const TRIM_REACH = 0.66;
+
+
 /** reach below sampled crest so walls still meet DEM on slopes / tile seams */
 const WALL_SKIRT = 3.5;
 
 type Pt = [number, number];
 
 class ChunkBuilder {
-  positions: number[] = [];
-  normals: number[] = [];
-  colors: number[] = [];
-  facade: number[] = [];
-  ground: number[] = [];
-  center: number[] = [];
-  style: number[] = [];
+  // The vertices, written straight into typed buffers that double when full (as plain arrays
+  // with a push a number they were 7 % of a tile's build, and most of its garbage).
+  /** vertices written */
+  count = 0;
+  private room = 4096;
+  positions = new Float32Array(this.room * 3);
+  normals = new Int8Array(this.room * 3);
+  colors = new Uint8Array(this.room * 3);
+  facade = new Float32Array(this.room * 3);
+  ground = new Float32Array(this.room);
+  center = new Float32Array(this.room * 2);
+  style = new Float32Array(this.room * 3);
   styleValues: [number, number, number] = [0, 0, 0];
-  win: number[] = [];
-  winSize: number[] = [];
-  windowStart: number[] = [];
+  win = new Float32Array(this.room * 4);
+  winSize = new Float32Array(this.room * 4);
+  windowStart = new Uint8Array(this.room);
+  private grow() {
+    const room = this.room * 2;
+    const more = <A extends Float32Array | Int8Array | Uint8Array>(old: A, per: number): A => {
+      const next = new (old.constructor as new (n: number) => A)(room * per);
+      next.set(old);
+      return next;
+    };
+    this.positions = more(this.positions, 3); this.normals = more(this.normals, 3); this.colors = more(this.colors, 3);
+    this.facade = more(this.facade, 3); this.ground = more(this.ground, 1); this.center = more(this.center, 2);
+    this.style = more(this.style, 3); this.win = more(this.win, 4); this.winSize = more(this.winSize, 4);
+    this.windowStart = more(this.windowStart, 1);
+    this.room = room;
+  }
   firstWindowRow = 0;
   index: number[] = [];
   /** window grid applied to the vertices being written */
@@ -228,18 +253,25 @@ class ChunkBuilder {
   maxHeight = 0;
 
   vertex(x: number, y: number, z: number, nx: number, ny: number, nz: number, rgb: Pt3, u: number, v: number, glass: number, ground = 0, foot = 0) {
-    this.positions.push(x, y, z);
-    this.ground.push(ground);
-    this.center.push(this.cx, this.cz);
-    this.style.push(...this.styleValues);
-    const g = this.grid;
-    this.win.push(g[0], g[1], g[2], g[3]);
-    this.winSize.push(g[4], g[5], foot, this.feet[2]);
-    this.windowStart.push(this.firstWindowRow);
-    this.normals.push(Math.round(nx * 127), Math.round(ny * 127), Math.round(nz * 127));
-    this.colors.push(rgb[0], rgb[1], rgb[2]);
-    this.facade.push(u, v, glass);
-    return this.positions.length / 3 - 1;
+    if (this.count === this.room) this.grow();
+    const i = this.count++, i2 = i * 2, i3 = i * 3, i4 = i * 4;
+    const positions = this.positions;
+    positions[i3] = x; positions[i3 + 1] = y; positions[i3 + 2] = z;
+    this.ground[i] = ground;
+    this.center[i2] = this.cx; this.center[i2 + 1] = this.cz;
+    const style = this.styleValues, styles = this.style;
+    styles[i3] = style[0]; styles[i3 + 1] = style[1]; styles[i3 + 2] = style[2];
+    const g = this.grid, win = this.win, winSize = this.winSize;
+    win[i4] = g[0]; win[i4 + 1] = g[1]; win[i4 + 2] = g[2]; win[i4 + 3] = g[3];
+    winSize[i4] = g[4]; winSize[i4 + 1] = g[5]; winSize[i4 + 2] = foot; winSize[i4 + 3] = this.feet[2];
+    this.windowStart[i] = this.firstWindowRow;
+    const normals = this.normals;
+    normals[i3] = Math.round(nx * 127); normals[i3 + 1] = Math.round(ny * 127); normals[i3 + 2] = Math.round(nz * 127);
+    const colors = this.colors;
+    colors[i3] = rgb[0]; colors[i3 + 1] = rgb[1]; colors[i3 + 2] = rgb[2];
+    const facade = this.facade;
+    facade[i3] = u; facade[i3 + 1] = v; facade[i3 + 2] = glass;
+    return i;
   }
 
   quad(ax: number, az: number, bx: number, bz: number, y0: number, y1: number, nx: number, nz: number, rgb: Pt3, u1: number, v0: number, v1: number, glass: number, textured: boolean, g: [number, number, number, number], u0 = 0, v0b = v0) {
@@ -258,9 +290,36 @@ class ChunkBuilder {
     if (facesOut) this.index.push(i, i + 2, i + 1, i, i + 3, i + 2);
     else this.index.push(i, i + 1, i + 2, i, i + 2, i + 3);
   }
+
+  /** A flat three- or four-cornered face (corners in order round it), its front toward `n`. */
+  face(p: Pt3[], n: Pt3, rgb: Pt3, glass: number, ground: number) {
+    const i = this.count;
+    for (const [x, y, z] of p) this.vertex(x, y, z, n[0], n[1], n[2], rgb, SOLID_U, SOLID_V, glass, ground);
+    const ux = p[1][0] - p[0][0], uy = p[1][1] - p[0][1], uz = p[1][2] - p[0][2];
+    const vx = p[2][0] - p[0][0], vy = p[2][1] - p[0][1], vz = p[2][2] - p[0][2];
+    // three: front faces wind counter-clockwise, their cross product toward the viewer
+    const front = (uy * vz - uz * vy) * n[0] + (uz * vx - ux * vz) * n[1] + (ux * vy - uy * vx) * n[2] > 0;
+    if (front) this.index.push(i, i + 1, i + 2);
+    else this.index.push(i, i + 2, i + 1);
+    if (p.length === 4) {
+      if (front) this.index.push(i, i + 2, i + 3);
+      else this.index.push(i, i + 3, i + 2);
+    }
+  }
+
+  /** A level four-cornered face at height y (x/z corners in order round it), facing up or down. */
+  slab(p: Pt[], y: number, up: boolean, rgb: Pt3, glass: number, ground: number) {
+    this.face(p.map(([x, z]) => [x, y, z] as Pt3), [0, up ? 1 : -1, 0], rgb, glass, ground);
+  }
 }
 
 type Pt3 = [number, number, number];
+
+/** A door step's stone or concrete (bytes), one per building. */
+function stepStone(seed: number): Pt3 {
+  const tones: Pt3[] = [[168, 164, 156], [150, 148, 144], [182, 174, 160], [136, 134, 130]];
+  return jitterRgb(tones[(Math.imul(seed ^ 0x5e9, 0x9e3779b1) >>> 0) % tones.length], seed);
+}
 
 function rgbBytes(hex: string): Pt3 {
   const value = Number.parseInt(hex.slice(1), 16);
@@ -279,6 +338,35 @@ function jitterRgb(rgb: Pt3, seed: number): Pt3 {
   ];
 }
 const ROOFS = portuguesePastel.roofColors.map(rgbBytes);
+
+/** An even 0–1 draw from a building's seed (its low bits alone are far from even). */
+/** The distance between the segments a–b and c–d (0 where they cross). */
+function segmentDistance(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number) {
+  const d1 = turn(ax, az, bx, bz, cx, cz), d2 = turn(ax, az, bx, bz, dx, dz);
+  const d3 = turn(cx, cz, dx, dz, ax, az), d4 = turn(cx, cz, dx, dz, bx, bz);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return 0;
+  return Math.min(pointToSegment(ax, az, cx, cz, dx, dz), pointToSegment(bx, bz, cx, cz, dx, dz),
+    pointToSegment(cx, cz, ax, az, bx, bz), pointToSegment(dx, dz, ax, az, bx, bz));
+}
+
+function turn(px: number, pz: number, qx: number, qz: number, rx: number, rz: number) {
+  return (qx - px) * (rz - pz) - (qz - pz) * (rx - px);
+}
+
+function pointToSegment(px: number, pz: number, sx: number, sz: number, ex: number, ez: number) {
+  const vx = ex - sx, vz = ez - sz, l2 = vx * vx + vz * vz;
+  const k = l2 > 0 ? Math.max(0, Math.min(1, ((px - sx) * vx + (pz - sz) * vz) / l2)) : 0;
+  return Math.hypot(px - sx - vx * k, pz - sz - vz * k);
+}
+
+/** How far a parapet stands up over its flat roof (m). */
+function parapetHeight(seed: number) {
+  return 0.55 + (seed % 4) * 0.12;
+}
+
+function trimRoll(seed: number, salt: number) {
+  return (Math.imul(seed ^ salt, 0x9e3779b1) >>> 0) / 4294967296;
+}
 const GLASS_VARIANTS = portuguesePastel.windowColors.length;
 
 /** Sutherland–Hodgman against the tile square [0, extent]². Keeps winding. */
@@ -445,20 +533,32 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
   const fpHeights: number[] = [];
   const fpBases: number[] = [];
   const fpRoofs: number[] = [];
+  /** Per footprint: how far its roof's trim stands up over the roof (a parapet) and out past its walls (eaves, a cornice), in metres. */
+  const fpTrim: number[] = [];
 
+  /**
+   * What finishes a building's walls at the roof, chosen with its roof (pass 1) and drawn
+   * with the walls (pass 2), so it follows them where a neighbour's wall takes over:
+   * lip: a band in roof colour flush with the flat roof; eaves: the wall going on up to a
+   * pitched roof; cornice: a moulding standing out of the wall under the roof's edge;
+   * parapet: the wall going on up past the roof (to `top`).
+   */
+  type Trim = { mode: 'lip' | 'eaves' | 'cornice' | 'parapet'; depth: number; height: number; rgb: Pt3; top: number };
   // walls are collected and resolved per tile, then emitted (see pass 2)
   type Face = {
     owner: string; ax: number; az: number; bx: number; bz: number; y0: number; y1: number; order: number;
     chunk: ChunkBuilder; cx: number; cz: number; styleValues: [number, number, number]; nx: number; nz: number; length: number; ground: [number, number];
     crest: number; base: number; top: number; wall: Pt3; roof: Pt3; glass: number; recipe: BuildingRecipe;
     facadeLength: number; facadeOffset: number;
+    trim: Trim;
+    /** its building in the footprint arrays */
+    fp: number;
+    /** the walls before and after this one round its ring (faces index, -1: none) */
+    prev: number; next: number;
+    /** how a moulding's front moves out per metre of depth at A and B to meet the next wall's (null: too sharp a corner) */
+    ma: Pt | null; mb: Pt | null;
   };
   const faces: Face[] = [];
-  /**
-   * Buildings with a parapet → its top. Its outer face is the wall going on up, emitted with
-   * the walls (pass 2) so it is cut where a neighbour's wall covers it; those walls get no roof lip.
-   */
-  const parapetOwners = new Map<string, number>();
 
   const vt = buffer instanceof VectorTile ? buffer : new VectorTile(new PbfReader(buffer));
   const layer = vt.layers.building;
@@ -706,12 +806,15 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         // window rhythm and trim from its wall colour, and 8 palette colours alone would
         // give whole streets the same facade
         wall = jitterRgb(wall, seed);
+        const trim: Trim = { mode: 'lip', depth: 0, height: ROOF_LIP, rgb: roof, top: 0 };
         const shrunk: Pt[][] = [];
         for (let r = 0; r < rings.length; r++) {
           const source = rings[r];
           const sign = (signedArea(source) > 0 ? 1 : -1) * (r === 0 ? 1 : -1);
           const ring = insetRing(source, sign, inset);
           shrunk.push(ring);
+          // this ring's walls by edge, linked round the ring once it is done
+          const ringFaces: (Face | null)[] = new Array(ring.length).fill(null);
           for (let i = 0; i < ring.length; i++) {
             const a = ring[i];
             const b = ring[(i + 1) % ring.length];
@@ -729,7 +832,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
               const frame = assembly ? assembledWall(assembly,
                 [tile.x * 4096 + a[0] * 4096 / extent, tile.y * 4096 + a[1] * 4096 / extent],
                 [tile.x * 4096 + b[0] * 4096 / extent, tile.y * 4096 + b[1] * 4096 / extent]) : null;
-              faces.push({
+              const face: Face = {
                 facadeLength: frame ? frame.length * span / 4096 * metersScale : length,
                 facadeOffset: frame ? frame.offset * span / 4096 * metersScale : 0,
                 // a wall standing on the ground reaches down to it whatever its crest (neighbours
@@ -737,7 +840,10 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
                 owner: buildingId, ax, az, bx, bz, y0: base > 0.3 ? crest + base : -1e6, y1: crest + top, order: faces.length,
                 chunk, cx: chunk.cx, cz: chunk.cz, styleValues: chunk.styleValues, nx, nz, length, ground: [g[0], g[1]],
                 crest, base, top, wall, roof, glass: glassIndex, recipe,
-              });
+                trim, prev: -1, next: -1, ma: null, mb: null, fp: fpBuildings.length - 1,
+              };
+              faces.push(face);
+              ringFaces[i] = face;
               continue;
             }
             const textured = hasWindows && length >= 1.55;
@@ -775,6 +881,19 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
               }
             }
           }
+          // round the ring: a moulding's fronts on two walls meet on the corner's bisector
+          const miter = (p: Face, q: Face): Pt | null => {
+            const dot = p.nx * q.nx + p.nz * q.nz;
+            return dot < -0.6 ? null : [(p.nx + q.nx) / (1 + dot), (p.nz + q.nz) / (1 + dot)];
+          };
+          for (let i = 0; i < ring.length; i++) {
+            const face = ringFaces[i];
+            if (!face) continue;
+            const before = ringFaces[(i + ring.length - 1) % ring.length];
+            const after = ringFaces[(i + 1) % ring.length];
+            if (before && before !== face) { face.prev = before.order; face.ma = miter(before, face); }
+            if (after && after !== face) { face.next = after.order; face.mb = miter(face, after); }
+          }
         }
 
         // Pitched roof (as the detailed layer chose it), only for free-standing footprints.
@@ -783,21 +902,37 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         const wantsPitch = roofKind !== 'flat' && roofKind !== 'parapet';
         const pitched = Boolean(recipe) && wantsPitch && !crowded.has(buildingId)
           && (roofKind === 'compound' || canPitch(simplifyRing(points)));
-        const ridge = pitched ? buildRoof(points, top + ROOF_LIP - 0.04, roofKind as PitchedKind, recipe!.seed) : null;
+        // eaves standing 30–50 cm out past the walls, the gable ends 25 cm
+        const eaves = pitched ? 0.3 + Math.floor(trimRoll(recipe!.seed, 0x7a11) * 3) * 0.1 : 0;
+        const ridge = pitched ? buildRoof(points, top + ROOF_LIP - 0.04, roofKind as PitchedKind, recipe!.seed, { eaves, rake: 0.25 }) : null;
         // a low parapet round a flat roof: chosen ones, and some taller blocks whose footprint
         // could not take the pitched roof they were given
         const parapet = Boolean(recipe) && !ridge && !crowded.has(buildingId)
           && (roofKind === 'parapet' || (clear >= 12 && recipe!.seed % 5 < 2));
+        // light stone or stucco for mouldings and the boards under the eaves
+        const trimRgb: Pt3 = [0, 1, 2].map((c) => Math.round(wall[c] * 0.45 + [238, 232, 220][c] * 0.55)) as Pt3;
+        if (ridge) {
+          // the wall goes on up to meet the roof's underside at its line
+          Object.assign(trim, { mode: 'eaves', height: ROOF_LIP - 0.04, rgb: wall });
+        } else if (recipe && !parapet && clear >= 4 && clear <= 45 && trimRoll(recipe.seed, 0x2c1b) < 0.7) {
+          // a cornice on most houses and middle blocks (towers and sheds keep a plain edge):
+          // 16–32 cm out, its face down to just past the wall's top
+          const depth = [0.16, 0.24, 0.32][Math.floor(trimRoll(recipe.seed, 0x5e3d) * 3)];
+          Object.assign(trim, { mode: 'cornice', depth, height: ROOF_LIP + 0.06 + depth * 0.6, rgb: trimRgb });
+        }
 
-        // Flat roof (not under a pitched one: the two would fight for the same pixels).
+        // Flat roof. Under a pitched one too, a little lower (where the two would fight for the same
+        // pixels the pitched one is far above): it closes the box where the footprint strays outside
+        // the simpler shape the pitched roof was built on.
         const flat: number[] = [];
         const holes: number[] = [];
         for (let r = 0; r < shrunk.length; r++) {
           if (r > 0) holes.push(flat.length / 2);
           for (const p of shrunk[r]) flat.push(p[0] * k, p[1] * k);
         }
-        const triangles = ridge ? [] : earcut(flat, holes, 2);
+        const triangles = earcut(flat, holes, 2);
         const capY = recipe ? top + ROOF_LIP : top;
+        const flatY = ridge ? top + 0.02 : capY;
         // collision roof: pitched falls from the ridge to the eaves; flat is a slab
         const eavesY = ridge ? ridge.eavesY : capY;
         const peakY = ridge ? ridge.ridgeY : capY;
@@ -812,10 +947,11 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         } else {
           fpRoofs.push(eavesY, peakY, 0, 0, 0, 0, 0, crest);
         }
+        fpTrim.push(parapet ? parapetHeight(recipe!.seed) : 0, ridge ? eaves + 0.14 : trim.mode === 'cornice' ? trim.depth : 0);
         if (triangles.length) {
-          const start = chunk.positions.length / 3;
+          const start = chunk.count;
           for (let i = 0; i < flat.length; i += 2) {
-            chunk.vertex(flat[i], capY, flat[i + 1], 0, 1, 0, roof, SOLID_U, SOLID_V, ROOF_SHADE, crest);
+            chunk.vertex(flat[i], flatY, flat[i + 1], 0, 1, 0, roof, SOLID_U, SOLID_V, ROOF_SHADE, crest);
           }
           // earcut returns clockwise triangles in x/z-down space; flip for an upward face
           for (let t = 0; t < triangles.length; t += 3) {
@@ -831,10 +967,11 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
           // a thin top and an inner face, in wall colour; the walls skip their roof lip
           const ring = shrunk[0];
           const sign = signedArea(rings[0]) > 0 ? 1 : -1;
-          const h = 0.55 + (recipe!.seed % 4) * 0.12;
-          const thick = 0.26 * toMerc;
+          const h = parapetHeight(recipe!.seed);
           const y1 = capY + h;
-          parapetOwners.set(buildingId, y1);
+          Object.assign(trim, { mode: 'parapet', top: y1 });
+          // the inner face on the ring moved in, mitred: its corners meet
+          const innerRing = insetRing(ring, sign, 0.26 * toMerc / k);
           const inner: Pt3 = [Math.round(wall[0] * 0.86), Math.round(wall[1] * 0.86), Math.round(wall[2] * 0.86)];
           const g4: [number, number, number, number] = [crest, crest, crest, crest];
           for (let i = 0; i < ring.length; i++) {
@@ -843,34 +980,55 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
             const len = Math.hypot(bx - ax, bz - az);
             if (len < 1e-3) continue;
             const nx = sign * (bz - az) / len, nz = sign * -(bx - ax) / len;
-            const ox = 0, oz = 0, ix = -nx * thick, iz = -nz * thick;
-            chunk.quad(ax + ix, az + iz, bx + ix, bz + iz, capY - 0.02, y1, -nx, -nz, inner, 0, 0, 0, glassIndex, false, g4);
-            const v0 = chunk.vertex(ax + ox, y1, az + oz, 0, 1, 0, wall, SOLID_U, SOLID_V, glassIndex, crest);
-            chunk.vertex(bx + ox, y1, bz + oz, 0, 1, 0, wall, SOLID_U, SOLID_V, glassIndex, crest);
-            chunk.vertex(bx + ix, y1, bz + iz, 0, 1, 0, wall, SOLID_U, SOLID_V, glassIndex, crest);
-            chunk.vertex(ax + ix, y1, az + iz, 0, 1, 0, wall, SOLID_U, SOLID_V, glassIndex, crest);
-            // front faces are CCW seen from +Y (cross in x/z < 0)
-            const cross = (bx - ax) * (iz + az - az) - (bz - az) * (ix + ax - ax);
-            if (cross < 0) chunk.index.push(v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3);
-            else chunk.index.push(v0, v0 + 2, v0 + 1, v0, v0 + 3, v0 + 2);
+            const ia = innerRing[i], ib = innerRing[(i + 1) % ring.length];
+            const iax = ia[0] * k, iaz = ia[1] * k, ibx = ib[0] * k, ibz = ib[1] * k;
+            chunk.quad(iax, iaz, ibx, ibz, capY - 0.02, y1, -nx, -nz, inner, 0, 0, 0, glassIndex, false, g4);
+            chunk.slab([[ax, az], [bx, bz], [ibx, ibz], [iax, iaz]], y1, true, wall, glassIndex, crest);
           }
         }
         if (recipe) {
           if (ridge) {
-            const start = chunk.positions.length / 3;
-            for (let i = 0; i < ridge.positions.length; i += 9) {
-              const tri = [0, 3, 6].map((o) => [chunk.cx + ridge.positions[i + o] * toMerc, ridge.positions[i + o + 1], chunk.cz + ridge.positions[i + o + 2] * toMerc]);
+            // triangles of one flat face (a slope's two halves, a board) share their corners
+            // (found by its numbers: the corner's place in the roof's own arrays, its face's
+            // normal and part; a string key a corner was a fortieth of the whole tile's build)
+            const pos = ridge.positions;
+            const shared = new Map<number, number[]>();
+            for (let i = 0; i < pos.length; i += 9) {
               const nxr = ridge.normals[i], nyr = ridge.normals[i + 1], nzr = ridge.normals[i + 2];
+              const x0 = chunk.cx + pos[i] * toMerc, y0 = pos[i + 1], z0 = chunk.cz + pos[i + 2] * toMerc;
+              const x1 = chunk.cx + pos[i + 3] * toMerc, y1r = pos[i + 4], z1 = chunk.cz + pos[i + 5] * toMerc;
+              const x2 = chunk.cx + pos[i + 6] * toMerc, y2 = pos[i + 7], z2 = chunk.cz + pos[i + 8] * toMerc;
               // keep the side the normal points to as the front face
-              const ux = tri[1][0] - tri[0][0], uy = tri[1][1] - tri[0][1], uz = tri[1][2] - tri[0][2];
-              const vx = tri[2][0] - tri[0][0], vy = tri[2][1] - tri[0][1], vz = tri[2][2] - tri[0][2];
+              const ux = x1 - x0, uy = y1r - y0, uz = z1 - z0;
+              const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
               const gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
-              const order = gx * nxr + gy * nyr + gz * nzr >= 0 ? [0, 1, 2] : [0, 2, 1];
-              const base0 = chunk.positions.length / 3;
-              for (let t = 0; t < 3; t++) chunk.vertex(tri[t][0], tri[t][1], tri[t][2], nxr, nyr, nzr, roof, SOLID_U, SOLID_V, ROOF_SHADE, crest);
-              chunk.index.push(base0 + order[0], base0 + order[1], base0 + order[2]);
+              const front = gx * nxr + gy * nyr + gz * nzr >= 0;
+              // gable ends in the wall's colour, the boards and soffit under the eaves in trim
+              const part = ridge.parts[i / 9];
+              const rgb = part === ROOF_GABLE ? wall : part === ROOF_TRIM ? trimRgb : roof;
+              let id0 = 0, id1 = 0, id2 = 0;
+              for (let c = 0; c < 3; c++) {
+                // the roof builder gives a shared corner the same numbers each time
+                const o = i + c * 3;
+                const px = pos[o], py = pos[o + 1], pz = pos[o + 2];
+                let bucket = shared.get(px);
+                if (!bucket) shared.set(px, bucket = []);
+                let id = -1;
+                // a bucket: the corners with this x, each as [its place in pos, its triangle's start, its vertex]
+                for (let b = 0; b < bucket.length; b += 3) {
+                  const q = bucket[b], t = bucket[b + 1];
+                  if (pos[q + 1] === py && pos[q + 2] === pz && ridge.normals[t] === nxr && ridge.normals[t + 1] === nyr && ridge.normals[t + 2] === nzr && ridge.parts[t / 9] === part) { id = bucket[b + 2]; break; }
+                }
+                if (id < 0) {
+                  id = c === 0 ? chunk.vertex(x0, y0, z0, nxr, nyr, nzr, rgb, SOLID_U, SOLID_V, ROOF_SHADE, crest)
+                    : c === 1 ? chunk.vertex(x1, y1r, z1, nxr, nyr, nzr, rgb, SOLID_U, SOLID_V, ROOF_SHADE, crest)
+                    : chunk.vertex(x2, y2, z2, nxr, nyr, nzr, rgb, SOLID_U, SOLID_V, ROOF_SHADE, crest);
+                  bucket.push(o, i, id);
+                }
+                if (c === 0) id0 = id; else if (c === 1) id1 = id; else id2 = id;
+              }
+              if (front) chunk.index.push(id0, id1, id2); else chunk.index.push(id0, id2, id1);
             }
-            void start;
             chunk.maxHeight = Math.max(chunk.maxHeight, ridge.ridgeY + 1);
           }
           const at = (p: RoofPoint) => [chunk.cx + p.x * toMerc, chunk.cz + p.z * toMerc] as const;
@@ -889,7 +1047,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
             const [x, z] = at(spot);
             vents.push(x, y, z, toMerc, crest, linearRgb(recipe.colors.metal));
           }
-          // a TV mast on one roof in three, a satellite dish on one flat roof in four
+          // a TV mast on one roof in three, a satellite dish on one flat roof in eight
           const roll = (salt: number) => ((recipe.seed ^ salt) * 2654435761 >>> 0) / 4294967296;
           if (roll(0x51ed) < 0.33) {
             const spot = ridge
@@ -898,7 +1056,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
             const [x, z] = at(spot);
             antennas.push(x, ridge ? ridge.ridgeY : top + 0.42, z, toMerc, crest, [0.18, 0.18, 0.2], roll(0x77) * Math.PI);
           }
-          if (!ridge && roll(0xd15) < 0.25) {
+          if (!ridge && roll(0xd15) < 0.125) {
             const [x, z] = at(decorPoint(points, recipe.seed ^ 0x4c1));
             dishes.push(x, top + 0.42, z, toMerc, crest, [0.82, 0.82, 0.8], roll(0x99) * Math.PI * 2);
           }
@@ -911,52 +1069,244 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
   // parts) keep one owner per height range — no double walls flickering, and a
   // roof lip only where the wall really reaches its own top.
   if (faces.length) {
-    const lip = 0.08 * toMerc;
     // walls up to 40 cm apart are one wall: OSM neighbours rarely share their vertices
     // exactly, and two faces that close flicker through each other from any distance
-    for (const { wall: face, t0, t1, top: cap } of cutCoveredWalls(faces, 0.4 * toMerc)) {
+    const pieces = cutCoveredWalls(faces, 0.4 * toMerc);
+    const reachesTop = (face: Face, cap: number | undefined) => !(cap != null && cap - face.crest < face.top - 0.05);
+    // which walls still reach their top at their start (A) and end (B): a moulding turns the
+    // corner onto the next wall only where that wall is there to take it
+    const openA = new Set<number>(), openB = new Set<number>();
+    for (const { wall, t0, t1, top } of pieces) {
+      if (!reachesTop(wall, top)) continue;
+      if (t0 === 0) openA.add(wall.order);
+      if (t1 === 1) openB.add(wall.order);
+    }
+    // Footprints by 32 m cell, to find a lower roof standing against a wall.
+    const fpCount = fpBuildings.length;
+    const fpCell = 32 / metersScale;
+    const fpGrid = new Map<string, number[]>();
+    for (let b = 0; b < fpCount; b++) {
+      for (let gx = Math.floor(fpBounds[b * 4] / fpCell); gx <= Math.floor(fpBounds[b * 4 + 2] / fpCell); gx++) {
+        for (let gz = Math.floor(fpBounds[b * 4 + 1] / fpCell); gz <= Math.floor(fpBounds[b * 4 + 3] / fpCell); gz++) {
+          const key = `${gx},${gz}`;
+          const list = fpGrid.get(key);
+          if (list) list.push(b); else fpGrid.set(key, [b]);
+        }
+      }
+    }
+    const insideFp = (b: number, x: number, z: number) => {
+      if (x < fpBounds[b * 4] || x > fpBounds[b * 4 + 2] || z < fpBounds[b * 4 + 1] || z > fpBounds[b * 4 + 3]) return false;
+      let hit = false;
+      const r1 = b + 1 < fpCount ? fpBuildings[b + 1] : fpRings.length;
+      for (let r = fpBuildings[b]; r < r1; r++) {
+        const p0 = fpRings[r], p1 = r + 1 < fpRings.length ? fpRings[r + 1] : fpCoords.length / 2;
+        for (let i = p0, j = p1 - 1; i < p1; j = i++) {
+          const xi = fpCoords[i * 2], zi = fpCoords[i * 2 + 1], xj = fpCoords[j * 2], zj = fpCoords[j * 2 + 1];
+          if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) hit = !hit;
+        }
+      }
+      return hit;
+    };
+    /** The other buildings whose footprint comes within reach of its roof's trim of this wall. */
+    const standingNear = (face: Face) => {
+      const pad = (TRIM_REACH + 0.3) * toMerc;
+      const x0 = Math.min(face.ax, face.bx) - pad, x1 = Math.max(face.ax, face.bx) + pad;
+      const z0 = Math.min(face.az, face.bz) - pad, z1 = Math.max(face.az, face.bz) + pad;
+      const near = new Set<number>();
+      for (let gx = Math.floor(x0 / fpCell); gx <= Math.floor(x1 / fpCell); gx++) {
+        for (let gz = Math.floor(z0 / fpCell); gz <= Math.floor(z1 / fpCell); gz++) {
+          for (const b of fpGrid.get(`${gx},${gz}`) ?? []) {
+            if (b !== face.fp && fpBounds[b * 4] <= x1 && fpBounds[b * 4 + 2] >= x0 && fpBounds[b * 4 + 1] <= z1 && fpBounds[b * 4 + 3] >= z0) near.add(b);
+          }
+        }
+      }
+      return [...near];
+    };
+    /** How far (m) footprint b is from the segment p–q: 0 where they touch or cross. */
+    const footprintToSegment = (b: number, px: number, pz: number, qx: number, qz: number) => {
+      if (insideFp(b, px, pz) || insideFp(b, qx, qz)) return 0;
+      let best = Infinity;
+      const r1 = b + 1 < fpCount ? fpBuildings[b + 1] : fpRings.length;
+      for (let r = fpBuildings[b]; r < r1; r++) {
+        const p0 = fpRings[r], p1 = r + 1 < fpRings.length ? fpRings[r + 1] : fpCoords.length / 2;
+        for (let i = p0, j = p1 - 1; i < p1; j = i++) {
+          best = Math.min(best, segmentDistance(fpCoords[j * 2], fpCoords[j * 2 + 1], fpCoords[i * 2], fpCoords[i * 2 + 1], px, pz, qx, qz));
+          if (best === 0) return 0;
+        }
+      }
+      return best * metersScale;
+    };
+    /** The highest footprint b's roof stands over the segment p–q (its slope carried on past its walls), with its parapet. */
+    const roofOver = (b: number, px: number, pz: number, qx: number, qz: number) => {
+      const eaves = fpRoofs[b * ROOF_STRIDE], peak = fpHeights[b], half = fpRoofs[b * ROOF_STRIDE + 6];
+      let roof = eaves;
+      if (half > 0) {
+        // pitched: highest where the segment comes nearest the ridge
+        const near = segmentDistance(fpRoofs[b * ROOF_STRIDE + 2], fpRoofs[b * ROOF_STRIDE + 3], fpRoofs[b * ROOF_STRIDE + 4], fpRoofs[b * ROOF_STRIDE + 5], px, pz, qx, qz);
+        roof = peak - (peak - eaves) * Math.min(1, near * metersScale / half);
+      }
+      return fpRoofs[b * ROOF_STRIDE + 7] + roof + fpTrim[b * 2];
+    };
+    for (const { wall: face, t0, t1, top: cap } of pieces) {
       const chunk = face.chunk;
       chunk.cx = face.cx;
       chunk.cz = face.cz;
       chunk.styleValues = face.styleValues;
       const ax = face.ax + (face.bx - face.ax) * t0, az = face.az + (face.bz - face.az) * t0;
       const bx = face.ax + (face.bx - face.ax) * t1, bz = face.az + (face.bz - face.az) * t1;
-      const ga = face.ground[0] + (face.ground[1] - face.ground[0]) * t0;
-      const gb = face.ground[0] + (face.ground[1] - face.ground[0]) * t1;
       // a wall on the ground hangs into it (no gap on a slope / DEM mismatch); a raised part
       // starts at its base, else the skirt would cover the wall of the part below and flicker
       const y0 = face.base > 0.3 ? face.base : face.base - WALL_SKIRT;
       // under a raised part the wall stops where that part begins (no roof lip up there)
-      const capped = cap != null && cap - face.crest < face.top - 0.05;
-      const wallTop = capped ? Math.max(y0 + 0.1, cap - face.crest) : face.top;
-      const grid = facadeGrid(face.facadeLength, face.base, face.top, face.recipe);
-      chunk.grid = grid ? [grid.n, grid.m, grid.step, grid.rowStep, grid.w, grid.h] : [0, 0, 0, 0, 0, 0];
-      if (face.base > 0.3) chunk.firstWindowRow = ROWS_FROM_FOOT;
-      else if (terrain || dem) {
-        const cell = span / (terrain?.grid ?? DEM_SIZE);
-        if (grid) {
-          // the shader finds the ground under each column on the line from ga to gb (so the
-          // downhill end shows its lower storeys); a hump along the wall lifts every column
-          const hump = humpAlongWall(ax, az, bx, bz, cell, terrainAt, ga, gb);
-          chunk.firstWindowRow = Math.min(254, Math.ceil(hump / grid.rowStep * HUMP_STEPS - 1e-3));
-        } else {
-          const high = highestAlongWall(face.ax, face.az, face.bx, face.bz, cell, terrainAt);
-          chunk.firstWindowRow = Math.min(31, Math.max(0, Math.ceil((high - face.crest) / 3.4 - 1e-4))) * HUMP_STEPS;
+      const capped = !reachesTop(face, cap);
+      const wallTop = capped ? Math.max(y0 + 0.1, cap! - face.crest) : face.top;
+      const full = facadeGrid(face.facadeLength, face.base, face.top, face.recipe);
+      // A window is drawn whole or not at all. The wall keeps the building's rhythm (it meets its
+      // other walls round the corner) but drops each storey and column something would slice:
+      // the cut under a raised part above, another building standing against it (each column
+      // looks at what stands outside it), a neighbour's wall taking over at either end. Columns
+      // keeping the same storeys make one stretch of wall, split between two columns.
+      const stretches: { t0: number; t1: number; grid: typeof full; rowSkip: number }[] = [];
+      if (!full) stretches.push({ t0, t1, grid: null, rowSkip: 0 });
+      else {
+        // the largest window any skin draws in a cell: up to 6% over the grid's pane, tall doors
+        // reaching 0.32 of a storey over the cell's middle (not in the bottom row), ribbons the
+        // cell's whole width
+        const up = Math.max(full.h * 0.53, full.m > 1 ? full.rowStep * 0.32 : 0), down = full.h * 0.53;
+        const winTop = (k: number) => full.v0 + (k + 0.5) * full.rowStep + up;
+        const winBottom = (k: number) => full.v0 + (k + 0.5) * full.rowStep - down;
+        let rowEnd = full.m;
+        // under a cornice the top storey keeps clear of its cove, which meets the wall lower down
+        const ceiling = !capped && face.trim.mode === 'cornice' ? Math.min(wallTop, face.top + ROOF_LIP - face.trim.height) : wallTop;
+        while (rowEnd > 0 && winTop(rowEnd - 1) > ceiling - WINDOW_CLEAR) rowEnd--;
+        // a raised part stands on the roof below it: its own foot is that roof
+        const foot = face.base > 0.3 ? face.base + ROOF_LIP : -Infinity;
+        const tAt = (u: number) => (full.u0 + u * full.step - face.facadeOffset) / face.length;
+        const ua = (face.facadeOffset + face.length * t0 - full.u0) / full.step;
+        const ub = (face.facadeOffset + face.length * t1 - full.u0) / full.step;
+        const half = 0.42 + 0.02 / full.step, clear = WINDOW_CLEAR / full.step;
+        const skip: number[] = [];
+        const near = standingNear(face);
+        for (let c = 0; c < full.n; c++) {
+          const lo = c + 0.5 - half - clear, hi = c + 0.5 + half + clear;
+          // off this piece, or sliced by its end
+          if (hi <= ua || lo >= ub || (t0 > 0 && lo < ua) || (t1 < 1 && hi > ub)) { skip.push(rowEnd); continue; }
+          let floor = foot;
+          if (near.length) {
+            // the column's strip on the wall, and the same 12 cm out: a building counts if its
+            // eaves or cornice reach the strip, or it stands within 25 cm in front of it
+            const ta = tAt(lo), tb = tAt(hi), mid = 0.125 * toMerc;
+            const px = face.ax + (face.bx - face.ax) * ta, pz = face.az + (face.bz - face.az) * ta;
+            const qx = face.ax + (face.bx - face.ax) * tb, qz = face.az + (face.bz - face.az) * tb;
+            const ox = face.nx * mid, oz = face.nz * mid;
+            const pad = (TRIM_REACH + 0.1) * toMerc;
+            const x0 = Math.min(px, qx, px + ox, qx + ox) - pad, x1 = Math.max(px, qx, px + ox, qx + ox) + pad;
+            const z0 = Math.min(pz, qz, pz + oz, qz + oz) - pad, z1 = Math.max(pz, qz, pz + oz, qz + oz) + pad;
+            for (const b of near) {
+              if (fpBounds[b * 4] > x1 || fpBounds[b * 4 + 2] < x0 || fpBounds[b * 4 + 1] > z1 || fpBounds[b * 4 + 3] < z0) continue;
+              if (footprintToSegment(b, px, pz, qx, qz) > Math.max(0.05, fpTrim[b * 2 + 1]) + 0.03
+                && footprintToSegment(b, px + ox, pz + oz, qx + ox, qz + oz) > 0.125) continue;
+              floor = Math.max(floor, roofOver(b, px, pz, qx, qz) - face.crest);
+            }
+          }
+          let r = 0;
+          while (r < rowEnd && winBottom(r) < floor + WINDOW_CLEAR) r++;
+          skip.push(r);
+        }
+        for (let c = 0; c < full.n;) {
+          let e = c + 1;
+          while (e < full.n && skip[e] === skip[c]) e++;
+          const sa = c === 0 ? t0 : Math.max(t0, Math.min(t1, tAt(c)));
+          const sb = e === full.n ? t1 : Math.max(t0, Math.min(t1, tAt(e)));
+          const r = skip[c];
+          if (sb > sa + 1e-9) {
+            stretches.push({
+              t0: sa, t1: sb, rowSkip: r,
+              grid: r < rowEnd ? { ...full, m: rowEnd - r, n: e - c, v0: full.v0 + r * full.rowStep, u0: full.u0 + c * full.step } : null,
+            });
+          }
+          c = e;
         }
       }
-      const u0 = grid ? (face.facadeOffset + face.length * t0 - grid.u0) / grid.step : 0;
-      const u1 = grid ? (face.facadeOffset + face.length * t1 - grid.u0) / grid.step : 0;
-      // the rows count from the drawn height (y over the ground at that corner), so on a
-      // slope they stay level: the bottom corners stand on ga and gb, the top on the crest
-      const v0 = grid ? (y0 + ga - face.crest - grid.v0) / grid.rowStep : 0;
-      const v0b = grid ? (y0 + gb - face.crest - grid.v0) / grid.rowStep : 0;
-      const v1 = grid ? (wallTop - grid.v0) / grid.rowStep : 0;
-      // where the ground is in rows (doors stand on it only where it is near the grid's foot)
-      if (grid) {
-        const fa = (ga - face.crest - grid.v0) / grid.rowStep, fb = (gb - face.crest - grid.v0) / grid.rowStep;
-        chunk.feet = [fa, fb, Math.abs(u1 - u0) > 1e-6 ? (fb - fa) / (u1 - u0) : 0];
+      for (const { t0: s0, t1: s1, grid, rowSkip } of stretches) {
+        const ax = face.ax + (face.bx - face.ax) * s0, az = face.az + (face.bz - face.az) * s0;
+        const bx = face.ax + (face.bx - face.ax) * s1, bz = face.az + (face.bz - face.az) * s1;
+        const ga = face.ground[0] + (face.ground[1] - face.ground[0]) * s0;
+        const gb = face.ground[0] + (face.ground[1] - face.ground[0]) * s1;
+        chunk.grid = grid ? [grid.n, grid.m, grid.step, grid.rowStep, grid.w, grid.h] : [0, 0, 0, 0, 0, 0];
+        chunk.firstWindowRow = 0;
+        chunk.feet = [0, 0, 0];
+        if (face.base > 0.3) chunk.firstWindowRow = ROWS_FROM_FOOT;
+        else if (terrain || dem) {
+          const cell = span / (terrain?.grid ?? DEM_SIZE);
+          if (grid) {
+            // the shader finds the ground under each column on the line from ga to gb (so the
+            // downhill end shows its lower storeys); a hump along the wall lifts every column
+            const hump = humpAlongWall(ax, az, bx, bz, cell, terrainAt, ga, gb);
+            chunk.firstWindowRow = Math.min(254, Math.ceil(hump / grid.rowStep * HUMP_STEPS - 1e-3));
+          } else {
+            const high = highestAlongWall(face.ax, face.az, face.bx, face.bz, cell, terrainAt);
+            chunk.firstWindowRow = Math.min(31, Math.max(0, Math.ceil((high - face.crest) / 3.4 - 1e-4))) * HUMP_STEPS;
+          }
+        }
+        if (grid && rowSkip > 0 && face.base <= 0.3) {
+          // the storeys dropped under a roof sit below the grid's foot now: keep the shader from
+          // drawing them back as the lower storeys of a wall on a slope
+          const lowest = (Math.min(ga, gb) - face.crest - grid.v0) / grid.rowStep;
+          chunk.firstWindowRow = Math.min(254, Math.max(chunk.firstWindowRow, Math.ceil((0.15 - lowest) * HUMP_STEPS)));
+        }
+        const u0 = grid ? (face.facadeOffset + face.length * s0 - grid.u0) / grid.step : 0;
+        const u1 = grid ? (face.facadeOffset + face.length * s1 - grid.u0) / grid.step : 0;
+        // the rows count from the drawn height (y over the ground at that corner), so on a
+        // slope they stay level: the bottom corners stand on ga and gb, the top on the crest
+        const v0 = grid ? (y0 + ga - face.crest - grid.v0) / grid.rowStep : 0;
+        const v0b = grid ? (y0 + gb - face.crest - grid.v0) / grid.rowStep : 0;
+        const v1 = grid ? (wallTop - grid.v0) / grid.rowStep : 0;
+        // where the ground is in rows (doors stand on it only where it is near the grid's foot)
+        if (grid) {
+          const fa = (ga - face.crest - grid.v0) / grid.rowStep, fb = (gb - face.crest - grid.v0) / grid.rowStep;
+          chunk.feet = [fa, fb, Math.abs(u1 - u0) > 1e-6 ? (fb - fa) / (u1 - u0) : 0];
+        }
+        chunk.quad(ax, az, bx, bz, y0, wallTop, face.nx, face.nz, face.wall, u1, v0, v1, face.glass, true, [ga, gb, face.crest, face.crest], u0, v0b);
+        // a step under each front door, sunk into the ground: the terrain cuts it where it rises
+        if (grid && face.base <= 0.3) {
+          const [fa, , slope] = chunk.feet;
+          const steps = doorSteps({
+            rgb: face.wall, nx: Math.round(face.nx * 127), nz: Math.round(face.nz * 127), style: face.styleValues,
+            cols: grid.n, colW: grid.step, rowStep: grid.rowStep, paneH: grid.h, foot0: fa, u0, u1, slope,
+          });
+          if (steps.length) {
+            const len = Math.hypot(face.bx - face.ax, face.bz - face.az) || 1;
+            const ux = (face.bx - face.ax) / len, uz = (face.bz - face.az) / len;
+            const stone = stepStone(face.recipe.seed);
+            const saved = { grid: chunk.grid, feet: chunk.feet, first: chunk.firstWindowRow };
+            chunk.grid = [0, 0, 0, 0, 0, 0];
+            chunk.feet = [0, 0, 0];
+            chunk.firstWindowRow = 0;
+            for (const { col, width, mask } of steps) {
+              const t = (grid.u0 + (col + 0.5) * grid.step - face.facadeOffset) / face.length;
+              const px = face.ax + (face.bx - face.ax) * t, pz = face.az + (face.bz - face.az) * t;
+              // the door's foot: the ground line under the column's middle, as the shader's groundRow
+              const foot = face.crest + grid.v0 + (fa + (col + 0.5 - u0) * slope) * grid.rowStep;
+              const hx = ux * width * 0.5 * toMerc, hz = uz * width * 0.5 * toMerc;
+              const bk = -0.03 * toMerc, fr = STEP_DEPTH * toMerc;
+              const back: Pt[] = [[px - hx + face.nx * bk, pz - hz + face.nz * bk], [px + hx + face.nx * bk, pz + hz + face.nz * bk]];
+              const front: Pt[] = [[px - hx + face.nx * fr, pz - hz + face.nz * fr], [px + hx + face.nx * fr, pz + hz + face.nz * fr]];
+              const at = (p: Pt, y: number): Pt3 => [p[0], y, p[1]];
+              const lo = -STEP_SINK, up = STEP_RISE;
+              // no window grid, and the skins the door is there in (facadeMaterial hides it in the others)
+              chunk.grid = [0, STEP_ROWS, mask, 0, 0, 0];
+              chunk.slab([back[0], back[1], front[1], front[0]], up, true, stone, face.glass, foot);
+              chunk.face([at(front[0], lo), at(front[1], lo), at(front[1], up), at(front[0], up)], [face.nx, 0, face.nz], stone, face.glass, foot);
+              chunk.face([at(back[0], lo), at(front[0], lo), at(front[0], up), at(back[0], up)], [-ux, 0, -uz], stone, face.glass, foot);
+              chunk.face([at(back[1], lo), at(front[1], lo), at(front[1], up), at(back[1], up)], [ux, 0, uz], stone, face.glass, foot);
+            }
+            chunk.grid = saved.grid;
+            chunk.feet = saved.feet;
+            chunk.firstWindowRow = saved.first;
+          }
+        }
       }
-      chunk.quad(ax, az, bx, bz, y0, wallTop, face.nx, face.nz, face.wall, u1, v0, v1, face.glass, true, [ga, gb, face.crest, face.crest], u0, v0b);
       chunk.firstWindowRow = 0;
       chunk.grid = [0, 0, 0, 0, 0, 0];
       chunk.feet = [0, 0, 0];
@@ -966,7 +1316,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         const span = face.length * (t1 - t0);
         const seed = (face.recipe.seed ^ Math.round(face.ax * 997) ^ Math.round(face.az * 991)) >>> 0;
         const roll = (salt: number) => (((seed ^ salt) * 2654435761) >>> 0) / 4294967296;
-        if (span > 5 && wallTop - face.base > 6 && roll(0xac) < 0.3) {
+        if (span > 5 && wallTop - face.base > 6 && roll(0xac) < 0.15) {
           const units = roll(0xad) < 0.4 ? 2 : 1;
           for (let u = 0; u < units; u++) {
             const along = t0 + (t1 - t0) * (0.2 + 0.6 * roll(0xb0 + u));
@@ -979,13 +1329,40 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         }
       }
       if (capped) continue;
-      const parapetTop = parapetOwners.get(face.owner);
-      if (parapetTop != null) {
-        chunk.quad(ax, az, bx, bz, face.top, parapetTop, face.nx, face.nz, face.wall, 0, 0, 0, face.glass, false, [face.crest, face.crest, face.crest, face.crest]);
+      const trim = face.trim;
+      const g4: [number, number, number, number] = [face.crest, face.crest, face.crest, face.crest];
+      if (trim.mode !== 'cornice') {
+        // in the wall's own plane, so it meets the next wall's on the corner: the parapet, the
+        // wall going on up under the eaves, or a band in roof colour round a flat roof
+        const y1 = trim.mode === 'parapet' ? trim.top : face.top + trim.height;
+        const rgb = trim.mode === 'lip' ? face.roof : face.wall;
+        chunk.quad(ax, az, bx, bz, face.top, y1, face.nx, face.nz, rgb, 0, 0, 0, face.glass, false, g4);
         continue;
       }
-      chunk.quad(ax + face.nx * lip, az + face.nz * lip, bx + face.nx * lip, bz + face.nz * lip,
-        face.top, face.top + ROOF_LIP, face.nx, face.nz, face.roof, 0, 0, 0, face.glass, false, [face.crest, face.crest, face.crest, face.crest]);
+      // Cornice: a cove sloping out of the wall up to a lip under the roof's edge, its top flush
+      // with the flat roof. Its edge meets the next wall's on the corner's bisector where that
+      // wall has one too; elsewhere it stops square, closed by an end.
+      const depth = trim.depth * toMerc;
+      const yTop = face.top + ROOF_LIP, yLow = yTop - trim.height;
+      const prev = face.prev >= 0 ? faces[face.prev] : null, next = face.next >= 0 ? faces[face.next] : null;
+      const turnA = t0 === 0 && face.ma && prev && prev.trim === trim && openB.has(prev.order) ? face.ma : null;
+      const turnB = t1 === 1 && face.mb && next && next.trim === trim && openA.has(next.order) ? face.mb : null;
+      let fa: Pt = turnA ? [ax + turnA[0] * depth, az + turnA[1] * depth] : [ax + face.nx * depth, az + face.nz * depth];
+      let fb: Pt = turnB ? [bx + turnB[0] * depth, bz + turnB[1] * depth] : [bx + face.nx * depth, bz + face.nz * depth];
+      // a wall shorter than its two mitres: the front would cross over itself
+      if ((fb[0] - fa[0]) * (bx - ax) + (fb[1] - fa[1]) * (bz - az) < 0) {
+        const mid: Pt = [(fa[0] + fb[0]) / 2, (fa[1] + fb[1]) / 2];
+        fa = mid; fb = mid;
+      }
+      // the cove's normal, in metres: out along the wall's and down by the slope
+      const rise = yTop - yLow, slant = Math.hypot(rise, trim.depth);
+      const cove: Pt3 = [face.nx * rise / slant, -trim.depth / slant, face.nz * rise / slant];
+      chunk.face([[ax, yLow, az], [bx, yLow, bz], [fb[0], yTop, fb[1]], [fa[0], yTop, fa[1]]], cove, trim.rgb, face.glass, face.crest);
+      chunk.slab([[ax, az], [bx, bz], fb, fa], yTop, true, face.roof, face.glass, face.crest);
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      const ux = (bx - ax) / len, uz = (bz - az) / len;
+      if (!turnA) chunk.face([[ax, yLow, az], [ax, yTop, az], [fa[0], yTop, fa[1]]], [-ux, 0, -uz], trim.rgb, face.glass, face.crest);
+      if (!turnB) chunk.face([[bx, yLow, bz], [bx, yTop, bz], [fb[0], yTop, fb[1]]], [ux, 0, uz], trim.rgb, face.glass, face.crest);
     }
   }
 
@@ -1006,16 +1383,17 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       radius: chunkSpan / 2,
       maxHeight: b.maxHeight,
       buildings: b.buildings,
-      positions: new Float32Array(b.positions),
-      normals: new Int8Array(b.normals),
-      colors: new Uint8Array(b.colors),
-      facade: new Float32Array(b.facade),
-      ground: new Float32Array(b.ground),
-      center: new Float32Array(b.center),
-      style: new Float32Array(b.style),
-      win: new Float32Array(b.win),
-      winSize: new Float32Array(b.winSize),
-      windowStart: new Uint8Array(b.windowStart),
+      // (a copy cut to size: the buffers go to the main thread as they are)
+      positions: b.positions.slice(0, b.count * 3),
+      normals: b.normals.slice(0, b.count * 3),
+      colors: b.colors.slice(0, b.count * 3),
+      facade: b.facade.slice(0, b.count * 3),
+      ground: b.ground.slice(0, b.count),
+      center: b.center.slice(0, b.count * 2),
+      style: b.style.slice(0, b.count * 3),
+      win: b.win.slice(0, b.count * 4),
+      winSize: b.winSize.slice(0, b.count * 4),
+      windowStart: b.windowStart.slice(0, b.count),
       index: new Uint32Array(b.index),
       windows,
     };

@@ -15,7 +15,7 @@ type Pt = [number, number];
 import { latFromMercator, tileCorner, tileSpan, type TileId } from '../mercator.ts';
 import { buildVegetation, vegetationTransferables, type VegetationData } from './vegetationTile.ts';
 import { planStreets } from './streetscape.ts';
-import { roadStyle, isPedestrian, roadDeckHalf, railKind, RAIL_MAST_OFFSET, RAIL_CONTACT_HEIGHT, RAIL_CATENARY_HEIGHT, SLEEPER_PITCH, TRACK_HALF, type RailMast } from './roadStyle.ts';
+import { roadStyle, ROAD_CASING_LIFT, isPedestrian, roadDeckHalf, railKind, RAIL_MAST_OFFSET, RAIL_CONTACT_HEIGHT, RAIL_CATENARY_HEIGHT, SLEEPER_PITCH, TRACK_HALF, type RailMast } from './roadStyle.ts';
 import { planRoadNetwork, type RoadDeck as Deck, type RoadWay as Way, type PlannedRoad as Planned, type RoadSurfaces as Surfaces, type RoadXY as XY } from './roadNetwork.ts';
 import { buildRoadSurface, deckSections, deckSideOpening, surfaceHeight, type RoadSurfaceData } from './roadSurface.ts';
 import { emptyFurniture, streetFurniture } from './furniture.ts';
@@ -235,7 +235,10 @@ class RoadBuilder {
 
   private surfaceTriangle(a: number, b: number, c: number) {
     if (!this.captureSurface) return;
-    for (const i of [a, b, c]) this.surface.push(this.positions[i * 3], this.ground[i] + this.positions[i * 3 + 1], this.positions[i * 3 + 2]);
+    const positions = this.positions, ground = this.ground;
+    this.surface.push(positions[a * 3], ground[a] + positions[a * 3 + 1], positions[a * 3 + 2],
+      positions[b * 3], ground[b] + positions[b * 3 + 1], positions[b * 3 + 2],
+      positions[c * 3], ground[c] + positions[c * 3 + 1], positions[c * 3 + 2]);
   }
 
   groundAt: (x: number, z: number) => number;
@@ -265,21 +268,25 @@ class RoadBuilder {
    */
   tri(a: Pt, b: Pt, c: Pt, y: number, rgb: [number, number, number]) {
     const cs = this.cell, g = this.grid;
-    const xs = [a[0], b[0], c[0]], zs = [a[1], b[1], c[1]];
-    const i0 = Math.max(0, Math.floor(Math.min(...xs) / cs)), i1 = Math.min(g - 1, Math.floor(Math.max(...xs) / cs));
-    const j0 = Math.max(0, Math.floor(Math.min(...zs) / cs)), j1 = Math.min(g - 1, Math.floor(Math.max(...zs) / cs));
+    const minX = Math.min(a[0], b[0], c[0]), maxX = Math.max(a[0], b[0], c[0]);
+    const minZ = Math.min(a[1], b[1], c[1]), maxZ = Math.max(a[1], b[1], c[1]);
+    const i0 = Math.max(0, Math.floor(minX / cs)), i1 = Math.min(g - 1, Math.floor(maxX / cs));
+    const j0 = Math.max(0, Math.floor(minZ / cs)), j1 = Math.min(g - 1, Math.floor(maxZ / cs));
+    const whole: Pt[] = [a, b, c];
     for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) {
       const x0 = ci * cs, z0 = cj * cs;
-      let piece: Pt[] = [a, b, c];
+      let piece = whole;
       // cells at the tile edge keep what sticks out (round caps reach a little past it),
       // unless the piece runs on into the next tile (`edgeClip`): cut along the seam there
+      // (a side the whole triangle is within cuts nothing off: most triangles lie in one cell)
       const edge = this.edgeClip;
-      if (ci > 0 || edge) piece = clipHalf(piece, 1, 0, -x0);
-      if (ci < g - 1 || edge) piece = clipHalf(piece, -1, 0, x0 + cs);
-      if (cj > 0 || edge) piece = clipHalf(piece, 0, 1, -z0);
-      if (cj < g - 1 || edge) piece = clipHalf(piece, 0, -1, z0 + cs);
+      if ((ci > 0 || edge) && !(minX >= x0)) piece = clipHalf(piece, 1, 0, -x0);
+      if ((ci < g - 1 || edge) && !(maxX <= x0 + cs)) piece = clipHalf(piece, -1, 0, x0 + cs);
+      if ((cj > 0 || edge) && !(minZ >= z0)) piece = clipHalf(piece, 0, 1, -z0);
+      if ((cj < g - 1 || edge) && !(maxZ <= z0 + cs)) piece = clipHalf(piece, 0, -1, z0 + cs);
       if (piece.length < 3) continue;
-      for (const half of [clipHalf(piece, -1 / cs, -1 / cs, 1 + x0 / cs + z0 / cs), clipHalf(piece, 1 / cs, 1 / cs, -1 - x0 / cs - z0 / cs)]) {
+      for (let side = 0; side < 2; side++) {
+        const half = side === 0 ? clipHalf(piece, -1 / cs, -1 / cs, 1 + x0 / cs + z0 / cs) : clipHalf(piece, 1 / cs, 1 / cs, -1 - x0 / cs - z0 / cs);
         if (half.length < 3) continue;
         const first = this.vertex(half[0][0], y, half[0][1], rgb);
         for (let k = 1; k < half.length; k++) this.vertex(half[k][0], y, half[k][1], rgb);
@@ -348,7 +355,42 @@ class RoadBuilder {
     }
   }
 
-  /** Round join / cap. */
+  /**
+   * The round join at a bend at q (in along u, out along v): only the sector on the outside
+   * of the bend, between the two ribbons' corners. With the ribbons' own ends that is the whole
+   * disc; the full disc drawn here before lay three quarters under the ribbons, and the discs
+   * were two fifths of all the road triangles. (Ribbons, these sectors and the caps together
+   * cover exactly what the discs did: the part of a disc behind a short piece's far end lies
+   * in the next join's sector or ribbon.)
+   */
+  join(qx: number, qz: number, ux: number, uz: number, vx: number, vz: number, half: number, y: number, rgb: [number, number, number], steps = 8) {
+    const lu = Math.hypot(ux, uz), lv = Math.hypot(vx, vz);
+    if (lu < 1e-9 || lv < 1e-9) { this.disc(qx, qz, half, y, rgb, steps); return; }
+    const turn = (ux * vz - uz * vx) / (lu * lv), cos = Math.max(-1, Math.min(1, (ux * vx + uz * vz) / (lu * lv)));
+    const way = turn >= 0 ? 1 : -1, theta = Math.acos(cos);
+    // from the outer corner of the piece coming in, round to that of the piece going out
+    const from = Math.atan2(ux / lu * -way, -uz / lu * -way);
+    const count = Math.max(1, Math.ceil(theta / (Math.PI * 2 / steps) - 1e-6));
+    const q: Pt = [qx, qz];
+    for (let i = 0; i < count; i++) {
+      const a = from + way * theta * i / count, b = from + way * theta * (i + 1) / count;
+      const p: Pt = [qx + Math.cos(a) * half, qz + Math.sin(a) * half], r: Pt = [qx + Math.cos(b) * half, qz + Math.sin(b) * half];
+      // same winding as the ribbons (negative cross = seen from above)
+      if ((p[0] - qx) * (r[1] - qz) - (p[1] - qz) * (r[0] - qx) < 0) this.tri(q, p, r, y, rgb); else this.tri(q, r, p, y, rgb);
+    }
+  }
+
+  /** The round end of a ribbon at (x, z), running out along (dx, dz), the last piece's own vector: the half past its end. */
+  cap(x: number, z: number, dx: number, dz: number, radius: number, y: number, rgb: [number, number, number], steps = 8) {
+    if (Math.hypot(dx, dz) < 1e-9) { this.disc(x, z, radius, y, rgb, steps); return; }
+    const centre: Pt = [x, z], from = Math.atan2(dz, dx) - Math.PI / 2, count = Math.max(2, Math.ceil(steps / 2));
+    for (let i = 0; i < count; i++) {
+      const a = from + i / count * Math.PI, b = from + (i + 1) / count * Math.PI;
+      this.tri(centre, [x + Math.cos(b) * radius, z + Math.sin(b) * radius], [x + Math.cos(a) * radius, z + Math.sin(a) * radius], y, rgb);
+    }
+  }
+
+  /** A whole disc (pitch spots, a join with nothing to go by). */
   disc(x: number, z: number, radius: number, y: number, rgb: [number, number, number], steps = 8) {
     const centre: Pt = [x, z];
     for (let i = 0; i < steps; i++) {
@@ -709,6 +751,39 @@ function deckPiecesAt(plan: Map<number, Planned>, x: number, z: number): DeckPie
   return grid.get(`${Math.floor(x / cell)},${Math.floor(z / cell)}`) ?? [];
 }
 
+/** a pier's half length along the deck (m), and how far (m) one may be moved along it to stand clear */
+const PIER_ALONG = 0.8;
+const PIER_SHIFTS = [0, -4, 4, -8, 8, -12, 12];
+
+/** The carriageways and tracks on the ground near the decks of a plan: where no pier may stand. */
+type GroundRoads = { blocked: (x: number, z: number) => boolean };
+const groundRoadGrids = new WeakMap<Map<number, Planned>, GroundRoads>();
+
+/** `segments`: x0, z0, x1, z1, half width (tile-local mercator) per piece. */
+function groundRoads(segments: number[]): GroundRoads {
+  const cell = 32;
+  const cells = new Map<string, number[]>();
+  for (let s = 0; s < segments.length; s += 5) {
+    const pad = segments[s + 4];
+    for (let cx = Math.floor((Math.min(segments[s], segments[s + 2]) - pad) / cell); cx <= Math.floor((Math.max(segments[s], segments[s + 2]) + pad) / cell); cx++) {
+      for (let cz = Math.floor((Math.min(segments[s + 1], segments[s + 3]) - pad) / cell); cz <= Math.floor((Math.max(segments[s + 1], segments[s + 3]) + pad) / cell); cz++) {
+        const key = `${cx},${cz}`, list = cells.get(key);
+        if (list) list.push(s); else cells.set(key, [s]);
+      }
+    }
+  }
+  return {
+    blocked: (x, z) => {
+      for (const s of cells.get(`${Math.floor(x / cell)},${Math.floor(z / cell)}`) ?? []) {
+        const ax = segments[s], az = segments[s + 1], dx = segments[s + 2] - ax, dz = segments[s + 3] - az;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+        if (Math.hypot(x - ax - t * dx, z - az - t * dz) < segments[s + 4]) return true;
+      }
+      return false;
+    },
+  };
+}
+
 function deckSideCovered(deck: Deck, i: number, side: number, half: number, plan: Map<number, Planned> | undefined, selfId: number) {
   if (!plan) return false;
   const sections = deckSections(deck, half, true);
@@ -769,7 +844,15 @@ function parapetRuns(deck: Deck, i: number, side: number, half: number, toMerc: 
  * plate with no parapet between. `plate` lays the deck's top (rail decks: the ballast
  * ribbon does not cover it), `truss` raises a Warren truss on the free sides.
  */
-type DeckSides = { beside?: (i: number, sgn: number) => number | null; plate?: [number, number, number]; truss?: boolean };
+type DeckSides = {
+  beside?: (i: number, sgn: number) => number | null; plate?: [number, number, number]; truss?: boolean;
+  /** a way on the ground raised to meet a bridge: an embankment between retaining walls, not a slab on piers */
+  solid?: boolean;
+};
+
+/** how far (m) under the ground at the deck's axis a retaining wall reaches (the ground at its edge may lie lower) */
+const EMBANK_DEPTH = 2.5;
+const EMBANK = hex('#7f7b73');
 
 function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: number, plan?: Map<number, Planned>, selfId = -1, sides: DeckSides = {}) {
   const n = deck.pts.length;
@@ -784,7 +867,12 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
   const wall = 0.3 * toMerc;
   const sections = deckSections(deck, half, true);
   for (let i = 1; i < n; i++) {
-    if (!up[i - 1] && !up[i]) continue;
+    const high = up[i - 1] || up[i];
+    // filled under: a raised way that is no bridge all along, and any deck this low over the
+    // ground (it used to be a bare plate hanging a step up, with daylight under it)
+    const solid = sides.solid || !high;
+    const bedA = deck.bed[i - 1], bedB = deck.bed[i];
+    if (!high && Math.max(deck.h[i - 1] - bedA, deck.h[i] - bedB) < 0.05) continue;
     const a = sections[i - 1], b = sections[i];
     const wide = [reach(i, -1), reach(i, 1)];
     for (const sgn of [-1, 1]) {
@@ -793,12 +881,21 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
       const ia: Pt = [pa[0] - a.normal[0] * wall * sgn, pa[1] - a.normal[1] * wall * sgn];
       const ib: Pt = [pb[0] - b.normal[0] * wall * sgn, pb[1] - b.normal[1] * wall * sgn];
       const f = side(a.normal[0] * sgn, a.normal[1] * sgn);
-      // the slab's edge, then the parapet over it only where it does not stand on another deck
-      builder.quad([[...pa, a.h, -SLAB], [...pb, b.h, -SLAB], [...pb, b.h, 0.05], [...pa, a.h, 0.05]], shade(CONCRETE, f));
+      // the slab's edge (or the retaining wall down to the ground) and the parapet over it, only
+      // where the side does not lie on another deck's pavement: a merge is one surface, with no
+      // wall and no slab end across it
       const lerp = (p: Pt, q: Pt, t: number): Pt => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
       for (const [t0, t1] of parapetRuns(deck, i, sgn, half, toMerc, plan, selfId)) {
         const p0 = lerp(pa, pb, t0), p1 = lerp(pa, pb, t1), i0 = lerp(ia, ib, t0), i1 = lerp(ia, ib, t1);
         const h0 = a.h + (b.h - a.h) * t0, h1 = a.h + (b.h - a.h) * t1;
+        if (solid) {
+          const g0 = bedA + (bedB - bedA) * t0, g1 = bedA + (bedB - bedA) * t1;
+          builder.quad([[...p0, g0, -EMBANK_DEPTH], [...p1, g1, -EMBANK_DEPTH], [...p1, h1, 0.05], [...p0, h0, 0.05]], shade(EMBANK, f));
+          // the wall stops a car, and only the wall: a body under the whole width also stood
+          // across every road that joins this one a hand lower at its edge
+          if (high) builder.bridgeSolids.push(...p0, ...p1, ...i1, ...i0, g0 - 1.5, h0 + 0.05, g1 - 1.5, h1 + 0.05);
+        } else builder.quad([[...p0, h0, -SLAB], [...p1, h1, -SLAB], [...p1, h1, 0.05], [...p0, h0, 0.05]], shade(CONCRETE, f));
+        if (!high) continue;
         builder.bridgeSolids.push(...p0, ...p1, ...i1, ...i0, h0 + 0.05, h0 + PARAPET, h1 + 0.05, h1 + PARAPET);
         builder.quad([[...p0, h0, 0.05], [...p1, h1, 0.05], [...p1, h1, PARAPET], [...p0, h0, PARAPET]], shade(CONCRETE, f));
         builder.quad([[...p0, h0, PARAPET], [...p1, h1, PARAPET], [...i1, h1, PARAPET], [...i0, h0, PARAPET]], PARAPET_TOP, 'up');
@@ -814,8 +911,10 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
       return [section.x + section.normal[0] * w * sgn, section.z + section.normal[1] * w * sgn];
     };
     const al = sidePoint(a, 1), ar = sidePoint(a, -1), bl = sidePoint(b, 1), br = sidePoint(b, -1);
-    builder.bridgeSolids.push(...al, ...bl, ...br, ...ar, a.h - SLAB, a.h, b.h - SLAB, b.h);
-    builder.quad([[...al, a.h, -SLAB], [...bl, b.h, -SLAB], [...br, b.h, -SLAB], [...ar, a.h, -SLAB]], UNDERSIDE, 'down');
+    if (!solid) {
+      builder.bridgeSolids.push(...al, ...bl, ...br, ...ar, a.h - SLAB, a.h, b.h - SLAB, b.h);
+      builder.quad([[...al, a.h, -SLAB], [...bl, b.h, -SLAB], [...br, b.h, -SLAB], [...ar, a.h, -SLAB]], UNDERSIDE, 'down');
+    }
     if (sides.plate) {
       const saved = builder.captureSurface; builder.captureSurface = true;
       builder.quad([[...al, a.h, 0.04], [...bl, b.h, 0.04], [...br, b.h, 0.04], [...ar, a.h, 0.04]], sides.plate, 'up');
@@ -823,24 +922,59 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
     }
   }
   if (sides.truss) deckTruss(builder, deck, half, toMerc, up, (i, sgn) => reach(i, sgn) != null || deckSideCovered(deck, i, sgn, half, plan, selfId));
-  // piers, evenly spaced, none right at the ends
+  // piers, evenly spaced, none right at the ends (an embankment stands on the ground all along)
   const meters = deck.length / toMerc;
-  if (meters < 16) return;
+  if (meters < 16 || sides.solid) return;
   const count = Math.max(2, Math.round(meters / PIER_GAP));
+  /** the deck at arc length s: point, height, bed and the unit vector along it */
+  const station = (s: number) => {
+    let i = 1;
+    while (i < n - 1 && deck.s[i] < s) i++;
+    const t = Math.max(0, Math.min(1, (s - deck.s[i - 1]) / ((deck.s[i] - deck.s[i - 1]) || 1)));
+    const [ax, az] = deck.pts[i - 1], [bx, bz] = deck.pts[i];
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    return {
+      cx: ax + (bx - ax) * t, cz: az + (bz - az) * t, h: deck.h[i - 1] + (deck.h[i] - deck.h[i - 1]) * t,
+      bed: Math.min(deck.bed[i - 1], deck.bed[i]), ux: (bx - ax) / len, uz: (bz - az) / len,
+    };
+  };
+  const ground = plan ? groundRoadGrids.get(plan) : undefined;
+  /** a pier here would stand in a lower deck, or on a carriageway or track on the ground */
+  const pierBlocked = (at: ReturnType<typeof station>) => {
+    if (!plan) return false;
+    for (const q of [-0.8, 0, 0.8]) for (const a of [-1, 1]) {
+      const x = at.cx - at.uz * half * q + at.ux * PIER_ALONG * toMerc * a, z = at.cz + at.ux * half * q + at.uz * PIER_ALONG * toMerc * a;
+      for (const { deck: other, n: m } of deckPiecesAt(plan, x, z)) {
+        if (other === deck) continue;
+        const [ax, az] = other.pts[m - 1], [bx, bz] = other.pts[m];
+        const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz;
+        if (len2 < 1e-10) continue;
+        const u = ((x - ax) * dx + (z - az) * dz) / len2;
+        if (u < 0 || u > 1) continue;
+        const w = (other.half?.[m - 1] ?? half) + ((other.half?.[m] ?? half) - (other.half?.[m - 1] ?? half)) * u;
+        const oh = other.h[m - 1] + (other.h[m] - other.h[m - 1]) * u;
+        // a deck under ours (one at our height is the same structure: its own piers do)
+        if (Math.hypot(x - ax - u * dx, z - az - u * dz) < w && oh < at.h - 1) return true;
+      }
+      if (ground?.blocked(x, z)) return true;
+    }
+    return false;
+  };
   for (let p = 1; p < count; p++) {
     const target = deck.length * p / count;
-    let i = 1;
-    while (i < n - 1 && deck.s[i] < target) i++;
-    const t = (target - deck.s[i - 1]) / ((deck.s[i] - deck.s[i - 1]) || 1);
-    const [ax, az] = deck.pts[i - 1], [bx, bz] = deck.pts[i];
-    const cx = ax + (bx - ax) * t, cz = az + (bz - az) * t;
-    const h = deck.h[i - 1] + (deck.h[i] - deck.h[i - 1]) * t;
-    const bed = Math.min(deck.bed[i - 1], deck.bed[i]);
-    if (h - bed < 2.5) continue;
-    const len = Math.hypot(bx - ax, bz - az) || 1;
-    const ux = (bx - ax) / len, uz = (bz - az) / len; // along the bridge
+    // moved along the deck, a little at a time, off whatever it would stand in; none if nowhere near is free
+    let at: ReturnType<typeof station> | null = null;
+    for (const shift of PIER_SHIFTS) {
+      const s = target + shift * toMerc;
+      if (s < 4 * toMerc || s > deck.length - 4 * toMerc) continue;
+      const here = station(s);
+      if (here.h - here.bed < 2.5) { if (shift === 0) break; continue; }
+      if (!pierBlocked(here)) { at = here; break; }
+    }
+    if (!at) continue;
+    const { cx, cz, h, bed, ux, uz } = at;
     const vx = -uz, vz = ux;                           // across
-    const along = 0.8 * toMerc, across = half * 0.8;
+    const along = PIER_ALONG * toMerc, across = half * 0.8;
     const corner = (a: number, b: number): Pt => [cx + ux * along * a + vx * across * b, cz + uz * along * a + vz * across * b];
     const ring = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
     builder.bridgeSolids.push(...ring[0], ...ring[1], ...ring[2], ...ring[3], bed - 1.5, h - SLAB, bed - 1.5, h - SLAB);
@@ -849,6 +983,45 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
       const ex = qx - px, ez = qz - pz, el = Math.hypot(ex, ez) || 1;
       const f = side(ez / el, -ex / el);
       builder.quad([[px, pz, bed, -1.5], [qx, qz, bed, -1.5], [qx, qz, h, -SLAB], [px, pz, h, -SLAB]], shade(CONCRETE, f * 0.92));
+    }
+  }
+}
+
+/** The plan's fork nodes (three or more deck arms meet), and the ones already capped in this tile. */
+const forkNodes = new WeakMap<Map<number, Planned>, { forks: Set<number>; done: Set<number> }>();
+
+/**
+ * A round plate at each end of a deck where three or more arms meet. Every arm ends square to
+ * its own axis, so between two arms that part at an angle a wedge of the deck was missing on the
+ * outside of the fork: a hole through the bridge. The plate (as wide as the deck there) fills it,
+ * with the slab's underside below it where the deck stands over open air.
+ */
+function forkCaps(builder: RoadBuilder, deck: Deck, plan: Map<number, Planned>, rgb: [number, number, number], open: boolean) {
+  if (!deck.nodes || !deck.half) return;
+  let known = forkNodes.get(plan);
+  if (!known) {
+    const arms = new Map<number, number>();
+    for (const planned of plan.values()) for (const d of planned.decks) {
+      if (!d.nodes) continue;
+      for (let i = 1; i < d.nodes.length; i++) for (const id of [d.nodes[i - 1], d.nodes[i]]) arms.set(id, (arms.get(id) ?? 0) + 1);
+    }
+    known = { forks: new Set([...arms].filter(([, count]) => count >= 3).map(([id]) => id)), done: new Set() };
+    forkNodes.set(plan, known);
+  }
+  const STEPS = 6;
+  for (const i of [0, deck.pts.length - 1]) {
+    const id = deck.nodes[i];
+    if (!known.forks.has(id) || known.done.has(id)) continue;
+    known.done.add(id);
+    const [x, z] = deck.pts[i], h = deck.h[i], r = deck.half[i];
+    const rim = (q: number): [number, number] => [x + Math.cos(q / (STEPS * 2) * Math.PI * 2) * r, z + Math.sin(q / (STEPS * 2) * Math.PI * 2) * r];
+    for (let q = 0; q < STEPS; q++) {
+      const p0 = rim(q * 2), p1 = rim(q * 2 + 1), p2 = rim(q * 2 + 2);
+      const saved = builder.captureSurface; builder.captureSurface = true;
+      builder.quad([[x, z, h, 0.13], [...p0, h, 0.13], [...p1, h, 0.13], [...p2, h, 0.13]], rgb, 'up');
+      builder.captureSurface = false;
+      if (open && h - deck.bed[i] > 1.2) builder.quad([[x, z, h, -SLAB], [...p0, h, -SLAB], [...p1, h, -SLAB], [...p2, h, -SLAB]], UNDERSIDE, 'down');
+      builder.captureSurface = saved;
     }
   }
 }
@@ -1072,7 +1245,7 @@ function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k
       // a railway bridge is wider than its track (walkways, cable runs) and carries a truss;
       // tracks side by side share one plate
       const half = (tram ? 2.1 : RAIL_DECK_HALF) * toMerc;
-      deckStructure(builder, deck, half, toMerc, plan, i, tram ? {} : { beside: besideDeck(deck, i), plate: RAIL_PLATE, truss: true });
+      deckStructure(builder, deck, half, toMerc, plan, i, tram ? { solid: !way.bridge } : { beside: besideDeck(deck, i), plate: RAIL_PLATE, truss: way.bridge, solid: !way.bridge });
       pushDeck(bridges, deck, half);
       if (!tram) deckRibbon(builder, deck, 1.6 * toMerc, 0.06, ballast, 0);
       for (let n = 1; n < deck.pts.length; n++) {
@@ -1168,7 +1341,7 @@ const LAWN_HALF = 1.05, HEDGE_HALF = 3.6;
  * (a run of hedge stands in a planted verge; a lone bush just stands on the ground).
  * Segments as x0, z0, x1, z1 in tile units.
  */
-function hedgeLawns(plants: { x: number; z: number; species: string; yaw: number }[], toMerc: number): number[] {
+function hedgeLawns(plants: { x: number; z: number; species: string; yaw: number; len?: number }[], toMerc: number): number[] {
   const hedges = plants.filter((p) => p.species === 'hedge');
   const cell = 8 * toMerc, reach = 7.5 * toMerc;
   const cells = new Map<string, typeof hedges>();
@@ -1186,7 +1359,8 @@ function hedgeLawns(plants: { x: number; z: number; species: string; yaw: number
     }
     if (!paired) continue;
     // +X of the hedge model lies along the street: (cos yaw, -sin yaw) in tile x/z
-    const dx = Math.cos(h.yaw) * HEDGE_HALF * toMerc, dz = -Math.sin(h.yaw) * HEDGE_HALF * toMerc;
+    const half = HEDGE_HALF * (h.len ?? 1) * toMerc;
+    const dx = Math.cos(h.yaw) * half, dz = -Math.sin(h.yaw) * half;
     out.push(h.x - dx, h.z - dz, h.x + dx, h.z + dz);
   }
   return out;
@@ -1324,6 +1498,20 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
         }
       }
     }
+    // the carriageways and tracks left on the ground near the decks: no pier stands on them
+    // (a way far from every deck is not in the plan, and no pier comes near it)
+    {
+      const segments: number[] = [];
+      for (const [i, planned] of plan) {
+        const way = ways.get(i);
+        if (!way || way.foot) continue;
+        const p = layer.feature(i).properties;
+        const style = roadStyle(String(p.class ?? ''), String(p.subclass ?? ''), Number(p.ramp) === 1);
+        const reach = (style ? style.width / 2 : TRACK_HALF) * toMerc;
+        for (const line of planned.rest) for (let j = 0; j + 1 < line.length; j++) segments.push(line[j].x * k, line[j].y * k, line[j + 1].x * k, line[j + 1].y * k, reach);
+      }
+      groundRoadGrids.set(plan, groundRoads(segments));
+    }
     railTracks(builder, layer, k, { ...at, driveAt }, bridges, ways, plan, masts, bed);
     // every road deck piece with its edge, to find the decks that run side by side
     const roadPieces: RoadPiece[] = [];
@@ -1350,7 +1538,9 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
         const style = roadStyle(String(p.class ?? ''), String(p.subclass ?? ''), Number(p.ramp) === 1);
         if (!style) continue;
         const half = (style.width / 2 + (pass === 'casing' ? 0.18 : 0)) * toMerc;
-        const y = style.lift + (pass === 'fill' ? 0.04 : 0);
+        // (a casing at its own road's level lay over a lower class's asphalt: where a main road
+        // ended in a side street, its kerb line ran on across the street as an arc)
+        const y = pass === 'fill' ? style.lift + 0.04 : ROAD_CASING_LIFT;
         const rgb = hex(pass === 'fill' ? style.fill : style.casing);
         // Round joins only where the line actually bends (or ends); straight runs
         // and gentle curves need none. Narrow paths get cheaper discs.
@@ -1365,13 +1555,14 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
           if (pass === 'casing') {
             // the parapets stand just outside the shoulders, on a concrete edge; a deck alongside
             // (the bridge's other carriageway) is joined by one plate, no parapets between
-            deckStructure(builder, deck, edge, toMerc, plan, i, style.width < 1.5 ? {} : { beside: roadBeside(deck, i, edge), plate: hex(style.fill) });
+            deckStructure(builder, deck, edge, toMerc, plan, i, style.width < 1.5 ? { solid: !way.bridge } : { beside: roadBeside(deck, i, edge), plate: hex(style.fill), solid: !way.bridge });
             // footbridges: stair towers where an end hangs in the air
             if (style.width < 1.5) stairTowers(builder, deck, toMerc, span, towerSpots, plan);
             // the shoulders out to the parapets in the carriageway's own asphalt (one surface,
             // the casing reads as the edge line); round joins as smooth as the road's
             builder.captureSurface = true;
             deckRibbon(builder, deck, edge, 0.13, hex(style.fill), steps, true);
+            if (style.width >= 1.5) forkCaps(builder, deck, plan, hex(style.fill), way.bridge);
           } else pushDeck(bridges, deck, edge);
           builder.captureSurface = pass === 'fill';
           deckRibbon(builder, deck, half, pass === 'fill' ? 0.18 : 0.14, rgb, steps);
@@ -1381,6 +1572,10 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
         // footpaths on the ground: the fill alone — a casing round a path a metre wide
         // was a second ribbon (and a fifth of the road triangles) for a hairline edge
         if (pass === 'casing' && style.width < 1.5) continue;
+        // a map-only tile is never near enough for its casings to be shown (WorldTiles ROAD_DETAIL)
+        if (pass === 'casing' && lite) continue;
+        // nor for the joins of its footpaths: a notch in a path a metre wide, a kilometre off
+        const joins = !(lite && style.width < 1.5);
         const out = pass === 'casing' ? edges : builder;
         for (const line of drawn.get(i) ?? planned?.rest ?? way.lines) {
           for (let j = 0; j + 1 < line.length; j++) {
@@ -1421,31 +1616,38 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
               out.edgeClip = false;
             } else out.segment(ax, az, bx, bz, half, y, rgb);
             const startsHere = c[0] === line[j].x && c[1] === line[j].y;
-            if (!startsHere) continue;
+            if (!startsHere || !joins) continue;
             if (j === 0) {
-              if (!through.has(line[0].x + ',' + line[0].y) && !onEdge(line[0])) out.disc(ax, az, half, y, rgb, steps);
+              if (!through.has(line[0].x + ',' + line[0].y) && !onEdge(line[0])) out.cap(ax, az, (line[0].x - line[1].x) * k, (line[0].y - line[1].y) * k, half, y, rgb, steps);
               continue;
             }
             const prev = line[j - 1], q = line[j], r = line[j + 1];
             const ux = q.x - prev.x, uy = q.y - prev.y, vx = r.x - q.x, vy = r.y - q.y;
             const cos = (ux * vx + uy * vy) / ((Math.hypot(ux, uy) * Math.hypot(vx, vy)) || 1);
             // round join for anything but a near-straight run — bevel alone left slits at bends
-            if (cos < 0.985) out.disc(ax, az, half, y, rgb, steps);
+            // (beside a stub of an end piece, shorter than the road is wide, the whole disc: such an
+            // end may have no cap — it meets another road — and nothing else covers the rest)
+            const stub = (j === 1 && Math.hypot(ux, uy) * k < half) || (j + 2 === line.length && Math.hypot(vx, vy) * k < half);
+            if (cos < 0.985 && stub) out.disc(ax, az, half, y, rgb, steps);
+            else if (cos < 0.985) out.join(ax, az, ux * k, uy * k, vx * k, vy * k, half, y, rgb, steps);
             else if (cos < 0.99999) out.bevel(ax, az, ux, uy, vx, vy, half, y, rgb);
           }
           const last = line.length - 1;
-          if (last > 0) {
+          if (last > 0 && joins) {
             const e = line[last];
             // (an end on the tile's edge is where the line was cut: it runs on, no cap)
-            if (e.x > 0 && e.y > 0 && e.x < layer.extent && e.y < layer.extent && !through.has(e.x + ',' + e.y)) out.disc(e.x * k, e.y * k, half, y, rgb, steps);
+            if (e.x > 0 && e.y > 0 && e.x < layer.extent && e.y < layer.extent && !through.has(e.x + ',' + e.y)) out.cap(e.x * k, e.y * k, (e.x - line[last - 1].x) * k, (e.y - line[last - 1].y) * k, half, y, rgb, steps);
           }
         }
         builder.groundAt = driveAt;
         builder.captureSurface = false;
       }
     }
-    laneMarkings(marks, layer, ways, drawn, plan, k, toMerc, driveAt, seam);
-    zebraCrossings(marks, layer, ways, drawn, k, toMerc, driveAt);
+    // (the paint, like the casings, is shown near the camera only: a map-only tile has none)
+    if (!lite) {
+      laneMarkings(marks, layer, ways, drawn, plan, k, toMerc, driveAt, seam);
+      zebraCrossings(marks, layer, ways, drawn, k, toMerc, driveAt);
+    }
   }
   return { roads: meshOf(builder), edges: meshOf(edges), marks: meshOf(marks), masts, bridgeSolids: Float32Array.from(builder.bridgeSolids) };
 }
@@ -1835,7 +2037,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   // the tiles around: their roads go into the bridge plan (an unreadable one is left out)
   // the railway beds and sleepers go into their own small textured mesh
   const railBed = new RoadBuilder(pavementAt, span / options.grid, options.grid, true);
-  const { roads, edges: roadEdges, marks: roadMarks, masts, bridgeSolids } = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, toMerc: 1 / metersScale }, pavementAt, bridgeList, groundSurface, deckSurface, furniture.lines, hedgeLawns(streets.plants, 1 / metersScale), around, railBed, options.lite === true);
+  const { roads, edges: roadEdges, marks: roadMarks, masts, bridgeSolids } = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, toMerc: 1 / metersScale }, pavementAt, bridgeList, groundSurface, deckSurface, furniture.lines, options.lite ? [] : hedgeLawns(streets.plants, 1 / metersScale), around, railBed, options.lite === true);
   const rails = meshOf(railBed);
   // streams sit on the water surface — following the carved bed made torn blue ribbons
   const streamAt = (x: number, z: number) => {

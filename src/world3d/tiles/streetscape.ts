@@ -18,7 +18,13 @@ export type StreetPlant = {
   /** size factor, the same along one street */
   s: number;
   yaw: number;
+  /** a hedge section's length, as a share of the standard one (HEDGE_SECTION): sections are fitted to their run */
+  len?: number;
 };
+/** a hedge section's standard pitch, m (the model is a little longer and overlaps the next) */
+export const HEDGE_SECTION = 6.8;
+/** a hedge's line beyond its road's edge, and how near any other road's edge it may come, m */
+const HEDGE_OUT = 1.1, HEDGE_KEEP = 1.0;
 export type Lamp = { x: number; z: number; yaw: number };
 
 type Style = { species: StreetPlant['species'] | null; spacing: number };
@@ -149,6 +155,67 @@ export function planStreets(
   };
 
   const plants: StreetPlant[] = [];
+  /** May a hedge stand here: off every road and its verge, off the rails, out of the houses and the water. */
+  const hedgeFree = (x: number, z: number) => {
+    if (!inTile(x, z) || !clearOfRails(x, z, 1)) return false;
+    for (const s of segs.at(x, z)) if (segmentDistance(x, z, s.a, s.b) < s.half + HEDGE_KEEP * toMerc) return false;
+    const r = 0.7 * toMerc;
+    for (const ring of blocks.at(x, z)) {
+      if (insideRing(x, z, ring)) return false;
+      for (const [dx, dz] of [[r, 0], [-r, 0], [0, r], [0, -r]]) if (insideRing(x + dx, z + dz, ring)) return false;
+    }
+    return true;
+  };
+  /**
+   * The hedges of one street. Each side is walked along the road and cut into runs that stand
+   * clear: a run stops short of every crossing street (at that street's own hedge line, so the
+   * two meet in a corner; they used to run on across the junction and through each other),
+   * and its sections are fitted to it end to end.
+   */
+  const hedgeRows = (road: Road, size: number) => {
+    const line = road.line;
+    const cum = [0];
+    for (let i = 1; i < line.length; i++) cum.push(cum[i - 1] + Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]));
+    const total = cum[cum.length - 1];
+    if (total < 2.5 * toMerc) return;
+    const offset = road.half + HEDGE_OUT * toMerc;
+    const at = (s: number, side: number) => {
+      let i = 1;
+      while (i < line.length - 1 && (cum[i] < s || cum[i] === cum[i - 1])) i++;
+      const a = line[i - 1], b = line[i];
+      const len = cum[i] - cum[i - 1] || 1;
+      const ux = (b[0] - a[0]) / len, uz = (b[1] - a[1]) / len;
+      const d = Math.max(0, Math.min(len, s - cum[i - 1]));
+      return { x: a[0] + ux * d + uz * offset * side, z: a[1] + uz * d - ux * offset * side, ux, uz };
+    };
+    const free = (s: number, side: number) => { const p = at(s, side); return hedgeFree(p.x, p.z); };
+    const step = 1.7 * toMerc, count = Math.ceil(total / step);
+    for (const side of [1, -1]) {
+      // where a run begins or ends, between a free sample and a blocked one
+      const edge = (blocked: number, open: number) => {
+        for (let k = 0; k < 5; k++) { const m = (blocked + open) / 2; if (free(m, side)) open = m; else blocked = m; }
+        return open;
+      };
+      const emit = (s0: number, s1: number) => {
+        const length = s1 - s0;
+        if (length < 2.5 * toMerc) return;
+        const n = Math.ceil(length / (7.5 * toMerc)), pitch = length / n;
+        for (let j = 0; j < n; j++) {
+          const p = at(s0 + pitch * (j + 0.5), side);
+          // sections lie along the street (+X of the model = road direction)
+          plants.push({ x: p.x, z: p.z, species: 'hedge', s: size, yaw: Math.atan2(-p.uz, p.ux), len: pitch / (HEDGE_SECTION * toMerc) });
+        }
+      };
+      let from = 0, before = 0, open = false;
+      for (let k = 0; k <= count; k++) {
+        const s = Math.min(total, k * step), now = free(s, side);
+        if (now && !open) from = k === 0 ? 0 : edge(before, s);
+        if (!now && open) emit(from, edge(s, before));
+        before = s; open = now;
+      }
+      if (open) emit(from, total);
+    }
+  };
   const lamps: Lamp[] = [];
   const district = 360 * toMerc;
   for (const road of roads) {
@@ -163,7 +230,9 @@ export function planStreets(
     const lampSides = group === 'minor' && hash(gx, gz, 11) < 0.5 ? [] : [hash(gx, gz, 5) < 0.5 ? 1 : -1];
     const treeOffset = road.half + (style.species === 'hedge' ? 1.1 : 2.6) * toMerc;
     const lampOffset = road.half + (road.bridge ? 0.35 : 0.8) * toMerc;
-    const treeStep = style.spacing * toMerc;
+    const hedge = style.species === 'hedge';
+    if (hedge) hedgeRows(road, size);
+    const treeStep = hedge ? 0 : style.spacing * toMerc;
     let walked = 0;
     for (let i = 1; i < road.line.length; i++) {
       const a = road.line[i - 1], b = road.line[i];

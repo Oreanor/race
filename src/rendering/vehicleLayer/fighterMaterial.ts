@@ -4,7 +4,9 @@ import { cityHaze } from '../cityHaze.ts';
 const surface = /* glsl */ `
 varying vec3 vAirframe;
 varying vec3 vAirframeNormal;
+varying float vAircraftBelly;
 uniform vec3 uAircraftFinish;
+uniform vec3 uAircraftBelly;
 
 float aircraftHash(vec2 p) {
   p = fract(p * vec2(0.1031, 0.11369));
@@ -37,18 +39,28 @@ vec3 aircraftPanels(vec3 p, vec3 n) {
 }
 `;
 
-/** Painted alloy with recessed joints, flush fasteners and staining close to the exhaust. */
+/** the underside's paint: sky blue, as a warplane's belly is painted to vanish against the sky */
+const BELLY = new THREE.Color('#9dbdd3');
+
+/**
+ * Painted alloy with recessed joints, flush fasteners and staining close to the exhaust; every
+ * face turned down (the belly, under the wings and the tailplanes) in sky blue, with a crisp
+ * line along the lower flanks.
+ */
 export function fighterAlloy(color: string, panels: number, wear: number, heat: number) {
   const material = new THREE.MeshPhongMaterial({ color, specular: '#778390', shininess: 57, side: THREE.DoubleSide });
   const finish = new THREE.Vector3(panels, wear, heat);
   material.onBeforeCompile = shader => {
     shader.uniforms.uAircraftFinish = { value: finish };
+    shader.uniforms.uAircraftBelly = { value: BELLY };
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vAirframe;\nvarying vec3 vAirframeNormal;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAirframe = position;\nvAirframeNormal = normal;');
+      .replace('#include <common>', '#include <common>\nattribute float aBelly;\nvarying float vAircraftBelly;\nvarying vec3 vAirframe;\nvarying vec3 vAirframeNormal;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAirframe = position;\nvAirframeNormal = normal;\nvAircraftBelly = aBelly;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + surface)
       .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
+        // the underside (faces marked in the model: fighterModel) takes the belly paint
+        diffuseColor.rgb = mix(diffuseColor.rgb, uAircraftBelly, step(0.5, vAircraftBelly));
         vec3 panels = aircraftPanels(vAirframe, normalize(vAirframeNormal));
         float grooves = panels.x * uAircraftFinish.x;
         float bolts = panels.y * uAircraftFinish.x;
@@ -73,19 +85,29 @@ export function fighterAlloy(color: string, panels: number, wear: number, heat: 
         }`)
       .replace('#include <specularmap_fragment>', '#include <specularmap_fragment>\nspecularStrength *= 1.0 - grooves * 0.72 + finishWear * 0.46;');
   };
-  material.customProgramCacheKey = () => 'fighter-alloy';
+  material.customProgramCacheKey = () => 'fighter-alloy-belly';
   return cityHaze(material);
 }
 
 export function fighterCanopy() {
-  const material = new THREE.MeshPhongMaterial({ color: '#193d43', specular: '#b5ddeb', shininess: 134, side: THREE.DoubleSide });
+  // glass: dark and deep looked into, the sky sliding over it where it turns away from the eye
+  // and where it faces up, a small hard sun glint, a paler band along the sill
+  const material = new THREE.MeshPhongMaterial({ color: '#0b2530', specular: '#ffffff', shininess: 320, side: THREE.DoubleSide });
   material.onBeforeCompile = shader => {
-    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', /* glsl */ `#include <normal_fragment_maps>
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vCanopyUp;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCanopyUp = normal.y;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vCanopyUp;')
+      .replace('#include <normal_fragment_maps>', /* glsl */ `#include <normal_fragment_maps>
       float facing = abs(dot(normal, normalize(vViewPosition)));
-      float reflection = pow(1.0 - facing, 2.6);
-      float sky = smoothstep(-0.1, 0.9, normal.y);
-      diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.06, 0.17, 0.20), vec3(0.20, 0.43, 0.48), sky), 0.22 + reflection * 0.69);`);
+      float reflection = pow(1.0 - facing, 2.2);
+      float sky = smoothstep(-0.2, 0.95, vCanopyUp);
+      vec3 mirrored = mix(vec3(0.10, 0.20, 0.26), vec3(0.50, 0.74, 0.90), sky);
+      diffuseColor.rgb = mix(diffuseColor.rgb, mirrored, clamp(0.08 + 0.14 * sky * sky + reflection * 0.75, 0.0, 1.0));
+      // the sill: the glass seen edge on, paler
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.56, 0.62), (1.0 - smoothstep(0.0, 0.22, vCanopyUp)) * 0.3);`);
   };
-  material.customProgramCacheKey = () => 'fighter-canopy';
+  material.customProgramCacheKey = () => 'fighter-canopy-glass';
   return cityHaze(material);
 }

@@ -3,7 +3,11 @@ import type { MapFeature } from './WaterCollisionController.ts';
 import { METERS_PER_DEGREE, type Position } from './VehicleController.ts';
 
 export type Plant = { key: string; position: Position; x: number; z: number; seed: number; bush: boolean; variant: number };
-export type FenceEdge = { ax: number; az: number; bx: number; bz: number };
+/**
+ * One straight run of fence, in metres (x east, z south). It runs with the wood on its left:
+ * the right-hand side faces out. `seed` (0..1) is the same all round one wood.
+ */
+export type FenceEdge = { ax: number; az: number; bx: number; bz: number; seed: number };
 export const PLANT_CAP = 1800;
 /** Must stay near ThicketCollision's ±900 m solid window so drive-blocking greens stay marked. */
 export const FENCE_REACH = 880;
@@ -338,8 +342,22 @@ export function* planParkFences(input: VegetationInput): Generator<null, FenceEd
       }
       if (maxX < focus[0] - reach || minX > focus[0] + reach || maxY < focus[1] - reach || minY > focus[1] + reach) continue;
 
+      // one kind of fence round a wood: from where the wood lies (its box's middle, to a metre or so)
+      const seed = plantRandom(
+        Math.round((input.origin[0] + (minX + maxX) * 0.5 / (M * cos)) * 1e5),
+        Math.round((input.origin[1] + (minY + maxY) * 0.5 / M) * 1e5),
+        211,
+      );
+
       // Fence every ring: outer perimeter and holes (inner lakes / clearings).
       for (const ring of rings) {
+        // which side the wood is on: left of an anticlockwise outer ring, and of a clockwise hole
+        let turn = 0;
+        for (let i = 0; i < ring.length; i++) {
+          const p = ring[i], q = ring[(i + 1) % ring.length];
+          turn += p[0] * q[1] - q[0] * p[1];
+        }
+        const woodLeft = (turn > 0) === (ring === rings[0]);
         for (let i = 0; i < ring.length; i++) {
           if (++steps % 96 === 0) yield null;
           const a = ring[i];
@@ -352,7 +370,8 @@ export function* planParkFences(input: VegetationInput): Generator<null, FenceEd
           const flush = (from: Position, to: Position) => {
             if (Math.hypot(to[0] - from[0], to[1] - from[1]) < 0.55) return;
             if (Math.hypot((from[0] + to[0]) * 0.5 - focus[0], (from[1] + to[1]) * 0.5 - focus[1]) > reach) return;
-            edges.push({ ax: from[0], az: -from[1], bx: to[0], bz: -to[1] });
+            const [start, end] = woodLeft ? [from, to] : [to, from];
+            edges.push({ ax: start[0], az: -start[1], bx: end[0], bz: -end[1], seed });
           };
           const step = 1.6;
           for (let along = 0; along <= length + 1e-6; along += step) {

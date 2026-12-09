@@ -58,10 +58,10 @@ test('the map is centred ahead of the car, looks down the sun, and maps a point 
   assert.equal(uniforms.uShadowParams.value.x, 1);
   assert.equal(uniforms.uShadowParams.value.w, 1, 'soft: four reads');
   const m = uniforms.uShadowMatrix.value;
-  // the centre: 30% of the half side (170 m) ahead, in the middle of the map, half-way down its depth
-  const centre = new THREE.Vector3(100, 30, -40 - 0.3 * 170).applyMatrix4(m);
+  // the centre: 30% of the half side (340 m) ahead, in the middle of the map, half-way down its depth
+  const centre = new THREE.Vector3(100, 30, -40 - 0.3 * 340).applyMatrix4(m);
   // (within half a texel: the map moves in whole texels)
-  const halfTexel = 0.5 / 2048 + 1e-6;
+  const halfTexel = 0.5 / 3072 + 1e-6;
   assert.ok(Math.abs(centre.x - 0.5) < halfTexel && Math.abs(centre.y - 0.5) < halfTexel, `centre at ${centre.x}, ${centre.y}`);
   assert.ok(Math.abs(centre.z - 0.5) < 1e-3);
   // a roof 40 m up the sun's ray from a point on the ground lands on the same texel, nearer the sun
@@ -86,8 +86,8 @@ test('the map is drawn again only when the car has gone far, the sun has turned,
   // a few metres on: the same map
   car.x += 20;
   assert.equal(shadow.update(renderer, root, car, STILL, SUN, 1, now += 16), false);
-  // past a fifth of the half side: moved
-  car.x += 30;
+  // past a fifth of the half side (340 m): moved
+  car.x += 60;
   assert.equal(shadow.update(renderer, root, car, STILL, SUN, 1, now += 16), true);
   // the sun a degree on
   const later = SUN.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 180);
@@ -104,6 +104,34 @@ test('the map is drawn again only when the car has gone far, the sun has turned,
   // night (no strength): nothing drawn, the shadows read as lit
   assert.equal(shadow.update(renderer, root, car.set(900, 0, 900), STILL, later, 0, now += 500), false);
   assert.equal(uniforms.uShadowParams.value.x, 0);
+});
+
+test('the higher the car flies, the wider the map reaches, in steps that do not flicker', () => {
+  const uniforms = shadowUniforms();
+  const shadow = new SunShadow(uniforms);
+  shadow.setMode('hard');
+  const { renderer } = fakeRenderer();
+  const { root } = world();
+  const car = new THREE.Vector3(0, 0, 0);
+  let now = 1000;
+  shadow.update(renderer, root, car, STILL, SUN, 1, now, 0);
+  const ground = uniforms.uShadowArea.value.w;
+  assert.ok(Math.abs(ground - 340 * 0.95) < 1e-6, `on the ground: ${ground}`);
+  // a few metres up: the same map
+  assert.equal(shadow.update(renderer, root, car, STILL, SUN, 1, now += 16, 5), false);
+  // a plane 100 m up: a wider map, drawn again
+  assert.equal(shadow.update(renderer, root, car, STILL, SUN, 1, now += 16, 100), true);
+  const high = uniforms.uShadowArea.value.w;
+  assert.ok(high > ground * 1.8, `100 m up: ${high}`);
+  // a little lower, round the step's edge: kept
+  assert.equal(shadow.update(renderer, root, car, STILL, SUN, 1, now += 16, 90), false);
+  // far up: no further than the last step, and not drawn every frame there
+  shadow.update(renderer, root, car, STILL, SUN, 1, now += 16, 2000);
+  assert.ok(uniforms.uShadowArea.value.w <= 340 * 1.2 ** 6 * 0.95 + 1e-6);
+  assert.equal(shadow.update(renderer, root, car, STILL, SUN, 1, now += 16, 2000), false);
+  // back on the ground: the near map again
+  shadow.update(renderer, root, car, STILL, SUN, 1, now += 16, 0);
+  assert.ok(Math.abs(uniforms.uShadowArea.value.w - ground) < 1e-6);
 });
 
 test('only casters are drawn, each with a depth variant of its own shader, and everything is put back', () => {

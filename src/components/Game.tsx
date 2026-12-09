@@ -168,6 +168,24 @@ function syncRoster(root: HTMLElement, store: Map<string, RosterNodes>, drivers:
   }
 }
 
+/** the garage as saved is a new array every time: keep the old one while nothing changed (no re-render of the whole page) */
+const keepGarage = (next: string[]) => (prev: string[]) => (prev.length === next.length && prev.every((id, i) => id === next[i]) ? prev : next);
+
+/** The purse on the HUD. `purse` is the saved figure; between saves the engine sends the live one. */
+function WalletHud({ purse, hidden, subscribe }: { purse: number; hidden: boolean; subscribe: (fn: ((money: number) => void) | null) => void }) {
+  const [money, setMoney] = useState(purse);
+  useEffect(() => { setMoney(purse); }, [purse]);
+  useEffect(() => {
+    subscribe(setMoney);
+    return () => subscribe(null);
+  }, [subscribe]);
+  return (
+    <div className={`wallet-hud${hidden ? ' is-hidden' : ''}`} role="group" aria-label={t('roster.coins', { n: formatNumber(money) })}>
+      <span aria-hidden="true"><Price value={money} /></span>
+    </div>
+  );
+}
+
 export default function Game() {
   const lang = useLang();
   const host = useRef<HTMLDivElement>(null);
@@ -207,6 +225,8 @@ export default function Game() {
     let shown = '';
     const tick = () => {
       frame = requestAnimationFrame(tick);
+      // (the rose is hidden off the road)
+      if (!drivingRef.current) return;
       const bearing = engine.current?.map.getBearing();
       if (!compassRef.current || bearing == null) return;
       // written only when it turns: a write a frame restyled the HUD for nothing
@@ -410,7 +430,11 @@ export default function Game() {
     setPerfOn(on);
     try { localStorage.setItem('cityRider.stats', on ? '1' : '0'); } catch { /* private mode */ }
   };
-  const [perf, setPerf] = useState<PerfSnapshot | null>(null);
+  const perfListener = useRef<((perf: PerfSnapshot | null) => void) | null>(null);
+  const subscribePerf = useCallback((fn: ((perf: PerfSnapshot | null) => void) | null) => { perfListener.current = fn; }, []);
+  // the purse on the HUD: its own component (see WalletHud), so a coin picked up re-renders that alone
+  const walletListener = useRef<((money: number) => void) | null>(null);
+  const subscribeWallet = useCallback((fn: ((money: number) => void) | null) => { walletListener.current = fn; }, []);
   const [bench, setBench] = useState<BenchResult | null>(null);
   const perfGl = useRef<WebGL2RenderingContext | null>(null);
   const fuelListener = useRef<((fuel: FuelHud) => void) | null>(null);
@@ -639,7 +663,8 @@ export default function Game() {
             const money = Math.floor(game.playerMoney);
             if (money !== hudMoney) {
               hudMoney = money;
-              setPurse(money);
+              // (the intro's own purse follows with the save, every 2.5 s and on leaving the road)
+              walletListener.current?.(money);
             }
             if (rosterRef.current) syncRoster(rosterRef.current, rosterStoreRef.current, drivers);
           }
@@ -711,7 +736,7 @@ export default function Game() {
         if (result?.unlocked && game) {
           const save = game.snapshot(place);
           if (save) {
-            setGarageIds(save.garage ?? []);
+            setGarageIds(keepGarage(save.garage ?? []));
             writeSave(save);
           }
         }
@@ -922,12 +947,12 @@ export default function Game() {
     const gl = host.current?.querySelector('canvas')?.getContext('webgl2') ?? null;
     if (!gl) return;
     perfGl.current = gl;
-    const monitor = new PerfMonitor(gl, setPerf);
+    const monitor = new PerfMonitor(gl, (snapshot) => perfListener.current?.(snapshot));
     const map = engine.current?.map;
     if (map) map.perfMonitor = monitor;
     return () => {
       if (map?.perfMonitor === monitor) map.perfMonitor = null;
-      monitor.dispose(); perfGl.current = null; setPerf(null); setBench(null);
+      monitor.dispose(); perfGl.current = null; perfListener.current?.(null); setBench(null);
     };
   }, [perfOn, booted, place]);
 
@@ -993,7 +1018,7 @@ export default function Game() {
       if (save) {
         writeSave(save);
         setPurse(save.money);
-        if (save.garage) setGarageIds(save.garage);
+        if (save.garage) setGarageIds(keepGarage(save.garage));
       }
     };
     persist();
@@ -1003,6 +1028,9 @@ export default function Game() {
     document.addEventListener('visibilitychange', onLeave);
     return () => {
       window.clearInterval(id);
+      // off the road: the intro's purse is the one we had at that moment, not the last save's
+      const game = engine.current;
+      if (game?.runStarted && !wipingRef.current && !arriveRef.current) setPurse(Math.floor(game.playerMoney));
       window.removeEventListener('pagehide', onLeave);
       document.removeEventListener('visibilitychange', onLeave);
     };
@@ -1082,7 +1110,7 @@ export default function Game() {
       {/* a new still each time the city loads again (a trip, a reload of the world) */}
       <LoadingScreen key={loadRound} text={status || t('loading.city')}
         out={booted && brandRising && travelLoad !== 'pending'} travel={travelLoad != null} />
-      {perfOn && <PerfOverlay mode={t('settings.stats')} perf={perf} bench={bench} onBench={runBench} />}
+      {perfOn && <PerfOverlay mode={t('settings.stats')} subscribe={subscribePerf} bench={bench} onBench={runBench} />}
       {!driving && (
         <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>
           <div className="map-loader-bg" aria-hidden={brandRising} />
@@ -1206,10 +1234,7 @@ export default function Game() {
         </div>
       )}
       <div className={`roster-hud${!driving && !introIn ? ' is-hidden' : ''}`} ref={rosterRef} aria-label={t('hud.racers')} />
-      <div className={`wallet-hud${!driving && !introIn ? ' is-hidden' : ''}`}
-        role="group" aria-label={t('roster.coins', { n: formatNumber(purse) })}>
-        <span aria-hidden="true"><Price value={purse} /></span>
-      </div>
+      <WalletHud purse={purse} hidden={!driving && !introIn} subscribe={subscribeWallet} />
 
       {driving && !approaching ? (
         <>

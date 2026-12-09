@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { portuguesePastel } from '@/game/buildings/BuildingStyles';
-import type { BaseUniforms } from './shaders/uniforms.ts';
+import { FACADE_ARRAYS, facadeArrays, type BaseUniforms } from './shaders/uniforms.ts';
 import { AERIAL_DETAIL, COMMON, LAMP_FRAGMENT, LAMP_VERTEX, MAX_FIRES, MAX_SHOTS, hex, lampMapUniform } from './shaders/common.ts';
 import { asset } from '../../config/basePath.ts';
 import { OPENINGS, OPENING_ATLAS } from './buildingOpenings.ts';
+import { STEP_RISE, STEP_ROWS } from '../tiles/doorSteps.ts';
 import { atlasUniforms, buildingAtlas } from './buildingAtlas.ts';
 
 /**
@@ -57,10 +58,23 @@ const OPENING_GLSL = /* glsl */ `
       }
       // picture k at uv (0..1 over the picture, from its top left): r frame brightness, g glass, b cover
       vec3 openingAt(float k, vec2 uv) {
-        if (uTexOn < 0.5 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return vec3(0.0);
+        if (uTexOn < 0.5) return vec3(0.0);
+        // the picture's own edge antialiased: a frame reaching it would step in pixels
+        // (on a seam between two cells uv jumps by a picture or more: no slope to go by there)
+        vec2 fw = fwidth(uv);
+        fw = max(fw.x, fw.y) > 0.5 ? vec2(1e-5) : max(fw, vec2(1e-5));
+        vec2 inside = clamp(uv / fw + 0.5, 0.0, 1.0) * clamp((1.0 - uv) / fw + 0.5, 0.0, 1.0);
+        float cover = inside.x * inside.y;
+        if (cover <= 0.0) return vec3(0.0);
         vec4 r = openingRect(k);
-        vec2 margin = 0.5 / vec2(${OPENING_ATLAS[0]}.0, ${OPENING_ATLAS[1]}.0);
-        return texture2D(uOpenings, clamp(r.xy + uv * r.zw, r.xy + margin, r.xy + r.zw - margin)).rgb;
+        vec2 size = vec2(${OPENING_ATLAS[0]}.0, ${OPENING_ATLAS[1]}.0);
+        vec2 tc = r.xy + clamp(uv, 0.0, 1.0) * r.zw;
+        // The pictures lie side by side in the atlas (on cells that the mipmaps never straddle):
+        // read no nearer an edge than half a texel of the mipmap in use, else a smaller picture
+        // takes in a strip of the next one (glass, lit up at night, round another's frame).
+        vec2 texels = fw * r.zw * size;
+        vec2 margin = min(vec2(max(0.5, max(texels.x, texels.y))) / size, r.zw * 0.5);
+        return texture2D(uOpenings, clamp(tc, r.xy + margin, r.xy + r.zw - margin)).rgb * cover;
       }
       // a window picture over a glass of half size h centred at q = 0 (q in metres, up positive)
       vec3 openingGlass(float k, vec2 q, vec2 h) {
@@ -123,9 +137,13 @@ export function facadeMask(): THREE.Texture {
  * continuous at every distance. Walls between the camera and the car dither away.
  */
 export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
+  // the arrays go in a uniform block: left among the uniforms they would still be flattened for every tile
+  const plain: Record<string, THREE.IUniform> = { ...u };
+  for (const name of FACADE_ARRAYS) delete plain[name];
   return new THREE.ShaderMaterial({
+    uniformsGroups: [facadeArrays(u)],
     uniforms: {
-      ...u,
+      ...plain,
       ...lampMapUniform(),
       uMask: { value: mask },
       ...loadBuildingTextures(),
@@ -139,6 +157,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       precision highp float;
       precision highp int;
       uniform float uExag;
+      uniform float uSkin;
       attribute vec3 aColor;
       attribute vec3 aFacade;
       attribute float aGround;
@@ -158,6 +177,11 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       varying float vWindowStart;
       ${LAMP_VERTEX}
       void main() {
+        // a door step (doorSteps.ts) only under a skin whose door stands there: bit uSkin of its mask
+        if (aWin.y < ${glslFloat(STEP_ROWS + 0.5)} && mod(floor(aWin.z / exp2(floor(uSkin + 0.5))), 2.0) < 0.5) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
         vColor = aColor;
         vStyle = aStyle;
         vFacade = aFacade;
@@ -192,17 +216,20 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       uniform vec3 uCar;
       uniform float uXray;
       ${AERIAL_DETAIL}
-      uniform vec4 uShots[${MAX_SHOTS}];
+      // the arrays in one block (facadeArrays): sent once a frame, not with every tile
+      layout(std140) uniform FacadeArrays {
+        vec4 uShots[${MAX_SHOTS}];
+        vec4 uFires[${MAX_FIRES}];
+        vec4 uSkinWall[15];
+        vec4 uSkinRoof[15];
+        vec3 uSkinColors[72];
+        vec4 uSkinOpt[3];
+      };
       uniform int uShotCount;
-      uniform vec4 uFires[${MAX_FIRES}];
       uniform int uFireCount;
       uniform vec4 uFireBounds;
       uniform vec4 uShotBounds;
       uniform float uSkin;
-      uniform vec4 uSkinWall[15];
-      uniform vec4 uSkinRoof[15];
-      uniform vec3 uSkinColors[72];
-      uniform vec4 uSkinOpt[3];
       uniform vec3 uSkinRoofRange;
       int skinBank = 0;
       varying vec3 vStyle;
@@ -1139,6 +1166,13 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           float dk = doorColumn(col, style, tall);
           if (dk >= 0.0) {
             vec2 q = vec2((fract(vFacade.x) - 0.5) * vWin.z, (vFacade.y - groundRow(col)) * vWin.w);
+            // a front door stands on its step (doorSteps.ts), a garage or revolving door on the ground
+            if (dk != OP_GARAGE && dk != OP_DOOR_REVOLVING) {
+              float wanted = dk == OP_DOOR_PORTAL ? 3.0 : dk == OP_DOOR_VIC ? 2.9 : dk == OP_DOOR_DOUBLE ? 2.8 : 2.5;
+              float room = (1.0 - groundRow(col)) * vWin.w + (vWin.w - vWinSize.y) * 0.5 - 0.3;
+              q.y -=${glslFloat(STEP_RISE)};
+              tall = min(room - ${glslFloat(STEP_RISE)}, wanted);
+            }
             vec3 d = doorPicture(dk, q, vWin.z, tall);
             // the same glass as the house's windows (and on the glass towers their pane, mirroring the sky)
             float hg = seeded(vColor, 13.3);
@@ -1148,6 +1182,13 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
             albedo = mix(albedo, mix(doorColour(dk, d.r, trim), doorGlass, d.g), d.b * (1.0 - aerial));
             mirror *= 1.0 - d.b * (1.0 - d.g);
           }
+        }
+        // a door step: its own stone or concrete whatever the skin, faintly textured
+        if (vWin.y < ${glslFloat(STEP_ROWS + 0.5)}) {
+          vec2 at = abs(vNormal.y) > 0.5 ? vWorld.xz : vec2(vWorld.x + vWorld.z, vWorld.y);
+          albedo = toLinear(vColor) * mix(1.0, materialShade(1.0, at * 2.0), 1.0 - aerial);
+          mirror = 0.0;
+          futureLit = vec3(0.0);
         }
         vec3 n = normalize(vNormal);
         // soot over burning / burned windows, flames licking out of the burning ones
@@ -1221,7 +1262,9 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                   vec4 fit = fitOpening(k, vWinSize * vec2(0.8, 1.06) * 0.46, vec2(0.0), vWin.zw);
                   g = doorIn(cell, 3.0) ? 0.0 : openingGlass(k, p - fit.zw, fit.xy).g;
                 }
-                share = mix(g, full, farN);
+                // the light is twice white: a pixel the glass half covers would still show full
+                // white and the pane's edge would step; squared, the edge falls off as it looks
+                share = mix(g * g, full, farN);
               }
               vec3 warm = mix(vec3(1.0, 0.72, 0.38), vec3(1.0, 0.86, 0.6), fract(h * 7.0));
               if (skin > 0.5) warm = glowTone(fract(h * 7.0));

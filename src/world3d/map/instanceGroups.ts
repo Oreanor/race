@@ -10,7 +10,7 @@ export function* instanceGroups(set: InstanceSet, metersScale: number, cellMeter
     if (!ids) cells.set(key, ids = []);
     ids.push(i);
   }
-  for (const ids of cells.values()) {
+  for (const [key, ids] of cells) {
     // Bound dense groves too, even when every tree is in the same cell.
     for (let start = 0; start < ids.length; start += 256) {
       const slots = ids.slice(start, start + 256);
@@ -27,7 +27,8 @@ export function* instanceGroups(set: InstanceSet, metersScale: number, cellMeter
         const x = set.matrices[id * 16 + 12], z = set.matrices[id * 16 + 14];
         x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
       }
-      yield { data, slots: new Map(slots.map((id, i) => [id, i])), bounds: [x0, z0, x1, z1] };
+      // `cell`: the same for every set cut with this cell size (all the kinds of plants standing there)
+      yield { data, slots: new Map(slots.map((id, i) => [id, i])), bounds: [x0, z0, x1, z1], cell: key };
     }
   }
 }

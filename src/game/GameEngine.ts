@@ -154,6 +154,19 @@ export class GameEngine {
   bearing = 0;
   last = 0;
   accumulator = 0;
+
+  /** the last step's wall hit (m/s taken off), and how many steps running the car slid along a wall without moving */
+  private wallHitBefore = 0;
+  /** the car's driving figures, made once a car (not every physics step) */
+  private stepConfigOf: { car: unknown; acceleration: number; maxSpeed: number; config: typeof vehicleConfig } | null = null;
+  private stepConfig() {
+    const known = this.stepConfigOf;
+    if (known && known.car === this.car && known.acceleration === this.car.acceleration && known.maxSpeed === this.car.maxSpeed) return known.config;
+    const config = { ...vehicleConfig, acceleration: this.car.acceleration, maxSpeed: this.car.maxSpeed };
+    this.stepConfigOf = { car: this.car, acceleration: this.car.acceleration, maxSpeed: this.car.maxSpeed, config };
+    return config;
+  }
+  private wedgedSteps = 0;
   hudTime = 0;
   dragging = false;
   host: HTMLElement;
@@ -363,7 +376,8 @@ export class GameEngine {
   lookOrigin: { x: number; y: number } | null = null;
   lookDragging = false;
   mouseSkyEdge = 0;
-  private city: City;
+  /** the city chosen (Ground: out at sea with no land known, back to its centre) */
+  readonly city: City;
   constructor(el: HTMLElement, city: City, car: Car, settings: Settings, private hud: (speed: number, distance: number, fps: number, participants: HudParticipant[]) => void, private status: (s: string, toast?: boolean) => void, private aimHud: (x: number, y: number, visible: boolean, firing?: boolean) => void, carry: PlayerCarry | null = null) {
     this.city = city;
     this.fuel = new FuelTank(car.fuel);
@@ -518,8 +532,8 @@ export class GameEngine {
         () => this.modelPitch,
         () => this.modelRoll,
         (text) => this.say(text),
-        (cam, camAlt, ground, groundAlt, mark, holeScale, scorch) => {
-          const hit = this.map.raycastBuildings(cam, camAlt, ground, groundAlt, mark, holeScale, scorch);
+        (cam, camAlt, ground, groundAlt, mark, holeScale, scorch, bullets) => {
+          const hit = this.map.raycastBuildings(cam, camAlt, ground, groundAlt, mark, holeScale, scorch, bullets);
           if (mark && hit) this.crime.bankShot(hit.point);
           return hit;
         },
@@ -2162,7 +2176,7 @@ export class GameEngine {
         yield null;
         this.trafficNetwork.addFeatures(this.cachedRoads);
         yield null;
-        this.trafficNetwork.flushRebuild();
+        yield* this.trafficNetwork.flushSteps();
         yield null;
         this.coins.syncRoadPickups();
         this.cachedLanduse = this.feed.readSourceLayer('landuse');
@@ -2181,7 +2195,7 @@ export class GameEngine {
         }
         this.rails.prune(focus, 6000);
         yield null;
-        if (this.trafficNetwork.flushRebuild()) {
+        if (yield* this.trafficNetwork.flushSteps()) {
           this.coins.syncRoadPickups();
           yield null;
         }
@@ -2191,7 +2205,7 @@ export class GameEngine {
         yield null;
       }
       // else: collisionDirty only (buildings) — collectWorldThree already refreshed solids
-    } else if (this.trafficNetwork.flushRebuild()) {
+    } else if (yield* this.trafficNetwork.flushSteps()) {
       this.coins.syncRoadPickups();
       yield null;
     }
@@ -2446,6 +2460,29 @@ export class GameEngine {
     }
   }
 
+  /**
+   * The jet, the saucer, the spider and the worm down on the water (not flying over it, not on
+   * a bridge): a splash, they sink and come back up on land. Cars, tanks and walkers do this in
+   * Ground (they also stop at the bank).
+   */
+  private sinkInWater() {
+    if (this.ground.plunge || this.hauler.hangAltitude != null || this.hauler.towed) return;
+    // (the time machine sets down as a car: Ground has it then)
+    const saucer = this.isSaucer();
+    if (!this.isFighter() && !saucer && !this.isSpider() && !this.isWorm()) return;
+    const flying = this.isFighter() ? this.fighter.airborne || this.fighter.buried
+      : saucer ? !this.saucer.landed
+      : this.isSpider() && this.spider.climbing;
+    if (flying) return;
+    const at = this.vehicle.position;
+    const level = this.map.waterLevelAt(at);
+    if (level == null || this.altitude > level + 0.7) return;
+    if (this.map.isDeckAt(at, this.altitude, true) || !this.water.covers(at)) return;
+    if (this.isFighter()) this.resetFighter();
+    if (this.isSpider()) this.spider.reset();
+    this.ground.beginPlunge(level);
+  }
+
   private stepFighter(dt: number, keys: ReadonlySet<string>) {
     const heading = this.vehicle.heading;
     this.fighterPrevious = { altitude: this.altitude, pitch: this.fighter.pitch, roll: this.fighter.roll };
@@ -2476,9 +2513,14 @@ export class GameEngine {
     if (result.event === 'takeoff') this.say(t('fighter.takeoff'), true);
     else if (result.event === 'landing') { this.map.setFlightStream(null); this.say(t('fighter.landed'), true); }
     else if (result.event === 'crash') {
+      // down on the water, not shot down: a splash and it sinks (sinkInWater), no fireball
+      const level = this.map.waterLevelAt(this.vehicle.position);
+      const ditched = !dying && !this.fighter.buried && level != null && this.altitude <= level + 1
+        && this.water.covers(this.vehicle.position);
       // shot down: the jet stays where it went in, nose in the ground, till the wreck is cleared
       if (!this.fighter.buried) this.resetFighter();
       this.vehicle.speed = 0;
+      if (ditched) return;
       if (dying) this.combat.deathImpact();
       else this.combat.damagePlayer(this.playerMaxHp);
     }
@@ -2509,7 +2551,9 @@ export class GameEngine {
       this.accumulator = Math.min(this.accumulator + dt, 4 / 60 + 1e-6);
       let blocked = false;
       let shore = false;
-      if (!this.isFighter() && !this.isSaucer() && !this.isSpider()) this.ground.tickPlunge(now);
+      // in the water any of them sinks (the jet, the saucer and the spider too: they once floated)
+      this.ground.tickPlunge(now);
+      this.ground.noteDry(now);
       const gridded = this.race.countdown(now);
       this.trafficNetwork.beginFrame();
       while (this.accumulator >= 1 / 60) {
@@ -2532,7 +2576,9 @@ export class GameEngine {
           ? new Set([...held].filter(key => !(this.fuel.empty && NO_FUEL_KEYS.has(key)) && !(giant && key === 'Space')))
           : held;
         const travelled = this.vehicle.distance;
-        if (this.isFighter()) this.stepFighter(1 / 60, driveKeys);
+        // sinking: the body only goes down (tickPlunge), nothing drives it
+        if (this.ground.plunge) { /* nothing */ }
+        else if (this.isFighter()) this.stepFighter(1 / 60, driveKeys);
         else if (this.isTank()) this.vehicle.driveTracks(1 / 60, driveKeys, this.car.maxSpeed, this.car.acceleration);
         else if (this.isWorm()) this.stepWorm(gridded ? new Set<string>() : driveKeys);
         else if (hover) {
@@ -2595,7 +2641,8 @@ export class GameEngine {
             const forward = driveKeys.has('KeyW') && !driveKeys.has('KeyS');
             this.ground.jetLift(1 / 60, this.vehicle.boost, this.vehicle.jetUp, forward);
           }
-        } else this.vehicle.step(1 / 60, driveKeys, { ...vehicleConfig, acceleration: this.car.acceleration, maxSpeed: this.car.maxSpeed });
+        } else this.vehicle.step(1 / 60, driveKeys, this.stepConfig(), isWheeledCar(this.car.id));
+        if (!gridded) this.sinkInWater();
         if (gridded || this.hauler.hangAltitude != null || this.hauler.towed || this.ground.plunge) {
           // on the grid: revs may build (clutch launch), the car stays put; on the cable it hangs
           this.vehicle.position = previous;
@@ -2617,7 +2664,7 @@ export class GameEngine {
             const from = offsetPosition(previous, -se * len * 0.2, -ne * len * 0.2) as [number, number];
             const to = offsetPosition(intended, se * len * 0.55, ne * len * 0.55) as [number, number];
             const knocked = this.map.knockDown(from, to, this.altitude, 1.7 * contactScale, Math.abs(this.vehicle.speed));
-            if (knocked.kind != null) this.audio.knocked(knocked.kind, Math.abs(this.vehicle.speed));
+            if (knocked.kind != null) this.audio.knocked(knocked.kind, Math.abs(this.vehicle.speed), knocked.height);
             if (knocked.clearedSolid) {
               // shelter / dumpster footprint gone — drop it from the walls this step so we don't
               // stick (rebuilding every house within 260 m here was a spike each hit in a chase);
@@ -2651,7 +2698,12 @@ export class GameEngine {
           const wanted = this.vehicle.position as [number, number];
           const wallHit = (building.stopped || building.slid) ? metersBetween(wanted, building.position as [number, number]) * 60 : 0;
           const fast = Math.abs(this.vehicle.speed) > WALL_COIN_KMH / 3.6;
-          if (wallHit > 3) this.audio.crash(wallHit / 30);
+          // the crash is the hit itself (or a harder one), not every step of being held against the wall
+          if (wallHit > 3 && wallHit > this.wallHitBefore * 1.5) this.audio.crash(wallHit / 30);
+          this.wallHitBefore = wallHit;
+          // wedged: sliding along a wall and getting nowhere (a corner, the gas held down)
+          const stuck = building.slid && !building.stopped && metersBetween(previous as [number, number], building.position as [number, number]) < 0.02;
+          this.wedgedSteps = stuck ? this.wedgedSteps + 1 : 0;
           // faster than 100 km/h into a wall (not a graze): three coins jump out of it
           if (fast && wallHit > WALL_COIN_HIT && now - this.coins.wallCoinsAt > 1500) {
             this.coins.wallCoinsAt = now;
@@ -2666,8 +2718,9 @@ export class GameEngine {
             blocked = true;
           } else if (building.slid) {
             this.vehicle.position = building.position;
-            // light skim only — heavy damping made corners feel sticky
-            this.vehicle.speed *= 0.97;
+            // light skim only — heavy damping made corners feel sticky; a car that is not
+            // moving at all is no skim: it comes to rest instead of pushing at 20 km/h for ever
+            this.vehicle.speed *= this.wedgedSteps >= 5 ? 0.8 : 0.97;
           } else if (this.rampTool.lift(previous, 3) != null || this.rampTool.lift(this.vehicle.position as [number, number], 3) != null) {
             // on a ramp out over a river: no shore, no water under the wheels — up it and off
             // its lip into the air (from there the jump decides: the far bank, or a splash)
@@ -2727,7 +2780,12 @@ export class GameEngine {
       this.board.updateEvents(dt);
       const blend = this.accumulator * 60;
       this.renderVehicle.update(this.vehicle, blend);
-      if (this.isFighter()) {
+      // sinking: drawn where tickPlunge puts it, nose down (not where the flight left it)
+      if (this.ground.plunge && (this.isFighter() || this.isSaucer() || this.isSpider() || this.isWorm())) {
+        this.flightDrawAltitude = this.altitude;
+        this.saucerPreviousAltitude = this.altitude;
+        this.fighterPrevious = { altitude: this.altitude, pitch: this.modelPitch, roll: this.modelRoll };
+      } else if (this.isFighter()) {
         const previous = this.fighterPrevious;
         const angle = (from: number, to: number) => from + Math.atan2(Math.sin(to - from), Math.cos(to - from)) * blend;
         this.flightDrawAltitude = previous.altitude + (this.altitude - previous.altitude) * blend;
@@ -2767,7 +2825,7 @@ export class GameEngine {
         this.fighterStreamAt = 0;
         this.map.setFlightStream(null);
       }
-      this.map.setMinimumViewDistance(this.isFighter() || this.isSaucer() || hovering ? 2400
+      this.map.setMinimumViewDistance(this.isFighter() || this.isSaucer() || hovering ? 3600
         : this.board.invasionActive ? INVASION_VIEW_DISTANCE : this.board.battle ? BATTLE_VIEW_DISTANCE : 0);
       // north up (compass double-click) until the player turns the view themselves
       if (this.northUp && this.orbit !== 0) {
@@ -2915,7 +2973,7 @@ export class GameEngine {
         const hubHud = hub && hub.distance < hubHint
           ? { kind: hub.hub.kind, distance: hub.distance }
           : null;
-        this.onFuel({ level: this.fuel.level, tank: this.fuel.spec.tank, rpm: this.vehicle.revs, refuelling: this.refuelling, station: near ? near.distance : null, money: Math.floor(this.playerMoney), hub: hubHud });
+        this.onFuel({ level: this.fuel.level, tank: this.fuel.spec.tank, rpm: isWheeledCar(this.car.id) ? this.vehicle.revs : null, refuelling: this.refuelling, station: near ? near.distance : null, money: Math.floor(this.playerMoney), hub: hubHud });
       }
     }
     if (!this.mapShown) this.feed.settleBoot();

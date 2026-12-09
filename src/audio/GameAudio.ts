@@ -5,11 +5,23 @@
 import { synthesizeSiren, type SirenKind } from './siren.ts';
 import { asset } from '@/config/basePath';
 
-/** the boss track's loudness against the game's own volume, and how long it takes to die away */
+/**
+ * The music under a fight, tracks in public/music (the soundtrack, docs/ost): the dragon has its own
+ * (Overload Protocol), the visitors from the future theirs (MAP-), every robomonster fight plays the rest at random.
+ */
+export const FIGHT_MUSIC = {
+  dragon: ['overload-protocol'],
+  future: ['map'],
+  robomonsters: ['acid-metal-assault', 'blade-of-the-future', 'fixed-mechanical-ostinato', 'map-mechanical-cosmos',
+    'mechanical-cosmos', 'overload-protocol-cover', 'overload-protocol-goa', 'ritual-of-the-machine', 'warehouse-ostinato'],
+} as const satisfies Record<string, readonly string[]>;
+export type FightMusic = keyof typeof FIGHT_MUSIC;
+
+/** the fight music's loudness against the game's own volume, and how long it takes to die away */
 const MUSIC_LEVEL = 0.55;
 const MUSIC_FADE_S = 2;
 const SAMPLES = ['window-break-crash', 'window-break-sfx', 'zap-hiphop-a', 'zap-huntemann', 'big-gun-blast', 'missile-launch', 'explosion', 'monster-roar',
-  'pole-hit', 'stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4'] as const;
+  'pole-hit', 'tree-fall', 'stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4'] as const;
 const STOP_CRASHES = ['stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4'] as const;
 /** recordings kept as mp3 (the rest are wav) */
 const MP3_SAMPLES: ReadonlySet<string> = new Set(['monster-roar']);
@@ -133,8 +145,10 @@ export class GameAudio {
   private sampleLoads = new Map<Sample, Promise<AudioBuffer | null>>();
   private samplePending = new Map<Sample, symbol>();
   private hidden = false;
-  /** the track under a boss fight (Overload Protocol), looped; its gain dies away when it stops */
+  /** the music under a fight (see FIGHT_MUSIC); its gain dies away when it stops */
   private music: { element: HTMLAudioElement; gain: GainNode } | null = null;
+  /** the last track picked, so a random set never plays the same one twice running */
+  private lastTrack: string | null = null;
 
   constructor() {
     if (typeof document !== 'undefined') {
@@ -156,8 +170,12 @@ export class GameAudio {
     if (this.music && this.ctx) this.music.gain.gain.setTargetAtTime(this.volume * MUSIC_LEVEL, this.ctx.currentTime, 0.05);
   }
 
-  /** The boss fight's track: on, it rises in over a second and loops; off, it dies away. */
-  fightMusic(on: boolean) {
+  /**
+   * A fight's music (see FIGHT_MUSIC), or null to stop it. It rises in over a second; a single track loops,
+   * a set plays one at random and, when it ends, another (never the same twice running). Off, it dies away.
+   */
+  fightMusic(set: FightMusic | null) {
+    const on = set !== null;
     // the fight starts from a key press, so the context may be made (or woken) here
     if (on) this.unlock();
     const ctx = this.ctx;
@@ -175,8 +193,22 @@ export class GameAudio {
       return;
     }
     if (this.music || !ctx) return;
-    const element = new Audio(asset('/music/overload-protocol.mp3'));
-    element.loop = true;
+    const tracks = FIGHT_MUSIC[set];
+    const pick = () => {
+      const choices = tracks.length > 1 ? tracks.filter(track => track !== this.lastTrack) : tracks;
+      const track = choices[Math.floor(Math.random() * choices.length)];
+      this.lastTrack = track;
+      return asset(`/music/${track}.mp3`);
+    };
+    const element = new Audio(pick());
+    element.loop = tracks.length === 1;
+    if (!element.loop) {
+      element.addEventListener('ended', () => {
+        if (this.music?.element !== element) return;
+        element.src = pick();
+        element.play().catch(() => {});
+      });
+    }
     const gain = ctx.createGain();
     // past the limiter: it would pump the music under every shot
     ctx.createMediaElementSource(element).connect(gain);
@@ -706,20 +738,33 @@ export class GameAudio {
     this.tone(1980, 0.07, 0.16, 0.13 * k);
   }
 
+  private lastCrashAt = 0;
+
   /** hitting a car or a wall; `strength` 0 … 1 */
   crash(strength: number) {
+    // a car held against a wall hits it on every physics step: one crash at a time
+    const at = performance.now();
+    if (at - this.lastCrashAt < 180) return;
+    this.lastCrashAt = at;
     const s = clamp(strength, 0.1, 1), k = this.nearness;
     this.burst({ type: 'lowpass', from: 1800 + s * 2500, to: 200, level: (0.12 + s * 0.4) * k, length: 0.25 + s * 0.35 });
     this.tone(70 + s * 30, 0, 0.18 + s * 0.2, (0.15 + s * 0.3) * k, 'sine', 40);
   }
 
   /**
-   * Something by the road knocked over by our car (fell kind: 1 a lamp post, 2 a bus shelter; `speed` m/s):
-   * a post rings with one clang of scrap metal, a shelter goes over in one of four crashes, never the same twice running.
+   * Something by the road knocked over by our car (fell kind: 0 a tree, 1 a lamp post, 2 a bus shelter; `speed` m/s,
+   * `height` m): a tree cracks and crashes down, a small one higher, quicker, lighter and shorter, a tall one slow,
+   * deep and dull; a post rings with one clang of scrap metal, a shelter goes over in one of four crashes, never the
+   * same twice running.
    */
-  knocked(kind: number, speed: number) {
+  knocked(kind: number, speed: number, height = 0) {
     const hard = clamp(speed / 25, 0.45, 1) * this.nearness;
-    if (kind === 1) {
+    if (kind === 0) {
+      const size = clamp((height - 5) / 14, 0, 1); // ~5 m gnarled tree … ~19 m tall pine / eucalyptus
+      const rate = 1.25 - size * 0.43 + (Math.random() - 0.5) * 0.08;
+      this.sample('tree-fall', (0.55 + size * 0.45) * hard, 0, rate, 1.0 + size * 0.7,
+        { lowpass: 14000 - size * 9000 });
+    } else if (kind === 1) {
       this.sample('pole-hit', 0.85 * hard, 0, 0.94 + Math.random() * 0.12);
     } else if (kind === 2) {
       let pick: number;

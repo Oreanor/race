@@ -2,6 +2,9 @@
 
 export type RoadStyle = { width: number; fill: string; casing: string; lift: number };
 
+/** The ground roads' casings (kerb lines), m over the ground: over the footpaths, under every carriageway. */
+export const ROAD_CASING_LIFT = 0.1;
+
 /** Physical deck width, used by the planner, pavement and bridge furniture. */
 export function roadDeckHalf(style: RoadStyle): number {
   return style.width / 2 + (style.width < 1.5 ? 0.53 : 1.5);
@@ -19,10 +22,12 @@ export function roadStyle(cls: string, sub: string, ramp: boolean): RoadStyle | 
   const rank = pedestrian ? 0.5 : major ? 1.45 : link ? 0.82 : 1;
   const pavement = pedestrian ? 2.1 : 5;
   const width = rank * pavement * 0.84 + (pedestrian ? 0 : 2);
-  const fill = pedestrian ? '#c4c1ba' : major ? '#9d9e99' : /secondary|tertiary/.test(cls) ? '#aaaba5' : '#b5b5af';
-  const casing = pedestrian ? '#d5d0c6' : major ? '#d2cec5' : /secondary|tertiary/.test(cls) ? '#d6d2c9' : '#dbd7ce';
-  // each kind of road on its own level, and no casing at the height of another road's fill:
-  // where two meet, one lies clearly over the other instead of flickering through it
+  // one asphalt and one kerb for every carriageway: a grey per class (a map's habit) showed at
+  // every junction of two classes as the darker road's round end lying in the lighter one
+  const fill = pedestrian ? '#c4c1ba' : '#aaaba5';
+  const casing = pedestrian ? '#d5d0c6' : '#d6d2c9';
+  // each kind of road on its own level: where two meet, one lies clearly over the other
+  // instead of flickering through it (the casings all on ROAD_CASING_LIFT, under every asphalt)
   const secondary = /secondary|tertiary/.test(cls);
   return { width, fill, casing, lift: pedestrian ? 0.04 : major ? 0.14 : secondary ? 0.115 : 0.09 };
 }

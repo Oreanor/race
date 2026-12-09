@@ -92,6 +92,9 @@ function lineBox(line: Position[]) {
   return box;
 }
 
+type KerbSpot = { id: string; position: Position; heading: number; on: Position };
+const kerbCache = new WeakMap<Position[], { spacing: number; side: number; scaleX: number; spots: KerbSpot[] }>();
+
 export class TrafficRoadNetwork {
   private lines = new Map<string, Position[]>();
   private nodes = new Map<string, RoadNode>();
@@ -144,27 +147,46 @@ export class TrafficRoadNetwork {
     return changed;
   }
 
-  flushRebuild() {
+  /**
+   * The roads that have come in, taken into the graph a slice at a time (a city's worth in one
+   * go was 225 ms inside a single frame): yields between slices, returns whether anything
+   * changed. Until it ends, routes run over the part of the graph that is in.
+   */
+  *flushSteps(sliceMs = 1.5): Generator<null, boolean> {
     if (!this.pendingLines.size) return false;
     if (!this.nodes.size && this.pendingLines.size === this.lines.size) {
       const firstLine = this.lines.values().next().value as Position[] | undefined;
       if (firstLine?.length) this.scaleX = METERS_PER_DEGREE * Math.cos(firstLine[0][1] * Math.PI / 180);
     }
     const freshEndpoints: RoadNode[] = [];
+    let sliceFrom = performance.now();
     for (const [key, line] of this.pendingLines) {
       const owned = new Set<string>();
       for (const endpoint of this.ingestLine(line, owned)) freshEndpoints.push(endpoint);
       this.lineNodes.set(key, owned);
       for (const id of owned) this.nodeOwners.set(id, (this.nodeOwners.get(id) ?? 0) + 1);
+      this.pendingLines.delete(key);
+      if (performance.now() - sliceFrom > sliceMs) { yield null; sliceFrom = performance.now(); }
     }
-    this.pendingLines.clear();
-    this.stitchEndpoints(freshEndpoints);
+    // once, at the end (a T-junction onto a line of a later slice would be missed), and only
+    // the ends still in the graph: a prune may have run between slices
+    this.stitchEndpoints(freshEndpoints.filter(node => this.nodes.get(node.id) === node));
+    // once: coins and the bots' routes are worked out again by it
     this.revision++;
     return true;
   }
 
+  /** The same in one go (the first load, tests). */
+  flushRebuild() {
+    const steps = this.flushSteps(Infinity);
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    return step.value;
+  }
+
+  /** A query on an empty graph builds it at once; on a graph being added to, it runs over what is in. */
   private ensureBuilt() {
-    if (this.pendingLines.size) this.flushRebuild();
+    if (this.pendingLines.size && !this.nodes.size) this.flushRebuild();
   }
 
   /** Retain intersecting roads, including long segments crossing the retained area. */
@@ -271,38 +293,46 @@ export class TrafficRoadNetwork {
    * `on` is the centre point, for a narrower street to pull the spot in. Each road starts
    * at its own stable offset — short ways (a city of short blocks, Tokyo) get spots too.
    */
-  kerbSpots(center: Position, radius = 600, spacing = 90, side = 4.4): { id: string; position: Position; heading: number; on: Position }[] {
-    const out: { id: string; position: Position; heading: number; on: Position }[] = [];
+  kerbSpots(center: Position, radius = 600, spacing = 90, side = 4.4): KerbSpot[] {
+    const out: KerbSpot[] = [];
     const ids = new Set<string>();
     // only roads whose box reaches the circle: a big city has tens of thousands of ways
     const rx = radius / this.scaleX, ry = radius / METERS_PER_DEGREE;
     for (const [key, line] of this.lines) {
       const box = lineBox(line);
       if (box[0] > center[0] + rx || box[2] < center[0] - rx || box[1] > center[1] + ry || box[3] < center[1] - ry) continue;
-      let traveled = 0;
-      let h = 2166136261;
-      for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
-      let next = 12 + ((h >>> 0) % 1000) / 1000 * spacing;
-      for (let index = 1; index < line.length; index++) {
-        const from = line[index - 1];
-        const to = line[index];
-        const length = metersBetween(from, to);
-        while (next <= traveled + length) {
-          const fraction = length > 0 ? (next - traveled) / length : 0;
-          const on: Position = [from[0] + (to[0] - from[0]) * fraction, from[1] + (to[1] - from[1]) * fraction];
-          next += spacing;
-          if (metersBetween(center, on) > radius) continue;
+      // a line's spots do not depend on where we are: worked out once a line (its key, a long
+      // string of coordinates, was hashed again for every line in reach each second)
+      let known = kerbCache.get(line);
+      if (!known || known.spacing !== spacing || known.side !== side || known.scaleX !== this.scaleX) {
+        const spots: KerbSpot[] = [];
+        let traveled = 0;
+        let h = 2166136261;
+        for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
+        let next = 12 + ((h >>> 0) % 1000) / 1000 * spacing;
+        for (let index = 1; index < line.length; index++) {
+          const from = line[index - 1];
+          const to = line[index];
+          const length = metersBetween(from, to);
           const heading = headingTo(from, to);
-          const position: Position = [
-            on[0] + Math.cos(heading) * side / this.scaleX,
-            on[1] - Math.sin(heading) * side / METERS_PER_DEGREE,
-          ];
-          const id = `${Math.round(position[0] * this.scaleX / 10)}:${Math.round(position[1] * METERS_PER_DEGREE / 10)}`;
-          if (ids.has(id)) continue;
-          ids.add(id);
-          out.push({ id, position, heading, on });
+          while (next <= traveled + length) {
+            const fraction = length > 0 ? (next - traveled) / length : 0;
+            const on: Position = [from[0] + (to[0] - from[0]) * fraction, from[1] + (to[1] - from[1]) * fraction];
+            next += spacing;
+            const position: Position = [
+              on[0] + Math.cos(heading) * side / this.scaleX,
+              on[1] - Math.sin(heading) * side / METERS_PER_DEGREE,
+            ];
+            spots.push({ id: `${Math.round(position[0] * this.scaleX / 10)}:${Math.round(position[1] * METERS_PER_DEGREE / 10)}`, position, heading, on });
+          }
+          traveled += length;
         }
-        traveled += length;
+        kerbCache.set(line, known = { spacing, side, scaleX: this.scaleX, spots });
+      }
+      for (const spot of known.spots) {
+        if (metersBetween(center, spot.on) > radius || ids.has(spot.id)) continue;
+        ids.add(spot.id);
+        out.push(spot);
       }
     }
     return out;
@@ -315,7 +345,11 @@ export class TrafficRoadNetwork {
   pickupLocations(center: Position, radius = 650, limit = 110, spacing = 40): RoadPickup[] {
     const start = spacing / 2;
     const candidates = new Map<string, Position>();
+    // only roads whose box reaches the circle (as kerbSpots): the network holds the roads 6 km round
+    const rx = radius / this.scaleX, ry = radius / METERS_PER_DEGREE;
     for (const line of this.lines.values()) {
+      const box = lineBox(line);
+      if (box[0] > center[0] + rx || box[2] < center[0] - rx || box[1] > center[1] + ry || box[3] < center[1] - ry) continue;
       let traveled = 0;
       let nextPickup = start;
       for (let index = 1; index < line.length; index++) {

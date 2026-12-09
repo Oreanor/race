@@ -66,6 +66,23 @@ function leaves() {
   return leafUniforms;
 }
 
+/**
+ * Bark for trunks and branches (public/textures/bark.webp, scripts/bark-texture.mjs): a bark per
+ * channel (r furrowed, g birch, b palm), light and shade round 0.5; the tree's own bark colour
+ * tints it. Off (0) until it has loaded: the shader draws plain furrows of its own till then.
+ */
+const barkUniforms = { uBark: { value: null as THREE.Texture | null }, uBarkOn: { value: 0 } };
+function bark() {
+  if (!barkUniforms.uBark.value && typeof window !== 'undefined') {
+    const texture = new THREE.TextureLoader().load(asset('/textures/bark.webp'), () => { barkUniforms.uBarkOn.value = 1; });
+    texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+    texture.colorSpace = THREE.NoColorSpace;
+    texture.anisotropy = 4;
+    barkUniforms.uBark.value = texture;
+  }
+  return barkUniforms;
+}
+
 /** GLSL (vertex): the point and normal in the plant's own frame, in metres, for the leaves. */
 const LEAF_VERTEX = /* glsl */ `
   varying vec3 vLeafPos;
@@ -430,11 +447,20 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
  * leave the bare limbs; semi-deciduous ones thin out; evergreens only dull a
  * little; grass turns ochre.
  */
-export function floraLit(uniforms: SimpleLitUniforms) {
+/**
+ * `smallFade` (shrubs, grass, hedges): [from, to] metres from the camera over which each plant
+ * shrinks into its foot, to nothing: their batches are hidden past that, and no thicket pops in.
+ */
+export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE.Vector2 }) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...uniforms, uTime: worldTime, uSeason: seasonWeights, uSnow: snowCover, ...leaves() },
+    uniforms: { ...uniforms, uTime: worldTime, uSeason: seasonWeights, uSnow: snowCover, ...leaves(), ...bark(), ...(smallFade ? { uSmallFade: smallFade } : {}) },
+    defines: smallFade ? { SMALL_FADE: '' } : {},
     vertexShader: /* glsl */ `
       uniform float uExag;
+      #ifdef SMALL_FADE
+        uniform vec2 uSmallFade;
+        uniform vec3 uCameraPos;
+      #endif
       uniform float uTime;
       uniform vec4 uSeason;
       uniform float uSnow;
@@ -478,11 +504,23 @@ export function floraLit(uniforms: SimpleLitUniforms) {
         }
         vLeaf = aPart;
         vShade = aShade;
+        // (on bark: which bark. The birch shape is also the alder's and the willow's, whose bark
+        // is dark: white paper with black marks only on a pale trunk)
+        if (aPart < 0.5 && aShade > 0.5 && aShade < 1.5 && dot(iBark, vec3(0.2126, 0.7152, 0.0722)) < 0.45) vShade = 0.0;
         vColor = aPart > 0.5 ? leaf : mix(iBark, vec3(0.014, 0.010, 0.008), iChar);
         vec3 local = position;
         // each foliage mass shrinks into its own centre (no sliding toward the trunk); at zero it is gone
         if (aPart > 0.5) local = mix(aCenter, local, leafy * (1.0 - iChar));
+        #ifdef SMALL_FADE
+          vec4 foot = modelMatrix * vec4(instanceMatrix[3].xyz, 1.0);
+          foot.y += iGround * uExag;
+          float keep = 1.0 - smoothstep(uSmallFade.x, uSmallFade.y, distance(foot.xyz, uCameraPos));
+          if (keep <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        #endif
         leafFrame(local, normal, instanceMatrix);
+        #ifdef SMALL_FADE
+          local *= keep;
+        #endif
         vec4 p = instanceMatrix * vec4(local, 1.0);
         mat3 im = mat3(instanceMatrix);
         vec3 n = im * (normal / vec3(dot(im[0], im[0]), dot(im[1], im[1]), dot(im[2], im[2])));
@@ -539,6 +577,38 @@ export function floraLit(uniforms: SimpleLitUniforms) {
         if (uHeadOn < 0.01) return vec3(0.0);
         return (headBeam(world, n, uHeadPos + uHeadSide) + headBeam(world, n, uHeadPos - uHeadSide)) * 1.35 * uHeadOn * uHeadPower;
       }
+      float barkHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float barkNoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(barkHash(i), barkHash(i + vec2(1.0, 0.0)), f.x), mix(barkHash(i + vec2(0.0, 1.0)), barkHash(i + vec2(1.0, 1.0)), f.x), f.y);
+      }
+      uniform sampler2D uBark;
+      uniform float uBarkOn;
+      // Bark, in the plant's own frame, near the camera only (a trunk far off is a line): the
+      // photographed bark of its kind wrapped round the trunk; until that has loaded, furrows
+      // running up the trunk (narrow across it, long along it) with paler plates between them.
+      vec3 barky(vec3 color, float dist) {
+        float near = 1.0 - smoothstep(60.0, 140.0, dist);
+        if (near <= 0.0) return color;
+        vec3 w = abs(normalize(vLeafN));
+        if (uBarkOn > 0.5) {
+          vec3 k = w * w;
+          k /= k.x + k.y + k.z;
+          // a tile of bark to 1.1 m of trunk (palm: 0.8 m, its leaf bases a hand high)
+          vec3 p = vLeafPos / (vShade > 1.5 ? 0.8 : 1.1);
+          vec3 t = texture2D(uBark, p.zy).rgb * k.x + texture2D(uBark, p.xz).rgb * k.y + texture2D(uBark, p.xy).rgb * k.z;
+          float shade = vShade > 1.5 ? t.b : vShade > 0.5 ? t.g : t.r;
+          return color * mix(1.0, 2.0 * shade, near);
+        }
+        float wx = w.x * w.x, wz = w.z * w.z;
+        vec2 grain = vec2(11.0, 1.4);
+        float a = barkNoise(vLeafPos.zy * grain) * 0.65 + barkNoise(vLeafPos.zy * grain * 2.7) * 0.35;
+        float b = barkNoise(vLeafPos.xy * grain) * 0.65 + barkNoise(vLeafPos.xy * grain * 2.7) * 0.35;
+        float ridge = (a * wx + b * wz) / (wx + wz + 1e-4);
+        float furrow = smoothstep(0.22, 0.5, ridge);
+        return color * mix(1.0, mix(0.5, 1.22, furrow) * (0.9 + 0.2 * ridge), near);
+      }
       void main() {
         vec3 n = normalize(vNormal);
         if (!gl_FrontFacing) n = -n;
@@ -556,7 +626,7 @@ export function floraLit(uniforms: SimpleLitUniforms) {
           // read on the shaded side too: a prop in a house's shadow is as dim as the ground there
           float sunSeen = sunShadow(vWorld, n);
           vec3 light = uAmbient * (0.69 + 0.25 * n.y) * shadeSky(sunSeen) + uSunColor * 0.68 * max(dot(n, uSun), 0.0) * sunSeen + headlight(vWorld, n);
-          color = vColor * light;
+          color = barky(vColor, distance(vWorld, uCameraPos)) * light;
         }
         float fog = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos))) * uTileFade;
         color = mix(color, pow(uFogColor, vec3(2.2)), fog);

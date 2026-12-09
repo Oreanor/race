@@ -2059,13 +2059,21 @@ test('bridge geometry blocks parapets and piers, and checks vehicle height under
   assert.equal(sweep(pier, 0, 1.8), true, 'the pier blocks even a short car');
 });
 
-test('close tree crowns use about twice the triangles in the existing instance batch', () => {
+test('close tree crowns are many small leaf sprays, in the existing instance batch', () => {
   const flora = createFloraModels(), floraClose = createCloseTreeModels(), floraFar = createFarFloraModels(flora);
   const index = FLORA_MODELS.indexOf('tree_round');
   const [normal, close, far] = [flora[index], floraClose[index], floraFar[index]];
   const leafTriangles = geometry => geometry.getAttribute('aPart').array.reduce((sum, part) => sum + part, 0) / 3;
-  assert.equal(leafTriangles(normal), 100);
-  assert.equal(leafTriangles(close), 210);
+  // five masses: a core each (20 faces, 42 close) and leaf sprays standing out of it (4 triangles each)
+  const sprays = geometry => (leafTriangles(geometry) - 5 * (geometry === close ? 42 : 20)) / 4;
+  assert.ok(sprays(normal) >= 20 && sprays(normal) <= 32, `${sprays(normal)} sprays down the street`);
+  assert.ok(sprays(close) >= 150 && sprays(close) <= 230, `${sprays(close)} sprays by the car`);
+  assert.ok(Number.isInteger(sprays(normal)) && Number.isInteger(sprays(close)));
+  // the far stand-in is one bare lump on a post
+  assert.equal(leafTriangles(far), 20);
+  // a knee-high bush is planted by the hundred: it must not cost what a tree does
+  const dry = flora[FLORA_MODELS.indexOf('bush_dry')];
+  assert.ok(dry.getAttribute('position').count / 3 <= 100, `a dry bush is ${dry.getAttribute('position').count / 3} triangles`);
   assert.ok(floraClose.every((model, i) => Boolean(model) === FLORA_MODELS[i].startsWith('tree_')));
   const renderer = Object.assign(Object.create(VegetationRenderer.prototype), { flora, floraClose, floraFar });
   const mesh = new THREE.InstancedMesh(normal.clone(), new THREE.MeshBasicMaterial(), 12);
@@ -4531,4 +4539,37 @@ test('the dinosaur\'s legs hold still in the air of its bounds and its running l
   assert.ok(frames > 200, `${frames} frames in the air`);
   // it shook back and forth on about every other frame, by up to 1.3 m
   assert.ok(shakes < frames * 0.02, `the feet shook ${shakes} times in ${frames} frames, by up to ${worst.toFixed(2)} m`);
+});
+
+test('sunk out in the open sea, the player comes back on the nearest land, not on the same spot of sea', () => {
+  const placed = [];
+  // land from 1.5 km east of the sea spot; no roads and no free spots anywhere near
+  const sea = [-9.05, 40.15];
+  const eastOf = (p) => (p[0] - sea[0]) * 111320 * Math.cos(40.15 * Math.PI / 180);
+  const game = {
+    vehicle: { position: [...sea], speed: 0, throttle: 0 },
+    altitude: 0, modelPitch: 0, modelRoll: 0,
+    city: { coords: [-8.42, 40.2] },
+    audio: { splash() {} }, combatLayer: null, say() {},
+    map: { waterLevelAt: (p) => eastOf(p) < 1500 ? 0 : null, groundAt: () => 0, features: () => [] },
+    water: { covers: (p) => eastOf(p) < 1500 },
+    spawn: { findFreeRoad: () => null, dryLand: () => null },
+    placeCarAt: (p) => placed.push(p),
+  };
+  const ground = new Ground(game);
+  ground.beginPlunge(0);
+  ground.plunge.at = -10000;
+  ground.tickPlunge(0);
+  assert.equal(placed.length, 1);
+  const east = eastOf(placed[0]);
+  assert.ok(east >= 1500 && east < 1600, `back ${east.toFixed(0)} m east, on the coast`);
+  // nothing dry anywhere near: the last land we had under us, else the city
+  placed.length = 0;
+  game.map.waterLevelAt = () => 0;
+  game.water.covers = () => true;
+  ground.plunge = null;
+  ground.beginPlunge(0);
+  ground.plunge.at = -10000;
+  ground.tickPlunge(0);
+  assert.deepEqual(placed[0], [-8.42, 40.2]);
 });

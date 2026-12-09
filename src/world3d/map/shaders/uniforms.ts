@@ -118,3 +118,23 @@ export function baseUniforms(fogColor: string): BaseUniforms {
   };
 }
 
+
+/** the facade shader's arrays, as they stand in its uniform block (see facadeArrays) */
+export const FACADE_ARRAYS = ['uShots', 'uFires', 'uSkinWall', 'uSkinRoof', 'uSkinColors', 'uSkinOpt'] as const;
+const facadeGroups = new WeakMap<BaseUniforms, THREE.UniformsGroup>();
+/**
+ * The facade shader's arrays (bullet hits, fires, the skins' palettes) as one uniform block.
+ * As plain uniforms all 265 vectors were sent again for every tile drawn (each tile sets its
+ * own fade, which re-sends the whole material); a block is sent once a frame, and only the
+ * vectors that changed. One Uniform a vector, the same vectors the map writes into.
+ */
+export function facadeArrays(u: BaseUniforms) {
+  let group = facadeGroups.get(u);
+  if (!group) {
+    group = new THREE.UniformsGroup();
+    group.setName('FacadeArrays');
+    for (const name of FACADE_ARRAYS) group.add((u[name].value as (THREE.Vector3 | THREE.Vector4)[]).map((v) => new THREE.Uniform(v)));
+    facadeGroups.set(u, group);
+  }
+  return group;
+}

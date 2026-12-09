@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Position } from '@/game/VehicleController';
 
 const EARTH = 6378137;
@@ -27,21 +28,34 @@ export function smokeTexture() {
   return texture;
 }
 
-export function puffMesh(texture: THREE.Texture) {
+/**
+ * All the smoke and dust puffs as one instanced mesh: each puff is three crossed cards (flat,
+ * upright, across) with its own place, size and fade. A mesh and a material per puff was over
+ * a hundred draw calls a frame behind a car on a dirt road.
+ */
+export function puffField(texture: THREE.Texture, count: number) {
+  const quad = new THREE.PlaneGeometry(1, 1);
+  const geometry = mergeGeometries([quad.clone().rotateX(-Math.PI / 2), quad.clone(), quad.clone().rotateY(Math.PI / 2)])!;
+  quad.dispose();
+  const fade = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
+  fade.setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('aFade', fade);
   // depthTest on: under an overpass the deck must occlude the plume (depthWrite
   // stays off so soft puffs don't punch holes in later transparent geometry)
-  const material = new THREE.MeshBasicMaterial({ map: texture, color: '#8b887f', transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide, opacity: 0 });
-  const flat = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
-  flat.rotation.x = -Math.PI / 2;
-  const upright = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
-  const cross = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
-  cross.rotation.y = Math.PI / 2;
-  const group = new THREE.Group();
-  for (const mesh of [flat, upright, cross]) {
-    mesh.frustumCulled = false;
-    mesh.renderOrder = 3;
-    group.add(mesh);
-  }
-  group.visible = false;
-  return group;
+  const material = new THREE.MeshBasicMaterial({ map: texture, color: '#8b887f', transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide });
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aFade;\nvarying float vFade;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = aFade;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vFade;')
+      .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a *= vFade;');
+  };
+  material.customProgramCacheKey = () => 'puff-field';
+  const mesh = new THREE.InstancedMesh(geometry, material, count);
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 3;
+  mesh.count = 0;
+  return { mesh, fade };
 }

@@ -357,14 +357,15 @@ export class BuildingCollisions {
   private hits(from: Point, to: Point, heading: number, scale: number, altitude: WallClearance) {
     const count = this.samples(from, to);
     const startDepth = this.depth(from, heading, scale, altitude);
-    for (let step = 0; step <= count; step++) {
-      const t = step / count;
-      const center: Point = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
-      const depth = this.depth(center, heading, scale, altitude);
+    // step 0 is `from` and the last step is `to`: neither is measured twice
+    let depth = startDepth;
+    for (let step = 1; step <= count; step++) {
+      const center: Point = step === count ? to : [from[0] + (to[0] - from[0]) * step / count, from[1] + (to[1] - from[1]) * step / count];
+      depth = this.depth(center, heading, scale, altitude);
       if (startDepth === 0 && depth > 0) return true;
       if (startDepth > 0 && depth > startDepth + 1e-4) return true;
     }
-    return startDepth > 0 && this.depth(to, heading, scale, altitude) >= startDepth - 1e-4;
+    return startDepth > 0 && depth >= startDepth - 1e-4;
   }
 
   private deepens(from: Point, to: Point, heading: number, scale: number, altitude: WallClearance) {
@@ -382,7 +383,7 @@ export class BuildingCollisions {
     let deepest = 0;
     const radius = typeof altitude === 'number' || altitude.width == null ? 1.2 * scale : altitude.width / 2;
     const reach = typeof altitude === 'number' || altitude.length == null ? 1.1 * scale : Math.max(0, altitude.length / 2 - radius);
-    for (const shift of [-1, 0, 1]) {
+    for (let shift = -1; shift <= 1; shift++) {
       const scaledShift = shift * reach;
       const point: Point = [center[0] + Math.sin(heading) * scaledShift, center[1] + Math.cos(heading) * scaledShift];
       for (const polygon of this.near(point, radius)) {
@@ -399,7 +400,7 @@ export class BuildingCollisions {
     const radius = typeof altitude === 'number' || altitude.width == null ? 1.2 * scale : altitude.width / 2;
     const reach = typeof altitude === 'number' || altitude.length == null ? 1.1 * scale : Math.max(0, altitude.length / 2 - radius);
     let best: { point: Point; polygon: CollisionPolygon; depth: number } | null = null;
-    for (const shift of [-1, 0, 1]) {
+    for (let shift = -1; shift <= 1; shift++) {
       const scaledShift = shift * reach;
       const point: Point = [center[0] + Math.sin(heading) * scaledShift, center[1] + Math.cos(heading) * scaledShift];
       for (const polygon of this.near(point, radius)) {

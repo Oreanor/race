@@ -9,8 +9,10 @@ import { planParkFences, planVegetation, type VegetationInput } from '../../game
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import { latFromMercator, lngFromMercator, mercatorX, mercatorY } from '../mercator.ts';
 import { planStreets } from './streetscape.ts';
+import { MONUMENTS, PLINTH_TONES, STATUE_TONES, monumentAt, monumentBaseTop, monumentHeight, monumentTones } from './monuments.ts';
 import type { Furniture } from './furniture.ts';
 import { RAIL_MAST_HEIGHT, RAIL_MAST_KIND, type RailMast } from './roadStyle.ts';
+import { FENCE_BAY, FENCE_HALF_BELOW, FENCE_PARTS, fenceStyle } from './fenceStyle.ts';
 import { FLORA_MODELS, MODEL_HEIGHT, PRESETS, VARIANTS, pickMix, selectPreset, type FloraModel } from './flora.ts';
 
 export type InstanceSet = {
@@ -32,16 +34,14 @@ export type VegetationData = {
   flora: InstanceSet[];
   /** climate preset the tile was planted with */
   preset: string;
-  posts: InstanceSet;
-  rails: InstanceSet;
+  /** fences round the woods: posts and panels, one set per shape in FENCE_PARTS order (painted per instance) */
+  fence: InstanceSet[];
   /** street lamps (model in meters, arm along +X) */
   lamps: InstanceSet;
   railMasts: InstanceSet;
-  /** statues on pedestals: the stone (square or long) and the bronze (a figure or a rider) */
-  plinths: InstanceSet;
-  plinthsLong: InstanceSet;
-  figures: InstanceSet;
-  riders: InstanceSet;
+  /** statues, one set per model (MONUMENTS): the stone bases, and the bronzes standing on them */
+  statueBases: InstanceSet[];
+  statues: InstanceSet[];
   /** fountains: the stone basin and column, the water */
   fountains: InstanceSet;
   fountainWater: InstanceSet;
@@ -68,7 +68,7 @@ export type VegetationData = {
    * Things gunfire or a car can knock over, FELL_STRIDE floats each: kind
    * (0 tree, 1 lamp, 2 shelter, 3 figure, 4 rider, 5 bollard, 6 bin, 7 dumpster,
    * 8 fence bay, 9 railway mast), x, z (tile-local mercator), ground, top (m above ground),
-   * instance (first rail / prop slot), flora shape / glass / 2nd rail (−1 none),
+   * instance (prop slot), flora shape / glass / fence panel shape (FENCE_PARTS index; −1 none),
    * solid index into `solids` (−1 if none).
    */
   fell: Float32Array;
@@ -86,9 +86,7 @@ export const SOLID_STRIDE = 7;
 /** floats per shelter glass entry (see VegetationData.glass) */
 export const GLASS_STRIDE = 4;
 
-/** where the bronze stands on a monument's pedestal (m above the ground) */
-export const MONUMENT_PLINTH_TOP = 2.7;
-export const MONUMENT_PLINTH_LONG_TOP = 2.4;
+
 
 /** radius of a lamp's pool of light on the street (m) */
 const LAMP_POOL = 11;
@@ -128,8 +126,6 @@ export function lampRegion(hx: number, hz: number, span: number, metersScale: nu
 
 export const FELL_STRIDE = 8;
 
-const FENCE_POST_H = 1.28;
-const POST_STEP = 2.15;
 /** species come in patches this big (m), not salt and pepper */
 const PATCH = 70;
 
@@ -163,7 +159,7 @@ class Instances {
    * A whole tree: yaw, a small lean, scale in meters (w across, h up), placed
    * at (x, z) tile-local. toMerc turns the horizontal meters into mercator.
    */
-  tree(x: number, z: number, yaw: number, leanX: number, leanZ: number, w: number, h: number, toMerc: number, ground: number) {
+  tree(x: number, z: number, yaw: number, leanX: number, leanZ: number, w: number, h: number, toMerc: number, ground: number, long = w) {
     const cy = Math.cos(yaw), sy = Math.sin(yaw), cx = Math.cos(leanX), sx = Math.sin(leanX), cz = Math.cos(leanZ), sz = Math.sin(leanZ);
     // R = Ry · Rx · Rz, row-major
     const r = [
@@ -171,7 +167,7 @@ class Instances {
       [cx * sz, cx * cz, -sx],
       [-sy * cz + cy * sx * sz, sy * sz + cy * sx * cz, cy * cx],
     ];
-    const rowScale = [toMerc, 1, toMerc], colScale = [w, h, w];
+    const rowScale = [toMerc, 1, toMerc], colScale = [long, h, w];
     for (let col = 0; col < 3; col++) {
       for (let row = 0; row < 3; row++) this.matrices.push(rowScale[row] * r[row][col] * colScale[col]);
       this.matrices.push(0);
@@ -239,7 +235,7 @@ export function buildVegetation(
    * Plant one specimen of a species. `w`/`h` stretch it, `s` is its size; `shape`
    * puts the species' colours on another base shape (a hedge of boxwood).
    */
-  const plant = (id: string, x: number, z: number, yaw: number, s: number, seed: number, w = 1, h = 1, shape?: FloraModel) => {
+  const plant = (id: string, x: number, z: number, yaw: number, s: number, seed: number, w = 1, h = 1, shape?: FloraModel, long?: number) => {
     const variant = VARIANTS[id];
     if (!variant) return;
     const m = FLORA_MODELS.indexOf(shape ?? variant.model);
@@ -248,7 +244,7 @@ export function buildVegetation(
     const r1 = hash(Math.round(x * 97), Math.round(z * 97), 5), r2 = hash(Math.round(x * 89), Math.round(z * 89), 9);
     // a hedge stands straight: tilted sections would break the line
     const lean = shape === 'hedge' ? 0 : (5 * Math.PI / 180) * (variant.model.startsWith('tree') ? 1 : 0.4);
-    set.tree(x, z, yaw, (r1 - 0.5) * 2 * lean, (r2 - 0.5) * 2 * lean, variant.w * s * w, variant.h * s * h, toMerc, ground);
+    set.tree(x, z, yaw, (r1 - 0.5) * 2 * lean, (r2 - 0.5) * 2 * lean, variant.w * s * w, variant.h * s * h, toMerc, ground, long);
     // each specimen its own shade of the species' colour
     const light = 1 + (seed - 0.5) * 0.24, warm = (r1 - 0.5) * 0.08;
     const leaf = linear(variant.leaf);
@@ -279,8 +275,9 @@ export function buildVegetation(
   const slot = { plane: 0, jacaranda: 1, pine: 2, cypress: 3 } as const;
   for (const p of streets.plants) {
     if (p.species === 'hedge') {
-      // one clipped section 7.2 m long, overlapping the next: reads as a continuous hedge
-      if (preset.hedge) plant(preset.hedge, p.x, p.z, p.yaw, 1, 0.5, 1, 1, 'hedge');
+      // one section of bushes 7.2 m long, overlapping the next (fitted to its run: `len`);
+      // each a shade of its own, as trees are
+      if (preset.hedge) plant(preset.hedge, p.x, p.z, p.yaw, 1, hash(Math.round(p.x * 31), Math.round(p.z * 31), 7), 1, 1, 'hedge', p.len ?? 1);
       continue;
     }
     if (!preset.street.length) continue;
@@ -300,30 +297,41 @@ export function buildVegetation(
   }
 
   // Park fences: edges are in meters around the tile centre (x east, z south).
-  // Each bay (two rails between posts) is a fell kind=8 so a car or shot can break just that section.
-  const posts = new Instances();
-  const rails = new Instances();
+  // One kind of fence round a wood (tiles/fenceStyle), in one paint; its panels face out of the wood.
+  // Each bay (the panel between two posts) is a fell kind=8 so a car or shot can break just that section.
+  const fence = FENCE_PARTS.map(() => new Instances());
+  const posted = new Set<number>();
   for (const edge of drain(planParkFences(input))) {
     const ax = span / 2 + edge.ax * toMerc, az = span / 2 + edge.az * toMerc;
     const bx = span / 2 + edge.bx * toMerc, bz = span / 2 + edge.bz * toMerc;
     if (!inside((ax + bx) / 2, (az + bz) / 2)) continue;
     const lengthM = Math.hypot(edge.bx - edge.ax, edge.bz - edge.az);
     if (lengthM < 0.5) continue;
+    const style = fenceStyle(edge.seed);
+    const paint = linear(style.paints[Math.floor(hash(Math.floor(edge.seed * 1e6), 7, 31) * style.paints.length)]);
+    const postPaint = style.postPaint ? linear(style.postPaint) : paint;
+    const posts = fence[FENCE_PARTS.indexOf(style.post)];
     const yaw = Math.atan2(edge.bx - edge.ax, edge.bz - edge.az) - Math.PI / 2;
-    const count = Math.max(1, Math.ceil(lengthM / POST_STEP));
+    const count = Math.max(1, Math.ceil(lengthM / FENCE_BAY));
+    const bayM = lengthM / count;
+    const part = FENCE_PARTS.indexOf(bayM < FENCE_HALF_BELOW ? style.half : style.panel);
+    const panels = fence[part];
     let px = ax, pz = az, pg = groundAt(ax, az);
     for (let i = 0; i <= count; i++) {
       const t = i / count;
       const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
       const g = groundAt(x, z);
-      posts.push(x, FENCE_POST_H * 0.5, z, yaw, toMerc, FENCE_POST_H, toMerc, g);
+      // one post where two runs meet (a corner of the wood), not one of each
+      const spot = Math.round(x * metersScale * 4) * 65536 + Math.round(z * metersScale * 4);
+      if (!posted.has(spot)) {
+        posted.add(spot);
+        posts.push(x, 0, z, yaw, toMerc, 1, toMerc, g, postPaint);
+      }
       if (i > 0) {
-        const railM = lengthM / count;
         const midX = (px + x) / 2, midZ = (pz + z) / 2;
-        const rail0 = rails.count;
-        for (const lift of [0.38, 0.82]) rails.push(midX, lift, midZ, yaw, railM * toMerc, 1, toMerc, (pg + g) / 2);
-        // one knockable bay: both rails; posts stay (shared with neighbours)
-        fell.push(8, midX, midZ, (pg + g) / 2, FENCE_POST_H, rail0, rail0 + 1, -1);
+        panels.push(midX, 0, midZ, yaw, bayM * toMerc, 1, toMerc, (pg + g) / 2, paint);
+        // one knockable bay: its panel; posts stay (shared with neighbours)
+        fell.push(8, midX, midZ, (pg + g) / 2, style.top, panels.count - 1, part, -1);
       }
       px = x; pz = z; pg = g;
     }
@@ -335,7 +343,7 @@ export function buildVegetation(
   const lampLight = new Uint8Array(LAMP_MAP * LAMP_MAP);
   bakeLampLight(heads, span, metersScale, lampLight);
   // ---- street furniture: statues, fountains, bus shelters, goals -------------------
-  const plinths = new Instances(), plinthsLong = new Instances(), figures = new Instances(), riders = new Instances();
+  const statueBases = MONUMENTS.map(() => new Instances()), statues = MONUMENTS.map(() => new Instances());
   const fountains = new Instances(), fountainWater = new Instances();
   const shelters = new Instances(), shelterGlass = new Instances(), goals = new Instances();
   const solids: number[] = [];
@@ -344,18 +352,17 @@ export function buildVegetation(
     set.push(spot.x, y, spot.z, spot.yaw, toMerc * scale, scale, toMerc * scale, ground);
   for (const spot of furniture.monuments) {
     const ground = groundAt(spot.x, spot.z);
-    // about one in three on horseback — bronze can fall; the stone stays solid
-    if (spot.seed % 3 === 0) {
-      at(plinthsLong, spot, 0, ground); at(riders, spot, MONUMENT_PLINTH_LONG_TOP, ground);
-      const solid = solids.length / SOLID_STRIDE;
-      solids.push(spot.x, spot.z, ground, 1.25, 2.1, spot.yaw, MONUMENT_PLINTH_LONG_TOP);
-      fell.push(4, spot.x, spot.z, ground, 3.2 + MONUMENT_PLINTH_LONG_TOP, riders.count - 1, -1, solid);
-    } else {
-      at(plinths, spot, 0, ground); at(figures, spot, MONUMENT_PLINTH_TOP, ground);
-      const solid = solids.length / SOLID_STRIDE;
-      solids.push(spot.x, spot.z, ground, 1.1, 1.1, spot.yaw, MONUMENT_PLINTH_TOP);
-      fell.push(3, spot.x, spot.z, ground, 2.8 + MONUMENT_PLINTH_TOP, figures.count - 1, -1, solid);
-    }
+    // one of the sculpted statues, the same one each time for this spot — the bronze can
+    // fall; the stone base stays solid. fell: kind 4 on horseback (only tips), 3 the others;
+    // field 6 is which model
+    const model = monumentAt(spot.seed), m = MONUMENTS[model], top = monumentBaseTop(m);
+    // every monument its own stone and metal (or marble)
+    const [metal, stone] = monumentTones(spot.seed);
+    statueBases[model].push(spot.x, 0, spot.z, spot.yaw, toMerc, 1, toMerc, ground, linear(PLINTH_TONES[stone]));
+    statues[model].push(spot.x, top, spot.z, spot.yaw, toMerc, 1, toMerc, ground, linear(STATUE_TONES[metal]));
+    const solid = solids.length / SOLID_STRIDE;
+    solids.push(spot.x, spot.z, ground, m.half[0], m.half[1], spot.yaw, top);
+    fell.push(m.rider ? 4 : 3, spot.x, spot.z, ground, monumentHeight(m), statues[model].count - 1, model, solid);
   }
   for (const spot of furniture.fountains) {
     const ground = groundAt(spot.x, spot.z);
@@ -412,8 +419,8 @@ export function buildVegetation(
     }
   }
   return {
-    flora: flora.map((f) => f.done(true)), preset: presetId, posts: posts.done(), rails: rails.done(), lamps: lamps.done(), railMasts: railMasts.done(),
-    plinths: plinths.done(), plinthsLong: plinthsLong.done(), figures: figures.done(), riders: riders.done(),
+    flora: flora.map((f) => f.done(true)), preset: presetId, fence: fence.map((f) => f.done(true)), lamps: lamps.done(), railMasts: railMasts.done(),
+    statueBases: statueBases.map((s) => s.done(true)), statues: statues.map((s) => s.done(true)),
     fountains: fountains.done(), fountainWater: fountainWater.done(), shelters: shelters.done(), shelterGlass: shelterGlass.done(), goals: goals.done(),
     bins: bins.done(), dumpsters: dumpsters.done(), bollards: bollards.done(),
     solids: new Float32Array(solids),
@@ -424,7 +431,7 @@ export function buildVegetation(
 
 export function vegetationTransferables(v: VegetationData): ArrayBuffer[] {
   const out: ArrayBuffer[] = [];
-  for (const set of [...v.flora, v.posts, v.rails, v.lamps, v.railMasts, v.plinths, v.plinthsLong, v.figures, v.riders, v.fountains, v.fountainWater, v.shelters, v.shelterGlass, v.goals, v.bins, v.dumpsters, v.bollards]) {
+  for (const set of [...v.flora, ...v.fence, v.lamps, v.railMasts, ...v.statueBases, ...v.statues, v.fountains, v.fountainWater, v.shelters, v.shelterGlass, v.goals, v.bins, v.dumpsters, v.bollards]) {
     out.push(set.matrices.buffer as ArrayBuffer, set.ground.buffer as ArrayBuffer);
     for (const extra of [set.colors, set.bark, set.traits]) if (extra) out.push(extra.buffer as ArrayBuffer);
   }

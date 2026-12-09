@@ -16,7 +16,9 @@ export default function FuelGauge({ subscribe }: { subscribe: (fn: ((fuel: FuelH
     return () => subscribe(null);
   }, [subscribe]);
   if (!fuel) return null;
-  const rpm = Math.max(0, Math.min(1, fuel.rpm));
+  // planes, walkers, beasts and tanks: speed and fuel only, no tachometer
+  const tacho = fuel.rpm != null;
+  const rpm = Math.max(0, Math.min(1, fuel.rpm ?? 0));
   const angle = -90 + rpm * 180;
   const redline = rpm > 0.85;
   const rpmRead = Math.round(rpm * 8000);
@@ -25,8 +27,8 @@ export default function FuelGauge({ subscribe }: { subscribe: (fn: ((fuel: FuelH
   const station = fuel.station == null ? null : formatDistance(fuel.station);
   const low = fill < 0.15;
   return (
-    <div className={`fuel-gauge${redline ? ' is-redline' : ''}${low ? ' is-low' : ''}${fuel.refuelling ? ' is-refuelling' : ''}`}>
-      <div className="gauge-col">
+    <div className={`fuel-gauge${tacho && redline ? ' is-redline' : ''}${low ? ' is-low' : ''}${fuel.refuelling ? ' is-refuelling' : ''}`}>
+      {tacho && <div className="gauge-col">
       <svg viewBox="0 0 120 70" width="120" height="70" role="meter" aria-label={t('rpm.label')} aria-valuemin={0} aria-valuemax={8000} aria-valuenow={rpmRead}>
         <path d="M14 62 A46 46 0 0 1 106 62" className="fuel-arc" />
         <path d="M98.4 37.2 A46 46 0 0 1 106 62" className="fuel-arc-low" />
@@ -44,7 +46,7 @@ export default function FuelGauge({ subscribe }: { subscribe: (fn: ((fuel: FuelH
         <circle cx="60" cy="62" r="4.5" className="fuel-hub" />
       </svg>
       <span className="gauge-caption">{Math.round(rpmRead / 100) * 100} {t('rpm.unit')}</span>
-      </div>
+      </div>}
       <div className="gauge-col">
       {/* Fuel tank: same dial as the tachometer, E on the left, red zone near empty. */}
       <svg viewBox="0 0 120 70" width="120" height="70" className="tank-gauge" role="meter" aria-label={t('unit.l')} aria-valuemin={0} aria-valuemax={Math.round(fuel.tank)} aria-valuenow={Math.ceil(fuel.level)}>

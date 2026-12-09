@@ -1,17 +1,26 @@
 'use client';
-import { Fragment } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { BenchResult, PerfSnapshot } from '@/world3d/perf/PerfMonitor';
 
 const fmt = (n: number, digits = 1) => (n < 0 ? '—' : n.toFixed(digits));
 const big = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)} M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} k` : String(n));
 
-export default function PerfOverlay({ mode, perf, bench, extra, onBench }: {
+/**
+ * The figures come through `subscribe` (twice a second) and are kept here: held by the game's
+ * own component they re-rendered the whole interface each time, a freeze the panel then measured.
+ */
+export default function PerfOverlay({ mode, subscribe, bench, extra, onBench }: {
   mode: string;
-  perf: PerfSnapshot | null;
+  subscribe: (fn: ((perf: PerfSnapshot | null) => void) | null) => void;
   bench: BenchResult | null;
   extra?: [string, string][];
   onBench?: () => void;
 }) {
+  const [perf, setPerf] = useState<PerfSnapshot | null>(null);
+  useEffect(() => {
+    subscribe(setPerf);
+    return () => subscribe(null);
+  }, [subscribe]);
   return (
     <aside className="perf-overlay" aria-label="Производительность">
       <div className="perf-title">{mode}</div>

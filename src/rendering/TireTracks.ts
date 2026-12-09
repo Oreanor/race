@@ -13,6 +13,8 @@ export class TireTracks {
   private direction: {x:number;y:number}|null=null;
   private stroke=0;
   private lastScale=1;
+  /** the pose the marks were last laid out for: a standing car uploads nothing */
+  private pose=[NaN,NaN,NaN,NaN,NaN];
   // as dark on the road as when it was blended on the sRGB canvas (see darkDecal)
   private material=darkDecal(new THREE.MeshBasicMaterial({color:'#302e2a',vertexColors:true,transparent:true,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-6,polygonOffsetUnits:-12}));
   private meshes=[0,1].map(()=>{
@@ -30,6 +32,9 @@ export class TireTracks {
       this.last = this.direction = null;
       if (!this.samples.some(list => list.length)) return;
     }
+    const pose=this.pose;
+    if(pose[0]===here[0]&&pose[1]===here[1]&&pose[2]===heading&&pose[3]===carAltitude&&pose[4]===scale)return;
+    pose[0]=here[0];pose[1]=here[1];pose[2]=heading;pose[3]=carAltitude;pose[4]=scale;
     const step=this.last?local(this.last,here):null;
     const distance=step?Math.hypot(step.x,step.y):0;
     if(record && (!this.last || distance>6*scale || scale!==this.lastScale)) {this.stroke++;this.last=[...here];this.direction=null;this.lastScale=scale;}
@@ -51,6 +56,8 @@ export class TireTracks {
       const list=this.samples[wheel];
       while(list.length&&Math.hypot(...Object.values(local(here,list[0].position)))>LENGTH*scale)list.shift();
       const mesh=this.meshes[wheel],geo=mesh.geometry,positions=geo.getAttribute('position') as THREE.BufferAttribute,colors=geo.getAttribute('color') as THREE.BufferAttribute,index=geo.index!;
+      // no marks: nothing to write or upload
+      if(!list.length){if(geo.drawRange.count)geo.setDrawRange(0,0);continue;}
       let count=0;
       for(let start=0;start<list.length;){
         let end=start+1;while(end<list.length&&list[end].stroke===list[start].stroke)end++;

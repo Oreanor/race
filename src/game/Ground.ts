@@ -9,7 +9,7 @@ import type { WallClearance } from './BuildingCollisions.ts';
 import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, giantOf, trackedOf } from './mech/MechSpec.ts';
 
 /** What this part reads and drives in the game. */
-export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
+export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'city' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
 
 /**
  * Our car against the ground: the wheels planted on the terrain (height, pitch, roll), flying
@@ -148,6 +148,36 @@ export class Ground {
 
   /** fell in the river: splash → sink → respawn on the nearest shore road */
   plunge: { at: number; waterAlt: number } | null = null;
+  /** the last dry land under us (driving or flying over it): out at sea, where we come back up */
+  lastDry: Position | null = null;
+  private dryAt = 0;
+
+  /**
+   * The nearest dry land in the loaded tiles, rings out every 60 m up to 3 km (no water, no
+   * houses checked: the caller looks for a road or a free spot there). A ring search of every
+   * 15 m out to 800 m took over a second at sea and found nothing.
+   */
+  coastNear(origin: Position, maxDistance = 3000): Position | null {
+    const map = this.game.map;
+    const cos = Math.max(0.05, Math.cos(origin[1] * Math.PI / 180));
+    for (let r = 60; r <= maxDistance; r += 60) {
+      const count = Math.max(8, Math.round(r * Math.PI * 2 / 60));
+      for (let k = 0; k < count; k++) {
+        const a = k / count * Math.PI * 2;
+        const p: Position = [origin[0] + Math.sin(a) * r / (METERS_PER_DEGREE * cos), origin[1] + Math.cos(a) * r / METERS_PER_DEGREE];
+        if (map.waterLevelAt(p) == null && map.groundAt(p) != null) return p;
+      }
+    }
+    return null;
+  }
+
+  /** Every half second: if there is dry land under us, remember it (see tickPlunge). */
+  noteDry(now: number) {
+    if (this.plunge || now - this.dryAt < 500) return;
+    this.dryAt = now;
+    const at = this.game.vehicle.position;
+    if (this.game.map.groundAt(at) != null && this.game.map.waterLevelAt(at) == null && !this.game.water.covers(at, true)) this.lastDry = [...at];
+  }
 
   /**
    * Downward jets (`lift` 0…1) grant lift while the boost lasts.
@@ -410,11 +440,14 @@ export class Ground {
     if (age < 1700) return true;
     // wide rivers: search farther than a normal wreck drop
     // no road near (a canyon floor): the nearest dry ground — never back into the water, or we sink again and again
-    const start = this.game.spawn.findFreeRoad(this.game.vehicle.position, 280)
-      ?? this.game.spawn.dryLand(this.game.vehicle.position)
-      ?? roadStart(this.game.map, this.game.vehicle.position, () => false, 800);
-    if (start) this.game.placeCarAt(start.position);
-    else this.game.placeCarAt(this.game.vehicle.position);
+    // out in the open sea none of these is near: back where we last had land under us (the
+    // spawn if we never had), not on the same spot of sea to sink again and again
+    const here = this.game.vehicle.position;
+    const coast = this.coastNear(here);
+    const start = this.game.spawn.findFreeRoad(here, 280)
+      ?? (coast && (this.game.spawn.findFreeRoad(coast, 280) ?? this.game.spawn.dryLand(coast, 120) ?? { position: coast }))
+      ?? roadStart(this.game.map, here, () => false, 800);
+    this.game.placeCarAt(start?.position ?? this.lastDry ?? this.game.city.coords);
     this.game.modelPitch = 0;
     this.game.modelRoll = 0;
     return false;

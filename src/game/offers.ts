@@ -8,7 +8,8 @@ import type { SkinId } from '@/world3d/buildings/skins';
 export type FuelHud = {
   level: number;
   tank: number;
-  rpm: number;
+  /** engine revs 0..1; null for anything but a car (planes, walkers, beasts, tanks): no tachometer */
+  rpm: number | null;
   refuelling: boolean;
   station: number | null;
   money: number;

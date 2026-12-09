@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { driveTerrainHeight, planBridges } from '../src/world3d/tiles/worldTile.ts';
-import { planRoadNetwork, ROAD_GRADE, ROAD_CLEARANCE, type RoadWay } from '../src/world3d/tiles/roadNetwork.ts';
+import { planRoadNetwork, ROAD_GRADE, ROAD_GRADE_MAX, ROAD_CLEARANCE, ROAD_CLEARANCE_MIN, ROAD_CREST_GIVE, type RoadWay } from '../src/world3d/tiles/roadNetwork.ts';
 import { buildRoadSurface, deckSections, deckSideOpening, surfaceHeight } from '../src/world3d/tiles/roadSurface.ts';
 
 type Way = { lines: { x: number; y: number }[][]; bridge: boolean; level: number; foot: boolean };
@@ -150,7 +150,8 @@ test('OSM layer wins over a feature index when bridges cross', () => {
     [99, line([[0, 100], [200, 100]], { level: 1 })],
     [1, line([[100, 0], [100, 200]], { level: 3 })],
   ]), 200, 200, flat);
-  assert.ok(midHeight(plan, 1) - midHeight(plan, 99) >= ROAD_CLEARANCE - 1e-6);
+  // the crest over the crossing is rounded, and gives a little of the clearance to that
+  assert.ok(midHeight(plan, 1) - midHeight(plan, 99) >= ROAD_CLEARANCE - ROAD_CREST_GIVE - 1e-6);
 });
 
 test('a layer tag change along a continuous viaduct does not create a step', () => {
@@ -175,7 +176,7 @@ test('surface queries interpolate the rendered triangles and select each storey'
   assert.equal(surfaceHeight(surface, 10, 10.2), null, 'no imaginary widened pavement');
 });
 
-test('a crossing too close to a shared junction keeps a driveable approach', () => {
+test('a crossing too close to a shared junction is built level, with a driveable approach', () => {
   const plan = planRoadNetwork(new Map([
     [1, line([[0, 50], [100, 50]])],
     [2, line([[100, 50], [98.4, 49.8], [98.4, 62]], { bridge: false, level: 0 })],
@@ -185,14 +186,116 @@ test('a crossing too close to a shared junction keeps a driveable approach', () 
   for (const deck of [upper, ...groundRoad.decks]) {
     for (let i = 1; i < deck.h.length; i++) {
       const grade = Math.abs(deck.h[i] - deck.h[i - 1]) / (deck.s[i] - deck.s[i - 1]);
-      assert.ok(grade <= ROAD_GRADE + 1e-6, `approach grade rose to ${grade}`);
+      assert.ok(grade <= ROAD_GRADE_MAX + 1e-6, `approach grade rose to ${grade}`);
     }
   }
   assert.equal(groundRoad.decks.length, 0, 'the lower road stays on the ground');
   assert.ok(Math.abs(upper.h.at(-1)! - 10) < 0.15, 'the deck returns to ground level at the junction');
   const crossing = upper.pts.findIndex(([x, z]) => Math.abs(x - 98.4) < 1e-6 && Math.abs(z - 50) < 1e-6);
   const clearance = upper.h[crossing] - 10;
-  assert.ok(clearance > 0.2 && clearance < 0.3, `the short approach can provide only ${clearance} m of clearance`);
+  // 1.6 m from the junction no storey fits: one plane, not a slab a hand above the road under it
+  assert.ok(Math.abs(clearance) < 0.05, `a crossing that cannot be cleared is level, got ${clearance} m`);
+});
+
+test('a crossing a short way from a junction gets a steeper approach before its clearance is cut', () => {
+  // the ground road leaves the bridge's end and comes back under it 25 m on: a 50 m loop
+  const plan = planRoadNetwork(new Map([
+    [1, line([[0, 50], [100, 50]])],
+    [2, line([[100, 50], [100, 62], [75, 62], [75, 40]], { bridge: false, level: 0 })],
+  ]), 200, 200, { ...flat, groundAt: flat.driveAt });
+  const upper = plan.get(1)!.decks[0];
+  const crossing = upper.pts.findIndex(([x, z]) => Math.abs(x - 75) < 1e-6 && Math.abs(z - 50) < 1e-6);
+  assert.ok(crossing > 0, 'the crossing is a station of the bridge');
+  const clearance = upper.h[crossing] - 10;
+  assert.ok(clearance >= ROAD_CLEARANCE_MIN - 1e-6 || Math.abs(clearance) < 0.05, `a clear storey or one plane, never between: ${clearance} m`);
+  for (const p of plan.values()) for (const d of p.decks) for (let i = 1; i < d.h.length; i++) {
+    assert.ok(Math.abs(d.h[i] - d.h[i - 1]) <= ROAD_GRADE_MAX * (d.s[i] - d.s[i - 1]) + 1e-6, 'no road steeper than the limit');
+  }
+});
+
+test('roads on the ground that cross without a shared vertex are one junction, at one height', () => {
+  // the side street's line crosses the approach where the approach has no vertex
+  const plan = planRoadNetwork(new Map([
+    [1, line([[100, 100], [200, 100]])],
+    [2, line([[0, 100], [100, 100]], { bridge: false, level: 0 })],
+    [3, line([[70, 60], [70, 140]], { bridge: false, level: 0 })],
+    [4, line([[150, 0], [150, 200]], { bridge: false, level: 0 })],
+  ]), 200, 200, { ...flat, groundAt: flat.driveAt });
+  const at = (id: number) => { for (const d of plan.get(id)!.decks) { const i = d.pts.findIndex(([x, z]) => Math.abs(x - 70) < 1e-6 && Math.abs(z - 100) < 1e-6); if (i >= 0) return d.h[i]; } return null; };
+  assert.ok(at(2)! > 10.5, 'the approach is off the ground where the street meets it');
+  assert.equal(at(3), at(2), 'the street meets it at its height');
+});
+
+test('the arms of a fork stay on one surface until their carriageways have parted', () => {
+  // the branch has to be a storey up 80 m after the fork, over a street that ends short of the main road
+  const plan = planRoadNetwork(new Map([
+    [1, line([[0, 100], [100, 100]])],
+    [2, line([[100, 100], [300, 100]])],
+    [3, line([[100, 100], [300, 130]])],
+    [4, line([[180, 200], [180, 108]], { bridge: false, level: 0 })],
+  ]), 300, 300, { ...flat, groundAt: flat.driveAt });
+  const main = plan.get(2)!.decks[0], branch = plan.get(3)!.decks[0];
+  const heightAt = (deck: typeof main, x: number) => {
+    const i = Math.max(1, deck.pts.findIndex(p => p[0] >= x));
+    const t = (x - deck.pts[i - 1][0]) / (deck.pts[i][0] - deck.pts[i - 1][0]);
+    return deck.h[i - 1] + (deck.h[i] - deck.h[i - 1]) * t;
+  };
+  assert.ok(heightAt(branch, 180) - 10 >= ROAD_CLEARANCE - ROAD_CREST_GIVE - 1e-6, 'the branch clears the street');
+  assert.ok(heightAt(branch, 132) - 10 > 1, 'and is already climbing inside the gore');
+  // 0.15 across per metre along: the two 4.2 m decks overlap for 56 m, by more than shoulders for 40
+  for (let x = 104; x <= 136; x += 4) {
+    const step = Math.abs(heightAt(main, x) - heightAt(branch, x));
+    assert.ok(step < 0.45, `${step.toFixed(2)} m between the arms ${x - 100} m after the fork`);
+  }
+  assert.ok(Math.abs(heightAt(main, 290) - 10) < 0.05, 'the main road is back on its own level further on');
+});
+
+test('an overpass rises and falls on vertical curves, not on grades that break', () => {
+  // over one street, and over two with a dip between them
+  for (const streets of [[200], [150, 250]]) {
+    const plan = planRoadNetwork(new Map<number, RoadWay>([
+      [1, line([[0, 100], [400, 100]])],
+      ...streets.map((x, n): [number, RoadWay] => [2 + n, line([[x, 0], [x, 200]], { bridge: false, level: 0 })]),
+    ]), 400, 400, { ...flat, groundAt: flat.driveAt });
+    const deck = plan.get(1)!.decks[0];
+    const grade = (i: number) => (deck.h[i] - deck.h[i - 1]) / (deck.s[i] - deck.s[i - 1]);
+    let sharpest = 0;
+    for (let i = 1; i < deck.h.length; i++) {
+      assert.ok(Math.abs(grade(i)) <= ROAD_GRADE_MAX + 1e-6, `grade ${grade(i)}`);
+      if (i > 1) sharpest = Math.max(sharpest, Math.abs(grade(i) - grade(i - 1)));
+    }
+    // solved, the grade turns by 16% at once over a street and at the bottom of a dip
+    assert.ok(sharpest <= 0.05, `the grade turns by ${(sharpest * 100).toFixed(1)}% at one station`);
+    for (const x of streets) {
+      const over = deck.h[deck.pts.findIndex(p => Math.abs(p[0] - x) < 1e-6)] - 10;
+      assert.ok(over >= ROAD_CLEARANCE - ROAD_CREST_GIVE - 1e-6 && over <= ROAD_CLEARANCE + 1e-6, `${over} m over the street at ${x}`);
+    }
+    assert.ok(Math.min(...deck.h) >= 10 - 1e-9, 'never under the ground');
+  }
+});
+
+test('a bridge running along over a lower road clears it all the way, not only at crossings', () => {
+  const plan = planRoadNetwork(new Map([
+    [1, line([[0, 100], [400, 100]], { level: 2 })],
+    [2, line([[0, 102], [400, 102]], { bridge: false, level: 0 })],
+  ]), 400, 400, { ...flat, groundAt: flat.driveAt });
+  const deck = plan.get(1)!.decks[0];
+  assert.ok(deck.h.every(h => h - 10 >= ROAD_CLEARANCE - 1e-6), `lowest ${Math.min(...deck.h) - 10} m over the road under it`);
+});
+
+test('decks side by side at different heights give up shoulder instead of running into each other', () => {
+  // two bridges 6 m apart; the second is held a few metres up by a road it crosses
+  const plan = planRoadNetwork(new Map([
+    [1, line([[0, 100], [200, 100]], { half: 4.2 })],
+    [2, line([[0, 106], [200, 106]], { half: 4.2 })],
+    [3, line([[100, 103], [100, 200]], { bridge: false, level: 0 })],
+  ]), 200, 200, { ...flat, groundAt: flat.driveAt });
+  const a = plan.get(1)!.decks[0], b = plan.get(2)!.decks[0];
+  // 60 m before the crossing the second bridge is part of the way up to it
+  const i = a.pts.findIndex(([x]) => x === 40), j = b.pts.findIndex(([x]) => x === 40);
+  assert.ok(b.h[j] - a.h[i] > 1 && b.h[j] - a.h[i] < 4, 'the second bridge stands part of a storey over the first here');
+  assert.ok(a.half![i] + b.half![j] <= 6 + 1e-6, `the two decks overlap: ${a.half![i]} + ${b.half![j]} m in 6 m`);
+  assert.equal(a.half![0], 4.2, 'full width where both lie at one height');
 });
 
 test('a short connected loop cannot make the height solver diverge', () => {

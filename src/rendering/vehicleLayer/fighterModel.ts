@@ -52,6 +52,38 @@ export function updateFighterJets(model: THREE.Object3D | undefined, thrust: num
   for (const jet of exhausts.get(model) ?? []) updateJetFlame(jet, thrust, 1.55);
 }
 
+/**
+ * The canopy: one smooth blown bubble over the stations [z, half width, top, sill]. A curve
+ * through the stations along the jet, a rounded arch across it, shared corners (one normal a
+ * vertex): no facets, the sky slides over it in one piece.
+ */
+function canopyBubble(stations: [number, number, number, number][]) {
+  const ALONG = 6, AROUND = 18;
+  const at = (i: number) => stations[Math.max(0, Math.min(stations.length - 1, i))];
+  const rings: [number, number, number, number][] = [];
+  for (let i = 0; i < stations.length - 1; i++) for (let k = 0; k < ALONG + (i === stations.length - 2 ? 1 : 0); k++) {
+    const t = k / ALONG, a = at(i - 1), b = at(i), c = at(i + 1), d = at(i + 2);
+    // Catmull-Rom through the stations
+    const ring = [0, 1, 2, 3].map((q) => 0.5 * (2 * b[q] + (c[q] - a[q]) * t + (2 * a[q] - 5 * b[q] + 4 * c[q] - d[q]) * t * t + (3 * b[q] - a[q] - 3 * c[q] + d[q]) * t * t * t));
+    rings.push([ring[0], Math.max(0.02, ring[1]), ring[2], Math.min(ring[3], ring[2] - 0.02)]);
+  }
+  const positions: number[] = [], index: number[] = [];
+  for (const [z, width, top, sill] of rings) for (let j = 0; j <= AROUND; j++) {
+    const angle = j / AROUND * Math.PI;
+    positions.push(Math.cos(angle) * width, sill + (top - sill) * Math.pow(Math.sin(angle), 0.82), z);
+  }
+  const row = AROUND + 1;
+  for (let i = 0; i < rings.length - 1; i++) for (let j = 0; j < AROUND; j++) {
+    const a = i * row + j, b = a + 1, c = a + row, d = c + 1;
+    index.push(a, c, b, b, c, d);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(index);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 export function buildFighter(color: string, accent?: string) {
   const root = new THREE.Group();
   const jets: JetFlame[] = [];
@@ -66,12 +98,24 @@ export function buildFighter(color: string, accent?: string) {
   const stencil = new THREE.MeshBasicMaterial({ color: '#c4cbd0', side: THREE.DoubleSide });
   const panels = new Map<THREE.Material, THREE.BufferGeometry[]>();
   const mesh = (verts: Point[], faces: number[][], material: THREE.Material) => {
-    const positions: number[] = [];
+    const positions: number[] = [], belly: number[] = [];
+    // every face wound to look out of its piece (away from the piece's middle): the outlines
+    // above are drawn either way round, and the paint tells the belly from the back by it
+    const mid = [0, 1, 2].map((k) => verts.reduce((sum, v) => sum + v[k], 0) / verts.length);
     for (const face of faces) for (let i = 1; i < face.length - 1; i++) {
-      positions.push(...verts[face[0]], ...verts[face[i]], ...verts[face[i + 1]]);
+      const a = verts[face[0]], b = verts[face[i]], c = verts[face[i + 1]];
+      const nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
+      const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+      const nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      const out = nx * ((a[0] + b[0] + c[0]) / 3 - mid[0]) + ny * ((a[1] + b[1] + c[1]) / 3 - mid[1]) + nz * ((a[2] + b[2] + c[2]) / 3 - mid[2]);
+      if (out < 0) positions.push(...a, ...c, ...b); else positions.push(...a, ...b, ...c);
+      // a face looking down (by more than 30 degrees: not the canted fins' flanks) is the underside: painted sky blue
+      const down = (out < 0 ? -ny : ny) / (Math.hypot(nx, ny, nz) || 1) < -0.5 ? 1 : 0;
+      belly.push(down, down, down);
     }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('aBelly', new THREE.Float32BufferAttribute(belly, 1));
     geometry.computeVertexNormals();
     const group = panels.get(material);
     if (group) group.push(geometry);
@@ -94,8 +138,8 @@ export function buildFighter(color: string, accent?: string) {
     [3, 1, 2.38, 1], [5.95, 0.43, 1.81, 1.23], [7.5, 0.045, 1.42, 1.37]], skin);
   hull([[0.3, 0.59, 2.47, 2.20], [1.05, 0.68, 2.66, 2.23], [2.4, 0.73, 2.62, 2.20],
     [3.4, 0.61, 2.56, 2.12], [4.84, 0.33, 2.25, 1.86]], trim);
-  hull([[0.65, 0.49, 2.60, 2.34], [1.25, 0.62, 2.89, 2.44], [2.3, 0.67, 3.07, 2.52],
-    [2.95, 0.64, 3.08, 2.49], [3.61, 0.54, 2.93, 2.39], [4.65, 0.29, 2.43, 2.22]], glass);
+  root.add(new THREE.Mesh(canopyBubble([[0.42, 0.2, 2.42, 2.3], [0.65, 0.49, 2.60, 2.34], [1.25, 0.62, 2.89, 2.44], [2.3, 0.67, 3.07, 2.52],
+    [2.95, 0.64, 3.08, 2.49], [3.61, 0.54, 2.93, 2.39], [4.65, 0.29, 2.43, 2.22], [4.95, 0.06, 2.27, 2.2]]), glass));
   hull([[-4.8, 0.46, 2.12, 1.65], [-2.7, 0.62, 2.47, 2.12], [-0.7, 0.61, 2.58, 2.26],
     [0.75, 0.49, 2.59, 2.31]], skin);
 

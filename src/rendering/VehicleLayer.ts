@@ -55,7 +55,7 @@ import {
   fallbackCar,
   loadCar,
 } from './vehicleLayer/carModel.ts';
-import { eastNorth, puffMesh, smokeTexture } from './vehicleLayer/geo.ts';
+import { eastNorth, puffField, smokeTexture } from './vehicleLayer/geo.ts';
 import { MECH_ARM_RANGE, MECH_COLLAPSE_MS, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, mechRocketDamage, mechShotInterval, resolveLoadout, type MechLoadout, type ShouldersPart } from '@/game/mech/MechSpec';
 import { buildDinoMech, buildMech, replaceArms } from './mech/mechModel.ts';
 import { buildTank } from './mech/tankModel.ts';
@@ -70,10 +70,21 @@ import { FIREBALL_RADIUS, Rockets, rocketWarmMeshes, type RocketSurface, type Ro
 import { colorsForBeacon, makeBeacon, makeBox, makeCash, makeCoinInstances } from './vehicleLayer/missionVisuals.ts';
 import { bindCityHaze, cityHaze, hazeObject } from './cityHaze.ts';
 import { darkDecal } from '@/world3d/map/darkDecal';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export type { PickupVisual, TargetVehicle, VehicleSceneLayer } from './vehicleLayer/types.ts';
 export { DROP_MS } from './vehicleLayer/types.ts';
 export { disposeObject, loadCar } from './vehicleLayer/carModel.ts';
+
+/** a fighter's undercarriage, looked up once per model (by name it was a walk of the whole model every frame) */
+const fighterGears = new WeakMap<THREE.Object3D, THREE.Object3D | null>();
+function fighterGear(holder: THREE.Object3D): THREE.Object3D | null {
+  const model = holder.children[0];
+  if (!model) return null;
+  let gear = fighterGears.get(model);
+  if (gear === undefined) fighterGears.set(model, gear = model.getObjectByName('fighter-gear') ?? null);
+  return gear;
+}
 
 type HitRig = Pick<MechRig, 'hitRay' | 'hitDistance'>;
 /** whichever rig a vehicle is drawn with (a mech or tank, a spider or beast, a worm), for its hit shape */
@@ -369,7 +380,7 @@ export function vehicleLayer(
   pitch: () => number,
   roll: () => number,
   status: (text: string) => void,
-  resolveShot: (cam: Position, camAlt: number, ground: Position, groundAlt: number, mark?: boolean, holeScale?: number, scorch?: number) => { point: Position; altitude: number; glass?: boolean; normal?: [number, number, number] } | null = () => null,
+  resolveShot: (cam: Position, camAlt: number, ground: Position, groundAlt: number, mark?: boolean, holeScale?: number, scorch?: number, bullets?: boolean) => { point: Position; altitude: number; glass?: boolean; normal?: [number, number, number] } | null = () => null,
   markGround: (point: Position, altitude: number, scale?: number, scorch?: number) => void = () => {},
   /** a train car along a shot (from → to): where, and whether it is a vintage one that pays out */
   resolveTrain: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number; vintage: boolean; douse?: () => boolean } | null = () => null,
@@ -581,10 +592,11 @@ export function vehicleLayer(
   rim.position.set(-4, 12, -8);
   scene.add(rim);
   const haze = smokeTexture();
+  const puffCloud = puffField(haze, 64);
+  scene.add(puffCloud.mesh);
+  const puffMatrix = new THREE.Matrix4();
   const puffs = Array.from({ length: 64 }, () => {
-    const mesh = puffMesh(haze);
-    scene.add(mesh);
-    return { mesh, place: [0, 0] as Position, east: 0, north: 0, up: 0, rise: 0.7, born: 0, life: 1, size: 0.4, active: false };
+    return { place: [0, 0] as Position, east: 0, north: 0, up: 0, rise: 0.7, born: 0, life: 1, size: 0.4, active: false };
   });
   let cursor = 0;
   let lastSpawn = 0;
@@ -650,6 +662,15 @@ export function vehicleLayer(
   let carried: { id: string; position: Position; heading: number; up: number; pitch?: number } | null = null;
   // muzzle flash, impact sparks and explosions
   const fx = new WorldParticles(scene);
+  // whatever blows up or lands hard takes the fences round it down (machine-gun fire does not:
+  // see fire). Hooked in here, so every blast and stomp there is does it, and any added later.
+  const fenceBlast = (here: Position, at: Enu, radius: number) => {
+    // (a host without fences, as the tests' stand-in maps, has no such call)
+    map?.blastFences?.(offsetPosition(here, at.e, at.n) as [number, number], fx.altitude + at.u, radius);
+  };
+  const plainExplosion = fx.explosion.bind(fx), plainStomp = fx.stomp.bind(fx);
+  fx.explosion = (here, at, size, ...rest) => { fenceBlast(here, at, Math.max(1.5, size * 2.2)); plainExplosion(here, at, size, ...rest); };
+  fx.stomp = (here, at, size, ...rest) => { fenceBlast(here, at, Math.max(1.2, size * 0.6)); plainStomp(here, at, size, ...rest); };
   const explosionGeometry = new THREE.SphereGeometry(1, 10, 8);
   const targetDamagePerShot = 15;
   let currentCar = car;
@@ -1032,6 +1053,73 @@ export function vehicleLayer(
     fx.explosion(here, { e: o.east + jitter(), n: o.north + jitter(), u: targetLift(target) + 0.6 + Math.random() * 0.8 }, 0.75 * size, now, size > 1);
   }
 
+  /**
+   * A walking robot is a hundred and sixty parts, each a draw call, however far it is. Past
+   * FAR_COPY_AT (m) it shows this instead: its parts as they stand at that moment, merged into
+   * one mesh a material (the same materials: a hit's flash and the haze reach it). The copy
+   * turns and leans with the body; its legs no longer step, which cannot be seen from there.
+   * null: a model that cannot be merged (instanced or many-material parts) stays as it is.
+   */
+  const FAR_COPY_AT = 600;
+  const farCopies = new WeakMap<TargetState, THREE.Group | null>();
+  const farCopyInverse = new THREE.Matrix4(), farCopyPlace = new THREE.Matrix4();
+  function farCopyOf(target: TargetState, live: THREE.Object3D): THREE.Group | null {
+    const known = farCopies.get(target);
+    if (known !== undefined) return known;
+    live.updateWorldMatrix(true, true);
+    farCopyInverse.copy(live.matrixWorld).invert();
+    const groups = new Map<string, { material: THREE.Material; shadow: boolean; parts: THREE.BufferGeometry[] }>();
+    let mergeable = true;
+    const walk = (part: THREE.Object3D) => {
+      if (!part.visible || !mergeable) return;
+      const mesh = part as THREE.Mesh;
+      if (mesh.isMesh) {
+        if ((mesh as unknown as THREE.InstancedMesh).isInstancedMesh || (mesh as unknown as THREE.SkinnedMesh).isSkinnedMesh || Array.isArray(mesh.material)) { mergeable = false; return; }
+        // glow cards, beams and flames: not from that far
+        if (!mesh.userData.halo && !mesh.material.transparent) {
+          const geometry = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+          geometry.morphAttributes = {};
+          geometry.applyMatrix4(farCopyPlace.multiplyMatrices(farCopyInverse, mesh.matrixWorld));
+          const names = Object.keys(geometry.attributes).sort();
+          const key = mesh.material.uuid + '|' + names.map((name) => name + geometry.attributes[name].itemSize).join(',');
+          let group = groups.get(key);
+          if (!group) groups.set(key, group = { material: mesh.material, shadow: false, parts: [] });
+          group.parts.push(geometry);
+          group.shadow ||= mesh.castShadow;
+        }
+      }
+      for (const child of part.children) walk(child);
+    };
+    walk(live);
+    let copy: THREE.Group | null = mergeable && groups.size ? new THREE.Group() : null;
+    for (const { material, shadow, parts } of groups.values()) {
+      const merged = copy ? mergeGeometries(parts, false) : null;
+      for (const geometry of parts) geometry.dispose();
+      if (!copy) continue;
+      if (!merged) { disposeObject(copy); copy = null; continue; }
+      const mesh = new THREE.Mesh(merged, material);
+      mesh.castShadow = shadow;
+      copy.add(mesh);
+    }
+    if (copy) { copy.visible = false; live.parent?.add(copy); }
+    farCopies.set(target, copy);
+    return copy;
+  }
+
+  /** how big a burning thing is against an ordinary car (its largest side over 4.5 m): the smoke is that much bigger and wider */
+  const burnScales = new WeakMap<TargetState, number>();
+  const burnBox = new THREE.Box3(), burnSize = new THREE.Vector3();
+  function burnScale(target: TargetState) {
+    let scale = burnScales.get(target);
+    if (scale === undefined) {
+      burnBox.setFromObject(target.root).getSize(burnSize);
+      const side = Math.max(burnSize.x, burnSize.y, burnSize.z);
+      scale = Number.isFinite(side) && side > 0 ? Math.max(1, side / 4.5) : 1;
+      // not before its model is in: an empty holder measures nothing
+      if (target.loaded) burnScales.set(target, scale);
+    }
+    return scale;
+  }
   /** when each burning wreck last put out a puff of smoke */
   const fireAt = new WeakMap<TargetState, number>();
   /** the flames on each burning wreck */
@@ -2136,7 +2224,9 @@ export function vehicleLayer(
         hitUp = Math.max(rel + 0.35, Math.min(rel + 1.6, up));
       }
 
-      const wall = resolveShot(cam.position, cam.altitude, far, farAlt, false);
+      // machine guns leave fences alone (the bullets go through); lasers and the rest break them
+      const bullets = !laser && !flame && !water;
+      const wall = resolveShot(cam.position, cam.altitude, far, farAlt, false, undefined, undefined, bullets);
       let wallHit = false;
       let glassHit = false;
       let groundHit = false;
@@ -2167,7 +2257,7 @@ export function vehicleLayer(
         }
       }
       if (wallHit && !flame) {
-        const marked = resolveShot(cam.position, cam.altitude, far, farAlt, true, holeScale, laser ? 0.9 : 0);
+        const marked = resolveShot(cam.position, cam.altitude, far, farAlt, true, holeScale, laser ? 0.9 : 0, bullets);
         glassHit = Boolean(marked?.glass ?? glassHit);
       }
       const closestIsSurface = !hit && !wallHit && !remoteHit && !trainHit;
@@ -3685,7 +3775,6 @@ export function vehicleLayer(
     }
     puff.up = y;
     puff.born = now;
-    puff.mesh.visible = true;
   };
   /** our body's width (m): the tyre tracks sit under its wheels */
   let carWidth = 1.9;
@@ -4634,7 +4723,7 @@ export function vehicleLayer(
           const d = eastNorth(here, target.position);
           const at = { e: d.east, n: d.north, u: targetLift(target) + (target.rig ? 3.2 : 0.95) };
           fx.flameJet(here, at, { ...at, u: at.u + 1.7 }, now, 0.09, 5);
-          fx.burning(here, at, Math.min(1, (fire.until - now) / 900), now);
+          fx.burning(here, at, Math.min(1, (fire.until - now) / 900), now, burnScale(target));
           if (fire.nextDamage != null && now >= fire.nextDamage) {
             fire.nextDamage = now + 750;
             target.hp = Math.max(0, target.hp - 45);
@@ -4902,6 +4991,8 @@ export function vehicleLayer(
         cableGeometry.attributes.position.needsUpdate = true;
       }
       for (const target of targets.values()) {
+        // hidden last frame only for being past the fog (see below): as it was, for this frame's own rules
+        if (target.root.userData.farCulled) { target.root.userData.farCulled = false; target.root.visible = true; }
         if (target.laserPulses) drawLaserPulses(target.laserPulses);
         const web = !target.destroyed && target.city?.web;
         if (web) {
@@ -4930,7 +5021,7 @@ export function vehicleLayer(
           target.root.rotation.set(-target.fighter.pitch + age, heading - target.heading, target.fighter.roll + age * 1.2, 'YXZ');
           placeFighterRollPivot(target.root);
           target.root.visible = target.loaded;
-          const gear = target.root.getObjectByName('fighter-gear');
+          const gear = fighterGear(target.root);
           if (gear) gear.visible = false;
           target.shadow.visible = false;
           if (target.fadeMats) { endFade(target.fadeMats); target.fadeMats = null; }
@@ -5086,7 +5177,7 @@ export function vehicleLayer(
               fireAt.set(target, now);
               const o = eastNorth(here, target.position);
               fx.altitude = height();
-              fx.burning(here, { e: o.east, n: o.north, u: targetLift(target) + target.wreckRestY + 0.3 }, strength, now);
+              fx.burning(here, { e: o.east, n: o.north, u: targetLift(target) + target.wreckRestY + 0.3 }, strength, now, burnScale(target));
             }
             if (burn >= 1) {
               putOut(target);
@@ -5155,6 +5246,28 @@ export function vehicleLayer(
         }
         tintTarget(target, now < target.flashUntil);
         if (target.city || target.battleBreath) cityFire(target, here, carAlt, now, dt);
+      }
+      // past the fog there is nothing to see (as the other players' cars): a mission's mech far
+      // across town was a hundred and sixty draw calls a frame. The giants and the saucer show from afar.
+      for (const target of targets.values()) {
+        if (target.ufo || target.car.id === DRAGON_ID || target.car.id === DINO_ID) continue;
+        const away = metersBetween(here, target.position);
+        // a walking robot far off: its far copy, one mesh a material (see farCopyOf), standing as its body stands
+        const live = target.spiderRig?.model.root ?? target.rig?.model.root;
+        if (live) {
+          const far = target.loaded && !target.destroyed && !target.fadeMats && away > (live.userData.farShown ? FAR_COPY_AT - 40 : FAR_COPY_AT);
+          const copy = far ? farCopyOf(target, live) : farCopies.get(target) ?? null;
+          if (copy) {
+            copy.visible = far;
+            if (far) { copy.position.copy(live.position); copy.quaternion.copy(live.quaternion); copy.scale.copy(live.scale); }
+          }
+          if (far && copy) { live.visible = false; live.userData.farShown = true; }
+          else if (live.userData.farShown) { live.visible = true; live.userData.farShown = false; }
+        }
+        if (!target.root.visible || away < 1600) continue;
+        target.root.visible = false;
+        target.root.userData.farCulled = true;
+        target.shadow.visible = false;
       }
       for (const pickup of pickups.values()) {
         // stand on the ground under the pickup, not at the car's height
@@ -5246,12 +5359,12 @@ export function vehicleLayer(
       const hoverThrust = timeMachineThrust();
       const hasTyres = isWheeledCar(currentCar.id) && !saucer && hoverThrust === 0;
       tireTracks.update(here, heading, 1, currentCar.length, carAlt, p => map.groundAt(p), Math.max(0.55, carWidth / 2 - 0.2), hasTyres);
+      let livePuffs = 0;
       for (const puff of puffs) {
         if (!puff.active) continue;
         const age = now - puff.born;
         if (age >= puff.life) {
           puff.active = false;
-          puff.mesh.visible = false;
           continue;
         }
         puff.place = offsetPosition(puff.place, puff.east * dt, puff.north * dt);
@@ -5260,11 +5373,15 @@ export function vehicleLayer(
         puff.north *= 1 - 0.4 * dt;
         const offset = eastNorth(vehicle.position, puff.place);
         const fade = 1 - age / puff.life;
-        puff.mesh.position.set(offset.north * Math.sin(heading) - offset.east * Math.cos(heading), puff.up, offset.north * Math.cos(heading) + offset.east * Math.sin(heading));
-        puff.mesh.scale.setScalar(puff.size * (1 + (1 - fade) * 2.2));
-        const material = (puff.mesh.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial;
-        material.opacity = 0.82 * fade;
+        const puffScale = puff.size * (1 + (1 - fade) * 2.2);
+        puffMatrix.makeScale(puffScale, puffScale, puffScale)
+          .setPosition(offset.north * Math.sin(heading) - offset.east * Math.cos(heading), puff.up, offset.north * Math.cos(heading) + offset.east * Math.sin(heading));
+        puffCloud.mesh.setMatrixAt(livePuffs, puffMatrix);
+        puffCloud.fade.array[livePuffs++] = 0.82 * fade;
       }
+      // the live puffs stand first in the buffers: the dead ones are not drawn at all
+      puffCloud.mesh.count = livePuffs;
+      if (livePuffs) { puffCloud.mesh.instanceMatrix.needsUpdate = true; puffCloud.fade.needsUpdate = true; }
       const perMeter = mercatorPerMeter(vehicle.position[1]);
       const place = { x: mercatorX01(vehicle.position[0]), y: mercatorY01(vehicle.position[1]), z: height() * perMeter };
       const meters = perMeter;
@@ -5278,7 +5395,7 @@ export function vehicleLayer(
         else if (worm) playerShadow.visible = false;
         else layShadow(playerShadow, 0, ground, 0, 0, currentCar.id === FIGHTER_ID ? -ground / 14 : saucer ? -ground / 45 : -ground);
         if (now < sinkingUntil) playerShadow.visible = false;
-        const gear = root.getObjectByName('fighter-gear');
+        const gear = fighterGear(root);
         if (gear) gear.visible = ground > -12;
       }
       if (currentCar.id === FIGHTER_ID) {

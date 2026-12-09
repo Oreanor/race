@@ -38,15 +38,45 @@ export type PlannedRoad = { decks: RoadDeck[]; rest: RoadXY[][] };
 export const ROAD_GRADE = 0.08;
 export const ROAD_CLEARANCE = 5.5;
 const STEP = 8;
+/** a deck may give up this much (m) of its shoulder to stand clear of a deck beside it at another height */
+const SQUEEZE = 1.2;
+/** the shoulder (m) in a road's physical half width: a road on the ground is its carriageway only */
+const SHOULDER = 1.5;
+/** left between two squeezed decks (m) */
+const SQUEEZE_GAP = 0.3;
+/** decks within this of each other in height are one surface; from STOREY up, one clears the other */
+const ONE_SURFACE = 0.45, STOREY = 4.5;
+/** an axis this close to another road's (a share of the narrower half width) runs along over it, not beside it */
+const STACKED = 0.75;
+/**
+ * Roads that part at a fork keep one surface while their carriageways still overlap: over
+ * this far (m) along the roads from the fork, to within this step (m). Left free, each arm
+ * took its own grade from the fork on, and one stood out of the other's asphalt as a wedge.
+ */
+const GORE_REACH = 120, GORE_STEP = 0.1;
 const TANGENT_COS = 0.55;
 const EPS = 1e-7;
 
 type Route = { id: number; way: RoadWay; pts: RoadPoint[]; cuts: { t: number; node?: number }[][]; nodes: number[] };
 type Segment = { route: Route; i: number; a: RoadPoint; b: RoadPoint };
 type Contact = { a: Segment; ta: number; b: Segment; tb: number; join: boolean };
-type Node = { p: RoadPoint; base: number; floor: number; h: number; half: number; edges: number[] };
+type Node = { p: RoadPoint; base: number; floor: number; h: number; half: number; edges: number[]; /** how much narrower (mercator) the deck may be made here to stand clear of one beside it */ cap: number };
 type Edge = { a: number; b: number; length: number; bridge: boolean };
-type Arc = { from: number; to: number; rise: number; length: number };
+/**
+ * h[to] >= h[from] + rise. No `kind`: the grade along a road (rise < 0). 'clear': the upper road
+ * over the lower where their axes cross. 'beside': the same where one runs along over the other
+ * without crossing it. 'level': a crossing that could not be cleared, built in one plane.
+ */
+type Arc = { from: number; to: number; rise: number; length: number; kind?: 'clear' | 'beside' | 'gore' | 'level'; /** 'beside' arcs of one stretch of one pair of roads: they give way together */ group?: number };
+
+/** the steepest a road may be made to fit a clearance its normal grade cannot reach */
+export const ROAD_GRADE_MAX = 0.13;
+/**
+ * The least a clearance may be cut to (m, deck top to deck top; the slab takes 0.9 of it). A
+ * crossing that cannot have even this is built level: two roads in one plane read as a junction,
+ * a deck a metre or two over another is a slab through the road under it.
+ */
+export const ROAD_CLEARANCE_MIN = 4.2;
 
 function project(p: RoadPoint, a: RoadPoint, b: RoadPoint) {
   const dx = b[0] - a[0], dz = b[1] - a[1];
@@ -155,9 +185,11 @@ class HeightQueue {
 }
 
 /**
- * h[to] >= h[from] + rise, to convergence. If roads meet too close to a
- * grade-separated crossing, reduce the requested clearance just enough to
- * fit the approach. Keep the grade constraints on the connected roadway.
+ * h[to] >= h[from] + rise, to convergence. Where roads meet too close to a grade-separated
+ * crossing for the approach to climb to it, the constraints that cannot all hold form a cycle
+ * of positive rise. It gives way in this order: a clearance over a road merely running along
+ * underneath goes; the roads of the cycle are made steeper, up to ROAD_GRADE_MAX; the
+ * clearance is cut, down to ROAD_CLEARANCE_MIN; the crossing is built level.
  */
 function solveHeights(nodes: Node[], arcs: Arc[]) {
   const outgoing: Arc[][] = nodes.map(() => []);
@@ -182,12 +214,41 @@ function solveHeights(nodes: Node[], arcs: Arc[]) {
       }
     }
     if (!cycle) return;
-    const excess = cycle.reduce((sum, e) => sum + e.rise, 0);
-    const clearances = cycle.filter(e => e.length === 0 && e.rise > 0);
+    let excess = cycle.reduce((sum, e) => sum + e.rise, 0);
+    if (excess <= 0) throw new Error('Contradictory road clearance topology');
+    const margin = 1e-6;
+    // a road running along under another, joined to it after all: no storey between them on
+    // this stretch (the whole stretch at once: its stations would each make a cycle of their own)
+    // (and arms of a fork held on one surface that have to pass one over the other after all)
+    const beside = new Set(cycle.filter(e => e.kind === 'beside' || e.kind === 'gore').map(e => e.group));
+    if (beside.size) { for (const e of arcs) if ((e.kind === 'beside' || e.kind === 'gore') && beside.has(e.group)) e.rise = -1e9; continue; }
+    // steeper roads round the cycle, each by the same share of what it has left up to the limit
+    const steeper = cycle.filter(e => !e.kind && e.length > 0 && ROAD_GRADE_MAX * e.length + e.rise > margin);
+    if (steeper.length) {
+      const room = steeper.reduce((sum, e) => sum + ROAD_GRADE_MAX * e.length + e.rise, 0);
+      const share = Math.min(1, (excess + margin) / room);
+      for (const e of steeper) e.rise -= (ROAD_GRADE_MAX * e.length + e.rise) * share;
+      if (room >= excess + margin) continue;
+      // as steep as they go and still short: the clearance gives the rest, in this same round
+      excess -= room;
+    }
+    const clearances = cycle.filter(e => e.kind === 'clear' && e.rise > 0);
     const requested = clearances.reduce((sum, e) => sum + e.rise, 0);
-    if (requested === 0 || excess <= 0) throw new Error('Contradictory road clearance topology');
-    const scale = Math.max(0, 1 - (excess + EPS) / requested);
-    for (const clearance of clearances) clearance.rise *= scale;
+    if (requested === 0) throw new Error('Contradictory road clearance topology');
+    const scale = 1 - (excess + margin) / requested;
+    if (clearances.every(e => e.rise * scale >= ROAD_CLEARANCE_MIN)) {
+      for (const clearance of clearances) clearance.rise *= scale;
+      continue;
+    }
+    // no storey fits: the crossing that has least already is built level (both ways: one height)
+    const level = clearances.reduce((least, e) => {
+      if (e.rise !== least.rise) return e.rise < least.rise ? e : least;
+      const p = nodes[e.to].p, q = nodes[least.to].p;
+      return p[0] < q[0] || (p[0] === q[0] && p[1] < q[1]) ? e : least;
+    });
+    level.rise = 0; level.kind = 'level';
+    const back: Arc = { from: level.to, to: level.from, rise: 0, length: 0, kind: 'level' };
+    arcs.push(back); outgoing[back.from].push(back);
   }
 }
 
@@ -237,6 +298,91 @@ function evenDeck(ids: number[], nodes: Node[], target: Map<number, number>, bri
   }
 }
 
+/** vertical curves: how many times the profile is eased, and how far (m) a deck may go down and up for it */
+const EASE_PASSES = 4, EASE_DOWN = 0.5, EASE_UP = 0.5;
+/** the ground at the foot of a ramp may rise this much (m) into the curve */
+const EASE_FOOT = 0.3;
+/** a full clearance gives up this much (m) to the rounded crest over it */
+export const ROAD_CREST_GIVE = 0.5;
+
+/**
+ * Vertical curves. The solved profile is straight grades that break where they meet: a crest
+ * over every crossing, a sag at the foot of every ramp and between two crossings. Rounding
+ * them only upwards (and solving again) lifts the whole of a stacked interchange a metre a
+ * time, since every deck pushes the ones over it. So this is a last, local step: each station
+ * of a deck moves towards the straight line between its neighbours, a few times over, within
+ * EASE_DOWN / EASE_UP of where it was solved and never under the ground (`bed`). After every
+ * pass whatever that broke is given back: grades, ties and level crossings hold exactly as
+ * solved, a clearance to within ROAD_CREST_GIVE and never under ROAD_CLEARANCE_MIN.
+ */
+function easeProfile(nodes: Node[], edges: Edge[], routes: Route[], arcs: Arc[], bed: number[]) {
+  const count = nodes.length;
+  const around: [number, number][][] = nodes.map((n, id) => {
+    const near = new Map<number, number>();
+    for (const e of n.edges) { const w = edges[e].a === id ? edges[e].b : edges[e].a; if (w !== id) near.set(w, Math.min(near.get(w) ?? Infinity, edges[e].length)); }
+    return [...near];
+  });
+  // decks (1), and the ground two stations either side of one (2): the foot of a ramp
+  const free = new Uint8Array(count);
+  for (const route of routes) for (const id of route.nodes) if (route.way.bridge || nodes[id].h - nodes[id].base > 0.03) free[id] = 1;
+  for (let hop = 0; hop < 2; hop++) {
+    const foot: number[] = [];
+    for (let id = 0; id < count; id++) if (free[id]) for (const [w] of around[id]) if (!free[w]) foot.push(w);
+    for (const w of foot) free[w] = 2;
+  }
+  // a junction is eased along each road that runs through it
+  const through: [number, number, number, number][][] = nodes.map(() => []);
+  for (const route of routes) for (let k = 1; k + 1 < route.nodes.length; k++) {
+    const id = route.nodes[k], a = route.nodes[k - 1], b = route.nodes[k + 1];
+    if (around[id].length < 3 || a === b) continue;
+    const la = around[id].find(([w]) => w === a)?.[1], lb = around[id].find(([w]) => w === b)?.[1];
+    if (la != null && lb != null) through[id].push([a, la, b, lb]);
+  }
+  const solved = Float64Array.from(nodes, n => n.h), h = Float64Array.from(solved), next = new Float64Array(count);
+  const up = new Float64Array(count), down = new Float64Array(count);
+  const giveBack = () => {
+    for (let round = 0; round < 12; round++) {
+      up.fill(0); down.fill(0);
+      let broken = false;
+      for (const arc of arcs) {
+        if (arc.rise < -1e8) continue;
+        const need = arc.kind === 'clear' || arc.kind === 'beside' ? Math.max(Math.min(arc.rise, ROAD_CLEARANCE_MIN), arc.rise - ROAD_CREST_GIVE) : arc.rise;
+        const short = need - (h[arc.to] - h[arc.from]);
+        if (short <= 1e-9) continue;
+        // as solved it held: the upper end has come down, the lower gone up, and each returns its share
+        const a = Math.max(0, solved[arc.to] - h[arc.to]), b = Math.max(0, h[arc.from] - solved[arc.from]);
+        if (a + b <= 0) continue;
+        broken = true;
+        up[arc.to] = Math.max(up[arc.to], short * a / (a + b)); down[arc.from] = Math.max(down[arc.from], short * b / (a + b));
+      }
+      if (!broken) return;
+      for (let id = 0; id < count; id++) h[id] += up[id] - down[id];
+    }
+  };
+  for (let pass = 0; pass < EASE_PASSES; pass++) {
+    next.set(h);
+    for (let id = 0; id < count; id++) {
+      if (!free[id]) continue;
+      let line: number;
+      if (around[id].length === 2) {
+        const [[a, la], [b, lb]] = around[id];
+        if (la + lb <= 0) continue;
+        line = (h[a] * lb + h[b] * la) / (la + lb);
+      } else if (through[id].length) {
+        line = 0;
+        for (const [a, la, b, lb] of through[id]) line += (h[a] * lb + h[b] * la) / (la + lb);
+        line /= through[id].length;
+      } else continue;
+      const deck = free[id] === 1;
+      const low = Math.max(bed[id], solved[id] - (deck ? EASE_DOWN : 0)), high = solved[id] + (deck ? EASE_UP : EASE_FOOT);
+      next[id] = Math.min(high, Math.max(low, h[id] + (line - h[id]) / 2));
+    }
+    h.set(next);
+    giveBack();
+  }
+  for (let id = 0; id < count; id++) nodes[id].h = h[id];
+}
+
 /** One network, one height at each junction, independent of feature iteration order. */
 /**
  * `outputs` picks the routes whose plan is returned (by their points, in span units): the
@@ -276,7 +422,12 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
   };
   segmentPairs(segments, 64 * at.toMerc, (a, b) => {
     const aw = a.route.way, bw = b.route.way;
-    if (!aw.bridge && !bw.bridge) return;
+    // Two roads on the ground that cross on one level are a junction, whether or not the tile
+    // kept the vertex they share (a merged or simplified line may have lost it). Left unjoined
+    // they were two roads to the solver, and once one was raised towards a bridge they met with
+    // a step of metres between them. Roads on the ground on different levels do not meet.
+    const ground = !aw.bridge && !bw.bridge;
+    if (ground && (aw.level !== bw.level || !compatible(aw, bw))) return;
     const ax = a.b[0] - a.a[0], az = a.b[1] - a.a[1], bx = b.b[0] - b.a[0], bz = b.b[1] - b.a[1];
     const den = ax * bz - az * bx;
     if (Math.abs(den) > EPS) {
@@ -287,7 +438,7 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
         const end = endpoint(a, t) || endpoint(b, u);
         const vertex = (t < EPS || t > 1 - EPS) && (u < EPS || u > 1 - EPS);
         const bothEnds = endpoint(a, t) && endpoint(b, u);
-        const join = compatible(aw, bw) && ((aw.level === bw.level && (vertex || end || align(a, b) > TANGENT_COS)) || (end && aw.bridge !== bw.bridge) || bothEnds);
+        const join = ground || (compatible(aw, bw) && ((aw.level === bw.level && (vertex || end || align(a, b) > TANGENT_COS)) || (end && aw.bridge !== bw.bridge) || bothEnds));
         addContact(a, t, b, u, join);
       }
     }
@@ -315,7 +466,7 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
   const makeNode = (p: RoadPoint, route: Route) => {
     const way = route.way;
     const id = nodes.length, base = at.driveAt(...p), bed = at.groundAt(...p), water = at.waterAt(...p);
-    nodes.push({ p, base, floor: way.bridge && water != null && bed < water - 1 ? Math.max(base, water + waterClearance(route)) : base, h: base, half: (way.half ?? (way.foot ? 1 : way.rail ? 3.4 : 4.2)) * at.toMerc, edges: [] });
+    nodes.push({ p, base, floor: way.bridge && water != null && bed < water - 1 ? Math.max(base, water + waterClearance(route)) : base, h: base, half: (way.half ?? (way.foot ? 1 : way.rail ? 3.4 : 4.2)) * at.toMerc, edges: [], cap: way.foot ? 0 : SQUEEZE * at.toMerc });
     parent.push(id); return id;
   };
   const root = (id: number): number => { let r = id; while (parent[r] !== r) r = parent[r]; while (parent[id] !== id) { const next = parent[id]; parent[id] = r; id = next; } return r; };
@@ -325,6 +476,7 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
     nodes[a].base = Math.max(nodes[a].base, nodes[b].base);
     nodes[a].floor = Math.max(nodes[a].floor, nodes[b].floor);
     nodes[a].half = Math.max(nodes[a].half, nodes[b].half);
+    nodes[a].cap = Math.min(nodes[a].cap, nodes[b].cap);
   };
   for (const route of routes) {
     for (let i = 0; i < route.cuts.length; i++) {
@@ -357,11 +509,33 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
     list.push({ node, route: r, end }); vertices.set(key, list);
   });
   const edges: Edge[] = [], arcs: Arc[] = [];
+  // every piece of every road with its route, in cells: what runs beside or under a station
+  type Piece = { a: number; b: number; route: Route };
+  const native = (route: Route) => (route.way.half ?? (route.way.foot ? 1 : route.way.rail ? 3.4 : 4.2)) * at.toMerc;
+  const pieceCell = 32 * at.toMerc, pieceCells = new Map<string, Piece[]>();
+  const widest = routes.reduce((most, r) => Math.max(most, native(r)), 0);
+  const piecesNear = (p: RoadPoint) => pieceCells.get(`${Math.floor(p[0] / pieceCell)},${Math.floor(p[1] / pieceCell)}`) ?? [];
+  /** where p lies against a piece: its distance from the axis and how far along (null past either end) */
+  const against = (p: RoadPoint, piece: Piece) => {
+    const a = nodes[piece.a].p, b = nodes[piece.b].p, dx = b[0] - a[0], dz = b[1] - a[1], len2 = dx * dx + dz * dz;
+    if (len2 < EPS * EPS) return null;
+    const t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / len2;
+    return t < 0 || t > 1 ? null : { t, d: Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dz) };
+  };
   for (const route of routes) {
     route.nodes = route.nodes.map(root).filter((id, i, ids) => i === 0 || id !== ids[i - 1]);
     for (let i = 1; i < route.nodes.length; i++) {
       const a = route.nodes[i - 1], b = route.nodes[i]; if (a === b) continue;
       const length = distance(nodes[a].p, nodes[b].p) / at.toMerc;
+      {
+        const piece: Piece = { a, b, route }, p = nodes[a].p, q = nodes[b].p, pad = widest * 2;
+        for (let cx = Math.floor((Math.min(p[0], q[0]) - pad) / pieceCell); cx <= Math.floor((Math.max(p[0], q[0]) + pad) / pieceCell); cx++) {
+          for (let cz = Math.floor((Math.min(p[1], q[1]) - pad) / pieceCell); cz <= Math.floor((Math.max(p[1], q[1]) + pad) / pieceCell); cz++) {
+            const key = `${cx},${cz}`, list = pieceCells.get(key);
+            if (list) list.push(piece); else pieceCells.set(key, [piece]);
+          }
+        }
+      }
       const id = edges.length; edges.push({ a, b, length, bridge: route.way.bridge }); nodes[a].edges.push(id); nodes[b].edges.push(id);
       for (const [from, to] of [[a, b], [b, a]]) arcs.push({ from, to, rise: -Math.max(ROAD_GRADE * length, route.way.bridge ? 0 : nodes[from].base - nodes[to].base), length });
     }
@@ -376,7 +550,96 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
     const from = root(contactNode(lower, tl)), to = root(contactNode(upper, tu));
     if (from === to) continue;
     const key = `${from},${to}`; if (clearances.has(key)) continue; clearances.add(key);
-    arcs.push({ from, to, rise: ROAD_CLEARANCE, length: 0 });
+    arcs.push({ from, to, rise: ROAD_CLEARANCE, length: 0, kind: 'clear' });
+  }
+  // A bridge that runs along over a lower road without crossing its axis (an elevated road
+  // over a street, the upper deck of a double-decker): the same clearance all along, by the
+  // OSM layers. Only between roads not joined close by: a ramp leaving its road runs along it
+  // too, and has no storey to clear until it has climbed. "Close by" is twice the run a road
+  // needs to climb a storey: nearer than that the solver could only keep the clearance by
+  // raising the junction itself, and the road under it, off the ground.
+  {
+    const reach = 2 * ROAD_CLEARANCE / ROAD_GRADE * 1.15;
+    /** the stations within `reach` metres of `from` along the roads */
+    const within = (reach: number) => { const joined = new Map<number, Set<number>>(); return (from: number) => {
+      let seen = joined.get(from);
+      if (seen) return seen;
+      const far = new Map<number, number>([[from, 0]]), queue = [from];
+      for (let q = 0; q < queue.length; q++) {
+        const v = queue[q], d = far.get(v)!;
+        for (const e of nodes[v].edges) {
+          const w = edges[e].a === v ? edges[e].b : edges[e].a, next = d + edges[e].length;
+          if (next > reach || next >= (far.get(w) ?? Infinity)) continue;
+          far.set(w, next); queue.push(w);
+        }
+      }
+      seen = new Set(far.keys()); joined.set(from, seen);
+      return seen;
+    }; };
+    const joinedTo = within(reach), forked = within(GORE_REACH);
+    const groups = new Map<string, number>();
+    const groupOf = (key: string) => { let group = groups.get(key); if (group == null) groups.set(key, group = groups.size); return group; };
+    for (const route of routes) {
+      if (!route.way.bridge || route.way.foot) continue;
+      const half = native(route);
+      for (let station = 0; station < route.nodes.length; station++) for (const piece of piecesNear(nodes[route.nodes[station]].p)) {
+        const to = route.nodes[station];
+        const lower = piece.route.way;
+        if (lower.foot || lower.level >= route.way.level || piece.a === to || piece.b === to) continue;
+        const hit = against(nodes[to].p, piece);
+        // over it for good: deeper than the two can clear by giving up shoulder (a road on the
+        // ground is its carriageway, and gives none)
+        const under = lower.bridge ? native(piece.route) - SQUEEZE * at.toMerc : Math.max(0, native(piece.route) - (lower.rail ? 0 : SHOULDER * at.toMerc));
+        if (!hit || hit.d >= Math.max(STACKED * Math.min(half, native(piece.route)), half - SQUEEZE * at.toMerc + under)) continue;
+        const near = joinedTo(to);
+        if (near.has(piece.a) || near.has(piece.b)) continue;
+        for (const from of [piece.a, piece.b]) {
+          const key = `${from},${to}`; if (clearances.has(key)) continue; clearances.add(key);
+          // a stretch: a dozen stations (about 100 m) of this road over that one
+          const group = groupOf(`${rank.get(route)},${rank.get(piece.route)},${Math.floor(station / 12)}`);
+          arcs.push({ from, to, rise: ROAD_CLEARANCE, length: 0, kind: 'beside', group });
+        }
+      }
+    }
+    // The gore of a fork or a merge, and the width of a junction: a station of one road that
+    // lies in the carriageway of another it is joined to close by stands at that road's
+    // height. Only where a bridge is one of the two: roads on the ground share the ground.
+    const ties = new Map<string, { slack: number; stretch: string }>();
+    for (const route of routes) {
+      if (route.way.foot) continue;
+      const half = native(route), ids = route.nodes;
+      for (let station = 0; station < ids.length; station++) {
+        const a = ids[station], p = nodes[a].p;
+        for (const piece of piecesNear(p)) {
+          const other = piece.route;
+          if (other === route || other.way.foot || piece.a === a || piece.b === a) continue;
+          if ((!route.way.bridge && !other.way.bridge) || !compatible(route.way, other.way)) continue;
+          const hit = against(p, piece);
+          if (!hit || hit.d >= half + native(other) - 2 * SQUEEZE * at.toMerc) continue;
+          // roads that run on side by side are no gore: those give up shoulder instead
+          const before = nodes[ids[Math.max(0, station - 1)]].p, after = nodes[ids[Math.min(ids.length - 1, station + 1)]].p;
+          const q = nodes[piece.a].p, r = nodes[piece.b].p;
+          const ux = after[0] - before[0], uz = after[1] - before[1], vx = r[0] - q[0], vz = r[1] - q[1];
+          const parting = Math.abs(ux * vz - uz * vx) / ((Math.hypot(ux, uz) * Math.hypot(vx, vz)) || 1);
+          if (parting < 0.05 && hit.d >= STACKED * Math.min(half, native(other))) continue;
+          const near = forked(a);
+          if (!near.has(piece.a) && !near.has(piece.b)) continue;
+          const length = distance(q, r) / at.toMerc;
+          const stretch = `gore,${rank.get(route)},${rank.get(other)},${Math.floor(station / 12)}`;
+          for (const [b, off] of [[piece.a, hit.t * length], [piece.b, (1 - hit.t) * length]]) {
+            const slack = GORE_STEP + ROAD_GRADE * off;
+            for (const key of [`${a},${b}`, `${b},${a}`]) {
+              const had = ties.get(key);
+              if (!had || slack < had.slack - EPS || (slack < had.slack + EPS && stretch < had.stretch)) ties.set(key, { slack, stretch });
+            }
+          }
+        }
+      }
+    }
+    for (const [key, tie] of [...ties].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
+      const [from, to] = key.split(',').map(Number);
+      arcs.push({ from, to, rise: -tie.slack, length: 0, kind: 'gore', group: groupOf(tie.stretch) });
+    }
   }
   // Normals shared across two-arm joins make the slab, asphalt and parapets meet
   // at the same cross section. A fork uses its individual arm's cross section.
@@ -406,6 +669,8 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
     const n = nodes[id], f = routeFrame(ids, i);
     for (const side of [-1, 1]) n.floor = Math.max(n.floor, at.driveAt(n.p[0] + f[0] * n.half * side, n.p[1] + f[1] * n.half * side));
   });
+  /** the ground (or the water's clearance) under each station: what no later smoothing may go under */
+  const bed = nodes.map(n => n.floor);
   solveHeights(nodes, arcs);
   // Overpasses are built even: the lower bound above follows every bump of the ground under
   // the deck and breaks sharply at every crest. Smooth each raised stretch locally (never
@@ -417,6 +682,52 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
     for (const [id, h] of target) nodes[id].floor = Math.max(nodes[id].floor, h);
     solveHeights(nodes, arcs);
   }
+  // Then vertical curves, within what the solved heights can spare.
+  easeProfile(nodes, edges, routes, arcs, bed);
+  // Decks side by side at different heights (a ramp climbing along its road, carriageways a
+  // storey apart) are drawn wider than they are built, and their shoulders ran into each other:
+  // a slab through the road beside it. There each gives up shoulder until they stand clear.
+  const squeeze = new Float64Array(nodes.length);
+  {
+    const lifted = (id: number) => nodes[id].h - nodes[id].base > 0.03;
+    const gap = SQUEEZE_GAP * at.toMerc;
+    for (const route of routes) {
+      if (route.way.foot) continue;
+      const own = native(route);
+      for (const id of route.nodes) {
+        if (!route.way.bridge && !lifted(id)) continue;
+        const n = nodes[id];
+        if (!n.cap) continue;
+        for (const piece of piecesNear(n.p)) {
+          const other = piece.route;
+          if (other === route || other.way.foot || piece.a === id || piece.b === id) continue;
+          const hit = against(n.p, piece);
+          if (!hit) continue;
+          const apart = Math.abs(n.h - (nodes[piece.a].h + (nodes[piece.b].h - nodes[piece.a].h) * hit.t));
+          if (apart <= ONE_SURFACE || apart >= STOREY) continue;
+          // the other as built: a deck out to its parapets, a road on the ground its carriageway
+          const deck = other.way.bridge || lifted(piece.a) || lifted(piece.b);
+          const reach = deck ? native(other) : Math.max(0, native(other) - (other.way.rail ? 0 : SHOULDER * at.toMerc));
+          const overlap = Math.max(own, n.half) + reach - hit.d + gap;
+          if (overlap <= 0) continue;
+          const gives = deck && Math.min(nodes[piece.a].cap, nodes[piece.b].cap) > 0;
+          squeeze[id] = Math.max(squeeze[id], Math.min(n.cap, gives ? overlap / 2 : overlap));
+        }
+      }
+    }
+    // tapering back to the full width along the roads, as a change of width does
+    const queue = new HeightQueue(), top = { id: 0, h: 0 }, taper = 0.1;
+    for (let id = 0; id < nodes.length; id++) if (squeeze[id] > 0) queue.push(id, squeeze[id]);
+    while (queue.size) {
+      const { id, h } = queue.pop(top);
+      if (h < squeeze[id] - EPS) continue;
+      for (const e of nodes[id].edges) {
+        const next = edges[e].a === id ? edges[e].b : edges[e].a;
+        const less = Math.min(nodes[next].cap, h - taper * edges[e].length * at.toMerc);
+        if (less > squeeze[next] + EPS) { squeeze[next] = less; queue.push(next, less); }
+      }
+    }
+  }
   const plan = new Map<number, PlannedRoad>();
   for (const r of routes) {
     if (outputs && !outputs(r.pts)) continue;
@@ -425,13 +736,14 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
     for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + distance(pts[i - 1], pts[i]));
     const h = ids.map(id => nodes[id].h), bed = pts.map(p => at.groundAt(...p));
     const frames = ids.map((_, i) => routeFrame(ids, i));
-    const native = (r.way.half ?? (r.way.foot ? 1 : r.way.rail ? 3.4 : 4.2)) * at.toMerc;
+    const own = native(r);
     // A width change tapers along the approach, rather than jumping at a split
     // feature. The station at a join takes the larger connected half width.
-    const widths = ids.map(id => Math.max(native, nodes[id].half));
+    const widths = ids.map(id => Math.max(own, nodes[id].half));
     const taper = 0.1;
     for (let i = 1; i < widths.length; i++) widths[i] = Math.max(widths[i], widths[i - 1] - taper * (s[i] - s[i - 1]));
     for (let i = widths.length - 2; i >= 0; i--) widths[i] = Math.max(widths[i], widths[i + 1] - taper * (s[i + 1] - s[i]));
+    for (let i = 0; i < widths.length; i++) widths[i] -= squeeze[ids[i]];
     const planned = plan.get(r.id) ?? { decks: [], rest: [] };
     // Small changes from snapping a junction are pavement tolerances, not an
     // elevated structure. Otherwise a 4 cm correction made isolated flat slabs
