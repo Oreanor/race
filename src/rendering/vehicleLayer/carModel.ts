@@ -16,6 +16,7 @@ import { buildSpider } from './spiderModel.ts';
 import { SAUCER_HULL_LIFT, SAUCER_PATH } from '../../game/Saucer.ts';
 import { buildUfo } from '../mech/Ufo.ts';
 import { cityHaze } from '../cityHaze.ts';
+import { metalSheen } from '../metalSheen.ts';
 import { fitWheels, ownWheelMaterials, scaleWheels, wheeledModel } from './wheel/carWheels.ts';
 
 /** Holds LMB for a water jet instead of bullets. */
@@ -187,26 +188,69 @@ export function disposeObject(object: THREE.Object3D) {
   });
 }
 
-function glossy(material: THREE.Material) {
+/** how many samples along a slanted surface (a bonnet, a roof seen from the chase camera): at 1 they blurred */
+const PAINT_ANISOTROPY = 8;
+/** the body's picture is read half a mip level finer than the screen asks for: crisper lines and lettering */
+const PAINT_MIP_BIAS = -0.5;
+
+/** The material's picture read a little finer (see PAINT_MIP_BIAS). */
+function crisp<T extends THREE.Material>(material: T): T {
+  const prior = material.onBeforeCompile;
+  material.onBeforeCompile = function (shader, renderer) {
+    prior.call(this, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', /* glsl */ `#ifdef USE_MAP
+        diffuseColor *= texture2D( map, vMapUv, ${PAINT_MIP_BIAS.toFixed(2)} );
+      #endif`);
+  };
+  return material;
+}
+
+/**
+ * A copy of a body material for one car. A clone leaves the shader patches behind (the finer
+ * picture, the city's haze and sun shadow) while keeping the mark that says the haze is on, so
+ * it would never get them again: they are handed over.
+ */
+function ownMaterial(material: THREE.Material) {
+  const copy = material.clone();
+  copy.onBeforeCompile = material.onBeforeCompile;
+  copy.customProgramCacheKey = material.customProgramCacheKey;
+  return copy;
+}
+
+/**
+ * Cars whose paint is polished to a shine, by the model's file: how much of the street and sky
+ * shows in the lacquer (metalSheen's coat). The model has one material, so its lamps, bumpers
+ * and glass shine with the paint.
+ */
+const LACQUER: Record<string, number> = { 'ford-32-tudor.glb': 0.85 };
+
+function glossy(material: THREE.Material, lacquer = 0) {
   const source = material as THREE.MeshStandardMaterial;
+  if (source.map) source.map.anisotropy = PAINT_ANISOTROPY;
   const paint = new THREE.MeshPhongMaterial({
     map: source.map ?? null,
     color: source.color ?? new THREE.Color('#ffffff'),
-    shininess: 62,
+    // a tight glint, as lacquer gives: the bodies' normals are evened (scripts/car-normals.mjs),
+    // so it no longer breaks up on them; the wide soft one read as plasticine
+    shininess: 96,
     specular: new THREE.Color('#d8dde8'),
     reflectivity: 0.28,
+    // as the model has it: every car's file is two-sided, and a crack in its skin left
+    // one-sided showed the street through the car instead of the panel's inside
+    side: source.side,
   });
   source.map = null;
   source.dispose();
-  return cityHaze(paint);
+  return metalSheen(cityHaze(paint.map ? crisp(paint) : paint), 0, 0, lacquer);
 }
 
-function polish(object: THREE.Object3D) {
+function polish(object: THREE.Object3D, path = '') {
+  const lacquer = LACQUER[path.slice(path.lastIndexOf('/') + 1)] ?? 0;
   object.traverse((child) => {
     // built wheels come with their own finishes
     if (!(child instanceof THREE.Mesh) || child.userData.wheelStyle) return;
     const current = Array.isArray(child.material) ? child.material : [child.material];
-    const next = current.map(glossy);
+    const next = current.map((material) => glossy(material, lacquer));
     child.material = Array.isArray(child.material) ? next : next[0];
   });
 }
@@ -266,7 +310,7 @@ function build(car: Car, path: string, beacons: boolean) {
       const root = new THREE.Group();
       root.add(group);
       root.rotation.y = car.yaw;
-      polish(root);
+      polish(root, path);
       scaleWheels(root, scale);
       if (beacons) addBeacons(root, car, size, scale);
       root.userData.width = Math.min(size.x, size.z) * scale;
@@ -283,7 +327,7 @@ function ownCopy(source: THREE.Group) {
   const copy = source.clone(true);
   copy.traverse((child) => {
     if (!(child instanceof THREE.Mesh) || child.userData.beacon) return;
-    if (!ownWheelMaterials(child)) child.material = Array.isArray(child.material) ? child.material.map((m) => m.clone()) : child.material.clone();
+    if (!ownWheelMaterials(child)) child.material = Array.isArray(child.material) ? child.material.map(ownMaterial) : ownMaterial(child.material);
     child.userData.shared = true;
   });
   return copy;
