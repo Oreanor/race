@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { asset } from '@/config/basePath';
 import { t } from '@/i18n';
 import { useLang } from '@/i18n/react';
-import { LoadingScreen } from './LoadingScreen';
 
 /**
  * The opening story: six stills, about a minute in all, each rising out of black with a barely moving pan or
@@ -32,6 +31,10 @@ const SHOTS: Shot[] = [
 ];
 
 const LEAVE_MS = 700;
+/** the epigraph stands alone on black, in silence, at least this long (the rest loads meanwhile) */
+const EPIGRAPH_MS = 4500;
+/** then fades away over the first still (as .intro-movie-epigraph in globals.css) */
+const EPIGRAPH_FADE_MS = 900;
 /** the track dies away this long after the story is skipped or over */
 const MUSIC_FADE_MS = 900;
 /** the track's own ending is a hard swoosh: it dies away over this many last seconds instead */
@@ -54,10 +57,17 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
   const leaveTimer = useRef(0);
   const closed = useRef(false);
   const music = useRef<HTMLAudioElement | null>(null);
-  // The first still waits for its image and the track. Later stills preload one at a time.
+  // The first still waits for its image and the whole track. Later stills preload one at a time.
   const [ready, setReady] = useState(false);
-  const readyRef = useRef(false);
-  readyRef.current = ready;
+  /** how much of the track is in, 0..1 (null: no length to tell) */
+  const [progress, setProgress] = useState<number | null>(null);
+  // the stills run only once the track sounds; where the browser holds sound back, from a click
+  const [running, setRunning] = useState(false);
+  const runningRef = useRef(false);
+  runningRef.current = running;
+  const [needTap, setNeedTap] = useState(false);
+  const needTapRef = useRef(false);
+  needTapRef.current = needTap;
   const stills = useRef(new Map<number, Promise<void>>());
   const loadStill = useCallback((frame: number) => {
     const shot = SHOTS[frame];
@@ -88,7 +98,7 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
 
   /** fade the current still to black, then the next one (or the end) */
   const next = useCallback(() => {
-    if (leaveTimer.current || !readyRef.current) return;
+    if (leaveTimer.current || !runningRef.current) return;
     setLeaving(true);
     const following = indexRef.current + 1;
     leaveTimer.current = window.setTimeout(async () => {
@@ -104,43 +114,66 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
 
   // each still runs its time, then hands over
   useEffect(() => {
-    if (!ready) return;
+    if (!running) return;
     void loadStill(index + 1);
     const id = window.setTimeout(next, SHOTS[index].ms);
     return () => window.clearTimeout(id);
-  }, [index, next, ready, loadStill]);
+  }, [index, next, running, loadStill]);
 
   useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
 
-  // Load just the first still and the track before playback.
+  // Load the first still and the whole track before playback: the browser's own "can play
+  // through" is a guess, and on a slow line the stills ran on half the story in silence.
+  // The track is not given up on a timer: Esc / Skip is always there.
   useEffect(() => {
     let live = true;
-    if (volume > 0) {
+    let url = '';
+    const track = volume > 0 ? fetchTrack(asset('/intro/theme.mp3'), k => { if (live) setProgress(k); }).then(blob => {
+      if (!live || !blob) return;
+      url = URL.createObjectURL(blob);
       const audio = new Audio();
       audio.preload = 'auto';
-      audio.src = asset('/intro/theme.mp3');
+      audio.src = url;
       audio.volume = Math.min(1, volume);
       music.current = audio;
-    }
-    const audio = music.current;
-    const track = audio ? new Promise<void>(done => {
-      if (audio.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) { done(); return; }
-      audio.addEventListener('canplaythrough', () => done(), { once: true });
-      audio.addEventListener('error', () => done(), { once: true });
-      audio.load();
+      return new Promise<void>(done => {
+        if (audio.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) { done(); return; }
+        audio.addEventListener('canplaythrough', () => done(), { once: true });
+        audio.addEventListener('error', () => { if (music.current === audio) music.current = null; done(); }, { once: true });
+        audio.load();
+      });
     }) : Promise.resolve();
-    let timer = 0;
-    const timeout = new Promise<void>(done => { timer = window.setTimeout(done, LOAD_WAIT_MS); });
-    void Promise.race([Promise.all([loadStill(0), track]), timeout]).then(() => {
-      window.clearTimeout(timer);
-      if (live) setReady(true);
-    });
-    return () => { live = false; window.clearTimeout(timer); };
+    void Promise.all([loadStill(0), track]).then(() => { if (live) setReady(true); });
+    return () => {
+      live = false;
+      // the track lets go of its bytes once it has faded away
+      if (url) window.setTimeout(() => URL.revokeObjectURL(url), MUSIC_FADE_MS + 500);
+    };
     // the volume it starts at; the settings are not open while the story runs
   }, []);
 
-  // the track: from the first still; where the browser holds back sound until the player
-  // touches the page (the story opening on its own), from that first click or key
+  /** sound the track; the stills start with it (or at once, with no track) */
+  const start = useCallback(() => {
+    const audio = music.current;
+    if (!audio) { setNeedTap(false); setRunning(true); return; }
+    audio.play().then(() => { setNeedTap(false); setRunning(true); }, () => setNeedTap(true));
+  }, []);
+
+  // the epigraph first: its time on black, then (with everything in) the track and the stills
+  const [epigraphDone, setEpigraphDone] = useState(false);
+  const [epigraphGone, setEpigraphGone] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setEpigraphDone(true), EPIGRAPH_MS);
+    return () => window.clearTimeout(id);
+  }, []);
+  useEffect(() => { if (ready && epigraphDone) start(); }, [ready, epigraphDone, start]);
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setTimeout(() => setEpigraphGone(true), EPIGRAPH_FADE_MS);
+    return () => window.clearTimeout(id);
+  }, [running]);
+
+  // the track's own ending is a hard swoosh: ease it out; and let it go when the story closes
   useEffect(() => {
     const audio = music.current;
     if (!ready || !audio) return;
@@ -153,14 +186,7 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
       tail = requestAnimationFrame(ease);
     };
     tail = requestAnimationFrame(ease);
-    const start = () => { if (music.current === audio) audio.play().catch(() => {}); };
-    audio.play().catch(() => {
-      window.addEventListener('pointerdown', start, { once: true, capture: true });
-      window.addEventListener('keydown', start, { once: true, capture: true });
-    });
     return () => {
-      window.removeEventListener('pointerdown', start, true);
-      window.removeEventListener('keydown', start, true);
       cancelAnimationFrame(tail);
       if (music.current === audio) { fadeOut(audio); music.current = null; }
     };
@@ -182,26 +208,58 @@ export default function IntroMovie({ onClose, volume }: { onClose: () => void; v
       e.stopPropagation();
       if (e.repeat) return;
       if (e.code === 'Escape') { e.preventDefault(); close(); return; }
+      if (needTapRef.current) { e.preventDefault(); start(); return; }
       if (e.code === 'Space' || e.code === 'Enter' || e.code === 'ArrowRight' || e.code === 'NumpadEnter') { e.preventDefault(); next(); }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [close, next]);
+  }, [close, next, start]);
 
   const shot = SHOTS[index];
+  // under the epigraph only once its own time is up and the story still waits
+  const waitText = running || !epigraphDone ? '' : needTap ? t('story.start')
+    : progress != null && progress < 1 ? `${t('loading.title')} ${Math.round(progress * 100)}%` : t('loading.title');
   return (
-    <div ref={root} className="intro-movie" role="dialog" aria-modal="true" aria-label={t('story.title')} onClick={next}>
-      {!ready && <LoadingScreen text={t('loading.title')} />}
-      {ready && <div key={index} className={`intro-movie-shot${leaving ? ' is-leaving' : ''}`} style={{ ['--shot-ms' as string]: `${shot.ms + LEAVE_MS}ms` }}>
+    <div ref={root} className="intro-movie" role="dialog" aria-modal="true" aria-label={t('story.title')}
+      onClick={() => { if (needTapRef.current) start(); else next(); }}>
+      {!epigraphGone && <div className={`intro-movie-epigraph${running ? ' is-out' : ''}`}>
+        <p>{t('story.epigraph')}</p>
+        <small aria-live="polite">{waitText}</small>
+      </div>}
+      {running && <div key={index} className={`intro-movie-shot${leaving ? ' is-leaving' : ''}`} style={{ ['--shot-ms' as string]: `${shot.ms + LEAVE_MS}ms` }}>
         <img className={`intro-movie-img is-${shot.move}`} src={asset(`/intro/${shot.img}.webp`)} alt="" draggable={false} />
         <p className={`intro-movie-caption is-${shot.caption}`}>{t(`story.${shot.story}`)}</p>
       </div>}
-      {ready && <div className="intro-movie-dots" aria-hidden="true">
+      {running && <div className="intro-movie-dots" aria-hidden="true">
         {SHOTS.map((_, i) => <i key={i} className={i === index ? 'is-on' : i < index ? 'is-past' : undefined} />)}
       </div>}
       <button type="button" className="intro-movie-skip" onClick={(e) => { e.stopPropagation(); close(); }}>{t('story.skip')} · Esc</button>
     </div>
   );
+}
+
+/** the whole track as bytes, telling how much is in; null when it cannot be had (the story then runs silent) */
+async function fetchTrack(url: string, onProgress: (k: number | null) => void): Promise<Blob | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const total = Number(res.headers.get('content-length')) || 0;
+    if (!res.body || !total) return await res.blob();
+    const reader = res.body.getReader();
+    const parts: Uint8Array[] = [];
+    let got = 0;
+    onProgress(0);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      got += value.length;
+      onProgress(Math.min(1, got / total));
+    }
+    return new Blob(parts as BlobPart[], { type: res.headers.get('content-type') || 'audio/mpeg' });
+  } catch {
+    return null;
+  }
 }
 
 /** let the track die away, then let it go */

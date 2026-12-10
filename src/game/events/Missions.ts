@@ -13,7 +13,7 @@ import { saveBounty } from '../Bounty.ts';
 import { BOX_REACH_M, COLLECT_BOXES, COLLECT_REWARD, deliveryReward, DELIVERY_MAX_M, DELIVERY_MIN_M, DELIVERY_REACH_M, randomItem, scatterBoxes, type DeliveryItem, type Errand } from '../Errands.ts';
 import type { EventOffer, EventResult, MissionKind } from '../offers.ts';
 import { ARENA_FEE, ARENA_PRIZE, BATMOBILE_ID, BUS_ID, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_AIR_REACH_M, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
-import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_ID, UFO_WRECK_SECONDS } from './Invasion.ts';
+import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_HP, UFO_ID, UFO_THROW_LIFT, UFO_THROW_REACH, UFO_WRECK_SECONDS } from './Invasion.ts';
 import { DRAGON_AHEAD_IN_AIR, DRAGON_PRIZE, FUTURE_PRIZE, RaiderInvasion, STORY, TANKS_PRIZE, storyFight, storyReward, storyWave, type GroundEncounter, type StoryFight } from './RaiderInvasion.ts';
 import { Battle, battlePlan, BATTLE_UNITS, isBeast } from './Battle.ts';
 import { cars, isWheeledCar } from '@/config/vehicle.config';
@@ -24,7 +24,7 @@ import type { MissionBeaconSpec, TargetVehicle } from '@/rendering/vehicleLayer/
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type MissionsGame = Pick<GameEngine, 'altitude' | 'audio' | 'futureOpen' | 'storyOpen' | 'storyWins' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'ufoBeam' | 'playerHidden' | 'transfer' | 'unlockMissionVehicle' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
+export type MissionsGame = Pick<GameEngine, 'altitude' | 'audio' | 'futureOpen' | 'storyOpen' | 'storyWins' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'ufoBeam' | 'playerHidden' | 'transfer' | 'unlockMissionVehicle' | 'updateOffscreenMarker' | 'vehicle' | 'wanted' | 'webbed'>;
 
 /**
  * Mission starts and offers, combat and errands, and the map pins and arrows that point to them.
@@ -714,6 +714,12 @@ export class Missions {
     this.raiderInvasion?.attacked(id, performance.now());
   }
 
+  /** The player's guns are heard `reach` m off: the enemy in earshot knows where they are. */
+  raiderNoise(now: number, reach: number) {
+    const { vehicle, altitude } = this.game;
+    this.raiderInvasion?.noise(now, { id: 'player', position: vehicle.position, altitude: altitude + 1.5, player: true }, reach);
+  }
+
   private raiderWorld() {
     const { map } = this.game;
     return {
@@ -789,16 +795,19 @@ export class Missions {
       if (now - raid.endedAt >= 1800) this.endInvasion(true);
       return;
     }
-    const player = { id: 'player', position: vehicle.position, altitude: altitude + (this.game.isMech() ? 3 : this.game.car.id === WORM_ID ? 4 : 1.5), player: true };
-    const { actions, armyChanged, shots } = raid.step(dt, now, trafficNetwork, this.raiderWorld(), player, combatLayer.cityCivilianTargets(), alive);
+    const player = { id: 'player', position: vehicle.position, altitude: altitude + (this.game.isMech() ? 3 : this.game.car.id === WORM_ID ? 4 : 1.5), player: true,
+      heading: vehicle.heading, speed: vehicle.speed };
+    const { actions, armyChanged, shots } = raid.step(dt, now, trafficNetwork, this.raiderWorld(), player, combatLayer.cityCivilianTargets(), alive,
+      id => combatLayer.targetHp(id));
     // a unit of the army come or gone: the layer adds (or drops) its model; else they only move
     if (armyChanged) combatLayer.setTargets(this.raiderTargets(raid));
     else combatLayer.updateTargets(this.raiderTargets(raid));
     // the jets' guns and rockets (their hits are among the actions)
     for (const shot of shots) combatLayer.battleShot(shot.from, shot.position, shot.altitude, shot.kind, shot.hit);
-    for (const { hit, stomp, damage } of actions) {
+    for (const { hit, stomp, damage, web } of actions) {
       if (stomp?.length) combatLayer.dinoRunOver(stomp, now);
-      if (hit?.player) combat.projectileHit(damage);
+      if (hit?.player && web) this.game.webbed(now);
+      else if (hit?.player) combat.projectileHit(damage);
       else if (hit) combatLayer.damageTarget(hit.id, damage, false);
       if (this.raiderInvasion !== raid) return;
     }
@@ -922,12 +931,20 @@ export class Missions {
         if (d < nearest) { nearest = d; prey = bot.position as Position; }
       }
     }
-    flight.update(dt, p => map.groundAt(p), hp < this.invasionHp, prey);
+    flight.update(dt, p => map.groundAt(p), hp < this.invasionHp, prey, hp / UFO_HP);
     this.invasionHp = hp;
     const pose = flight.pose;
     combatLayer.updateTargets([this.invasionTarget(flight)]);
     beam.update(performance.now(), dt, pose.phase === 'beam');
     if (beam.holding) flight.holdBeam();
+    // a car it has half way up, and us near: it throws the car at where we will be when it comes down
+    const lifted = beam.lifted;
+    if (lifted != null && lifted >= UFO_THROW_LIFT && !(this.game.playerHidden?.() ?? false)
+      && metersBetween(vehicle.position, pose.position) < UFO_THROW_REACH && (flight.angry || lifted >= 0.8)) {
+      const time = beam.fallTime(altitude);
+      const lead = Math.max(-80, Math.min(80, vehicle.speed * time));
+      beam.throwAt(offsetPosition(vehicle.position, Math.sin(vehicle.heading) * lead, Math.cos(vehicle.heading) * lead), altitude);
+    }
     const hits = flight.updateLightning(dt, vehicle.position, altitude + 3,
       () => {
         const angle = Math.random() * Math.PI * 2;

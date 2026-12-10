@@ -10,7 +10,8 @@
  * runs roughly front to back (early depth rejection).
  *
  * The value stays in [0, 0.49]: the ground, water and roads sit below 0, the decals
- * drawn over the houses (tyre tracks, holes, scorches) at 1 and above.
+ * drawn over the houses above that: scorches and holes at 0.6 and 0.7, tyre tracks and
+ * shadows at 1.
  */
 export const BUILDING_ORDER_MAX = 0.49;
 

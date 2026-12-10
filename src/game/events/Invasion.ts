@@ -99,6 +99,10 @@ const BOLT_AIM_REACH = 700;
 const CLOAK_EVERY = 14, CLOAK_SPREAD = 8, CLOAK_FOR = 4, CLOAK_FOR_SPREAD = 3;
 /** out of sight it slips away this far (m), at this speed (m/s) */
 const CLOAK_SLIP = 160, CLOAK_SLIP_RANGE = 180, CLOAK_SPEED = 45;
+/** shot at, it goes up out of the way by this much (m) while the fire lasts; badly hurt (under this share of its health) it stays up, and cloaks sooner */
+const UFO_CLIMB = 45, UFO_HURT = 0.35;
+/** it throws a car it has taken up at us, with us within this of it (m), and the car this far up its beam */
+export const UFO_THROW_REACH = 320, UFO_THROW_LIFT = 0.55;
 
 /** Slow approach, then a lateral drift while the player fights the saucer. Time advances only in play. */
 export class InvasionFlight {
@@ -139,6 +143,9 @@ export class InvasionFlight {
     this.cloakAt = 20 + random() * CLOAK_SPREAD;
   }
 
+  /** under fire these last seconds: it is after whoever shoots at it */
+  get angry() { return this.elapsed < this.attention; }
+
   /** A car is in its beam: the beam stays on until it is taken in. */
   holdBeam() { this.beamEnd = Math.max(this.beamEnd, this.elapsed + 0.25); }
 
@@ -146,9 +153,12 @@ export class InvasionFlight {
    * True once at the start of each beam. `prey`: a car near it, which it drifts over (slowly
    * while its beam is on) to take it up.
    */
-  update(dt: number, groundAt: (p: Position) => number | null, underFire: boolean, prey: Position | null = null) {
+  update(dt: number, groundAt: (p: Position) => number | null, underFire: boolean, prey: Position | null = null, health = 1) {
     this.elapsed += dt;
     if (underFire) this.attention = this.elapsed + 12;
+    const hurt = health < UFO_HURT;
+    // (badly hurt, it is out of sight sooner)
+    if (hurt && !this.cloak.on && underFire) this.cloakAt = Math.min(this.cloakAt, this.elapsed + 2.5);
     // the cloak: on for a few seconds now and then (not with a car in its beam), and out of sight
     // it slips off somewhere near; nobody sees where
     if (!this.cloak.on && this.elapsed >= this.cloakAt && this.elapsed >= this.beamEnd) {
@@ -196,7 +206,9 @@ export class InvasionFlight {
     const nextGround = groundAt(next);
     if (nextGround != null) { pose.position = next; pose.ground = nextGround; }
     pose.ground = groundAt(pose.position) ?? pose.ground;
-    const altitude = pose.ground + HOVER + Math.sin(this.elapsed * 0.75) * 2.5;
+    // up out of the way of what is shooting at it (not with a car in its beam: that it finishes first)
+    const climb = (hurt || this.elapsed < this.attention) && this.elapsed >= this.beamEnd ? UFO_CLIMB : 0;
+    const altitude = pose.ground + HOVER + climb + Math.sin(this.elapsed * 0.75) * 2.5;
     pose.altitude += (altitude - pose.altitude) * (1 - Math.exp(-dt * 1.15));
     return started;
   }

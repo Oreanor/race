@@ -882,7 +882,7 @@ export function vehicleLayer(
     return material;
   }
 
-  /** all road coins in three instanced meshes; each coin pickup keeps a bare transform */
+  /** all road coins in one instanced mesh; each coin pickup keeps a bare transform */
   const COIN_CAPACITY = 2048;
   const coinParts = makeCoinInstances(COIN_CAPACITY);
   for (const part of coinParts) scene.add(part);
@@ -3228,6 +3228,11 @@ export function vehicleLayer(
     const dragonShot = id === DRAGON_ID;
     if (!fresh && (id !== DINO_ID && !dragonShot || eyes || now >= (target.cityBreathUntil ?? 0))) return;
     if (metersBetween(here, target.position) > (dragonShot ? 1200 : 370)) return;
+    // the T-rex's roar before it charges (heard, not drawn), and what its charge runs down (its feet do the rest)
+    if (shot.kind === 'roar' || shot.kind === 'ram') {
+      if (fresh) { target.lastCityShot = shot.seq; if (shot.kind === 'roar') shotHandler('roar', target.position); }
+      return;
+    }
     if (fresh) {
       target.lastCityShot = shot.seq;
       if (id === DINO_ID) target.cityBreathUntil = eyes ? 0 : now + 180;
@@ -3291,6 +3296,8 @@ export function vehicleLayer(
     const probeAlt = shot.altitude + (shot.altitude - fromAlt) / length * 0.8;
     if (id !== DINO_ID) {
       fx.tracer(here, origin, impact, now);
+      // (a web is a thread thrown, not a shot: it marks nothing)
+      if (shot.kind === 'web') return;
       if (id === SPIDER_ID) map.raycastBuildings(from, fromAlt, probe, probeAlt, true);
       else if (trackedOf(id) && now - lastHouseFx > 10) fx.impact(here, impact, { e: 0, n: 0, u: 1 }, now);
       return;
@@ -5495,7 +5502,7 @@ export function vehicleLayer(
       // wheels sit a little in from the body's sides
       const hoverThrust = timeMachineThrust();
       const hasTyres = isWheeledCar(currentCar.id) && !saucer && hoverThrust === 0;
-      tireTracks.update(here, heading, 1, currentCar.length, carAlt, p => map.groundAt(p), Math.max(0.55, carWidth / 2 - 0.2), hasTyres);
+      tireTracks.update(here, heading, 1, currentCar.length, carAlt, p => map.drawnGroundAt(p), Math.max(0.55, carWidth / 2 - 0.2), hasTyres);
       let livePuffs = 0;
       for (const puff of puffs) {
         if (!puff.active) continue;

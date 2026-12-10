@@ -35,8 +35,8 @@ const { FlightResolution } = await import('../src/world3d/perf/FlightResolution.
 const { tilesAround, STARTUP_TILE_RADIUS } = await import('../src/world3d/tiles/tilePlan.ts');
 const { offsetPosition, resolveVehicleCollision, VehicleController } = await import('../src/game/VehicleController.ts');
 const { DinoFootContacts } = await import('../src/game/mech/DinoFootContacts.ts');
-const { CityPatrol } = await import('../src/game/traffic/CityPatrol.ts');
-const { TrafficRoadNetwork } = await import('../src/game/TrafficBots.ts');
+const { CityPatrol, cityDamage } = await import('../src/game/traffic/CityPatrol.ts');
+const { TrafficRoadNetwork, createTrafficBot } = await import('../src/game/TrafficBots.ts');
 const { RaiderInvasion, STORY, storyFight, storyReward, storyWave } = await import('../src/game/events/RaiderInvasion.ts');
 const { walkerHitRay, walkerHullDistance } = await import('../src/game/WalkerHitbox.ts');
 const { SharedTraffic, CITY_RAIDER_REWARD } = await import('../src/game/net/SharedTraffic.ts');
@@ -1001,10 +1001,10 @@ test('existing tyre tracks stay on the road when switching to a flying vehicle',
   const positions = geometry.getAttribute('position');
   const count = geometry.drawRange.count;
   assert.ok(count > 0);
-  assert.ok(Math.abs(positions.getY(0) - 0.19) < 1e-5);
+  assert.ok(Math.abs(positions.getY(0) - 0.02) < 1e-5);
   tracks.update(offsetPosition(origin, 4, 8), Math.PI / 2, 1, 10, 18, () => assert.fail('the aircraft has no tyre contacts'), 1, false);
   assert.equal(geometry.drawRange.count, count);
-  assert.ok(Math.abs(positions.getY(0) - (0.19 - 18)) < 1e-5);
+  assert.ok(Math.abs(positions.getY(0) - (0.02 - 18)) < 1e-5);
   tracks.update(offsetPosition(origin, 0, 100), 0, 1, 10, 18, () => null, 1, false);
   assert.equal(geometry.drawRange.count, 0);
 });
@@ -1302,7 +1302,7 @@ test('arena mechs mirror the player weapon damage and cadence while keeping room
     evadesProjectiles: () => false,
     mechLoadout: { arms: 'laser' },
     vehicle: { position: player, speed: 12, strafe: 0, heading: 0 }, trafficBots: [bot],
-    sharedTraffic: { bots: () => [] }, carShoots: () => true,
+    sharedTraffic: { bots: () => [], mayFire: () => true }, carShoots: () => true,
     map: { groundAt: () => 0, raycastBuildings: () => cover ? {} : null },
     combatLayer: {
       isTargetAlive: () => true,
@@ -3716,7 +3716,7 @@ test('the time machine holds height above rolling terrain independently of roofs
   assert.ok(Math.abs(falling - (altitude - 9.81 / 3600)) < 1e-8);
 });
 
-test('the time machine has four vertical exhaust streams under its wheel positions', () => {
+test('the time machine has four vertical exhaust streams under its floor, clear of the wheels and the road', () => {
   const model = new THREE.Group();
   model.rotation.y = Math.PI / 2;
   mountTimeMachineJets(model, 4, 1.82);
@@ -3725,8 +3725,11 @@ test('the time machine has four vertical exhaust streams under its wheel positio
   updateTimeMachineJets(model, 0.6);
   for (const nozzle of jets.children) {
     const position = nozzle.getWorldPosition(new THREE.Vector3());
-    assert.ok(Math.abs(Math.abs(position.x) - 0.728) < 1e-8);
-    assert.ok(Math.abs(position.z - 1.176) < 1e-8 || Math.abs(position.z + 0.912) < 1e-8);
+    // the tyres' inner faces are 0.60 m from the middle, the axles at +1.14 and -0.97 m
+    assert.ok(Math.abs(position.x) + 0.22 < 0.6);
+    assert.ok(position.z + 0.22 < 1.14 - 0.3 && position.z - 0.22 > -0.97 + 0.3);
+    // the lip (0.11 m under the mount, 0.04 m thick) stays over the road the wheels stand on
+    assert.ok(position.y - 0.15 > 0.08);
     assert.ok(nozzle.children.slice(-2).every(part => part.visible));
     const down = new THREE.Vector3(0, -1, 0).applyQuaternion(nozzle.getWorldQuaternion(new THREE.Quaternion()));
     assert.ok(down.distanceTo(new THREE.Vector3(0, -1, 0)) < 1e-8);
@@ -4700,4 +4703,272 @@ test('sunk out in the open sea, the player comes back on the nearest land, not o
   ground.plunge.at = -10000;
   ground.tickPlunge(0);
   assert.deepEqual(placed[0], [-8.42, 40.2]);
+});
+
+/** a street grid two kilometres across, a couple of hundred metres between streets, and the bots' clock (their road routes are paced by it) */
+function botTown(origin) {
+  const network = new TrafficRoadNetwork();
+  const lines = [];
+  for (let k = -12; k <= 12; k++) {
+    lines.push([[origin[0] - 0.024, origin[1] + k * 0.002], [origin[0] + 0.024, origin[1] + k * 0.002]]);
+    lines.push([[origin[0] + k * 0.0025, origin[1] - 0.02], [origin[0] + k * 0.0025, origin[1] + 0.02]]);
+  }
+  network.addFeatures(lines.map(coordinates => ({ properties: { class: 'minor' }, geometry: { type: 'LineString', coordinates } })));
+  network.flushRebuild();
+  const real = performance.now.bind(performance);
+  const clock = { now: real(), restore() { performance.now = real; } };
+  performance.now = () => clock.now;
+  return { network, clock };
+}
+
+test('a raider does not see a player behind its back, comes to their shots, and gives them up when it loses them', () => {
+  const origin = [-8.8, 40.15];
+  let hiding = false;
+  // (no houses to walk into; "hiding" puts a wall between any two places more than a step apart)
+  const world = { ground: () => 0, roof: () => null, breakProps() {},
+    wall: (a, b) => hiding && metersBetween(a, b) > 3 ? { point: a, altitude: 2, normal: [0, 1, 0] } : null };
+  const bot = { id: 'invasion-raider-1', car: cars.find(entry => entry.id === LIZARD_ID), position: origin, heading: 0, routeSeed: 7,
+    controller: new VehicleController(origin, 0), route: [origin, offsetPosition(origin, 0, 110)], routeIndex: 1, mood: 'explore', repathAt: 1e12 };
+  const patrol = new CityPatrol(bot, 0, true);
+  const player = { id: 'player', position: offsetPosition(origin, 0, -80), altitude: 2, player: true };
+  const threat = id => id === 'player' ? player : undefined;
+  let now = 1000, hits = 0;
+  const run = seconds => { for (let i = 0; i < seconds * 30; i++) { now += 1000 / 30; if (patrol.step(1 / 30, now, { revision: 1 }, world, [], threat).hit === player) hits++; } };
+  // eighty metres behind it: nothing
+  run(1.5);
+  assert.equal(patrol.mind, 'patrol');
+  assert.ok(hits === 0 && !patrol.hasThreatenedPlayer);
+  // a shot: it knows where that came from, turns, sees them and opens fire
+  patrol.hears(now, { position: player.position, reach: 180, source: player });
+  run(0.2);
+  assert.equal(patrol.mind, 'alert');
+  run(8);
+  assert.equal(patrol.mind, 'combat');
+  assert.ok(hits > 0 && patrol.hasThreatenedPlayer);
+  // out of its sight: it stops shooting, goes to look where they were, and after a while lets it be
+  hiding = true;
+  run(3.5);
+  assert.equal(patrol.mind, 'alert');
+  hits = 0;
+  run(20);
+  assert.equal(hits, 0);
+  assert.equal(patrol.mind, 'patrol');
+  // …till they show themselves in front of it again
+  hiding = false;
+  player.position = offsetPosition(bot.position, Math.sin(bot.heading) * 60, Math.cos(bot.heading) * 60);
+  run(2);
+  assert.equal(patrol.mind, 'combat');
+});
+
+test('a swarm comes to the player\'s gunfire from all over, and no more than three of it press them at once', () => {
+  const origin = [-8.8, 40.15];
+  const { network, clock } = botTown(origin);
+  try {
+    const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
+    const raid = new RaiderInvasion('swarm1', origin, 0, 0, network, world, 42);
+    const player = { id: 'player', position: origin, altitude: 2, player: true };
+    const after = unit => unit.patrol.brain.target?.id === 'player';
+    let crowded = 0, round = 0, most = 0;
+    for (let i = 0; i < 2200; i++) {
+      clock.now += 100;
+      // quiet for the first ten seconds: nobody knows where the player is; then a burst every half second
+      if (i === 100) assert.equal(raid.units.filter(after).length, 0);
+      if (i >= 100 && i % 5 === 0) raid.noise(clock.now, player, 2000);
+      raid.step(0.1, clock.now, network, world, player, [], () => true);
+      const pressing = raid.units.filter(unit => after(unit) && unit.patrol.mind === 'combat').length;
+      if (pressing > 3) crowded++;
+      most = Math.max(most, pressing);
+      if (raid.units.some(unit => after(unit) && unit.patrol.mind === 'reposition')) round++;
+    }
+    assert.equal(most, 3);
+    // (a moment's overlap as one steps back for another is all)
+    assert.ok(crowded < 22, `${crowded} steps with more than three at the player`);
+    assert.ok(round > 100, 'the others work round them meanwhile');
+    const near = raid.units.filter(unit => metersBetween(unit.bot.position, origin) < 60).length;
+    assert.ok(near >= 4, `${near} of the eight have come to the shooting`);
+  } finally { clock.restore(); }
+});
+
+test('a car set on the player chases them in sight, looks for them where it lost them, holds its fire meanwhile and goes back to the traffic', () => {
+  const origin = [-8.8, 40.15];
+  const { network, clock } = botTown(origin);
+  try {
+    const vehicle = { position: [...origin], heading: 0 };
+    let blocked = false;
+    const traffic = new SharedTraffic({ network, vehicle, layer: () => null, myId: () => null, others: () => [], driving: () => true,
+      hitWalls: (from, to) => ({ position: to, stopped: false, slid: false }), sightBlocked: () => blocked,
+      provoke: () => {} });
+    traffic.spawnAt = Infinity;
+    const car = cars.find(entry => entry.id === '01') ?? cars[0];
+    const bot = createTrafficBot('me:t1', car.name, car, network, origin, 0, new Set(), 'explore', 11, { min: 150, max: 260 });
+    // (down the street from the player, coming their way)
+    bot.position = bot.controller.position = offsetPosition(origin, 0, -100);
+    bot.heading = bot.controller.heading = 0;
+    bot.route = [];
+    traffic.driven = [{ bot, deadAt: 0 }];
+    const run = seconds => { for (let i = 0; i < seconds * 30; i++) { clock.now += 1000 / 30; traffic.drive(1 / 30, clock.now); } };
+    run(1);
+    assert.equal(traffic.mayFire(bot.id), true, 'not after anybody: not ours to say');
+    // shot at: it turns on the player and closes in
+    const from = metersBetween(bot.position, origin);
+    traffic.ourHit(bot.id);
+    bot.mood = 'hunt'; bot.huntId = 'player';
+    run(10);
+    assert.ok(from > 60 && metersBetween(bot.position, origin) < 55, `it closes from ${from.toFixed(0)} m to ${metersBetween(bot.position, origin).toFixed(0)} m`);
+    assert.equal(traffic.mayFire(bot.id), true);
+    // the player gone round a corner and far away: it may not fire, comes to where it lost them, and gives the chase up
+    blocked = true;
+    vehicle.position = offsetPosition(origin, 900, 700);
+    run(4);
+    assert.equal(bot.mood, 'hunt');
+    assert.equal(traffic.mayFire(bot.id), false);
+    let nearest = Infinity;
+    for (let i = 0; i < 60 && bot.mood === 'hunt'; i++) { run(1); nearest = Math.min(nearest, metersBetween(bot.position, origin)); }
+    assert.equal(bot.mood, 'explore');
+    assert.ok(nearest < 90, `it looks about where it lost them (${nearest.toFixed(0)} m)`);
+    assert.ok(metersBetween(bot.position, vehicle.position) > 600, 'it does not know where they went');
+    assert.equal(traffic.ranOff(bot.id), false);
+  } finally { clock.restore(); }
+});
+
+// the enemies' characters: each fights its own way
+function characterBot(id, origin, seed = 7) {
+  return { id: `invasion-raider-${id}`, car: cars.find(entry => entry.id === id), position: origin, heading: 0, routeSeed: seed,
+    controller: new VehicleController(origin, 0), route: [origin, offsetPosition(origin, 0, 110)], routeIndex: 1, mood: 'explore', repathAt: 1e12 };
+}
+const flatWorld = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
+
+test('a lizard works round to its prey\'s back before it bites, and is off again after', () => {
+  const origin = [-8.8, 40.15];
+  const bot = characterBot(LIZARD_ID, origin);
+  const patrol = new CityPatrol(bot, 0, true);
+  // sixty metres ahead of it, and looking straight at it
+  const player = { id: 'player', position: offsetPosition(origin, 0, 60), altitude: 2, player: true, heading: Math.PI, speed: 0 };
+  const threat = id => id === 'player' ? player : undefined;
+  let now = 1000, bites = 0, front = 0, nearest = Infinity, gotAway = false;
+  for (let i = 0; i < 40 * 30; i++) {
+    now += 1000 / 30;
+    const hit = patrol.step(1 / 30, now, { revision: 1 }, flatWorld, [], threat).hit;
+    const from = eastNorth(player.position, bot.position), range = Math.hypot(from.east, from.north);
+    const off = Math.atan2(from.east, from.north) - player.heading, round = Math.abs(Math.atan2(Math.sin(off), Math.cos(off)));
+    if (hit === player) { bites++; if (round < 1.2) front++; }
+    // (coming at them; having bitten, it runs on past)
+    if (round < 0.9 && patrol.dart.mode === 'stalk') nearest = Math.min(nearest, range);
+    if (bites && range > 35) gotAway = true;
+  }
+  assert.ok(bites > 0, 'it gets its bite in');
+  assert.equal(front, 0, 'never from in front');
+  assert.ok(nearest > 22, `it keeps wide of their nose (${nearest.toFixed(0)} m)`);
+  assert.ok(gotAway, 'and is away again');
+});
+
+test('a T-rex roars, then charges dead straight: step aside and it thunders past; stand there and it runs you down', () => {
+  const origin = [-8.8, 40.15];
+  const bot = characterBot(DINO_ID, origin);
+  const patrol = new CityPatrol(bot, 0, true);
+  const player = { id: 'player', position: offsetPosition(origin, 0, 110), altitude: 2, player: true, heading: 0, speed: 0 };
+  const threat = id => id === 'player' ? player : undefined;
+  let now = 1000;
+  const kinds = [];
+  const step = () => { now += 1000 / 30; const out = patrol.step(1 / 30, now, { revision: 1 }, flatWorld, [], threat); const kind = patrol.pose.shot?.kind; if (kind && kinds.at(-1) !== kind) kinds.push(kind); return out; };
+  const until = (done, seconds) => { for (let i = 0; i < seconds * 30; i++) { step(); if (done()) return true; } return false; };
+  assert.ok(until(() => patrol.pose.shot?.kind === 'roar', 12), 'it roars');
+  // roaring it stands where it is: the warning
+  const stood = bot.position;
+  for (let i = 0; i < 30; i++) step();
+  assert.ok(metersBetween(stood, bot.position) < 1.5);
+  // out of its way once it is running: it runs on past where they stood, and hits nobody
+  assert.ok(until(() => metersBetween(stood, bot.position) > 3, 3), 'then it runs');
+  const mark = player.position;
+  player.position = offsetPosition(mark, 30, 0);
+  let rammed = 0, closest = Infinity;
+  for (let i = 0; i < 8 * 30; i++) { if (step().hit === player && patrol.pose.shot?.kind === 'ram') rammed++; closest = Math.min(closest, metersBetween(bot.position, mark)); }
+  assert.equal(rammed, 0);
+  assert.ok(closest < 6, `straight through where they stood (${closest.toFixed(1)} m off)`);
+  // the next time they stand still
+  assert.ok(until(() => patrol.pose.shot?.kind === 'roar' && kinds.filter(k => k === 'roar').length > 1, 40), 'it charges again');
+  let hit = false;
+  until(() => { if (patrol.pose.shot?.kind === 'ram') hit = true; return hit; }, 10);
+  assert.ok(hit, 'run down');
+  assert.equal(cityDamage(DINO_ID, 'ram') > cityDamage(DINO_ID), true);
+  assert.equal(cityDamage(DINO_ID, 'roar'), 0);
+});
+
+test('a worm feels what drives, and not what stands still', () => {
+  const origin = [-8.8, 40.15];
+  const patrol = new CityPatrol(characterBot(WORM_ID, origin), 0, true);
+  const player = { id: 'player', position: offsetPosition(origin, 120, -160), altitude: 2, player: true, heading: 0, speed: 0 };
+  const threat = id => id === 'player' ? player : undefined;
+  let now = 1000;
+  const run = seconds => { for (let i = 0; i < seconds * 30; i++) { now += 1000 / 30; patrol.step(1 / 30, now, { revision: 1 }, flatWorld, [], threat); } };
+  run(4);
+  assert.equal(patrol.mind, 'patrol');
+  player.speed = 14;
+  run(1.5);
+  assert.equal(patrol.mind, 'combat');
+});
+
+test('a spider throws its web over a car on the move: no harm, the car is held', () => {
+  const origin = [-8.8, 40.15];
+  const patrol = new CityPatrol(characterBot(SPIDER_ID, origin), 0, true);
+  const player = { id: 'player', position: offsetPosition(origin, 0, 40), altitude: 2, player: true, heading: 0, speed: 12 };
+  const threat = id => id === 'player' ? player : undefined;
+  let now = 1000, webs = 0, last = 0;
+  for (let i = 0; i < 12 * 30; i++) {
+    now += 1000 / 30;
+    patrol.step(1 / 30, now, { revision: 1 }, flatWorld, [], threat);
+    const shot = patrol.pose.shot;
+    if (shot?.kind === 'web' && shot.seq !== last) { webs++; last = shot.seq; }
+  }
+  assert.ok(webs >= 1 && webs <= 2, `now and then, not every shot (${webs})`);
+  assert.equal(cityDamage(SPIDER_ID, 'web'), 0);
+});
+
+test('a tank with a house between it and its enemy goes to a corner it can fire from', () => {
+  const origin = [-8.8, 40.15];
+  // a house 60 m wide and 20 m deep, thirty metres north of the tank
+  const inHouse = p => { const d = eastNorth(origin, p); return Math.abs(d.east) < 30 && d.north > 30 && d.north < 50; };
+  const world = { ground: () => 0, roof: p => inHouse(p) ? 20 : null, breakProps() {},
+    wall: (a, b) => { for (let i = 1; i < 40; i++) { const t = i / 40, p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; if (inHouse(p)) return { point: p, altitude: 2, normal: [0, 1, 0] }; } return null; } };
+  const bot = { ...characterBot(BATTLE_TANK_ID, origin), id: 'army-1' };
+  const patrol = new CityPatrol(bot, 0, false, undefined, { hunt: 400, reach: 150, standoff: 60, fireMs: 650 });
+  const foe = { id: 'foe', position: offsetPosition(origin, 0, 80), altitude: 2 };
+  let now = 1000, hits = 0;
+  assert.ok(world.wall(bot.position, foe.position));
+  for (let i = 0; i < 40 * 30 && !hits; i++) {
+    now += 1000 / 30;
+    if (patrol.step(1 / 30, now, { revision: 1 }, world, [foe], () => undefined).hit === foe) hits++;
+  }
+  assert.ok(hits > 0, 'it gets its shot');
+  assert.ok(!world.wall(bot.position, foe.position), 'from a place with a clear line');
+  assert.ok(metersBetween(bot.position, origin) > 15, 'which it went to');
+});
+
+test('the invaders\' saucer goes up out of the way when shot at, and throws a car it has in its beam', async () => {
+  const { TractorBeam } = await import('../src/game/TractorBeam.ts');
+  const origin = [-8.8, 40.15];
+  const flight = new InvasionFlight(origin, 0, () => 0, 0, () => 0.5);
+  for (let i = 0; i < 300; i++) flight.update(1 / 30, () => 0, false);
+  const calm = flight.pose.altitude;
+  flight.update(1 / 30, () => 0, true, null, 0.9);
+  assert.ok(flight.angry);
+  for (let i = 0; i < 240; i++) flight.update(1 / 30, () => 0, false, null, 0.9);
+  assert.ok(flight.pose.altitude > calm + 30, `up by ${(flight.pose.altitude - calm).toFixed(0)} m`);
+
+  const bot = { id: 'traffic-1', car: cars[0], position: [...origin], heading: 0, controller: { position: origin, heading: 0, speed: 0 }, route: [], routeIndex: 0 };
+  const crashes = [];
+  const host = { vehicle: { position: origin }, altitude: 0, trafficBots: [bot], map: { groundAt: () => 0 }, combatLayer: null, say() {},
+    sharedTraffic: { holdable: () => [], hold() {}, place() {}, drop() {} }, refreshTargets() {} };
+  const beam = new TractorBeam(host, { source: () => ({ position: origin, altitude: 70 }), reach: 26, taken() {}, crashed: (id, at) => crashes.push({ id, at }) });
+  assert.equal(beam.throwAt(origin, 0), false, 'nothing in the beam to throw');
+  beam.update(0, 1 / 30, true);
+  assert.equal(beam.holding, bot.id);
+  while ((beam.lifted ?? 1) < 0.6) beam.update(0, 1 / 30, true);
+  const target = offsetPosition(origin, 90, 40);
+  assert.ok(beam.throwAt(target, 0));
+  assert.equal(beam.lifted, null);
+  for (let i = 0; i < 400 && beam.holding; i++) beam.update(0, 1 / 30, true);
+  assert.equal(crashes.length, 1);
+  assert.equal(crashes[0].id, bot.id);
+  assert.ok(metersBetween(crashes[0].at, target) < 6, `it comes down where it was thrown (${metersBetween(crashes[0].at, target).toFixed(1)} m off)`);
 });

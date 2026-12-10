@@ -1359,6 +1359,19 @@ export class WorldTiles {
    * Pass `atAltitude` (car height) so overpasses don't yank a car on the road below.
    */
   groundAt(lng: number, lat: number, atAltitude?: number): number | null {
+    return this.groundLevel(lng, lat, atAltitude, ROAD_TOP);
+  }
+
+  /**
+   * The ground as it is drawn: the asphalt of the road or deck at the point, else the bare
+   * terrain. groundAt is the height to drive at, ROAD_TOP over the terrain off the roads: a
+   * mark on the ground (a bullet hole, a tyre track) laid at it hangs in the air.
+   */
+  drawnGroundAt(lng: number, lat: number, atAltitude?: number): number | null {
+    return this.groundLevel(lng, lat, atAltitude, 0);
+  }
+
+  private groundLevel(lng: number, lat: number, atAltitude: number | undefined, roadTop: number): number | null {
     const live = this.liveAt(lng, lat);
     if (!live) return null;
     if (!live.data.dem) return 0;
@@ -1374,7 +1387,7 @@ export class WorldTiles {
     const ground = driveTerrainHeight(visual, water);
     // Graded ground roads can bridge a dip in the terrain without creating an underpass.
     const pavement = surfaceHeight(live.data.roadSurface, x, z, undefined, 'ground');
-    const base = Math.max(ground + ROAD_TOP, pavement ?? -Infinity);
+    const base = Math.max(ground + roadTop, pavement ?? -Infinity);
     const deck = surfaceHeight(live.data.roadSurface, x, z, atAltitude ?? base, 'deck');
     return pickDriveHeight(base, deck, atAltitude);
   }

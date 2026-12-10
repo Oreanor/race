@@ -6,6 +6,7 @@ import { eastNorth, metersBetween } from '../meters.ts';
 import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, DRAGON_PORTAL_HEIGHT, DRAGON_SCALE, DRAGON_SPIRAL_HIT, DRAGON_SPIRAL_RANGE, DRAGON_SPIRAL_SPEED, MECH_ID, TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 import { FIGHTER_ID } from '../Fighter.ts';
+import { Squad } from '../ai/Squad.ts';
 
 /** Pay for beating the mechs or the tank of a "future" mission. */
 export const FUTURE_PRIZE = 16_000;
@@ -170,7 +171,8 @@ const nearest = <T extends { position: Position }>(list: readonly T[], to: Posit
   }
   return best;
 };
-type Action = { hit?: CityThreat; damage: number; stomp?: ReturnType<CityPatrol['step']>['stomp'] };
+/** `web`: a spider's web over the one hit: no damage, they are slowed a while */
+type Action = { hit?: CityThreat; damage: number; stomp?: ReturnType<CityPatrol['step']>['stomp']; web?: boolean };
 
 export class RaiderInvasion {
   readonly units;
@@ -183,6 +185,15 @@ export class RaiderInvasion {
   private jetsAt: number | null = null;
   private jetSerial = 0;
   endedAt: number | null = null;
+  /**
+   * The enemy as a pack: whoever of them sees the player (or is shot at) has the others within call
+   * come too, three press one target at a time and the rest work round it. The giants go their own way.
+   */
+  private pack = new Squad({ attackers: 3, call: 450, turnMs: 6000 });
+  /** …and our side: sent to where the enemy is, three at one of them at a time */
+  private force = new Squad({ attackers: 3, call: 2000, turnMs: 8000 });
+  /** the player's last shot heard by the enemy (ms): a burst is one noise, not one a round */
+  private noiseAt = 0;
 
   /** what a win puts in the garage (the story's fights: see storyReward) */
   readonly rewardCarIds: string[];
@@ -224,7 +235,8 @@ export class RaiderInvasion {
       if (variant === 'dragon') placeInView(bot, origin, heading, altitude, world, range);
       const base = world.ground(bot.position, altitude) ?? altitude;
       const drop = variant === 'dragon' ? { start: performance.now(), height: DRAGON_PORTAL_HEIGHT } : undefined;
-      return { bot, patrol: new CityPatrol(bot, Math.max(base, world.roof(bot.position) ?? base), true, drop) };
+      const giant = car.id === DRAGON_ID || car.id === DINO_ID || car.id === WORM_ID;
+      return { bot, patrol: new CityPatrol(bot, Math.max(base, world.roof(bot.position) ?? base), true, drop, null, giant ? null : this.pack) };
     });
   }
 
@@ -233,6 +245,16 @@ export class RaiderInvasion {
 
   attacked(id: string, now: number) {
     this.units.find(unit => unit.bot.id === id)?.patrol.attackedBy('player', now);
+  }
+
+  /**
+   * The player makes a noise (a shot, a blast) heard `reach` m off: the enemy in earshot knows where
+   * they are and comes to look, seen or not.
+   */
+  noise(now: number, player: CityThreat, reach: number) {
+    if (now - this.noiseAt < 250) return;
+    this.noiseAt = now;
+    for (const { patrol } of this.units) patrol.hears(now, { position: player.position, reach, source: player });
   }
 
   /** the enemy still fighting (a dragon once it is down out of its portal), as our side sees them */
@@ -251,6 +273,7 @@ export class RaiderInvasion {
       const unit = this.army[i];
       if (!unit.deadAt && !alive(unit.bot.id)) {
         unit.deadAt = now;
+        unit.patrol.dies(now);
         // the next one is on its way
         this.armyAt = Math.max(this.armyAt ?? 0, now + ARMY_REPLACE_MS * (0.7 + 0.6 * Math.random()));
       }
@@ -280,7 +303,7 @@ export class RaiderInvasion {
     }
     bot.goal = focus.position;
     bot.goalLocked = true;
-    this.army.push({ bot, patrol: new CityPatrol(bot, ground, false, undefined, ARMY_FIGHT), deadAt: 0 });
+    this.army.push({ bot, patrol: new CityPatrol(bot, ground, false, undefined, ARMY_FIGHT, this.force), deadAt: 0 });
     return true;
   }
 
@@ -351,31 +374,45 @@ export class RaiderInvasion {
     return changed;
   }
 
+  /** `health`: the health a unit has left, in points (not known: null, taken as whole) */
   step(dt: number, now: number, network: TrafficRoadNetwork, world: CityWorld, player: CityThreat,
-    civilians: readonly CityThreat[], alive: (id: string) => boolean) {
+    civilians: readonly CityThreat[], alive: (id: string) => boolean, health: (id: string) => number | null = () => null) {
+    const left = (bot: TrafficBot) => { const hp = health(bot.id); return hp == null ? 1 : hp / Math.max(1, bot.car.maxHp); };
     const armyChanged = this.muster(now, network, world, alive, player);
     const army = this.armyThreats(alive);
     const threat = (id: string) => id === player.id ? player : army.find(unit => unit.id === id);
     const actions: Action[] = this.units.flatMap(({ bot, patrol }) => {
-      if (!alive(bot.id)) return [];
+      if (!alive(bot.id)) { patrol.dies(now); return []; }
       // they have the army to fight as well as the player and the houses
-      const action = patrol.step(dt, now, network, world, army, threat, civilians);
-      if (action.hit && !action.hit.player) this.army.find(unit => unit.bot.id === action.hit!.id)?.patrol.attackedBy(bot.id, now);
+      const action = patrol.step(dt, now, network, world, army, threat, civilians, left(bot));
+      if (action.hit && !action.hit.player) {
+        const struck = this.army.find(unit => unit.bot.id === action.hit!.id);
+        struck?.patrol.attackedBy(bot.id, now, cityDamage(bot.car.id, patrol.pose.shot?.kind) / Math.max(1, struck.bot.car.maxHp));
+      }
       for (const ball of action.spiral ?? []) this.spiral.push({ ...ball, travel: 0 });
-      return [{ hit: action.hit, stomp: action.stomp, damage: cityDamage(bot.car.id, patrol.pose.shot?.kind) }];
+      return [{ hit: action.hit, stomp: action.stomp, damage: cityDamage(bot.car.id, patrol.pose.shot?.kind), web: Boolean(action.hit) && patrol.pose.shot?.kind === 'web' }];
     });
     actions.push(...this.flySpiral(dt, world, [player, ...army]));
     // the army goes for the enemy nearest each of them (a dragon once it is down out of its portal)
     const enemies = this.enemies(alive);
     for (const { bot, patrol, deadAt } of this.army) {
       if (deadAt || !alive(bot.id)) continue;
+      // (with none of them in its sights yet, it makes for the nearest: after that its fight says where it goes)
       const mark = nearest(enemies, bot.position);
-      if (mark && (!bot.goal || metersBetween(bot.goal, mark.position) > 40)) bot.goal = mark.position;
-      const action = patrol.step(dt, now, network, world, enemies, id => enemies.find(unit => unit.id === id));
+      if (mark && patrol.mind === 'patrol' && (!bot.goal || metersBetween(bot.goal, mark.position) > 40)) bot.goal = mark.position;
+      const action = patrol.step(dt, now, network, world, enemies, id => enemies.find(unit => unit.id === id), [], left(bot));
       if (action.hit) {
-        actions.push({ ...action, damage: ARMY_DAMAGE });
+        actions.push({ hit: action.hit, stomp: action.stomp, damage: ARMY_DAMAGE });
         // it notices who is shooting at it
-        if (Math.random() < 0.08) this.units.find(unit => unit.bot.id === action.hit!.id)?.patrol.attackedBy(bot.id, now);
+        if (Math.random() < 0.08) {
+          const struck = this.units.find(unit => unit.bot.id === action.hit!.id);
+          struck?.patrol.attackedBy(bot.id, now, ARMY_DAMAGE / Math.max(1, struck.bot.car.maxHp));
+        }
+      }
+      // its guns are heard: the enemy in earshot knows where it is
+      if (action.noise) {
+        const source = { id: bot.id, position: bot.position, altitude: patrol.pose.altitude + 2.5 };
+        for (const unit of this.units) if (alive(unit.bot.id)) unit.patrol.hears(now, { position: bot.position, reach: action.noise, source });
       }
     }
     const shots: ArmyShot[] = [];

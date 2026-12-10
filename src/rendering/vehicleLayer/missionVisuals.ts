@@ -1,24 +1,83 @@
 import * as THREE from 'three';
+import { metalSheen } from '../metalSheen.ts';
 import type { MissionBeaconSpec } from './types.ts';
 
+type Vec = [number, number, number];
+
 /**
- * Every road coin drawn at once: the coin's three parts (disc, rim, star) as three
- * InstancedMeshes sharing one transform per coin — a few draw calls however many coins.
+ * A struck coin, 1 m across, its faces along z: a low rim with a bevel inside, a straight
+ * edge, a sunk field of deeper gold, and on both faces a low five-point star cut in facets,
+ * each point lit on one side of its ridge. One geometry, its golds in the vertex colours.
+ */
+function coinGeometry() {
+  const position: number[] = [], normal: number[] = [], color: number[] = [];
+  /** one triangle facing along `out`; with `smooth` its corners take those normals, else it is flat */
+  const face = (tone: THREE.Color, a: Vec, b: Vec, c: Vec, out: Vec, smooth?: [Vec, Vec, Vec]) => {
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const flat: Vec = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const turned = flat[0] * out[0] + flat[1] * out[1] + flat[2] * out[2] < 0;
+    const length = (Math.hypot(...flat) || 1) * (turned ? -1 : 1);
+    const own: Vec = [flat[0] / length, flat[1] / length, flat[2] / length];
+    const corners: [Vec, Vec][] = [[a, smooth?.[0] ?? own], [b, smooth?.[1] ?? own], [c, smooth?.[2] ?? own]];
+    if (turned) corners.reverse();
+    for (const [at, n] of corners) {
+      position.push(...at);
+      normal.push(...n);
+      color.push(tone.r, tone.g, tone.b);
+    }
+  };
+
+  const field = new THREE.Color('#eaa81c'), land = new THREE.Color('#ffd84a'), edge = new THREE.Color('#e9a71c');
+  const bevelIn = new THREE.Color('#d8971a'), hairline = new THREE.Color('#ffe27a');
+  const starLight = new THREE.Color('#ffe068'), starDeep = new THREE.Color('#f4b92a');
+
+  // the body: its outline from the middle of one face, over the low rim and the straight
+  // milled edge (only a hairline chamfer at its corners), to the middle of the other
+  const FIELD = 0.045, RIM = 0.062, CHAMFER = 0.006, SEGMENTS = 32;
+  const outline: [number, number, THREE.Color][] = [
+    [0, FIELD, field], [0.36, FIELD, bevelIn], [0.39, RIM, land], [0.5 - CHAMFER, RIM, hairline], [0.5, RIM - CHAMFER, edge],
+    [0.5, CHAMFER - RIM, hairline], [0.5 - CHAMFER, -RIM, land], [0.39, -RIM, bevelIn], [0.36, -FIELD, field], [0, -FIELD, field],
+  ];
+  for (let i = 0; i + 1 < outline.length; i++) {
+    const [r0, z0, tone] = outline[i], [r1, z1] = outline[i + 1];
+    // round about the axis, flat along the outline: each band keeps a crisp edge
+    const span = Math.hypot(r1 - r0, z1 - z0), nr = -(z1 - z0) / span, nz = (r1 - r0) / span;
+    for (let j = 0; j < SEGMENTS; j++) {
+      const a0 = j / SEGMENTS * Math.PI * 2, a1 = (j + 1) / SEGMENTS * Math.PI * 2;
+      const at = (r: number, z: number, a: number): Vec => [Math.cos(a) * r, Math.sin(a) * r, z];
+      const n0: Vec = [Math.cos(a0) * nr, Math.sin(a0) * nr, nz], n1: Vec = [Math.cos(a1) * nr, Math.sin(a1) * nr, nz];
+      if (r0 > 0) face(tone, at(r0, z0, a0), at(r1, z1, a0), at(r0, z0, a1), n0, [n0, n0, n1]);
+      if (r1 > 0) face(tone, at(r0, z0, a1), at(r1, z1, a0), at(r1, z1, a1), n0, [n1, n0, n1]);
+    }
+  }
+
+  // the star: a peak in the middle, ridges out to the points, valleys between them
+  const PEAK = 0.024;
+  for (const side of [1, -1]) {
+    const peak: Vec = [0, 0, side * (FIELD + PEAK)];
+    const corner = (i: number): Vec => {
+      const r = i % 2 ? 0.135 : 0.29, a = Math.PI / 2 + i * Math.PI / 5;
+      return [Math.cos(a) * r, Math.sin(a) * r, side * FIELD];
+    };
+    for (let i = 0; i < 10; i++) face(i % 2 ? starDeep : starLight, peak, corner(i), corner(i + 1), [0, 0, side]);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+  return geometry;
+}
+
+/**
+ * Every road coin drawn at once: one InstancedMesh, one transform per coin — a single draw
+ * call however many coins (in a list: the layer writes each coin's transform to every part).
  */
 export function makeCoinInstances(capacity: number) {
-  const gold = new THREE.MeshStandardMaterial({ color: '#ffd54a', emissive: '#c88a10', emissiveIntensity: 0.45, metalness: 0.25, roughness: 0.3 });
-  const deep = new THREE.MeshStandardMaterial({ color: '#f0b62a', emissive: '#a06c08', emissiveIntensity: 0.4, metalness: 0.2, roughness: 0.35 });
-  const disc = new THREE.CylinderGeometry(0.5, 0.5, 0.09, 40).rotateX(Math.PI / 2);
-  const rim = new THREE.TorusGeometry(0.46, 0.045, 8, 40);
-  const star = new THREE.Shape();
-  for (let i = 0; i < 10; i++) {
-    const r = i % 2 ? 0.12 : 0.27;
-    const a = Math.PI / 2 + i * Math.PI / 5;
-    if (i) star.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-    else star.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-  }
-  const starGeometry = new THREE.ExtrudeGeometry(star, { depth: 0.13, bevelEnabled: false }).translate(0, 0, -0.065);
-  const parts = [new THREE.InstancedMesh(disc, deep, capacity), new THREE.InstancedMesh(rim, gold, capacity), new THREE.InstancedMesh(starGeometry, gold, capacity)];
+  // gold, not plastic: the highlights take the metal's colour and the faces mirror the city
+  // round them (metalSheen) instead of a white gloss
+  const gold = metalSheen(new THREE.MeshStandardMaterial({ vertexColors: true, emissive: '#8a5a08', emissiveIntensity: 0.4, metalness: 0.6, roughness: 0.38 }), 0.5);
+  const parts = [new THREE.InstancedMesh(coinGeometry(), gold, capacity)];
   for (const part of parts) {
     part.frustumCulled = false;
     part.renderOrder = 8;
@@ -26,27 +85,6 @@ export function makeCoinInstances(capacity: number) {
     part.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   }
   return parts;
-}
-
-export function makeCoin() {
-  const gold = new THREE.MeshStandardMaterial({ color: '#ffd54a', emissive: '#c88a10', emissiveIntensity: 0.45, metalness: 0.25, roughness: 0.3 });
-  const deep = new THREE.MeshStandardMaterial({ color: '#f0b62a', emissive: '#a06c08', emissiveIntensity: 0.4, metalness: 0.2, roughness: 0.35 });
-  const disc = new THREE.CylinderGeometry(0.5, 0.5, 0.09, 40).rotateX(Math.PI / 2);
-  const rim = new THREE.TorusGeometry(0.46, 0.045, 8, 40);
-  const star = new THREE.Shape();
-  for (let i = 0; i < 10; i++) {
-    const r = i % 2 ? 0.12 : 0.27;
-    const a = Math.PI / 2 + i * Math.PI / 5;
-    if (i) star.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-    else star.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-  }
-  const starGeometry = new THREE.ExtrudeGeometry(star, { depth: 0.13, bevelEnabled: false }).translate(0, 0, -0.065);
-  const coin = new THREE.Group();
-  coin.add(new THREE.Mesh(disc, deep));
-  coin.add(new THREE.Mesh(rim, gold));
-  coin.add(new THREE.Mesh(starGeometry, gold));
-  coin.traverse((part) => { part.frustumCulled = false; part.renderOrder = 8; });
-  return coin;
 }
 
 /** A cardboard box with a strip of tape over the top (the box hunt). */

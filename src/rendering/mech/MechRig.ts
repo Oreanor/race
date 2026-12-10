@@ -351,8 +351,13 @@ export class MechRig {
     this.last = { e: at.east, n: at.north };
     const pace = Math.hypot(this.motion.e, this.motion.n);
     // (a teleport-ish jump is not a pace; the dinosaur's own pace runs up to DINO_RUN_MAX)
-    const fastest = model.dino ? DINO_RUN_MAX * 1.15 : c.speed * 1.5;
-    const scale = mode === 'walk' && pace > fastest ? fastest / pace : 1;
+    // …nor is the frame that catches up after a stutter: the dinosaur's drive says how fast it
+    // goes (read off that frame it ran three times its pace, and the foot in the air leapt
+    // 26 m ahead for where that would have taken it). Where the drive says nothing (a body
+    // shoved, a bot that does not tell), the frames are all there is.
+    const driven = Math.abs(speed) > 1 ? Math.abs(speed) * 1.25 + 8 : Infinity;
+    const fastest = model.dino ? Math.min(DINO_RUN_MAX * 1.15, driven) : c.speed * 1.5;
+    const scale = (mode === 'walk' || model.dino) && pace > fastest ? fastest / pace : 1;
     // how fast it is speeding up or slowing down, from the drive's own speed (the motion read off the frames
     // wobbles too much for that): the feet land where the body will be, setting off or pulling up
     if (this.lastSpeed != null && dt > 0 && !teleported) {

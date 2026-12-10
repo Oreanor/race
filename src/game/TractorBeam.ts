@@ -1,6 +1,6 @@
 import type { Position } from './VehicleController.ts';
 import { carPrice, isWheeledCar, vehicleName, type Car } from '@/config/vehicle.config';
-import { metersBetween } from './meters.ts';
+import { metersBetween, offsetMeters } from './meters.ts';
 import { BLACK_MARKET_SHARE } from './tuning.ts';
 import { formatNumber, t } from '@/i18n';
 import type { HaulHost } from './Hauler.ts';
@@ -31,6 +31,8 @@ type Caught = {
   altitude: number; ground: number;
   /** let go: falling at this speed (m/s, down) */
   falling: number | null;
+  /** thrown, not dropped: how it flies along the ground as it falls (m/s, east and north) */
+  thrown?: { e: number; n: number };
 };
 
 /**
@@ -41,6 +43,8 @@ export type TractorOwner = {
   source: () => { position: Position; altitude: number };
   reach: number;
   taken: (car: Car) => void;
+  /** a car it threw has come down: there, at that height */
+  crashed?: (id: string, at: Position, altitude: number) => void;
 };
 
 export class TractorBeam {
@@ -54,6 +58,35 @@ export class TractorBeam {
 
   /** the car in the beam, if any */
   get holding() { return this.caught?.id ?? null; }
+
+  /** how far up the beam the car is, 0 (the street) … 1 (the hull); null with none going up */
+  get lifted() {
+    const caught = this.caught;
+    if (!caught || caught.falling != null) return null;
+    const rise = this.saucer.altitude - caught.ground;
+    return rise > 1 ? Math.max(0, Math.min(1, (caught.altitude - caught.ground) / rise)) : 1;
+  }
+
+  /**
+   * The car in the beam is thrown at a place on the ground (it lands about there, however fast that
+   * takes it, up to `fastest` m/s along the ground). False with no car going up.
+   */
+  throwAt(target: Position, targetAltitude: number, fastest = 90) {
+    const caught = this.caught;
+    if (!caught || caught.falling != null) return false;
+    const time = Math.sqrt(2 * Math.max(4, caught.altitude - targetAltitude) / TRACTOR_FALL);
+    const dLat = (target[1] - caught.position[1]) * 111_320;
+    const dLng = (target[0] - caught.position[0]) * 111_320 * Math.cos(caught.position[1] * Math.PI / 180);
+    const speed = Math.hypot(dLng, dLat) / time, slow = speed > fastest ? fastest / speed : 1;
+    caught.falling = 0;
+    caught.thrown = { e: dLng / time * slow, n: dLat / time * slow };
+    return true;
+  }
+
+  /** how long a car let go now would fall to that height (s) */
+  fallTime(toAltitude: number) {
+    return this.caught ? Math.sqrt(2 * Math.max(4, this.caught.altitude - toAltitude) / TRACTOR_FALL) : 0;
+  }
 
   /** Every frame. `beaming`: LMB held over the ground in the saucer. */
   update(now: number, dt: number, beaming: boolean) {
@@ -78,6 +111,10 @@ export class TractorBeam {
       // let go (or out of the saucer): it drops where it is
       caught.falling = (caught.falling ?? 0) + TRACTOR_FALL * dt;
       caught.altitude -= caught.falling * dt;
+      if (caught.thrown) {
+        caught.position = offsetMeters(caught.position, caught.thrown.e * dt, caught.thrown.n * dt);
+        caught.heading += 2.4 * dt;
+      }
       const ground = this.host.map.groundAt(caught.position, caught.altitude) ?? caught.ground;
       caught.ground = ground;
       if (caught.altitude <= ground) { this.land(caught); return; }
@@ -162,6 +199,7 @@ export class TractorBeam {
     this.caught = null;
     this.place(caught);
     this.host.combatLayer?.setCarried(null);
+    if (caught.thrown) this.owner?.crashed?.(caught.id, caught.position, caught.altitude);
     if (caught.kind === 'shared') { this.host.sharedTraffic.hold(null); return; }
     const bot = this.host.trafficBots.find(entry => entry.id === caught.id);
     if (bot) { bot.route = []; bot.routeIndex = 1; bot.repathAt = 0; bot.lastRouteRevision = -1; }

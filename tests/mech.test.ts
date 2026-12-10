@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Gait, scaleGaitChassis, solveTwoBone } from '../src/game/mech/legIK.ts';
-import { DINO_CHASSIS, DINO_SCALE } from '../src/game/mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_SCALE, DINO_STEP_HEIGHT } from '../src/game/mech/MechSpec.ts';
 import { CHASSIS, DEFAULT_LOADOUT, MECH_FLAME_RANGE, mechShotInterval, nextMechArmMode, resolveLoadout, standHeight } from '../src/game/mech/MechSpec.ts';
 
 const dist = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
@@ -363,4 +363,167 @@ test('the dinosaur setting off at once puts its first feet ahead: the body does 
   }
   assert.ok(sag < 1, `the body sank ${sag} m`);
   assert.ok(behind < 3, `both feet fell ${behind} m behind`);
+});
+
+/** how far a planted foot is past what its leg can reach from the hips as they stand (m; 0: within reach) */
+function outOfReach(gait: Gait, chassis: typeof CHASSIS[number], body: { e: number; n: number; heading: number }) {
+  let worst = 0;
+  gait.feet.forEach((foot, k) => {
+    if (foot.swing != null) return;
+    const half = chassis.hipWidth / 2 * (k === 0 ? -1 : 1);
+    const he = body.e + Math.cos(body.heading) * half, hn = body.n - Math.sin(body.heading) * half;
+    worst = Math.max(worst, Math.hypot(foot.e - he, foot.n - hn, gait.pelvis - foot.u - chassis.ankle) - chassis.thigh - chassis.shin);
+  });
+  return worst;
+}
+
+test('W tapped on and off, or pressed with a foot in the air: no standing foot is left out of its leg\'s reach', () => {
+  for (const chassis of CHASSIS) {
+    const ground = () => 0;
+    // on for 0.4 s, off for 0.4 s: every step is begun at one pace and finished at another
+    const body = { e: 0, n: 0, heading: 0, ve: 0, vn: 0 };
+    const gait = new Gait(chassis, body, ground);
+    for (let i = 0; i < 60 * 10; i++) {
+      body.vn = (i / 60 % 0.8) < 0.4 ? chassis.speed : 0;
+      body.n += body.vn / 60;
+      gait.update(1 / 60, body, ground);
+      const out = outOfReach(gait, chassis, body);
+      assert.ok(out < 0.05, `${chassis.id}: tapping, a standing foot is ${out.toFixed(2)} m out of reach at ${(i / 60).toFixed(2)} s`);
+    }
+    // a slow step begun standing still (the feet tidying up after a turn), then off at full pace under it
+    const turned = { e: 0, n: 0, heading: 0.5, ve: 0, vn: 0 };
+    const tidy = new Gait(chassis, { ...turned, heading: 0 }, ground);
+    for (let i = 0; i < 25; i++) tidy.update(1 / 60, turned, ground);
+    assert.ok(tidy.feet.some(foot => foot.swing != null), 'a foot is tidying up');
+    turned.ve = Math.sin(0.5) * chassis.speed; turned.vn = Math.cos(0.5) * chassis.speed;
+    for (let i = 0; i < 90; i++) {
+      turned.e += turned.ve / 60; turned.n += turned.vn / 60;
+      tidy.update(1 / 60, turned, ground);
+      const out = outOfReach(tidy, chassis, turned);
+      assert.ok(out < 0.05, `${chassis.id}: setting off, the standing foot is ${out.toFixed(2)} m out of reach`);
+    }
+  }
+});
+
+test('a kerb in a foot\'s way: the foot is up before it, not thrown up it in one frame', () => {
+  const chassis = CHASSIS[0];
+  for (const kerb of [0.3, 0.55, 1]) {
+    for (const at of [20.3, 20.9, 21.7, 22.6]) {
+      const ground = (_e: number, n: number) => n > at ? kerb : 0;
+      const body = { e: 0, n: 0, heading: 0, ve: 0, vn: chassis.speed };
+      const gait = new Gait(chassis, body, ground);
+      for (let i = 0; i < 60 * 8; i++) {
+        const before = gait.feet.map(foot => foot.u);
+        body.n += body.vn / 60;
+        gait.update(1 / 60, body, ground);
+        gait.feet.forEach((foot, k) => {
+          const moved = Math.abs(foot.u - before[k]);
+          // (a plain swing moves the foot about 0.11 m a frame at this pace, the first half step
+          // 0.22; thrown up the kerb as it met it, it went 0.32, 0.53 and 0.90 m)
+          assert.ok(moved < (kerb < 1 ? 0.3 : 0.45), `a ${kerb} m kerb at ${at}: a foot moved ${moved.toFixed(2)} m in one frame`);
+          assert.ok(foot.u >= ground(foot.e, foot.n) - 1e-6, 'a foot in the kerb');
+        });
+      }
+      assert.ok(Math.min(...gait.feet.map(foot => foot.u)) >= kerb - 1e-6, 'both feet up on the kerb');
+    }
+  }
+});
+
+test('the dinosaur over roofs of different heights: its hips ride up and down, they do not jump', () => {
+  const c = scaleGaitChassis(DINO_CHASSIS, DINO_SCALE);
+  // blocks 40 m square, 0, 6 and 12 m high; it winds across them at a walk
+  const ground = (e: number, n: number) => [0, 6, 12, 6][Math.abs(Math.floor(e / 40) + Math.floor(n / 40)) % 4];
+  const body = { e: 0, n: 0, heading: 0.3, ve: 0, vn: 0 };
+  const gait = new Gait(c, body, ground, DINO_SCALE);
+  let hips = gait.pelvis, altitude = ground(0, 0);
+  for (let i = 0; i < 60 * 30; i++) {
+    body.heading += 0.25 * Math.sin(i / 200) / 60;
+    body.ve = Math.sin(body.heading) * DINO_CHASSIS.speed; body.vn = Math.cos(body.heading) * DINO_CHASSIS.speed;
+    body.e += body.ve / 60; body.n += body.vn / 60;
+    // the body's own height goes to its ground in a moment, as the game moves it
+    altitude += (ground(body.e, body.n) - altitude) * (1 - Math.exp(-5 / 60));
+    const before = gait.feet.map(foot => foot.u);
+    gait.update(1 / 60, body, ground, 'walk', altitude);
+    // (they jumped up to 4.4 m in a frame, and a foot 6.6 m)
+    assert.ok(Math.abs(gait.pelvis - hips) < 0.9, `the hips jumped ${Math.abs(gait.pelvis - hips).toFixed(2)} m in one frame (${(i / 60).toFixed(2)} s)`);
+    gait.feet.forEach((foot, k) => assert.ok(Math.abs(foot.u - before[k]) < 2, `a foot jumped ${Math.abs(foot.u - before[k]).toFixed(2)} m in one frame (${(i / 60).toFixed(2)} s)`));
+    hips = gait.pelvis;
+  }
+});
+
+test('shoved sideways in mid-stride, the feet do not cross', () => {
+  const chassis = CHASSIS[0];
+  const ground = () => 0;
+  const body = { e: 0, n: 0, heading: 0, ve: 0, vn: chassis.speed };
+  const gait = new Gait(chassis, body, ground);
+  for (let i = 0; i < 60 * 10; i++) {
+    // half a second of a 6 m/s shove to the right every two seconds
+    body.ve = (i / 60 % 2) < 0.5 ? 6 : 0;
+    body.e += body.ve / 60; body.n += body.vn / 60;
+    gait.update(1 / 60, body, ground);
+    assert.ok(gait.feet[1].e - gait.feet[0].e > 0.3, `the feet crossed: left ${gait.feet[0].e.toFixed(2)}, right ${gait.feet[1].e.toFixed(2)}`);
+    assert.ok(outOfReach(gait, chassis, body) < 0.05, 'a standing foot is out of reach');
+  }
+});
+
+test('the dinosaur running in bounds: leaving the ground, landing or losing its speed in the air throws neither hips nor feet in one frame', () => {
+  const c = scaleGaitChassis(DINO_CHASSIS, DINO_SCALE);
+  for (const city of [false, true]) {
+    // flat ground, or roofs 0, 18 and 9 m high in 60 m blocks
+    const roofs = (e: number, n: number) => city ? [0, 18, 0, 9][Math.abs(Math.floor(e / 60) + Math.floor(n / 60)) % 4] : 0;
+    // a foot's ground as the game gives it: never more than a step under the body
+    let altitude = 0;
+    const ground = (e: number, n: number) => Math.max(roofs(e, n), altitude - 20);
+    const body = { e: 0, n: 0, heading: 0.3, ve: 0, vn: 0 };
+    const gait = new Gait(c, body, ground, DINO_SCALE);
+    let hips = gait.pelvis, phase = 0, air = false;
+    for (let i = 0; i < 60 * 26; i++) {
+      const t = i / 60;
+      // it runs up; twice it loses its speed (a house in its way), once of them in the air
+      const speed = (t > 12 && t < 14) || (t > 22.2 && t < 23) ? 8 : Math.min(60, 20 + t * 8);
+      body.ve = Math.sin(body.heading) * speed; body.vn = Math.cos(body.heading) * speed;
+      body.e += body.ve / 60; body.n += body.vn / 60;
+      const was = altitude;
+      altitude += (roofs(body.e, body.n) - altitude) * (1 - Math.exp(-5 / 60));
+      // a push off one foot, a bound through the air, down on the other
+      phase += 1 / 60;
+      if (air && phase > 0.4) { air = false; phase = 0; } else if (!air && phase > 0.11 && speed > 30) { air = true; phase = 0; }
+      const before = gait.feet.map(foot => foot.u);
+      gait.update(1 / 60, body, ground, air ? 'air' : 'walk', altitude);
+      // (the hips, over what the body itself rose or fell: they went 1.8 m at a push off; a foot
+      // 6 to 11 m, set down or hung under the body from the top of its swing in one frame)
+      const hip = Math.abs(gait.pelvis - hips - (altitude - was));
+      hips = gait.pelvis;
+      assert.ok(hip < (city ? 2.2 : 0.6), `${city ? 'roofs' : 'flat'}: the hips went ${hip.toFixed(2)} m in one frame (${t.toFixed(2)} s)`);
+      gait.feet.forEach((foot, k) => {
+        const moved = Math.abs(foot.u - before[k]);
+        assert.ok(moved < (city ? 7 : 3), `${city ? 'roofs' : 'flat'}: a foot went ${moved.toFixed(2)} m in one frame (${t.toFixed(2)} s)`);
+      });
+    }
+  }
+});
+
+test('the dinosaur weaving along a roof\'s edge: a foot in the air does not change its mind between the roof and the street at the last moment', () => {
+  const c = scaleGaitChassis(DINO_CHASSIS, DINO_SCALE);
+  // houses 14 m tall east of the line it walks, a gap every other 90 m; a foot's ground as the
+  // game gives it: a roof within a step over the body, never more than a step under it
+  let altitude = 0;
+  const roofs = (e: number, n: number) => e > 0 && Math.floor(n / 90) % 2 === 0 ? 14 : 0;
+  const ground = (e: number, n: number) => {
+    const roof = roofs(e, n);
+    return Math.max(roof <= altitude + DINO_STEP_HEIGHT ? roof : 0, altitude - DINO_STEP_HEIGHT);
+  };
+  const body = { e: -3, n: 0, heading: 0, ve: 0, vn: 0 };
+  const gait = new Gait(c, body, ground, DINO_SCALE);
+  for (let i = 0; i < 60 * 40; i++) {
+    body.heading = 0.45 * Math.sin(i / 60 * 1.1);
+    body.ve = Math.sin(body.heading) * DINO_CHASSIS.speed; body.vn = Math.cos(body.heading) * DINO_CHASSIS.speed;
+    body.e += body.ve / 60; body.n += body.vn / 60;
+    altitude += (ground(body.e, body.n) - altitude) * (1 - Math.exp(-5 / 60));
+    const before = gait.feet.map(foot => foot.u);
+    gait.update(1 / 60, body, ground, 'walk', altitude);
+    // (its landing moved from the roof to the street late in the swing, the foot went 4 m in a
+    // frame here, and ten storeys in one in the city)
+    gait.feet.forEach((foot, k) => assert.ok(Math.abs(foot.u - before[k]) < 3, `a foot went ${Math.abs(foot.u - before[k]).toFixed(2)} m in one frame (${(i / 60).toFixed(2)} s)`));
+  }
 });

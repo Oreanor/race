@@ -171,17 +171,29 @@ function syncRoster(root: HTMLElement, store: Map<string, RosterNodes>, drivers:
 /** the garage as saved is a new array every time: keep the old one while nothing changed (no re-render of the whole page) */
 const keepGarage = (next: string[]) => (prev: string[]) => (prev.length === next.length && prev.every((id, i) => id === next[i]) ? prev : next);
 
-/** The purse on the HUD. `purse` is the saved figure; between saves the engine sends the live one. */
-function WalletHud({ purse, hidden, subscribe }: { purse: number; hidden: boolean; subscribe: (fn: ((money: number) => void) | null) => void }) {
+/**
+ * The purse on the HUD. `purse` is the saved figure; between saves the engine sends the live one.
+ * `known`: the purse is the player's own (a save, a ticket, a run): until then, or until the
+ * engine sends a figure, no number at all — never the starting cash standing in for theirs.
+ */
+function WalletHud({ purse, known, hidden, subscribe }: { purse: number; known: boolean; hidden: boolean; subscribe: (fn: ((money: number) => void) | null) => void }) {
   const [money, setMoney] = useState(purse);
-  useEffect(() => { setMoney(purse); }, [purse]);
+  const [live, setLive] = useState(false);
+  // a new saved figure is taken in the same render (in an effect, one frame would still show the
+  // old one: the starting cash flashed up before the purse that had just been read)
+  const [seen, setSeen] = useState(purse);
+  if (purse !== seen) {
+    setSeen(purse);
+    setMoney(purse);
+  }
   useEffect(() => {
-    subscribe(setMoney);
+    subscribe((next) => { setMoney(next); setLive(true); });
     return () => subscribe(null);
   }, [subscribe]);
+  const shown = known || live;
   return (
-    <div className={`wallet-hud${hidden ? ' is-hidden' : ''}`} role="group" aria-label={t('roster.coins', { n: formatNumber(money) })}>
-      <span aria-hidden="true"><Price value={money} /></span>
+    <div className={`wallet-hud${hidden || !shown ? ' is-hidden' : ''}`} role="group" aria-label={shown ? t('roster.coins', { n: formatNumber(money) }) : undefined}>
+      {shown && <span aria-hidden="true"><Price value={money} /></span>}
     </div>
   );
 }
@@ -464,6 +476,13 @@ export default function Game() {
   const cityHopRef = useRef(false);
   const arriveRef = useRef(false);
   const [purse, setPurse] = useState(() => bootSave()?.money ?? STARTING_CASH);
+  // the purse is the player's own (a save at boot, or a figure from a run or a ticket since),
+  // not the starting cash put there for want of one: only then does the HUD show it
+  const [purseKnown, setPurseKnown] = useState(() => bootSave() != null);
+  const keepPurse = useCallback((money: number) => {
+    setPurse(money);
+    setPurseKnown(true);
+  }, []);
   const [menuHealthRatio, setMenuHealthRatio] = useState(() => {
     const save = bootSave();
     return save ? savedHealthRatio(save) : 1;
@@ -518,7 +537,7 @@ export default function Game() {
         position,
         heading,
       });
-      setPurse(save.money);
+      keepPurse(save.money);
       setMenuHealthRatio(savedHealthRatio(save));
       setGarageIds(save.garage ?? [save.carId]);
       if (nextPlace) cityHopRef.current = true;
@@ -1026,7 +1045,7 @@ export default function Game() {
       const save = game?.snapshot({ name: place.name, country: place.country, coords: place.coords });
       if (save) {
         writeSave(save);
-        setPurse(save.money);
+        keepPurse(save.money);
         if (save.garage) setGarageIds(keepGarage(save.garage));
       }
     };
@@ -1039,7 +1058,7 @@ export default function Game() {
       window.clearInterval(id);
       // off the road: the intro's purse is the one we had at that moment, not the last save's
       const game = engine.current;
-      if (game?.runStarted && !wipingRef.current && !arriveRef.current) setPurse(Math.floor(game.playerMoney));
+      if (game?.runStarted && !wipingRef.current && !arriveRef.current) keepPurse(Math.floor(game.playerMoney));
       window.removeEventListener('pagehide', onLeave);
       document.removeEventListener('visibilitychange', onLeave);
     };
@@ -1243,7 +1262,7 @@ export default function Game() {
         </div>
       )}
       <div className={`roster-hud${!driving && !introIn ? ' is-hidden' : ''}`} ref={rosterRef} aria-label={t('hud.racers')} />
-      <WalletHud purse={purse} hidden={!driving && !introIn} subscribe={subscribeWallet} />
+      <WalletHud purse={purse} known={purseKnown} hidden={!driving && !introIn} subscribe={subscribeWallet} />
 
       {driving && !approaching ? (
         <>
@@ -1372,7 +1391,7 @@ export default function Game() {
             if (!carry) return;
             cityHopRef.current = true;
             carryRef.current = carry;
-            setPurse(carry.money);
+            keepPurse(carry.money);
             setMenuHealthRatio(carry.hpRatio);
             arriveRef.current = true;
             setLoadRound((round) => round + 1);

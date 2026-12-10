@@ -16,6 +16,7 @@ import { cameraConfig, lookAheadFor, zoomForDistance } from '@/config/camera.con
 import { VehicleController, offsetPosition, type Position } from './VehicleController.ts';
 import { GameAudio } from '@/audio/GameAudio';
 import { vehicleLayer, type TargetVehicle, type VehicleSceneLayer } from '@/rendering/VehicleLayer';
+import type { VehicleShotKind } from '@/rendering/vehicleLayer/types';
 import { facadeMarker } from '@/rendering/BurningHouse';
 import { type AmbulanceSite } from './missions/ambulanceCall.ts';
 import { suspendBusTour } from './missions/busTour.ts';
@@ -74,8 +75,15 @@ import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse
 
 /** a tow, a ticket, a respawn: the ground this far (m) round the arrival must be in first */
 const ARRIVAL_M = 400;
+/** a car the invaders' saucer throws: whoever is within this (m) of where it lands takes this much */
+const UFO_THROWN_HITS = 9, UFO_THROWN_DAMAGE = 380;
+/** a spider's web holds our car this long (ms), down to this speed (m/s) */
+const WEB_HOLD_MS = 2600, WEB_CRAWL = 6;
 /** how long a dragon's roar shakes the ground */
 const ROAR_QUAKE_MS = 2200;
+/** how far off a shot of ours is heard by those listening for us (m); the kinds not here make no noise to speak of */
+const SHOT_REACH: Partial<Record<VehicleShotKind, number>> = { gun: 180, cannon: 260, heavyCannon: 320, bolt: 160, laser: 120, laserEyes: 160,
+  launch: 200, jetLaunch: 300, fireball: 220, mine: 60, bite: 60, tail: 80, roar: 400, dragonRoar: 600, wormRoar: 300 };
 /** hit a wall faster than this (km/h) and coins jump out of it (3; 5 from 150, 10 from 200) */
 const WALL_COIN_KMH = 100;
 /** …when the wall takes at least this much of the speed (m/s, ~40 km/h): a hit, not a graze */
@@ -235,6 +243,7 @@ export class GameEngine {
   readonly coins: Coins = new Coins(this);
   /** The mission board: the four kinds of start on the map (race, arena, delivery, boxes), their (see Missions) */
   readonly board: Missions = new Missions(this);
+  private webbedUntil = 0;
   /** The places on the map from the real data: fuel stations, car services, dealerships, banks (see Places) */
   readonly places: Places = new Places(this);
   /** Cars against cars: who is a target, bumps and rams between them, the hunters' guns, damage (see Combat) */
@@ -288,6 +297,12 @@ export class GameEngine {
     },
     reach: UFO_BEAM_RADIUS,
     taken: car => this.say(t('invasion.abducted', { car: vehicleName(car) }), true),
+    // a car it threw comes down: wrecked where it lands, and whoever is under it with it
+    crashed: (id, at, height) => {
+      this.combatLayer?.strikeUfo(at, height - 1, height + 4, 9);
+      this.combatLayer?.damageTarget(id, 1e6, false);
+      if (metersBetween(at, this.vehicle.position) < UFO_THROWN_HITS && Math.abs(height - this.altitude) < 12 && !this.evadesProjectiles()) this.combat.damagePlayer(UFO_THROWN_DAMAGE, 240);
+    },
   });
   /** us on the map (M): a dot with an arrow along our heading */
   private selfMarker: MapMarker | null = null;
@@ -471,7 +486,11 @@ export class GameEngine {
         this.playerMoney += CITY_RAIDER_REWARD;
         this.say(`+${formatNumber(CITY_RAIDER_REWARD)} 🪙`, true);
       },
-      raidHit: (damage) => { if (this.driving && !this.paused && !this.evadesProjectiles()) this.combat.damagePlayer(damage, 240); },
+      raidHit: (damage, web) => {
+        if (!this.driving || this.paused || this.evadesProjectiles()) return;
+        if (web) this.webbed(performance.now());
+        else this.combat.damagePlayer(damage, 240);
+      },
       altitude: () => this.altitude,
       extras: () => this.responseTraffic(),
       hitExtra: (id) => { this.combatLayer?.damageTarget(id, HIT_DAMAGE); },
@@ -578,6 +597,7 @@ export class GameEngine {
       this.combatLayer.onShotCoins = (from, fromAlt, to, toAlt) => this.coins.shotCollectCoins(from, fromAlt, to, toAlt);
       this.combatLayer.onFireWindowOut = (left) => this.jobs.onFireWindowOut(left);
       this.combatLayer.onShot = (kind, at) => {
+        this.shotHeard(kind, at);
         if (kind === 'rocket') this.audio.explosion(at ?? null);
         // a rocket into a wall or the ground: nothing there to blow up but the warhead
         else if (kind === 'impact') this.audio.impact(at ?? null);
@@ -1295,6 +1315,30 @@ export class GameEngine {
   isPropBot(id: string) { return isAmbulanceWreckId(id) || id === TOW_CAR_ID; }
   isBus(id = this.car.id) { return id === BUS_ID; }
   carShoots(id = this.car.id) { return carShootsGuns(id); }
+
+  /** A spider's web is over our car: for a while it cannot get above a crawl. Nothing that flies is caught. */
+  webbed(now: number) {
+    if (this.evadesProjectiles()) return;
+    this.webbedUntil = now + WEB_HOLD_MS;
+  }
+
+  /**
+   * A shot of ours (no `at`), or something going off in the street at `at`: those listening hear it.
+   * The enemy of a raid and a driver after us know from a shot where we are; the robots about
+   * town come to look what it was.
+   */
+  private shotHeard(kind: VehicleShotKind, at?: Position) {
+    const now = performance.now();
+    if (at) {
+      const reach = kind === 'rocket' ? 320 : kind === 'impact' ? 140 : 0;
+      if (reach) this.sharedTraffic.noise(now, at, reach, true);
+      return;
+    }
+    const reach = SHOT_REACH[kind] ?? 0;
+    if (!reach) return;
+    this.sharedTraffic.noise(now, this.vehicle.position, reach);
+    this.board.raiderNoise(now, reach);
+  }
 
   /** Role cars swap which special mission is on the map (police / fire / hauler / taxi). */
   private onSpecialVehicleChange(prev: string, next: string) {
@@ -2801,6 +2845,8 @@ export class GameEngine {
       if (this.mode === 'roam' && !this.crime.heist) this.emergency.update(now);
       if (this.trafficBots.length) this.combatLayer?.updateTargets(this.combat.targetVehicles());
       this.combat.updateHunterGuns(now);
+      // in a spider's web: the car is dragged down to a crawl till it tears free
+      if (now < this.webbedUntil && Math.abs(this.vehicle.speed) > WEB_CRAWL) this.vehicle.speed *= Math.exp(-dt * 3.5);
       this.combat.updateDeath(now);
       this.crime.hijackHint();
       this.combat.syncExtraTargets(dt, now);

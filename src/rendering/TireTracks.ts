@@ -25,6 +25,7 @@ export class TireTracks {
     const mesh=new THREE.Mesh(geo,this.material);mesh.frustumCulled=false;mesh.renderOrder=1;return mesh;
   });
   constructor(scene: THREE.Scene){for(const mesh of this.meshes)scene.add(mesh);}
+  /** `ground`: the ground as drawn (the asphalt or the bare terrain), which the marks lie on */
   update(here: Position, heading:number, scale:number, carLength:number, carAltitude:number, ground:(p:Position)=>number|null, halfTrack=0.85, record=true) {
     // The scene follows the active vehicle. Keep transforming old marks even when
     // the new vehicle has no tyres, or the last mesh pose will move with it.
@@ -68,7 +69,7 @@ export class TireTracks {
           const fade=Math.max(0,Math.min(1,(LENGTH*scale-dist)/(LENGTH*0.57*scale)));
           for(let side=0;side<2;side++){
             const p=edges[j][side],v=(start+j)*2+side;
-            positions.setXYZ(v,(p.y*Math.sin(heading)-p.x*Math.cos(heading))/scale,(sample.elevation+0.19-carAltitude)/scale,(p.y*Math.cos(heading)+p.x*Math.sin(heading))/scale);
+            positions.setXYZ(v,(p.y*Math.sin(heading)-p.x*Math.cos(heading))/scale,(sample.elevation+0.02-carAltitude)/scale,(p.y*Math.cos(heading)+p.x*Math.sin(heading))/scale);
             colors.setXYZW(v,1,1,1,0.27*fade);
           }
           if(j>0){const a=(start+j-1)*2,b=a+2;for(const v of [a,b,a+1,a+1,b,b+1])index.setX(count++,v);}

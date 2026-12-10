@@ -632,6 +632,11 @@
 .intro-movie-caption.is-bottom{bottom:clamp(40px,8vh,72px);right:clamp(16px,4vw,56px)}
 .intro-movie-caption.is-bottom-left{bottom:clamp(40px,8vh,72px);left:clamp(16px,4vw,56px)}
 @keyframes intro-caption{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+/* before the story: a line on black, alone in the silence while the rest loads */
+.intro-movie-epigraph{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;padding:0 24px;background:#000;color:#fff;text-align:center;transition:opacity .9s ease;pointer-events:none}
+.intro-movie-epigraph.is-out{opacity:0}
+.intro-movie-epigraph p{margin:0;font:italic 400 clamp(22px,3.4vw,44px)/1.3 Georgia,"Times New Roman",serif;color:#fff;letter-spacing:.3px;opacity:0;animation:intro-fade 1.6s ease .3s forwards}
+.intro-movie-epigraph small{min-height:1.2em;font:500 12px/1.2 Arial,Helvetica,sans-serif;letter-spacing:1px;color:#fff8}
 /* while the stills and the track load: three dots breathing on black */
 .intro-movie-loading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;gap:10px}
 .intro-movie-loading i{width:9px;height:9px;border-radius:50%;background:#fff;opacity:.25;animation:intro-loading 1.2s ease-in-out infinite}
@@ -642,7 +647,7 @@
 .intro-movie-dots i{width:7px;height:7px;border-radius:50%;background:#fff5;transition:background .4s}
 .intro-movie-dots i.is-on{background:#fff}
 .intro-movie-dots i.is-past{background:#fffa}
-.intro-movie-skip{position:absolute;right:14px;bottom:10px;padding:7px 12px;border-radius:6px;background:#0007;color:#fffd;font:600 12px/1 Arial,Helvetica,sans-serif;letter-spacing:.6px}
+.intro-movie-skip{position:absolute;z-index:3;right:14px;bottom:10px;padding:7px 12px;border-radius:6px;background:#0007;color:#fffd;font:600 12px/1 Arial,Helvetica,sans-serif;letter-spacing:.6px}
 .intro-movie-skip:hover{background:#000b;color:#fff}
 @media(prefers-reduced-motion:reduce){.intro-movie-img{animation:intro-fade 1.2s ease-out forwards}}
 

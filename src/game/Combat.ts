@@ -299,7 +299,8 @@ export class Combat {
    */
   provoke(id: string) {
     const bot = this.findBot(id);
-    if (!bot || bot.mood === 'hunt') return;
+    // (one that ran from us for good stays away)
+    if (!bot || bot.mood === 'hunt' || this.game.sharedTraffic.ranOff(id)) return;
     bot.mood = 'hunt';
     bot.huntId = 'player';
     bot.huntRange = metersBetween(bot.position, this.game.vehicle.position);
@@ -324,6 +325,8 @@ export class Combat {
     for (const bot of hunters) {
       if (bot.mood !== 'hunt' || !this.game.carShoots(bot.car.id)) continue;
       if (!this.game.combatLayer.isTargetAlive(bot.id)) continue;
+      // (a driver that has lost sight of us, or is waiting its turn at us, holds its fire)
+      if (!this.game.sharedTraffic.mayFire(bot.id)) continue;
       const mech = bot.car.id === MECH_ID ? build : null;
       const arms = mech?.arms;
       const d = metersBetween(bot.position, me);

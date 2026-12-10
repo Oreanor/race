@@ -13,14 +13,14 @@ const goldMesh: Preset = { kind: 'mesh', count: 22, spoke: 0.62, rim: 0.8, dish:
 const chromeCap: Preset = { kind: 'cap', hub: 0.92, rim: 0.64, inset: 0.08, cone: 0.02, metal: '#c0c3c3', finish: 'chrome', cap: '#dcdfe0', capFinish: 'chrome' };
 
 export const stylePresets: Record<string, Preset> = {
-  'vw-bug': { kind: 'spokes', count: 4, spoke: 0.56, taper: 0.1, rim: 0.8, hub: 0.32, lugs: 0, inset: 0.14, metal: '#f3f5f4', finish: 'paint', cap: '#e1e1e1', capFinish: 'paint' },
+  'vw-bug': { kind: 'spokes', count: 4, spoke: 0.46, taper: 0.2, rim: 0.8, hub: 0.28, lugs: 0, inset: 0.14, metal: '#f3f5f4', finish: 'paint', cap: '#e1e1e1', capFinish: 'paint' },
   'golf-mk2': { ...goldMesh, rim: 0.78, cap: '#1b1c19' },
   'audi-quattro-87': whiteFiveSpoke,
   'datsun-280zx-turbo': { kind: 'disc', count: 0, rim: 0.7, dish: 0.12, hub: 0.34, lugs: 5, inset: 0.22, metal: '#1c1c1b', finish: 'matte', lip: '#eeefef', lipFinish: 'polished', cap: '#b9bab6', capFinish: 'polished' },
   'car-2': { kind: 'cap', hub: 0.3, rim: 0.62, inset: 0.1, metal: '#14212a', finish: 'paint', cap: '#56616a', capFinish: 'paint' },
   'family-car': { kind: 'slots', count: 5, spoke: 1, rim: 0.64, hub: 0.34, lugs: 4, inset: 0.1, metal: '#fbfbfb', finish: 'paint', cap: '#f2f2f2', capFinish: 'paint' },
   'gaz-24-militia': chromeCap,
-  'ford-32-tudor': { kind: 'wire', count: 20, spoke: 0.5, rim: 0.58, hub: 0.44, lugs: 0, inset: 0.1, cone: 0.06, metal: '#2a4496', finish: 'paint', cap: '#e4e6e8', capFinish: 'chrome' },
+  'ford-32-tudor': { kind: 'wire', count: 20, spoke: 0.5, rim: 0.58, hub: 0.44, lugs: 0, inset: 0.1, cone: 0.06, metal: '#d1aa48', finish: 'polished', lip: '#e3e5e7', lipFinish: 'chrome', cap: '#e4e6e8', capFinish: 'chrome' },
   'chevy-taxi': { kind: 'cap', hub: 0.56, rim: 0.62, inset: 0.08, metal: '#d2a233', finish: 'paint', cap: '#d3d7db', capFinish: 'chrome' },
   'vaz2108': { kind: 'spokes', count: 10, spoke: 0.5, taper: -0.3, rim: 0.68, hub: 0.24, lugs: 0, inset: 0.1, metal: '#a2a29e', finish: 'polished', cap: '#151615', capFinish: 'matte' },
   'car-3': { kind: 'slots', count: 5, spoke: 1, rim: 0.78, hub: 0.3, lugs: 0, inset: 0.08, metal: '#d5d9dc', finish: 'paint', cap: '#7c8084', capFinish: 'satin' },

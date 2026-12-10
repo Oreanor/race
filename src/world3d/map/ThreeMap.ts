@@ -344,7 +344,8 @@ export class ThreeMap {
     );
     this.holeMesh.count = 0;
     this.holeMesh.frustumCulled = false;
-    this.holeMesh.renderOrder = 5;
+    // under the tyre tracks and the cars' shadows (1): a mark in the ground, not a layer over them
+    this.holeMesh.renderOrder = 0.7;
     this.scene.add(this.holeMesh);
     this.scorchMesh = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(1, 1),
@@ -353,7 +354,7 @@ export class ThreeMap {
     );
     this.scorchMesh.count = 0;
     this.scorchMesh.frustumCulled = false;
-    this.scorchMesh.renderOrder = 4;
+    this.scorchMesh.renderOrder = 0.6;
     this.scene.add(this.scorchMesh);
     const wanted = new URLSearchParams(window.location.search).get('time');
     if (wanted && /^\d{1,2}:\d{2}$/.test(wanted)) {
@@ -441,6 +442,12 @@ export class ThreeMap {
     if (!this.relief) return 0;
     const [lng, lat] = toLngLat(p);
     return this.world.groundAt(lng, lat, atAltitude === undefined ? this.focusCar?.altitude : atAltitude ?? undefined);
+  }
+  /** The ground as drawn (the asphalt or the bare terrain, see WorldTiles.drawnGroundAt): where a mark on it lies. */
+  drawnGroundAt(p: LngLatLike, atAltitude?: number | null): number | null {
+    if (!this.relief) return 0;
+    const [lng, lat] = toLngLat(p);
+    return this.world.drawnGroundAt(lng, lat, atAltitude === undefined ? this.focusCar?.altitude : atAltitude ?? undefined);
   }
   /** Riding a bridge deck (for water exemptions), not the road under it. */
   isDeckAt(p: LngLatLike, altitude: number, waterContact = false) {
@@ -1039,10 +1046,33 @@ export class ThreeMap {
     this.triggerRepaint();
   }
 
-  /** A bullet mark on the ground; the drive height is already the top of the pavement. */
+  /**
+   * A bullet mark on the ground at `altitude` (a drive height). It lies on the ground as drawn,
+   * tilted with it: at the drive height it hung a hand's width over the grass beside a road.
+   */
   markGround(point: [number, number], altitude: number, scale = 1, scorch = 0) {
-    this.addHole(point, altitude + 0.06, [0, 1, 0], scale);
-    if (scorch > 0) this.addScorch(point, altitude + 0.04, [0, 1, 0], scorch);
+    const REACH = 0.3; // m either side: the slope under the mark
+    const cos = Math.cos(point[1] * Math.PI / 180);
+    const at = (east: number, north: number) => {
+      const drawn = this.drawnGroundAt([point[0] + east / (METERS_PER_DEGREE * cos), point[1] + north / METERS_PER_DEGREE], altitude);
+      // (another storey, or a tile not loaded: the height we were given)
+      return drawn != null && Math.abs(drawn - altitude) < 0.6 ? drawn : null;
+    };
+    const centre = at(0, 0);
+    const e0 = at(-REACH, 0), e1 = at(REACH, 0), n0 = at(0, -REACH), n1 = at(0, REACH);
+    let on = centre ?? altitude;
+    let normal: [number, number, number] = [0, 1, 0];
+    if (centre != null && e0 != null && e1 != null && n0 != null && n1 != null) {
+      const de = (e1 - e0) / (2 * REACH), dn = (n1 - n0) / (2 * REACH);
+      // a kerb under the mark is a step, not a slope (the middle is off the line between
+      // the sides): the mark flat, on the higher side
+      if (Math.max(Math.abs(centre - (e0 + e1) / 2), Math.abs(centre - (n0 + n1) / 2)) < 0.03) {
+        const len = Math.hypot(de, 1, dn);
+        normal = [-de / len, 1 / len, -dn / len];
+      } else on = Math.max(centre, e0, e1, n0, n1);
+    }
+    this.addHole(point, on, normal, scale);
+    if (scorch > 0) this.addScorch(point, on, normal, scorch);
   }
 
   /** A soot stain on a wall, roof or the pavement. */

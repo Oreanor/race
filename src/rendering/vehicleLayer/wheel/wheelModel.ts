@@ -100,6 +100,53 @@ class Part {
     this.quad([d, e, back(e), back(d)], [right, right, rightWall, rightWall], [c, c, side, side]);
   }
 
+  /**
+   * A cast spoke along a path in the wheel's face: two top facets meeting in a low ridge,
+   * chamfered edges, flanks that lean in under it — a blade with bright lines along it, not a
+   * tube. `at(u)` gives the section at each station: the middle of its top, its half-width and
+   * its depth, and how much of a chamfer its edges have there (none where spokes run together).
+   * Shaded smooth along its length and creased across.
+   */
+  blade(stations: readonly number[], at: (u: number) => { p: readonly number[]; half: number; deep: number; edge?: number }, c: Rgb, side: Rgb) {
+    // stations in order, no two at one place
+    const sections = stations.filter((u, i) => i === 0 || u > stations[i - 1] + 1e-4).map(at);
+    const sub = (a: readonly number[], b: readonly number[]) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const cross = (a: readonly number[], b: readonly number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const unit = (a: readonly number[]) => { const size = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / size, a[1] / size, a[2] / size]; };
+    // on either hand: ridge, top edge, shoulder, foot
+    const rows = sections.map((section, i) => {
+      const before = sections[Math.max(0, i - 1)].p, after = sections[Math.min(sections.length - 1, i + 1)].p;
+      const along = unit([after[0] - before[0], after[1] - before[1], 0]), across = [-along[1], along[0]];
+      const { p, half, deep } = section;
+      const bevel = Math.min(half * 0.4, 0.02) * (section.edge ?? 1), drop = Math.min(deep * 0.4, bevel * 0.9), crown = Math.min(half * 0.2, 0.012);
+      const point = (way: number, out: number, down: number) => [p[0] + across[0] * out * way, p[1] + across[1] * out * way, p[2] - down];
+      return [-1, 1].map(way => ({ way, across, points: [point(way, 0, -crown), point(way, half - bevel, 0), point(way, half, drop), point(way, half * 0.8, deep)] }));
+    });
+    for (const hand of [0, 1]) for (let k = 0; k < 3; k++) {
+      // the facet's normal at each station, by the way the facet runs there
+      const normals = rows.map((row, i) => {
+        const here = row[hand], a = here.points[k], b = here.points[k + 1];
+        const before = rows[Math.max(0, i - 1)][hand].points, after = rows[Math.min(rows.length - 1, i + 1)][hand].points;
+        const along = sub([(after[k][0] + after[k + 1][0]) / 2, (after[k][1] + after[k + 1][1]) / 2, (after[k][2] + after[k + 1][2]) / 2], [(before[k][0] + before[k + 1][0]) / 2, (before[k][1] + before[k + 1][1]) / 2, (before[k][2] + before[k + 1][2]) / 2]);
+        const raw = cross(sub(b, a), along);
+        // tops and chamfers look out of the wheel, flanks away from the spoke
+        const out = k < 2 ? [0, 0, 1] : [here.across[0] * here.way, here.across[1] * here.way, 0.2];
+        // a chamfer may have no width where spokes run together
+        if (Math.hypot(raw[0], raw[1], raw[2]) < 1e-9) return unit(out);
+        const n = unit(raw);
+        return dot(n, out) < 0 ? [-n[0], -n[1], -n[2]] : n;
+      });
+      const inner: Rgb = c, outer: Rgb = k === 2 ? side : c;
+      for (let i = 0; i + 1 < rows.length; i++) {
+        const a0 = rows[i][hand].points[k], b0 = rows[i][hand].points[k + 1], a1 = rows[i + 1][hand].points[k], b1 = rows[i + 1][hand].points[k + 1];
+        const faces = dot(cross(sub(a1, a0), sub(b0, a0)), normals[i]) > 0;
+        if (faces) this.quad([a0, a1, b1, b0], [normals[i], normals[i + 1], normals[i + 1], normals[i]], [inner, inner, outer, outer]);
+        else this.quad([a0, b0, b1, a1], [normals[i], normals[i], normals[i + 1], normals[i + 1]], [inner, outer, outer, inner]);
+      }
+    }
+  }
+
   /** A disc facing +z. */
   disc(x: number, y: number, z: number, radius: number, c: Rgb, sides = 14, stretch = 1, turn = 0) {
     const points: number[][] = [];
@@ -217,8 +264,9 @@ function face(parts: Parts, style: WheelStyle, width: number) {
   const hubDisc = (radius: number) => {
     parts.face.lathe([
       { r: radius, z: centre - 0.03, c: shade, hard: true },
-      { r: radius, z: centre + 0.006, c: metal },
-      { r: radius * 0.55, z: centre + 0.012, c: metal, hard: true },
+      { r: radius, z: centre - 0.004, c: metal },
+      { r: radius * 0.9, z: centre + 0.008, c: metal },
+      { r: radius * 0.55, z: centre + 0.014, c: metal, hard: true },
     ]);
     parts.cap.lathe([
       { r: radius * 0.5, z: centre, c: capSide, hard: true },
@@ -231,12 +279,29 @@ function face(parts: Parts, style: WheelStyle, width: number) {
 
   switch (style.kind) {
     case 'spokes': {
+      // the spokes start under the hub, near enough the middle that where two of them meet is under it too
+      const inner = hub * 0.9 * Math.cos(sector), outer = reach + 0.012, broad = reach * Math.sin(sector) * style.spoke * 0.36;
+      const halfIn = broad * (1 + style.taper * 0.6), halfOut = Math.max(0.009, broad * (1 - style.taper * 0.6));
+      // the face is dished a little between hub and rim
+      const sag = Math.min(0.022, width * 0.04);
+      // the window between two spokes ends round, just clear of the hub
+      const span = outer - inner, clear = Math.min(0.3, Math.max(0, (hub * 1.04 * Math.cos(sector) - inner) / span)), fillet = 0.26;
+      // many thin spokes need fewer sections each: their curves are a few pixels
+      const stations = count > 20 ? [0, clear + 0.03, clear + fillet, 1]
+        : count > 12 ? [0, clear, clear + 0.03, clear + 0.1, clear + fillet, 0.9, 1]
+        : [0, clear, clear + 0.006, clear + 0.022, clear + 0.05, clear + 0.095, clear + 0.16, clear + fillet, 0.68, 0.8, 0.88, 0.94, 1];
       for (let i = 0; i < count; i++) {
         const t = i / count * Math.PI * 2;
-        const inner = hub * 0.9, broad = reach * Math.sin(sector) * style.spoke * 0.5;
-        // at the hub the spokes may meet, not overlap
-        const halfIn = Math.min(inner * Math.tan(sector) * 0.98, broad * (1 + style.taper * 0.6));
-        parts.face.bar(polar(inner, t, centre), polar(reach, t, edge), halfIn, Math.max(0.008, broad * (1 - style.taper * 0.6)), 0.06, metal, shade);
+        parts.face.blade(stations, u => {
+          const r = inner + span * u;
+          // a waist: broad out of the hub, slimmest past the middle, a small flare into the rim
+          const waist = halfOut + (halfIn - halfOut) * Math.pow(1 - u, 1.7);
+          // at the hub the spokes run into each other and never overlap; the gap opens as an arc
+          const touch = r * Math.tan(sector) * 0.995, root = Math.min(1, Math.max(0, 1 - (u - clear) / fillet)), tip = Math.max(0, (u - 0.84) / 0.16);
+          const gap = Math.max(0, touch - waist) * Math.sqrt(1 - root * root);
+          const half = touch - gap + halfOut * 0.6 * tip * tip;
+          return { p: polar(r, t, centre + (edge - 0.006 - centre) * u - sag * Math.sin(Math.PI * u)), half, deep: 0.07 - 0.03 * u, edge: Math.min(1, gap / 0.03) };
+        }, metal, shade);
       }
       hubDisc(hub);
       break;
@@ -245,7 +310,14 @@ function face(parts: Parts, style: WheelStyle, width: number) {
       const thin = reach * Math.sin(sector * style.spoke * 0.3);
       for (let i = 0; i < count; i++) {
         const t = i / count * Math.PI * 2;
-        for (const way of [-1, 1]) parts.face.bar(polar(hub * 0.9, t + way * sector * 0.16, centre), polar(reach, t + way * sector * 0.42, edge), thin * 1.2, thin, 0.055, metal, shade);
+        for (const way of [-1, 1]) {
+          const from = polar(hub * 0.86, t + way * sector * 0.14, centre), to = polar(reach + 0.012, t + way * sector * 0.44, edge - 0.006);
+          parts.face.blade(count > 10 ? [0, 0.5, 1] : [0, 0.2, 0.5, 0.85, 1], u => ({
+            p: [from[0] + (to[0] - from[0]) * u, from[1] + (to[1] - from[1]) * u, from[2] + (to[2] - from[2]) * u],
+            half: thin * (1.25 - 0.3 * u + 0.5 * Math.max(0, (u - 0.85) / 0.15) ** 2),
+            deep: 0.06 - 0.02 * u,
+          }), metal, shade);
+        }
       }
       hubDisc(hub);
       break;
