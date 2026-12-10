@@ -808,6 +808,8 @@ export function vehicleLayer(
   let lizardFireAt = -Infinity;
   let spiderGun = 0;
   let saucer: ReturnType<typeof buildUfo> | null = null;
+  /** our vehicle drawn (the saucer's cloak flickers it out), and the cloak's interference over it */
+  let playerShown = true, playerGlitch = 0;
   let playerLightning: (BallLightning & { lock?: string })[] = [];
   let lightningReload = 0;
   const roofFires = new Map<string, { position: Position; altitude: number; until: number; response?: FireIncident }>();
@@ -1569,7 +1571,7 @@ export function vehicleLayer(
       };
       targets.set(spec.id, target);
       if (spec.ufo) {
-        const model = buildUfo();
+        const model = buildUfo(undefined, 4);
         root.add(model.hull, model.beam, ...model.lightning);
         target.ufoModel = model;
         target.loaded = true;
@@ -2318,6 +2320,15 @@ export function vehicleLayer(
           const glow = eyes ? 4 * DINO_GROWTH : cannonBeam ? 3.4 : tankGuns ? 2.2 : 1.1;
           fx.laserFlash(here, { e: gunEast + shotDir.e * 0.15, n: gunNorth + shotDir.n * 0.15, u: gunUp + shotDir.u * 0.15 }, glow, now);
           const burn = eyes ? DINO_GROWTH : cannonBeam ? 1 : tankGuns ? 0.7 : 0.45;
+          // a tank's shell goes off where its beam strikes (the battle tank's bigger), as the beam
+          // arrives: a blast backed off the struck face toward the gun, so the wall does not hide it
+          if (tankGuns && (hit || remoteHit || wallHit || trainHit || groundHit)) {
+            const blastAt: Enu = { e: hitAt.e - shotDir.e * 0.8, n: hitAt.n - shotDir.n * 0.8, u: hitAt.u - shotDir.u * 0.8 + 0.2 };
+            const arrives = now + LASER_PULSE_TRAVEL_MS;
+            fx.explosion(here, blastAt, cannonBeam ? 1.5 : 1, arrives, cannonBeam, !!groundHit, hitUp + 0.09);
+            const struck = end;
+            window.setTimeout(() => shotHandler('impact', struck), LASER_PULSE_TRAVEL_MS);
+          }
           // a strike next to a spot still burning keeps that one going (the fast guns would bury the street in smoke)
           const burning = laserScorches.find(other => !other.moving && now < other.until && (other.size ?? DINO_GROWTH) === burn
             && Math.hypot(eastNorth(other.position, end).east, eastNorth(other.position, end).north, other.altitude - carAlt - hitUp) < 2.5 * burn);
@@ -3372,11 +3383,16 @@ export function vehicleLayer(
     const beam = firing && carAlt - surface > 0.65;
     // the beam no longer burns: it takes a car up (the game's TractorBeam)
     saucer.update(now, surface - carAlt - SAUCER_HULL_LIFT, beam ? 'beam' : 'hover', false);
+    // the cloak: the hull (its beam too) flickers out under the field's interference
+    saucer.setGlitch(playerGlitch, now);
+    saucer.hull.visible = playerShown;
+    if (!playerShown) saucer.beam.visible = false;
     playerLightning = playerLightning.filter(ball => {
       ball.age += dt;
       if (ball.age > 15 || !ball.target) return false;
       const locked = ball.lock ? targets.get(ball.lock) : null;
-      const target = locked && !locked.destroyed ? saucerTarget(locked) : ball.target;
+      // (a cloaked saucer is lost: the bolt goes on to where it was aimed)
+      const target = locked && !locked.destroyed && !locked.ufo?.hidden ? saucerTarget(locked) : ball.target;
       const distance = lightningDistance(ball, target);
       if (locked?.fighter && ball.age > 6) ball.coasting = true;
       const next = advanceLightning(ball, target, dt, SAUCER_LIGHTNING_SPEED);
@@ -4573,6 +4589,7 @@ export function vehicleLayer(
     get onFireWindowOut() { return onFireWindowOut; },
     set onFireWindowOut(handler: (left: number) => void) { onFireWindowOut = handler; },
     setBeacons(on) { beaconsOn = on; applyBeacons(); },
+    setPlayerShown(shown, glitch = 0) { playerShown = shown; playerGlitch = glitch; },
     setCarried(pose) { carried = pose ? { ...pose, position: [...pose.position] as Position } : null; map?.triggerRepaint(); },
     carriedPose() { return carried; },
     setCable(to) { cableTo = to ? { position: [...to.position] as Position, up: to.up, wave: to.wave ?? 0 } : null; map?.triggerRepaint(); },
@@ -5052,8 +5069,11 @@ export function vehicleLayer(
               if (target.blastsLeft === 0) fx.sphericalShockwave(position, altitude, 155, now);
             }
           }
-          const visible = !target.destroyed || target.blastsLeft > 0;
+          // its cloak: flickering out under the field's interference, then nothing (not even a shadow)
+          const visible = (!target.destroyed || target.blastsLeft > 0) && (target.destroyed || pose.shown !== false);
+          model.setGlitch(target.destroyed ? 0 : pose.glitch ?? 0, now);
           model.hull.visible = visible;
+          if (!visible) model.beam.visible = false;
           if (visible) layShadow(target.shadow, offset.x, pose.ground - carAlt, offset.z, 0, 0);
           else target.shadow.visible = false;
           tintTarget(target, target.destroyed || now < target.flashUntil);
@@ -5394,7 +5414,7 @@ export function vehicleLayer(
         else if (mech) layLizardShadow(playerShadow, mech.model.root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, SILHOUETTE_SIZE[currentCar.id] ?? 1);
         else if (worm) playerShadow.visible = false;
         else layShadow(playerShadow, 0, ground, 0, 0, currentCar.id === FIGHTER_ID ? -ground / 14 : saucer ? -ground / 45 : -ground);
-        if (now < sinkingUntil) playerShadow.visible = false;
+        if (now < sinkingUntil || saucer && !playerShown) playerShadow.visible = false;
         const gear = fighterGear(root);
         if (gear) gear.visible = ground > -12;
       }

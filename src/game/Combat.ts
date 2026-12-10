@@ -209,7 +209,9 @@ export class Combat {
     const distanceTo = (position: Position) => metersBetween(this.game.vehicle.position, position);
     const targetHealth = new Map((this.game.combatLayer?.targetHealth() ?? []).map(target => [target.id, target]));
     // (a dragon joins the roster once it is down on the ground, not while it comes out of its portal)
-    const combatants = [...targetHealth.values()].filter(target => (target.team || target.id === UFO_ID) && target.hp > 0 && !target.arriving)
+    // (the saucer cloaked: off the roster till it is seen again)
+    const ufoHidden = this.game.board?.invasion?.pose.hidden === true;
+    const combatants = [...targetHealth.values()].filter(target => (target.team || target.id === UFO_ID && !ufoHidden) && target.hp > 0 && !target.arriving)
       .sort((a, b) => Number(a.team === 'red') - Number(b.team === 'red'));
     const specialIds = new Set(combatants.map(target => target.id));
     const threatIds = this.game.sharedTraffic.hudThreatIds(now);
@@ -487,8 +489,8 @@ export class Combat {
       : { position, ...meterAnchor(carId, altitude, invasion) };
     for (const h of health.values()) {
       const invasion = h.id === UFO_ID;
-      // a dragon gets its bar once it is down out of its portal
-      if (h.hp <= 0 || h.arriving || (!invasion && !h.team)) continue;
+      // a dragon gets its bar once it is down out of its portal; a cloaked saucer shows none
+      if (h.hp <= 0 || h.arriving || (!invasion && !h.team) || invasion && this.game.board?.invasion?.pose.hidden) continue;
       out.push({ id: h.id, name: driverLabel(h), hp: h.hp, maxHp: h.maxHp, ...at(h.id, h.car.id, h.position, h.altitude, invasion) });
     }
     this.game.trafficBots.forEach((bot, index) => {

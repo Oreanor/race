@@ -105,6 +105,8 @@ export type ThreeMapOptions = {
 
 const SKY = '#dfe6e6';
 const REBASE_METERS = 1500;
+/** how much further off the haze stands in full flight than on the road (m) */
+const FLIGHT_HAZE_M = 1250;
 /** bullet-cracked panes handed to the façade shader: at most this many, the nearest to the car */
 const SHOT_DRAW = 48;
 /** and only those within this distance of the camera (m) */
@@ -664,6 +666,9 @@ export class ThreeMap {
   private pixelRatio = 1;
   /** share of the canvas resolution the scene is drawn at (FlightResolution) */
   private renderScale = 1;
+  /** share kept of the distance the haze is pushed out in flight (FlightResolution, eased) */
+  private flightHaze = 1;
+  private hazeClock = 0;
 
   setFlightView(amount: number) { this.flightView = amount; }
 
@@ -1329,9 +1334,17 @@ export class ThreeMap {
       cancelAnimationFrame(this.frame);
       this.frame = 0;
     }
-    // a slow stretch draws fewer pixels into the frame; the canvas keeps its size (resizing
-    // it reallocated the drawing buffer, a hitch of its own each step)
-    this.renderScale = this.flightResolution.update(performance.now(), !this.screenStream);
+    // a slow stretch gives up multisampling, then draws fewer pixels into the frame; the
+    // canvas keeps its size (resizing it reallocated the drawing buffer, a hitch of its own
+    // each step)
+    const now = performance.now();
+    const level = this.flightResolution.update(now, !this.screenStream);
+    this.renderScale = level.scale;
+    this.postFx.setMultisample(level.multisample);
+    // the haze comes in and goes out over a couple of seconds, not in a step
+    const dt = this.hazeClock ? Math.min(0.1, (now - this.hazeClock) / 1000) : 0;
+    this.hazeClock = now;
+    this.flightHaze += Math.max(-dt * 0.4, Math.min(dt * 0.4, level.haze - this.flightHaze));
     this.render();
   }
 
@@ -1505,6 +1518,8 @@ export class ThreeMap {
     const flightHeight = terrain != null && focus ? Math.max(0, focus.altitude - terrain) : 0;
     const flightDetail = inFlightView && terrain == null ? this.uniforms.uFlightDetail.value
       : THREE.MathUtils.smoothstep(flightHeight, 45, 185) * THREE.MathUtils.smoothstep(this.flightView, 0.03, 0.60);
+    // the tiles load as much less wide as the haze is nearer
+    this.world.hazeCut = FLIGHT_HAZE_M * this.flightView * (1 - this.flightHaze);
     this.world.update(
       cam.state.center,
       streamHeading,
@@ -1540,8 +1555,9 @@ export class ThreeMap {
     const fogLift = Math.min(450, above * 0.35);
     // In flight the haze stands further off (up to ~3.3 km): the land came out of it in plain
     // layers close under the nose. The tiles load wider for it (WorldTiles: reachExtra).
-    let fogNear = 900 + fogLift + 760 * this.flightView;
-    let fogFar = 1600 + fogLift * 1.15 + 1250 * this.flightView;
+    // (less far on a machine that cannot draw that much land at 30 frames a second: flightHaze)
+    let fogNear = 900 + fogLift + 760 * this.flightView * this.flightHaze;
+    let fogFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView * this.flightHaze;
     // M-map / top-down: ground sits ~`above` metres from the camera. Chase fog
     // (≤2.1 km) then paints the whole city as solid sky — pink at dusk. Push the
     // haze past the ground so the map underfoot stays readable.

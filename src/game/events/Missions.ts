@@ -16,7 +16,7 @@ import { ARENA_FEE, ARENA_PRIZE, BATMOBILE_ID, BUS_ID, RACE_FEE, RACE_PRIZE, ran
 import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_ID, UFO_WRECK_SECONDS } from './Invasion.ts';
 import { DRAGON_AHEAD_IN_AIR, DRAGON_PRIZE, FUTURE_PRIZE, RaiderInvasion, STORY, TANKS_PRIZE, storyFight, storyReward, storyWave, type GroundEncounter, type StoryFight } from './RaiderInvasion.ts';
 import { Battle, battlePlan, BATTLE_UNITS, isBeast } from './Battle.ts';
-import { cars } from '@/config/vehicle.config';
+import { cars, isWheeledCar } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { UnitNames } from './unitNames.ts';
 import { SAUCER_ID } from '../Saucer.ts';
@@ -24,7 +24,7 @@ import type { MissionBeaconSpec, TargetVehicle } from '@/rendering/vehicleLayer/
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type MissionsGame = Pick<GameEngine, 'altitude' | 'audio' | 'futureOpen' | 'storyOpen' | 'storyWins' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'transfer' | 'unlockMissionVehicle' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
+export type MissionsGame = Pick<GameEngine, 'altitude' | 'audio' | 'futureOpen' | 'storyOpen' | 'storyWins' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'ufoBeam' | 'playerHidden' | 'transfer' | 'unlockMissionVehicle' | 'updateOffscreenMarker' | 'vehicle' | 'wanted'>;
 
 /**
  * Mission starts and offers, combat and errands, and the map pins and arrows that point to them.
@@ -38,7 +38,6 @@ export class Missions {
   battle: Battle | null = null;
   private battleSeed = 1;
   private invasionHp = 0;
-  private invasionBeamHit = false;
   private invasionMarker: MapMarker | null = null;
   private invasionTip: Missions['focusIndicator'] = null;
   private rivalMarkers = new Map<string, { pin: MapMarker; tip: NonNullable<Missions['focusIndicator']> }>();
@@ -67,6 +66,12 @@ export class Missions {
   missionPopulationAt = 0;
 
   missionPopulationKey = '';
+
+  /**
+   * Every saucer put on the map: no other is put within UFO_APART of one, and one not yet shot
+   * down comes back to its spot when it is in view again (left behind, it was forgotten)
+   */
+  ufoKept: (Missions['missions'][number] & { done?: boolean })[] = [];
 
   missionMarkers = new Map<string, MapMarker>();
 
@@ -331,6 +336,7 @@ export class Missions {
     this.game.lastCompletedAt = null;
     this.missionPopulationAt = 0;
     this.missionPopulationKey = '';
+    this.ufoKept = [];
     this.refillMissions();
     this.syncMissionVisuals(true);
   }
@@ -345,6 +351,8 @@ export class Missions {
         marker?.remove();
         this.missionMarkers.delete(done.id);
         this.missions.splice(index, 1);
+        const kept = this.ufoKept.find(m => m.id === done.id);
+        if (kept) kept.done = true;
       }
       this.activeMissionId = null;
     }
@@ -387,12 +395,17 @@ export class Missions {
     // usual four, not all sixteen
     const areas = missionAreas(bounds);
     const cap = kinds.length === 1 ? 4 : Math.ceil(areas.length / kinds.length);
-    // the dragon is the boss of the whole game: one fight on the map, never a choice of several
-    const capOf = (kind: MissionKind) => kind === 'dragon' ? 1 : cap;
+    // the dragon is the boss of the whole game: one fight on the map, never a choice of several;
+    // a saucer over the city is a rare thing too: one on the map at most, where the other
+    // fights each have their share of the spots
+    const capOf = (kind: MissionKind) => kind === 'dragon' || kind === 'ufo' ? 1 : cap;
     // …and it stays where it was put while it is in view or near the car: else every move of the
     // view planned it afresh in the first free area, and the marker ran off ahead of the player
-    const dragon = nearCar.find(m => m.kind === 'dragon');
-    if (dragon && !next.some(m => m.kind === 'dragon')) next.push(dragon);
+    // (the one saucer likewise)
+    for (const single of ['dragon', 'ufo'] as const) {
+      const kept = nearCar.find(m => m.kind === single);
+      if (kept && !next.some(m => m.kind === single)) next.push(kept);
+    }
     const occupiedAreas = new Set<number>();
     for (const mission of next) {
       if (!inside(mission.position)) continue;
@@ -407,6 +420,7 @@ export class Missions {
       const kind = kinds.filter(k => {
         const existing = counts(k);
         // A newly available kind can use a separate road in an occupied area.
+        if (k === 'ufo' && this.ufoKept.some(m => metersBetween(m.position, area.at) < UFO_APART)) return false;
         return existing < capOf(k) && (existing === 0 || !occupiedAreas.has(i) && next.length < areas.length);
       }).sort((a, b) => counts(a) - counts(b) || ((kinds.indexOf(a) - i + areas.length) % kinds.length) - ((kinds.indexOf(b) - i + areas.length) % kinds.length))[0];
       if (!kind) continue;
@@ -423,7 +437,10 @@ export class Missions {
       if (!spot) continue; // An unloaded area gets another try as its tiles arrive.
       const n = this.missionSeq[kind] + 1;
       next.push({ id: `${kind}-${n}`, kind, label: this.nextMissionLabel(kind), n, position: spot });
+      if (kind === 'ufo') { this.ufoKept.push(next[next.length - 1]); if (this.ufoKept.length > 64) this.ufoKept.shift(); }
     }
+    const saucer = this.ufoKept.find(m => !m.done && inside(m.position));
+    if (saucer && kinds.includes('ufo') && !next.some(m => m.kind === 'ufo')) next.push(saucer);
     for (const mission of nearCar) if (!next.some(m => m.id === mission.id || m.kind === 'dragon' && mission.kind === 'dragon')) next.push(mission);
     // ?mission=<kind> (a test): one of that kind on a road a short drive away
     const test = testMissionKind();
@@ -634,7 +651,6 @@ export class Missions {
     this.invasion = flight;
     this.game.combatLayer?.setTargets([this.invasionTarget(flight)]);
     this.invasionHp = this.game.combatLayer?.targetHp(UFO_ID) ?? 0;
-    this.invasionBeamHit = false;
     this.invasionMarker = newMarker({
       element: makeMapLabel('invasion-map-marker', t('invasion.ufo'), t('invasion.ufo'), MISSION_COLORS.invasion),
       anchor: 'bottom',
@@ -665,6 +681,8 @@ export class Missions {
 
   private endInvasion(won: boolean) {
     const raid = this.raiderInvasion;
+    // the saucer lets go of the car in its beam
+    if (!raid) this.game.ufoBeam.drop();
     const kind = raid?.missionKind ?? 'ufo';
     const reward = kind === 'dragon' ? DRAGON_PRIZE : kind === 'future' ? FUTURE_PRIZE : kind === 'tanks' ? TANKS_PRIZE : INVASION_PRIZE;
     // a story fight won (the one the story is at): a step on, and what that step gives
@@ -892,20 +910,24 @@ export class Missions {
       if (flight.wreckTime >= UFO_WRECK_SECONDS) this.endInvasion(true);
       return;
     }
-    const beam = flight.update(dt, p => map.groundAt(p), hp < this.invasionHp);
+    // it goes after the nearest car of the city and takes it up in its beam, as ours does (it
+    // used to burn the street under it instead)
+    const beam = this.game.ufoBeam;
+    let prey: Position | null = null;
+    if (!beam.holding) {
+      let nearest = Infinity;
+      for (const bot of this.game.trafficBots) {
+        if (!isWheeledCar(bot.car.id) || !combatLayer.isTargetAlive(bot.id)) continue;
+        const d = metersBetween(bot.position as Position, flight.pose.position);
+        if (d < nearest) { nearest = d; prey = bot.position as Position; }
+      }
+    }
+    flight.update(dt, p => map.groundAt(p), hp < this.invasionHp, prey);
     this.invasionHp = hp;
     const pose = flight.pose;
     combatLayer.updateTargets([this.invasionTarget(flight)]);
-    if (beam) {
-      this.invasionBeamHit = false;
-      combatLayer.strikeUfo(pose.position, pose.ground, pose.altitude, UFO_BEAM_RADIUS);
-    }
-    if (pose.phase === 'beam' && !this.invasionBeamHit && altitude < pose.altitude - 12
-        && metersBetween(vehicle.position, pose.position) <= UFO_BEAM_RADIUS) {
-      this.invasionBeamHit = true;
-      this.game.combat.damagePlayer(320);
-      if (!this.invasion) return;
-    }
+    beam.update(performance.now(), dt, pose.phase === 'beam');
+    if (beam.holding) flight.holdBeam();
     const hits = flight.updateLightning(dt, vehicle.position, altitude + 3,
       () => {
         const angle = Math.random() * Math.PI * 2;
@@ -918,7 +940,7 @@ export class Missions {
         const ground = map.groundAt(to.position);
         return ground != null && to.altitude <= ground ? { position: to.position, altitude: ground } : null;
       },
-      hit => combatLayer.strikeUfo(hit.position, hit.altitude - 5, hit.altitude + 3, 9));
+      hit => combatLayer.strikeUfo(hit.position, hit.altitude - 5, hit.altitude + 3, 9), this.game.playerHidden?.() ?? false);
     if (hits) this.game.combat.damagePlayer(hits * 180);
   }
 
@@ -1212,7 +1234,8 @@ export class Missions {
     if (this.invasion && this.invasionMarker) {
       const pose = this.invasion.pose;
       const altitude = this.game.mapInspecting() ? undefined : pose.altitude + 15;
-      const active = !this.invasion.wreckTime;
+      // (cloaked: no marker, nor the edge arrow, says where it went)
+      const active = !this.invasion.wreckTime && !pose.hidden;
       this.invasionMarker.setLngLat(pose.position).setAltitude(altitude ?? null);
       this.invasionMarker.getElement().style.display = active ? '' : 'none';
       this.game.setMapPinRange(this.invasionMarker, pose.position, active, altitude);
@@ -1305,6 +1328,9 @@ export class Missions {
     }
   }
 }
+
+/** a saucer over the city is rare: one in this many metres of any other put on the map */
+const UFO_APART = 10_000;
 
 const TEST_KINDS: readonly MissionKind[] = ['arena', 'race', 'delivery', 'collect', 'invasion', 'ufo', 'future', 'dragon', 'tanks'];
 

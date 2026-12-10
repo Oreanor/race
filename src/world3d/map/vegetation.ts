@@ -37,6 +37,9 @@ import { MONUMENTS, monumentBaseTop, type Monument } from '../tiles/monuments.ts
 import { FENCE_PARTS, type FencePart } from '../tiles/fenceStyle.ts';
 import { createFenceModels } from './fenceModels.ts';
 
+/** where the bronze of a statue shrinks away (m from the camera) */
+const STATUE_FADE = [380, 560] as const;
+
 /** One of something for every fence shape. */
 function fenceParts<T>(make: (id: FencePart) => T) {
   return Object.fromEntries(FENCE_PARTS.map((id) => [id, make(id)])) as Record<FencePart, T>;
@@ -57,6 +60,10 @@ export const PROP_FADE: Partial<Record<string, readonly [number, number]>> = {
   chimney: [300, 420], shelter: [400, 550], shelterGlass: [400, 550],
   // tall: the lamps shrink into their heads, so a row of lit heads at night does not sink
   lamp: [650, 900], lampBeam: [350, 500], railMast: [650, 900],
+  // the bronze of a statue (its pedestal stays to the fog, a few boxes): a sculpture is tens
+  // of thousands of triangles and ten pixels tall by then — from a plane over a city they
+  // were a third of every triangle drawn
+  ...Object.fromEntries(MONUMENTS.map((_, i) => [`statue${i}`, STATUE_FADE])),
 };
 /** classic lamp head: where a far lamp shrinks to (lamp metres) */
 const LAMP_HEAD = [1.42, 6.86, 0] as const;
@@ -470,7 +477,7 @@ export class VegetationRenderer {
     // statues: pale stone under dark bronze (cast, mottled)
     // (each monument's own stone and metal come per instance: tiles/monuments)
     this.statueStone = lambert(0xffffff, undefined, { m: ATLAS.stone, strength: 0.9 });
-    this.statueBronze = simpleLit(0xffffff, uniforms, { shiny: true, surface: { m: ATLAS.plaster, tile: 0.8, strength: 0.6 } });
+    this.statueBronze = simpleLit(0xffffff, uniforms, { shiny: true, fade: STATUE_FADE, surface: { m: ATLAS.plaster, tile: 0.8, strength: 0.6 } });
     this.statueShapes = MONUMENTS.map(statueStandIn);
     this.loadStatues();
     this.flora = createFloraModels();

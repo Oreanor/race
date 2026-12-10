@@ -196,6 +196,8 @@ export type VehicleSceneLayer = MapLayer & {
   /** called when a burning pane is put out for the first time */
   onFireWindowOut: (left: number) => void;
   /** the hauler: a car of ours held at this pose (`up`: m above our car), drawn there and not on its own ground */
+  /** our own vehicle drawn this frame (false: the saucer's cloak has it out of sight), and the cloak's interference over it (0…1) */
+  setPlayerShown: (shown: boolean, glitch?: number) => void;
   setCarried: (pose: { id: string; position: Position; heading: number; up: number; pitch?: number } | null) => void;
   /** the car the hauler or the saucer's beam holds now, as setCarried put it (null: none) */
   carriedPose: () => { id: string; position: Position; up: number } | null;

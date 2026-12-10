@@ -1914,13 +1914,42 @@ test('resolution drops on sustained slow frames and restores when the driving vi
     return resolution.scale;
   };
   assert.equal(frames(60, 16), 1);
+  assert.equal(resolution.current.multisample, true);
   assert.equal(frames(1, 300), 1);
-  assert.equal(frames(30, 50), 0.88);
-  assert.equal(frames(27, 50), 0.76);
+  // multisampling goes first: the full picture, its edges smoothed in the last pass
+  assert.equal(frames(30, 50), 1);
+  assert.equal(resolution.current.multisample, false);
+  // then the resolution, a step for every 850 ms that stay slow
+  assert.equal(frames(12, 50), 0.88);
+  assert.equal(frames(15, 50), 0.76);
+  assert.equal(resolution.current.multisample, false);
+  assert.equal(resolution.current.haze, 1);
   assert.equal(frames(60, 16), 0.76);
   assert.equal(frames(165, 16), 0.88);
   assert.equal(frames(1, 16, false), 1);
+  assert.equal(resolution.current.multisample, true, 'the flat map is multisampled again');
   assert.equal(frames(30, 50, false), 1);
+});
+
+test('the flight haze is pulled in last, and only for a frame under 30 a second', () => {
+  const resolution = new FlightResolution();
+  let now = 0;
+  const frames = (count, interval) => {
+    for (let i = 0; i < count; i++) resolution.update(now += interval, true);
+    return resolution.current;
+  };
+  frames(60, 16);
+  // 30 frames a second: everything else goes, the haze stays where it is
+  assert.deepEqual({ ...frames(400, 33) }, { scale: 0.76, multisample: false, haze: 1, over: 26 });
+  // under 30 for a second and more: nearer, in two steps
+  assert.equal(frames(30, 45).haze, 0.55);
+  assert.equal(frames(20, 45).haze, 0.2);
+  assert.equal(frames(100, 45).haze, 0.2, 'no nearer than that');
+  assert.equal(resolution.scale, 0.76);
+  // fast again: back out a step at a time, the haze first
+  assert.equal(frames(230, 16).haze, 0.55);
+  assert.equal(frames(165, 16).haze, 1);
+  assert.equal(resolution.scale, 0.76);
 });
 
 test('a background tab holds fetched tiles until it is visible', () => {
@@ -2266,7 +2295,7 @@ test('map streaming expands the driving ring, cancels distant work on close, and
     tiles: new Map(ring.map(t => [t.key, { waiting: [], fade: 1 }])),
     pending: new Map(), jobs: new Map(), workers: [], failures: new Map(), ringKeys: new Set(),
     softKeep: new Set(), softKeepUntil: 0, softKeepAt: null,
-    streamPlan: null, mapLite: false, speed: 0, moveAt: 0, moveFrom: null,
+    streamPlan: null, mapLite: false, speed: 0, hazeCut: 0, moveAt: 0, moveFrom: null,
     lastFadeMs: 0, serial: 0, requested: [], cancelled: [], requestedDetail: new Map(),
     request(key, tile, lite) { this.requested.push(key); this.requestedDetail.set(key, lite); this.pending.set(key, { id: ++this.serial, key, tile }); },
     cancel(id) { this.cancelled.push(id); },
@@ -3690,6 +3719,23 @@ test('tank pivots on its tracks and its turret retains the laser and rocket moun
   assert.ok(Math.abs(model.cabin.rotation.y - tank.heading) < 0.001);
 });
 
+test('a cloak flickers out, hides wholly, and flickers back in quicker', async () => {
+  const { Cloak, CLOAK_OUT_S, CLOAK_IN_S } = await import('../src/game/Cloak.ts');
+  const cloak = new Cloak();
+  assert.equal(cloak.visible(0), true);
+  cloak.set(true, 10);
+  const flicker = Array.from({ length: 40 }, (_, i) => cloak.visible(10 + i * CLOAK_OUT_S / 40));
+  assert.ok(flicker.includes(true) && flicker.includes(false));
+  assert.ok(cloak.glitch(10 + CLOAK_OUT_S / 2) > 0.5);
+  assert.equal(cloak.hidden(10 + CLOAK_OUT_S * 0.9), false);
+  assert.equal(cloak.hidden(10 + CLOAK_OUT_S), true);
+  assert.equal(cloak.visible(10 + CLOAK_OUT_S + 1), false);
+  assert.equal(cloak.glitch(10 + CLOAK_OUT_S + 1), 0);
+  cloak.set(false, 20);
+  assert.equal(cloak.hidden(20), false);
+  assert.equal(cloak.visible(20 + CLOAK_IN_S), true);
+});
+
 test('lightning prefers a city target and breaks player homing before impact', () => {
   const origin = [-8.8, 40.15];
   const ground = () => 0;
@@ -3704,10 +3750,12 @@ test('lightning prefers a city target and breaks player homing before impact', (
   for (let i = 0; i < 261; i++) attack.update(0.05, ground, true);
   const player = offsetPosition(attack.pose.position, 115, 0);
   const update = (p) => attack.updateLightning(0.05, p, 3, () => cityTarget, () => null, () => {});
-  for (let i = 0; i < 51; i++) assert.equal(update(player), 0);
+  // a shot like a rocket's: fired straight at us, fast, it does not steer after (and winds a light spiral)
+  for (let i = 0; i < 10; i++) assert.equal(update(player), 0);
   const sphere = attack.pose.lightning[0];
   assert.equal(sphere.target, null);
   assert.ok(sphere.coasting);
+  assert.ok(Math.hypot(sphere.velocity.e, sphere.velocity.n, sphere.velocity.u) > 80 && sphere.spiral > 0);
   const velocity = { ...sphere.velocity };
   assert.equal(update(offsetPosition(player, 0, 25)), 0);
   assert.deepEqual(sphere.velocity, velocity);

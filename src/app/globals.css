@@ -255,6 +255,10 @@
   .roster-heading{grid-template-columns:minmax(0,1fr) 68px 42px}
   .roster-hp-group{grid-template-columns:var(--roster-health-width) 26px}
 }
+.roster-hud:has(> .roster-entry:only-child){width:fit-content;max-width:min(296px,calc(100% - 128px))}
+.roster-entry:only-child .roster-heading{grid-template-columns:minmax(0,max-content) max-content}
+.roster-entry:only-child .roster-hp-group{grid-template-columns:var(--roster-health-width) max-content}
+.roster-entry:only-child .roster-distance{display:none}
 .game-shell[data-theme='night'] .roster-health{background:#ffffff18}
 .game-shell[data-theme='night'] .settings-backdrop{background:#060a10aa}
 .game-shell[data-theme='night'] .settings select,.game-shell[data-theme='night'] .search{border-color:var(--ui-line);background:var(--ui-soft);color:var(--ui-ink)}

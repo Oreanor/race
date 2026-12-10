@@ -18,11 +18,14 @@ export const FIGHT_MUSIC = {
 } as const satisfies Record<string, readonly string[]>;
 export type FightMusic = keyof typeof FIGHT_MUSIC;
 
-/** the fight music's loudness against the game's own volume, and how long it takes to die away */
+const MUSIC_TRACKS = { ...FIGHT_MUSIC, errands: ['sunny-morning-in-the-city'] } as const;
+type MusicSet = keyof typeof MUSIC_TRACKS;
+
+/** The music's loudness against the game's own volume, and how long it takes to die away. */
 const MUSIC_LEVEL = 0.55;
 const MUSIC_FADE_S = 2;
 const SAMPLES = ['window-break-crash', 'window-break-sfx', 'zap-hiphop-a', 'zap-huntemann', 'big-gun-blast', 'missile-launch', 'explosion', 'monster-roar',
-  'pole-hit', 'tree-fall', 'stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4'] as const;
+  'pole-hit', 'tree-fall', 'stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4', 'saucer-hum'] as const;
 const STOP_CRASHES = ['stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4'] as const;
 /** recordings kept as mp3 (the rest are wav) */
 const MP3_SAMPLES: ReadonlySet<string> = new Set(['monster-roar']);
@@ -79,6 +82,10 @@ export type AudioFrame = {
   jet?: number;
   /** Active flamethrower, scaled by the strength of the jet. */
   flame?: number;
+  /** we fly the saucer: how fast, 0 (hanging) … 1 (flat out) — its drone swells and rises with it */
+  saucer?: number;
+  /** the invaders' saucer about the city, heard from afar */
+  ufo?: HeardCar | null;
 };
 
 const SOUND = 343; // m/s
@@ -111,8 +118,13 @@ function spatial(frame: AudioFrame, car: HeardCar, reach: number) {
   return { d, gain, pan, doppler };
 }
 
+/** A recording looped for as long as it is heard (the saucers' drone): through a lowpass and a gain, left/right. */
+type LoopVoice = { src: AudioBufferSourceNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode };
+
 export class GameAudio {
   private ctx: AudioContext | null = null;
+  /** the saucers' drone: ours, and the invaders' */
+  private hums: { own: LoopVoice | null; ufo: LoopVoice | null } = { own: null, ufo: null };
   private master: GainNode | null = null;
   private volume = 0.5;
   private noise: AudioBuffer | null = null;
@@ -146,8 +158,7 @@ export class GameAudio {
   private sampleLoads = new Map<Sample, Promise<AudioBuffer | null>>();
   private samplePending = new Map<Sample, symbol>();
   private hidden = false;
-  /** the music under a fight (see FIGHT_MUSIC); its gain dies away when it stops */
-  private music: { element: HTMLAudioElement; gain: GainNode } | null = null;
+  private music: { set: MusicSet; element: HTMLAudioElement; gain: GainNode } | null = null;
   /** the last track picked, so a random set never plays the same one twice running */
   private lastTrack: string | null = null;
 
@@ -171,18 +182,23 @@ export class GameAudio {
     if (this.music && this.ctx) this.music.gain.gain.setTargetAtTime(this.volume * MUSIC_LEVEL, this.ctx.currentTime, 0.05);
   }
 
-  /**
-   * A fight's music (see FIGHT_MUSIC), or null to stop it. It rises in over a second; a single track loops,
-   * a set plays one at random and, when it ends, another (never the same twice running). Off, it dies away.
-   */
+  /** A fight starts from a key press, so it can also wake the audio context. */
   fightMusic(set: FightMusic | null) {
-    const on = set !== null;
-    // the fight starts from a key press, so the context may be made (or woken) here
-    if (on) this.unlock();
+    if (set) this.unlock();
+    if (set || this.music?.set !== 'errands') this.playMusic(set);
+  }
+
+  errandMusic(active: boolean) {
+    if (this.music && this.music.set !== 'errands') return;
+    this.playMusic(active ? 'errands' : null);
+  }
+
+  /** A single track loops. A playlist picks a different track at random when one ends. */
+  private playMusic(set: MusicSet | null) {
+    if ((this.music?.set ?? null) === set) return;
     const ctx = this.ctx;
-    if (!on) {
-      const old = this.music;
-      if (!old) return;
+    const old = this.music;
+    if (old) {
       this.music = null;
       if (ctx) {
         const now = ctx.currentTime;
@@ -191,14 +207,13 @@ export class GameAudio {
         old.gain.gain.linearRampToValueAtTime(0, now + MUSIC_FADE_S);
       }
       window.setTimeout(() => { old.element.pause(); old.element.removeAttribute('src'); old.gain.disconnect(); }, MUSIC_FADE_S * 1000 + 100);
-      return;
     }
-    if (this.music || !ctx) return;
-    const tracks = FIGHT_MUSIC[set];
+    if (!set || !ctx) return;
+    const tracks = MUSIC_TRACKS[set];
     const pick = () => {
       const choices = tracks.length > 1 ? tracks.filter(track => track !== this.lastTrack) : tracks;
       const track = choices[Math.floor(Math.random() * choices.length)];
-      this.lastTrack = track;
+      if (set !== 'errands') this.lastTrack = track;
       return asset(`/music/${track}.mp3`);
     };
     const element = new Audio(pick());
@@ -217,7 +232,7 @@ export class GameAudio {
     gain.gain.setValueAtTime(0, ctx.currentTime);
     gain.gain.linearRampToValueAtTime(this.volume * MUSIC_LEVEL, ctx.currentTime + 1.2);
     element.play().catch(() => {});
-    this.music = { element, gain };
+    this.music = { set, element, gain };
   }
 
   /** Call from a key / click: makes (or wakes) the audio context. */
@@ -264,6 +279,52 @@ export class GameAudio {
     this.sampleBuffers.clear();
     this.sampleLoads.clear();
     this.samplePending.clear();
+    this.hums = { own: null, ufo: null };
+  }
+
+  /** A loop of the recording, started once it has loaded (silent till then). */
+  private loopVoice(name: Sample): LoopVoice | null {
+    const ctx = this.ctx, buffer = this.sampleBuffers.get(name);
+    if (!ctx || !buffer || !this.master) return null;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    const pan = ctx.createStereoPanner();
+    src.connect(filter).connect(gain).connect(pan).connect(this.master);
+    // the two saucers start at different places in the loop, so they never drone in step
+    src.start(0, Math.random() * buffer.duration);
+    return { src, filter, gain, pan };
+  }
+
+  /** The saucers' drone: ours swells and rises as it flies faster; the invaders' is heard from far off. */
+  private humFrame(f: AudioFrame, t: number, on: number) {
+    const own = f.saucer;
+    if (own != null || this.hums.own) {
+      const voice = this.hums.own ??= this.loopVoice('saucer-hum');
+      if (voice) {
+        const speed = clamp(own ?? 0);
+        voice.gain.gain.setTargetAtTime(own == null ? 0 : (0.3 + 0.55 * speed) * on, t, 0.25);
+        voice.src.playbackRate.setTargetAtTime(0.85 + 0.35 * speed, t, 0.3);
+        voice.filter.frequency.setTargetAtTime(700 + 4500 * speed, t, 0.3);
+      }
+    }
+    const ufo = f.ufo;
+    if (ufo || this.hums.ufo) {
+      const voice = this.hums.ufo ??= this.loopVoice('saucer-hum');
+      if (voice) {
+        const s = ufo ? spatial(f, ufo, 1800) : null;
+        // a hundred metres across: it fills the street long after a car would have faded
+        const loud = s ? Math.min(1, 90 / (s.d + 40)) : 0;
+        voice.gain.gain.setTargetAtTime(loud * 0.9 * (f.active ? 1 : 0), t, 0.3);
+        voice.pan.pan.setTargetAtTime(s?.pan ?? 0, t, 0.2);
+        voice.src.playbackRate.setTargetAtTime(0.7 * (s?.doppler ?? 1), t, 0.3);
+        voice.filter.frequency.setTargetAtTime(s ? 300 + 2500 * loud : 300, t, 0.3);
+      }
+    }
   }
 
   private loadSample(ctx: AudioContext, name: Sample) {
@@ -492,6 +553,7 @@ export class GameAudio {
       if (flame > 0) this.flame.air.frequency.setTargetAtTime(1780 - 580 * flame + 155 * Math.sin(t * 13), t, 0.04);
     }
     this.engine.gain.gain.setTargetAtTime(engineLevel, t, smooth);
+    this.humFrame(f, t, on);
     // ---- tyres: squeal on a big slide at speed
     // a hard corner at speed whimpers (the everyday drift tops out at ~0.42 rad), a real
     // slide or a spin screams; the pitch wavers a little like rubber does

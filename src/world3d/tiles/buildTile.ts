@@ -510,6 +510,20 @@ const WINDOW_W = 1.2;
 const WINDOW_H = 1.5;
 const WINDOW_SPACING = 2.7;
 
+/**
+ * What a building part's recipe is chosen from: the whole building's, never the part's own.
+ * A tower's setbacks are parts of their own; each one judged by its own storeys alone (a 12 m
+ * crown over a 60 m shaft is a low house), the parts of one building took different styles and
+ * colours, and the facade painted some of them as glass, as patches up the tower's walls.
+ * The building: its assembly where there is one, else the parts that share its style key, as
+ * tall as the tallest of them, from the ground.
+ */
+function recipeFacts(key: string, assembly: { height: number; base: number } | undefined, shared: [number, number, number] | undefined, height: number, base: number) {
+  if (assembly) return { id: 0, key, height: assembly.height, base: assembly.base };
+  if (shared) return { id: 0, key, height: Math.max(height, shared[2]), base: 0 };
+  return { id: 0, key, height, base };
+}
+
 export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: TileId, options: BuildOptions): TileData {
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const span = tileSpan(tile.z);
@@ -765,7 +779,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         }
         chunk.buildings++;
         const recipe = options.detailed
-          ? createRecipe({ id: 0, key, height: assembly?.height ?? measured, base: assembly?.base ?? base }, HOUSE_PALETTE, 'auto', options.detailed.region)
+          ? createRecipe(recipeFacts(key, assembly, styles.get(key), measured, base), HOUSE_PALETTE, 'auto', options.detailed.region)
           : null;
         stats.buildings++;
         chunk.maxHeight = Math.max(chunk.maxHeight, height);

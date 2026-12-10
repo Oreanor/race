@@ -1,11 +1,12 @@
 import { isVintageTrain } from '@/rendering/TrainsLayer';
 import { bearingTo } from './Bounty.ts';
-import { TIME_MACHINE_ID } from './Saucer.ts';
+import { SAUCER_ID, SAUCER_SPEED, TIME_MACHINE_ID } from './Saucer.ts';
 import { AMBULANCE_ID, emergencySirenKind, FIRE_TRUCK_ID, isEmergencyResponse, POLICE_IDS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
+import type { Position } from './VehicleController.ts';
 
 /** What this part reads and drives in the game. */
-export type SoundSceneGame = Pick<GameEngine, 'altitude' | 'approachFrom' | 'audio' | 'beaconsOn' | 'car' | 'coins' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'fuel' | 'ground' | 'isFighter' | 'isMech' | 'keys' | 'map' | 'mapShown' | 'nitro' | 'paused' | 'settings' | 'sharedTraffic' | 'timeMachineThrust' | 'trafficBots' | 'trainLayer' | 'trainTraffic' | 'vehicle'>;
+export type SoundSceneGame = Pick<GameEngine, 'altitude' | 'approachFrom' | 'audio' | 'beaconsOn' | 'board' | 'car' | 'coins' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'fuel' | 'ground' | 'isFighter' | 'isMech' | 'jobs' | 'keys' | 'map' | 'mapShown' | 'mode' | 'nitro' | 'paused' | 'settings' | 'sharedTraffic' | 'timeMachineThrust' | 'trafficBots' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'wanted'>;
 
 /**
  * The world as heard each frame, and the trains on the real tracks: our engine and tyres,
@@ -13,6 +14,20 @@ export type SoundSceneGame = Pick<GameEngine, 'altitude' | 'approachFrom' | 'aud
  */
 export class SoundScene {
   constructor(private game: SoundSceneGame) {}
+
+  /** the invaders' saucer, while it is up (its wreck goes quiet), with its drift for the Doppler */
+  private ufoLast: { at: number; position: Position } | null = null;
+  private ufoHeard() {
+    const flight = this.game.board?.invasion;
+    if (!flight || flight.wreckTime) { this.ufoLast = null; return null; }
+    const now = performance.now(), position = flight.pose.position;
+    const last = this.ufoLast, dt = last ? (now - last.at) / 1000 : 0;
+    const velocity: [number, number] = last && dt > 0
+      ? [(position[0] - last.position[0]) * 111_319.49 * Math.cos(position[1] * Math.PI / 180) / dt, (position[1] - last.position[1]) * 111_319.49 / dt]
+      : [0, 0];
+    this.ufoLast = { at: now, position: [...position] as Position };
+    return { id: 'ufo', position, velocity };
+  }
 
   /** Locomotive positions last frame, for speed (Doppler, clack rate). */
   trainHeard = new Map<string, { at: number; front: [number, number] }>();
@@ -49,6 +64,9 @@ export class SoundScene {
 
   /** The scene as heard this frame: our car, the street, sirens, engines and trains around. */
   soundFrame(now: number) {
+    const { audio, board, jobs, driving, approachFrom, mode, crime, wanted } = this.game;
+    const onErrand = Boolean(board.errand) || jobs.busTour.active || jobs.taxi.active || jobs.impoundActive;
+    audio.errandMusic(driving && !approachFrom && mode === 'roam' && !crime.heist && !wanted.fight && onErrand);
     const velocityOf = (speed: number, heading: number): [number, number] => [Math.sin(heading) * speed, Math.cos(heading) * speed];
     if (now - this.game.coins.urbanAt > 2000) {
       this.game.coins.urbanAt = now;
@@ -95,6 +113,8 @@ export class SoundScene {
       muteEngine: this.game.isMech() || this.game.car.engine === 0 || hoverJet > 0,
       jet: this.game.isMech() ? this.game.vehicle.boost : hoverJet,
       flame: this.game.combatLayer?.flameIntensity(),
+      saucer: this.game.car.id === SAUCER_ID ? Math.abs(this.game.vehicle.speed) / SAUCER_SPEED : undefined,
+      ufo: this.ufoHeard(),
       speed: this.game.vehicle.speed,
       throttle: this.game.keys.has('KeyW'),
       boost: this.game.nitro.active && !this.game.fuel.empty && this.game.car.id !== TIME_MACHINE_ID,

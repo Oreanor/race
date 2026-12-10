@@ -37,26 +37,38 @@ const localView = `
   }
 `;
 
-export function buildUfo(paint?: { primary: string; accent: string }) {
+export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2) {
   const hull = new THREE.Group();
   const fog = cityHazeUniforms();
+  // the cloak's interference (0…1): the hull tears into shifted, flaring bands as its field comes on
+  const glitch = { value: 0 }, glitchTime = { value: 0 };
   const chrome = (tint: string, reflectance: number) => new THREE.ShaderMaterial({
     toneMapped: false,
     uniforms: {
       tint: { value: new THREE.Color(tint) }, reflectance: { value: reflectance },
       uCameraPos: fog.uCameraPos, uFogColor: fog.uFogColor, uFogNear: fog.uFogNear, uFogFar: fog.uFogFar,
+      uGlitch: glitch, uGlitchTime: glitchTime,
     },
     vertexShader: `
+      uniform float uGlitch;
+      uniform float uGlitchTime;
       varying vec3 surfaceNormal;
       varying vec3 toEye;
       varying vec3 vHazeWorld;
       ${localView}
+      float glitchHash(float x) { return fract(sin(x * 91.345) * 47453.5453); }
       void main() {
         mat4 localToClip = projectionMatrix * modelViewMatrix;
         surfaceNormal = normal;
         toEye = directionToEye(localToClip);
         vHazeWorld = (modelMatrix * vec4(position, 1.0)).xyz;
-        gl_Position = localToClip * vec4(position, 1.0);
+        // bands of the hull jerk sideways, a new pattern some twenty times a second
+        vec3 p = position;
+        float tick = floor(uGlitchTime * 22.0);
+        float band = floor(p.y * 0.55 + glitchHash(tick) * 7.0);
+        float shove = glitchHash(band * 1.7 + tick);
+        p.x += (shove - 0.5) * 9.0 * uGlitch * step(1.0 - 0.45 * uGlitch, glitchHash(band + tick * 3.1));
+        gl_Position = localToClip * vec4(p, 1.0);
       }
     `,
     fragmentShader: `
@@ -66,9 +78,12 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
+      uniform float uGlitch;
+      uniform float uGlitchTime;
       varying vec3 surfaceNormal;
       varying vec3 toEye;
       varying vec3 vHazeWorld;
+      float glitchHash(float x) { return fract(sin(x * 91.345) * 47453.5453); }
       void main() {
         vec3 n = normalize(surfaceNormal);
         vec3 v = normalize(toEye);
@@ -84,6 +99,17 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
         silver += 0.40 * highlight * (0.48 + 0.52 * smoothstep(-0.75, 0.55, r.z));
         silver += 0.14 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 4.0);
         gl_FragColor = vec4(silver * reflectance * tint, 1.0);
+        if (uGlitch > 0.0) {
+          // screen scanlines: torn rows flare cyan, some drop out, a fine static runs over it
+          float tick = floor(uGlitchTime * 22.0);
+          float row = floor(gl_FragCoord.y / 3.0);
+          float tear = step(1.0 - 0.5 * uGlitch, glitchHash(floor(gl_FragCoord.y / 17.0) + tick * 5.3));
+          if (glitchHash(row * 0.37 + tick) < 0.22 * uGlitch * tear) discard;
+          float stat = glitchHash(gl_FragCoord.x * 0.13 + row * 7.1 + tick);
+          vec3 field = vec3(0.25, 1.1, 1.9) * (0.6 + 0.8 * stat);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, field, uGlitch * (0.25 + 0.65 * tear));
+          gl_FragColor.rgb += 0.25 * uGlitch * step(0.5, fract(gl_FragCoord.y * 0.5));
+        }
         #include <colorspace_fragment>
         float hazeAmt = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
         gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, hazeAmt);
@@ -167,7 +193,7 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
   for (const mesh of [shaft, inner, ring]) { mesh.renderOrder = 8; mesh.frustumCulled = false; beam.add(mesh); }
   beam.visible = false;
 
-  const lightning = Array.from({ length: 2 }, () => {
+  const lightning = Array.from({ length: bolts }, () => {
     const ball = new THREE.Group();
     const shell = new THREE.Mesh(new THREE.IcosahedronGeometry(0.5, 2), light('#73c6ff'));
     shell.material.opacity = 0.32;
@@ -191,6 +217,12 @@ export function buildUfo(paint?: { primary: string; accent: string }) {
   });
   return {
     hull, beam, lightning,
+    /** the cloak's interference over the hull now (0: none) */
+    setGlitch(amount: number, now: number) {
+      glitch.value = amount;
+      glitchTime.value = now / 1000;
+      aura.visible = amount < 0.5 || Math.sin(now * 0.09) > 0;
+    },
     update(now: number, ground: number, phase: UfoPhase, showRing = true) {
       hull.rotation.y = now * 0.00014;
       core.color.setRGB(phase === 'hover' ? 0.6 : 1.6, 1.4 + 0.14 * Math.sin(now * 0.006), 2.6);

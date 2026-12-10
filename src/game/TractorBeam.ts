@@ -33,11 +33,24 @@ type Caught = {
   falling: number | null;
 };
 
+/**
+ * Whose beam it is, when not ours: where the saucer is, how far out from under it the beam
+ * catches, and what becomes of a car taken in (the invaders' saucer steals, it does not pay us).
+ */
+export type TractorOwner = {
+  source: () => { position: Position; altitude: number };
+  reach: number;
+  taken: (car: Car) => void;
+};
+
 export class TractorBeam {
   private caught: Caught | null = null;
   private heavySaidAt = -Infinity;
 
-  constructor(private host: TractorHost) {}
+  constructor(private host: TractorHost, private owner?: TractorOwner) {}
+
+  /** the saucer: ours, or the owner's */
+  private get saucer() { return this.owner?.source() ?? { position: this.host.vehicle.position, altitude: this.host.altitude }; }
 
   /** the car in the beam, if any */
   get holding() { return this.caught?.id ?? null; }
@@ -49,8 +62,7 @@ export class TractorBeam {
       if (beaming) this.catchBelow(now);
       return;
     }
-    const saucer = this.host.vehicle.position;
-    const hull = this.host.altitude;
+    const { position: saucer, altitude: hull } = this.saucer;
     if (beaming && caught.falling == null) {
       // up the beam, drawn in under the saucer's middle and turning slowly as it goes
       caught.altitude += TRACTOR_LIFT_MPS * dt;
@@ -93,9 +105,9 @@ export class TractorBeam {
   }
 
   private catchBelow(now: number) {
-    const here = this.host.vehicle.position;
+    const { position: here, altitude: hull } = this.saucer;
     let best: ReturnType<TractorBeam['candidates']>[number] | null = null;
-    let bestDistance = TRACTOR_REACH_M;
+    let bestDistance = this.owner?.reach ?? TRACTOR_REACH_M;
     let heavy = false;
     for (const candidate of this.candidates()) {
       const d = metersBetween(candidate.position, here);
@@ -105,15 +117,15 @@ export class TractorBeam {
       bestDistance = d;
     }
     if (!best) {
-      if (heavy && now - this.heavySaidAt > TOO_HEAVY_EVERY_MS) {
+      if (heavy && !this.owner && now - this.heavySaidAt > TOO_HEAVY_EVERY_MS) {
         this.heavySaidAt = now;
         this.host.say(t('ufo.tooHeavy'), true);
       }
       return;
     }
-    const ground = this.host.map.groundAt(best.position, null) ?? this.host.altitude - 20;
+    const ground = this.host.map.groundAt(best.position, null) ?? hull - 20;
     // under a roof the saucer floats over: the beam does not reach it
-    if (ground >= this.host.altitude - 2) return;
+    if (ground >= hull - 2) return;
     this.caught = { id: best.id, kind: best.kind, car: best.car, position: [...best.position] as Position, heading: best.heading, altitude: ground, ground, falling: null };
     if (best.kind === 'shared') this.host.sharedTraffic.hold(best.id);
   }
@@ -139,6 +151,7 @@ export class TractorBeam {
       this.host.trafficBots = this.host.trafficBots.filter(bot => bot.id !== caught.id);
       this.host.refreshTargets();
     }
+    if (this.owner) { this.owner.taken(caught.car); return; }
     const cash = Math.round(carPrice(caught.car) * BLACK_MARKET_SHARE);
     this.host.playerMoney += cash;
     this.host.say(t('ufo.abducted', { car: vehicleName(caught.car), cash: formatNumber(cash) }), true);

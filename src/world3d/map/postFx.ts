@@ -11,6 +11,9 @@ import * as THREE from 'three';
 // The off-screen target is multisampled (the canvas is not), and it is drawn into at the
 // resolution the frame budget allows while the canvas keeps its size: a slower frame
 // shrinks the drawn part of the target (no canvas reallocation, which hitched).
+// Multisampling is the first thing a slow frame gives up (setMultisample): four samples a
+// pixel were a quarter of a whole frame over a dense city on a laptop's built-in graphics.
+// The frame is then drawn plain and its edges are smoothed in the last pass instead.
 
 const VERTEX = /* glsl */ `
 varying vec2 vUv;
@@ -77,13 +80,49 @@ uniform mat3 uHue;
 uniform float uBrightness;
 varying vec2 vUv;
 ${LOOK}
+#ifdef EDGE_SMOOTH
+uniform vec2 uTexel;
+// Edges smoothed after the fact (FXAA, T. Lottes' console form): where the brightness steps,
+// the picture is blended along the step. In light pressed under 1 (c / (1 + luma)), so a
+// lamp's core does not smear into a blot, and undone after the blend.
+vec3 pressed(vec2 at) {
+  vec3 c = texture2D(uFrame, min(at, uLimit)).rgb;
+  return c / (1.0 + dot(c, vec3(0.299, 0.587, 0.114)));
+}
+float lumaOf(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+vec3 frameAt(vec2 uv) {
+  vec3 m = pressed(uv);
+  float lNW = lumaOf(pressed(uv + uTexel * vec2(-1.0, -1.0)));
+  float lNE = lumaOf(pressed(uv + uTexel * vec2(1.0, -1.0)));
+  float lSW = lumaOf(pressed(uv + uTexel * vec2(-1.0, 1.0)));
+  float lSE = lumaOf(pressed(uv + uTexel * vec2(1.0, 1.0)));
+  float lM = lumaOf(m);
+  float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+  float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+  vec3 result = m;
+  // flat places (most of a frame) are left as they are, four reads saved; so are faint
+  // steps (a wall's texture, a far window's frame): only what would stair-step is blended
+  if (lMax - lMin > max(0.04, lMax * 0.125)) {
+    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+    float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+    dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.0), vec2(8.0)) * uTexel;
+    vec3 a = 0.5 * (pressed(uv + dir * (1.0 / 3.0 - 0.5)) + pressed(uv + dir * (2.0 / 3.0 - 0.5)));
+    vec3 b = a * 0.5 + 0.25 * (pressed(uv - dir * 0.5) + pressed(uv + dir * 0.5));
+    float lB = lumaOf(b);
+    result = lB < lMin || lB > lMax ? a : b;
+  }
+  return result / max(1.0 - lumaOf(result), 1e-3);
+}
+#else
+vec3 frameAt(vec2 uv) { return texture2D(uFrame, uv).rgb; }
+#endif
 vec3 aces(vec3 x) {
   // Narkowicz's fit of the ACES filmic curve
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 void main() {
   // up to the last drawn texel: the filter must not reach into what was not drawn
-  vec3 lin = look(texture2D(uFrame, min(vUv * uDrawn, uLimit)).rgb) * uExposure;
+  vec3 lin = look(frameAt(min(vUv * uDrawn, uLimit))) * uExposure;
   lin += pow(texture2D(uBloom, vUv).rgb, vec3(2.2)) * uBloomStrength;
   vec3 mapped = pow(aces(lin), vec3(1.0 / 2.2));
   float edge = smoothstep(0.55, 1.05, length(vUv - 0.5) * 1.414);
@@ -142,12 +181,23 @@ const TARGET_TYPE: Record<SceneFormat, Pick<THREE.RenderTargetOptions, 'format' 
   srgb8: { format: THREE.RGBAFormat, type: THREE.UnsignedByteType, colorSpace: THREE.SRGBColorSpace },
 };
 
+/** frames a target of the other kind is kept after a switch (about ten seconds) */
+const SPARE_FRAMES = 400;
+
 export class PostFx {
   /** bloom on (the rest of the pass always runs: the frame has to reach the canvas) */
   bloom = true;
   private precise = true;
   private chosen: { format: SceneFormat; samples: number } | null = null;
+  /** multisampled while the frame budget allows (setMultisample) */
+  private multisample = true;
   private target: THREE.WebGLRenderTarget | null = null;
+  /**
+   * The target of the other kind (multisampled or plain), kept a while after a switch: a
+   * frame time on the edge goes back and forth, and making a target anew is a hitch each time.
+   */
+  private spare: THREE.WebGLRenderTarget | null = null;
+  private spareIdle = 0;
   private bloomA: THREE.WebGLRenderTarget | null = null;
   private bloomB: THREE.WebGLRenderTarget | null = null;
   /** share of the target drawn into this frame (dynamic resolution) */
@@ -165,8 +215,10 @@ export class PostFx {
     uFrame: { value: null }, uBloom: { value: null }, uDrawn: { value: this.drawn }, uLimit: { value: this.limit },
     uExposure: { value: 0.92 }, uBloomStrength: { value: 0.3 }, uVignette: { value: 0.06 },
     uSaturate: { value: new THREE.Matrix3() }, uContrast: { value: 1 }, uSepia: { value: new THREE.Matrix3() },
-    uHue: { value: new THREE.Matrix3() }, uBrightness: { value: 1 },
+    uHue: { value: new THREE.Matrix3() }, uBrightness: { value: 1 }, uTexel: { value: new THREE.Vector2() },
   });
+  /** the same pass with the edges smoothed in it, for a frame drawn without multisampling (the same uniforms) */
+  private readonly finalSmooth = this.material(FINAL, this.final.uniforms, { EDGE_SMOOTH: '' });
 
   constructor() {
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.final);
@@ -185,7 +237,15 @@ export class PostFx {
     this.chosen = null;
     this.target?.dispose();
     this.target = null;
+    this.spare?.dispose();
+    this.spare = null;
   }
+
+  /**
+   * Multisampling on, or off for a frame that does not make its time: the frame is then drawn
+   * plain (a quarter of the samples to write and no resolve) and the last pass smooths its edges.
+   */
+  setMultisample(on: boolean) { this.multisample = on; }
 
   /**
    * The colour grade, done here instead of by a CSS filter on the canvas: the filter made
@@ -217,8 +277,8 @@ export class PostFx {
     u.uBrightness.value = r(grade.brightness);
   }
 
-  private material(fragmentShader: string, uniforms: Record<string, THREE.IUniform>) {
-    return new THREE.ShaderMaterial({ vertexShader: VERTEX, fragmentShader, uniforms, depthTest: false, depthWrite: false, toneMapped: false });
+  private material(fragmentShader: string, uniforms: Record<string, THREE.IUniform>, defines: Record<string, string> = {}) {
+    return new THREE.ShaderMaterial({ vertexShader: VERTEX, fragmentShader, uniforms, defines, depthTest: false, depthWrite: false, toneMapped: false });
   }
 
   private ensure(renderer: THREE.WebGLRenderer, width: number, height: number) {
@@ -226,18 +286,33 @@ export class PostFx {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       this.chosen = pickSceneFormat(gl, renderer.extensions.has('EXT_color_buffer_float'), this.precise);
     }
-    if (!this.target || this.target.width !== width || this.target.height !== height) {
-      this.target?.dispose();
-      this.target = new THREE.WebGLRenderTarget(width, height, {
-        ...TARGET_TYPE[this.chosen.format],
-        samples: this.chosen.samples,
-        depthBuffer: true,
-        stencilBuffer: false,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        generateMipmaps: false,
-      });
-      this.target.texture.name = `frame ${this.chosen.format}`;
+    const samples = this.multisample ? this.chosen.samples : 0;
+    const fits = (target: THREE.WebGLRenderTarget | null) =>
+      !!target && target.width === width && target.height === height && target.samples === samples;
+    if (!fits(this.target)) {
+      // the other kind of the same size steps aside for a while; anything else is done with
+      const old = this.target && this.target.width === width && this.target.height === height ? this.target : null;
+      if (!old) this.target?.dispose();
+      if (this.spare && fits(this.spare)) {
+        this.target = this.spare;
+      } else {
+        this.spare?.dispose();
+        this.target = new THREE.WebGLRenderTarget(width, height, {
+          ...TARGET_TYPE[this.chosen.format],
+          samples,
+          depthBuffer: true,
+          stencilBuffer: false,
+          minFilter: THREE.LinearFilter,
+          magFilter: THREE.LinearFilter,
+          generateMipmaps: false,
+        });
+        this.target.texture.name = `frame ${this.chosen.format}`;
+      }
+      this.spare = old;
+      this.spareIdle = 0;
+    } else if (this.spare && ++this.spareIdle > SPARE_FRAMES) {
+      this.spare.dispose();
+      this.spare = null;
     }
     const qw = Math.max(1, Math.floor(width / 4)), qh = Math.max(1, Math.floor(height / 4));
     if (!this.bloomA || this.bloomA.width !== qw || this.bloomA.height !== qh) {
@@ -263,7 +338,7 @@ export class PostFx {
       renderer.initRenderTarget(this.bloomB!);
       renderer.initTexture(this.black);
       // each pass against what it draws into: three keys the program on the target
-      for (const [material, target] of [[this.bright, this.bloomA], [this.blur, this.bloomB], [this.final, null]] as const) {
+      for (const [material, target] of [[this.bright, this.bloomA], [this.blur, this.bloomB], [this.final, null], [this.finalSmooth, null]] as const) {
         this.quad.material = material;
         renderer.setRenderTarget(target);
         renderer.compile(this.scene, this.camera);
@@ -317,20 +392,23 @@ export class PostFx {
       (this.blur.uniforms.uStep.value as THREE.Vector2).set(0, 1 / a.height);
       this.pass(renderer, this.blur, a);
     }
-    // onto the canvas, tone mapped with the glow
+    // onto the canvas, tone mapped with the glow (and the edges smoothed here if the frame
+    // was drawn without multisampling)
     this.final.uniforms.uFrame.value = frame.texture;
     this.final.uniforms.uBloom.value = this.bloom ? a.texture : this.black;
     this.final.uniforms.uBloomStrength.value = this.bloom ? 0.22 + night * 0.55 : 0;
-    this.pass(renderer, this.final, null);
+    (this.final.uniforms.uTexel.value as THREE.Vector2).set(1 / frame.width, 1 / frame.height);
+    this.pass(renderer, frame.samples > 0 ? this.final : this.finalSmooth, null);
     renderer.autoClear = autoClear;
   }
 
   dispose() {
     this.target?.dispose();
+    this.spare?.dispose();
     this.bloomA?.dispose();
     this.bloomB?.dispose();
     this.black.dispose();
     this.quad.geometry.dispose();
-    for (const m of [this.bright, this.blur, this.final]) m.dispose();
+    for (const m of [this.bright, this.blur, this.final, this.finalSmooth]) m.dispose();
   }
 }

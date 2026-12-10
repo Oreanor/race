@@ -1,8 +1,29 @@
-const SCALES = [1, 0.88, 0.76];
+/**
+ * What a frame is drawn with, best first. A slow frame gives up multisampling before any
+ * resolution: over a dense city on a laptop's built-in graphics four samples a pixel cost more
+ * than a quarter of the pixels did, and the full picture with its edges smoothed in the last
+ * pass (PostFx) is sharper than a multisampled one drawn small and stretched.
+ *
+ * `haze`: the share kept of the distance the haze is pushed out in flight (ThreeMap: the
+ * fog, and the tiles loaded and drawn out to it). It is the last thing to go, and only for a
+ * frame that stays under 30 a second with everything else given up: a plane over a city draws
+ * twice the land a car does.
+ */
+export type FrameLevel = { readonly scale: number; readonly multisample: boolean; readonly haze: number };
+
+/** `over`: the average frame (ms) that has to be exceeded to step down to this level */
+const LEVELS: readonly (FrameLevel & { readonly over: number })[] = [
+  { scale: 1, multisample: true, haze: 1, over: 0 },
+  { scale: 1, multisample: false, haze: 1, over: 26 },
+  { scale: 0.88, multisample: false, haze: 1, over: 26 },
+  { scale: 0.76, multisample: false, haze: 1, over: 26 },
+  { scale: 0.76, multisample: false, haze: 0.55, over: 36 },
+  { scale: 0.76, multisample: false, haze: 0.2, over: 36 },
+];
 
 /**
  * Keep the configured resolution unless the driving view is consistently missing its frame budget.
- * The caller turns it off for the flat map, which stays sharp and resets the scale.
+ * The caller turns it off for the flat map, which stays sharp and resets the level.
  */
 export class FlightResolution {
   private level = 0;
@@ -11,29 +32,31 @@ export class FlightResolution {
   private slowFor = 0;
   private fastFor = 0;
 
-  get scale() { return SCALES[this.level]; }
+  get scale() { return LEVELS[this.level].scale; }
+  get current(): FrameLevel { return LEVELS[this.level]; }
 
-  update(now: number, active: boolean) {
+  update(now: number, active: boolean): FrameLevel {
     const previous = this.lastFrame;
     this.lastFrame = active ? now : null;
     if (!active || previous == null || now - previous > 250) {
       this.average = 16.7;
       this.slowFor = this.fastFor = 0;
       if (!active) this.level = 0;
-      return this.scale;
+      return this.current;
     }
 
     const elapsed = now - previous;
     this.average += (elapsed - this.average) * (1 - Math.exp(-elapsed / 340));
-    this.slowFor = this.average > 26 ? this.slowFor + elapsed : 0;
+    const next = LEVELS[this.level + 1];
+    this.slowFor = next && this.average > next.over ? this.slowFor + elapsed : 0;
     this.fastFor = this.average < 19 ? this.fastFor + elapsed : 0;
-    if (this.level < SCALES.length - 1 && this.slowFor >= 850) {
+    if (next && this.slowFor >= 850) {
       this.level++;
       this.slowFor = this.fastFor = 0;
     } else if (this.level > 0 && this.fastFor >= 2600) {
       this.level--;
       this.slowFor = this.fastFor = 0;
     }
-    return this.scale;
+    return this.current;
   }
 }

@@ -9,7 +9,7 @@ import { Fighter, FIGHTER_GUN_RANGE, FIGHTER_ID, fighterCameraPitch, ROCKET_DOUB
 import { BATTLE_VIEW_DISTANCE } from './events/Battle.ts';
 import { isWallWalker, LIZARD_ID, LIZARD_SCALE, Spider, SPIDER_ID, SPIDER_WEB_RANGE } from './Spider.ts';
 import { Saucer, SAUCER_ID, TIME_MACHINE_ID, TIME_MACHINE_MOTION, saucerHullClearance, saucerSpawnAltitude } from './Saucer.ts';
-import { INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_RADIUS } from './events/Invasion.ts';
+import { INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_HALF_HEIGHT, UFO_RADIUS } from './events/Invasion.ts';
 import { DEFAULT_FOV, mercatorPerMeter, saucerCamera } from '@/world3d/map/camera';
 import { mapConfig, cars as carsConfig, carPrice, isShopCar, isWheeledCar, ownedVehicles, SERVICE_IDS, STARTING_CASH, type City, type Car, vehicleConfig, vehicleName } from '@/config/vehicle.config';
 import { cameraConfig, lookAheadFor, zoomForDistance } from '@/config/camera.config';
@@ -38,6 +38,7 @@ import { trainsLayer } from '@/rendering/TrainsLayer';
 import { RailNetwork, TrainTraffic } from './Trains.ts';
 import { canCable, Hauler, type HaulHost } from './Hauler.ts';
 import { TractorBeam } from './TractorBeam.ts';
+import { Cloak } from './Cloak.ts';
 import { Heist, type HeistHost } from './crime/Heist.ts';
 import { MissionBotDriver, type BotDriverHost } from './traffic/MissionBots.ts';
 import { EmergencyResponse } from './traffic/EmergencyResponse.ts';
@@ -275,6 +276,19 @@ export class GameEngine {
   hauler = new Hauler(this.ctx);
   /** the saucer's beam: takes the car under it up */
   tractor = new TractorBeam(this.ctx);
+  /** the saucer's cloak: Shift held burns the nitro bar and the saucer goes out of sight */
+  saucerCloak = new Cloak();
+  /** our saucer wholly out of sight: nobody aims at it */
+  playerHidden() { return this.isSaucer() && this.saucerCloak.hidden(performance.now() / 1000); }
+  /** the invaders' saucer's beam (Missions drives it): it takes the cars of the city up, as ours does */
+  ufoBeam = new TractorBeam(this.ctx, {
+    source: () => {
+      const pose = this.board.invasion?.pose;
+      return pose ? { position: pose.position, altitude: pose.altitude - UFO_HALF_HEIGHT } : { position: this.vehicle.position, altitude: -Infinity };
+    },
+    reach: UFO_BEAM_RADIUS,
+    taken: car => this.say(t('invasion.abducted', { car: vehicleName(car) }), true),
+  });
   /** us on the map (M): a dot with an arrow along our heading */
   private selfMarker: MapMarker | null = null;
   /** a new language: every map label and marker title says it again */
@@ -980,7 +994,7 @@ export class GameEngine {
       ? this.board.battle.units.filter(unit => unit.team === 'red' && unit.carId === FIGHTER_ID && this.combatLayer?.isTargetAlive(unit.id))
         .map(unit => ({ id: unit.id, position: unit.position, heading: unit.heading, pose: { altitude: unit.altitude, pitch: unit.pitch, roll: unit.roll } }))
       : undefined;
-    const pick = this.map.pickScreen(this.aimScreen[0], this.aimScreen[1], invasion && !invasion.wreckTime ? invasion.pose : undefined,
+    const pick = this.map.pickScreen(this.aimScreen[0], this.aimScreen[1], invasion && !invasion.wreckTime && !invasion.pose.hidden ? invasion.pose : undefined,
       distance ?? (this.isFighter() ? FIGHTER_GUN_RANGE : undefined), aircraft, this.combatLayer?.walkerAim);
     this.combatLayer?.setAim({
       ground: pick.point,
@@ -2452,6 +2466,12 @@ export class GameEngine {
     this.saucerPreviousAltitude = this.altitude;
     const timeMachine = this.timeMachineFlight;
     const powered = !timeMachine || this.nitro.tick(dt, true, !this.fuel.empty, NITRO_BURN_S * 2, false);
+    if (!timeMachine) {
+      // the saucer's Shift is its cloak (it goes down on Space, held again), and burns the nitro bar
+      const shift = keys.has('ShiftLeft') || keys.has('ShiftRight');
+      this.saucerCloak.set(this.nitro.tick(dt, shift && this.driving && !this.paused), performance.now() / 1000);
+      if (shift) keys = new Set([...keys].filter(key => key !== 'ShiftLeft' && key !== 'ShiftRight'));
+    }
     this.altitude = this.saucer.step(dt, this.vehicle, this.altitude, keys, (p, at) => ({
       ground: this.map.groundAt(p, timeMachine ? null : at) ?? this.map.waterLevelAt(p),
       roof: timeMachine ? Math.max(this.map.world.roofAt(p[0], p[1], this.map.exaggeration) ?? -Infinity,
@@ -2812,7 +2832,9 @@ export class GameEngine {
       this.carAirRoll.step(dt, this.ground.airborne && !this.ground.plunge);
       this.hauler.update(now);
       if (this.isSaucer()) this.tractor.update(now, dt, this.driving && !this.paused && this.aimingFire && this.saucer.airborne);
-      else this.tractor.drop();
+      else { this.tractor.drop(); this.saucerCloak.set(false, now / 1000); }
+      const cloaked = this.isSaucer();
+      this.combatLayer?.setPlayerShown(!cloaked || this.saucerCloak.visible(now / 1000), cloaked ? this.saucerCloak.glitch(now / 1000) : 0);
       if (this.isSpider() && this.hauler.hangAltitude != null) {
         this.spider.reset();
         this.modelPitch = 0;

@@ -78,3 +78,40 @@ test('a dark decal darkens linear light as much as it darkened the sRGB canvas',
   assert.equal(decalAlpha(0), 0);
   assert.equal(decalAlpha(1), 1);
 });
+
+test('a slow frame is drawn without multisampling; both targets are kept while it goes back and forth', () => {
+  const bound: (THREE.WebGLRenderTarget | null)[] = [];
+  const renderer = {
+    getDrawingBufferSize: (out: THREE.Vector2) => out.set(1000, 500),
+    getContext: () => glWith({ [RGBA16F]: [4], [R11F_G11F_B10F]: [4], [SRGB8_ALPHA8]: [4] }),
+    extensions: { has: (name: string) => name === 'EXT_color_buffer_float' },
+    setRenderTarget: (target: THREE.WebGLRenderTarget | null) => bound.push(target),
+  } as unknown as THREE.WebGLRenderer;
+  const fx = new PostFx();
+  fx.begin(renderer, 1);
+  const multisampled = bound.at(-1)!;
+  assert.equal(multisampled.samples, 4);
+  fx.setMultisample(false);
+  fx.begin(renderer, 1);
+  const plain = bound.at(-1)!;
+  assert.notEqual(plain, multisampled);
+  assert.equal(plain.samples, 0);
+  assert.deepEqual([plain.width, plain.height], [1000, 500], 'the same size: only the samples go');
+  let disposed = 0;
+  multisampled.addEventListener('dispose', () => disposed++);
+  plain.addEventListener('dispose', () => disposed++);
+  // back and forth on the edge of the budget: nothing is made anew, nothing thrown away
+  fx.setMultisample(true);
+  fx.begin(renderer, 1);
+  assert.equal(bound.at(-1), multisampled);
+  fx.setMultisample(false);
+  fx.begin(renderer, 0.88);
+  assert.equal(bound.at(-1), plain);
+  assert.equal(disposed, 0);
+  // settled on one kind: the other is let go after a while
+  for (let i = 0; i < 500; i++) fx.begin(renderer, 0.88);
+  assert.equal(bound.at(-1), plain);
+  assert.equal(disposed, 1, 'the multisampled target is freed');
+  fx.dispose();
+  assert.equal(disposed, 2);
+});

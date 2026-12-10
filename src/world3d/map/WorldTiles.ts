@@ -343,6 +343,8 @@ export class WorldTiles {
   /** hide trees/lamps while looking straight down (London fill-rate) */
   onTile: (key: string) => void = () => {};
   onMesh: (mesh: THREE.Mesh) => void = () => {};
+  /** metres the flight haze stands nearer than it would (ThreeMap, for a slow machine): the tiles load that much less wide */
+  hazeCut = 0;
   /** something that casts the sun's shadow moved, came or went (the shadow map may redraw) */
   onShape: (object: THREE.Object3D) => void = () => {};
   revision = 0;
@@ -492,7 +494,8 @@ export class WorldTiles {
     // the fog ends ~2.3 km off in flight, and tiles at the side of a circle centred far ahead
     // came up inside it — the ground, then the houses, then the woods, layer by layer on the horizon
     // (and in flight at any speed, a hovering saucer too: the fog stands further off there)
-    const reachExtra = burst || starting ? 0 : Math.round(Math.min(FAST_REACH, Math.max((this.speed - 40) * 9, 700 * flightDetail, 0)) / 300) * 300;
+    // (less wide when the haze is pulled in for a slow machine: hazeCut)
+    const reachExtra = burst || starting ? 0 : Math.max(0, Math.round((Math.min(FAST_REACH, Math.max((this.speed - 40) * 9, 700 * flightDetail, 0)) - this.hazeCut) / 300) * 300);
     const loadRadius = o.loadRadius + reachExtra, unloadRadius = o.unloadRadius + reachExtra;
     const planKey = [o.zoom, loadRadius, unloadRadius, burst, calm, starting,
       Math.floor(mercatorX(focus[0]) * cosLat / 20), Math.floor(mercatorY(focus[1]) * cosLat / 20),
