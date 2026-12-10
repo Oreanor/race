@@ -113,8 +113,20 @@ const SEAM_EASE = 150;
 const FULL_NEAR_M = 1000;
 /** at speed the load circle is this much wider at most (m): see update */
 const FAST_REACH = 900;
+/**
+ * A tile further than this (m) from the car, from where it is being taken and (off the map)
+ * from the middle of the view keeps back what is never drawn that far off: the small plants,
+ * the fences, lamps, street and roof clutter, the statues' bronze (vegetation.ts: PROP_FADE,
+ * FLORA_SMALL_HIDE, 900 m at most) — over a third of a tile's meshes, each an upload and a
+ * first draw. Nothing looks different: they go up, from the same data, as the car comes near.
+ */
+const NEAR_DETAIL_M = 1500;
 /** jobs a worker holds at once (one building, one ready to go) */
 const WORKER_QUEUE = 2;
+/** workers in all while the map is open (cores allowing): see mapCrew */
+const MAP_WORKERS = 8;
+/** the map's extra workers are kept this long (ms) after it closes: M is pressed again and again */
+const MAP_CREW_LINGER = 30000;
 /** how much tile memory (bytes, estimated) is kept before the least recently needed go */
 const RESIDENT_BUDGET = 600 * 1048576;
 
@@ -141,6 +153,8 @@ type Live = {
   data: WorldTileData;
   group: THREE.Group;
   waiting: (() => void)[];
+  /** the upload steps of what is only drawn near (NEAR_DETAIL_M), held back while the tile is far; null once released */
+  deferred: (() => void)[] | null;
   /** wall meshes — hidden on M-map (Manhattan fill-rate) */
   buildings: THREE.Mesh[];
   roads: THREE.Mesh | null;
@@ -312,6 +326,12 @@ export class WorldTiles {
   private workerRestarts: number[] = [];
   private restartTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private load: number[] = [];
+  /** the workers that build at all times; those past them build only while the map is open (mapCrew) */
+  private driveWorkers = 0;
+  /** how many workers the open map may have in all */
+  private mapWorkers = 0;
+  private mapBuild = false;
+  private mapClosedAt = 0;
   private jobs = new Map<number, { key: string; worker: number }>();
   private nextId = 1;
   private failures = new Map<string, { count: number; at: number }>();
@@ -370,6 +390,48 @@ export class WorldTiles {
       this.workerRestarts.push(0);
       this.startWorker(i);
     }
+    this.driveWorkers = size;
+    this.mapWorkers = Math.max(size, Math.min(MAP_WORKERS, cores - 2));
+  }
+
+  /**
+   * The open map stands still and wants several times the tiles the driving ring holds: there
+   * the spare cores build too (up to MAP_WORKERS in all; 4 workers on 16 threads filled a
+   * zoomed-out map in ~13 s, its edges last). Driving and flying keep to the first workers:
+   * every building worker makes the frame dearer. The extra ones start when the map has more
+   * to build than those hold, and go a while after it closes, once their jobs are done.
+   */
+  private mapCrew(open: boolean, now: number) {
+    this.mapBuild = open;
+    if (!(this.mapWorkers > this.driveWorkers)) return;
+    if (open) {
+      this.mapClosedAt = 0;
+      if (this.load.length < this.mapWorkers && this.pending.size > this.driveWorkers * WORKER_QUEUE) {
+        for (let i = this.load.length; i < this.mapWorkers; i++) {
+          this.load[i] = 0;
+          this.workerRestarts[i] = 0;
+          this.startWorker(i);
+        }
+      }
+      return;
+    }
+    if (this.load.length <= this.driveWorkers) return;
+    if (!this.mapClosedAt) this.mapClosedAt = now;
+    if (now - this.mapClosedAt < MAP_CREW_LINGER) return;
+    for (let i = this.driveWorkers; i < this.load.length; i++) if (this.load[i] > 0) return;
+    for (let i = this.driveWorkers; i < this.load.length; i++) {
+      this.workers[i]?.terminate();
+      const timer = this.restartTimers.get(i);
+      if (timer) { clearTimeout(timer); this.restartTimers.delete(i); }
+    }
+    this.workers.length = Math.min(this.workers.length, this.driveWorkers);
+    this.workerReady.length = Math.min(this.workerReady.length, this.driveWorkers);
+    this.load.length = this.workerRestarts.length = this.driveWorkers;
+  }
+
+  /** how many of the workers take jobs now: all of them on the open map, else the first ones */
+  private crew() {
+    return this.mapBuild ? this.workers.length : Math.min(this.workers.length, this.driveWorkers || this.workers.length);
   }
 
   private startWorker(index: number) {
@@ -569,6 +631,10 @@ export class WorldTiles {
     for (const p of wanted) keep.add(p.key);
     this.streamPlan = { key: planKey, wanted, wantedKeys: new Set(wanted.map((t) => t.key)), keep, arrival };
     }
+    // the small props of the tiles near the car (and near where it is going) go up now; on the
+    // map the middle of the view is not the car, and from up there none of them is drawn
+    this.detailAnchors = [player, destination?.at, screen && player ? undefined : focus].filter((at): at is LngLat => !!at);
+    for (const live of this.tiles.values()) if (live.deferred) this.releaseDetail(live);
     // Loaded tiles stay as long as there is memory for them: what is wanted now (in view, round
     // the car) is never let go, the rest goes oldest-needed first once the budget is full —
     // pan the map back, drive back, and it is still there. (Unloading everything outside the
@@ -604,10 +670,12 @@ export class WorldTiles {
     const now = performance.now();
     // camera blends must stay smooth — never storm the GPU mid-lerp (was 5–7 FPS on M open)
     const mapBurst = !!screen && !calm;
+    this.mapCrew(mapBurst, now);
+    const crew = this.crew();
     // intro fly-in: zero new fetches / uploads — even one tower chunk was the 17 fps hitch
-    const flightCap = calm ? 0 : starting ? Math.min(o.maxInFlight, this.workers.length, 2)
-      : burst ? Math.min(o.maxInFlight, this.workers.length * 2)
-      : Math.max(o.maxInFlight, this.workers.length * (WORKER_QUEUE + 1));
+    const flightCap = calm ? 0 : starting ? Math.min(o.maxInFlight, crew, 2)
+      : burst ? Math.min(o.maxInFlight, crew * 2)
+      : Math.max(o.maxInFlight, crew * (WORKER_QUEUE + 1));
     // Lite tiles (no furniture, no bridge solve: about twice as quick to build) wherever the
     // car is not about to be: the map's rectangle outside the ring round the car, and, driving,
     // the far side of the load circle — at full speed the black edge came on faster than full
@@ -759,7 +827,7 @@ export class WorldTiles {
     const queueSize = this.starting ? 1 : WORKER_QUEUE;
     while (this.ready.length) {
       let worker = -1;
-      for (let i = 0; i < this.workers.length; i++) {
+      for (let i = 0, crew = this.crew(); i < crew; i++) {
         if (this.workerReady[i] && this.load[i] < queueSize && (worker < 0 || this.load[i] < this.load[worker])) worker = i;
       }
       if (worker < 0) return;
@@ -869,6 +937,20 @@ export class WorldTiles {
     if (old && live) { live.retire = old; live.fade = 1; }
   }
 
+  /** where small props are wanted now (the car, its destination, off the map the view's middle): see NEAR_DETAIL_M */
+  private detailAnchors: LngLat[] = [];
+
+  /** Queue the tile's held-back small props for upload once it is near one of the anchors. */
+  private releaseDetail(live: Live) {
+    if (!live.deferred) return;
+    for (const at of this.detailAnchors) {
+      if (distanceToTile(mercatorX(at[0]), mercatorY(at[1]), live.tile, Math.cos(at[1] * Math.PI / 180)) >= NEAR_DETAIL_M) continue;
+      live.waiting.push(...live.deferred);
+      live.deferred = null;
+      return;
+    }
+  }
+
   private install(key: string, data: WorldTileData) {
     const group = new THREE.Group();
     group.matrixAutoUpdate = false;
@@ -883,7 +965,7 @@ export class WorldTiles {
     lampMap.generateMipmaps = false;
     lampMap.needsUpdate = true;
     const live: Live = {
-      key, bytes: tileBytes(data), usedAt: performance.now(), tile: data.tile, data, group, waiting: [], buildings: [], roads: null, roadDetail: [],
+      key, bytes: tileBytes(data), usedAt: performance.now(), tile: data.tile, data, group, waiting: [], deferred: null, buildings: [], roads: null, roadDetail: [],
       disposables: [lampMap], extra: new Map(), props: new Map(), floraMeshes: null, propCells: null,
       footprintCells: null, footprintSeen: null, lampMap, spires: null, fade: 0, base: 2,
     };
@@ -959,10 +1041,7 @@ export class WorldTiles {
     const uploadedProps: THREE.InstancedMesh[] = [];
     live.floraMeshes = [];
     live.disposables.push({ dispose: () => this.vegetation.release(uploadedProps) });
-    const propSteps = this.vegetation.buildSteps(data.vegetation, data.metersScale);
-    const uploadProps = () => {
-      const step = propSteps.next();
-      const meshes = step.done ? this.vegetation.buildAccents(data.buildings.accents) : step.value;
+    const addProps = (meshes: THREE.InstancedMesh[]) => {
       uploadedProps.push(...meshes);
       for (const mesh of meshes) {
         this.lampLit(caster(mesh), live);
@@ -976,11 +1055,25 @@ export class WorldTiles {
         }
       }
       group.updateMatrixWorld(true);
-      if (!step.done) live.waiting.unshift(uploadProps);
-      else if (this.spiresOn) this.buildSpires(live);
     };
-    detail.push(uploadProps);
+    // one batch a step (each re-queues itself until its part is done), then `last`
+    const propUpload = (part: 'far' | 'near', last: () => void) => {
+      const steps = this.vegetation.buildSteps(data.vegetation, data.metersScale, part);
+      const upload = () => {
+        const step = steps.next();
+        if (step.done) { last(); return; }
+        addProps(step.value);
+        live.waiting.unshift(upload);
+      };
+      return upload;
+    };
+    // what shows at any distance: the trees, the fountains, the statues' bases
+    detail.push(propUpload('far', () => { if (this.spiresOn) this.buildSpires(live); }));
     live.waiting.push(...detail);
+    // what is only drawn near (the small plants, fences, lamps, street and roof clutter) waits
+    // until the tile is near the car: see NEAR_DETAIL_M
+    live.deferred = [propUpload('near', () => addProps(this.vegetation.buildAccents(data.buildings.accents)))];
+    this.releaseDetail(live);
     // Gameplay may read this tile now: features and DEM are final.
     this.revision++;
     this.onTile(key);
@@ -1086,6 +1179,7 @@ export class WorldTiles {
     this.root.remove(live.group);
     this.onShape(live.group);
     for (const fn of live.waiting.splice(0)) void fn; // never uploaded
+    live.deferred = null;
     live.buildings.length = 0;
     // its buffers and textures are freed a few a frame (see freeDoomed): a tile's worth at once
     // was up to 9.5 ms in one frame; out of the scene already, nothing draws them meanwhile
@@ -2091,6 +2185,9 @@ export class WorldTiles {
     const { live, index } = hit;
     const fell = live.data.vegetation.fell;
     const kind = fell[index];
+    // a far tile's lamps, shelters and bins are not up yet (NEAR_DETAIL_M): nothing to knock
+    // over, so their light and their solids stay as well (its trees are up, and fall)
+    if (live.deferred && (kind === 1 || kind === 2 || kind === 7)) return 0;
     const parts: Fallen['parts'] = [];
     const take = (kinds: string[], slot: number) => {
       let meshes = kinds.flatMap((k) => live.props.get(k) ?? []);
@@ -2539,7 +2636,8 @@ export class WorldTiles {
     const wanted = tilesAround(focus, radius, this.options.zoom);
     return wanted.length > 0 && wanted.every((t) => {
       const live = this.tiles.get(t.key);
-      return !!live && !live.data?.lite && !live.waiting.length;
+      // (near the place itself the tile's small props must be up too: see NEAR_DETAIL_M)
+      return !!live && !live.data?.lite && !live.waiting.length && !(live.deferred && t.distance < NEAR_DETAIL_M);
     });
   }
 

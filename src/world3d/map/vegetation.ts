@@ -508,7 +508,14 @@ export class VegetationRenderer {
     return [...this.buildSteps(data, 1)].flat();
   }
 
-  *buildSteps(data: VegetationData, metersScale: number): Generator<THREE.InstancedMesh[]> {
+  /**
+   * `part`: 'far' is what is drawn at any distance (trees, fountains, goals, the statues'
+   * stone bases), 'near' what is never drawn far off: the small plants (not past
+   * FLORA_SMALL_HIDE) and every kind that fades out (PROP_FADE). A tile far from the car gets
+   * only its 'far' part until the car comes near (WorldTiles: NEAR_DETAIL_M).
+   */
+  *buildSteps(data: VegetationData, metersScale: number, part: 'all' | 'far' | 'near' = 'all'): Generator<THREE.InstancedMesh[]> {
+    const want = (near: boolean) => part === 'all' || (part === 'near') === near;
     const out: THREE.InstancedMesh[] = [];
     // The plants go up cell by cell, every kind standing in a cell at once. Kind by kind (a batch
     // a step) a wood came up as one species over the whole tile, then the next among them: from
@@ -517,6 +524,7 @@ export class VegetationRenderer {
     const cells = new Map<string, THREE.InstancedMesh[]>();
     let sorted = 0;
     for (let i = 0; i < data.flora.length; i++) {
+      if (!want(SMALL.has(i))) continue;
       const material = SMALL.has(i) ? this.floraSmallMat : this.floraMat;
       for (const group of instanceGroups(data.flora[i], metersScale)) {
         const meshes = this.instanced(`flora${i}`, this.flora[i], material, group.data);
@@ -534,17 +542,17 @@ export class VegetationRenderer {
     for (const [kind, set] of [...FENCE_PARTS.map((id, i) => [id, data.fence[i]]), ['lamp', data.lamps],
       ['fountain', data.fountains], ['fountainWater', data.fountainWater], ['shelter', data.shelters], ['shelterGlass', data.shelterGlass], ['goal', data.goals],
       ['bin', data.bins], ['dumpster', data.dumpsters], ['bollard', data.bollards], ['railMast', data.railMasts]] as [Kind, InstanceSet | undefined][]) {
-      if (set) yield this.instanced(kind, this.geometries[kind], this.materials[kind], set);
+      if (set && want(!!PROP_FADE[kind])) yield this.instanced(kind, this.geometries[kind], this.materials[kind], set);
     }
     // the statues: the stone base and the bronze of each model that stands in this tile
     for (let i = 0; i < MONUMENTS.length; i++) {
       const shapes = this.statueShapes[i];
       const base = data.statueBases?.[i], figure = data.statues?.[i];
-      if (base?.count) out.push(...this.statueMeshes(`statueBase${i}`, shapes.base, this.statueStone, base, i, 'base'));
-      if (figure?.count) out.push(...this.statueMeshes(`statue${i}`, shapes.figure, this.statueBronze, figure, i, 'figure'));
+      if (base?.count && want(false)) out.push(...this.statueMeshes(`statueBase${i}`, shapes.base, this.statueStone, base, i, 'base'));
+      if (figure?.count && want(true)) out.push(...this.statueMeshes(`statue${i}`, shapes.figure, this.statueBronze, figure, i, 'figure'));
     }
     // every lamp's cone of light, on its own copy of the matrices: a lamp knocked down puts it out
-    out.push(...this.instanced('lampBeam', this.beam, this.beamMat, { ...data.lamps, matrices: data.lamps.matrices.slice() }).map((mesh) => { mesh.renderOrder = 6; return mesh; }));
+    if (want(true)) out.push(...this.instanced('lampBeam', this.beam, this.beamMat, { ...data.lamps, matrices: data.lamps.matrices.slice() }).map((mesh) => { mesh.renderOrder = 6; return mesh; }));
     yield out;
   }
 

@@ -55,18 +55,20 @@ import {
   fallbackCar,
   loadCar,
 } from './vehicleLayer/carModel.ts';
+import { rollWheels } from './vehicleLayer/wheel/carWheels.ts';
 import { eastNorth, puffField, smokeTexture } from './vehicleLayer/geo.ts';
 import { MECH_ARM_RANGE, MECH_COLLAPSE_MS, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, mechRocketDamage, mechShotInterval, resolveLoadout, type MechLoadout, type ShouldersPart } from '@/game/mech/MechSpec';
 import { buildDinoMech, buildMech, replaceArms } from './mech/mechModel.ts';
 import { buildTank } from './mech/tankModel.ts';
 import { buildBattleTank } from './mech/battleTankModel.ts';
 import { BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_STEP_HEIGHT, TANK_ID, trackedOf } from '@/game/mech/MechSpec';
-import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_FLAME_SPREAD, DRAGON_FIREBALL_MS, DRAGON_FIREBALL_RANGE, DRAGON_FIREBALL_SCALE, DRAGON_FIREBALL_SPEED,
+import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_CHARGE_BLAST, DRAGON_CHARGE_DAMAGE, DRAGON_CHARGE_MS, DRAGON_CHARGE_RANGE, DRAGON_CHARGE_SIZE,
+  DRAGON_PILLAR_DAMAGE, DRAGON_PILLAR_FROM, DRAGON_PILLAR_HEIGHT, DRAGON_PILLAR_MS, DRAGON_PILLAR_TICK_MS, DRAGON_PILLAR_WIDTH, DRAGON_FLAME_SPREAD, DRAGON_FIREBALL_MS, DRAGON_FIREBALL_RANGE, DRAGON_FIREBALL_SCALE, DRAGON_FIREBALL_SPEED,
   DRAGON_ARRIVAL_MS, DRAGON_SPIRAL_DAMAGE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_RANGE, DRAGON_SPIRAL_SCALE, DRAGON_SPIRAL_SPEED, DRAGON_SPIRAL_TICK_MS, DRAGON_FIREBALL_SPREAD, DRAGON_FLAME_RANGE, DRAGON_ID, DRAGON_LENGTH, DRAGON_SCALE, DRAGON_STEP_HEIGHT, DRAGON_TAIL_DAMAGE,
   WORM_BURST_DAMAGE, WORM_BURST_RADIUS, WORM_FIREBALL_MS, WORM_FIREBALL_RANGE, WORM_FIREBALL_SCALE, WORM_FIREBALL_SPEED, WORM_ID, WORM_RADIUS, WORM_SLAM_DAMAGE, WORM_SLAM_RADIUS } from '@/game/mech/MechSpec';
 import type { CityShot } from '@/game/traffic/CityPatrol';
 import { MechRig } from './mech/MechRig.ts';
-import { FIREBALL_RADIUS, Rockets, rocketWarmMeshes, type RocketSurface, type RocketWalker, type RocketWorld } from './mech/Rockets.ts';
+import { FIREBALL_RADIUS, fireballMesh, Rockets, rocketWarmMeshes, type RocketSurface, type RocketWalker, type RocketWorld } from './mech/Rockets.ts';
 import { colorsForBeacon, makeBeacon, makeBox, makeCash, makeCoinInstances } from './vehicleLayer/missionVisuals.ts';
 import { bindCityHaze, cityHaze, hazeObject } from './cityHaze.ts';
 import { darkDecal } from '@/world3d/map/darkDecal';
@@ -2477,9 +2479,18 @@ export function vehicleLayer(
   /** the portal's edge glow spreads this far out (share of its radius) */
   const RIM_SPAN = 1.5;
   let dragonDownAt = -Infinity;
-  /** on the wing (fireballs, not bites and breath), and when the held button spits the next three */
+  /** on the wing (fireballs, not bites and breath), and when the next three may go */
   let dragonAir = false;
   let dragonVolleyAt = -Infinity;
+  /** since when LMB, held on the wing, has been growing the three at the mouths (−∞: it is not), and how far through their throb they are */
+  let dragonChargeAt = -Infinity;
+  let dragonChargeThrob = 0;
+  /** the three being grown, drawn at the mouths (let go, the rockets fly their own) */
+  const dragonChargeBalls: THREE.Group[] = [];
+  /** how far a grown volley's warhead grew (0…1); a plain one is not in here */
+  const dragonCharges = new WeakMap<ShouldersPart, number>();
+  /** the pillars of fire standing where grown fireballs burst */
+  let firePillars: { position: Position; altitude: number; born: number; height: number; width: number; tickAt: number }[] = [];
   let dragonRoared = false;
   /** the fire spiral: when it began, when the next fireballs go, how many rounds so far */
   let dragonSpiralAt = -Infinity;
@@ -2560,8 +2571,60 @@ export function vehicleLayer(
     shotHandler('bite');
   }
 
-  /** Three fireballs at once, one from each mouth: the middle one at the sight, the outer two off to either side. */
-  function dragonVolley(model: DragonModel, rig: SpiderRig, now: number, here: Position, heading: number, carAlt: number) {
+  /** Grown fireballs let go with no sight on the ground dive this steeply (the sine of the slant below level). */
+  const DRAGON_CHARGE_DIVE = 0.34;
+  /** How many times a plain fireball's size one grown this far is (0…1). */
+  const dragonGrown = (charge: number) => 1 + (DRAGON_CHARGE_SIZE - 1) * charge;
+
+  function dragonChargeEnd() {
+    dragonChargeAt = -Infinity;
+    for (const ball of dragonChargeBalls) ball.visible = false;
+  }
+
+  /** Where a fireball grown this far sits at a mouth: out in front of the jaws by its own radius. */
+  function dragonBallAt(rig: SpiderRig, head: DragonModel['heads'][number], heading: number, radius: number): Enu {
+    const mouth = rig.partEnu(head.mouth, heading), facing = rig.partEnu(head.mouth, heading, 0, true);
+    return { e: mouth.e + facing.e * radius, n: mouth.n + facing.n * radius, u: mouth.u + facing.u * radius };
+  }
+
+  /**
+   * LMB held on the wing: a fireball at each mouth, swelling as it is held and throbbing, harder and
+   * quicker the bigger it has grown; fire streams out of the throat into it.
+   */
+  function dragonGather(model: DragonModel, rig: SpiderRig, dt: number, now: number, here: Position, heading: number, carAlt: number, charge: number) {
+    const sin = Math.sin(heading), cos = Math.cos(heading);
+    dragonChargeThrob += dt * (9 + 13 * charge);
+    // out of nothing in a moment, not popped in whole
+    const swell = Math.min(1, 0.25 + (now - dragonChargeAt) / 160);
+    fx.altitude = carAlt;
+    for (const [index, head] of model.heads.entries()) {
+      let ball = dragonChargeBalls[index];
+      if (!ball) { ball = dragonChargeBalls[index] = fireballMesh(); scene.add(ball); }
+      const throb = 1 + (0.04 + 0.07 * charge) * Math.sin(dragonChargeThrob + index * 2.1);
+      const scale = DRAGON_FIREBALL_SCALE * dragonGrown(charge) * swell * throb;
+      const radius = FIREBALL_RADIUS * scale;
+      const at = dragonBallAt(rig, head, heading, radius);
+      ball.visible = true;
+      ball.scale.setScalar(scale);
+      // the glow breathes out of step with the core
+      ball.children[1].scale.setScalar(0.73 * (1 + (0.08 + 0.14 * charge) * Math.sin(dragonChargeThrob * 1.6 + index)));
+      ball.position.set(at.n * sin - at.e * cos, at.u, at.n * cos + at.e * sin);
+      fx.flameJet(here, rig.partEnu(head.mouth, heading), at, now, dt, 70, 0.3, radius * 0.3);
+    }
+  }
+
+  /**
+   * Three fireballs at once, one from each mouth: the middle one at the sight, the outer two off to either side.
+   * `charge` (0…1): how far they were grown first: that much bigger, the blow harder, the blast wider, the reach longer.
+   */
+  function dragonVolley(model: DragonModel, rig: SpiderRig, now: number, here: Position, heading: number, carAlt: number, charge = 0) {
+    const grown = dragonGrown(charge);
+    let warhead = DRAGON_FIREBALL;
+    if (charge > 0.1) {
+      warhead = { ...DRAGON_FIREBALL, damage: Math.round(DRAGON_FIREBALL.damage * (1 + (DRAGON_CHARGE_DAMAGE - 1) * charge)),
+        blast: DRAGON_FIREBALL.blast * (1 + (DRAGON_CHARGE_BLAST - 1) * charge) };
+      dragonCharges.set(warhead, charge);
+    }
     const middle = rig.partEnu(model.heads[1].mouth, heading);
     let aimDir = rig.partEnu(model.heads[1].mouth, heading, 0, true);
     if (aim) {
@@ -2570,18 +2633,49 @@ export function vehicleLayer(
       const length = Math.hypot(e, n, u);
       if (length > 1) aimDir = { e: e / length, n: n / length, u: u / length };
     }
+    // grown ones are for the ground: with no sight on it (none at all, or out on the open sky) they go
+    // down ahead at a slant, not off level into the distance to die out
+    if (charge > 0.1 && (!aim || aim.air && !aim.aircraftId) && aimDir.u > -DRAGON_CHARGE_DIVE) {
+      const flat = Math.hypot(aimDir.e, aimDir.n) || 1, level = Math.sqrt(1 - DRAGON_CHARGE_DIVE * DRAGON_CHARGE_DIVE);
+      aimDir = { e: aimDir.e / flat * level, n: aimDir.n / flat * level, u: -DRAGON_CHARGE_DIVE };
+    }
     for (const head of model.heads) {
-      const mouth = rig.partEnu(head.mouth, heading);
+      // from where it was grown: out in front of the jaws
+      const mouth = dragonBallAt(rig, head, heading, FIREBALL_RADIUS * DRAGON_FIREBALL_SCALE * grown);
       // the outer heads: the same line turned out to their own side (+side is the dragon's left)
       const turn = -head.side * DRAGON_FIREBALL_SPREAD;
       const c = Math.cos(turn), s = Math.sin(turn);
       const dir = { e: aimDir.e * c + aimDir.n * s, n: -aimDir.e * s + aimDir.n * c, u: aimDir.u };
-      rockets.launchFireball(offsetPosition(here, mouth.e, mouth.n), carAlt + mouth.u, dir, now, DRAGON_FIREBALL,
-        { scale: DRAGON_FIREBALL_SCALE, range: DRAGON_FIREBALL_RANGE, speed: DRAGON_FIREBALL_SPEED });
+      rockets.launchFireball(offsetPosition(here, mouth.e, mouth.n), carAlt + mouth.u, dir, now, warhead,
+        // (its own speed on top of theirs: at full flight they hung just ahead of it and burst right under it)
+        { scale: DRAGON_FIREBALL_SCALE * grown, range: DRAGON_FIREBALL_RANGE * (1 + (DRAGON_CHARGE_RANGE - 1) * charge),
+          speed: DRAGON_FIREBALL_SPEED + Math.max(0, vehicle.speed ?? 0) });
       fx.altitude = carAlt;
-      fx.flameJet(here, mouth, { e: mouth.e + dir.e * 40, n: mouth.n + dir.n * 40, u: mouth.u + dir.u * 40 }, now, 0.08, 120, 1.2, 4);
+      fx.flameJet(here, mouth, { e: mouth.e + dir.e * 40 * grown, n: mouth.n + dir.n * 40 * grown, u: mouth.u + dir.u * 40 * grown }, now, 0.08, 120, 1.2, 4 * grown);
     }
     shotHandler('fireball');
+  }
+
+  /** The pillars of fire where grown fireballs burst: each stands a couple of seconds, sinking back into the ground, and burns what is at its foot. */
+  function updateFirePillars(dt: number, now: number, here: Position, heading: number, carAlt: number) {
+    if (!firePillars.length) return;
+    fx.altitude = carAlt;
+    firePillars = firePillars.filter((pillar) => {
+      const t = (now - pillar.born) / DRAGON_PILLAR_MS;
+      if (t >= 1) return false;
+      // (after the burst's own cloud)
+      if (t < 0) return true;
+      // up in a moment, then down all the while it stands, and narrower with it
+      const stand = Math.min(1, t / 0.06) * (1 - t) ** 1.3;
+      const o = eastNorth(here, pillar.position);
+      const foot: Enu = { e: o.east, n: o.north, u: pillar.altitude - carAlt };
+      fx.firePillar(here, foot, pillar.height * stand, pillar.width * (0.55 + 0.45 * stand), now, dt);
+      if (now >= pillar.tickAt) {
+        pillar.tickAt = now + DRAGON_PILLAR_TICK_MS;
+        dragonStrike({ e: foot.e, n: foot.n, u: foot.u + 1 }, pillar.width * 0.6, DRAGON_PILLAR_DAMAGE, now, here, heading);
+      }
+      return true;
+    });
   }
 
   /** One round of a fire spiral: from each mouth a fireball out along the way that head faces, dipping toward the ground. */
@@ -2639,13 +2733,18 @@ export function vehicleLayer(
       return;
     }
     if (dragonAir) {
-      // on the wing: a press spits three fireballs, a hold keeps spitting
+      // on the wing: a press spits three fireballs; held, they grow at the mouths first and go when it is let go
       model.breathe(false);
-      if (firing && now >= dragonVolleyAt) {
+      const growing = dragonChargeAt > -Infinity && now >= dragonChargeAt;
+      if (growing && firing) dragonGather(model, rig, dt, now, here, heading, carAlt, Math.min(1, (now - dragonChargeAt) / DRAGON_CHARGE_MS));
+      else if (growing) {
+        const charge = Math.min(1, (now - dragonChargeAt) / DRAGON_CHARGE_MS);
+        dragonChargeEnd();
         dragonVolleyAt = now + DRAGON_FIREBALL_MS;
-        dragonVolley(model, rig, now, here, heading, carAlt);
-      }
-    }
+        dragonVolley(model, rig, now, here, heading, carAlt, charge);
+      } else if (!firing) dragonChargeEnd();
+    } else if (dragonChargeAt > -Infinity) dragonChargeEnd();
+    model.gather(dragonAir && firing && dragonChargeAt > -Infinity && now >= dragonChargeAt);
     const rear = model.rearState();
     if (rear) {
       // reared up: a roar, and all three heads burn as they loop
@@ -3499,23 +3598,33 @@ export function vehicleLayer(
     } else {
       // a big one: the fireball, a second burst just after, a ring of dust thrown out low
       // the flat shockwave only on the ground: on a wall the blast throws chips back off it
-      const dragonBall = shoulders === DRAGON_FIREBALL;
+      // a dragon's fireball grown before it was let go: everything about its burst as much bigger
+      const charge = dragonCharges.get(shoulders);
+      const grown = dragonGrown(charge ?? 0);
+      const dragonBall = shoulders === DRAGON_FIREBALL || charge != null;
       const wormBall = shoulders === WORM_FIREBALL;
-      const size = dragonBall ? 16 : wormBall ? 6 : shoulders === FIGHTER_ROCKETS ? 2.8 : on === 'wall' ? 2.2 : 1.6;
+      const size = dragonBall ? 16 * grown : wormBall ? 6 : shoulders === FIGHTER_ROCKETS ? 2.8 : on === 'wall' ? 2.2 : 1.6;
       const blast = showRocketExplosion(point, altitude, on, came, size, now, normal);
       if (dragonBall || wormBall) {
-        map.world.scorchTrees(came.position, came.altitude, point, altitude, dragonBall ? 30 : 11, map.exaggeration);
+        map.world.scorchTrees(came.position, came.altitude, point, altitude, dragonBall ? 30 * grown : 11, map.exaggeration);
         if (on === 'wall') igniteFacade(point, altitude, came.position, now, true, !hostile);
-        if (on === 'ground' && !map.wetAt(point)) map.markFlameScorch(point, altitude, [0, 1, 0], dragonBall ? 26 : 9);
+        if (on === 'ground' && !map.wetAt(point)) map.markFlameScorch(point, altitude, [0, 1, 0], dragonBall ? 26 * grown : 9);
+      }
+      if (charge != null && charge >= DRAGON_PILLAR_FROM) {
+        // a great cloud of it rolling up over the burst, and out of that a pillar of fire from the ground under it
+        fx.explosion(here, { e: blast.e, n: blast.n, u: blast.u + size * 1.6 }, 14 * grown, now + 200, false);
+        const share = (charge - DRAGON_PILLAR_FROM) / (1 - DRAGON_PILLAR_FROM);
+        firePillars.push({ position: [...point] as Position, altitude: map.groundAt(point, altitude) ?? altitude, born: now + 280, tickAt: 0,
+          height: DRAGON_PILLAR_HEIGHT * (0.5 + 0.5 * share), width: DRAGON_PILLAR_WIDTH * (0.6 + 0.4 * share) });
       }
       if (on === 'wall') {
         const back = eastNorth(point, came.position);
         const bl = Math.hypot(back.east, back.north, came.altitude - altitude) || 1;
         fx.impact(here, at, { e: back.east / bl, n: back.north / bl, u: Math.max(0.2, (came.altitude - altitude) / bl) }, now, { scale: 3, material: 'hard' });
       }
-      const spread = dragonBall ? 30 : wormBall ? 9 : 1.5;
-      fx.explosion(here, { e: blast.e + (Math.random() - 0.5) * spread, n: blast.n + (Math.random() - 0.5) * spread, u: blast.u + spread * 0.5 }, dragonBall ? 11 : wormBall ? 4 : size * 0.65, now + 90, false);
-      if (on === 'ground' && !map.wetAt(point)) fx.stomp(here, { e: at.e, n: at.n, u: at.u - 0.3 }, dragonBall ? 22 : wormBall ? 8 : 3.2, now, map.surfaceAt(point));
+      const spread = dragonBall ? 30 * grown : wormBall ? 9 : 1.5;
+      fx.explosion(here, { e: blast.e + (Math.random() - 0.5) * spread, n: blast.n + (Math.random() - 0.5) * spread, u: blast.u + spread * 0.5 }, dragonBall ? 11 * grown : wormBall ? 4 : size * 0.65, now + 90, false);
+      if (on === 'ground' && !map.wetAt(point)) fx.stomp(here, { e: at.e, n: at.n, u: at.u - 0.3 }, dragonBall ? 22 * grown : wormBall ? 8 : 3.2, now, map.surfaceAt(point));
       if (hostile) {
         const playerCenter = carAlt + (mech ? 3 : currentCar.id === FIGHTER_ID ? 1.4 : 0.8);
         const distance = hullDistance(currentCar.id, { e: o.east, n: o.north, u: altitude - carAlt }, heading, pitch(), roll(), mech ?? spider ?? worm ?? undefined);
@@ -3957,6 +4066,7 @@ export function vehicleLayer(
     spider = null;
     lizard = null;
     dragon = null;
+    dragonChargeEnd();
     worm?.dispose();
     worm = null;
     if (wormWarm) { scene.remove(wormWarm.group); wormWarm = null; wormWarmed = false; }
@@ -4080,8 +4190,12 @@ export function vehicleLayer(
     },
     setHoldFire(on) { holdFire = on; },
     setFiring(value) {
-      // the dragon: a click bites, a hold breathes fire
-      if (dragon && value && !firing) { dragonDownAt = performance.now(); dragonVolleyAt = dragonDownAt; }
+      // the dragon: a click bites, a hold breathes fire; on the wing the button down starts its fireballs
+      // growing (as soon as the last three allow), and letting it go sends them
+      if (dragon && value && !firing) {
+        dragonDownAt = performance.now();
+        if (dragonAir) { dragonChargeAt = Math.max(dragonDownAt, dragonVolleyAt); dragonChargeThrob = 0; }
+      }
       if (dragon && !dragonAir && !dragon.rearState() && !value && firing && performance.now() - dragonDownAt < DRAGON_HOLD_MS) dragonBite(vehicle.heading);
       firing = value;
       if (!value) dinoTapUntil = -Infinity;
@@ -4889,6 +5003,7 @@ export function vehicleLayer(
             }
           },
         }, fx);
+        updateFirePillars(dt, now, here, heading, carAlt);
       }
       playerFlame = 0;
       if (saucer) updatePlayerSaucer(dt, now, here, carAlt, heading);
@@ -4945,6 +5060,7 @@ export function vehicleLayer(
         car.position.copy(offset);
         // far off: the simplified stand-in (the camera is about where our car is)
         carDetail(remote.body, Math.hypot(offset.x, offset.y, offset.z));
+        if (car.visible) rollWheels(remote.body, spec.speed ?? 0, spec.heading, dt);
         {
           const ground = (map.groundAt(spec.position) ?? spec.altitude) - height();
           if (SILHOUETTE_SIZE[spec.car.id] != null) remote.shadow.visible = false;
@@ -5081,6 +5197,7 @@ export function vehicleLayer(
           continue;
         }
         carDetail(target.root, Math.hypot(offset.x, offset.y, offset.z));
+        if (!target.destroyed && !target.parked) rollWheels(target.root, target.speed ?? 0, target.heading, dt);
         // Wrecks, carried cars and burrowed worms don't draw the ground shadow.
         if (target.destroyed || held || target.city?.worm?.under || SILHOUETTE_SIZE[target.car.id] != null) target.shadow.visible = false;
         else layShadow(target.shadow, offset.x, offset.y, offset.z, heading - target.heading, 0);
@@ -5426,6 +5543,7 @@ export function vehicleLayer(
         updateFighterJets(root.children[0], fighterThrust);
       }
       if (currentCar.id === TIME_MACHINE_ID) updateTimeMachineJets(root.children[0], hoverThrust);
+      if (hasTyres) rollWheels(root, vehicle.speed ?? 0, vehicle.heading, dt, vehicle.steer ?? 0);
       root.rotation.order = 'XYZ';
       // Engine vibration belongs to the drawn chassis, not its wheel supports or
       // camera altitude. Mostly heave, with only a very small angular tremor.
@@ -5487,6 +5605,7 @@ export function vehicleLayer(
       tracerGeometry.dispose();
       tracerMaterial.dispose();
       rockets.dispose();
+      firePillars = [];
       enemyRockets.dispose();
       cityRockets.dispose();
       fx.dispose();

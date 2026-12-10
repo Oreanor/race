@@ -2,6 +2,8 @@ import { mercatorX, mercatorY, tileCorner, tileSpan, tileAt, type LngLat, type T
 
 export type PlannedTile = { tile: TileId; key: string; distance: number };
 export const STARTUP_TILE_RADIUS = 1000;
+/** the most tiles a covered rectangle may reach each way from its focus (z14: ~30 km) */
+export const COVER_REACH = 16;
 
 /** Distance in true meters from a mercator point to a tile square (0 inside). */
 export function distanceToTile(mx: number, my: number, tile: TileId, metersScale: number) {
@@ -40,13 +42,16 @@ export function tilesAround(center: LngLat, radius: number, z: number): PlannedT
  * (a circular radius drops the corners of a wide view).
  */
 export function tilesCovering(west: number, south: number, east: number, north: number, z: number, focus: LngLat): PlannedTile[] {
-  if (!(east > west) || !(north > south)) return tilesAround(focus, 0, z);
+  if (!(east > west) || !(north > south) || ![west, south, east, north].every(Number.isFinite)) return tilesAround(focus, 0, z);
   const a = tileAt(west, south, z);
   const b = tileAt(east, north, z);
-  const x0 = Math.min(a.x, b.x);
-  const x1 = Math.max(a.x, b.x);
-  const y0 = Math.min(a.y, b.y);
-  const y1 = Math.max(a.y, b.y);
+  // Never more than COVER_REACH tiles each way from the focus: a rectangle from a view that
+  // takes in the horizon is thousands of km wide, and listing its tiles hung the browser.
+  const home = tileAt(focus[0], focus[1], z);
+  const x0 = Math.max(Math.min(a.x, b.x), home.x - COVER_REACH);
+  const x1 = Math.min(Math.max(a.x, b.x), home.x + COVER_REACH);
+  const y0 = Math.max(Math.min(a.y, b.y), home.y - COVER_REACH);
+  const y1 = Math.min(Math.max(a.y, b.y), home.y + COVER_REACH);
   const mx = mercatorX(focus[0]);
   const my = mercatorY(focus[1]);
   const metersScale = Math.cos(focus[1] * Math.PI / 180);

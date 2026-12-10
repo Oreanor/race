@@ -1,6 +1,6 @@
 import type { Position } from './VehicleController.ts';
 
-export type Pose = { position: Position; heading: number; throttle: number; slip?: number; speed?: number; staging?: number; launching?: number; boost?: number; jetUp?: number; strafe?: number };
+export type Pose = { position: Position; heading: number; throttle: number; slip?: number; speed?: number; staging?: number; launching?: number; boost?: number; jetUp?: number; strafe?: number; steer?: number };
 
 // Rendering stays one physics step behind, so it never predicts through a wall.
 export class VehiclePose {
@@ -17,6 +17,8 @@ export class VehiclePose {
   jetUp = 0;
   /** the mech's sideways slide on its jets (m/s, + right) */
   strafe = 0;
+  /** the driver's hand on the wheel: −1 left … 1 right */
+  steer = 0;
   private previous: Position = [0, 0];
   private previousHeading = 0;
 
@@ -45,5 +47,6 @@ export class VehiclePose {
     this.boost = vehicle.boost ?? 0;
     this.jetUp = vehicle.jetUp ?? 0;
     this.strafe = vehicle.strafe ?? 0;
+    this.steer = vehicle.steer ?? 0;
   }
 }

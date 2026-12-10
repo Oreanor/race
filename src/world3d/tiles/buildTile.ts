@@ -524,6 +524,40 @@ function recipeFacts(key: string, assembly: { height: number; base: number } | u
   return { id: 0, key, height, base };
 }
 
+/**
+ * Added to a building's style roll (aStyle.y, otherwise 0…1) when it stands on an airfield: the
+ * facade shader, the door steps and the window hits then take it as futuristic, whatever the skin.
+ */
+export const AIRPORT_STYLE = 2;
+export const isAirportStyle = (roofRoll: number) => roofRoll >= AIRPORT_STYLE;
+
+/** The airfields' outlines (aeroway `aerodrome`), in building-layer pixels. */
+function airfieldRings(vt: VectorTile, extent: number): { x: number; y: number }[][][] {
+  const layer = vt.layers.aeroway;
+  if (!layer) return [];
+  const scale = extent / layer.extent;
+  const out: { x: number; y: number }[][][] = [];
+  for (let i = 0; i < layer.length; i++) {
+    const feature = layer.feature(i);
+    if (feature.type !== 3 || feature.properties.class !== 'aerodrome') continue;
+    for (const polygon of classifyRings(feature.loadGeometry())) out.push(polygon.map(ring => ring.map(p => ({ x: p.x * scale, y: p.y * scale }))));
+  }
+  return out;
+}
+
+/** Inside one of the polygons (outer ring in, holes out). */
+function insideAny(x: number, y: number, polygons: { x: number; y: number }[][][]) {
+  const inRing = (ring: { x: number; y: number }[]) => {
+    let hit = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[i], b = ring[j];
+      if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) hit = !hit;
+    }
+    return hit;
+  };
+  return polygons.some(([outer, ...holes]) => outer && inRing(outer) && !holes.some(inRing));
+}
+
 export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: TileId, options: BuildOptions): TileData {
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const span = tileSpan(tile.z);
@@ -651,15 +685,22 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       if (assembly) styleKeys.set(part.id, assembly.key);
     }
     const styles = new Map<string, [number, number, number]>();
+    const fields = airfieldRings(vt, extent);
+    const airport = new Set<string>();
     for (const part of styleParts) {
       const key = styleKeys.get(part.id)!;
+      if (fields.length && insideAny(part.cx, part.cy, fields)) airport.add(key);
       const prior = styles.get(key);
       const styleHeight = options.buildingAssemblies?.get(part.id)?.height ?? part.height;
       if (prior) { prior[2] = Math.max(prior[2], styleHeight); continue; }
       // The canonical key also works when the neighbouring tile sees only the cut half.
       styles.set(key, [hashSeed(`district:${key}`) >>> 0, hashSeed(`roof:${key}`) >>> 0, styleHeight]);
     }
-    for (const style of styles.values()) { style[0] /= 4294967296; style[1] /= 4294967296; }
+    for (const [key, style] of styles) {
+      style[0] /= 4294967296; style[1] /= 4294967296;
+      // an airport's buildings are futuristic under every skin (see AIRPORT_STYLE)
+      if (airport.has(key)) style[1] += AIRPORT_STYLE;
+    }
     const crowded = new Set<string>();
     const buried = new Set<string>();
     {
@@ -1136,15 +1177,25 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       }
       return [...near];
     };
-    /** How far (m) footprint b is from the segment p–q: 0 where they touch or cross. */
-    const footprintToSegment = (b: number, px: number, pz: number, qx: number, qz: number) => {
+    /**
+     * How far (m) footprint b is from the segment p–q: 0 where they touch or cross. Exact up to
+     * `limit` (m) only: an edge whose box lies further than that from the segment's is not
+     * measured (the callers only ask "nearer than limit?"). Measuring every edge of every
+     * building nearby for each window column was a sixth of a tile's whole build.
+     */
+    const footprintToSegment = (b: number, px: number, pz: number, qx: number, qz: number, limit: number) => {
       if (insideFp(b, px, pz) || insideFp(b, qx, qz)) return 0;
       let best = Infinity;
+      const reach = limit / metersScale;
+      const sx0 = Math.min(px, qx) - reach, sx1 = Math.max(px, qx) + reach;
+      const sz0 = Math.min(pz, qz) - reach, sz1 = Math.max(pz, qz) + reach;
       const r1 = b + 1 < fpCount ? fpBuildings[b + 1] : fpRings.length;
       for (let r = fpBuildings[b]; r < r1; r++) {
         const p0 = fpRings[r], p1 = r + 1 < fpRings.length ? fpRings[r + 1] : fpCoords.length / 2;
         for (let i = p0, j = p1 - 1; i < p1; j = i++) {
-          best = Math.min(best, segmentDistance(fpCoords[j * 2], fpCoords[j * 2 + 1], fpCoords[i * 2], fpCoords[i * 2 + 1], px, pz, qx, qz));
+          const jx = fpCoords[j * 2], jz = fpCoords[j * 2 + 1], ix = fpCoords[i * 2], iz = fpCoords[i * 2 + 1];
+          if ((jx < sx0 && ix < sx0) || (jx > sx1 && ix > sx1) || (jz < sz0 && iz < sz0) || (jz > sz1 && iz > sz1)) continue;
+          best = Math.min(best, segmentDistance(jx, jz, ix, iz, px, pz, qx, qz));
           if (best === 0) return 0;
         }
       }
@@ -1218,8 +1269,9 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
             const z0 = Math.min(pz, qz, pz + oz, qz + oz) - pad, z1 = Math.max(pz, qz, pz + oz, qz + oz) + pad;
             for (const b of near) {
               if (fpBounds[b * 4] > x1 || fpBounds[b * 4 + 2] < x0 || fpBounds[b * 4 + 1] > z1 || fpBounds[b * 4 + 3] < z0) continue;
-              if (footprintToSegment(b, px, pz, qx, qz) > Math.max(0.05, fpTrim[b * 2 + 1]) + 0.03
-                && footprintToSegment(b, px + ox, pz + oz, qx + ox, qz + oz) > 0.125) continue;
+              const eaves = Math.max(0.05, fpTrim[b * 2 + 1]) + 0.03;
+              if (footprintToSegment(b, px, pz, qx, qz, eaves) > eaves
+                && footprintToSegment(b, px + ox, pz + oz, qx + ox, qz + oz, 0.125) > 0.125) continue;
               floor = Math.max(floor, roofOver(b, px, pz, qx, qz) - face.crest);
             }
           }

@@ -1,4 +1,4 @@
-import { HUMP_STEPS, ROWS_FROM_FOOT, type ChunkData } from '../tiles/buildTile.ts';
+import { HUMP_STEPS, ROWS_FROM_FOOT, isAirportStyle, type ChunkData } from '../tiles/buildTile.ts';
 import type { SkinId } from '../buildings/skins.ts';
 
 type FacadeChunk = Pick<ChunkData, 'positions' | 'normals' | 'facade' | 'ground' | 'win' | 'winSize' | 'windowStart' | 'colors' | 'style'>;
@@ -71,7 +71,8 @@ export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude
     const cellWidth = win[w + 2], cellHeight = win[w + 3];
     const horizontal = Math.abs(fract(u) - 0.5) * cellWidth, vertical = (fract(v) - 0.5) * cellHeight;
     let halfWidth = winSize[w] * 0.46, halfHeight = winSize[w + 1] * 0.46, offsetY = 0;
-    const style = skin === 'mixed' ? mixedSkin(chunk, a) : skin;
+    // an airport's buildings are futuristic under every skin (as the facade shader)
+    const style = isAirportStyle(chunk.style[a + 1]) ? 'futuristic' : skin === 'mixed' ? mixedSkin(chunk, a) : skin;
     if (style === 'original') {
       const arch = seeded(colors, a, 31.3), rhythmRoll = seeded(colors, a, 17.9), kind = seeded(colors, a, 23.3);
       let rhythm = win[w] < 3 ? 0 : arch < 0.3 ? 1 + Math.floor(rhythmRoll * 2.999)

@@ -129,7 +129,8 @@ function aircraftExhaust() {
 
 export const FIREBALL_RADIUS = 0.48;
 
-function fireballMesh() {
+/** A fireball's own shape, one unit of scale: a hot core in a glow (children 0 and 1). */
+export function fireballMesh() {
   const group = new THREE.Group();
   const sphere = new THREE.SphereGeometry(1, 14, 10);
   const core = new THREE.Mesh(sphere, new THREE.MeshBasicMaterial({ color: new THREE.Color(3.0, 1.14, 0.17) }));
@@ -369,9 +370,10 @@ export class Rockets {
       fx.altitude = carAlt;
       if ((r.radius ?? 0) > 2) {
         // a dragon's fireball: a trail of flame as thick as it is
-        const back = r.radius! * 0.9;
+        // (no longer than a hundred metres: a grown one's would hang in the air for seconds and fill the particle pool)
+        const back = Math.min(r.radius! * 4.5, 100);
         const center: Enu = { e: o.east, n: o.north, u: r.altitude - carAlt };
-        fx.flameJet(here, center, { e: center.e - dir.e * back * 5, n: center.n - dir.n * back * 5, u: center.u - dir.u * back * 5 },
+        fx.flameJet(here, center, { e: center.e - dir.e * back, n: center.n - dir.n * back, u: center.u - dir.u * back },
           now, dt, 40, 0.6, r.radius! * 0.55);
       } else if (r.exhaust && age < 1.1) {
         // off the jet: a thick white smoke tail for the first second, left hanging where it lit

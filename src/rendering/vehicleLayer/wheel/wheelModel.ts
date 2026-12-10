@@ -1,0 +1,393 @@
+// A wheel built in code: tyre, rim and a face in one of a few styles. It turns about z, its
+// outer face looks along +z, and it is one tyre radius big — scale it to the car.
+
+import * as THREE from 'three';
+import { metalSheen } from '../../metalSheen.ts';
+import type { Finish, WheelStyle } from './wheelStyle.ts';
+
+const AROUND = 40;
+type Rgb = [number, number, number];
+
+function rgb(hex: string, shade = 1): Rgb {
+  const color = new THREE.Color(hex);
+  return [color.r * shade, color.g * shade, color.b * shade];
+}
+
+// tyres are black, whatever the model was painted with
+const RUBBER = rgb('#171717'), TREAD = rgb('#111111');
+const HOLE: Rgb = [0.004, 0.004, 0.004];
+
+/** Triangles with flat or given normals, a colour per corner. */
+class Part {
+  position: number[] = [];
+  normal: number[] = [];
+  color: number[] = [];
+
+  corner(p: readonly number[], n: readonly number[], c: Rgb) {
+    this.position.push(p[0], p[1], p[2]);
+    this.normal.push(n[0], n[1], n[2]);
+    this.color.push(c[0], c[1], c[2]);
+  }
+
+  /** Counter-clockwise seen from the side it faces. */
+  flat(points: readonly (readonly number[])[], c: Rgb) {
+    const [a, b, d] = [points[0], points[1], points[points.length - 1]];
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+    const n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    const length = Math.hypot(n[0], n[1], n[2]) || 1;
+    n[0] /= length; n[1] /= length; n[2] /= length;
+    for (let k = 1; k + 1 < points.length; k++) for (const p of [points[0], points[k], points[k + 1]]) this.corner(p, n, c);
+  }
+
+  /** Four corners with a normal and a colour each. */
+  quad(points: readonly (readonly number[])[], normals: readonly (readonly number[])[], colors: readonly Rgb[]) {
+    for (const k of [0, 1, 2, 0, 2, 3]) this.corner(points[k], normals[k], colors[k]);
+  }
+
+  /**
+   * A surface of revolution about z from a profile of (radius, z) points. It faces the side
+   * that is on the right when walking the profile with the axis below: up over a tyre from
+   * its inner bead to its outer one faces out.
+   */
+  lathe(profile: readonly { r: number; z: number; c: Rgb; hard?: boolean }[]) {
+    const normals: [number, number][] = [];
+    for (let i = 0; i + 1 < profile.length; i++) {
+      const dr = profile[i + 1].r - profile[i].r, dz = profile[i + 1].z - profile[i].z, length = Math.hypot(dr, dz) || 1;
+      normals.push([dz / length, -dr / length]);
+    }
+    for (let i = 0; i + 1 < profile.length; i++) {
+      const a = profile[i], b = profile[i + 1];
+      if (Math.hypot(b.r - a.r, b.z - a.z) < 1e-6) continue;
+      // rounded where the profile bends gently, creased where it turns sharply or is marked hard
+      const blend = (own: [number, number], other: [number, number] | undefined, hard: boolean | undefined): [number, number] => {
+        if (!other || hard || own[0] * other[0] + own[1] * other[1] < 0.45) return own;
+        const r = own[0] + other[0], z = own[1] + other[1], length = Math.hypot(r, z) || 1;
+        return [r / length, z / length];
+      };
+      const na = blend(normals[i], normals[i - 1], a.hard), nb = blend(normals[i], normals[i + 1], b.hard);
+      for (let s = 0; s < AROUND; s++) {
+        const t0 = s / AROUND * Math.PI * 2, t1 = (s + 1) / AROUND * Math.PI * 2;
+        const c0 = Math.cos(t0), s0 = Math.sin(t0), c1 = Math.cos(t1), s1 = Math.sin(t1);
+        const a0 = [a.r * c0, a.r * s0, a.z], a1 = [a.r * c1, a.r * s1, a.z], b0 = [b.r * c0, b.r * s0, b.z], b1 = [b.r * c1, b.r * s1, b.z];
+        const na0 = [na[0] * c0, na[0] * s0, na[1]], na1 = [na[0] * c1, na[0] * s1, na[1]], nb0 = [nb[0] * c0, nb[0] * s0, nb[1]], nb1 = [nb[0] * c1, nb[0] * s1, nb[1]];
+        if (a.r > 1e-6) { this.corner(a0, na0, a.c); this.corner(a1, na1, a.c); this.corner(b0, nb0, a.c); }
+        if (b.r > 1e-6) { this.corner(b0, nb0, a.c); this.corner(a1, na1, a.c); this.corner(b1, nb1, a.c); }
+      }
+    }
+  }
+
+  /**
+   * A bar lying in the wheel's face from one point to another, tapering, `thick` deep. Its top
+   * is rounded over into its flanks (by its normals: a spoke is cast, not cut from plate), so a
+   * polished one catches the light along its length.
+   */
+  bar(from: readonly [number, number, number], to: readonly [number, number, number], halfFrom: number, halfTo: number, thick: number, c: Rgb, side: Rgb) {
+    const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2], flat = Math.hypot(dx, dy) || 1, length = Math.hypot(dx, dy, dz) || 1;
+    const p = [-dy / flat, dx / flat, 0];
+    // across the bar and along it: the way its top looks
+    const up = [-dz * p[1] / length, dz * p[0] / length, (dx * p[1] - dy * p[0]) / length];
+    const lean = (way: number, by: number) => {
+      const n = [up[0] * by + p[0] * way, up[1] * by + p[1] * way, up[2] * by];
+      const size = Math.hypot(n[0], n[1], n[2]) || 1;
+      return [n[0] / size, n[1] / size, n[2] / size];
+    };
+    const a = [from[0] - p[0] * halfFrom, from[1] - p[1] * halfFrom, from[2]], d = [from[0] + p[0] * halfFrom, from[1] + p[1] * halfFrom, from[2]];
+    const b = [to[0] - p[0] * halfTo, to[1] - p[1] * halfTo, to[2]], e = [to[0] + p[0] * halfTo, to[1] + p[1] * halfTo, to[2]];
+    const back = (point: number[]) => [point[0], point[1], point[2] - thick];
+    const left = lean(-0.8, 1), right = lean(0.8, 1), leftWall = lean(-1, 0), rightWall = lean(1, 0);
+    this.quad([a, b, e, d], [left, left, right, right], [c, c, c, c]);
+    this.quad([a, back(a), back(b), b], [left, leftWall, leftWall, left], [c, side, side, c]);
+    this.quad([d, e, back(e), back(d)], [right, right, rightWall, rightWall], [c, c, side, side]);
+  }
+
+  /** A disc facing +z. */
+  disc(x: number, y: number, z: number, radius: number, c: Rgb, sides = 14, stretch = 1, turn = 0) {
+    const points: number[][] = [];
+    const ct = Math.cos(turn), st = Math.sin(turn);
+    for (let i = 0; i < sides; i++) {
+      const t = i / sides * Math.PI * 2, u = Math.cos(t) * radius * stretch, v = Math.sin(t) * radius;
+      points.push([x + u * ct - v * st, y + u * st + v * ct, z]);
+    }
+    this.flat(points, c);
+  }
+
+  /** A stub standing out of the face: a nut, a cap. */
+  stub(x: number, y: number, z0: number, z1: number, radius: number, sides: number, c: Rgb, side: Rgb) {
+    const top: number[][] = [];
+    for (let i = 0; i < sides; i++) {
+      const t = i / sides * Math.PI * 2;
+      top.push([x + Math.cos(t) * radius, y + Math.sin(t) * radius, z1]);
+    }
+    this.flat(top, c);
+    for (let i = 0; i < sides; i++) {
+      const a = top[i], b = top[(i + 1) % sides];
+      this.flat([a, [a[0], a[1], z0], [b[0], b[1], z0], b], side);
+    }
+  }
+}
+
+/** The wheel's parts by what they are made of: each is a group of the geometry and has its own material. */
+type Parts = { rubber: Part; face: Part; lip: Part; cap: Part; dark: Part };
+const ORDER: (keyof Parts)[] = ['rubber', 'face', 'lip', 'cap', 'dark'];
+
+const polar = (radius: number, angle: number, z: number): [number, number, number] => [Math.cos(angle) * radius, Math.sin(angle) * radius, z];
+
+function tyre(part: Part, style: WheelStyle, width: number) {
+  const half = width / 2, rim = style.rim, wall = 1 - rim;
+  // the outer sidewall, with a band across it if there is one
+  const sidewall = (z: number, bulge: number, band: WheelStyle['band']) => {
+    const points: { r: number; z: number; c: Rgb; hard?: boolean }[] = [];
+    const at = (r: number) => {
+      const t = (r - rim) / (0.955 - rim);
+      return z * (0.92 + 0.08 * Math.sin(Math.PI * Math.min(1, Math.max(0, t)))) + Math.sign(z) * bulge * Math.sin(Math.PI * t);
+    };
+    const stops = [0.955, rim + wall * 0.62, rim + wall * 0.3, rim];
+    if (band) {
+      const from = Math.max(rim + 0.004, Math.min(band.from, band.to)), to = Math.min(0.95, Math.max(band.from, band.to));
+      const paint = rgb(band.color);
+      const all = [...stops.filter(r => r > to + 0.004 || r < from - 0.004), to, from].sort((a, b) => b - a);
+      for (const r of all) {
+        if (r === to) { points.push({ r, z: at(r), c: paint, hard: true }); continue; }
+        if (r === from) { points.push({ r, z: at(r), c: RUBBER, hard: true }); continue; }
+        points.push({ r, z: at(r), c: r < to && r > from ? paint : RUBBER });
+      }
+      // the stretch before the band is rubber: the colour of a segment is its first point's
+    } else for (const r of stops) points.push({ r, z: at(r), c: RUBBER });
+    return points;
+  };
+  const outer = sidewall(half, wall * 0.05, style.band);
+  const inner = sidewall(-half, wall * 0.05, null).reverse();
+  part.lathe([
+    ...inner,
+    { r: 0.99, z: -half * 0.84, c: TREAD },
+    { r: 1, z: -half * 0.6, c: TREAD },
+    { r: 1, z: half * 0.6, c: TREAD },
+    { r: 0.99, z: half * 0.84, c: RUBBER },
+    ...outer,
+  ]);
+}
+
+/** How much of the rim is a broad lip, and the radius the face inside it is left with. */
+const dishOf = (style: WheelStyle) => Math.min(0.5, Math.max(0, style.dish));
+const faceRadius = (style: WheelStyle) => style.rim * (1 - dishOf(style));
+
+/** The rim's barrel and lip, and a dark plate behind the face so nothing shows through. */
+function barrel(parts: Parts, style: WheelStyle, width: number, face: number) {
+  const half = width / 2, rim = style.rim, color = style.lip ?? style.metal;
+  const metal = rgb(color), deep = rgb(color, 0.38);
+  const broad = dishOf(style) > 0.03, inner = faceRadius(style);
+  parts.lip.lathe([
+    { r: rim + 0.012, z: half * 0.9, c: metal },
+    { r: rim + 0.004, z: half * 0.96, c: metal },
+    { r: rim - 0.022, z: half * 0.93, c: metal, hard: !broad },
+    // a broad lip slopes in to where the face sits, then the barrel goes back from there
+    ...(broad ? [{ r: inner - 0.012, z: Math.min(half * 0.9, face + 0.014), c: metal, hard: true }] : []),
+    { r: inner - 0.04, z: Math.min(half * 0.8, face + 0.02) - (broad ? 0.03 : 0), c: deep },
+    { r: inner - 0.05, z: -half * 0.9, c: deep },
+  ]);
+  const plate = Math.min(face - 0.09, half * 0.2);
+  parts.dark.lathe([
+    { r: rim - 0.045, z: plate, c: HOLE, hard: true },
+    { r: rim * 0.72, z: plate, c: [0.045, 0.047, 0.05], hard: true },
+    { r: rim * 0.3, z: plate + 0.004, c: [0.045, 0.047, 0.05], hard: true },
+    { r: 0, z: plate + 0.004, c: [0.02, 0.02, 0.022] },
+  ]);
+}
+
+function nuts(part: Part, count: number, radius: number, z: number) {
+  const steel = rgb('#d3d6d9'), dark = rgb('#6c7075');
+  for (let i = 0; i < count; i++) {
+    const t = (i + 0.5) / count * Math.PI * 2;
+    part.stub(Math.cos(t) * radius, Math.sin(t) * radius, z - 0.01, z + 0.022, 0.024, 6, steel, dark);
+  }
+}
+
+function face(parts: Parts, style: WheelStyle, width: number) {
+  // the face is as big as the rim's lip leaves it
+  const half = width / 2, rim = faceRadius(style);
+  // the plane of the rim's outer edge, and of the hub
+  const edge = half - style.inset * width, centre = edge + style.cone * width;
+  const metal = rgb(style.metal), shade = rgb(style.metal, 0.55), cap = rgb(style.cap), capSide = rgb(style.cap, 0.6);
+  const hub = Math.min(0.6, style.hub) * rim, count = Math.max(3, Math.round(style.count));
+  // a disc may have no holes at all
+  const holes = Math.max(0, Math.round(style.count));
+  const reach = rim - 0.03, sector = Math.PI / count;
+  barrel(parts, style, width, Math.min(edge, centre));
+
+  const hubDisc = (radius: number) => {
+    parts.face.lathe([
+      { r: radius, z: centre - 0.03, c: shade, hard: true },
+      { r: radius, z: centre + 0.006, c: metal },
+      { r: radius * 0.55, z: centre + 0.012, c: metal, hard: true },
+    ]);
+    parts.cap.lathe([
+      { r: radius * 0.5, z: centre, c: capSide, hard: true },
+      { r: radius * 0.5, z: centre + 0.022, c: cap },
+      { r: radius * 0.3, z: centre + 0.034, c: cap },
+      { r: 0, z: centre + 0.036, c: cap },
+    ]);
+    if (style.lugs) nuts(parts.face, style.lugs, radius * 0.78, centre + 0.006);
+  };
+
+  switch (style.kind) {
+    case 'spokes': {
+      for (let i = 0; i < count; i++) {
+        const t = i / count * Math.PI * 2;
+        const inner = hub * 0.9, broad = reach * Math.sin(sector) * style.spoke * 0.5;
+        // at the hub the spokes may meet, not overlap
+        const halfIn = Math.min(inner * Math.tan(sector) * 0.98, broad * (1 + style.taper * 0.6));
+        parts.face.bar(polar(inner, t, centre), polar(reach, t, edge), halfIn, Math.max(0.008, broad * (1 - style.taper * 0.6)), 0.06, metal, shade);
+      }
+      hubDisc(hub);
+      break;
+    }
+    case 'split': {
+      const thin = reach * Math.sin(sector * style.spoke * 0.3);
+      for (let i = 0; i < count; i++) {
+        const t = i / count * Math.PI * 2;
+        for (const way of [-1, 1]) parts.face.bar(polar(hub * 0.9, t + way * sector * 0.16, centre), polar(reach, t + way * sector * 0.42, edge), thin * 1.2, thin, 0.055, metal, shade);
+      }
+      hubDisc(hub);
+      break;
+    }
+    case 'mesh':
+    case 'wire': {
+      const wire = style.kind === 'wire';
+      const thin = reach * Math.sin(sector * style.spoke * (wire ? 0.22 : 0.3));
+      const lean = sector * (wire ? 2.6 : 1.15);
+      for (let i = 0; i < count; i++) {
+        const t = i / count * Math.PI * 2;
+        for (const way of [-1, 1]) parts.face.bar(polar(hub * 0.95, t, centre - (way < 0 ? 0.012 : 0)), polar(reach, t + way * lean, edge - (way < 0 ? 0.012 : 0)), thin, thin * 0.85, 0.03, metal, shade);
+      }
+      if (wire) {
+        // the long hub of a wire wheel and its knock-off cap
+        parts.face.lathe([{ r: hub, z: centre - 0.05, c: shade, hard: true }, { r: hub, z: centre + 0.02, c: metal, hard: true }, { r: hub * 0.92, z: centre + 0.024, c: metal }]);
+        parts.cap.lathe([{ r: hub * 0.92, z: centre + 0.02, c: capSide, hard: true }, { r: hub * 0.86, z: centre + 0.045, c: cap }, { r: hub * 0.5, z: centre + 0.075, c: cap }, { r: 0, z: centre + 0.082, c: cap }]);
+      } else hubDisc(hub);
+      break;
+    }
+    case 'disc':
+    case 'slots': {
+      parts.face.lathe([
+        { r: reach + 0.005, z: edge - 0.012, c: metal },
+        { r: rim * 0.86, z: edge, c: metal },
+        { r: rim * 0.5, z: (edge + centre) / 2, c: metal },
+        { r: hub, z: centre, c: metal },
+        { r: hub * 0.5, z: centre + 0.004, c: metal },
+      ]);
+      // the holes lie on the cone of the disc: lifted clear of it at their far edge
+      const at = rim * 0.69, mid = (edge + centre) / 2, slope = Math.abs(mid - edge) / (rim * 0.36);
+      // how big the holes are goes by the same setting as how broad spokes are
+      const round = Math.min(rim * (0.05 + 0.14 * style.spoke), at * Math.sin(sector) * 0.72, rim * 0.17), slot = rim * (0.045 + 0.08 * style.spoke);
+      const z = edge + (mid - edge) * (rim * 0.86 - at) / (rim * 0.36) + 0.004 + slope * (style.kind === 'disc' ? round : slot);
+      for (let i = 0; i < holes; i++) {
+        const t = i / count * Math.PI * 2;
+        if (style.kind === 'disc') parts.dark.disc(Math.cos(t) * at, Math.sin(t) * at, z, round, HOLE);
+        else parts.dark.disc(Math.cos(t) * at, Math.sin(t) * at, z, slot, HOLE, 14, Math.min(2.6, at * Math.sin(sector) * 0.8 / slot), t + Math.PI / 2);
+      }
+      parts.cap.lathe([
+        { r: hub * 0.55, z: centre, c: capSide, hard: true },
+        { r: hub * 0.55, z: centre + 0.024, c: cap },
+        { r: hub * 0.32, z: centre + 0.038, c: cap },
+        { r: 0, z: centre + 0.04, c: cap },
+      ]);
+      if (style.lugs) nuts(parts.face, style.lugs, hub * 0.82, centre + 0.004);
+      break;
+    }
+    case 'cap': {
+      // a hubcap over a steel wheel: a small one leaves the wheel showing round it
+      const cover = Math.min(0.97, Math.max(0.3, style.hub)), radius = reach * cover, full = cover >= 0.88;
+      const seat = edge - (full ? 0.006 : 0.03);
+      if (!full) {
+        parts.face.lathe([
+          { r: reach + 0.008, z: edge - 0.015, c: metal },
+          { r: rim * 0.92, z: edge + 0.008, c: metal },
+          { r: (rim * 0.92 + radius) / 2, z: (edge + seat) / 2 - 0.006, c: shade },
+          { r: radius * 0.94, z: seat, c: metal },
+        ]);
+      }
+      const dome = Math.max(0.015, 0.06 + style.cone * width);
+      parts.cap.lathe([
+        { r: radius + (full ? 0.025 : 0.004), z: seat - 0.012, c: capSide, hard: true },
+        { r: radius, z: seat + 0.014, c: cap },
+        { r: radius * 0.86, z: seat + 0.014 + dome * 0.42, c: cap },
+        { r: radius * 0.56, z: seat + 0.014 + dome * 0.86, c: cap },
+        { r: radius * 0.24, z: seat + 0.014 + dome, c: cap },
+        { r: 0, z: seat + 0.014 + dome, c: cap },
+      ]);
+      break;
+    }
+    case 'truck': {
+      const depth = Math.max(0.1, width * 0.3);
+      parts.face.lathe([
+        { r: reach + 0.005, z: edge, c: metal },
+        { r: rim * 0.88, z: edge - depth * 0.85, c: shade },
+        { r: rim * 0.52, z: edge - depth, c: shade, hard: true },
+        { r: rim * 0.5, z: centre - 0.01, c: metal, hard: true },
+        { r: rim * 0.3, z: centre, c: metal, hard: true },
+        { r: rim * 0.27, z: centre + 0.008, c: metal },
+      ]);
+      parts.cap.lathe([
+        { r: rim * 0.27, z: centre, c: capSide, hard: true },
+        { r: rim * 0.24, z: centre + 0.05, c: cap },
+        { r: 0, z: centre + 0.055, c: cap },
+      ]);
+      for (let i = 0; i < holes; i++) {
+        const t = i / count * Math.PI * 2;
+        parts.dark.disc(Math.cos(t) * rim * 0.7, Math.sin(t) * rim * 0.7, edge - depth * 0.93 + 0.004, rim * (0.045 + 0.06 * style.spoke), HOLE, 12, 1.5, t + Math.PI / 2);
+      }
+      if (style.lugs) nuts(parts.face, style.lugs, rim * 0.4, centre - 0.004);
+      break;
+    }
+  }
+}
+
+/**
+ * A unit wheel's geometry, a group for each of its materials (see wheelMaterials): rubber, the
+ * disc, the rim's lip, the cap, and what is dark behind them. `width` is in tyre radii.
+ */
+export function wheelGeometry(style: WheelStyle, width: number) {
+  const parts: Parts = { rubber: new Part(), face: new Part(), lip: new Part(), cap: new Part(), dark: new Part() };
+  tyre(parts.rubber, style, width);
+  face(parts, style, width);
+  const geometry = new THREE.BufferGeometry();
+  const all = ORDER.map(name => parts[name]);
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(all.flatMap(part => part.position), 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(all.flatMap(part => part.normal), 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(all.flatMap(part => part.color), 3));
+  let start = 0;
+  all.forEach((part, group) => {
+    const count = part.position.length / 3;
+    if (count) geometry.addGroup(start, count, group);
+    start += count;
+  });
+  return geometry;
+}
+
+/** How each finish takes the light: how much of it is a reflection, how much of its own colour is left, how tight its glints. */
+const looks: Record<Finish, { sheen: number; mirror: number; shininess: number; specular: string }> = {
+  chrome: { sheen: 1, mirror: 1, shininess: 180, specular: '#ffffff' },
+  polished: { sheen: 0.62, mirror: 0.72, shininess: 96, specular: '#dfe3e8' },
+  satin: { sheen: 0.26, mirror: 0.3, shininess: 34, specular: '#8d9299' },
+  paint: { sheen: 0.13, mirror: 0, shininess: 62, specular: '#d8dde8' },
+  matte: { sheen: 0, mirror: 0, shininess: 8, specular: '#1c1c1c' },
+};
+
+function finished(finish: Finish) {
+  const look = looks[finish];
+  return metalSheen(new THREE.MeshPhongMaterial({ vertexColors: true, shininess: look.shininess, specular: new THREE.Color(look.specular) }), look.sheen, look.mirror);
+}
+
+/** What tells two styles' materials apart: the same key, the same materials. */
+export const wheelFinishKey = (style: WheelStyle) => `${style.finish}|${style.lip ? style.lipFinish : style.finish}|${style.capFinish}`;
+
+/** The materials of a wheel's groups, in the geometry's order. */
+export function wheelMaterials(style: WheelStyle): THREE.Material[] {
+  return [
+    new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 12, specular: new THREE.Color('#242424') }),
+    finished(style.finish),
+    finished(style.lip ? style.lipFinish : style.finish),
+    finished(style.capFinish),
+    new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 4, specular: new THREE.Color('#0a0a0a') }),
+  ];
+}

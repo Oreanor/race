@@ -752,6 +752,38 @@ export class WorldParticles {
   }
 
   /**
+   * A pillar of fire standing on `at`, a frame's worth of it (call every frame while it stands): flames
+   * born across its foot tear straight up to `height` m, thinning as they go; fire rolls out round the
+   * foot, black smoke comes off the top.
+   */
+  firePillar(here: Position, at: Enu, height: number, width: number, now: number, dt: number) {
+    if (height < 1 || width <= 0) return;
+    // (few and big: a pillar is as wide as a block, and three stand at once)
+    const flames = Math.min(6, Math.max(1, Math.round(dt * 90)));
+    for (let i = 0; i < flames; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * width * 0.32;
+      const life = rand(800, 1250);
+      this.add(here, { e: at.e + Math.cos(a) * r, n: at.n + Math.sin(a) * r, u: at.u + rand(0, 0.08) * height }, {
+        kind: 'fire', ballistic: true, ve: rand(-0.05, 0.05) * width, vn: rand(-0.05, 0.05) * width, vu: height * rand(0.7, 1.05) * 1000 / life,
+        life, size0: rand(0.75, 1.05) * width, size1: rand(0.3, 0.5) * width, drag: 0, gravity: 0, stretch: 0,
+      }, now - Math.random() * dt * 1000);
+    }
+    if (Math.random() < dt * 10) {
+      const a = Math.random() * Math.PI * 2, out = rand(0.5, 1.1) * width;
+      this.add(here, { e: at.e + Math.cos(a) * width * 0.2, n: at.n + Math.sin(a) * width * 0.2, u: at.u + 0.05 * width }, {
+        kind: 'fire', ve: Math.cos(a) * out, vn: Math.sin(a) * out, vu: rand(0.1, 0.4) * width,
+        life: rand(500, 800), size0: rand(0.45, 0.65) * width, size1: rand(0.9, 1.3) * width, drag: 2.5, gravity: -1.2, stretch: 0,
+      }, now);
+    }
+    if (Math.random() < dt * 5) {
+      this.add(here, { e: at.e + rand(-0.2, 0.2) * width, n: at.n + rand(-0.2, 0.2) * width, u: at.u + height * rand(0.75, 1) }, {
+        kind: 'smoke', tint: [0.02, 0.018, 0.016], ve: rand(-0.06, 0.06) * width, vn: rand(-0.06, 0.06) * width, vu: rand(0.06, 0.12) * height,
+        life: rand(2400, 3600), size0: rand(0.7, 1.0) * width, size1: rand(1.8, 2.6) * width, drag: 0.5, gravity: -0.4, stretch: 0,
+      }, now);
+    }
+  }
+
+  /**
    * A wreck on fire, one puff of it (call a few dozen times a second): now and
    * then a spark and a column of black smoke (the flames are WreckFire). strength goes 1 → 0 as the fire dies down.
    */

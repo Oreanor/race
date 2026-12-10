@@ -77,7 +77,9 @@ function mixedSkin(c: [number, number, number], style: [number, number, number])
 
 /** The front doors on a stretch of wall under each skin and the step each one gets. */
 export function doorSteps(w: StepWall): Step[] {
-  if (w.cols < 3 || w.cols * w.colW < 6) return [];
+  // an airport's buildings are futuristic under every skin: revolving doors, no steps
+  // (buildTile AIRPORT_STYLE, not imported: buildTile imports this module)
+  if (w.cols < 3 || w.cols * w.colW < 6 || w.style[1] >= 2) return [];
   const c: [number, number, number] = [w.rgb[0] / 255, w.rgb[1] / 255, w.rgb[2] / 255];
   // the shader's vNormal: the stored normal, normalised (the tile's scale is the same in x and z)
   const nl = Math.hypot(w.nx, w.nz) || 1;

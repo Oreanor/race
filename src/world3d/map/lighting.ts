@@ -20,6 +20,8 @@ export type Lighting = {
   sky: THREE.Color;
   /** 0 by day … 1 at night: window and lamp glow */
   night: number;
+  /** 0 … 1: how far into its own day the sun is (the zenith turns blue); see skyHeight */
+  day: number;
   sunPos: SkyPosition;
   moonPos: SkyPosition;
   moonPhase: number;
@@ -44,8 +46,8 @@ const DAWN: Key[] = [
   { h: 0, sun: [0.62, 0.38, 0.4], amb: [0.44, 0.44, 0.6], sky: '#d99fb2' },
   { h: 5, sun: [0.86, 0.64, 0.56], amb: [0.5, 0.54, 0.68], sky: '#e6cdd6' },
   { h: 12, sun: [0.92, 0.8, 0.68], amb: [0.54, 0.57, 0.64], sky: '#d6dbe2' },
-  { h: 30, sun: [0.9, 0.86, 0.76], amb: [0.58, 0.59, 0.61], sky: '#b4cde3' },
-  { h: 90, sun: [0.9, 0.87, 0.78], amb: [0.59, 0.6, 0.62], sky: '#adc9e3' },
+  { h: 30, sun: [0.9, 0.86, 0.76], amb: [0.58, 0.59, 0.61], sky: '#a6c8ea' },
+  { h: 90, sun: [0.9, 0.87, 0.78], amb: [0.59, 0.6, 0.62], sky: '#9cc3ec' },
 ];
 const DUSK: Key[] = [
   { h: -18, sun: [0, 0, 0], amb: [0.1, 0.11, 0.2], sky: '#141629' },
@@ -55,9 +57,24 @@ const DUSK: Key[] = [
   { h: 3, sun: [0.95, 0.48, 0.34], amb: [0.56, 0.41, 0.48], sky: '#ea8d8e' },
   { h: 8, sun: [0.95, 0.64, 0.48], amb: [0.58, 0.51, 0.54], sky: '#efb6ad' },
   { h: 16, sun: [0.92, 0.78, 0.6], amb: [0.56, 0.56, 0.58], sky: '#dcd8d2' },
-  { h: 30, sun: [0.9, 0.86, 0.76], amb: [0.58, 0.59, 0.61], sky: '#b4cde3' },
-  { h: 90, sun: [0.9, 0.87, 0.78], amb: [0.59, 0.6, 0.62], sky: '#adc9e3' },
+  { h: 30, sun: [0.9, 0.86, 0.76], amb: [0.58, 0.59, 0.61], sky: '#a6c8ea' },
+  { h: 90, sun: [0.9, 0.87, 0.78], amb: [0.59, 0.6, 0.62], sky: '#9cc3ec' },
 ];
+
+/**
+ * The colour keys are for a summer day. In winter (and far north) the sun stays low all day:
+ * read as it is, noon would wear the dusk's rose haze from morning to night. The sun's height
+ * is read against the day's own noon instead, so the middle of any day has a clear blue sky;
+ * sunrise and sunset keep their colours (a 0° sun stays 0°). The light's direction stays real.
+ */
+const NOON_AT_LEAST = 40;
+
+function skyHeight(h: number, date: Date, lat: number, lng: number) {
+  if (h <= 0) return h;
+  const noon = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 12) - lng / 15 * 3600000);
+  const noonH = sunPosition(noon, lat, lng).altitude * 180 / Math.PI;
+  return h * Math.min(4, Math.max(1, NOON_AT_LEAST / Math.max(noonH, 1)));
+}
 
 const tmpA = new THREE.Color(), tmpB = new THREE.Color();
 
@@ -84,7 +101,8 @@ export function computeLighting(date: Date, lat: number, lng: number): Lighting 
   const ramp = (m: number) => Math.min(1, Math.max(0, (m + 60) / 120));
   /** 0 morning … 1 afternoon and evening; ½ right at solar noon and midnight */
   const eveningShare = solar < 360 ? 1 - ramp(solar) : solar < 1080 ? ramp(solar - 720) : 1 - ramp(solar - 1440);
-  const dawnS = sample(h, DAWN), duskS = sample(h, DUSK);
+  const hSky = skyHeight(h, date, lat, lng);
+  const dawnS = sample(hSky, DAWN), duskS = sample(hSky, DUSK);
   const mixK = (a: [number, number, number], b: [number, number, number]) => a.map((v, i) => v + (b[i] - v) * eveningShare) as [number, number, number];
   const s = { sun: mixK(dawnS.sun, duskS.sun), amb: mixK(dawnS.amb, duskS.amb), sky: dawnS.sky.clone().lerp(duskS.sky, eveningShare) };
   const sun = new THREE.Color(s.sun[0], s.sun[1], s.sun[2]);
@@ -105,8 +123,9 @@ export function computeLighting(date: Date, lat: number, lng: number): Lighting 
   if (dir.y < 0.05) { dir.y = 0.05; dir.normalize(); } // light never comes from below the ground
   const level = Math.min(1, (ambient.r + ambient.g + ambient.b) / 3 / 0.6); // full day = 1
   // a low sun tints the whole picture: warm late in the day, fresh and cool early
-  const low = Math.max(0, Math.min(1, 1 - h / 20)) * Math.max(0, Math.min(1, (h + 6) / 6));
-  return { dir, sun, ambient, sky, night, sunPos, moonPos, moonPhase: phase, moonFraction: fraction, level, warm: low * eveningShare, cool: low * (1 - eveningShare) };
+  const low = Math.max(0, Math.min(1, 1 - hSky / 20)) * Math.max(0, Math.min(1, (hSky + 6) / 6));
+  const day = THREE.MathUtils.smoothstep(hSky, 2.3, 17);
+  return { dir, sun, ambient, sky, night, day, sunPos, moonPos, moonPhase: phase, moonFraction: fraction, level, warm: low * eveningShare, cool: low * (1 - eveningShare) };
 }
 
 /** Time to show for a mode: the real moment, or a typical one of this day here. */

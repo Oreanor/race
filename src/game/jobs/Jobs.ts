@@ -90,11 +90,15 @@ export class Jobs {
     };
   }
 
-  /** The fire truck takes calls immediately. The mech can choose a fire call or a combat mission. */
+  /**
+   * A fire call is offered as a marker and taken by driving to it, on the truck as on the mech. Taken, it holds us
+   * to a fire-fighting vehicle (Missions.canChangeVehicle): one started by itself locked the garage of a truck
+   * that was only passing through.
+   */
   updateFire() {
     if (!this.game.canFightFires()) return;
     const world = this.fireWorld();
-    updateFireCall(this.fire, world, this.game.isMech());
+    updateFireCall(this.fire, world, true);
     if (this.fire.pickup && !world.onMission && !world.busy
         && metersBetween(world.position, this.fire.pickup) <= MISSION_PICKUP_M) startFireCall(this.fire, world);
   }

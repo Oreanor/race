@@ -4,26 +4,30 @@ import * as THREE from 'three';
  * Polished metal without an environment map: the surface reflects an approximate city around it
  * (dark street below, a skyline, bright sky above, a band of light just over the horizon), tinted
  * by its own colour as metal is, and turning white at grazing angles (Fresnel). `amount` 0…1: how
- * much of its look is that reflection rather than its paint under the lights.
+ * much of its look is that reflection rather than its paint under the lights. `mirror` 0…1: how
+ * much of the paint's own lit colour is taken away altogether, leaving the reflection and the
+ * lamps' glints — 1 is chrome.
  *
  * Works on Phong and Standard materials and chains with any shader patch already on them (armour
  * plates, the city haze, which is mixed in after this). The map camera folds its view into the
  * projection, so the eye is found from the inverse of the scene-to-clip matrix, as for the saucer.
  */
-export function metalSheen<T extends THREE.Material>(material: T, amount: number): T {
+export function metalSheen<T extends THREE.Material>(material: T, amount: number, mirror = 0): T {
   if (amount <= 0) return material;
   const lit = material as unknown as { isMeshPhongMaterial?: boolean; isMeshStandardMaterial?: boolean };
   if (!lit.isMeshPhongMaterial && !lit.isMeshStandardMaterial) return material;
   const existing = material.userData.metalSheen as { value: number } | undefined;
-  if (existing) { existing.value = amount; return material; }
-  const uniform = { value: amount };
+  if (existing) { existing.value = amount; (material.userData.metalMirror as { value: number }).value = mirror; return material; }
+  const uniform = { value: amount }, mirrored = { value: mirror };
   material.userData.metalSheen = uniform;
+  material.userData.metalMirror = mirrored;
   const prior = material.onBeforeCompile;
   const priorKey = material.customProgramCacheKey.bind(material);
   material.onBeforeCompile = function (shader, renderer) {
     prior.call(this, shader, renderer);
     if (shader.vertexShader.includes('vSheenEye')) return;
     shader.uniforms.uSheen = uniform;
+    shader.uniforms.uSheenMirror = mirrored;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vSheenEye;')
       .replace('#include <project_vertex>', /* glsl */ `#include <project_vertex>
@@ -36,6 +40,7 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
       .replace('#include <common>', /* glsl */ `#include <common>
         varying vec3 vSheenEye;
         uniform float uSheen;
+        uniform float uSheenMirror;
         // the city as a polished surface sees it, by the direction of the reflected ray (y up)
         vec3 sheenCity(vec3 r) {
           float azimuth = atan(r.z, r.x);
@@ -55,7 +60,8 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
           float sheenFresnel = pow(1.0 - sheenFacing, 5.0);
           // metal: the reflection takes the paint's colour, going white toward the edges
           vec3 sheenTint = mix(diffuseColor.rgb, vec3(1.0), sheenFresnel * 0.85);
-          outgoingLight = outgoingLight * (1.0 - 0.45 * uSheen) + sheenCity(sheenR) * sheenTint * uSheen;
+          vec3 sheenPaint = (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * uSheenMirror;
+          outgoingLight = (outgoingLight - sheenPaint) * (1.0 - 0.45 * uSheen) + sheenCity(sheenR) * sheenTint * uSheen;
         }
         #include <opaque_fragment>`);
   };

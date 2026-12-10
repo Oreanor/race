@@ -124,8 +124,7 @@ export class SkyBodies {
   update(eye: THREE.Vector3, light: Lighting, pitch: number, fov: number, aspect: number) {
     const { uCamera, uHorizon, uZenith } = this.gradient.material.uniforms;
     uHorizon.value.copy(light.sky).convertSRGBToLinear();
-    const day = THREE.MathUtils.smoothstep(light.sunPos.altitude, 0.04, 0.3);
-    uZenith.value.copy(uHorizon.value).multiplyScalar(0.6).lerp(this.blue, day);
+    uZenith.value.copy(uHorizon.value).multiplyScalar(0.6).lerp(this.blue, light.day);
     const half = Math.tan(THREE.MathUtils.degToRad(fov) / 2);
     const angle = THREE.MathUtils.degToRad(pitch);
     uCamera.value.set(-Math.cos(angle), Math.sin(angle), half * aspect, half);

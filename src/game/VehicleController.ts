@@ -90,7 +90,7 @@ const HANDBRAKE_SCRUB = 0.3;
 const SPIN_SCRUB = 0.3;
 
 export class VehicleController {
-  position: Position; heading: number; speed=0;   distance=0; throttle=0; slip=0;
+  position: Position; heading: number; speed=0;   distance=0; throttle=0; slip=0; steer=0;
   /** Engine revs 0..1 (idle ≈ 0.08, redline = 1). */
   revs = 0.08;
   private launch = 0;
@@ -214,6 +214,7 @@ export class VehicleController {
     if(brake && this.braking) this.speed=(Math.sign(this.speed)*Math.max(0, Math.abs(this.speed)-braking*dt)) || 0;
     else if(brake) this.speed-=(this.speed>0?braking:acceleration)*dt;
     const steerKey=Number(keys.has('KeyD'))-Number(keys.has('KeyA'));
+    this.steer=steerKey;
     // handbrake + steering at speed: the tail comes round — the body spins (up to a full 180°)
     // while the car keeps sliding the way it was going
     const spinning=handbrake && steerKey!==0 && this.speed/scale>SPIN_MIN_SPEED;

@@ -16,6 +16,7 @@ import { buildSpider } from './spiderModel.ts';
 import { SAUCER_HULL_LIFT, SAUCER_PATH } from '../../game/Saucer.ts';
 import { buildUfo } from '../mech/Ufo.ts';
 import { cityHaze } from '../cityHaze.ts';
+import { fitWheels, ownWheelMaterials, scaleWheels, wheeledModel } from './wheel/carWheels.ts';
 
 /** Holds LMB for a water jet instead of bullets. */
 export const WATER_TRUCK_ID = '18';
@@ -202,7 +203,8 @@ function glossy(material: THREE.Material) {
 
 function polish(object: THREE.Object3D) {
   object.traverse((child) => {
-    if (!(child instanceof THREE.Mesh)) return;
+    // built wheels come with their own finishes
+    if (!(child instanceof THREE.Mesh) || child.userData.wheelStyle) return;
     const current = Array.isArray(child.material) ? child.material : [child.material];
     const next = current.map(glossy);
     child.material = Array.isArray(child.material) ? next : next[0];
@@ -245,8 +247,13 @@ function build(car: Car, path: string, beacons: boolean) {
     models.set(path, built);
   }
   if (!built) {
-    built = new GLTFLoader().loadAsync(asset(path)).then((gltf) => {
+    built = new GLTFLoader().loadAsync(asset(path)).then(async (gltf) => {
       const model = gltf.scene;
+      // its generated wheels come off and built ones go on (not the far stand-in: too small to tell)
+      const wheeled = wheeledModel(path);
+      if (wheeled) {
+        try { await fitWheels(model, wheeled); } catch (error) { console.error(`No wheels for ${path}`, error); }
+      }
       const box = new THREE.Box3().setFromObject(model);
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
@@ -260,6 +267,7 @@ function build(car: Car, path: string, beacons: boolean) {
       root.add(group);
       root.rotation.y = car.yaw;
       polish(root);
+      scaleWheels(root, scale);
       if (beacons) addBeacons(root, car, size, scale);
       root.userData.width = Math.min(size.x, size.z) * scale;
       root.userData.height = size.y * scale;
@@ -275,7 +283,7 @@ function ownCopy(source: THREE.Group) {
   const copy = source.clone(true);
   copy.traverse((child) => {
     if (!(child instanceof THREE.Mesh) || child.userData.beacon) return;
-    child.material = Array.isArray(child.material) ? child.material.map((m) => m.clone()) : child.material.clone();
+    if (!ownWheelMaterials(child)) child.material = Array.isArray(child.material) ? child.material.map((m) => m.clone()) : child.material.clone();
     child.userData.shared = true;
   });
   return copy;

@@ -136,12 +136,36 @@ export const DRAGON_SPIRAL_SPLAY = 0.45;
  * fireball of it takes off whoever it hits or bursts by. */
 export const DRAGON_SPIRAL_EVERY_MS = 20000;
 export const DRAGON_SPIRAL_HIT = 300;
-/** In the air LMB spits fireballs, three at a time: how big, how fast, how far, how often held. */
+/**
+ * In the air LMB spits fireballs, three at a time, one from each mouth: how big, how fast, how far, no
+ * sooner than this after the last three, and how far the outer two go off to either side (rad).
+ */
 export const DRAGON_FIREBALL_SCALE = 40;
 export const DRAGON_FIREBALL_SPEED = 260;
 export const DRAGON_FIREBALL_RANGE = 1100;
 export const DRAGON_FIREBALL_MS = 200;
-export const DRAGON_FIREBALL_SPREAD = 0.3;
+export const DRAGON_FIREBALL_SPREAD = 0.15;
+/**
+ * LMB held, the three are not spat but grown at the mouths, throbbing: over this long, up to this many
+ * times the size. Let go, they fly at the sight: full grown, this many times the blow and the blast's
+ * reach, and that much further before they die out.
+ */
+export const DRAGON_CHARGE_MS = 1600;
+export const DRAGON_CHARGE_SIZE = 3;
+export const DRAGON_CHARGE_DAMAGE = 4;
+export const DRAGON_CHARGE_BLAST = 2;
+export const DRAGON_CHARGE_RANGE = 2.5;
+/**
+ * Grown at least this far (0…1), a fireball leaves a pillar of fire where it bursts: it stands this
+ * long, sinking back into the ground, and burns what is at its foot this much every PILLAR_TICK_MS.
+ * Full grown the pillar is this tall and this wide (m).
+ */
+export const DRAGON_PILLAR_FROM = 0.4;
+export const DRAGON_PILLAR_MS = 2200;
+export const DRAGON_PILLAR_TICK_MS = 250;
+export const DRAGON_PILLAR_DAMAGE = 500;
+export const DRAGON_PILLAR_HEIGHT = 380;
+export const DRAGON_PILLAR_WIDTH = 110;
 export const DRAGON_TURN_RATE = 0.55;
 /** Its breath: three jets, each as strong as the dinosaur's and as much bigger as the dragon is. */
 export const DRAGON_FLAME_RANGE = 5 * DINO_FLAME_RANGE;

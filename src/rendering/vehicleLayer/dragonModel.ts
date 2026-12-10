@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { drum, facet, wedge, wedgeTaper } from '../mech/facets.ts';
-import { BEAST_BODY_PAINT, BEAST_PANEL, BEAST_TRIM, DRAGON_BITE_MS, DRAGON_REAR_MS, DRAGON_SCALE, DRAGON_TAIL_MS } from '../../game/mech/MechSpec.ts';
+import { BEAST_BODY_PAINT, BEAST_PANEL, BEAST_TRIM, DRAGON_BITE_MS, DRAGON_FIREBALL_SPREAD, DRAGON_REAR_MS, DRAGON_SCALE, DRAGON_TAIL_MS } from '../../game/mech/MechSpec.ts';
 import { solveTwoBone } from '../../game/mech/legIK.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { polishGiant } from '../mech/mechModel.ts';
@@ -58,6 +58,17 @@ const DESCENT_BEAT = 2.4;
 const DESCENT_SWING = 0.55;
 /** …about a raised middle (in units of the swing): high up, only a little down past level */
 const DESCENT_RAISE = 0.35;
+/**
+ * Reared, the forepaws claw at the air: how fast a paw goes round (rad/s; the two take turns), and how sharp
+ * the blow is (0: an even round … 1; at 0.6 the paw is four times quicker in the blow than on average).
+ */
+const SWIPE_RATE = 5.4, SWIPE_SNAP = 0.6;
+/** How far a blow cuts across to each side of its line at the most slanted (model units). */
+const SWIPE_SLASH = 1.8;
+/** Where round its loop a paw is quickest: past the far point, raking down (rad from the top of the loop). */
+const SWIPE_AT = 0.65 * Math.PI;
+/** The beat of a round at which the paw is drawn right in (the loop's 1.5π): there one blow's aim hands over to the next's. */
+const SWIPE_DRAWN = SWIPE_AT + 2 * Math.atan(Math.tan((1.5 * Math.PI - SWIPE_AT) / 2) * (1 - SWIPE_SNAP) / (1 + SWIPE_SNAP));
 /** The share of a rear-up spent rising, and where it starts coming back down. */
 const REAR_UP = 0.18, REAR_DOWN = 0.8;
 const HEAD = { back: -0.45, length: 2.9, width: 2.05, height: 1.3, floor: -0.55,
@@ -83,12 +94,14 @@ export type DragonModel = SpiderModel & {
   /** Whip the tail to `side` (1 right, -1 left); `under`: down and forward under the body (in the air). */
   tailStrike: (side: number, under?: boolean) => void;
   tailState: () => { side: number; under: boolean; progress: number } | null;
+  /** On the wing, growing a fireball at each mouth: the jaws wide, the outer heads turned in nearer the middle one's line. */
+  gather: (on: boolean) => void;
   /** Hold all three mouths open (breathing fire). */
   breathe: (on: boolean) => void;
   /** On the wing (wings out, legs tucked) or not; `bank` rolls it into a turn. */
   /** on the wing (`hovering`: beating hard to come straight down) */
   fly: (on: boolean, bank: number, hovering?: boolean) => void;
-  /** Up on the hind legs: the front ones flail, the heads loop and burn. */
+  /** Up on the hind legs: the front ones claw at the air ahead, the heads loop and burn. */
   rearUp: () => void;
   /** Stay up on the hind legs while held; let go, it settles onto all fours. */
   holdRear: (on: boolean) => void;
@@ -504,11 +517,25 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     const toRoot = spiderPartMatrix(frame, root);
     const side = leg.spec.side;
     if (rise > 0.01 && !leg.hind) {
-      const phase = clock * 4.6 + side * 1.4;
-      override.set(side * 3.1, CHEST.y - 2.4 + Math.sin(phase) * 1.4, CHEST.z + 3.7 + Math.cos(phase) * 1.3).applyMatrix4(toRoot);
-      // the paws held up open to the front, bent hard back at the wrists: the palms out and up toward
-      // whoever is in front of it, the claws tipped back toward itself
-      overrideNormal.set(0, 0.8, -0.6).transformDirection(toRoot);
+      // the two paws take turns striking at whoever is in front of it: cocked high by the shoulder, lashed
+      // out away from itself, raked down through the air, drawn back in low. (Reared, the body's forward
+      // is the sky: out in front of it is −y here, up is +z.) A paw hangs cocked most of its round, then
+      // the blow goes in a snap: the round's pace bunched up about SWIPE_AT.
+      const beat = clock * SWIPE_RATE + (side > 0 ? 0 : Math.PI);
+      const half = (beat - SWIPE_AT) / 2;
+      const swing = SWIPE_AT + 2 * Math.atan2((1 + SWIPE_SNAP) * Math.sin(half), (1 - SWIPE_SNAP) * Math.cos(half));
+      // swatting, no two blows alike: each cuts across on its own slant, from one side high to the other
+      // low (now outward, now inward, now nearly straight down), aimed a little aside and higher or lower.
+      // (The aim changes while the paw is drawn in, and tells the more the further out it is.)
+      const blow = Math.floor((beat - SWIPE_DRAWN) / (2 * Math.PI));
+      const out = 0.5 + 0.5 * Math.sin(swing);
+      const slash = glanceAt(index + 3, blow) * out, aside = glanceAt(index + 5, blow) * out, lift = (glanceAt(index + 7, blow) * 0.6 - 0.2) * out;
+      override.set(side * (3.25 + 0.45 * Math.cos(swing - 0.5)) + 0.5 * aside - SWIPE_SLASH * slash * Math.cos(swing),
+        CHEST.y - 3.0 - 1.6 * Math.sin(swing), CHEST.z + 3.3 + 1.7 * Math.cos(swing) + lift).applyMatrix4(toRoot);
+      // the wrist: bent hard back as the paw is cocked (the palm out to the front, the claws up), snapped
+      // over through the blow, so the claws lead it out and hook down; rolled the way the blow cuts
+      const wrist = -0.65 + 2.5 * (0.5 - 0.5 * Math.cos(swing + 0.15 * Math.PI));
+      overrideNormal.set(-0.35 * slash, Math.cos(wrist), Math.sin(wrist)).transformDirection(toRoot);
       point = point.clone().lerp(override, rise);
       normal = normal.clone().lerp(overrideNormal, rise).normalize();
     }
@@ -573,7 +600,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
   };
   let limp: { necks: THREE.Euler[][]; heads: number[]; jaws: number[]; tail: THREE.Euler[];
     wings: { z: number; plane: THREE.Quaternion; outer: number }[] } | undefined;
-  let biteIndex = -1, biteTime = 0, breathing = false;
+  let biteIndex = -1, biteTime = 0, breathing = false, gathering = false;
   let strikeSide = 0, strikeTime = 0, strikeUnder = false;
   let flying = false, hover = false, bank = 0, bankNow = 0, rearTime = -1, rearHeld = false, held = 0;
   let descending = false;
@@ -657,6 +684,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     tailStrike(side, under = false) { strikeSide = side || 1; strikeUnder = under; strikeTime = 0; },
     tailState: () => strikeSide === 0 ? null : { side: strikeSide, under: strikeUnder, progress: Math.min(1, strikeTime / strikeSeconds) },
     breathe(on) { breathing = on; },
+    gather(on) { gathering = on; },
     fly(on, roll, hovering = false) { flying = on; bank = roll; hover = hovering; },
     rearUp() { if (rearTime < 0) rearTime = 0; },
     holdRear(on) { rearHeld = on; },
@@ -732,10 +760,11 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
         let elevation = -0.1 + Math.sin(time * 0.55 + index) * 0.06;
         if (aim && rise < 0.05) {
           // the middle head looks at the aim, the outer ones a little to either side of it
-          // (breathing fire, nearly twice as wide: three jets sweep a broad fan)
+          // (breathing fire, nearly twice as wide: three jets sweep a broad fan; growing its fireballs,
+          // nearer the middle one's line: each along the way its own will go)
           lookAt.copy(aimHull);
           const reach = lookAt.length();
-          lateral.set(lookAt.z, 0, -lookAt.x).normalize().multiplyScalar(side * reach * (breathing ? 0.33 : 0.18));
+          lateral.set(lookAt.z, 0, -lookAt.x).normalize().multiplyScalar(side * reach * (breathing ? 0.33 : gathering ? Math.tan(DRAGON_FIREBALL_SPREAD) : 0.18));
           lookAt.add(lateral).applyMatrix4(lookMatrix.copy(spiderPartMatrix(base, hull)).invert());
           yaw = THREE.MathUtils.clamp(Math.atan2(lookAt.x, lookAt.z), -1.25, 1.25);
           elevation = THREE.MathUtils.clamp(Math.atan2(lookAt.y - 3.6 * (1 - lunge), Math.hypot(lookAt.x, lookAt.z)), -1.1, 0.9);
@@ -796,7 +825,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
           const lean = Math.asin(THREE.MathUtils.clamp(headRight.y, -1, 1));
           head.rotation.z -= lean * down * Math.min(1, dt * 8);
         } else head.rotation.z = ease(head.rotation.z, 0, 4);
-        const open = breathing || rise > 0.3 ? 0.42 + Math.sin(time * 9 + index) * 0.03
+        const open = breathing || gathering || rise > 0.3 ? 0.42 + Math.sin(time * 9 + index) * 0.03
           : bite >= 0 ? (bite < DRAGON_BITE_SNAP ? 0.75 * smooth(Math.min(1, bite / (DRAGON_BITE_SNAP * 0.7))) : 0)
           : 0.04 + Math.max(0, Math.sin(time * 0.8 + index * 1.7)) * 0.05;
         jaw.rotation.x = ease(jaw.rotation.x, open, bite >= DRAGON_BITE_SNAP && bite < DRAGON_BITE_SNAP + 0.1 ? 60 : 14);

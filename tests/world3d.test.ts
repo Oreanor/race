@@ -100,6 +100,55 @@ function buildingPbf(rings: number[][][]) {
   return pbf.finish().slice().buffer as ArrayBuffer;
 }
 
+/** buildingPbf with an `aeroway` layer holding one `aerodrome` polygon */
+function airfieldPbf(buildings: number[][][], field: number[][]) {
+  const pbf = new PbfWriter();
+  const square = (feature: PbfWriter, ring: number[][]) => {
+    const commands = [9]; let x = 0, y = 0;
+    ring.forEach(([px, py], i) => {
+      if (i === 1) commands.push(((ring.length - 1) << 3) | 2);
+      const dx = px - x, dy = py - y;
+      commands.push((dx << 1) ^ (dx >> 31), (dy << 1) ^ (dy >> 31)); x = px; y = py;
+    });
+    commands.push(15); feature.writePackedVarint(4, commands);
+  };
+  pbf.writeMessage(3, (_, layer) => {
+    layer.writeStringField(1, 'building'); layer.writeVarintField(5, 4096); layer.writeVarintField(15, 2);
+    buildings.forEach((ring, i) => layer.writeMessage(2, (_, feature) => {
+      feature.writeVarintField(1, i + 1); feature.writeVarintField(3, 3); square(feature, ring);
+    }, undefined));
+  }, undefined);
+  pbf.writeMessage(3, (_, layer) => {
+    layer.writeStringField(1, 'aeroway'); layer.writeVarintField(5, 4096); layer.writeVarintField(15, 2);
+    layer.writeMessage(2, (_, feature) => {
+      feature.writeVarintField(1, 99); feature.writePackedVarint(2, [0, 0]); feature.writeVarintField(3, 3); square(feature, field);
+    }, undefined);
+    layer.writeStringField(3, 'class');
+    layer.writeMessage(4, (_, value) => value.writeStringField(1, 'aerodrome'), undefined);
+  }, undefined);
+  return pbf.finish().slice().buffer as ArrayBuffer;
+}
+
+test('buildings on an airfield are marked futuristic, the rest keep their roll', async () => {
+  const { isAirportStyle } = await import('../src/world3d/tiles/buildTile.ts');
+  const { doorSteps } = await import('../src/world3d/tiles/doorSteps.ts');
+  const terminal = [[300, 300], [1500, 300], [1500, 900], [300, 900]];
+  const town = [[2600, 2600], [3600, 2600], [3600, 3200], [2600, 3200]];
+  const field = [[0, 0], [2000, 0], [2000, 2000], [0, 2000]];
+  const data = buildTile(airfieldPbf([terminal, town], field), { z: 14, x: 7808, y: 6190 }, { chunks: 1, windows: false, detailed: { region: 'Portugal' } });
+  const chunk = data.chunks[0];
+  const x = (i: number) => chunk.positions[i * 3] / tileSpan(14) * 4096;
+  let airport = 0, plain = 0;
+  for (let i = 0; i < chunk.style.length / 3; i++) {
+    const roll = chunk.style[i * 3 + 1];
+    if (x(i) < 1800) { assert.ok(isAirportStyle(roll)); airport++; }
+    else if (x(i) > 2400) { assert.ok(!isAirportStyle(roll) && roll >= 0 && roll < 1); plain++; }
+  }
+  assert.ok(airport > 0 && plain > 0);
+  const wall = { rgb: [120, 130, 140] as [number, number, number], nx: 0, nz: 127, cols: 12, colW: 3, rowStep: 3.4, paneH: 1.6, foot0: 0, u0: 0, u1: 12, slope: 0 };
+  assert.equal(doorSteps({ ...wall, style: [0.1, 2.3, 12] }).length, 0);
+});
+
 test('a hillside crest between corners masks an entire lower facade row', () => {
   const tile = { z: 14, x: 7808, y: 6190 };
   const ring = [[128, 512], [3968, 512], [3968, 1500], [128, 1500]];
@@ -313,6 +362,17 @@ test('tile plan covering a rectangle fills the corners a circle would miss', () 
   assert.ok(box.some((t) => !circle.has(t.key)), 'box reaches beyond the circle');
   assert.ok(box.some((t) => t.distance > 2000), 'includes a tile past the circular radius');
   for (let i = 1; i < box.length; i++) assert.ok(box[i].distance >= box[i - 1].distance);
+});
+
+test('tile plan covering a rectangle as wide as a country stays a short list', () => {
+  // M pressed in flight: the screen corners near the horizon land thousands of km away
+  const [lng, lat] = COIMBRA;
+  const started = performance.now();
+  const box = tilesCovering(lng - 40, lat - 30, lng + 40, lat + 30, 14, COIMBRA);
+  assert.ok(box.length > 0 && box.length <= 33 * 33, String(box.length));
+  assert.deepEqual(box[0].tile, tile);
+  assert.ok(performance.now() - started < 200);
+  assert.equal(tilesCovering(lng - 1, NaN, lng + 1, lat + 1, 14, COIMBRA).length, 1);
 });
 
 test('footprints index every building with closed ring ranges', () => {

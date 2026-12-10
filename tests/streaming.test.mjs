@@ -2286,6 +2286,86 @@ test('marking shots at a facade window reports the first break and repeat hits',
   assert.deepEqual(events, [['glassbreak', { point }], ['glassbreak', { point, cracked: true }]]);
 });
 
+test('a far tile keeps back its small props until the car, or where it is taken, comes near', () => {
+  const car = [37.6173, 55.7558];
+  const options = { ...defaultWorldOptions };
+  const live = (t) => ({ key: t.key, tile: t.tile, waiting: [], deferred: [() => {}], fade: 1, data: {} });
+  const far = offsetPosition(car, 6000, 0);
+  const plan = [...tilesAround(car, 400, options.zoom), ...tilesAround(far, 400, options.zoom)];
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    disposed: false, template: 'tiles', options,
+    tiles: new Map(plan.map(t => [t.key, live(t)])),
+    pending: new Map(), jobs: new Map(), workers: [], failures: new Map(), ringKeys: new Set(),
+    streamPlan: null, speed: 0, hazeCut: 0, moveAt: 0, moveFrom: null, lastFadeMs: 0, detailAnchors: [],
+    request() {}, cancel() {}, unload() {}, pump() {}, freeDoomed() {},
+  });
+  const nearKey = tilesAround(car, 0, options.zoom)[0].key, farKey = tilesAround(far, 0, options.zoom)[0].key;
+  const held = key => world.tiles.get(key).deferred !== null;
+  // the map panned over the far tile: the camera is kilometres up, nothing small is drawn
+  const sw = offsetPosition(far, -3000, -3000), ne = offsetPosition(far, 3000, 3000);
+  world.update(far, 0, false, { west: sw[0], south: sw[1], east: ne[0], north: ne[1] }, true, car);
+  assert.equal(held(nearKey), false, 'the tile under the car uploads its small props');
+  assert.equal(world.tiles.get(nearKey).waiting.length, 1);
+  assert.equal(held(farKey), true, 'the tile in the middle of the map keeps them back');
+  assert.equal(world.tiles.get(farKey).waiting.length, 0);
+  assert.equal(world.loadedAround(far, 400), false, 'nobody may arrive there before they are up');
+  // a transfer there: they go up before the arrival
+  world.update(car, 0, false, undefined, true, car, { at: far, radius: 400 });
+  assert.equal(held(farKey), false);
+  // off the map the middle of the view counts too (the menu, the fly-in: no car yet)
+  const other = offsetPosition(car, 0, 9000);
+  const otherTile = tilesAround(other, 0, options.zoom)[0];
+  world.tiles.set(otherTile.key, live(otherTile));
+  world.update(car, 0, false, undefined, true);
+  assert.equal(held(otherTile.key), true);
+  world.update(other, 0, false, undefined, true);
+  assert.equal(held(otherTile.key), false);
+});
+
+test('the open map builds on extra workers, driving keeps to the first ones', () => {
+  const started = [], stopped = [];
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    disposed: false, workers: [0, 1, 2, 3].map(i => ({ id: i })), workerReady: [true, true, true, true], load: [0, 0, 0, 0],
+    workerRestarts: [0, 0, 0, 0], restartTimers: new Map(), pending: new Map(), jobs: new Map(), ready: [], streamPlan: null,
+    driveWorkers: 4, mapWorkers: 8, mapBuild: false, mapClosedAt: 0, starting: false, posted: [],
+    startWorker(i) { started.push(i); this.workers[i] = { id: i, terminate: () => stopped.push(i) }; this.workerReady[i] = true; },
+    post(worker) { this.posted.push(worker); },
+  });
+  const queue = (n) => { for (let i = 0; i < n; i++) { const id = world.jobs.size + 1; world.jobs.set(id, { key: `k${id}`, worker: -1 }); world.pending.set(`k${id}`, { id }); world.ready.push({ id, key: `k${id}` }); } };
+  // driving: four workers whatever the backlog
+  queue(12);
+  world.mapCrew(false, 0);
+  assert.deepEqual(started, []);
+  // the map with a few tiles to build: still four
+  world.pending.clear(); world.jobs.clear(); world.ready = [];
+  queue(6);
+  world.mapCrew(true, 1000);
+  assert.deepEqual(started, []);
+  // a map's worth: the extra four start, and take jobs
+  queue(10);
+  world.mapCrew(true, 2000);
+  assert.deepEqual(started, [4, 5, 6, 7]);
+  assert.equal(world.crew(), 8);
+  world.pump();
+  assert.deepEqual([...new Set(world.posted)].sort(), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(world.posted.length, 16, 'two jobs each');
+  // closed: new jobs go to the first four only, the extra ones finish theirs and are kept a while
+  world.mapCrew(false, 3000);
+  assert.equal(world.crew(), 4);
+  world.load = [0, 0, 0, 0, 1, 0, 0, 0];
+  world.posted = [];
+  queue(8);
+  world.pump();
+  assert.ok(world.posted.length === 8 && world.posted.every(i => i < 4));
+  world.mapCrew(false, 3000 + 40000);
+  assert.deepEqual(stopped, [], 'one of them is still building');
+  world.load[4] = 0;
+  world.mapCrew(false, 3000 + 41000);
+  assert.deepEqual(stopped, [4, 5, 6, 7]);
+  assert.equal(world.workers.length, 4);
+  assert.equal(world.load.length, 4);
+});
+
 test('map streaming expands the driving ring, cancels distant work on close, and prioritises a transfer', () => {
   const focus = [-8.8, 40.15];
   const options = { ...defaultWorldOptions };

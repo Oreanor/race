@@ -251,6 +251,7 @@ export class ThreeMap {
   /** when / at what length the warm queue was last put in order (see warmGpu) */
   private gpuWarmSortedAt = 0;
   private gpuWarmSortedLength = -1;
+  private gpuWarmMapOrder = false;
   private gpuWarmLayers = new WeakMap<THREE.Mesh, number>();
   private gpuWarmScene = new THREE.Scene();
   private gpuWarmTarget: THREE.WebGLRenderTarget | null = null;
@@ -688,15 +689,30 @@ export class ThreeMap {
   private screenGroundBounds(): { west: number; south: number; east: number; north: number } | null {
     const s = this.camera.state;
     const elev = s.elevation;
-    let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity, hits = 0;
+    // A corner's ray that runs near the horizon (M pressed in flight, the view still tilted)
+    // meets the ground hundreds of km off, or never: no corner counts further than `reach`
+    // from the view centre. Unbounded, the rectangle took in millions of tiles and the
+    // page hung listing them.
+    const above = Math.max(0, this.camera.cameraAltitude() - elev);
+    const reach = Math.max(6000, above * 3);
+    const dLat = reach / METERS_PER_DEGREE;
+    const dLng = dLat / Math.max(0.05, Math.cos(s.center[1] * Math.PI / 180));
+    const clamp = (v: number, mid: number, d: number) => Math.min(mid + d, Math.max(mid - d, v));
+    let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity, hits = 0, beyond = false;
     for (const [x, y] of [[0, 0], [s.width, 0], [s.width, s.height], [0, s.height]] as [number, number][]) {
       const ll = this.camera.unproject(x, y, elev);
-      if (!ll) continue;
+      if (!ll || !Number.isFinite(ll[0]) || !Number.isFinite(ll[1])) { beyond = true; continue; }
       hits++;
-      west = Math.min(west, ll[0]);
-      east = Math.max(east, ll[0]);
-      south = Math.min(south, ll[1]);
-      north = Math.max(north, ll[1]);
+      west = Math.min(west, clamp(ll[0], s.center[0], dLng));
+      east = Math.max(east, clamp(ll[0], s.center[0], dLng));
+      south = Math.min(south, clamp(ll[1], s.center[1], dLat));
+      north = Math.max(north, clamp(ll[1], s.center[1], dLat));
+    }
+    if (beyond) {
+      // the horizon is on screen: everything within reach may be in view
+      west = s.center[0] - dLng; east = s.center[0] + dLng;
+      south = s.center[1] - dLat; north = s.center[1] + dLat;
+      hits = 4;
     }
     if (hits < 3 || !(east > west) || !(north > south)) return this.lastScreenBounds;
     this.lastScreenBounds = { west, south, east, north };
@@ -1403,15 +1419,23 @@ export class ThreeMap {
     // thousands of meshes each frame while a map's worth of tiles came in: a second's
     // freeze opening the map). New meshes wait at the end until then.
     const nowWarm = performance.now();
+    // On the map from above every tile's ground, water and roads go before any building or
+    // plant, and nearest the middle of the screen (the player may have panned away from the
+    // car). With the chase order (a building counts as 400 m further) the ground of a tile at
+    // the edge waited behind the ~130 building and plant meshes of each nearer tile: the
+    // middle of the map stood finished while its edges were black for half a minute.
+    const mapOrder = this.screenStream;
+    if (mapOrder !== this.gpuWarmMapOrder) { this.gpuWarmMapOrder = mapOrder; this.gpuWarmSortedLength = -1; }
     if (nowWarm - this.gpuWarmSortedAt > 250 && this.gpuWarmQueue.length !== this.gpuWarmSortedLength) {
-      const focus = this.streamDestination?.at ?? this.focusCar?.at ?? this.camera.state.center;
+      const focus = this.streamDestination?.at ?? (mapOrder ? null : this.focusCar?.at) ?? this.camera.state.center;
+      const detailLate = mapOrder ? 1e6 : 400;
       const groupRank = new Map<THREE.Object3D, number>();
       const keyed = this.gpuWarmQueue.map((mesh) => {
         let group: THREE.Object3D | null = mesh;
         while (group?.parent && group.parent !== this.world.root) group = group.parent;
         let d = group ? groupRank.get(group) : undefined;
         if (d === undefined) { d = group ? Math.min(1e5, this.world.groupDistance(group, focus)) : 1e5; if (group) groupRank.set(group, d); }
-        return { mesh, rank: d + (mesh.renderOrder < 0 ? 0 : 400) };
+        return { mesh, rank: d + (mesh.renderOrder < 0 ? 0 : detailLate) };
       });
       keyed.sort((a, b) => a.rank - b.rank);
       this.gpuWarmQueue = keyed.map((k) => k.mesh);
@@ -1423,8 +1447,9 @@ export class ThreeMap {
     const target = renderer.getRenderTarget();
     const warmTarget = this.compileTarget();
     // driving: several small uploads a frame (one a frame left a 10 000 mesh backlog)
-    const deadline = performance.now() + (this.starting ? 2 : this.streamBurst ? 5 : 2.5);
-    let remaining = this.starting ? 2 : this.streamBurst ? 6 : 8;
+    // (the open map stands still: twice the uploads a frame there, as for the tile installs)
+    const deadline = performance.now() + (this.starting ? 2 : this.streamBurst ? 5 : mapOrder ? 6 : 2.5);
+    let remaining = this.starting ? 2 : this.streamBurst ? 6 : mapOrder ? 16 : 8;
     try {
       renderer.setRenderTarget(warmTarget);
       while (remaining-- > 0 && this.gpuWarmQueue.length && performance.now() < deadline) {

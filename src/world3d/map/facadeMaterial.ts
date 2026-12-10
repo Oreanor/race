@@ -685,6 +685,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         // mixed (uSkin=4) picks 0–3 per building from district + height; otherwise the global skin
         float skin = uSkin;
         if (uSkin > 3.5) skin = resolveMixedSkin();
+        // an airport's buildings (buildTile AIRPORT_STYLE): futuristic under every skin
+        if (vStyle.y >= 2.0) skin = 2.0;
         skinBank = skin > 0.5 ? int(skin + 0.5) - 1 : 0;
         vec4 skinOpt = skin > 0.5 ? uSkinOpt[skinBank] : vec4(0.38, 0.0, 0.0, 0.0);
         float skinRoofRange = skin > 0.5
@@ -707,7 +709,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
             if (skin > 2.5) {
               // victorian roofs: each district (~260 m) keeps one family of three tones, so
               // neighbours agree without matching; one roof in ten takes any of the eight
-              float fd = vStyle.y;
+              float fd = fract(vStyle.y);
               vec3 ra = fd < 0.4 ? vec3(0.333, 0.353, 0.353) : fd < 0.75 ? vec3(0.639, 0.42, 0.337) : vec3(0.463, 0.42, 0.376);
               vec3 rb = fd < 0.4 ? vec3(0.271, 0.267, 0.255) : fd < 0.75 ? vec3(0.533, 0.31, 0.271) : vec3(0.455, 0.471, 0.427);
               vec3 rc = fd < 0.4 ? vec3(0.6, 0.576, 0.545) : fd < 0.75 ? vec3(0.463, 0.337, 0.278) : vec3(0.333, 0.353, 0.353);
