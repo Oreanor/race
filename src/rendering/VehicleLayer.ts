@@ -79,6 +79,7 @@ import { FIREBALL_RADIUS, Rockets, rocketWarmMeshes, type RocketSurface, type Ro
 import { COIN_RADIUS, colorsForBeacon, makeBeacon, makeBox, makeCash, makeCoinInstances } from './vehicleLayer/missionVisuals.ts';
 import { bindCityHaze, cityHaze, hazeObject } from './cityHaze.ts';
 import { darkDecal } from '@/world3d/map/darkDecal';
+import { SHADOW_LAYER } from '@/world3d/map/sunShadow';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export type { PickupVisual, TargetVehicle, VehicleSceneLayer } from './vehicleLayer/types.ts';
@@ -1534,6 +1535,8 @@ export function vehicleLayer(
     putOut(target);
     crushedTargets.delete(target);
     target.headlights?.removeFromParent();
+    // a parked car gone from the sharp sun map: drawn again without it
+    if (target.root.userData.sunCaster) map.shadowTouched(target.root);
     scene.remove(target.root);
     disposeObject(target.root);
     flattenShadow(target.shadow);
@@ -1662,9 +1665,30 @@ export function vehicleLayer(
         else if (target.deathPhase === 'burn') applyChar(target, 0.7, 0.4);
       }
       if (target.flashing) tintVehicle(target.root, true);
+      if (target.root.userData.sunCaster) { setSunCaster(near, true); map.shadowTouched(target.root); }
       return;
     }
   });
+
+  /** A car's solid parts cast into the sun's sharp map (glass, lamps and beacons do not). */
+  function setSunCaster(object: THREE.Object3D, on: boolean) {
+    object.traverse((part) => {
+      const mesh = part as THREE.Mesh;
+      if (!mesh.isMesh || mesh.userData.halo || mesh.userData.beacon) return;
+      if (on) mesh.layers.enable(SHADOW_LAYER); else mesh.layers.disable(SHADOW_LAYER);
+    });
+  }
+  /**
+   * A parked car is drawn into the sun's sharp map round our car, as the posts and fences are:
+   * it stands still, so the map is drawn for it once (again when it parks or drives off).
+   */
+  function syncSunCaster(target: TargetVehicle & { root: THREE.Group }, casts: boolean) {
+    if (casts === (target.root.userData.sunCaster === true)) return;
+    target.root.userData.sunCaster = casts;
+    setSunCaster(target.root, casts);
+    map.shadowTouched(target.root);
+  }
+  const casterAt = new THREE.Vector3();
 
   function addTarget(spec: TargetVehicle) {
     {
@@ -1953,6 +1977,14 @@ export function vehicleLayer(
   function layLizardShadow(shadow: THREE.Mesh, root: THREE.Group,
     at: Position, altitude: number, heading: number, tilt: number, offset: THREE.Vector3, yaw: number, size = 1, high = 5.5 * size,
     animated = true) {
+    // in reach of the sun's map of what moves: cast there, as the houses and posts do (the same
+    // direction, length and darkness); this picture is only for past it, or with shadows off
+    const flies = high > 5.5 * size + 0.1;
+    const lift = flies ? Math.max(0, altitude - (map.groundAt(at, altitude) ?? altitude)) : 0;
+    if (map.castMovingShadow(root, lift)) {
+      shadow.visible = false;
+      return;
+    }
     const vertical: [number, number, number] = [0, 1, 0];
     const sun = map.shadowSun();
     const onWall = Math.abs(tilt) > 0.30;
@@ -5641,6 +5673,7 @@ export function vehicleLayer(
           const ground = (map.groundAt(spec.position) ?? spec.altitude) - height();
           const nearShadow = shadowNear(offset);
           if (SILHOUETTE_SIZE[spec.car.id] != null || nearShadow) remote.shadow.visible = false;
+          else if (car.visible && map.castMovingShadow(remote.body, offset.y - ground)) remote.shadow.visible = false;
           else layShadow(remote.shadow, offset.x, ground, offset.z, heading - spec.heading, offset.y - ground);
           remote.shadow.visible &&= car.visible;
         }
@@ -5799,18 +5832,20 @@ export function vehicleLayer(
           model.setGlitch(target.destroyed ? 0 : pose.glitch ?? 0, now);
           model.hull.visible = visible;
           if (!visible) model.beam.visible = false;
-          if (visible) layShadow(target.shadow, offset.x, pose.ground - carAlt, offset.z, 0, 0);
+          if (visible && !map.castMovingShadow(model.hull, pose.altitude - pose.ground)) layShadow(target.shadow, offset.x, pose.ground - carAlt, offset.z, 0, 0);
           else target.shadow.visible = false;
           tintTarget(target, target.destroyed || now < target.flashUntil);
           renderLightning(model, target.destroyed ? [] : pose.lightning, here, heading, carAlt, offset, now);
           continue;
         }
         carDetail(target.root, Math.hypot(offset.x, offset.y, offset.z));
+        syncSunCaster(target, !!target.parked && target.loaded && !target.destroyed && !held && !target.fadeMats);
         if (!target.destroyed && !target.parked && showsNear(target.root)) rollWheels(target.root, target.speed ?? 0, target.heading, dt);
         // Wrecks and carried cars draw no ground shadow. A burrowed worm, a beast, and anything
         // close enough for a silhouette leave the blot off; the silhouette is laid once they are posed.
         const nearShadow = shadowNear(offset);
         if (target.destroyed || held || target.city?.worm?.under || SILHOUETTE_SIZE[target.car.id] != null || nearShadow) target.shadow.visible = false;
+        else if (target.loaded && !target.fadeMats && map.castMovingShadow(target.root)) target.shadow.visible = false;
         else layShadow(target.shadow, offset.x, offset.y, offset.z, heading - target.heading, 0);
         // fade in once the model is in and it stands on its own ground; a wreck is just there
         if (target.fadeMats && (target.destroyed || held)) { endFade(target.fadeMats); target.fadeMats = null; }
@@ -6019,8 +6054,11 @@ export function vehicleLayer(
             fx.stomp(here, { e: o.east, n: o.north, u: target.rig.stomp.altitude - carAlt }, 1.2, now, map.surfaceAt(target.rig.stomp.position));
           }
         }
+        // a parked car in the sharp map has its shadow there: not a second one of its own
+        const mapShaded = target.root.userData.sunCaster === true && map.nearShadowCovers(target.root.getWorldPosition(casterAt));
+        if (mapShaded) target.shadow.visible = false;
         if (!held && !target.destroyed && !target.spiderRig && !target.wormRig && !target.rig && nearShadow && target.loaded
-          && (!target.fadeMats || target.shownAt != null)) {
+          && !mapShaded && (!target.fadeMats || target.shownAt != null)) {
           layLizardShadow(target.shadow, target.root, target.position, target.altitude ?? carAlt, target.heading, 0, offset, heading - target.heading, 1,
             undefined, !isWheeledCar(target.car.id));
           if (target.fadeMats && target.shownAt != null) {

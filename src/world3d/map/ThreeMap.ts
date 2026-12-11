@@ -321,6 +321,14 @@ export class ThreeMap {
   private postFx = new PostFx();
   /** the sun's shadow map around the car (set up with the uniforms) */
   private sunShadow!: SunShadow;
+  /** the sharp map round the car: lamp posts, bollards, fences, shelters, parked cars */
+  private nearShadow!: SunShadow;
+  /** what moves (our car, the traffic, walkers, jets), drawn every frame: see castMovingShadow */
+  private movingShadow!: SunShadow;
+  /** the bodies handed to it for this frame */
+  private readonly movingCasters = new Set<THREE.Object3D>();
+  private readonly movingFocus = new THREE.Vector3();
+  private readonly casterAt = new THREE.Vector3();
   private readonly shadowFocus = new THREE.Vector3();
   private readonly shadowAhead = new THREE.Vector3();
   /** the colour grade of the moment (time of day), see applyGrade */
@@ -385,6 +393,8 @@ export class ThreeMap {
 
     this.uniforms = baseUniforms(SKY);
     this.sunShadow = new SunShadow(this.uniforms);
+    this.nearShadow = new SunShadow(this.uniforms, 'near');
+    this.movingShadow = new SunShadow(this.uniforms, 'moving');
     this.mask = facadeMask();
     this.world = new WorldTiles(this.uniforms, this.mask, { ...defaultWorldOptions, demTemplate: options.dem ?? null, region: options.region ?? '' });
     this.world.onMesh = mesh => {
@@ -394,7 +404,7 @@ export class ThreeMap {
       mesh.layers.mask = 0;
       this.gpuWarmQueue.push(mesh);
     };
-    this.world.onShape = object => this.sunShadow.touched(object);
+    this.world.onShape = object => this.shadowTouched(object);
     this.world.onTile = (key) => {
       // `tile` ("z/x/y") lets listeners skip tiles far from what they care about
       this.emit('tile', { tile: key });
@@ -659,6 +669,21 @@ export class ThreeMap {
     }
   }
 
+  /**
+   * Submit the shaders an object will draw with, linked in parallel against the scene's own
+   * (off-screen) variant: a layer shows the object once these are ready, and the first draw
+   * does not stall on a compile. None (no parallel linking): the first draw compiles them.
+   */
+  prepareShaders(object: THREE.Object3D) {
+    const target = this.renderer.getRenderTarget();
+    try {
+      this.renderer.setRenderTarget(this.compileTarget());
+      return this.linkPrograms(object);
+    } finally {
+      this.renderer.setRenderTarget(target);
+    }
+  }
+
   startupProgramsReady() {
     this.startupPreparation ??= this.prepareStartupPrograms();
     return this.startupPreparation.next().done === true;
@@ -690,6 +715,7 @@ export class ThreeMap {
     // the sun's shadow map and the shaders that draw into it
     try {
       for (const program of this.sunShadow.prepare(renderer, this.world.root)) programs.add(program);
+      for (const program of this.nearShadow.prepare(renderer, this.world.root)) programs.add(program);
     } catch (error) {
       console.warn('Could not prepare the shadow map', error);
     }
@@ -1442,8 +1468,37 @@ export class ThreeMap {
     this.extraReach = metres;
   }
 
+  /**
+   * Something that casts the sun's shadow came, went, changed shape or moved (a tree fell, a car
+   * parked or drove off): the maps that cover it are drawn again.
+   */
+  shadowTouched(object?: THREE.Object3D) {
+    this.sunShadow.touched(object);
+    this.nearShadow.touched(object);
+  }
+
+  /** Whether the sharp map round the car shades this point (scene metres) in full: there a parked car's own shadow is its. */
+  nearShadowCovers(point: THREE.Vector3) {
+    const area = this.uniforms.uNearArea.value;
+    return this.uniforms.uNearParams.value.x > 0.5 && Math.hypot(point.x - area.x, point.z - area.y) < area.z * 0.9;
+  }
+
+  /**
+   * A body that moves casts the sun's shadow this frame, as a house or a post does, if the map of
+   * what moves covers where it falls (`lift`: its height over the ground, m). True: it is drawn
+   * there, and wants no shadow of its own; false: out of reach (or shadows off), its own it is.
+   * Asked during the layers' update, from where the map stood the frame before.
+   */
+  castMovingShadow(root: THREE.Object3D, lift = 0) {
+    if (!this.movingShadow.castsAt(root.getWorldPosition(this.casterAt), lift)) return false;
+    this.movingCasters.add(root);
+    return true;
+  }
+
   setShadows(mode: ShadowMode) {
     this.sunShadow.setMode(mode);
+    this.nearShadow.setMode(mode);
+    this.movingShadow.setMode(mode);
     this.triggerRepaint();
   }
 
@@ -1715,7 +1770,7 @@ export class ThreeMap {
           renderer.render(this.gpuWarmScene, this.sceneCamera);
           source.layers.mask = this.gpuWarmLayers.get(source) ?? 1;
           this.gpuWarmLayers.delete(source);
-          if (source.castShadow) this.sunShadow.touched(source);
+          if (source.castShadow) this.shadowTouched(source);
           this.gpuWarmSubmitted.push(source);
         } finally {
           geometry.setDrawRange(start, count);
@@ -2045,6 +2100,17 @@ export class ThreeMap {
       if (ground != null) height = this.focusCar.altitude - ground;
     }
     this.sunShadow.update(this.renderer, this.world.root, focus, ahead, this.uniforms.uSun.value, strength, undefined, height);
+    // the sharp one on the street only: from 25-60 m up its 90 m square is under the nose and
+    // the wide map does. It draws the whole scene: parked cars cast into it too.
+    const near = strength * (1 - THREE.MathUtils.smoothstep(height, 25, 60));
+    this.nearShadow.update(this.renderer, this.scene, focus, ahead, this.uniforms.uSun.value, near, undefined, 0);
+    // what moves, round where our own shadow falls (in flight, down the sun's rays from us)
+    const sun = this.uniforms.uSun.value;
+    const along = sun.y > 0.03 ? height / sun.y : Infinity;
+    this.movingFocus.copy(focus);
+    if (height > 0.5 && along < 400) this.movingFocus.addScaledVector(sun, -along);
+    this.movingShadow.drawMoving(this.renderer, this.movingCasters, this.movingFocus, ahead, sun, strength);
+    this.movingCasters.clear();
   }
 
   /** Sun or moon light for this place and moment; recomputed twice a second. */
@@ -2201,6 +2267,8 @@ export class ThreeMap {
     this.flare.dispose();
     this.postFx.dispose();
     this.sunShadow.dispose();
+    this.nearShadow.dispose();
+    this.movingShadow.dispose();
     cancelAnimationFrame(this.frame);
     for (const fn of this.cleanups) fn();
     this.resizeObserver.disconnect();

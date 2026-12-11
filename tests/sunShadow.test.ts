@@ -36,15 +36,18 @@ function world() {
   house.position.set(5, 10, 5);
   house.castShadow = true;
   house.layers.enable(SHADOW_LAYER);
-  // a caster three draws with its own shader: no depth variant, left out of the map
-  const odd = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+  // a caster three draws with its own shader (a parked car's paint): plain depth for it
+  const car = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+  car.layers.enable(SHADOW_LAYER);
+  // see-through (a car's glass): left out of the map
+  const odd = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ transparent: true }));
   odd.castShadow = true;
   odd.layers.enable(SHADOW_LAYER);
   // the ground: not a caster
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(500, 500), lit);
-  root.add(house, odd, ground);
+  root.add(house, car, odd, ground);
   root.updateMatrixWorld(true);
-  return { root, house, odd, ground, lit };
+  return { root, house, car, odd, ground, lit };
 }
 
 test('the map is centred ahead of the car, looks down the sun, and maps a point and its shadow alike', () => {
@@ -139,7 +142,7 @@ test('only casters are drawn, each with a depth variant of its own shader, and e
   const shadow = new SunShadow(uniforms);
   shadow.setMode('soft');
   const fake = fakeRenderer();
-  const { root, house, odd, lit } = world();
+  const { root, house, car, odd, lit } = world();
   shadow.update(fake.renderer, root, new THREE.Vector3(), STILL, SUN, 1);
   const [draw] = fake.seen;
   const variant = draw.materials.get(house) as THREE.ShaderMaterial;
@@ -148,7 +151,9 @@ test('only casters are drawn, each with a depth variant of its own shader, and e
   assert.equal(variant.uniforms, lit.uniforms, 'the same uniforms: the depth pass moves with the drawn shape');
   assert.ok('SHADOW_PASS' in variant.defines);
   assert.equal(variant.colorWrite, false);
-  assert.equal(draw.visible.get(odd), false, 'no depth variant: left out');
+  const plain = draw.materials.get(car) as THREE.MeshBasicMaterial;
+  assert.ok(plain instanceof THREE.MeshBasicMaterial && plain.colorWrite === false, 'a standard material: plain depth');
+  assert.equal(draw.visible.get(odd), false, 'see-through: no depth variant, left out');
   // all as it was, and the target given back
   assert.equal(house.material, lit);
   assert.equal(odd.visible, true);
@@ -168,4 +173,74 @@ test('off: no map, a comparing stand-in bound, nothing drawn', () => {
   assert.equal(uniforms.uShadowParams.value.x, 0);
   assert.equal(shadow.update(renderer, world().root, new THREE.Vector3(), STILL, SUN, 1), false);
   assert.equal(seen.length, 1);
+});
+
+test('the near map writes its own uniforms, about 4-5 cm a texel, and does not grow with height', () => {
+  const uniforms = shadowUniforms();
+  const wide = new SunShadow(uniforms);
+  const near = new SunShadow(uniforms, true);
+  wide.setMode('soft');
+  near.setMode('soft');
+  const fake = fakeRenderer();
+  const { root } = world();
+  wide.update(fake.renderer, root, new THREE.Vector3(), STILL, SUN, 1, 0, 0);
+  near.update(fake.renderer, root, new THREE.Vector3(), STILL, SUN, 1, 0, 300);
+  assert.notEqual(uniforms.uNearMap.value, uniforms.uShadowMap.value);
+  assert.equal(uniforms.uNearParams.value.x, 1);
+  const texel = uniforms.uNearParams.value.y;
+  assert.ok(texel > 0.03 && texel < 0.06, `${texel} m a texel`);
+  assert.ok(uniforms.uShadowParams.value.y > texel * 4, 'the wide map is far coarser');
+  assert.ok(uniforms.uNearArea.value.w < 50, 'its square stays small even 300 m up');
+  near.update(fake.renderer, root, new THREE.Vector3(), STILL, SUN, 0);
+  assert.equal(uniforms.uNearParams.value.x, 0, 'strength 0: not read');
+  assert.equal(uniforms.uShadowParams.value.x, 1, 'the wide one untouched');
+});
+
+test('the moving map: drawn every frame there is something in it, with just that, its solid parts alone', () => {
+  const uniforms = shadowUniforms();
+  const moving = new SunShadow(uniforms, 'moving');
+  moving.setMode('soft');
+  const fake = fakeRenderer();
+  const clears: number[] = [];
+  Object.assign(fake.renderer, { autoClear: true, clear: () => clears.push(fake.seen.length) });
+  const scene = new THREE.Scene();
+  const car = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(4, 1.3, 2), new THREE.MeshStandardMaterial());
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.5, 1.8), new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.4 }));
+  const bolt = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.05), new THREE.MeshStandardMaterial());
+  const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), new THREE.MeshBasicMaterial());
+  lamp.userData.halo = true;
+  car.add(body, glass, bolt, lamp);
+  const { root: city } = world();
+  scene.add(city, car);
+  scene.updateMatrixWorld(true);
+  const focus = new THREE.Vector3();
+  // nothing handed to it: not drawn, not read
+  assert.equal(moving.drawMoving(fake.renderer, [], focus, STILL, SUN, 1), false);
+  assert.equal(uniforms.uMoveParams.value.x, 0);
+  assert.equal(fake.seen.length, 0);
+  // in reach: the car, on the ground; a jet 300 m up with a low sun, its shadow far past the map, not
+  assert.equal(moving.castsAt(new THREE.Vector3(20, 0, 10), 0), true);
+  assert.equal(moving.castsAt(new THREE.Vector3(20, 300, 10), 300), false);
+  assert.equal(moving.castsAt(new THREE.Vector3(150, 0, 0), 0), false, 'past its 100 m');
+  for (let frame = 0; frame < 3; frame++) assert.equal(moving.drawMoving(fake.renderer, [car], focus, STILL, SUN, 1), true);
+  assert.equal(fake.seen.length, 3, 'every frame');
+  assert.deepEqual(clears, [0, 1, 2], 'cleared before each');
+  const drawn = fake.seen[2];
+  assert.equal(drawn.materials.has(city.children[0]), false, 'the city is not in it');
+  assert.equal(drawn.visible.get(body), true);
+  assert.notEqual(drawn.materials.get(body), body.material, 'depth alone');
+  for (const part of [glass, bolt, lamp]) assert.equal(drawn.visible.get(part), false);
+  assert.equal(glass.visible && bolt.visible && lamp.visible, true, 'shown again after');
+  assert.equal((fake.renderer as unknown as { autoClear: boolean }).autoClear, true);
+  assert.equal(uniforms.uMoveParams.value.x, 1);
+  assert.notEqual(uniforms.uMoveMap.value, NO_SHADOW_MAP);
+  const texel = uniforms.uMoveParams.value.y;
+  assert.ok(texel > 0.05 && texel < 0.08, `${texel} m a texel`);
+  // gone from the scene: not drawn though still handed over
+  scene.remove(car);
+  assert.equal(moving.drawMoving(fake.renderer, [car], focus, STILL, SUN, 1), false);
+  assert.equal(uniforms.uMoveParams.value.x, 0);
+  // the wide map's own uniforms are its own
+  assert.equal(uniforms.uShadowMap.value, NO_SHADOW_MAP);
 });

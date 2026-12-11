@@ -4,10 +4,14 @@ import * as THREE from 'three';
  * The sun's shadows around the car: one depth map from the sun over a few hundred metres of
  * city (buildings, trees, props), read by the ground, the walls, the props and the cars.
  *
- * The map holds still things only (cars keep their own soft shadow underneath), so it is not
- * drawn every frame: only when the car has gone far enough that the map must move, the sun has
- * moved, or something in it changed (a tile came in, a tree fell). It moves in whole texels, so
- * a shadow's edge stays put when it does. A frame in between pays only for reading it.
+ * Still things and moving ones are kept apart, and read together. The still maps (WIDE, NEAR)
+ * are not drawn every frame: only when the car has gone far enough that the map must move, the
+ * sun has moved, or something in them changed (a tile came in, a tree fell). They move in whole
+ * texels, so a shadow's edge stays put when they do; a frame in between pays only for reading.
+ * What moves (our car, the traffic, walkers, jets) is drawn every frame into a map of its own
+ * (MOVING) that holds nothing else: a few dozen meshes, never the city's millions of triangles.
+ * A point takes the darker of the two answers, so every shadow falls the same way, as long and
+ * as dark, wherever it comes from.
  */
 
 /** world meshes that cast the sun's shadow are on this layer too (WorldTiles marks them) */
@@ -37,7 +41,30 @@ export type ShadowUniforms = {
   uShadowArea: { value: THREE.Vector4 };
   /** x: strength (0 off), y: a texel in metres, z: depth bias (map units), w: 1 for four reads */
   uShadowParams: { value: THREE.Vector4 };
+  /** the same four for the sharp map round the car (NEAR): posts, fences, bollards, parked cars */
+  uNearMap: { value: THREE.DepthTexture };
+  uNearMatrix: { value: THREE.Matrix4 };
+  uNearArea: { value: THREE.Vector4 };
+  /** x: 1 while it is drawn and in use, 0 off (the wide map alone); y, z as uShadowParams */
+  uNearParams: { value: THREE.Vector4 };
+  /** the same four for the map of what moves (MOVING): our car, the traffic, walkers, jets */
+  uMoveMap: { value: THREE.DepthTexture };
+  uMoveMatrix: { value: THREE.Matrix4 };
+  uMoveArea: { value: THREE.Vector4 };
+  /** x: 1 while something is drawn in it, 0 empty (not read); y, z as uShadowParams */
+  uMoveParams: { value: THREE.Vector4 };
 };
+
+/** One map's own uniforms, under the names SunShadow writes them by. */
+type MapUniforms = Pick<ShadowUniforms, 'uShadowMap' | 'uShadowMatrix' | 'uShadowArea' | 'uShadowParams'>;
+
+function nearOf(uniforms: ShadowUniforms): MapUniforms {
+  return { uShadowMap: uniforms.uNearMap, uShadowMatrix: uniforms.uNearMatrix, uShadowArea: uniforms.uNearArea, uShadowParams: uniforms.uNearParams };
+}
+
+function moveOf(uniforms: ShadowUniforms): MapUniforms {
+  return { uShadowMap: uniforms.uMoveMap, uShadowMatrix: uniforms.uMoveMatrix, uShadowArea: uniforms.uMoveArea, uShadowParams: uniforms.uMoveParams };
+}
 
 export function shadowUniforms(): ShadowUniforms {
   return {
@@ -45,6 +72,14 @@ export function shadowUniforms(): ShadowUniforms {
     uShadowMatrix: { value: new THREE.Matrix4() },
     uShadowArea: { value: new THREE.Vector4(0, 0, 1, 2) },
     uShadowParams: { value: new THREE.Vector4(0, 0.2, 0, 0) },
+    uNearMap: { value: NO_SHADOW_MAP },
+    uNearMatrix: { value: new THREE.Matrix4() },
+    uNearArea: { value: new THREE.Vector4(0, 0, 1, 2) },
+    uNearParams: { value: new THREE.Vector4(0, 0.05, 0, 0) },
+    uMoveMap: { value: NO_SHADOW_MAP },
+    uMoveMatrix: { value: new THREE.Matrix4() },
+    uMoveArea: { value: new THREE.Vector4(0, 0, 1, 2) },
+    uMoveParams: { value: new THREE.Vector4(0, 0.07, 0, 0) },
   };
 }
 
@@ -63,31 +98,55 @@ uniform vec4 uShadowParams;
 // The city is lit mostly by the sky: without this a shadow on the ground lost only the sun's
 // share, a fifth of the light under a low winter sun, and barely showed.
 const float SHADE_SKY = 0.7;
+uniform sampler2DShadow uNearMap;
+uniform mat4 uNearMatrix;
+uniform vec4 uNearArea;
+uniform vec4 uNearParams;
+uniform sampler2DShadow uMoveMap;
+uniform mat4 uMoveMatrix;
+uniform vec4 uMoveArea;
+uniform vec4 uMoveParams;
 float shadeSky(float lit) { return mix(SHADE_SKY, 1.0, lit); }
-float sunShadow(vec3 world, vec3 n) {
-  if (uShadowParams.x < 0.01) return 1.0;
-  float reach = 1.0 - smoothstep(uShadowArea.z, uShadowArea.w, distance(world.xz, uShadowArea.xy));
-  if (reach <= 0.0) return 1.0;
+// One map's answer at a point: x the light let through, y how far the map covers it (0..1).
+vec2 shadowRead(sampler2DShadow map, mat4 toMap, vec4 area, vec4 params, vec3 world, vec3 n) {
+  float reach = 1.0 - smoothstep(area.z, area.w, distance(world.xz, area.xy));
+  if (reach <= 0.0) return vec2(1.0, 0.0);
   float grazing = 1.0 - abs(dot(n, uSun));
-  vec3 s = (uShadowMatrix * vec4(world + n * (uShadowParams.y * (1.2 + 2.5 * grazing)), 1.0)).xyz;
+  vec3 s = (toMap * vec4(world + n * (params.y * (1.2 + 2.5 * grazing)), 1.0)).xyz;
   vec2 edge = min(s.xy, 1.0 - s.xy);
   reach *= smoothstep(0.0, 0.03, min(edge.x, edge.y));
-  if (reach <= 0.0 || s.z >= 1.0) return 1.0;
-  float z = s.z - uShadowParams.z;
+  if (reach <= 0.0 || s.z >= 1.0) return vec2(1.0, 0.0);
+  float z = s.z - params.z;
   float lit;
   if (uShadowParams.w > 0.5) {
     // four filtered reads on a rotated grid: a soft edge about two texels wide, without the
     // texels' stair steps an axis-aligned square of reads leaves along a slanted edge
-    vec2 t = 1.0 / vec2(textureSize(uShadowMap, 0));
+    vec2 t = 1.0 / vec2(textureSize(map, 0));
     lit = 0.25 * (
-      texture(uShadowMap, vec3(s.xy + vec2(-0.4, -1.2) * t, z)) +
-      texture(uShadowMap, vec3(s.xy + vec2(1.2, -0.4) * t, z)) +
-      texture(uShadowMap, vec3(s.xy + vec2(0.4, 1.2) * t, z)) +
-      texture(uShadowMap, vec3(s.xy + vec2(-1.2, 0.4) * t, z)));
+      texture(map, vec3(s.xy + vec2(-0.4, -1.2) * t, z)) +
+      texture(map, vec3(s.xy + vec2(1.2, -0.4) * t, z)) +
+      texture(map, vec3(s.xy + vec2(0.4, 1.2) * t, z)) +
+      texture(map, vec3(s.xy + vec2(-1.2, 0.4) * t, z)));
   } else {
-    lit = texture(uShadowMap, vec3(s.xy, z));
+    lit = texture(map, vec3(s.xy, z));
   }
-  return mix(1.0, lit, uShadowParams.x * reach);
+  return vec2(lit, reach);
+}
+float sunShadow(vec3 world, vec3 n) {
+  if (uShadowParams.x < 0.01) return 1.0;
+  // the sharp map round the car first (a lamp post, a bollard, a parked car), the wide one past it
+  vec2 near = uNearParams.x > 0.01 ? shadowRead(uNearMap, uNearMatrix, uNearArea, uNearParams, world, n) : vec2(1.0, 0.0);
+  float lit = near.x;
+  if (near.y < 0.999) {
+    vec2 wide = shadowRead(uShadowMap, uShadowMatrix, uShadowArea, uShadowParams, world, n);
+    lit = mix(mix(1.0, wide.x, wide.y), near.x, near.y);
+  }
+  // what moves, from its own map: the darker answer wins (a car in a house's shadow is no darker)
+  if (uMoveParams.x > 0.01) {
+    vec2 moving = shadowRead(uMoveMap, uMoveMatrix, uMoveArea, uMoveParams, world, n);
+    lit = min(lit, mix(1.0, moving.x, moving.y));
+  }
+  return mix(1.0, lit, uShadowParams.x);
 }
 `;
 
@@ -96,31 +155,61 @@ const DEPTH_FRAGMENT = /* glsl */ `void main() { gl_FragColor = vec4(1.0); }`;
 
 type Program = { isReady: () => boolean };
 
-const MAP_SIZE = 3072;
-/** half the side of the covered square on the ground, metres (a texel is about 22 cm) */
-const HALF = 340;
+/** each map's size, how much it covers and how far up the sun its light looks from */
+type MapKind = { size: number; half: number; steps: number; reach: number };
+/** the wide one: the city round the car, the houses' and trees' shadows (a texel ~22 cm) */
+const WIDE: MapKind = { size: 3072, half: 340, steps: 6, reach: 1200 };
+/**
+ * The sharp one round the car: a texel ~4.4 cm, enough for a lamp post, a bollard, a fence's
+ * bars and a parked car, which in the wide map's 22 cm came out as nothing. It covers less, and
+ * moves after the car more often (every ~10 m), but is drawn only then.
+ */
+const NEAR: MapKind = { size: 2048, half: 45, steps: 0, reach: 500 };
+/**
+ * What moves, 200 m across round the car (a texel ~6.5 cm), drawn every frame there is something
+ * in it. Its cost is the casters, not the size: only they are drawn, their solid parts alone.
+ */
+const MOVING: MapKind = { size: 3072, half: 100, steps: 0, reach: 600 };
+/** a moving caster's part smaller than this (m, bounding radius) is left out: no shadow to see */
+const SMALL_PART = 0.12;
+/**
+ * Left to the wide map: statues (whole tiles of them in one batch, half a million triangles for
+ * the 90 m square) and the roofs' clutter, which nobody sees sharp from the street. The sharp map
+ * drew 1.5 million triangles with them, a third of that without.
+ */
+const WIDE_ONLY = new Set(['statue', 'statueBase', 'antenna', 'ac', 'vent', 'chimney', 'dish']);
 /** the square grows with the height over the ground (m of half side per m up): from a plane the
  * shadows should not start just under its nose. In steps of HALF_STEP (each a redraw), at most
- * HALF_STEPS of them (about 1 km) */
+ * the kind's `steps` of them (the wide map: about 1 km; the near one never grows) */
 const HALF_PER_HEIGHT = 4;
 const HALF_STEP = 1.2;
-const HALF_STEPS = 6;
 /** the map moves once the spot it should cover is this share of the half side away */
 const MOVE = 0.22;
 /** how far ahead of the car (toward where the camera looks) the map is centred, share of the half side */
 const AHEAD = 0.3;
-/** the light looks from this far up the sun's rays; the map's depth runs twice that */
-const REACH = 1200;
 /** redraw once the sun has turned by this much (radians, about a quarter of a degree) */
 const SUN_TURN = 0.004;
 /** at most this often for things changing in the map (ms): a falling tree, streaming tiles */
 const CONTENT_EVERY = 300;
 
+/** A moving caster's material that casts: seen, solid, and drawn into the depth. */
+function casts(material: THREE.Material) {
+  return material.visible && !material.transparent && material.depthWrite;
+}
+
+/** drawn: in a scene still, it and everything it hangs from shown */
+function shown(object: THREE.Object3D) {
+  let at = object;
+  for (; at.parent; at = at.parent) if (!at.visible) return false;
+  return at.visible && (at as THREE.Scene).isScene === true;
+}
+
 export class SunShadow {
   private target: THREE.WebGLRenderTarget | null = null;
-  private readonly camera = new THREE.OrthographicCamera(-HALF, HALF, HALF, -HALF, 0, REACH * 2);
-  /** the covered square's half side now (m), and its step over HALF */
-  private half = HALF;
+  private readonly camera: THREE.OrthographicCamera;
+  private readonly kind: MapKind;
+  /** the covered square's half side now (m), and its step over the kind's own */
+  private half: number;
   private step = 0;
   private mode: ShadowMode = 'off';
   private readonly center = new THREE.Vector3();
@@ -136,19 +225,35 @@ export class SunShadow {
   /** drawn with some casters left out while their shaders linked: draw again once they are */
   private waiting: Program[] = [];
   private drawnAt = -Infinity;
-  private readonly variants = new WeakMap<THREE.Material, THREE.ShaderMaterial | null>();
+  private readonly variants = new WeakMap<THREE.Material, THREE.Material | null>();
   /** per caster: its depth variant and shader, looked up once (thousands of plant batches) */
-  private readonly casters = new WeakMap<THREE.Mesh, { material: THREE.Material | THREE.Material[]; variant: THREE.ShaderMaterial | null; program: Program | null }>();
+  private readonly casters = new WeakMap<THREE.Mesh, { material: THREE.Material | THREE.Material[]; variant: THREE.Material | null; program: Program | null }>();
+  /** per moving caster: which of its materials cast (a bit each), and what it is drawn with */
+  private readonly movers = new WeakMap<THREE.Mesh, { material: THREE.Material | THREE.Material[]; solid: number; variant: THREE.Material | THREE.Material[]; programs: Program[] }>();
+  /** a car's paint and the like (not the world's own shaders): depth alone, the same for all */
+  private plainDepth: THREE.MeshBasicMaterial | null = null;
   private readonly programs = new Map<string, Program>();
   private readonly compileScene = new THREE.Scene();
   /** how many times the map has been drawn (tests, stats) */
   draws = 0;
 
-  private readonly uniforms: ShadowUniforms;
+  private readonly uniforms: MapUniforms;
+  private readonly soft: { value: THREE.Vector4 };
 
-  constructor(uniforms: ShadowUniforms) {
-    this.uniforms = uniforms;
-    this.camera.layers.set(SHADOW_LAYER);
+  /**
+   * `near`: the sharp map round the car (NEAR), into the uNear* uniforms; `moving`: what moves
+   * (MOVING, uMove*, drawn with drawMoving); else the wide one.
+   */
+  constructor(uniforms: ShadowUniforms, kind: 'wide' | 'near' | 'moving' | boolean = 'wide') {
+    if (kind === true) kind = 'near';
+    this.kind = kind === 'near' ? NEAR : kind === 'moving' ? MOVING : WIDE;
+    this.uniforms = kind === 'near' ? nearOf(uniforms) : kind === 'moving' ? moveOf(uniforms) : uniforms;
+    this.soft = uniforms.uShadowParams;
+    this.half = this.kind.half;
+    const { half, reach } = this.kind;
+    this.camera = new THREE.OrthographicCamera(-half, half, half, -half, 0, reach * 2);
+    // the moving map draws only what it is handed, whatever layer that is on
+    if (this.kind === MOVING) this.camera.layers.enableAll(); else this.camera.layers.set(SHADOW_LAYER);
     this.camera.matrixAutoUpdate = true;
   }
 
@@ -157,8 +262,9 @@ export class SunShadow {
   setMode(mode: ShadowMode) {
     if (mode === this.mode) return;
     this.mode = mode;
-    this.uniforms.uShadowParams.value.w = mode === 'soft' ? 1 : 0;
+    this.soft.value.w = mode === 'soft' ? 1 : 0;
     if (mode === 'off') {
+      this.live = 0;
       this.uniforms.uShadowParams.value.x = 0;
       this.uniforms.uShadowMap.value = NO_SHADOW_MAP;
       this.target?.dispose();
@@ -189,19 +295,20 @@ export class SunShadow {
 
   private ensureTarget() {
     if (this.target) return this.target;
-    const depth = new THREE.DepthTexture(MAP_SIZE, MAP_SIZE, THREE.UnsignedIntType);
+    const size = this.kind.size;
+    const depth = new THREE.DepthTexture(size, size, THREE.UnsignedIntType);
     // compared in the sampler (sampler2DShadow), and filtered: four neighbours' answers blend
     depth.compareFunction = THREE.LessEqualCompare;
     depth.minFilter = THREE.LinearFilter;
     depth.magFilter = THREE.LinearFilter;
     // three needs a colour attachment: the smallest one, never written (colorWrite off)
-    this.target = new THREE.WebGLRenderTarget(MAP_SIZE, MAP_SIZE, {
+    this.target = new THREE.WebGLRenderTarget(size, size, {
       format: THREE.RedFormat, type: THREE.UnsignedByteType, depthBuffer: true, stencilBuffer: false,
       depthTexture: depth, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
     });
     this.uniforms.uShadowMap.value = depth;
     // a few centimetres, in map depth
-    this.uniforms.uShadowParams.value.z = 0.06 / (REACH * 2);
+    this.uniforms.uShadowParams.value.z = 0.06 / (this.kind.reach * 2);
     return this.target;
   }
 
@@ -217,12 +324,13 @@ export class SunShadow {
     params.x = strength;
     // the step for this height: a new one only once the height is well past the current step's
     // edge, so hovering round one does not redraw the map back and forth
-    const want = Math.log((HALF + Math.max(0, height) * HALF_PER_HEIGHT) / HALF) / Math.log(HALF_STEP);
-    const step = want > this.step + 1.15 || want < this.step - 0.15 ? Math.min(HALF_STEPS, Math.max(0, Math.floor(want))) : this.step;
+    const { half: base, steps } = this.kind;
+    const want = Math.log((base + Math.max(0, height) * HALF_PER_HEIGHT) / base) / Math.log(HALF_STEP);
+    const step = want > this.step + 1.15 || want < this.step - 0.15 ? Math.min(steps, Math.max(0, Math.floor(want))) : this.step;
     const grown = step !== this.step;
     if (grown) {
       this.step = step;
-      this.half = HALF * HALF_STEP ** step;
+      this.half = base * HALF_STEP ** step;
     }
     const half = this.half;
     this.desired.set(focus.x + ahead.x * AHEAD * half, focus.y, focus.z + ahead.z * AHEAD * half);
@@ -241,6 +349,113 @@ export class SunShadow {
     return true;
   }
 
+  /** the moving map's strength as last asked for (0: not in use) */
+  private live = 0;
+
+  /**
+   * The moving map, per frame: placed as the still ones are (ahead of the car, in whole texels),
+   * and drawn with `casters` alone in it, every frame there are any. With none it is not drawn,
+   * and not read. Returns whether it drew.
+   */
+  drawMoving(renderer: THREE.WebGLRenderer, casters: Iterable<THREE.Object3D>, focus: THREE.Vector3, ahead: THREE.Vector3, sun: THREE.Vector3, strength: number) {
+    const params = this.uniforms.uShadowParams.value;
+    this.live = this.mode === 'off' ? 0 : strength;
+    if (this.live < 0.01) { params.x = 0; return false; }
+    const half = this.half;
+    this.desired.set(focus.x + ahead.x * AHEAD * half, focus.y, focus.z + ahead.z * AHEAD * half);
+    const moved = !this.placed
+      || Math.hypot(this.desired.x - this.center.x, this.desired.z - this.center.z) > MOVE * half
+      || Math.abs(this.desired.y - this.center.y) > 60;
+    const turned = !this.placed || this.sun.angleTo(sun) > SUN_TURN;
+    if (moved) this.center.copy(this.desired);
+    if (turned) this.sun.copy(sun).normalize();
+    if (moved || turned) this.aim();
+    const roots: THREE.Object3D[] = [];
+    for (const root of casters) if (shown(root)) roots.push(root);
+    if (!roots.length) { params.x = 0; return false; }
+    this.drawRoots(renderer, roots);
+    params.x = 1;
+    return true;
+  }
+
+  /**
+   * Whether the moving map, as last placed, shades in full where a body at `point` (scene metres)
+   * casts, `lift` metres over its ground (a jet's shadow lands far down the sun's rays).
+   */
+  castsAt(point: THREE.Vector3, lift: number) {
+    if (this.live < 0.01 || !this.placed || this.sun.y < 0.03) return false;
+    const along = Math.max(0, lift) / this.sun.y;
+    if (along > this.kind.reach * 0.8) return false;
+    const area = this.uniforms.uShadowArea.value;
+    return Math.hypot(point.x - this.sun.x * along - area.x, point.z - this.sun.z * along - area.y) < area.z;
+  }
+
+  /** Each root's solid parts, as they stand this frame: glass, lamps, sprites and small bits left out. */
+  private drawRoots(renderer: THREE.WebGLRenderer, roots: THREE.Object3D[]) {
+    const target = this.ensureTarget();
+    const previous = renderer.getRenderTarget();
+    const autoClear = renderer.autoClear;
+    const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
+    const hidden: THREE.Object3D[] = [];
+    const hide = (object: THREE.Object3D) => { object.visible = false; hidden.push(object); };
+    try {
+      renderer.setRenderTarget(target);
+      renderer.clear(false, true, false);
+      renderer.autoClear = false;
+      for (const root of roots) {
+        // where it stands now: the layer has just placed it, the scene's own update comes later
+        root.updateWorldMatrix(true, true);
+        root.traverseVisible((object) => {
+          const mesh = object as THREE.Mesh;
+          if (!mesh.isMesh) {
+            const drawn = object as THREE.Object3D & { isSprite?: boolean; isPoints?: boolean; isLine?: boolean };
+            if (drawn.isSprite || drawn.isPoints || drawn.isLine) hide(object);
+            return;
+          }
+          const material = mesh.material;
+          if (mesh.userData.halo || mesh.userData.beacon) { hide(mesh); return; }
+          if (!(mesh as THREE.InstancedMesh).isInstancedMesh) {
+            const geometry = mesh.geometry;
+            if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+            if (geometry.boundingSphere!.radius * mesh.matrixWorld.getMaxScaleOnAxis() < SMALL_PART) { hide(mesh); return; }
+          }
+          if (mesh.frustumCulled && !this.frustum.intersectsObject(mesh)) return;
+          // A car's body is one mesh of several materials (paint, chrome, glass): drawn whole, in one
+          // draw, as the silhouette of old was (its windows shade too); a part with a shader of its
+          // own keeps it, and then each part is drawn apart, the see-through ones not. Looked at
+          // every frame: a car fading in is see-through for a while, then not.
+          const list = Array.isArray(material) ? material : [material];
+          let solid = 0;
+          list.forEach((part, i) => { if (casts(part)) solid |= 1 << Math.min(30, i); });
+          if (!solid) { hide(mesh); return; }
+          let entry = this.movers.get(mesh);
+          if (!entry || entry.material !== material || entry.solid !== solid) {
+            const depth = list.map(part => !casts(part) ? this.none() : part instanceof THREE.ShaderMaterial ? this.variant(part) ?? this.none() : this.plain());
+            const whole = depth.every(variant => variant === this.plain() || variant === this.none());
+            const variant = whole ? this.plain() : depth;
+            const programs = [...new Set(whole ? [variant as THREE.Material] : depth)].filter(v => v !== this.none()).map(v => this.program(renderer, mesh, v));
+            entry = { material, solid, variant: Array.isArray(variant) && !Array.isArray(material) ? variant[0] : variant, programs };
+            this.movers.set(mesh, entry);
+          }
+          if (!entry.programs.every(program => program.isReady())) { hide(mesh); return; }
+          swapped.push([mesh, material]);
+          mesh.material = entry.variant;
+        });
+      }
+      // all in one draw: lent to a scene of their own for it (their parents untouched, their
+      // matrices as just worked out), where one render each cost a tenth of a millisecond apiece
+      this.batch.children = roots;
+      renderer.render(this.batch, this.camera);
+      this.draws++;
+    } finally {
+      this.batch.children = [];
+      for (const [mesh, material] of swapped) mesh.material = material;
+      for (const object of hidden) object.visible = true;
+      renderer.autoClear = autoClear;
+      renderer.setRenderTarget(previous);
+    }
+  }
+
   /** Point the light down the sun's rays at the centre, snapped to whole texels. */
   private aim() {
     const camera = this.camera;
@@ -253,7 +468,7 @@ export class SunShadow {
     camera.updateMatrix();
     this.right.setFromMatrixColumn(camera.matrix, 0);
     this.up.setFromMatrixColumn(camera.matrix, 1);
-    const half = this.half, texel = (half * 2) / MAP_SIZE;
+    const half = this.half, texel = (half * 2) / this.kind.size;
     camera.left = -half; camera.right = half; camera.top = half; camera.bottom = -half;
     // the shader's offset along the normal: about a texel
     this.uniforms.uShadowParams.value.y = texel;
@@ -261,7 +476,7 @@ export class SunShadow {
     const at = this.desired.copy(this.center)
       .addScaledVector(this.right, Math.round(x / texel) * texel - x)
       .addScaledVector(this.up, Math.round(y / texel) * texel - y);
-    camera.position.copy(at).addScaledVector(d, REACH);
+    camera.position.copy(at).addScaledVector(d, this.kind.reach);
     camera.updateMatrixWorld(true);
     camera.updateProjectionMatrix();
     this.scratch.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -274,7 +489,9 @@ export class SunShadow {
       0, 0, 0, 1,
     ).multiply(this.scratch);
     // the shadows fade out well inside the square, wherever the sun stands
-    this.uniforms.uShadowArea.value.set(at.x, at.z, half * 0.7, half * 0.95);
+    // (the moving map's casters come and go each frame: it is read nearly to its edge)
+    if (this.kind === MOVING) this.uniforms.uShadowArea.value.set(at.x, at.z, half * 0.85, half * 0.97);
+    else this.uniforms.uShadowArea.value.set(at.x, at.z, half * 0.7, half * 0.95);
     this.placed = true;
   }
 
@@ -289,6 +506,11 @@ export class SunShadow {
       root.traverse((object) => {
         const mesh = object as THREE.Mesh;
         if (!mesh.isMesh || !mesh.visible || !mesh.layers.isEnabled(SHADOW_LAYER)) return;
+        if (this.kind === NEAR && WIDE_ONLY.has(mesh.name.replace(/\d+$/, ''))) {
+          mesh.visible = false;
+          skipped.push(mesh);
+          return;
+        }
         // outside the map three culls it too (the same frustum): nothing to swap
         if (mesh.frustumCulled && !this.frustum.intersectsObject(mesh)) return;
         let entry = this.casters.get(mesh);
@@ -324,7 +546,7 @@ export class SunShadow {
     if (variant !== undefined) return variant;
     variant = null;
     if (material instanceof THREE.ShaderMaterial) {
-      variant = new THREE.ShaderMaterial({
+      const depth = new THREE.ShaderMaterial({
         vertexShader: material.vertexShader,
         fragmentShader: DEPTH_FRAGMENT,
         uniforms: material.uniforms,
@@ -335,14 +557,40 @@ export class SunShadow {
         // pushed back with the slope, so a sunlit face does not shadow itself
         polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2,
       });
-      variant.glslVersion = material.glslVersion;
+      depth.glslVersion = material.glslVersion;
+      variant = depth;
+    } else if (!material.transparent) {
+      // a car's own materials: three's standard ones, drawn as they are shaped, nothing coloured
+      variant = this.plain();
     }
     this.variants.set(material, variant);
     return variant;
   }
 
+  /** the moving casters, lent for their one draw (see drawRoots) */
+  private readonly batch = (() => {
+    const scene = new THREE.Scene();
+    scene.matrixAutoUpdate = false;
+    scene.matrixWorldAutoUpdate = false;
+    return scene;
+  })();
+
+  /** what a moving caster's see-through part is drawn with in the map: nothing (three skips it) */
+  private noDepth: THREE.MeshBasicMaterial | null = null;
+  private none() {
+    return this.noDepth ??= new THREE.MeshBasicMaterial({ visible: false });
+  }
+
+  /** a car's paint and the like: three's own shaders, drawn as they are shaped, nothing coloured */
+  private plain() {
+    return this.plainDepth ??= new THREE.MeshBasicMaterial({
+      colorWrite: false, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2,
+    });
+  }
+
   /** The linked shader for a caster as drawn here; asked for (linking in parallel) on first sight. */
-  private program(renderer: THREE.WebGLRenderer, mesh: THREE.Mesh, variant: THREE.ShaderMaterial) {
+  private program(renderer: THREE.WebGLRenderer, mesh: THREE.Mesh, variant: THREE.Material) {
     const instanced = mesh instanceof THREE.InstancedMesh;
     const key = `${variant.uuid}:${instanced ? (mesh.instanceColor ? 2 : 1) : 0}`;
     let program = this.programs.get(key);

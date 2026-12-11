@@ -31,6 +31,7 @@ import { SHADOW_LAYER } from './sunShadow.ts';
 import type { BuildingSolid } from '@/game/BuildingCollisions';
 import type { WorldDamage } from '@/net/worldDamage';
 import { keySeed, seededRandom } from './sharedRandom.ts';
+import { fromLandmarkFrame, landmarksNear } from '../landmarks/registry.ts';
 
 /**
  * Casts the sun's shadow: drawn into the shadow map too (sunShadow.ts). Not what light passes
@@ -1780,6 +1781,18 @@ export class WorldTiles {
           [lngFromMercator(x + c * -hw + s * hl), latFromMercator(y - (-s * -hw + c * hl))],
         ];
         out.push({ rings: [ring], crest: m[i + 2] * exaggeration, roof: { eaves: m[i + 6], peak: m[i + 6], half: 0, ridgeA: null, ridgeB: null } });
+      }
+    }
+    // the landmarks' own solids (their OSM parts are left out of the tiles): legs, floors, shafts
+    for (const landmark of landmarksNear(center[0], center[1], radius + 400)) {
+      const crest = exaggeration ? (this.groundAt(landmark.anchor[0], landmark.anchor[1]) ?? 0) * exaggeration : 0;
+      for (const solid of landmark.collider) {
+        out.push({
+          rings: solid.rings.map((ring) => ring.map(([x, z]) => fromLandmarkFrame(landmark, x, z))),
+          crest,
+          roof: { eaves: solid.top, peak: solid.top, half: 0, ridgeA: null, ridgeB: null },
+          base: solid.base,
+        });
       }
     }
     return out;

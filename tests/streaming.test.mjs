@@ -1475,7 +1475,7 @@ test('a laser hit lowers the spider HP and flashes its armour before restoring i
     layer = vehicleLayer(mech, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, world: { roofAt: () => null, raycastBuildings: () => null },
+      groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, castMovingShadow: () => false, world: { roofAt: () => null, raycastBuildings: () => null },
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ height: 800 }),
     });
@@ -1529,7 +1529,7 @@ test('a fire engine keeps spraying water and only extinguishes the window once t
     layer.fuse();
     layer.onAdd({
       groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, setFirePanes() {},
-      shadowSun: () => null, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
+      shadowSun: () => null, castMovingShadow: () => false, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
       fireFacadesNear: () => ({ middle: position, crest: 20, top: 28, panes: [pane] }),
       raycastBuildings: (from, _fromAltitude, to) => blocked && from[1] < barrier[1] && to[1] >= barrier[1]
         ? { point: barrier, altitude: 4 } : null,
@@ -1572,7 +1572,7 @@ test('the worm loses its ground shadow while burrowed and regains it on the surf
     const car = cars.find(car => car.id === MECH_ID), worm = cars.find(car => car.id === WORM_ID);
     layer = vehicleLayer(car, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
-    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'paved', wetAt: () => false, triggerRepaint() {}, shadowSun: () => null,
+    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'paved', wetAt: () => false, triggerRepaint() {}, shadowSun: () => null, castMovingShadow: () => false,
       world: { raycastBuildings: () => null } });
     const sceneObjects = new Set(layer.scene.children);
     const setWorm = (under, seq) => layer.setExtraTargets([{ id: 'enemy-worm', position, heading: 0, car: worm, driver: 'Worm',
@@ -1611,7 +1611,7 @@ test('an enemy worm crater is placed on the ground in its first frame', () => {
     const car = cars.find(car => car.id === MECH_ID), worm = cars.find(car => car.id === WORM_ID);
     layer = vehicleLayer(car, new VehicleController(here, 0), () => 50, () => 0, () => 0, () => {});
     layer.fuse();
-    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'dirt', wetAt: () => false, triggerRepaint() {}, shadowSun: () => null,
+    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'dirt', wetAt: () => false, triggerRepaint() {}, shadowSun: () => null, castMovingShadow: () => false,
       world: { raycastBuildings: () => null } });
     const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
     const setWorm = (under, seq) => layer.setExtraTargets([{ id: 'enemy-worm', position, heading: 0, car: worm, driver: 'Worm',
@@ -1648,7 +1648,7 @@ test('a destroyed dinosaur stays on its roof after the fight, and the invasion s
     const vehicle = new VehicleController(here, 0);
     layer = vehicleLayer(mech, vehicle, () => carAltitude, () => 0, () => 0, () => {});
     layer.fuse();
-    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, world: { raycastBuildings: () => null } });
+    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, castMovingShadow: () => false, world: { raycastBuildings: () => null } });
     const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
     // in the game the layer's scene sits inside the map's, lifted to the car's height: the wreck
     // must still lie on its roof, not that far below it
@@ -4443,7 +4443,7 @@ test('a spider web visibly tethers a fighter and a stalled ground impact wrecks 
     fighter.airborne = true;
     vehicle.speed = 90;
     const map = {
-      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null,
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null, castMovingShadow: () => false,
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ width: 800, height: 600 }), triggerRepaint() {},
       raycastBuildings: () => null, setFlightStream() {}, setMinimumViewDistance() {},
@@ -4516,7 +4516,7 @@ test('fighter rocket lock reacquires visible enemies and Tab can hold a neutral'
     layer = vehicleLayer(car, new VehicleController(here, 0), () => altitude, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null,
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null, castMovingShadow: () => false,
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ width: 800, height: 600 }), triggerRepaint() {}, prepareObject() {}, project,
       world: { roofAt: () => null, raycastBuildings: (_from, _altitude, to) => screenX(to) === blocked ? {} : null },
@@ -4715,7 +4715,7 @@ test('jet rockets make a visible explosion and emit its sound on glass, roofs, g
         layer.fuse();
         layer.onAdd({ groundAt: () => 0, waterLevelAt: () => water, wetAt: () => water != null,
           world: { raycastBuildings: () => null },
-          surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, fireFacadesNear: () => null });
+          surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, castMovingShadow: () => false, fireFacadesNear: () => null });
         layer.onShot = (kind, point) => { if (kind === 'impact') sounds.push(point); };
         layer.setAim({ screen: [0, 0], ground: target, altitude: 0 });
         assert.ok(layer.fireRockets(true));

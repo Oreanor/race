@@ -6,12 +6,15 @@ import type { WheelStyle } from '../../rendering/vehicleLayer/wheel/wheelStyle.t
 
 type Preset = Partial<WheelStyle>;
 
+// five-spoke wheels have a tyre as tall as the Beetle's own: the rim is this share of the tyre's radius
+const fiveSpokeRim = 0.68;
+
 // several cars were generated with the same wheel
-const whiteFiveSpoke: Preset = { kind: 'spokes', count: 5, spoke: 0.62, taper: 0.35, rim: 0.74, hub: 0.3, lugs: 5, inset: 0.14, metal: '#eceeed', finish: 'paint', cap: '#d2d2cf', capFinish: 'paint' };
-const star: Preset = { kind: 'spokes', count: 5, spoke: 0.4, taper: 0.5, rim: 0.78, hub: 0.26, lugs: 0, inset: 0.12, cone: -0.04, metal: '#dfe1e2', finish: 'polished', cap: '#6a6d6f', capFinish: 'satin' };
+const whiteFiveSpoke: Preset = { kind: 'spokes', count: 5, spoke: 0.62, taper: 0.35, rim: fiveSpokeRim, hub: 0.3, lugs: 5, inset: 0.14, metal: '#eceeed', finish: 'paint', cap: '#d2d2cf', capFinish: 'paint' };
+const star: Preset = { kind: 'spokes', count: 5, spoke: 0.4, taper: 0.5, rim: fiveSpokeRim, hub: 0.26, lugs: 0, inset: 0.12, cone: -0.04, metal: '#dfe1e2', finish: 'polished', cap: '#6a6d6f', capFinish: 'satin' };
 const goldMesh: Preset = { kind: 'mesh', count: 22, spoke: 0.62, rim: 0.8, dish: 0.12, hub: 0.24, lugs: 0, inset: 0.16, metal: '#c9a443', finish: 'satin', lip: '#e6e8ea', lipFinish: 'polished', capFinish: 'paint' };
 const chromeCap: Preset = { kind: 'cap', hub: 0.92, rim: 0.64, inset: 0.08, cone: 0.02, metal: '#c0c3c3', finish: 'chrome', cap: '#dcdfe0', capFinish: 'chrome' };
-const mustang65: Preset = { kind: 'spokes', count: 5, spoke: 0.56, taper: 0.4, rim: 0.8, hub: 0.28, lugs: 5, inset: 0.16, metal: '#cfd3d6', finish: 'polished', cap: '#c5cbd1', capFinish: 'chrome' };
+const mustang65: Preset = { kind: 'spokes', count: 5, spoke: 0.56, taper: 0.4, rim: fiveSpokeRim, hub: 0.28, lugs: 5, inset: 0.16, metal: '#cfd3d6', finish: 'polished', cap: '#c5cbd1', capFinish: 'chrome' };
 
 export const stylePresets: Record<string, Preset> = {
   'vw-bug': mustang65,
@@ -29,17 +32,17 @@ export const stylePresets: Record<string, Preset> = {
   'cadillac-ambulance': { ...chromeCap, hub: 0.95, rim: 0.52, band: { from: 0.55, to: 0.86, color: '#efefea' } },
   'double-decker': { kind: 'truck', count: 8, rim: 0.56, lugs: 8, inset: 0.06, metal: '#7c2410', finish: 'paint', cap: '#611b0d', capFinish: 'paint' },
   'fleetline-police': { kind: 'cap', hub: 0.5, rim: 0.64, inset: 0.08, metal: '#1d1b18', finish: 'paint', cap: '#dddcd7', capFinish: 'chrome' },
-  'gallardo-police': { ...star, spoke: 0.52, taper: 0.3, rim: 0.8, metal: '#abaaa8', cap: '#555250' },
+  'gallardo-police': { ...star, spoke: 0.52, taper: 0.3, metal: '#abaaa8', cap: '#555250' },
   'mustang-65': mustang65,
   'supra-82': { kind: 'spokes', count: 8, spoke: 0.62, taper: 0.1, rim: 0.68, hub: 0.4, lugs: 4, inset: 0.12, metal: '#cacac9', finish: 'polished', cap: '#b5b5b6', capFinish: 'polished' },
   'car': { kind: 'disc', count: 5, rim: 0.62, hub: 0.32, lugs: 0, inset: 0.12, metal: '#2b2f33', finish: 'satin', cap: '#6d6866', capFinish: 'satin' },
   'optimus': { kind: 'disc', count: 5, spoke: 0.9, rim: 0.74, hub: 0.46, lugs: 0, inset: 0.12, metal: '#cfcfce', finish: 'polished', cap: '#26272a', capFinish: 'matte' },
-  'mustang-2018': { kind: 'spokes', count: 5, spoke: 0.9, taper: 0.05, rim: 0.8, hub: 0.3, lugs: 0, inset: 0.1, metal: '#cddbe4', finish: 'polished', cap: '#c1cedb', capFinish: 'polished' },
+  'mustang-2018': { kind: 'spokes', count: 5, spoke: 0.9, taper: 0.05, rim: fiveSpokeRim, hub: 0.3, lugs: 0, inset: 0.1, metal: '#cddbe4', finish: 'polished', cap: '#c1cedb', capFinish: 'polished' },
   'gt40': { kind: 'spokes', count: 10, spoke: 0.3, taper: 0.3, rim: 0.68, hub: 0.28, lugs: 0, inset: 0.16, metal: '#ececea', finish: 'polished', cap: '#b3afa3', capFinish: 'chrome' },
   'batmobile': { kind: 'cap', hub: 0.7, rim: 0.62, inset: 0.1, cone: -0.03, metal: '#8f8f8f', finish: 'satin', cap: '#a6a6a6', capFinish: 'satin' },
-  'mclaren-f1-gtr': { ...star, spoke: 0.36, rim: 0.7, metal: '#a5a4a4', cap: '#b9280f', capFinish: 'paint' },
-  'ferrari-f40': { ...star, spoke: 0.6, taper: 0.4, rim: 0.76, hub: 0.3 },
-  'laferrari': { ...star, spoke: 0.26, rim: 0.82, hub: 0.2, metal: '#eceeed', cap: '#d6c745', capFinish: 'paint' },
+  'mclaren-f1-gtr': { ...star, spoke: 0.36, metal: '#a5a4a4', cap: '#b9280f', capFinish: 'paint' },
+  'ferrari-f40': { ...star, spoke: 0.6, taper: 0.4, hub: 0.3 },
+  'laferrari': { ...star, spoke: 0.26, hub: 0.2, metal: '#eceeed', cap: '#d6c745', capFinish: 'paint' },
   'lada-niva': { kind: 'disc', count: 10, spoke: 0.15, rim: 0.68, hub: 0.36, lugs: 5, inset: 0.1, metal: '#d2d2d4', finish: 'paint', cap: '#c1c1c2', capFinish: 'paint' },
   'bmw-m3-e30': { ...goldMesh, cap: '#3d5da6' },
   'vw-passat-b3': { kind: 'spokes', count: 15, spoke: 0.5, taper: 0, rim: 0.8, hub: 0.22, lugs: 0, inset: 0.1, metal: '#eef3f7', finish: 'paint', cap: '#9c9485', capFinish: 'satin' },

@@ -37,6 +37,7 @@ import { EVACUATION_COST, FuelTank } from './Fuel.ts';
 import { atStation, nearestStation, SERVICE_REACH, type CivicKind, type Station } from './poi.ts';
 import { metersBetween, offsetMeters } from './meters.ts';
 import { fuelStationsLayer } from '@/rendering/FuelStationsLayer';
+import { landmarksLayer } from '@/rendering/LandmarksLayer';
 import { trainsLayer } from '@/rendering/TrainsLayer';
 import { RailNetwork, TrainTraffic } from './Trains.ts';
 import { canCable, Hauler, type HaulHost } from './Hauler.ts';
@@ -583,6 +584,7 @@ export class GameEngine {
       this.mapLoaded = true;
       this.fuelLayer = fuelStationsLayer();
       this.map.addLayer(this.fuelLayer);
+      this.map.addLayer(landmarksLayer());
       this.trainLayer = trainsLayer();
       this.map.addLayer(this.trainLayer);
       const layer = this.trainLayer;

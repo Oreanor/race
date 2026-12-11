@@ -17,6 +17,7 @@ import type { InstanceSet } from './vegetationTile.ts';
 import { buildingStyleKey, primaryTileSeam } from '../../game/buildings/wallOverlap.ts';
 import { clusterBuildingStyleKeys, ringArea } from '../../game/buildings/buildingStyleCluster.ts';
 import { assembledWall, type BuildingAssembly } from './buildingAssembly.ts';
+import { clearedByLandmark } from '../landmarks/registry.ts';
 import { cutCoveredWalls } from './wallCut.ts';
 import { doorSteps, STEP_DEPTH, STEP_RISE, STEP_ROWS, STEP_SINK } from './doorSteps.ts';
 import { tileCorner, tileSpan, latFromMercator, type TileId } from '../mercator.ts';
@@ -653,6 +654,8 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         const fp = [ringKey(ring), ...polygon.slice(1).map(ringKey).sort()].join('|');
         let sx = 0, sy = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (const p of ring) { sx += p.x; sy += p.y; x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+        // a landmark's own model stands here (landmarks/registry): its OSM parts give way
+        if (clearedByLandmark(...lngLatOf(tile, extent, sx / ring.length, sy / ring.length))) return;
         const candidate: Candidate = {
           id: `${f}:${pi}`, height: height0, base: base0, ring, cx: sx / ring.length, cy: sy / ring.length,
           box: [x0, y0, x1, y1], area: ringArea(ring), hasHoles: polygon.length > 1,

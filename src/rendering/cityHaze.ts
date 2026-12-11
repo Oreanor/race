@@ -60,6 +60,20 @@ export function cityHaze<T extends THREE.Material>(material: T): T {
       shader.uniforms.uShadowMatrix = world.uShadowMatrix!;
       shader.uniforms.uShadowArea = world.uShadowArea!;
       shader.uniforms.uShadowParams = world.uShadowParams!;
+      // the sharp map round the car (left at its defaults, x 0, it is not read)
+      if (world.uNearMap && world.uNearMatrix && world.uNearArea && world.uNearParams) {
+        shader.uniforms.uNearMap = world.uNearMap;
+        shader.uniforms.uNearMatrix = world.uNearMatrix;
+        shader.uniforms.uNearArea = world.uNearArea;
+        shader.uniforms.uNearParams = world.uNearParams;
+      }
+      // and the map of what moves (our car, the traffic): the same way
+      if (world.uMoveMap && world.uMoveMatrix && world.uMoveArea && world.uMoveParams) {
+        shader.uniforms.uMoveMap = world.uMoveMap;
+        shader.uniforms.uMoveMatrix = world.uMoveMatrix;
+        shader.uniforms.uMoveArea = world.uMoveArea;
+        shader.uniforms.uMoveParams = world.uMoveParams;
+      }
     }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;')
