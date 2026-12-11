@@ -3,6 +3,9 @@ import { simpleLit, type SimpleLitUniforms } from '../map/simpleLit.ts';
 import { SHADOW_LAYER } from '../map/sunShadow.ts';
 import { buildEiffelTower, EIFFEL_PALETTE } from './eiffelTower.ts';
 import { buildOstankinoTower, OSTANKINO_PALETTE } from './ostankinoTower.ts';
+import { loadImportedLandmark } from './importedModels.ts';
+import type { Landmark } from './registry.ts';
+import { buildStonehenge, STONEHENGE_PALETTE } from './stonehenge.ts';
 
 // The landmarks' models by id (registry: where they stand). Each builds its three LODs when
 // asked, one at a time (a host spreads them over frames), one mesh per material (a handful of
@@ -17,9 +20,13 @@ type ModelSource = {
 export const LANDMARK_MODELS: Record<string, ModelSource> = {
   eiffel_tower: { build: buildEiffelTower, palette: EIFFEL_PALETTE },
   ostankino_tower: { build: buildOstankinoTower, palette: OSTANKINO_PALETTE },
+  stonehenge: { build: buildStonehenge, palette: STONEHENGE_PALETTE },
 };
 
 export type LandmarkModel = {
+  details: readonly (0 | 1 | 2)[];
+  /** Imported assets are available once their fetch and decode finish. */
+  pending?: Promise<void>;
   /** LOD0, LOD1, LOD2 as they are built (null: not yet) */
   lods: (THREE.Group | null)[];
   /** triangles per LOD built */
@@ -30,9 +37,35 @@ export type LandmarkModel = {
 };
 
 /** A landmark's model, no LOD built yet; null for an id with no model. */
-export function createLandmarkModel(id: string, uniforms: SimpleLitUniforms): LandmarkModel | null {
+export function createLandmarkModel(landmark: Landmark, uniforms: SimpleLitUniforms): LandmarkModel | null {
+  const { id } = landmark;
   const source = LANDMARK_MODELS[id];
-  if (!source) return null;
+  if (!source) {
+    const loading = loadImportedLandmark(landmark, uniforms);
+    if (!loading) return null;
+    let imported: Awaited<typeof loading> | undefined;
+    let disposed = false;
+    const model: LandmarkModel = {
+      details: [0],
+      lods: [null, null, null],
+      triangles: [null, null, null],
+      pending: loading.then((asset) => {
+        if (disposed) { asset.dispose(); return; }
+        imported = asset;
+        model.triangles[0] = asset.triangles;
+      }),
+      build() {
+        if (!imported) throw new Error(`Model ${id} is not loaded`);
+        return model.lods[0] = imported.group;
+      },
+      dispose() {
+        disposed = true;
+        imported?.dispose();
+        imported = undefined;
+      },
+    };
+    return model;
+  }
   const materials = new Map<string, THREE.Material>();
   const material = (key: string) => {
     let found = materials.get(key);
@@ -41,6 +74,7 @@ export function createLandmarkModel(id: string, uniforms: SimpleLitUniforms): La
   };
   const geometries: THREE.BufferGeometry[] = [];
   const model: LandmarkModel = {
+    details: [2, 1, 0],
     lods: [null, null, null],
     triangles: [null, null, null],
     build(detail) {

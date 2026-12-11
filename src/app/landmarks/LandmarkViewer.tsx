@@ -27,6 +27,8 @@ export default function LandmarkViewer() {
     const landmark = LANDMARKS.find((l) => l.id === params.get('id')) ?? LANDMARKS[0];
     const [x0, y0, z0, x1, y1, z1] = landmark.bounds;
     const height = y1 - y0, reach = Math.max(x1 - x0, z1 - z0) / 2;
+    // how far the cameras stand back: by the height, or for a low, wide one (Stonehenge) by its spread
+    const size = Math.max(height, reach * 0.6);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -62,24 +64,38 @@ export default function LandmarkViewer() {
     part(24.4, 3.2, 14.4, '#5f6b74', -30, 20, front + 10);
     scene.add(scale);
 
-    const model = createLandmarkModel(landmark.id, uniforms);
-    if (!model) { setNote(`${landmark.id}: модели ещё нет`); return; }
-    const lods = ([0, 1, 2] as const).map((d) => model.build(d));
-    for (const g of lods) scene.add(g);
-    disposables.push(model);
-    let forced: number | null = params.get('lod') == null ? null : Number(params.get('lod'));
-    const lodFor = (d: number) => forced ?? (d < landmark.lods[0] ? 0 : d < landmark.lods[1] ? 1 : 2);
+    const model = createLandmarkModel(landmark, uniforms);
+    const lods = model?.lods ?? [];
+    let disposed = false;
+    const show = () => {
+      if (!model || disposed) return;
+      for (const detail of model.details) scene.add(model.build(detail));
+      const counts = model.details.slice().sort().map((d) => model.triangles[d]).join(' / ');
+      setNote(`${landmark.name}, ${landmark.city} · треугольников: ${counts} · рядом: человек 1,8 м, машина, дом 20 м`);
+    };
+    if (model) {
+      disposables.push(model);
+      if (model.pending) {
+        setNote(`${landmark.name} — загрузка…`);
+        model.pending.then(show, () => { if (!disposed) setNote(`${landmark.name} — ошибка загрузки модели`); });
+      } else show();
+    } else setNote(`${landmark.name} — модели ещё нет`);
+    let forced: number | null = params.has('lod') ? Number(params.get('lod')) : null;
+    const lodFor = (d: number) => {
+      const wanted = forced ?? (d < landmark.lods[0] ? 0 : d < landmark.lods[1] ? 1 : 2);
+      return model?.details.find((detail) => detail === wanted) ?? 0;
+    };
 
     const views: Record<string, View> = {
-      front: { at: [0, height * 0.35, height * 2.1], look: [0, height * 0.42, 0] },
-      back: { at: [0, height * 0.35, -height * 2.1], look: [0, height * 0.42, 0] },
-      left: { at: [-height * 2.1, height * 0.35, 0], look: [0, height * 0.42, 0] },
-      right: { at: [height * 2.1, height * 0.35, 0], look: [0, height * 0.42, 0] },
-      34: { at: [height * 1.4, height * 0.55, height * 1.5], look: [0, height * 0.4, 0] },
-      top: { at: [0.01, height * 2.6, 0.01], look: [0, 0, 0] },
+      front: { at: [0, size * 0.35, size * 2.1], look: [0, height * 0.42, 0] },
+      back: { at: [0, size * 0.35, -size * 2.1], look: [0, height * 0.42, 0] },
+      left: { at: [-size * 2.1, size * 0.35, 0], look: [0, height * 0.42, 0] },
+      right: { at: [size * 2.1, size * 0.35, 0], look: [0, height * 0.42, 0] },
+      34: { at: [size * 1.4, size * 0.55, size * 1.5], look: [0, height * 0.4, 0] },
+      top: { at: [0.01, size * 2.6, 0.01], look: [0, 0, 0] },
       human: { at: [8, 1.7, front + 30], look: [0, height * 0.45, 0] },
       under: { at: [0, 1.7, reach * 0.4], look: [0, height * 0.35, -reach * 0.1] },
-      far: { at: [height * 6, height * 0.6, height * 8], look: [0, height * 0.4, 0] },
+      far: { at: [size * 6, size * 0.6, size * 8], look: [0, height * 0.4, 0] },
     };
     const view = (name: string) => {
       const v = views[name] ?? views[34];
@@ -92,11 +108,13 @@ export default function LandmarkViewer() {
     const stats = () => {
       const d = camera.position.distanceTo(new THREE.Vector3(0, height * 0.4, 0));
       const lod = lodFor(d);
-      const box = new THREE.Box3().setFromObject(lods[lod]);
+      const group = lods[lod];
+      if (!group || !model) return null;
+      const box = new THREE.Box3().setFromObject(group);
       return {
         id: landmark.id, lod, distance: Math.round(d),
         triangles: model.triangles,
-        draws: lods.map((g) => g.children.length),
+        draws: lods.map((g) => g?.children.length ?? null),
         bounds: [box.min, box.max].map((p) => [p.x, p.y, p.z].map((n) => Math.round(n * 100) / 100)),
       };
     };
@@ -105,7 +123,6 @@ export default function LandmarkViewer() {
       look: (at: [number, number, number], target: [number, number, number]) => { camera.position.set(...at); controls.target.set(...target); controls.update(); },
       lod: (n: number | null) => { forced = n; },
     };
-    setNote(`${landmark.id} — ${landmark.name}, ${landmark.city} · треугольников LOD0/1/2: ${model.triangles.join(' / ')} · вызовов отрисовки: ${lods.map((g) => g.children.length).join(' / ')} · рядом: человек 1,8 м, машина, дом 20 м`);
 
     const resize = () => {
       const w = container.clientWidth, h = container.clientHeight;
@@ -121,12 +138,13 @@ export default function LandmarkViewer() {
       raf = requestAnimationFrame(frame);
       controls.update();
       const lod = lodFor(camera.position.distanceTo(middle));
-      lods.forEach((g, i) => { g.visible = i === lod; });
+      lods.forEach((g, i) => { if (g) g.visible = i === lod; });
       uniforms.uCameraPos.value.copy(camera.position);
       renderer.render(scene, camera);
     };
     raf = requestAnimationFrame(frame);
     return () => {
+      disposed = true;
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
       controls.dispose();

@@ -16,13 +16,11 @@ import { createLandmarkModel, type LandmarkModel } from '@/world3d/landmarks/mod
 
 const LOAD = 12_000;
 const DROP = 16_000;
-/** the order LODs are built in: the far one first, it shows soonest */
-const BUILD_ORDER = [2, 1, 0] as const;
-
 type Program = { isReady: () => boolean };
 type Live = {
   landmark: Landmark;
   model: LandmarkModel;
+  loaded: boolean;
   root: THREE.Group;
   ground: number | null;
   /** the LOD shown (-1: none yet) */
@@ -85,17 +83,22 @@ export function landmarksLayer(): MapLayer & { scene: THREE.Scene; placement: TH
     }
     for (const landmark of landmarksNear(lng, lat, LOAD)) {
       if (live.has(landmark.id)) continue;
-      const model = createLandmarkModel(landmark.id, uniforms);
+      const model = createLandmarkModel(landmark, uniforms);
       if (!model) continue;
       const root = new THREE.Group();
       root.name = landmark.id;
       root.matrixAutoUpdate = false;
-      const item: Live = { landmark, model, root, ground: null, shown: -1, programs: [null, null, null] };
+      const item: Live = { landmark, model, root, ground: null, shown: -1, loaded: !model.pending, programs: [null, null, null] };
       // the scene's metres are true near its origin: a new city's landmark moves it there
       if (!origin || Math.abs(landmark.anchor[1] - origin[1]) > 0.3 || Math.abs(landmark.anchor[0] - origin[0]) > 0.5) setOrigin(landmark.anchor);
       live.set(landmark.id, item);
       place(item);
       scene.add(root);
+      model.pending?.then(() => {
+        if (live.get(landmark.id) !== item) return;
+        item.loaded = true;
+        map?.triggerRepaint();
+      }).catch((error) => console.warn(`Landmark ${landmark.id} did not load`, error));
     }
     // the tiles come in later than the model, and relief can be switched
     for (const item of live.values()) {
@@ -111,7 +114,8 @@ export function landmarksLayer(): MapLayer & { scene: THREE.Scene; placement: TH
   /** One LOD built this frame, for one landmark at most. */
   function buildOne() {
     for (const item of live.values()) {
-      const detail = BUILD_ORDER.find((d) => !item.model.lods[d]);
+      if (!item.loaded) continue;
+      const detail = item.model.details.find((d) => !item.model.lods[d]);
       if (detail === undefined) continue;
       const group = item.model.build(detail);
       group.visible = false;
@@ -130,7 +134,8 @@ export function landmarksLayer(): MapLayer & { scene: THREE.Scene; placement: TH
     placement,
     fuse(world) {
       if (!world) return;
-      uniforms = world;
+      // Tile draws write their own fade into the shared world uniform.
+      uniforms = { ...world, uTileFade: { value: 1 } };
       // one made before this had the stand-in light: made again
       for (const [id, item] of live) drop(id, item);
     },

@@ -630,6 +630,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       ? sampleTerrainGrid(terrain.heights, terrain.grid, p[0] / extent, p[1] / extent)
       : dem ? sampleDem(dem, p[0] * demScale, p[1] * demScale) : 0;
     const inset = (options.inset ?? 0) * toMerc / k; // meters → tile pixels
+    const metresPerPixel = k * metersScale;
 
     // Pass 1. OSM often has a building outline plus its parts (building:part) with
     // the same or overlapping footprints. Cull duplicate volumes, never the lower
@@ -655,7 +656,8 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         let sx = 0, sy = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (const p of ring) { sx += p.x; sy += p.y; x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
         // a landmark's own model stands here (landmarks/registry): its OSM parts give way
-        if (clearedByLandmark(...lngLatOf(tile, extent, sx / ring.length, sy / ring.length))) return;
+        const span = Math.hypot(x1 - x0, y1 - y0) * metresPerPixel;
+        if (clearedByLandmark(...lngLatOf(tile, extent, sx / ring.length, sy / ring.length), span)) return;
         const candidate: Candidate = {
           id: `${f}:${pi}`, height: height0, base: base0, ring, cx: sx / ring.length, cy: sy / ring.length,
           box: [x0, y0, x1, y1], area: ringArea(ring), hasHoles: polygon.length > 1,

@@ -183,7 +183,7 @@ export function standaloneUniforms(): SimpleLitUniforms {
  * `fade` (instanced only): [from, to] metres from the camera over which each instance shrinks
  * away to nothing; past `to` its triangles are thrown out before they are drawn.
  */
-export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitUniforms, options: { side?: THREE.Side; foliage?: boolean; shiny?: boolean; glow?: boolean; broadleaf?: boolean; branches?: boolean; fade?: readonly [number, number]; surface?: PropSurface } = {}) {
+export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitUniforms, options: { side?: THREE.Side; foliage?: boolean; shiny?: boolean; glow?: boolean; broadleaf?: boolean; branches?: boolean; fade?: readonly [number, number]; surface?: PropSurface; map?: THREE.Texture } = {}) {
   const defines: Record<string, string> = {};
   if (options.broadleaf) defines.BROADLEAF = '';
   if (options.branches) defines.BRANCHES = '';
@@ -192,7 +192,10 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
   if (options.glow) defines.GLOW_PARTS = '';
   if (options.fade) defines.FADE = '';
   if (options.surface) defines.SURFACE = '';
+  if (options.map) defines.PROP_MAP = '';
   const surface = options.surface;
+  const map = options.map;
+  map?.updateMatrix();
   return new THREE.ShaderMaterial({
     side: options.side ?? THREE.FrontSide,
     defines,
@@ -206,6 +209,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       ...(options.foliage ? leaves() : {}),
       // uSurf: material, metres per tile, strength
       ...(surface ? { ...buildingAtlas(), uSurf: { value: new THREE.Vector3(surface.m, surface.tile ?? ATLAS_TILE_M[surface.m] ?? 2, surface.strength ?? 0.7) } } : {}),
+      ...(map ? { uPropMap: { value: map }, uPropUv: { value: map.matrix } } : {}),
       // uFadePivot: the point (instance metres) a far prop shrinks into
       ...(options.fade ? { uFade: { value: new THREE.Vector2(...options.fade) }, uFadePivot: { value: new THREE.Vector3() } } : {}),
     },
@@ -218,6 +222,10 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       varying vec3 vNormal;
       varying vec3 vWorld;
       varying vec3 vTint;
+      #ifdef PROP_MAP
+        uniform mat3 uPropUv;
+        varying vec2 vPropUv;
+      #endif
       #ifdef FOLIAGE
         attribute float aShade;
         varying float vShade;
@@ -302,6 +310,9 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
         #else
           vTint = vec3(1.0);
         #endif
+        #ifdef PROP_MAP
+          vPropUv = (uPropUv * vec3(uv, 1.0)).xy;
+        #endif
         vec4 world = modelMatrix * p;
         world.y += iGround * uExag;
         vWorld = world.xyz;
@@ -332,6 +343,10 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       varying vec3 vNormal;
       varying vec3 vWorld;
       varying vec3 vTint;
+      #ifdef PROP_MAP
+        uniform sampler2D uPropMap;
+        varying vec2 vPropUv;
+      #endif
       varying float vHash;
       uniform vec4 uSeason;
       #ifdef FOLIAGE
@@ -349,6 +364,9 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       void main() {
         vec3 n = normalize(vNormal);
         vec3 tint = vTint;
+        #ifdef PROP_MAP
+          tint *= texture2D(uPropMap, vPropUv).rgb;
+        #endif
         #ifdef BROADLEAF
           // one colour per tree for the season (linear colours)
           float h = vHash;

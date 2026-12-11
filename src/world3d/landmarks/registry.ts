@@ -5,6 +5,7 @@
 
 import { EIFFEL, eiffelInner, eiffelOuter } from './eiffelProfile.ts';
 import { OSTANKINO, coneRadius, shaftRadius } from './ostankinoProfile.ts';
+import { STONEHENGE_LAYOUT, ringPoint, stoneFootprint } from './stonehengeLayout.ts';
 
 export type LandmarkStatus = 'pending' | 'in_progress' | 'awaiting_asset' | 'review_needed' | 'done';
 
@@ -29,6 +30,8 @@ export type Landmark = {
   lods: [number, number];
   /** OSM building parts whose middle falls in this ring (model frame) are not drawn by the tiles */
   clear: [number, number][];
+  /** Leave larger structures around the replaced parts, such as Fort Wood. */
+  clearMaxSpan?: number;
   collider: LandmarkSolid[];
   status: LandmarkStatus;
   assetRequests: string[];
@@ -71,6 +74,11 @@ function eiffelSolids(): LandmarkSolid[] {
 /** A circle as a polygon (n corners) round the middle. */
 const circle = (r: number, n = 12): [number, number][] =>
   Array.from({ length: n }, (_, k) => [Math.cos(k / n * Math.PI * 2) * r, Math.sin(k / n * Math.PI * 2) * r] as [number, number]);
+const ellipse = (x: number, z: number) => circle(1, 32).map(([a, b]): [number, number] => [x * a, z * b]);
+const basilicaFootprint: [number, number][] = [
+  [-56, -27], [-22, -27], [-22, -44], [24, -44], [24, -31], [56, -31],
+  [56, 31], [24, 31], [24, 44], [-22, 44], [-22, 27], [-56, 27],
+];
 
 /** Ostankino's solids: the legs' feet, the inner shaft, the hollow cone over the arches (a car drives in), the shaft in steps, its rings. */
 function ostankinoSolids(): LandmarkSolid[] {
@@ -96,6 +104,40 @@ function ostankinoSolids(): LandmarkSolid[] {
   out.push({ rings: [circle(2, 8)], base: 388, top: O.top });
   return out;
 }
+
+/** Stonehenge's solids: every stone bigger than a stump where it stands or lies, the lintels up on their uprights. */
+function stonehengeSolids(): LandmarkSolid[] {
+  const out: LandmarkSolid[] = [];
+  for (const s of STONEHENGE_LAYOUT.stones) {
+    if (s.ghost) continue;
+    const { ring, top } = stoneFootprint(s);
+    out.push({ rings: [ring], base: s.lift ?? 0, top });
+  }
+  for (const l of STONEHENGE_LAYOUT.lintels) {
+    let ring: [number, number][];
+    if (l.kind === 'arc') {
+      const at = (r: number) => [0, 0.5, 1].map((t) => ringPoint(r, l.a0 + (l.a1 - l.a0) * t));
+      ring = [...at(l.r - l.width / 2), ...at(l.r + l.width / 2).reverse()];
+    } else {
+      const ux = Math.cos(l.yaw), uz = -Math.sin(l.yaw), a = l.length / 2, b = l.width / 2;
+      ring = [[-a, -b], [a, -b], [a, b], [-a, b]].map(([u, v]) => [l.x + ux * u + uz * v, l.z + uz * u - ux * v] as [number, number]);
+    }
+    out.push({ rings: [ring], base: l.y0, top: l.y1 });
+  }
+  return out;
+}
+
+/** The box round all of Stonehenge's solids. */
+function stonehengeBounds(solids: LandmarkSolid[]): [number, number, number, number, number, number] {
+  const b: [number, number, number, number, number, number] = [Infinity, -0.6, Infinity, -Infinity, -Infinity, -Infinity];
+  for (const s of solids) for (const [x, z] of s.rings[0]) {
+    b[0] = Math.min(b[0], x); b[2] = Math.min(b[2], z); b[3] = Math.max(b[3], x); b[5] = Math.max(b[5], z); b[4] = Math.max(b[4], s.top);
+  }
+  return b.map((n) => Math.round(n * 100) / 100) as typeof b;
+}
+
+const STONEHENGE_SOLIDS = stonehengeSolids();
+const STONEHENGE_BOUNDS = stonehengeBounds(STONEHENGE_SOLIDS);
 
 export const LANDMARKS: readonly Landmark[] = [
   {
@@ -142,6 +184,108 @@ export const LANDMARKS: readonly Landmark[] = [
     status: 'review_needed',
     assetRequests: [],
   },
+  {
+    id: 'stonehenge',
+    name: 'Стоунхендж',
+    city: 'Amesbury, Wiltshire',
+    country: 'United Kingdom',
+    sourceRefs: [
+      'aerial photos of the monument today (two) and a 19th-century plan of the circles and trilithons — supplied by the user',
+      'the published plan: sarsen ring 29.6 / 32.9 m across, 30 uprights 4.1 m high, trilithons 6.0 / 6.5 / 7.3 m, which stones stand today — from memory of the standard references, NOT surveyed (landmarks/stonehengeLayout)',
+      'OpenStreetMap way 37118074 (historic=archaeological_site, Nominatim): the henge round the stones; anchor within a few metres',
+    ],
+    dimensionsMeters: [
+      STONEHENGE_BOUNDS[3] - STONEHENGE_BOUNDS[0],
+      STONEHENGE_BOUNDS[4],
+      STONEHENGE_BOUNDS[5] - STONEHENGE_BOUNDS[2],
+    ],
+    // the middle of the sarsen circle (OSM's henge centroid −1.826183, 51.178829; the circle sits a little north of it)
+    anchor: [-1.82615, 51.17887],
+    // +z along the solstice axis, 49.9° east of north (to the Heel Stone)
+    heading: (180 - 49.9) * Math.PI / 180,
+    bounds: STONEHENGE_BOUNDS,
+    lods: [320, 1200],
+    clear: circle(18, 16),
+    collider: STONEHENGE_SOLIDS,
+    status: 'review_needed',
+    assetRequests: [],
+  },
+  {
+    id: 'colosseum',
+    name: 'Колизей',
+    city: 'Rome',
+    country: 'Italy',
+    sourceRefs: ['Parco archeologico del Colosseo: 189 × 156 m, about 49 m high', 'OpenStreetMap building outlines'],
+    dimensionsMeters: [189, 49, 156],
+    anchor: [12.49232, 41.89025],
+    heading: 160 * Math.PI / 180,
+    bounds: [-94.5, 0, -78, 94.5, 49, 78],
+    lods: [800, 2600],
+    clear: ellipse(98, 81),
+    collider: [{ rings: [ellipse(92, 75), ellipse(44, 27).reverse()], base: 0, top: 24 }],
+    status: 'review_needed',
+    assetRequests: [],
+  },
+  {
+    id: 'statue_of_liberty',
+    name: 'Статуя Свободы',
+    city: 'New York',
+    country: 'United States',
+    sourceRefs: ['National Park Service: 93 m overall, 46.05 m from base to torch', 'OpenStreetMap pedestal outlines'],
+    dimensionsMeters: [40, 93, 40],
+    anchor: [-74.044531, 40.689254],
+    heading: 38 * Math.PI / 180,
+    bounds: [-20, 10, -20, 20, 93, 20],
+    lods: [800, 2600],
+    clear: square(28),
+    clearMaxSpan: 63,
+    collider: [
+      { rings: [square(20)], base: 10, top: 14 },
+      { rings: [square(12.5)], base: 14, top: 23 },
+      { rings: [square(8)], base: 23, top: 47 },
+      { rings: [square(4)], base: 47, top: 73 },
+    ],
+    status: 'review_needed',
+    assetRequests: [],
+  },
+  {
+    id: 'sagrada_familia',
+    name: 'Саграда Фамилия',
+    city: 'Barcelona',
+    country: 'Spain',
+    sourceRefs: ['Basílica de la Sagrada Família: central tower 172.5 m', 'OpenStreetMap building outlines'],
+    dimensionsMeters: [112, 172.5, 88],
+    anchor: [2.17428, 41.40353],
+    heading: -47 * Math.PI / 180,
+    bounds: [-56, 0, -44, 56, 172.5, 44],
+    lods: [900, 2800],
+    clear: box(-59, -46, 59, 46),
+    collider: [
+      { rings: [basilicaFootprint], base: 0, top: 30 },
+      { rings: [circle(10)], base: 30, top: 150 },
+    ],
+    status: 'review_needed',
+    assetRequests: [],
+  },
+  {
+    id: 'great_sphinx',
+    name: 'Большой Сфинкс',
+    city: 'Giza',
+    country: 'Egypt',
+    sourceRefs: ['Egyptian Ministry of Tourism and Antiquities: limestone bedrock', 'OpenStreetMap monument location'],
+    dimensionsMeters: [19, 20, 73],
+    anchor: [31.13759, 29.97529],
+    heading: 88 * Math.PI / 180,
+    bounds: [-9.5, 0, -36.5, 9.5, 20, 36.5],
+    lods: [600, 1600],
+    clear: box(-10, -37, 10, 37),
+    collider: [
+      { rings: [box(-8, -34, 8, 24)], base: 0, top: 7 },
+      { rings: [box(-5, 7, 5, 21)], base: 7, top: 18 },
+    ],
+    status: 'review_needed',
+    assetRequests: [],
+  },
 ];
 
 const METERS_PER_DEGREE_LAT = 111_194.9;
@@ -175,10 +319,11 @@ function inside(x: number, z: number, ring: [number, number][]) {
 }
 
 /** Whether a map building whose middle is here gives way to a landmark's model. */
-export function clearedByLandmark(lng: number, lat: number) {
+export function clearedByLandmark(lng: number, lat: number, span = 0) {
   for (const l of LANDMARKS) {
     // a quick box first: a few hundred metres round the anchor
     if (Math.abs(lat - l.anchor[1]) > 0.01 || Math.abs(lng - l.anchor[0]) > 0.015) continue;
+    if (l.clearMaxSpan !== undefined && span > l.clearMaxSpan) continue;
     const [x, z] = toLandmarkFrame(l, lng, lat);
     if (inside(x, z, l.clear)) return true;
   }
