@@ -740,6 +740,8 @@ export class ThreeMap {
   private renderScale = 1;
   /** share kept of the distance the haze is pushed out in flight (FlightResolution, eased) */
   private flightHaze = 1;
+  /** metres the haze stands further off (less near) than medium quality: the quality setting (setReach) */
+  private extraReach = 0;
   private hazeClock = 0;
 
   setFlightView(amount: number) { this.flightView = amount; }
@@ -1435,6 +1437,11 @@ export class ThreeMap {
   }
 
   /** The sun's shadows: off, hard edged (one read) or soft (four). */
+  /** The quality setting's draw distance: metres the haze (and the tiles loaded) stand further off than medium. */
+  setReach(metres: number) {
+    this.extraReach = metres;
+  }
+
   setShadows(mode: ShadowMode) {
     this.sunShadow.setMode(mode);
     this.triggerRepaint();
@@ -1760,6 +1767,7 @@ export class ThreeMap {
       : THREE.MathUtils.smoothstep(flightHeight, 45, 185) * THREE.MathUtils.smoothstep(this.flightView, 0.03, 0.60);
     // the tiles load as much less wide as the haze is nearer
     this.world.hazeCut = FLIGHT_HAZE_M * this.flightView * (1 - this.flightHaze);
+    this.world.reachMore = this.extraReach;
     this.world.update(
       cam.state.center,
       streamHeading,
@@ -1796,8 +1804,9 @@ export class ThreeMap {
     // In flight the haze stands further off (up to ~3.3 km): the land came out of it in plain
     // layers close under the nose. The tiles load wider for it (WorldTiles: reachExtra).
     // (less far on a machine that cannot draw that much land at 30 frames a second: flightHaze)
-    let fogNear = 900 + fogLift + 760 * this.flightView * this.flightHaze;
-    let fogFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView * this.flightHaze;
+    // (further or nearer by the quality setting: extraReach)
+    let fogNear = 900 + fogLift + 760 * this.flightView * this.flightHaze + this.extraReach * 0.6;
+    let fogFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView * this.flightHaze + this.extraReach;
     // M-map / top-down: ground sits ~`above` metres from the camera. Chase fog
     // (≤2.1 km) then paints the whole city as solid sky — pink at dusk. Push the
     // haze past the ground so the map underfoot stays readable.

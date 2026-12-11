@@ -1478,6 +1478,8 @@ export class GameEngine {
     this.map.setFramePrecision(settings.quality === 'high');
     // the sun's shadows: soft on high, hard edged on medium (one read a pixel), none on low
     this.map.setShadows(settings.quality === 'high' ? 'soft' : settings.quality === 'medium' ? 'hard' : 'off');
+    // how far the city reaches before the haze: high 1 km further, low 400 m nearer
+    this.map.setReach(settings.quality === 'high' ? 1000 : settings.quality === 'medium' ? 0 : -400);
     this.map.useGroundTexture();
     if (terrainChanged) { this.collisionDirty = true; this.syncedAt = null; }
   }

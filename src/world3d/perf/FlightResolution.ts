@@ -49,7 +49,10 @@ export class FlightResolution {
     this.average += (elapsed - this.average) * (1 - Math.exp(-elapsed / 340));
     const next = LEVELS[this.level + 1];
     this.slowFor = next && this.average > next.over ? this.slowFor + elapsed : 0;
-    this.fastFor = this.average < 19 ? this.fastFor + elapsed : 0;
+    // back up a step once the frame is well under what took it down (a quarter under): from
+    // the haze steps that is 27 ms, not 19. One slow burst while the city loaded used to take
+    // it to the bottom, and a frame of 20-22 ms kept it there for the whole drive.
+    this.fastFor = this.average < Math.max(19, LEVELS[this.level].over * 0.75) ? this.fastFor + elapsed : 0;
     if (next && this.slowFor >= 850) {
       this.level++;
       this.slowFor = this.fastFor = 0;

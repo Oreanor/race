@@ -2535,7 +2535,7 @@ test('map streaming expands the driving ring, cancels distant work on close, and
     tiles: new Map(ring.map(t => [t.key, { waiting: [], fade: 1 }])),
     pending: new Map(), jobs: new Map(), workers: [], failures: new Map(), ringKeys: new Set(),
     softKeep: new Set(), softKeepUntil: 0, softKeepAt: null,
-    streamPlan: null, mapLite: false, speed: 0, hazeCut: 0, moveAt: 0, moveFrom: null,
+    streamPlan: null, mapLite: false, speed: 0, hazeCut: 0, reachMore: 0, moveAt: 0, moveFrom: null,
     lastFadeMs: 0, serial: 0, requested: [], cancelled: [], requestedDetail: new Map(),
     request(key, tile, lite) { this.requested.push(key); this.requestedDetail.set(key, lite); this.pending.set(key, { id: ++this.serial, key, tile }); },
     cancel(id) { this.cancelled.push(id); },
@@ -5525,4 +5525,17 @@ test('a ray into a house still hits it with the box pre-check, and a box miss is
   }
   assert.ok(aimed > 50, 'enough houses were aimed at');
   assert.equal(hit, aimed, 'every ray into a house found a wall on its way');
+});
+
+test('a slow burst while loading does not keep the haze near for a frame of 20-22 ms', () => {
+  const resolution = new FlightResolution();
+  let now = 0;
+  const frames = (count, interval) => {
+    for (let i = 0; i < count; i++) resolution.update(now += interval, true);
+    return resolution.current;
+  };
+  frames(60, 16);
+  assert.equal(frames(200, 60).haze, 0.2, 'the load took it to the bottom');
+  assert.equal(frames(400, 21).haze, 1, 'a 21 ms frame brings the haze back');
+  assert.equal(resolution.current.multisample, false, 'but not the multisampling a 21 ms frame cannot afford');
 });
