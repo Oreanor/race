@@ -42,7 +42,7 @@ export type SpiderModel = {
   legData: SpiderLeg[]; pose: (index: number, foot: THREE.Vector3, normal: THREE.Vector3) => void;
   bodyDrop?: number; legScale?: number; gunLength?: number; rocketMuzzles?: THREE.Group[]; swingLimit?: number;
   eyeLamps?: readonly [THREE.Object3D, THREE.Object3D];
-  setHeadlights?: (night: number) => void;
+  setHeadlights?: (night: number, groundClearance?: number) => void;
   articulate?: (motion: { dt: number; time: number; travel: number; turn: number; pitch: number; aim: THREE.Vector3 | null; gripping: boolean }) => void;
   /** A tail of segments, root first; each carries `tailReach` and `tailUnder` (its plate's length and underside) in userData. */
   tail?: THREE.Group[];

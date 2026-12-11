@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { asset } from '../../config/basePath.ts';
 import { ATLAS_GLSL, ATLAS_TILE_M, buildingAtlas } from './buildingAtlas.ts';
 import { LIGHT_GLOW } from './shaders/common.ts';
+import { headlightShader, headlightUniforms, type HeadlightUniforms } from './shaders/headlights.ts';
 import { SUN_SHADOW, shadowUniforms, type ShadowUniforms } from './sunShadow.ts';
 
 // Self-lit material for world props (trees, fences, stations, chimneys…).
@@ -20,15 +21,6 @@ export type SimpleLitUniforms = {
    * frame has room above white now, and a source at white only ever looked like a white wall.
    */
   uGlow: { value: number };
-  uHeadPos: { value: THREE.Vector3 };
-  uHeadDir: { value: THREE.Vector3 };
-  uHeadSide: { value: THREE.Vector3 };
-  uHeadOn: { value: number };
-  uHeadRangeScale: { value: number };
-  /** brightness of the player's lamps (a searchlight is several headlights) */
-  uHeadPower: { value: number };
-  /** 0: headlights' wide cone; 1: a searchlight's narrow one */
-  uHeadNarrow: { value: number };
   uLampColor: { value: THREE.Color };
   /** 0 lamps light a cone down (classic heads), 1 all around (glass posts) */
   uLampOmni: { value: number };
@@ -38,7 +30,7 @@ export type SimpleLitUniforms = {
   uFogNear: { value: number };
   uFogFar: { value: number };
   uTileFade: { value: number };
-} & ShadowUniforms;
+} & ShadowUniforms & HeadlightUniforms;
 
 const SUN = new THREE.Vector3(0.45, 0.8, 0.3).normalize();
 
@@ -175,13 +167,7 @@ export function standaloneUniforms(): SimpleLitUniforms {
     uAmbient: { value: new THREE.Color(0.72, 0.73, 0.75) },
     uNight: { value: 0 },
     uGlow: { value: LIGHT_GLOW },
-    uHeadPos: { value: new THREE.Vector3() },
-    uHeadDir: { value: new THREE.Vector3(0, 0, -1) },
-    uHeadSide: { value: new THREE.Vector3(0.6, 0, 0) },
-    uHeadOn: { value: 0 },
-    uHeadRangeScale: { value: 1 },
-    uHeadPower: { value: 1 },
-    uHeadNarrow: { value: 0 },
+    ...headlightUniforms(),
     uLampColor: { value: new THREE.Color(1, 0.8, 0.52) },
     uLampOmni: { value: 0 },
     uCameraPos: { value: new THREE.Vector3() },
@@ -334,34 +320,9 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       // the tone curve whitens what is bright channel by channel (a warm window at twice the light
       // would come out near white, not warm)
       vec3 glowing(vec3 tone) { return pow(max(tone, vec3(0.0)), vec3(1.0 + 0.6 * (uGlow - 1.0))) * uGlow; }
-      uniform vec3 uHeadPos;
-      uniform vec3 uHeadDir;
-      uniform vec3 uHeadSide;
-      uniform float uHeadOn;
-      uniform float uHeadRangeScale;
-      uniform float uHeadPower;
-      uniform float uHeadNarrow;
+      ${headlightShader(55, 18, 0.008)}
       ${SUN_SHADOW}
-      vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
-        vec3 d = world - lamp;
-        float metres = length(d);
-        float dist = metres / uHeadRangeScale;
-        if (dist > 55.0) return vec3(0.0);
-        vec3 l = d / max(metres, 0.001);
-        // a soft-edged cone, a bit wider across than up and down
-        vec3 side = normalize(cross(uHeadDir, vec3(0.0, 1.0, 0.0)));
-        float across = dot(l, side);
-        float along = dot(l, uHeadDir);
-        float cone = smoothstep(mix(0.86, 0.985, uHeadNarrow), mix(0.97, 0.997, uHeadNarrow), along - across * across * 0.35);
-        float fall = 1.0 / (1.0 + dist * dist * 0.008) * smoothstep(55.0, 18.0, dist);
-        float facing = clamp(dot(n, -l) * 0.85 + 0.3, 0.0, 1.0);
-        return vec3(1.0, 0.92, 0.78) * cone * fall * facing;
-      }
-      // the car's two headlights, warm, fading with distance
-      vec3 headlight(vec3 world, vec3 n) {
-        if (uHeadOn < 0.01) return vec3(0.0);
-        return (headBeam(world, n, uHeadPos + uHeadSide) + headBeam(world, n, uHeadPos - uHeadSide)) * 1.35 * uHeadOn * uHeadPower;
-      }
+
       
       uniform vec3 uCameraPos;
       uniform vec3 uFogColor;
@@ -540,13 +501,7 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
       uniform vec3 uSun;
       uniform vec3 uSunColor;
       uniform vec3 uAmbient;
-      uniform vec3 uHeadPos;
-      uniform vec3 uHeadDir;
-      uniform vec3 uHeadSide;
-      uniform float uHeadOn;
-      uniform float uHeadRangeScale;
-      uniform float uHeadPower;
-      uniform float uHeadNarrow;
+      ${headlightShader(55, 18, 0.008)}
       ${SUN_SHADOW}
       uniform vec3 uCameraPos;
       uniform vec3 uFogColor;
@@ -559,24 +514,7 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
       varying float vLeaf;
       varying float vShade;
       ${LEAF_FRAGMENT}
-      vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
-        vec3 d = world - lamp;
-        float metres = length(d);
-        float dist = metres / uHeadRangeScale;
-        if (dist > 55.0) return vec3(0.0);
-        vec3 l = d / max(metres, 0.001);
-        vec3 side = normalize(cross(uHeadDir, vec3(0.0, 1.0, 0.0)));
-        float across = dot(l, side);
-        float along = dot(l, uHeadDir);
-        float cone = smoothstep(mix(0.86, 0.985, uHeadNarrow), mix(0.97, 0.997, uHeadNarrow), along - across * across * 0.35);
-        float fall = 1.0 / (1.0 + dist * dist * 0.008) * smoothstep(55.0, 18.0, dist);
-        float facing = clamp(dot(n, -l) * 0.85 + 0.3, 0.0, 1.0);
-        return vec3(1.0, 0.92, 0.78) * cone * fall * facing;
-      }
-      vec3 headlight(vec3 world, vec3 n) {
-        if (uHeadOn < 0.01) return vec3(0.0);
-        return (headBeam(world, n, uHeadPos + uHeadSide) + headBeam(world, n, uHeadPos - uHeadSide)) * 1.35 * uHeadOn * uHeadPower;
-      }
+
       float barkHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float barkNoise(vec2 p) {
         vec2 i = floor(p), f = fract(p);

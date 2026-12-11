@@ -29,7 +29,9 @@ function check(style: WheelStyle, width: number, what: string) {
 
   // the groups are the materials, in order, and between them every corner
   const materials = wheelMaterials(style);
-  assert.equal(materials.length, 5);
+  // the rubber's, and one for each finish of the disc, the lip and the cap
+  assert.equal(materials.length, 1 + new Set([style.finish, style.lip ? style.lipFinish : style.finish, style.capFinish]).size);
+  assert.equal(geometry.groups.length, new Set(geometry.groups.map(group => group.materialIndex)).size, `${what}: one group a material`);
   let next = 0;
   for (const group of geometry.groups) {
     assert.equal(group.start, next, what);
@@ -45,6 +47,8 @@ function check(style: WheelStyle, width: number, what: string) {
   for (let i = rubber.start; i < rubber.start + rubber.count; i++) {
     const r = color.getX(i), g = color.getY(i), b = color.getZ(i);
     if (style.band && r > 0.2) continue; // a whitewall's band
+    // the plate behind the disc shares the rubber's material: a fixed blue-black, no colour of the style's
+    if (Math.abs(r - 0.045) < 1e-4 && Math.abs(g - 0.047) < 1e-4 && Math.abs(b - 0.05) < 1e-4) continue;
     assert.ok(r < 0.03 && Math.abs(r - g) < 1e-4 && Math.abs(g - b) < 1e-4, `${what}: rubber of colour ${r.toFixed(3)}, ${g.toFixed(3)}, ${b.toFixed(3)}`);
   }
   geometry.dispose();

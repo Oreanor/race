@@ -1,4 +1,4 @@
-import { FIGHTER_ID, FIGHTER_MAX_SPEED, FIGHTER_PATH } from '../game/Fighter.ts';
+import { FIGHTER_ID, FIGHTER_MAX_SPEED, FIGHTER_PAINT, FIGHTER_PATH } from '../game/Fighter.ts';
 import { isWallWalker, LIZARD_ID, LIZARD_LENGTH, LIZARD_PATH, LIZARD_SPEED, SPIDER_ID, SPIDER_LENGTH, SPIDER_PAINT, SPIDER_PATH, SPIDER_SPEED } from '../game/Spider.ts';
 import { SAUCER_ID, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_SPEED } from '../game/Saucer.ts';
 import { BATTLE_TANK_ID, BATTLE_TANK_PATH, BATTLE_TANK_SPEED, trackedOf, DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, DRAGON_ID, DRAGON_LENGTH, DRAGON_PATH, DRAGON_FLY_MAX, MECH_ID, MILITARY_PAINT, WORM_ID, WORM_LENGTH, WORM_PATH, WORM_SPEED, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
@@ -62,7 +62,7 @@ const carSpecs = [
   { id: '24', name: 'Lada Niva', label: 'Свои тропы', path: '/models/lada-niva.glb', length: 3.9, yaw: Math.PI/2, color: '#8f9d8f', acceleration: 6.5, maxSpeed: 137 / 3.6, mass: 1210, engine: 1.7, fuel: { tank: 43, perKm: 0.11 } },
   { id: '28', name: 'BMW M3 E30', label: 'Бэха тридцатка', path: '/models/bmw-m3-e30.glb', length: 4.4, yaw: Math.PI/2, color: '#dc143c', acceleration: 4.8, maxSpeed: 280 / 3.6, mass: 960, engine: 2.3, fuel: { tank: 60, perKm: 0.1 } },
   { id: '29', name: 'VW Passat B3', label: 'Пассат третья', path: '/models/vw-passat-b3.glb', length: 4.5, yaw: Math.PI/2, color: '#1a3a6b', acceleration: 4.5, maxSpeed: 240 / 3.6, mass: 1050, engine: 2.0, fuel: { tank: 65, perKm: 0.09 } },
-  { id: FIGHTER_ID, name: 'Kestrel Fighter', label: 'Реактивный истребитель', path: FIGHTER_PATH, length: 15, yaw: 0, color: MILITARY_PAINT, acceleration: 18, maxSpeed: FIGHTER_MAX_SPEED, maxHp: 1500, mass: 13000, engine: 0, fuel: { tank: 1200, perKm: 2.5 } },
+  { id: FIGHTER_ID, name: 'Kestrel Fighter', label: 'Реактивный истребитель', path: FIGHTER_PATH, length: 15, yaw: 0, color: FIGHTER_PAINT, acceleration: 18, maxSpeed: FIGHTER_MAX_SPEED, maxHp: 1500, mass: 13000, engine: 0, fuel: { tank: 1200, perKm: 2.5 } },
   { id: SPIDER_ID, name: 'Spider Walker', label: 'Шестилапый робот', path: SPIDER_PATH, length: SPIDER_LENGTH, yaw: 0, color: SPIDER_PAINT, acceleration: 8, maxSpeed: SPIDER_SPEED, maxHp: 2000, mass: 96000, engine: 0, fuel: { tank: 650, perKm: 1.6 } },
   { id: SAUCER_ID, name: 'Flying Saucer', label: 'Летающая тарелка', path: SAUCER_PATH, length: SAUCER_RADIUS * 2, yaw: 0, color: '#bccad3', acceleration: 80, maxSpeed: SAUCER_SPEED, maxHp: 10000, mass: 180000, engine: 0, fuel: { tank: 1500, perKm: 2 } },
   { id: TANK_ID, name: 'Tracked Tank', label: 'Гусеничный танк', path: TANK_PATH, length: TANK_LENGTH, yaw: 0, color: TANK_PAINT, acceleration: 5.2, maxSpeed: TANK_SPEED, maxHp: 5000, mass: 43000, engine: 19.2, fuel: { tank: 450, perKm: 1.25 } },

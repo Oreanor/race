@@ -1,5 +1,7 @@
 import { vehicleMaxHp } from '../config/vehicle.config.ts';
 import { NET_HZ, NET_PATH, NET_PORT, NET_VERSION, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar, type WalkerPose } from './protocol.ts';
+import type { WorldChange } from './worldDamage.ts';
+import type { CarPose, RailSegment, TrainAction } from '../game/Trains.ts';
 
 // Client side of multiplayer, through our relay (server/multiplayer.ts): we
 // report our car ten times a second, keep the last snapshots of everybody else
@@ -40,21 +42,41 @@ export interface Net {
   /** the traffic we drive, for everybody around */
   traffic(cars: TrafficCar[]): void;
   /** our bullet hit a traffic car somebody else drives */
-  trafficHit(id: string): void;
+  trafficHit(id: string, damage: number): void;
   /** we hijacked a car somebody else parked */
   take(id: string): void;
   /** the traffic another player drives */
   onTraffic: (from: string, cars: TrafficCar[]) => void;
   /** a bullet hit a traffic car we drive */
-  onTrafficHit: (id: string, from: string) => void;
+  onTrafficHit: (id: string, from: string, damage: number) => void;
   /** somebody hijacked a car we parked */
   onTake: (id: string) => void;
+  /** we would start a shared mission: true once the server says it is ours (false: taken, or no answer) */
+  claimMission(id: string, p: [number, number]): Promise<boolean>;
+  /** our shared mission is over (`hold`: its spot rests a while) or was never started after all */
+  missionDone(id: string, hold: boolean): void;
+  /** missions somebody else took (`reset`: the server's whole list starts here) */
+  onMissionClaimed: (ids: string[], reset: boolean) => void;
+  /** missions free again */
+  onMissionOpen: (ids: string[]) => void;
+  /** something we did to the world, for everybody round us */
+  worldDamage(change: WorldChange): void;
+  onWorldDamage: (changes: WorldChange[]) => void;
+  /** the tracks round us, for the trains the server runs */
+  rails(segments: RailSegment[]): void;
+  trainAction(id: string, index: number, action: TrainAction, at: [number, number]): void;
+  /** the train cars round us, as the server ran them at `at` (its clock, ms) */
+  onTrains: (cars: CarPose[], at: number) => void;
+  /** the server's clock now (ms), as well as we can tell */
+  serverNow(): number;
   /** somebody was blown up by somebody (`mine`: by us) */
   onDown: (event: { id: string; name: string; by: string; byName: string; mine: boolean; me: boolean }) => void;
   close(): void;
 }
 
 const KEEP = 12;
+/** a traffic message stays under this (characters; the relay takes 32 KB) */
+const TRAFFIC_BYTES = 30_000;
 
 export function interpolateWalker(from: WalkerPose | undefined, to: WalkerPose | undefined, t: number): WalkerPose | undefined {
   const pose = t < 0.5 ? from : to;
@@ -92,6 +114,8 @@ class Playback {
     this.history.set(p.id, list);
   }
   clock(at: number) { this.skew = this.skew ? this.skew * 0.9 + (at - Date.now()) * 0.1 : at - Date.now(); }
+  /** the sender's clock now (ms) */
+  now() { return Date.now() + this.skew; }
   keepOnly(ids: Set<string>) { for (const id of [...this.history.keys()]) if (!ids.has(id)) this.history.delete(id); }
   clear() { this.history.clear(); }
 
@@ -155,6 +179,12 @@ export class SocketNet implements Net {
   onTraffic: Net['onTraffic'] = () => {};
   onTrafficHit: Net['onTrafficHit'] = () => {};
   onTake: Net['onTake'] = () => {};
+  onMissionClaimed: Net['onMissionClaimed'] = () => {};
+  onMissionOpen: Net['onMissionOpen'] = () => {};
+  onWorldDamage: Net['onWorldDamage'] = () => {};
+  onTrains: Net['onTrains'] = () => {};
+  private claims = new Map<string, (ok: boolean) => void>();
+  private worldQueue: WorldChange[] = [];
   onDown: Net['onDown'] = () => {};
 
   constructor(private url: string, private name: string, private car: string) { this.open(); }
@@ -185,8 +215,13 @@ export class SocketNet implements Net {
       }
       if (message.t === 'hit') { this.onHit(message.from, message.name, message.dmg); return; }
       if (message.t === 'traffic') { this.onTraffic(message.from, message.cars); return; }
-      if (message.t === 'thit') { this.onTrafficHit(message.id, message.from); return; }
+      if (message.t === 'thit') { this.onTrafficHit(message.id, message.from, message.dmg); return; }
       if (message.t === 'take') { this.onTake(message.id); return; }
+      if (message.t === 'mission-claimed') { this.onMissionClaimed(message.ids, message.reset === true); return; }
+      if (message.t === 'mission-open') { this.onMissionOpen(message.ids); return; }
+      if (message.t === 'claim-result') { this.claims.get(message.id)?.(message.ok); return; }
+      if (message.t === 'world-damage') { this.onWorldDamage(message.changes); return; }
+      if (message.t === 'trains') { this.onTrains(message.cars, message.at); return; }
       if (message.t === 'down') {
         this.onDown({ id: message.id, name: message.name, by: message.by, byName: message.byName, mine: message.by === this.id, me: message.id === this.id });
         return;
@@ -201,6 +236,8 @@ export class SocketNet implements Net {
       const was = this.id != null;
       this.id = null;
       this.playback.clear();
+      this.worldQueue = [];
+      for (const claim of this.claims.values()) claim(false);
       if (was) this.onNotice('offline');
       this.later();
     };
@@ -224,14 +261,52 @@ export class SocketNet implements Net {
     this.car = car;
     const r = (v: number, k = 1000) => Math.round(v * k) / k; // a smaller message
     this.send({ t: 'state', p: [r(position[0], 1e7), r(position[1], 1e7)], a: r(altitude, 100), h: r(heading), s: r(speed, 100), pt: r(pitch), rl: r(roll), car, busy, hp: r(hp, 10), walker });
+    if (this.worldQueue.length) this.send({ t: 'world-damage', changes: this.worldQueue.splice(0, 24) });
   }
 
   rename(name: string) { this.name = name; this.send({ t: 'hello', v: NET_VERSION, name, car: this.car }); }
   say(text: string) { this.send({ t: 'chat', text }); }
   hit(id: string) { this.send({ t: 'hit', id }); }
-  traffic(cars: TrafficCar[]) { this.send({ t: 'traffic', cars }); }
-  trafficHit(id: string) { this.send({ t: 'thit', id }); }
+  traffic(cars: TrafficCar[]) {
+    // the relay hangs up on a message over its limit (32 KB): a battle's units with all their poses can
+    // come near it, so the farthest (they come last) stay home this time rather than the line going down
+    let text = JSON.stringify({ t: 'traffic', cars } satisfies ClientMessage);
+    while (text.length > TRAFFIC_BYTES && cars.length) {
+      cars = cars.slice(0, Math.floor(cars.length * 0.8));
+      text = JSON.stringify({ t: 'traffic', cars } satisfies ClientMessage);
+    }
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(text);
+  }
+  rails(segments: RailSegment[]) { this.send({ t: 'rail', segments }); }
+  trainAction(id: string, index: number, action: TrainAction, at: [number, number]) {
+    this.send({ t: 'train-action', id, index, action, at });
+  }
+  trafficHit(id: string, dmg: number) { this.send({ t: 'thit', id, dmg }); }
   take(id: string) { this.send({ t: 'take', id }); }
+  worldDamage(change: WorldChange) {
+    if (!this.online) return;
+    if (this.worldQueue.length >= 240) this.worldQueue.shift();
+    this.worldQueue.push(change);
+  }
+  claimMission(id: string, p: [number, number]) {
+    if (!this.online || this.claims.has(id)) return Promise.resolve(false);
+    return new Promise<boolean>(resolve => {
+      const finish = (ok: boolean) => {
+        clearTimeout(timeout);
+        this.claims.delete(id);
+        resolve(ok);
+      };
+      const timeout = setTimeout(() => {
+        finish(false);
+        // a yes that comes too late would hold the mission from everybody for nothing
+        this.send({ t: 'mission-done', id, hold: false });
+      }, 5000);
+      this.claims.set(id, finish);
+      this.send({ t: 'claim-mission', id, p });
+    });
+  }
+  missionDone(id: string, hold: boolean) { this.send({ t: 'mission-done', id, hold }); }
+  serverNow() { return this.playback.now(); }
   down(by: string) { this.send({ t: 'down', by }); }
   players() { return this.playback.players(); }
 

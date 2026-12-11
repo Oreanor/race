@@ -39,8 +39,35 @@ Send the address to the others. The game connects to `wss://<that address>/mp` b
   remote cars are played back ~0.16 s behind and glide between updates;
 - chat: **Enter** opens the line, Enter sends, Escape closes; lines fade after 15 s;
 - "on a mission": while busy, a player shows as parked at the marker where the mission
-  began, labelled "on a mission"; mission bots are not shared;
+  began, labelled "on a mission"; what they fight there (raiders, a battle's units and
+  fighters, the UFO) goes out with their traffic, so the others see it and can join in;
 - a player who closes the tab disappears at once; a silent one after 15 s.
+
+## One world for everybody
+
+Every player sees the same city, except two things each keeps for themself: the architecture
+style and the time of day (and the season that goes with the date).
+
+- **Missions**: online, the pins come from the map tiles themselves (`m:<kind>:<tile>:<slot>`),
+  the same for everybody. Starting one asks the server first; the first to ask gets it and the
+  pin goes from everybody's map. When it is over (won or lost) its spot rests 90 s and then the
+  pin is back for all; a mission never started after all, or its player gone, frees it as well
+  (a claim nobody reports on frees itself after 20 min). Offline the client takes them itself.
+- **Trains** run on the server, on the track the players send it from their tiles (each piece
+  once, all of it again every minute). Each page gets the cars within 2.4 km ten times a
+  second, stamped with the server's clock, and draws them 0.16 s behind between two packets,
+  as it does the players: a train is at the same spot on every screen. Pushing, pulling,
+  blasting, setting fire to or dousing a car goes to the server, which checks the reach and
+  tells everybody. In the menu and alone the page runs its own trains.
+- **What is done to the world** (`src/net/worldDamage.ts`): bullet holes and soot, shelter
+  glass, charred trees, props knocked over, windows on fire (and the fire-call house, told
+  again each minute while it burns) go to everybody within 2 km, and the server keeps them
+  5 min for whoever comes by later; online nothing stands up again sooner. The shots (tracers,
+  lasers, flames) and the bursts of rockets and fireballs are shown and heard by the others
+  at once and not kept. Sizes, turns and the way a fence panel falls are seeded by the place
+  or the prop (`world3d/map/sharedRandom.ts`), not drawn by chance, so they come out alike.
+- Not shared: coins (each player's own reward), the restore of a prop or pane long after it
+  fell (each page stands it up again once it has been out of sight a while).
 
 Cars bump into each other: each client pushes only its own car away (the other side does
 the same on its screen), so nobody's physics runs on the server.
@@ -51,7 +78,8 @@ At night other players' cars carry a soft beam of light ahead of them.
 
 - protocol version in the hello (`NET_VERSION`): an outdated tab is told to reload;
 - at most `MP_MAX_PLAYERS` (100) connections, 8 per address;
-- 30 messages a second per client, past 120 the client is cut off; 2 KB per message;
+- 60 messages a second per client (the rest dropped), past 120 the client is cut off;
+  32 KB per message (a traffic message is cut to fit before it goes);
 - chat: one line per 0.7 s, 160 characters, plain text; renames once a second;
 - pings every 10 s drop dead connections.
 

@@ -90,7 +90,7 @@ export const DRAGON_ID = '37';
 export const DRAGON_PATH = 'mech:dragon';
 /** How many dinosaurs long it is (one number to tune its size by). */
 export const DRAGON_SIZE = 4;
-/** The model is drawn this many units from the noses to the tip of the tail. */
+/** Model units in DRAGON_LENGTH: its size in the game (nose to tail the model is now ~37, its necks and tail a joint longer). */
 export const DRAGON_MODEL_LENGTH = 34;
 export const DRAGON_LENGTH = DRAGON_SIZE * 12.5 * DINO_SCALE;
 /** Metres per model unit. */
@@ -110,7 +110,16 @@ export const DRAGON_FLY_MIN = 100 / 3.6;
 export const DRAGON_FLY_CRUISE = 350 / 3.6;
 export const DRAGON_FLY_MAX = 650 / 3.6;
 /** Rearing up on the hind legs and roaring (RMB held this long): how long from rising to back on all fours. */
-export const DRAGON_REAR_MS = 3800;
+export const DRAGON_REAR_MS = 2850;
+export const DRAGON_REAR_ROAR_MS = DRAGON_REAR_MS * 0.83;
+export const DRAGON_REAR_VOLLEY_MS = 250;
+/** At this height (0…1), the forefeet return from the swipe pose to their ground positions. */
+export const DRAGON_REAR_TOUCHDOWN_HEIGHT = 0.01;
+/** Forepaws down after a roar: the ground kick, as a share of the full one. */
+export const DRAGON_TOUCHDOWN_KICK = 0.4;
+/** A second shock this long after the paws hit, attenuated by 70% from the first. */
+export const DRAGON_TOUCHDOWN_ECHO = 0.3;
+export const DRAGON_TOUCHDOWN_ECHO_MS = 140;
 export const DRAGON_REAR_HOLD_MS = 1000;
 /** What RMB held does on the ground (X picks): rear up and roar, or the fire spiral. */
 export const DRAGON_SPECIALS = ['rear', 'spiral'] as const;
@@ -123,7 +132,7 @@ export type DragonSpecial = typeof DRAGON_SPECIALS[number];
 export const DRAGON_SPIRAL_MS = 2600;
 export const DRAGON_SPIRAL_TICK_MS = 70;
 export const DRAGON_SPIRAL_SCALE = 22;
-export const DRAGON_SPIRAL_SPEED = 150;
+export const DRAGON_SPIRAL_SPEED = 300;
 export const DRAGON_SPIRAL_RANGE = 900;
 export const DRAGON_SPIRAL_DAMAGE = 700;
 /** the first fireballs go this long after the spiral begins (a breath and a roar) */
@@ -141,25 +150,28 @@ export const DRAGON_SPIRAL_HIT = 300;
  * sooner than this after the last three, and how far the outer two go off to either side (rad).
  */
 export const DRAGON_FIREBALL_SCALE = 40;
-export const DRAGON_FIREBALL_SPEED = 260;
+export const DRAGON_FIREBALL_SPEED = 520;
 export const DRAGON_FIREBALL_RANGE = 1100;
 export const DRAGON_FIREBALL_MS = 200;
 export const DRAGON_FIREBALL_SPREAD = 0.15;
 /**
  * LMB held, the three are not spat but grown at the mouths, throbbing: over this long, up to this many
  * times the size. Let go, they fly at the sight: full grown, this many times the blow and the blast's
- * reach, and that much further before they die out.
+ * reach, that much further before they die out, and this many times as fast.
  */
+export const DRAGON_CHARGE_SPEED = 2;
 export const DRAGON_CHARGE_MS = 1600;
 export const DRAGON_CHARGE_SIZE = 3;
 export const DRAGON_CHARGE_DAMAGE = 4;
 export const DRAGON_CHARGE_BLAST = 2;
 export const DRAGON_CHARGE_RANGE = 2.5;
 /**
- * Grown at least this far (0…1), a fireball leaves a pillar of fire where it bursts: it stands this
- * long, sinking back into the ground, and burns what is at its foot this much every PILLAR_TICK_MS.
- * Full grown the pillar is this tall and this wide (m).
+ * Grown at least this far (0…1), a fireball leaves a pillar of fire where it bursts: it shoots up in
+ * RISE_MS, stands whole until the STAND share of its lifetime, then burns away from the top down. It burns
+ * what is at its foot this much every PILLAR_TICK_MS. Full grown the pillar is this tall and this wide (m).
  */
+export const DRAGON_PILLAR_RISE_MS = 255;
+export const DRAGON_PILLAR_STAND = 0.5;
 export const DRAGON_PILLAR_FROM = 0.4;
 export const DRAGON_PILLAR_MS = 2200;
 export const DRAGON_PILLAR_TICK_MS = 250;

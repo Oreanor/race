@@ -3,6 +3,7 @@ import { metalSheen } from '../metalSheen.ts';
 import type { MissionBeaconSpec } from './types.ts';
 
 type Vec = [number, number, number];
+export const COIN_RADIUS = 0.5;
 
 /**
  * A struck coin, 1 m across, its faces along z: a low rim with a bevel inside, a straight
@@ -35,8 +36,8 @@ function coinGeometry() {
   // milled edge (only a hairline chamfer at its corners), to the middle of the other
   const FIELD = 0.045, RIM = 0.062, CHAMFER = 0.006, SEGMENTS = 32;
   const outline: [number, number, THREE.Color][] = [
-    [0, FIELD, field], [0.36, FIELD, bevelIn], [0.39, RIM, land], [0.5 - CHAMFER, RIM, hairline], [0.5, RIM - CHAMFER, edge],
-    [0.5, CHAMFER - RIM, hairline], [0.5 - CHAMFER, -RIM, land], [0.39, -RIM, bevelIn], [0.36, -FIELD, field], [0, -FIELD, field],
+    [0, FIELD, field], [0.36, FIELD, bevelIn], [0.39, RIM, land], [COIN_RADIUS - CHAMFER, RIM, hairline], [COIN_RADIUS, RIM - CHAMFER, edge],
+    [COIN_RADIUS, CHAMFER - RIM, hairline], [COIN_RADIUS - CHAMFER, -RIM, land], [0.39, -RIM, bevelIn], [0.36, -FIELD, field], [0, -FIELD, field],
   ];
   for (let i = 0; i + 1 < outline.length; i++) {
     const [r0, z0, tone] = outline[i], [r1, z1] = outline[i + 1];
@@ -117,9 +118,43 @@ export function colorsForBeacon(beacon: Pick<MissionBeaconSpec, 'kind' | 'colors
   return { pole: '#ff7a1a', glow: '#b84a00', orb: '#ffb86b' };
 }
 
-/** Inverted map-pin beacon (caller adds to the scene). Soft / see-through so the street still reads. */
+/** One pin and one orb for every beacon, and one pair of materials per colour scheme: a beacon used
+ * to make its own (two geometries and two materials), never freed when its mission went. */
+let beaconShapes: { pin: THREE.LatheGeometry; orb: THREE.SphereGeometry } | null = null;
+const beaconMaterials = new Map<string, { pin: THREE.MeshStandardMaterial; orb: THREE.MeshStandardMaterial }>();
+
+/** Inverted map-pin beacon (caller adds to the scene). Soft / see-through so the street still reads.
+ * Its geometry and materials are shared: remove it from the scene, never dispose them. */
 export function makeBeacon(pole: string, glow: string, orb: string) {
   const group = new THREE.Group();
+  beaconShapes ??= { pin: beaconPin(), orb: new THREE.SphereGeometry(0.55, 16, 12) };
+  const key = `${pole}|${glow}|${orb}`;
+  let materials = beaconMaterials.get(key);
+  if (!materials) {
+    materials = {
+      pin: new THREE.MeshStandardMaterial({
+        color: pole, emissive: glow, emissiveIntensity: 0.35, metalness: 0.12, roughness: 0.4,
+        transparent: true, opacity: 0.38, depthWrite: false,
+      }),
+      orb: new THREE.MeshStandardMaterial({
+        color: orb, emissive: pole, emissiveIntensity: 0.55, metalness: 0.05, roughness: 0.28,
+        transparent: true, opacity: 0.48, depthWrite: false,
+      }),
+    };
+    beaconMaterials.set(key, materials);
+  }
+  // culled like anything else (they were drawn every frame wherever they stood, 2 draws each)
+  const tip = new THREE.Mesh(beaconShapes.pin, materials.pin);
+  tip.renderOrder = 6;
+  const core = new THREE.Mesh(beaconShapes.orb, materials.orb);
+  core.position.y = 3.35;
+  core.renderOrder = 7;
+  group.add(tip, core);
+  group.visible = false;
+  return { group, tip: core };
+}
+
+function beaconPin() {
   const profile = [
     new THREE.Vector2(0, 0),
     new THREE.Vector2(0.28, 0.55),
@@ -130,27 +165,5 @@ export function makeBeacon(pole: string, glow: string, orb: string) {
     new THREE.Vector2(0.7, 4.55),
     new THREE.Vector2(0, 4.85),
   ];
-  const tip = new THREE.Mesh(
-    new THREE.LatheGeometry(profile, 28),
-    new THREE.MeshStandardMaterial({
-      color: pole, emissive: glow, emissiveIntensity: 0.35, metalness: 0.12, roughness: 0.4,
-      transparent: true, opacity: 0.38, depthWrite: false,
-    }),
-  );
-  tip.frustumCulled = false;
-  tip.renderOrder = 6;
-  const core = new THREE.Mesh(
-    new THREE.SphereGeometry(0.55, 16, 12),
-    new THREE.MeshStandardMaterial({
-      color: orb, emissive: pole, emissiveIntensity: 0.55, metalness: 0.05, roughness: 0.28,
-      transparent: true, opacity: 0.48, depthWrite: false,
-    }),
-  );
-  core.position.y = 3.35;
-  core.frustumCulled = false;
-  core.renderOrder = 7;
-  group.add(tip, core);
-  group.visible = false;
-  group.frustumCulled = false;
-  return { group, tip: core };
+  return new THREE.LatheGeometry(profile, 28);
 }

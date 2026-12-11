@@ -124,3 +124,29 @@ test('a blast by the line throws the train off its rails: it stops, its cars go 
   const wreck = traffic.poses().filter((p) => p.trainId === car.trainId);
   assert.ok(wreck.length && wreck.every((p) => p.wreck!.burn === 0), 'the fire went out');
 });
+
+test('online, the server\'s cars are drawn between its packets, on its clock, and a train that turned back is not flipped', () => {
+  const traffic = new TrainTraffic(new RailNetwork());
+  const car = (east: number, reversed = false) => ({ trainId: 'rail-1', index: 0, kind: 'rail' as const, reversed,
+    front: [(east + 10) / M, 0] as [number, number], back: [east / M, 0] as [number, number] });
+  traffic.receive([car(0)], 1000); // offline: not ours to draw
+  assert.equal(traffic.poses().length, 0);
+  traffic.follow();
+  traffic.receive([car(0)], 1000);
+  traffic.receive([car(20)], 1100);
+  traffic.receive([car(10)], 1050); // late and out of order: dropped
+  // 160 ms behind the server's clock: half way between the packets of 1000 and 1100
+  traffic.moveRemote(1210);
+  const mid = traffic.poses()[0];
+  assert.ok(Math.abs(mid.back[0] * M - 10) < 1e-6, `back at ${mid.back[0] * M} m`);
+  // past the newest packet it holds there, it does not run on
+  traffic.moveRemote(5000);
+  assert.ok(Math.abs(traffic.poses()[0].back[0] * M - 20) < 1e-6);
+  // turned back at a dead end: front and back swap ends, the car itself stays put
+  traffic.receive([{ ...car(20, true), front: [20 / M, 0], back: [30 / M, 0] }], 1200);
+  traffic.moveRemote(1310);
+  const turned = traffic.poses()[0];
+  assert.ok(Math.abs(turned.front[0] * M - 20) < 1e-6 && Math.abs(turned.back[0] * M - 30) < 1e-6);
+  traffic.local();
+  assert.equal(traffic.poses().length, 0);
+});

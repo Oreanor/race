@@ -3,10 +3,13 @@ import { bearingTo } from './Bounty.ts';
 import { SAUCER_ID, SAUCER_SPEED, TIME_MACHINE_ID } from './Saucer.ts';
 import { AMBULANCE_ID, emergencySirenKind, FIRE_TRUCK_ID, isEmergencyResponse, POLICE_IDS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
-import type { Position } from './VehicleController.ts';
+import { metersBetween, type Position } from './VehicleController.ts';
+
+/** all our track round us goes to the server again this often (ms), new pieces as they come in */
+const RAIL_REFRESH_MS = 60_000;
 
 /** What this part reads and drives in the game. */
-export type SoundSceneGame = Pick<GameEngine, 'altitude' | 'approachFrom' | 'audio' | 'beaconsOn' | 'board' | 'car' | 'coins' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'fuel' | 'ground' | 'isFighter' | 'isMech' | 'jobs' | 'keys' | 'map' | 'mapShown' | 'mode' | 'nitro' | 'paused' | 'settings' | 'sharedTraffic' | 'timeMachineThrust' | 'trafficBots' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'wanted'>;
+export type SoundSceneGame = Pick<GameEngine, 'altitude' | 'approachFrom' | 'audio' | 'beaconsOn' | 'board' | 'car' | 'coins' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'fuel' | 'ground' | 'isFighter' | 'isMech' | 'jobs' | 'keys' | 'map' | 'mapShown' | 'mode' | 'nitro' | 'paused' | 'players' | 'rails' | 'settings' | 'sharedTraffic' | 'timeMachineThrust' | 'trafficBots' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'wanted'>;
 
 /**
  * The world as heard each frame, and the trains on the real tracks: our engine and tyres,
@@ -31,6 +34,13 @@ export class SoundScene {
 
   /** Locomotive positions last frame, for speed (Doppler, clack rate). */
   trainHeard = new Map<string, { at: number; front: [number, number] }>();
+  private railUpload: ReturnType<GameEngine['rails']['segments']> | null = null;
+  private railUploadId: string | null = null;
+  private railUploadAt = 0;
+  /** track the server has had from us (by its ends): sent once, again only after we drove far off (it forgets) */
+  private railSent = new Map<string, [Position, Position]>();
+  /** when all of it goes again (a piece lost on the way must not leave a gap in the line for good) */
+  private railRefreshAt = 0;
 
   /** Trains run in the menu and while driving; born and retired out of sight. */
   updateTrains(dt: number) {
@@ -43,9 +53,31 @@ export class SoundScene {
       const off = Math.abs(((bearingTo(here, p) - bearing + 540) % 360) - 180);
       return off > 110;
     };
-    this.game.trainTraffic.update(dt, here, hidden);
+    const id = this.game.players.id();
+    // online in the car: the server's trains, the same for everybody round; in the menu or alone, our own
+    // (the server runs trains only round players who drive)
+    const shared = id != null && this.game.driving;
+    if (shared) {
+      if (id !== this.railUploadId) {
+        // a new connection (or back in the car): the server may know none of our track. It takes track only
+        // from a player whose place it has, so the first goes a moment after our first report
+        this.railUpload = null;
+        this.railUploadAt = performance.now() + 1500;
+        this.railUploadId = id;
+        this.railSent.clear();
+        this.railRefreshAt = performance.now() + RAIL_REFRESH_MS;
+      }
+      this.game.trainTraffic.follow();
+      this.sendRails(here, performance.now());
+      this.game.trainTraffic.moveRemote(this.game.players.serverNow());
+    } else {
+      this.railUploadId = null;
+      this.game.trainTraffic.local();
+      this.game.trainTraffic.update(dt, here, hidden);
+    }
     const poses = this.game.trainTraffic.poses();
-    this.game.trainLayer.setCars(poses, here, this.game.settings.terrain);
+    // the server's cars keep its spacing: each model is fitted to its car's length
+    this.game.trainLayer.setCars(poses, here, this.game.settings.terrain, shared);
     // derailed cars still burning: their flames (drawn by the vehicle layer)
     const fires = [];
     for (const car of poses) {
@@ -60,6 +92,40 @@ export class SoundScene {
       });
     }
     this.game.combatLayer?.setTrainFires(fires);
+  }
+
+  /**
+   * Our track round us, for the trains the server runs: only what it has not had from us yet. It takes
+   * track within RAIL_RANGE (5.2 km) of us and forgets what lies far from every player, so a piece is
+   * sent with both ends within 5 km, and forgotten here once one end is 5.5 km off.
+   */
+  private sendRails(here: [number, number], now: number) {
+    if (now < this.railUploadAt) return;
+    if (!this.railUpload) {
+      if (now >= this.railRefreshAt) {
+        this.railRefreshAt = now + RAIL_REFRESH_MS;
+        this.railSent.clear();
+      }
+      for (const [key, [a, b]] of this.railSent) {
+        if (Math.max(metersBetween(here, a), metersBetween(here, b)) > 5500) this.railSent.delete(key);
+      }
+      this.railUpload = this.game.rails.segments(here, 4400);
+    }
+    const batch = [];
+    while (batch.length < 192) {
+      const next = this.railUpload.next();
+      if (next.done) {
+        this.railUpload = null;
+        break;
+      }
+      const [, a, b] = next.value;
+      const key = `${a[0]},${a[1]},${b[0]},${b[1]}`;
+      if (this.railSent.has(key) || Math.max(metersBetween(here, a), metersBetween(here, b)) > 5000) continue;
+      this.railSent.set(key, [a, b]);
+      batch.push(next.value);
+    }
+    if (batch.length) this.game.players.rails(batch);
+    this.railUploadAt = now + (this.railUpload ? 160 : 3000);
   }
 
   /** The scene as heard this frame: our car, the street, sirens, engines and trains around. */
@@ -113,6 +179,8 @@ export class SoundScene {
       muteEngine: this.game.isMech() || this.game.car.engine === 0 || hoverJet > 0,
       jet: this.game.isMech() ? this.game.vehicle.boost : hoverJet,
       flame: this.game.combatLayer?.flameIntensity(),
+      waterSpraying: this.game.combatLayer?.waterSpraying(now),
+      flames: this.game.combatLayer?.flameSources(now),
       saucer: this.game.car.id === SAUCER_ID ? Math.abs(this.game.vehicle.speed) / SAUCER_SPEED : undefined,
       ufo: this.ufoHeard(),
       speed: this.game.vehicle.speed,

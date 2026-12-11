@@ -16,8 +16,10 @@ import { buildSpider } from './spiderModel.ts';
 import { SAUCER_HULL_LIFT, SAUCER_PATH } from '../../game/Saucer.ts';
 import { buildUfo } from '../mech/Ufo.ts';
 import { cityHaze } from '../cityHaze.ts';
-import { metalSheen } from '../metalSheen.ts';
+import { metalSheen, type SheenMatte } from '../metalSheen.ts';
 import { fitWheels, ownWheelMaterials, scaleWheels, wheeledModel } from './wheel/carWheels.ts';
+import { addTudorRear } from './tudorRear.ts';
+import { addVehicleWindows } from './vehicleWindows.ts';
 
 /** Holds LMB for a water jet instead of bullets. */
 export const WATER_TRUCK_ID = '18';
@@ -193,13 +195,16 @@ const PAINT_ANISOTROPY = 8;
 /** the body's picture is read half a mip level finer than the screen asks for: crisper lines and lettering */
 const PAINT_MIP_BIAS = -0.5;
 
-/** The material's picture read a little finer (see PAINT_MIP_BIAS). */
-function crisp<T extends THREE.Material>(material: T): T {
+/** Read the atlas a little finer and decode its optional matte mask from alpha. */
+function crisp<T extends THREE.Material>(material: T, matteAtlas: boolean): T {
   const prior = material.onBeforeCompile;
   material.onBeforeCompile = function (shader, renderer) {
     prior.call(this, shader, renderer);
     shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', /* glsl */ `#ifdef USE_MAP
-        diffuseColor *= texture2D( map, vMapUv, ${PAINT_MIP_BIAS.toFixed(2)} );
+        vec4 paintTexel = texture2D( map, vMapUv, ${PAINT_MIP_BIAS.toFixed(2)} );
+        ${matteAtlas
+          ? 'diffuseColor.rgb *= paintTexel.rgb; float paintMatte = clamp((1.0 - paintTexel.a) * 2.0, 0.0, 1.0);'
+          : 'diffuseColor *= paintTexel;'}
       #endif`);
   };
   return material;
@@ -218,14 +223,22 @@ function ownMaterial(material: THREE.Material) {
 }
 
 /**
- * Cars whose paint is polished to a shine, by the model's file: how much of the street and sky
- * shows in the lacquer (metalSheen's coat). The model has one material, so its lamps, bumpers
- * and glass shine with the paint.
+ * Every car's paint is lacquered: how much of the street and sky shows in it (metalSheen's
+ * coat). Tyres and atlas regions marked matte have their own finish.
  */
-const LACQUER: Record<string, number> = { 'ford-32-tudor.glb': 0.85 };
+const LACQUER = 0.85;
+/** the models polished harder or left duller than that, by the model's file */
+const LACQUER_OF: Record<string, number> = { 'ford-32-tudor.glb': 1, 'batmobile.glb': 0.55 };
 
-function glossy(material: THREE.Material, lacquer = 0) {
+/**
+ * How high a car's tyres reach (m), by its length: 0.62 m on a small car, a metre on a bus or a
+ * lorry. Up to there what is near black in the body's picture is rubber and stays matte.
+ */
+const tyreTop = (length: number) => Math.min(1.05, Math.max(0.62, length * 0.16));
+
+function glossy(material: THREE.Material, lacquer: number, matte?: SheenMatte) {
   const source = material as THREE.MeshStandardMaterial;
+  const matteAtlas = !!source.map && source.userData.matteAtlas === true;
   if (source.map) source.map.anisotropy = PAINT_ANISOTROPY;
   const paint = new THREE.MeshPhongMaterial({
     map: source.map ?? null,
@@ -234,23 +247,46 @@ function glossy(material: THREE.Material, lacquer = 0) {
     // so it no longer breaks up on them; the wide soft one read as plasticine
     shininess: 96,
     specular: new THREE.Color('#d8dde8'),
-    reflectivity: 0.28,
     // as the model has it: every car's file is two-sided, and a crack in its skin left
     // one-sided showed the street through the car instead of the panel's inside
     side: source.side,
   });
   source.map = null;
   source.dispose();
-  return metalSheen(cityHaze(paint.map ? crisp(paint) : paint), 0, 0, lacquer);
+  metalSheen(cityHaze(paint.map ? crisp(paint, matteAtlas) : paint), 0, 0, lacquer, matte);
+  if (matteAtlas) {
+    const prior = paint.onBeforeCompile;
+    const priorKey = paint.customProgramCacheKey.bind(paint);
+    paint.onBeforeCompile = function (shader, renderer) {
+      prior.call(this, shader, renderer);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', /* glsl */ `
+        #ifdef USE_MAP
+          float matteLight = 1.0;
+          #if NUM_HEMI_LIGHTS > 0
+            matteLight = min(1.0, dot(hemisphereLights[0].skyColor, vec3(0.2126, 0.7152, 0.0722)));
+          #endif
+          outgoingLight = mix(outgoingLight, diffuseColor.rgb * matteLight, paintMatte);
+        #endif
+        #include <opaque_fragment>`);
+    };
+    paint.customProgramCacheKey = () => priorKey() + '|matte-atlas';
+  }
+  return paint;
 }
 
-function polish(object: THREE.Object3D, path = '') {
-  const lacquer = LACQUER[path.slice(path.lastIndexOf('/') + 1)] ?? 0;
+/** `object`: a car as it stands in the game, in metres, its floor at 0; `length` (m) sizes its tyres. */
+function polish(object: THREE.Object3D, length: number, path = '') {
+  const lacquer = LACQUER_OF[path.slice(path.lastIndexOf('/') + 1)] ?? LACQUER;
+  const top = tyreTop(length);
+  object.updateMatrixWorld(true);
   object.traverse((child) => {
     // built wheels come with their own finishes
     if (!(child instanceof THREE.Mesh) || child.userData.wheelStyle) return;
+    // the height of a point of this mesh over the floor: the second row of its place in the car
+    const place = child.matrixWorld.elements;
+    const matte = { floor: new THREE.Vector4(place[1], place[5], place[9], place[13]), top };
     const current = Array.isArray(child.material) ? child.material : [child.material];
-    const next = current.map((material) => glossy(material, lacquer));
+    const next = current.map((material) => glossy(material, lacquer, matte));
     child.material = Array.isArray(child.material) ? next : next[0];
   });
 }
@@ -272,8 +308,28 @@ const farPath = (path: string) => path.replace('/models/', '/models/lod/');
 // (at 70 / 60 m the swap could be seen: twice as far it cannot)
 const FAR_AT = 140;
 const NEAR_AT = 120;
+/** with a car's own model not yet in, it starts loading once the car is this near (m): it takes a moment to come */
+const NEAR_LOAD_AT = FAR_AT + 60;
+type Detail = {
+  /** null: not loaded yet (loadCar's nearLater), until the car comes within NEAR_LOAD_AT */
+  near: THREE.Object3D | null;
+  far: THREE.Object3D;
+  isFar: boolean;
+  /** what the own model is loaded for, and its load under way */
+  car?: Car;
+  loading?: Promise<void> | null;
+};
 /** a car's two models (see carDetail), by the model copy loadCar returned */
-const detail = new WeakMap<THREE.Object3D, { near: THREE.Object3D; far: THREE.Object3D; isFar: boolean }>();
+const detail = new WeakMap<THREE.Object3D, Detail>();
+/**
+ * Told when a car's own model came in late (loadCar's nearLater) and was put in its copy
+ * (`root`), hidden: what was done to the copy when it was installed (the haze, a fade still
+ * under way, the char of a wreck, the shadow's outline) is to be done to it too.
+ */
+let nearArrived: ((root: THREE.Object3D, near: THREE.Object3D) => void) | null = null;
+export function onNearModel(listener: typeof nearArrived) {
+  nearArrived = listener;
+}
 
 function build(car: Car, path: string, beacons: boolean) {
   let built = models.get(path);
@@ -310,8 +366,11 @@ function build(car: Car, path: string, beacons: boolean) {
       const root = new THREE.Group();
       root.add(group);
       root.rotation.y = car.yaw;
-      polish(root, path);
+      polish(root, car.length, path);
       scaleWheels(root, scale);
+      // (the spare wheel and lamps are a pixel or two past FAR_AT: not on the far stand-in, ~16 draws)
+      if (path.endsWith('/ford-32-tudor.glb') && !path.includes('/lod/')) addTudorRear(model, box);
+      addVehicleWindows(model, path);
       if (beacons) addBeacons(root, car, size, scale);
       root.userData.width = Math.min(size.x, size.z) * scale;
       root.userData.height = size.y * scale;
@@ -325,9 +384,10 @@ function build(car: Car, path: string, beacons: boolean) {
 /** A copy with its own materials; the geometry and textures stay shared with the cached model. */
 function ownCopy(source: THREE.Group) {
   const copy = source.clone(true);
+  const wheelSets = new Map<string, THREE.Material[]>();
   copy.traverse((child) => {
     if (!(child instanceof THREE.Mesh) || child.userData.beacon) return;
-    if (!ownWheelMaterials(child)) child.material = Array.isArray(child.material) ? child.material.map(ownMaterial) : ownMaterial(child.material);
+    if (!ownWheelMaterials(child, wheelSets)) child.material = Array.isArray(child.material) ? child.material.map(ownMaterial) : ownMaterial(child.material);
     child.userData.shared = true;
   });
   return copy;
@@ -338,7 +398,7 @@ function ownCopy(source: THREE.Group) {
  * (traffic and other players; our own car and the showroom are always near). Both sit in
  * the one root, so fading in, a hit's flash and the char of a wreck reach either.
  */
-export async function loadCar(car: Car, withFar = false, accent?: string) {
+export async function loadCar(car: Car, withFar = false, accent?: string, nearLater = false) {
   if (car.path === DINO_PATH) return buildDinoMech(car.color, accent).root;
   if (car.path === DRAGON_PATH) return buildDragon(car.color, accent).root;
   if (car.path === WORM_PATH) return buildWorm().root;
@@ -357,6 +417,22 @@ export async function loadCar(car: Car, withFar = false, accent?: string) {
     hull.position.y = SAUCER_HULL_LIFT;
     hull.userData.width = car.length;
     return hull;
+  }
+  // Traffic: the far stand-in only, and the car's own model when it first comes near
+  // (carDetail). Every road model's own (a 2048² picture, its wheels cut and built) used to be
+  // loaded for every car spawned, from a plane too, where none ever comes within 140 m. Not for
+  // a car with beacons on its roof: they are on its own model.
+  if (nearLater && withFar && car.path !== MECH_PATH && !POLICE_LIGHTS[car.id]) {
+    try {
+      const copy = ownCopy(await build(car, farPath(car.path), false));
+      const far = copy.getObjectByName('car-model');
+      if (far) {
+        detail.set(copy, { near: null, far, isFar: true, car, loading: null });
+        return copy;
+      }
+    } catch {
+      // no stand-in for this model: its own, as for any other car
+    }
   }
   // a copy for every car: its own materials (it fades in, flashes when hit, chars when
   // blown up — alone), the geometry and textures shared with the cached model
@@ -381,12 +457,40 @@ export function carDetail(holder: THREE.Object3D, distance: number) {
   for (const child of holder.children) {
     const lod = detail.get(child);
     if (!lod) continue;
+    if (!lod.near) {
+      if (lod.car && !lod.loading && distance < NEAR_LOAD_AT) lod.loading = loadNear(child, lod, lod.car);
+      continue; // the stand-in, till its own model is in
+    }
     const isFar = lod.isFar ? distance > NEAR_AT : distance > FAR_AT;
     if (isFar === lod.isFar) continue;
     lod.isFar = isFar;
     lod.near.visible = !isFar;
     lod.far.visible = isFar;
   }
+}
+
+/** Whether the car model(s) in `holder` are shown near: past FAR_AT their built wheels are hidden, and not worth turning. */
+export function showsNear(holder: THREE.Object3D) {
+  for (const child of holder.children) if (detail.get(child)?.isFar) return false;
+  return true;
+}
+
+/** The car's own model into its copy, hidden: carDetail shows it on its next call. */
+function loadNear(root: THREE.Object3D, lod: Detail, car: Car) {
+  return build(car, car.path, true).then((source) => {
+    const near = ownCopy(source).getObjectByName('car-model');
+    // gone meanwhile (the car driven off or blown away and let go): no longer in a scene
+    let top = root;
+    while (top.parent) top = top.parent;
+    if (!near || !(top as THREE.Scene).isScene) { if (near) disposeObject(near); return; }
+    near.visible = false;
+    root.add(near);
+    lod.near = near;
+    nearArrived?.(root, near);
+  }).catch((error: unknown) => {
+    console.error(`Failed to load the near model of ${car.path}`, error);
+    lod.car = undefined; // the stand-in, then, near too
+  });
 }
 
 export function fallbackCar(color: string) {
@@ -403,6 +507,6 @@ export function fallbackCar(color: string) {
     wheel.position.set(x, 0.35, z);
     root.add(wheel);
   }
-  polish(root);
+  polish(root, 4.2);
   return root;
 }

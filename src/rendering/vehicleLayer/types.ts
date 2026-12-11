@@ -6,8 +6,10 @@ import type { Position } from '@/game/VehicleController';
 import type { WormArch, WormSlam } from '@/game/mech/Worm';
 import type { MechLoadout } from '@/game/mech/MechSpec';
 import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
-import type { WalkerPose } from '@/net/protocol';
-import type { CityPose, CityThreat } from '@/game/traffic/CityPatrol';
+import type { TrafficShot, WalkerPose } from '@/net/protocol';
+import type { WorldEffect } from '@/net/worldDamage';
+import type { TrainAction } from '@/game/Trains';
+import type { CityPose, CityThreat, WebSource } from '@/game/traffic/CityPatrol';
 
 import type { UfoPose } from '@/game/events/Invasion';
 import type { BattleTeam, BattleWeapon } from '@/game/events/Battle';
@@ -26,7 +28,10 @@ export type TargetVehicle = {
   boost?: number;
   /** standing parked, nobody in it: lamps and searchlight off, guns at rest */
   parked?: boolean;
+  /** Traffic currently hostile to the player. Battle teams and UFOs are handled separately. */
+  hostile?: boolean;
   sharedHp?: number;
+  sharedShot?: TrafficShot;
   city?: CityPose;
   battle?: { team: BattleTeam; altitude: number; aim: { position: Position; altitude: number } | null };
   mechLoadout?: MechLoadout;
@@ -52,8 +57,8 @@ export type WormMotion = { under: boolean; seq: number; rear: number; speed: num
   /** arching over from half way up into the ground ahead, and a count of those done; slamming a bite down from up on its tail, and a count of those */
   arch: WormArch | null; archSeq: number; slam: WormSlam | null; slamSeq: number;
   emerge: { ok: boolean } | null };
-export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string };
-export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
+export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string; coin?: { point: Position; altitude: number } };
+export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonRearRoar' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
 
 export type MissionBeaconSpec = {
   id: string;
@@ -69,17 +74,20 @@ export type VehicleSceneLayer = MapLayer & {
   placement: import('three').Matrix4;
   fuse: () => void;
   /** headlamp glow, 0 off … 1 full (night) */
-  setHeadlights: (on: number) => void;
+  setHeadlights: (night: number, player?: number) => void;
   setAim: (aim: AimPoint | null) => void;
   playerFireIncidents: () => FireIncident[];
   sprayFire: (from: Position, incident: FireIncident, now: number) => boolean;
   walkerAim: (from: Position, altitude: number, direction: { e: number; n: number; u: number }, max: number) => number | null;
+  coinAim: (from: Position, altitude: number, direction: { e: number; n: number; u: number }, max: number) => number | null;
   /** what the cursor points at as the camera sees it: the first wall on its ray, else the ground */
   aimTarget: () => { position: Position; altitude: number; wall: boolean } | null;
   setFiring: (firing: boolean) => void;
   /** the jet's loop or reversal: no guns, no rockets till it is through */
   setHoldFire: (on: boolean) => void;
   flameIntensity: () => number;
+  waterSpraying: (now: number) => boolean;
+  flameSources: (now: number) => { position: Position; strength: number }[];
   dinoPrimaryDown: () => void;
   dinoPrimaryUp: () => void;
   flashPlayer: (duration: number) => void;
@@ -93,6 +101,10 @@ export type VehicleSceneLayer = MapLayer & {
   setCar: (next: Car) => void;
   /** the mech: a salvo from the shoulder pods at the cursor; false while reloading or out of the mech */
   fireRockets: (all?: boolean) => boolean;
+  /** the rocket lock box on screen (CSS px), red once `locked`; `seq` counts the locks made (a beep each) */
+  rocketLock: () => { x: number; y: number; size: number; locked: boolean; seq: number } | null;
+  /** Tab: cycle visible targets in reach, including neutrals. */
+  cycleRocketLock: () => void;
   /** the lizard: RMB lays a mine (up to ten), double RMB sets them all off */
   layMine: () => boolean;
   /** The dragon whips its tail to `side` (1 right, -1 left); false while a strike is still going. */
@@ -116,8 +128,10 @@ export type VehicleSceneLayer = MapLayer & {
   dinoRoarShake: () => number;
   fireLightning: () => boolean;
   battleShot: (id: string, position: Position, altitude: number, kind: BattleWeapon, hit: boolean) => void;
+  recentBattleShot: (id: string) => TrafficShot | undefined;
   /** a rocket went off here */
-  onBlast: (point: Position, altitude: number) => void;
+  onBlast: (point: Position, altitude: number, radius: number) => void;
+  onTrainImpact: (point: Position, altitude: number, radius: number, action: TrainAction) => boolean;
   /** derailed train cars on fire now (by id; one missing from the list goes out) */
   setTrainFires: (fires: { id: string; position: Position; altitude: number; heading: number; strength: number; length: number }[]) => void;
   /** roof heights (m) where a building carries what stands on it, for the mech's feet */
@@ -125,11 +139,13 @@ export type VehicleSceneLayer = MapLayer & {
   /** the mech came down off its jets (0…1): its knees give */
   mechLanded: (strength: number) => void;
   /** the mech's headlamps for the world's light (they turn with its cabin); null out of the mech */
-  mechLamps: () => import('@/world3d/map/ThreeMap').FocusLamps | null;
+  mechLamps: () => import('@/world3d/map/ThreeMap').FocusLamps | import('@/world3d/map/ThreeMap').FocusLamps[] | null;
   /** the mech's parts (an upgrade); undefined: the stock ones */
   setMechLoadout: (loadout: Partial<import('@/game/mech/MechSpec').MechLoadout> | undefined) => void;
   /** a mech's foot came down (for the thud) */
   onStomp: (strength: number) => void;
+  /** The dragon's forefeet touch down after rearing. Omit the position for the player. */
+  onDragonTouchdown: (at?: Position) => void;
   onLizardStep: (onWall: boolean) => void;
   /** our police lights on (flashing) or off */
   setBeacons: (on: boolean) => void;
@@ -149,7 +165,7 @@ export type VehicleSceneLayer = MapLayer & {
   /** the extra targets still standing, for the HUD's health meters */
   extraHealth: () => (TargetHealth & { city?: boolean })[];
   /** our bullet hit a target */
-  onTargetHit: (id: string) => void;
+  onTargetHit: (id: string, damage: number) => void;
   /** any target blew up (shot, rammed, or reported by its owner) */
   onTargetDestroyed: (id: string, position: Position, reward?: boolean) => void;
   /** our bullet hit a vintage train here */
@@ -163,6 +179,12 @@ export type VehicleSceneLayer = MapLayer & {
   /** our own car blows up (another player got us): a burst on the spot */
   /** A blast on our own car; under 1 is a small burst (a falling wreck's fire trail). */
   explodePlayer: (size?: number) => void;
+  /** our jet shot down and falling: a trail of black smoke and fire off its tail (false: stop it) */
+  smokePlayer: (on: boolean) => void;
+  /** our falling jet went into the ground at `speed` m/s: it bursts into pieces of metal and is gone till restorePlayer */
+  shatterPlayer: (speed: number) => void;
+  /** whole again (placed somewhere after the wreck): the model back, the trail off; the pieces lie on */
+  restorePlayer: () => void;
   /** fell in the river: big splash at the car */
   plungeSplash: () => void;
   updateTargets: (vehicles: TargetVehicle[]) => void;
@@ -171,7 +193,7 @@ export type VehicleSceneLayer = MapLayer & {
   aliveTargetCount: () => number;
   isTargetAlive: (id: string) => boolean;
   tankRunOver: (position: Position, heading: number, speed: number, altitude: number) => boolean;
-  dinoRunOver: (feet: DinoFootContact[], now: number) => void;
+  dinoRunOver: (feet: DinoFootContact[], now: number, player?: boolean) => void;
   tankWreckSupport: (position: Position, altitude: number) => number | null;
   lizardCarSupport: (position: Position, altitude: number) => number | null;
   targetHealth: () => TargetHealth[];
@@ -182,7 +204,9 @@ export type VehicleSceneLayer = MapLayer & {
   /** a pickup just taken: it hops up, spins and falls, then is gone */
   popPickup: (id: string) => void;
   /** each shot of our guns (for its sound) */
-  onShot: (kind: VehicleShotKind, at?: Position) => void;
+  onShot: (kind: VehicleShotKind, at?: Position, gunMass?: number) => void;
+  onWorldEffect: (effect: WorldEffect) => void;
+  showRemoteEffect: (effect: WorldEffect) => void;
   setMissionBeacons: (beacons: MissionBeaconSpec[]) => void;
   setRaceFinish: (goal: Position | null) => void;
   /** fire call: ignite these existing-façade panes; null clears */
@@ -203,6 +227,7 @@ export type VehicleSceneLayer = MapLayer & {
   carriedPose: () => { id: string; position: Position; up: number } | null;
   /** the hauler's cable from our car's middle to a point (`up`: m above our car); `wave`: 0 taut … 1 whipping; null hides it */
   setCable: (to: { position: Position; up: number; wave?: number } | null) => void;
+  setPlayerWeb: (source: (WebSource & { until: number }) | null) => void;
   /** the J ramp: low edge at `position`, rising along `heading`; null takes it away */
   setRamp: (ramp: { position: Position; heading: number; ground: number; tilt: number; length: number; height: number; width: number } | null) => void;
 };

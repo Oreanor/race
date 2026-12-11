@@ -22,6 +22,50 @@ export type Built = {
   groups: { start: number; count: number; group: number }[];
 };
 
+/** The triangles `keep` lets through, as they are: their corners shared, as in the model. */
+export type IndexedBody = {
+  /** per vertex, only the vertices a kept triangle uses */
+  position: Float32Array;
+  normal: Float32Array;
+  uv: Float32Array;
+  index: Uint16Array | Uint32Array;
+  /** runs of indices with one material */
+  groups: { start: number; count: number; group: number }[];
+};
+
+/**
+ * The body unreflected, with an index: buildBody's three corners a triangle made a car about
+ * three times the vertices it had (Tudor: 85k for 28k triangles), each one shaded and stored.
+ */
+export function indexedBody(soup: Soup, keep: (triangle: number) => boolean): IndexedBody {
+  const { position, normal, uv, index, group } = soup;
+  const triangles = index.length / 3;
+  const remap = new Int32Array(position.length / 3).fill(-1);
+  const out: number[] = [];
+  let used = 0;
+  const groups: IndexedBody['groups'] = [];
+  let open: IndexedBody['groups'][number] | null = null;
+  for (let t = 0; t < triangles; t++) {
+    if (!keep(t)) continue;
+    for (let k = 0; k < 3; k++) {
+      const v = index[t * 3 + k];
+      if (remap[v] < 0) remap[v] = used++;
+      out.push(remap[v]);
+    }
+    if (open && open.group === group[t]) open.count += 3;
+    else groups.push(open = { start: out.length - 3, count: 3, group: group[t] });
+  }
+  const outP = new Float32Array(used * 3), outN = new Float32Array(used * 3), outT = new Float32Array(used * 2);
+  for (let v = 0; v < remap.length; v++) {
+    const to = remap[v];
+    if (to < 0) continue;
+    outP.set(position.subarray(v * 3, v * 3 + 3), to * 3);
+    outN.set(normal.subarray(v * 3, v * 3 + 3), to * 3);
+    outT.set(uv.subarray(v * 2, v * 2 + 2), to * 2);
+  }
+  return { position: outP, normal: outN, uv: outT, index: used < 65536 ? Uint16Array.from(out) : Uint32Array.from(out), groups };
+}
+
 /**
  * Where the car's middle is, across. Not the middle of its bounds — a mirror or an exhaust on
  * one side moves that — but the middle of its outline: looking along the car, the midpoint

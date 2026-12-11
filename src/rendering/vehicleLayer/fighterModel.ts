@@ -1,14 +1,76 @@
 import * as THREE from 'three';
-import { FIGHTER_ROLL_AXIS } from '@/game/Fighter';
+import { FIGHTER_FIN_TIP_RISE, FIGHTER_FIN_TIP_SETBACK, FIGHTER_ROLL_AXIS, FIGHTER_WIDTH_SCALE, FIGHTER_WING_SETBACK } from '@/game/Fighter';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildJetFlame, updateJetFlame, type JetFlame } from '../effects/JetFlame.ts';
 import { fighterAlloy, fighterCanopy } from './fighterMaterial.ts';
+import { buildFighterRocket } from './fighterRocketModel.ts';
 import { cityHaze } from '../cityHaze.ts';
+import { metalSheen } from '../metalSheen.ts';
 
 type Point = [number, number, number];
-const wingOutline = [[0.85, 3], [2.22, 1.45], [5.28, -1.5], [5.28, -2.65], [3.55, -3.59], [1.68, -4.27]];
-const tailOutline = [[0.85, -3.8], [3.27, -5.12], [3.25, -6.35], [1.18, -6.5]];
+type Section = [z: number, x: number, width: number, top: number, bottom: number];
+type WingSection = [x: number, leading: number, trailing: number, y: number, depth: number, trailingX?: number];
+// The wings droop (anhedral, about 2.4 degrees, as a MiG-29's): the tips sit on the nozzles' axis.
+const wingSections = ([
+  [1.12, 2.26, -3.76, 1.640, 0.43], [2.02, 1.26, -3.81, 1.602, 0.35],
+  [2.98, 0.37, -3.88, 1.562, 0.27], [4.99, -1.02, -4.07, 1.477, 0.21],
+  [6.70, -2.22, -4.12, 1.406, 0.14], [7.26, -2.69, -3.55, 1.382, 0.065, 7.00],
+] satisfies WingSection[]).map(([x, leading, trailing, y, depth, trailingX]): WingSection =>
+  [x, leading - FIGHTER_WING_SETBACK, trailing - FIGHTER_WING_SETBACK, y, depth, trailingX]);
+// The tailplanes a little above the nozzles' axis (nozzleY), rooted in the nacelle's flank: the root's trailing
+// half leans in a little and passes the engine's ribs and nozzle ring with a clear gap.
+const tailSections: WingSection[] = [
+  [1.64, -4.62, -7.59, 1.44, 0.30, 1.58], [1.80, -4.76, -7.64, 1.45, 0.25],
+  [2.93, -5.77, -7.91, 1.46, 0.19], [3.69, -6.49, -8.13, 1.47, 0.13],
+  [3.94, -6.77, -7.89, 1.47, 0.09],
+];
+const fuselage: Section[] = [
+  [-7.48, 0, 0.11, 1.55, 1.30], [-7.13, 0, 0.29, 1.65, 1.20],
+  [-5.62, 0, 0.62, 1.83, 1.09], [-3.88, 0, 0.82, 1.96, 1.00],
+  [-1.52, 0, 0.77, 2.15, 0.97], [0.61, 0, 0.73, 2.29, 1.01], [2.68, 0, 0.70, 2.31, 1.05],
+  [4.13, 0, 0.67, 2.23, 1.09], [5.25, 0, 0.60, 2.10, 1.10], [6.57, 0, 0.41, 1.83, 1.18],
+  [7.40, 0, 0.19, 1.55, 1.28], [7.92, 0, 0.025, 1.37, 1.34],
+];
+// The nacelle from the engine collar to the intake's mouth, drawn by four plain lines (t: 0 at
+// the collar, 1 at the mouth): its outer edge opens once from the engine and runs out level into
+// the mouth, its inner edge draws away from the fuselage in one straight taper, its top is
+// one low arch, its bottom (as a MiG-29's) runs level back from the deep intake's lower lip and
+// sweeps up in one arc to the collar. The section's shape,
+// round behind and square in front, changes inside these lines (buildRoundedShell), never them.
+const NACELLE_REAR = -6.48, NACELLE_MOUTH = 2.92;
+function nacelleSection(z: number): Section {
+  const t = (z - NACELLE_REAR) / (NACELLE_MOUTH - NACELLE_REAR);
+  const outer = 1.57 + 0.24 * (1 - (1 - t) ** 3);
+  const inner = 0.51 + 0.16 * t;
+  const top = 1.91 - 0.06 * t + 0.2 * 6.75 * t * (1 - t) ** 2;
+  const bottom = 0.62 + 0.23 * (1 - t) ** 1.8 * (1 + 0.35 * t);
+  return [z, (outer + inner) / 2, (outer - inner) / 2, top, bottom];
+}
+const nacelle: Section[] = Array.from({ length: 21 }, (_, i) =>
+  nacelleSection(THREE.MathUtils.lerp(NACELLE_REAR, NACELLE_MOUTH, i / 20)));
+const intakeMouth = nacelle[nacelle.length - 1];
+const wingspan = wingSections[wingSections.length - 1][0] * 2;
+const intakeExtension = 0.2;
+const intakeRake = 0.80;
+const nozzleRadius = 0.41;
+const nozzleEnd = -7.18;
+// Station numbers run from the root to the tip on each wing.
+const wingHardpoints = [
+  { x: 2.50, y: 0.874, z: -0.48, wingY: 1.574, wave: 0 },
+  { x: 3.55, y: 0.793, z: -0.96, wingY: 1.543, wave: 1 },
+  { x: 4.60, y: 0.713, z: -1.42, wingY: 1.493, wave: 0 },
+  { x: 5.65, y: 0.632, z: -1.87, wingY: 1.452, wave: 1 },
+].map(point => ({ ...point, z: point.z - FIGHTER_WING_SETBACK }));
+const modelHardpoints = [
+  ...wingHardpoints.slice().reverse().map(point => ({ ...point, x: -point.x })),
+  ...wingHardpoints,
+];
+export const FIGHTER_HARDPOINTS = modelHardpoints.map(point => ({ ...point, x: point.x * FIGHTER_WIDTH_SCALE }));
+const shadowWidth = wingspan + 0.9;
+export const FIGHTER_SHADOW_WIDTH = shadowWidth * FIGHTER_WIDTH_SCALE;
+export const FIGHTER_SHADOW_LENGTH = 17.6;
 const exhausts = new WeakMap<THREE.Object3D, JetFlame[]>();
+const wingRockets = new WeakMap<THREE.Object3D, THREE.Mesh[]>();
 const transformedAxis = new THREE.Vector3();
 
 /** Keep the fuselage center where it was when the model rotates. */
@@ -29,58 +91,141 @@ export function buildFighterShadow() {
   const shape = (points: number[][]) => {
     ctx.beginPath();
     for (const [i, [x, z]] of points.entries()) {
-      const u = (x / 11.4 + 0.5) * canvas.width, v = (z / 16 + 0.5) * canvas.height;
+      const u = (x / shadowWidth + 0.5) * canvas.width, v = (z / FIGHTER_SHADOW_LENGTH + 0.5) * canvas.height;
       if (i === 0) ctx.moveTo(u, v);
       else ctx.lineTo(u, v);
     }
     ctx.closePath();
     ctx.fill();
   };
-  shape([[0, 7.5], [0.65, 4.8], [1.6, 1], [1.8, -3], [1.18, -7.22], [-1.18, -7.22],
-    [-1.8, -3], [-1.6, 1], [-0.65, 4.8]]);
+  const hullEdge = fuselage.map(([z, , width]) => [width, forebodyForward(z)]);
+  shape([...hullEdge, ...hullEdge.slice().reverse().map(([x, z]) => [-x, z])]);
   for (const side of [-1, 1]) {
-    shape(wingOutline.map(([x, z]) => [x * side, z]));
-    shape(tailOutline.map(([x, z]) => [x * side, z]));
+    for (const sections of [wingSections, tailSections]) {
+      shape([...sections.map(([x, leading]) => [x * side, leading]),
+        ...sections.slice().reverse().map(([x, , trailing, , , trailingX = x]) => [trailingX * side, trailing])]);
+    }
+    const [, rearX] = nacelle[0];
+    const [intakeZ, intakeX, intakeWidth] = intakeMouth;
+    const duct = [
+      [nozzleEnd, rearX - nozzleRadius, rearX + nozzleRadius],
+      ...nacelle.map(([z, x, width]) => [z, x - width, x + width]),
+      [intakeZ + intakeExtension + intakeRake * 0.5, intakeX - intakeWidth * 0.84, intakeX + intakeWidth * 0.84],
+    ];
+    shape([...duct.map(([z, low]) => [low * side, z]),
+      ...duct.slice().reverse().map(([z, , high]) => [high * side, z])]);
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.anisotropy = 4;
   return texture;
 }
 
+/** How far the undercarriage is out (1 down, 0 stowed): each leg swings forward on its hinge
+ *  and rises into the nacelle or the nose, and the stowed gear is not drawn at all. */
+export function setFighterGear(gear: THREE.Object3D, down: number) {
+  const stowed = 1 - THREE.MathUtils.smoothstep(down, 0, 1);
+  for (const leg of gear.children) {
+    leg.rotation.x = -stowed * Math.PI / 2;
+    leg.position.y = (leg.userData.mount as number) + GEAR_LIFT * stowed;
+  }
+  gear.visible = down > 0.001;
+}
+const GEAR_LIFT = 0.45;
+
 export function updateFighterJets(model: THREE.Object3D | undefined, thrust: number) {
   if (!model) return;
   for (const jet of exhausts.get(model) ?? []) updateJetFlame(jet, thrust, 1.55);
 }
 
-/**
- * The canopy: one smooth blown bubble over the stations [z, half width, top, sill]. A curve
- * through the stations along the jet, a rounded arch across it, shared corners (one normal a
- * vertex): no facets, the sky slides over it in one piece.
- */
-function canopyBubble(stations: [number, number, number, number][]) {
-  const ALONG = 6, AROUND = 18;
-  const at = (i: number) => stations[Math.max(0, Math.min(stations.length - 1, i))];
-  const rings: [number, number, number, number][] = [];
-  for (let i = 0; i < stations.length - 1; i++) for (let k = 0; k < ALONG + (i === stations.length - 2 ? 1 : 0); k++) {
-    const t = k / ALONG, a = at(i - 1), b = at(i), c = at(i + 1), d = at(i + 2);
-    // Catmull-Rom through the stations
-    const ring = [0, 1, 2, 3].map((q) => 0.5 * (2 * b[q] + (c[q] - a[q]) * t + (2 * a[q] - 5 * b[q] + 4 * c[q] - d[q]) * t * t + (3 * b[q] - a[q] - 3 * c[q] + d[q]) * t * t * t));
-    rings.push([ring[0], Math.max(0.02, ring[1]), ring[2], Math.min(ring[3], ring[2] - 0.02)]);
+export function updateFighterRockets(model: THREE.Object3D | undefined, spentWaves: number, spentStation: number) {
+  if (!model) return;
+  wingRockets.get(model)?.forEach((rocket, i) => {
+    rocket.visible = FIGHTER_HARDPOINTS[i].wave >= spentWaves && i !== spentStation;
+  });
+}
+
+function forebodyRise(z: number) {
+  return 0.20 * THREE.MathUtils.smoothstep(z, -3.9, 1.4);
+}
+
+function forebodyForward(z: number) {
+  return z + 0.40 * THREE.MathUtils.smoothstep(z, -3.88, 0.61);
+}
+
+function buildRoundedShell(sections: Section[], profile: number[][], intake?: { profile: number[][]; side: number }) {
+  const { lerp, smoothstep, smootherstep } = THREE.MathUtils;
+  const dimensions = new THREE.CubicInterpolant(
+    sections.map(([z]) => z), sections.flatMap(([, x, width, top, bottom]) => [x, width, top, bottom]), 4,
+  );
+  const startZ = sections[0][0], endZ = sections[sections.length - 1][0];
+  const lengthSteps = Math.ceil((endZ - startZ) / (intake ? 0.33 : 0.275));
+  const edgeSteps = 3;
+  const ringSize = profile.length * edgeSteps;
+  const sampleProfile = (outline: number[][]) => {
+    const contour = new THREE.CatmullRomCurve3(outline.map(([x, y]) => new THREE.Vector3(x, y, 0)), true);
+    return Array.from({ length: ringSize }, (_, col) => {
+      const edge = Math.floor(col / edgeSteps), fraction = (col % edgeSteps) / edgeSteps;
+      const [x0, y0] = outline[edge], [x1, y1] = outline[(edge + 1) % outline.length];
+      const point = contour.getPoint(col / ringSize);
+      return { x: point.x, y: point.y, straightX: lerp(x0, x1, fraction), straightY: lerp(y0, y1, fraction) };
+    });
+  };
+  const rounded = sampleProfile(profile);
+  const mouth = intake ? sampleProfile(intake.profile) : rounded;
+  const side = intake?.side ?? 1;
+  const vertices: number[] = [], indices: number[] = [], belly: number[] = [];
+  const triangle = (a: number, b: number, c: number, blue: number) => {
+    indices.push(a, side > 0 ? b : c, side > 0 ? c : b);
+    belly.push(blue, blue, blue);
+  };
+  for (let row = 0; row <= lengthSteps; row++) {
+    const z = lerp(startZ, endZ, row / lengthSteps);
+    const rise = intake ? 0 : forebodyRise(z);
+    const axial = intake ? z : forebodyForward(z);
+    // The intake skin returns to straight edges at the rim and engine collar. The square duct
+    // melts into the round nacelle over most of the wing root's chord, eased at both ends; only
+    // the corners move, the section's extents follow the nacelle's lines.
+    const [center, width, top, bottom] = dimensions.evaluate(z) as number[];
+    // the outer corners square up over the wing root; the inner ones, which draw the line where
+    // the nacelle meets the fuselage, over the nacelle's whole length, so that line is one long curve
+    const outerBox = intake ? smootherstep(z, endZ - 5.9, endZ - 0.9) : 0;
+    const innerBox = intake ? smootherstep(z, startZ + 0.6, endZ - 0.9) : 0;
+    const rake = intake ? intakeRake * smoothstep(z, endZ - 1.65, endZ) : 0;
+    const bevel = intake ? smoothstep(z, startZ, startZ + 0.5) * (1 - smootherstep(z, endZ - 1.6, endZ)) : 1;
+    for (let col = 0; col < ringSize; col++) {
+      const a = rounded[col], b = mouth[col];
+      const box = lerp(innerBox, outerBox, smoothstep(a.straightX, -0.7, 0.7));
+      const x = lerp(lerp(a.straightX, a.x, bevel), lerp(b.straightX, b.x, bevel), box);
+      const y = lerp(lerp(a.straightY, a.y, bevel), lerp(b.straightY, b.y, bevel), box);
+      vertices.push((center + x * width) * side, lerp(bottom, top, y) + rise, axial + rake * (y - 0.5));
+      if (row === lengthSteps) continue;
+      const p = row * ringSize + col, q = row * ringSize + (col + 1) % ringSize;
+      const edge = Math.floor(col / edgeSteps);
+      const blue = Number(edge >= 4 && edge <= 8);
+      triangle(p, p + ringSize, q, blue);
+      triangle(q, p + ringSize, q + ringSize, blue);
+    }
   }
-  const positions: number[] = [], index: number[] = [];
-  for (const [z, width, top, sill] of rings) for (let j = 0; j <= AROUND; j++) {
-    const angle = j / AROUND * Math.PI;
-    positions.push(Math.cos(angle) * width, sill + (top - sill) * Math.pow(Math.sin(angle), 0.82), z);
+  if (!intake) {
+    for (const [row, z] of [[0, startZ], [lengthSteps, endZ]]) {
+      const [x, , top, bottom] = dimensions.evaluate(z) as number[];
+      const center = vertices.length / 3, start = row * ringSize;
+      vertices.push(x, (top + bottom) / 2 + forebodyRise(z), forebodyForward(z));
+      for (let col = 0; col < ringSize; col++) {
+        const a = start + col, b = start + (col + 1) % ringSize;
+        if (row === 0) triangle(center, a, b, 0);
+        else triangle(center, b, a, 0);
+      }
+    }
   }
-  const row = AROUND + 1;
-  for (let i = 0; i < rings.length - 1; i++) for (let j = 0; j < AROUND; j++) {
-    const a = i * row + j, b = a + 1, c = a + row, d = c + 1;
-    index.push(a, c, b, b, c, d);
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setIndex(index);
-  geometry.computeVertexNormals();
+  const indexed = new THREE.BufferGeometry();
+  indexed.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  indexed.setIndex(indices);
+  indexed.computeVertexNormals();
+  // Share the normals across the paint boundary before assigning a color per face.
+  const geometry = indexed.toNonIndexed();
+  indexed.dispose();
+  geometry.setAttribute('aBelly', new THREE.Float32BufferAttribute(belly, 1));
   return geometry;
 }
 
@@ -88,16 +233,25 @@ export function buildFighter(color: string, accent?: string) {
   const root = new THREE.Group();
   const jets: JetFlame[] = [];
   exhausts.set(root, jets);
-  root.userData.width = 10.6;
-  const skin = fighterAlloy(color, 1, 0.78, 1);
-  const trim = fighterAlloy(accent ?? '#626d75', 0.48, 0.6, 0.45);
-  const titanium = cityHaze(new THREE.MeshPhongMaterial({ color: '#646669', specular: '#c3b4a3', shininess: 85, side: THREE.DoubleSide }));
+  root.userData.width = wingspan * FIGHTER_WIDTH_SCALE;
+  const airframe = new THREE.Group();
+  airframe.scale.x = FIGHTER_WIDTH_SCALE;
+  root.add(airframe);
+  const skin = fighterAlloy(color, 1, 0.78, 1, 1);
+  const trim = fighterAlloy(accent ?? '#7c8b99', 0.48, 0.6, 0.45, 0.92);
+  const frame = fighterAlloy(accent ?? '#626d75', 0, 0.35, 0);
+  // flaps and the tailplanes' trailing edges: a darker grey than the skin, not black (from above
+  // a black band read as a gap in the wing)
+  const trailingPaint = fighterAlloy('#4d5a65', 0.45, 0.15, 0, 0.24);
+  const titanium = metalSheen(cityHaze(new THREE.MeshPhongMaterial({
+    color: '#646669', specular: '#c3b4a3', shininess: 85, side: THREE.DoubleSide,
+  })), 0.66, 0.20);
   const barrel = cityHaze(new THREE.MeshPhongMaterial({ color: '#313c42', specular: '#838f94', shininess: 62, side: THREE.DoubleSide }));
   const black = cityHaze(new THREE.MeshPhongMaterial({ color: '#20262b', flatShading: true, side: THREE.DoubleSide }));
   const glass = fighterCanopy();
   const stencil = new THREE.MeshBasicMaterial({ color: '#c4cbd0', side: THREE.DoubleSide });
   const panels = new Map<THREE.Material, THREE.BufferGeometry[]>();
-  const mesh = (verts: Point[], faces: number[][], material: THREE.Material) => {
+  const mesh = (verts: Point[], faces: number[][], material: THREE.Material, underside?: boolean) => {
     const positions: number[] = [], belly: number[] = [];
     // every face wound to look out of its piece (away from the piece's middle): the outlines
     // above are drawn either way round, and the paint tells the belly from the back by it
@@ -109,8 +263,7 @@ export function buildFighter(color: string, accent?: string) {
       const nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
       const out = nx * ((a[0] + b[0] + c[0]) / 3 - mid[0]) + ny * ((a[1] + b[1] + c[1]) / 3 - mid[1]) + nz * ((a[2] + b[2] + c[2]) / 3 - mid[2]);
       if (out < 0) positions.push(...a, ...c, ...b); else positions.push(...a, ...b, ...c);
-      // a face looking down (by more than 30 degrees: not the canted fins' flanks) is the underside: painted sky blue
-      const down = (out < 0 ? -ny : ny) / (Math.hypot(nx, ny, nz) || 1) < -0.5 ? 1 : 0;
+      const down = Number(underside ?? ((out < 0 ? -ny : ny) / (Math.hypot(nx, ny, nz) || 1) < -0.68));
       belly.push(down, down, down);
     }
     const geometry = new THREE.BufferGeometry();
@@ -121,106 +274,256 @@ export function buildFighter(color: string, accent?: string) {
     if (group) group.push(geometry);
     else panels.set(material, [geometry]);
   };
-  const hull = (rings: [number, number, number, number][], material: THREE.Material) => {
-    const verts = rings.flatMap(([z, width, high, low]): Point[] => [
-      [-width, (low + high) / 2, z], [-width * 0.63, high, z], [width * 0.63, high, z],
-      [width, (low + high) / 2, z], [width * 0.7, low, z], [-width * 0.7, low, z],
-    ]);
-    const faces: number[][] = [[5, 4, 3, 2, 1, 0]];
-    for (let i = 0; i < rings.length - 1; i++) for (let j = 0; j < 6; j++) {
-      const a = i * 6 + j, b = i * 6 + (j + 1) % 6;
-      faces.push([a, b, b + 6, a + 6]);
+  // The lower bevel starts at the same profile edge along each section, keeping
+  // a crisp paint boundary along the chines.
+  const hullProfile = [[-0.31, 1], [0.31, 1], [0.78, 0.83], [1, 0.60], [0.96, 0.34],
+    [0.57, 0.06], [0.27, 0], [-0.27, 0], [-0.57, 0.06], [-0.96, 0.34], [-1, 0.60], [-0.78, 0.83]];
+  const intakeProfile = [[-0.80, 1], [0.80, 1], [0.97, 0.92], [1, 0.74], [0.98, 0.20],
+    [0.84, 0.04], [0.66, 0], [-0.66, 0], [-0.84, 0.04], [-0.98, 0.20], [-1, 0.74], [-0.97, 0.92]];
+  const hullRing = ([z, x, width, top, bottom]: Section, side = 1, profile = hullProfile): Point[] =>
+    profile.map(([u, v]) => [(x + u * width) * side, THREE.MathUtils.lerp(bottom, top, v), z]);
+  const forebodyRing = ([z, x, width, top, bottom]: Section, profile = hullProfile): Point[] => {
+    const rise = forebodyRise(z);
+    return hullRing([forebodyForward(z), x, width, top + rise, bottom + rise], 1, profile);
+  };
+  const bands = (rings: Point[][], closed = true) => {
+    const n = rings[0].length;
+    return rings.slice(1).map((_, i) => Array.from({ length: closed ? n : n - 1 }, (_, j) => {
+      const a = i * n + j, b = i * n + (j + 1) % n;
+      return [a, b, b + n, a + n];
+    }));
+  };
+  const shell = (rings: Point[][], material: THREE.Material, caps: boolean, belly = false) => {
+    const start = rings[0].map((_, i) => i);
+    const upper: number[][] = [], lower: number[][] = [];
+    if (caps) upper.push(start, start.map(i => (rings.length - 1) * start.length + i));
+    for (const row of bands(rings)) {
+      for (const [j, face] of row.entries()) (belly && j >= 4 && j <= 8 ? lower : upper).push(face);
     }
-    faces.push(Array.from({ length: 6 }, (_, i) => verts.length - 6 + i));
-    mesh(verts, faces, material);
+    const vertices = rings.flat();
+    mesh(vertices, upper, material, false);
+    if (lower.length) mesh(vertices, lower, material, true);
   };
-  hull([[-6.4, 1.1, 1.52, 0.82], [-3.1, 1.8, 2.29, 0.9], [0.45, 1.62, 2.42, 0.87],
-    [3, 1, 2.38, 1], [5.95, 0.43, 1.81, 1.23], [7.5, 0.045, 1.42, 1.37]], skin);
-  hull([[0.3, 0.59, 2.47, 2.20], [1.05, 0.68, 2.66, 2.23], [2.4, 0.73, 2.62, 2.20],
-    [3.4, 0.61, 2.56, 2.12], [4.84, 0.33, 2.25, 1.86]], trim);
-  root.add(new THREE.Mesh(canopyBubble([[0.42, 0.2, 2.42, 2.3], [0.65, 0.49, 2.60, 2.34], [1.25, 0.62, 2.89, 2.44], [2.3, 0.67, 3.07, 2.52],
-    [2.95, 0.64, 3.08, 2.49], [3.61, 0.54, 2.93, 2.39], [4.65, 0.29, 2.43, 2.22], [4.95, 0.06, 2.27, 2.2]]), glass));
-  hull([[-4.8, 0.46, 2.12, 1.65], [-2.7, 0.62, 2.47, 2.12], [-0.7, 0.61, 2.58, 2.26],
-    [0.75, 0.49, 2.59, 2.31]], skin);
+  const skinGeometry = [buildRoundedShell(fuselage, hullProfile)];
+  panels.set(skin, skinGeometry);
+  // The deck the canopy sits on: in front a squared sill, behind the canopy it sinks into the
+  // fuselage under the dorsal fairing, so the fairing's lower edges always rest on it or in the hull.
+  shell(([
+    [-1.40, 0, 0.44, 2.00, 1.85], [-0.60, 0, 0.48, 2.15, 1.95], [0.30, 0, 0.50, 2.33, 2.05],
+    [0.86, 0, 0.52, 2.42, 2.10], [1.44, 0, 0.55, 2.45, 2.10], [2.67, 0, 0.55, 2.43, 2.11],
+    [3.42, 0, 0.49, 2.37, 2.08], [4.23, 0, 0.37, 2.25, 2.04], [4.93, 0, 0.21, 2.09, 1.91],
+  ] satisfies Section[]).map(section => forebodyRing(section, intakeProfile)), skin, true);
 
-  const plate = (outline: Point[], material: THREE.Material, thickness: number) => {
-    const verts = [...outline, ...outline.map(([x, y, z]): Point => [x, y - thickness, z])];
-    const side = outline.map((_, i) => i);
-    const n = side.length;
-    mesh(verts, [side, side.map(i => n * 2 - 1 - i), ...side.map(i => [i, (i + 1) % n, (i + 1) % n + n, i + n])], material);
-  };
+  // The canopy and the dorsal fairing behind it are one surface of one section (the arch), its
+  // width, crown and sill one smooth line each from the windscreen to the tail: glass in front,
+  // painted metal behind, no seam and no bend where the one becomes the other.
+  const canopyArch = [[-1, 0], [-0.97, 0.16], [-0.80, 0.67], [-0.42, 0.93], [0, 1],
+    [0.42, 0.93], [0.80, 0.67], [0.97, 0.16], [1, 0]];
+  const canopyStations = [
+    [-6.84, 0.17, 1.75, 1.56], [-4.25, 0.30, 2.09, 1.74], [-2.10, 0.42, 2.30, 1.92],
+    [-0.60, 0.47, 2.50, 2.12], [0.30, 0.48, 2.63, 2.30], [0.86, 0.49, 2.76, 2.39],
+    [1.25, 0.50, 2.86, 2.42], [1.94, 0.52, 2.94, 2.43], [2.70, 0.51, 2.90, 2.41],
+    [2.78, 0.50, 2.89, 2.40], [3.48, 0.45, 2.78, 2.34], [4.29, 0.33, 2.48, 2.22],
+    [4.46, 0.28, 2.37, 2.18], [5.02, 0.13, 2.08, 2.01],
+  ];
+  /** where along it the glass and its frame bows lie: behind FAIRING_END it is the fairing */
+  const FAIRING_END = 0.86, REAR_BOW = 1.0, MID_BOW = [2.70, 2.78], FRONT_FRAME = 4.29;
+  const canopyDimensions = new THREE.CubicInterpolant(
+    canopyStations.map(([z]) => z), canopyStations.flatMap(([, width, top, sill]) => [width, top, sill]), 3,
+  );
+  const archCurve = new THREE.CatmullRomCurve3(canopyArch.map(([x, y]) => new THREE.Vector3(x, y, 0)));
+  const archSubdivisions = 4;
+  const arch = archCurve.getPoints((canopyArch.length - 1) * archSubdivisions);
+  const breaks = [...new Set([...canopyStations.map(([z]) => z), REAR_BOW])].sort((a, b) => a - b);
+  const canopyRows = breaks.flatMap((z, i) => {
+    const next = breaks[i + 1];
+    if (next === undefined) return [z];
+    const segments = Math.ceil((next - z) / (z < FAIRING_END ? 0.3 : 0.14));
+    return Array.from({ length: segments }, (_, j) => THREE.MathUtils.lerp(z, next, j / segments));
+  });
+  const canopy = canopyRows.map((z): Point[] => {
+    const [width, top, sill] = canopyDimensions.evaluate(z) as number[];
+    const rise = forebodyRise(z);
+    const axial = forebodyForward(z);
+    return arch.map(({ x, y }) => [x * width, THREE.MathUtils.lerp(sill, top, y) + rise, axial]);
+  });
+  const glazing: number[] = [], canopyFrame: number[] = [], fairing: number[] = [];
+  for (const [i, row] of bands(canopy, false).entries()) {
+    const middle = (canopyRows[i] + canopyRows[i + 1]) / 2;
+    const metal = middle < FAIRING_END;
+    const bow = middle < REAR_BOW || (middle > MID_BOW[0] && middle < MID_BOW[1]) || middle > FRONT_FRAME;
+    for (const [j, [a, b, d, c]] of row.entries()) {
+      const rail = j < archSubdivisions || j >= row.length - archSubdivisions;
+      (metal ? fairing : bow || rail ? canopyFrame : glazing).push(a, c, b, b, c, d);
+    }
+  }
+  const canopyGeometry = new THREE.BufferGeometry();
+  canopyGeometry.setAttribute('position', new THREE.Float32BufferAttribute(canopy.flat(2), 3));
+  canopyGeometry.setAttribute('aBelly', new THREE.BufferAttribute(new Float32Array(canopy.length * arch.length), 1));
+  canopyGeometry.setIndex([...glazing, ...canopyFrame, ...fairing]);
+  // one set of normals over glass, frame and fairing: the light runs on across where they meet
+  canopyGeometry.computeVertexNormals();
+  for (const [material, faces] of [[glass, glazing], [frame, canopyFrame], [skin, fairing]] as const) {
+    canopyGeometry.setIndex(faces);
+    const part = canopyGeometry.toNonIndexed();
+    if (material === skin) skinGeometry.push(part);
+    else panels.set(material, [part]);
+  }
+  // the fairing's end at the tail, closed down to its sill
+  const tailArch = canopy[0];
+  mesh([...tailArch, [0, tailArch[0][1], tailArch[0][2]]], tailArch.slice(1).map((_, k) => [arch.length, k, k + 1]), skin, false);
+  canopyGeometry.dispose();
+
+  const missile = buildFighterRocket();
+  const missiles = modelHardpoints.map(({ x, y, z, wingY }, i) => {
+    const rocket = i === 0 ? missile : missile.clone();
+    rocket.position.set(x, y, z);
+    airframe.add(rocket);
+    const pylon = [-0.10, 0.10].flatMap((dx): Point[] => [
+      [x + dx, wingY, z + 0.24], [x + dx, wingY, z - 0.70],
+      [x + dx, y + 0.14, z - 0.54], [x + dx, y + 0.14, z + 0.04],
+    ]);
+    mesh(pylon, [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]], frame);
+    return rocket;
+  });
+  wingRockets.set(root, missiles);
+
   const gear = new THREE.Group();
   gear.name = 'fighter-gear';
-  root.add(gear);
-  const wheel = (x: number, z: number) => {
-    const tyre = new THREE.Mesh(new THREE.CylinderGeometry(0.41, 0.41, 0.23, 12), black);
-    tyre.position.set(x, 0.41, z);
+  airframe.add(gear);
+  // a tyre turned from its section: flat sidewalls, rounded shoulders, a flat tread
+  const tyreSection = [[0.22, -0.115], [0.34, -0.115], [0.385, -0.1], [0.405, -0.065], [0.41, -0.03],
+    [0.41, 0.03], [0.405, 0.065], [0.385, 0.1], [0.34, 0.115], [0.22, 0.115]];
+  const tyreGeometry = new THREE.LatheGeometry(tyreSection.map(([r, y]) => new THREE.Vector2(r, y)), 28);
+  const rubber = cityHaze(new THREE.MeshPhongMaterial({ color: '#1c2125', specular: '#3b4146', shininess: 16 }));
+  // each leg hangs on a hinge at its strut's top (see setFighterGear)
+  const wheel = (x: number, z: number, mount: number) => {
+    const leg = new THREE.Group();
+    leg.position.set(x, mount, z);
+    leg.userData.mount = mount;
+    const tyre = new THREE.Mesh(tyreGeometry, rubber);
+    tyre.position.set(0, 0.41 - mount, 0);
     tyre.rotation.z = Math.PI / 2;
-    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 0.68, 6), trim);
-    strut.position.set(x, 0.78, z);
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.23, 0.25, 12), titanium);
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, mount - 0.44, 6), trim);
+    strut.position.set(0, (0.44 - mount) * 0.5, 0);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.23, 0.25, 20), titanium);
     hub.position.copy(tyre.position);
     hub.rotation.copy(tyre.rotation);
-    gear.add(strut, tyre, hub);
+    leg.add(strut, tyre, hub);
+    gear.add(leg);
   };
-  wheel(0, 4.1);
-  const ribs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.068, 0.038, 0.68), barrel, 20);
+  wheel(0, forebodyForward(4.1), 1.18 + forebodyRise(4.1));
+  const nozzleX = nacelle[0][1], nozzleY = 1.38;
+  const ribs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.065, 0.035, 0.59), barrel, 24);
   const rib = new THREE.Object3D();
   for (const side of [-1, 1]) {
     const s = (points: Point[]): Point[] => points.map(([x, y, z]) => [x * side, y, z]);
-    const wing = (outline: number[][], lift = 0) => s(outline.map(([x, z]) => [x, 1.78 - (x - 0.85) * 0.057 + z * 0.019 + lift, z]));
-    plate(wing(wingOutline), skin, 0.22);
-    plate(s(tailOutline.map(([x, z]) => [x, 1.58 + x * 0.022, z])), trim, 0.18);
-    plate(wing([[2.22, 1.45], [5.28, -1.5], [5.28, -1.66], [2.3, 1.28]], 0.014), titanium, 0.055);
-    plate(wing([[2.07, -3.61], [3.46, -3.47], [5.11, -2.57], [4.98, -2.32], [3.42, -3.13], [1.99, -3.25]], 0.018), trim, 0.055);
-    plate(wing([[2.23, -0.14], [2.86, -0.12], [3.03, -0.39], [2.44, -0.42]], 0.018), trim, 0.065);
-    for (let line = 0; line < 3; line++) {
-      const x = 3.75 + line * 0.19, z = -1.64 - line * 0.11;
-      plate(wing([[x, z], [x + 0.085, z - 0.04], [x + 0.23, z - 0.48], [x + 0.145, z - 0.44]], 0.016), stencil, 0.005);
+    const wingPoint = ([x, leading, trailing, y, depth, trailingX = x]: WingSection, chord: number, height: number): Point =>
+      [THREE.MathUtils.lerp(x, trailingX, chord) * side, y + depth * height, THREE.MathUtils.lerp(leading, trailing, chord)];
+    const airfoil = [[0, 0], [0.09, 0.20], [0.39, 0.58], [0.72, 0.32], [0.75, 0.30],
+      [0.94, 0.14], [1, 0], [0.63, -0.32], [0.28, -0.46], [0.07, -0.18]];
+    for (const sections of [wingSections, tailSections]) {
+      const main = sections === wingSections;
+      const rings = sections.map(section => {
+        const [, leading, trailing] = section;
+        const flap = Math.min(0.42, 0.86 / (leading - trailing));
+        return airfoil.map(([chord, height], i) => {
+          // Along most of the span the flap follows the trailing edge at a fixed depth.
+          const position = main && i >= 3 && i <= 5 ? 1 - flap * (1 - chord) / 0.28 : chord;
+          const profileHeight = !main && height < 0 ? height * 0.68 : height;
+          return wingPoint(section, position, profileHeight);
+        });
+      });
+      const painted: number[][] = [], edging: number[][] = [], hinges: number[][] = [];
+      const trailing: number[][] = [], lower: number[][] = [];
+      for (const [i, row] of bands(rings).entries()) {
+        for (const [j, face] of row.entries()) {
+          const tip = i === rings.length - 2;
+          if (j >= 6) lower.push(face);
+          else if (j >= 4) trailing.push(face);
+          else if (j === 3) hinges.push(face);
+          else (tip || j === 0 || !main ? edging : painted).push(face);
+        }
+      }
+      const tip = rings[rings.length - 1].map((_, i) => (rings.length - 1) * airfoil.length + i);
+      const vertices = rings.flat();
+      if (painted.length) mesh(vertices, painted, skin, false);
+      mesh(vertices, [...edging, tip], trim, false);
+      mesh(vertices, hinges, barrel);
+      mesh(vertices, trailing, trailingPaint, false);
+      mesh(vertices, lower, skin, true);
     }
-    plate(s([[1.32, 1.88, -2.88], [2.13, 4.35, -4.86], [2.49, 4.33, -5.66], [1.72, 1.68, -6.42]]), trim, 0.14);
-    plate(s([[2.26, 4.05, -4.83], [2.48, 4.07, -5.44], [2.01, 2.60, -5.8], [1.80, 2.60, -5.40]]), skin, 0.07);
+    const finPoints = (profile: number[][], offset: number) => s(profile.map(([y, z]) => {
+      // Move the tip and its markings together, blending into the fixed root.
+      const tip = Math.max(0, (y - 2.2) / (4.02 - 2.2));
+      const raised = y + tip * FIGHTER_FIN_TIP_RISE;
+      return [1.37 + (raised - 1.67) * 0.14 + offset, raised, z - tip * FIGHTER_FIN_TIP_SETBACK];
+    }));
+    // the leading edge cut back more at the tip than at the root: a narrower, more swept fin
+    const fin = [[1.87, -3.52], [2.16, -4.13], [4.02, -6.27], [3.96, -7.18],
+      [3.79, -7.29], [1.70, -7.18], [1.66, -4.11]];
+    const finShoulder = [[1.90, -3.72], [2.20, -4.28], [3.93, -6.31], [3.88, -7.11],
+      [3.74, -7.20], [1.77, -7.08], [1.73, -4.16]];
+    const finRings = [
+      finPoints(finShoulder, -0.075), finPoints(fin, 0), finPoints(finShoulder, 0.075),
+    ];
+    shell(finRings, trim, true);
+    const finPanel = (points: number[][], face = 1) => finPoints(points, face * 0.082);
+    const finPaint = [[3.83, -6.32], [3.84, -6.87], [3.66, -6.86], [3.21, -6.32], [3.46, -6.03]];
+    mesh(finPanel(finPaint), [[0, 1, 2, 3, 4]], skin);
+    mesh(finPanel(finPaint, -1),
+      [[0, 1, 2, 3, 4]], skin);
+    mesh(finPanel([[3.73, -6.97], [3.72, -7.11], [1.93, -6.99], [1.94, -6.75]]), [[0, 1, 2, 3]], frame);
+    mesh(finPanel([[3.87, -6.42], [3.84, -6.94], [3.79, -6.94], [3.82, -6.42]]), [[0, 1, 2, 3]], stencil);
 
-    const mouth = s([[1.08, 1.79, 2.35], [1.93, 1.66, 1.86], [2.05, 1.04, 1.76], [1.24, 1.02, 2.25]]);
-    const intake = [...mouth, ...s([[1.28, 1.78, 0.2], [2.02, 1.66, -0.08], [1.91, 1.03, -0.08], [1.2, 1.00, 0.2]])];
-    mesh(intake, [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]], skin);
-    mesh(mouth.map(([x, y, z]) => [x, y, z - 0.043]), [[0, 1, 2, 3]], black);
-    mesh(s([[1.37, 1.76, 2.19], [1.43, 1.75, 2.16], [1.51, 1.03, 2.1], [1.45, 1.03, 2.13]]), [[0, 1, 2, 3]], barrel);
+    const intakeRing = (section: Section, rake: number) => hullRing(section, side, intakeProfile).map(
+      ([x, y, z], i): Point => [x, y, z + rake * (intakeProfile[i][1] - 0.5)],
+    );
+    const mouthSection = intakeMouth;
+    const [intakeZ, intakeX, intakeWidth, intakeTop, intakeBottom] = mouthSection;
+    const shoulder = intakeRing([intakeZ + 0.12, intakeX, intakeWidth * 0.96, intakeTop - 0.025, intakeBottom + 0.025], intakeRake);
+    const lip = intakeRing([intakeZ + intakeExtension, intakeX, intakeWidth * 0.84, intakeTop - 0.08, intakeBottom + 0.08], intakeRake);
+    const recess = intakeRing([intakeZ - 0.72, intakeX, intakeWidth * 0.71, intakeTop - 0.13, intakeBottom + 0.15], 0);
+    skinGeometry.push(buildRoundedShell(nacelle, hullProfile, { profile: intakeProfile, side }));
+    shell([intakeRing(mouthSection, intakeRake), shoulder, lip], frame, false, true);
+    mesh([...lip, ...recess], bands([lip, recess]).flat(), barrel);
+    mesh(recess, [recess.map((_, i) => i)], black);
 
-    wheel(side * 1.21, -1.75);
-    const engine = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.60, 0.95, 16, 1, true), titanium);
-    engine.position.set(side * 0.7, 1.31, -6.67);
+    wheel(side * 1.16, -1.75, nacelleSection(-1.75)[4] + 0.03);
+    const engine = new THREE.Mesh(new THREE.CylinderGeometry(nozzleRadius + 0.012, 0.52, 0.93, 32, 1, true), titanium);
+    engine.position.set(side * nozzleX, nozzleY, -6.72);
     engine.rotation.x = -Math.PI / 2;
-    const nozzle = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.036, 6, 22), barrel);
-    nozzle.position.set(side * 0.7, 1.31, -7.12);
-    const throat = new THREE.Mesh(new THREE.CylinderGeometry(0.415, 0.315, 0.46, 16, 1, true), black);
-    throat.position.set(side * 0.7, 1.31, -6.9);
+    const nozzle = new THREE.Mesh(new THREE.TorusGeometry(nozzleRadius, 0.028, 7, 32), barrel);
+    nozzle.position.set(side * nozzleX, nozzleY, nozzleEnd);
+    const throat = new THREE.Mesh(new THREE.CylinderGeometry(0.382, 0.29, 0.48, 32, 1, true), black);
+    throat.position.set(side * nozzleX, nozzleY, -6.92);
     throat.rotation.x = -Math.PI / 2;
-    const hot = new THREE.Mesh(new THREE.CircleGeometry(0.31, 16), new THREE.MeshBasicMaterial({ color: '#82412b', side: THREE.DoubleSide }));
-    hot.position.set(side * 0.7, 1.31, -6.7);
+    const hot = new THREE.Mesh(new THREE.CircleGeometry(0.285, 28), new THREE.MeshBasicMaterial({ color: '#82412b', side: THREE.DoubleSide }));
+    hot.position.set(side * nozzleX, nozzleY, -6.68);
     const exhaust = new THREE.Group();
-    exhaust.position.set(side * 0.7, 1.31, -7.16);
+    exhaust.position.set(side * nozzleX, nozzleY, nozzleEnd - 0.02);
     exhaust.rotation.x = Math.PI / 2;
+    exhaust.scale.set(0.93, 1, 0.93);
     const jet = buildJetFlame();
     exhaust.add(jet.flame, jet.core);
     jets.push(jet);
-    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 5), new THREE.MeshBasicMaterial({ color: side < 0 ? '#ff5343' : '#40f5a0' }));
-    lamp.position.set(side * 5.29, 1.52, -2.14);
-    root.add(engine, nozzle, throat, hot, exhaust, lamp);
-    for (let petal = 0; petal < 10; petal++) {
-      const angle = petal * Math.PI / 5;
-      rib.position.set(side * 0.7 + Math.cos(angle) * 0.50, 1.31 + Math.sin(angle) * 0.50, -6.72);
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 5), new THREE.MeshBasicMaterial({ color: side < 0 ? '#ff5343' : '#40f5a0' }));
+    lamp.position.set(...wingPoint(wingSections[wingSections.length - 1], 0.45, 0.16));
+    airframe.add(engine, nozzle, throat, hot, exhaust, lamp);
+    for (let petal = 0; petal < 12; petal++) {
+      const angle = petal * Math.PI / 6;
+      rib.position.set(side * nozzleX + Math.cos(angle) * 0.478, nozzleY + Math.sin(angle) * 0.478, -6.71);
       rib.rotation.z = angle - Math.PI / 2;
       rib.updateMatrix();
-      ribs.setMatrixAt((side < 0 ? 0 : 10) + petal, rib.matrix);
+      ribs.setMatrixAt((side < 0 ? 0 : 12) + petal, rib.matrix);
     }
   }
-  root.add(ribs);
+  airframe.add(ribs);
   for (const [material, geometry] of panels) {
-    if (geometry.length === 1) root.add(new THREE.Mesh(geometry[0], material));
+    if (geometry.length === 1) airframe.add(new THREE.Mesh(geometry[0], material));
     else {
       const merged = mergeGeometries(geometry)!;
-      root.add(new THREE.Mesh(merged, material));
+      airframe.add(new THREE.Mesh(merged, material));
       for (const part of geometry) part.dispose();
     }
   }

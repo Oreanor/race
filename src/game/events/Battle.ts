@@ -1,4 +1,4 @@
-import { FIGHTER_ID } from '../Fighter.ts';
+import { FIGHTER_ID, FIGHTER_PAINT } from '../Fighter.ts';
 import { SAUCER_ID } from '../Saucer.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 import { BEAST_BODY_PAINT, BEAST_PAINT, DINO_GROWTH, DINO_ID, DRAGON_ID, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
@@ -33,23 +33,24 @@ function fillSide(pool: readonly string[], count: number, random: () => number) 
   return out;
 }
 
-/** Either side may lead by up to four units. Pay tracks how much heavier the enemy is. The
- * enemy (red) is the beasts, or, for a player who is a beast (`beast`), the machines. */
+/** The enemy fields four or five. Our side fields two more, so the player sees them in the fight
+ * and the monsters are not the larger force. Pay still tracks how much heavier the enemy is.
+ * The enemy (red) is the beasts, or, for a player who is a beast (`beast`), the machines. */
 export function rollBattleSides(random: () => number, allies: boolean, beast = false) {
-  const swing = Math.floor(random() * 9) - 4;
-  const red = fillSide(beast ? MILITARY : BEASTS, 3 + Math.max(0, swing), random);
-  const blue = allies ? fillSide(beast ? BEASTS : MILITARY, 3 + Math.max(0, -swing), random) : [];
+  const enemy = 4 + Math.floor(random() * 2);
+  const red = fillSide(beast ? MILITARY : BEASTS, enemy, random);
+  const blue = allies ? fillSide(beast ? BEASTS : MILITARY, enemy + 2, random) : [];
   const power = (ids: string[]) => ids.reduce((sum, id) => sum + (UNIT_POWER[id] ?? 1), 0);
   const pressure = Math.max(0, Math.min(1, (power(red) - power(blue) + 8) / 18));
   const prize = Math.round((BATTLE_PAY_MIN + pressure * (BATTLE_PAY_MAX - BATTLE_PAY_MIN)) / 1000) * 1000;
   return { red, blue, prize };
 }
 
-/** `beast`: the player is one of the beasts, and fights on their side against the machines. */
-export function battlePlan(seed: number, air: boolean, beast = false) {
+/** `beast`: the player is one of the beasts, and fights on their side against the machines.
+ * Allies always come, on the ground as well as in the air: the player is not left to the monsters. */
+export function battlePlan(seed: number, _air: boolean, beast = false) {
   const random = battleRandom(seed);
-  const allies = air || random() < 0.55;
-  return { allies, ...rollBattleSides(random, allies, beast) };
+  return { allies: true, ...rollBattleSides(random, true, beast) };
 }
 /** The beasts' side: the creatures, the dragon among them. */
 export function isBeast(id: string | undefined) {
@@ -61,9 +62,10 @@ export type BattleTeam = 'blue' | 'red';
 /** team colours for the HUD only (bars, roster, markers): the units themselves keep their own paint */
 export const BATTLE_PAINT = { blue: MILITARY_PAINT, red: BEAST_PAINT };
 
-/** Body paint by faction: mechs, tanks and fighters olive; spiders, lizards and the dinosaur neutral grey (their team shows red on markers). */
+/** The units keep their body paint in battle, with team colors on the markers. */
 export function factionPaint(id: string) {
-  if (id === MECH_ID || id === TANK_ID || id === FIGHTER_ID) return MILITARY_PAINT;
+  if (id === FIGHTER_ID) return FIGHTER_PAINT;
+  if (id === MECH_ID || id === TANK_ID) return MILITARY_PAINT;
   if (id === SPIDER_ID || id === LIZARD_ID || id === DINO_ID) return BEAST_BODY_PAINT;
   return null;
 }

@@ -42,6 +42,7 @@ export interface RaceHost {
   addWin(id: string): void;
   clearEventBots(): void;
   completeActiveMission(): void;
+  claimRaceStart?(): Promise<boolean>;
   hideEventBeacons(): void;
   showEventBeacons(): void;
   syncMissionVisuals(showWorld?: boolean): void;
@@ -146,7 +147,8 @@ export class Race {
       const target = progress?.target(bot.id);
       return target ? metersBetween(bot.position, target) : 0;
     };
-    const leader = [...this.host.trafficBots].sort((a, b) =>
+    const layer = this.host.combatLayer;
+    const leader = this.host.trafficBots.filter(bot => !layer || layer.isTargetAlive(bot.id)).sort((a, b) =>
       (progress?.passed(b.id) ?? 0) - (progress?.passed(a.id) ?? 0) || remaining(a) - remaining(b))[0];
     this.end(leader?.id ?? '', leader?.driver ?? '');
   }
@@ -169,17 +171,21 @@ export class Race {
       } catch (error) { console.warn('Race route unavailable', error); break; }
     }
     if (token !== this.preparation || this.host.disposed || !this.host.driving || this.host.eventOffer !== 'race') return;
-    this.preparing = false;
     if (!course) {
+      this.preparing = false;
       this.host.onEventOffer({ kind: 'race', reward: RACE_PRIZE });
       this.host.say(t('race.unavailable'), true);
       return;
     }
     if (this.host.playerMoney < RACE_FEE) {
+      this.preparing = false;
       this.host.onEventOffer({ kind: 'race', reward: RACE_PRIZE });
       this.host.say(t('event.broke', { fee: formatNumber(RACE_FEE) }), true);
       return;
     }
+    if (this.host.claimRaceStart && !await this.host.claimRaceStart()) return;
+    if (token !== this.preparation || this.host.disposed || !this.host.driving || this.host.eventOffer !== 'race') return;
+    this.preparing = false;
     this.host.playerMoney -= RACE_FEE;
     this.host.eventOffer = null;
     this.host.onEventOffer(null);

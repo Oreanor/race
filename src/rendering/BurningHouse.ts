@@ -12,7 +12,16 @@ export type FirePaneSpec = {
   /** outward horizontal normal (east, north) */
   oe: number;
   on: number;
+  /** half width and half height of the glass (m), where the map knows them */
+  hw?: number;
+  hh?: number;
 };
+
+/**
+ * A window for the façade shader (ThreeMap.setFirePanes): burning since litAt (until endAt,
+ * if it burns out by itself) or out since endAt; its soot gathering since sootAt. Times in ms.
+ */
+export type FireMarker = FirePaneSpec & { lit: boolean; litAt: number; endAt?: number; sootAt: number };
 
 export type HouseFx = {
   e: number;
@@ -24,7 +33,7 @@ export type HouseFx = {
   strength: number;
 };
 
-type Pane = FirePaneSpec & { out: boolean; steamUntil: number };
+type Pane = FirePaneSpec & { out: boolean; steamUntil: number; litAt: number; doneAt: number };
 
 function eastNorth(origin: Position, point: Position) {
   const lat = origin[1] * Math.PI / 180;
@@ -43,8 +52,9 @@ export class BurningHouse {
   private available = 0;
 
   /** Start a fire on these façade windows (existing building). */
-  ignite(panes: FirePaneSpec[], available = panes.length) {
-    this.panes = panes.map((p) => ({ ...p, at: [...p.at] as Position, out: false, steamUntil: 0 }));
+  ignite(panes: FirePaneSpec[], available = panes.length, now = performance.now()) {
+    // not all in the same breath: each window catches within the first seconds
+    this.panes = panes.map((p, i) => ({ ...p, at: [...p.at] as Position, out: false, steamUntil: 0, litAt: now + (i * 797) % 2600, doneAt: 0 }));
     this.total = this.panes.length;
     this.available = Math.max(this.total, available);
     this.placed = this.panes.length > 0;
@@ -54,7 +64,7 @@ export class BurningHouse {
    * Skin changed: rebuild on a new window grid, keep roughly the same share of the
    * façade burning and the same share already put out.
    */
-  remesh(candidates: FirePaneSpec[], seed: number) {
+  remesh(candidates: FirePaneSpec[], seed: number, now = performance.now()) {
     if (!this.placed || !candidates.length) return;
     const left = this.burningLeft();
     const outFrac = this.total > 0 ? (this.total - left) / this.total : 0;
@@ -62,10 +72,12 @@ export class BurningHouse {
     const newTotal = Math.max(1, Math.min(candidates.length, Math.round(cover * candidates.length)));
     const picked = pickBurningPanes(candidates, newTotal, seed);
     const markOut = Math.min(picked.length, Math.round(outFrac * picked.length));
-    this.ignite(picked, candidates.length);
+    // the fire has been going a while: no catching again, the soot there, the embers cold
+    this.ignite(picked, candidates.length, now - 120_000);
     for (let i = 0; i < markOut; i++) {
       this.panes[i].out = true;
       this.panes[i].steamUntil = 0;
+      this.panes[i].doneAt = now - 60_000;
     }
   }
 
@@ -86,13 +98,13 @@ export class BurningHouse {
     return this.total - this.burningLeft();
   }
 
-  /**
-   * Pane markers for the façade shader (lng/lat + altitude).
-   * `lit` false = put out (soot stain only, no flame).
-   */
-  fireMarkers(): { at: Position; altitude: number; lit: boolean }[] {
+  /** The panes for the façade shader: burning, or put out (a charred opening under its soot). */
+  fireMarkers(): FireMarker[] {
     if (!this.placed) return [];
-    return this.panes.map((p) => ({ at: p.at, altitude: p.altitude, lit: !p.out }));
+    return this.panes.map((p) => ({
+      at: p.at, altitude: p.altitude, oe: p.oe, on: p.on, hw: p.hw, hh: p.hh,
+      lit: !p.out, litAt: p.litAt, sootAt: p.litAt, endAt: p.out ? p.doneAt : undefined,
+    }));
   }
 
   /**
@@ -125,6 +137,7 @@ export class BurningHouse {
     let fresh = false;
     if (!pane.out) {
       pane.out = true;
+      pane.doneAt = now;
       pane.steamUntil = now + 1800;
       fresh = true;
     } else if (pane.steamUntil > now) {
@@ -156,7 +169,8 @@ export class BurningHouse {
       const o = eastNorth(here, pane.at);
       const e = o.east + pane.oe * 0.2;
       const n = o.north + pane.on * 0.2;
-      const u = pane.altitude - carAlt + 0.1;
+      // smoke gathers where the tongues over the opening end, so it does not hide them
+      const u = pane.altitude - carAlt + (burning ? (pane.hh ?? 0.7) + 1.5 : 0.1);
       if (burning) {
         out.push({ e, n, u, oe: pane.oe, on: pane.on, mode: 'smoke', strength: 1 });
       } else {

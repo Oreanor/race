@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { SUN_SHADOW } from '../sunShadow.ts';
+import { headlightShader } from './headlights.ts';
 
 /** bullet-hit windows the facade shader knows about at once */
 export const MAX_SHOTS = 128;
 /** burning windows the facade shader knows about at once (one fire call is enough) */
 export const MAX_FIRES = 32;
+/** a burning window has blackened the wall above it for good after this long (s) */
+export const FIRE_SOOT_S = 40;
 /**
  * Light sources (lit windows, lamp heads) this many times as bright as they were tuned at
  * when the frame stopped at white: they now go past it, roll off in the tone curve and bloom.
@@ -28,33 +31,7 @@ uniform float uGlow;
 // the tone curve whitens what is bright channel by channel (a warm window at twice the light
 // would come out near white, not warm)
 vec3 glowing(vec3 tone) { return pow(max(tone, vec3(0.0)), vec3(1.0 + 0.6 * (uGlow - 1.0))) * uGlow; }
-uniform vec3 uHeadPos;
-uniform vec3 uHeadDir;
-uniform vec3 uHeadSide;
-uniform float uHeadOn;
-uniform float uHeadRangeScale;
-uniform float uHeadPower;
-uniform float uHeadNarrow;
-vec3 headBeam(vec3 world, vec3 n, vec3 lamp) {
-  vec3 d = world - lamp;
-  float metres = length(d);
-  float dist = metres / uHeadRangeScale;
-  if (dist > 42.0) return vec3(0.0);
-  vec3 l = d / max(metres, 0.001);
-  // a soft-edged cone, a bit wider across than up and down
-  vec3 side = normalize(cross(uHeadDir, vec3(0.0, 1.0, 0.0)));
-  float across = dot(l, side);
-  float along = dot(l, uHeadDir);
-  float cone = smoothstep(mix(0.86, 0.985, uHeadNarrow), mix(0.97, 0.997, uHeadNarrow), along - across * across * 0.35);
-  float fall = 1.0 / (1.0 + dist * dist * 0.01) * smoothstep(42.0, 16.0, dist);
-  float facing = clamp(dot(n, -l) * 0.85 + 0.3, 0.0, 1.0);
-  return vec3(1.0, 0.92, 0.78) * cone * fall * facing;
-}
-// the car's two headlights, warm, fading with distance
-vec3 headlight(vec3 world, vec3 n) {
-  if (uHeadOn < 0.01) return vec3(0.0);
-  return (headBeam(world, n, uHeadPos + uHeadSide) + headBeam(world, n, uHeadPos - uHeadSide)) * 1.35 * uHeadOn * uHeadPower;
-}
+${headlightShader(42, 16, 0.01)}
 
 uniform float uClock;
 uniform float uClouds;

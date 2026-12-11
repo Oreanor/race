@@ -1,5 +1,5 @@
 import { cars } from '../../config/vehicle.config.ts';
-import { CityPatrol, cityDamage, type CityAlly, type CityThreat, type CityWorld, type SpiralBall } from '../traffic/CityPatrol.ts';
+import { CityPatrol, cityDamage, type CityAlly, type CityThreat, type CityWorld, type SpiralBall, type WebSource } from '../traffic/CityPatrol.ts';
 import { createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
 import { eastNorth, metersBetween } from '../meters.ts';
@@ -25,8 +25,8 @@ export const STORY: readonly StoryFight[] = ['swarm1', 'swarm1', 'swarm1', 'worm
 /** the fight the story is at after `won` wins; once it is over, the last stage's swarms and the dragon again, by turns */
 export const storyFight = (won: number): StoryFight => won < STORY.length ? STORY[won] : (won - STORY.length) % 4 === 3 ? 'dragon' : 'swarm3';
 /**
- * Which of a stage's three swarm fights this is (0, 1, 2): each is half as big again as the one before
- * (see SWARM_GROWTH), so no two in a row are alike. Past the end, the last stage's three over again.
+ * Which of a stage's three swarm fights this is (0, 1, 2): 6, then 9, then 12. Past the end, the
+ * last stage's three over again.
  */
 export const storyWave = (won: number) => {
   if (won >= STORY.length) return (won - STORY.length) % 4 === 3 ? 0 : (won - STORY.length) % 4;
@@ -34,22 +34,22 @@ export const storyWave = (won: number) => {
   while (won - wave - 1 >= 0 && STORY[won - wave - 1] === STORY[won]) wave++;
   return wave;
 };
-/** each next swarm fight of a stage has this many times as many of each kind as the one before */
-const SWARM_GROWTH = 1.5;
+/** A stage's three swarms, against the first: 6, then half as many again (9), then twice the first (12). */
+const swarmGrow = (wave: number) => 1 + wave * 0.5;
 /** what the story's `won`th win (counted from 0) puts in the garage: the spiders and lizards after the first three, each boss itself */
 export const storyReward = (won: number): string[] => won === 2 ? [SPIDER_ID, LIZARD_ID]
   : STORY[won] === 'worm' ? [WORM_ID] : STORY[won] === 'dino' ? [DINO_ID] : STORY[won] === 'dragon' ? [DRAGON_ID] : [];
 export type GroundEncounter = StoryFight | 'future' | 'tanks';
 const ENCOUNTERS: Record<GroundEncounter, { carId: string; count: number }[]> = {
-  // a swarm's first fight; the next two grow by half each time (SWARM_GROWTH): 8, 12, 18 in the first stage
-  swarm1: [{ carId: SPIDER_ID, count: 4 }, { carId: LIZARD_ID, count: 4 }],
+  // a stage's three fights: 6, 9, 12 (swarmGrow)
+  swarm1: [{ carId: SPIDER_ID, count: 3 }, { carId: LIZARD_ID, count: 3 }],
   worm: [{ carId: WORM_ID, count: 1 }],
-  swarm2: [{ carId: SPIDER_ID, count: 3 }, { carId: LIZARD_ID, count: 3 }, { carId: WORM_ID, count: 1 }],
+  swarm2: [{ carId: SPIDER_ID, count: 3 }, { carId: LIZARD_ID, count: 2 }, { carId: WORM_ID, count: 1 }],
   dino: [{ carId: DINO_ID, count: 1 }],
-  swarm3: [{ carId: SPIDER_ID, count: 3 }, { carId: LIZARD_ID, count: 3 }, { carId: WORM_ID, count: 1 }, { carId: DINO_ID, count: 1 }],
+  swarm3: [{ carId: SPIDER_ID, count: 2 }, { carId: LIZARD_ID, count: 2 }, { carId: WORM_ID, count: 1 }, { carId: DINO_ID, count: 1 }],
   dragon: [{ carId: DRAGON_ID, count: 1 }],
-  // the visitors from the future: two mechs and a heavy tank
-  future: [{ carId: MECH_ID, count: 2 }, { carId: TANK_ID, count: 1 }],
+  // the visitors from the future: four mechs and three heavy tanks
+  future: [{ carId: MECH_ID, count: 4 }, { carId: TANK_ID, count: 3 }],
   tanks: [{ carId: BATTLE_TANK_ID, count: 5 }],
 };
 /**
@@ -110,21 +110,22 @@ function placeInView(bot: TrafficBot, origin: Position, heading: number, altitud
 export const DRAGON_AHEAD_IN_AIR = { min: 2800, max: 3600 };
 
 /**
- * Our side, in every fight: mechs and battle tanks come in down the streets like a police call to
+ * Our side: ground reinforcements come in down the streets like a police call to
  * whichever of the enemy is nearest the player, and as they are knocked out others come to keep about
  * this many in the fight (more against the dragon); the player is never the only one fighting.
  */
 const ARMY = [MECH_ID, BATTLE_TANK_ID, MECH_ID, BATTLE_TANK_ID];
-const ARMY_SMALL = [MECH_ID, BATTLE_TANK_ID, MECH_ID];
-/** the first of them turn up this soon after the dragon lands, one this often after another (ms) */
-const ARMY_FIRST_MS = 3000;
-const ARMY_GAP_MS = 1800;
+/** against the monsters: six of ours, mechs and tanks by turns, enough to be seen in the fight */
+const ARMY_SMALL = [MECH_ID, BATTLE_TANK_ID, MECH_ID, BATTLE_TANK_ID, MECH_ID, BATTLE_TANK_ID];
+/** the first of them turn up this soon, one this often after another (ms) */
+const ARMY_FIRST_MS = 1600;
+const ARMY_GAP_MS = 1100;
 /** a knocked-out unit is replaced after this long (ms), a little more or less */
 const ARMY_REPLACE_MS = 9000;
 /** its wreck stays on the street this long (ms) */
 const ARMY_WRECK_MS = 14000;
-/** they come in from this far off the dragon (m): out of sight round a corner, not long on the way */
-const ARMY_SPAWN = { min: 330, max: 520 };
+/** they come in from this far off the enemy (m): a block or two out, close enough to be seen joining */
+const ARMY_SPAWN = { min: 180, max: 340 };
 const ARMY_FIGHT: CityAlly = { hunt: 1400, reach: 300, standoff: 190, fireMs: 650 };
 /** what a shot of theirs takes off the dragon: they help; bringing it down is still the player's work */
 const ARMY_DAMAGE = 25;
@@ -139,8 +140,8 @@ type FlyingBall = SpiralBall & { travel: number };
  * at it, the kill is the player's. Speed (m/s), height over the street (m), how hard they turn (rad/s).
  */
 const JETS = 4;
-/** …two of them in the other fights */
-const JETS_SMALL = 2;
+/** …three of them in the other fights, so the air support is part of the battle too */
+const JETS_SMALL = 3;
 const JET_SPEED = 75;
 const JET_HEIGHT = 230;
 const JET_TURN = 0.8;
@@ -172,7 +173,7 @@ const nearest = <T extends { position: Position }>(list: readonly T[], to: Posit
   return best;
 };
 /** `web`: a spider's web over the one hit: no damage, they are slowed a while */
-type Action = { hit?: CityThreat; damage: number; stomp?: ReturnType<CityPatrol['step']>['stomp']; web?: boolean };
+type Action = { hit?: CityThreat; damage: number; stomp?: ReturnType<CityPatrol['step']>['stomp']; web?: WebSource };
 
 export class RaiderInvasion {
   readonly units;
@@ -208,7 +209,7 @@ export class RaiderInvasion {
     const range = variant === 'dragon' ? dragonRange ?? { min: 380, max: 560 } : variant === 'future' ? { min: 180, max: 370 }
       : variant === 'tanks' ? { min: 300, max: 600 } : isSwarm(variant) ? { min: 350, max: 1300 } : { min: 360, max: 800 };
     const spread = isSwarm(variant) ? SWARM_SPREAD : 30;
-    const roster = swarmRoster(ENCOUNTERS[variant], isSwarm(variant) ? SWARM_GROWTH ** wave : 1)
+    const roster = swarmRoster(ENCOUNTERS[variant], isSwarm(variant) ? swarmGrow(wave) : 1)
       .flatMap(({ carId, count }) => Array.from({ length: count }, () => cars.find(entry => entry.id === carId)!));
     const count = roster.length;
     const taken = new Set<string>();
@@ -288,7 +289,7 @@ export class RaiderInvasion {
     const fighting = this.army.filter(entry => !entry.deadAt).length;
     if (fighting >= army.length || now < this.armyAt) return changed;
     this.armyAt = now + ARMY_GAP_MS;
-    const carId = army[this.armySerial % army.length];
+    const carId = this.variant === 'future' ? BATTLE_TANK_ID : army[this.armySerial % army.length];
     const car = cars.find(entry => entry.id === carId);
     if (!car) return changed;
     const serial = ++this.armySerial;
@@ -390,7 +391,9 @@ export class RaiderInvasion {
         struck?.patrol.attackedBy(bot.id, now, cityDamage(bot.car.id, patrol.pose.shot?.kind) / Math.max(1, struck.bot.car.maxHp));
       }
       for (const ball of action.spiral ?? []) this.spiral.push({ ...ball, travel: 0 });
-      return [{ hit: action.hit, stomp: action.stomp, damage: cityDamage(bot.car.id, patrol.pose.shot?.kind), web: Boolean(action.hit) && patrol.pose.shot?.kind === 'web' }];
+      const web = action.hit && patrol.pose.shot?.kind === 'web'
+        ? { id: bot.id, position: bot.position, altitude: patrol.pose.altitude } : undefined;
+      return [{ hit: action.hit, stomp: action.stomp, damage: cityDamage(bot.car.id, patrol.pose.shot?.kind), web }];
     });
     actions.push(...this.flySpiral(dt, world, [player, ...army]));
     // the army goes for the enemy nearest each of them (a dragon once it is down out of its portal)

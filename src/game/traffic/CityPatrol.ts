@@ -42,6 +42,7 @@ export const DRAGON_LANDS = DRAGON_ARRIVAL_STEPS.lands / DRAGON_ARRIVAL_MS;
 export type SpiralBall = { position: Position; altitude: number; dir: { e: number; n: number; u: number } };
 /** `heading`, `speed` (m/s): which way it faces and how fast it goes, where the game can tell (the player) */
 export type CityThreat = { id: string; position: Position; altitude: number; player?: boolean; heading?: number; speed?: number };
+export type WebSource = Pick<CityThreat, 'id' | 'position' | 'altitude'>;
 /** A unit sent in on the player's side (the army against the dragon): it goes for its enemies from this far
  * (m), fires from `reach`, closes no nearer than `standoff`, and fires every `fireMs`. */
 export type CityAlly = { hunt: number; reach: number; standoff: number; fireMs: number };
@@ -769,7 +770,7 @@ export class CityPatrol {
         const bite = dragon && metersBetween(body.position, spot.position) < 13 * DRAGON_SCALE;
         // a spider's web over a car on the move: no harm done, but it is held back a while
         const web = webber && !miss && mark === foe && mark.player && now >= this.webAt && Math.abs(mark.speed ?? 0) > 6
-          && metersBetween(body.position, mark.position) < WEB_REACH;
+          && Math.hypot(metersBetween(body.position, mark.position), mark.altitude - muzzle) < WEB_REACH;
         if (web) this.webAt = now + WEB_EVERY_MS + (bot.routeSeed || 0) % 3000;
         this.pose.shot = { point, altitude: spot.altitude, seq: Math.floor(now), victim: !miss && mark.player ? mark.id : undefined,
           kind: web ? 'web' : eyes ? 'eyes' : bite ? 'bite' : undefined };

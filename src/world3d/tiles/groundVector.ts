@@ -154,6 +154,7 @@ export function waterLevelIn(areas: readonly WaterArea[], x: number, z: number):
 
 const BACKGROUND = '#93c272';
 const BANK = '#cdc4ad';
+const BANK_SOIL = '#a48a6c';
 const GREEN = '#93c272';
 const WOOD = '#68a25e';
 /** an airfield's ground, its aprons and its strips (grey keeps the plain colour in the ground shader) */
@@ -675,11 +676,11 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       return out;
     };
     const { positions, ground, colors, index } = terrain;
-    const bank = hex(BANK);
-    const vertex = (p: Pt, h: number) => {
+    const bank = hex(BANK), soil = hex(BANK_SOIL);
+    const vertex = (p: Pt, h: number, rgb = bank) => {
       positions.push(p[0], 0, p[1]);
       ground.push(h);
-      colors.push(bank[0], bank[1], bank[2]);
+      colors.push(rgb[0], rgb[1], rgb[2]);
       return positions.length / 3 - 1;
     };
     const nudge = cs * 1e-3;
@@ -733,7 +734,8 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
             if (len < 1e-9) continue;
             const mx = (p[0] + q[0]) / 2, mz = (p[1] + q[1]) / 2, ox = -dz / len * nudge, oz = dx / len * nudge;
             if (level(mx + ox, mz + oz) !== null && level(mx - ox, mz - oz) !== null) continue; // water on both sides
-            const a = vertex(p, heights[i]), b = vertex(q, heights[k]), c = vertex(p, land[i]), d = vertex(q, land[k]);
+            const a = vertex(p, heights[i], soil), b = vertex(q, heights[k], soil);
+            const c = vertex(p, land[i]), d = vertex(q, land[k]);
             index.push(a, b, c, b, d, c, a, c, b, b, c, d);
           }
         }
@@ -742,21 +744,22 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   }
 
   // ---- land-use overlays, bottom to top ------------------------------------
+  // One mesh, the layers one after another in it: drawn without depth writes, a later triangle
+  // of one draw lies over an earlier one as a later draw did (four draws a tile, each a full
+  // upload of the ground material's uniforms, were one)
   const layers: GroundMesh[] = [];
+  const b = new Builder();
   for (const name of ['landuse', 'landcover', 'park']) {
-    const b = new Builder();
     for (const { rings, props } of polygonsOf(name)) {
       const color = landColor(name, String(props.class ?? ''), String(props.subclass ?? ''));
       if (!color) continue;
       const rgb = hex(color);
       drape(rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb)));
     }
-    layers.push(b.done());
   }
   // the airfield over everything else on the ground (its grass would read as a meadow):
   // the field, then its aprons, then runways and taxiways as strips along their lines
   {
-    const b = new Builder();
     const fields = polygonsOf('aeroway').map(({ rings, props }) => ({ rings, cls: String(props.class ?? '') }));
     for (const cls of ['aerodrome', 'apron']) {
       const rgb = hex(aerowayColor(cls)!);
@@ -785,8 +788,8 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
         }
       }
     }
-    layers.push(b.done());
   }
+  layers.push(b.done());
 
   // ---- water: flat at its level, with the distance to the shore -------------
   const water = new Builder();

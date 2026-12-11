@@ -4,7 +4,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildTopology, patch, weld } from '../src/app/wheels/core/topology.ts';
 import { BODY, cutAll, fitCutters, type Cutter } from '../src/app/wheels/core/autoCut.ts';
-import { buildBody, symmetryPlane, type Soup } from '../src/app/wheels/core/body.ts';
+import { buildBody, indexedBody, symmetryPlane, type Soup } from '../src/app/wheels/core/body.ts';
 import { axleCount, guessCutters } from '../src/app/wheels/core/seeds.ts';
 import { eachOfRuns, frameOf, ringFromFile, ringToFile, runs } from '../src/app/wheels/core/wheelsFile.ts';
 
@@ -220,6 +220,26 @@ test('a reflected body is one half twice: cut along the plane, the same on both 
     }
     assert.equal(built.groups.reduce((sum, g) => sum + g.count, 0), built.position.length / 3);
   }
+});
+
+test('a body kept as it is shares its corners and has the same triangles as one built corner by corner', () => {
+  const { position, index, bodyTriangles } = toyCar(mesh => box(mesh, [0.2, 0.6, 0.8], [0.6, 0.9, 0.95], 2));
+  const soup = soupOf(position, index);
+  // a couple of materials, in runs
+  soup.group.fill(1, Math.floor(bodyTriangles / 2));
+  const keep = (t: number) => t < bodyTriangles || t >= bodyTriangles + 4 * TYRE_TRIANGLES;
+  const flat = buildBody(soup, keep, null), shared = indexedBody(soup, keep);
+  assert.equal(shared.index.length, flat.position.length / 3);
+  assert.ok(shared.position.length < flat.position.length / 2, 'corners are shared');
+  for (let c = 0; c < shared.index.length; c++) {
+    const v = shared.index[c];
+    for (let k = 0; k < 3; k++) {
+      assert.equal(shared.position[v * 3 + k], flat.position[c * 3 + k]);
+      assert.equal(shared.normal[v * 3 + k], flat.normal[c * 3 + k]);
+    }
+    for (let k = 0; k < 2; k++) assert.equal(shared.uv[v * 2 + k], flat.uv[c * 2 + k]);
+  }
+  assert.deepEqual(shared.groups, flat.groups, 'the runs of a material count corners alike');
 });
 
 test('the saved file: runs of triangles and places in car lengths both come back', () => {

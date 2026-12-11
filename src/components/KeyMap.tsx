@@ -99,6 +99,7 @@ interface Callout {
 
 const CALLOUTS: Callout[] = [
   { keys: ['Escape'], rows: [['keys.settings', 'keys.settings.what']] },
+  { keys: ['Tab'], rows: [['keys.lock', 'keys.lock.what']] },
   { keys: ['KeyW', 'KeyS'], rows: [['keys.gas', 'keys.gas.what']] },
   { keys: ['KeyA', 'KeyD'], rows: [['keys.steer', 'keys.steer.what']] },
   { keys: ['ShiftLeft'], rows: [['keys.handbrake', 'keys.handbrake.what']] },
@@ -112,6 +113,7 @@ const CALLOUTS: Callout[] = [
   { keys: ['KeyX'], rows: [['keys.weapon', 'keys.weapon.what']] },
   { keys: ['KeyH'], rows: [['keys.hijack', 'keys.hijack.what']] },
   { keys: ['KeyF'], rows: [['keys.beacons', 'keys.beacons.what']] },
+  { keys: ['KeyL'], rows: [['keys.headlights', 'keys.headlights.what']] },
   { keys: ['KeyG'], rows: [['keys.horn', 'keys.horn.what']] },
   { keys: ['KeyK'], rows: [['keys.help', 'keys.help.what']], side: 'bottom' },
   { keys: ['KeyM'], rows: [['keys.map', 'keys.map.what']] },

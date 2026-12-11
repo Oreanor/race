@@ -1,24 +1,32 @@
 import { offsetPosition, type Position, type VehicleController } from './VehicleController.ts';
+import { FighterAerobatics, type AerobaticFigure } from './FighterAerobatics.ts';
 
 export const FIGHTER_ID = '31';
 export const FIGHTER_PATH = 'fighter:jet';
+export const FIGHTER_PAINT = '#8d9eae';
 export const ROCKET_DOUBLE_CLICK_MS = 320;
 export const FIGHTER_MAX_SPEED = 620 / 3.6;
 export const FIGHTER_GUN_RANGE = 1800;
 export const FIGHTER_ROLL_AXIS = 1.64;
+export const FIGHTER_WIDTH_SCALE = 0.9;
+export const FIGHTER_WING_SETBACK = 0.28;
+export const FIGHTER_FIN_TIP_RISE = 0.17;
+export const FIGHTER_FIN_TIP_SETBACK = 0.20;
 export const FIGHTER_CEILING = 350;
 export const TAKEOFF_SPEED = 200 / 3.6;
 export const LANDING_MIN = 100 / 3.6;
 export const LANDING_MAX = 150 / 3.6;
-export const LANDING_SINK = 5;
 const APPROACH_SPEED = 125 / 3.6;
+const DIVE_CRASH_SPEED = 180 / 3.6;
+const DIVE_CRASH_SINK = 20;
+const DIVE_CRASH_ANGLE = 0.15;
+const BELL_CLIMB_ROOM = 30;
 /** how deep (m) a shot-down jet's nose goes into the ground */
 const BURIED_DEPTH = 1.6;
 /** rising ground ahead: the jet climbs to keep its height over it, at least this much (m) and at most this much is held (m) */
 const TERRAIN_CLEARANCE = { min: 8, max: 40 };
 /** how far ahead it looks for a hillside (seconds of flight) */
 const TERRAIN_LOOKAHEAD = [0.5, 1, 1.6, 2.4];
-const STRICT_TOUCHDOWNS = false;
 const TAP_WINDOW_MS = 330;
 const TURN = 2 * Math.PI;
 const LOOP_RATE = 2.35;
@@ -27,6 +35,7 @@ const REVERSAL_TIGHTEN = 0.8;
 export type FighterTapKey = 'KeyA' | 'KeyD' | 'KeyS' | 'KeyW';
 type Maneuver =
   | { kind: 'roll'; side: number; angle: number; goal: number; rate: number; repeatFor: number; bank: number }
+  | { kind: 'aerobatic'; figure: AerobaticFigure; ceiling?: number; trajectory?: FighterAerobatics }
   | { kind: 'reversal' | 'loop'; angle: number; start: number; radius: number | null; rate?: number };
 
 type Surface = { ground: number; water: boolean };
@@ -55,29 +64,38 @@ export class Fighter {
   buried = false;
   private ground: number | null = null;
   private liftOff = 0;
+  private webStall = false;
   private loopExitSpeed: number | null = null;
   private lastTap: { key: FighterTapKey; at: number } | null = null;
   private maneuver: Maneuver | null = null;
 
   heightAboveGround(altitude: number) { return Math.max(0, altitude - (this.ground ?? altitude)); }
   get looping() { return this.maneuver?.kind === 'loop'; }
-  /** a loop or a reversal under way (not a roll): the guns are quiet */
-  get turningOver() { return this.maneuver?.kind === 'loop' || this.maneuver?.kind === 'reversal'; }
-  /** a barrel roll (A-A, D-D) slips what is fired at it; a loop or a reversal does not */
-  get evadesProjectiles() { return this.airborne && this.maneuver?.kind === 'roll'; }
+  get invulnerable() { return this.airborne && this.maneuver?.kind === 'aerobatic'; }
+  get steadyCamera() { return this.looping || this.invulnerable; }
+  get turningOver() { return this.steadyCamera || this.maneuver?.kind === 'reversal'; }
+  get evadesProjectiles() { return this.invulnerable || this.airborne && this.maneuver?.kind === 'roll'; }
 
   tap(key: FighterTapKey, at: number) {
-    if (!this.airborne) return;
+    if (!this.airborne || this.falling || this.buried) return;
     const active = this.maneuver;
     if (active) {
       if (active.kind === 'roll' && (key === 'KeyA' ? -1 : key === 'KeyD' ? 1 : 0) === active.side) active.repeatFor = 0.43;
       return;
     }
-    if (this.lastTap?.key !== key || at - this.lastTap.at > TAP_WINDOW_MS) {
+    const previous = this.lastTap?.key;
+    const pitchPair = (previous === 'KeyW' || previous === 'KeyS') && (key === 'KeyW' || key === 'KeyS');
+    if (!this.lastTap || at - this.lastTap.at > TAP_WINDOW_MS || (previous !== key && !pitchPair)) {
       this.lastTap = { key, at };
       return;
     }
     this.lastTap = null;
+    if (pitchPair && previous !== key) {
+      const figure = previous === 'KeyW' ? 'cobra' : 'bell';
+      this.liftOff = 0;
+      this.maneuver = { kind: 'aerobatic', figure };
+      return;
+    }
     this.liftOff = 0;
     if (key === 'KeyS' || key === 'KeyW') {
       const start = key === 'KeyS' ? Math.max(0, this.pitch) : this.pitch;
@@ -92,9 +110,20 @@ export class Fighter {
     if (this.maneuver?.kind === 'roll') this.maneuver.repeatFor = 0;
   }
 
-  private advanceManeuver(dt: number, body: VehicleController, altitude: number, ground: number) {
+  private advanceManeuver(dt: number, body: VehicleController, altitude: number, ceiling: number) {
     const active = this.maneuver;
     if (!active) return;
+    if (active.kind === 'aerobatic') {
+      active.trajectory ??= new FighterAerobatics(active.figure, this.loopExitSpeed ?? body.speed, this.pitch,
+        this.roll, this.climb, ceiling - altitude);
+      this.loopExitSpeed = null;
+      const motion = active.trajectory.advance(dt);
+      this.pitch = motion.pitch;
+      this.roll = motion.roll;
+      body.speed = motion.speed;
+      if (motion.done) this.maneuver = null;
+      return motion;
+    }
     if (active.kind !== 'roll') {
       const before = active.angle;
       const loop = active.kind === 'loop';
@@ -105,7 +134,7 @@ export class Fighter {
       const next = before + dt * rate;
       const angle = active.angle = next >= finish - 1e-9 ? finish : next;
       const speedRadius = loop ? body.speed / rate : Math.min(body.speed / LOOP_RATE, 72) * REVERSAL_TIGHTEN;
-      active.radius ??= Math.max(0, Math.min(speedRadius, (ground + FIGHTER_CEILING - altitude) / (1 + Math.cos(before))));
+      active.radius ??= Math.max(0, Math.min(speedRadius, (ceiling - altitude) / (1 + Math.cos(before))));
       if (loop || angle < Math.PI) {
         this.pitch = angle;
         this.roll = approach(this.roll, 0, dt, 8);
@@ -148,6 +177,7 @@ export class Fighter {
     this.lastTap = this.maneuver = null;
     this.falling = false;
     this.buried = false;
+    this.webStall = false;
   }
 
   private bury() {
@@ -163,34 +193,41 @@ export class Fighter {
   }
 
   step(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>,
-    cursor: { x: number; y: number }, world: FlightWorld, fueled = true): { altitude: number; event?: 'takeoff' | 'landing' | 'crash' } {
+    cursor: { x: number; y: number }, world: FlightWorld, fueled = true, tethered = false): {
+      altitude: number; event?: 'takeoff' | 'landing' | 'crash'; impactSpeed?: number;
+    } {
     if (this.buried) { body.speed = 0; body.throttle = 0; return { altitude }; }
+    const previous = body.position;
+    const fromGround = world.surface(previous)?.ground ?? this.ground ?? altitude;
     const maneuver = this.maneuver;
+    let maneuverCeiling: number | undefined;
+    if (maneuver?.kind === 'aerobatic' && maneuver.figure === 'bell') {
+      // Give the Bell space to climb even when it starts at the normal ceiling.
+      maneuverCeiling = maneuver.ceiling ??= Math.max(fromGround + FIGHTER_CEILING, altitude + BELL_CLIMB_ROOM);
+    }
     const brake = keys.has('KeyS') && (!maneuver || maneuver.kind === 'roll');
-    const power = fueled && keys.has('KeyW') && !brake;
+    const power = fueled && keys.has('KeyW') && !brake && maneuver?.kind !== 'aerobatic';
     const steer = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
     body.speed = Math.max(0, body.speed);
     body.throttle = Number(power);
     body.slip = body.boost = body.strafe = 0;
     body.revs = approach(body.revs, power ? 0.95 : brake ? 0.35 : 0.55, dt, 3);
-    if (maneuver?.kind !== 'loop') {
+    if (maneuver?.kind !== 'loop' && maneuver?.kind !== 'aerobatic') {
       if (power) body.speed = Math.min(FIGHTER_MAX_SPEED, body.speed + (this.airborne ? 11 : 18) * dt);
       else if (brake && this.airborne) body.speed = Math.max(Math.min(body.speed, APPROACH_SPEED), body.speed - 12 * dt);
       else if (this.airborne && fueled) body.speed += Math.min(Math.max(0, TAKEOFF_SPEED - body.speed), 5.5 * dt);
       else body.speed = Math.max(0, body.speed - (brake ? 19 : this.airborne ? 0.55 : 2) * dt);
     }
 
-    const previous = body.position;
-    const fromGround = world.surface(previous)?.ground ?? this.ground ?? altitude;
     const yaw = this.airborne
       ? clamp(cursor.x * 0.85 + steer * 0.95, -1.3, 1.3) * clamp(70 / Math.max(35, body.speed), 0.45, 1)
       : steer * clamp(body.speed / 7, 0.14, 1) * clamp(23 / Math.max(23, body.speed), 0.3, 1);
     let speed = body.speed;
-    if (this.loopExitSpeed != null && maneuver?.kind !== 'loop') {
+    if (this.loopExitSpeed != null && maneuver?.kind !== 'loop' && maneuver?.kind !== 'aerobatic') {
       speed = approach(this.loopExitSpeed, speed, dt, 3);
       this.loopExitSpeed = Math.abs(speed - body.speed) > 0.1 ? speed : null;
     }
-    const arc = maneuver ? this.advanceManeuver(dt, body, altitude, fromGround) : undefined;
+    const arc = maneuver ? this.advanceManeuver(dt, body, altitude, maneuverCeiling ?? fromGround + FIGHTER_CEILING) : undefined;
     if (!maneuver) body.heading += yaw * dt;
     const distance = arc?.forward ?? speed * dt * (this.airborne ? Math.cos(this.pitch) : 1);
     const next = offsetPosition(previous, Math.sin(body.heading) * distance, Math.cos(body.heading) * distance);
@@ -221,7 +258,8 @@ export class Fighter {
     this.ground = ground;
     this.liftOff = Math.max(0, this.liftOff - dt);
     const stall = body.speed < LANDING_MIN;
-    const limit = ground + FIGHTER_CEILING;
+    if (maneuver?.kind !== 'aerobatic') this.webStall = stall && (tethered || this.webStall);
+    const limit = maneuverCeiling ?? ground + FIGHTER_CEILING;
     const headroom = clamp((limit - altitude) / 35, 0, 1);
     const pitchCommand = stall ? -0.24 : this.liftOff > 0 ? Math.max(0.11, cursor.y * 0.52) : cursor.y * 0.52;
     const pitch = pitchCommand > 0 ? pitchCommand * headroom : pitchCommand;
@@ -234,12 +272,17 @@ export class Fighter {
     }
     const vertical = Math.sin(this.pitch) * speed - (stall ? 12 : 0);
     this.climb = arc ? arc.lift / dt : approach(this.climb, vertical, dt, 4.4);
+    // Both the nose and the flight path must be down. This forgives a scrape while pulling up.
+    const contactSpeed = arc ? Math.hypot(distance / dt, this.climb) : speed;
+    const crashSink = Math.max(DIVE_CRASH_SINK, contactSpeed * Math.sin(DIVE_CRASH_ANGLE));
+    const hardDive = contactSpeed >= DIVE_CRASH_SPEED && -Math.sin(this.pitch) * contactSpeed >= crashSink
+      && -this.climb >= crashSink;
     // Clear a rising runway while the wheels are still close to it during rotation.
     const rise = ground - fromGround;
     const runwayRise = this.liftOff > 0 && rise > 0 && rise <= distance * 0.22 ? rise : 0;
     // a hillside or a mountain ahead: climb to keep our height over it instead of flying into it
     // (only for rising ground, so a landing on the flat still comes down)
-    if (!this.falling && !maneuver && this.liftOff <= 0) {
+    if (!this.falling && !maneuver && !hardDive && this.liftOff <= 0) {
       let ahead = -Infinity;
       for (const s of TERRAIN_LOOKAHEAD) {
         const d = speed * s;
@@ -253,7 +296,7 @@ export class Fighter {
         this.pitch = Math.max(this.pitch, Math.atan2(this.climb, Math.max(1, speed)));
       }
     }
-    const nextAltitude = Math.min(limit, altitude + this.climb * dt + runwayRise);
+    const nextAltitude = Math.min(Math.max(limit, altitude), altitude + this.climb * dt + runwayRise);
     if (nextAltitude >= limit) this.climb = Math.min(0, this.climb);
     if (world.blocked(previous, altitude, next, nextAltitude)) {
       if (this.falling) this.bury();
@@ -262,13 +305,12 @@ export class Fighter {
     body.position = next;
     body.distance += arc?.forward == null ? Math.abs(distance) : Math.hypot(distance, nextAltitude - altitude);
     if (surface && nextAltitude <= ground) {
-      const speedOK = body.speed >= LANDING_MIN && body.speed <= LANDING_MAX;
-      const sink = (altitude - nextAltitude + ground - fromGround) / dt;
-      const landed = !this.falling && !surface.water && (!STRICT_TOUCHDOWNS || (speedOK && sink <= LANDING_SINK));
-      if (landed && !STRICT_TOUCHDOWNS) body.speed = Math.min(body.speed, LANDING_MAX);
       // falling: it goes in nose first and stays there, tail up, as it hit
       if (this.falling) { this.bury(); return { altitude: ground - BURIED_DEPTH, event: 'crash' }; }
+      const landed = !this.webStall && !surface.water && !hardDive;
+      if (landed) body.speed = Math.min(body.speed, LANDING_MAX);
       this.reset();
+      if (hardDive && !surface.water) return { altitude: ground, event: 'crash', impactSpeed: contactSpeed };
       return { altitude: ground, event: landed ? 'landing' : 'crash' };
     }
     return { altitude: nextAltitude };

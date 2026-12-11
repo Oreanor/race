@@ -7,7 +7,7 @@ import { tilesAround, tilesCovering } from '../src/world3d/tiles/tilePlan.ts';
 import { VectorTile } from '@mapbox/vector-tile';
 import { releaseWorkerJobs } from '../src/world3d/tiles/workerRecovery.ts';
 import { PerfMonitor } from '../src/world3d/perf/PerfMonitor.ts';
-import { facadeGlassAt } from '../src/world3d/map/facadeGlass.ts';
+import { facadeGlassAt, facadeWindows, type FacadeWindow } from '../src/world3d/map/facadeGlass.ts';
 import { isZebraJunction } from '../src/world3d/tiles/worldTile.ts';
 
 test('zebras stay on square junctions and skip skewed forks or duplicate arms', () => {
@@ -43,6 +43,273 @@ test('facade glass follows the rendered grid on sloping ground', () => {
   chunk.windowStart.fill(8); // a hump of one row along the wall
   assert.equal(facadeGlassAt(chunk, 1, 0, 11.5, [0, 0, -1], 1, 1, 'original'), false);
   assert.equal(facadeGlassAt(chunk, 3, 0, 14.5, [0, 0, -1], 1, 1, 'original'), true);
+});
+
+/** A wall with a window grid, as buildTile writes one: from x = 0 east along z, its foot on ground[0] and ground[1], its top on the crest. */
+type TestWall = {
+  z: number; cols: number; rows: number; cellW: number; cellH: number; paneW: number; paneH: number;
+  /** the wall's foot and top (m over the ground under each corner), the grid's foot (m over the crest) */
+  y0: number; y1: number; v0: number;
+  /** the ground under A and B, and the crest */
+  ground: [number, number, number];
+  rgb: [number, number, number]; center: [number, number];
+};
+const WALL: TestWall = {
+  z: 0, cols: 8, rows: 2, cellW: 2, cellH: 3, paneW: 1.1, paneH: 1.5, y0: -3.5, y1: 7, v0: 0.4,
+  ground: [12, 12, 12], rgb: [0, 0, 0], center: [8, -5],
+};
+/** the facade's v at the wall's corners: A's foot, B's foot, the top (the rows level whatever the ground) */
+const wallV = (w: TestWall) => [(w.y0 + w.ground[0] - w.ground[2] - w.v0) / w.cellH, (w.y0 + w.ground[1] - w.ground[2] - w.v0) / w.cellH, (w.y1 - w.v0) / w.cellH];
+/** the ground under A in rows from the grid's foot, and its change per column */
+const wallFoot = (w: TestWall) => [(w.ground[0] - w.ground[2] - w.v0) / w.cellH, (w.ground[1] - w.ground[0]) / w.cellH / w.cols];
+function wallChunk(walls: TestWall[]) {
+  const each = <T extends Float32Array | Int8Array | Uint8Array>(out: T, per: number, value: (w: TestWall, corner: number) => number[]) => {
+    walls.forEach((w, i) => { for (let corner = 0; corner < 4; corner++) out.set(value(w, corner), (i * 4 + corner) * per); });
+    return out;
+  };
+  const n = walls.length * 4;
+  // corners A0, B0, B1, A1
+  const atB = (corner: number) => corner === 1 || corner === 2, up = (corner: number) => corner >= 2;
+  return {
+    positions: each(new Float32Array(n * 3), 3, (w, c) => [atB(c) ? w.cols * w.cellW : 0, up(c) ? w.y1 : w.y0, w.z]),
+    normals: each(new Int8Array(n * 3), 3, () => [0, 0, 127]),
+    colors: each(new Uint8Array(n * 3), 3, (w) => w.rgb),
+    style: each(new Float32Array(n * 3), 3, () => [0.1, 0.3, 12]),
+    ground: each(new Float32Array(n), 1, (w, c) => [up(c) ? w.ground[2] : w.ground[atB(c) ? 1 : 0]]),
+    facade: each(new Float32Array(n * 3), 3, (w, c) => [atB(c) ? w.cols : 0, wallV(w)[up(c) ? 2 : atB(c) ? 1 : 0], 0]),
+    win: each(new Float32Array(n * 4), 4, (w) => [w.cols, w.rows, w.cellW, w.cellH]),
+    winSize: each(new Float32Array(n * 4), 4, (w, c) => [w.paneW, w.paneH, wallFoot(w)[0] + (atB(c) ? w.cols * wallFoot(w)[1] : 0), wallFoot(w)[1]]),
+    windowStart: new Uint8Array(n),
+    center: each(new Float32Array(n * 2), 2, (w) => w.center),
+  };
+}
+/**
+ * Where the GPU carries (u, v) on the wall: the two triangles buildTile's quad draws (A0 B0 B1 and
+ * A0 B1 A1), each interpolating linearly - worked out from the corners, not as facadeGlass does it.
+ */
+function drawnHeight(w: TestWall, exaggeration: number, u: number, v: number) {
+  const [vA, vB, vT] = wallV(w), top = w.y1 + w.ground[2] * exaggeration;
+  const corners = [
+    [0, vA, w.y0 + w.ground[0] * exaggeration], [w.cols, vB, w.y0 + w.ground[1] * exaggeration], [w.cols, vT, top], [0, vT, top],
+  ];
+  for (const [i, j, k] of [[0, 1, 2], [0, 2, 3]]) {
+    const [pu, pv, ph] = corners[i], [qu, qv, qh] = corners[j], [ru, rv, rh] = corners[k];
+    const det = (qu - pu) * (rv - pv) - (ru - pu) * (qv - pv);
+    const s = ((u - pu) * (rv - pv) - (ru - pu) * (v - pv)) / det, t = ((qu - pu) * (v - pv) - (u - pu) * (qv - pv)) / det;
+    if (s >= -1e-9 && t >= -1e-9 && s + t <= 1 + 1e-9) return ph + s * (qh - ph) + t * (rh - ph);
+  }
+  return NaN;
+}
+/** The cell a window's middle is in and how far above the cell's middle it is (rows): the drawn height searched for it. */
+function cellOf(w: TestWall, exaggeration: number, found: FacadeWindow) {
+  const u = found.x / w.cellW;
+  let lo = Math.min(wallV(w)[0], wallV(w)[1]), hi = wallV(w)[2];
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    // (no height under the wall's foot: still too low)
+    if (drawnHeight(w, exaggeration, u, mid) >= found.y) hi = mid; else lo = mid;
+  }
+  const row = Math.floor(lo);
+  return { u, column: Math.floor(u), row, lift: lo - row - 0.5 };
+}
+/** the shader's firstRow: the first row standing 0.15 of a row over the ground under the column's middle */
+const lowestRow = (w: TestWall, column: number) => Math.ceil(wallFoot(w)[0] + (column + 0.5) * wallFoot(w)[1] - 0.15);
+const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps;
+/** a spread of wall colours: each seeds its own rhythm, window kind and scheme */
+const TONES = Array.from({ length: 48 }, (_, i): [number, number, number] => [(i * 37 + 11) % 256, (i * 91 + 60) % 256, (i * 53 + 140) % 256]);
+const SLOPES: [number, number, number][] = [[12, 12, 12], [9, 12, 12], [12, 10, 12]];
+
+test('facade windows lie on the glass facadeGlassAt finds, under every skin', () => {
+  let count = 0;
+  for (const skin of ['original', 'modern', 'victorian', 'futuristic'] as const) {
+    for (const ground of SLOPES) for (const exaggeration of [1, 1.5]) for (const rgb of TONES.slice(0, 16)) {
+      const wall = { ...WALL, ground, rgb }, chunk = wallChunk([wall]);
+      const out: FacadeWindow[] = [];
+      facadeWindows(chunk, 8, -5, 0.01, exaggeration, 1, skin, false, out);
+      const top = wall.y1 + ground[2] * exaggeration;
+      for (const w of out) {
+        const label = `${skin} ${ground} x${exaggeration} rgb ${rgb} at ${w.x}, ${w.y}`;
+        assert.deepEqual([w.z, w.nx, w.nz], [0, 0, 1], label);
+        assert.ok(w.hw > 0.1 && w.hh > 0.1 && w.y + w.hh < top, label);
+        // all of it on the wall: a glass tower's panel that the wall's end cuts comes cut
+        assert.ok(w.x - w.hw > -1e-9 && w.x + w.hw < wall.cols * wall.cellW + 1e-9, label);
+        // the middle, and the glass most of the way to its edges
+        for (const [sx, sy] of [[0, 0], [0.8, 0.8], [-0.8, 0.8], [0.8, -0.8], [-0.8, -0.8]]) {
+          assert.equal(facadeGlassAt(chunk, w.x + sx * w.hw, 0, w.y + sy * w.hh, [0, 0, -1], exaggeration, 1, skin), true, label);
+        }
+        count++;
+      }
+      // the back of the wall is not glass, nor is the wall over a window's lintel
+      if (out.length) {
+        assert.equal(facadeGlassAt(chunk, out[0].x, 0, out[0].y, [0, 0, 1], exaggeration, 1, skin), false, `${skin}: back of the wall`);
+        // (the opening, frame and all, is 1.3 times the glass; a glass tower's next storey is just over it)
+        if (skin !== 'futuristic') assert.equal(facadeGlassAt(chunk, out[0].x, 0, out[0].y + out[0].hh * 1.3 + 0.1, [0, 0, -1], exaggeration, 1, skin), false, `${skin}: over the lintel`);
+      }
+    }
+  }
+  assert.ok(count > 2000);
+});
+
+test('facade windows stand in their cells at the drawn height, on a slope and with the terrain exaggerated', () => {
+  let french = 0, shops = 0, low = 0;
+  for (const ground of SLOPES) for (const exaggeration of [1, 1.5]) for (const rgb of TONES) {
+    const wall = { ...WALL, ground, rgb }, chunk = wallChunk([wall]);
+    for (const skin of ['victorian', 'original', 'modern'] as const) {
+      const out: FacadeWindow[] = [];
+      facadeWindows(chunk, 8, -5, 0.01, exaggeration, 1, skin, false, out);
+      const cells = new Set<string>();
+      for (const w of out) {
+        const { u, column, row, lift } = cellOf(wall, exaggeration, w);
+        const label = `${skin} ${ground} x${exaggeration} rgb ${rgb}: column ${column} row ${row} lift ${lift}`;
+        // the middle of a column, in a row of the grid over the ground
+        assert.ok(near(u - column, 0.5) && column >= 0 && column < wall.cols, label);
+        assert.ok(row >= lowestRow(wall, column) && row < wall.rows, label);
+        assert.ok(!cells.has(`${column},${row}`), label);
+        cells.add(`${column},${row}`);
+        if (row < 0) low++;
+        // metres a row takes where the window is drawn (its own height unless the slope is exaggerated)
+        const rise = (drawnHeight(wall, exaggeration, u, row + 0.51 + lift) - drawnHeight(wall, exaggeration, u, row + 0.49 + lift)) / 0.02;
+        const hh = w.hh / rise * wall.cellH;
+        if (skin === 'victorian') {
+          // taller, narrower sashes in the middle of the cell
+          assert.ok(near(lift, 0) && near(w.hw, 1.1 * 0.8 * 0.46) && near(hh, 1.5 * 1.06 * 0.46), label);
+        } else if (skin === 'modern' && !near(lift, 0)) {
+          // a shopfront on the ground floor, set low
+          assert.ok(row === 0 && near(lift, -0.06) && near(w.hw, 0.44 * wall.cellW) && near(hh, 0.36 * wall.cellH), label);
+          shops++;
+        } else if (!near(lift, 0)) {
+          // a French window: from 12 cm over the floor to the usual head height, never on the ground floor
+          assert.ok(skin === 'original' && row > 0, label);
+          assert.ok(near((0.5 + lift) * wall.cellH - hh, 0.12) && near(lift * wall.cellH + hh, 1.5 * 0.5), label);
+          french++;
+        }
+      }
+      if (skin !== 'victorian') continue;
+      // every cell over the ground but the door's, one bay in five of the ground floor
+      let all = 0;
+      for (let column = 0; column < wall.cols; column++) all += wall.rows - lowestRow(wall, column);
+      const doors = [...Array(wall.cols).keys()].filter((column) => !cells.has(`${column},0`));
+      assert.ok(doors.length >= 1 && doors.length <= 2 && cells.size === all - doors.length, `${ground} rgb ${rgb}: ${cells.size} of ${all}`);
+      if (doors.length === 2) assert.equal(doors[1] - doors[0], 5);
+    }
+  }
+  assert.ok(french > 0 && shops > 0 && low > 0, `${french} French windows, ${shops} shopfronts, ${low} below the grid's foot`);
+});
+
+test('facade windows keep the old city rhythm: blank bays stay blank', () => {
+  // by the distance from the wall's nearer end: every other bay, after each pair, after each three
+  const blank = { other: '1,3,4,6', pairs: '2,5', threes: '3,4' };
+  const seen = new Set<string>();
+  for (const rgb of TONES) {
+    const wall = { ...WALL, rgb }, chunk = wallChunk([wall]);
+    const out: FacadeWindow[] = [];
+    facadeWindows(chunk, 8, -5, 0.01, 1, 1, 'original', false, out);
+    const rows = [0, 1].map((row) => out.filter((w) => cellOf(wall, 1, w).row === row).map((w) => cellOf(wall, 1, w).column));
+    assert.deepEqual(rows[0], rows[1]);
+    const gone = [...Array(wall.cols).keys()].filter((column) => !rows[0].includes(column));
+    if (!gone.length) continue;
+    assert.ok(Object.values(blank).includes(gone.join()), `rgb ${rgb}: bays ${gone} blank`);
+    seen.add(gone.join());
+    // and no glass there for a shot either
+    for (const column of gone) assert.equal(facadeGlassAt(chunk, (column + 0.5) * wall.cellW, 0, 12 + 0.4 + 1.5, [0, 0, -1], 1, 1, 'original'), false);
+    // every other bay: the windows half as wide again as the pane, where the bay has room
+    if (gone.join() === blank.other) assert.ok(out.every((w) => w.hw > 1.1 * 0.5 * 0.9), `rgb ${rgb}`);
+  }
+  assert.deepEqual([...seen].sort(), Object.values(blank).sort());
+  // a wide bay never drops every other one
+  for (const rgb of TONES) {
+    const wall = { ...WALL, rgb, cellW: 3 }, out: FacadeWindow[] = [];
+    facadeWindows(wallChunk([wall]), 8, -5, 0.01, 1, 1, 'original', false, out);
+    const gone = [...Array(wall.cols).keys()].filter((column) => !out.some((w) => cellOf(wall, 1, w).column === column));
+    assert.notEqual(gone.join(), blank.other);
+  }
+});
+
+test('facade windows are those of the house asked for, added to the list', () => {
+  const mine = { ...WALL, rgb: TONES[3] }, other = { ...WALL, z: 10, center: [8, 15] as [number, number], rgb: TONES[3] };
+  const chunk = wallChunk([mine, other]);
+  for (const skin of ['original', 'modern', 'victorian', 'futuristic', 'mixed'] as const) {
+    const out: FacadeWindow[] = [];
+    facadeWindows(chunk, 8, -5, 0.01, 1, 1, skin, false, out);
+    const first = out.length;
+    assert.ok(first > 0 && out.every((w) => w.z === 0), skin);
+    facadeWindows(chunk, 8, 15, 0.01, 1, 1, skin, false, out);
+    assert.equal(out.length, first * 2, skin);
+    assert.ok(out.slice(first).every((w, i) => w.z === 10 && w.x === out[i].x && w.y === out[i].y), skin);
+    facadeWindows(chunk, 8, 5, 0.01, 1, 1, skin, false, out);
+    assert.equal(out.length, first * 2, skin);
+    // a wider reach takes both
+    const both: FacadeWindow[] = [];
+    facadeWindows(chunk, 8, 5, 10.5, 1, 1, skin, false, both);
+    assert.equal(both.length, first * 2, skin);
+  }
+});
+
+test('with the opening pictures on, each window keeps inside its cell', () => {
+  let count = 0;
+  for (const rgb of TONES) for (const skin of ['original', 'modern', 'victorian'] as const) {
+    const wall = { ...WALL, rgb }, out: FacadeWindow[] = [];
+    facadeWindows(wallChunk([wall]), 8, -5, 0.01, 1, 1, skin, true, out);
+    for (const w of out) {
+      const { row, lift } = cellOf(wall, 1, w);
+      const label = `${skin} rgb ${rgb}: ${w.hw} x ${w.hh}, lift ${lift}`;
+      // fitOpening: the picture, frame and all, within 96% of the cell (a ribbon's glass runs edge to edge)
+      assert.ok(w.hw <= wall.cellW / 2 + 1e-9 && Math.abs(lift) * wall.cellH + w.hh < wall.cellH * 0.49 + 1e-9, label);
+      assert.ok(row >= 0 && row < wall.rows, label);
+      count++;
+    }
+    // a front door takes its ground-floor cell and no other (victorian: one bay in twelve)
+    if (skin !== 'victorian') continue;
+    const upstairs = out.filter((w) => cellOf(wall, 1, w).row === 1).length;
+    assert.ok(upstairs === wall.cols && out.length - upstairs >= wall.cols - 1, `rgb ${rgb}: ${out.length} windows`);
+  }
+  assert.ok(count > 500);
+});
+
+test('with the opening pictures on, loggias are glazed and a glass tower shows its pictures\' panes', () => {
+  // modern: a loggia is a dark recess until its picture glazes it; doors only take ground-floor cells
+  let glazed = 0;
+  for (const rgb of TONES) {
+    const wall = { ...WALL, rgb }, chunk = wallChunk([wall]);
+    const upstairs = (textured: boolean) => {
+      const out: FacadeWindow[] = [];
+      facadeWindows(chunk, 8, -5, 0.01, 1, 1, 'modern', textured, out);
+      return out.map((w) => cellOf(wall, 1, w)).filter((cell) => cell.row === 1);
+    };
+    const plain = upstairs(false), pictured = upstairs(true);
+    const loggias = pictured.filter((cell) => !plain.some((p) => p.column === cell.column));
+    assert.equal(pictured.length, plain.length + loggias.length, `rgb ${rgb}`);
+    // every third bay from the wall's ends, the picture set low in the cell
+    for (const cell of loggias) assert.ok(Math.min(cell.column, wall.cols - 1 - cell.column) % 3 === 1 && cell.lift < 0, `rgb ${rgb}: column ${cell.column}`);
+    glazed += loggias.length;
+  }
+  assert.ok(glazed > 0);
+  // futuristic: the curtain wall picture is a storey high, five panes across, a spandrel over them
+  const curtain = { pitch: WALL.cellH * 3.2571 / 5, hh: WALL.cellH * (0.987 - 0.213) / 2 };
+  let curtains = 0, count = 0;
+  for (const rgb of TONES) {
+    const wall = { ...WALL, rgb }, chunk = wallChunk([wall]);
+    const plain: FacadeWindow[] = [], out: FacadeWindow[] = [];
+    facadeWindows(chunk, 8, -5, 0.01, 1, 1, 'futuristic', false, plain);
+    facadeWindows(chunk, 8, -5, 0.01, 1, 1, 'futuristic', true, out);
+    for (const w of out) {
+      const { row, lift } = cellOf(wall, 1, w), label = `rgb ${rgb}: ${w.x}, ${w.y}`;
+      // on the wall, within its storey
+      assert.ok(w.x - w.hw > -1e-9 && w.x + w.hw < wall.cols * wall.cellW + 1e-9, label);
+      assert.ok(row >= 0 && row < wall.rows && Math.abs(lift) * wall.cellH + w.hh < wall.cellH / 2 + 1e-6, label);
+      count++;
+    }
+    const low = out.filter((w) => cellOf(wall, 1, w).row === 0);
+    if (!near(low[0].hh, curtain.hh)) {
+      // ribbons and fins keep their storey band, whatever the picture over it
+      assert.ok(near(low[0].hh, plain[0].hh) && near(low[0].y, plain[0].y), `rgb ${rgb}`);
+      continue;
+    }
+    curtains++;
+    assert.ok(near(plain[0].hh, 0.46 * wall.cellH) && near(cellOf(wall, 1, low[0]).lift, 0.5 - (0.213 + 0.987) / 2), `rgb ${rgb}`);
+    for (let i = 1; i < low.length; i++) assert.ok(near(low[i].x, (i + 0.5) * curtain.pitch) || i === low.length - 1, `rgb ${rgb}: pane ${i} at ${low[i].x}`);
+  }
+  assert.ok(curtains > 0 && count > 500, `${curtains} curtain walls, ${count} panes`);
 });
 
 test('frame diagnostics preserve the worst stage cost and reset the sampling window', () => {

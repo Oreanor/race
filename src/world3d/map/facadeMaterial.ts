@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { portuguesePastel } from '@/game/buildings/BuildingStyles';
 import { FACADE_ARRAYS, facadeArrays, type BaseUniforms } from './shaders/uniforms.ts';
-import { AERIAL_DETAIL, COMMON, LAMP_FRAGMENT, LAMP_VERTEX, MAX_FIRES, MAX_SHOTS, hex, lampMapUniform } from './shaders/common.ts';
+import { AERIAL_DETAIL, COMMON, FIRE_SOOT_S, LAMP_FRAGMENT, LAMP_VERTEX, MAX_FIRES, MAX_SHOTS, hex, lampMapUniform } from './shaders/common.ts';
 import { asset } from '../../config/basePath.ts';
 import { OPENINGS, OPENING_ATLAS } from './buildingOpenings.ts';
 import { STEP_RISE, STEP_ROWS } from '../tiles/doorSteps.ts';
@@ -65,7 +65,9 @@ const OPENING_GLSL = /* glsl */ `
         fw = max(fw.x, fw.y) > 0.5 ? vec2(1e-5) : max(fw, vec2(1e-5));
         vec2 inside = clamp(uv / fw + 0.5, 0.0, 1.0) * clamp((1.0 - uv) / fw + 0.5, 0.0, 1.0);
         float cover = inside.x * inside.y;
-        if (cover <= 0.0) return vec3(0.0);
+        // no early return for the pixels outside: the texture read below takes its mipmap from the
+        // 2x2 pixel quad, and a quad on the picture's edge with some pixels gone picks an arbitrary,
+        // blurred level for the rest (frame and cornice smeared into a dashed grey line beside it)
         vec4 r = openingRect(k);
         vec2 size = vec2(${OPENING_ATLAS[0]}.0, ${OPENING_ATLAS[1]}.0);
         vec2 tc = r.xy + clamp(uv, 0.0, 1.0) * r.zw;
@@ -220,6 +222,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
       layout(std140) uniform FacadeArrays {
         vec4 uShots[${MAX_SHOTS}];
         vec4 uFires[${MAX_FIRES}];
+        vec4 uFireInfo[${MAX_FIRES}];
         vec4 uSkinWall[15];
         vec4 uSkinRoof[15];
         vec3 uSkinColors[72];
@@ -548,28 +551,6 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         }
         return result;
       }
-      // Fire in this pane: returns heat 0..1 when a burning marker sits on the glass (w ≥ 1.5 = lit).
-      float flaming(vec2 uv, vec2 cellM, vec2 paneOff, vec2 pane, vec3 n) {
-        if (uFireCount == 0) return 0.0;
-        vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n));
-        float s = dot(dFdx(vWorld), t) * dFdx(uv.x) + dot(dFdy(vWorld), t) * dFdy(uv.x);
-        s = s < 0.0 ? -1.0 : 1.0;
-        vec2 cell = floor(uv);
-        float heat = 0.0;
-        for (int i = 0; i < ${MAX_FIRES}; i++) {
-          if (i >= uFireCount) break;
-          if (uFires[i].w < 1.5) continue;
-          vec3 d = uFires[i].xyz - vWorld;
-          if (dot(d, d) > 12.0 || abs(dot(d, n)) > 0.55) continue;
-          vec2 suv = uv + vec2(s * dot(d, t) / cellM.x, d.y / cellM.y);
-          if (floor(suv) != cell) continue;
-          vec2 sp = (fract(suv) - 0.5) * cellM - paneOff;
-          if (abs(sp.x) > pane.x * 1.15 || abs(sp.y) > pane.y * 1.15) continue;
-          float flick = 0.55 + 0.45 * seeded(vec3(cell, uClock * 3.1), 91.0);
-          heat = max(heat, flick);
-        }
-        return heat;
-      }
       // Radial cracks in wall metres (futuristic ribbons have no UV window cell).
       // z = soft "near a hit" for mirror/night kill — not a hard rect fill (that read as a chalk patch).
       vec3 crackedMeters(vec3 n, float halfAlong, float halfUp) {
@@ -602,55 +583,112 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         }
         return result;
       }
-      // The wall round a fire pane (lit or put out), in world space so it climbs the masonry
-      // above the glass rather than staying in the window's UV cell: a broad soot fan up the
-      // wall with a halo round the frame (alpha), and, while it burns, flame tongues licking
-      // out of the window and up the wall (rgb, emissive). One pass over the fires for both.
-      vec4 fireWall(vec3 n) {
-        if (uFireCount == 0 || n.y > 0.35) return vec4(0.0);
-        vec3 t = normalize(cross(vec3(0.0, 1.0, 0.0), n));
-        if (dot(t, t) < 1e-4) return vec4(0.0);
-        float soot = 0.0;
-        vec3 flame = vec3(0.0);
+      // A flame's colour by its heat: deep red at its edges, orange, yellow, near white at its heart
+      // (well past white: the tone curve and the bloom make it blaze)
+      vec3 fireTone(float heat) {
+        vec3 c = mix(vec3(0.9, 0.08, 0.01), vec3(2.4, 0.5, 0.03), smoothstep(0.05, 0.45, heat));
+        c = mix(c, vec3(3.4, 1.5, 0.2), smoothstep(0.55, 0.95, heat));
+        return mix(c, vec3(4.2, 3.0, 1.2), smoothstep(1.0, 1.3, heat));
+      }
+      // The windows on fire and the burnt-out ones on this wall, in one pass over them. Each is a
+      // real window (its glass's centre and half size, its wall's bearing: WorldTiles
+      // fireFacadesNear), so everything is drawn in the wall's own metres about that opening,
+      // whatever the skin drew there: emit - the flames (a furnace filling the opening, tongues
+      // out over the lintel and up the wall) and the embers left behind; hole - the opening itself,
+      // a black room once the glass has gone; soot - the fan it lays up the wall as it burns;
+      // glow - its firelight on the wall around.
+      void fireOnWall(vec3 n, out vec3 emit, out float hole, out float soot, out vec3 glow) {
+        emit = vec3(0.0); hole = 0.0; soot = 0.0; glow = vec3(0.0);
+        vec2 facing = normalize(n.xz);
+        // the wall a pixel covers (m): edges soften by it, the flames' detail fades before it shimmers
+        float px = max(length(dFdx(vWorld)), length(dFdy(vWorld)));
+        float edge = max(px, 0.012);
+        float coarse = smoothstep(0.1, 0.4, px);
         for (int i = 0; i < ${MAX_FIRES}; i++) {
           if (i >= uFireCount) break;
-          vec3 d = vWorld - uFires[i].xyz;
-          if (abs(dot(d, n)) > 0.5) continue;
-          float up = d.y;
-          float side = dot(d, t);
-          float along = abs(side);
-          if (up < -1.1 || up > 4.2 || along > 2.3) continue;
-          bool lit = uFires[i].w >= 1.5;
-          // how much soot this window has laid on the wall so far (w: 2 + soot while it burns)
-          float amount = lit ? uFires[i].w - 2.0 : uFires[i].w;
-          if (amount > 0.01) {
-            // a fan about two metres wide over the lintel, tapering as it climbs four metres
-            float halfW = mix(1.15, 0.35, smoothstep(0.2, 3.6, up));
-            float fan = (1.0 - smoothstep(halfW * 0.45, halfW, along))
-              * smoothstep(-0.1, 0.25, up) * (1.0 - smoothstep(0.6, 3.9, up));
-            float halo = (1.0 - smoothstep(0.55, 1.05, max(along / 1.1, -up / 0.9))) * step(up, 0.25) * 0.5;
-            float dens = max(fan, halo);
-            dens *= 0.55 + 0.45 * seeded(vec3(vWorld.xz + float(i), 0.0), 92.0);
-            // densest over the lintel
-            dens *= 0.75 + 0.25 * (1.0 - smoothstep(0.2, 1.2, up));
-            soot = max(soot, dens * amount);
-          }
+          vec4 f = uFires[i];
+          vec3 d = vWorld - f.xyz;
+          if (d.y < -7.0 || d.y > 10.5 || dot(d.xz, d.xz) > 45.0) continue;
+          bool lit = f.w > 7.0;
+          float bearing = lit ? f.w - 8.0 : f.w;
+          vec2 outward = vec2(cos(bearing), sin(bearing));
+          // its own wall only: not the one round the corner, not a parapet's back
+          if (dot(facing, outward) < 0.6 || abs(dot(d.xz, outward)) > 0.4) continue;
+          vec4 q = uFireInfo[i];
+          vec2 hs = vec2(floor(q.x) / 64.0, fract(q.x) * 8.0);
+          float side = d.z * outward.x - d.x * outward.y, along = abs(side), up = d.y;
+          if (along > hs.x + 2.6 || up < -hs.y - 2.6 || up > hs.y + 6.0) continue;
+          float sd = fract(f.x * 0.137 + f.z * 0.291 + f.y * 0.173);
+          float inside = (1.0 - smoothstep(hs.x - edge, hs.x + edge, along))
+            * smoothstep(-hs.y - edge, -hs.y + edge, up) * (1.0 - smoothstep(hs.y - edge, hs.y + edge, up));
+          // above the lintel (m), and up the opening from its sill (0 … 1)
+          float over = up - hs.y, rise = (up + hs.y) / (2.0 * hs.y);
+          float sootAmount = q.y;
           if (lit) {
-            // tongues from mid-pane up to about two and a half metres: columns that rise and flicker
-            float h = up + 0.35;
-            if (h > 0.0 && h < 2.6) {
-              float k = h / 2.6;
-              float halfF = mix(0.72, 0.12, k);
-              float column = floor(side * 3.2);
-              float rise = seeded(vec3(column, floor(h * 2.5 - uClock * 6.0), float(i)), 95.0);
-              float reach = 0.45 + 0.55 * seeded(vec3(column, floor(uClock * 4.0), float(i) + 7.0), 96.0);
-              float heat = (1.0 - smoothstep(halfF * 0.5, halfF, along)) * (1.0 - smoothstep(reach * 0.6, reach, k))
-                * (0.6 + 0.4 * rise);
-              flame = max(flame, mix(vec3(1.9, 0.35, 0.04), vec3(2.6, 1.6, 0.35), (1.0 - k) * heat) * heat);
+            float age = uClock - q.z;
+            // catching in the first seconds, dying down in the last ten, breathing in between
+            float grow = smoothstep(0.0, 3.0, age);
+            float power = grow * mix(0.3, 1.0, 1.0 - smoothstep(q.w - 10.0, q.w, uClock))
+              * (0.86 + 0.14 * sin(uClock * 1.7 + sd * 40.0));
+            sootAmount = clamp((uClock - q.y) / ${glslFloat(FIRE_SOOT_S)}, 0.0, 1.0);
+            // the tongues' reach over the lintel: two to three and a half metres, a window its own
+            float reach = mix(2.0, 3.6, sd) * power;
+            // only where a flame can be: the opening and the column over it (drift moves a tongue 0.65 m at most)
+            if (over < reach * 1.35 && up > -hs.y - edge && along < max(hs.x + edge, (hs.x + 0.12) * 1.15 + 0.65)) {
+              vec2 np = vec2(side * 2.4 + sd * 31.0, up * 1.3 - uClock * 3.2);
+              // far off the noise would only alias: steady values there, and no cost
+              float billow = 0.5, turb = 0.5, lick = 0.6;
+              if (coarse < 1.0) {
+                billow = vnoise(np);
+                turb = mix(billow * 0.62 + vnoise(np * 2.6 + vec2(3.7, -uClock * 2.3)) * 0.38, 0.5, coarse);
+                lick = mix(vnoise(vec2(side / hs.x * 1.3 + sd * 7.0 + uClock * 0.35, uClock * 1.1)), 0.6, coarse);
+              }
+              // in the opening a furnace: hottest at the sill, dark gaps rolling up through it;
+              // until it has caught, only the foot of the opening burns
+              float furnace = inside * clamp(power * (1.05 - 0.45 * rise) + (turb - 0.5) * 1.9, 0.0, 1.3)
+                * (1.0 - smoothstep(grow * 1.3 - 0.3, grow * 1.3, rise));
+              // over the lintel: tongues up the wall, each stretch of the opening's width reaching
+              // its own height (which wanders), billowing sideways and torn apart towards the tips
+              float k = over / max(reach * (0.45 + 0.85 * lick), 0.05), kk = clamp(k, 0.0, 1.0);
+              float drift = (billow - 0.5) * 0.9 * kk + sin(uClock * 2.3 + sd * 20.0 + up * 1.1) * 0.2 * kk;
+              float halfT = (hs.x + 0.12) * mix(1.15, 0.5, kk);
+              float tongue = (1.0 - smoothstep(halfT * 0.55, halfT, abs(side - drift))) * smoothstep(-edge, edge, over)
+                * clamp((1.0 - k) * 1.05 + (turb - 0.5) * (0.7 + 2.2 * kk), 0.0, 1.1) * smoothstep(0.0, 0.4, power);
+              float heat = max(furnace, tongue);
+              emit = max(emit, fireTone(heat) * smoothstep(0.03, 0.3, heat));
+            }
+            // the glass goes in the first second: behind the flames a black room
+            hole = max(hole, inside * smoothstep(0.2, 1.4, age));
+            // firelight on the wall round the opening and its flames, flickering
+            float dr = length(max(vec2(along - hs.x, max(-hs.y - up, over - reach * 0.6)), 0.0));
+            float flicker = 0.8 + 0.2 * sin(uClock * 11.0 + sd * 50.0) * sin(uClock * 7.3 + sd * 20.0);
+            glow += vec3(0.9, 0.34, 0.07) * (power * flicker * max(0.0, 1.0 / (1.0 + dr * dr * 2.5) - 0.06));
+          } else {
+            hole = max(hole, inside);
+            // embers in the burnt room, dimming out
+            float cooling = 1.0 - smoothstep(0.0, 12.0, uClock - q.w);
+            if (cooling > 0.0 && inside > 0.0) {
+              float spots = vnoise(vec2(side * 6.0 + sd * 13.0, up * 6.0)) + 0.2 * sin(uClock * 2.1 + side * 5.0 + sd * 30.0);
+              emit = max(emit, vec3(1.4, 0.28, 0.03)
+                * (inside * cooling * smoothstep(0.68, 0.92, spots) * (1.0 - smoothstep(0.0, 0.6, rise)) * (1.0 - coarse)));
             }
           }
+          if (sootAmount > 0.01) {
+            // most of it in the first seconds
+            sootAmount = sqrt(sootAmount);
+            // a fan over the lintel, wider than the opening, tapering as it climbs four metres and
+            // a half, streaked; and a rim round the rest of the frame
+            float halfS = hs.x * mix(2.1, 0.6, smoothstep(0.3, 4.2, over)) + 0.35;
+            float fan = (1.0 - smoothstep(halfS * 0.5, halfS, along))
+              * smoothstep(-0.2, 0.15, over) * (1.0 - smoothstep(1.2, 4.6, over));
+            float rim = (1.0 - smoothstep(0.0, 0.6, max(along - hs.x, -hs.y - up))) * step(over, 0.3) * 0.6;
+            float streaks = 0.86 + 0.14 * sin(side * 4.3 + sd * 40.0 + 1.4 * sin(up * 0.9 + sd * 9.0));
+            soot = max(soot, max(fan, rim) * streaks * sootAmount);
+          }
         }
-        return vec4(flame, clamp(soot, 0.0, 1.0));
+        soot = clamp(soot, 0.0, 1.0);
+        // a wall of burning windows is no brighter than one's lintel; by day the sun outshines most of it
+        glow = min(glow, vec3(1.1, 0.42, 0.09)) * (0.45 + 0.55 * uNight);
       }
       void main() {
         // fully / nearly fogged: skip window/skin/mirror work (Manhattan towers eat fill-rate)
@@ -677,8 +715,6 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         }
         vec3 albedo = toLinear(vColor);
         float broken = 0.0;
-        float fireHeat = 0.0;
-        float fireGlass = 0.0;
         bool fireNearby = uFireCount > 0 && inEffectBounds(uFireBounds);
         bool shotNearby = uShotCount > 0 && inEffectBounds(uShotBounds);
         // ---- architecture skin: one wall and one roof tone per building, the style's patterns
@@ -731,22 +767,18 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           } else {
             albedo = pickWall(hb) * (1.0 + (hb2 - 0.5) * 2.0 * skinOpt.w);
             if (skin < 1.5) {
-              // modern: one large colour move per facade at most — a vertical section (one or
-              // two wide strips), the top third in another shade, or a marked ground floor
+              // modern: accent bays run the full height; only the ground floor can have a horizontal accent
               if (seeded(vColor, 88.8) < 0.28) albedo = modWarm(seeded(vColor, 91.1));
               if (vWin.x > 0.5) {
                 float type = modType();
                 float hv = seeded(vColor, 77.7);
-                vec3 sec = slot(0, hb3);
                 float fx = vFacade.x, fy = vFacade.y, cols = vWin.x;
                 if (hv < 0.18 && cols >= 4.0) {
                   float inside = step(0.0, fx) * step(fx, cols);
                   float strip = hv < 0.1
                     ? step(abs(fx - cols * 0.5), 1.0)                                   // the middle two bays
                     : step(min(fx, cols - fx), 1.0) * inside;                          // both end bays
-                  albedo = mix(albedo, sec, strip);
-                } else if (hv < 0.32 && vWin.y >= 4.0) {
-                  albedo = mix(albedo, sec, step(vWin.y * 0.67, fy));                  // the top third
+                  albedo = mix(albedo, slot(0, hb3), strip);
                 } else if (hv < 0.55 || type == 2.0) {
                   float detail = 1.0 - smoothstep(0.04, 0.12, fwidth(fy * vWin.w));
                   if (type == 2.0 || hv < 0.42) albedo = mix(albedo, toLinear(vec3(0.23, 0.24, 0.25)), step(abs(fy - 1.0) * vWin.w, 0.2) * detail);
@@ -1016,25 +1048,13 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               vec3 crack = vec3(0.0);
               if (shotNearby) crack = cracked(uv, cellM, paneOff, paneHalf, normalize(vNormal));
               broken = crack.z * g;
-              if (fireNearby) {
-                fireHeat = flaming(uv, cellM, paneOff, paneHalf, normalize(vNormal));
-                fireGlass = g;
-              }
               // cracks tint with the glass — chalk-white webs read as a pasted sticker
               vec3 pane = mix(glass, glass * 0.62, crack.z * 0.55);
               vec3 crackCol = mix(glass * 1.08, vec3(0.38, 0.4, 0.42), 0.42);
               pane = mix(pane, crackCol, crack.x * 0.88);
               pane = mix(pane, vec3(0.01), crack.y);
-              // a window blown in burns all the same (a rocket's hole is no reason for no flames)
-              if (fireHeat > 0.01) {
-                float local = fract(uv.y) + 0.15 * sin(uClock * 7.0 + uv.x * 9.0);
-                vec3 flame = mix(vec3(0.55, 0.08, 0.02), vec3(1.7, 0.55, 0.08), smoothstep(0.15, 0.75, local));
-                flame = mix(flame, vec3(2.1, 1.4, 0.35), smoothstep(0.55, 1.0, fireHeat * (1.1 - fract(uv.y))));
-                pane = mix(pane, flame, fireHeat);
-              }
               vec3 sharp = mix(mix(albedo, framePaint, f), pane, g);
-              vec3 fireAvg = mix(glass, vec3(1.5, 0.45, 0.06), fireHeat);
-              vec3 average = albedo * (1.0 - fa) + frame * (fa - ga) + fireAvg * ga;
+              vec3 average = albedo * (1.0 - fa) + frame * (fa - ga) + glass * ga;
               albedo = mix(sharp, average, far);
             }
           }
@@ -1118,10 +1138,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
             mirror = win * 0.28;
             futureLit = cool * step(0.55, hb) * win * 0.4;
           }
-          // city-grid cracks / fires do not match ribbons — re-test on glass bands only
+          // city-grid cracks do not match ribbons — re-test on glass bands only
           broken = 0.0;
-          fireHeat = 0.0;
-          fireGlass = 0.0;
           if (!roofFace && mirror > 0.04) {
             vec3 nrm = normalize(vNormal);
             if (shotNearby) {
@@ -1133,25 +1151,6 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
                 vec3 crackCol = mix(albedo * 1.12, vec3(0.34, 0.37, 0.4), 0.4);
                 albedo = mix(albedo, crackCol, crack.x * 0.9);
                 albedo = mix(albedo, vec3(0.015), crack.y);
-              }
-            }
-            if (fireNearby) {
-              float heat = 0.0;
-              for (int i = 0; i < ${MAX_FIRES}; i++) {
-                if (i >= uFireCount) break;
-                if (uFires[i].w < 1.5) continue;
-                vec3 d = uFires[i].xyz - vWorld;
-                if (dot(d, d) > 10.0 || abs(dot(d, nrm)) > 0.7) continue;
-                float flick = 0.55 + 0.45 * seeded(vec3(vWorld.xz, uClock * 3.1 + float(i)), 93.0);
-                heat = max(heat, flick);
-              }
-              if (heat > 0.01) {
-                fireHeat = heat;
-                fireGlass = mirror;
-                float local = fy + 0.15 * sin(uClock * 7.0 + wallM.x * 2.0);
-                vec3 flame = mix(vec3(0.55, 0.08, 0.02), vec3(1.7, 0.55, 0.08), smoothstep(0.15, 0.75, local));
-                flame = mix(flame, vec3(2.1, 1.4, 0.35), smoothstep(0.55, 1.0, heat));
-                albedo = mix(albedo, flame, heat * mirror);
               }
             }
           }
@@ -1193,13 +1192,20 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           futureLit = vec3(0.0);
         }
         vec3 n = normalize(vNormal);
-        // soot over burning / burned windows, flames licking out of the burning ones
-        vec3 fireLick = vec3(0.0);
+        // windows on fire and burnt out: soot up the wall, the opening a black room, the flames
+        // and their light on the wall added once the wall is lit (they shine by themselves)
+        vec3 fireEmit = vec3(0.0);
+        float fireHole = 0.0;
         if (fireNearby && !roofFace) {
-          vec4 wall = fireWall(n);
-          fireLick = wall.rgb;
+          float fireSoot;
+          vec3 fireGlow;
+          fireOnWall(n, fireEmit, fireHole, fireSoot, fireGlow);
           // charred: at its thickest about a tenth of the wall's own colour
-          if (wall.a > 0.02) albedo = mix(albedo, albedo * vec3(0.1, 0.095, 0.09), wall.a * 0.94);
+          if (fireSoot > 0.02) albedo = mix(albedo, albedo * vec3(0.1, 0.095, 0.09), fireSoot * 0.94);
+          fireEmit += albedo * fireGlow * (1.0 - fireHole);
+          albedo = mix(albedo, vec3(0.012, 0.01, 0.009), fireHole);
+          mirror *= 1.0 - max(fireHole, fireSoot);
+          futureLit *= 1.0 - fireHole;
         }
         // comic-like light, but sunlit walls stand clearly apart from the shaded ones
         float d = max(dot(n, uSun), 0.0);
@@ -1219,7 +1225,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           color += uSunColor * (0.35 * mirror * d);
         }
         color += futureLit * 1.1 * uNight;
-        color += fireLick;
+        color += fireEmit;
         // at night a share of the windows is lit, each window its own warm tone
         if (uNight > 0.01 && vWin.x > 0.5 && windowAboveTerrain && !(skin > 1.5 && skin < 2.5 && !roofFace)) {
           vec2 uv = vFacade.xy;
@@ -1227,7 +1233,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
             vec2 cell = floor(uv);
             float h = seeded(vec3(cell + vColor.rg * 37.0, 0.0), 94.0);
             float litShare = skin > 0.5 ? skinOpt.x : 0.38;
-            float lit = step(1.0 - litShare, h) * uNight * (1.0 - broken);
+            float lit = step(1.0 - litShare, h) * uNight * (1.0 - broken) * (1.0 - fireHole);
             if (lit > 0.01) {
               float farN = max(smoothstep(0.18, 0.45, max(fwidth(uv.x), fwidth(uv.y))), aerial);
               float share;
@@ -1274,11 +1280,6 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               color += glowing(warm) * 1.1 * share * lit;
             }
           }
-        }
-        // fire emission: day and night, so burning panes read from the street
-        if (fireHeat > 0.01 && fireGlass > 0.01) {
-          vec3 ember = mix(vec3(1.2, 0.28, 0.04), vec3(2.0, 1.1, 0.25), fireHeat);
-          color += ember * fireGlass * fireHeat * 1.35;
         }
         gl_FragColor = linearToOutputTexel(vec4(fogged(color, vWorld), 1.0));
       }

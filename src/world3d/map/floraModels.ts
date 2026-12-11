@@ -13,6 +13,12 @@ import { FLORA_MODELS, type FloraModel } from '../tiles/flora.ts';
 // Species differ by colour and proportions per instance (tiles/flora).
 
 type V = THREE.Vector3;
+/** which shape of a tree: by the car, down the street, or its far stand-in */
+type Detail = 'close' | 'normal' | 'far';
+/** (far) limbs thinner than this at their foot are left out (m) */
+const FAR_LIMB = 0.14;
+/** (far) a bare mass's size against its near one's, sprays and all */
+const FAR_MASS = 1.02;
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const UP = v(0, 1, 0);
 
@@ -25,7 +31,24 @@ class Shape {
   supple = true;
   /** which bark of public/textures/bark.webp the trunk wears: 0 furrowed, 1 birch, 2 palm */
   bark = 0;
-  constructor(seed: number, private close = false) { this.s = seed >>> 0 || 1; this.sprays = close ? 36 : 4; }
+  /** by the car: rounder masses, many small sprays, bending limbs */
+  private close: boolean;
+  /**
+   * The far stand-in of the same tree: every foliage mass where the near shape has it, bare
+   * (no sprays: the dice are still thrown for them, so the masses land in the same places);
+   * the trunk one straight post, only the stoutest limbs, thin three-sided sticks.
+   */
+  private far: boolean;
+  /** (far) the first stem is the trunk: put up as a post in build(), reaching into the crown */
+  private trunk?: { a: V; b: V; r: number };
+  private limbsKept = 0;
+  constructor(seed: number, detail: Detail = 'normal') {
+    this.s = seed >>> 0 || 1;
+    this.close = detail === 'close';
+    this.far = detail === 'far';
+    this.sprays = this.close ? 36 : 4;
+    if (this.far) this.supple = false;
+  }
   /** deterministic 0..1 */
   rnd() { this.s = (Math.imul(this.s, 1664525) + 1013904223) >>> 0; return this.s / 4294967296; }
   /** deterministic -1..1 */
@@ -43,6 +66,13 @@ class Shape {
   limb(a: V, b: V, r0: number, r1: number, sides = 5) {
     const length = a.distanceTo(b);
     if (length < 1e-4) return;
+    if (this.far) {
+      // far off a twig is under a pixel; the main limbs of a wide tree still show under its crown
+      if (r0 < FAR_LIMB) return;
+      this.limbsKept++;
+      this.piece(a, b, r0, r1, 3);
+      return;
+    }
     if (this.supple && this.close && length > 1.2) {
       const dir = b.clone().sub(a).normalize();
       const across = new THREE.Vector3().crossVectors(dir, Math.abs(dir.y) > 0.9 ? v(1, 0, 0) : UP).normalize();
@@ -52,6 +82,12 @@ class Shape {
       this.tube([a, mid, b], [r0, (r0 + r1) / 2, r1], sides);
       return;
     }
+    this.piece(a, b, r0, r1, sides);
+  }
+
+  /** one straight piece of a trunk or branch */
+  private piece(a: V, b: V, r0: number, r1: number, sides: number) {
+    const length = a.distanceTo(b);
     // each piece reaches a little past both its ends, so at a bend the next piece overlaps
     // it: butted end to end, the outside of an elbow opened a wedge you could see through
     const back = r0 * 0.6, ahead = r1 * 0.6;
@@ -73,6 +109,12 @@ class Shape {
 
   /** A trunk or branch through several points, radius per point. */
   stem(points: V[], radii: number[], sides = 6) {
+    if (this.far) {
+      const a = points[0], b = points[points.length - 1];
+      if (!this.trunk) this.trunk = { a, b, r: radii[0] };
+      else this.limb(a, b, radii[0], radii[radii.length - 1]);
+      return;
+    }
     if (this.supple && points.length > 2) this.tube(points, radii, sides);
     else for (let i = 0; i + 1 < points.length; i++) this.limb(points[i], points[i + 1], radii[i], radii[i + 1], sides);
   }
@@ -139,8 +181,10 @@ class Shape {
     const leafy = this.sprays > 0 && Math.min(rx, rz) >= 0.5;
     if (leafy) {
       this.spray(c, rx, ry, rz, centre);
-      // the core the sprays stand out of: a little smaller, and in their shade
-      rx *= 0.86; ry *= 0.86; rz *= 0.86;
+      // the core the sprays stand out of: a little smaller, and in their shade; a far mass
+      // fills the whole outline the sprays made
+      const k = this.far ? FAR_MASS : 0.86;
+      rx *= k; ry *= k; rz *= k;
     }
     const g = this.close ? new THREE.SphereGeometry(1, 7, 4) : new THREE.IcosahedronGeometry(1, 0);
     const pos = g.getAttribute('position');
@@ -193,6 +237,7 @@ class Shape {
       const fold = out.clone().multiplyScalar(-0.14 * s);
       const left = p.clone().addScaledVector(along, 0.38 * s).addScaledVector(side, 0.55 * s).add(fold);
       const right = p.clone().addScaledVector(along, 0.38 * s).addScaledVector(side, -0.55 * s).add(fold);
+      if (this.far) continue;
       for (const tri of [[base, left, tip], [base, tip, right], [base, tip, left], [base, right, tip]]) {
         for (const q of tri) {
           positions.push(q.x, q.y, q.z);
@@ -201,6 +246,7 @@ class Shape {
         }
       }
     }
+    if (this.far) return;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
@@ -278,7 +324,7 @@ class Shape {
 
   /** A conifer tier: a cone with a ragged, drooping rim. */
   tier(c: V, r: number, h: number, sides = 7) {
-    const g = new THREE.ConeGeometry(r, h, this.close ? sides * 2 : sides, 1, false);
+    const g = new THREE.ConeGeometry(r, h, this.close ? sides * 2 : this.far ? Math.min(5, sides) : sides, 1, false);
     const pos = g.getAttribute('position');
     const salt = this.rnd() * 1000;
     const tip = v(this.j() * r * 0.08, 0, this.j() * r * 0.08);
@@ -298,6 +344,8 @@ class Shape {
 
   /** Free triangles, seen from both sides (fronds, blades, fins). */
   fins(tris: V[][], leaf: boolean) {
+    // (far: a rainforest giant's buttresses are at its foot, under the crown)
+    if (this.far && !leaf) return;
     const p: number[] = [], n: number[] = [];
     const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), f = new THREE.Vector3();
     for (const [a, b, c] of tris) {
@@ -335,6 +383,16 @@ class Shape {
 
   /** Merge, tag bark / leaves and the foliage height gradient. */
   build(): THREE.BufferGeometry {
+    if (this.trunk) {
+      // the far trunk: one four-sided post; with no limbs kept it reaches up into the crown,
+      // so no daylight shows between the post and the masses above it
+      const { a, b, r } = this.trunk, top = b.clone();
+      const leaf = new THREE.Box3();
+      for (const p of this.parts) if (p.leaf) leaf.union(new THREE.Box3().setFromBufferAttribute(p.g.getAttribute('position') as THREE.BufferAttribute));
+      if (!this.limbsKept && !leaf.isEmpty()) top.y = Math.max(top.y, leaf.min.y + (leaf.max.y - leaf.min.y) * 0.3);
+      this.trunk = undefined;
+      this.piece(a, top, r, r * 0.6, 4);
+    }
     const geometry = mergeGeometries(this.parts.map((p) => p.g), false)!;
     const count = geometry.getAttribute('position').count;
     const part = new Float32Array(count), tones = new Float32Array(count);
@@ -392,10 +450,10 @@ function fan(t: Shape, from: V, count: number, reach: number, rise: number, r0: 
   return tips;
 }
 
-const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
+const BUILD: Record<FloraModel, (detail?: Detail) => THREE.BufferGeometry> = {
   // maple, linden, plane: straight stem, rounded slightly lopsided crown
-  tree_round(close) {
-    const t = new Shape(11, close);
+  tree_round(detail) {
+    const t = new Shape(11, detail);
     t.stem([v(0, 0, 0), v(0.1, 1.7, 0.05), v(0.05, 3.3, -0.05)], [0.27, 0.21, 0.16]);
     fan(t, v(0.05, 3.0, -0.05), 3, 1.5, 2.0, 0.12, 0.04);
     t.limb(v(0.05, 3.3, -0.05), v(0.15, 6.6, 0.1), 0.12, 0.03);
@@ -408,8 +466,8 @@ const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
     return t.build();
   },
   // oak, beech, cork oak, ficus: thick forked trunk, low heavy limbs, wide crown
-  tree_spreading(close) {
-    const t = new Shape(23, close);
+  tree_spreading(detail) {
+    const t = new Shape(23, detail);
     t.stem([v(0, 0, 0), v(0.15, 1.3, 0), v(0, 2.4, 0.1)], [0.48, 0.42, 0.36], 7);
     const tips = fan(t, v(0, 2.3, 0.1), 4, 2.7, 2.4, 0.24, 0.09);
     const c = v(0, 6.2, 0);
@@ -419,15 +477,15 @@ const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
     return t.build();
   },
   // Lombardy poplar, Mediterranean cypress: a tall narrow flame
-  tree_columnar(close) {
-    const t = new Shape(37, close);
+  tree_columnar(detail) {
+    const t = new Shape(37, detail);
     t.stem([v(0, 0, 0), v(0, 1.2, 0), v(0.02, 3, 0)], [0.2, 0.17, 0.08]);
     t.spindle(0.45, 14, 0.95);
     return t.build();
   },
   // birch, alder, willow: slim leaning stem, airy crown with gaps
-  tree_birch_airy(close) {
-    const t = new Shape(41, close);
+  tree_birch_airy(detail) {
+    const t = new Shape(41, detail);
     t.bark = 1;
     const top = [v(0, 0, 0), v(0.18, 3.0, 0.05), v(0.38, 6.5, 0.1), v(0.42, 9.6, 0), v(0.3, 11.2, 0.1)];
     t.stem(top, [0.17, 0.13, 0.09, 0.05, 0.02]);
@@ -441,8 +499,8 @@ const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
     return t.build();
   },
   // spruce, fir, larch: a ragged tiered cone, not a perfect pyramid
-  tree_spruce(close) {
-    const t = new Shape(53, close);
+  tree_spruce(detail) {
+    const t = new Shape(53, detail);
     t.stem([v(0, 0, 0), v(0, 1.4, 0), v(0, 13, 0)], [0.3, 0.26, 0.05]);
     const tiers = 6;
     for (let i = 0; i < tiers; i++) {
@@ -453,8 +511,8 @@ const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
     return t.build();
   },
   // Scots, maritime, ponderosa pine: tall bare trunk, separate needle clouds up top
-  tree_pine(close) {
-    const t = new Shape(67, close);
+  tree_pine(detail) {
+    const t = new Shape(67, detail);
     const stem = [v(0, 0, 0), v(0.22, 4, 0.1), v(0.1, 8, -0.2), v(0.42, 11.5, 0), v(0.32, 14.2, 0.2)];
     t.stem(stem, [0.36, 0.3, 0.24, 0.16, 0.07]);
     const c = v(0.3, 13, 0);
@@ -467,8 +525,8 @@ const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
     return t.build();
   },
   // stone pine: long leaning trunk, limbs fanning up under a broad uneven canopy
-  tree_pine_umbrella(close) {
-    const t = new Shape(79, close);
+  tree_pine_umbrella(detail) {
+    const t = new Shape(79, detail);
     t.stem([v(0, 0, 0), v(0.35, 2.8, 0.1), v(0.7, 5.6, 0), v(0.8, 6.4, 0.05)], [0.4, 0.34, 0.28, 0.25], 7);
     const fork = v(0.8, 6.3, 0.05);
     const tips = fan(t, fork, 5, 3.0, 2.6, 0.2, 0.07);
@@ -482,8 +540,8 @@ const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
     return t.build();
   },
   // olive, argan, mesquite: short twisted trunk, wide fork, small grey-green tufts
-  tree_gnarled(close) {
-    const t = new Shape(83, close);
+  tree_gnarled(detail) {
+    const t = new Shape(83, detail);
     t.stem([v(0, 0, 0), v(0.38, 0.9, 0.12), v(0.08, 1.7, -0.22), v(0.4, 2.3, 0)], [0.34, 0.29, 0.25, 0.21], 6);
     const tips = fan(t, v(0.4, 2.2, 0), 4, 1.8, 1.6, 0.16, 0.06);
     const c = v(0.4, 4.4, 0);
@@ -496,8 +554,8 @@ const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
     return t.build();
   },
   // savanna acacia: zigzag limbs holding a flat table-top crown
-  tree_acacia(close) {
-    const t = new Shape(97, close);
+  tree_acacia(detail) {
+    const t = new Shape(97, detail);
     t.stem([v(0, 0, 0), v(0.15, 1.0, 0.05), v(0.2, 1.6, 0)], [0.24, 0.2, 0.18]);
     const fork = v(0.2, 1.55, 0);
     const turn = t.rnd() * Math.PI * 2;
@@ -513,8 +571,8 @@ const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
     return t.build();
   },
   // date, coconut, fan palm: curved ringed trunk and arching fronds
-  tree_palm(close) {
-    const t = new Shape(101, close);
+  tree_palm(detail) {
+    const t = new Shape(101, detail);
     t.bark = 2;
     const pts: V[] = [], radii: number[] = [];
     for (let i = 0; i <= 6; i++) {
@@ -536,8 +594,8 @@ const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
     return t.build();
   },
   // rainforest giant: straight tall trunk, buttress roots, layered crown
-  tree_tropical(close) {
-    const t = new Shape(113, close);
+  tree_tropical(detail) {
+    const t = new Shape(113, detail);
     t.stem([v(0, 0, 0), v(0, 6, 0), v(0.1, 13.5, 0)], [0.6, 0.45, 0.32], 7);
     for (let i = 0; i < 4; i++) {
       const a = i * Math.PI / 2 + 0.4;
@@ -552,8 +610,8 @@ const BUILD: Record<FloraModel, (close?: boolean) => THREE.BufferGeometry> = {
     return t.build();
   },
   // eucalyptus: pale crooked trunk, tall wandering limbs, loose drooping crown
-  tree_eucalyptus(close) {
-    const t = new Shape(127, close);
+  tree_eucalyptus(detail) {
+    const t = new Shape(127, detail);
     const stem = [v(0, 0, 0), v(0.32, 4, 0.1), v(0, 8, -0.3), v(0.5, 11, 0)];
     t.stem(stem, [0.36, 0.29, 0.21, 0.14]);
     const c = v(0.3, 14.5, 0);
@@ -714,15 +772,18 @@ export function createFloraModels(): THREE.BufferGeometry[] {
 }
 
 export function createCloseTreeModels() {
-  return FLORA_MODELS.map((id) => id.startsWith('tree_') ? BUILD[id](true) : undefined);
+  return FLORA_MODELS.map((id) => id.startsWith('tree_') ? BUILD[id]('close') : undefined);
 }
 
 /**
- * Far stand-ins for the shapes (about 28 triangles each): the trunk as a four-sided
- * post up to the crown, the crown as one faceted mass filling its bounds. From a
- * few hundred meters (or the map view) a tree reads by its silhouette and colour only.
+ * Far stand-ins for the shapes. A tree is its near shape thinned (Shape, 'far'): every
+ * foliage mass where it was, bare, on a straight post, so it keeps its outline when it
+ * swaps (one lump filling the crown's bounds made every tree an egg on a stick, and the swap
+ * plain to see). The small plants are a post and one lump filling their bounds: they are
+ * planted by the thousand and are a few pixels by then. `thinned` false: the trees so too,
+ * for the distance (about a kilometre on), where a wood is tens of thousands of them.
  */
-export function createFarFloraModels(near: THREE.BufferGeometry[]): THREE.BufferGeometry[] {
+export function createFarFloraModels(near: THREE.BufferGeometry[], thinned = true): THREE.BufferGeometry[] {
   return near.map((geometry, index) => {
     // far off a hedge is one long sheared lump: the same length, height and colour
     if (FLORA_MODELS[index] === 'hedge') return hedgeShape(false);
@@ -740,7 +801,7 @@ export function createFarFloraModels(near: THREE.BufferGeometry[]): THREE.Buffer
     // egg on a post it was another tree)
     if (FLORA_MODELS[index] === 'tree_columnar' && !leaf.isEmpty()) {
       t.limb(v(0, 0, 0), v(0, leaf.min.y + 0.6, 0), 0.18, 0.16, 3);
-      t.spindle(leaf.min.y, leaf.max.y, (leaf.max.x - leaf.min.x) * 0.46, 5, 4);
+      t.spindle(leaf.min.y, leaf.max.y, (leaf.max.x - leaf.min.x) * 0.46, 6, 5);
       return t.build();
     }
     // a palm is its fronds: as one lump on a post it read as a road sign. Seven flat blades,
@@ -761,6 +822,7 @@ export function createFarFloraModels(near: THREE.BufferGeometry[]): THREE.Buffer
       t.fins(tris, true);
       return t.build();
     }
+    if (thinned && FLORA_MODELS[index].startsWith('tree_')) return BUILD[FLORA_MODELS[index]]('far');
     if (!bark.isEmpty()) {
       const top = leaf.isEmpty() ? bark.max.y : Math.max(bark.min.y + 0.3, leaf.min.y + (leaf.max.y - leaf.min.y) * 0.3);
       const r = Math.min(0.5, Math.max(0.08, (bark.max.x - bark.min.x) * 0.12));

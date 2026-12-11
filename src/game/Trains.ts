@@ -1,4 +1,5 @@
-import { METERS_PER_DEGREE, metersBetween, type Position } from './VehicleController.ts';
+import { METERS_PER_DEGREE, metersBetween } from './meters.ts';
+import type { Position } from './VehicleController.ts';
 
 
 // Trains and trams on the real tracks. The network is built from the
@@ -9,6 +10,7 @@ import { METERS_PER_DEGREE, metersBetween, type Position } from './VehicleContro
 
 type Feature = { geometry: { type: string; coordinates: unknown }; properties?: Record<string, unknown> | null };
 export type TrackKind = 'rail' | 'tram';
+export type RailSegment = [TrackKind, Position, Position];
 type Node = { id: string; position: Position; kind: TrackKind; links: Set<string> };
 
 function meters(a: Position, b: Position) {
@@ -42,9 +44,8 @@ export class RailNetwork {
       for (const line of lines) {
         let prev: Node | null = null;
         for (const point of line) {
-          const id = this.key(point);
-          let node = this.nodes.get(id);
-          if (!node) this.nodes.set(id, node = { id, position: [point[0], point[1]], kind, links: new Set() });
+          const node = this.node(kind, point);
+          const { id } = node;
           if (prev && prev !== node) { prev.links.add(id); node.links.add(prev.id); }
           prev = node;
         }
@@ -52,10 +53,38 @@ export class RailNetwork {
     }
   }
 
+  private node(kind: TrackKind, position: Position) {
+    const id = this.key(position);
+    let node = this.nodes.get(id);
+    if (!node) this.nodes.set(id, node = { id, position, kind, links: new Set() });
+    return node;
+  }
+
+  addSegment([kind, a, b]: RailSegment) {
+    const start = this.node(kind, a), end = this.node(kind, b);
+    if (start === end) return;
+    start.links.add(end.id);
+    end.links.add(start.id);
+  }
+
+  *segments(around: Position, reach: number): Generator<RailSegment> {
+    for (const { id, position, kind, links } of this.nodes.values()) {
+      if (meters(around, position) > reach) continue;
+      for (const link of links) {
+        const other = this.nodes.get(link);
+        if (link > id && other) yield [kind, position, other.position];
+      }
+    }
+  }
+
   /** Forget track far from here (long drives). */
   prune(center: Position, radius: number) {
+    this.pruneOutside([center], radius);
+  }
+
+  pruneOutside(centers: Position[], radius: number) {
     for (const [id, node] of this.nodes) {
-      if (meters(center, node.position) <= radius) continue;
+      if (centers.some(center => meters(center, node.position) <= radius)) continue;
       for (const link of node.links) this.nodes.get(link)?.links.delete(id);
       this.nodes.delete(id);
     }
@@ -73,11 +102,24 @@ export class RailNetwork {
 
 /** Index identifies the same car in either direction. Front and back follow the direction of travel. */
 /**
- * A derailed car (after a blast): how far it has rolled onto its side (rad, + to its right),
+ * A damaged car: how far it has rolled onto its side (rad, + to its right),
  * its twist across the track (rad), and its fire (0 out … 1 ablaze).
  */
 export type CarWreck = { roll: number; yaw: number; burn: number };
 export type CarPose = { trainId: string; index: number; kind: TrackKind; reversed: boolean; front: Position; back: Position; wreck?: CarWreck };
+export type TrainAction = 'push' | 'pull' | 'blast' | 'fire' | 'douse';
+export type TrainObserver = { position: Position; hidden: (point: Position) => boolean };
+
+/** Distance to the car's center line, in local meters. */
+export function trainContact(car: CarPose, at: Position) {
+  const cos = Math.cos(at[1] * Math.PI / 180);
+  const ax = (car.front[0] - at[0]) * METERS_PER_DEGREE * cos, ay = (car.front[1] - at[1]) * METERS_PER_DEGREE;
+  const bx = (car.back[0] - at[0]) * METERS_PER_DEGREE * cos, by = (car.back[1] - at[1]) * METERS_PER_DEGREE;
+  const dx = bx - ax, dy = by - ay;
+  const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+  const x = ax + dx * t, y = ay + dy * t;
+  return { distance: Math.hypot(x, y), side: dy * x - dx * y >= 0 ? 1 : -1 };
+}
 
 type Train = {
   id: string;
@@ -99,7 +141,8 @@ type Train = {
   /** seconds spent wholly inside the haze */
   hazedFor: number;
   /** blown off the rails: since when (s), the car the blast hit, the way it fell */
-  wreck?: { t: number; hit: number; side: number; burning: boolean; doused: Set<number> };
+  wreck?: { t: number; hit: number; side: number };
+  fires: Map<number, number>;
 };
 
 /** how long a derailed car takes to go over (s), and the wait between one car and the next */
@@ -130,11 +173,24 @@ const HIDDEN_SPAWN = 900;
 const HIDDEN_RETIRE = 1000;
 /** a train this long (s) wholly in the haze has gone off somewhere: it frees its slot */
 const HAZED_RETIRE = 40;
+/**
+ * Online the server runs the trains and sends their cars NET_HZ times a second; we draw them this
+ * far (ms of its clock) behind the newest packet, between the two either side, as the players are.
+ */
+const REMOTE_DELAY = 160;
+const REMOTE_KEEP = 6;
+const poseKey = (car: CarPose) => `${car.trainId}:${car.index}`;
 
 export class TrainTraffic {
   trains: Train[] = [];
   private serial = 0;
   private spawnClock = 0;
+  /** online: the server's cars as drawn now (null: we run our own trains) */
+  private remote: CarPose[] | null = null;
+  /** the server's last packets, by its clock (ms) */
+  private snapshots: { at: number; cars: Map<string, CarPose> }[] = [];
+  private lastAction = new Map<string, number>();
+  sendAction?: (trainId: string, index: number, action: TrainAction, at: Position) => void;
 
   private network: RailNetwork;
   private limits: Record<TrackKind, number>;
@@ -215,6 +271,7 @@ export class TrainTraffic {
 
   /** Every car of a train in travel order, from the leading car to the tail. */
   poses(): CarPose[] {
+    if (this.remote) return this.remote;
     const out: CarPose[] = [];
     for (const train of this.trains) {
       let front = train.head;
@@ -223,6 +280,8 @@ export class TrainTraffic {
         const back = front - train.lengths[index];
         const pose: CarPose = { trainId: train.id, index, kind: train.kind, reversed: train.reversed, front: this.at(train, front), back: this.at(train, back) };
         if (train.wreck) this.fallen(train, pose);
+        const burn = Math.min(1, (train.fires.get(index) ?? 0) / (BURN_S * 0.25));
+        if (burn > 0) pose.wreck = { roll: pose.wreck?.roll ?? 0, yaw: 0, burn };
         out.push(pose);
         front = back - train.gap;
       }
@@ -255,15 +314,13 @@ export class TrainTraffic {
     const swing = Math.sin(twist) * len / 2;
     pose.front = [pose.front[0] + (dn / len) * swing / (METERS_PER_DEGREE * cos), pose.front[1] - (de / len) * swing / METERS_PER_DEGREE];
     pose.back = [pose.back[0] - (dn / len) * swing / (METERS_PER_DEGREE * cos), pose.back[1] + (de / len) * swing / METERS_PER_DEGREE];
-    const burning = w.burning && from <= BURN_REACH && !w.doused.has(pose.index) ? Math.max(0, Math.min(1, (BURN_S - w.t) / (BURN_S * 0.25))) : 0;
-    pose.wreck = { roll: side * Math.PI / 2 * 0.96 * k, yaw: 0, burn: w.t > from * TIP_STAGGER ? burning : 0 };
+    pose.wreck = { roll: side * Math.PI / 2 * 0.96 * k, yaw: 0, burn: 0 };
   }
 
   douse(trainId: string, index: number) {
-    const wreck = this.trains.find(train => train.id === trainId)?.wreck;
-    if (!wreck?.burning || Math.abs(index - wreck.hit) > BURN_REACH || wreck.t >= BURN_S || wreck.doused.has(index)) return false;
-    wreck.doused.add(index);
-    return true;
+    const car = this.poses().find(pose => pose.trainId === trainId && pose.index === index);
+    if (!car || !car.wreck?.burn) return false;
+    return this.act(trainId, index, 'douse', car.front);
   }
 
   /**
@@ -275,36 +332,102 @@ export class TrainTraffic {
     for (const pose of this.poses()) {
       const train = this.trains.find((t) => t.id === pose.trainId);
       if (!train || train.wreck) continue;
-      const cos = Math.cos(at[1] * Math.PI / 180);
-      const ax = (pose.front[0] - at[0]) * METERS_PER_DEGREE * cos, ay = (pose.front[1] - at[1]) * METERS_PER_DEGREE;
-      const bx = (pose.back[0] - at[0]) * METERS_PER_DEGREE * cos, by = (pose.back[1] - at[1]) * METERS_PER_DEGREE;
-      const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1;
-      const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2));
-      const cx = ax + dx * t, cy = ay + dy * t;
-      if (Math.hypot(cx, cy) > reach) continue;
-      // the side of the track the blast is on: it falls the other way
-      const right = (dy * cx - dx * cy) >= 0 ? 1 : -1;
-      this.startWreck(train, pose.index, -right, true);
-      hit = true;
+      if (trainContact(pose, at).distance > reach) continue;
+      hit = this.act(train.id, pose.index, 'blast', at) || hit;
     }
     return hit;
   }
 
   /** A web pulls a specific train toward its anchor point. */
   derail(trainId: string, index: number, from: Position) {
-    const train = this.trains.find(entry => entry.id === trainId);
-    if (!train || train.wreck) return false;
+    return this.act(trainId, index, 'pull', from);
+  }
+
+  act(trainId: string, index: number, action: TrainAction, at: Position) {
     const car = this.poses().find(pose => pose.trainId === trainId && pose.index === index);
     if (!car) return false;
-    const east = car.front[0] - car.back[0], north = car.front[1] - car.back[1];
-    const pull = (from[0] - car.back[0]) * north - (from[1] - car.back[1]) * east;
-    this.startWreck(train, index, pull >= 0 ? 1 : -1, false);
+    if (this.remote) {
+      const tips = action === 'push' || action === 'pull';
+      if ((action === 'fire' && car.wreck?.burn === 1) || (tips && car.wreck?.roll)) return false;
+      const key = tips ? trainId : `${trainId}:${index}:${action}`;
+      const now = performance.now();
+      if (now - (this.lastAction.get(key) ?? -Infinity) < 280) return false;
+      this.lastAction.set(key, now);
+      this.sendAction?.(trainId, index, action, at);
+      return true;
+    }
+    const train = this.trains.find(entry => entry.id === trainId)!;
+    if (action === 'douse') return train.fires.delete(index);
+    if (action === 'fire') {
+      if ((train.fires.get(index) ?? 0) > BURN_S * 0.75) return false;
+      train.fires.set(index, BURN_S);
+      return true;
+    }
+    if (train.wreck && action !== 'blast') return false;
+    if (!train.wreck) {
+      const { side } = trainContact(car, at);
+      train.wreck = { t: 0, hit: index, side: action === 'pull' ? side : -side };
+      train.speed = 0;
+    }
+    if (action === 'blast') {
+      for (let i = Math.max(0, index - BURN_REACH); i <= Math.min(train.cars - 1, index + BURN_REACH); i++) train.fires.set(i, BURN_S);
+    }
     return true;
   }
 
-  private startWreck(train: Train, index: number, side: number, burning: boolean) {
-    train.wreck = { t: 0, hit: index, side, burning, doused: new Set() };
-    train.speed = 0;
+  /** From now on the trains are the server's (online): ours go, its arrive with the next packet. */
+  follow() {
+    if (this.remote) return;
+    this.clear();
+    this.remote = [];
+    this.snapshots = [];
+    this.lastAction.clear();
+  }
+
+  /** The server's cars round us as it ran them at `at` (its clock, ms). */
+  receive(cars: CarPose[], at: number) {
+    if (!this.remote) return;
+    const newest = this.snapshots.at(-1);
+    if (newest && at <= newest.at) return;
+    this.snapshots.push({ at, cars: new Map(cars.map(car => [poseKey(car), car])) });
+    if (this.snapshots.length > REMOTE_KEEP) this.snapshots.shift();
+    const now = performance.now();
+    for (const [key, sent] of this.lastAction) if (now - sent >= 280) this.lastAction.delete(key);
+  }
+
+  /**
+   * Place the server's cars as they were REMOTE_DELAY ms before `now` (its clock), between the packets
+   * either side of that moment: every player sees a train at the same spot, gliding, not jumping.
+   */
+  moveRemote(now: number) {
+    if (!this.remote) return;
+    const list = this.snapshots;
+    if (!list.length) { this.remote = []; return; }
+    const t = now - REMOTE_DELAY;
+    let a = list[0], b = list[list.length - 1];
+    for (let i = 0; i + 1 < list.length; i++) if (list[i].at <= t && list[i + 1].at >= t) { a = list[i]; b = list[i + 1]; break; }
+    // past the newest packet: hold it (a moment of lag must not run the train on)
+    const k = b.at > a.at ? Math.max(0, Math.min(1, (t - a.at) / (b.at - a.at))) : 1;
+    const mix = (x: number, y: number) => x + (y - x) * k;
+    const at = (p: Position, q: Position): Position => [mix(p[0], q[0]), mix(p[1], q[1])];
+    const out: CarPose[] = [];
+    for (const [key, to] of b.cars) {
+      const from = a.cars.get(key);
+      if (!from || from === to) { out.push(to); continue; }
+      // front and back follow the way it runs: a train that turned back swapped them
+      const [front, back] = from.reversed === to.reversed ? [from.front, from.back] : [from.back, from.front];
+      const wreck = to.wreck && { roll: mix(from.wreck?.roll ?? 0, to.wreck.roll), yaw: mix(from.wreck?.yaw ?? 0, to.wreck.yaw), burn: to.wreck.burn };
+      out.push({ ...to, front: at(front, to.front), back: at(back, to.back), ...(wreck ? { wreck } : {}) });
+    }
+    this.remote = out;
+  }
+
+  /** Back to running our own trains (offline, or out of the car). */
+  local() {
+    if (this.remote) this.clear();
+    this.remote = null;
+    this.snapshots = [];
+    this.lastAction.clear();
   }
 
   /** derailed trains still ablaze, for the sound and the like */
@@ -341,9 +464,17 @@ export class TrainTraffic {
    * (behind the camera); far beyond the haze always counts as hidden.
    */
   update(dt: number, player: Position, hidden: (p: Position) => boolean) {
+    this.updateAround(dt, [{ position: player, hidden }]);
+  }
+
+  updateAround(dt: number, observers: TrainObserver[]) {
     for (const train of this.trains) this.syncLengths(train);
     const poses = this.poses();
     for (const train of this.trains) {
+      for (const [index, time] of train.fires) {
+        if (time <= dt) train.fires.delete(index);
+        else train.fires.set(index, time - dt);
+      }
       // off the rails: it lies where it fell
       if (train.wreck) { train.wreck.t += dt; train.speed = 0; continue; }
       this.extend(train, 400);
@@ -368,16 +499,24 @@ export class TrainTraffic {
       const ends = [this.at(train, train.head), this.at(train, train.head - this.length(train))];
       // behind the camera and far enough, or past the haze; a train that stays in the haze
       // (wherever the camera looks) for a while has gone away and frees its slot
-      const hazed = ends.every((p) => meters(player, p) > HIDDEN);
+      const hazed = observers.every(({ position }) => ends.every(p => meters(position, p) > HIDDEN));
       train.hazedFor = hazed ? train.hazedFor + dt : 0;
-      const gone = train.hazedFor > HAZED_RETIRE || ends.every((p) => meters(player, p) > FAR || (meters(player, p) > HIDDEN_RETIRE && hidden(p)));
+      const gone = train.hazedFor > HAZED_RETIRE || observers.every(({ position, hidden }) =>
+        ends.every(p => meters(position, p) > FAR || (meters(position, p) > HIDDEN_RETIRE && hidden(p))));
       return !gone;
     });
     this.spawnClock -= dt;
     if (this.spawnClock <= 0) {
       this.spawnClock = 1.5;
-      for (const kind of ['rail', 'tram'] as TrackKind[]) {
-        if (this.trains.filter((t) => t.kind === kind).length < this.limits[kind]) this.spawn(kind, player, hidden, poses);
+      const active = this.poses();
+      for (const { position, hidden } of observers) {
+        for (const kind of ['rail', 'tram'] as TrackKind[]) {
+          if (this.trains.filter(t => t.kind === kind && meters(this.at(t, t.head), position) < FAR).length >= this.limits[kind]) continue;
+          if (this.spawn(kind, position, p => hidden(p) && observers.every(peer =>
+            meters(peer.position, p) >= HIDDEN || meters(peer.position, p) > 350 && peer.hidden(p)), active)) {
+            active.push(...this.poses().filter(car => car.trainId === this.trains.at(-1)?.id));
+          }
+        }
       }
     }
   }
@@ -398,7 +537,7 @@ export class TrainTraffic {
     const cars = spec.cars[0] + Math.floor(Math.random() * (spec.cars[1] - spec.cars[0] + 1));
     const train: Train = {
       id: `${kind}-${++this.serial}`, kind, path: [start.id, second], points: [], cum: [], head: 0, speed: spec.maxSpeed * 0.6,
-      cars, lengths: [], reversed: false, gap: spec.gap, maxSpeed: spec.maxSpeed, deadEnd: false, stoppedFor: 0, hazedFor: 0,
+      cars, lengths: [], reversed: false, gap: spec.gap, maxSpeed: spec.maxSpeed, deadEnd: false, stoppedFor: 0, hazedFor: 0, fires: new Map(),
     };
     train.lengths = Array.from({ length: cars }, () => spec.carLength);
     this.syncLengths(train);
@@ -412,6 +551,7 @@ export class TrainTraffic {
     if (!body.every((p) => meters(player, p) >= HIDDEN || (meters(player, p) > 350 && meters(player, p) < HIDDEN_SPAWN && hidden(p)))) return;
     for (const p of body) if (poses.some((car) => meters(car.front, p) < 400 || meters(car.back, p) < 400)) return;
     this.trains.push(train);
+    return true;
   }
 
   clear() {

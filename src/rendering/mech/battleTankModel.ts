@@ -4,6 +4,7 @@ import { BATTLE_TANK_CANNON, BATTLE_TANK_ID, resolveLoadout, SEARCHLIGHT_DIP, SE
 import { axle, bake, makeMaterials, mesh, type Mats, type MechModel } from './mechModel.ts';
 import { symmetricPlating } from './mechMaterial.ts';
 import { axleDrum, facet } from './facets.ts';
+import { headlampBeam } from '../effects/headlampBeam.ts';
 
 // The battle tank: a hull of its own, built the same fore and aft — a track run that climbs
 // alike to the drive sprocket at the back and the idler at the front, six double road wheels,
@@ -47,29 +48,6 @@ function lamp(parent: THREE.Object3D, frame: THREE.Material, glow: THREE.Materia
   const box = (a: number, b: number, d: number) => across ? new THREE.BoxGeometry(a, b, d) : new THREE.BoxGeometry(d, b, a);
   parent.add(mesh(box(w + 0.1, h + 0.1, 0.06), frame, x, y, z));
   parent.add(mesh(box(w, h, 0.04), glow, x + ox * 0.03, y, z + oz * 0.03));
-}
-
-/**
- * A searchlight's beam seen in the night air: a truncated cone leaving the whole lens (`lens`
- * across at z = 0), `spread` across at `length`, fading out along it. Lit by the rig at night
- * like the headlamps' beams (a beacon: never baked, never shadowed).
- */
-function searchlightBeam(lens: number, spread: number, length: number) {
-  const g = new THREE.CylinderGeometry(lens, spread, length, 24, 6, true).rotateX(-Math.PI / 2).translate(0, 0, length / 2);
-  const pos = g.getAttribute('position');
-  const colors = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    const k = Math.max(0, 1 - pos.getZ(i) / length) ** 1.6;
-    colors.set([k, 0.95 * k, 0.85 * k], i * 3);
-  }
-  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0,
-    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-  m.renderOrder = 8;
-  m.visible = false;
-  m.userData.beacon = true;
-  m.userData.ownMaterial = true;
-  return m;
 }
 
 /** The two tracks, their wheels and the skirts over the wheels' tops; `advance` rolls the shoes. */
@@ -311,7 +289,7 @@ function buildTurret(mats: Mats, glow: THREE.Material) {
   // shader casts, the core narrower
   const BEAM = 70;
   const beams = [SEARCHLIGHT_HALF_ANGLE, SEARCHLIGHT_HALF_ANGLE * 0.4].map((half) => {
-    const beam = searchlightBeam(LENS, LENS + BEAM * Math.tan(half), BEAM);
+    const beam = headlampBeam(1, LENS, LENS + BEAM * Math.tan(half), BEAM);
     beam.position.set(0, 0, 0.57);
     light.add(beam);
     return beam;

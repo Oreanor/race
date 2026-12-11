@@ -11,6 +11,9 @@ import { metalSheen } from '../metalSheen.ts';
 import { axleDrum, facet, wedge, wedgeTaper } from './facets.ts';
 import { buildJetFlame, type JetFlame } from '../effects/JetFlame.ts';
 import { setEyeBeams } from '../effects/eyeHeadlights.ts';
+import { headlampBeam } from '../effects/headlampBeam.ts';
+
+export { headlampBeam } from '../effects/headlampBeam.ts';
 
 /**
  * The mech, built in code from its five parts (see MechSpec): each part is its own group
@@ -190,24 +193,6 @@ export function bake(group: THREE.Object3D) {
   }
 }
 export type Jet = JetFlame & { pivot: THREE.Group; nozzle: THREE.Object3D };
-
-/** A headlamp's beam: a long cone of light fading out, seen in the night air. */
-export function headlampBeam(segments = 1) {
-  const g = new THREE.ConeGeometry(2.6, 16, 20, segments, true).rotateX(-Math.PI / 2).translate(0, 0, 8);
-  const pos = g.getAttribute('position');
-  const colors = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    const k = Math.max(0, 1 - pos.getZ(i) / 16) ** 1.5;
-    colors.set([k, 0.93 * k, 0.78 * k], i * 3);
-  }
-  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-  m.renderOrder = 8;
-  m.visible = false;
-  m.userData.beacon = true;
-  m.userData.ownMaterial = true;
-  return m;
-}
 
 // ---- chassis: pelvis, legs and the back-pack jets -----------------------------------
 

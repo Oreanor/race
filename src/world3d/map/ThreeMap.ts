@@ -3,10 +3,11 @@ import { darkDecal } from './darkDecal.ts';
 import * as THREE from 'three';
 import { MapCamera, latFrom01, lngFrom01, mercatorPerMeter, mercatorX01, mercatorY01 } from './camera.ts';
 import { WorldTiles, defaultWorldOptions } from './WorldTiles.ts';
-import { baseUniforms, facadeMask, setGroundDetailOrigin, useGroundTexture, type BaseUniforms } from './materials.ts';
+import { FIRE_SOOT_S, baseUniforms, facadeMask, setGroundDetailOrigin, useGroundTexture, type BaseUniforms } from './materials.ts';
 import type { GeoFeature } from '../tiles/worldTile.ts';
 import type { LngLat } from '../mercator.ts';
 import { seasonWeights, snowCover, worldTime, type SimpleLitUniforms } from './simpleLit.ts';
+import { MAX_HEADLIGHT_PAIRS } from './shaders/headlights.ts';
 import { computeLighting, timeFor, TIME_MODES, type Lighting, type TimeMode } from './lighting.ts';
 import { placeClock, placeMoment, placeZone } from '../placeTime.ts';
 import { seasonAt, snowCoverAt, SEASON_MODES, SEASONS, type Season, type SeasonMode } from '../seasons.ts';
@@ -22,6 +23,8 @@ import { intersectUfo, UFO_ID, type UfoPose } from '@/game/events/Invasion';
 import type { PerfMonitor } from '../perf/PerfMonitor.ts';
 import { FlightResolution } from '../perf/FlightResolution.ts';
 import { SunShadow, type ShadowMode } from './sunShadow.ts';
+import type { WorldDamage } from '@/net/worldDamage';
+import { placeSeed, seededRandom } from './sharedRandom.ts';
 
 
 /** bullet hole decals; the oldest one goes when a new one comes */
@@ -73,6 +76,27 @@ const MAX_PANES = 4096;
 type LngLatLike = [number, number] | { lng: number; lat: number };
 type Listener = (event: Record<string, unknown>) => void;
 /** What a layer's render() gets: the camera's mercator → clip matrix. */
+/**
+ * A window on fire or burnt out, as the façade shader draws it: the glass's centre, the wall's
+ * outward normal (east, north) and the glass's half size (m); times in ms of performance.now().
+ */
+export type FireWindow = {
+  at: [number, number];
+  altitude: number;
+  oe: number;
+  on: number;
+  hw?: number;
+  hh?: number;
+  /** burning (flames) or out (a charred opening under its soot) */
+  lit: boolean;
+  /** burning: when it caught */
+  litAt?: number;
+  /** burning: when it will have burnt out (none: until put out); out: when it went out */
+  endAt?: number;
+  /** when its soot began to gather (a window lit again keeps what it had) */
+  sootAt?: number;
+};
+
 export type RenderArgs = { defaultProjectionData: { mainMatrix: ArrayLike<number> } };
 /** A layer drawn in our world (vehicles, stations …). */
 export type MapLayer = CustomLayer;
@@ -111,6 +135,25 @@ const FLIGHT_HAZE_M = 1250;
 const SHOT_DRAW = 48;
 /** and only those within this distance of the camera (m) */
 const SHOT_DRAW_M = 600;
+/** Fires further than this from the eye are left out of the façade shader. */
+const FIRE_DRAW_M = 600;
+
+/**
+ * The bytes warming a mesh sends up that are its own: its instances, and per-instance data;
+ * for a plain mesh its whole geometry. Shared plant and prop shapes went up with the first.
+ */
+function ownBytes(mesh: THREE.Mesh) {
+  if (!(mesh instanceof THREE.InstancedMesh)) {
+    let bytes = mesh.geometry.index?.array.byteLength ?? 0;
+    for (const attribute of Object.values(mesh.geometry.attributes)) bytes += attribute.array.byteLength;
+    return bytes;
+  }
+  let bytes = mesh.instanceMatrix.array.byteLength + (mesh.instanceColor?.array.byteLength ?? 0);
+  for (const attribute of Object.values(mesh.geometry.attributes) as THREE.BufferAttribute[]) {
+    if ((attribute as THREE.InstancedBufferAttribute).isInstancedBufferAttribute) bytes += attribute.array.byteLength;
+  }
+  return bytes;
+}
 
 function toLngLat(p: LngLatLike): [number, number] {
   return Array.isArray(p) ? [p[0], p[1]] : [p.lng, p.lat];
@@ -204,6 +247,8 @@ export class ThreeMap {
   /** Shift+T: the place's real season or a chosen one (local to this player) */
   private seasonMode: SeasonMode = 'real';
   private seasonClock = 0;
+  /** the season blended toward, asked for at most once a second (the place's local time costs ~0.7 ms) */
+  private seasonGoal = { index: -1, at: -Infinity, mode: '' };
   private modeDate: Date | null = null;
   /**
    * A change of time of day rolls the clock forward to it over a few seconds, so the
@@ -220,6 +265,9 @@ export class ThreeMap {
   private holes: { at: [number, number]; altitude: number; normal: [number, number, number]; size: number }[] = [];
   /** rockets' scorch marks: round soot stains, each turned its own way */
   private scorches: { at: [number, number]; altitude: number; normal: [number, number, number]; size: number; spin: number }[] = [];
+  onDamage?: (change: WorldDamage) => void;
+  private incomingDamage: { change: Exclude<WorldDamage, { kind: 'surface' }>; expires: number }[] = [];
+  private damageRetryAt = 0;
   private scorchMesh: THREE.InstancedMesh;
   /**
    * Bullet hits on walls, kept apart from the hole decals: the pane a hit broke
@@ -229,10 +277,12 @@ export class ThreeMap {
   private panes: { at: [number, number]; altitude: number; seed: number; sounded: boolean }[] = [];
   private panesDirty = false;
   private panesAt = 0;
-  /** burning / soot façade windows (scene markers via uFires; lit=false → soot only) */
-  private fires: { at: [number, number]; altitude: number; lit: boolean; soot: number }[] = [];
+  /** burning / burnt-out façade windows (scene markers via uFires and uFireInfo) */
+  private fires: FireWindow[] = [];
   private firesDirty = false;
   private firesOrigin = '';
+  /** where the eye stood when the nearest fires were last chosen (more of them than the shader takes) */
+  private firesEye = new THREE.Vector3();
   private holeMesh: THREE.InstancedMesh;
   private holesDirty = false;
   private holesOrigin = '';
@@ -241,7 +291,8 @@ export class ThreeMap {
   private readonly headFwd = new THREE.Vector3();
   private readonly headUp = new THREE.Vector3();
   /** player car (lng/lat, altitude m) for the see-through buildings in front of it */
-  private focusCar: { at: [number, number]; altitude: number; heading: number; pitch: number; lamps?: FocusLamps } | null = null;
+  private focusCar: { at: [number, number]; altitude: number; heading: number; pitch: number; lamps?: FocusLamps | FocusLamps[] } | null = null;
+  private headlightsEnabled = true;
   private starting: boolean;
   private lastStartupFrame = -Infinity;
   private startupPreparation: Generator<void, void> | null = null;
@@ -253,7 +304,18 @@ export class ThreeMap {
   private gpuWarmSortedLength = -1;
   private gpuWarmMapOrder = false;
   private gpuWarmLayers = new WeakMap<THREE.Mesh, number>();
+  /** the stand-ins warmGpu draws a queued mesh with: one of each, never disposed (their buffers are the sources') */
+  private warmMesh = new THREE.Mesh();
+  private warmInstanced = new THREE.InstancedMesh(undefined, undefined, 0);
   private gpuWarmScene = new THREE.Scene();
+  /**
+   * Stand-ins for the scene's lights in the warm scene. A program's cache key holds the number of
+   * lights of each kind, so a mesh warmed without them was linked a second time on its first real
+   * frame: the facade shader took 7 s to link on D3D, twice.
+   */
+  private gpuWarmLights: THREE.Light[] = [];
+  private gpuWarmLightsKey = '';
+  private gpuWarmLightsAt = -Infinity;
   private gpuWarmTarget: THREE.WebGLRenderTarget | null = null;
   /** tone mapping, bloom and a vignette over the finished frame */
   private postFx = new PostFx();
@@ -309,6 +371,9 @@ export class ThreeMap {
     // its last pass reaches the canvas: the canvas needs no samples and no depth of its own
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, depth: false, powerPreference: 'high-performance', stencil: false });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    // reading a program's log waits for its link: on first use of a shader still linking in
+    // parallel that stalled the frame for seconds (the facade program, 7 s). Dev keeps the check.
+    this.renderer.debug.checkShaderErrors = process.env.NODE_ENV !== 'production';
     // a dragon coming out of its portal is cut off at it (materials without planes are unaffected)
     this.renderer.localClippingEnabled = true;
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
@@ -343,6 +408,7 @@ export class ThreeMap {
       MAX_HOLES,
     );
     this.holeMesh.count = 0;
+    this.holeMesh.visible = false; // until the first shot: three sets up a draw even for none
     this.holeMesh.frustumCulled = false;
     // under the tyre tracks and the cars' shadows (1): a mark in the ground, not a layer over them
     this.holeMesh.renderOrder = 0.7;
@@ -353,6 +419,7 @@ export class ThreeMap {
       MAX_SCORCHES,
     );
     this.scorchMesh.count = 0;
+    this.scorchMesh.visible = false;
     this.scorchMesh.frustumCulled = false;
     this.scorchMesh.renderOrder = 0.6;
     this.scene.add(this.scorchMesh);
@@ -495,16 +562,12 @@ export class ThreeMap {
   }
 
   /**
-   * Burning / soot window markers for the façade shader (cleared with empty list). `soot`:
-   * how much has blackened the wall above it, 0 … 1 (default: half while it burns, all once out).
+   * Burning / burnt-out windows for the façade shader (cleared with an empty list). The shader
+   * runs each one's clock itself (catching, burning, dying down, soot gathering, embers cooling):
+   * send them when one is lit or goes out, not as time passes.
    */
-  setFirePanes(panes: { at: [number, number]; altitude: number; lit?: boolean; soot?: number }[]) {
-    this.fires = panes.map((p) => ({
-      at: [...p.at] as [number, number],
-      altitude: p.altitude,
-      lit: p.lit !== false,
-      soot: Math.max(0, Math.min(0.99, p.soot ?? (p.lit !== false ? 0.5 : 1))),
-    }));
+  setFirePanes(panes: FireWindow[]) {
+    this.fires = panes.map((p) => ({ ...p, at: [...p.at] as [number, number] }));
     this.firesDirty = true;
     this.firesOrigin = '';
   }
@@ -584,7 +647,8 @@ export class ThreeMap {
     const renderer = this.renderer;
     if (!renderer.extensions.has('KHR_parallel_shader_compile')) return [];
     try {
-      const materials = renderer.compile(scene, this.sceneCamera);
+      this.syncWarmLights(true);
+      const materials = renderer.compile(scene, this.sceneCamera, this.gpuWarmScene);
       return [...materials].flatMap(material => {
         const { currentProgram } = renderer.properties.get(material) as { currentProgram?: { isReady: () => boolean } };
         return currentProgram ? [currentProgram] : [];
@@ -802,8 +866,9 @@ export class ThreeMap {
   /** Find the first façade, ground, or airborne target along the cursor's camera ray. */
   pickScreen(x: number, y: number, ufo?: UfoPose, aimDistance?: number,
     aircraft: { id: string; position: [number, number]; heading?: number; pose: { altitude: number; pitch?: number; roll?: number } }[] = [],
-    walkers?: (from: LngLat, altitude: number, ray: { e: number; n: number; u: number }, max: number) => number | null):
-    { point: [number, number]; altitude: number; wall: boolean; air?: boolean; aircraftId?: string } {
+    walkers?: (from: LngLat, altitude: number, ray: { e: number; n: number; u: number }, max: number) => number | null,
+    coins?: (from: LngLat, altitude: number, ray: { e: number; n: number; u: number }, max: number) => number | null):
+    { point: [number, number]; altitude: number; wall: boolean; air?: boolean; aircraftId?: string; coin?: { point: LngLat; altitude: number } } {
     this.camera.update();
     const cam = this.camera;
     const nx = (x / cam.state.width) * 2 - 1;
@@ -853,12 +918,25 @@ export class ThreeMap {
     const stop = ground ? Math.min(1, ground.t + 0.5 / reach) : 1;
     const wall = this.raycastBuildings(from, fromAlt,
       [from[0] + (to[0] - from[0]) * stop, from[1] + (to[1] - from[1]) * stop], fromAlt + (toAlt - fromAlt) * stop, false);
-    if (wall) return { point: wall.point, altitude: wall.altitude, wall: true };
-    if (ground) return { point: ground.point, altitude: ground.altitude, wall: false };
-    if (airReach != null || aimDistance != null || du > 0) return { point: to, altitude: toAlt, wall: false, air: true, aircraftId: airReach == null ? undefined : aircraftId };
+    let pickup: { coin: { point: LngLat; altitude: number } } | undefined;
+    if (coins) {
+      let limit = (ground?.t ?? 1) * reach;
+      if (wall) {
+        const d = eastNorth(from, wall.point);
+        limit = Math.min(limit, d.east * ray.e + d.north * ray.n + (wall.altitude - fromAlt) * ray.u);
+      }
+      const t = coins(from, fromAlt, ray, limit);
+      if (t != null) pickup = { coin: {
+        point: [from[0] + t * ray.e / (METERS_PER_DEGREE * Math.max(0.05, cos)), from[1] + t * ray.n / METERS_PER_DEGREE],
+        altitude: fromAlt + t * ray.u,
+      } };
+    }
+    if (wall) return { point: wall.point, altitude: wall.altitude, wall: true, ...pickup };
+    if (ground) return { point: ground.point, altitude: ground.altitude, wall: false, ...pickup };
+    if (airReach != null || aimDistance != null || du > 0) return { point: to, altitude: toAlt, wall: false, air: true, aircraftId: airReach == null ? undefined : aircraftId, ...pickup };
     const g = this.unproject([x, y]);
     const altitude = this.groundAt([g.lng, g.lat]) ?? cam.state.elevation;
-    return { point: [g.lng, g.lat], altitude, wall: false };
+    return { point: [g.lng, g.lat], altitude, wall: false, ...pickup };
   }
 
   /**
@@ -923,8 +1001,13 @@ export class ThreeMap {
 
   /** Where the player car is; buildings between it and the camera become see-through. Null turns it off. */
   /** `lamps`: headlights mounted elsewhere than a car's nose (the mech's turning cabin) */
-  setFocusCar(at: [number, number] | null, altitude = 0, heading = 0, pitch = 0, lamps?: FocusLamps) {
+  setFocusCar(at: [number, number] | null, altitude = 0, heading = 0, pitch = 0, lamps?: FocusLamps | FocusLamps[]) {
     this.focusCar = at ? { at: [...at], altitude, heading, pitch, lamps } : null;
+  }
+
+  toggleHeadlights() {
+    this.headlightsEnabled = !this.headlightsEnabled;
+    this.triggerRepaint();
   }
 
   /** First building hit along a shot (like CityBuildings.shoot); `mark` leaves a bullet hole, `holeScale` times the usual size. */
@@ -958,7 +1041,9 @@ export class ThreeMap {
     if (hit && mark) {
       this.addHole(hit.point, hit.altitude, hit.normal, holeScale);
       if (scorch > 0) this.addScorch(hit.point, hit.altitude, hit.normal, scorch);
-      if (Math.abs(hit.normal[1]) < 0.5 && this.addBrokenPane(hit.point, hit.altitude, hit.normal)) return { ...hit, glass: true };
+      const wall = Math.abs(hit.normal[1]) < 0.5;
+      this.onDamage?.({ kind: 'surface', at: hit.point, altitude: hit.altitude, normal: hit.normal, hole: holeScale, scorch, wall: wall ? true : undefined });
+      if (wall && this.addBrokenPane(hit.point, hit.altitude, hit.normal)) return { ...hit, glass: true };
     }
     return hit;
   }
@@ -1073,6 +1158,7 @@ export class ThreeMap {
     }
     this.addHole(point, on, normal, scale);
     if (scorch > 0) this.addScorch(point, on, normal, scorch);
+    this.onDamage?.({ kind: 'surface', at: point, altitude: on, normal, hole: scale, scorch });
   }
 
   /** A soot stain on a wall, roof or the pavement. */
@@ -1083,19 +1169,54 @@ export class ThreeMap {
       && Math.abs(s.at[0] - at[0]) < 0.001 && Math.abs(s.at[1] - at[1]) < 0.001
       && metersBetween(at, s.at) < size * 0.24)) return;
     this.addScorch(at, altitude, normal, size);
+    this.onDamage?.({ kind: 'surface', at, altitude, normal, scorch: size });
+  }
+
+  receiveDamage(changes: WorldDamage[]) {
+    const now = performance.now();
+    for (const change of changes) {
+      if (change.kind === 'surface') {
+        const { at, altitude, normal, hole, scorch, wall } = change;
+        if (hole) this.addHole(at, altitude, normal, hole);
+        if (scorch) this.addScorch(at, altitude, normal, scorch);
+        if (wall) this.addBrokenPane(at, altitude, normal);
+      } else {
+        this.incomingDamage.push({ change, expires: now + 60_000 });
+      }
+    }
+    if (this.incomingDamage.length > 4096) this.incomingDamage.splice(0, this.incomingDamage.length - 4096);
+    this.damageRetryAt = 0;
+    this.triggerRepaint();
+  }
+
+  updateDamage(now: number) {
+    if (!this.incomingDamage.length || now < this.damageRetryAt) return false;
+    this.damageRetryAt = now + 250;
+    let updated = false;
+    this.incomingDamage = this.incomingDamage.filter(({ change, expires }) => {
+      if (now >= expires) return false;
+      if (!this.world.applyDamage(change, now)) return true;
+      updated = true;
+      return false;
+    });
+    if (updated) this.triggerRepaint();
+    return updated;
   }
 
   /** A soot stain `size` m across, on a wall or the ground. */
   private addScorch(at: [number, number], altitude: number, normal: [number, number, number], size: number) {
-    this.scorches.push({ at: [...at], altitude, normal, size: size * (0.85 + Math.random() * 0.3), spin: Math.random() * Math.PI * 2 });
+    // its size and turn from its place: the same stain on every player's screen
+    const random = seededRandom(placeSeed(at, altitude) ^ 0x5c0);
+    this.scorches.push({ at: [...at], altitude, normal, size: size * (0.85 + random() * 0.3), spin: random() * Math.PI * 2 });
     if (this.scorches.length > MAX_SCORCHES) this.scorches.shift();
     this.holesDirty = true;
     this.triggerRepaint();
   }
 
   private addHole(at: [number, number], altitude: number, normal: [number, number, number], scale = 1) {
-    // its own size, kept for good (from its index it changed on every shot once the oldest went)
-    this.holes.push({ at: [...at], altitude, normal, size: (0.8 + Math.random() * 0.2) * scale });
+    // its own size, kept for good (from its index it changed on every shot once the oldest went),
+    // and from its place, so the hole is as big for every player
+    this.holes.push({ at: [...at], altitude, normal, size: (0.8 + seededRandom(placeSeed(at, altitude))() * 0.2) * scale });
     if (this.holes.length > MAX_HOLES) this.holes.shift(); // the oldest hole goes
     this.holesDirty = true;
     this.triggerRepaint();
@@ -1161,6 +1282,7 @@ export class ThreeMap {
       this.holeMesh.setMatrixAt(i, m);
     });
     this.holeMesh.count = this.holes.length;
+    this.holeMesh.visible = this.holes.length > 0;
     this.holeMesh.instanceMatrix.needsUpdate = true;
     const spin = new THREE.Quaternion();
     this.scorches.forEach((s, i) => {
@@ -1171,6 +1293,7 @@ export class ThreeMap {
       this.scorchMesh.setMatrixAt(i, m);
     });
     this.scorchMesh.count = this.scorches.length;
+    this.scorchMesh.visible = this.scorches.length > 0;
     this.scorchMesh.instanceMatrix.needsUpdate = true;
   }
 
@@ -1229,33 +1352,56 @@ export class ThreeMap {
     this.setFacadeEffectBounds(this.uniforms.uShotBounds.value, shots, count);
   }
 
-  /** Burning / soot windows: nearest ones to the camera → façade shader (w: 1 lit, 0 soot only). */
+  /** Burning / burnt-out windows: the nearest ones to the camera → façade shader (uFires, uFireInfo). */
   private placeFires(perMeter: number) {
-    const fires = this.uniforms.uFires.value;
+    const fires = this.uniforms.uFires.value, info = this.uniforms.uFireInfo.value;
     if (!this.fires.length) {
       if (this.uniforms.uFireCount.value !== 0) this.uniforms.uFireCount.value = 0;
       this.firesDirty = false;
       return;
     }
     const key = `${this.origin.x01},${this.origin.y01}`;
-    if (!this.firesDirty && key === this.firesOrigin) return;
+    const eye = this.uniforms.uCameraPos.value;
+    // the eye moved on: others may now be in reach, or more than the shader takes nearer
+    const moved = this.fires.length > 0 && Math.hypot(eye.x - this.firesEye.x, eye.z - this.firesEye.z) > 25;
+    if (!this.firesDirty && !moved && key === this.firesOrigin) return;
     this.firesDirty = false;
     this.firesOrigin = key;
-    const eye = this.uniforms.uCameraPos.value;
-    const near: { d: number; x: number; y: number; z: number; lit: number; w: number }[] = [];
+    this.firesEye.copy(eye);
+    const now = performance.now();
+    const near: { d: number; x: number; z: number; pane: FireWindow }[] = [];
     for (const pane of this.fires) {
       const x = (mercatorX01(pane.at[0]) - this.origin.x01) / perMeter, z = (mercatorY01(pane.at[1]) - this.origin.y01) / perMeter;
-      near.push({ d: Math.hypot(x - eye.x, z - eye.z), x, y: pane.altitude, z, lit: pane.lit ? 1 : 0, w: (pane.lit ? 2 : 0) + pane.soot });
+      const d = Math.hypot(x - eye.x, z - eye.z);
+      // a fire far off is not seen, and would stretch the bounds every wall fragment between tests
+      if (d < FIRE_DRAW_M) near.push({ d, x, z, pane });
     }
-    // burning windows first, then soot, each nearest first (rockets leave many of both)
-    if (near.length > fires.length) near.sort((a, b) => b.lit - a.lit || a.d - b.d);
+    // burning windows first, then burnt-out ones, each nearest first (rockets leave many of both)
+    if (near.length > fires.length) near.sort((a, b) => Number(b.pane.lit) - Number(a.pane.lit) || a.d - b.d);
     const count = Math.min(fires.length, near.length);
-    for (let i = 0; i < count; i++) fires[i].set(near[i].x, near[i].y, near[i].z, near[i].w);
+    for (let i = 0; i < count; i++) {
+      const { x, z, pane } = near[i];
+      // scene z runs south: the wall's outward bearing there
+      const bearing = (Math.atan2(-pane.on, pane.oe) + Math.PI * 2) % (Math.PI * 2);
+      const size = Math.round(Math.min(7.9, Math.max(0.2, pane.hw ?? 0.55)) * 64) + Math.min(0.999, Math.max(0.2, pane.hh ?? 0.75) / 8);
+      const litAt = pane.litAt ?? now, sootAt = pane.sootAt ?? litAt;
+      if (pane.lit) {
+        fires[i].set(x, pane.altitude, z, bearing + 8);
+        // no end: far enough ahead never to come (in the shader's 32-bit seconds)
+        info[i].set(size, sootAt / 1000, litAt / 1000, (pane.endAt ?? litAt + 1e8) / 1000);
+      } else {
+        const endAt = pane.endAt ?? now;
+        fires[i].set(x, pane.altitude, z, bearing);
+        info[i].set(size, Math.max(0, Math.min(1, (endAt - sootAt) / (FIRE_SOOT_S * 1000))), 0, endAt / 1000);
+      }
+    }
     this.uniforms.uFireCount.value = count;
-    this.setFacadeEffectBounds(this.uniforms.uFireBounds.value, fires, count);
+    if (!count) return;
+    // wide enough for the firelight round the widest window
+    this.setFacadeEffectBounds(this.uniforms.uFireBounds.value, fires, count, 6);
   }
 
-  private setFacadeEffectBounds(bounds: THREE.Vector4, points: THREE.Vector4[], count: number) {
+  private setFacadeEffectBounds(bounds: THREE.Vector4, points: THREE.Vector4[], count: number, pad = 4) {
     if (!count) return;
     let { x: west, z: north } = points[0];
     let east = west, south = north;
@@ -1263,7 +1409,7 @@ export class ThreeMap {
       west = Math.min(west, points[i].x); east = Math.max(east, points[i].x);
       north = Math.min(north, points[i].z); south = Math.max(south, points[i].z);
     }
-    bounds.set(west - 4, north - 4, east + 4, south + 4);
+    bounds.set(west - pad, north - pad, east + pad, south + pad);
   }
 
   /** The ground texture on (grass, sand, earth, asphalt grain). */
@@ -1426,6 +1572,32 @@ export class ThreeMap {
     this.mercatorToScene.copy(this.sceneToMercator).invert();
   }
 
+  /**
+   * Give the warm scene a light of each kind the scene has (same shadow flags and layers), so a
+   * warmed mesh links the program the scene draws it with. The scene is walked at most once a
+   * second, and only while there is something to warm.
+   */
+  private syncWarmLights(force = false) {
+    const now = performance.now();
+    if (!force && now - this.gpuWarmLightsAt < 1000) return;
+    this.gpuWarmLightsAt = now;
+    const found: THREE.Light[] = [];
+    this.scene.traverseVisible((object) => {
+      if ((object as THREE.Light).isLight) found.push(object as THREE.Light);
+    });
+    const key = found.map(light => `${light.type}:${light.castShadow ? 1 : 0}:${light.layers.mask}`).join(',');
+    if (key === this.gpuWarmLightsKey) return;
+    this.gpuWarmLightsKey = key;
+    for (const light of this.gpuWarmLights) { this.gpuWarmScene.remove(light); light.dispose(); }
+    this.gpuWarmLights = found.map((light) => {
+      const copy = light.clone(false) as THREE.Light;
+      copy.castShadow = light.castShadow;
+      copy.layers.mask = light.layers.mask;
+      this.gpuWarmScene.add(copy);
+      return copy;
+    });
+  }
+
   /** Upload hidden geometry in small slices; a first camera turn must not upload a city. */
   private warmGpu() {
     const renderer = this.renderer;
@@ -1456,17 +1628,24 @@ export class ThreeMap {
     // middle of the map stood finished while its edges were black for half a minute.
     const mapOrder = this.screenStream;
     if (mapOrder !== this.gpuWarmMapOrder) { this.gpuWarmMapOrder = mapOrder; this.gpuWarmSortedLength = -1; }
-    if (nowWarm - this.gpuWarmSortedAt > 250 && this.gpuWarmQueue.length !== this.gpuWarmSortedLength) {
+    // (and at once when the queue has doubled since: in a long fast flight it only grew)
+    const overgrown = this.gpuWarmQueue.length > 2 * Math.max(1000, this.gpuWarmSortedLength);
+    if (overgrown || (nowWarm - this.gpuWarmSortedAt > 250 && this.gpuWarmQueue.length !== this.gpuWarmSortedLength)) {
       const focus = this.streamDestination?.at ?? (mapOrder ? null : this.focusCar?.at) ?? this.camera.state.center;
       const detailLate = mapOrder ? 1e6 : 400;
       const groupRank = new Map<THREE.Object3D, number>();
-      const keyed = this.gpuWarmQueue.map((mesh) => {
+      const keyed: { mesh: THREE.Mesh; rank: number }[] = [];
+      for (const mesh of this.gpuWarmQueue) {
         let group: THREE.Object3D | null = mesh;
         while (group?.parent && group.parent !== this.world.root) group = group.parent;
-        let d = group ? groupRank.get(group) : undefined;
-        if (d === undefined) { d = group ? Math.min(1e5, this.world.groupDistance(group, focus)) : 1e5; if (group) groupRank.set(group, d); }
-        return { mesh, rank: d + (mesh.renderOrder < 0 ? 0 : detailLate) };
-      });
+        // a tile let go: its meshes stayed queued to the end (and its whole data with them,
+        // through their onBeforeRender), re-sorted four times a second and each a slot
+        if (group?.parent !== this.world.root) continue;
+        let d = groupRank.get(group);
+        if (d === undefined) groupRank.set(group, d = Math.min(1e5, this.world.groupDistance(group, focus)));
+        // what is hidden now (plants and props past their reach, a tile culled) after all that shows
+        keyed.push({ mesh, rank: d + (mesh.renderOrder < 0 ? 0 : detailLate) + (mesh.visible && group.visible ? 0 : 5e4) });
+      }
       keyed.sort((a, b) => a.rank - b.rank);
       this.gpuWarmQueue = keyed.map((k) => k.mesh);
       this.gpuWarmSortedLength = this.gpuWarmQueue.length;
@@ -1474,27 +1653,33 @@ export class ThreeMap {
     }
     // into a 1×1 target: the same (linear-output) shader variant as the scene, which draws
     // off screen too
+    this.syncWarmLights();
     const target = renderer.getRenderTarget();
     const warmTarget = this.compileTarget();
     // driving: several small uploads a frame (one a frame left a 10 000 mesh backlog)
     // (the open map stands still: twice the uploads a frame there, as for the tile installs)
     const deadline = performance.now() + (this.starting ? 2 : this.streamBurst ? 5 : mapOrder ? 6 : 2.5);
+    // slots: a big upload takes one, a small batch of plants or props a quarter (most of the
+    // queue is those, and the draw call round them cost more than their bytes); the deadline
+    // is what bounds the frame
     let remaining = this.starting ? 2 : this.streamBurst ? 6 : mapOrder ? 16 : 8;
     try {
       renderer.setRenderTarget(warmTarget);
-      while (remaining-- > 0 && this.gpuWarmQueue.length && performance.now() < deadline) {
+      while (remaining > 0 && this.gpuWarmQueue.length && performance.now() < deadline) {
         const source = this.gpuWarmQueue.shift()!;
         this.gpuWarmSortedLength--;
         // Unloaded tiles detach their group; do not resurrect disposed buffers.
         if (!source.parent?.parent) continue;
+        remaining -= ownBytes(source) > 256 * 1024 ? 1 : 0.25;
         const geometry = source.geometry;
-        const proxy = source instanceof THREE.InstancedMesh
-          ? new THREE.InstancedMesh(geometry, source.material, 0)
-          : new THREE.Mesh(geometry, source.material);
-        if (proxy instanceof THREE.InstancedMesh && source instanceof THREE.InstancedMesh) {
-          proxy.instanceMatrix = source.instanceMatrix;
-          proxy.instanceColor = source.instanceColor;
-          proxy.count = Math.min(source.count, 1);
+        const instanced = source instanceof THREE.InstancedMesh;
+        const proxy = instanced ? this.warmInstanced : this.warmMesh;
+        proxy.geometry = geometry;
+        proxy.material = source.material;
+        if (instanced) {
+          this.warmInstanced.instanceMatrix = source.instanceMatrix;
+          this.warmInstanced.instanceColor = source.instanceColor;
+          this.warmInstanced.count = Math.min(source.count, 1);
         }
         proxy.frustumCulled = false;
         proxy.matrixAutoUpdate = false;
@@ -1645,38 +1830,46 @@ export class ThreeMap {
     this.placePanes(perMeter);
     this.placeFires(perMeter);
     this.uniforms.uXray.value = this.focusCar ? 1 : 0;
-    this.uniforms.uHeadOn.value = this.focusCar ? Math.min(1, (this.lighting?.night ?? 0) * 1.4) : 0;
-    for (const layer of this.fused) (layer as { setHeadlights?: (on: number) => void }).setHeadlights?.(this.uniforms.uHeadOn.value);
+    const nightLights = this.focusCar ? Math.min(1, (this.lighting?.night ?? 0) * 1.4) : 0;
+    const playerLights = this.headlightsEnabled ? nightLights : 0;
+    this.uniforms.uHeadOn.value = playerLights;
+    for (const layer of this.fused) (layer as { setHeadlights?: (night: number, player: number) => void }).setHeadlights?.(nightLights, playerLights);
     if (this.focusCar) {
-      const c = this.focusCar.at;
-      this.uniforms.uCar.value.set((mercatorX01(c[0]) - this.origin.x01) / perMeter, this.focusCar.altitude, (mercatorY01(c[1]) - this.origin.y01) / perMeter);
-      // headlights: from the car's nose, aimed a little down the road
-      const lamps = this.focusCar.lamps;
-      this.uniforms.uHeadRangeScale.value = lamps?.rangeScale ?? 1;
-      this.uniforms.uHeadPower.value = lamps?.power ?? 1;
-      this.uniforms.uHeadNarrow.value = lamps?.narrow ?? 0;
-      const h = lamps?.heading ?? this.focusCar.heading;
-      // the nose tilts with the car (ramps, hills, jumps), the beams with it
-      const p = lamps ? -lamps.dip : this.focusCar.pitch;
-      const cp = Math.cos(p), sp = Math.sin(p);
-      this.headFlat.set(Math.sin(h), 0, -Math.cos(h));
-      this.headFwd.copy(this.headFlat).multiplyScalar(cp).y += sp;
-      this.headUp.copy(this.headFlat).multiplyScalar(-sp).y += cp;
-      if (lamps) {
-        this.uniforms.uHeadPos.value.copy(this.uniforms.uCar.value);
-        if (lamps.offset) {
-          this.uniforms.uHeadPos.value.x += lamps.offset.e;
-          this.uniforms.uHeadPos.value.z -= lamps.offset.n;
-        } else this.uniforms.uHeadPos.value.addScaledVector(this.headFlat, lamps.forward);
-        this.uniforms.uHeadPos.value.y += lamps.up;
-        this.uniforms.uHeadDir.value.copy(this.headFwd).normalize();
-      } else {
-        this.uniforms.uHeadPos.value.copy(this.uniforms.uCar.value).addScaledVector(this.headFwd, 2.0).addScaledVector(this.headUp, 0.72);
-        this.uniforms.uHeadDir.value.copy(this.headFwd).addScaledVector(this.headUp, -0.1).normalize();
+      const { at, altitude, heading, pitch, lamps } = this.focusCar;
+      this.uniforms.uCar.value.set((mercatorX01(at[0]) - this.origin.x01) / perMeter, altitude, (mercatorY01(at[1]) - this.origin.y01) / perMeter);
+      if (playerLights > 0) {
+        const pairs = Array.isArray(lamps) ? lamps : [lamps];
+        const count = Math.min(MAX_HEADLIGHT_PAIRS, pairs.length);
+        this.uniforms.uHeadCount.value = count;
+        for (let index = 0; index < count; index++) {
+          const pair = pairs[index];
+          const position = this.uniforms.uHeadPos.value[index].copy(this.uniforms.uCar.value);
+          const direction = this.uniforms.uHeadDir.value[index];
+          const side = this.uniforms.uHeadSide.value[index];
+          this.uniforms.uHeadShape.value[index].set(pair?.rangeScale ?? 1, pair?.power ?? 1, pair?.narrow ?? 0);
+          const h = pair?.heading ?? heading;
+          const p = pair ? -pair.dip : pitch;
+          const cp = Math.cos(p), sp = Math.sin(p);
+          this.headFlat.set(Math.sin(h), 0, -Math.cos(h));
+          this.headFwd.copy(this.headFlat).multiplyScalar(cp).y += sp;
+          if (pair) {
+            if (pair.offset) {
+              position.x += pair.offset.e;
+              position.z -= pair.offset.n;
+            } else position.addScaledVector(this.headFlat, pair.forward);
+            position.y += pair.up;
+            direction.copy(this.headFwd).normalize();
+          } else {
+            // The car's nose and its beams tilt with the car on ramps and hills.
+            this.headUp.copy(this.headFlat).multiplyScalar(-sp).y += cp;
+            position.addScaledVector(this.headFwd, 2).addScaledVector(this.headUp, 0.72);
+            direction.copy(this.headFwd).addScaledVector(this.headUp, -0.1).normalize();
+          }
+          const separation = pair?.separation;
+          if (separation) side.set(separation.e, separation.u, -separation.n);
+          else side.set(Math.cos(h), 0, Math.sin(h)).multiplyScalar(pair?.spread ?? 0.62);
+        }
       }
-      const separation = lamps?.separation;
-      if (separation) this.uniforms.uHeadSide.value.set(separation.e, separation.u, -separation.n);
-      else this.uniforms.uHeadSide.value.set(Math.cos(h), 0, Math.sin(h)).multiplyScalar(lamps?.spread ?? 0.62);
     }
 
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
@@ -1743,7 +1936,10 @@ export class ThreeMap {
     const now = performance.now();
     const dt = this.seasonClock ? Math.min(0.1, (now - this.seasonClock) / 1000) : 1;
     this.seasonClock = now;
-    const target = SEASONS.indexOf(this.season());
+    if (now - this.seasonGoal.at > 1000 || this.seasonGoal.mode !== this.seasonMode) {
+      this.seasonGoal = { index: SEASONS.indexOf(this.season()), at: now, mode: this.seasonMode };
+    }
+    const target = this.seasonGoal.index;
     const w = seasonWeights.value;
     const step = dt / 1.1;
     let moving = false;

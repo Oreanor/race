@@ -30,6 +30,36 @@ function silhouette(points: Point[]) {
   return [...edge(points), ...edge(points.reverse())];
 }
 
+const DIRECTIONS: readonly (readonly [number, number, number])[] = (() => {
+  const list: [number, number, number][] = [];
+  for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) if (x || y || z) list.push([x, y, z]);
+  return list;
+})();
+/**
+ * A geometry's outermost corners in the 26 directions. They are the geometry's alone, and every
+ * copy of a car shares it: worked out once, where every car coming within reach scanned its
+ * meshes again (15-60 ms each, a long frame as traffic drove up). Read only: never change one.
+ */
+const probeCache = new WeakMap<THREE.BufferGeometry, THREE.Vector3[]>();
+function probesOf(geometry: THREE.BufferGeometry) {
+  let points = probeCache.get(geometry);
+  if (points) return points;
+  const vertices = geometry.getAttribute('position');
+  const count = DIRECTIONS.length;
+  const best = new Float64Array(count).fill(-Infinity), candidate = new Int32Array(count);
+  for (let i = 0; i < vertices.count; i++) {
+    const x = vertices.getX(i), y = vertices.getY(i), z = vertices.getZ(i);
+    for (let d = 0; d < count; d++) {
+      const n = DIRECTIONS[d];
+      const dot = n[0] * x + n[1] * y + n[2] * z;
+      if (dot > best[d]) { best[d] = dot; candidate[d] = i; }
+    }
+  }
+  points = [...new Set(candidate)].map(i => new THREE.Vector3().fromBufferAttribute(vertices, i));
+  probeCache.set(geometry, points);
+  return points;
+}
+
 /** Low-poly samples of each solid part, independent of paint and visible pose. */
 export class LizardShadow {
   private canvas = document.createElement('canvas');
@@ -55,33 +85,30 @@ export class LizardShadow {
   private readonly rotate = new THREE.Quaternion();
   private readonly basis = new THREE.Matrix4();
 
-  constructor(private model: THREE.Group) {
+  /**
+   * `animated`: the body moves its parts (legs, a neck): repaint at PAINT_INTERVAL as well. A rigid
+   * car repaints only when its plane, light or receiver changes (a parked car never again).
+   */
+  constructor(private model: THREE.Group, private readonly animated = true) {
     this.canvas.width = this.canvas.height = TEXTURE_SIZE;
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.generateMipmaps = false;
-    const directions: THREE.Vector3[] = [];
-    for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) {
-      if (x || y || z) directions.push(new THREE.Vector3(x, y, z));
-    }
     model.traverse(mesh => {
-      // an instanced mesh (the tank's track links) is one link at its own origin: leave it out
-      if (!(mesh instanceof THREE.Mesh) || mesh instanceof THREE.InstancedMesh || !mesh.castShadow) return;
+      // an instanced mesh (the tank's track links) is one link at its own origin: leave it out.
+      // hand-built bodies opt in with castShadow; a car, a jet and a saucer do not, so their
+      // solid panels count too. Glass, lamps and the worm's underground ghost do not.
+      if (!(mesh instanceof THREE.Mesh) || mesh instanceof THREE.InstancedMesh) return;
+      if (mesh.userData.halo || mesh.userData.beacon) return;
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      if (!mesh.castShadow && materials.every(material => material.transparent)) return;
       const geometry = mesh.geometry;
-      geometry.computeBoundingBox();
+      if (!geometry.boundingBox) geometry.computeBoundingBox();
       const dimensions = geometry.boundingBox?.getSize(new THREE.Vector3());
-      if (!dimensions || Math.min(dimensions.x, dimensions.y, dimensions.z) < 0.22) return;
-      const vertices = geometry.getAttribute('position');
-      const probes = directions.map(() => ({ candidate: 0, best: -Infinity }));
-      for (let i = 0; i < vertices.count; i++) {
-        const x = vertices.getX(i), y = vertices.getY(i), z = vertices.getZ(i);
-        for (const [index, n] of directions.entries()) {
-          const dot = n.x * x + n.y * y + n.z * z;
-          if (dot > probes[index].best) probes[index] = { candidate: i, best: dot };
-        }
-      }
-      const unique = new Set(probes.map(probe => probe.candidate));
-      this.parts.push({ mesh, points: [...unique].map(i => new THREE.Vector3().fromBufferAttribute(vertices, i)) });
+      if (!dimensions) return;
+      const span = Math.max(dimensions.x, dimensions.y, dimensions.z);
+      if (mesh.castShadow ? Math.min(dimensions.x, dimensions.y, dimensions.z) < 0.22 : span < 0.35) return;
+      this.parts.push({ mesh, points: probesOf(geometry) });
     });
   }
 
@@ -109,7 +136,7 @@ export class LizardShadow {
     const now = performance.now();
     const bounded = Boolean(receiver.shadowBoundary?.length);
     const previous = this.lastPaint;
-    if (!previous || now - previous.at >= PAINT_INTERVAL || bounded !== previous.bounded
+    if (!previous || (this.animated && now - previous.at >= PAINT_INTERVAL) || bounded !== previous.bounded
       || this.plane.distanceToSquared(previous.plane) > 0.18 || this.n.distanceToSquared(previous.normal) > 0.005
       || this.sun.distanceToSquared(previous.sun) > 0.015 || bounded && metersBetween(owner.position, previous.position) > 0.85) {
       const paint = this.paint(alignment, receiver.shadowBoundary, (point, altitude) => this.at(owner, point, altitude, this.atPoint));
@@ -146,6 +173,14 @@ export class LizardShadow {
     mesh.visible = true;
   }
 
+  /** A ring buried in the ground, or a car's far stand-in, is hidden and casts nothing. */
+  private shown(object: THREE.Object3D) {
+    for (let part: THREE.Object3D | null = object; part && part !== this.model; part = part.parent) {
+      if (!part.visible) return false;
+    }
+    return true;
+  }
+
   private matrixOf(object: THREE.Object3D): THREE.Matrix4 {
     const saved = this.matrices.get(object);
     if (saved) return saved;
@@ -162,7 +197,7 @@ export class LizardShadow {
     this.poolUsed = 0;
     this.matrices.clear();
     const { plane, n, sun, axisX: x, axisZ: z, point: p } = this;
-    const polygons = this.parts.map(part => {
+    const polygons = this.parts.filter(part => this.shown(part.mesh)).map(part => {
       const matrix = this.matrixOf(part.mesh);
       return silhouette(part.points.map(point => {
         p.copy(point).applyMatrix4(matrix).sub(plane);

@@ -1,5 +1,6 @@
 export const cameraConfig = {
   distance: 15,
+  carAndFighterDistanceScale: 0.5,
   /** bumper-cam: almost a car sitting on your tail */
   minDistance: 3.2,
   /** zoom out far enough to spot bots a few blocks ahead */
@@ -22,8 +23,8 @@ export const cameraConfig = {
 // so the same zoom puts the camera in front of the car and hides it.
 const REFERENCE_LATITUDE = 40 * Math.PI / 180;
 
-export function zoomForDistance(distance: number, latitude = 40) {
-  const zoom = cameraConfig.zoomAtDefault - Math.log2(distance / cameraConfig.distance) * 0.92;
+export function zoomForDistance(distance: number, latitude = 40, distanceScale = 1) {
+  const zoom = cameraConfig.zoomAtDefault - Math.log2(distance / cameraConfig.distance) * 0.92 - Math.log2(distanceScale);
   const latitudeScale = Math.cos(latitude * Math.PI / 180) / Math.cos(REFERENCE_LATITUDE);
   const adjusted = zoom + Math.log2(Math.max(0.08, latitudeScale));
   return Math.min(cameraConfig.maxZoom, Math.max(cameraConfig.minZoom, adjusted));

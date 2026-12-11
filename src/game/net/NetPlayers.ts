@@ -2,6 +2,8 @@ import { cars as carsConfig, isLowRoadCar, type Car } from '@/config/vehicle.con
 import { t } from '@/i18n';
 import { createNet, type ChatLine, type Net, type NetNotice, type RemotePlayer } from '@/net/NetClient';
 import type { TrafficCar, WalkerPose } from '@/net/protocol';
+import type { WorldChange } from '@/net/worldDamage';
+import type { CarPose, RailSegment, TrainAction } from '../Trains.ts';
 import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { bumpDamage, metersBetween, resolveVehicleCollision, type Position, type VehicleController } from '../VehicleController.ts';
 import { nameIndicator, placeIndicator, type IndicatorView } from '../hud/indicators.ts';
@@ -49,9 +51,15 @@ export type NetHost = {
   news(text: string): void;
   /** the traffic another player drives; a bullet hit one of ours */
   traffic(from: string, cars: TrafficCar[]): void;
-  trafficHit(id: string, from: string): void;
+  trafficHit(id: string, from: string, damage: number): void;
   /** somebody hijacked a car we parked */
   trafficTaken(id: string): void;
+  /** shared missions somebody took (`reset`: the server's whole list starts here), and ones free again */
+  missionsClaimed(ids: string[], reset: boolean): void;
+  missionsOpen(ids: string[]): void;
+  worldDamaged(changes: WorldChange[]): void;
+  /** the train cars round us as the server ran them at `at` (its clock, ms) */
+  trains?(cars: CarPose[], at: number): void;
 };
 
 const carOf = (id: string) => carsConfig.find((c) => c.id === id) ?? carsConfig[0];
@@ -81,8 +89,12 @@ export class NetPlayers {
       if (this.game.hitBy(name, damage, from)) this.net?.down(from);
     };
     this.net.onTraffic = (from, cars) => this.game.traffic(from, cars);
-    this.net.onTrafficHit = (id, from) => this.game.trafficHit(id, from);
+    this.net.onTrafficHit = (id, from, damage) => this.game.trafficHit(id, from, damage);
     this.net.onTake = (id) => this.game.trafficTaken(id);
+    this.net.onMissionClaimed = (ids, reset) => this.game.missionsClaimed(ids, reset);
+    this.net.onMissionOpen = (ids) => this.game.missionsOpen(ids);
+    this.net.onWorldDamage = (changes) => this.game.worldDamaged(changes);
+    this.net.onTrains = (cars, at) => this.game.trains?.(cars, at);
     this.net.onDown = (event) => {
       const text = event.me ? t('pvp.downMe', { by: event.byName })
         : event.mine ? t('pvp.downMine', { name: event.name })
@@ -96,11 +108,21 @@ export class NetPlayers {
 
   /** Our id on the server (null offline or not yet connected). */
   id() { return this.net?.id ?? null; }
+  /** A shared mission is ours to start: the server's word online; offline there is nobody to take it first. */
+  claimMission(id: string, p: Position) { return this.net?.online ? this.net.claimMission(id, p) : Promise.resolve(true); }
+  missionDone(id: string, hold: boolean) { this.net?.missionDone(id, hold); }
+  /** the server's clock (ms); our own while not connected */
+  serverNow() { return this.net?.online ? this.net.serverNow() : Date.now(); }
+  worldDamage(change: WorldChange) { this.net?.worldDamage(change); }
+  rails(segments: RailSegment[]) { this.net?.rails(segments); }
+  trainAction(id: string, index: number, action: TrainAction, at: Position) {
+    this.net?.trainAction(id, index, action, at);
+  }
   /** Everybody else, where they are now. */
   others(): readonly RemotePlayer[] { return this.remotes; }
   /** Send the traffic we drive; report a hit on somebody else's. */
   sendTraffic(cars: TrafficCar[]) { this.net?.traffic(cars); }
-  hitTraffic(id: string) { this.net?.trafficHit(id); }
+  hitTraffic(id: string, damage: number) { this.net?.trafficHit(id, damage); }
   takeTraffic(id: string) { this.net?.take(id); }
 
   /** Our bullet hit another player's car (not one on a mission). True when it counts. */

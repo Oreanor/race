@@ -120,7 +120,7 @@ export function trainsLayer(): MapLayer & {
   scene: THREE.Scene;
   placement: THREE.Matrix4;
   fuse: (world?: SimpleLitUniforms) => void;
-  setCars: (cars: CarPose[], origin: Position, terrain: boolean) => void;
+  setCars: (cars: CarPose[], origin: Position, terrain: boolean, fitLength?: boolean) => void;
   /** a rail car's length as drawn, once its model is in (null before) */
   carLength: (trainId: string, index: number, kind: string) => number | null;
   /** the ground under a car as last drawn (null before it was drawn) */
@@ -217,7 +217,7 @@ export function trainsLayer(): MapLayer & {
       });
       loadModels();
     },
-    setCars(cars, origin, terrain) {
+    setCars(cars, origin, terrain, fitLength) {
       const side = map?.faceSide;
       if (side != null) for (const m of modelMaterials) if (m.side !== side) { m.side = side; m.needsUpdate = true; }
       const perMeter = mercatorPerMeter(origin[1]);
@@ -265,9 +265,10 @@ export function trainsLayer(): MapLayer & {
           object.rotation.z = car.wreck.roll;
           object.position.y += (car.kind === 'tram' ? 1.3 : 1.5) * Math.abs(Math.sin(car.wreck.roll));
         }
-        object.updateMatrix();
         const name = modelFor(car);
         const model = models.get(name);
+        object.scale.z = fitLength && model ? length / model.length : 1;
+        object.updateMatrix();
         const distance = Math.hypot(object.position.x, object.position.z);
         if (distance > TRAIN_HIDE) continue;
         if (model) {
@@ -291,8 +292,12 @@ export function trainsLayer(): MapLayer & {
         });
       }
       heights = seen;
+      // an empty batch is hidden and not re-sent: ~22 of them (5 KB each) went up every frame
+      // with no train near, and three still set up a draw for each
       for (const mesh of boxes) {
         mesh.count = boxCount;
+        mesh.visible = boxCount > 0;
+        if (!boxCount) continue;
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }
@@ -300,7 +305,8 @@ export function trainsLayer(): MapLayer & {
         for (const [meshes, count] of [[model.meshes, counts.get(name) ?? 0], [model.far?.meshes ?? [], farCounts.get(name) ?? 0]] as const) {
           for (const mesh of meshes) {
             mesh.count = count;
-            mesh.instanceMatrix.needsUpdate = true;
+            mesh.visible = count > 0;
+            if (count) mesh.instanceMatrix.needsUpdate = true;
           }
         }
       }

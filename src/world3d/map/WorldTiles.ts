@@ -26,9 +26,11 @@ import { METERS_PER_DEGREE } from '@/game/meters';
 import { RAIL_MAST_KIND, roadStyle } from '../tiles/roadStyle.ts';
 import { FENCE_PARTS } from '../tiles/fenceStyle.ts';
 import type { SkinId } from '../buildings/skins.ts';
-import { facadeGlassAt } from './facadeGlass.ts';
+import { eachFacadeWindow, facadeGlassAt, type FacadeWindow } from './facadeGlass.ts';
 import { SHADOW_LAYER } from './sunShadow.ts';
 import type { BuildingSolid } from '@/game/BuildingCollisions';
+import type { WorldDamage } from '@/net/worldDamage';
+import { keySeed, seededRandom } from './sharedRandom.ts';
 
 /**
  * Casts the sun's shadow: drawn into the shadow map too (sunShadow.ts). Not what light passes
@@ -40,17 +42,6 @@ function caster<T extends THREE.Mesh>(mesh: T): T {
   mesh.layers.enable(SHADOW_LAYER);
   return mesh;
 }
-
-/** Window rhythm for fire markers — must track what the façade shader draws per skin. */
-function fireWindowRhythm(skin: SkinId): { floor: number; spacing: number; yMid: number } {
-  // yMid: fraction up the floor cell where glass sits (futuristic ribbons are the upper band)
-  if (skin === 'futuristic') return { floor: 3.4, spacing: 1.4, yMid: 0.68 };
-  if (skin === 'modern') return { floor: 3.2, spacing: 2.4, yMid: 0.55 };
-  if (skin === 'victorian') return { floor: 3.2, spacing: 2.2, yMid: 0.55 };
-  // original + mixed: baked city grid (buildTile FLOOR / bay)
-  return { floor: 3.2, spacing: 2.7, yMid: 0.55 };
-}
-
 
 /** top of the pavement above the terrain (road ribbons sit 0.09–0.15 m up) */
 const ROAD_TOP = 0.12;
@@ -181,8 +172,10 @@ type Live = {
   water?: WaterSeams;
   /** 0..1 ease-in: drawn as fog until fully present (set per mesh just before draw) */
   fade: number;
-  /** the map-only (lite) tile this full one replaces: drawn until this one is fully up, then let go */
+  /** the map-only (lite) tile this full one replaces: drawn until this one's core shows (coreShown), then let go */
   retire?: Live;
+  /** the meshes of everything a lite tile has too and more (ground, roads, houses, the far plants), once all are made */
+  core?: THREE.Mesh[];
   /** how many of the first waiting steps are its ground, water and roads (shown before any tile's detail) */
   base: number;
 };
@@ -230,6 +223,8 @@ type Fallen = {
 /** Bus-shelter glass shattered by a shot; the pane comes back once out of sight. */
 type Shattered = {
   live: Live;
+  /** when it broke (ms) */
+  brokenAt: number;
   /** shelterGlass instance index */
   index: number;
   parts: { matrices: Float32Array; offset: number; standing: Float32Array; meshes: THREE.InstancedMesh[] }[];
@@ -302,6 +297,9 @@ export class WorldTiles {
   readonly root = new THREE.Group();
   private tiles = new Map<string, Live>();
   private fallen = new Map<string, Fallen>();
+  onDamage?: (change: WorldDamage) => void;
+  /** online: what fell or broke stays so at least this long (ms; net/worldDamage WORLD_KEEP_MS), as the others see it */
+  keepDownMs = 0;
   private shattered = new Map<string, Shattered>();
   private spiresOn = false;
   private side: THREE.Side = THREE.FrontSide;
@@ -376,7 +374,8 @@ export class WorldTiles {
     this.farMat = farBuildingMaterial(uniforms, mask);
     this.groundMat = groundMaterial(uniforms);
     // landuse, landcover, park, and the airfields' paving on top
-    this.overlayMats = [0, 1, 2, 3].map((layer) => overlayMaterial(uniforms, layer));
+    // the land-use overlays are one mesh a tile (groundVector), in order inside it
+    this.overlayMats = [overlayMaterial(uniforms, 0)];
     this.waterMat = waterMaterial(uniforms);
     this.vegetation = new VegetationRenderer(uniforms);
     tileTemplate().then((t) => { this.template = t; });
@@ -740,7 +739,7 @@ export class WorldTiles {
       }
     }
     for (const [key, live] of this.tiles) {
-      if (live.retire && !live.waiting.length) {
+      if (live.retire && this.coreShown(live)) {
         this.unload(key, live.retire);
         live.retire = undefined;
       }
@@ -937,12 +936,27 @@ export class WorldTiles {
     if (old && live) { live.retire = old; live.fade = 1; }
   }
 
+  /**
+   * The full tile shows all the lite one did: its ground, roads, houses and far plants are made
+   * and drawn (warmed: ThreeMap keeps a mesh off every layer until then). The near clutter it
+   * adds after does not count: the lite tile has none. Waiting for every step (the near props
+   * too, two a frame shared by every tile) drew the same ground, roads and houses twice for
+   * seconds after each upgrade.
+   */
+  private coreShown(live: Live) {
+    if (!live.core) return false;
+    for (const mesh of live.core) if (mesh.visible && mesh.parent && mesh.layers.mask === 0) return false;
+    return true;
+  }
+
   /** where small props are wanted now (the car, its destination, off the map the view's middle): see NEAR_DETAIL_M */
   private detailAnchors: LngLat[] = [];
 
   /** Queue the tile's held-back small props for upload once it is near one of the anchors. */
   private releaseDetail(live: Live) {
-    if (!live.deferred) return;
+    // a lite tile is always past FULL_NEAR_M of the car, where none of this is drawn, and the full
+    // tile that replaces it releases its own: uploaded and warmed here they were thrown away
+    if (!live.deferred || live.data.lite) return;
     for (const at of this.detailAnchors) {
       if (distanceToTile(mercatorX(at[0]), mercatorY(at[1]), live.tile, Math.cos(at[1] * Math.PI / 180)) >= NEAR_DETAIL_M) continue;
       live.waiting.push(...live.deferred);
@@ -1068,7 +1082,10 @@ export class WorldTiles {
       return upload;
     };
     // what shows at any distance: the trees, the fountains, the statues' bases
-    detail.push(propUpload('far', () => { if (this.spiresOn) this.buildSpires(live); }));
+    detail.push(propUpload('far', () => {
+      if (this.spiresOn) this.buildSpires(live);
+      live.core = group.children.filter((child): child is THREE.Mesh => (child as THREE.Mesh).isMesh);
+    }));
     live.waiting.push(...detail);
     // what is only drawn near (the small plants, fences, lamps, street and roof clutter) waits
     // until the tile is near the car: see NEAR_DETAIL_M
@@ -1280,7 +1297,17 @@ export class WorldTiles {
       const span = tileSpan(live.tile.z) * this.sceneScale;
       const gx = live.group.position.x, gz = live.group.position.z;
       const px = Math.max(gx - eye.x, 0, eye.x - gx - span), pz = Math.max(gz - eye.z, 0, eye.z - gz - span);
-      this.vegetation.propDetail(live.props, Math.hypot(px, pz, Math.max(0, above - 60)));
+      const lift = Math.max(0, above - 60);
+      this.vegetation.propDetail(live.props, Math.hypot(px, pz, lift), (mesh) => {
+        // instances stand in the tile's frame, as the plants' bounds (scaled the same way)
+        const m = mesh.instanceMatrix.array;
+        let best = Infinity;
+        for (let i = 0; i < mesh.count; i++) {
+          const dx = gx + m[i * 16 + 12] * this.sceneScale - eye.x, dz = gz + m[i * 16 + 14] * this.sceneScale - eye.z;
+          best = Math.min(best, dx * dx + dz * dz);
+        }
+        return Math.sqrt(best + lift * lift);
+      });
       // the tile's houses drawn one after another, nearest tiles first: one change of the
       // shared façade material's lamp map per tile, not per chunk (see drawOrder.ts)
       const order = tileBuildingOrder(Math.hypot(gx + span / 2 - eye.x, gz + span / 2 - eye.z));
@@ -1296,7 +1323,7 @@ export class WorldTiles {
         const x1 = live.group.position.x + b[2] * this.sceneScale;
         const z1 = live.group.position.z + b[3] * this.sceneScale;
         const dx = Math.max(x0 - eye.x, 0, eye.x - x1), dz = Math.max(z0 - eye.z, 0, eye.z - z1);
-        this.vegetation.floraDetail(mesh, Math.hypot(dx, dz, above) * floraScale);
+        this.vegetation.floraDetail(mesh, Math.hypot(dx, dz), above, floraScale);
       }
     }
   }
@@ -1585,23 +1612,27 @@ export class WorldTiles {
   }
 
   /**
-   * Street-facing, accessible window centres on the nearest house to `street`
-   * (road pin). Only façades that open toward the street and are not blocked by
-   * a neighbour. Rhythm follows the active architecture skin (esp. futuristic ribbons).
+   * The windows of the nearest house to `street` (road pin), where the facade shader draws them
+   * (facadeGlass.ts): only on walls that open toward the street and are not blocked by a
+   * neighbour. A pane: `at` the glass's centre 2 cm out of the wall, `altitude` its height in
+   * scene metres (the ground exaggerated, the house not), (oe, on) the wall's outward normal,
+   * hw / hh the glass's half width and half height (m).
    */
   fireFacadesNear(
     street: LngLat,
     exaggeration: number,
     radius = 55,
     skin: SkinId = 'original',
-    /** stop once we have this many panes — dense cities otherwise build thousands and hitch */
+    /** at most this many panes, the nearest to `street` (a tower has thousands) */
     maxPanes = Infinity,
-  ): { middle: LngLat; crest: number; top: number; panes: { at: LngLat; altitude: number; oe: number; on: number }[] } | null {
-    const { floor: FLOOR, spacing: SPACING, yMid } = fireWindowRhythm(skin);
+    /** the opening pictures are on: each window fitted to its picture, doors in their cells (as the shader's uTexOn) */
+    textured = (this.farMat.uniforms.uTexOn?.value ?? 1) > 0.5,
+  ): { middle: LngLat; crest: number; top: number; panes: { at: LngLat; altitude: number; oe: number; on: number; hw: number; hh: number }[] } | null {
+    if (!(maxPanes >= 1)) return null;
     const cos = Math.cos(street[1] * Math.PI / 180);
-    type Cand = { middle: LngLat; outer: [number, number][]; height: number; crest: number; d: number };
+    type Cand = { middle: LngLat; height: number; crest: number; d: number; live: Live; b: number };
     let best: Cand | null = null;
-    this.eachFootprint(street, radius, (rings, height, _roof, crest) => {
+    this.eachFootprint(street, radius, (rings, height, _roof, crest, _base, live, b) => {
       const outer = rings()[0];
       if (!outer?.length || height < 2.4) return;
       let x = 0, y = 0;
@@ -1610,85 +1641,89 @@ export class WorldTiles {
       const inside = insideLngLat(street, outer);
       const d = inside ? 0 : Math.hypot((middle[0] - street[0]) * 111320 * cos, (middle[1] - street[1]) * 111320);
       if (d > radius || (best && d >= best.d)) return;
-      best = { middle, outer: outer.map((p) => [...p] as [number, number]), height, crest, d };
+      best = { middle, height, crest, d, live, b };
     });
     if (!best) return null;
     const house = best as Cand;
-    const toE = (lng: number, lat: number) => ({
-      e: (lng - house.middle[0]) * METERS_PER_DEGREE * cos,
-      n: (lat - house.middle[1]) * METERS_PER_DEGREE,
-    });
-    const streetDir = toE(street[0], street[1]);
-    const streetLen = Math.hypot(streetDir.e, streetDir.n) || 1;
-    streetDir.e /= streetLen;
-    streetDir.n /= streetLen;
+    // toward the street from the house's middle (east, north)
+    let streetE = (street[0] - house.middle[0]) * METERS_PER_DEGREE * cos, streetN = (street[1] - house.middle[1]) * METERS_PER_DEGREE;
+    const streetLen = Math.hypot(streetE, streetN) || 1;
+    streetE /= streetLen;
+    streetN /= streetLen;
 
-    // neighbour footprints for accessibility (blocked courtyards / party walls)
-    const neighbours: [number, number][][] = [];
-    this.eachFootprint(house.middle, 40, (rings) => {
-      const outer = rings()[0];
-      if (!outer?.length) return;
-      // skip self (same middle-ish)
-      let x = 0, y = 0;
-      for (const [lng, lat] of outer) { x += lng; y += lat; }
-      if (Math.hypot((x / outer.length - house.middle[0]) * 111320 * cos, (y / outer.length - house.middle[1]) * 111320) < 1.5) return;
-      neighbours.push(outer);
-    });
-
-    const clear = house.height;
-    const plinth = Math.min(0.42, Math.max(0.16, clear * 0.1));
-    const cap = Math.min(0.5, Math.max(0.18, clear * 0.09));
-    const usable = clear - plinth - cap;
-    if (usable < 0.8) return null;
-    let floors = Math.max(1, Math.round(usable / FLOOR));
-    while (floors > 1 && usable / floors < 2.2) floors--;
-    const body0 = house.crest + plinth;
-    const floorH = usable / floors;
-    const crestEx = house.crest * exaggeration;
-
-    const panes: { at: LngLat; altitude: number; oe: number; on: number }[] = [];
-    const ring = house.outer;
-    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      const a = ring[j], b = ring[i];
-      const ae = toE(a[0], a[1]), be = toE(b[0], b[1]);
-      const de = be.e - ae.e, dn = be.n - ae.n;
-      const length = Math.hypot(de, dn);
-      if (length < 2.5) continue;
-      // outward = away from building middle
-      let oe = dn / length, on = -de / length;
-      const midE = (ae.e + be.e) * 0.5, midN = (ae.n + be.n) * 0.5;
-      if (oe * midE + on * midN < 0) { oe = -oe; on = -on; }
-      // street-facing: at least somewhat toward the road pin
-      if (oe * streetDir.e + on * streetDir.n < 0.12) continue;
-      // accessible: a few metres out is not inside a neighbour
-      const probeLng = house.middle[0] + (midE + oe * 4) / (METERS_PER_DEGREE * cos);
-      const probeLat = house.middle[1] + (midN + on * 4) / METERS_PER_DEGREE;
-      if (neighbours.some((n) => insideLngLat([probeLng, probeLat], n))) continue;
-
-      const columns = Math.max(1, Math.floor((length - 0.6) / SPACING));
-      for (let fl = 0; fl < floors; fl++) {
-        if (panes.length >= maxPanes) break;
-        const altitude = (body0 + floorH * (fl + yMid)) * exaggeration;
-        // skip very low ground-floor panes buried in plinth noise
-        if (altitude < crestEx + 1.2) continue;
-        for (let c = 0; c < columns; c++) {
-          if (panes.length >= maxPanes) break;
-          const t = (c + 0.5) / columns;
-          const alongE = ae.e + de * t + oe * 0.08;
-          const alongN = ae.n + dn * t + on * 0.08;
-          const at: LngLat = [
-            house.middle[0] + alongE / (METERS_PER_DEGREE * cos),
-            house.middle[1] + alongN / METERS_PER_DEGREE,
-          ];
-          panes.push({ at, altitude, oe, on });
-        }
+    // neighbour footprints for accessibility (blocked courtyards / party walls), looked up when a wall first asks
+    let neighbours: [number, number][][] | null = null;
+    const blocked = (point: LngLat) => {
+      if (!neighbours) {
+        const list: [number, number][][] = neighbours = [];
+        this.eachFootprint(house.middle, 40, (rings) => {
+          const outer = rings()[0];
+          if (!outer?.length) return;
+          // skip self (same middle-ish)
+          let x = 0, y = 0;
+          for (const [lng, lat] of outer) { x += lng; y += lat; }
+          if (Math.hypot((x / outer.length - house.middle[0]) * 111320 * cos, (y / outer.length - house.middle[1]) * 111320) < 1.5) return;
+          list.push(outer);
+        });
       }
-      if (panes.length >= maxPanes) break;
+      for (const ring of neighbours) if (insideLngLat(point, ring)) return true;
+      return false;
+    };
+
+    // in the house's tile: its walls carry its centre, the centroid of its outer ring (buildTile)
+    const data = house.live.data.buildings, f = data.footprints;
+    const [west, north] = data.corner, scale = data.metersScale;
+    const p0 = f.ringStart[f.buildingStart[house.b]], p1 = f.ringStart[f.buildingStart[house.b] + 1];
+    let hx = 0, hz = 0;
+    for (let p = p0; p < p1; p++) { hx += f.coords[p * 2]; hz += f.coords[p * 2 + 1]; }
+    hx /= p1 - p0;
+    hz /= p1 - p0;
+    const sx = mercatorX(street[0]) - west, sz = north - mercatorY(street[1]);
+
+    const panes: { at: LngLat; altitude: number; oe: number; on: number; hw: number; hh: number }[] = [];
+    // under a cap: each kept pane's distance to the street (squared, tile units) and which one is the farthest
+    const far: number[] = [];
+    let worst = -1;
+    const probe: LngLat = [0, 0];
+    const wall = (ax: number, az: number, bx: number, bz: number, nx: number, nz: number) => {
+      // street-facing: at least somewhat toward the road pin
+      if (nx * streetE - nz * streetN < 0.12) return false;
+      // accessible: a few metres out is not inside a neighbour
+      probe[0] = lngFromMercator(west + (ax + bx) * 0.5 + nx * 4 / scale);
+      probe[1] = latFromMercator(north - (az + bz) * 0.5 - nz * 4 / scale);
+      return !blocked(probe);
+    };
+    const pane = (w: FacadeWindow) => {
+      const dx = w.x - sx, dz = w.z - sz, d = dx * dx + dz * dz;
+      let slot = panes.length;
+      if (slot >= maxPanes) {
+        // full: only one nearer than the farthest kept takes its place (and its object)
+        if (d >= far[worst]) return;
+        slot = worst;
+      } else panes.push({ at: [0, 0], altitude: 0, oe: 0, on: 0, hw: 0, hh: 0 });
+      const kept = panes[slot];
+      // the glass's centre 2 cm out of the wall
+      kept.at[0] = lngFromMercator(west + w.x + w.nx * 0.02 / scale);
+      kept.at[1] = latFromMercator(north - w.z - w.nz * 0.02 / scale);
+      kept.altitude = w.y; kept.oe = w.nx; kept.on = -w.nz; kept.hw = w.hw; kept.hh = w.hh;
+      if (maxPanes === Infinity) return;
+      far[slot] = d;
+      if (panes.length >= maxPanes) {
+        worst = 0;
+        for (let i = 1; i < far.length; i++) if (far[i] > far[worst]) worst = i;
+      }
+    };
+    // buildTile puts a house in the chunk its centre is over (one on the tile's edge for a centre off the tile)
+    const span = tileSpan(data.tile.z);
+    const qx = Math.min(span, Math.max(0, hx)), qz = Math.min(span, Math.max(0, hz));
+    for (const chunk of data.chunks) {
+      if (Math.abs(qx - chunk.cx) > chunk.radius + 0.5 || Math.abs(qz - chunk.cz) > chunk.radius + 0.5) continue;
+      eachFacadeWindow(chunk, hx, hz, 0.02, exaggeration, scale, skin, textured, pane, wall);
     }
     if (!panes.length) return null;
     return {
       middle: house.middle,
-      crest: crestEx,
+      crest: house.crest * exaggeration,
       top: (house.crest + house.height) * exaggeration,
       panes,
     };
@@ -1813,7 +1848,8 @@ export class WorldTiles {
   private eachFootprint(
     center: LngLat,
     radius: number,
-    visit: (rings: () => [number, number][][], height: number, roof: RoofProfile, crest: number, base: number) => void,
+    /** live, b: the tile holding the building and its number in the tile's footprints */
+    visit: (rings: () => [number, number][][], height: number, roof: RoofProfile, crest: number, base: number, live: Live, b: number) => void,
   ) {
     const mx = mercatorX(center[0]), my = mercatorY(center[1]);
     const query = ++this.footprintQuery;
@@ -1848,7 +1884,7 @@ export class WorldTiles {
             };
             // ridge endpoints as lng/lat (stored in RoofPoint.x/z)
             const roof = roofProfileOf(f, b, cx, cy);
-            visit(rings, f.heights[b], roof, f.roofs[b * ROOF_STRIDE + 7], f.bases?.[b] ?? 0);
+            visit(rings, f.heights[b], roof, f.roofs[b * ROOF_STRIDE + 7], f.bases?.[b] ?? 0, live, b);
           }
     }
   }
@@ -2103,15 +2139,49 @@ export class WorldTiles {
             const high = square > 1e-9 ? altitude : Math.max(fromAlt, toAlt);
             const base = fell[index + 3] * exaggeration;
             if (high < base - radius || low > base + fell[index + 4] + radius) continue;
-            if (!trees) { trees = new Set(); this.charredTrees.set(live.key, trees); }
-            trees.add(index);
-            for (const mesh of live.props.get(`flora${fell[index + 6]}`) ?? []) this.charTreeMesh(live, index, mesh);
-            count++;
+            if (this.charTree(live, index)) {
+              trees = this.charredTrees.get(live.key);
+              this.onDamage?.({ kind: 'tree', at: [lngFromMercator(cx + fell[index + 1]), latFromMercator(cy - fell[index + 2])], tile: live.key, index });
+              count++;
+            }
           }
         }
       }
     }
     return count;
+  }
+
+  private charTree(live: Live, index: number) {
+    let trees = this.charredTrees.get(live.key);
+    if (trees?.has(index)) return false;
+    if (!trees) { trees = new Set(); this.charredTrees.set(live.key, trees); }
+    trees.add(index);
+    const flora = live.data.vegetation.fell[index + 6];
+    for (const mesh of live.props.get(`flora${flora}`) ?? []) this.charTreeMesh(live, index, mesh);
+    return true;
+  }
+
+  applyDamage(change: Exclude<WorldDamage, { kind: 'surface' }>, now: number) {
+    const live = this.tiles.get(change.tile);
+    if (!live) return false;
+    const { index } = change;
+    if (change.kind === 'glass') {
+      if (live.deferred) return false;
+      if (index * GLASS_STRIDE >= live.data.vegetation.glass.length) return true;
+      this.shatterGlass({ live, index, key: `${live.key}:glass#${index}`, point: change.at, altitude: 0, t: 0 }, false);
+      return true;
+    }
+    const fell = live.data.vegetation.fell;
+    if (index % FELL_STRIDE !== 0 || index >= fell.length) return true;
+    if (change.kind === 'tree') {
+      if (fell[index] === 0) this.charTree(live, index);
+      return true;
+    }
+    if (change.kind !== 'prop') return true;
+    const key = `${live.key}#${index}`;
+    const [dirX, dirZ] = change.direction;
+    this.topple({ t: 0, point: change.at, altitude: 0, key, live, index, dirX, dirZ, side: change.side }, now, change.speed, false);
+    return this.fallen.has(key);
   }
 
   /** The tile's trees and lamps by bucket (tile-local mercator cells of `cell`). */
@@ -2169,7 +2239,7 @@ export class WorldTiles {
   }
 
   /** Hide a shelter's glass instance (shot went through the pane). */
-  shatterGlass(hit: NonNullable<ReturnType<WorldTiles['raycastGlass']>>): boolean {
+  shatterGlass(hit: NonNullable<ReturnType<WorldTiles['raycastGlass']>>, report = true): boolean {
     if (this.shattered.has(hit.key)) return false;
     const meshes = hit.live.props.get('shelterGlass') ?? [];
     if (!meshes.length) return false;
@@ -2184,7 +2254,8 @@ export class WorldTiles {
     hidden[14] = standing[14];
     hidden[15] = 1;
     this.write({ matrices, offset, standing, meshes }, hidden);
-    this.shattered.set(hit.key, { live: hit.live, index: hit.index, parts: [{ matrices, offset, standing, meshes }], unseenSince: 0 });
+    this.shattered.set(hit.key, { live: hit.live, index: hit.index, brokenAt: performance.now(), parts: [{ matrices, offset, standing, meshes }], unseenSince: 0 });
+    if (report) this.onDamage?.({ kind: 'glass', at: hit.point, tile: hit.live.key, index: hit.index });
     return true;
   }
 
@@ -2193,7 +2264,7 @@ export class WorldTiles {
    * `speed` is impact m/s (car); bullets omit it.
    * Returns km/h to shave: 50 tree/shelter, 10 bollard/bin/dumpster/fence, 0 else.
    */
-  topple(hit: NonNullable<ReturnType<WorldTiles['raycastProps']>>, now: number, speed = 0): number {
+  topple(hit: NonNullable<ReturnType<WorldTiles['raycastProps']>>, now: number, speed = 0, report = true): number {
     if (this.fallen.has(hit.key)) return 0;
     const { live, index } = hit;
     const fell = live.data.vegetation.fell;
@@ -2260,7 +2331,9 @@ export class WorldTiles {
     // fence panels knocked one after another: each goes its own way (in step, a run of them
     // went down like a row of dominoes on a cue)
     const loose = kind === 8;
-    const jitter = (spread: number) => loose ? (Math.random() * 2 - 1) * spread : 0;
+    // its own way, the same for every player (seeded by the prop): told of it, they see it lie as it does here
+    const random = seededRandom(keySeed(hit.key));
+    const jitter = (spread: number) => loose ? (random() * 2 - 1) * spread : 0;
     if (loose) {
       const turnBy = jitter(0.45), c = Math.cos(turnBy), s = Math.sin(turnBy);
       [dirX, dirZ] = [dirX * c - dirZ * s, dirX * s + dirZ * c];
@@ -2278,7 +2351,7 @@ export class WorldTiles {
     const v = Math.max(speed, 4);
     const slideM = kind === 5 ? Math.min(55, 3 + v * 1.35)
       : kind === 2 ? Math.min(48, 5 + v * 1.15)
-        : kind === 8 ? (0.6 + Math.random() * 1.8) * (speed > 0 ? Math.min(2.2, 0.7 + v * 0.03) : 1)
+        : kind === 8 ? (0.6 + random() * 1.8) * (speed > 0 ? Math.min(2.2, 0.7 + v * 0.03) : 1)
           : kind === 6 || kind === 7 ? 1.2 + (speed > 0 ? Math.min(3, v * 0.08) : 0)
             : kind !== 0 && speed > 0 ? Math.min(4, 0.4 + v * 0.1) // lamps, statues: shoved off their spot
               : 0;
@@ -2306,9 +2379,14 @@ export class WorldTiles {
     }
     this.fallen.set(hit.key, {
       live, index, kind, started: now, dirX, dirZ, slideM, fallS, restLift, flight, restDX, restDZ, restDY,
-      ...(loose ? { twist: jitter(flying ? 1.6 : 0.7), roll: jitter(0.35), reach: 0.8 + Math.random() * 0.25 } : {}),
+      ...(loose ? { twist: jitter(flying ? 1.6 : 0.7), roll: jitter(0.35), reach: 0.8 + random() * 0.25 } : {}),
       parts, settled: false, unseenSince: 0, relight, restoreSolid,
     });
+    if (report && this.onDamage) {
+      const [x, y] = live.data.corner;
+      const at: LngLat = [lngFromMercator(x + fell[index + 1]), latFromMercator(y - fell[index + 2])];
+      this.onDamage({ kind: 'prop', at, tile: live.key, index, direction: [hit.dirX, hit.dirZ], side: hit.side, speed });
+    }
     if (kind === 0 || kind === 2) return 50;
     if (kind === 5 || kind === 6 || kind === 7 || kind === 8) return 10;
     return 0;
@@ -2420,7 +2498,7 @@ export class WorldTiles {
           if (away < RESTORE_AWAY_M) { f.unseenSince = 0; continue; }
         }
         if (!f.unseenSince) { f.unseenSince = now; continue; }
-        if (now - f.unseenSince < UNSEEN_RESTORE * 1000) continue;
+        if (now - f.unseenSince < UNSEEN_RESTORE * 1000 || now - f.started < this.keepDownMs) continue;
         for (const part of f.parts) this.write(part, part.standing);
         this.fallen.delete(key);
         f.relight?.();
@@ -2487,7 +2565,7 @@ export class WorldTiles {
         if (away < RESTORE_AWAY_M) { g.unseenSince = 0; continue; }
       }
       if (!g.unseenSince) { g.unseenSince = now; continue; }
-      if (now - g.unseenSince < UNSEEN_RESTORE * 1000) continue;
+      if (now - g.unseenSince < UNSEEN_RESTORE * 1000 || now - g.brokenAt < this.keepDownMs) continue;
       for (const part of g.parts) this.write(part, part.standing);
       this.shattered.delete(key);
     }
@@ -2560,9 +2638,12 @@ export class WorldTiles {
     const length = Math.hypot(dx, dy);
     if (length < 0.5) return null;
     const mid: LngLat = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
-    type Cand = { rings: [number, number][][]; crest: number; roof: RoofProfile; peak: number; under: number };
+    type Cand = { rings: [number, number][][]; crest: number; roof: RoofProfile; peak: number; under: number; box: [number, number, number, number] };
     const candidates: Cand[] = [];
-    this.eachFootprint(mid, length / 2 + 30, (rings, height, roof, crest, base) => {
+    // the segment in mercator units, to drop a building whose box it misses before its rings are
+    // turned into lng/lat (a long ray's search circle holds hundreds of them)
+    const fromX = mercatorX(from[0]), fromY = mercatorY(from[1]), toX = mercatorX(to[0]), toY = mercatorY(to[1]);
+    this.eachFootprint(mid, length / 2 + 30, (rings, height, roof, crest, base, live, b) => {
       // a flat outline (a terrace, an underground part, a part with no height) is no wall:
       // its 'roof' lay on the ground and took the aim and the shots over a yard
       if (height < 1.5) return;
@@ -2573,6 +2654,12 @@ export class WorldTiles {
       const peak = feet + height;
       const under = base > 0.3 ? feet + base : -Infinity;
       if (Math.min(fromAlt, toAlt) > peak || Math.max(fromAlt, toAlt) < Math.max(under, feet - 0.5)) return;
+      if (live) {
+        const data = live.data.buildings, bounds = data.footprints.bounds, [cx, cy] = data.corner;
+        const pad = 1 / data.metersScale, i = b * 4;
+        if (!segmentMeetsBox(fromX - cx, cy - fromY, toX - cx, cy - toY,
+          bounds[i] - pad, bounds[i + 1] - pad, bounds[i + 2] + pad, bounds[i + 3] + pad)) return;
+      }
       const footprint = rings();
       // A long shot's search circle contains entire neighbourhoods. Only keep footprints
       // whose perimeter spans the shot's line before sampling along it.
@@ -2583,7 +2670,16 @@ export class WorldTiles {
         const first = side(outer[0]);
         if (first !== 0 && !outer.some(point => first * side(point) <= 0)) return;
       }
-      candidates.push({ rings: footprint, crest: feet, roof, peak, under });
+      const outer = footprint[0];
+      if (!outer?.length) return;
+      const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const [lng, lat] of outer) {
+        if (lng < box[0]) box[0] = lng;
+        if (lat < box[1]) box[1] = lat;
+        if (lng > box[2]) box[2] = lng;
+        if (lat > box[3]) box[3] = lat;
+      }
+      candidates.push({ rings: footprint, crest: feet, roof, peak, under, box });
     });
     if (!candidates.length) return null;
     const steps = Math.ceil((shadowReceiver ? Math.hypot(length, toAlt - fromAlt) : length) / 0.75);
@@ -2595,6 +2691,7 @@ export class WorldTiles {
       for (const c of candidates) {
         // nor below its foot: a ray gone under the ground is not hitting a wall
         if (altitude > c.peak || altitude < c.under || altitude < c.crest - 0.5) continue;
+        if (p[0] < c.box[0] || p[0] > c.box[2] || p[1] < c.box[1] || p[1] > c.box[3]) continue;
         if (!insideLngLat(p, c.rings[0]) || c.rings.slice(1).some((hole) => insideLngLat(p, hole))) continue;
         const roofHere = c.crest + roofClearanceAt(0, 0, roofInMeters(c.roof, p[0], p[1]));
         if (altitude > roofHere) continue;
@@ -2741,3 +2838,17 @@ function roofInMeters(roof: RoofProfile, originLng: number, originLat: number): 
 }
 
 export { tileCorner };
+
+/** Does the segment (ax, az) to (bx, bz) touch the box [x0, x1] x [z0, z1]? (Liang-Barsky) */
+export function segmentMeetsBox(ax: number, az: number, bx: number, bz: number, x0: number, z0: number, x1: number, z1: number) {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dz = bz - az;
+  const clip = (p: number, q: number) => {
+    if (p === 0) return q >= 0;
+    const r = q / p;
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+    else { if (r < t0) return false; if (r < t1) t1 = r; }
+    return true;
+  };
+  return clip(-dx, ax - x0) && clip(dx, x1 - ax) && clip(-dz, az - z0) && clip(dz, z1 - az);
+}

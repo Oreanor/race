@@ -7,7 +7,7 @@ import { HIT_DAMAGE, NET_HZ, TRAFFIC_MAX, type TrafficCar } from '@/net/protocol
 import type { TargetVehicle, VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { advanceTrafficBot, backOff, createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { METERS_PER_DEGREE, metersBetween, VehicleController, type Position } from '../VehicleController.ts';
-import { CityPatrol, cityDamage, isCityRaider, type CityPose, type CityThreat, type CityWorld } from '../traffic/CityPatrol.ts';
+import { CityPatrol, cityDamage, isCityRaider, type CityPose, type CityThreat, type CityWorld, type WebSource } from '../traffic/CityPatrol.ts';
 import { carShootsGuns, emergencySirenKind, hasEmergencySiren, PURSUIT_ESCAPE_M } from '../tuning.ts';
 import { Hunters } from '../ai/Hunters.ts';
 
@@ -70,16 +70,15 @@ export type TrafficHost = {
   myId(): string | null;
   others(): readonly { id: string; position: Position; altitude?: number }[];
   send(cars: TrafficCar[]): void;
-  hit(id: string): void;
+  hit(id: string, damage: number): void;
   city?: CityWorld;
   raidReward?(): void;
-  /** `web`: a spider's web over our car, not a hit: it slows us a while */
-  raidHit?(damage: number, web?: boolean): void;
+  raidHit?(damage: number, web?: WebSource): void;
   altitude?(): number;
   /** Our emergency and chase vehicles, with ids still local to this client. */
   extras(): TrafficCar[];
   /** somebody's bullet hit one of those */
-  hitExtra(id: string): void;
+  hitExtra(id: string, damage: number): void;
   /** a driven car was attacked — leave the route and chase the player */
   provoke(id: string): void;
   /** a car could stand at `at` facing `heading` (no wall, no water) */
@@ -102,7 +101,8 @@ type Parked = { id: string; spot: string; car: Car; controller: VehicleControlle
 
 type DriveConfig = Parameters<typeof advanceTrafficBot>[3];
 type Driven = { bot: TrafficBot; deadAt: number; patrol?: CityPatrol; killer?: string; calmConfig?: DriveConfig; huntConfig?: DriveConfig };
-type Seen = { from: string; car: Car; position: Position; heading: number; goal: Position; goalHeading: number; speed: number; hp: number; at: number; parked: boolean; city?: CityPose; hasThreatenedPlayer?: boolean };
+type Seen = { from: string; car: Car; position: Position; heading: number; goal: Position; goalHeading: number; speed: number; hp: number; at: number; parked: boolean; city?: CityPose;
+  team?: TrafficCar['team']; fighter?: TrafficCar['fighter']; ufo?: TrafficCar['ufo']; shot?: TrafficCar['shot']; hasThreatenedPlayer?: boolean };
 
 /** a driver of traffic not heard from for this long (ms: a tab in the background) leaves it to us */
 const SILENT_LEAD_MS = 1500;
@@ -448,43 +448,49 @@ export class SharedTraffic {
         if (this.claimedRaids.size > 1024) this.claimedRaids.delete(this.claimedRaids.values().next().value!);
         this.host.raidReward?.();
       }
-      const shot = c.city?.shot;
+      const city = c.city;
+      const shot = city?.shot;
       const targetsPlayer = c.hp > 0 && shot?.victim && shot.victim === this.host.myId() && shot.seq !== known?.city?.shot?.seq;
-      if (known && targetsPlayer && metersBetween(shot.point, this.host.vehicle.position) < 12) {
-        this.host.raidHit?.(cityDamage(c.car, shot.kind), shot.kind === 'web');
+      if (known && city && targetsPlayer && metersBetween(shot.point, this.host.vehicle.position) < 12) {
+        if (shot.kind === 'web') {
+          if (Math.abs(shot.altitude - (this.host.altitude?.() ?? shot.altitude)) < 12) {
+            this.host.raidHit?.(0, { id: c.id, position: c.p, altitude: city.altitude });
+          }
+        } else this.host.raidHit?.(cityDamage(c.car, shot.kind));
       }
       if (known) {
         if (targetsPlayer) known.hasThreatenedPlayer = true;
         known.goal = c.p; known.goalHeading = c.h; known.speed = c.s; known.hp = c.hp; known.at = now; known.parked = c.pk === 1; known.city = c.city;
+        known.team = c.team; known.fighter = c.fighter; known.ufo = c.ufo; known.shot = c.shot;
         continue;
       }
       this.seen.set(c.id, { from, car: carOf(c.car), position: c.p, heading: c.h, goal: c.p, goalHeading: c.h, speed: c.s, hp: c.hp, at: now, parked: c.pk === 1, city: c.city,
-        hasThreatenedPlayer: Boolean(targetsPlayer) });
+        team: c.team, fighter: c.fighter, ufo: c.ufo, shot: c.shot, hasThreatenedPlayer: Boolean(targetsPlayer) });
     }
   }
 
   /** Somebody's bullet hit one of the cars we drive, parked, or the police after us. */
-  hitByOther(id: string, shooter?: string) {
+  hitByOther(id: string, shooter?: string, damage = HIT_DAMAGE) {
     const driven = this.driven.find(d => d.bot.id === id);
     if (driven) {
       const layer = this.host.layer();
       const raid = Boolean(driven.patrol) && isCityRaider(driven.bot.car.id);
-      if (layer?.damageTarget(id, HIT_DAMAGE, !raid) && raid && layer.targetHp(id) === 0) driven.killer = shooter;
-      if (shooter) driven.patrol?.attackedBy(shooter, performance.now(), HIT_DAMAGE / Math.max(1, driven.bot.car.maxHp));
+      if (layer?.damageTarget(id, damage, !raid) && raid && layer.targetHp(id) === 0) driven.killer = shooter;
+      if (shooter) driven.patrol?.attackedBy(shooter, performance.now(), damage / Math.max(1, driven.bot.car.maxHp));
       if (!this.hunters.ranOff(id)) this.host.provoke(id);
       return;
     }
     if (this.parked.some((p) => p.id === id)) {
-      this.host.layer()?.damageTarget(id, HIT_DAMAGE);
+      this.host.layer()?.damageTarget(id, damage);
       return;
     }
     const me = this.host.myId();
-    if (me && id.startsWith(me + ':')) this.host.hitExtra(id.slice(me.length + 1));
+    if (me && id.startsWith(me + ':')) this.host.hitExtra(id.slice(me.length + 1), damage);
   }
 
   /** Our bullet hit a target: if somebody else drives it, they keep its health. */
-  ourHit(id: string) {
-    if (this.seen.has(id)) { this.host.hit(id); return; }
+  ourHit(id: string, damage = HIT_DAMAGE) {
+    if (this.seen.has(id)) { this.host.hit(id, damage); return; }
     const driven = this.driven.find(d => d.bot.id === id);
     if (driven?.patrol) driven.patrol.attackedBy('player', performance.now());
     else if (driven) this.hunters.struck(id, 0.06);
@@ -595,7 +601,8 @@ export class SharedTraffic {
         }
         if (action.stomp?.length) layer?.dinoRunOver(action.stomp, now);
         const damage = cityDamage(d.bot.car.id, d.patrol.pose.shot?.kind);
-        if (action.hit?.id === 'player') this.host.raidHit?.(damage, d.patrol.pose.shot?.kind === 'web');
+        if (action.hit?.id === 'player') this.host.raidHit?.(damage, d.patrol.pose.shot?.kind === 'web'
+          ? { id: d.bot.id, position: d.bot.position, altitude: d.patrol.pose.altitude } : undefined);
         else if (action.hit && !action.hit.player && layer?.damageTarget(action.hit.id, damage, false)) {
           const struck = this.driven.find(entry => entry.bot.id === action.hit?.id);
           struck?.patrol?.attackedBy(d.bot.id, now, damage / Math.max(1, struck.bot.car.maxHp));
@@ -649,7 +656,8 @@ export class SharedTraffic {
   private drivenTargets(): TargetVehicle[] {
     return [
       ...this.driven.map(({ bot, patrol }) => ({ id: bot.id, driver: bot.driver, car: bot.car, position: bot.position,
-        heading: bot.heading, speed: bot.controller.speed, city: patrol?.pose })),
+        heading: bot.heading, speed: bot.controller.speed, city: patrol?.pose,
+        hostile: bot.mood === 'hunt' || patrol?.hasThreatenedPlayer })),
       ...this.parked.map((p) => ({ id: p.id, driver: p.car.name, car: p.car, position: p.controller.position, heading: p.controller.heading, parked: true })),
     ];
   }
@@ -675,7 +683,12 @@ export class SharedTraffic {
       if (turn > Math.PI) turn -= Math.PI * 2;
       if (turn < -Math.PI) turn += Math.PI * 2;
       s.heading += turn * k;
-      out.push({ id, driver: s.car.name, car: s.car, position: s.position, heading: s.heading, speed: s.speed, city: s.city, sharedHp: s.hp, parked: s.parked });
+      const altitude = s.fighter?.altitude ?? s.city?.altitude;
+      out.push({ id, driver: s.car.name, car: s.car, position: s.position, heading: s.heading, speed: s.speed,
+        city: s.city, sharedHp: s.hp, parked: s.parked, fighter: s.fighter, sharedShot: s.shot,
+        ufo: s.ufo && { ...s.ufo, position: s.position, lightning: [] },
+        battle: s.team && altitude != null ? { team: s.team, altitude, aim: null } : undefined,
+        hostile: s.team === 'red' || s.hasThreatenedPlayer && metersBetween(s.position, this.host.vehicle.position) <= PURSUIT_ESCAPE_M });
     }
     return out;
   }

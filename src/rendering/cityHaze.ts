@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { SUN_SHADOW, type ShadowUniforms } from '@/world3d/map/sunShadow';
+import { snowCover } from '@/world3d/map/simpleLit';
+import { bindSheenSnow } from './metalSheen.ts';
 
 type HazeUniforms = {
   uCameraPos: { value: THREE.Vector3 };
@@ -20,6 +22,8 @@ let haze: HazeUniforms | null = null;
 /** The city's fog distances, shared with every hazed material. */
 export function bindCityHaze(world: HazeUniforms) {
   haze = world;
+  // what the cars' polish reflects lies under the same snow as the city
+  bindSheenSnow(snowCover);
 }
 
 export function cityHazeUniforms() {
@@ -43,8 +47,7 @@ export function cityHaze<T extends THREE.Material>(material: T): T {
   const world = haze;
   const prior = material.onBeforeCompile;
   const priorSource = prior.toString();
-  material.onBeforeCompile = function (shader, renderer) {
-    prior.call(this, shader, renderer);
+  const patch = (shader: THREE.WebGLProgramParametersWithUniforms) => {
     if (shader.vertexShader.includes('vHazeWorld')) return;
     shader.uniforms.uCameraPos = world.uCameraPos;
     shader.uniforms.uFogColor = world.uFogColor;
@@ -66,16 +69,28 @@ export function cityHaze<T extends THREE.Material>(material: T): T {
       .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;')
       .replace('#include <common>', shadowed ? `#include <common>
 uniform vec3 uSun;
+// how much of the sun reaches this point (1 in the open), for the patches that come after (metalSheen)
+float citySunSeen = 1.0;
 ${SUN_SHADOW}` : '#include <common>')
       .replace('#include <lights_fragment_end>', shadowed ? `#include <lights_fragment_end>
         {
           float sunVis = sunShadow(vHazeWorld, normalize(inverseTransformDirection(normal, viewMatrix)));
           reflectedLight.directDiffuse *= sunVis;
           reflectedLight.directSpecular *= sunVis;
+          citySunSeen = sunVis;
         }` : '#include <lights_fragment_end>')
       .replace('#include <tonemapping_fragment>', `float hazeAmt = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
         gl_FragColor.rgb = mix(gl_FragColor.rgb, pow(uFogColor, vec3(2.2)), hazeAmt);
         #include <tonemapping_fragment>`);
+  };
+  material.onBeforeCompile = function (shader, renderer) {
+    // A sheen put on before the haze (the built wheels, the layer's own parts) takes the eye and
+    // the sun's shade from it when the haze goes first: without it the sheen inverted a 4×4
+    // matrix on every vertex.
+    const sheenFirst = Boolean(this.userData.metalSheen);
+    if (!sheenFirst) prior.call(this, shader, renderer);
+    patch(shader);
+    if (sheenFirst) prior.call(this, shader, renderer);
   };
   const shadowKey = world.uShadowMap ? '|sun-shadow' : '';
   material.customProgramCacheKey = () => priorSource + '|haze-linear' + shadowKey;

@@ -33,6 +33,7 @@ export default function DealershipDialog({ offer, onBuy, onLeave }: {
 
   return (
     <Dialog
+      wide
       title={<>🚗 {t('dealer.title')}</>}
       actions={<>
         <button type="button" className="ui-btn" disabled={current || !affordable} onClick={() => onBuy(car.id)}

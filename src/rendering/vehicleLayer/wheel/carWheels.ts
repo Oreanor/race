@@ -5,12 +5,12 @@
 import * as THREE from 'three';
 import { asset } from '../../../config/basePath.ts';
 import { BODY, cutAll, fitCutters, type Ring } from '../../../app/wheels/core/autoCut.ts';
-import { buildBody } from '../../../app/wheels/core/body.ts';
+import { buildBody, indexedBody } from '../../../app/wheels/core/body.ts';
 import { axleCount, guessCutters } from '../../../app/wheels/core/seeds.ts';
 import { eachOfRuns, frameOf, ringFromFile, type WheelsFile } from '../../../app/wheels/core/wheelsFile.ts';
 import { stylePresets } from '../../../app/wheels/stylePresets.ts';
 import { readModel } from './carSoup.ts';
-import { wheelGeometry, wheelMaterials } from './wheelModel.ts';
+import { wheelFinishKey, wheelGeometry, wheelMaterials } from './wheelModel.ts';
 import { defaultWheelStyle, type WheelStyle } from './wheelStyle.ts';
 
 /** on a wheel's turning part: which side of the car, which axle, its radius in metres */
@@ -61,11 +61,15 @@ export async function fitWheels(scene: THREE.Object3D, name: string) {
     kept = file.mirror === 'left' ? 1 : file.mirror === 'right' ? -1 : 0;
     plane = file.plane * frame.length + frame.origin[2];
   }
-  const built = buildBody(soup, t => assign[t] === BODY, kept ? { plane, side: kept } : null);
+  // reflected, a body is new corners along the plane: as before, three a triangle. As it is, it
+  // keeps the model's shared corners.
+  const keep = (t: number) => assign[t] === BODY;
+  const built = kept ? buildBody(soup, keep, { plane, side: kept }) : indexedBody(soup, keep);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(built.position, 3));
   geometry.setAttribute('normal', new THREE.BufferAttribute(built.normal, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(built.uv, 2));
+  if (!kept) geometry.setIndex(new THREE.BufferAttribute((built as ReturnType<typeof indexedBody>).index, 1));
   for (const group of built.groups) geometry.addGroup(group.start, group.count, group.group);
 
   scene.traverse((node) => { if (node instanceof THREE.Mesh) node.geometry.dispose(); });
@@ -109,11 +113,21 @@ export function scaleWheels(root: THREE.Object3D, scale: number) {
   });
 }
 
-/** A copied car's wheels get materials of their own, as its body does (a copy made by `clone` shares them). */
-export function ownWheelMaterials(mesh: THREE.Mesh) {
+/**
+ * A copied car's wheels get materials of their own, as its body does (a copy made by `clone`
+ * shares them). `cache` is the copy's: its wheels share one set (they are tinted, faded and
+ * charred together), where every wheel made its own five.
+ */
+export function ownWheelMaterials(mesh: THREE.Mesh, cache?: Map<string, THREE.Material[]>) {
   const style = mesh.userData.wheelStyle as WheelStyle | undefined;
   if (!style) return false;
-  mesh.material = wheelMaterials(style);
+  const key = wheelFinishKey(style);
+  let set = cache?.get(key);
+  if (!set) {
+    set = wheelMaterials(style);
+    cache?.set(key, set);
+  }
+  mesh.material = set;
   return true;
 }
 
@@ -128,6 +142,11 @@ type Rolling = {
 };
 const rolling = new WeakMap<THREE.Object3D, Rolling>();
 const MAX_STEER = 0.6;
+
+/** Look for the wheels in `holder` again on the next rollWheels (a model came into it). */
+export function forgetWheels(holder: THREE.Object3D) {
+  rolling.delete(holder);
+}
 
 /**
  * Turn the wheels of the car model inside `holder` for a frame: they roll as far as the car

@@ -29,7 +29,7 @@ const { buildRoadSurface, surfaceHeight } = await import('../src/world3d/tiles/r
 const { createCloseTreeModels, createFarFloraModels, createFloraModels } = await import('../src/world3d/map/floraModels.ts');
 const { VegetationRenderer } = await import('../src/world3d/map/vegetation.ts');
 const { FLORA_MODELS } = await import('../src/world3d/tiles/flora.ts');
-const { mercatorX, mercatorY, lngFromMercator, latFromMercator, tileSpan } = await import('../src/world3d/mercator.ts');
+const { mercatorX, mercatorY, lngFromMercator, latFromMercator, tileAt, tileCorner, tileSpan } = await import('../src/world3d/mercator.ts');
 const { ThreeMap } = await import('../src/world3d/map/ThreeMap.ts');
 const { FlightResolution } = await import('../src/world3d/perf/FlightResolution.ts');
 const { tilesAround, STARTUP_TILE_RADIUS } = await import('../src/world3d/tiles/tilePlan.ts');
@@ -48,6 +48,7 @@ const { FuelTank } = await import('../src/game/Fuel.ts');
 const { GameAudio } = await import('../src/audio/GameAudio.ts');
 const { Nitro } = await import('../src/game/Nitro.ts');
 const { CameraRig } = await import('../src/game/CameraRig.ts');
+const { cameraConfig, zoomForDistance } = await import('../src/config/camera.config.ts');
 const { Dealership } = await import('../src/game/economy/Dealership.ts');
 const { Ground } = await import('../src/game/Ground.ts');
 const { BuildingCollisions } = await import('../src/game/BuildingCollisions.ts');
@@ -58,7 +59,7 @@ const { advanceLightning, InvasionFlight, UFO_BEAM_RADIUS, UFO_HP, UFO_RADIUS, i
 const { BATMOBILE_ID, MECH_JET_SWING } = await import('../src/game/tuning.ts');
 const { buildUfo, buildUfoShadow } = await import('../src/rendering/mech/Ufo.ts');
 const { Rockets } = await import('../src/rendering/mech/Rockets.ts');
-const { Fighter, FIGHTER_CEILING, FIGHTER_ID, FIGHTER_ROLL_AXIS, TAKEOFF_SPEED, fighterCameraPitch } = await import('../src/game/Fighter.ts');
+const { Fighter, FIGHTER_CEILING, FIGHTER_ID, FIGHTER_ROLL_AXIS, FIGHTER_WIDTH_SCALE, TAKEOFF_SPEED, fighterCameraPitch } = await import('../src/game/Fighter.ts');
 const { LIZARD_BODY_LENGTH, LIZARD_ID, LIZARD_SCALE, LIZARD_SPEED, Spider, SPIDER_ID } = await import('../src/game/Spider.ts');
 const { Saucer, SAUCER_CEILING, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_MOTION, saucerHullClearance, saucerSpawnAltitude } = await import('../src/game/Saucer.ts');
 const { cars, dealershipCars, ownedVehicles, vehicleName } = await import('../src/config/vehicle.config.ts');
@@ -66,11 +67,12 @@ const { getLang, setLang } = await import('../src/i18n/index.ts');
 const { UnitNames } = await import('../src/game/events/unitNames.ts');
 const { mountTimeMachineJets, updateTimeMachineJets } = await import('../src/rendering/vehicleLayer/timeMachineJets.ts');
 const { Hauler, canCable } = await import('../src/game/Hauler.ts');
-const { Battle, battlePlan, BATTLE_UNITS } = await import('../src/game/events/Battle.ts');
+const { Battle, battlePlan, battleRandom, BATTLE_UNITS } = await import('../src/game/events/Battle.ts');
 const { buildSpider, SpiderRig } = await import('../src/rendering/vehicleLayer/spiderModel.ts');
 const { buildLizard } = await import('../src/rendering/vehicleLayer/lizardModel.ts');
 const { LizardShadow } = await import('../src/rendering/vehicleLayer/lizardShadow.ts');
 const { buildFighter, placeFighterRollPivot, updateFighterJets } = await import('../src/rendering/vehicleLayer/fighterModel.ts');
+const { FIGHTER_ROCKET_TAIL } = await import('../src/rendering/vehicleLayer/fighterRocketModel.ts');
 const { eastNorth, metersBetween } = await import('../src/game/meters.ts');
 const { placeIndicator } = await import('../src/game/hud/indicators.ts');
 const { createFireCallState, startFireCall, updateFireCall } = await import('../src/game/missions/fireCall.ts');
@@ -177,7 +179,8 @@ test('the city dragon takes wing now and then, and lands near a player who is cl
   assert.ok(landedNear < 300, `with the player 500 m off it comes down near them (${landedNear.toFixed(0)} m)`);
 });
 
-test('in a fight with a swarm our side comes too: three on the ground and a pair of jets, at the nearest of them', () => {
+test('swarm and future fights receive the ground and air support assigned to each side', (t) => {
+  t.mock.method(Math, 'random', battleRandom(42));
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   // a street grid round the player, a couple of hundred metres apart, two kilometres across
   const lines = [];
@@ -197,12 +200,32 @@ test('in a fight with a swarm our side comes too: three on the ground and a pair
     const { actions } = raid.step(0.1, now, network, world, player, [], alive);
     hits += actions.filter(action => action.hit && !action.hit.player && raid.units.some(unit => unit.bot.id === action.hit.id)).length;
   }
-  assert.equal(raid.army.length, 3);
-  assert.equal(raid.jets.length, 2);
+  assert.equal(raid.army.filter(({ bot }) => bot.car.id === MECH_ID).length, 3);
+  assert.equal(raid.army.filter(({ bot }) => bot.car.id === BATTLE_TANK_ID).length, 3);
+  assert.equal(raid.jets.length, 3);
   assert.ok(hits > 0, 'they hit the swarm');
+
+  const future = new RaiderInvasion('future', origin, 0, 0, network, world, 42);
+  const dead = new Set();
+  const advance = (frames) => {
+    for (let i = 0; i < frames; i++) {
+      now += 100;
+      future.step(0.1, now, network, world, player, [], id => !dead.has(id));
+    }
+  };
+  advance(400);
+  const targets = new Missions({}).raiderTargets(future);
+  const side = team => targets.filter(unit => unit.battle.team === team).map(unit => unit.car.id);
+  assert.deepEqual(side('red').sort(), [MECH_ID, MECH_ID, MECH_ID, MECH_ID, TANK_ID, TANK_ID, TANK_ID].sort());
+  assert.deepEqual(side('blue').sort(), [...Array(6).fill(BATTLE_TANK_ID), ...Array(3).fill(FIGHTER_ID)].sort());
+
+  dead.add(future.army[0].bot.id);
+  advance(250);
+  assert.deepEqual(future.army.map(({ bot }) => bot.car.id), Array(6).fill(BATTLE_TANK_ID));
 });
 
-test('the army comes to fight the dragon once it lands and keeps its numbers up', () => {
+test('the army comes to fight the dragon once it lands and keeps its numbers up', (t) => {
+  t.mock.method(Math, 'random', battleRandom(42));
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   // a street grid round the player, a couple of hundred metres apart, two kilometres across
   const lines = [];
@@ -220,9 +243,11 @@ test('the army comes to fight the dragon once it lands and keeps its numbers up'
   const player = { id: 'player', position: origin, altitude: 2, player: true };
   let now = performance.now();
   let jetDamage = 0, jetShots = 0;
+  const arrivals = new Map();
   const run = seconds => { for (let i = 0; i < seconds * 10; i++) {
     now += 100;
     const { actions, shots } = raid.step(0.1, now, network, world, player, [], alive);
+    for (const { bot } of raid.army) if (!arrivals.has(bot.id)) arrivals.set(bot.id, metersBetween(bot.position, dragon.position));
     jetShots += shots.length;
     for (const shot of shots) if (shot.hit) jetDamage += actions.find(a => a.hit?.id === dragon.id)?.damage ?? 0;
   } };
@@ -233,7 +258,8 @@ test('the army comes to fight the dragon once it lands and keeps its numbers up'
   assert.equal(raid.army.length, 4);
   assert.deepEqual(new Set(raid.army.map(({ bot }) => bot.car.id)), new Set([MECH_ID, BATTLE_TANK_ID]));
   // they turn up some way off, not on top of it
-  for (const { bot } of raid.army) assert.ok(metersBetween(bot.position, dragon.position) > 150);
+  assert.equal(arrivals.size, 4);
+  for (const distance of arrivals.values()) assert.ok(distance > 120 && distance < 515);
   // …and four jets overhead, making runs at it: they chip at it, no more
   assert.equal(raid.jets.length, 4);
   jetDamage = jetShots = 0;
@@ -293,13 +319,13 @@ test('the story swarms come mixed and scattered, its bosses alone, and the T-rex
   assert.deepEqual(STORY.map((_, won) => storyWave(won)), [0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 2, 0]);
   assert.deepEqual([12, 13, 14, 15, 16].map(storyWave), [0, 1, 2, 0, 0]);
   for (const [variant, wave, roster] of [
-    ['swarm1', 0, { [SPIDER_ID]: 4, [LIZARD_ID]: 4 }], ['swarm1', 1, { [SPIDER_ID]: 6, [LIZARD_ID]: 6 }],
-    ['swarm1', 2, { [SPIDER_ID]: 9, [LIZARD_ID]: 9 }],
-    ['swarm2', 0, { [SPIDER_ID]: 3, [LIZARD_ID]: 3, [WORM_ID]: 1 }], ['swarm2', 1, { [SPIDER_ID]: 5, [LIZARD_ID]: 5, [WORM_ID]: 1 }],
-    ['swarm2', 2, { [SPIDER_ID]: 7, [LIZARD_ID]: 7, [WORM_ID]: 2 }],
-    ['swarm3', 0, { [SPIDER_ID]: 3, [LIZARD_ID]: 3, [WORM_ID]: 1, [DINO_ID]: 1 }],
-    ['swarm3', 1, { [SPIDER_ID]: 5, [LIZARD_ID]: 5, [WORM_ID]: 1, [DINO_ID]: 1 }],
-    ['swarm3', 2, { [SPIDER_ID]: 7, [LIZARD_ID]: 7, [WORM_ID]: 2, [DINO_ID]: 2 }],
+    ['swarm1', 0, { [SPIDER_ID]: 3, [LIZARD_ID]: 3 }], ['swarm1', 1, { [SPIDER_ID]: 5, [LIZARD_ID]: 4 }],
+    ['swarm1', 2, { [SPIDER_ID]: 6, [LIZARD_ID]: 6 }],
+    ['swarm2', 0, { [SPIDER_ID]: 3, [LIZARD_ID]: 2, [WORM_ID]: 1 }], ['swarm2', 1, { [SPIDER_ID]: 5, [LIZARD_ID]: 3, [WORM_ID]: 1 }],
+    ['swarm2', 2, { [SPIDER_ID]: 6, [LIZARD_ID]: 4, [WORM_ID]: 2 }],
+    ['swarm3', 0, { [SPIDER_ID]: 2, [LIZARD_ID]: 2, [WORM_ID]: 1, [DINO_ID]: 1 }],
+    ['swarm3', 1, { [SPIDER_ID]: 3, [LIZARD_ID]: 3, [WORM_ID]: 2, [DINO_ID]: 1 }],
+    ['swarm3', 2, { [SPIDER_ID]: 4, [LIZARD_ID]: 4, [WORM_ID]: 2, [DINO_ID]: 2 }],
     ['worm', 0, { [WORM_ID]: 1 }], ['dino', 0, { [DINO_ID]: 1 }]]) {
     const raid = new RaiderInvasion(variant, origin, 0, 0, network, world, 42, undefined, wave);
     assert.deepEqual(tally(raid), roster);
@@ -342,7 +368,7 @@ test('the visitors from the future give their mech and tank, the tank column its
   mission.completeActiveMission = () => {};
   mission.showEventBeacons = () => {};
   const name = id => cars.find(car => car.id === id).name;
-  for (const [variant, ids, count] of [['future', [MECH_ID, TANK_ID], 3], ['tanks', [BATTLE_TANK_ID], 5]]) {
+  for (const [variant, ids, count] of [['future', [MECH_ID, TANK_ID], 7], ['tanks', [BATTLE_TANK_ID], 5]]) {
     const raid = new RaiderInvasion(variant, origin, 0, 0, network, world, 42);
     assert.equal(raid.units.length, count);
     mission.raiderInvasion = raid;
@@ -1033,6 +1059,7 @@ test('tank support follows a low crushed car and keeps the tank grounded on the 
   assert.ok(game.altitude < 0.1);
 });
 const { WindowFires } = await import('../src/rendering/WindowFires.ts');
+const { BurningHouse } = await import('../src/rendering/BurningHouse.ts');
 const { aimedHose, hosePoint, manualHose } = await import('../src/rendering/effects/hoseTrajectory.ts');
 const { WorldParticles } = await import('../src/rendering/effects/WorldParticles.ts');
 
@@ -1151,15 +1178,24 @@ test('aimed water follows the downward path in the particle renderer', () => {
   const fx = new WorldParticles(scene);
   fx.altitude = 40;
   const path = aimedHose({ e: 0, n: 0, u: 3 }, { e: 0, n: 12, u: -7 });
-  const flightMs = fx.hose([0, 0], path, path.duration, 1000);
+  const flightMs = fx.hose([0, 0], path, path.duration, 1000, 'nozzle');
   fx.update(1000 + flightMs * 0.9, 1 / 60, [0, 0], 0, new THREE.Vector3());
-  const water = scene.children[0].geometry;
-  const positions = water.getAttribute('iPos');
-  assert.ok(water.instanceCount > 0);
-  for (let i = 0; i < water.instanceCount; i++) {
-    assert.ok(positions.getY(i) < -5, 'water passes below the mech altitude');
-    assert.ok(positions.getZ(i) < 12.07, 'water stops at the target');
+  // the hose's water is one ribbon (the third mesh), not beads
+  const water = scene.children[2].geometry;
+  const positions = water.getAttribute('position');
+  const count = water.drawRange.count;
+  assert.ok(count > 0);
+  let lowest = Infinity;
+  for (let i = 0; i < count; i++) {
+    const v = water.index.getX(i);
+    lowest = Math.min(lowest, positions.getY(v));
+    assert.ok(positions.getY(v) > -7.6, 'water does not sink past the target');
+    assert.ok(positions.getZ(v) < 12.5, 'water stops at the target');
   }
+  assert.ok(lowest < -5, 'water passes below the mech altitude');
+  // it lands and is gone: nothing of it is drawn once its last drop is down
+  fx.update(1000 + flightMs + 200, 1 / 60, [0, 0], 0, new THREE.Vector3());
+  assert.equal(scene.children[2].visible, false);
   fx.dispose();
 });
 
@@ -1260,6 +1296,50 @@ test('mech jets reuse both stock arms and water puts out a window lit by flame',
   assert.equal(fires.burning, 0);
   assert.ok(fires.hit(pane.at, pane.altitude, 500, true));
   assert.equal(fires.burning, 1);
+});
+
+test('a burning window tells the facade when it caught and how big its glass is, and keeps its soot when lit again', () => {
+  const fires = new WindowFires();
+  const pane = { at: [0, 0], altitude: 4, oe: 1, on: 0, hw: 0.6, hh: 0.8 };
+  fires.ignite([pane], pane.at, pane.altitude, 1000, true);
+  let [marker] = fires.markers();
+  assert.deepEqual([marker.lit, marker.litAt, marker.sootAt, marker.hw, marker.hh, marker.oe], [true, 1000, 1000, 0.6, 0.8, 1]);
+  assert.ok(marker.endAt > 1000 + 40_000, 'it burns out by itself, later');
+  // put out after ten seconds: a charred opening with ten seconds of soot
+  fires.douseAt(pane.at, 0, { e: 0.5, n: 0, u: 4 }, 11_000);
+  [marker] = fires.markers();
+  assert.deepEqual([marker.lit, marker.endAt - marker.sootAt], [false, 10_000]);
+  // lit again: the flames start over, the soot goes on from what was there
+  fires.hit(pane.at, pane.altitude, 50_000, true);
+  [marker] = fires.markers();
+  assert.deepEqual([marker.lit, marker.litAt, marker.sootAt], [true, 50_000, 40_000]);
+  // nothing to send while it only burns; a change once it has burnt out
+  assert.equal(fires.update(51_000), false);
+  assert.equal(fires.update(marker.endAt + 1), true);
+  assert.equal(fires.markers()[0].lit, false);
+
+  const house = new BurningHouse();
+  house.ignite([pane, { ...pane, at: [0.0001, 0] }], 2, 5000);
+  assert.ok(house.fireMarkers().every(m => m.lit && m.litAt >= 5000 && m.litAt < 8000 && m.endAt === undefined && m.hw === 0.6));
+  assert.equal(house.douseAt(pane.at, 0, { e: 0.5, n: 0, u: 4 }, 9000)?.fresh, true);
+  const out = house.fireMarkers().find(m => !m.lit);
+  assert.equal(out.endAt, 9000);
+});
+
+test('a remote window fire uses local panes and can be put out by another player', () => {
+  const first = new WindowFires(), second = new WindowFires();
+  const event = [];
+  first.onChange = change => event.push(change);
+  second.onChange = change => event.push(change);
+  const pane = { at: [0, 0], altitude: 4, oe: 1, on: 0, hw: 0.6, hh: 0.8 };
+  const wider = { ...pane, at: [0, 0.000002], hw: 1.2 };
+  first.ignite([pane], pane.at, pane.altitude, 1000, true, 'house', true);
+  assert.ok(second.applyRemote({ ...event[0], age: 100 }, [wider], 1100));
+  assert.deepEqual([second.markers()[0].hw, second.markers()[0].endAt], [1.2, 91_000]);
+  assert.equal(event.length, 1, 'applying network state does not send it again');
+  assert.ok(second.douseAt(wider.at, 0, { e: 0.5, n: 0, u: 4 }, 1500)?.fresh);
+  assert.ok(first.applyRemote(event[1], [], 1500));
+  assert.equal(first.burning, 0);
 });
 
 test('an arena mech boosts toward a distant player, then moves across their line of fire', () => {
@@ -1461,10 +1541,8 @@ test('a fire engine keeps spraying water and only extinguishes the window once t
     assert.equal(layer.sprayFire(here, burning, now), false);
     now += 80;
     render();
-    assert.ok(layer.scene.children.some(mesh => {
-      const meta = mesh.geometry?.getAttribute('iMeta');
-      return meta && Array.from({ length: mesh.geometry.instanceCount }, (_, index) => meta.getY(index)).includes(3);
-    }), 'a blocked shot still has a visible water stream');
+    assert.ok(layer.scene.children.some(mesh => mesh.visible && mesh.geometry?.getAttribute('aRibbon') && mesh.geometry.drawRange.count > 0),
+      'a blocked shot still has a visible water stream');
     now += 2000;
     render();
     assert.equal(layer.playerFireIncidents().length, 1);
@@ -1514,6 +1592,41 @@ test('the worm loses its ground shadow while burrowed and regains it on the surf
     setWorm(false, 2);
     render();
     assert.equal(shadow.visible, true);
+  } finally {
+    layer?.onRemove();
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('an enemy worm crater is placed on the ground in its first frame', () => {
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
+  }) }) };
+  let layer;
+  try {
+    const here = [0, 0], position = offsetPosition(here, 0, 120);
+    const car = cars.find(car => car.id === MECH_ID), worm = cars.find(car => car.id === WORM_ID);
+    layer = vehicleLayer(car, new VehicleController(here, 0), () => 50, () => 0, () => 0, () => {});
+    layer.fuse();
+    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'dirt', wetAt: () => false, triggerRepaint() {}, shadowSun: () => null,
+      world: { raycastBuildings: () => null } });
+    const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
+    const setWorm = (under, seq) => layer.setExtraTargets([{ id: 'enemy-worm', position, heading: 0, car: worm, driver: 'Worm',
+      city: { altitude: 0, pitch: 0, worm: { under, seq, peek: 0, peekSeq: 0 } } }]);
+    setWorm(false, 0);
+    render();
+    const beforeBurrow = new Set(layer.scene.children);
+
+    setWorm(true, 1);
+    render();
+
+    const crater = layer.scene.children.find(object => !beforeBurrow.has(object) && object.isGroup
+      && object.children.some(part => part.geometry?.type === 'CircleGeometry'));
+    assert.ok(crater?.visible);
+    assert.ok(crater.position.distanceTo(new THREE.Vector3(0, -50, 120)) < 0.1);
   } finally {
     layer?.onRemove();
     if (savedDocument === undefined) delete globalThis.document;
@@ -1838,6 +1951,26 @@ test('engine starts fly-in on the visible frame and resumes after pause without 
   }
 });
 
+test('the default chase camera is twice as close for cars and fighters and can frame a Bell without pitching', () => {
+  const here = [0, 40];
+  const engine = Object.assign(Object.create(GameEngine.prototype), {
+    distance: cameraConfig.distance, pitch: cameraConfig.pitch, bearing: 63,
+    fighterView: 1, fighterSteadyView: 1, modelPitch: Math.PI / 2,
+  });
+  engine.car = { id: '01' };
+  assert.equal(engine.chaseViewAt(here, 0).zoom, zoomForDistance(engine.distance, here[1]) + 1);
+  engine.car = { id: FIGHTER_ID };
+  const apex = engine.chaseViewAt(here, 190);
+  assert.equal(apex.zoom, zoomForDistance(60, here[1]) + 1);
+  engine.modelPitch = -Math.PI / 2;
+  const dive = engine.chaseViewAt(here, 160);
+  assert.equal(dive.pitch, apex.pitch);
+  assert.equal(dive.bearing, apex.bearing);
+  assert.equal(dive.elevation, 160);
+  engine.car = { id: MECH_ID };
+  assert.equal(engine.chaseViewAt(here, 0).zoom, zoomForDistance(engine.distance, here[1]));
+});
+
 test('mouse edge look keeps the eye above the ground and can aim at an aircraft overhead', () => {
   const here = [-8.8, 40.15], altitude = 25;
   const camera = new MapCamera();
@@ -2098,30 +2231,57 @@ test('close tree crowns are many small leaf sprays, in the existing instance bat
   assert.ok(sprays(normal) >= 20 && sprays(normal) <= 32, `${sprays(normal)} sprays down the street`);
   assert.ok(sprays(close) >= 150 && sprays(close) <= 230, `${sprays(close)} sprays by the car`);
   assert.ok(Number.isInteger(sprays(normal)) && Number.isInteger(sprays(close)));
-  // the far stand-in is one bare lump on a post
-  assert.equal(leafTriangles(far), 20);
+  // the far stand-in is the same five masses, bare, where the near shape has them
+  assert.equal(leafTriangles(far), 5 * 20);
+  const leafBox = geometry => {
+    const box = new THREE.Box3(), p = new THREE.Vector3(), position = geometry.getAttribute('position'), part = geometry.getAttribute('aPart');
+    for (let i = 0; i < position.count; i++) if (part.getX(i) > 0.5) box.expandByPoint(p.fromBufferAttribute(position, i));
+    return box;
+  };
+  const [nearCrown, farCrown] = [leafBox(normal), leafBox(far)];
+  for (const key of ['min', 'max']) for (const axis of ['x', 'y', 'z']) {
+    assert.ok(Math.abs(nearCrown[key][axis] - farCrown[key][axis]) < 0.5, `far crown ${key}.${axis}: ${farCrown[key][axis]} against ${nearCrown[key][axis]}`);
+  }
+  for (let i = 0; i < FLORA_MODELS.length; i++) {
+    const tris = floraFar[i].getAttribute('position').count / 3, near = flora[i].getAttribute('position').count / 3;
+    assert.ok(tris <= near * 0.6, `${FLORA_MODELS[i]}: far ${tris} triangles against ${near}`);
+  }
   // a knee-high bush is planted by the hundred: it must not cost what a tree does
   const dry = flora[FLORA_MODELS.indexOf('bush_dry')];
   assert.ok(dry.getAttribute('position').count / 3 <= 100, `a dry bush is ${dry.getAttribute('position').count / 3} triangles`);
   assert.ok(floraClose.every((model, i) => Boolean(model) === FLORA_MODELS[i].startsWith('tree_')));
-  const renderer = Object.assign(Object.create(VegetationRenderer.prototype), { flora, floraClose, floraFar });
+  const floraDistant = createFarFloraModels(flora, false);
+  assert.equal(leafTriangles(floraDistant[index]), 20, 'past a kilometre, one bare lump on a post');
+  const renderer = Object.assign(Object.create(VegetationRenderer.prototype), { flora, floraClose, floraFar, floraDistant });
   const mesh = new THREE.InstancedMesh(normal.clone(), new THREE.MeshBasicMaterial(), 12);
   mesh.userData.floraIndex = index;
   const placements = mesh.instanceMatrix;
-  renderer.floraDetail(mesh, 105);
-  assert.equal(mesh.geometry.getAttribute('position'), close.getAttribute('position'));
-  renderer.floraDetail(mesh, 120);
-  assert.equal(mesh.geometry.getAttribute('position'), close.getAttribute('position'));
-  renderer.floraDetail(mesh, 135);
-  assert.equal(mesh.geometry.getAttribute('position'), normal.getAttribute('position'));
-  renderer.floraDetail(mesh, 500);
-  assert.equal(mesh.geometry.getAttribute('position'), far.getAttribute('position'));
+  const shape = () => mesh.geometry.getAttribute('position');
+  renderer.floraDetail(mesh, 105, 0, 1);
+  assert.equal(shape(), close.getAttribute('position'));
+  renderer.floraDetail(mesh, 120, 0, 1);
+  assert.equal(shape(), close.getAttribute('position'));
+  renderer.floraDetail(mesh, 135, 0, 1);
+  assert.equal(shape(), normal.getAttribute('position'));
+  renderer.floraDetail(mesh, 700, 0, 1);
+  assert.equal(shape(), far.getAttribute('position'));
+  // from a plane 300 m up, flying: the wood under it and 500 m all round is full trees, never the close ones
+  for (const ground of [0, 250, 500]) {
+    renderer.floraDetail(mesh, ground, 300, 1.75);
+    assert.equal(shape(), normal.getAttribute('position'), `${ground} m ahead`);
+  }
+  renderer.floraDetail(mesh, 700, 300, 1.75);
+  assert.equal(shape(), far.getAttribute('position'));
+  renderer.floraDetail(mesh, 1200, 300, 1.75);
+  assert.equal(shape(), floraDistant[index].getAttribute('position'));
+  renderer.floraDetail(mesh, 700, 300, 1.75);
+  assert.equal(shape(), far.getAttribute('position'));
   assert.equal(mesh.instanceMatrix, placements);
   assert.equal(mesh.count, 12);
   mesh.dispose();
   mesh.geometry.dispose();
   mesh.material.dispose();
-  for (const geometry of [...flora, ...floraClose, ...floraFar]) geometry?.dispose();
+  for (const geometry of [...flora, ...floraClose, ...floraFar, ...floraDistant]) geometry?.dispose();
 });
 
 test('the menu puts the current car pin on visible map beside the centre card', () => {
@@ -2674,6 +2834,43 @@ test('paused map population follows the inspected area, keeps starts apart and p
   assert.deepEqual(engine.missions.map(m => m.id), movedIds);
 });
 
+test('online players share fixed mission slots and lose a marker after somebody claims it', () => {
+  const here = [-8.42, 40.2];
+  const tile = tileAt(...here, 14);
+  const [x, y] = tileCorner(tile), span = tileSpan(tile.z);
+  const bounds = { west: lngFromMercator(x), east: lngFromMercator(x + span),
+    south: latFromMercator(y - span), north: latFromMercator(y) };
+  const features = missionAreas(bounds).map(({ at }) => ({
+    properties: { class: 'minor' }, geometry: {
+      type: 'LineString', coordinates: [offsetPosition(at, -30, 0), offsetPosition(at, 30, 0)],
+    },
+  }));
+  const makeBoard = (id, fighter, focus) => {
+    const game = { players: { id: () => id }, mode: 'roam', driving: true, vehicle: { position: focus },
+      transfer: new PreparedTransfer(), carShoots: () => true, isMech: () => false, isFighter: () => fighter,
+      storyOpen: () => false, futureOpen: () => false, mapInspecting: () => true,
+      map: { visibleGroundBounds: () => bounds, world: {
+        tileKeys: () => [`${tile.z}/${tile.x}/${tile.y}`], featuresOf: () => features,
+      } } };
+    const board = new Missions(game);
+    Object.assign(board, { onMission: () => false, syncMissionVisuals() {} });
+    board.refillMissions();
+    return board;
+  };
+  const road = makeBoard('p1', false, here);
+  const air = makeBoard('p2', true, offsetPosition(here, 150, 100));
+  const groundArenas = road.missions.filter(mission => mission.kind === 'arena');
+  assert.ok(groundArenas.length);
+  assert.deepEqual(air.missions.filter(mission => mission.kind === 'arena'), groundArenas);
+  assert.ok(road.missions.some(mission => mission.kind === 'race'));
+  assert.ok(!air.missions.some(mission => mission.kind === 'race'));
+  const claimed = groundArenas[0].id;
+  air.receiveClaims([claimed]);
+  assert.ok(!air.missions.some(mission => mission.id === claimed));
+  air.refillMissions();
+  assert.ok(!air.missions.some(mission => mission.id === claimed));
+});
+
 test('switching mission types keeps shared starts when their population cap drops', () => {
   const here = [-8.8, 40.15];
   const sw = offsetPosition(here, -2000, -1600), ne = offsetPosition(here, 2000, 1600);
@@ -3195,9 +3392,11 @@ test('fireballs sweep their visible radius against a mech shoulder before a wall
 
 test('fighter hit volumes cover the wings and the rolled airframe with clear space below', () => {
   const down = { e: 0, n: 0, u: -1 }, forward = { e: 0, n: 1, u: 0 };
-  assert.ok(walkerHitRay(FIGHTER_ID, { e: 5.29, n: -2.13, u: 10 }, down, 0, 0, 0, 15) != null);
-  assert.equal(walkerHitRay(FIGHTER_ID, { e: 5.29, n: -12, u: 0 }, forward, 0, 0, 0, 20), null);
-  assert.ok(walkerHitRay(FIGHTER_ID, { e: 0, n: -12, u: 6.65 }, forward, 0, 0, 0, 20, 0, Math.PI / 2) != null);
+  const wingEdge = 5.25 * FIGHTER_WIDTH_SCALE;
+  assert.ok(walkerHitRay(FIGHTER_ID, { e: wingEdge, n: -2.13, u: 10 }, down, 0, 0, 0, 15) != null);
+  assert.equal(walkerHitRay(FIGHTER_ID, { e: 5.29, n: -2.13, u: 10 }, down, 0, 0, 0, 15), null);
+  assert.equal(walkerHitRay(FIGHTER_ID, { e: wingEdge, n: -12, u: 0 }, forward, 0, 0, 0, 20), null);
+  assert.ok(walkerHitRay(FIGHTER_ID, { e: 0, n: -12, u: FIGHTER_ROLL_AXIS + wingEdge }, forward, 0, 0, 0, 20, 0, Math.PI / 2) != null);
 });
 
 test('spider feet and articulated tails keep their own hit geometry', () => {
@@ -3470,17 +3669,12 @@ test('Battle spawns spread groups that close on each other, allies nearer the pl
   assert.ok(groupSpan(alone.units) >= 150 && groupSpan(alone.units) <= 450);
   assert.ok(Math.min(...alone.units.map(fromPlayer)) >= 250);
   assert.ok(battle.prize >= 25_000 && battle.prize <= 50_000);
-  let redLead = false, blueLead = false;
   for (let seed = 1; seed <= 80; seed++) {
     const plan = battlePlan(seed, false);
     assert.ok(plan.prize >= 25_000 && plan.prize <= 50_000 && plan.prize % 1000 === 0);
-    if (!plan.blue.length) continue;
-    const gap = plan.red.length - plan.blue.length;
-    assert.ok(Math.abs(gap) <= 4);
-    redLead ||= gap >= 3;
-    blueLead ||= gap <= -3;
+    assert.ok(plan.red.length === 4 || plan.red.length === 5);
+    assert.equal(plan.blue.length, plan.red.length + 2);
   }
-  assert.ok(redLead && blueLead);
   // (the blue-and-red battles are not offered on the map any more)
   const mission = new Missions({ storyOpen: () => true, storyWins: 0, isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true });
   assert.ok(cars.every(car => !mission.missionKinds(car.id).includes('battle')));
@@ -4079,6 +4273,98 @@ test('SS reverses course after a half loop and WW makes a full loop on the origi
   }
 });
 
+test('fighter Cobra and Bell hold their heading and follow separate pitch and velocity profiles', () => {
+  const dt = 1 / 60;
+  const world = { surface: () => ({ ground: 0, water: false }), blocked: () => false };
+  for (const [first, second, bell] of [['KeyW', 'KeyS', false], ['KeyS', 'KeyW', true]]) {
+    const fighter = new Fighter(), body = new VehicleController([-8.8, 40.15], 63);
+    const heading = body.heading;
+    fighter.airborne = true;
+    body.speed = 90;
+    let altitude = 140;
+    fighter.tap(first, 0);
+    fighter.tap(second, 400);
+    assert.equal(fighter.invulnerable, false, 'expired taps are ignored');
+    fighter.clearTaps();
+    fighter.tap(first, 500);
+    fighter.tap(second, 650);
+    assert.equal(fighter.invulnerable, true);
+
+    const game = {
+      driving: true, mode: 'roam', wanted: { fight: false }, crime: {}, playerHp: 100, hitNoticeAt: Infinity,
+      get fighterInvulnerable() { return fighter.invulnerable; },
+      evadesProjectiles: () => fighter.evadesProjectiles,
+    };
+    const combat = new Combat(game);
+    combat.damagePlayer(25);
+    combat.projectileHit(25);
+    combat.hitByPlayer('Rival', 25);
+    assert.equal(game.playerHp, 100);
+
+    const frames = [];
+    for (let i = 0; i < 420 && fighter.invulnerable; i++) {
+      const before = body.position, height = altitude, speed = body.speed;
+      const result = fighter.step(dt, body, altitude, new Set(['KeyW', 'KeyD']), { x: 1, y: -1 }, world);
+      assert.equal(result.event, undefined);
+      altitude = result.altitude;
+      assert.equal(body.heading, heading);
+      assert.ok(Math.abs(body.speed - speed) < 6, 'speed is continuous');
+      frames.push({ pitch: fighter.pitch, altitude, lift: altitude - height, speed: body.speed,
+        forward: metersBetween(before, body.position) });
+      assert.equal(fighter.turningOver, fighter.invulnerable);
+    }
+
+    assert.ok(Math.abs(frames.length * dt - (bell ? 5.95 : 5.68)) <= dt);
+    assert.equal(fighter.invulnerable, false);
+    assert.equal(fighter.pitch, 0);
+    assert.equal(body.speed, 90);
+    if (bell) {
+      const isVertical = frame => Math.abs(frame.pitch - Math.PI / 2) < 1e-8 && frame.forward < 1e-6;
+      assert.ok(frames.some(frame => isVertical(frame) && frame.lift > 0.4));
+      assert.ok(frames.filter(frame => isVertical(frame) && frame.speed === 0 && frame.lift === 0).length >= 15);
+      assert.ok(frames.some(frame => isVertical(frame) && frame.lift < -0.07));
+      assert.ok(frames.some(frame => Math.abs(frame.pitch) < 0.1 && frame.forward > 0.1 && frame.lift < -0.1));
+      assert.ok(frames.some(frame => frame.pitch === -Math.PI / 2 && frame.lift < -0.3 && frame.forward < 1e-6));
+    } else {
+      assert.ok(frames.every(frame => frame.forward > 0 && Math.abs(frame.altitude - 140) < 2));
+      assert.ok(Math.max(...frames.map(frame => frame.altitude)) > 141);
+      assert.ok(Math.abs(altitude - 140) < 0.01);
+      const peak = 110 * Math.PI / 180;
+      const hold = frames.filter(frame => Math.abs(frame.pitch - peak) < 1e-8 && frame.speed < 12);
+      assert.ok(Math.abs(hold.length * dt - 1.5) <= dt);
+      const levelRecovery = frames.slice(-150);
+      assert.ok(levelRecovery.every(frame => frame.pitch === 0));
+      assert.ok(levelRecovery[0].speed < 30 && levelRecovery.at(-1).speed === 90);
+    }
+    fighter.step(dt, body, altitude, new Set(['KeyW', 'KeyD']), { x: 1, y: -1 }, world);
+    assert.ok(body.heading > heading && fighter.pitch < 0 && body.speed > 90);
+    combat.damagePlayer(25);
+    assert.equal(game.playerHp, 75);
+  }
+});
+
+test('the fighter can perform a Bell at the normal ceiling', () => {
+  const fighter = new Fighter(), body = new VehicleController([-8.8, 40.15], 0);
+  const world = { surface: () => ({ ground: 0, water: false }), blocked: () => false };
+  let altitude = FIGHTER_CEILING;
+  fighter.airborne = true;
+  body.speed = 145;
+  fighter.step(1 / 60, body, altitude, new Set(), { x: 0, y: 0 }, world);
+  fighter.tap('KeyS', 0);
+  fighter.tap('KeyW', 150);
+  assert.equal(fighter.invulnerable, true);
+  let maximum = altitude, stopped = false;
+  for (let i = 0; i < 420 && fighter.invulnerable; i++) {
+    altitude = fighter.step(1 / 60, body, altitude, new Set(), { x: 0, y: 0 }, world).altitude;
+    maximum = Math.max(maximum, altitude);
+    if (body.speed === 0 && altitude === maximum) stopped = true;
+  }
+  assert.ok(stopped && maximum > FIGHTER_CEILING + 15);
+  assert.ok(altitude < maximum - 10);
+  const after = fighter.step(1 / 60, body, altitude, new Set(), { x: 0, y: 0 }, world);
+  assert.ok(Math.abs(after.altitude - altitude) < 1);
+});
+
 test('WW follows a constant-speed arc even when the ceiling tightens the loop', () => {
   const fighter = new Fighter(), body = new VehicleController([-8.8, 40.15], 0);
   fighter.airborne = true;
@@ -4115,6 +4401,162 @@ test('rolling the fighter keeps the fuselage center on the flight path', () => {
   }
 });
 
+test('a fighter clears a roof above its collision geometry', () => {
+  const start = [-8.8, 40.15];
+  const ring = [[-5, 1], [5, 1], [5, 12], [-5, 12]].map(([e, n]) => offsetPosition(start, e, n));
+  const roof = { eaves: 20, peak: 20, half: 0, ridgeA: null, ridgeB: null };
+  const world = {
+    eachFootprint: (_center, _radius, visit) => visit(() => [ring], 20, roof, 0, 0),
+    raycastBuildings: WorldTiles.prototype.raycastBuildings,
+    raycastProps: () => null,
+    raycastGlass: () => null,
+  };
+  const map = Object.assign(Object.create(ThreeMap.prototype), {
+    world, relief: true, groundAt: () => 0, waterLevelAt: () => null,
+    viewSize: () => ({ width: 800, height: 600 }),
+  });
+  const fighter = new Fighter(), vehicle = new VehicleController(start, 0);
+  const game = Object.assign(Object.create(GameEngine.prototype), {
+    map, fighter, vehicle, altitude: 22, car: { id: FIGHTER_ID }, combat: { dying: false },
+    fuel: { empty: false }, ground: { trainShot: () => null }, webbedUntil: 0,
+  });
+  fighter.airborne = true;
+  vehicle.speed = 90;
+  for (let i = 0; i < 10; i++) game.stepFighter(1 / 60, new Set());
+  assert.ok(eastNorth(start, vehicle.position).north > 12);
+  assert.equal(game.altitude, 22);
+  assert.equal(vehicle.speed, 90);
+  assert.ok(map.raycastBuildings(start, 18, vehicle.position, 18), 'the wall still blocks a low ray');
+});
+
+test('a spider web visibly tethers a fighter and a stalled ground impact wrecks it', (t) => {
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
+  }) }) };
+  let now = 1000, layer;
+  t.mock.method(performance, 'now', () => now);
+  try {
+    const start = [0, 0], car = cars.find(car => car.id === FIGHTER_ID);
+    const fighter = new Fighter(), vehicle = new VehicleController(start, 0);
+    fighter.airborne = true;
+    vehicle.speed = 90;
+    const map = {
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null,
+      getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
+      viewSize: () => ({ width: 800, height: 600 }), triggerRepaint() {},
+      raycastBuildings: () => null, setFlightStream() {}, setMinimumViewDistance() {},
+      world: { roofAt: () => null, raycastBuildings: () => null },
+    };
+    let damage = 0;
+    const game = Object.assign(Object.create(GameEngine.prototype), {
+      map, fighter, vehicle, car, altitude: 9, webbedUntil: 0, board: {},
+      fuel: { empty: false }, ground: { trainShot: () => null },
+      combat: { dying: false, damagePlayer: amount => { damage = amount; } },
+    });
+    layer = vehicleLayer(car, vehicle, () => game.altitude, () => 0, () => 0, () => {});
+    layer.fuse();
+    layer.onAdd(map);
+    game.combatLayer = layer;
+    const source = { id: 'enemy-spider', position: offsetPosition(start, 12, 20), altitude: 0 };
+    const strand = layer.scene.getObjectByName('player-web-strand');
+    const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
+    assert.equal(strand.visible, false);
+    game.webbed(now, source);
+    render();
+    assert.equal(strand.visible, true);
+    assert.ok(strand.scale.y > 20);
+    now = game.webbedUntil;
+    render();
+    assert.equal(strand.visible, false);
+
+    game.webbed(now, source);
+    for (let i = 0; i < 150 && fighter.airborne; i++) {
+      now += 1000 / 60;
+      game.stepFighter(1 / 60, new Set(['KeyW']), now < game.webbedUntil);
+    }
+    assert.equal(game.altitude, 0);
+    assert.equal(damage, car.maxHp);
+    assert.equal(vehicle.speed, 0);
+    render();
+    assert.equal(strand.visible, false);
+  } finally {
+    layer?.onRemove();
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('fighter rocket lock reacquires visible enemies and Tab can hold a neutral', async (t) => {
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
+  }) }) };
+  let now = 1000, blocked, layer;
+  t.mock.method(performance, 'now', () => now);
+  try {
+    const here = [0, 0], altitude = 50, car = cars.find(car => car.id === FIGHTER_ID);
+    const makeTarget = (id, east, north, team) => ({
+      id, driver: id, car, heading: 0, position: offsetPosition(here, east, north),
+      fighter: { altitude, pitch: 0, roll: 0 },
+      battle: team && { team, altitude, aim: null },
+    });
+    const neutral = makeTarget('neutral', -100, 100);
+    const ally = makeTarget('ally', 20, 10, 'blue');
+    const first = makeTarget('first', 50, 180, 'red');
+    const second = makeTarget('second', 100, 300, 'red');
+    const behind = makeTarget('behind', 40, -30, 'red');
+    const offscreen = makeTarget('offscreen', 500, 140, 'red');
+    const screenX = position => Math.round(400 + eastNorth(here, position).east);
+    const project = position => ({
+      x: eastNorth(here, position).north > 0 ? screenX(position) : NaN, y: 240,
+    });
+    layer = vehicleLayer(car, new VehicleController(here, 0), () => altitude, () => 0, () => 0, () => {});
+    layer.fuse();
+    layer.onAdd({
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null,
+      getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
+      viewSize: () => ({ width: 800, height: 600 }), triggerRepaint() {}, prepareObject() {}, project,
+      world: { roofAt: () => null, raycastBuildings: (_from, _altitude, to) => screenX(to) === blocked ? {} : null },
+    });
+    layer.setTargets([ally, neutral, first, second, behind, offscreen]);
+    await new Promise(resolve => setImmediate(resolve));
+    const render = (elapsed = 125) => {
+      now += elapsed;
+      layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
+      return layer.rocketLock();
+    };
+    const lockOn = target => {
+      assert.equal(render()?.locked, false);
+      const lock = render(850);
+      assert.equal(lock?.locked, true);
+      assert.equal(lock?.x, screenX(target.position));
+    };
+    lockOn(first);
+    blocked = screenX(first.position);
+    lockOn(second);
+
+    layer.cycleRocketLock();
+    lockOn(neutral);
+    blocked = undefined;
+    assert.equal(render()?.x, screenX(neutral.position), 'a manual selection stays pinned when enemies return');
+
+    blocked = screenX(neutral.position);
+    lockOn(first);
+    layer.setTargets([ally, neutral, behind, offscreen]);
+    blocked = undefined;
+    assert.equal(render(), null, 'neutrals, allies and enemies outside the view do not auto-lock');
+    layer.cycleRocketLock();
+    lockOn(neutral);
+  } finally {
+    layer?.onRemove();
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
 test('a fueled fighter coasts at speed and returns to 200 km/h after releasing the brake', () => {
   const fighter = new Fighter(), body = new VehicleController([-8.8, 40.15], 0);
   fighter.airborne = true;
@@ -4147,7 +4589,36 @@ test('hard or fast fighter touchdowns on dry ground roll out without crashing', 
   }
 });
 
-test('aircraft rockets leave visibly at double scale, carry a lit exhaust and still hit', () => {
+test('a fast fighter dive into rising ground shatters the jet at impact speed', () => {
+  const start = [0, 0], car = cars.find(car => car.id === FIGHTER_ID);
+  const fighter = new Fighter(), vehicle = new VehicleController(start, 0);
+  const speed = 400 / 3.6;
+  fighter.airborne = true;
+  fighter.pitch = -0.36;
+  fighter.climb = speed * Math.sin(fighter.pitch);
+  vehicle.speed = speed;
+  const map = {
+    groundAt: position => 0.1 * eastNorth(start, position).north,
+    waterLevelAt: () => null, raycastBuildings: () => null, setFlightStream() {}, setMinimumViewDistance() {},
+    viewSize: () => ({ width: 800, height: 600 }),
+  };
+  const impacts = [];
+  const game = Object.assign(Object.create(GameEngine.prototype), {
+    map, fighter, vehicle, car, altitude: 0.5, aimScreen: [400, 510], webbedUntil: 0, board: {},
+    driving: true, playerHp: car.maxHp, fuel: { empty: false }, ground: { trainShot: () => null }, crime: {},
+    audio: { explosion() {} }, hauler: { release() {} },
+    combatLayer: { flashPlayer() {}, explodePlayer() {}, shatterPlayer: speed => impacts.push(speed) },
+  });
+  game.combat = new Combat(game);
+  game.stepFighter(1 / 60, new Set());
+  assert.equal(game.altitude, map.groundAt(vehicle.position));
+  assert.equal(game.combat.dying, true);
+  assert.equal(game.playerHp, 0);
+  assert.equal(vehicle.speed, 0);
+  assert.deepEqual(impacts, [speed]);
+});
+
+test('aircraft rockets leave at the size they hang on the pylon, carry a lit exhaust and still hit', () => {
   const scene = new THREE.Scene();
   const rockets = new Rockets(scene);
   const origin = [-8.8, 40.15], target = offsetPosition(origin, 0, 250);
@@ -4155,27 +4626,60 @@ test('aircraft rockets leave visibly at double scale, carry a lit exhaust and st
   const warhead = resolveLoadout().shoulders;
   rockets.launch(origin, 110, dir, { position: target, altitude: 1.8 }, 1000, warhead, 0, true);
   const missile = scene.children[0];
-  const exhaust = missile.getObjectByName('aircraft-rocket-exhaust');
-  // ground rockets are drawn at twice their model, the aircraft's half as much again
-  assert.deepEqual(missile.scale.toArray(), [3, 3, 3]);
-  assert.ok(exhaust.visible && exhaust.material.vertexColors);
+  // the pylon's own model (the body, then its exhaust), drawn as the wing carries it
+  const [body, exhaust] = missile.children;
+  assert.deepEqual(missile.scale.toArray(), [1, 1, 1]);
+  assert.ok(body.geometry.getAttribute('position').count > 0);
+  // the flame: glowing (additive) shells behind the nozzle
+  assert.ok(exhaust.visible && exhaust.children.some(part => part.material?.blending === THREE.AdditiveBlending));
+  assert.ok(Math.abs(exhaust.position.z - FIGHTER_ROCKET_TAIL) < 1e-6);
+  assert.equal(exhaust.scale.z, 0.12);
   const impacts = [];
   const world = {
     ground: () => 0, wall: () => null,
     cars: () => [{ position: target, altitude: 1.8, radius: 4 }],
     explode: (_point, _alt, on) => impacts.push(on),
   };
-  const fx = { rocketTrail() {} };
+  const fx = { rocketTrail() {}, jetRocketSmoke() { return 0; } };
   const advance = tick => rockets.update(1 / 60, 1000 + 1000 * tick / 60, origin, 0, 110, world, fx);
   advance(1);
   assert.ok(missile.position.z > 3);
-  assert.ok(exhaust.scale.z > 0.04);
+  assert.ok(exhaust.scale.z > 0.12);
   for (let tick = 2; tick < 120 && rockets.count; tick++) advance(tick);
   assert.deepEqual(impacts, ['car']);
+  // a walker's rocket is another mesh, its own stout model at its own size, with a smaller flame of its own
   rockets.launch(origin, 110, dir, { position: target, altitude: 1.8 }, 4000, warhead);
-  assert.deepEqual(missile.scale.toArray(), [2, 2, 2]);
-  assert.equal(exhaust.visible, false);
+  const ground = scene.children.find(child => child !== missile && child.visible);
+  assert.ok(ground);
+  assert.deepEqual(ground.scale.toArray(), [1, 1, 1]);
+  assert.ok(ground.children[1] !== exhaust && ground.children[1].children.some(part => part.material?.blending === THREE.AdditiveBlending));
+  assert.equal(missile.visible, false);
   rockets.dispose();
+});
+
+test('jet rocket smoke appears close to the rocket in the first frames of a moving launch', () => {
+  const scene = new THREE.Scene(), fx = new WorldParticles(scene), rockets = new Rockets(scene);
+  const smoke = scene.children[0].geometry;
+  const origin = [0, 0], altitude = 100, now = 1000, dt = 1 / 60;
+  const speed = 620 / 3.6;
+  rockets.launch(origin, altitude, { e: 0, n: 1, u: 0 },
+    { position: offsetPosition(origin, 0, 600), altitude: 0 }, now, resolveLoadout().shoulders, 0, true);
+  const missile = scene.children.at(-1);
+  const world = { ground: () => null, wall: () => null, cars: () => [], explode() {} };
+  for (let frame = 0; frame <= 4; frame++) {
+    const here = offsetPosition(origin, 0, speed * frame * dt);
+    rockets.update(dt, now + frame * dt * 1000, here, 0, altitude, world, fx);
+    fx.update(now + frame * dt * 1000, dt, here, 0, new THREE.Vector3(0, 8, -20));
+  }
+  const colors = smoke.getAttribute('iColor'), positions = smoke.getAttribute('iPos');
+  const puffs = Array.from({ length: smoke.instanceCount }, (_, i) => ({
+    white: colors.getX(i), alpha: colors.getW(i), z: positions.getZ(i),
+  }));
+  const closeWhitePuffs = puffs.filter(puff => puff.white > 0.75 && puff.alpha > 0.3
+    && puff.z > 0 && missile.position.z - puff.z < 14);
+  assert.ok(closeWhitePuffs.length >= 2, `smoke should fill in ahead of the aircraft (rocket at ${missile.position.z}, puffs ${JSON.stringify(puffs)})`);
+  rockets.dispose();
+  fx.dispose();
 });
 
 test('jet rockets make a visible explosion and emit its sound on glass, roofs, ground and water', (t) => {
@@ -4210,9 +4714,14 @@ test('jet rockets make a visible explosion and emit its sound on glass, roofs, g
       try {
         layer.fuse();
         layer.onAdd({ groundAt: () => 0, waterLevelAt: () => water, wetAt: () => water != null,
+          world: { raycastBuildings: () => null },
           surfaceAt: () => 'paved', triggerRepaint() {}, shadowSun: () => null, fireFacadesNear: () => null });
         layer.onShot = (kind, point) => { if (kind === 'impact') sounds.push(point); };
         layer.setAim({ screen: [0, 0], ground: target, altitude: 0 });
+        assert.ok(layer.fireRockets(true));
+        layer.setHoldFire(true);
+        assert.equal(layer.fireRockets(), false);
+        layer.setHoldFire(false);
         assert.ok(layer.fireRockets());
         sounds.length = explosions.length = 0;
         for (let frame = 0; frame < 110 && !sounds.length; frame++) {
@@ -4253,7 +4762,8 @@ test('both fighter nozzles fire backwards and turn their flames off at idle', ()
     assert.ok(plume.visible);
     const mouth = plume.localToWorld(new THREE.Vector3());
     const tip = plume.localToWorld(new THREE.Vector3(0, -1, 0));
-    assert.ok(Math.abs(mouth.z + 7.16) < 0.01);
+    // just behind the nozzle ring (fighterModel's nozzleEnd, -7.18)
+    assert.ok(Math.abs(mouth.z + 7.20) < 0.01);
     assert.ok(tip.z < mouth.z - 2);
     assert.ok(Math.abs(tip.y - mouth.y) < 0.01);
   }
@@ -4760,12 +5270,15 @@ test('a raider does not see a player behind its back, comes to their shots, and 
   assert.equal(patrol.mind, 'combat');
 });
 
-test('a swarm comes to the player\'s gunfire from all over, and no more than three of it press them at once', () => {
+test('a swarm comes to the player\'s gunfire from all over, and no more than three of it press them at once', (t) => {
+  t.mock.method(Math, 'random', battleRandom(42));
   const origin = [-8.8, 40.15];
   const { network, clock } = botTown(origin);
   try {
     const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
     const raid = new RaiderInvasion('swarm1', origin, 0, 0, network, world, 42);
+    // This encounter tests the response to the player's fire without allied fire drawing the swarm away.
+    const alive = new Set(raid.units.map(({ bot }) => bot.id));
     const player = { id: 'player', position: origin, altitude: 2, player: true };
     const after = unit => unit.patrol.brain.target?.id === 'player';
     let crowded = 0, round = 0, most = 0;
@@ -4774,7 +5287,7 @@ test('a swarm comes to the player\'s gunfire from all over, and no more than thr
       // quiet for the first ten seconds: nobody knows where the player is; then a burst every half second
       if (i === 100) assert.equal(raid.units.filter(after).length, 0);
       if (i >= 100 && i % 5 === 0) raid.noise(clock.now, player, 2000);
-      raid.step(0.1, clock.now, network, world, player, [], () => true);
+      raid.step(0.1, clock.now, network, world, player, [], id => alive.has(id));
       const pressing = raid.units.filter(unit => after(unit) && unit.patrol.mind === 'combat').length;
       if (pressing > 3) crowded++;
       most = Math.max(most, pressing);
@@ -4785,7 +5298,7 @@ test('a swarm comes to the player\'s gunfire from all over, and no more than thr
     assert.ok(crowded < 22, `${crowded} steps with more than three at the player`);
     assert.ok(round > 100, 'the others work round them meanwhile');
     const near = raid.units.filter(unit => metersBetween(unit.bot.position, origin) < 60).length;
-    assert.ok(near >= 4, `${near} of the eight have come to the shooting`);
+    assert.ok(near >= 4, `${near} of the six have come to the shooting`);
   } finally { clock.restore(); }
 });
 
@@ -4971,4 +5484,45 @@ test('the invaders\' saucer goes up out of the way when shot at, and throws a ca
   assert.equal(crashes.length, 1);
   assert.equal(crashes[0].id, bot.id);
   assert.ok(metersBetween(crashes[0].at, target) < 6, `it comes down where it was thrown (${metersBetween(crashes[0].at, target).toFixed(1)} m off)`);
+});
+
+test('a ray into a house still hits it with the box pre-check, and a box miss is a miss', async () => {
+  const { buildTile, ROOF_STRIDE } = await import('../src/world3d/tiles/buildTile.ts');
+  const { segmentMeetsBox } = await import('../src/world3d/map/WorldTiles.ts');
+  const { insideFootprint } = await import('../src/world3d/map/footprintQuery.ts');
+  // the slab test against sampling the segment
+  let seed = 11;
+  const random = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
+  for (let k = 0; k < 4000; k++) {
+    const [ax, az, bx, bz] = [random() * 40 - 20, random() * 40 - 20, random() * 40 - 20, random() * 40 - 20];
+    const sampled = Array.from({ length: 2001 }, (_, i) => i / 2000).some((t) => {
+      const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
+      return x >= -5 && x <= 5 && z >= -3 && z <= 3;
+    });
+    if (sampled) assert.equal(segmentMeetsBox(ax, az, bx, bz, -5, -3, 5, 3), true, `${ax},${az} → ${bx},${bz}`);
+  }
+  assert.equal(segmentMeetsBox(-10, 10, 10, 10, -5, -3, 5, 3), false);
+  // real houses: aim from 40 m off at a point inside each, a metre over its foot
+  const pbf = readFileSync(new URL('./fixtures/coimbra-14-7808-6190.pbf', import.meta.url));
+  const tile = { z: 14, x: 7808, y: 6190 };
+  const data = buildTile(pbf, tile, { chunks: 4, windows: false, detailed: { region: 'Portugal' } });
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    tiles: new Map([['t', { data: { buildings: data } }]]), footprintQuery: 0,
+  });
+  const f = data.footprints, [cx, cy] = data.corner;
+  const at = (x, z) => [lngFromMercator(cx + x), latFromMercator(cy - z)];
+  let aimed = 0, hit = 0;
+  for (let b = 0; b < f.buildingStart.length - 1 && aimed < 150; b += 7) {
+    if (f.heights[b] < 3 || (f.bases?.[b] ?? 0) > 0.3) continue;
+    const i = b * 4;
+    const x = (f.bounds[i] + f.bounds[i + 2]) / 2, z = (f.bounds[i + 1] + f.bounds[i + 3]) / 2;
+    if (!insideFootprint(f, b, x, z)) continue;
+    aimed++;
+    const foot = f.roofs[b * ROOF_STRIDE + 7] + 1;
+    const r = 40 / data.metersScale;
+    const result = world.raycastBuildings(at(x + r, z + r * 0.3), foot, at(x, z), foot, 1);
+    if (result) hit++;
+  }
+  assert.ok(aimed > 50, 'enough houses were aimed at');
+  assert.equal(hit, aimed, 'every ray into a house found a wall on its way');
 });

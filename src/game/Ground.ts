@@ -3,6 +3,8 @@ import { leavesSupport, supportAltitude, type GroundSample } from './groundSuppo
 import { offsetPosition, type Position } from './VehicleController.ts';
 import { t } from '@/i18n';
 import { isVintageTrain } from '@/rendering/TrainsLayer';
+import type { Car } from '@/config/vehicle.config';
+import type { TrainAction } from './Trains.ts';
 import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 import type { WallClearance } from './BuildingCollisions.ts';
@@ -460,7 +462,9 @@ export class Ground {
     for (const car of this.game.trainTraffic.poses()) {
       const ax = (car.front[0] - around[0]) * kx, ay = (car.front[1] - around[1]) * ky;
       const bx = (car.back[0] - around[0]) * kx, by = (car.back[1] - around[1]) * ky;
-      if (Math.min(Math.hypot(ax, ay), Math.hypot(bx, by)) > reach) continue;
+      const dx = bx - ax, dy = by - ay;
+      const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+      if (Math.hypot(ax + t * dx, ay + t * dy) > reach) continue;
       const alt = this.game.trainLayer?.carAltitude(car.trainId, car.index) ?? this.game.map.groundAt([(car.front[0] + car.back[0]) / 2, (car.front[1] + car.back[1]) / 2]) ?? this.game.altitude;
       out.push({ ax, ay, bx, by, half: car.kind === 'tram' ? 1.3 : 1.6, alt, vintage: isVintageTrain(car.trainId), trainId: car.trainId, index: car.index });
     }
@@ -483,16 +487,36 @@ export class Ground {
         const t = Math.max(0, Math.min(1, ((x - box.ax) * dx + (y - box.ay) * dy) / l2));
         if (Math.hypot(x - box.ax - dx * t, y - box.ay - dy * t) > box.half) continue;
         if (alt < box.alt - 0.3 || alt > box.alt + 4.2) continue;
-        return { point: offsetPosition(from, x, y) as [number, number], altitude: alt, vintage: box.vintage,
-          douse: () => this.game.trainTraffic.douse(box.trainId, box.index) };
+        const point = offsetPosition(from, x, y);
+        return { point, altitude: alt, vintage: box.vintage, douse: () => this.game.trainTraffic.douse(box.trainId, box.index),
+          impact: (action: TrainAction) => this.game.trainTraffic.act(box.trainId, box.index, action, point) };
       }
     }
     return null;
   }
 
-  /** Trains don't give way: a car touching one is pushed back out beside it and loses its speed. */
-  trainBlock(controller: { position: [number, number] | Position; speed: number }, altitude: number) {
+  /** A strike reaches the nearest car of each train at its actual height, including bridges. */
+  trainImpact(at: Position, altitude: number, reach: number, action: TrainAction) {
+    const closest = new Map<string, { index: number; distance: number }>();
+    for (const box of this.trainBoxes(at, reach + 2)) {
+      const dx = box.bx - box.ax, dy = box.by - box.ay;
+      const t = Math.max(0, Math.min(1, -(box.ax * dx + box.ay * dy) / (dx * dx + dy * dy || 1)));
+      const side = Math.max(0, Math.hypot(box.ax + dx * t, box.ay + dy * t) - box.half);
+      const vertical = Math.max(0, box.alt - altitude, altitude - box.alt - 4.2);
+      const distance = Math.hypot(side, vertical);
+      if (distance > reach || distance >= (closest.get(box.trainId)?.distance ?? Infinity)) continue;
+      closest.set(box.trainId, { index: box.index, distance });
+    }
+    let hit = false;
+    for (const [id, car] of closest) hit = this.game.trainTraffic.act(id, car.index, action, at) || hit;
+    return hit;
+  }
+
+  /** Heavy vehicles tip a train. Other cars are pushed back along the shortest way out. */
+  trainBlock(controller: { position: Position; speed: number }, altitude: number, car?: Car) {
     const at = controller.position as [number, number];
+    if (car && (giantOf(car.id) || trackedOf(car.id) || this.game.isMech() && car === this.game.car || car.length >= 7)
+      && this.trainImpact(at, altitude + 1, Math.min(8, car.length * 0.42), 'push')) return false;
     const boxes = this.trainBoxes(at, 40);
     if (!boxes.length) return false;
     let pushed = false;

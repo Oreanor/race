@@ -11,9 +11,10 @@ const whiteFiveSpoke: Preset = { kind: 'spokes', count: 5, spoke: 0.62, taper: 0
 const star: Preset = { kind: 'spokes', count: 5, spoke: 0.4, taper: 0.5, rim: 0.78, hub: 0.26, lugs: 0, inset: 0.12, cone: -0.04, metal: '#dfe1e2', finish: 'polished', cap: '#6a6d6f', capFinish: 'satin' };
 const goldMesh: Preset = { kind: 'mesh', count: 22, spoke: 0.62, rim: 0.8, dish: 0.12, hub: 0.24, lugs: 0, inset: 0.16, metal: '#c9a443', finish: 'satin', lip: '#e6e8ea', lipFinish: 'polished', capFinish: 'paint' };
 const chromeCap: Preset = { kind: 'cap', hub: 0.92, rim: 0.64, inset: 0.08, cone: 0.02, metal: '#c0c3c3', finish: 'chrome', cap: '#dcdfe0', capFinish: 'chrome' };
+const mustang65: Preset = { kind: 'spokes', count: 5, spoke: 0.56, taper: 0.4, rim: 0.8, hub: 0.28, lugs: 5, inset: 0.16, metal: '#cfd3d6', finish: 'polished', cap: '#c5cbd1', capFinish: 'chrome' };
 
 export const stylePresets: Record<string, Preset> = {
-  'vw-bug': { kind: 'spokes', count: 4, spoke: 0.46, taper: 0.2, rim: 0.8, hub: 0.28, lugs: 0, inset: 0.14, metal: '#f3f5f4', finish: 'paint', cap: '#e1e1e1', capFinish: 'paint' },
+  'vw-bug': mustang65,
   'golf-mk2': { ...goldMesh, rim: 0.78, cap: '#1b1c19' },
   'audi-quattro-87': whiteFiveSpoke,
   'datsun-280zx-turbo': { kind: 'disc', count: 0, rim: 0.7, dish: 0.12, hub: 0.34, lugs: 5, inset: 0.22, metal: '#1c1c1b', finish: 'matte', lip: '#eeefef', lipFinish: 'polished', cap: '#b9bab6', capFinish: 'polished' },
@@ -29,7 +30,7 @@ export const stylePresets: Record<string, Preset> = {
   'double-decker': { kind: 'truck', count: 8, rim: 0.56, lugs: 8, inset: 0.06, metal: '#7c2410', finish: 'paint', cap: '#611b0d', capFinish: 'paint' },
   'fleetline-police': { kind: 'cap', hub: 0.5, rim: 0.64, inset: 0.08, metal: '#1d1b18', finish: 'paint', cap: '#dddcd7', capFinish: 'chrome' },
   'gallardo-police': { ...star, spoke: 0.52, taper: 0.3, rim: 0.8, metal: '#abaaa8', cap: '#555250' },
-  'mustang-65': { kind: 'spokes', count: 5, spoke: 0.56, taper: 0.4, rim: 0.8, hub: 0.28, lugs: 5, inset: 0.16, metal: '#cfd3d6', finish: 'polished', cap: '#c5cbd1', capFinish: 'chrome' },
+  'mustang-65': mustang65,
   'supra-82': { kind: 'spokes', count: 8, spoke: 0.62, taper: 0.1, rim: 0.68, hub: 0.4, lugs: 4, inset: 0.12, metal: '#cacac9', finish: 'polished', cap: '#b5b5b6', capFinish: 'polished' },
   'car': { kind: 'disc', count: 5, rim: 0.62, hub: 0.32, lugs: 0, inset: 0.12, metal: '#2b2f33', finish: 'satin', cap: '#6d6866', capFinish: 'satin' },
   'optimus': { kind: 'disc', count: 5, spoke: 0.9, rim: 0.74, hub: 0.46, lugs: 0, inset: 0.12, metal: '#cfcfce', finish: 'polished', cap: '#26272a', capFinish: 'matte' },

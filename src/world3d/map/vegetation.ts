@@ -12,8 +12,24 @@ import { instanceGroups } from './instanceGroups.ts';
 /** Distance to the nearest point of a batch, in metres. */
 const FLORA_CLOSE = 110;
 const FLORA_CLOSE_EXIT = 130;
-/** Beyond this, trees switch to their far stand-ins. */
-export const FLORA_FAR = 450;
+/**
+ * Beyond this, trees switch to their far stand-ins (and back nearer than FLORA_FAR; see
+ * floraDetail for how the height counts).
+ */
+export const FLORA_FAR = 600;
+const FLORA_FAR_EXIT = 650;
+/**
+ * and beyond this, to the plainest ones (a post and one lump): the far shapes are the near
+ * trees' masses, four times the triangles, and a wood seen from a plane is tens of thousands
+ * of trees — out to the fog they were a million and a half triangles over a park
+ */
+const FLORA_DISTANT = 1000;
+const FLORA_DISTANT_EXIT = 1100;
+/**
+ * A tree's distance counts the camera's height at half (and flying makes no difference to
+ * it): the ground is full trees for 500 m and more all round up to 600 m above it.
+ */
+const FLORA_HEIGHT_WEIGHT = 0.5;
 /**
  * Shrubs, grass, succulents and hedges switch much sooner: knee-high, they are a dozen pixels
  * at this distance, and a tile plants them by the thousand (they were drawn in full to 450 m:
@@ -406,6 +422,8 @@ export class VegetationRenderer {
   private flora: THREE.BufferGeometry[];
   private floraClose: ReturnType<typeof createCloseTreeModels>;
   private floraFar: THREE.BufferGeometry[];
+  /** a tree's plainest stand-in, past FLORA_DISTANT */
+  private floraDistant: THREE.BufferGeometry[];
   private floraMat: THREE.ShaderMaterial;
   /** shrubs, grass, succulents and hedges: the same, each shrinking away before its batch is hidden */
   private floraSmallMat: THREE.ShaderMaterial;
@@ -482,6 +500,7 @@ export class VegetationRenderer {
     this.loadStatues();
     this.flora = createFloraModels();
     this.floraFar = createFarFloraModels(this.flora);
+    this.floraDistant = createFarFloraModels(this.flora, false);
     this.floraClose = createCloseTreeModels();
     for (let i = 0; i < this.flora.length; i++) {
       const close = this.floraClose[i]?.boundingSphere;
@@ -556,19 +575,35 @@ export class VegetationRenderer {
     yield out;
   }
 
-  /** Swap a batch's shape attributes while keeping its instances and draw call. */
-  floraDetail(mesh: THREE.InstancedMesh, distance: number) {
+  /**
+   * Swap a batch's shape attributes while keeping its instances and draw call. `ground` is
+   * the camera's distance to the batch across the ground, `above` its height (m), `scale`
+   * how much sooner the small plants and the close trees lose detail (flying). A tree counts
+   * the height for less and the flying not at all:
+   * from a plane every tree is a few hundred metres off, and by the true distance the wood
+   * ahead and under it was all stand-ins, the switch to the full trees coming in just under
+   * the nose. The small plants still count it whole (knee-high, nobody sees them from up there).
+   */
+  floraDetail(mesh: THREE.InstancedMesh, ground: number, above: number, scale: number) {
     const index = mesh.userData.floraIndex as number;
+    const small = SMALL.has(index);
+    // (the close shapes, five times the triangles, only by the true distance)
+    const truly = Math.hypot(ground, above) * scale;
+    const distance = small ? truly : Math.hypot(ground, above * FLORA_HEIGHT_WEIGHT);
     const close = this.floraClose[index];
     const was = mesh.userData.floraLevel ?? 'normal';
     const closeRange = was === 'close' ? FLORA_CLOSE_EXIT : FLORA_CLOSE;
-    const level = close && distance < closeRange ? 'close' : distance < (SMALL.has(index) ? FLORA_SMALL_FAR : FLORA_FAR) ? 'normal'
-      : distance >= FLORA_SMALL_HIDE && SMALL.has(index) ? 'hidden' : 'far';
+    // (a batch swapped to its stand-ins comes back a little nearer: no flicker on the line)
+    const farRange = small ? FLORA_SMALL_FAR : was === 'far' ? FLORA_FAR : FLORA_FAR_EXIT;
+    const distantRange = was === 'distant' ? FLORA_DISTANT : FLORA_DISTANT_EXIT;
+    const level = close && truly < closeRange ? 'close' : distance < farRange ? 'normal'
+      : small ? (distance >= FLORA_SMALL_HIDE ? 'hidden' : 'far') : distance < distantRange ? 'far' : 'distant';
     if (level === was) return;
     mesh.userData.floraLevel = level;
     mesh.visible = level !== 'hidden';
     if (level === 'hidden' && was === 'far' || level === 'far' && was === 'hidden') return;
-    const shape = level === 'close' && close ? close : level === 'normal' ? this.flora[index] : this.floraFar[index];
+    const shape = level === 'close' && close ? close : level === 'normal' ? this.flora[index]
+      : level === 'distant' ? this.floraDistant[index] : this.floraFar[index];
     for (const name of ['position', 'normal', 'aPart', 'aShade', 'aCenter']) mesh.geometry.setAttribute(name, shape.getAttribute(name));
     mesh.geometry.setIndex(shape.getIndex());
   }
@@ -597,12 +632,22 @@ export class VegetationRenderer {
    * whose fade (PROP_FADE) is over before the tile begins is not drawn at all, the lamp
    * cones only while lit. The shader shrinks the rest one by one.
    */
-  propDetail(props: Map<string, THREE.InstancedMesh[]>, distance: number) {
+  /**
+   * `nearest`, when given: how far (m) the camera is from the nearest instance of a batch. The
+   * bronze of the statues goes by it rather than by the tile: it shrinks to nothing by
+   * STATUE_FADE[1] in the shader, but a tile within reach drew every vertex of every figure in
+   * it (from a plane, half the frame's triangles for statues no bigger than a dot).
+   */
+  propDetail(props: Map<string, THREE.InstancedMesh[]>, distance: number, nearest?: (mesh: THREE.InstancedMesh) => number) {
     for (const [name, meshes] of props) {
       const fade = PROP_FADE[name];
       if (!fade) continue;
       const show = distance < fade[1] && (name !== 'lampBeam' || this.beamsLit);
-      for (const mesh of meshes) if (mesh.visible !== show) mesh.visible = show;
+      const figure = nearest && fade === STATUE_FADE;
+      for (const mesh of meshes) {
+        const shown = show && (!figure || nearest(mesh) < fade[1] + 20);
+        if (mesh.visible !== shown) mesh.visible = shown;
+      }
     }
   }
 
@@ -720,7 +765,7 @@ export class VegetationRenderer {
     }
     for (const g of this.flora) g.dispose();
     for (const g of this.floraClose) g?.dispose();
-    for (const g of this.floraFar) g.dispose();
+    for (const g of [...this.floraFar, ...this.floraDistant]) g.dispose();
     for (const m of new Set(Object.values(this.materials))) m.dispose();
     this.floraMat.dispose();
     this.floraSmallMat.dispose();

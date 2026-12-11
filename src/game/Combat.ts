@@ -23,7 +23,7 @@ function driverLabel({ id, driver, car }: { id: string; driver: string; car: Car
 }
 
 /** What this part reads and drives in the game. */
-export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'fighterAirborne' | 'resetFighterNow' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
+export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'fighterAirborne' | 'fighterInvulnerable' | 'resetFighterNow' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
 
 /**
  * Cars against cars: who is a target, bumps and rams between them, the hunters' guns, damage
@@ -73,6 +73,7 @@ export class Combat {
       row.heading = bot.heading;
       row.speed = bot.controller.speed;
       row.boost = bot.controller.boost;
+      row.hostile = bot.mood === 'hunt';
       row.mechLoadout = this.game.mode === 'arena' && bot.car.id === MECH_ID ? this.game.mechLoadout : undefined;
     }
     return out;
@@ -403,72 +404,88 @@ export class Combat {
     if (!this.game.evadesProjectiles()) this.damagePlayer(amount);
   }
 
-  damagePlayer(amount: number, flash = 220) {
-    if (!this.game.driving || amount <= 0 || this.game.playerHp <= 0) return;
+  damagePlayer(amount: number, flash = 220, jetImpactSpeed?: number) {
+    if (!this.game.driving || amount <= 0 || this.game.playerHp <= 0 || this.game.fighterInvulnerable) return;
     this.game.playerHp = Math.max(0, this.game.playerHp - amount);
     this.game.combatLayer?.flashPlayer(flash);
     // a bank job ends in an arrest (updateHeist), with its own place and bill
     if (this.game.playerHp > 0 || this.game.crime.heist) return;
-    this.wreck();
+    this.wreck(jetImpactSpeed);
   }
 
   /**
    * Our car blew up: the mission we were on is lost, and we come to at the nearest
    * hospital or filling station, whichever is closer, with the bill for it.
    */
-  wreck() {
+  wreck(jetImpactSpeed?: number) {
     if (this.death) return;
-    this.game.combatLayer?.explodePlayer();
-    this.game.audio.explosion(null);
+    if (jetImpactSpeed == null) {
+      this.game.combatLayer?.explodePlayer();
+      this.game.audio.explosion(null);
+    }
     this.game.hauler.release(null);
     this.game.vehicle.throttle = 0;
-    const falling = this.game.fighterAirborne();
+    const falling = jetImpactSpeed == null && this.game.fighterAirborne();
     if (!falling) this.game.vehicle.speed = 0;
+    // a jet shot down falls trailing black smoke and fire
+    if (falling) this.game.combatLayer?.smokePlayer(true);
     const now = performance.now();
     // Let the blast (and a jet's fall) play before the bill and the move.
-    this.death = { until: now + (falling ? 12000 : 2600), falling, puffAt: now + 250 };
+    this.death = { until: now + (falling ? 12000 : 2600), falling, jet: falling || jetImpactSpeed != null, puffAt: now + 250, crash: null };
+    if (jetImpactSpeed != null) this.deathImpact(jetImpactSpeed);
   }
 
   /** Dying: the controls are dead and nothing more can hurt us. */
   get dying() { return this.death != null; }
-  private death: { until: number; falling: boolean; puffAt: number } | null = null;
+  private death: { until: number; falling: boolean; jet: boolean; puffAt: number; crash: Position | null } | null = null;
 
-  /** A falling jet hit the ground: one more blast, then the result. */
-  deathImpact() {
+  /** A jet hit the ground at `speed` m/s: it bursts into pieces, then the result. */
+  deathImpact(speed = 0) {
     const death = this.death;
     if (!death) return;
     this.game.combatLayer?.explodePlayer(1.3);
+    this.game.combatLayer?.shatterPlayer(speed);
     this.game.audio.explosion(null);
     this.game.vehicle.speed = 0;
     death.falling = false;
-    death.until = performance.now() + 1800;
+    death.crash = [...this.game.vehicle.position];
+    // long enough to see the pieces fly and come down
+    death.until = performance.now() + 3200;
   }
 
-  /** Every frame: the fire trail of a falling jet, then the rest of the wreck once it has been seen. */
+  /** Every frame: now and then a burst of fire off a falling jet, then the rest of the wreck once it has been seen. */
   updateDeath(now: number) {
     const death = this.death;
     if (!death) return;
     if (death.falling && now >= death.puffAt) {
-      death.puffAt = now + 140;
+      death.puffAt = now + 500 + Math.random() * 500;
       this.game.combatLayer?.explodePlayer(0.6);
     }
     if (now < death.until) return;
     this.death = null;
-    this.finishWreck();
+    this.finishWreck(death);
   }
 
-  private finishWreck() {
+  private finishWreck(death: { jet: boolean; crash: Position | null }) {
     const failed = this.game.board.failMission();
     this.game.playerHp = this.game.playerMaxHp;
-    const drop = this.game.nearestRescue();
+    // a jet shot down stands whole on a road near where it came down (looked for back along its
+    // way: its pieces flew on ahead); anything else is towed to a hospital or a filling station
+    const drop = death.jet ? null : this.game.nearestRescue();
     const kind = drop?.kind ?? 'here';
     const fine = WRECK_COSTS[kind];
     this.game.playerMoney = Math.max(0, this.game.playerMoney - fine);
-    const wreckSpot = drop ? drop.position : this.game.spawn.nearbyRoadSpot();
+    const heading = this.game.vehicle.heading;
+    const wreckSpot = drop ? drop.position
+      : death.jet ? this.game.spawn.findFreeRoad(offsetPosition(death.crash ?? this.game.vehicle.position, -Math.sin(heading) * 90, -Math.cos(heading) * 90), 800)?.position ?? null
+        : this.game.spawn.nearbyRoadSpot();
+    this.game.combatLayer?.smokePlayer(false);
     if (this.game.fighterAirborne()) this.game.resetFighterNow();
     this.game.vehicle.speed = 0;
     this.game.vehicle.throttle = 0;
     if (wreckSpot && this.game.mapLoaded) this.game.queueDrop(wreckSpot);
+    // nowhere to put it: it is made whole where it is
+    else this.game.combatLayer?.restorePlayer();
     const bill = t(`wreck.${kind}`, { fine: formatNumber(fine) });
     const text = failed ? `${t('mission.failed')} · ${bill}` : bill;
     // A mission result is already up. A plain wreck needs its own dialog, or the station opens at once.

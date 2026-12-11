@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { tileSpan } from '../../mercator.ts';
 
 import { LIGHT_GLOW, MAX_FIRES, MAX_SHOTS } from './common.ts';
+import { headlightUniforms, type HeadlightUniforms } from './headlights.ts';
 import { shadowUniforms, type ShadowUniforms } from '../sunShadow.ts';
 
 export type BaseUniforms = {
@@ -19,17 +20,6 @@ export type BaseUniforms = {
    * frame has room above white now, and a source at white only ever looked like a white wall.
    */
   uGlow: { value: number };
-  /** player headlights: position and direction in scene space, on (0..1) at night */
-  uHeadPos: { value: THREE.Vector3 };
-  uHeadDir: { value: THREE.Vector3 };
-  /** half the distance between the two lamps, to the right */
-  uHeadSide: { value: THREE.Vector3 };
-  uHeadOn: { value: number };
-  uHeadRangeScale: { value: number };
-  /** brightness of the player's lamps (a searchlight is several headlights) */
-  uHeadPower: { value: number };
-  /** 0: headlights' wide cone; 1: a searchlight's narrow one */
-  uHeadNarrow: { value: number };
   /** the nearest lit street lamps (scene xyz of the head, w = intensity), their count and colour */
   /** street light at night: its colour (by skin), 0..1 how lit (night), the tile size the baked maps cover */
   uLampColor: { value: THREE.Color };
@@ -54,8 +44,17 @@ export type BaseUniforms = {
   uShots: { value: THREE.Vector4[] };
   uShotCount: { value: number };
   uShotBounds: { value: THREE.Vector4 };
-  /** burning façade windows (scene xyz): that pane glows with fire */
+  /**
+   * Burning and burnt-out façade windows: the glass centre (scene xyz); w = the wall's outward
+   * bearing (atan2 of its normal's z and x, 0 … 2π), plus 8 while it burns.
+   */
   uFires: { value: THREE.Vector4[] };
+  /**
+   * The same windows: x = the glass's half size (floor(half width × 64) + half height / 8);
+   * burning: y = when its soot began, z = when it caught, w = when it burns out (uClock seconds);
+   * out: y = how much soot it left (0 … 1), w = when it went out.
+   */
+  uFireInfo: { value: THREE.Vector4[] };
   uFireCount: { value: number };
   uFireBounds: { value: THREE.Vector4 };
   /** architecture skin (buildings/skins): 0 city, 1 modern, 2 futuristic, 3 victorian, 4 mixed (per building) */
@@ -69,7 +68,7 @@ export type BaseUniforms = {
   uSkinOpt: { value: THREE.Vector4[] };
   /** per bank: roof lightness range */
   uSkinRoofRange: { value: THREE.Vector3 };
-} & ShadowUniforms;
+} & ShadowUniforms & HeadlightUniforms;
 
 
 export function baseUniforms(fogColor: string): BaseUniforms {
@@ -81,13 +80,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uAmbient: { value: new THREE.Color(0.72, 0.73, 0.75) },
     uNight: { value: 0 },
     uGlow: { value: LIGHT_GLOW },
-    uHeadPos: { value: new THREE.Vector3() },
-    uHeadDir: { value: new THREE.Vector3(0, 0, -1) },
-    uHeadSide: { value: new THREE.Vector3(0.6, 0, 0) },
-    uHeadOn: { value: 0 },
-    uHeadRangeScale: { value: 1 },
-    uHeadPower: { value: 1 },
-    uHeadNarrow: { value: 0 },
+    ...headlightUniforms(),
     uLampColor: { value: new THREE.Color(1, 0.8, 0.52) },
     uLampOn: { value: 0 },
     uTileSpan: { value: tileSpan(14) },
@@ -106,6 +99,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uShotCount: { value: 0 },
     uShotBounds: { value: new THREE.Vector4() },
     uFires: { value: Array.from({ length: MAX_FIRES }, () => new THREE.Vector4()) },
+    uFireInfo: { value: Array.from({ length: MAX_FIRES }, () => new THREE.Vector4()) },
     uFireCount: { value: 0 },
     uFireBounds: { value: new THREE.Vector4() },
     uSkin: { value: 0 },
@@ -120,7 +114,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
 
 
 /** the facade shader's arrays, as they stand in its uniform block (see facadeArrays) */
-export const FACADE_ARRAYS = ['uShots', 'uFires', 'uSkinWall', 'uSkinRoof', 'uSkinColors', 'uSkinOpt'] as const;
+export const FACADE_ARRAYS = ['uShots', 'uFires', 'uFireInfo', 'uSkinWall', 'uSkinRoof', 'uSkinColors', 'uSkinOpt'] as const;
 const facadeGroups = new WeakMap<BaseUniforms, THREE.UniformsGroup>();
 /**
  * The facade shader's arrays (bullet hits, fires, the skins' palettes) as one uniform block.

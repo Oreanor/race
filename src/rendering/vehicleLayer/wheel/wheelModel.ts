@@ -415,21 +415,41 @@ function face(parts: Parts, style: WheelStyle, width: number) {
 }
 
 /**
- * A unit wheel's geometry, a group for each of its materials (see wheelMaterials): rubber, the
- * disc, the rim's lip, the cap, and what is dark behind them. `width` is in tyre radii.
+ * Which material each part of a wheel takes (see wheelMaterials). The tyre and what is dark
+ * behind the disc share the matte one (both near black: the glint told apart was not to be
+ * seen); the disc, the lip and the cap take one per finish among them, most often a single one.
+ * A group is a draw: a wheel was five, four wheels to a car.
+ */
+function wheelSlots(style: WheelStyle) {
+  const lip = style.lip ? style.lipFinish : style.finish;
+  const finishes = [...new Set([style.finish, lip, style.capFinish])];
+  const slot: Record<keyof Parts, number> = {
+    rubber: 0, dark: 0,
+    face: 1 + finishes.indexOf(style.finish), lip: 1 + finishes.indexOf(lip), cap: 1 + finishes.indexOf(style.capFinish),
+  };
+  return { finishes, slot };
+}
+
+/**
+ * A unit wheel's geometry, a group for each of its materials (see wheelSlots): the rubber and
+ * what is dark behind the disc first, then the disc, the rim's lip and the cap, by finish.
+ * `width` is in tyre radii.
  */
 export function wheelGeometry(style: WheelStyle, width: number) {
   const parts: Parts = { rubber: new Part(), face: new Part(), lip: new Part(), cap: new Part(), dark: new Part() };
   tyre(parts.rubber, style, width);
   face(parts, style, width);
   const geometry = new THREE.BufferGeometry();
-  const all = ORDER.map(name => parts[name]);
+  const { finishes, slot } = wheelSlots(style);
+  const runs: Part[][] = Array.from({ length: finishes.length + 1 }, () => []);
+  for (const name of ORDER) runs[slot[name]].push(parts[name]);
+  const all = runs.flat();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(all.flatMap(part => part.position), 3));
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(all.flatMap(part => part.normal), 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(all.flatMap(part => part.color), 3));
   let start = 0;
-  all.forEach((part, group) => {
-    const count = part.position.length / 3;
+  runs.forEach((run, group) => {
+    const count = run.reduce((sum, part) => sum + part.position.length / 3, 0);
     if (count) geometry.addGroup(start, count, group);
     start += count;
   });
@@ -453,13 +473,10 @@ function finished(finish: Finish) {
 /** What tells two styles' materials apart: the same key, the same materials. */
 export const wheelFinishKey = (style: WheelStyle) => `${style.finish}|${style.lip ? style.lipFinish : style.finish}|${style.capFinish}`;
 
-/** The materials of a wheel's groups, in the geometry's order. */
+/** The materials of a wheel's groups, in the geometry's order: the rubber's, then one per finish (wheelSlots). */
 export function wheelMaterials(style: WheelStyle): THREE.Material[] {
   return [
     new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 12, specular: new THREE.Color('#242424') }),
-    finished(style.finish),
-    finished(style.lip ? style.lipFinish : style.finish),
-    finished(style.capFinish),
-    new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 4, specular: new THREE.Color('#0a0a0a') }),
+    ...wheelSlots(style).finishes.map(finished),
   ];
 }

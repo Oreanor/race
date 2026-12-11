@@ -138,6 +138,53 @@ test('clutch while moving only allows braking',()=>{
   for(let i=0;i<60;i++)v.step(1/60,new Set(['KeyS','ShiftLeft']),config);
   assert.ok(v.speed<coasting-2);
 });
+test('a handbrake turn sheds most of its speed by the time the car faces back', () => {
+  for (const [shift, key, side] of [['ShiftLeft', 'KeyA', -1], ['ShiftRight', 'KeyD', 1]] as const) {
+    const car = new VehicleController([0, 0], 0);
+    const keys = new Set([shift, key]);
+    car.speed = 90 / 3.6;
+    for (let i = 0; i < 90; i++) car.step(1 / 60, keys, vehicleConfig);
+    assert.ok(side * car.heading > 165 * Math.PI / 180);
+    assert.ok(Math.abs(car.speed) < 3);
+
+    const distanceAtRelease = car.distance;
+    for (let i = 0; i < 60; i++) car.step(1 / 60, new Set(), vehicleConfig);
+    assert.ok(car.distance - distanceAtRelease < 2);
+  }
+});
+
+test('holding the handbrake through the turn brings the car to a standstill', () => {
+  const car = new VehicleController([0, 0], 0);
+  const keys = new Set(['ShiftLeft', 'KeyD']);
+  car.speed = 90 / 3.6;
+  for (let i = 0; i < 120; i++) car.step(1 / 60, keys, vehicleConfig);
+  assert.equal(car.speed, 0);
+  assert.ok(Math.abs(car.heading - Math.PI) < 10 * Math.PI / 180);
+  assert.ok(car.distance < 25);
+});
+
+test('a fast handbrake turn stops rotating after one revolution until the input is released', () => {
+  const config = { ...vehicleConfig, maxSpeed: 250 / 3.6 };
+  for (const [key, side] of [['KeyA', -1], ['KeyD', 1]] as const) {
+    const car = new VehicleController([0, 0], 0);
+    const keys = new Set(['ShiftLeft', key]);
+    car.speed = 200 / 3.6;
+    for (let i = 0; i < 180; i++) car.step(1 / 60, keys, config);
+    assert.ok(car.speed > 0);
+    assert.ok(Math.abs(car.heading - side * 2 * Math.PI) < 0.001);
+
+    const headingAtLimit = car.heading;
+    for (let i = 0; i < 120; i++) car.step(1 / 60, keys, config);
+    assert.equal(car.heading, headingAtLimit);
+    assert.equal(car.speed, 0);
+
+    car.step(1 / 60, new Set([key]), config);
+    car.speed = 120 / 3.6;
+    for (let i = 0; i < 60; i++) car.step(1 / 60, keys, config);
+    assert.ok(side * (car.heading - headingAtLimit) > Math.PI / 2);
+  }
+});
+
 test('ferrari pulls hardest, ford stays fast, howler is slower but not flat',()=>{
   const byId=(id:string)=>cars.find(car=>car.id===id)!;
   const pace=(car:typeof cars[number])=>{const v=new VehicleController([0,40],0);for(let i=0;i<60;i++)v.step(1/60,new Set(['KeyW']),{...vehicleConfig,acceleration:car.acceleration,maxSpeed:car.maxSpeed});return v.speed;};

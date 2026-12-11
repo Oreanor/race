@@ -1,12 +1,17 @@
 import { BASE_PATH } from '../config/basePath.ts';
 import type { LizardWallGrip } from '../game/Spider.ts';
 import type { CityPose } from '../game/traffic/CityPatrol.ts';
+import type { BattleTeam, BattleWeapon } from '../game/events/Battle.ts';
+import type { UfoPose } from '../game/events/Invasion.ts';
+import type { FighterPose } from '../rendering/vehicleLayer/types.ts';
+import type { WorldChange } from './worldDamage.ts';
+import type { CarPose, RailSegment, TrainAction } from '../game/Trains.ts';
 // Multiplayer wire format, shared by the server (server/multiplayer.ts) and
-// the client (net/NetClient). The world itself needs no syncing: every client
-// builds it from the same map tiles. Only the players travel over the wire.
+// the client (net/NetClient). Clients build the map from the same tiles and
+// exchange the players, traffic, mission claims and changes to the world.
 
 /** bump when the messages change: an old tab is told to reload instead of sending junk */
-export const NET_VERSION = 5;
+export const NET_VERSION = 8;
 /** the relay's port: it serves the game (proxying Next) and the multiplayer socket */
 export const NET_PORT = 3001;
 /** the multiplayer socket's path on that port */
@@ -21,11 +26,15 @@ export const HIT_DAMAGE = 15;
 /** farther than this, a hit is not believed (m) */
 export const HIT_RANGE = 250;
 /** shared traffic: cars one player drives (and parks, and the police after them) for everybody around */
-export const TRAFFIC_MAX = 40;
+export const TRAFFIC_MAX = 80;
+export const BATTLE_WEAPONS: readonly BattleWeapon[] = ['gun', 'laser', 'rocket', 'flame', 'eyes', 'fireball'];
+export type TrafficShot = { seq: number; point: [number, number]; altitude: number; kind: BattleWeapon; hit: boolean };
 
 /** A car of the shared traffic. Its id starts with the driving player's id and a colon. */
 export type TrafficCar = { id: string; car: string; p: [number, number]; h: number; s: number; hp: number;
-  /** parked: can be hijacked */ pk?: 1; city?: CityPose; by?: string };
+  /** parked: can be hijacked */ pk?: 1; city?: CityPose; by?: string;
+  team?: BattleTeam; fighter?: FighterPose; ufo?: Omit<UfoPose, 'position' | 'lightning'>; shot?: TrafficShot;
+};
 
 export type WalkerPose = {
   airborne: boolean; crouch: number; jumpSpread?: number; wallGrip?: LizardWallGrip;
@@ -94,9 +103,19 @@ export type ClientMessage =
   /** the traffic we drive, NET_HZ times a second */
   | { t: 'traffic'; cars: TrafficCar[] }
   /** our bullet hit a traffic car (goes to the player driving it) */
-  | { t: 'thit'; id: string }
+  | { t: 'thit'; id: string; dmg: number }
   /** we hijacked a parked traffic car (goes to the player who parked it) */
-  | { t: 'take'; id: string };
+  | { t: 'take'; id: string }
+  /** we would start the shared mission `id` (its pin at `p`): the server says whether it is still free */
+  | { t: 'claim-mission'; id: string; p: [number, number] }
+  /** our mission is over (`hold`: won or lost, its spot rests a while) or was never started after all */
+  | { t: 'mission-done'; id: string; hold: boolean }
+  /** tracks round us, for the trains the server runs */
+  | { t: 'rail'; segments: RailSegment[] }
+  /** we pushed, pulled, blew up, set fire to or doused a train car */
+  | { t: 'train-action'; id: string; index: number; action: TrainAction; at: [number, number] }
+  /** what we did to the world (marks, glass, trees, props, window fires) and the shots and bursts that did it */
+  | { t: 'world-damage'; changes: WorldChange[] };
 
 export type ServerMessage =
   | { t: 'welcome'; id: string }
@@ -109,11 +128,21 @@ export type ServerMessage =
   /** the traffic player `from` drives */
   | { t: 'traffic'; from: string; at: number; cars: TrafficCar[] }
   /** somebody's bullet hit one of our traffic cars */
-  | { t: 'thit'; id: string; from: string }
+  | { t: 'thit'; id: string; from: string; dmg: number }
   /** somebody hijacked one of the cars we parked */
   | { t: 'take'; id: string; from: string }
   /** the server will not take us: an outdated page, or no room */
-  | { t: 'reject'; reason: 'version' | 'full' };
+  | { t: 'reject'; reason: 'version' | 'full' }
+  /** missions somebody has taken (`reset`: the full list starts here, forget the old one) */
+  | { t: 'mission-claimed'; ids: string[]; reset?: true }
+  /** missions free again */
+  | { t: 'mission-open'; ids: string[] }
+  | { t: 'claim-result'; id: string; ok: boolean }
+  /** every train car near us, as the server runs them, stamped with the server's clock (ms) */
+  | { t: 'trains'; at: number; cars: CarPose[] }
+  | { t: 'world-damage'; changes: WorldChange[] };
+
+export const SHARED_MISSION_ID = /^m:(arena|race|delivery|collect|invasion|ufo|battle|future|dragon|tanks):\d{1,2}\/\d{1,7}\/\d{1,7}:\d{1,2}$/;
 
 const plain = (raw: unknown, max: number) => String(raw ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 

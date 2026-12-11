@@ -30,7 +30,7 @@ export type FireCallWorld = {
   errand: boolean;
   onMission: boolean;
   avoid: [number, number][];
-  fireFacadesNear: (at: [number, number], radius: number) => { panes: { at: Position; altitude: number; oe: number; on: number }[] } | null;
+  fireFacadesNear: (at: [number, number], radius: number) => { panes: { at: Position; altitude: number; oe: number; on: number; hw?: number; hh?: number }[] } | null;
   pickBeaconSpot: (here: [number, number], heading: number, seed: number, avoid: [number, number][]) => [number, number];
   setFireHouse: (site: { panes: FirePaneSpec[]; available?: number } | null) => void;
   syncMissionVisuals: (show?: boolean) => void;
@@ -61,6 +61,8 @@ export function updateFireCall(state: FireCallState, world: FireCallWorld, requi
       altitude: p.altitude,
       oe: p.oe,
       on: p.on,
+      hw: p.hw,
+      hh: p.hh,
     }));
     const n = pickBurningCount(specs.length, seed ^ (attempt * 9137));
     const burning = pickBurningPanes(specs, n, seed ^ 0x9e3779b9 ^ (attempt * 17));
@@ -94,6 +96,8 @@ export function startFireCall(state: FireCallState, world: FireCallWorld) {
       altitude: p.altitude,
       oe: p.oe,
       on: p.on,
+      hw: p.hw,
+      hh: p.hh,
     }));
     const seed = Math.round(site[0] * 1e5) ^ Math.round(site[1] * 1e5) ^ (performance.now() | 0);
     const n = pickBurningCount(specs.length, seed);

@@ -80,20 +80,27 @@ export { metersBetween, METERS_PER_DEGREE } from './meters.ts';
 
 /** handbrake spin: from this speed (m/s) the tail comes round */
 const SPIN_MIN_SPEED = 5;
-/** handbrake spin: top yaw rate (rad/s) — a half turn in about 1.2 s, and on round while it slides */
+/** Maximum yaw rate and angle for a held handbrake turn. */
 const SPIN_YAW_MAX = 2.6;
+const SPIN_MAX_ANGLE = 2 * Math.PI;
 /** handbrake spin: how much of the yaw goes into the slide (the rest turns the travel direction) */
 const SPIN_SLIDE = 0.85;
 /** handbrake: share of its force that slows the car going straight (~6.6 m/s², the brake is 12) */
 const HANDBRAKE_SCRUB = 0.3;
-/** handbrake spin: share of its force that slows the car while sliding sideways */
-const SPIN_SCRUB = 0.3;
+/** Additional tyre scrub builds from outside the normal steering slip up to a broadside slide. */
+const SPIN_SCRUB_START = 0.65;
+const SPIN_SCRUB_FULL = 1.6;
+const SPIN_SCRUB = 0.65;
+/** Keep the body rotating as an established slide loses speed. */
+const SPIN_YAW_FLOOR = 1.7;
+const SLIP_STOP_SPEED = 0.4;
 
 export class VehicleController {
   position: Position; heading: number; speed=0;   distance=0; throttle=0; slip=0; steer=0;
   /** Engine revs 0..1 (idle ≈ 0.08, redline = 1). */
   revs = 0.08;
   private launch = 0;
+  private handbrakeTurn = 0;
   /** last step: Shift + gas at a standstill (the clutch held in, revs building) */
   private clutched = false;
   /** Visual intensity while holding the engine against the brake at a stop. */
@@ -215,12 +222,21 @@ export class VehicleController {
     else if(brake) this.speed-=(this.speed>0?braking:acceleration)*dt;
     const steerKey=Number(keys.has('KeyD'))-Number(keys.has('KeyA'));
     this.steer=steerKey;
-    // handbrake + steering at speed: the tail comes round — the body spins (up to a full 180°)
-    // while the car keeps sliding the way it was going
-    const spinning=handbrake && steerKey!==0 && this.speed/scale>SPIN_MIN_SPEED;
-    // sliding sideways scrubs speed less hard than locked wheels going straight
-    // only the rear wheels lock: it slows gently and mostly breaks the tail loose (the brake stops)
-    if(handbrake && Math.abs(this.speed) > 0.1) this.speed-=Math.sign(this.speed)*handbrakeForce*(spinning?SPIN_SCRUB:HANDBRAKE_SCRUB)*dt;
+    if (!handbrake || steerKey === 0) this.handbrakeTurn = 0;
+    const spinRemaining = SPIN_MAX_ANGLE - steerKey * this.handbrakeTurn;
+    const spinLimitReached = spinRemaining <= 0;
+    const slipAngle = Math.abs(this.slip);
+    const sliding = slipAngle > SPIN_SCRUB_START;
+    const spinning = handbrake && steerKey !== 0 && !spinLimitReached && this.speed > SLIP_STOP_SPEED
+      && (sliding || this.speed / scale > SPIN_MIN_SPEED);
+    // The tyres shed more speed as the car turns across its path, even if Shift is released mid-slide.
+    const slideAmount = Math.min(1, Math.max(0, (slipAngle - SPIN_SCRUB_START) / (SPIN_SCRUB_FULL - SPIN_SCRUB_START)));
+    const slideScrub = SPIN_SCRUB * (spinLimitReached ? 1 : slideAmount);
+    const scrub = (handbrake ? HANDBRAKE_SCRUB : 0) + slideScrub;
+    if (scrub > 0) {
+      const speed = Math.abs(this.speed) - handbrakeForce * scrub * dt;
+      this.speed = speed > 0 ? Math.sign(this.speed) * speed : 0;
+    }
     if(handbrake && Math.abs(this.speed) <= 0.1 && !gas) this.speed=0;
     // clutch launch: Shift + gas standing still revs the engine up; let go of Shift with the gas
     // still down and the car leaps off — the harder, the higher the revs were
@@ -243,13 +259,14 @@ export class VehicleController {
     if(this.launch>0.05) this.revs=Math.max(this.revs, this.launch*0.85);
     this.throttle=((gas&&!handbrake)&&this.speed>0.35)||Math.abs(this.slip)>0.35?1:0;
 
-    const steer=steerKey;
+    const steer = spinLimitReached ? 0 : steerKey;
     const pace=this.speed/scale;
     if(spinning){
       // yaw quicker the faster we slide; the travel direction lags (it turns only a little)
-      // it keeps coming round as long as the speed lasts (a 180, a 360 …); the slide angle
-      // is kept in −π…π so the travel direction (heading − slip) stays the same
-      const yaw=steer*Math.min(SPIN_YAW_MAX, 1.1+pace*0.05)*dt;
+      // Wrap the slip angle without changing the travel direction (heading − slip).
+      const yawRate = Math.max(sliding ? SPIN_YAW_FLOOR : 0, 1.1 + pace * 0.05);
+      const yaw = steer * Math.min(spinRemaining, Math.min(SPIN_YAW_MAX, yawRate) * dt);
+      this.handbrakeTurn += yaw;
       this.heading+=yaw;
       this.slip+=yaw*SPIN_SLIDE;
       if(this.slip>Math.PI) this.slip-=Math.PI*2;
@@ -268,7 +285,7 @@ export class VehicleController {
       const settle=Math.abs(this.slip)>0.7?3:7;
       this.slip+=(wantedSlip-this.slip)*(1-Math.exp(-dt*settle));
     }
-    if(Math.abs(this.speed)<0.4) this.slip=0;
+    if(Math.abs(this.speed)<SLIP_STOP_SPEED) this.slip=0;
     const travel=this.heading-this.slip;
     const move=this.speed*dt; this.distance+=Math.abs(move); this.position=offsetPosition(this.position,Math.sin(travel)*move,Math.cos(travel)*move);
   }

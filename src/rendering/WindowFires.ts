@@ -1,10 +1,12 @@
 import type { Position } from '@/game/VehicleController';
-import type { FirePaneSpec, HouseFx } from './BurningHouse.ts';
+import type { FireMarker, FirePaneSpec, HouseFx } from './BurningHouse.ts';
+import type { WorldFire } from '@/net/worldDamage';
 
 /**
  * Fires started by rockets or fire jets in a house's windows: the window hit burns —
- * about a minute, then it goes out and leaves soot. Water puts it out at once. Panes are the
- * façade's own windows (fireFacadesNear), drawn by the façade shader like the fire-call house.
+ * about a minute, then it goes out and leaves a charred opening under its soot. Water puts it out
+ * at once. Panes are the façade's own windows (fireFacadesNear: the glass's centre and size),
+ * drawn by the façade shader like the fire-call house.
  */
 
 const EARTH = 6378137;
@@ -17,12 +19,16 @@ const SOOT_MS = 180000;
 const HIT_REACH = 5;
 /** never more than this many windows known at once (the oldest soot goes first) */
 const MAX_PANES = 400;
+/** the soot a window lays is all there after this long (ms; the shader's FIRE_SOOT_S) */
+const SOOT_GROW_MS = 40000;
 
 type FirePane = FirePaneSpec & {
   house?: string;
   playerStarted?: boolean;
   state: 'idle' | 'lit' | 'out';
   litAt: number;
+  /** when its soot began to gather: at its first fire (lit again, it keeps what it had) */
+  sootAt: number;
   outAt: number;
   steamUntil: number;
   /** when it went out (soot clock) */
@@ -43,17 +49,27 @@ function metres(a: Position, b: Position) {
 
 export class WindowFires {
   private panes: FirePane[] = [];
+  onChange?: (effect: WorldFire) => void;
 
   /** windows burning now */
   get burning() { return this.panes.reduce((n, p) => n + (p.state === 'lit' ? 1 : 0), 0); }
 
-  private light(pane: FirePane, now: number, relight = false, player = false) {
-    if (pane.state === 'lit' || (pane.state === 'out' && !relight)) return;
+  private light(pane: FirePane, now: number, relight = false, player = false, remote?: WorldFire) {
+    if (!remote && (pane.state === 'lit' || (pane.state === 'out' && !relight))) return;
+    // told again of a window still burning there (a fire-call house goes on): it burns on, it does not catch anew
+    if (remote && pane.state === 'lit') {
+      pane.outAt = Math.max(pane.outAt, now + remote.duration);
+      return;
+    }
+    // lit again: the soot it had laid stays, and goes on from there
+    pane.sootAt = pane.state === 'out' ? now - Math.min(SOOT_GROW_MS, Math.max(0, pane.doneAt - pane.sootAt)) : now;
     pane.state = 'lit';
     pane.litAt = now;
     pane.playerStarted = player;
-    pane.outAt = now + (player ? 90_000 : BURN_MS * rand(0.8, 1.2));
+    const duration = remote?.duration ?? (player ? 90_000 : BURN_MS * rand(0.8, 1.2));
+    pane.outAt = now + duration;
     pane.steamUntil = 0;
+    if (!remote) this.onChange?.({ kind: 'window-fire', at: pane.at, altitude: pane.altitude, duration });
   }
 
   /** the known window nearest a point (m), with how far */
@@ -79,18 +95,40 @@ export class WindowFires {
   }
 
   /** A house's façade windows (from the map), and the hit on it: the window nearest it catches. */
-  ignite(windows: FirePaneSpec[], at: Position, altitude: number, now: number, relight = false, house?: string, player = false) {
+  ignite(windows: FirePaneSpec[], at: Position, altitude: number, now: number, relight = false, house?: string, player = false, remote?: WorldFire) {
     for (const w of windows) {
       // the same window twice (two hits on one house) is one pane
       const known = this.panes.find((p) => Math.abs(p.altitude - w.altitude) < 0.5 && Math.hypot(metres(p.at, w.at).e, metres(p.at, w.at).n) < 0.3);
       if (known) { known.house ??= house; continue; }
-      this.panes.push({ ...w, house, at: [...w.at] as Position, state: 'idle', litAt: 0, outAt: 0, steamUntil: 0, doneAt: 0 });
+      this.panes.push({ ...w, house, at: [...w.at] as Position, state: 'idle', litAt: 0, sootAt: 0, outAt: 0, steamUntil: 0, doneAt: 0 });
     }
     const near = this.nearest(at, altitude);
     if (!near || near.d > HIT_REACH) return false;
-    this.light(near.pane, now, relight, player);
+    this.light(near.pane, now, relight, player, remote);
     this.trim();
     return true;
+  }
+
+  applyRemote(change: WorldFire, windows: FirePaneSpec[], now: number) {
+    const start = now - (change.age ?? 0);
+    if (!change.duration) {
+      const near = this.nearest(change.at, change.altitude);
+      if (!near || near.d > HIT_REACH || near.pane.state !== 'lit' || near.pane.litAt > start) return false;
+      near.pane.state = 'out';
+      near.pane.doneAt = start;
+      near.pane.steamUntil = start + 1800;
+      return true;
+    }
+    if (start + change.duration + SOOT_MS < now) return false;
+    const known = this.nearest(change.at, change.altitude);
+    if (known && known.d <= HIT_REACH && known.pane.state !== 'idle' && known.pane.litAt > start) return false;
+    const applied = this.ignite(windows, change.at, change.altitude, start, true, undefined, false, change);
+    const pane = this.nearest(change.at, change.altitude)?.pane;
+    if (applied && pane && pane.outAt < now) {
+      pane.state = 'out';
+      pane.doneAt = pane.outAt;
+    }
+    return applied;
   }
 
   playerIncidents(): FireIncident[] {
@@ -128,16 +166,20 @@ export class WindowFires {
 
   private trim() {
     if (this.panes.length <= MAX_PANES) return;
-    const order = (p: FirePane) => (p.state === 'lit' ? 2 : p.state === 'idle' ? 1 : 0);
+    // a burnt-out window shows (black, sooty); an idle one is only a candidate: it goes first
+    const order = (p: FirePane) => (p.state === 'lit' ? 2 : p.state === 'out' ? 1 : 0);
     this.panes.sort((a, b) => order(b) - order(a) || b.doneAt - a.doneAt);
     this.panes.length = MAX_PANES;
   }
 
-  /** For the façade shader: burning windows (their soot growing as they burn) and burnt-out ones. */
-  markers(now: number): { at: Position; altitude: number; lit: boolean; soot: number }[] {
+  /**
+   * For the façade shader: burning windows and burnt-out ones. It runs their clocks itself
+   * (flames catching and dying down, soot gathering), so these change only when a window does.
+   */
+  markers(): FireMarker[] {
     return this.panes.filter((p) => p.state !== 'idle').map((p) => ({
-      at: p.at, altitude: p.altitude, lit: p.state === 'lit',
-      soot: p.state === 'lit' ? Math.min(1, Math.max(0, (now - p.litAt) / Math.max(1, p.outAt - p.litAt))) : 1,
+      at: p.at, altitude: p.altitude, oe: p.oe, on: p.on, hw: p.hw, hh: p.hh,
+      lit: p.state === 'lit', litAt: p.litAt, sootAt: p.sootAt, endAt: p.state === 'lit' ? p.outAt : p.doneAt,
     }));
   }
 
@@ -163,6 +205,7 @@ export class WindowFires {
       pane.state = 'out';
       pane.doneAt = now;
       pane.steamUntil = now + 1800;
+      this.onChange?.({ kind: 'window-fire', at: pane.at, altitude: pane.altitude, duration: 0 });
       fresh = true;
     } else if (pane.steamUntil > now) pane.steamUntil = Math.max(pane.steamUntil, now + 600);
     return { e: best.e, n: best.n, u: best.u, fresh, at: pane.at, altitude: pane.altitude };
@@ -178,7 +221,8 @@ export class WindowFires {
       // not every tick: enough to read as a steady plume, not a wall hiding the flames
       if (burning && Math.random() > 0.45) continue;
       const o = metres(here, pane.at);
-      const e = o.e + pane.oe * 0.2, n = o.n + pane.on * 0.2, u = pane.altitude - carAlt + 0.1;
+      // smoke gathers where the tongues over the opening end, so it does not hide them
+      const e = o.e + pane.oe * 0.2, n = o.n + pane.on * 0.2, u = pane.altitude - carAlt + (burning ? (pane.hh ?? 0.7) + 1.5 : 0.1);
       out.push(burning
         ? { e, n, u, oe: pane.oe, on: pane.on, mode: 'smoke', strength: 1 }
         : { e, n, u, oe: pane.oe, on: pane.on, mode: 'steam', strength: Math.max(0.15, (pane.steamUntil - now) / 1800) });
