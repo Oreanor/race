@@ -11,8 +11,16 @@ const ab = new THREE.Vector3(), ac = new THREE.Vector3(), nn = new THREE.Vector3
 
 export class MeshKit {
   private parts = new Map<string, number[]>();
+  /** per material: each vertex's rise with the ground (the iGround attribute), once any is set */
+  private lifts = new Map<string, number[]>();
   /** the material later faces go to */
   material = 'default';
+  /**
+   * How far later vertices rise with the relief over the model's own ground (simpleLit adds
+   * iGround × relief): a number for a rigid part, a function of x, z for one that follows the
+   * ground, null for none.
+   */
+  lift: number | ((x: number, z: number) => number) | null = null;
 
   private out() {
     let list = this.parts.get(this.material);
@@ -27,7 +35,13 @@ export class MeshKit {
     if (out && nn.dot(out) < 0) { const t = b; b = c; c = t; nn.negate(); }
     nn.normalize();
     const list = this.out();
+    const before = list.length / 6;
     for (const p of [a, b, c]) list.push(p.x, p.y, p.z, nn.x, nn.y, nn.z);
+    const lift = this.lift;
+    let lifts = this.lifts.get(this.material);
+    if (lift === null && !lifts) return;
+    if (!lifts) this.lifts.set(this.material, lifts = new Array<number>(before).fill(0));
+    for (const p of [a, b, c]) lifts.push(lift === null ? 0 : typeof lift === 'number' ? lift : lift(p.x, p.z));
   }
 
   /** A quad a b c d (round its edge); `out` as for tri. */
@@ -141,7 +155,7 @@ export class MeshKit {
     if (last[0] > 1e-3) this.fan(rings[rings.length - 1], v3(0, 1, 0));
   }
 
-  /** The gathered faces: one non-indexed geometry (position, normal) per material. */
+  /** The gathered faces: one non-indexed geometry (position, normal; iGround once lifted) per material. */
   finish(): Map<string, THREE.BufferGeometry> {
     const out = new Map<string, THREE.BufferGeometry>();
     for (const [key, list] of this.parts) {
@@ -150,8 +164,12 @@ export class MeshKit {
       const buffer = new THREE.InterleavedBuffer(data, 6);
       geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, 0));
       geometry.setAttribute('normal', new THREE.InterleavedBufferAttribute(buffer, 3, 3));
+      const lifts = this.lifts.get(key);
+      if (lifts) geometry.setAttribute('iGround', new THREE.BufferAttribute(new Float32Array(lifts), 1));
       geometry.computeBoundingBox();
       geometry.computeBoundingSphere();
+      // the relief moves lifted vertices up and down: room for that, or a part is culled while in view
+      if (lifts) geometry.boundingSphere!.radius += lifts.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
       out.set(key, geometry);
     }
     return out;

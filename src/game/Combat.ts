@@ -4,7 +4,7 @@ import { VehicleController, bumpDamage, vehicleImpact, resolveVehicleCollision, 
 import { shoveFromHit, stepShove, type Shove } from './carShove.ts';
 import { PLAYER_MARKER_COLOR } from './net/NetPlayers.ts';
 import { HealthMeters, meterAnchor, type Meter } from './hud/HealthMeters.ts';
-import { isHeistPursuer, ROAD_HUNTER_RANGE, type TrafficBot } from './TrafficBots.ts';
+import { bumpedPlayer, isHeistPursuer, ROAD_HUNTER_RANGE, type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
 import { metersBetween } from './meters.ts';
 import { DINO_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout } from './mech/MechSpec.ts';
@@ -23,7 +23,7 @@ function driverLabel({ id, driver, car }: { id: string; driver: string; car: Car
 }
 
 /** What this part reads and drives in the game. */
-export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'fighterAirborne' | 'fighterInvulnerable' | 'resetFighterNow' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
+export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'fighterAirborne' | 'fighterInvulnerable' | 'resetFighterNow' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'shieldAbsorbs' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
 
 /**
  * Cars against cars: who is a target, bumps and rams between them, the hunters' guns, damage
@@ -87,14 +87,14 @@ export class Combat {
       this.game.ground.wheelTargets.ready = false;
     }
     // movers vs movers + movers vs parked — never parked×parked (O(n²) waste on kerb props)
-    type Body = { id: string; controller: VehicleController; car: Car; ram?: TrafficBot['ram'] };
+    type Body = { id: string; controller: VehicleController; car: Car; ram?: TrafficBot['ram']; bot?: TrafficBot };
     const haulId = this.game.hauler.haul?.id;
     const movers: Body[] = [
       { id: 'player', controller: this.game.vehicle, car: this.game.car },
       ...this.game.sharedTraffic.drivenBodies(),
       ...this.game.trafficBots
         .filter(bot => !this.game.combatLayer || this.game.combatLayer.isTargetAlive(bot.id))
-        .map(({ id, controller, car, ram }) => ({ id, controller, car, ram })),
+        .map(bot => ({ id: bot.id, controller: bot.controller, car: bot.car, ram: bot.ram, bot })),
     ].filter(participant => participant.id !== haulId);
     const parked: Body[] = this.game.sharedTraffic.parkedBodies().filter(p => p.id !== haulId);
 
@@ -166,6 +166,12 @@ export class Combat {
 
       applyPosition(a, collision.a);
       applyPosition(b, collision.b);
+      // a bot driving into us loses its way on (else it pushes on into us for ever) and backs off
+      if (a.id === 'player' && b.bot) {
+        const toUs = Math.atan2(-collision.delta[0], -collision.delta[1]);
+        if (Math.cos(toUs - b.controller.heading) * Math.sign(b.controller.speed) > 0.2) b.controller.speed *= -0.2;
+        bumpedPlayer(b.bot, metersBetween(a.controller.position, b.controller.position), now);
+      }
       if (this.game.crime.heist && ((a.id === 'player' && b.id.startsWith('police')) || (b.id === 'player' && a.id.startsWith('police')))) {
         this.game.crime.heist.caught = true;
       }
@@ -277,6 +283,7 @@ export class Combat {
    */
   hitByPlayer(name: string, damage: number, from?: string): boolean {
     if (!this.game.driving || this.game.mode !== 'roam' || this.game.wanted.fight || this.game.playerHp <= 0 || this.game.evadesProjectiles()) return false;
+    if (this.game.shieldAbsorbs(damage)) return false;
     this.game.playerHp = Math.max(0, this.game.playerHp - damage);
     this.game.combatLayer?.flashPlayer(160);
     const now = performance.now();
@@ -406,6 +413,8 @@ export class Combat {
 
   damagePlayer(amount: number, flash = 220, jetImpactSpeed?: number) {
     if (!this.game.driving || amount <= 0 || this.game.playerHp <= 0 || this.game.fighterInvulnerable) return;
+    // the shield takes the blow (not a jet's crash into the ground)
+    if (jetImpactSpeed == null && this.game.shieldAbsorbs(amount)) return;
     this.game.playerHp = Math.max(0, this.game.playerHp - amount);
     this.game.combatLayer?.flashPlayer(flash);
     // a bank job ends in an arrest (updateHeist), with its own place and bill

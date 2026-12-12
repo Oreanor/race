@@ -6,13 +6,14 @@ import { metersBetween } from '../meters.ts';
 import { defaultMapLabelFilters, type MapLabelFilters, type MapLabelKind } from '../mapLabels.ts';
 import { Heist } from '../crime/Heist.ts';
 import { makeMapLabel, newMarker, type MapMarker } from '../hud/mapPins.ts';
+import { AreaNames } from '../hud/areaNames.ts';
 import { basesFromFeatures, hubsFromFeatures, militaryStands, type Base } from '../Travel.ts';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { BATTLE_TANK_ID } from '../mech/MechSpec.ts';
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type PlacesGame = Pick<GameEngine, 'collisions' | 'driving' | 'feed' | 'fuelLayer' | 'jobs' | 'map' | 'mapLabelsAt' | 'mapLabelsAtPos' | 'mapLoaded' | 'mapViewOpen' | 'settings' | 'travel' | 'vehicle'>;
+export type PlacesGame = Pick<GameEngine, 'collisions' | 'driving' | 'feed' | 'fuelLayer' | 'jobs' | 'map' | 'mapLabelsAt' | 'mapLabelsAtPos' | 'mapLoaded' | 'mapViewOpen' | 'overview' | 'overviewTarget' | 'settings' | 'travel' | 'vehicle'>;
 
 /**
  * The places on the map from the real data: fuel stations, car services, dealerships, banks,
@@ -45,6 +46,9 @@ export class Places {
   civics = new Map<string, Station & { kind: CivicKind }>();
 
   serviceMarkers = new Map<string, MapMarker>();
+
+  /** districts, quarters and villages written across their ground on the map */
+  areaNames = new AreaNames();
 
   /** which POI/hub plaques are drawn (chip bar on the map) */
   mapLabelFilters: MapLabelFilters = defaultMapLabelFilters();
@@ -271,6 +275,8 @@ export class Places {
 
   /** Rebuild fuel/hub plaques; on the M map at most a few times a second (or after a pan). */
   refreshMapLabels(force = false) {
+    // every frame: they follow the zoom; only straight from above (not in the climb)
+    this.areaNames.update(this.game.map, this.game.overviewTarget > 0 && this.game.overview > 0.98);
     const now = performance.now();
     if (this.game.mapViewOpen()) {
       const c = this.game.map.getCenter();
@@ -290,6 +296,7 @@ export class Places {
   }
 
   clearMapLabelMarkers() {
+    this.areaNames.clear();
     for (const [id, marker] of this.serviceMarkers) {
       marker.remove();
       this.serviceMarkers.delete(id);

@@ -802,7 +802,7 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
     put(skull, axleDrum(0.24, 0.15), mats.joint, side * 0.70, -0.12, 0.40);
     const eyeZ = 0.62, eyeY = 0.72, eyeX = headAt(eyeZ).half;
     F(skull, mats.tube, 0.1, 0.27, 0.6, side * eyeX, eyeY, eyeZ, 0.04).rotation.set(0.1, -side * 0.1, 0);
-    const eye = F(skull, eyeMaterial, 0.08, 0.12, 0.48, side * (eyeX + 0.04), eyeY, eyeZ + 0.02, 0.03);
+    const eye = F(skull, eyeMaterial, 0.08, 0.12, 0.48, side * (eyeX + 0.04), eyeY, eyeZ + 0.02, 0.03, 1, 0.5);
     eye.rotation.set(0.1, -side * 0.1, 0);
     const eyeMuzzle = new THREE.Object3D();
     eyeMuzzle.name = 'muzzle-dino-eye';

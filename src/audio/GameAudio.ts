@@ -932,6 +932,22 @@ export class GameAudio {
   }
 
   /** how loud (and which side) a sound out in the world is to us: `at` null is ours, right here */
+  /**
+   * A dragon's fireball bursting: the explosion, heard much further off than a rocket's (they land up to a
+   * kilometre away, and a volley's three each get their own), never fading below a distant thud.
+   */
+  fireballBlast(at: Position | null) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.currentTime - this.lastFireballBoom < 0.03) return;
+    const placed = this.placed(at, 9000);
+    const gain = Math.max(placed.gain, 0.3 * this.nearness), pan = placed.pan;
+    if (gain < 0.01) return;
+    this.lastFireballBoom = ctx.currentTime;
+    this.sample('explosion', 1.1 * gain, pan, 0.55 + Math.random() * 0.08);
+    this.tone(48, 0, 1.2, 0.55 * gain, 'sine', 22);
+  }
+  private lastFireballBoom = 0;
+
   private placed(at: Position | null, reach: number) {
     if (!at || !this.heard) return { gain: this.nearness, pan: 0 };
     const s = spatial(this.heard, { id: 'placed', position: at, velocity: [0, 0] }, reach);

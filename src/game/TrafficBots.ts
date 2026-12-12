@@ -659,7 +659,35 @@ export type TrafficBot = {
   huntId: string | null;
   huntRange: number;
   ram?: { until: number; readyAt: number };
+  /** it ran into a player (ms timestamp), how far apart their middles were then (m: a plane is wide) */
+  bumpedAt?: number;
+  bumpRange?: number;
+  /** after running into a player: backing off till then (ms), the wheel this way */
+  recoilUntil?: number;
+  recoilSide?: number;
 };
+
+/** after it ran into a player a car backs off this long (ms), and keeps this much further off for a while (ms, m) */
+const RECOIL_MS = 1300, KEEP_OFF_MS = 9000, KEEP_OFF_M = 9;
+/** a car that has rammed a player does not ram again for this long (ms) */
+const RAM_AGAIN_MS = 30000;
+
+/**
+ * The car ran into a player (`range`: from its middle to theirs): it loses its way on, and is to
+ * back off (see advanceTrafficBot) rather than press on into them. Not a heist officer: they are after contact.
+ */
+export function bumpedPlayer(bot: TrafficBot, range: number, now = performance.now()) {
+  if (isHeistPursuer(bot.id)) return;
+  const fresh = !bot.bumpedAt || now - bot.bumpedAt > RECOIL_MS + 400;
+  bot.bumpedAt = now;
+  bot.bumpRange = range;
+  // one ram is its revenge: after that it stands off (and shoots, if it has guns), not at them again for a good while
+  if (bot.ram) bot.ram.readyAt = Math.max(bot.ram.readyAt, now + RAM_AGAIN_MS);
+  if (fresh) {
+    bot.recoilUntil = now + RECOIL_MS;
+    bot.recoilSide = (bot.routeSeed || 0) % 2 ? 1 : -1;
+  }
+}
 
 // Heist officers have to make contact to arrest the player.
 export const isHeistPursuer = (id: string) => /^police-\d+$/.test(id);
@@ -876,9 +904,11 @@ function hunterKeys(bot: TrafficBot, aim: Position, clear: boolean, now: number)
   }
   if (bot.ram && (!clear || off > 1)) bot.ram.until = now;
   const ramming = now < (bot.ram?.until ?? 0);
-  const retreat = range < (armed ? 28 : ready ? 16 : 27);
+  // it ran into them a moment ago: their body reaches further than their middle (a plane's wings), it keeps off that
+  const keepOff = bot.bumpedAt && now - bot.bumpedAt < KEEP_OFF_MS ? (bot.bumpRange ?? 0) + KEEP_OFF_M : 0;
+  const retreat = range < Math.max(armed ? 28 : ready ? 16 : 27, keepOff - 3);
   const reverse = retreat && off <= Math.PI / 2;
-  const gap = range - (armed ? 42 : 23);
+  const gap = range - Math.max(armed ? 42 : 23, keepOff);
   const targetSpeed = ramming ? 24 : retreat ? (reverse ? -5 : 6) : off > 0.35
     ? 4 : Math.min(12, Math.max(0, gap * 0.65));
   const keys = new Set<string>();
@@ -919,6 +949,16 @@ export function advanceTrafficBot(
     bot.routeIndex = 1;
   }
   const calm = bot.mood !== 'hunt';
+  // it ran into a player: calm traffic gives up the way ahead; one after them backs off a car's length first
+  if (bot.recoilUntil && now < bot.recoilUntil && calm) { bot.recoilUntil = 0; backOff(bot, bot.recoilSide ?? 1, now); }
+  if (bot.recoilUntil && now < bot.recoilUntil) {
+    if (bot.ram) bot.ram.until = now;
+    const back = new Set(['KeyS', (bot.recoilSide ?? 1) > 0 ? 'KeyD' : 'KeyA']);
+    bot.controller.step(dt, back, { ...config, reverseSpeed: Math.min(config.reverseSpeed, 5) });
+    bot.position = [...bot.controller.position];
+    bot.heading = bot.controller.heading;
+    return;
+  }
   if (calm && bot.backingUntil && now < bot.backingUntil) {
     // backing out: slow, wheel turned so the nose swings away
     const back = new Set(['KeyS', (bot.backingSide ?? 1) > 0 ? 'KeyD' : 'KeyA']);

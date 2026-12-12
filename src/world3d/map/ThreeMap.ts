@@ -592,6 +592,9 @@ export class ThreeMap {
   /** Stream ring used for isotropic boot warm (past fog so looking around stays hot). */
   get loadRadius() { return this.world.options.loadRadius; }
 
+  /** How far the eye reaches now (m): the far edge of the haze. What is seen can be shot. */
+  sightRange() { return this.uniforms.uFogFar.value; }
+
   /** Everything inside the fog is in: the world can be shown without anything popping in later. */
   areTilesLoaded(radius = this.uniforms.uFogFar.value) {
     return this.world.loadedAround(this.camera.state.center, radius) && !this.gpuWarmQueue.length && !this.gpuWarmFence;

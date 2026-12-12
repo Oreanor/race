@@ -767,9 +767,10 @@ export class WorldParticles {
    * Car explosion: fireball, flying embers, a ground shockwave and rising black smoke.
    * `ring`: the shockwave flat on the ground (not for a blast on a wall). `smoke`: whether smoke comes off it.
    */
-  explosion(here: Position, at: Enu, size: number, now: number, major = true, ring = major, ringUp = at.u - 0.6, smoke = true) {
-    this.add(here, at, { kind: 'flash', ve: 0, vn: 0, vu: 0, life: 120, size0: 2.2 * size, size1: 3.6 * size, drag: 0, gravity: 0, stretch: 0 }, now);
-    const balls = major ? 9 : 4;
+  explosion(here: Position, at: Enu, size: number, now: number, major = true, ring = major, ringUp = at.u - 0.6, smoke = true, fire = true) {
+    // (`fire` false: the flash and the balls of fire are drawn some other way, only the embers, ring and smoke here)
+    if (fire) this.add(here, at, { kind: 'flash', ve: 0, vn: 0, vu: 0, life: 120, size0: 2.2 * size, size1: 3.6 * size, drag: 0, gravity: 0, stretch: 0 }, now);
+    const balls = !fire ? 0 : major ? 9 : 4;
     for (let i = 0; i < balls; i++) {
       const a = Math.random() * Math.PI * 2;
       const out = rand(1.2, 4.5) * size;
@@ -860,19 +861,6 @@ export class WorldParticles {
     }
   }
 
-  /** One level of the smoke column, with overlapping rounded billows. */
-  pillarSmoke(here: Position, at: Enu, width: number, now: number) {
-    for (const opacity of [0.86, 0.59]) {
-      const grey = rand(0.025, 0.047);
-      this.add(here, { e: at.e + rand(-0.13, 0.13) * width, n: at.n + rand(-0.13, 0.13) * width, u: at.u + rand(-0.07, 0.07) * width }, {
-        kind: 'jetSmoke', tint: [grey, grey * 0.96, grey * 0.92], opacity,
-        ve: rand(-0.045, 0.045) * width, vn: rand(-0.045, 0.045) * width, vu: rand(0.025, 0.085) * width,
-        life: rand(4400, 5600), size0: rand(0.82, 1.12) * width, size1: rand(1.35, 1.7) * width,
-        drag: 0.5, gravity: -0.12, stretch: 0,
-      }, now);
-    }
-  }
-
   /**
    * A wreck on fire, one puff of it (call a few dozen times a second): now and
    * then a spark and a column of black smoke (the flames are WreckFire). strength goes 1 → 0 as the fire dies down.
@@ -910,6 +898,25 @@ export class WorldParticles {
     this.add(here, { e: at.e + rand(-0.3, 0.3) * size, n: at.n + rand(-0.3, 0.3) * size, u: at.u + rand(-0.3, 0.3) * size }, {
       kind: 'jetSmoke', tint: [grey, grey * 0.95, grey * 0.9], opacity: 0.95, ve: rand(-0.4, 0.4), vn: rand(-0.4, 0.4), vu: rand(0.3, 0.9),
       life: rand(0.8, 1.2) * life, size0: rand(0.8, 1.1) * size, size1: rand(2.6, 3.4) * size, drag: 0.8, gravity: -0.25, stretch: 0,
+    }, now);
+  }
+
+  /**
+   * One puff of the thick black smoke that goes up where a pillar of fire burnt out: `width` the pillar's (m),
+   * `strength` 1 → 0 as the fire under it dies down (thinner, smaller puffs, rising slower). The `first` puffs sit
+   * on the ground, half sunk into it, as the flash before them did.
+   */
+  pillarSmoke(here: Position, at: Enu, width: number, strength: number, now: number, first = false) {
+    // (black, but thin enough to see into)
+    const grey = rand(0.02, 0.045), spread = width * 0.22;
+    this.add(here, { e: at.e + rand(-spread, spread), n: at.n + rand(-spread, spread), u: at.u + (first ? rand(-0.12, 0) : rand(0.1, 0.35)) * width }, {
+      kind: 'jetSmoke', tint: [grey, grey * 0.95, grey * 0.9], opacity: 0.32 + 0.3 * strength,
+      // up hard off the fire and on up, hot smoke rising faster as it goes (gravity < 0), each puff small at
+      // the fire and swelling ten times over as it climbs: one after another they make a tall cone, narrow at
+      // the foot, widening up into the sky
+      ve: rand(-0.05, 0.05) * width, vn: rand(-0.05, 0.05) * width, vu: rand(0.6, 0.8) * width * (0.55 + 0.45 * strength),
+      life: rand(7000, 9000), size0: rand(0.25, 0.35) * width * (0.6 + 0.4 * strength), size1: rand(3.0, 3.6) * width,
+      drag: 0.12, gravity: -0.12 * width, stretch: 0,
     }, now);
   }
 

@@ -1115,8 +1115,9 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       eye.position.set(flank * headAt(0.95).half, 0.18, 0.95);
       eye.rotation.y = -flank * 0.1;
       head.add(eye);
-      block(eye, mats.joint, 0.12, 0.38, 0.72, flank * 0.02, 0, 0, 0.05);
-      block(eye, mats.eye, 0.1, 0.26, 0.56, flank * 0.06, 0, 0.02, 0.06);
+      // both narrow toward the nose, so the eye reads as a slit, not a brick
+      block(eye, mats.joint, 0.12, 0.38, 0.72, flank * 0.02, 0, 0, 0.05, 1, 0.65);
+      block(eye, mats.eye, 0.1, 0.26, 0.56, flank * 0.06, 0, 0.02, 0.06, 1, 0.5);
       const beam = headlampBeam(8);
       beam.name = 'dragon-eye-headlight';
       beam.position.set(flank * 0.12, 0, 0.02).applyEuler(eye.rotation).add(eye.position);

@@ -6,11 +6,16 @@
 import { EIFFEL, eiffelInner, eiffelOuter } from './eiffelProfile.ts';
 import { OSTANKINO, coneRadius, shaftRadius } from './ostankinoProfile.ts';
 import { STONEHENGE_LAYOUT, ringPoint, stoneFootprint } from './stonehengeLayout.ts';
+import { KREMLIN_ANCHOR } from './kremlinLayout.ts';
+import { kremlinBounds, kremlinClear, kremlinSolids } from './kremlinPlan.ts';
 
 export type LandmarkStatus = 'pending' | 'in_progress' | 'awaiting_asset' | 'review_needed' | 'done';
 
-/** A collider in the model's own frame: a footprint (metres, x and z) raised from `base` to `top` over the ground. */
-export type LandmarkSolid = { rings: [number, number][][]; base: number; top: number };
+/**
+ * A collider in the model's own frame: a footprint (metres, x and z) raised from `base` to `top` over the ground;
+ * `lift`: the ground under it over the anchor's (m, with the relief), for a model that follows the ground (the Kremlin).
+ */
+export type LandmarkSolid = { rings: [number, number][][]; base: number; top: number; lift?: number };
 
 export type Landmark = {
   id: string;
@@ -30,8 +35,13 @@ export type Landmark = {
   lods: [number, number];
   /** OSM building parts whose middle falls in this ring (model frame) are not drawn by the tiles */
   clear: [number, number][];
+  /** More such rings, for a model spread out along a line (the Kremlin's wall and towers) */
+  clearRings?: [number, number][][];
   /** Leave larger structures around the replaced parts, such as Fort Wood. */
   clearMaxSpan?: number;
+  /** An imported model that tapers to the top (a pyramid) set this many metres into the ground: grown so that its
+   *  cut at the ground is still `dimensionsMeters` wide, and its top stands at the given height. */
+  sink?: number;
   collider: LandmarkSolid[];
   status: LandmarkStatus;
   assetRequests: string[];
@@ -79,6 +89,37 @@ const basilicaFootprint: [number, number][] = [
   [-56, -27], [-22, -27], [-22, -44], [24, -44], [24, -31], [56, -31],
   [56, 31], [24, 31], [24, 44], [-22, 44], [-22, 27], [-56, 27],
 ];
+
+/** A Giza pyramid from the one imported model: base (x by z) and height as they stand today, its middle (OSM's
+ *  outline), set `sink` metres into the plateau so a sloping ground shows no gap under an edge (it stands on the mean of its
+ *  corners: the sink is at least how far the lowest lies under it). */
+function gizaPyramid(id: string, name: string, base: [number, number], height: number, anchor: [number, number], sink: number, source: string): Landmark {
+  const [hx, hz] = [base[0] / 2, base[1] / 2];
+  // the slope in steps a car runs into, each a bit inside the faces
+  const steps = 6;
+  const collider: LandmarkSolid[] = Array.from({ length: steps }, (_, k) => {
+    const t = (k + 0.5) / steps;
+    return { rings: [box(-hx * (1 - t), -hz * (1 - t), hx * (1 - t), hz * (1 - t))], base: height * k / steps, top: height * (k + 1) / steps };
+  });
+  return {
+    id,
+    name,
+    city: 'Giza',
+    country: 'Egypt',
+    sourceRefs: [source, `OpenStreetMap outline of the pyramid (Nominatim): anchor; the model pyramid.glb, supplied by the user, stretched to the size and set ${sink} m in`],
+    dimensionsMeters: [base[0], height, base[1]],
+    anchor,
+    // the sides face the quarters within a few minutes of arc
+    heading: 0,
+    bounds: [-hx, -sink, -hz, hx, height, hz],
+    lods: [900, 3000],
+    clear: box(-hx - 6, -hz - 6, hx + 6, hz + 6),
+    sink,
+    collider,
+    status: 'review_needed',
+    assetRequests: [],
+  };
+}
 
 /** Ostankino's solids: the legs' feet, the inner shaft, the hollow cone over the arches (a car drives in), the shaft in steps, its rings. */
 function ostankinoSolids(): LandmarkSolid[] {
@@ -211,6 +252,29 @@ export const LANDMARKS: readonly Landmark[] = [
     assetRequests: [],
   },
   {
+    id: 'moscow_kremlin',
+    name: 'Московский Кремль',
+    city: 'Moscow',
+    country: 'Russia',
+    sourceRefs: [
+      'OpenFreeMap tiles (OSM): the twenty towers\' POIs and the ground-level building part under each (size, turn), baked by scripts/kremlin-layout.mjs; terrarium DEM for the ground',
+      'heights of the towers and the wall: published figures from memory of the standard references, NOT surveyed (landmarks/kremlinPlan)',
+      'infographic «Что можно увидеть в главной крепости нашей страны» — supplied by the user: colours, tiers, stars, merlons',
+    ],
+    dimensionsMeters: [kremlinBounds[3] - kremlinBounds[0], kremlinBounds[4], kremlinBounds[5] - kremlinBounds[2]],
+    anchor: KREMLIN_ANCHOR,
+    heading: 0,
+    bounds: kremlinBounds,
+    // one model 800 m across: the near one wherever the walls are close
+    lods: [1500, 4000],
+    // nothing round the middle: only along the wall (clearRings)
+    clear: [],
+    clearRings: kremlinClear,
+    collider: kremlinSolids,
+    status: 'review_needed',
+    assetRequests: [],
+  },
+  {
     id: 'colosseum',
     name: 'Колизей',
     city: 'Rome',
@@ -286,6 +350,12 @@ export const LANDMARKS: readonly Landmark[] = [
     status: 'review_needed',
     assetRequests: [],
   },
+  gizaPyramid('pyramid_khufu', 'Пирамида Хеопса', [230.3, 230.3], 138.5, [31.134212, 29.979170], 8,
+    'Great Pyramid: base 230.3 m, 138.5 m high today (146.6 m built), sides to the quarters'),
+  gizaPyramid('pyramid_khafre', 'Пирамида Хефрена', [215.3, 215.3], 136.4, [31.130737, 29.975990], 6,
+    "Pyramid of Khafre: base 215.3 m, 136.4 m high today (143.5 m built), on rock about 10 m higher than Khufu's"),
+  gizaPyramid('pyramid_menkaure', 'Пирамида Микерина', [102.2, 104.6], 61, [31.128261, 29.972510], 4,
+    'Pyramid of Menkaure: base 102.2 × 104.6 m, 61 m high today (65.5 m built)'),
 ];
 
 const METERS_PER_DEGREE_LAT = 111_194.9;
@@ -326,8 +396,36 @@ export function clearedByLandmark(lng: number, lat: number, span = 0) {
     if (l.clearMaxSpan !== undefined && span > l.clearMaxSpan) continue;
     const [x, z] = toLandmarkFrame(l, lng, lat);
     if (inside(x, z, l.clear)) return true;
+    if (l.clearRings?.some((ring) => inside(x, z, ring))) return true;
   }
   return false;
+}
+
+/** Each landmark's solids with the circle round each (frame metres), made when first asked. */
+const solidCircles = new WeakMap<Landmark, { solid: LandmarkSolid; x: number; z: number; r: number }[]>();
+
+/** A landmark's solids that come within `radius` metres of a point (lng, lat): all of a small one, the near pieces of a long wall. */
+export function landmarkSolidsNear(l: Landmark, lng: number, lat: number, radius: number) {
+  let circles = solidCircles.get(l);
+  if (!circles) {
+    circles = l.collider.map((solid) => {
+      const ring = solid.rings[0];
+      let x = 0, z = 0;
+      for (const p of ring) { x += p[0]; z += p[1]; }
+      x /= ring.length; z /= ring.length;
+      const r = ring.reduce((m, p) => Math.max(m, Math.hypot(p[0] - x, p[1] - z)), 0);
+      return { solid, x, z, r };
+    });
+    solidCircles.set(l, circles);
+  }
+  const [x, z] = toLandmarkFrame(l, lng, lat);
+  return circles.filter((c) => Math.hypot(c.x - x, c.z - z) < radius + c.r).map((c) => c.solid);
+}
+
+/** How far a landmark's model reaches from its anchor (m, level). */
+export function landmarkReach(l: Landmark) {
+  const [x0, , z0, x1, , z1] = l.bounds;
+  return Math.max(Math.hypot(x0, z0), Math.hypot(x1, z0), Math.hypot(x1, z1), Math.hypot(x0, z1));
 }
 
 /** The landmarks within `radius` metres of a point. */

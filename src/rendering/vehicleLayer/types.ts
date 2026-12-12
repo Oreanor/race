@@ -58,7 +58,7 @@ export type WormMotion = { under: boolean; seq: number; rear: number; speed: num
   arch: WormArch | null; archSeq: number; slam: WormSlam | null; slamSeq: number;
   emerge: { ok: boolean } | null };
 export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string; coin?: { point: Position; altitude: number } };
-export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonRearRoar' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
+export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonSpiralRoar' | 'dragonRearRoar' | 'dragonTailRoar' | 'fireballBlast' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
 
 export type MissionBeaconSpec = {
   id: string;
@@ -91,6 +91,10 @@ export type VehicleSceneLayer = MapLayer & {
   dinoPrimaryDown: () => void;
   dinoPrimaryUp: () => void;
   flashPlayer: (duration: number) => void;
+  /** the mech's / battle tank's shield: a blue bubble round us while on */
+  setShield: (on: boolean) => void;
+  /** a hit taken on the shield: it flares white */
+  shieldHit: () => void;
   /** a hunting target fires at our car: muzzle flash, a tracer, and sparks on us or beside us */
   enemyShot: (fromId: string, hit: boolean, secondHit?: boolean) => boolean;
   /** Launch one hostile rocket toward the predicted point. */

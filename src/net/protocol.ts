@@ -39,6 +39,8 @@ export type TrafficCar = { id: string; car: string; p: [number, number]; h: numb
 export type WalkerPose = {
   airborne: boolean; crouch: number; jumpSpread?: number; wallGrip?: LizardWallGrip;
   boost?: number; jetUp?: number; strafe?: number;
+  /** the mech's / battle tank's shield is up */
+  shield?: boolean;
   /** the worm: under the ground (and a count of its dives and surfacings), half way up out of it (and a count of those, a roar each) */
   worm?: WormPose;
 };
@@ -60,6 +62,7 @@ export function readWalkerPose(raw: unknown): WalkerPose | undefined {
       base: grip.base, top: grip.top, entryAltitude: grip.entryAltitude, hangAltitude: grip.hangAltitude } : undefined,
     boost: within(pose.boost, 0, 1) ? pose.boost : undefined, jetUp: within(pose.jetUp, 0, 1) ? pose.jetUp : undefined,
     strafe: within(pose.strafe, -100, 100) ? pose.strafe : undefined,
+    shield: pose.shield === true ? true : undefined,
     worm: readWormPose(pose.worm) };
 }
 

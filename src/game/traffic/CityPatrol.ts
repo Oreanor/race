@@ -78,6 +78,12 @@ const DART = { behind: 14, wide: 34, from: 30, stalkMs: 8000, pounceMs: 2600, le
  * runs over within `width` m is hit hard. Step aside and it thunders by. Then not again for a while (ms).
  */
 const CHARGE = { near: 40, far: 170, roarMs: 1500, pace: 1.7, past: 45, width: 7 * DINO_GROWTH, everyMs: 11000 };
+/**
+ * Prey right under the T-rex (nearer than `near` m: its head would have to bend down to its own feet):
+ * it does not breathe fire there, it backs off to `back` m (for `ms` at most) and, on top of them,
+ * kicks them aside (once every `kickMs`).
+ */
+const DINO_CLOSE = { near: 55, back: 75, ms: 6000, kickMs: 3500 };
 /** the worm feels what moves faster than this (m/s) through the ground; what stands still it loses. It comes up this far (s) ahead of its prey */
 const TREMOR_SPEED = 3, WORM_LEAD_S = 2;
 /**
@@ -130,6 +136,9 @@ export class CityPatrol {
   /** the T-rex's charge: roaring till, then running that way till; whether it has run somebody down; and when it may next */
   private rush: { roarUntil: number; runUntil: number; heading: number; struck: boolean } | null = null;
   private rushAt = 0;
+  /** the T-rex backing off from prey under its feet: till when, and where to; and when it may next kick */
+  private backAway: { until: number } | null = null;
+  private kickAt = 0;
   /** a mech's or tank's corner: where it fires from, where it hides, which of the two it is at and till when, and when it last looked for them */
   private corner: { spot: Position | null; cover: Position | null; hiding: boolean; until: number; plannedAt: number } = { spot: null, cover: null, hiding: false, until: 0, plannedAt: -Infinity };
   /** its health as of its last step, 0…1 */
@@ -183,7 +192,8 @@ export class CityPatrol {
       // the giants never run; the small ones fall back to their own when it goes badly, and come again
       { courage: giant ? 1 : ally ? 0.6 : bot.car.id === LIZARD_ID ? 0.45 : 0.5,
         reach: ally?.reach ?? (this.dragon ? 330 : giant ? 210 : 130),
-        standoff: this.dragon ? 9 * DRAGON_SCALE : this.worm ? 45 : ally?.standoff ?? 19,
+        // (the T-rex keeps far enough off to breathe at them, not down at its own feet)
+        standoff: this.dragon ? 9 * DRAGON_SCALE : this.worm ? 45 : ally?.standoff ?? (this.feet ? DINO_CLOSE.back - 5 : 19),
         searchMs: 7000, searchRadius: 28, stuckMs: 8000, playerBias: 10, alone: 'fight', breaks: 1 },
       bot.routeSeed || 0, squad, { cover: (self, threat) => coverFrom(self, threat, { blocked, open }), open });
   }
@@ -622,9 +632,17 @@ export class CityPatrol {
       }
       if (rush && rush.runUntil && now >= rush.runUntil) {
         this.rush = null;
+        // (back to its walk: it does not lose the charge's pace on its own)
+        body.speed = Math.min(body.speed, DINO_CHASSIS.speed);
         this.rushAt = now + CHARGE.everyMs + (bot.routeSeed || 0) % 4000;
         this.fireAt = now + 800;
       }
+      // prey under its feet: no fire down there, it steps back to where it can see them (and, the
+      // way open again, may roar and charge); far enough, or too long about it, it is done backing
+      const close = !this.rush && fighting && aim != null && range < DINO_CLOSE.near;
+      if (close && (!this.backAway || now >= this.backAway.until)) this.backAway = { until: now + DINO_CLOSE.ms };
+      if (this.backAway && (this.rush || !fighting || !aim || range > DINO_CLOSE.back || (now >= this.backAway.until && !close))) this.backAway = null;
+      if (close) mayFire = false;
     }
     if (dest && now >= this.routeSightAt) {
       this.routeSightAt = now + 320;
@@ -666,6 +684,13 @@ export class CityPatrol {
     else if (this.rush) {
       if (this.rush.runUntil) { body.heading = this.rush.heading; keys = new Set(['KeyW']); }
       else { keys = aim ? this.keysToward(aim.position, Infinity) : new Set(); body.speed = 0; }
+    }
+    // the T-rex backing off from prey under its feet: it steps back facing them (with them behind it, it turns round first)
+    else if (this.backAway && aim) {
+      keys = this.keysToward(aim.position, Infinity);
+      const to = eastNorth(before, aim.position);
+      const off = Math.atan2(to.east, to.north) - body.heading;
+      if (Math.cos(off) > 0) keys.add('KeyS');
     }
     // the dragon steps over the houses: it goes straight for whoever it fights, however far
     else if (dragon && dest) keys = this.keysToward(dest, stop);
@@ -733,6 +758,14 @@ export class CityPatrol {
         if (raider && victim.id === 'player') this.hasThreatenedPlayer = true;
       }
     }
+    // the T-rex kicks aside what stands right under it
+    if (feet && !hit && enemy && aim && !this.rush && now >= this.kickAt && metersBetween(body.position, aim.position) < CHARGE.width * 1.6
+      && Math.abs(enemy.altitude - this.pose.altitude) < 30) {
+      this.kickAt = now + DINO_CLOSE.kickMs;
+      hit = enemy;
+      this.pose.shot = { point: enemy.position, altitude: enemy.altitude, seq: Math.floor(now), victim: enemy.player ? enemy.id : undefined, kind: 'ram' };
+      if (raider && enemy.id === 'player') this.hasThreatenedPlayer = true;
+    }
     // (falling back, it does not stop to shoot; nor roaring or charging)
     if (now >= this.fireAt && order.state !== 'retreat' && !this.rush && !(worm && burrowing && !spitting)) {
       this.fireAt = now + (this.ally ? this.ally.fireMs + bot.routeSeed % 200 : dragon ? rage ? 420 : 700 : worm ? spitting ? 420 : 950 : feet ? 490 : this.invasion ? 550 + bot.routeSeed % 180 : 850);
@@ -741,7 +774,7 @@ export class CityPatrol {
       let civilianRange = dragon ? 300 : feet || worm ? 180 : 92;
       if (raider) for (const car of civilians) {
         const distance = metersBetween(body.position, car.position);
-        if (distance <= (giant ? 9 : 3) || distance >= civilianRange
+        if (distance <= (feet ? DINO_CLOSE.near : giant ? 9 : 3) || distance >= civilianRange
           || world.wall(body.position, car.position, muzzle, car.altitude)) continue;
         civilian = car;
         civilianRange = distance;
@@ -755,7 +788,8 @@ export class CityPatrol {
       const priorityRange = at ? metersBetween(body.position, at.position) : Infinity;
       const reach = this.ally?.reach ?? (dragon ? 330 : feet || worm ? 210 : 130);
       const cover = at && priorityRange < reach && !dragon ? world.wall(body.position, at.position, muzzle, at.altitude) : null;
-      const mark = priority && at && priorityRange < reach && (!cover || metersBetween(cover.point, at.position) < 2)
+      // (the T-rex does not breathe fire down at its own feet)
+      const mark = priority && at && priorityRange < reach && !(feet && priorityRange < DINO_CLOSE.near) && (!cover || metersBetween(cover.point, at.position) < 2)
         ? priority : civilian;
       if (mark) {
         const spot = mark === priority && at ? at : mark;
@@ -780,7 +814,7 @@ export class CityPatrol {
       } else if (raider) {
         const range = dragon ? 250 : worm ? 90 : feet ? 58 * DINO_GROWTH : 55;
         const facade = this.findWall(world, muzzle, range) ?? this.findWall(world, this.pose.altitude + 1.8, range);
-        const point = facade?.point ?? (dragon ? ahead(body.position, body.heading, 18 * DRAGON_SCALE) : feet ? ahead(body.position, body.heading, 26 * DINO_GROWTH) : null);
+        const point = facade?.point ?? (dragon ? ahead(body.position, body.heading, 18 * DRAGON_SCALE) : null);
         if (point) {
           this.pose.shot = { point, altitude: facade?.altitude ?? (world.ground(point, this.pose.altitude) ?? this.pose.altitude) + 0.3, seq: Math.floor(now) };
           noise = dragon ? 500 : giant ? 350 : 220;

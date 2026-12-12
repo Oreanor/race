@@ -6,6 +6,7 @@ import { buildOstankinoTower, OSTANKINO_PALETTE } from './ostankinoTower.ts';
 import { loadImportedLandmark } from './importedModels.ts';
 import type { Landmark } from './registry.ts';
 import { buildStonehenge, STONEHENGE_PALETTE } from './stonehenge.ts';
+import { buildKremlin, KREMLIN_PALETTE } from './kremlin.ts';
 
 // The landmarks' models by id (registry: where they stand). Each builds its three LODs when
 // asked, one at a time (a host spreads them over frames), one mesh per material (a handful of
@@ -21,6 +22,7 @@ export const LANDMARK_MODELS: Record<string, ModelSource> = {
   eiffel_tower: { build: buildEiffelTower, palette: EIFFEL_PALETTE },
   ostankino_tower: { build: buildOstankinoTower, palette: OSTANKINO_PALETTE },
   stonehenge: { build: buildStonehenge, palette: STONEHENGE_PALETTE },
+  moscow_kremlin: { build: buildKremlin, palette: KREMLIN_PALETTE },
 };
 
 export type LandmarkModel = {

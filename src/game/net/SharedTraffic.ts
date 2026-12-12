@@ -6,7 +6,7 @@ import { DINO_GROWTH, DINO_ID, DRAGON_ID, MECH_ID, TANK_ID, BATTLE_TANK_ID, trac
 import { HIT_DAMAGE, NET_HZ, TRAFFIC_MAX, type TrafficCar } from '@/net/protocol';
 import type { TargetVehicle, VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { advanceTrafficBot, backOff, createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
-import { METERS_PER_DEGREE, metersBetween, VehicleController, type Position } from '../VehicleController.ts';
+import { METERS_PER_DEGREE, metersBetween, offsetPosition, VehicleController, type Position } from '../VehicleController.ts';
 import { CityPatrol, cityDamage, isCityRaider, type CityPose, type CityThreat, type CityWorld, type WebSource } from '../traffic/CityPatrol.ts';
 import { carShootsGuns, emergencySirenKind, hasEmergencySiren, PURSUIT_ESCAPE_M } from '../tuning.ts';
 import { Hunters } from '../ai/Hunters.ts';
@@ -63,7 +63,8 @@ const spotHash = (text: string) => {
 
 export type TrafficHost = {
   network: TrafficRoadNetwork;
-  vehicle: { position: Position; heading: number; speed?: number };
+  /** `length`: of our vehicle (m), so traffic stops short of all of it (a plane's nose and wings), not only its middle */
+  vehicle: { position: Position; heading: number; speed?: number; length?: number };
   driving(): boolean;
   layer(): VehicleSceneLayer | null;
   /** our id on the server; null offline */
@@ -202,7 +203,7 @@ export class SharedTraffic {
   /** Driven traffic only (for bumper contacts — parked are handled separately). */
   drivenBodies() {
     return this.bots().filter(bot => !isCityRaider(bot.car.id))
-      .map(({ id, controller, car, ram }) => ({ id, controller, car, ram }));
+      .map(bot => ({ id: bot.id, controller: bot.controller, car: bot.car, ram: bot.ram, bot }));
   }
 
   /** Parked props that still stand (player/movers bump them; they do not bump each other). */
@@ -626,6 +627,13 @@ export class SharedTraffic {
       obstacles.length = 0;
       if (!hunting) {
         obstacles.push(here);
+        // (a big one: its ends and its sides too, so traffic brakes short of the wings, not in them)
+        const size = this.host.vehicle.length ?? 0;
+        if (size > 6) {
+          const h = this.host.vehicle.heading, half = size / 2 - 1, side = size * 0.38;
+          const at = (along: number, across: number) => offsetPosition(here, Math.sin(h) * along + Math.cos(h) * across, Math.cos(h) * along - Math.sin(h) * across);
+          obstacles.push(at(half, 0), at(-half, 0), at(0, side), at(0, -side), at(0, side / 2), at(0, -side / 2));
+        }
         for (const other of this.host.others()) obstacles.push(other.position);
         for (const o of this.driven) if (o !== d && !o.deadAt) obstacles.push(o.bot.position);
       }

@@ -22,6 +22,7 @@ import { cutCoveredWalls } from './wallCut.ts';
 import { doorSteps, STEP_DEPTH, STEP_RISE, STEP_ROWS, STEP_SINK } from './doorSteps.ts';
 import { tileCorner, tileSpan, latFromMercator, type TileId } from '../mercator.ts';
 import { DEM_SIZE, sampleDem } from './dem.ts';
+import { desertness } from './desertGround.ts';
 
 /** Facade texture layout: one bay (BAY m wide, 4 windows) by one floor. */
 export const BAY = 8;
@@ -546,6 +547,26 @@ function airfieldRings(vt: VectorTile, extent: number): { x: number; y: number }
   return out;
 }
 
+/** Historic sites (the `park` layer's class `historic`: Giza's plateau, its cemeteries), in building-layer pixels. */
+function historicRings(vt: VectorTile, extent: number): { x: number; y: number }[][][] {
+  const layer = vt.layers.park;
+  if (!layer) return [];
+  const scale = extent / layer.extent;
+  const out: { x: number; y: number }[][][] = [];
+  for (let i = 0; i < layer.length; i++) {
+    const feature = layer.feature(i);
+    if (feature.type !== 3 || feature.properties.class !== 'historic') continue;
+    for (const polygon of classifyRings(feature.loadGeometry())) out.push(polygon.map(ring => ring.map(p => ({ x: p.x * scale, y: p.y * scale }))));
+  }
+  return out;
+}
+
+/** a ruin's limestone, and its top a shade darker */
+const RUIN_STONE: Pt3 = [205, 178, 132];
+const RUIN_TOP: Pt3 = [184, 157, 113];
+/** a ruin with no height in OSM (mastabas, temple walls) stands at most this high */
+const RUIN_HEIGHT = 6;
+
 /** Inside one of the polygons (outer ring in, holes out). */
 function insideAny(x: number, y: number, polygons: { x: number; y: number }[][][]) {
   const inRing = (ring: { x: number; y: number }[]) => {
@@ -762,6 +783,12 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       }
     }
 
+    // A building on a historic site in a desert is a ruin (Giza's mastabas and temples, untagged in
+    // the tiles): bare stone, no windows, roofs or mouldings. Not in the cities' historic sites,
+    // where they are whole houses (a kremlin, an old town).
+    const sites = historicRings(vt, extent);
+    const ruinAt = (x: number, y: number) => sites.length > 0 && insideAny(x, y, sites) && desertness(...lngLatOf(tile, extent, x, y)) >= 0.5;
+
     for (let f = 0; f < layer.length; f++) {
       const feature = layer.feature(f);
       stats.features++;
@@ -772,7 +799,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       const base = Math.max(0, Number(props.render_min_height ?? props.min_height ?? 0) || 0);
       // same clamps as GameEngine.rememberPart, so keys and heights match the detailed layer
       const measured = Math.max(3, Math.min(320, Number.isFinite(reported) && reported > 0 ? reported : 10));
-      const height = Math.max(base + 3, measured);
+      const featureHeight = Math.max(base + 3, measured);
       const polygons = parsed[f];
       if (!polygons) continue;
       for (let pi = 0; pi < polygons.length; pi++) {
@@ -782,6 +809,10 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         const assembly = options.buildingAssemblies?.get(buildingId);
         const outer = prepareRing(polygon[0], extent);
         if (outer.length < 3) continue;
+        let ox = 0, oy = 0;
+        for (const p of outer) { ox += p[0]; oy += p[1]; }
+        const ruin = ruinAt(ox / outer.length, oy / outer.length);
+        const height = ruin && !(Number.isFinite(reported) && reported > 0) ? Math.min(featureHeight, Math.max(base + 3, RUIN_HEIGHT)) : featureHeight;
         const rings = [outer, ...polygon.slice(1).map((ring) => prepareRing(ring, extent)).filter((ring) => ring.length >= 3)];
         // Colour/style seed: full footprint inside the tile; on a tile seam only the
         // primary cut edge (busiest of N/E/S/W). A thin sliver has most vertices
@@ -824,7 +855,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
           if (samples.some(([x, z]) => options.onElevatedBridge!(x, z, crest, foot, topC))) continue;
         }
         chunk.buildings++;
-        const recipe = options.detailed
+        const recipe = options.detailed && !ruin
           ? createRecipe(recipeFacts(key, assembly, styles.get(key), measured, base), HOUSE_PALETTE, 'auto', options.detailed.region)
           : null;
         stats.buildings++;
@@ -853,7 +884,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         const usable = clear - plinth - cap;
         let floors = Math.max(1, Math.round(usable / FLOOR));
         while (floors > 1 && usable / floors < 2.2) floors--;
-        const hasWindows = clear >= 2.2 && usable > 0.8;
+        const hasWindows = !ruin && clear >= 2.2 && usable > 0.8;
         const body0 = base + plinth;
         const body1 = height - cap;
 
@@ -865,6 +896,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         // a barely visible per-building shade: the facade shader seeds each building's
         // window rhythm and trim from its wall colour, and 8 palette colours alone would
         // give whole streets the same facade
+        if (ruin) { wall = RUIN_STONE; roof = RUIN_TOP; }
         wall = jitterRgb(wall, seed);
         const trim: Trim = { mode: 'lip', depth: 0, height: ROOF_LIP, rgb: roof, top: 0 };
         const shrunk: Pt[][] = [];

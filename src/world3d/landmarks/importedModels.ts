@@ -12,6 +12,9 @@ const FILES: Readonly<Record<string, string>> = {
   statue_of_liberty: 'liberty.glb',
   sagrada_familia: 'sagradafamilia.glb',
   great_sphinx: 'sphynx2.glb',
+  pyramid_khufu: 'pyramid.glb',
+  pyramid_khafre: 'pyramid.glb',
+  pyramid_menkaure: 'pyramid.glb',
 };
 
 function pedestal(stone: THREE.Material) {
@@ -55,10 +58,14 @@ export function loadImportedLandmark(landmark: Landmark, world: SimpleLitUniform
     const box = new THREE.Box3().setFromObject(scene);
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
-    const [width, height, depth] = landmark.dimensionsMeters;
+    const sink = landmark.sink ?? 0;
+    const [visibleWidth, visibleHeight, visibleDepth] = landmark.dimensionsMeters;
+    // a sunk taper is grown so its cut at the ground keeps the given size
+    const grow = (visibleHeight + sink) / visibleHeight;
+    const [width, height, depth] = [visibleWidth * grow, visibleHeight + sink, visibleDepth * grow];
     const liberty = landmark.id === 'statue_of_liberty';
-    const sphinx = landmark.id === 'great_sphinx';
-    const base = liberty ? 39.5 : 0;
+    const sandstone = landmark.id === 'great_sphinx' || landmark.id.startsWith('pyramid_');
+    const base = liberty ? 39.5 : -sink;
     const scale = liberty ? (height - base) / size.y : 0;
     const fit = new THREE.Matrix4().makeScale(scale || width / size.x, scale || height / size.y, scale || depth / size.z)
       .multiply(new THREE.Matrix4().makeTranslation(-center.x, -box.min.y, -center.z));
@@ -103,7 +110,9 @@ export function loadImportedLandmark(landmark: Landmark, world: SimpleLitUniform
         add(new THREE.Mesh(geometry, libertyPalette));
         return;
       }
-      const material = sphinx
+      // tall facades are seen at a slant: without it their texture smears along the height
+      if (original.map) original.map.anisotropy = 8;
+      const material = sandstone
         ? simpleLit('#c7a375', world, { surface: { m: ATLAS.stone, tile: 3.5, strength: 0.52 } })
         : simpleLit(original.color, world, { map: original.map ?? undefined, side: original.side });
       materials.add(material);

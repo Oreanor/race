@@ -393,6 +393,10 @@
 .travel-hub-marker.is-hotel{color:#8a5a9e}
 .travel-hub-marker.is-museum{color:#6a6a3a}
 .travel-hub-marker.is-military{color:#5a6b2f}
+/* districts, quarters and villages across their ground on the map, under the plaques */
+.area-name{z-index:-1;white-space:nowrap;pointer-events:none;text-transform:uppercase;font-family:var(--ui-font);line-height:1;color:#fff;text-shadow:0 0 2px #0d1a2299,0 1px 4px #0d1a22aa,0 0 14px #0d1a2266}
+.area-name.is-major{font-weight:700;letter-spacing:.5em;margin-right:-.5em}
+.area-name.is-minor{font-weight:600;letter-spacing:.24em;margin-right:-.24em;opacity:.88}
 
 /* ---- intro card in the shared UI style ---- */
 .intro .trip-card{display:flex;flex-direction:column;gap:8px;padding:14px;border:0;border-radius:var(--ui-radius);background:var(--ui-bg);box-shadow:var(--ui-shadow);font-family:var(--ui-font);color:var(--ui-ink)}

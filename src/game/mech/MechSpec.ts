@@ -153,7 +153,8 @@ export const DRAGON_FIREBALL_SCALE = 40;
 export const DRAGON_FIREBALL_SPEED = 520;
 export const DRAGON_FIREBALL_RANGE = 1100;
 export const DRAGON_FIREBALL_MS = 200;
-export const DRAGON_FIREBALL_SPREAD = 0.15;
+/** How far the outer heads (and their fireballs) turn out to either side of the middle one (rad). */
+export const DRAGON_FIREBALL_SPREAD = 0.15 + 10 * Math.PI / 180;
 /**
  * LMB held, the three are not spat but grown at the mouths, throbbing: over this long, up to this many
  * times the size. Let go, they fly at the sight: full grown, this many times the blow and the blast's
@@ -170,13 +171,13 @@ export const DRAGON_CHARGE_RANGE = 2.5;
  * RISE_MS, stands whole until the STAND share of its lifetime, then burns away from the top down. It burns
  * what is at its foot this much every PILLAR_TICK_MS. Full grown the pillar is this tall and this wide (m).
  */
-export const DRAGON_PILLAR_RISE_MS = 255;
+export const DRAGON_PILLAR_RISE_MS = 383;
 export const DRAGON_PILLAR_STAND = 0.5;
 export const DRAGON_PILLAR_FROM = 0.4;
 export const DRAGON_PILLAR_MS = 2200;
 export const DRAGON_PILLAR_TICK_MS = 250;
 export const DRAGON_PILLAR_DAMAGE = 500;
-export const DRAGON_PILLAR_HEIGHT = 380;
+export const DRAGON_PILLAR_HEIGHT = 494;
 export const DRAGON_PILLAR_WIDTH = 110;
 export const DRAGON_TURN_RATE = 0.55;
 /** Its breath: three jets, each as strong as the dinosaur's and as much bigger as the dragon is. */

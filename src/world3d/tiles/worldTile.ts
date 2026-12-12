@@ -1988,7 +1988,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   openBuildingPassages(vt, tileMeters);
   const dem = options.dem;
   // vector ground; everything placed on it follows the (water-carved) terrain mesh
-  const ground = buildGround(vt, span, options.grid, dem, metersScale);
+  const ground = buildGround(vt, span, options.grid, dem, metersScale, false, corner);
   const around = (options.neighbours ?? []).flatMap(({ dx, dy, buffer: b, dem }) => {
     try {
       if (!b.byteLength) return [];

@@ -30,6 +30,8 @@ export default function Photo() {
       const root = layer.scene.getObjectByName(landmark.id);
       return { ground, tiles, loaded: root?.children.some((child) => child.visible), meshes: root?.children.length, screen: map.project(landmark.anchor) };
     };
+    // as the game does (GameEngine: settings.terrain): drawn with relief, or the ground sits at 0 under a model set on groundAt
+    map.setRelief(true);
     map.setTimeMode('day');
     map.jumpTo({ elevation: target });
     const timer = setInterval(step, 300);

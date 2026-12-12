@@ -71,7 +71,7 @@ import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
 import { DragonFlight } from './mech/DragonFlight.ts';
 import { WormDrive } from './mech/Worm.ts';
-import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
@@ -96,12 +96,22 @@ function dragonTouchdownKick(at: number, strength: number, now: number) {
 
 /** how far off a shot of ours is heard by those listening for us (m); the kinds not here make no noise to speak of */
 const SHOT_REACH: Partial<Record<VehicleShotKind, number>> = { gun: 180, cannon: 260, heavyCannon: 320, bolt: 160, laser: 120, laserEyes: 160,
-  launch: 200, jetLaunch: 300, fireball: 220, mine: 60, bite: 60, tail: 80, roar: 400, dragonRoar: 600, dragonRearRoar: 600, wormRoar: 300 };
+  launch: 200, jetLaunch: 300, fireball: 220, mine: 60, bite: 60, tail: 80, roar: 400, dragonRoar: 600, dragonSpiralRoar: 600, dragonRearRoar: 600, dragonTailRoar: 400, wormRoar: 300 };
+/** How long the dragon roars as it strikes with its tail (s). */
+const DRAGON_TAIL_ROAR_S = 0.9;
 /** hit a wall faster than this (km/h) and coins jump out of it (3; 5 from 150, 10 from 200) */
 const WALL_COIN_KMH = 100;
 /** …when the wall takes at least this much of the speed (m/s, ~40 km/h): a hit, not a graze */
 const WALL_COIN_HIT = 11;
 /** never a race / arena rival: the police, the emergency and work vehicles, the robot, the monster truck */
+/** RMB held this long (ms) in the mech or the battle tank raises the shield (a click stays a click) */
+const SHIELD_HOLD_MS = 280;
+/** a click in the battle tank fires its roof gun this long (ms) */
+const ROOF_GUN_BURST_MS = 300;
+/** the shield burns a full nitro bar in this long (s) */
+const SHIELD_BURN_S = 8;
+/** a hit on the shield takes this share of the bar per whole health bar of damage */
+const SHIELD_HIT_COST = 0.6;
 /** two RMB clicks this close (ms) are a double click: the mech's whole salvo */
 const RIVAL_EXCLUDED = new Set(['09', '16', '21', '18', '19', '20', '14', '03', MECH_ID, FIGHTER_ID, SPIDER_ID, SAUCER_ID, TANK_ID, BATTLE_TANK_ID, DINO_ID, DRAGON_ID, LIZARD_ID, WORM_ID]);
 /** The camera as last left, within its limits; null if none was kept (or it is unreadable). */
@@ -463,7 +473,8 @@ export class GameEngine {
         if (this.isWorm()) return { airborne: false, crouch: this.worm.rear,
           worm: { under: this.worm.under, seq: this.worm.seq, peek: this.worm.peek, peekSeq: this.worm.peekSeq } };
         if (this.isMech()) return { airborne: this.ground.airborne, crouch: 0, boost: this.vehicle.boost,
-          jetUp: this.vehicle.jetUp, strafe: this.vehicle.strafe };
+          jetUp: this.vehicle.jetUp, strafe: this.vehicle.strafe, shield: this.shieldOn || undefined };
+        if (this.car.id === BATTLE_TANK_ID && this.shieldOn) return { airborne: false, crouch: 0, shield: true };
         if (this.timeMachineFlight) return { airborne: true, crouch: 0, boost: this.timeMachineThrust() };
       },
       driving: () => this.driving,
@@ -496,7 +507,7 @@ export class GameEngine {
     this.trainTraffic.sendAction = (id, index, action, at) => this.players.trainAction(id, index, action, at);
     this.sharedTraffic = new SharedTraffic({
       network: this.trafficNetwork,
-      vehicle: { get position() { return engine.vehicle.position; }, get heading() { return engine.vehicle.heading; } },
+      vehicle: { get position() { return engine.vehicle.position; }, get heading() { return engine.vehicle.heading; }, get length() { return engine.car?.length; } },
       driving: () => this.driving && !this.paused,
       layer: () => this.combatLayer,
       myId: () => this.players.id(),
@@ -631,16 +642,21 @@ export class GameEngine {
       this.combatLayer.onShot = (kind, at, gunMass) => {
         this.shotHeard(kind, at);
         if (kind === 'rocket') this.audio.explosion(at ?? null);
+        else if (kind === 'fireballBlast') this.audio.fireballBlast(at ?? null);
         // a rocket into a wall or the ground: nothing there to blow up but the warhead
         else if (kind === 'impact') this.audio.impact(at ?? null);
         // something else's launch out in the world: heard from where it is
         else if (at && (kind === 'launch' || kind === 'jetLaunch' || kind === 'fireball')) this.audio.launchAt(at, kind);
         else if (kind === 'roar') this.audio.dinoRoar();
-        else if (kind === 'dragonRoar' || kind === 'dragonRearRoar') {
-          this.audio.dragonRoar(at ?? null, kind === 'dragonRearRoar' ? DRAGON_REAR_ROAR_MS / 1000 : undefined);
+        else if (kind === 'dragonRoar' || kind === 'dragonRearRoar' || kind === 'dragonSpiralRoar') {
+          // (the fire spiral's roar lasts its breath and its circle, and stops with it)
+          this.audio.dragonRoar(at ?? null, kind === 'dragonRearRoar' ? DRAGON_REAR_ROAR_MS / 1000
+            : kind === 'dragonSpiralRoar' ? (DRAGON_SPIRAL_LEAD_MS + DRAGON_SPIRAL_MS) / 1000 : undefined);
           // the enemy dragon's roar: the ground shakes under the player, harder the nearer it is
           if (at) this.roarQuake(metersBetween(this.vehicle.position, at));
         }
+        // a tail strike's roar: short, under a second, and no shaking of the ground
+        else if (kind === 'dragonTailRoar') this.audio.dragonRoar(at ?? null, DRAGON_TAIL_ROAR_S);
         else if (kind === 'dragonRearVolley') this.audio.dragonRearVolley(at ?? null);
         else if (kind === 'wormRoar') this.audio.wormRoar();
         else if (kind === 'gun') this.audio.machineGun(gunMass ?? this.car.mass, at ?? null);
@@ -773,6 +789,8 @@ export class GameEngine {
       this.aimingFire = false;
       this.combatLayer?.setFiring(false);
       this.combatLayer?.dinoSecondaryUp(true);
+      this.shieldPressAt = null;
+      this.stopRoofBurst();
       this.combatLayer?.setAim(null);
       this.aimHud(0, 0, false, false);
     };
@@ -796,6 +814,14 @@ export class GameEngine {
       const y = e.clientY - bounds.top;
       this.aimScreen = [x, y];
       this.updateAim(this.car.id === SPIDER_ID ? SPIDER_WEB_RANGE + 100 : this.isSaucer() ? 1500 : undefined);
+      if (this.hasShield()) {
+        // the mech and the battle tank: held, the shield; a click fires on release (shieldTap),
+        // so holding for the shield no longer lets a rocket or a burst go first
+        this.shieldPressAt = performance.now();
+        this.shieldRaisedThisPress = false;
+        this.aimHud(x, y, true, this.aimingFire);
+        return;
+      }
       if (this.car.id === SPIDER_ID) {
         this.hauler.click();
         this.aimHud(x, y, true, this.aimingFire);
@@ -825,12 +851,6 @@ export class GameEngine {
             else if (this.combatLayer?.dragonRear()) this.dragonRearUntil = performance.now() + DRAGON_REAR_MS;
           }, DRAGON_REAR_HOLD_MS);
         }
-        this.aimHud(x, y, true, this.aimingFire);
-        return;
-      }
-      if (this.car.id === BATTLE_TANK_ID) {
-        // the battle tank: RMB held fires the machine gun on the turret roof
-        this.combatLayer?.setRoofGun(true);
         this.aimHud(x, y, true, this.aimingFire);
         return;
       }
@@ -875,6 +895,10 @@ export class GameEngine {
     listen(window, 'mouseup', ((e: MouseEvent) => {
       if (e.button === 2) this.combatLayer?.dinoSecondaryUp();
       if (e.button === 2) this.combatLayer?.setRoofGun(false);
+      if (e.button === 2 && this.shieldPressAt != null) {
+        this.shieldPressAt = null;
+        if (!this.shieldRaisedThisPress && this.driving && this.hasShield()) this.shieldTap();
+      }
       if (e.button === 2) this.combatLayer?.setWormSpit(false);
       if (e.button === 2 && this.pendingTail != null) {
         // the dragon's RMB let go before it reared: a tail strike, the tail sweeping the sight's side
@@ -1069,7 +1093,7 @@ export class GameEngine {
         .map(unit => ({ id: unit.id, position: unit.position, heading: unit.heading, pose: { altitude: unit.altitude, pitch: unit.pitch, roll: unit.roll } }))
       : undefined;
     const pick = this.map.pickScreen(this.aimScreen[0], this.aimScreen[1], invasion && !invasion.wreckTime && !invasion.pose.hidden ? invasion.pose : undefined,
-      distance ?? (this.isFighter() ? FIGHTER_GUN_RANGE : undefined), aircraft, this.combatLayer?.walkerAim, this.combatLayer?.coinAim);
+      distance ?? (this.isFighter() ? Math.max(FIGHTER_GUN_RANGE, this.map.sightRange()) : this.map.sightRange()), aircraft, this.combatLayer?.walkerAim, this.combatLayer?.coinAim);
     this.combatLayer?.setAim({
       ground: pick.point,
       screen: this.aimScreen,
@@ -1256,9 +1280,63 @@ export class GameEngine {
   /** Howler + Batmobile: throw / yank / release the cable. */
   private canCable(id = this.car.id) { return canCable(id); }
 
-  /** The nitro bar, for the HUD. */
+  /** The nitro bar, for the HUD (the shield burns it too). */
   nitroState(): Readonly<{ level: number; active: boolean }> {
-    return this.nitro;
+    return { level: this.nitro.level, active: this.nitro.active || this.shieldOn };
+  }
+
+  /** the mech and the battle tank: RMB held raises a shield */
+  hasShield(id = this.car.id) { return this.isMech(id) || id === BATTLE_TANK_ID; }
+  /** when RMB went down in a vehicle with a shield (null: not held) */
+  private shieldPressAt: number | null = null;
+  /** the shield went up during the RMB press now held: its release fires nothing */
+  private shieldRaisedThisPress = false;
+  /** the battle tank's roof-gun burst from a click, stopping on this timer */
+  private roofBurst: number | null = null;
+
+  /** RMB clicked (let go before the shield rose) in the mech or the battle tank: a rocket, or a roof-gun burst. */
+  private shieldTap() {
+    if (this.car.id === BATTLE_TANK_ID) {
+      this.stopRoofBurst();
+      this.combatLayer?.setRoofGun(true);
+      this.roofBurst = window.setTimeout(() => { this.roofBurst = null; this.combatLayer?.setRoofGun(false); }, ROOF_GUN_BURST_MS);
+      return;
+    }
+    const now = performance.now();
+    const double = this.lastRocketClick > 0 && now - this.lastRocketClick < ROCKET_DOUBLE_CLICK_MS;
+    const queued = this.combatLayer?.fireRockets(double);
+    this.lastRocketClick = queued && !double ? now : 0;
+  }
+
+  private stopRoofBurst() {
+    if (this.roofBurst == null) return;
+    window.clearTimeout(this.roofBurst);
+    this.roofBurst = null;
+    this.combatLayer?.setRoofGun(false);
+  }
+  /** the shield is up: hits are taken on it */
+  shieldOn = false;
+
+  /** One step: RMB held past a click raises the shield, burning the nitro bar; dry, it goes down. */
+  private tickShield(dt: number) {
+    const can = this.hasShield() && this.driving && !this.paused && !this.combat.dying;
+    const wanted = can && this.shieldPressAt != null && performance.now() - this.shieldPressAt >= SHIELD_HOLD_MS;
+    const on = this.nitro.shield(dt, wanted, SHIELD_BURN_S);
+    if (on) this.shieldRaisedThisPress = true;
+    // the battle tank has no boost: its bar only refills
+    if (can && this.car.id === BATTLE_TANK_ID) this.nitro.tick(dt, false);
+    if (on !== this.shieldOn) {
+      this.shieldOn = on;
+      this.combatLayer?.setShield(on);
+    }
+  }
+
+  /** A blow on us: the shield (if up) takes it, flaring white, at a cost to the bar. True when it did. */
+  shieldAbsorbs(amount: number) {
+    if (!this.shieldOn) return false;
+    this.nitro.absorb(SHIELD_HIT_COST * amount / Math.max(1, this.playerMaxHp));
+    this.combatLayer?.shieldHit();
+    return true;
   }
 
   /** Space held: the nitro burns its bar; let go, it refills (see Nitro). */
@@ -2212,6 +2290,8 @@ export class GameEngine {
       this.aimingFire = false;
       this.combatLayer?.setFiring(false);
       this.combatLayer?.dinoSecondaryUp(true);
+      this.shieldPressAt = null;
+      this.stopRoofBurst();
       this.combatLayer?.setAim(null);
       this.aimHud(0, 0, false, false);
       const moving = this.approachFrom != null;
@@ -2751,6 +2831,7 @@ export class GameEngine {
         const hover = this.isSaucer() || this.timeMachineFlight || dragonAir;
         const worm = this.isWorm();
         const contactScale = giant ? giant.scale : worm ? 3 : trackedOf(this.car.id)?.scale ?? 1;
+        this.tickShield(1 / 60);
         if (!this.isFighter() && !this.isSpider() && !hover && !this.isTank() && !giant && !timeMachine && !worm) this.tickNitro(1 / 60);
         const held = hover || this.isSpider() || (!timeMachine && this.nitro.active) || !this.keys.has('Space')
           ? this.keys : new Set([...this.keys].filter(key => key !== 'Space'));

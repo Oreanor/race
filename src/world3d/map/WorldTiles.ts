@@ -31,7 +31,7 @@ import { SHADOW_LAYER } from './sunShadow.ts';
 import type { BuildingSolid } from '@/game/BuildingCollisions';
 import type { WorldDamage } from '@/net/worldDamage';
 import { keySeed, seededRandom } from './sharedRandom.ts';
-import { fromLandmarkFrame, landmarksNear } from '../landmarks/registry.ts';
+import { fromLandmarkFrame, toLandmarkFrame, landmarkReach, landmarkSolidsNear, landmarksNear } from '../landmarks/registry.ts';
 
 /**
  * Casts the sun's shadow: drawn into the shadow map too (sunShadow.ts). Not what light passes
@@ -1489,7 +1489,7 @@ export class WorldTiles {
       if (!packed) continue;
       for (let f = 0; f < packed.count; f++) {
         const cls = String(packed.properties[f].class ?? '');
-        const kind = layer === 'park' || /^(grass|wood|forest|farmland|meadow|wetland|scrub|cemetery|recreation_ground|village_green|allotments|orchard|vineyard)$/.test(cls)
+        const kind = (layer === 'park' && cls !== 'historic' && cls !== 'protected_area') || /^(grass|wood|forest|farmland|meadow|wetland|scrub|cemetery|recreation_ground|village_green|allotments|orchard|vineyard)$/.test(cls)
           ? 'grass' : cls === 'sand' || cls === 'beach' ? 'sand' : null;
         if (!kind || (kind === 'grass' && found !== 'paved')) continue;
         if (!packedContains(packed, f, lng, lat)) continue;
@@ -1784,12 +1784,18 @@ export class WorldTiles {
       }
     }
     // the landmarks' own solids (their OSM parts are left out of the tiles): legs, floors, shafts
-    for (const landmark of landmarksNear(center[0], center[1], radius + 400)) {
-      const crest = exaggeration ? (this.groundAt(landmark.anchor[0], landmark.anchor[1]) ?? 0) * exaggeration : 0;
-      for (const solid of landmark.collider) {
+    // (a long one, the Kremlin's wall: only its pieces near the point, each on its own ground)
+    for (const landmark of landmarksNear(center[0], center[1], radius + 1000)) {
+      const reach = landmarkReach(landmark);
+      const [fx, fz] = toLandmarkFrame(landmark, center[0], center[1]);
+      if (Math.hypot(fx, fz) > radius + Math.max(400, reach)) continue;
+      const near = reach > 400 ? landmarkSolidsNear(landmark, center[0], center[1], radius) : landmark.collider;
+      if (!near.length) continue;
+      const ground = exaggeration ? (this.groundAt(landmark.anchor[0], landmark.anchor[1]) ?? 0) : 0;
+      for (const solid of near) {
         out.push({
           rings: solid.rings.map((ring) => ring.map(([x, z]) => fromLandmarkFrame(landmark, x, z))),
-          crest,
+          crest: (ground + (solid.lift ?? 0)) * exaggeration,
           roof: { eaves: solid.top, peak: solid.top, half: 0, ridgeA: null, ridgeB: null },
           base: solid.base,
         });

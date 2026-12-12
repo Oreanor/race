@@ -448,12 +448,7 @@ export class Rockets {
       }
       fx.altitude = carAlt;
       if ((r.radius ?? 0) > 2) {
-        // a dragon's fireball: a trail of flame as thick as it is
-        // (no longer than a hundred metres: a grown one's would hang in the air for seconds and fill the particle pool)
-        const back = Math.min(r.radius! * 4.5, 100);
-        const center: Enu = { e: o.east, n: o.north, u: r.altitude - carAlt };
-        fx.flameJet(here, center, { e: center.e - dir.e * back, n: center.n - dir.n * back, u: center.u - dir.u * back },
-          now, dt, 40, 0.6, r.radius! * 0.55);
+        // a dragon's fireball: its flame streams back behind it in its own shape (fireBall), no trail of puffs
       } else if (r.exhaust) {
         const prior = eastNorth(here, from);
         const previousTail = {

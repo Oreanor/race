@@ -629,6 +629,10 @@ export default function Game() {
     let introTimer = 0;
     // the town / village under the car, for the HUD (the chosen city until it answers)
     const locality = new LocalityWatch();
+    // the town under the M map's centre, for its title
+    const mapLocality = new LocalityWatch();
+    /** the last title on the road (the map's own title must not flash the plaque on closing) */
+    let roadTitle = '';
     // the purse this engine starts with (a save or a ticket); handed back if it is torn down unused
     const bootCarry = carryRef.current;
     try {
@@ -663,14 +667,25 @@ export default function Game() {
             clockAt = now;
             const { at, timeZone } = game.map.localTime();
             locality.update(game.vehicle.position);
-            const shown = locality.title ?? place.name;
-            const context = locality.context ?? place.country;
+            const road = locality.title ?? place.name;
+            // the M map is titled by the town it shows (its name alone), not by where the car is
+            const onMap = game.mapViewOpen();
+            if (onMap) {
+              const c = game.map.getCenter();
+              mapLocality.update([c.lng, c.lat]);
+            }
+            // zoomed in on one district: "district, town" (nothing is written on the map then)
+            const town = mapLocality.name ?? locality.name ?? place.name;
+            const part = onMap ? game.places.areaNames.focus : null;
+            const shown = onMap ? part && part !== town ? `${part}, ${town}` : town : road;
+            const context = onMap ? '' : locality.context ?? place.country;
             // a new place on the road: the plaque comes up for a moment, then fades
-            if (placeRef.current && placeRef.current.textContent && placeRef.current.textContent !== shown && drivingRef.current) {
+            if (roadTitle && roadTitle !== road && drivingRef.current && !onMap) {
               setPlaceFlash(true);
               window.clearTimeout(placeFlashTimer.current);
               placeFlashTimer.current = window.setTimeout(() => setPlaceFlash(false), 2000);
             }
+            if (!onMap) roadTitle = road;
             if (placeRef.current) placeRef.current.textContent = shown;
             if (districtRef.current) {
               districtRef.current.textContent = context;
@@ -808,6 +823,7 @@ export default function Game() {
       window.clearTimeout(riseTimer);
       window.clearTimeout(introTimer);
       locality.dispose();
+      mapLocality.dispose();
       game?.dispose();
       engine.current = null;
     };

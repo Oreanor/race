@@ -28,6 +28,14 @@ const TERRAIN_CLEARANCE = { min: 8, max: 40 };
 /** how far ahead it looks for a hillside (seconds of flight) */
 const TERRAIN_LOOKAHEAD = [0.5, 1, 1.6, 2.4];
 const TAP_WINDOW_MS = 330;
+/**
+ * Where the taxiing jet touches walls: the nose and both wingtips, metres ahead of and beside
+ * its centre. Each is checked by a ray from the centre, so the ray is never too short to see a
+ * wall at taxi speed (a step of a few centimetres is no ray at all).
+ */
+const TAXI_PROBES: readonly { ahead: number; side: number }[] = [
+  { ahead: 8, side: 0 }, { ahead: -2.9, side: 6.5 }, { ahead: -2.9, side: -6.5 },
+];
 const TURN = 2 * Math.PI;
 const LOOP_RATE = 2.35;
 /** the S-S reversal's half loop is a little tighter than the W-W loop at the same speed */
@@ -228,6 +236,7 @@ export class Fighter {
       this.loopExitSpeed = Math.abs(speed - body.speed) > 0.1 ? speed : null;
     }
     const arc = maneuver ? this.advanceManeuver(dt, body, altitude, maneuverCeiling ?? fromGround + FIGHTER_CEILING) : undefined;
+    const headingBefore = body.heading;
     if (!maneuver) body.heading += yaw * dt;
     const distance = arc?.forward ?? speed * dt * (this.airborne ? Math.cos(this.pitch) : 1);
     const next = offsetPosition(previous, Math.sin(body.heading) * distance, Math.cos(body.heading) * distance);
@@ -236,8 +245,10 @@ export class Fighter {
     if (!this.airborne) {
       this.pitch = this.roll = this.climb = 0;
       this.ground = fromGround;
-      if (surface?.water || (distance > 0.01 && world.blocked(previous, fromGround, next, ground))) {
+      if (surface?.water || this.taxiBlocked(world, previous, headingBefore, next, body.heading, fromGround, ground)) {
         body.speed = 0;
+        // nor does it swing a wing or the nose into the wall standing still
+        body.heading = headingBefore;
         return { altitude: fromGround };
       }
       // Do not taxi through a hole where the world tile has yet to load.
@@ -314,5 +325,21 @@ export class Fighter {
       return { altitude: ground, event: landed ? 'landing' : 'crash' };
     }
     return { altitude: nextAltitude };
+  }
+
+  /**
+   * A wall newly in the way of the nose or a wingtip. One already there (the jet left inside a
+   * building) does not hold it, so it can roll out again.
+   */
+  private taxiBlocked(world: FlightWorld, from: Position, headingFrom: number, to: Position, headingTo: number,
+    fromGround: number, toGround: number) {
+    if (from[0] === to[0] && from[1] === to[1] && headingFrom === headingTo) return false;
+    const reach = (at: Position, heading: number, { ahead, side }: { ahead: number; side: number }) => {
+      const sin = Math.sin(heading), cos = Math.cos(heading);
+      return offsetPosition(at, sin * ahead + cos * side, cos * ahead - sin * side);
+    };
+    return TAXI_PROBES.some(probe =>
+      world.blocked(to, toGround, reach(to, headingTo, probe), toGround)
+      && !world.blocked(from, fromGround, reach(from, headingFrom, probe), fromGround));
   }
 }

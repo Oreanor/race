@@ -9,6 +9,8 @@ import earcut from 'earcut';
 import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
 import { DEM_SIZE, sampleDem } from './dem.ts';
 import { roadStyle } from './roadStyle.ts';
+import { desertness } from './desertGround.ts';
+import { EARTH_RADIUS, latFromMercator } from '../mercator.ts';
 
 type Pt = [number, number];
 type Rgb = [number, number, number];
@@ -153,6 +155,8 @@ export function waterLevelIn(areas: readonly WaterArea[], x: number, z: number):
 }
 
 const BACKGROUND = '#93c272';
+/** untagged ground in a desert (desertGround): warm and light, so the ground shader gives it a sand grain */
+const DESERT = '#dcc597';
 const BANK = '#cdc4ad';
 const BANK_SOIL = '#a48a6c';
 const GREEN = '#93c272';
@@ -180,7 +184,8 @@ function hex(c: string): Rgb {
 }
 
 export function landColor(layer: string, cls: string, sub: string): string | null {
-  if (layer === 'park') return GREEN;
+  // a historic site or a protected area (Giza's plateau, a UNESCO zone) says nothing of what grows there
+  if (layer === 'park') return cls === 'historic' || cls === 'protected_area' ? null : GREEN;
   if (layer === 'landcover') {
     if (cls === 'wood') return WOOD;
     if (cls === 'sand') return '#efe3c2';
@@ -395,9 +400,9 @@ function fillRings(rings: Pt[][], grid: number, cs: number): Uint8Array {
   return mask;
 }
 
-export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number): GroundData;
+export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly?: false, corner?: [number, number]): GroundData;
 export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly: true): GroundHeights;
-export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly = false): GroundData | GroundHeights {
+export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly = false, corner?: [number, number]): GroundData | GroundHeights {
   const n = grid + 1;
   const cs = span / grid;
   const H = new Float32Array(n * n);
@@ -431,10 +436,19 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   // ---- water: level from the banks, carve the bed --------------------------
   const waters = polygonsOf('water').map((w) => {
     const outline = w.rings[0];
-    // banks inside the tile; when the whole outline lies outside, the nearest edge heights
-    const inTile = outline.filter((p) => p[0] >= 0 && p[1] >= 0 && p[0] <= span && p[1] <= span);
-    const samples = (inTile.length ? inTile : outline).map((p) => heightAt(p[0], p[1])).sort((a, b) => a - b);
-    const level = samples.length ? samples[Math.floor(samples.length * 0.25)] : 0;
+    // The surface stands at the lowest bank: any higher and the water would hang over it
+    // (a percentile of the outline's vertices did, by 1.7 m at the Eiffel Tower's pond, as
+    // the vertices crowd along one side). Banks sampled evenly along the shore, inside the
+    // tile; when the whole outline lies outside, the nearest edge heights.
+    const along: Pt[] = [];
+    for (let i = 0; i < outline.length; i++) {
+      const a = outline[i], b = outline[(i + 1) % outline.length];
+      const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (cs / 4)));
+      for (let s = 0; s < steps; s++) along.push([a[0] + (b[0] - a[0]) * s / steps, a[1] + (b[1] - a[1]) * s / steps]);
+    }
+    const inTile = along.filter((p) => p[0] >= 0 && p[1] >= 0 && p[0] <= span && p[1] <= span);
+    const samples = (inTile.length ? inTile : outline).map((p) => heightAt(p[0], p[1]));
+    const level = samples.length ? samples.reduce((low, h) => Math.min(low, h)) : 0;
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
     for (const [x, z] of outline) { x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z); }
     return { ...w, level, pool: w.props.class === 'swimming_pool', box: [x0, z0, x1, z1] as const };
@@ -565,7 +579,14 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   // ---- terrain: grid with a stony bank colour next to water ----------------
   const terrain = new Builder();
   {
-    const base = hex(BACKGROUND), bank = hex(BANK);
+    const base = hex(BACKGROUND), bank = hex(BANK), sand = hex(DESERT);
+    // the tile's north-west corner (mercator metres): untagged ground there may be desert
+    const deg = 180 / Math.PI / EARTH_RADIUS;
+    const open = (i: number, j: number): Rgb => {
+      if (!corner) return base;
+      const t = desertness((corner[0] + i * cs) * deg, latFromMercator(corner[1] - j * cs));
+      return t <= 0 ? base : [0, 1, 2].map((k) => Math.round(base[k] + (sand[k] - base[k]) * t)) as Rgb;
+    };
     const positions: number[] = [], ground: number[] = [], colors: number[] = [], index: number[] = [];
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       positions.push(i * cs, 0, j * cs);
@@ -575,7 +596,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
         const ii = i + di, jj = j + dj;
         if (ii >= 0 && jj >= 0 && ii < n && jj < n && wet[jj * n + ii]) { near = true; break; }
       }
-      const c = near ? bank : base;
+      const c = near ? bank : open(i, j);
       colors.push(c[0], c[1], c[2]);
     }
     for (let j = 0; j < grid; j++) for (let i = 0; i < grid; i++) {

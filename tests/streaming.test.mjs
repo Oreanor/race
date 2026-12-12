@@ -337,7 +337,8 @@ test('the story swarms come mixed and scattered, its bosses alone, and the T-rex
   }
   const raid = new RaiderInvasion('dino', origin, 0, 0, network, world, 42);
   const { bot, patrol } = raid.units[0];
-  const traffic = { id: 'taxi', position: offsetPosition(bot.position, 0, -55), altitude: 1.15 };
+  const traffic = { id: 'taxi', position: offsetPosition(bot.position, 0, -70), altitude: 1.15 };
+  // (nearer than that it would be under its feet: it does not breathe fire down there)
   const player = { id: 'player', position: origin, altitude: 2, player: true };
   const alive = id => id === bot.id;
   const first = raid.step(1 / 60, 1000, network, world, player, [traffic], alive).actions;
@@ -346,7 +347,7 @@ test('the story swarms come mixed and scattered, its bosses alone, and the T-rex
   assert.equal(first[0].damage, 120);
   assert.equal(raid.step(1 / 60, 1600, network, world, player, [traffic], alive).actions[0].hit, traffic);
   assert.equal(patrol.pose.shot.kind, undefined);
-  const defender = { ...player, position: offsetPosition(bot.position, -30, -40) };
+  const defender = { ...player, position: offsetPosition(bot.position, -45, -60) };
   raid.attacked(bot.id, 1650);
   raid.step(1 / 60, 2000, network, world, defender, [traffic], alive);
   assert.ok(metersBetween(defender.position, patrol.pose.shot.point) < 8);

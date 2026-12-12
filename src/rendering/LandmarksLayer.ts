@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { MapLayer, ThreeMap } from '@/world3d/map/ThreeMap';
 import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera';
 import { standaloneUniforms, type SimpleLitUniforms } from '@/world3d/map/simpleLit';
-import { landmarksNear, type Landmark } from '@/world3d/landmarks/registry';
+import { fromLandmarkFrame, landmarksNear, type Landmark } from '@/world3d/landmarks/registry';
 import { createLandmarkModel, type LandmarkModel } from '@/world3d/landmarks/models';
 
 // The real landmarks (world3d/landmarks) where they stand: a model is made when the view comes
@@ -65,6 +65,20 @@ export function landmarksLayer(): MapLayer & { scene: THREE.Scene; placement: TH
     item.root.updateMatrix();
   }
 
+  /** The ground a landmark stands on. A sunk one (a pyramid) on the mean of its corners: the relief there may hold
+   *  the monument itself, as at Giza, where the middle reads 40 m over the sand. */
+  function groundUnder(landmark: Landmark) {
+    if (!landmark.sink) return map!.groundAt(landmark.anchor, null);
+    const [x0, , z0, x1, , z1] = landmark.bounds;
+    let sum = 0;
+    for (const [x, z] of [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]) {
+      const height = map!.groundAt(fromLandmarkFrame(landmark, x, z), null);
+      if (height == null) return null;
+      sum += height;
+    }
+    return sum / 4;
+  }
+
   function drop(id: string, item: Live) {
     scene.remove(item.root);
     item.model.dispose();
@@ -102,7 +116,7 @@ export function landmarksLayer(): MapLayer & { scene: THREE.Scene; placement: TH
     }
     // the tiles come in later than the model, and relief can be switched
     for (const item of live.values()) {
-      const ground = map.groundAt(item.landmark.anchor, null);
+      const ground = groundUnder(item.landmark);
       if (ground != null && ground !== item.ground) {
         item.ground = ground;
         place(item);
