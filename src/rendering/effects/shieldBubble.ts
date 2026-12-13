@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-// The mech's and the battle tank's shield: a pale blue see-through bubble round the vehicle,
+// The mech's shield: a pale blue see-through bubble round the vehicle,
 // brighter at its rim, that flares white where (and whenever) it takes a hit.
 
 const BLUE = new THREE.Color(0x58b8ff);

@@ -404,8 +404,10 @@ export class SunShadow {
       renderer.autoClear = false;
       for (const root of roots) {
         // where it stands now: the layer has just placed it, the scene's own update comes later
-        root.updateWorldMatrix(true, true);
+        // traverseVisible visits parents first. Update only the visible branch,
+        // skipping hidden LODs and the separate full subtree matrix walk.
         root.traverseVisible((object) => {
+          object.updateWorldMatrix(object === root, false);
           const mesh = object as THREE.Mesh;
           if (!mesh.isMesh) {
             const drawn = object as THREE.Object3D & { isSprite?: boolean; isPoints?: boolean; isLine?: boolean };
@@ -424,12 +426,16 @@ export class SunShadow {
           // draw, as the silhouette of old was (its windows shade too); a part with a shader of its
           // own keeps it, and then each part is drawn apart, the see-through ones not. Looked at
           // every frame: a car fading in is see-through for a while, then not.
-          const list = Array.isArray(material) ? material : [material];
           let solid = 0;
-          list.forEach((part, i) => { if (casts(part)) solid |= 1 << Math.min(30, i); });
+          if (Array.isArray(material)) {
+            for (let i = 0; i < material.length; i++) {
+              if (casts(material[i])) solid |= 1 << Math.min(30, i);
+            }
+          } else if (casts(material)) solid = 1;
           if (!solid) { hide(mesh); return; }
           let entry = this.movers.get(mesh);
           if (!entry || entry.material !== material || entry.solid !== solid) {
+            const list = Array.isArray(material) ? material : [material];
             const depth = list.map(part => !casts(part) ? this.none() : part instanceof THREE.ShaderMaterial ? this.variant(part) ?? this.none() : this.plain());
             const whole = depth.every(variant => variant === this.plain() || variant === this.none());
             const variant = whole ? this.plain() : depth;

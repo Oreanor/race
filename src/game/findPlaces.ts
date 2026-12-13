@@ -46,19 +46,53 @@ const KIND_NAME: Record<Lang, Record<Kind, string>> = {
   ru: { city: 'Город', town: 'Город', village: 'Деревня', hamlet: 'Посёлок', municipality: 'Муниципалитет', district: 'Район', county: 'Округ', region: 'Регион', country: 'Страна', road: 'Улица', peak: 'Вершина', island: 'Остров', airport: 'Аэропорт', place: 'Место' },
 };
 
+/** How wide an area is: New York the state wraps New York the city, São Paulo the state wraps the municipality. */
+const WIDTH: Partial<Record<Kind, number>> = { municipality: 1, county: 2, region: 3 };
+
+/** Rough distance in km, enough to tell "the same place twice" from "another place". */
+function kmApart(a: [number, number], b: [number, number]) {
+  const dx = (a[0] - b[0]) * Math.cos(((a[1] + b[1]) / 2) * Math.PI / 180);
+  return Math.hypot(dx, a[1] - b[1]) * 111;
+}
+
+/**
+ * Drops hits that are the same place again with a nuance: the area named
+ * after a town found in it, or the same name a few km off. Two towns sharing
+ * a name in different states both stay.
+ */
+function withoutEchoes(rows: PlaceHit[]): PlaceHit[] {
+  const nameOf = (row: PlaceHit) => (row.name || row.address?.city || row.address?.town || row.address?.village || row.address?.municipality || '').toLowerCase();
+  const kindOf = (row: PlaceHit) => KIND_OF[row.addresstype ?? ''] ?? KIND_OF[row.type ?? ''];
+  const at = (row: PlaceHit): [number, number] => [Number(row.lon), Number(row.lat)];
+  const wraps = (area: PlaceHit, town: PlaceHit) => {
+    const name = nameOf(area);
+    const parents = [town.address?.municipality, town.address?.county, town.address?.state, town.address?.region];
+    const width = (row: PlaceHit) => WIDTH[kindOf(row) as Kind] ?? 0;
+    return area !== town && width(area) > width(town)
+      && parents.some(part => part?.toLowerCase() === name)
+      && (area.address?.country_code ?? '') === (town.address?.country_code ?? '');
+  };
+  const kept: PlaceHit[] = [];
+  for (const row of rows) {
+    const name = nameOf(row);
+    if (!name) continue;
+    // an area wrapping a town of its own name: the town is what was meant
+    if (rows.some(town => nameOf(town) === name && wraps(row, town))) continue;
+    if (kept.some(other => nameOf(other) === name && kmApart(at(other), at(row)) < 5)) continue;
+    kept.push(row);
+  }
+  return kept;
+}
+
 export function placesFromSearch(rows: PlaceHit[], lang: Lang = 'en'): City[] {
   const places: City[] = [];
-  const seen = new Set<string>();
-  for (const row of rows) {
+  for (const row of withoutEchoes(rows)) {
     const lat = Number(row.lat);
     const lng = Number(row.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
     const address = row.address ?? {};
     const name = row.name || address.city || address.town || address.village || address.municipality;
     if (!name) continue;
-    const key = `${name.toLowerCase()}|${lng.toFixed(2)}|${lat.toFixed(2)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
     const code = (address.country_code || '').toLowerCase();
     const country = REGION[code] || address.country || '';
     // what it is and where: "Village · Lamego, Viseu"

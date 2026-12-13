@@ -1,6 +1,6 @@
 import { eastNorth } from '../meters.ts';
 import { offsetPosition, type Position, type VehicleController } from '../VehicleController.ts';
-import { WORM_CREEP, WORM_DEPTH, WORM_LENGTH, WORM_RAMP, WORM_REAR_S, WORM_SPEED, WORM_TURN_RATE } from './MechSpec.ts';
+import { WORM_CREEP, WORM_DEPTH, WORM_LENGTH, WORM_RAMP, WORM_REAR_S, WORM_SCALE, WORM_SPEED, WORM_TURN_RATE } from './MechSpec.ts';
 
 // The mech worm. Its rings do not move on their own: each lies on the path the head has crawled
 // (so turning, the body follows the head round, and every ring rests on the ground under it),
@@ -17,7 +17,7 @@ export const WORM_RINGS: readonly { length: number; radius: number }[] = [
   { length: 8, radius: 4.4 },
   { length: 7, radius: 3.6 },
   { length: 6, radius: 2.7 },
-]
+].map(({ length, radius }) => ({ length: length * WORM_SCALE, radius: radius * WORM_SCALE }));
 /** Where each ring's middle is, back from the tips of the jaws (m). */
 export const WORM_STATIONS = WORM_RINGS.reduce<number[]>((at, ring, i) => {
   at.push(i === 0 ? ring.length / 2 : at[i - 1] + WORM_RINGS[i - 1].length / 2 + ring.length / 2);
@@ -26,12 +26,12 @@ export const WORM_STATIONS = WORM_RINGS.reduce<number[]>((at, ring, i) => {
 /** How much of the body stands up when it rears on its tail (m from the jaws): all but the last two segments, which it stands on. */
 const REAR_PIVOT = WORM_STATIONS[WORM_RINGS.length - 2] - WORM_RINGS[WORM_RINGS.length - 2].length / 2;
 /** The bend at the bottom of the reared column (m). */
-const REAR_BEND = 5;
+const REAR_BEND = 5 * WORM_SCALE;
 /** The contraction wave: its length along the body (m) and how far a ring slides with it (m). */
-const WAVE = 24;
-const SLIDE = 0.48;
+const WAVE = 24 * WORM_SCALE;
+const SLIDE = 0.48 * WORM_SCALE;
 /** Up out of the ground half way (S under the ground): this much of it, from the jaws, stands up out of the hole (m). */
-const PEEK_SPAN = 27;
+const PEEK_SPAN = 18 * WORM_SCALE;
 /** how long it takes to come up out of the ground half way, or to sink back (s) */
 export const WORM_PEEK_S = 0.55;
 /** stood up half way, the rings close up on one another (no gaps between them): of their spacing */
@@ -41,8 +41,8 @@ const PEEK_PRESS = 0.86;
  * it pouring through the arch into the new hole. How far it rises out of the old hole before the
  * arch, and the arch's radius (m).
  */
-const ARCH_RISE = 6;
-const ARCH_R = 6;
+const ARCH_RISE = 6 * WORM_SCALE;
+const ARCH_R = 6 * WORM_SCALE;
 /** where the new hole is: this far ahead of the one it stood up out of (m) */
 export const WORM_ARCH_SPAN = 2 * ARCH_R;
 /** the arch's length over the ground, hole to hole (m) */
@@ -52,12 +52,12 @@ const archAlong = (c: number, q: number) => (PEEK_SPAN - c) * PEEK_PRESS + q;
 /** the jaws reach the ground ahead once this much has poured through (m): the new hole opens */
 export const WORM_ARCH_BITE = ARCH_OVER - archAlong(0, 0);
 /** all of it has gone down the new hole (m poured through) */
-const ARCH_END = ARCH_OVER + 6 - archAlong(WORM_STATIONS[WORM_STATIONS.length - 1], 0);
+const ARCH_END = ARCH_OVER + 6 * WORM_SCALE - archAlong(WORM_STATIONS[WORM_STATIONS.length - 1], 0);
 /** then its head's spot (under the ground, crawling on as before) is this far ahead of the old hole (m) */
 const ARCH_ADVANCE = WORM_ARCH_SPAN + Math.max(0, archAlong(WORM_STATIONS[0], ARCH_END) - ARCH_OVER - ARCH_RISE - WORM_DEPTH) + WORM_STATIONS[0];
-/** how long the column takes to bow over into the arch (s), and how fast the body pours through it (m/s) */
+/** how long the column takes to bow over into the arch (s), and how fast the body pours through it (m/s): as long a pour however big it is */
 const ARCH_BEND_S = 0.3;
-const ARCH_FLOW = 26;
+const ARCH_FLOW = 26 * WORM_SCALE;
 /** On the arch, `a` m from the old hole: how far ahead of it (x) and how high (y, from the ground there) — under the ground on both sides. */
 function archPoint(a: number) {
   if (a < ARCH_RISE) return { x: 0, y: a };
@@ -85,7 +85,7 @@ export type WormSlam = { p: number; bearing: number };
 /** the column, from its foot to the jaws (m along it) */
 const SLAM_REACH = REAR_PIVOT - WORM_STATIONS[0];
 /** over its first this many metres the struck line turns from the way it faces to the way it strikes */
-const SLAM_TURN = 14;
+const SLAM_TURN = 14 * WORM_SCALE;
 /** How much of the column lies on the ground, `p` through a slam (0…1): lashed down faster and faster till the jaws hit, then straight back up. */
 function slamLaid(p: number) {
   if (p < WORM_SLAM_HIT) return (p / WORM_SLAM_HIT) ** 2.2;
@@ -268,6 +268,20 @@ export type WormRingPose = {
 };
 
 const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
+
+/**
+ * Where on a ramp into the ground (m along it from where it starts to dip) the body goes through
+ * the ground: the thickest ring's middle half its radius under it. The hole is there, not where
+ * the ramp starts (the body still on the ground) nor where it ends (all of it deep under).
+ */
+const HOLE_ALONG = (() => {
+  const r = Math.max(...WORM_RINGS.map(ring => ring.radius));
+  // how deep the path is there (0…1): a ring's middle sinks by depth × (0.9 r + WORM_DEPTH) from 0.9 r up
+  const wanted = (r * 0.9 + 0.5 * r) / (r * 0.9 + WORM_DEPTH);
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 30; i++) { const mid = (lo + hi) / 2; if (smooth(mid) < wanted) lo = mid; else hi = mid; }
+  return lo * WORM_RAMP;
+})();
 /**
  * Along a curve that heads `angle(t)` above the horizontal (rad, ahead) after `t` m of it: how far
  * ahead and how high it is after `length` m. Measured along the curve, so the rings on it keep
@@ -301,6 +315,8 @@ export class WormBody {
   private archSeq = -1;
   /** where it last went into the ground or came out of it, once each, for the dirt flying */
   holes: { position: Position; altitude: number; out: boolean }[] = [];
+  /** holes on the path ahead of the head (`s`), given out once the head has got there */
+  private coming: { s: number; out: boolean }[] = [];
 
   /** The ground's height at a spot, where it is known: the body laid out behind the head rests on it. */
   ground: ((p: Position) => number | null | undefined) | null = null;
@@ -309,7 +325,7 @@ export class WormBody {
 
   /** Lay the body out straight behind the head, on the ground under it (or, `under`, all of it in a tunnel under the ground). */
   reset(position: Position, heading: number, altitude: number, under = false) {
-    const back = WORM_LENGTH + 30;
+    const back = WORM_LENGTH + 30 * WORM_SCALE;
     this.head = back;
     this.trail = [];
     for (let d = 0; d <= back; d += 2) {
@@ -318,6 +334,7 @@ export class WormBody {
     }
     this.tunnels = under ? [{ from: -Infinity, to: Infinity }] : [];
     this.holes = [];
+    this.coming = [];
     this.laid = !under;
   }
 
@@ -343,7 +360,7 @@ export class WormBody {
     const last = this.trail[0];
     const d = eastNorth(last.p, position);
     const step = Math.hypot(d.east, d.north);
-    if (step > 60) { this.reset(position, heading, altitude); this.seq = seq; return; }
+    if (step > 60 * WORM_SCALE) { this.reset(position, heading, altitude); this.seq = seq; return; }
     if (step > 0.35) {
       this.laid = false;
       this.head += step;
@@ -357,15 +374,21 @@ export class WormBody {
       this.seq = seq;
       if (under && !open) {
         this.tunnels.push({ from: this.head, to: Infinity });
-        this.holes.push({ position: [...position] as Position, altitude, out: false });
+        this.coming.push({ s: this.head + HOLE_ALONG, out: false });
       } else if (!under && open) {
         // pulled out from half way up, the front is out already: the rest follows it up out of the same hole
         if (peek > 0.3) this.tunnels[this.tunnels.length - 1].to = this.head;
         else {
           this.tunnels[this.tunnels.length - 1].to = this.head + WORM_RAMP;
-          this.holes.push({ position: [...position] as Position, altitude, out: true });
+          this.coming.push({ s: this.head + WORM_RAMP - HOLE_ALONG, out: true });
         }
       }
+    }
+    // the head has come to where the body breaks through the ground: the hole opens there
+    while (this.coming.length && this.coming[0].s <= this.head) {
+      const { s, out } = this.coming.shift()!;
+      const spot = this.at(s);
+      this.holes.push({ position: [...spot.p] as Position, altitude: spot.u, out });
     }
     // keep a body and a bit
     const keep = this.head - WORM_LENGTH - WORM_RAMP * 3;
@@ -412,7 +435,7 @@ export class WormBody {
     const lift = smooth(peek);
     const pivotS = this.head - REAR_PIVOT;
     const pivot = this.at(pivotS);
-    const behind = this.at(pivotS - 3);
+    const behind = this.at(pivotS - 3 * WORM_SCALE);
     const pd = eastNorth(behind.p, pivot.p);
     const pl = Math.hypot(pd.east, pd.north) || 1;
     const fwd = { e: pd.east / pl, n: pd.north / pl };
@@ -472,14 +495,14 @@ export class WormBody {
       return { e: stood.e + (over.e - stood.e) * bow, n: stood.n + (over.n - stood.n) * bow, u: stood.u + (over.u - stood.u) * bow,
         depth: stood.depth + (shown - stood.depth) * bow };
     };
-    const wave = (c: number) => SLIDE * Math.sin(this.phase - c * Math.PI * 2 / WAVE) * Math.min(1, c / 8) * (0.3 + 0.7 * this.stir);
+    const wave = (c: number) => SLIDE * Math.sin(this.phase - c * Math.PI * 2 / WAVE) * Math.min(1, c / (8 * WORM_SCALE)) * (0.3 + 0.7 * this.stir);
     return WORM_RINGS.map((ring, i) => {
       const c = WORM_STATIONS[i];
       const slide = wave(c);
       // the segments themselves keep their shape: only the gaps between them open and close
       const r = ring.radius;
       const mid = centre(c, r, slide);
-      const ahead = centre(Math.max(-1.5, c - 1.5), r, slide), back = centre(c + 1.5, r, slide);
+      const ahead = centre(Math.max(-1.5 * WORM_SCALE, c - 1.5 * WORM_SCALE), r, slide), back = centre(c + 1.5 * WORM_SCALE, r, slide);
       const de = ahead.e - back.e, dn = ahead.n - back.n, du = ahead.u - back.u;
       const length = Math.hypot(de, dn, du) || 1;
       return { e: mid.e, n: mid.n, u: mid.u, dir: { e: de / length, n: dn / length, u: du / length },

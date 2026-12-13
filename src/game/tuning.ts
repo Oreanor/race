@@ -39,8 +39,14 @@ export const POLICE_GIVE_UP_MS = 1500;
 
 /** how close to a mission marker the offer opens (m) */
 export const MISSION_PICKUP_M = 6;
-/** How close a flying mission marker counts, in metres. */
+/** How close a flying mission marker counts across the ground (m). */
 export const MISSION_AIR_REACH_M = 20;
+/**
+ * How far above or below a jet's beacon still counts (m). The old 20 m sphere
+ * was gone in a fraction of a second at approach speed, and a mountain
+ * beacon sits well above the slope.
+ */
+export const MISSION_AIR_VERTICAL_M = 100;
 /** missions on the map at once: one of each kind */
 export const MISSION_COUNT = 4;
 
@@ -68,6 +74,8 @@ export const TAXI_ID = '10';
 export const BUS_ID = '19';
 /** Fleetline Police + ГАЗ-24 Милиция */
 export const POLICE_IDS = new Set(['09', '16']);
+/** Includes the Gallardo patrol without changing which cars offer police jobs. */
+export const isPatrolCar = (id: string) => POLICE_IDS.has(id) || id === '21';
 /** Batmobile — night crusader, same wanted hunts as police */
 export const BATMOBILE_ID = '06';
 /** Cars that get bounty / wanted missions */

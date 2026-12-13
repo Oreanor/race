@@ -10,7 +10,7 @@ export type WorldDamage =
   | { kind: 'prop'; at: Point; tile: string; index: number; direction: [number, number]; side: number; speed: number };
 
 export type WorldTrace = {
-  kind: 'trace'; at: Point; altitude: number; end: Point; endAltitude: number; weapon: 'gun' | 'laser' | 'flame';
+  kind: 'trace'; at: Point; altitude: number; end: Point; endAltitude: number; weapon: 'gun' | 'laser' | 'flame' | 'shell';
 };
 /** Time in milliseconds. Duration zero extinguishes a fire. Age is supplied by the relay. */
 export type WorldFire = { kind: 'window-fire'; at: Point; altitude: number; duration: number; age?: number };
@@ -56,7 +56,7 @@ export function readWorldDamage(value: unknown): WorldChange | undefined {
     const { altitude, end, endAltitude, weapon } = damage;
     if (!Array.isArray(end) || !within(end[0], -180, 180) || !within(end[1], -85.1, 85.1)
       || !within(altitude, -1000, 20000) || !within(endAltitude, -1000, 20000)
-      || (weapon !== 'gun' && weapon !== 'laser' && weapon !== 'flame')) return;
+      || (weapon !== 'gun' && weapon !== 'laser' && weapon !== 'flame' && weapon !== 'shell')) return;
     return { kind: 'trace', at, altitude, end: [end[0], end[1]], endAltitude, weapon };
   }
   if (damage.kind === 'surface') {

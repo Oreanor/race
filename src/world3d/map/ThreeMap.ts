@@ -1,13 +1,17 @@
 import { PostFx, type Grade } from './postFx.ts';
 import { darkDecal } from './darkDecal.ts';
+import { buildingTexturesLoaded, retryBuildingTextures } from './buildingAtlas.ts';
 import * as THREE from 'three';
 import { MapCamera, latFrom01, lngFrom01, mercatorPerMeter, mercatorX01, mercatorY01 } from './camera.ts';
 import { WorldTiles, defaultWorldOptions } from './WorldTiles.ts';
 import { FIRE_SOOT_S, baseUniforms, facadeMask, setGroundDetailOrigin, useGroundTexture, type BaseUniforms } from './materials.ts';
 import type { GeoFeature } from '../tiles/worldTile.ts';
+import { bootReach } from '../tiles/tilePlan.ts';
 import type { LngLat } from '../mercator.ts';
 import { seasonWeights, snowCover, worldTime, type SimpleLitUniforms } from './simpleLit.ts';
-import { MAX_HEADLIGHT_PAIRS } from './shaders/headlights.ts';
+import { MAX_GLOWS, MAX_HEADLIGHT_PAIRS } from './shaders/headlights.ts';
+import { glowLights } from '../../rendering/effects/glowLights.ts';
+import { JUDGMENT_DAY } from './judgmentDay.ts';
 import { computeLighting, timeFor, TIME_MODES, type Lighting, type TimeMode } from './lighting.ts';
 import { placeClock, placeMoment, placeZone } from '../placeTime.ts';
 import { seasonAt, snowCoverAt, SEASON_MODES, SEASONS, type Season, type SeasonMode } from '../seasons.ts';
@@ -351,6 +355,10 @@ export class ThreeMap {
   loaded = false;
 
   constructor(options: ThreeMapOptions) {
+    // the building textures: what failed for an earlier map is tried again; once they are in,
+    // a map standing still draws them (nothing else would ask for the frame)
+    retryBuildingTextures();
+    void buildingTexturesLoaded().then((result) => { if (result.ok && !this.removed) this.triggerRepaint(); });
     this.starting = options.starting ?? false;
     this.container = options.container;
     this.maxPitch = options.maxPitch ?? 85;
@@ -593,7 +601,7 @@ export class ThreeMap {
   get loadRadius() { return this.world.options.loadRadius; }
 
   /** How far the eye reaches now (m): the far edge of the haze. What is seen can be shot. */
-  sightRange() { return this.uniforms.uFogFar.value; }
+  sightRange() { return this.sightFar; }
 
   /** Everything inside the fog is in: the world can be shown without anything popping in later. */
   areTilesLoaded(radius = this.uniforms.uFogFar.value) {
@@ -755,9 +763,25 @@ export class ThreeMap {
     if (!this.world.loadedAround(at, radius)) return false;
     let warming = false;
     for (const group of this.world.groupsAround(at, radius)) group.traverse(o => {
-      if (o instanceof THREE.Mesh && (this.gpuWarmLayers.has(o) || this.gpuWarmSubmitted.includes(o))) warming = true;
+      if (o instanceof THREE.Mesh && this.meshWarming(o)) warming = true;
     });
     return !warming;
+  }
+
+  /** 0…1: how much of the boot disc (look, short flight, map pan) is built and on the GPU. */
+  startupShare(at: [number, number]) {
+    const full = this.world.bootFullRadius || 1600;
+    const lite = Math.max(full, this.world.bootLiteRadius || full);
+    return this.world.loadShare(at, lite, full, mesh => this.meshWarming(mesh));
+  }
+
+  /** The loader can show the city: the boot disc is built and its buffers are on the GPU. */
+  bootReady(at: [number, number]) {
+    return this.startupShare(at) >= 0.999;
+  }
+
+  private meshWarming(mesh: THREE.Mesh) {
+    return this.gpuWarmLayers.has(mesh) || this.gpuWarmSubmitted.includes(mesh);
   }
 
   /** Load a transfer destination while keeping the old camera and car visible. */
@@ -765,12 +789,20 @@ export class ThreeMap {
   private flightView = 0;
   private readonly flightResolution = new FlightResolution();
   private pixelRatio = 1;
+  private readonly resizeScratch = new THREE.Vector2();
   /** share of the canvas resolution the scene is drawn at (FlightResolution) */
   private renderScale = 1;
   /** share kept of the distance the haze is pushed out in flight (FlightResolution, eased) */
   private flightHaze = 1;
   /** metres the haze stands further off (less near) than medium quality: the quality setting (setReach) */
   private extraReach = 0;
+  /**
+   * The far edge of the haze as the settings put it, before a slow frame pulls it in
+   * (flightHaze): what can be seen and shot must not depend on the frame rate.
+   */
+  private sightFar = 1600;
+  /** extraReach as drawn now: the quality setting's extra metres go with the haze steps of a slow frame (on the ground too) */
+  private reachNow() { return this.extraReach > 0 ? this.extraReach * this.flightHaze : this.extraReach; }
   private hazeClock = 0;
 
   setFlightView(amount: number) { this.flightView = amount; }
@@ -1342,7 +1374,8 @@ export class ThreeMap {
     // the cones show only from classic heads after dusk; by day they were thousands of
     // cones of pixels drawn just to be discarded
     this.world.setLampBeams(!futuristic && u.uLampOn.value > 0.01);
-    u.uLampColor.value.setRGB(...(futuristic ? [0.35, 0.8, 1.15] : [1, 0.8, 0.52]) as [number, number, number]);
+    const warm = (futuristic ? [0.35, 0.8, 1.15] : [1, 0.8, 0.52]) as [number, number, number];
+    u.uLampColor.value.setRGB(...(JUDGMENT_DAY.enabled ? JUDGMENT_DAY.lights.color : warm));
   }
 
   /** Broken panes: forget those past the drawn area, hand the nearest ones to the facade shader. */
@@ -1511,9 +1544,13 @@ export class ThreeMap {
     if (this.canvas.style.filter) this.canvas.style.filter = '';
   }
 
+  /**
+   * Every settings change (the volume slider too) passes the ratio again: the same ratio
+   * leaves the canvas alone, as writing its size, even the same, reallocates its buffer.
+   */
   setPixelRatio(ratio: number) {
+    if (ratio === this.pixelRatio && ratio === this.renderer.getPixelRatio()) return;
     this.pixelRatio = ratio;
-    this.renderer.setPixelRatio(ratio);
     this.resize();
   }
 
@@ -1601,14 +1638,19 @@ export class ThreeMap {
     // the haze comes in and goes out over a couple of seconds, not in a step
     const dt = this.hazeClock ? Math.min(0.1, (now - this.hazeClock) / 1000) : 0;
     this.hazeClock = now;
-    this.flightHaze += Math.max(-dt * 0.4, Math.min(dt * 0.4, level.haze - this.flightHaze));
+    if (!this.screenStream) this.flightHaze += Math.max(-dt * 0.4, Math.min(dt * 0.4, level.haze - this.flightHaze));
     this.render();
   }
 
   private resize() {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
-    this.renderer.setSize(width, height, false);
+    // the drawing buffer is written once, and only when its size or ratio really changed
+    // (three's own setPixelRatio writes it at the old size first)
+    const size = this.renderer.getSize(this.resizeScratch);
+    if (size.x !== width || size.y !== height || this.renderer.getPixelRatio() !== this.pixelRatio) {
+      this.renderer.setDrawingBufferSize(width, height, this.pixelRatio);
+    }
     this.camera.state.width = width;
     this.camera.state.height = height;
     this.emit('resize', {});
@@ -1723,19 +1765,31 @@ export class ThreeMap {
     const warmTarget = this.compileTarget();
     // driving: several small uploads a frame (one a frame left a 10 000 mesh backlog)
     // (the open map stands still: twice the uploads a frame there, as for the tile installs)
-    const deadline = performance.now() + (this.starting ? 2 : this.streamBurst ? 5 : mapOrder ? 6 : 2.5);
+    const deadline = performance.now() + (this.starting ? 6 : this.streamBurst ? 5 : mapOrder ? 6 : 1.5);
     // slots: a big upload takes one, a small batch of plants or props a quarter (most of the
     // queue is those, and the draw call round them cost more than their bytes); the deadline
     // is what bounds the frame
-    let remaining = this.starting ? 2 : this.streamBurst ? 6 : mapOrder ? 16 : 8;
+    let remaining = this.starting ? 6 : this.streamBurst ? 6 : mapOrder ? 16 : 6;
+    // The driver can defer the cost of buffer uploads until the scene draw.
+    // During travel, don't submit several multi-MiB chunks together.
+    // A visible frame must not hand the driver several multi-MiB uploads: it pays
+    // them on the scene draw, which was the hitch at the end of the fly-in.
+    // The loader is covered, so it may move more per frame; the map, standing
+    // still, a little more than a drive.
+    const byteBudget = this.starting ? 6 * 1048576 : mapOrder ? 4 * 1048576 : 2 * 1048576;
+    let uploaded = 0;
+    let consumed = 0;
     try {
       renderer.setRenderTarget(warmTarget);
-      while (remaining > 0 && this.gpuWarmQueue.length && performance.now() < deadline) {
-        const source = this.gpuWarmQueue.shift()!;
-        this.gpuWarmSortedLength--;
+      while (remaining > 0 && consumed < this.gpuWarmQueue.length && performance.now() < deadline) {
+        const source = this.gpuWarmQueue[consumed++];
         // Unloaded tiles detach their group; do not resurrect disposed buffers.
         if (!source.parent?.parent) continue;
-        remaining -= ownBytes(source) > 256 * 1024 ? 1 : 0.25;
+        const bytes = ownBytes(source);
+        // A single oversized mesh must still make progress on the next frame.
+        if (uploaded && uploaded + bytes > byteBudget) { consumed--; break; }
+        uploaded += bytes;
+        remaining -= bytes > 256 * 1024 ? 1 : 0.25;
         const geometry = source.geometry;
         const instanced = source instanceof THREE.InstancedMesh;
         const proxy = instanced ? this.warmInstanced : this.warmMesh;
@@ -1758,8 +1812,7 @@ export class ThreeMap {
             known.add(variant);
             this.startupWarmPrograms = this.linkPrograms(proxy);
             if (!this.startupWarmPrograms.every(program => program.isReady())) {
-              this.gpuWarmQueue.unshift(source);
-              this.gpuWarmSortedLength++;
+              consumed--;
               break;
             }
           }
@@ -1783,6 +1836,9 @@ export class ThreeMap {
         }
       }
     } finally {
+      // Compact once per batch, leaving a pending shader at the head.
+      this.gpuWarmQueue.splice(0, consumed);
+      this.gpuWarmSortedLength -= consumed;
       renderer.setRenderTarget(target);
     }
     if (this.gpuWarmSubmitted.length) {
@@ -1825,7 +1881,13 @@ export class ThreeMap {
       : THREE.MathUtils.smoothstep(flightHeight, 45, 185) * THREE.MathUtils.smoothstep(this.flightView, 0.03, 0.60);
     // the tiles load as much less wide as the haze is nearer
     this.world.hazeCut = FLIGHT_HAZE_M * this.flightView * (1 - this.flightHaze);
-    this.world.reachMore = this.extraReach;
+    this.world.reachMore = this.reachNow();
+    this.world.uploadBacklog = this.gpuWarmQueue.length;
+    if (this.starting) {
+      const reach = bootReach(this.extraReach ?? 0, cam.state.width || 1, cam.state.height || 1);
+      this.world.bootFullRadius = reach.full;
+      this.world.bootLiteRadius = reach.lite;
+    }
     this.world.update(
       cam.state.center,
       streamHeading,
@@ -1848,6 +1910,7 @@ export class ThreeMap {
       this.warmGpu();
       return;
     }
+    this.perfMonitor?.reportFrame(cpuStart);
     // the M map draws on demand: while its tiles are still coming (fetching, building or
     // waiting to go up to the GPU) keep frames coming, or they trickle in a couple a second
     if (mapView && this.world.busy()) this.triggerRepaint();
@@ -1863,14 +1926,18 @@ export class ThreeMap {
     // layers close under the nose. The tiles load wider for it (WorldTiles: reachExtra).
     // (less far on a machine that cannot draw that much land at 30 frames a second: flightHaze)
     // (further or nearer by the quality setting: extraReach)
-    let fogNear = 900 + fogLift + 760 * this.flightView * this.flightHaze + this.extraReach * 0.6;
-    let fogFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView * this.flightHaze + this.extraReach;
+    // (a slow frame takes back high quality's extra metres with the same haze steps: reachNow)
+    const reach = this.reachNow();
+    let fogNear = 900 + fogLift + 760 * this.flightView * this.flightHaze + reach * 0.6;
+    let fogFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView * this.flightHaze + reach;
+    this.sightFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView + this.extraReach;
     // M-map / top-down: ground sits ~`above` metres from the camera. Chase fog
     // (≤2.1 km) then paints the whole city as solid sky — pink at dusk. Push the
     // haze past the ground so the map underfoot stays readable.
     if (mapView) {
       fogNear = above + 600;
       fogFar = above + 2200;
+      this.sightFar = fogFar;
     }
     this.uniforms.uFogNear.value = fogNear;
     this.uniforms.uFogFar.value = fogFar;
@@ -1889,6 +1956,9 @@ export class ThreeMap {
     const eye = cam.cameraMercator;
     this.uniforms.uCameraPos.value.set((eye.x - this.origin.x01) / perMeter, eye.z / perMeter, (eye.y - this.origin.y01) / perMeter);
     this.uniforms.uFlightDetail.value = flightDetail;
+    // At 85% of the fog interval smoothstep exceeds the façade shader's
+    // 0.92 cutoff. The overhead map keeps the entire screen rectangle.
+    this.world.cullBuildings(clip, this.uniforms.uCameraPos.value, mapView ? Infinity : fogNear + (fogFar - fogNear) * 0.85);
     this.world.updateFloraDetail(this.uniforms.uCameraPos.value, Math.max(above, flightHeight), flightDetail);
     this.placeLamps();
     this.updateLighting(eye, perMeter);
@@ -1949,18 +2019,24 @@ export class ThreeMap {
       layer.scene!.matrix.multiplyMatrices(this.mercatorToScene, layer.placement!);
       layer.scene!.matrixWorldNeedsUpdate = true;
     }
+    this.placeGlows();
     this.renderer.autoClear = true;
     this.perfMonitor?.beginGpu();
     const layersEnd = performance.now();
-    let warmEnd = layersEnd, drawEnd = layersEnd;
+    // each stage between its own marks; what falls between them is counted as the rest
+    let warmEnd = layersEnd, shadowEnd = layersEnd, drawStart = layersEnd, drawEnd = layersEnd, postStart = layersEnd, postEnd = layersEnd;
     try {
       this.warmGpu();
-      this.updateShadow(above, mapView, flightDetail, perMeter);
       warmEnd = performance.now();
+      this.updateShadow(above, mapView, flightDetail, perMeter);
+      shadowEnd = performance.now();
+      drawStart = shadowEnd;
       this.postFx.begin(this.renderer, this.renderScale);
       this.renderer.render(this.scene, this.sceneCamera);
       drawEnd = performance.now();
+      postStart = drawEnd;
       this.postFx.finish(this.renderer, this.lighting?.night ?? 0);
+      postEnd = performance.now();
     } finally {
       this.perfMonitor?.endGpu();
     }
@@ -1970,18 +2046,38 @@ export class ThreeMap {
       if (!this.fused.includes(layer)) layer.render?.(gl, args);
     }
     this.renderer.resetState();
+    const markersStart = performance.now();
     for (const marker of this.markers) this.placeMarker(marker);
+    const markersEnd = performance.now();
     this.emit('render', {});
-    this.perfMonitor?.reportStages({
-      'Игра': this.updateCpuMs,
-      'Стриминг': streamEnd - cpuStart,
-      'Сцена и LOD': sceneEnd - streamEnd,
-      'Слои': layersEnd - sceneEnd,
-      'Подготовка GPU': warmEnd - layersEnd,
-      'Отрисовка CPU': drawEnd - warmEnd,
-      'Маркеры': performance.now() - drawEnd,
-    });
-    this.perfMonitor?.reportCpu(performance.now() - cpuStart + this.updateCpuMs);
+    const frameEnd = performance.now();
+    const monitor = this.perfMonitor;
+    if (monitor) {
+      const stages = {
+        'Игра': this.updateCpuMs,
+        'Стриминг': streamEnd - cpuStart,
+        'Сцена и LOD': sceneEnd - streamEnd,
+        'Слои': layersEnd - sceneEnd,
+        'Прогрев GPU': warmEnd - layersEnd,
+        'Тени': shadowEnd - warmEnd,
+        'Сцена, отправка': drawEnd - drawStart,
+        'Постобработка, отправка': postEnd - postStart,
+        'Маркеры': markersEnd - markersStart,
+        'Обработчики render': frameEnd - markersEnd,
+      };
+      // the GPU query's end, layers drawn on their own, the state reset
+      const counted = frameEnd - cpuStart - (stages['Стриминг'] + stages['Сцена и LOD'] + stages['Слои'] + stages['Прогрев GPU']
+        + stages['Тени'] + stages['Сцена, отправка'] + stages['Постобработка, отправка'] + stages['Маркеры'] + stages['Обработчики render']);
+      monitor.reportStages({ ...stages, 'Прочее': Math.max(0, counted) });
+      monitor.reportScene({
+        renderScale: this.renderScale,
+        format: this.postFx.format,
+        samples: this.postFx.samples,
+        passes: this.postFx.passes,
+        bloom: this.postFx.bloomActive,
+      });
+      monitor.reportCpu(frameEnd - cpuStart + this.updateCpuMs);
+    }
     this.updateCpuMs = 0;
   }
 
@@ -2112,7 +2208,9 @@ export class ThreeMap {
     const along = sun.y > 0.03 ? height / sun.y : Infinity;
     this.movingFocus.copy(focus);
     if (height > 0.5 && along < 400) this.movingFocus.addScaledVector(sun, -along);
+    const startMoving = this.perfMonitor ? performance.now() : 0;
     this.movingShadow.drawMoving(this.renderer, this.movingCasters, this.movingFocus, ahead, sun, strength);
+    this.perfMonitor?.reportStages({ 'Тени движущихся объектов': performance.now() - startMoving });
     this.movingCasters.clear();
   }
 
@@ -2156,17 +2254,42 @@ export class ThreeMap {
     this.lightLayers(this.lighting);
   }
 
+  private glowAt = new THREE.Vector3();
+  /** Fires and blasts (the car layer's glow pool) onto the ground and walls, in scene metres. */
+  private placeGlows() {
+    const u = this.uniforms, frame = glowLights.frame;
+    u.uGlowCount.value = 0;
+    if (!frame || !this.fused.some((layer) => layer.scene === frame)) return;
+    const picked = glowLights.pick(glowLights.eye, Math.min(MAX_GLOWS, JUDGMENT_DAY.fire.worldLights));
+    const gain = JUDGMENT_DAY.fire.worldGain;
+    for (let i = 0; i < picked.length; i++) {
+      const g = picked[i];
+      this.glowAt.set(g.x, g.y, g.z).applyMatrix4(frame.matrix);
+      u.uGlowPos.value[i].set(this.glowAt.x, this.glowAt.y, this.glowAt.z, g.range * 1.4);
+      u.uGlowColor.value[i].set(g.r * gain, g.g * gain, g.b * gain);
+    }
+    u.uGlowCount.value = picked.length;
+  }
+
   /** each layer's lights, looked for again every two seconds (not a walk over every car each frame) */
   private layerLights = new Map<THREE.Scene, { lights: THREE.Light[]; at: number }>();
   private lightRotation = new THREE.Matrix4();
   private lightDir = new THREE.Vector3();
   private lightTint = new THREE.Color();
+  private neutralLight = new THREE.Color();
+
+  private neutralizeLight(color: THREE.Color, amount: number) {
+    const luminance = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+    color.lerp(this.neutralLight.setScalar(luminance), amount);
+  }
 
   /** The car layer's own lights follow the sun: direction, colour and strength. */
   private lightLayers(l: Lighting) {
     const now = performance.now();
     for (const layer of this.fused) {
       const scene = layer.scene!;
+      const neutral = layer.id === 'vehicle' && !JUDGMENT_DAY.enabled ? l.night : 0;
+      const moon = JUDGMENT_DAY.enabled ? THREE.MathUtils.smoothstep(l.night, 0.25, 1) : 0;
       this.lightRotation.extractRotation(scene.matrix).invert();
       let found = this.layerLights.get(scene);
       if (!found || now - found.at > 2000) {
@@ -2180,8 +2303,11 @@ export class ThreeMap {
         if ((light as THREE.HemisphereLight).isHemisphereLight) {
           // Day stays as tuned. At night the fill follows the sky, with just enough left to read the body.
           light.intensity = base.intensity * (0.12 + 0.88 * l.level);
+          // Judgment Day: a weaker fill still, the moon and the fires give the body its shape
+          if (JUDGMENT_DAY.enabled) light.intensity *= 1 + (JUDGMENT_DAY.night.vehicleFill / 0.2 - 1) * l.night;
           this.lightTint.setRGB(l.ambient.r / 0.72, l.ambient.g / 0.73, l.ambient.b / 0.75);
           light.color.copy(base.color).multiply(this.lightTint);
+          if (neutral) this.neutralizeLight(light.color, neutral);
           continue;
         }
         if ((light as THREE.DirectionalLight).isDirectionalLight) {
@@ -2190,11 +2316,20 @@ export class ThreeMap {
           dl.intensity = base.intensity * Math.max(0.06, strength);
           const sunR = l.sun.r / 0.64, sunG = l.sun.g / 0.62, sunB = l.sun.b / 0.57;
           dl.color.setRGB(sunR, sunG, sunB).multiplyScalar(1 / Math.max(1, sunR, sunG, sunB));
+          if (neutral) this.neutralizeLight(dl.color, neutral);
           if (!dl.target.parent) scene.add(dl.target);
           dl.target.position.set(0, 0, 0);
           // the key light comes from the sun; the rim keeps its offset around it
           this.lightDir.copy(l.dir).applyMatrix4(this.lightRotation).normalize();
           if (dl.userData.rim === undefined) dl.userData.rim = dl.position.x < 0;
+          // Keep the moon directional. The opposite side is mostly lit by nearby fires.
+          if (moon) {
+            const key = base.intensity * Math.max(l.sun.r, l.sun.g, l.sun.b);
+            dl.intensity = THREE.MathUtils.lerp(dl.intensity, key * (dl.userData.rim ? JUDGMENT_DAY.night.rim : 1), moon);
+            this.lightTint.set(JUDGMENT_DAY.moon.color);
+            const peak = Math.max(0.001, this.lightTint.r, this.lightTint.g, this.lightTint.b);
+            dl.color.lerp(this.lightTint.multiplyScalar(1 / peak), moon);
+          }
           if (dl.userData.rim) this.lightDir.set(-this.lightDir.x, this.lightDir.y, -this.lightDir.z);
           dl.position.copy(this.lightDir).multiplyScalar(40);
         }

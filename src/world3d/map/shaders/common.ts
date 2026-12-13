@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SUN_SHADOW } from '../sunShadow.ts';
 import { headlightShader } from './headlights.ts';
+import { JUDGMENT_DAY } from '../judgmentDay.ts';
 
 /** bullet-hit windows the facade shader knows about at once */
 export const MAX_SHOTS = 128;
@@ -26,6 +27,12 @@ uniform vec3 uSun;
 uniform vec3 uSunColor;
 uniform vec3 uAmbient;
 uniform float uNight;
+// Reduce pigment only in moon/sky light. Lamps, headlights and fire still
+// reveal the original paint, even on red tile and green grass.
+vec3 moonSurface(vec3 pigment) {
+  float grey = dot(pigment, vec3(0.2126, 0.7152, 0.0722));
+  return mix(pigment, vec3(grey), uNight * ${(JUDGMENT_DAY.enabled ? JUDGMENT_DAY.night.surfaceDesaturation : 0).toFixed(3)});
+}
 uniform float uGlow;
 // A light source's colour at its glow (uGlow): brighter, and deeper in hue by as much, since
 // the tone curve whitens what is bright channel by channel (a warm window at twice the light

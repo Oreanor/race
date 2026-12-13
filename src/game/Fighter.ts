@@ -291,20 +291,29 @@ export class Fighter {
     // Clear a rising runway while the wheels are still close to it during rotation.
     const rise = ground - fromGround;
     const runwayRise = this.liftOff > 0 && rise > 0 && rise <= distance * 0.22 ? rise : 0;
-    // a hillside or a mountain ahead: climb to keep our height over it instead of flying into it
-    // (only for rising ground, so a landing on the flat still comes down)
+    // Rising ground ahead: a level path climbs to keep its height over it. Nose down
+    // (the way onto a mountain beacon), only the slope about to arrive counts, and
+    // only at the minimum clearance — holding the current height over every ridge
+    // in the next few seconds pinned the jet and levelled out the descent.
+    // Flat ground is left alone, so a landing still comes down.
     if (!this.falling && !maneuver && !hardDive && this.liftOff <= 0) {
+      const descending = !stall && cursor.y < -0.15;
+      const horizon = descending ? 2 : TERRAIN_LOOKAHEAD.length;
       let ahead = -Infinity;
-      for (const s of TERRAIN_LOOKAHEAD) {
-        const d = speed * s;
-        const g = world.surface(offsetPosition(previous, Math.sin(body.heading) * d, Math.cos(body.heading) * d))?.ground;
+      const sin = Math.sin(body.heading), cos = Math.cos(body.heading);
+      for (let i = 0; i < horizon; i++) {
+        const g = world.surface(offsetPosition(previous, sin * speed * TERRAIN_LOOKAHEAD[i], cos * speed * TERRAIN_LOOKAHEAD[i]))?.ground;
         if (g != null) ahead = Math.max(ahead, g);
       }
-      const held = clamp(altitude - ground, TERRAIN_CLEARANCE.min, TERRAIN_CLEARANCE.max);
+      const held = descending ? TERRAIN_CLEARANCE.min : clamp(altitude - ground, TERRAIN_CLEARANCE.min, TERRAIN_CLEARANCE.max);
       if (ahead > ground + 1 && altitude < ahead + held) {
         const need = Math.min((ahead + held - altitude) / 1.2, speed * 0.8);
         this.climb = Math.max(this.climb, need);
-        this.pitch = Math.max(this.pitch, Math.atan2(this.climb, Math.max(1, speed)));
+        // Last moment over the near slope: still raise the nose. Otherwise a
+        // commanded descent keeps its pitch instead of being flattened.
+        if (!descending || altitude < ahead + TERRAIN_CLEARANCE.min + 6) {
+          this.pitch = Math.max(this.pitch, Math.atan2(Math.max(this.climb, 0), Math.max(1, speed)));
+        }
       }
     }
     const nextAltitude = Math.min(Math.max(limit, altitude), altitude + this.climb * dt + runwayRise);

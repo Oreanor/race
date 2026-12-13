@@ -2,11 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { FLORA_MODELS, type FloraModel } from '../tiles/flora.ts';
 
-// The 16 base shapes of the vegetation catalog, built in code as clean low-poly
-// meshes: a trunk with a few visible limbs (bark) and a crown of several
-// uneven faceted masses (leaves), each a dark core with sprays of leaves standing
-// out of it: the outline of a crown is ragged, and the dark shows between the
-// sprays (a cypress is one spindle with its leaves stuck into it).
+// Shared indexed plant meshes. Rounded lobes carry the silhouette at every distance.
 // Meters, base at y = 0, up +Y. Each vertex
 // carries `aPart` (0 bark, 1 leaf) and `aShade` (0 → 1 up the foliage) so one
 // shader colours every species, drops the leaves in winter and sways the crowns.
@@ -17,27 +13,17 @@ type V = THREE.Vector3;
 type Detail = 'close' | 'normal' | 'far';
 /** (far) limbs thinner than this at their foot are left out (m) */
 const FAR_LIMB = 0.14;
-/** (far) a bare mass's size against its near one's, sprays and all */
-const FAR_MASS = 1.02;
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const UP = v(0, 1, 0);
 
 class Shape {
   private parts: { g: THREE.BufferGeometry; leaf: boolean; tone: number }[] = [];
   private s: number;
-  /** leaf sprays standing out of every foliage mass (none: a bare lump, as the far stand-ins are) */
-  sprays: number;
   /** trunks and branches bend (the far stand-ins keep a straight post) */
   supple = true;
   /** which bark of public/textures/bark.webp the trunk wears: 0 furrowed, 1 birch, 2 palm */
   bark = 0;
-  /** by the car: rounder masses, many small sprays, bending limbs */
   private close: boolean;
-  /**
-   * The far stand-in of the same tree: every foliage mass where the near shape has it, bare
-   * (no sprays: the dice are still thrown for them, so the masses land in the same places);
-   * the trunk one straight post, only the stoutest limbs, thin three-sided sticks.
-   */
   private far: boolean;
   /** (far) the first stem is the trunk: put up as a post in build(), reaching into the crown */
   private trunk?: { a: V; b: V; r: number };
@@ -46,7 +32,6 @@ class Shape {
     this.s = seed >>> 0 || 1;
     this.close = detail === 'close';
     this.far = detail === 'far';
-    this.sprays = this.close ? 36 : 4;
     if (this.far) this.supple = false;
   }
   /** deterministic 0..1 */
@@ -54,12 +39,11 @@ class Shape {
   /** deterministic -1..1 */
   j() { return this.rnd() * 2 - 1; }
 
-  /** `tone` shifts the piece's light and shade: the cores of a crown darker, its sprays lighter */
   private add(g: THREE.BufferGeometry, leaf: boolean, tone = 0) {
-    const flat = g.index ? g.toNonIndexed() : g;
-    if (flat !== g) g.dispose();
-    for (const name of Object.keys(flat.attributes)) if (name !== 'position' && name !== 'normal') flat.deleteAttribute(name);
-    this.parts.push({ g: flat, leaf, tone });
+    for (const name of Object.keys(g.attributes)) if (name !== 'position' && name !== 'normal') g.deleteAttribute(name);
+    // Keep shared vertices through the merge, including across all instances of this model.
+    if (!g.index) g.setIndex(Array.from({ length: g.getAttribute('position').count }, (_, i) => i));
+    this.parts.push({ g, leaf, tone });
   }
 
   /** A tapered branch or trunk piece from a to b: a long one bows a little, as no branch grows straight. */
@@ -173,92 +157,42 @@ class Shape {
     this.add(g, false);
   }
 
-  /**
-   * One foliage mass. Close trees use 42 faces per mass instead of 20.
-   * Normals lean toward `centre` so the whole crown shades as one soft volume.
-   */
-  blob(c: V, rx: number, ry: number, rz: number, centre: V = c, lump = 0.22) {
-    const leafy = this.sprays > 0 && Math.min(rx, rz) >= 0.5;
-    if (leafy) {
-      this.spray(c, rx, ry, rz, centre);
-      // the core the sprays stand out of: a little smaller, and in their shade; a far mass
-      // fills the whole outline the sprays made
-      const k = this.far ? FAR_MASS : 0.86;
-      rx *= k; ry *= k; rz *= k;
-    }
-    const g = this.close ? new THREE.SphereGeometry(1, 7, 4) : new THREE.IcosahedronGeometry(1, 0);
-    const pos = g.getAttribute('position');
-    const normals = new Float32Array(pos.count * 3);
-    const salt = this.rnd() * 1000;
-    const d = new THREE.Vector3(), p = new THREE.Vector3(), n = new THREE.Vector3();
-    for (let i = 0; i < pos.count; i++) {
-      d.set(pos.getX(i), pos.getY(i), pos.getZ(i)).normalize();
-      // the same corner gets the same push in every face that shares it
-      const h = Math.sin(Math.round(d.x * 1000) * 12.9898 + Math.round(d.y * 1000) * 78.233 + Math.round(d.z * 1000) * 37.719 + salt) * 43758.5453;
-      const k = 1 + lump * ((h - Math.floor(h)) - 0.5) * 2;
-      p.set(c.x + d.x * rx * k, c.y + d.y * ry * k, c.z + d.z * rz * k);
-      pos.setXYZ(i, p.x, p.y, p.z);
-      n.copy(p).sub(centre).normalize().multiplyScalar(0.45).addScaledVector(d, 0.55).normalize();
-      normals.set([n.x, n.y, n.z], i * 3);
-    }
-    g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-    this.add(g, true, leafy ? -0.85 : 0);
-  }
-
-  /**
-   * The leaves of one foliage mass: folded kites standing out of its surface all round, each
-   * leaning its own way. Seen from both sides; shaded as part of the crown's one soft volume.
-   */
-  private spray(c: V, rx: number, ry: number, rz: number, centre: V) {
-    const positions: number[] = [], normals: number[] = [];
-    const count = Math.max(4, Math.round(this.sprays * Math.min(1.25, Math.max(0.6, Math.sqrt(rx * rz) / 1.6))));
-    // by the car a crown is many small sprays; down the street, a few large ones read the same
-    const size = this.close ? Math.min(0.62, Math.max(0.34, Math.min(rx, rz) * 0.27)) : Math.min(1.15, Math.max(0.5, Math.min(rx, rz) * 0.46));
-    const turn = this.rnd() * Math.PI * 2;
-    const d = new THREE.Vector3(), out = new THREE.Vector3(), u = new THREE.Vector3(), w = new THREE.Vector3();
-    const along = new THREE.Vector3(), side = new THREE.Vector3(), n = new THREE.Vector3();
-    for (let i = 0; i < count; i++) {
-      // spread evenly over the mass (a golden spiral), fewer underneath where nobody looks
-      const y = 1 - (i + 0.5) / count * 1.7, ring = Math.sqrt(Math.max(0, 1 - y * y)), a = turn + i * 2.39996 + this.j() * 0.25;
-      d.set(Math.cos(a) * ring, y, Math.sin(a) * ring);
-      // at different depths in the mass: a crown is not a shell
-      const deep = 0.68 + this.rnd() * 0.18;
-      const p = v(c.x + d.x * rx * deep, c.y + d.y * ry * deep, c.z + d.z * rz * deep);
-      out.set(d.x / rx, d.y / ry, d.z / rz).normalize();
-      u.crossVectors(out, Math.abs(out.y) > 0.95 ? v(1, 0, 0) : UP).normalize();
-      w.crossVectors(out, u);
-      const spin = this.rnd() * Math.PI * 2, tilt = 0.45 + this.rnd() * 0.55, s = size * (0.8 + this.rnd() * 0.45);
-      along.copy(u).multiplyScalar(Math.cos(spin)).addScaledVector(w, Math.sin(spin)).multiplyScalar(Math.cos(tilt)).addScaledVector(out, Math.sin(tilt));
-      // sprays hang a little, as leafy twigs do
-      along.y -= 0.18; along.normalize();
-      side.crossVectors(out, along).normalize();
-      const base = p.clone().addScaledVector(along, -0.3 * s).addScaledVector(out, -0.25 * s);
-      const tip = p.clone().addScaledVector(along, 1.0 * s);
-      const fold = out.clone().multiplyScalar(-0.14 * s);
-      const left = p.clone().addScaledVector(along, 0.38 * s).addScaledVector(side, 0.55 * s).add(fold);
-      const right = p.clone().addScaledVector(along, 0.38 * s).addScaledVector(side, -0.55 * s).add(fold);
-      if (this.far) continue;
-      for (const tri of [[base, left, tip], [base, tip, right], [base, tip, left], [base, right, tip]]) {
-        for (const q of tri) {
-          positions.push(q.x, q.y, q.z);
-          n.copy(q).sub(centre).normalize().multiplyScalar(0.5).addScaledVector(out, 0.5).normalize();
-          normals.push(n.x, n.y, n.z);
-        }
+  /** Staggered latitude rings round the outline without doubling up at seams or poles.
+   * One random phase per lobe keeps the branch layout identical at every detail level. */
+  blob(c: V, rx: number, ry: number, rz: number, centre: V = c, lump = 0.22, sides = this.close ? 9 : 5, rings = this.close ? 5 : this.far ? 2 : 3) {
+    const phase = this.rnd() * Math.PI * 2;
+    const positions: number[] = [], normals: number[] = [], index: number[] = [];
+    const n = new THREE.Vector3(), radial = new THREE.Vector3();
+    const vertex = (x: number, y: number, z: number, k: number) => {
+      const px = c.x + rx * x * k, py = c.y + ry * y * k, pz = c.z + rz * z * k;
+      positions.push(px, py, pz);
+      radial.set(x / rx, y / ry, z / rz).normalize();
+      n.set(px - centre.x, py - centre.y, pz - centre.z).normalize().lerp(radial, 0.68).normalize();
+      normals.push(n.x, n.y, n.z);
+    };
+    vertex(0, -1, 0, 1);
+    for (let i = 0; i < rings; i++) {
+      const lat = Math.PI * ((i + 1) / (rings + 1) - 0.5);
+      const y = Math.sin(lat), r = Math.cos(lat);
+      for (let j = 0; j < sides; j++) {
+        const a = phase + (j + i * 0.5) * Math.PI * 2 / sides;
+        const wave = Math.sin(3 * a + y * 2 + phase) + 0.5 * Math.cos(5 * a - y * 3);
+        vertex(r * Math.cos(a), y, r * Math.sin(a), 1 + lump * 0.3 * wave);
+        const p = 1 + i * sides + j, q = 1 + i * sides + (j + 1) % sides;
+        if (!i) index.push(0, p, q);
+        if (i + 1 === rings) index.push(p, 1 + rings * sides, q);
+        else index.push(p, p + sides, q, q, p + sides, q + sides);
       }
     }
-    if (this.far) return;
+    vertex(0, 1, 0, 1);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-    this.add(g, true, 0.2);
+    g.setIndex(index);
+    this.add(g, true);
   }
 
-  /**
-   * A cypress's crown: one shaggy icicle standing on its blunt end, from y0 to y1: widest (r)
-   * a quarter of the way up and drawn out to a point, shaded smooth. Its shag is tufts, short
-   * three-sided spikes that start inside the body and run up it to end just clear of it, so
-   * the outline is notched all the way up and nothing hangs in the air.
-   */
+  /** Cypress: one tapered, slightly wavy crown. */
   spindle(y0: number, y1: number, r: number, sides = this.close ? 10 : 6, rings = this.close ? 10 : 6) {
     const a0 = this.rnd() * 6.283, b0 = this.rnd() * 6.283;
     const A = 0.32, B = 1.05, peak = Math.pow(A / (A + B), A) * Math.pow(B / (A + B), B);
@@ -270,7 +204,7 @@ class Shape {
       // (rings closer together towards the blunt foot, where the outline turns fastest)
       const t = Math.pow(i / rings, 1.6), c = axis(t);
       for (let j = 0; j < sides; j++) {
-        const a = (j + (i % 2) * 0.5) / sides * Math.PI * 2, q = radius(t, a) * (1 + this.j() * 0.07);
+        const a = (j + (i % 2) * 0.5) / sides * Math.PI * 2, q = radius(t, a) * (1 + this.j() * 0.035);
         positions.push(c.x + Math.cos(a) * q, c.y, c.z + Math.sin(a) * q);
         const up = i === 0 ? -1.2 : 0.3;
         const l = Math.hypot(1, up);
@@ -287,39 +221,7 @@ class Shape {
     g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     g.setIndex(index);
-    this.add(g, true, -0.3);
-    if (!this.sprays) return;
-    // by the car many slim tufts; down the street fewer and broader, the same notched outline
-    const count = this.close ? 120 : 26, height = y1 - y0;
-    const lp: number[] = [], ln: number[] = [];
-    const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), n = new THREE.Vector3();
-    for (let i = 0; i < count; i++) {
-      const t = 0.015 + 0.9 * ((i + this.rnd()) / count), a = a0 + i * 2.39996 + this.j() * 0.2;
-      const c = axis(t), q = radius(t, a);
-      const out = v(Math.cos(a), 0, Math.sin(a)), side = v(-out.z, 0, out.x);
-      const long = (this.close ? 0.5 : 0.8) * (0.8 + this.rnd() * 0.4), wide = Math.min(this.close ? 0.3 : 0.46, q * 0.55);
-      // rooted inside the body; its tip up the body from there, just clear of it
-      const root = c.clone().addScaledVector(out, q * 0.62);
-      const t2 = Math.min(0.995, t + long / height), c2 = axis(t2);
-      const tip = c2.clone().addScaledVector(out, radius(t2, a) + 0.01 + this.rnd() * 0.06).addScaledVector(side, this.j() * 0.12);
-      const corners = [root.clone().addScaledVector(side, wide), root.clone().addScaledVector(side, -wide), root.clone().addScaledVector(out, wide * 0.9).addScaledVector(UP, -wide * 0.6)];
-      for (let k = 0; k < 3; k++) {
-        // (the face between the two inner corners looks into the body: nobody sees it)
-        if (k === 0) continue;
-        let p0 = corners[k], p1 = corners[(k + 1) % 3];
-        n.crossVectors(e1.subVectors(p1, p0), e2.subVectors(tip, p0));
-        if (n.dot(out) < 0) [p0, p1] = [p1, p0];
-        for (const p of [p0, p1, tip]) {
-          lp.push(p.x, p.y, p.z);
-          // lit as part of the body's one soft volume, the tips a little to the sky
-          ln.push(out.x * 0.9, p === tip ? 0.6 : 0.35, out.z * 0.9);
-        }
-      }
-    }
-    const tufts = new THREE.BufferGeometry();
-    tufts.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
-    tufts.setAttribute('normal', new THREE.Float32BufferAttribute(ln, 3));
-    this.add(tufts, true, 0.08);
+    this.add(g, true);
   }
 
   /** A conifer tier: a cone with a ragged, drooping rim. */
@@ -628,42 +530,26 @@ const BUILD: Record<FloraModel, (detail?: Detail) => THREE.BufferGeometry> = {
   // boxwood, hazel, rhododendron: a low rounded mound of a few lumps
   bush_round() {
     const t = new Shape(131);
-    for (let i = 0; i < 3; i++) t.limb(v(0, 0, 0), v(Math.cos(i * 2.1) * 0.5, 0.9, Math.sin(i * 2.1) * 0.5), 0.05, 0.015, 4);
-    const c = v(0, 0.6, 0);
-    t.blob(v(0, 0.72, 0), 1.0, 0.75, 0.95, c, 0.2);
-    t.blob(v(0.62, 0.55, 0.3), 0.7, 0.55, 0.7, c, 0.2);
-    t.blob(v(-0.55, 0.52, -0.32), 0.72, 0.52, 0.7, c, 0.2);
-    t.blob(v(0.1, 1.12, -0.2), 0.6, 0.42, 0.6, c, 0.2);
+    const c = v(0, 0.54, 0);
+    t.limb(v(0, 0, 0), c, 0.07, 0.03, 4);
+    t.blob(v(-0.14, 0.75, -0.08), 0.92, 0.77, 0.86, c, 0.24, 9, 4);
+    t.blob(v(0.65, 0.52, 0.22), 0.68, 0.58, 0.72, c, 0.21, 7, 3);
+    t.blob(v(-0.72, 0.44, 0.22), 0.62, 0.5, 0.65, c, 0.22, 7, 3);
     return t.build();
   },
-  // a street hedge section along +X (the road), 7.2 m with the next (6.8 m on) overlapping:
-  // a row of rounded bushes grown into one another, each its own size and a little off the
-  // line, leaves standing out of them as out of a tree's crown (it was one smooth loaf)
   hedge() {
-    const t = new Shape(163);
-    const COUNT = 7, L = 6.2;
-    for (let i = 0; i < COUNT; i++) {
-      const x = -L / 2 + (L * i) / (COUNT - 1) + t.j() * 0.12, z = t.j() * 0.1;
-      const rx = 0.74 + t.j() * 0.09, ry = 0.6 + t.j() * 0.09, rz = 0.56 + t.j() * 0.05;
-      // shaded as one row: light from the row's own core line
-      t.blob(v(x, ry - 0.04, z), rx, ry, rz, v(x, 0.4, 0), 0.24);
-      // a smaller head on every other bush
-      if (i % 2 === 1) t.blob(v(x + t.j() * 0.3, ry * 1.55, z + t.j() * 0.12), 0.44, 0.36, 0.4, v(x, 0.4, 0), 0.28);
-    }
-    return t.build();
+    return hedgeShape(true);
   },
   // rosemary, sagebrush, saltbush: twiggy, open, small grey tufts
   bush_dry() {
     const t = new Shape(139);
     const c = v(0, 0.6, 0);
     const turn = t.rnd() * 6.28;
-    // knee-high and planted by the hundred: three tufts on three twigs (it was six on six,
-    // 194 triangles, more than a street tree)
+    t.limb(v(0, 0, 0), c, 0.05, 0.02, 3);
     for (let i = 0; i < 3; i++) {
-      const a = turn + i * 2.1 + t.j() * 0.3, r = 0.5 + t.j() * 0.12, y = 0.62 + t.j() * 0.18;
-      const tip = v(Math.cos(a) * r, y, Math.sin(a) * r);
-      t.limb(v(0, 0, 0), tip, 0.035, 0.012, 3);
-      t.blob(v(tip.x, tip.y + 0.12, tip.z), 0.46 + t.j() * 0.06, 0.3, 0.44, c, 0.3);
+      const a = turn + i * 2.1, r = 0.36 + t.j() * 0.05;
+      const tip = v(Math.cos(a) * r, 0.54 + i * 0.11, Math.sin(a) * r);
+      t.blob(tip, 0.57, 0.39, 0.52, c, 0.26, 5, 2);
     }
     return t.build();
   },
@@ -708,7 +594,7 @@ const BUILD: Record<FloraModel, (detail?: Detail) => THREE.BufferGeometry> = {
  * `fine` for the near shape; the far stand-in is the same loaf, coarse.
  */
 function hedgeShape(fine: boolean) {
-  const L = 7.2, segments = fine ? 6 : 1;
+  const L = 7.2, segments = fine ? 13 : 1;
   // cross-section (z across, y up), left foot over the top to the right foot
   const profile: [number, number][] = fine
     ? [[-0.44, 0], [-0.49, 0.48], [-0.41, 0.9], [0, 1.1], [0.41, 0.9], [0.49, 0.48], [0.44, 0]]
@@ -721,7 +607,7 @@ function hedgeShape(fine: boolean) {
     const x = -L / 2 + (L * r) / segments;
     const end = r === 0 || r === segments;
     // ends drawn in a little (a trimmed, rounded end); inner rings bulge and dip a little
-    const k = end ? 0.86 : 1 + t.j() * 0.06, lift = end ? 0.92 : 1 + t.j() * 0.04;
+    const k = end ? 0.86 : 1 + t.j() * 0.1, lift = end ? 0.92 : 1 + t.j() * 0.1;
     for (const [z, y] of profile) {
       const py = y * lift, pz = z * k;
       positions.push(x, py, pz);
@@ -795,7 +681,7 @@ export function createFarFloraModels(near: THREE.BufferGeometry[], thinned = tru
       (part.getX(i) > 0.5 ? leaf : bark).expandByPoint(p);
     }
     const t = new Shape(1000 + index);
-    t.sprays = 0;
+
     t.supple = false;
     // a cypress is its outline, an icicle: the same body with fewer faces and no tufts (as an
     // egg on a post it was another tree)
@@ -830,7 +716,7 @@ export function createFarFloraModels(near: THREE.BufferGeometry[], thinned = tru
     }
     if (!leaf.isEmpty()) {
       const c = leaf.getCenter(new THREE.Vector3()), size = leaf.getSize(new THREE.Vector3());
-      t.blob(c, size.x / 2, size.y / 2, size.z / 2, c, 0.12);
+      t.blob(c, size.x / 2, size.y / 2, size.z / 2, c, 0.12, 5, 2);
     }
     return t.build();
   });

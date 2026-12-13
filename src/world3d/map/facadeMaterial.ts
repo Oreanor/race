@@ -2,36 +2,13 @@ import * as THREE from 'three';
 import { portuguesePastel } from '@/game/buildings/BuildingStyles';
 import { FACADE_ARRAYS, facadeArrays, type BaseUniforms } from './shaders/uniforms.ts';
 import { AERIAL_DETAIL, COMMON, FIRE_SOOT_S, LAMP_FRAGMENT, LAMP_VERTEX, MAX_FIRES, MAX_SHOTS, hex, lampMapUniform } from './shaders/common.ts';
-import { asset } from '../../config/basePath.ts';
 import { OPENINGS, OPENING_ATLAS } from './buildingOpenings.ts';
 import { STEP_RISE, STEP_ROWS } from '../tiles/doorSteps.ts';
-import { atlasUniforms, buildingAtlas } from './buildingAtlas.ts';
+import { loadBuildingTextures } from './buildingAtlas.ts';
 
-/**
- * The building textures: the shared wall and roof material atlases (buildingAtlas.ts, the same
- * textures the street props and kerbs use) and the facades' own windows and doors atlas
- * (r frame brightness, g glass, b cover). Loaded once; off until all of them are in.
- */
-const atlas = atlasUniforms;
-const buildingTextures = {
-  uMatA: atlas.uMatA, uMatB: atlas.uMatB, uMatC: atlas.uMatC,
-  uOpenings: { value: null as THREE.Texture | null }, uTexOn: { value: 0 },
-};
-function loadBuildingTextures() {
-  if (buildingTextures.uOpenings.value || typeof window === 'undefined') return buildingTextures;
-  buildingAtlas();
-  const texture = new THREE.TextureLoader().load(asset('/textures/building-openings.png'), () => {
-    // on once the material atlases are in too
-    const on = () => { if (atlas.uAtlasOn.value > 0.5) buildingTextures.uTexOn.value = 1; else setTimeout(on, 100); };
-    on();
-  });
-  texture.colorSpace = THREE.NoColorSpace;
-  texture.flipY = false;
-  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
-  texture.anisotropy = 4;
-  buildingTextures.uOpenings.value = texture;
-  return buildingTextures;
-}
+// The building textures: the shared wall and roof material atlases (the same textures the
+// street props and kerbs use) and the facades' own windows and doors atlas (r frame
+// brightness, g glass, b cover), loaded in buildingAtlas.ts; off until all of them are in.
 
 const glslFloat = (v: number) => (Number.isInteger(v) ? v.toFixed(1) : String(+v.toFixed(6)));
 const GLSL_LINE = String.fromCharCode(10) + ' '.repeat(8);
@@ -319,9 +296,11 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         // mid-rise: any style, district still reads as the majority
         return result;
       }
-      // 1 inside the centred rectangle of half-size h, antialiased by aa
+      // 1 inside the centred rectangle of half-size h, antialiased by aa (kept above zero: equal
+      // edges leave smoothstep undefined, and falling ones are not defined in GLSL ES either)
       float box(vec2 p, vec2 h, vec2 aa) {
-        vec2 q = smoothstep(h + aa, h - aa, abs(p));
+        vec2 a = max(aa, vec2(1e-4));
+        vec2 q = vec2(1.0) - smoothstep(h - a, h + a, abs(p));
         return q.x * q.y;
       }
       // ---- the city's own look (skin 0): one facade archetype per building, all from its seed.
@@ -1216,7 +1195,8 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         // the foot of a wall gets less sky (the street and the ground hem it in): darker low down
         if (n.y < 0.5) light *= mix(0.62, 1.0, smoothstep(0.0, 2.2, vHeight));
         // street light reaches the lower floors of the walls, not the roofs
-        vec3 color = albedo * (light + headlight(vWorld, n) + lampLight() * (n.y > 0.5 ? 0.0 : 1.0 - smoothstep(1.5, 9.0, vHeight)));
+        vec3 color = moonSurface(albedo) * light
+          + albedo * (headlight(vWorld, n) + lampLight() * (n.y > 0.5 ? 0.0 : 1.0 - smoothstep(1.5, 9.0, vHeight)));
         // futuristic glass: always cheap sky tint (old reflect+atan+pow was the Manhattan killer)
         if (mirror > 0.02) {
           vec3 sky = toLinear(uFogColor) * env_tint;

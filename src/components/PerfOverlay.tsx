@@ -29,12 +29,24 @@ export default function PerfOverlay({ mode, subscribe, bench, extra, onBench }: 
         <dt>Кадр, мс</dt><dd>{perf ? `${fmt(perf.frameMs)} (макс ${fmt(perf.worstMs, 0)})` : '—'}</dd>
         <dt>CPU, мс</dt><dd>{perf ? fmt(perf.cpuMs, 2) : '—'}</dd>
         <dt>GPU, мс</dt><dd>{perf ? fmt(perf.gpuMs, 2) : '—'}</dd>
+        {perf?.frames && (<>
+          <dt>Кадр p50 / p95 / p99</dt><dd>{fmt(perf.frames.p50)} / {fmt(perf.frames.p95)} / {fmt(perf.frames.p99)}</dd>
+          <dt>Дольше 33,3 мс</dt><dd>{perf.frames.over33} из {perf.frames.count}</dd>
+        </>)}
+        {perf?.scene && (<>
+          <dt>Масштаб</dt><dd>{perf.scene.renderScale.toFixed(2)}</dd>
+          <dt>Формат · samples</dt><dd>{perf.scene.format ?? '—'} · {perf.scene.samples}</dd>
+          <dt>Проходы после сцены</dt><dd>{perf.scene.passes}{perf.scene.bloom ? ' (bloom)' : ''}</dd>
+        </>)}
         <dt>Draw calls</dt><dd>{perf ? perf.drawCalls : '—'}</dd>
         <dt>Треугольники</dt><dd>{perf ? big(perf.triangles) : '—'}</dd>
         <dt>Инстансы</dt><dd>{perf ? big(perf.instances) : '—'}</dd>
-        {perf?.stages && Object.entries(perf.stages).map(([name, ms]) => (
-          <Fragment key={name}><dt>{name}, пик мс</dt><dd>{fmt(ms, 2)}</dd></Fragment>
-        ))}
+        {perf?.stages && (<>
+          <dt className="perf-note">CPU по этапам: максимумы за окно, не суммировать</dt>
+          {Object.entries(perf.stages).map(([name, ms]) => (
+            <Fragment key={name}><dt>{name}, макс мс</dt><dd>{fmt(ms, 2)}</dd></Fragment>
+          ))}
+        </>)}
         {extra?.map(([k, v]) => (<Fragment key={k}><dt>{k}</dt><dd>{v}</dd></Fragment>))}
         {bench && (<>
           <dt>Бенчмарк</dt><dd>{fmt(bench.avgMs, 2)} мс · p95 {fmt(bench.p95Ms, 2)}</dd>

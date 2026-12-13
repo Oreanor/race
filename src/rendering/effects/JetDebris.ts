@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import { eastNorth } from '../vehicleLayer/geo.ts';
 
@@ -63,6 +64,31 @@ function lumpGeometry() {
   return geometry;
 }
 
+// One shared low-poly silhouette per end. The front right wheel flies off separately.
+function carChunk(end: 'front' | 'rear' | 'wheel') {
+  const parts: THREE.BufferGeometry[] = [];
+  function add(g: THREE.BufferGeometry, shade: number, x: number, y: number, z: number) {
+    g.translate(x, y, z);
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(shade), 3));
+    parts.push(g);
+  }
+  function wheel(x: number, y: number, z: number) {
+    add(new THREE.CylinderGeometry(0.35, 0.35, 0.24, 14).rotateZ(Math.PI / 2), 0.045, x, y, z);
+    add(new THREE.CylinderGeometry(0.2, 0.2, 0.26, 12).rotateZ(Math.PI / 2), 0.52, x, y, z);
+  }
+  if (end === 'wheel') wheel(0, 0, 0);
+  else {
+    const sign = end === 'front' ? 1 : -1;
+    add(new THREE.BoxGeometry(1.75, 0.62, 1.94), 1, 0, -0.07, 0);
+    add(new THREE.BoxGeometry(1.78, 0.18, 0.18), 0.16, 0, -0.24, sign * 0.96);
+    add(new THREE.BoxGeometry(1.55, 0.45, 0.86).rotateX(-sign * 0.29), 0.12, 0, 0.43, -sign * 0.48);
+    add(new THREE.BoxGeometry(1.54, 0.09, 0.76), 0.78, 0, 0.67, -sign * 0.6);
+    wheel(0.83, -0.38, sign * 0.3);
+    if (end === 'rear') wheel(-0.83, -0.38, -0.3);
+  }
+  return mergeGeometries(parts)!;
+}
+
 export class JetDebris {
   private meshes: THREE.InstancedMesh[];
   private pieces: Piece[] = [];
@@ -76,11 +102,17 @@ export class JetDebris {
   private up = new THREE.Vector3();
   private static readonly Y = new THREE.Vector3(0, 1, 0);
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, cars = false) {
     this.material = new THREE.MeshStandardMaterial({ color: '#ffffff', metalness: 0.45, roughness: 0.55, side: THREE.DoubleSide });
     // two plates of skin, a length of tail pipe, a lump of engine
-    const geometries = [plateGeometry(5), plateGeometry(7), new THREE.CylinderGeometry(0.42, 0.5, 1.1, 10, 1, true), lumpGeometry()];
+    const geometries = cars
+      ? [plateGeometry(5), plateGeometry(7), carChunk('wheel'), lumpGeometry(), carChunk('front'), carChunk('rear')]
+      : [plateGeometry(5), plateGeometry(7), new THREE.CylinderGeometry(0.42, 0.5, 1.1, 10, 1, true), lumpGeometry()];
+    this.material.vertexColors = cars;
     this.meshes = geometries.map(geometry => {
+      if (cars && !geometry.hasAttribute('color')) {
+        geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geometry.attributes.position.count * 3).fill(1), 3));
+      }
       const mesh = new THREE.InstancedMesh(geometry, this.material, PER_KIND);
       mesh.count = 0;
       // hidden while empty: three still binds the program and uploads the uniforms of a zero-count batch
@@ -133,6 +165,42 @@ export class JetDebris {
     for (let i = 0; i < 10; i++) spawn(Math.floor(Math.random() * 2), false);
   }
 
+  /** Cars collapse locally. Keep nearby wrecks in the same instanced batches. */
+  burstCar(at: Position, ground: number, heading: number, paint: string) {
+    if (!this.pieces.length) this.anchor = [...at];
+    const origin = eastNorth(this.anchor!, at);
+    const large = Math.random() < 0.5 ? 2 : 3;
+    const small = Math.random() < 0.5 ? 2 : 3;
+    const body = new THREE.Color(paint).multiplyScalar(0.55).addScalar(0.09);
+    for (let i = 0; i < large + small; i++) {
+      const big = i < large;
+      const index = big ? i : i - large;
+      const a = heading + (big ? [0, Math.PI, -Math.PI / 2][index] : Math.PI / 2 + index * 2 * Math.PI / small) + rand(-0.25, 0.25);
+      const kind = big ? [4, 5, 0][index] : [2, 1, 1][index];
+      const flat = kind < 2;
+      const size = kind >= 4 ? 2 : kind === 2 ? 0.7 : big ? 1.45 : rand(0.35, 0.65);
+      // Clear the flash, then settle 3–4 m from the car including the bounce.
+      const out = big ? rand(2.28, 2.55) : rand(2.5, 2.68);
+      const e = Math.sin(a), n = Math.cos(a);
+      // Recycle the oldest instance of this shape when the batch fills.
+      if (this.pieces.filter(p => p.kind === kind).length >= PER_KIND) {
+        this.pieces.splice(this.pieces.findIndex(p => p.kind === kind), 1);
+      }
+      this.pieces.push({
+        kind, size, flat, lift: flat ? 0.06 : kind === 2 ? 0.35 : 0.74,
+        e: origin.east + e * 0.45, n: origin.north + n * 0.45, u: ground + rand(0.8, 1.1),
+        ve: e * out, vn: n * out, vu: big ? rand(7.2, 7.6) : rand(7.55, 7.95),
+        q: new THREE.Quaternion().setFromAxisAngle(JetDebris.Y, -heading),
+        axis: new THREE.Vector3(n, rand(-0.5, 0.5), e).normalize(), spin: big ? rand(2, 5) : rand(5, 10),
+        scale: flat ? new THREE.Vector3(size, 1, size) : new THREE.Vector3(1, 1, 1),
+        color: kind === 2 ? COLORS[2] : body,
+        drag: 0.45, resting: false, age: 0,
+        ground: null, groundE: Infinity, groundN: Infinity, groundAge: 0,
+        smoke: big ? rand(2, 4) : 0, puffAt: 0,
+      });
+    }
+  }
+
   clear() {
     this.pieces = [];
     for (const mesh of this.meshes) { mesh.count = 0; mesh.visible = false; }
@@ -150,7 +218,7 @@ export class JetDebris {
     const o = eastNorth(here, anchor);
     const sin = Math.sin(heading), cos = Math.cos(heading);
     this.headingQ.setFromAxisAngle(JetDebris.Y, heading);
-    const counts = [0, 0, 0, 0];
+    const counts = this.meshes.map(() => 0);
     const kept: Piece[] = [];
     for (const p of this.pieces) {
       p.age += dt;
@@ -167,6 +235,16 @@ export class JetDebris {
           const g = groundAt(offsetPosition(anchor, p.e, p.n), p.u + 1);
           if (g != null) p.ground = g;
           p.groundE = p.e; p.groundN = p.n; p.groundAge = 0;
+        }
+        if (this.material.vertexColors && !p.flat && p.ground != null && p.u - p.ground < 1.7) {
+          // Project the rotating tyre or body onto the ground so it rests on its lowest point.
+          const vertices = this.meshes[p.kind].geometry.attributes.position;
+          this.spinStep.copy(p.q).invert();
+          this.up.set(0, -1, 0).applyQuaternion(this.spinStep);
+          p.lift = 0;
+          for (let j = 0; j < vertices.count; j++) {
+            p.lift = Math.max(p.lift, this.local.fromBufferAttribute(vertices, j).dot(this.up));
+          }
         }
         const floor = (p.ground ?? -Infinity) + p.lift;
         if (p.u < floor) {

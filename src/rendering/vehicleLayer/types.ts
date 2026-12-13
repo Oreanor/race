@@ -58,7 +58,7 @@ export type WormMotion = { under: boolean; seq: number; rear: number; speed: num
   arch: WormArch | null; archSeq: number; slam: WormSlam | null; slamSeq: number;
   emerge: { ok: boolean } | null };
 export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string; coin?: { point: Position; altitude: number } };
-export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonSpiralRoar' | 'dragonRearRoar' | 'dragonTailRoar' | 'fireballBlast' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
+export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'tankLaser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonSpiralRoar' | 'dragonRearRoar' | 'dragonTailRoar' | 'fireballBlast' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
 
 export type MissionBeaconSpec = {
   id: string;
@@ -73,6 +73,8 @@ export type VehicleSceneLayer = MapLayer & {
   scene: import('three').Scene;
   placement: import('three').Matrix4;
   fuse: () => void;
+  /** Read, build and compile these (and wait for them): `near` whole, `far` only their stand-ins (traffic). */
+  warmCars: (near: readonly import('@/config/vehicle.config').Car[], far?: readonly import('@/config/vehicle.config').Car[]) => Promise<void>;
   /** headlamp glow, 0 off … 1 full (night) */
   setHeadlights: (night: number, player?: number) => void;
   setAim: (aim: AimPoint | null) => void;
@@ -91,7 +93,7 @@ export type VehicleSceneLayer = MapLayer & {
   dinoPrimaryDown: () => void;
   dinoPrimaryUp: () => void;
   flashPlayer: (duration: number) => void;
-  /** the mech's / battle tank's shield: a blue bubble round us while on */
+  /** the mech's shield: a blue bubble round us while on */
   setShield: (on: boolean) => void;
   /** a hit taken on the shield: it flares white */
   shieldHit: () => void;
@@ -147,7 +149,8 @@ export type VehicleSceneLayer = MapLayer & {
   /** the mech's parts (an upgrade); undefined: the stock ones */
   setMechLoadout: (loadout: Partial<import('@/game/mech/MechSpec').MechLoadout> | undefined) => void;
   /** a mech's foot came down (for the thud) */
-  onStomp: (strength: number) => void;
+  /** a foot coming down, 0…1; `kick`: a heavy stamp near us, how hard it jolts the view 0…1 (else a step's nudge) */
+  onStomp: (strength: number, kick?: number) => void;
   /** The dragon's forefeet touch down after rearing. Omit the position for the player. */
   onDragonTouchdown: (at?: Position) => void;
   onLizardStep: (onWall: boolean) => void;
@@ -170,6 +173,8 @@ export type VehicleSceneLayer = MapLayer & {
   extraHealth: () => (TargetHealth & { city?: boolean })[];
   /** our bullet hit a target */
   onTargetHit: (id: string, damage: number) => void;
+  /** Player fire only. True for a building or road vehicle hit. */
+  onPlayerShot: (propertyHit: boolean) => void;
   /** any target blew up (shot, rammed, or reported by its owner) */
   onTargetDestroyed: (id: string, position: Position, reward?: boolean) => void;
   /** our bullet hit a vintage train here */
@@ -189,8 +194,8 @@ export type VehicleSceneLayer = MapLayer & {
   shatterPlayer: (speed: number) => void;
   /** whole again (placed somewhere after the wreck): the model back, the trail off; the pieces lie on */
   restorePlayer: () => void;
-  /** fell in the river: big splash at the car */
-  plungeSplash: () => void;
+  /** fell in the river: big splash at the car (`scale` for how big it is), no shadow for `ms` while it sinks */
+  plungeSplash: (ms: number, scale: number) => void;
   updateTargets: (vehicles: TargetVehicle[]) => void;
   flashTarget: (id: string, duration: number) => void;
   damageTarget: (id: string, amount: number, reward?: boolean) => boolean;

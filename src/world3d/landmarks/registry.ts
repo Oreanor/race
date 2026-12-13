@@ -39,6 +39,9 @@ export type Landmark = {
   clearRings?: [number, number][][];
   /** Leave larger structures around the replaced parts, such as Fort Wood. */
   clearMaxSpan?: number;
+  /** OSM building parts left standing whose middle falls in this ring (model frame) are bare stone walls in this
+   *  colour: no windows, doors or roof, a flat top a shade darker (Fort Wood's granite star under the statue) */
+  stone?: { ring: [number, number][]; rgb: [number, number, number] };
   /** An imported model that tapers to the top (a pyramid) set this many metres into the ground: grown so that its
    *  cut at the ground is still `dimensionsMeters` wide, and its top stands at the given height. */
   sink?: number;
@@ -303,6 +306,8 @@ export const LANDMARKS: readonly Landmark[] = [
     lods: [800, 2600],
     clear: square(28),
     clearMaxSpan: 63,
+    // Fort Wood: an eleven-pointed star of granite walls, the pedestal on its terrace
+    stone: { ring: square(28), rgb: [176, 172, 162] },
     collider: [
       { rings: [square(20)], base: 10, top: 14 },
       { rings: [square(12.5)], base: 14, top: 23 },
@@ -356,6 +361,57 @@ export const LANDMARKS: readonly Landmark[] = [
     "Pyramid of Khafre: base 215.3 m, 136.4 m high today (143.5 m built), on rock about 10 m higher than Khufu's"),
   gizaPyramid('pyramid_menkaure', 'Пирамида Микерина', [102.2, 104.6], 61, [31.128261, 29.972510], 4,
     'Pyramid of Menkaure: base 102.2 × 104.6 m, 61 m high today (65.5 m built)'),
+  {
+    id: 'christ_the_redeemer',
+    name: 'Статуя Христа-Искупителя',
+    city: 'Rio de Janeiro',
+    country: 'Brazil',
+    sourceRefs: [
+      'Santuário Cristo Redentor: 38 m with the pedestal (30 m figure, 8 m pedestal), on the summit of Corcovado',
+      'Faces east, over the city to Guanabara Bay; the model christ_redeemer.glb (docs/jesus.glb), supplied by the user, scaled whole to 38 m',
+    ],
+    // the model's own proportions at 38 m: arms 25.1 m across, the slab 12.8 m deep
+    dimensionsMeters: [25.12, 38, 12.75],
+    anchor: [-43.210457, -22.951917],
+    // the model looks along +z: +x north puts its face to the east
+    heading: 90 * Math.PI / 180,
+    bounds: [-12.56, -8, -6.38, 12.56, 38, 6.38],
+    lods: [800, 2600],
+    clear: square(10),
+    collider: [
+      { rings: [square(6.3)], base: 0, top: 1.7 },
+      { rings: [square(5)], base: 1.7, top: 9.65 },
+      { rings: [circle(3.2)], base: 9.65, top: 30 },
+      { rings: [box(-12.5, -1.5, 12.5, 1.5)], base: 30, top: 32.5 },
+    ],
+    status: 'review_needed',
+    assetRequests: [],
+  },
+  {
+    id: 'the_motherland_calls',
+    name: 'Родина-мать зовёт!',
+    city: 'Volgograd',
+    country: 'Russia',
+    sourceRefs: [
+      'Mamayev Kurgan memorial: the figure 85 m to the tip of the sword, on a 2 m slab',
+      'Faces the Volga (east-south-east); the model motherland.glb (docs/mother.glb), supplied by the user, scaled whole to 87 m with its plinth',
+    ],
+    // the model's own proportions at 87 m: 40 m from the sword hand to the outstretched one, the plinth 25 m deep
+    dimensionsMeters: [39.99, 87, 25.03],
+    anchor: [44.537113, 48.742382],
+    // +z ahead: her face to the Volga, bearing about 110°
+    heading: 70 * Math.PI / 180,
+    bounds: [-20, -3, -12.52, 20, 87, 12.52],
+    lods: [900, 3000],
+    clear: square(16),
+    collider: [
+      { rings: [box(-12.2, -12.4, 12.2, 12.4)], base: 0, top: 3.4 },
+      { rings: [circle(7)], base: 3.4, top: 34 },
+      { rings: [circle(5)], base: 34, top: 55 },
+    ],
+    status: 'review_needed',
+    assetRequests: [],
+  },
 ];
 
 const METERS_PER_DEGREE_LAT = 111_194.9;
@@ -399,6 +455,17 @@ export function clearedByLandmark(lng: number, lat: number, span = 0) {
     if (l.clearRings?.some((ring) => inside(x, z, ring))) return true;
   }
   return false;
+}
+
+/** The stone colour a building part left standing at (lng, lat) takes from a landmark, or null. */
+export function stoneOfLandmark(lng: number, lat: number): [number, number, number] | null {
+  for (const l of LANDMARKS) {
+    if (!l.stone) continue;
+    if (Math.abs(lat - l.anchor[1]) > 0.01 || Math.abs(lng - l.anchor[0]) > 0.015) continue;
+    const [x, z] = toLandmarkFrame(l, lng, lat);
+    if (inside(x, z, l.stone.ring)) return l.stone.rgb;
+  }
+  return null;
 }
 
 /** Each landmark's solids with the circle round each (frame metres), made when first asked. */

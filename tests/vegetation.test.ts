@@ -3,8 +3,49 @@ import assert from 'node:assert/strict';
 import { planVegetation, PLANT_CAP, ThicketCollision, type VegetationInput } from '../src/game/Vegetation.ts';
 import type { MapFeature } from '../src/game/WaterCollisionController.ts';
 import { buildVegetation } from '../src/world3d/tiles/vegetationTile.ts';
+import { planStreets } from '../src/world3d/tiles/streetscape.ts';
 import { latFromMercator, lngFromMercator } from '../src/world3d/mercator.ts';
 const M=111319.49;
+function avenue(district: number, pieces: number[][], stopX?: number) {
+  const left = district * 360;
+  const transportation = pieces.map(xs => ({
+    properties: { class: 'primary' },
+    geometry: { type: 'LineString', coordinates: xs.map(x => [lngFromMercator(left + x), latFromMercator(-100)]) },
+  }));
+  const stops = stopX === undefined ? [] : [{ x: stopX, z: 93.855, yaw: 0, seed: 1 }];
+  return planStreets([left, 0], 350, 1, { transportation }, stops);
+}
+
+test('a split avenue keeps paired lights, trees and kerb furniture on the same stations', () => {
+  const whole = avenue(4, [[10, 310]]);
+  const split = avenue(4, [[162, 58], [310, 162], [10, 58]]);
+  for (const kind of ['lamps', 'plants', 'bollards', 'bins'] as const) {
+    const positions = (plan: typeof whole) => plan[kind].map(p => [Math.round(p.x * 100), Math.round(p.z * 100)]);
+    assert.deepEqual(positions(split), positions(whole));
+  }
+  assert.equal(split.lamps.length, 12);
+  assert.equal(split.plants.length, 24);
+  assert.equal(split.bollards.length, 8);
+  assert.equal(split.bins.length, 2);
+  assert.equal(split.dumpsters.length, 0);
+  for (const lamp of split.lamps) {
+    assert.equal((Math.round(lamp.x) - 34) % 48, 0);
+    assert.ok(-Math.sin(lamp.yaw) * (100 - lamp.z) > 0);
+  }
+  for (const tree of split.plants) assert.equal((Math.round(tree.x) - 22) % 24, 0);
+});
+
+test('a shelter takes priority over a light and breaks the hedge without shifting the next light', () => {
+  const plan = avenue(9, [[10, 310]], 34);
+  assert.equal(plan.shelters.length, 1);
+  assert.equal(plan.lamps.length, 11);
+  assert.ok(plan.bins.some(p => Math.abs(p.x - 37.3) < 0.01));
+  assert.equal(plan.lamps.filter(p => Math.abs(p.x - 82) < 0.01).length, 2);
+  assert.ok(plan.plants.some(p => p.species === 'hedge'));
+  for (const p of plan.plants) {
+    if (p.z < 100) assert.ok(Math.abs(p.x - 34) > 2.5 + (p.len ?? 1) * 3.4);
+  }
+});
 const p=(x:number,y:number): [number,number]=>[x/M,y/M];
 const ring=(x:number,y:number,w:number,h:number)=>[p(x,y),p(x+w,y),p(x+w,y+h),p(x,y+h),p(x,y)];
 const feature=(rings: [number,number][][], kind='park'): MapFeature=>({geometry:{type:'Polygon',coordinates:rings},properties:{class:kind}});
@@ -12,6 +53,21 @@ function run(input: Partial<VegetationInput>={}) {
   const job=planVegetation({origin:[0,0],focus:[0,0],green:[feature([ring(-100,-100,200,200)])],obstacles:[],roads:[],...input});
   let result=job.next();while(!result.done)result=job.next();return result.value;
 }
+test('a side street clears the whole bollard group and leaves the next pair of lights in place', () => {
+  const road = (cls: string, points: number[][]): MapFeature => ({
+    properties: { class: cls }, geometry: { type: 'LineString',
+      coordinates: points.map(([x, z]) => [lngFromMercator(x), latFromMercator(-z)]) },
+  });
+  const plan = planStreets([0, 0], 350, 1, { transportation: [
+    road('primary', [[10, 100], [310, 100]]),
+    road('residential', [[90, 80], [90, 120]]),
+  ] });
+  assert.equal(plan.lamps.length, 12);
+  assert.equal(plan.bollards.length, 4);
+  assert.ok(plan.bollards.every(p => p.x > 200));
+  assert.equal(plan.lamps.filter(p => Math.abs(p.x - 130) < 0.01).length, 2);
+});
+
 test('surface tracks keep foliage and complete bus shelters clear, including their colliders', () => {
   const corner: [number, number] = [-100, 100];
   const landcover = [feature([ring(-100, -100, 200, 200)], 'wood')];

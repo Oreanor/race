@@ -425,6 +425,7 @@ export class Heist {
     const arrestSpot = drop ? drop.station.position : this.host.nearbyRoadSpot();
     if (arrestSpot && this.host.mapLoaded) this.host.queueDrop(arrestSpot);
     else {
+      this.host.combatLayer?.restorePlayer();
       this.host.renderVehicle.reset(this.host.vehicle);
       this.host.accumulator = 0;
     }

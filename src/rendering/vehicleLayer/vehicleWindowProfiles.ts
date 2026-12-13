@@ -15,6 +15,22 @@ type VehicleWindowProfile = WindowFrame & {
 // The depth coefficients use the outline's normalized coordinates, and the frame converts
 // the GLB's quantized units to model space.
 export const vehicleWindowProfiles: Readonly<Record<string, VehicleWindowProfile | undefined>> = {
+  'mustang-65': {
+    unit: 0.0000582075336, origin: [-0.474853992, -0.133544996, -0.205321997],
+    sides: [
+      { rows: [[188, 465, 586], [194, 452, 611], [201, 442, 625], [214, 427, 625],
+          [235, 401, 622], [252, 382, 620], [259, 378, 617]],
+        left: [6040, 60, 209, -18, 0, -40], right: [-1016, 60, 209, -18, 0, -40] },
+    ],
+  },
+  'mustang-2018': {
+    unit: 0.0000581181121, origin: [-0.476806998, -0.126221001, -0.202880993],
+    sides: [
+      { rows: [[199, 505, 590], [205, 485, 621], [214, 465, 621], [225, 440, 618],
+          [244, 408, 612], [255, 405, 610], [263, 405, 600]],
+        left: [5710, -12, 254, -12, -9, 8], right: [-1268, -12, 254, -12, -9, 8] },
+    ],
+  },
   'supra-82': {
     unit: 0.0000579989028, origin: [-0.475342005, -0.142333999, -0.184325993],
     sides: [

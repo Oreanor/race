@@ -15,7 +15,71 @@ const FILES: Readonly<Record<string, string>> = {
   pyramid_khufu: 'pyramid.glb',
   pyramid_khafre: 'pyramid.glb',
   pyramid_menkaure: 'pyramid.glb',
+  christ_the_redeemer: 'christ_redeemer.glb',
+  the_motherland_calls: 'motherland.glb',
 };
+
+/**
+ * Statues painted by height as on the reference pictures (docs/Low-Poly …png): each triangle takes the colour its
+ * middle picks, in the fitted model (metres over the ground). `footing`: the lowest slab carried this far down
+ * into the hill, so a slope shows no gap under it.
+ */
+type Painted = {
+  colours: (world: SimpleLitUniforms) => THREE.Material[];
+  pick: (y: number) => number;
+  footing: { depth: number; width: number; length: number; sides: number; material: number };
+};
+
+const PAINTED: Readonly<Record<string, Painted>> = {
+  // Corcovado: a light stone slab, a brown block pedestal, a light cap; the soapstone figure a pale cream
+  christ_the_redeemer: {
+    colours: (world) => [
+      simpleLit('#ddd2bb', world, { surface: { m: ATLAS.stone, tile: 1.6, strength: 0.35 } }),
+      simpleLit('#7b5d47', world, { surface: { m: ATLAS.stone, tile: 2.2, strength: 0.6 } }),
+      simpleLit('#e3d6b8', world, { surface: { m: ATLAS.concrete, tile: 3, strength: 0.18 } }),
+    ],
+    // the model's slab rises to 1.71 m, the block to 8.65 m, its cap to 9.65 m
+    pick: (y) => y < 1.72 ? 0 : y < 8.64 ? 1 : 2,
+    footing: { depth: 8, width: 12.6, length: 12.3, sides: 8, material: 0 },
+  },
+  // Mamayev Kurgan: concrete all over, the two-step plinth a paler stone, the steel sword a cooler grey
+  the_motherland_calls: {
+    colours: (world) => [
+      simpleLit('#d3c9b0', world, { surface: { m: ATLAS.stone, tile: 2.4, strength: 0.4 } }),
+      simpleLit('#c9bc9c', world, { surface: { m: ATLAS.concrete, tile: 4, strength: 0.3 } }),
+      simpleLit('#b4aea6', world, { shiny: true, surface: { m: ATLAS.metal, tile: 4, strength: 0.15 } }),
+    ],
+    // the plinth's top at 3.4 m; over the fist (60.3 m) only the cross-guard and the blade
+    pick: (y) => y < 3.42 ? 0 : y > 60.3 ? 2 : 1,
+    footing: { depth: 3, width: 24.3, length: 24.7, sides: 4, material: 0 },
+  },
+};
+
+/** The triangles regrouped by the material `pick` gives each one's middle. */
+function paint(geometry: THREE.BufferGeometry, pick: Painted['pick'], count: number) {
+  const position = geometry.getAttribute('position');
+  const index = geometry.getIndex()!;
+  const regions: number[][] = Array.from({ length: count }, () => []);
+  for (let i = 0; i < index.count; i += 3) {
+    const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2);
+    regions[pick((position.getY(a) + position.getY(b) + position.getY(c)) / 3)].push(a, b, c);
+  }
+  geometry.clearGroups();
+  let start = 0;
+  for (const [material, indices] of regions.entries()) {
+    geometry.addGroup(start, indices.length, material);
+    start += indices.length;
+  }
+  geometry.setIndex(regions.flat());
+}
+
+/** The lowest slab's sides carried down into the ground: an open prism, flats to the axes, inside the slab. */
+function footing({ depth, width, length, sides }: Painted['footing']) {
+  const apothem = Math.cos(Math.PI / sides);
+  return new THREE.CylinderGeometry(1, 1, depth, sides, 1, true, Math.PI / sides)
+    .scale(width / 2 / apothem, 1, length / 2 / apothem)
+    .translate(0, 0.05 - depth / 2, 0);
+}
 
 function pedestal(stone: THREE.Material) {
   // The GLB starts at 39.5 m, above the granite shaft. Fort Wood is supplied by the tiles.
@@ -92,6 +156,10 @@ export function loadImportedLandmark(landmark: Landmark, world: SimpleLitUniform
     ];
     libertyPalette?.forEach((material) => materials.add(material));
     if (stone) add(pedestal(stone));
+    const painted = PAINTED[landmark.id];
+    const palette = painted?.colours(world);
+    palette?.forEach((material) => materials.add(material));
+    if (painted && palette) add(new THREE.Mesh(footing(painted.footing), palette[painted.footing.material]));
 
     scene.traverse((node) => {
       if (!(node instanceof THREE.Mesh)) return;
@@ -108,6 +176,11 @@ export function loadImportedLandmark(landmark: Landmark, world: SimpleLitUniform
       if (libertyPalette) {
         colourLiberty(geometry);
         add(new THREE.Mesh(geometry, libertyPalette));
+        return;
+      }
+      if (painted && palette) {
+        paint(geometry, painted.pick, palette.length);
+        add(new THREE.Mesh(geometry, palette));
         return;
       }
       // tall facades are seen at a slant: without it their texture smears along the height

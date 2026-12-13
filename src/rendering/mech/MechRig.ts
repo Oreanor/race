@@ -11,6 +11,14 @@ import { updateJetFlame } from '../effects/JetFlame.ts';
 import { eyeLampPose } from '../effects/eyeHeadlights.ts';
 import { poseLeg, type MechModel } from './mechModel.ts';
 
+/** The battle tank's shot: the barrel follows the kick with this time constant (s) and the kick
+ * runs out over the next; the body is kicked to this rate (rad/s: some 1.8° at its most) and rocks
+ * at this pace (Hz), damped this much. */
+const CANNON_SLAM_S = 0.04;
+const CANNON_RUN_OUT_S = 0.75;
+const CANNON_ROCK = 0.34;
+const CANNON_ROCK_HZ = 1.7;
+const CANNON_ROCK_DAMPING = 0.3;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 /** past this far from the frame's anchor (m) the anchor moves up to the mech */
 const REANCHOR_M = 1500;
@@ -38,8 +46,9 @@ function partBounds(part: THREE.Object3D, cabin: boolean) {
     if (child.geometry.boundingBox) box.union(wreckPartBounds.copy(child.geometry.boundingBox).applyMatrix4(child.matrix));
   }
   // The roof is below the thin whip antennas. They should not fill the air between the pods.
-  if (cabin) box.max.y = Math.min(box.max.y, 1.95);
-  hitBounds.set(part, box);
+  if (cabin) box.max.y = Math.min(box.max.y, part.userData.roof ?? 1.95);
+  // a part not dressed yet (the walker's model still loading) is measured again next time
+  if (!box.isEmpty()) hitBounds.set(part, box);
   return box;
 }
 
@@ -84,8 +93,18 @@ export class MechRig {
   private armPitch = 0;
   private armYaw = [0, 0];
   private recoil = [0, 0];
+  /** the battle tank's shot: how far back the kick wants the barrel (1 just fired, easing to 0) */
+  private cannonKick = 0;
+  /** …and how far back the barrel has got, easing toward the kick so it does not snap */
+  private cannonBack = 0;
+  /** …and its body's rock away from the shot: pitch (+ nose down) and roll, and how fast each goes */
+  private rock = { pitch: 0, roll: 0, pitchRate: 0, rollRate: 0 };
   /** a foot just came down here (world point and the ground's altitude), read once */
-  stomp: { position: Position; altitude: number; strength: number; landing?: boolean } | null = null;
+  stomp: { position: Position; altitude: number; strength: number; landing?: boolean; stamp?: boolean } | null = null;
+  /** the T-rex stamping on the spot (as it roars): stamps still to go, the time to the next, how long each takes, which foot goes next, the time left for them all */
+  private stamps: { left: number; next: number; every: number; foot: number; until: number } | null = null;
+  /** the foot in the air is a stamp, not a step */
+  private stamping = false;
   /** how deep it sinks into its knees after a landing (m), springing back up */
   private squat = 0;
   private squatSpeed = 0;
@@ -118,6 +137,13 @@ export class MechRig {
     return THREE.MathUtils.smoothstep(t, 0.04, 0.32) * (1 - THREE.MathUtils.smoothstep(t, 1.48, DINO_ROAR_SECONDS));
   }
 
+  /** The T-rex stamps `count` times on the spot, one foot then the other, over `seconds`. */
+  stampDino(count: number, seconds: number) {
+    if (!this.model.dino || count <= 0) return;
+    // (a moment more than that: it may still be pulling up, or have a foot in the air, as it starts)
+    this.stamps = { left: count, next: 0, every: seconds / count, foot: this.stamps?.foot ?? 0, until: seconds + 0.6 };
+  }
+
   startDinoRoar() {
     if (!this.model.dino || this.roaring) return false;
     this.roarTime = 0;
@@ -133,10 +159,11 @@ export class MechRig {
   }
 
   private *hitParts() {
-    const { pelvis, cabin, legs, arms, pods, jets, dino } = this.model;
+    const { pelvis, cabin, legs, arms, elbows, pods, jets, dino } = this.model;
     yield pelvis;
     yield cabin;
     yield* arms;
+    if (elbows) yield* elbows;
     yield* pods;
     for (const leg of legs) { yield leg.thigh; yield leg.shin; yield leg.foot; }
     for (const jet of jets) yield jet.pivot;
@@ -196,7 +223,16 @@ export class MechRig {
   }
 
   /** the guns' kick: arm 0 left, 1 right */
-  kick(arm: number) { this.recoil[arm] = 1; }
+  kick(arm: number) {
+    this.recoil[arm] = 1;
+    if (!this.model.cannon) return;
+    // the gun's blast pushes the turret back the way it does not fire: the nose rises for a shot
+    // ahead, the far side dips for one aside (the turret's turn on the hull: + to the left)
+    this.cannonKick = 1;
+    const yaw = this.model.cabin.rotation.y;
+    this.rock.pitchRate -= CANNON_ROCK * Math.cos(yaw);
+    this.rock.rollRate += CANNON_ROCK * Math.sin(yaw);
+  }
 
   copyPose(source: MechRig) {
     const parts = [...source.hitParts()];
@@ -204,6 +240,21 @@ export class MechRig {
       part.position.copy(parts[i].position);
       part.quaternion.copy(parts[i].quaternion);
     });
+  }
+
+  fallAxis(heading: number, speed: number, strafe: number) {
+    const { e, n } = this.motion;
+    if (Math.hypot(e, n) > 0.6) {
+      speed = e * Math.sin(heading) + n * Math.cos(heading);
+      strafe = e * Math.cos(heading) - n * Math.sin(heading);
+    }
+    // The guns and the cockpit sit ahead of the mass, so it overbalances onto its back,
+    // not forward onto the barrels. At rest the lean of the hips only picks the side.
+    if (Math.hypot(speed, strafe) < 0.6) {
+      speed = -1;
+      strafe = this.model.pelvis.rotation.z * 3;
+    } else speed = -Math.abs(speed);
+    return new THREE.Vector3(speed, 0, strafe).normalize();
   }
 
   /** Height of the hips above the contact point in the final pose. */
@@ -229,7 +280,7 @@ export class MechRig {
   }
 
   /** The hips drop and the knees fold before the whole chassis tips over. */
-  collapse(amount: number, side: number, forward = false) {
+  collapse(amount: number, side: number, forward = false, direction = 1) {
     const { pelvis, legs, dino, build: { chassis } } = this.model;
     const start = this.collapseStart ??= {
       hips: pelvis.position.clone(), rotation: pelvis.rotation.clone(),
@@ -238,15 +289,19 @@ export class MechRig {
       neck: dino?.neck.rotation.clone(), head: dino?.head.rotation.clone(), jaw: dino?.jaw.rotation.clone(),
     };
     if (amount <= 0) return;
-    const crouch = dino ? 0.68 : 0.48;
-    pelvis.position.copy(start.hips).lerp(new THREE.Vector3(side * 0.24, standHeight(chassis) * crouch, 0.15), amount);
-    pelvis.rotation.set(start.rotation.x * (1 - amount) + 0.24 * amount, start.rotation.y * (1 - amount), start.rotation.z * (1 - amount) - side * 0.15 * amount);
+    const crouch = dino ? 0.68 : 0.4;
+    pelvis.position.copy(start.hips).lerp(new THREE.Vector3(side * 0.24, standHeight(chassis) * crouch, 0.15 * direction), amount);
+    pelvis.rotation.set(start.rotation.x * (1 - amount) + 0.24 * direction * amount, start.rotation.y * (1 - amount), start.rotation.z * (1 - amount) - side * 0.15 * amount);
     pelvis.updateMatrix();
     legs.forEach((leg, i) => {
       const x = (i === 0 ? 1 : -1) * chassis.hipWidth / 2;
       const hip = new THREE.Vector3(x, 0, 0).applyMatrix4(pelvis.matrix);
       const near = Math.sign(x) === side;
       const ankle = start.feet[i].clone().lerp(new THREE.Vector3(x * 1.12, chassis.ankle, forward ? 0.2 : near ? 0.3 : -0.45), amount);
+      if (!dino) {
+        ankle.x = start.feet[i].x;
+        ankle.z = start.feet[i].z;
+      }
       const rotation = start.footRotation[i];
       poseLeg(leg, chassis, hip, ankle, -rotation.y * (1 - amount), -rotation.x * (1 - amount), rotation.z * (1 - amount));
     });
@@ -259,8 +314,8 @@ export class MechRig {
   }
 
   /** Lowest point of the collapsed frame, excluding the lamp cones and exhaust. */
-  wreckFloor() {
-    return modelFloor(this.model.root, Boolean(this.model.dino));
+  wreckFloor(precise = false) {
+    return modelFloor(this.model.root, precise || Boolean(this.model.dino));
   }
 
   /** how far the cabin still has to turn to face the aim (rad) */
@@ -370,16 +425,30 @@ export class MechRig {
     if (!this.gait) this.gait = new Gait(this.gaitChassis, body, ground, size);
     else if (teleported || (mode === 'walk' && displacement > this.gaitChassis.stride)) this.gait.reset(body, ground);
     const gait = this.gait;
+    // a stamp is due: standing, its own steps wait for it (pulling up still, or off the ground, they go on)
+    const stamps = this.stamps;
+    if (stamps && (stamps.until -= dt) <= 0) this.stamps = null;
+    const standing = mode === 'walk' && pace < 1.5;
+    gait.holdSteps = this.stamps != null && standing;
     gait.update(dt, body, ground, mode, carAlt);
     this.stomp = null;
     if (gait.landed != null) {
       const foot = gait.feet[gait.landed];
-      const strength = Math.min(1, 0.4 + pace / 8);
-      this.stomp = { position: offsetPosition(anchor, foot.e, foot.n), altitude: foot.u, strength };
+      const stamp = this.stamping;
+      this.stamping = false;
+      const strength = stamp ? 1 : Math.min(1, 0.4 + pace / 8);
+      this.stomp = { position: offsetPosition(anchor, foot.e, foot.n), altitude: foot.u, strength, stamp };
       // each footfall: the body sinks into it a touch and comes back up
       this.squatSpeed = Math.max(this.squatSpeed, 0.35 + 0.35 * strength);
     }
     if (this.mode === 'air' && mode !== 'air') this.stomp = { position: [...here] as Position, altitude: under, strength: 1, landing: true };
+    // stamping on the spot: standing, each foot in turn up and down hard
+    if (this.stamps && standing && (stamps!.next -= dt) <= 0 && gait.stamp(stamps!.foot, stamps!.every * 0.8, gait.chassisLift * 0.75)) {
+      this.stamping = true;
+      stamps!.foot = 1 - stamps!.foot;
+      stamps!.next = stamps!.every;
+      if (--stamps!.left <= 0) { this.stamps = null; gait.holdSteps = false; }
+    }
     // the knees take the landing: down hard, a slight bounce, back up
     this.squatSpeed += (-this.squat * 60 - this.squatSpeed * 9) * dt;
     this.squat = Math.max(0, this.squat + this.squatSpeed * dt);
@@ -536,13 +605,16 @@ export class MechRig {
       target = new THREE.Vector3(off.north * sin - off.east * cos, aim.altitude - carAlt, off.north * cos + off.east * sin);
     } else this.aimError = 0;
     model.cabin.rotation.y = -wrap(this.cabinHeading - heading);
+    // jets on the turning torso's back stay turned to the chassis: they blow along the way it goes
+    for (const jet of model.jets) if (jet.pivot.userData.chassisYaw) jet.pivot.rotation.y = -model.cabin.rotation.y;
 
-    // arms and pods: up or down to the target, the arms toed in a little to converge on it
+    // arms and pods: up or down to the target, the arms toed in a little to converge on it. The
+    // walker's arms turn right round at the shoulder: they reach steeply up at what flies.
     let pitch = 0;
     if (target) {
       const shoulder = new THREE.Vector3().setFromMatrixPosition(inScene(model.cabin, scratchM, model.root.parent));
       const flat = Math.hypot(target.x - shoulder.x, target.z - shoulder.z);
-      pitch = Math.max(-0.55, Math.min(0.75, Math.atan2(target.y - shoulder.y, Math.max(1, flat))));
+      pitch = Math.max(-0.55, Math.min(model.elbows ? 1.3 : 0.75, Math.atan2(target.y - shoulder.y, Math.max(1, flat))));
     }
     this.armPitch += (pitch - this.armPitch) * (1 - Math.exp(-dt * 6));
     model.arms.forEach((arm, i) => {
@@ -553,10 +625,39 @@ export class MechRig {
       }
       this.armYaw[i] += (yaw - this.armYaw[i]) * (1 - Math.exp(-dt * 6));
       this.recoil[i] = Math.max(0, this.recoil[i] - dt * 14);
+      const elbow = model.elbows?.[i];
+      if (elbow) {
+        // the shoulder swings the arm forward and up (round its axle), the elbow lifts the forearm the
+        // rest of the way and turns it aside; the gun kicks back along the forearm
+        const shoulder = this.armPitch * 0.55;
+        arm.rotation.set(-shoulder, 0, 0);
+        elbow.rotation.set(-(this.armPitch - shoulder), this.armYaw[i], 0);
+        const rest = elbow.userData.rest as THREE.Vector3 | undefined;
+        if (rest) elbow.position.set(rest.x, rest.y, rest.z - 0.14 * this.recoil[i]);
+        return;
+      }
       arm.rotation.order = 'YXZ';
       arm.rotation.set(-this.armPitch, this.armYaw[i], 0);
-      arm.position.z = -0.14 * this.recoil[i];
+      if (model.cannon) {
+        // the kick wants the barrel full back, then eases off; the barrel follows, so the slam is not a snap
+        const run = this.cannonKick;
+        const aim = run * run * (3 - 2 * run);
+        this.cannonBack += (aim - this.cannonBack) * (1 - Math.exp(-dt / CANNON_SLAM_S));
+        arm.position.z = -model.cannon.travel * this.cannonBack;
+      } else arm.position.z = -0.14 * this.recoil[i];
     });
+    if (model.cannon) {
+      this.cannonKick = Math.max(0, this.cannonKick - dt / CANNON_RUN_OUT_S);
+      // the body on its suspension: a damped spring each way, a couple of swings and still
+      const step = Math.min(dt, 1 / 30);
+      const k = (CANNON_ROCK_HZ * Math.PI * 2) ** 2, c = 2 * CANNON_ROCK_DAMPING * CANNON_ROCK_HZ * Math.PI * 2;
+      const rock = this.rock;
+      rock.pitchRate += (-k * rock.pitch - c * rock.pitchRate) * step;
+      rock.rollRate += (-k * rock.roll - c * rock.rollRate) * step;
+      rock.pitch += rock.pitchRate * step;
+      rock.roll += rock.rollRate * step;
+      model.cannon.body.rotation.set(rock.pitch, 0, rock.roll);
+    }
     if (model.roofGun) {
       model.roofGun.mount.rotation.order = 'YXZ';
       model.roofGun.mount.rotation.set(-this.armPitch, 0, 0);
@@ -581,7 +682,7 @@ export class MechRig {
     this.podsUp += ((this.launching ? 1 : 0) - this.podsUp) * (1 - Math.exp(-dt * (this.launching ? 10 : 3)));
     for (const pod of model.pods) {
       pod.rotation.order = 'YXZ';
-      pod.rotation.set(-(Math.max(0, this.armPitch) * 0.6 + 0.05) * (1 - this.podsUp) - 0.85 * this.podsUp, 0, 0);
+      pod.rotation.set(-(Math.min(0.75, Math.max(0, this.armPitch)) * 0.6 + 0.05) * (1 - this.podsUp) - 0.85 * this.podsUp, 0, 0);
     }
   }
 

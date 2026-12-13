@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { pickSceneFormat, PostFx } from '../src/world3d/map/postFx.ts';
+import { JUDGMENT_DAY } from '../src/world3d/map/judgmentDay.ts';
 import { decalAlpha } from '../src/world3d/map/darkDecal.ts';
 
 const RGBA16F = 0x881a, R11F_G11F_B10F = 0x8c3a, SRGB8_ALPHA8 = 0x8c43;
@@ -114,4 +115,149 @@ test('a slow frame is drawn without multisampling; both targets are kept while i
   assert.equal(disposed, 1, 'the multisampled target is freed');
   fx.dispose();
   assert.equal(disposed, 2);
+});
+
+/**
+ * A renderer whose GPU can (or cannot) draw half floats: `ext` the extension, `complete` the
+ * probe framebuffer's status, `samples` the frame formats' multisampling. Records each pass.
+ */
+const rendererFor = ({ ext, complete, samples, size = [1000, 500] }: { ext: boolean; complete: boolean; samples: Record<number, number[]>; size?: [number, number] }) => {
+  const FRAMEBUFFER_COMPLETE = 0x8cd5, INCOMPLETE = 0x8cd6;
+  const gl = {
+    ...glWith(samples),
+    TEXTURE_2D: 0x0de1, TEXTURE_BINDING_2D: 0x8069, FRAMEBUFFER: 0x8d40, FRAMEBUFFER_BINDING: 0x8ca6,
+    COLOR_ATTACHMENT0: 0x8ce0, FRAMEBUFFER_COMPLETE, RGBA: 0x1908, HALF_FLOAT: 0x140b,
+    bound: { texture: 'old texture' as unknown, framebuffer: 'old framebuffer' as unknown },
+    probes: 0,
+    getParameter(name: number) { return name === 0x8069 ? this.bound.texture : this.bound.framebuffer; },
+    createTexture: () => ({}), deleteTexture() {}, createFramebuffer: () => ({}), deleteFramebuffer() {},
+    bindTexture(_t: number, texture: unknown) { this.bound.texture = texture; },
+    bindFramebuffer(_t: number, framebuffer: unknown) { this.bound.framebuffer = framebuffer; },
+    texImage2D() {}, framebufferTexture2D() {},
+    checkFramebufferStatus() { this.probes++; return complete ? FRAMEBUFFER_COMPLETE : INCOMPLETE; },
+  };
+  const passes: (THREE.WebGLRenderTarget | null)[] = [];
+  let current: THREE.WebGLRenderTarget | null = null;
+  const inited = new Set<THREE.WebGLRenderTarget>();
+  const renderer = {
+    gl, passes, inited, autoClear: true,
+    getDrawingBufferSize: (out: THREE.Vector2) => out.set(size[0], size[1]),
+    getContext: () => gl,
+    extensions: { has: (name: string) => ext && name === 'EXT_color_buffer_float' },
+    getRenderTarget: () => current,
+    setRenderTarget: (target: THREE.WebGLRenderTarget | null) => { current = target; },
+    initRenderTarget: (target: THREE.WebGLRenderTarget) => { inited.add(target); },
+    initTexture() {},
+    compile() {},
+    render: () => { passes.push(current); },
+  };
+  return renderer as typeof renderer & THREE.WebGLRenderer;
+};
+const ALL = { [RGBA16F]: [4], [R11F_G11F_B10F]: [4], [SRGB8_ALPHA8]: [4] };
+type Inside = { bloomA: THREE.WebGLRenderTarget | null; bloomB: THREE.WebGLRenderTarget | null; final: THREE.ShaderMaterial; black: THREE.Texture };
+
+test('no float targets: no bloom targets, one final pass, a frame all the same', () => {
+  const r = rendererFor({ ext: false, complete: false, samples: { [SRGB8_ALPHA8]: [4] } });
+  const fx = new PostFx();
+  fx.prepare(r);
+  const inside = fx as unknown as Inside;
+  assert.equal(inside.bloomA, null);
+  assert.equal(inside.bloomB, null);
+  assert.equal(r.inited.size, 1, 'only the frame target is made');
+  assert.equal(fx.format, 'srgb8');
+  fx.begin(r, 1);
+  r.render();
+  r.passes.length = 0;
+  fx.finish(r, 1);
+  assert.deepEqual(r.passes, [null], 'one pass, onto the canvas');
+  assert.equal(fx.passes, 1);
+  assert.equal(inside.final.uniforms.uBloom.value, inside.black);
+  assert.equal(inside.final.uniforms.uBloomStrength.value, 0);
+  assert.equal(fx.bloomActive, false);
+  assert.equal(r.gl.probes, 0, 'no extension: not even probed');
+  fx.dispose();
+});
+
+test('floats drawable but not multisampled: an 8-bit frame, and its bloom still drawn', () => {
+  const r = rendererFor({ ext: true, complete: true, samples: { [RGBA16F]: [], [R11F_G11F_B10F]: [], [SRGB8_ALPHA8]: [4] } });
+  const fx = new PostFx();
+  fx.prepare(r);
+  assert.equal(fx.format, 'srgb8');
+  assert.equal(fx.bloomActive, true);
+  assert.equal(r.gl.probes, 1);
+  assert.deepEqual([r.gl.bound.texture, r.gl.bound.framebuffer], ['old texture', 'old framebuffer'], 'the probe put the bindings back');
+  fx.begin(r, 1);
+  r.passes.length = 0;
+  fx.finish(r, 0);
+  assert.equal(r.passes.length, 4);
+  fx.begin(r, 1);
+  fx.finish(r, 0);
+  assert.equal(r.gl.probes, 1, 'probed once, not every frame');
+  fx.dispose();
+});
+
+test('an incomplete half-float framebuffer turns bloom off though the extension is there', () => {
+  const r = rendererFor({ ext: true, complete: false, samples: ALL });
+  const fx = new PostFx();
+  fx.begin(r, 1);
+  fx.finish(r, 1);
+  assert.equal(fx.passes, 1);
+  assert.equal((fx as unknown as Inside).bloomA, null);
+  fx.dispose();
+});
+
+test('full HDR: four passes after the scene with bloom, one without; low → high → low frees and remakes the glow', () => {
+  const r = rendererFor({ ext: true, complete: true, samples: ALL });
+  const fx = new PostFx();
+  const inside = fx as unknown as Inside;
+  fx.prepare(r);
+  assert.equal(fx.format, 'rgba16f');
+  assert.equal(r.inited.size, 3, 'frame and both glow targets');
+  fx.begin(r, 1);
+  r.render();
+  r.passes.length = 0;
+  fx.finish(r, 1);
+  assert.deepEqual(r.passes, [inside.bloomA, inside.bloomB, inside.bloomA, null]);
+  assert.equal(inside.final.uniforms.uBloom.value, inside.bloomA!.texture);
+  assert.ok(Math.abs(inside.final.uniforms.uBloomStrength.value - (0.22 + JUDGMENT_DAY.grade.bloomNight)) < 1e-9);
+  // low quality: the glow's targets are freed, nothing points at them
+  const [a, b] = [inside.bloomA!, inside.bloomB!];
+  let freed = 0;
+  a.addEventListener('dispose', () => freed++);
+  b.addEventListener('dispose', () => freed++);
+  fx.bloom = false;
+  fx.begin(r, 1);
+  r.passes.length = 0;
+  fx.finish(r, 1);
+  assert.equal(freed, 2);
+  assert.equal(inside.bloomA, null);
+  assert.equal(inside.bloomB, null);
+  assert.deepEqual(r.passes, [null]);
+  assert.equal(inside.final.uniforms.uBloom.value, inside.black);
+  // high again: made anew; multisampling off changes nothing for the glow
+  fx.bloom = true;
+  fx.setMultisample(false);
+  fx.begin(r, 0.76);
+  r.passes.length = 0;
+  fx.finish(r, 0);
+  assert.equal(r.passes.length, 4);
+  assert.notEqual(inside.bloomA, a);
+  assert.deepEqual([inside.bloomA!.width, inside.bloomA!.height], [250, 125], 'a quarter of the full target');
+  fx.dispose();
+  assert.equal(inside.bloomA, null);
+});
+
+test('a new size remakes the glow targets at a quarter of it', () => {
+  const r = rendererFor({ ext: true, complete: true, samples: ALL });
+  const fx = new PostFx();
+  const inside = fx as unknown as Inside;
+  fx.begin(r, 1);
+  const a = inside.bloomA!;
+  let freed = 0;
+  a.addEventListener('dispose', () => freed++);
+  r.getDrawingBufferSize = (out: THREE.Vector2) => out.set(3840, 2160);
+  fx.begin(r, 1);
+  assert.equal(freed, 1);
+  assert.deepEqual([inside.bloomA!.width, inside.bloomA!.height], [960, 540]);
+  fx.dispose();
 });

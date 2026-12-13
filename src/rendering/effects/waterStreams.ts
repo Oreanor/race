@@ -73,7 +73,7 @@ const FRAGMENT = /* glsl */ `
     float drops = noise(vec2(x * 4.5 + 3.0, y * 1.9));
     float torn = mix(strands, drops, 0.35 + 0.3 * far);
     // a ribbon a few pixels wide stays whole: holes that small only flicker
-    float fine = smoothstep(0.5, 0.2, pixel);
+    float fine = (1.0 - smoothstep(0.2, 0.5, pixel));
     a *= mix(1.0, smoothstep(tear - 0.035, tear + 0.035, torn), fine);
     if (a < 0.02) discard;
     float line = clamp(pixel * 1.5, 0.12, 0.3);

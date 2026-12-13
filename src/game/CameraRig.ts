@@ -122,8 +122,12 @@ export class CameraRig {
     };
   }
 
-  /** Intro menu: top-down city map (same as M while driving) — pan/zoom, click to place spawn. */
-  showIntroMap() {
+  /**
+   * Park the camera on the intro map without fading the picture in.
+   * The loader draws this pose once, so the first visible frame is not the
+   * first time the overhead view is sent to the driver.
+   */
+  frameIntroMap() {
     const position = this.game.spawn.getSpawnPosition();
     const { width, height } = this.game.map.viewSize();
     const metresPerPixel = 1400 / Math.max(1, height);
@@ -132,7 +136,6 @@ export class CameraRig {
     const dx = Math.max(0, Math.min(245, width / 2 - 28));
     const dy = narrow ? Math.min(0, 76 - height / 2) : 0;
     const center = offsetMeters(position, -dx * metresPerPixel, dy * metresPerPixel);
-    this.game.spawn.placeSpawnMarker(position);
     this.game.overview = 1;
     this.game.overviewTarget = 1;
     this.game.overviewFree = true;
@@ -147,6 +150,13 @@ export class CameraRig {
       bearing: 0,
       elevation: this.game.altitude,
     });
+  }
+
+  /** Intro menu: top-down city map (same as M while driving) — pan/zoom, click to place spawn. */
+  showIntroMap() {
+    const position = this.game.spawn.getSpawnPosition();
+    this.game.spawn.placeSpawnMarker(position);
+    this.frameIntroMap();
     this.game.map.setInteractive({ pan: true, rotate: false });
     this.game.setMapViewUi(true);
     queueMicrotask(() => { if (!this.game.driving && this.game.overviewFree) this.game.places.refreshMapLabels(true); });

@@ -1,45 +1,32 @@
 import * as THREE from 'three';
-import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { drum, facet } from '../mech/facets.ts';
-import { BEAST_BODY_PAINT, BEAST_PANEL, BEAST_TRIM, WORM_RADIUS } from '../../game/mech/MechSpec.ts';
+import { mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { WORM_RADIUS, WORM_SCALE } from '../../game/mech/MechSpec.ts';
 import { WORM_RINGS, WORM_STATIONS, WormBody, type WormArch, type WormRingPose, type WormSlam } from '../../game/mech/Worm.ts';
 import type { Position } from '../../game/VehicleController.ts';
 import { cityHaze } from '../cityHaze.ts';
-import { polishGiant } from '../mech/mechModel.ts';
+import { dinoMaterials } from '../mech/mechModel.ts';
+import {
+  addPieces, arcRound, beastPieces, extruded, fuse, hingeHub, lathe, movePieces, pieceAt, ribbedBall, skinOver, skinPlate, type BeastPieces,
+} from '../mech/dinoParts.ts';
 import type { Enu } from '../effects/WorldParticles.ts';
 
-// The mech worm in the beasts' armour, shaped о0ООО0о: seven octagonal segments, small at the
-// ends and biggest in the middle, dark grey with light grey plates and a yellow stripe, black joint
-// drums between them with glowing windows, and the same three hooked jaws round a burning throat
-// at either end (no head to speak of: the front is whichever end it crawls toward).
+// The mech worm in the T-rex's colours, shaped о0ООО0о: seven round segments, small at the ends and biggest in the
+// middle, each of three armour hoops laid like shingles; gunmetal plates over the back and down the flanks studded
+// with steel, an amber stripe in each gap between them, a glowing slit low on each flank, black skids under the belly;
+// black ribbed balls in the gaps with a glowing seam. At either end alike (no head to speak of: the front is whichever
+// end it crawls toward) a round mouth: a lip ringed in amber, two red eyes on it, rows of steel teeth down a funnel
+// to a burning throat, three curved jaws hinged round it.
 // Each ring is its own group, put where the body (WormBody) lays it; underground a see-through
 // outline of each ring shows through the ground and the houses.
 
-function wormMaterials() {
-  const phong = (color: string, extra: THREE.MeshPhongMaterialParameters = {}) =>
-    cityHaze(new THREE.MeshPhongMaterial({ color, shininess: 34, specular: new THREE.Color('#5a5650'), ...extra }));
-  return polishGiant({
-    armor: phong(BEAST_BODY_PAINT),
-    panel: phong(BEAST_PANEL),
-    dark: phong('#34373b', { shininess: 46 }),
-    joint: phong('#1d1f23', { shininess: 70, specular: new THREE.Color('#7d838a') }),
-    stripe: phong(BEAST_TRIM, { emissive: new THREE.Color('#2a1f00'), shininess: 50 }),
-    claw: phong('#d8dadd', { shininess: 80, specular: new THREE.Color('#c9cdd2') }),
-    tip: phong('#e2261b', { emissive: new THREE.Color('#4a0802'), shininess: 90, specular: new THREE.Color('#ffd2c8') }),
-    glow: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.7, 0.42, 0.1) }),
-    eye: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 0.16, 0.06) }),
-    throat: new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 0.9, 0.15) }),
-  });
-}
-
 /** the gap between two segments along the body (m): a joint ball fills it */
-const WORM_GAP = 1.32;
+const WORM_GAP = 1.32 * WORM_SCALE;
 
 export type WormRing = { group: THREE.Group; solid: THREE.Group };
 export type WormModel = {
   root: THREE.Group;
   rings: WormRing[];
-  /** the black balls between the segments, the first behind the front segment */
+  /** the black ribbed balls between the segments, the first behind the front segment (turned halfway between them) */
   joints: THREE.Mesh[];
   /** underground: the whole body see-through, its outline drawn, seen through the ground and the houses */
   silhouette: WormSilhouette;
@@ -146,9 +133,9 @@ export class WormSilhouette {
     });
     // the two ends: just past the jaws, tapering shut
     direction.set(0, 0, 1).applyQuaternion(rings[0].group.quaternion);
-    this.points[0].copy(rings[0].group.position).addScaledVector(direction, WORM_RINGS[0].length / 2 + 0.6);
+    this.points[0].copy(rings[0].group.position).addScaledVector(direction, WORM_RINGS[0].length / 2 + 0.6 * WORM_SCALE);
     direction.set(0, 0, 1).applyQuaternion(rings[last].group.quaternion);
-    this.points[last + 2].copy(rings[last].group.position).addScaledVector(direction, -(WORM_RINGS[last].length / 2 + 0.6));
+    this.points[last + 2].copy(rings[last].group.position).addScaledVector(direction, -(WORM_RINGS[last].length / 2 + 0.6 * WORM_SCALE));
     this.radii[0] = WORM_RINGS[0].radius * 0.3;
     this.radii[last + 2] = WORM_RINGS[last].radius * 0.3;
     this.depths[0] = depths[0];
@@ -295,105 +282,329 @@ export function buildCrater(seed: number, paved: boolean) {
   return group;
 }
 
-/** A hooked claw along +z from its hinge: three tapering, faceted pieces bending in at the tip. */
-function claw(parent: THREE.Object3D, size: number, material: THREE.Material, tip: THREE.Material, bend: number) {
-  let at: THREE.Object3D = parent;
-  const lengths = [0.55, 0.5, 0.42];
-  lengths.forEach((share, i) => {
-    const length = size * share;
-    const width = size * (0.3 - i * 0.08);
-    const piece = new THREE.Group();
-    piece.position.z = i === 0 ? 0 : size * lengths[i - 1];
-    piece.rotation.x = i === 0 ? 0 : bend;
-    at.add(piece);
-    const mesh = new THREE.Mesh(facet(width, width * 0.8, length, width * 0.3, 1, i === 2 ? 0.15 : 0.72), i === 2 ? tip : material);
-    mesh.position.z = length / 2;
-    mesh.castShadow = true;
-    piece.add(mesh);
-    at = piece;
+/** The worm's outline from the side, [how far back from the jaws' tips, how round]: its own round at the outer ends of
+ * the end segments and along the biggest ones, a straight line between, across the segments and the gaps alike. */
+const OUTLINE: [number, number][] = (() => {
+  const last = WORM_RINGS.length - 1, points: [number, number][] = [];
+  WORM_RINGS.forEach(({ length, radius }, i) => {
+    const front = WORM_STATIONS[i] - (length - WORM_GAP) / 2, back = WORM_STATIONS[i] + (length - WORM_GAP) / 2;
+    const biggest = radius >= (WORM_RINGS[i - 1]?.radius ?? 0) && radius >= (WORM_RINGS[i + 1]?.radius ?? 0);
+    if (i === 0 || biggest) points.push([front, radius]);
+    if (i === last || biggest) points.push([back, radius]);
   });
+  return points;
+})();
+/** How round the worm's outline is `s` back from the jaws' tips. */
+function outlineAt(s: number) {
+  let i = OUTLINE.findIndex(([at]) => at > s);
+  i = THREE.MathUtils.clamp(i < 0 ? OUTLINE.length - 1 : i, 1, OUTLINE.length - 1);
+  const [s0, r0] = OUTLINE[i - 1], [s1, r1] = OUTLINE[i];
+  return r0 + (r1 - r0) * THREE.MathUtils.clamp((s - s0) / (s1 - s0 || 1), 0, 1);
+}
+/** The outline at the middle of the gap behind segment `i`, where its joint's ball sits. */
+const jointRadius = (i: number) => outlineAt(WORM_STATIONS[i] + WORM_RINGS[i].length / 2);
+/** How round a mouth is (× its segment's round). */
+const MOUTH = 0.86;
+/** How many faces the worm has round. */
+const ROUND = 28;
+/** How many hoops of armour make a segment. */
+const HOOPS = 3;
+const DEG = Math.PI / 180;
+
+/** The worm's section `R` round at angle `a` (0 its left flank, π/2 its back): round over the back, fuller below the
+ * flanks and flat under the belly it slides on, 0.9 R down. */
+const section = (a: number, R: number): [number, number] => {
+  const c = Math.cos(a), s = Math.sin(a);
+  if (s >= 0) return [c * R, s * R];
+  return [Math.sign(c) * Math.abs(c) ** 0.72 * R, -(Math.abs(s) ** 0.72) * 0.9 * R];
+};
+const corner = (k: number) => (k + 0.5) / ROUND * Math.PI * 2;
+/** That section at `z`, its corners counter-clockwise seen from ahead, raised `dy`. */
+const loopAt = (R: number, z: number, dy = 0) => Array.from({ length: ROUND }, (_, k) => {
+  const [x, y] = section(corner(k), R);
+  return new THREE.Vector3(x, y + dy, z);
+});
+/** A skin over a row of loops, open at both ends (the outside the side its outline has on its left as it goes on). */
+const sleeve = (loops: THREE.Vector3[][], crease = 0.5) => {
+  const points: number[] = [];
+  const face = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => { points.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z); };
+  for (let j = 0; j + 1 < loops.length; j++) {
+    const from = loops[j], to = loops[j + 1];
+    for (let k = 0; k < from.length; k++) {
+      const next = (k + 1) % from.length;
+      face(from[k], from[next], to[next]);
+      face(from[k], to[next], to[k]);
+    }
+  }
+  return toCreasedNormals(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3)), crease);
+};
+/** On the faceted skin over `profile` ([z, R] back to front), raised `dy(z)`: the point at angle `a`, `z` along, `lift`
+ * out off its face. */
+const onProfile = (profile: number[][], raise: (z: number) => number) => (a: number, z: number, lift: number) => {
+  let i = profile.findIndex(([at]) => at > z);
+  i = THREE.MathUtils.clamp(i < 0 ? profile.length - 1 : i, 1, profile.length - 1);
+  const [z0, r0] = profile[i - 1], [z1, r1] = profile[i];
+  const R = r0 + (r1 - r0) * THREE.MathUtils.clamp((z - z0) / (z1 - z0 || 1), 0, 1);
+  const f = a / (Math.PI * 2 / ROUND) - 0.5, k = Math.floor(f), t = f - k;
+  const [x0, y0] = section(corner(k), R), [x1, y1] = section(corner(k + 1), R);
+  const dx = x1 - x0, dy = y1 - y0, length = Math.hypot(dx, dy);
+  return new THREE.Vector3(x0 + dx * t + dy / length * lift, y0 + dy * t - dx / length * lift + raise(z), z);
+};
+/** A short steel cone or stud stood at `at`, pointing along `dir`. */
+const standing = (geometry: THREE.BufferGeometry, at: THREE.Vector3, dir: THREE.Vector3) =>
+  pieceAt(geometry).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, dir.clone().normalize())).translate(at.x, at.y, at.z);
+
+type WormPieces = BeastPieces & { eye: THREE.BufferGeometry[] };
+const wormPieces = (): WormPieces => ({ ...beastPieces(), eye: [] });
+type WormMaterials = Record<keyof WormPieces, THREE.Material>;
+/** The T-rex's materials, by the names the pieces go by. */
+function wormMaterials(): WormMaterials {
+  const { mats, belly, eye } = dinoMaterials();
+  return { armor: mats.armor, stripe: mats.panel, joint: mats.joint, steel: mats.steel, dark: mats.dark, under: belly, glow: mats.visor, eye };
+}
+/** Each material's pieces as one geometry. */
+const fused = (into: WormPieces) => (Object.keys(into) as (keyof WormPieces)[]).filter(name => into[name].length)
+  .map(name => [name, fuse(into[name])] as const);
+/** Every worm's parts, made once and shared by them all (so not let go with one of them): each segment's by its size
+ * and ends, the jaws' by the mouth's size, the joints' ball. */
+const segmentParts = new Map<string, ReturnType<typeof fused>>();
+const jawParts = new Map<number, ReturnType<typeof fused>>();
+let ballParts: { ball: THREE.BufferGeometry; seam: THREE.BufferGeometry } | null = null;
+/** Those geometries on `at`, a mesh each (shared: disposeObject leaves them be). */
+function layFused(at: THREE.Object3D, parts: readonly (readonly [keyof WormPieces, THREE.BufferGeometry])[], materials: WormMaterials) {
+  for (const [name, geometry] of parts) {
+    const mesh = new THREE.Mesh(geometry, materials[name]);
+    mesh.castShadow = mesh.receiveShadow = name !== 'glow' && name !== 'eye';
+    mesh.userData.shared = true;
+    at.add(mesh);
+  }
+}
+
+/**
+ * A segment `r` round and `shell` long (z ahead), a truncated cone `front` round at its front end and `back` at its
+ * back (its belly kept flat on the ground, its back sloping), closing in round a mouth at an end that has one. Three hoops of
+ * armour laid like shingles, each one's rim over the front of the one behind; on each, gunmetal plates over the back
+ * and down the flanks with steel studs at their corners, an amber stripe in each gap between them, a glowing slit low
+ * on each flank, a black skid under the belly. At each end a black collar where it meets a joint, or a mouth
+ * (`mouths`: the hoop there left open, the mouth's funnel going down into it).
+ */
+function segmentPieces(r: number, shell: number, front: number, back: number, mouths: { front: boolean; back: boolean }) {
+  const into = wormPieces();
+  const cone = (z: number) => (back + (front - back) * THREE.MathUtils.clamp((z / (shell / 2) + 1) / 2, 0, 1)) / r;
+  const envelope = (z: number) => {
+    const x = z / (shell / 2);
+    return r * (cone(z) - (mouths.front ? 1 - MOUTH : 0) * THREE.MathUtils.smoothstep(x, 0.3, 1)
+      - (mouths.back ? 1 - MOUTH : 0) * THREE.MathUtils.smoothstep(-x, 0.3, 1)) * (1 + 0.025 * (1 - x * x));
+  };
+  /** how far the section is raised so the belly (0.9 of the radius down) stays where the segment's own is */
+  const raise = (z: number) => 0.9 * r * (cone(z) - 1);
+  const h = shell / HOOPS, thick = 0.032 * r;
+  const stud = new THREE.CylinderGeometry(0.022 * r, 0.026 * r, 0.024 * r, 8).translate(0, 0.012 * r, 0);
+  for (let j = 0; j < HOOPS; j++) {
+    const z0 = -shell / 2 + j * h, foremost = j === HOOPS - 1;
+    // [along the hoop, how far out]: the rim's lip, its bead, the hoop on to its front, there tucked under the next
+    const shape = [[0, 0.95], [0.02, 1.035], [0.1, 1.04], [0.17, 1], [0.3, 0.998], [0.42, 0.996], [0.55, 0.994], [0.7, 0.99], [0.83, 0.987],
+      ...(foremost ? [[0.96, 0.98], [1, 0.93]] : [[1, 0.984], [1.2, 0.95]])];
+    const profile = shape.map(([v, k]) => [z0 + v * h, k * envelope(z0 + v * h)]);
+    const loops = profile.map(([z, R]) => loopAt(R, z, raise(z)));
+    // open inside (each hoop's ends are inside the next), shut only at the segment's ends where no mouth goes in
+    into.armor.push(sleeve(loops));
+    if (j === 0 && !mouths.back) into.armor.push(skinOver([loops[0]], 0.5));
+    if (foremost && !mouths.front) into.armor.push(skinOver([loops[loops.length - 1]], 0.5));
+    const skin = onProfile(profile, raise);
+    /** a plate on the hoop from angle `a0` to `a1` (degrees) and from `v0` to `v1` along it */
+    const plate = (a0: number, a1: number, v0: number, v1: number, high: number, bevel = high * 0.4) => {
+      const from = a0 * DEG, to = a1 * DEG, za = z0 + v0 * h, zb = z0 + v1 * h, across = r * (to - from);
+      return skinPlate((u, v, lift) => skin(from + (to - from) * u, za + (zb - za) * v, lift), high, bevel,
+        [bevel / across, bevel / (zb - za)], Math.max(2, Math.ceil((a1 - a0) / 6)), 6, 0.02 * r);
+    };
+    const end = foremost ? 0.86 : 0.9;
+    for (const [a0, a1] of [[62, 118], [-20, 20], [160, 200]]) {
+      into.under.push(plate(a0, a1, 0.2, end, thick));
+      for (const [a, v] of [[a0 + 5, 0.27], [a1 - 5, 0.27], [a0 + 5, end - 0.07], [a1 - 5, end - 0.07]]) {
+        const z = z0 + v * h, at = skin(a * DEG, z, thick - 0.004 * r);
+        into.steel.push(standing(stud, at, skin(a * DEG, z, 1).sub(skin(a * DEG, z, 0))));
+      }
+    }
+    for (const [a0, a1] of [[41, 53], [127, 139]]) into.stripe.push(plate(a0, a1, 0.24, end - 0.04, thick * 0.8));
+    for (const [a0, a1] of [[-37, -32], [212, 217]]) into.glow.push(plate(a0, a1, 0.3, 0.75, thick * 0.3, thick * 0.1));
+    into.dark.push(plate(250, 290, 0.16, end + 0.04, thick * 1.2));
+  }
+  // the black collars the joints' balls turn in
+  const ahead = envelope(shell / 2), behind = envelope(-shell / 2);
+  const up = raise(shell / 2), down = raise(-shell / 2);
+  if (!mouths.front) into.joint.push(skinOver([loopAt(0.9 * ahead, shell / 2 - 0.02 * r, up), loopAt(0.88 * ahead, shell / 2 + 0.025 * r, up),
+    loopAt(0.8 * ahead, shell / 2 + 0.035 * r, up)], 0.5));
+  if (!mouths.back) into.joint.push(skinOver([loopAt(0.8 * behind, -shell / 2 - 0.035 * r, down), loopAt(0.88 * behind, -shell / 2 - 0.025 * r, down),
+    loopAt(0.9 * behind, -shell / 2 + 0.02 * r, down)], 0.5));
+  return into;
+}
+
+/** Where the jaws' hinges sit round the mouth (rad): one over it, two under either side. */
+const JAW_ANGLES = [0, 1, 2].map(k => Math.PI / 2 + k * Math.PI * 2 / 3);
+/** The jaws' hinges: how far out from the middle and how far ahead of the end (× the mouth's radius). */
+const HINGE = { out: 0.8, ahead: 0.2 };
+/** How wide a jaw is across its root (× the mouth's radius): its hubs sit outside that. */
+const JAW_ROOT = 0.21;
+
+/**
+ * The mouth at an end, `re` round, in a frame whose +z is out of the body: a lip ringed in amber, black inside it, two
+ * red eyes on its face over the mouth; three rows of steel teeth down a funnel to a burning throat; the jaws' hinges
+ * on the lip, each between two black lugs with a hub on either side.
+ */
+function mouthPieces(re: number) {
+  const into = wormPieces();
+  // one outline from the lip's outside round its face and down the funnel to the throat ([along, out] × re)
+  const skin = (profile: number[][]) => sleeve(profile.map(([z, k]) => loopAt(Math.max(k, 0.002) * re, z * re)), 0.6);
+  into.armor.push(skin([[-0.04, 0.93], [0.04, 0.955], [0.1, 0.95]]));
+  into.stripe.push(skin([[0.1, 0.95], [0.15, 0.93], [0.19, 0.89]]));
+  into.joint.push(skin([[0.19, 0.89], [0.22, 0.8], [0.215, 0.7], [0.16, 0.64], [0.08, 0.62]]));
+  into.dark.push(skin([[0.08, 0.62], [-0.1, 0.55], [-0.35, 0.45], [-0.55, 0.36]]));
+  into.glow.push(skin([[-0.55, 0.36], [-0.62, 0.22], [-0.65, 0]]));
+  // the teeth: three rows round the funnel, each row's between the last's, raking in and back toward the throat
+  for (const [row, z, out, long] of [[0, 0, 0.59, 0.2], [1, -0.22, 0.5, 0.17], [2, -0.42, 0.42, 0.14]]) {
+    const tooth = new THREE.ConeGeometry(0.05 * re, long * re, 6).translate(0, long * re / 2, 0);
+    for (let k = 0; k < 12; k++) {
+      const a = (k + (row % 2) * 0.5) / 12 * Math.PI * 2, [x, y] = section(a, out * re);
+      into.steel.push(standing(tooth, new THREE.Vector3(x, y, z * re), new THREE.Vector3(-Math.cos(a) * 0.8, -Math.sin(a) * 0.8, -0.5)));
+    }
+  }
+  // two red eyes on the face, over the mouth either side of the top jaw
+  for (const a of [30 * DEG, 150 * DEG]) {
+    const [x, y] = section(a, 0.79 * re);
+    into.joint.push(pieceAt(new THREE.BoxGeometry(0.24 * re, 0.07 * re, 0.04 * re), x, y, 0.215 * re, 0, 0, a + Math.PI / 2));
+    into.eye.push(pieceAt(new THREE.BoxGeometry(0.2 * re, 0.038 * re, 0.04 * re), x, y, 0.228 * re, 0, 0, a + Math.PI / 2));
+  }
+  // the hinges: two lugs each, the pin's hubs outside them
+  for (const angle of JAW_ANGLES) {
+    const hinge = wormPieces();
+    const lug = extruded([[-0.3 * re, -0.13 * re], [-0.3 * re, 0.1 * re], ...arcRound(0, 0.15 * re, 0.75 * Math.PI, -0.5 * Math.PI, 8)], 0.06 * re, 0.012 * re);
+    for (const s of [-1, 1]) hinge.joint.push(pieceAt(lug, s * (JAW_ROOT + 0.035) * re));
+    hingeHub(hinge, 0, 0, 0.13 * re, (JAW_ROOT + 0.065) * re, true, true, 0.1 * re);
+    addPieces(into, movePieces(hinge, hingeMatrix(re, angle)));
+  }
+  return into;
+}
+/** Where a jaw's hinge is in the mouth's frame: its +y out from the middle, +x along the lip, +z ahead. */
+const hingeMatrix = (re: number, angle: number) => {
+  const [x, y] = section(angle, HINGE.out * re);
+  return new THREE.Matrix4().makeRotationZ(angle - Math.PI / 2).setPosition(x, y, HINGE.ahead * re);
+};
+
+/**
+ * A jaw from its hinge (+z ahead, +y out from the middle), twice the mouth's radius long: a blade flaring out a little
+ * and bending in toward the middle, rounded over its back and keeled inside, a gunmetal plate along its back, an amber
+ * band round its root, five steel teeth down its keel and a steel hook for a tip.
+ */
+function jawPieces(re: number) {
+  const into = wormPieces();
+  const length = 2 * re, STEPS = 48;
+  const bend = (t: number) => -0.22 + 1.5 * t ** 1.5;
+  const line: { at: THREE.Vector3; out: THREE.Vector3 }[] = [];
+  for (let i = 0, y = 0, z = 0; i <= STEPS; i++) {
+    const angle = bend(i / STEPS);
+    line.push({ at: new THREE.Vector3(0, y, z), out: new THREE.Vector3(0, Math.cos(angle), Math.sin(angle)) });
+    const mid = bend((i + 0.5) / STEPS);
+    y -= Math.sin(mid) * length / STEPS;
+    z += Math.cos(mid) * length / STEPS;
+  }
+  const frame = (t: number) => {
+    const f = THREE.MathUtils.clamp(t, 0, 1) * STEPS, i = Math.min(STEPS - 1, Math.floor(f)), w = f - i;
+    return { at: line[i].at.clone().lerp(line[i + 1].at, w), out: line[i].out.clone().lerp(line[i + 1].out, w).normalize() };
+  };
+  const wide = (t: number) => re * (JAW_ROOT * (1 - t) ** 0.6 + 0.004), deep = (t: number) => re * (0.1 * (1 - t) ** 0.5 + 0.004);
+  /** the point at angle `phi` round the blade at `t` (0 its +x face, π/2 its back), `lift` out of it, `k` its size */
+  const surface = (phi: number, t: number, lift = 0, k = 1) => {
+    const { at, out } = frame(t), c = Math.cos(phi), s = Math.sin(phi);
+    const x = c * wide(t) * k, n = s >= 0 ? s * deep(t) * k : -(Math.abs(s) ** 0.6) * deep(t) * 1.25 * k;
+    const nx = c / wide(t), nn = s / deep(t), norm = Math.hypot(nx, nn);
+    return at.addScaledVector(ACROSS, x + nx / norm * lift).addScaledVector(out, n + nn / norm * lift);
+  };
+  const loop = (t: number, k = 1) => Array.from({ length: 12 }, (_, q) => surface((q + 0.5) / 12 * Math.PI * 2, t, 0, k));
+  const along = (from: number, to: number, n: number) => Array.from({ length: n + 1 }, (_, i) => from + (to - from) * i / n);
+  into.armor.push(skinOver(along(0, 0.82, 20).map(t => loop(t)), 0.75));
+  into.steel.push(skinOver(along(0.8, 1, 6).map(t => loop(t)), 0.75));
+  into.stripe.push(skinOver([loop(0.06), loop(0.066, 1.07), loop(0.12, 1.07), loop(0.126)], 0.75));
+  into.under.push(skinPlate((u, v, lift) => surface((50 + 80 * u) * DEG, 0.18 + 0.42 * v, lift), 0.02 * re, 0.008 * re,
+    [0.03, 0.02], 6, 12, 0.005 * re));
+  for (const t of [0.22, 0.33, 0.44, 0.55, 0.64]) {
+    const { out } = frame(t), ahead = new THREE.Vector3().crossVectors(ACROSS, out);
+    const tall = 0.13 * re * (1 - 0.4 * t);
+    into.steel.push(standing(new THREE.ConeGeometry(0.03 * re, tall, 6).translate(0, tall / 2, 0), surface(-Math.PI / 2, t, -0.01 * re),
+      out.clone().negate().addScaledVector(ahead, 0.35)));
+  }
+  return into;
 }
 
 export function buildWorm(): WormModel {
-  const mats = wormMaterials();
+  const materials = wormMaterials();
   const root = new THREE.Group();
   root.name = 'car-model';
   root.userData.width = WORM_RADIUS * 2;
   root.userData.height = WORM_RADIUS * 2;
-  const place = (parent: THREE.Object3D, geometry: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0) => {
-    const part = new THREE.Mesh(geometry, material);
-    part.position.set(x, y, z);
-    part.castShadow = part.receiveShadow = true;
-    parent.add(part);
-    return part;
-  };
   const jaws: THREE.Group[] = [];
   const pincers: THREE.Group[] = [];
-  let mouth: THREE.Object3D = root;
+  const mouth = new THREE.Object3D();
+  mouth.name = 'worm-throat';
   const last = WORM_RINGS.length - 1;
-  /** three hooked jaws round an end (`dir` 1: the front, -1: the back), the throat glowing between them */
-  const clawEnd = (solid: THREE.Group, r: number, z: number, dir: number, into: THREE.Group[]) => {
-    const end = new THREE.Group();
-    end.position.z = z;
-    if (dir < 0) end.rotation.y = Math.PI;
-    solid.add(end);
-    place(end, drum(r * 0.62, 0.7), mats.joint, 0, 0, -0.3);
-    const throat = place(end, new THREE.CircleGeometry(r * 0.48, 8).rotateZ(Math.PI / 8), mats.throat, 0, 0, 0.06);
-    throat.castShadow = false;
-    for (let k = 0; k < 3; k++) {
-      const angle = Math.PI / 2 + k * Math.PI * 2 / 3;
-      const hinge = new THREE.Group();
-      hinge.position.set(Math.cos(angle) * r * 0.6, Math.sin(angle) * r * 0.6, -0.2);
-      // its +y out from the middle: opening tips it out about its own x
-      hinge.rotation.z = angle - Math.PI / 2;
-      end.add(hinge);
-      const swing = new THREE.Group();
-      hinge.add(swing);
-      claw(swing, r * 1.45, mats.claw, mats.tip, 0.45);
-      into.push(swing);
-    }
-    return end;
-  };
   // о0ООО0о: seven armoured segments, small at either end, the three in the middle the biggest;
   // each runs into the next, a black ball in the gap between them
-  const jointBall = new THREE.SphereGeometry(1, 16, 12);
   const rings = WORM_RINGS.map(({ length, radius: r }, i): WormRing => {
     const group = new THREE.Group();
     group.name = `worm-ring-${i}`;
     root.add(group);
     const solid = new THREE.Group();
     group.add(solid);
-    const ahead = i === 0 ? r * 0.72 : WORM_RINGS[i - 1].radius;
-    const behind = i === last ? r * 0.72 : WORM_RINGS[i + 1].radius;
-    const front = Math.min(1, (r + ahead) / (2 * r)), back = Math.min(1, (r + behind) / (2 * r));
     const shell = length - WORM_GAP;
-    place(solid, facet(r * 2, r * 2, shell, r * 0.45, back, front, 4), mats.armor, 0, 0, 0);
-    // light grey plates over the back and down both flanks, a yellow stripe in each gap between them
-    place(solid, facet(r * 1.3, r * 0.3, shell * 0.78, r * 0.12, Math.max(0.8, back), Math.max(0.8, front)), mats.panel, 0, r * 0.92, 0);
-    for (const side of [-1, 1]) {
-      const stripe = place(solid, facet(r * 0.22, r * 0.1, shell * 0.66, r * 0.03), mats.stripe, side * r * 0.73, r * 0.73, 0);
-      stripe.rotation.z = -side * Math.PI / 4;
+    // how round its two ends are on the worm's outline: a cone between them
+    const front = outlineAt(WORM_STATIONS[i] - shell / 2), back = outlineAt(WORM_STATIONS[i] + shell / 2);
+    // the segment's own make with its mouth if it has one: made once, every worm's the same
+    const key = [r, shell, front, back, i === 0, i === last].join('|');
+    let parts = segmentParts.get(key);
+    const into = parts ? null : segmentPieces(r, shell, front, back, { front: i === 0, back: i === last });
+    // both ends alike: a mouth, three jaws round it
+    for (const [dir, list] of [[1, jaws], [-1, pincers]] as const) {
+      if (dir > 0 ? i !== 0 : i !== last) continue;
+      const re = r * MOUTH;
+      const place = new THREE.Matrix4().makeRotationY(dir > 0 ? 0 : Math.PI).setPosition(0, 0, dir * shell / 2);
+      if (into) addPieces(into, movePieces(mouthPieces(re), place));
+      const end = new THREE.Group();
+      end.position.z = dir * shell / 2;
+      if (dir < 0) end.rotation.y = Math.PI;
+      solid.add(end);
+      if (dir > 0) { mouth.position.z = -0.55 * re; end.add(mouth); }
+      if (!jawParts.has(re)) jawParts.set(re, fused(jawPieces(re)));
+      for (const angle of JAW_ANGLES) {
+        const hinge = new THREE.Group();
+        hingeMatrix(re, angle).decompose(hinge.position, hinge.quaternion, hinge.scale);
+        end.add(hinge);
+        // opening tips it out about its own x
+        const swing = new THREE.Group();
+        hinge.add(swing);
+        layFused(swing, jawParts.get(re)!, materials);
+        list.push(swing);
+      }
     }
-    for (const side of [-1, 1]) {
-      const flank = place(solid, facet(r * 0.3, r * 1.1, shell * 0.7, r * 0.1, Math.max(0.8, back), Math.max(0.8, front)), mats.panel, side * r * 0.9, r * 0.05, 0);
-      flank.rotation.z = side * 0.06;
-      place(solid, facet(r * 0.12, r * 0.24, shell * 0.6, r * 0.03), mats.dark, side * r * 0.93, -r * 0.62, 0);
-    }
-    // the belly it slides on
-    place(solid, facet(r * 0.9, r * 0.22, shell * 0.8, r * 0.06), mats.dark, 0, -r * 0.92, 0);
-    // both ends alike: three hooked jaws round a burning throat
-    if (i === 0) mouth = clawEnd(solid, r * front, shell / 2, 1, jaws).children[1];
-    if (i === last) clawEnd(solid, r * back, -shell / 2, -1, pincers);
+    if (!parts) segmentParts.set(key, parts = fused(into!));
+    layFused(solid, parts, materials);
     // at rest (the showroom, another player's) it lies straight out behind its front end
     group.position.set(0, r * 0.9, -WORM_STATIONS[i]);
     return { group, solid };
   });
-  // a black ball in each gap, on its own: it sits halfway between the two segments as the gap opens and closes
+  // a black ribbed ball in each gap, on its own, a glowing seam round its middle: it sits halfway between the two
+  // segments as the gap opens and closes, turned halfway between them
+  ballParts ??= { ball: lathe(ribbedBall(1, -80, 80, 10), ROUND, 0.6), seam: new THREE.TorusGeometry(0.868, 0.022, 6, 48) };
+  const { ball, seam } = ballParts;
   const joints = rings.slice(0, last).map((_, i) => {
-    const ball = place(root, jointBall, mats.joint);
-    ball.scale.setScalar(Math.min(WORM_RINGS[i].radius, WORM_RINGS[i + 1].radius) * 0.78);
-    ball.position.set(0, (WORM_RINGS[i].radius + WORM_RINGS[i + 1].radius) * 0.45, -(WORM_STATIONS[i] + WORM_RINGS[i].length / 2));
-    return ball;
+    const joint = new THREE.Mesh(ball, materials.joint);
+    joint.castShadow = joint.receiveShadow = true;
+    const glow = new THREE.Mesh(seam, materials.glow);
+    joint.add(glow);
+    joint.userData.shared = glow.userData.shared = true;
+    joint.scale.setScalar(jointRadius(i) * 0.78);
+    joint.position.set(0, jointRadius(i) * 0.9, -(WORM_STATIONS[i] + WORM_RINGS[i].length / 2));
+    root.add(joint);
+    return joint;
   });
   const silhouette = new WormSilhouette();
   root.add(silhouette.object);
@@ -459,9 +670,10 @@ export class WormRig {
     // each ball halfway between the back of the segment ahead and the front of the one behind
     this.model.joints.forEach((ball, i) => {
       const ahead = this.model.rings[i], behind = this.model.rings[i + 1];
-      jointBack.set(0, 0, -(WORM_RINGS[i].length - WORM_GAP) / 2).applyQuaternion(ahead.group.quaternion).add(ahead.group.position);
-      jointFront.set(0, 0, (WORM_RINGS[i + 1].length - WORM_GAP) / 2).applyQuaternion(behind.group.quaternion).add(behind.group.position);
+      jointBack.set(0, 0.9 * (outlineAt(WORM_STATIONS[i] + (WORM_RINGS[i].length - WORM_GAP) / 2) - WORM_RINGS[i].radius), -(WORM_RINGS[i].length - WORM_GAP) / 2).applyQuaternion(ahead.group.quaternion).add(ahead.group.position);
+      jointFront.set(0, 0.9 * (outlineAt(WORM_STATIONS[i + 1] - (WORM_RINGS[i + 1].length - WORM_GAP) / 2) - WORM_RINGS[i + 1].radius), (WORM_RINGS[i + 1].length - WORM_GAP) / 2).applyQuaternion(behind.group.quaternion).add(behind.group.position);
       ball.position.addVectors(jointBack, jointFront).multiplyScalar(0.5);
+      ball.quaternion.slerpQuaternions(ahead.group.quaternion, behind.group.quaternion, 0.5);
       ball.visible = ahead.solid.visible || behind.solid.visible;
     });
     const want = motion.dead ? 0.35 : Math.max(motion.open ?? 0, 0.12 + 0.1 * Math.sin(this.time * 2.3));
@@ -478,7 +690,7 @@ export class WormRig {
   mouth(heading: number): { at: Enu; dir: Enu } {
     const head = this.poses[0];
     if (!head) return { at: { e: 0, n: 0, u: WORM_RADIUS }, dir: { e: Math.sin(heading), n: Math.cos(heading), u: 0 } };
-    const reach = WORM_RINGS[0].length / 2 + 1;
+    const reach = WORM_RINGS[0].length / 2 + WORM_SCALE;
     return { at: { e: head.e + head.dir.e * reach, n: head.n + head.dir.n * reach, u: head.u + head.dir.u * reach }, dir: { ...head.dir } };
   }
 
@@ -514,7 +726,8 @@ export class WormRig {
 
   dispose() {
     this.model.root.traverse(part => {
-      if (part instanceof THREE.Mesh || part instanceof THREE.LineSegments) {
+      // (the body's parts are every worm's: only the see-through body is its own)
+      if ((part instanceof THREE.Mesh || part instanceof THREE.LineSegments) && !part.userData.shared) {
         part.geometry.dispose();
       }
     });

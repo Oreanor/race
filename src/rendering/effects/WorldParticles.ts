@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { Position } from '@/game/VehicleController';
 import { HOSE_GRAVITY, type HosePath } from './hoseTrajectory.ts';
 import { WaterStreams } from './waterStreams.ts';
+import { blastLight, glowLights } from './glowLights.ts';
+import { JUDGMENT_DAY } from '../../world3d/map/judgmentDay.ts';
 
 // Small GPU particle system for weapon and explosion effects.
 // Particles live in world meters (east, north, up) around a fixed anchor, so
@@ -36,6 +38,8 @@ type Particle = {
   ve: number; vn: number; vu: number;
   born: number; life: number;
   size0: number; size1: number;
+  /** how the size goes from size0 to size1 over the life: t ** growth (default 0.5, most of it early; 1 steady) */
+  growth?: number;
   drag: number; gravity: number;
   stretch: number;
   /** a fixed streak (world metres e, n, u) in place of one from the velocity: a smoke band along a trail */
@@ -127,7 +131,10 @@ function shade(p: Particle, t: number): [number, number, number, number] {
       return [c[0], c[1], c[2], 1 - t * t];
     }
     case 'ring': return [2.6, 1.5, 0.6, 0.85 * (1 - t) * (1 - t)];
-    case 'tracer': return [3, 2.1, 0.8, 1 - t * 0.4];
+    case 'tracer': {
+      const c = p.tint ?? [3, 2.1, 0.8];
+      return [c[0], c[1], c[2], (p.opacity ?? 1) * (1 - t * 0.4)];
+    }
     case 'water': {
       // bright milky spit, only a hint of cyan — readable against sky and walls
       const c = lerp3([0.92, 0.98, 1.05], [0.7, 0.86, 0.98], t);
@@ -208,7 +215,7 @@ const FRAGMENT = /* glsl */ `
     vec3 rgb = vColor.rgb;
     if (vMeta.x > 5.5) {
       // a ripple where water lands: a thin ring
-      a = smoothstep(0.76, 0.84, r) * smoothstep(1.0, 0.93, r);
+      a = smoothstep(0.76, 0.84, r) * (1.0 - smoothstep(0.93, 1.0, r));
     } else if (vMeta.x > 4.5) {
       // a drop of water: round in front, drawn out to a point behind; pale inside a blue line
       float along = vUv.y, across = abs(vUv.x);
@@ -223,8 +230,8 @@ const FRAGMENT = /* glsl */ `
     } else if (vMeta.x > 2.5) {
       // water spit: dense body, slight cool rim (not a blue ghost)
       float core = exp(-r * r * 3.2);
-      float rim = smoothstep(0.22, 0.88, r) * smoothstep(1.05, 0.72, r);
-      a = (0.92 * core + 0.4 * rim) * smoothstep(1.05, 0.68, r);
+      float rim = smoothstep(0.22, 0.88, r) * (1.0 - smoothstep(0.72, 1.05, r));
+      a = (0.92 * core + 0.4 * rim) * (1.0 - smoothstep(0.68, 1.05, r));
       rgb = mix(vColor.rgb, vec3(0.55, 0.78, 1.0), rim * 0.28);
     } else if (vMeta.x > 2.1) {
       // The dense rocket plume has soft, rounded billows.
@@ -234,14 +241,14 @@ const FRAGMENT = /* glsl */ `
       // smoke / dust puff: soft lumpy blob
       float ang = atan(vUv.y, vUv.x);
       float lumps = 0.82 + 0.1 * sin(ang * 5.0 + vMeta.y * 40.0) + 0.08 * sin(ang * 9.0 - vMeta.y * 23.0);
-      a = smoothstep(lumps, lumps * 0.35, r);
+      a = 1.0 - smoothstep(lumps * 0.35, lumps, r);
     } else if (vMeta.x > 0.5) {
       // shockwave ring
-      a = smoothstep(0.62, 0.86, r) * smoothstep(1.0, 0.88, r);
+      a = smoothstep(0.62, 0.86, r) * (1.0 - smoothstep(0.88, 1.0, r));
     } else {
       // glow: hot core and soft halo
       a = exp(-r * r * 4.5) + 0.35 * exp(-r * r * 1.4);
-      a *= smoothstep(1.0, 0.75, r);
+      a *= (1.0 - smoothstep(0.75, 1.0, r));
     }
     a *= vColor.a;
     if (a < 0.004) discard;
@@ -332,6 +339,9 @@ export class WorldParticles {
   altitude = 0;
   /** daylight on smoke and dust (they are not lit by the scene): 1 by day, dim at night */
   light = 1;
+  /** blasts still lighting their surroundings (see glowLights): where, how big, since when */
+  private blasts: { place: Position; e: number; n: number; u: number; size: number; born: number }[] = [];
+  private blastColor = [0, 0, 0];
 
   constructor(private scene: THREE.Scene) {
     this.glow = new Batch(PARTICLES_DRAWN, true, this.eye);
@@ -353,11 +363,11 @@ export class WorldParticles {
   }
 
   /** Muzzle flash: a hot core, flame tongues along the shot, a couple of sparks. */
-  /** A laser shot's flash at the emitter: a round white core inside a softer white glow, `size` m across. */
+  /** A laser shot's flash at the emitter: a round red-hot core inside a softer red glow, `size` m across. */
   laserFlash(here: Position, at: Enu, size: number, now: number) {
-    this.add(here, at, { kind: 'flash', tint: [2.6, 2.65, 2.8], ve: 0, vn: 0, vu: 0, life: rand(95, 125),
+    this.add(here, at, { kind: 'flash', tint: [2.8, 0.06, 0.05], ve: 0, vn: 0, vu: 0, life: rand(95, 125),
       size0: size * 0.9, size1: size * 1.6, drag: 0, gravity: 0, stretch: 0 }, now);
-    this.add(here, at, { kind: 'flash', tint: [6, 6, 6], ve: 0, vn: 0, vu: 0, life: rand(60, 80),
+    this.add(here, at, { kind: 'flash', tint: [6, 0.5, 0.45], ve: 0, vn: 0, vu: 0, life: rand(60, 80),
       size0: size * 0.5, size1: size * 0.8, drag: 0, gravity: 0, stretch: 0 }, now);
   }
 
@@ -381,6 +391,83 @@ export class WorldParticles {
       petal({ e: a1.e * Math.cos(ang) + a2.e * Math.sin(ang), n: a1.n * Math.cos(ang) + a2.n * Math.sin(ang), u: a1.u * Math.cos(ang) + a2.u * Math.sin(ang) }, rand(0.22, 0.28));
     }
     petal(dir, rand(0.32, 0.4));
+  }
+
+  /**
+   * A tank gun's shot at its muzzle (`dir` the barrel's way, `ground` the ground's height under it):
+   * a warm flash that blooms and fades, a fireball thrown out ahead, the muzzle brake's two jets to the
+   * sides, a long cloud of grey smoke pushed out along the shot that lingers and drifts, and the
+   * blast's dust kicked up off the ground under the barrel.
+   */
+  cannonBlast(here: Position, at: Enu, dir: Enu, ground: number, now: number, surface: Surface = 'paved') {
+    const along = (d: number, side = 0, up = 0): Enu => ({ e: at.e + dir.e * d + dir.n * side, n: at.n + dir.n * d - dir.e * side, u: at.u + dir.u * d + up });
+    this.add(here, along(0.5), { kind: 'flash', tint: [2.3, 1.65, 0.7], ve: 0, vn: 0, vu: 0, life: rand(130, 180), size0: 1.15, size1: 3.5, drag: 0, gravity: 0, stretch: 0 }, now);
+    this.add(here, along(1.1), { kind: 'flash', tint: [2.6, 1.8, 0.65], ve: dir.e * 11, vn: dir.n * 11, vu: dir.u * 11, life: rand(100, 140), size0: 0.85, size1: 2.3, drag: 0, gravity: 0, stretch: 0 }, now);
+    for (let i = 0; i < 6; i++) {
+      const speed = rand(12, 28);
+      this.add(here, along(rand(0.3, 1.2), rand(-0.3, 0.3), rand(-0.2, 0.2)), {
+        kind: 'fire', ve: dir.e * speed + rand(-2, 2), vn: dir.n * speed + rand(-2, 2), vu: dir.u * speed + rand(-1, 2),
+        life: rand(220, 360), size0: rand(0.7, 1.1), size1: rand(1.8, 2.6), drag: 9, gravity: -1, stretch: 0,
+      }, now);
+    }
+    // the muzzle brake: a jet of flame and a puff of smoke out of either side
+    for (const side of [-1, 1]) {
+      const out = { e: dir.n * side, n: -dir.e * side };
+      this.add(here, along(-0.15, side * 0.6), {
+        kind: 'flame', ve: out.e * 2, vn: out.n * 2, vu: 0, life: rand(80, 120), size0: 0.45, size1: 0.6, drag: 0, gravity: 0, stretch: 0.6,
+      }, now);
+      for (let k = 0; k < 2; k++) {
+        const speed = rand(5, 9);
+        this.add(here, along(-0.1, side * 0.8, rand(-0.1, 0.2)), {
+          kind: 'smoke', ve: out.e * speed + dir.e * rand(0, 2), vn: out.n * speed + dir.n * rand(0, 2), vu: rand(0.3, 1.2),
+          life: rand(1800, 3000), size0: rand(0.6, 0.9), size1: rand(2.6, 3.6), drag: 2.4, gravity: -0.25, stretch: 0,
+        }, now + rand(0, 40));
+      }
+    }
+    // the cloud the shot leaves along its way out: thick near the muzzle, thinning ahead
+    for (let i = 0; i < 9; i++) {
+      const speed = rand(6, 20);
+      this.add(here, along(rand(0.5, 3), rand(-0.4, 0.4), rand(-0.2, 0.3)), {
+        kind: 'smoke', ve: dir.e * speed + rand(-0.8, 0.8), vn: dir.n * speed + rand(-0.8, 0.8), vu: dir.u * speed + rand(0.2, 1),
+        life: rand(2600, 4400), size0: rand(0.8, 1.3), size1: rand(3.8, 5.6), drag: 2.2, gravity: -0.2, stretch: 0,
+      }, now + rand(20, 120));
+    }
+    // the blast slaps the ground under the barrel: dust thrown out low, mostly ahead
+    const drop = at.u - ground;
+    if (drop < 6) {
+      const colors = SURFACE_FX[surface];
+      const strength = 1 - drop / 6;
+      const flat = Math.hypot(dir.e, dir.n) || 1;
+      for (let i = 0; i < 10; i++) {
+        const a = Math.atan2(dir.e / flat, dir.n / flat) + rand(-1.4, 1.4);
+        const out = rand(4, 11) * strength;
+        const d = rand(1, 4);
+        this.add(here, { e: at.e + dir.e / flat * d, n: at.n + dir.n / flat * d, u: ground + 0.15 }, {
+          kind: surface === 'paved' ? 'tiresmoke' : 'dust', tint: colors.dust,
+          ve: Math.sin(a) * out, vn: Math.cos(a) * out, vu: rand(0.3, 1.1),
+          life: rand(1400, 2400), size0: rand(0.6, 1) * (0.5 + strength), size1: rand(2.4, 3.6) * (0.5 + strength), drag: 2.4, gravity: -0.05, stretch: 0,
+        }, now);
+      }
+    }
+  }
+
+  /**
+   * A tank shell in flight from the muzzle to where it strikes, at `speed` m/s: a warm streak,
+   * thicker than a bullet's tracer. Returns its time of flight (ms).
+   */
+  shell(here: Position, from: Enu, to: Enu, now: number, speed: number) {
+    const d = { e: to.e - from.e, n: to.n - from.n, u: to.u - from.u };
+    const len = Math.hypot(d.e, d.n, d.u);
+    const life = len / speed * 1000;
+    if (len < 4) return life;
+    const streak = Math.min(13, len * 0.34), half = streak / 2;
+    const ue = d.e / len, un = d.n / len, uu = d.u / len;
+    const pace = (len - streak) / (life / 1000);
+    this.add(here, { e: from.e + ue * half, n: from.n + un * half, u: from.u + uu * half }, {
+      kind: 'tracer', tint: [2.05, 1.15, 0.4], ve: ue * pace, vn: un * pace, vu: uu * pace,
+      life, size0: 0.4, size1: 0.32, drag: 0, gravity: 0, stretch: streak / Math.max(pace, 1e-3),
+    }, now);
+    return life;
   }
 
   /** A glowing bullet streak flying from the muzzle to the hit point. */
@@ -657,17 +744,29 @@ export class WorldParticles {
     }
   }
 
-  /** Car hitting the river: a big spray plus rising mist while it sinks. */
-  carSplash(here: Position, at: Enu, now: number) {
-    this.splash(here, at, { e: 0, n: 0, u: 1 }, now, 2.4);
-    this.splash(here, { e: at.e + 0.6, n: at.n - 0.4, u: at.u + 0.1 }, { e: 0.2, n: -0.15, u: 1 }, now + 40, 1.6);
-    for (let i = 0; i < 5; i++) {
-      this.add(here, { e: at.e + rand(-1.2, 1.2), n: at.n + rand(-1.2, 1.2), u: at.u + rand(0.1, 0.5) }, {
+  /**
+   * Car hitting the river: a big spray plus rising mist while it sinks. `scale` > 1 for something
+   * bigger (the T-rex): sprays all round it, all of it larger and longer.
+   */
+  carSplash(here: Position, at: Enu, now: number, scale = 1) {
+    const k = scale, r = Math.sqrt(k);
+    this.splash(here, at, { e: 0, n: 0, u: 1 }, now, 2.4 * k);
+    this.splash(here, { e: at.e + 0.6 * k, n: at.n - 0.4 * k, u: at.u + 0.1 }, { e: 0.2, n: -0.15, u: 1 }, now + 40, 1.6 * k);
+    // round a big body: sprays on every side of it, some a little later as it settles
+    const ring = k > 1.5 ? Math.min(8, Math.round(k * 1.5)) : 0;
+    for (let i = 0; i < ring; i++) {
+      const a = i / ring * Math.PI * 2 + rand(-0.3, 0.3), out = 1.2 * k * rand(0.7, 1.1);
+      this.splash(here, { e: at.e + Math.sin(a) * out, n: at.n + Math.cos(a) * out, u: at.u + 0.1 },
+        { e: Math.sin(a) * 0.4, n: Math.cos(a) * 0.4, u: 1 }, now + rand(0, 500), 1.6 * k * rand(0.7, 1));
+    }
+    const mist = k > 1.5 ? 12 : 5;
+    for (let i = 0; i < mist; i++) {
+      this.add(here, { e: at.e + rand(-1.2, 1.2) * k, n: at.n + rand(-1.2, 1.2) * k, u: at.u + rand(0.1, 0.5) }, {
         kind: 'mist', tint: [0.88, 0.92, 0.95],
-        ve: rand(-0.6, 0.6), vn: rand(-0.6, 0.6), vu: rand(1.2, 2.8),
-        life: rand(900, 1600), size0: rand(0.8, 1.3), size1: rand(2.2, 3.4),
+        ve: rand(-0.6, 0.6) * r, vn: rand(-0.6, 0.6) * r, vu: rand(1.2, 2.8) * r,
+        life: rand(900, 1600) * r, size0: rand(0.8, 1.3) * k, size1: rand(2.2, 3.4) * k,
         drag: 0.35, gravity: -0.35, stretch: 0,
-      }, now + i * 70);
+      }, now + i * 70 * r);
     }
   }
 
@@ -768,6 +867,8 @@ export class WorldParticles {
    * `ring`: the shockwave flat on the ground (not for a blast on a wall). `smoke`: whether smoke comes off it.
    */
   explosion(here: Position, at: Enu, size: number, now: number, major = true, ring = major, ringUp = at.u - 0.6, smoke = true, fire = true) {
+    // its light on everything round it: a flash, then orange, then red (glowLights)
+    if (this.blasts.length < 24) this.blasts.push({ place: [...here] as Position, e: at.e, n: at.n, u: this.altitude + at.u, size: major ? size : size * 0.6, born: now });
     // (`fire` false: the flash and the balls of fire are drawn some other way, only the embers, ring and smoke here)
     if (fire) this.add(here, at, { kind: 'flash', ve: 0, vn: 0, vu: 0, life: 120, size0: 2.2 * size, size1: 3.6 * size, drag: 0, gravity: 0, stretch: 0 }, now);
     const balls = !fire ? 0 : major ? 9 : 4;
@@ -875,14 +976,19 @@ export class WorldParticles {
         life: rand(600, 1100), size0: rand(0.04, 0.07), size1: 0.025, drag: 0.6, gravity: 2.5, stretch: 0.02,
       }, now);
     }
-    // a column of thick black smoke: narrow puffs, close together, rising fast and
-    // straight, widening only slowly as they climb
-    const puffs = Math.round(2 * Math.min(big, 2.5));
+    // a column of black smoke: narrow puffs, close together, rising fast (hot smoke speeding up as it
+    // goes). Slow puffs piled up over the fire into an opaque black blob; leaving it fast, the same puffs
+    // go up a tall column and thin out. Each drifts out from the column's middle as it climbs and keeps
+    // swelling all the way up (not mostly at the fire), so the column opens out into a cone
+    // (three to a call, not two: fewer left gaps up the column)
+    const puffs = Math.round(3 * Math.min(big, 2.5));
     for (let i = 0; i < puffs; i++) {
       if (Math.random() > 0.55 + strength * 0.4) continue;
-      this.add(here, { e: at.e + rand(-spread, spread), n: at.n + rand(-spread, spread), u: at.u + rand(0.9, 1.3) * big }, {
-        kind: 'smoke', tint: [0.02, 0.018, 0.016], ve: rand(-0.15, 0.15), vn: rand(-0.15, 0.15), vu: rand(3.2, 4.4) * (0.6 + strength * 0.4) * Math.sqrt(big),
-        life: rand(3200, 4600) * Math.sqrt(big), size0: rand(0.7, 1.0) * big, size1: rand(2.0, 2.8) * big, drag: 0.25, gravity: -0.5, stretch: 0,
+      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random());
+      const out = (0.35 + 0.65 * r) * rand(0.5, 0.9) * Math.sqrt(big);
+      this.add(here, { e: at.e + Math.cos(a) * r * spread, n: at.n + Math.sin(a) * r * spread, u: at.u + rand(0.9, 1.3) * big }, {
+        kind: 'smoke', tint: [0.02, 0.018, 0.016], ve: Math.cos(a) * out, vn: Math.sin(a) * out, vu: rand(4.6, 5.8) * (0.6 + strength * 0.4) * Math.sqrt(big),
+        life: rand(3600, 5000) * Math.sqrt(big), size0: rand(0.7, 1.0) * big, size1: rand(3.0, 3.8) * big, growth: 0.8, drag: 0.08, gravity: -1.3, stretch: 0,
       }, now);
     }
   }
@@ -1132,6 +1238,20 @@ export class WorldParticles {
       mesh.material.uniforms.strength.value = 0.78 * (1 - t) ** 1.5;
       return true;
     });
+    if (this.blasts.length) {
+      const b = JUDGMENT_DAY.blast;
+      this.blasts = this.blasts.filter((blast) => {
+        const t = (now - blast.born) / (b.ms * Math.sqrt(Math.max(0.5, blast.size)));
+        if (t >= 1) return false;
+        if (t < 0) return true;
+        const reach = blastLight(t, this.blastColor);
+        const { east, north } = eastNorth(here, blast.place);
+        const e = east + blast.e, n = north + blast.n;
+        glowLights.add(n * sin - e * cos, blast.u - this.altitude + 1, n * cos + e * sin, this.blastColor,
+          b.strength * Math.min(4, blast.size), b.range * Math.min(5, Math.sqrt(blast.size) * 1.4) * reach);
+        return true;
+      });
+    }
     if (!this.anchor) { this.glow.end(); this.soft.end(); return; }
     const o = eastNorth(this.anchor, here);
     this.streams.update(now, o.east, o.north, this.altitude, sin, cos, eye, this.light);
@@ -1167,7 +1287,7 @@ export class WorldParticles {
       // world → local frame of the layer (same mapping as scenePoint)
       const e = p.e - o.east, n = p.n - o.north;
       const x = n * sin - e * cos, z = n * cos + e * sin;
-      const size = p.size0 + (p.size1 - p.size0) * Math.sqrt(t);
+      const size = p.size0 + (p.size1 - p.size0) * (p.growth === undefined ? Math.sqrt(t) : t ** p.growth);
       const c = shade(p, t);
       if (!ADDITIVE[p.kind]) { c[0] *= this.light; c[1] *= this.light; c[2] *= this.light; }
       let ax = 0, ay = 0, az = 0;
@@ -1178,6 +1298,13 @@ export class WorldParticles {
         ax = p.vn * sin - p.ve * cos; ay = p.ballistic ? p.vu - p.gravity * seconds : p.vu; az = p.vn * cos + p.ve * sin;
         const s = p.ballistic ? Math.min(p.stretch, 2 * seconds, 2 * (p.life - age) / 1000) : p.stretch;
         ax *= s; ay *= s; az *= s;
+      }
+      // fire lights what is round it (explosions' fireballs, flame jets, a pillar's foot)
+      if (p.kind === 'fire' && t < 0.85) {
+        const red = JUDGMENT_DAY.blast.red, hot = JUDGMENT_DAY.fire.color, k = t / 0.85;
+        const color = this.blastColor;
+        for (let i = 0; i < 3; i++) color[i] = hot[i] + (red[i] - hot[i]) * k;
+        glowLights.add(x, p.u - this.altitude, z, color, 0.22 * Math.min(3, size) * (1 - k), JUDGMENT_DAY.fire.range * 0.5 + size * 2);
       }
       const batch = ADDITIVE[p.kind] ? this.glow : this.soft;
       batch.push(x, p.u - this.altitude, z, ax, ay, az, c, size, SHAPE[p.kind], p.seed);

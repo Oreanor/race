@@ -18,7 +18,8 @@ export type Meter = MeterAnchor & { id: string; name: string; hp: number; maxHp:
 const VEHICLE_HEIGHTS: Partial<Record<string, number>> = {
   [MECH_ID]: 8.5,
   [TANK_ID]: 6.5 * TANK_SCALE,
-  [BATTLE_TANK_ID]: 6.5 * BATTLE_TANK_SCALE,
+  // just over the roof gun (its top 3.23 model units up; the antennas reach higher)
+  [BATTLE_TANK_ID]: 3.7 * BATTLE_TANK_SCALE,
   [DINO_ID]: 50 * DINO_GROWTH,
   [DRAGON_ID]: 11 * DRAGON_SCALE,
   [WORM_ID]: WORM_RADIUS * 2.6,

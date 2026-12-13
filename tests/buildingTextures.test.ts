@@ -1,0 +1,99 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { makeBuildingTextures, type TextureLoad } from '../src/world3d/map/buildingAtlas.ts';
+
+const FILES = ['building-mat-a', 'building-mat-b', 'building-mat-c', 'building-openings'];
+
+/** A loader that holds each request until the test settles it, and counts them. */
+function heldLoader() {
+  const waiting = new Map<string, { ok: () => void; fail: () => void }>();
+  const requests: string[] = [];
+  const load: TextureLoad = (url, onLoad, onError) => {
+    const name = FILES.find((f) => url.includes(f))!;
+    requests.push(name);
+    waiting.set(name, { ok: onLoad, fail: onError });
+    return new THREE.Texture();
+  };
+  const settle = (name: string, ok: boolean) => { const w = waiting.get(name)!; waiting.delete(name); if (ok) w.ok(); else w.fail(); };
+  return { load, requests, settle };
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+for (const order of [FILES, [...FILES].reverse()]) {
+  test(`all four in (${order[0]} first): both switches on, one signal, no polling`, async () => {
+    const loader = heldLoader();
+    const warnings: string[] = [];
+    const set = makeBuildingTextures(loader.load, () => true, (m) => warnings.push(m));
+    const uniforms = set.loadFacade();
+    set.loadFacade();
+    set.loadAtlas();
+    assert.equal(loader.requests.length, 4, 'each file asked for once');
+    let settled = false;
+    const done = set.loaded().then((r) => { settled = true; return r; });
+    for (const name of order.slice(0, 3)) loader.settle(name, true);
+    await tick();
+    assert.equal(settled, false);
+    assert.equal(uniforms.uTexOn.value, 0);
+    loader.settle(order[3], true);
+    assert.deepEqual(await done, { ok: true });
+    assert.equal(set.atlas.uAtlasOn.value, 1);
+    assert.equal(uniforms.uTexOn.value, 1);
+    assert.deepEqual(warnings, []);
+    // once in, a retry asks for nothing
+    set.retry();
+    set.loadFacade();
+    assert.equal(loader.requests.length, 4);
+  });
+}
+
+for (const blocked of FILES) {
+  test(`${blocked} blocked: procedural walls, said once, no rejection, a retry asks for it alone`, async () => {
+    const loader = heldLoader();
+    const warnings: string[] = [];
+    const set = makeBuildingTextures(loader.load, () => true, (m) => warnings.push(m));
+    const uniforms = set.loadFacade();
+    const done = set.loaded();
+    for (const name of FILES) loader.settle(name, name !== blocked);
+    const result = await done;
+    assert.equal(result.ok, false);
+    assert.deepEqual(!result.ok && result.failed.map((f) => FILES.find((n) => f.includes(n))), [blocked]);
+    assert.equal(uniforms.uTexOn.value, 0, 'no half-textured facades');
+    const atlasBlocked = blocked !== 'building-openings';
+    assert.equal(set.atlas.uAtlasOn.value, atlasBlocked ? 0 : 1);
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes(blocked));
+    // the failed texture is let go; the others are kept
+    const failedUniform = { 'building-mat-a': uniforms.uMatA, 'building-mat-b': uniforms.uMatB, 'building-mat-c': uniforms.uMatC, 'building-openings': uniforms.uOpenings }[blocked]!;
+    assert.equal(failedUniform.value, null);
+    // no new request until the next map asks for one
+    set.loadFacade();
+    assert.equal(loader.requests.length, 4);
+    set.retry();
+    set.loadFacade();
+    set.loadFacade();
+    assert.deepEqual(loader.requests.slice(4), [blocked], 'only what failed, once');
+    const again = set.loaded();
+    loader.settle(blocked, true);
+    assert.deepEqual(await again, { ok: true });
+    assert.equal(uniforms.uTexOn.value, 1);
+    assert.equal(set.atlas.uAtlasOn.value, 1);
+  });
+}
+
+test('on the server nothing is loaded', async () => {
+  const loader = heldLoader();
+  const set = makeBuildingTextures(loader.load, () => false);
+  set.loadFacade();
+  assert.equal(loader.requests.length, 0);
+  assert.deepEqual(await set.loaded(), { ok: false, failed: [] });
+});
+
+test('a loader that fails at once still lets the texture go', async () => {
+  const set = makeBuildingTextures((_url, _ok, fail) => { fail(); return new THREE.Texture(); }, () => true, () => {});
+  const uniforms = set.loadFacade();
+  const result = await set.loaded();
+  assert.equal(result.ok, false);
+  assert.equal(uniforms.uOpenings.value, null);
+  assert.equal(uniforms.uMatA.value, null);
+});

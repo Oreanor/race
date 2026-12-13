@@ -1,6 +1,8 @@
 import { intersectUfo, ufoHullDistance } from '@/game/events/Invasion';
 import * as THREE from 'three';
 import { fireBall } from '../effects/fireFx.ts';
+import { flicker as fireFlicker, glowLights } from '../effects/glowLights.ts';
+import { JUDGMENT_DAY } from '../../world3d/map/judgmentDay.ts';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import type { ShouldersPart } from '@/game/mech/MechSpec';
 import { eastNorth } from '../vehicleLayer/geo.ts';
@@ -47,6 +49,10 @@ type Rocket = {
   along: number;
   speed: number;
   topSpeed: number;
+  /** a big walker's (the T-rex's): one smooth curve from the tube onto the target, instead of the climb and dive */
+  glide?: Glide;
+  /** its paint, so it goes back to the right pool */
+  paint?: MechRocketPaint;
   /** `wall`: the sight was on a façade — arriving there is hitting it */
   target: { position: Position; altitude: number; wall?: boolean };
   warhead: ShouldersPart;
@@ -62,6 +68,8 @@ type Rocket = {
   launchDirection?: Enu;
   launchBank?: number;
   fireball?: boolean;
+  /** a round fireball (the worm's): a ball of churning fire, no flame streaming back behind it */
+  round?: boolean;
   /** a fireball's radius (m): what it touches, it bursts on */
   radius?: number;
   /** a lobbed fireball: thrown up at `v` (m/s) and falling at `g` (m/s²) onto the sight, instead of the climb and dive */
@@ -71,8 +79,8 @@ type Rocket = {
   /** a homing rocket's place down the dive (m from the launch point) */
   cur?: Vec;
 };
-/** A lobbed fireball leaves the jaws this steeply (rad above the horizontal): up like a mortar's shell, then down onto the sight. */
-const LOB_ANGLE = 1.0;
+/** A lobbed fireball leaves the jaws this steeply (rad above the horizontal, about 20°): a low, flat arc down onto the sight. */
+const LOB_ANGLE = 0.35;
 
 /**
  * The flight, laid out at launch: straight up out of the tube, a smooth fast arc over the
@@ -88,10 +96,70 @@ const ARM_MS = 120;
 /** it bursts on touching a car (m round it) */
 const CAR_RADIUS = 2.1;
 
+const zeroVec: Vec = { e: 0, n: 0, u: 0 };
+
 const bezier = (a: Vec, b: Vec, c: Vec, d: Vec, t: number): Vec => {
   const s = 1 - t, k0 = s * s * s, k1 = 3 * s * s * t, k2 = 3 * s * t * t, k3 = t * t * t;
   return { e: a.e * k0 + b.e * k1 + c.e * k2 + d.e * k3, n: a.n * k0 + b.n * k1 + c.n * k2 + d.n * k3, u: a.u * k0 + b.u * k1 + c.u * k2 + d.u * k3 };
 };
+
+/**
+ * A big walker's rocket (the T-rex's) flies one smooth curve: out of the tube straight at GLIDE_START m/s, turning onto
+ * the target from the first metre, not sharply, over the top of an arc and down into it, gaining GLIDE_BOOST m/s² to
+ * GLIDE_TOP. Locked on, the curve is laid anew from where it is, along where it is going, as the target moves.
+ */
+type Glide = { p: [Vec, Vec, Vec, Vec]; lengths: number[]; s: number; goal: Vec };
+const GLIDE_START = 55;
+const GLIDE_TOP = 260;
+const GLIDE_BOOST = 260;
+const GLIDE_SAMPLES = 32;
+
+/**
+ * The curve (m, from the launch point) from `from` setting off along `heading` to `goal`, bowed out by `aside`.
+ * It keeps high till it is over the target, clear of the T-rex's own head (its pods
+ * sit on its shoulders, 55 m up, under it), then comes down steeply into it; at a wall it comes in flatter, at the face.
+ */
+export function glideCurve(from: Vec, heading: Vec, goal: Vec, aside: Vec, wall = false): Glide {
+  const d = { e: goal.e - from.e, n: goal.n - from.n, u: goal.u - from.u };
+  const reach = Math.hypot(d.e, d.n, d.u) || 1, flat = Math.hypot(d.e, d.n) || 1;
+  // along the tube (tipped a little up) half the way, so it leaves straight and bends gently onto the target
+  const tip = 0.3, k = Math.hypot(heading.e, heading.n, heading.u + tip) || 1;
+  const out = THREE.MathUtils.clamp(reach * 0.5, 45, 90);
+  const along = { e: heading.e / k * out, n: heading.n / k * out, u: (heading.u + tip) / k * out };
+  // and into it off the top of the arc, from above and this side of it
+  const back = THREE.MathUtils.clamp(flat * (wall ? 0.3 : 0.1), 3, 50);
+  const over = wall ? 0 : THREE.MathUtils.clamp(reach * 0.3, 5, 60);
+  const top = wall ? 12 : 25;
+  const p: Glide['p'] = [
+    { ...from },
+    { e: from.e + along.e + aside.e, n: from.n + along.n + aside.n, u: from.u + along.u + aside.u },
+    { e: goal.e - d.e / flat * back + aside.e * 0.4, n: goal.n - d.n / flat * back + aside.n * 0.4, u: Math.max(goal.u + over, top) },
+    { ...goal },
+  ];
+  return { p, lengths: glideLengths(p), s: 0, goal: { ...goal } };
+}
+
+/** How far along its curve each of its samples is (m). */
+function glideLengths(p: Glide['p']) {
+  const lengths = [0];
+  let last = p[0];
+  for (let i = 1; i <= GLIDE_SAMPLES; i++) {
+    const q = bezier(p[0], p[1], p[2], p[3], i / GLIDE_SAMPLES);
+    lengths.push(lengths[i - 1] + Math.hypot(q.e - last.e, q.n - last.n, q.u - last.u));
+    last = q;
+  }
+  return lengths;
+}
+
+/** Where on its curve a gliding rocket is so many metres along it (the parameter, then the point). */
+export function glideAt(g: Glide, s: number): { t: number; at: Vec } {
+  const { lengths } = g;
+  let i = 1;
+  while (i < GLIDE_SAMPLES && lengths[i] < s) i++;
+  const span = lengths[i] - lengths[i - 1];
+  const t = (i - 1 + (span > 0 ? THREE.MathUtils.clamp((s - lengths[i - 1]) / span, 0, 1) : 1)) / GLIDE_SAMPLES;
+  return { t, at: bezier(g.p[0], g.p[1], g.p[2], g.p[3], t) };
+}
 
 /** A walker's rocket (the mech's, the dino's): its own stout model and a smaller motor flame. */
 function rocketMesh(paint: MechRocketPaint = 'ours') {
@@ -136,11 +204,11 @@ const PLUME_FRAGMENT = /* glsl */ `
     vec3 hot = vec3(2.6, 2.3, 1.7), yellow = vec3(1.5, 0.8, 0.2), orange = vec3(1.15, 0.36, 0.06), red = vec3(0.5, 0.08, 0.015);
     vec3 c = x < 0.18 ? mix(hot, yellow, x / 0.18) : x < 0.5 ? mix(yellow, orange, (x - 0.18) / 0.32) : mix(orange, red, (x - 0.5) / 0.5);
     // shock diamonds in the first third: bright knots along the jet
-    float diamonds = pow(max(0.0, cos(x * 52.0)), 6.0) * smoothstep(0.38, 0.05, x);
+    float diamonds = pow(max(0.0, cos(x * 52.0)), 6.0) * (1.0 - smoothstep(0.05, 0.38, x));
     // ripples running back down the flame, and a flicker of the whole
     float ripple = 0.78 + 0.22 * sin(x * 23.0 - uTime * 61.0 + uSeed * 7.0) * sin(x * 9.0 - uTime * 37.0 + uSeed * 3.0);
     float flicker = 0.88 + 0.12 * sin(uTime * 83.0 + uSeed * 11.0);
-    float body = pow(vFacing, uCore > 0.5 ? 0.9 : 1.7) * smoothstep(1.0, 0.55, x) * smoothstep(0.0, 0.04, x);
+    float body = pow(vFacing, uCore > 0.5 ? 0.9 : 1.7) * (1.0 - smoothstep(0.55, 1.0, x)) * smoothstep(0.0, 0.04, x);
     float a = body * (ripple + diamonds * 1.8) * flicker * (uCore > 0.5 ? 0.9 : 0.42);
     gl_FragColor = linearToOutputTexel(vec4((uCore > 0.5 ? mix(hot, c, 0.35) : c) * a, 1.0));
   }
@@ -205,10 +273,15 @@ export function fireballMesh() {
   return group;
 }
 
+/** A round fireball, one unit of scale: a ball of fire churning as it flies, with no tail of flame behind it. */
+export function roundFireballMesh() {
+  return fireBall(FIREBALL_RADIUS, Math.random() * 10);
+}
+
 /** One of each shape rockets draw (body, exhaust, fireball), only for compiling their shaders ahead. */
 export function rocketWarmMeshes() {
   const group = new THREE.Group();
-  group.add(rocketMesh(), aircraftRocket(), fireballMesh());
+  group.add(rocketMesh(), aircraftRocket(), fireballMesh(), roundFireballMesh());
   return group;
 }
 
@@ -217,9 +290,11 @@ export class Rockets {
   private flying: Rocket[] = [];
   /** frames flown, to share the smoke out (each rocket puffs every other frame) */
   private frame = 0;
-  private pool: THREE.Group[] = [];
+  /** walkers' rockets put by, by paint */
+  private pools = new Map<MechRocketPaint, THREE.Group[]>();
   private aircraftPool: THREE.Group[] = [];
   private firePool: THREE.Group[] = [];
+  private roundPool: THREE.Group[] = [];
   private scene: THREE.Scene;
 
   /** whose walkers' rockets these are: ours or the enemy's paint */
@@ -232,15 +307,25 @@ export class Rockets {
 
   get count() { return this.flying.length; }
 
+  private poolOf(paint: MechRocketPaint) {
+    let pool = this.pools.get(paint);
+    if (!pool) this.pools.set(paint, pool = []);
+    return pool;
+  }
+
   /**
    * Fire one from `from` (alt in metres) at `target`, out of a tube looking along `dir`;
    * `fan` (−1…1) sets it off to one side so a salvo spreads in the air and meets at the target.
    */
   launch(from: Position, altitude: number, dir: Enu, target: { position: Position; altitude: number; wall?: boolean }, now: number, warhead: ShouldersPart, fan = 0, fromAircraft = false, bank = 0,
     homing?: () => { position: Position; altitude: number } | null) {
-    const mesh = fromAircraft ? this.aircraftPool.pop() ?? aircraftRocket() : this.pool.pop() ?? rocketMesh(this.paint);
+    // (a walker's in the paint its tubes have: the T-rex's black)
+    const paint = warhead.rocketPaint ?? this.paint;
+    const mesh = fromAircraft ? this.aircraftPool.pop() ?? aircraftRocket() : this.poolOf(paint).pop() ?? rocketMesh(paint);
     if (!mesh.parent) this.scene.add(mesh);
     mesh.visible = true;
+    // a walker's rocket at its own size (the pool's are shared, so set every time)
+    if (!fromAircraft) mesh.scale.setScalar(warhead.rocketScale ?? 1);
     const exhaust = mesh.children[1];
     if (exhaust) exhaust.scale.z = 0.12;
     const to = eastNorth(from, target.position);
@@ -269,12 +354,33 @@ export class Rockets {
       speed: fromAircraft ? 185 : DIVE_START, topSpeed: fromAircraft ? 265 : TOP_SPEED,
       target: { position: [...target.position] as Position, altitude: target.altitude, wall: target.wall },
       born: now, position: [...from] as Position, altitude, mesh, warhead, exhaust, aircraft: fromAircraft, launchDirection: fromAircraft ? dir : undefined, launchBank: bank, homing,
+      paint: fromAircraft ? undefined : paint,
     });
+    // a big walker's: one curve from the tube, the salvo spread to either side of it and meeting at the target
+    if (!fromAircraft && (warhead.rocketScale ?? 1) > 1) {
+      const r = this.flying[this.flying.length - 1];
+      const spread = Math.cbrt(warhead.rocketScale ?? 1);
+      r.glide = glideCurve(zeroVec, dir, goal, { e: fn * aside * spread, n: -fe * aside * spread, u: 0 }, target.wall);
+      r.speed = GLIDE_START;
+      r.topSpeed = GLIDE_TOP;
+      r.launchDirection = dir;
+      r.climb = 0;
+    }
+  }
+
+  /** where a flown one's mesh is put by for the next */
+  private poolFor(r: Rocket) {
+    return r.round ? this.roundPool : r.fireball ? this.firePool : r.aircraft ? this.aircraftPool : this.poolOf(r.paint ?? this.paint);
+  }
+
+  /** A fireball's mesh: round (no tail) or streaming its flame back. */
+  private fireMesh(round: boolean) {
+    return round ? this.roundPool.pop() ?? roundFireballMesh() : this.firePool.pop() ?? fireballMesh();
   }
 
   launchFireball(from: Position, altitude: number, direction: Enu, now: number, warhead: ShouldersPart,
-    { scale = 1, range = 145, speed = 95 }: { scale?: number; range?: number; speed?: number } = {}) {
-    const mesh = this.firePool.pop() ?? fireballMesh();
+    { scale = 1, range = 145, speed = 95, round = false }: { scale?: number; range?: number; speed?: number; round?: boolean } = {}) {
+    const mesh = this.fireMesh(round);
     if (!mesh.parent) this.scene.add(mesh);
     mesh.visible = false;
     mesh.scale.setScalar(scale);
@@ -284,17 +390,17 @@ export class Rockets {
       fireball: true, origin: from, originAlt: altitude, c1: zero, c2: zero, apex: zero, climb: 0,
       dive: direction, reach: range, along: 0, speed, topSpeed: speed,
       target: { position: end, altitude: altitude + direction.u * range }, warhead, born: now,
-      position: from, altitude, mesh, radius: FIREBALL_RADIUS * scale,
+      position: from, altitude, mesh, radius: FIREBALL_RADIUS * scale, round,
     });
   }
 
 /**
-   * A fireball spat up and over onto `goal`: steeply up out of the jaws, over the top of a high
-   * parabola and down onto the sight. It lands where the sight was unless it meets something first.
+   * A fireball spat onto `goal`: out of the jaws a little upward, over a low flat arc and down
+   * onto the sight. It lands where the sight was unless it meets something first.
    */
   lobFireball(from: Position, altitude: number, goal: { position: Position; altitude: number }, now: number, warhead: ShouldersPart,
-    { scale = 1 }: { scale?: number } = {}) {
-    const mesh = this.firePool.pop() ?? fireballMesh();
+    { scale = 1, round = false }: { scale?: number; round?: boolean } = {}) {
+    const mesh = this.fireMesh(round);
     if (!mesh.parent) this.scene.add(mesh);
     mesh.visible = false;
     mesh.scale.setScalar(scale);
@@ -311,7 +417,7 @@ export class Rockets {
       fireball: true, origin: from, originAlt: altitude, c1: zero, c2: zero, apex: zero, climb: 0,
       dive: { e: v.e / speed, n: v.n / speed, u: v.u / speed }, reach: Infinity, along: 0, speed, topSpeed: speed,
       target: { position: goal.position, altitude: goal.altitude }, warhead, born: now,
-      position: from, altitude, mesh, radius: FIREBALL_RADIUS * scale, lob: { v, g },
+      position: from, altitude, mesh, radius: FIREBALL_RADIUS * scale, lob: { v, g }, round,
     });
   }
 
@@ -331,7 +437,26 @@ export class Rockets {
       // up the arc fast, easing into its top; then down the straight dive, faster and faster
       let at: Vec;
       let arrived = false;
-      if (r.lob) {
+      if (r.glide) {
+        const g = r.glide;
+        if (r.homing) {
+          // locked on: the far end of its curve goes where the target has gone (a little each frame, so it bends, not jumps)
+          const goal = r.homing();
+          if (goal) r.target = { position: [...goal.position] as Position, altitude: goal.altitude };
+          const o = eastNorth(r.origin, r.target.position);
+          const shift: Vec = { e: o.east - g.goal.e, n: o.north - g.goal.n, u: r.target.altitude - r.originAlt - g.goal.u };
+          if (Math.hypot(shift.e, shift.n, shift.u) > 0.05) {
+            for (const p of [g.p[2], g.p[3], g.goal]) { p.e += shift.e; p.n += shift.n; p.u += shift.u; }
+            g.lengths = glideLengths(g.p);
+          }
+        }
+        const glide = g;
+        r.speed = Math.min(r.topSpeed, r.speed + GLIDE_BOOST * dt);
+        glide.s += r.speed * dt;
+        const length = glide.lengths[GLIDE_SAMPLES];
+        arrived = glide.s >= length;
+        at = arrived ? { ...glide.p[3] } : glideAt(glide, glide.s).at;
+      } else if (r.lob) {
         const { v, g } = r.lob;
         at = { e: v.e * age, n: v.n * age, u: v.u * age - g * age * age / 2 };
       } else if (age < r.climb) {
@@ -421,7 +546,7 @@ export class Rockets {
         const ground = world.ground(r.target.position, r.target.altitude);
         if (r.fireball) {
           r.mesh.visible = false;
-          this.firePool.push(r.mesh);
+          this.poolFor(r).push(r.mesh);
           this.flying.splice(i, 1);
           continue;
         }
@@ -431,7 +556,7 @@ export class Rockets {
       if (burst) {
         world.explode(burst.at, burst.altitude, burst.on, r.warhead, { position: from, altitude: fromAlt }, burst.normal);
         r.mesh.visible = false;
-        (r.fireball ? this.firePool : r.aircraft ? this.aircraftPool : this.pool).push(r.mesh);
+        this.poolFor(r).push(r.mesh);
         this.flying.splice(i, 1);
         continue;
       }
@@ -439,7 +564,8 @@ export class Rockets {
       r.altitude = nextAlt;
       // the trail: from the tail, every frame
       const o = eastNorth(here, r.position);
-      const tailBack = r.exhaust ? -(r.aircraft ? FIGHTER_ROCKET_TAIL : MECH_ROCKET_TAIL) : 0.5;
+      const size = r.aircraft ? 1 : r.warhead.rocketScale ?? 1;
+      const tailBack = r.exhaust ? -(r.aircraft ? FIGHTER_ROCKET_TAIL : MECH_ROCKET_TAIL * size) : 0.5;
       const tail: Enu = { e: o.east - dir.e * tailBack, n: o.north - dir.n * tailBack, u: r.altitude - carAlt - dir.u * tailBack };
       if (r.exhaust) {
         // lights in a sixth of a second, then flickers about its full length
@@ -455,11 +581,17 @@ export class Rockets {
           e: prior.east - dir.e * tailBack, n: prior.north - dir.n * tailBack, u: fromAlt - carAlt - dir.u * tailBack,
         };
         // the flame is the exhaust mesh; behind it only smoke
-        r.smokeOffset = fx.jetRocketSmoke(here, previousTail, tail, now, age, r.smokeOffset ?? 0, r.aircraft ? 1 : 0.6);
+        r.smokeOffset = fx.jetRocketSmoke(here, previousTail, tail, now, age, r.smokeOffset ?? 0, r.aircraft ? 1 : 0.6 * Math.sqrt(size));
       } else fx.rocketTrail(here, tail, dir, now, !r.fireball && (this.frame + i) % 2 === 0);
       // its model in the layer's frame, nose along the flight
       r.mesh.visible = true;
       r.mesh.position.set(o.north * sin - o.east * cos, r.altitude - carAlt, o.north * cos + o.east * sin);
+      // a fireball lights what it flies past (a rocket's motor, a little)
+      const glow = r.fireball ? 1.4 * Math.sqrt(size) : r.exhaust ? 0.25 * Math.sqrt(size) : 0;
+      if (glow > 0) {
+        const p = r.mesh.position;
+        glowLights.add(p.x, p.y, p.z, JUDGMENT_DAY.fire.color, glow * fireFlicker(now, i * 0.37), JUDGMENT_DAY.fire.range * (r.fireball ? 1.1 : 0.6) * Math.sqrt(size));
+      }
       const local = new THREE.Vector3(dir.n * sin - dir.e * cos, dir.u, dir.n * cos + dir.e * sin);
       r.mesh.quaternion.setFromUnitVectors(forward, local.normalize());
       if (r.launchBank && age < r.climb) {
@@ -469,9 +601,9 @@ export class Rockets {
   }
 
   dispose() {
-    for (const r of this.flying) (r.fireball ? this.firePool : r.aircraft ? this.aircraftPool : this.pool).push(r.mesh);
+    for (const r of this.flying) this.poolFor(r).push(r.mesh);
     this.flying = [];
-    for (const mesh of [...this.pool, ...this.aircraftPool, ...this.firePool]) {
+    for (const mesh of [...[...this.pools.values()].flat(), ...this.aircraftPool, ...this.firePool, ...this.roundPool]) {
       this.scene.remove(mesh);
       mesh.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
@@ -479,8 +611,9 @@ export class Rockets {
         (child.material as THREE.Material).dispose();
       });
     }
-    this.pool = [];
+    this.pools.clear();
     this.aircraftPool = [];
     this.firePool = [];
+    this.roundPool = [];
   }
 }

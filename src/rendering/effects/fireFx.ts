@@ -241,7 +241,7 @@ const BALL_VOLUME = /* glsl */ `
     float thick = smoothstep(0.0, 0.25, body);
     float heat = 0.25 + 1.35 * smoothstep(0.0, 0.85, body) - 0.2 * back / max(uTail, 0.001) + (n - 0.5) * 0.7;
     // dark rags of soot through its outer billows
-    float soot = smoothstep(0.47, 0.32, n) * (1.0 - smoothstep(0.25, 0.75, body)) * 0.8;
+    float soot = (1.0 - smoothstep(0.32, 0.47, n)) * (1.0 - smoothstep(0.25, 0.75, body)) * 0.8;
     return vec4(mix(fireLight(heat), SOOT, soot), thick * 5.5);
   }
   #define VOLUME ballVolume
@@ -296,13 +296,13 @@ const BURST_VOLUME = /* glsl */ `
     float billow = 1.0 - abs(n * 2.0 - 1.0);
     float body = 1.0 - d + ((billow - 0.55) * (0.55 + 0.4 * age) + (n - 0.5) * 0.5) * (1.0 - 0.55 * bubble);
     // a burst burns out from the middle as it spreads
-    body -= smoothstep(0.35, 1.0, age) * smoothstep(0.55, 0.0, d) * 0.5 * uSmoke;
+    body -= smoothstep(0.35, 1.0, age) * (1.0 - smoothstep(0.0, 0.55, d)) * 0.5 * uSmoke;
     float thick = smoothstep(0.0, 0.4, body) * (1.0 - smoothstep(mix(0.62, 0.49, bubble), mix(1.0, 0.79, bubble), age));
     // how hot it burns through its life: a burst cools from the start; the bubble flashes white as it swells
     // (a fast swell), then burns on as fire
     float glow = mix(1.25 - 1.1 * pow(age, 0.7), 1.3 + 0.5 * smoothstep(0.0, 0.05, age) - 0.75 * smoothstep(0.12, 0.45, age) - 0.8 * smoothstep(0.45, 0.95, age), bubble);
     float heat = glow * (0.35 + 0.95 * smoothstep(0.0, 0.9, body)) + (n - 0.5) * mix(0.8, 0.45, bubble);
-    float soot = smoothstep(0.46, 0.3, n) * (1.0 - smoothstep(0.2, 0.7, body)) * 0.75 * (1.0 - bubble * (1.0 - smoothstep(0.2, 0.6, age)));
+    float soot = (1.0 - smoothstep(0.3, 0.46, n)) * (1.0 - smoothstep(0.2, 0.7, body)) * 0.75 * (1.0 - bubble * (1.0 - smoothstep(0.2, 0.6, age)));
     vec3 fire = mix(fireLight(heat), SOOT, soot);
     // what has cooled is smoke, lit from the fire below it
     float smoke = uSmoke * (1.0 - smoothstep(0.22, 0.5, heat));
@@ -373,7 +373,7 @@ const PILLAR_VOLUME = /* glsl */ `
       if (cap > body) {
         body = cap; n = m; head = 1.0;
         // hottest where the column pours into it, cooler and darker round its rolling outside
-        heat = 0.28 + 0.9 * smoothstep(0.0, 1.0, cap) + 0.25 * smoothstep(uRing, 0.0, r) - 0.25 * smoothstep(0.0, uTube, tube.y);
+        heat = 0.28 + 0.9 * smoothstep(0.0, 1.0, cap) + 0.25 * (1.0 - smoothstep(0.0, uRing, r)) - 0.25 * smoothstep(0.0, uTube, tube.y);
       }
       }
     }
@@ -402,7 +402,7 @@ const PILLAR_VOLUME = /* glsl */ `
     // the head: patch by patch to smoke
     float smoke = head * smoothstep(0.08, 0.55, uSink + (n - 0.5) * 0.45);
     heat *= 1.0 - smoke;
-    float soot = smoothstep(0.46, 0.3, n) * (1.0 - smoothstep(0.15, 0.6, body)) * 0.7;
+    float soot = (1.0 - smoothstep(0.3, 0.46, n)) * (1.0 - smoothstep(0.15, 0.6, body)) * 0.7;
     // smoke: its billows paler where they bulge out, darker in the clefts; warm where fire still glows in it
     vec3 smokeColor = vec3(0.05, 0.047, 0.044) * (0.6 + 1.5 * n) + fireLight(0.55) * 0.06 * (1.0 - smoke);
     vec3 color = mix(mix(fireLight(heat), SOOT, soot), smokeColor, smoke);

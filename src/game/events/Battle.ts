@@ -3,6 +3,7 @@ import { SAUCER_ID } from '../Saucer.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 import { BEAST_BODY_PAINT, BEAST_PAINT, DINO_GROWTH, DINO_ID, DRAGON_ID, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
 import { eastNorth, metersBetween, offsetMeters } from '../meters.ts';
+import { FIELD_DIAMETER_M, FIELD_EDGE_M } from './combatField.ts';
 import type { Position } from '../VehicleController.ts';
 
 export const BATTLE_PAY_MIN = 25_000;
@@ -25,6 +26,11 @@ export function battleRandom(seed: number) {
   };
 }
 
+/** Missions that already field a plane get two more, so the air side is part of the fight. */
+function morePlanes(ids: string[]) {
+  return ids.includes(FIGHTER_ID) ? [...ids, FIGHTER_ID, FIGHTER_ID] : ids;
+}
+
 function fillSide(pool: readonly string[], count: number, random: () => number) {
   const shift = Math.floor(random() * pool.length);
   const spun = [...pool.slice(shift), ...pool.slice(0, shift)];
@@ -38,8 +44,8 @@ function fillSide(pool: readonly string[], count: number, random: () => number) 
  * The enemy (red) is the beasts, or, for a player who is a beast (`beast`), the machines. */
 export function rollBattleSides(random: () => number, allies: boolean, beast = false) {
   const enemy = 4 + Math.floor(random() * 2);
-  const red = fillSide(beast ? MILITARY : BEASTS, enemy, random);
-  const blue = allies ? fillSide(beast ? BEASTS : MILITARY, enemy + 2, random) : [];
+  const red = morePlanes(fillSide(beast ? MILITARY : BEASTS, enemy, random));
+  const blue = allies ? morePlanes(fillSide(beast ? BEASTS : MILITARY, enemy + 2, random)) : [];
   const power = (ids: string[]) => ids.reduce((sum, id) => sum + (UNIT_POWER[id] ?? 1), 0);
   const pressure = Math.max(0, Math.min(1, (power(red) - power(blue) + 8) / 18));
   const prize = Math.round((BATTLE_PAY_MIN + pressure * (BATTLE_PAY_MAX - BATTLE_PAY_MIN)) / 1000) * 1000;
@@ -109,8 +115,8 @@ function patchSlot(index: number, count: number, span: number) {
 
 /** The gap between the front ranks where the two sides stop and trade fire (m). */
 const BATTLE_STANDOFF_M = 150;
-/** A lone beast group stops this far from the player (m): it comes for you, still not on top of you. */
-const LONE_HOLD_M = 150;
+/** A lone group stops this far from the player (m): the near edge of the field, not on top of you. */
+const LONE_HOLD_M = 300;
 /** In the fight a ground unit closes only to this range of its enemy (m)… */
 const ENGAGE_M = 130;
 /** …and fires from up to this far (m). */
@@ -134,15 +140,14 @@ export class Battle {
     this.support = planned ? planned.allies : random() < 0.55;
     const sides = planned ?? rollBattleSides(random, this.support);
     this.prize = sides.prize;
-    // One fight well ahead of the marker, to be watched from afar: allies 380–540 m off, the beasts
-    // 350–500 m beyond them. Nobody fights yet: the two sides march in and meet out there.
-    this.span = 160 + random() * 140;
-    const gap = 350 + random() * 150;
-    const near = 380 + random() * 160;
-    this.axis = heading + (random() - 0.5) * 0.35;
-    const allyDist = near + this.span / 2;
+    // Both sides stand in one disk about a kilometre across, ahead of whoever joined.
+    // The near edge of that disk is FIELD_EDGE_M out, so the player is outside the crossfire.
+    this.span = sides.blue.length ? 360 : 720;
+    this.axis = heading + (random() - 0.5) * 0.2;
+    const allyDist = FIELD_EDGE_M + this.span / 2;
+    const enemyDist = sides.blue.length ? FIELD_EDGE_M + FIELD_DIAMETER_M - this.span / 2 : allyDist;
     this.blueAnchor = sides.blue.length ? along(origin.position, this.axis, allyDist) : null;
-    this.redAnchor = along(origin.position, this.axis, sides.blue.length ? near + this.span + gap + this.span / 2 : allyDist);
+    this.redAnchor = along(origin.position, this.axis, enemyDist);
     const lineups = { red: sides.red, blue: sides.blue } as const;
     for (const team of ['red', 'blue'] as const) {
       const types = lineups[team];

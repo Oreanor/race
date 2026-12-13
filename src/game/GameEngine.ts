@@ -1,5 +1,5 @@
 import { roadStart } from './roadStart.ts';
-import { cameraTransition, wrapDegrees, type CameraView } from './cameraTransition.ts';
+import { cameraTransition, chaseEyeLift, wrapDegrees, type CameraView } from './cameraTransition.ts';
 import { CarAirRoll } from './CarAirRoll.ts';
 import { PreparedTransfer } from './PreparedTransfer.ts';
 import { VehiclePose } from './VehiclePose.ts';
@@ -24,7 +24,8 @@ import { suspendBusTour } from './missions/busTour.ts';
 import type { ChatLine, NetNotice } from '@/net/NetClient';
 
 import { NetPlayers, type OnlinePlayer } from './net/NetPlayers.ts';
-import { CITY_RAIDER_REWARD, SharedTraffic } from './net/SharedTraffic.ts';
+import { CITY_RAIDER_REWARD, roadTraffic, SharedTraffic } from './net/SharedTraffic.ts';
+import { holdStartup } from '@/rendering/startupAssets';
 import { HealthMeters } from './hud/HealthMeters.ts';
 import { TestTargets } from './TestTargets.ts';
 import type { TrafficCar } from '@/net/protocol';
@@ -71,7 +72,7 @@ import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
 import { DragonFlight } from './mech/DragonFlight.ts';
 import { WormDrive } from './mech/Worm.ts';
-import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, WORM_SCALE, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
@@ -84,6 +85,8 @@ const UFO_THROWN_HITS = 9, UFO_THROWN_DAMAGE = 380;
 const WEB_HOLD_MS = 2600, WEB_CRAWL = 6;
 /** how long a dragon's roar shakes the ground */
 const ROAR_QUAKE_MS = 2200;
+/** a roaring T-rex's stamp right by us jolts the view this hard (as the dragon's forepaws coming down: see dragonTouchdownKick) */
+const STAMP_KICK = 0.6;
 /** how long each shock lasts when the forepaws come down after a roar */
 const DRAGON_TOUCHDOWN_SHAKE_MS = 520;
 
@@ -95,7 +98,7 @@ function dragonTouchdownKick(at: number, strength: number, now: number) {
 }
 
 /** how far off a shot of ours is heard by those listening for us (m); the kinds not here make no noise to speak of */
-const SHOT_REACH: Partial<Record<VehicleShotKind, number>> = { gun: 180, cannon: 260, heavyCannon: 320, bolt: 160, laser: 120, laserEyes: 160,
+const SHOT_REACH: Partial<Record<VehicleShotKind, number>> = { gun: 180, cannon: 260, heavyCannon: 320, bolt: 160, laser: 120, tankLaser: 160, laserEyes: 160,
   launch: 200, jetLaunch: 300, fireball: 220, mine: 60, bite: 60, tail: 80, roar: 400, dragonRoar: 600, dragonSpiralRoar: 600, dragonRearRoar: 600, dragonTailRoar: 400, wormRoar: 300 };
 /** How long the dragon roars as it strikes with its tail (s). */
 const DRAGON_TAIL_ROAR_S = 0.9;
@@ -166,6 +169,8 @@ export class GameEngine {
   private timeMachineFlight = false;
   private saucerPreviousAltitude = 0;
   private saucerCameraGround: number | null = null;
+  /** metres the chase eye was raised so a slope behind the vehicle cannot swallow it */
+  private cameraEyeLift = 0;
   private fighterStreamAt = 0;
   private fighterView = 0;
   private fighterSteadyView = 0;
@@ -214,6 +219,8 @@ export class GameEngine {
   approachFrom: CameraView | null = null;
   onApproach: (active: boolean) => void = () => {};
   onBoot: (ready: boolean) => void = () => {};
+  /** 0…1 while the loading screen is up, so its bar can show the stage. */
+  onLoadProgress: (progress: number) => void = () => {};
   message = '';
   cleanups: (() => void)[] = [];
 
@@ -414,6 +421,15 @@ export class GameEngine {
   }
 
   private carry: PlayerCarry | null = null;
+
+  /** Traffic uses stand-ins until close. Avoid pinning the full fleet and
+   * procedural models for the whole session just to warm the first drive. */
+  preloadStartupModels() {
+    const layer = this.combatLayer;
+    if (!layer) return;
+    const near = carsConfig.filter(car => car.id === this.car.id || this.garage.has(car.id));
+    holdStartup(layer.warmCars(near, roadTraffic));
+  }
   get money() { return this.playerMoney; }
   /** where the run (re)started: saved coins without a place come back once we leave it */
   collectedFrom: Position | null = null;
@@ -474,7 +490,6 @@ export class GameEngine {
           worm: { under: this.worm.under, seq: this.worm.seq, peek: this.worm.peek, peekSeq: this.worm.peekSeq } };
         if (this.isMech()) return { airborne: this.ground.airborne, crouch: 0, boost: this.vehicle.boost,
           jetUp: this.vehicle.jetUp, strafe: this.vehicle.strafe, shield: this.shieldOn || undefined };
-        if (this.car.id === BATTLE_TANK_ID && this.shieldOn) return { airborne: false, crouch: 0, shield: true };
         if (this.timeMachineFlight) return { airborne: true, crouch: 0, boost: this.timeMachineThrust() };
       },
       driving: () => this.driving,
@@ -629,6 +644,7 @@ export class GameEngine {
         if (hit) this.emergency.recordPlayerHit(performance.now());
         return hit;
       };
+      this.combatLayer.onPlayerShot = propertyHit => this.emergency.recordPlayerShot(performance.now(), propertyHit);
       this.combatLayer.onTargetHit = (id, damage) => {
         this.emergency.recordPlayerHit(performance.now());
         this.board.raiderAttacked(id);
@@ -669,10 +685,11 @@ export class GameEngine {
       this.combatLayer.onEnemyRocketHit = (damage) => {
         if (this.mode === 'arena' && !this.paused) this.combat.projectileHit(damage);
       };
-      this.combatLayer.onStomp = (strength) => {
+      this.combatLayer.onStomp = (strength, kick) => {
         this.audio.stomp(strength);
-        // every step of thirty tonnes nudges the camera a little
-        this.shake = Math.max(this.shake, 0.1 * strength);
+        // every step of thirty tonnes nudges the camera a little; a T-rex's stamp (its own or one near) jolts it, once, no rattle
+        if (!kick) this.shake = Math.max(this.shake, 0.1 * strength);
+        if (kick) this.stampImpact = { at: performance.now(), strength: STAMP_KICK * kick };
       };
       this.combatLayer.onDragonTouchdown = (at) => {
         const distance = at ? metersBetween(this.vehicle.position, at) : 0;
@@ -796,10 +813,27 @@ export class GameEngine {
     };
     listen(window, 'blur', clear);
     listen(document, 'visibilitychange', clear);
+    this.bindPointerControls(el, listen);
+    this.frame = requestAnimationFrame(this.tick);
+  }
+
+  private bindPointerControls(el: HTMLElement, listen: (target: EventTarget, event: string, fn: EventListener, options?: AddEventListenerOptions) => void) {
     listen(el, 'contextmenu', (e) => e.preventDefault());
 
     // HUD overlays are siblings of the map, so listen on their shared shell.
     const gameShell = el.closest('.game-shell') ?? el;
+    const canOrbit = () => this.driving && !this.paused && !this.approachFrom && !this.mapInspecting();
+    // A mouse sends pointerdown only for the first button. Also listen for a
+    // wheel press during another action, and suppress browser autoscroll.
+    listen(el, 'mousedown', ((e: MouseEvent) => {
+      if (e.button !== 1 || !canOrbit()) return;
+      e.preventDefault();
+      this.dragging = true;
+      this.mouseSkyEdge = 0;
+    }) as EventListener);
+    listen(el, 'auxclick', ((e: MouseEvent) => {
+      if (e.button === 1 && canOrbit()) e.preventDefault();
+    }) as EventListener);
     const canUseSecondary = (target: EventTarget | null) =>
       this.driving && !this.paused && !this.approachFrom && !this.mapInspecting() && (this.isWalker() || this.isFighter() || this.isSpider() || this.isSaucer() || this.isTank() || this.isWorm())
       && !(target instanceof Element && target.closest('input, textarea, select, [contenteditable], [role="dialog"]'));
@@ -814,9 +848,15 @@ export class GameEngine {
       const y = e.clientY - bounds.top;
       this.aimScreen = [x, y];
       this.updateAim(this.car.id === SPIDER_ID ? SPIDER_WEB_RANGE + 100 : this.isSaucer() ? 1500 : undefined);
+      if (this.car.id === BATTLE_TANK_ID) {
+        // the battle tank: its roof gun fires while RMB is held, a click at least a short burst
+        this.roofGunPress();
+        this.aimHud(x, y, true, this.aimingFire);
+        return;
+      }
       if (this.hasShield()) {
-        // the mech and the battle tank: held, the shield; a click fires on release (shieldTap),
-        // so holding for the shield no longer lets a rocket or a burst go first
+        // the mech: held, the shield; a click fires a rocket on release (shieldTap),
+        // so holding for the shield no longer lets a rocket go first
         this.shieldPressAt = performance.now();
         this.shieldRaisedThisPress = false;
         this.aimHud(x, y, true, this.aimingFire);
@@ -892,9 +932,23 @@ export class GameEngine {
       this.lastRocketClick = queued && (!double || this.isFighter()) ? now : 0;
       this.aimHud(x, y, true, this.aimingFire);
     }) as EventListener, { capture: true });
+    const releasePrimary = () => {
+      if (this.isFighter() && this.aimingFire) this.stopGun();
+      if (this.lookPointer == null) return;
+      const tap = this.isDino() && this.aimingFire && !this.lookDragging;
+      this.endLookPointer(false);
+      if (tap) this.combatLayer?.dinoPrimaryUp();
+    };
     listen(window, 'mouseup', ((e: MouseEvent) => {
+      if (e.button === 1) this.dragging = false;
+      // Releasing LMB while another mouse button stays down sends no pointerup.
+      if (e.button === 0 && (e.buttons & 6)) releasePrimary();
       if (e.button === 2) this.combatLayer?.dinoSecondaryUp();
-      if (e.button === 2) this.combatLayer?.setRoofGun(false);
+      if (e.button === 2) {
+        this.roofHeld = false;
+        // a click's burst runs its length out
+        if (this.roofBurst == null) this.combatLayer?.setRoofGun(false);
+      }
       if (e.button === 2 && this.shieldPressAt != null) {
         this.shieldPressAt = null;
         if (!this.shieldRaisedThisPress && this.driving && this.hasShield()) this.shieldTap();
@@ -908,18 +962,15 @@ export class GameEngine {
         const side = this.aimSide();
         if (this.driving && this.isDragon() && !this.dragonFlight.airborne && this.combatLayer?.dragonTail(side)) this.dragonTurn = -side * Math.PI / 2;
       }
-      if (e.button === 0 && (e.buttons & 2) && this.isDino() && this.lookPointer != null) {
-        const tap = this.aimingFire && !this.lookDragging;
-        this.endLookPointer(false);
-        if (tap) this.combatLayer?.dinoPrimaryUp();
-      }
     }) as EventListener, { capture: true });
 
     listen(el, 'pointerdown', ((e: PointerEvent) => {
-      if (this.paused) return;
-      if (!this.driving || this.approachFrom) return;
       // M-map: leave the pointer to ThreeMap pan/zoom — no reticle, no orbit.
-      if (this.mapInspecting()) return;
+      if (!canOrbit()) return;
+      if (e.button === 1 && e.pointerType === 'mouse') {
+        el.setPointerCapture(e.pointerId);
+        return;
+      }
       if (this.isFighter()) {
         if (e.button === 0 && !this.fighterInvulnerable) {
           const bounds = el.getBoundingClientRect();
@@ -932,7 +983,7 @@ export class GameEngine {
         return;
       }
       if (e.button === 2) {
-        // Batmobile: right click throws the Howler cable (LMB stays guns). Others: orbit.
+        // Batmobile: right click throws the Howler cable (LMB stays guns).
         if (this.car.id === BATMOBILE_ID) {
           const bounds = el.getBoundingClientRect();
           const x = e.clientX - bounds.left;
@@ -943,9 +994,6 @@ export class GameEngine {
           this.aimHud(x, y, true, false);
           return;
         }
-        if (this.isWalker() || this.isSpider() || this.isSaucer() || this.isTank() || this.isWorm()) return;
-        this.dragging = true;
-        el.setPointerCapture(e.pointerId);
         return;
       }
       if (e.button !== 0) return;
@@ -963,7 +1011,7 @@ export class GameEngine {
         return;
       }
       this.lookPointer = e.pointerId;
-      // a mouse keeps firing wherever it moves (the right button looks around);
+      // a mouse keeps firing wherever it moves (the wheel button looks around);
       // a finger that slides turns to looking around instead
       this.lookOrigin = e.pointerType === 'mouse' ? null : { x, y };
       this.lookDragging = false;
@@ -978,16 +1026,20 @@ export class GameEngine {
       el.setPointerCapture(e.pointerId);
     }) as EventListener);
     listen(el, 'pointerup', ((e: PointerEvent) => {
-      if (this.isFighter() && e.button === 0) this.stopGun();
-      if (e.button === 2) this.dragging = false;
-      if (e.pointerId === this.lookPointer) {
-        const dinoTap = this.isDino() && e.button === 0 && this.aimingFire && !this.lookDragging;
-        this.endLookPointer(false);
-        if (dinoTap) this.combatLayer?.dinoPrimaryUp();
-      }
+      if (e.button === 1) this.dragging = false;
+      if (e.button === 0 && (this.isFighter() || e.pointerId === this.lookPointer)) releasePrimary();
     }) as EventListener);
+    const orbitBy = (e: PointerEvent) => {
+      this.orbit += e.movementX * 0.22 * this.settings.sensitivity;
+      this.pitch = Math.max(cameraConfig.minPitch, Math.min(cameraConfig.maxPitch, this.pitch - e.movementY * 0.12 * this.settings.sensitivity));
+    };
     listen(window, 'pointermove', ((e: PointerEvent) => {
-      if (this.paused || !this.driving || this.approachFrom || this.mapInspecting()) return;
+      if (!canOrbit()) return;
+      if (this.dragging && e.pointerType === 'mouse') {
+        if (!(e.buttons & 4)) this.dragging = false;
+        else orbitBy(e);
+        return;
+      }
       const bounds = this.host.getBoundingClientRect();
       const x = e.clientX - bounds.left;
       const y = e.clientY - bounds.top;
@@ -1009,8 +1061,7 @@ export class GameEngine {
           this.stopGun();
         }
         if (this.lookDragging) {
-          this.orbit += e.movementX * 0.22 * this.settings.sensitivity;
-          this.pitch = Math.max(cameraConfig.minPitch, Math.min(cameraConfig.maxPitch, this.pitch - e.movementY * 0.12 * this.settings.sensitivity));
+          orbitBy(e);
         } else {
           // held still: aim and fire
           this.aimScreen = [x, y];
@@ -1027,10 +1078,6 @@ export class GameEngine {
         this.aimScreen = [x, y];
         this.updateAim();
         this.aimHud(x, y, true, false);
-      }
-      if (this.dragging) {
-        this.orbit += e.movementX * 0.22 * this.settings.sensitivity;
-        this.pitch = Math.max(cameraConfig.minPitch, Math.min(cameraConfig.maxPitch, this.pitch - e.movementY * 0.12 * this.settings.sensitivity));
       }
     }) as EventListener);
     listen(el, 'pointerleave', () => {
@@ -1051,7 +1098,6 @@ export class GameEngine {
       e.preventDefault();
       this.distance = Math.max(cameraConfig.minDistance, Math.min(cameraConfig.maxDistance, this.distance * Math.exp(e.deltaY * 0.001)));
     }) as EventListener, { passive: false });
-    this.frame = requestAnimationFrame(this.tick);
   }
 
   /** Status line; `toast` marks event news worth a pop-up while driving. */
@@ -1225,6 +1271,8 @@ export class GameEngine {
   /** the forepaws coming down after a roar, then a second shock attenuated by 70% */
   private dragonImpact = { at: -Infinity, strength: 0 };
   private dragonEcho = { at: -Infinity, strength: 0 };
+  /** the last stamp of a roaring T-rex near us */
+  private stampImpact = { at: -Infinity, strength: 0 };
 
   roarQuake(distance: number) {
     const strength = Math.max(0, Math.min(1, 1.15 - distance / 2200));
@@ -1285,23 +1333,30 @@ export class GameEngine {
     return { level: this.nitro.level, active: this.nitro.active || this.shieldOn };
   }
 
-  /** the mech and the battle tank: RMB held raises a shield */
-  hasShield(id = this.car.id) { return this.isMech(id) || id === BATTLE_TANK_ID; }
+  /** the mech: RMB held raises a shield (the battle tank has none: its RMB is the roof gun) */
+  hasShield(id = this.car.id) { return this.isMech(id); }
   /** when RMB went down in a vehicle with a shield (null: not held) */
   private shieldPressAt: number | null = null;
   /** the shield went up during the RMB press now held: its release fires nothing */
   private shieldRaisedThisPress = false;
-  /** the battle tank's roof-gun burst from a click, stopping on this timer */
+  /** the battle tank's shortest roof-gun burst (a click), running out on this timer */
   private roofBurst: number | null = null;
+  /** RMB is held in the battle tank: its roof gun keeps firing past the burst */
+  private roofHeld = false;
 
-  /** RMB clicked (let go before the shield rose) in the mech or the battle tank: a rocket, or a roof-gun burst. */
+  /** RMB down in the battle tank: the roof gun fires, for a burst at least and while it is held. */
+  private roofGunPress() {
+    this.stopRoofBurst();
+    this.roofHeld = true;
+    this.combatLayer?.setRoofGun(true);
+    this.roofBurst = window.setTimeout(() => {
+      this.roofBurst = null;
+      if (!this.roofHeld) this.combatLayer?.setRoofGun(false);
+    }, ROOF_GUN_BURST_MS);
+  }
+
+  /** RMB clicked (let go before the shield rose) in the mech: a rocket. */
   private shieldTap() {
-    if (this.car.id === BATTLE_TANK_ID) {
-      this.stopRoofBurst();
-      this.combatLayer?.setRoofGun(true);
-      this.roofBurst = window.setTimeout(() => { this.roofBurst = null; this.combatLayer?.setRoofGun(false); }, ROOF_GUN_BURST_MS);
-      return;
-    }
     const now = performance.now();
     const double = this.lastRocketClick > 0 && now - this.lastRocketClick < ROCKET_DOUBLE_CLICK_MS;
     const queued = this.combatLayer?.fireRockets(double);
@@ -1323,8 +1378,6 @@ export class GameEngine {
     const wanted = can && this.shieldPressAt != null && performance.now() - this.shieldPressAt >= SHIELD_HOLD_MS;
     const on = this.nitro.shield(dt, wanted, SHIELD_BURN_S);
     if (on) this.shieldRaisedThisPress = true;
-    // the battle tank has no boost: its bar only refills
-    if (can && this.car.id === BATTLE_TANK_ID) this.nitro.tick(dt, false);
     if (on !== this.shieldOn) {
       this.shieldOn = on;
       this.combatLayer?.setShield(on);
@@ -1742,7 +1795,18 @@ export class GameEngine {
     this.spawn.onSpawnSet(null);
   }
 
+  /** A city fight is on: patrols already coming stand down, and its wreckage will not call them. */
+  beginCombatQuiet() {
+    this.emergency.beginCombatQuiet(performance.now());
+    const left = this.trafficBots.filter(bot => !bot.id.startsWith('police-response-'));
+    if (left.length !== this.trafficBots.length) this.trafficBots = left;
+  }
+
+  /** True while that fight is on: clipping a patrol car does not turn it into a chase. */
+  policeHoldFire() { return this.emergency.combatQuiet; }
+
   clearEventBots() {
+    this.emergency.endCombatQuiet(performance.now());
     this.board.clearAirCombat();
     this.race.clear();
     this.trafficBots = [];
@@ -2484,8 +2548,8 @@ export class GameEngine {
       this.approachFrom = null;
       this.onApproach(false);
       this.map.setStreamCalm(false);
-      this.map.beginStreamBurst();
-      this.feed.bootBurstUntil = performance.now() + 2000;
+      // The loader already warmed the look, the map and a short flight.
+      // A burst here used an unlimited upload budget and froze the first seconds of driving.
     }
   }
 
@@ -2637,12 +2701,12 @@ export class GameEngine {
     const bearing = this.bearing;
     if (id === SAUCER_ID) {
       const view = this.saucerViewAt(here, altitude, dt);
-      return this.tiltChaseView({ ...view, bearing }, this.pitch - cameraConfig.pitch, view.pitch);
+      return this.seatChaseEye(this.tiltChaseView({ ...view, bearing }, this.pitch - cameraConfig.pitch, view.pitch), dt);
     }
     const distance = id === FIGHTER_ID
       ? (38 + 22 * this.fighterView) * Math.sqrt(this.distance / cameraConfig.distance)
       : id === LIZARD_ID ? this.distance * 2.05 * LIZARD_SCALE : id === SPIDER_ID ? this.distance * 1.55
-        : id === DINO_ID ? this.distance * 1.3 * DINO_SCALE : id === WORM_ID ? this.distance * 1.7 * DINO_SCALE : id === DRAGON_ID ? this.distance * 4.6 * DINO_SCALE : trackedOf(id) ? this.distance * Math.max(1.35, trackedOf(id)!.scale) / 1.22 : this.distance;
+        : id === DINO_ID ? this.distance * 1.3 * DINO_SCALE : id === WORM_ID ? this.distance * 1.7 * DINO_SCALE * WORM_SCALE : id === DRAGON_ID ? this.distance * 4.6 * DINO_SCALE : trackedOf(id) ? this.distance * Math.max(1.35, trackedOf(id)!.scale) / 1.22 : this.distance;
     const distanceScale = id && (id === FIGHTER_ID || isWheeledCar(id)) ? cameraConfig.carAndFighterDistanceScale : 1;
     const zoom = zoomForDistance(distance, here[1], distanceScale);
     const ahead = lookAheadFor(zoom, here[1]);
@@ -2653,8 +2717,24 @@ export class GameEngine {
       const flightPitch = 77 + fighterCameraPitch(this.modelPitch) * 14 * (1 - this.fighterSteadyView);
       normalPitch += (flightPitch - normalPitch) * this.fighterView;
     }
-    return this.tiltChaseView({ center, zoom, pitch: normalPitch, bearing, elevation: altitude },
-      this.pitch - cameraConfig.pitch, Math.max(cameraConfig.skyPivotPitch, normalPitch));
+    return this.seatChaseEye(this.tiltChaseView({ center, zoom, pitch: normalPitch, bearing, elevation: altitude },
+      this.pitch - cameraConfig.pitch, Math.max(cameraConfig.skyPivotPitch, normalPitch)), dt);
+  }
+
+  /**
+   * The chase eye trails behind and only a little above the vehicle. Coming down
+   * a mountain, that puts it inside the slope just crossed: raise the view at
+   * once, and let it settle back once the ground behind falls away.
+   */
+  private seatChaseEye(view: CameraView, dt?: number): CameraView {
+    const height = this.map?.viewSize?.().height;
+    const groundAt = this.map?.groundAt;
+    if (!height || typeof groundAt !== 'function') return view;
+    const want = chaseEyeLift(view, height, (at) => groundAt.call(this.map, at, null));
+    if (dt == null || want > this.cameraEyeLift) this.cameraEyeLift = want;
+    else this.cameraEyeLift += (want - this.cameraEyeLift) * (1 - Math.exp(-dt * 2.8));
+    if (this.cameraEyeLift < 0.15) return view;
+    return { ...view, elevation: view.elevation + this.cameraEyeLift };
   }
 
   private tiltChaseView(view: CameraView, adjustment: number, pivotPitch: number): CameraView {
@@ -2818,6 +2898,8 @@ export class GameEngine {
       this.ground.noteDry(now);
       const gridded = this.race.countdown(now);
       this.trafficNetwork.beginFrame();
+      const simulationStart = this.map.perfMonitor ? performance.now() : 0;
+      let botMs = 0;
       while (this.accumulator >= 1 / 60) {
         this.renderVehicle.capture(this.vehicle);
         const previous: [number, number] = [...this.vehicle.position];
@@ -3001,6 +3083,7 @@ export class GameEngine {
           }
         }
         // impound car waits still on the pin until hooked; a crash wreck stays planted
+        const botsStart = this.map.perfMonitor ? performance.now() : 0;
         this.botDriver.step(now, (bot) => gridded || this.emergency.isParked(bot.id) || bot.id === this.hauler.haul?.id
           || (bot.id === TOW_CAR_ID && this.jobs.impoundActive && this.hauler.haul?.id !== TOW_CAR_ID)
           || isAmbulanceWreckId(bot.id));
@@ -3008,6 +3091,7 @@ export class GameEngine {
         for (const bot of this.trafficBots) {
           if (this.ground.trainBlock(bot.controller, this.map.groundAt(bot.position) ?? this.altitude, bot.car)) bot.position = [...bot.controller.position];
         }
+        if (this.map.perfMonitor) botMs += performance.now() - botsStart;
         if (giant && !dragonAir) {
           this.ground.plantWheels(1 / 60, now, this.vehicle);
           // the dragon's feet crush what they come down on in the layer (its rig knows where they land)
@@ -3029,6 +3113,10 @@ export class GameEngine {
         }
         this.accumulator -= 1 / 60;
       }
+      this.map.perfMonitor?.reportStages({
+        'Симуляция за кадр': performance.now() - simulationStart,
+        'Из неё боты и поезда': botMs,
+      });
       if (this.mode === 'roam' && !this.crime.heist) this.emergency.update(now);
       if (this.trafficBots.length) this.combatLayer?.updateTargets(this.combat.targetVehicles());
       this.combat.updateHunterGuns(now);
@@ -3099,15 +3187,18 @@ export class GameEngine {
         this.northUp = false;
         this.orbit += this.bearing - this.renderVehicle.heading * 180 / Math.PI;
       }
-      // the view turns with the car (A / D swing it round behind), the player's own turn of it on top
-      const targetBearing = flying ? this.renderVehicle.heading * 180 / Math.PI : this.northUp ? 0 : this.renderVehicle.heading * 180 / Math.PI + this.orbit;
+      // the view turns with the car (A / D swing it round behind), the player's own turn of it on top —
+      // in the air too (the arrows look round the jet as they do round anything); only north up is off there
+      const targetBearing = this.northUp && !flying ? 0 : this.renderVehicle.heading * 180 / Math.PI + this.orbit;
       const delta = wrapDegrees(targetBearing - this.bearing);
       this.bearing += delta * (1 - Math.exp(-dt * 5));
       const here = this.renderVehicle.position;
       const drawAltitude = this.flightDrawAltitude ?? this.altitude;
       this.fighterSteadyView += (Number(flying && this.fighter.steadyCamera) - this.fighterSteadyView) * (1 - Math.exp(-dt * 9));
       this.combatLayer?.setHoldFire(this.combat.dying || this.isFighter() && this.fighter.turningOver);
-      const chase = this.chaseViewAt(here, drawAltitude, dt);
+      // sinking: the camera stays at the surface, the body goes down out of its sight
+      const plunge = this.ground.plunge;
+      const chase = this.chaseViewAt(here, plunge ? Math.max(drawAltitude, plunge.waterAlt) : drawAltitude, dt);
       let { center, zoom: zoomNow, pitch: pitchNow, bearing: bearingNow } = chase;
       // map view from above: blend in, then free pan/zoom; blend out from where you were looking
       const step = dt / 1.2;
@@ -3169,7 +3260,8 @@ export class GameEngine {
       } else this.shake = 0;
       if (this.overview < 0.05) {
         const kick = dragonTouchdownKick(this.dragonImpact.at, this.dragonImpact.strength, now)
-          + dragonTouchdownKick(this.dragonEcho.at, this.dragonEcho.strength, now);
+          + dragonTouchdownKick(this.dragonEcho.at, this.dragonEcho.strength, now)
+          + dragonTouchdownKick(this.stampImpact.at, this.stampImpact.strength, now);
         if (kick !== 0) {
           pitchNow -= 3 * kick;
           zoomNow += 0.095 * kick;
@@ -3185,8 +3277,9 @@ export class GameEngine {
         bearingNow += q * 0.3 * Math.sin(now * 0.061);
         center = offsetPosition(center, Math.cos(angle) * sideways, -Math.sin(angle) * sideways);
       }
-      if (this.overview < 0.05 && (this.isDino() || this.isDragon())) {
-        const rumble = (this.isDragon() ? this.combatLayer?.dragonShake() : this.combatLayer?.dinoRoarShake()) ?? 0;
+      // (the T-rex's roar does not rumble the view: its stamps jolt it, each with its thud)
+      if (this.overview < 0.05 && this.isDragon()) {
+        const rumble = this.combatLayer?.dragonShake() ?? 0;
         if (rumble > 0) {
           const angle = bearingNow * Math.PI / 180;
           const sideways = rumble * 0.19 * Math.sin(now * 0.049);

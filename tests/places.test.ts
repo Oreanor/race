@@ -72,3 +72,23 @@ test('a neighbourhood and a long parish name do not both expand the heading', ()
   assert.equal(place.title, 'район Santa Clara, г. Коимбра');
   assert.ok(!place.title.includes('Castelo Viegas'));
 });
+
+test('a state named after the city found in it is not a second hit', () => {
+  const rows = [
+    { name: 'Нью-Йорк', addresstype: 'city', lat: '40.71', lon: '-74.01', address: { state: 'Нью-Йорк', country: 'США', country_code: 'us' } },
+    { name: 'Нью-Йорк', addresstype: 'state', lat: '43.16', lon: '-75.84', address: { country: 'США', country_code: 'us' } },
+  ];
+  const places = placesFromSearch(rows, 'ru');
+  assert.equal(places.length, 1);
+  assert.deepEqual(places[0].coords, [-74.01, 40.71]);
+  // the state first, as Nominatim gives Moscow: the city still wins
+  assert.deepEqual(placesFromSearch([...rows].reverse(), 'ru').map(p => p.coords), [[-74.01, 40.71]]);
+});
+
+test('towns sharing a name in different states both stay', () => {
+  const places = placesFromSearch([
+    { name: 'Portland', addresstype: 'city', lat: '45.52', lon: '-122.67', address: { state: 'Oregon', country_code: 'us' } },
+    { name: 'Portland', addresstype: 'city', lat: '43.66', lon: '-70.26', address: { state: 'Maine', country_code: 'us' } },
+  ]);
+  assert.equal(places.length, 2);
+});

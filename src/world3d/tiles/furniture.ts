@@ -31,7 +31,7 @@ export function emptyFurniture(): Furniture {
 
 export function streetFurniture(vt: VectorTile, span: number, metersScale: number): Furniture {
   const toMerc = 1 / metersScale;
-  const roads = roadSegments(vt, span, metersScale);
+  const roads = roadSegments(vt, span, metersScale, true);
   const out = emptyFurniture();
   const poi = vt.layers.poi;
   if (poi) {
@@ -60,9 +60,10 @@ export function streetFurniture(vt: VectorTile, span: number, metersScale: numbe
         out.monuments.push(spot); taken.push(spot);
       } else if (cls === 'bus' && sub === 'bus_stop') {
         // the shelter on the kerb, its open side to the road
-        if (!street || street.distance > 30 * toMerc || !free(x, z, 12)) continue;
+        if (!street || street.distance > 30 * toMerc) continue;
         const kerb = street.half + 2.1 * toMerc;
         const sx = street.px + street.nx * kerb, sz = street.pz + street.nz * kerb;
+        if (!free(sx, sz, 8)) continue;
         const spot = { x: sx, z: sz, yaw: Math.atan2(-street.nx, -street.nz), seed };
         out.shelters.push(spot); taken.push(spot);
       }

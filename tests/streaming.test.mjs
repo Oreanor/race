@@ -32,7 +32,7 @@ const { FLORA_MODELS } = await import('../src/world3d/tiles/flora.ts');
 const { mercatorX, mercatorY, lngFromMercator, latFromMercator, tileAt, tileCorner, tileSpan } = await import('../src/world3d/mercator.ts');
 const { ThreeMap } = await import('../src/world3d/map/ThreeMap.ts');
 const { FlightResolution } = await import('../src/world3d/perf/FlightResolution.ts');
-const { tilesAround, STARTUP_TILE_RADIUS } = await import('../src/world3d/tiles/tilePlan.ts');
+const { tilesAround, bootReach } = await import('../src/world3d/tiles/tilePlan.ts');
 const { offsetPosition, resolveVehicleCollision, VehicleController } = await import('../src/game/VehicleController.ts');
 const { DinoFootContacts } = await import('../src/game/mech/DinoFootContacts.ts');
 const { CityPatrol, cityDamage } = await import('../src/game/traffic/CityPatrol.ts');
@@ -78,14 +78,19 @@ const { placeIndicator } = await import('../src/game/hud/indicators.ts');
 const { createFireCallState, startFireCall, updateFireCall } = await import('../src/game/missions/fireCall.ts');
 const { PreparedTransfer } = await import('../src/game/PreparedTransfer.ts');
 const { missionAreas } = await import('../src/game/missionPopulation.ts');
-const { cameraTransition, wrapDegrees } = await import('../src/game/cameraTransition.ts');
+const { cameraTransition, chaseEyeLift, wrapDegrees } = await import('../src/game/cameraTransition.ts');
 const { raceCourse, RaceProgress } = await import('../src/game/RaceCourse.ts');
 const { Combat } = await import('../src/game/Combat.ts');
 const { MissionBotDriver } = await import('../src/game/traffic/MissionBots.ts');
 const { EmergencyResponse } = await import('../src/game/traffic/EmergencyResponse.ts');
 const { BEAST_BODY_PAINT, DRAGON_ID, WORM_ID, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, DINO_SCALE, MECH_FLAME_RANGE, MECH_ID, TANK_ID, BATTLE_TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
 const { MechRig } = await import('../src/rendering/mech/MechRig.ts');
-const { buildDinoMech, buildMech, replaceArms } = await import('../src/rendering/mech/mechModel.ts');
+const { DINO_COLORS, buildDinoMech, buildMech, replaceArms } = await import('../src/rendering/mech/mechModel.ts');
+// the walker is dressed in its model's parts: read them from disk before any walker is built
+const { loadSculptureParts } = await import('../src/rendering/mech/walkerParts.ts');
+for (const body of ['walker', 'tank']) {
+  await loadSculptureParts(body, async () => { const bytes = readFileSync(new URL(`../public/models/mech/${body}.glb`, import.meta.url)); return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); });
+}
 const { buildTank } = await import('../src/rendering/mech/tankModel.ts');
 const { TireTracks } = await import('../src/rendering/TireTracks.ts');
 const { loadCar } = await import('../src/rendering/vehicleLayer/carModel.ts');
@@ -100,6 +105,77 @@ function visibleBodyBounds(root) {
   });
   return box;
 }
+
+test('Judgment Day shares reflections, preserves geometry and restores the daytime finish', async () => {
+  const { nightPanorama } = await import('../src/rendering/mech/nightSteel.ts');
+  const map = nightPanorama();
+  for (const finish of ['texture', 'polish']) {
+    const model = buildMech({}, finish);
+    const skin = model.elbows[0].userData.skin;
+    const original = skin.slice();
+    const geometry = model.root.getObjectByName('pelvis').geometry;
+    model.setNightSteel(map);
+    const chrome = skin[1];
+    for (const material of skin.slice(0, 2)) {
+      assert.ok(material instanceof THREE.MeshStandardMaterial);
+      assert.equal(material.envMap, map);
+      assert.ok(material.metalness >= 0.85 && material.roughness <= 0.35);
+    }
+    assert.equal(skin[2], original[2]);
+    model.setNightSteel(null);
+    original.forEach((material, i) => assert.equal(skin[i], material));
+    model.setNightSteel(map);
+    assert.equal(skin[1], chrome);
+    assert.equal(model.root.getObjectByName('pelvis').geometry, geometry);
+  }
+  map.dispose();
+});
+
+test('Judgment Day keeps two separate jet lights in layer space, stronger with thrust and off by day', async () => {
+  const { glowLights } = await import('../src/rendering/effects/glowLights.ts');
+  const model = buildMech();
+  const layer = new THREE.Scene();
+  layer.add(model.root);
+  layer.position.set(100, 25, -50);
+  layer.rotation.y = Math.PI / 2;
+  const lights = Array.from({ length: 4 }, () => new THREE.PointLight());
+  const update = (night, boost) => {
+    glowLights.begin();
+    for (const jet of model.jets) jet.flame.visible = boost > 0;
+    glowLights.lightJets(model.jets, layer, night, boost, 500);
+    glowLights.apply(glowLights.eye, lights);
+  };
+  update(1, 0);
+  const idle = lights[0].intensity;
+  assert.ok(idle > 0 && lights[1].intensity > 0 && lights[2].intensity === 0);
+  assert.ok(lights[0].position.distanceTo(lights[1].position) > 1);
+  assert.ok(lights[0].position.length() < 15);
+  update(1, 1);
+  assert.ok(lights[0].intensity > idle && model.jets[0].rim.emissive.r > 1);
+  update(0, 1);
+  assert.ok(lights.every(light => !light.intensity));
+  assert.equal(model.jets[0].rim.emissive.r, 0);
+  glowLights.begin();
+});
+
+test('Judgment Day admits a late nearby blast and fades from hot white to red', async () => {
+  const { glowLights, blastLight } = await import('../src/rendering/effects/glowLights.ts');
+  glowLights.begin();
+  glowLights.eye.set(0, 0, 0);
+  for (let i = 0; i < 40; i++) glowLights.add(100 + i * 10, 0, 0, [1, 0.2, 0], 1, 16);
+  const color = [];
+  blastLight(0, color);
+  assert.ok(color[2] > 0.5);
+  glowLights.add(2, 1, 0, color, 3, 24);
+  const picked = glowLights.pick(glowLights.eye, 4);
+  assert.equal(picked.length, 4);
+  assert.equal(picked[0].x, 2);
+  blastLight(0.6, color);
+  assert.ok(color[0] > 5 * color[1] && color[1] > color[2]);
+  blastLight(1, color);
+  assert.deepEqual(color, [0, 0, 0]);
+  glowLights.begin();
+});
 
 test('city patrol climbs facades and switches to the latest attacker', () => {
   const origin = [-8.8, 40.15], edge = offsetPosition(origin, 0, 17)[1];
@@ -202,7 +278,7 @@ test('swarm and future fights receive the ground and air support assigned to eac
   }
   assert.equal(raid.army.filter(({ bot }) => bot.car.id === MECH_ID).length, 3);
   assert.equal(raid.army.filter(({ bot }) => bot.car.id === BATTLE_TANK_ID).length, 3);
-  assert.equal(raid.jets.length, 3);
+  assert.equal(raid.jets.length, 5);
   assert.ok(hits > 0, 'they hit the swarm');
 
   const future = new RaiderInvasion('future', origin, 0, 0, network, world, 42);
@@ -217,7 +293,7 @@ test('swarm and future fights receive the ground and air support assigned to eac
   const targets = new Missions({}).raiderTargets(future);
   const side = team => targets.filter(unit => unit.battle.team === team).map(unit => unit.car.id);
   assert.deepEqual(side('red').sort(), [MECH_ID, MECH_ID, MECH_ID, MECH_ID, TANK_ID, TANK_ID, TANK_ID].sort());
-  assert.deepEqual(side('blue').sort(), [...Array(6).fill(BATTLE_TANK_ID), ...Array(3).fill(FIGHTER_ID)].sort());
+  assert.deepEqual(side('blue').sort(), [...Array(6).fill(BATTLE_TANK_ID), ...Array(5).fill(FIGHTER_ID)].sort());
 
   dead.add(future.army[0].bot.id);
   advance(250);
@@ -261,7 +337,7 @@ test('the army comes to fight the dragon once it lands and keeps its numbers up'
   assert.equal(arrivals.size, 4);
   for (const distance of arrivals.values()) assert.ok(distance > 120 && distance < 515);
   // …and four jets overhead, making runs at it: they chip at it, no more
-  assert.equal(raid.jets.length, 4);
+  assert.equal(raid.jets.length, 6);
   jetDamage = jetShots = 0;
   run(60);
   assert.ok(jetShots > 10);
@@ -666,8 +742,8 @@ test('the dinosaur walks with a trailing tail and aims in all directions with th
   assert.equal(tail.length, 7);
   assert.equal(model.mgMuzzles[0].parent, head);
   assert.ok(model.mgMuzzles[0].position.z < 1);
-  // two back pods of six: a double right click fires them, left and right in turn
-  assert.equal(model.rocketMuzzles.length, 12);
+  // two back pods of four: a double right click fires them, left and right in turn
+  assert.equal(model.rocketMuzzles.length, 8);
   assert.ok(model.rocketMuzzles[0].parent !== model.rocketMuzzles[1].parent);
   assert.equal(model.pods.length, 0);
   assert.equal(model.dino.eyes.length, 2);
@@ -1050,7 +1126,8 @@ test('tank support follows a low crushed car and keeps the tank grounded on the 
   };
   const ground = new Ground(game);
   let highest = 0;
-  for (let frame = 0; frame <= 225; frame++) {
+  // far enough on for the whole tank, tail too, to have left the wreck
+  for (let frame = 0; frame <= 260; frame++) {
     vehicle.position = offsetPosition(origin, 0, -7 + frame / 12);
     ground.plantWheels(1 / 60, 16.667 * frame);
     highest = Math.max(highest, game.altitude);
@@ -1063,6 +1140,180 @@ const { WindowFires } = await import('../src/rendering/WindowFires.ts');
 const { BurningHouse } = await import('../src/rendering/BurningHouse.ts');
 const { aimedHose, hosePoint, manualHose } = await import('../src/rendering/effects/hoseTrajectory.ts');
 const { WorldParticles } = await import('../src/rendering/effects/WorldParticles.ts');
+
+test('cloned emergency beacons double flash, alternate and go completely dark between bursts', async () => {
+  const { addBeacons, applyBeaconPower, faceHalos } = await import('../src/rendering/vehicleLayer/carModel.ts');
+  for (const id of ['09', '16', '18', '20', '21']) {
+    const source = new THREE.Group();
+    addBeacons(source, { id }, new THREE.Vector3(2, 1.6, 4), 1);
+    const copy = source.clone(true);
+    const scene = new THREE.Scene();
+    scene.add(copy);
+    const halos = copy.children.filter(part => part.userData.halo);
+    assert.ok(halos.length);
+    const first = halos[0];
+    const start = 960 - (copy.id * 137 + first.userData.beaconPhase) % 960;
+    const frame = (ms, night = 1) => faceHalos(scene, new THREE.Vector3(0, 3, 60), night, start + ms);
+    applyBeaconPower(copy, true);
+    frame(0, 0);
+    const day = first.scale.x;
+    assert.ok(first.visible);
+    frame(155);
+    assert.ok(halos.every(h => !h.visible));
+    frame(260);
+    assert.ok(first.visible && first.scale.x > day);
+    frame(500);
+    assert.ok(!first.visible);
+    assert.equal(halos.some(h => h.visible), halos.length > 1);
+    applyBeaconPower(copy, false);
+    frame(960);
+    assert.ok(halos.every(h => !h.visible));
+  }
+});
+
+test('wheel drag orbits every vehicle, leaving right click, scrolling and map inspection independent', () => {
+  const saved = globalThis.window;
+  const win = globalThis.window = new EventTarget();
+  try {
+    const el = Object.assign(new EventTarget(), { closest: () => null, setPointerCapture() {} });
+    const game = Object.assign(Object.create(GameEngine.prototype), {
+      driving: true, settings: { sensitivity: 1 }, car: {}, distance: 15, mapInspecting: () => false,
+    });
+    game.bindPointerControls(el, (target, type, listener) => target.addEventListener(type, listener));
+    const send = (target, type, button, buttons) => target.dispatchEvent(Object.assign(new Event(type, { cancelable: true }),
+      { pointerType: 'mouse', pointerId: 1, button, buttons, movementX: 10, movementY: -10, deltaY: 100 }));
+    for (const car of cars) {
+      game.car = car;
+      game.orbit = 0;
+      game.pitch = 60;
+      send(el, 'pointerdown', 1, 4);
+      assert.equal(send(el, 'mousedown', 1, 4), false, car.id);
+      send(win, 'pointermove', -1, 4);
+      assert.equal(game.orbit, 2.2, car.id);
+      assert.equal(game.pitch, 61.2, car.id);
+      send(win, 'mouseup', 1, 2);
+      assert.equal(game.dragging, false);
+    }
+    game.car = { id: '01' };
+    send(el, 'pointerdown', 2, 2);
+    assert.equal(game.dragging, false);
+    send(el, 'wheel', 0, 0);
+    assert.ok(game.distance > 15);
+    send(el, 'mousedown', 1, 5);
+    assert.equal(game.dragging, true);
+    send(win, 'pointercancel', -1, 0);
+    assert.equal(game.dragging, false);
+    game.mapInspecting = () => true;
+    assert.equal(send(el, 'mousedown', 1, 4), true);
+    assert.equal(game.dragging, false);
+  } finally {
+    if (saved === undefined) delete globalThis.window;
+    else globalThis.window = saved;
+  }
+});
+
+function patrolScenario(id) {
+  let spawn = 0;
+  const host = {
+    car: { id }, mode: 'roam', crime: {}, driving: true, playerHp: 1000, mechLoadout: { shoulders: 'rk6' },
+    sharedTraffic: { bots: () => [] },
+    vehicle: new VehicleController([0, 0], 0), trafficBots: [],
+    trafficNetwork: { revision: 1, route: () => [], nearest: at => ({ position: at }),
+      randomAway: at => ({ id: 'outside-' + ++spawn, position: offsetPosition(at, 290 + spawn * 18, 30) }) },
+    combat: { targetVehicles: () => host.trafficBots },
+    combatLayer: { playerFireIncidents: () => [], isTargetAlive: () => true, setTargets() {} },
+  };
+  const response = new EmergencyResponse(host);
+  const check = (now, count) => {
+    response.update(now);
+    assert.equal(host.trafficBots.length, count);
+    assert.ok(host.trafficBots.every(bot => bot.mood === 'hunt' && bot.id.startsWith('police-response-')));
+  };
+  return { host, response, check };
+}
+
+test('patrols leave an allied mech and both tanks alone unless they shoot cars or buildings', () => {
+  for (const id of [MECH_ID, TANK_ID, BATTLE_TANK_ID]) {
+    const { response, check } = patrolScenario(id);
+    check(0, 0);
+    response.recordPlayerHit(5000);
+    response.recordPlayerShot(7000, false);
+    check(9000, 0);
+    check(90000, 0);
+    response.recordPlayerShot(90500, true);
+    check(91000, 2);
+    check(180000, 0);
+  }
+});
+
+test('only nearby patrols notice a quiet monster, shooting calls police even with no patrol around', () => {
+  for (const id of [DINO_ID, DRAGON_ID, WORM_ID, SPIDER_ID, LIZARD_ID]) {
+    const { host, response, check } = patrolScenario(id);
+    const noticed = [];
+    host.combat.provoke = who => noticed.push(who);
+    host.sharedTraffic.bots = () => [['09', 140], ['16', 180], ['01', 15]].map(([car, metres]) =>
+      ({ id: car, car: { id: car }, position: offsetPosition(host.vehicle.position, metres, 0), mood: 'explore' }));
+    check(0, 0);
+    assert.deepEqual(noticed, ['09']);
+    host.sharedTraffic.bots = () => [];
+    response.recordPlayerShot(900, false);
+    check(1000, 2);
+    check(4000, 4);
+  }
+});
+
+test('mech patrols after a property hit scale with upgrades and sustained damage, then stand down', () => {
+  const { host, response, check } = patrolScenario(MECH_ID);
+  check(0, 0);
+  response.recordPlayerShot(7900, true);
+  check(8000, 2);
+  check(11000, 3);
+  host.mechLoadout = { chassis: 'trekker', cabin: 'bastion', shoulders: 'rk9' };
+  check(14000, 5);
+  check(17000, 6);
+  for (const time of [23000, 38000, 53000]) {
+    response.recordPlayerShot(time - 500, true);
+    check(time, time === 23000 ? 7 : 8);
+  }
+  host.car.id = '01';
+  check(140000, 0);
+});
+
+test('a city fight does not call the police, and the fires it leaves still do not', () => {
+  const here = [0, 0], windows = new WindowFires();
+  const pane = east => ({ at: offsetPosition(here, east, 0), altitude: 6, oe: 0, on: 1 });
+  const house = (id, east, now) => {
+    const window = pane(east);
+    windows.ignite([window], window.at, window.altitude, now, true, id, true);
+  };
+  let spawn = 0;
+  const host = {
+    car: { id: BATTLE_TANK_ID }, mode: 'roam', crime: {}, driving: true, playerHp: 1000,
+    mechLoadout: {}, sharedTraffic: { bots: () => [] },
+    vehicle: new VehicleController(here, 0), trafficBots: [],
+    trafficNetwork: { revision: 1, route: () => [], nearest: at => ({ position: at }),
+      randomAway: at => ({ id: 'outside-' + ++spawn, position: offsetPosition(at, 290 + spawn * 18, 30) }) },
+    combat: { targetVehicles: () => host.trafficBots },
+    combatLayer: { playerFireIncidents: () => windows.playerIncidents(), isTargetAlive: () => true, setTargets() {} },
+  };
+  const response = new EmergencyResponse(host);
+  const police = () => host.trafficBots.filter(bot => bot.id.startsWith('police-response-')).length;
+  response.beginCombatQuiet(30_000);
+  response.recordPlayerShot(31_000, true);
+  response.recordPlayerHit(32_000);
+  house('fight', 40, 33_000);
+  response.update(40_000);
+  assert.equal(police(), 0);
+  // the mission ending wipes the crew book (as leaving the fight does) and must not reopen it for these fires
+  response.endCombatQuiet(50_000);
+  response.reset();
+  response.update(60_000);
+  assert.equal(police(), 0);
+  host.trafficBots = [];
+  response.recordPlayerShot(61_000, true);
+  response.update(66_000);
+  assert.equal(police(), 2);
+});
 
 test('one emergency crew leaves after 25 seconds and fresh damage adds one patrol per 40 seconds', () => {
   const here = [0, 0], windows = new WindowFires();
@@ -1404,16 +1655,16 @@ test('arena mechs mirror the player weapon damage and cadence while keeping room
   assert.equal(rockets[0].salvo, true);
   combat.updateHunterGuns(1700);
   assert.equal(shots.length, 1);
-  game.mechLoadout = { arms: 'mg' };
   combat.updateHunterGuns(2000);
-  assert.deepEqual(shots[1], { id: bot.id, first: true, second: undefined });
-  assert.deepEqual(damage, [120, 30]);
+  assert.deepEqual(shots[1], { id: bot.id, first: true, second: true });
+  assert.deepEqual(damage, [120, 120]);
   random = 0.99;
-  combat.updateHunterGuns(2100);
+  // the burst is over before the lasers are ready again: the next shot opens the next one
+  combat.updateHunterGuns(3100);
   assert.equal(shots[2].first, false);
-  assert.deepEqual(damage, [120, 30]);
+  assert.deepEqual(damage, [120, 120]);
   cover = true;
-  combat.updateHunterGuns(2250);
+  combat.updateHunterGuns(3600);
   assert.equal(shots.length, 3);
   assert.equal(rockets.length, 1);
 });
@@ -1462,7 +1713,7 @@ test('spiders and lizards lower their belly and spread relaxed feet while stayin
   }
 });
 
-test('a laser hit lowers the spider HP and flashes its armour before restoring its lamps', (t) => {
+test('a laser hit lowers the spider HP and flashes its armour before restoring it', (t) => {
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
     createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
@@ -1483,12 +1734,11 @@ test('a laser hit lowers the spider HP and flashes its armour before restoring i
     layer.setMechLoadout({ arms: 'laser' });
     const target = { id: 'enemy-spider', position, heading: 0, car: spider, driver: 'Spider', city: { altitude: 0, pitch: 0 } };
     layer.setExtraTargets([target]);
-    let lampMesh;
-    layer.scene.traverse(mesh => {
-      if (mesh.material instanceof THREE.MeshStandardMaterial && mesh.material.emissive.equals(new THREE.Color('#ff2814'))) lampMesh = mesh;
-    });
-    const lamp = lampMesh.material;
-    const armour = lampMesh.parent.children.find(mesh => mesh.material instanceof THREE.MeshStandardMaterial && mesh.material.emissive.getHex() === 0).material;
+    // the spider's armour: the first mesh of its hull (the hull carries its eye beams)
+    let hull;
+    layer.scene.traverse(node => { if (node.name === 'spider-eye-headlight') hull = node.parent; });
+    const armour = hull.children.find(mesh => mesh.material instanceof THREE.MeshStandardMaterial).material;
+    const intensity = armour.emissiveIntensity;
     const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
     render();
     const before = layer.targetHp(target.id);
@@ -1502,8 +1752,7 @@ test('a laser hit lowers the spider HP and flashes its armour before restoring i
     now += 190;
     render();
     assert.equal(armour.emissive.getHex(), 0);
-    assert.ok(lamp.emissive.equals(new THREE.Color('#ff2814')));
-    assert.equal(lamp.emissiveIntensity, 2.2);
+    assert.equal(armour.emissiveIntensity, intensity);
     layer.setTargetHp(target.id, layer.targetHp(target.id) - 30, false);
     render();
     assert.ok(armour.emissive.equals(new THREE.Color('#ff160b')));
@@ -1600,7 +1849,7 @@ test('the worm loses its ground shadow while burrowed and regains it on the surf
   }
 });
 
-test('an enemy worm crater is placed on the ground in its first frame', () => {
+test('an enemy worm crater opens on the ground where its body breaks through, once it has got there', () => {
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
     createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
@@ -1608,12 +1857,13 @@ test('an enemy worm crater is placed on the ground in its first frame', () => {
   }) }) };
   let layer;
   try {
-    const here = [0, 0], position = offsetPosition(here, 0, 120);
+    const here = [0, 0];
+    let position = offsetPosition(here, 0, 120);
     const car = cars.find(car => car.id === MECH_ID), worm = cars.find(car => car.id === WORM_ID);
     layer = vehicleLayer(car, new VehicleController(here, 0), () => 50, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'dirt', wetAt: () => false, triggerRepaint() {}, shadowSun: () => null, castMovingShadow: () => false,
-      world: { raycastBuildings: () => null } });
+      sightRange: () => 2000, world: { raycastBuildings: () => null } });
     const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
     const setWorm = (under, seq) => layer.setExtraTargets([{ id: 'enemy-worm', position, heading: 0, car: worm, driver: 'Worm',
       city: { altitude: 0, pitch: 0, worm: { under, seq, peek: 0, peekSeq: 0 } } }]);
@@ -1621,13 +1871,21 @@ test('an enemy worm crater is placed on the ground in its first frame', () => {
     render();
     const beforeBurrow = new Set(layer.scene.children);
 
+    const crater = () => layer.scene.children.find(object => !beforeBurrow.has(object) && object.isGroup
+      && object.children.some(part => part.geometry?.type === 'CircleGeometry'));
+    // it goes under where it lies: the body is still on the ground there, no hole yet
     setWorm(true, 1);
     render();
-
-    const crater = layer.scene.children.find(object => !beforeBurrow.has(object) && object.isGroup
-      && object.children.some(part => part.geometry?.type === 'CircleGeometry'));
-    assert.ok(crater?.visible);
-    assert.ok(crater.position.distanceTo(new THREE.Vector3(0, -50, 120)) < 0.1);
+    assert.equal(crater(), undefined);
+    // crawling on, its head sinks: the hole opens where the body goes through the ground, ~18 m on
+    for (let metre = 1; metre <= 30 && !crater(); metre++) {
+      position = offsetPosition(here, 0, 120 + metre);
+      setWorm(true, 1);
+      render();
+    }
+    assert.ok(crater()?.visible);
+    const at = crater().position;
+    assert.ok(Math.abs(at.x) < 0.1 && Math.abs(at.y + 50) < 0.1 && at.z > 135 && at.z < 140, `hole at ${at.x} ${at.y} ${at.z}`);
   } finally {
     layer?.onRemove();
     if (savedDocument === undefined) delete globalThis.document;
@@ -2063,6 +2321,9 @@ test('resolution drops on sustained slow frames and restores when the driving vi
   assert.equal(frames(1, 16, false), 1);
   assert.equal(resolution.current.multisample, true, 'the flat map is multisampled again');
   assert.equal(frames(30, 50, false), 1);
+  assert.equal(frames(1, 16), 0.88, 'resume driving at the previous level');
+  assert.equal(frames(1, 300), 0.88, 'ignore an isolated suspension');
+  assert.equal(frames(5, 300), 0.76, 'repeated long frames reduce quality');
 });
 
 test('the flight haze is pulled in last, and only for a frame under 30 a second', () => {
@@ -2084,6 +2345,58 @@ test('the flight haze is pulled in last, and only for a frame under 30 a second'
   assert.equal(frames(230, 16).haze, 0.55);
   assert.equal(frames(165, 16).haze, 1);
   assert.equal(resolution.scale, 0.76);
+});
+
+test('building culling preserves shadows, terrain lift and pending uploads', async () => {
+  const { SHADOW_LAYER } = await import('../src/world3d/map/sunShadow.ts');
+  const group = new THREE.Group();
+  const building = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+  building.geometry.computeBoundingBox();
+  building.geometry.userData.groundSpan = [10, 12];
+  building.layers.enable(SHADOW_LAYER);
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    frustum: new THREE.Frustum(), buildingBox: new THREE.Box3(), sceneScale: 0.75,
+    uniforms: { uExag: { value: 1 } }, tiles: new Map([['test', { group, buildings: [building] }]]),
+  });
+  const eye = new THREE.Vector3(0, 0, 20);
+  const check = (far = 100) => world.cullBuildings(new THREE.Matrix4(), eye, far);
+  check();
+  assert.equal(building.layers.isEnabled(0), false);
+  assert.equal(building.layers.isEnabled(SHADOW_LAYER), true);
+  world.uniforms.uExag.value = 0;
+  check();
+  assert.equal(building.layers.isEnabled(0), true);
+  check(10);
+  assert.equal(building.layers.isEnabled(0), false);
+  building.layers.mask = 0;
+  check();
+  assert.equal(building.layers.mask, 0);
+});
+
+test('tile jobs use a free worker with warm neighbours and keep shared source buffers attached', () => {
+  const raw = new Uint8Array([5, 6, 7]).buffer;
+  const job = id => ({ id, key: String(id), tile: { z: 14, x: id, y: 1 }, vectorUrl: 'centre',
+    vectors: { centre: raw, west: raw }, demBytes: { east: raw, north: null } });
+  const ready = [job(1), job(2), job(3)];
+  const sent = [];
+  const workers = [0, 1].map(worker => ({ postMessage(message, transfer) {
+    sent.push({ worker, message: structuredClone(message, { transfer }) });
+  } }));
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    pending: new Map(ready.map(r => [r.key, r])), jobs: new Map(ready.map(r => [r.id, { key: r.key, worker: -1 }])),
+    ready, workers, workerReady: [true, true], load: [0, 0], options: { grid: 16 },
+    workerCache: new WeakMap([[workers[1], new Set(['west', 'east'])]]),
+  });
+  world.pump();
+  assert.deepEqual(sent.map(r => r.worker), [1, 0]);
+  assert.deepEqual(world.load, [1, 1]);
+  assert.equal(world.ready.length, 1);
+  assert.deepEqual(Object.keys(sent[0].message.vectors), ['centre']);
+  assert.deepEqual(sent[0].message.demBytes, { north: null });
+  assert.equal(sent[1].message.vectors.west.byteLength, 3);
+  assert.equal(world.ready[0].vectors.west, raw);
+  assert.equal(raw.byteLength, 3);
+  assert.equal(world.workerCache.has(workers[1]), false);
 });
 
 test('a background tab holds fetched tiles until it is visible', () => {
@@ -2323,9 +2636,10 @@ test('the spawn pin is mounted outside the gameplay marker layer', () => {
   assert.deepEqual(gameplay, [service]);
 });
 
-test('while the loader covers the map, only nearby tiles are built and the visible scene is not drawn', () => {
+test('while the loader covers the map, the nearest full tiles are built and the visible scene is not drawn', () => {
   const focus = [-8.8, 40.15], document = globalThis.document;
-  const nearby = tilesAround(focus, STARTUP_TILE_RADIUS, defaultWorldOptions.zoom);
+  const reach = bootReach(0, 1280, 720);
+  const nearby = tilesAround(focus, reach.full, defaultWorldOptions.zoom);
   const world = Object.assign(Object.create(WorldTiles.prototype), {
     template: 'tiles', options: defaultWorldOptions, tiles: new Map(), pending: new Map(),
     jobs: new Map(), workers: [{}, {}, {}, {}], failures: new Map(),
@@ -2337,7 +2651,7 @@ test('while the loader covers the map, only nearby tiles are built and the visib
   Object.assign(camera.state, { center: focus, zoom: 16.8, pitch: 57, width: 1280, height: 720 });
   let warmPasses = 0;
   const map = Object.assign(Object.create(ThreeMap.prototype), {
-    camera, world, starting: true, streamBurst: true, lastStartupFrame: -Infinity,
+    camera, world, starting: true, streamBurst: true, lastStartupFrame: -Infinity, gpuWarmQueue: [],
     sceneToMercator: new THREE.Matrix4(), clipScratch: new THREE.Matrix4(), sceneCamera: new THREE.Camera(),
     rebase() {}, warmGpu() { warmPasses++; },
   });
@@ -2345,7 +2659,9 @@ test('while the loader covers the map, only nearby tiles are built and the visib
   try {
     globalThis.document = { hidden: false };
     map.render();
-    assert.deepEqual(world.requests.map(request => request.key), nearby.slice(0, 2).map(entry => entry.key));
+    // the loader uses the whole crew; the first slots stay the nearest full tiles
+    assert.deepEqual(world.requests.map(request => request.key), nearby.slice(0, world.requests.length).map(entry => entry.key));
+    assert.ok(world.requests.length >= 2);
     assert.ok(world.requests.every(request => !request.lite));
     assert.equal(warmPasses, 1);
     map.lastStartupFrame = performance.now();
@@ -2499,7 +2815,7 @@ test('the open map builds on extra workers, driving keeps to the first ones', ()
   assert.deepEqual(started, []);
   // the map with a few tiles to build: still four
   world.pending.clear(); world.jobs.clear(); world.ready = [];
-  queue(6);
+  queue(4);
   world.mapCrew(true, 1000);
   assert.deepEqual(started, []);
   // a map's worth: the extra four start, and take jobs
@@ -2509,7 +2825,8 @@ test('the open map builds on extra workers, driving keeps to the first ones', ()
   assert.equal(world.crew(), 8);
   world.pump();
   assert.deepEqual([...new Set(world.posted)].sort(), [0, 1, 2, 3, 4, 5, 6, 7]);
-  assert.equal(world.posted.length, 16, 'two jobs each');
+  assert.equal(world.posted.length, 8, 'one active build per worker');
+  assert.equal(world.ready.length, 6, 'unassigned source buffers remain shared');
   // closed: new jobs go to the first four only, the extra ones finish theirs and are kept a while
   world.mapCrew(false, 3000);
   assert.equal(world.crew(), 4);
@@ -2517,7 +2834,9 @@ test('the open map builds on extra workers, driving keeps to the first ones', ()
   world.posted = [];
   queue(8);
   world.pump();
-  assert.ok(world.posted.length === 8 && world.posted.every(i => i < 4));
+  assert.deepEqual(world.posted, [0, 1, 2, 3]);
+  world.mapCrew(false, 3000 + 5000);
+  assert.deepEqual(stopped, [], 'allow a quick return to the map');
   world.mapCrew(false, 3000 + 40000);
   assert.deepEqual(stopped, [], 'one of them is still building');
   world.load[4] = 0;
@@ -2534,7 +2853,7 @@ test('map streaming expands the driving ring, cancels distant work on close, and
   const world = Object.assign(Object.create(WorldTiles.prototype), {
     disposed: false, template: 'tiles', options,
     tiles: new Map(ring.map(t => [t.key, { waiting: [], fade: 1 }])),
-    pending: new Map(), jobs: new Map(), workers: [], failures: new Map(), ringKeys: new Set(),
+    pending: new Map(), jobs: new Map(), workers: [{}, {}, {}], failures: new Map(), ringKeys: new Set(),
     softKeep: new Set(), softKeepUntil: 0, softKeepAt: null,
     streamPlan: null, mapLite: false, speed: 0, hazeCut: 0, reachMore: 0, moveAt: 0, moveFrom: null,
     lastFadeMs: 0, serial: 0, requested: [], cancelled: [], requestedDetail: new Map(),
@@ -2553,6 +2872,7 @@ world.update(focus, 0, false, undefined, false, focus);
 assert.ok(world.cancelled.includes(999), 'closing the map cancels unfinished distant map work');
 const destination = offsetPosition(focus, 18000, 0);
 const destinationKey = tilesAround(destination, options.loadRadius, options.zoom)[0].key;
+world.uploadBacklog = 500;
 world.pending.clear();
 world.update(focus, 0, false, undefined, false, focus, { at: destination, radius: options.loadRadius, visualOnly: true }, 1);
 assert.equal(world.requestedDetail.get(destinationKey), true, 'aircraft prefetch uses lightweight distant tiles');
@@ -3058,8 +3378,8 @@ test('the four-legged lizard keeps its takeoff speed and steers in a shorter 12-
   assert.equal(LIZARD_SCALE, 0.7);
   assert.ok(model.root.scale.equals(new THREE.Vector3(0.7, 0.7, 0.7)));
   assert.ok(Math.abs(car.length - (23 + 1.51) * 0.7 * 0.82) < 1e-9);
-  // the lizard keeps its own dark grey livery whatever paint it is handed
-  assert.equal(model.armor.color.getHexString(), BEAST_BODY_PAINT.slice(1));
+  // the lizard keeps its own livery whatever paint it is handed: the T-rex's near-black hull
+  assert.equal(model.armor.color.getHexString(), DINO_COLORS.hull.slice(1));
   assert.equal(model.legData.length, 4);
   const [front, , hind] = model.legData;
   assert.ok(Math.abs(front.hip.z - (model.rear.position.z + hind.hip.z) - 6.04 * 1.25 * LIZARD_BODY_LENGTH) < 1e-9);
@@ -3350,7 +3670,7 @@ test('a lizard fireball hits a car along its flight segment', () => {
 });
 
 test('a standard mech takes hits on the animated parts and lets shots through open gaps', () => {
-  for (const [chassis, arms] of [['strider', 'mg'], ['trekker', 'laser']]) {
+  for (const [chassis, arms] of [['strider', 'flame'], ['trekker', 'laser']]) {
     const model = buildMech({ chassis, arms });
     const rig = new MechRig(model), forward = { e: 0, n: 1, u: 0 };
     const pod = model.rocketMuzzles[0].getWorldPosition(new THREE.Vector3());
@@ -3647,34 +3967,32 @@ test('Battle spawns spread groups that close on each other, allies nearer the pl
   assert.ok(red.every(unit => unit.carId === DINO_ID || unit.carId === SPIDER_ID || unit.carId === LIZARD_ID));
   assert.ok([MECH_ID, TANK_ID, FIGHTER_ID].every(id => blue.some(unit => unit.carId === id)));
   assert.ok(blue.every(unit => unit.carId === MECH_ID || unit.carId === TANK_ID || unit.carId === FIGHTER_ID));
-  assert.ok(groupSpan(red) >= 150 && groupSpan(red) <= 450);
-  assert.ok(groupSpan(blue) >= 150 && groupSpan(blue) <= 450);
+  assert.ok(groupSpan(red) >= 150 && groupSpan(red) <= 700);
+  assert.ok(groupSpan(blue) >= 150 && groupSpan(blue) <= 700);
   const fromPlayer = unit => metersBetween(unit.position, player.position);
   const allyFar = Math.max(...blue.map(fromPlayer));
   const enemyNear = Math.min(...red.map(fromPlayer));
   const allyNear = Math.min(...blue.map(fromPlayer));
   assert.ok(allyFar < enemyNear);
-  // several hundred metres between the sides: no shot until they have marched in
-  assert.ok(enemyNear - allyFar >= 250 && enemyNear - allyFar <= 560);
-  // the fight is out ahead, to be watched from afar
-  assert.ok(allyNear >= 250 && allyNear <= 560);
+  // both sides fill one disk about a kilometre across; the player stands just outside its near edge
+  assert.ok(enemyNear - allyFar >= 80 && enemyNear - allyFar <= 700);
+  assert.ok(allyNear >= 240 && allyNear <= 500);
+  assert.ok(Math.max(...battle.units.map(fromPlayer)) <= 1400);
   const shots = [];
-  for (let i = 0; i < 40; i++) shots.push(...battle.step(0.05, player, world, () => true));
-  assert.equal(shots.length, 0);
-  for (let i = 0; i < 1400; i++) shots.push(...battle.step(0.05, player, world, () => true));
+  for (let i = 0; i < 1440; i++) shots.push(...battle.step(0.05, player, world, () => true));
   assert.ok(shots.some(shot => shot.from.team === 'blue' && shot.to?.team === 'red'));
   assert.ok(shots.some(shot => shot.from.team === 'red' && shot.to?.team === 'blue'));
   const alone = new Battle(player, 0, world, road, () => 0.8);
   assert.equal(alone.support, false);
   assert.ok(alone.units.every(unit => unit.team === 'red'));
-  assert.ok(groupSpan(alone.units) >= 150 && groupSpan(alone.units) <= 450);
-  assert.ok(Math.min(...alone.units.map(fromPlayer)) >= 250);
+  assert.ok(groupSpan(alone.units) >= 150 && groupSpan(alone.units) <= 1100);
+  assert.ok(Math.min(...alone.units.map(fromPlayer)) >= 240);
   assert.ok(battle.prize >= 25_000 && battle.prize <= 50_000);
   for (let seed = 1; seed <= 80; seed++) {
     const plan = battlePlan(seed, false);
     assert.ok(plan.prize >= 25_000 && plan.prize <= 50_000 && plan.prize % 1000 === 0);
     assert.ok(plan.red.length === 4 || plan.red.length === 5);
-    assert.equal(plan.blue.length, plan.red.length + 2);
+    assert.equal(plan.blue.length, plan.red.length + 4);
   }
   // (the blue-and-red battles are not offered on the map any more)
   const mission = new Missions({ storyOpen: () => true, storyWins: 0, isMech: id => id === MECH_ID, isFighter: id => id === FIGHTER_ID, carShoots: () => true });
@@ -3970,8 +4288,10 @@ test('tank pivots on its tracks and its turret retains the laser and rocket moun
     belts[0].getMatrixAt(index, matrix);
     return new THREE.Vector3().setFromMatrixPosition(matrix);
   });
-  assert.ok(Math.max(...treadPoints.map(point => point.y)) > 2.75, 'the track runs up to a high shoulder');
-  assert.ok(treadPoints.some(point => point.y > 1.5 && point.y < 2.25 && point.z > 1.7), 'the front branch climbs diagonally');
+  // the links run the loop the model's tracks ran: along the ground, over the wheels, round both ends
+  assert.ok(Math.min(...treadPoints.map(point => point.y)) < 0.15, 'the lower run lies on the ground');
+  assert.ok(Math.max(...treadPoints.map(point => point.y)) > 2, 'the upper run rides over the wheels');
+  assert.ok(Math.max(...treadPoints.map(point => point.z)) > 3.5 && Math.min(...treadPoints.map(point => point.z)) < -3.5, 'round both ends');
   assert.equal(model.legs.length, 0);
   assert.equal(model.jets.length, 0);
   assert.equal(model.build.paint, '#2e6797');
@@ -4178,6 +4498,28 @@ test('a jet and a saucer keep their height over a hillside rising ahead instead 
     worst = Math.min(worst, height + saucerHullClearance(50) - hill(offsetPosition(ufo.position, 0, 50)));
   }
   assert.ok(hill(ufo.position) > 150 && worst >= -0.5, 'rim into the slope by ' + (-worst).toFixed(1) + ' m, went ' + Math.round((ufo.position[1] - origin[1]) * 110_540) + ' m, speed ' + Math.round(ufo.speed));
+});
+
+test('a nose-down jet descends past a ridge it is not about to hit', () => {
+  // A ridge 175 m ahead used to hold the jet at the ridge plus its current
+  // height and flatten the nose, so a mountain beacon below that floor was unreachable.
+  const origin = [-112.1, 36.2];
+  const north = (p) => (p[1] - origin[1]) * 111319.49;
+  const ridge = (p) => north(p) > 175 ? 100 : 0;
+  const fighter = new Fighter();
+  const body = new VehicleController(origin, 0);
+  fighter.airborne = true;
+  body.speed = 80;
+  let altitude = 120;
+  const world = { surface: (p) => ({ ground: ridge(p), water: false }), blocked: () => false };
+  for (let i = 0; i < 50; i++) {
+    const result = fighter.step(1 / 60, body, altitude, new Set(), { x: 0, y: -0.9 }, world);
+    assert.notEqual(result.event, 'crash');
+    altitude = result.altitude;
+  }
+  assert.ok(fighter.pitch < -0.15, 'nose stayed down, pitch ' + fighter.pitch.toFixed(2));
+  assert.ok(altitude < 112, 'descended to ' + altitude.toFixed(1));
+  assert.ok(altitude > ridge(body.position) + 8);
 });
 
 test('obstacles and water stop the fighter on the runway without wrecking it', () => {
@@ -4827,10 +5169,26 @@ test('a fighter can take an airborne mission only near the beacon in three dimen
   const missions = new Missions(game);
   assert.equal(missions.missionAltitude(point), 160);
   assert.equal(missions.reachesMission(point), true);
+  game.altitude = 240;
+  assert.equal(missions.reachesMission(point), true);
+  game.altitude = 80;
+  assert.equal(missions.reachesMission(point), true);
   game.altitude = 40;
   assert.equal(missions.reachesMission(point), false);
   game.altitude = 360;
   assert.equal(missions.reachesMission(point), false);
+  game.altitude = 160;
+  game.vehicle.position = offsetPosition(point, 25, 0);
+  assert.equal(missions.reachesMission(point), false);
+});
+
+test('the chase eye rises over a slope behind the vehicle and stays put over flat ground', () => {
+  const center = [-112.1, 36.2];
+  const view = { center, zoom: 19, pitch: 76, bearing: 0, elevation: 50 };
+  assert.equal(chaseEyeLift(view, 800, () => 0), 0);
+  assert.equal(chaseEyeLift(view, 800, () => null), 0);
+  const lift = chaseEyeLift(view, 800, (at) => at[1] < center[1] - 0.0004 ? 120 : 0);
+  assert.ok(lift > 20 && lift < 90, 'lift ' + lift.toFixed(1));
 });
 
 test('fighter rolls block projectile damage, loops do not, and other hits still count', () => {

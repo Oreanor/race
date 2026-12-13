@@ -12,9 +12,10 @@ import { makeMapLabel, makeOffscreenIndicator, newMarker, paintMissionIndicator,
 import { saveBounty } from '../Bounty.ts';
 import { BOX_REACH_M, COLLECT_BOXES, COLLECT_REWARD, deliveryReward, DELIVERY_MAX_M, DELIVERY_MIN_M, DELIVERY_REACH_M, randomItem, scatterBoxes, type DeliveryItem, type Errand } from '../Errands.ts';
 import type { EventOffer, EventResult, MissionKind } from '../offers.ts';
-import { ARENA_FEE, ARENA_PRIZE, BATMOBILE_ID, BUS_ID, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_AIR_REACH_M, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
+import { ARENA_FEE, ARENA_PRIZE, BATMOBILE_ID, BUS_ID, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_AIR_REACH_M, MISSION_AIR_VERTICAL_M, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
 import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_HP, UFO_ID, UFO_THROW_LIFT, UFO_THROW_REACH, UFO_WRECK_SECONDS } from './Invasion.ts';
-import { DRAGON_AHEAD_IN_AIR, DRAGON_PRIZE, FUTURE_PRIZE, RaiderInvasion, STORY, TANKS_PRIZE, storyFight, storyReward, storyWave, type GroundEncounter, type StoryFight } from './RaiderInvasion.ts';
+import { DRAGON_PRIZE, FUTURE_PRIZE, RaiderInvasion, STORY, TANKS_PRIZE, storyFight, storyReward, storyWave, type GroundEncounter, type StoryFight } from './RaiderInvasion.ts';
+import { fieldSlot } from './combatField.ts';
 import { Battle, battlePlan, BATTLE_UNITS, isBeast } from './Battle.ts';
 import { cars, isWheeledCar } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
@@ -24,7 +25,7 @@ import type { MissionBeaconSpec, TargetVehicle } from '@/rendering/vehicleLayer/
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type MissionsGame = Pick<GameEngine, 'altitude' | 'audio' | 'futureOpen' | 'storyOpen' | 'storyWins' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'ufoBeam' | 'playerHidden' | 'transfer' | 'unlockMissionVehicle' | 'updateOffscreenMarker' | 'vehicle' | 'wanted' | 'webbed'>;
+export type MissionsGame = Pick<GameEngine, 'altitude' | 'audio' | 'beginCombatQuiet' | 'futureOpen' | 'storyOpen' | 'storyWins' | 'canFightFires' | 'canHuntBounty' | 'car' | 'carShoots' | 'clearEventBots' | 'coins' | 'combat' | 'combatLayer' | 'crime' | 'driving' | 'eventCooldown' | 'eventIndicatorLayer' | 'eventOffer' | 'fighterAirborne' | 'indicatorLayer' | 'isAmbulance' | 'isBus' | 'isFighter' | 'isHauler' | 'isMech' | 'isTaxi' | 'jobs' | 'lastCompletedAt' | 'map' | 'mapInspecting' | 'mode' | 'onEventOffer' | 'onEventResult' | 'pins' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'race' | 'rivalCars' | 'say' | 'setMapPinRange' | 'trafficBots' | 'trafficNetwork' | 'ufoBeam' | 'playerHidden' | 'transfer' | 'unlockMissionVehicle' | 'updateOffscreenMarker' | 'vehicle' | 'wanted' | 'webbed'>;
 
 /**
  * Mission starts and offers, combat and errands, and the map pins and arrows that point to them.
@@ -553,7 +554,10 @@ export class Missions {
     }
     if (!this.game.isFighter()) return horizontal <= MISSION_PICKUP_M;
     const height = this.missionAltitude(position);
-    return this.game.fighterAirborne() && height != null && Math.hypot(horizontal, height - this.game.altitude) <= MISSION_AIR_REACH_M;
+    if (!this.game.fighterAirborne() || height == null) return false;
+    // Across the ground the pin stays tight. Vertically a jet cannot hold a 20 m band
+    // over a mountain, so the beacon is a tall column.
+    return horizontal <= MISSION_AIR_REACH_M && Math.abs(height - this.game.altitude) <= MISSION_AIR_VERTICAL_M;
   }
 
   acceptEvent() {
@@ -696,6 +700,7 @@ export class Missions {
   }
 
   startArena() {
+    this.game.beginCombatQuiet();
     this.arenaWinAt = null;
     const center = this.game.vehicle.position as [number, number];
     const heading = this.game.vehicle.heading;
@@ -716,7 +721,14 @@ export class Missions {
       // Mechs start a few blocks away, with room to approach under power.
       this.game.isMech() ? { min: 100, max: 260 } : { min: 280, max: 1800 },
     ));
-    for (let i = 0; i < this.game.trafficBots.length; i++) this.game.trafficBots[i].repathAt = performance.now() + i * 160;
+    for (let i = 0; i < this.game.trafficBots.length; i++) {
+      const bot = this.game.trafficBots[i];
+      const spot = fieldSlot(center, heading, i, this.game.trafficBots.length);
+      bot.position = bot.controller.position = spot;
+      bot.heading = bot.controller.heading = heading + Math.PI;
+      bot.route = [];
+      bot.repathAt = performance.now() + i * 160;
+    }
     this.game.mode = 'arena';
     this.game.playerHp = this.game.playerMaxHp;
     this.game.combat.vehicleContactTimes.clear();
@@ -752,6 +764,7 @@ export class Missions {
 
   private startInvasion(id: string, variant: GroundEncounter | 'ufo') {
     const { vehicle, map, altitude } = this.game;
+    this.game.beginCombatQuiet();
     this.activeMissionId = id;
     this.game.eventOffer = null;
     this.game.onEventOffer(null);
@@ -762,8 +775,7 @@ export class Missions {
     if (variant !== 'ufo') {
       const raid = new RaiderInvasion(variant, vehicle.position, vehicle.heading, map.groundAt(vehicle.position, null) ?? 0,
         this.game.trafficNetwork, this.raiderWorld(), (performance.now() | 0) % 1_000_000,
-        // flying, the dragon comes down far ahead: near, a jet would be on it before it lands
-        this.game.fighterAirborne() || this.game.car?.id === SAUCER_ID ? DRAGON_AHEAD_IN_AIR : undefined,
+        undefined,
         // the story's swarm fights grow one after another
         variant === storyFight(this.game.storyWins ?? 0) ? storyWave(this.game.storyWins ?? 0) : 0);
       this.raiderInvasion = raid;
@@ -976,6 +988,7 @@ export class Missions {
 
   private startBattle(id: string) {
     const { vehicle, playerMaxHp, combatLayer } = this.game;
+    this.game.beginCombatQuiet();
     this.arenaWinAt = null;
     this.activeMissionId = id;
     this.game.eventOffer = null;

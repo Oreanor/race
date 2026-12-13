@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { offsetPosition, type Position, VehicleController } from '../src/game/VehicleController.ts';
+import { lizardBodyDrop, lizardWallPitch, Spider } from '../src/game/Spider.ts';
 import { Gait, scaleGaitChassis, solveTwoBone } from '../src/game/mech/legIK.ts';
 import { DINO_CHASSIS, DINO_SCALE, DINO_STEP_HEIGHT } from '../src/game/mech/MechSpec.ts';
 import { CHASSIS, DEFAULT_LOADOUT, MECH_FLAME_RANGE, mechShotInterval, nextMechArmMode, resolveLoadout, standHeight } from '../src/game/mech/MechSpec.ts';
@@ -79,28 +81,29 @@ test('the gait turns on the spot and then stands still', () => {
 });
 
 test('a loadout with unknown parts falls back to the stock ones', () => {
-  const build = resolveLoadout({ chassis: 'nope', arms: 'hmg' });
+  const build = resolveLoadout({ chassis: 'nope', arms: 'flame' });
   assert.equal(build.chassis.id, DEFAULT_LOADOUT.chassis);
-  assert.equal(build.arms.id, 'hmg');
+  assert.equal(build.arms.id, 'flame');
   assert.equal(build.shoulders.id, DEFAULT_LOADOUT.shoulders);
   // one paint for all the armour: a real colour is kept, anything else is the stock one
   assert.equal(resolveLoadout({ paint: '#AA3311' }).paint, '#aa3311');
   assert.equal(resolveLoadout({ paint: 'red' }).paint, DEFAULT_LOADOUT.paint);
 });
 
-test('the arm selector cycles through both jets and flame outdamages the machine gun in reach', () => {
-  let mode = nextMechArmMode('mg');
-  assert.equal(mode, 'laser');
-  mode = nextMechArmMode(mode);
+test('the arm selector cycles the lasers and both jets, and flame outdamages the lasers in reach', () => {
+  let mode = nextMechArmMode('laser');
   assert.equal(mode, 'flame');
   mode = nextMechArmMode(mode);
   assert.equal(mode, 'water');
-  assert.equal(nextMechArmMode(mode), 'mg');
+  assert.equal(nextMechArmMode(mode), 'laser');
+  // the mech has no machine guns: a save that had them comes back with the lasers
   const gun = resolveLoadout({ arms: 'mg' }).arms;
+  assert.equal(gun.weapon, 'laser');
+  assert.equal(resolveLoadout({ arms: 'hmg' }).arms.weapon, 'laser');
   const flame = resolveLoadout({ arms: 'flame' }).arms;
   const water = resolveLoadout({ arms: 'water' }).arms;
   assert.equal(MECH_FLAME_RANGE, 40);
-  assert.ok(2 * flame.damage / mechShotInterval(flame) > gun.damage / mechShotInterval(gun));
+  assert.ok(flame.damage / mechShotInterval(flame) > gun.damage / mechShotInterval(gun));
   assert.equal(water.damage, 0);
 });
 
@@ -204,7 +207,7 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
   const { WormBody, WormDrive, WORM_RINGS, WORM_ARCH_BITE, WORM_ARCH_SPAN, WORM_SLAM_HIT } = await import('../src/game/mech/Worm.ts');
   const { VehicleController, offsetPosition } = await import('../src/game/VehicleController.ts');
   const { eastNorth } = await import('../src/game/meters.ts');
-  const { WORM_LENGTH, WORM_SPEED } = await import('../src/game/mech/MechSpec.ts');
+  const { WORM_LENGTH, WORM_SCALE, WORM_SPEED } = await import('../src/game/mech/MechSpec.ts');
   const origin: [number, number] = [-8.4, 40.2];
   const car = new VehicleController(origin, 0);
   const drive = new WormDrive();
@@ -223,7 +226,7 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
   for (const [i, ring] of rings.entries()) assert.ok(Math.abs(ring.u - ring.radius * 0.9) < 0.05, `ring ${i} at ${ring.u}`);
   // it runs about its length back from the head
   const tail = rings[rings.length - 1];
-  assert.ok(Math.abs(Math.hypot(tail.e, tail.n) - WORM_LENGTH) < 4, `tail ${Math.hypot(tail.e, tail.n)} m back`);
+  assert.ok(Math.abs(Math.hypot(tail.e, tail.n) - WORM_LENGTH) < 4 * WORM_SCALE, `tail ${Math.hypot(tail.e, tail.n)} m back`);
   // turning: the tail is still on the old line while the head has swung round
   crawl(2.5, ['KeyW', 'KeyD']);
   rings = body.pose(car.position, 0, car.heading, 0);
@@ -238,7 +241,7 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
   assert.ok(rings.every(ring => ring.depth > 0.95 && ring.u < -5), 'all of it underground');
   // and out again: the head first, the rest after it through the same hole
   assert.ok(drive.surface(car));
-  crawl(0.9, []);
+  crawl(0.9 * WORM_SCALE, []);
   rings = body.pose(car.position, 0, car.heading, 0);
   assert.ok(rings[0].depth < 0.05 && rings[rings.length - 1].depth > 0.9, 'head out, tail still under');
   crawl(5, []);
@@ -526,4 +529,46 @@ test('the dinosaur weaving along a roof\'s edge: a foot in the air does not chan
     // frame here, and ten storeys in one in the city)
     gait.feet.forEach((foot, k) => assert.ok(Math.abs(foot.u - before[k]) < 3, `a foot went ${Math.abs(foot.u - before[k]).toFixed(2)} m in one frame (${(i / 60).toFixed(2)} s)`));
   }
+});
+
+test('a lizard on a wall never pitches the tail or the nose through the ground', () => {
+  const halfTurn = Math.PI / 2;
+  for (const clearance of [0, 0.2, 1, 2, 4, 6, 8, 10, 12, 30]) {
+    for (const orientation of [1, -1] as const) {
+      const pitch = lizardWallPitch(orientation, clearance, orientation * halfTurn);
+      if (clearance >= 12) assert.ok(Math.abs(Math.abs(pitch) - halfTurn) < 0.02, `upright at ${clearance} m, got ${pitch}`);
+      if (Math.abs(pitch) > 1e-3) assert.ok(lizardBodyDrop(pitch) <= clearance, `pitch ${pitch.toFixed(3)} drops ${lizardBodyDrop(pitch).toFixed(2)} m with ${clearance} m of room`);
+      else assert.equal(pitch, 0);
+    }
+  }
+});
+
+test('backing down a wall, the lizard levels onto her feet instead of sinking', () => {
+  // roof north of the edge, she faces north and reverses off the south face: tail down
+  const edge: Position = [0, 0];
+  const start = offsetPosition(edge, 0, 1.15) as Position;
+  const world = {
+    ground: () => 0,
+    roof: (point: Position) => point[1] >= 0 ? 30 : null,
+    wall: () => ({ point: edge, altitude: 29, normal: [0, 0, -1] as const }),
+  };
+  const spider = new Spider();
+  const body = new VehicleController(start, 0);
+  let altitude = 30;
+  let climbed = false;
+  let steepLow = 0;
+  for (let i = 0; i < 60 * 12; i++) {
+    altitude = spider.step(1 / 60, body, altitude, new Set(['KeyS']), world, true);
+    if (spider.climbing) climbed = true;
+    if (spider.pitch > 0.05) {
+      const drop = lizardBodyDrop(spider.pitch);
+      assert.ok(drop <= altitude + 0.05, `tail ${drop.toFixed(2)} m below the root at ${altitude.toFixed(2)} m`);
+      if (altitude < 6 && spider.pitch > 1) steepLow = Math.max(steepLow, spider.pitch);
+    }
+  }
+  assert.ok(climbed, 'she never took the wall');
+  assert.equal(spider.climbing, false);
+  assert.ok(altitude < 0.35, `left the wall at ${altitude.toFixed(2)} m`);
+  assert.ok(Math.abs(spider.pitch) < 0.05);
+  assert.equal(steepLow, 0, 'she was still upright with the tail in the street');
 });

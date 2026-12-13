@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { seasonWeights, snowCover, worldTime } from './simpleLit.ts';
+import { seasonWeights, snowCover } from './simpleLit.ts';
 import {
   AERIAL_DETAIL,
   COMMON,
@@ -189,8 +189,10 @@ const GROUND_FRAGMENT = /* glsl */ `
     float sunOn = max(dot(sunNormal, uSun), 0.0);
     float sunSeen = sunOn > 0.0 ? sunShadow(vWorld, n) : 1.0;
     sunOn *= cloudSun(vWorld) * sunSeen;
-    vec3 light = uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * sunOn + (headlight(vWorld, n) + lampLight()) * 0.91;
-    gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(albedo) * light / 0.91, vWorld), 1.0));
+    vec3 light = uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * sunOn;
+    vec3 pigment = toLinear(albedo);
+    vec3 groundLit = moonSurface(pigment) * light / 0.91 + pigment * (headlight(vWorld, n) + lampLight());
+    gl_FragColor = linearToOutputTexel(vec4(fogged(groundLit, vWorld), 1.0));
   }
 `;
 
@@ -218,164 +220,48 @@ export function overlayMaterial(u: BaseUniforms, layer: number) {
 }
 
 /**
- * Water, drawn the comic way: a light swell, wind waves and ripples as layers of drifting
- * noise (no cos-grid), shown as flat light and dark strokes over the shore→deep colour and
- * the sky; the sun as a path of hard white flecks; broken foam along the banks. The mesh
- * is flat: the waves are all in the shading.
+ * Water as a flat blue: shore a little lighter, deep a little darker, lit by the sky and the
+ * sun with no glint. The swell, the noise and the sun path were a shader of their own and
+ * only cost time to compile and to draw.
  */
 export function waterMaterial(u: BaseUniforms) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, uTime: worldTime, uWorldShift: groundDetail.uWorldShift, uDetailScale: groundDetail.uDetailScale },
+    uniforms: {
+      uExag: u.uExag, uCameraPos: u.uCameraPos, uAmbient: u.uAmbient, uSun: u.uSun, uSunColor: u.uSunColor,
+      uFogColor: u.uFogColor, uFogNear: u.uFogNear, uFogFar: u.uFogFar, uTileFade: u.uTileFade,
+    },
     vertexShader: /* glsl */ `
       uniform float uExag;
       attribute float aGround;
       attribute float aShore;
-      attribute vec3 aColor;
       varying float vShore;
-      varying float vPool;
       varying vec3 vWorld;
       void main() {
         vShore = aShore;
-        vPool = aColor.r * 255.0;
         vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
         vWorld = world.xyz;
         gl_Position = projectionMatrix * viewMatrix * world;
       }
     `,
     fragmentShader: /* glsl */ `
-      ${COMMON}
-      uniform float uTime;
+      uniform vec3 uAmbient;
+      uniform vec3 uSun;
+      uniform vec3 uSunColor;
+      uniform vec3 uFogColor;
+      uniform float uFogNear;
+      uniform float uFogFar;
+      uniform float uTileFade;
+      uniform vec3 uCameraPos;
       varying float vShore;
-      varying float vPool;
       varying vec3 vWorld;
-      ${ANCHOR}
-
-      vec2 hash22(vec2 p) {
-        vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-        p3 += dot(p3, p3.yzx + 33.33);
-        return fract((p3.xx + p3.yz) * p3.zy) * 2.0 - 1.0;
-      }
-      // Gradient noise with its slope from the same four corners: x the value (about -0.5..0.5),
-      // yz its gradient. A wave's height and its tilt in one lookup, where differencing the
-      // height took four more. Quintic, so the tilt is smooth too (a cubic's creases showed
-      // in the glints); value noise is flat at every corner, which set the glints out in a grid.
-      vec3 noised(vec2 p) {
-        vec2 i = floor(p), f = fract(p);
-        vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0), du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
-        vec2 ga = hash22(i), gb = hash22(i + vec2(1.0, 0.0)), gc = hash22(i + vec2(0.0, 1.0)), gd = hash22(i + vec2(1.0, 1.0));
-        float va = dot(ga, f), vb = dot(gb, f - vec2(1.0, 0.0)), vc = dot(gc, f - vec2(0.0, 1.0)), vd = dot(gd, f - vec2(1.0, 1.0));
-        float k = va - vb - vc + vd;
-        return vec3(va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k,
-          ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd) + du * (u.yx * k + vec2(vb, vc) - va));
-      }
-
-      /**
-       * One layer of waves: noise stretched along the crests (cell: metres across a wave and
-       * along it), drifting across them at speed (m/s), steep being its slope (RMS). The
-       * layers before it push it about a little, so no two frames of the lattice line up.
-       * A layer whose waves are down to a few pixels (foot: a pixel's size on the water, m)
-       * is left out: it would only shimmer. seen adds up what is drawn, so the sun's path
-       * can stand in for the rest.
-       */
-      void waves(vec2 p, float foot, vec2 dir, vec2 cell, float speed, float steep, inout vec2 slope, inout float height, inout float seen) {
-        float w = 1.0 - smoothstep(cell.x * 0.18, cell.x * 0.55, foot);
-        if (w <= 0.0) return;
-        vec2 across = vec2(-dir.y, dir.x);
-        p += slope * cell.x * 1.5;
-        vec3 nz = noised(vec2((dot(p, dir) - uTime * speed) / cell.x, dot(p, across) / cell.y));
-        w *= steep;
-        slope += w * 2.0 * (dir * nz.y + across * nz.z * (cell.x / cell.y));
-        height += w * nz.x;
-        seen += w * w;
-      }
-
+      vec3 toLinear(vec3 c) { return pow(c, vec3(2.2)); }
       void main() {
-        vec2 p = anchored(vWorld.xz);
-        float t = uTime;
-        vec3 eyeVec = uCameraPos - vWorld;
-        float dist = length(eyeVec);
-        vec3 toEye = eyeVec / dist;
-        float footX = length(dFdx(p)), footY = length(dFdy(p));
-        float foot = sqrt(footX * footY);
-
-        // a light swell, wind waves across it, and two sizes of ripple (a pool has ripples only)
-        float calm = vPool > 0.5 ? 0.35 : 1.0;
-        vec2 slope = vec2(0.0);
-        float height = 0.0, seen = 0.0;
-        waves(p, foot, vec2(0.819, 0.574), vec2(9.0, 26.0), 1.3, 0.045 * calm, slope, height, seen);
-        waves(p, foot, vec2(0.996, -0.087), vec2(4.2, 10.0), 0.9, 0.075 * calm, slope, height, seen);
-        waves(p, foot, vec2(0.469, 0.883), vec2(1.5, 3.0), 0.55, 0.1 * calm, slope, height, seen);
-        waves(p, foot, vec2(-0.737, 0.675), vec2(0.6, 0.8), 0.3, 0.06 * calm, slope, height, seen);
-        // the slope (variance) of the layers too small to draw here, and the steepness of those drawn
-        float lost = max(0.02125 * calm * calm - seen, 0.0);
-        float rough = sqrt(seen);
-
         float depth = smoothstep(0.0, 28.0, vShore);
-        // soft mottling in the body of water, a touch lighter on the crests
-        float body = 0.92 + 0.1 * vnoise(p * 0.02 + t * 0.01) + 0.5 * height;
-
-        vec3 shallow = toLinear(vPool > 0.5 ? vec3(0.52, 0.84, 0.88) : vec3(0.34, 0.72, 0.76));
-        vec3 deep = toLinear(vPool > 0.5 ? vec3(0.22, 0.58, 0.72) : vec3(0.08, 0.28, 0.42));
-        // dusk-friendly: lean on ambient, keep a little sun on the surface
-        float sunAmt = max(uSun.y, 0.0);
-        float sunSeen = sunShadow(vWorld, vec3(0.0, 1.0, 0.0));
-        float sunVis = cloudSun(vWorld) * sunSeen;
-        vec3 lit = uAmbient * 1.05 * shadeSky(sunSeen) + uSunColor * (0.22 + 0.28 * sunAmt) * sunVis;
-        vec3 base = mix(shallow, deep, depth) * body * lit;
-
-        // the sky on the level water, smooth; the waves are drawn over it in flat strokes
-        float fresnel = pow(1.0 - max(toEye.y, 0.0), 3.2);
-        vec3 sky = toLinear(uFogColor) * vec3(0.82, 0.9, 1.02) * (0.55 + 0.45 * uAmbient.g / 0.73);
-        vec3 color = mix(base, sky, 0.08 + 0.42 * fresnel);
-
-        // A wave's far side takes the sky (a light stroke), the side facing the eye shows the
-        // deep water (a dark one): two flat tones with a clean edge, not a gradient. The tilt is
-        // counted in steepnesses, so the strokes cover the same share at any distance.
-        vec2 away = -normalize(toEye.xz + vec2(1e-5, 0.0));
-        float tilt = dot(slope, away) / max(rough, 0.02);
-        float edgeW = clamp(fwidth(tilt), 0.02, 0.6);
-        float strokes = smoothstep(0.02, 0.07, rough);
-        color = mix(color, sky, 0.3 * strokes * smoothstep(1.0 - edgeW, 1.0 + edgeW, -tilt));
-        color *= 1.0 - 0.16 * strokes * smoothstep(1.15 - edgeW, 1.15 + edgeW, tilt);
-
-        // The sun on the water: a patch glints where its slope is the one that mirrors the sun
-        // into the eye, to within the glint's size — hard-edged flecks, brighter than white.
-        vec3 halfV = normalize(uSun + toEye);
-        float miss = length(slope + halfV.xz / max(halfV.y, 0.05));
-        const float GLINT = 0.055;
-        float missW = clamp(fwidth(miss), 0.002, GLINT * 0.6);
-        float flecks = 1.0 - smoothstep(GLINT - missW, GLINT + missW, miss);
-        // Where the ripples are too small to draw their glints would be too: there the path is
-        // the share of them that would glint (wider and fainter the more is left out, stronger
-        // at a grazing angle), drawn as sparks a few pixels across at any distance.
-        float spread = GLINT * GLINT + 2.0 * lost;
-        float graze = clamp(0.3 / max(toEye.y, 0.01), 1.0, 3.0);
-        float path = min(graze * GLINT * GLINT / spread, 1.0) * exp(-miss * miss / spread);
-        float far = smoothstep(0.0, 0.7, 2.0 * lost / spread);
-        if (far > 0.0 && path > 0.004) {
-          // two sizes of spark, a power of two apart, faded one into the other (never finer
-          // than 0.25 m: the noise's coordinates run out of digits)
-          float lod = max(log2(max(footX, footY) * 2.5), -2.0);
-          float l0 = floor(lod), blend = lod - l0;
-          float size = exp2(l0);
-          float s = mix(vnoise(p / size + vec2(t * 0.35, t * 0.2)), vnoise(p / (2.0 * size) + vec2(11.3 - t * 0.25, t * 0.3)), blend);
-          // a blend of two is flatter than either: stretch it back, or the sparks thin out halfway
-          s = (s - 0.5) / sqrt(blend * blend + (1.0 - blend) * (1.0 - blend)) + 0.5;
-          float level = 1.0 - sqrt(min(path * 0.8, 1.0)) * 0.83;
-          path = mix(path, smoothstep(level, level + 0.05, s), 0.8 * smoothstep(0.004, 0.02, path));
-        }
-        color += uSunColor * 3.0 * mix(flecks, path, far) * smoothstep(0.0, 0.08, uSun.y) * sunVis;
-
-        // foam: noisy broken lace along the bank — never sin(x)*sin(y)
-        float near = 1.0 - smoothstep(60.0, 420.0, dist);
-        float edge = 1.0 - smoothstep(0.05, 1.15, vShore);
-        if (near > 0.0 && edge > 0.0) {
-          float lace = vnoise(p * 0.55 + t * 0.12) * 0.55 + vnoise(p * 1.4 - t * 0.2) * 0.45;
-          float foam = edge * smoothstep(0.35, 0.72, lace) * (vPool > 0.5 ? 0.25 : 0.55) * near;
-          color = mix(color, toLinear(vec3(0.93, 0.97, 0.98)) * (uAmbient + uSunColor * 0.35), foam);
-        }
-
-        gl_FragColor = linearToOutputTexel(vec4(fogged(color, vWorld), 1.0));
+        vec3 blue = mix(vec3(0.34, 0.70, 0.76), vec3(0.10, 0.32, 0.48), depth);
+        vec3 lit = toLinear(blue) * (uAmbient * 0.95 + uSunColor * max(uSun.y, 0.0) * 0.2);
+        float fog = smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos));
+        fog = 1.0 - (1.0 - fog) * uTileFade;
+        gl_FragColor = linearToOutputTexel(vec4(mix(lit, toLinear(uFogColor), fog), 1.0));
       }
     `,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
@@ -498,6 +384,7 @@ export function roadMaterial(u: BaseUniforms, track = false) {
           return;
         }
         // asphalt is worn unevenly: broad lighter and darker stretches, and darker patched spots
+        // (on the asphalt only, below: paint, kerbs and paths keep an even tone)
         vec2 wa = anchored(vWorld.xz);
         float wear = 0.94 + 0.1 * vnoise(wa * 0.08) + 0.04 * vnoise(wa * 0.9);
         float mend = smoothstep(0.66, 0.74, vnoise(wa * 0.21 + 13.0)) * 0.08;
@@ -510,7 +397,9 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         float green = smoothstep(0.02, 0.1, vColor.g - max(vColor.r, vColor.b));
         vec4 grain = groundGrain(vWorld);
         float detail = (1.0 + grain.a * asphalt * 0.7 + grain.r * green * 0.6) * pavedSurface(asphalt, green, lum, aerial);
-        gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * mix((wear - mend) * detail, 0.98, aerial) * light, vWorld), 1.0));
+        // the rest at the neutral tone the far road has, so nothing steps where detail fades out
+        float worn = mix(0.98, wear - mend, asphalt);
+        gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * mix(worn * detail, 0.98, aerial) * light, vWorld), 1.0));
       }
     `,
     polygonOffset: true,

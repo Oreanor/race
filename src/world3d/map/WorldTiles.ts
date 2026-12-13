@@ -112,18 +112,19 @@ const FAST_REACH = 900;
  * FLORA_SMALL_HIDE, 900 m at most) — over a third of a tile's meshes, each an upload and a
  * first draw. Nothing looks different: they go up, from the same data, as the car comes near.
  */
-const NEAR_DETAIL_M = 1500;
-/** jobs a worker holds at once (one building, one ready to go) */
-const WORKER_QUEUE = 2;
+const NEAR_DETAIL_M = 1250;
+/** Keep waiting jobs on the page so their source buffers stay shared. */
+const WORKER_QUEUE = 1;
 /** workers in all while the map is open (cores allowing): see mapCrew */
-const MAP_WORKERS = 8;
+const MAP_WORKERS = 6;
 /** the map's extra workers are kept this long (ms) after it closes: M is pressed again and again */
-const MAP_CREW_LINGER = 30000;
+const MAP_CREW_LINGER = 8000;
 /** how much tile memory (bytes, estimated) is kept before the least recently needed go */
-const RESIDENT_BUDGET = 600 * 1048576;
+const RESIDENT_BUDGET = 384 * 1048576;
 
 /** A tile's resident size, as stats() estimates it. */
 function tileBytes(data: WorldTileData) {
+  if (data.bufferBytes != null) return data.bufferBytes;
   return data.buildings.stats.bytes + data.raw.byteLength
     + [data.ground.terrain, ...data.ground.layers, data.ground.water].reduce((n, m) => n + m.positions.byteLength * 2, 0)
     + [data.roads, data.roadEdges, data.roadMarks].reduce((n, m) => n + (m?.positions.byteLength ?? 0) * 2, 0);
@@ -322,6 +323,7 @@ export class WorldTiles {
   private pending = new Map<string, Pending>();
   private workers: Worker[] = [];
   private workerReady: boolean[] = [];
+  private readonly workerCache = new WeakMap<Worker, Set<string>>();
   private workerRestarts: number[] = [];
   private restartTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private load: number[] = [];
@@ -329,6 +331,14 @@ export class WorldTiles {
   private driveWorkers = 0;
   /** how many workers the open map may have in all */
   private mapWorkers = 0;
+  /**
+   * Loader only. Full tiles out to a look around the car; lite tiles (no furniture,
+   * no neighbour fetch) out to a short flight and a pan of the map.
+   */
+  bootFullRadius = 1600;
+  bootLiteRadius = 3200;
+  /** Spawn the loader warmed. Kept while the overhead map is still near it, so a pan does not evict the margin. */
+  bootHold: LngLat | null = null;
   private mapBuild = false;
   private mapClosedAt = 0;
   private jobs = new Map<number, { key: string; worker: number }>();
@@ -364,6 +374,8 @@ export class WorldTiles {
   onMesh: (mesh: THREE.Mesh) => void = () => {};
   /** metres the flight haze stands nearer than it would (ThreeMap, for a slow machine): the tiles load that much less wide */
   hazeCut = 0;
+  uploadBacklog = 0;
+  private compactUntil = 0;
   /** metres the haze stands further off than on medium quality (ThreeMap.setReach; less than 0 on low): the tiles load that much wider */
   reachMore = 0;
   /** something that casts the sun's shadow moved, came or went (the shadow map may redraw) */
@@ -382,11 +394,9 @@ export class WorldTiles {
     this.waterMat = waterMaterial(uniforms);
     this.vegetation = new VegetationRenderer(uniforms);
     tileTemplate().then((t) => { this.template = t; });
-    // Building is what the streaming waits on, so the spare cores build tiles: one core for
-    // the page (two from 6 cores up: the GPU driver needs one too), at most 6 workers
-    // (4 left half of an 8-core machine idle while the road ahead was still black).
+    // Bound concurrent geometry builds and leave headroom for the renderer and driver.
     const cores = navigator.hardwareConcurrency || 4;
-    const size = Math.min(4, Math.max(1, cores - 2));
+    const size = Math.min(3, Math.max(1, cores - 2));
     for (let i = 0; i < size; i++) {
       this.load.push(0);
       this.workerRestarts.push(0);
@@ -444,6 +454,9 @@ export class WorldTiles {
       this.workerReady[index] = true;
       worker.onmessage = event => {
         if (this.disposed || this.workers[index] !== worker || !this.workerReady[index]) return;
+        if (event.data.cached && this.jobs.has(event.data.id)) {
+          this.workerCache.set(worker, new Set(event.data.cached));
+        }
         this.receive(index, event.data);
         if (event.data.ok) this.workerRestarts[index] = 0;
       };
@@ -561,12 +574,20 @@ export class WorldTiles {
     // (less wide when the haze is pulled in for a slow machine: hazeCut)
     const reachExtra = burst || starting ? 0 : Math.max(0, Math.round((Math.min(FAST_REACH, Math.max((this.speed - 40) * 9, 700 * flightDetail, 0)) - this.hazeCut) / 300) * 300);
     const more = burst || starting ? 0 : Math.round(this.reachMore / 250) * 250;
-    const loadRadius = o.loadRadius + reachExtra + more, unloadRadius = o.unloadRadius + reachExtra + more;
+    // Keep the current view and a runway ahead, but drop speculative tiles
+    // around the sides under pressure. Hysteresis avoids rebuilding the ring
+    // immediately after eviction. Map and destination preparation keep priority.
+    const compact = !screen && !starting && !burst && !destination?.visualOnly &&
+      nowMove < this.compactUntil && flightDetail < 0.1 && this.speed < 40;
+    const margin = compact ? Math.min(600, Math.max(0, o.loadRadius - 2200)) : 0;
+    const loadRadius = o.loadRadius + reachExtra + more - margin;
+    const unloadRadius = compact ? loadRadius + 250 : o.unloadRadius + reachExtra + more;
     const planKey = [o.zoom, loadRadius, unloadRadius, burst, calm, starting,
       Math.floor(mercatorX(focus[0]) * cosLat / 20), Math.floor(mercatorY(focus[1]) * cosLat / 20),
       Math.round(heading / 0.08), screen ? `${screen.west},${screen.south},${screen.east},${screen.north}` : '',
       player ? `${Math.round(player[0] * 2000)},${Math.round(player[1] * 2000)}` : '',
-      destination ? `${destination.at}:${destination.radius}:${Boolean(destination.visualOnly)}` : ''].join(':');
+      destination ? `${destination.at}:${destination.radius}:${Boolean(destination.visualOnly)}` : '',
+      (starting || this.bootHold) ? `${this.bootFullRadius}:${this.bootLiteRadius}:${this.bootHold ? 1 : 0}` : ''].join(':');
     let wanted: PlannedTile[];
     let keep: Set<string>;
     let arrival: Set<string>;
@@ -595,9 +616,35 @@ export class WorldTiles {
       wanted = [...rect, ...ring.filter((t) => !inRect.has(t.key))];
       this.ringKeys = inRing;
       for (const t of wanted) keep.add(t.key);
+      // The loader's disc stays while this view is still the spawn. Otherwise the
+      // first pan evicts the margin and the edges go empty again.
+      if (this.bootHold) {
+        const dx = (focus[0] - this.bootHold[0]) * METERS_PER_DEGREE * cosLat;
+        const dy = (focus[1] - this.bootHold[1]) * METERS_PER_DEGREE;
+        if (Math.hypot(dx, dy) < this.bootLiteRadius) {
+          const held = new Set(wanted.map(tile => tile.key));
+          for (const tile of tilesAround(this.bootHold, this.bootLiteRadius, o.zoom)) {
+            keep.add(tile.key);
+            if (!held.has(tile.key)) wanted.push(tile);
+          }
+        }
+      }
+    } else if (starting) {
+      // The picture is still covered. Full detail only as far as a look around the
+      // car; the rest of the disc is lite, so a pan of the map or a takeoff does
+      // not build furniture for tiles the player will cross in a few seconds.
+      const fullR = this.bootFullRadius || STARTUP_TILE_RADIUS;
+      const liteR = Math.max(fullR, this.bootLiteRadius || fullR);
+      wanted = tilesAround(focus, liteR, o.zoom);
+      this.bootHold = [focus[0], focus[1]];
+      this.ringKeys = new Set<string>();
+      for (const tile of wanted) {
+        keep.add(tile.key);
+        if (tile.distance <= fullR) this.ringKeys.add(tile.key);
+      }
     } else {
       this.ringKeys = new Set<string>();
-      wanted = tilesAround(stream, starting ? STARTUP_TILE_RADIUS : loadRadius, o.zoom);
+      wanted = tilesAround(stream, loadRadius, o.zoom);
       // prefer tiles in front of travel when several are equally near
       if (!burst) {
         const he = Math.sin(heading), hn = Math.cos(heading);
@@ -646,14 +693,18 @@ export class WorldTiles {
     let resident = 0;
     for (const [key, live] of this.tiles) {
       if (keep.has(key)) live.usedAt = nowUse;
-      resident += live.bytes;
+      resident += live.bytes + (live.retire?.bytes ?? 0);
     }
     this.freeDoomed(calm ? 0.3 : 1);
+    if (resident > RESIDENT_BUDGET || this.uploadBacklog > 200) this.compactUntil = nowUse + 30000;
     if (resident > RESIDENT_BUDGET && !calm) {
-      const spare = [...this.tiles.values()].filter((l) => !keep.has(l.key)).sort((a, b) => a.usedAt - b.usedAt);
+      // The unload ring is a cache, not a dependency. Never evict a wanted
+      // tile, including arrivals and the player's ring on the overhead map.
+      const protectedKeys = screen || starting || burst ? keep : this.streamPlan!.wantedKeys;
+      const spare = [...this.tiles.values()].filter((l) => !protectedKeys.has(l.key)).sort((a, b) => a.usedAt - b.usedAt);
       // a few a frame: dumping a map's worth at once hitches
       for (let n = 0; n < spare.length && n < 3 && resident > RESIDENT_BUDGET; n++) {
-        resident -= spare[n].bytes;
+        resident -= spare[n].bytes + (spare[n].retire?.bytes ?? 0);
         this.unload(spare[n].key, spare[n]);
       }
     }
@@ -673,12 +724,13 @@ export class WorldTiles {
     const now = performance.now();
     // camera blends must stay smooth — never storm the GPU mid-lerp (was 5–7 FPS on M open)
     const mapBurst = !!screen && !calm;
-    this.mapCrew(mapBurst, now);
+    // the loader is covered: spare cores can build. Driving keeps the small crew.
+    this.mapCrew(mapBurst || starting, now);
     const crew = this.crew();
     // intro fly-in: zero new fetches / uploads — even one tower chunk was the 17 fps hitch
-    const flightCap = calm ? 0 : starting ? Math.min(o.maxInFlight, crew, 2)
+    const flightCap = calm ? 0 : starting ? Math.min(o.maxInFlight, Math.max(1, crew))
       : burst ? Math.min(o.maxInFlight, crew * 2)
-      : Math.max(o.maxInFlight, crew * (WORKER_QUEUE + 1));
+      : mapBurst ? Math.max(o.maxInFlight, crew * 2) : Math.min(o.maxInFlight, crew * 3);
     // Lite tiles (no furniture, no bridge solve: about twice as quick to build) wherever the
     // car is not about to be: the map's rectangle outside the ring round the car, and, driving,
     // the far side of the load circle — at full speed the black edge came on faster than full
@@ -687,15 +739,19 @@ export class WorldTiles {
     const fmx = mercatorX(focus[0]), fmy = mercatorY(focus[1]);
     // ~12 s of travel for a full build to come in (500 km/h: ~2.7 km), the rest of the circle lite
     const fullNear = FULL_NEAR_M + Math.min(1700, this.speed * 12) * (1 - 0.72 * flightDetail);
+    const fullLimit = starting ? (this.bootFullRadius || STARTUP_TILE_RADIUS) : fullNear;
     for (const plan of wanted) {
       const full = screen
         ? this.ringKeys.has(plan.key)
-        : starting || arrival.has(plan.key) || distanceToTile(fmx, fmy, plan.tile, cosLat) <= fullNear;
+        : arrival.has(plan.key) || distanceToTile(fmx, fmy, plan.tile, cosLat) <= fullLimit;
       const have = this.tiles.get(plan.key);
       if ((have && !(have.data?.lite && full)) || this.pending.has(plan.key)) continue;
       const failed = this.failures.get(plan.key);
       if (failed && now < failed.at) continue;
       if (this.pending.size >= flightCap) break;
+      // Let the GPU catch up before building another distant tile. Ground
+      // near the player and explicit destinations must remain schedulable.
+      if (!screen && !burst && !starting && !full && !destination && this.uploadBacklog > 200) continue;
       // keep a couple of slots for the car ring, but don't starve the panned-in view
       if (screen && this.ringKeys.size && !this.ringKeys.has(plan.key)) {
         let far = 0;
@@ -709,7 +765,7 @@ export class WorldTiles {
     if (calm) {
       budget = 0;
     } else if (starting) {
-      budget = 2;
+      budget = 4;
     } else if (burst) {
       budget = 4;
     } else if (mapBurst) {
@@ -721,7 +777,7 @@ export class WorldTiles {
       budget = 2;
     }
     // wanted tiles first; the rest only when not calm (leftovers hitched the intro fly-in)
-    const uploadDeadline = performance.now() + (starting ? 2 : mapBurst ? 8 : burst ? 4 : 2);
+    const uploadDeadline = performance.now() + (starting ? 6 : mapBurst ? 8 : burst ? 4 : 1.25);
     // every tile in view gets its ground, water and roads first, then the buildings and the
     // plants: one tile at a time (all its detail before the next one's ground) left the map
     // black for a minute behind a thousand queued steps
@@ -827,11 +883,19 @@ export class WorldTiles {
     this.ready = this.ready.filter((r) => this.pending.get(r.key)?.id === r.id && this.jobs.has(r.id));
     const order = new Map((this.streamPlan?.wanted ?? []).map((t, i) => [t.key, i]));
     this.ready.sort((a, b) => (order.get(a.key) ?? 1e9) - (order.get(b.key) ?? 1e9));
-    const queueSize = this.starting ? 1 : WORKER_QUEUE;
+    const queueSize = WORKER_QUEUE;
     while (this.ready.length) {
-      let worker = -1;
+      let worker = -1, bestHits = -1;
+      const next = this.ready[0];
       for (let i = 0, crew = this.crew(); i < crew; i++) {
-        if (this.workerReady[i] && this.load[i] < queueSize && (worker < 0 || this.load[i] < this.load[worker])) worker = i;
+        if (!this.workerReady[i] || this.load[i] >= queueSize) continue;
+        const cache = this.workerCache?.get(this.workers[i]);
+        let hits = 0;
+        if (cache) {
+          for (const url in next.vectors) if (cache.has(url)) hits++;
+          for (const url in next.demBytes) if (cache.has(url)) hits++;
+        }
+        if (hits > bestHits) { worker = i; bestHits = hits; }
       }
       if (worker < 0) return;
       const r = this.ready.shift()!;
@@ -862,8 +926,8 @@ export class WorldTiles {
     // fails is left to the worker, the tile's own failure fails the job as before
     const vectors: Record<string, ArrayBuffer> = {}, demBytes: Record<string, ArrayBuffer | null> = {};
     const gathered = Promise.all([
-      ...vectorUrls.map((url) => this.fetchBytes(url, 'vector', id).then((b) => { if (b) vectors[url] = b.slice(0); }, () => {})),
-      ...demUrls.map((url) => this.fetchBytes(url, 'dem', id).then((b) => { demBytes[url] = b ? b.slice(0) : null; }, () => {})),
+      ...vectorUrls.map((url) => this.fetchBytes(url, 'vector', id).then((b) => { if (b) vectors[url] = b; }, () => {})),
+      ...demUrls.map((url) => this.fetchBytes(url, 'dem', id).then((b) => { demBytes[url] = b; }, () => {})),
     ]);
     void gathered.then(() => {
       // dropped (cancelled or the tile left the plan) while its bytes came: nothing to build
@@ -875,7 +939,22 @@ export class WorldTiles {
 
   private post(worker: number, id: number, key: string, tile: TileId, lite: boolean, vectorUrl: string, demUrl: string | null, demNeighbours: (string | null)[] | null, vectors: Record<string, ArrayBuffer>, demBytes: Record<string, ArrayBuffer | null>) {
     try {
-    const transfer = [...Object.values(vectors), ...Object.values(demBytes).filter((b): b is ArrayBuffer => !!b)];
+    // Queued jobs share the page cache. Only copy missing inputs for the
+    // selected worker, never transfer (and detach) the page's originals.
+    const target = this.workers[worker];
+    const cached = this.workerCache.get(target);
+    this.workerCache.delete(target);
+    const transfer: ArrayBuffer[] = [];
+    for (const inputs of [vectors, demBytes]) {
+      for (const [url, bytes] of Object.entries(inputs)) {
+        if (cached?.has(url)) delete inputs[url];
+        else if (bytes) {
+          const copy = bytes.slice(0);
+          inputs[url] = copy;
+          transfer.push(copy);
+        }
+      }
+    }
     this.workers[worker].postMessage({
       type: 'world', id, tile,
       vectorUrl,
@@ -1065,6 +1144,7 @@ export class WorldTiles {
         this.lampLit(caster(mesh), live);
         mesh.visible = true;
         group.add(mesh);
+        mesh.updateMatrixWorld(true);
         const list = live.props.get(mesh.name);
         if (list) list.push(mesh); else live.props.set(mesh.name, [mesh]);
         if (mesh.name.startsWith('flora')) {
@@ -1072,7 +1152,6 @@ export class WorldTiles {
           for (const index of this.charredTrees.get(live.key) ?? []) this.charTreeMesh(live, index, mesh);
         }
       }
-      group.updateMatrixWorld(true);
     };
     // one batch a step (each re-queues itself until its part is done), then `last`
     const propUpload = (part: 'far' | 'near', last: () => void) => {
@@ -1168,7 +1247,14 @@ export class WorldTiles {
     geometry.setIndex(new THREE.BufferAttribute(chunk.index, 1));
     // aGround*uExag lifts walls in the vertex shader (not in positions): the sphere is
     // raised to the chunk's ground, else a city 600 m up culls the houses by the car.
-    geometry.boundingSphere = new THREE.Sphere(
+    if (chunk.bounds) {
+      const [x0, y0, z0, x1, y1, z1, lo, hi] = chunk.bounds;
+      const box = new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
+      geometry.boundingBox = box;
+      geometry.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+      geometry.userData.baseSphere = geometry.boundingSphere.clone();
+      geometry.userData.groundSpan = [lo, hi];
+    } else geometry.boundingSphere = new THREE.Sphere(
       new THREE.Vector3(chunk.cx, chunk.maxHeight / 2, chunk.cz),
       Math.hypot(chunk.radius * Math.SQRT2, chunk.maxHeight) + 20,
     );
@@ -1274,7 +1360,30 @@ export class WorldTiles {
     ground.needsUpdate = true;
   }
 
-  /** Hide whole tiles that are entirely inside opaque fog (invisible anyway). */
+  private readonly buildingBox = new THREE.Box3();
+
+  /** Cull only the main pass. Off-camera buildings can still cast visible shadows. */
+  cullBuildings(clip: THREE.Matrix4, eye: THREE.Vector3, far: number) {
+    this.frustum.setFromProjectionMatrix(clip);
+    const box = this.buildingBox, scale = this.sceneScale, relief = this.uniforms.uExag.value;
+    for (const live of this.tiles.values()) {
+      if (!live.group.visible) continue;
+      const origin = live.group.position;
+      for (const mesh of live.buildings) {
+        const { boundingBox, userData } = mesh.geometry;
+        // A zero mask belongs to the GPU upload queue.
+        if (!boundingBox || !mesh.layers.isEnabled(SHADOW_LAYER)) continue;
+        const { min, max } = boundingBox;
+        const [lo, hi] = userData.groundSpan;
+        box.min.set(origin.x + min.x * scale, min.y + lo * relief, origin.z + min.z * scale);
+        box.max.set(origin.x + max.x * scale, max.y + hi * relief, origin.z + max.z * scale);
+        box.expandByScalar(2);
+        if (this.frustum.intersectsBox(box) && box.distanceToPoint(eye) <= far) mesh.layers.enable(0);
+        else mesh.layers.disable(0);
+      }
+    }
+  }
+
   /**
    * Trees' level of detail per tile, from the camera: `eye` in scene space,
    * `above` the camera's height over the ground (m). The distance is to the
@@ -1327,7 +1436,11 @@ export class WorldTiles {
         const x1 = live.group.position.x + b[2] * this.sceneScale;
         const z1 = live.group.position.z + b[3] * this.sceneScale;
         const dx = Math.max(x0 - eye.x, 0, eye.x - x1), dz = Math.max(z0 - eye.z, 0, eye.z - z1);
-        this.vegetation.floraDetail(mesh, Math.hypot(dx, dz), above, floraScale);
+        const distance = Math.hypot(dx, dz);
+        this.vegetation.floraDetail(mesh, distance, above, floraScale);
+        // lodBounds contains trunk positions. Leave room for crowns and camera
+        // movement between LOD updates, and preserve the small-plant cutoff.
+        mesh.visible = mesh.userData.floraLevel !== 'hidden' && distance < this.uniforms.uFogFar.value + 80;
       }
     }
   }
@@ -2766,11 +2879,43 @@ export class WorldTiles {
 
   loadedAround(focus: LngLat, radius: number) {
     const wanted = tilesAround(focus, radius, this.options.zoom);
-    return wanted.length > 0 && wanted.every((t) => {
-      const live = this.tiles.get(t.key);
-      // (near the place itself the tile's small props must be up too: see NEAR_DETAIL_M)
-      return !!live && !live.data?.lite && !live.waiting.length && !(live.deferred && t.distance < NEAR_DETAIL_M);
-    });
+    return wanted.length > 0 && wanted.every((t) => this.tileReady(t));
+  }
+
+  /**
+   * How much of the ring is on the GPU: 0 none, 1 every tile built and warmed.
+   * A tile that has arrived but is still uploading counts part-way, so the
+   * loading bar moves while the streets come in instead of sitting still.
+   */
+  /**
+   * Share of `radius` that is built. Tiles inside `fullRadius` must be full;
+   * past that a lite tile (ground and houses, no furniture) counts.
+   */
+  loadShare(focus: LngLat, radius: number, fullRadius: number, warming: (mesh: THREE.Mesh) => boolean) {
+    const wanted = tilesAround(focus, radius, this.options.zoom);
+    if (!wanted.length) return 0;
+    let score = 0;
+    for (const tile of wanted) {
+      const live = this.tiles.get(tile.key);
+      if (!live) continue;
+      const near = tile.distance <= fullRadius;
+      const uploaded = !live.waiting.length
+        && (near ? !live.data?.lite : true)
+        && !(live.deferred && near && tile.distance < NEAR_DETAIL_M);
+      if (!uploaded) { score += 0.45; continue; }
+      let pending = false;
+      live.group.traverse(object => {
+        if ((object as THREE.Mesh).isMesh && warming(object as THREE.Mesh)) pending = true;
+      });
+      score += pending ? 0.75 : 1;
+    }
+    return score / wanted.length;
+  }
+
+  private tileReady(tile: PlannedTile) {
+    const live = this.tiles.get(tile.key);
+    // (near the place itself the tile's small props must be up too: see NEAR_DETAIL_M)
+    return !!live && !live.data?.lite && !live.waiting.length && !(live.deferred && tile.distance < NEAR_DETAIL_M);
   }
 
   /** Includes hidden meshes still waiting for their first GPU upload. */
@@ -2805,9 +2950,7 @@ export class WorldTiles {
     let buildings = 0, bytes = 0;
     for (const live of this.tiles.values()) {
       buildings += live.data.buildings.stats.buildings;
-      bytes += live.data.buildings.stats.bytes + live.data.raw.byteLength
-        + [live.data.ground.terrain, ...live.data.ground.layers, live.data.ground.water].reduce((n, m) => n + m.positions.byteLength * 2, 0)
-        + live.data.roads.positions.byteLength * 2;
+      bytes += live.bytes + (live.retire?.bytes ?? 0);
     }
     const avg = (l: number[]) => l.length ? l.reduce((a, b) => a + b, 0) / l.length : 0;
     return { loaded: this.tiles.size, inFlight: this.pending.size, buildings, residentMB: bytes / 1048576, avgFetchMs: avg(this.fetchTimes), avgBuildMs: avg(this.buildTimes) };
@@ -2818,6 +2961,9 @@ export class WorldTiles {
     for (const entry of this.fetching.values()) entry.controller.abort();
     this.fetching.clear();
     this.bytes.clear();
+    this.ready.length = 0;
+    this.pending.clear();
+    this.jobs.clear();
     for (const timer of this.restartTimers.values()) clearTimeout(timer);
     this.restartTimers.clear();
     for (const [key, live] of [...this.tiles]) this.unload(key, live);

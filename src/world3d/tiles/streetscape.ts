@@ -6,6 +6,7 @@
 // half a step off the trees.
 
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
+import type { Spot } from './furniture.ts';
 import { mercatorX, mercatorY } from '../mercator.ts';
 import { isPedestrian, railKind, roadStyle, TRACK_HALF } from './roadStyle.ts';
 
@@ -81,11 +82,62 @@ function segmentDistance(x: number, z: number, a: Pt, b: Pt) {
   return Math.hypot(x - a[0] - t * dx, z - a[1] - t * dz);
 }
 
+type Road = { line: Pt[]; half: number; cls: string; bridge: boolean; ramp: boolean };
+
+// Tile data often splits a boulevard at every junction, sometimes reversing
+// the next piece. Continue only through unambiguous, nearly straight joins.
+function continuousRoads(roads: Road[]) {
+  type End = { road: Road; first: boolean; dx: number; dz: number };
+  const nodes = new Map<string, End[]>();
+  const key = (r: Road, p: Pt) => [r.cls, r.bridge, p[0], p[1]].join('/');
+  for (const road of roads) {
+    if (road.ramp || !/motorway|trunk|primary|secondary|tertiary/.test(road.cls)) continue;
+    for (const first of [true, false]) {
+      const line = road.line, i = first ? 0 : line.length - 1;
+      const p = line[i], q = line[i + (first ? 1 : -1)];
+      const dx = q[0] - p[0], dz = q[1] - p[1], length = Math.hypot(dx, dz);
+      if (!length) continue;
+      const k = key(road, p);
+      if (!nodes.has(k)) nodes.set(k, []);
+      nodes.get(k)!.push({ road, first, dx: dx / length, dz: dz / length });
+    }
+  }
+  const used = new Set<Road>();
+  const result: Road[] = [];
+  for (const road of roads) {
+    if (used.has(road)) continue;
+    used.add(road);
+    const line = road.line.slice();
+    for (let side = 0; side < 2; side++) {
+      let current = road;
+      for (;;) {
+        const ends = nodes.get(key(current, line[line.length - 1]));
+        if (!ends || current.ramp) break;
+        const from = ends.find(e => e.road === current);
+        if (!from) break;
+        const matches = (a: End) => ends.filter(b => a.dx * b.dx + a.dz * b.dz < -0.87);
+        const next = matches(from);
+        if (next.length !== 1 || matches(next[0]).length !== 1 || used.has(next[0].road)) break;
+        current = next[0].road;
+        used.add(current);
+        const points = current.line;
+        for (let j = 1; j < points.length; j++) line.push(points[next[0].first ? j : points.length - 1 - j]);
+      }
+      line.reverse();
+    }
+    const a = line[0], b = line[line.length - 1];
+    if (a[0] > b[0] || (a[0] === b[0] && a[1] > b[1])) line.reverse();
+    result.push({ ...road, line });
+  }
+  return result;
+}
+
 export function planStreets(
   corner: [number, number],
   span: number,
   metersScale: number,
   features: Record<string, MapFeature[]>,
+  stops: Spot[] = [],
 ) {
   const toMerc = 1 / metersScale;
   const local = (p: number[]): Pt => [mercatorX(p[0]) - corner[0], corner[1] - mercatorY(p[1])];
@@ -101,12 +153,12 @@ export function planStreets(
       if (ring.length < 3) continue;
       let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
       for (const [x, z] of ring) { x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z); }
-      blocks.addBox(x0, z0, x1, z1, ring);
+      const pad = 2 * toMerc;
+      blocks.addBox(x0 - pad, z0 - pad, x1 + pad, z1 + pad, ring);
     }
   }
 
   // roads: lines with their half width (mercator meters)
-  type Road = { line: Pt[]; half: number; cls: string; sub: string; bridge: boolean };
   const roads: Road[] = [];
   const segs = new Grid<{ a: Pt; b: Pt; half: number }>(30 * toMerc);
   const tracks = new Grid<{ a: Pt; b: Pt; half: number }>(30 * toMerc);
@@ -132,12 +184,13 @@ export function planStreets(
         }
         continue;
       }
-      if (!style) continue;
+      if (!style || line.length < 2) continue;
       const half = style.width / 2 * toMerc;
-      roads.push({ line, half, cls, sub, bridge: p.brunnel === 'bridge' });
+      if (!isPedestrian(cls, sub)) roads.push({ line, half, cls, bridge: p.brunnel === 'bridge', ramp: Number(p.ramp) === 1 });
+      const pad = half + 4 * toMerc;
       for (let i = 1; i < line.length; i++) {
         const a = line[i - 1], b = line[i];
-        segs.addBox(Math.min(a[0], b[0]) - half, Math.min(a[1], b[1]) - half, Math.max(a[0], b[0]) + half, Math.max(a[1], b[1]) + half, { a, b, half });
+        segs.addBox(Math.min(a[0], b[0]) - pad, Math.min(a[1], b[1]) - pad, Math.max(a[0], b[0]) + pad, Math.max(a[1], b[1]) + pad, { a, b, half });
       }
     }
   }
@@ -145,8 +198,17 @@ export function planStreets(
   const clearOfRails = (x: number, z: number, radius: number) => tracks.at(x, z)
     .every(({ a, b, half }) => segmentDistance(x, z, a, b) >= half + radius * toMerc);
 
-  const clear = (x: number, z: number, kerb: number, radius: number) => {
-    for (const s of segs.at(x, z)) if (segmentDistance(x, z, s.a, s.b) < s.half + kerb) return false;
+  const clear = (x: number, z: number, kerb: number, radius: number, yaw?: number) => {
+    // Leave the corners of crossing streets open. The normal kerb setback
+    // still applies to the host road and parallel carriageways.
+    const nx = Math.sin(yaw ?? 0), nz = Math.cos(yaw ?? 0);
+    for (const s of segs.at(x, z)) {
+      const gap = segmentDistance(x, z, s.a, s.b) - s.half;
+      if (gap < kerb) return false;
+      if (yaw === undefined || gap >= 3 * toMerc) continue;
+      const dx = s.b[0] - s.a[0], dz = s.b[1] - s.a[1];
+      if (Math.abs(dx * nx + dz * nz) > 0.6 * Math.hypot(dx, dz)) return false;
+    }
     for (const ring of blocks.at(x, z)) {
       if (insideRing(x, z, ring)) return false;
       for (const [dx, dz] of [[radius, 0], [-radius, 0], [0, radius], [0, -radius]]) if (insideRing(x + dx, z + dz, ring)) return false;
@@ -154,18 +216,41 @@ export function planStreets(
     return true;
   };
 
-  const plants: StreetPlant[] = [];
-  /** May a hedge stand here: off every road and its verge, off the rails, out of the houses and the water. */
-  const hedgeFree = (x: number, z: number) => {
-    if (!inTile(x, z) || !clearOfRails(x, z, 1)) return false;
-    for (const s of segs.at(x, z)) if (segmentDistance(x, z, s.a, s.b) < s.half + HEDGE_KEEP * toMerc) return false;
-    const r = 0.7 * toMerc;
-    for (const ring of blocks.at(x, z)) {
-      if (insideRing(x, z, ring)) return false;
-      for (const [dx, dz] of [[r, 0], [-r, 0], [0, r], [0, -r]]) if (insideRing(x + dx, z + dz, ring)) return false;
-    }
-    return true;
+  const plants: StreetPlant[] = [], lamps: Lamp[] = [];
+  const bins: Lamp[] = [], dumpsters: Lamp[] = [], bollards: Lamp[] = [], shelters: Spot[] = [];
+  // Clearance radii in ground metres. Reserve the boarding area first,
+  // then the regular rows, then fill the remaining gaps in the verge.
+  const occupied = new Grid<{ x: number; z: number; r: number }>(12 * toMerc);
+  const reserve = (p: Lamp, r: number) => {
+    const pad = (r + 4) * toMerc;
+    occupied.addBox(p.x - pad, p.z - pad, p.x + pad, p.z + pad, { x: p.x, z: p.z, r });
   };
+  const available = (x: number, z: number, r: number) => occupied.at(x, z)
+    .every(o => Math.hypot(x - o.x, z - o.z) >= (o.r + r) * toMerc);
+  const fits = (p: Lamp, r: number, kerb: number, width: number) =>
+    inTile(p.x, p.z) && available(p.x, p.z, r) && clearOfRails(p.x, p.z, width)
+    && clear(p.x, p.z, kerb * toMerc, width * toMerc, p.yaw);
+  // +Z faces the carriageway, +X runs along the pavement.
+  const beside = (p: Lamp, along: number, inward = 0) => ({
+    x: p.x + (Math.cos(p.yaw) * along + Math.sin(p.yaw) * inward) * toMerc,
+    z: p.z + (-Math.sin(p.yaw) * along + Math.cos(p.yaw) * inward) * toMerc,
+    yaw: p.yaw,
+  });
+  const binAt = (p: Lamp) => {
+    if (fits(p, 0.55, 0.45, 0.45)) { bins.push(p); reserve(p, 0.55); }
+  };
+  for (const stop of stops) {
+    for (const shift of [0, 3, -3, 6, -6]) {
+      const p = { ...stop, ...beside(stop, shift) };
+      if (!fits(p, 2.5, 1.9, 1.9) || ![-1.7, 1.7].every(d => fits(beside(p, d), 0.8, 1, 0.8))) continue;
+      shelters.push(p);
+      reserve(p, 2.5);
+      binAt(beside(p, 3.3, 0.8));
+      break;
+    }
+  }
+  const hedgeFree = (x: number, z: number) => inTile(x, z) && available(x, z, 0.8)
+    && clearOfRails(x, z, 1) && clear(x, z, HEDGE_KEEP * toMerc, 0.7 * toMerc);
   /**
    * The hedges of one street. Each side is walked along the road and cut into runs that stand
    * clear: a run stops short of every crossing street (at that street's own hedge line, so the
@@ -180,8 +265,12 @@ export function planStreets(
     if (total < 2.5 * toMerc) return;
     const offset = road.half + HEDGE_OUT * toMerc;
     const at = (s: number, side: number) => {
-      let i = 1;
-      while (i < line.length - 1 && (cum[i] < s || cum[i] === cum[i - 1])) i++;
+      let i = 1, high = line.length - 1;
+      while (i < high) {
+        const mid = (i + high) >>> 1;
+        if (cum[mid] <= s) i = mid + 1;
+        else high = mid;
+      }
       const a = line[i - 1], b = line[i];
       const len = cum[i] - cum[i - 1] || 1;
       const ux = (b[0] - a[0]) / len, uz = (b[1] - a[1]) / len;
@@ -216,58 +305,84 @@ export function planStreets(
       if (open) emit(from, total);
     }
   };
-  const lamps: Lamp[] = [];
   const district = 360 * toMerc;
-  for (const road of roads) {
-    if (isPedestrian(road.cls, road.sub) || road.line.length < 2) continue;
-    const group = /motorway|trunk|primary/.test(road.cls) ? 'major' : /secondary|tertiary/.test(road.cls) ? 'mid' : 'minor';
-    const mid = road.line[Math.floor(road.line.length / 2)];
-    const gx = Math.floor((corner[0] + mid[0]) / district), gz = Math.floor((corner[1] - mid[1]) / district);
-    const style = road.bridge ? { species: null, spacing: 0 } : pickStyle(group, hash(gx, gz, group.length * 7919));
-    const size = 0.9 + hash(gx, gz, 31) * 0.25; // one size per district
-    // one side per street, wide steps; only half of the small streets are lit
-    const lampStep = (group === 'major' ? 52 : group === 'mid' ? 60 : 68) * toMerc;
-    const lampSides = group === 'minor' && hash(gx, gz, 11) < 0.5 ? [] : [hash(gx, gz, 5) < 0.5 ? 1 : -1];
-    const treeOffset = road.half + (style.species === 'hedge' ? 1.1 : 2.6) * toMerc;
-    const lampOffset = road.half + (road.bridge ? 0.35 : 0.8) * toMerc;
-    const hedge = style.species === 'hedge';
-    if (hedge) hedgeRows(road, size);
-    const treeStep = hedge ? 0 : style.spacing * toMerc;
+  const hedges: { road: Road; size: number }[] = [];
+  const fixtures: { p: Lamp; index: number; minor: boolean }[] = [];
+  const rank = (r: Road) => /motorway|trunk|primary/.test(r.cls) ? 0 : /secondary|tertiary/.test(r.cls) ? 1 : 2;
+  for (const road of continuousRoads(roads).sort((a, b) => rank(a) - rank(b))) {
+    const group = (['major', 'mid', 'minor'] as const)[rank(road)];
+    const { line } = road;
+    const a = line[0], b = line[line.length - 1];
+    const gx = Math.floor((corner[0] + (a[0] + b[0]) / 2) / district);
+    const gz = Math.floor((corner[1] - (a[1] + b[1]) / 2) / district);
+    const highway = road.ramp || /motorway|trunk/.test(road.cls);
+    const style = road.bridge || highway ? null : pickStyle(group, hash(gx, gz, group.length * 7919));
+    const size = 0.9 + hash(gx, gz, 31) * 0.25;
+    if (style?.species === 'hedge') hedges.push({ road, size });
+    const lit = group !== 'minor' || hash(gx, gz, 11) >= 0.5;
+    const lampSide = hash(gx, gz, 5) < 0.5 ? 1 : -1;
+    // Short side streets often fit only one lamp. Offset the cycle so
+    // they don't all start with a bin.
+    const phase = group === 'minor' ? Math.floor(hash(Math.round(a[0]), Math.round(a[1]), 41) * 12) : 0;
+    // Two tree positions per lighting interval on avenues. Integer station
+    // numbers keep the rhythm even when an obstacle costs us a position.
+    const treePitch = group === 'major' ? 24 : group === 'mid' ? 26 : style?.spacing || 28;
+    const pitch = (group === 'minor' ? 68 : 2 * treePitch) * toMerc;
     let walked = 0;
-    for (let i = 1; i < road.line.length; i++) {
-      const a = road.line[i - 1], b = road.line[i];
-      const dx = b[0] - a[0], dz = b[1] - a[1];
-      const len = Math.hypot(dx, dz);
+    for (let i = 1; i < line.length; i++) {
+      const start = line[i - 1], end = line[i];
+      const dx = end[0] - start[0], dz = end[1] - start[1], len = Math.hypot(dx, dz);
       if (len < 1e-6) continue;
       const ux = dx / len, uz = dz / len;
-      // left normal in x east / z south
-      const nx = uz, nz = -ux;
-      const yaw = Math.atan2(ux, -uz);
-      if (style.species && treeStep > 0) {
-        for (let d = (treeStep - (walked % treeStep)) % treeStep; d < len; d += treeStep) {
-          for (const side of [1, -1]) {
-            const x = a[0] + ux * d + nx * treeOffset * side, z = a[1] + uz * d + nz * treeOffset * side;
-            if (!clearOfRails(x, z, style.species === 'hedge' ? 3.6 : 1)) continue;
-            if (!inTile(x, z) || !clear(x, z, (style.species === 'hedge' ? 0.6 : 1.5) * toMerc, (style.species === 'hedge' ? 0.7 : 1.6) * toMerc)) continue;
-            // hedge sections lie along the street (+X of the bush model = road direction)
-            const along = Math.atan2(-uz, ux);
-            plants.push({ x, z, species: style.species, s: size, yaw: style.species === 'hedge' ? along : yaw + hash(Math.round(x * 10), Math.round(z * 10), 3) * 6.28 });
-          }
+      const at = (d: number, side: number, out: number) => {
+        const offset = (road.half + out * toMerc) * side;
+        return { x: start[0] + ux * d + uz * offset, z: start[1] + uz * d - ux * offset,
+          yaw: Math.atan2(-uz * side, ux * side) };
+      };
+      if (lit) for (let j = Math.ceil(walked / pitch - 0.5); (j + 0.5) * pitch < walked + len; j++) {
+        for (const side of group === 'major' && !highway ? [1, -1] : [lampSide]) {
+          const p = at((j + 0.5) * pitch - walked, side, road.bridge ? 0.35 : 0.85);
+          if (!fits(p, 3, 0.3, 0.4)) continue;
+          lamps.push({ ...p, yaw: p.yaw - Math.PI / 2 });
+          reserve(p, 1);
+          if (!road.bridge && !highway && side === lampSide) fixtures.push({ p, index: j + phase, minor: group === 'minor' });
         }
       }
-      // lamps half a tree step off, so they never stand in a trunk
-      const offset = treeStep > 0 && style.species !== 'hedge' ? treeStep / 2 : 0;
-      for (let d = ((lampStep - ((walked + offset) % lampStep)) % lampStep); d < len; d += lampStep) {
-        for (const side of lampSides) {
-          const x = a[0] + ux * d + nx * lampOffset * side, z = a[1] + uz * d + nz * lampOffset * side;
-          if (!inTile(x, z) || !clearOfRails(x, z, 0.3) || !clear(x, z, 0.3 * toMerc, 0.4 * toMerc)) continue;
-          // the arm reaches over the road: from the pole toward the centre line
-          // lamp model: arm along +X; Y rotation by θ sends +X to (cos θ, −sin θ)
-          lamps.push({ x, z, yaw: Math.atan2(nz * side, -nx * side) });
+      if (style?.species && style.species !== 'hedge') {
+        const step = treePitch * toMerc;
+        for (let j = Math.ceil(walked / step - 0.5); (j + 0.5) * step < walked + len; j++) {
+          for (const side of [1, -1]) {
+            const p = at((j + 0.5) * step - walked, side, 2.6);
+            if (!fits(p, 3, 1.5, 1.6)) continue;
+            plants.push({ ...p, species: style.species, s: size, yaw: hash(Math.round(p.x * 10), Math.round(p.z * 10), 3) * 6.28 });
+            reserve(p, 3);
+          }
         }
       }
       walked += len;
     }
   }
-  return { plants, lamps, clearOfRails };
+  for (const { p, index, minor } of fixtures) {
+    if (minor && index % 4 === 1) {
+      const spot = beside(p, 4, -0.75);
+      if (fits(spot, 1.3, 1.2, 1.2)) { dumpsters.push(spot); reserve(spot, 1.3); }
+    } else if (index % 3 === 0) {
+      binAt(beside(p, 1.8));
+    } else if (!minor && index % 3 === 1) {
+      const row = [-3.6, -1.8, 1.8, 3.6].map(d => beside(p, d, 0.4));
+      if (row.every(s => fits(s, 0.4, 0.25, 0.25))) {
+        for (const s of row) { bollards.push(s); reserve(s, 0.4); }
+      }
+    }
+  }
+  for (const { road, size } of hedges) {
+    const first = plants.length;
+    hedgeRows(road, size);
+    // Keep free-growing park vegetation and subsequent hedges out of this row.
+    for (let i = first; i < plants.length; i++) {
+      const p = plants[i], third = (p.len ?? 1) * HEDGE_SECTION / 3;
+      for (const d of [-third, 0, third]) reserve(beside(p, d), 0.8);
+    }
+  }
+  return { plants, lamps, shelters, bins, dumpsters, bollards, clearOfRails, available };
 }

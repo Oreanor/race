@@ -39,7 +39,7 @@ export type TrafficCar = { id: string; car: string; p: [number, number]; h: numb
 export type WalkerPose = {
   airborne: boolean; crouch: number; jumpSpread?: number; wallGrip?: LizardWallGrip;
   boost?: number; jetUp?: number; strafe?: number;
-  /** the mech's / battle tank's shield is up */
+  /** the mech's shield is up */
   shield?: boolean;
   /** the worm: under the ground (and a count of its dives and surfacings), half way up out of it (and a count of those, a roar each) */
   worm?: WormPose;

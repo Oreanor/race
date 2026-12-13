@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { JUDGMENT_DAY } from './judgmentDay.ts';
 
 // The frame is drawn off screen, in linear light and with room above white, then comes
 // onto the canvas filmic in one last pass:
@@ -78,6 +79,12 @@ uniform float uContrast;
 uniform mat3 uSepia;
 uniform mat3 uHue;
 uniform float uBrightness;
+uniform float uNight;
+// x: contrast added, y: saturation taken, z: film grain (8-bit steps), all at full night
+uniform vec3 uNightLook;
+uniform vec4 uShadowTone;
+uniform vec4 uPoolTone;
+uniform float uFrameSeed;
 varying vec2 vUv;
 ${LOOK}
 #ifdef EDGE_SMOOTH
@@ -130,13 +137,34 @@ void main() {
   // the colour grade, step by step as the CSS filter did it (on sRGB values, clamped each
   // step): saturate, contrast, sepia, hue-rotate, brightness
   mapped = clamp(uSaturate * mapped, 0.0, 1.0);
+  // Keep the detail below the display contrast curve's black cutoff.
+  float nightValue = dot(mapped, vec3(0.299, 0.587, 0.114));
   mapped = clamp((mapped - 0.5) * uContrast + 0.5, 0.0, 1.0);
   mapped = clamp(uSepia * mapped, 0.0, 1.0);
   mapped = clamp(uHue * mapped, 0.0, 1.0);
   mapped = clamp(mapped * uBrightness, 0.0, 1.0);
+  // Shadows go cold blue. A flame (red ahead of green) keeps its colour. A lamp or a
+  // headlight is taken toward the same blue across the whole pool: only the dim edge used
+  // to move, and the bright middle stayed its own colour, so the two met as green.
+  if (uNight > 0.0) {
+    float l = dot(mapped, vec3(0.299, 0.587, 0.114));
+    float fire = smoothstep(0.08, 0.28, mapped.r - mapped.g) * smoothstep(0.18, 0.46, mapped.r - mapped.b);
+    float shadow = (1.0 - smoothstep(0.24, 0.84, l)) * (1.0 - fire);
+    vec3 graded = mix(mapped, vec3(l), uNightLook.y * (1.0 - fire));
+    graded = mix(graded, nightValue * uShadowTone.rgb, uShadowTone.a * shadow);
+    float pool = smoothstep(0.28, 0.62, l) * (1.0 - fire);
+    vec3 tinted = l * uPoolTone.rgb;
+    tinted *= l / max(dot(tinted, vec3(0.299, 0.587, 0.114)), 1e-4);
+    graded = mix(graded, tinted, uPoolTone.a * pool);
+    graded = (graded - 0.28) * (1.0 + uNightLook.x) + 0.28;
+    mapped = clamp(mix(mapped, graded, uNight), 0.0, 1.0);
+  }
   // under one step of the 8-bit canvas of noise: smooth skies and fog do not band
   float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  gl_FragColor = vec4(mapped + (noise - 0.5) / 255.0, 1.0);
+  // and at night a faint film grain over it, new every frame, strongest in the middle tones
+  float grain = fract(sin(dot(gl_FragCoord.xy + uFrameSeed * vec2(37.1, 91.7), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+  float midtone = 1.0 - abs(dot(mapped, vec3(0.333)) * 2.0 - 1.0);
+  gl_FragColor = vec4(mapped + ((noise - 0.5) + grain * uNightLook.z * uNight * (0.4 + 0.6 * midtone)) / 255.0, 1.0);
 }`;
 
 /** A colour grade in CSS filter terms: saturate(), contrast(), sepia(), hue-rotate() (degrees), brightness(). */
@@ -181,12 +209,57 @@ const TARGET_TYPE: Record<SceneFormat, Pick<THREE.RenderTargetOptions, 'format' 
   srgb8: { format: THREE.RGBAFormat, type: THREE.UnsignedByteType, colorSpace: THREE.SRGBColorSpace },
 };
 
+type ProbeGl = Pick<WebGL2RenderingContext, 'createTexture' | 'deleteTexture' | 'bindTexture' | 'texImage2D' | 'createFramebuffer'
+  | 'deleteFramebuffer' | 'bindFramebuffer' | 'framebufferTexture2D' | 'checkFramebufferStatus' | 'getParameter'
+  | 'TEXTURE_2D' | 'TEXTURE_BINDING_2D' | 'FRAMEBUFFER' | 'FRAMEBUFFER_BINDING' | 'COLOR_ATTACHMENT0' | 'FRAMEBUFFER_COMPLETE'
+  | 'RGBA16F' | 'RGBA' | 'HALF_FLOAT'>;
+
+/**
+ * Whether the glow's half-float targets (plain, not multisampled) can be drawn into. Asked once:
+ * the extension has to be there, and a small framebuffer of the format has to be complete. The
+ * bindings it touches are put back as they were, so the renderer's own record of them holds.
+ * The frame's own format says nothing of this: an 8-bit frame may still have float bloom.
+ */
+export function canDrawHalfFloat(gl: ProbeGl, extension: boolean): boolean {
+  if (!extension) return false;
+  let texture: WebGLTexture | null = null, framebuffer: WebGLFramebuffer | null = null;
+  let boundTexture: WebGLTexture | null = null, boundFramebuffer: WebGLFramebuffer | null = null;
+  try {
+    boundTexture = gl.getParameter(gl.TEXTURE_BINDING_2D) as WebGLTexture | null;
+    boundFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+    texture = gl.createTexture();
+    framebuffer = gl.createFramebuffer();
+    if (!texture || !framebuffer) return false;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 4, 4, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  } catch {
+    return false;
+  } finally {
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, boundFramebuffer);
+      gl.bindTexture(gl.TEXTURE_2D, boundTexture);
+      if (framebuffer) gl.deleteFramebuffer(framebuffer);
+      if (texture) gl.deleteTexture(texture);
+    } catch { /* a lost context: nothing to put back */ }
+  }
+}
+
 /** frames a target of the other kind is kept after a switch (about ten seconds) */
 const SPARE_FRAMES = 400;
 
 export class PostFx {
-  /** bloom on (the rest of the pass always runs: the frame has to reach the canvas) */
+  /**
+   * Bloom as the settings ask for it (the rest of the pass always runs: the frame has to reach
+   * the canvas). It is drawn only where the GPU can draw its targets as well (bloomActive).
+   */
   bloom = true;
+  /** whether the glow's half-float targets can be drawn into (null: not asked yet) */
+  private bloomDrawable: boolean | null = null;
+  /** passes the last finish drew: 4 with bloom, 1 without */
+  passes = 0;
   private precise = true;
   private chosen: { format: SceneFormat; samples: number } | null = null;
   /** multisampled while the frame budget allows (setMultisample) */
@@ -213,9 +286,11 @@ export class PostFx {
   private readonly blur = this.material(BLUR, { uSource: { value: null }, uStep: { value: new THREE.Vector2() } });
   private readonly final = this.material(FINAL, {
     uFrame: { value: null }, uBloom: { value: null }, uDrawn: { value: this.drawn }, uLimit: { value: this.limit },
+    uShadowTone: { value: new THREE.Vector4() },
+    uPoolTone: { value: new THREE.Vector4() },
     uExposure: { value: 0.92 }, uBloomStrength: { value: 0.3 }, uVignette: { value: 0.06 },
     uSaturate: { value: new THREE.Matrix3() }, uContrast: { value: 1 }, uSepia: { value: new THREE.Matrix3() },
-    uHue: { value: new THREE.Matrix3() }, uBrightness: { value: 1 }, uTexel: { value: new THREE.Vector2() },
+    uHue: { value: new THREE.Matrix3() }, uBrightness: { value: 1 }, uNight: { value: 0 }, uNightLook: { value: new THREE.Vector3() }, uFrameSeed: { value: 0 }, uTexel: { value: new THREE.Vector2() },
   });
   /** the same pass with the edges smoothed in it, for a frame drawn without multisampling (the same uniforms) */
   private readonly finalSmooth = this.material(FINAL, this.final.uniforms, { EDGE_SMOOTH: '' });
@@ -229,6 +304,16 @@ export class PostFx {
 
   /** The format in use (null until the first frame). */
   get format() { return this.chosen?.format ?? null; }
+  /** Samples of the frame target in use (0 until the first frame, or drawn plain). */
+  get samples() { return this.target?.samples ?? 0; }
+  /** Bloom asked for and drawable here. */
+  get bloomActive() { return this.bloom && this.bloomDrawable === true; }
+
+  private disposeBloom() {
+    this.bloomA?.dispose();
+    this.bloomB?.dispose();
+    this.bloomA = this.bloomB = null;
+  }
 
   /** Half floats (true) or the 32-bit float format (false); the target is made anew on change. */
   setPrecise(precise: boolean) {
@@ -286,6 +371,12 @@ export class PostFx {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       this.chosen = pickSceneFormat(gl, renderer.extensions.has('EXT_color_buffer_float'), this.precise);
     }
+    if (this.bloom && this.bloomDrawable === null) {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const extension = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
+      this.bloomDrawable = canDrawHalfFloat(gl, extension);
+      if (!this.bloomDrawable) console.info('Bloom is off: half-float targets cannot be drawn into here');
+    }
     const samples = this.multisample ? this.chosen.samples : 0;
     const fits = (target: THREE.WebGLRenderTarget | null) =>
       !!target && target.width === width && target.height === height && target.samples === samples;
@@ -314,10 +405,14 @@ export class PostFx {
       this.spare.dispose();
       this.spare = null;
     }
+    if (!this.bloomActive) {
+      // off in the settings or not drawable: no memory held for it
+      this.disposeBloom();
+      return;
+    }
     const qw = Math.max(1, Math.floor(width / 4)), qh = Math.max(1, Math.floor(height / 4));
     if (!this.bloomA || this.bloomA.width !== qw || this.bloomA.height !== qh) {
-      this.bloomA?.dispose();
-      this.bloomB?.dispose();
+      this.disposeBloom();
       const opts = { depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType };
       this.bloomA = new THREE.WebGLRenderTarget(qw, qh, opts);
       this.bloomB = new THREE.WebGLRenderTarget(qw, qh, opts);
@@ -334,11 +429,16 @@ export class PostFx {
     const bound = renderer.getRenderTarget();
     try {
       renderer.initRenderTarget(this.target!);
-      renderer.initRenderTarget(this.bloomA!);
-      renderer.initRenderTarget(this.bloomB!);
+      if (this.bloomA && this.bloomB) {
+        renderer.initRenderTarget(this.bloomA);
+        renderer.initRenderTarget(this.bloomB);
+      }
       renderer.initTexture(this.black);
       // each pass against what it draws into: three keys the program on the target
-      for (const [material, target] of [[this.bright, this.bloomA], [this.blur, this.bloomB], [this.final, null], [this.finalSmooth, null]] as const) {
+      const passes = this.bloomA && this.bloomB
+        ? [[this.bright, this.bloomA], [this.blur, this.bloomB], [this.final, null], [this.finalSmooth, null]] as const
+        : [[this.final, null], [this.finalSmooth, null]] as const;
+      for (const [material, target] of passes) {
         this.quad.material = material;
         renderer.setRenderTarget(target);
         renderer.compile(this.scene, this.camera);
@@ -367,22 +467,26 @@ export class PostFx {
   }
 
   private pass(renderer: THREE.WebGLRenderer, material: THREE.ShaderMaterial, target: THREE.WebGLRenderTarget | null) {
+    this.passes++;
     this.quad.material = material;
     renderer.setRenderTarget(target);
     renderer.render(this.scene, this.camera);
   }
 
-  /** The drawn frame onto the canvas. `night` 0 … 1: more bloom after dark. */
+  /** The drawn frame onto the canvas. `night` 0 … 1: more bloom, contrast and grain after dark (Judgment Day). */
   finish(renderer: THREE.WebGLRenderer, night: number) {
     const frame = this.target, a = this.bloomA, b = this.bloomB;
-    if (!frame || !a || !b) return;
+    this.passes = 0;
+    if (!frame) return;
     const autoClear = renderer.autoClear;
     renderer.autoClear = false;
-    if (this.bloom) {
+    // the glow only with its targets made (bloom asked for and drawable); the frame goes on regardless
+    const glow = this.bloomActive && a !== null && b !== null;
+    if (glow) {
       // bright parts, down to a quarter
       this.bright.uniforms.uFrame.value = frame.texture;
       (this.bright.uniforms.uTexel.value as THREE.Vector2).set(1 / frame.width, 1 / frame.height);
-      this.bright.uniforms.uThreshold.value = 0.82 - night * 0.22;
+      this.bright.uniforms.uThreshold.value = 0.82 - night * JUDGMENT_DAY.grade.thresholdNight;
       this.pass(renderer, this.bright, a);
       // blur: across, then down
       this.blur.uniforms.uSource.value = a.texture;
@@ -395,8 +499,14 @@ export class PostFx {
     // onto the canvas, tone mapped with the glow (and the edges smoothed here if the frame
     // was drawn without multisampling)
     this.final.uniforms.uFrame.value = frame.texture;
-    this.final.uniforms.uBloom.value = this.bloom ? a.texture : this.black;
-    this.final.uniforms.uBloomStrength.value = this.bloom ? 0.22 + night * 0.55 : 0;
+    this.final.uniforms.uBloom.value = glow ? a.texture : this.black;
+    this.final.uniforms.uBloomStrength.value = glow ? 0.22 + night * JUDGMENT_DAY.grade.bloomNight : 0;
+    const look = JUDGMENT_DAY.grade, on = JUDGMENT_DAY.enabled ? 1 : 0;
+    this.final.uniforms.uNight.value = night * on;
+    this.final.uniforms.uShadowTone.value.set(...look.shadowTint, look.shadowMix);
+    this.final.uniforms.uPoolTone.value.set(...JUDGMENT_DAY.lights.color, look.poolMix);
+    (this.final.uniforms.uNightLook.value as THREE.Vector3).set(look.contrast, look.desaturate, look.grain);
+    this.final.uniforms.uFrameSeed.value = (this.final.uniforms.uFrameSeed.value + 1) % 97;
     (this.final.uniforms.uTexel.value as THREE.Vector2).set(1 / frame.width, 1 / frame.height);
     this.pass(renderer, frame.samples > 0 ? this.final : this.finalSmooth, null);
     renderer.autoClear = autoClear;
@@ -405,8 +515,8 @@ export class PostFx {
   dispose() {
     this.target?.dispose();
     this.spare?.dispose();
-    this.bloomA?.dispose();
-    this.bloomB?.dispose();
+    this.target = this.spare = null;
+    this.disposeBloom();
     this.black.dispose();
     this.quad.geometry.dispose();
     for (const m of [this.bright, this.blur, this.final, this.finalSmooth]) m.dispose();

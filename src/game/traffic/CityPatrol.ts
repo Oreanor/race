@@ -1,6 +1,6 @@
 import { eastNorth, metersBetween } from '../meters.ts';
 import { Spider, LIZARD_ID, SPIDER_ID, SPIDER_WALL_STANDOFF, type LizardWallGrip } from '../Spider.ts';
-import { BATTLE_TANK_ID, DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ARRIVAL_STEPS, DRAGON_EMERGE, DRAGON_ID, DRAGON_SCALE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_EVERY_MS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_TICK_MS, DRAGON_SPEED, DRAGON_STEP_HEIGHT, TANK_ID, trackedOf, WORM_ID, WORM_RADIUS, WORM_SPEED, WORM_TURN_RATE } from '../mech/MechSpec.ts';
+import { BATTLE_TANK_CANNON, BATTLE_TANK_ID, DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ARRIVAL_STEPS, DRAGON_EMERGE, DRAGON_ID, DRAGON_SCALE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_EVERY_MS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_TICK_MS, DRAGON_SPEED, DRAGON_STEP_HEIGHT, TANK_ID, trackedOf, WORM_ID, WORM_RADIUS, WORM_SCALE, WORM_SPEED, WORM_TURN_RATE } from '../mech/MechSpec.ts';
 import { WORM_PEEK_S } from '../mech/Worm.ts';
 import { DinoFootContacts } from '../mech/DinoFootContacts.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
@@ -30,7 +30,7 @@ const WORM_CRAWL_MS = 6500;
 const WORM_HUNT_MS = 11000;
 const WORM_SPIT_MS = 4600;
 /** it comes up half way this close to what it hunts (m) */
-const WORM_STRIKE_RANGE = 40;
+const WORM_STRIKE_RANGE = 40 * WORM_SCALE;
 /** Of a dragon's arrival (shares of DRAGON_ARRIVAL_MS): the portal starts to tear open, is wide open,
  * the dragon starts down, the portal shuts (from, to), the dragon lands. */
 export const DRAGON_PORTAL_FROM = DRAGON_ARRIVAL_STEPS.portal / DRAGON_ARRIVAL_MS;
@@ -77,7 +77,9 @@ const DART = { behind: 14, wide: 34, from: 30, stalkMs: 8000, pounceMs: 2600, le
  * straight at where they stood, this much faster than it walks, past them by so much (m); what it
  * runs over within `width` m is hit hard. Step aside and it thunders by. Then not again for a while (ms).
  */
-const CHARGE = { near: 40, far: 170, roarMs: 1500, pace: 1.7, past: 45, width: 7 * DINO_GROWTH, everyMs: 11000 };
+const CHARGE = { near: 40, far: 170, roarMs: 2600, pace: 1.7, past: 45, width: 7 * DINO_GROWTH, everyMs: 11000 };
+/** as it roars before its charge the T-rex stamps so many times on the spot, over most of the roar (s): the ground shakes */
+export const DINO_ROAR_STAMPS = { count: 4, seconds: CHARGE.roarMs / 1000 * 0.92 };
 /**
  * Prey right under the T-rex (nearer than `near` m: its head would have to bend down to its own feet):
  * it does not breathe fire there, it backs off to `back` m (for `ms` at most) and, on top of them,
@@ -91,6 +93,13 @@ const TREMOR_SPEED = 3, WORM_LEAD_S = 2;
  * shot at, they fire from it for a while, pull back behind the house, and come out again (ms).
  */
 const PEEK = { planMs: 1800, fireMs: 3800, hideMs: 2200, near: 38 };
+/**
+ * With nobody to fight, a raider shooting up the town (a house front, a passing car) fires a short
+ * burst of so many shots, then rests (ms, plus up to `spreadMs` by its seed): not a shot a second for ever.
+ */
+const IDLE_FIRE = { burst: 3, restMs: 7000, spreadMs: 5000 };
+/** a lizard or spider about town, down off a house: along the streets so long (ms, plus up to `spreadMs`) before it climbs the next */
+const PROWL = { ms: 15000, spreadMs: 10000 };
 
 export type CityWorld = {
   ground: (p: Position, altitude: number) => number | null;
@@ -110,6 +119,9 @@ export class CityPatrol {
   private climb: { wall: Wall; until: number; base: number; down: boolean; staged: boolean; hang?: number } | null = null;
   private lookAt = 0;
   private fireAt = 0;
+  /** shooting up the town with nobody to fight: shots in this burst, and resting till then */
+  private idleShots = 0;
+  private idleRestUntil = 0;
   private crushAt = 0;
   private retreatUntil = 0;
   private stalled = 0;
@@ -193,7 +205,7 @@ export class CityPatrol {
       { courage: giant ? 1 : ally ? 0.6 : bot.car.id === LIZARD_ID ? 0.45 : 0.5,
         reach: ally?.reach ?? (this.dragon ? 330 : giant ? 210 : 130),
         // (the T-rex keeps far enough off to breathe at them, not down at its own feet)
-        standoff: this.dragon ? 9 * DRAGON_SCALE : this.worm ? 45 : ally?.standoff ?? (this.feet ? DINO_CLOSE.back - 5 : 19),
+        standoff: this.dragon ? 9 * DRAGON_SCALE : this.worm ? 45 * WORM_SCALE : ally?.standoff ?? (this.feet ? DINO_CLOSE.back - 5 : 19),
         searchMs: 7000, searchRadius: 28, stuckMs: 8000, playerBias: 10, alone: 'fight', breaks: 1 },
       bot.routeSeed || 0, squad, { cover: (self, threat) => coverFrom(self, threat, { blocked, open }), open });
   }
@@ -674,7 +686,8 @@ export class CityPatrol {
         keys = this.keysToward(climb.staged ? offsetPosition(point, -normal[0], -normal[2]) : staging);
       } else {
         this.climb = null;
-        this.lookAt = now + 5500;
+        // down off a house, a raider about town goes on along the streets a good while before the next one
+        this.lookAt = now + (this.invasion || !raider ? 5500 : PROWL.ms + (bot.routeSeed || 0) % PROWL.spreadMs);
         this.retreatUntil = now + 950;
         bot.routeIndex = bot.route.length;
         keys = new Set(['KeyS']);
@@ -768,8 +781,10 @@ export class CityPatrol {
     }
     // (falling back, it does not stop to shoot; nor roaring or charging)
     if (now >= this.fireAt && order.state !== 'retreat' && !this.rush && !(worm && burrowing && !spitting)) {
-      this.fireAt = now + (this.ally ? this.ally.fireMs + bot.routeSeed % 200 : dragon ? rage ? 420 : 700 : worm ? spitting ? 420 : 950 : feet ? 490 : this.invasion ? 550 + bot.routeSeed % 180 : 850);
-      const muzzle = this.pose.altitude + (dragon ? 9 * DRAGON_SCALE : worm ? spitting ? 20 : WORM_RADIUS : feet ? 26 * DINO_GROWTH : 2.1);
+      const cannon = bot.car.id === BATTLE_TANK_ID;
+      this.fireAt = now + (cannon ? BATTLE_TANK_CANNON.fireMs + bot.routeSeed % 200
+        : this.ally ? this.ally.fireMs + bot.routeSeed % 200 : dragon ? rage ? 420 : 700 : worm ? spitting ? 420 : 950 : feet ? 490 : this.invasion ? 550 + bot.routeSeed % 180 : 850);
+      const muzzle = this.pose.altitude + (dragon ? 9 * DRAGON_SCALE : worm ? spitting ? 20 * WORM_SCALE : WORM_RADIUS : feet ? 26 * DINO_GROWTH : 2.1);
       let civilian: CityThreat | undefined;
       let civilianRange = dragon ? 300 : feet || worm ? 180 : 92;
       if (raider) for (const car of civilians) {
@@ -791,7 +806,19 @@ export class CityPatrol {
       // (the T-rex does not breathe fire down at its own feet)
       const mark = priority && at && priorityRange < reach && !(feet && priorityRange < DINO_CLOSE.near) && (!cover || metersBetween(cover.point, at.position) < 2)
         ? priority : civilian;
-      if (mark) {
+      // nobody to fight, only the town to shoot up: a short burst, then a rest
+      const idle = !mark || mark !== priority;
+      if (!idle) this.idleShots = 0;
+      const resting = idle && now < this.idleRestUntil;
+      const idleShot = () => {
+        if (++this.idleShots < IDLE_FIRE.burst) return;
+        this.idleShots = 0;
+        this.idleRestUntil = now + IDLE_FIRE.restMs + (bot.routeSeed || 0) % IDLE_FIRE.spreadMs;
+      };
+      if (resting) {
+        // between bursts
+      } else if (mark) {
+        if (idle) idleShot();
         const spot = mark === priority && at ? at : mark;
         // gone from where it last had them: the shot goes there, and hits nothing
         const gone = metersBetween(spot.position, mark.position) > 6;
@@ -816,6 +843,7 @@ export class CityPatrol {
         const facade = this.findWall(world, muzzle, range) ?? this.findWall(world, this.pose.altitude + 1.8, range);
         const point = facade?.point ?? (dragon ? ahead(body.position, body.heading, 18 * DRAGON_SCALE) : null);
         if (point) {
+          idleShot();
           this.pose.shot = { point, altitude: facade?.altitude ?? (world.ground(point, this.pose.altitude) ?? this.pose.altitude) + 0.3, seq: Math.floor(now) };
           noise = dragon ? 500 : giant ? 350 : 220;
         }

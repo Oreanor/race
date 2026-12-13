@@ -2,6 +2,7 @@ import { cars } from '../../config/vehicle.config.ts';
 import { CityPatrol, cityDamage, type CityAlly, type CityThreat, type CityWorld, type SpiralBall, type WebSource } from '../traffic/CityPatrol.ts';
 import { createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
+import { FIELD_DIAMETER_M, FIELD_EDGE_M, fieldSlot } from './combatField.ts';
 import { eastNorth, metersBetween } from '../meters.ts';
 import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, DRAGON_PORTAL_HEIGHT, DRAGON_SCALE, DRAGON_SPIRAL_HIT, DRAGON_SPIRAL_RANGE, DRAGON_SPIRAL_SPEED, MECH_ID, TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
@@ -105,10 +106,6 @@ function placeInView(bot: TrafficBot, origin: Position, heading: number, altitud
   }
 }
 
-/** Where the dragon comes down for a player in the air: a jet covers 400 m in a few seconds, and the
- * portal takes a quarter of a minute to open and let the dragon out: far enough ahead not to fly into it. */
-export const DRAGON_AHEAD_IN_AIR = { min: 2800, max: 3600 };
-
 /**
  * Our side: ground reinforcements come in down the streets like a police call to
  * whichever of the enemy is nearest the player, and as they are knocked out others come to keep about
@@ -135,13 +132,13 @@ const SPIRAL_STRIKE = 14;
 const SPIRAL_BLAST = 40;
 type FlyingBall = SpiralBall & { travel: number };
 /**
- * Four jets on our side against the dragon: they make run after run at it, guns and now and then a
+ * Six jets on our side against the dragon: they make run after run at it, guns and now and then a
  * rocket, pull through past it and come round again. Half-hearted on purpose: they keep it busy and chip
  * at it, the kill is the player's. Speed (m/s), height over the street (m), how hard they turn (rad/s).
  */
-const JETS = 4;
-/** …three of them in the other fights, so the air support is part of the battle too */
-const JETS_SMALL = 3;
+const JETS = 6;
+/** …five of them in the other fights, so the air support is part of the battle too */
+const JETS_SMALL = 5;
 const JET_SPEED = 75;
 const JET_HEIGHT = 230;
 const JET_TURN = 0.8;
@@ -149,12 +146,12 @@ const JET_TURN = 0.8;
 const JET_RANGE = 650;
 const JET_PASS = 220;
 const JET_TURNAROUND = 900;
-/** gun bursts and rockets: how often (ms), how often a round tells, what it takes off (four of them now, so each hits softer) */
+/** gun bursts and rockets: how often (ms), how often a round tells, what it takes off (six of them now, so each hits softer) */
 const JET_GUN_MS = 320;
 const JET_GUN_HITS = 0.5;
-const JET_GUN_DAMAGE = 6;
+const JET_GUN_DAMAGE = 4;
 const JET_ROCKET_MS = 8000;
-const JET_ROCKET_DAMAGE = 40;
+const JET_ROCKET_DAMAGE = 27;
 /** the first pair turn up this long after the army; a lost jet is replaced after this long; its wreck goes after this long (ms) */
 const JET_FIRST_MS = 6000;
 const JET_REPLACE_MS = 15000;
@@ -201,13 +198,13 @@ export class RaiderInvasion {
   readonly missionKind: 'invasion' | 'future' | 'dragon' | 'tanks';
 
   constructor(readonly variant: GroundEncounter, origin: Position, heading: number, altitude: number,
-    network: TrafficRoadNetwork, world: CityWorld, seed: number, dragonRange?: { min: number; max: number }, wave = 0) {
+    network: TrafficRoadNetwork, world: CityWorld, seed: number, _dragonRange?: { min: number; max: number }, wave = 0) {
     this.rewardCarIds = variant === 'future' ? [MECH_ID, TANK_ID] : variant === 'tanks' ? [BATTLE_TANK_ID] : [];
     this.missionKind = variant === 'dragon' || variant === 'tanks' || variant === 'future' ? variant : 'invasion';
-    // the dragon comes down close by: you watch it fall; the tanks roll in from a few blocks off;
-    // a swarm is all over the district
-    const range = variant === 'dragon' ? dragonRange ?? { min: 380, max: 560 } : variant === 'future' ? { min: 180, max: 370 }
-      : variant === 'tanks' ? { min: 300, max: 600 } : isSwarm(variant) ? { min: 350, max: 1300 } : { min: 360, max: 800 };
+    // Everyone stands in the disk ahead of the player: about a kilometre across, its near
+    // edge a short way out, so joining the marker does not drop you into the crossfire.
+    // A dragon still looks for open ground inside that disk (the same disk in the air).
+    const range = { min: FIELD_EDGE_M + 80, max: FIELD_EDGE_M + FIELD_DIAMETER_M - 80 };
     const spread = isSwarm(variant) ? SWARM_SPREAD : 30;
     const roster = swarmRoster(ENCOUNTERS[variant], isSwarm(variant) ? swarmGrow(wave) : 1)
       .flatMap(({ carId, count }) => Array.from({ length: count }, () => cars.find(entry => entry.id === carId)!));
@@ -218,20 +215,26 @@ export class RaiderInvasion {
       const bot = createTrafficBot(`${this.missionKind}-raider-${index + 1}`, car.name, car, network, origin, heading, taken, 'explore',
         seed + index * 7919, range);
       const crowded = (p: Position) => placed.some(other => metersBetween(other, p) < spread);
-      // (and none past the range: with few roads loaded the pick falls back to anywhere — the swarm stays within the district)
-      if (metersBetween(origin, bot.position) < range.min * 0.8 || metersBetween(origin, bot.position) > range.max || world.ground(bot.position, altitude) == null
-        || world.roof(bot.position) != null || crowded(bot.position)) {
-        // Even with few loaded road nodes, keep the wave spread out and off the player's spawn.
-        for (let attempt = 0; attempt < 24; attempt++) {
-          const angle = heading + (index + attempt * 0.618) * Math.PI * 2 / Math.max(6, count);
-          const distance = Math.min(range.max, range.min + (index * 0.37 % 1) * (range.max - range.min) + attempt * 16);
-          const p = offsetPosition(origin, Math.sin(angle) * distance, Math.cos(angle) * distance);
-          bot.position = bot.controller.position = p;
-          bot.heading = bot.controller.heading = angle + Math.PI;
-          bot.route = [];
-          if (world.ground(p, altitude) != null && world.roof(p) == null && !crowded(p)) break;
+      const spot = fieldSlot(origin, heading, index, count);
+      const clear = (p: Position) => world.ground(p, altitude) != null && world.roof(p) == null && !crowded(p)
+        && metersBetween(origin, p) >= FIELD_EDGE_M - 30 && metersBetween(origin, p) <= FIELD_EDGE_M + FIELD_DIAMETER_M + 40;
+      let planted = spot;
+      if (!clear(spot)) {
+        for (const distance of [50, 110, 180]) {
+          let found = false;
+          for (let i = 0; i < 8; i++) {
+            const p = offsetPosition(spot, Math.sin(heading + i * Math.PI / 4) * distance, Math.cos(heading + i * Math.PI / 4) * distance);
+            if (!clear(p)) continue;
+            planted = p;
+            found = true;
+            break;
+          }
+          if (found) break;
         }
       }
+      bot.position = bot.controller.position = planted;
+      bot.heading = bot.controller.heading = heading + Math.PI;
+      bot.route = [];
       placed.push(bot.position);
       if (variant === 'dragon') placeInView(bot, origin, heading, altitude, world, range);
       const base = world.ground(bot.position, altitude) ?? altitude;
@@ -339,7 +342,7 @@ export class RaiderInvasion {
         const position = offsetPosition(dragon.position, Math.sin(from) * 1600 + side * 60, Math.cos(from) * 1600);
         const ground = world.ground(position, dragon.altitude) ?? world.ground(dragon.position, dragon.altitude) ?? 0;
         // each a little higher or lower than the last, so four of them do not fly in one layer
-        const layer = (this.jetSerial % 4) - 1.5;
+        const layer = (this.jetSerial % 6) - 2.5;
         this.jets.push({ id: `army-jet-${++this.jetSerial}`, position, altitude: ground + JET_HEIGHT + layer * 22,
           heading: from + Math.PI, pitch: 0, roll: 0, run: true, nextShot: now + 1500, nextRocket: now + 4000 + Math.random() * 3000, deadAt: 0 });
         changed = true;

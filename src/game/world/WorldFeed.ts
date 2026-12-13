@@ -1,17 +1,19 @@
 import { roadStart } from '../roadStart.ts';
 import { type MapFeature } from '../WaterCollisionController.ts';
 import { cameraConfig, zoomForDistance } from '@/config/camera.config';
-import { distanceToTile, STARTUP_TILE_RADIUS } from '@/world3d/tiles/tilePlan';
+import { distanceToTile } from '@/world3d/tiles/tilePlan';
 import { mercatorX, mercatorY } from '@/world3d/mercator';
 import { t } from '@/i18n';
 import { METERS_PER_DEGREE } from '../tuning.ts';
 import type { GameEngine } from '../GameEngine.ts';
+import { startupAssetsReady } from '@/rendering/startupAssets';
+import { bootProgress, type BootStage } from './bootProgress.ts';
 
 /** tiles this close to the car feed gameplay (the world's feature radius, plus slack) */
 const NEAR_TILE_METERS = 2600;
 
 /** What this part reads and drives in the game. */
-export type WorldFeedGame = Pick<GameEngine, 'altitude' | 'bootAt' | 'bootChaseWarmed' | 'cachedLanduse' | 'cachedRoads' | 'cachedWater' | 'camera' | 'collectWorldSteps' | 'collisionDirty' | 'collisionTime' | 'distance' | 'driving' | 'featureReadFailures' | 'focusTime' | 'ground' | 'groundHits' | 'map' | 'mapLoaded' | 'mapShown' | 'overview' | 'places' | 'rails' | 'ready' | 'say' | 'setTargetVehicles' | 'settings' | 'spawn' | 'syncedAt' | 'tilesIngested' | 'trafficNetwork' | 'vehicle' | 'water'>;
+export type WorldFeedGame = Pick<GameEngine, 'altitude' | 'bootAt' | 'bootChaseWarmed' | 'cachedLanduse' | 'cachedRoads' | 'cachedWater' | 'camera' | 'collectWorldSteps' | 'collisionDirty' | 'collisionTime' | 'distance' | 'driving' | 'featureReadFailures' | 'focusTime' | 'ground' | 'groundHits' | 'map' | 'mapLoaded' | 'mapShown' | 'onLoadProgress' | 'overview' | 'places' | 'preloadStartupModels' | 'rails' | 'ready' | 'say' | 'setTargetVehicles' | 'settings' | 'spawn' | 'syncedAt' | 'tilesIngested' | 'trafficNetwork' | 'vehicle' | 'water'>;
 
 /**
  * The world coming in: new tiles' roads, water, buildings and places taken into the game a
@@ -21,6 +23,8 @@ export class WorldFeed {
   constructor(private game: WorldFeedGame) {}
 
   settleFrames = 0;
+  /** the start's models asked for (once): the loading screen waits for them */
+  startupModelsAsked = false;
 
   worldWork: Generator<null, void> | null = null;
 
@@ -33,17 +37,47 @@ export class WorldFeed {
   /** keep isotropic/fast uploads until this time (ms), then endStreamBurst */
   bootBurstUntil = 0;
 
+  /** loading bar: never moves backward */
+  private shownProgress = 0;
+  /** hidden full draws under the loader: chase pose, then the overhead map */
+  private chaseDrawn = false;
+  private mapDrawn = false;
+
   tickStreamBurst(now = performance.now()) {
     if (!this.bootBurstUntil || now < this.bootBurstUntil) return;
     this.bootBurstUntil = 0;
     this.game.map.endStreamBurst();
   }
 
+  /** Tell the loading bar which stage this frame is waiting on. */
+  private note(stage: BootStage, fraction = 0) {
+    const next = bootProgress(stage, fraction);
+    if (next <= this.shownProgress) return;
+    this.shownProgress = next;
+    this.game.onLoadProgress(next);
+  }
+
+  private streetShare() {
+    return this.game.map.startupShare(this.game.vehicle.position as [number, number]);
+  }
+
   settleBoot() {
-    if (this.game.mapShown || !this.game.ready) return;
+    if (this.game.mapShown) return;
+    if (!this.game.ready) { this.note('engine'); return; }
+    if (this.chaseDrawn) {
+      if (!this.mapDrawn) {
+        this.game.camera.frameIntroMap();
+        this.mapDrawn = true;
+        return;
+      }
+      this.note('ready');
+      this.game.camera.revealMap();
+      return;
+    }
     const waited = performance.now() - this.game.bootAt;
     if (!this.game.spawn.spawnResolved) {
       this.game.say(t('status.placing'));
+      this.note('placing');
       if (waited > 12000) {
         // Last resort: any nearby road segment, even if solids are still thin; no road (a canyon,
         // a river): dry ground — never the water, the car would sink there again and again
@@ -65,13 +99,14 @@ export class WorldFeed {
     if (this.game.settings.terrain) {
       if (!this.game.map.hasGround()) {
         this.game.say(t('status.terrain'));
+        this.note('terrain', 0);
         return;
       }
       const ground = this.game.map.groundAt(this.game.vehicle.position);
       if (ground == null) {
         this.game.groundHits = 0;
         this.game.say(t('status.terrain'));
-        if (waited < 10000) return;
+        if (waited < 10000) { this.note('terrain', 0); return; }
       } else {
         const stable = this.game.ground.lastGround != null && Math.abs(ground - this.game.ground.lastGround) < 0.35;
         this.game.groundHits = stable ? this.game.groundHits + 1 : 0;
@@ -79,6 +114,7 @@ export class WorldFeed {
         this.game.altitude = ground;
         if (this.game.groundHits < 10 && waited < 10000) {
           this.game.say(t('status.terrain'));
+          this.note('terrain', this.game.groundHits / 10);
           return;
         }
       }
@@ -100,29 +136,40 @@ export class WorldFeed {
       this.game.bootChaseWarmed = true;
       this.settleFrames = 0;
       this.game.say(t('status.streets'));
+      this.note('streets', 0);
       return;
     }
-    const warmCap = 55000;
+    const warmCap = 75000;
     const programsReady = this.game.map.startupProgramsReady();
-    if (!this.game.map.areTilesLoadedAround(this.game.vehicle.position as [number, number], STARTUP_TILE_RADIUS) && waited < warmCap) {
+    const streets = this.streetShare();
+    if (streets < 0.999 && waited < warmCap) {
       this.game.say(t('status.streets'));
+      this.note('streets', streets);
       return;
     }
     if (!this.game.syncedAt) {
       this.game.collisionDirty = true;
       this.game.say(t('status.block'));
-      if (waited < 14000) return;
+      if (waited < 14000) { this.note('block'); return; }
     }
     if (this.game.collisionDirty || this.worldWork) {
       this.game.say(t('status.blocks'));
+      this.note('blocks');
       return;
     }
     if (this.settleFrames < 24) {
       this.settleFrames++;
+      this.note('settle', this.settleFrames / 24);
       return;
     }
-    if (!programsReady && waited < warmCap) return;
-    this.game.camera.revealMap();
+    if (!programsReady && waited < warmCap) { this.note('programs'); return; }
+    // the models the start may want (the garage's, traffic's, the chase cars'): none may come in late or white
+    if (!this.startupModelsAsked) { this.startupModelsAsked = true; this.game.preloadStartupModels(); }
+    if (!startupAssetsReady() && waited < warmCap) { this.note('models'); return; }
+    // Pay the first real scene (shadows, post, deferred uploads) while the
+    // loader still covers the canvas. The overhead pose is the frame after.
+    this.game.map.finishStartup();
+    this.chaseDrawn = true;
   }
 
   readSourceLayer(layer: string) {

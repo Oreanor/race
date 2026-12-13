@@ -25,19 +25,22 @@ export const BEAST_PANEL = '#c3c5c8';
 export const BEAST_TRIM = '#f4c21b';
 export const TANK_PAINT = MILITARY_PAINT;
 export const TANK_SPEED = 150 / 3.6;
-/** The tracked model stands about twice as tall as the stock walker. */
+/** The tracked model stands about twice as tall as the stock walker. Its measures in model units
+ * are its model's (scripts/tank-glb.mjs prints them): barrels to tail, across the tracks, the
+ * tracks' middles off its own. */
 export const TANK_SCALE = 2.54;
-export const TANK_LENGTH = 6.8 * TANK_SCALE;
-export const TANK_WIDTH = 5.44 * TANK_SCALE;
-export const TANK_TRACK_HALF = 2.02 * TANK_SCALE;
+export const TANK_LENGTH = 7.72 * TANK_SCALE;
+export const TANK_WIDTH = 6.49 * TANK_SCALE;
+export const TANK_TRACK_HALF = 2.06 * TANK_SCALE;
 export const TANK_STEP_HEIGHT = 0.7 * TANK_SCALE;
-/** The battle tank: a hull and tracks of its own (battleTankModel), about two cars long, one
- * long cannon with a thick laser and a machine gun on the turret roof. Sold on the lot. */
+/** The battle tank: a generated model cut by scripts/battle-tank-glb.mjs, its tracks and wheels
+ * built in code (battleTankModel), about two cars long, one long cannon with a thick laser and a
+ * remote machine gun on the turret roof. */
 export const BATTLE_TANK_ID = '38';
 export const BATTLE_TANK_PATH = 'mech:battle-tank';
 export const BATTLE_TANK_SCALE = 1.42;
 export const BATTLE_TANK_SPEED = 150 / 3.6;
-/** The roof gun (RMB held). The cannon's laser is BATTLE_TANK_CANNON. */
+/** The roof gun (RMB held). The cannon is BATTLE_TANK_CANNON. */
 export const BATTLE_TANK_MG_MS = 75;
 export const BATTLE_TANK_MG_DAMAGE = 28;
 /** Its searchlight: how much farther than a pair of headlights it reaches, and how much brighter. */
@@ -47,13 +50,21 @@ export const SEARCHLIGHT_POWER = 3.5;
 export const SEARCHLIGHT_DIP = 0.14;
 /** The beam's half-angle (rad), the same for the cone seen in the air and the light on the ground. */
 export const SEARCHLIGHT_HALF_ANGLE = 0.17;
-/** What the hull, the ground and the camera need of a tracked vehicle (metres). */
-export type Tracked = { scale: number; length: number; width: number; height: number; trackHalf: number; step: number };
+/** What the hull, the ground and the camera need of a tracked vehicle (metres).
+ * `trackWidth` / `trackPitch` / `trackShoe`: one belt's width, the gap from cleat to cleat, and how
+ * long each cleat is along the run — the transverse marks it leaves (the cut's track, in metres). */
+export type Tracked = { scale: number; length: number; width: number; height: number; trackHalf: number; step: number; trackWidth: number; trackPitch: number; trackShoe: number };
 const TRACKED: Record<string, Tracked> = {
-  [TANK_ID]: { scale: TANK_SCALE, length: TANK_LENGTH, width: TANK_WIDTH, height: 4.2 * TANK_SCALE, trackHalf: TANK_TRACK_HALF, step: TANK_STEP_HEIGHT },
-  // its hull is 6.6 model units long and 3.44 across the fenders, the tracks 1.1 off the middle
-  [BATTLE_TANK_ID]: { scale: BATTLE_TANK_SCALE, length: 6.6 * BATTLE_TANK_SCALE, width: 3.44 * BATTLE_TANK_SCALE,
-    height: 3.1 * BATTLE_TANK_SCALE, trackHalf: 1.1 * BATTLE_TANK_SCALE, step: 0.5 * BATTLE_TANK_SCALE },
+  // its height: the turret's roof (the pods and the antenna stand over it)
+  // cleats: asset extras.track (width 1.0065, pitch 0.386, link 0.2826), model units
+  [TANK_ID]: { scale: TANK_SCALE, length: TANK_LENGTH, width: TANK_WIDTH, height: 4.9 * TANK_SCALE, trackHalf: TANK_TRACK_HALF, step: TANK_STEP_HEIGHT,
+    trackWidth: 1.0065 * TANK_SCALE, trackPitch: 0.386 * TANK_SCALE, trackShoe: 0.2826 * TANK_SCALE },
+  // its model's measures (the cut prints them): the hull 6.63 model units long and 3.28 across,
+  // the turret's roof 2.76 up, the tracks 1.2 off the middle
+  // cleats: asset extras.gear (width 0.4964, pitch 0.2044, link 0.1318)
+  [BATTLE_TANK_ID]: { scale: BATTLE_TANK_SCALE, length: 6.63 * BATTLE_TANK_SCALE, width: 3.28 * BATTLE_TANK_SCALE,
+    height: 2.76 * BATTLE_TANK_SCALE, trackHalf: 1.2 * BATTLE_TANK_SCALE, step: 0.5 * BATTLE_TANK_SCALE,
+    trackWidth: 0.4964 * BATTLE_TANK_SCALE, trackPitch: 0.2044 * BATTLE_TANK_SCALE, trackShoe: 0.1318 * BATTLE_TANK_SCALE },
 };
 /** The giant tank or the battle tank: their measures; anything else: null. */
 export function trackedOf(id: string): Tracked | null { return TRACKED[id] ?? null; }
@@ -207,19 +218,21 @@ export const DRAGON_ARRIVAL_MS = 22000;
  */
 export const DRAGON_ARRIVAL_STEPS = { portal: 5000, open: 7500, fall: 10000, shut: 17500, shut2: 19500, lands: 20000 };
 
-/** The mech worm: fifty metres of armoured rings that crawl flat along the ground, burrow and come up again. */
+/** The mech worm: a hundred metres of armoured rings that crawl flat along the ground, burrow and come up again. */
 export const WORM_ID = '39';
 export const WORM_PATH = 'mech:worm';
-export const WORM_LENGTH = 50;
-/** The thickest ring's radius (m): the body is about nine metres high at its middle. */
-export const WORM_RADIUS = 4.4;
+/** How big it is against the worm as first built: every length of its body, its holes and its blows. */
+export const WORM_SCALE = 2;
+export const WORM_LENGTH = 50 * WORM_SCALE;
+/** The thickest ring's radius (m): the body is about eighteen metres high at its middle. */
+export const WORM_RADIUS = 4.4 * WORM_SCALE;
 /** One pace while W is held (m/s); A/D alone it creeps on at this share of it while it turns. */
 export const WORM_SPEED = 144 / 3.6;
 export const WORM_CREEP = 0.4;
 export const WORM_TURN_RATE = 0.5;
 /** How deep it runs underground (m to the ring's middle), and over how much of its path it goes down or comes up. */
-export const WORM_DEPTH = 11;
-export const WORM_RAMP = 20;
+export const WORM_DEPTH = 11 * WORM_SCALE;
+export const WORM_RAMP = 20 * WORM_SCALE;
 /** Rearing up on its tail (S held): how long to rise or settle. */
 export const WORM_REAR_S = 0.7;
 /** Its fireballs (RMB): how often while held, how big, how fast and how far. */
@@ -229,10 +242,10 @@ export const WORM_FIREBALL_SPEED = 340;
 export const WORM_FIREBALL_RANGE = 700;
 /** What a bite as it bursts out of the ground does to whatever is over the hole. */
 export const WORM_BURST_DAMAGE = 2200;
-export const WORM_BURST_RADIUS = 9;
+export const WORM_BURST_RADIUS = 9 * WORM_SCALE;
 /** What its jaws do, slammed down onto the ground from up on its tail. */
 export const WORM_SLAM_DAMAGE = 1800;
-export const WORM_SLAM_RADIUS = 11;
+export const WORM_SLAM_RADIUS = 11 * WORM_SCALE;
 
 /**
  * The giants: walkers that step up onto roofs and back down. What the ground, the walls and the
@@ -243,7 +256,8 @@ export type Giant = { scale: number; step: number; soleRadius: number; reach: nu
 export const MECH_COLLAPSE_MS = 1100;
 export const MECH_ARM_RANGE = 160;
 export const MECH_FLAME_RANGE = 40;
-export const MECH_ARM_MODES = ['mg', 'laser', 'flame', 'water'] as const;
+/** the arms' weapons, as X cycles them (the mech has no machine guns: the battle tank's roof keeps one) */
+export const MECH_ARM_MODES = ['laser', 'flame', 'water'] as const;
 export const MECH_SINGLE_ROCKET_MS = 300;
 export const MECH_SALVO_STEP_MS = 90;
 
@@ -296,7 +310,7 @@ export interface ArmsPart {
 }
 
 export function mechShotInterval(arms: ArmsPart) {
-  return arms.weapon === 'mg' ? arms.fireMs / 2 : arms.fireMs;
+  return arms.fireMs;
 }
 
 export function nextMechArmMode(weapon: ArmsPart['weapon']) {
@@ -315,6 +329,10 @@ export interface ShouldersPart {
   blast: number;
   /** after a salvo, until the next one may go (ms) */
   reload: number;
+  /** how big its rockets are against a walker's own (the T-rex's are its size); 1 when not given */
+  rocketScale?: number;
+  /** its rockets' paint, when not the side's own (the T-rex's are black, as it is) */
+  rocketPaint?: 'ours' | 'theirs' | 'black';
 }
 
 export function mechRocketDamage(shoulders: ShouldersPart, distance: number, heightDelta: number) {
@@ -323,8 +341,10 @@ export function mechRocketDamage(shoulders: ShouldersPart, distance: number, hei
 }
 
 export const CHASSIS: ChassisPart[] = [
-  // short, thick legs set wide apart: a walking tank, not a man in armour
-  { id: 'strider', name: 'Strider', thigh: 1.75, shin: 1.85, hipWidth: 3.2, ankle: 0.62, footLength: 2.2, footWidth: 1.5, stride: 1.5, lift: 0.8, speed: 16 / 3.6, turnRate: 1.1, jet: 6.4, thrust: 9 },
+  // short, thick legs set wide apart: a walking tank, not a man in armour. The strider's sizes are
+  // its model's (scripts/walker-glb.mjs prints them); the trekker's (the dinosaur's too) its own,
+  // the model's legs drawn out to them.
+  { id: 'strider', name: 'Strider', thigh: 1.73, shin: 2.2, hipWidth: 3.32, ankle: 0.56, footLength: 2.37, footWidth: 1.68, stride: 1.5, lift: 0.8, speed: 16 / 3.6, turnRate: 1.1, jet: 6.4, thrust: 9 },
   { id: 'trekker', name: 'Trekker', thigh: 1.95, shin: 2.05, hipWidth: 3.4, ankle: 0.66, footLength: 2.3, footWidth: 1.55, stride: 1.7, lift: 0.9, speed: 20 / 3.6, turnRate: 1.3, jet: 6.6, thrust: 12 },
 ];
 export const DINO_STRIDE_SCALE = 1.3;
@@ -345,8 +365,9 @@ export function giantOf(id: string): Giant | null {
 
 /** The tank's laser pair: its own weapon, firing twice as often as the walker's red lasers. */
 export const TANK_LASER: ArmsPart = { id: 'tank-laser', name: 'Tank lasers', weapon: 'laser', barrel: 1.4, fireMs: 180, damage: 60 };
-/** The battle tank's cannon: one thick beam out of the long barrel. */
-export const BATTLE_TANK_CANNON: ArmsPart = { id: 'tank-cannon', name: 'Laser cannon', weapon: 'laser', barrel: 3.4, fireMs: 320, damage: 140 };
+/** The battle tank's cannon: a shell a second out of the long barrel, heavy hitting (drawn as a
+ * shell, a blast and a recoil; the rules take its shots as a laser's: straight, no spread). */
+export const BATTLE_TANK_CANNON: ArmsPart = { id: 'tank-cannon', name: 'Cannon', weapon: 'laser', barrel: 3.4, fireMs: 1000, damage: 400 };
 
 export const CABINS: CabinPart[] = [
   { id: 'warden', name: 'Warden', width: 3.6, slew: 2.2 },
@@ -354,9 +375,7 @@ export const CABINS: CabinPart[] = [
 ];
 
 export const ARMS: ArmsPart[] = [
-  { id: 'mg', name: 'Machine guns', weapon: 'mg', barrel: 1.5, fireMs: 70, damage: 30 },
-  { id: 'hmg', name: 'Heavy machine guns', weapon: 'mg', barrel: 1.9, fireMs: 85, damage: 52 },
-  { id: 'laser', name: 'Red lasers', weapon: 'laser', barrel: 1.4, fireMs: 360, damage: 60 },
+  { id: 'laser', name: 'Red lasers', weapon: 'laser', barrel: 1.4, fireMs: 180, damage: 60 },
   { id: 'flame', name: 'Fire jets', weapon: 'flame', barrel: 1.5, fireMs: 65, damage: 46 },
   { id: 'water', name: 'Water jets', weapon: 'water', barrel: 1.5, fireMs: 28, damage: 0 },
 ];
@@ -372,7 +391,7 @@ export interface MechLoadout { chassis: string; cabin: string; arms: string; sho
 /** the stock paint: protective green */
 export const DEFAULT_PAINT = MILITARY_PAINT;
 
-export const DEFAULT_LOADOUT: MechLoadout = { chassis: 'strider', cabin: 'warden', arms: 'mg', shoulders: 'rk9', paint: DEFAULT_PAINT };
+export const DEFAULT_LOADOUT: MechLoadout = { chassis: 'strider', cabin: 'warden', arms: 'laser', shoulders: 'rk9', paint: DEFAULT_PAINT };
 
 export interface MechBuild { chassis: ChassisPart; cabin: CabinPart; arms: ArmsPart; shoulders: ShouldersPart; paint: string }
 

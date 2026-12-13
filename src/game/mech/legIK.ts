@@ -505,8 +505,8 @@ export class Gait {
       foot.u += Math.max(-most, Math.min(most, (under - foot.u) * (1 - Math.exp(-dt * 14))));
       if (Math.abs(under - foot.u) < 0.02) { foot.u = under; foot.settling = false; }
     }
-    // start a step: only with both feet down, the one furthest from where it should be
-    if (this.feet[0].swing == null && this.feet[1].swing == null) {
+    // start a step: only with both feet down, the one furthest from where it should be (and not while a stamp waits its turn)
+    if (!this.holdSteps && this.feet[0].swing == null && this.feet[1].swing == null) {
       let best = -1, worst = 0;
       const needs = [0, 0];
       const moving = speed > 0.2;
@@ -581,6 +581,36 @@ export class Gait {
     // down quickly if a leg would come short, up gently; never in one frame (held to the legs'
     // reach to the hair, the giant's hips jumped metres whenever a foot's ground changed)
     this.pelvis = wanted < this.pelvis ? wanted + (this.pelvis - wanted) * Math.exp(-dt * 30) : this.pelvis + (wanted - this.pelvis) * (1 - Math.exp(-dt * 8));
+  }
+
+  /**
+   * A stamp on the spot: foot `i` (planted, the other one too) goes up `height` m over a step's
+   * lift and slams down where it stood, in `duration` s. False when a foot is in the air.
+   */
+  /** a stamp on the spot is due: no step of its own begins till it has had it */
+  holdSteps = false;
+
+  /** how high a step lifts the foot (m) */
+  get chassisLift() { return this.chassis.lift; }
+
+  stamp(i: number, duration: number, height = 0) {
+    const foot = this.feet[i];
+    if (foot.swing != null || this.feet[1 - i].swing != null) return false;
+    foot.restFrom = foot.rest = foot.u;
+    foot.from = { e: foot.e, n: foot.n, u: foot.u, yaw: foot.yaw };
+    foot.to = { ...foot.from, pitch: foot.pitch, roll: foot.roll };
+    // (it keeps its spot: not aimed anew after the body, which stands)
+    foot.kept = true;
+    foot.land = undefined;
+    foot.aim = foot.shift = undefined;
+    foot.hold = undefined;
+    foot.over = 0;
+    foot.clear = foot.clearTo = height;
+    foot.duration = duration;
+    foot.beyond = 0;
+    foot.swing = 0;
+    this.lastStep = i;
+    return true;
   }
 
   /** Lift foot `i` for a step of `duration` s, to land where the body will be `lead` s from now. */

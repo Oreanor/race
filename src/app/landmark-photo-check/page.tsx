@@ -12,7 +12,12 @@ export default function Photo() {
     const landmark = LANDMARKS.find((item) => item.id === p.get('id'))!;
     const zoom = Number(p.get('zoom') ?? 17), pitch = Number(p.get('pitch') ?? 60), bearing = Number(p.get('bearing') ?? 135);
     const target = Number(p.get('elevation') ?? 25);
-    const map = new ThreeMap({ container: host.current!, center: landmark.anchor, zoom, pitch, bearing, dem: mapConfig.dem.tiles[0], region: landmark.country });
+    const east = Number(p.get('east') ?? 0), north = Number(p.get('north') ?? 0);
+    const center: [number, number] = [
+      landmark.anchor[0] + east / (111_194.9 * Math.cos(landmark.anchor[1] * Math.PI / 180)),
+      landmark.anchor[1] + north / 111_194.9,
+    ];
+    const map = new ThreeMap({ container: host.current!, center, zoom, pitch, bearing, dem: mapConfig.dem.tiles[0], region: landmark.country });
     const layer = landmarksLayer();
     map.addLayer(layer);
     let tiles = 0;

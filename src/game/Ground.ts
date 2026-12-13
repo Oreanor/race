@@ -149,7 +149,7 @@ export class Ground {
   wasOnRamp = false;
 
   /** fell in the river: splash → sink → respawn on the nearest shore road */
-  plunge: { at: number; waterAlt: number } | null = null;
+  plunge: { at: number; waterAlt: number; depth: number; ms: number } | null = null;
   /** the last dry land under us (driving or flying over it): out at sea, where we come back up */
   lastDry: Position | null = null;
   private dryAt = 0;
@@ -416,17 +416,33 @@ export class Ground {
         || onDeck(offsetPosition(at, -east * reach, -north * reach))));
   }
 
-  /** Splash, sink under the surface, then appear on the nearest dry road. */
+  /**
+   * How tall what we drive stands (m), to sink all of it: 3.2 m took a car under, but left the
+   * 70 m T-rex standing knee-deep in the bay for a second and a half before it was on the shore.
+   */
+  private plungeHeight() {
+    const car = this.game.car;
+    const giant = giantOf(car.id);
+    if (giant) return giant.length * 1.05;
+    const tracked = trackedOf(car.id);
+    if (tracked) return tracked.height;
+    if (this.game.isMech()) return 9;
+    return car.length >= 7 ? 4.5 : 3.2;
+  }
+
+  /** Splash, sink under the surface (all of it, the taller the slower), then appear on the nearest dry road. */
   beginPlunge(waterAlt: number) {
     if (this.plunge) return;
     this.game.audio.splash();
-    this.plunge = { at: performance.now(), waterAlt };
+    const height = this.plungeHeight();
+    const depth = height <= 3.2 ? 3.2 : height + 2;
+    this.plunge = { at: performance.now(), waterAlt, depth, ms: Math.min(5000, 1600 + Math.max(0, depth - 3.2) * 50) };
     this.airborne = false;
     this.dinoLeaping = false;
     this.climb = 0;
     this.game.vehicle.speed = 0;
     this.game.vehicle.throttle = 0;
-    this.game.combatLayer?.plungeSplash();
+    this.game.combatLayer?.plungeSplash(this.plunge.ms + 100, Math.max(1, Math.sqrt(height / 3.2)));
     this.game.say(t('hint.sank'), true);
   }
 
@@ -434,12 +450,13 @@ export class Ground {
     const plunge = this.plunge;
     if (!plunge) return false;
     const age = now - plunge.at;
-    // nose down and drop below the surface
-    const t = Math.min(1, age / 1600);
-    this.game.altitude = plunge.waterAlt - t * 3.2;
-    this.game.modelPitch = 0.55 * t;
-    this.game.modelRoll = 0.22 * Math.sin(t * Math.PI) * (t > 0.15 ? 1 : 0);
-    if (age < 1700) return true;
+    // nose down and drop below the surface: a car at once, a giant slow at first and faster as it goes
+    const t = Math.min(1, age / plunge.ms);
+    const big = plunge.depth > 3.2;
+    this.game.altitude = plunge.waterAlt - (big ? t * t * (2 - t) : t) * plunge.depth;
+    this.game.modelPitch = (big ? 0.35 : 0.55) * t;
+    this.game.modelRoll = (big ? 0.3 : 0.22) * Math.sin(t * Math.PI) * (t > 0.15 ? 1 : 0);
+    if (age < plunge.ms + 100) return true;
     // wide rivers: search farther than a normal wreck drop
     // no road near (a canyon floor): the nearest dry ground — never back into the water, or we sink again and again
     // out in the open sea none of these is near: back where we last had land under us (the

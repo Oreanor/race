@@ -434,6 +434,14 @@ test('a hillside crest between corners masks an entire lower facade row', () => 
   assert.ok(rows.every(row => row === rows[0] && row > 0));
   assert.ok(slope.windowStart.some((row, i) => row === 0 && slope.win[i * 4] > 0));
   assert.deepEqual(flat.positions, slope.positions);
+  for (const chunk of [flat, slope]) {
+    const [x0, y0, z0, x1, y1, z1, lo, hi] = chunk.bounds!;
+    for (let i = 0; i < chunk.ground.length; i++) {
+      const [x, y, z] = chunk.positions.subarray(i * 3, i * 3 + 3);
+      assert.ok(x0 <= x && x <= x1 && y0 <= y && y <= y1 && z0 <= z && z <= z1);
+      assert.ok(lo <= chunk.ground[i] && chunk.ground[i] <= hi);
+    }
+  }
 });
 
 test('assembly follows a long building past the immediate neighbour', () => {
@@ -725,6 +733,9 @@ test('world tile: terrain, roads facing up, gameplay features and raw data kept'
     const ac = Math.hypot(r.positions[c] - r.positions[a], r.positions[c + 2] - r.positions[a + 2]);
     if (Math.abs(cross) < 2e-3 * ab * ac) continue;
     if (r.positions[a + 1] < 0) continue; // under a bridge deck: its underside faces down
+    // high over the deck: a bridge's structure (a portal beam, an arch's rib or brace) shows its underside
+    // (or a stay: a strip seen from both sides, from the parapet up to a pylon)
+    if (Math.max(r.positions[a + 1], r.positions[b + 1], r.positions[c + 1]) > 1.5) continue;
     if (cross < 0) up++; else down++;
   }
   assert.equal(down, 0, `downward road triangles: ${down} of ${up + down}`);
@@ -885,4 +896,13 @@ test('parks and landuse at the river lie on the bank as drawn, not under it', as
   }
   assert.ok(checked > 0, 'the fixture has overlays at the shore');
   assert.equal(sunk, 0, `${sunk} of ${checked} shore overlay vertices under the bank`);
+});
+
+test('Fort Wood under the Statue of Liberty is grey stone, the island around it is not', async () => {
+  const { stoneOfLandmark } = await import('../src/world3d/landmarks/registry.ts');
+  const granite = stoneOfLandmark(-74.044531, 40.689254);
+  assert.ok(granite, 'the star under the statue is stonework');
+  assert.ok(Math.max(...granite!) - Math.min(...granite!) < 20, 'grey granite, not limestone');
+  // the museum and houses some 150 m off keep their own look
+  assert.equal(stoneOfLandmark(-74.0465, 40.6905), null);
 });

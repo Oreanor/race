@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { flicker, glowLights } from './glowLights.ts';
+import { JUDGMENT_DAY } from '../../world3d/map/judgmentDay.ts';
 
 // Fire on a burning wreck, drawn by a shader rather than flung particles: a few
 // upright strips standing on the body, each turned to the camera about the
@@ -65,12 +67,19 @@ const FRAGMENT = /* glsl */ `
 `;
 
 export class WreckFire {
+  /** every fire that is lit, for the light they throw (see glow) */
+  private static live = new Set<WreckFire>();
   readonly group = new THREE.Group();
   private material: THREE.ShaderMaterial;
   private geometry: THREE.BufferGeometry;
+  private size: number;
+  private seed: number;
 
   /** `length`, `width`: the car's size (m), to spread the flames over the body */
   constructor(length: number, width = 1.8, seed = Math.random()) {
+    this.size = Math.sqrt(length * width / 7.5);
+    this.seed = seed;
+    WreckFire.live.add(this);
     // strips along the body: a big one in the middle, smaller ones fore and aft
     const strips = [
       { x: 0, z: 0, w: width * 1.15, h: 2.6 },
@@ -114,7 +123,19 @@ export class WreckFire {
 
   static tick(now: number) { fireTime.value = now / 1000; }
 
+  /** The light of the fires standing in `scene` (straight in it, as wrecks and trains are), flickering. */
+  static glow(now: number, scene: THREE.Object3D) {
+    const f = JUDGMENT_DAY.fire;
+    for (const fire of WreckFire.live) {
+      const strength = fire.material.uniforms.uStrength.value as number;
+      if (strength <= 0.02 || fire.group.parent !== scene || !fire.group.visible) continue;
+      const p = fire.group.position;
+      glowLights.add(p.x, p.y + 1.3 * fire.size, p.z, f.color, strength * fire.size * flicker(now, fire.seed), f.range * Math.sqrt(fire.size));
+    }
+  }
+
   dispose() {
+    WreckFire.live.delete(this);
     this.group.removeFromParent();
     this.geometry.dispose();
     this.material.dispose();

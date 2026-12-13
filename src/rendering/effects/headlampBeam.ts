@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { JUDGMENT_DAY } from '../../world3d/map/judgmentDay.ts';
 
 export function beamGeometry(lens: number, spread: number, length: number, heightSegments = 1) {
   return new THREE.CylinderGeometry(lens, spread, length, 24, heightSegments, true)
@@ -7,7 +8,8 @@ export function beamGeometry(lens: number, spread: number, length: number, heigh
 
 export function beamMaterial() {
   const material = new THREE.MeshBasicMaterial({
-    color: 0xffefd8, transparent: true, opacity: 0, depthWrite: false,
+    color: JUDGMENT_DAY.enabled ? new THREE.Color().setRGB(...JUDGMENT_DAY.lights.color) : 0xffefd8,
+    transparent: true, opacity: 0, depthWrite: false,
     blending: THREE.AdditiveBlending, side: THREE.DoubleSide, forceSinglePass: true,
   });
   material.onBeforeCompile = shader => {

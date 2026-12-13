@@ -7,7 +7,8 @@
  * `haze`: the share kept of the distance the haze is pushed out in flight (ThreeMap: the
  * fog, and the tiles loaded and drawn out to it). It is the last thing to go, and only for a
  * frame that stays under 30 a second with everything else given up: a plane over a city draws
- * twice the land a car does.
+ * twice the land a car does. On the ground the same steps take back the high quality setting's
+ * extra metres (ThreeMap.reachNow): without them a car's ladder ended at scale 0.76.
  */
 export type FrameLevel = { readonly scale: number; readonly multisample: boolean; readonly haze: number };
 
@@ -23,10 +24,12 @@ const LEVELS: readonly (FrameLevel & { readonly over: number })[] = [
 
 /**
  * Keep the configured resolution unless the driving view is consistently missing its frame budget.
- * The caller turns it off for the flat map, which stays sharp and resets the level.
+ * The flat map stays sharp without discarding the driving level.
  */
 export class FlightResolution {
   private level = 0;
+  private drivingLevel = 0;
+  private longGap = false;
   private lastFrame: number | null = null;
   private average = 16.7;
   private slowFor = 0;
@@ -38,14 +41,20 @@ export class FlightResolution {
   update(now: number, active: boolean): FrameLevel {
     const previous = this.lastFrame;
     this.lastFrame = active ? now : null;
-    if (!active || previous == null || now - previous > 250) {
+    const gap = previous != null && now - previous > 250;
+    const pause = gap && !this.longGap;
+    this.longGap = active && gap;
+    if (!active || previous == null || pause) {
       this.average = 16.7;
       this.slowFor = this.fastFor = 0;
+      if (!active && previous != null) this.drivingLevel = this.level;
       if (!active) this.level = 0;
+      else if (previous == null) this.level = this.drivingLevel;
       return this.current;
     }
 
-    const elapsed = now - previous;
+    // Ignore a single suspension. Repeated stalls are load, with bounded weight.
+    const elapsed = Math.min(250, now - previous);
     this.average += (elapsed - this.average) * (1 - Math.exp(-elapsed / 340));
     const next = LEVELS[this.level + 1];
     this.slowFor = next && this.average > next.over ? this.slowFor + elapsed : 0;

@@ -40,7 +40,7 @@ const SUN = /* glsl */ `
     if (r > 0.98) discard;
     float disc = 1.0 - smoothstep(0.019, 0.024, r);
     float glow = exp(-r * r * 14.0) * 0.55 + exp(-r * 4.5) * 0.22;
-    glow *= smoothstep(0.92, 0.55, r);
+    glow *= (1.0 - smoothstep(0.55, 0.92, r));
     vec3 hot = mix(vec3(1.0, 0.97, 0.88), vec3(1.0, 0.62, 0.32), uWarm);
     vec3 color = hot * (disc * 1.6 + glow);
     float a = clamp(disc + glow, 0.0, 1.0) * uFade;
@@ -72,7 +72,7 @@ const MOON = /* glsl */ `
     vec3 day = vec3(0.92, 0.92, 0.88) * maria;
     vec3 earthshine = vec3(0.07, 0.08, 0.11);
     vec3 color = mix(earthshine, day, lit);
-    float edge = smoothstep(1.0, 0.97, r);
+    float edge = (1.0 - smoothstep(0.97, 1.0, r));
     float opacity = edge * mix(0.18 * uNight, 1.0, lit);
     gl_FragColor = linearToOutputTexel(vec4(color, opacity * uFade));
   }

@@ -8,11 +8,12 @@ import type { TargetVehicle, VehicleSceneLayer } from '@/rendering/VehicleLayer'
 import { advanceTrafficBot, backOff, createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { METERS_PER_DEGREE, metersBetween, offsetPosition, VehicleController, type Position } from '../VehicleController.ts';
 import { CityPatrol, cityDamage, isCityRaider, type CityPose, type CityThreat, type CityWorld, type WebSource } from '../traffic/CityPatrol.ts';
-import { carShootsGuns, emergencySirenKind, hasEmergencySiren, PURSUIT_ESCAPE_M } from '../tuning.ts';
+import { carShootsGuns, emergencySirenKind, hasEmergencySiren, isPatrolCar, PURSUIT_ESCAPE_M } from '../tuning.ts';
 import { Hunters } from '../ai/Hunters.ts';
 
 export const CITY_RAIDER_REWARD = 1000;
-const roadTraffic = carsConfig.filter(c => c.id !== MECH_ID && c.id !== FIGHTER_ID && !isWallWalker(c.id) && c.id !== SAUCER_ID && !trackedOf(c.id) && c.id !== DINO_ID && c.id !== DRAGON_ID && c.id !== WORM_ID);
+/** the cars city traffic is made of */
+export const roadTraffic = carsConfig.filter(c => c.id !== MECH_ID && c.id !== FIGHTER_ID && !isWallWalker(c.id) && c.id !== SAUCER_ID && !trackedOf(c.id) && c.id !== DINO_ID && c.id !== DRAGON_ID && c.id !== WORM_ID);
 
 // Light traffic everybody around sees and can shoot at. Among players near each
 // other, the one who joined first drives it: a couple of cars going about their
@@ -172,6 +173,11 @@ export class SharedTraffic {
 
   responseSirens(now: number) {
     const sources: { id: string; position: Position; velocity: Position; kind: ReturnType<typeof emergencySirenKind> }[] = [];
+    for (const { bot, deadAt } of this.driven) {
+      if (deadAt || bot.mood !== 'hunt' || !isPatrolCar(bot.car.id) || this.host.layer()?.isTargetAlive(bot.id) === false) continue;
+      sources.push({ id: bot.id, position: bot.position, kind: 'police',
+        velocity: [Math.sin(bot.heading) * bot.controller.speed, Math.cos(bot.heading) * bot.controller.speed] });
+    }
     for (const [id, car] of this.seen) {
       if (car.hp <= 0 || now - car.at > STALE_MS || !hasEmergencySiren(id)) continue;
       sources.push({ id, position: car.position,

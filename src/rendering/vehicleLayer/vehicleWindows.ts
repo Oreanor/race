@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { cityHaze } from '../cityHaze.ts';
+import { metalSheen } from '../metalSheen.ts';
+import { carFinish, glassCoat, glassTint } from './carGlass.ts';
 import { vehicleWindowProfiles, type EndWindow, type WindowFrame, type WindowRow } from './vehicleWindowProfiles.ts';
 
 type SurfacePoint = (u: number, v: number) => [number, number, number];
@@ -98,12 +100,68 @@ function measuredPane(frame: WindowFrame, { rows, depth }: EndWindow, view: View
 /** One merged glazing per model: a mesh (a draw and a material) per pane cost every car 4-8 draws. */
 const geometryByModel = new Map<string, THREE.BufferGeometry>();
 
-export function addVehicleWindows(model: THREE.Group, path: string) {
+// Outlines in thousandths of car length, from nose, floor and centreline.
+// Each pair of rows follows the slope of the door from the sill to the roof.
+type Row = [height: number, start: number, end: number, halfWidth: number];
+const openings: Record<string, Row[][]> = {
+  'ford-32-tudor': [
+    [[312,413,620,148],[389,425,620,143],[408,445,615,139]],
+    [[312,641,837,148],[392,641,837,147],[407,646,823,144]],
+  ],
+  'family-car': [[[206,351,541,162],[307,420,542,143]]],
+  'gallardo-police': [[[175,357,618,166],[234,370,610,137],[258,429,595,126]]],
+  'car-3': [[[187,271,381,99],[246,266,377,92]]],
+  car: [[[176,415,767,142],[239,494,681,110],[253,544,658,104]]],
+  'double-decker': [
+    [[350,65,963,94],[403,75,951,89],[416,86,938,87]],
+    [[157,217,808,102],[231,216,810,102]],
+  ],
+};
+
+// [bottom, top, left, right, depth at bottom, depth at top]. The bus
+// has a half-width driver's cab and an open boarding platform at the rear.
+type FlatPane = [number, number, number, number, number, number];
+const endOpenings: Record<string, FlatPane[]> = {
+  'car-2': [[276,358,-127,127,444,441]],
+  'ford-32-tudor': [[326,396,-101,101,916,903]],
+  'double-decker': [
+    [350,418,-90,90,55,66], [349,410,-82,82,986,975],
+    [166,246,-102,-21,50,50], [165,230,-27,86,985,985],
+  ],
+};
+
+function flatPane(box: THREE.Box3, [lo,hi,l,r,b,t]: FlatPane, side = false) {
+  const frame: WindowFrame = {
+    unit: (box.max.x - box.min.x) / 1000,
+    origin: [box.min.x, box.min.y, (box.min.z + box.max.z) / 2],
+  };
+  return pane(frame, [[lo,l,r],[hi,l,r]], (u,v) => {
+    const depth = v === lo ? b : t;
+    return side ? [u,v,depth] : [depth,v,u];
+  }, 1);
+}
+
+function sidePanes(rows: Row[], box: THREE.Box3) {
+  const unit = (box.max.x - box.min.x) / 1000;
+  const frame: WindowFrame = { unit, origin: [box.min.x, box.min.y, (box.min.z + box.max.z) / 2] };
+  const outline: WindowRow[] = rows.map(([h,l,r]) => [h,l,r]);
+  return [-1, 1].map(side => pane(frame, outline, (x, y) => {
+    const [,l,r,z] = rows.find(row => row[0] === y)!;
+    const u = 2*(x-l)/(r-l)-1;
+    return [x, y, side * (z + 2*(1-u*u))];
+  }, 8));
+}
+
+export function addVehicleWindows(model: THREE.Group, path: string, box: THREE.Box3) {
   const name = path.slice(path.lastIndexOf('/') + 1, -4);
   const profile = vehicleWindowProfiles[name];
-  if (!profile && name !== 'vaz2108') return;
+  const sides = openings[name];
+  const ends = endOpenings[name];
+  if (!profile && !sides && !ends && name !== 'vaz2108') return;
 
-  let windows = geometryByModel.get(name);
+  // The simplified model has different bounds from the body with fitted wheels.
+  const key = sides || ends ? path : name;
+  let windows = geometryByModel.get(key);
   if (!windows) {
     const panes = profile ? [
       ...(profile.front ?? []).map(window => measuredPane(profile, window, 'front')),
@@ -113,14 +171,19 @@ export function addVehicleWindows(model: THREE.Group, path: string) {
         measuredPane(profile, { rows, depth: left }, 'left'),
         measuredPane(profile, { rows, depth: right }, 'right'),
       ]),
-    ] : timeMachineWindows();
+    ] : name === 'vaz2108' ? timeMachineWindows() : (sides ?? []).flatMap(rows => sidePanes(rows, box));
+    for (const end of ends ?? []) panes.push(flatPane(box, end));
+    if (name === 'double-decker') {
+      panes.push(flatPane(box, [165,245,48,202,-101,-101], true));
+      panes.push(flatPane(box, [165,245,48,202,-25,-25], true));
+    }
     windows = mergeGeometries(panes, false) ?? panes[0];
-    geometryByModel.set(name, windows);
+    geometryByModel.set(key, windows);
   }
 
-  const glass = cityHaze(new THREE.MeshPhongMaterial({
-    color: '#414c56', specular: 0x000000, shininess: 1, side: THREE.DoubleSide,
-  }));
+  const glass = metalSheen(cityHaze(new THREE.MeshPhongMaterial({
+    ...carFinish, color: glassTint, side: THREE.DoubleSide,
+  })), 0, 0, glassCoat);
   const glazing = new THREE.Group();
   glazing.name = 'Rebuilt glazing';
   glazing.add(new THREE.Mesh(windows, glass));

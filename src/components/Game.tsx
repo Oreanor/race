@@ -81,6 +81,9 @@ function placeFromAddress(): City | null {
 
 /** Localised note of a city: built-in cities have translations, search results keep their own. */
 function cityNote(city: City) {
+  // only the built-in city itself: a search hit named "New York" (the state, say) keeps its own note
+  const builtIn = cities.some(c => c.name === city.name && c.coords[0] === city.coords[0] && c.coords[1] === city.coords[1]);
+  if (!builtIn) return city.note || t('place.pin');
   const key = `note.${city.name}` as MessageKey;
   const text = t(key);
   return text !== key ? text : city.note || t('place.pin');
@@ -107,7 +110,6 @@ type RosterNodes = {
   name: HTMLElement;
   meter: HTMLElement;
   fill: HTMLElement;
-  hp: HTMLElement;
   distance: HTMLElement;
 };
 
@@ -140,15 +142,13 @@ function syncRoster(root: HTMLElement, store: Map<string, RosterNodes>, drivers:
       meter.setAttribute('aria-valuemin', '0');
       const fill = document.createElement('i');
       meter.appendChild(fill);
-      const hp = document.createElement('span');
-      hp.className = 'roster-hp';
-      hpGroup.append(meter, hp);
+      hpGroup.append(meter);
       const distance = document.createElement('span');
       distance.className = 'roster-distance';
       heading.append(name, hpGroup, distance);
       entry.appendChild(heading);
       root.appendChild(entry);
-      nodes = { entry, name, meter, fill, hp, distance };
+      nodes = { entry, name, meter, fill, distance };
       store.set(driver.id, nodes);
     }
     nodes.name.textContent = driver.name;
@@ -163,7 +163,6 @@ function syncRoster(root: HTMLElement, store: Map<string, RosterNodes>, drivers:
     nodes.meter.setAttribute('aria-valuemax', String(driver.maxHp));
     nodes.meter.setAttribute('aria-valuenow', String(Math.ceil(driver.hp)));
     nodes.fill.style.width = `${Math.max(0, Math.min(100, driver.hp / driver.maxHp * 100))}%`;
-    nodes.hp.textContent = String(Math.ceil(driver.hp));
     root.appendChild(nodes.entry);
   }
 }
@@ -286,6 +285,8 @@ export default function Game() {
   const [booted, setBooted] = useState(false);
   // counts the loads: each one gets its own loading screen (and its own random still)
   const [loadRound, setLoadRound] = useState(0);
+  const loadTrack = useRef<HTMLDivElement>(null);
+  const loadProgress = useRef(0);
   const [travelLoad, setTravelLoad] = useState<'pending' | 'arrived' | null>(null);
   const [darkMap, setDarkMap] = useState(false);
   const loadingWheel = useRef<SVGSVGElement>(null);
@@ -612,6 +613,7 @@ export default function Game() {
 
   // Recreate the engine only when the city changes. Car swaps reuse the live map.
   useEffect(() => {
+    loadProgress.current = 0;
     if (!arriveRef.current) {
       setLoadRound((round) => round + 1);
       setTravelLoad(null);
@@ -732,6 +734,16 @@ export default function Game() {
       live.map.on('darknesschange', event => setDarkMap(event.dark === true));
       live.places.setMapLabelFilters(mapLabels);
       live.onApproach = (active) => setApproaching(active);
+      const paintLoad = (n: number) => {
+        loadProgress.current = n;
+        const track = loadTrack.current;
+        if (!track) return;
+        const pct = Math.round(n * 100);
+        track.setAttribute('aria-valuenow', String(pct));
+        const fill = track.firstElementChild as HTMLElement | null;
+        if (fill) fill.style.width = `${pct}%`;
+      };
+      live.onLoadProgress = paintLoad;
       live.onBoot = (ready) => {
         window.clearTimeout(riseTimer);
         window.clearTimeout(introTimer);
@@ -1003,7 +1015,15 @@ export default function Game() {
   const runBench = () => {
     const gl = perfGl.current;
     const map = engine.current?.map;
-    if (gl && map) setBench(benchmark(gl, () => map.redraw()));
+    if (!gl || !map) return;
+    const monitor = map.perfMonitor;
+    map.perfMonitor = null;
+    try {
+      setBench(benchmark(gl, () => map.redraw()));
+    } finally {
+      map.perfMonitor = monitor;
+      monitor?.resumeAfterBenchmark();
+    }
   };
   useEffect(() => {
     if (!perfOn) return;
@@ -1153,7 +1173,13 @@ export default function Game() {
       </div>
       {/* a new still each time the city loads again (a trip, a reload of the world) */}
       <LoadingScreen key={loadRound} text={status || t('loading.city')}
-        out={booted && brandRising && travelLoad !== 'pending'} travel={travelLoad != null} />
+        out={booted && brandRising && travelLoad !== 'pending'} travel={travelLoad != null}
+        barRef={(node) => { loadTrack.current = node; if (node && loadProgress.current > 0) {
+          const pct = Math.round(loadProgress.current * 100);
+          node.setAttribute('aria-valuenow', String(pct));
+          const fill = node.firstElementChild as HTMLElement | null;
+          if (fill) fill.style.width = `${pct}%`;
+        } }} />
       {perfOn && <PerfOverlay mode={t('settings.stats')} subscribe={subscribePerf} bench={bench} onBench={runBench} />}
       {!driving && (
         <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>

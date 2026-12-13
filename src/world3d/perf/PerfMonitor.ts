@@ -3,9 +3,21 @@
 // draw calls and triangles are what actually reached the GPU, regardless of
 // which library issued them.
 
+/** Game frame intervals over the last stretch (the ring), milliseconds. */
+export type FrameStats = { p50: number; p95: number; p99: number; count: number; over33: number };
+
+/** How the frame is drawn, as the map reports it. */
+export type SceneInfo = { renderScale: number; format: string | null; samples: number; passes: number; bloom: boolean };
+
 export type PerfSnapshot = {
-  /** Worst CPU cost per stage in the sampling window, milliseconds. */
+  /**
+   * Worst CPU cost per stage in the sampling window, milliseconds. Each is its own maximum,
+   * possibly of a different frame: they do not add up to a frame.
+   */
   stages?: Record<string, number>;
+  /** percentiles of the game's frame intervals (stats on only, hidden-tab pauses left out) */
+  frames?: FrameStats | null;
+  scene?: SceneInfo | null;
   fps: number;
   /** average interval between animation frames, ms */
   frameMs: number;
@@ -31,6 +43,44 @@ function trianglesFor(mode: number, count: number, instances: number) {
 }
 
 type Counters = { calls: number; triangles: number; instances: number };
+
+/** Nearest-rank percentiles of frame intervals; null when there are none. */
+export function frameIntervalStats(intervals: ArrayLike<number>): FrameStats | null {
+  const n = intervals.length;
+  if (!n) return null;
+  const sorted = Float64Array.from(intervals).sort();
+  const at = (p: number) => sorted[Math.min(n - 1, Math.max(0, Math.ceil(p * n) - 1))];
+  let over33 = 0;
+  for (let i = 0; i < n; i++) if (sorted[i] > 1000 / 30) over33++;
+  return { p50: at(0.5), p95: at(0.95), p99: at(0.99), count: n, over33 };
+}
+
+/** The last `capacity` intervals between game frames; a pause (hidden tab) breaks the chain. */
+export class FrameRing {
+  private readonly values: Float64Array;
+  private next = 0;
+  private filled = 0;
+  private last = 0;
+
+  constructor(capacity = 1800) { this.values = new Float64Array(capacity); }
+
+  /** A game frame began at `now` (ms); `hidden` when the page is not shown. */
+  frame(now: number, hidden = false) {
+    if (hidden) { this.last = 0; return; }
+    if (this.last) {
+      this.values[this.next] = now - this.last;
+      this.next = (this.next + 1) % this.values.length;
+      this.filled = Math.min(this.values.length, this.filled + 1);
+    }
+    this.last = now;
+  }
+
+  /** The chain starts anew: the next frame gives no interval (the tab was hidden or paused). */
+  pause() { this.last = 0; }
+
+  get size() { return this.filled; }
+  stats() { return frameIntervalStats(this.values.subarray(0, this.filled)); }
+}
 
 const INSTRUMENTED = new WeakMap<WebGL2RenderingContext, Counters>();
 
@@ -78,6 +128,10 @@ export class PerfMonitor {
   private stages: Record<string, number> = {};
   private gpuTotal = 0;
   private gpuFrames = 0;
+  /** game frame intervals: kept only while the monitor lives (the stats panel is open) */
+  private readonly frameRing = new FrameRing();
+  private scene: SceneInfo | null = null;
+  private readonly onVisibility = () => this.frameRing.pause();
   private timer: { ext: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number }; queries: WebGLQuery[]; active: WebGLQuery | null } | null = null;
   latest: PerfSnapshot = { fps: 0, frameMs: 0, worstMs: 0, cpuMs: -1, gpuMs: -1, drawCalls: 0, triangles: 0, instances: 0 };
 
@@ -92,7 +146,18 @@ export class PerfMonitor {
     this.counters = instrument(gl);
     const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
     if (ext) this.timer = { ext, queries: [], active: null };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility);
     this.raf = requestAnimationFrame(this.tick);
+  }
+
+  /** The game drew a frame (call at its start): its interval goes into the percentiles. */
+  reportFrame(now = performance.now()) {
+    this.frameRing.frame(now, typeof document !== 'undefined' && document.hidden);
+  }
+
+  /** How the frame was drawn: its scale, format, samples and post passes. */
+  reportScene(scene: SceneInfo) {
+    this.scene = scene;
   }
 
   /** Optional: the app reports its own JS frame cost. */
@@ -142,6 +207,14 @@ export class PerfMonitor {
     if (t.queries.length > 8) for (const q of t.queries.splice(0)) gl.deleteQuery(q);
   }
 
+  resumeAfterBenchmark() {
+    this.frameRing.pause();
+    this.last = this.frames = this.worst = 0;
+    this.cpuTotal = this.cpuFrames = this.gpuTotal = this.gpuFrames = 0;
+    this.stages = {};
+    this.base = { ...this.counters };
+  }
+
   private tick = (now: number) => {
     this.raf = requestAnimationFrame(this.tick);
     if (this.last) {
@@ -157,6 +230,8 @@ export class PerfMonitor {
     const frames = this.frames;
     this.latest = {
       stages: this.stages,
+      frames: this.frameRing.stats(),
+      scene: this.scene ? { ...this.scene } : null,
       fps: Math.round(frames * 1000 / span),
       frameMs: span / frames,
       worstMs: this.worst,
@@ -178,6 +253,7 @@ export class PerfMonitor {
 
   dispose() {
     cancelAnimationFrame(this.raf);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility);
     if (this.timer) for (const q of this.timer.queries) this.gl.deleteQuery(q);
   }
 }

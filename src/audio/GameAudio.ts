@@ -1119,7 +1119,7 @@ export class GameAudio {
   }
 
   /** one shot of our other weapons (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */
-  shot(kind: 'cannon' | 'heavyCannon' | 'water' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'laserEyes' | 'fireball' | 'mine' | 'bite' | 'tail') {
+  shot(kind: 'cannon' | 'heavyCannon' | 'water' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'tankLaser' | 'laserEyes' | 'fireball' | 'mine' | 'bite' | 'tail') {
     const k = this.nearness;
     if (kind === 'bite') {
       // a dragon's jaws: a deep growl as the neck lunges, then steel slamming shut
@@ -1150,7 +1150,21 @@ export class GameAudio {
     }
     if (kind === 'cannon' || kind === 'heavyCannon') {
       const heavy = kind === 'heavyCannon';
-      this.sample('big-gun-blast', (heavy ? 1.55 : 1.15) * k, 0, (heavy ? 0.94 : 1.08) + Math.random() * 0.06, heavy ? 1.2 : 0.62);
+      // the battle tank's shell: the same blast, lower and dulled, with a soft thump under it,
+      // so it is a boom and not a crack
+      this.sample('big-gun-blast', (heavy ? 1.25 : 1.15) * k, 0,
+        (heavy ? 0.8 : 1.08) + Math.random() * 0.04, heavy ? 1.4 : 0.62,
+        heavy ? { lowpass: 2800 } : undefined);
+      if (heavy) this.tone(56, 0, 0.36, 0.16 * k, 'sine', 32);
+      return;
+    }
+    if (kind === 'tankLaser') {
+      // the tracked tank's lasers: the mech's zap played lower and louder, a deep thump under it
+      // and a low rush after, so the shot has weight
+      this.sample('zap-hiphop-a', 1.25 * k, 0, 0.7 + Math.random() * 0.05, undefined, { lowpass: 5200 });
+      this.tone(92, 0, 0.16, 0.24 * k, 'sine', 44);
+      this.tone(150, 0, 0.07, 0.08 * k, 'triangle', 70);
+      this.burst({ type: 'lowpass', from: 1500, to: 260, q: 0.7, level: 0.16 * k, length: 0.24, attack: 0.008 });
       return;
     }
     if (kind === 'laser' || kind === 'laserEyes') {

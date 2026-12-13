@@ -229,7 +229,7 @@ export function buildVegetation(
   const flora = FLORA_MODELS.map(() => new Instances());
   const fell: number[] = [];
   const inside = (x: number, z: number) => x >= 0 && z >= 0 && x < span && z < span;
-  const streets = planned ?? planStreets(corner, span, metersScale, features);
+  const streets = planned ?? planStreets(corner, span, metersScale, features, furniture.shelters);
 
   /**
    * Plant one specimen of a species. `w`/`h` stretch it, `s` is its size; `shape`
@@ -262,7 +262,7 @@ export function buildVegetation(
   for (const p of plants) {
     const x = mercatorX(p.position[0]) - corner[0];
     const z = corner[1] - mercatorY(p.position[1]);
-    if (!inside(x, z) || !streets.clearOfRails(x, z, 1)) continue;
+    if (!inside(x, z) || !streets.clearOfRails(x, z, 1) || !streets.available(x, z, p.bush ? 0.8 : 2)) continue;
     const gx = Math.floor((corner[0] + x) / patch), gz = Math.floor((corner[1] - z) / patch);
     const roll = (hash(gx, gz, p.bush ? 17 : 13) * 0.75 + p.seed * 0.25) % 1;
     const id = p.bush ? pickMix(preset.under, roll) : pickMix(preset.trees, roll) ?? pickMix(preset.under, roll);
@@ -369,8 +369,7 @@ export function buildVegetation(
     at(fountains, spot, 0, ground); at(fountainWater, spot, 0, ground);
     solids.push(spot.x, spot.z, ground, 3, 3, spot.yaw, 0.7);
   }
-  for (const spot of furniture.shelters) {
-    if (!streets.clearOfRails(spot.x, spot.z, Math.hypot(1.7, 0.75))) continue;
+  for (const spot of streets.shelters) {
     const ground = groundAt(spot.x, spot.z);
     at(shelters, spot, 0, ground); at(shelterGlass, spot, 0, ground);
     const solid = solids.length / SOLID_STRIDE;
@@ -380,43 +379,23 @@ export function buildVegetation(
     fell.push(2, spot.x, spot.z, ground, 2.6, shelters.count - 1, shelterGlass.count - 1, solid);
   }
   for (const goal of furniture.goals) at(goals, goal, 0, groundAt(goal.x, goal.z), goal.scale);
-  // ---- street clutter, beside the lamps (they stand at the kerb, arm over the road) ----
-  // every third lamp has a litter bin a step along the pavement, one in eight a big waste
-  // container farther along, one in five three bollards at the kerb edge
   const bins = new Instances(), dumpsters = new Instances(), bollards = new Instances();
-  for (const lamp of streets.lamps) {
-    const h = ((Math.round(lamp.x * 7919) ^ Math.round(lamp.z * 6271)) * 2654435761 >>> 0) / 4294967296;
-    const roadX = Math.cos(lamp.yaw), roadZ = -Math.sin(lamp.yaw); // toward the road (the arm)
-    const alongX = Math.sin(lamp.yaw), alongZ = Math.cos(lamp.yaw); // along the pavement
-    const spot = (along: number, out: number) => ({ x: lamp.x + (alongX * along + roadX * out) * toMerc, z: lamp.z + (alongZ * along + roadZ * out) * toMerc, yaw: lamp.yaw });
-    if (h < 0.33) {
-      const s = spot(1.3, 0.1);
-      if (inside(s.x, s.z)) {
-        const ground = groundAt(s.x, s.z);
-        at(bins, s, 0, ground);
-        fell.push(6, s.x, s.z, ground, 1.1, bins.count - 1, -1, -1);
-      }
-    }
-    if (h > 0.875) {
-      const s = spot(-3.2, -0.3);
-      if (inside(s.x, s.z)) {
-        const ground = groundAt(s.x, s.z);
-        at(dumpsters, s, 0, ground);
-        const solid = solids.length / SOLID_STRIDE;
-        solids.push(s.x, s.z, ground, 0.85, 0.6, s.yaw + Math.PI / 2, 1.3);
-        fell.push(7, s.x, s.z, ground, 1.3, dumpsters.count - 1, -1, solid);
-      }
-    }
-    if (h > 0.4 && h < 0.6) {
-      for (const along of [-2.4, -1.2, 2.5, 3.7]) {
-        const s = spot(along, 0.55);
-        if (inside(s.x, s.z)) {
-          const ground = groundAt(s.x, s.z);
-          at(bollards, s, 0, ground);
-          fell.push(5, s.x, s.z, ground, 0.95, bollards.count - 1, -1, -1);
-        }
-      }
-    }
+  for (const s of streets.bins) {
+    const ground = groundAt(s.x, s.z);
+    at(bins, s, 0, ground);
+    fell.push(6, s.x, s.z, ground, 1.1, bins.count - 1, -1, -1);
+  }
+  for (const s of streets.dumpsters) {
+    const ground = groundAt(s.x, s.z);
+    at(dumpsters, s, 0, ground);
+    const solid = solids.length / SOLID_STRIDE;
+    solids.push(s.x, s.z, ground, 0.85, 0.6, s.yaw, 1.3);
+    fell.push(7, s.x, s.z, ground, 1.3, dumpsters.count - 1, -1, solid);
+  }
+  for (const s of streets.bollards) {
+    const ground = groundAt(s.x, s.z);
+    at(bollards, s, 0, ground);
+    fell.push(5, s.x, s.z, ground, 0.95, bollards.count - 1, -1, -1);
   }
   return {
     flora: flora.map((f) => f.done(true)), preset: presetId, fence: fence.map((f) => f.done(true)), lamps: lamps.done(), railMasts: railMasts.done(),

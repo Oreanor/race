@@ -10,9 +10,9 @@
 .aim-reticle{position:absolute;z-index:4;display:none;width:34px;height:34px;border:1px solid #f8f6e8;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 0 1px #263d38,0 1px 5px #0008}.aim-reticle:before,.aim-reticle:after{content:"";position:absolute;background:#f8f6e8;box-shadow:0 0 0 1px #263d38}.aim-reticle:before{width:44px;height:1px;left:-6px;top:15px}.aim-reticle:after{width:1px;height:44px;left:15px;top:-6px}.aim-reticle span{position:absolute;left:13px;top:13px;width:6px;height:6px;border-radius:50%;background:#e94737;border:1px solid #fff;box-shadow:none;transition:box-shadow .04s,background-color .04s,transform .04s}.aim-reticle.is-firing span{background:#ffe08a;border-color:#fff;transform:scale(1.28);box-shadow:0 0 0 1px #ff9a32,0 0 4px 1px #ff7a18cc}
 .traffic-indicators{position:absolute;inset:0;z-index:12;overflow:hidden;pointer-events:none}.traffic-indicator{position:absolute;display:none;align-items:center;gap:6px;transform:translate(-50%,-50%);padding:6px 9px;border:1px solid #d5efad;border-radius:16px;background:#263d38eF;color:#f8f6e8;font-size:10px;font-weight:700;letter-spacing:.4px;white-space:nowrap;box-shadow:0 2px 8px #0006}.traffic-indicator-arrow{display:inline-block;color:var(--traffic-color,#d9f09a);font-size:14px;line-height:10px}.traffic-indicator-color{width:8px;height:8px;border-radius:50%;background:var(--traffic-color,#d9f09a);border:1px solid #f8f6e8;flex:none}.traffic-indicator-name{text-transform:capitalize}.traffic-indicator-distance{font-variant-numeric:tabular-nums;color:#d9f09a;font-size:9px}
 .mission-map-marker{display:flex;align-items:center;gap:5px;padding:5px 9px;border:1px solid #fff3a8;border-radius:16px;background:#263d38ed;color:#fff3a8;font-size:10px;font-weight:800;letter-spacing:.5px;white-space:nowrap;box-shadow:0 2px 8px #0008}.mission-map-marker-icon{font-size:16px;line-height:12px}.mission-indicators{position:absolute;inset:0;z-index:11;overflow:hidden;pointer-events:none}.mission-indicator{position:absolute;display:none;align-items:center;gap:6px;transform:translate(-50%,-50%);padding:7px 10px;border:1px solid #fff3a8;border-radius:18px;background:#263d38f2;color:#fff3a8;font-size:10px;font-weight:800;letter-spacing:.4px;white-space:nowrap;box-shadow:0 2px 9px #0008}.mission-indicator-arrow{display:inline-block;font-size:16px;line-height:10px}.mission-indicator-distance{color:#f8f6e8;font-size:9px;font-variant-numeric:tabular-nums}
-.game-shell{--hud-left:24px;--hud-width:370px;--roster-health-width:78px}
+.game-shell{--hud-left:24px;--hud-width:370px;--roster-health-width:62px}
 .game-shell:not(.is-driving) header{display:none}
-.game-shell.is-driving .brand{display:none}.game-shell.is-driving header{justify-content:flex-end}.game-shell.is-driving .header-right{margin-left:auto}.roster-hud{position:absolute;z-index:45;top:18px;left:var(--hud-left);width:296px;display:grid;gap:2px;padding:5px 12px;border:0;border-radius:12px;background:var(--ui-bg);color:var(--ui-ink);box-shadow:var(--ui-shadow);box-sizing:border-box}.roster-hud:empty{display:none}.roster-entry{position:relative;display:block;min-width:0;padding:2px 0;border:0;background:transparent}.roster-heading{display:grid;align-items:center;gap:8px;min-width:0}.roster-color{display:none}.roster-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;font-size:12px;font-weight:700}.roster-hp-group{display:grid;grid-template-columns:var(--roster-health-width) 32px;align-items:center;gap:6px;min-width:0}.roster-health,.roster-hp-group .roster-health{display:block;grid-column:auto;width:var(--roster-health-width);height:6px;overflow:hidden;flex:none;border:0;border-radius:999px;background:#00000014}.roster-health i,.roster-hp-group .roster-health i{display:block;height:100%;min-width:2px;border-radius:inherit;background:#25c25a;transition:width .15s,background-color .15s}.roster-health i.low{background:#e8c65c}.roster-health i.critical{background:#e76a5b}.roster-hp{font-size:11px;color:#5a6870;font-variant-numeric:tabular-nums}.speed-hud{position:absolute;z-index:6;bottom:112px;left:24px;display:flex;align-items:baseline;gap:9px;color:#f8f6e8;text-shadow:0 2px 6px #000b}.speed-hud strong{font-size:52px;line-height:1;font-weight:600;letter-spacing:-2px;font-variant-numeric:tabular-nums}.speed-hud>span{font-size:10px;font-weight:700;letter-spacing:1.6px}
+.game-shell.is-driving .brand{display:none}.game-shell.is-driving header{justify-content:flex-end}.game-shell.is-driving .header-right{margin-left:auto}.roster-hud{position:absolute;z-index:45;top:18px;left:var(--hud-left);width:230px;display:grid;gap:2px;padding:5px 12px;border:0;border-radius:12px;background:var(--ui-bg);color:var(--ui-ink);box-shadow:var(--ui-shadow);box-sizing:border-box}.roster-hud:empty{display:none}.roster-entry{position:relative;display:block;min-width:0;padding:2px 0;border:0;background:transparent}.roster-heading{display:grid;align-items:center;gap:6px;min-width:0}.roster-color{display:none}.roster-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;font-size:12px;font-weight:700}.roster-hp-group{display:flex;align-items:center;min-width:0}.roster-health,.roster-hp-group .roster-health{display:block;grid-column:auto;width:var(--roster-health-width);height:6px;overflow:hidden;flex:none;border:0;border-radius:999px;background:#00000014}.roster-health i,.roster-hp-group .roster-health i{display:block;height:100%;min-width:2px;border-radius:inherit;background:#25c25a;transition:width .15s,background-color .15s}.roster-health i.low{background:#e8c65c}.roster-health i.critical{background:#e76a5b}.roster-hp{font-size:11px;color:#5a6870;font-variant-numeric:tabular-nums}.speed-hud{position:absolute;z-index:6;bottom:112px;left:24px;display:flex;align-items:baseline;gap:9px;color:#f8f6e8;text-shadow:0 2px 6px #000b}.speed-hud strong{font-size:52px;line-height:1;font-weight:600;letter-spacing:-2px;font-variant-numeric:tabular-nums}.speed-hud>span{font-size:10px;font-weight:700;letter-spacing:1.6px}
 /* nitro under the speedometer: fills by itself, Space burns what is in it */
 .nitro-bar{position:absolute;left:2px;top:100%;margin-top:7px;width:118px;height:6px;border-radius:3px;background:#0f182080;box-shadow:0 1px 4px #0008;overflow:hidden}
 .nitro-bar i{display:block;height:100%;width:calc(var(--nitro,1) * 100%);border-radius:3px;background:linear-gradient(90deg,#3a8cff,#6ad7ff);transition:filter .2s}
@@ -82,6 +82,7 @@
 .perf-overlay { position: absolute; top: 64px; right: 16px; z-index: 30; min-width: 230px; max-width: calc(100vw - 32px); padding: 10px 12px; border-radius: 10px; background: rgba(16, 22, 21, 0.78); color: #eef3ee; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; pointer-events: auto; }
 .perf-overlay .perf-title { font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #ffd27a; margin-bottom: 4px; }
 .perf-overlay dl { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; margin: 0; }
+.perf-overlay .perf-note { grid-column: 1 / -1; margin-top: 4px; color: #a9b8ad; font-size: 11px; }
 .perf-overlay dt { color: #9fb0aa; }
 .perf-overlay dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .perf-bench { margin-top: 8px; width: 100%; padding: 5px; border: 0; border-radius: 6px; background: #f7f4ea; color: #1d2826; font: 600 12px ui-monospace, monospace; cursor: pointer; }
@@ -239,26 +240,24 @@
 .game-shell[data-theme='night'] .intro h1>span{color:#8eb4cc}
 .game-shell[data-theme='night'] .intro>p,.game-shell[data-theme='night'] footer{color:var(--ui-muted)}
 .game-shell[data-theme='night'] .roster-hp{color:var(--ui-muted)}
-.roster-heading{grid-template-columns:minmax(0,1fr) 116px 56px}
+.roster-heading{grid-template-columns:minmax(0,1fr) var(--roster-health-width) 48px}
 .wallet-hud{position:absolute;z-index:45;top:18px;right:18px;display:flex;align-items:center;padding:4px 10px;border-radius:var(--ui-radius-sm);background:var(--ui-bg);box-shadow:var(--ui-shadow);font-family:var(--ui-font);line-height:1;pointer-events:none}
 .wallet-hud > span{display:flex}
 .roster-distance{justify-self:end;white-space:nowrap;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
 .roster-entry.is-hostile .roster-name::before{content:'!';display:inline-block;margin-right:5px;color:#ce3838;font-weight:900}
 .game-shell[data-theme='night'] .roster-entry.is-hostile .roster-name::before{color:#ff8585}
 @media(max-width:800px){
-  .roster-hud{width:min(238px,calc(100% - 128px))}
+  .roster-hud{width:min(188px,calc(100% - 128px))}
   .wallet-hud{top:12px;right:12px;padding:4px 8px}
-  .roster-heading{grid-template-columns:minmax(0,1fr) 83px 48px}
+  .roster-heading{grid-template-columns:minmax(0,1fr) var(--roster-health-width) 40px}
   .roster-distance{font-size:11px}
 }
 @media(max-width:380px){
-  .roster-hud{--roster-health-width:38px}
-  .roster-heading{grid-template-columns:minmax(0,1fr) 68px 42px}
-  .roster-hp-group{grid-template-columns:var(--roster-health-width) 26px}
+  .roster-hud{--roster-health-width:30px}
+  .roster-heading{grid-template-columns:minmax(0,1fr) var(--roster-health-width) 36px}
 }
-.roster-hud:has(> .roster-entry:only-child){width:fit-content;max-width:min(296px,calc(100% - 128px))}
+.roster-hud:has(> .roster-entry:only-child){width:fit-content;max-width:min(230px,calc(100% - 128px))}
 .roster-entry:only-child .roster-heading{grid-template-columns:minmax(0,max-content) max-content}
-.roster-entry:only-child .roster-hp-group{grid-template-columns:var(--roster-health-width) max-content}
 .roster-entry:only-child .roster-distance{display:none}
 .game-shell[data-theme='night'] .roster-health{background:#ffffff18}
 .game-shell[data-theme='night'] .settings-backdrop{background:#060a10aa}
@@ -675,7 +674,9 @@
 .loading-screen-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transform:scale(1.04);transition:opacity .6s ease,transform 12s linear}
 .loading-screen-img.is-shown{opacity:1;transform:scale(1)}
 .loading-screen:not(.is-out) .loading-screen-img{will-change:transform,opacity}
-.loading-screen-caption{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:14px;padding:56px 20px 30px;background:linear-gradient(transparent,#000c);color:#fff7e0;font:800 22px/1.2 var(--ui-font,Arial,sans-serif);letter-spacing:.6px;text-shadow:0 2px 6px #000}
+.loading-screen-caption{position:absolute;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:56px 20px 30px;background:linear-gradient(transparent,#000c);color:#fff7e0;font:800 22px/1.2 var(--ui-font,Arial,sans-serif);letter-spacing:.6px;text-shadow:0 2px 6px #000}
+.loading-screen-bar{width:234px;max-width:calc(100vw - 48px);height:3px;border-radius:2px;background:#fff7e04d;overflow:hidden}
+.loading-screen-bar > i{display:block;height:100%;width:0;background:#fff7e0;border-radius:inherit}
 /* the city's loading screen sits under the brand stage: the logo stays on it, light on the picture */
 .brand-stage .map-loader-bg,.game-shell[data-theme='night'] .brand-stage .map-loader-bg{background:transparent}
 .brand-stage .stage-brand{transition:color .7s ease,text-shadow .7s ease,margin-bottom var(--brand-rise)}

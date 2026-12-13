@@ -127,19 +127,20 @@ export function buildFighterRocket() {
 const MECH_SCALE = 1.2;
 const MECH_TAIL = -0.46;
 export const MECH_ROCKET_TAIL = MECH_TAIL * MECH_SCALE;
-export type MechRocketPaint = 'ours' | 'theirs';
+export type MechRocketPaint = 'ours' | 'theirs' | 'black';
 
 /**
- * A walker's rocket: short and stout, a round red nose, a band and four stubby fins in a +. Ours
- * are olive with a yellow band; the enemy's gunmetal with a white one.
+ * A walker's rocket: short and stout, a round nose, a band and four stubby fins in a +. Ours are
+ * the walker's own blue-cast steel all over, nose too, with a chrome band; the enemy's gunmetal
+ * with a white band and a red nose; the T-rex's black with an amber band and a red nose.
  */
 export function buildMechRocket(paint: MechRocketPaint = 'ours') {
   const R = 0.125, NOSE = 0.2, NOSE_LEN = 0.27;
-  const body = new THREE.Color(paint === 'ours' ? '#606a4f' : '#4a5056');
-  const band = new THREE.Color(paint === 'ours' ? '#d8b03a' : '#d9dcd8');
-  const red = new THREE.Color('#cf2a1b');
+  const body = new THREE.Color(paint === 'ours' ? '#617089' : paint === 'black' ? '#1d2023' : '#4a5056');
+  const band = new THREE.Color(paint === 'ours' ? '#c4c9d1' : paint === 'black' ? '#f0a414' : '#d9dcd8');
+  const red = new THREE.Color(paint === 'ours' ? '#76849c' : '#cf2a1b');
   const nozzle = new THREE.Color('#1f2326');
-  const finPaint = new THREE.Color(paint === 'ours' ? '#3b4232' : '#2b2f33');
+  const finPaint = new THREE.Color(paint === 'ours' ? '#2e313e' : paint === 'black' ? '#121416' : '#2b2f33');
   // a blunt ogive: full and round, closing on a small flat tip
   const nose = (x: number): [number, number, number] => {
     const u = x / NOSE_LEN;

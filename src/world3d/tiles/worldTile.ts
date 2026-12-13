@@ -22,6 +22,7 @@ import { emptyFurniture, streetFurniture } from './furniture.ts';
 import { openBuildingPassages } from './buildingPassages.ts';
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import { packLayer, packedTransferables, type PackedLayer } from './packedLayer.ts';
+import { buildBridgeSlabs, readBridgeOutlines, type BridgeOutline, type PlanDeck, type SlabCover } from './bridgeSlabs.ts';
 
 /** Layers decoded to GeoJSON up front: gameplay reads them every few seconds. */
 export const GAMEPLAY_LAYERS = ['building', 'transportation', 'water', 'waterway', 'landuse', 'landcover', 'park'] as const;
@@ -42,6 +43,8 @@ export type MeshData = {
 };
 
 export type WorldTileData = {
+  /** Total transferred buffers, including collision, feature and vegetation data. */
+  bufferBytes?: number;
   tile: TileId;
   corner: [number, number];
   metersScale: number;
@@ -353,6 +356,21 @@ class RoadBuilder {
       this.surfaceTriangle(first, first + 1, first + 2);
       this.surfaceTriangle(first, first + 2, first + 3);
     }
+  }
+
+  /** One triangle with explicit heights (corners as in `quad`): a bridge slab's cells. */
+  triangle(corners: [number, number, number, number][], rgb: [number, number, number], facing?: 'up' | 'down') {
+    const first = this.positions.length / 3;
+    for (const [x, z, g, y] of corners) {
+      this.positions.push(x, y, z);
+      this.ground.push(g);
+      this.colors.push(rgb[0], rgb[1], rgb[2]);
+    }
+    const [a, b, c] = corners;
+    const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (!facing || (facing === 'up') === (cross < 0)) this.index.push(first, first + 1, first + 2);
+    if (!facing || (facing === 'up') !== (cross < 0)) this.index.push(first, first + 2, first + 1);
+    if (facing === 'up') this.surfaceTriangle(first, first + 1, first + 2);
   }
 
   /**
@@ -699,6 +717,7 @@ function stairTowers(
   span: number,
   seen: Set<string>,
   plan?: Map<number, Planned>,
+  covered?: SlabCover,
 ) {
   const n = deck.pts.length;
   if (n < 2) return;
@@ -710,6 +729,7 @@ function stairTowers(
     const h = deck.h[i], bed = deck.bed[i];
     if (h - bed < 2.2) continue;
     if (plan && deckContinuesNear(plan, deck, x, z, h, toMerc)) continue;
+    if (covered?.(x, z, h)) continue;
     const key = `${Math.round(x / toMerc)},${Math.round(z / toMerc)}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -754,6 +774,21 @@ function deckPiecesAt(plan: Map<number, Planned>, x: number, z: number): DeckPie
     deckPieceGrids.set(plan, grid);
   }
   return grid.get(`${Math.floor(x / cell)},${Math.floor(z / cell)}`) ?? [];
+}
+
+/** True when a deck of the plan covers (x, z) within its width at a height `test` accepts. */
+function deckPieceAt(plan: Map<number, Planned>, x: number, z: number, toMerc: number, test: (h: number) => boolean, skip?: (a: Pt, b: Pt) => boolean) {
+  for (const { deck, n } of deckPiecesAt(plan, x, z)) {
+    if (skip?.(deck.pts[n - 1], deck.pts[n])) continue;
+    const [ax, az] = deck.pts[n - 1], [bx, bz] = deck.pts[n];
+    const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz;
+    if (len2 < 1e-10) continue;
+    const u = ((x - ax) * dx + (z - az) * dz) / len2;
+    if (u < 0 || u > 1) continue;
+    const ha = deck.half?.[n - 1] ?? 4 * toMerc, hb = deck.half?.[n] ?? ha;
+    if (Math.hypot(x - ax - u * dx, z - az - u * dz) < ha + (hb - ha) * u && test(deck.h[n - 1] + (deck.h[n] - deck.h[n - 1]) * u)) return true;
+  }
+  return false;
 }
 
 /** a pier's half length along the deck (m), and how far (m) one may be moved along it to stand clear */
@@ -853,6 +888,8 @@ type DeckSides = {
   beside?: (i: number, sgn: number) => number | null; plate?: [number, number, number]; truss?: boolean;
   /** a way on the ground raised to meet a bridge: an embankment between retaining walls, not a slab on piers */
   solid?: boolean;
+  /** where the deck lies on a bridge's slab (bridgeSlabs.ts): the slab's parapets and piers stand there instead */
+  covered?: SlabCover;
 };
 
 /** how far (m) under the ground at the deck's axis a retaining wall reaches (the ground at its edge may lie lower) */
@@ -871,7 +908,10 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
   const shade = (rgb: [number, number, number], f: number): [number, number, number] => [rgb[0] * f, rgb[1] * f, rgb[2] * f];
   const wall = 0.3 * toMerc;
   const sections = deckSections(deck, half, true);
+  /** piece i lies on a bridge's slab */
+  const onSlab = (i: number) => !!sides.covered?.((deck.pts[i - 1][0] + deck.pts[i][0]) / 2, (deck.pts[i - 1][1] + deck.pts[i][1]) / 2, (deck.h[i - 1] + deck.h[i]) / 2);
   for (let i = 1; i < n; i++) {
+    if (onSlab(i)) continue;
     const high = up[i - 1] || up[i];
     // filled under: a raised way that is no bridge all along, and any deck this low over the
     // ground (it used to be a bare plate hanging a step up, with daylight under it)
@@ -926,7 +966,7 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
       builder.captureSurface = saved;
     }
   }
-  if (sides.truss) deckTruss(builder, deck, half, toMerc, up, (i, sgn) => reach(i, sgn) != null || deckSideCovered(deck, i, sgn, half, plan, selfId));
+  if (sides.truss) deckTruss(builder, deck, half, toMerc, up, (i, sgn) => onSlab(i) || reach(i, sgn) != null || deckSideCovered(deck, i, sgn, half, plan, selfId));
   // piers, evenly spaced, none right at the ends (an embankment stands on the ground all along)
   const meters = deck.length / toMerc;
   if (meters < 16 || sides.solid) return;
@@ -976,7 +1016,7 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, toMerc: n
       if (here.h - here.bed < 2.5) { if (shift === 0) break; continue; }
       if (!pierBlocked(here)) { at = here; break; }
     }
-    if (!at) continue;
+    if (!at || sides.covered?.(at.cx, at.cz, at.h)) continue;
     const { cx, cz, h, bed, ux, uz } = at;
     const vx = -uz, vz = ux;                           // across
     const along = PIER_ALONG * toMerc, across = half * 0.8;
@@ -1063,14 +1103,20 @@ function beside(
 
 /** two road decks alongside with a gap up to this (m) between them are one slab (a gore filled) */
 const GORE_GAP_M = 6;
+/**
+ * Two bridge decks alongside (the carriageways of one bridge, a pavement mapped as its own way)
+ * with a gap up to this (m) between them are one bridge: one plate across, no parapets between.
+ * Kept apart, a bridge with no outline was a row of narrow strips with daylight between.
+ */
+const BRIDGE_GAP_M = 12;
 
-type RoadPiece = { id: number; ax: number; az: number; bx: number; bz: number; h: number; edge: number };
+type RoadPiece = { id: number; ax: number; az: number; bx: number; bz: number; h: number; edge: number; bridge: boolean };
 
 /**
  * Distance (mercator) to the nearest road deck running alongside a→b on side sgn: parallel, at
  * about the same height, its edge within GORE_GAP_M of ours (or over it). Null if none.
  */
-function besideRoad(pieces: RoadPiece[], self: number, ax: number, az: number, bx: number, bz: number, h: number, edge: number, sgn: number, toMerc: number): number | null {
+function besideRoad(pieces: RoadPiece[], self: number, ax: number, az: number, bx: number, bz: number, h: number, edge: number, sgn: number, toMerc: number, bridge = false): number | null {
   const len = Math.hypot(bx - ax, bz - az) || 1;
   const dx = (bx - ax) / len, dz = (bz - az) / len, nx = -dz, nz = dx;
   const mx = (ax + bx) / 2, mz = (az + bz) / 2;
@@ -1082,7 +1128,7 @@ function besideRoad(pieces: RoadPiece[], self: number, ax: number, az: number, b
     const t = Math.max(0, Math.min(1, ((mx - p.ax) * ex + (mz - p.az) * ez) / (el * el)));
     const vx = p.ax + ex * t - mx, vz = p.az + ez * t - mz;
     const across = (vx * nx + vz * nz) * sgn;
-    if (across < 1.5 * toMerc || across > edge + p.edge + GORE_GAP_M * toMerc) continue;
+    if (across < 1.5 * toMerc || across > edge + p.edge + (bridge && p.bridge ? BRIDGE_GAP_M : GORE_GAP_M) * toMerc) continue;
     if (Math.abs(vx * dx + vz * dz) > Math.max(across, len / 2)) continue;
     if (best == null || across < best) best = across;
   }
@@ -1158,7 +1204,7 @@ function pushDeck(bridges: number[], deck: Deck, half: number) {
  * (dark foot, bright head); trams get the rails only, in a dark groove in the street.
  * Everything goes into the one road mesh — more flat triangles, no extra draw calls.
  */
-function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k: number, at: Surfaces, bridges: number[], ways: Map<number, Way>, plan: Map<number, Planned>, masts: RailMast[], bed?: RoadBuilder) {
+function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k: number, at: Surfaces, bridges: number[], ways: Map<number, Way>, plan: Map<number, Planned>, masts: RailMast[], bed?: RoadBuilder, covered?: SlabCover) {
   const toMerc = at.toMerc, groundAt = at.driveAt;
   const shoulder = hex('#8b847a');
   const ballast = hex('#6c665f');
@@ -1250,7 +1296,7 @@ function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k
       // a railway bridge is wider than its track (walkways, cable runs) and carries a truss;
       // tracks side by side share one plate
       const half = (tram ? 2.1 : RAIL_DECK_HALF) * toMerc;
-      deckStructure(builder, deck, half, toMerc, plan, i, tram ? { solid: !way.bridge } : { beside: besideDeck(deck, i), plate: RAIL_PLATE, truss: way.bridge, solid: !way.bridge });
+      deckStructure(builder, deck, half, toMerc, plan, i, tram ? { solid: !way.bridge, covered } : { beside: besideDeck(deck, i), plate: RAIL_PLATE, truss: way.bridge, solid: !way.bridge, covered });
       pushDeck(bridges, deck, half);
       if (!tram) deckRibbon(builder, deck, 1.6 * toMerc, 0.06, ballast, 0);
       for (let n = 1; n < deck.pts.length; n++) {
@@ -1517,22 +1563,48 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
       }
       groundRoadGrids.set(plan, groundRoads(segments));
     }
-    railTracks(builder, layer, k, { ...at, driveAt }, bridges, ways, plan, masts, bed);
+    // bridges with an outline (man_made=bridge): one slab over all of it, its parapets and piers
+    // and what carries it (bridgeSlabs.ts); the decks of its roads keep only their ribbons there
+    let covered: SlabCover | undefined;
+    if (!lite) {
+      const outlines: BridgeOutline[] = [];
+      readBridgeOutlines(layer, k, [0, 0], true, outlines);
+      for (const { dx, dy, vt: near } of neighbours) {
+        const other = near.layers.transportation;
+        if (other) readBridgeOutlines(other, span / other.extent, [dx * span, dy * span], false, outlines);
+      }
+      if (outlines.some((o) => o.own)) {
+        const planDecks: PlanDeck[] = [];
+        for (const [id, planned] of plan) {
+          const way = ways.get(id) ?? extra?.get(id);
+          if (way) for (const deck of planned.decks) planDecks.push({ deck, bridge: way.bridge, level: way.level, rail: !!way.rail, foot: way.foot });
+        }
+        const ground = groundRoadGrids.get(plan);
+        builder.surface = deckSurface;
+        covered = buildBridgeSlabs(builder, outlines, planDecks, {
+          span, toMerc, groundAt: bedAt, waterAt: at.waterAt,
+          pierBlocked: (x, z, h) => deckPieceAt(plan, x, z, toMerc, (oh) => oh < h - 1) || !!ground?.blocked(x, z),
+          deckAt: (x, z, h, skip) => deckPieceAt(plan, x, z, toMerc, (oh) => Math.abs(oh - h) < 0.6, skip),
+        });
+      }
+    }
+    railTracks(builder, layer, k, { ...at, driveAt }, bridges, ways, plan, masts, bed, covered);
     // every road deck piece with its edge, to find the decks that run side by side
     const roadPieces: RoadPiece[] = [];
     for (const [i, way] of ways) {
-      if (way.rail || way.foot) continue;
+      // (a footway only on a bridge: a pavement beside its carriageway is part of it)
+      if (way.rail || (way.foot && !way.bridge)) continue;
       const p = layer.feature(i).properties;
       const style = roadStyle(String(p.class ?? ''), String(p.subclass ?? ''), Number(p.ramp) === 1);
-      if (!style || style.width < 1.5) continue;
-      const edge = roadDeckHalf(style) * toMerc;
+      if (!style || (style.width < 1.5 && !way.bridge)) continue;
+      const edge = (style.width < 1.5 ? style.width / 2 + 0.53 : roadDeckHalf(style)) * toMerc;
       for (const deck of plan.get(i)?.decks ?? []) for (let n = 1; n < deck.pts.length; n++) {
-        roadPieces.push({ id: i, ax: deck.pts[n - 1][0], az: deck.pts[n - 1][1], bx: deck.pts[n][0], bz: deck.pts[n][1], h: (deck.h[n - 1] + deck.h[n]) / 2, edge });
+        roadPieces.push({ id: i, ax: deck.pts[n - 1][0], az: deck.pts[n - 1][1], bx: deck.pts[n][0], bz: deck.pts[n][1], h: (deck.h[n - 1] + deck.h[n]) / 2, edge, bridge: way.bridge });
       }
     }
-    const roadBeside = (deck: Deck, self: number, edge: number) => (n: number, sgn: number) => {
+    const roadBeside = (deck: Deck, self: number, edge: number, bridge: boolean) => (n: number, sgn: number) => {
       const [ax, az] = deck.pts[n - 1], [bx, bz] = deck.pts[n];
-      return besideRoad(roadPieces, self, ax, az, bx, bz, (deck.h[n - 1] + deck.h[n]) / 2, edge, sgn, toMerc);
+      return besideRoad(roadPieces, self, ax, az, bx, bz, (deck.h[n - 1] + deck.h[n]) / 2, edge, sgn, toMerc, bridge);
     };
     // the drawn roads round their corners (the plan's lines stay as they are for the rest)
     const drawn = roundedRoadLines(ways, plan, toMerc / k);
@@ -1560,9 +1632,9 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
           if (pass === 'casing') {
             // the parapets stand just outside the shoulders, on a concrete edge; a deck alongside
             // (the bridge's other carriageway) is joined by one plate, no parapets between
-            deckStructure(builder, deck, edge, toMerc, plan, i, style.width < 1.5 ? { solid: !way.bridge } : { beside: roadBeside(deck, i, edge), plate: hex(style.fill), solid: !way.bridge });
+            deckStructure(builder, deck, edge, toMerc, plan, i, style.width < 1.5 && !way.bridge ? { solid: true, covered } : { beside: roadBeside(deck, i, edge, way.bridge), plate: hex(style.fill), solid: !way.bridge, covered });
             // footbridges: stair towers where an end hangs in the air
-            if (style.width < 1.5) stairTowers(builder, deck, toMerc, span, towerSpots, plan);
+            if (style.width < 1.5) stairTowers(builder, deck, toMerc, span, towerSpots, plan, covered);
             // the shoulders out to the parapets in the carriageway's own asphalt (one surface,
             // the casing reads as the edge line); round joins as smooth as the road's
             builder.captureSurface = true;
@@ -2038,7 +2110,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   }
   // the planted streets, once: the trees and hedges for the vegetation, and the strip of
   // lawn a hedge stands on for the road mesh
-  const streets = planStreets(corner, span, metersScale, features as unknown as Record<string, MapFeature[]>);
+  const streets = planStreets(corner, span, metersScale, features as unknown as Record<string, MapFeature[]>, furniture.shelters);
   // the tiles around: their roads go into the bridge plan (an unreadable one is left out)
   // the railway beds and sleepers go into their own small textured mesh
   const railBed = new RoadBuilder(pavementAt, span / options.grid, options.grid, true);

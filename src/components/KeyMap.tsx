@@ -119,9 +119,9 @@ const CALLOUTS: Callout[] = [
   { keys: ['KeyM'], rows: [['keys.map', 'keys.map.what']] },
   { keys: ['Enter'], rows: [['keys.chat', 'keys.chat.what']] },
   { keys: ['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight'], rows: [['keys.look', 'keys.look.what']] },
-  { keys: ['MouseBody'], rows: [['keys.zoom', 'keys.zoom.what']] },
+  { keys: ['MouseBody'], rows: [['keys.zoom', 'keys.zoom.what'], ['keys.orbit', 'keys.orbit.what']] },
   { keys: ['MouseL'], rows: [['keys.fire', 'keys.fire.what']] },
-  { keys: ['MouseR'], rows: [['keys.second', 'keys.second.what'], ['keys.orbit', 'keys.orbit.what']] },
+  { keys: ['MouseR'], rows: [['keys.second', 'keys.second.what']] },
 ]
 
 interface KeyBox {

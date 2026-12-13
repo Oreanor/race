@@ -211,6 +211,10 @@ test('the moving map: drawn every frame there is something in it, with just that
   const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), new THREE.MeshBasicMaterial());
   lamp.userData.halo = true;
   car.add(body, glass, bolt, lamp);
+  const hiddenLOD = new THREE.Group();
+  hiddenLOD.visible = false;
+  hiddenLOD.updateWorldMatrix = () => assert.fail('hidden LOD visited during moving pass');
+  car.add(hiddenLOD);
   const { root: city } = world();
   scene.add(city, car);
   scene.updateMatrixWorld(true);
@@ -223,7 +227,10 @@ test('the moving map: drawn every frame there is something in it, with just that
   assert.equal(moving.castsAt(new THREE.Vector3(20, 0, 10), 0), true);
   assert.equal(moving.castsAt(new THREE.Vector3(20, 300, 10), 300), false);
   assert.equal(moving.castsAt(new THREE.Vector3(150, 0, 0), 0), false, 'past its 100 m');
+  car.position.x = 5;
+  body.position.x = 2;
   for (let frame = 0; frame < 3; frame++) assert.equal(moving.drawMoving(fake.renderer, [car], focus, STILL, SUN, 1), true);
+  assert.equal(body.matrixWorld.elements[12], 7);
   assert.equal(fake.seen.length, 3, 'every frame');
   assert.deepEqual(clears, [0, 1, 2], 'cleared before each');
   const drawn = fake.seen[2];

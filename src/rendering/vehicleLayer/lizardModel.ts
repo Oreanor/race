@@ -1,15 +1,23 @@
 import * as THREE from 'three';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { drum, facet, wedge, wedgeTaper } from '../mech/facets.ts';
 import { LIZARD_BODY_EXTENSION, LIZARD_BODY_LENGTH, LIZARD_SCALE, LIZARD_TAIL_LENGTH } from '../../game/Spider.ts';
-import { BEAST_BODY_PAINT, BEAST_PANEL, BEAST_TRIM } from '../../game/mech/MechSpec.ts';
 import { solveTwoBone } from '../../game/mech/legIK.ts';
-import { headlampBeam, polishGiant } from '../mech/mechModel.ts';
-import { cityHaze } from '../cityHaze.ts';
+import { dinoMaterials, headlampBeam } from '../mech/mechModel.ts';
+import {
+  addPieces, arcRound, beastPieces, extruded, fuse, headLoop, hingeHub, limbHousing, movePieces,
+  pieceAt, ringAt, ringLoop, ringSkin, skinOver, skinPlate, slitEye, talon, type BeastPieces, type Ring,
+} from '../mech/dinoParts.ts';
 import { spiderHip, spiderPartMatrix, type SpiderLeg, type SpiderModel } from './spiderModel.ts';
 import { setEyeBeams } from '../effects/eyeHeadlights.ts';
 
-/** Bones, feet and reach: a fifth shorter than the first cut, which read as too leggy. */
+// The mech lizard, a gecko in the T-rex's colours: a low body of twelve-sided armour sleeves, swelling at the waist
+// and closing in to the shoulders and on into the tail's seven, which taper to a point. Its paint as it always had it:
+// one amber stripe down the spine, gunmetal under the belly and in panels on the flanks with glowing slits under them, a
+// broad stripe over the crown, amber cheeks, red slit eyes, a gunmetal jaw. The legs turn in round housings on the
+// flanks, the bones round at every joint with hubs at the knees and ankles; the feet splayed, five long slim toes
+// with pads and steel claws.
+
+/** The legs' bones: as long as the walker's legs are (2.7 and 3.15 of the first cut, a third shorter). */
 const LEG_SCALE = 0.67;
 const BODY_EXTENSION = LIZARD_BODY_EXTENSION / 2;
 /** Low to the ground, belly almost on it. */
@@ -17,29 +25,177 @@ const BODY_DROP = 1.55;
 /** The torso (chest and rear) and the tail, shortened from the first design. */
 const BODY = LIZARD_BODY_LENGTH;
 const TAIL = LIZARD_TAIL_LENGTH;
+/** How high the ankle's hinge stands over the sole. */
+const ANKLE = 0.56 * LEG_SCALE;
 
-function lizardMaterials() {
-  const phong = (color: string, extra: THREE.MeshPhongMaterialParameters = {}) =>
-    cityHaze(new THREE.MeshPhongMaterial({ color, shininess: 34, specular: new THREE.Color('#5a5650'), ...extra }));
-  return polishGiant({
-    // dark grey hull, light grey and yellow panels, charcoal belly, black joints
-    armor: phong(BEAST_BODY_PAINT),
-    panel: phong(BEAST_PANEL),
-    dark: phong('#34373b', { shininess: 46 }),
-    joint: phong('#1d1f23', { shininess: 70, specular: new THREE.Color('#7d838a') }),
-    stripe: phong(BEAST_TRIM, { emissive: new THREE.Color('#2a1f00'), shininess: 50 }),
-    tube: phong('#101113'),
-    nose: phong('#e2261b', { emissive: new THREE.Color('#4a0802'), shininess: 90, specular: new THREE.Color('#ffd2c8') }),
-    // the slits along the flanks and under the eyes glow (bloom takes values above 1)
-    glow: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.7, 0.42, 0.1) }),
-    eye: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 0.16, 0.06) }),
-    pupil: new THREE.MeshBasicMaterial({ color: '#120d04' }),
-  });
+/** The skull's sections from the back of the head to the nose: [z, half across, underside, top]. */
+const SKULL = [[-0.62, 0.55, -0.32, 0.42], [-0.5, 1.0, -0.52, 0.72], [-0.3, 1.28, -0.6, 0.85], [0.1, 1.35, -0.62, 0.88],
+  [0.86, 1.35, -0.62, 0.87], [1.25, 1.31, -0.61, 0.68], [1.75, 1.1, -0.6, 0.42], [2.2, 0.86, -0.59, 0.24],
+  [2.5, 0.66, -0.58, 0.11], [2.64, 0.48, -0.57, 0.02], [2.71, 0.26, -0.55, -0.07]];
+/** how square the skull is over the top and underneath (see headLoop) */
+const SKULL_ROUND = 0.42, SKULL_FLAT = 0.75;
+/** The lower jaw's, in the head's frame: [z, half across, underside, top] (its top flush with the skull's underside). */
+const JAW = [[-0.36, 0.78, -0.96, -0.62], [0.3, 0.88, -1.02, -0.62], [1.2, 0.86, -1.02, -0.62], [1.8, 0.68, -0.93, -0.6],
+  [2.25, 0.48, -0.82, -0.59], [2.52, 0.28, -0.72, -0.58]];
+/** Where the jaw's hinge is in the head. */
+const JAW_HINGE = { y: -0.63, z: -0.2 };
+
+/** Between the rows of a table of sections, the section at `z`. */
+const sectionAt = (table: number[][]) => (z: number) => {
+  const i = THREE.MathUtils.clamp(table.findIndex(([at]) => at > z), 1, table.length - 1);
+  const [z0, ...a] = table[i - 1], [z1, ...b] = table[i], t = THREE.MathUtils.clamp((z - z0) / (z1 - z0), 0, 1);
+  const [half, bottom, top] = a.map((value, j) => THREE.MathUtils.lerp(value, b[j], t));
+  return { half, bottom, top };
+};
+const headAt = sectionAt(SKULL), jawAt = sectionAt(JAW);
+
+/** On the twelve-sided skin over `rings` (back to front): the point at angle `a` (0 the left flank, π/2 the top), `z` along, `lift` out off its face. */
+const onSkin = (rings: Ring[]) => (a: number, z: number, lift: number) => {
+  const i = THREE.MathUtils.clamp(rings.findIndex(([at]) => at > z), 1, rings.length - 1);
+  const [rx, ry, yc] = ringAt(rings[i - 1], rings[i])(z);
+  const step = Math.PI * 2 / 12, k = Math.floor(a / step - 0.5), t = a / step - 0.5 - k;
+  const x0 = rx * Math.cos((k + 0.5) * step), y0 = yc + ry * Math.sin((k + 0.5) * step);
+  const dx = rx * Math.cos((k + 1.5) * step) - x0, dy = yc + ry * Math.sin((k + 1.5) * step) - y0, length = Math.hypot(dx, dy);
+  return new THREE.Vector3(x0 + dx * t + dy / length * lift, y0 + dy * t - dx / length * lift, z);
+};
+/** A plate on that skin from angle `a0` to `a1` (degrees) and from `z0` to `z1`. */
+const bodyPlate = (rings: Ring[], a0: number, a1: number, z0: number, z1: number, thick: number, bevel: number) => {
+  const skin = onSkin(rings), from = a0 * Math.PI / 180, to = a1 * Math.PI / 180;
+  const across = Math.max(...rings.map(([, rx]) => rx)) * (to - from);
+  return skinPlate((u, v, lift) => skin(from + (to - from) * u, z0 + (z1 - z0) * v, lift), thick, bevel,
+    [bevel / across, bevel / (z1 - z0)], Math.max(2, Math.ceil((a1 - a0) / 5)), Math.max(2, Math.ceil((z1 - z0) / 0.2)));
+};
+
+/** On the skull (`table`, its squareness `round` over the top and `flat` underneath): the point at angle `theta` round it at `z`, `lift` out. */
+const onSkull = (table: number[][], round: number, flat: number) => {
+  const section = sectionAt(table);
+  const base = (theta: number, z: number) => {
+    const { half, bottom, top } = section(z), middle = bottom + (top - bottom) * 0.42;
+    const c = Math.cos(theta), s = Math.sin(theta), e = 1 / (1 + 2 * (s >= 0 ? round : flat)), reach = s >= 0 ? top - middle : middle - bottom;
+    return new THREE.Vector3(Math.sign(c) * Math.abs(c) ** e * half, middle + Math.sign(s) * Math.abs(s) ** e * reach, z);
+  };
+  const point = (theta: number, z: number, lift: number) => {
+    const p = base(theta, z), n = base(theta + 0.01, z).sub(base(theta - 0.01, z)).cross(base(theta, z + 0.01).sub(base(theta, z - 0.01))).normalize();
+    const { bottom, top } = section(z);
+    if (n.dot(p.clone().setY(p.y - (bottom + (top - bottom) * 0.42)).setZ(0)) < 0) n.negate();
+    return p.addScaledVector(n, lift);
+  };
+  /** the angle on the upper half where the skull is `x` out from the middle */
+  const overAt = (x: number, z: number) => {
+    const { half } = section(z), e = 1 / (1 + 2 * round);
+    return Math.acos(Math.sign(x) * Math.min(1, Math.abs(x) / half) ** (1 / e));
+  };
+  /** the angle on the left flank (`side` -1: the right) where the skull is `y` high */
+  const flankAt = (y: number, z: number, side = 1) => {
+    const { bottom, top } = section(z), middle = bottom + (top - bottom) * 0.42;
+    const up = y >= middle, e = 1 / (1 + 2 * (up ? round : flat));
+    const s = Math.sign(y - middle) * Math.min(1, Math.abs(y - middle) / (up ? top - middle : middle - bottom)) ** (1 / e);
+    return side > 0 ? Math.asin(s) : Math.PI - Math.asin(s);
+  };
+  return { point, overAt, flankAt };
+};
+const skull = onSkull(SKULL, SKULL_ROUND, SKULL_FLAT);
+
+/** A bone along +y from its upper joint (0) to its lower (`length`), x across its hinge, z its front: round about both
+ * joints (`top`, `end` out), the edges between from the top down, `wide` across at its top narrowing to `narrow`;
+ * plates on both its flanks, a hub round its lower end. */
+type Bone = { length: number; top: number; end: number; back: number[][]; front: number[][]; wide: number; narrow: number;
+  plates: [keyof BeastPieces, number[][]][]; hub: number };
+/** Narrowed across x as a bone tapers down its length (+y). */
+const taperAlong = (geometry: THREE.BufferGeometry, wide: number, narrow: number, length: number) => {
+  const position = geometry.getAttribute('position');
+  for (let i = 0; i < position.count; i++) {
+    position.setX(i, position.getX(i) * THREE.MathUtils.lerp(1, narrow / wide, THREE.MathUtils.clamp(position.getY(i) / length, 0, 1)));
+  }
+  return toCreasedNormals(geometry.deleteAttribute('normal'), 0.5);
+};
+const boneParts = (into: BeastPieces, bone: Bone) => {
+  const { length, top, end, wide, narrow } = bone;
+  into.armor.push(taperAlong(extruded([...arcRound(0, top, 0, -Math.PI, 14), ...bone.back, ...arcRound(length, end, Math.PI, 0, 10),
+    ...[...bone.front].reverse()], wide, Math.min(0.08, wide * 0.15)), wide, narrow, length));
+  for (const [material, outline] of bone.plates) {
+    const plate = extruded(outline, 0.05, 0.018);
+    for (const s of [-1, 1]) into[material].push(taperAlong(pieceAt(plate, s * (wide / 2 + 0.012)), wide, narrow, length));
+  }
+  hingeHub(into, length, 0, bone.hub, narrow / 2 + 0.03, true, true, 0.45);
+};
+const THIGH: Bone = { length: 2.7 * LEG_SCALE, top: 0.36, end: 0.29, wide: 0.5, narrow: 0.42,
+  back: [[-0.36, 0.3], [-0.33, 0.9], [-0.29, 1.5]], front: [[0.37, 0.28], [0.4, 0.8], [0.33, 1.5]],
+  plates: [['stripe', [[0.07, 0.42], [0.33, 0.46], [0.31, 1.32], [0.07, 1.26]]], ['under', [[-0.3, 0.5], [-0.03, 0.46], [-0.03, 1.3], [-0.26, 1.36]]]], hub: 0.27 };
+const SHIN: Bone = { length: 3.15 * LEG_SCALE, top: 0.27, end: 0.19, wide: 0.4, narrow: 0.3,
+  back: [[-0.27, 0.28], [-0.24, 1.0], [-0.19, 1.85]], front: [[0.27, 0.28], [0.29, 0.85], [0.21, 1.85]],
+  plates: [['under', [[-0.22, 0.5], [-0.03, 0.46], [-0.03, 1.62], [-0.18, 1.62]]], ['dark', [[0.04, 1.3], [0.22, 1.32], [0.2, 1.62], [0.04, 1.62]]]], hub: 0.2 };
+
+/** The thigh: its bone, where it turns in the hip's housing only the cap and the pin showing, two glowing slits on each flank. */
+function thighPieces() {
+  const into = beastPieces();
+  boneParts(into, THIGH);
+  hingeHub(into, 0, 0, THIGH.top * 1.1, THIGH.wide / 2 + 0.01, false, false, 0.45);
+  for (const s of [-1, 1]) for (const row of [0, 1]) {
+    into.glow.push(pieceAt(new THREE.BoxGeometry(0.04, 0.34, 0.05), s * (THIGH.wide / 2 + 0.045) * (1 - 0.06 * row), 0.66 + row * 0.13, -0.18));
+  }
+  return into;
+}
+/** The shin: its bone, a black guard down its back with a glowing slit in it. */
+function shinPieces() {
+  const into = beastPieces();
+  boneParts(into, SHIN);
+  into.joint.push(extruded([[-0.2, 0.6], [-0.31, 0.75], [-0.3, 1.4], [-0.2, 1.55], [-0.14, 1.4], [-0.14, 0.75]], 0.2, 0.03));
+  into.glow.push(pieceAt(new THREE.BoxGeometry(0.06, 0.5, 0.04), 0, 1.07, -0.312));
+  return into;
+}
+/** A foot on its sole, toes forward: a dark palm on a black sole, a gunmetal cap over it, a tongue up to the ankle's pin;
+ * five long slim gunmetal toes fanned round over 160° (the outer ones nearly sideways, shorter), a black band round each
+ * knuckle, a broad pad under its end and a small steel claw hooked down off it, as a gecko's. */
+function footPieces() {
+  const into = beastPieces();
+  into.joint.push(extruded([[-0.44, 0], [0.42, 0], [0.45, 0.06], [-0.47, 0.06]], 0.74, 0.02));
+  into.dark.push(extruded([[-0.42, 0.04], [0.38, 0.04], [0.42, 0.15], [0.26, 0.27], [-0.22, 0.3], [-0.44, 0.17]], 0.64, 0.05));
+  into.under.push(extruded([[-0.46, 0.14], [-0.3, 0.32], [-0.08, 0.33], [-0.1, 0.26], [-0.28, 0.24], [-0.4, 0.12]], 0.56, 0.02));
+  // the tongue: round about the ankle's hinge, flaring onto the instep, the pin through it
+  into.armor.push(extruded([...arcRound(ANKLE, 0.18, 0, Math.PI, 10), [-0.28, 0.2], [0.26, 0.2]], 0.22, 0.03));
+  into.steel.push(new THREE.CylinderGeometry(0.075, 0.075, 0.34, 12).rotateZ(Math.PI / 2).translate(0, ANKLE, 0));
+  for (let digit = 0; digit < 5; digit++) {
+    const angle = (digit - 2) * THREE.MathUtils.degToRad(40), long = [0.74, 0.92, 1, 0.92, 0.74][digit];
+    const toe = beastPieces();
+    const reach = 0.78 * long;
+    // the finger, low over the ground and thinning to its end; the pad under its end broader than it, flat
+    toe.under.push(skinOver([ringLoop(8, 0.085, 0.075, 0, 0.5, 0.13), ringLoop(8, 0.08, 0.07, 0.3, 0.5, 0.12),
+      ringLoop(8, 0.055, 0.05, reach - 0.1, 0.5, 0.08), ringLoop(8, 0.05, 0.045, reach, 0.5, 0.075)], 0.5));
+    toe.joint.push(skinOver([ringLoop(8, 0.098, 0.087, 0.24, 0.5, 0.123), ringLoop(8, 0.098, 0.087, 0.33, 0.5, 0.118)], 0.5));
+    toe.dark.push(skinOver([ringLoop(10, 0.05, 0.02, reach - 0.24, 0.5, 0.045), ringLoop(10, 0.1, 0.04, reach - 0.14, 0.5, 0.045),
+      ringLoop(10, 0.1, 0.04, reach - 0.02, 0.5, 0.045), ringLoop(10, 0.05, 0.02, reach + 0.04, 0.5, 0.045)], 0.6));
+    toe.steel.push(pieceAt(talon(0.16, 0.04, 1.3), 0, 0.09, reach));
+    addPieces(into, movePieces(toe, new THREE.Matrix4().makeRotationY(angle).setPosition(Math.sin(angle) * 0.24, 0, Math.cos(angle) * 0.24)));
+  }
+  return into;
 }
 
-/** The lizard keeps its own livery whatever the faction paint: the team shows on its markers. */
+/** Every lizard's parts, by name: each material's pieces as one geometry, shared by them all (paint has no say in them). */
+const shapes = new Map<string, [keyof BeastPieces, THREE.BufferGeometry][]>();
+
+/** The lizard keeps its own livery whatever the faction paint: the T-rex's (the team shows on its markers). */
 export function buildLizard(_paint?: string, _accent?: string) {
-  const mats = lizardMaterials();
+  const { mats, belly, eye } = dinoMaterials();
+  const materials: Record<keyof BeastPieces, THREE.Material> = {
+    armor: mats.armor, stripe: mats.panel, joint: mats.joint, steel: mats.steel, dark: mats.dark, under: belly, glow: mats.visor,
+  };
+  /** the part's pieces on `at`, one mesh a material: made once, every lizard's the same */
+  const lay = (at: THREE.Object3D, key: string, make: () => BeastPieces) => {
+    let fused = shapes.get(key);
+    if (!fused) {
+      const into = make();
+      fused = (Object.keys(into) as (keyof BeastPieces)[]).filter(name => into[name].length).map(name => [name, fuse(into[name])]);
+      shapes.set(key, fused);
+    }
+    for (const [name, geometry] of fused) {
+      const part = new THREE.Mesh(geometry, materials[name]);
+      part.castShadow = part.receiveShadow = name !== 'glow';
+      // (disposeObject leaves a shared geometry alone)
+      part.userData.shared = true;
+      at.add(part);
+    }
+  };
   const root = new THREE.Group();
   root.name = 'car-model';
   root.scale.setScalar(LIZARD_SCALE);
@@ -52,105 +208,124 @@ export function buildLizard(_paint?: string, _accent?: string) {
     parent.add(group);
     return group;
   };
-  const place = (parent: THREE.Object3D, geometry: THREE.BufferGeometry, material: THREE.Material, x: number, y: number, z: number) => {
-    const part = new THREE.Mesh(geometry, material);
-    part.position.set(x, y, z);
-    part.castShadow = part.receiveShadow = true;
-    parent.add(part);
-    return part;
-  };
-  const block = (parent: THREE.Object3D, material: THREE.Material, w: number, h: number, d: number,
-    x: number, y: number, z: number, chamfer = 0.2, back = 1, front = 1) =>
-    place(parent, facet(w, h, d, chamfer, back, front), material, x, y, z);
-  /** A yellow plate or glowing slit laid flat on a flank, facing out along x. */
-  const decal = (parent: THREE.Object3D, material: THREE.Material, side: number, x: number, y: number, z: number, h: number, d: number) =>
-    block(parent, material, 0.07, h, d, side * x, y, z, 0.03);
-  /** Vent slats on a dark hatch. */
-  const vents = (parent: THREE.Object3D, y: number, z: number, width: number, count: number, step: number) => {
-    for (let i = 0; i < count; i++) block(parent, mats.joint, width, 0.07, 0.09, 0, y, z + (i - (count - 1) / 2) * step, 0.02);
-  };
 
-  // ── body: chest and rear, joined by a dark ring
+  // ── body: the chest and the hips behind it on the spine joint, each a twelve-sided sleeve, a gecko's: broadest at the
+  // waist, closing in to the shoulders and the neck and on into the tail; the hips reaching forward under the chest's
+  // flared lip on a black gasket. One amber stripe down the spine, gunmetal under the belly and in panels on the
+  // flanks, glowing slits low under them.
   const hull = joint(root, 'lizard-chest', 0, -BODY_DROP);
   const rear = joint(hull, 'lizard-spine', -1.35 * BODY, 2.55);
   const neck = joint(hull, 'lizard-neck', (2.68 + BODY_EXTENSION) * BODY, 2.45);
   const head = joint(neck, 'lizard-head', 0.95);
-  const chestZ = (0.92 + BODY_EXTENSION / 2) * BODY, chestLength = (4.1 + BODY_EXTENSION) * BODY;
-  block(hull, mats.armor, 3.1, 1.5, chestLength, 0, 2.72, chestZ, 0.38, 1, 0.94);
-  block(hull, mats.panel, 2.65, 0.7, chestLength - 0.5, 0, 1.86, chestZ, 0.2);
-  block(hull, mats.stripe, 0.75, 0.12, chestLength - 0.9, 0, 3.49, chestZ, 0.05);
-  for (const side of [-1, 1]) {
-    decal(hull, mats.panel, side, 1.54, 2.8, chestZ - 0.95, 0.58, 1.2);
-    decal(hull, mats.panel, side, 1.52, 2.8, chestZ + 0.95, 0.58, 1.2);
-    decal(hull, mats.glow, side, 1.53, 2.4, chestZ + 0.1, 0.09, 1.3);
-  }
-
-  place(rear, drum(1.22, 1.05), mats.joint, 0, 0, -0.1);
-  const rearZ = (-2.06 - BODY_EXTENSION / 2) * BODY, rearLength = (3.55 + BODY_EXTENSION) * BODY;
-  block(rear, mats.armor, 3.1, 1.52, rearLength, 0, 0.08, rearZ, 0.38, 0.82, 1);
-  block(rear, mats.panel, 2.6, 0.55, rearLength - 0.6, 0, -0.75, rearZ, 0.18);
-  block(rear, mats.stripe, 0.72, 0.1, rearLength - 0.9, 0, 0.84, rearZ, 0.05);
-  for (const side of [-1, 1]) {
-    decal(rear, mats.panel, side, 1.53, 0.16, rearZ + 0.2, 0.75, 1.4);
-    decal(rear, mats.glow, side, 1.47, -0.2, rearZ - 1.05, 0.08, 0.95);
-    decal(rear, mats.glow, side, 1.47, 0.06, rearZ - 1.05, 0.08, 0.95);
-  }
-
-  // ── neck and head: a level crown, a slope from the eyes to the nose, wide upright cheeks,
-  // a broad yellow stripe on the crown, slit eyes under the head's own edge and yellow cheek plates; a short dark neck
-  place(neck, drum(0.82, 1.15), mats.joint, 0, 0.05, 0.32);
-  // no bulkier than the pelvis: 3.1 long from z -0.5 to 2.6, 2.7 wide over the cheeks, 1.5 tall and
-  // level over the brain case to z 0.86, then a short slope to a nose half as tall; underside level at -0.62
-  const HEAD = { back: -0.5, length: 3.1, width: 2.7, height: 1.5, floor: -0.62,
-    frontWidth: 0.4, frontHeight: 0.4, holdWidth: 0.549, holdTop: 0.439 };
-  const headAt = (z: number) => {
-    const t = THREE.MathUtils.clamp((z - HEAD.back) / HEAD.length, 0, 1);
-    return { half: HEAD.width / 2 * wedgeTaper(t, HEAD.holdWidth, HEAD.frontWidth),
-      top: HEAD.floor + HEAD.height * wedgeTaper(t, HEAD.holdTop, HEAD.frontHeight) };
+  const frontHip = (2.14 + BODY_EXTENSION) * BODY, hindHip = (-2.55 - BODY_EXTENSION) * BODY;
+  /** the gunmetal panels on both flanks, from z0 to z1, and a glowing slit low under them */
+  const flanks = (into: BeastPieces, rings: Ring[], panels: number[][], slits: number[][]) => {
+    for (const [z0, z1] of panels) for (const [a0, a1] of [[-22, 20], [160, 202]]) into.under.push(bodyPlate(rings, a0, a1, z0, z1, 0.06, 0.025));
+    for (const [z0, z1] of slits) for (const [a0, a1] of [[-37, -31], [211, 217]]) into.glow.push(bodyPlate(rings, a0, a1, z0, z1, 0.04, 0.01));
   };
-  place(head, wedge(HEAD.width, HEAD.height, HEAD.length, 0.36, HEAD.frontWidth, HEAD.frontHeight, HEAD.holdWidth, HEAD.holdTop),
-    mats.armor, 0, HEAD.floor + HEAD.height / 2, HEAD.back + HEAD.length / 2);
-  // the stripe runs along the level crown, then down the forehead halfway to the nose,
-  // narrowing toward the front as the face does
-  const crease = HEAD.back + HEAD.length * HEAD.holdTop;
-  const noseSlope = Math.atan(HEAD.height * (1 - HEAD.frontHeight) / (HEAD.length * (1 - HEAD.holdTop)));
-  const foreheadEnd = (crease + HEAD.back + HEAD.length) / 2;
-  block(head, mats.stripe, 0.95, 0.08, crease + 0.17, 0, headAt(0).top + 0.035, (crease - 0.17) / 2, 0.03);
-  const forehead = block(head, mats.stripe, 0.95, 0.08, (foreheadEnd - crease) / Math.cos(noseSlope), 0,
-    headAt((crease + foreheadEnd) / 2).top + 0.035, (crease + foreheadEnd) / 2, 0.03, 1, 0.76);
-  forehead.rotation.x = noseSlope;
-  for (const side of [-1, 1]) {
-    block(head, mats.stripe, 0.07, 0.42, 0.85, side * (headAt(0.35).half + 0.01), -0.08, 0.35, 0.04);
-  }
-  // the light grey lower jaw continues the head: hinged back at the throat, flush under the head's level
-  // underside, as wide as the face all along and closing in with it, its chin rising to the front
-  // as wide as the head's flat underside (inside its bevels), so the bevels read as the mouth line
-  const JAW = { back: -0.35, front: 2.45, height: 0.4, width: 1.72, chin: 0.5, holdChin: 0.3 };
-  const jaw = joint(head, 'lizard-jaw', JAW.back + 0.15, HEAD.floor - 0.01);
-  const jawLength = JAW.front - JAW.back;
-  const jawWidth = JAW.width;
-  const jawHold = THREE.MathUtils.clamp((HEAD.back + HEAD.length * HEAD.holdWidth - JAW.back) / jawLength, 0, 1);
-  const jawFront = headAt(JAW.front).half * 2 / HEAD.width;
-  // a wedge turned over: its level face on top against the head, its slope underneath
-  place(jaw, wedge(jawWidth, JAW.height, jawLength, 0.16, jawFront, JAW.chin, jawHold, JAW.holdChin).rotateZ(Math.PI),
-    mats.panel, 0, 0.01 - JAW.height / 2, (JAW.back + JAW.front) / 2 - jaw.position.z);
+  /** the chest: [z, half across, half up, middle height] from its lip at the back to the neck's root */
+  const CHEST: Ring[] = [[-0.9, 1.56, 0.77, 2.72], [-0.78, 1.5, 0.74, 2.72], [-0.2, 1.55, 0.76, 2.72], [0.9, 1.5, 0.75, 2.73],
+    [1.9, 1.38, 0.7, 2.72], [2.55, 1.15, 0.6, 2.66], [2.86, 0.95, 0.5, 2.6]];
+  lay(hull, 'chest', () => {
+    const into = beastPieces();
+    into.armor.push(ringSkin(CHEST));
+    into.stripe.push(bodyPlate(CHEST, 77, 103, -0.72, 2.6, 0.08, 0.035));
+    into.under.push(bodyPlate(CHEST, 218, 322, -0.7, 2.7, 0.07, 0.03));
+    flanks(into, CHEST, [[-0.62, 0.38], [0.56, 1.46]], [[-0.4, 1.3]]);
+    for (const side of [-1, 1]) limbHousing(into, side, 1.68, 2.47, frontHip, 0.58);
+    // the magazine on its back, the mines' (they go down under the belly): a low pod of the body's make, the stripe
+    // over it, a black hatch at its back end with a glowing ring in it on steel hinges
+    const POD: Ring[] = [[-1.1, 0.4, 0.17, 3.6], [-0.98, 0.64, 0.28, 3.64], [0.2, 0.72, 0.31, 3.67], [0.9, 0.6, 0.26, 3.63], [1.25, 0.28, 0.12, 3.58]];
+    into.armor.push(ringSkin(POD));
+    into.stripe.push(bodyPlate(POD, 72, 108, -0.9, 0.95, 0.05, 0.02));
+    into.joint.push(ringSkin([[-1.16, 0.34, 0.14, 3.6], [-1.08, 0.5, 0.22, 3.62]]));
+    into.glow.push(pieceAt(new THREE.TorusGeometry(0.14, 0.025, 6, 20), 0, 3.61, -1.165));
+    for (const side of [-1, 1]) into.steel.push(pieceAt(new THREE.CylinderGeometry(0.035, 0.035, 0.16, 8).rotateZ(Math.PI / 2), side * 0.26, 3.78, -1.07));
+    return into;
+  });
+  /** the hips: [z, half across, half up, middle height] in the spine joint's frame, the tail's lip at the back */
+  const REAR: Ring[] = [[-3.34, 1.36, 0.8, -0.14], [-3.2, 1.3, 0.76, -0.12], [-2.6, 1.42, 0.79, -0.02], [-1.6, 1.55, 0.78, 0.06],
+    [-0.5, 1.56, 0.76, 0.08], [0.12, 1.42, 0.68, 0.12]];
+  lay(rear, 'rear', () => {
+    const into = beastPieces();
+    into.joint.push(ringSkin([[-0.2, 1.3, 0.62, 0.12], [0.62, 1.3, 0.62, 0.12]]));
+    into.armor.push(ringSkin(REAR));
+    into.stripe.push(bodyPlate(REAR, 77, 103, -3.1, -0.1, 0.08, 0.035));
+    into.under.push(bodyPlate(REAR, 218, 322, -3.1, 0.0, 0.07, 0.03));
+    flanks(into, REAR, [[-1.6, -0.42]], [[-1.45, -0.55]]);
+    for (const side of [-1, 1]) limbHousing(into, side, 1.68, -0.03, hindHip, 0.62);
+    return into;
+  });
+
+  // ── neck and head: a ribbed black neck out of the chest's front; a broad flat skull, level over the brain case and
+  // sloping to a blunt nose, a broad amber stripe over the crown and down the forehead, amber cheeks, red slit eyes,
+  // steel teeth over a gunmetal jaw on round hubs, a nozzle under the nose for the fire
+  lay(neck, 'neck', () => {
+    const into = beastPieces();
+    const ribs = [0, 0.12, 0.24, 0.36, 0.48, 0.6, 0.72].map((z, i): Ring => [z - 0.1, i % 2 ? 0.86 : 0.78, i % 2 ? 0.62 : 0.56, 0.05]);
+    into.joint.push(ringSkin(ribs));
+    return into;
+  });
+  lay(head, 'head', () => {
+    const into = beastPieces();
+    into.armor.push(skinOver(SKULL.map(([z, half, bottom, top]) => headLoop(16, half, bottom, top, z, SKULL_ROUND, SKULL_FLAT)), 0.5));
+    // the stripe over the crown and half way down the snout, narrowing to the front as the face does
+    const CROWN = { back: -0.45, front: 1.75, wide: 0.95, narrow: 0.7 };
+    into.stripe.push(skinPlate((u, v, lift) => {
+      const z = THREE.MathUtils.lerp(CROWN.back, CROWN.front, v), wide = THREE.MathUtils.lerp(CROWN.wide, CROWN.narrow, v);
+      return skull.point(skull.overAt((u - 0.5) * wide, z), z, lift);
+    }, 0.07, 0.03, [0.03, 0.015], 8, 16));
+    for (const side of [-1, 1]) {
+      // an amber plate on the cheek behind the eye
+      into.stripe.push(skinPlate((u, v, lift) => {
+        const z = THREE.MathUtils.lerp(-0.08, 0.78, v), y = THREE.MathUtils.lerp(-0.3, 0.12, u);
+        return skull.point(skull.flankAt(y, z, side), z, lift);
+      }, 0.06, 0.025, [0.06, 0.03], 6, 8));
+      // the jaw's hinge: a hub low on the cheek
+      hingeHub(into, -0.44, -0.12, 0.24, skull.point(skull.flankAt(-0.44, -0.12), -0.12, 0).x - 0.04, true, true, 0.5);
+      // two nostrils on top of the nose
+      into.joint.push(pieceAt(new THREE.BoxGeometry(0.07, 0.05, 0.2), side * 0.22, headAt(2.42).top - 0.005, 2.42, 0, side * 0.3, 0));
+      // steel teeth along the mouth, hanging over the jaw's flanks, two longer fangs at the front
+      for (let k = 0; k < 7; k++) {
+        const z = 0.5 + k * 0.27, tall = (k % 2 ? 0.13 : 0.17) * (1 - 0.03 * k);
+        into.steel.push(pieceAt(new THREE.ConeGeometry(0.055, tall, 4).rotateY(Math.PI / 4).rotateZ(Math.PI), side * (jawAt(z).half + 0.03), JAW_HINGE.y + 0.03 - tall / 2, z));
+      }
+      into.steel.push(pieceAt(new THREE.ConeGeometry(0.065, 0.24, 4).rotateY(Math.PI / 4).rotateZ(Math.PI), side * 0.2, JAW_HINGE.y + 0.03 - 0.12, 2.4));
+    }
+    // the furnace inside the mouth, seen when it opens
+    into.glow.push(new THREE.BoxGeometry(1.0, 0.05, 1.6).translate(0, JAW_HINGE.y + 0.02, 1.2));
+    return into;
+  });
+  const jaw = joint(head, 'lizard-jaw', JAW_HINGE.z, JAW_HINGE.y);
+  lay(jaw, 'jaw', () => {
+    const into = beastPieces();
+    into.under.push(skinOver(JAW.map(([z, half, bottom, top]) => headLoop(16, half, bottom, top + 0.01, z, 0.85, 0.35)), 0.5));
+    for (const side of [-1, 1]) for (let k = 0; k < 6; k++) {
+      const z = 0.64 + k * 0.27;
+      into.steel.push(pieceAt(new THREE.ConeGeometry(0.05, 0.12, 4).rotateY(Math.PI / 4), side * (jawAt(z).half - 0.12), -0.62 + 0.06, z));
+    }
+    into.glow.push(new THREE.BoxGeometry(0.9, 0.05, 1.5).translate(0, -0.61, 1.1));
+    movePieces(into, new THREE.Matrix4().makeTranslation(0, -JAW_HINGE.y, -JAW_HINGE.z));
+    return into;
+  });
   const muzzle = joint(head, 'lizard-fire-muzzle', 2.42, -0.53);
-  block(head, mats.tube, 0.5, 0.18, 0.22, 0, -0.47, 2.56, 0.05);
   const fireExit = joint(muzzle, 'lizard-fire-exit', 0.34);
-  const eyeLight = new THREE.Color().setRGB(2.8, 2.45, 1.95);
-  const eyeBase = mats.eye.color.clone();
+  const eyeOff = eye.color.clone();
+  const EYE = { z: 1.05, y: 0.3 };
   const makeEye = (side: number) => {
+    // a red slit set flush into the flank, under the edge of the crown
+    const theta = skull.flankAt(EYE.y, EYE.z), at = skull.point(theta, EYE.z, 0), out = skull.point(theta, EYE.z, 1).sub(at);
+    const turn = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), out);
     const socket = new THREE.Group();
-    socket.position.set(side * headAt(1.05).half, 0.3, 1.05);
-    socket.rotation.y = -side * 0.08;
+    socket.position.set(side * at.x, at.y, at.z);
+    // (the right one the left's mirror image)
+    socket.quaternion.set(turn.x, side * turn.y, side * turn.z, turn.w);
     head.add(socket);
-    block(socket, mats.joint, 0.12, 0.46, 0.84, side * 0.02, 0, 0, 0.06);
-    block(socket, mats.eye, 0.1, 0.34, 0.66, side * 0.06, -0.01, 0.02, 0.08);
-    block(socket, mats.pupil, 0.06, 0.3, 0.09, side * 0.1, -0.01, 0.06, 0.02);
+    socket.add(slitEye(mats.joint, eye, side, 1.2));
     const beam = headlampBeam(6);
     beam.name = 'lizard-eye-headlight';
-    // the beam leaves the front edge of the eye, at its height (the head carries it, so it turns with the head)
-    beam.position.set(side * (headAt(1.05).half + 0.05), 0.3, 1.39);
+    // the beam leaves the front of the eye, at its height (the head carries it, so it turns with the head)
+    beam.position.set(side * (at.x + 0.05), EYE.y, EYE.z + 0.34);
     beam.rotation.x = 0.24;
     // as wide as the light it casts on the ground (the shader's cone: ~24° across, ~20° up and down)
     beam.scale.set(4.1, 3.36, 1.5);
@@ -158,26 +333,30 @@ export function buildLizard(_paint?: string, _accent?: string) {
     return beam;
   };
   const eyeLamps: [ReturnType<typeof headlampBeam>, ReturnType<typeof headlampBeam>] = [makeEye(-1), makeEye(1)];
-
-  // ── the mine layer on its back: a low box on a dark base, a yellow stripe, the hatch at the rear
-  block(hull, mats.joint, 1.5, 0.5, 1.6, 0, 3.72, -0.3, 0.16);
-  block(hull, mats.armor, 1.7, 0.6, 2.0, 0, 4.2, -0.35, 0.2, 1, 0.9);
-  block(hull, mats.stripe, 0.5, 0.08, 1.4, 0, 4.53, -0.35, 0.03);
-  block(hull, mats.dark, 1.2, 0.46, 0.12, 0, 4.15, -1.37, 0.05);
   const rocketMuzzles: THREE.Group[] = [];
 
-  // ── tail: seven tapering plates on dark rings, a yellow tag on each flank
+  // ── tail: seven sleeves going on from the hips, each smaller than the last and reaching forward under the lip of
+  // the one before on a black gasket, the last closing to a point; the stripe on top, gunmetal underneath and on the flanks
   const tail: THREE.Group[] = [];
   let parent = rear;
   let previousLength = 0;
   for (let i = 0; i < 7; i++) {
     const length = (1.74 - i * 0.14) * 1.29 * TAIL, width = 2.64 - i * 0.32, height = 1.51 - i * 0.18;
     const segment = joint(parent, `lizard-tail-${i + 1}`, i === 0 ? (-3.68 - BODY_EXTENSION) * BODY : -previousLength, i === 0 ? -0.2 : 0);
-    place(segment, drum(Math.min(width, height) * 0.42, length * 0.22), mats.joint, 0, 0, -0.08);
-    block(segment, mats.armor, width, height, length * 0.84, 0, 0.03, -length * 0.56, Math.min(0.3, height * 0.3), 0.86, 1);
-    block(segment, mats.stripe, width * 0.3, 0.07, length * 0.62, 0, 0.03 + height * 0.48, -length * 0.56, 0.03);
-    block(segment, mats.panel, width * 0.62, 0.08, length * 0.66, 0, 0.03 - height * 0.48, -length * 0.56, 0.03);
-    for (const side of [-1, 1]) decal(segment, mats.panel, side, width * 0.47, 0.04, -length * 0.5, height * 0.46, length * 0.42);
+    lay(segment, `tail-${i}`, () => {
+      const into = beastPieces();
+      const rx = width / 2 * 0.96, ry = height / 2 * 0.92, last = i === 6;
+      const ring = (z: number, k: number): Ring => [z, rx * k, ry * k, 0];
+      into.joint.push(ringSkin([ring(-0.12, 0.84), ring(0.26, 0.84)]));
+      const rings = last ? [ring(-length - 0.9, 0.06), ring(-length - 0.3, 0.42), ring(-length * 0.5, 0.84), ring(-0.02, 1)]
+        : [ring(-length - 0.04, 0.97), ring(-length + 0.08, 0.9), ring(-0.02, 1)];
+      into.armor.push(ringSkin(rings));
+      const thick = 0.03 + ry * 0.06;
+      into.stripe.push(bodyPlate(rings, 75, 105, -length * (last ? 1.05 : 0.88), -length * 0.1, thick, thick * 0.45));
+      into.under.push(bodyPlate(rings, 228, 312, -length * (last ? 0.95 : 0.88), -length * 0.1, thick * 0.8, thick * 0.4));
+      for (const [a0, a1] of [[-20, 18], [162, 200]]) into.under.push(bodyPlate(rings, a0, a1, -length * 0.72, -length * 0.3, thick * 0.8, thick * 0.4));
+      return into;
+    });
     segment.userData.tailReach = length * 0.98;
     segment.userData.tailUnder = height / 2 - 0.03;
     tail.push(segment);
@@ -185,75 +364,52 @@ export function buildLizard(_paint?: string, _accent?: string) {
     previousLength = length;
   }
 
-  // ── legs: grey bones with yellow plates, dark knuckles, splayed five-toed feet
-  const knuckle = toCreasedNormals(new THREE.DodecahedronGeometry(1, 0), Math.PI / 7);
-  const bone = (w: number, length: number, d: number, chamfer: number) => facet(w, d, length, chamfer).rotateX(Math.PI / 2);
-  /** A limb in two halves along its length: the upper half dark grey, the lower half light. */
-  const twoTone = (part: THREE.Group, w: number, length: number, d: number, chamfer: number) => {
-    place(part, bone(w / 2, length, d, chamfer).translate(w / 4, 0, 0), mats.armor, 0, 0, 0);
-    place(part, bone(w / 2, length, d, chamfer).translate(-w / 4, 0, 0), mats.panel, 0, 0, 0);
-  };
+  // ── legs: each bone round at both its joints, hubs at the knee and the ankle; the feet splayed
   const legs = [false, true].flatMap((hind, row) => [-1, 1].map((side, column) => {
     const hipZ = (hind ? -2.55 : 2.14) * BODY;
     const hipOffset = (hind ? -BODY_EXTENSION : BODY_EXTENSION) * BODY;
     const hipX = side * 1.65;
     const homeX = side * (hind ? 5.45 : 5.3);
     const homeZ = (hind ? -3.73 : 3.52) * BODY;
-    const spec: SpiderLeg = { group: (row + column) % 2, side, thigh: 2.70 * LEG_SCALE, shin: 3.15 * LEG_SCALE,
+    const spec: SpiderLeg = { group: (row + column) % 2, side, thigh: THIGH.length, shin: SHIN.length,
       hip: new THREE.Vector3(hipX, hind ? -0.03 : 2.47, hipZ + hipOffset),
       home: new THREE.Vector3(THREE.MathUtils.lerp(hipX, homeX, LEG_SCALE), hind ? -2.55 : 0,
         THREE.MathUtils.lerp(hipZ, homeZ, LEG_SCALE) + hipOffset),
       frame: hind ? rear : hull };
     const upper = joint(root, 'lizard-thigh', 0);
     const lower = joint(root, 'lizard-shin', 0);
-    twoTone(upper, 1.12, 2.15, 1.08, 0.2);
-    block(upper, mats.stripe, 0.07, 0.95, 0.5, 0.57, 0.15, 0, 0.03);
-    twoTone(lower, 0.9, 2.5, 0.88, 0.17);
-    place(lower, bone(0.98, 0.42, 0.96, 0.1), mats.dark, 0, -0.85, 0);
-    const hinge = place(root, knuckle, mats.joint, 0, 0, 0);
-    hinge.scale.setScalar(0.5 * LEG_SCALE);
-    const socket = place(root, knuckle, mats.joint, 0, 0, 0);
-    socket.scale.setScalar(0.8 * LEG_SCALE);
     const foot = joint(root, 'lizard-toes', 0);
-    block(foot, mats.dark, 1.2, 0.44, 1.1, 0, 0.28, 0, 0.16);
-    block(foot, mats.panel, 0.86, 0.3, 0.78, 0, 0.6, -0.02, 0.12);
-    for (let digit = 0; digit < 5; digit++) {
-      // five toes fanned over 160°, outer ones nearly sideways
-      const angle = (digit - 2) * THREE.MathUtils.degToRad(40);
-      const toe = new THREE.Group();
-      toe.position.set(Math.sin(angle) * 0.42, 0.2, Math.cos(angle) * 0.42);
-      toe.rotation.y = angle;
-      foot.add(toe);
-      block(toe, mats.panel, 0.36, 0.3, 1.0, 0, 0, 0.55, 0.1, 1, 0.85);
-      block(toe, mats.dark, 0.44, 0.26, 0.4, 0, -0.03, 1.12, 0.1);
-    }
-    for (const section of [upper, lower, foot]) section.scale.setScalar(LEG_SCALE);
-    return { spec, upper, lower, hinge, socket, foot, hind };
+    lay(upper, 'thigh', thighPieces);
+    lay(lower, 'shin', shinPieces);
+    lay(foot, 'foot', footPieces);
+    return { spec, upper, lower, foot, hind };
   }));
   const up = new THREE.Vector3(0, 1, 0);
+  const legAxis = new THREE.Vector3(), legBend = new THREE.Vector3(), hingeAxis = new THREE.Vector3();
+  const boneX = new THREE.Vector3(), boneY = new THREE.Vector3(), boneZ = new THREE.Vector3(), basis = new THREE.Matrix4();
+  /** turn a bone to point its y from `from` at `to`, its x along the hinge's axis */
+  const orient = (part: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3) => {
+    part.position.copy(from);
+    boneY.subVectors(to, from).normalize();
+    boneZ.crossVectors(hingeAxis, boneY).normalize();
+    boneX.crossVectors(boneY, boneZ);
+    part.quaternion.setFromRotationMatrix(basis.makeBasis(boneX, boneY, boneZ));
+  };
   const pose = (index: number, point: THREE.Vector3, normal: THREE.Vector3) => {
     const leg = legs[index];
     const hip = spiderHip(leg.spec, hull, root);
     const bend = new THREE.Vector3(leg.spec.side * 0.82, -0.18, leg.hind ? 0.75 : -0.75).transformDirection(spiderPartMatrix(leg.spec.frame ?? hull, root));
-    const ankleHeight = 0.56 * LEG_SCALE;
-    const { knee, ankle } = solveTwoBone(hip, point.clone().addScaledVector(normal, ankleHeight), leg.spec.thigh, leg.spec.shin, bend);
+    const { knee, ankle } = solveTwoBone(hip, point.clone().addScaledVector(normal, ANKLE), leg.spec.thigh, leg.spec.shin, bend);
     const k = new THREE.Vector3(knee.x, knee.y, knee.z), a = new THREE.Vector3(ankle.x, ankle.y, ankle.z);
-    const link = (part: THREE.Group, from: THREE.Vector3, to: THREE.Vector3) => {
-      part.position.copy(from).lerp(to, 0.5);
-      const along = to.clone().sub(from).normalize();
-      part.quaternion.setFromUnitVectors(up, along);
-      const top = up.clone().addScaledVector(along, -along.y);
-      if (top.lengthSq() > 1e-4) {
-        const x = new THREE.Vector3(1, 0, 0).applyQuaternion(part.quaternion);
-        const roll = Math.atan2(x.clone().cross(top.normalize()).dot(along), x.dot(top));
-        part.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(along, roll));
-      }
-    };
-    link(leg.upper, hip, k);
-    link(leg.lower, k, a);
-    leg.hinge.position.copy(k);
-    leg.socket.position.copy(hip);
-    leg.foot.position.copy(a).addScaledVector(normal, -ankleHeight);
+    // the hinges' axis: square to the leg's plane (the hip, the ankle and the way it bends); each bone's front, with
+    // its amber plates, turned the way the knee goes (up and out)
+    legAxis.subVectors(a, hip).normalize();
+    hingeAxis.crossVectors(legAxis, legBend.copy(bend).addScaledVector(legAxis, -bend.dot(legAxis)));
+    if (hingeAxis.lengthSq() < 1e-8) hingeAxis.set(0, 0, 1);
+    hingeAxis.normalize();
+    orient(leg.upper, hip, k);
+    orient(leg.lower, k, a);
+    leg.foot.position.copy(a).addScaledVector(normal, -ANKLE);
     leg.foot.quaternion.setFromUnitVectors(up, normal);
     leg.foot.rotateY(leg.spec.side * 0.25);
   };
@@ -265,9 +421,11 @@ export function buildLizard(_paint?: string, _accent?: string) {
   let spit = 0;
   const model = {
     root, hull, armor: mats.armor, legData: legs.map(leg => leg.spec), guns: [], rocketMuzzles,
-    bodyDrop: BODY_DROP, legScale: LEG_SCALE, swingLimit: 2, fireMuzzle: fireExit, rear, neck, head, tail, eyeLamps,
+    bodyDrop: BODY_DROP, legScale: LEG_SCALE, swingLimit: 2, pitchFollow: 64, fireMuzzle: fireExit, rear, neck, head, tail, eyeLamps,
     setHeadlights(night) {
-      mats.eye.color.copy(eyeBase).lerp(eyeLight, THREE.MathUtils.smoothstep(night, 0.03, 0.45));
+      // lit as headlamps the red goes on toward white, as the T-rex's
+      const level = THREE.MathUtils.smoothstep(night, 0.03, 0.45);
+      eye.color.setRGB(eyeOff.r + 5.2 * level, eyeOff.g + 4.2 * level, eyeOff.b + 3.2 * level);
       setEyeBeams(eyeLamps, night, 0.10);
     },
     spit() { spit = 1; },

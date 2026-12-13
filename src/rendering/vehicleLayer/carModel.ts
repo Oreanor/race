@@ -20,6 +20,8 @@ import { metalSheen, type SheenMatte } from '../metalSheen.ts';
 import { fitWheels, ownWheelMaterials, scaleWheels, wheeledModel } from './wheel/carWheels.ts';
 import { addTudorRear } from './tudorRear.ts';
 import { addVehicleWindows } from './vehicleWindows.ts';
+import { bodyPaint, type BodyPaint } from './bodyPaint.ts';
+import { carFinish, glassCoat } from './carGlass.ts';
 
 /** Holds LMB for a water jet instead of bullets. */
 export const WATER_TRUCK_ID = '18';
@@ -53,38 +55,34 @@ const BEACON_FIT: Record<string, { forward: number; drop: number }> = {
 /** a lit beacon is a light: twice as bright as white, so it rolls off and blooms (HDR frame) */
 const BEACON_GLOW = 2;
 const beaconMats = {
-  red: new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff2a1f').multiplyScalar(BEACON_GLOW), transparent: true }),
+  red: new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffb6a9').multiplyScalar(BEACON_GLOW), transparent: true }),
   blue: new THREE.MeshBasicMaterial({ color: new THREE.Color('#2f6dff').multiplyScalar(BEACON_GLOW), transparent: true }),
 };
 const beaconOffMats = {
   red: new THREE.MeshBasicMaterial({ color: '#5a1a16' }),
   blue: new THREE.MeshBasicMaterial({ color: '#1a2a52' }),
 };
-const haloTexture = (() => {
+function haloTexture(red = false) {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
   c.width = c.height = 64;
   const g = c.getContext('2d')!;
   const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
   grad.addColorStop(0, 'rgba(255,255,255,1)');
-  grad.addColorStop(0.35, 'rgba(255,255,255,0.45)');
-  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  const tint = red ? '255,82,70' : '255,255,255';
+  grad.addColorStop(0.12, red ? 'rgba(255,185,173,0.64)' : 'rgba(255,255,255,0.64)');
+  grad.addColorStop(0.35, `rgba(${tint},0.18)`);
+  grad.addColorStop(0.65, `rgba(${tint},0.035)`);
+  grad.addColorStop(1, `rgba(${tint},0)`);
   g.fillStyle = grad;
   g.fillRect(0, 0, 64, 64);
   return new THREE.CanvasTexture(c);
-})();
+}
 const haloMats = {
-  red: new THREE.MeshBasicMaterial({ map: haloTexture, color: '#ff3b2e', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
-  blue: new THREE.MeshBasicMaterial({ map: haloTexture, color: '#3d7bff', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+  red: new THREE.MeshBasicMaterial({ map: haloTexture(true), opacity: 0.48, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+  blue: new THREE.MeshBasicMaterial({ map: haloTexture(), color: '#3d7bff', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
 };
 const haloGeometry = new THREE.PlaneGeometry(1, 1);
-const haloEye = new THREE.Vector3();
-
-function beaconLevel(color: 'red' | 'blue') {
-  const t = performance.now() / 400;
-  const phase = (t % 1) < 0.5;
-  return (color === 'red') === phase ? 1 : 0.08;
-}
 
 const haloParent = new THREE.Quaternion(), haloAxes = new THREE.Matrix4(), haloPos = new THREE.Vector3();
 const haloX = new THREE.Vector3(), haloY = new THREE.Vector3(), haloZ = new THREE.Vector3(), haloUp = new THREE.Vector3(0, 1, 0);
@@ -93,20 +91,32 @@ const haloLists = new WeakMap<THREE.Scene, { at: number; list: THREE.Object3D[] 
 const haloChain: THREE.Object3D[] = [];
 
 /** Turn every glow card in `scene` to face `eye` (scene-local). */
-export function faceHalos(scene: THREE.Scene, eye: THREE.Vector3) {
+export function faceHalos(scene: THREE.Scene, eye: THREE.Vector3, night = 0, now = performance.now()) {
   // The glow cards are looked for a few times a second, not every frame (the walk of the whole
   // scene, every part of every car, was a visible share of the frame): a car that has just
   // come in turns its glows a moment later, one that has gone is skipped below.
-  const now = performance.now();
   let found = haloLists.get(scene);
   if (!found || now - found.at > 400) {
     const list: THREE.Object3D[] = [];
-    scene.traverse((part) => { if (part.userData.halo) list.push(part); });
+    scene.traverse((part) => { if (part.userData.beaconPhase != null) list.push(part); });
     haloLists.set(scene, found = { at: now, list });
   }
   const chain = haloChain;
+  // Cloned meshes lose onBeforeRender. Drive the actual copies here, keeping
+  // shared materials constant across draws even when cars flash out of phase.
+  haloMats.red.color.set('#fff2ed').multiplyScalar(1.5 + night * 0.7);
+  haloMats.blue.color.set('#286cff').multiplyScalar(2 + night * 4);
   for (const halo of found.list) {
-    if (!halo.visible) continue;
+    if (!(halo instanceof THREE.Mesh) || halo.userData.powered === false) continue;
+    const color = halo.userData.color as 'red' | 'blue';
+    const phase = (now + (halo.parent?.id ?? 0) * 137 + halo.userData.beaconPhase) % 960;
+    const flash = phase < 125 || (phase >= 215 && phase < 340);
+    if (!halo.userData.halo) {
+      halo.material = flash ? beaconMats[color] : beaconOffMats[color];
+      continue;
+    }
+    halo.visible = flash;
+    if (!flash) continue;
     haloParent.identity();
     chain.length = 0;
     let shown = true, top: THREE.Object3D | null = halo.parent;
@@ -119,6 +129,7 @@ export function faceHalos(scene: THREE.Scene, eye: THREE.Vector3) {
     for (let i = chain.length - 1; i >= 0; i--) haloPos.applyMatrix4(chain[i].matrix);
     for (const o of chain) haloParent.multiply(o.quaternion);
     haloZ.subVectors(eye, haloPos).normalize();
+    halo.scale.setScalar(1.1 + night * 0.45);
     haloX.crossVectors(haloUp, haloZ);
     if (haloX.lengthSq() < 1e-8) haloX.set(1, 0, 0); else haloX.normalize();
     haloY.crossVectors(haloZ, haloX);
@@ -130,7 +141,8 @@ export function faceHalos(scene: THREE.Scene, eye: THREE.Vector3) {
 /** Show/hide police glow and swap lamp materials on a car root. */
 export function applyBeaconPower(root: THREE.Object3D, on: boolean) {
   root.traverse((child) => {
-    if (!child.userData.beacon) return;
+    if (child.userData.beaconPhase == null) return;
+    child.userData.powered = on;
     if (child.userData.halo) child.visible = on;
     else if (child instanceof THREE.Mesh && child.userData.color) {
       const color = child.userData.color as 'red' | 'blue';
@@ -139,7 +151,7 @@ export function applyBeaconPower(root: THREE.Object3D, on: boolean) {
   });
 }
 
-function addBeacons(root: THREE.Group, car: Car, size: THREE.Vector3, scale: number) {
+export function addBeacons(root: THREE.Group, car: Car, size: THREE.Vector3, scale: number) {
   const lights = POLICE_LIGHTS[car.id];
   if (!lights) return;
   const alongX = size.x >= size.z;
@@ -148,6 +160,7 @@ function addBeacons(root: THREE.Group, car: Car, size: THREE.Vector3, scale: num
   const along = fit ? -fit.forward : 0;
   const spread = Math.min(size.x, size.z) * scale * 0.26;
   lights.forEach((color, i) => {
+    const phase = lights.length === 2 ? i * 480 : color === 'blue' ? 480 : 0;
     const offset = (i - (lights.length - 1) / 2) * spread;
     const at = new THREE.Vector3(alongX ? along : offset, top, alongX ? offset : along);
     if (!fit) {
@@ -155,7 +168,7 @@ function addBeacons(root: THREE.Group, car: Car, size: THREE.Vector3, scale: num
       lamp.position.copy(at);
       lamp.userData.beacon = true;
       lamp.userData.color = color;
-      lamp.onBeforeRender = () => { beaconMats[color].opacity = 0.35 + 0.65 * beaconLevel(color); };
+      lamp.userData.beaconPhase = phase;
       root.add(lamp);
     }
     const halo = new THREE.Mesh(haloGeometry, haloMats[color]);
@@ -164,13 +177,8 @@ function addBeacons(root: THREE.Group, car: Car, size: THREE.Vector3, scale: num
     halo.position.copy(at);
     halo.renderOrder = 9;
     halo.userData.beacon = true;
-    halo.onBeforeRender = (_renderer, _scene, camera) => {
-      haloMats[color].opacity = beaconLevel(color);
-      if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
-        halo.lookAt(camera.getWorldPosition(haloEye));
-        halo.updateMatrixWorld();
-      }
-    };
+    halo.userData.color = color;
+    halo.userData.beaconPhase = phase;
     root.add(halo);
   });
 }
@@ -184,7 +192,9 @@ export function disposeObject(object: THREE.Object3D) {
     if (child.userData.beacon && !child.userData.ownMaterial) return;
     const materials = Array.isArray(child.material) ? child.material : [child.material];
     for (const material of materials) {
-      if (!shared) for (const value of Object.values(material)) if (value instanceof THREE.Texture) value.dispose();
+      if (!shared) for (const value of Object.values(material)) {
+        if (value instanceof THREE.Texture && value !== material.envMap) value.dispose();
+      }
       material.dispose();
     }
   });
@@ -192,16 +202,19 @@ export function disposeObject(object: THREE.Object3D) {
 
 /** how many samples along a slanted surface (a bonnet, a roof seen from the chase camera): at 1 they blurred */
 const PAINT_ANISOTROPY = 8;
-/** the body's picture is read half a mip level finer than the screen asks for: crisper lines and lettering */
-const PAINT_MIP_BIAS = -0.5;
-
-/** Read the atlas a little finer and decode its optional matte mask from alpha. */
-function crisp<T extends THREE.Material>(material: T, matteAtlas: boolean): T {
+/** Use the full pixel footprint at distance. A negative mip bias made thin decals shimmer. */
+function applyPaint<T extends THREE.Material>(material: T, matteAtlas: boolean, body?: BodyPaint): T {
   const prior = material.onBeforeCompile;
   material.onBeforeCompile = function (shader, renderer) {
     prior.call(this, shader, renderer);
+    const repaint = body?.compile(shader) ?? '';
+    if (body?.procedural) {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', repaint);
+      return;
+    }
     shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', /* glsl */ `#ifdef USE_MAP
-        vec4 paintTexel = texture2D( map, vMapUv, ${PAINT_MIP_BIAS.toFixed(2)} );
+        vec4 paintTexel = texture2D( map, vMapUv );
+        ${repaint}
         ${matteAtlas
           ? 'diffuseColor.rgb *= paintTexel.rgb; float paintMatte = clamp((1.0 - paintTexel.a) * 2.0, 0.0, 1.0);'
           : 'diffuseColor *= paintTexel;'}
@@ -211,8 +224,8 @@ function crisp<T extends THREE.Material>(material: T, matteAtlas: boolean): T {
 }
 
 /**
- * A copy of a body material for one car. A clone leaves the shader patches behind (the finer
- * picture, the city's haze and sun shadow) while keeping the mark that says the haze is on, so
+ * A copy of a body material for one car. A clone leaves the shader patches behind (the paint,
+ * the city's haze and sun shadow) while keeping the mark that says the haze is on, so
  * it would never get them again: they are handed over.
  */
 function ownMaterial(material: THREE.Material) {
@@ -226,7 +239,7 @@ function ownMaterial(material: THREE.Material) {
  * Every car's paint is lacquered: how much of the street and sky shows in it (metalSheen's
  * coat). Tyres and atlas regions marked matte have their own finish.
  */
-const LACQUER = 0.85;
+const LACQUER = glassCoat;
 /** the models polished harder or left duller than that, by the model's file */
 const LACQUER_OF: Record<string, number> = { 'ford-32-tudor.glb': 1, 'batmobile.glb': 0.55 };
 
@@ -236,24 +249,29 @@ const LACQUER_OF: Record<string, number> = { 'ford-32-tudor.glb': 1, 'batmobile.
  */
 const tyreTop = (length: number) => Math.min(1.05, Math.max(0.62, length * 0.16));
 
-function glossy(material: THREE.Material, lacquer: number, matte?: SheenMatte) {
+function glossy(material: THREE.Material, lacquer: number, matte: SheenMatte, body?: BodyPaint) {
   const source = material as THREE.MeshStandardMaterial;
-  const matteAtlas = !!source.map && source.userData.matteAtlas === true;
+  if (body?.procedural) source.map = null;
+  const matteAtlas = !!source.map && (source.userData.matteAtlas === true || body?.matte === true);
   if (source.map) source.map.anisotropy = PAINT_ANISOTROPY;
   const paint = new THREE.MeshPhongMaterial({
     map: source.map ?? null,
     color: source.color ?? new THREE.Color('#ffffff'),
     // a tight glint, as lacquer gives: the bodies' normals are evened (scripts/car-normals.mjs),
     // so it no longer breaks up on them; the wide soft one read as plasticine
-    shininess: 96,
-    specular: new THREE.Color('#d8dde8'),
+    ...carFinish,
     // as the model has it: every car's file is two-sided, and a crack in its skin left
     // one-sided showed the street through the car instead of the panel's inside
     side: source.side,
   });
   source.map = null;
   source.dispose();
-  metalSheen(cityHaze(paint.map ? crisp(paint, matteAtlas) : paint), 0, 0, lacquer, matte);
+  if (paint.map || body?.procedural) applyPaint(paint, matteAtlas, body);
+  metalSheen(cityHaze(paint), 0, 0, lacquer, matte);
+  if (body) {
+    const priorKey = paint.customProgramCacheKey.bind(paint);
+    paint.customProgramCacheKey = () => priorKey() + '|' + body.key;
+  }
   if (matteAtlas) {
     const prior = paint.onBeforeCompile;
     const priorKey = paint.customProgramCacheKey.bind(paint);
@@ -276,7 +294,8 @@ function glossy(material: THREE.Material, lacquer: number, matte?: SheenMatte) {
 
 /** `object`: a car as it stands in the game, in metres, its floor at 0; `length` (m) sizes its tyres. */
 function polish(object: THREE.Object3D, length: number, path = '') {
-  const lacquer = LACQUER_OF[path.slice(path.lastIndexOf('/') + 1)] ?? LACQUER;
+  const file = path.slice(path.lastIndexOf('/') + 1);
+  const lacquer = LACQUER_OF[file] ?? LACQUER;
   const top = tyreTop(length);
   object.updateMatrixWorld(true);
   object.traverse((child) => {
@@ -286,9 +305,41 @@ function polish(object: THREE.Object3D, length: number, path = '') {
     const place = child.matrixWorld.elements;
     const matte = { floor: new THREE.Vector4(place[1], place[5], place[9], place[13]), top };
     const current = Array.isArray(child.material) ? child.material : [child.material];
-    const next = current.map((material) => glossy(material, lacquer, matte));
+    const body = bodyPaint(file, child.matrixWorld, length);
+    const next = current.map((material) => glossy(material, lacquer, matte, body));
     child.material = Array.isArray(child.material) ? next : next[0];
   });
+}
+
+// Both Supra LODs retain the same quantized corners at the windscreen.
+// Stitch them before wheel fitting converts the near mesh to model space.
+function closeSupraHood(model: THREE.Group) {
+  const mesh = model.getObjectByProperty('isMesh', true);
+  if (!(mesh instanceof THREE.Mesh)) return;
+  const geometry = mesh.geometry as THREE.BufferGeometry;
+  const position = geometry.getAttribute('position');
+  const index = geometry.index;
+  if (!index || geometry.groups.length > 1) return;
+  const ids = new Map<string, number>();
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i);
+    if (x < 4200 || x > 5600) continue;
+    ids.set(`${x},${position.getY(i)},${position.getZ(i)}`, i);
+  }
+  const triangles: number[] = [];
+  for (const ring of [
+    ['4277,3325,2315', '5472,3393,1398', '5472,3368,1364', '4790,3266,758'],
+    ['4260,3376,3898', '4260,3351,4007', '5245,3443,3999', '5262,3443,3856'],
+    ['4260,3351,4007', '4277,3325,4049', '5245,3418,4100', '5245,3443,3999'],
+    ['4790,3266,5632', '5472,3393,4967', '5245,3418,4100'],
+  ]) {
+    if (!ring.every(key => ids.has(key))) continue;
+    for (let i = 2; i < ring.length; i++) triangles.push(ids.get(ring[0])!, ids.get(ring[i-1])!, ids.get(ring[i])!);
+  }
+  if (triangles.length) {
+    geometry.setIndex([...index.array, ...triangles]);
+    if (geometry.groups.length) geometry.groups[0].count += triangles.length;
+  }
 }
 
 /**
@@ -349,6 +400,7 @@ function build(car: Car, path: string, beacons: boolean) {
   if (!built) {
     built = new GLTFLoader().loadAsync(asset(path)).then(async (gltf) => {
       const model = gltf.scene;
+      if (path.endsWith('/supra-82.glb')) closeSupraHood(model);
       // its generated wheels come off and built ones go on (not the far stand-in: too small to tell)
       const wheeled = wheeledModel(path);
       if (wheeled) {
@@ -370,7 +422,7 @@ function build(car: Car, path: string, beacons: boolean) {
       scaleWheels(root, scale);
       // (the spare wheel and lamps are a pixel or two past FAR_AT: not on the far stand-in, ~16 draws)
       if (path.endsWith('/ford-32-tudor.glb') && !path.includes('/lod/')) addTudorRear(model, box);
-      addVehicleWindows(model, path);
+      addVehicleWindows(model, path, box);
       if (beacons) addBeacons(root, car, size, scale);
       root.userData.width = Math.min(size.x, size.z) * scale;
       root.userData.height = size.y * scale;
@@ -450,6 +502,12 @@ export async function loadCar(car: Car, withFar = false, accent?: string, nearLa
     // no stand-in for this model: it stays as it is
   }
   return copy;
+}
+
+/** A car's far stand-in alone, as traffic shows it first (null: a car built in code, with none). */
+export async function loadFarCar(car: Car) {
+  if (!car.path.endsWith('.glb')) return null;
+  return ownCopy(await build(car, farPath(car.path), false));
 }
 
 /** Near model or far stand-in for the car model(s) in `holder`, by the distance to the camera (m). */

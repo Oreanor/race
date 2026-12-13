@@ -1,5 +1,5 @@
 import { BEAST_PANEL, BEAST_TRIM } from '../../game/mech/MechSpec.ts';
-import { drum, facet, wedge, wedgeTaper } from '../mech/facets.ts';
+import { SPIDER_EYE, SPIDER_GUN, SPIDER_STANCE, spiderShapes, type SpiderPaint, type SpiderShape } from './spiderParts.ts';
 import * as THREE from 'three';
 import { eastNorth, metersBetween } from '../../game/meters.ts';
 import { offsetPosition, type Position } from '../../game/VehicleController.ts';
@@ -17,14 +17,9 @@ type Contact = { position: Position; altitude: number; normal: THREE.Vector3; un
 type Footing = (position: Position, altitude: number, heading: number, pitch: number) => Contact | null;
 type Foot = { planted: Contact; from: Contact; target: Contact; t: number; duration: number };
 const UP = new THREE.Vector3(0, 1, 0);
-const GUN_LENGTH = 2.65;
+const GUN_LENGTH = SPIDER_GUN.length;
 const FRONT_GRIP_LANDS = 0.36;
 const HIND_GRIP_LANDS = 0.93;
-const stance = [
-  { hip: [1.38, 3.35, 2.1], foot: [5.8, 0, 5.6], thigh: 3.8, shin: 4.25 },
-  { hip: [1.74, 3.5, 0.1], foot: [7, 0, 0.45], thigh: 4.0, shin: 4.65 },
-  { hip: [1.74, 3.68, -2.05], foot: [6.15, 0, -5.9], thigh: 3.95, shin: 4.5 },
-] as const;
 
 export type SpiderLeg = {
   group: number; side: number; thigh: number; shin: number;
@@ -44,6 +39,8 @@ export type SpiderModel = {
   eyeLamps?: readonly [THREE.Object3D, THREE.Object3D];
   setHeadlights?: (night: number, groundClearance?: number) => void;
   articulate?: (motion: { dt: number; time: number; travel: number; turn: number; pitch: number; aim: THREE.Vector3 | null; gripping: boolean }) => void;
+  /** How fast the body pitch catches the pose (1/s). A long tail on a wall has to level as it meets the ground. */
+  pitchFollow?: number;
   /** A tail of segments, root first; each carries `tailReach` and `tailUnder` (its plate's length and underside) in userData. */
   tail?: THREE.Group[];
   /** Whatever the model's scale, a step takes this long (s); otherwise steps slow down as the model grows. */
@@ -105,99 +102,37 @@ export function buildSpider(color: string, _accent?: string) {
   const dark = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: '#252a2c', metalness: 0.68, roughness: 0.46, flatShading: true })), 0.55);
   /** The underside of the abdomen and the head: light grey, as on the lizard and the dinosaur. */
   const belly = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_PANEL, metalness: 0.35, roughness: 0.5, flatShading: true })), 0.45);
-  const hardware = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: '#545555', metalness: 0.75, roughness: 0.38 })), 0.65);
-  const lamps = cityHaze(new THREE.MeshStandardMaterial({ color: '#ff6952', emissive: '#ff2814', emissiveIntensity: 2.2 }));
+  const hardware = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: '#6a6c6e', metalness: 0.75, roughness: 0.36, flatShading: true })), 0.65);
+  const black = cityHaze(new THREE.MeshStandardMaterial({ color: '#141617', metalness: 0.4, roughness: 0.55, flatShading: true }));
   const eyes = new THREE.MeshBasicMaterial({ color: '#ff4136' });
   const eyesOff = eyes.color.clone();
   const eyesOn = new THREE.Color().setRGB(2.8, 2.45, 1.95);
   const eyeLamps: ReturnType<typeof headlampBeam>[] = [];
-  const marking = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_TRIM, metalness: 0.3, roughness: 0.5 })), 0.35);
-  const mesh = (parent: THREE.Group, geometry: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0) => {
+  const marking = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_TRIM, metalness: 0.3, roughness: 0.5, flatShading: true })), 0.35);
+  const paints: Record<SpiderPaint, THREE.Material> = { armor, dark, belly, trim: marking, steel: hardware, black, eyes };
+  const mesh = (parent: THREE.Object3D, geometry: THREE.BufferGeometry, material: THREE.Material) => {
     const item = new THREE.Mesh(geometry, material);
-    item.position.set(x, y, z);
     item.castShadow = item.receiveShadow = true;
     parent.add(item);
     return item;
   };
-  const box = (parent: THREE.Group, material: THREE.Material, size: number[], x: number, y: number, z: number) =>
-    mesh(parent, new THREE.BoxGeometry(size[0], size[1], size[2]), material, x, y, z);
-  /** Faceted armour: flat faces and hard creases, as on the lizard and the dinosaur. */
-  const F = (parent: THREE.Group, material: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number,
-    chamfer = 0.16, back = 1, front = 1) => mesh(parent, facet(w, h, d, chamfer, back, front), material, x, y, z);
-  /** A yellow dash lying on a surface whose outward normal is `normal`, its length along `along`. */
-  const dash = (point: THREE.Vector3, normal: THREE.Vector3, along: THREE.Vector3, length: number) => {
-    const part = mesh(hull, facet(0.3, 0.1, length, 0.04), marking, 0, 0, 0);
-    part.position.copy(point).addScaledVector(normal, -0.03);
-    const forward = along.clone().addScaledVector(normal, -along.dot(normal)).normalize();
-    const side = new THREE.Vector3().crossVectors(normal, forward);
-    part.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(side, normal, forward));
-    return part;
+  /** A part's pieces: the first (its armour) a mesh under `parent`, the rest under it (they move and stretch with it). */
+  const part = (parent: THREE.Object3D, shape: SpiderShape) => {
+    const [[paint, geometry], ...rest] = shape;
+    const first = mesh(parent, geometry, paints[paint]);
+    for (const [other, piece] of rest) mesh(first, piece, paints[other]);
+    return first;
   };
-  /** Rows of dashes that keep their share of the body's width, so they draw together where it narrows. */
-  const rowsOfDashes = (rows: readonly number[], stations: readonly number[], halfWidth: (z: number) => number,
-    surface: (x: number, z: number) => { point: THREE.Vector3; normal: THREE.Vector3 }, length: number) => {
-    const widest = Math.max(...stations.map(halfWidth)) || 1;
-    for (const share of rows) for (const z of stations) {
-      const x = (z: number) => share * halfWidth(z) / widest;
-      const { point, normal } = surface(x(z), z);
-      const step = 0.05;
-      dash(point, normal, new THREE.Vector3(x(z + step) - x(z - step), 0, step * 2), length);
-    }
-  };
-
-  // ── abdomen: a faceted egg, dark grey on top and light grey underneath, a plate low on each flank
-  // and three rows of yellow dashes down the back
-  const ABDOMEN = { center: new THREE.Vector3(0, 5.0, -2.3), radius: new THREE.Vector3(2.6, 1.75, 3.0) };
-  const BELT = Math.PI * 0.62;
-  for (const [material, from, span] of [[armor, 0, BELT], [belly, BELT, Math.PI - BELT]] as const) {
-    const shellGeometry = new THREE.SphereGeometry(1, 10, 8, 0, Math.PI * 2, from, span);
-    const part = mesh(hull, shellGeometry, material, ABDOMEN.center.x, ABDOMEN.center.y, ABDOMEN.center.z);
-    part.scale.copy(ABDOMEN.radius);
-  }
+  const lay = (parent: THREE.Object3D, shape: SpiderShape) => { for (const [paint, geometry] of shape) mesh(parent, geometry, paints[paint]); };
+  const shapes = spiderShapes();
+  // the body: the abdomen first (its armour is the hull's first mesh), then the thorax and the head
+  lay(hull, shapes.abdomen);
+  lay(hull, shapes.thorax);
+  lay(hull, shapes.head);
   for (const side of [-1, 1]) {
-    F(hull, dark, 0.26, 1.05, 3.4, side * 2.5, 4.85, -2.3, 0.1, 0.8, 0.9).rotation.z = -side * 0.12;
-  }
-  const { center, radius } = ABDOMEN;
-  // the egg narrows toward both ends: the outer rows follow it in
-  rowsOfDashes([-0.85, 0, 0.85], [center.z - 1.1, center.z, center.z + 1.1],
-    z => radius.x * Math.sqrt(Math.max(0, 1 - ((z - center.z) / radius.z) ** 2)),
-    (x, z) => {
-      const rest = Math.max(0.05, 1 - (x / radius.x) ** 2 - ((z - center.z) / radius.z) ** 2);
-      const point = new THREE.Vector3(x, center.y + radius.y * Math.sqrt(rest), z);
-      const normal = new THREE.Vector3(x / radius.x ** 2, (point.y - center.y) / radius.y ** 2, (z - center.z) / radius.z ** 2).normalize();
-      return { point, normal };
-    }, 0.72);
-
-  // ── waist and head: a dark collar, then a wedge level over the crown and sloping to the face,
-  // light grey underneath, plated cheeks, three rows of dashes, red eyes and the mouth lamp
-  mesh(hull, drum(1.05, 1.0), dark, 0, 4.45, 0.4);
-  const HEAD = { back: 0.35, length: 4.3, width: 3.2, height: 1.55, floor: 3.6,
-    frontWidth: 0.62, frontHeight: 0.62, holdWidth: 0.4, holdTop: 0.32 };
-  const headAt = (z: number) => {
-    const t = THREE.MathUtils.clamp((z - HEAD.back) / HEAD.length, 0, 1);
-    return { half: HEAD.width / 2 * wedgeTaper(t, HEAD.holdWidth, HEAD.frontWidth),
-      top: HEAD.floor + HEAD.height * wedgeTaper(t, HEAD.holdTop, HEAD.frontHeight) };
-  };
-  mesh(hull, wedge(HEAD.width, HEAD.height, HEAD.length, 0.42, HEAD.frontWidth, HEAD.frontHeight, HEAD.holdWidth, HEAD.holdTop),
-    armor, 0, HEAD.floor + HEAD.height / 2, HEAD.back + HEAD.length / 2);
-  F(hull, belly, 2.4, 0.26, 3.7, 0, HEAD.floor - 0.08, 2.4, 0.1, 1, 0.72);
-  const front = HEAD.back + HEAD.length;
-  F(hull, dark, 1.7, 0.72, 0.16, 0, HEAD.floor + 0.45, front - 0.02, 0.08);
-  const crease = HEAD.back + HEAD.length * HEAD.holdTop;
-  const slope = Math.atan(HEAD.height * (1 - HEAD.frontHeight) / (HEAD.length * (1 - HEAD.holdTop)));
-  // the head narrows to the face: the outer rows close in toward it
-  rowsOfDashes([-0.65, 0, 0.65], [1.45, 2.4, 3.35], z => headAt(z).half, (x, z) => {
-    const sloped = z > crease;
-    return { point: new THREE.Vector3(x, headAt(z).top, z), normal: new THREE.Vector3(0, Math.cos(sloped ? slope : 0), Math.sin(sloped ? slope : 0)) };
-  }, 0.66);
-  box(hull, lamps, [0.62, 0.11, 0.05], 0, HEAD.floor + 0.25, front + 0.03);
-  for (const side of [-1, 1]) {
-    F(hull, dark, 0.18, 0.72, 2.6, side * (headAt(2.0).half + 0.02), HEAD.floor + 0.62, 2.0, 0.07).rotation.y = -side * 0.08;
-    const lamp = box(hull, eyes, [0.37, 0.12, 0.5], side * 0.45, HEAD.floor + 0.62, front + 0.02);
-    lamp.rotation.y = side * 0.27;
     const beam = headlampBeam(6);
     beam.name = 'spider-eye-headlight';
-    beam.position.set(side * 0.45, HEAD.floor + 0.62, front + 0.25);
+    beam.position.set(side * SPIDER_EYE.x, SPIDER_EYE.y, SPIDER_EYE.z);
     beam.rotation.x = 0.27;
     // as wide as the light it casts on the ground (the shader's cone: ~24° across, ~20° up and down)
     beam.scale.set(4.66, 3.8, 1.7);
@@ -206,37 +141,32 @@ export function buildSpider(color: string, _accent?: string) {
   }
   const guns = [-1, 1].map(side => {
     const gun = new THREE.Group();
-    gun.position.set(side * 0.78, 3.65, 3.95);
+    gun.position.set(side * SPIDER_GUN.x, SPIDER_GUN.y, SPIDER_GUN.z);
     hull.add(gun);
-    const barrel = (r: number, length: number, z: number, material: THREE.Material) => {
-      const segment = mesh(gun, new THREE.CylinderGeometry(r, r * 1.08, length, 9), material, 0, 0, z);
-      segment.rotation.x = Math.PI / 2;
-    };
-    barrel(0.33, 0.92, 0.38, armor);
-    barrel(0.21, 2.03, 1.52, hardware);
-    barrel(0.28, 0.38, 2.43, dark);
-    mesh(gun, new THREE.CircleGeometry(0.15, 9), dark, 0, 0, GUN_LENGTH - 0.024);
+    lay(gun, shapes.gun);
     return gun;
   });
-  const joint = new THREE.DodecahedronGeometry(0.5, 0);
-  const bone = (w: number, h: number, chamfer: number, start: number, end: number) =>
-    facet(w, h, 1, chamfer, start, end).rotateX(-Math.PI / 2);
-  // dark grey thighs thinning to the knee, dark grey shins thinning to the foot, dark claws
-  const upper = bone(0.95, 0.85, 0.2, 1, 0.62);
-  const lower = bone(0.92, 0.85, 0.2, 1, 0.5);
-  const tip = bone(0.5, 0.5, 0.12, 1, 0.3);
-  const legData = stance.flatMap((spec, row) => [-1, 1].map((side, index) => ({
+  const legData = SPIDER_STANCE.flatMap((spec, row) => [-1, 1].map((side, index) => ({
     group: (row + index) % 2, side, thigh: spec.thigh, shin: spec.shin,
     hip: new THREE.Vector3(side * spec.hip[0], spec.hip[1], spec.hip[2]),
     home: new THREE.Vector3(side * spec.foot[0], spec.foot[1], spec.foot[2]),
-    upper: mesh(root, upper, armor), lower: mesh(root, lower, armor), spike: mesh(root, tip, dark),
-    hinge: mesh(root, joint, dark), socket: mesh(root, joint, dark),
+    upper: part(root, shapes.thigh), lower: part(root, shapes.shin), spike: part(root, shapes.spike), hinge: part(root, shapes.knee),
   })));
-  const segment = (part: THREE.Mesh, from: THREE.Vector3, to: THREE.Vector3) => {
-    const axis = new THREE.Vector3().subVectors(to, from);
-    part.position.copy(from).lerp(to, 0.5);
-    part.scale.y = axis.length();
-    part.quaternion.setFromUnitVectors(UP, axis.normalize());
+  // each bone's y from its start to its end, its +z the way the knee bends out (its yellow face), x the hinges' axis
+  const boneX = new THREE.Vector3(), boneY = new THREE.Vector3(), boneZ = new THREE.Vector3(), basis = new THREE.Matrix4();
+  const bendOut = new THREE.Vector3(), middle = new THREE.Vector3();
+  const segment = (item: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3) => {
+    boneY.subVectors(to, from);
+    const length = boneY.length();
+    boneY.divideScalar(length || 1);
+    boneZ.copy(bendOut).addScaledVector(boneY, -bendOut.dot(boneY));
+    if (boneZ.lengthSq() < 1e-8) boneZ.set(0, 0, 1).addScaledVector(boneY, -boneY.z);
+    if (boneZ.lengthSq() < 1e-8) boneZ.set(1, 0, 0).addScaledVector(boneY, -boneY.x);
+    boneZ.normalize();
+    boneX.crossVectors(boneY, boneZ);
+    item.quaternion.setFromRotationMatrix(basis.makeBasis(boneX, boneY, boneZ));
+    item.position.copy(from).lerp(to, 0.5);
+    item.scale.y = length;
   };
   const pose = (index: number, foot: THREE.Vector3, normal: THREE.Vector3) => {
     const leg = legData[index];
@@ -246,11 +176,13 @@ export function buildSpider(color: string, _accent?: string) {
     const { knee, ankle } = solveTwoBone(hip, contact, leg.thigh, leg.shin, bend);
     const k = new THREE.Vector3(knee.x, knee.y, knee.z), a = new THREE.Vector3(ankle.x, ankle.y, ankle.z);
     const toe = a.distanceToSquared(contact) < 0.003 ? foot : a.clone().addScaledVector(normal, -0.56);
+    bendOut.subVectors(k, middle.copy(hip).add(a).multiplyScalar(0.5));
+    if (bendOut.lengthSq() < 1e-6) bendOut.copy(bend);
     segment(leg.upper, hip, k);
     segment(leg.lower, k, a);
     segment(leg.spike, a, toe);
     leg.hinge.position.copy(k);
-    leg.socket.position.copy(hip);
+    leg.hinge.quaternion.copy(leg.lower.quaternion);
   };
   legData.forEach((leg, index) => pose(index, leg.home, UP));
   return { root, hull, armor, guns, legData, pose, eyeLamps: [eyeLamps[0], eyeLamps[1]] as const,
@@ -426,7 +358,8 @@ export class SpiderRig {
     const reset = this.origin
       ? metersBetween(this.origin, here) > Math.max(30, 4 * scale) || Math.abs(this.originUp - altitude) > Math.max(18, 3 * scale)
       : !leftRun;
-    this.pitch = reset ? pitch : this.pitch + (pitch - this.pitch) * (1 - Math.exp(-dt * 12));
+    const pitchFollow = this.model.pitchFollow ?? 12;
+    this.pitch = reset ? pitch : this.pitch + (pitch - this.pitch) * (1 - Math.exp(-dt * pitchFollow));
     this.crouch += (motion.crouch - this.crouch) * (1 - Math.exp(-dt * 25));
     const { hull, guns, legData, root } = this.model;
     const size = root.scale.x;

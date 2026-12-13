@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { moonIllumination, moonPosition, skyDirection, sunPosition, type SkyPosition } from '../astro.ts';
+import { JUDGMENT_DAY } from './judgmentDay.ts';
+
+const JD_MOON = new THREE.Color(JUDGMENT_DAY.moon.color); // linear
+const JD_AMBIENT = new THREE.Color(...JUDGMENT_DAY.night.ambient);
+const JD_FOG = new THREE.Color().setStyle(JUDGMENT_DAY.night.fog, THREE.NoColorSpace);
 
 // Real light for a place and a moment: sun height drives the colour of the
 // sunlight, the ambient sky light and the sky/fog colour; at night the moon
@@ -110,7 +115,23 @@ export function computeLighting(date: Date, lat: number, lng: number): Lighting 
   const sky = s.sky.clone();
   let dir = new THREE.Vector3(...skyDirection(sunPos));
   const night = Math.min(1, Math.max(0, (-2 - h) / 8));
-  if (h < -4) {
+  if (h < -4 && JUDGMENT_DAY.enabled) {
+    // Judgment Day: a steel-blue moon is always up as the key, the sky's fill weak and cold so the
+    // shadows go near black, the haze a cold grey-blue
+    const m = JUDGMENT_DAY.moon;
+    const up = Math.min(1, Math.max(0, moonPos.altitude * 180 / Math.PI / 25));
+    const moon = Math.max(m.floor, fraction * up) * Math.min(1, (-4 - h) / 6);
+    sun.copy(JD_MOON).multiplyScalar(m.strength * moon);
+    ambient.lerp(JD_AMBIENT, night);
+    sky.lerp(JD_FOG, JUDGMENT_DAY.night.fogShare * night);
+    if (moonPos.altitude > 0.35) dir = new THREE.Vector3(...skyDirection(moonPos));
+    else {
+      // the real moon low or down: light from high on the side away from where the sun went
+      const away = new THREE.Vector3(...skyDirection(sunPos));
+      dir = new THREE.Vector3(-away.x, 0, -away.z).normalize().multiplyScalar(Math.sqrt(1 - m.height * m.height));
+      dir.y = m.height;
+    }
+  } else if (h < -4) {
     // moonlight: cold, as strong as the lit fraction and the moon's height allow
     const up = Math.min(1, Math.max(0, moonPos.altitude * 180 / Math.PI / 25));
     // it comes up gradually as the dusk deepens (sun −4° … −10°), not all at once

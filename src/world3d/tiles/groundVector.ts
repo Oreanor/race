@@ -8,7 +8,8 @@
 import earcut from 'earcut';
 import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
 import { DEM_SIZE, sampleDem } from './dem.ts';
-import { roadStyle } from './roadStyle.ts';
+import { restoreSummits } from './summits.ts';
+import { isPedestrian, roadStyle } from './roadStyle.ts';
 import { desertness } from './desertGround.ts';
 import { EARTH_RADIUS, latFromMercator } from '../mercator.ts';
 
@@ -256,7 +257,7 @@ export function clipHalf(poly: Pt[], a: number, b: number, c: number): Pt[] {
 }
 
 /** Drivable road centre lines as x0, z0, x1, z1, half width (tile-local mercator). Bridges and tunnels left out. */
-export function roadSegments(vt: VectorTile, span: number, metersScale: number): number[] {
+export function roadSegments(vt: VectorTile, span: number, metersScale: number, vehiclesOnly = false): number[] {
   const out: number[] = [];
   const layer = vt.layers.transportation;
   if (!layer) return out;
@@ -266,6 +267,7 @@ export function roadSegments(vt: VectorTile, span: number, metersScale: number):
     if (feature.type !== 2) continue;
     const p = feature.properties;
     if (p.brunnel === 'tunnel' || p.brunnel === 'bridge') continue;
+    if (vehiclesOnly && isPedestrian(String(p.class ?? ''), String(p.subclass ?? ''))) continue;
     const style = roadStyle(String(p.class ?? ''), String(p.subclass ?? ''), Number(p.ramp) === 1);
     if (!style) continue;
     const half = style.width / 2 / metersScale;
@@ -435,23 +437,9 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
 
   // ---- water: level from the banks, carve the bed --------------------------
   const waters = polygonsOf('water').map((w) => {
-    const outline = w.rings[0];
-    // The surface stands at the lowest bank: any higher and the water would hang over it
-    // (a percentile of the outline's vertices did, by 1.7 m at the Eiffel Tower's pond, as
-    // the vertices crowd along one side). Banks sampled evenly along the shore, inside the
-    // tile; when the whole outline lies outside, the nearest edge heights.
-    const along: Pt[] = [];
-    for (let i = 0; i < outline.length; i++) {
-      const a = outline[i], b = outline[(i + 1) % outline.length];
-      const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (cs / 4)));
-      for (let s = 0; s < steps; s++) along.push([a[0] + (b[0] - a[0]) * s / steps, a[1] + (b[1] - a[1]) * s / steps]);
-    }
-    const inTile = along.filter((p) => p[0] >= 0 && p[1] >= 0 && p[0] <= span && p[1] <= span);
-    const samples = (inTile.length ? inTile : outline).map((p) => heightAt(p[0], p[1]));
-    const level = samples.length ? samples.reduce((low, h) => Math.min(low, h)) : 0;
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
-    for (const [x, z] of outline) { x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z); }
-    return { ...w, level, pool: w.props.class === 'swimming_pool', box: [x0, z0, x1, z1] as const };
+    for (const [x, z] of w.rings[0]) { x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z); }
+    return { ...w, level: 0, pool: w.props.class === 'swimming_pool', ocean: w.props.class === 'ocean', box: [x0, z0, x1, z1] as const };
   });
   // Water polygons overlap and touch (a river drawn over the ocean, big water cut into
   // chunks along straight lines). An edge with water on both sides is no shore: no foam,
@@ -471,6 +459,32 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     if (one < 0 || two < 0) return -1;
     return one !== k ? one : two !== k ? two : k;
   };
+  // The surface stands at its low bank: any higher and the water would hang over it (a
+  // percentile of the outline's vertices did, by 1.7 m at the Eiffel Tower's pond, as the
+  // vertices crowd along one side). Banks sampled evenly along the real shore inside the tile:
+  // not the cut along the tile's edge, nor an edge with water on its other side too, as those
+  // are out in the water, where the DEM has the sea bed (and holes 12 km deep: the lowest of
+  // them put New York's bay 40 m down in one tile and at 0 in the next, a wall of bank between).
+  // Not the very lowest either: the 10th percentile, for a sample over the bed beside the bank.
+  // The sea stands at 0, the same in every tile, and so does any water joined to it.
+  waters.forEach((w, k) => {
+    if (w.ocean) return;
+    const outline = w.rings[0];
+    const samples: number[] = [];
+    for (let i = 0; i < outline.length; i++) {
+      const a = outline[i], b = outline[(i + 1) % outline.length];
+      if (!w.pool && across(k, a, b) >= 0) continue;
+      const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (cs / 4)));
+      for (let s = 0; s < steps; s++) {
+        const x = a[0] + (b[0] - a[0]) * s / steps, z = a[1] + (b[1] - a[1]) * s / steps;
+        if (x >= 0 && z >= 0 && x <= span && z <= span) samples.push(heightAt(x, z));
+      }
+    }
+    // no shore in this tile (a river crossing it): the nearest edge heights at its vertices
+    if (!samples.length) for (const p of outline) samples.push(heightAt(p[0], p[1]));
+    samples.sort((p, q) => p - q);
+    w.level = samples.length ? samples[Math.floor((samples.length - 1) * 0.1)] : 0;
+  });
   {
     const group = waters.map((_, k) => k);
     const root = (k: number): number => (group[k] === k ? k : (group[k] = root(group[k])));
@@ -483,6 +497,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     });
     const low = new Map<number, number>();
     waters.forEach((w, k) => { if (!w.pool) low.set(root(k), Math.min(low.get(root(k)) ?? Infinity, w.level)); });
+    waters.forEach((w, k) => { if (w.ocean) low.set(root(k), 0); });
     waters.forEach((w, k) => { if (!w.pool) w.level = low.get(root(k))!; });
   }
   const wet = new Uint8Array(n * n);
@@ -536,6 +551,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   }
 
   flattenUnderRoads(H, grid, onRoad, wet, 3);
+  if (dem) restoreSummits(vt, H, grid, cs * metersScale, waterLevel, onRoad);
 
   // The ground the car drives on is exactly the ground drawn: dry points as they are
   // (banks dipped as drawn), and a wet point at the height of the dry ones round it, never

@@ -2,11 +2,14 @@ import { cars } from '@/config/vehicle.config';
 import type { FireIncident } from '@/rendering/WindowFires';
 import type { GameEngine } from '../GameEngine.ts';
 import { metersBetween } from '../meters.ts';
+import { BATTLE_TANK_ID, MECH_ID, resolveLoadout, trackedOf, type MechLoadout } from '../mech/MechSpec.ts';
+import { isCityRaider } from './CityPatrol.ts';
 import { createTrafficBot, type TrafficBot } from '../TrafficBots.ts';
-import { AMBULANCE_ID, FIRE_TRUCK_ID, POLICE_IDS, PURSUIT_ESCAPE_M } from '../tuning.ts';
+import { AMBULANCE_ID, FIRE_TRUCK_ID, isPatrolCar, POLICE_IDS, PURSUIT_ESCAPE_M } from '../tuning.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
 
-type Host = Pick<GameEngine, 'trafficBots' | 'vehicle' | 'trafficNetwork' | 'combatLayer' | 'combat'>;
+type Host = Pick<GameEngine, 'trafficBots' | 'vehicle' | 'trafficNetwork' | 'combatLayer' | 'combat'
+  | 'car' | 'mechLoadout' | 'driving' | 'playerHp' | 'sharedTraffic' | 'mode' | 'crime'>;
 type Call = { windows: number; approach: number; rerouteAt?: number };
 const DISPATCH_DELAY_MS = 25_000;
 const SERVICE_LINGER_MS = 12_000;
@@ -15,6 +18,16 @@ const REINFORCEMENT_INTERVAL_MS = 40_000;
 const PURSUIT_MS = 85_000;
 const FIRE_APPROACHES = [0, -26, 26, -48, 48];
 const POLICE_CARS = [...POLICE_IDS];
+const PATROL_NOTICE_M = 150;
+const MECH_WAVE_MS = 3_000;
+const MECH_REINFORCEMENT_MS = 15_000;
+const MECH_PATROL_LIMIT = 8;
+
+/** Persistent upgrades count, switching the active arm mode or paint does not. */
+function mechPatrolCount(loadout: MechLoadout) {
+  const { chassis, cabin, shoulders } = resolveLoadout(loadout);
+  return 3 + Number(chassis.id === 'trekker') + Number(cabin.id === 'bastion') + Number(shoulders.id === 'rk9');
+}
 
 /** One response crew handles the player's fires in order while a patrol follows the player. */
 export class EmergencyResponse {
@@ -31,13 +44,64 @@ export class EmergencyResponse {
   private nextReinforcementAt?: number;
   private additionalDamage = false;
   private lastDamage = -Infinity;
+  private mechWaveAt?: number;
+  private mechExtra = 0;
+  /**
+   * A fight in the city (the arena, an invasion, the tanks, the visitors, the dragon): the
+   * shooting is the mission. While it is on, and for the fires it left, none of that calls a patrol.
+   */
+  private quiet = false;
+  private quietFrom = Infinity;
+  private pardoned: { from: number; until: number }[] = [];
 
   constructor(private host: Host) {}
+
+  get combatQuiet() { return this.quiet; }
+
+  beginCombatQuiet(now: number) {
+    if (this.quiet) return;
+    this.quiet = true;
+    this.quietFrom = now;
+  }
+
+  endCombatQuiet(now: number) {
+    if (!this.quiet) return;
+    this.quiet = false;
+    this.pardoned.push({ from: this.quietFrom, until: now });
+    if (this.pardoned.length > 32) this.pardoned.shift();
+  }
+
+  private excused(started: number) {
+    if (this.quiet && started >= this.quietFrom) return true;
+    return this.pardoned.some(span => started >= span.from && started <= span.until);
+  }
 
   isParked(id: string) { return this.parked.has(id); }
 
   recordPlayerHit(now: number) {
+    if (this.quiet) return;
+    // Generic target damage also includes collisions and fighting city monsters.
+    // Special vehicles have a separate, player-shot-only signal below.
+    const id = this.host.car?.id;
+    if (id && (id === MECH_ID || trackedOf(id) || isCityRaider(id))) return;
     if (this.policeSent === 0 || now - this.lastDamage >= PURSUIT_MS) return;
+    this.recordDamage(now);
+  }
+
+  private responseSize() {
+    const id = this.host.car?.id;
+    if (!id) return 0;
+    if (id === MECH_ID) return mechPatrolCount(this.host.mechLoadout);
+    if (trackedOf(id)) return id === BATTLE_TANK_ID ? 6 : 5;
+    return isCityRaider(id) ? 4 : 0;
+  }
+
+  recordPlayerShot(now: number, propertyHit: boolean) {
+    if (this.quiet) return;
+    if (!this.host.driving || this.host.playerHp <= 0 || this.host.mode !== 'roam' || this.host.crime.heist) return;
+    const id = this.host.car.id;
+    if (!isCityRaider(id) && !(propertyHit && (id === MECH_ID || trackedOf(id)))) return;
+    this.policeAt ??= now;
     this.recordDamage(now);
   }
 
@@ -54,6 +118,8 @@ export class EmergencyResponse {
     this.nextScan = this.policeSent = 0;
     this.additionalDamage = false;
     this.lastDamage = -Infinity;
+    this.mechWaveAt = undefined;
+    this.mechExtra = 0;
   }
 
   private dispatch(kind: 'fire' | 'medical' | 'police', at: Position, goal?: Position) {
@@ -113,8 +179,10 @@ export class EmergencyResponse {
         this.calls.set(incident.house, call);
       }
       if (incident.windows > call.windows) {
-        this.policeAt ??= incident.started + DISPATCH_DELAY_MS;
-        this.recordDamage(now);
+        if (!this.excused(incident.started)) {
+          this.policeAt ??= incident.started + DISPATCH_DELAY_MS;
+          this.recordDamage(now);
+        }
         call.windows = incident.windows;
       }
     }
@@ -148,12 +216,51 @@ export class EmergencyResponse {
       }
     }
 
-    const pursuitExpired = now - this.lastDamage >= PURSUIT_MS;
-    for (const bot of this.host.trafficBots) {
-      if (bot.id.startsWith('police-response-')
-        && (pursuitExpired || metersBetween(bot.position, this.host.vehicle.position) > PURSUIT_ESCAPE_M)) retire.add(bot.id);
+    const size = this.host.driving && this.host.playerHp > 0 ? this.responseSize() : 0;
+    if (size && isCityRaider(this.host.car.id)) {
+      // Only a passing patrol reacts to the creature itself. Parked cars have
+      // no crew. Calling distant reinforcements requires an actual attack.
+      for (const bot of this.host.sharedTraffic.bots()) {
+        if (bot.mood !== 'hunt' && isPatrolCar(bot.car.id)
+          && metersBetween(bot.position, this.host.vehicle.position) <= PATROL_NOTICE_M) {
+          this.host.combat.provoke(bot.id);
+        }
+      }
     }
-    if (pursuitExpired) {
+    const pursuitExpired = now - this.lastDamage >= PURSUIT_MS;
+    if (size && !pursuitExpired) {
+      this.mechWaveAt ??= now;
+    } else {
+      this.mechWaveAt = undefined;
+      this.mechExtra = 0;
+    }
+    let activePolice = 0;
+    for (const bot of this.host.trafficBots) {
+      if (!bot.id.startsWith('police-response-')) continue;
+      if (pursuitExpired || metersBetween(bot.position, this.host.vehicle.position) > PURSUIT_ESCAPE_M) retire.add(bot.id);
+      else if (size && layer.isTargetAlive(bot.id)) activePolice++;
+    }
+    if (this.mechWaveAt != null) {
+      // Bring patrols in from the road network in pairs. A lost unit is replaced
+      // on a later wave, without letting wrecks build up in the traffic list.
+      if (now >= this.mechWaveAt) {
+        this.policeAt ??= now;
+        this.nextReinforcementAt ??= now + MECH_REINFORCEMENT_MS;
+        if (this.additionalDamage && now >= this.nextReinforcementAt) {
+          this.mechExtra = Math.min(MECH_PATROL_LIMIT, this.mechExtra + 1);
+          this.nextReinforcementAt = now + MECH_REINFORCEMENT_MS;
+          this.additionalDamage = false;
+        }
+        const target = Math.min(MECH_PATROL_LIMIT, size + this.mechExtra);
+        for (const bot of this.host.trafficBots) {
+          if (bot.id.startsWith('police-response-') && !layer.isTargetAlive(bot.id)) retire.add(bot.id);
+        }
+        for (let i = 0; i < Math.min(2, target - activePolice); i++) {
+          if (this.dispatch('police', this.host.vehicle.position)) { this.policeSent++; changed = true; }
+        }
+        this.mechWaveAt = now + MECH_WAVE_MS;
+      }
+    } else if (pursuitExpired) {
       this.policeAt = this.nextReinforcementAt = undefined;
       this.policeSent = 0;
       this.additionalDamage = false;

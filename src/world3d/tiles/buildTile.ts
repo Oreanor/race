@@ -17,7 +17,7 @@ import type { InstanceSet } from './vegetationTile.ts';
 import { buildingStyleKey, primaryTileSeam } from '../../game/buildings/wallOverlap.ts';
 import { clusterBuildingStyleKeys, ringArea } from '../../game/buildings/buildingStyleCluster.ts';
 import { assembledWall, type BuildingAssembly } from './buildingAssembly.ts';
-import { clearedByLandmark } from '../landmarks/registry.ts';
+import { clearedByLandmark, stoneOfLandmark } from '../landmarks/registry.ts';
 import { cutCoveredWalls } from './wallCut.ts';
 import { doorSteps, STEP_DEPTH, STEP_RISE, STEP_ROWS, STEP_SINK } from './doorSteps.ts';
 import { tileCorner, tileSpan, latFromMercator, type TileId } from '../mercator.ts';
@@ -51,6 +51,8 @@ export type ChunkData = {
   /** horizontal half-size, mercator meters */
   radius: number;
   maxHeight: number;
+  /** Tile-local vertex bounds and terrain interval, computed off the render thread. */
+  bounds?: [number, number, number, number, number, number, number, number];
   buildings: number;
   positions: Float32Array;
   normals: Int8Array;
@@ -70,7 +72,7 @@ export type ChunkData = {
   winSize: Float32Array;
   /** First window row entirely above the terrain along this facade. */
   windowStart: Uint8Array;
-  index: Uint32Array;
+  index: Uint16Array | Uint32Array;
   windows: WindowData;
 };
 
@@ -215,7 +217,7 @@ class ChunkBuilder {
   // with a push a number they were 7 % of a tile's build, and most of its garbage).
   /** vertices written */
   count = 0;
-  private room = 4096;
+  private room = 512;
   positions = new Float32Array(this.room * 3);
   normals = new Int8Array(this.room * 3);
   colors = new Uint8Array(this.room * 3);
@@ -564,8 +566,6 @@ function historicRings(vt: VectorTile, extent: number): { x: number; y: number }
 /** a ruin's limestone, and its top a shade darker */
 const RUIN_STONE: Pt3 = [205, 178, 132];
 const RUIN_TOP: Pt3 = [184, 157, 113];
-/** a ruin with no height in OSM (mastabas, temple walls) stands at most this high */
-const RUIN_HEIGHT = 6;
 
 /** Inside one of the polygons (outer ring in, holes out). */
 function insideAny(x: number, y: number, polygons: { x: number; y: number }[][][]) {
@@ -811,8 +811,10 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         if (outer.length < 3) continue;
         let ox = 0, oy = 0;
         for (const p of outer) { ox += p[0]; oy += p[1]; }
-        const ruin = ruinAt(ox / outer.length, oy / outer.length);
-        const height = ruin && !(Number.isFinite(reported) && reported > 0) ? Math.min(featureHeight, Math.max(base + 3, RUIN_HEIGHT)) : featureHeight;
+        // a landmark's stonework (Fort Wood): bare walls as a ruin's
+        const landmarkStone = stoneOfLandmark(...lngLatOf(tile, extent, ox / outer.length, oy / outer.length));
+        const ruin = landmarkStone !== null || ruinAt(ox / outer.length, oy / outer.length);
+        const height = featureHeight;
         const rings = [outer, ...polygon.slice(1).map((ring) => prepareRing(ring, extent)).filter((ring) => ring.length >= 3)];
         // Colour/style seed: full footprint inside the tile; on a tile seam only the
         // primary cut edge (busiest of N/E/S/W). A thin sliver has most vertices
@@ -896,7 +898,8 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
         // a barely visible per-building shade: the facade shader seeds each building's
         // window rhythm and trim from its wall colour, and 8 palette colours alone would
         // give whole streets the same facade
-        if (ruin) { wall = RUIN_STONE; roof = RUIN_TOP; }
+        if (landmarkStone) { wall = landmarkStone; roof = landmarkStone.map((c) => Math.round(c * 0.88)) as Pt3; }
+        else if (ruin) { wall = RUIN_STONE; roof = RUIN_TOP; }
         wall = jitterRgb(wall, seed);
         const trim: Trim = { mode: 'lip', depth: 0, height: ROOF_LIP, rgb: roof, top: 0 };
         const shrunk: Pt[][] = [];
@@ -1480,7 +1483,18 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       offsets: new Float32Array(b.windowOffsets),
       axes: new Float32Array(b.windowAxes),
     };
+    // Buildings crossing a cell boundary extend outside its nominal square.
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, g0 = Infinity;
+    let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, g1 = -Infinity;
+    for (let j = 0; j < b.count; j++) {
+      const x = b.positions[j * 3], y = b.positions[j * 3 + 1], z = b.positions[j * 3 + 2], g = b.ground[j];
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+      y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+      g0 = Math.min(g0, g); g1 = Math.max(g1, g);
+    }
     const chunk: ChunkData = {
+      bounds: [x0, y0, z0, x1, y1, z1, g0, g1],
       cx: (gx + 0.5) * chunkSpan,
       cz: (gz + 0.5) * chunkSpan,
       radius: chunkSpan / 2,
@@ -1497,7 +1511,8 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       win: b.win.slice(0, b.count * 4),
       winSize: b.winSize.slice(0, b.count * 4),
       windowStart: b.windowStart.slice(0, b.count),
-      index: new Uint32Array(b.index),
+      // 65535 is reserved for primitive restart in WebGL2.
+      index: b.count <= 65535 ? new Uint16Array(b.index) : new Uint32Array(b.index),
       windows,
     };
     stats.triangles += chunk.index.length / 3;

@@ -2,6 +2,33 @@ import { mercatorX, mercatorY, tileCorner, tileSpan, tileAt, type LngLat, type T
 
 export type PlannedTile = { tile: TileId; key: string; distance: number };
 export const STARTUP_TILE_RADIUS = 1000;
+/** Ground haze with no flight and no quality bonus (ThreeMap fog, flightView 0). */
+export const GROUND_HAZE_M = 1600;
+/** How much further the haze stands once a plane is up (ThreeMap FLIGHT_HAZE_M). */
+export const FLIGHT_HEADSTART_M = 1250;
+const METERS_PER_DEGREE = 111319.49;
+
+/**
+ * What has to be resident before the city is shown.
+ * `full` is a 360° look from the chase camera: real tiles, furniture and all.
+ * `lite` is a short flight in any direction plus room to pan the map one screen
+ * and zoom it out a step. Those tiles are ground and houses only.
+ * Zoom 12 (the wheel's far stop) is the whole city and is not preloaded.
+ */
+export function bootReach(extraReach: number, width: number, height: number) {
+  const extra = Number.isFinite(extraReach) ? extraReach : 0;
+  const full = Math.max(STARTUP_TILE_RADIUS, GROUND_HAZE_M + extra);
+  const flight = Math.max(full, GROUND_HAZE_M + extra + FLIGHT_HEADSTART_M);
+  const h = Math.max(1, height);
+  const w = Math.max(1, width);
+  const metresPerPixel = 1400 / h;
+  const halfH = (h / 2) * metresPerPixel;
+  const halfW = (w / 2) * metresPerPixel;
+  // one screen of pan, then a 1.6× zoom-out, measured to the corner of that view
+  const zoomOut = 1.6;
+  const corner = Math.hypot(halfW * zoomOut + halfW * 2, halfH * zoomOut + halfH * 2);
+  return { full, lite: Math.max(flight, corner) };
+}
 /** the most tiles a covered rectangle may reach each way from its focus (z14: ~30 km) */
 export const COVER_REACH = 16;
 

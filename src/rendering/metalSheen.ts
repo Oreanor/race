@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { JUDGMENT_DAY } from '../world3d/map/judgmentDay.ts';
 
 /** What keeps a part of a lacquered body matte (see metalSheen's `matte`). */
 export type SheenMatte = {
@@ -151,6 +152,22 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
           vec3 sheenTint = mix(diffuseColor.rgb, vec3(1.0), sheenFresnel * 0.85);
           vec3 sheenPaint = (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * uSheenMirror;
           outgoingLight = (outgoingLight - sheenPaint) * (1.0 - 0.45 * uSheen) + sheenAround * sheenTint * uSheen;
+          #if NUM_POINT_LIGHTS > 0
+          {
+            // fires near by (the point lights): seen in the polish as soft hot blots that slide over
+            // the body as it turns, a sharper core inside a wide glow (no cube map: a lobe per light)
+            vec3 sheenFire = vec3(0.0);
+            for (int i = 0; i < NUM_POINT_LIGHTS; i++) {
+              vec3 toFire = pointLights[i].position + vViewPosition;
+              float fireD = length(toFire);
+              vec3 fireDir = normalize(inverseTransformDirection(toFire, viewMatrix));
+              float facing = max(dot(sheenR, fireDir), 0.0);
+              sheenFire += pointLights[i].color * getDistanceAttenuation(fireD, pointLights[i].distance, pointLights[i].decay)
+                * (0.3 * pow(facing, 5.0) + 1.4 * pow(facing, 40.0));
+            }
+            outgoingLight += sheenFire * sheenTint * uSheen * ${JUDGMENT_DAY.fire.reflection.toFixed(2)};
+          }
+          #endif
           if (uSheenCoat > 0.0) {
             // lacquer: as glass reflects, a few parts in a hundred face on, all of it at a glancing angle
             float sheenCoat = uSheenCoat * (${COAT_FACE.toFixed(3)} + ${(1 - COAT_FACE).toFixed(3)} * pow(1.0 - sheenFacing, 4.0));

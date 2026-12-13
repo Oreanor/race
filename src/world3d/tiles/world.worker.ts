@@ -31,6 +31,9 @@ type Request = Job | { type: 'cancel'; id: number };
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const running = new Map<number, AbortController>();
+// A 3x3 neighbourhood plus recent neighbours. The page retains compressed
+// sources, so every worker need not hold a second copy of the whole route.
+const CACHE_SIZE = 24;
 
 async function loadDem(url: string, signal: AbortSignal): Promise<Float32Array | null> {
   const response = await fetch(url, { signal });
@@ -62,7 +65,7 @@ function cachedDem(url: string) {
   const request = loadDem(url, AbortSignal.timeout(15000)).catch(error => { if (dems.get(url) === request) dems.delete(url); throw error; });
   hit = request;
   dems.set(url, hit);
-  while (dems.size > 64) dems.delete(dems.keys().next().value!);
+  while (dems.size > CACHE_SIZE) dems.delete(dems.keys().next().value!);
   return hit;
 }
 
@@ -80,7 +83,7 @@ function cachedVector(url: string) {
   if (cached) { vectors.delete(url); vectors.set(url, cached); return cached; }
   const request = loadVector(url, AbortSignal.timeout(15000)).catch(error => { vectors.delete(url); throw error; });
   vectors.set(url, request);
-  while (vectors.size > 48) vectors.delete(vectors.keys().next().value!);
+  while (vectors.size > CACHE_SIZE) vectors.delete(vectors.keys().next().value!);
   return request;
 }
 
@@ -101,8 +104,8 @@ scope.onmessage = async (event: MessageEvent<Request>) => {
   for (const [url, bytes] of Object.entries(message.demBytes ?? {})) {
     if (!dems.has(url)) dems.set(url, bytes ? decodeDem(new Blob([bytes])).catch(() => null) : Promise.resolve(null));
   }
-  while (vectors.size > 48) vectors.delete(vectors.keys().next().value!);
-  while (dems.size > 64) dems.delete(dems.keys().next().value!);
+  while (vectors.size > CACHE_SIZE) vectors.delete(vectors.keys().next().value!);
+  while (dems.size > CACHE_SIZE) dems.delete(dems.keys().next().value!);
   try {
     const [buffer, center, neighbourDems] = await Promise.all([
       cachedVector(message.vectorUrl),
@@ -135,17 +138,19 @@ scope.onmessage = async (event: MessageEvent<Request>) => {
         const tile = { z: message.tile.z, x: message.tile.x + dx, y: message.tile.y + dy };
         const url = message.vectorTemplate!.replace('{z}', String(tile.z)).replace('{x}', String(tile.x)).replace('{y}', String(tile.y));
         const demIndex = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]].findIndex(([x, y]) => x === dx && y === dy);
-        try { return { dx, dy, buffer: (await cachedVector(url)).slice(0), dem: neighbourDems[demIndex] }; } catch { return null; }
+        try { return { dx, dy, buffer: await cachedVector(url), dem: neighbourDems[demIndex] }; } catch { return null; }
       })))).filter((n): n is { dx: number; dy: number; buffer: ArrayBuffer; dem: Float32Array | null } => !!n)
       : [];
     const fetchMs = performance.now() - started;
     if (controller.signal.aborted) return;
     const data = buildWorldTile(buffer.slice(0), message.tile, { ...message.options, dem, buildingAssemblies, neighbours });
 
-    scope.postMessage(
-      { id: message.id, ok: true, data, fetchMs, buildMs: performance.now() - started - fetchMs },
-      worldTransferables(data),
-    );
+    const transfer = worldTransferables(data);
+    data.bufferBytes = transfer.reduce((sum, buffer) => sum + buffer.byteLength, 0);
+    // At most nine new inputs per cache arrive with the next job. Advertise
+    // only the newer entries that survive that insertion.
+    const cached = [...Array.from(vectors.keys()).slice(-15), ...Array.from(dems.keys()).slice(-15)];
+    scope.postMessage({ id: message.id, ok: true, data, cached, fetchMs, buildMs: performance.now() - started - fetchMs }, transfer);
   } catch (error) {
     const aborted = controller.signal.aborted;
     scope.postMessage({ id: message.id, ok: false, aborted, error: aborted ? 'aborted' : String(error) });

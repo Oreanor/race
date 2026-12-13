@@ -14,7 +14,7 @@ import { BATTLE_PAINT } from './events/Battle.ts';
 import { LIZARD_ID } from './Spider.ts';
 import { Wanted } from './events/Wanted.ts';
 import type { HudParticipant } from './offers.ts';
-import { AMBULANCE_ID, FIRE_TRUCK_ID, isEmergencyResponse, MISSION_COLORS, POLICE_IDS, PURSUIT_ESCAPE_M, TRAFFIC_MARKER_COLORS, WRECK_COSTS } from './tuning.ts';
+import { AMBULANCE_ID, FIRE_TRUCK_ID, isEmergencyResponse, isPatrolCar, MISSION_COLORS, POLICE_IDS, PURSUIT_ESCAPE_M, TRAFFIC_MARKER_COLORS, WRECK_COSTS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 
 function driverLabel({ id, driver, car }: { id: string; driver: string; car: Car }) {
@@ -23,7 +23,7 @@ function driverLabel({ id, driver, car }: { id: string; driver: string; car: Car
 }
 
 /** What this part reads and drives in the game. */
-export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'fighterAirborne' | 'fighterInvulnerable' | 'resetFighterNow' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'shieldAbsorbs' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
+export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'fighterAirborne' | 'fighterInvulnerable' | 'resetFighterNow' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'policeHoldFire' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'shieldAbsorbs' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
 
 /**
  * Cars against cars: who is a target, bumps and rams between them, the hunters' guns, damage
@@ -307,8 +307,9 @@ export class Combat {
    */
   provoke(id: string) {
     const bot = this.findBot(id);
-    // (one that ran from us for good stays away)
+    // (one that ran from us for good stays away; a patrol clipped in a city fight is not a chase)
     if (!bot || bot.mood === 'hunt' || this.game.sharedTraffic.ranOff(id)) return;
+    if (this.game.policeHoldFire?.() && (isPatrolCar(bot.car.id) || bot.id.startsWith('police'))) return;
     bot.mood = 'hunt';
     bot.huntId = 'player';
     bot.huntRange = metersBetween(bot.position, this.game.vehicle.position);
@@ -394,7 +395,7 @@ export class Combat {
       const baseChance = arms ? Math.max(0.22, 0.82 - d / 250) : Math.max(0.12, Math.min(0.85, 0.8 - d / 90));
       const chance = baseChance / (1 + Math.abs(this.game.vehicle.speed) / 30) * (police ? 1.4 : 1);
       const hit = Math.random() < chance;
-      const secondHit = arms && arms.weapon !== 'mg' ? Math.random() < chance : undefined;
+      const secondHit = arms ? Math.random() < chance : undefined;
       if (this.game.combatLayer.enemyShot(bot.id, hit, secondHit) && (hit || secondHit)) {
         const damage = arms ? arms.damage * (Number(hit) + Number(secondHit ?? false)) : wanted ? 11 : police ? 15 : 6;
         if (arms?.weapon === 'flame' || arms?.weapon === 'laser') this.damagePlayer(damage);
