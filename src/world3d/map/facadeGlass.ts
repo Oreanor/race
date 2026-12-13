@@ -269,13 +269,26 @@ function paneIn(column: number, row: number) {
   return true;
 }
 
-/** Futuristic walls have no cells: glass by metres along the wall and the height within the storey (0..1). */
+/** The untextured bay width (m): a curtain room, a ribbon between mullions, or a slot between fins. */
+function futurePitch() {
+  const { future, hb2 } = wall;
+  if (future < 0.4) return 1.6 + Math.floor(hb2 * 2) * 0.55;
+  if (future < 0.7) return 1.4;
+  return 0.95 + hb2 * 0.5;
+}
+
+/**
+ * Futuristic walls have no cells: glass by metres along the wall and the height within the storey
+ * (0..1). A bay the wall's end would slice is not glass — the shader leaves that stretch solid.
+ */
 function futureGlass(u: number, y: number) {
-  const along = u * wall.cellW, { future, hb2 } = wall;
-  // a curtain wall of rooms, storey ribbons between mullions, or slots between fins
-  if (future < 0.4) return y > 0.04 && y < 0.96 && Math.abs(fract(along / (1.6 + Math.floor(hb2 * 2) * 0.55)) - 0.5) < 0.46;
-  if (future < 0.7) return y > 0.32 + hb2 * 0.14 && Math.abs(fract(along / 1.4) - 0.5) < 0.46;
-  return y > 0.36 && y < 0.84 && Math.abs(fract(along / (0.95 + hb2 * 0.5)) - 0.5) < 0.32;
+  const along = u * wall.cellW, pitch = futurePitch();
+  const bay = Math.floor(along / pitch) * pitch;
+  if (bay < -0.02 || bay + pitch > wall.cols * wall.cellW + 0.02) return false;
+  const { future, hb2 } = wall;
+  if (future < 0.4) return y > 0.04 && y < 0.96 && Math.abs(fract(along / pitch) - 0.5) < 0.46;
+  if (future < 0.7) return y > 0.32 + hb2 * 0.14 && Math.abs(fract(along / pitch) - 0.5) < 0.46;
+  return y > 0.36 && y < 0.84 && Math.abs(fract(along / pitch) - 0.5) < 0.32;
 }
 
 /**
@@ -422,12 +435,13 @@ export function eachFacadeWindow(chunk: WindowChunk, cx: number, cz: number, tol
         }
       } else { pitch = 0.95 + hb2 * 0.5; share = 0.32; middle = 0.6; half = 0.24; }
       const reach = pitch * share / cellW, from = Math.max(Math.min(uA, uB), 0), to = Math.min(Math.max(uA, uB), cols);
-      for (let i = Math.max(0, Math.floor(lo * cellW / pitch) - 1); ; i++) {
-        const u = (i + 0.5) * pitch / cellW;
-        if (u > hi || u >= cols) break;
-        if (u < lo) continue;
-        // a panel the quad's end cuts: the part of it on the quad
-        const left = Math.max(u - reach, from), right = Math.min(u + reach, to);
+      const slack = 0.02 / cellW;
+      for (let i = Math.max(0, Math.floor(from * cellW / pitch) - 1); ; i++) {
+        const bay0 = i * pitch / cellW, bay1 = bay0 + pitch / cellW;
+        // a bay the wall's end would slice is left out, the same as the shader's wholeBay
+        if (bay0 > to + slack) break;
+        if (bay0 < from - slack || bay1 > to + slack) continue;
+        const u = (bay0 + bay1) * 0.5, left = u - reach, right = u + reach;
         // the columns it lies over, and the row from which the ground is under all of them
         const column = Math.floor(u), c0 = Math.floor(left), c1 = Math.max(c0, Math.ceil(right) - 1);
         const clear = Math.max(firstRow(c0), firstRow(c1));

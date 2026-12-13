@@ -296,6 +296,12 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         // mid-rise: any style, district still reads as the majority
         return result;
       }
+      // 1 where a repeating bay `pitch` metres wide lies entirely inside the window grid
+      // (0 .. wallLen). A wall with no grid, and a bay the wall's end would slice, stays 0.
+      float wholeBay(float along, float pitch, float wallLen) {
+        float a = floor(along / max(pitch, 1e-4)) * pitch;
+        return step(pitch, wallLen + 0.02) * step(-0.02, a) * step(a + pitch, wallLen + 0.02);
+      }
       // 1 inside the centred rectangle of half-size h, antialiased by aa (kept above zero: equal
       // edges leave smoothstep undefined, and falling ones are not defined in GLSL ES either)
       float box(vec2 p, vec2 h, vec2 aa) {
@@ -1050,23 +1056,28 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
           vec3 cool = glowTone(hb2);
           vec3 pane = slot(4, hb2) * 0.88;
           vec3 steel = toLinear(vec3(0.9, 0.92, 0.94));
+          // the window grid's run (m). A narrow wall has none, so no glass is drawn on it.
+          float wallLen = vWin.x * vWin.z;
           if (roofFace) {
             albedo = hb2 < 0.62
               ? toLinear(vec3(0.92, 0.94, 0.93)) * (0.98 + 0.05 * hb3)
               : pickRoof(hb) * (1.0 + (hb2 - 0.5) * 2.0 * skinRoofRange);
             // concrete panels on the flat roofs, metal panels on the sloped ones
             if (far < 0.98) albedo *= mix(materialShade(normalize(vNormal).y > 0.97 ? 6.0 : 8.0, vWorld.xz), 1.0, far);
-          } else if (!windowAboveTerrain) {
+          } else if (!windowAboveTerrain || vWin.x < 0.5) {
             albedo = steel * materialShade(8.0, vec2(wallM.x, -wallM.y));
           } else if (far > 0.55) {
-            // mid/far towers: two-tone stripe only (no lattice/fins/diagrid)
-            float band = step(0.38, fy);
-            albedo = mix(steel, pane, band * 0.85 + 0.15);
-            mirror = 0.18 * (1.0 - fogAmt);
+            // mid/far towers: two-tone stripe only (no lattice/fins/diagrid), and only over the
+            // window grid — the corner piers stay steel
+            float inRun = step(0.0, vFacade.x) * step(vFacade.x, vWin.x);
+            float band = step(0.38, fy) * inRun;
+            albedo = mix(steel, pane, (band * 0.85 + 0.15) * inRun);
+            mirror = 0.18 * (1.0 - fogAmt) * inRun;
             futureLit = cool * step(0.72, hb3) * band * 0.35;
           } else if (kind < 0.4) {
-            // mirror / glass curtain — lower mirror than before
+            // mirror / glass curtain — a bay the wall's end would slice is left out, steel instead
             float room = 1.6 + floor(hb2 * 2.0) * 0.55;
+            float bay = wholeBay(wallM.x, room, wallLen);
             float lines = max(step(0.46, abs(fract(wallM.x / room) - 0.5)), step(0.46, abs(fy - 0.5)));
             bool gold = kind > 0.26;
             if (gold) {
@@ -1075,26 +1086,36 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
               env_tint = vec3(1.08, 1.02, 0.94);
             }
             if (uTexOn > 0.5) {
-              // the curtain wall picture, one floor high, repeating along the wall
-              vec3 pic = openingAt(OP_FUT_CURTAIN, vec2(fract(wallM.x / (floorH * openingAspect(OP_FUT_CURTAIN))), 1.0 - fy));
-              lines = 1.0 - pic.g;
-              steel *= toLinear(vec3(pic.r)).x / 0.45;
+              // the curtain wall picture, one floor high: its five panes, each whole or not at all
+              float panePitch = floorH * openingAspect(OP_FUT_CURTAIN) / 5.0;
+              bay = wholeBay(wallM.x, panePitch, wallLen);
+              if (bay > 0.5) {
+                vec3 pic = openingAt(OP_FUT_CURTAIN, vec2(fract(wallM.x / (floorH * openingAspect(OP_FUT_CURTAIN))), 1.0 - fy));
+                lines = 1.0 - pic.g;
+                steel *= toLinear(vec3(pic.r)).x / 0.45;
+              }
             }
+            lines = mix(1.0, lines, bay);
             albedo = mix(pane, steel, lines);
             mirror = 0.42 * (1.0 - lines);
             futureLit = cool * step(0.8, hb) * (1.0 - lines) * 0.5;
           } else if (kind < 0.7) {
             // steel + glass floor ribbons (covers old stripe / diagrid looks)
             float split = 0.32 + hb2 * 0.14;
-            float band = step(split, fy);
+            float bay = wholeBay(wallM.x, 1.4, wallLen);
+            float band = step(split, fy) * bay;
             float mull = step(0.46, abs(fract(wallM.x / 1.4) - 0.5)) * band;
             if (uTexOn > 0.5) {
-              // the ribbon window picture over the band, repeating along the wall
+              // the ribbon picture over the band: a pane the wall's end would slice stays steel
               vec4 pb = openingPane(OP_RIBBON);
               float tall = (1.0 - split) * floorH / (pb.w - pb.y);
-              vec3 pic = openingAt(OP_RIBBON, vec2(fract(wallM.x / (tall * openingAspect(OP_RIBBON))), pb.y + (1.0 - fy) / (1.0 - split) * (pb.w - pb.y)));
-              mull = band * (1.0 - pic.g);
-              steel *= mix(1.0, toLinear(vec3(pic.r)).x / 0.45, band);
+              bay = wholeBay(wallM.x, tall * openingAspect(OP_RIBBON) / 6.0, wallLen);
+              band = step(split, fy) * bay;
+              if (bay > 0.5) {
+                vec3 pic = openingAt(OP_RIBBON, vec2(fract(wallM.x / (tall * openingAspect(OP_RIBBON))), pb.y + (1.0 - fy) / (1.0 - split) * (pb.w - pb.y)));
+                mull = band * (1.0 - pic.g);
+                steel *= mix(1.0, toLinear(vec3(pic.r)).x / 0.45, band);
+              } else mull = 0.0;
             }
             albedo = mix(mix(steel, pane, band), steel * 0.92, mull);
             // metal panels on the steel
@@ -1102,12 +1123,13 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
             mirror = band * (1.0 - mull) * 0.32;
             futureLit = cool * step(0.78, hb3) * band * 0.45;
           } else {
-            // white fins / modules
-            float fin = step(0.32, abs(fract(wallM.x / (0.95 + hb2 * 0.5)) - 0.5));
-            float win = step(0.36, fy) * step(fy, 0.84) * (1.0 - fin);
-            if (uTexOn > 0.5) {
+            // white fins / modules: a slot the wall's end would slice stays a fin
+            float pitch = 0.95 + hb2 * 0.5;
+            float bay = wholeBay(wallM.x, pitch, wallLen);
+            float fin = step(0.32, abs(fract(wallM.x / pitch) - 0.5));
+            float win = step(0.36, fy) * step(fy, 0.84) * (1.0 - fin) * bay;
+            if (uTexOn > 0.5 && bay > 0.5) {
               // the slots between the fins glazed with the curtain wall picture (its mullions and transoms)
-              float pitch = 0.95 + hb2 * 0.5;
               vec4 pb = openingPane(OP_FUT_CURTAIN);
               vec3 pic = openingAt(OP_FUT_CURTAIN, vec2(pb.x + (fract(wallM.x / pitch) - 0.18) / 0.64 * (pb.z - pb.x), pb.y + (0.84 - fy) / 0.48 * (pb.w - pb.y)));
               win *= pic.g;

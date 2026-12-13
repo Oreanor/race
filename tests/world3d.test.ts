@@ -131,7 +131,7 @@ test('facade windows lie on the glass facadeGlassAt finds, under every skin', ()
         const label = `${skin} ${ground} x${exaggeration} rgb ${rgb} at ${w.x}, ${w.y}`;
         assert.deepEqual([w.z, w.nx, w.nz], [0, 0, 1], label);
         assert.ok(w.hw > 0.1 && w.hh > 0.1 && w.y + w.hh < top, label);
-        // all of it on the wall: a glass tower's panel that the wall's end cuts comes cut
+        // all of it on the wall: a bay the end would slice is left out, so nothing arrives cut
         assert.ok(w.x - w.hw > -1e-9 && w.x + w.hw < wall.cols * wall.cellW + 1e-9, label);
         // the middle, and the glass most of the way to its edges
         for (const [sx, sy] of [[0, 0], [0.8, 0.8], [-0.8, 0.8], [0.8, -0.8], [-0.8, -0.8]]) {
@@ -307,7 +307,10 @@ test('with the opening pictures on, loggias are glazed and a glass tower shows i
     }
     curtains++;
     assert.ok(near(plain[0].hh, 0.46 * wall.cellH) && near(cellOf(wall, 1, low[0]).lift, 0.5 - (0.213 + 0.987) / 2), `rgb ${rgb}`);
-    for (let i = 1; i < low.length; i++) assert.ok(near(low[i].x, (i + 0.5) * curtain.pitch) || i === low.length - 1, `rgb ${rgb}: pane ${i} at ${low[i].x}`);
+    for (let i = 0; i < low.length; i++) {
+      assert.ok(near(low[i].x, (i + 0.5) * curtain.pitch), `rgb ${rgb}: pane ${i} at ${low[i].x}`);
+      assert.ok(near(low[i].hw, curtain.pitch * 0.46), `rgb ${rgb}: pane ${i} cut to ${low[i].hw}`);
+    }
   }
   assert.ok(curtains > 0 && count > 500, `${curtains} curtain walls, ${count} panes`);
 });
