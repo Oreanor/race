@@ -296,7 +296,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         // mid-rise: any style, district still reads as the majority
         return result;
       }
-      // 1 where a repeating bay `pitch` metres wide lies entirely inside the window grid
+      // 1 where a repeating bay (pitch metres wide) lies entirely inside the window grid
       // (0 .. wallLen). A wall with no grid, and a bay the wall's end would slice, stays 0.
       float wholeBay(float along, float pitch, float wallLen) {
         float a = floor(along / max(pitch, 1e-4)) * pitch;
