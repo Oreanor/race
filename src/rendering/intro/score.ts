@@ -1,10 +1,25 @@
 import { CLIPS } from '../../audio/clips.ts';
 import { asset } from '../../config/basePath.ts';
-import { atPose, BLACK_AT, BURST, DRAGON_FIRE, DRAGON_ROAR, END, exchange, HIT_DELAY, response, REX_BREATH, REX_FALL, SCORE_AT,
+import { atPose, BLACK_AT, BURST, DRAGON_FIRE, DRAGON_ROAR, END, exchange, FIRST_BREATH, HIT_DELAY, response, REX_BREATH, REX_FALL, SCORE_AT,
   SCORE_RELEASE, SIGNAL_LOSS_POSE, SIGNAL_SECONDS, SPIDER_SHOTS, TANK_BLASTS } from './timeline.ts';
 
 type Sample = keyof typeof CLIPS | 'theme' | 'shield-arc' | 'static';
 type Cue = readonly [pose: number, sample: Sample, level: number, rate?: number, pan?: number, length?: number];
+
+// Make space for the inhale, then let the strings hit with the first jet.
+// Times are on the playback clock, even during the speed ramp.
+const dip = [
+  [FIRST_BREATH - .64, 1], [FIRST_BREATH - .19, .34],
+  [FIRST_BREATH - .035, .34], [FIRST_BREATH + .115, 1],
+] as const;
+
+// Reconstruct the current level if playback resumes inside the dip.
+function musicLevelAt(time: number) {
+  const i = dip.findIndex(([at]) => at > time);
+  if (i <= 0) return 1;
+  const [before, from] = dip[i - 1], [at, to] = dip[i];
+  return from + (to - from) * (time - before) / (at - before);
+}
 
 const cues: Cue[] = [
   [.25, 'engine-cruise', .13, .86, -.34, .87],
@@ -206,7 +221,11 @@ export function introSound(volume: number, signal: AbortSignal, offline?: Offlin
       level.gain.setValueAtTime(0, start);
       const curve = (x: number) => x * x * (3 - 2 * x);
       const remaining = Math.min(1, duration / fade);
-      level.gain.linearRampToValueAtTime(gain * (theme ? curve(remaining) : remaining), start + up);
+      const attackEnd = Math.max(time, at) + up;
+      level.gain.linearRampToValueAtTime(gain * (theme ? curve(remaining) * musicLevelAt(attackEnd) : remaining), start + up);
+      if (theme) for (const [mark, amount] of dip) {
+        if (mark > attackEnd && mark < end - fade) level.gain.linearRampToValueAtTime(gain * amount, now + mark - time);
+      }
       if (duration > fade + up) level.gain.setValueAtTime(gain, finish - fade);
       if (theme) {
         // The source ends at full level. Release the dry track over its last

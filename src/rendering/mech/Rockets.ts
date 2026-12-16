@@ -215,7 +215,7 @@ const PLUME_FRAGMENT = /* glsl */ `
 `;
 
 /** a lathe shell along -z from the nozzle: radius r(x) at x = 0…1 of its length */
-function plumeShell(length: number, radius: (x: number) => number, core: boolean, seed: number) {
+function plumeShell(length: number, radius: (x: number) => number, core: boolean, seed: number, clock: { value: number }) {
   const steps = 28;
   const profile = Array.from({ length: steps + 1 }, (_, i) => {
     const x = i / steps;
@@ -228,7 +228,7 @@ function plumeShell(length: number, radius: (x: number) => number, core: boolean
   geometry.setAttribute('aAlong', new THREE.BufferAttribute(along, 1));
   const material = new THREE.ShaderMaterial({
     vertexShader: PLUME_VERTEX, fragmentShader: PLUME_FRAGMENT,
-    uniforms: { uTime: plumeTime, uCore: { value: core ? 1 : 0 }, uSeed: { value: seed } },
+    uniforms: { uTime: clock, uCore: { value: core ? 1 : 0 }, uSeed: { value: seed } },
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geometry, material);
@@ -241,12 +241,11 @@ function plumeShell(length: number, radius: (x: number) => number, core: boolean
  * yellow to orange flame that swells just past the nozzle and draws out to a point, shock
  * diamonds near the nozzle, and a glow on the nozzle itself.
  */
-function motorFlame({ length, nozzle, tail }: FlameSize) {
+function motorFlame({ length, nozzle, tail }: FlameSize, clock = plumeTime, seed = Math.random()) {
   const k = nozzle / 0.13;
-  const seed = Math.random();
   const group = new THREE.Group();
-  const sheath = plumeShell(length, x => k * (0.13 + 0.12 * Math.sin(Math.min(1, x / 0.22) * Math.PI / 2) * (1 - x) ** 0.6 - 0.13 * x ** 1.4), false, seed);
-  const core = plumeShell(length * 0.3, x => k * 0.06 * (1 - x) ** 0.8, true, seed);
+  const sheath = plumeShell(length, x => k * (0.13 + 0.12 * Math.sin(Math.min(1, x / 0.22) * Math.PI / 2) * (1 - x) ** 0.6 - 0.13 * x ** 1.4), false, seed, clock);
+  const core = plumeShell(length * 0.3, x => k * 0.06 * (1 - x) ** 0.8, true, seed, clock);
   const glow = new THREE.Mesh(new THREE.SphereGeometry(0.15 * k, 12, 8), new THREE.MeshBasicMaterial({
     color: new THREE.Color(2.4, 1.15, 0.35), transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false,
   }));
@@ -256,6 +255,10 @@ function motorFlame({ length, nozzle, tail }: FlameSize) {
   group.position.z = tail;
   group.scale.set(1, 1, 0.12);
   return group;
+}
+
+export function rocketFlame(aircraft: boolean, clock: { value: number }, seed: number) {
+  return motorFlame(aircraft ? JET_FLAME : MECH_FLAME, clock, seed);
 }
 
 function aircraftRocket() {

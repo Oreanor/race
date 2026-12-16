@@ -1,7 +1,7 @@
 import { asset } from '../../config/basePath.ts';
 import { storyAt } from './timeline.ts';
 
-export const INTRO_VIDEO = asset('/intro/omni-rider-v14.mp4');
+export const INTRO_VIDEO = asset('/intro/omni-rider-v15.mp4');
 export type StoryCue = ReturnType<typeof storyAt>;
 
 type Hooks = {

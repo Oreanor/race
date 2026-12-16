@@ -55,13 +55,13 @@ export function invasion(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
   const jet = cinematicFlame(.618, true);
   jet.name = 'rex-breath';
   root.add(jet);
-  function breathe(t: number, night: boolean) {
+  function breathe(t: number, time: number, night: boolean) {
     const { start, hit, end } = REX_BREATH[night ? 1 : 0];
     jet.visible = false;
-    if (t <= start - .4 || t >= end + .31) return;
+    if (time <= atPose(start) - .42 || time >= atPose(end) + .43) return;
     const { head, jaw, setJaw } = crew.dino.model.dino!;
-    const opening = ease(t, start - .37, start) * (1 - ease(t, end - .41, end));
-    const turn = ease(t, start - .4, start) * (1 - ease(t, end, end + .31));
+    const opening = ease(time, atPose(start) - .35, atPose(start)) * (1 - ease(t, end - .41, end));
+    const turn = ease(time, atPose(start) - .42, atPose(start)) * (1 - ease(time, atPose(end), atPose(end) + .43));
     const sweep = ease(t, hit, end);
     const target = night ? v(20 - 13 * sweep, 1.5, -12 + 15 * sweep) : v(-17 - 7 * sweep, 1.4, -34);
     const neutral = head.quaternion.clone();
@@ -145,8 +145,19 @@ export function invasion(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
       const centre = invasion ? v(24 - 3.2 * (t - 7), 0, -117 + (t - 7) * 7.6)
         : lost ? v(-18 + 3.6 * (t - 24), 0, -83 + (t - 24) * 6.1) : v(12 - (t - 18), 0, -131 + (t - 18) * 5.3);
       crew.dino.pose(dt, centre, invasion ? -.4 : lost ? .48 : -.24, .69, 7.5, v(0, 3, 10));
-      breathe(t, lost);
-      if (lost && elapsed < .17) crew.dino.rig.startDinoRoar();
+      if (lost) {
+        // One broad toss on the soundtrack clock. The rig clock runs at
+        // double speed here and would whip the head back and forth twice.
+        const roar = ease(elapsed, 0, .35) * (1 - ease(elapsed, .74, 1.12));
+        const { neck, head, jaw, setJaw } = crew.dino.model.dino!;
+        const sweep = .35 * Math.sin((elapsed - .49) * 5.2) * roar;
+        neck.rotation.x -= .22 * roar;
+        neck.rotation.y += sweep * .45;
+        head.rotation.x -= .61 * roar;
+        head.rotation.y += sweep * .55;
+        setJaw(Math.max(jaw.rotation.x, .83 * roar));
+      }
+      breathe(t, time, lost);
       if (!invasion) crew.spiders[0].pose(dt, v(-21, 0, -70 + (t - 20) * 5), -.38, 1.36);
       crew.spiders[1].pose(dt, v(-32, 0, -107 + (t - 7) * 3.8), .39, 1.6);
       crew.spiders[2].pose(dt, v(41, 0, -139 + (t - 7) * 5.1), -.29, 1.3);

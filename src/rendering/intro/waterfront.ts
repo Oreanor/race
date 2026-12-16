@@ -2,11 +2,65 @@ import * as THREE from 'three';
 import { fireNoise } from '../effects/fireFx.ts';
 import { farBankFires } from './effects.ts';
 import { groupAt, lampGlows, Scenery, type Point } from './geometry.ts';
+import { DRAGON_FIRE, SNAP, SNAP_POSE, type Frame } from './timeline.ts';
 
 const gold = new THREE.Color(4.6, 2.26, .45);
 const white = new THREE.Color(1.74, 3.2, 4.8);
 const red = new THREE.Color(4.5, .012, .008);
 export const QUAY_EDGE = -166;
+export const DRAGON_Z = -80;
+
+/** Travel in scene time so that the ripples stop with the jets. */
+export function pressureRadius(pose: number) {
+  return Math.max(0, Math.min(pose, SNAP_POSE) - DRAGON_FIRE[1]) * 1160;
+}
+
+// The pressure front outruns the water it throws up. Only the river side
+// of the ring breaks into spray, clear of the bridge and the solid quay.
+function spray(root: THREE.Group, radius: THREE.IUniform<number>) {
+  const crest = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 176, 12), new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, transparent: true, depthWrite: false,
+    uniforms: { radius, waves: { value: fireNoise() } },
+    vertexShader: `
+      uniform float radius;
+      varying vec2 uvSpray;
+      varying float lift;
+      void main(){
+        float angle = (uv.x-.5)*2.1;
+        vec2 dir = vec2(sin(angle),-cos(angle));
+        float shore = ${DRAGON_Z - QUAY_EDGE + 2}./(-dir.y);
+        float travel = max(0.,radius-shore);
+        float h = uv.y;
+        lift = smoothstep(0.,90.,travel);
+        float r = shore+travel*(.24+.085*h*h);
+        vec2 xz = dir*r;
+        uvSpray = vec2(angle*14.,h);
+        vec3 p = vec3(xz.x,26.*lift*h,xz.y);
+        gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.);
+      }`,
+    fragmentShader: `
+      varying vec2 uvSpray;
+      varying float lift;
+      uniform highp sampler3D waves;
+      uniform float radius;
+      void main(){
+        float h = uvSpray.y;
+        vec3 p = vec3(uvSpray.x*.074,h*.46-radius*.0018,.23);
+        vec4 n = texture(waves,p);
+        vec4 lace = texture(waves,p*vec3(5.,2.8,1.)+.14*n.gba);
+        float height = .27+.48*n.r+.25*lace.b;
+        float froth = smoothstep(-.05,.14,height-h);
+        float mist = (1.-h)*(.18+.82*froth)*(.34+.66*lace.g);
+        vec3 c = mix(vec3(.026,.11,.24),vec3(.46,.79,1.22),h+.32*lace.r);
+        gl_FragColor=vec4(c,lift*mist);
+      }`,
+  }));
+  crest.name = 'river-spray';
+  crest.position.set(0, -1.12, DRAGON_Z);
+  crest.frustumCulled = false;
+  root.add(crest);
+  return crest;
+}
 
 /** The deck crosses the river diagonally. Each span hangs between two stone piers. */
 function suspensionBridge(parent: THREE.Group) {
@@ -105,8 +159,10 @@ export function waterfront(scene: THREE.Scene) {
   lamps.build(root, new THREE.MeshBasicMaterial(), false);
   lampGlows(root, glow);
   const clock = { value: 0 };
+  const radius = { value: 0 };
+  const crest = spray(root, radius);
   const river = new THREE.Mesh(new THREE.PlaneGeometry(1580, 520 + QUAY_EDGE), new THREE.ShaderMaterial({
-    uniforms: { clock, waves: { value: fireNoise() } },
+    uniforms: { clock, radius, waves: { value: fireNoise() } },
     vertexShader: `varying vec3 world;
       void main(){
         world = (modelMatrix*vec4(position,1.)).xyz;
@@ -114,7 +170,7 @@ export function waterfront(scene: THREE.Scene) {
       }`,
     fragmentShader: `
       varying vec3 world;
-      uniform float clock;
+      uniform float clock, radius;
       uniform highp sampler3D waves;
       void main(){
         vec3 p = vec3(world.xz*vec2(.015,.081),.12*clock);
@@ -122,7 +178,10 @@ export function waterfront(scene: THREE.Scene) {
         vec4 m = texture(waves,p*2.7+.3*n.rgb);
         vec3 ray = normalize(world-cameraPosition);
         float shimmer = n.r*.6 + m.b*.4;
-        float scatter = .075*(shimmer-.5);
+        float d = length(world.xz-vec2(0.,${DRAGON_Z}.))-radius+3.*(n.g-.5);
+        float wake = exp(-.043*abs(d))*(1.-smoothstep(0.,4.,d));
+        float ripple = wake*sin(1.37*d+2.*m.r);
+        float scatter = .075*(shimmer-.5)+.086*ripple;
         float across = ray.x/max(.05,-ray.z) + scatter;
         float front = cameraPosition.x + (cameraPosition.z+257.)*across;
         float pier = front/max(.1,1.-.464*across);
@@ -137,11 +196,21 @@ export function waterfront(scene: THREE.Scene) {
         c += vec3(.022,.28,.67)*m.g*glow;
         c += (vec3(3.2,1.02,.16)*amber+vec3(.31,.9,1.8)*moon)*glow;
         c = mix(c,vec3(4.2,.43,.014)*(.052+glow*1.72),min(.96,fire*1.47));
+        c += vec3(.38,.76,1.2)*max(0.,ripple)*(.4+m.g);
         gl_FragColor=vec4(c,1.);
       }`,
   }));
   river.rotation.x = -Math.PI * .5;
   river.position.set(0, -1.12, (QUAY_EDGE - 520) / 2);
+  river.name = 'river';
   root.add(river);
-  return { root, update(seconds: number) { clock.value = seconds; fires(seconds); } };
+  return {
+    root,
+    update(frame: Frame) {
+      clock.value = Math.min(SNAP, frame.time);
+      fires(clock.value);
+      radius.value = pressureRadius(frame.action);
+      crest.visible = radius.value > DRAGON_Z - QUAY_EDGE;
+    },
+  };
 }

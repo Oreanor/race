@@ -246,6 +246,9 @@ function volumeMaterial(body: string, defines: Record<string, string>, uniforms:
  */
 const BALL_VOLUME = /* glsl */ `
   uniform float uTail;
+  #ifdef DRAGON_BREATH
+  uniform float uTipScale;
+  #endif
   // how fast its flame streams along it, down −z (a ball's flight) or, less than 0, up +z (fire fed into a ball)
   uniform float uStream;
   vec4 ballVolume(vec3 p) {
@@ -258,6 +261,8 @@ const BALL_VOLUME = /* glsl */ `
     // of the volume. The billows only widen once they clear the lips.
     girth *= mix(0.47, 1.0, smoothstep(0.0, 0.26, 1.0 - back / uTail));
     #ifdef DRAGON_BREATH
+    // Lengthening the stream must not stretch its round leading edge past the cast.
+    p.z = min(p.z, 0.) + max(p.z, 0.) * uTipScale;
     // Let the hot knots travel out of the jaw. All displacement is in
     // jet space so the billows stay frozen when the lens moves past.
     float free = smoothstep(.18,.46,1.-back/uTail);
@@ -526,7 +531,10 @@ export function cinematicFlame(seed: number, feed = false) {
   const material = ballMaterial(TAIL, feed ? 24 : 40, -5.5);
   material.defines.MOUTH_JET = 1;
   if (feed) material.defines.REX_BREATH = 1;
-  else material.defines.DRAGON_BREATH = 1;
+  else {
+    material.defines.DRAGON_BREATH = 1;
+    material.uniforms.uTipScale = { value: 1 };
+  }
   material.uniforms.uTime = { value: 0 };
   material.uniforms.uSeed.value = seed;
   const mesh = new THREE.Mesh(flightBox, material);

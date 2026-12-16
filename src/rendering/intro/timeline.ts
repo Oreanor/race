@@ -99,6 +99,22 @@ function mapTime(value: number, from: 'time' | 'pose', to: 'pose' | 'time') {
   if (end < 0) return marks[marks.length - 1][to];
   if (end === 0) return marks[0][to];
   const a = marks[end - 1], b = marks[end];
+  if (b.pose === 59.38) {
+    // Ease into bullet time before the first flame. Integrate a linear
+    // slowdown, with the same inverse for the camera and sound cues.
+    const ramp = .2;
+    const slow = (SNAP_POSE - b.pose) / (SNAP - b.time);
+    const fast = (b.pose - a.pose - slow * ramp / 2) / (b.time - a.time - ramp / 2);
+    const accel = (fast - slow) / ramp;
+    const start = b.time - ramp;
+    const pose = a.pose + fast * (start - a.time);
+    if (from === 'time') {
+      const left = b.time - value;
+      return value < start ? a.pose + fast * (value - a.time) : b.pose - left * (slow + accel * left / 2);
+    }
+    return value < pose ? a.time + (value - a.pose) / fast
+      : b.time - (Math.sqrt(slow * slow + 2 * accel * (b.pose - value)) - slow) / accel;
+  }
   return a[to] + (b[to] - a[to]) * ((value - a[from]) / (b[from] - a[from]));
 }
 
@@ -117,9 +133,9 @@ function dollyPull(time: number) {
   const u = elapsed / duration;
   // Ease into a first step as the neck tips down. Blend its distance
   // into the surge so the lens is already moving when the fire lights.
-  const step = 14 * elapsed ** 2 / (elapsed + .06) / DOLLY_TRAVEL;
+  const step = 12 * elapsed ** 2 / (elapsed + .06) / DOLLY_TRAVEL;
   const travel = u ** 2.8;
-  const remaining = (3.3 * (1 - u)) ** 2.8;
+  const remaining = (3.36 * (1 - u)) ** 2.8;
   return (travel + step * remaining) / (travel + remaining);
 }
 export const SIGNAL_LOSS_POSE = 8.16;

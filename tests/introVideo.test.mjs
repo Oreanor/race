@@ -39,7 +39,7 @@ test('stream overlays follow the decoded time, stay put while stalled and stop o
   const { doc, video, hooks, life, start, tick } = player(t);
   start();
   assert.equal(video.src, INTRO_VIDEO);
-  assert.ok(INTRO_VIDEO.endsWith('/intro/omni-rider-v14.mp4'));
+  assert.ok(INTRO_VIDEO.endsWith('/intro/omni-rider-v15.mp4'));
   video.dispatchEvent(new Event('playing'));
   const current = () => hooks.caption.mock.calls.at(-1).arguments[0]?.key;
   for (const [time, key] of [[2, 'story.epigraph'], [7, 'story.0'], [18, undefined], [64, 'story.present']]) {

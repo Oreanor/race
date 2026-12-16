@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import * as THREE from 'three';
 
-const { CUTS, SCORE_AT, STRINGS, SPIDER_CUT, WRECK_AT, RETURN_AT, END, DOLLY, SNAP, STILL, FADE_AT, BLACK_AT, LOGO_AT,
+const { CUTS, SCORE_AT, STRINGS, SPIDER_CUT, WRECK_AT, RETURN_AT, END, DOLLY, FIRST_BREATH, SNAP, STILL, FADE_AT, BLACK_AT, LOGO_AT,
   REX_BREATH, REX_FALL, BURST, HIT_DELAY, TANK_BLASTS, SIGNAL_LOSS, SIGNAL_SECONDS, DRAGON_FIRE, DRAGON_REACH, DRAGON_ROAR, DOLLY_TRAVEL, SPIDER_SHOTS, atPose, captionAt, frameAt, exchange, response } =
   await import('../src/rendering/intro/timeline.ts');
 
@@ -30,6 +30,47 @@ test('opening traffic is sparse, varies within lanes and keeps clearance across 
   const distances = cars.slice(0, 14).map((car, i) => car.position.z - initial[i]);
   assert.ok(Math.max(...distances) - Math.min(...distances) > 10);
   disposeScene(scene);
+});
+
+test('the park pan and the fading summer light leave the shadow projection fixed', async t => {
+  const { city } = await import('../src/rendering/intro/city.ts');
+  const { disposeScene } = await import('../src/rendering/intro/geometry.ts');
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  const backdrop = city(scene);
+  t.after(() => { backdrop.dispose(); disposeScene(scene); });
+  const key = scene.children.find(o => o.isDirectionalLight && o.castShadow);
+  let matrix;
+  for (let time = atPose(3.65); time < atPose(7.07); time += 1 / 24) {
+    backdrop.light('summer', frameAt(time).t, camera, new THREE.Vector3(time, 0, -10));
+    scene.updateMatrixWorld();
+    key.shadow.updateMatrices(key);
+    matrix ??= key.shadow.matrix.clone();
+    assert.ok(matrix.equals(key.shadow.matrix));
+  }
+});
+
+test('the pressure wave reaches the river after ignition and freezes with the action', async t => {
+  const { waterfront } = await import('../src/rendering/intro/waterfront.ts');
+  const { disposeScene } = await import('../src/rendering/intro/geometry.ts');
+  const scene = new THREE.Scene(), bank = waterfront(scene);
+  t.after(() => disposeScene(scene));
+  const river = bank.root.getObjectByName('river');
+  const spray = bank.root.getObjectByName('river-spray');
+  const radius = river.material.uniforms.radius;
+  assert.equal(spray.material.uniforms.radius, radius);
+  bank.update(frameAt(FIRST_BREATH));
+  assert.equal(radius.value, 0);
+  assert.equal(spray.visible, false);
+  bank.update(frameAt(FIRST_BREATH + .3));
+  assert.ok(radius.value > 0 && !spray.visible);
+  bank.update(frameAt(SNAP));
+  const held = radius.value;
+  assert.ok(held > 200 && spray.visible);
+  bank.update(frameAt(STILL));
+  assert.equal(radius.value, held);
+  bank.update(frameAt(DOLLY));
+  assert.equal(radius.value, 0);
+  assert.equal(spray.visible, false);
 });
 
 test('a fresh rex scar vents briefly from the moving plate and clears on rewind', async () => {
@@ -230,7 +271,11 @@ test('traffic and a single air strike stay in sync, with continuous music throug
   assert.equal(track.rate, 1);
   assert.equal(track.loop, false);
   assert.ok(Math.abs(track.end - SCORE_AT - 58.7735) < .001 && track.end > STILL);
-  const release = track.level.ramps.slice(1);
+  const [full, down, low, up, back] = track.level.ramps;
+  assert.equal(full[0], down[0]);
+  assert.ok(low[0] < full[0] * .5 && up[0] === low[0] && back[0] === full[0]);
+  assert.ok(down[1] < low[1] && low[1] < up[1] && up[1] < FIRST_BREATH && back[1] > FIRST_BREATH);
+  const release = track.level.ramps.slice(5);
   assert.ok(release.length > 8 && track.end - release[0][1] > 2.3);
   assert.ok(release.every(([level], i) => !i || level < release[i - 1][0]));
   assert.equal(release.at(-1)[0], 0);
@@ -248,6 +293,12 @@ test('traffic and a single air strike stay in sync, with continuous music throug
   sound.playFrom(RETURN_AT + 4);
   assert.equal(score().length, 1);
   assert.equal(score()[0].offset, RETURN_AT + 4 - SCORE_AT);
+  sound.stop();
+  starts.length = 0;
+  sound.playFrom(FIRST_BREATH - .1);
+  const resumed = score()[0].level.ramps;
+  assert.equal(resumed[0][0], low[0]);
+  assert.ok(resumed[2][0] === full[0] && resumed[2][1] < .25);
 });
 
 test('the volley freezes at the bite, the dolly keeps moving and holds the last frame', () => {
@@ -420,6 +471,7 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   assert.equal(pulses.length, 2);
   const breaths = new Set();
   const breathingHeads = new Set();
+  const hotHeads = new Set();
   function checkBreath(volume, throat, head, jaw, depth) {
     const root = volume.localToWorld(new THREE.Vector3(0, 0, -volume.material.uniforms.uTail.value));
     const source = throat.getWorldPosition(new THREE.Vector3());
@@ -436,6 +488,13 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   }
   const shields = new Set(), parked = new Map(), run = [];
   const centre = crew.dragon.heads[1].mouth;
+  const lastHead = new Map();
+  function checkTurn(head, limit) {
+    const pose = head.getWorldQuaternion(new THREE.Quaternion());
+    const previous = lastHead.get(head);
+    if (previous) assert.ok(previous.angleTo(pose) < limit, 'continuous turn within the shot');
+    lastHead.set(head, pose);
+  }
   const { QUAY_EDGE } = await import('../src/rendering/intro/waterfront.ts');
   let bite = false;
   for (let time = atPose(8.78); time < END; time += 1 / 12) {
@@ -465,6 +524,10 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
     if (f.shot === 'circle') {
       assert.ok(eye.z < -14);
       assert.ok(gaze.y - eye.y > 20);
+    }
+    if (f.shot === 'lastStand' || f.shot === 'wreck') checkTurn(crew.dino.model.dino.head, .4);
+    if (f.chapter === 5 && f.t > 56 && time < SNAP) {
+      for (const { head } of crew.dragon.heads) checkTurn(head, .5);
     }
     if (f.shot === 'roar') roarAngles.push(projection.getWorldDirection(new THREE.Vector3()));
     if (f.shot === 'lastStand' || f.shot === 'wreck') {
@@ -518,6 +581,13 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
       if (f.t > source.start + .15 && f.t < source.end - .48) {
         const { head, jaw } = crew.dino.model.dino;
         checkBreath(jet, crew.dino.model.mgMuzzles[0], head, jaw, 1.94);
+      }
+    }
+    if (f.chapter === 5 && time < SNAP) {
+      for (const [i, { throat }] of crew.dragon.heads.entries()) {
+        const heat = throat.getObjectByName('dragon-heat-' + i);
+        assert.ok(!heat.visible || time > atPose(DRAGON_FIRE[i]) - 1);
+        if (time < atPose(DRAGON_FIRE[i]) && heat.visible && heat.material.uniforms.intensity.value > .9) hotHeads.add(i);
       }
     }
     if (f.shot === 'bite' && prior.time < SNAP) {
@@ -663,13 +733,6 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   assert.ok(crew.tanks.every(t => t.model.cabin.position.length() === 0));
   assert.equal(gate.root.getObjectsByProperty('name', 'runway-fire').filter(f => f.visible).length, 4);
   assert.deepEqual([...wetWindows], ['lower', 'centre', 'right']);
-  const impact = atPose(REX_FALL);
-  const bounce = dt => {
-    finale.update(frameAt(impact + dt), .001, eye);
-    return gaze.y - eye.y;
-  };
-  assert.ok(Math.abs(bounce(.04) - bounce(0)) > 1);
-  assert.ok(Math.abs(bounce(.72) - bounce(.68)) < .4);
   assert.ok(run.at(-1).z > run[0].z + 20);
   assert.ok(run.at(-1).x < run[0].x - 12);
   assert.ok(frozen.every(p => p.x === 0 && p.y === 1.63), 'straight through the ranks at eye height');
@@ -722,6 +785,7 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   assert.ok(approach.at(-1).lens - approach[0].lens > 15, 'camera retreats before the action freezes');
   assert.ok(approach.at(-1).jaw - approach[0].jaw > 15, 'middle neck extends towards the viewer');
   assert.equal(breathingHeads.size, 3);
+  assert.equal(hotHeads.size, 3, 'each throat lights before its own jet');
   for (const [i, { mouth }] of crew.dragon.heads.entries()) {
     const tip = finale.crowd.getObjectByName('dragon-breath-' + i).getWorldPosition(new THREE.Vector3());
     assert.ok(fx.light.mock.calls[i].arguments[0].distanceTo(mouth.getWorldPosition(new THREE.Vector3())) < 1);
@@ -741,8 +805,10 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
     assert.ok(from.distanceTo(target) > 160);
     assert.ok(age > 0 && age < HIT_DELAY * .5, 'tracers are still on the army side of the quay');
   }
-  const trails = finale.crowd.children.filter(m => m.visible && m.material?.uniforms?.start);
-  const above = trails.filter(m => m.material.uniforms.width.value === 1);
+  const trails = finale.trails.filter(m => m.visible);
+  const above = trails.filter(m => m.air);
+  const puffs = finale.crowd.getObjectByName('waterfront-smoke').children.find(m => m.visible);
+  assert.ok(puffs.geometry.instanceCount > 100, 'game smoke particles cover the frozen trails');
   assert.equal(above.length, 5);
   const jets = scene.getObjectsByProperty('name', 'waterfront-jet');
   assert.equal(jets.length, 2);
@@ -757,7 +823,7 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
     }
     else assert.ok(heading.x > .4 && heading.y < 0, 'left jet is still descending');
     assert.ok(plane.visible && Math.abs(ndc.x) > .5 && Math.abs(ndc.x) < .86 && ndc.y > .52 && ndc.y < .91);
-    const smoke = above.map(m => m.material.uniforms.start.value.clone().project(projection))
+    const smoke = above.map(m => m.start.clone().project(projection))
       .filter(p => p.x * ndc.x > 0);
     assert.equal(smoke.length, ndc.x > 0 ? 2 : 3);
     if (ndc.x > 0) assert.ok(smoke.every(p => Math.hypot((ndc.x - p.x) * 960, (ndc.y - p.y) * 540) > 85),
@@ -766,22 +832,22 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   assert.equal(trails.length - above.length, 10);
   const train = [];
   for (const trail of trails) {
-    const { start, end, bend, width } = trail.material.uniforms;
-    const axis = lines[0][1].clone().sub(start.value);
-    const plume = end.value.clone().sub(start.value);
+    const { start, end, bend, small } = trail;
+    const axis = lines[0][1].clone().sub(start);
+    const plume = end.clone().sub(start);
     const aerial = above.includes(trail);
     const part = plume.length() / axis.length();
     // The forward aircraft is over the quay, ahead of the tank line.
     if (aerial) {
       assert.ok(axis.length() > 100 && part > .07 && part < .66);
       assert.ok(plume.normalize().dot(axis.normalize()) > .999, 'air trails converge on the dragon');
-      assert.ok(start.value.clone().project(projection).y < 1, 'launch under the visible wing');
-      const tip = end.value.clone().project(projection);
+      assert.ok(start.clone().project(projection).y < 1, 'launch under the visible wing');
+      const tip = end.clone().project(projection);
       assert.ok(Math.abs(tip.x) < 1 && tip.y > .24 && tip.y < 1, 'air trail visible: ' + tip.toArray());
     } else {
-      assert.ok(bend.value > 0 && plume.z < 0 && plume.length() > 2);
-      const tip = end.value.clone().project(projection);
-      if (width.value < .5) {
+      assert.ok(bend > 0 && plume.z < 0 && plume.length() > 2);
+      const tip = end.clone().project(projection);
+      if (small) {
         assert.ok(tip.x > 0);
         train.push(tip);
       } else assert.ok(tip.x < 0);
@@ -789,6 +855,52 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   }
   assert.equal(train.length, 8);
   assert.ok(train.every((p, i) => !i || p.x - train[i-1].x > .015), 'eight distinct tips along the right arc');
+  const formation = [...crew.walkers, ...crew.tanks, ...crew.heavy].map(unit => unit.model.root.parent);
+  formation.push(...jets, ...scene.getObjectsByProperty('name', 'intro-patrol'), fireEngine.mock.calls.at(-1).result);
+  assert.equal(formation.length, 27);
+  const positions = formation.map(node => node.position.clone());
+  const dragon = crew.dragon.root.parent.position.clone();
+  const endpoints = trails.map(m => m.end.clone());
+  const smokePositions = () => puffs.geometry.attributes.iPos.array.slice(0, puffs.geometry.instanceCount * 3);
+  const initialSmoke = smokePositions();
+  const still = frameAt(STILL);
+  finale.waterfrontView(still);
+  const originalEye = eye.clone(), originalGaze = gaze.clone();
+  const front = Math.min(...positions.slice(0, 14).map(p => p.z));
+  const pivot = eye.clone().lerp(gaze, (eye.z - front + 12) / (eye.z - gaze.z));
+  for (const forward of [35, -18, 0]) {
+    finale.moveFormation(forward);
+    const shift = new THREE.Vector3(0, 0, -forward);
+    formation.forEach((node, i) => assert.ok(node.position.equals(positions[i].clone().add(shift))));
+    assert.ok(crew.dragon.root.parent.position.equals(dragon));
+    trails.forEach((m, i) => {
+      const unchanged = m.end.distanceTo(endpoints[i]) < 1e-6;
+      assert.equal(unchanged, forward === 0);
+    });
+    finale.waterfrontView(still, { forward, tilt: 0, yaw: 0 });
+    const fire = finale.crowd.getObjectByName('dragon-breath-1');
+    assert.ok(fire.position.distanceTo(formation[9].position.clone().setY(6)) < 3, 'centre jet follows the front ranks');
+    const heldSmoke = smokePositions();
+    if (!forward) assert.deepEqual(heldSmoke, initialSmoke);
+    assert.ok(eye.equals(originalEye.clone().add(shift)) && gaze.equals(originalGaze.clone().add(shift)));
+    for (const [tilt, yaw] of [[-.5, 0], [5, 90], [5, -90], [15, 180]]) {
+      finale.waterfrontView(still, { forward, tilt, yaw });
+      assert.deepEqual(smokePositions(), heldSmoke);
+      const centre = pivot.clone().add(shift);
+      if (Math.abs(yaw) === 90) assert.ok(eye.x * Math.sign(yaw) > 130 && Math.abs(eye.z - centre.z) < 1e-6);
+      if (yaw === 180) assert.ok(eye.z < centre.z);
+      assert.ok(eye.y > 0 && (eye.y - originalEye.y) * tilt > 0);
+      assert.ok(Math.abs(eye.distanceTo(centre) - originalEye.distanceTo(pivot)) < 1e-6);
+      assert.ok(centre.project(projection).setZ(0).length() < 1e-6);
+    }
+  }
+  const impact = atPose(REX_FALL);
+  const bounce = dt => {
+    finale.update(frameAt(impact + dt), .001, eye);
+    return gaze.y - eye.y;
+  };
+  assert.ok(Math.abs(bounce(.04) - bounce(0)) > 1);
+  assert.ok(Math.abs(bounce(.72) - bounce(.68)) < .4);
   // Internal beats share a single take even when the action changes.
   for (const pose of [11.48, 17.1, 20.1, 27.2, 35, 38.5, 45.7, 57.5, 59.38]) {
     const time = atPose(pose);

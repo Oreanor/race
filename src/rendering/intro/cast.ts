@@ -84,7 +84,7 @@ function sunset(body: THREE.Group) {
   return { light, fire };
 }
 
-export async function loadCast() {
+export async function loadCast(withTraffic = true) {
   const car = (id: string) => loadCar(cars.find(c => c.id === id)!);
   // loadFarCar gives each variant its own paint uniforms and shares the geometry.
   const commuters = [
@@ -94,7 +94,7 @@ export async function loadCast() {
   ];
   const [engine, police, patrol, traffic] = await Promise.all([
     car('18'), car('09'), car('21'),
-    Promise.all(commuters.map(async ([id, paint]) => {
+    Promise.all((withTraffic ? commuters : []).map(async ([id, paint]) => {
       const spec = cars.find(c => c.id === id)!;
       const car = await loadFarCar(spec).catch(() => null);
       if (paint) car?.traverse(part => {

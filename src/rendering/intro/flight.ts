@@ -75,7 +75,9 @@ function trackFlight(s: number, view: View) {
   // The lens climbs past the formation and travels above the converging trails.
   // Bleed off the forward speed before impact and arc around the dinosaur.
   const follow = ease(s, firstVolley, firstVolley + 1.37);
-  const u = Math.max(0, Math.min(1, (s - firstVolley) / (hit - firstVolley)));
+  const approachTime = THREE.MathUtils.clamp((s - firstVolley) / (hit - firstVolley), 0, 1);
+  // Brake into the orbit instead of losing all forward velocity at impact.
+  const u = approachTime + approachTime ** 6 * (1 - approachTime);
   const arc = ease(s, hit - .68, hit + 2.92);
   const approach = u + .015 * Math.sin(Math.PI * u);
   const lead = jetPosition(firstVolley, 0);

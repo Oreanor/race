@@ -134,8 +134,8 @@ export type DragonModel = SpiderModel & {
   fly: (on: boolean, bank: number, hovering?: boolean) => void;
   /** Up on the hind legs: the front ones claw at the air ahead, the heads loop and burn. */
   rearUp: () => void;
-  /** Stay up on the hind legs while held; let go, it settles onto all fours. */
-  holdRear: (on: boolean) => void;
+  /** Stay up on the hind legs. A fractional target lets a shot ease into the rise. */
+  holdRear: (height: boolean | number) => void;
   /** Sinking out of its portal: upright, slow deep wingbeats, the heads looking round and down at the ground. */
   descend: (on: boolean) => void;
   /** How far through a rear-up (0…1), and how high the chest is now (0…1). */
@@ -1662,7 +1662,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     wings: { x: number; y: number; z: number; swing: number; twist: THREE.Quaternion; upper: number; fore: number; fingers: number[]; whip: number; arch: number }[] } | undefined;
   let biteIndex = -1, biteTime = 0, breathing = false, gathering = false;
   let strikeSide = 0, strikeTime = 0, strikeUnder = false;
-  let flying = false, hover = false, bank = 0, bankNow = 0, rearTime = -1, rearHeld = false, held = 0;
+  let flying = false, hover = false, bank = 0, bankNow = 0, rearTime = -1, rearHeld = 0, held = 0;
   let descending = false;
   let headlightLevel = 0, groundClearance = 0;
   const lampMatrix = new THREE.Matrix4(), lampDirection = new THREE.Vector3(), lampPoint = new THREE.Vector3();
@@ -1776,7 +1776,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     gather(on) { gathering = on; },
     fly(on, roll, hovering = false) { flying = on; bank = roll; hover = hovering; },
     rearUp() { if (rearTime < 0) rearTime = 0; },
-    holdRear(on) { rearHeld = on; },
+    holdRear(height) { rearHeld = Number(height); },
     descend(on) { descending = on; },
     rearState: () => rearTime < 0 ? null : { progress: Math.min(1, rearTime / rearSeconds), height: rise },
     articulate({ dt, time, travel, turn, pitch, aim }) {
@@ -1786,7 +1786,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       bankNow = ease(bankNow, bank * flight, 4);
       if (rearTime >= 0) { rearTime += dt; if (rearTime >= rearSeconds) rearTime = -1; }
       // held up it rises quickly; let go, it comes down onto its front feet over a second or so
-      held = ease(held, rearHeld ? 1 : 0, rearHeld ? 3 : 1.8);
+      held = ease(held, rearHeld, rearHeld ? 3 : 1.8);
       if (!rearHeld && held < 0.01) held = 0;
       rise = Math.max(rearTime < 0 ? 0 : rearHeight(rearTime / rearSeconds), held);
       // sinking out of the portal it hangs upright; landed, it tips forward onto its front feet
@@ -1859,6 +1859,9 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       rear.rotation.x = ease(rear.rotation.x, THREE.MathUtils.clamp(-pitch * 0.3, -0.3, 0.3) + REAR_RISE * 0.3 * rise - 0.7 * underBend, underBend > 0 ? 14 : 4);
       rear.rotation.z = ease(rear.rotation.z, Math.sin(wave) * wiggle * 0.04, 4);
       if (aim) aimHull.copy(aim).applyMatrix4(lookMatrix.copy(spiderPartMatrix(hull, root)).invert());
+      // Release the ground target progressively for a sustained rise.
+      // Keep the normal combat rear on its own timing.
+      const tracking = rearHeld ? 1 - THREE.MathUtils.smoothstep(rise, 0, .35) : Number(rise < .05);
       for (const [index, entry] of heads.entries()) {
         const { base, segments, head, jaw, side } = entry;
         const bite = biteIndex === index ? biteTime / biteSeconds : -1;
@@ -1866,7 +1869,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
         const lunge = bite < 0 ? 0 : bite < DRAGON_BITE_SNAP ? smooth(bite / DRAGON_BITE_SNAP) : 1 - smooth((bite - DRAGON_BITE_SNAP) / (1 - DRAGON_BITE_SNAP));
         let yaw = -steer * 0.35 + Math.sin(time * 0.7 + index * 2.1) * 0.12;
         let elevation = -0.1 + Math.sin(time * 0.55 + index) * 0.06;
-        if (aim && rise < 0.05) {
+        if (aim && tracking > 0) {
           // the middle head looks at the aim, the outer ones a little to either side of it
           // (breathing fire, nearly twice as wide: three jets sweep a broad fan; growing its fireballs,
           // nearer the middle one's line: each along the way its own will go)
@@ -1874,11 +1877,12 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
           const reach = lookAt.length();
           lateral.set(lookAt.z, 0, -lookAt.x).normalize().multiplyScalar(side * reach * (breathing ? 0.33 : gathering ? Math.tan(DRAGON_FIREBALL_SPREAD) : 0.18));
           lookAt.add(lateral).applyMatrix4(lookMatrix.copy(spiderPartMatrix(base, hull)).invert());
-          yaw = THREE.MathUtils.clamp(Math.atan2(lookAt.x, lookAt.z), -1.25, 1.25);
-          elevation = THREE.MathUtils.clamp(Math.atan2(lookAt.y - 3.6 * (1 - lunge), Math.hypot(lookAt.x, lookAt.z)), -1.1, 0.9);
+          yaw = THREE.MathUtils.lerp(yaw, THREE.MathUtils.clamp(Math.atan2(lookAt.x, lookAt.z), -1.25, 1.25), tracking);
+          const pitchToTarget = Math.atan2(lookAt.y - 3.6 * (1 - lunge), Math.hypot(lookAt.x, lookAt.z));
+          elevation = THREE.MathUtils.lerp(elevation, THREE.MathUtils.clamp(pitchToTarget, -1.1, 0.9), tracking);
         }
         // breathing with nothing to aim at: the outer heads swing out to their sides
-        else if (breathing && rise < 0.05) yaw += side * 0.35;
+        else if (breathing) yaw += side * 0.35 * tracking;
         const roarBeat = time * ROAR_TOSS * (1 + 0.06 * (index - 1)) + index * 2.1;
         const roarSway = Math.sin(roarBeat + 0.6) * 0.1;
         yaw += (side * 0.42 + roarSway - yaw) * rise;

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { fireNoise } from '../effects/fireFx.ts';
-import { QUAY_EDGE } from './waterfront.ts';
+import { DRAGON_Z, pressureRadius, QUAY_EDGE } from './waterfront.ts';
+import { DRAGON_FIRE, SNAP_POSE } from './timeline.ts';
 import { Scenery, groupAt, randomSequence, v, ease, mix } from './geometry.ts';
 
 export type Setting = 'summer' | 'siege' | 'base' | 'night';
@@ -13,6 +14,7 @@ export const SUMMER_SUN = v(.147, .328, -1);
 export function city(scene: THREE.Scene) {
   const night = { value: 0 }, war = { value: 0 }, time = { value: 0 };
   const quay = { value: 0 }, breath = { value: 0 };
+  const radius = { value: 0 };
   const runway = { value: 0 }, portal = { value: 0 };
   const noise = { value: fireNoise() };
   const sky = new THREE.Mesh(new THREE.SphereGeometry(1950, 48, 24), new THREE.ShaderMaterial({
@@ -188,6 +190,7 @@ export function city(scene: THREE.Scene) {
     shader.uniforms.uGrit = noise;
     shader.uniforms.uQuay = quay;
     shader.uniforms.uBreath = breath;
+    shader.uniforms.uRadius = radius;
     shader.uniforms.uRunway = runway;
     shader.uniforms.uPortal = portal;
     shader.uniforms.uWar = war;
@@ -196,7 +199,7 @@ export function city(scene: THREE.Scene) {
       #include <begin_vertex>
       vRoad = (modelMatrix*vec4(position,1.)).xyz;
     `);
-    shader.fragmentShader = 'varying vec3 vRoad; uniform highp sampler3D uGrit; uniform float uNight,uWar,uQuay,uRunway,uPortal,uBreath;\n' + shader.fragmentShader
+    shader.fragmentShader = 'varying vec3 vRoad; uniform highp sampler3D uGrit; uniform float uNight,uWar,uQuay,uRunway,uPortal,uBreath,uRadius;\n' + shader.fragmentShader
       .replace('#include <color_fragment>', `
         #include <color_fragment>
         vec2 st = vRoad.xz;
@@ -219,6 +222,12 @@ export function city(scene: THREE.Scene) {
           burn *= smoothstep(-67.,-23.,st.y)*(1.-smoothstep(-10.,131.,st.y))*uBreath;
           float glint = (.044 + water * (.35 + 1.17*grain.b)) * (.54 + cracks.r);
           totalEmissiveRadiance += vec3(.013,.029,.055) + glint*(vec3(.029,.074,.159)+vec3(2.5,.224,.009)*burn);
+          // The same impulse breaks the reflections in shallow puddles.
+          float wake = uRadius-length(st-vec2(0.,${DRAGON_Z}.)) + 1.5*(cracks.g-.5);
+          float ripple = sin(2.9*wake+1.6*grain.g);
+          float crest = smoothstep(-1.,0.,wake)*exp(-.105*abs(wake));
+          float foam = smoothstep(.3,.96,ripple)*crest*water*uBreath;
+          totalEmissiveRadiance += foam*(vec3(.38,.84,1.46)+vec3(2.1,.48,.06)*exp(-.15*abs(st.x)));
         }
         if (uRunway > 0.) {
           // Intersect the reflected view ray with the portal and edge lights.
@@ -255,7 +264,8 @@ export function city(scene: THREE.Scene) {
       const alarm = ease(t, 7.5, 15);
       night.value = dark;
       quay.value = t >= 53.8 ? 1 : 0;
-      breath.value = ease(t, 59.39, 59.6);
+      breath.value = ease(t, DRAGON_FIRE[1], SNAP_POSE);
+      radius.value = pressureRadius(t);
       runway.value = setting === 'base' ? 1 : 0;
       portal.value = ease(t, 30.75, 31.7) * (1 - ease(t, 33.65, 36.9));
       war.value = alarm;
@@ -287,12 +297,16 @@ export function city(scene: THREE.Scene) {
         rim.color.set(0x87c7ff);
         rim.intensity = 1.85;
       }
-      const span = day ? (t < 3.65 ? 78 : 24) : setting === 'base' ? 85 : t >= 53.8 ? 188 : 105;
+      const park = day && t >= 3.65;
+      const span = day ? (park ? 16 : 78) : setting === 'base' ? 85 : t >= 53.8 ? 188 : 105;
       const shadow = key.shadow.camera;
       Object.assign(shadow, { left: -span, right: span, top: span, bottom: -span, near: 1, far: 550 });
       shadow.updateProjectionMatrix();
-      key.target.position.copy(target);
-      key.position.copy(target).add(day ? v(mix(-41, 14, summer), 154, -94)
+      // The park camera only pans. Keep the shadow grid on the playground
+      // and dim the sun without swinging it across the balloon.
+      if (park) key.target.position.set(0, 0, 0);
+      else key.target.position.copy(target);
+      key.position.copy(key.target.position).add(day ? v(14, 154, -94)
         : quay.value ? v(108, 132, 82) : v(-123, 130, -110));
       if (setting === 'base') {
         const glare = ease(t, 31, 31.77) * (1 - ease(t, 33.05, 34.54));

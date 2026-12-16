@@ -11,13 +11,13 @@ import { ruins } from './locations.ts';
 import { waterfront } from './waterfront.ts';
 import { battleAtmosphere, Cues } from './effects.ts';
 import { arrival } from './arrival.ts';
-import { alliance } from './alliance.ts';
+import { alliance, type Framing } from './alliance.ts';
 import { invasion, type View } from './invasion.ts';
 import { focusAt, shutterAt, sunAt } from './lens.ts';
 import { disposeScene, ease, v } from './geometry.ts';
 import { atPose, frameAt, SIGNAL_LOSS, SNAP, STILL } from './timeline.ts';
 
-export type Stage = { render: (time: number) => void; dispose: () => void };
+export type Stage = { render: (time: number, framing?: Framing) => void; dispose: () => void };
 
 // Only the standalone capture view uses this renderer. Restore the shared
 // atlas settings when it closes, including on an aborted proof.
@@ -39,8 +39,8 @@ function captureFiltering(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
 }
 
 /** A self-contained set, so a replay cannot move the player or bind the current city's weather. */
-export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, mode: 'live' | 'capture' = 'live'): Promise<Stage> {
-  const vehicles = await loadCast();
+export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, mode: 'live' | 'capture' | 'still' = 'live'): Promise<Stage> {
+  const vehicles = await loadCast(mode !== 'still');
   signal.throwIfAborted();
   const renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance', antialias: false });
   localSceneRenderers.add(renderer);
@@ -93,27 +93,28 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
   try {
     const backdrop = city(scene);
     cleanups.push(backdrop.dispose);
-    const green = park(scene);
-    const street = avenue(scene, vehicles.traffic, green.trees);
+    const green = mode === 'still' ? null : park(scene);
+    const street = green && avenue(scene, vehicles.traffic, green.trees);
     await yieldToUI();
-    const rubble = ruins(scene);
+    const rubble = mode === 'still' ? null : ruins(scene);
     const shore = waterfront(scene);
-    const haze = battleAtmosphere(scene);
+    const haze = mode === 'still' ? null : battleAtmosphere(scene);
     const crew = cast(scene, vehicles);
     cleanups.push(crew.dispose);
     await yieldToUI();
-    const first = invasion(scene, crew, fx, view);
-    cleanups.push(first.dispose);
-    const base = arrival(scene, crew, fx, view);
-    cleanups.push(base.dispose);
+    const first = mode === 'still' ? null : invasion(scene, crew, fx, view);
+    if (first) cleanups.push(first.dispose);
+    const base = mode === 'still' ? null : arrival(scene, crew, fx, view);
+    if (base) cleanups.push(base.dispose);
     const second = alliance(scene, crew, fx, view);
     cleanups.push(second.dispose);
     if (mode === 'capture') cleanups.push(captureFiltering(scene, renderer));
     let lastSize = '';
-    let shadowAt = -1;
-    function render(seconds: number) {
+    let forward = 0;
+    function render(seconds: number, framing?: Framing) {
       if (disposed) return;
       const frame = frameAt(seconds);
+      if (mode === 'still' && frame.chapter !== 5) return;
       time = frame.action;
       const frozen = lastFrame >= SNAP && frame.time >= SNAP;
       const held = lastFrame >= STILL && frame.time >= STILL;
@@ -124,7 +125,7 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
       previous = time;
       const w = canvas.clientWidth || canvas.width, h = canvas.clientHeight || canvas.height;
       const size = w + '/' + h;
-      if (held && size === lastSize) return;
+      if (held && size === lastSize && !framing) return;
       if (size !== lastSize) {
         const dpr = mode === 'capture' ? 1 : Math.min(window.devicePixelRatio || 1, 1.35, 1600 / w, 900 / h);
         renderer.setSize(Math.max(2, Math.round(w * dpr)), Math.max(2, Math.round(h * dpr)), false);
@@ -133,13 +134,13 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
       }
       const setting: Setting = frame.chapter === 0 ? 'summer' : time < 30.5 ? 'siege' : time < 42.6 ? 'base' : 'night';
       const day = setting === 'summer';
-      green.root.visible = day;
-      street.root.visible = frame.shot === 'street';
+      if (green) green.root.visible = day;
+      if (street) street.root.visible = frame.shot === 'street';
       shore.root.visible = frame.chapter === 5;
-      if (shore.root.visible) shore.update(Math.min(SNAP, frame.time));
-      rubble.visible = haze.root.visible = !day && setting !== 'base' && !shore.root.visible && frame.shot !== 'rescue';
-      first.root.visible = setting === 'siege';
-      base.root.visible = setting === 'base';
+      if (shore.root.visible) shore.update(frame);
+      if (rubble && haze) rubble.visible = haze.root.visible = !day && setting !== 'base' && !shore.root.visible && frame.shot !== 'rescue';
+      if (first) first.root.visible = setting === 'siege';
+      if (base) base.root.visible = setting === 'base';
       second.rescue.visible = frame.shot === 'rescue';
       second.crowd.visible = frame.chapter === 5;
       if (!frozen) {
@@ -147,9 +148,14 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
         fx.reset();
       }
       if (frozen) {
-        second.waterfrontView(frame);
+        if (framing && forward !== framing.forward) {
+          forward = framing.forward;
+          second.moveFormation(forward);
+          renderer.shadowMap.needsUpdate = true;
+        }
+        second.waterfrontView(frame, framing);
         faceHalos(scene, camera.position, 1, time * 1000);
-      } else if (street.root.visible) {
+      } else if (green && street?.root.visible) {
         // Establish the very same lakeside and playground as the next
         // shot. Local +Z ends at the pavement, the lake lies to the west.
         green.root.position.set(-38, .06, -57);
@@ -160,7 +166,7 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
         const u = frame.u;
         const eye = v(-101 + 2.4 * u, 49 - .7 * u, -15 - 5 * u);
         view(eye, v(-7, 7, -57 - 2 * u), 43);
-      } else if (green.root.visible) {
+      } else if (green?.root.visible) {
         green.root.position.set(0, 0, 0);
         green.root.rotation.y = 0;
         green.balloon.visible = true;
@@ -189,11 +195,11 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
           fx.blast(v(84, 5, -112), time - 7.54, 18, 1.78);
         }
       } else {
-        if (haze.root.visible) haze.update(time);
-        if (setting === 'siege') first.update(frame, dt);
-        else if (setting === 'base') base.update(frame, dt);
+        if (haze?.root.visible) haze.update(time);
+        if (setting === 'siege') first?.update(frame, dt);
+        else if (setting === 'base') base?.update(frame, dt);
         else second.update(frame, dt, camera.position);
-        if (haze.root.visible) {
+        if (haze?.root.visible) {
           const flare = 1 + .14 * Math.sin(time * 13) + .08 * Math.cos(time * 21);
           fx.light(v(-29, 11, -109), 0xff4a08, 16300 * flare, 80);
           fx.light(v(35, 7, -79), 0xff6310, 11900 * (2 - flare), 72);
@@ -202,11 +208,12 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
         }
         if (time >= 49.4) faceHalos(scene, camera.position, 1, time * 1000);
       }
+      // The still editor runs the waterfront choreography once, off screen.
+      if (mode === 'still' && frame.time < STILL) return;
       backdrop.light(setting, time, camera, focus);
-      if (time < shadowAt || time - shadowAt > (day ? .025 : .068) || frame.local < dt || (frame.time >= SNAP && !frozen)) {
-        renderer.shadowMap.needsUpdate = true;
-        shadowAt = time;
-      }
+      // Slow motion stretches the pose clock. Sample shadows with every
+      // rendered pose, then reuse the map for the frozen dolly.
+      if (!frozen) renderer.shadowMap.needsUpdate = true;
       if (mode === 'live' && elapsed > 0 && elapsed < .5) {
         slow = Math.max(0, slow + (elapsed > .037 ? 1 : -1));
         if (slow > 7 && scale > .68) { scale = Math.max(.68, scale - .11); slow = 0; }
@@ -219,6 +226,7 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
       focusAt(frame, camera, focusDistance, field);
       post.finish(renderer, ease(time, 13, 30.5), glare);
     }
+    if (mode === 'still') return { render, dispose };
     // Warm the programs used by the different casts while the screen is black.
     for (const t of [5, 9, 21.76, 35.96, 40.2, 49.4, 54, 0]) {
       render(atPose(t));

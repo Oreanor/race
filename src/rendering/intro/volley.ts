@@ -1,56 +1,16 @@
 import * as THREE from 'three';
 import { cinematicFlame } from '../effects/fireFx.ts';
+import { WorldParticles, type Enu } from '../effects/WorldParticles.ts';
+import { rocketFlame } from '../mech/Rockets.ts';
 import { FIGHTER_HARDPOINTS } from '../vehicleLayer/fighterModel.ts';
 import { buildFighterRocket, buildMechRocket, FIGHTER_ROCKET_TAIL, MECH_ROCKET_TAIL } from '../vehicleLayer/fighterRocketModel.ts';
 import { ease, groupAt, randomSequence, Scenery, v } from './geometry.ts';
-import { DRAGON_FIRE, SNAP_POSE } from './timeline.ts';
+import { atPose, DRAGON_FIRE, SNAP_POSE } from './timeline.ts';
 import type { Cues } from './effects.ts';
 import type { Cast } from './cast.ts';
 
-/** One unbroken tube per trail, including the transition from smoke to hot exhaust.
- * Smoke fades at the old end only once its aircraft has pulled clear. */
-function plume(parent: THREE.Group, shape: THREE.CylinderGeometry) {
-  const start = v(), end = v();
-  const tube = new THREE.Mesh(shape, new THREE.ShaderMaterial({
-    uniforms: { start: { value: start }, end: { value: end }, disperse: { value: 0 },
-      bend: { value: 0 }, width: { value: 1 } },
-    transparent: true, depthWrite: false,
-    vertexShader: `
-      uniform vec3 start,end;
-      uniform float bend,width;
-      varying float distanceToTail, facing, ageEnd;
-      varying vec3 world;
-      void main(){
-        float s = uv.y;
-        ageEnd = s;
-        distanceToTail = (1.-s)*length(end-start);
-        vec3 axis = normalize(end-start+vec3(0.,bend*(1.-2.*s),0.));
-        vec3 right = normalize(cross(axis,vec3(0.,1.,0.)));
-        vec3 radial = position.x*right+position.z*cross(right,axis);
-        float r = mix(.26,.64,smoothstep(0.,58.,distanceToTail))+.044*sin(.81*distanceToTail);
-        world = mix(start,end,s)+radial*r*width;
-        world.y += bend*s*(1.-s);
-        facing = dot(radial,normalize(cameraPosition-world));
-        gl_Position = projectionMatrix*viewMatrix*vec4(world,1.);
-      }`,
-    fragmentShader: `
-      uniform float disperse,width;
-      varying float distanceToTail, facing, ageEnd;
-      varying vec3 world;
-      void main(){
-        float core = smoothstep(.035,.83,abs(facing));
-        float hot = 1.-smoothstep(.7,12.*width,distanceToTail);
-        vec3 haze = vec3(.52,.76,1.08)*(.81+.09*sin(world.x+world.z*4.)+.36*core);
-        vec3 flame = mix(vec3(2.9,.14,.006),vec3(5.,1.02,.08),core);
-        float fade = smoothstep(0.,.21,ageEnd+.021*sin(world.x*3.+world.y));
-        gl_FragColor = vec4(mix(haze,flame,hot),(.4+.55*core)*mix(1.,fade,disperse));
-      }`,
-  }));
-  tube.frustumCulled = false;
-  tube.visible = false;
-  parent.add(tube);
-  return { tube, start, end };
-}
+const origin: [number, number] = [0, 0];
+const enu = (p: THREE.Vector3): Enu => ({ e: -p.x, n: p.z, u: p.y });
 
 /** Small groups of sparks in three dimensions. The camera can pass between them after time stops. */
 function sparks(parent: THREE.Group, seed: number, laser = false) {
@@ -86,33 +46,87 @@ const AIR = [
 ];
 
 export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
-  const mouths = crew.dragon.heads.map((_, i) => {
+  const core = new THREE.SphereGeometry(1, 24, 16);
+  const mouths = crew.dragon.heads.map(({ throat }, i) => {
+    // The hot gas grows inside the jaw. Depth testing keeps the teeth
+    // and the steel lip in silhouette as the head turns.
+    const heat = new THREE.Mesh(core, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { intensity: { value: 0 } },
+      vertexShader: `varying float facing;
+        void main(){
+          vec4 mv = modelViewMatrix*vec4(position,1.);
+          facing = max(0.,dot(normalize(normalMatrix*normal),normalize(-mv.xyz)));
+          gl_Position = projectionMatrix*mv;
+        }`,
+      fragmentShader: `varying float facing;
+        uniform float intensity;
+        void main(){
+          float hot = intensity*facing;
+          gl_FragColor = vec4(vec3(5.4,.46,.014)+hot*hot*vec3(3.,3.4,.6),hot*hot);
+        }`,
+    }));
+    heat.name = 'dragon-heat-' + i;
+    heat.visible = false;
+    throat.add(heat);
     const fire = cinematicFlame(.37 + i * .73);
     fire.name = 'dragon-breath-' + i;
     const embers = sparks(parent, i + 72);
     parent.add(fire);
-    return { fire, embers };
+    return { heat, fire, embers, ignition: atPose(DRAGON_FIRE[i]) };
   });
   const units = [...crew.walkers, ...crew.tanks, ...crew.heavy];
   const flashes = units.map((unit, i) => sparks(parent, i, crew.heavy.includes(unit)));
-  const shape = new THREE.CylinderGeometry(1, 1, 1, 12, 24, true);
+  const smokeRoot = groupAt(parent);
+  smokeRoot.name = 'waterfront-smoke';
+  const smoke = new WorldParticles(smokeRoot);
+  const clock = { value: 0 };
+  const random = randomSequence(53);
   function makeRocket(air: boolean, small = false) {
     const mesh = air ? buildFighterRocket() : buildMechRocket();
     mesh.visible = false;
     mesh.scale.setScalar(air ? 2.45 : small ? 1.77 : 2.42);
     parent.add(mesh);
     const tail = air ? FIGHTER_ROCKET_TAIL : MECH_ROCKET_TAIL;
-    const smoke = plume(parent, shape);
-    smoke.tube.material.uniforms.width.value = air ? 1 : small ? .43 : .75;
-    return { mesh, tail, ...smoke };
+    const flame = rocketFlame(air, clock, random());
+    mesh.add(flame);
+    return { mesh, tail, flame, air, small, start: v(), end: v(), bend: 0, visible: false };
   }
   const rockets = [1, 0, 1, 8, 0, 0].map(n => Array.from({ length: n }, () => makeRocket(false, n > 1)));
   const overhead = AIR.map(({ mounts }) => mounts.map(() => makeRocket(true)));
+  const trails = [...overhead.flat(), ...rockets.flat()];
+
+  // Replay short pieces of the curve through the game's emitter. Fixed birth
+  // times and a per-trail seed make the same clouds survive a camera edit.
+  function drawSmoke(eye: THREE.Vector3) {
+    smoke.update(clock.value * 1000, 0, origin, 0, eye);
+  }
+  function laySmoke(t: number) {
+    clock.value = t;
+    smoke.clearParticles();
+    trails.forEach(({ visible, start, end, bend, air, small }, i) => {
+      if (!visible) return;
+      const rnd = randomSequence(781 + i * 139);
+      const length = start.distanceTo(end);
+      const pieces = Math.ceil(length / 3);
+      const point = v();
+      let prior = enu(start), next = 0;
+      for (let j = 1; j <= pieces; j++) {
+        const s = j / pieces;
+        point.lerpVectors(start, end, s);
+        point.y += bend * s * (1 - s);
+        const at = enu(point);
+        const born = t * 1000 - 20 - (1 - s) * length * 9;
+        next = smoke.jetRocketSmoke(origin, prior, at, born, s * .55, next, small ? .68 : air ? 1.05 : .82, rnd);
+        prior = at;
+      }
+    });
+  }
 
   function fly(rocket: ReturnType<typeof makeRocket>, from: THREE.Vector3, aim: THREE.Vector3, progress: number,
     arc = 0, trailLength = 1) {
     rocket.mesh.visible = progress > 0;
-    rocket.tube.visible = false;
+    rocket.visible = false;
     if (!rocket.mesh.visible) return;
     const p = rocket.mesh.position.lerpVectors(from, aim, progress);
     p.y += 4 * arc * progress * (1 - progress);
@@ -120,22 +134,21 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
     tangent.y += 4 * arc * (1 - 2 * progress);
     rocket.mesh.lookAt(tangent.add(p));
     rocket.end.copy(rocket.mesh.localToWorld(v(0, 0, rocket.tail + .045)));
-    rocket.tube.visible = p.distanceToSquared(from) > p.distanceToSquared(rocket.end);
+    rocket.visible = p.distanceToSquared(from) > p.distanceToSquared(rocket.end);
+    rocket.flame.scale.z = ease(progress, 0, .08);
     const back = Math.max(0, progress - trailLength);
     rocket.start.lerpVectors(from, aim, back);
     rocket.start.y += 4 * arc * back * (1 - back);
-    const uniforms = rocket.tube.material.uniforms;
-    uniforms.bend.value = 4 * arc * (progress - back) ** 2;
-    uniforms.disperse.value = back > 0 ? 1 : 0;
+    rocket.bend = 4 * arc * (progress - back) ** 2;
     if (!back) rocket.start.lerp(rocket.end, -.012);
   }
 
-  function airSupport(t: number, aim: THREE.Vector3) {
+  function airSupport(t: number, aim: THREE.Vector3, forward: number) {
     if (t < 59.3) return;
     AIR.forEach(({ at, bank, pitch, yaw, mounts, lead }, i) => {
       const age = SNAP_POSE - t;
       const turn = i ? ease(-age, -.11, 0) : 0;
-      const position = at.clone().add(v(7.5 * turn, 4 * turn, age * 43));
+      const position = at.clone().add(v(7.5 * turn, 4 * turn, age * 43 - forward));
       const plane = crew.planes[2 * i](position, yaw - .92 * turn, bank + .35 * turn, pitch - .49 * turn, false, 1);
       plane.name = 'waterfront-jet';
       plane.scale.setScalar(i ? 1.1 : 1.33);
@@ -144,30 +157,43 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
         // The right jet has already banked away from its two trails.
         // Keep the smoke at the release pose as the aircraft pulls up.
         const from = i ? v(x, y, z).multiplyScalar(plane.scale.x)
-          .applyEuler(new THREE.Euler(pitch, yaw, bank, 'YXZ')).add(at).add(v(0, 0, lead[k] * 43))
+          .applyEuler(new THREE.Euler(pitch, yaw, bank, 'YXZ')).add(at).add(v(0, 0, lead[k] * 43 - forward))
           : plane.localToWorld(v(x, y, z));
         const trail = overhead[i][k];
         fly(trail, from, aim, (t - SNAP_POSE + lead[k]) * 3.4);
         // The oldest smoke has dispersed clear of the departing wing.
-        trail.tube.material.uniforms.disperse.value = turn;
-        if (turn && trail.tube.visible) trail.start.lerp(trail.end, .085 * turn);
+        if (turn && trail.visible) trail.start.lerp(trail.end, .085 * turn);
       });
     });
   }
 
-  function breath(t: number) {
-    mouths.forEach(({ fire, embers }, i) => {
-      // The centre jet reaches full length a few frames before time
-      // stops. The lens just manages to pull clear of its leading edge.
+  function breath(t: number, centre: THREE.Vector3) {
+    const seconds = atPose(t);
+    mouths.forEach(({ heat, fire, embers, ignition }, i) => {
+      // The initial puff catches up to the lens before the longer follow-through.
       const growth = ease(t, DRAGON_FIRE[i], SNAP_POSE - (i === 1 ? .05 : 0));
+      const charge = ease(seconds, ignition - .92, ignition);
+      const { mouth, throat, jaw } = crew.dragon.heads[i];
+      heat.visible = charge > 0 && growth < .35;
+      if (heat.visible) {
+        heat.position.z = .38 + .47 * charge;
+        heat.scale.set(.36 + .14 * charge, .74 * jaw.rotation.x, .25 + .55 * charge);
+        heat.material.uniforms.intensity.value = charge * (1 - ease(growth, 0, .35));
+      }
       embers.visible = growth > .01;
       fire.visible = embers.visible;
-      if (!embers.visible) return;
-      const { mouth, throat } = crew.dragon.heads[i];
+      if (!charge) return;
       const from = mouth.getWorldPosition(v());
       const direction = mouth.getWorldDirection(v());
       const source = throat.getWorldPosition(v());
-      const reach = growth * (source.distanceTo(from) + [33.8, 49, 37.5][i]);
+      // Move the existing light from the recessed furnace into the jet.
+      const light = source.clone().lerp(from, .24 + .43 * charge + .33 * growth).addScaledVector(direction, .75 * growth);
+      fx.light(light, 0xff6816, 82 * charge * charge + 36 * growth, 13);
+      if (!fire.visible) return;
+      const length = i === 1
+        ? THREE.MathUtils.lerp(49, from.distanceTo(centre), ease(t, 59.566, SNAP_POSE))
+        : i === 0 ? 46 : 50;
+      const reach = growth * (source.distanceTo(from) + length);
       const p = source.addScaledVector(direction, reach);
       fire.position.copy(p);
       fire.lookAt(p.clone().add(direction));
@@ -175,10 +201,10 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
       const width = (i === 1 ? 5.2 : 4.85) * growth;
       fire.material.uniforms.uTime.value = t;
       fire.scale.set(width, width, reach / fire.material.uniforms.uTail.value);
+      fire.material.uniforms.uTipScale.value = Math.max(1, fire.scale.z / width);
       embers.position.copy(p);
       embers.quaternion.copy(fire.quaternion);
       embers.scale.setScalar(growth * (i === 1 ? 1.19 : 1.57));
-      fx.light(from.addScaledVector(direction, .75), 0xff6816, 118 * growth, 13);
     });
   }
 
@@ -192,8 +218,8 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
     const from = salvo ? unit.model.rocketMuzzles[i % 2].getWorldPosition(v()) : unit.muzzle(i);
     salvo?.forEach((rocket, k) => {
       // Short wakes leave each small rocket visible along one continuous arc.
-      if (salvo.length > 1) fly(rocket, from, aim, (age - k * .012) * 4.98, 6.5, .052);
-      else fly(rocket, from, aim, age * 4.98, i ? 4 : 7);
+      if (salvo.length > 1) fly(rocket, from, aim, (age - k * .012) * 4.98, 18, .052);
+      else fly(rocket, from, aim, age * 4.98, i ? 17 : 19);
     });
     flash.visible = age > 0;
     if (!flash.visible) return;
@@ -209,5 +235,7 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
       if (age < .044) fx.light(from, 0xff0913, 340 * intensity, 13);
     }
   }
-  return { units, shotAge, launch, breath, airSupport };
+  return { units, shotAge, launch, breath, airSupport, trails, laySmoke, drawSmoke,
+    dispose() { smokeRoot.removeFromParent(); smoke.dispose(); },
+  };
 }

@@ -356,11 +356,14 @@ export class WorldParticles {
   private blasts: { place: Position; e: number; n: number; u: number; size: number; born: number }[] = [];
   private blastColor = [0, 0, 0];
 
-  constructor(private scene: THREE.Scene) {
+  constructor(private scene: THREE.Object3D) {
     this.glow = new Batch(PARTICLES_DRAWN, true, this.eye);
     this.soft = new Batch(PARTICLES_DRAWN, false, this.eye);
     scene.add(this.soft.mesh, this.glow.mesh, this.streams.mesh);
   }
+
+  /** Clear the particle pool before rebuilding a shot at a different time. */
+  clearParticles() { this.particles.length = 0; }
 
   /** `here` in metres from the anchor: a new one once nothing is left round the old */
   private fromAnchor(here: Position) {
@@ -1099,13 +1102,15 @@ export class WorldParticles {
    * ribbon, not a string of beads; they start narrow behind the flame, swell unevenly and drift,
    * paler and thicker just off the wing; `size` scales it (a walker's small rocket smokes less). Returns the distance to the next puff.
    */
-  jetRocketSmoke(here: Position, from: Enu, to: Enu, now: number, age: number, next: number, size = 1) {
+  jetRocketSmoke(here: Position, from: Enu, to: Enu, now: number, age: number, next: number, size = 1,
+    random = Math.random) {
     const e = to.e - from.e, n = to.n - from.n, u = to.u - from.u;
     const distance = Math.hypot(e, n, u);
     if (distance < 1e-3) return next;
     // even across frame rates, and bounded after a long frame
     const spacing = Math.max(2.6, distance / 10);
     const fresh = Math.max(0, 1 - age / 1.2);
+    const rand = (a: number, b: number) => a + random() * (b - a);
     const de = e / distance, dn = n / distance, du = u / distance;
     for (; next <= distance; next += spacing) {
       const t = next / distance;
@@ -1116,7 +1121,7 @@ export class WorldParticles {
         kind: 'jetSmoke', tint: [grey, grey, grey * 0.985], opacity: (0.5 + 0.22 * fresh) * rand(0.85, 1),
         ve: rand(-0.45, 0.45), vn: rand(-0.45, 0.45), vu: rand(0.05, 0.3),
         life: rand(2200, 3200), size0: rand(0.55, 0.75) * swell, size1: rand(3.6, 4.8) * swell,
-        drag: 1.2, gravity: -0.06, stretch: 0, axis: [de * band, dn * band, du * band],
+        drag: 1.2, gravity: -0.06, stretch: 0, axis: [de * band, dn * band, du * band], seed: random(),
       }, now);
     }
     return Math.min(spacing, next - distance);
