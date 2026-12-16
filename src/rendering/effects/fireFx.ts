@@ -41,7 +41,7 @@ function beforeVolume(this: THREE.Mesh, _renderer: THREE.WebGLRenderer, _scene: 
 
 /** A tiling cube of smooth gradient noise, four independent channels, made once. */
 let noiseCube: THREE.Data3DTexture | null = null;
-function fireNoise() {
+export function fireNoise() {
   if (noiseCube) return noiseCube;
   const N = 64, P = 8, step = P / N;
   const grads = new Float32Array(P * P * P * 4 * 3);
@@ -108,18 +108,23 @@ const VOLUME_COMMON = /* glsl */ `
   float fbm(vec3 p) {
     return 0.54 * noise4(p).r + 0.29 * noise4(p * 2.03 + vec3(3.1, 1.7, 5.3)).r + 0.17 * noise4(p * 4.07 + vec3(7.4, 2.2, 0.6)).r;
   }
-  // soot: the dark of half-burnt smoke in the fire (linear)
-  // (no soot in it, as in the breath: where there was, the fringe's orange)
-  const vec3 SOOT = vec3(1.0, 0.2, 0.015);
   // a cheaper one, for what is far out at the thin edges
   float fbm2(vec3 p) { return 0.65 * noise4(p).r + 0.35 * noise4(p * 2.03 + vec3(3.1, 1.7, 5.3)).r; }
-  // the glow of fire this hot (0 cold … 1 white hot … over): deep red, orange, yellow, near white (linear)
-  // Fire's light at heat h, as the dragon's breath has it (the game's cartoon look): a clean orange only at the
-  // fringe, cream through most of it, white hot inside; no dark reds, no film's range of colours (linear)
+  #ifdef AMBER_FIRE
+  // The cutscene is graded after bloom. Reserve the bright core for the highest temperatures.
+  const vec3 SOOT = vec3(0.38, 0.012, 0.002);
+  vec3 fireLight(float h) {
+    vec3 c = mix(vec3(0.63, 0.019, 0.001), vec3(2.26, 0.182, 0.004), smoothstep(0.16, 0.61, h));
+    c = mix(c, vec3(4., 0.69, 0.047), smoothstep(0.64, 1.03, h));
+    return mix(c, vec3(5.4, 2.23, 0.62), smoothstep(1.03, 1.52, h));
+  }
+  #else
+  const vec3 SOOT = vec3(1.0, 0.2, 0.015);
   vec3 fireLight(float h) {
     vec3 c = mix(vec3(1.0, 0.22, 0.01), vec3(1.0, 0.6, 0.13), smoothstep(0.15, 0.45, h));
     return mix(c, vec3(1.0, 0.95, 0.82), smoothstep(0.55, 0.9, h));
   }
+  #endif
   // where the eye's ray crosses a box (in the box's own frame)
   bool crossBox(vec3 ro, vec3 rd, vec3 lo, vec3 hi, out float t0, out float t1) {
     vec3 inv = 1.0 / rd;
@@ -163,6 +168,9 @@ const VOLUME_COMMON = /* glsl */ `
  */
 const VOLUME_MARCH = /* glsl */ `
   uniform float uOpacity;
+  #ifdef MOUTH_JET
+  uniform mat4 projectionMatrix;
+  #endif
   // how many of the units the volume reckons its thickness in one of the box's units is, along each axis
   uniform vec3 uMetres;
   void main() {
@@ -185,11 +193,17 @@ const VOLUME_MARCH = /* glsl */ `
     float t = from + ds * dither();
     vec3 light = vec3(0.0);
     float through = 1.0;
+    #ifdef MOUTH_JET
+    float depthSum = 0.0;
+    #endif
     for (int i = 0; i < STEPS; i++) {
       if (i >= steps) break;
       vec4 m = VOLUME(ro + rd * t);
       if (m.a > 0.0005) {
         float a = 1.0 - exp(-m.a * ds * stretch);
+        #ifdef MOUTH_JET
+        depthSum += through * a * t;
+        #endif
         light += through * a * m.rgb;
         through *= 1.0 - a;
         if (through < 0.02) break;
@@ -198,6 +212,16 @@ const VOLUME_MARCH = /* glsl */ `
     }
     float alpha = (1.0 - through) * uOpacity;
     if (alpha < 0.002) discard;
+    #ifdef MOUTH_JET
+    // Test against the fire inside the volume, not the box in front of it.
+    // On the low dolly the near teeth and the chin must hide the root.
+    // In a perspective camera clip W is proportional to distance on this ray.
+    float centre = depthSum / (1.0 - through);
+    gl_FragDepth = gl_FragCoord.z + 0.5 * projectionMatrix[3].z * gl_FragCoord.w * (here / centre - 1.0);
+    // Thin, hot gas adds light without dimming the sky behind it. Retain
+    // occlusion in the dense core. The accumulated light is premultiplied.
+    alpha *= smoothstep(0.18, 0.96, alpha);
+    #endif
     gl_FragColor = vec4(light * uOpacity, alpha);
     #include <colorspace_fragment>
   }
@@ -229,20 +253,65 @@ const BALL_VOLUME = /* glsl */ `
     float back = clamp(-p.z, 0.0, uTail);
     // the ball drawn out into a cone of flame behind it
     float girth = 1.0 - 0.72 * back / max(uTail, 0.001);
+    #ifdef MOUTH_JET
+    // Keep the base narrow inside the teeth, including the rounded back
+    // of the volume. The billows only widen once they clear the lips.
+    girth *= mix(0.47, 1.0, smoothstep(0.0, 0.26, 1.0 - back / uTail));
+    #ifdef DRAGON_BREATH
+    // Let the hot knots travel out of the jaw. All displacement is in
+    // jet space so the billows stay frozen when the lens moves past.
+    float free = smoothstep(.18,.46,1.-back/uTail);
+    float wave = (p.z - t*3.1)*5.7;
+    float roll = sin(wave + .61*sin(wave*.63+uSeed)) + .43*sin(2.17*wave);
+    float flare = free*(1.-smoothstep(-.4,.84,p.z));
+    p.xy -= flare*girth*vec2(.16*sin(.7*wave+uSeed),.19*cos(.63*wave+2.));
+    girth *= 1. + flare*(.135*roll+.105*sin(wave*1.6));
+    #endif
+    #endif
     float d = length(vec3(p.xy, p.z + back)) / girth;
+    #ifdef DRAGON_BREATH
+    if (d > 1.85) return vec4(0.0);
+    #else
     if (d > 1.6) return vec4(0.0);
+    #endif
     // streaming back past it in flight, churning over and over at the mouth
     vec3 q = p * 0.95 + uSeed * 31.0 + (uTail > 0.0 ? vec3(0.0, 0.0, t * uStream) : vec3(0.0, -t * 1.1, t * 0.4));
+    #ifdef DRAGON_BREATH
+    q *= vec3(1.74,1.74,2.1);
+    #endif
     vec4 w = noise4(q * 0.45 + vec3(t * 0.35, -t * 0.25, 0.0));
     q += (w.gba - 0.5) * 1.3;
     float n = d > 1.15 ? fbm2(q) : fbm(q);
     // (a firm ball: its noise ruffles the surface, not tearing it into rags)
     float body = 1.0 - d + (n - 0.5) * 0.65;
+    #ifdef DRAGON_BREATH
+    // A continuous white centre, broken amber folds, then a soft halo.
+    // Thin out before the boundaries of the marching box.
+    float outer = smoothstep(.35,1.17,d);
+    body += free*((n-.5)*(.67+.79*outer) + .17*(w.b-w.g) + .071*roll);
+    float fringe = 1.-smoothstep(.72,1.82,d);
+    float envelope = 1.-smoothstep(1.13,1.56,max(length(p.xy),p.z));
+    float core = smoothstep(.39,.92,body+.2*(w.g-.5));
+    float folds = smoothstep(-.15,.42,body);
+    vec3 power = mix(vec3(2.32,.125,.006),vec3(3.92,.47,.018),folds);
+    power = mix(power,vec3(6.6,4.62,2.7),core);
+    return vec4(power,envelope*(.174*fringe + 2.71*folds));
+    #elif defined(REX_BREATH)
+    // One continuous falloff from a white-hot centre through amber to
+    // transparent heated air. Reuse the noisy surface for the glow.
+    float fringe = smoothstep(-0.43, 0.12, body);
+    float flame = smoothstep(-0.02, 0.48, body);
+    float core = smoothstep(0.53, 0.94, body + (n - 0.5) * 0.62);
+    vec3 power = mix(vec3(2.35, 0.21, 0.008), vec3(3.55, 0.49, 0.023), flame);
+    power = mix(power, vec3(5.8, 3.8, 2.05), core);
+    return vec4(power, 0.12 * fringe + 2.85 * flame);
+    #else
     float thick = smoothstep(0.0, 0.25, body);
     float heat = 0.25 + 1.35 * smoothstep(0.0, 0.85, body) - 0.2 * back / max(uTail, 0.001) + (n - 0.5) * 0.7;
     // dark rags of soot through its outer billows
     float soot = (1.0 - smoothstep(0.32, 0.47, n)) * (1.0 - smoothstep(0.25, 0.75, body)) * 0.8;
     return vec4(mix(fireLight(heat), SOOT, soot), thick * 5.5);
+    #endif
   }
   #define VOLUME ballVolume
   bool ballSpan(vec3 ro, vec3 rd, inout float from, inout float to) {
@@ -306,7 +375,12 @@ const BURST_VOLUME = /* glsl */ `
     vec3 fire = mix(fireLight(heat), SOOT, soot);
     // what has cooled is smoke, lit from the fire below it
     float smoke = uSmoke * (1.0 - smoothstep(0.22, 0.5, heat));
+    #ifdef AMBER_FIRE
+    vec3 ash = mix(vec3(0.039, 0.029, 0.032), vec3(0.38, 0.053, 0.006), smoothstep(0.09, 0.48, heat));
+    vec3 color = mix(fire, ash, smoke);
+    #else
     vec3 color = mix(fire, vec3(0.075, 0.068, 0.062) + fireLight(0.45) * 0.08, smoke);
+    #endif
     float density = thick * mix(mix(2.4, 0.0, (1.0 - uSmoke) * (1.0 - smoothstep(0.12, 0.4, heat))), 2.2, smoke) * 1.9;
     return vec4(color, density);
   }
@@ -447,6 +521,20 @@ let sharedFlight: THREE.ShaderMaterial | null = null;
 let sharedCharge: THREE.ShaderMaterial | null = null;
 let sharedFeed: THREE.ShaderMaterial | null = null;
 
+/** Individually clocked flame for a shot that can freeze while its camera still moves. */
+export function cinematicFlame(seed: number, feed = false) {
+  const material = ballMaterial(TAIL, feed ? 24 : 40, -5.5);
+  material.defines.MOUTH_JET = 1;
+  if (feed) material.defines.REX_BREATH = 1;
+  else material.defines.DRAGON_BREATH = 1;
+  material.uniforms.uTime = { value: 0 };
+  material.uniforms.uSeed.value = seed;
+  const mesh = new THREE.Mesh(flightBox, material);
+  mesh.onBeforeRender = beforeVolume;
+  mesh.userData.shared = true;
+  return mesh;
+}
+
 /**
  * The fire a mouth feeds into the ball growing at it: a short stream of flame, its round end deep in the ball,
  * narrowing back down −z to the jaws, flowing in. One unit of scale is a fireball's radius 1; set it in the
@@ -467,11 +555,17 @@ export function chargeFeed(seed: number) {
  * place kept for what scales a glow round it). In flight (no `chargeSeed`) its flame streams back behind it down −z;
  * growing at a mouth (`chargeSeed`) it churns in place. Every fireball shares its materials.
  */
-export function fireBall(radius: number, chargeSeed?: number) {
+export function fireBall(radius: number, chargeSeed?: number, clock?: { value: number }) {
   const group = new THREE.Group();
   const charging = chargeSeed !== undefined;
-  const material = charging ? (sharedCharge ??= ballMaterial(0, 32)) : (sharedFlight ??= ballMaterial(TAIL, 40));
+  const material = clock ? ballMaterial(charging ? 0 : TAIL, charging ? 32 : 40)
+    : charging ? (sharedCharge ??= ballMaterial(0, 32)) : (sharedFlight ??= ballMaterial(TAIL, 40));
+  if (clock) {
+    material.uniforms.uTime = clock;
+    material.defines.AMBER_FIRE = 1;
+  }
   const core = new THREE.Mesh(charging ? ballBox : flightBox, material);
+  core.userData.shared = true;
   // (its fire a little within the radius it is given)
   core.scale.setScalar(radius * 0.85);
   core.onBeforeRender = function (renderer, scene, camera) {
@@ -514,10 +608,14 @@ export class FireBurst {
   private core: THREE.Mesh;
 
   /** `smoke`: 0 → 1 how far what cools turns to smoke (none where a pillar of fire rises through it) */
-  constructor(seed = Math.random(), smoke = 1) {
+  constructor(seed = Math.random(), smoke = 1, palette: 'game' | 'amber' = 'game') {
     this.material = volumeMaterial(BURST_VOLUME, { STEPS: '44', BOX_LO: 'vec3(-1.45)', BOX_HI: 'vec3(1.45)' },
       { uAge: { value: 0 }, uSmoke: { value: smoke }, uFloor: { value: -2 } });
     this.material.uniforms.uSeed.value = seed;
+    if (palette === 'amber') {
+      this.material.defines.AMBER_FIRE = 1;
+      this.material.uniforms.uTime = { value: 0 };
+    }
     this.core = new THREE.Mesh(burstBox, this.material);
     this.core.onBeforeRender = beforeVolume;
     // (over the pillar rising out of it: its billows in front of the column's foot)
@@ -534,6 +632,7 @@ export class FireBurst {
     const reach = radius * BURST_REACH * (this.material.uniforms.uSmoke.value > 0.5 ? 1 : FLASH_SHARE);
     this.core.scale.setScalar(reach);
     this.material.uniforms.uAge.value = Math.min(1, Math.max(0, t));
+    if (this.material.defines.AMBER_FIRE) this.material.uniforms.uTime.value = t;
     this.material.uniforms.uFloor.value = Math.max(-2, -floor / reach);
   }
 

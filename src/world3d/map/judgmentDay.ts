@@ -35,12 +35,12 @@ export const JUDGMENT_DAY = {
   },
 
   metal: {
-    steel: { metalness: 0.88, roughness: 0.32 },
+    steel: { metalness: 0.88, roughness: 0.28 },
     chrome: { metalness: 0.97, roughness: 0.22 },
     joint: { metalness: 0.48, roughness: 0.59 },
-    environment: 0.55,
+    environment: 0.9,
     // The texture contains baked shadows. Recover silver on the exposed plates.
-    plateLift: 0.38,
+    plateLift: 0.55,
     // Switch finishes once during dusk, before the moon reaches full strength.
     onset: 0.65,
   },

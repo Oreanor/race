@@ -22,20 +22,24 @@ export function bumpDamage(impact: number) {
 }
 
 export function resolveVehicleCollision(a: VehicleBody, b: VehicleBody, scale = 1) {
+  const halfLengthA = a.length * scale * 0.5;
+  const halfLengthB = b.length * scale * 0.5;
+  const halfWidthA = (a.width ?? vehicleWidth(a.length)) * scale * 0.5;
+  const halfWidthB = (b.width ?? vehicleWidth(b.length)) * scale * 0.5;
+  // The sum of half-extents bounds the distance between overlapping bodies
+  // for every orientation, including custom widths.
+  const reach = halfLengthA + halfLengthB + halfWidthA + halfWidthB;
+  const north = (b.position[1] - a.position[1]) * radius * Math.PI / 180;
+  if (Math.abs(north) > reach) return null;
   const latitude = (a.position[1] + b.position[1]) * 0.5 * Math.PI / 180;
-  const delta: [number, number] = [
-    (b.position[0] - a.position[0]) * radius * Math.cos(latitude) * Math.PI / 180,
-    (b.position[1] - a.position[1]) * radius * Math.PI / 180,
-  ];
+  const east = (b.position[0] - a.position[0]) * radius * Math.cos(latitude) * Math.PI / 180;
+  if (east * east + north * north > reach * reach) return null;
+  const delta: [number, number] = [east, north];
   const forwardA: [number, number] = [Math.sin(a.heading), Math.cos(a.heading)];
   const rightA: [number, number] = [Math.cos(a.heading), -Math.sin(a.heading)];
   const forwardB: [number, number] = [Math.sin(b.heading), Math.cos(b.heading)];
   const rightB: [number, number] = [Math.cos(b.heading), -Math.sin(b.heading)];
   const axes = [forwardA, rightA, forwardB, rightB];
-  const halfLengthA = a.length * scale * 0.5;
-  const halfLengthB = b.length * scale * 0.5;
-  const halfWidthA = (a.width ?? vehicleWidth(a.length)) * scale * 0.5;
-  const halfWidthB = (b.width ?? vehicleWidth(b.length)) * scale * 0.5;
   let minimumOverlap = Infinity;
   let collisionAxis: [number, number] | null = null;
 
@@ -78,6 +82,13 @@ export function resolveVehicleCollision(a: VehicleBody, b: VehicleBody, scale = 
 
 export { metersBetween, METERS_PER_DEGREE } from './meters.ts';
 
+/** Only Space supplies lift. In free fall W and either strafe key request horizontal thrust. */
+export function wantsMechJets(keys: ReadonlySet<string>, air: boolean) {
+  return keys.has('Space') || air && (
+    keys.has('KeyW') && !keys.has('KeyS') || keys.has('KeyD') !== keys.has('KeyA')
+  );
+}
+
 /** handbrake spin: from this speed (m/s) the tail comes round */
 const SPIN_MIN_SPEED = 5;
 /** Maximum yaw rate and angle for a held handbrake turn. */
@@ -111,6 +122,13 @@ export class VehicleController {
     this.clutched = false;
     this.launch = 0;
   }
+  /** The winch owns the motion. Don't wind up a launch or count throttle travel as fuel. */
+  idleOnCable(dt: number) {
+    this.interruptClutch();
+    this.brakeHeld = this.braking = false;
+    this.handbrakeTurn = this.throttle = this.steer = 0;
+    this.revs += (0.08 - this.revs) * (1 - Math.exp(-dt * 7));
+  }
   /**
    * The player's brake: S held from moving forward stops the car and holds it there;
    * reverse takes a fresh press at a standstill. Bots keep S as brake-into-reverse.
@@ -124,43 +142,55 @@ export class VehicleController {
   boost=0;
   /** where the jets point: 0 back (they push it along), 1 down (they lift it) */
   jetUp=0;
-  /**
-   * The mech walks: one steady pace, no run-up — W walks, S backs off at half that; A/D
-   * turn it on the spot as well as on the move. Space lights the back-pack jets: with W
-   * they turn back to accelerate it. In the air they angle downward at 45 degrees
-   * to soften the descent. Without W they point down for vertical lift.
-   */
   /** Lateral velocity on foot or on jets (m/s, positive to the right). */
   strafe=0;
   /**
-   * `air`: up off the ground (the jets lifted it). On the jets or in the air A/D slide it
-   * sideways. On foot, Shift+A/D step sideways and A/D alone turn.
+   * On foot A/D turn, Shift+A/D sidestep. Space lifts the mech, or with W
+   * drives a dash on the ground and a 45° glide in the air. Letting go of
+   * Space frees the pack to steer the landing without adding lift.
    */
-  walk(dt:number, keys:Set<string>, pace:number, turnRate:number, jet=1, thrust=0, air=false, paceResponse=0) {
-    const forward=Number(keys.has('KeyW'))-Number(keys.has('KeyS'));
-    const jets=keys.has('Space') && thrust>0;
-    const up=jets && forward<=0;
-    const targetJetUp = up ? 1 : air ? 1 - Math.PI / (4 * MECH_JET_SWING) : 0;
-    // the jets light at once and swing round fast: a kick, not a slow spool-up
-    this.boost+=((jets?1:0)-this.boost)*(1-Math.exp(-dt*(jets?14:5)));
-    if(jets) this.jetUp+=(targetJetUp-this.jetUp)*(1-Math.exp(-dt*12));
-    if(up) this.speed=Math.sign(this.speed)*Math.max(0, Math.abs(this.speed)-thrust*0.5*dt);
-    else if(jets) {
+  walk(dt: number, keys: ReadonlySet<string>, pace: number, turnRate: number,
+    jet = 1, thrust = 0, air = false, paceResponse = 0, powered = true) {
+    const forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
+    const steer = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
+    const freeFall = air && thrust > 0 && !keys.has('Space');
+    const jets = thrust > 0 && powered && wantsMechJets(keys, air);
+    this.boost += (Number(jets) - this.boost) * (1 - Math.exp(-dt * (jets ? 14 : 5)));
+    if (jets) {
+      // For a pure strafe the rig swings the bells sideways from the vertical.
+      const pitch = forward <= 0 ? 1 : air && !freeFall ? 1 - Math.PI / (4 * MECH_JET_SWING) : 0;
+      this.jetUp += (pitch - this.jetUp) * (1 - Math.exp(-dt * 12));
+    }
+
+    const sideways = jets || air || keys.has('ShiftLeft') || keys.has('ShiftRight');
+    const walkSpeed = forward < 0 ? -pace * 0.5 : forward * pace;
+    const blend = 1 - Math.exp(-dt * (freeFall ? (jets ? 5 : 9) : 6));
+    let sideSpeed = sideways ? steer * pace * (jets || air ? 1.8 : 0.65) : 0;
+    if (freeFall) {
+      // Steer the whole velocity vector so a sideways correction also kills forward drift.
+      // One shared speed limit keeps diagonal travel as fast as straight travel.
+      let goal = walkSpeed;
+      if (jets) {
+        const ahead = Math.max(0, forward);
+        const speed = pace * jet / Math.hypot(ahead, steer);
+        goal = ahead * speed;
+        sideSpeed = steer * speed;
+      }
+      this.speed += (goal - this.speed) * blend;
+      if (Math.abs(this.speed) < 0.01) this.speed = 0;
+    } else if (jets && forward <= 0) {
+      this.speed = Math.sign(this.speed) * Math.max(0, Math.abs(this.speed) - thrust * 0.5 * dt);
+    } else if (jets) {
       const push = air ? this.boost * Math.sin((1 - this.jetUp) * MECH_JET_SWING) : 1;
       this.speed = Math.min(pace * jet, Math.max(this.speed, air ? 0 : pace) + push * thrust * dt);
+    } else if (this.speed > pace) {
+      this.speed = Math.max(forward > 0 ? pace : 0, this.speed - thrust * 1.4 * dt);
+    } else {
+      this.speed = paceResponse > 0 ? walkSpeed + (this.speed - walkSpeed) * Math.exp(-dt * paceResponse) : walkSpeed;
+      if (walkSpeed === 0 && Math.abs(this.speed) < 0.06) this.speed = 0;
     }
-    else if(this.speed>pace && forward>0) this.speed=Math.max(pace, this.speed-thrust*1.4*dt);
-    else if(forward<=0 && this.speed>pace) this.speed=Math.max(0, this.speed-thrust*1.4*dt);
-    else {
-      const goal = forward > 0 ? pace : forward < 0 ? -pace * 0.5 : 0;
-      this.speed = paceResponse > 0 ? goal + (this.speed - goal) * Math.exp(-dt * paceResponse) : goal;
-      if (goal === 0 && Math.abs(this.speed) < 0.06) this.speed = 0;
-    }
-    const steer=Number(keys.has('KeyD'))-Number(keys.has('KeyA'));
-    const airborneStrafe=jets || air;
-    const sideways=airborneStrafe || keys.has('ShiftLeft') || keys.has('ShiftRight');
-    if(!sideways) this.heading+=steer*turnRate*(this.speed>pace*1.2?0.55:1)*dt;
-    this.strafe+=((sideways?steer*pace*(airborneStrafe?1.8:0.65):0)-this.strafe)*(1-Math.exp(-dt*6));
+    if (!sideways) this.heading += steer * turnRate * (this.speed > pace * 1.2 ? 0.55 : 1) * dt;
+    this.strafe += (sideSpeed - this.strafe) * blend;
     if(Math.abs(this.strafe)<0.01) this.strafe=0;
     this.slip=0; this.launch=0; this.clutched=false; this.throttle=0;
     this.revs+=((jets?0.95:this.speed===0 && this.strafe===0?0.08:0.4)-this.revs)*(1-Math.exp(-dt*6));
@@ -207,17 +237,25 @@ export class VehicleController {
   /** `clutch`: Shift + gas at a standstill revs the engine for a launch; a car's only (not planes, walkers, beasts) */
   step(dt:number, keys:Set<string>, config:{maxSpeed:number; reverseSpeed:number; acceleration:number; braking:number; drag:number; handbrake:number; wheelbase:number; scale?:number}, clutch=true) {
     const scale=config.scale??1, maxSpeed=config.maxSpeed*scale, reverseSpeed=config.reverseSpeed*scale, acceleration=config.acceleration*scale, braking=config.braking*scale, drag=config.drag*scale, handbrakeForce=config.handbrake*scale;
-    const gas=keys.has('KeyW'), brake=keys.has('KeyS');
+    const brake=keys.has('KeyS'), gas=keys.has('KeyW') && !brake;
     const brakePressed = brake && !this.brakeHeld;
     this.brakeHeld = brake;
     const handbrake=keys.has('ShiftLeft')||keys.has('ShiftRight');
+    // A brake press cancels even the brief extra push after a clutch launch.
+    if (brake || handbrake) this.launch = 0;
 
     const boost=keys.has('Space') && !brake && !handbrake && this.speed>=0;
-    const limit=maxSpeed*(boost?1.5:1);
+    // Let excess speed run off over 0.8 s after full boost. Throttle cannot
+    // sustain it, while the brakes still slow the car on top of that loss.
+    const boostLimit = maxSpeed * 1.5;
+    if (!boost && this.speed > maxSpeed) {
+      this.speed = Math.max(maxSpeed, Math.min(boostLimit, this.speed) - maxSpeed * 0.625 * dt);
+    }
+    const limit = boost ? boostLimit : Math.max(maxSpeed, this.speed);
     if(gas && !handbrake) this.speed+=(this.speed<0?braking:acceleration)*dt;
     if(gas && handbrake && this.speed < 1) this.speed=Math.min(this.speed, 0.5);
     if(!brake) this.braking=false;
-    else if(this.stopBeforeReverse && (this.speed>0.1 || (brakePressed && this.speed < -0.1))) this.braking=true;
+    else if(this.stopBeforeReverse && (handbrake || keys.has('KeyW') || this.speed>0.1 || (brakePressed && this.speed < -0.1))) this.braking=true;
     if(brake && this.braking) this.speed=(Math.sign(this.speed)*Math.max(0, Math.abs(this.speed)-braking*dt)) || 0;
     else if(brake) this.speed-=(this.speed>0?braking:acceleration)*dt;
     const steerKey=Number(keys.has('KeyD'))-Number(keys.has('KeyA'));
@@ -253,7 +291,7 @@ export class VehicleController {
     }
     if(!gas&&!brake&&!handbrake&&this.launch<=0){ const loss=drag*dt; this.speed=Math.sign(this.speed)*Math.max(0,Math.abs(this.speed)-loss); }
     this.speed=Math.max(-reverseSpeed,Math.min(limit,this.speed));
-    const drive=Math.abs(this.speed)/(maxSpeed*(boost?1.5:1));
+    const drive = Math.min(1, Math.abs(this.speed) / (boost ? boostLimit : maxSpeed));
     const wanted=clutching?0.95:gas&&!handbrake?0.12+drive*0.78+(boost?0.08:0):0.08+drive*0.4;
     this.revs+=(wanted-this.revs)*(1-Math.exp(-dt*7));
     if(this.launch>0.05) this.revs=Math.max(this.revs, this.launch*0.85);

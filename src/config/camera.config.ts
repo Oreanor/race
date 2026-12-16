@@ -11,6 +11,8 @@ export const cameraConfig = {
   skyPivotPitch: 80,
   maxPitch: 172,
   lookAheadFactor: 1.32,
+  /** CSS-pixel height at which the chase distances and look-ahead are calibrated. */
+  referenceHeight: 960,
   maxZoom: 21.7,
   minZoom: 15.6,
   zoomAtDefault: 20.55,

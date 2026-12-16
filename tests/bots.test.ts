@@ -106,6 +106,16 @@ test('a bot goes from its rounds to a fight, to where it lost its target, looks 
   assert.ok(order.state === 'alert' && metersBetween(order.goTo!, at(120, 0)) < 0.01);
 });
 
+test('a look in a crowd still takes in a player, not only the nearest few', () => {
+  const mind = new Awareness(senses);
+  const me = { position: origin, heading: 0 };
+  const crowd = Array.from({ length: 8 }, (_, i) => who(`mob-${i}`, 8 * Math.sin(i), 12 + i * 4));
+  const player = who('player', 40, 80, { player: true });
+  mind.look(0, me, [...crowd, player], nothing);
+  assert.ok(mind.contacts.has('player'), 'the player is seen among nearer bystanders');
+  assert.ok(mind.contacts.get('player')!.visible);
+});
+
 test('a bot picks whom to go for: who is hitting it and who is nearly done for before who is merely nearest', () => {
   const me = { position: origin, heading: 0, hp: 1 };
   const brain = new BotBrain('a', senses, { ...temper, playerBias: 0 });
@@ -124,6 +134,11 @@ test('a bot picks whom to go for: who is hitting it and who is nearly done for b
   const keen = new BotBrain('c', senses, { ...temper, playerBias: 30 });
   keen.look(0, me, [who('tank', 0, 60), who('player', 0, 90, { player: true })], nothing);
   assert.equal(keen.think(0, me).target?.id, 'player');
+  // a dragon's bias: the player still, even if a nearer tank has just hit it
+  const dragon = new BotBrain('d', senses, { ...temper, playerBias: 70 });
+  dragon.look(0, me, [who('tank', 0, 60), who('player', 0, 90, { player: true })], nothing);
+  dragon.hurt(50, origin, who('tank', 0, 60), 0.04);
+  assert.equal(dragon.think(50, me).target?.id, 'player');
 });
 
 test('a bot badly hurt falls back to its mates and comes again once; alone it fights on, or runs for good', () => {

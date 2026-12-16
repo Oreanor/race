@@ -1,68 +1,28 @@
 import * as THREE from 'three';
 import { glassTint, paintedWindows, windowMask } from './carGlass.ts';
-
-// Sampled atlas hue and the clean enamel colour are independent. Keep the same
-// profile on both LODs. Neutral cars and intricate liveries retain their atlas.
-const finishes: Record<string, [string, string]> = {
-  'car.glb': ['#cc1024', '#ce1025'],
-  'gt40.glb': ['#0969db', '#126dd2'],
-  'ford-32-tudor.glb': ['#071952', '#10235b'],
-  'chevy-taxi.glb': ['#e99b06', '#eda60d'],
-  'gaz-24-militia.glb': ['#f9b705', '#f7b80d'],
-  'family-car.glb': ['#ed4783', '#ef5089'],
-  'ferrari-f40.glb': ['#da0806', '#df0d08'],
-  'laferrari.glb': ['#b5171c', '#ba121b'],
-  'lada-niva.glb': ['#d4080a', '#d41511'],
-};
+import { liveries, liveryTools } from './vehicleLiveries.ts';
+import { classicLiveries } from './classicLiveries.ts';
+import { serviceLiveries } from './serviceLiveries.ts';
+import { sportsLiveries } from './sportsLiveries.ts';
+import { raceLiveries } from './raceLiveries.ts';
+import { markingTools } from './vehicleMarkings.ts';
 
 type Shader = Parameters<THREE.Material['onBeforeCompile']>[0];
-export type BodyPaint = { key: string; procedural?: boolean; matte?: boolean; compile(shader: Shader): string };
+export type BodyPaint = { key: string; procedural?: boolean; matte?: boolean | 'diffuse'; compile(shader: Shader, color?: THREE.Color): string };
 
-// Work in approximate display RGB for hue matching. Subtracting the grey
-// component lets a washed-out reflection still match the surrounding panel.
-const enamel = /* glsl */ `
-  vec3 sampleRGB = sqrt(max(paintTexel.rgb, vec3(0.0)));
-  float peak = max(max(sampleRGB.r, sampleRGB.g), sampleRGB.b);
-  float grey = min(min(sampleRGB.r, sampleRGB.g), sampleRGB.b);
-  float chroma = peak - grey;
-  vec3 hue = (sampleRGB - grey) / max(chroma, 0.001);
-  float matchHue = 1.0 - smoothstep(0.18, 0.44, length(hue - uBodyHue));
-  float coverage = matchHue * smoothstep(0.055, 0.16, chroma)
-                 * smoothstep(0.20, 0.44, chroma / max(peak, 0.001))
-                 * smoothstep(0.32, 0.66, peak / uBodyPeak);
-  paintTexel.rgb = mix(paintTexel.rgb, uBodyColor, coverage);
-`;
+export function stockBodyColor(path: string): string | undefined {
+  return schemes[path.slice(path.lastIndexOf('/') + 1)]?.color;
+}
 
 // Coverage of a band over the projected pixel, including subpixel stripes.
 const bands = /* glsl */ `
   varying vec3 vBody;
   float paintBand(float p, float lo, float hi) {
     float w = max(fwidth(p), 0.00001);
-    return clamp((min(p + 0.5*w, hi) - max(p - 0.5*w, lo)) / w, 0.0, 1.0);
+    // Subtract before adding the half pixel. On a flat panel p can be
+    // large enough that p + 0.5*w and p - 0.5*w round to the same float.
+    return clamp((hi-p)/w + 0.5, 0.0, 1.0) - clamp((lo-p)/w + 0.5, 0.0, 1.0);
   }
-`;
-
-// Coordinates in fractions of vehicle length, from the nose, floor and centreline.
-// Cover the old print within the panel, then draw both sides from the same lines.
-const gtStripes = /* glsl */ `
-  float along = 0.5 - vBody.z;
-  float height = vBody.y;
-  float across = abs(vBody.x);
-  vec3 ivory = vec3(0.82, 0.87, 0.90);
-    // Narrow the mask between the rear vents, keeping the grille slats intact.
-    float vent = paintBand(along, 0.785, 0.892);
-    float deck = paintBand(along, 0.447, 1.01) * paintBand(height, 0.113, 0.30)
-               * paintBand(across, -1.0, mix(0.038, 0.019, vent));
-    float stripe = paintBand(across, 0.007, 0.029);
-    float line = paintBand(height, 0.131, 0.139) + paintBand(height, 0.070, 0.078);
-    float badge = length(vec2(along, height) - vec2(0.476, 0.100));
-    float panel = (paintBand(height, 0.124, 0.147) * paintBand(along, 0.339, 0.647)
-                 + paintBand(height, 0.062, 0.086) * paintBand(along, 0.339, 0.705))
-                * smoothstep(0.063, 0.066, badge);
-  float sidePanel = paintBand(across, 0.165, 0.23);
-  paintTexel.rgb = mix(paintTexel.rgb, mix(uBodyColor, ivory, stripe),
-                       deck * paintBand(across, -1.0, 0.049));
-  paintTexel.rgb = mix(paintTexel.rgb, mix(uBodyColor, ivory, line), panel * sidePanel);
 `;
 
 // Signed distances in fractions of the car length. Use the same contour for
@@ -86,73 +46,38 @@ function installFrame(shader: Shader, frame: THREE.Matrix4) {
   shader.fragmentShader = bands + shader.fragmentShader;
 }
 
-function installEnamel(shader: Shader, [sample, color]: [string, string]) {
-  const hue = new THREE.Vector3().fromArray(new THREE.Color(sample).toArray());
-  hue.set(Math.sqrt(hue.x), Math.sqrt(hue.y), Math.sqrt(hue.z));
-  const peak = Math.max(hue.x, hue.y, hue.z);
-  const grey = Math.min(hue.x, hue.y, hue.z);
-  hue.addScalar(-grey).divideScalar(peak - grey);
-  shader.uniforms.uBodyHue = { value: hue };
-  shader.uniforms.uBodyPeak = { value: peak };
-  shader.uniforms.uBodyColor = { value: new THREE.Color(color) };
-  shader.fragmentShader = 'uniform vec3 uBodyHue, uBodyColor; uniform float uBodyPeak;\n' + shader.fragmentShader;
-}
-
-export function bodyPaint(file: string, placement: THREE.Matrix4, length: number): BodyPaint | undefined {
+export function bodyPaint(file: string, placement: THREE.Matrix4, length: number, far = false): BodyPaint | undefined {
   const scheme = schemes[file];
-  if (scheme) {
-    const frame = placement.clone().multiplyScalar(1 / length);
-    return {
-      key: file,
-      procedural: true,
-      compile(shader) {
-        shader.fragmentShader = 'uniform vec3 uBodyColor, uGlassTint;\n' + windowTrim + shader.fragmentShader;
-        installFrame(shader, frame);
-        shader.uniforms.uGlassTint = { value: glassTint };
-        shader.uniforms.uBodyColor = { value: new THREE.Color(scheme.color) };
-        return scheme.paint;
-      },
-    };
-  }
-  const finish = finishes[file];
-  if (file === 'lada-niva.glb' || file === 'cadillac-ambulance.glb') {
-    const frame = placement.clone().multiplyScalar(1 / length);
-    return {
-      key: file,
-      compile(shader) {
-        if (finish) installEnamel(shader, finish);
-        installFrame(shader, frame);
-        shader.uniforms.uGlassTint = { value: glassTint };
-        shader.vertexShader = 'varying mat3 vGlassBasis;\n' + shader.vertexShader.replace(
-          '#include <begin_vertex>', '#include <begin_vertex>\nvGlassBasis = normalMatrix;',
-        );
-        shader.fragmentShader = 'varying mat3 vGlassBasis; uniform vec3 uGlassTint;\n' +
-          paneEdges + shader.fragmentShader.replace('#include <normal_fragment_maps>', `
-            #include <normal_fragment_maps>
-            normal = normalize(mix(normal, normalize(vGlassBasis * paneNormal), paneFill));`);
-        return (finish ? enamel : '') + measuredGlass(file === 'lada-niva.glb');
-      },
-    };
-  }
+  if (!scheme) return;
+  const frame = placement.clone().multiplyScalar(1 / length);
   const windows = paintedWindows(file);
-  if (!finish && !windows) return;
-  const gt40 = file === 'gt40.glb';
   const f40 = file === 'ferrari-f40.glb';
-  const frame = gt40 || windows ? placement.clone().multiplyScalar(1 / length) : null;
+  const matte = file === 'optimus.glb' || file === 'fire-truck-no5.glb'
+    ? 'diffuse' : f40 || file === 'double-decker.glb';
   return {
-    key: gt40 || f40 ? file : (finish ? 'enamel' : '') + (windows ? '|windows' : ''),
-    matte: f40,
-    compile(shader) {
-      if (finish) installEnamel(shader, finish);
-      if (!frame) return enamel;
+    key: file,
+    procedural: true,
+    matte,
+    compile(shader, color) {
+      shader.fragmentShader = 'uniform vec3 uBodyColor, uGlassTint;\n' + windowTrim + shader.fragmentShader;
+      if (file in projected) {
+        shader.fragmentShader = paneEdges + liveryTools + shader.fragmentShader;
+        shader.uniforms.uFarBody = { value: far ? 1 : 0 };
+      }
+      if (scheme.paint.includes('stamp(')) shader.fragmentShader = markingTools + shader.fragmentShader;
       installFrame(shader, frame);
-      if (gt40) return enamel + gtStripes;
-      Object.assign(shader.uniforms, windows, { uGlassTint: { value: glassTint } });
-      shader.fragmentShader = 'uniform vec3 uGlassTint;\n' + windowMask + shader.fragmentShader;
-      return (finish ? enamel : '') + `
-        float glazing = carWindow(vBody);
-        paintTexel.rgb = mix(paintTexel.rgb, uGlassTint, glazing);
-        paintTexel.a = mix(paintTexel.a, 1.0, glazing);` + (f40 ? f40EngineGlass + f40Trim : '');
+      shader.uniforms.uGlassTint = { value: glassTint };
+      shader.uniforms.uBodyColor = { value: color ?? new THREE.Color(scheme.color) };
+      if (file === 'lada-niva.glb' || file === 'cadillac-ambulance.glb') {
+        return scheme.paint + measuredGlass(shader, file === 'lada-niva.glb');
+      }
+      const paint = (matte ? 'float paintMatte = 0.0;\n' : '') + scheme.paint;
+      if (!windows) return paint;
+      Object.assign(shader.uniforms, windows);
+      shader.fragmentShader = windowMask + shader.fragmentShader;
+      return paint + `
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * uGlassTint, carWindow(vBody));`
+        + (f40 ? f40EngineGlass + f40Trim : '');
     },
   };
 }
@@ -181,7 +106,8 @@ const f40EngineGlass = /* glsl */ `{
   vec3 pane = uGlassTint * (0.88 - 0.38*t + 0.68*lips);
   vec3 rubber = vec3(0.003, 0.005, 0.008);
   pane = mix(rubber, pane, paintBand(edge, -1.0, -0.006) * (1.0 - slots));
-  paintTexel = mix(paintTexel, vec4(pane, 1.0 - 0.5*slots), cover);
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * pane, cover);
+  paintMatte = slots * cover;
 }`;
 
 // The belt line rises towards the rear wheel. Keep the two panes above it.
@@ -193,7 +119,7 @@ const f40Trim = /* glsl */ `{
   float side = paintBand(y, sill, 0.243) * paintBand(z, 0.121, 0.176);
   float door = paintBand(x, max(0.373, 0.373 + 1.73*(y-0.19)), 0.572 + 0.39*(y-0.18));
   float quarter = paintBand(x, 0.588 + 0.39*(y-0.18), min(0.701,0.701-2.52*(y-0.205)));
-  paintTexel.rgb = mix(paintTexel.rgb, uGlassTint, side * (door + quarter));
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * uGlassTint, side * (door + quarter));
 
   // Recessed mesh, two pairs of round lamps and the centre exhaust outlets.
   float rear = paintBand(x, 0.958, 1.02);
@@ -210,14 +136,17 @@ const f40Trim = /* glsl */ `{
   lamp *= 1.0 - 0.46*smoothstep(0.009,0.016,lens);
   lamp = mix(lamp,vec3(1.0,0.72,0.43),paintBand(lens,-1.0,0.005)*0.46);
   float lights = paintBand(lens,-1.0,0.015);
-  paintTexel = mix(paintTexel,vec4(mix(trim,lamp,lights),0.50+0.20*lights),grille);
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * mix(trim,lamp,lights), grille);
+  paintMatte = mix(paintMatte, 1.0-0.4*lights, grille);
   float split = rear*paintBand(y,0.113,0.118);
   float recess = rear*paintBand(length(vec2(max(0.0,z-0.023),y-0.083)),-1.0,0.015);
   float pipe = length(vec2(min(z,abs(z-0.022)),y-0.083));
   vec3 steel = mix(vec3(0.004),vec3(0.29,0.30,0.32),paintBand(pipe,0.007,0.009));
-  paintTexel = mix(paintTexel,vec4(steel,0.5),max(split,recess));
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * steel, max(split,recess));
+  paintMatte = max(paintMatte,max(split,recess));
   float marker = rear*paintBand(z,0.145,0.176)*paintBand(y,0.082,0.095);
-  paintTexel = mix(paintTexel,vec4(0.40,0.016,0.004,0.65),marker);
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * vec3(0.40,0.016,0.004),marker);
+  paintMatte = mix(paintMatte,0.7,marker);
 }`;
 
 // These two meshes have one material each. Paint in vehicle space, including
@@ -434,7 +363,9 @@ const supraPaint = /* glsl */ `{
   diffuseColor.rgb *= base;
 }`;
 
+const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries };
 const schemes: Record<string, { color: string; paint: string }> = {
+  ...projected,
   'mustang-65.glb': { color: '#0a3984', paint: mustangPaint(true) },
   'mustang-2018.glb': { color: '#101972', paint: mustangPaint(false) },
   'vw-bug.glb': { color: '#eea319', paint: beetlePaint },
@@ -451,7 +382,14 @@ const paneEdges = /* glsl */ `
 `;
 
 // One smooth reflection per pane, independent of the original facets.
-function measuredGlass(niva: boolean) {
+function measuredGlass(shader: Shader, niva: boolean) {
+  shader.vertexShader = 'varying mat3 vGlassBasis;\n' + shader.vertexShader.replace(
+    '#include <begin_vertex>', '#include <begin_vertex>\nvGlassBasis = normalMatrix;',
+  );
+  shader.fragmentShader = 'varying mat3 vGlassBasis;\n' +
+    shader.fragmentShader.replace('#include <normal_fragment_maps>', `
+      #include <normal_fragment_maps>
+      normal = normalize(mix(normal, normalize(vGlassBasis * paneNormal), paneFill));`);
   return /* glsl */ `
     float paneFill;
     vec3 paneNormal;
@@ -467,12 +405,22 @@ function measuredGlass(niva: boolean) {
       float aa = max(fwidth(edge)*0.55,0.3);
       paneFill = 1.0 - smoothstep(-aa,aa,edge);
       float frame = 1.0 - smoothstep(3.0-aa,3.0+aa,edge);
-      paintTexel.rgb = mix(paintTexel.rgb,vec3(0.013,0.016,0.019),frame);
-      paintTexel.rgb = mix(paintTexel.rgb,uGlassTint,paneFill);
-      paintTexel.a = mix(paintTexel.a,1.0,frame);
+      vec3 paneColor = mix(vec3(0.013,0.016,0.019), uGlassTint, paneFill);
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * paneColor, frame);
+      ${niva ? nivaPillarNormal : ''}
     }
   `;
 }
+
+// Both faces of the flattened vent recesses share the outer panel's reflection.
+const nivaPillarNormal = /* glsl */ `
+  float across = x - 860.0 + 0.56*(y-350.0);
+  float edgeDistance = max(abs(across)-20.0,abs(y-350.0)-55.0);
+  float pillar = (1.0-smoothstep(0.0,15.0,edgeDistance))*smoothstep(157.0,166.0,z);
+  vec3 pillarNormal = vec3(0.09,0.27,side);
+  paneNormal = mix(pillarNormal,paneNormal,step(pillar,paneFill));
+  paneFill = max(paneFill,pillar);
+`;
 
 const nivaPanes = /* glsl */ `
   float front = paneEdge(zy,vec2(-10.0,304.0),vec2(184.0-0.17*(y-304.0),421.0),10.0);

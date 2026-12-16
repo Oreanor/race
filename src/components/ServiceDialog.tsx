@@ -6,49 +6,54 @@ import { useLang } from '@/i18n/react';
 import Dialog from './ui/Dialog';
 import { Price, priced } from './Price';
 
+const stationAction = {
+  fuel: 'fuelDlg.go', tank: 'fuelDlg.goTank', kerosene: 'fuelDlg.goJet', battery: 'fuelDlg.charge',
+} as const;
+
 /** Fuel station or car service: what you can buy here with your coins. */
-export default function ServiceDialog({ offer, onBuy, onLeave }: { offer: ServiceOffer; onBuy: (litres?: number) => void; onLeave: () => void }) {
+export default function ServiceDialog({ offer, onBuy, onLeave }: { offer: ServiceOffer; onBuy: (units?: number) => void; onLeave: () => void }) {
   useLang();
-  // fuel: litres on the slider — 1 … as much as fits in the tank and the purse
+  // The slider buys whole units of fuel or charge, limited by capacity and coins.
   const most = offer.kind === 'fuel'
     ? Math.max(0, Math.floor(Math.min(offer.tank - offer.level, offer.money / offer.price)))
     : 0;
-  const [litres, setLitres] = useState(most);
-  useEffect(() => { setLitres(most); }, [most]);
+  const [units, setUnits] = useState(most);
+  useEffect(() => { setUnits(most); }, [most]);
   const wallet = <div className="ui-row ui-wallet"><Price value={offer.money} /></div>;
   const leave = <button type="button" className="ui-btn is-ghost" onClick={onLeave}>{t('dialog.leave')}</button>;
 
   if (offer.kind === 'fuel') {
-    // slider, its price, fill up, drive on — nothing else
-    const amount = Math.min(Math.max(1, litres), Math.max(1, most));
+    const battery = offer.service === 'battery';
+    const title = battery ? `🔋 ${t('fuelDlg.charger')}` : `⛽ ${t('fuelDlg.title')}`;
+    const quantity = (n: number) => t(battery ? 'fuelDlg.kwh' : 'fuelDlg.litres', { n: formatNumber(n) });
+    const amount = Math.min(Math.max(1, units), Math.max(1, most));
     const none = most < 1;
-    // a full tank: just say so — no slider, no Fill up
     if (offer.tank - offer.level < 1) {
       return (
-        <Dialog title={<>⛽ {t('fuelDlg.title')}</>} actions={leave}>
-          <div className="ui-row fuel-cost"><span>{t('fuelDlg.full')}</span></div>
+        <Dialog title={title} actions={leave}>
+          <div className="ui-row fuel-cost"><span>{t(battery ? 'fuelDlg.charged' : 'fuelDlg.full')}</span></div>
         </Dialog>
       );
     }
     return (
-      <Dialog title={<>⛽ {t('fuelDlg.title')}</>} actions={<>
-        <button type="button" className="ui-btn" autoFocus disabled={none} onClick={() => onBuy(amount)}>{t('fuelDlg.go')}</button>
+      <Dialog title={title} actions={<>
+        <button type="button" className="ui-btn" autoFocus disabled={none} onClick={() => onBuy(amount)}>{t(stationAction[offer.service])}</button>
         {leave}
       </>}>
         <div className="fuel-slider">
-        <span>{t('fuelDlg.litres', { n: 1 })}</span>
-        <input
-          className="ui-slider"
-          type="range"
-          min={1}
-          max={Math.max(1, most)}
-          step={1}
-          value={amount}
-          disabled={none}
-          aria-label={t('fuelDlg.litres', { n: amount })}
-          onChange={(e) => setLitres(Number(e.target.value))}
-        />
-        <span>{t('fuelDlg.litres', { n: formatNumber(Math.max(1, most)) })}</span>
+          <span>{quantity(1)}</span>
+          <input
+            className="ui-slider"
+            type="range"
+            min={1}
+            max={Math.max(1, most)}
+            step={1}
+            value={amount}
+            disabled={none}
+            aria-label={quantity(amount)}
+            onChange={(e) => setUnits(Number(e.target.value))}
+          />
+          <span>{quantity(Math.max(1, most))}</span>
         </div>
         <div className="ui-row fuel-cost">{none ? <span>{t('dialog.broke')}</span> : <Price value={amount * offer.price} />}</div>
       </Dialog>

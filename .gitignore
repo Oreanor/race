@@ -6,6 +6,7 @@ src-tauri/target/
 src/app/_api.desktop-stash/
 *.tsbuildinfo
 .browser-render-check/
+/output/intro/
 render-check*.png
 .env*
 .claude/

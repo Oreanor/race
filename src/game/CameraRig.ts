@@ -57,9 +57,11 @@ export class CameraRig {
     }
   }
 
-  nudgeCamera(dt: number) {
+  nudgeCamera(dt: number, steeringFlight = false) {
     const yaw = Number(this.game.keys.has('ArrowRight')) - Number(this.game.keys.has('ArrowLeft'));
     if (yaw) this.game.orbit += yaw * dt * 75 * this.game.settings.sensitivity;
+    // Climbing or diving at the screen edge must not change the saved tilt.
+    if (steeringFlight) this.game.mouseSkyEdge = 0;
     const edge = this.game.mouseSkyEdge;
     if (edge && !this.game.overviewTarget && !this.game.dragging && !this.game.lookDragging) {
       const tilt = this.game.pitch + edge * dt * 86 * this.game.settings.sensitivity;

@@ -3,12 +3,32 @@ import { isWallWalker, LIZARD_ID, LIZARD_LENGTH, LIZARD_PATH, LIZARD_SPEED, SPID
 import { SAUCER_ID, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_SPEED } from '../game/Saucer.ts';
 import { BATTLE_TANK_ID, BATTLE_TANK_PATH, BATTLE_TANK_SPEED, trackedOf, DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, DRAGON_ID, DRAGON_LENGTH, DRAGON_PATH, DRAGON_FLY_MAX, MECH_ID, MILITARY_PAINT, WORM_ID, WORM_LENGTH, WORM_PATH, WORM_SPEED, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
 import { t, type MessageKey } from '../i18n/index.ts';
+import { ACCEL_TEST_KMH, kmhToMs, msToKmh } from '../game/units.ts';
 
-export const vehicleConfig = { maxSpeed: 25, reverseSpeed: 25/3.6, acceleration: 7, braking: 12, drag: 1.7, handbrake: 22, wheelbase: 2.6 };
+export const vehicleConfig = { maxSpeed: 25, reverseSpeed: kmhToMs(25), acceleration: 7, braking: 12, drag: 1.7, handbrake: 22, wheelbase: 2.6 };
+
+/** GLB cars face +X; the sim faces +north. */
+const CAR_MODEL_YAW = Math.PI / 2;
+
+export function accelSecondsTo100(acceleration: number) {
+  return Math.round(kmhToMs(ACCEL_TEST_KMH) / acceleration * 10) / 10;
+}
+
+export function displayTopKmh(maxSpeedMps: number) {
+  return Math.round(msToKmh(maxSpeedMps));
+}
 
 export function isWheeledCar(id: string) {
   return id !== MECH_ID && id !== DINO_ID && id !== DRAGON_ID && id !== WORM_ID && !trackedOf(id) && !isWallWalker(id) && id !== FIGHTER_ID && id !== SAUCER_ID;
 }
+
+/** Station wording and units. Every vehicle still uses the same reserve and pricing. */
+export function stationService(id: string) {
+  if (trackedOf(id)) return 'tank';
+  if (id === FIGHTER_ID) return 'kerosene';
+  return isWheeledCar(id) ? 'fuel' : 'battery';
+}
+
 /**
  * Service cars (police, fire truck, ambulance, bus, taxi) and the hauler: never on the lot.
  * They stand parked about town; one stolen with H stays in the garage, like the fighter.
@@ -19,8 +39,8 @@ export function isStealOnly(id: string) {
   return id === FIGHTER_ID || id === BATTLE_TANK_ID || SERVICE_IDS.has(id);
 }
 /**
- * Sold for coins: the ordinary cars and trucks. The fighter and the service cars are stolen, the
- * battle tank is won with the fighter against a column of tanks; walkers and beasts are mission rewards.
+ * Sold for coins: the ordinary cars and trucks. The fighter and the battle tank are stolen off a
+ * military base, the service cars off the kerb; walkers and beasts are mission rewards.
  */
 export function isShopCar(id: string) {
   return isWheeledCar(id) && !SERVICE_IDS.has(id);
@@ -31,46 +51,46 @@ export const FORMER_SHOP_IDS: readonly string[] = [FIGHTER_ID, BATTLE_TANK_ID, .
 // acceleration m/s², maxSpeed m/s, mass kg, engine litres (upgradable later); fuel: tank in litres, real-world mixed consumption in litres per km (range ≈ tank / perKm)
 /** Shelf order: cheapest → most expensive (see carPrice). */
 const carSpecs = [
-  { id: '15', name: 'VW Beetle', label: 'Народный жук', path: '/models/vw-bug.glb', length: 4.0, yaw: Math.PI/2, color: '#e8c547', acceleration: 7.5, maxSpeed: 125 / 3.6, mass: 820, engine: 1.6, fuel: { tank: 40, perKm: 0.09 } },
-  { id: '25', name: 'VW Golf Mk2', label: 'Гольф второй', path: '/models/golf-mk2.glb', length: 4.0, yaw: Math.PI/2, color: '#e8c547', acceleration: 9, maxSpeed: 208 / 3.6, mass: 960, engine: 1.8, fuel: { tank: 55, perKm: 0.085 } },
-  { id: '26', name: 'Audi Sport quattro S1 E2', label: 'Кваттро S1 E2', path: '/models/audi-quattro-87.glb', length: 4.2, yaw: Math.PI/2, color: '#dc143c', acceleration: 19, maxSpeed: 250 / 3.6, mass: 1090, engine: 2.1, fuel: { tank: 60, perKm: 0.2 } },
-  { id: '27', name: 'Datsun 280ZX Turbo', label: 'Датсан 280ZX Turbo', path: '/models/datsun-280zx-turbo.glb', length: 4.5, yaw: Math.PI/2, color: '#1a3a6b', acceleration: 11, maxSpeed: 270 / 3.6, mass: 1180, engine: 2.8, fuel: { tank: 65, perKm: 0.125 } },
-  { id: '02', name: 'Ford 31', label: 'Другой взгляд на город', path: '/models/car-2.glb', length: 4.2, yaw: Math.PI/2, color: '#a4b9a0', acceleration: 12, maxSpeed: 140 / 3.6, mass: 1050, engine: 3.3, fuel: { tank: 55, perKm: 0.14 } },
-  { id: '17', name: 'Family Sedan', label: 'Розовый семейный седан', path: '/models/family-car.glb', length: 4.9, yaw: Math.PI/2, color: '#e89bb5', acceleration: 7.5, maxSpeed: 140 / 3.6, mass: 1500, engine: 3.7, fuel: { tank: 60, perKm: 0.15 } },
-  { id: '16', name: 'ГАЗ-24 Милиция', label: 'Волга на страже порядка', path: '/models/gaz-24-militia.glb', length: 4.73, yaw: Math.PI/2, color: '#f2b705', acceleration: 7, maxSpeed: 145 / 3.6, mass: 1420, engine: 2.4, fuel: { tank: 55, perKm: 0.13 } },
-  { id: '08', name: 'Ford 32 Tudor', label: 'Хот-род тридцатых', path: '/models/ford-32-tudor.glb', length: 4.1, yaw: Math.PI/2, color: '#7a2f2a', acceleration: 8, maxSpeed: 130 / 3.6, mass: 1100, engine: 3.6, fuel: { tank: 53, perKm: 0.18 } },
-  { id: '10', name: 'Chevy Taxi', label: 'Такси по всему миру', path: '/models/chevy-taxi.glb', length: 4.9, yaw: Math.PI/2, color: '#f2c230', acceleration: 9, maxSpeed: 140 / 3.6, mass: 1500, engine: 3.9, fuel: { tank: 65, perKm: 0.16 } },
-  { id: TIME_MACHINE_ID, name: 'ВАЗ-2108 Time Machine', label: 'Назад в будущее по-нашему', path: '/models/vaz2108.glb', length: 4.0, yaw: Math.PI/2, color: '#b9bcc0', acceleration: 8.5, maxSpeed: TIME_MACHINE_SPEED, mass: 900, engine: 1.3, fuel: { tank: 43, perKm: 0.075 } },
-  { id: '03', name: 'Howler', label: 'Громкий характер', path: '/models/car-3.glb', length: 7.5, yaw: Math.PI/2, color: '#c4b7a2', acceleration: 9.5, maxSpeed: 120 / 3.6, mass: 2400, engine: 6.2, fuel: { tank: 70, perKm: 0.3 } },
-  { id: '18', name: 'Fire Truck №5', label: 'Вода под давлением', path: '/models/fire-truck-no5.glb', length: 5.5, yaw: Math.PI/2, color: '#c62828', acceleration: 5.8, maxSpeed: 100 / 3.6, mass: 12500, engine: 8.8, fuel: { tank: 220, perKm: 0.45 } },
-  { id: '20', name: 'Cadillac Ambulance', label: 'Пострадавших — в больницу', path: '/models/cadillac-ambulance.glb', length: 5.6, yaw: Math.PI/2, color: '#f5f5f0', acceleration: 7.2, maxSpeed: 130 / 3.6, mass: 2800, engine: 5.7, fuel: { tank: 90, perKm: 0.22 } },
-  { id: '19', name: 'Double Decker', label: 'Остановка за остановкой', path: '/models/double-decker.glb', length: 11.0, yaw: Math.PI/2, color: '#e8a317', acceleration: 4.5, maxSpeed: 90 / 3.6, mass: 12000, engine: 7.0, fuel: { tank: 200, perKm: 0.45 } },
-  { id: '09', name: 'Fleetline Police', label: 'Закон и порядок', path: '/models/fleetline-police.glb', length: 4.9, yaw: Math.PI/2, color: '#2c3a52', acceleration: 10, maxSpeed: 150 / 3.6, mass: 1550, engine: 3.5, fuel: { tank: 60, perKm: 0.16 } },
-  { id: '21', name: 'Gallardo Police', label: 'Патрульный суперкар', path: '/models/gallardo-police.glb', length: 4.3, yaw: Math.PI/2, color: '#1f6feb', acceleration: 16, maxSpeed: 310 / 3.6, mass: 1500, engine: 5.2, fuel: { tank: 90, perKm: 0.2 } },
-  { id: '12', name: 'Mustang 65', label: 'Дикая лошадь шестидесятых', path: '/models/mustang-65.glb', length: 4.6, yaw: Math.PI/2, color: '#c45c2a', acceleration: 10.5, maxSpeed: 190 / 3.6, mass: 1280, engine: 4.7, fuel: { tank: 60, perKm: 0.17 } },
-  { id: '04', name: 'Toyota Supra 82', label: 'Японская классика', path: '/models/supra-82.glb', length: 4.6, yaw: Math.PI/2, color: '#d9d4c8', acceleration: 11, maxSpeed: 200 / 3.6, mass: 1300, engine: 2.8, fuel: { tank: 61, perKm: 0.12 } },
-  { id: '01', name: 'Ferrari Diaboro', label: 'Первый характер', path: '/models/car.glb', length: 4.2, yaw: Math.PI/2, color: '#f1a453', acceleration: 16, maxSpeed: 349 / 3.6, mass: 1300, engine: 4.7, fuel: { tank: 45, perKm: 0.18 } },
-  { id: '14', name: 'Optimus', label: 'Робот в маскировке', path: '/models/optimus.glb', length: 5.8, yaw: Math.PI/2, color: '#b71c1c', acceleration: 12, maxSpeed: 180 / 3.6, mass: 3800, engine: 14.0, fuel: { tank: 150, perKm: 0.4 } },
-  { id: '13', name: 'Mustang GT 2018', label: 'Пятилитровый рык', path: '/models/mustang-2018.glb', length: 4.8, yaw: Math.PI/2, color: '#1a3a6b', acceleration: 13.5, maxSpeed: 250 / 3.6, mass: 1700, engine: 5.0, fuel: { tank: 59, perKm: 0.13 } },
+  { id: '15', name: 'VW Beetle', path: '/models/vw-bug.glb', length: 4.0, yaw: CAR_MODEL_YAW, color: '#e8c547', acceleration: 7.5, maxSpeed: kmhToMs(125), mass: 820, engine: 1.6, fuel: { tank: 40, perKm: 0.09 } },
+  { id: '25', name: 'VW Golf Mk2', path: '/models/golf-mk2.glb', length: 4.0, yaw: CAR_MODEL_YAW, color: '#e8c547', acceleration: 9, maxSpeed: kmhToMs(208), mass: 960, engine: 1.8, fuel: { tank: 55, perKm: 0.085 } },
+  { id: '26', name: 'Audi Sport quattro S1 E2', path: '/models/audi-quattro-87.glb', length: 4.2, yaw: CAR_MODEL_YAW, color: '#dc143c', acceleration: 19, maxSpeed: kmhToMs(250), mass: 1090, engine: 2.1, fuel: { tank: 60, perKm: 0.2 } },
+  { id: '27', name: 'Datsun 280ZX Turbo', path: '/models/datsun-280zx-turbo.glb', length: 4.5, yaw: CAR_MODEL_YAW, color: '#1a3a6b', acceleration: 11, maxSpeed: kmhToMs(270), mass: 1180, engine: 2.8, fuel: { tank: 65, perKm: 0.125 } },
+  { id: '02', name: 'Ford 31', path: '/models/car-2.glb', length: 4.2, yaw: CAR_MODEL_YAW, color: '#a4b9a0', acceleration: 12, maxSpeed: kmhToMs(140), mass: 1050, engine: 3.3, fuel: { tank: 55, perKm: 0.14 } },
+  { id: '17', name: 'Family Sedan', path: '/models/family-car.glb', length: 4.9, yaw: CAR_MODEL_YAW, color: '#e89bb5', acceleration: 7.5, maxSpeed: kmhToMs(140), mass: 1500, engine: 3.7, fuel: { tank: 60, perKm: 0.15 } },
+  { id: '16', name: 'ГАЗ-24 Милиция', path: '/models/gaz-24-militia.glb', length: 4.73, yaw: CAR_MODEL_YAW, color: '#f2b705', acceleration: 7, maxSpeed: kmhToMs(145), mass: 1420, engine: 2.4, fuel: { tank: 55, perKm: 0.13 } },
+  { id: '08', name: 'Ford 32 Tudor', path: '/models/ford-32-tudor.glb', length: 4.1, yaw: CAR_MODEL_YAW, color: '#7a2f2a', acceleration: 8, maxSpeed: kmhToMs(130), mass: 1100, engine: 3.6, fuel: { tank: 53, perKm: 0.18 } },
+  { id: '10', name: 'Chevy Taxi', path: '/models/chevy-taxi.glb', length: 4.9, yaw: CAR_MODEL_YAW, color: '#f2c230', acceleration: 9, maxSpeed: kmhToMs(140), mass: 1500, engine: 3.9, fuel: { tank: 65, perKm: 0.16 } },
+  { id: TIME_MACHINE_ID, name: 'ВАЗ-2108 Time Machine', path: '/models/vaz2108.glb', length: 4.0, yaw: CAR_MODEL_YAW, color: '#b9bcc0', acceleration: 8.5, maxSpeed: TIME_MACHINE_SPEED, mass: 900, engine: 1.3, fuel: { tank: 43, perKm: 0.075 } },
+  { id: '03', name: 'Howler', path: '/models/car-3.glb', length: 7.5, yaw: CAR_MODEL_YAW, color: '#c4b7a2', acceleration: 9.5, maxSpeed: kmhToMs(120), mass: 2400, engine: 6.2, fuel: { tank: 70, perKm: 0.3 } },
+  { id: '18', name: 'Fire Truck №5', path: '/models/fire-truck-no5.glb', length: 5.5, yaw: CAR_MODEL_YAW, color: '#c62828', acceleration: 5.8, maxSpeed: kmhToMs(100), mass: 12500, engine: 8.8, fuel: { tank: 220, perKm: 0.45 } },
+  { id: '20', name: 'Cadillac Ambulance', path: '/models/cadillac-ambulance.glb', length: 5.6, yaw: CAR_MODEL_YAW, color: '#f5f5f0', acceleration: 7.2, maxSpeed: kmhToMs(130), mass: 2800, engine: 5.7, fuel: { tank: 90, perKm: 0.22 } },
+  { id: '19', name: 'Double Decker', path: '/models/double-decker.glb', length: 11.0, yaw: CAR_MODEL_YAW, color: '#e8a317', acceleration: 4.5, maxSpeed: kmhToMs(90), mass: 12000, engine: 7.0, fuel: { tank: 200, perKm: 0.45 } },
+  { id: '09', name: 'Fleetline Police', path: '/models/fleetline-police.glb', length: 4.9, yaw: CAR_MODEL_YAW, color: '#2c3a52', acceleration: 10, maxSpeed: kmhToMs(150), mass: 1550, engine: 3.5, fuel: { tank: 60, perKm: 0.16 } },
+  { id: '21', name: 'Gallardo Police', path: '/models/gallardo-police.glb', length: 4.3, yaw: CAR_MODEL_YAW, color: '#1f6feb', acceleration: 16, maxSpeed: kmhToMs(310), mass: 1500, engine: 5.2, fuel: { tank: 90, perKm: 0.2 } },
+  { id: '12', name: 'Mustang 65', path: '/models/mustang-65.glb', length: 4.6, yaw: CAR_MODEL_YAW, color: '#c45c2a', acceleration: 10.5, maxSpeed: kmhToMs(190), mass: 1280, engine: 4.7, fuel: { tank: 60, perKm: 0.17 } },
+  { id: '04', name: 'Toyota Supra 82', path: '/models/supra-82.glb', length: 4.6, yaw: CAR_MODEL_YAW, color: '#d9d4c8', acceleration: 11, maxSpeed: kmhToMs(200), mass: 1300, engine: 2.8, fuel: { tank: 61, perKm: 0.12 } },
+  { id: '01', name: 'Ferrari Diaboro', path: '/models/car.glb', length: 4.2, yaw: CAR_MODEL_YAW, color: '#f1a453', acceleration: 16, maxSpeed: kmhToMs(349), mass: 1300, engine: 4.7, fuel: { tank: 45, perKm: 0.18 } },
+  { id: '14', name: 'Optimus', path: '/models/optimus.glb', length: 5.8, yaw: CAR_MODEL_YAW, color: '#b71c1c', acceleration: 12, maxSpeed: kmhToMs(180), mass: 3800, engine: 14.0, fuel: { tank: 150, perKm: 0.4 } },
+  { id: '13', name: 'Mustang GT 2018', path: '/models/mustang-2018.glb', length: 4.8, yaw: CAR_MODEL_YAW, color: '#1a3a6b', acceleration: 13.5, maxSpeed: kmhToMs(250), mass: 1700, engine: 5.0, fuel: { tank: 59, perKm: 0.13 } },
   // the mech: walks at one pace (MechSpec's chassis sets it), built in code from its parts
-  { id: MECH_ID, name: 'Walker Mech', label: 'Шагающий танк', path: 'mech:walker', length: 4.2, yaw: 0, color: MILITARY_PAINT, acceleration: 8, maxSpeed: 20 / 3.6, maxHp: 3000, mass: 32000, engine: 20.0, fuel: { tank: 250, perKm: 0.9 } },
-  { id: '05', name: 'Ford GT40', label: 'Победитель Ле-Мана', path: '/models/gt40.glb', length: 4.1, yaw: Math.PI/2, color: '#4a78c2', acceleration: 15, maxSpeed: 300 / 3.6, mass: 1000, engine: 4.7, fuel: { tank: 70, perKm: 0.25 } },
-  { id: '06', name: 'Batmobile', label: 'Ночной защитник', path: '/models/batmobile.glb', length: 5.2, yaw: Math.PI/2, color: '#30333a', acceleration: 17, maxSpeed: 320 / 3.6, mass: 2300, engine: 7.0, fuel: { tank: 80, perKm: 0.3 } },
-  { id: '11', name: 'McLaren F1 GTR', label: 'Король Ле-Мана 95', path: '/models/mclaren-f1-gtr.glb', length: 4.4, yaw: Math.PI/2, color: '#e8e4da', acceleration: 16.5, maxSpeed: 330 / 3.6, mass: 1050, engine: 6.1, fuel: { tank: 90, perKm: 0.2 } },
-  { id: '22', name: 'Ferrari F40', label: 'Легенда девяностых', path: '/models/ferrari-f40.glb', length: 4.8, yaw: Math.PI/2, color: '#dc143c', acceleration: 15, maxSpeed: 324 / 3.6, mass: 1250, engine: 2.9, fuel: { tank: 70, perKm: 0.22 } },
-  { id: '23', name: 'Ferrari LaFerrari', label: 'Гибридный король', path: '/models/laferrari.glb', length: 4.7, yaw: Math.PI/2, color: '#dc143c', acceleration: 18, maxSpeed: 350 / 3.6, mass: 1565, engine: 6.3, fuel: { tank: 80, perKm: 0.15 } },
-  { id: '24', name: 'Lada Niva', label: 'Свои тропы', path: '/models/lada-niva.glb', length: 3.9, yaw: Math.PI/2, color: '#8f9d8f', acceleration: 6.5, maxSpeed: 137 / 3.6, mass: 1210, engine: 1.7, fuel: { tank: 43, perKm: 0.11 } },
-  { id: '28', name: 'BMW M3 E30', label: 'Бэха тридцатка', path: '/models/bmw-m3-e30.glb', length: 4.4, yaw: Math.PI/2, color: '#dc143c', acceleration: 4.8, maxSpeed: 280 / 3.6, mass: 960, engine: 2.3, fuel: { tank: 60, perKm: 0.1 } },
-  { id: '29', name: 'VW Passat B3', label: 'Пассат третья', path: '/models/vw-passat-b3.glb', length: 4.5, yaw: Math.PI/2, color: '#1a3a6b', acceleration: 4.5, maxSpeed: 240 / 3.6, mass: 1050, engine: 2.0, fuel: { tank: 65, perKm: 0.09 } },
-  { id: FIGHTER_ID, name: 'Kestrel Fighter', label: 'Реактивный истребитель', path: FIGHTER_PATH, length: 15, yaw: 0, color: FIGHTER_PAINT, acceleration: 18, maxSpeed: FIGHTER_MAX_SPEED, maxHp: 2500, mass: 13000, engine: 0, fuel: { tank: 1200, perKm: 2.5 } },
-  { id: SPIDER_ID, name: 'Spider Walker', label: 'Шестилапый робот', path: SPIDER_PATH, length: SPIDER_LENGTH, yaw: 0, color: SPIDER_PAINT, acceleration: 8, maxSpeed: SPIDER_SPEED, maxHp: 2000, mass: 96000, engine: 0, fuel: { tank: 650, perKm: 1.6 } },
-  { id: SAUCER_ID, name: 'Flying Saucer', label: 'Летающая тарелка', path: SAUCER_PATH, length: SAUCER_RADIUS * 2, yaw: 0, color: '#bccad3', acceleration: 80, maxSpeed: SAUCER_SPEED, maxHp: 10000, mass: 180000, engine: 0, fuel: { tank: 1500, perKm: 2 } },
-  { id: TANK_ID, name: 'Tracked Tank', label: 'Гусеничный танк', path: TANK_PATH, length: TANK_LENGTH, yaw: 0, color: TANK_PAINT, acceleration: 5.2, maxSpeed: TANK_SPEED, maxHp: 5000, mass: 43000, engine: 19.2, fuel: { tank: 450, perKm: 1.25 } },
-  { id: BATTLE_TANK_ID, name: 'Battle Tank', label: 'Боевой танк', path: BATTLE_TANK_PATH, length: trackedOf(BATTLE_TANK_ID)!.length, yaw: 0, color: MILITARY_PAINT, acceleration: 6, maxSpeed: BATTLE_TANK_SPEED, maxHp: 3500, mass: 30000, engine: 12, fuel: { tank: 300, perKm: 0.9 } },
-  { id: DINO_ID, name: 'Tyrexosaur Mech', label: 'Мех-тирексозавр', path: DINO_PATH, length: DINO_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 5, maxSpeed: DINO_CHASSIS.speed, maxHp: 8000, mass: 48000, engine: 0, fuel: { tank: 500, perKm: 1.25 } },
-  { id: DRAGON_ID, name: 'Three-Headed Dragon', label: 'Трёхглавый дракон', path: DRAGON_PATH, length: DRAGON_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 4, maxSpeed: DRAGON_FLY_MAX, maxHp: 32000, mass: 400000, engine: 0, fuel: { tank: 2000, perKm: 4 } },
-  { id: WORM_ID, name: 'Mech Worm', label: 'Мех-червь', path: WORM_PATH, length: WORM_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 6, maxSpeed: WORM_SPEED, maxHp: 14000, mass: 260000, engine: 0, fuel: { tank: 1400, perKm: 2.4 } },
-  { id: LIZARD_ID, name: 'Lizard Mech', label: 'Робот-ящерица', path: LIZARD_PATH, length: LIZARD_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 12, maxSpeed: LIZARD_SPEED, maxHp: 2000, mass: 28000, engine: 0, fuel: { tank: 420, perKm: 0.95 } },
+  { id: MECH_ID, name: 'Walker Mech', path: 'mech:walker', length: 4.2, yaw: 0, color: MILITARY_PAINT, acceleration: 8, maxSpeed: kmhToMs(25), maxHp: 3000, mass: 32000, engine: 20.0, fuel: { tank: 250, perKm: 0.9 } },
+  { id: '05', name: 'Ford GT40', path: '/models/gt40.glb', length: 4.1, yaw: CAR_MODEL_YAW, color: '#4a78c2', acceleration: 15, maxSpeed: kmhToMs(300), mass: 1000, engine: 4.7, fuel: { tank: 70, perKm: 0.25 } },
+  { id: '06', name: 'Batmobile', path: '/models/batmobile.glb', length: 5.2, yaw: CAR_MODEL_YAW, color: '#30333a', acceleration: 17, maxSpeed: kmhToMs(320), mass: 2300, engine: 7.0, fuel: { tank: 80, perKm: 0.3 } },
+  { id: '11', name: 'McLaren F1 GTR', path: '/models/mclaren-f1-gtr.glb', length: 4.4, yaw: CAR_MODEL_YAW, color: '#e8e4da', acceleration: 16.5, maxSpeed: kmhToMs(330), mass: 1050, engine: 6.1, fuel: { tank: 90, perKm: 0.2 } },
+  { id: '22', name: 'Ferrari F40', path: '/models/ferrari-f40.glb', length: 4.8, yaw: CAR_MODEL_YAW, color: '#dc143c', acceleration: 15, maxSpeed: kmhToMs(324), mass: 1250, engine: 2.9, fuel: { tank: 70, perKm: 0.22 } },
+  { id: '23', name: 'Ferrari LaFerrari', path: '/models/laferrari.glb', length: 4.7, yaw: CAR_MODEL_YAW, color: '#dc143c', acceleration: 18, maxSpeed: kmhToMs(350), mass: 1565, engine: 6.3, fuel: { tank: 80, perKm: 0.15 } },
+  { id: '24', name: 'Lada Niva', path: '/models/lada-niva.glb', length: 3.9, yaw: CAR_MODEL_YAW, color: '#8f9d8f', acceleration: 6.5, maxSpeed: kmhToMs(137), mass: 1210, engine: 1.7, fuel: { tank: 43, perKm: 0.11 } },
+  { id: '28', name: 'BMW M3 E30', path: '/models/bmw-m3-e30.glb', length: 4.4, yaw: CAR_MODEL_YAW, color: '#dc143c', acceleration: 4.8, maxSpeed: kmhToMs(280), mass: 960, engine: 2.3, fuel: { tank: 60, perKm: 0.1 } },
+  { id: '29', name: 'VW Passat B3', path: '/models/vw-passat-b3.glb', length: 4.5, yaw: CAR_MODEL_YAW, color: '#1a3a6b', acceleration: 4.5, maxSpeed: kmhToMs(240), mass: 1050, engine: 2.0, fuel: { tank: 65, perKm: 0.09 } },
+  { id: FIGHTER_ID, name: 'Kestrel Fighter', path: FIGHTER_PATH, length: 15, yaw: 0, color: FIGHTER_PAINT, acceleration: 18, maxSpeed: FIGHTER_MAX_SPEED, maxHp: 2500, mass: 13000, engine: 0, fuel: { tank: 1200, perKm: 2.5 } },
+  { id: SPIDER_ID, name: 'Spider Walker', path: SPIDER_PATH, length: SPIDER_LENGTH, yaw: 0, color: SPIDER_PAINT, acceleration: 8, maxSpeed: SPIDER_SPEED, maxHp: 2000, mass: 96000, engine: 0, fuel: { tank: 650, perKm: 1.6 } },
+  { id: SAUCER_ID, name: 'Flying Saucer', path: SAUCER_PATH, length: SAUCER_RADIUS * 2, yaw: 0, color: '#bccad3', acceleration: 80, maxSpeed: SAUCER_SPEED, maxHp: 10000, mass: 180000, engine: 0, fuel: { tank: 1500, perKm: 2 } },
+  { id: TANK_ID, name: 'Tracked Tank', path: TANK_PATH, length: TANK_LENGTH, yaw: 0, color: TANK_PAINT, acceleration: 5.2, maxSpeed: TANK_SPEED, maxHp: 5000, mass: 43000, engine: 19.2, fuel: { tank: 450, perKm: 1.25 } },
+  { id: BATTLE_TANK_ID, name: 'Battle Tank', path: BATTLE_TANK_PATH, length: trackedOf(BATTLE_TANK_ID)!.length, yaw: 0, color: MILITARY_PAINT, acceleration: 6, maxSpeed: BATTLE_TANK_SPEED, maxHp: 3500, mass: 30000, engine: 12, fuel: { tank: 300, perKm: 0.9 } },
+  { id: DINO_ID, name: 'Tyrexosaur Mech', path: DINO_PATH, length: DINO_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 5, maxSpeed: DINO_CHASSIS.speed, maxHp: 8000, mass: 48000, engine: 0, fuel: { tank: 500, perKm: 1.25 } },
+  { id: DRAGON_ID, name: 'Three-Headed Dragon', path: DRAGON_PATH, length: DRAGON_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 4, maxSpeed: DRAGON_FLY_MAX, maxHp: 32000, mass: 400000, engine: 0, fuel: { tank: 2000, perKm: 4 } },
+  { id: WORM_ID, name: 'Mech Worm', path: WORM_PATH, length: WORM_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 6, maxSpeed: WORM_SPEED, maxHp: 14000, mass: 260000, engine: 0, fuel: { tank: 1400, perKm: 2.4 } },
+  { id: LIZARD_ID, name: 'Lizard Mech', path: LIZARD_PATH, length: LIZARD_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 12, maxSpeed: LIZARD_SPEED, maxHp: 2000, mass: 28000, engine: 0, fuel: { tank: 420, perKm: 0.95 } },
 ];
 
 type CarSpec = typeof carSpecs[number];
@@ -85,15 +105,15 @@ export const cars = carSpecs.map(car => ({
 }));
 
 export const cities = [
-  { name:'Coimbra', country:'Portugal', coords:[-8.42922,40.20805] as [number,number], heading:145, road:'Avenida Emídio Navarro', note:'У реки, среди холмов' },
-  { name:'Lisbon', country:'Portugal', coords:[-9.14517,38.71923] as [number,number], heading:330, road:'Avenida da Liberdade', note:'Свет, холмы и Атлантика' },
-  { name:'Porto', country:'Portugal', coords:[-8.61085,41.14826] as [number,number], heading:0, road:'Avenida dos Aliados', note:'Красочные улицы над Дору' },
-  { name:'Paris', country:'France', coords:[2.30764,48.86980] as [number,number], heading:295, road:'Avenue des Champs-Élysées', note:'Большие бульвары, маленькие открытия' },
-  { name:'London', country:'United Kingdom', coords:[-0.12615,51.50080] as [number,number], heading:90, road:'Bridge Street', note:'По другую сторону Темзы' },
-  { name:'New York', country:'United States', coords:[-73.98548,40.75803] as [number,number], heading:29, road:'7th Avenue', note:'Город, который не останавливается' },
-  { name:'Tokyo', country:'Japan', coords:[139.70060,35.65957] as [number,number], heading:30, road:'Meiji-dori', note:'Новый поворот на каждом квартале' },
+  { name:'Coimbra', country:'Portugal', coords:[-8.42922,40.20805] as [number,number], heading:145, road:'Avenida Emídio Navarro' },
+  { name:'Lisbon', country:'Portugal', coords:[-9.14517,38.71923] as [number,number], heading:330, road:'Avenida da Liberdade' },
+  { name:'Porto', country:'Portugal', coords:[-8.61085,41.14826] as [number,number], heading:0, road:'Avenida dos Aliados' },
+  { name:'Paris', country:'France', coords:[2.30764,48.86980] as [number,number], heading:295, road:'Avenue des Champs-Élysées' },
+  { name:'London', country:'United Kingdom', coords:[-0.12615,51.50080] as [number,number], heading:90, road:'Bridge Street' },
+  { name:'New York', country:'United States', coords:[-73.98548,40.75803] as [number,number], heading:29, road:'7th Avenue' },
+  { name:'Tokyo', country:'Japan', coords:[139.70060,35.65957] as [number,number], heading:30, road:'Meiji-dori' },
 ];
-export type City = typeof cities[number];
+export type City = (typeof cities)[number] & { note?: string };
 export type Car = typeof cars[number];
 
 const vehicleNameKeys: Partial<Record<string, Extract<MessageKey, `vehicle.${string}`>>> = {
@@ -177,7 +197,7 @@ export function carPrice(car: CarSpec): number {
   if (car.id === DRAGON_ID) return 150_000;
   if (car.id === WORM_ID) return 120_000;
   if (car.id === LIZARD_ID) return 88_000;
-  const kph = car.maxSpeed * 3.6;
+  const kph = msToKmh(car.maxSpeed);
   const raw =
     (kph / 100) ** 3 * 1500 +
     (car.acceleration / 10) ** 3 * 1000 +

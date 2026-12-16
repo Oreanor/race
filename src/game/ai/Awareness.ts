@@ -64,7 +64,8 @@ export class Awareness {
    * they are; the rest it knew of stay where it last had them. The nearest few only (and those it
    * is after already): a look is a ray through the houses.
    */
-  look(now: number, self: { position: Position; heading: number }, candidates: readonly Sensed[], blocked: (who: Sensed) => boolean) {
+  look(now: number, self: { position: Position; heading: number }, candidates: readonly Sensed[], blocked: (who: Sensed) => boolean,
+    tracking?: string | null) {
     const { sight, near, cone, through } = this.senses;
     const inRange: { who: Sensed; range: number }[] = [];
     for (const who of candidates) {
@@ -73,12 +74,19 @@ export class Awareness {
       if (range > Math.max(sight, near)) continue;
       const off = Math.atan2(d.east, d.north) - self.heading;
       const ahead = Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) <= cone;
-      if (range <= near || ahead) inRange.push({ who, range });
+      // Keep tracking an opponent during a turn. A wall still breaks contact.
+      if (range <= near || ahead || (who.id === tracking && this.contacts.get(who.id)?.visible)) inRange.push({ who, range });
     }
-    // (those it knows first, then the nearest)
-    inRange.sort((a, b) => Number(this.contacts.has(b.who.id)) - Number(this.contacts.has(a.who.id)) || a.range - b.range);
+    // (those it knows first, then the nearest; a player in the crowd still gets a look)
+    const priority = (who: Sensed) => who.id === tracking ? 2 : who.player ? 1 : 0;
+    inRange.sort((a, b) => priority(b.who) - priority(a.who) || a.range - b.range);
+    const looks = inRange.slice(0, LOOKS);
+    // If the near ones are all behind a wall, spend one ray on the rest in rotation.
+    if (!through && inRange.length > LOOKS && looks.every(({ who }) => !this.contacts.get(who.id)?.visible)) {
+      looks[LOOKS - 1] = inRange[LOOKS - 1 + Math.floor(now / 300) % (inRange.length - LOOKS + 1)];
+    }
     const seen = new Set<string>();
-    for (const { who } of inRange.slice(0, LOOKS)) {
+    for (const { who } of looks) {
       if (!through && blocked(who)) continue;
       const contact = this.note(now, who);
       this.place(contact, who);

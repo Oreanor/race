@@ -1,6 +1,7 @@
 import { BASE_PATH } from '../config/basePath.ts';
 import type { LizardWallGrip } from '../game/Spider.ts';
 import type { CityPose } from '../game/traffic/CityPatrol.ts';
+import type { HornCall } from '../audio/trafficHorn.ts';
 import type { BattleTeam, BattleWeapon } from '../game/events/Battle.ts';
 import type { UfoPose } from '../game/events/Invasion.ts';
 import type { FighterPose } from '../rendering/vehicleLayer/types.ts';
@@ -17,8 +18,9 @@ export const NET_PORT = 3001;
 /** the multiplayer socket's path on that port */
 /** the multiplayer socket, under the game's base path (config/basePath) */
 export const NET_PATH = `${BASE_PATH}/mp`;
-/** how often a client reports its car, and the server sends everyone a snapshot */
+/** Maximum rates for motion. Unchanged positions still refresh the server's observer timeout. */
 export const NET_HZ = 10;
+export const NET_IDLE_MS = 1000;
 /** chat line length */
 export const CHAT_MAX = 160;
 /** one bullet's damage to another player (the same as to a bot) */
@@ -27,11 +29,18 @@ export const HIT_DAMAGE = 15;
 export const HIT_RANGE = 250;
 /** shared traffic: cars one player drives (and parks, and the police after them) for everybody around */
 export const TRAFFIC_MAX = 80;
+// Cars can be up to 3 km from their driver, and visible to a peer another 3 km away.
+// Allow some travel during interpolation. The global list of players is independent.
+export const TRAFFIC_PEER_RANGE = 6500;
 export const BATTLE_WEAPONS: readonly BattleWeapon[] = ['gun', 'laser', 'rocket', 'flame', 'eyes', 'fireball'];
 export type TrafficShot = { seq: number; point: [number, number]; altitude: number; kind: BattleWeapon; hit: boolean };
 
 /** A car of the shared traffic. Its id starts with the driving player's id and a colon. */
 export type TrafficCar = { id: string; car: string; p: [number, number]; h: number; s: number; hp: number;
+  /** An enemy mech's combat shield, raised by the player running the mission. */
+  shield?: boolean;
+  /** Road height hint for stacked carriageways. */ y?: number;
+  /** Start of a driver's horn sequence. */ horn?: HornCall['kind'];
   /** parked: can be hijacked */ pk?: 1; city?: CityPose; by?: string;
   team?: BattleTeam; fighter?: FighterPose; ufo?: Omit<UfoPose, 'position' | 'lightning'>; shot?: TrafficShot;
 };
@@ -145,7 +154,7 @@ export type ServerMessage =
   | { t: 'trains'; at: number; cars: CarPose[] }
   | { t: 'world-damage'; changes: WorldChange[] };
 
-export const SHARED_MISSION_ID = /^m:(arena|race|delivery|collect|invasion|ufo|battle|future|dragon|tanks):\d{1,2}\/\d{1,7}\/\d{1,7}:\d{1,2}$/;
+export const SHARED_MISSION_ID = /^m:(arena|race|delivery|collect|invasion|ufo|battle|future|dragon):\d{1,2}\/\d{1,7}\/\d{1,7}:\d{1,2}$/;
 
 const plain = (raw: unknown, max: number) => String(raw ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 

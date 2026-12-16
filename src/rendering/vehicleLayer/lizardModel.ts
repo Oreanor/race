@@ -5,7 +5,7 @@ import { solveTwoBone } from '../../game/mech/legIK.ts';
 import { dinoMaterials, headlampBeam } from '../mech/mechModel.ts';
 import {
   addPieces, arcRound, beastPieces, extruded, fuse, headLoop, hingeHub, limbHousing, movePieces,
-  pieceAt, ringAt, ringLoop, ringSkin, skinOver, skinPlate, slitEye, talon, type BeastPieces, type Ring,
+  pieceAt, ringAt, ringLoop, ringSkin, skinOver, skinPlate, slitEye, slitLampPosition, talon, type BeastPieces, type Ring,
 } from '../mech/dinoParts.ts';
 import { spiderHip, spiderPartMatrix, type SpiderLeg, type SpiderModel } from './spiderModel.ts';
 import { setEyeBeams } from '../effects/eyeHeadlights.ts';
@@ -325,7 +325,7 @@ export function buildLizard(_paint?: string, _accent?: string) {
     const beam = headlampBeam(6);
     beam.name = 'lizard-eye-headlight';
     // the beam leaves the front of the eye, at its height (the head carries it, so it turns with the head)
-    beam.position.set(side * (at.x + 0.05), EYE.y, EYE.z + 0.34);
+    beam.position.copy(slitLampPosition(socket, side, 1.2));
     beam.rotation.x = 0.24;
     // as wide as the light it casts on the ground (the shader's cone: ~24° across, ~20° up and down)
     beam.scale.set(4.1, 3.36, 1.5);

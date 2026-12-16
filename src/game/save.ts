@@ -11,6 +11,8 @@ export type GameSave = {
   hp?: number;
   carId: string;
   position: [number, number];
+  /** Which road level to restore at a bridge. The loaded map supplies the actual height. */
+  roadAltitude?: number;
   heading: number;
   place: { name: string; country: string; coords: [number, number] };
   /** road coin ids already taken — stay gone after reload */
@@ -25,8 +27,47 @@ export type GameSave = {
 };
 
 const STORE = 'cityRider.save';
+const RECOVERY = STORE + '.recovery';
+let unreadable: string | null = null;
 /** the mech's parts, kept on their own (upgrades bought stay fitted) */
 const MECH_STORE = 'cityRider.mech';
+
+// Paint can be picked before the first drive, when there is no saved run yet.
+const PAINT_STORE = 'cityRider.paint';
+let paints: Map<string, string> | undefined;
+const paintListeners = new Set<(id: string, color?: string) => void>();
+
+function carPaints() {
+  if (paints) return paints;
+  paints = new Map();
+  try {
+    const saved = JSON.parse(localStorage.getItem(PAINT_STORE) ?? '{}');
+    for (const [id, color] of Object.entries(saved)) {
+      if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) paints.set(id, color);
+    }
+  } catch { /* missing, unreadable or private storage */ }
+  return paints;
+}
+
+export function loadCarPaint(id: string) {
+  return carPaints().get(id);
+}
+
+export function writeCarPaint(id: string, color?: string) {
+  const saved = carPaints();
+  if (color) saved.set(id, color);
+  else saved.delete(id);
+  try {
+    if (saved.size) localStorage.setItem(PAINT_STORE, JSON.stringify(Object.fromEntries(saved)));
+    else localStorage.removeItem(PAINT_STORE);
+  } catch { /* private mode: this session only */ }
+  for (const listener of paintListeners) listener(id, color);
+}
+
+export function onCarPaint(listener: (id: string, color?: string) => void) {
+  paintListeners.add(listener);
+  return () => paintListeners.delete(listener);
+}
 
 export function savedHealthRatio(save: GameSave) {
   const ratio = save.hpRatio ?? (save.hp ?? 1000) / 1000;
@@ -62,20 +103,51 @@ export function keepFormerShopBuys(save: GameSave): GameSave {
   return { ...save, earnedTransport: [...earned] };
 }
 
+function validPosition(p: unknown): p is [number, number] {
+  return Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1])
+    && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 85.1;
+}
+
+function ids(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter(id => typeof id === 'string' && id.length > 0) : [];
+}
+
 export function loadSave(): GameSave | null {
   try {
     const raw = localStorage.getItem(STORE);
+    // Keep an unreadable record intact until a fresh run actually saves.
+    unreadable = raw;
     if (!raw) return null;
     const data = JSON.parse(raw) as GameSave;
-    if (!data || !Array.isArray(data.position) || data.position.length !== 2) return null;
-    if (!Number.isFinite(data.money) || !data.carId) return null;
+    if (!data || !validPosition(data.position)) return null;
+    if (!Number.isFinite(data.money) || typeof data.carId !== 'string' || !data.carId.trim()) return null;
     if (data.collected != null && !Array.isArray(data.collected)) return null;
+    const [lng, lat] = data.position;
+    const place = data.place;
+    data.place = {
+      name: typeof place?.name === 'string' && place.name.trim() ? place.name : `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+      country: typeof place?.country === 'string' ? place.country : '',
+      coords: validPosition(place?.coords) ? place.coords : [lng, lat],
+    };
+    if (!Number.isFinite(data.heading)) data.heading = 0;
+    if (!Number.isFinite(data.roadAltitude)) delete data.roadAltitude;
+    data.fuel = Number.isFinite(data.fuel) ? Math.max(0, Math.min(1, data.fuel)) : 1;
+    if (!Number.isFinite(data.story)) delete data.story;
+    if (!Number.isFinite(data.loan)) delete data.loan;
+    if (!Number.isFinite(data.hpRatio)) delete data.hpRatio;
+    if (data.collected) data.collected = ids(data.collected);
+    if (Array.isArray(data.garage)) data.garage = ids(data.garage);
+    else delete data.garage;
     // (the list was earnedMilitary once, before cars were stolen into it as well)
     const old = (data as { earnedMilitary?: unknown }).earnedMilitary;
-    if (Array.isArray(old)) data.earnedTransport = [...new Set([...(Array.isArray(data.earnedTransport) ? data.earnedTransport : []), ...old])];
+    if (Array.isArray(old) || Array.isArray(data.earnedTransport)) {
+      data.earnedTransport = [...new Set([...ids(data.earnedTransport), ...ids(old)])];
+    }
     delete (data as { earnedMilitary?: unknown }).earnedMilitary;
     if (!Array.isArray(data.earnedTransport)) data.earnedTransport = undefined;
-    return keepFormerShopBuys(data);
+    const restored = keepFormerShopBuys(data);
+    unreadable = null;
+    return restored;
   } catch {
     return null;
   }
@@ -83,15 +155,23 @@ export function loadSave(): GameSave | null {
 
 /** Start over: forget the run (save + active bounty); preferences keep their own keys. */
 export function wipeProgress() {
+  paints = undefined;
   try {
     localStorage.removeItem(STORE);
+    localStorage.removeItem(RECOVERY);
+    unreadable = null;
     localStorage.removeItem('cityRider.bounty');
     localStorage.removeItem(MECH_STORE);
+    localStorage.removeItem(PAINT_STORE);
   } catch { /* private mode: nothing stored */ }
 }
 
 export function writeSave(save: GameSave) {
   try {
+    if (unreadable !== null) {
+      if (localStorage.getItem(STORE) === unreadable) localStorage.setItem(RECOVERY, unreadable);
+      unreadable = null;
+    }
     localStorage.setItem(STORE, JSON.stringify(save));
   } catch { /* private mode: this session only */ }
 }

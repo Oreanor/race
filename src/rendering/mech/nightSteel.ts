@@ -11,6 +11,8 @@ export function nightPanorama() {
   const moon = new THREE.Color(JUDGMENT_DAY.moon.color);
   const sky = new THREE.Color(...JUDGMENT_DAY.night.ambient);
   const c = new THREE.Color();
+  // Give the reflected skyline a silver glint while retaining the blue sky fill.
+  moon.lerp(new THREE.Color(moon.b, moon.b, moon.b), 0.45);
   for (let x = 0; x < width; x++) {
     const az = 2 * Math.PI * x / width;
     const roof = 0.035 + 0.19 * Math.sin(Math.floor(x / 5) * 13.7) ** 2;
@@ -61,6 +63,25 @@ export function nightSteel(source: THREE.MeshPhongMaterial, envMap: THREE.Textur
   const key = material.customProgramCacheKey.bind(material);
   material.customProgramCacheKey = () => key() + '|night-steel';
   return material;
+}
+
+/** Compile the night finishes without loading a second walker or tank. Three
+ * keys these programs on the colour map, face side and instancing. Reuse the
+ * real panorama so its first reflection filter runs under the loader too. */
+export function nightSteelSamples(env: THREE.Texture) {
+  const group = new THREE.Group();
+  const finish = (options: THREE.MeshPhongMaterialParameters = {}) =>
+    nightSteel(new THREE.MeshPhongMaterial(options), env, 'steel');
+  const map = new THREE.Texture();
+  map.colorSpace = THREE.SRGBColorSpace;
+  group.add(
+    new THREE.Mesh(new THREE.PlaneGeometry(), finish({ map })),
+    new THREE.SkinnedMesh(new THREE.PlaneGeometry(), finish({ map })),
+    new THREE.Mesh(new THREE.PlaneGeometry(), finish()),
+    new THREE.Mesh(new THREE.PlaneGeometry(), finish({ side: THREE.DoubleSide })),
+    new THREE.InstancedMesh(new THREE.PlaneGeometry(), finish(), 0),
+  );
+  return group;
 }
 
 // All articulated parts share the same skin array, including newly fitted parts.

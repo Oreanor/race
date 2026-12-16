@@ -15,6 +15,7 @@ type Stream = {
   /** oldest first */
   jets: Jet[];
   gravity: number;
+  widthScale: number;
   /** the first jet's time (the pattern on the water is counted from it) and the water's speed */
   start: number; speed: number;
   /** the time between its last two jets (ms): how long the nozzle is taken to go on running after one */
@@ -124,7 +125,7 @@ export class WaterStreams {
    * The nozzle `key` puts out water at `now`: from a point at a velocity, to fly `flight` s under
    * `gravity`. Returns how much of the nozzle's time this stands for (ms): its sprays are counted by it.
    */
-  emit(key: unknown, e: number, n: number, u: number, ve: number, vn: number, vu: number, gravity: number, flight: number, now: number) {
+  emit(key: unknown, e: number, n: number, u: number, ve: number, vn: number, vu: number, gravity: number, flight: number, now: number, widthScale = 1) {
     let stream = this.byKey.get(key);
     const last = stream?.jets[stream.jets.length - 1];
     let elapsed = 16;
@@ -132,7 +133,7 @@ export class WaterStreams {
     // after a hitch its water is all there, not starting out from the nozzle again
     const held = stream && last && (now - last.born <= BREAK_MS || (stream.idle <= 1 && now - last.born <= HITCH_MS));
     if (!stream || !last || !held) {
-      stream = { key, jets: [], gravity, start: now, speed: Math.hypot(ve, vn, vu), gap: 60, idle: 0, seed: Math.random() * 200 };
+      stream = { key, jets: [], gravity, widthScale, start: now, speed: Math.hypot(ve, vn, vu), gap: 60, idle: 0, seed: Math.random() * 200 };
       this.streams.push(stream);
       this.byKey.set(key, stream);
     } else {
@@ -202,7 +203,7 @@ export class WaterStreams {
         const sl = Math.hypot(sx, sy, sz);
         if (sl > 1e-6) { sx /= sl; sy /= sl; sz /= sl; } else { sx = 1; sy = 0; sz = 0; }
         // far off it keeps a pixel or two of width rather than break up into dots
-        const half = Math.max(points[o + 5], Math.hypot(vx, vy, vz) * 0.0016 * Math.min(1, points[o + 5] / (WIDTH_NOZZLE * 0.5)));
+        const half = stream.widthScale * Math.max(points[o + 5], Math.hypot(vx, vy, vz) * 0.0016 * Math.min(1, points[o + 5] / (WIDTH_NOZZLE * 0.5)));
         const v = vertices * 3;
         position[v] = x - sx * half; position[v + 1] = y - sy * half; position[v + 2] = z - sz * half;
         position[v + 3] = x + sx * half; position[v + 4] = y + sy * half; position[v + 5] = z + sz * half;

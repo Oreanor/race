@@ -199,6 +199,13 @@ function tyre(part: Part, style: WheelStyle, width: number) {
         points.push({ r, z: at(r), c: r < to && r > from ? paint : RUBBER });
       }
       // the stretch before the band is rubber: the colour of a segment is its first point's
+    } else if (style.kind === 'tractor' && z > 0) {
+      // Narrow raised mouldings on the tyre wall.
+      for (const offset of [1, 0.81, 0.76, 0.71, 0.32, 0.27, 0.22, 0]) {
+        const r = rim + (0.955 - rim) * offset;
+        const ridge = offset === 0.76 || offset === 0.27;
+        points.push({ r, z: at(r) + (ridge ? 0.012 : 0), c: ridge ? rgb('#2e2e2e') : rgb('#202020') });
+      }
     } else for (const r of stops) points.push({ r, z: at(r), c: RUBBER });
     return points;
   };
@@ -212,6 +219,16 @@ function tyre(part: Part, style: WheelStyle, width: number) {
     { r: 0.99, z: half * 0.84, c: RUBBER },
     ...outer,
   ]);
+  if (style.kind === 'tractor') {
+    const block = rgb('#222222'), pitch = Math.PI * 2 / 48;
+    for (let i = 0; i < 48; i++) {
+      const a = i * pitch, b = a + pitch * 0.65;
+      part.flat([polar(0.994,a,half*0.846), polar(0.994,b,half*0.846),
+        polar(0.954,b+0.02,half*0.94), polar(0.954,a+0.02,half*0.94)], block);
+      part.flat([polar(1,a,half*0.6), polar(1,b,half*0.6),
+        polar(0.994,b,half*0.846), polar(0.994,a,half*0.846)], RUBBER);
+    }
+  }
 }
 
 /** How much of the rim is a broad lip, and the radius the face inside it is left with. */
@@ -246,6 +263,47 @@ function nuts(part: Part, count: number, radius: number, z: number) {
   for (let i = 0; i < count; i++) {
     const t = (i + 0.5) / count * Math.PI * 2;
     part.stub(Math.cos(t) * radius, Math.sin(t) * radius, z - 0.01, z + 0.022, 0.024, 6, steel, dark);
+  }
+}
+
+// On the drive axles the steel dish is turned inwards. Only the rolled lip
+// and the bolted hub project out into the light.
+function tractorFace(parts: Parts, style: WheelStyle, width: number, front: boolean) {
+  const rim = faceRadius(style), hub = rim * Math.min(0.6, style.hub);
+  const metal = rgb(style.metal), shade = rgb(style.metal, 0.46), deep = rgb(style.metal, 0.085);
+  const lip = rgb(style.lip ?? style.metal);
+  const edge = width * (0.5 - style.inset), centre = edge + style.cone * width;
+  const dish = edge - width * (front ? 0.035 : 0.29);
+  parts.lip.lathe([
+    { r: style.rim, z: width*0.46, c: lip },
+    { r: style.rim*0.975, z: width*0.49, c: lip },
+    { r: rim*0.94, z: width*0.48, c: lip },
+    { r: rim*0.9, z: edge, c: lip },
+  ]);
+  parts.face.lathe([
+    { r: rim*0.9, z: edge, c: front ? shade : deep },
+    { r: rim*0.83, z: dish, c: front ? metal : deep, hard: true },
+    { r: hub*1.12, z: dish, c: front ? shade : deep, hard: true },
+    { r: hub, z: dish+0.016, c: shade },
+    { r: hub*0.99, z: centre-0.014, c: metal },
+    { r: hub*0.92, z: centre, c: metal },
+    { r: hub*0.48, z: centre, c: shade, hard: true },
+    { r: hub*0.42, z: centre-0.02, c: shade },
+  ]);
+  parts.cap.disc(0, 0, centre-0.02, hub*0.43, rgb(style.cap), 24);
+  if (front && style.count > 0) {
+    const ring = (rim*0.83 + hub*1.12) / 2;
+    const vent = Math.min(rim*(0.03 + style.spoke*0.067), ring*2.4/style.count);
+    for (let i = 0; i < style.count; i++) {
+      const [x,y] = polar(ring, i * Math.PI*2/style.count, dish);
+      parts.face.disc(x, y, dish+0.002, vent*1.25, shade, 10);
+      parts.dark.disc(x, y, dish+0.005, vent, HOLE, 10);
+    }
+  }
+  for (let i = 0; i < style.lugs; i++) {
+    const [x,y] = polar(hub*0.71, (i+0.5)*Math.PI*2/style.lugs, centre);
+    parts.dark.disc(x, y, centre+0.002, hub*0.142, HOLE, 10);
+    parts.face.stub(x, y, centre, centre+0.026, hub*0.104, 6, shade, deep);
   }
 }
 
@@ -435,10 +493,11 @@ function wheelSlots(style: WheelStyle) {
  * what is dark behind the disc first, then the disc, the rim's lip and the cap, by finish.
  * `width` is in tyre radii.
  */
-export function wheelGeometry(style: WheelStyle, width: number) {
+export function wheelGeometry(style: WheelStyle, width: number, front = true) {
   const parts: Parts = { rubber: new Part(), face: new Part(), lip: new Part(), cap: new Part(), dark: new Part() };
   tyre(parts.rubber, style, width);
-  face(parts, style, width);
+  if (style.kind === 'tractor') tractorFace(parts, style, width, front);
+  else face(parts, style, width);
   const geometry = new THREE.BufferGeometry();
   const { finishes, slot } = wheelSlots(style);
   const runs: Part[][] = Array.from({ length: finishes.length + 1 }, () => []);

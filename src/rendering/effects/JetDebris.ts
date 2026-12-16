@@ -12,14 +12,23 @@ import { eastNorth } from '../vehicleLayer/geo.ts';
 
 const PER_KIND = 28;
 const GRAVITY = 9.8;
+/**
+ * Mesh slot in the debris batch. Jet: two plates, tail pipe, engine lump.
+ * Car wrecks reuse plate/pipe/lump and add front/rear body halves (pipe is a wheel).
+ * Not PropKind (street furniture) and not facade CITY_PANE.
+ */
+const DEBRIS_KIND = { plateA: 0, plateB: 1, pipe: 2, lump: 3, carFront: 4, carRear: 5 } as const;
+type DebrisKind = (typeof DEBRIS_KIND)[keyof typeof DEBRIS_KIND];
+const isPlate = (kind: number) => kind === DEBRIS_KIND.plateA || kind === DEBRIS_KIND.plateB;
 /** they lie this long (s), then sink into the ground over SINK_S and are gone */
 const LIE_S = 90;
 const SINK_S = 3;
 /** paint of the jet, its bare metal, and scorched */
 const COLORS = ['#8b9299', '#737a81', '#a3a8ad', '#4a4a48', '#2a2725', '#1a1816'].map(c => new THREE.Color(c));
+const CAR_SOOT = new THREE.Color(0x252321);
 
 type Piece = {
-  kind: number; size: number; flat: boolean; lift: number;
+  kind: DebrisKind; size: number; flat: boolean; lift: number;
   e: number; n: number; u: number;
   ve: number; vn: number; vu: number;
   q: THREE.Quaternion; axis: THREE.Vector3; spin: number; scale: THREE.Vector3; color: THREE.Color;
@@ -64,25 +73,47 @@ function lumpGeometry() {
   return geometry;
 }
 
+// Bake uneven soot into the shared meshes so it stays in place as each piece tumbles.
+function sootColors(g: THREE.BufferGeometry, shade = 1) {
+  const p = g.attributes.position;
+  const color = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+  for (let i = 0; i < p.count; i++) {
+    const tone = shade * (0.7 + 0.3 * Math.sin(4 * p.getX(i) + 6 * p.getY(i) + 3 * p.getZ(i)));
+    color.setXYZ(i, tone, tone, tone);
+  }
+  g.setAttribute('color', color);
+}
+
 // One shared low-poly silhouette per end. The front right wheel flies off separately.
 function carChunk(end: 'front' | 'rear' | 'wheel') {
   const parts: THREE.BufferGeometry[] = [];
   function add(g: THREE.BufferGeometry, shade: number, x: number, y: number, z: number) {
     g.translate(x, y, z);
-    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(shade), 3));
+    sootColors(g, shade);
     parts.push(g);
   }
   function wheel(x: number, y: number, z: number) {
-    add(new THREE.CylinderGeometry(0.35, 0.35, 0.24, 14).rotateZ(Math.PI / 2), 0.045, x, y, z);
+    add(new THREE.CylinderGeometry(0.35, 0.35, 0.24, 14).rotateZ(Math.PI / 2), 0.24, x, y, z);
     add(new THREE.CylinderGeometry(0.2, 0.2, 0.26, 12).rotateZ(Math.PI / 2), 0.52, x, y, z);
   }
   if (end === 'wheel') wheel(0, 0, 0);
   else {
     const sign = end === 'front' ? 1 : -1;
-    add(new THREE.BoxGeometry(1.75, 0.62, 1.94), 1, 0, -0.07, 0);
-    add(new THREE.BoxGeometry(1.78, 0.18, 0.18), 0.16, 0, -0.24, sign * 0.96);
-    add(new THREE.BoxGeometry(1.55, 0.45, 0.86).rotateX(-sign * 0.29), 0.12, 0, 0.43, -sign * 0.48);
-    add(new THREE.BoxGeometry(1.54, 0.09, 0.76), 0.78, 0, 0.67, -sign * 0.6);
+    add(new THREE.BoxGeometry(1.75, 0.62, 1.94, 3, 1, 2), 1, 0, -0.07, 0);
+    add(new THREE.BoxGeometry(1.78, 0.18, 0.18, 3), 0.48, 0, -0.24, sign * 0.96);
+    add(new THREE.BoxGeometry(1.52, 0.34, 0.86, 3, 1, 2).rotateX(-sign * 0.22).rotateZ(sign * 0.15), 0.62, sign * 0.06, 0.33, -sign * 0.4);
+    // Buckle the panels together, pulling the torn edge further inward.
+    for (const part of parts) {
+      const p = part.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+        const fold = Math.sin(5 * x + 3 * z);
+        const tear = Math.max(0, -sign * z);
+        p.setXYZ(i, x * (1 - 0.12 * tear), y + 0.09 * fold + 0.14 * sign * x * tear,
+          z + sign * tear * (0.35 - 0.3 * Math.abs(x) + 0.1 * fold));
+      }
+      part.computeVertexNormals();
+    }
     wheel(0.83, -0.38, sign * 0.3);
     if (end === 'rear') wheel(-0.83, -0.38, -0.3);
   }
@@ -93,7 +124,7 @@ export class JetDebris {
   private meshes: THREE.InstancedMesh[];
   private pieces: Piece[] = [];
   private anchor: Position | null = null;
-  private material: THREE.MeshStandardMaterial;
+  private material: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
   private matrix = new THREE.Matrix4();
   private turn = new THREE.Quaternion();
   private spinStep = new THREE.Quaternion();
@@ -103,22 +134,21 @@ export class JetDebris {
   private static readonly Y = new THREE.Vector3(0, 1, 0);
 
   constructor(scene: THREE.Scene, cars = false) {
-    this.material = new THREE.MeshStandardMaterial({ color: '#ffffff', metalness: 0.45, roughness: 0.55, side: THREE.DoubleSide });
+    this.material = cars
+      ? new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })
+      : new THREE.MeshStandardMaterial({ metalness: 0.45, roughness: 0.55, side: THREE.DoubleSide });
     // two plates of skin, a length of tail pipe, a lump of engine
     const geometries = cars
       ? [plateGeometry(5), plateGeometry(7), carChunk('wheel'), lumpGeometry(), carChunk('front'), carChunk('rear')]
       : [plateGeometry(5), plateGeometry(7), new THREE.CylinderGeometry(0.42, 0.5, 1.1, 10, 1, true), lumpGeometry()];
-    this.material.vertexColors = cars;
     this.meshes = geometries.map(geometry => {
-      if (cars && !geometry.hasAttribute('color')) {
-        geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geometry.attributes.position.count * 3).fill(1), 3));
-      }
+      if (cars && !geometry.hasAttribute('color')) sootColors(geometry);
       const mesh = new THREE.InstancedMesh(geometry, this.material, PER_KIND);
       mesh.count = 0;
       // hidden while empty: three still binds the program and uploads the uniforms of a zero-count batch
       mesh.visible = false;
       mesh.frustumCulled = false;
-      mesh.setColorAt(0, COLORS[0]);
+      mesh.setColorAt(0, cars ? CAR_SOOT : COLORS[0]);
       scene.add(mesh);
       return mesh;
     });
@@ -136,9 +166,9 @@ export class JetDebris {
     const carry = Math.min(48, speed * 0.48);
     const fe = Math.sin(heading), fn = Math.cos(heading);
     const counts = [12, 12, 2, 4];
-    const spawn = (kind: number, big: boolean) => {
-      const flat = kind < 2;
-      const size = big ? rand(3, 5.5) : flat ? rand(0.8, 2.2) : kind === 2 ? rand(1.7, 2.5) : rand(1.15, 2.1);
+    const spawn = (kind: DebrisKind, big: boolean) => {
+      const flat = isPlate(kind);
+      const size = big ? rand(3, 5.5) : flat ? rand(0.8, 2.2) : kind === DEBRIS_KIND.pipe ? rand(1.7, 2.5) : rand(1.15, 2.1);
       const a = Math.random() * Math.PI * 2;
       // The larger panels still flutter, but have enough speed to clear the wreck.
       const out = big ? rand(12, 23) : rand(18, 36) / Math.sqrt(size);
@@ -147,38 +177,37 @@ export class JetDebris {
         ? new THREE.Vector3(size * rand(0.8, 1.3), big ? 1.2 : 0.8, size * rand(0.7, 1.2))
         : new THREE.Vector3(size, size, size);
       const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rand(0, 6.3), rand(0, 6.3), rand(0, 6.3)));
-      const lift = flat ? 0.05 * scale.y : kind === 2 ? 0.46 * size : 0.3 * size;
+      const lift = flat ? 0.05 * scale.y : kind === DEBRIS_KIND.pipe ? 0.46 * size : 0.3 * size;
       this.pieces.push({
         kind, size, flat, lift,
         e: rand(-1.5, 1.5) + fe * 2, n: rand(-1.5, 1.5) + fn * 2, u: ground + lift + rand(0.4, 1.8),
         ve: Math.cos(a) * out + fe * ahead, vn: Math.sin(a) * out + fn * ahead, vu: big ? rand(10, 18) : rand(12, 23),
         q, axis: new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize(), spin: rand(3, 11) / Math.sqrt(size),
-        scale, color: COLORS[kind === 3 || Math.random() < 0.3 ? 3 + Math.floor(Math.random() * 3) : Math.floor(Math.random() * 3)],
+        scale, color: COLORS[kind === DEBRIS_KIND.lump || Math.random() < 0.3 ? 3 + Math.floor(Math.random() * 3) : Math.floor(Math.random() * 3)],
         drag: flat ? (big ? 0.55 : 0.3) : 0.08, resting: false, age: 0,
         ground: null, groundE: Infinity, groundN: Infinity, groundAge: 0,
-        smoke: big || kind === 3 ? rand(4, 8) : 0, puffAt: 0,
+        smoke: big || kind === DEBRIS_KIND.lump ? rand(4, 8) : 0, puffAt: 0,
       });
     };
-    for (let kind = 0; kind < counts.length; kind++) for (let i = 0; i < counts[kind]; i++) spawn(kind, false);
+    for (let kind = 0; kind < counts.length; kind++) for (let i = 0; i < counts[kind]; i++) spawn(kind as DebrisKind, false);
     // a wing, a fin and a stabiliser, whole or near enough
-    for (let i = 0; i < 3; i++) spawn(i % 2, true);
-    for (let i = 0; i < 10; i++) spawn(Math.floor(Math.random() * 2), false);
+    for (let i = 0; i < 3; i++) spawn((i % 2 === 0 ? DEBRIS_KIND.plateA : DEBRIS_KIND.plateB), true);
+    for (let i = 0; i < 10; i++) spawn(Math.random() < 0.5 ? DEBRIS_KIND.plateA : DEBRIS_KIND.plateB, false);
   }
 
   /** Cars collapse locally. Keep nearby wrecks in the same instanced batches. */
-  burstCar(at: Position, ground: number, heading: number, paint: string) {
+  burstCar(at: Position, ground: number, heading: number) {
     if (!this.pieces.length) this.anchor = [...at];
     const origin = eastNorth(this.anchor!, at);
     const large = Math.random() < 0.5 ? 2 : 3;
     const small = Math.random() < 0.5 ? 2 : 3;
-    const body = new THREE.Color(paint).multiplyScalar(0.55).addScalar(0.09);
     for (let i = 0; i < large + small; i++) {
       const big = i < large;
       const index = big ? i : i - large;
       const a = heading + (big ? [0, Math.PI, -Math.PI / 2][index] : Math.PI / 2 + index * 2 * Math.PI / small) + rand(-0.25, 0.25);
-      const kind = big ? [4, 5, 0][index] : [2, 1, 1][index];
-      const flat = kind < 2;
-      const size = kind >= 4 ? 2 : kind === 2 ? 0.7 : big ? 1.45 : rand(0.35, 0.65);
+      const kind = (big ? [DEBRIS_KIND.carFront, DEBRIS_KIND.carRear, DEBRIS_KIND.plateA] : [DEBRIS_KIND.pipe, DEBRIS_KIND.plateB, DEBRIS_KIND.plateB])[index];
+      const flat = isPlate(kind);
+      const size = kind >= DEBRIS_KIND.carFront ? 2 : kind === DEBRIS_KIND.pipe ? 0.7 : big ? 1.45 : rand(0.35, 0.65);
       // Clear the flash, then settle 3–4 m from the car including the bounce.
       const out = big ? rand(2.28, 2.55) : rand(2.5, 2.68);
       const e = Math.sin(a), n = Math.cos(a);
@@ -187,13 +216,13 @@ export class JetDebris {
         this.pieces.splice(this.pieces.findIndex(p => p.kind === kind), 1);
       }
       this.pieces.push({
-        kind, size, flat, lift: flat ? 0.06 : kind === 2 ? 0.35 : 0.74,
+        kind, size, flat, lift: flat ? 0.06 : kind === DEBRIS_KIND.pipe ? 0.35 : 0.74,
         e: origin.east + e * 0.45, n: origin.north + n * 0.45, u: ground + rand(0.8, 1.1),
         ve: e * out, vn: n * out, vu: big ? rand(7.2, 7.6) : rand(7.55, 7.95),
         q: new THREE.Quaternion().setFromAxisAngle(JetDebris.Y, -heading),
         axis: new THREE.Vector3(n, rand(-0.5, 0.5), e).normalize(), spin: big ? rand(2, 5) : rand(5, 10),
         scale: flat ? new THREE.Vector3(size, 1, size) : new THREE.Vector3(1, 1, 1),
-        color: kind === 2 ? COLORS[2] : body,
+        color: CAR_SOOT,
         drag: 0.45, resting: false, age: 0,
         ground: null, groundE: Infinity, groundN: Infinity, groundAge: 0,
         smoke: big ? rand(2, 4) : 0, puffAt: 0,
@@ -266,7 +295,7 @@ export class JetDebris {
       if (p.smoke > 0) {
         p.smoke -= dt;
         if (now >= p.puffAt) {
-          p.puffAt = now + (p.resting ? 160 : 55);
+          p.puffAt = now + (p.resting ? 65 : 22);
           smoke(o.east + p.e, o.north + p.n, p.u - altitude + (p.resting ? 0.3 : 0));
         }
       }

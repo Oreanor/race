@@ -1,4 +1,5 @@
 import { BEAST_BODY_PAINT } from './mech/MechSpec.ts';
+import { kmhToMs } from './units.ts';
 import { eastNorth, metersBetween } from './meters.ts';
 import { offsetPosition, type Position, type VehicleController } from './VehicleController.ts';
 
@@ -12,7 +13,7 @@ export const SPIDER_BODY_DROP = 1.8;
 export const SPIDER_WEB_RANGE = 300;
 export const LIZARD_ID = '36';
 export const LIZARD_PATH = 'spider:lizard';
-export const LIZARD_SPEED = 200 / 3.6;
+export const LIZARD_SPEED = kmhToMs(200);
 export const LIZARD_SCALE = 0.7;
 export const LIZARD_BODY_EXTENSION = 6.04 * 0.25;
 /** Chest and pelvis are 0.72 and the tail 0.8 of the first design; with the smaller head, nose to tail ≈ 82% of it. */

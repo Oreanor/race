@@ -1,10 +1,10 @@
-// A car model in the game with its own wheels off and wheels built in code on: they roll with
-// the car and the front ones steer. Where the wheels are is found when the model loads, or
-// read from an edit saved by the wheel editor (/wheels) in public/models/wheels.
+// The prepared GLBs contain a body and tyre locations only. The detailed wheels turn and
+// steer. Distant wheels are a single low-poly mesh shared by copies of the car.
 
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { asset } from '../../../config/basePath.ts';
-import { BODY, cutAll, fitCutters, type Ring } from '../../../app/wheels/core/autoCut.ts';
+import { BODY, cutAll, fitCutters, type Cutter, type Ring } from '../../../app/wheels/core/autoCut.ts';
 import { buildBody, indexedBody } from '../../../app/wheels/core/body.ts';
 import { axleCount, guessCutters } from '../../../app/wheels/core/seeds.ts';
 import { eachOfRuns, frameOf, ringFromFile, type WheelsFile } from '../../../app/wheels/core/wheelsFile.ts';
@@ -25,37 +25,37 @@ export function wheeledModel(path: string) {
 let savedList: Promise<Set<string>> | null = null;
 /** The edit saved for a model, if there is one. */
 async function savedEdit(name: string): Promise<WheelsFile | null> {
-  savedList ??= fetch(asset('/models/wheels/index.json'))
+  savedList ??= fetch(asset('/models/wheels/index.json'), { signal: AbortSignal.timeout(10_000) })
     .then(response => response.ok ? response.json() as Promise<string[]> : [])
     .then(list => new Set(list), () => new Set<string>());
   if (!(await savedList).has(name)) return null;
   try {
-    const response = await fetch(asset(`/models/wheels/${name}.json`));
+    const response = await fetch(asset(`/models/wheels/${name}.json`), { signal: AbortSignal.timeout(10_000) });
     return response.ok ? await response.json() as WheelsFile : null;
   } catch {
     return null;
   }
 }
 
-/**
- * Take the wheels off a freshly loaded model and put built ones on. `scene` is the GLTF's
- * scene, not yet moved or scaled; its meshes are replaced by one body mesh and the wheels.
- */
+/** Keep the GLB geometry intact on the normal path. Only an editor override or a
+ * newly imported, unprocessed model needs the editable triangle soup. */
 export async function fitWheels(scene: THREE.Object3D, name: string) {
   const file = await savedEdit(name);
-  const { soup, topology, materials } = readModel(scene);
-  let cutters = fitCutters(topology, guessCutters(name, topology));
-  if (!cutters.length) return;
-  let assign = cutAll(topology, cutters);
-  let places: (Ring | null)[] = cutters.map(() => null);
+  const mounts = scene.userData.wheelMounts as Cutter[] | undefined;
   let style: WheelStyle = { ...defaultWheelStyle, ...stylePresets[name] };
+  if (mounts && !file) return attachWheels(scene, mounts, style);
+  const { soup, topology, materials } = readModel(scene);
+  let cutters = mounts ?? fitCutters(topology, guessCutters(name, topology));
+  if (!cutters.length) return;
+  let assign = mounts ? new Int8Array(topology.triangles).fill(BODY) : cutAll(topology, cutters);
+  let places: (Ring | null)[] = cutters.map(() => null);
   let kept: 1 | -1 | 0 = 0, plane = 0;
   // an edit made on this very model: its cut, places and style are the truth
   if (file && file.version === 1 && file.triangles === topology.triangles && file.wheels.length === cutters.length) {
     const frame = frameOf(topology.min, topology.max);
     cutters = file.wheels.map(wheel => ringFromFile(wheel.cutter, frame));
     places = file.wheels.map(wheel => wheel.place && ringFromFile(wheel.place, frame));
-    assign = new Int8Array(topology.triangles).fill(BODY);
+    assign.fill(BODY);
     file.wheels.forEach((wheel, k) => eachOfRuns(wheel.cut, (t) => { assign[t] = k; }));
     style = { ...defaultWheelStyle, ...file.style };
     kept = file.mirror === 'left' ? 1 : file.mirror === 'right' ? -1 : 0;
@@ -75,11 +75,15 @@ export async function fitWheels(scene: THREE.Object3D, name: string) {
   scene.traverse((node) => { if (node instanceof THREE.Mesh) node.geometry.dispose(); });
   scene.clear();
   scene.add(new THREE.Mesh(geometry, materials));
+  attachWheels(scene, cutters, style, places, kept, plane);
+}
 
+function attachWheels(scene: THREE.Object3D, cutters: Cutter[], style: WheelStyle,
+  places: (Ring | null)[] = [], kept = 0, plane = 0) {
   const own = (k: number): Ring => places[k] ?? cutters[k];
   const wheelMats = wheelMaterials(style);
   // wheels of one size share their triangles: most cars have two sizes at most
-  const shapes = new Map<number, THREE.BufferGeometry>();
+  const shapes = new Map<string, THREE.BufferGeometry>();
   cutters.forEach((cutter, k) => {
     // on a reflected body the wheels of the kept side are reflected with it
     const twin = kept && cutter.side !== kept ? own(k ^ 1) : null;
@@ -88,8 +92,9 @@ export async function fitWheels(scene: THREE.Object3D, name: string) {
     holder.position.set(ring.x, ring.y, ring.face - cutter.side * ring.width / 2);
     if (cutter.side === -1) holder.rotation.y = Math.PI;
     const width = Math.round(ring.width / ring.r * 20) / 20;
-    let shape = shapes.get(width);
-    if (!shape) shapes.set(width, shape = wheelGeometry(style, width));
+    const key = style.kind === 'tractor' && k >= 2 ? 'rear-' + width : String(width);
+    let shape = shapes.get(key);
+    if (!shape) shapes.set(key, shape = wheelGeometry(style, width, k < 2));
     const mesh = new THREE.Mesh(shape, wheelMats);
     mesh.scale.setScalar(ring.r);
     mesh.userData.wheelStyle = style;
@@ -102,6 +107,32 @@ export async function fitWheels(scene: THREE.Object3D, name: string) {
   });
   // between the first axle and the last, for how far the front wheels turn in a bend
   scene.userData.wheelbase = Math.abs(own(cutters.length - 1).x - own(0).x);
+}
+
+/** At traffic distance the tyre spans only a few pixels. One draw for all axles,
+ * Usually 48 triangles per wheel, with a darker approximation of the model's rim colour. */
+export function distantWheels(scene: THREE.Group, name: string) {
+  const mounts = scene.userData.wheelMounts as Cutter[] | undefined;
+  if (!mounts?.length) return null;
+  const style = { ...defaultWheelStyle, ...stylePresets[name] };
+  const rubber = new THREE.Color('#161616'), rim = new THREE.Color(style.metal).multiplyScalar(0.55);
+  const parts: THREE.BufferGeometry[] = [];
+  function add(shape: THREE.BufferGeometry, color: THREE.Color) {
+    shape.deleteAttribute('uv');
+    const colors = new THREE.BufferAttribute(new Float32Array(shape.attributes.position.count * 3), 3);
+    for (let i = 0; i < colors.count; i++) colors.setXYZ(i, color.r, color.g, color.b);
+    shape.setAttribute('color', colors);
+    parts.push(shape);
+  }
+  for (const [k, { x, y, face, side, r, width }] of mounts.entries()) {
+    add(new THREE.CylinderGeometry(r, r, width, 10).rotateX(Math.PI / 2)
+      .translate(x, y, face - side * width / 2), rubber);
+    const disc = r * style.rim, rear = style.kind === 'tractor' && k >= 2;
+    const turn = side < 0 ? Math.PI : 0, z = face + side * r * 0.02;
+    if (rear) add(new THREE.RingGeometry(disc * 0.86, disc, 8).rotateY(turn).translate(x, y, z), rim);
+    add(new THREE.CircleGeometry(rear ? disc * style.hub : disc, 8).rotateY(turn).translate(x, y, z), rim);
+  }
+  return mergeGeometries(parts);
 }
 
 /** After the model is scaled to the car's length: the wheels' sizes in metres. */

@@ -36,7 +36,7 @@ export const stylePresets: Record<string, Preset> = {
   'mustang-65': mustang65,
   'supra-82': { kind: 'spokes', count: 8, spoke: 0.62, taper: 0.1, rim: 0.68, hub: 0.4, lugs: 4, inset: 0.12, metal: '#cacac9', finish: 'polished', cap: '#b5b5b6', capFinish: 'polished' },
   'car': { kind: 'disc', count: 5, rim: 0.62, hub: 0.32, lugs: 0, inset: 0.12, metal: '#2b2f33', finish: 'satin', cap: '#6d6866', capFinish: 'satin' },
-  'optimus': { kind: 'disc', count: 5, spoke: 0.9, rim: 0.74, hub: 0.46, lugs: 0, inset: 0.12, metal: '#cfcfce', finish: 'polished', cap: '#26272a', capFinish: 'matte' },
+  'optimus': { kind: 'tractor', count: 10, spoke: 0.65, rim: 0.62, hub: 0.49, lugs: 8, inset: 0.07, metal: '#e1e4e9', finish: 'satin', cap: '#24262a', capFinish: 'satin' },
   'mustang-2018': { kind: 'spokes', count: 5, spoke: 0.9, taper: 0.05, rim: fiveSpokeRim, hub: 0.3, lugs: 0, inset: 0.1, metal: '#cddbe4', finish: 'polished', cap: '#c1cedb', capFinish: 'polished' },
   'gt40': { kind: 'spokes', count: 10, spoke: 0.3, taper: 0.3, rim: 0.68, hub: 0.28, lugs: 0, inset: 0.16, metal: '#ececea', finish: 'polished', cap: '#b3afa3', capFinish: 'chrome' },
   'batmobile': { kind: 'cap', hub: 0.7, rim: 0.62, inset: 0.1, cone: -0.03, metal: '#8f8f8f', finish: 'satin', cap: '#a6a6a6', capFinish: 'satin' },

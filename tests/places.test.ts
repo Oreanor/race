@@ -15,20 +15,13 @@ test('a searched city becomes a drivable place', () => {
   assert.equal(kazan.note, 'Татарстан · Россия');
 });
 
-test('known countries keep the names the architecture already understands', () => {
-  const [paris] = placesFromSearch([{
-    lat: '48.85', lon: '2.35', name: 'Paris',
-    address: { country: 'France', country_code: 'fr' },
-  }]);
-  assert.equal(paris.country, 'France');
-});
-
-test('duplicate hits collapse', () => {
-  const rows = [
-    { lat: '48.85', lon: '2.35', name: 'Paris', address: { country_code: 'fr' } },
-    { lat: '48.851', lon: '2.351', name: 'Paris', address: { country_code: 'fr' } },
-  ];
-  assert.equal(placesFromSearch(rows).length, 1);
+test('nearby duplicate hits keep the first coordinates and normalize the country for architecture', () => {
+  const address = { country: 'France métropolitaine', country_code: 'FR' };
+  const places = placesFromSearch([
+    { lat: '48.85', lon: '2.35', name: 'Paris', address },
+    { lat: '48.851', lon: '2.351', name: 'PARIS', address },
+  ]);
+  assert.deepEqual(places.map(p => [p.country, p.coords]), [['France', [2.35, 48.85]]]);
 });
 
 test('search hits say what and where they are', () => {

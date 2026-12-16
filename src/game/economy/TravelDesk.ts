@@ -108,6 +108,7 @@ export class TravelDesk {
 
   /** Pay for the trip. Returns what the player carries to the destination, or null when it is too expensive. */
   buyTicket(destination: [number, number]): PlayerCarry | null {
+    if (!this.open) return null;
     const hub = this.offeredHub ? this.hubs.get(this.offeredHub) : null;
     if (!hub) return null;
     const price = ticketPrice(this.host.vehicle.position, destination, hub.kind);

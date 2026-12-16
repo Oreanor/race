@@ -4,6 +4,7 @@ import { decodeTerrarium, DEM_SIZE, padDem, sampleDem } from '../src/world3d/til
 import type { VectorTile } from '@mapbox/vector-tile';
 import { restoreSummits } from '../src/world3d/tiles/summits.ts';
 import { buildGround } from '../src/world3d/tiles/groundVector.ts';
+import { ROAD_GRADE } from '../src/world3d/tiles/roadNetwork.ts';
 
 function summitTile(x: number, y: number, ele: number | undefined, kind = 'peak') {
   return { layers: {
@@ -31,6 +32,45 @@ test('a mapped summit above a displaced crest survives smoothing of the paths on
   for (let i = 0; i < heights.length; i++) {
     assert.ok(heights[i] >= raw[i]);
     if (Math.hypot(i % 65 - 28.08, Math.floor(i / 65) - 43.6) > 5.2) assert.equal(heights[i], raw[i]);
+  }
+});
+
+test('a summit above a road preserves the grade across its full width, even on split and reversed ways', () => {
+  const cell = 35, grid = 64, n = grid + 1;
+  const dem = Float32Array.from({ length: DEM_SIZE ** 2 }, (_, k) =>
+    620 - 25 * Math.max(0, (Math.floor(k / DEM_SIZE) + 0.5) / 4 - 44));
+  // The axis is just shy of row 41. The far shoulder uses triangles in the next row.
+  const build = (lines: number[][], ele?: number, brunnel?: string, y = 41 * 64 - 1) => {
+    const vt = summitTile(28.08, 43.6, ele);
+    const paths = vt.layers.transportation;
+    const transportation = { extent: 4096, length: lines.length + 1, feature: (i: number) =>
+      i === 0 ? paths.feature(0) : {
+        type: 2, properties: { class: 'minor', brunnel },
+        loadGeometry: () => [lines[i - 1].map(x => ({ x: 64 * x, y }))],
+      } };
+    const tile = { layers: { ...vt.layers, transportation } } as unknown as VectorTile;
+    return buildGround(tile, grid * cell, grid, dem, 1, true);
+  };
+  const whole = [[18, 38]];
+  const base = build(whole).heights;
+  const { heights, driveHeights } = build(whole, 710);
+  assert.deepEqual(heights, driveHeights);
+  assert.deepEqual(heights, build([[38, 29], [25, 29], [25, 18]], 710).heights);
+  assert.equal(heights[43 * n + 28], 710);
+  for (let k = 0; k < heights.length; k++) assert.ok(heights[k] >= base[k]);
+  for (const z of [40, 41, 42]) for (let x = 18; x < 38; x++) {
+    const k = z * n + x;
+    assert.ok(Math.abs(heights[k + 1] - heights[k]) <= cell * ROAD_GRADE + 1e-4);
+  }
+  const pathsOnly = build([], 710).heights;
+  assert.ok(pathsOnly[41 * n + 28] > heights[41 * n + 28] + 30);
+  for (const brunnel of ['tunnel', 'bridge']) assert.deepEqual(build(whole, 710, brunnel).heights, pathsOnly);
+  // If a vehicle road actually crosses the summit, a forced spot height
+  // would turn its centre into a spike.
+  const crossing = build(whole, 710, undefined, 43.5 * 64).heights;
+  for (let x = 18; x < 38; x++) {
+    const k = 43 * n + x;
+    assert.ok(Math.abs(crossing[k + 1] - crossing[k]) <= cell * ROAD_GRADE + 1e-4);
   }
 });
 
@@ -90,4 +130,23 @@ test('a black DEM pixel (no data, out in the open ocean) is sea level, not 32 km
   assert.equal(h[1], -120);
   assert.equal(h[2], 250);
   assert.equal(h[3], 0);
+});
+
+test('a contaminated Terrarium rim cannot pull roads into a trench on either tile', () => {
+  const rgba = new Uint8ClampedArray(S * S * 4);
+  const set = (x: number, y: number, h: number) => {
+    const v = h + 32768;
+    rgba.set([v >> 8, v & 255, 0, 255], 4 * (y * S + x));
+  };
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) set(x, y, 11);
+  for (let x = 113; x <= 128; x++) set(x, 0, -5459);
+  set(0, 50, -1409);
+  set(40, 40, -1800);
+  for (let x = S - 3; x < S; x++) set(x, 50, -2300);
+  const south = decodeTerrarium(rgba), north = new Float32Array(S * S).fill(9);
+  assert.equal(south[50 * S], 11);
+  assert.equal(south[40 * S + 40], -1800);
+  assert.equal(south[51 * S - 1], -2300);
+  assert.equal(sampleDem(padDem(north, { ...none, s: south }), 120, S), 10);
+  assert.equal(sampleDem(padDem(south, { ...none, n: north }), 120, 0), 10);
 });

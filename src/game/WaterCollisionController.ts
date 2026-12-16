@@ -120,53 +120,86 @@ export class WaterCollisionController {
   }
 
   collect(origin: Position, water: Iterable<MapFeature>, roads: Iterable<MapFeature>) {
+    for (const _ of this.collectSteps(origin, water, roads)) { /* synchronous spawn */ }
+  }
+
+  *collectSteps(at: Position, water: Iterable<MapFeature>, roads: Iterable<MapFeature>) {
+    const origin: Position = [...at];
     const seen = new Set<string>();
     const polygons: Polygon[] = [];
+    let scanned = 0;
     for (const feature of water) {
+      if (++scanned % 32 === 0) yield null;
       for (const shape of polygonsOf(feature.geometry)) {
         const outer = shape[0];
         if (!outer || outer.length < 3 || !bboxNear(origin, outer, REACH)) continue;
         const key = `${feature.id ?? ''}:${outer[0][0].toFixed(5)}:${outer[0][1].toFixed(5)}:${outer.length}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        polygons.push(shape.map((ring) => ring.map((point) => [point[0], point[1]] as Point)));
+        polygons.push(shape);
       }
     }
     const bridges: { line: Position[]; half: number }[] = [];
+    yield null;
     for (const feature of roads) {
+      if (++scanned % 128 === 0) yield null;
       if (!isBridge(feature.properties)) continue;
       const half = deckHalf(String(feature.properties?.class ?? ''));
       for (const line of linesOf(feature.geometry)) {
-        if (line.length < 2) continue;
-        const near = line.some((point) => metersBetween(origin, point) < REACH);
-        if (!near) continue;
-        bridges.push({ line: line.map((point) => [point[0], point[1]]), half });
+        if (line.length >= 2 && line.some(point => metersBetween(origin, point) < REACH)) bridges.push({ line, half });
       }
     }
-    this.update(origin, polygons, bridges);
+    yield null;
+    yield* this.projectSteps(origin, polygons, bridges);
   }
 
   update(origin: Position, polygons: Polygon[], bridges: { line: Position[]; half: number }[]) {
-    this.origin = [...origin];
-    this.anchor = [...origin];
-    this.ready = true;
-    this.polygons = polygons.flatMap((polygon) => {
-      const rings = polygon.map((ring) => ring.map((point) => this.local(point)));
-      const outer = rings[0];
-      if (!outer || outer.length < 3) return [];
-      return [{
-        rings,
-        bounds: [Math.min(...outer.map((point) => point[0])), Math.min(...outer.map((point) => point[1])), Math.max(...outer.map((point) => point[0])), Math.max(...outer.map((point) => point[1]))],
-      }];
-    });
-    this.bridges = [];
-    for (const bridge of bridges) {
-      const line = bridge.line.map((point) => this.local(point));
+    for (const _ of this.projectSteps(origin, polygons, bridges)) { /* synchronous replacement */ }
+  }
+
+  private *projectSteps(origin: Position, polygons: Polygon[], bridges: { line: Position[]; half: number }[]) {
+    const nextPolygons: LocalPolygon[] = [];
+    const nextBridges: LocalBridge[] = [];
+    const cos = Math.cos(origin[1] * Math.PI / 180);
+    const project = (p: Point): Point => [(p[0] - origin[0]) * METERS * cos, (p[1] - origin[1]) * METERS];
+    let count = 0;
+    for (const polygon of polygons) {
+      if (!polygon[0] || polygon[0].length < 3) continue;
+      const rings: Polygon = [];
+      const bounds = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const ring of polygon) {
+        const points: Point[] = [];
+        for (const point of ring) {
+          if (++count % 512 === 0) yield null;
+          const p = project(point);
+          points.push(p);
+          if (!rings.length) {
+            bounds[0] = Math.min(bounds[0], p[0]);
+            bounds[1] = Math.min(bounds[1], p[1]);
+            bounds[2] = Math.max(bounds[2], p[0]);
+            bounds[3] = Math.max(bounds[3], p[1]);
+          }
+        }
+        rings.push(points);
+      }
+      nextPolygons.push({ rings, bounds });
+    }
+    for (const { line, half } of bridges) {
+      if (line.length < 2) continue;
+      let a = project(line[0]);
       for (let i = 1; i < line.length; i++) {
-        if (Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]) < 0.2) continue;
-        this.bridges.push({ ax: line[i - 1][0], ay: line[i - 1][1], bx: line[i][0], by: line[i][1], half: bridge.half });
+        if (++count % 512 === 0) yield null;
+        const b = project(line[i]);
+        if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.2) nextBridges.push({ ax: a[0], ay: a[1], bx: b[0], by: b[1], half });
+        a = b;
       }
     }
+    // Every query sees a complete set in one coordinate system, even if a job is cancelled.
+    this.origin = [...origin];
+    this.anchor = [...origin];
+    this.polygons = nextPolygons;
+    this.bridges = nextBridges;
+    this.ready = true;
   }
 
   resolve(from: Position, to: Position, heading: number, scale = 1, elevated: BridgeSupport = false) {

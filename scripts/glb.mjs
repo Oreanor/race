@@ -1,6 +1,10 @@
 // A binary glTF file read and written by hand, for the scripts that tidy the car models
 // (car-atlases.mjs, car-normals.mjs): its JSON, its one buffer, an accessor's numbers.
 import fs from 'node:fs';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+
+await MeshoptDecoder.ready;
+export const MESHOPT = 'EXT_meshopt_compression';
 
 export const COMPONENT = { 5120: ['getInt8', 1, 127], 5121: ['getUint8', 1, 255], 5122: ['getInt16', 2, 32767], 5123: ['getUint16', 2, 65535], 5125: ['getUint32', 4, 1], 5126: ['getFloat32', 4, 1] };
 export const WIDTH = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
@@ -10,7 +14,35 @@ export function readGlb(file) {
   const jsonLength = data.readUInt32LE(12);
   const json = JSON.parse(data.subarray(20, 20 + jsonLength).toString());
   const bin = data.subarray(20 + jsonLength + 8);
-  return { json, bin };
+  if (!json.extensionsUsed?.includes(MESHOPT)) return { json, bin };
+
+  // Present packed models to the existing editing scripts as ordinary single-buffer GLBs.
+  // Edits can then change vertex counts and offsets freely. Repack with optimize-models.mjs.
+  let length = 0;
+  const views = json.bufferViews.map(view => {
+    const ext = view.extensions?.[MESHOPT];
+    const start = view.byteOffset ?? 0;
+    let bytes = bin.subarray(start, start + view.byteLength);
+    if (ext) {
+      if (ext.buffer !== 0 || ext.count * ext.byteStride !== view.byteLength) throw Error('Invalid meshopt view');
+      bytes = Buffer.alloc(view.byteLength);
+      const offset = ext.byteOffset ?? 0;
+      MeshoptDecoder.decodeGltfBuffer(bytes, ext.count, ext.byteStride, bin.subarray(offset, offset + ext.byteLength), ext.mode, ext.filter);
+      delete view.extensions[MESHOPT];
+      if (!Object.keys(view.extensions).length) delete view.extensions;
+    }
+    view.buffer = 0;
+    view.byteOffset = length;
+    const pad = (4 - bytes.length % 4) % 4;
+    length += bytes.length + pad;
+    return [bytes, Buffer.alloc(pad)];
+  });
+  json.buffers = [{ byteLength: length }];
+  for (const key of ['extensionsUsed', 'extensionsRequired']) {
+    if (json[key]) json[key] = json[key].filter(name => name !== MESHOPT);
+    if (!json[key]?.length) delete json[key];
+  }
+  return { json, bin: Buffer.concat(views.flat()) };
 }
 
 export function viewBytes({ json, bin }, index) {
@@ -40,6 +72,11 @@ export function writeGlb(file, glb, swaps = new Map()) {
   if (tail) parts.push(Buffer.alloc(tail));
   const bin = Buffer.concat(parts);
   json.buffers[0].byteLength = bin.length;
+  fs.writeFileSync(file, glbBytes(json, bin));
+}
+
+export function glbBytes(json, bin) {
+  if (bin.length % 4) throw Error('Unaligned binary chunk');
   let text = Buffer.from(JSON.stringify(json));
   if (text.length % 4) text = Buffer.concat([text, Buffer.alloc(4 - text.length % 4, 0x20)]);
   const head = Buffer.alloc(12);
@@ -51,7 +88,7 @@ export function writeGlb(file, glb, swaps = new Map()) {
   jsonHead.writeUInt32LE(0x4e4f534a, 4);
   binHead.writeUInt32LE(bin.length, 0);
   binHead.writeUInt32LE(0x004e4942, 4);
-  fs.writeFileSync(file, Buffer.concat([head, jsonHead, text, binHead, bin]));
+  return Buffer.concat([head, jsonHead, text, binHead, bin]);
 }
 
 export function readAccessor(glb, index) {

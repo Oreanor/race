@@ -1,4 +1,5 @@
 import { isVintageTrain } from '@/rendering/TrainsLayer';
+import { activeHorn } from '../audio/trafficHorn.ts';
 import { bearingTo } from './Bounty.ts';
 import { SAUCER_ID, SAUCER_SPEED, TIME_MACHINE_ID } from './Saucer.ts';
 import { AMBULANCE_ID, emergencySirenKind, FIRE_TRUCK_ID, isEmergencyResponse, POLICE_IDS } from './tuning.ts';
@@ -147,10 +148,18 @@ export class SoundScene {
         kind: emergencySirenKind(bot.car.id),
       }));
     police.push(...this.game.sharedTraffic.responseSirens(now));
+    const alarm = crime.alarmSource(now);
+    if (alarm) police.push(alarm);
+    const horns = this.game.sharedTraffic.remoteHorns(now);
     const engines = [
       ...this.game.trafficBots.filter((bot) => !bot.id.startsWith('police') && alive(bot.id)),
-      ...this.game.sharedTraffic.drivenBodies().map((body) => ({ id: body.id, position: body.controller.position, controller: body.controller })),
-    ].map((bot) => ({ id: bot.id, position: bot.position as [number, number], velocity: velocityOf(bot.controller.speed, bot.controller.heading) }));
+      ...this.game.sharedTraffic.drivenBodies().map(body => body.bot),
+    ].map(({ id, controller, horn }) => {
+      const car = { id, position: controller.position, velocity: velocityOf(controller.speed, controller.heading) };
+      const call = activeHorn(horn, now);
+      if (call) horns.push({ ...car, ...call });
+      return car;
+    });
     // Use the same end of the locomotive in both directions for the sound source.
     const trains = [];
     const seen = new Set<string>();
@@ -197,6 +206,7 @@ export class SoundScene {
       police,
       ownSiren,
       engines,
+      horns,
       trains,
     });
   }

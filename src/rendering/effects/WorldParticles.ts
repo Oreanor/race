@@ -46,6 +46,10 @@ type Particle = {
   axis?: [number, number, number];
   ballistic?: boolean;
   opacity?: number;
+  /** ms to full opacity (jetSmoke defaults to 18) */
+  fadeIn?: number;
+  /** when this fire puff dies, it cools in place into black smoke */
+  toSmoke?: boolean;
   seed: number;
   /** colour of dust, grit and tyre smoke (linear) */
   tint?: [number, number, number];
@@ -93,14 +97,23 @@ function shade(p: Particle, t: number): [number, number, number, number] {
       return [c[0], c[1], c[2], 1 - t * t];
     }
     case 'fire': {
+      if (p.toSmoke) {
+        // a few metres of hot flame, then soot — the puff itself becomes smoke, no long fire ribbon
+        const c = t < 0.38 ? lerp3([3.5, 2.9, 1.55], [2.7, 1.15, 0.22], t / 0.38)
+          : t < 0.72 ? lerp3([2.7, 1.15, 0.22], [0.16, 0.06, 0.03], (t - 0.38) / 0.34)
+            : lerp3([0.16, 0.06, 0.03], [0.04, 0.035, 0.03], (t - 0.72) / 0.28);
+        const a = Math.min(1, t * 18) * (t < 0.68 ? 1 : 1 - (t - 0.68) / 0.32);
+        return [c[0], c[1], c[2], a];
+      }
       const c = t < 0.2 ? lerp3([3.4, 3, 2.2], [3, 1.7, 0.45], t / 0.2)
         : t < 0.55 ? lerp3([3, 1.7, 0.45], [1.8, 0.45, 0.08], (t - 0.2) / 0.35)
           : lerp3([1.8, 0.45, 0.08], [0.25, 0.06, 0.02], (t - 0.55) / 0.45);
-      return [c[0], c[1], c[2], (1 - t) * Math.min(1, t * 12)];
+      const fade = p.fadeIn == null ? t * 12 : t * p.life / p.fadeIn;
+      return [c[0], c[1], c[2], (1 - t) * Math.min(1, fade)];
     }
     case 'jetSmoke': {
       const c = p.tint ?? [0.91, 0.91, 0.9];
-      return [c[0], c[1], c[2], (p.opacity ?? 0.75) * Math.min(1, t * p.life / 18) * (1 - t) ** 1.4];
+      return [c[0], c[1], c[2], (p.opacity ?? 0.75) * Math.min(1, t * p.life / (p.fadeIn ?? 18)) * (1 - t) ** 1.4];
     }
     case 'smoke': {
       if (p.tint) {
@@ -595,7 +608,7 @@ export class WorldParticles {
    * nozzle's ribbon (`key`: which nozzle), a few drops shaken off it on the way, and with
    * `landing` the splash where it comes down. Returns its time in the air (ms).
    */
-  hose(here: Position, path: HosePath, duration: number, now: number, key: unknown, landing?: { at: Enu; normal: Enu; scale?: number }) {
+  hose(here: Position, path: HosePath, duration: number, now: number, key: unknown, landing?: { at: Enu; normal: Enu; scale?: number }, widthScale = 1) {
     const timeScale = 3;
     const seconds = duration / timeScale;
     const flightMs = seconds * 1000;
@@ -603,7 +616,7 @@ export class WorldParticles {
     const gravity = HOSE_GRAVITY * timeScale * timeScale;
     const o = this.fromAnchor(here);
     const elapsed = Math.min(100, this.streams.emit(key, o.east + from.e, o.north + from.n, this.altitude + from.u,
-      velocity.e * timeScale, velocity.n * timeScale, velocity.u * timeScale, gravity, seconds, now));
+      velocity.e * timeScale, velocity.n * timeScale, velocity.u * timeScale, gravity, seconds, now, widthScale));
     // drops leave the jet past its first third, a little slower than it and a little aside
     for (let i = Math.floor(elapsed * 0.04 + Math.random()); i > 0; i--) {
       const s = seconds * rand(0.3, 0.95), keep = rand(0.5, 0.8);
@@ -665,7 +678,7 @@ export class WorldParticles {
   }
 
   /** Emit a stream from the muzzle, then let it travel and spread up to the impact. */
-  flameJet(here: Position, from: Enu, to: Enu, now: number, elapsed = 0.055, speed = 72, power = 1, widthScale = 1, surface?: Enu) {
+  flameJet(here: Position, from: Enu, to: Enu, now: number, elapsed = 0.055, speed = 72, power = 1, widthScale = 1, surface?: Enu, throat?: Enu) {
     const de = to.e - from.e, dn = to.n - from.n, du = to.u - from.u;
     const length = Math.hypot(de, dn, du);
     if (length < 0.05) return;
@@ -677,11 +690,26 @@ export class WorldParticles {
     const span = Math.min(elapsed * 1000, life);
     const count = Math.max(1, Math.ceil(span * (45 + speed * 2.6) * power / 1000));
     const width = Math.sqrt(power) * widthScale;
+    // At a dragon's scale the moving particles start well beyond the back
+    // teeth. Two overlapping bands in the same batch fill just the jaw.
+    // Rebuild them with the current pose, independently of flight time.
+    if (throat && throat !== from) {
+      const e = from.e - throat.e, n = from.n - throat.n, u = from.u - throat.u;
+      const depth = Math.hypot(e, n, u);
+      for (const t of [.29, .78]) {
+        const size = depth * (.14 + .22 * t);
+        this.add(here, { e: throat.e + e * t, n: throat.n + n * t, u: throat.u + u * t }, {
+          kind: 'flame', axis: [e * .84, n * .84, u * .84], ve: 0, vn: 0, vu: 0,
+          life: 22, size0: size, size1: size, drag: 0, gravity: 0, stretch: 0,
+        }, now);
+      }
+    }
     const spread = Math.min(speed * 0.034, 0.85 * speed / length) * width;
     for (let i = 0; i < count; i++) {
       const side = rand(-spread, spread), lift = rand(-spread, spread);
       this.add(here, from, {
-        kind: 'fire', ballistic: true,
+        // A fraction of the full lifetime leaves a long, dim gap on a giant's breath.
+        kind: 'fire', ballistic: true, fadeIn: throat ? Math.min(9, life / 12) : undefined,
         ve: ue * speed + sideE * side + liftE * lift,
         vn: un * speed + sideN * side + liftN * lift,
         vu: uu * speed + liftU * lift,
@@ -995,7 +1023,7 @@ export class WorldParticles {
 
   /**
    * A puff of thick black smoke left hanging where something burning went by: a shot-down jet
-   * falling (one every couple of metres draws its trail across the sky), a piece of it flying off.
+   * falling, a piece of it flying off.
    */
   blackSmoke(here: Position, at: Enu, now: number, size = 1, life = 6000) {
     // (thick at once, as it leaves the wreck: a plain smoke puff takes a second and a half to come in,
@@ -1026,11 +1054,26 @@ export class WorldParticles {
     }, now);
   }
 
-  /** A tongue of fire torn back off a burning wreck in flight: short and bright. */
-  wreckFlame(here: Position, at: Enu, size: number, now: number) {
-    this.add(here, { e: at.e + rand(-0.25, 0.25) * size, n: at.n + rand(-0.25, 0.25) * size, u: at.u + rand(-0.2, 0.2) * size }, {
-      kind: 'fire', ve: rand(-0.6, 0.6), vn: rand(-0.6, 0.6), vu: rand(0.2, 1.2),
-      life: rand(220, 380), size0: rand(0.8, 1.1) * size, size1: rand(1.3, 1.8) * size, drag: 2, gravity: -1, stretch: 0,
+  /**
+   * A club of fire torn off a falling wreck. Hot only for a few metres behind the tail
+   * (`speed` m/s), then it cools into smoke; a thinner puff of smoke already comes off it
+   * so the trail is one stream.
+   */
+  wreckFlame(here: Position, at: Enu, size: number, now: number, speed = 80) {
+    const fireMs = Math.max(36, Math.min(80, 4200 / Math.max(28, speed)));
+    const e = at.e + rand(-0.28, 0.28) * size, n = at.n + rand(-0.28, 0.28) * size, u = at.u + rand(-0.18, 0.18) * size;
+    const ve = rand(-0.55, 0.55), vn = rand(-0.55, 0.55), vu = rand(0.3, 1.1);
+    this.add(here, { e, n, u }, {
+      kind: 'fire', ve, vn, vu,
+      life: fireMs, size0: rand(0.95, 1.25) * size, size1: rand(1.25, 1.65) * size,
+      drag: 1.8, gravity: -0.9, stretch: 0, toSmoke: true,
+    }, now);
+    const grey = rand(0.018, 0.04);
+    this.add(here, { e: e + rand(-0.18, 0.18), n: n + rand(-0.18, 0.18), u: u + rand(0.08, 0.4) }, {
+      kind: 'jetSmoke', tint: [grey, grey * 0.95, grey * 0.9], opacity: 0.5,
+      ve: ve * 0.55 + rand(-0.25, 0.25), vn: vn * 0.55 + rand(-0.25, 0.25), vu: vu * 0.45 + rand(0.35, 0.95),
+      life: rand(3200, 5200), size0: rand(0.5, 0.75) * size, size1: rand(1.9, 2.7) * size,
+      drag: 0.85, gravity: -0.25, stretch: 0, fadeIn: fireMs,
     }, now);
   }
 
@@ -1263,7 +1306,26 @@ export class WorldParticles {
       const p = this.particles[i];
       const age = now - p.born;
       if (age < 0) { alive.push(p); continue; } // delayed (smoke after the fireball)
-      const t = age / p.life;
+      let t = age / p.life;
+      if (p.toSmoke && t >= 0.78) {
+        const grow = p.growth === undefined ? Math.sqrt(Math.min(1, t)) : Math.min(1, t) ** p.growth;
+        const size = p.size0 + (p.size1 - p.size0) * grow;
+        const grey = 0.018 + Math.random() * 0.022;
+        p.kind = 'jetSmoke';
+        p.toSmoke = false;
+        p.born = now;
+        p.life = 4500 + Math.random() * 2500;
+        p.size0 = size;
+        p.size1 = size * 2.2;
+        p.tint = [grey, grey * 0.95, grey * 0.9];
+        p.opacity = 0.86;
+        p.fadeIn = 160;
+        p.drag = 0.8;
+        p.gravity = -0.25;
+        p.vu += 0.35;
+        p.stretch = 0;
+        t = 0;
+      }
       if (t >= 1) continue;
       alive.push(p);
       const seconds = age / 1000;

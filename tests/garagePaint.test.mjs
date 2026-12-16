@@ -1,0 +1,69 @@
+import './register-game.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+
+const { cars } = await import('../src/config/vehicle.config.ts');
+const { hexToHsv, hsvToHex } = await import('../src/components/paintColor.ts');
+const { garagePaint } = await import('../src/rendering/vehicleLayer/garagePaint.ts');
+const { loadCar, disposeObject } = await import('../src/rendering/vehicleLayer/carModel.ts');
+const { stockBodyColor } = await import('../src/rendering/vehicleLayer/bodyPaint.ts');
+
+test('the colour plane preserves original paint and covers primary colours, greys and both ends of the hue strip', () => {
+  for (const car of cars) {
+    const color = stockBodyColor(car.path);
+    if (color) assert.equal(hsvToHex(hexToHsv(color)), color, car.name);
+  }
+  for (const [h, color] of [[0, '#ff0000'], [120, '#00ff00'], [240, '#0000ff'], [360, '#ff0000']]) {
+    assert.equal(hsvToHex({ h, s: 1, v: 1 }), color);
+    assert.equal(hsvToHex({ h, s: 0, v: 1 }), '#ffffff');
+    assert.equal(hsvToHex({ h, s: 1, v: 0 }), '#000000');
+  }
+  assert.equal(hsvToHex(hexToHsv('#808080')), '#808080');
+});
+
+test('a live paint uniform belongs to one preview, including after shader recompilation', async t => {
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', function (url) {
+    const data = readFileSync(new URL('../public' + url.slice(url.indexOf('/models/')), import.meta.url));
+    return this.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), '');
+  });
+  const beetle = cars.find(c => c.path.endsWith('/vw-bug.glb'));
+  const [preview, other, traffic] = await Promise.all([loadCar(beetle), loadCar(beetle), loadCar(beetle, true)]);
+  t.after(() => [preview, other, traffic].forEach(disposeObject));
+  const paint = garagePaint(preview);
+  assert.equal(paint.stock, '#eea319');
+  assert.equal(garagePaint(traffic), undefined);
+  const compile = root => {
+    const shader = { ...THREE.ShaderLib.phong, uniforms: {} };
+    const body = root.getObjectByName('car-model').getObjectByProperty('isMesh', true);
+    body.material.onBeforeCompile(shader, {});
+    return shader.uniforms;
+  };
+  const uniforms = compile(preview);
+  const glass = uniforms.uGlassTint.value.clone();
+  paint.color.set('#2266ee');
+  assert.equal(uniforms.uBodyColor.value.getHexString(), '2266ee');
+  assert.equal(compile(preview).uBodyColor.value, paint.color);
+  assert.ok(uniforms.uGlassTint.value.equals(glass));
+  assert.equal(compile(other).uBodyColor.value.getHexString(), 'eea319');
+  assert.equal(compile(traffic).uBodyColor.value.getHexString(), 'eea319');
+  assert.equal(paint.stock, '#eea319');
+  assert.equal(stockBodyColor('/models/golf-mk2.glb'), undefined);
+});
+
+test('models with a dedicated material expose only the colour of their own copy', async t => {
+  for (const name of ['Kestrel Fighter', 'Spider Walker', 'Flying Saucer']) {
+    const car = cars.find(c => c.name === name);
+    const model = await loadCar(car);
+    t.after(() => disposeObject(model));
+    const paint = garagePaint(model);
+    assert.ok(paint, name);
+    let bound = false;
+    model.traverse(part => {
+      if (part.material?.color === paint.color || part.material?.uniforms?.tint?.value === paint.color) bound = true;
+    });
+    assert.ok(bound, name);
+  }
+});

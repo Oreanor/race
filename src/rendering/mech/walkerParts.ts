@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { modelDeadline } from '../startupVehicles.ts';
 import { asset } from '../../config/basePath.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen } from '../metalSheen.ts';
@@ -23,7 +24,7 @@ export type WalkerParts = {
   /** the sizes the cut was made to (MechSpec's strider and tank are set to them) */
   extras: Record<string, unknown>;
   /** the colour map, decoded where images can be (not in Node) */
-  maps: Promise<{ colour: THREE.Texture } | null>;
+  maps: { colour: THREE.Texture } | null;
   /** the file's material is drawn from both faces (some of its triangles face in) */
   doubleSided: boolean;
 };
@@ -43,16 +44,16 @@ export function sculptureParts(body: Sculpture) {
 
 /** Read a body's parts (once): from the site, or from `read` (the tests read the file from disk). */
 export function loadSculptureParts(body: Sculpture, read?: () => Promise<ArrayBuffer>) {
-  loading[body] ??= (read ?? (() => fetch(asset(FILES[body])).then((response) => {
+  if (loading[body]) return loading[body];
+  const controller = new AbortController();
+  const work = (read ?? (() => fetch(asset(FILES[body]), { signal: controller.signal }).then((response) => {
     if (!response.ok) throw new Error(`${body} model: ${response.status}`);
     return response.arrayBuffer();
-  })))().then(async (buffer) => {
-    // ready only with its texture decoded: dressed before, it would stand white till the map came
-    const parts = parse(buffer);
-    await parts.maps.catch(() => null);
+  })))().then(parse);
+  loading[body] = modelDeadline(work, () => controller.abort()).then((parts) => {
     return (ready[body] = parts);
   }, (error) => {
-    // a failed read may be tried again
+    // a failed read or parse may be tried again
     delete loading[body];
     throw error;
   });
@@ -73,7 +74,7 @@ export function setWalkerFinish(next: WalkerFinish) {
   finish = next;
 }
 
-function parse(buffer: ArrayBuffer): WalkerParts {
+async function parse(buffer: ArrayBuffer): Promise<WalkerParts> {
   const head = new DataView(buffer);
   const jsonLength = head.getUint32(12, true);
   const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, jsonLength)));
@@ -106,7 +107,10 @@ function parse(buffer: ArrayBuffer): WalkerParts {
     parts.set(node.name, { geometry, points });
   }
   const images = (json.images as { bufferView: number }[]).map((image) => bytes(image.bufferView));
-  return { parts, extras: json.asset.extras, maps: decodeMaps(images), doubleSided: json.materials?.[0]?.doubleSided === true };
+  // The player can switch and draw in the same frame. Publish only decoded
+  // textures so a ready body never needs a later callback to apply its skin.
+  const maps = await decodeMaps(images).catch(error => { console.warn(error); return null; });
+  return { parts, extras: json.asset.extras, maps, doubleSided: json.materials?.[0]?.doubleSided === true };
 }
 
 async function decodeMaps(images: ArrayBuffer[]) {
@@ -127,12 +131,11 @@ async function decodeMaps(images: ArrayBuffer[]) {
 }
 
 /**
- * A walker's three materials, by kind [paint, chrome, glow], in the finish given: the texture's (its
- * maps put on when decoded) or the polished fills.
+ * A walker's three materials, by kind [paint, chrome, glow], textured or in polished fills.
  */
 export function walkerSkin(parts: WalkerParts, look: WalkerFinish = finish, polished = true): THREE.Material[] {
   const phong = (extra: THREE.MeshPhongMaterialParameters) => cityHaze(new THREE.MeshPhongMaterial(extra));
-  if (look === 'polish') {
+  if (look === 'polish' || !parts.maps) {
     return [
       // the sculpture's tones, lifted (its texture has the shading painted in: here the light does it)
       metalSheen(phong({ vertexColors: true, color: new THREE.Color(1.71, 1.71, 1.72), shininess: 50, specular: new THREE.Color('#5d5f62') }), 0.4, 0.12),
@@ -151,15 +154,7 @@ export function walkerSkin(parts: WalkerParts, look: WalkerFinish = finish, poli
   // the eyes: the texture's red, lit from inside and brighter than white so the glow takes them
   const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 0.9, 0.9) });
   if (parts.doubleSided) for (const material of [paint, chrome, glow]) material.side = THREE.DoubleSide;
-  void parts.maps.then((maps) => {
-    if (!maps) return;
-    for (const material of [paint, chrome]) {
-      material.map = maps.colour;
-      material.needsUpdate = true;
-    }
-    glow.map = maps.colour;
-    glow.needsUpdate = true;
-  });
+  for (const material of [paint, chrome, glow]) material.map = parts.maps.colour;
   return [paint, chrome, glow];
 }
 

@@ -40,8 +40,14 @@ export type Lighting = {
 
 type Key = { h: number; sun: [number, number, number]; amb: [number, number, number]; sky: string };
 
-// Sun altitude (degrees) → light. By day the sun is the strong key and the sky light a
-// near-neutral, weaker fill. A low sun is not the same morning and evening. Dawn is cool and clean: a rose-gold sun,
+// Sun altitude (degrees) → light. Clear daylight separates warm sunlit planes
+// from sky-lit shade. Keep the mean sky fill at 0.6 (full day for car lights).
+const DAYLIGHT: Key[] = [
+  { h: 30, sun: [1.26, 1.17, 1.03], amb: [0.55, 0.58, 0.67], sky: '#a4c4f4' },
+  { h: 90, sun: [1.2, 1.15, 1.07], amb: [0.55, 0.58, 0.67], sky: '#92bdf6' },
+];
+
+// A low sun is not the same morning and evening. Dawn is cool and clean: a rose-gold sun,
 // a lilac-blue sky light, a pale rose haze. Sunset is hot and deep: an orange-red sun low
 // over a rose-pink horizon, then violet dusk.
 const DAWN: Key[] = [
@@ -51,8 +57,7 @@ const DAWN: Key[] = [
   { h: 0, sun: [0.62, 0.38, 0.4], amb: [0.44, 0.44, 0.6], sky: '#d99fb2' },
   { h: 5, sun: [0.86, 0.64, 0.56], amb: [0.5, 0.54, 0.68], sky: '#e6cdd6' },
   { h: 12, sun: [0.92, 0.8, 0.68], amb: [0.54, 0.57, 0.64], sky: '#d6dbe2' },
-  { h: 30, sun: [0.9, 0.86, 0.76], amb: [0.58, 0.59, 0.61], sky: '#a6c8ea' },
-  { h: 90, sun: [0.9, 0.87, 0.78], amb: [0.59, 0.6, 0.62], sky: '#9cc3ec' },
+  ...DAYLIGHT,
 ];
 const DUSK: Key[] = [
   { h: -18, sun: [0, 0, 0], amb: [0.1, 0.11, 0.2], sky: '#141629' },
@@ -62,8 +67,7 @@ const DUSK: Key[] = [
   { h: 3, sun: [0.95, 0.48, 0.34], amb: [0.56, 0.41, 0.48], sky: '#ea8d8e' },
   { h: 8, sun: [0.95, 0.64, 0.48], amb: [0.58, 0.51, 0.54], sky: '#efb6ad' },
   { h: 16, sun: [0.92, 0.78, 0.6], amb: [0.56, 0.56, 0.58], sky: '#dcd8d2' },
-  { h: 30, sun: [0.9, 0.86, 0.76], amb: [0.58, 0.59, 0.61], sky: '#a6c8ea' },
-  { h: 90, sun: [0.9, 0.87, 0.78], amb: [0.59, 0.6, 0.62], sky: '#9cc3ec' },
+  ...DAYLIGHT,
 ];
 
 /**

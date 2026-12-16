@@ -9,7 +9,7 @@ import { modelFloor } from '../vehicleLayer/modelFloor.ts';
 import type { Enu } from '../effects/WorldParticles.ts';
 import { updateJetFlame } from '../effects/JetFlame.ts';
 import { eyeLampPose } from '../effects/eyeHeadlights.ts';
-import { poseLeg, type MechModel } from './mechModel.ts';
+import { DINO_JAW_REST, poseLeg, type MechModel } from './mechModel.ts';
 
 /** The battle tank's shot: the barrel follows the kick with this time constant (s) and the kick
  * runs out over the next; the body is kicked to this rate (rad/s: some 1.8° at its most) and rocks
@@ -24,6 +24,8 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const REANCHOR_M = 1500;
 /** a jump further than this in one frame (m) is a teleport: the feet start again under the body */
 const TELEPORT_M = 25;
+/** Relative hinge angles as the rump tips forward. The tail sweeps down and flattens at its tip. */
+const DINO_PRONE_TAIL = [-1.12, -0.42, -0.33, -0.18, 0.09, 0.28, 0.32];
 
 const scratch = new THREE.Vector3();
 const scratchQ = new THREE.Quaternion();
@@ -79,7 +81,8 @@ const scratchM = new THREE.Matrix4();
  */
 export class MechRig {
   readonly model: MechModel;
-  private readonly gaitChassis: MechModel['build']['chassis'];
+  /** Foot placement and travel in world metres. */
+  readonly gaitChassis: MechModel['build']['chassis'];
   private gait: Gait | null = null;
   private anchor: Position | null = null;
   private last: { e: number; n: number } | null = null;
@@ -120,10 +123,8 @@ export class MechRig {
   private lightTilt = -SEARCHLIGHT_DIP;
   /** a salvo is going out (or just went): the pods point up */
   launching = false;
-  /** the lamps' height over the body's ground, the cabin's facing: for the world's headlights */
-  private lampUp = 5;
   private collapseStart?: { hips: THREE.Vector3; rotation: THREE.Euler; feet: THREE.Vector3[]; footRotation: THREE.Euler[];
-    neck?: THREE.Euler; head?: THREE.Euler; jaw?: THREE.Euler };
+    dino?: { waist: THREE.Euler; neck: THREE.Euler; head: THREE.Euler; jaw: number; tail: THREE.Euler[] } };
   private trackPose: { at: Position; heading: number } | null = null;
   private tailHeading: number | null = null;
   private dinoAimYaw = 0;
@@ -279,6 +280,16 @@ export class MechRig {
     return rest;
   }
 
+  /** Recent travel over the ground (m/s, east and north), from the last steps. */
+  velocity() {
+    return { e: this.motion.e, n: this.motion.n };
+  }
+
+  /** Lowest point of the torso (the cabin on the hips), not a foot or a gun sticking out. */
+  cabinFloor() {
+    return modelFloor(this.model.cabin, true);
+  }
+
   /** The hips drop and the knees fold before the whole chassis tips over. */
   collapse(amount: number, side: number, forward = false, direction = 1) {
     const { pelvis, legs, dino, build: { chassis } } = this.model;
@@ -286,30 +297,58 @@ export class MechRig {
       hips: pelvis.position.clone(), rotation: pelvis.rotation.clone(),
       feet: legs.map((leg) => leg.foot.position.clone()),
       footRotation: legs.map((leg) => leg.foot.rotation.clone()),
-      neck: dino?.neck.rotation.clone(), head: dino?.head.rotation.clone(), jaw: dino?.jaw.rotation.clone(),
+      dino: dino && {
+        waist: this.model.cabin.rotation.clone(), neck: dino.neck.rotation.clone(), head: dino.head.rotation.clone(),
+        jaw: dino.jaw.rotation.x, tail: dino.tail.map(link => link.rotation.clone()),
+      },
     };
     if (amount <= 0) return;
-    const crouch = dino ? 0.68 : 0.4;
-    pelvis.position.copy(start.hips).lerp(new THREE.Vector3(side * 0.24, standHeight(chassis) * crouch, 0.15 * direction), amount);
-    pelvis.rotation.set(start.rotation.x * (1 - amount) + 0.24 * direction * amount, start.rotation.y * (1 - amount), start.rotation.z * (1 - amount) - side * 0.15 * amount);
+    // A walker sits down: the hips come down and the feet tuck in, so the torso, not a planted
+    // boot, is what meets the ground when the body keels over.
+    const crouch = dino ? 0.68 : 0.24;
+    pelvis.position.copy(start.hips).lerp(new THREE.Vector3(side * (dino ? 0.24 : 0.2), standHeight(chassis) * crouch, (dino ? 0.15 : 0.12) * direction), amount);
+    // On a flank, roll the rump back a little to let the upper hip swing clear of the belly.
+    const lean = dino ? (forward ? 0.15 : -0.59) : 0.12;
+    pelvis.rotation.set(start.rotation.x * (1 - amount) + (dino ? 0.24 : 0.2) * direction * amount, start.rotation.y * (1 - amount), start.rotation.z * (1 - amount) - side * lean * amount);
     pelvis.updateMatrix();
     legs.forEach((leg, i) => {
       const x = (i === 0 ? 1 : -1) * chassis.hipWidth / 2;
       const hip = new THREE.Vector3(x, 0, 0).applyMatrix4(pelvis.matrix);
       const near = Math.sign(x) === side;
-      const ankle = start.feet[i].clone().lerp(new THREE.Vector3(x * 1.12, chassis.ankle, forward ? 0.2 : near ? 0.3 : -0.45), amount);
-      if (!dino) {
-        ankle.x = start.feet[i].x;
-        ankle.z = start.feet[i].z;
-      }
       const rotation = start.footRotation[i];
-      poseLeg(leg, chassis, hip, ankle, -rotation.y * (1 - amount), -rotation.x * (1 - amount), rotation.z * (1 - amount));
+      const yaw = -rotation.y * (1 - amount), pitch = -rotation.x * (1 - amount), roll = rotation.z * (1 - amount);
+      if (dino && !forward) {
+        // Local x becomes vertical as the body rolls. Bring both ankles to the same
+        // height, staggering the feet so the upper leg can drop behind the lower one.
+        const drop = amount * amount;
+        const rest = near ? new THREE.Vector3(x, chassis.ankle * 2, 0.82) : new THREE.Vector3(-x, -0.45, -1.25);
+        const ankle = start.feet[i].clone().lerp(rest, near ? amount : drop);
+        const kneeYaw = near ? yaw : yaw + side * 0.5 * drop;
+        poseLeg(leg, chassis, hip, ankle, kneeYaw, pitch, roll);
+        leg.foot.rotation.y = -yaw + side * 0.08 * drop;
+        return;
+      }
+      const rest = dino
+        ? new THREE.Vector3(x * 1.12, chassis.ankle, -0.38)
+        : new THREE.Vector3(x * 0.62, chassis.ankle, forward ? 0.15 : near ? 0.12 : -0.18);
+      const ankle = start.feet[i].clone().lerp(rest, amount);
+      poseLeg(leg, chassis, hip, ankle, yaw, pitch, roll);
     });
-    if (forward && dino && start.neck && start.head && start.jaw) {
-      // On contact the neck gives, so the snout cannot lever the hips back into the air.
-      dino.neck.rotation.set(THREE.MathUtils.lerp(start.neck.x, -0.78, amount), start.neck.y * (1 - amount), start.neck.z * (1 - amount));
-      dino.head.rotation.set(THREE.MathUtils.lerp(start.head.x, -0.53, amount), start.head.y * (1 - amount), start.head.z * (1 - amount));
-      dino.jaw.rotation.x = THREE.MathUtils.lerp(start.jaw.x, 0.13, amount);
+    if (dino && start.dino) {
+      // Release the last aim and tail swing, so neither the snout nor the tail props the body up.
+      const { waist, neck, head, jaw, tail } = start.dino;
+      const relax = (joint: THREE.Group, from: THREE.Euler, pitch: number, roll = 0) => {
+        joint.rotation.set(THREE.MathUtils.lerp(from.x, pitch, amount), from.y * (1 - amount), THREE.MathUtils.lerp(from.z, roll, amount));
+      };
+      // Let the shoulders finish falling even as the pelvis turns back.
+      relax(this.model.cabin, waist, 0, forward ? 0 : -side * 0.92);
+      relax(dino.neck, neck, forward ? 0.12 : 0);
+      relax(dino.head, head, forward ? -0.94 : 0);
+      dino.setJaw(THREE.MathUtils.lerp(jaw, 0.13, amount));
+      for (const [i, from] of tail.entries()) {
+        const pitch = forward ? DINO_PRONE_TAIL[i] ?? from.x : i === 0 ? dino.tailRestPitch : from.x;
+        relax(dino.tail[i], from, pitch);
+      }
     }
   }
 
@@ -362,7 +401,6 @@ export class MechRig {
         }
       }
       this.trackPose = { at: [...here], heading };
-      this.lampUp = (model.pelvis.position.y + 1.4) * model.root.scale.y;
       this.aimWeapons(dt, here, carAlt, heading, aim, jets.night);
       return;
     }
@@ -412,7 +450,17 @@ export class MechRig {
     // shoved, a bot that does not tell), the frames are all there is.
     const driven = Math.abs(speed) > 1 ? Math.abs(speed) * 1.25 + 8 : Infinity;
     const fastest = model.dino ? Math.min(DINO_RUN_MAX * 1.15, driven) : c.speed * 1.5;
-    const scale = (mode === 'walk' || model.dino) && pace > fastest ? fastest / pace : 1;
+    let scale = (mode === 'walk' || model.dino) && pace > fastest ? fastest / pace : 1;
+    const sin = Math.sin(heading), cos = Math.cos(heading);
+    if (mode === 'walk' && !model.dino && pace > 0) {
+      // One render frame can span two physics ticks. A single high speed sample
+      // shortens the whole swing. Use the drive's pace when travel agrees with
+      // it, retaining the measured motion for shoves and undriven walkers.
+      const side = jets.strafe ?? 0;
+      const drive = Math.hypot(speed, side);
+      const along = this.motion.e * (speed * sin + side * cos) + this.motion.n * (speed * cos - side * sin);
+      if (along > 0.98 * pace * drive && pace > drive * 0.4 && pace < drive * 2.5) scale = drive / pace;
+    }
     // how fast it is speeding up or slowing down, from the drive's own speed (the motion read off the frames
     // wobbles too much for that): the feet land where the body will be, setting off or pulling up
     if (this.lastSpeed != null && dt > 0 && !teleported) {
@@ -455,7 +503,6 @@ export class MechRig {
     this.mode = mode;
 
     // world (frame) → the layer's local frame around the body
-    const sin = Math.sin(heading), cos = Math.cos(heading);
     const local = (e: number, n: number, u: number) => {
       const de = e - body.e, dn = n - body.n;
       return { x: (dn * sin - de * cos) / size, y: (u - carAlt) / size, z: (dn * cos + de * sin) / size };
@@ -472,17 +519,21 @@ export class MechRig {
     this.sway += this.swaySpeed * dt;
     // on the jets it leans into the push
     const lean = mode === 'skate' ? 0.16 * Math.min(1, jets.boost + 0.3) : 0.05 * gait.pace * Math.sign(speed);
-    model.pelvis.rotation.set(lean, 0, -0.045 * this.sway);
-    model.pelvis.position.x = 0.14 * this.sway;
-    // the back-pack jets: swung back to push, down to lift; flames as long as the thrust
-    for (const jet of model.jets) {
-      jet.pivot.rotation.x = (1 - jets.up) * MECH_JET_SWING;
-      // sliding sideways: the bells swing to blow the other way (right slide, blast to the left: +x)
-      const side = Math.max(-1, Math.min(1, (jets.strafe ?? 0) / (c.speed * 1.8)));
-      jet.pivot.rotation.z += (side * 0.85 - jet.pivot.rotation.z) * (1 - Math.exp(-dt * 8));
-      updateJetFlame(jet, jets.boost);
+    const shift = this.gaitChassis.sway * this.sway / size;
+    model.pelvis.rotation.set(lean, 0, -0.045 * shift / 0.14);
+    model.pelvis.position.x = shift;
+    if (model.jets.length) {
+      // The lateral component of the exhaust is sin(roll). Use the full swing for
+      // a pure strafe and leave room for the backward blast on a diagonal.
+      const side = THREE.MathUtils.clamp((jets.strafe ?? 0) / (c.speed * (airborne ? c.jet : 1.8)), -1, 1);
+      const roll = airborne ? Math.asin(side * Math.sin(MECH_JET_SWING)) : side * 0.85;
+      const blend = 1 - Math.exp(-dt * (airborne ? 18 : 8));
+      for (const jet of model.jets) {
+        jet.pivot.rotation.x = (1 - jets.up) * MECH_JET_SWING;
+        jet.pivot.rotation.z += (roll - jet.pivot.rotation.z) * blend;
+        updateJetFlame(jet, jets.boost);
+      }
     }
-    this.lampUp = (hipY + 1.4) * size;
     // the hip joints ride with the pelvis as it shifts, rolls and leans
     model.pelvis.updateMatrix();
     gait.feet.forEach((foot, i) => {
@@ -563,7 +614,7 @@ export class MechRig {
     const headPitch = Math.atan2(nearHead.y, Math.hypot(nearHead.x, nearHead.z));
     head.rotation.set(THREE.MathUtils.clamp(-headPitch, -0.80, 1.05), THREE.MathUtils.clamp(headYaw, -1.5, 1.5), 0, 'YXZ');
     this.canBreathe = !this.roaring && target != null;
-    jaw.rotation.x = ease(jaw.rotation.x, breathing && this.canBreathe ? 0.42 : 0.13, 12);
+    let gape = ease(jaw.rotation.x, breathing && this.canBreathe ? 0.42 : DINO_JAW_REST, 12);
     const roarTime = this.roarTime ?? 0;
     if (display > 0) {
       const sweep = Math.sin((roarTime - 0.28) * Math.PI * 2 / 1.08);
@@ -573,8 +624,9 @@ export class MechRig {
       neck.rotation.y = THREE.MathUtils.lerp(neck.rotation.y, sweep * 0.21, display);
       head.rotation.x = THREE.MathUtils.lerp(head.rotation.x, -0.36 + 0.09 * Math.cos(roarTime * 6), display);
       head.rotation.y = THREE.MathUtils.lerp(head.rotation.y, sweep * 0.33, display);
-      jaw.rotation.x = Math.max(jaw.rotation.x, (0.83 + Math.sin(roarTime * 24) * 0.035) * display);
+      gape = Math.max(gape, (0.83 + Math.sin(roarTime * 24) * 0.035) * display);
     }
+    dino.setJaw(gape);
     for (const [i, claw] of model.arms.entries()) {
       const beat = Math.sin(roarTime * 14 + i * 2.1);
       claw.rotation.set(-0.27 + (-0.69 + beat * 0.53) * display, 0, (i === 0 ? 1 : -1) * (0.23 + beat * 0.15) * display);
@@ -703,16 +755,17 @@ export class MechRig {
       // several-times-brighter beam out of the lens, wherever the turret looks
       const lens = this.muzzleEnu(this.model.searchlight.lens, heading);
       const way = this.muzzleDir(this.model.searchlight.lens, heading);
-      return { heading: Math.atan2(way.e, way.n), forward: 0, offset: { e: lens.e, n: lens.n }, up: lens.u,
-        dip: -Math.atan2(way.u, Math.hypot(way.e, way.n)),
-        spread: 0.05, rangeScale: SEARCHLIGHT_RANGE, power: SEARCHLIGHT_POWER, narrow: 1 };
+      return { ...eyeLampPose(lens, lens, way, SEARCHLIGHT_RANGE), power: SEARCHLIGHT_POWER, narrow: 1 };
     }
-    if (this.model.tracks && this.model.beams[0]) {
-      // the giant tank: its light comes out of the lit slit in the turret's brow, where its beam is
-      const slit = this.muzzleEnu(this.model.beams[0], heading);
-      return { heading: this.cabinHeading, forward: 0, offset: { e: slit.e, n: slit.n }, up: slit.u, dip: 0.3, spread: 1.2 };
-    }
-    return { heading: this.cabinHeading, forward: 2.1, up: this.lampUp, dip: 0.3, spread: 1.6 };
+    const [left, right] = this.model.beams;
+    if (!left) return null;
+    const a = this.muzzleEnu(left, heading), direction = this.muzzleDir(left, heading);
+    if (!right) return eyeLampPose(a, a, direction);
+    // The walker's cones fan out symmetrically around the shared shader direction.
+    const other = this.muzzleDir(right, heading);
+    return eyeLampPose(a, this.muzzleEnu(right, heading), {
+      e: direction.e + other.e, n: direction.n + other.n, u: direction.u + other.u,
+    });
   }
 
   /** A jet's exhaust: where its mouth is, and the way the blast goes (east/north/up). */

@@ -1,4 +1,4 @@
-import { metersBetween } from '../meters.ts';
+import { eastNorth, metersBetween, offsetMeters } from '../meters.ts';
 import type { Position } from '../VehicleController.ts';
 import type { TrafficBot } from '../TrafficBots.ts';
 import type { Noise, Sensed } from './Awareness.ts';
@@ -13,7 +13,8 @@ import { Squad } from './Squad.ts';
  */
 export type HunterDrive = { state: BotState; prey: Position | null; direct: Position | null; hold: boolean; fire: boolean; over: boolean };
 
-type Mind = { brain: BotBrain; bot: TrafficBot; lookAt: number; sent: Position | null; clear: boolean; clearAt: number; last: HunterDrive };
+type Mind = { brain: BotBrain; bot: TrafficBot; lookAt: number; sent: Position | null; clear: boolean; clearAt: number;
+  flank: number; moveAt: number; last: HunterDrive };
 
 /** an armed driver shoots from this far and keeps this far off; an unarmed one closes to ram (m) */
 const GUN_REACH = 70;
@@ -84,7 +85,7 @@ export class Hunters {
         { courage, reach: armed ? GUN_REACH : 30, standoff: armed ? GUN_STANDOFF : RAM_STANDOFF, searchMs: 12000, searchRadius: 80, stuckMs: 15000,
           playerBias: 0, alone: courage < 0.5 ? 'flee' : 'fight', breaks: 1 },
         seed, this.squad);
-      mind = { brain, bot, lookAt: 0, sent: null, clear: false, clearAt: 0,
+      mind = { brain, bot, lookAt: 0, sent: null, clear: false, clearAt: 0, flank: 0, moveAt: 0,
         last: { state: 'combat', prey: null, direct: null, hold: false, fire: false, over: false } };
       this.minds.set(bot.id, mind);
       // it knows who set it off, and where they were
@@ -129,10 +130,22 @@ export class Hunters {
     }
     // sent somewhere else (round to a flank, to where it lost them, back out of sight, to its mates):
     // by the roads, or straight there when nothing is in the way
-    const dest = order.goTo;
+    let dest = order.goTo;
     if (!dest) return mind.last = { state: order.state, prey: null, direct: null, hold: true, fire, over: false };
+    if (order.state === 'reposition' && target?.visible) {
+      // Keep working along this flank while the other cars have the attack.
+      if (mind.last.state !== order.state) { mind.flank = 0; mind.moveAt = now + 1100; }
+      if (now >= mind.moveAt && mind.last.hold) {
+        mind.flank = mind.flank ? 0 : (seed % 2 ? 1 : -1);
+        mind.moveAt = now + 2600;
+      }
+      if (mind.flank) {
+        const d = eastNorth(target.position, dest);
+        dest = offsetMeters(dest, mind.flank * d.north * 0.48, -mind.flank * d.east * 0.48);
+      }
+    }
     const range = metersBetween(bot.position, dest);
-    if (!mind.sent || metersBetween(mind.sent, dest) > (range < 220 ? 35 : 120)) {
+    if (!mind.sent || mind.last.state !== order.state || metersBetween(mind.sent, dest) > (range < 100 ? 12 : range < 220 ? 35 : 120)) {
       mind.sent = [...dest] as Position;
       bot.route = [];
       bot.routeIndex = 1;

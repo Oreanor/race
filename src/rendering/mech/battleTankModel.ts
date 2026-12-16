@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BATTLE_TANK_CANNON, BATTLE_TANK_ID, resolveLoadout, trackedOf } from '@/game/mech/MechSpec';
 import { cityHaze } from '../cityHaze.ts';
+import { headlampBeam } from '../effects/headlampBeam.ts';
 import type { MechModel } from './mechModel.ts';
 import { walkerMaterials } from './walkerModel.ts';
 import { loadSculptureParts, sculptureParts, walkerSkin, type WalkerParts } from './walkerParts.ts';
@@ -62,6 +63,14 @@ export function buildBattleTank(paint: string, _accent?: string): MechModel {
   // the bones: the body (all of it, rocked by a shot), the hull's turret ring, the turret on it, the
   // cannon and the roof gun on the turret
   const body = group('tank-body', root);
+  // The white headlights are fixed to the hull, below the turret.
+  const beams = [-1, 1].map(side => {
+    const beam = headlampBeam(1, 0.035);
+    beam.position.set(side * 0.99, 1.234, 3.18);
+    beam.rotation.x = 0.1;
+    body.add(beam);
+    return beam;
+  });
   const pelvis = group('tank-ring', body, AT.turret);
   const cabin = group('tank-turret', pelvis);
   const cannonMount = point('mount-cannon', cabin, AT.cannon);
@@ -109,7 +118,7 @@ export function buildBattleTank(paint: string, _accent?: string): MechModel {
     mgMuzzles: [muzzle],
     rocketMuzzles: [],
     jets: [],
-    beams: [],
+    beams,
     mats,
     tracks,
     roofGun: { mount: roofGun, muzzle: roofMuzzle },

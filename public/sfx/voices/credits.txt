@@ -1,0 +1,9 @@
+English speech analysis from eSpeak NG.
+The original synthesized audio was transformed into band envelopes
+for resynthesis with custom electronic carriers and effects.
+
+Police radio and megaphone
+English speech synthesized locally with Piper (en_US medium).
+Joe and Kathleen — CC0 training datasets.
+Bryce and Kristin — public domain training datasets.
+https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US

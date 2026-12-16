@@ -1,11 +1,12 @@
 import { offsetPosition, type Position, type VehicleController } from './VehicleController.ts';
+import { kmhToMs } from './units.ts';
 import { FighterAerobatics, type AerobaticFigure } from './FighterAerobatics.ts';
 
 export const FIGHTER_ID = '31';
 export const FIGHTER_PATH = 'fighter:jet';
 export const FIGHTER_PAINT = '#8d9eae';
 export const ROCKET_DOUBLE_CLICK_MS = 320;
-export const FIGHTER_MAX_SPEED = 620 / 3.6;
+export const FIGHTER_MAX_SPEED = kmhToMs(620);
 export const FIGHTER_GUN_RANGE = 1800;
 export const FIGHTER_ROLL_AXIS = 1.64;
 export const FIGHTER_WIDTH_SCALE = 0.9;
@@ -13,11 +14,12 @@ export const FIGHTER_WING_SETBACK = 0.28;
 export const FIGHTER_FIN_TIP_RISE = 0.17;
 export const FIGHTER_FIN_TIP_SETBACK = 0.20;
 export const FIGHTER_CEILING = 350;
-export const TAKEOFF_SPEED = 200 / 3.6;
-export const LANDING_MIN = 100 / 3.6;
-export const LANDING_MAX = 150 / 3.6;
-const APPROACH_SPEED = 125 / 3.6;
-const DIVE_CRASH_SPEED = 180 / 3.6;
+export const TAKEOFF_SPEED = kmhToMs(200);
+export const LANDING_MIN = kmhToMs(100);
+export const LANDING_MAX = kmhToMs(150);
+const TAXI_KNOCK_SPEED = kmhToMs(50);
+const APPROACH_SPEED = kmhToMs(125);
+const DIVE_CRASH_SPEED = kmhToMs(180);
 const DIVE_CRASH_SINK = 20;
 const DIVE_CRASH_ANGLE = 0.15;
 const BELL_CLIMB_ROOM = 30;
@@ -49,7 +51,8 @@ type Maneuver =
 type Surface = { ground: number; water: boolean };
 type FlightWorld = {
   surface: (position: Position) => Surface | null;
-  blocked: (from: Position, altitude: number, to: Position, nextAltitude: number) => boolean;
+  /** Only the proposed ground pose can knock down trees and poles. */
+  blocked: (from: Position, altitude: number, to: Position, nextAltitude: number, taxiSpeed?: number) => boolean;
 };
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
@@ -245,7 +248,7 @@ export class Fighter {
     if (!this.airborne) {
       this.pitch = this.roll = this.climb = 0;
       this.ground = fromGround;
-      if (surface?.water || this.taxiBlocked(world, previous, headingBefore, next, body.heading, fromGround, ground)) {
+      if (surface?.water || this.taxiBlocked(world, previous, headingBefore, next, body.heading, fromGround, ground, body.speed)) {
         body.speed = 0;
         // nor does it swing a wing or the nose into the wall standing still
         body.heading = headingBefore;
@@ -341,14 +344,15 @@ export class Fighter {
    * building) does not hold it, so it can roll out again.
    */
   private taxiBlocked(world: FlightWorld, from: Position, headingFrom: number, to: Position, headingTo: number,
-    fromGround: number, toGround: number) {
+    fromGround: number, toGround: number, speed: number) {
     if (from[0] === to[0] && from[1] === to[1] && headingFrom === headingTo) return false;
     const reach = (at: Position, heading: number, { ahead, side }: { ahead: number; side: number }) => {
       const sin = Math.sin(heading), cos = Math.cos(heading);
       return offsetPosition(at, sin * ahead + cos * side, cos * ahead - sin * side);
     };
+    const taxiSpeed = speed >= TAXI_KNOCK_SPEED ? speed : undefined;
     return TAXI_PROBES.some(probe =>
-      world.blocked(to, toGround, reach(to, headingTo, probe), toGround)
+      world.blocked(to, toGround, reach(to, headingTo, probe), toGround, taxiSpeed)
       && !world.blocked(from, fromGround, reach(from, headingFrom, probe), fromGround));
   }
 }

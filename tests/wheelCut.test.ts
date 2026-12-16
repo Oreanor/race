@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { readGlb as readModelFile, readAccessor } from '../scripts/glb.mjs';
 import { buildTopology, patch, weld } from '../src/app/wheels/core/topology.ts';
 import { BODY, cutAll, fitCutters, type Cutter } from '../src/app/wheels/core/autoCut.ts';
 import { buildBody, indexedBody, symmetryPlane, type Soup } from '../src/app/wheels/core/body.ts';
-import { axleCount, guessCutters } from '../src/app/wheels/core/seeds.ts';
+import { axleCount } from '../src/app/wheels/core/seeds.ts';
 import { eachOfRuns, frameOf, ringFromFile, ringToFile, runs } from '../src/app/wheels/core/wheelsFile.ts';
 
 // ── a car made by hand: a box on four tyres, each tyre a piece of its own ──────────────
@@ -260,98 +260,45 @@ test('the saved file: runs of triangles and places in car lengths both come back
   for (const k of ['x', 'y', 'r', 'face', 'width'] as const) assert.ok(Math.abs(again[k] - cutter[k]) < 1e-4, k);
 });
 
-// ── the real cars ─────────────────────────────────────────────────────────────────────
-
-const GET = { 5120: 'getInt8', 5121: 'getUint8', 5122: 'getInt16', 5123: 'getUint16', 5125: 'getUint32', 5126: 'getFloat32' } as const;
-const SIZE = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 } as const;
-
-type Gltf = {
-  scene?: number; scenes: { nodes: number[] }[];
-  nodes: { mesh?: number; children?: number[]; matrix?: number[]; rotation?: number[]; scale?: number[]; translation?: number[] }[];
-  meshes: { primitives: { attributes: { POSITION: number }; indices: number }[] }[];
-  accessors: { bufferView: number; byteOffset?: number; componentType: keyof typeof GET; count: number; type: 'SCALAR' | 'VEC3' }[];
-  bufferViews: { byteOffset?: number; byteStride?: number }[];
-};
-
-/** Positions and triangles of a GLB, every mesh in the scene's frame, and the positions as stored (to weld by). */
-function readGlb(file: string) {
-  const data = fs.readFileSync(file);
-  const jsonLength = data.readUInt32LE(12);
-  const json = JSON.parse(data.subarray(20, 20 + jsonLength).toString('utf8')) as Gltf;
-  const bin = data.subarray(20 + jsonLength + 8);
-  const view = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
-  const read = (accessor: number) => {
-    const a = json.accessors[accessor], bufferView = json.bufferViews[a.bufferView];
-    const size = SIZE[a.componentType], n = a.type === 'VEC3' ? 3 : 1;
-    const stride = bufferView.byteStride || size * n, start = (bufferView.byteOffset ?? 0) + (a.byteOffset ?? 0);
-    const out = new Float64Array(a.count * n);
-    const get = view[GET[a.componentType]] as (offset: number, littleEndian?: boolean) => number;
-    for (let i = 0; i < a.count; i++) for (let j = 0; j < n; j++) out[i * n + j] = get.call(view, start + i * stride + j * size, true);
-    return out;
-  };
-  const matrixOf = (node: Gltf['nodes'][number]) => {
-    if (node.matrix) return node.matrix;
-    const [x, y, z, w] = node.rotation ?? [0, 0, 0, 1], [sx, sy, sz] = node.scale ?? [1, 1, 1], [tx, ty, tz] = node.translation ?? [0, 0, 0];
-    return [
-      (1 - 2 * (y * y + z * z)) * sx, (2 * (x * y + z * w)) * sx, (2 * (x * z - y * w)) * sx, 0,
-      (2 * (x * y - z * w)) * sy, (1 - 2 * (x * x + z * z)) * sy, (2 * (y * z + x * w)) * sy, 0,
-      (2 * (x * z + y * w)) * sz, (2 * (y * z - x * w)) * sz, (1 - 2 * (x * x + y * y)) * sz, 0,
-      tx, ty, tz, 1];
-  };
-  const times = (a: number[], b: number[]) => {
-    const out = new Array<number>(16).fill(0);
-    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) out[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
-    return out;
-  };
-  const position: number[] = [], stored: number[] = [], group: number[] = [], index: number[] = [];
-  let mesh = 0;
-  const visit = (at: number, parent: number[]) => {
-    const node = json.nodes[at], m = times(parent, matrixOf(node));
-    if (node.mesh !== undefined) for (const primitive of json.meshes[node.mesh].primitives) {
-      const base = position.length / 3, points = read(primitive.attributes.POSITION);
-      for (let v = 0; v < points.length; v += 3) {
-        const x = points[v], y = points[v + 1], z = points[v + 2];
-        position.push(m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]);
-        stored.push(x, y, z);
-        group.push(mesh);
-      }
-      for (const i of read(primitive.indices)) index.push(base + i);
-      mesh++;
-    }
-    for (const child of node.children ?? []) visit(child, m);
-  };
-  for (const root of json.scenes[json.scene ?? 0].nodes) visit(root, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-  return { position: new Float32Array(position), index: new Uint32Array(index), welded: weld(stored, group) };
-}
-
-test('every car model: each wheel found on the ground, like its twin, and cut', () => {
+test('every car is a bare body with matching wheel locations in both detail levels', () => {
   const folder = new URL('../public/models/', import.meta.url);
   const files = fs.readdirSync(folder).filter(file => file.endsWith('.glb'));
   assert.ok(files.length >= 29);
   for (const file of files) {
     const name = file.slice(0, -4);
-    assert.ok(axleCount(name) >= 2, `${name} has no wheel guesses: add it to core/seeds.ts`);
-    const glb = readGlb(fileURLToPath(new URL(file, folder)));
-    const topology = buildTopology(glb.position, glb.index, glb.welded);
-    const length = topology.max[0] - topology.min[0];
-    const cutters = fitCutters(topology, guessCutters(name, topology));
-    const assign = cutAll(topology, cutters);
-    const taken = cutters.map(() => 0);
-    for (let t = 0; t < topology.triangles; t++) if (assign[t] !== BODY) taken[assign[t]]++;
-    cutters.forEach((cutter, k) => {
-      const where = `${name}, wheel ${k}`;
-      assert.ok(cutter.r > length * 0.045 && cutter.r < length * 0.14, `${where}: radius ${(cutter.r / length).toFixed(3)} of the car's length`);
-      // generated cars stand a little unevenly; a wheel is still near the ground
-      const gap = (cutter.y - cutter.r - topology.min[1]) / cutter.r;
-      assert.ok(gap > -0.12 && gap < 0.2, `${where}: ${(gap * 100).toFixed(0)}% of its radius off the ground`);
-      // from a Ford's bicycle tyres to a Batmobile's rollers
-      assert.ok(cutter.width > cutter.r * 0.25 && cutter.width < cutter.r * 1.6, `${where}: ${(cutter.width / cutter.r).toFixed(2)} radii wide`);
-      assert.ok(taken[k] >= 150, `${where}: only ${taken[k]} triangles cut`);
-      const twin = cutters[k ^ 1];
-      assert.ok(Math.abs(cutter.x - twin.x) < cutter.r * 0.2 && Math.abs(cutter.y - twin.y) < cutter.r * 0.2 && Math.abs(cutter.r - twin.r) < cutter.r * 0.15, `${where}: not where its twin is`);
-      assert.ok(taken[k] > taken[k ^ 1] * 0.5, `${where}: ${taken[k]} triangles for its twin's ${taken[k ^ 1]}`);
-    });
-    const wheelsShare = taken.reduce((sum, n) => sum + n, 0) / topology.triangles;
-    assert.ok(wheelsShare < 0.75, `${name}: ${(wheelsShare * 100).toFixed(0)}% of the car went to its wheels`);
+    assert.ok(axleCount(name) >= 2, name);
+    let near: Cutter[] | undefined;
+    for (const path of [file, 'lod/' + file]) {
+      const glb = readModelFile(new URL(path, folder));
+      const { json } = glb;
+      const mounts = json.scenes[json.scene ?? 0].extras.wheelMounts as Cutter[];
+      assert.equal(mounts.length, 2 * axleCount(name), path);
+      if (near) assert.deepEqual(mounts, near, path);
+      near = mounts;
+      const p = json.meshes[0].primitives[0], node = json.nodes[0];
+      const position = Float32Array.from(readAccessor(glb, p.attributes.POSITION),
+        (value, i) => value * node.scale[i % 3] + node.translation[i % 3]);
+      const indices = readAccessor(glb, p.indices);
+      const bounds = json.accessors[p.attributes.POSITION];
+      const length = (bounds.max[0] - bounds.min[0]) * node.scale[0];
+      const ground = Math.min(...mounts.map(w => w.y - w.r));
+      mounts.forEach(({ r, x, y, face, side, width }, k) => {
+        const where = path + ', wheel ' + k;
+        assert.ok(r > length * 0.045 && r < length * 0.14, where);
+        assert.ok(width > r * 0.25 && width < r * 1.6, where);
+        assert.ok(y - r - ground < 0.25 * r, where);
+        const twin = mounts[k ^ 1];
+        assert.equal(side, -twin.side, where);
+        assert.ok(Math.abs(x - twin.x) < r * 0.2 && Math.abs(y - twin.y) < r * 0.2 && Math.abs(r - twin.r) < r * 0.15, where);
+        // A stock tyre would still have tread in the bottom fifth of the wheel.
+        for (let t = 0; t < indices.length; t += 3) {
+          const a = 3 * indices[t], b = 3 * indices[t + 1], c = 3 * indices[t + 2];
+          if (position[a + 1] + position[b + 1] + position[c + 1] >= 3 * (y - r * 0.8)) continue;
+          if (Math.abs(position[a] + position[b] + position[c] - 3 * x) >= 1.5 * r) continue;
+          const depth = side * (face - (position[a + 2] + position[b + 2] + position[c + 2]) / 3);
+          assert.ok(depth < -0.2 * width || depth > 0.9 * width, where + ' still has tread');
+        }
+      });
+    }
   }
 });

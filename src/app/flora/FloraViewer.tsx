@@ -35,6 +35,8 @@ export default function FloraViewer() {
 
     const uniforms = standaloneUniforms();
     const material = floraLit(uniforms);
+    // Match the game's small-plant texture scale while keeping all preview rows visible.
+    const smallMaterial = floraLit(uniforms, { value: new THREE.Vector2(1900, 2000) });
     const lawn = new THREE.Mesh(new THREE.PlaneGeometry(600, 600).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#6f8f58' }));
     scene.add(lawn);
 
@@ -57,7 +59,7 @@ export default function FloraViewer() {
         geometry.setAttribute('iGround', new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
         const leaf = new THREE.Color(variant.leaf), bark = new THREE.Color(variant.bark), autumn = new THREE.Color(variant.autumn);
         const barks = new Float32Array(count * 3), traits = new Float32Array(count * 4), colors = new Float32Array(count * 3);
-        const mesh = new THREE.InstancedMesh(geometry, material, count);
+        const mesh = new THREE.InstancedMesh(geometry, id.startsWith('tree_') ? material : smallMaterial, count);
         const matrix = new THREE.Matrix4(), turn = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
         for (let i = 0; i < count; i++) {
           const size = 1 + (i - 1) * 0.12, light = 1 + (i - 1) * 0.1;
@@ -71,6 +73,7 @@ export default function FloraViewer() {
         geometry.setAttribute('iBark', new THREE.InstancedBufferAttribute(barks, 3));
         geometry.setAttribute('iTraits', new THREE.InstancedBufferAttribute(traits, 4));
         geometry.setAttribute('iChar', new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
+        geometry.setAttribute('iBreak', new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
         mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
         mesh.frustumCulled = false;
         scene.add(mesh);
@@ -89,7 +92,7 @@ export default function FloraViewer() {
 
     const resize = () => {
       const w = container.clientWidth, h = container.clientHeight;
-      renderer.setSize(w, h, false);
+      renderer.setSize(w, h);
       camera.aspect = w / Math.max(1, h);
       camera.updateProjectionMatrix();
     };
@@ -108,6 +111,7 @@ export default function FloraViewer() {
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
       controls.dispose();
+      smallMaterial.dispose();
       for (const d of disposables) d.dispose();
       renderer.dispose();
       renderer.domElement.remove();

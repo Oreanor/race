@@ -1,10 +1,10 @@
 import { vehicleMaxHp } from '../config/vehicle.config.ts';
-import { NET_HZ, NET_PATH, NET_PORT, NET_VERSION, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar, type WalkerPose } from './protocol.ts';
+import { NET_HZ, NET_IDLE_MS, NET_PATH, NET_PORT, NET_VERSION, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar, type WalkerPose } from './protocol.ts';
 import type { WorldChange } from './worldDamage.ts';
 import type { CarPose, RailSegment, TrainAction } from '../game/Trains.ts';
 
 // Client side of multiplayer, through our relay (server/multiplayer.ts): we
-// report our car ten times a second, keep the last snapshots of everybody else
+// report motion up to ten times a second, keep the last snapshots of everybody else
 // and play them back a little behind real time, so remote cars glide between
 // updates. Chat goes the same way. Reconnects on its own; with no relay the
 // game plays alone.
@@ -75,8 +75,13 @@ export interface Net {
 }
 
 const KEEP = 12;
-/** a traffic message stays under this (characters; the relay takes 32 KB) */
+/** The relay limits UTF-8 bytes. ASCII snapshots need no second buffer. */
 const TRAFFIC_BYTES = 30_000;
+const encoder = new TextEncoder();
+function exceedsTrafficLimit(text: string) {
+  return text.length > TRAFFIC_BYTES || (text.length > TRAFFIC_BYTES / 3 &&
+    /[^\x00-\x7f]/.test(text) && encoder.encode(text).byteLength > TRAFFIC_BYTES);
+}
 
 export function interpolateWalker(from: WalkerPose | undefined, to: WalkerPose | undefined, t: number): WalkerPose | undefined {
   const pose = t < 0.5 ? from : to;
@@ -167,7 +172,11 @@ export class SocketNet implements Net {
   id: string | null = null;
   private socket: WebSocket | null = null;
   private playback = new Playback(160);
-  private lastSent = 0;
+  private lastReport = -Infinity;
+  private lastState = '';
+  private stateAt = -Infinity;
+  private lastTraffic = '';
+  private trafficAt = -Infinity;
   private retry = 1000;
   private closed = false;
   /** the server said this page is outdated: no point knocking again */
@@ -197,6 +206,8 @@ export class SocketNet implements Net {
     try { socket = new WebSocket(this.url); } catch { this.later(); return; }
     this.socket = socket;
     socket.onopen = () => {
+      this.lastReport = this.stateAt = this.trafficAt = -Infinity;
+      this.lastState = this.lastTraffic = '';
       this.send({ t: 'hello', v: NET_VERSION, name: this.name, car: this.car });
     };
     socket.onmessage = (event) => {
@@ -256,11 +267,17 @@ export class SocketNet implements Net {
 
   report(position: [number, number], altitude: number, heading: number, speed: number, pitch: number, roll: number, car: string, busy: boolean, hp: number, walker?: WalkerPose) {
     const now = performance.now();
-    if (now - this.lastSent < 1000 / NET_HZ) return;
-    this.lastSent = now;
     this.car = car;
+    if (this.socket?.readyState !== WebSocket.OPEN || now - this.lastReport < 1000 / NET_HZ) return;
+    this.lastReport = now;
     const r = (v: number, k = 1000) => Math.round(v * k) / k; // a smaller message
-    this.send({ t: 'state', p: [r(position[0], 1e7), r(position[1], 1e7)], a: r(altitude, 100), h: r(heading), s: r(speed, 100), pt: r(pitch), rl: r(roll), car, busy, hp: r(hp, 10), walker });
+    const state = JSON.stringify({ t: 'state', p: [r(position[0], 1e7), r(position[1], 1e7)], a: r(altitude, 100), h: r(heading), s: r(speed, 100), pt: r(pitch), rl: r(roll), car, busy, hp: r(hp, 10), walker } satisfies ClientMessage);
+    if (state !== this.lastState || now - this.stateAt >= NET_IDLE_MS) {
+      this.socket.send(state);
+      this.stateAt = now;
+      this.lastState = state;
+    }
+    // The local car can be stationary throughout a burst of world changes.
     if (this.worldQueue.length) this.send({ t: 'world-damage', changes: this.worldQueue.splice(0, 24) });
   }
 
@@ -268,14 +285,20 @@ export class SocketNet implements Net {
   say(text: string) { this.send({ t: 'chat', text }); }
   hit(id: string) { this.send({ t: 'hit', id }); }
   traffic(cars: TrafficCar[]) {
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
     // the relay hangs up on a message over its limit (32 KB): a battle's units with all their poses can
     // come near it, so the farthest (they come last) stay home this time rather than the line going down
     let text = JSON.stringify({ t: 'traffic', cars } satisfies ClientMessage);
-    while (text.length > TRAFFIC_BYTES && cars.length) {
+    while (exceedsTrafficLimit(text) && cars.length) {
       cars = cars.slice(0, Math.floor(cars.length * 0.8));
       text = JSON.stringify({ t: 'traffic', cars } satisfies ClientMessage);
     }
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(text);
+    const now = performance.now();
+    // Stay below SharedTraffic's 1.5 s leader timeout, including a missed frame.
+    if (text === this.lastTraffic && now - this.trafficAt < 750) return;
+    this.socket.send(text);
+    this.lastTraffic = text;
+    this.trafficAt = now;
   }
   rails(segments: RailSegment[]) { this.send({ t: 'rail', segments }); }
   trainAction(id: string, index: number, action: TrainAction, at: [number, number]) {

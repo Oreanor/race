@@ -114,7 +114,46 @@ test('a bus and a car fit in opposing lanes without a five-metre bus collider', 
   assert.equal(vehicleImpact({ heading: 0, speed: 20 }, { heading: 0, speed: 20 }), 0);
   assert.equal(vehicleImpact({ heading: 0, speed: 20 }, { heading: Math.PI, speed: 20 }), 40);
 });
-test('space holds a fifty percent faster cap',()=>{const v=new VehicleController([0,40],0);for(let i=0;i<800;i++)v.step(1/60,new Set(['KeyW']),config);assert.equal(v.speed,config.maxSpeed);for(let i=0;i<800;i++)v.step(1/60,new Set(['KeyW','Space']),config);assert.equal(v.speed,config.maxSpeed*1.5);v.step(1/60,new Set(['KeyW']),config);assert.equal(v.speed,config.maxSpeed);});
+test('Space adds fifty percent, then excess speed runs off without a one-frame cut', () => {
+  const v = new VehicleController([0, 40], 0);
+  const gas = new Set(['KeyW']), boost = new Set(['KeyW', 'Space']);
+  for (let i = 0; i < 800; i++) v.step(1 / 60, gas, config);
+  assert.equal(v.speed, config.maxSpeed);
+  for (let i = 0; i < 800; i++) v.step(1 / 60, boost, config);
+  assert.equal(v.speed, config.maxSpeed * 1.5);
+  for (let i = 0; i < 60; i++) {
+    const before = v.speed;
+    v.step(1 / 60, gas, config);
+    assert.ok(v.speed <= before && before - v.speed < 0.3);
+    if (i < 45) assert.ok(v.speed > config.maxSpeed);
+  }
+  assert.equal(v.speed, config.maxSpeed);
+});
+test('player braking beats throttle, a clutch launch and reverse with the handbrake held', () => {
+  const car = cars.find(c => c.id === '01')!;
+  const settings = { ...vehicleConfig, acceleration: car.acceleration, maxSpeed: car.maxSpeed };
+  const player = new VehicleController([0, 40], 0);
+  player.stopBeforeReverse = true;
+  const run = (frames: number, ...keys: string[]) => {
+    const held = new Set(keys);
+    for (let i = 0; i < frames; i++) player.step(1 / 60, held, settings);
+  };
+  player.speed = 15;
+  run(60, 'KeyW', 'KeyS');
+  assert.ok(Math.abs(player.speed - 3) < 1e-6);
+  run(60, 'KeyW', 'KeyS');
+  assert.equal(player.speed, 0);
+  run(1);
+  run(60, 'ShiftRight', 'KeyS');
+  assert.equal(player.speed, 0);
+  run(60, 'KeyW', 'ShiftLeft');
+  run(1, 'KeyW');
+  assert.ok(player.launching > 0);
+  const speed = player.speed;
+  run(1, 'KeyS');
+  assert.ok(player.speed < speed);
+  assert.equal(player.launching, 0);
+});
 test('clutch holds the car and builds revs at a standstill',()=>{
   const v=new VehicleController([0,40],0);
   for(let i=0;i<120;i++)v.step(1/60,new Set(['KeyW','ShiftLeft']),config);
@@ -567,6 +606,27 @@ test('a road graph ingest dropped half-way still joins the ends it took in', () 
   whole.addFeatures([street, avenue]);
   assert.equal(whole.flushRebuild(), true);
   assert.ok(joined(whole), 'the street reaches the far end of the avenue');
+
+  const streamed = new TrafficRoadNetwork();
+  streamed.addFeatures([street]);
+  streamed.flushRebuild();
+  streamed.addFeatures([avenue]);
+  streamed.flushRebuild();
+  assert.ok(joined(streamed), 'an earlier street joins a later avenue');
+
+  const interrupted = new TrafficRoadNetwork();
+  interrupted.addFeatures([street, ...[1, 2, 3].map(x => ({
+    geometry: { type: 'LineString', coordinates: [[x, 0], [x, 0.0001]] },
+    properties: { class: 'secondary' },
+  }))]);
+  const partial = interrupted.flushSteps(-1);
+  // Four lines, then the first eight endpoints. Drop the generator before publication.
+  for (let i = 0; i < 5; i++) assert.equal(partial.next().done, false);
+  assert.equal(interrupted.revision, 0);
+  interrupted.addFeatures([avenue]);
+  assert.equal(interrupted.flushRebuild(), true);
+  assert.equal(interrupted.revision, 1);
+  assert.ok(joined(interrupted), 'a new road still finds the already processed ends');
 
   const cut = new TrafficRoadNetwork();
   cut.addFeatures([street, avenue]);

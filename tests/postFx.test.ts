@@ -156,6 +156,32 @@ const rendererFor = ({ ext, complete, samples, size = [1000, 500] }: { ext: bool
 const ALL = { [RGBA16F]: [4], [R11F_G11F_B10F]: [4], [SRGB8_ALPHA8]: [4] };
 type Inside = { bloomA: THREE.WebGLRenderTarget | null; bloomB: THREE.WebGLRenderTarget | null; final: THREE.ShaderMaterial; black: THREE.Texture };
 
+test('only the cinema lens samples depth, on both the live and the multisampled target', () => {
+  const r = rendererFor({ ext: true, complete: true, samples: ALL });
+  const map = new PostFx();
+  map.begin(r);
+  assert.equal(r.getRenderTarget()?.depthTexture, null);
+  map.finish(r, 1);
+  assert.equal((map as unknown as Inside).final.uniforms.uDepth, undefined);
+  map.dispose();
+
+  const focus = new THREE.Vector2(320, .01);
+  const movie = new PostFx({ focus, shutter: new THREE.Vector4() });
+  const { final } = movie as unknown as Inside;
+  for (const msaa of [false, true, false]) {
+    movie.setMultisample(msaa);
+    movie.begin(r, msaa ? 1 : .75);
+    const target = r.getRenderTarget()!;
+    assert.equal(target.samples, msaa ? 4 : 0);
+    assert.ok(target.depthTexture instanceof THREE.DepthTexture);
+    movie.finish(r, 1);
+    assert.equal(final.uniforms.uDepth.value, target.depthTexture);
+    assert.equal(final.uniforms.uFocus.value, focus);
+    assert.equal(movie.passes, 4, 'use the existing final pass');
+  }
+  movie.dispose();
+});
+
 test('no float targets: no bloom targets, one final pass, a frame all the same', () => {
   const r = rendererFor({ ext: false, complete: false, samples: { [SRGB8_ALPHA8]: [4] } });
   const fx = new PostFx();

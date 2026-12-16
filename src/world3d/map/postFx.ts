@@ -18,9 +18,33 @@ import { JUDGMENT_DAY } from './judgmentDay.ts';
 
 const VERTEX = /* glsl */ `
 varying vec2 vUv;
+#ifdef CINEMA_LENS
+uniform sampler2D uDepth;
+uniform vec2 uDrawn;
+uniform vec4 uSun;
+varying float vSun;
+#endif
 void main() {
   vUv = position.xy * 0.5 + 0.5;
   gl_Position = vec4(position.xy, 0.0, 1.0);
+  #ifdef CINEMA_LENS
+  // Sample the sun once per corner of the screen quad. Only clear sky
+  // contributes, so a roof or a canopy can eclipse part of the disc.
+  vSun = 0.;
+  if (uSun.z == 0.) {
+    vSun = uSun.w;
+  } else if (uSun.w > 0.) {
+    vec2 size = vec2(textureSize(uDepth, 0));
+    vec2 radius = uSun.z * vec2(size.y / size.x, 1.);
+    for (int i = 0; i < 24; i++) {
+      float a = float(i) * 2.399963;
+      vec2 offset = vec2(cos(a), sin(a)) * sqrt((float(i) + .5) / 24.);
+      float depth = textureLod(uDepth, (uSun.xy + radius * offset) * uDrawn, 0.).r;
+      vSun += step(.999999, depth);
+    }
+    vSun *= uSun.w / 24.;
+  }
+  #endif
 }`;
 
 // The look was tuned on an 8-bit sRGB canvas read back with a 2.2 power: the same curve on
@@ -123,13 +147,96 @@ vec3 frameAt(vec2 uv) {
 #else
 vec3 frameAt(vec2 uv) { return texture2D(uFrame, uv).rgb; }
 #endif
+#ifdef CINEMA_LENS
+uniform vec4 uShutter;
+uniform sampler2D uDepth;
+uniform vec2 uFocus;
+uniform vec4 uSun;
+varying float vSun;
+
+float ghost(vec2 d, float radius) {
+  float r = length(d) / radius;
+  return (1. - smoothstep(.72, 1.1, r)) * (.38 + .62 * smoothstep(.4,.96,r));
+}
+vec3 sunFlare() {
+  vec2 size = vec2(textureSize(uFrame, 0));
+  vec2 scale = vec2(size.x / size.y, 1.);
+  vec2 p = (vUv - .5) * scale, axis = (uSun.xy - .5) * scale;
+  vec2 d = p - axis;
+  float r = length(d);
+  float veil = .46 * exp(-7.5*r) + 1.48 * exp(-24.*r);
+  float streak = exp(-abs(d.y)*225. - abs(d.x)*5.);
+  vec3 glow = vec3(1.,.61,.21) * (veil + .85*streak);
+  glow += vec3(.11,.046,.014) * ghost(p - .52*axis, .044);
+  glow += vec3(.026,.078,.062) * ghost(p + .38*axis, .024);
+  glow += vec3(.067,.029,.012) * ghost(p + .74*axis, .084);
+  glow += vec3(.01,.041,.058) * ghost(p + .96*axis, .151);
+  return glow * vSun;
+}
+
+// Perspective depth is affine in 1/z. The focus range is packed on the CPU
+// so the per-tap test also works for a sky that leaves depth at its clear value.
+float defocus(vec2 uv) {
+  return max(0., 1. - (1. - textureLod(uDepth,uv,0.).r) * uFocus.x);
+}
+vec3 farField(vec2 uv, vec2 spread, vec2 travel, float jitter) {
+  // A fixed pattern in screen space avoids shimmer during a hold. Reject
+  // sharp foreground taps so horns and antennas don't bleed into the sky.
+  vec2 dir = vec2(cos(jitter),sin(jitter));
+  vec3 sum = textureLod(uFrame,uv,0.).rgb;
+  float weight = 1.;
+  for (int i = 0; i < 12; i++) {
+    dir = mat2(-.73737,.67549,-.67549,-.73737) * dir;
+    float stepTime = (float(i)+.5)/12.;
+    vec2 sampleUV = min(uv + dir * spread * sqrt(stepTime) + travel * (stepTime-.5), uLimit);
+    float w = smoothstep(0.,.2,defocus(sampleUV));
+    sum += w * textureLod(uFrame,sampleUV,0.).rgb;
+    weight += w;
+  }
+  return sum / weight;
+}
+// Integrate a short pan, forward move and roll within this frame. Fast pixels
+// use the same texture budget as the edge filter. No history across edits.
+vec3 exposedFrame(vec2 uv) {
+  vec2 size = vec2(textureSize(uFrame, 0));
+  float aspect = size.x / size.y;
+  vec2 p = vUv - 0.5;
+  vec2 spin = vec2(-p.y / aspect, p.x * aspect);
+  vec2 travel = uShutter.xy + p * uShutter.z + spin * uShutter.w;
+  // During a tracking shot lock the subject at the centre, letting the city streak past.
+  if (uShutter.z != 0.) travel *= smoothstep(.065, .38, length(p * vec2(1.13, 1.)));
+  travel *= uDrawn;
+  vec3 result = vec3(0.);
+  float jitter = fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(.06711, .005837)))) - .5;
+  float radius = defocus(uv) * uFocus.y * size.y * uDrawn.y;
+  if (radius >= .8) {
+    result = farField(uv, radius / size, travel, jitter * 6.283185);
+  } else if (length(travel * size) < 1.4) {
+    result = frameAt(uv);
+  } else {
+    vec3 sum = textureLod(uFrame, uv, 0.).rgb * 1.5;
+    for (int i = 1; i <= 4; i++) {
+      vec2 delta = travel * ((float(i) + jitter * .87) / 9.);
+      sum += textureLod(uFrame, min(uv + delta, uLimit), 0.).rgb;
+      sum += textureLod(uFrame, min(uv - delta, uLimit), 0.).rgb;
+    }
+    result = sum / 9.5;
+  }
+  return result;
+}
+#endif
 vec3 aces(vec3 x) {
   // Narkowicz's fit of the ACES filmic curve
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 void main() {
   // up to the last drawn texel: the filter must not reach into what was not drawn
+  #ifdef CINEMA_LENS
+  vec3 lin = look(exposedFrame(min(vUv * uDrawn, uLimit))) * uExposure;
+  if (vSun > 0.) lin += sunFlare();
+  #else
   vec3 lin = look(frameAt(min(vUv * uDrawn, uLimit))) * uExposure;
+  #endif
   lin += pow(texture2D(uBloom, vUv).rgb, vec3(2.2)) * uBloomStrength;
   vec3 mapped = pow(aces(lin), vec3(1.0 / 2.2));
   float edge = smoothstep(0.55, 1.05, length(vUv - 0.5) * 1.414);
@@ -295,7 +402,14 @@ export class PostFx {
   /** the same pass with the edges smoothed in it, for a frame drawn without multisampling (the same uniforms) */
   private readonly finalSmooth = this.material(FINAL, this.final.uniforms, { EDGE_SMOOTH: '' });
 
-  constructor() {
+  constructor(lens?: { shutter: THREE.Vector4; focus: THREE.Vector2; sun?: THREE.Vector4 }) {
+    if (lens) {
+      this.final.defines.CINEMA_LENS = this.finalSmooth.defines.CINEMA_LENS = 1;
+      this.final.uniforms.uShutter = { value: lens.shutter };
+      this.final.uniforms.uFocus = { value: lens.focus };
+      this.final.uniforms.uSun = { value: lens.sun ?? new THREE.Vector4(0, 0, 0, 0) };
+      this.final.uniforms.uDepth = { value: null };
+    }
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.final);
     this.quad.frustumCulled = false;
     this.scene.add(this.quad);
@@ -392,6 +506,7 @@ export class PostFx {
           ...TARGET_TYPE[this.chosen.format],
           samples,
           depthBuffer: true,
+          depthTexture: this.final.uniforms.uDepth ? new THREE.DepthTexture(width, height) : null,
           stencilBuffer: false,
           minFilter: THREE.LinearFilter,
           magFilter: THREE.LinearFilter,
@@ -474,7 +589,7 @@ export class PostFx {
   }
 
   /** The drawn frame onto the canvas. `night` 0 … 1: more bloom, contrast and grain after dark (Judgment Day). */
-  finish(renderer: THREE.WebGLRenderer, night: number) {
+  finish(renderer: THREE.WebGLRenderer, night: number, anamorphic = 0) {
     const frame = this.target, a = this.bloomA, b = this.bloomB;
     this.passes = 0;
     if (!frame) return;
@@ -486,11 +601,11 @@ export class PostFx {
       // bright parts, down to a quarter
       this.bright.uniforms.uFrame.value = frame.texture;
       (this.bright.uniforms.uTexel.value as THREE.Vector2).set(1 / frame.width, 1 / frame.height);
-      this.bright.uniforms.uThreshold.value = 0.82 - night * JUDGMENT_DAY.grade.thresholdNight;
+      this.bright.uniforms.uThreshold.value = 0.82 - night * JUDGMENT_DAY.grade.thresholdNight - .073 * anamorphic;
       this.pass(renderer, this.bright, a);
       // blur: across, then down
       this.blur.uniforms.uSource.value = a.texture;
-      (this.blur.uniforms.uStep.value as THREE.Vector2).set(1 / a.width, 0);
+      (this.blur.uniforms.uStep.value as THREE.Vector2).set((1 + 1.63 * anamorphic) / a.width, 0);
       this.pass(renderer, this.blur, b);
       this.blur.uniforms.uSource.value = b.texture;
       (this.blur.uniforms.uStep.value as THREE.Vector2).set(0, 1 / a.height);
@@ -499,8 +614,10 @@ export class PostFx {
     // onto the canvas, tone mapped with the glow (and the edges smoothed here if the frame
     // was drawn without multisampling)
     this.final.uniforms.uFrame.value = frame.texture;
+    if (this.final.uniforms.uDepth) this.final.uniforms.uDepth.value = frame.depthTexture;
     this.final.uniforms.uBloom.value = glow ? a.texture : this.black;
-    this.final.uniforms.uBloomStrength.value = glow ? 0.22 + night * JUDGMENT_DAY.grade.bloomNight : 0;
+    this.final.uniforms.uBloomStrength.value = glow ? 0.22 + night * JUDGMENT_DAY.grade.bloomNight + .31 * anamorphic : 0;
+    this.final.uniforms.uVignette.value = .06 + .145 * anamorphic;
     const look = JUDGMENT_DAY.grade, on = JUDGMENT_DAY.enabled ? 1 : 0;
     this.final.uniforms.uNight.value = night * on;
     this.final.uniforms.uShadowTone.value.set(...look.shadowTint, look.shadowMix);

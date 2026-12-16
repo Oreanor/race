@@ -1,7 +1,7 @@
 // The game's front door, one port for everything (easy to tunnel):
 //   /mp      multiplayer: everybody in one shared world. Clients report their
-//            car ~10 times a second; every client gets a snapshot of all
-//            players at the same rate, plus chat. No accounts: any name will do.
+//            motion up to 10 times a second. Idle clients keep a slower
+//            heartbeat. No accounts: any name will do.
 //   anything else is passed through to the Next.js server (dev or prod),
 //            websockets included (dev hot reload).
 //
@@ -17,14 +17,14 @@ import net from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { startTunnel } from './tunnel.ts';
 import { BASE_PATH } from '../src/config/basePath.ts';
-import { vehicleMaxHp } from '../src/config/vehicle.config.ts';
+import { isWheeledCar, vehicleMaxHp } from '../src/config/vehicle.config.ts';
 import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, MECH_ID, TANK_ID, WORM_ID } from '../src/game/mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from '../src/game/Spider.ts';
 import { FIGHTER_ID } from '../src/game/Fighter.ts';
 import { SAUCER_ID } from '../src/game/Saucer.ts';
 import { RailNetwork, TrainTraffic, trainContact, type CarPose } from '../src/game/Trains.ts';
 import { lasting, readWorldDamage, WORLD_KEEP_MS, type WorldChange, type WorldDamage, type WorldFire } from '../src/net/worldDamage.ts';
-import { BATTLE_WEAPONS, cleanChat, cleanName, readWalkerPose, HIT_DAMAGE, HIT_RANGE, NET_HZ, NET_PATH, NET_PORT, NET_VERSION, SHARED_MISSION_ID, TRAFFIC_MAX, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
+import { BATTLE_WEAPONS, cleanChat, cleanName, readWalkerPose, HIT_DAMAGE, HIT_RANGE, NET_HZ, NET_IDLE_MS, NET_PATH, NET_PORT, NET_VERSION, SHARED_MISSION_ID, TRAFFIC_MAX, TRAFFIC_PEER_RANGE, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
 
 const port = Number(process.env.MP_PORT) || NET_PORT;
 const next = { host: process.env.MP_NEXT_HOST || '127.0.0.1', port: Number(process.env.MP_NEXT_PORT) || 3000 };
@@ -70,6 +70,7 @@ type Client = {
   worldSeen: Set<number>;
   stateAt: number;
   railAt?: number;
+  hasTrains?: boolean;
 };
 
 const clients = new Map<string, Client>();
@@ -91,7 +92,15 @@ let worldSerial = 0;
 const loggedHits = new Map<string, number>();
 let nextId = 1;
 // A traffic packet includes parked and moving cars as well as a mission's units and their poses.
-const players = new WebSocketServer({ noServer: true, maxPayload: 32_768 });
+const players = new WebSocketServer({
+  noServer: true, maxPayload: 32_768,
+  // Negotiate compression for repetitive fleets, rail segments and snapshots. No shared
+  // history between packets. Small server messages bypass zlib entirely.
+  perMessageDeflate: {
+    serverNoContextTakeover: true, clientNoContextTakeover: true,
+    threshold: 768, zlibDeflateOptions: { level: 1 },
+  },
+});
 
 const finite = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
 const point = (p: unknown): p is [number, number] =>
@@ -293,7 +302,8 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
         if (!c || typeof c.id !== 'string' || !c.id.startsWith(id + ':') || c.id.length > TRAFFIC_ID_MAX) continue;
         if (!Array.isArray(c.p) || !finite(c.p[0], -180, 180) || !finite(c.p[1], -85.1, 85.1)) continue;
         if (meters(c.p, client.player.p) > 3000) continue;
-        const car = String(c.car ?? '01').slice(0, 8), hp = finite(c.hp, 0, 10000) ? c.hp : 0;
+        const car = String(c.car ?? '01').slice(0, 8);
+        const hp = Number.isFinite(c.hp) ? Math.max(0, Math.min(c.hp, vehicleMaxHp(car))) : 0;
         const last = client.trafficHits.get(c.id);
         const city = c.city && finite(c.city.altitude, -1000, 20000) && finite(c.city.pitch, -1.6, 1.6)
           && CITY_CARS.has(car) ? { altitude: c.city.altitude, pitch: c.city.pitch } as NonNullable<TrafficCar['city']> : undefined;
@@ -337,11 +347,19 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
         }
         const by = city && hp === 0 && last && c.by === last.shooter && now - last.at < 12500 ? c.by : undefined;
         cars.push({ id: c.id, car, p: [c.p[0], c.p[1]], h: finite(c.h, -100, 100) ? c.h : 0,
+          ...(finite(c.y, -1000, 20000) ? { y: c.y } : {}),
+          shield: car === MECH_ID && team === 'red' && hp > 0 && c.pk !== 1 && c.shield === true ? true : undefined,
+          horn: (c.horn === 'double' || c.horn === 'insistent') && hp > 0 && c.pk !== 1 && isWheeledCar(car) ? c.horn : undefined,
           s: finite(c.s, -200, 200) ? c.s : 0, hp, ...(c.pk === 1 ? { pk: 1 as const } : {}), city, by, team, fighter, ufo, shot: battleShot });
       }
       client.traffic = new Map(cars.map(car => [car.id, car]));
-      const out = JSON.stringify({ t: 'traffic', from: id, at: now, cars } satisfies ServerMessage);
-      for (const [other, c] of clients) if (other !== id && c.player && c.socket.readyState === c.socket.OPEN) c.socket.send(out);
+      let out: string | undefined;
+      for (const [other, c] of clients) {
+        if (other === id || !c.player || c.socket.readyState !== c.socket.OPEN || now - c.stateAt >= 6000) continue;
+        if (meters(client.player.p, c.player.p) > TRAFFIC_PEER_RANGE) continue;
+        out ??= JSON.stringify({ t: 'traffic', from: id, at: now, cars } satisfies ServerMessage);
+        c.socket.send(out);
+      }
       return;
     }
     if (message.t === 'take') {
@@ -400,6 +418,8 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
   socket.on('error', () => socket.close());
 });
 
+let lastRoster = '';
+let lastSnapshotAt = -Infinity;
 setInterval(() => {
   const now = Date.now();
   for (const [id, client] of clients) {
@@ -409,8 +429,16 @@ setInterval(() => {
   }
   // only players who have said hello and reported a place
   const list = [...clients.values()].map((c) => c.player).filter((p): p is NetPlayer => !!p && (p.p[0] !== 0 || p.p[1] !== 0));
-  const snapshot = JSON.stringify({ t: 'snap', at: now, players: list } satisfies ServerMessage);
-  for (const client of clients.values()) if (client.socket.readyState === client.socket.OPEN) client.socket.send(snapshot);
+  // Keep the clock in sync and announce joins/leaves promptly. A lone driver ignores
+  // their own pose. With peers present keep the full interpolation rate during motion.
+  const solo = clients.size === 1;
+  const roster = solo ? list[0]?.id ?? '' : JSON.stringify(list);
+  if (clients.size && (roster !== lastRoster || now - lastSnapshotAt >= NET_IDLE_MS)) {
+    lastRoster = roster;
+    lastSnapshotAt = now;
+    const snapshot = JSON.stringify({ t: 'snap', at: now, players: list } satisfies ServerMessage);
+    for (const { player, socket } of clients.values()) if (player && socket.readyState === socket.OPEN) socket.send(snapshot);
+  }
   const observers = [...clients.values()].flatMap(({ player, stateAt }) => {
     if (!player || now - stateAt > 6000) return [];
     const { p, h } = player;
@@ -422,8 +450,13 @@ setInterval(() => {
   trainsAt = now;
   // stamped like the snapshot: each page plays the trains back on the same clock as the players
   const cars = trains.poses().map(compactCar);
-  for (const { player, socket, stateAt } of clients.values()) {
-    if (player && now - stateAt < 6000) send(socket, { t: 'trains', at: now, cars: cars.filter(car => meters(player.p, car.front) < 2400) });
+  for (const client of clients.values()) {
+    const { player, socket, stateAt } = client;
+    if (!player || now - stateAt >= 6000) continue;
+    const nearby = cars.filter(car => meters(player.p, car.front) < 2400);
+    // Send the transition to empty once, so the last consist disappears immediately.
+    if (nearby.length || client.hasTrains) send(socket, { t: 'trains', at: now, cars: nearby });
+    client.hasTrains = nearby.length > 0;
   }
 }, 1000 / NET_HZ);
 

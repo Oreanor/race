@@ -1,0 +1,303 @@
+import './register-game.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { modelDeadline, StartupVehicles } from '../src/rendering/startupVehicles.ts';
+
+const { loadCar, loadFarCar, retryFailedModel, carDetail, showsNear, NearCarBudget } = await import('../src/rendering/vehicleLayer/carModel.ts');
+const { holdStartup, startupAssetsReady } = await import('../src/rendering/startupAssets.ts');
+const { ThreeMap } = await import('../src/world3d/map/ThreeMap.ts');
+const { FlightResolution } = await import('../src/world3d/perf/FlightResolution.ts');
+const turn = () => new Promise(resolve => setImmediate(resolve));
+const mockModel = () => ({scene:new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial()))});
+
+function tab(t, hidden = false) {
+  const page = globalThis.document = Object.assign(new EventTarget(), { hidden });
+  t.after(() => { delete globalThis.document; });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  return {
+    advance(ms) { now += ms; t.mock.timers.tick(ms); },
+    hide(value) { page.hidden = value; page.dispatchEvent(new Event('visibilitychange')); },
+    listeners: () => getEventListeners(page, 'visibilitychange').length,
+  };
+}
+
+test('a minute in a hidden tab resumes the same GPU upload on the next frames', async t => {
+  const { advance, hide, listeners } = tab(t);
+  const frames = [];
+  globalThis.requestAnimationFrame = fn => frames.push(fn);
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  let ready = false, uploads = 0, attempts = 0;
+  const map = Object.assign(Object.create(ThreeMap.prototype), {
+    renderer: {
+      getRenderTarget() {}, setRenderTarget() {},
+      compile: () => new Set([new THREE.MeshBasicMaterial({map:new THREE.DataTexture()})]),
+      initTexture() { uploads++; },
+      properties: { get: () => ({currentProgram:{isReady:() => ready}}) },
+    },
+  });
+  const controller = new AbortController();
+  const work = new StartupVehicles().run('Time Machine', 'gpu', () => {
+    attempts++;
+    return modelDeadline(map.prepareObject(new THREE.Group(), controller.signal), () => controller.abort());
+  });
+  advance(4300);
+  hide(true);
+  advance(60_000);
+  assert.equal(controller.signal.aborted, false);
+  assert.equal(uploads, 0);
+  hide(false);
+  ready = true;
+  frames.shift()();
+  await turn();
+  assert.equal(uploads, 1);
+  frames.shift()();
+  await work;
+  assert.equal(attempts, 1);
+  assert.equal(listeners(), 0);
+  advance(60_000);
+  assert.equal(controller.signal.aborted, false);
+});
+
+test('a model started hidden keeps only its remaining visible time across repeated switches', async t => {
+  const { advance, hide, listeners } = tab(t, true);
+  let aborted = 0;
+  const hung = modelDeadline(new Promise(() => {}), () => aborted++);
+  const timeout = assert.rejects(hung, /timed out/);
+  advance(90_000);
+  hide(false);
+  advance(13_000);
+  hide(true);
+  advance(60_000);
+  hide(false);
+  advance(16_999);
+  assert.equal(aborted, 0);
+  advance(1);
+  await timeout;
+  assert.equal(aborted, 1);
+  assert.equal(listeners(), 0);
+});
+
+test('a model that finishes in the background leaves no timer or visibility handler', async t => {
+  const { advance, hide, listeners } = tab(t);
+  const work = modelDeadline(Promise.resolve(42), () => assert.fail('stale abort'));
+  hide(true);
+  assert.equal(await work, 42);
+  assert.equal(listeners(), 0);
+  hide(false);
+  advance(60_000);
+});
+
+test('a shared GLB timeout aborts just that request and automatic retry bypasses the cooldown once', async t => {
+  t.mock.method(console,'warn',()=>{});
+  const { advance, listeners } = tab(t);
+  let attempts = 0, signal;
+  const late = Promise.withResolvers();
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', function() {
+    if (++attempts > 1) return Promise.resolve(mockModel());
+    signal = this.manager.abortController.signal;
+    return late.promise;
+  });
+  const car = {path:'/models/hung.glb',length:4,yaw:0};
+  const queue = new StartupVehicles();
+  const work = queue.run('hung', 'model', retry => {
+    if (retry) retryFailedModel(car, true);
+    return loadFarCar(car);
+  });
+  holdStartup(work, {required:true});
+  const shared = assert.rejects(loadFarCar(car), /timed out/);
+  advance(30_000);
+  await shared;
+  await turn();
+  assert.ok(signal.aborted);
+  assert.equal(THREE.DefaultLoadingManager.abortController.signal.aborted, false);
+  assert.equal(startupAssetsReady(true), false);
+  assert.equal(attempts, 1);
+  advance(499);
+  await turn();
+  assert.equal(attempts, 1);
+  advance(1);
+  const loaded = await work;
+  late.resolve(mockModel());
+  await turn();
+  const copy = await loadFarCar(car);
+  assert.equal(copy.children[0].children[0].children[0].geometry, loaded.children[0].children[0].children[0].geometry);
+  assert.equal(attempts, 2);
+  assert.equal(listeners(), 0);
+  assert.equal(startupAssetsReady(true), true);
+});
+
+test('automatic recovery replaces the player fallback, reuses the GPU copy and releases boot before the shop', async t => {
+  const { vehicleLayer } = await import('../src/rendering/VehicleLayer.ts');
+  const { VehicleController } = await import('../src/game/VehicleController.ts');
+  const { cars } = await import('../src/config/vehicle.config.ts');
+  const car = { ...cars[0], path:'/models/selected-test.glb' };
+  const ctx = { createRadialGradient: () => ({addColorStop(){}}), fillRect(){},
+    beginPath(){}, moveTo(){}, lineTo(){}, closePath(){}, fill(){}, save(){}, restore(){} };
+  const { advance } = tab(t);
+  document.createElement = () => ({getContext:() => ctx});
+  globalThis.requestAnimationFrame = fn => setImmediate(fn);
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  const shop = { ...cars[1], path:'/models/shop-test.glb' };
+  const pending = Promise.withResolvers();
+  let calls = 0, previews = 0;
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', async url => {
+    if (url.endsWith('shop-test.glb')) { previews++; return pending.promise; }
+    if (++calls === 1) throw Error('temporary error');
+    return mockModel();
+  });
+  t.mock.method(console,'error',()=>{});
+  t.mock.method(console,'warn',()=>{});
+  const layer = vehicleLayer(car, new VehicleController([0,0],0), () => 0, () => 0, () => 0, () => {});
+  t.after(() => layer.onRemove());
+  const attempts = [];
+  layer.fuse();
+  layer.onAdd({triggerRepaint(){}, async prepareObject(model,signal){
+    if (!signal) return;
+    attempts.push(model);
+    if (attempts.length===1) throw Error('GPU failure');
+  }});
+  await turn();
+  const work = layer.warmCars([car, shop],[]);
+  holdStartup(work, {required:true});
+  await turn();
+  advance(500);
+  await turn();
+  assert.equal(startupAssetsReady(), false);
+  advance(500);
+  await work;
+  await turn();
+  assert.equal(calls,2);
+  assert.equal(attempts.length,2);
+  assert.equal(attempts[0],attempts[1]);
+  assert.ok(layer.scene.getObjectByName('car-model'));
+  assert.equal(previews, 1);
+  assert.equal(startupAssetsReady(), true);
+  pending.resolve(mockModel());
+  await turn();
+  assert.equal(attempts.length, 3);
+});
+
+test('a persistent failure gets a single automatic retry and cannot strand the next vehicle', async t => {
+  t.mock.method(console,'warn',()=>{});
+  const { advance, hide, listeners } = tab(t);
+  const queue = new StartupVehicles();
+  let attempts = 0;
+  const work = queue.run('sample', 'gpu', async () => { attempts++; throw Error('test'); });
+  await turn();
+  hide(true);
+  advance(60_000);
+  await turn();
+  assert.equal(attempts, 1);
+  hide(false);
+  advance(500);
+  assert.equal(await work, undefined);
+  assert.equal(attempts, 2);
+  assert.equal(listeners(), 0);
+  assert.equal(await queue.run('next', 'model', async () => 42), 42);
+});
+
+test('disposing during a GPU retry delay releases the waiter and prevents another attempt', async t => {
+  t.mock.method(console,'warn',()=>{});
+  const { advance, listeners } = tab(t);
+  const queue = new StartupVehicles();
+  let attempts = 0;
+  const work = queue.run('sample', 'gpu', async () => { attempts++; throw Error('test'); });
+  await turn();
+  queue.dispose();
+  advance(5000);
+  await work;
+  assert.equal(attempts, 1);
+  assert.equal(listeners(), 0);
+});
+
+test('near traffic copies are installed closest first, one per frame and only while attached', async t => {
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', async () => mockModel());
+  const scene = new THREE.Scene(), budget = new NearCarBudget();
+  const car = {id:'budget',path:'/models/budget.glb',length:4,yaw:0};
+  const [a,b] = await Promise.all([0,1].map(async () => new THREE.Group().add(await loadCar(car,true,undefined,true))));
+  scene.add(a,b);
+  carDetail(a,70,budget);
+  carDetail(b,20,budget);
+  budget.flush();
+  await turn();
+  carDetail(a,70,budget);
+  carDetail(b,20,budget);
+  assert.equal(showsNear(a), false);
+  assert.equal(showsNear(b), true);
+  budget.flush();
+  a.removeFromParent();
+  await turn();
+  assert.equal(a.children[0].children.length, 1);
+  scene.add(a);
+  carDetail(a,70,budget);
+  budget.flush();
+  await turn();
+  carDetail(a,70,budget);
+  assert.equal(showsNear(a), true);
+  carDetail(a,160,budget);
+  assert.equal(showsNear(a), false);
+});
+
+test('GPU retry cancels the previous poll without uploading a stale texture', async t => {
+  const frames = [];
+  globalThis.requestAnimationFrame = fn => frames.push(fn);
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  let uploads = 0, polls = 0;
+  const controller = new AbortController();
+  const map = Object.assign(Object.create(ThreeMap.prototype), {
+    renderer: {
+      getRenderTarget() {}, setRenderTarget() {},
+      compile: () => new Set([new THREE.MeshBasicMaterial({map:new THREE.DataTexture()})]),
+      initTexture() { uploads++; },
+      properties:{ get: () => ({currentProgram:{isReady:() => { polls++; return false; }}}) },
+    },
+  });
+  const work = map.prepareObject(new THREE.Group(), controller.signal);
+  controller.abort();
+  frames.shift()();
+  await work;
+  assert.equal(uploads, 0);
+  assert.equal(polls, 1);
+  assert.equal(frames.length, 0);
+});
+
+test('idle ticks and asynchronous repaints share the draw cap, pan and resume draw immediately', t => {
+  globalThis.document = {hidden:false};
+  t.after(() => { delete globalThis.document; });
+  let time = 0, draws = 0;
+  t.mock.method(performance, 'now', () => time);
+  const end = Error('reached the draw');
+  const map = Object.assign(Object.create(ThreeMap.prototype), {
+    flightResolution:new FlightResolution(), postFx:{setMultisample(){}},
+    camera:{state:{}}, emit(){}, triggerRepaint(){}, lastRestFrame:-Infinity,
+    rebase(){ draws++; throw end; },
+  });
+  const tick = (resting = true) => {
+    try { map.renderFrame(0,resting); } catch (e) { if (e !== end) throw e; }
+  };
+  tick();
+  time=16; tick(); map.render();
+  time=34; tick();
+  assert.equal(draws, 1);
+  time=50; tick();
+  assert.equal(draws, 2);
+  time=60; map.jumpTo({zoom:10}); tick();
+  time=65; tick(false);
+  assert.equal(draws, 4);
+  time=70; map.streamCalm=true; tick();
+  assert.equal(draws, 5);
+});
+
+test('holding a paused driving view keeps the exact resolution level on resume', () => {
+  const levels = new FlightResolution();
+  for(let t = 0; t <= 4000; t += 50) levels.update(t,true);
+  const before = levels.current;
+  assert.ok(before.scale < 1);
+  for(let t = 4050; t <= 12000; t += 50) assert.equal(levels.hold(t),before);
+  assert.equal(levels.update(12016,true),before);
+});

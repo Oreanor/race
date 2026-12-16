@@ -3,27 +3,53 @@ import { flicker, glowLights } from './glowLights.ts';
 import { JUDGMENT_DAY } from '../../world3d/map/judgmentDay.ts';
 
 // Fire on a burning wreck, drawn by a shader rather than flung particles: a few
-// upright strips standing on the body, each turned to the camera about the
-// vertical, filled with value noise that streams upward and is cut by a flame
-// mask (wide and hot at the foot, narrow and ragged at the tips). The flames stay
-// rooted to the wreck and flicker in place; strength 1 → 0 lets them die down.
+// tongues standing on the body. Each is a billboard facing the camera from any
+// angle (straight down included), filled with value noise that streams upward
+// and is cut by a flame mask (wide and hot at the foot, narrow and ragged at the
+// tips). The flames stay rooted to the wreck and flicker in place; strength 1 → 0
+// lets them die down.
 
-/** camera position in the vehicle layer's local frame (set every frame) */
-export const fireEye = { value: new THREE.Vector3(0, 100, 0) };
 const fireTime = { value: 0 };
 
+// The camera, in the mesh's own frame: the point its projection sends to infinity.
+// The same point whether this layer draws itself or is fused into the city (there
+// the scene sits under a transform, so a layer-local eye would not match modelMatrix).
+const lensMatrix = new THREE.Matrix4();
+const lensPoint = new THREE.Vector4();
+const worldUp = new THREE.Vector3(0, 1, 0);
+
+function aimBillboard(mesh: THREE.Object3D, camera: THREE.Camera, eye: THREE.Vector3, up: THREE.Vector3) {
+  lensMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(mesh.matrixWorld).invert();
+  lensPoint.set(0, 0, 1, 0).applyMatrix4(lensMatrix);
+  if (Math.abs(lensPoint.w) < 1e-12) lensPoint.set(0, 0, -1, 1).applyMatrix4(lensMatrix);
+  const w = lensPoint.w || 1;
+  eye.set(lensPoint.x / w, lensPoint.y / w, lensPoint.z / w);
+  lensMatrix.copy(mesh.matrixWorld).invert();
+  up.copy(worldUp).transformDirection(lensMatrix);
+}
+
 const VERTEX = /* glsl */ `
-  uniform vec3 uEye;
-  attribute vec2 aSize;     // width, height (m)
+  uniform vec3 uEye;   // camera, this mesh's frame
+  uniform vec3 uUp;    // world up, this mesh's frame
+  attribute vec2 aSize; // width, height (m)
   varying vec2 vUv;
   void main() {
     vUv = uv;
-    // the strip's foot in the layer frame; it turns to the camera about the vertical only
-    vec3 foot = (modelMatrix * vec4(position, 1.0)).xyz;
-    vec3 toEye = uEye - foot;
-    vec3 right = normalize(vec3(toEye.z, 0.0, -toEye.x) + vec3(1e-5, 0.0, 0.0));
-    vec3 p = foot + right * (uv.x - 0.5) * aSize.x + vec3(0.0, uv.y * aSize.y, 0.0);
-    gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+    // the tongue's plane faces the camera; its up is world-up laid onto that plane,
+    // so it still reads as rising, and from above it stays a tongue instead of an edge
+    vec3 forward = uEye - position;
+    float fl = dot(forward, forward);
+    forward = fl > 1e-8 ? forward * inversesqrt(fl) : vec3(0.0, 0.0, 1.0);
+    vec3 up = dot(uUp, uUp) > 1e-8 ? normalize(uUp) : vec3(0.0, 1.0, 0.0);
+    vec3 right = cross(up, forward);
+    if (dot(right, right) < 1e-8) {
+      vec3 side = abs(up.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+      right = cross(forward, side);
+    }
+    right = normalize(right);
+    up = normalize(cross(forward, right));
+    vec3 p = position + right * (uv.x - 0.5) * aSize.x + up * uv.y * aSize.y;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
   }
 `;
 
@@ -74,6 +100,8 @@ export class WreckFire {
   private geometry: THREE.BufferGeometry;
   private size: number;
   private seed: number;
+  private eye = new THREE.Vector3(0, 10, 5);
+  private up = new THREE.Vector3(0, 1, 0);
 
   /** `length`, `width`: the car's size (m), to spread the flames over the body */
   constructor(length: number, width = 1.8, seed = Math.random()) {
@@ -104,7 +132,10 @@ export class WreckFire {
     this.geometry.setAttribute('aSize', new THREE.Float32BufferAttribute(size, 2));
     this.geometry.setIndex(index);
     this.material = new THREE.ShaderMaterial({
-      uniforms: { uEye: fireEye, uTime: fireTime, uStrength: { value: 1 }, uSeed: { value: seed } },
+      uniforms: {
+        uEye: { value: this.eye }, uUp: { value: this.up },
+        uTime: fireTime, uStrength: { value: 1 }, uSeed: { value: seed },
+      },
       vertexShader: VERTEX,
       fragmentShader: FRAGMENT,
       transparent: true,
@@ -115,6 +146,10 @@ export class WreckFire {
     const mesh = new THREE.Mesh(this.geometry, this.material);
     mesh.frustumCulled = false; // the shader moves the corners
     mesh.renderOrder = 9;
+    mesh.onBeforeRender = (_renderer, _scene, camera) => {
+      aimBillboard(mesh, camera, this.eye, this.up);
+      this.material.uniformsNeedUpdate = true;
+    };
     this.group.add(mesh);
   }
 

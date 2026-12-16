@@ -17,15 +17,49 @@ export function missionAreas(bounds: MissionBounds) {
 
 const roads = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service', 'track']);
 
-/** Project onto an actual loaded road, never onto an invented off-road ring. */
-export function missionRoadSpot(features: Iterable<MapFeature>, at: Position, radius: number, allowed: (p: Position) => boolean) {
-  const sx = METERS_PER_DEGREE * Math.cos(at[1] * Math.PI / 180), sy = METERS_PER_DEGREE;
-  let best: Position | null = null, distance = radius * radius;
+// WorldTiles returns the same immutable array until the tile is replaced.
+// Keep consecutive segments together so equal distances and rejected candidates
+// are resolved in source order, including across tile boundaries.
+type RoadRun = MissionBounds & { line: Position[]; start: number; end: number };
+const runsByTile = new WeakMap<readonly MapFeature[], RoadRun[]>();
+
+function roadRuns(features: readonly MapFeature[]) {
+  const cached = runsByTile.get(features);
+  if (cached) return cached;
+  const runs: RoadRun[] = [];
   for (const feature of features) {
     if (!roads.has(String(feature.properties?.class ?? '')) || feature.properties?.brunnel === 'tunnel') continue;
     const lines = feature.geometry.type === 'LineString' ? [feature.geometry.coordinates]
       : feature.geometry.type === 'MultiLineString' ? feature.geometry.coordinates : [];
-    for (const line of lines as Position[][]) for (let i = 1; i < line.length; i++) {
+    for (const line of lines as Position[][]) for (let start = 1; start < line.length; start += 8) {
+      const end = Math.min(line.length, start + 8);
+      let [west, south] = line[start - 1], east = west, north = south;
+      for (let i = start; i < end; i++) {
+        const [x, y] = line[i];
+        west = Math.min(west, x); south = Math.min(south, y);
+        east = Math.max(east, x); north = Math.max(north, y);
+      }
+      runs.push({ line, start, end, west, south, east, north });
+    }
+  }
+  runsByTile.set(features, runs);
+  return runs;
+}
+
+/** Project onto an actual loaded road, never onto an invented off-road ring. */
+export function missionRoadSpot(features: Iterable<MapFeature>, at: Position, radius: number, allowed: (p: Position) => boolean) {
+  return missionRoadSpotInTiles([Array.isArray(features) ? features : [...features]], at, radius, allowed);
+}
+
+export function missionRoadSpotInTiles(tiles: readonly (readonly MapFeature[])[], at: Position, radius: number, allowed: (p: Position) => boolean) {
+  const sx = METERS_PER_DEGREE * Math.cos(at[1] * Math.PI / 180), sy = METERS_PER_DEGREE;
+  const west = at[0] - radius / sx, east = at[0] + radius / sx;
+  const south = at[1] - radius / sy, north = at[1] + radius / sy;
+  let best: Position | null = null, distance = radius * radius;
+  for (const tile of tiles) for (const run of roadRuns(tile)) {
+    if (run.west > east || run.east < west || run.south > north || run.north < south) continue;
+    const line = run.line;
+    for (let i = run.start; i < run.end; i++) {
       const a = line[i - 1], b = line[i];
       const ax = (a[0] - at[0]) * sx, ay = (a[1] - at[1]) * sy;
       const bx = (b[0] - at[0]) * sx, by = (b[1] - at[1]) * sy;

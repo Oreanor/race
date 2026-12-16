@@ -14,7 +14,7 @@ export type SquadReport = {
   id: string; position: Position; standoff: number; fights: boolean;
   /** it fires from this far (m): waiting its turn it stands no further off than that */
   reach?: number;
-  target: { id: string; position: Position } | null;
+  target: { id: string; position: Position; visible?: boolean } | null;
   /** its target is shooting at it: it presses back before those left alone */
   pressed: boolean;
 };
@@ -43,6 +43,7 @@ export class Squad {
   /** each enemy's attackers, and since when each has been at it */
   private turns = new Map<string, Map<string, number>>();
   private orders = new Map<string, SquadOrder>();
+  private handingOff = new Set<string>();
   private fallen: number[] = [];
   private plannedAt = -Infinity;
   readonly rules: SquadRules;
@@ -106,13 +107,15 @@ export class Squad {
   /** What this member is to do now. */
   order(now: number, id: string): SquadOrder {
     // (one that has just come into the fight is given its place at once: it does not pile in unasked)
-    if (now - this.plannedAt >= PLAN_MS || (!this.orders.has(id) && this.members.get(id)?.target && this.members.get(id)?.fights)) this.plan(now);
+    if (now - this.plannedAt >= PLAN_MS || this.handingOff.has(id) ||
+      (!this.orders.has(id) && this.members.get(id)?.target && this.members.get(id)?.fights)) this.plan(now, id);
     return this.orders.get(id) ?? { attack: true, slot: null };
   }
 
-  private plan(now: number) {
+  private plan(now: number, caller: string) {
     this.plannedAt = now;
     this.orders.clear();
+    this.handingOff.clear();
     const groups = new Map<string, (SquadReport & { at: number })[]>();
     for (const [id, member] of this.members) {
       if (now - member.at > SILENT_MS) { this.members.delete(id); continue; }
@@ -122,7 +125,7 @@ export class Squad {
     }
     for (const id of this.turns.keys()) if (!groups.has(id)) this.turns.delete(id);
     for (const [targetId, group] of groups) {
-      const at = group[0].target!.position;
+      const at = (group.find(m => m.target?.visible) ?? group[0]).target!.position;
       const range = (m: SquadReport) => metersBetween(m.position, at);
       const bearing = (m: SquadReport) => { const d = eastNorth(at, m.position); return Math.atan2(d.east, d.north); };
       // whose turn it is: those at it stay at it; places free go to whoever it is shooting at,
@@ -130,15 +133,24 @@ export class Squad {
       const turns = this.turns.get(targetId) ?? new Map<string, number>();
       this.turns.set(targetId, turns);
       for (const holder of turns.keys()) if (!group.some(m => m.id === holder)) turns.delete(holder);
-      const waiting = group.filter(m => !turns.has(m.id)).sort((a, b) => Number(b.pressed) - Number(a.pressed) || range(a) - range(b));
+      const ready = (m: SquadReport) => m.target?.visible !== false && range(m) <= (m.reach ?? Infinity);
+      const waiting = group.filter(m => !turns.has(m.id)).sort((a, b) =>
+        Number(ready(b)) - Number(ready(a)) || Number(b.pressed) - Number(a.pressed) || range(a) - range(b));
       while (turns.size < this.rules.attackers && waiting.length) turns.set(waiting.shift()!.id, now);
       // …and one that has had its turn steps back for the first of those waiting
       if (waiting.length && turns.size) {
-        const [longest, since] = [...turns].sort((a, b) => a[1] - b[1])[0];
-        if (now - since > this.rules.turnMs) {
-          turns.delete(longest);
-          turns.set(waiting.shift()!.id, now);
-          waiting.push(group.find(m => m.id === longest)!);
+        // A member behind a wall or out of range yields its turn to one already in position.
+        const blocked = ready(waiting[0]) && group.find(m => turns.has(m.id) && !ready(m) && now - turns.get(m.id)! > 800);
+        const [longest, since] = blocked ? [blocked.id, turns.get(blocked.id)!] : [...turns].sort((a, b) => a[1] - b[1])[0];
+        if (blocked || now - since > this.rules.turnMs) {
+          // Each brain caches its order between updates. The previous holder must
+          // actually step back before anybody else can take its turn.
+          if (caller !== longest) this.handingOff.add(longest);
+          else {
+            turns.delete(longest);
+            turns.set(waiting.shift()!.id, now);
+            waiting.push(group.find(m => m.id === longest)!);
+          }
         }
       }
       // where each stands: round the enemy, nobody in anybody's line. Those pressing come at it

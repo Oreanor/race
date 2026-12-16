@@ -16,18 +16,21 @@ const TEXTURE_SIZE = 160;
 const PAINT_INTERVAL = 1000 / 30;
 const cross = (a: Point, b: Point, c: Point) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 
-function silhouette(points: Point[]) {
-  points.sort((a, b) => a.x - b.x || a.y - b.y);
-  const edge = (span: Point[]) => {
-    const side: Point[] = [];
-    for (const point of span) {
-      while (side.length >= 2 && cross(side[side.length - 2], side[side.length - 1], point) <= 0) side.pop();
-      side.push(point);
+const compare = (a: Point, b: Point) => a.x - b.x || a.y - b.y;
+
+/** Lower and upper chains of the convex hull, reusing the previous pose's storage. */
+function silhouette(points: Point[], hull: Point[]) {
+  points.sort(compare);
+  hull.length = 0;
+  for (let direction = 1; direction >= -1; direction -= 2) {
+    const start = hull.length;
+    for (let i = direction > 0 ? 0 : points.length - 1; i >= 0 && i < points.length; i += direction) {
+      const point = points[i];
+      while (hull.length >= start + 2 && cross(hull[hull.length - 2], hull[hull.length - 1], point) <= 0) hull.pop();
+      hull.push(point);
     }
-    side.pop();
-    return side;
-  };
-  return [...edge(points), ...edge(points.reverse())];
+    if (hull.length > start) hull.pop();
+  }
 }
 
 const DIRECTIONS: readonly (readonly [number, number, number])[] = (() => {
@@ -60,12 +63,49 @@ function probesOf(geometry: THREE.BufferGeometry) {
   return points;
 }
 
+/** The actual silhouette and its advance preparation must use the same parts. */
+function shadowParts(model: THREE.Group, visit: (part: THREE.Mesh) => void) {
+  const dimensions = new THREE.Vector3();
+  model.traverse(mesh => {
+    // An instanced track link at the origin is not the outline of its band.
+    if (!(mesh instanceof THREE.Mesh) || mesh instanceof THREE.InstancedMesh) return;
+    if (mesh.userData.halo || mesh.userData.beacon) return;
+    if (!mesh.castShadow && (Array.isArray(mesh.material)
+      ? mesh.material.every(material => material.transparent) : mesh.material.transparent)) return;
+    const geometry = mesh.geometry;
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    if (!geometry.boundingBox) return;
+    const { x, y, z } = geometry.boundingBox.getSize(dimensions);
+    if (mesh.castShadow ? Math.min(x, y, z) < 0.22 : Math.max(x, y, z) < 0.35) return;
+    visit(mesh);
+  });
+}
+
+/** A descending giant has hundreds of parts. Sample a few each frame while
+ * the ground is still out of reach, without caching a pose or a receiver. */
+export function prepareSilhouette(model: THREE.Group) {
+  const pending = new Set<THREE.BufferGeometry>();
+  shadowParts(model, mesh => {
+    if (!probeCache.has(mesh.geometry)) pending.add(mesh.geometry);
+  });
+  return () => {
+    const until = performance.now() + 0.6;
+    for (const geometry of pending) {
+      probesOf(geometry);
+      pending.delete(geometry);
+      if (performance.now() >= until) break;
+    }
+    return pending.size === 0;
+  };
+}
+
 /** Low-poly samples of each solid part, independent of paint and visible pose. */
 export class LizardShadow {
   private canvas = document.createElement('canvas');
   private ctx = this.canvas.getContext('2d')!;
   private texture: THREE.CanvasTexture;
-  private parts: { mesh: THREE.Mesh; points: THREE.Vector3[] }[] = [];
+  private parts: { mesh: THREE.Mesh; points: THREE.Vector3[]; projected: Point[]; hull: Point[] }[] = [];
+  private readonly polygons: Point[][] = [];
   private lastPaint: {
     at: number; plane: THREE.Vector3; normal: THREE.Vector3; sun: THREE.Vector3;
     position: Position; bounded: boolean; paint: ShadowPaint;
@@ -94,21 +134,9 @@ export class LizardShadow {
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.generateMipmaps = false;
-    model.traverse(mesh => {
-      // an instanced mesh (the tank's track links) is one link at its own origin: leave it out.
-      // hand-built bodies opt in with castShadow; a car, a jet and a saucer do not, so their
-      // solid panels count too. Glass, lamps and the worm's underground ghost do not.
-      if (!(mesh instanceof THREE.Mesh) || mesh instanceof THREE.InstancedMesh) return;
-      if (mesh.userData.halo || mesh.userData.beacon) return;
-      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      if (!mesh.castShadow && materials.every(material => material.transparent)) return;
-      const geometry = mesh.geometry;
-      if (!geometry.boundingBox) geometry.computeBoundingBox();
-      const dimensions = geometry.boundingBox?.getSize(new THREE.Vector3());
-      if (!dimensions) return;
-      const span = Math.max(dimensions.x, dimensions.y, dimensions.z);
-      if (mesh.castShadow ? Math.min(dimensions.x, dimensions.y, dimensions.z) < 0.22 : span < 0.35) return;
-      this.parts.push({ mesh, points: probesOf(geometry) });
+    shadowParts(model, mesh => {
+      const points = probesOf(mesh.geometry);
+      this.parts.push({ mesh, points, projected: points.map(() => ({ x: 0, y: 0 })), hull: [] });
     });
   }
 
@@ -139,7 +167,8 @@ export class LizardShadow {
     if (!previous || (this.animated && now - previous.at >= PAINT_INTERVAL) || bounded !== previous.bounded
       || this.plane.distanceToSquared(previous.plane) > 0.18 || this.n.distanceToSquared(previous.normal) > 0.005
       || this.sun.distanceToSquared(previous.sun) > 0.015 || bounded && metersBetween(owner.position, previous.position) > 0.85) {
-      const paint = this.paint(alignment, receiver.shadowBoundary, (point, altitude) => this.at(owner, point, altitude, this.atPoint));
+      const paint = this.paint(alignment, receiver.shadowBoundary, offset, yaw,
+        (point, altitude) => this.at(owner, point, altitude, this.atPoint));
       if (!paint) this.lastPaint = null;
       else if (previous) {
         previous.at = now;
@@ -192,19 +221,32 @@ export class LizardShadow {
     return matrix;
   }
 
-  private paint(alignment: number, boundary: ShadowReceiver['shadowBoundary'],
+  private paint(alignment: number, boundary: ShadowReceiver['shadowBoundary'], offset: THREE.Vector3, yaw: number,
     at: (point: Position, altitude: number) => THREE.Vector3): ShadowPaint | null {
     this.poolUsed = 0;
     this.matrices.clear();
+    // Direct children of the vehicle scene already carry the offset and yaw that draw()
+    // applies to the finished shadow. Cache only the local pose, including pitch and roll.
+    // Nested models inherit their placement from a parent outside the sampled hierarchy.
+    if (this.model.parent instanceof THREE.Scene) {
+      const placement = this.basis.makeRotationY(yaw).setPosition(offset);
+      this.matrixOf(this.model).premultiply(placement.invert());
+    }
     const { plane, n, sun, axisX: x, axisZ: z, point: p } = this;
-    const polygons = this.parts.filter(part => this.shown(part.mesh)).map(part => {
-      const matrix = this.matrixOf(part.mesh);
-      return silhouette(part.points.map(point => {
-        p.copy(point).applyMatrix4(matrix).sub(plane);
+    const polygons = this.polygons;
+    polygons.length = 0;
+    for (const { mesh, points, projected, hull } of this.parts) {
+      if (!this.shown(mesh)) continue;
+      const matrix = this.matrixOf(mesh);
+      for (let i = 0; i < points.length; i++) {
+        p.copy(points[i]).applyMatrix4(matrix).sub(plane);
         p.addScaledVector(sun, -p.dot(n) / alignment);
-        return { x: p.dot(x), y: p.dot(z) };
-      }));
-    });
+        projected[i].x = p.dot(x);
+        projected[i].y = p.dot(z);
+      }
+      silhouette(projected, hull);
+      polygons.push(hull);
+    }
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
     for (const polygon of polygons) for (const p of polygon) {
       left = Math.min(left, p.x); right = Math.max(right, p.x);

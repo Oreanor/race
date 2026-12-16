@@ -1,11 +1,32 @@
 import { roadStart } from '../roadStart.ts';
 import { METERS_PER_DEGREE, type Position } from '../VehicleController.ts';
 import { metersBetween } from '../meters.ts';
+import { MECH_ID } from '../mech/MechSpec.ts';
 import { makePlayerMarker, type MapMarker } from '../hud/mapPins.ts';
 import type { GameEngine } from '../GameEngine.ts';
+import type { PlayerCarry } from '../offers.ts';
+
+// Allow room for the taller walker's head (8.4 m) and the bridge slab overhead.
+const MECH_CLEARANCE = 9.5;
+
+/** Resolve the road level once at spawn. During play the wheels use their current height. */
+export function spawnRoadHeight({ map, car }: Pick<GameEngine, 'map' | 'car'>, at: Position, hint?: number) {
+  const mech = car?.id === MECH_ID;
+  // Old saves and new pins only have coordinates. A mech can intersect a whole
+  // bridge when placed on the road underneath it.
+  if (mech && hint == null) return map.groundAt(at, 'top');
+  const floor = map.groundAt(at, hint ?? null);
+  if (!mech || floor == null) return floor;
+  // A saved underpass is fine if the walker fits. The player may have changed
+  // vehicles in the menu since the save was made.
+  // Query halfway up the clearance interval. A deck inside it is closer to the
+  // midpoint than either the floor or any higher, non-obstructing deck.
+  const overhead = map.groundAt(at, floor + MECH_CLEARANCE / 2);
+  return overhead != null && overhead > floor && overhead - floor < MECH_CLEARANCE ? map.groundAt(at, 'top') : floor;
+}
 
 /** What this part reads and drives in the game. */
-export type SpawnGame = Pick<GameEngine, 'accumulator' | 'altitude' | 'bearing' | 'cachedRoads' | 'cachedWater' | 'camera' | 'collisionDirty' | 'collisionTime' | 'collisions' | 'driving' | 'map' | 'mapLoaded' | 'mapShown' | 'renderVehicle' | 'setTargetVehicles' | 'settings' | 'vehicle' | 'water'>;
+export type SpawnGame = Pick<GameEngine, 'accumulator' | 'altitude' | 'bearing' | 'cachedRoads' | 'cachedWater' | 'camera' | 'car' | 'collisionDirty' | 'collisionTime' | 'collisions' | 'driving' | 'map' | 'mapLoaded' | 'mapShown' | 'renderVehicle' | 'setTargetVehicles' | 'settings' | 'vehicle' | 'water'>;
 
 /**
  * Where the car starts: the player's own spot (clicked on the menu map) or a free road near the
@@ -22,7 +43,7 @@ export class Spawn {
 
   defaultSpawn: { position: [number, number]; heading: number } | null = null;
 
-  customSpawn: { position: [number, number]; heading: number } | null = null;
+  customSpawn: NonNullable<PlayerCarry['at']> | null = null;
 
   onSpawnSet: (position: [number, number] | null) => void = () => {};
 
@@ -41,7 +62,7 @@ export class Spawn {
     this.game.setTargetVehicles(position, heading);
     this.game.collisionDirty = true;
     if (this.game.settings.terrain) {
-      const ground = this.game.map.groundAt(position);
+      const ground = spawnRoadHeight(this.game, position);
       if (ground != null) this.game.altitude = ground;
     }
     this.placeSpawnMarker(position);

@@ -22,7 +22,8 @@ export class TireTracks {
   /** the pose the marks were last laid out for: a standing car uploads nothing */
   private pose = [NaN, NaN, NaN, NaN, NaN];
   // as dark on the road as when it was blended on the sRGB canvas (see darkDecal)
-  private material = darkDecal(new THREE.MeshBasicMaterial({ color: '#302e2a', vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12 }));
+  // Flat strips with the same tint on both faces need no back/front sorting.
+  private material = darkDecal(new THREE.MeshBasicMaterial({ color: '#302e2a', vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12 }));
   private meshes = [0, 1].map(() => {
     const geo = new THREE.BufferGeometry();
     // a tread cleat is its own quad (4 verts); a tyre ribbon uses the first two of each pair
@@ -31,6 +32,7 @@ export class TireTracks {
     geo.setIndex(new THREE.BufferAttribute(new Uint16Array(KEEP * 6), 1));
     geo.setDrawRange(0, 0);
     const mesh = new THREE.Mesh(geo, this.material);
+    mesh.visible = false;
     mesh.frustumCulled = false;
     mesh.renderOrder = 1;
     return mesh;
@@ -89,7 +91,7 @@ export class TireTracks {
       while (list.length && Math.hypot(...Object.values(local(here, list[0].position))) > LENGTH * scale) list.shift();
       const mesh = this.meshes[wheel], geo = mesh.geometry, positions = geo.getAttribute('position') as THREE.BufferAttribute, colors = geo.getAttribute('color') as THREE.BufferAttribute, index = geo.index!;
       // no marks: nothing to write or upload
-      if (!list.length) { if (geo.drawRange.count) geo.setDrawRange(0, 0); continue; }
+      if (!list.length) { mesh.visible = false; if (geo.drawRange.count) geo.setDrawRange(0, 0); continue; }
       let count = 0;
       const place = (v: number, p: { x: number; y: number }, elevation: number, alpha: number) => {
         positions.setXYZ(v, (p.y * Math.sin(heading) - p.x * Math.cos(heading)) / scale, (elevation + 0.02 - carAltitude) / scale, (p.y * Math.cos(heading) + p.x * Math.sin(heading)) / scale);
@@ -128,7 +130,17 @@ export class TireTracks {
           start = end;
         }
       }
-      geo.setDrawRange(0, count); positions.needsUpdate = true; colors.needsUpdate = true; index.needsUpdate = true;
+      mesh.visible = count > 0;
+      geo.setDrawRange(0, count);
+      if (!count) continue;
+      const vertices = list.length * (treadMode ? 4 : 2);
+      positions.clearUpdateRanges();
+      colors.clearUpdateRanges();
+      index.clearUpdateRanges();
+      positions.addUpdateRange(0, vertices * 3);
+      colors.addUpdateRange(0, vertices * 4);
+      index.addUpdateRange(0, count);
+      positions.needsUpdate = true; colors.needsUpdate = true; index.needsUpdate = true;
     }
   }
 }

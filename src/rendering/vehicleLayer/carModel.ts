@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { modelDeadline } from '../startupVehicles.ts';
+import { modelLoader } from '../modelLoader.ts';
 import type { Car } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
 import { DINO_PATH, DRAGON_PATH, MECH_PATH, TANK_PATH, BATTLE_TANK_PATH, WORM_PATH } from '@/game/mech/MechSpec';
@@ -7,7 +8,8 @@ import { buildWorm } from './wormModel.ts';
 import { buildDragon } from './dragonModel.ts';
 import { buildDinoMech, buildMech } from '../mech/mechModel.ts';
 import { buildTank } from '../mech/tankModel.ts';
-import { buildBattleTank } from '../mech/battleTankModel.ts';
+import { buildBattleTank, loadBattleTankParts } from '../mech/battleTankModel.ts';
+import { loadTankParts, loadWalkerParts } from '../mech/walkerParts.ts';
 import { FIGHTER_PATH } from '@/game/Fighter';
 import { buildFighter } from './fighterModel.ts';
 import { LIZARD_PATH, SPIDER_PATH } from '../../game/Spider.ts';
@@ -17,40 +19,29 @@ import { SAUCER_HULL_LIFT, SAUCER_PATH } from '../../game/Saucer.ts';
 import { buildUfo } from '../mech/Ufo.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen, type SheenMatte } from '../metalSheen.ts';
-import { fitWheels, ownWheelMaterials, scaleWheels, wheeledModel } from './wheel/carWheels.ts';
+import { distantWheels, fitWheels, ownWheelMaterials, scaleWheels, wheeledModel } from './wheel/carWheels.ts';
 import { addTudorRear } from './tudorRear.ts';
+import { addOptimusLettering } from './optimusLettering.ts';
+import { addDiaboroDetails } from './diaboro.ts';
 import { addVehicleWindows } from './vehicleWindows.ts';
-import { bodyPaint, type BodyPaint } from './bodyPaint.ts';
+import { bodyPaint, stockBodyColor, type BodyPaint } from './bodyPaint.ts';
+import { registerPaint } from './garagePaint.ts';
 import { carFinish, glassCoat } from './carGlass.ts';
 
 /** Holds LMB for a water jet instead of bullets. */
 export const WATER_TRUCK_ID = '18';
 
 /**
- * Police lights on the roof: the Chevy (Fleetline Police) one red lamp in the middle, the
- * Volga (GAZ-24 militia) the red one plus a blue on each side. Red and blue take turns.
+ * Beacon centres in metres, forward from the middle and down from the model's top.
+ * The closed cars already have lenses. The open fire engine carries a pair of
+ * round lamps above the first rung of each ladder.
  */
-const POLICE_LIGHTS: Record<string, ('red' | 'blue')[]> = {
-  '09': ['red'],
-  '16': ['blue', 'red', 'blue'],
-  '18': ['blue', 'blue'],
-  /** Gallardo patrol: single blue beacon */
-  '21': ['blue'],
-  /** Cadillac ambulance: one red flasher aft of the roof middle */
-  '20': ['red'],
-};
-/**
- * A model with its own roof lamps: only the glow goes on, over those lamps — `forward`
- * of the car's middle (m) and `drop` below the model's top (m). Others get lamp boxes on top.
- * Positive `forward` is toward the nose; negative is toward the tail.
- */
-const BEACON_FIT: Record<string, { forward: number; drop: number }> = {
-  '09': { forward: 0.15, drop: 0.16 },
-  '16': { forward: 0.35, drop: 0.2 },
-  /** Gallardo: centered, shallow drop */
-  '21': { forward: 0, drop: 0.2 },
-  // past mid toward the tail — on the ambulance roof beacon
-  '20': { forward: -0.7, drop: 0.14 },
+const BEACON_FIT: Record<string, { lights: ('red' | 'blue')[]; forward: number; drop: number; railSpacing?: number }> = {
+  '09': { lights: ['red'], forward: 0.15, drop: 0.16 },
+  '16': { lights: ['blue', 'red', 'blue'], forward: 0.35, drop: 0.2 },
+  [WATER_TRUCK_ID]: { lights: ['blue', 'blue'], forward: -0.58, drop: 0.066, railSpacing: 1.59 },
+  '21': { lights: ['blue'], forward: 0, drop: 0.2 },
+  '20': { lights: ['red'], forward: -0.7, drop: 0.14 },
 };
 /** a lit beacon is a light: twice as bright as white, so it rolls off and blooms (HDR frame) */
 const BEACON_GLOW = 2;
@@ -152,19 +143,20 @@ export function applyBeaconPower(root: THREE.Object3D, on: boolean) {
 }
 
 export function addBeacons(root: THREE.Group, car: Car, size: THREE.Vector3, scale: number) {
-  const lights = POLICE_LIGHTS[car.id];
-  if (!lights) return;
-  const alongX = size.x >= size.z;
   const fit = BEACON_FIT[car.id];
-  const top = fit ? size.y * scale - fit.drop : size.y * scale + 0.06;
-  const along = fit ? -fit.forward : 0;
-  const spread = Math.min(size.x, size.z) * scale * 0.26;
+  if (!fit) return;
+  const { lights } = fit;
+  const alongX = size.x >= size.z;
+  const top = size.y * scale - fit.drop;
+  const along = -fit.forward;
+  const spread = fit.railSpacing ?? Math.min(size.x, size.z) * scale * 0.26;
+  const lens = fit.railSpacing ? new THREE.CylinderGeometry(0.078, 0.094, 0.14, 12) : null;
   lights.forEach((color, i) => {
     const phase = lights.length === 2 ? i * 480 : color === 'blue' ? 480 : 0;
     const offset = (i - (lights.length - 1) / 2) * spread;
     const at = new THREE.Vector3(alongX ? along : offset, top, alongX ? offset : along);
-    if (!fit) {
-      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.14, 0.2), beaconMats[color]);
+    if (lens) {
+      const lamp = new THREE.Mesh(lens, beaconMats[color]);
       lamp.position.copy(at);
       lamp.userData.beacon = true;
       lamp.userData.color = color;
@@ -207,9 +199,13 @@ function applyPaint<T extends THREE.Material>(material: T, matteAtlas: boolean, 
   const prior = material.onBeforeCompile;
   material.onBeforeCompile = function (shader, renderer) {
     prior.call(this, shader, renderer);
-    const repaint = body?.compile(shader) ?? '';
+    const repaint = body?.compile(shader, this.userData.bodyColor) ?? '';
     if (body?.procedural) {
-      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', repaint);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', repaint)
+        .replace('#include <alphahash_fragment>', /* glsl */ `
+          if (diffuseColor.a < 1.0) {
+            #include <alphahash_fragment>
+          }`);
       return;
     }
     shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', /* glsl */ `#ifdef USE_MAP
@@ -228,8 +224,9 @@ function applyPaint<T extends THREE.Material>(material: T, matteAtlas: boolean, 
  * the city's haze and sun shadow) while keeping the mark that says the haze is on, so
  * it would never get them again: they are handed over.
  */
-function ownMaterial(material: THREE.Material) {
+function ownMaterial(material: THREE.Material, bodyColor?: THREE.Color) {
   const copy = material.clone();
+  if (bodyColor) copy.userData.bodyColor = bodyColor;
   copy.onBeforeCompile = material.onBeforeCompile;
   copy.customProgramCacheKey = material.customProgramCacheKey;
   return copy;
@@ -249,13 +246,27 @@ const LACQUER_OF: Record<string, number> = { 'ford-32-tudor.glb': 1, 'batmobile.
  */
 const tyreTop = (length: number) => Math.min(1.05, Math.max(0.62, length * 0.16));
 
+/** Only a render LOD. Direct queries via updateWorldMatrix (bounds, attachments)
+ * still work while hidden. Rejoining the scene traversal refreshes all descendants. */
+class CarDetailGroup extends THREE.Group {
+  override updateMatrixWorld(force?: boolean) {
+    if (!this.visible) {
+      this.matrixWorldNeedsUpdate = true;
+      return;
+    }
+    super.updateMatrixWorld(force);
+  }
+}
+
 function glossy(material: THREE.Material, lacquer: number, matte: SheenMatte, body?: BodyPaint) {
   const source = material as THREE.MeshStandardMaterial;
   if (body?.procedural) source.map = null;
-  const matteAtlas = !!source.map && (source.userData.matteAtlas === true || body?.matte === true);
+  const matteAtlas = !!source.map && source.userData.matteAtlas === true;
   if (source.map) source.map.anisotropy = PAINT_ANISOTROPY;
   const paint = new THREE.MeshPhongMaterial({
     map: source.map ?? null,
+    // Use one program for the same body in the garage, on the road and during fade-in.
+    alphaHash: !!body?.procedural,
     color: source.color ?? new THREE.Color('#ffffff'),
     // a tight glint, as lacquer gives: the bodies' normals are evened (scripts/car-normals.mjs),
     // so it no longer breaks up on them; the wide soft one read as plasticine
@@ -272,22 +283,23 @@ function glossy(material: THREE.Material, lacquer: number, matte: SheenMatte, bo
     const priorKey = paint.customProgramCacheKey.bind(paint);
     paint.customProgramCacheKey = () => priorKey() + '|' + body.key;
   }
-  if (matteAtlas) {
+  if (matteAtlas || body?.matte) {
     const prior = paint.onBeforeCompile;
     const priorKey = paint.customProgramCacheKey.bind(paint);
     paint.onBeforeCompile = function (shader, renderer) {
       prior.call(this, shader, renderer);
-      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', /* glsl */ `
-        #ifdef USE_MAP
-          float matteLight = 1.0;
-          #if NUM_HEMI_LIGHTS > 0
-            matteLight = min(1.0, dot(hemisphereLights[0].skyColor, vec3(0.2126, 0.7152, 0.0722)));
-          #endif
-          outgoingLight = mix(outgoingLight, diffuseColor.rgb * matteLight, paintMatte);
+      // Diffuse finishes keep scene lighting and shadows as lacquer and glints fade.
+      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', body?.matte === 'diffuse' ? /* glsl */ `
+        outgoingLight = mix(outgoingLight, reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance, paintMatte);
+        #include <opaque_fragment>` : /* glsl */ `
+        float matteLight = 1.0;
+        #if NUM_HEMI_LIGHTS > 0
+          matteLight = min(1.0, dot(hemisphereLights[0].skyColor, vec3(0.2126, 0.7152, 0.0722)));
         #endif
+        outgoingLight = mix(outgoingLight, diffuseColor.rgb * matteLight, paintMatte);
         #include <opaque_fragment>`);
     };
-    paint.customProgramCacheKey = () => priorKey() + '|matte-atlas';
+    paint.customProgramCacheKey = () => priorKey() + '|matte-paint';
   }
   return paint;
 }
@@ -300,46 +312,15 @@ function polish(object: THREE.Object3D, length: number, path = '') {
   object.updateMatrixWorld(true);
   object.traverse((child) => {
     // built wheels come with their own finishes
-    if (!(child instanceof THREE.Mesh) || child.userData.wheelStyle) return;
+    if (!(child instanceof THREE.Mesh) || child.userData.wheelStyle || child.userData.distantWheels) return;
     // the height of a point of this mesh over the floor: the second row of its place in the car
     const place = child.matrixWorld.elements;
     const matte = { floor: new THREE.Vector4(place[1], place[5], place[9], place[13]), top };
     const current = Array.isArray(child.material) ? child.material : [child.material];
-    const body = bodyPaint(file, child.matrixWorld, length);
+    const body = bodyPaint(file, child.matrixWorld, length, path.includes('/lod/'));
     const next = current.map((material) => glossy(material, lacquer, matte, body));
     child.material = Array.isArray(child.material) ? next : next[0];
   });
-}
-
-// Both Supra LODs retain the same quantized corners at the windscreen.
-// Stitch them before wheel fitting converts the near mesh to model space.
-function closeSupraHood(model: THREE.Group) {
-  const mesh = model.getObjectByProperty('isMesh', true);
-  if (!(mesh instanceof THREE.Mesh)) return;
-  const geometry = mesh.geometry as THREE.BufferGeometry;
-  const position = geometry.getAttribute('position');
-  const index = geometry.index;
-  if (!index || geometry.groups.length > 1) return;
-  const ids = new Map<string, number>();
-  for (let i = 0; i < position.count; i++) {
-    const x = position.getX(i);
-    if (x < 4200 || x > 5600) continue;
-    ids.set(`${x},${position.getY(i)},${position.getZ(i)}`, i);
-  }
-  const triangles: number[] = [];
-  for (const ring of [
-    ['4277,3325,2315', '5472,3393,1398', '5472,3368,1364', '4790,3266,758'],
-    ['4260,3376,3898', '4260,3351,4007', '5245,3443,3999', '5262,3443,3856'],
-    ['4260,3351,4007', '4277,3325,4049', '5245,3418,4100', '5245,3443,3999'],
-    ['4790,3266,5632', '5472,3393,4967', '5245,3418,4100'],
-  ]) {
-    if (!ring.every(key => ids.has(key))) continue;
-    for (let i = 2; i < ring.length; i++) triangles.push(ids.get(ring[0])!, ids.get(ring[i-1])!, ids.get(ring[i])!);
-  }
-  if (triangles.length) {
-    geometry.setIndex([...index.array, ...triangles]);
-    if (geometry.groups.length) geometry.groups[0].count += triangles.length;
-  }
 }
 
 /**
@@ -348,6 +329,14 @@ function closeSupraHood(model: THREE.Group) {
  * streams past the car — without this that is a fresh 1 MB parse every few seconds.
  */
 const models = new Map<string, Promise<THREE.Group>>();
+const failed = new WeakSet<Promise<THREE.Group>>();
+
+/** Only explicit startup retries bypass the normal traffic cooldown. */
+export function retryFailedModel(car: Car, far: boolean) {
+  const path = far ? farPath(car.path) : car.path;
+  const entry = models.get(path);
+  if (entry && failed.has(entry)) models.delete(path);
+}
 
 /**
  * The far stand-in of a model (public/models/lod: the same car simplified to ~12% of its
@@ -369,6 +358,7 @@ type Detail = {
   /** what the own model is loaded for, and its load under way */
   car?: Car;
   loading?: Promise<void> | null;
+  retryAt?: number;
 };
 /** a car's two models (see carDetail), by the model copy loadCar returned */
 const detail = new WeakMap<THREE.Object3D, Detail>();
@@ -380,6 +370,7 @@ const detail = new WeakMap<THREE.Object3D, Detail>();
 let nearArrived: ((root: THREE.Object3D, near: THREE.Object3D) => void) | null = null;
 export function onNearModel(listener: typeof nearArrived) {
   nearArrived = listener;
+  return () => { if (nearArrived === listener) nearArrived = null; };
 }
 
 function build(car: Car, path: string, beacons: boolean) {
@@ -391,6 +382,9 @@ function build(car: Car, path: string, beacons: boolean) {
     // bounds (16 m of beam ahead) and the showroom spun it round a point far in front of it
     for (const beam of model.beams) beam.removeFromParent();
     for (const jet of model.jets) { jet.flame.removeFromParent(); jet.core.removeFromParent(); }
+    // Static previews never change arms. Object3D.clone serializes userData to JSON,
+    // which would encode the 4K skin for every material on both elbows.
+    for (const elbow of model.elbows ?? []) delete elbow.userData.skin;
     const root = new THREE.Group();
     root.add(model.root);
     root.userData.width = model.root.userData.width;
@@ -398,20 +392,27 @@ function build(car: Car, path: string, beacons: boolean) {
     models.set(path, built);
   }
   if (!built) {
-    built = new GLTFLoader().loadAsync(asset(path)).then(async (gltf) => {
+    const manager = new THREE.LoadingManager();
+    const work = modelLoader(manager).loadAsync(asset(path)).then(async (gltf) => {
       const model = gltf.scene;
-      if (path.endsWith('/supra-82.glb')) closeSupraHood(model);
-      // its generated wheels come off and built ones go on (not the far stand-in: too small to tell)
       const wheeled = wheeledModel(path);
       if (wheeled) {
-        try { await fitWheels(model, wheeled); } catch (error) { console.error(`No wheels for ${path}`, error); }
+        try { await fitWheels(model, wheeled); }
+        catch (error) { console.error(`No wheels for ${path}`, error); }
+      } else if (path.includes('/lod/')) {
+        const geometry = distantWheels(model, path.slice(path.lastIndexOf('/') + 1, -4));
+        if (geometry) {
+          const wheels = new THREE.Mesh(geometry, cityHaze(new THREE.MeshPhongMaterial({ vertexColors: true, specular: 0x080808 })));
+          wheels.userData.distantWheels = true;
+          model.add(wheels);
+        }
       }
       const box = new THREE.Box3().setFromObject(model);
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
       const scale = car.length / Math.max(size.x, size.z);
       model.position.set(-center.x, -box.min.y, -center.z);
-      const group = new THREE.Group();
+      const group = new CarDetailGroup();
       group.name = 'car-model';
       group.add(model);
       group.scale.setScalar(scale);
@@ -422,24 +423,38 @@ function build(car: Car, path: string, beacons: boolean) {
       scaleWheels(root, scale);
       // (the spare wheel and lamps are a pixel or two past FAR_AT: not on the far stand-in, ~16 draws)
       if (path.endsWith('/ford-32-tudor.glb') && !path.includes('/lod/')) addTudorRear(model, box);
+      if (wheeled === 'car') addDiaboroDetails(model, box);
+      // At traffic LOD the lettering is only a couple of pixels high.
+      if (wheeled === 'optimus') addOptimusLettering(model, box);
       addVehicleWindows(model, path, box);
       if (beacons) addBeacons(root, car, size, scale);
+      root.userData.roadModel = car.path;
       root.userData.width = Math.min(size.x, size.z) * scale;
       root.userData.height = size.y * scale;
       return root;
     });
+    built = modelDeadline(work, () => manager.abort());
     models.set(path, built);
+    // Keep concurrent consumers on one request, including a brief cooldown
+    // after failure. The next selection can then recover without a page reload.
+    const attempt = built;
+    void attempt.catch(() => {
+      failed.add(attempt);
+      setTimeout(() => { if (models.get(path) === attempt) models.delete(path); }, 3000);
+    });
   }
   return built;
 }
 
 /** A copy with its own materials; the geometry and textures stay shared with the cached model. */
-function ownCopy(source: THREE.Group) {
+function ownCopy(source: THREE.Group, bodyColor?: THREE.Color) {
   const copy = source.clone(true);
+  if (bodyColor) registerPaint(copy, bodyColor);
+  const own = (material: THREE.Material) => ownMaterial(material, bodyColor);
   const wheelSets = new Map<string, THREE.Material[]>();
   copy.traverse((child) => {
     if (!(child instanceof THREE.Mesh) || child.userData.beacon) return;
-    if (!ownWheelMaterials(child, wheelSets)) child.material = Array.isArray(child.material) ? child.material.map(ownMaterial) : ownMaterial(child.material);
+    if (!ownWheelMaterials(child, wheelSets)) child.material = Array.isArray(child.material) ? child.material.map(own) : own(child.material);
     child.userData.shared = true;
   });
   return copy;
@@ -457,7 +472,11 @@ export async function loadCar(car: Car, withFar = false, accent?: string, nearLa
   if (car.path === FIGHTER_PATH) return buildFighter(car.color, accent);
   if (car.path === SPIDER_PATH) return buildSpider(car.color, accent).root;
   if (car.path === LIZARD_PATH) return buildLizard(car.color, accent).root;
+  // Previews are cloned or measured as soon as this resolves. A body attached
+  // later to the original rig would be missing from the copy or its bounds.
+  if (car.path === MECH_PATH) await loadWalkerParts();
   if (car.path === TANK_PATH || car.path === BATTLE_TANK_PATH) {
+    await (car.path === TANK_PATH ? loadTankParts() : loadBattleTankParts());
     const model = car.path === TANK_PATH ? buildTank(car.color, accent) : buildBattleTank(car.color, accent);
     for (const beam of model.beams) beam.visible = false;
     return model.root;
@@ -471,10 +490,10 @@ export async function loadCar(car: Car, withFar = false, accent?: string, nearLa
     return hull;
   }
   // Traffic: the far stand-in only, and the car's own model when it first comes near
-  // (carDetail). Every road model's own (a 2048² picture, its wheels cut and built) used to be
+  // (carDetail). Every road model's own (its full paint and detailed wheels) used to be
   // loaded for every car spawned, from a plane too, where none ever comes within 140 m. Not for
   // a car with beacons on its roof: they are on its own model.
-  if (nearLater && withFar && car.path !== MECH_PATH && !POLICE_LIGHTS[car.id]) {
+  if (nearLater && withFar && car.path !== MECH_PATH && !BEACON_FIT[car.id]) {
     try {
       const copy = ownCopy(await build(car, farPath(car.path), false));
       const far = copy.getObjectByName('car-model');
@@ -488,7 +507,9 @@ export async function loadCar(car: Car, withFar = false, accent?: string, nearLa
   }
   // a copy for every car: its own materials (it fades in, flashes when hit, chars when
   // blown up — alone), the geometry and textures shared with the cached model
-  const copy = ownCopy(await build(car, car.path, true));
+  // The showroom and player get a live uniform per copy. Traffic keeps its factory livery.
+  const stock = !withFar && stockBodyColor(car.path);
+  const copy = ownCopy(await build(car, car.path, true), stock ? new THREE.Color(stock) : undefined);
   if (!withFar || car.path === MECH_PATH) return copy;
   try {
     const far = ownCopy(await build(car, farPath(car.path), false)).getObjectByName('car-model');
@@ -510,13 +531,38 @@ export async function loadFarCar(car: Car) {
   return ownCopy(await build(car, farPath(car.path), false));
 }
 
+/** Pick again each frame so moving away or removing a car cancels its request.
+ * Keep showing the stand-in while closer cars get their detailed copies. */
+export class NearCarBudget {
+  private closest = Infinity;
+  private root?: THREE.Object3D;
+  private lod?: Detail;
+
+  consider(root: THREE.Object3D, lod: Detail, distance: number) {
+    if (distance >= this.closest) return;
+    this.closest = distance;
+    this.root = root;
+    this.lod = lod;
+  }
+
+  flush() {
+    const { root, lod } = this;
+    this.closest = Infinity;
+    this.root = this.lod = undefined;
+    if (root && lod?.car && !lod.loading && !lod.near) lod.loading = loadNear(root, lod, lod.car);
+  }
+}
+
 /** Near model or far stand-in for the car model(s) in `holder`, by the distance to the camera (m). */
-export function carDetail(holder: THREE.Object3D, distance: number) {
+export function carDetail(holder: THREE.Object3D, distance: number, budget?: NearCarBudget) {
   for (const child of holder.children) {
     const lod = detail.get(child);
     if (!lod) continue;
     if (!lod.near) {
-      if (lod.car && !lod.loading && distance < NEAR_LOAD_AT) lod.loading = loadNear(child, lod, lod.car);
+      if (lod.car && !lod.loading && distance < NEAR_LOAD_AT && performance.now() >= (lod.retryAt ?? 0)) {
+        if (budget) budget.consider(child, lod, distance);
+        else lod.loading = loadNear(child, lod, lod.car);
+      }
       continue; // the stand-in, till its own model is in
     }
     const isFar = lod.isFar ? distance > NEAR_AT : distance > FAR_AT;
@@ -536,18 +582,20 @@ export function showsNear(holder: THREE.Object3D) {
 /** The car's own model into its copy, hidden: carDetail shows it on its next call. */
 function loadNear(root: THREE.Object3D, lod: Detail, car: Car) {
   return build(car, car.path, true).then((source) => {
-    const near = ownCopy(source).getObjectByName('car-model');
     // gone meanwhile (the car driven off or blown away and let go): no longer in a scene
     let top = root;
     while (top.parent) top = top.parent;
-    if (!near || !(top as THREE.Scene).isScene) { if (near) disposeObject(near); return; }
+    if (!(top as THREE.Scene).isScene) { lod.loading = null; return; }
+    const near = ownCopy(source).getObjectByName('car-model');
+    if (!near) return;
     near.visible = false;
     root.add(near);
     lod.near = near;
     nearArrived?.(root, near);
   }).catch((error: unknown) => {
     console.error(`Failed to load the near model of ${car.path}`, error);
-    lod.car = undefined; // the stand-in, then, near too
+    lod.loading = null;
+    lod.retryAt = performance.now() + 5000; // keep the stand-in and retry only if still close
   });
 }
 

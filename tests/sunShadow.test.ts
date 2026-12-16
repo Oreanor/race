@@ -109,6 +109,24 @@ test('the map is drawn again only when the car has gone far, the sun has turned,
   assert.equal(uniforms.uShadowParams.value.x, 0);
 });
 
+test('near shadow yields one content refresh to the wide map but never delays placement', () => {
+  const near = new SunShadow(shadowUniforms(), 'near');
+  near.setMode('soft');
+  const { renderer } = fakeRenderer();
+  const { root } = world();
+  const focus = new THREE.Vector3();
+  const update = (now: number) => near.update(renderer, root, focus, STILL, SUN, 1, now, 0, true);
+  assert.equal(update(0), true);
+  near.touched();
+  assert.equal(update(400), false);
+  assert.equal(update(416), true);
+  assert.equal(update(432), false);
+  near.touched();
+  focus.x = 100;
+  assert.equal(update(900), true);
+  assert.equal(near.draws, 3);
+});
+
 test('the higher the car flies, the wider the map reaches, in steps that do not flicker', () => {
   const uniforms = shadowUniforms();
   const shadow = new SunShadow(uniforms);
@@ -153,11 +171,108 @@ test('only casters are drawn, each with a depth variant of its own shader, and e
   assert.equal(variant.colorWrite, false);
   const plain = draw.materials.get(car) as THREE.MeshBasicMaterial;
   assert.ok(plain instanceof THREE.MeshBasicMaterial && plain.colorWrite === false, 'a standard material: plain depth');
-  assert.equal(draw.visible.get(odd), false, 'see-through: no depth variant, left out');
+  assert.equal(draw.materials.has(odd), false, 'see-through: omitted from the submitted batch');
+  assert.equal(draw.materials.size, 2, 'only accepted leaves are visited by the renderer');
   // all as it was, and the target given back
   assert.equal(house.material, lit);
   assert.equal(odd.visible, true);
   assert.equal(fake.bound(), null);
+});
+
+test('a wide building sphere cannot force a block outside the light box into the shadow map', () => {
+  const { root, house, lit } = world();
+  house.layers.disable(0);
+  house.geometry.setAttribute('aFacade', house.geometry.attributes.position);
+  house.geometry.computeBoundingBox();
+  house.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 3000);
+  house.geometry.userData.groundSpan = [1000,1000];
+  lit.uniforms.uExag = { value: 1 };
+  house.position.set(0,-1000,0);
+  root.updateMatrixWorld(true);
+  for (const kind of ['near','wide'] as const) {
+    for (const relief of [0,1]) {
+      const shadow = new SunShadow(shadowUniforms(), kind);
+      shadow.setMode('soft');
+      const {renderer,seen} = fakeRenderer();
+      lit.uniforms.uExag.value = relief;
+      shadow.update(renderer,root,STILL,STILL,SUN,1);
+      assert.equal(seen[0].materials.has(house), relief === 1);
+      assert.ok(house.visible && !house.layers.isEnabled(0));
+      shadow.dispose();
+    }
+  }
+});
+
+test('shadow culling trims only a hidden suffix and restores instance slots after success and failure', () => {
+  const geometry = new THREE.BoxGeometry();
+  geometry.computeBoundingSphere();
+  geometry.setAttribute('iGround', new THREE.InstancedBufferAttribute(new Float32Array(4), 1));
+  const material = new THREE.ShaderMaterial({ defines: { FADE: '' }, uniforms: {
+    uCameraPos: { value: STILL }, uExag: { value: 1 }, uFade: { value: new THREE.Vector2(10, 100) },
+    uFadePivot: { value: STILL },
+  } });
+  const mesh = new THREE.InstancedMesh(geometry,material,4);
+  mesh.layers.enable(SHADOW_LAYER);
+  for (const [i,x] of [300,0,350,400].entries()) mesh.setMatrixAt(i,new THREE.Matrix4().makeTranslation(x,0,0));
+  const original = mesh.instanceMatrix.array.slice();
+  const root = new THREE.Group().add(mesh);
+  root.updateMatrixWorld(true);
+  for (const fail of [false,true]) {
+    const shadow = new SunShadow(shadowUniforms(), 'near');
+    shadow.setMode('soft');
+    const {renderer} = fakeRenderer();
+    let submitted = 0;
+    renderer.render = () => {
+      submitted = mesh.count;
+      if (fail) throw new Error('test interruption');
+    };
+    const draw = () => shadow.update(renderer,root,STILL,STILL,SUN,1);
+    if (fail) assert.throws(draw,/test interruption/); else draw();
+    assert.equal(submitted,2);
+    assert.equal(mesh.count,4);
+    assert.deepEqual(mesh.instanceMatrix.array,original);
+    shadow.dispose();
+  }
+});
+
+test('a failed shadow render restores caster state and releases borrowed meshes', () => {
+  const shadow = new SunShadow(shadowUniforms());
+  shadow.setMode('soft');
+  const { root, house, car, odd, lit } = world();
+  car.frustumCulled = false;
+  const fake = fakeRenderer();
+  const render = fake.renderer.render;
+  let batch: THREE.Object3D | undefined;
+  fake.renderer.render = scene => {
+    batch = scene;
+    assert.equal(house.parent, root);
+    assert.equal(house.frustumCulled, false);
+    throw Error('shadow failure');
+  };
+  assert.throws(() => shadow.update(fake.renderer, root, STILL, STILL, SUN, 1), /shadow failure/);
+  assert.equal(batch?.children.length, 0);
+  assert.equal(house.material, lit);
+  assert.equal(house.frustumCulled, true);
+  assert.equal(car.frustumCulled, false);
+  assert.equal(odd.visible, true);
+  assert.equal(fake.bound(), null);
+  fake.renderer.render = render;
+  assert.equal(shadow.update(fake.renderer, root, STILL, STILL, SUN, 1), true);
+  assert.equal(fake.seen[0].materials.size, 2);
+});
+
+test('nested shadow casters retain their hierarchy and are visited once', () => {
+  const shadow = new SunShadow(shadowUniforms());
+  shadow.setMode('hard');
+  const { root, house, car } = world();
+  house.add(car);
+  root.updateMatrixWorld(true);
+  let visits = 0;
+  const { renderer } = fakeRenderer();
+  renderer.render = scene => scene.traverseVisible(obj => { if (obj === car) visits++; });
+  shadow.update(renderer, root, STILL, STILL, SUN, 1);
+  assert.equal(visits, 1);
+  assert.equal(car.parent, house);
 });
 
 test('off: no map, a comparing stand-in bound, nothing drawn', () => {
@@ -233,6 +348,10 @@ test('the moving map: drawn every frame there is something in it, with just that
   assert.equal(body.matrixWorld.elements[12], 7);
   assert.equal(fake.seen.length, 3, 'every frame');
   assert.deepEqual(clears, [0, 1, 2], 'cleared before each');
+  const original = body.updateWorldMatrix;
+  body.updateWorldMatrix = () => assert.fail('prepared moving caster updated twice');
+  assert.equal(moving.drawMoving(fake.renderer, [car], focus, STILL, SUN, 1, true), true);
+  body.updateWorldMatrix = original;
   const drawn = fake.seen[2];
   assert.equal(drawn.materials.has(city.children[0]), false, 'the city is not in it');
   assert.equal(drawn.visible.get(body), true);

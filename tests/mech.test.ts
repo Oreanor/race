@@ -26,7 +26,136 @@ test('two-bone IK keeps both bones their length and bends the knee forward', () 
   assert.ok(Math.abs(dist(hip, far.ankle) - 4.15) < 1e-3);
 });
 
-test('the gait plants a foot and keeps it still until it steps, and keeps up up a slope', () => {
+test('a folded leg and a target parallel to the knee bend keep both bone lengths', () => {
+  const hip = { x: 0, y: 1, z: 0 };
+  for (const z of [0, 0.1, 2]) {
+    const solved = solveTwoBone(hip, { ...hip, z }, 1.7, 2.2, { x: 0, y: 0, z: 1 });
+    assert.ok(Math.abs(dist(hip, solved.knee) - 1.7) < 1e-6);
+    assert.ok(Math.abs(dist(solved.knee, solved.ankle) - 2.2) < 1e-6);
+    assert.equal(solved.reached, z >= 0.5);
+  }
+});
+
+test('on a slope the foot keeps its tilt as it lifts, even during a late change of course', () => {
+  const c = CHASSIS[0], dt = 1 / 60;
+  const ground = (e: number, n: number) => 0.12 * e + 0.18 * n;
+  const body = { e: 0, n: 0, heading: 0, ve: 0, vn: c.speed };
+  const gait = new Gait(c, body, ground);
+  const advance = () => {
+    body.e += body.ve * dt; body.n += body.vn * dt;
+    gait.update(dt, body, ground);
+  };
+  for (let i = 0; i < 80; i++) advance();
+  for (let i = 0; i < 60; i++) {
+    const foot = gait.feet.find(f => f.swing != null)!;
+    assert.ok(Math.abs(foot.pitch - Math.atan(0.18)) < 1e-5);
+    assert.ok(Math.abs(foot.roll + Math.atan(0.12)) < 1e-5);
+    if (foot.swing! >= 0.7 && foot.swing! < 0.8) {
+      const start = { ...foot.to };
+      body.ve = c.speed; body.vn = 0;
+      advance();
+      assert.ok(Math.hypot(foot.to.e - start.e, foot.to.n - start.n) < 0.3);
+      return;
+    }
+    advance();
+  }
+  assert.fail('the foot never reached the descent');
+});
+
+test('a steady stance tolerates tiny position corrections but still responds to a slow walk', () => {
+  for (const [c, size] of [...CHASSIS.map(c => [c, 1] as const), [scaleGaitChassis(DINO_CHASSIS, DINO_SCALE), DINO_SCALE] as const]) {
+    for (const fps of [30, 60, 120]) {
+      const body = { e: 0, n: 0, heading: 0, ve: 0, vn: 0 };
+      const floor = () => 0;
+      const gait = new Gait(c, body, floor, size);
+      for (let frame = 0; frame < 3 * fps; frame++) {
+        const n = frame % 2 * 0.008;
+        body.vn = (n - body.n) * fps;
+        body.n = n;
+        body.heading = frame % 12 < 6 ? 0 : 0.013;
+        gait.update(1 / fps, body, floor);
+        assert.ok(gait.feet.every(f => f.swing == null), 'a small correction set off a step');
+      }
+      body.vn = 0.5;
+      for (let frame = 0; frame < fps; frame++) {
+        body.n += body.vn / fps;
+        gait.update(1 / fps, body, floor);
+      }
+      assert.ok(gait.feet.some(f => f.n > 0.1), 'steady slow movement should still start a stride');
+    }
+  }
+});
+
+test('a foot that picked a flat spot beside a kerb settles there after stopping', () => {
+  for (const c of CHASSIS) {
+    const body = { e: 0, n: 0, heading: 0, ve: 0, vn: 0 };
+    const floor = (_e: number, n: number) => n >= 0.9 ? 0.6 : 0;
+    const gait = new Gait(c, body, floor);
+    for (let frame = 0; frame < 600; frame++) {
+      body.vn = frame < 18 ? 4 : 0;
+      body.n += body.vn / 60;
+      gait.update(1 / 60, body, floor);
+      if (frame < 180) continue;
+      assert.equal(gait.landed, null);
+      for (const foot of gait.feet) {
+        assert.equal(foot.swing, null);
+        assert.equal(foot.u, floor(foot.e, foot.n));
+        assert.equal(floor(foot.e, foot.n - c.footLength * 0.45), floor(foot.e, foot.n + c.footLength * 0.45));
+      }
+    }
+  }
+});
+
+test('repeated reversals mid-step cannot keep a foot aloft or stack lift on top of lift', () => {
+  for (const c of CHASSIS) {
+    const floor = () => 0;
+    const body = { e: 0, n: 0, heading: 0, ve: 0, vn: 0 };
+    const gait = new Gait(c, body, floor);
+    let landings = 0;
+    for (let frame = 0; frame < 240; frame++) {
+      body.vn = frame % 16 < 8 ? 3 : -3;
+      body.n += body.vn / 60;
+      gait.update(1 / 60, body, floor);
+      if (gait.landed != null) landings++;
+      for (const foot of gait.feet) assert.ok(foot.u <= c.lift + 1e-6);
+    }
+    assert.ok(landings >= 4);
+  }
+});
+
+test('a small stance correction is lower and quicker than a walking stride', () => {
+  for (const c of CHASSIS) {
+    const body = { e: 0, n: 0, heading: 0, ve: 0, vn: 0 };
+    const gait = new Gait(c, body, () => 0);
+    body.n = 0.3;
+    let high = 0, landings = 0;
+    for (let frame = 0; frame < 90; frame++) {
+      gait.update(1 / 60, body, () => 0);
+      high = Math.max(high, gait.feet[0].u, gait.feet[1].u);
+      if (gait.landed != null) landings++;
+    }
+    assert.equal(landings, 2);
+    assert.ok(high > 0 && high < c.lift * 0.6);
+    assert.ok(gait.feet.every(f => f.swing == null && Math.abs(f.n - body.n) < 0.01));
+  }
+});
+
+test('sidestepping along a kerb leaves room for both soles when picking a flatter spot', () => {
+  for (const c of CHASSIS) {
+    for (const angle of [0, 1.3]) {
+      const ground = (e: number, n: number) => e * Math.cos(angle) + n * Math.sin(angle) > (angle ? 0.75 : 0.5) ? 0.8 : 0;
+      const body = { e: 0, n: 0, heading: 0, ve: -3, vn: 0 };
+      const gait = new Gait(c, body, ground);
+      for (let frame = 0; frame < 120; frame++) {
+        body.e += body.ve / 60;
+        gait.update(1 / 60, body, ground);
+        assert.ok(gait.feet[1].e - gait.feet[0].e >= c.footWidth - 1e-6);
+      }
+    }
+  }
+});
+
+test('the gait keeps a long stride up a slope without sliding the planted foot', () => {
   const chassis = CHASSIS[0];
   // a hill rising 1 in 5 to the north
   const ground = (_e: number, n: number) => n * 0.2;
@@ -56,8 +185,7 @@ test('the gait plants a foot and keeps it still until it steps, and keeps up up 
       assert.ok(hip - ankle <= chassis.thigh + chassis.shin + 1e-6);
     }
   }
-  // ~44 m in 8 s: a good few steps, both feet taking turns
-  assert.ok(steps > 12, `only ${steps} steps`);
+  assert.ok(Math.abs(steps - body.n / 3.2) < 1, `${steps} steps in ${body.n.toFixed(1)} m`);
   const top = (gait.feet[0].u + gait.feet[1].u) / 2;
   assert.ok(Math.abs(gait.pelvis - top - standHeight(chassis)) < 1.2);
 });
@@ -165,7 +293,7 @@ test('on the jets or in the air A/D strafe; just walking they turn', async () =>
   for (let i = 0; i < 60; i++) jetting.walk(1 / 60, new Set(['Space', 'KeyD']), 5, 1.1, 3, 9);
   assert.equal(jetting.heading, 0);
   assert.ok(jetting.position[0] * M > 2, `slid right: ${(jetting.position[0] * M).toFixed(2)} m`);
-  // in the air too, without the jets
+  // in the air too, without holding Space
   const flying = new VehicleController([0, 0], 0);
   for (let i = 0; i < 60; i++) flying.walk(1 / 60, new Set(['KeyA']), 5, 1.1, 3, 9, true);
   assert.equal(flying.heading, 0);
@@ -174,6 +302,33 @@ test('on the jets or in the air A/D strafe; just walking they turn', async () =>
   const walking = new VehicleController([0, 0], 0);
   for (let i = 0; i < 60; i++) walking.walk(1 / 60, new Set(['KeyW', 'KeyD']), 5, 1.1, 3, 9);
   assert.ok(walking.heading > 0.5, 'turned right');
+});
+
+test('after lift the mech can redirect a fall quickly, with one speed limit for every heading', () => {
+  for (const c of CHASSIS) {
+    const top = c.speed * c.jet;
+    const body = new VehicleController([0, 0], 90);
+    const fly = (frames: number, ...codes: string[]) => {
+      const keys = new Set(codes);
+      for (let i = 0; i < frames; i++) body.walk(1 / 60, keys, c.speed, c.turnRate, c.jet, c.thrust, true);
+    };
+    fly(60, 'Space');
+    assert.ok(body.jetUp > 0.99);
+    fly(30, 'KeyW');
+    assert.ok(body.boost > 0.99 && body.jetUp < 0.01);
+    assert.ok(body.speed > top * 0.9 && body.position[0] * 111319 > 8, 'a short fall clears a street');
+    fly(30, 'KeyA');
+    assert.ok(body.strafe < -top * 0.9 && body.speed < top * 0.1);
+    assert.ok(body.position[1] > 0 && body.jetUp > 0.99, 'strafing left while facing east goes north');
+    fly(15, 'KeyD');
+    assert.ok(body.strafe > top * 0.4, 'can reverse a strafe before landing');
+    fly(90, 'KeyD', 'KeyW');
+    assert.ok(Math.abs(body.speed - body.strafe) < 0.05);
+    assert.ok(Math.hypot(body.speed, body.strafe) <= top);
+    assert.equal(body.heading, Math.PI / 2);
+    fly(30);
+    assert.ok(body.boost < 0.1 && Math.hypot(body.speed, body.strafe) < 0.5, 'release arrests the drift');
+  }
 });
 
 test('the hips never sink deep: backing up, turning, turning back, changing way', () => {
@@ -364,7 +519,7 @@ test('the dinosaur setting off at once puts its first feet ahead: the body does 
     sag = Math.max(sag, stand - gait.pelvis);
     behind = Math.max(behind, n - Math.max(...gait.feet.map(foot => foot.n)));
   }
-  assert.ok(sag < 1, `the body sank ${sag} m`);
+  assert.ok(sag <= c.bob + 0.05, `the body sank ${sag} m`);
   assert.ok(behind < 3, `both feet fell ${behind} m behind`);
 });
 
@@ -421,8 +576,7 @@ test('a kerb in a foot\'s way: the foot is up before it, not thrown up it in one
         gait.update(1 / 60, body, ground);
         gait.feet.forEach((foot, k) => {
           const moved = Math.abs(foot.u - before[k]);
-          // (a plain swing moves the foot about 0.11 m a frame at this pace, the first half step
-          // 0.22; thrown up the kerb as it met it, it went 0.32, 0.53 and 0.90 m)
+          // Thrown up the kerb as it met it, the foot moved 0.32, 0.53 and 0.90 m in one frame.
           assert.ok(moved < (kerb < 1 ? 0.3 : 0.45), `a ${kerb} m kerb at ${at}: a foot moved ${moved.toFixed(2)} m in one frame`);
           assert.ok(foot.u >= ground(foot.e, foot.n) - 1e-6, 'a foot in the kerb');
         });

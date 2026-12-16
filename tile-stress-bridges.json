@@ -1,0 +1,5930 @@
+{
+  "version": "20261122_124456_pt",
+  "groups": {
+    "Coimbra": {
+      "tiles": 16,
+      "pairs": 24,
+      "slowest": [
+        {
+          "tile": "7808-6189",
+          "ms": 5406.788,
+          "cpu": 9407,
+          "bytes": 38772086,
+          "rss": 515067904
+        },
+        {
+          "tile": "7809-6191",
+          "ms": 4563.756,
+          "cpu": 6329,
+          "bytes": 32221779,
+          "rss": 542269440
+        },
+        {
+          "tile": "7809-6190",
+          "ms": 4500.2093,
+          "cpu": 8000,
+          "bytes": 61686840,
+          "rss": 629641216
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 16,
+          "bytes": 1944256
+        },
+        "withNeighbours": {
+          "files": 36,
+          "bytes": 2354327
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 16,
+          "median": 2284.617,
+          "p95": 5406.788,
+          "max": 5406.788
+        },
+        "cpu": {
+          "n": 16,
+          "median": 4437,
+          "p95": 9407,
+          "max": 9407
+        },
+        "bytes": {
+          "n": 16,
+          "median": 18566465,
+          "p95": 61686840,
+          "max": 61686840
+        },
+        "rss": {
+          "n": 16,
+          "median": 510996480,
+          "p95": 711356416,
+          "max": 711356416
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 16,
+          "median": 1203.492,
+          "p95": 5919.9232,
+          "max": 5919.9232
+        },
+        "cpu": {
+          "n": 16,
+          "median": 1874,
+          "p95": 7266,
+          "max": 7266
+        },
+        "bytes": {
+          "n": 16,
+          "median": 14252855,
+          "p95": 57303039,
+          "max": 57303039
+        },
+        "rss": {
+          "n": 16,
+          "median": 483291136,
+          "p95": 704475136,
+          "max": 704475136
+        }
+      },
+      "axes": {
+        "matched": 435,
+        "bridgeCount": 11,
+        "unpaired": 2,
+        "missing": 0,
+        "neither": 0,
+        "otherLayer": 2,
+        "differentLayers": 0,
+        "noOverlap": 0,
+        "liteMissing": 0,
+        "height": {
+          "n": 435,
+          "median": 0,
+          "p95": 0.001,
+          "max": 0.004
+        },
+        "decks": {
+          "n": 13,
+          "median": 0,
+          "p95": 0.004,
+          "max": 0.004
+        },
+        "deckAxes": [
+          {
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2182467,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 28.653,
+            "h2": 28.653,
+            "delta": 0
+          },
+          {
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2183623,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 28.378,
+            "h2": 28.377,
+            "delta": 0.001
+          },
+          {
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2158195,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 27.11,
+            "h2": 27.11,
+            "delta": 0
+          },
+          {
+            "tile": "7807-6189",
+            "side": "s",
+            "lng": -8.4405879,
+            "lat": 40.2124407,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 29.215,
+            "h2": 29.215,
+            "delta": 0
+          },
+          {
+            "tile": "7807-6189",
+            "side": "s",
+            "lng": -8.4409224,
+            "lat": 40.2124407,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 31.588,
+            "h2": 31.587,
+            "delta": 0.001
+          },
+          {
+            "tile": "7807-6190",
+            "side": "s",
+            "lng": -8.450755,
+            "lat": 40.1956591,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 84.75,
+            "h2": 84.75,
+            "delta": 0
+          },
+          {
+            "tile": "7807-6190",
+            "side": "s",
+            "lng": -8.4506315,
+            "lat": 40.1956591,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 83.719,
+            "h2": 83.719,
+            "delta": 0
+          },
+          {
+            "tile": "7807-6191",
+            "side": "s",
+            "lng": -8.4482306,
+            "lat": 40.1788733,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 159.339,
+            "h2": 159.335,
+            "delta": 0.004
+          },
+          {
+            "tile": "7807-6191",
+            "side": "s",
+            "lng": -8.4480965,
+            "lat": 40.1788733,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 158.981,
+            "h2": 158.981,
+            "delta": 0
+          },
+          {
+            "tile": "7810-6191",
+            "side": "s",
+            "lng": -8.3792315,
+            "lat": 40.1788733,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 168.822,
+            "h2": 168.822,
+            "delta": 0
+          },
+          {
+            "tile": "7810-6191",
+            "side": "s",
+            "lng": -8.3791005,
+            "lat": 40.1788733,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 170.791,
+            "h2": 170.791,
+            "delta": 0
+          },
+          {
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1713181,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 47.166,
+            "h2": 47.166,
+            "delta": 0
+          },
+          {
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1705878,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 38.699,
+            "h2": 38.699,
+            "delta": 0
+          }
+        ],
+        "over20cm": 0,
+        "upgrade": {
+          "n": 870,
+          "median": 0,
+          "p95": 0,
+          "max": 10.042
+        },
+        "worstUpgrade": {
+          "tile": "7810-6191",
+          "side": "s",
+          "lng": -8.3791005,
+          "lat": 40.1788733,
+          "sideOfPair": "b",
+          "cls": "motorway",
+          "layer": "deck",
+          "full": 170.791,
+          "lite": 160.749,
+          "value": 10.042
+        },
+        "upgradeOver20cm": 26,
+        "examples": []
+      },
+      "seams": {
+        "drive": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0026932,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0013542,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 83,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0000458,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 465,
+          "missing": 1,
+          "displaced": 6,
+          "unmatchedWidth": {
+            "n": 464,
+            "median": 0,
+            "p95": 0.4560845,
+            "max": 2.7365068
+          },
+          "height": {
+            "n": 464,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.001
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 12,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 12,
+            "median": 0,
+            "p95": 0.2281551,
+            "max": 0.2281551
+          },
+          "height": {
+            "n": 12,
+            "median": 0.001,
+            "p95": 0.087,
+            "max": 0.087
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 465,
+          "missing": 0,
+          "displaced": 5,
+          "unmatchedWidth": {
+            "n": 465,
+            "median": 0,
+            "p95": 0.4560845,
+            "max": 2.7365068
+          },
+          "height": {
+            "n": 465,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.158
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 14,
+          "ambiguous": 24,
+          "foundation": {
+            "n": 352,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0003166
+          },
+          "roof": {
+            "n": 352,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0003166
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.0026932,
+            "tile": "7807-6190",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2116542
+          },
+          "bed": {
+            "value": 0.0013542,
+            "tile": "7809-6191",
+            "side": "s",
+            "lng": -8.406601,
+            "lat": 40.1788733
+          },
+          "water": {
+            "value": 0.0000458,
+            "tile": "7808-6192",
+            "side": "e",
+            "lng": -8.4155273,
+            "lat": 40.1780864
+          },
+          "groundHeight": {
+            "value": 0.001,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2231043
+          },
+          "groundMismatch": {
+            "value": 2.7365068,
+            "tile": "7809-6190",
+            "side": "s",
+            "lng": -8.3939181,
+            "lat": 40.1956591
+          },
+          "groundMissing": {
+            "value": 3.650482,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.170567
+          },
+          "deckHeight": {
+            "value": 0.087,
+            "tile": "7807-6191",
+            "side": "s",
+            "lng": -8.4481604,
+            "lat": 40.1788733
+          },
+          "deckMismatch": {
+            "value": 0.2281551,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1735746
+          },
+          "anyHeight": {
+            "value": 0.158,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1735542
+          },
+          "anyMismatch": {
+            "value": 2.7365068,
+            "tile": "7809-6190",
+            "side": "s",
+            "lng": -8.3939181,
+            "lat": 40.1956591
+          },
+          "foundation": {
+            "value": 0.0003166,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.215299
+          },
+          "roof": {
+            "value": 0.0003166,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.215299
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 182,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 1121,
+          "missing": 16,
+          "displaced": 12,
+          "unmatchedWidth": {
+            "n": 1105,
+            "median": 0,
+            "p95": 0.2280987,
+            "max": 15.5030327
+          },
+          "height": {
+            "n": 1105,
+            "median": 0,
+            "p95": 0,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 28,
+          "missing": 28,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 1114,
+          "missing": 1,
+          "displaced": 25,
+          "unmatchedWidth": {
+            "n": 1113,
+            "median": 0,
+            "p95": 0.2280987,
+            "max": 5.9320332
+          },
+          "height": {
+            "n": 1113,
+            "median": 0,
+            "p95": 0,
+            "max": 39.805
+          },
+          "over20cm": 28
+        },
+        "houses": {
+          "unmatched": 2,
+          "ambiguous": 39,
+          "foundation": {
+            "n": 806,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 806,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundMismatch": {
+            "value": 15.5030327,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2182801
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "7807-6190",
+            "side": "s",
+            "lng": -8.4508051,
+            "lat": 40.1956591
+          },
+          "groundMissing": {
+            "value": 26.9223044,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.171229
+          },
+          "deckMissing": {
+            "value": 32.8543376,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1712188
+          },
+          "anyMismatch": {
+            "value": 5.9320332,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1712188
+          },
+          "anyHeight": {
+            "value": 39.805,
+            "tile": "7810-6192",
+            "side": "s",
+            "lng": -8.3780743,
+            "lat": 40.1620834
+          },
+          "anyMissing": {
+            "value": 1.5959004,
+            "tile": "7808-6189",
+            "side": "e",
+            "lng": -8.4155273,
+            "lat": 40.213386
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 19,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 100,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 100,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 100,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 0,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 100,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 100,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 100,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 6,
+          "foundation": {
+            "n": 158,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 158,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "7808-6190",
+          "changed": []
+        }
+      ]
+    },
+    "Lisbon": {
+      "tiles": 16,
+      "pairs": 24,
+      "slowest": [
+        {
+          "tile": "7774-6276",
+          "ms": 12185.0491,
+          "cpu": 19374,
+          "bytes": 43603667,
+          "rss": 619642880
+        },
+        {
+          "tile": "7775-6277",
+          "ms": 8902.5404,
+          "cpu": 15109,
+          "bytes": 59763136,
+          "rss": 821649408
+        },
+        {
+          "tile": "7775-6276",
+          "ms": 8708.36,
+          "cpu": 14594,
+          "bytes": 52354862,
+          "rss": 704040960
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 16,
+          "bytes": 4618614
+        },
+        "withNeighbours": {
+          "files": 36,
+          "bytes": 7242509
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 16,
+          "median": 4756.1348,
+          "p95": 12185.0491,
+          "max": 12185.0491
+        },
+        "cpu": {
+          "n": 16,
+          "median": 8297,
+          "p95": 19374,
+          "max": 19374
+        },
+        "bytes": {
+          "n": 16,
+          "median": 42137728,
+          "p95": 79997790,
+          "max": 79997790
+        },
+        "rss": {
+          "n": 16,
+          "median": 713097216,
+          "p95": 861044736,
+          "max": 861044736
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 16,
+          "median": 2389.1797,
+          "p95": 3702.0851,
+          "max": 3702.0851
+        },
+        "cpu": {
+          "n": 16,
+          "median": 3969,
+          "p95": 7422,
+          "max": 7422
+        },
+        "bytes": {
+          "n": 16,
+          "median": 33538360,
+          "p95": 75667254,
+          "max": 75667254
+        },
+        "rss": {
+          "n": 16,
+          "median": 722477056,
+          "p95": 861978624,
+          "max": 861978624
+        }
+      },
+      "axes": {
+        "matched": 425,
+        "bridgeCount": 19,
+        "unpaired": 10,
+        "missing": 1,
+        "neither": 0,
+        "otherLayer": 15,
+        "differentLayers": 0,
+        "noOverlap": 0,
+        "liteMissing": 0,
+        "height": {
+          "n": 424,
+          "median": 0,
+          "p95": 0.001,
+          "max": 0.003
+        },
+        "decks": {
+          "n": 34,
+          "median": 0,
+          "p95": 0.002,
+          "max": 0.003
+        },
+        "deckAxes": [
+          {
+            "tile": "7774-6276",
+            "side": "e",
+            "lng": -9.1625977,
+            "lat": 38.7445941,
+            "cls": "trunk",
+            "bridge": false,
+            "h1": 97.86,
+            "h2": 97.86,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "e",
+            "lng": -9.1625977,
+            "lat": 38.7445654,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 98.216,
+            "h2": 98.216,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1713494,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": false,
+            "h1": 66.362,
+            "h2": 66.362,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1706081,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": false,
+            "h1": 63.802,
+            "h2": 63.802,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1683296,
+            "lat": 38.7369461,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 65.873,
+            "h2": 65.873,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1703448,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": false,
+            "h1": 69.532,
+            "h2": 69.532,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.17052,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": false,
+            "h1": 65.777,
+            "h2": 65.777,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1682192,
+            "lat": 38.7369461,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 64.785,
+            "h2": 64.785,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1707452,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 72.931,
+            "h2": 72.931,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1711453,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 74.554,
+            "h2": 74.553,
+            "delta": 0.001
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1709923,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 73.544,
+            "h2": 73.544,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1712678,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 74.302,
+            "h2": 74.302,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7501269,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 61.23,
+            "h2": 61.23,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7500939,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 61.271,
+            "h2": 61.271,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7502178,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 61.028,
+            "h2": 61.028,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7500114,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 60.906,
+            "h2": 60.906,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7486387,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 68.135,
+            "h2": 68.135,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7487557,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 67.836,
+            "h2": 67.836,
+            "delta": 0
+          },
+          {
+            "tile": "7777-6276",
+            "side": "s",
+            "lng": -9.1138838,
+            "lat": 38.7369461,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 50.513,
+            "h2": 50.513,
+            "delta": 0
+          },
+          {
+            "tile": "7777-6276",
+            "side": "s",
+            "lng": -9.1126657,
+            "lat": 38.7369461,
+            "cls": "tertiary",
+            "bridge": false,
+            "h1": 52.437,
+            "h2": 52.437,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1762121,
+            "lat": 38.7198047,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 40.381,
+            "h2": 40.381,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1764449,
+            "lat": 38.7198047,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 40.211,
+            "h2": 40.211,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1751889,
+            "lat": 38.7198047,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 35.584,
+            "h2": 35.586,
+            "delta": 0.002
+          },
+          {
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1748038,
+            "lat": 38.7198047,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 35.221,
+            "h2": 35.221,
+            "delta": 0
+          },
+          {
+            "tile": "7777-6277",
+            "side": "s",
+            "lng": -9.1167531,
+            "lat": 38.7198047,
+            "cls": "secondary",
+            "bridge": true,
+            "h1": 17.899,
+            "h2": 17.899,
+            "delta": 0
+          },
+          {
+            "tile": "7777-6277",
+            "side": "s",
+            "lng": -9.1169428,
+            "lat": 38.7198047,
+            "cls": "secondary",
+            "bridge": true,
+            "h1": 18.414,
+            "h2": 18.411,
+            "delta": 0.003
+          },
+          {
+            "tile": "7777-6277",
+            "side": "s",
+            "lng": -9.1160669,
+            "lat": 38.7198047,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 14.135,
+            "h2": 14.135,
+            "delta": 0
+          },
+          {
+            "tile": "7777-6277",
+            "side": "s",
+            "lng": -9.1159433,
+            "lat": 38.7198047,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 11.97,
+            "h2": 11.97,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.174791,
+            "lat": 38.7026593,
+            "cls": "primary",
+            "bridge": false,
+            "h1": 11.761,
+            "h2": 11.761,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1748804,
+            "lat": 38.7026593,
+            "cls": "primary",
+            "bridge": false,
+            "h1": 10.641,
+            "h2": 10.641,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1750377,
+            "lat": 38.7026593,
+            "cls": "primary",
+            "bridge": false,
+            "h1": 9.786,
+            "h2": 9.786,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1739851,
+            "lat": 38.7026593,
+            "cls": "primary",
+            "bridge": false,
+            "h1": 8.426,
+            "h2": 8.426,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.17979,
+            "lat": 38.7026593,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 28.215,
+            "h2": 28.215,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1796743,
+            "lat": 38.7026593,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 33.974,
+            "h2": 33.974,
+            "delta": 0
+          }
+        ],
+        "over20cm": 0,
+        "upgrade": {
+          "n": 849,
+          "median": 0,
+          "p95": 2.263,
+          "max": 17.541
+        },
+        "worstUpgrade": {
+          "tile": "7774-6278",
+          "side": "s",
+          "lng": -9.1796743,
+          "lat": 38.7026593,
+          "sideOfPair": "a",
+          "cls": "motorway",
+          "layer": "deck",
+          "full": 33.974,
+          "lite": 16.433,
+          "value": 17.541
+        },
+        "upgradeOver20cm": 64,
+        "examples": [
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1680744,
+            "lat": 38.7369461,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "ground",
+            "h1": 64.716,
+            "h2": null,
+            "overlap": true
+          }
+        ]
+      },
+      "seams": {
+        "drive": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0032244,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 528,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 498,
+          "missing": 4,
+          "displaced": 7,
+          "unmatchedWidth": {
+            "n": 494,
+            "median": 0,
+            "p95": 0.4658602,
+            "max": 13.5131868
+          },
+          "height": {
+            "n": 494,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.075
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 28,
+          "missing": 0,
+          "displaced": 1,
+          "unmatchedWidth": {
+            "n": 28,
+            "median": 0,
+            "p95": 0.4658602,
+            "max": 1.8629937
+          },
+          "height": {
+            "n": 28,
+            "median": 0.001,
+            "p95": 0.785,
+            "max": 5.319
+          },
+          "over20cm": 3
+        },
+        "any": {
+          "sections": 514,
+          "missing": 0,
+          "displaced": 8,
+          "unmatchedWidth": {
+            "n": 514,
+            "median": 0,
+            "p95": 0.4658602,
+            "max": 5.1232326
+          },
+          "height": {
+            "n": 514,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 7.057
+          },
+          "over20cm": 4
+        },
+        "houses": {
+          "unmatched": 20,
+          "ambiguous": 61,
+          "foundation": {
+            "n": 571,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 571,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.0032244,
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1636276,
+            "lat": 38.7026593
+          },
+          "groundHeight": {
+            "value": 0.075,
+            "tile": "7775-6276",
+            "side": "e",
+            "lng": -9.140625,
+            "lat": 38.7378844
+          },
+          "groundMismatch": {
+            "value": 13.5131868,
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1740105,
+            "lat": 38.7026593
+          },
+          "groundMissing": {
+            "value": 8.3834715,
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1706416,
+            "lat": 38.7369461
+          },
+          "deckHeight": {
+            "value": 5.319,
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1739018,
+            "lat": 38.7198047
+          },
+          "deckMismatch": {
+            "value": 1.8629937,
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1681123,
+            "lat": 38.7369461
+          },
+          "anyHeight": {
+            "value": 7.057,
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.748585
+          },
+          "anyMismatch": {
+            "value": 5.1232326,
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1680935,
+            "lat": 38.7369461
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 1565,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 1294,
+          "missing": 52,
+          "displaced": 18,
+          "unmatchedWidth": {
+            "n": 1242,
+            "median": 0,
+            "p95": 0.232986,
+            "max": 30.9945666
+          },
+          "height": {
+            "n": 1242,
+            "median": 0,
+            "p95": 0,
+            "max": 0.075
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 68,
+          "missing": 68,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 1287,
+          "missing": 10,
+          "displaced": 53,
+          "unmatchedWidth": {
+            "n": 1277,
+            "median": 0,
+            "p95": 0.465972,
+            "max": 14.4382009
+          },
+          "height": {
+            "n": 1277,
+            "median": 0,
+            "p95": 0.001,
+            "max": 17.757
+          },
+          "over20cm": 54
+        },
+        "houses": {
+          "unmatched": 1,
+          "ambiguous": 95,
+          "foundation": {
+            "n": 1331,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 1331,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundMismatch": {
+            "value": 30.9945666,
+            "tile": "7774-6279",
+            "side": "n",
+            "lng": -9.1749305,
+            "lat": 38.7026593
+          },
+          "groundMissing": {
+            "value": 88.4921988,
+            "tile": "7777-6276",
+            "side": "n",
+            "lng": -9.0973958,
+            "lat": 38.7540833
+          },
+          "groundHeight": {
+            "value": 0.075,
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1683711,
+            "lat": 38.7369461
+          },
+          "deckMissing": {
+            "value": 94.0811797,
+            "tile": "7777-6276",
+            "side": "n",
+            "lng": -9.0974146,
+            "lat": 38.7540833
+          },
+          "anyMismatch": {
+            "value": 14.4382009,
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1711593,
+            "lat": 38.7369461
+          },
+          "anyHeight": {
+            "value": 17.757,
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1796283,
+            "lat": 38.7026593
+          },
+          "anyMissing": {
+            "value": 12.112365,
+            "tile": "7774-6277",
+            "side": "n",
+            "lng": -9.1696733,
+            "lat": 38.7369461
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 6,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 129,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 129,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 129,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 1,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 1,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 1,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 130,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 130,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 130,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 12,
+          "foundation": {
+            "n": 226,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 226,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "7775-6277",
+          "changed": []
+        }
+      ]
+    },
+    "Porto": {
+      "tiles": 16,
+      "pairs": 24,
+      "slowest": [
+        {
+          "tile": "7800-6134",
+          "ms": 8443.7293,
+          "cpu": 10562,
+          "bytes": 63114926,
+          "rss": 712151040
+        },
+        {
+          "tile": "7799-6133",
+          "ms": 7105.5713,
+          "cpu": 9829,
+          "bytes": 67083195,
+          "rss": 768679936
+        },
+        {
+          "tile": "7799-6134",
+          "ms": 6930.6235,
+          "cpu": 7375,
+          "bytes": 42699405,
+          "rss": 688443392
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 16,
+          "bytes": 4234407
+        },
+        "withNeighbours": {
+          "files": 36,
+          "bytes": 6946652
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 16,
+          "median": 4288.7362,
+          "p95": 8443.7293,
+          "max": 8443.7293
+        },
+        "cpu": {
+          "n": 16,
+          "median": 6891,
+          "p95": 10562,
+          "max": 10562
+        },
+        "bytes": {
+          "n": 16,
+          "median": 38951836,
+          "p95": 72419776,
+          "max": 72419776
+        },
+        "rss": {
+          "n": 16,
+          "median": 682442752,
+          "p95": 793149440,
+          "max": 793149440
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 16,
+          "median": 1768.1758,
+          "p95": 4197.4969,
+          "max": 4197.4969
+        },
+        "cpu": {
+          "n": 16,
+          "median": 2750,
+          "p95": 6030,
+          "max": 6030
+        },
+        "bytes": {
+          "n": 16,
+          "median": 34854919,
+          "p95": 68731208,
+          "max": 68731208
+        },
+        "rss": {
+          "n": 16,
+          "median": 663396352,
+          "p95": 785350656,
+          "max": 785350656
+        }
+      },
+      "axes": {
+        "matched": 514,
+        "bridgeCount": 10,
+        "unpaired": 9,
+        "missing": 1,
+        "neither": 0,
+        "otherLayer": 22,
+        "differentLayers": 1,
+        "noOverlap": 0,
+        "liteMissing": 0,
+        "height": {
+          "n": 512,
+          "median": 0,
+          "p95": 0.001,
+          "max": 0.08
+        },
+        "decks": {
+          "n": 32,
+          "median": 0,
+          "p95": 0.08,
+          "max": 0.08
+        },
+        "deckAxes": [
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1738133,
+            "cls": "service",
+            "bridge": false,
+            "h1": 112.248,
+            "h2": 112.328,
+            "delta": 0.08
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1739434,
+            "cls": "service",
+            "bridge": false,
+            "h1": 114.183,
+            "h2": 114.263,
+            "delta": 0.08
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1739699,
+            "cls": "service",
+            "bridge": false,
+            "h1": 114.234,
+            "h2": 114.313,
+            "delta": 0.079
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.174842,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 115.415,
+            "h2": 115.415,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1745274,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 119.283,
+            "h2": 119.296,
+            "delta": 0.013
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1745498,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 119.288,
+            "h2": 119.298,
+            "delta": 0.01
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1744454,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 124.196,
+            "h2": 124.252,
+            "delta": 0.056
+          },
+          {
+            "tile": "7800-6132",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1693817,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 146.562,
+            "h2": 146.562,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6132",
+            "side": "s",
+            "lng": -8.58584,
+            "lat": 41.1621139,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 134.5,
+            "h2": 134.5,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6132",
+            "side": "s",
+            "lng": -8.5813344,
+            "lat": 41.1621139,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 97.146,
+            "h2": 97.146,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6132",
+            "side": "s",
+            "lng": -8.5750958,
+            "lat": 41.1621139,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 73.206,
+            "h2": 73.205,
+            "delta": 0.001
+          },
+          {
+            "tile": "7801-6132",
+            "side": "s",
+            "lng": -8.5812689,
+            "lat": 41.1621139,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 97.212,
+            "h2": 97.212,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6132",
+            "side": "s",
+            "lng": -8.5811097,
+            "lat": 41.1621139,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 97.996,
+            "h2": 97.942,
+            "delta": 0.054
+          },
+          {
+            "tile": "7802-6132",
+            "side": "s",
+            "lng": -8.5642187,
+            "lat": 41.1621139,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 51.6,
+            "h2": 51.6,
+            "delta": 0
+          },
+          {
+            "tile": "7802-6132",
+            "side": "s",
+            "lng": -8.5639688,
+            "lat": 41.1621139,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 56.062,
+            "h2": 56.062,
+            "delta": 0
+          },
+          {
+            "tile": "7802-6132",
+            "side": "s",
+            "lng": -8.5642124,
+            "lat": 41.1621139,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 51.606,
+            "h2": 51.606,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6133",
+            "side": "s",
+            "lng": -8.6203095,
+            "lat": 41.1455697,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 68.761,
+            "h2": 68.761,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6133",
+            "side": "s",
+            "lng": -8.6306859,
+            "lat": 41.1455697,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 1.78,
+            "h2": 1.78,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5809794,
+            "lat": 41.1455697,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 24.9,
+            "h2": 24.9,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6134",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1329876,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 62.46,
+            "h2": 62.46,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6134",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1328579,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 68.976,
+            "h2": 68.976,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6134",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1328355,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 68.976,
+            "h2": 68.976,
+            "delta": 0
+          },
+          {
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1305959,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 60.486,
+            "h2": 60.486,
+            "delta": 0
+          },
+          {
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1304297,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 67.24,
+            "h2": 67.24,
+            "delta": 0
+          },
+          {
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1302389,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 67.896,
+            "h2": 67.893,
+            "delta": 0.003
+          },
+          {
+            "tile": "7800-6134",
+            "side": "s",
+            "lng": -8.59339,
+            "lat": 41.1290213,
+            "cls": "track",
+            "bridge": false,
+            "h1": 78.75,
+            "h2": 78.75,
+            "delta": 0
+          },
+          {
+            "tile": "7800-6134",
+            "side": "s",
+            "lng": -8.592038,
+            "lat": 41.1290213,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 73.012,
+            "h2": 73.012,
+            "delta": 0
+          },
+          {
+            "tile": "7800-6134",
+            "side": "s",
+            "lng": -8.5932792,
+            "lat": 41.1290213,
+            "cls": "tertiary",
+            "bridge": false,
+            "h1": 80.556,
+            "h2": 80.556,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6134",
+            "side": "s",
+            "lng": -8.5748866,
+            "lat": 41.1290213,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 47.385,
+            "h2": 47.385,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6135",
+            "side": "e",
+            "lng": -8.5693359,
+            "lat": 41.1147103,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 56.368,
+            "h2": 56.366,
+            "delta": 0.002
+          },
+          {
+            "tile": "7801-6135",
+            "side": "e",
+            "lng": -8.5693359,
+            "lat": 41.1135085,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 64.166,
+            "h2": 64.17,
+            "delta": 0.004
+          },
+          {
+            "tile": "7801-6135",
+            "side": "e",
+            "lng": -8.5693359,
+            "lat": 41.1133164,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 68.883,
+            "h2": 68.884,
+            "delta": 0.001
+          }
+        ],
+        "over20cm": 0,
+        "upgrade": {
+          "n": 1027,
+          "median": 0,
+          "p95": 1.149,
+          "max": 11.545
+        },
+        "worstUpgrade": {
+          "tile": "7799-6132",
+          "side": "e",
+          "lng": -8.6132813,
+          "lat": 41.1744454,
+          "sideOfPair": "b",
+          "cls": "motorway",
+          "layer": "deck",
+          "full": 124.252,
+          "lite": 112.707,
+          "value": 11.545
+        },
+        "upgradeOver20cm": 58,
+        "examples": [
+          {
+            "tile": "7799-6132",
+            "side": "s",
+            "lng": -8.6323473,
+            "lat": 41.1621139,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": 91.773,
+            "overlap": true
+          },
+          {
+            "tile": "7802-6132",
+            "side": "s",
+            "lng": -8.5645338,
+            "lat": 41.1621139,
+            "cls": "minor",
+            "bridge": false,
+            "layer": "mixed",
+            "h1": 50.85,
+            "h2": 50.9,
+            "overlap": true
+          }
+        ]
+      },
+      "seams": {
+        "drive": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0034879,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0034879,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 104,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 533,
+          "missing": 4,
+          "displaced": 10,
+          "unmatchedWidth": {
+            "n": 529,
+            "median": 0,
+            "p95": 0.4497455,
+            "max": 24.9482804
+          },
+          "height": {
+            "n": 529,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 40,
+          "missing": 0,
+          "displaced": 2,
+          "unmatchedWidth": {
+            "n": 40,
+            "median": 0,
+            "p95": 0.6746183,
+            "max": 2.0238548
+          },
+          "height": {
+            "n": 40,
+            "median": 0.001,
+            "p95": 0.087,
+            "max": 1.037
+          },
+          "over20cm": 2
+        },
+        "any": {
+          "sections": 561,
+          "missing": 0,
+          "displaced": 12,
+          "unmatchedWidth": {
+            "n": 561,
+            "median": 0,
+            "p95": 0.4497455,
+            "max": 6.0685006
+          },
+          "height": {
+            "n": 561,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 1.037
+          },
+          "over20cm": 2
+        },
+        "houses": {
+          "unmatched": 32,
+          "ambiguous": 102,
+          "foundation": {
+            "n": 768,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0000381
+          },
+          "roof": {
+            "n": 768,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0000381
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.0034879,
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1401403
+          },
+          "bed": {
+            "value": 0.0034879,
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1401403
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5698737,
+            "lat": 41.1455697
+          },
+          "groundMismatch": {
+            "value": 24.9482804,
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1741095
+          },
+          "groundMissing": {
+            "value": 11.4627234,
+            "tile": "7799-6132",
+            "side": "s",
+            "lng": -8.6323477,
+            "lat": 41.1621139
+          },
+          "deckHeight": {
+            "value": 1.037,
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5862647,
+            "lat": 41.1455697
+          },
+          "deckMismatch": {
+            "value": 2.0238548,
+            "tile": "7799-6134",
+            "side": "s",
+            "lng": -8.6225416,
+            "lat": 41.1290213
+          },
+          "anyHeight": {
+            "value": 1.037,
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5862647,
+            "lat": 41.1455697
+          },
+          "anyMismatch": {
+            "value": 6.0685006,
+            "tile": "7799-6132",
+            "side": "s",
+            "lng": -8.6323196,
+            "lat": 41.1621139
+          },
+          "foundation": {
+            "value": 0.0000381,
+            "tile": "7801-6134",
+            "side": "e",
+            "lng": -8.5693359,
+            "lat": 41.1346697
+          },
+          "roof": {
+            "value": 0.0000381,
+            "tile": "7801-6134",
+            "side": "e",
+            "lng": -8.5693359,
+            "lat": 41.1346697
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 244,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 1425,
+          "missing": 49,
+          "displaced": 13,
+          "unmatchedWidth": {
+            "n": 1376,
+            "median": 0,
+            "p95": 0.2248728,
+            "max": 62.2583214
+          },
+          "height": {
+            "n": 1376,
+            "median": 0,
+            "p95": 0,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 97,
+          "missing": 97,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 1443,
+          "missing": 17,
+          "displaced": 79,
+          "unmatchedWidth": {
+            "n": 1426,
+            "median": 0,
+            "p95": 1.3492365,
+            "max": 11.9212629
+          },
+          "height": {
+            "n": 1426,
+            "median": 0,
+            "p95": 0.159,
+            "max": 11.613
+          },
+          "over20cm": 68
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 182,
+          "foundation": {
+            "n": 1940,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 1940,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundMismatch": {
+            "value": 62.2583214,
+            "tile": "7800-6132",
+            "side": "w",
+            "lng": -8.6132812,
+            "lat": 41.174265
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "7801-6134",
+            "side": "n",
+            "lng": -8.5698737,
+            "lat": 41.1455697
+          },
+          "groundMissing": {
+            "value": 17.3195706,
+            "tile": "7799-6135",
+            "side": "w",
+            "lng": -8.6352539,
+            "lat": 41.1203465
+          },
+          "deckMissing": {
+            "value": 83.385694,
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1742801
+          },
+          "anyMismatch": {
+            "value": 11.9212629,
+            "tile": "7799-6135",
+            "side": "w",
+            "lng": -8.6352539,
+            "lat": 41.120094
+          },
+          "anyHeight": {
+            "value": 11.613,
+            "tile": "7800-6132",
+            "side": "w",
+            "lng": -8.6132812,
+            "lat": 41.1744093
+          },
+          "anyMissing": {
+            "value": 19.5639299,
+            "tile": "7801-6134",
+            "side": "n",
+            "lng": -8.5862111,
+            "lat": 41.1455697
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 9,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 93,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 93,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 93,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 0,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 93,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 93,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 93,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 29,
+          "foundation": {
+            "n": 268,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 268,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "7800-6133",
+          "changed": []
+        }
+      ]
+    },
+    "San Francisco": {
+      "tiles": 16,
+      "pairs": 24,
+      "slowest": [
+        {
+          "tile": "2620-6331",
+          "ms": 12560.8545,
+          "cpu": 12891,
+          "bytes": 124110424,
+          "rss": 885571584
+        },
+        {
+          "tile": "2621-6332",
+          "ms": 7561.1419,
+          "cpu": 9984,
+          "bytes": 51457384,
+          "rss": 812941312
+        },
+        {
+          "tile": "2621-6331",
+          "ms": 6872.4883,
+          "cpu": 8827,
+          "bytes": 54862053,
+          "rss": 681033728
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 16,
+          "bytes": 5982098
+        },
+        "withNeighbours": {
+          "files": 36,
+          "bytes": 9093595
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 16,
+          "median": 4116.9256,
+          "p95": 12560.8545,
+          "max": 12560.8545
+        },
+        "cpu": {
+          "n": 16,
+          "median": 6391,
+          "p95": 12891,
+          "max": 12891
+        },
+        "bytes": {
+          "n": 16,
+          "median": 66965112,
+          "p95": 138771576,
+          "max": 138771576
+        },
+        "rss": {
+          "n": 16,
+          "median": 885571584,
+          "p95": 1091563520,
+          "max": 1091563520
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 16,
+          "median": 1840.129,
+          "p95": 6054.4138,
+          "max": 6054.4138
+        },
+        "cpu": {
+          "n": 16,
+          "median": 3218,
+          "p95": 7485,
+          "max": 7485
+        },
+        "bytes": {
+          "n": 16,
+          "median": 59430966,
+          "p95": 135108864,
+          "max": 135108864
+        },
+        "rss": {
+          "n": 16,
+          "median": 888786944,
+          "p95": 997195776,
+          "max": 997195776
+        }
+      },
+      "axes": {
+        "matched": 534,
+        "bridgeCount": 19,
+        "unpaired": 16,
+        "missing": 1,
+        "neither": 0,
+        "otherLayer": 7,
+        "differentLayers": 0,
+        "noOverlap": 0,
+        "liteMissing": 0,
+        "height": {
+          "n": 533,
+          "median": 0,
+          "p95": 0.001,
+          "max": 0.054
+        },
+        "decks": {
+          "n": 26,
+          "median": 0,
+          "p95": 0.041,
+          "max": 0.054
+        },
+        "deckAxes": [
+          {
+            "tile": "2621-6331",
+            "side": "e",
+            "lng": -122.3876953,
+            "lat": 37.788978,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 13.706,
+            "h2": 13.705,
+            "delta": 0.001
+          },
+          {
+            "tile": "2621-6331",
+            "side": "e",
+            "lng": -122.3876953,
+            "lat": 37.789025,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 13.528,
+            "h2": 13.527,
+            "delta": 0.001
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3947904,
+            "lat": 37.7880814,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 13.281,
+            "h2": 13.281,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3904125,
+            "lat": 37.7880814,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 10.14,
+            "h2": 10.14,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3978984,
+            "lat": 37.7880814,
+            "cls": "busway",
+            "bridge": false,
+            "h1": 8.096,
+            "h2": 8.096,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3984475,
+            "lat": 37.7880814,
+            "cls": "busway",
+            "bridge": false,
+            "h1": 7.908,
+            "h2": 7.908,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3886555,
+            "lat": 37.7880814,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 15.188,
+            "h2": 15.188,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3887063,
+            "lat": 37.7880814,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 15.186,
+            "h2": 15.186,
+            "delta": 0
+          },
+          {
+            "tile": "2620-6332",
+            "side": "s",
+            "lng": -122.4223433,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 21.729,
+            "h2": 21.729,
+            "delta": 0
+          },
+          {
+            "tile": "2620-6332",
+            "side": "s",
+            "lng": -122.4225211,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 21.608,
+            "h2": 21.607,
+            "delta": 0.001
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.4086895,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 9.343,
+            "h2": 9.343,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.4059593,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 10.261,
+            "h2": 10.261,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.3973608,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 5.833,
+            "h2": 5.833,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.398085,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 4.252,
+            "h2": 4.252,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.3977621,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 5.709,
+            "h2": 5.709,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.3978851,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 5.511,
+            "h2": 5.511,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.4056713,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 8.684,
+            "h2": 8.684,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.4055803,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 8.513,
+            "h2": 8.513,
+            "delta": 0
+          },
+          {
+            "tile": "2620-6333",
+            "side": "e",
+            "lng": -122.409668,
+            "lat": 37.7691493,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 10.785,
+            "h2": 10.784,
+            "delta": 0.001
+          },
+          {
+            "tile": "2620-6333",
+            "side": "e",
+            "lng": -122.409668,
+            "lat": 37.7692531,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 12.125,
+            "h2": 12.179,
+            "delta": 0.054
+          },
+          {
+            "tile": "2620-6333",
+            "side": "e",
+            "lng": -122.409668,
+            "lat": 37.7692434,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 12.114,
+            "h2": 12.155,
+            "delta": 0.041
+          },
+          {
+            "tile": "2620-6333",
+            "side": "e",
+            "lng": -122.409668,
+            "lat": 37.7694647,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 7.754,
+            "h2": 7.755,
+            "delta": 0.001
+          },
+          {
+            "tile": "2620-6333",
+            "side": "e",
+            "lng": -122.409668,
+            "lat": 37.769139,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 10.784,
+            "h2": 10.783,
+            "delta": 0.001
+          },
+          {
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3922137,
+            "lat": 37.753344,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 16.984,
+            "h2": 16.984,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3913295,
+            "lat": 37.753344,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 17.448,
+            "h2": 17.448,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3916391,
+            "lat": 37.753344,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 15.98,
+            "h2": 15.98,
+            "delta": 0
+          }
+        ],
+        "over20cm": 0,
+        "upgrade": {
+          "n": 1067,
+          "median": 0,
+          "p95": 0.075,
+          "max": 11.074
+        },
+        "worstUpgrade": {
+          "tile": "2621-6331",
+          "side": "e",
+          "lng": -122.3876953,
+          "lat": 37.788978,
+          "sideOfPair": "a",
+          "cls": "motorway",
+          "layer": "deck",
+          "full": 13.706,
+          "lite": 2.632,
+          "value": 11.074
+        },
+        "upgradeOver20cm": 50,
+        "examples": [
+          {
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.4034289,
+            "lat": 37.753344,
+            "cls": "minor",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": 21.574,
+            "overlap": true
+          }
+        ]
+      },
+      "seams": {
+        "drive": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.000237,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 249,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 650,
+          "missing": 2,
+          "displaced": 8,
+          "unmatchedWidth": {
+            "n": 648,
+            "median": 0,
+            "p95": 0.4720948,
+            "max": 3.540711
+          },
+          "height": {
+            "n": 648,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.05
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 22,
+          "missing": 0,
+          "displaced": 2,
+          "unmatchedWidth": {
+            "n": 22,
+            "median": 0,
+            "p95": 1.180237,
+            "max": 2.1239277
+          },
+          "height": {
+            "n": 22,
+            "median": 0.001,
+            "p95": 1.38,
+            "max": 4.561
+          },
+          "over20cm": 2
+        },
+        "any": {
+          "sections": 661,
+          "missing": 0,
+          "displaced": 10,
+          "unmatchedWidth": {
+            "n": 661,
+            "median": 0,
+            "p95": 0.4720948,
+            "max": 3.540711
+          },
+          "height": {
+            "n": 661,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 4.561
+          },
+          "over20cm": 2
+        },
+        "houses": {
+          "unmatched": 57,
+          "ambiguous": 141,
+          "foundation": {
+            "n": 867,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 867,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.000237,
+            "tile": "2621-6332",
+            "side": "e",
+            "lng": -122.3876953,
+            "lat": 37.7810267
+          },
+          "groundHeight": {
+            "value": 0.05,
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.4017783,
+            "lat": 37.753344
+          },
+          "groundMismatch": {
+            "value": 3.540711,
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3923905,
+            "lat": 37.753344
+          },
+          "groundMissing": {
+            "value": 6.8437669,
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.4059518,
+            "lat": 37.7707147
+          },
+          "deckHeight": {
+            "value": 4.561,
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3917361,
+            "lat": 37.753344
+          },
+          "deckMismatch": {
+            "value": 2.1239277,
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.3978233,
+            "lat": 37.7707147
+          },
+          "anyHeight": {
+            "value": 4.561,
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3917361,
+            "lat": 37.753344
+          },
+          "anyMismatch": {
+            "value": 3.540711,
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.4034372,
+            "lat": 37.753344
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 893,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 1596,
+          "missing": 36,
+          "displaced": 23,
+          "unmatchedWidth": {
+            "n": 1560,
+            "median": 0,
+            "p95": 0.2361028,
+            "max": 24.7907973
+          },
+          "height": {
+            "n": 1560,
+            "median": 0,
+            "p95": 0,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 56,
+          "missing": 56,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 1591,
+          "missing": 0,
+          "displaced": 57,
+          "unmatchedWidth": {
+            "n": 1591,
+            "median": 0,
+            "p95": 0.4720948,
+            "max": 15.8077464
+          },
+          "height": {
+            "n": 1591,
+            "median": 0,
+            "p95": 0.001,
+            "max": 37.241
+          },
+          "over20cm": 50
+        },
+        "houses": {
+          "unmatched": 8,
+          "ambiguous": 214,
+          "foundation": {
+            "n": 2323,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 2323,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundMismatch": {
+            "value": 24.7907973,
+            "tile": "2621-6334",
+            "side": "s",
+            "lng": -122.4077435,
+            "lat": 37.7359692
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "2620-6332",
+            "side": "s",
+            "lng": -122.4223427,
+            "lat": 37.7707147
+          },
+          "groundMissing": {
+            "value": 17.9311751,
+            "tile": "2621-6331",
+            "side": "e",
+            "lng": -122.3876953,
+            "lat": 37.7890013
+          },
+          "deckMissing": {
+            "value": 67.5254098,
+            "tile": "2621-6334",
+            "side": "s",
+            "lng": -122.4076107,
+            "lat": 37.7359692
+          },
+          "anyMismatch": {
+            "value": 15.8077464,
+            "tile": "2622-6331",
+            "side": "w",
+            "lng": -122.3876953,
+            "lat": 37.7890098
+          },
+          "anyHeight": {
+            "value": 37.241,
+            "tile": "2622-6331",
+            "side": "n",
+            "lng": -122.3700316,
+            "lat": 37.8054439
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 0,
+          "median": null,
+          "p95": null,
+          "max": null,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 138,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 138,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 138,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 1,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 1,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 1,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 138,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 138,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 138,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 12,
+          "foundation": {
+            "n": 234,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 234,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "2620-6332",
+          "changed": []
+        }
+      ]
+    },
+    "Istanbul": {
+      "tiles": 16,
+      "pairs": 24,
+      "slowest": [
+        {
+          "tile": "9510-6141",
+          "ms": 5765.8999,
+          "cpu": 7749,
+          "bytes": 45243876,
+          "rss": 637304832
+        },
+        {
+          "tile": "9511-6140",
+          "ms": 4005.8703,
+          "cpu": 6547,
+          "bytes": 44759521,
+          "rss": 798613504
+        },
+        {
+          "tile": "9513-6140",
+          "ms": 3378.5657,
+          "cpu": 4734,
+          "bytes": 29381158,
+          "rss": 543756288
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 16,
+          "bytes": 3953786
+        },
+        "withNeighbours": {
+          "files": 36,
+          "bytes": 7282979
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 16,
+          "median": 1652.543,
+          "p95": 5765.8999,
+          "max": 5765.8999
+        },
+        "cpu": {
+          "n": 16,
+          "median": 2390,
+          "p95": 7749,
+          "max": 7749
+        },
+        "bytes": {
+          "n": 16,
+          "median": 26923367,
+          "p95": 71819938,
+          "max": 71819938
+        },
+        "rss": {
+          "n": 16,
+          "median": 623206400,
+          "p95": 893743104,
+          "max": 893743104
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 16,
+          "median": 682.8889,
+          "p95": 2588.5443,
+          "max": 2588.5443
+        },
+        "cpu": {
+          "n": 16,
+          "median": 1017,
+          "p95": 3735,
+          "max": 3735
+        },
+        "bytes": {
+          "n": 16,
+          "median": 23798319,
+          "p95": 65693794,
+          "max": 65693794
+        },
+        "rss": {
+          "n": 16,
+          "median": 627888128,
+          "p95": 866947072,
+          "max": 866947072
+        }
+      },
+      "axes": {
+        "matched": 355,
+        "bridgeCount": 3,
+        "unpaired": 4,
+        "missing": 0,
+        "neither": 1,
+        "otherLayer": 3,
+        "differentLayers": 0,
+        "noOverlap": 0,
+        "liteMissing": 1,
+        "height": {
+          "n": 354,
+          "median": 0,
+          "p95": 0.001,
+          "max": 0.01
+        },
+        "decks": {
+          "n": 6,
+          "median": 0,
+          "p95": 0.01,
+          "max": 0.01
+        },
+        "deckAxes": [
+          {
+            "tile": "9513-6140",
+            "side": "s",
+            "lng": 29.0457146,
+            "lat": 41.0296434,
+            "cls": "busway",
+            "bridge": false,
+            "h1": 84.58,
+            "h2": 84.58,
+            "delta": 0
+          },
+          {
+            "tile": "9513-6140",
+            "side": "s",
+            "lng": 29.0456674,
+            "lat": 41.0296434,
+            "cls": "busway",
+            "bridge": false,
+            "h1": 84.534,
+            "h2": 84.534,
+            "delta": 0
+          },
+          {
+            "tile": "9513-6140",
+            "side": "s",
+            "lng": 29.0458052,
+            "lat": 41.0296434,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 78.473,
+            "h2": 78.47,
+            "delta": 0.003
+          },
+          {
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0055028,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 36.482,
+            "h2": 36.482,
+            "delta": 0
+          },
+          {
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0057244,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 37.266,
+            "h2": 37.265,
+            "delta": 0.001
+          },
+          {
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0056315,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 37.124,
+            "h2": 37.114,
+            "delta": 0.01
+          }
+        ],
+        "over20cm": 0,
+        "upgrade": {
+          "n": 708,
+          "median": 0,
+          "p95": 0,
+          "max": 7.125
+        },
+        "worstUpgrade": {
+          "tile": "9513-6140",
+          "side": "s",
+          "lng": 29.0457146,
+          "lat": 41.0296434,
+          "sideOfPair": "a",
+          "cls": "busway",
+          "layer": "deck",
+          "full": 84.58,
+          "lite": 77.455,
+          "value": 7.125
+        },
+        "upgradeOver20cm": 12,
+        "examples": [
+          {
+            "tile": "9513-6141",
+            "side": "s",
+            "lng": 29.0394562,
+            "lat": 41.0130658,
+            "cls": "service",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": null,
+            "overlap": true
+          }
+        ]
+      },
+      "seams": {
+        "drive": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0030394,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 753,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 369,
+          "missing": 1,
+          "displaced": 2,
+          "unmatchedWidth": {
+            "n": 368,
+            "median": 0,
+            "p95": 0.4504261,
+            "max": 2.7025569
+          },
+          "height": {
+            "n": 368,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 5,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 5,
+            "median": 0,
+            "p95": 0.6756392,
+            "max": 0.6756392
+          },
+          "height": {
+            "n": 5,
+            "median": 0.001,
+            "p95": 0.01,
+            "max": 0.01
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 370,
+          "missing": 1,
+          "displaced": 3,
+          "unmatchedWidth": {
+            "n": 369,
+            "median": 0,
+            "p95": 0.4504261,
+            "max": 2.7025569
+          },
+          "height": {
+            "n": 369,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 6.165
+          },
+          "over20cm": 1
+        },
+        "houses": {
+          "unmatched": 10,
+          "ambiguous": 23,
+          "foundation": {
+            "n": 490,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 490,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.0030394,
+            "tile": "9512-6141",
+            "side": "s",
+            "lng": 29.011116,
+            "lat": 41.0130658
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.005659
+          },
+          "groundMismatch": {
+            "value": 2.7025569,
+            "tile": "9510-6140",
+            "side": "s",
+            "lng": 28.9684059,
+            "lat": 41.0296434
+          },
+          "groundMissing": {
+            "value": 4.9584297,
+            "tile": "9512-6143",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 40.9879041
+          },
+          "deckHeight": {
+            "value": 0.01,
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0056306
+          },
+          "deckMismatch": {
+            "value": 0.6756392,
+            "tile": "9513-6140",
+            "side": "s",
+            "lng": 29.045561,
+            "lat": 41.0296434
+          },
+          "anyHeight": {
+            "value": 6.165,
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0055537
+          },
+          "anyMismatch": {
+            "value": 2.7025569,
+            "tile": "9510-6140",
+            "side": "s",
+            "lng": 28.9684059,
+            "lat": 41.0296434
+          },
+          "anyMissing": {
+            "value": 4.9584297,
+            "tile": "9512-6143",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 40.9879041
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 1918,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 1021,
+          "missing": 8,
+          "displaced": 5,
+          "unmatchedWidth": {
+            "n": 1013,
+            "median": 0,
+            "p95": 0.2253265,
+            "max": 6.3091413
+          },
+          "height": {
+            "n": 1013,
+            "median": 0,
+            "p95": 0,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 19,
+          "missing": 19,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 1018,
+          "missing": 2,
+          "displaced": 12,
+          "unmatchedWidth": {
+            "n": 1016,
+            "median": 0,
+            "p95": 0.2253265,
+            "max": 19.8187504
+          },
+          "height": {
+            "n": 1016,
+            "median": 0,
+            "p95": 0,
+            "max": 7.684
+          },
+          "over20cm": 13
+        },
+        "houses": {
+          "unmatched": 3,
+          "ambiguous": 62,
+          "foundation": {
+            "n": 1288,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 1288,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0056671
+          },
+          "groundMismatch": {
+            "value": 6.3091413,
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0055041
+          },
+          "groundMissing": {
+            "value": 10.3598014,
+            "tile": "9513-6140",
+            "side": "n",
+            "lng": 29.0335527,
+            "lat": 41.0462168
+          },
+          "deckMissing": {
+            "value": 40.5383532,
+            "tile": "9513-6140",
+            "side": "n",
+            "lng": 29.0336251,
+            "lat": 41.0462168
+          },
+          "anyHeight": {
+            "value": 7.684,
+            "tile": "9513-6143",
+            "side": "e",
+            "lng": 29.0478516,
+            "lat": 40.9938168
+          },
+          "anyMismatch": {
+            "value": 19.8187504,
+            "tile": "9513-6140",
+            "side": "n",
+            "lng": 29.0336251,
+            "lat": 41.0462168
+          },
+          "anyMissing": {
+            "value": 8.7877325,
+            "tile": "9510-6142",
+            "side": "e",
+            "lng": 28.9819336,
+            "lat": 41.0049465
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 187,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 36,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 36,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 36,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 0,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 36,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 36,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 36,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 4,
+          "foundation": {
+            "n": 43,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 43,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "9511-6141",
+          "changed": []
+        }
+      ]
+    },
+    "total": {
+      "tiles": 80,
+      "pairs": 120,
+      "slowest": [
+        {
+          "tile": "2620-6331",
+          "ms": 12560.8545,
+          "cpu": 12891,
+          "bytes": 124110424,
+          "rss": 885571584
+        },
+        {
+          "tile": "7774-6276",
+          "ms": 12185.0491,
+          "cpu": 19374,
+          "bytes": 43603667,
+          "rss": 619642880
+        },
+        {
+          "tile": "7775-6277",
+          "ms": 8902.5404,
+          "cpu": 15109,
+          "bytes": 59763136,
+          "rss": 821649408
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 80,
+          "bytes": 20733161
+        },
+        "withNeighbours": {
+          "files": 180,
+          "bytes": 32920062
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 80,
+          "median": 3730.0398,
+          "p95": 8443.7293,
+          "max": 12560.8545
+        },
+        "cpu": {
+          "n": 80,
+          "median": 5218,
+          "p95": 12891,
+          "max": 19374
+        },
+        "bytes": {
+          "n": 80,
+          "median": 38296650,
+          "p95": 107737009,
+          "max": 138771576
+        },
+        "rss": {
+          "n": 80,
+          "median": 682442752,
+          "p95": 943771648,
+          "max": 1091563520
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 80,
+          "median": 1655.7191,
+          "p95": 3754.6115,
+          "max": 6054.4138
+        },
+        "cpu": {
+          "n": 80,
+          "median": 2422,
+          "p95": 6030,
+          "max": 7485
+        },
+        "bytes": {
+          "n": 80,
+          "median": 33538360,
+          "p95": 104466696,
+          "max": 135108864
+        },
+        "rss": {
+          "n": 80,
+          "median": 682782720,
+          "p95": 941481984,
+          "max": 997195776
+        }
+      },
+      "axes": {
+        "matched": 2263,
+        "bridgeCount": 62,
+        "unpaired": 41,
+        "missing": 3,
+        "neither": 1,
+        "otherLayer": 49,
+        "differentLayers": 1,
+        "noOverlap": 0,
+        "liteMissing": 1,
+        "height": {
+          "n": 2258,
+          "median": 0,
+          "p95": 0.001,
+          "max": 0.08
+        },
+        "decks": {
+          "n": 111,
+          "median": 0,
+          "p95": 0.054,
+          "max": 0.08
+        },
+        "deckAxes": [
+          {
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2182467,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 28.653,
+            "h2": 28.653,
+            "delta": 0
+          },
+          {
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2183623,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 28.378,
+            "h2": 28.377,
+            "delta": 0.001
+          },
+          {
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2158195,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 27.11,
+            "h2": 27.11,
+            "delta": 0
+          },
+          {
+            "tile": "7807-6189",
+            "side": "s",
+            "lng": -8.4405879,
+            "lat": 40.2124407,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 29.215,
+            "h2": 29.215,
+            "delta": 0
+          },
+          {
+            "tile": "7807-6189",
+            "side": "s",
+            "lng": -8.4409224,
+            "lat": 40.2124407,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 31.588,
+            "h2": 31.587,
+            "delta": 0.001
+          },
+          {
+            "tile": "7807-6190",
+            "side": "s",
+            "lng": -8.450755,
+            "lat": 40.1956591,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 84.75,
+            "h2": 84.75,
+            "delta": 0
+          },
+          {
+            "tile": "7807-6190",
+            "side": "s",
+            "lng": -8.4506315,
+            "lat": 40.1956591,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 83.719,
+            "h2": 83.719,
+            "delta": 0
+          },
+          {
+            "tile": "7807-6191",
+            "side": "s",
+            "lng": -8.4482306,
+            "lat": 40.1788733,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 159.339,
+            "h2": 159.335,
+            "delta": 0.004
+          },
+          {
+            "tile": "7807-6191",
+            "side": "s",
+            "lng": -8.4480965,
+            "lat": 40.1788733,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 158.981,
+            "h2": 158.981,
+            "delta": 0
+          },
+          {
+            "tile": "7810-6191",
+            "side": "s",
+            "lng": -8.3792315,
+            "lat": 40.1788733,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 168.822,
+            "h2": 168.822,
+            "delta": 0
+          },
+          {
+            "tile": "7810-6191",
+            "side": "s",
+            "lng": -8.3791005,
+            "lat": 40.1788733,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 170.791,
+            "h2": 170.791,
+            "delta": 0
+          },
+          {
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1713181,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 47.166,
+            "h2": 47.166,
+            "delta": 0
+          },
+          {
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1705878,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 38.699,
+            "h2": 38.699,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "e",
+            "lng": -9.1625977,
+            "lat": 38.7445941,
+            "cls": "trunk",
+            "bridge": false,
+            "h1": 97.86,
+            "h2": 97.86,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "e",
+            "lng": -9.1625977,
+            "lat": 38.7445654,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 98.216,
+            "h2": 98.216,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1713494,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": false,
+            "h1": 66.362,
+            "h2": 66.362,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1706081,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": false,
+            "h1": 63.802,
+            "h2": 63.802,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1683296,
+            "lat": 38.7369461,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 65.873,
+            "h2": 65.873,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1703448,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": false,
+            "h1": 69.532,
+            "h2": 69.532,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.17052,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": false,
+            "h1": 65.777,
+            "h2": 65.777,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1682192,
+            "lat": 38.7369461,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 64.785,
+            "h2": 64.785,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1707452,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 72.931,
+            "h2": 72.931,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1711453,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 74.554,
+            "h2": 74.553,
+            "delta": 0.001
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1709923,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 73.544,
+            "h2": 73.544,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1712678,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 74.302,
+            "h2": 74.302,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7501269,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 61.23,
+            "h2": 61.23,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7500939,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 61.271,
+            "h2": 61.271,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7502178,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 61.028,
+            "h2": 61.028,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7500114,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 60.906,
+            "h2": 60.906,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7486387,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 68.135,
+            "h2": 68.135,
+            "delta": 0
+          },
+          {
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.7487557,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 67.836,
+            "h2": 67.836,
+            "delta": 0
+          },
+          {
+            "tile": "7777-6276",
+            "side": "s",
+            "lng": -9.1138838,
+            "lat": 38.7369461,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 50.513,
+            "h2": 50.513,
+            "delta": 0
+          },
+          {
+            "tile": "7777-6276",
+            "side": "s",
+            "lng": -9.1126657,
+            "lat": 38.7369461,
+            "cls": "tertiary",
+            "bridge": false,
+            "h1": 52.437,
+            "h2": 52.437,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1762121,
+            "lat": 38.7198047,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 40.381,
+            "h2": 40.381,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1764449,
+            "lat": 38.7198047,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 40.211,
+            "h2": 40.211,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1751889,
+            "lat": 38.7198047,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 35.584,
+            "h2": 35.586,
+            "delta": 0.002
+          },
+          {
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1748038,
+            "lat": 38.7198047,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 35.221,
+            "h2": 35.221,
+            "delta": 0
+          },
+          {
+            "tile": "7777-6277",
+            "side": "s",
+            "lng": -9.1167531,
+            "lat": 38.7198047,
+            "cls": "secondary",
+            "bridge": true,
+            "h1": 17.899,
+            "h2": 17.899,
+            "delta": 0
+          },
+          {
+            "tile": "7777-6277",
+            "side": "s",
+            "lng": -9.1169428,
+            "lat": 38.7198047,
+            "cls": "secondary",
+            "bridge": true,
+            "h1": 18.414,
+            "h2": 18.411,
+            "delta": 0.003
+          },
+          {
+            "tile": "7777-6277",
+            "side": "s",
+            "lng": -9.1160669,
+            "lat": 38.7198047,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 14.135,
+            "h2": 14.135,
+            "delta": 0
+          },
+          {
+            "tile": "7777-6277",
+            "side": "s",
+            "lng": -9.1159433,
+            "lat": 38.7198047,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 11.97,
+            "h2": 11.97,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.174791,
+            "lat": 38.7026593,
+            "cls": "primary",
+            "bridge": false,
+            "h1": 11.761,
+            "h2": 11.761,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1748804,
+            "lat": 38.7026593,
+            "cls": "primary",
+            "bridge": false,
+            "h1": 10.641,
+            "h2": 10.641,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1750377,
+            "lat": 38.7026593,
+            "cls": "primary",
+            "bridge": false,
+            "h1": 9.786,
+            "h2": 9.786,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1739851,
+            "lat": 38.7026593,
+            "cls": "primary",
+            "bridge": false,
+            "h1": 8.426,
+            "h2": 8.426,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.17979,
+            "lat": 38.7026593,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 28.215,
+            "h2": 28.215,
+            "delta": 0
+          },
+          {
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1796743,
+            "lat": 38.7026593,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 33.974,
+            "h2": 33.974,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1738133,
+            "cls": "service",
+            "bridge": false,
+            "h1": 112.248,
+            "h2": 112.328,
+            "delta": 0.08
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1739434,
+            "cls": "service",
+            "bridge": false,
+            "h1": 114.183,
+            "h2": 114.263,
+            "delta": 0.08
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1739699,
+            "cls": "service",
+            "bridge": false,
+            "h1": 114.234,
+            "h2": 114.313,
+            "delta": 0.079
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.174842,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 115.415,
+            "h2": 115.415,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1745274,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 119.283,
+            "h2": 119.296,
+            "delta": 0.013
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1745498,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 119.288,
+            "h2": 119.298,
+            "delta": 0.01
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1744454,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 124.196,
+            "h2": 124.252,
+            "delta": 0.056
+          },
+          {
+            "tile": "7800-6132",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1693817,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 146.562,
+            "h2": 146.562,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6132",
+            "side": "s",
+            "lng": -8.58584,
+            "lat": 41.1621139,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 134.5,
+            "h2": 134.5,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6132",
+            "side": "s",
+            "lng": -8.5813344,
+            "lat": 41.1621139,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 97.146,
+            "h2": 97.146,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6132",
+            "side": "s",
+            "lng": -8.5750958,
+            "lat": 41.1621139,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 73.206,
+            "h2": 73.205,
+            "delta": 0.001
+          },
+          {
+            "tile": "7801-6132",
+            "side": "s",
+            "lng": -8.5812689,
+            "lat": 41.1621139,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 97.212,
+            "h2": 97.212,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6132",
+            "side": "s",
+            "lng": -8.5811097,
+            "lat": 41.1621139,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 97.996,
+            "h2": 97.942,
+            "delta": 0.054
+          },
+          {
+            "tile": "7802-6132",
+            "side": "s",
+            "lng": -8.5642187,
+            "lat": 41.1621139,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 51.6,
+            "h2": 51.6,
+            "delta": 0
+          },
+          {
+            "tile": "7802-6132",
+            "side": "s",
+            "lng": -8.5639688,
+            "lat": 41.1621139,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 56.062,
+            "h2": 56.062,
+            "delta": 0
+          },
+          {
+            "tile": "7802-6132",
+            "side": "s",
+            "lng": -8.5642124,
+            "lat": 41.1621139,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 51.606,
+            "h2": 51.606,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6133",
+            "side": "s",
+            "lng": -8.6203095,
+            "lat": 41.1455697,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 68.761,
+            "h2": 68.761,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6133",
+            "side": "s",
+            "lng": -8.6306859,
+            "lat": 41.1455697,
+            "cls": "primary",
+            "bridge": true,
+            "h1": 1.78,
+            "h2": 1.78,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5809794,
+            "lat": 41.1455697,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 24.9,
+            "h2": 24.9,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6134",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1329876,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 62.46,
+            "h2": 62.46,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6134",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1328579,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 68.976,
+            "h2": 68.976,
+            "delta": 0
+          },
+          {
+            "tile": "7799-6134",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1328355,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 68.976,
+            "h2": 68.976,
+            "delta": 0
+          },
+          {
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1305959,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 60.486,
+            "h2": 60.486,
+            "delta": 0
+          },
+          {
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1304297,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 67.24,
+            "h2": 67.24,
+            "delta": 0
+          },
+          {
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1302389,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 67.896,
+            "h2": 67.893,
+            "delta": 0.003
+          },
+          {
+            "tile": "7800-6134",
+            "side": "s",
+            "lng": -8.59339,
+            "lat": 41.1290213,
+            "cls": "track",
+            "bridge": false,
+            "h1": 78.75,
+            "h2": 78.75,
+            "delta": 0
+          },
+          {
+            "tile": "7800-6134",
+            "side": "s",
+            "lng": -8.592038,
+            "lat": 41.1290213,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 73.012,
+            "h2": 73.012,
+            "delta": 0
+          },
+          {
+            "tile": "7800-6134",
+            "side": "s",
+            "lng": -8.5932792,
+            "lat": 41.1290213,
+            "cls": "tertiary",
+            "bridge": false,
+            "h1": 80.556,
+            "h2": 80.556,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6134",
+            "side": "s",
+            "lng": -8.5748866,
+            "lat": 41.1290213,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 47.385,
+            "h2": 47.385,
+            "delta": 0
+          },
+          {
+            "tile": "7801-6135",
+            "side": "e",
+            "lng": -8.5693359,
+            "lat": 41.1147103,
+            "cls": "minor",
+            "bridge": false,
+            "h1": 56.368,
+            "h2": 56.366,
+            "delta": 0.002
+          },
+          {
+            "tile": "7801-6135",
+            "side": "e",
+            "lng": -8.5693359,
+            "lat": 41.1135085,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 64.166,
+            "h2": 64.17,
+            "delta": 0.004
+          },
+          {
+            "tile": "7801-6135",
+            "side": "e",
+            "lng": -8.5693359,
+            "lat": 41.1133164,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 68.883,
+            "h2": 68.884,
+            "delta": 0.001
+          },
+          {
+            "tile": "2621-6331",
+            "side": "e",
+            "lng": -122.3876953,
+            "lat": 37.788978,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 13.706,
+            "h2": 13.705,
+            "delta": 0.001
+          },
+          {
+            "tile": "2621-6331",
+            "side": "e",
+            "lng": -122.3876953,
+            "lat": 37.789025,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 13.528,
+            "h2": 13.527,
+            "delta": 0.001
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3947904,
+            "lat": 37.7880814,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 13.281,
+            "h2": 13.281,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3904125,
+            "lat": 37.7880814,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 10.14,
+            "h2": 10.14,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3978984,
+            "lat": 37.7880814,
+            "cls": "busway",
+            "bridge": false,
+            "h1": 8.096,
+            "h2": 8.096,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3984475,
+            "lat": 37.7880814,
+            "cls": "busway",
+            "bridge": false,
+            "h1": 7.908,
+            "h2": 7.908,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3886555,
+            "lat": 37.7880814,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 15.188,
+            "h2": 15.188,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6331",
+            "side": "s",
+            "lng": -122.3887063,
+            "lat": 37.7880814,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 15.186,
+            "h2": 15.186,
+            "delta": 0
+          },
+          {
+            "tile": "2620-6332",
+            "side": "s",
+            "lng": -122.4223433,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 21.729,
+            "h2": 21.729,
+            "delta": 0
+          },
+          {
+            "tile": "2620-6332",
+            "side": "s",
+            "lng": -122.4225211,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 21.608,
+            "h2": 21.607,
+            "delta": 0.001
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.4086895,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 9.343,
+            "h2": 9.343,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.4059593,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 10.261,
+            "h2": 10.261,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.3973608,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 5.833,
+            "h2": 5.833,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.398085,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 4.252,
+            "h2": 4.252,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.3977621,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 5.709,
+            "h2": 5.709,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.3978851,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 5.511,
+            "h2": 5.511,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.4056713,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 8.684,
+            "h2": 8.684,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.4055803,
+            "lat": 37.7707147,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 8.513,
+            "h2": 8.513,
+            "delta": 0
+          },
+          {
+            "tile": "2620-6333",
+            "side": "e",
+            "lng": -122.409668,
+            "lat": 37.7691493,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 10.785,
+            "h2": 10.784,
+            "delta": 0.001
+          },
+          {
+            "tile": "2620-6333",
+            "side": "e",
+            "lng": -122.409668,
+            "lat": 37.7692531,
+            "cls": "secondary",
+            "bridge": false,
+            "h1": 12.125,
+            "h2": 12.179,
+            "delta": 0.054
+          },
+          {
+            "tile": "2620-6333",
+            "side": "e",
+            "lng": -122.409668,
+            "lat": 37.7692434,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 12.114,
+            "h2": 12.155,
+            "delta": 0.041
+          },
+          {
+            "tile": "2620-6333",
+            "side": "e",
+            "lng": -122.409668,
+            "lat": 37.7694647,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 7.754,
+            "h2": 7.755,
+            "delta": 0.001
+          },
+          {
+            "tile": "2620-6333",
+            "side": "e",
+            "lng": -122.409668,
+            "lat": 37.769139,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 10.784,
+            "h2": 10.783,
+            "delta": 0.001
+          },
+          {
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3922137,
+            "lat": 37.753344,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 16.984,
+            "h2": 16.984,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3913295,
+            "lat": 37.753344,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 17.448,
+            "h2": 17.448,
+            "delta": 0
+          },
+          {
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3916391,
+            "lat": 37.753344,
+            "cls": "motorway",
+            "bridge": true,
+            "h1": 15.98,
+            "h2": 15.98,
+            "delta": 0
+          },
+          {
+            "tile": "9513-6140",
+            "side": "s",
+            "lng": 29.0457146,
+            "lat": 41.0296434,
+            "cls": "busway",
+            "bridge": false,
+            "h1": 84.58,
+            "h2": 84.58,
+            "delta": 0
+          },
+          {
+            "tile": "9513-6140",
+            "side": "s",
+            "lng": 29.0456674,
+            "lat": 41.0296434,
+            "cls": "busway",
+            "bridge": false,
+            "h1": 84.534,
+            "h2": 84.534,
+            "delta": 0
+          },
+          {
+            "tile": "9513-6140",
+            "side": "s",
+            "lng": 29.0458052,
+            "lat": 41.0296434,
+            "cls": "motorway",
+            "bridge": false,
+            "h1": 78.473,
+            "h2": 78.47,
+            "delta": 0.003
+          },
+          {
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0055028,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 36.482,
+            "h2": 36.482,
+            "delta": 0
+          },
+          {
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0057244,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 37.266,
+            "h2": 37.265,
+            "delta": 0.001
+          },
+          {
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0056315,
+            "cls": "trunk",
+            "bridge": true,
+            "h1": 37.124,
+            "h2": 37.114,
+            "delta": 0.01
+          }
+        ],
+        "over20cm": 0,
+        "upgrade": {
+          "n": 4521,
+          "median": 0,
+          "p95": 0.001,
+          "max": 17.541
+        },
+        "worstUpgrade": {
+          "tile": "7774-6278",
+          "side": "s",
+          "lng": -9.1796743,
+          "lat": 38.7026593,
+          "sideOfPair": "a",
+          "cls": "motorway",
+          "layer": "deck",
+          "full": 33.974,
+          "lite": 16.433,
+          "value": 17.541
+        },
+        "upgradeOver20cm": 210,
+        "examples": [
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1680744,
+            "lat": 38.7369461,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "ground",
+            "h1": 64.716,
+            "h2": null,
+            "overlap": true
+          },
+          {
+            "tile": "7799-6132",
+            "side": "s",
+            "lng": -8.6323473,
+            "lat": 41.1621139,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": 91.773,
+            "overlap": true
+          },
+          {
+            "tile": "7802-6132",
+            "side": "s",
+            "lng": -8.5645338,
+            "lat": 41.1621139,
+            "cls": "minor",
+            "bridge": false,
+            "layer": "mixed",
+            "h1": 50.85,
+            "h2": 50.9,
+            "overlap": true
+          },
+          {
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.4034289,
+            "lat": 37.753344,
+            "cls": "minor",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": 21.574,
+            "overlap": true
+          },
+          {
+            "tile": "9513-6141",
+            "side": "s",
+            "lng": 29.0394562,
+            "lat": 41.0130658,
+            "cls": "service",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": null,
+            "overlap": true
+          }
+        ]
+      },
+      "seams": {
+        "drive": {
+          "n": 7800,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0034879,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 7800,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0034879,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 1717,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0000458,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 2515,
+          "missing": 12,
+          "displaced": 33,
+          "unmatchedWidth": {
+            "n": 2503,
+            "median": 0,
+            "p95": 0.471873,
+            "max": 24.9482804
+          },
+          "height": {
+            "n": 2503,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 107,
+          "missing": 0,
+          "displaced": 5,
+          "unmatchedWidth": {
+            "n": 107,
+            "median": 0,
+            "p95": 0.7078095,
+            "max": 2.1239277
+          },
+          "height": {
+            "n": 107,
+            "median": 0.001,
+            "p95": 0.473,
+            "max": 5.319
+          },
+          "over20cm": 7
+        },
+        "any": {
+          "sections": 2571,
+          "missing": 1,
+          "displaced": 38,
+          "unmatchedWidth": {
+            "n": 2570,
+            "median": 0,
+            "p95": 0.471873,
+            "max": 6.0685006
+          },
+          "height": {
+            "n": 2570,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 7.057
+          },
+          "over20cm": 9
+        },
+        "houses": {
+          "unmatched": 133,
+          "ambiguous": 351,
+          "foundation": {
+            "n": 3048,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0003166
+          },
+          "roof": {
+            "n": 3048,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0003166
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.0034879,
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1401403
+          },
+          "bed": {
+            "value": 0.0034879,
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1401403
+          },
+          "water": {
+            "value": 0.0000458,
+            "tile": "7808-6192",
+            "side": "e",
+            "lng": -8.4155273,
+            "lat": 40.1780864
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5698737,
+            "lat": 41.1455697
+          },
+          "groundMismatch": {
+            "value": 24.9482804,
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1741095
+          },
+          "groundMissing": {
+            "value": 11.4627234,
+            "tile": "7799-6132",
+            "side": "s",
+            "lng": -8.6323477,
+            "lat": 41.1621139
+          },
+          "deckHeight": {
+            "value": 5.319,
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1739018,
+            "lat": 38.7198047
+          },
+          "deckMismatch": {
+            "value": 2.1239277,
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.3978233,
+            "lat": 37.7707147
+          },
+          "anyHeight": {
+            "value": 7.057,
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.748585
+          },
+          "anyMismatch": {
+            "value": 6.0685006,
+            "tile": "7799-6132",
+            "side": "s",
+            "lng": -8.6323196,
+            "lat": 41.1621139
+          },
+          "anyMissing": {
+            "value": 4.9584297,
+            "tile": "9512-6143",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 40.9879041
+          },
+          "foundation": {
+            "value": 0.0003166,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.215299
+          },
+          "roof": {
+            "value": 0.0003166,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.215299
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 20800,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 20800,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 4802,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 6457,
+          "missing": 161,
+          "displaced": 71,
+          "unmatchedWidth": {
+            "n": 6296,
+            "median": 0,
+            "p95": 0.235992,
+            "max": 62.2583214
+          },
+          "height": {
+            "n": 6296,
+            "median": 0,
+            "p95": 0,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 268,
+          "missing": 268,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 6453,
+          "missing": 30,
+          "displaced": 226,
+          "unmatchedWidth": {
+            "n": 6423,
+            "median": 0,
+            "p95": 0.4561974,
+            "max": 19.8187504
+          },
+          "height": {
+            "n": 6423,
+            "median": 0,
+            "p95": 0.001,
+            "max": 39.805
+          },
+          "over20cm": 213
+        },
+        "houses": {
+          "unmatched": 14,
+          "ambiguous": 592,
+          "foundation": {
+            "n": 7688,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 7688,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundMismatch": {
+            "value": 62.2583214,
+            "tile": "7800-6132",
+            "side": "w",
+            "lng": -8.6132812,
+            "lat": 41.174265
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "7807-6190",
+            "side": "s",
+            "lng": -8.4508051,
+            "lat": 40.1956591
+          },
+          "groundMissing": {
+            "value": 88.4921988,
+            "tile": "7777-6276",
+            "side": "n",
+            "lng": -9.0973958,
+            "lat": 38.7540833
+          },
+          "deckMissing": {
+            "value": 94.0811797,
+            "tile": "7777-6276",
+            "side": "n",
+            "lng": -9.0974146,
+            "lat": 38.7540833
+          },
+          "anyMismatch": {
+            "value": 19.8187504,
+            "tile": "9513-6140",
+            "side": "n",
+            "lng": 29.0336251,
+            "lat": 41.0462168
+          },
+          "anyHeight": {
+            "value": 39.805,
+            "tile": "7810-6192",
+            "side": "s",
+            "lng": -8.3780743,
+            "lat": 40.1620834
+          },
+          "anyMissing": {
+            "value": 19.5639299,
+            "tile": "7801-6134",
+            "side": "n",
+            "lng": -8.5862111,
+            "lat": 41.1455697
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 1300,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1300,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 221,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 496,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 496,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 496,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 2,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 2,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 2,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 497,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 497,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 497,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 63,
+          "foundation": {
+            "n": 929,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 929,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "7808-6190",
+          "changed": []
+        },
+        {
+          "tile": "7775-6277",
+          "changed": []
+        },
+        {
+          "tile": "7800-6133",
+          "changed": []
+        },
+        {
+          "tile": "2620-6332",
+          "changed": []
+        },
+        {
+          "tile": "9511-6141",
+          "changed": []
+        }
+      ]
+    }
+  }
+}

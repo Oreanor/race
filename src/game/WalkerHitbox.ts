@@ -3,6 +3,22 @@ import { LIZARD_ID, SPIDER_ID } from './Spider.ts';
 import { FIGHTER_FIN_TIP_RISE, FIGHTER_FIN_TIP_SETBACK, FIGHTER_ID, FIGHTER_ROLL_AXIS, FIGHTER_WIDTH_SCALE, FIGHTER_WING_SETBACK } from './Fighter.ts';
 
 type Vector = { e: number; n: number; u: number };
+// The walker stands over eight metres tall. Both its arrival and combat bubbles fit this sphere.
+export const MECH_SHIELD_HEIGHT = 4.1;
+export const MECH_SHIELD_RADIUS = 5.4;
+
+/** Entry into the dome along a unit ray, also used for a rocket's swept segment. */
+export function shieldHitRay(origin: Vector, direction: Vector, _heading: number, min: number, max: number, padding: number) {
+  const u = origin.u - MECH_SHIELD_HEIGHT;
+  const along = -(origin.e * direction.e + origin.n * direction.n + u * direction.u);
+  const radius = MECH_SHIELD_RADIUS + padding;
+  const disc = along * along - (origin.e * origin.e + origin.n * origin.n + u * u - radius * radius);
+  if (disc < 0) return null;
+  const half = Math.sqrt(disc);
+  const enter = Math.max(min, along - half);
+  return enter <= max && along + half >= min ? enter : null;
+}
+
 // Center along and up, followed by width, height and length radii in the vehicle frame.
 type Volume = readonly [number, number, number, number, number, number?];
 const scaled = (size: number, parts: readonly Volume[]): Volume[] =>

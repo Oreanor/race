@@ -307,6 +307,17 @@ export class Rockets {
 
   get count() { return this.flying.length; }
 
+  /** Warn a walker shortly before impact, including rockets aimed at the ground beside it. */
+  incoming(position: Position, altitude: number) {
+    return this.flying.some(r => {
+      if (r.fireball) return false;
+      const d = eastNorth(position, r.position);
+      if (Math.hypot(d.east, d.north, r.altitude - altitude) > 45) return false;
+      const aim = eastNorth(position, r.target.position);
+      return Math.hypot(aim.east, aim.north, r.target.altitude - altitude) <= r.warhead.blast + 5;
+    });
+  }
+
   private poolOf(paint: MechRocketPaint) {
     let pool = this.pools.get(paint);
     if (!pool) this.pools.set(paint, pool = []);

@@ -81,6 +81,8 @@ export type BattleUnit = Place & {
   id: string; carId: string; team: BattleTeam; heading: number; speed: number;
   pitch: number; roll: number; nextShot: number; nextRocket: number;
   home: { side: number; forward: number; up: number }; aim: Place | null;
+  /** Stay on one side of an obstacle until the next clear path. */
+  sidestep?: number; flankUntil?: number; hidden?: boolean;
 };
 export type BattleWeapon = 'gun' | 'laser' | 'rocket' | 'flame' | 'eyes' | 'fireball';
 export type BattleShot = { from: BattleUnit; to: BattleUnit | null; target: Place; kind: BattleWeapon; hit: boolean };
@@ -206,7 +208,7 @@ export class Battle {
     const blue = current.filter(unit => unit.team === 'blue');
     const red = current.filter(unit => unit.team === 'red');
     this.closeGroups(dt, player, blue.length > 0, red.length > 0);
-    const holdShape = this.blueAnchor
+    const holdShape = this.blueAnchor && blue.length
       ? metersBetween(this.redAnchor, this.blueAnchor) > this.hold + 5
       : metersBetween(this.redAnchor, player.position) > LONE_HOLD_M + 5;
     const shots: BattleShot[] = [];
@@ -219,13 +221,13 @@ export class Battle {
         if (range < closest) { closest = range; enemy = other; }
       }
       if (!enemy && unit.team === 'blue') continue;
-      const target: Place = enemy ? { position: enemy.position, altitude: enemy.altitude + centerUp(enemy) } : player;
+      let target: Place = enemy ? { position: enemy.position, altitude: enemy.altitude + centerUp(enemy) } : player;
       unit.aim = target;
-      const distance = metersBetween(unit.position, target.position);
+      let distance = metersBetween(unit.position, target.position);
       const desired = bearing(unit.position, target.position);
       const anchor = unit.team === 'red' ? this.redAnchor : this.blueAnchor ?? this.redAnchor;
       const slot = along(anchor, this.axis, unit.home.forward, unit.home.side);
-      const marching = holdShape || (!enemy && unit.team === 'blue');
+      const marching = holdShape && distance > GROUND_RANGE_M;
       if (air(unit)) {
         const goal = marching ? slot : target.position;
         const wanted = distance < 110 ? desired + Math.PI : bearing(unit.position, goal);
@@ -243,17 +245,28 @@ export class Battle {
         const goal = marching ? slot : target.position;
         const retreat = distance < 45;
         const holdRange = unit.team === 'red' && !enemy ? 60 : ENGAGE_M;
-        const wanted = retreat ? desired + Math.PI : bearing(unit.position, goal);
         const range = metersBetween(unit.position, goal);
+        const side = unit.sidestep ??= unit.home.side < 0 ? -1 : 1;
+        const circle = !retreat && distance <= holdRange + 12;
+        const wanted = retreat ? desired + Math.PI : circle
+          ? desired + side * (Math.PI / 2 + Math.max(-0.65, Math.min(0.65, (holdRange - distance) / 35)))
+          : bearing(unit.position, goal);
         unit.speed = 0;
-        if (retreat || (distance > holdRange && range > (marching ? 4 : holdRange))) {
-          for (const bend of [0, 0.78, -0.78, 1.57, -1.57]) {
+        if (!marching || range > 4) {
+          // A short probe along the wall prevents alternating left/right on successive frames.
+          const bypass = this.time < (unit.flankUntil ?? 0);
+          for (const bend of bypass ? [side * 1.6, side * 0.8, 0, -side * 1.6, Math.PI]
+            : [0, side * 0.78, -side * 0.78, side * 1.6, -side * 1.6, Math.PI]) {
             const h = wanted + bend;
-            const speed = unit.carId === MECH_ID ? 7 : 10;
-            const next = along(unit.position, h, retreat ? speed * dt : Math.min(range, speed * dt));
+            const speed = circle && !unit.hidden ? 4 : unit.carId === MECH_ID ? 7 : 10;
+            const next = along(unit.position, h, speed * dt);
             const floor = world.ground(next);
             if (floor == null || Math.abs(floor - unit.altitude) > 2.6) continue;
             if (!world.clear({ position: unit.position, altitude: unit.altitude + 1.2 }, { position: along(next, h, 1.4), altitude: floor + 1.2 })) continue;
+            if (!bypass && Math.abs(bend) > 1.5) {
+              unit.sidestep = Math.sign(bend);
+              unit.flankUntil = this.time + 1.15;
+            }
             unit.heading += wrapped(h - unit.heading) * Math.min(1, dt * 5);
             unit.position = next;
             unit.altitude = floor;
@@ -265,12 +278,24 @@ export class Battle {
       if (this.time < unit.nextShot || distance > (air(unit) ? 360 : GROUND_RANGE_M) || air(unit) && Math.cos(desired - unit.heading) < 0.58) continue;
       unit.nextShot = this.time + 0.29 + this.random() * 0.31;
       const firePoint = { position: unit.position, altitude: unit.altitude + centerUp(unit) };
-      if (!world.clear(firePoint, target)) continue;
-      const rocket = unit.carId !== SPIDER_ID && unit.carId !== DINO_ID && this.time >= unit.nextRocket;
+      unit.hidden = !world.clear(firePoint, target);
+      if (unit.hidden) {
+        // A nearer opponent behind a house should not monopolise the whole fight.
+        const alternate = opponents.find(other => other !== enemy &&
+          metersBetween(unit.position, other.position) < (air(unit) ? 360 : GROUND_RANGE_M) &&
+          (!air(unit) || Math.cos(bearing(unit.position, other.position) - unit.heading) >= 0.58) &&
+          world.clear(firePoint, { position: other.position, altitude: other.altitude + centerUp(other) }));
+        if (!alternate) continue;
+        enemy = alternate;
+        target = unit.aim = { position: enemy.position, altitude: enemy.altitude + centerUp(enemy) };
+        distance = metersBetween(unit.position, target.position);
+      }
+      const rocket = unit.carId !== SPIDER_ID && unit.carId !== LIZARD_ID && this.time >= unit.nextRocket;
       if (rocket) unit.nextRocket = this.time + 6.5 + this.random() * 4;
       const chance = enemy ? 0.5 : Math.max(0.16, 0.48 - distance / 700);
       const kind = rocket ? 'rocket' : unit.carId === DINO_ID ? (distance > 135 || this.random() < 0.55 ? 'eyes' : 'flame')
-        : unit.carId === LIZARD_ID ? 'fireball' : unit.carId === TANK_ID ? 'laser' : 'gun';
+        : unit.carId === LIZARD_ID ? 'fireball'
+        : unit.carId === TANK_ID || unit.carId === MECH_ID || unit.carId === SPIDER_ID ? 'laser' : 'gun';
       shots.push({ from: unit, to: enemy, target, kind, hit: this.random() < chance });
     }
     return shots;

@@ -1,0 +1,3608 @@
+{
+  "version": "20261122_124456_pt",
+  "groups": {
+    "Coimbra": {
+      "tiles": 16,
+      "pairs": 24,
+      "slowest": [
+        {
+          "tile": "7808-6189",
+          "ms": 8661.7855,
+          "cpu": 15720,
+          "bytes": 38738275,
+          "rss": 606232576
+        },
+        {
+          "tile": "7808-6190",
+          "ms": 5601.7735,
+          "cpu": 9953,
+          "bytes": 56444937,
+          "rss": 631042048
+        },
+        {
+          "tile": "7809-6189",
+          "ms": 4671.0385,
+          "cpu": 7719,
+          "bytes": 38175592,
+          "rss": 516009984
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 16,
+          "bytes": 1944256
+        },
+        "withNeighbours": {
+          "files": 36,
+          "bytes": 2354327
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 16,
+          "median": 2011.4446,
+          "p95": 8661.7855,
+          "max": 8661.7855
+        },
+        "cpu": {
+          "n": 16,
+          "median": 3969,
+          "p95": 15720,
+          "max": 15720
+        },
+        "bytes": {
+          "n": 16,
+          "median": 18562559,
+          "p95": 61688416,
+          "max": 61688416
+        },
+        "rss": {
+          "n": 16,
+          "median": 542715904,
+          "p95": 794116096,
+          "max": 794116096
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 16,
+          "median": 934.9647,
+          "p95": 4106.0966,
+          "max": 4106.0966
+        },
+        "cpu": {
+          "n": 16,
+          "median": 1781,
+          "p95": 6875,
+          "max": 6875
+        },
+        "bytes": {
+          "n": 16,
+          "median": 14252855,
+          "p95": 57303039,
+          "max": 57303039
+        },
+        "rss": {
+          "n": 16,
+          "median": 551510016,
+          "p95": 807505920,
+          "max": 807505920
+        }
+      },
+      "axes": {
+        "matched": 435,
+        "bridgeCount": 11,
+        "unpaired": 2,
+        "missing": 0,
+        "neither": 0,
+        "otherLayer": 2,
+        "differentLayers": 0,
+        "noOverlap": 0,
+        "liteMissing": 0,
+        "height": {
+          "n": 435,
+          "median": 0,
+          "p95": 0.001,
+          "max": 0.061
+        },
+        "over20cm": 0,
+        "upgrade": {
+          "n": 870,
+          "median": 0,
+          "p95": 0,
+          "max": 9.773
+        },
+        "worstUpgrade": {
+          "tile": "7810-6191",
+          "side": "s",
+          "lng": -8.3791005,
+          "lat": 40.1788733,
+          "sideOfPair": "a",
+          "cls": "motorway",
+          "layer": "deck",
+          "full": 170.523,
+          "lite": 160.75,
+          "value": 9.773
+        },
+        "upgradeOver20cm": 26,
+        "examples": []
+      },
+      "seams": {
+        "drive": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0026932,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0013542,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 83,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0000458,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 465,
+          "missing": 1,
+          "displaced": 6,
+          "unmatchedWidth": {
+            "n": 464,
+            "median": 0,
+            "p95": 0.4560845,
+            "max": 2.7365068
+          },
+          "height": {
+            "n": 464,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.001
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 13,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 13,
+            "median": 0,
+            "p95": 0.2281551,
+            "max": 0.2281551
+          },
+          "height": {
+            "n": 13,
+            "median": 0.051,
+            "p95": 0.397,
+            "max": 0.397
+          },
+          "over20cm": 3
+        },
+        "any": {
+          "sections": 466,
+          "missing": 0,
+          "displaced": 5,
+          "unmatchedWidth": {
+            "n": 466,
+            "median": 0,
+            "p95": 0.4560845,
+            "max": 2.7365068
+          },
+          "height": {
+            "n": 466,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.397
+          },
+          "over20cm": 3
+        },
+        "houses": {
+          "unmatched": 14,
+          "ambiguous": 24,
+          "foundation": {
+            "n": 352,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0003166
+          },
+          "roof": {
+            "n": 352,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0003166
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.0026932,
+            "tile": "7807-6190",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2116542
+          },
+          "bed": {
+            "value": 0.0013542,
+            "tile": "7809-6191",
+            "side": "s",
+            "lng": -8.406601,
+            "lat": 40.1788733
+          },
+          "water": {
+            "value": 0.0000458,
+            "tile": "7808-6192",
+            "side": "e",
+            "lng": -8.4155273,
+            "lat": 40.1780864
+          },
+          "groundHeight": {
+            "value": 0.001,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2231043
+          },
+          "groundMismatch": {
+            "value": 2.7365068,
+            "tile": "7809-6190",
+            "side": "s",
+            "lng": -8.3939181,
+            "lat": 40.1956591
+          },
+          "groundMissing": {
+            "value": 3.650482,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.170567
+          },
+          "deckHeight": {
+            "value": 0.397,
+            "tile": "7807-6191",
+            "side": "s",
+            "lng": -8.4481631,
+            "lat": 40.1788733
+          },
+          "deckMismatch": {
+            "value": 0.2281551,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1735746
+          },
+          "anyHeight": {
+            "value": 0.397,
+            "tile": "7807-6191",
+            "side": "s",
+            "lng": -8.4481631,
+            "lat": 40.1788733
+          },
+          "anyMismatch": {
+            "value": 2.7365068,
+            "tile": "7809-6190",
+            "side": "s",
+            "lng": -8.3939181,
+            "lat": 40.1956591
+          },
+          "foundation": {
+            "value": 0.0003166,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.215299
+          },
+          "roof": {
+            "value": 0.0003166,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.215299
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 182,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 1121,
+          "missing": 16,
+          "displaced": 12,
+          "unmatchedWidth": {
+            "n": 1105,
+            "median": 0,
+            "p95": 0.2280987,
+            "max": 15.5030327
+          },
+          "height": {
+            "n": 1105,
+            "median": 0,
+            "p95": 0,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 29,
+          "missing": 29,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 1115,
+          "missing": 1,
+          "displaced": 25,
+          "unmatchedWidth": {
+            "n": 1114,
+            "median": 0,
+            "p95": 0.2280987,
+            "max": 5.9320332
+          },
+          "height": {
+            "n": 1114,
+            "median": 0,
+            "p95": 0,
+            "max": 39.9
+          },
+          "over20cm": 28
+        },
+        "houses": {
+          "unmatched": 2,
+          "ambiguous": 39,
+          "foundation": {
+            "n": 806,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 806,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundMismatch": {
+            "value": 15.5030327,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.2182801
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "7807-6190",
+            "side": "s",
+            "lng": -8.4508051,
+            "lat": 40.1956591
+          },
+          "groundMissing": {
+            "value": 26.9223044,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.171229
+          },
+          "deckMissing": {
+            "value": 32.8543376,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1712188
+          },
+          "anyMismatch": {
+            "value": 5.9320332,
+            "tile": "7809-6192",
+            "side": "e",
+            "lng": -8.3935547,
+            "lat": 40.1712188
+          },
+          "anyHeight": {
+            "value": 39.9,
+            "tile": "7810-6192",
+            "side": "s",
+            "lng": -8.3780743,
+            "lat": 40.1620834
+          },
+          "anyMissing": {
+            "value": 1.5959004,
+            "tile": "7808-6189",
+            "side": "e",
+            "lng": -8.4155273,
+            "lat": 40.213386
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 19,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 100,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 100,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 100,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 0,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 100,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 100,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 100,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 6,
+          "foundation": {
+            "n": 158,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 158,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "7808-6190",
+          "changed": []
+        }
+      ]
+    },
+    "Lisbon": {
+      "tiles": 16,
+      "pairs": 24,
+      "slowest": [
+        {
+          "tile": "7775-6277",
+          "ms": 5190.0422,
+          "cpu": 8327,
+          "bytes": 59728326,
+          "rss": 528621568
+        },
+        {
+          "tile": "7776-6277",
+          "ms": 4178.2823,
+          "cpu": 6485,
+          "bytes": 67858694,
+          "rss": 811843584
+        },
+        {
+          "tile": "7775-6276",
+          "ms": 3815.1262,
+          "cpu": 6344,
+          "bytes": 52357599,
+          "rss": 711495680
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 16,
+          "bytes": 4618614
+        },
+        "withNeighbours": {
+          "files": 36,
+          "bytes": 7242509
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 16,
+          "median": 2212.8522,
+          "p95": 5190.0422,
+          "max": 5190.0422
+        },
+        "cpu": {
+          "n": 16,
+          "median": 3813,
+          "p95": 8327,
+          "max": 8327
+        },
+        "bytes": {
+          "n": 16,
+          "median": 42075302,
+          "p95": 79920417,
+          "max": 79920417
+        },
+        "rss": {
+          "n": 16,
+          "median": 712794112,
+          "p95": 848187392,
+          "max": 848187392
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 16,
+          "median": 1070.3183,
+          "p95": 2105.2952,
+          "max": 2105.2952
+        },
+        "cpu": {
+          "n": 16,
+          "median": 1749,
+          "p95": 3578,
+          "max": 3578
+        },
+        "bytes": {
+          "n": 16,
+          "median": 33493560,
+          "p95": 75594294,
+          "max": 75594294
+        },
+        "rss": {
+          "n": 16,
+          "median": 706039808,
+          "p95": 884973568,
+          "max": 884973568
+        }
+      },
+      "axes": {
+        "matched": 425,
+        "bridgeCount": 19,
+        "unpaired": 10,
+        "missing": 1,
+        "neither": 0,
+        "otherLayer": 14,
+        "differentLayers": 0,
+        "noOverlap": 0,
+        "liteMissing": 0,
+        "height": {
+          "n": 424,
+          "median": 0,
+          "p95": 0.044,
+          "max": 0.267
+        },
+        "over20cm": 2,
+        "upgrade": {
+          "n": 849,
+          "median": 0,
+          "p95": 2.261,
+          "max": 17.589
+        },
+        "worstUpgrade": {
+          "tile": "7774-6278",
+          "side": "s",
+          "lng": -9.1796743,
+          "lat": 38.7026593,
+          "sideOfPair": "a",
+          "cls": "motorway",
+          "layer": "deck",
+          "full": 34.022,
+          "lite": 16.433,
+          "value": 17.589
+        },
+        "upgradeOver20cm": 62,
+        "examples": [
+          {
+            "tile": "7774-6276",
+            "side": "e",
+            "lng": -9.1625977,
+            "lat": 38.7445654,
+            "cls": "trunk",
+            "bridge": true,
+            "layer": "deck",
+            "h1": 97.927,
+            "h2": 97.66,
+            "overlap": true
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1680744,
+            "lat": 38.7369461,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "ground",
+            "h1": 64.716,
+            "h2": null,
+            "overlap": true
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1712678,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": true,
+            "layer": "deck",
+            "h1": 74.516,
+            "h2": 74.255,
+            "overlap": true
+          }
+        ]
+      },
+      "seams": {
+        "drive": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0032244,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 528,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 498,
+          "missing": 4,
+          "displaced": 7,
+          "unmatchedWidth": {
+            "n": 494,
+            "median": 0,
+            "p95": 0.4658602,
+            "max": 6.2906214
+          },
+          "height": {
+            "n": 494,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.075
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 28,
+          "missing": 0,
+          "displaced": 1,
+          "unmatchedWidth": {
+            "n": 28,
+            "median": 0,
+            "p95": 0.4658602,
+            "max": 1.8629937
+          },
+          "height": {
+            "n": 28,
+            "median": 0.052,
+            "p95": 0.767,
+            "max": 5.176
+          },
+          "over20cm": 5
+        },
+        "any": {
+          "sections": 513,
+          "missing": 0,
+          "displaced": 8,
+          "unmatchedWidth": {
+            "n": 513,
+            "median": 0,
+            "p95": 0.4658602,
+            "max": 5.1232326
+          },
+          "height": {
+            "n": 513,
+            "median": 0.001,
+            "p95": 0.05,
+            "max": 7.093
+          },
+          "over20cm": 6
+        },
+        "houses": {
+          "unmatched": 20,
+          "ambiguous": 61,
+          "foundation": {
+            "n": 571,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 571,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.0032244,
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1636276,
+            "lat": 38.7026593
+          },
+          "groundHeight": {
+            "value": 0.075,
+            "tile": "7775-6276",
+            "side": "e",
+            "lng": -9.140625,
+            "lat": 38.7378844
+          },
+          "groundMismatch": {
+            "value": 6.2906214,
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1740105,
+            "lat": 38.7026593
+          },
+          "groundMissing": {
+            "value": 8.3834715,
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1706416,
+            "lat": 38.7369461
+          },
+          "deckHeight": {
+            "value": 5.176,
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1739018,
+            "lat": 38.7198047
+          },
+          "deckMismatch": {
+            "value": 1.8629937,
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1681123,
+            "lat": 38.7369461
+          },
+          "anyHeight": {
+            "value": 7.093,
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.748585
+          },
+          "anyMismatch": {
+            "value": 5.1232326,
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1680935,
+            "lat": 38.7369461
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 1565,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 1294,
+          "missing": 52,
+          "displaced": 17,
+          "unmatchedWidth": {
+            "n": 1242,
+            "median": 0,
+            "p95": 0.232986,
+            "max": 30.9945666
+          },
+          "height": {
+            "n": 1242,
+            "median": 0,
+            "p95": 0,
+            "max": 0.075
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 68,
+          "missing": 68,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 1285,
+          "missing": 10,
+          "displaced": 51,
+          "unmatchedWidth": {
+            "n": 1275,
+            "median": 0,
+            "p95": 0.465972,
+            "max": 14.4382009
+          },
+          "height": {
+            "n": 1275,
+            "median": 0,
+            "p95": 0.001,
+            "max": 17.805
+          },
+          "over20cm": 55
+        },
+        "houses": {
+          "unmatched": 1,
+          "ambiguous": 95,
+          "foundation": {
+            "n": 1331,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 1331,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundMismatch": {
+            "value": 30.9945666,
+            "tile": "7774-6279",
+            "side": "n",
+            "lng": -9.1749305,
+            "lat": 38.7026593
+          },
+          "groundMissing": {
+            "value": 88.4921988,
+            "tile": "7777-6276",
+            "side": "n",
+            "lng": -9.0973958,
+            "lat": 38.7540833
+          },
+          "groundHeight": {
+            "value": 0.075,
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1683711,
+            "lat": 38.7369461
+          },
+          "deckMissing": {
+            "value": 94.0811797,
+            "tile": "7777-6276",
+            "side": "n",
+            "lng": -9.0974146,
+            "lat": 38.7540833
+          },
+          "anyMismatch": {
+            "value": 14.4382009,
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1711593,
+            "lat": 38.7369461
+          },
+          "anyHeight": {
+            "value": 17.805,
+            "tile": "7774-6278",
+            "side": "s",
+            "lng": -9.1796283,
+            "lat": 38.7026593
+          },
+          "anyMissing": {
+            "value": 12.112365,
+            "tile": "7774-6277",
+            "side": "n",
+            "lng": -9.1696733,
+            "lat": 38.7369461
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 6,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 129,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 129,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 129,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 1,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 1,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 1,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 130,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 130,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 130,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 12,
+          "foundation": {
+            "n": 226,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 226,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "7775-6277",
+          "changed": []
+        }
+      ]
+    },
+    "Porto": {
+      "tiles": 16,
+      "pairs": 24,
+      "slowest": [
+        {
+          "tile": "7800-6134",
+          "ms": 5667.1277,
+          "cpu": 8078,
+          "bytes": 62866003,
+          "rss": 549818368
+        },
+        {
+          "tile": "7800-6135",
+          "ms": 5422.5651,
+          "cpu": 6516,
+          "bytes": 51716910,
+          "rss": 684421120
+        },
+        {
+          "tile": "7799-6134",
+          "ms": 4442.875,
+          "cpu": 5921,
+          "bytes": 42663771,
+          "rss": 724283392
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 16,
+          "bytes": 4234407
+        },
+        "withNeighbours": {
+          "files": 36,
+          "bytes": 6946652
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 16,
+          "median": 2613.9693,
+          "p95": 5667.1277,
+          "max": 5667.1277
+        },
+        "cpu": {
+          "n": 16,
+          "median": 4172,
+          "p95": 8078,
+          "max": 8078
+        },
+        "bytes": {
+          "n": 16,
+          "median": 38953296,
+          "p95": 72372092,
+          "max": 72372092
+        },
+        "rss": {
+          "n": 16,
+          "median": 665051136,
+          "p95": 800116736,
+          "max": 800116736
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 16,
+          "median": 1454.5045,
+          "p95": 2900.627,
+          "max": 2900.627
+        },
+        "cpu": {
+          "n": 16,
+          "median": 2219,
+          "p95": 4047,
+          "max": 4047
+        },
+        "bytes": {
+          "n": 16,
+          "median": 34854919,
+          "p95": 68683608,
+          "max": 68683608
+        },
+        "rss": {
+          "n": 16,
+          "median": 644268032,
+          "p95": 786292736,
+          "max": 786292736
+        }
+      },
+      "axes": {
+        "matched": 514,
+        "bridgeCount": 10,
+        "unpaired": 9,
+        "missing": 2,
+        "neither": 0,
+        "otherLayer": 20,
+        "differentLayers": 2,
+        "noOverlap": 0,
+        "liteMissing": 0,
+        "height": {
+          "n": 510,
+          "median": 0,
+          "p95": 0.005,
+          "max": 0.298
+        },
+        "over20cm": 3,
+        "upgrade": {
+          "n": 1026,
+          "median": 0,
+          "p95": 0.987,
+          "max": 11.433
+        },
+        "worstUpgrade": {
+          "tile": "7799-6132",
+          "side": "e",
+          "lng": -8.6132813,
+          "lat": 41.1744454,
+          "sideOfPair": "b",
+          "cls": "motorway",
+          "layer": "deck",
+          "full": 124.14,
+          "lite": 112.707,
+          "value": 11.433
+        },
+        "upgradeOver20cm": 56,
+        "examples": [
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1739434,
+            "cls": "service",
+            "bridge": false,
+            "layer": "deck",
+            "h1": 113.852,
+            "h2": 114.15,
+            "overlap": true
+          },
+          {
+            "tile": "7799-6132",
+            "side": "s",
+            "lng": -8.6323473,
+            "lat": 41.1621139,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": 91.773,
+            "overlap": true
+          },
+          {
+            "tile": "7802-6132",
+            "side": "s",
+            "lng": -8.5645338,
+            "lat": 41.1621139,
+            "cls": "minor",
+            "bridge": false,
+            "layer": "mixed",
+            "h1": 50.85,
+            "h2": 50.9,
+            "overlap": true
+          },
+          {
+            "tile": "7799-6133",
+            "side": "s",
+            "lng": -8.6203095,
+            "lat": 41.1455697,
+            "cls": "minor",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": 68.559,
+            "overlap": true
+          },
+          {
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5809794,
+            "lat": 41.1455697,
+            "cls": "motorway",
+            "bridge": false,
+            "layer": "mixed",
+            "h1": 24.878,
+            "h2": 24.895,
+            "overlap": true
+          },
+          {
+            "tile": "7799-6134",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1328579,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "deck",
+            "h1": 68.931,
+            "h2": 68.668,
+            "overlap": true
+          },
+          {
+            "tile": "7799-6134",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1328355,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "deck",
+            "h1": 68.931,
+            "h2": 68.703,
+            "overlap": true
+          }
+        ]
+      },
+      "seams": {
+        "drive": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0034879,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0034879,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 104,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 535,
+          "missing": 6,
+          "displaced": 10,
+          "unmatchedWidth": {
+            "n": 529,
+            "median": 0,
+            "p95": 0.4497455,
+            "max": 24.9482804
+          },
+          "height": {
+            "n": 529,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 40,
+          "missing": 0,
+          "displaced": 1,
+          "unmatchedWidth": {
+            "n": 40,
+            "median": 0,
+            "p95": 0.4495186,
+            "max": 2.0238548
+          },
+          "height": {
+            "n": 40,
+            "median": 0.053,
+            "p95": 0.334,
+            "max": 1.065
+          },
+          "over20cm": 5
+        },
+        "any": {
+          "sections": 561,
+          "missing": 0,
+          "displaced": 14,
+          "unmatchedWidth": {
+            "n": 561,
+            "median": 0,
+            "p95": 0.4497455,
+            "max": 6.7444807
+          },
+          "height": {
+            "n": 561,
+            "median": 0.001,
+            "p95": 0.051,
+            "max": 1.065
+          },
+          "over20cm": 5
+        },
+        "houses": {
+          "unmatched": 33,
+          "ambiguous": 102,
+          "foundation": {
+            "n": 767,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0000381
+          },
+          "roof": {
+            "n": 767,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0000381
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.0034879,
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1401403
+          },
+          "bed": {
+            "value": 0.0034879,
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1401403
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5698737,
+            "lat": 41.1455697
+          },
+          "groundMismatch": {
+            "value": 24.9482804,
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1741095
+          },
+          "groundMissing": {
+            "value": 13.2641453,
+            "tile": "7799-6133",
+            "side": "s",
+            "lng": -8.62031,
+            "lat": 41.1455697
+          },
+          "deckHeight": {
+            "value": 1.065,
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5862647,
+            "lat": 41.1455697
+          },
+          "deckMismatch": {
+            "value": 2.0238548,
+            "tile": "7799-6134",
+            "side": "s",
+            "lng": -8.6225416,
+            "lat": 41.1290213
+          },
+          "anyHeight": {
+            "value": 1.065,
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5862647,
+            "lat": 41.1455697
+          },
+          "anyMismatch": {
+            "value": 6.7444807,
+            "tile": "7799-6133",
+            "side": "s",
+            "lng": -8.6202925,
+            "lat": 41.1455697
+          },
+          "foundation": {
+            "value": 0.0000381,
+            "tile": "7801-6134",
+            "side": "e",
+            "lng": -8.5693359,
+            "lat": 41.1346697
+          },
+          "roof": {
+            "value": 0.0000381,
+            "tile": "7801-6134",
+            "side": "e",
+            "lng": -8.5693359,
+            "lat": 41.1346697
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 244,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 1425,
+          "missing": 46,
+          "displaced": 14,
+          "unmatchedWidth": {
+            "n": 1379,
+            "median": 0,
+            "p95": 0.2249295,
+            "max": 62.2583214
+          },
+          "height": {
+            "n": 1379,
+            "median": 0,
+            "p95": 0,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 96,
+          "missing": 96,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 1444,
+          "missing": 17,
+          "displaced": 78,
+          "unmatchedWidth": {
+            "n": 1427,
+            "median": 0,
+            "p95": 1.3485557,
+            "max": 11.9212629
+          },
+          "height": {
+            "n": 1427,
+            "median": 0,
+            "p95": 0.151,
+            "max": 11.498
+          },
+          "over20cm": 69
+        },
+        "houses": {
+          "unmatched": 1,
+          "ambiguous": 182,
+          "foundation": {
+            "n": 1939,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 1939,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundMismatch": {
+            "value": 62.2583214,
+            "tile": "7800-6132",
+            "side": "w",
+            "lng": -8.6132812,
+            "lat": 41.174265
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "7801-6134",
+            "side": "n",
+            "lng": -8.5698737,
+            "lat": 41.1455697
+          },
+          "groundMissing": {
+            "value": 17.3195706,
+            "tile": "7799-6135",
+            "side": "w",
+            "lng": -8.6352539,
+            "lat": 41.1203465
+          },
+          "deckMissing": {
+            "value": 83.385694,
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1742801
+          },
+          "anyMismatch": {
+            "value": 11.9212629,
+            "tile": "7799-6135",
+            "side": "w",
+            "lng": -8.6352539,
+            "lat": 41.120094
+          },
+          "anyHeight": {
+            "value": 11.498,
+            "tile": "7800-6132",
+            "side": "w",
+            "lng": -8.6132812,
+            "lat": 41.1743972
+          },
+          "anyMissing": {
+            "value": 19.5639299,
+            "tile": "7801-6134",
+            "side": "n",
+            "lng": -8.5862111,
+            "lat": 41.1455697
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 9,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 93,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 93,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 93,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 0,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 93,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 93,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 93,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 29,
+          "foundation": {
+            "n": 268,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 268,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "7800-6133",
+          "changed": []
+        }
+      ]
+    },
+    "San Francisco": {
+      "tiles": 16,
+      "pairs": 24,
+      "slowest": [
+        {
+          "tile": "2620-6333",
+          "ms": 17640.3354,
+          "cpu": 15985,
+          "bytes": 101067395,
+          "rss": 999563264
+        },
+        {
+          "tile": "2621-6333",
+          "ms": 14923.4631,
+          "cpu": 15532,
+          "bytes": 66982020,
+          "rss": 880967680
+        },
+        {
+          "tile": "2619-6333",
+          "ms": 13452.118,
+          "cpu": 13969,
+          "bytes": 122261353,
+          "rss": 1024016384
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 16,
+          "bytes": 5982098
+        },
+        "withNeighbours": {
+          "files": 36,
+          "bytes": 9093595
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 16,
+          "median": 8471.5504,
+          "p95": 17640.3354,
+          "max": 17640.3354
+        },
+        "cpu": {
+          "n": 16,
+          "median": 11078,
+          "p95": 17000,
+          "max": 17000
+        },
+        "bytes": {
+          "n": 16,
+          "median": 66982020,
+          "p95": 138771118,
+          "max": 138771118
+        },
+        "rss": {
+          "n": 16,
+          "median": 841826304,
+          "p95": 1066196992,
+          "max": 1066196992
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 16,
+          "median": 4275.736,
+          "p95": 7378.6079,
+          "max": 7378.6079
+        },
+        "cpu": {
+          "n": 16,
+          "median": 5594,
+          "p95": 9593,
+          "max": 9593
+        },
+        "bytes": {
+          "n": 16,
+          "median": 59430966,
+          "p95": 135108864,
+          "max": 135108864
+        },
+        "rss": {
+          "n": 16,
+          "median": 821596160,
+          "p95": 951287808,
+          "max": 951287808
+        }
+      },
+      "axes": {
+        "matched": 534,
+        "bridgeCount": 19,
+        "unpaired": 16,
+        "missing": 1,
+        "neither": 0,
+        "otherLayer": 7,
+        "differentLayers": 0,
+        "noOverlap": 0,
+        "liteMissing": 0,
+        "height": {
+          "n": 533,
+          "median": 0,
+          "p95": 0.001,
+          "max": 0.113
+        },
+        "over20cm": 0,
+        "upgrade": {
+          "n": 1067,
+          "median": 0,
+          "p95": 0.075,
+          "max": 11.144
+        },
+        "worstUpgrade": {
+          "tile": "2621-6331",
+          "side": "e",
+          "lng": -122.3876953,
+          "lat": 37.788978,
+          "sideOfPair": "a",
+          "cls": "motorway",
+          "layer": "deck",
+          "full": 13.776,
+          "lite": 2.632,
+          "value": 11.144
+        },
+        "upgradeOver20cm": 50,
+        "examples": [
+          {
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.4034289,
+            "lat": 37.753344,
+            "cls": "minor",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": 21.574,
+            "overlap": true
+          }
+        ]
+      },
+      "seams": {
+        "drive": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.000237,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 249,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 650,
+          "missing": 2,
+          "displaced": 8,
+          "unmatchedWidth": {
+            "n": 648,
+            "median": 0,
+            "p95": 0.4720948,
+            "max": 3.540711
+          },
+          "height": {
+            "n": 648,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.05
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 22,
+          "missing": 0,
+          "displaced": 2,
+          "unmatchedWidth": {
+            "n": 22,
+            "median": 0,
+            "p95": 1.180237,
+            "max": 2.1239277
+          },
+          "height": {
+            "n": 22,
+            "median": 0.051,
+            "p95": 1.264,
+            "max": 4.49
+          },
+          "over20cm": 4
+        },
+        "any": {
+          "sections": 661,
+          "missing": 0,
+          "displaced": 10,
+          "unmatchedWidth": {
+            "n": 661,
+            "median": 0,
+            "p95": 0.4720948,
+            "max": 3.540711
+          },
+          "height": {
+            "n": 661,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 4.49
+          },
+          "over20cm": 4
+        },
+        "houses": {
+          "unmatched": 57,
+          "ambiguous": 141,
+          "foundation": {
+            "n": 867,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 867,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.000237,
+            "tile": "2621-6332",
+            "side": "e",
+            "lng": -122.3876953,
+            "lat": 37.7810267
+          },
+          "groundHeight": {
+            "value": 0.05,
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.4017783,
+            "lat": 37.753344
+          },
+          "groundMismatch": {
+            "value": 3.540711,
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3923905,
+            "lat": 37.753344
+          },
+          "groundMissing": {
+            "value": 6.8437669,
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.4059518,
+            "lat": 37.7707147
+          },
+          "deckHeight": {
+            "value": 4.49,
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3917361,
+            "lat": 37.753344
+          },
+          "deckMismatch": {
+            "value": 2.1239277,
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.3978233,
+            "lat": 37.7707147
+          },
+          "anyHeight": {
+            "value": 4.49,
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.3917361,
+            "lat": 37.753344
+          },
+          "anyMismatch": {
+            "value": 3.540711,
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.4034372,
+            "lat": 37.753344
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 893,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 1596,
+          "missing": 36,
+          "displaced": 23,
+          "unmatchedWidth": {
+            "n": 1560,
+            "median": 0,
+            "p95": 0.2361028,
+            "max": 24.7907973
+          },
+          "height": {
+            "n": 1560,
+            "median": 0,
+            "p95": 0,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 56,
+          "missing": 56,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 1591,
+          "missing": 0,
+          "displaced": 57,
+          "unmatchedWidth": {
+            "n": 1591,
+            "median": 0,
+            "p95": 0.4720948,
+            "max": 15.8077464
+          },
+          "height": {
+            "n": 1591,
+            "median": 0,
+            "p95": 0.001,
+            "max": 37.138
+          },
+          "over20cm": 49
+        },
+        "houses": {
+          "unmatched": 8,
+          "ambiguous": 214,
+          "foundation": {
+            "n": 2323,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 2323,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundMismatch": {
+            "value": 24.7907973,
+            "tile": "2621-6334",
+            "side": "s",
+            "lng": -122.4077435,
+            "lat": 37.7359692
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "2620-6332",
+            "side": "s",
+            "lng": -122.4223427,
+            "lat": 37.7707147
+          },
+          "groundMissing": {
+            "value": 17.9311751,
+            "tile": "2621-6331",
+            "side": "e",
+            "lng": -122.3876953,
+            "lat": 37.7890013
+          },
+          "deckMissing": {
+            "value": 67.5254098,
+            "tile": "2621-6334",
+            "side": "s",
+            "lng": -122.4076107,
+            "lat": 37.7359692
+          },
+          "anyMismatch": {
+            "value": 15.8077464,
+            "tile": "2622-6331",
+            "side": "w",
+            "lng": -122.3876953,
+            "lat": 37.7890098
+          },
+          "anyHeight": {
+            "value": 37.138,
+            "tile": "2622-6331",
+            "side": "n",
+            "lng": -122.3700316,
+            "lat": 37.8054439
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 0,
+          "median": null,
+          "p95": null,
+          "max": null,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 138,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 138,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 138,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 1,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 1,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 1,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 138,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 138,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 138,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 12,
+          "foundation": {
+            "n": 234,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 234,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "2620-6332",
+          "changed": []
+        }
+      ]
+    },
+    "Istanbul": {
+      "tiles": 16,
+      "pairs": 24,
+      "slowest": [
+        {
+          "tile": "9510-6141",
+          "ms": 4946.0468,
+          "cpu": 6750,
+          "bytes": 45246981,
+          "rss": 595136512
+        },
+        {
+          "tile": "9511-6140",
+          "ms": 4186.5521,
+          "cpu": 5327,
+          "bytes": 44701077,
+          "rss": 601022464
+        },
+        {
+          "tile": "9512-6140",
+          "ms": 3785.9566,
+          "cpu": 5125,
+          "bytes": 11612708,
+          "rss": 483930112
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 16,
+          "bytes": 3953786
+        },
+        "withNeighbours": {
+          "files": 36,
+          "bytes": 7282979
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 16,
+          "median": 2093.9041,
+          "p95": 4946.0468,
+          "max": 4946.0468
+        },
+        "cpu": {
+          "n": 16,
+          "median": 3094,
+          "p95": 6750,
+          "max": 6750
+        },
+        "bytes": {
+          "n": 16,
+          "median": 26923367,
+          "p95": 71825245,
+          "max": 71825245
+        },
+        "rss": {
+          "n": 16,
+          "median": 658735104,
+          "p95": 786984960,
+          "max": 786984960
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 16,
+          "median": 1069.3471,
+          "p95": 3021.1943,
+          "max": 3021.1943
+        },
+        "cpu": {
+          "n": 16,
+          "median": 1593,
+          "p95": 4421,
+          "max": 4421
+        },
+        "bytes": {
+          "n": 16,
+          "median": 23798319,
+          "p95": 65693794,
+          "max": 65693794
+        },
+        "rss": {
+          "n": 16,
+          "median": 634392576,
+          "p95": 789020672,
+          "max": 789020672
+        }
+      },
+      "axes": {
+        "matched": 355,
+        "bridgeCount": 3,
+        "unpaired": 4,
+        "missing": 0,
+        "neither": 1,
+        "otherLayer": 3,
+        "differentLayers": 0,
+        "noOverlap": 0,
+        "liteMissing": 1,
+        "height": {
+          "n": 354,
+          "median": 0,
+          "p95": 0.001,
+          "max": 0.05
+        },
+        "over20cm": 0,
+        "upgrade": {
+          "n": 708,
+          "median": 0,
+          "p95": 0,
+          "max": 7.011
+        },
+        "worstUpgrade": {
+          "tile": "9513-6140",
+          "side": "s",
+          "lng": 29.0457146,
+          "lat": 41.0296434,
+          "sideOfPair": "a",
+          "cls": "busway",
+          "layer": "deck",
+          "full": 84.466,
+          "lite": 77.455,
+          "value": 7.011
+        },
+        "upgradeOver20cm": 12,
+        "examples": [
+          {
+            "tile": "9513-6141",
+            "side": "s",
+            "lng": 29.0394562,
+            "lat": 41.0130658,
+            "cls": "service",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": null,
+            "overlap": true
+          }
+        ]
+      },
+      "seams": {
+        "drive": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0030394,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1560,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 753,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 369,
+          "missing": 1,
+          "displaced": 2,
+          "unmatchedWidth": {
+            "n": 368,
+            "median": 0,
+            "p95": 0.4504261,
+            "max": 2.7025569
+          },
+          "height": {
+            "n": 368,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 5,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 5,
+            "median": 0,
+            "p95": 0.6756392,
+            "max": 0.6756392
+          },
+          "height": {
+            "n": 5,
+            "median": 0.069,
+            "p95": 0.213,
+            "max": 0.213
+          },
+          "over20cm": 1
+        },
+        "any": {
+          "sections": 370,
+          "missing": 1,
+          "displaced": 3,
+          "unmatchedWidth": {
+            "n": 369,
+            "median": 0,
+            "p95": 0.4504261,
+            "max": 2.7025569
+          },
+          "height": {
+            "n": 369,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 6.115
+          },
+          "over20cm": 2
+        },
+        "houses": {
+          "unmatched": 10,
+          "ambiguous": 23,
+          "foundation": {
+            "n": 490,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 490,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.0030394,
+            "tile": "9512-6141",
+            "side": "s",
+            "lng": 29.011116,
+            "lat": 41.0130658
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.005659
+          },
+          "groundMismatch": {
+            "value": 2.7025569,
+            "tile": "9510-6140",
+            "side": "s",
+            "lng": 28.9684059,
+            "lat": 41.0296434
+          },
+          "groundMissing": {
+            "value": 4.9584297,
+            "tile": "9512-6143",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 40.9879041
+          },
+          "deckHeight": {
+            "value": 0.213,
+            "tile": "9513-6140",
+            "side": "s",
+            "lng": 29.0456133,
+            "lat": 41.0296434
+          },
+          "deckMismatch": {
+            "value": 0.6756392,
+            "tile": "9513-6140",
+            "side": "s",
+            "lng": 29.045561,
+            "lat": 41.0296434
+          },
+          "anyHeight": {
+            "value": 6.115,
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0055537
+          },
+          "anyMismatch": {
+            "value": 2.7025569,
+            "tile": "9510-6140",
+            "side": "s",
+            "lng": 28.9684059,
+            "lat": 41.0296434
+          },
+          "anyMissing": {
+            "value": 4.9584297,
+            "tile": "9512-6143",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 40.9879041
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 4160,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 1918,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 1021,
+          "missing": 8,
+          "displaced": 5,
+          "unmatchedWidth": {
+            "n": 1013,
+            "median": 0,
+            "p95": 0.2253265,
+            "max": 6.3091413
+          },
+          "height": {
+            "n": 1013,
+            "median": 0,
+            "p95": 0,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 19,
+          "missing": 19,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 1018,
+          "missing": 2,
+          "displaced": 12,
+          "unmatchedWidth": {
+            "n": 1016,
+            "median": 0,
+            "p95": 0.2253265,
+            "max": 19.8187504
+          },
+          "height": {
+            "n": 1016,
+            "median": 0,
+            "p95": 0,
+            "max": 7.634
+          },
+          "over20cm": 13
+        },
+        "houses": {
+          "unmatched": 3,
+          "ambiguous": 62,
+          "foundation": {
+            "n": 1288,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 1288,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0056671
+          },
+          "groundMismatch": {
+            "value": 6.3091413,
+            "tile": "9512-6142",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 41.0055041
+          },
+          "groundMissing": {
+            "value": 10.3598014,
+            "tile": "9513-6140",
+            "side": "n",
+            "lng": 29.0335527,
+            "lat": 41.0462168
+          },
+          "deckMissing": {
+            "value": 40.5383532,
+            "tile": "9513-6140",
+            "side": "n",
+            "lng": 29.0336251,
+            "lat": 41.0462168
+          },
+          "anyHeight": {
+            "value": 7.634,
+            "tile": "9513-6143",
+            "side": "e",
+            "lng": 29.0478516,
+            "lat": 40.9938168
+          },
+          "anyMismatch": {
+            "value": 19.8187504,
+            "tile": "9513-6140",
+            "side": "n",
+            "lng": 29.0336251,
+            "lat": 41.0462168
+          },
+          "anyMissing": {
+            "value": 8.7877325,
+            "tile": "9510-6142",
+            "side": "e",
+            "lng": 28.9819336,
+            "lat": 41.0049465
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 260,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 187,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 36,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 36,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 36,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 0,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 36,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 36,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 36,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 4,
+          "foundation": {
+            "n": 43,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 43,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "9511-6141",
+          "changed": []
+        }
+      ]
+    },
+    "total": {
+      "tiles": 80,
+      "pairs": 120,
+      "slowest": [
+        {
+          "tile": "2620-6333",
+          "ms": 17640.3354,
+          "cpu": 15985,
+          "bytes": 101067395,
+          "rss": 999563264
+        },
+        {
+          "tile": "2621-6333",
+          "ms": 14923.4631,
+          "cpu": 15532,
+          "bytes": 66982020,
+          "rss": 880967680
+        },
+        {
+          "tile": "2619-6333",
+          "ms": 13452.118,
+          "cpu": 13969,
+          "bytes": 122261353,
+          "rss": 1024016384
+        }
+      ],
+      "sources": {
+        "centres": {
+          "files": 80,
+          "bytes": 20733161
+        },
+        "withNeighbours": {
+          "files": 180,
+          "bytes": 32920062
+        }
+      },
+      "upgradesChanged": [],
+      "full": {
+        "ms": {
+          "n": 80,
+          "median": 2636.2849,
+          "p95": 11966.3626,
+          "max": 17640.3354
+        },
+        "cpu": {
+          "n": 80,
+          "median": 4375,
+          "p95": 14610,
+          "max": 17000
+        },
+        "bytes": {
+          "n": 80,
+          "median": 38296594,
+          "p95": 107736223,
+          "max": 138771118
+        },
+        "rss": {
+          "n": 80,
+          "median": 675196928,
+          "p95": 880967680,
+          "max": 1066196992
+        }
+      },
+      "lite": {
+        "ms": {
+          "n": 80,
+          "median": 1295.982,
+          "p95": 5864.7327,
+          "max": 7378.6079
+        },
+        "cpu": {
+          "n": 80,
+          "median": 2078,
+          "p95": 7938,
+          "max": 9593
+        },
+        "bytes": {
+          "n": 80,
+          "median": 33493560,
+          "p95": 104466696,
+          "max": 135108864
+        },
+        "rss": {
+          "n": 80,
+          "median": 655323136,
+          "p95": 884973568,
+          "max": 951287808
+        }
+      },
+      "axes": {
+        "matched": 2263,
+        "bridgeCount": 62,
+        "unpaired": 41,
+        "missing": 4,
+        "neither": 1,
+        "otherLayer": 46,
+        "differentLayers": 2,
+        "noOverlap": 0,
+        "liteMissing": 1,
+        "height": {
+          "n": 2256,
+          "median": 0,
+          "p95": 0.001,
+          "max": 0.298
+        },
+        "over20cm": 5,
+        "upgrade": {
+          "n": 4520,
+          "median": 0,
+          "p95": 0,
+          "max": 17.589
+        },
+        "worstUpgrade": {
+          "tile": "7774-6278",
+          "side": "s",
+          "lng": -9.1796743,
+          "lat": 38.7026593,
+          "sideOfPair": "a",
+          "cls": "motorway",
+          "layer": "deck",
+          "full": 34.022,
+          "lite": 16.433,
+          "value": 17.589
+        },
+        "upgradeOver20cm": 206,
+        "examples": [
+          {
+            "tile": "7774-6276",
+            "side": "e",
+            "lng": -9.1625977,
+            "lat": 38.7445654,
+            "cls": "trunk",
+            "bridge": true,
+            "layer": "deck",
+            "h1": 97.927,
+            "h2": 97.66,
+            "overlap": true
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1680744,
+            "lat": 38.7369461,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "ground",
+            "h1": 64.716,
+            "h2": null,
+            "overlap": true
+          },
+          {
+            "tile": "7774-6276",
+            "side": "s",
+            "lng": -9.1712678,
+            "lat": 38.7369461,
+            "cls": "trunk",
+            "bridge": true,
+            "layer": "deck",
+            "h1": 74.516,
+            "h2": 74.255,
+            "overlap": true
+          },
+          {
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1739434,
+            "cls": "service",
+            "bridge": false,
+            "layer": "deck",
+            "h1": 113.852,
+            "h2": 114.15,
+            "overlap": true
+          },
+          {
+            "tile": "7799-6132",
+            "side": "s",
+            "lng": -8.6323473,
+            "lat": 41.1621139,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": 91.773,
+            "overlap": true
+          },
+          {
+            "tile": "7802-6132",
+            "side": "s",
+            "lng": -8.5645338,
+            "lat": 41.1621139,
+            "cls": "minor",
+            "bridge": false,
+            "layer": "mixed",
+            "h1": 50.85,
+            "h2": 50.9,
+            "overlap": true
+          },
+          {
+            "tile": "7799-6133",
+            "side": "s",
+            "lng": -8.6203095,
+            "lat": 41.1455697,
+            "cls": "minor",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": 68.559,
+            "overlap": true
+          },
+          {
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5809794,
+            "lat": 41.1455697,
+            "cls": "motorway",
+            "bridge": false,
+            "layer": "mixed",
+            "h1": 24.878,
+            "h2": 24.895,
+            "overlap": true
+          },
+          {
+            "tile": "7799-6134",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1328579,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "deck",
+            "h1": 68.931,
+            "h2": 68.668,
+            "overlap": true
+          },
+          {
+            "tile": "7799-6134",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1328355,
+            "cls": "secondary",
+            "bridge": false,
+            "layer": "deck",
+            "h1": 68.931,
+            "h2": 68.703,
+            "overlap": true
+          },
+          {
+            "tile": "2621-6333",
+            "side": "s",
+            "lng": -122.4034289,
+            "lat": 37.753344,
+            "cls": "minor",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": 21.574,
+            "overlap": true
+          },
+          {
+            "tile": "9513-6141",
+            "side": "s",
+            "lng": 29.0394562,
+            "lat": 41.0130658,
+            "cls": "service",
+            "bridge": false,
+            "layer": "ground",
+            "h1": null,
+            "h2": null,
+            "overlap": true
+          }
+        ]
+      },
+      "seams": {
+        "drive": {
+          "n": 7800,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0034879,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 7800,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0034879,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 1717,
+          "median": 0,
+          "p95": 0,
+          "max": 0.0000458,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 2517,
+          "missing": 14,
+          "displaced": 33,
+          "unmatchedWidth": {
+            "n": 2503,
+            "median": 0,
+            "p95": 0.471873,
+            "max": 24.9482804
+          },
+          "height": {
+            "n": 2503,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 108,
+          "missing": 0,
+          "displaced": 4,
+          "unmatchedWidth": {
+            "n": 108,
+            "median": 0,
+            "p95": 0.6756392,
+            "max": 2.1239277
+          },
+          "height": {
+            "n": 108,
+            "median": 0.052,
+            "p95": 0.409,
+            "max": 5.176
+          },
+          "over20cm": 18
+        },
+        "any": {
+          "sections": 2571,
+          "missing": 1,
+          "displaced": 40,
+          "unmatchedWidth": {
+            "n": 2570,
+            "median": 0,
+            "p95": 0.471873,
+            "max": 6.7444807
+          },
+          "height": {
+            "n": 2570,
+            "median": 0.001,
+            "p95": 0.001,
+            "max": 7.093
+          },
+          "over20cm": 20
+        },
+        "houses": {
+          "unmatched": 134,
+          "ambiguous": 351,
+          "foundation": {
+            "n": 3047,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0003166
+          },
+          "roof": {
+            "n": 3047,
+            "median": 0,
+            "p95": 0,
+            "max": 0.0003166
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "drive": {
+            "value": 0.0034879,
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1401403
+          },
+          "bed": {
+            "value": 0.0034879,
+            "tile": "7800-6134",
+            "side": "e",
+            "lng": -8.5913086,
+            "lat": 41.1401403
+          },
+          "water": {
+            "value": 0.0000458,
+            "tile": "7808-6192",
+            "side": "e",
+            "lng": -8.4155273,
+            "lat": 40.1780864
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "7801-6133",
+            "side": "s",
+            "lng": -8.5698737,
+            "lat": 41.1455697
+          },
+          "groundMismatch": {
+            "value": 24.9482804,
+            "tile": "7799-6132",
+            "side": "e",
+            "lng": -8.6132813,
+            "lat": 41.1741095
+          },
+          "groundMissing": {
+            "value": 13.2641453,
+            "tile": "7799-6133",
+            "side": "s",
+            "lng": -8.62031,
+            "lat": 41.1455697
+          },
+          "deckHeight": {
+            "value": 5.176,
+            "tile": "7774-6277",
+            "side": "s",
+            "lng": -9.1739018,
+            "lat": 38.7198047
+          },
+          "deckMismatch": {
+            "value": 2.1239277,
+            "tile": "2621-6332",
+            "side": "s",
+            "lng": -122.3978233,
+            "lat": 37.7707147
+          },
+          "anyHeight": {
+            "value": 7.093,
+            "tile": "7776-6276",
+            "side": "e",
+            "lng": -9.1186523,
+            "lat": 38.748585
+          },
+          "anyMismatch": {
+            "value": 6.7444807,
+            "tile": "7799-6133",
+            "side": "s",
+            "lng": -8.6202925,
+            "lat": 41.1455697
+          },
+          "anyMissing": {
+            "value": 4.9584297,
+            "tile": "9512-6143",
+            "side": "e",
+            "lng": 29.0258789,
+            "lat": 40.9879041
+          },
+          "foundation": {
+            "value": 0.0003166,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.215299
+          },
+          "roof": {
+            "value": 0.0003166,
+            "tile": "7807-6189",
+            "side": "e",
+            "lng": -8.4375,
+            "lat": 40.215299
+          }
+        }
+      },
+      "upgrades": {
+        "drive": {
+          "n": 20800,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 20800,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 4802,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 6457,
+          "missing": 158,
+          "displaced": 71,
+          "unmatchedWidth": {
+            "n": 6299,
+            "median": 0,
+            "p95": 0.235992,
+            "max": 62.2583214
+          },
+          "height": {
+            "n": 6299,
+            "median": 0,
+            "p95": 0,
+            "max": 0.1
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 268,
+          "missing": 268,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "height": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 6453,
+          "missing": 30,
+          "displaced": 223,
+          "unmatchedWidth": {
+            "n": 6423,
+            "median": 0,
+            "p95": 0.4561974,
+            "max": 19.8187504
+          },
+          "height": {
+            "n": 6423,
+            "median": 0,
+            "p95": 0.001,
+            "max": 39.9
+          },
+          "over20cm": 214
+        },
+        "houses": {
+          "unmatched": 15,
+          "ambiguous": 592,
+          "foundation": {
+            "n": 7687,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 7687,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {
+          "groundMismatch": {
+            "value": 62.2583214,
+            "tile": "7800-6132",
+            "side": "w",
+            "lng": -8.6132812,
+            "lat": 41.174265
+          },
+          "groundHeight": {
+            "value": 0.1,
+            "tile": "7807-6190",
+            "side": "s",
+            "lng": -8.4508051,
+            "lat": 40.1956591
+          },
+          "groundMissing": {
+            "value": 88.4921988,
+            "tile": "7777-6276",
+            "side": "n",
+            "lng": -9.0973958,
+            "lat": 38.7540833
+          },
+          "deckMissing": {
+            "value": 94.0811797,
+            "tile": "7777-6276",
+            "side": "n",
+            "lng": -9.0974146,
+            "lat": 38.7540833
+          },
+          "anyMismatch": {
+            "value": 19.8187504,
+            "tile": "9513-6140",
+            "side": "n",
+            "lng": 29.0336251,
+            "lat": 41.0462168
+          },
+          "anyHeight": {
+            "value": 39.9,
+            "tile": "7810-6192",
+            "side": "s",
+            "lng": -8.3780743,
+            "lat": 40.1620834
+          },
+          "anyMissing": {
+            "value": 19.5639299,
+            "tile": "7801-6134",
+            "side": "n",
+            "lng": -8.5862111,
+            "lat": 41.1455697
+          }
+        }
+      },
+      "orders": {
+        "drive": {
+          "n": 1300,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "bed": {
+          "n": 1300,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "water": {
+          "n": 221,
+          "median": 0,
+          "p95": 0,
+          "max": 0,
+          "onlyOne": 0,
+          "over20cm": 0
+        },
+        "ground": {
+          "sections": 496,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 496,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 496,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "deck": {
+          "sections": 2,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 2,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 2,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "any": {
+          "sections": 497,
+          "missing": 0,
+          "displaced": 0,
+          "unmatchedWidth": {
+            "n": 497,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "height": {
+            "n": 497,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "houses": {
+          "unmatched": 0,
+          "ambiguous": 63,
+          "foundation": {
+            "n": 929,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "roof": {
+            "n": 929,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "over20cm": 0
+        },
+        "worst": {}
+      },
+      "changed": [
+        {
+          "tile": "7808-6190",
+          "changed": []
+        },
+        {
+          "tile": "7775-6277",
+          "changed": []
+        },
+        {
+          "tile": "7800-6133",
+          "changed": []
+        },
+        {
+          "tile": "2620-6332",
+          "changed": []
+        },
+        {
+          "tile": "9511-6141",
+          "changed": []
+        }
+      ]
+    }
+  }
+}

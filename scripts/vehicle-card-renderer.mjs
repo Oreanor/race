@@ -1,19 +1,30 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { cars, vehicleName } from '@/config/vehicle.config.ts';
+import { BATTLE_TANK_PATH, DINO_PATH, DINO_RUN_MAX, MECH_PATH, TANK_PATH } from '@/game/mech/MechSpec.ts';
+import { msToKmh } from '@/game/units.ts';
 import { setLang } from '@/i18n/index.ts';
-import { applyBeaconPower, loadCar } from '@/rendering/vehicleLayer/carModel.ts';
+import { loadSculptureParts } from '@/rendering/mech/walkerParts.ts';
+import { disposeObject, loadCar } from '@/rendering/vehicleLayer/carModel.ts';
 import { wheeledModel } from '@/rendering/vehicleLayer/wheel/carWheels.ts';
 
 const PAPER = '#f7f5ef';
 const INK = '#302e28';
 const RULE = '#d7d0c3';
+const RUST = '#923d2d';
 const FONT = '"Georgia Pro Light", Georgia, "Times New Roman", serif';
-const WIDTH = 1800;
-const HEIGHT = 1320;
-const FRONT = { x: 63, y: 92, width: 570, height: 465 };
-const SIDE = { x: 653, y: 92, width: 1086, height: 465 };
-const TOP = { x: 653, y: 665, width: 1086, height: 545 };
+const WIDTH = 2520;
+const HEIGHT = 1848;
+const MARGIN = 80;
+const FRONT = { x: MARGIN, y: 60, width: 912, height: 636 };
+const RIGHT = FRONT.x + FRONT.width + 48;
+const SIDE = { x: RIGHT, y: FRONT.y, width: WIDTH - RIGHT - MARGIN, height: FRONT.height };
+const TOP = { x: SIDE.x, y: 884, width: SIDE.width, height: 788 };
+const HERO = { x: FRONT.x, y: 856, width: FRONT.width, height: 576 };
+const AZIMUTH = THREE.MathUtils.degToRad(48);
+const ELEVATION = THREE.MathUtils.degToRad(26);
+const THREE_QUARTERS = new THREE.Vector3().setFromSphericalCoords(1, Math.PI / 2 - ELEVATION, AZIMUTH);
+const SCULPTURES = { [MECH_PATH]: 'walker', [TANK_PATH]: 'tank', [BATTLE_TANK_PATH]: 'battleTank' };
 
 function canvas(width, height) {
   const image = document.createElement('canvas');
@@ -22,92 +33,52 @@ function canvas(width, height) {
   return image;
 }
 
-// Average only nearby texels within the same color. Intact contrast at a stripe, panel seam
-// or badge must survive the pass, even when the adjoining paint has a mottled texture.
-function evenPaint(source) {
-  const image = source.image;
-  const ratio = Math.min(1, 1200 / Math.max(image.width, image.height));
-  const result = canvas(Math.round(image.width * ratio), Math.round(image.height * ratio));
-  const ctx = result.getContext('2d', { willReadFrequently: true });
-  const { width, height } = result;
-  ctx.drawImage(image, 0, 0, width, height);
-  const original = ctx.getImageData(0, 0, width, height);
-  const filtered = ctx.createImageData(width, height);
-  const samples = [[-3, 0], [3, 0], [0, -3], [0, 3], [-5, -5], [5, -5], [-5, 5], [5, 5]];
-  const input = original.data;
-  const output = filtered.data;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = (y * width + x) * 4;
-      const r = input[i], g = input[i + 1], b = input[i + 2], alpha = input[i + 3];
-      let sumR = 2 * r, sumG = 2 * g, sumB = 2 * b, total = 2;
-      for (const [dx, dy] of samples) {
-        const sx = x + dx, sy = y + dy;
-        if (sx < 0 || sx >= width || sy < 0 || sy >= height) continue;
-        const j = (sy * width + sx) * 4;
-        if (Math.abs(alpha - input[j + 3]) > 8) continue;
-        const difference = Math.max(Math.abs(r - input[j]), Math.abs(g - input[j + 1]), Math.abs(b - input[j + 2]));
-        const weight = Math.max(0, 1 - difference / 33);
-        sumR += input[j] * weight;
-        sumG += input[j + 1] * weight;
-        sumB += input[j + 2] * weight;
-        total += weight;
+// Measure the actual silhouettes. The empty corners of a rotated bounding box would
+// leave a large margin around slender shapes like the worm and the dragon's tail.
+function measure(model) {
+  model.updateMatrixWorld(true);
+  const bounds = new THREE.Box3();
+  const angled = new THREE.Box3();
+  const axes = new THREE.Matrix4().lookAt(THREE_QUARTERS, new THREE.Vector3(), THREE.Object3D.DEFAULT_UP);
+  const view = axes.clone().transpose();
+  const vertical = new THREE.Vector3().setFromMatrixColumn(axes, 1);
+  let floor = Infinity;
+  const point = new THREE.Vector3();
+  const matrix = new THREE.Matrix4();
+  model.traverseVisible(mesh => {
+    if (!mesh.isMesh || !mesh.geometry.attributes.position) return;
+    const count = mesh.isInstancedMesh ? mesh.count : 1;
+    for (let i = 0; i < count; i++) {
+      if (mesh.isInstancedMesh) {
+        mesh.getMatrixAt(i, matrix);
+        matrix.premultiply(mesh.matrixWorld);
+      } else matrix.copy(mesh.matrixWorld);
+      for (let j = 0; j < mesh.geometry.attributes.position.count; j++) {
+        mesh.getVertexPosition(j, point).applyMatrix4(matrix);
+        bounds.expandByPoint(point);
+        floor = Math.min(floor, vertical.x * point.x + vertical.z * point.z);
+        angled.expandByPoint(point.applyMatrix4(view));
       }
-      output[i] = sumR / total;
-      output[i + 1] = sumG / total;
-      output[i + 2] = sumB / total;
-      output[i + 3] = alpha;
     }
-  }
-  ctx.putImageData(filtered, 0, 0);
-  const texture = source.clone();
-  // Texture.clone shares its Source with the original atlas. Give this copy its own pixels.
-  texture.source = new THREE.Source(result);
-  texture.needsUpdate = true;
-  return texture;
+  });
+  if (bounds.isEmpty()) throw new Error('Empty model bounds');
+  // The shadow of a raised head can extend below the feet and into the caption.
+  angled.min.y = Math.min(angled.min.y, floor + vertical.y * bounds.min.y);
+  const size = bounds.getSize(new THREE.Vector3());
+  const face = angled.getSize(new THREE.Vector3());
+  const heroScale = Math.min((HERO.width - 44) / face.x, (HERO.height - 44) / face.y);
+  if (!Number.isFinite(heroScale) || heroScale <= 0) throw new Error('Invalid model bounds');
+  return {
+    size, center: bounds.getCenter(new THREE.Vector3()), span: size.length(),
+    heroScale, heroCenter: angled.getCenter(new THREE.Vector3()).applyMatrix4(axes),
+  };
 }
 
-function applyStudioFinish(model) {
-  const textures = new Map();
-  const replacements = new Map();
-  let wheels = 0;
-  model.traverseVisible(mesh => {
-    if (!mesh.isMesh) return;
-    if (mesh.userData.wheelStyle) wheels++;
-    // The game builds tires and rims with separate finishes, which already react to this rig.
-    if (mesh.userData.wheelStyle) return;
-    const polished = material => {
-      if (replacements.has(material)) return replacements.get(material);
-      if (!material.isMeshPhongMaterial && !material.isMeshStandardMaterial) return material;
-      if (material.transparent || material.wireframe) return material;
-      // The textured GLBs enter the game through its Phong paint layer. Use a studio PBR
-      // coat here while keeping the original UVs, colors and texture details.
-      if (material.isMeshPhongMaterial && material.map?.image) {
-        const source = material.map;
-        if (!textures.has(source)) textures.set(source, evenPaint(source));
-        const coat = new THREE.MeshPhysicalMaterial({
-          color: material.color, map: textures.get(source), side: material.side,
-          opacity: material.opacity, alphaTest: material.alphaTest, vertexColors: material.vertexColors,
-          roughness: 0.38, metalness: 0.08, clearcoat: 0.6, clearcoatRoughness: 0.21,
-          envMapIntensity: 0.57,
-        });
-        replacements.set(material, coat);
-        return coat;
-      }
-      // Procedural vehicles already have solid colors. Tighten highlights on their painted
-      // surfaces while leaving very dark rubber and other matte pieces alone.
-      if (!material.color || material.color.getHSL({}).l < 0.1) return material;
-      const coat = material.clone();
-      coat.onBeforeCompile = material.onBeforeCompile;
-      coat.customProgramCacheKey = material.customProgramCacheKey;
-      if (coat.isMeshStandardMaterial && coat.roughness > 0.26) coat.roughness = Math.max(0.26, coat.roughness * 0.82);
-      if (coat.isMeshPhongMaterial && coat.shininess < 100) coat.shininess = (coat.shininess + 100) / 2;
-      replacements.set(material, coat);
-      return coat;
-    };
-    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(polished) : polished(mesh.material);
-  });
-  return { wheels, textures, replacements };
+// One scale keeps the front and side on the same baseline and the nose and
+// tail vertically aligned between the side and top views.
+function projectionScale({ x, y, z }) {
+  return Math.min((FRONT.width - 40) / x, (FRONT.height - 32) / y,
+    (SIDE.width - 40) / z, (TOP.height - 32) / x);
 }
 
 function drawProjection(ctx, renderer, scene, center, span, scale, area, direction, up) {
@@ -134,6 +105,25 @@ function drawProjection(ctx, renderer, scene, center, span, scale, area, directi
   }
   ctx.restore();
   ctx.drawImage(renderer.domElement, area.x, area.y);
+  return mask;
+}
+
+// Project the overhead silhouette back onto the ground under the three-quarter view.
+// The plan's right axis is -Z and its down axis is +X.
+function drawShadow(ctx, mask, scale, { center, size, heroCenter, heroScale }) {
+  const offset = center.clone().sub(heroCenter);
+  offset.y -= size.y / 2;
+  const s = Math.sin(AZIMUTH), c = Math.cos(AZIMUTH), rise = Math.sin(ELEVATION);
+  const x = (offset.x * c - offset.z * s) * heroScale;
+  const y = ((offset.x * s + offset.z * c) * rise - offset.y * Math.cos(ELEVATION)) * heroScale;
+  ctx.save();
+  ctx.translate(HERO.x + HERO.width / 2 + x, HERO.y + HERO.height / 2 + y);
+  ctx.scale(heroScale / scale, heroScale / scale);
+  ctx.transform(s, -c * rise, c, s * rise, 0, 0);
+  ctx.globalAlpha = 0.19;
+  ctx.filter = 'blur(14px)';
+  ctx.drawImage(mask, -mask.width / 2, -mask.height / 2);
+  ctx.restore();
 }
 
 function line(ctx, x1, y1, x2, y2, color = RULE) {
@@ -145,52 +135,81 @@ function line(ctx, x1, y1, x2, y2, color = RULE) {
   ctx.stroke();
 }
 
-const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2, useGrouping: false });
+const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 const quantity = (n, unit) => `${format.format(n)} ${unit}`;
-function drawLegend(ctx, car, scale) {
-  function label(text, x, y, size, { align = 'left', color = INK, maxWidth } = {}) {
-    ctx.fillStyle = color;
-    ctx.textAlign = align;
-    ctx.font = `${size}px ${FONT}`;
-    if (maxWidth) ctx.fillText(text, x, y, maxWidth);
-    else ctx.fillText(text, x, y);
-  }
-  for (const [area, title, y] of [[FRONT, 'Спереди', 596], [SIDE, 'Сбоку', 596], [TOP, 'Сверху', 1255]]) {
-    label(title, area.x + area.width / 2, y, 25, { align: 'center' });
-  }
-  line(ctx, 72, 627, 1730, 627);
-  const maxStep = 255 / scale;
-  const decade = 10 ** Math.floor(Math.log10(maxStep));
-  const step = ([5, 2, 1].find(value => value * decade <= maxStep + 1e-8) ?? 1) * decade;
-  const zero = 74, base = 730;
-  line(ctx, zero, base, zero + 2 * step * scale, base, INK);
-  for (let i = 0; i <= 2; i++) {
-    const x = zero + i * step * scale;
-    line(ctx, x, base - 8, x, base + 8, INK);
-    label(i === 2 ? quantity(2 * step, 'м') : format.format(i * step), x, 710, 24, { align: 'center' });
-  }
+function label(ctx, text, x, y, size, align = 'left', color = INK) {
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.font = `${size}px ${FONT}`;
+  ctx.fillText(text, x, y);
+}
 
+function drawSpecs(ctx, car) {
+  const left = HERO.x, right = left + HERO.width;
   const title = vehicleName(car);
-  ctx.font = `81px ${FONT}`;
-  const titleSize = Math.min(81, Math.floor(515 * 81 / ctx.measureText(title).width));
-  label(title, 70, 833, titleSize, { color: '#923d2d', maxWidth: 515 });
-  label('Игровые характеристики', 73, 885, 27, { color: '#625a4c' });
-  const stats = [
-    ['Длина по конфигу', quantity(car.length, 'м')],
+  ctx.font = `76px ${FONT}`;
+  const size = Math.min(76, Math.floor(76 * (HERO.width - 143) / ctx.measureText(title).width));
+  label(ctx, title, left - 2, 1487 + 0.33 * size, size, 'left', RUST);
+  const end = left + ctx.measureText(title).width;
+  line(ctx, end + 26, 1487, right - 106, 1487);
+  label(ctx, '№ ' + car.id, right, 1498, 32, 'right', RUST);
+
+  const first = [
+    ['Длина', quantity(car.length, 'м')],
     ['Масса', quantity(car.mass, 'кг')],
-    ['Максимальная скорость', quantity(car.maxSpeed * 3.6, 'км/ч')],
+    [car.path === DINO_PATH ? 'Скорость шага' : 'Макс. скорость', quantity(msToKmh(car.maxSpeed), 'км/ч')],
     ['Ускорение', quantity(car.acceleration, 'м/с²')],
-    ...(car.engine > 0 ? [['Объём двигателя', quantity(car.engine, 'л')]] : []),
+  ];
+  const second = [
+    car.engine > 0 ? ['Объём двигателя', quantity(car.engine, 'л')]
+      : car.path === DINO_PATH ? ['Скорость бега', quantity(msToKmh(DINO_RUN_MAX), 'км/ч')]
+      : ['Запас хода', quantity(Math.round(car.fuel.tank / car.fuel.perKm), 'км')],
     ['Топливный бак', quantity(car.fuel.tank, 'л')],
-    ['Расход топлива', quantity(car.fuel.perKm * 100, 'л/100 км')],
+    ['Расход', quantity(car.fuel.perKm * 100, 'л/100 км')],
     ['Прочность', quantity(car.maxHp, 'HP')],
   ];
-  stats.forEach(([key, value], i) => {
-    const y = 935 + i * 41;
-    label(key, 73, y, 29);
-    label(value, 584, y, 29, { align: 'right' });
-    if (i < stats.length - 1) line(ctx, 73, y + 11, 584, y + 11);
-  });
+  const gap = 58, column = (HERO.width - gap) / 2;
+  for (const [rows, x] of [[first, left], [second, right - column]]) {
+    rows.forEach(([key, value], i) => {
+      const y = 1586 + i * 58;
+      label(ctx, key, x, y, 34, 'left', '#625a4c');
+      label(ctx, value, x + column, y, 36, 'right');
+      if (i < rows.length - 1) line(ctx, x, y + 18, x + column, y + 18);
+    });
+  }
+}
+
+function drawLegend(ctx, scale) {
+  for (const [area, title] of [[FRONT, 'Спереди'], [SIDE, 'Сбоку'], [TOP, 'Сверху']]) {
+    label(ctx, title, area.x + area.width / 2, area.y + area.height + 70, 36, 'center');
+  }
+  const maxStep = 296 / scale;
+  const decade = 10 ** Math.floor(Math.log10(maxStep));
+  const step = [5, 2, 1].find(value => value * decade <= maxStep + 1e-8) * decade;
+  const half = step * scale, base = 826;
+  line(ctx, MARGIN, base, WIDTH / 2 - half - 60, base);
+  line(ctx, WIDTH / 2 + half + 60, base, WIDTH - MARGIN, base);
+  line(ctx, WIDTH / 2 - half, base, WIDTH / 2 + half, base, INK);
+  for (let i = 0; i <= 2; i++) {
+    const x = WIDTH / 2 + (i - 1) * half;
+    line(ctx, x, base - 9, x, base + 9, INK);
+    label(ctx, i === 2 ? quantity(2 * step, 'м') : format.format(i * step), x, base + 44, 30, 'center');
+  }
+}
+
+function drawCard(ctx, renderer, scene, car, model) {
+  const fit = measure(model);
+  const { center, span, heroScale, heroCenter } = fit;
+  const scale = projectionScale(fit.size);
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  drawProjection(ctx, renderer, scene, center, span, scale, FRONT, new THREE.Vector3(0, 0, 1));
+  drawProjection(ctx, renderer, scene, center, span, scale, SIDE, new THREE.Vector3(1, 0, 0));
+  const mask = drawProjection(ctx, renderer, scene, center, span, scale, TOP, new THREE.Vector3(0, 1, 0), new THREE.Vector3(-1, 0, 0));
+  drawShadow(ctx, mask, scale, fit);
+  drawProjection(ctx, renderer, scene, heroCenter, span, heroScale, HERO, THREE_QUARTERS);
+  drawSpecs(ctx, car);
+  drawLegend(ctx, scale);
 }
 
 async function post(route, body) {
@@ -212,55 +231,45 @@ export async function renderCards(ids) {
   const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
   renderer.setClearColor(0, 0);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.82;
+  renderer.toneMappingExposure = 0.94;
   const scene = new THREE.Scene();
   const environment = new RoomEnvironment();
   const pmrem = new THREE.PMREMGenerator(renderer);
   const reflection = pmrem.fromScene(environment, 0.05);
   scene.environment = reflection.texture;
   scene.environmentIntensity = 0.7;
-  scene.add(new THREE.HemisphereLight(0xfffaf0, 0x929397, 1.05));
-  const key = new THREE.DirectionalLight(0xfff6e8, 1.65);
+  scene.add(new THREE.HemisphereLight(0xfffaf0, 0x929397, 1.46));
+  const key = new THREE.DirectionalLight(0xfff6e8, 2.08);
   key.position.set(3.2, 5.5, 4);
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0xe4eeff, 0.8);
-  rim.position.set(-4, 3, -2.5);
+  const rim = new THREE.DirectionalLight(0xe4eeff, 0.86);
+  rim.position.set(-4, 3, 1);
   scene.add(rim);
 
   try {
     for (const car of selected) {
       status.textContent = `${car.id} · ${vehicleName(car)}`;
-      let model, finish;
+      let model;
       try {
+        // The game can dress an already visible rig asynchronously. A still must
+        // wait for its geometry and texture before loadCar builds or clones it.
+        const body = SCULPTURES[car.path];
+        if (body) {
+          const parts = await loadSculptureParts(body);
+          if (!await parts.maps) throw new Error('Missing model texture');
+        }
         model = await loadCar(car);
-        applyBeaconPower(model, false);
-        model.updateMatrixWorld(true);
-        const bounds = new THREE.Box3();
+        let wheels = false;
         model.traverseVisible(part => {
-          if (!part.isMesh || !part.geometry?.getAttribute('position')) return;
-          if (part.isInstancedMesh) {
-            part.computeBoundingBox();
-            bounds.union(part.boundingBox.clone().applyMatrix4(part.matrixWorld));
-          } else {
-            if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-            bounds.union(part.geometry.boundingBox.clone().applyMatrix4(part.matrixWorld));
-          }
+          // Leave the model's own lamps intact. Game-only flashers float above
+          // the open cab of the fire truck even with their glow switched off.
+          if (part.userData.beacon) part.visible = false;
+          if (part.userData.wheelStyle) wheels = true;
         });
-        if (bounds.isEmpty()) throw new Error('Empty model bounds');
-        const center = bounds.getCenter(new THREE.Vector3());
-        const { x, y, z } = bounds.getSize(new THREE.Vector3());
-        const scale = Math.min((FRONT.width - 46) / x, (FRONT.height - 44) / y, (SIDE.width - 66) / z, (TOP.height - 22) / x);
-        if (!Number.isFinite(scale)) throw new Error('Invalid model scale');
-        finish = applyStudioFinish(model);
-        if (wheeledModel(car.path) && !finish.wheels) throw new Error('Programmatic wheels failed to load');
+        if (wheeledModel(car.path) && !wheels) throw new Error('Programmatic wheels failed to load');
+        // Keep the game materials, including procedural liveries, glass and trim.
         scene.add(model);
-        ctx.fillStyle = PAPER;
-        ctx.fillRect(0, 0, WIDTH, HEIGHT);
-        const span = Math.max(x, y, z);
-        drawProjection(ctx, renderer, scene, center, span, scale, FRONT, new THREE.Vector3(0, 0, 1));
-        drawProjection(ctx, renderer, scene, center, span, scale, SIDE, new THREE.Vector3(1, 0, 0));
-        drawProjection(ctx, renderer, scene, center, span, scale, TOP, new THREE.Vector3(0, 1, 0), new THREE.Vector3(-1, 0, 0));
-        drawLegend(ctx, car, scale);
+        drawCard(ctx, renderer, scene, car, model);
         const slug = car.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'vehicle';
         const png = await new Promise(resolve => sheet.toBlob(resolve, 'image/png'));
         if (!png) throw new Error('PNG encoding failed');
@@ -269,8 +278,7 @@ export async function renderCards(ids) {
         await post('/error', `${car.id} ${car.name}: ${error.stack || error}`);
       } finally {
         model?.removeFromParent();
-        for (const material of finish?.replacements.values() ?? []) material.dispose();
-        for (const texture of finish?.textures.values() ?? []) texture.dispose();
+        if (model) disposeObject(model);
       }
     }
     status.textContent = 'Готово';

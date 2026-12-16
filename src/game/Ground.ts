@@ -195,6 +195,16 @@ export class Ground {
   }
 
   plantWheels(dt: number, now = performance.now(), pose: { position: Position; heading: number } = this.game.renderVehicle) {
+    const hauler = this.game.hauler;
+    if (hauler.hangAltitude != null) {
+      this.game.altitude = hauler.hangAltitude;
+      this.game.modelPitch = hauler.hangPitch;
+      this.game.modelRoll = hauler.hangRoll;
+      this.airborne = this.wasOnRamp = this.dinoLeaping = false;
+      this.climb = 0;
+      this.wheelTargets.ready = false;
+      return;
+    }
     const tank = trackedOf(this.game.car.id);
     const giant = giantOf(this.game.car.id);
     const dino = giant != null;
@@ -286,19 +296,9 @@ export class Ground {
     const lift = this.game.driving ? this.game.rampTool.lift(pose.position) : null;
     let ground = this.wheelTargets.altitude + (lift ?? 0);
     const speed = Math.abs(this.game.vehicle.speed);
-    if (this.game.hauler.hangAltitude != null) {
-      // on the cable: held up there, no gravity
-      this.game.altitude = this.game.hauler.hangAltitude;
-      this.airborne = false;
-      this.dinoLeaping = false;
-      this.climb = 0;
-      this.game.modelPitch = settle(this.game.modelPitch, 0);
-      this.game.modelRoll = settle(this.game.modelRoll, 0);
-      return;
-    }
     if (this.plunge) return;
     if (!this.airborne && lift == null && this.game.altitude <= ground + 0.7
-      && !this.onBridgeDeck(this.game.vehicle.position, this.game.altitude) && this.game.water.covers(this.game.vehicle.position)) {
+      && this.game.water.covers(this.game.vehicle.position, this.waterBridgeSupport(this.game.altitude, this.game.vehicle.heading))) {
       this.beginPlunge(ground);
       return;
     }
@@ -329,8 +329,8 @@ export class Ground {
         this.dinoLeaping = false;
         this.climb = 0;
         // landed in the river (not on a bridge deck) → splash and pull out on shore
-        const elevated = this.onBridgeDeck(this.game.vehicle.position, this.game.altitude);
-        if (this.game.water.covers(this.game.vehicle.position, elevated)) this.beginPlunge(ground);
+        const support = this.waterBridgeSupport(ground, this.game.vehicle.heading);
+        if (this.game.water.covers(this.game.vehicle.position, support)) this.beginPlunge(ground);
       }
       return;
     }
@@ -384,6 +384,7 @@ export class Ground {
     const giant = giantOf(car.id);
     return {
       altitude, stepAltitude, pitch: modelPitch,
+      driveHeight: this.airborne ? undefined : at => this.game.map.groundAt(at, altitude),
       height: tank?.height ?? (giant ? giant.step * 2.3 : this.game.isMech() ? 4.5 : car.length >= 7 ? 3.2 * scale : 1.8 * scale),
       length: tank?.length ?? (car.length >= 7 ? car.length : undefined),
       width: tank?.width,
@@ -433,6 +434,7 @@ export class Ground {
   /** Splash, sink under the surface (all of it, the taller the slower), then appear on the nearest dry road. */
   beginPlunge(waterAlt: number) {
     if (this.plunge) return;
+    if (this.game.hauler?.towed) this.game.hauler.release(null);
     this.game.audio.splash();
     const height = this.plungeHeight();
     const depth = height <= 3.2 ? 3.2 : height + 2;

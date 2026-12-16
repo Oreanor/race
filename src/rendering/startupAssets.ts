@@ -1,17 +1,45 @@
 /**
- * What has to be in before the game is shown: the models a player can pick or meet at the start
- * (the garage's, traffic's stand-ins, the chase cars, the mechs' sculpted bodies with their
- * textures). Each is held here while it loads; the loading screen stays until none is left.
+ * The selected vehicle and shared shader samples.
+ * Owners release their own holds when a layer goes away during a city change.
  * A load that fails lets go too: that model comes the old way, when wanted.
  */
-const pending = new Set<Promise<void>>();
+const pending = new Map<Promise<void>, boolean>();
 
 /** Keep the loading screen up until `work` settles. */
-export function holdStartup(work: Promise<unknown>) {
+export function holdStartup(work: Promise<unknown>, { required = false } = {}) {
   const settled: Promise<void> = work.then(() => {}, (error) => { console.warn(error); })
     .finally(() => { pending.delete(settled); });
-  pending.add(settled);
+  pending.set(settled, required);
+  return () => { pending.delete(settled); };
 }
 
-/** Whether every held load has settled. */
-export const startupAssetsReady = () => pending.size === 0;
+/** After the world warm-up timeout, only the selected vehicle gets a grace period. */
+export function startupAssetsReady(timedOut = false) {
+  for (const required of pending.values()) if (required || !timedOut) return false;
+  return true;
+}
+
+/** Frames and tile dispatch stop in a hidden tab. Keep their deadlines on the same clock. */
+export class StartupClock {
+  private hiddenAt?: number;
+  private hiddenMs = 0;
+
+  now() {
+    return (this.hiddenAt ?? performance.now()) - this.hiddenMs;
+  }
+
+  watch(onChange?: (hidden: boolean) => void) {
+    const page = globalThis.document;
+    const update = () => {
+      if (page?.hidden) this.hiddenAt ??= performance.now();
+      else if (this.hiddenAt !== undefined) {
+        this.hiddenMs += performance.now() - this.hiddenAt;
+        this.hiddenAt = undefined;
+      }
+      onChange?.(!!page?.hidden);
+    };
+    update();
+    page?.addEventListener?.('visibilitychange', update);
+    return () => page?.removeEventListener?.('visibilitychange', update);
+  }
+}

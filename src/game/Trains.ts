@@ -5,8 +5,7 @@ import type { Position } from './VehicleController.ts';
 // Trains and trams on the real tracks. The network is built from the
 // `transportation` features (main lines only, no tunnels); trains are born and
 // retired only where the player can't see them (deep in the haze or behind the
-// camera), pick a random fork at switches, never run into each other, and turn
-// back at dead ends or stand-offs.
+// camera), favour gentle forks and give way where their paths meet.
 
 type Feature = { geometry: { type: string; coordinates: unknown }; properties?: Record<string, unknown> | null };
 export type TrackKind = 'rail' | 'tram';
@@ -54,7 +53,8 @@ export class RailNetwork {
   }
 
   private node(kind: TrackKind, position: Position) {
-    const id = this.key(position);
+    // At a shared vertex a tram can cross a railway, but cannot take its track.
+    const id = (kind === 'tram' ? 'tram:' : '') + this.key(position);
     let node = this.nodes.get(id);
     if (!node) this.nodes.set(id, node = { id, position, kind, links: new Set() });
     return node;
@@ -90,13 +90,24 @@ export class RailNetwork {
     }
   }
 
-  /** Next node from prev → at: a random fork (never back the way we came; that is a dead end). */
+  /** Keep some variety between plausible exits, without searching beyond the switch. */
   next(prevId: string, atId: string): string | null {
     const at = this.nodes.get(atId);
     if (!at) return null;
     const options = [...at.links].filter((link) => link !== prevId && this.nodes.has(link));
-    if (!options.length) return null;
-    return options[Math.floor(Math.random() * options.length)];
+    if (options.length < 2) return options[0] ?? null;
+    const prev = this.nodes.get(prevId);
+    if (!prev) return options[0];
+    const [x, y] = at.position, cos = Math.cos(y * Math.PI / 180);
+    const dx = (x - prev.position[0]) * cos, dy = y - prev.position[1];
+    const len = Math.hypot(dx, dy);
+    const gentle = options.filter(id => {
+      const [nx, ny] = this.nodes.get(id)!.position;
+      const ex = (nx - x) * cos, ey = ny - y;
+      return dx * ex + dy * ey >= 0.7 * len * Math.hypot(ex, ey);
+    });
+    const exits = gentle.length ? gentle : options;
+    return exits[Math.floor(Math.random() * exits.length)];
   }
 }
 
@@ -138,6 +149,9 @@ type Train = {
   maxSpeed: number;
   deadEnd: boolean;
   stoppedFor: number;
+  /** Remaining travel before another train's protected space, refreshed at 5 Hz. */
+  clearance: number;
+  giveWay: boolean;
   /** seconds spent wholly inside the haze */
   hazedFor: number;
   /** blown off the rails: since when (s), the car the blast hit, the way it fell */
@@ -165,6 +179,52 @@ const SPEC: Record<TrackKind, { carLength: number; gap: number; maxSpeed: number
 };
 const ACCEL = 0.8;
 const BRAKE = 1.3;
+const MAX_BRAKE = 1.7; // some reserve when the gap shrinks between traffic checks
+const PUSH_SPEED = 12; // m/s when the locomotive pushes the wagons back out
+const LOOK = 400;
+const GAP = 12;
+const CHECK_INTERVAL = 0.2;
+const APPROACH = 230; // 186 m braking at 22 m/s, plus stand-off and polling margin
+
+/** A straight section in local metres. The unit vector also gives its lateral normal. */
+type Span = { x: number; y: number; dx: number; dy: number; length: number; start: number };
+
+/** First point along the approach inside another track's clearance, including
+ * crossings between vertices and shallow merges. Parallel tracks are ~4–5 m apart. */
+function distanceTo(approach: Span[], obstacles: Span[], horizon = LOOK) {
+  for (const a of approach) {
+    if (a.start >= horizon) break;
+    let first = Infinity;
+    for (const b of obstacles) {
+      if (b.start >= horizon) break;
+      const length = Math.min(b.length, horizon - b.start);
+      const x = a.x - b.x, y = a.y - b.y;
+      if (Math.abs(x) > a.length + length + 5 || Math.abs(y) > a.length + length + 5) continue;
+      // Clip the moving nose to the longitudinal and lateral bounds of b.
+      const along = x * b.dx + y * b.dy, side = x * b.dy - y * b.dx;
+      const forward = a.dx * b.dx + a.dy * b.dy, across = a.dx * b.dy - a.dy * b.dx;
+      let enter = 0, exit = a.length;
+      if (Math.abs(forward) < 1e-8) {
+        if (along < -1 || along > length + 1) continue;
+      } else {
+        const p = (-1 - along) / forward, q = (length + 1 - along) / forward;
+        enter = Math.max(enter, Math.min(p, q));
+        exit = Math.min(exit, Math.max(p, q));
+        if (enter > exit) continue;
+      }
+      if (Math.abs(across) < 1e-8) {
+        if (Math.abs(side) > 3.3) continue;
+      } else {
+        const p = (-3.3 - side) / across, q = (3.3 - side) / across;
+        enter = Math.max(enter, Math.min(p, q));
+        exit = Math.min(exit, Math.max(p, q));
+      }
+      if (enter <= exit) first = Math.min(first, enter);
+    }
+    if (first < Infinity) return a.start + first;
+  }
+  return Infinity;
+}
 /** where trains may appear and vanish: beyond this the haze hides them */
 const HIDDEN = 1950;
 const FAR = 2400;
@@ -185,6 +245,7 @@ export class TrainTraffic {
   trains: Train[] = [];
   private serial = 0;
   private spawnClock = 0;
+  private trafficClock = 0;
   /** online: the server's cars as drawn now (null: we run our own trains) */
   private remote: CarPose[] | null = null;
   /** the server's last packets, by its clock (ms) */
@@ -197,7 +258,7 @@ export class TrainTraffic {
   /** the length of a car as it is drawn (models differ); null: the default for its kind */
   carLength: (trainId: string, index: number, kind: TrackKind) => number | null = () => null;
 
-  /** `limits`: how many trains / trams run at once (one train by default) */
+  /** `limits`: how many trains / trams run at once near an observer. */
   constructor(network: RailNetwork, limits: Partial<Record<TrackKind, number>> = {}) {
     this.network = network;
     this.limits = { rail: limits.rail ?? SPEC.rail.max, tram: limits.tram ?? SPEC.tram.max };
@@ -237,11 +298,15 @@ export class TrainTraffic {
     while (!train.deadEnd && total - train.head < ahead) {
       const n = train.path.length;
       const next = n >= 2 ? this.network.next(train.path[n - 2], train.path[n - 1]) : null;
-      if (!next || train.path.includes(next)) { train.deadEnd = true; break; }
-      train.path.push(next);
+      if (!next) { train.deadEnd = true; break; }
       const p = this.network.nodes.get(next)!.position;
+      const distance = total + meters(train.points[n - 1], p);
+      // A lap is fine if the last car clears the junction before the nose returns.
+      const last = train.path.lastIndexOf(next);
+      if (last >= 0 && distance - train.cum[last] < this.length(train) + GAP) { train.deadEnd = true; break; }
+      train.path.push(next);
       train.points.push(p);
-      total += meters(train.points[train.points.length - 2], p);
+      total = distance;
       train.cum.push(total);
     }
     const tail = train.head - this.length(train) - 40;
@@ -265,6 +330,8 @@ export class TrainTraffic {
     train.head = Math.min(total, total - tail);
     train.reversed = !train.reversed;
     train.deadEnd = false;
+    train.clearance = Infinity;
+    this.trafficClock = 0;
     train.stoppedFor = 0;
     train.speed = 0;
   }
@@ -433,30 +500,65 @@ export class TrainTraffic {
   /** derailed trains still ablaze, for the sound and the like */
   get wrecks() { return this.trains.filter((t) => t.wreck).length; }
 
-  /** Distance along this train's track ahead to the first car of another train on it (within `look`). */
-  private blockedAhead(train: Train, others: CarPose[], look: number) {
-    let best = Infinity;
-    const from = train.head;
-    for (let i = 1; i < train.cum.length; i++) {
-      if (train.cum[i] < from) continue;
-      if (train.cum[i - 1] > from + look) break;
-      const a = train.points[i - 1], b = train.points[i];
-      const cos = Math.cos(a[1] * Math.PI / 180);
-      const bx = (b[0] - a[0]) * METERS_PER_DEGREE * cos, by = (b[1] - a[1]) * METERS_PER_DEGREE;
-      const len2 = bx * bx + by * by || 1;
-      for (const car of others) {
-        if (car.trainId === train.id) continue;
-        for (const point of [car.front, car.back]) {
-          const px = (point[0] - a[0]) * METERS_PER_DEGREE * cos, py = (point[1] - a[1]) * METERS_PER_DEGREE;
-          const t = Math.max(0, Math.min(1, (px * bx + py * by) / len2));
-          const off = Math.hypot(px - bx * t, py - by * t);
-          if (off > 2.4) continue; // a parallel track is 4–5 m away
-          const along = train.cum[i - 1] + t * Math.sqrt(len2) - from;
-          if (along > -2 && along < best) best = along;
-        }
-      }
+  /** Only prepare geometry for trains close enough to interact, a few times a second. */
+  private checkTraffic() {
+    const trains = this.trains;
+    for (const train of trains) {
+      train.clearance = Infinity;
+      train.giveWay = false;
     }
-    return best;
+    if (trains.length < 2) return;
+    const heads = trains.map(t => this.at(t, t.head));
+    let poses: CarPose[] | undefined;
+    for (let i = 0; i < trains.length; i++) for (let j = i + 1; j < trains.length; j++) {
+      const a = trains[i], b = trains[j];
+      if ((a.wreck && b.wreck) || meters(heads[i], heads[j]) > LOOK * 2 + GAP) continue;
+      const [ox, oy] = heads[i], scale = METERS_PER_DEGREE * Math.cos(oy * Math.PI / 180);
+      const span = (p: Position, q: Position, start: number): Span => {
+        const dx = (q[0] - p[0]) * scale, dy = (q[1] - p[1]) * METERS_PER_DEGREE;
+        const length = Math.hypot(dx, dy) || 1e-8;
+        return { x: (p[0] - ox) * scale, y: (p[1] - oy) * METERS_PER_DEGREE, dx: dx / length, dy: dy / length, length, start };
+      };
+      const approach = (t: Train, head: Position) => {
+        const path: Span[] = [];
+        if (t.wreck) return path;
+        let p = head;
+        for (let k = 1; k < t.cum.length; k++) {
+          if (t.cum[k] <= t.head) continue;
+          const start = Math.max(0, t.cum[k - 1] - t.head);
+          if (start >= LOOK) break;
+          const piece = span(p, t.points[k], start);
+          piece.length = Math.min(piece.length, LOOK - start);
+          path.push(piece);
+          p = t.points[k];
+        }
+        return path;
+      };
+      const left = approach(a, heads[i]), right = approach(b, heads[j]);
+      poses ??= this.poses();
+      const bodyA: Span[] = [], bodyB: Span[] = [];
+      for (const car of poses) {
+        if (car.trainId === a.id) bodyA.push(span(car.front, car.back, 0));
+        if (car.trainId === b.id) bodyB.push(span(car.front, car.back, 0));
+      }
+      const da = distanceTo(left, bodyB), db = distanceTo(right, bodyA);
+      if (da < Infinity || db < Infinity) {
+        // A train already on the crossing owns it until its tail clears.
+        // On a single track split the gap and only let the newer train back out.
+        const meeting = da < Infinity && db < Infinity;
+        a.clearance = Math.min(a.clearance, (meeting ? da / 2 : da) - GAP);
+        b.clearance = Math.min(b.clearance, (meeting ? db / 2 : db) - GAP);
+        if (meeting || a.wreck) b.giveWay = true;
+        if (b.wreck) a.giveWay = true;
+        continue;
+      }
+      // Compare only the next braking distance plus a margin, before either nose
+      // enters a junction. The nearer train goes first. Stable order breaks ties.
+      const crossA = distanceTo(left, right, APPROACH), crossB = distanceTo(right, left, APPROACH);
+      if (crossA > APPROACH || crossB > APPROACH) continue;
+      if (crossA <= crossB) b.clearance = Math.min(b.clearance, crossB - GAP);
+      else a.clearance = Math.min(a.clearance, crossA - GAP);
+    }
   }
 
   /**
@@ -468,8 +570,18 @@ export class TrainTraffic {
   }
 
   updateAround(dt: number, observers: TrainObserver[]) {
-    for (const train of this.trains) this.syncLengths(train);
-    const poses = this.poses();
+    this.trafficClock -= dt;
+    for (const train of this.trains) {
+      this.syncLengths(train);
+      if (train.wreck) continue;
+      // The next tile may have arrived since we reached the edge of the graph.
+      if (this.trafficClock <= 0) train.deadEnd = false;
+      this.extend(train, LOOK);
+    }
+    if (this.trafficClock <= 0) {
+      this.checkTraffic();
+      this.trafficClock = CHECK_INTERVAL;
+    }
     for (const train of this.trains) {
       for (const [index, time] of train.fires) {
         if (time <= dt) train.fires.delete(index);
@@ -477,21 +589,21 @@ export class TrainTraffic {
       }
       // off the rails: it lies where it fell
       if (train.wreck) { train.wreck.t += dt; train.speed = 0; continue; }
-      this.extend(train, 400);
-      const stopping = train.speed * train.speed / (2 * BRAKE);
-      let target = train.maxSpeed;
-      const room = train.cum[train.cum.length - 1] - train.head;
-      if (train.deadEnd && room < stopping + 6) target = 0;
-      // the other train may be coming this way: count on half the gap as our own room
-      const blocked = this.blockedAhead(train, poses, 2 * (stopping + 60)) / 2;
-      if (blocked - 12 < stopping + 4) target = 0;
-      else if (blocked < stopping + 60) target = Math.min(target, Math.sqrt(2 * BRAKE * Math.max(0, blocked - 14)));
-      train.speed = target > train.speed ? Math.min(target, train.speed + ACCEL * dt) : Math.max(target, train.speed - BRAKE * dt);
-      train.head = Math.min(train.head + train.speed * dt, train.cum[train.cum.length - 1]);
-      if (train.speed < 0.05 && target === 0) {
+      const end = train.cum[train.cum.length - 1] - train.head - 6;
+      const available = Math.max(0, Math.min(end, train.clearance));
+      // Aim for the braking curve one step ahead and integrate the mean speed.
+      const speed = train.speed;
+      const target = Math.max(0, Math.sqrt(2 * BRAKE * available) - BRAKE * dt);
+      const limit = train.reversed && train.kind === 'rail' ? PUSH_SPEED : train.maxSpeed;
+      train.speed = Math.min(limit, speed + ACCEL * dt, Math.max(target, speed - MAX_BRAKE * dt));
+      const travel = Math.min((speed + train.speed) * 0.5 * dt, available);
+      train.head += travel;
+      train.clearance -= travel;
+      if (travel >= available) train.speed = 0;
+      const terminal = train.deadEnd && end - travel < 0.1;
+      if (train.speed === 0 && (terminal || train.giveWay)) {
         train.stoppedFor += dt;
-        // dead end: back the other way; stand-off: the later one gives way
-        if (train.stoppedFor > (train.deadEnd ? 5 : 12)) this.turnBack(train);
+        if (train.stoppedFor > (terminal ? 5 : 12)) this.turnBack(train);
       } else train.stoppedFor = 0;
     }
     // retire trains the player can't see any more
@@ -537,7 +649,8 @@ export class TrainTraffic {
     const cars = spec.cars[0] + Math.floor(Math.random() * (spec.cars[1] - spec.cars[0] + 1));
     const train: Train = {
       id: `${kind}-${++this.serial}`, kind, path: [start.id, second], points: [], cum: [], head: 0, speed: spec.maxSpeed * 0.6,
-      cars, lengths: [], reversed: false, gap: spec.gap, maxSpeed: spec.maxSpeed, deadEnd: false, stoppedFor: 0, hazedFor: 0, fires: new Map(),
+      cars, lengths: [], reversed: false, gap: spec.gap, maxSpeed: spec.maxSpeed, deadEnd: false, stoppedFor: 0,
+      clearance: Infinity, giveWay: false, hazedFor: 0, fires: new Map(),
     };
     train.lengths = Array.from({ length: cars }, () => spec.carLength);
     this.syncLengths(train);

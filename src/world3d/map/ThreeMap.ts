@@ -4,9 +4,10 @@ import { buildingTexturesLoaded, retryBuildingTextures } from './buildingAtlas.t
 import * as THREE from 'three';
 import { MapCamera, latFrom01, lngFrom01, mercatorPerMeter, mercatorX01, mercatorY01 } from './camera.ts';
 import { WorldTiles, defaultWorldOptions } from './WorldTiles.ts';
+import { WarmBatch, WARM_BATCH_SIZE } from './WarmBatch.ts';
 import { FIRE_SOOT_S, baseUniforms, facadeMask, setGroundDetailOrigin, useGroundTexture, type BaseUniforms } from './materials.ts';
 import type { GeoFeature } from '../tiles/worldTile.ts';
-import { bootReach } from '../tiles/tilePlan.ts';
+import { bootReach, tilesCovering } from '../tiles/tilePlan.ts';
 import type { LngLat } from '../mercator.ts';
 import { seasonWeights, snowCover, worldTime, type SimpleLitUniforms } from './simpleLit.ts';
 import { MAX_GLOWS, MAX_HEADLIGHT_PAIRS } from './shaders/headlights.ts';
@@ -19,7 +20,11 @@ import { SkyBodies } from './sky.ts';
 import { LensFlare } from './LensFlare.ts';
 import { skyDirection } from '../astro.ts';
 import { SKIN_DATA, type SkinId } from '../buildings/skins.ts';
+import { kmhToMs } from '@/game/units';
 import { eastNorth, metersBetween, METERS_PER_DEGREE } from '@/game/meters';
+import { PROP_KIND } from '../tiles/propKind.ts';
+import { FLY_KMH } from './propFlight.ts';
+import { treeSnap } from './treeBreak.ts';
 import { wrapDegrees } from '@/game/cameraTransition';
 import { FIGHTER_ID } from '@/game/Fighter';
 import { walkerHitRay } from '@/game/WalkerHitbox';
@@ -111,6 +116,9 @@ type CustomLayer = {
   scene?: THREE.Scene;
   placement?: THREE.Matrix4;
   fuse?: (world?: SimpleLitUniforms) => void;
+  setHeadlights?: (night: number, player: number) => void;
+  /** Read after render has posed the vehicle and its lamps for this frame. */
+  focusLamps?: () => FocusLamps | FocusLamps[] | null;
   onAdd?: (map: ThreeMap, gl: WebGL2RenderingContext) => void;
   onRemove?: (map: ThreeMap, gl: WebGL2RenderingContext) => void;
   prerender?: (gl: WebGL2RenderingContext, args: RenderArgs) => void;
@@ -120,6 +128,8 @@ type CustomLayer = {
 export type ThreeMapOptions = {
   container: HTMLElement;
   center: [number, number];
+  /** Stable anchor of the selected city, even on a saved drive. */
+  cityCenter?: [number, number];
   zoom: number;
   pitch: number;
   bearing: number;
@@ -199,17 +209,19 @@ export class ThreeMarker {
 /** how long a change of time of day takes (ms) */
 const TIME_ROLL_MS = 1000;
 
-/** Headlights not on a car's nose: turned to `heading`, `forward` and `up` metres from the car's point, aimed `dip` rad down, `spread` apart (half). */
+/** Centre and half-separation in metres relative to the vehicle, aimed `dip` radians down. */
 export type FocusLamps = {
-  heading: number; forward: number; up: number; dip: number; spread?: number;
-  offset?: { e: number; n: number };
-  separation?: { e: number; n: number; u: number };
+  heading: number; up: number; dip: number;
+  offset: { e: number; n: number };
+  separation: { e: number; n: number; u: number };
   rangeScale?: number;
   /** brightness against a pair of headlights (a searchlight: several) */
   power?: number;
   /** 0 (headlights) … 1 (a searchlight): how narrow the cone of light */
   narrow?: number;
 };
+
+export class WebGLUnavailableError extends Error {}
 
 export class ThreeMap {
   perfMonitor: PerfMonitor | null = null;
@@ -245,6 +257,7 @@ export class ThreeMap {
   /** the face side that faces out in the scene as drawn now (the projection may mirror) */
   get faceSide(): THREE.Side { return this.side; }
   private removed = false;
+  contextLost = false;
   private mask: THREE.Texture;
   /** real time, or a typical morning / day / evening / night of today here (key T) */
   private timeMode: TimeMode = 'real';
@@ -290,27 +303,27 @@ export class ThreeMap {
   private holeMesh: THREE.InstancedMesh;
   private holesDirty = false;
   private holesOrigin = '';
-  /** scratch vectors for headlight pose (avoid per-frame alloc in the render loop) */
-  private readonly headFlat = new THREE.Vector3();
-  private readonly headFwd = new THREE.Vector3();
-  private readonly headUp = new THREE.Vector3();
   /** player car (lng/lat, altitude m) for the see-through buildings in front of it */
-  private focusCar: { at: [number, number]; altitude: number; heading: number; pitch: number; lamps?: FocusLamps | FocusLamps[] } | null = null;
+  private focusCar: { at: [number, number]; altitude: number; heading: number } | null = null;
   private headlightsEnabled = true;
   private starting: boolean;
   private lastStartupFrame = -Infinity;
+  private backgroundTimer?: ReturnType<typeof setTimeout>;
+  private resting = false;
+  private lastRestFrame = -Infinity;
   private startupPreparation: Generator<void, void> | null = null;
-  private startupWarmPrograms: { isReady: () => boolean }[] = [];
-  private startupWarmVariants = new WeakMap<THREE.Material | THREE.Material[], Set<number>>();
+  private facadeLinkStarted = false;
+  // A slow program may hold its own variant, never the rest of the city.
+  private startupWarmVariants = new WeakMap<THREE.Material | THREE.Material[], Map<number, {
+    key: number | string; pending: { isReady: () => boolean }[];
+  }>>();
   private gpuWarmQueue: THREE.Mesh[] = [];
   /** when / at what length the warm queue was last put in order (see warmGpu) */
   private gpuWarmSortedAt = 0;
   private gpuWarmSortedLength = -1;
   private gpuWarmMapOrder = false;
   private gpuWarmLayers = new WeakMap<THREE.Mesh, number>();
-  /** the stand-ins warmGpu draws a queued mesh with: one of each, never disposed (their buffers are the sources') */
-  private warmMesh = new THREE.Mesh();
-  private warmInstanced = new THREE.InstancedMesh(undefined, undefined, 0);
+  private readonly warmBatch = new WarmBatch();
   private gpuWarmScene = new THREE.Scene();
   /**
    * Stand-ins for the scene's lights in the warm scene. A program's cache key holds the number of
@@ -325,7 +338,7 @@ export class ThreeMap {
   private postFx = new PostFx();
   /** the sun's shadow map around the car (set up with the uniforms) */
   private sunShadow!: SunShadow;
-  /** the sharp map round the car: lamp posts, bollards, fences, shelters, parked cars */
+  /** the sharp map round the car: lamp posts, bollards, fences, shelters */
   private nearShadow!: SunShadow;
   /** what moves (our car, the traffic, walkers, jets), drawn every frame: see castMovingShadow */
   private movingShadow!: SunShadow;
@@ -348,6 +361,11 @@ export class ThreeMap {
   private clipScratch = new THREE.Matrix4();
   /** M-map open / blending: keep screen-rectangle streaming so pitch lerp doesn't dump tiles */
   private screenStream = false;
+  /** Destination of consecutive wheel events while its base tiles are prepared. */
+  private pendingZoom: {
+    center: LngLat; zoom: number; until: number; tiles: ReturnType<typeof tilesCovering>;
+    bounds: { west: number; south: number; east: number; north: number };
+  } | null = null;
   /** last good top-down ground rect — reused while pitch lerp makes unproject miss */
   private lastScreenBounds: { west: number; south: number; east: number; north: number } | null = null;
   /** current architecture skin — fire window centres follow its façade rhythm */
@@ -355,10 +373,6 @@ export class ThreeMap {
   loaded = false;
 
   constructor(options: ThreeMapOptions) {
-    // the building textures: what failed for an earlier map is tried again; once they are in,
-    // a map standing still draws them (nothing else would ask for the frame)
-    retryBuildingTextures();
-    void buildingTexturesLoaded().then((result) => { if (result.ok && !this.removed) this.triggerRepaint(); });
     this.starting = options.starting ?? false;
     this.container = options.container;
     this.maxPitch = options.maxPitch ?? 85;
@@ -370,6 +384,12 @@ export class ThreeMap {
     this.canvas.style.height = '100%';
     this.canvas.style.display = 'block';
     this.canvas.style.touchAction = 'none';
+    // A browser can refuse WebGL after a GPU reset. Don't mount anything or
+    // subscribe to texture completion until we have a working renderer.
+    // PostFx owns the depth and multisample buffers.
+    const context = this.canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, powerPreference: 'high-performance' });
+    if (!context || context.isContextLost()) throw new WebGLUnavailableError('WebGL 2 unavailable');
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, context, depth: false });
     // a light grade over the whole picture (world, sky, cars): richer colour, a touch more
     // contrast. In the post pass; a CSS filter only while that is off (see applyGrade)
     this.applyGrade();
@@ -383,9 +403,6 @@ export class ThreeMap {
     this.container.appendChild(this.spawnMarkerLayer);
     this.flare = new LensFlare(this.container, this.markerLayer);
 
-    // the frame is drawn off screen (PostFx: multisampled, linear, room above white) and only
-    // its last pass reaches the canvas: the canvas needs no samples and no depth of its own
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, depth: false, powerPreference: 'high-performance', stencil: false });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // reading a program's log waits for its link: on first use of a shader still linking in
     // parallel that stalled the frame for seconds (the facade program, 7 s). Dev keeps the check.
@@ -396,15 +413,20 @@ export class ThreeMap {
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setClearColor(new THREE.Color(SKY));
     this.scene.matrixAutoUpdate = false;
+    // The scene root is identity. Update its children explicitly once before
+    // both the near shadow pass and the camera pass use their world positions.
+    this.scene.matrixWorldAutoUpdate = false;
     this.sceneCamera.matrixAutoUpdate = false;
     this.sceneCamera.matrixWorldAutoUpdate = false;
 
+    retryBuildingTextures();
     this.uniforms = baseUniforms(SKY);
     this.sunShadow = new SunShadow(this.uniforms);
     this.nearShadow = new SunShadow(this.uniforms, 'near');
     this.movingShadow = new SunShadow(this.uniforms, 'moving');
     this.mask = facadeMask();
-    this.world = new WorldTiles(this.uniforms, this.mask, { ...defaultWorldOptions, demTemplate: options.dem ?? null, region: options.region ?? '', cityCenter: options.center });
+    this.world = new WorldTiles(this.uniforms, this.mask, { ...defaultWorldOptions, demTemplate: options.dem ?? null, region: options.region ?? '',
+      cityCenter: options.cityCenter ?? options.center });
     this.world.onMesh = mesh => {
       // An unprepared visible mesh bypassed the upload queue: the main render
       // uploaded every new tile anyway, outside warmGpu's frame budget.
@@ -422,7 +444,7 @@ export class ThreeMap {
     this.scene.add(this.sky.group);
     this.holeMesh = new THREE.InstancedMesh(
       new THREE.CircleGeometry(0.075, 12),
-      darkDecal(new THREE.MeshBasicMaterial({ color: '#151210', transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -16, side: THREE.DoubleSide })),
+      darkDecal(new THREE.MeshBasicMaterial({ color: '#151210', transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -16, side: THREE.DoubleSide, forceSinglePass: true })),
       MAX_HOLES,
     );
     this.holeMesh.count = 0;
@@ -433,7 +455,7 @@ export class ThreeMap {
     this.scene.add(this.holeMesh);
     this.scorchMesh = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(1, 1),
-      darkDecal(new THREE.MeshBasicMaterial({ map: scorchTexture(), color: '#16120f', transparent: true, opacity: 0.32, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12, side: THREE.DoubleSide })),
+      darkDecal(new THREE.MeshBasicMaterial({ map: scorchTexture(), color: '#16120f', transparent: true, opacity: 0.32, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12, side: THREE.DoubleSide, forceSinglePass: true })),
       MAX_SCORCHES,
     );
     this.scorchMesh.count = 0;
@@ -457,6 +479,8 @@ export class ThreeMap {
     this.resizeObserver.observe(this.container);
     this.resize();
     this.bindInput();
+    // A stationary map needs one more frame when the shared atlases arrive.
+    void buildingTexturesLoaded().then((result) => { if (result.ok) this.triggerRepaint(); });
     (window as unknown as { __threeMap?: ThreeMap }).__threeMap = this; // debugging / perf scripts
     // MapLibre fires `load` asynchronously once the style is ready; mirror that.
     setTimeout(() => {
@@ -521,9 +545,9 @@ export class ThreeMap {
   /**
    * The drive surface under a point (m, as drawn): 0 on a flat world, null where no
    * tile is in yet. Under a bridge the deck or the way below is picked by
-   * atAltitude (the player's car when left out; null: no hint, the ground).
+   * atAltitude (the player's car when left out, null for ground, 'top' for the highest deck).
    */
-  groundAt(p: LngLatLike, atAltitude?: number | null): number | null {
+  groundAt(p: LngLatLike, atAltitude?: number | 'top' | null): number | null {
     if (!this.relief) return 0;
     const [lng, lat] = toLngLat(p);
     return this.world.groundAt(lng, lat, atAltitude === undefined ? this.focusCar?.altitude : atAltitude ?? undefined);
@@ -610,10 +634,31 @@ export class ThreeMap {
 
   /** Boot: isotropic ring + faster uploads while the canvas is still hidden / settled. */
   beginStreamBurst() { this.streamBurst = true; this.streamCalm = false; }
-  finishStartup() {
+  private coveredDraws = false;
+  private bootFence: WebGLSync | null = null;
+  private bootFenceAt = 0;
+  /** Called on the tick following each covered draw. Poll without blocking
+   * the browser, and never enqueue a whole panorama behind a busy GPU. */
+  bootDrawReady() {
+    if (this.contextLost) return false;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (!this.bootFence) {
+      this.bootFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!this.bootFence) return true;
+      this.bootFenceAt = performance.now();
+      gl.flush();
+    }
+    if (gl.clientWaitSync(this.bootFence, 0, 0) === gl.TIMEOUT_EXPIRED &&
+        performance.now() - this.bootFenceAt < 3000) return false;
+    gl.deleteSync(this.bootFence);
+    this.bootFence = null;
+    return true;
+  }
+
+  finishStartup(coveredDraws = false) {
+    this.coveredDraws = coveredDraws;
     this.starting = false;
     this.startupPreparation = null;
-    this.startupWarmPrograms = [];
     this.triggerRepaint();
   }
 
@@ -623,9 +668,16 @@ export class ThreeMap {
    * patrol, the first wreck on fire). The object need not be in the scene; its materials must stay
    * alive (a disposed material lets three free the program it shares with the later ones).
    */
-  async prepareObject(object: THREE.Object3D) {
-    if (this.removed) return;
+  async prepareObject(object: THREE.Object3D, signal?: AbortSignal): Promise<void> {
+    while (this.contextLost && !this.removed && !signal?.aborted) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    }
+    if (this.removed || signal?.aborted) return;
     const renderer = this.renderer;
+    // Three replaces its property store on restoration. Never poll an old
+    // program, even if the context came back between animation frames.
+    const properties = renderer.properties;
+    const current = () => !this.contextLost && properties === renderer.properties;
     const target = renderer.getRenderTarget();
     let materials: Set<THREE.Material>;
     try {
@@ -633,26 +685,35 @@ export class ThreeMap {
       renderer.setRenderTarget(this.compileTarget());
       materials = renderer.compile(object, this.sceneCamera, this.scene) as Set<THREE.Material>;
     } catch (error) {
+      if (signal) throw error;
       console.warn('Could not prepare shaders ahead', error);
       return;
     } finally {
       renderer.setRenderTarget(target);
     }
+    const programs = new Set<{ isReady: () => boolean }>();
     const textures = new Set<THREE.Texture>();
     for (const material of materials) {
+      const { currentProgram } = renderer.properties.get(material) as { currentProgram?: { isReady: () => boolean } };
+      if (currentProgram) programs.add(currentProgram);
       const values = material instanceof THREE.ShaderMaterial
         ? Object.values(material.uniforms).map(uniform => uniform.value)
         : Object.values(material);
       for (const value of values) if (value instanceof THREE.Texture && value.image && !value.isRenderTargetTexture) textures.add(value);
     }
+    while (current() && !this.removed && !signal?.aborted && [...programs].some(p => !p.isReady())) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    }
     // one upload a frame (a 2048² car skin and its mipmaps is a few ms on a laptop)
     for (const texture of textures) {
-      if (this.removed) return;
+      if (this.removed || signal?.aborted) return;
+      if (!current()) break;
       const state = renderer.properties.get(texture) as { __version?: number };
       if (state.__version === texture.version) continue;
       renderer.initTexture(texture);
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     }
+    if (!current()) return this.prepareObject(object, signal);
   }
 
   /**
@@ -661,6 +722,27 @@ export class ThreeMap {
    */
   private compileTarget() {
     return this.gpuWarmTarget ??= new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+  }
+
+  /** compile() links programs but leaves geometry uploads for first use.
+   * Submit the shared body and wheel buffers under the loading screen. */
+  prepareTrafficBuffers(model: THREE.Object3D) {
+    if (this.removed || this.contextLost) return;
+    const meshes: THREE.Mesh[] = [];
+    model.traverseVisible(child => {
+      if (child instanceof THREE.Mesh && child.geometry.attributes.position?.count >= 1000) meshes.push(child);
+    });
+    if (!meshes.length) return;
+    this.syncWarmLights();
+    const previous = this.renderer.getRenderTarget();
+    try {
+      this.renderer.setRenderTarget(this.compileTarget());
+      for (let i = 0; i < meshes.length; i += WARM_BATCH_SIZE) {
+        this.warmBatch.render(this.renderer, this.gpuWarmScene, this.sceneCamera, meshes, i, Math.min(i + WARM_BATCH_SIZE, meshes.length));
+      }
+    } finally {
+      this.renderer.setRenderTarget(previous);
+    }
   }
 
   /** Submit shader links, then poll on subsequent frames instead of blocking the first draw. */
@@ -695,7 +777,12 @@ export class ThreeMap {
     }
   }
 
+  startupUploadsPending() {
+    return this.gpuWarmQueue.length > 0 || this.gpuWarmFence != null;
+  }
+
   startupProgramsReady() {
+    if (this.contextLost) return false;
     this.startupPreparation ??= this.prepareStartupPrograms();
     return this.startupPreparation.next().done === true;
   }
@@ -787,6 +874,8 @@ export class ThreeMap {
   /** Load a transfer destination while keeping the old camera and car visible. */
   private flightStream: { at: LngLat; radius: number; visualOnly: true } | null = null;
   private flightView = 0;
+  private lastFlightBearing = NaN;
+  private lastFlightPitch = NaN;
   private readonly flightResolution = new FlightResolution();
   private pixelRatio = 1;
   private readonly resizeScratch = new THREE.Vector2();
@@ -794,6 +883,9 @@ export class ThreeMap {
   private renderScale = 1;
   /** share kept of the distance the haze is pushed out in flight (FlightResolution, eased) */
   private flightHaze = 1;
+  private coverageFog = Infinity;
+  private coverageAt = 0;
+  private busyFrame = false;
   /** metres the haze stands further off (less near) than medium quality: the quality setting (setReach) */
   private extraReach = 0;
   /**
@@ -808,7 +900,7 @@ export class ThreeMap {
   setFlightView(amount: number) { this.flightView = amount; }
 
   setFlightStream(at: LngLat | null) {
-    this.flightStream = at ? { at, radius: 1400, visualOnly: true } : null;
+    this.flightStream = at ? { at, radius: 1800, visualOnly: true } : null;
   }
 
   setStreamDestination(at: LngLat | null, radius = this.loadRadius) {
@@ -864,6 +956,8 @@ export class ThreeMap {
   // ---- camera -------------------------------------------------------------
   jumpTo(options: { center?: LngLatLike; zoom?: number; pitch?: number; bearing?: number; elevation?: number }) {
     const s = this.camera.state;
+    this.pendingZoom = null;
+    this.lastRestFrame = -Infinity;
     if (options.center) s.center = toLngLat(options.center);
     if (options.zoom != null) s.zoom = options.zoom;
     if (options.pitch != null) s.pitch = Math.min(this.maxPitch, Math.max(0, options.pitch));
@@ -892,6 +986,7 @@ export class ThreeMap {
    * of canvas.clientWidth: that read, after the frame's style writes, forced a layout each time.
    */
   viewSize() { return { width: this.camera.state.width, height: this.camera.state.height }; }
+  hudBounds: Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>[] = [];
   getCanvasContainer() { return this.container; }
   getContainer() { return this.container; }
 
@@ -1063,9 +1158,22 @@ export class ThreeMap {
   }
 
   /** Where the player car is; buildings between it and the camera become see-through. Null turns it off. */
-  /** `lamps`: headlights mounted elsewhere than a car's nose (the mech's turning cabin) */
-  setFocusCar(at: [number, number] | null, altitude = 0, heading = 0, pitch = 0, lamps?: FocusLamps | FocusLamps[]) {
-    this.focusCar = at ? { at: [...at], altitude, heading, pitch, lamps } : null;
+  setFocusCar(at: [number, number] | null, altitude = 0, heading = 0) {
+    this.focusCar = at ? { at: [...at], altitude, heading } : null;
+  }
+
+  private placeHeadlights(lamps: FocusLamps | FocusLamps[]) {
+    const u = this.uniforms;
+    const pairs = Array.isArray(lamps) ? lamps : [lamps];
+    u.uHeadCount.value = Math.min(MAX_HEADLIGHT_PAIRS, pairs.length);
+    for (let i = 0; i < u.uHeadCount.value; i++) {
+      const { offset, up, separation, heading, dip, rangeScale, power, narrow } = pairs[i];
+      u.uHeadPos.value[i].set(offset.e, up, -offset.n).add(u.uCar.value);
+      u.uHeadSide.value[i].set(separation.e, separation.u, -separation.n);
+      const flat = Math.cos(dip);
+      u.uHeadDir.value[i].set(Math.sin(heading) * flat, -Math.sin(dip), -Math.cos(heading) * flat);
+      u.uHeadShape.value[i].set(rangeScale ?? 1, power ?? 1, narrow ?? 0);
+    }
   }
 
   toggleHeadlights() {
@@ -1075,10 +1183,10 @@ export class ThreeMap {
 
   /** First building hit along a shot (like CityBuildings.shoot); `mark` leaves a bullet hole, `holeScale` times the usual size. */
   /** `bullets`: machine-gun fire, which goes through a fence and leaves it standing (anything heavier breaks the bay it hits). */
-  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1, scorch = 0, bullets = false): { point: [number, number]; altitude: number; glass?: boolean; normal?: [number, number, number] } | null {
+  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1, scorch = 0, bullets = false, treeForce?: number): { point: [number, number]; altitude: number; glass?: boolean; normal?: [number, number, number] } | null {
     const exaggeration = this.exaggeration;
     const hit = this.world.raycastBuildings(from, fromAlt, to, toAlt, exaggeration);
-    // a tree or street lamp in front of the wall takes the bullet and goes down
+    // a tree in front of the wall breaks on the trunk (a spruce, on a cone); a lamp goes down
     const prop = this.world.raycastProps(from, fromAlt, to, toAlt, exaggeration, 0, false, bullets);
     // bus-shelter glass panes shatter instead of taking a wall hole
     const glass = this.world.raycastGlass(from, fromAlt, to, toAlt, exaggeration);
@@ -1096,7 +1204,12 @@ export class ThreeMap {
     }
     if (prop && propT < wallT) {
       if (mark) {
-        if (this.world.topple(prop, performance.now()) >= 50) this.emit('topple', { point: prop.point });
+        const fell = prop.live.data.vegetation.fell;
+        const kind = fell[prop.index];
+        const height = fell[prop.index + 4];
+        const base = fell[prop.index + 3] * exaggeration;
+        const snap = kind === PROP_KIND.tree ? treeSnap(prop.altitude - base, height, fell[prop.index + 6], holeScale, scorch, treeForce) : null;
+        if (this.world.topple(prop, performance.now(), 0, true, snap) >= 50) this.emit('topple', { point: prop.point });
         this.triggerRepaint();
       }
       return { point: prop.point, altitude: prop.altitude };
@@ -1109,6 +1222,32 @@ export class ThreeMap {
       if (wall && this.addBrokenPane(hit.point, hit.altitude, hit.normal)) return { ...hit, glass: true };
     }
     return hit;
+  }
+
+  /** Check a fast taxiing jet's nose or wing. A tree or pole must not hide a solid obstacle. */
+  taxiProbeBlocked(from: LngLat, to: LngLat, altitude: number, heading: number, speed: number,
+    knocked: (kind: number, height: number) => void) {
+    const exag = this.exaggeration;
+    if (this.world.raycastBuildings(from, altitude, to, altitude, exag)
+      || this.world.raycastGlass(from, altitude, to, altitude, exag)) return true;
+    let prop = this.world.raycastProps(from, altitude, to, altitude, exag);
+    while (prop) {
+      const { index, key } = prop;
+      const fell = prop.live.data.vegetation.fell;
+      const kind = fell[index];
+      if (kind !== PROP_KIND.tree && kind !== PROP_KIND.lamp && kind !== PROP_KIND.railMast) return true;
+      // Push along the ground roll even when a swept-back wing makes contact.
+      const dirX = Math.sin(heading), dirZ = -Math.cos(heading);
+      const side = Math.sign(prop.dirZ * dirX - prop.dirX * dirZ) || prop.side;
+      this.world.topple({ ...prop, dirX, dirZ, side }, performance.now(), speed);
+      const next = this.world.raycastProps(from, altitude, to, altitude, exag);
+      if (next?.key === key) return true; // a stump that cannot be toppled again
+      if (kind === PROP_KIND.tree) this.emit('topple', { point: prop.point });
+      knocked(kind, fell[index + 4]);
+      this.triggerRepaint();
+      prop = next;
+    }
+    return false;
   }
 
   /**
@@ -1132,7 +1271,7 @@ export class ThreeMap {
     let clearedAt: [number, number] | null = null;
     let knocked: number | null = null;
     let height = 0;
-    const shelterMin = 100 / 3.6; // bus stops only fly aside above 100 km/h
+    const shelterMin = kmhToMs(FLY_KMH); // bus stops only fly aside above FLY_KMH
     for (let s = 0; s < steps; s++) {
       const t0 = s / steps, t1 = (s + 1) / steps;
       const a: [number, number] = [from[0] + (to[0] - from[0]) * t0, from[1] + (to[1] - from[1]) * t0];
@@ -1141,12 +1280,12 @@ export class ThreeMap {
       if (!prop) continue;
       const kind = prop.live.data.vegetation.fell[prop.index];
       // below 100: shelter stays a hard wall (buildingsNear); don't tip it
-      if (kind === 2 && speed < shelterMin) continue;
+      if (kind === PROP_KIND.shelter && speed < shelterMin) continue;
       slowKmh = this.world.topple(prop, performance.now(), speed);
       knocked = kind;
       height = prop.live.data.vegetation.fell[prop.index + 4];
       if (slowKmh >= 50) this.emit('topple', { point: prop.point });
-      if (kind === 2 || kind === 7) { clearedSolid = true; clearedAt = [prop.point[0], prop.point[1]]; }
+      if (kind === PROP_KIND.shelter || kind === PROP_KIND.dumpster) { clearedSolid = true; clearedAt = [prop.point[0], prop.point[1]]; }
       break; // one prop per move step — next physics tick can fell another
     }
     if (slowKmh > 0 || clearedSolid) this.triggerRepaint();
@@ -1332,12 +1471,12 @@ export class ThreeMap {
   /**
    * Street lamps at night. Their light is baked per tile (every lamp at once, see
    * tiles/vegetationTile lampLight), so here is only how lit (night) and the colour:
-   * warm heads, or the futuristic glass posts' blue.
+   * the night grade's common tint, or the architecture's lamp colour.
    */
   private placeLamps() {
     const u = this.uniforms;
     const night = this.lighting?.night ?? 0;
-    const futuristic = u.uSkin.value > 1.5 && u.uSkin.value < 2.5;
+    const futuristic = this.skinId === 'futuristic';
     u.uLampOn.value = Math.min(1, Math.max(0, (night - 0.05) * 1.5));
     u.uLampOmni.value = futuristic ? 1 : 0;
     // the cones show only from classic heads after dusk; by day they were thousands of
@@ -1477,18 +1616,11 @@ export class ThreeMap {
   }
 
   /**
-   * Something that casts the sun's shadow came, went, changed shape or moved (a tree fell, a car
-   * parked or drove off): the maps that cover it are drawn again.
+   * A static caster changed (a tree fell or a tile arrived). Redraw the maps that cover it.
    */
   shadowTouched(object?: THREE.Object3D) {
     this.sunShadow.touched(object);
     this.nearShadow.touched(object);
-  }
-
-  /** Whether the sharp map round the car shades this point (scene metres) in full: there a parked car's own shadow is its. */
-  nearShadowCovers(point: THREE.Vector3) {
-    const area = this.uniforms.uNearArea.value;
-    return this.uniforms.uNearParams.value.x > 0.5 && Math.hypot(point.x - area.x, point.z - area.y) < area.z * 0.9;
   }
 
   /**
@@ -1537,6 +1669,7 @@ export class ThreeMap {
   /** @internal */ removeMarker(marker: ThreeMarker) { this.markers.delete(marker); marker.getElement().remove(); }
   /** @internal */ placeMarker(marker: ThreeMarker) {
     const el = marker.getElement();
+    if (el.style.display === 'none') return;
     const goalPin = el.classList.contains('map-pin');
     const [lng, lat] = marker.position();
     // stands on the ground under it: known once its tile is in (kept after the tile goes);
@@ -1575,7 +1708,7 @@ export class ThreeMap {
 
   // ---- rendering ----------------------------------------------------------
   triggerRepaint() {
-    if (this.frame || this.removed) return;
+    if (this.frame || this.removed || this.contextLost) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       this.render();
@@ -1584,6 +1717,7 @@ export class ThreeMap {
 
   /** Synchronous render, like Map.redraw(); used by the benchmark. */
   redraw() {
+    this.lastRestFrame = -Infinity;
     this.render();
     return this;
   }
@@ -1594,7 +1728,8 @@ export class ThreeMap {
    * frame booked by the last tick still waiting, so the world was drawn every other
    * frame (30 Hz under a 60 Hz tick). One draw a frame, in the frame it was asked for.
    */
-  renderFrame() {
+  renderFrame(updateMs = 0, resting = false) {
+    this.busyFrame = updateMs > 12 && !this.screenStream && !this.streamBurst;
     if (this.removed || document.hidden) return;
     if (this.frame) {
       cancelAnimationFrame(this.frame);
@@ -1604,7 +1739,10 @@ export class ThreeMap {
     // canvas keeps its size (resizing it reallocated the drawing buffer, a hitch of its own
     // each step)
     const now = performance.now();
-    const level = this.flightResolution.update(now, !this.screenStream);
+    this.resting = resting && !this.starting && !this.coveredDraws && !this.streamCalm && !this.streamDestination;
+    const level = this.resting && !this.screenStream
+      ? this.flightResolution.hold(now)
+      : this.flightResolution.update(now, !this.screenStream && !this.starting && !this.coveredDraws);
     this.renderScale = level.scale;
     this.postFx.setMultisample(level.multisample);
     // the haze comes in and goes out over a couple of seconds, not in a step
@@ -1623,6 +1761,7 @@ export class ThreeMap {
     if (size.x !== width || size.y !== height || this.renderer.getPixelRatio() !== this.pixelRatio) {
       this.renderer.setDrawingBufferSize(width, height, this.pixelRatio);
     }
+    this.lastRestFrame = -Infinity;
     this.camera.state.width = width;
     this.camera.state.height = height;
     this.emit('resize', {});
@@ -1681,16 +1820,27 @@ export class ThreeMap {
   private warmGpu() {
     const renderer = this.renderer;
     const gl = renderer.getContext() as WebGL2RenderingContext;
+    // The browser can invalidate the context before it dispatches the event.
+    if (gl.isContextLost()) return;
     if (this.gpuWarmFence) {
       const status = gl.clientWaitSync(this.gpuWarmFence, 0, 0);
       if (status === gl.TIMEOUT_EXPIRED) return;
       gl.deleteSync(this.gpuWarmFence);
       this.gpuWarmFence = null;
-      this.gpuWarmSubmitted = [];
+      this.gpuWarmSubmitted.length = 0;
+    }
+    // The full facade is the slowest program. Submit both regular mesh variants
+    // after the vehicle layer installs the scene lights and the camera sets the
+    // material side. Submitting sooner links a second, unused unlit variant.
+    // No draw or upload here. The real meshes still run the normal readiness check
+    // below with their actual geometry, lights and material version.
+    if (this.starting && !this.facadeLinkStarted && this.getLayer('vehicle')) {
+      this.facadeLinkStarted = true;
+      const probe = new THREE.Mesh(undefined, [this.world.farMat, this.world.distantMat]);
+      this.prepareShaders(probe);
+      probe.geometry.dispose();
     }
     if (this.streamingCalm() || !this.gpuWarmQueue.length) return;
-    if (!this.startupWarmPrograms.every(program => program.isReady())) return;
-    this.startupWarmPrograms = [];
     // A mesh is hidden until it is warmed, so the order is what the player sees first: the
     // ground, water and roads (negative render order) before buildings and plants, and the
     // tiles nearest the car (or where it is being taken) before far ones. First come first
@@ -1709,9 +1859,9 @@ export class ThreeMap {
     if (mapOrder !== this.gpuWarmMapOrder) { this.gpuWarmMapOrder = mapOrder; this.gpuWarmSortedLength = -1; }
     // (and at once when the queue has doubled since: in a long fast flight it only grew)
     const overgrown = this.gpuWarmQueue.length > 2 * Math.max(1000, this.gpuWarmSortedLength);
-    if (overgrown || (nowWarm - this.gpuWarmSortedAt > 250 && this.gpuWarmQueue.length !== this.gpuWarmSortedLength)) {
+    if (this.gpuWarmSortedLength < 0 || overgrown || (nowWarm - this.gpuWarmSortedAt > 250 && this.gpuWarmQueue.length !== this.gpuWarmSortedLength)) {
       const focus = this.streamDestination?.at ?? (mapOrder ? null : this.focusCar?.at) ?? this.camera.state.center;
-      const detailLate = mapOrder ? 1e6 : 400;
+      const detailLate = mapOrder || this.flightStream ? 1e6 : 400;
       const groupRank = new Map<THREE.Object3D, number>();
       const keyed: { mesh: THREE.Mesh; rank: number }[] = [];
       for (const mesh of this.gpuWarmQueue) {
@@ -1719,7 +1869,7 @@ export class ThreeMap {
         while (group?.parent && group.parent !== this.world.root) group = group.parent;
         // a tile let go: its meshes stayed queued to the end (and its whole data with them,
         // through their onBeforeRender), re-sorted four times a second and each a slot
-        if (group?.parent !== this.world.root) continue;
+        if (group?.parent !== this.world.root) { this.gpuWarmLayers.delete(mesh); continue; }
         let d = groupRank.get(group);
         if (d === undefined) groupRank.set(group, d = Math.min(1e5, this.world.groupDistance(group, focus)));
         // what is hidden now (plants and props past their reach, a tile culled) after all that shows
@@ -1737,86 +1887,91 @@ export class ThreeMap {
     const warmTarget = this.compileTarget();
     // driving: several small uploads a frame (one a frame left a 10 000 mesh backlog)
     // (the open map stands still: twice the uploads a frame there, as for the tile installs)
-    const deadline = performance.now() + (this.starting ? 6 : this.streamBurst ? 5 : mapOrder ? 6 : 1.5);
+    const deadline = performance.now() + (this.starting ? 5 : this.streamBurst ? 4 : mapOrder ? 3 : 1.25);
     // slots: a big upload takes one, a small batch of plants or props a quarter (most of the
     // queue is those, and the draw call round them cost more than their bytes); the deadline
     // is what bounds the frame
-    let remaining = this.starting ? 6 : this.streamBurst ? 6 : mapOrder ? 16 : 6;
+    let remaining = this.starting ? 12 : this.streamBurst ? 6 : mapOrder ? 10 : this.busyFrame ? 1 : 6;
     // The driver can defer the cost of buffer uploads until the scene draw.
     // During travel, don't submit several multi-MiB chunks together.
     // A visible frame must not hand the driver several multi-MiB uploads: it pays
     // them on the scene draw, which was the hitch at the end of the fly-in.
     // The loader is covered, so it may move more per frame; the map, standing
     // still, a little more than a drive.
-    const byteBudget = this.starting ? 6 * 1048576 : mapOrder ? 4 * 1048576 : 2 * 1048576;
+    const byteBudget = this.starting ? 6 * 1048576 : mapOrder ? 4 * 1048576 : this.busyFrame ? 524288 : 2 * 1048576;
     let uploaded = 0;
     let consumed = 0;
+    const deferred: THREE.Mesh[] = [];
+    const checked = new Set<{ isReady: () => boolean }[]>();
+    // Bound the look-ahead even with thousands of identical, still linking meshes.
+    const limit = Math.min(64, this.gpuWarmQueue.length);
     try {
       renderer.setRenderTarget(warmTarget);
-      while (remaining > 0 && consumed < this.gpuWarmQueue.length && performance.now() < deadline) {
-        const source = this.gpuWarmQueue[consumed++];
-        // Unloaded tiles detach their group; do not resurrect disposed buffers.
-        if (!source.parent?.parent) continue;
-        const bytes = ownBytes(source);
-        // A single oversized mesh must still make progress on the next frame.
-        if (uploaded && uploaded + bytes > byteBudget) { consumed--; break; }
-        uploaded += bytes;
-        remaining -= bytes > 256 * 1024 ? 1 : 0.25;
-        const geometry = source.geometry;
-        const instanced = source instanceof THREE.InstancedMesh;
-        const proxy = instanced ? this.warmInstanced : this.warmMesh;
-        proxy.geometry = geometry;
-        proxy.material = source.material;
-        if (instanced) {
-          this.warmInstanced.instanceMatrix = source.instanceMatrix;
-          this.warmInstanced.instanceColor = source.instanceColor;
-          this.warmInstanced.count = Math.min(source.count, 1);
-        }
-        proxy.frustumCulled = false;
-        proxy.matrixAutoUpdate = false;
-        proxy.matrix.copy(source.matrixWorld);
-        proxy.onBeforeRender = source.onBeforeRender;
-        if (this.starting) {
+      while (remaining > 0 && consumed < limit && performance.now() < deadline) {
+        const queue = this.gpuWarmQueue;
+        // Unloaded tiles detach their group. Never resurrect their buffers.
+        if (!queue[consumed].parent?.parent) { this.gpuWarmLayers.delete(queue[consumed++]); continue; }
+        let end = consumed;
+        let waiting = false;
+        while (end < limit && end - consumed < WARM_BATCH_SIZE && remaining > 0) {
+          const source = queue[end];
+          if (!source.parent?.parent) break;
+          const bytes = ownBytes(source);
+          const large = bytes > 256 * 1024;
+          // A single oversized mesh must still be able to advance the queue.
+          if ((large && end > consumed) || (uploaded && uploaded + bytes > byteBudget)) break;
           const variant = source instanceof THREE.InstancedMesh ? (source.instanceColor ? 2 : 1) : 0;
-          let known = this.startupWarmVariants.get(source.material);
-          if (!known) this.startupWarmVariants.set(source.material, known = new Set());
-          if (!known.has(variant)) {
-            known.add(variant);
-            this.startupWarmPrograms = this.linkPrograms(proxy);
-            if (!this.startupWarmPrograms.every(program => program.isReady())) {
-              consumed--;
+          const mat = source.material;
+          let known = this.startupWarmVariants.get(mat);
+          if (!known) this.startupWarmVariants.set(mat, known = new Map());
+          const key = Array.isArray(mat) ? mat.map(m => m.uuid + '/' + m.version + '/' + m.side).join(',') : 3 * mat.version + mat.side;
+          let state = known.get(variant);
+          if (!state || state.key !== key) {
+            const pending = this.linkPrograms(source);
+            if (mat === this.world?.farMat || mat === this.world?.airportMat) {
+              // Buildings enter the queue with the full material. Prepare the other
+              // program against the same geometry before the first distant draw.
+              pending.push(...this.linkPrograms(new THREE.Mesh(source.geometry, this.world.distantMat)));
+            }
+            state = { key, pending };
+            known.set(variant, state);
+          }
+          if (state.pending.length) {
+            if (checked.has(state.pending) || !state.pending.every(program => program.isReady())) {
+              checked.add(state.pending);
+              waiting = true;
               break;
             }
+            state.pending = [];
           }
+          end++;
+          uploaded += bytes;
+          remaining -= large ? 1 : 0.25;
+          if (large) break;
         }
-        const { start, count } = geometry.drawRange;
-        this.gpuWarmScene.add(proxy);
-        try {
-          // A zero-count draw uploads buffers but can leave driver compilation
-          // deferred until the first real draw during a camera turn.
-          geometry.setDrawRange(start, Math.min(count, 3));
-          renderer.render(this.gpuWarmScene, this.sceneCamera);
+        if (end === consumed && !waiting) break;
+        if (end > consumed) this.warmBatch.render(renderer, this.gpuWarmScene, this.sceneCamera, queue, consumed, end);
+        while (consumed < end) {
+          const source = queue[consumed++];
           source.layers.mask = this.gpuWarmLayers.get(source) ?? 1;
           this.gpuWarmLayers.delete(source);
           if (source.castShadow) this.shadowTouched(source);
           this.gpuWarmSubmitted.push(source);
-        } finally {
-          geometry.setDrawRange(start, count);
-          this.gpuWarmScene.remove(proxy);
-          // Instance attributes belong to source. Disposing the proxy here
-          // would delete their shared GPU buffers and force a second upload.
         }
+        // No layer change or upload budget charged for a pending mesh.
+        if (waiting) deferred.push(queue[consumed++]);
       }
     } finally {
-      // Compact once per batch, leaving a pending shader at the head.
+      // Rotate blocked entries once, retaining their masks even after finishStartup.
       this.gpuWarmQueue.splice(0, consumed);
-      this.gpuWarmSortedLength -= consumed;
+      for (const mesh of deferred) this.gpuWarmQueue.push(mesh);
+      this.gpuWarmSortedLength -= consumed - deferred.length;
       renderer.setRenderTarget(target);
     }
     if (this.gpuWarmSubmitted.length) {
       this.gpuWarmFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       if (this.gpuWarmFence) gl.flush(); // poll completion on a later frame
-      else this.gpuWarmSubmitted = [];
+      else this.gpuWarmSubmitted.length = 0;
     }
   }
 
@@ -1827,8 +1982,15 @@ export class ThreeMap {
   }
 
   private render() {
+    if (this.bootFence || this.contextLost) return;
     if (this.removed || document.hidden) return;
     const cpuStart = performance.now();
+    // Gate both animation ticks and async repaints. Pan, zoom and resize invalidate
+    // this delay. Simulation, streaming requests and UI keep their own clocks.
+    if (this.resting) {
+      if (cpuStart - this.lastRestFrame < 49) return;
+      this.lastRestFrame = cpuStart;
+    } else this.lastRestFrame = -Infinity;
     if (this.starting) {
       if (cpuStart - this.lastStartupFrame < 32) return;
       this.lastStartupFrame = cpuStart;
@@ -1842,8 +2004,19 @@ export class ThreeMap {
       ?? (-cam.state.bearing * Math.PI / 180);
     // top-down map: stream the whole screen rectangle so corners don't go black
     // (circular load/unload drops tiles while they are still on screen)
-    const above = Math.max(0, cam.cameraAltitude() - cam.state.elevation);
+    let above = Math.max(0, cam.cameraAltitude() - cam.state.elevation);
     const mapView = !this.starting && (this.screenStream || (cam.state.pitch < 25 && above > 900));
+    // Keep the last complete view on screen while the wider footprint is
+    // requested. A failed tile must never lock the camera.
+    if (!mapView) this.pendingZoom = null;
+    const pending = this.pendingZoom;
+    if (pending) {
+      if (cpuStart >= pending.until || pending.tiles.every(tile => this.world.baseReady(tile))) {
+        this.jumpTo({ center: pending.center, zoom: pending.zoom });
+        cam.update();
+        above = Math.max(0, cam.cameraAltitude() - cam.state.elevation);
+      } else this.triggerRepaint();
+    }
     const screen = mapView ? this.screenGroundBounds() : null;
     const focus = this.focusCar;
     const inFlightView = !mapView && this.flightView > 0.03 && focus;
@@ -1855,21 +2028,18 @@ export class ThreeMap {
     this.world.hazeCut = FLIGHT_HAZE_M * this.flightView * (1 - this.flightHaze);
     this.world.reachMore = this.reachNow();
     this.world.uploadBacklog = this.gpuWarmQueue.length;
-    if (this.starting) {
-      const reach = bootReach(this.extraReach ?? 0, cam.state.width || 1, cam.state.height || 1);
-      this.world.bootFullRadius = reach.full;
-      this.world.bootLiteRadius = reach.lite;
-    }
+    if (this.starting) this.updateBootReach();
     this.world.update(
       cam.state.center,
       streamHeading,
       this.streamBurst && !this.streamingCalm(),
-      screen ?? undefined,
+      this.pendingZoom?.bounds ?? screen ?? undefined,
       this.streamingCalm(),
       this.focusCar?.at,
       this.streamDestination ?? this.flightStream ?? undefined,
       flightDetail,
-      this.starting,
+      this.starting || this.coveredDraws,
+      this.busyFrame,
     );
     if (this.starting) {
       // The DOM loader covers the canvas. Stream and upload assets without drawing
@@ -1903,6 +2073,19 @@ export class ThreeMap {
     let fogNear = 900 + fogLift + 760 * this.flightView * this.flightHaze + reach * 0.6;
     let fogFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView * this.flightHaze + reach;
     this.sightFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView + this.extraReach;
+    // A late worker or a slow network must not expose the end of the ground.
+    // Pull haze in immediately, ease it back out once the base buffers arrive.
+    // Leave gameplay sight range unchanged, and never fog out the aircraft.
+    if (this.flightStream && !mapView && !this.streamDestination) {
+      const eye = cam.cameraMercator;
+      const covered = this.world.flightCoverage([lngFrom01(eye.x), latFrom01(eye.y)], fogFar + 100);
+      const safe = Math.max(850, covered - 100);
+      const recovery = Math.min(0.1, (cpuStart - this.coverageAt) / 1000) * 650;
+      this.coverageAt = cpuStart;
+      this.coverageFog = Math.min(safe, this.coverageFog + recovery);
+      fogFar = Math.min(fogFar, this.coverageFog);
+      fogNear = Math.min(fogNear, fogFar * 0.75);
+    } else this.coverageFog = Infinity;
     // M-map / top-down: ground sits ~`above` metres from the camera. Chase fog
     // (≤2.1 km) then paints the whole city as solid sky — pink at dusk. Push the
     // haze past the ground so the map underfoot stays readable.
@@ -1929,9 +2112,6 @@ export class ThreeMap {
     this.uniforms.uCameraPos.value.set((eye.x - this.origin.x01) / perMeter, eye.z / perMeter, (eye.y - this.origin.y01) / perMeter);
     this.uniforms.uFlightDetail.value = flightDetail;
     this.uniforms.uPaneDetail.value = this.windowDetail(mapView);
-    // At 85% of the fog interval smoothstep exceeds the façade shader's
-    // 0.92 cutoff. The overhead map keeps the entire screen rectangle.
-    this.world.cullBuildings(clip, this.uniforms.uCameraPos.value, mapView ? Infinity : fogNear + (fogFar - fogNear) * 0.85);
     this.world.updateFloraDetail(this.uniforms.uCameraPos.value, Math.max(above, flightHeight), flightDetail);
     this.placeLamps();
     this.updateLighting(eye, perMeter);
@@ -1943,52 +2123,36 @@ export class ThreeMap {
     const nightLights = this.focusCar ? Math.min(1, (this.lighting?.night ?? 0) * 1.4) : 0;
     const playerLights = this.headlightsEnabled ? nightLights : 0;
     this.uniforms.uHeadOn.value = playerLights;
-    for (const layer of this.fused) (layer as { setHeadlights?: (night: number, player: number) => void }).setHeadlights?.(nightLights, playerLights);
+    this.uniforms.uHeadCount.value = 0;
+    for (const layer of this.fused) layer.setHeadlights?.(nightLights, playerLights);
     if (this.focusCar) {
-      const { at, altitude, heading, pitch, lamps } = this.focusCar;
+      const { at, altitude } = this.focusCar;
       this.uniforms.uCar.value.set((mercatorX01(at[0]) - this.origin.x01) / perMeter, altitude, (mercatorY01(at[1]) - this.origin.y01) / perMeter);
-      if (playerLights > 0) {
-        const pairs = Array.isArray(lamps) ? lamps : [lamps];
-        const count = Math.min(MAX_HEADLIGHT_PAIRS, pairs.length);
-        this.uniforms.uHeadCount.value = count;
-        for (let index = 0; index < count; index++) {
-          const pair = pairs[index];
-          const position = this.uniforms.uHeadPos.value[index].copy(this.uniforms.uCar.value);
-          const direction = this.uniforms.uHeadDir.value[index];
-          const side = this.uniforms.uHeadSide.value[index];
-          this.uniforms.uHeadShape.value[index].set(pair?.rangeScale ?? 1, pair?.power ?? 1, pair?.narrow ?? 0);
-          const h = pair?.heading ?? heading;
-          const p = pair ? -pair.dip : pitch;
-          const cp = Math.cos(p), sp = Math.sin(p);
-          this.headFlat.set(Math.sin(h), 0, -Math.cos(h));
-          this.headFwd.copy(this.headFlat).multiplyScalar(cp).y += sp;
-          if (pair) {
-            if (pair.offset) {
-              position.x += pair.offset.e;
-              position.z -= pair.offset.n;
-            } else position.addScaledVector(this.headFlat, pair.forward);
-            position.y += pair.up;
-            direction.copy(this.headFwd).normalize();
-          } else {
-            // The car's nose and its beams tilt with the car on ramps and hills.
-            this.headUp.copy(this.headFlat).multiplyScalar(-sp).y += cp;
-            position.addScaledVector(this.headFwd, 2).addScaledVector(this.headUp, 0.72);
-            direction.copy(this.headFwd).addScaledVector(this.headUp, -0.1).normalize();
-          }
-          const separation = pair?.separation;
-          if (separation) side.set(separation.e, separation.u, -separation.n);
-          else side.set(Math.cos(h), 0, Math.sin(h)).multiplyScalar(pair?.spread ?? 0.62);
-        }
-      }
     }
+
+    // Cull after positioning effects and the car, so a newly intersected batch
+    // immediately gets the full shader. The overhead map keeps the entire screen.
+    const buildingFar = mapView ? Infinity : fogNear + (fogFar - fogNear) * 0.85;
+    // Measure the actual camera, including free look and the chase camera's catch-up.
+    const sweeping = !!inFlightView && (Math.abs(wrapDegrees(cam.state.bearing - this.lastFlightBearing)) > 0.5
+      || Math.abs(cam.state.pitch - this.lastFlightPitch) > 0.5);
+    this.lastFlightBearing = inFlightView ? cam.state.bearing : NaN;
+    this.lastFlightPitch = inFlightView ? cam.state.pitch : NaN;
+    this.world.cullBuildings(clip, this.uniforms.uCameraPos.value, buildingFar, !mapView && !inFlightView, sweeping);
 
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     const args = { defaultProjectionData: { mainMatrix: cam.mainMatrix.elements, fallbackMatrix: cam.mainMatrix.elements, tileMercatorCoords: [0, 0, 1, 1] }, shaderData: { variantName: 'mercator' } };
     const sceneEnd = performance.now();
-    for (const layer of this.layers) layer.prerender?.(gl, args);
+    for (const layer of this.layers) {
+      if (!layer.prerender) continue;
+      try { layer.prerender(gl, args); }
+      finally { this.renderer.resetState(); }
+    }
     // scene layers update their state and placement first, then everything draws in one pass
     for (const layer of this.fused) {
       layer.render?.(gl, args);
+      const lamps = playerLights > 0.02 && layer.focusLamps?.();
+      if (lamps) this.placeHeadlights(lamps);
       layer.scene!.matrix.multiplyMatrices(this.mercatorToScene, layer.placement!);
       layer.scene!.matrixWorldNeedsUpdate = true;
     }
@@ -1997,10 +2161,12 @@ export class ThreeMap {
     this.perfMonitor?.beginGpu();
     const layersEnd = performance.now();
     // each stage between its own marks; what falls between them is counted as the rest
-    let warmEnd = layersEnd, shadowEnd = layersEnd, drawStart = layersEnd, drawEnd = layersEnd, postStart = layersEnd, postEnd = layersEnd;
+    let warmEnd = layersEnd, matricesEnd = layersEnd, shadowEnd = layersEnd, drawStart = layersEnd, drawEnd = layersEnd, postStart = layersEnd, postEnd = layersEnd;
     try {
       this.warmGpu();
       warmEnd = performance.now();
+      this.scene.updateMatrixWorld();
+      matricesEnd = performance.now();
       this.updateShadow(above, mapView, flightDetail, perMeter);
       shadowEnd = performance.now();
       drawStart = shadowEnd;
@@ -2013,12 +2179,7 @@ export class ThreeMap {
     } finally {
       this.perfMonitor?.endGpu();
     }
-    // a layer with a renderer of its own (none of the game's: they all join the scene) draws
-    // over the finished picture on the canvas; resync after it, as it shares this context
-    for (const layer of this.layers) {
-      if (!this.fused.includes(layer)) layer.render?.(gl, args);
-    }
-    this.renderer.resetState();
+    this.drawOverlays(gl, args);
     const markersStart = performance.now();
     for (const marker of this.markers) this.placeMarker(marker);
     const markersEnd = performance.now();
@@ -2027,21 +2188,21 @@ export class ThreeMap {
     const monitor = this.perfMonitor;
     if (monitor) {
       const stages = {
-        'Игра': this.updateCpuMs,
-        'Стриминг': streamEnd - cpuStart,
-        'Сцена и LOD': sceneEnd - streamEnd,
-        'Слои': layersEnd - sceneEnd,
-        'Прогрев GPU': warmEnd - layersEnd,
-        'Тени': shadowEnd - warmEnd,
-        'Сцена, отправка': drawEnd - drawStart,
-        'Постобработка, отправка': postEnd - postStart,
-        'Маркеры': markersEnd - markersStart,
-        'Обработчики render': frameEnd - markersEnd,
+        'perf.stage.game': this.updateCpuMs,
+        'perf.stage.stream': streamEnd - cpuStart,
+        'perf.stage.scene': sceneEnd - streamEnd,
+        'perf.stage.layers': layersEnd - sceneEnd,
+        'perf.stage.warm': warmEnd - layersEnd,
+        'perf.stage.shadows': shadowEnd - matricesEnd,
+        'perf.stage.draw': (matricesEnd - warmEnd) + (drawEnd - drawStart),
+        'perf.stage.post': postEnd - postStart,
+        'perf.stage.markers': markersEnd - markersStart,
+        'perf.stage.render': frameEnd - markersEnd,
       };
       // the GPU query's end, layers drawn on their own, the state reset
-      const counted = frameEnd - cpuStart - (stages['Стриминг'] + stages['Сцена и LOD'] + stages['Слои'] + stages['Прогрев GPU']
-        + stages['Тени'] + stages['Сцена, отправка'] + stages['Постобработка, отправка'] + stages['Маркеры'] + stages['Обработчики render']);
-      monitor.reportStages({ ...stages, 'Прочее': Math.max(0, counted) });
+      const counted = frameEnd - cpuStart - (stages['perf.stage.stream'] + stages['perf.stage.scene'] + stages['perf.stage.layers'] + stages['perf.stage.warm']
+        + stages['perf.stage.shadows'] + stages['perf.stage.draw'] + stages['perf.stage.post'] + stages['perf.stage.markers'] + stages['perf.stage.render']);
+      monitor.reportStages({ ...stages, 'perf.stage.other': Math.max(0, counted) });
       monitor.reportScene({
         renderScale: this.renderScale,
         format: this.postFx.format,
@@ -2052,6 +2213,18 @@ export class ThreeMap {
       monitor.reportCpu(frameEnd - cpuStart + this.updateCpuMs);
     }
     this.updateCpuMs = 0;
+  }
+
+  /** Only independent layers borrow the GL context after the scene draw. */
+  private drawOverlays(gl: WebGL2RenderingContext, args: RenderArgs) {
+    if (this.layers.length === this.fused.length) return;
+    try {
+      for (const layer of this.layers) {
+        if (!this.fused.includes(layer)) layer.render?.(gl, args);
+      }
+    } finally {
+      this.renderer.resetState();
+    }
   }
 
   /** Next season: real → spring → summer → autumn → winter → real. */
@@ -2171,19 +2344,19 @@ export class ThreeMap {
       const ground = this.groundAt(this.focusCar.at, null);
       if (ground != null) height = this.focusCar.altitude - ground;
     }
-    this.sunShadow.update(this.renderer, this.world.root, focus, ahead, this.uniforms.uSun.value, strength, undefined, height);
+    const wideDrawn = this.sunShadow.update(this.renderer, this.world.root, focus, ahead, this.uniforms.uSun.value, strength, undefined, height);
     // the sharp one on the street only: from 25-60 m up its 90 m square is under the nose and
-    // the wide map does. It draws the whole scene: parked cars cast into it too.
+    // the wide map does. Include landmark layers alongside the world tiles.
     const near = strength * (1 - THREE.MathUtils.smoothstep(height, 25, 60));
-    this.nearShadow.update(this.renderer, this.scene, focus, ahead, this.uniforms.uSun.value, near, undefined, 0);
+    this.nearShadow.update(this.renderer, this.scene, focus, ahead, this.uniforms.uSun.value, near, undefined, 0, wideDrawn);
     // what moves, round where our own shadow falls (in flight, down the sun's rays from us)
     const sun = this.uniforms.uSun.value;
     const along = sun.y > 0.03 ? height / sun.y : Infinity;
     this.movingFocus.copy(focus);
     if (height > 0.5 && along < 400) this.movingFocus.addScaledVector(sun, -along);
     const startMoving = this.perfMonitor ? performance.now() : 0;
-    this.movingShadow.drawMoving(this.renderer, this.movingCasters, this.movingFocus, ahead, sun, strength);
-    this.perfMonitor?.reportStages({ 'Тени движущихся объектов': performance.now() - startMoving });
+    this.movingShadow.drawMoving(this.renderer, this.movingCasters, this.movingFocus, ahead, sun, strength, true);
+    this.perfMonitor?.reportStages({ 'perf.stage.movingShadows': performance.now() - startMoving });
     this.movingCasters.clear();
   }
 
@@ -2318,13 +2491,71 @@ export class ThreeMap {
     }
   }
 
+  // WebGLSync objects and program handles are invalid across a GPU reset.
+  // Three restores its own caches, but it doesn't know about our queues.
+  private loseContext() {
+    this.contextLost = true;
+    this.bootFence = this.gpuWarmFence = null;
+    this.gpuWarmSubmitted.length = 0;
+    this.startupPreparation = null;
+    this.startupWarmVariants = new WeakMap();
+    this.facadeLinkStarted = false;
+    this.sunShadow.resetContext();
+    this.nearShadow.resetContext();
+    this.movingShadow.resetContext();
+    this.emit('webglcontextlost', {});
+  }
+
+  private restoreContext() {
+    this.contextLost = false;
+    this.renderer.setClearColor(new THREE.Color(SKY));
+    if (this.starting) {
+      // Re-upload previously completed tiles under the loader. Pending ones
+      // already have their original layer mask saved and must stay queued once.
+      this.world.root.traverse(object => {
+        if (object instanceof THREE.Mesh && !this.gpuWarmLayers.has(object)) this.world.onMesh(object);
+      });
+      this.gpuWarmSortedLength = -1;
+    }
+    this.emit('webglcontextrestored', {});
+    this.triggerRepaint();
+  }
+
+  private updateBootReach() {
+    const { width, height } = this.camera.state;
+    const reach = bootReach(this.extraReach ?? 0, width || 1, height || 1);
+    this.world.bootFullRadius = reach.full;
+    this.world.bootLiteRadius = reach.lite;
+  }
+
+  // Hidden tabs may get no animation frames. Keep fetching and building
+  // the spawn area without drawing, running gameplay or advancing the camera.
+  private loadHiddenCity() {
+    if (this.removed || !this.starting || !document.hidden) return;
+    this.updateBootReach();
+    this.world.update(this.camera.state.center, 0, true, undefined, false,
+      this.focusCar?.at, undefined, 0, true);
+    if (!this.world.bootHold || this.world.busy()) {
+      this.backgroundTimer = setTimeout(() => this.loadHiddenCity(), 1000);
+    }
+  }
+
   // ---- input (intro screen navigation; disabled while driving) --------------
   private bindInput() {
     const listen = (target: EventTarget, type: string, fn: EventListener, options?: AddEventListenerOptions) => {
       target.addEventListener(type, fn, options);
       this.cleanups.push(() => target.removeEventListener(type, fn, options));
     };
-    listen(document, 'visibilitychange', () => { if (!document.hidden) this.triggerRepaint(); });
+    listen(document, 'visibilitychange', () => {
+      clearTimeout(this.backgroundTimer);
+      if (document.hidden) this.loadHiddenCity();
+      else this.triggerRepaint();
+    });
+    this.loadHiddenCity();
+    this.cleanups.push(() => clearTimeout(this.backgroundTimer));
+    // Three's listeners run first, including its preventDefault() on loss.
+    listen(this.canvas, 'webglcontextlost', () => this.loseContext());
+    listen(this.canvas, 'webglcontextrestored', () => this.restoreContext());
     let drag: { button: number; x: number; y: number; moved: boolean } | null = null;
     listen(this.canvas, 'pointerdown', ((e: PointerEvent) => {
       drag = { button: e.button, x: e.clientX, y: e.clientY, moved: false };
@@ -2359,15 +2590,19 @@ export class ThreeMap {
       e.preventDefault();
       // pixels; Firefox may send lines. A touchpad pinch arrives as a wheel with ctrlKey and small steps.
       const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
-      const zoom = Math.min(22, Math.max(12, this.camera.state.zoom - delta * (e.ctrlKey ? 0.012 : 0.0022)));
+      const from = this.pendingZoom?.zoom ?? this.camera.state.zoom;
+      const zoom = Math.min(22, Math.max(12, from - delta * (e.ctrlKey ? 0.012 : 0.0022)));
       // zoom toward the point under the cursor, like any map
       const rect = this.canvas.getBoundingClientRect();
       const at = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       const before = this.unproject(at);
-      this.jumpTo({ zoom });
+      const state = this.camera.state;
+      const origin = state.center;
+      state.zoom = zoom;
+      this.camera.update();
       const after = this.unproject(at);
-      const [lng, lat] = this.camera.state.center;
-      this.jumpTo({ center: [lng + before.lng - after.lng, lat + before.lat - after.lat] });
+      const center: LngLat = [origin[0] + before.lng - after.lng, origin[1] + before.lat - after.lat];
+      this.jumpTo({ center, zoom });
     }) as EventListener, { passive: false });
     listen(this.canvas, 'contextmenu', (e) => e.preventDefault());
     listen(window, 'keydown', ((e: KeyboardEvent) => {
@@ -2379,8 +2614,12 @@ export class ThreeMap {
   }
 
   remove() {
+    const debug = globalThis as typeof globalThis & { __threeMap?: ThreeMap };
+    if (debug.__threeMap === this) delete debug.__threeMap;
+    if (this.bootFence) (this.renderer.getContext() as WebGL2RenderingContext).deleteSync(this.bootFence);
     if (this.gpuWarmFence) (this.renderer.getContext() as WebGL2RenderingContext).deleteSync(this.gpuWarmFence);
     this.gpuWarmQueue.length = 0;
+    this.gpuWarmSubmitted.length = 0;
     this.gpuWarmTarget?.dispose();
     this.removed = true;
     this.flare.dispose();

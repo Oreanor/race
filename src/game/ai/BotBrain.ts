@@ -96,7 +96,9 @@ export class BotBrain {
 
   /** A look round (see Awareness.look): the host calls it when it can afford the rays. */
   look(now: number, self: { position: Position; heading: number }, candidates: readonly Sensed[], blocked: (who: Sensed) => boolean) {
-    this.awareness.look(now, self, candidates, blocked);
+    const hadSight = this.target?.visible;
+    this.awareness.look(now, self, candidates, blocked, this.targetId);
+    if (hadSight !== this.target?.visible || (!hadSight && this.awareness.contacts.size)) this.thinkAt = 0;
     for (const contact of this.awareness.contacts.values()) if (contact.visible) this.squad?.tell(now, self.position, contact);
   }
 
@@ -115,11 +117,13 @@ export class BotBrain {
     const last = this.awareness.lastAttacker(now);
     let best: Contact | null = null, bestScore = -Infinity;
     for (const contact of this.awareness.contacts.values()) {
-      const score = 100 * Math.max(0, 1 - metersBetween(self, contact.position) / range)
+      const distance = metersBetween(self, contact.position);
+      const stale = now - Math.max(contact.seenAt, contact.hurtAt) > LOST_MS;
+      const score = 100 * Math.max(0, 1 - distance / range)
         + 60 * Math.min(1, contact.hurt * 5)
         + 25 * (1 - (contact.hp ?? 1))
         + (contact.player ? this.temper.playerBias : 0)
-        + (contact.visible ? 20 : 0)
+        + (contact.visible ? 20 + (distance <= this.temper.reach ? 20 : 0) : stale ? -90 : 0)
         + (contact.id === this.targetId ? 15 : 0)
         + (contact.id === last?.id ? 45 : 0)
         - (contact.fleeting ? 30 : 0);
@@ -232,7 +236,7 @@ export class BotBrain {
     const pressed = Boolean(now2 && now2.hurt > 0.02 && now - now2.hurtAt < 4000);
     const inFight = this.state === 'combat' || this.state === 'reposition';
     squad?.report(now, { id: this.id, position: self.position, standoff: temper.standoff, reach: temper.reach, fights: inFight,
-      target: now2 ? { id: now2.id, position: now2.position } : null, pressed });
+      target: now2 ? { id: now2.id, position: now2.position, visible: now2.visible } : null, pressed });
     let goTo: Position | null = null, stop = 0, fire = false;
     if (inFight && now2) {
       const order = squad?.order(now, this.id) ?? { attack: true, slot: null };

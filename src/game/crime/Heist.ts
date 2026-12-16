@@ -13,9 +13,11 @@ import { createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../T
 import { offsetPosition, type Position, type VehicleController } from '../VehicleController.ts';
 import type { VehiclePose } from '../VehiclePose.ts';
 import { metersBetween } from '../meters.ts';
+import { kmhToMs } from '../units.ts';
+import type { ActivePickup } from '../Coins.ts';
 import { SAUCER_ID } from '../Saucer.ts';
 import {
-  ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, POLICE_GIVE_UP_MS, POLICE_IDS, PURSUIT_ESCAPE_M,
+  ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, carShootsGuns, POLICE_GIVE_UP_MS, POLICE_IDS, PURSUIT_ESCAPE_M,
 } from '../tuning.ts';
 
 // Crime: robbing a bank (shoot it open, grab the cash), hijacking a parked car, and the
@@ -28,11 +30,24 @@ const POLICE_JOIN_CHANCE = 0.25;
 /** no patrol joins once the nearest police car is this far behind (m): we are getting away */
 const POLICE_JOIN_NEAR_M = 350;
 /** the patrol car's top speed (Fleetline, m/s): a stolen car slower than this draws one patrol car at a time */
-const POLICE_CAR_SPEED = 150 / 3.6;
+const POLICE_CAR_SPEED = kmhToMs(150);
 const POLICE_START_RADII = [150, 120, 180, 105, 195];
 const POLICE_REINFORCE_RADII = [550, 480, 620, 450, 650];
 const MAX_HIJACK_SPAWN_SCALE = 2;
 const HIJACK_REACH = 8;
+/** a hijack fails this often: the alarm trips, and you stay in your own car */
+export const HIJACK_ALARM_CHANCE = 0.1;
+/** …and this often the parked car wakes up and shoots */
+export const HIJACK_HOSTILE_CHANCE = 0.1;
+/** how long the tripped alarm keeps screaming (ms) */
+export const HIJACK_ALARM_MS = 30_000;
+
+/** What one roll of a hijack does: take the car, trip its alarm, or wake it. */
+export function hijackOutcome(roll: number): 'alarm' | 'hostile' | 'take' {
+  if (roll < HIJACK_ALARM_CHANCE) return 'alarm';
+  if (roll < HIJACK_ALARM_CHANCE + HIJACK_HOSTILE_CHANCE) return 'hostile';
+  return 'take';
+}
 
 /** the car we took in a hijack, and ours waiting for us (with its fuel) */
 export type StolenCar = { carId: string; previousId: string; owned: boolean; fuel: number };
@@ -41,7 +56,7 @@ export type StolenCar = { carId: string; previousId: string; owned: boolean; fue
  * A chase in progress (mode 'arena' for the guns and contacts): cash picked up so far,
  * police to send (a downed car calls two more), a touch or a wrecked car = arrest.
  */
-export type HeistState = { cash: number; reinforce: number; sent: number; caught: boolean; joined?: number; joinAt?: number; stolen?: StolenCar };
+export type HeistState = { cash: number; reinforce: number; sent: number; caught: boolean; joined?: number; joinAt?: number; stolen?: StolenCar; alarm?: boolean };
 
 /**
  * The police drive their own cars honestly: that car's pickup and top speed, no rubber band
@@ -78,7 +93,7 @@ export interface HeistHost {
   readonly sharedTraffic: SharedTraffic;
   readonly trafficNetwork: TrafficRoadNetwork;
   trafficBots: TrafficBot[];
-  readonly pickups: Map<string, { position: [number, number]; color: string; kind: 'coin' | 'cash'; drop?: { from: [number, number]; at: number; up?: number } }>;
+  readonly pickups: Map<string, ActivePickup>;
   nextDropId(): number;
   refreshPickups(): void;
   /** mission bots came or went: their markers and the shooting layer's targets */
@@ -112,6 +127,12 @@ export class Heist {
   readonly policeFar = new Map<string, number>();
   /** the parked car we last told the player about (H to hijack) */
   private hijackHintFor: string | null = null;
+  /** a tripped alarm still screaming on the car we failed to take, or shot */
+  private carAlarm: { id: string; position: Position; until: number } | null = null;
+  /** parked cars whose first shot has already been rolled */
+  private shotAt = new Set<string>();
+  /** parked cars whose first fast crash has already been rolled */
+  private ramAt = new Set<string>();
 
   constructor(private host: HeistHost) {}
 
@@ -204,6 +225,7 @@ export class Heist {
     const pending = this.pendingHijack;
     this.heist = null;
     this.spoils = null;
+    this.carAlarm = null;
     if (pending) this.restoreOwnCar(pending);
   }
 
@@ -215,10 +237,10 @@ export class Heist {
     this.host.fuel.level = Math.min(this.host.fuel.spec.tank, stolen.fuel);
   }
 
-  /** Three police cars come for us (a bank job or a hijack); `stolen`: the car we took. */
-  private startChase(stolen?: { carId: string; previousId: string; owned: boolean; fuel: number }) {
+  /** Three police cars come for us (a bank job or a hijack); `stolen`: the car we took. `alarm`: we never got in. */
+  private startChase(stolen?: { carId: string; previousId: string; owned: boolean; fuel: number }, alarm = false) {
     this.host.trafficBots = [];
-    this.heist = { cash: 0, reinforce: 0, sent: 0, caught: false, stolen };
+    this.heist = { cash: 0, reinforce: 0, sent: 0, caught: false, stolen, alarm };
     this.host.mode = 'arena';
     this.host.forgetContacts();
     this.host.hideEventBeacons();
@@ -228,14 +250,32 @@ export class Heist {
   /**
    * H beside a parked car (ours or somebody else's), a jet or a tank on a base: get in and drive off.
    * Taking a vehicle starts a police chase. Keep or sell it once we get away.
+   * One try in ten the alarm trips and we stay in our own car; another, the car wakes up and shoots.
+   * `roll` is 0…1 (tests pass a fixed one).
    */
-  tryHijack() {
+  tryHijack(roll = Math.random()) {
     if (!this.host.driving || this.host.paused || this.host.mode !== 'roam' || this.host.bountyFight) return;
     if (this.host.onMission()) { this.host.say(t('mission.busy'), true); return; }
     const near = this.hijackTarget();
     if (!near) { this.host.say(t('hijack.none'), true); return; }
     if (Math.abs(this.host.vehicle.speed) > 2.5) { this.host.say(t('hijack.slow'), true); return; }
     if (this.spoils) return;
+    const outcome = hijackOutcome(roll);
+    if (outcome === 'alarm') {
+      this.carAlarm = { id: near.id, position: [...near.position] as Position, until: performance.now() + HIJACK_ALARM_MS };
+      this.startChase(undefined, true);
+      this.host.say(t('hijack.alarm'), true);
+      return;
+    }
+    if (outcome === 'hostile') {
+      if (!this.host.sharedTraffic.rouse(near.id, this.host.vehicle.position)) {
+        this.host.say(t('hijack.none'), true);
+        return;
+      }
+      const armed = carShootsGuns(near.car.id);
+      this.host.say(t(armed ? 'hijack.hostile' : 'hijack.hostile.ram', { car: vehicleName(near.car) }), true);
+      return;
+    }
     this.host.sharedTraffic.takeParked(near.id);
     const previous = this.host.car;
     // our own tank waits with our car; the stolen one has whatever its owner left in it
@@ -307,7 +347,7 @@ export class Heist {
     for (let k = 0; k < count && heist.sent < 14; k++) {
       const angle = base + (k / count) * Math.PI * 2;
       const car = police[(heist.sent + k) % police.length] ?? carsConfig[0];
-      const spawnScale = heist.stolen && !far
+      const spawnScale = (heist.stolen || heist.alarm) && !far
         ? Math.max(1, Math.min(MAX_HIJACK_SPAWN_SCALE, car.maxSpeed / this.host.car.maxSpeed))
         : 1;
       const radii = far ? POLICE_REINFORCE_RADII : POLICE_START_RADII.map(r => r * spawnScale);
@@ -386,10 +426,63 @@ export class Heist {
     if (!this.host.trafficBots.some((bot) => this.host.combatLayer?.isTargetAlive(bot.id) !== false)) this.endHeist();
   }
 
-  /** Got away: keep the cash. */
+  /**
+   * The first shot into a parked car. One time in ten its alarm screams for half a minute
+   * (the patrol is already on its way). One time in ten the car starts up and shoots.
+   * `survives`: the shot did not destroy it, so it can still fight.
+   */
+  shotParked(id: string, survives: boolean, roll = Math.random()) {
+    if (this.shotAt.has(id)) return;
+    const parked = this.host.sharedTraffic.parkedCar(id);
+    if (!parked) return;
+    this.shotAt.add(id);
+    const outcome = hijackOutcome(roll);
+    if (outcome === 'alarm') this.blare(parked);
+    else if (outcome === 'hostile' && survives) this.wake(parked);
+  }
+
+  /** A crash at speed into a parked car: one time in ten it attacks. */
+  ramParked(id: string, roll = Math.random()) {
+    if (this.ramAt.has(id)) return;
+    const parked = this.host.sharedTraffic.parkedCar(id);
+    if (!parked) return;
+    this.ramAt.add(id);
+    if (roll >= HIJACK_HOSTILE_CHANCE) return;
+    if (this.host.combatLayer?.isTargetAlive(id) === false) return;
+    this.wake(parked);
+  }
+
+  private blare(parked: { id: string; position: Position }) {
+    this.carAlarm = { id: parked.id, position: [...parked.position] as Position, until: performance.now() + HIJACK_ALARM_MS };
+    this.host.say(t('parked.alarm'), true);
+  }
+
+  private wake(parked: { id: string; car: Car }) {
+    if (!this.host.sharedTraffic.rouse(parked.id, this.host.vehicle.position)) return;
+    const armed = carShootsGuns(parked.car.id);
+    this.host.say(t(armed ? 'hijack.hostile' : 'hijack.hostile.ram', { car: vehicleName(parked.car) }), true);
+  }
+
+  /** The tripped alarm, still within its half minute: where it screams from. */
+  alarmSource(now: number) {
+    const alarm = this.carAlarm;
+    if (!alarm || now >= alarm.until) return null;
+    return { id: `alarm:${alarm.id}`, position: alarm.position, velocity: [0, 0] as [number, number], kind: 'alarm' as const };
+  }
+
+  /** Flash the car whose alarm is still going. The sound keeps the clock. */
+  tickAlarm(now: number) {
+    const alarm = this.carAlarm;
+    if (!alarm) return;
+    if (now >= alarm.until) { this.carAlarm = null; return; }
+    if ((now / 280 | 0) % 2 === 0) this.host.combatLayer?.flashTarget(alarm.id, 150);
+  }
+
+  /** Got away: keep the cash. An alarm chase has no loot — we never left our own car. */
   private endHeist() {
     const cash = this.heist?.cash ?? 0;
     const stolen = this.heist?.stolen;
+    const alarm = this.heist?.alarm;
     this.heist = null;
     this.host.mode = 'roam';
     this.host.clearEventBots();
@@ -397,6 +490,7 @@ export class Heist {
     this.host.eventCooldown = performance.now() + 8000;
     // got away in a stolen car: keep it or sell it
     if (stolen) this.offerSpoils(stolen);
+    else if (alarm) this.host.say(t('hijack.alarm.escaped'), true);
     else this.host.onEventResult({ kind: 'heist', won: true, cash });
   }
 

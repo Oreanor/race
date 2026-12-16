@@ -17,7 +17,9 @@ export type RimKind =
   /** a full hubcap, smooth and domed */
   | 'cap'
   /** a lorry's deep dish with a ring of nuts */
-  | 'truck';
+  | 'truck'
+  /** front steel discs and reversed, deep rear rims */
+  | 'tractor';
 
 /** What a metal part is finished in, from a mirror to flat paint. */
 export type Finish = 'chrome' | 'polished' | 'satin' | 'paint' | 'matte';
@@ -77,4 +79,5 @@ export const rimKinds: { kind: RimKind; label: string }[] = [
   { kind: 'slots', label: 'Диск со слотами' },
   { kind: 'cap', label: 'Колпак' },
   { kind: 'truck', label: 'Грузовой' },
+  { kind: 'tractor', label: 'Тягач, разные оси' },
 ];

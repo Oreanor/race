@@ -1,3 +1,5 @@
+import { kmhToMs } from '../units.ts';
+
 /**
  * The mech is put together from five parts, each picked from its own catalogue so one can
  * be swapped for a better one (an upgrade) without touching the rest:
@@ -14,6 +16,11 @@ export const MECH_ID = '30';
 export const MECH_PATH = 'mech:walker';
 export const TANK_ID = '34';
 export const TANK_PATH = 'mech:tracked';
+/** Only the walker and the giant tracked tank speak on the radio. */
+export type RobotVoice = 'mech' | 'tank';
+export function robotVoiceFor(carId: string): RobotVoice | null {
+  return carId === MECH_ID ? 'mech' : carId === TANK_ID ? 'tank' : null;
+}
 /** Olive drab: mechs, tanks and the fighter, in battle and out of it. */
 export const MILITARY_PAINT = '#4f5c2e';
 /** The red team's colour on markers, health bars and the HUD. */
@@ -24,7 +31,7 @@ export const BEAST_PANEL = '#c3c5c8';
 /** Their trim: yellow plates and stripes. Eyes and warheads are red. */
 export const BEAST_TRIM = '#f4c21b';
 export const TANK_PAINT = MILITARY_PAINT;
-export const TANK_SPEED = 150 / 3.6;
+export const TANK_SPEED = kmhToMs(150);
 /** The tracked model stands about twice as tall as the stock walker. Its measures in model units
  * are its model's (scripts/tank-glb.mjs prints them): barrels to tail, across the tracks, the
  * tracks' middles off its own. */
@@ -39,7 +46,7 @@ export const TANK_STEP_HEIGHT = 0.7 * TANK_SCALE;
 export const BATTLE_TANK_ID = '38';
 export const BATTLE_TANK_PATH = 'mech:battle-tank';
 export const BATTLE_TANK_SCALE = 1.42;
-export const BATTLE_TANK_SPEED = 150 / 3.6;
+export const BATTLE_TANK_SPEED = kmhToMs(150);
 /** The roof gun (RMB held). The cannon is BATTLE_TANK_CANNON. */
 export const BATTLE_TANK_MG_MS = 75;
 export const BATTLE_TANK_MG_DAMAGE = 28;
@@ -84,9 +91,9 @@ export const DINO_JUMP_GRAVITY = 125 * DINO_GROWTH;
  * its strides lengthening; from DINO_BOUND_FROM on, each step is a push off one foot and a bound
  * through the air onto the other, DINO_BOUND_AIR long at the slowest and the fastest (s).
  */
-export const DINO_RUN_MAX = 350 / 3.6;
+export const DINO_RUN_MAX = kmhToMs(350);
 export const DINO_RUN_S = 9;
-export const DINO_BOUND_FROM = 110 / 3.6;
+export const DINO_BOUND_FROM = kmhToMs(110);
 export const DINO_BOUND_AIR: readonly [number, number] = [0.32, 0.7];
 /** on its foot between two bounds (s): the push */
 export const DINO_BOUND_STANCE = 0.11;
@@ -109,17 +116,17 @@ export const DRAGON_SCALE = DRAGON_LENGTH / DRAGON_MODEL_LENGTH;
 /** What it steps onto without slowing down: most houses (its feet find the roofs). */
 export const DRAGON_STEP_HEIGHT = 3.3 * DRAGON_SCALE;
 /** Its walk; held W, it breaks into a gallop, and past DRAGON_TAKEOFF it is in the air. */
-export const DRAGON_SPEED = 55 / 3.6;
+export const DRAGON_SPEED = kmhToMs(55);
 /** The run-up from a standstill: its steps quicken and lengthen from a walk into a gallop over
  * DRAGON_RUN_S, and at DRAGON_TAKEOFF it goes up. */
 export const DRAGON_RUN_S = 4;
-export const DRAGON_TAKEOFF = 600 / 3.6;
+export const DRAGON_TAKEOFF = kmhToMs(600);
 /** How far it goes in one stride of all four legs, at the start and at the end of the run-up (model units). */
 export const DRAGON_STRIDE = [4, 12];
 /** In the air: the slowest it flies (it sinks to land), its cruise, its top speed (m/s). */
-export const DRAGON_FLY_MIN = 100 / 3.6;
-export const DRAGON_FLY_CRUISE = 350 / 3.6;
-export const DRAGON_FLY_MAX = 650 / 3.6;
+export const DRAGON_FLY_MIN = kmhToMs(100);
+export const DRAGON_FLY_CRUISE = kmhToMs(350);
+export const DRAGON_FLY_MAX = kmhToMs(650);
 /** Rearing up on the hind legs and roaring (RMB held this long): how long from rising to back on all fours. */
 export const DRAGON_REAR_MS = 2850;
 export const DRAGON_REAR_ROAR_MS = DRAGON_REAR_MS * 0.83;
@@ -227,7 +234,7 @@ export const WORM_LENGTH = 50 * WORM_SCALE;
 /** The thickest ring's radius (m): the body is about eighteen metres high at its middle. */
 export const WORM_RADIUS = 4.4 * WORM_SCALE;
 /** One pace while W is held (m/s); A/D alone it creeps on at this share of it while it turns. */
-export const WORM_SPEED = 144 / 3.6;
+export const WORM_SPEED = kmhToMs(144);
 export const WORM_CREEP = 0.4;
 export const WORM_TURN_RATE = 0.5;
 /** How deep it runs underground (m to the ring's middle), and over how much of its path it goes down or comes up. */
@@ -271,6 +278,8 @@ export interface ChassisPart {
   shin: number;
   /** distance between the two hip joints */
   hipWidth: number;
+  /** Distance between the two foot tracks, normally the width of the hips (m). */
+  stanceWidth?: number;
   /** ankle above the sole */
   ankle: number;
   footLength: number;
@@ -279,6 +288,9 @@ export interface ChassisPart {
   stride: number;
   /** how high a foot lifts mid-step */
   lift: number;
+  /** Vertical travel and lateral weight shift of the pelvis (m). */
+  bob: number;
+  sway: number;
   /** walking pace, m/s: always this, no run-up */
   speed: number;
   /** turn on the spot, rad/s */
@@ -344,18 +356,20 @@ export const CHASSIS: ChassisPart[] = [
   // short, thick legs set wide apart: a walking tank, not a man in armour. The strider's sizes are
   // its model's (scripts/walker-glb.mjs prints them); the trekker's (the dinosaur's too) its own,
   // the model's legs drawn out to them.
-  { id: 'strider', name: 'Strider', thigh: 1.73, shin: 2.2, hipWidth: 3.32, ankle: 0.56, footLength: 2.37, footWidth: 1.68, stride: 1.5, lift: 0.8, speed: 16 / 3.6, turnRate: 1.1, jet: 6.4, thrust: 9 },
-  { id: 'trekker', name: 'Trekker', thigh: 1.95, shin: 2.05, hipWidth: 3.4, ankle: 0.66, footLength: 2.3, footWidth: 1.55, stride: 1.7, lift: 0.9, speed: 20 / 3.6, turnRate: 1.3, jet: 6.6, thrust: 12 },
+  { id: 'strider', name: 'Strider', thigh: 1.73, shin: 2.2, hipWidth: 3.32, stanceWidth: 2.64, ankle: 0.56, footLength: 2.37, footWidth: 1.68, stride: 1.6, lift: 0.8, bob: 0.16, sway: 0.10, speed: kmhToMs(25), turnRate: 1.1, jet: 102.4 / 25, thrust: 9 },
+  { id: 'trekker', name: 'Trekker', thigh: 1.95, shin: 2.05, hipWidth: 3.4, ankle: 0.66, footLength: 2.3, footWidth: 1.55, stride: 1.7, lift: 0.9, bob: 0.16, sway: 0.14, speed: kmhToMs(20), turnRate: 1.3, jet: 6.6, thrust: 12 },
 ];
-export const DINO_STRIDE_SCALE = 1.3;
+// The rig scales every length to the dinosaur. Keep the walk lab's world
+// measurements here and convert to the model's units only once.
 export const DINO_CHASSIS = {
-  ...CHASSIS[1], stride: CHASSIS[1].stride * DINO_STRIDE_SCALE,
-  lift: 0.65, speed: 40 * DINO_STRIDE_SCALE * DINO_GROWTH / 3.6, turnRate: 0.85,
+  ...CHASSIS[1], speed: kmhToMs(99.6), turnRate: 0.85,
+  stride: 25.2 / (2 * DINO_SCALE), stanceWidth: 29.95 / DINO_SCALE,
+  lift: 8.06 / DINO_SCALE, bob: 1.78 / DINO_SCALE, sway: 1.9 / DINO_SCALE,
 };
 
 export function giantOf(id: string): Giant | null {
   if (id === DINO_ID) return { scale: DINO_SCALE, step: DINO_STEP_HEIGHT, soleRadius: DINO_CHASSIS.footWidth * DINO_SCALE * 0.45,
-    reach: DINO_CHASSIS.footLength * DINO_SCALE * 0.5 - DINO_CHASSIS.footWidth * DINO_SCALE * 0.45, track: DINO_CHASSIS.hipWidth * DINO_SCALE * 0.5,
+    reach: DINO_CHASSIS.footLength * DINO_SCALE * 0.5 - DINO_CHASSIS.footWidth * DINO_SCALE * 0.45, track: DINO_CHASSIS.stanceWidth * DINO_SCALE * 0.5,
     length: 8.15 * DINO_SCALE, speed: DINO_CHASSIS.speed, turnRate: DINO_CHASSIS.turnRate, jump: true };
   // the dragon's feet stand about a body apart: the ground under the four of them carries it
   if (id === DRAGON_ID) return { scale: DRAGON_SCALE, step: DRAGON_STEP_HEIGHT, soleRadius: 1.1 * DRAGON_SCALE,

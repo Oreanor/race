@@ -8,13 +8,13 @@ const toParent = new THREE.Matrix4();
  * Project the visible geometry onto the vertical axis after posing the wreck. The height is in
  * the frame of the nearest scene above `root` (the layer's own), the one targets are placed in:
  * the layer's scene sits inside the map's, lifted to the car's height, so world heights would be
- * off by that much.
+ * off by that much. Pass a model ancestor to measure joint clearance in its local units.
  */
-export function modelFloor(root: THREE.Object3D, precise: boolean) {
+export function modelFloor(root: THREE.Object3D, precise: boolean, relativeTo?: THREE.Object3D) {
   root.updateWorldMatrix(true, true);
-  let scene = root.parent;
-  while (scene && !(scene as THREE.Scene).isScene) scene = scene.parent;
-  if (scene) parentInverse.copy(scene.matrixWorld).invert();
+  let frame = relativeTo ?? root.parent;
+  while (!relativeTo && frame && !(frame as THREE.Scene).isScene) frame = frame.parent;
+  if (frame) parentInverse.copy(frame.matrixWorld).invert();
   else parentInverse.identity();
   let lowest = Infinity;
   root.traverseVisible(part => {

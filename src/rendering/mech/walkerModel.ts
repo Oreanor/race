@@ -4,6 +4,7 @@ import { cityHaze } from '../cityHaze.ts';
 import { metalSheen } from '../metalSheen.ts';
 import { buildJetFlame } from '../effects/JetFlame.ts';
 import { headlampBeam } from '../effects/headlampBeam.ts';
+import { spun } from './dinoParts.ts';
 import { facet } from './facets.ts';
 import type { Jet, LegParts, Mats } from './mechModel.ts';
 import type { WalkerParts } from './walkerParts.ts';
@@ -247,8 +248,17 @@ export function buildWalker(build: MechBuild, mats: Mats) {
   cabin.userData.roof = WALKER_ROOF;
   mount.add(cabin);
 
-  // the arms: the shoulder turns the whole arm round its axle, the elbow the forearm up, down and aside
   const sides = [1, -1];
+  // Both collars stay on the pelvis axle. Only the narrower shafts enter the
+  // moving thigh plates, so the polished bevels stay parallel throughout a step.
+  const hipProfile = [
+    [0, 0.24], [0.335, 0.24], [0.335, 0.565], [0.405, 0.565],
+    [0.45, 0.61], [0.45, 0.85], [0.405, 0.895], [0.335, 0.895],
+    [0.335, 1.28], [0, 1.28],
+  ];
+  for (const side of sides) put(pelvis, spun(hipProfile, side, 24), mats.joint);
+
+  // the arms: the shoulder turns the whole arm round its axle, the elbow the forearm up, down and aside
   const armMounts = sides.map((side) => {
     const o = new THREE.Object3D();
     o.name = side > 0 ? 'mount-arm-left' : 'mount-arm-right';
@@ -292,10 +302,10 @@ export function buildWalker(build: MechBuild, mats: Mats) {
     return jet;
   });
 
-  // the lamps' beams, from either side of the eyes, aimed a little down the road ahead
+  // The two glowing strips on the chest, below the central visor.
   const beams = [-1, 1].map((side) => {
     const beam = headlampBeam();
-    beam.position.set(side * 0.62, 2.02, 1.3);
+    beam.position.set(side * 1.072, 1.198, 1.083);
     beam.rotation.order = 'YXZ';
     beam.rotation.set(0.3, side * 0.22, 0);
     // as wide as the light it casts on the ground (the shader's cone: ~24° across, ~20° up and down)
@@ -347,7 +357,7 @@ export function buildWalker(build: MechBuild, mats: Mats) {
   return {
     pelvis, legs, cabin, arms, elbows, pods, jets, beams, dress,
     /** the groups whose built bits are glued into a few meshes */
-    baked: [cabin, ...jets.map((j) => j.pivot), ...pods.map((p) => p.face)],
+    baked: [pelvis, cabin, ...jets.map((j) => j.pivot), ...pods.map((p) => p.face)],
     mgMuzzles: elbows.map((e) => e.userData.muzzle as THREE.Object3D),
   };
 }

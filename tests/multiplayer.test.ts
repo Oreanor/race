@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { FIGHTER_ID } from '../src/game/Fighter.ts';
+import { MECH_ID } from '../src/game/mech/MechSpec.ts';
 import { offsetPosition } from '../src/game/VehicleController.ts';
 import type { CarPose, RailSegment } from '../src/game/Trains.ts';
 import { NET_PATH, NET_VERSION, type ClientMessage, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
@@ -49,6 +50,7 @@ test('nearby players share mission claims, damage, and a moving train with its f
     t.after(() => socket.terminate());
     socket.on('message', raw => received.push(JSON.parse(raw.toString())));
     await once(socket, 'open');
+    assert.match(socket.extensions, /permessage-deflate/);
     const send = (message: ClientMessage) => socket.send(JSON.stringify(message));
     const next = <K extends ServerMessage['t']>(kind: K, condition: (msg: Extract<ServerMessage, { t: K }>) => boolean = () => true) =>
       until(() => received.find((msg): msg is Extract<ServerMessage, { t: K }> =>
@@ -57,7 +59,7 @@ test('nearby players share mission claims, damage, and a moving train with its f
     const { id } = await next('welcome');
     send(state(at));
     await next('snap', snap => snap.players.some(player => player.id === id));
-    return { id, send, next };
+    return { id, send, next, received };
   }
 
   const [a, b] = await Promise.all([connect('A'), connect('B')]);
@@ -69,13 +71,30 @@ test('nearby players share mission claims, damage, and a moving train with its f
   const [owner, guest] = results[0].ok ? [a, b] : [b, a];
   await guest.next('mission-claimed', msg => msg.ids.includes(marker));
 
+  const fleet: TrafficCar[] = [
+    {car:'39', hp:12000}, {car:'39', hp:14000}, {car:'37', hp:10001},
+    {car:'37', hp:32000}, {car:'37', hp:0}, {car:'39', hp:14001},
+  ].map((car, i) => ({...car, id:`${owner.id}:test${i}`, p, h:0, s:0}));
+  owner.send({ t: 'traffic', cars: fleet });
+  const replicas = await guest.next('traffic', msg => msg.cars.some(car => car.id === fleet[0].id));
+  assert.deepEqual(replicas.cars.map(car => car.hp), [12000, 14000, 10001, 32000, 0, 14000]);
+
+  const driver: TrafficCar = { id: owner.id + ':t1', p, car: '25', h: 0, s: 0, hp: 100, horn: 'insistent' };
+  owner.send({ t: 'traffic', cars: [driver, { ...driver, id: owner.id + ':t2', horn: 'double' },
+    { ...driver, id: owner.id + ':k3', pk: 1 }, { ...driver, id: owner.id + ':t4', hp: 0 }] });
+  const queue = await guest.next('traffic', msg => msg.cars[0]?.id === driver.id);
+  assert.deepEqual(queue.cars.map(car => car.horn), ['insistent', 'double', undefined, undefined]);
+
   const fighter: TrafficCar = { id: `${owner.id}:jet`, p, car: FIGHTER_ID, h: 0, s: 50, hp: 200,
     team: 'red', fighter: { altitude: 150, pitch: 0.1, roll: -0.3 } };
   const ally: TrafficCar = { ...fighter, id: `${owner.id}:ally`, team: 'blue' };
-  owner.send({ t: 'traffic', cars: [fighter, ally] });
+  const mech: TrafficCar = { ...driver, id: `${owner.id}:arena-0`, car: MECH_ID, team: 'red', shield: true };
+  owner.send({ t: 'traffic', cars: [{ ...fighter, shield: true }, ally, mech,
+    { ...mech, id: `${owner.id}:down`, hp: 0 }, { ...mech, id: `${owner.id}:friend`, team: 'blue' }] });
   const traffic = await guest.next('traffic', msg => msg.cars.some(car => car.id === fighter.id));
   assert.deepEqual(traffic.cars[0].fighter, fighter.fighter);
   assert.equal(traffic.cars[1].team, 'blue');
+  assert.deepEqual(traffic.cars.map(car => car.shield), [undefined, undefined, true, undefined, undefined]);
   guest.send({ t: 'thit', id: ally.id, dmg: 240 });
   guest.send({ t: 'thit', id: fighter.id, dmg: 240 });
   const hit = await owner.next('thit');
@@ -90,6 +109,8 @@ test('nearby players share mission claims, damage, and a moving train with its f
   assert.deepEqual((await owner.next('world-damage')).changes, [mark, tracer, blast]);
   // a newcomer gets the marks left, not the shots and bursts long over; and the missions taken, as a fresh list
   const newcomer = await connect('C', [-8.5, 40.25]);
+  owner.send({ t: 'traffic', cars: [] });
+  await guest.next('traffic', msg => msg.from === owner.id && !msg.cars.length);
   await newcomer.next('mission-claimed', msg => msg.reset === true && msg.ids.includes(marker));
   newcomer.send(state(p));
   assert.deepEqual((await newcomer.next('world-damage')).changes, [mark]);
@@ -99,6 +120,8 @@ test('nearby players share mission claims, damage, and a moving train with its f
   newcomer.send({ t: 'claim-mission', id: marker, p });
   assert.equal((await newcomer.next('claim-result', msg => msg.id === marker)).ok, true);
 
+  assert.ok(!newcomer.received.some(msg => msg.t === 'traffic'), 'distant peers do not receive the fleet');
+  assert.ok(!owner.received.some(msg => msg.t === 'trains'), 'no empty train frames at startup');
   const rail: RailSegment[] = Array.from({ length: 60 }, (_, i) =>
     ['rail', offsetPosition(p, -1500 + i * 50, -480), offsetPosition(p, -1450 + i * 50, -480)]);
   owner.send({ t: 'rail', segments: rail });

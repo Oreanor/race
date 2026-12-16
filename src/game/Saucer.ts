@@ -1,10 +1,11 @@
 import { offsetPosition, type Position, type VehicleController } from './VehicleController.ts';
+import { GRAVITY, kmhToMs } from './units.ts';
 
 export const SAUCER_ID = '33';
 export const TIME_MACHINE_ID = '07';
 export const SAUCER_PATH = 'ufo:saucer';
-export const SAUCER_SPEED = 500 / 3.6;
-export const TIME_MACHINE_SPEED = 160 / 3.6;
+export const SAUCER_SPEED = kmhToMs(500);
+export const TIME_MACHINE_SPEED = kmhToMs(160);
 export const SAUCER_RADIUS = 50;
 export const SAUCER_HULL_LIFT = 12.5;
 export const SAUCER_CEILING = 350;
@@ -83,7 +84,7 @@ export class Saucer {
     if (powered) {
       this.vertical += (climb * motion.liftSpeed - this.vertical) * (1 - Math.exp(-dt * (climb ? motion.liftResponse : 13)));
       if (Math.abs(this.vertical) < 0.08) this.vertical = 0;
-    } else this.vertical -= 9.81 * dt;
+    } else this.vertical -= GRAVITY * dt;
     const distance = body.speed * dt;
     const next = offsetPosition(body.position, Math.sin(body.heading) * distance, Math.cos(body.heading) * distance);
     const current = support(body.position, altitude);

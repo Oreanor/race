@@ -1,4 +1,5 @@
 import type { VehicleController } from '../VehicleController.ts';
+import { stationService, type Car } from '../../config/vehicle.config.ts';
 import type { FuelTank } from '../Fuel.ts';
 import { FUEL_PRICE, REPAIR_PRICE } from '../Fuel.ts';
 import type { BankOffer, ServiceOffer } from '../offers.ts';
@@ -6,6 +7,7 @@ import { LOAN_LIMIT, LOAN_RATE } from '../tuning.ts';
 
 /** What the counters need from the game: the car, its tank and health, the purse. */
 export interface ShopsHost {
+  readonly car: Car;
   readonly vehicle: VehicleController;
   /** held keys: cleared when a dialog opens, so the car does not drive off behind it */
   readonly keys: Set<string>;
@@ -34,7 +36,7 @@ export class Shops {
 
   private serviceState(kind: ServiceOffer['kind']): ServiceOffer {
     return kind === 'fuel'
-      ? { kind, level: this.host.fuel.level, tank: this.host.fuel.spec.tank, money: Math.floor(this.host.playerMoney), price: FUEL_PRICE }
+      ? { kind, service: stationService(this.host.car.id), level: this.host.fuel.level, tank: this.host.fuel.spec.tank, money: Math.floor(this.host.playerMoney), price: FUEL_PRICE }
       : { kind, hp: this.host.playerHp, maxHp: this.host.playerMaxHp, money: Math.floor(this.host.playerMoney), price: REPAIR_PRICE };
   }
 
@@ -45,13 +47,13 @@ export class Shops {
     this.onServiceOffer(this.serviceState(kind));
   }
 
-  /** Buy `want` litres at the station (default: fill up), never past the tank or the purse. */
+  /** Buy fuel or charge, limited by capacity and available money. */
   buyFuel(want = Infinity) {
     if (this.serviceOpen !== 'fuel') return;
     const room = this.host.fuel.spec.tank - this.host.fuel.level;
-    const litres = Math.max(0, Math.min(room, want, Math.floor(this.host.playerMoney / FUEL_PRICE)));
-    this.host.fuel.level += litres;
-    this.host.playerMoney -= litres * FUEL_PRICE;
+    const units = Math.max(0, Math.min(room, want, Math.floor(this.host.playerMoney / FUEL_PRICE)));
+    this.host.fuel.level += units;
+    this.host.playerMoney -= units * FUEL_PRICE;
     this.onServiceOffer(this.serviceState('fuel'));
   }
 

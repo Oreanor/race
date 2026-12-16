@@ -72,6 +72,25 @@ for (const [side, mirror] of [['right', false], ['left', true]]) {
 
 // ---- the fills and the kinds: red is the eyes' glow on the torso, dark paint anywhere else ----
 const fills = fillsOf(sculpture, parts, 8);
+
+// Keep the original dark hip drum in the palette calculation only. The rig fits
+// a concentric pair to the pelvis so they don't stretch or tilt with the thighs.
+for (const part of parts) part.pieces = part.pieces.filter(piece => piece !== 29);
+
+// Keep the pod backs plain. Only the flat rear panels have these normals at the
+// back edge. Sample unmarked paint above the emblem and use the panel's light
+// tone for the untextured finish, leaving the rest of the palette unchanged.
+for (const piece of [0, 1]) {
+  const { pos, nor, uv, index, trianglesOf } = sculpture;
+  const rear = trianglesOf.get(piece).filter(t =>
+    index.subarray(t, t + 3).every(v => pos[3 * v + 2] < -0.24 && nor[3 * v + 2] === -1));
+  const paint = rear.map(t => fills.fill.get(t)).sort((a, b) => b.colour[0] - a.colour[0])[0];
+  for (const t of rear) {
+    fills.fill.get(t).tone = paint.tone;
+    for (const v of index.subarray(t, t + 3)) uv.set([797 / 2048, 1072 / 2048], 2 * v);
+  }
+}
+
 const kindOf = (part, f, tone) => {
   if (isRed(fills.tones[tone]) || isRed(f.colour)) return part.name === 'cabin' ? [KIND.glow, tone] : [KIND.paint, fills.darkTone];
   return [tone === fills.chromeTone ? KIND.chrome : KIND.paint, tone];

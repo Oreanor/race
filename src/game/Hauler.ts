@@ -5,9 +5,10 @@ import type { ThreeMap } from '@/world3d/map/ThreeMap';
 import type { Car } from '@/config/vehicle.config';
 import type { SharedTraffic } from './net/SharedTraffic.ts';
 import type { TrafficBot } from './TrafficBots.ts';
-import type { TrainTraffic } from './Trains.ts';
+import type { CarPose, TrainTraffic } from './Trains.ts';
 import type { VehiclePose } from './VehiclePose.ts';
-import { metersBetween } from './meters.ts';
+import { eastNorth, metersBetween } from './meters.ts';
+import { TrainTow, wallPull } from './cableMotion.ts';
 import { SPIDER_BODY_DROP, SPIDER_ID, SPIDER_WALL_STANDOFF, SPIDER_WEB_RANGE } from './Spider.ts';
 import { t } from '@/i18n';
 import {
@@ -33,8 +34,10 @@ export type Haul = {
   /** wall: the hook (absolute height), and where we start reeling from */
   hookAlt?: number; self?: Position; selfAlt?: number;
   wallNormal?: readonly [number, number, number];
+  pullToWall?: ReturnType<typeof wallPull>;
   /** Train and direction at hooking, rope length (m), and whether we reeled in already. */
-  trainId?: string; trainIndex?: number; trainReversed?: boolean; rope?: number; ropeFrom?: number; reeled?: boolean;
+  trainId?: string; trainIndex?: number; trainReversed?: boolean; trainAlong?: number;
+  tow?: { motion: TrainTow; at: number; rope: number; sliding: boolean; reeled: boolean };
   prop?: NonNullable<ReturnType<ThreeMap['world']['raycastProps']>>;
   propAltitude?: number;
   propPlace?: { position: Position; altitude: number; heading: number; tip: number };
@@ -63,6 +66,8 @@ export interface HaulHost {
   readonly aimScreen: [number, number] | null;
   readonly pickups: Map<string, HaulPickup>;
   readonly trainTraffic: TrainTraffic;
+  trainAltitude(car: CarPose, along: number): number | null | undefined;
+  cableBlocked(from: Position, to: Position, heading: number, altitude: number, pitch: number): boolean;
   readonly sharedTraffic: SharedTraffic;
   /** our mission bots (a lost catch is taken out of them) */
   trafficBots: TrafficBot[];
@@ -74,6 +79,18 @@ export interface HaulHost {
   refreshTargets(): void;
 }
 
+function onWagon(car: CarPose, t: number): Position {
+  return [car.back[0] + (car.front[0] - car.back[0]) * t, car.back[1] + (car.front[1] - car.back[1]) * t];
+}
+
+function nearestOnWagon(car: CarPose, point: Position) {
+  const { east, north } = eastNorth(car.back, car.front);
+  const p = eastNorth(car.back, point);
+  const along = Math.max(0, Math.min(1, (p.east * east + p.north * north) / (east * east + north * north || 1)));
+  const at = onWagon(car, along);
+  return { car, along, at, d: metersBetween(at, point) };
+}
+
 /**
  * The Howler's and the Batmobile's cable: throw it, hook a car, a wall, a train or coins;
  * yank the car onto the bed, reel up a wall and hang, ride behind a train; let go.
@@ -81,11 +98,13 @@ export interface HaulHost {
 export class Hauler {
   haul: Haul | null = null;
   /** towed by a train on the cable: the car's own driving is off, the rope pulls it */
-  towed = false;
-  private towSpeed = 0;
-  private towClock = 0;
+  get towed() { return this.haul?.tow != null; }
   /** hanging on (or reeling up) the cable: our height, held; null on the ground or flying */
   hangAltitude: number | null = null;
+  hangPitch = 0;
+  hangRoll = 0;
+
+  get onCable() { return this.towed || this.hangAltitude != null; }
 
   constructor(private host: HaulHost) {}
 
@@ -131,13 +150,29 @@ export class Hauler {
         haul.phase = 'pull';
         haul.at = now;
       }
-      else if (haul.phase === 'anchored') { haul.phase = 'reel'; haul.at = now; haul.self = [...this.host.vehicle.position] as Position; haul.selfAlt = this.host.altitude; haul.fromHeading = this.host.vehicle.heading; }
+      else if (haul.phase === 'anchored') {
+        const { vehicle, altitude, car } = this.host;
+        haul.phase = 'reel';
+        haul.at = now;
+        haul.self = [...vehicle.position];
+        haul.selfAlt = this.hangAltitude = altitude;
+        haul.fromHeading = vehicle.heading;
+        if (!spider) haul.pullToWall = wallPull(vehicle, car.length, altitude, haul.from, haul.hookAlt!, haul.wallNormal);
+        this.hangPitch = this.host.modelPitch;
+        this.hangRoll = 0;
+        vehicle.speed = vehicle.slip = 0;
+        vehicle.interruptClutch();
+      }
       else if (haul.phase === 'carry') { haul.phase = 'drop'; haul.at = now; }
       else if (spider && haul.kind === 'train' && haul.phase === 'towed') {
         if (haul.trainId && haul.trainIndex != null) this.host.trainTraffic.derail(haul.trainId, haul.trainIndex, this.host.vehicle.position);
         this.releaseTrain();
       }
-      else if (haul.kind === 'train' && haul.phase === 'towed' && !haul.reeled) { haul.phase = 'reel'; haul.at = now; haul.ropeFrom = haul.rope; haul.reeled = true; }
+      else if (haul.phase === 'towed' && haul.tow && !haul.tow.reeled) {
+        haul.phase = 'reel';
+        haul.at = now;
+        haul.tow.reeled = true;
+      }
       else if (haul.kind === 'train' && (haul.phase === 'towed' || haul.phase === 'reel')) this.releaseTrain();
       else if (haul.phase === 'hang' || haul.phase === 'reel') this.letGoWall();
       return; // flying out, or busy pulling
@@ -154,8 +189,11 @@ export class Hauler {
     const aimLength = metersBetween(nose, point);
     const extension = aimLength > 0.5 ? 1 + 0.8 / aimLength : 1;
     const endOfRay: Position = [nose[0] + (point[0] - nose[0]) * extension, nose[1] + (point[1] - nose[1]) * extension];
-    const wall = spider && target ? this.host.map.world.raycastBuildings(nose, noseAlt, endOfRay, target.altitude, this.host.map.exaggeration) : null;
-    const clear = (at: Position, altitude: number) => !spider || !this.host.map.world.raycastBuildings(nose, noseAlt, at, altitude, this.host.map.exaggeration);
+    // Cast from the vehicle, since the camera can see around corners. Extend in 3D
+    // so the normal comes from the actual facade and the hook stays at aim height.
+    const wall = target && (spider || target.wall) ? this.host.map.world.raycastBuildings(nose, noseAlt, endOfRay,
+      noseAlt + (target.altitude - noseAlt) * extension, this.host.map.exaggeration) : null;
+    const clear = (at: Position, altitude: number) => !this.host.map.world.raycastBuildings(nose, noseAlt, at, altitude, this.host.map.exaggeration);
     // a coin (or bundle of cash) right under the crosshair: the hook takes that one and
     // reels it in by itself
     if (this.host.aimScreen) {
@@ -200,24 +238,19 @@ export class Hauler {
       return;
     }
     // a train car by the aim: the hook takes it, and the train takes us
-    if (!best) {
-      let hit: { trainId: string; index: number; reversed: boolean; at: Position; d: number } | null = null;
-      const kx = METERS_PER_DEGREE * Math.cos(point[1] * Math.PI / 180), ky = METERS_PER_DEGREE;
-      for (const car of this.host.trainTraffic.poses()) {
-        const ax = (car.back[0] - point[0]) * kx, ay = (car.back[1] - point[1]) * ky;
-        const bx = (car.front[0] - point[0]) * kx, by = (car.front[1] - point[1]) * ky;
-        const dx = bx - ax, dy = by - ay;
-        const tt = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
-        const cx = ax + dx * tt, cy = ay + dy * tt, d = Math.hypot(cx, cy);
-        const at: Position = [point[0] + cx / kx, point[1] + cy / ky];
-        if ((!spider || !car.wreck) && d < 3 && (!hit || d < hit.d) && metersBetween(nose, at) <= maxReach
-            && clear(at, this.host.altitude + groundUp(at) + 1.4)) hit = { trainId: car.trainId, index: car.index, reversed: car.reversed, at, d };
-      }
-      if (hit) {
-        this.haul = { id: '', kind: 'train', car: this.host.car, phase: 'fly', at: now, from: hit.at, fromHeading: heading, fromUp: groundUp(hit.at) + 1.4,
-          trainId: hit.trainId, trainIndex: hit.index, trainReversed: hit.reversed };
-        return;
-      }
+    let train: ReturnType<typeof nearestOnWagon> | null = null;
+    for (const car of this.host.trainTraffic.poses()) {
+      if (car.wreck) continue;
+      const hit = nearestOnWagon(car, point);
+      if (hit.d >= 3 || train && hit.d >= train.d) continue;
+      const alt = this.hookAltitude(car, hit.at, hit.along);
+      if (Math.hypot(metersBetween(nose, hit.at), alt - noseAlt) <= maxReach && clear(hit.at, alt)) train = hit;
+    }
+    if (train) {
+      const { car, at, along } = train;
+      this.haul = { id: '', kind: 'train', car: this.host.car, phase: 'fly', at: now, from: at, fromHeading: heading, fromUp: groundUp(at) + 1.1,
+        trainId: car.trainId, trainIndex: car.index, trainReversed: car.reversed, trainAlong: along };
+      return;
     }
     if (spider && target) {
       const prop = this.host.map.world.raycastProps(nose, noseAlt, endOfRay, target.altitude, this.host.map.exaggeration, 1.15, true);
@@ -247,69 +280,81 @@ export class Hauler {
     this.haul = { id: '', kind: 'wall', car: this.host.car, phase: 'miss', at: now, from: end, fromHeading: 0, fromUp: target?.wall ? Math.min(target.altitude - this.host.altitude, 4) : groundUp(end) + 0.4 };
   }
 
-  /**
-   * On a train's cable. The hook flies to the car we aimed at; then the rope runs from the
-   * back of the last car, so the train drags us along behind it, straightened out on its
-   * line; reeling in brings us up to a couple of metres behind it, never into it.
-   */
-  private updateTow(haul: Haul, now: number, nose: Position) {
-    const layer = this.host.combatLayer;
-    const cars = this.host.trainTraffic.poses().filter(car => car.trainId === haul.trainId);
-    const last = cars[cars.length - 1];
-    // Reversing moves the tail to the other end. Let go before the cable crosses the train.
-    if (!last || last.reversed !== haul.trainReversed) { this.releaseTrain(); return; }
-    const kx = METERS_PER_DEGREE * Math.cos(last.back[1] * Math.PI / 180), ky = METERS_PER_DEGREE;
-    const ex = (last.front[0] - last.back[0]) * kx, ny = (last.front[1] - last.back[1]) * ky;
-    const len = Math.hypot(ex, ny) || 1;
-    const ue = ex / len, un = ny / len; // the train's way, at its tail
-    const tail: Position = [...last.back] as Position;
-    const tailUp = (this.host.map.groundAt(tail) ?? this.host.altitude) - this.host.altitude + 1.1;
-    const dt = this.towClock ? Math.min(0.1, (now - this.towClock) / 1000) : 0;
-    this.towClock = now;
-    if (haul.phase === 'fly') {
-      const t = Math.min(1, (now - haul.at) / this.flyTime(nose, haul.from));
-      layer?.setCable({ position: [nose[0] + (haul.from[0] - nose[0]) * t, nose[1] + (haul.from[1] - nose[1]) * t], up: this.cableHeight + (haul.fromUp - this.cableHeight) * t, wave: 1 });
-      if (t < 1) return;
-      haul.phase = 'towed';
-      haul.at = now;
-      haul.rope = Math.max(3, Math.min(this.snapReach, metersBetween(this.host.vehicle.position, tail) - this.host.car.length / 2));
-      haul.from = tail;
-      this.towed = true;
-      return;
-    }
-    if (haul.phase === 'reel') {
-      const t = Math.min(1, (now - haul.at) / 1000);
-      haul.rope = (haul.ropeFrom ?? 3) + (2.5 - (haul.ropeFrom ?? 3)) * t * t * (3 - 2 * t);
-      if (t >= 1) haul.phase = 'towed';
-    }
-    // where the rope holds us: behind the tail, on the train's line, nose to it
-    const back = (haul.rope ?? 3) + this.host.car.length / 2;
-    const spot: Position = [tail[0] - ue * back / kx, tail[1] - un * back / ky];
-    const k = dt ? 1 - Math.exp(-dt * 6) : 0;
-    const before = this.host.vehicle.position;
-    const next: Position = [before[0] + (spot[0] - before[0]) * k, before[1] + (spot[1] - before[1]) * k];
-    const moved = metersBetween(before, next);
-    this.host.vehicle.position = next;
-    const want = Math.atan2(ue, un);
-    let turn = (want - this.host.vehicle.heading) % (Math.PI * 2);
-    if (turn > Math.PI) turn -= Math.PI * 2;
-    if (turn < -Math.PI) turn += Math.PI * 2;
-    this.host.vehicle.heading += turn * k;
-    // as fast as we are dragged (the speedometer shows it; let go and we roll on with it)
-    if (dt) this.towSpeed += (moved / dt - this.towSpeed) * Math.min(1, dt * 4);
-    this.host.vehicle.speed = this.towSpeed;
-    this.host.renderVehicle.reset(this.host.vehicle);
-    layer?.setCable({ position: tail, up: tailUp, wave: 0 });
+  private hookAltitude(wagon: CarPose, at: Position, along: number) {
+    return (this.host.trainAltitude(wagon, along) ?? this.host.map.groundAt(at) ?? this.host.altitude) + 1.1;
   }
 
-  /** Off the train's cable: we roll on at the speed it dragged us. */
+  private updateTow(haul: Haul, now: number, nose: Position) {
+    const { vehicle, car, combatLayer: layer } = this.host;
+    const cars = this.host.trainTraffic.poses().filter(c => c.trainId === haul.trainId);
+    const last = cars.at(-1);
+    // Reversing puts the coupling on the opposite end of the train.
+    if (!last || last.reversed !== haul.trainReversed || last.wreck) { this.releaseTrain(); return; }
+    const half = car.length / 2;
+    if (haul.phase === 'fly') {
+      const wagon = cars.find(c => c.index === haul.trainIndex);
+      if (!wagon || wagon.wreck || haul.trainAlong == null) { this.releaseTrain(); return; }
+      const hit = onWagon(wagon, haul.trainAlong);
+      const t = Math.max(0, Math.min(1, (now - haul.at) / this.flyTime(nose, haul.from)));
+      const tip: Position = [nose[0] + (hit[0] - nose[0]) * t, nose[1] + (hit[1] - nose[1]) * t];
+      const start = this.host.altitude + this.cableHeight;
+      const altitude = start + (this.hookAltitude(wagon, hit, haul.trainAlong) - start) * t;
+      layer?.setCable({ position: tip, altitude, wave: 1 - t });
+      if (t < 1) return;
+      const distance = metersBetween(vehicle.position, hit);
+      if (distance > this.snapReach) { this.releaseTrain(); return; }
+      haul.phase = 'towed';
+      haul.at = now;
+      // A little free play lets the hook cross the gaps between coaches.
+      const sliding = wagon !== last || haul.trainAlong > 0;
+      const rope = Math.max(3, distance - half + (sliding ? 0.35 : 0));
+      haul.from = hit;
+      haul.tow = { motion: new TrainTow(vehicle, hit, rope + half), at: now, rope, sliding, reeled: false };
+      vehicle.interruptClutch();
+      return;
+    }
+    // A hook caught partway down the train slides along the passing cars until
+    // the rear coupler takes the load. A long train must never teleport us back.
+    const tow = haul.tow;
+    if (!tow) { this.releaseTrain(); return; }
+    let wagon = last, hook = last.back, along = 0;
+    if (tow.sliding) {
+      let nearest = nearestOnWagon(last, haul.from);
+      for (const c of cars) {
+        if (c === last) continue;
+        const candidate = nearestOnWagon(c, haul.from);
+        if (candidate.d < nearest.d) nearest = candidate;
+      }
+      wagon = nearest.car;
+      hook = nearest.at;
+      along = nearest.along;
+      tow.sliding = wagon !== last || along > 0;
+    }
+    if (wagon.wreck || metersBetween(vehicle.position, hook) > this.snapReach) { this.releaseTrain(); return; }
+    const dt = Math.max(0, Math.min(0.1, (now - tow.at) / 1000));
+    tow.at = now;
+    if (haul.phase === 'reel') {
+      tow.rope = Math.max(2.5, tow.rope - 9 * dt);
+      if (tow.rope === 2.5) haul.phase = 'towed';
+    }
+    const previous = vehicle.position;
+    tow.motion.advance(vehicle, hook, half + tow.rope, half, dt);
+    if (car.id !== SPIDER_ID && this.host.cableBlocked(previous, vehicle.position, vehicle.heading, this.host.altitude, this.host.modelPitch)) {
+      vehicle.position = previous;
+      vehicle.speed = vehicle.slip = 0;
+      this.releaseTrain();
+      this.host.renderVehicle.reset(vehicle);
+      return;
+    }
+    this.host.renderVehicle.reset(vehicle);
+    layer?.setCable({ position: hook, altitude: this.hookAltitude(wagon, hook, along), slack: tow.motion.slack,
+      wave: 0.3 * Math.exp(-(now - haul.at) / 160) });
+  }
+
+  /** Keep actual velocity and skid on release, including a release during a bend. */
   private releaseTrain() {
-    if (this.towed) this.host.vehicle.speed = this.towSpeed;
     this.haul = null;
-    this.towed = false;
-    this.towClock = 0;
     this.host.combatLayer?.setCable(null);
-    this.towSpeed = 0;
   }
 
   /** Off the wall: the cable goes, we fall. */
@@ -339,7 +384,7 @@ export class Hauler {
     const cableHeight = this.cableHeight;
     const flyTime = this.flyTime(nose, haul.from);
     const spider = this.host.car.id === SPIDER_ID;
-    const k = (ms: number) => Math.min(1, (now - haul.at) / ms);
+    const k = (ms: number) => Math.max(0, Math.min(1, (now - haul.at) / ms));
     /** a fresh bite still quivers a moment, then the line is taut */
     const quiver = (since: number) => 0.35 * Math.exp(-(now - since) / 180);
 
@@ -390,44 +435,52 @@ export class Hauler {
         if (t >= 1) { haul.phase = 'anchored'; haul.at = now; }
         return;
       }
-      layer?.setCable({ position: haul.from, up: hookUp, wave: haul.phase === 'anchored' ? quiver(haul.at) : 0 });
       if (haul.phase === 'anchored') {
-        if (metersBetween(this.host.vehicle.position, haul.from) > this.snapReach) { this.haul = null; layer?.setCable(null); }
+        const length = Math.hypot(metersBetween(this.host.vehicle.position, haul.from), hookUp - cableHeight);
+        if (length > this.snapReach) { this.haul = null; layer?.setCable(null); return; }
+        layer?.setCable({ position: haul.from, up: hookUp, wave: quiver(haul.at), slack: Math.min(0.65, length * 0.045) });
         return;
       }
-      // reel: up to just under the hook, a step out from the wall, and hang there
-      const self = haul.self ?? this.host.vehicle.position;
-      const away = metersBetween(self, haul.from) || 1;
-      const toWall = Math.atan2((haul.from[0] - self[0]) * Math.cos(self[1] * Math.PI / 180), haul.from[1] - self[1]);
-      // whichever face of the car needs the least turn goes to the wall: nose, tail or a side;
-      // it stands that face's half size (plus a little) off the hook
-      const off = (a: number) => Math.abs(Math.atan2(Math.sin(a - haul.fromHeading), Math.cos(a - haul.fromHeading)));
-      const faces = [
-        { heading: toWall, gap: this.host.car.length / 2 + 0.5 },
-        { heading: toWall + Math.PI, gap: this.host.car.length / 2 + 0.5 },
-        { heading: toWall + Math.PI / 2, gap: 1.4 },
-        { heading: toWall - Math.PI / 2, gap: 1.4 },
-      ];
-      const face = spider ? { heading: toWall, gap: haul.wallNormal?.[1] ? 0 : SPIDER_WALL_STANDOFF }
-        : faces.reduce((a, b) => (off(b.heading) < off(a.heading) ? b : a));
-      const out = Math.min(1, face.gap / away);
-      const spot: Position = [haul.from[0] + (self[0] - haul.from[0]) * out, haul.from[1] + (self[1] - haul.from[1]) * out];
-      const offset = spider ? (haul.wallNormal?.[1] ? 0.12 : 0) : -1.9;
-      const hangAlt = Math.max(this.host.map.groundAt(spot) ?? -Infinity, (haul.hookAlt ?? this.host.altitude) + offset);
-      const reelTime = spider ? Math.max(HAUL_REEL_MS, away * 13) : HAUL_REEL_MS;
-      const t = haul.phase === 'reel' ? ease(k(reelTime)) : 1;
-      this.host.vehicle.position = mix(self, spot, t);
-      this.host.vehicle.heading = turn(haul.fromHeading, face.heading, t);
-      this.host.vehicle.speed = 0;
-      this.hangAltitude = (haul.selfAlt ?? this.host.altitude) + (hangAlt - (haul.selfAlt ?? this.host.altitude)) * t;
-      this.host.renderVehicle.reset(this.host.vehicle);
-      if (haul.phase === 'reel' && t >= 1) {
-        if (spider && haul.wallNormal && haul.hookAlt != null && this.host.landSpiderWeb(haul.from, haul.hookAlt, haul.wallNormal)) {
-          this.haul = null;
-          this.hangAltitude = null;
-          layer?.setCable(null);
-        } else haul.phase = 'hang';
+      const { vehicle } = this.host;
+      const previous = vehicle.position;
+      if (haul.pullToWall) {
+        const pose = haul.pullToWall((now - haul.at) / 1000, p => this.host.map.groundAt(p, this.host.altitude));
+        if (this.host.cableBlocked(previous, pose.position, pose.heading, pose.height, pose.pitch)) {
+          this.letGoWall();
+          return;
+        }
+        this.hangPitch = pose.pitch;
+        this.hangRoll = pose.roll;
+        this.hangAltitude = pose.height;
+        vehicle.position = pose.position;
+        vehicle.heading = pose.heading;
+        if (pose.arrived) haul.phase = 'hang';
+      } else {
+        // A spider plants its feet on the facade (or over the roof edge).
+        const self = haul.self!;
+        const normal = haul.wallNormal;
+        const away = metersBetween(self, haul.from) || 1;
+        const out = normal?.[1] ? 0 : Math.min(1, SPIDER_WALL_STANDOFF / away);
+        const spot = mix(haul.from, self, out);
+        const target = Math.max(this.host.map.groundAt(spot) ?? -Infinity, haul.hookAlt! + (normal?.[1] ? 0.12 : 0));
+        const t = ease(k(Math.max(HAUL_REEL_MS, away * 13)));
+        const toward = eastNorth(self, haul.from);
+        vehicle.position = mix(self, spot, t);
+        vehicle.heading = turn(haul.fromHeading, Math.atan2(toward.east, toward.north), t);
+        this.hangAltitude = haul.selfAlt! + (target - haul.selfAlt!) * t;
+        if (haul.phase === 'reel' && t >= 1) {
+          if (normal && this.host.landSpiderWeb(haul.from, haul.hookAlt!, normal)) {
+            this.haul = null;
+            this.hangAltitude = null;
+            layer?.setCable(null);
+            return;
+          }
+          haul.phase = 'hang';
+        }
       }
+      vehicle.speed = 0;
+      this.host.renderVehicle.reset(vehicle);
+      layer?.setCable({ position: haul.from, up: haul.hookAlt! - this.hangAltitude });
       return;
     }
 
@@ -612,7 +665,6 @@ export class Hauler {
     this.host.combatLayer?.setCarried(null);
     // off a wall: fall from where we hang; off a train: roll on
     if (this.hangAltitude != null) { this.hangAltitude = null; this.host.fall(); }
-    if (this.towed) { this.towed = false; this.towClock = 0; this.towSpeed = 0; }
     if (haul?.prop && haul.propPlace) {
       const { position, altitude, heading } = haul.propPlace;
       this.host.map.world.moveWebProp(haul.prop.key, position, (this.host.map.groundAt(position) ?? altitude) + 0.28, heading, 1.55, true);

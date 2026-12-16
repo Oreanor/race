@@ -6,8 +6,10 @@ import { solveTwoBone } from '../../game/mech/legIK.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen } from '../metalSheen.ts';
 import { headlampBeam, polishGiant } from '../mech/mechModel.ts';
+import { EYE_GLASS_FACE, slitLampPosition } from '../mech/dinoParts.ts';
 import { setEyeBeams } from '../effects/eyeHeadlights.ts';
 import { spiderHip, spiderPartMatrix, type SpiderLeg, type SpiderModel } from './spiderModel.ts';
+import { modelFloor } from './modelFloor.ts';
 
 // The three-headed dragon: a heavy quadruped in the lizard's faceted armour, standing up on its
 // legs rather than sprawled, three jointed necks off the chest, a long jointed tail and folded wings.
@@ -45,13 +47,15 @@ const WING_SPREAD = { upper: -0.14, fore: 0.7, fingers: [-0.13, -0.46, -1.04, -1
 const WING_FOLDED = { upper: 0.435, fore: Math.PI - 0.02, fingers: [-0.1, -0.08, -0.065, -0.05] };
 /** Dead, the fold lets go a little: the elbow eases open, the fingers droop. */
 const WING_LIMP = { upper: 0.4, fore: Math.PI - 0.08, fingers: [-0.13, -0.11, -0.095, -0.08] };
+/** On landing from flight the elbow buckles and the open fan trails behind the wrist. */
+const WING_DRAPED = { upper: -0.5, fore: 1.18, fingers: [-0.48, -0.78, -1.14, -1.56] };
 /** Unfolding (0 folded … 1 spread), the stretches over which the wing's plane swings out from along
  * the back, the elbow opens and the fan spreads. The elbow leads: the wrist rises off the back and
  * goes out, clear of the necks, before the wing comes level. Folding runs the same way back. */
 const WING_TIMING = { swing: [0, 0.75], extend: [0, 0.6], fan: [0.15, 0.9] };
-/** Reared, how much further the fan opens (rad at the leading finger, a third less at each one behind
- * it, none at the last): each of the three membranes between the fingers widens by a third of it. */
-const WING_CROWN_FAN = 0.6;
+/** Reared, lift the wrist on a bent elbow. Each finger has its own arch:
+ * the first finishes just below horizontal, the last sweeps down the flank. */
+const WING_CROWN = { upper: 0.32, fore: 1.34, fingers: [0.57, 0.075, -0.49, -1.02], arch: [0.68, 0.43, 0.4, 0.36] };
 /** How the folded pack lies along the back, on edge: leaning in at the top toward the ridge (rad off
  * upright), its line toed out toward the tail and tipped up (slopes of the pack's own line). */
 const WING_LEAN = 0.5, WING_TOE = 0.03, WING_PITCH = 0;
@@ -59,7 +63,6 @@ const WING_LEAN = 0.5, WING_TOE = 0.03, WING_PITCH = 0;
  * the chest and turn about the shoulders, twice as far ahead of the hips as the spine joint: about
  * half keeps them with the hips). */
 const WING_FOLLOW = 0.5;
-/** Dead: the necks hang down to the ground, the tail lies along it. */
 /** Dead, it sits down on its bent legs, the feet folded back under it and a little out (share of the leg's length from the hip). */
 const SLUMP_REACH = 0.75;
 /** How fast a roaring head tosses forward and back (rad/s): each about this, a few per cent apart, so they drift in and out of step. */
@@ -68,8 +71,9 @@ const ROAR_TOSS = 2.6;
 const EYE_LEAN = { back: 0.55, front: 0.9 };
 /** The eyes' red glow (past 1, so the bloom takes it); lit as headlamps they go on toward white. */
 const EYE_GLOW = [4.6, 0.02, 0.008] as const;
-const NECK_LIMP = [0.12, 0.28, 0.34, 0.32, 0.26, 0.13];
-const TAIL_LIMP = [-0.05, 0.03, 0.02, 0.01, 0, 0, 0, 0, 0, 0];
+// Down from the shoulder, then almost level so the jaw can lie along the ground.
+const NECK_LIMP = [0.46, 0, -0.02, -0.1, -0.1, -0.12];
+const TAIL_LIMP = [-0.28, 0.04, 0.05, 0.05, 0.04, 0.03, 0.02, 0, 0, 0];
 /** Reared, the tail comes down off the tilted hips and lies back along the ground behind it. */
 const TAIL_REARED = [-0.2, 0.32, 0.3, 0.22, 0, 0, 0, 0, 0, 0];
 /** Rearing: how far the chest comes up (rad), turning about the hind hips. */
@@ -99,6 +103,9 @@ const HEAD = { back: -0.45, length: 2.9, width: 2.05, height: 1.3, floor: -0.55,
 
 export type DragonHead = {
   base: THREE.Group; segments: THREE.Group[]; head: THREE.Group; jaw: THREE.Group; mouth: THREE.Group;
+  /** Visual source inside the jaws. The mouth at the lips remains the gameplay reference. */
+  throat: THREE.Group;
+  setJaw: (angle: number) => void;
   /** -1 left, 0 middle, 1 right */
   side: number;
 };
@@ -156,7 +163,7 @@ function dragonMaterials() {
     hazard: phong(BEAST_TRIM, { side: THREE.DoubleSide, emissive: new THREE.Color('#2a1f00') }),
     glow: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.7, 0.42, 0.1) }),
     eye: new THREE.MeshBasicMaterial({ color: new THREE.Color(...EYE_GLOW) }),
-    throat: new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 0.9, 0.15) }),
+    throat: new THREE.MeshBasicMaterial({ vertexColors: true }),
     /** the wings' membranes: the body's paint, seen from both faces */
     wingCWeb: phong(DRAGON_PAINT, { side: THREE.DoubleSide }),
   });
@@ -624,7 +631,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
   // the spread outline: the elbow and the wrist from the shoulder (the origin), each finger's tip from the wrist
   const WING_ELBOW = wingPolar(WING_BONES.upper, WING_SPREAD.upper);
   const WING_WRIST: [number, number] = [WING_ELBOW[0] + WING_BONES.fore * Math.cos(WING_SPREAD.fore), WING_ELBOW[1] + WING_BONES.fore * Math.sin(WING_SPREAD.fore)];
-  const WING_TIPS = WING_BONES.fingers.map((length, i) => wingPolar(length, WING_SPREAD.fingers[i]));
+  const WING_LAST = wingPolar(WING_BONES.fingers[3], WING_SPREAD.fingers[3]);
   /** where the trailing edge runs in to the flank by the hip, and where the leading edge starts by the
    * root of the necks; folded, the one back along the top of the flank, the other drawn in under the arm */
   const WING_FLANK = { spread: [-0.4, -7.8], folded: [7.5, 0.15] };
@@ -763,12 +770,64 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     const up = top.clone().addScaledVector(along, -top.dot(along)).normalize();
     return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(along, up, new THREE.Vector3().crossVectors(along, up)));
   };
+  // The three scallops now follow every knuckle, not just the fingertips.
+  // Reuse a single indexed skin per wing, including the gusset back to the elbow.
+  const wingFan = (plane: THREE.Group) => {
+    const steps = 14, row = steps + 1;
+    const cloth = new THREE.BufferGeometry();
+    const edge = 3 * row * 4;
+    const pos = new THREE.BufferAttribute(new Float32Array((edge + 5) * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    const index: number[] = [];
+    const weights = [0.16, 0.5, 0.5].map((sag, panel) => {
+      for (let k = 0; k < 3; k++) for (let j = 0; j < steps; j++) {
+        const n = (4 * panel + k) * row + j;
+        index.push(n, n + row, n + row + 1);
+        if (k) index.push(n, n + row + 1, n + 1);
+      }
+      // The same cubic as a wingWeb, in coordinates along the two rays.
+      return Array.from({ length: row }, (_, j) => {
+        const t = j / steps, s = 1 - t;
+        return [s*s*s + 3*s*t*(s*(.9-sag) + t*.1), t*t*t + 3*s*t*(t*(.9-sag) + s*.1)];
+      });
+    });
+    for (let k = 1; k <= 3; k++) index.push(edge, edge + k, edge + k + 1);
+    cloth.setAttribute('position', pos);
+    cloth.setIndex(index);
+    const skin = place(plane, cloth, mats.wingCWeb, 0, 0, 0);
+    skin.name = 'dragon-wing-fan';
+    const knots = WING_BONES.fingers.map(() => Array.from({ length: 3 }, () => new THREE.Vector3()));
+    function sew(wx: number, wy: number, ex: number, ey: number, out: number) {
+      skin.position.set(wx, wy, 0);
+      for (let i = 0; i < 3; i++) {
+        const z = out * (WING_LAYER.fingers[i] + WING_LAYER.fingers[i + 1]) / 2;
+        for (let j = 0; j < row; j++) {
+          const [a, b] = weights[i][j];
+          const base = i * 4 * row + j;
+          pos.setXYZ(base, 0, 0, z);
+          for (let k = 0; k < 3; k++) {
+            const u = knots[i][k], w = knots[i + 1][k];
+            pos.setXYZ(base + (k + 1) * row, a*u.x + b*w.x, a*u.y + b*w.y, z + a*u.z + b*w.z);
+          }
+        }
+      }
+      const z = out * (WING_LAYER.web + .05);
+      pos.setXYZ(edge, ex-wx, ey-wy, z);
+      pos.setXYZ(edge+1, 0, 0, z);
+      for (let k = 0; k < 3; k++) pos.setXYZ(edge+2+k, knots[3][k].x, knots[3][k].y, z);
+      pos.needsUpdate = true;
+      cloth.computeVertexNormals();
+      cloth.computeBoundingBox();
+      cloth.computeBoundingSphere();
+    }
+    return { knots, sew };
+  };
   type Wing = { wing: THREE.Group; plane: THREE.Group; upper: THREE.Group; fore: THREE.Group; elbow: THREE.Group; wrist: THREE.Group;
+    blades: THREE.Group[][]; fan: ReturnType<typeof wingFan>;
     thumb: THREE.Group; hand: THREE.Group; palm: THREE.Mesh; fingers: THREE.Group[]; webs: WingWeb[]; folded: THREE.Quaternion; spread: THREE.Quaternion; side: number;
     back: THREE.Vector3; rest: THREE.Quaternion; flank: THREE.Vector3 };
   /** where a wing's bones point in its plane (rad), how far the hand is bent out of it about the last
    * finger (rad), and how far the plane has swung out (0 along the back … 1 spread) */
-  const wingPose = { upper: 0, fore: 0, fingers: [0, 0, 0, 0], whip: 0, swing: 0 };
+  const wingPose = { upper: 0, fore: 0, fingers: [0, 0, 0, 0], whip: 0, swing: 0, arch: 0 };
   const wingRoll = new THREE.Quaternion(), wingTurn = new THREE.Quaternion(), wingLeft = new THREE.Quaternion(), wingUp = new THREE.Vector3(0, 0, 1);
   /** Swing a wing's plane out from along the back (0) to spread (1): it rolls out about the back's line
    * through the shoulder (standing up, then over and down to level) while turning in its own plane, so
@@ -779,10 +838,10 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     wingTurn.setFromAxisAngle(wingUp, Math.PI / 2 * swing);
     target.copy(wingRoll).multiply(folded).multiply(wingTurn).multiply(wingLeft.identity().slerp(rest, swing));
   };
-  const wingTipX = [0, 0, 0, 0], wingTipY = [0, 0, 0, 0], wingAxis = new THREE.Vector3();
+  const wingAxis = new THREE.Vector3();
   const WING_BEND = WING_FOLDED.fore - WING_FOLDED.upper, WING_UNBEND = WING_SPREAD.fore - WING_SPREAD.upper;
   /** Put a wing's bones, hinges and membranes where `pose` has them. */
-  const layWing = ({ side, upper, fore, elbow, wrist, thumb, hand, palm, fingers, webs, flank }: Wing, pose: typeof wingPose) => {
+  const layWing = ({ side, upper, fore, elbow, wrist, thumb, hand, palm, fingers, blades, fan, webs, flank }: Wing, pose: typeof wingPose) => {
     // how far the elbow is open: 0 folded … 1 spread
     const bend = THREE.MathUtils.clamp((WING_BEND - pose.fore + pose.upper) / (WING_BEND - WING_UNBEND), 0, 1);
     // closing, the parts slide apart into their layers before they come to lie over one another
@@ -808,29 +867,36 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       const finger = fingers[i], z = out * WING_LAYER.fingers[i] + side * WING_HAIR * (i - 1.5), root = -WING_KNUCKLE[i] * drop;
       if (i < 3) finger.position.set(0, root, z); else finger.position.set(wx, wy + root, z);
       finger.rotation.z = pose.fingers[i];
-      wingTipX[i] = WING_BONES.fingers[i] * Math.cos(pose.fingers[i]);
-      wingTipY[i] = root + WING_BONES.fingers[i] * Math.sin(pose.fingers[i]);
+      // Equal and opposite turns keep the chord on the hand's hinge axis.
+      const length = WING_BONES.fingers[i] / 3;
+      let x = 0, y = 0;
+      for (let k = 0; k < 3; k++) {
+        const angle = (1 - k) * WING_CROWN.arch[i] * pose.arch;
+        blades[i][k].position.set(x, y, 0);
+        blades[i][k].rotation.z = angle;
+        x += length * Math.cos(angle);
+        y += length * Math.sin(angle);
+        const knot = fan.knots[i][k].set(x, y, 0).applyQuaternion(finger.quaternion);
+        knot.y += root;
+        if (i < 3) knot.applyQuaternion(hand.quaternion);
+      }
     }
     palm.scale.y = Math.max(drop, 0.01);
     palm.position.z = out * (WING_LAYER.fingers[0] - 0.04);
-    for (let i = 0; i < 3; i++) {
-      wingStretch(webs[i], 0, 0, out * (WING_LAYER.fingers[i] + WING_LAYER.fingers[i + 1]) / 2, wingTipX[i], wingTipY[i], wingTipX[i + 1], wingTipY[i + 1]);
-    }
+    fan.sew(wx, wy, ex, ey, out);
     // the membrane from the last finger in to the flank, and the one in front of the arm: where each
     // meets the body stays on the line back along the body from the shoulder, gathering in along it
     // as the wing comes down (worked in the plane before its own turn, x back along that line)
-    const lx = wx + wingTipX[3], ly = wy + wingTipY[3], web = out * WING_LAYER.web, swung = pose.swing;
+    const lx = wx + fan.knots[3][2].x, ly = wy + fan.knots[3][2].y, web = out * WING_LAYER.web, swung = pose.swing;
     const turn = Math.PI / 2 * swung, cos = Math.cos(turn), sin = Math.sin(turn);
     const bx = WING_FLANK.folded[0] - (WING_FLANK.spread[1] + WING_FLANK.folded[0]) * swung, by = WING_FLANK.folded[1] + (WING_FLANK.spread[0] - WING_FLANK.folded[1]) * swung;
     const cx = WING_NECK.folded[0] - (WING_NECK.spread[1] + WING_NECK.folded[0]) * swung, cy = WING_NECK.folded[1] + (WING_NECK.spread[0] - WING_NECK.folded[1]) * swung;
     const fx = bx * cos + by * sin, fy = by * cos - bx * sin, nx = cx * cos + cy * sin, ny = cy * cos - cx * sin;
-    // (this one turns over as the elbow rises above the fingers, and folded lies over its neighbour)
-    wingStretch(webs[3], wx, wy, out * (WING_LAYER.web + 0.05), ex, ey, lx, ly);
-    wingStretch(webs[4], ex, ey, web, lx, ly, fx, fy);
-    wingStretch(webs[5], 0, 0, web, ex, ey, fx, fy);
+    wingStretch(webs[0], ex, ey, web, lx, ly, fx, fy);
+    wingStretch(webs[1], 0, 0, web, ex, ey, fx, fy);
     flank.set(fx, fy, web);
-    wingStretch(webs[6], ex, ey, web, nx, ny, wx, wy);
-    wingStretch(webs[7], 0, 0, web, nx, ny, ex, ey);
+    wingStretch(webs[2], ex, ey, web, nx, ny, wx, wy);
+    wingStretch(webs[3], 0, 0, web, nx, ny, ex, ey);
   };
   /** The pose of a wing on its way from folded (0) to spread (1): `extend` for the arm, `fan` for the fingers. */
   const reachWing = (extend: number, fan: number) => {
@@ -838,6 +904,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     wingPose.fore = WING_FOLDED.fore + (WING_SPREAD.fore - WING_FOLDED.fore) * extend;
     for (let i = 0; i < 4; i++) wingPose.fingers[i] = WING_FOLDED.fingers[i] + (WING_SPREAD.fingers[i] - WING_FOLDED.fingers[i]) * fan;
     wingPose.whip = 0;
+    wingPose.arch = 0;
   };
   const wings: Wing[] = [];
   for (const side of [-1, 1]) {
@@ -869,26 +936,27 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     // the fingers, each on its own knuckle at the wrist (folded, down the palm): II to IV in the hand,
     // V (which the hand turns about) in the plane; a slender yellow blade over a dark vane, a dark
     // clamp near each tip, a red claw on the longest
+    const fan = wingFan(plane);
+    const blades: THREE.Group[][] = [];
     const fingers = WING_BONES.fingers.map((length, i) => {
       const finger = part(`finger${i + 2}`, i < 3 ? hand : plane);
       const width = [0.4, 0.34, 0.33, 0.32][i];
-      place(finger, wingBlade(length, width), mats.stripe, 0, 0, 0);
-      place(finger, wingVane(length, 0.5), mats.wingCWeb, 0, 0, 0);
+      const links = [part('knuckle', finger), part('middle', finger), part('tip', finger)];
+      const third = length / 3;
+      blades.push(links);
+      place(links[0], wingSpar(third, width * 1.12, width, .11), mats.stripe, 0, 0, 0);
+      place(links[1], wingSpar(third, width, width * .81, .1), mats.stripe, 0, 0, 0);
+      place(links[2], wingBlade(third, width * .81), mats.stripe, 0, 0, 0);
+      place(links[0], wingVane(third, 0.48), mats.wingCWeb, 0, 0, 0);
       place(finger, shared('wing-knuckle', () => toCreasedNormals(new THREE.LatheGeometry([[0.002, -0.07], [0.15, -0.07], [0.2, -0.03], [0.2, 0.03], [0.15, 0.07],
         [0.002, 0.07]].map(([radius, height]) => new THREE.Vector2(radius, height)), 12).rotateX(Math.PI / 2), 0.6)), mats.joint, 0, 0, 0);
-      block(finger, mats.dark, 0.42, width * 0.36 + 0.12, 0.14, length * 0.8, 0, 0, 0.04);
-      if (i === 1) place(finger, wingClaw(1.1), mats.tip, length - 0.45, 0, 0);
+      block(links[2], mats.dark, 0.42, width * 0.36 + 0.12, 0.14, third * 0.4, 0, 0, 0.04);
+      if (i === 1) place(links[2], wingClaw(1.1), mats.tip, third - 0.45, 0, 0);
       return finger;
     });
-    const lastTip: [number, number] = [WING_WRIST[0] + WING_TIPS[3][0], WING_WRIST[1] + WING_TIPS[3][1]];
+    const lastTip: [number, number] = [WING_WRIST[0] + WING_LAST[0], WING_WRIST[1] + WING_LAST[1]];
     const webs = [
-      // between the fingers, pinned at the wrist: narrow between II and III, broad and deeply scalloped behind
-      wingWeb(hand, WING_TIPS[0], WING_TIPS[1], 0.16),
-      wingWeb(hand, WING_TIPS[1], WING_TIPS[2], 0.5),
-      wingWeb(hand, WING_TIPS[2], WING_TIPS[3], 0.5),
-      // from the last finger in to the flank, hung on the arm: three panels round the elbow, the outer
-      // one from the wrist, the next (its free edge the trailing edge) from the elbow, the inner from the shoulder
-      wingWeb(plane, wingFrom(WING_WRIST, WING_ELBOW), WING_TIPS[3]),
+      // The flexible wrist panel meets these two panels running in to the flank.
       wingWeb(plane, wingFrom(WING_ELBOW, lastTip), wingFrom(WING_ELBOW, WING_FLANK.spread), 0.46),
       wingWeb(plane, WING_ELBOW, WING_FLANK.spread),
       // in front of the arm: from the elbow out to the leading edge (the root of the necks to the wrist), and the shoulder's corner
@@ -896,12 +964,12 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       wingWeb(plane, WING_NECK.spread, WING_ELBOW),
     ];
     // yellow battens through the membrane hung on the arm, fanning from the shoulder (none next to the arm) and from the elbow
-    wingRibs(webs[5], WING_ELBOW, WING_FLANK.spread, 0, 3, 1);
-    wingRibs(webs[4], wingFrom(WING_ELBOW, lastTip), wingFrom(WING_ELBOW, WING_FLANK.spread), 0.46, 2);
+    wingRibs(webs[1], WING_ELBOW, WING_FLANK.spread, 0, 3, 1);
+    wingRibs(webs[0], wingFrom(WING_ELBOW, lastTip), wingFrom(WING_ELBOW, WING_FLANK.spread), 0.46, 2);
     // the line the plane rolls out about, and what is left over to come out exactly spread
     const back = new THREE.Vector3(1, 0, 0).applyQuaternion(folded);
     const rest = new THREE.Quaternion();
-    const entry: Wing = { wing, plane, upper, fore, elbow, wrist, thumb, hand, palm, fingers, webs, folded, spread, side, back, rest, flank: new THREE.Vector3() };
+    const entry: Wing = { wing, plane, upper, fore, elbow, wrist, thumb, hand, palm, fingers, blades, fan, webs, folded, spread, side, back, rest, flank: new THREE.Vector3() };
     const rolled = new THREE.Quaternion();
     swingWing(entry, 1, rolled);
     rest.copy(rolled.invert().multiply(spread));
@@ -1031,18 +1099,64 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       laid(slab(0.06, 0.12, 0.62), flank * (HEAD.width / 2 + 0.105), 0.02, 0.02, 0.12),
     ]),
   ]);
+  // Both liners taper inside the teeth. Stepped chevrons echo the neck
+  // armour, with a narrow channel running back to the hot throat.
+  const liner = (upper: boolean) => {
+    const parts: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 6; i++) {
+      const z = .59 + .255 * i, span = jawHalf(z) * (upper ? .94 : .66);
+      const y = upper ? HEAD.floor - .011 : .025;
+      const rise = (upper ? -1 : 1) * (.066 - .006 * i);
+      const depth = upper ? z : z - JAW_HINGE;
+      for (const side of [-1, 1]) {
+        parts.push(laid(facet(span, .102, .245, .037, 1, .84), side * span * .51, y, depth,
+          -.08, side * .24, -side * rise / span));
+      }
+    }
+    return fuseParts(parts);
+  };
+  const jawLiner = liner(false);
+  // A pleated cuff fills the hinge even at full roar. Its height follows
+  // the gape, while the aperture stays on the centreline of the breath.
+  const cuff = fuseParts([
+    skinOver([ringLoop(12, .59, .42, -.14), ringLoop(12, .635, .68, .47),
+      ringLoop(12, .55, .91, .81), ringLoop(12, .49, .78, .87)], .31),
+    ...[.31, .49, .67].map((z, i) => new THREE.TorusGeometry(.61 - i * .016, .055, 5, 12)
+      .scale(1, 1 + .21 * i, 1).translate(0, 0, z)),
+    new THREE.TorusGeometry(.35, .074, 6, 12).scale(1, 1.76, 1).translate(0, 0, .91),
+  ]);
+  const rim = fuseParts([new THREE.TorusGeometry(.43, .029, 5, 12).scale(1, 1.65, 1).translate(0, 0, .89),
+    ...Array.from({ length: 10 }, (_, i) => {
+      const a = i * Math.PI / 5;
+      return laid(facet(.105, .055, .061, .016), .35 * Math.cos(a), .61 * Math.sin(a), .973, 0, 0, a);
+    })]);
+  // The hot inner ring surrounds a recessed white-orange core. Vertex
+  // colours keep the falloff in the sculpture, independent of bloom.
+  const furnace = lathe([[.866, .32], [.894, .299], [.91, .253], [.885, .203],
+    [.901, .165], [.921, .097], [.93, .052]], 12, .32).scale(1, 1.72, 1);
+  const coords = furnace.getAttribute('position'), heat: number[] = [];
+  for (let i = 0; i < coords.count; i++) {
+    const r = Math.hypot(coords.getX(i), coords.getY(i) / 1.72);
+    const hot = 1 - THREE.MathUtils.smoothstep(r, .05, .204);
+    const ring = Math.max(0, 1 - Math.abs(r - .253) / .046);
+    heat.push(.54 + 5.2 * hot + 2.45 * ring, .016 + 1.63 * hot * hot + .26 * ring, .003 + .24 * hot ** 3);
+  }
+  furnace.setAttribute('color', new THREE.Float32BufferAttribute(heat, 3));
   // its black: the ribbed ruff the neck enters by, a nostril slit low in either side of the snout, the drums of the jaw's hinge
   const headDark = fuseParts([
+    liner(true),
     lathe([[-0.86, 0.5], [-0.78, 0.62], [-0.68, 0.55], [-0.58, 0.68], [-0.47, 0.6], [-0.3, 0.6]], 10, 0.5, 1.15).translate(0, 0.02, 0),
     ...[-1, 1].flatMap(flank => [
       laid(slab(0.05, 0.075, 0.34), flank * headAt(2.08).half, -0.17, 2.08, snout / 2, -flank * nose, 0),
       lathe([[-0.22, 0.2], [0.22, 0.2]], 8).rotateY(Math.PI / 2).translate(flank * 0.86, HEAD.floor - 0.03, JAW_HINGE),
     ]),
   ]);
-  /** a tooth: a square spike `tall`, pointing down or up */
+  /** Rooted, swept teeth with a broad shoulder and a hooked point. */
   const tooth = (tall: number, radius: number, down: boolean) => {
-    const spike = new THREE.ConeGeometry(radius, tall, 4).rotateY(Math.PI / 4);
-    return toCreasedNormals(down ? spike.rotateZ(Math.PI) : spike, 0.3);
+    const spike = skinOver([[0, .94, 0], [.28, 1, 0], [.64, .62, -.16], [1, .063, -.72]]
+      .map(([depth, size, back]) => ringLoop(5, radius * size, radius * size, (depth - .5) * tall)
+        .map(p => { p.y += back * radius; return p; })), .3).rotateX(Math.PI / 2);
+    return down ? spike : spike.rotateZ(Math.PI);
   };
   // its steel: a row of teeth along each side of the upper jaw, lying over the lower one's flanks, two fangs
   // at the nose; and the lower jaw's own row, inside the mouth, with the pins of its hinge (on the jaw: on the
@@ -1050,11 +1164,11 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
   const upperTeeth: THREE.BufferGeometry[] = [], lowerTeeth: THREE.BufferGeometry[] = [];
   for (const flank of [-1, 1]) {
     for (let k = 0; k < 8; k++) {
-      const z = 0.98 + k * 0.18, tall = (k % 2 ? 0.16 : 0.2) * (1 - 0.035 * k);
-      upperTeeth.push(laid(tooth(tall, 0.07 - 0.002 * k, true), flank * (jawHalf(z) + 0.05), HEAD.floor + 0.14 - tall / 2, z));
-      if (k < 7) lowerTeeth.push(laid(tooth(0.13, 0.06, false), flank * (jawHalf(z + 0.09) - 0.11), 0.09, z + 0.09 - JAW_HINGE));
+      const z = .89 + k * .19, tall = [.245, .235, .26, .225, .27, .23, .365, .23][k];
+      upperTeeth.push(laid(tooth(tall, .094 - .003 * k, true), flank * (jawHalf(z) + .064), HEAD.floor + .09 - tall / 2, z));
+      if (k < 7) lowerTeeth.push(laid(tooth(.197, .073, false), flank * (jawHalf(z + .09) - .096), .068, z + .09 - JAW_HINGE));
     }
-    upperTeeth.push(laid(tooth(0.25, 0.08, true), flank * 0.17, HEAD.floor + 0.1 - 0.125, 2.37));
+    upperTeeth.push(laid(tooth(.376, .098, true), flank * .208, HEAD.floor + .105 - .188, 2.367));
     lowerTeeth.push(lathe([[-0.04, 0.09], [0.04, 0.09]], 6).rotateY(Math.PI / 2).translate(flank * 1.1, -0.02, 0));
   }
   const headSteel = fuseParts(upperTeeth), jawSteel = fuseParts(lowerTeeth);
@@ -1119,7 +1233,8 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       segments.push(segment);
       parent = segment;
     }
-    const head = joint(parent, 'dragon-head', 0, 0.1, NECK_LENGTH + 0.2);
+    const pivot = joint(parent, 'dragon-head', 0, 0.1, NECK_LENGTH + 0.2);
+    const head = joint(pivot, 'dragon-skull', 0, 0, 0);
     place(head, headGeometry, mats.armor, 0, 0, 0);
     place(head, headTrim, mats.stripe, 0, 0, 0);
     place(head, headDark, mats.joint, 0, 0, 0);
@@ -1156,10 +1271,10 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       lens.scale.x = flank;
       eye.add(lens);
       place(lens, pane('frame', outline(0.72, 0.38, 0.65), glass, -0.12, 0.035, 0.015), mats.joint, 0, 0, 0);
-      place(lens, pane('glow', glass, null, -0.12, 0.012, 0), mats.eye, 0, 0, 0);
+      place(lens, pane('glow', glass, null, -0.12, EYE_GLASS_FACE, 0), mats.eye, 0, 0, 0);
       const beam = headlampBeam(8);
       beam.name = 'dragon-eye-headlight';
-      beam.position.set(flank * 0.12, 0, 0.02).applyEuler(eye.rotation).add(eye.position);
+      beam.position.copy(slitLampPosition(eye, flank));
       beam.scale.setScalar(0.001);
       head.add(beam);
       lamps.push(beam);
@@ -1167,11 +1282,24 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     const jaw = joint(head, 'dragon-jaw', 0, HEAD.floor - 0.01, JAW.back + 0.15);
     place(jaw, jawGeometry, mats.panel, 0, 0.01 - JAW.height / 2, (JAW.back + JAW.front) / 2 - jaw.position.z);
     place(jaw, jawSteel, mats.steel, 0, 0, 0);
-    // the furnace inside: seen only while the mouth is open
-    block(jaw, mats.throat, JAW.width * 0.62, 0.05, (JAW.front - JAW.back) * 0.62, 0, 0.0, 0.8, 0.02);
-    block(head, mats.throat, JAW.width * 0.62, 0.05, (JAW.front - JAW.back) * 0.62, 0, HEAD.floor + 0.02, 0.95, 0.02);
-    const mouth = joint(head, 'dragon-mouth', 0, HEAD.floor - 0.05, HEAD.back + HEAD.length + 0.1);
-    return { base, segments, head, jaw, mouth, side, lamps, lampRange: 0 };
+    place(jaw, jawLiner, mats.joint, 0, 0, 0);
+    const gullet = joint(pivot, 'dragon-gullet', 0, jaw.position.y, JAW_HINGE);
+    place(gullet, cuff, mats.joint, 0, 0, 0);
+    place(gullet, rim, mats.steel, 0, 0, 0);
+    place(gullet, furnace, mats.throat, 0, 0, 0);
+    const mouth = joint(pivot, 'dragon-mouth', 0, HEAD.floor - 0.05, HEAD.back + HEAD.length + 0.1);
+    const throat = joint(pivot, 'dragon-throat', 0, mouth.position.y, JAW_HINGE + 0.72);
+    function setJaw(angle: number) {
+      jaw.rotation.x = angle;
+      // Share the gape around the line from throat to lips. Keep the
+      // hinge planted as the upper teeth lift and the lower row drops.
+      head.rotation.x = Math.min(0, 0.02 - angle * 0.5);
+      head.position.copy(jaw.position).applyQuaternion(head.quaternion).negate().add(jaw.position);
+      gullet.rotation.x = head.rotation.x + .5 * angle;
+      gullet.scale.y = Math.max(.035, Math.tan(.5 * angle));
+    }
+    setJaw(0);
+    return { base, segments, head: pivot, skull: head, jaw, mouth, throat, setJaw, side, lamps, lampRange: 0 };
   });
 
   // ── tail: ten tapering plates on ribbed ball joints, a red spearhead at the tip
@@ -1375,10 +1503,10 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
   const legs = [false, true].flatMap((hind, row) => [-1, 1].map((side, column) => {
     const frame = hind ? rear : hull;
     const thigh = hind ? HIND_THIGH : THIGH, shin = hind ? HIND_SHIN : SHIN;
-    const spec: SpiderLeg = { group: (row + column) % 2, side, thigh, shin,
+    const spec = { group: (row + column) % 2, side, thigh, shin, ankle: HEEL[row],
       hip: hind ? new THREE.Vector3(side * HIP.x, HIP.y, HIP.z) : new THREE.Vector3(side * 2.55, CHEST.y - 0.7, CHEST.z + 1.4),
       home: hind ? new THREE.Vector3(side * 3.7, -6.1 + STAND_DROP, REAR.z - 1.1) : new THREE.Vector3(side * 3.05, 0, CHEST.z + 2.0),
-      frame };
+      frame } satisfies SpiderLeg;
     const kind = hind ? 'hind' : 'fore', [thighBone, shinBone] = hind ? HIND_BONES : FORE_BONES;
     /** the lugs for the pistons' pins on one of the bones */
     const lugs = (into: Pieces, bone: 'upper' | 'lower' | 'foot') => {
@@ -1407,7 +1535,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       return { sleeve: sleeveGroup, rod: rodGroup, from: bones[p.from], a: new THREE.Vector3(0, ...p.a),
         to: bones[p.to], b: new THREE.Vector3(0, ...p.b), sleeveLength: p.sleeve, rodLength: p.rod };
     });
-    return { spec, upper, lower, foot, hind, ankle: HEEL[row], pistons };
+    return { spec, upper, lower, foot, hind, pistons };
   }));
   const up = new THREE.Vector3(0, 1, 0);
   /** a bone's frame while posing: y along it, z its front, x the hinge's axis */
@@ -1485,7 +1613,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     const hip = spiderHip(leg.spec, hull, root);
     // the knees a little out over the broad haunches; the elbows straight back, close in under the chest
     const bend = new THREE.Vector3(leg.hind ? leg.spec.side * 0.22 : 0, 0, leg.hind ? 0.9 : -0.9).transformDirection(spiderPartMatrix(leg.spec.frame ?? hull, root));
-    const { knee, ankle } = solveTwoBone(hip, point.clone().addScaledVector(normal, leg.ankle), leg.spec.thigh, leg.spec.shin, bend);
+    const { knee, ankle } = solveTwoBone(hip, point.clone().addScaledVector(normal, leg.spec.ankle), leg.spec.thigh, leg.spec.shin, bend);
     const k = new THREE.Vector3(knee.x, knee.y, knee.z), a = new THREE.Vector3(ankle.x, ankle.y, ankle.z);
     // the hinges' axis: square to the leg's plane (the hip, the ankle and the way it bends), toward the
     // dragon's right as it stands; each bone turns about it, its hubs with it, and the pistons follow their pins
@@ -1495,7 +1623,7 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     hingeAxis.normalize().multiplyScalar(leg.hind ? 1 : -1);
     orient(leg.upper, hip, k);
     orient(leg.lower, k, a);
-    leg.foot.position.copy(a).addScaledVector(normal, -leg.ankle);
+    leg.foot.position.copy(a).addScaledVector(normal, -leg.spec.ankle);
     // a hind foot turns with its leg's plane, the ankle's hinge square across it (the toes a little out); a fore one points ahead
     footX.copy(hingeAxis).negate().addScaledVector(normal, hingeAxis.dot(normal));
     if (leg.hind && footX.lengthSq() > 1e-6) {
@@ -1517,24 +1645,21 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
   };
   legs.forEach(({ spec }, index) => pose(index, spec.home.clone().applyMatrix4(spiderPartMatrix(spec.frame ?? hull, hull)), up));
 
-  /** how high a dead head's lowest point lies over the ground (model units, root frame) */
-  const HEAD_REST = 0.08;
-  const rootInverse = new THREE.Matrix4(), partToRoot = new THREE.Matrix4(), partBox = new THREE.Box3();
-  /** the lowest point of a part's meshes in the root's own frame (its height over the ground at the feet) */
-  const lowestIn = (part: THREE.Object3D) => {
-    root.updateWorldMatrix(true, true);
-    rootInverse.copy(root.matrixWorld).invert();
-    let lowest = Infinity;
-    part.traverseVisible(mesh => {
-      if (!(mesh instanceof THREE.Mesh) || mesh.userData.beacon) return;
-      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
-      partToRoot.multiplyMatrices(rootInverse, mesh.matrixWorld);
-      lowest = Math.min(lowest, partBox.copy(mesh.geometry.boundingBox!).applyMatrix4(partToRoot).min.y);
-    });
-    return lowest;
+  // Give at the joint just enough for the posed limb to clear the ground. Measure
+  // the mesh since a rotated wing's bounding box can reach metres below its tip.
+  const clearGround = (joint: THREE.Group, axis: 'x' | 'z', raised: number, ground: number) => {
+    if (modelFloor(joint, true, root) >= ground) return;
+    let buried = joint.rotation[axis];
+    for (let step = 0; step < 12; step++) {
+      const mid = (buried + raised) / 2;
+      joint.rotation[axis] = mid;
+      if (modelFloor(joint, true, root) < ground) buried = mid;
+      else raised = mid;
+    }
+    joint.rotation[axis] = raised;
   };
-  let limp: { necks: THREE.Euler[][]; heads: number[]; jaws: number[]; tail: THREE.Euler[];
-    wings: { x: number; y: number; z: number; swing: number; twist: THREE.Quaternion; upper: number; fore: number; fingers: number[]; whip: number }[] } | undefined;
+  let limp: { rear: THREE.Euler; necks: THREE.Euler[][]; heads: THREE.Euler[]; jaws: number[]; tail: THREE.Euler[];
+    wings: { x: number; y: number; z: number; swing: number; twist: THREE.Quaternion; upper: number; fore: number; fingers: number[]; whip: number; arch: number }[] } | undefined;
   let biteIndex = -1, biteTime = 0, breathing = false, gathering = false;
   let strikeSide = 0, strikeTime = 0, strikeUnder = false;
   let flying = false, hover = false, bank = 0, bankNow = 0, rearTime = -1, rearHeld = false, held = 0;
@@ -1560,14 +1685,13 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     // the run: walking, left hind, left fore, right hind, right fore a quarter apart; galloping,
     // the hinds close together and then the fores (legs: right fore, left fore, right hind, left hind)
     runPhases: { walk: [0.75, 0.25, 0.5, 0], gallop: [0.62, 0.5, 0.12, 0] },
-    // dead, it settles onto its bent legs: the chest down near the ground, necks, tail and wings limp
-    // the carcass first: down on its belly, the legs sliding out from under it; then the heads lie down
-    // in a fan before it, the tail curls round its side and the wings fold over its back
-    slumpDrop: 3.9, slumpKeepsFeet: false, slumpBodyShare: 0.45, slumpReach: SLUMP_REACH, slumpBack: 0.6,
-    slump(amount) {
+    // The chest lands first. The feet slide back, then the heads and wings settle around it.
+    slumpDrop: 4.1, slumpBodyShare: 0.5, slumpReach: SLUMP_REACH, slumpBack: 0.6,
+    slump(amount, body, ground) {
       const start = limp ??= {
+        rear: rear.rotation.clone(),
         necks: heads.map(entry => entry.segments.map(segment => segment.rotation.clone())),
-        heads: heads.map(entry => entry.head.rotation.x), jaws: heads.map(entry => entry.jaw.rotation.x),
+        heads: heads.map(entry => entry.head.rotation.clone()), jaws: heads.map(entry => entry.jaw.rotation.x),
         tail: tail.map(segment => segment.rotation.clone()),
         // the wings as they are: read back off the bones (a wreck is posed by copying, not by articulate)
         wings: wings.map(entry => {
@@ -1579,64 +1703,61 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
           swingWing(entry, swing, twist);
           twist.invert().multiply(plane.quaternion);
           return { x: wing.rotation.x, y: wing.rotation.y, z: wing.rotation.z, swing, twist, upper: upper.rotation.z,
+            arch: entry.blades[0][0].rotation.z / WING_CROWN.arch[0],
             // the forearm's angle runs on past half a turn when it is doubled back
             fore: fore.rotation.z < -1 ? fore.rotation.z + 2 * Math.PI : fore.rotation.z, fingers: fingers.map(finger => finger.rotation.z),
             whip: 2 * Math.atan2(hand.quaternion.x * Math.cos(last) + hand.quaternion.y * Math.sin(last), hand.quaternion.w) };
         }),
       };
-      const k = smooth(THREE.MathUtils.smoothstep(amount, 0.35, 1));
+      // The rig now owns the feet, including those tucked up or clawing at the air.
+      flight = rise = down = 0;
+      rear.rotation.set(start.rear.x * (1 - body), start.rear.y * (1 - body), start.rear.z * (1 - body));
+      const rest = ground + 0.02;
       heads.forEach((entry, h) => {
+        const delay = h * 0.08;
+        const k = THREE.MathUtils.smoothstep(amount, 0.2 + delay, 0.82 + delay);
         entry.segments.forEach((segment, i) => {
           const from = start.necks[h][i];
-          segment.rotation.set(THREE.MathUtils.lerp(from.x, NECK_LIMP[i], k), from.y * (1 - k) + entry.side * 0.2 * k, from.z);
+          segment.rotation.set(THREE.MathUtils.lerp(from.x, NECK_LIMP[i], k), from.y * (1 - k) + entry.side * 0.1 * k, from.z * (1 - k));
         });
-        entry.head.rotation.x = THREE.MathUtils.lerp(start.heads[h], 0.45, k);
-        entry.jaw.rotation.x = THREE.MathUtils.lerp(start.jaws[h], 0.32, k);
-        // the head lies on the ground, never through it: where the limp neck would bury it, the neck
-        // is lifted at its root just enough (the body has sunk onto its belly, the ground at its feet, y 0)
-        const base = entry.segments[0];
-        if (lowestIn(entry.base) < HEAD_REST) {
-          let low = -1.6, high = base.rotation.x;
-          for (let step = 0; step < 12; step++) {
-            base.rotation.x = (low + high) / 2;
-            if (lowestIn(entry.base) < HEAD_REST) high = base.rotation.x; else low = base.rotation.x;
-          }
-          base.rotation.x = low;
-        }
+        const head = start.heads[h];
+        entry.head.rotation.set(THREE.MathUtils.lerp(head.x, -0.08, k), THREE.MathUtils.lerp(head.y, entry.side * 0.1, k),
+          THREE.MathUtils.lerp(head.z, entry.side * 0.36, k));
+        entry.setJaw(THREE.MathUtils.lerp(start.jaws[h], 0.08, k));
+        clearGround(entry.segments[0], 'x', -Math.PI / 2, rest);
       });
       tail.forEach((segment, i) => {
         const from = start.tail[i];
+        const k = THREE.MathUtils.smoothstep(amount, i * 0.025, 0.72 + i * 0.025);
         // curled round to one side of the body, more toward the tip
         segment.rotation.set(THREE.MathUtils.lerp(from.x, TAIL_LIMP[i], k), from.y * (1 - k) + (0.1 + 0.025 * i) * k, from.z);
       });
-      // nor the tail through the ground as the body comes down onto it: lifted at its root (up: +x)
-      if (lowestIn(tail[0]) < HEAD_REST) {
-        let low = tail[0].rotation.x, high = low + 1.5;
-        for (let step = 0; step < 12; step++) {
-          tail[0].rotation.x = (low + high) / 2;
-          if (lowestIn(tail[0]) < HEAD_REST) low = tail[0].rotation.x; else high = tail[0].rotation.x;
-        }
-        tail[0].rotation.x = high;
-      }
-      // the wings fold as in life (the fan closing first, the elbow shutting as they swing down onto
-      // the back), then lie there a little looser than in life
-      const gone = 1 - Math.min(1, k * 1.25);
-      const lay = 1 - THREE.MathUtils.smoothstep(gone, WING_TIMING.swing[0], WING_TIMING.swing[1]);
-      const fold = 1 - THREE.MathUtils.smoothstep(gone, WING_TIMING.extend[0], WING_TIMING.extend[1]);
-      const close = 1 - THREE.MathUtils.smoothstep(gone, WING_TIMING.fan[0], WING_TIMING.fan[1]);
+      clearGround(tail[0], 'x', tail[0].rotation.x + 1.5, rest);
       wings.forEach((entry, i) => {
-        const from = start.wings[i];
-        swingWing(entry, from.swing * (1 - lay), entry.plane.quaternion);
-        entry.plane.quaternion.multiply(wingLeft.identity().slerp(from.twist, 1 - lay));
-        wingPose.swing = from.swing * (1 - lay);
-        wingPose.upper = THREE.MathUtils.lerp(from.upper, WING_LIMP.upper, fold);
-        wingPose.fore = THREE.MathUtils.lerp(from.fore, WING_LIMP.fore, fold);
-        for (let finger = 0; finger < 4; finger++) wingPose.fingers[finger] = THREE.MathUtils.lerp(from.fingers[finger], WING_LIMP.fingers[finger], close);
-        wingPose.whip = from.whip * (1 - close);
+        const from = start.wings[i], { wing, side } = entry;
+        const open = from.swing > 0.34;
+        // The elbow yields before the fingers. A wing already out stays out, while
+        // a folded wing slides off the back, trailing edge first.
+        const delay = i * 0.09;
+        const sag = THREE.MathUtils.smoothstep(amount, delay, 0.68 + delay);
+        const fold = THREE.MathUtils.smoothstep(amount, 0.12 + delay, 0.79 + delay);
+        const close = THREE.MathUtils.smoothstep(amount, 0.24 + delay, 0.91 + delay);
+        const pose = open ? WING_DRAPED : WING_LIMP;
+        wingPose.swing = THREE.MathUtils.lerp(from.swing, open ? 1 : 0, sag);
+        swingWing(entry, wingPose.swing, entry.plane.quaternion);
+        entry.plane.quaternion.multiply(wingLeft.identity().slerp(from.twist, 1 - sag));
+        wingPose.upper = THREE.MathUtils.lerp(from.upper, pose.upper, fold);
+        wingPose.fore = THREE.MathUtils.lerp(from.fore, pose.fore, fold);
+        for (let finger = 0; finger < 4; finger++) wingPose.fingers[finger] = THREE.MathUtils.lerp(from.fingers[finger], pose.fingers[finger], close);
+        wingPose.whip = from.whip * (1 - fold);
+        wingPose.arch = from.arch * (1 - close);
         layWing(entry, wingPose);
-        entry.wing.rotation.x = from.x * (1 - lay);
-        entry.wing.rotation.y = from.y * (1 - lay);
-        entry.wing.rotation.z = THREE.MathUtils.lerp(from.z, -entry.side * 0.08, lay);
+        wing.rotation.y = THREE.MathUtils.lerp(from.y, -side * (open ? 0.16 : 0.42), sag);
+        wing.rotation.x = THREE.MathUtils.lerp(from.x, open ? 0 : -0.55, sag);
+        wing.rotation.z = THREE.MathUtils.lerp(from.z, -side * (open ? 0.55 : 0.25), sag);
+        // The long axis of a folded wing runs back along the spine. An open one reaches sideways.
+        if (open) clearGround(wing, 'z', side * Math.PI / 2, rest);
+        else clearGround(wing, 'x', Math.PI / 2, rest);
       });
       sewWings();
     },
@@ -1686,10 +1807,9 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       hull.rotation.x -= 1.2 * underBend;
       // the wings: folded on the ground, out and beating on the wing; reared, flung wide open and up
       const open = Math.max(flight, THREE.MathUtils.smoothstep(rise, 0, 0.6));
-      // reared, the wings flung wide open like fans: the arm stays where it is spread, sewn to the body
-      // as in flight, and the fingers open further, each membrane between them taking the same share;
-      // a slow, small beat keeps them alive
-      const crown = rise * (1 - flight);
+      // Open the arm before lifting the wrist. The leading tips curl back
+      // towards the ground while the elbow and shoulder are still rising.
+      const crown = THREE.MathUtils.smoothstep(rise, .31, 1) * (1 - flight);
       // hovering (coming down on the spot) the strokes are quicker and deeper: it holds itself up
       const wingRate = hover ? 4.2 : flight > 0.5 ? 2.1 : 3.4, wingDepth = (hover ? 0.62 : 0.42) * flight + 0.16 * rise;
       // (a wing still gathered does not beat)
@@ -1713,11 +1833,11 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
         swingWing(entry, swing, plane.quaternion);
         reachWing(extend, fan);
         wingPose.swing = swing;
-        wingPose.upper -= 0.1 * give;
-        wingPose.fore += 0.32 * give + 0.12 * trail;
-        // (reared, the last finger, which the membranes back to the body hang on, stays put and the
-        // ones ahead of it open forward, the leading one furthest)
-        for (let i = 0; i < 4; i++) wingPose.fingers[i] += -(0.06 + 0.05 * i) * give + (0.1 + 0.04 * i) * trail + WING_CROWN_FAN * (3 - i) / 3 * crown;
+        wingPose.upper += (WING_CROWN.upper - WING_SPREAD.upper) * crown - 0.1 * give;
+        wingPose.fore += (WING_CROWN.fore - WING_SPREAD.fore) * crown + 0.32 * give + 0.12 * trail;
+        wingPose.arch = crown * (1 + .06 * Math.sin(time * wingRate - .7));
+        for (let i = 0; i < 4; i++) wingPose.fingers[i] += -(0.06 + 0.05 * i) * give + (0.1 + 0.04 * i) * trail
+          + (WING_CROWN.fingers[i] - WING_SPREAD.fingers[i]) * crown;
         // (the hand's own up is the other way on the other wing)
         wingPose.whip = -side * (-0.55 * rising + 0.4 * down * Math.sin(time * DESCENT_BEAT - 0.7) * fan);
         layWing(entry, wingPose);
@@ -1825,9 +1945,9 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
         const open = breathing || gathering || rise > 0.3 ? 0.42 + Math.sin(time * 9 + index) * 0.03
           : bite >= 0 ? (bite < DRAGON_BITE_SNAP ? 0.75 * smooth(Math.min(1, bite / (DRAGON_BITE_SNAP * 0.7))) : 0)
           : 0.04 + Math.max(0, Math.sin(time * 0.8 + index * 1.7)) * 0.05;
-        jaw.rotation.x = ease(jaw.rotation.x, open, bite >= DRAGON_BITE_SNAP && bite < DRAGON_BITE_SNAP + 0.1 ? 60 : 14);
+        entry.setJaw(ease(jaw.rotation.x, open, bite >= DRAGON_BITE_SNAP && bite < DRAGON_BITE_SNAP + 0.1 ? 60 : 14));
         if (headlightLevel > 0.02) {
-          spiderPartMatrix(head, root, lampMatrix);
+          spiderPartMatrix(entry.skull, root, lampMatrix);
           lampDirection.copy(lampForward).transformDirection(lampMatrix);
           const azimuth = Math.atan2(lampDirection.x, lampDirection.z);
           // Keep the head's heading and give the beam enough dip to reach the ground when it looks up.

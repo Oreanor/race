@@ -4,7 +4,7 @@ import type { MapLayer } from '@/world3d/map/ThreeMap';
 import type { Car } from '@/config/vehicle.config';
 import type { Position } from '@/game/VehicleController';
 import type { WormArch, WormSlam } from '@/game/mech/Worm';
-import type { MechLoadout } from '@/game/mech/MechSpec';
+import type { MechLoadout, RobotVoice } from '@/game/mech/MechSpec';
 import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
 import type { TrafficShot, WalkerPose } from '@/net/protocol';
 import type { WorldEffect } from '@/net/worldDamage';
@@ -17,6 +17,8 @@ import type { BattleTeam, BattleWeapon } from '@/game/events/Battle';
 export type FighterPose = { altitude: number; pitch: number; roll: number };
 
 export type TargetVehicle = {
+  /** Road support selected by the driver on a multi-level interchange. */
+  roadAltitude?: number;
   id: string;
   driver: string;
   car: Car;
@@ -31,20 +33,26 @@ export type TargetVehicle = {
   /** Traffic currently hostile to the player. Battle teams and UFOs are handled separately. */
   hostile?: boolean;
   sharedHp?: number;
+  sharedShield?: boolean;
   sharedShot?: TrafficShot;
   city?: CityPose;
   battle?: { team: BattleTeam; altitude: number; aim: { position: Position; altitude: number } | null };
   mechLoadout?: MechLoadout;
   /** mission prop already lying as a wreck (ambulance crash, etc.) */
   propWreck?: { overturned?: boolean; burning?: boolean };
+  /** shot rock or flip, radians about the car's long axis */
+  lean?: number;
 };
 /** Another player's car (multiplayer): drawn only, never shot or hit here. Altitude in meters as drawn. */
 export type RemoteCar = { id: string; car: Car; position: Position; heading: number; altitude: number; pitch: number; roll: number; hp?: number; speed?: number; walker?: WalkerPose };
-/** `arriving`: still on its way down out of a portal (not in the fight yet, so not on the roster) */
+/** `arriving`: still coming in (a dragon out of its portal, or a visitor inside its shield) */
 export type TargetHealth = { id: string; driver: string; color: string; hp: number; maxHp: number; car: Car; position: Position; altitude?: number; team?: BattleTeam;
   arriving?: boolean };
+/** Road loot (coins / bank bundles). Showroom pickups add `ball` and `box`. */
+export type LootKind = 'coin' | 'cash';
+export type PickupKind = LootKind | 'ball' | 'box';
 /** `drop`: a coin thrown out of a wreck — it flies from `from` to `position` from time `at`, bouncing */
-export type PickupVisual = { id: string; position: Position; color: string; kind?: 'ball' | 'coin' | 'cash' | 'box'; drop?: { from: Position; at: number; up?: number } };
+export type PickupVisual = { id: string; position: Position; color: string; kind?: PickupKind; drop?: { from: Position; at: number; up?: number } };
 
 /** how long a coin from a wreck bounces and rolls before it lies still (ms) */
 export const DROP_MS = 1300;
@@ -73,8 +81,8 @@ export type VehicleSceneLayer = MapLayer & {
   scene: import('three').Scene;
   placement: import('three').Matrix4;
   fuse: () => void;
-  /** Read, build and compile these (and wait for them): `near` whole, `far` only their stand-ins (traffic). */
-  warmCars: (near: readonly import('@/config/vehicle.config').Car[], far?: readonly import('@/config/vehicle.config').Car[]) => Promise<void>;
+  /** Resolves after the selected car. Remaining models and traffic stand-ins warm in the background. */
+  warmCars: (near: readonly Car[], far: readonly Car[]) => Promise<void>;
   /** headlamp glow, 0 off … 1 full (night) */
   setHeadlights: (night: number, player?: number) => void;
   setAim: (aim: AimPoint | null) => void;
@@ -144,8 +152,6 @@ export type VehicleSceneLayer = MapLayer & {
   setRoofs: (roofAt: (point: Position, ceiling?: number, radius?: number) => number | null) => void;
   /** the mech came down off its jets (0…1): its knees give */
   mechLanded: (strength: number) => void;
-  /** the mech's headlamps for the world's light (they turn with its cabin); null out of the mech */
-  mechLamps: () => import('@/world3d/map/ThreeMap').FocusLamps | import('@/world3d/map/ThreeMap').FocusLamps[] | null;
   /** the mech's parts (an upgrade); undefined: the stock ones */
   setMechLoadout: (loadout: Partial<import('@/game/mech/MechSpec').MechLoadout> | undefined) => void;
   /** a mech's foot came down (for the thud) */
@@ -169,10 +175,16 @@ export type VehicleSceneLayer = MapLayer & {
   /** a target's health as its owner says (shared traffic); 0 blows it up */
   setTargetHp: (id: string, hp: number, reward?: boolean) => void;
   targetHp: (id: string) => number | null;
+  targetShield: (id: string) => boolean;
   /** the extra targets still standing, for the HUD's health meters */
   extraHealth: () => (TargetHealth & { city?: boolean })[];
   /** our bullet hit a target */
   onTargetHit: (id: string, damage: number) => void;
+  /**
+   * A shot shoved a car. `push` is the shot's direction, `hit` the impact minus the car's centre
+   * (m east, north). The car yaws to the side of centre that was hit and is not rolled over.
+   */
+  onCarShove: (id: string, push: { e: number; n: number }, hit: { e: number; n: number }, kind: 'shell' | 'rocket' | 'laser' | 'gun' | 'water') => void;
   /** Player fire only. True for a building or road vehicle hit. */
   onPlayerShot: (propertyHit: boolean) => void;
   /** any target blew up (shot, rammed, or reported by its owner) */
@@ -214,6 +226,9 @@ export type VehicleSceneLayer = MapLayer & {
   popPickup: (id: string) => void;
   /** each shot of our guns (for its sound) */
   onShot: (kind: VehicleShotKind, at?: Position, gunMass?: number) => void;
+  onRobotContact: (voice: RobotVoice, at: Position) => void;
+  onDragonArrival: (at: Position) => void;
+  onDragonAttack: (at?: Position) => void;
   onWorldEffect: (effect: WorldEffect) => void;
   showRemoteEffect: (effect: WorldEffect) => void;
   setMissionBeacons: (beacons: MissionBeaconSpec[]) => void;
@@ -234,8 +249,8 @@ export type VehicleSceneLayer = MapLayer & {
   setCarried: (pose: { id: string; position: Position; heading: number; up: number; pitch?: number } | null) => void;
   /** the car the hauler or the saucer's beam holds now, as setCarried put it (null: none) */
   carriedPose: () => { id: string; position: Position; up: number } | null;
-  /** the hauler's cable from our car's middle to a point (`up`: m above our car); `wave`: 0 taut … 1 whipping; null hides it */
-  setCable: (to: { position: Position; up: number; wave?: number } | null) => void;
+  /** Relative height, or world altitude for a moving train. Slack is spare cable in metres. */
+  setCable: (to: { position: Position; wave?: number; slack?: number } & ({ up: number } | { altitude: number }) | null) => void;
   setPlayerWeb: (source: (WebSource & { until: number }) | null) => void;
   /** the J ramp: low edge at `position`, rising along `heading`; null takes it away */
   setRamp: (ramp: { position: Position; heading: number; ground: number; tilt: number; length: number; height: number; width: number } | null) => void;

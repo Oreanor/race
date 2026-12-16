@@ -38,6 +38,12 @@ export class FlightResolution {
   get scale() { return LEVELS[this.level].scale; }
   get current(): FrameLevel { return LEVELS[this.level]; }
 
+  /** Pausing keeps the driving render targets and excludes the gap on resume. */
+  hold(now: number): FrameLevel {
+    if (this.lastFrame != null) this.lastFrame = now;
+    return this.current;
+  }
+
   update(now: number, active: boolean): FrameLevel {
     const previous = this.lastFrame;
     this.lastFrame = active ? now : null;

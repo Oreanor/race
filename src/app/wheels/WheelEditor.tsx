@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import Link from 'next/link';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { modelLoader } from '../../rendering/modelLoader.ts';
 import { asset } from '@/config/basePath';
 import { cars } from '@/config/vehicle.config';
 import { defaultWheelStyle, finishes, rimKinds, type Finish, type RimKind, type WheelStyle } from '@/rendering/vehicleLayer/wheel/wheelStyle';
@@ -71,7 +71,7 @@ export default function WheelEditor() {
   const [file, setFile] = useState(models[0].file);
   const [doc, setDoc] = useState<CarDoc | null>(null);
   const [status, setStatus] = useState('Загружаем модель…');
-  const [mode, setMode] = useState<ViewMode>('mark');
+  const [mode, setMode] = useState<ViewMode>('result');
   const [tool, setTool] = useState<Tool>('piece');
   const [brush, setBrush] = useState(18);
   const [selected, setSelected] = useState(0);
@@ -116,7 +116,7 @@ export default function WheelEditor() {
     setStatus('Загружаем модель…');
     void (async () => {
       try {
-        const gltf = await new GLTFLoader().loadAsync(asset(model.path));
+        const gltf = await modelLoader().loadAsync(asset(model.path));
         if (cancelled) { disposeScene(gltf.scene); return; }
         scene = gltf.scene;
         const next = new CarDoc(model.file, scene);
@@ -233,7 +233,7 @@ export default function WheelEditor() {
     restyle();
   };
   const result = mode === 'result';
-  const holed = style.kind === 'disc' || style.kind === 'slots' || style.kind === 'truck';
+  const holed = style.kind === 'disc' || style.kind === 'slots' || style.kind === 'truck' || style.kind === 'tractor';
 
   return <main className={styles.page}>
     <div className={styles.top}>
@@ -282,7 +282,7 @@ export default function WheelEditor() {
             <button type="button" className={styles.ghost} disabled={!doc} onClick={() => view.current?.focus(wheel)}>Приблизить</button>
           </div>
           <div ref={compareHost} className={styles.compare} />
-          <div className={styles.captions}><span>Родное</span><span>Сгенерированное</span></div>
+          <div className={styles.captions}><span>{doc?.mounts ? 'Базовый стиль' : 'Родное'}</span><span>Сгенерированное</span></div>
         </section>
 
         {!result && <section className={styles.card}>
@@ -301,7 +301,7 @@ export default function WheelEditor() {
             <Slider label="Ширина шины" value={cutter.width / cutter.r * 100} min={25} max={170} unit="% радиуса" onChange={value => setCut('width', { width: cutter.r * value / 100 })} />
             <Slider label="Вынос наружу" value={(cutter.face - middle) * cutter.side / across * 100} min={25} max={55} step={0.5} unit="% ширины" onChange={value => setCut('face', { face: middle + cutter.side * across * value / 100 })} />
             <div className={styles.row}>
-              <button type="button" onClick={() => { touch(`refit-${wheel}-${performance.now()}`); doc!.refit(wheel); recut(); }}>Найти шину заново</button>
+              {!doc?.mounts && <button type="button" onClick={() => { touch(`refit-${wheel}-${performance.now()}`); doc!.refit(wheel); recut(); }}>Найти шину заново</button>}
               <button type="button" disabled={!doc!.byHand} onClick={() => { touch(`clear-${performance.now()}`); doc!.clearManual(); recut(); }}>Сбросить ручные правки ({doc!.byHand})</button>
             </div>
           </>}
@@ -363,11 +363,11 @@ export default function WheelEditor() {
             <Slider label="Полоса до" value={style.band.to * 100} min={45} max={95} unit="%" onChange={value => setStyle('band-to', { band: { ...style.band!, to: value / 100 } })} />
           </>}
           <div className={styles.row}>
-            <button type="button" disabled={!doc} onClick={() => {
+            {!doc?.mounts && <button type="button" disabled={!doc} onClick={() => {
               const read = doc && sampleStyle(doc, wheel);
               if (!read) { setNote('С этого колеса цвета не читаются: мало граней, обращённых наружу.'); return; }
               setStyle(`sample-${performance.now()}`, read);
-            }}>Цвета и размер диска с модели</button>
+            }}>Цвета и размер диска с модели</button>}
             <button type="button" disabled={!doc} onClick={() => setStyle(`preset-${performance.now()}`, { ...defaultWheelStyle, ...stylePresets[doc!.name] })}>Как задано для модели</button>
           </div>
         </section>

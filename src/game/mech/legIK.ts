@@ -1,5 +1,5 @@
 import type { ChassisPart } from './MechSpec.ts';
-import { DINO_STRIDE_SCALE, standHeight } from './MechSpec.ts';
+import { standHeight } from './MechSpec.ts';
 
 /**
  * The mech's legs: a two-bone IK (hip → knee → ankle) and the gait that plants the feet
@@ -20,32 +20,40 @@ const len = (a: V3) => Math.hypot(a.x, a.y, a.z);
  */
 export function solveTwoBone(hip: V3, target: V3, thigh: number, shin: number, bend: V3) {
   const toTarget = sub(target, hip);
-  const far = len(toTarget) || 1e-6;
-  const axis = { x: toTarget.x / far, y: toTarget.y / far, z: toTarget.z / far };
+  const far = len(toTarget);
+  const axis = far > 1e-8 ? { x: toTarget.x / far, y: toTarget.y / far, z: toTarget.z / far } : { x: 0, y: -1, z: 0 };
   const d = Math.min(thigh + shin - 1e-4, Math.max(Math.abs(thigh - shin) + 1e-4, far));
   // along the hip–ankle line to the knee's foot, then out sideways by `h`
   const along = (thigh * thigh - shin * shin + d * d) / (2 * d);
   const h = Math.sqrt(Math.max(0, thigh * thigh - along * along));
-  // the bend direction square to the leg; a bend along the leg falls back to "up the leg's front"
+  // The bend must be perpendicular even when the ankle lies exactly on the bend axis.
   const k = dot(bend, axis);
   let side = { x: bend.x - axis.x * k, y: bend.y - axis.y * k, z: bend.z - axis.z * k };
   let sideLen = len(side);
-  if (sideLen < 1e-6) { side = { x: 0, y: 0, z: 1 }; sideLen = 1; }
+  if (sideLen < 1e-6) {
+    side = Math.abs(axis.y) > 0.5 ? { x: 0, y: axis.z, z: -axis.y } : { x: -axis.z, y: 0, z: axis.x };
+    sideLen = len(side);
+  }
   side = { x: side.x / sideLen, y: side.y / sideLen, z: side.z / sideLen };
   const knee = { x: hip.x + axis.x * along + side.x * h, y: hip.y + axis.y * along + side.y * h, z: hip.z + axis.z * along + side.z * h };
   const ankle = { x: hip.x + axis.x * d, y: hip.y + axis.y * d, z: hip.z + axis.z * d };
-  return { knee, ankle, reached: far <= thigh + shin };
+  return { knee, ankle, reached: far >= Math.abs(thigh - shin) && far <= thigh + shin };
 }
 
-export type Foot = {
+type FootPose = {
   /** where the sole is (centre), and its yaw (radians from north, like a heading) */
   e: number; n: number; u: number; yaw: number;
   /** the slope it stands on: nose up (rad) and right side down (rad) */
   pitch: number; roll: number;
+};
+
+const footPose = ({ e, n, u, yaw, pitch, roll }: FootPose): FootPose => ({ e, n, u, yaw, pitch, roll });
+
+export type Foot = FootPose & {
   /** a step in progress: 0…1, or null planted */
   swing: number | null;
-  from: { e: number; n: number; u: number; yaw: number };
-  to: { e: number; n: number; u: number; yaw: number; pitch: number; roll: number };
+  from: FootPose;
+  to: FootPose;
   duration: number;
   /** how far past its landing (s of the body's travel) the step aims */
   beyond?: number;
@@ -54,12 +62,11 @@ export type Foot = {
   shift?: { e: number; n: number };
   /** the ground at the landing and the slope there, as last looked up: `to` eases onto them */
   land?: { u: number; pitch: number; roll: number };
-  /** extra height on the swing's arc to clear what lies in its way (m): what it needs, and what it has now */
+  /** Adjustment to the swing height (m), down for small corrections, up for obstacles. */
   clearTo?: number;
   clear?: number;
-  /** in the air: the height the hips take it to be at, from `restFrom` (where they had it as it lifted) to its landing's, no arc */
+  /** Ground height for the hips, interpolated without the swing arc. */
   rest?: number;
-  restFrom?: number;
   /** hanging under the body in the air: how far it still is from its place there */
   hang?: number;
   /** in the air: how far over its arc the ground under it holds it */
@@ -87,11 +94,12 @@ export function scaleGaitChassis(chassis: ChassisPart, size: number): ChassisPar
   const c = chassis;
   return { ...c, thigh: c.thigh * size, shin: c.shin * size, hipWidth: c.hipWidth * size,
     ankle: c.ankle * size, footLength: c.footLength * size, footWidth: c.footWidth * size,
-    stride: c.stride * size, lift: c.lift * size };
+    stanceWidth: (c.stanceWidth ?? c.hipWidth) * size, stride: c.stride * size, lift: c.lift * size,
+    bob: c.bob * size, sway: c.sway * size };
 }
 
-/** the most a foot reaches out per step (m), whatever the speed */
-const MAX_STEP = 3.8;
+/** How far a regular walker can lower its hips to reach a foothold (m). */
+const MAX_CROUCH = 0.5;
 const smooth = (t: number) => t * t * (3 - 2 * t);
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 /** a foot in the air is aimed anew until this far through its swing; after that it comes down where it is going */
@@ -119,6 +127,8 @@ export class Gait {
   landed: number | null = null;
   /** standing still this long (s): the feet tidy up after a short pause */
   private idle = 0;
+  /** A short trail of the body's position, to tell travel from frame-to-frame jitter. */
+  private trail: { e: number; n: number };
   /** the foot that stepped last: walking, the other one goes next (never the same twice) */
   private lastStep = -1;
   private lastBodyU: number | undefined;
@@ -141,7 +151,11 @@ export class Gait {
   private wasHanging = false;
   private chassis: ChassisPart;
   private readonly size: number;
-  private readonly maxStep: number;
+  // One foot travels two full steps, each up to a leg length, with room for
+  // uneven frames. Shortening a stride mid-swing must not shorten its reach.
+  private get maxStep() {
+    return (this.chassis.thigh + this.chassis.shin) * 2.25;
+  }
 
   /** how far along the ground a planted foot may be from its hip before the leg comes short, the hips as low as they go for it (m) */
   private get farthest() {
@@ -154,13 +168,13 @@ export class Gait {
 
   constructor(chassis: ChassisPart, body: GaitBody, ground: GroundFn, size = 1) {
     this.chassis = chassis;
+    this.trail = { e: body.e, n: body.n };
     this.size = size;
-    this.maxStep = MAX_STEP * size * (size > 1 ? DINO_STRIDE_SCALE : 1);
     const make = (side: number): Foot => {
       const home = this.home(body, side, 0);
       const u = ground(home.e, home.n) ?? 0;
-      const spot = { e: home.e, n: home.n, u, yaw: body.heading };
-      return { ...spot, pitch: 0, roll: 0, swing: null, from: { ...spot }, to: { ...spot, pitch: 0, roll: 0 }, duration: 0.4 };
+      const spot = { e: home.e, n: home.n, u, yaw: body.heading, pitch: 0, roll: 0 };
+      return { ...spot, swing: null, from: { ...spot }, to: { ...spot }, duration: 0.4 };
     };
     this.feet = [make(-1), make(1)];
     this.pelvis = this.feet[0].u + standHeight(chassis);
@@ -171,7 +185,7 @@ export class Gait {
 
   /** The rest spot of a foot (side −1 left, +1 right), `lead` seconds of travel ahead. */
   home(body: GaitBody, side: number, lead: number) {
-    const half = this.chassis.hipWidth * 0.5;
+    const half = (this.chassis.stanceWidth ?? this.chassis.hipWidth) * 0.5;
     // turning: where the hip will be once the body has turned on for `lead` seconds (a foot set
     // down where the hip was when it lifted is left behind on the outside of the turn)
     const yaw = Math.max(-0.6, Math.min(0.6, this.yawRate * lead));
@@ -210,16 +224,19 @@ export class Gait {
 
   /** Move the anchor of the frame by (de, dn): everything shifts the other way. */
   shift(de: number, dn: number) {
+    this.trail.e -= de; this.trail.n -= dn;
     for (const foot of this.feet) {
       foot.e -= de; foot.n -= dn;
       foot.from.e -= de; foot.from.n -= dn;
       foot.to.e -= de; foot.to.n -= dn;
+      if (foot.aim) { foot.aim.e -= de; foot.aim.n -= dn; }
     }
   }
 
   /** Put every foot straight under the body (a teleport, a respawn, a fresh chassis). */
   reset(body: GaitBody, ground: GroundFn) {
     this.idle = 0;
+    this.trail = { e: body.e, n: body.n };
     this.lastStep = -1;
     this.lastWay = null;
     this.lastHeading = body.heading;
@@ -229,6 +246,7 @@ export class Gait {
     this.feet.forEach((foot, i) => {
       const home = this.home(body, i === 0 ? -1 : 1, 0);
       const u = ground(home.e, home.n) ?? foot.u;
+      foot.shift = undefined;
       Object.assign(foot, { e: home.e, n: home.n, u, yaw: body.heading, pitch: 0, roll: 0, swing: null });
     });
     this.pelvis = (this.feet[0].u + this.feet[1].u) / 2 + standHeight(this.chassis);
@@ -238,10 +256,11 @@ export class Gait {
   stepTime(speed: number, turning = false) {
     // unhurried, but never so slow that a stride (2 × speed × time) outreaches the legs:
     // a clipped step leaves that foot behind every time — one leg strides, the other drags
-    const longestSwing = this.size > 1 ? 0.9 : 0.75;
+    const step = 2 * this.chassis.stride;
     // On a turn the outer hip travels farther, and the next foothold curves away.
-    const reach = turning ? this.maxStep * 0.6 : this.maxStep;
-    return Math.max(0.2, Math.min(longestSwing, reach * 0.9 / Math.max(0.01, 2 * speed)));
+    const reach = turning ? Math.min(step, this.farthest) : step;
+    const longest = Math.max(0.75, step / this.chassis.speed);
+    return Math.max(0.2, Math.min(longest, reach / Math.max(0.01, speed)));
   }
 
   /**
@@ -252,6 +271,14 @@ export class Gait {
   update(dt: number, body: GaitBody, ground: GroundFn, mode: GaitMode = 'walk', bodyU?: number) {
     const c = this.chassis;
     const giant = this.size > 1;
+    // A few millimetres of movement over one short render frame can look like a walk.
+    // Gate on net displacement too, keeping the full velocity for real strides and shoves.
+    const de = body.e - this.trail.e, dn = body.n - this.trail.n;
+    const track = 1 - Math.exp(-dt * 10);
+    this.trail.e += de * track; this.trail.n += dn * track;
+    if (mode === 'walk' && Math.hypot(de, dn) < 0.015 && (body.ve || body.vn)) {
+      body = { ...body, ve: 0, vn: 0, accel: 0 };
+    }
     const speed = Math.hypot(body.ve, body.vn);
     const falling = mode === 'air' && bodyU != null && this.lastBodyU != null && this.lastBodyU - bodyU > 0.1 * dt;
     this.lastBodyU = bodyU;
@@ -266,8 +293,8 @@ export class Gait {
     };
     if (this.lastHeading != null && dt > 0) this.yawRate += (wrap(body.heading - this.lastHeading) / dt - this.yawRate) * (1 - Math.exp(-dt * 10));
     this.lastHeading = body.heading;
-    // A reversal restarts the regular walker. The giant keeps its stepping order.
-    const way = Math.hypot(body.ve, body.vn) > 0.2 ? { e: body.ve, n: body.vn } : null;
+    // On a reversal the regular walker can change its stepping order.
+    const way = speed > 0.2 ? { e: body.ve, n: body.vn } : null;
     const reversed = Boolean(way && this.lastWay && way.e * this.lastWay.e + way.n * this.lastWay.n < 0);
     const halted = giant && !way && this.lastWay != null && Math.hypot(this.lastWay.e, this.lastWay.n) > 3;
     if (reversed && !giant) this.lastStep = -1;
@@ -275,11 +302,12 @@ export class Gait {
     // the hips move with the body and swing round it as it turns: the outer one faster
     const turning = giant && Math.abs(this.yawRate) > 0.12;
     const duration = this.stepTime(speed + Math.abs(this.yawRate) * this.chassis.hipWidth * 0.5, turning);
-    // …and a foot in the air, still bound for where the old way would have put it, turns for
-    // the new one at once (else it came down a whole stride behind)
+    // Hurry the current swing on a reversal. Restarting the arc from the airborne
+    // foot added another lift each time, so repeated reversals could prevent landing.
     if ((reversed || halted) && mode === 'walk') this.feet.forEach((foot, i) => {
-      if (foot.swing == null) return;
-      this.step(i, body, ground, duration * 0.6, halted ? 0 : duration * 0.9);
+      if (foot.swing == null || foot.kept) return;
+      foot.duration = Math.min(foot.duration, duration * 0.6);
+      foot.beyond = halted ? 0 : foot.duration * 0.5;
       this.lastStep = i;
     });
     this.landed = null;
@@ -310,6 +338,7 @@ export class Gait {
         const goal = front ? c.stride * 0.6 + stride * 0.06 : -(c.stride * 0.55 + stride * 0.09);
         pose.along += (goal - pose.along) * k;
         foot.swing = null;
+        foot.shift = undefined;
         foot.e = home.e + fe * pose.along;
         foot.n = home.n + fn * pose.along;
         foot.yaw += wrap(body.heading - foot.yaw) * k;
@@ -338,6 +367,11 @@ export class Gait {
       this.landed = front;
       this.lastStep = rear;
       this.step(rear, body, ground, 0.28, 0.5);
+      // The trailing foot is already lifted. Only add the part of its swing
+      // still needed above the landing, instead of lifting it twice.
+      const trailing = this.feet[rear];
+      trailing.clear = trailing.clearTo = Math.max(0, trailing.clear ?? 0)
+        - Math.min(c.lift, Math.max(0, trailing.u - trailing.to.u));
     } else if (mode !== 'walk') this.boundFront = null;
     // walking on, the bounds' order starts afresh
     if (mode === 'walk' && speed < 12) this.lastBoundFront = null;
@@ -355,6 +389,7 @@ export class Gait {
         const home = this.home(body, i === 0 ? -1 : 1, 0);
         const lead = mode === 'skate' ? (i === 0 ? 0.5 : -0.4) : falling ? 0 : 0.15;
         foot.swing = null;
+        foot.shift = undefined;
         foot.e += (home.e + fe * lead - foot.e) * follow;
         foot.n += (home.n + fn * lead - foot.n) * follow;
         foot.yaw += wrap(body.heading - foot.yaw) * k;
@@ -382,7 +417,7 @@ export class Gait {
       return;
     }
     this.airFootLift = 0;
-    this.idle = speed < 0.2 ? this.idle + dt : 0;
+    this.idle = way ? 0 : this.idle + dt;
     // a foot in the air keeps aiming for where the body will be when it lands: the body speeds
     // up, pulls up, turns or sidesteps mid-stride, and a foot bound for where it was going to
     // be came down far behind or ahead of it (it stumbled and sank between them)
@@ -390,30 +425,42 @@ export class Gait {
       if (foot.swing == null) return;
       const left = (1 - foot.swing) * foot.duration;
       // …sooner the less time it has left, so it is there when it lands
-      const k = 1 - Math.exp(-dt * Math.max(giant ? 6 : 12, 4 / Math.max(left, dt)));
+      const k = 1 - Math.exp(-dt * Math.max(giant ? 6 : 12, (giant && !way ? 5 : 4) / Math.max(left, dt)));
       if (foot.swing < COMMIT) foot.to.yaw += wrap(body.heading - foot.to.yaw) * k;
       if (foot.swing < COMMIT && !foot.kept) {
         // a landing a storey up or down from the one it is bound for, with no time left to get
         // there, it does not take: it keeps the one it has for this step (turning along a roof's
         // edge its landing went from the roof to the street late in the swing, and the foot fell
         // ten storeys in a frame to be there)
-        const far = c.lift * (0.5 + 6 * left);
+        // A high-stepping gait does not give the leg more time to change
+        // from a roof to the street during the descent.
+        const far = Math.min(c.lift, (c.thigh + c.shin) * 0.16) * (0.5 + 6 * left);
         const spot = this.landing(i, body, left + (foot.beyond ?? 0), foot.from);
         // the body asks for somewhere else by now: the foothold there, and the way to it, looked at afresh
-        if (!foot.aim || Math.hypot(spot.e - foot.aim.e, spot.n - foot.aim.n) > c.footLength * 0.25) {
+        const offset = foot.shift;
+        const crowded = offset && (offset.e !== 0 || offset.n !== 0) &&
+          this.spacing(foot, spot.e + offset.e, spot.n + offset.n, body.heading) < c.footWidth;
+        if (crowded || !foot.aim || Math.hypot(spot.e - foot.aim.e, spot.n - foot.aim.n) > c.footLength * 0.25) {
           if (!this.aimAt(foot, spot, body, ground, false, far)) foot.kept = true;
         }
         const shift = foot.shift ?? { e: 0, n: 0 };
         const de = spot.e + shift.e - foot.to.e, dn = spot.n + shift.n - foot.to.n;
-        if (!foot.kept && foot.land && Math.hypot(de, dn) * k > 1e-4) {
+        // A late correction should slow down with the foot, even as the prediction
+        // filter gets faster. Leave a large change of course to the next step.
+        const distance = Math.hypot(de, dn);
+        // Limit late corrections to the length of the actual swing, even on a fast chassis.
+        const swingLength = Math.min(this.maxStep, 4 * c.stride);
+        const maxMove = swingLength * 4 * (1 - foot.swing) * dt / foot.duration;
+        const adjust = distance > 0 ? Math.min(k, maxMove / distance) : 0;
+        if (!foot.kept && foot.land && distance * adjust > 1e-4) {
           // the landing moves: the ground under it now
-          const under = ground(foot.to.e + de * k, foot.to.n + dn * k) ?? foot.land.u;
+          const under = ground(foot.to.e + de * adjust, foot.to.n + dn * adjust) ?? foot.land.u;
           if (Math.abs(under - foot.land.u) > far) foot.kept = true;
           else foot.land.u = under;
         }
         if (!foot.kept) {
-          foot.to.e += de * k;
-          foot.to.n += dn * k;
+          foot.to.e += de * adjust;
+          foot.to.n += dn * adjust;
         }
       }
       if (foot.land) {
@@ -465,9 +512,7 @@ export class Gait {
       const rise = foot.to.u - foot.from.u;
       const arc = Math.sin(Math.PI * foot.swing);
       const line = foot.from.u + rise * climbed(rise, foot.swing);
-      // (lifted again in mid-air, the foot goes on from up there; the hips go on from where they had it)
-      const restFrom = foot.restFrom ?? foot.from.u;
-      foot.rest = restFrom + (foot.to.u - restFrom) * climbed(foot.to.u - restFrom, foot.swing);
+      foot.rest = line;
       // (the way was looked at as it lifted: this floor is only for what that missed, a post between two looks)
       const terrain = ground(foot.e, foot.n);
       const under = giant && terrain != null ? Math.min(terrain, Math.max(foot.from.u, foot.to.u) + c.lift * 0.65) : terrain;
@@ -479,10 +524,12 @@ export class Gait {
       const over = foot.over ?? 0;
       foot.over = needed < over ? needed + (over - needed) * Math.exp(-dt * 16)
         : giant ? over + (needed - over) * (1 - Math.exp(-dt * 20)) : needed;
-      const fade = 1 - smooth(Math.max(0, (foot.swing - 0.8) / 0.2));
+      // The giant may be clearing a whole roof. Ease that extra height away
+      // over the descent, before the final approach to the foothold.
+      const fade = 1 - smooth(Math.max(0, 1 - (1 - foot.swing) / (giant ? 0.35 : 0.2)));
       foot.u = Math.max(plan + foot.over * fade, giant ? -Infinity : plan + needed);
-      foot.pitch = foot.to.pitch * s;
-      foot.roll = foot.to.roll * s;
+      foot.pitch = foot.from.pitch + (foot.to.pitch - foot.from.pitch) * s;
+      foot.roll = foot.from.roll + (foot.to.roll - foot.from.roll) * s;
       if (foot.swing >= 1) {
         foot.swing = null;
         // down on the ground itself where it came to within a hair of it (anything more it settles onto)
@@ -509,45 +556,54 @@ export class Gait {
     if (!this.holdSteps && this.feet[0].swing == null && this.feet[1].swing == null) {
       let best = -1, worst = 0;
       const needs = [0, 0];
-      const moving = speed > 0.2;
+      const moving = way != null;
+      const tolerance = 0.18 * this.size;
       this.feet.forEach((foot, i) => {
-        const home = this.home(body, i === 0 ? -1 : 1, 0);
-        const off = Math.hypot(foot.e - home.e, foot.n - home.n);
+        const home = moving ? this.home(body, i === 0 ? -1 : 1, 0) : this.landing(i, body, 0, foot);
+        const de = foot.e - home.e, dn = foot.n - home.n;
+        let off = Math.hypot(de, dn);
+        // A flat foothold chosen beside a kerb is a valid resting position.
+        // Trying to undo its offset picks the same spot and lifts the foot forever.
+        if (!moving && foot.shift && off > tolerance && this.canRest(foot, off, foot.u)) {
+          off = Math.min(off, Math.hypot(de - foot.shift.e, dn - foot.shift.n));
+        }
         const turned = Math.abs(wrap(body.heading - foot.yaw)) * c.footLength * 0.6;
         const need = Math.max(off, turned);
         needs[i] = need;
         // walking: a stride's lag; standing: tidy up a sloppy stance after a moment
-        const limit = turning ? c.stride * 0.30 : moving ? c.stride * 0.5 : this.idle > 0.25 ? 0.18 : Infinity;
+        const limit = turning ? c.stride * 0.30 : moving ? c.stride * 0.5 : this.idle > 0.25 ? tolerance : Infinity;
         if (need > limit && need > worst) { worst = need; best = i; }
       });
-      // walking, the feet take turns: the other one goes as soon as this one is down, so
-      // each lands half a stride ahead of the body and leaves half a stride behind it
-      // (the first step goes at once, the moment it sets off, so the rhythm starts even)
+      // Walking, the other foot goes as soon as this one is down. The first
+      // step starts immediately, so the rhythm starts even.
       if (moving) {
         // setting off (or after a change of way): the foot furthest back along the way it goes
         const behind = (f: Foot) => (f.e - body.e) * body.ve + (f.n - body.n) * body.vn;
         let pick = this.lastStep >= 0 ? 1 - this.lastStep : behind(this.feet[0]) <= behind(this.feet[1]) ? 0 : 1;
-        // The regular walker can recover an overdue foot on a turn.
-        if (!giant && needs[1 - pick] > needs[pick] + 0.5) pick = 1 - pick;
+        // The outer foot lands farther ahead on a turn. Only step with it
+        // twice if it has really fallen behind, not just because it is farther out.
+        if (!giant && needs[1 - pick] > needs[pick] + 0.5 && behind(this.feet[1 - pick]) < behind(this.feet[pick])) pick = 1 - pick;
         best = pick;
       }
       if (giant && best >= 0 && best === this.lastStep) {
         const other = 1 - best;
-        best = turning || needs[other] > 0.18 ? other : -1;
+        best = turning || needs[other] > tolerance ? other : -1;
       }
       if (best >= 0) {
         // setting off: a half step first (half the time, landing half as far ahead), so the
         // other foot is not left a whole stride behind and both stride evenly from the start
-        const first = speed > 0.2 && this.lastStep < 0;
+        const first = moving && this.lastStep < 0;
         // Keep the dinosaur's full step while travelling straight. Tight turns can still
         // hurry an overdue foot so it catches up with the moving hip.
-        const overdue = needs[best] > c.stride * (giant ? 1.45 : 1);
+        // A normal trailing foot is already a stride behind, plus a frame of travel.
+        const overdue = needs[best] > c.stride * (giant ? 1.45 : 1.3);
         const hurry = overdue && (!giant || turning || !moving) ? (giant ? 0.82 : 0.7) : 1;
         this.step(best, body, ground, first ? duration * 0.5 : duration * hurry, first ? duration : duration * 1.5 * hurry);
         this.lastStep = best;
       }
-    } else if (!giant && speed <= 0.2 && this.idle > 1) this.lastStep = -1;
+    }
     const swinging = this.feet.some((foot) => foot.swing != null);
+    if (!giant && !swinging && this.idle > 1) this.lastStep = -1;
     this.pace += ((swinging ? Math.min(1, speed / 4 + 0.35) : 0) - this.pace) * (1 - Math.exp(-dt * 6));
     // the pelvis: the stance height over the feet, lowered as far as either leg must to reach
     const reach = (c.thigh + c.shin) * (this.size > 1 ? 0.96 : 0.985);
@@ -570,14 +626,20 @@ export class Gait {
       top = Math.min(top, stands + c.ankle + Math.sqrt(Math.max(0.5, reach * reach - flat * flat)) + slack);
       sum += stands;
     });
-    const bob = 0.22 * this.pace * Math.abs(Math.cos(Math.PI * (this.feet[0].swing ?? this.feet[1].swing ?? 0)));
+    const phase = Math.cos(Math.PI * (this.feet[0].swing ?? this.feet[1].swing ?? 0));
+    const bob = c.bob * this.pace * (giant ? Math.abs(phase) : phase * phase);
     // never more than half a metre down: a foot still out of reach straightens its leg (and
     // steps next) instead of the whole mech kneeling to it
     const level = sum / 2 + standHeight(c);
     // One foot over a depression must not pull the entire chassis through the surface.
     // With both feet on the same level, keep their exact reach while turning and walking.
-    const heightFloor = !giant ? level - 0.5 : bodyU != null && bodyU - sum / 2 > 2.4 ? bodyU + standHeight(c) - 1.8 : -Infinity;
-    const wanted = Math.max(heightFloor, Math.min(level - bob, top));
+    let wanted = Math.min(level - bob, top);
+    if (!giant) wanted = Math.max(level - MAX_CROUCH, wanted);
+    else if (bodyU != null && bodyU > sum / 2) {
+      // Blend in support from the roof as the feet cross its edge.
+      const floor = bodyU + standHeight(c) - Math.max(1.8, c.bob);
+      wanted += Math.max(0, floor - wanted) * smooth(Math.min(1, (bodyU - sum / 2) / 2.4));
+    }
     // down quickly if a leg would come short, up gently; never in one frame (held to the legs'
     // reach to the hair, the giant's hips jumped metres whenever a foot's ground changed)
     this.pelvis = wanted < this.pelvis ? wanted + (this.pelvis - wanted) * Math.exp(-dt * 30) : this.pelvis + (wanted - this.pelvis) * (1 - Math.exp(-dt * 8));
@@ -596,9 +658,9 @@ export class Gait {
   stamp(i: number, duration: number, height = 0) {
     const foot = this.feet[i];
     if (foot.swing != null || this.feet[1 - i].swing != null) return false;
-    foot.restFrom = foot.rest = foot.u;
-    foot.from = { e: foot.e, n: foot.n, u: foot.u, yaw: foot.yaw };
-    foot.to = { ...foot.from, pitch: foot.pitch, roll: foot.roll };
+    foot.rest = foot.u;
+    foot.from = footPose(foot);
+    foot.to = { ...foot.from };
     // (it keeps its spot: not aimed anew after the body, which stands)
     foot.kept = true;
     foot.land = undefined;
@@ -616,20 +678,35 @@ export class Gait {
   /** Lift foot `i` for a step of `duration` s, to land where the body will be `lead` s from now. */
   private step(i: number, body: GaitBody, ground: GroundFn, duration: number, lead: number) {
     const foot = this.feet[i];
-    foot.restFrom = foot.swing != null ? foot.rest ?? foot.u : foot.u;
-    foot.rest = foot.restFrom;
-    foot.from = { e: foot.e, n: foot.n, u: foot.u, yaw: foot.yaw };
+    foot.rest = foot.u;
+    foot.from = footPose(foot);
     foot.over = 0;
     foot.kept = false;
     foot.land = undefined;
-    foot.to = { ...foot.from, pitch: 0, roll: 0 };
     this.aimAt(foot, this.landing(i, body, lead, foot.from), body, ground, true);
     const land = foot.land!, shift = foot.shift!, aim = foot.aim!;
     foot.to = { e: aim.e + shift.e, n: aim.n + shift.n, u: land.u, yaw: body.heading, pitch: land.pitch, roll: land.roll };
-    foot.clear = foot.clearTo;
-    foot.duration = duration;
+    foot.clear = foot.clearTo ?? 0;
     foot.beyond = Math.max(0, lead - duration);
+    // A small correction on level ground is quicker than a full stride.
+    if (foot.clear < 0) duration *= Math.sqrt(1 + foot.clear / this.chassis.lift);
+    foot.duration = duration;
     foot.swing = 0;
+  }
+
+  /** Check a foothold offset against the same lower limit the hips will use at rest. */
+  private canRest(foot: Foot, offset: number, height: number) {
+    const c = this.chassis, other = this.feet[foot === this.feet[0] ? 1 : 0];
+    const low = standHeight(c) + (height + other.u) / 2 - MAX_CROUCH;
+    return Math.hypot(offset, low - height - c.ankle) <= c.thigh + c.shin;
+  }
+
+  /** Signed lateral distance from the planted foot. Negative means the legs would cross. */
+  private spacing(foot: Foot, e: number, n: number, heading: number) {
+    const left = foot === this.feet[0];
+    const other = this.feet[left ? 1 : 0];
+    if (other.swing != null) return Infinity;
+    return ((e - other.e) * Math.cos(heading) - (n - other.n) * Math.sin(heading)) * (left ? -1 : 1);
   }
 
   /**
@@ -645,12 +722,11 @@ export class Gait {
     const reach = Math.hypot(de, dn);
     if (reach > this.maxStep) { de *= this.maxStep / reach; dn *= this.maxStep / reach; }
     let e = from.e + de, n = from.n + dn;
-    const other = this.feet[1 - i];
-    if (other.swing == null) {
-      const re = Math.cos(body.heading), rn = -Math.sin(body.heading);
-      const apart = ((e - other.e) * re + (n - other.n) * rn) * side;
-      const least = c.hipWidth * 0.3;
-      if (apart < least) { e += re * side * (least - apart); n += rn * side * (least - apart); }
+    const apart = this.spacing(this.feet[i], e, n, body.heading);
+    const least = c.footWidth;
+    if (apart < least) {
+      e += Math.cos(body.heading) * side * (least - apart);
+      n -= Math.sin(body.heading) * side * (least - apart);
     }
     return { e, n };
   }
@@ -684,14 +760,17 @@ export class Gait {
       foot.hold = { lift: wall(way[0], foot.from.u), place: wall(way[way.length - 1], hold.u) };
     }
     const held = foot.hold ?? { lift: 0, place: 0 };
-    let clear = 0;
+    // Lower a short settling step, retaining enough lift to clear the entire path.
+    const distance = Math.hypot(hold.e - foot.from.e, hold.n - foot.from.n, rise);
+    const settling = this.idle > 0.25 && Math.abs(this.yawRate) < 0.12;
+    let clear = settling ? c.lift * (Math.max(0.35, Math.min(1, distance / c.stride)) - 1) : 0;
     SCAN.forEach((sample, i) => {
       const terrain = way[i];
       if (terrain == null) return;
       const swing = held.lift + (1 - held.lift - held.place) * sample.swing;
       const arc = Math.sin(Math.PI * swing);
       const short = terrain + c.lift * 0.15 - (foot.from.u + rise * climbed(rise, swing) + c.lift * arc);
-      if (short > 0) clear = Math.max(clear, short / arc);
+      clear = Math.max(clear, short / arc);
     });
     foot.clearTo = Math.min(clear, c.lift * 3);
     return true;
@@ -730,8 +809,12 @@ export class Gait {
     for (const [along, across] of [[-0.5, 0], [0.5, 0], [0, 0.5], [0, -0.5], [-1, 0], [1, 0]]) {
       const e = spot.e + (ae * along - an * across) * c.footLength, n = spot.n + (an * along + ae * across) * c.footLength;
       if (Math.hypot(e - foot.from.e, n - foot.from.n) > this.maxStep) continue;
+      // Going around an edge must not put this sole on the supporting foot.
+      if (this.spacing(foot, e, n, heading) < c.footWidth) continue;
       const found = look(e, n);
-      const cost = found.rough + 0.15 * c.footLength * Math.hypot(along, across);
+      const offset = c.footLength * Math.hypot(along, across);
+      if (!this.canRest(foot, offset, found.u)) continue;
+      const cost = found.rough + 0.15 * offset;
       if (cost < price - 1e-6) { best = found; price = cost; }
     }
     return best;

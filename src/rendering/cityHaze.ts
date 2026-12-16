@@ -19,6 +19,9 @@ const fallback: HazeUniforms = {
 
 let haze: HazeUniforms | null = null;
 
+/** Separate metre-space scenes share vehicle factories but have their own camera, fog and shadows. */
+export const localSceneRenderers = new WeakSet<THREE.WebGLRenderer>();
+
 /** The city's fog distances, shared with every hazed material. */
 export function bindCityHaze(world: HazeUniforms) {
   haze = world;
@@ -46,7 +49,10 @@ export function cityHaze<T extends THREE.Material>(material: T): T {
   material.userData.cityHaze = true;
   const world = haze;
   const prior = material.onBeforeCompile;
-  const priorSource = prior.toString();
+  // A cached showroom car can acquire haze after its paint. Keep the existing
+  // program key so glass, metal and individual liveries cannot share a shader.
+  const priorKey = material.customProgramCacheKey === THREE.Material.prototype.customProgramCacheKey
+    ? () => prior.toString() : material.customProgramCacheKey.bind(material);
   const patch = (shader: THREE.WebGLProgramParametersWithUniforms) => {
     if (shader.vertexShader.includes('vHazeWorld')) return;
     shader.uniforms.uCameraPos = world.uCameraPos;
@@ -98,6 +104,10 @@ ${SUN_SHADOW}` : '#include <common>')
         #include <tonemapping_fragment>`);
   };
   material.onBeforeCompile = function (shader, renderer) {
+    if (localSceneRenderers.has(renderer)) {
+      prior.call(this, shader, renderer);
+      return;
+    }
     // A sheen put on before the haze (the built wheels, the layer's own parts) takes the eye and
     // the sun's shade from it when the haze goes first: without it the sheen inverted a 4×4
     // matrix on every vertex.
@@ -107,7 +117,7 @@ ${SUN_SHADOW}` : '#include <common>')
     if (sheenFirst) prior.call(this, shader, renderer);
   };
   const shadowKey = world.uShadowMap ? '|sun-shadow' : '';
-  material.customProgramCacheKey = () => priorSource + '|haze-linear' + shadowKey;
+  material.customProgramCacheKey = () => priorKey() + '|haze-linear' + shadowKey;
   material.needsUpdate = true;
   return material;
 }

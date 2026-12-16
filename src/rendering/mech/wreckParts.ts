@@ -61,11 +61,7 @@ function settleWalker(frame: THREE.Group, model: MechModel, axis: THREE.Vector3)
     slide(model.cabin, upper, 0, Math.max(0.8, lower.max.z - upper.min.z + gap)),
     slide(model.root, lower, 0, -0.22),
   ];
-  return (seconds: number) => {
-    let done = true;
-    for (const move of motions) if (!move(seconds)) done = false;
-    return done;
-  };
+  return stagger(motions);
 }
 
 /** Keep the original meshes and their burn materials under the wreck for cleanup. */
@@ -111,19 +107,32 @@ export function separateParts(root: THREE.Group, model: MechModel, yaw: number, 
         return t === 1;
       };
     }
-    const up = model.tracks ? 2.8 : 1.4;
-    const duration = (up + Math.sqrt(Math.max(0, up * up - 19.6 * drop))) / 9.8;
+    // torn off during the fall: slide out and drop, without hopping back up
+    const up = model.tracks ? 2.8 : 0.35;
+    const duration = model.tracks
+      ? (up + Math.sqrt(Math.max(0, up * up - 19.6 * drop))) / 9.8
+      : 0.55 + Math.sqrt(Math.max(0.05, Math.abs(drop) / 9.8));
     return (seconds: number) => {
       const t = Math.min(1, seconds / duration);
       const slide = t * (1.5 - 0.5 * t);
-      part.position.set(start.x + dx * slide, start.y + drop * t * t + up * duration * t * (1 - t), start.z + dz * slide);
+      const hop = model.tracks ? up * duration * t * (1 - t) : up * t * (1 - t);
+      part.position.set(start.x + dx * slide, start.y + drop * t * t + hop, start.z + dz * slide);
       part.quaternion.slerpQuaternions(rotation, end, t);
       return t === 1;
     };
   });
+  return stagger(motions);
+}
+
+/** Parts leave one after another, from the blast, not all at the moment of impact. */
+const PART_STEP_S = 0.2;
+function stagger(motions: ((seconds: number) => boolean)[]) {
   return (seconds: number) => {
     let done = true;
-    for (const move of motions) if (!move(seconds)) done = false;
+    for (let i = 0; i < motions.length; i++) {
+      const gone = seconds - i * PART_STEP_S;
+      if (gone < 0 || !motions[i](gone)) done = false;
+    }
     return done;
   };
 }

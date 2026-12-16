@@ -1,4 +1,5 @@
 import { roadStart } from '../roadStart.ts';
+import { spawnRoadHeight } from './Spawn.ts';
 import { type MapFeature } from '../WaterCollisionController.ts';
 import { cameraConfig, zoomForDistance } from '@/config/camera.config';
 import { distanceToTile } from '@/world3d/tiles/tilePlan';
@@ -6,14 +7,18 @@ import { mercatorX, mercatorY } from '@/world3d/mercator';
 import { t } from '@/i18n';
 import { METERS_PER_DEGREE } from '../tuning.ts';
 import type { GameEngine } from '../GameEngine.ts';
-import { startupAssetsReady } from '@/rendering/startupAssets';
+import type { RoadSource } from '../TrafficBots.ts';
+import { StartupClock, startupAssetsReady } from '@/rendering/startupAssets';
 import { bootProgress, type BootStage } from './bootProgress.ts';
 
 /** tiles this close to the car feed gameplay (the world's feature radius, plus slack) */
 const NEAR_TILE_METERS = 2600;
 
+/** Keep the resident layer by reference, in the same order as cachedRoads. */
+type RoadTile = RoadSource & { roads: MapFeature[] };
+
 /** What this part reads and drives in the game. */
-export type WorldFeedGame = Pick<GameEngine, 'altitude' | 'bootAt' | 'bootChaseWarmed' | 'cachedLanduse' | 'cachedRoads' | 'cachedWater' | 'camera' | 'collectWorldSteps' | 'collisionDirty' | 'collisionTime' | 'distance' | 'driving' | 'featureReadFailures' | 'focusTime' | 'ground' | 'groundHits' | 'map' | 'mapLoaded' | 'mapShown' | 'onLoadProgress' | 'overview' | 'places' | 'preloadStartupModels' | 'rails' | 'ready' | 'say' | 'setTargetVehicles' | 'settings' | 'spawn' | 'syncedAt' | 'tilesIngested' | 'trafficNetwork' | 'vehicle' | 'water'>;
+export type WorldFeedGame = Pick<GameEngine, 'altitude' | 'bootAt' | 'bootChaseWarmed' | 'cachedLanduse' | 'cachedRoads' | 'cachedWater' | 'camera' | 'car' | 'collectWorldSteps' | 'collisionDirty' | 'collisionTime' | 'distance' | 'driving' | 'featureReadFailures' | 'focusTime' | 'ground' | 'groundHits' | 'map' | 'mapLoaded' | 'mapShown' | 'onLoadProgress' | 'onTerrainStalled' | 'overview' | 'places' | 'preloadStartupModels' | 'rails' | 'ready' | 'say' | 'setTargetVehicles' | 'settings' | 'spawn' | 'syncedAt' | 'tilesIngested' | 'trafficNetwork' | 'vehicle' | 'water'>;
 
 /**
  * The world coming in: new tiles' roads, water, buildings and places taken into the game a
@@ -23,13 +28,14 @@ export class WorldFeed {
   constructor(private game: WorldFeedGame) {}
 
   settleFrames = 0;
-  /** the start's models asked for (once): the loading screen waits for them */
+  readonly bootClock = new StartupClock();
+  /** Queue the selected car and background previews once. */
   startupModelsAsked = false;
 
   worldWork: Generator<null, void> | null = null;
 
   /** tiles whose roads/water/poi are already in the gameplay caches / traffic graph */
-  ingestedTiles = new Set<string>();
+  ingestedTiles = new Map<string, RoadTile>();
 
   /** near-car tiles that arrived since the last ingest pass */
   pendingIngest = new Set<string>();
@@ -41,7 +47,10 @@ export class WorldFeed {
   private shownProgress = 0;
   /** hidden full draws under the loader: chase pose, then the overhead map */
   private chaseDrawn = false;
+  private turns = 0;
   private mapDrawn = false;
+  private assetWaitAt?: number;
+  private gpuDrainAt?: number;
 
   tickStreamBurst(now = performance.now()) {
     if (!this.bootBurstUntil || now < this.bootBurstUntil) return;
@@ -61,10 +70,27 @@ export class WorldFeed {
     return this.game.map.startupShare(this.game.vehicle.position as [number, number]);
   }
 
+  private stalled = false;
+  private terrainRetryAt = -Infinity;
+
+  retryTerrain() {
+    if (!this.stalled || this.game.mapShown) return;
+    this.stalled = false;
+    this.terrainRetryAt = this.bootClock.now();
+    this.game.onTerrainStalled(false);
+    this.game.map.world.retryStartup();
+  }
+
   settleBoot() {
     if (this.game.mapShown) return;
     if (!this.game.ready) { this.note('engine'); return; }
     if (this.chaseDrawn) {
+      if (!this.game.map.bootDrawReady()) return;
+      if (this.turns < 5) {
+        this.turns++;
+        this.game.map.jumpTo({ bearing: this.game.vehicle.heading * 180 / Math.PI + 60 * this.turns });
+        return;
+      }
       if (!this.mapDrawn) {
         this.game.camera.frameIntroMap();
         this.mapDrawn = true;
@@ -74,7 +100,12 @@ export class WorldFeed {
       this.game.camera.revealMap();
       return;
     }
-    const waited = performance.now() - this.game.bootAt;
+    if (!this.startupModelsAsked && this.game.spawn.spawnResolved) {
+      this.startupModelsAsked = true;
+      this.game.preloadStartupModels();
+    }
+    const now = this.bootClock.now();
+    const waited = now - this.game.bootAt;
     if (!this.game.spawn.spawnResolved) {
       this.game.say(t('status.placing'));
       this.note('placing');
@@ -97,16 +128,18 @@ export class WorldFeed {
       return;
     }
     if (this.game.settings.terrain) {
-      if (!this.game.map.hasGround()) {
-        this.game.say(t('status.terrain'));
-        this.note('terrain', 0);
-        return;
+      const ground = this.game.map.hasGround()
+        ? spawnRoadHeight(this.game, this.game.vehicle.position, this.game.spawn.customSpawn?.roadAltitude) : null;
+      const stalled = ground == null && now - Math.max(this.terrainRetryAt, this.game.bootAt) > 45000;
+      if (stalled !== this.stalled) {
+        this.stalled = stalled;
+        this.game.onTerrainStalled(stalled);
       }
-      const ground = this.game.map.groundAt(this.game.vehicle.position);
       if (ground == null) {
         this.game.groundHits = 0;
-        this.game.say(t('status.terrain'));
-        if (waited < 10000) { this.note('terrain', 0); return; }
+        this.game.say(t(stalled ? 'status.terrainFailed' : 'status.terrain'));
+        this.note('terrain', 0);
+        return;
       } else {
         const stable = this.game.ground.lastGround != null && Math.abs(ground - this.game.ground.lastGround) < 0.35;
         this.game.groundHits = stable ? this.game.groundHits + 1 : 0;
@@ -163,12 +196,22 @@ export class WorldFeed {
       return;
     }
     if (!programsReady && waited < warmCap) { this.note('programs'); return; }
-    // the models the start may want (the garage's, traffic's, the chase cars'): none may come in late or white
-    if (!this.startupModelsAsked) { this.startupModelsAsked = true; this.game.preloadStartupModels(); }
-    if (!startupAssetsReady() && waited < warmCap) { this.note('models'); return; }
+    // The player already has a fallback. Once the street is ready, slow
+    // downloads or shader samples get at most two more seconds under cover.
+    if (!startupAssetsReady(waited >= warmCap)) {
+      this.assetWaitAt ??= waited;
+      if (waited - this.assetWaitAt < 2000) { this.note('models'); return; }
+    }
+    // The street timeout covers missing tiles. Local work already submitted to
+    // the driver can still be draining when the selected car is ready.
+    // Keep it under the loader, with a bounded escape for a stalled driver.
+    if (waited >= warmCap && (!programsReady || this.game.map.startupUploadsPending())) {
+      this.gpuDrainAt ??= waited;
+      if (waited - this.gpuDrainAt < 30000) { this.note('programs'); return; }
+    }
     // Pay the first real scene (shadows, post, deferred uploads) while the
     // loader still covers the canvas. The overhead pose is the frame after.
-    this.game.map.finishStartup();
+    this.game.map.finishStartup(true);
     this.chaseDrawn = true;
   }
 
@@ -186,30 +229,78 @@ export class WorldFeed {
     }
   }
 
-  /** Pull one resident tile into gameplay caches / traffic / rails / POIs. */
-  *absorbTile(key: string): Generator<null, void> {
-    // features are ready at onTile; GPU waiting queue is unrelated
-    if (this.ingestedTiles.has(key) || !this.game.map.world.hasTile(key)) return;
-    const world = this.game.map.world;
-    const water = world.featuresOf(key, 'water') as MapFeature[];
-    const roads = world.featuresOf(key, 'transportation') as MapFeature[];
-    const landuse = world.featuresOf(key, 'landuse') as MapFeature[];
-    const poi = world.featuresOf(key, 'poi') as MapFeature[];
-    if (water.length) this.game.cachedWater.push(...water);
-    if (roads.length) {
-      this.game.cachedRoads.push(...roads);
-      this.game.rails.addFeatures(roads);
-      this.game.trafficNetwork.addFeatures(roads);
-    }
-    if (landuse.length) this.game.cachedLanduse.push(...landuse);
-    // marked before the stations: they take frames, and the tile must not be queued twice
-    this.ingestedTiles.add(key);
-    if (poi.length) yield* this.game.places.collectStationsSteps(poi);
+  private repaired(key: string) {
+    return this.game.map.world.hasRepairedRoads?.(key) ?? false;
   }
 
-  /** After a full scoop: mark every tile in feature range so we don't re-absorb it. */
-  rememberIngested(focus: [number, number]) {
-    this.ingestedTiles.clear();
+  needsIngest(key: string) {
+    return this.ingestedTiles.get(key)?.repaired !== this.repaired(key);
+  }
+
+  private readRoads(key: string): RoadTile {
+    const roads = this.game.map.world.featuresOf(key, 'transportation') as MapFeature[];
+    return { key, roads, repaired: this.repaired(key) };
+  }
+
+  /** The spawn may seed traffic before the first gameplay snapshot. Keep the same owners. */
+  indexSpawnRoads() {
+    const { lng, lat } = this.game.map.getCenter();
+    for (const key of this.residentKeys([lng, lat])) {
+      const tile = this.readRoads(key);
+      this.game.trafficNetwork.addFeatures(tile.roads, tile);
+    }
+  }
+
+  *indexRoads(roads: MapFeature[], source?: RoadSource): Generator<null, void> {
+    if (!roads.length && source) this.game.trafficNetwork.addFeatures([], source);
+    for (let i = 0; i < roads.length; i += 96) {
+      const batch = roads.slice(i, i + 96);
+      this.game.rails.addFeatures(batch);
+      this.game.trafficNetwork.addFeatures(batch, source, i + 96 >= roads.length);
+      yield null;
+    }
+  }
+
+  /** Pull one resident tile into gameplay caches / traffic / rails / POIs. */
+  *absorbTile(key: string): Generator<null, boolean> {
+    // features are ready at onTile; GPU waiting queue is unrelated
+    const world = this.game.map.world;
+    if (!world.hasTile(key) || !this.needsIngest(key)) return false;
+    const current = this.ingestedTiles.get(key);
+    if (current) {
+      // Only a replacement needs an offset in the flat gameplay cache.
+      let start = 0;
+      for (const tile of this.ingestedTiles.values()) {
+        if (tile === current) break;
+        start += tile.roads.length;
+      }
+      const tile = this.readRoads(key);
+      this.game.cachedRoads.splice(start, current.roads.length, ...tile.roads);
+      this.ingestedTiles.set(key, tile);
+      yield* this.indexRoads(tile.roads, tile);
+      return true;
+    }
+    const water = world.featuresOf(key, 'water') as MapFeature[];
+    yield null;
+    if (!world.hasTile(key)) return false;
+    const tile = this.readRoads(key);
+    yield null;
+    const landuse = world.featuresOf(key, 'landuse') as MapFeature[];
+    const poi = world.featuresOf(key, 'poi') as MapFeature[];
+    if (!world.hasTile(key)) return false;
+    if (water.length) this.game.cachedWater.push(...water);
+    this.game.cachedRoads.push(...tile.roads);
+    yield* this.indexRoads(tile.roads, tile);
+    if (landuse.length) this.game.cachedLanduse.push(...landuse);
+    // marked before the stations: they take frames, and the tile must not be queued twice
+    this.ingestedTiles.set(key, tile);
+    if (poi.length) yield* this.game.places.collectStationsSteps(poi);
+    return true;
+  }
+
+  /** Includes tiles streamed earlier while the map was looking elsewhere. */
+  residentKeys(focus: [number, number]) {
+    const keys: string[] = [];
     const mx = mercatorX(focus[0]), my = mercatorY(focus[1]);
     const scale = Math.cos(focus[1] * Math.PI / 180);
     const reach = this.game.map.world.options.featureRadius;
@@ -217,8 +308,34 @@ export class WorldFeed {
       const [z, x, y] = key.split('/').map(Number);
       if (![z, x, y].every(Number.isFinite)) continue;
       if (distanceToTile(mx, my, { z, x, y }, scale) > reach) continue;
-      this.ingestedTiles.add(key);
+      keys.push(key);
     }
+    return keys;
+  }
+
+  /** Stage all layers from the same resident tile before yielding. */
+  *snapshotLayers(focus: [number, number]) {
+    const world = this.game.map.world;
+    const tiles = new Map<string, RoadTile>();
+    const layers = { water: [] as MapFeature[], transportation: [] as MapFeature[],
+      landuse: [] as MapFeature[], poi: [] as MapFeature[] };
+    for (const key of this.residentKeys(focus)) {
+      if (!world.hasTile(key)) continue;
+      const tile = this.readRoads(key);
+      tiles.set(key, tile);
+      for (const road of tile.roads) layers.transportation.push(road);
+      for (const layer of ['water', 'landuse', 'poi'] as const) {
+        for (const item of world.featuresOf(key, layer)) layers[layer].push(item as MapFeature);
+      }
+      yield null;
+    }
+    this.ingestedTiles = tiles;
+    // A replacement may have arrived after its tile was read but before the last yield.
+    for (const key of tiles.keys()) {
+      if (world.hasTile(key) && this.needsIngest(key)) this.pendingIngest.add(key);
+      else this.pendingIngest.delete(key);
+    }
+    return { tiles, ...layers };
   }
 
   /** Is this tile ("z/x/y") within reach of the gameplay data around the car? */
@@ -260,7 +377,9 @@ export class WorldFeed {
     }
 
     if (!this.worldWork) return;
-    const deadline = performance.now() + 2.2;
+    // A late tick will already have several fixed simulation steps to run.
+    const late = this.game.driving && this.game.overview < 0.2 && performance.now() - now > 8;
+    const deadline = performance.now() + (late ? 0.65 : this.game.driving ? 1.4 : 2.2);
     while (this.worldWork && performance.now() < deadline) {
       if (this.worldWork.next().done) this.worldWork = null;
     }

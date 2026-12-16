@@ -1,6 +1,6 @@
 import { BuildingCollisions } from './BuildingCollisions.ts';
 import { offsetPosition, type Position } from './VehicleController.ts';
-import { DROP_MS, type PickupVisual } from '@/rendering/VehicleLayer';
+import { DROP_MS, type LootKind, type PickupVisual } from '@/rendering/VehicleLayer';
 import { formatNumber, t } from '@/i18n';
 import { metersBetween } from './meters.ts';
 import { CASH_BUNDLE, ERRAND_BEACONS, COIN_RESPAWN_M, COIN_SPACING_M, METERS_PER_DEGREE } from './tuning.ts';
@@ -15,7 +15,48 @@ const FIELD_STEP_M = 4;
 const FIELD_GRIDS: [number, number][] = [[1, 5], [1, 7], [1, 8], [1, 10], [1, 10], [1, 6], [2, 8], [3, 6], [4, 8], [5, 10]];
 
 /** A coin or a bundle of cash on the ground; `drop`: still flying out from where it came. */
-export type ActivePickup = { position: [number, number]; color: string; kind: 'coin' | 'cash'; drop?: { from: [number, number]; at: number; up?: number } };
+export type ActivePickup = { position: [number, number]; color: string; kind: LootKind; drop?: { from: [number, number]; at: number; up?: number } };
+
+// Keep bank drops and normal pickups in the same index. Latitude bands
+// provide a cheap first pass before the exact distance check.
+const band = (lat: number) => Math.floor(lat * METERS_PER_DEGREE / 12);
+class PickupMap extends Map<string, ActivePickup> {
+  private bands = new Map<number, Set<string>>();
+
+  override set(id: string, pickup: ActivePickup) {
+    if (this.has(id)) this.delete(id);
+    const row = band(pickup.position[1]);
+    let ids = this.bands.get(row);
+    if (!ids) this.bands.set(row, ids = new Set());
+    ids.add(id);
+    return super.set(id, pickup);
+  }
+
+  override delete(id: string) {
+    const pickup = this.get(id);
+    if (!pickup) return false;
+    const row = band(pickup.position[1]);
+    const ids = this.bands.get(row)!;
+    ids.delete(id);
+    if (!ids.size) this.bands.delete(row);
+    return super.delete(id);
+  }
+
+  override clear() {
+    this.bands.clear();
+    super.clear();
+  }
+
+  *nearby(lat: number, radius: number) {
+    if (!Number.isFinite(lat) || Math.abs(lat) > 90) return;
+    const delta = radius / METERS_PER_DEGREE;
+    const last = band(lat + delta);
+    for (let row = band(lat - delta); row <= last; row++) {
+      const ids = this.bands.get(row);
+      if (ids) yield* ids;
+    }
+  }
+}
 
 /** What this part reads and drives in the game. */
 export type CoinsGame = Pick<GameEngine, 'audio' | 'board' | 'cachedWater' | 'car' | 'collectedFrom' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'feed' | 'map' | 'mode' | 'playerMoney' | 'say' | 'trafficBots' | 'trafficNetwork' | 'vehicle' | 'water'>;
@@ -36,7 +77,7 @@ export class Coins {
 
   urbanAt = 0;
 
-  pickups = new Map<string, ActivePickup>();
+  readonly pickups = new PickupMap();
 
   /**
    * Road coins taken: where (null: from the save, place unknown). They come back once we are
@@ -55,11 +96,22 @@ export class Coins {
   trainCoinAt = 0;
 
   syncRoadPickups() {
-    const position = this.game.vehicle.position;
-    if (this.pickupNetworkRevision === this.game.trafficNetwork.revision
+    for (const _ of this.syncRoadPickupSteps()) { /* synchronous callers */ }
+  }
+
+  *syncRoadPickupSteps() {
+    const position: Position = [...this.game.vehicle.position];
+    const network = this.game.trafficNetwork;
+    const revision = network.revision;
+    if (this.pickupNetworkRevision === revision
       && this.pickupFocus
       && metersBetween(this.pickupFocus, position) < 120) return;
 
+    const spots = yield* network.pickupLocationSteps(position, 650, 110, COIN_SPACING_M);
+    yield null;
+    // Publish in one pass against the current collection state, including coins
+    // picked up while the search was suspended.
+    if (network !== this.game.trafficNetwork || network.revision !== revision) return;
     for (const [id, pickup] of this.pickups) {
       if (metersBetween(position, pickup.position) <= 800) continue;
       this.pickups.delete(id);
@@ -71,13 +123,21 @@ export class Coins {
     }
 
     // spinning coins on the road — money only, no coloured score orbs
-    for (const spot of this.game.trafficNetwork.pickupLocations(position, 650, 110, COIN_SPACING_M)) {
+    for (const spot of spots) {
       const id = `coin:${spot.id}`;
       if (this.pickups.has(id) || this.collectedPickups.has(id)) continue;
+      if (this.game.collectedFrom && this.collectedPickups.size) {
+        const old = `coin:${this.game.trafficNetwork.legacyPickupId(spot.position)}`;
+        if (this.collectedPickups.get(old) === null) {
+          this.collectedPickups.delete(old);
+          this.collectedPickups.set(id, null);
+          continue;
+        }
+      }
       this.pickups.set(id, { position: spot.position, color: '#f2c230', kind: 'coin' });
     }
     this.pickupFocus = [...position];
-    this.pickupNetworkRevision = this.game.trafficNetwork.revision;
+    this.pickupNetworkRevision = revision;
     this.game.combatLayer?.setPickups(this.pickupVisuals());
   }
 
@@ -105,6 +165,7 @@ export class Coins {
     const len = Math.hypot(ex, ey, eu);
     if (len < 0.5) return;
     const ux = ex / len, uy = ey / len, uu = eu / len;
+    const horizontalSq = ex * ex + ey * ey;
     const now = performance.now();
     let money = 0;
     for (const [id, pickup] of this.pickups) {
@@ -112,6 +173,9 @@ export class Coins {
       if (pickup.drop && now < pickup.drop.at + DROP_MS) continue;
       const dx = (pickup.position[0] - from[0]) * kx;
       const dy = (pickup.position[1] - from[1]) * ky;
+      // The horizontal distance is a lower bound for the full terrain test.
+      const along = horizontalSq ? Math.max(0, Math.min(1, (ex * dx + ey * dy) / horizontalSq)) : 0;
+      if ((dx - ex * along) ** 2 + (dy - ey * along) ** 2 > reach * reach + 1e-9) continue;
       const ground = this.game.map.groundAt(pickup.position) ?? fromAlt;
       const du = ground + 1 - fromAlt;
       const t = Math.max(0, Math.min(len, dx * ux + dy * uy + du * uu));
@@ -188,10 +252,11 @@ export class Coins {
   }
 
   collectRoadPickups() {
+    const now = performance.now();
     const collect = (position: [number, number], player = false) => {
       let money = 0;
-      const now = performance.now();
-      for (const [id, pickup] of this.pickups) {
+      for (const id of this.pickups.nearby(position[1], player ? 4.5 : 3.5)) {
+        const pickup = this.pickups.get(id)!;
         if (pickup.drop && now < pickup.drop.at + DROP_MS) continue; // still in the air
         if (pickup.kind === 'cash' && !player) continue;             // bank money is ours to grab
         if (metersBetween(position, pickup.position) > (pickup.kind === 'cash' ? 4.5 : 3.5)) continue;
@@ -223,23 +288,27 @@ export class Coins {
    * Coin grids on big open fields: every 1 km cell of the world has one candidate spot,
    * size and turn (the same for everybody); when we come within 700 m it is checked once —
    * no houses, water or roads over the grid and a margin round it — and if clear, its coins
-   * are laid in rows 3 m apart. Taken coins come back like road coins (1.5 km away).
+   * are laid in rows 4 m apart. Taken coins come back like road coins (1.5 km away).
    */
   updateFieldCoins(now: number) {
     if (now - this.fieldAt < 1500 || !this.game.driving || this.game.mode !== 'roam') return;
     this.fieldAt = now;
     const here = this.game.vehicle.position as [number, number];
-    const kx = 111_319.49 * Math.cos(here[1] * Math.PI / 180), ky = 111_319.49;
-    const cx = Math.floor(here[0] * kx / FIELD_CELL_M), cy = Math.floor(here[1] * ky / FIELD_CELL_M);
+    if (!Number.isFinite(here[0]) || !Number.isFinite(here[1]) || Math.abs(here[1]) > 89.9) return;
+    const ky = METERS_PER_DEGREE;
+    const cy = Math.floor(here[1] * ky / FIELD_CELL_M);
     const hash = (a: number, b: number, salt: number) => {
       let h = (Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(salt, 83492791)) >>> 0;
       h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
       return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
     };
     let added = false;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        const gx = cx + dx, gy = cy + dy;
+    for (let gy = cy - 1; gy <= cy + 1; gy++) {
+      // Each row has a fixed scale independent of the direction of approach.
+      const lat = (gy + 0.5) * FIELD_CELL_M / ky;
+      const kx = ky * Math.cos(lat * Math.PI / 180);
+      const cx = Math.floor(here[0] * kx / FIELD_CELL_M);
+      for (let gx = cx - 1; gx <= cx + 1; gx++) {
         const key = `${gx}:${gy}`;
         const center: [number, number] = [
           (gx + 0.15 + hash(gx, gy, 1) * 0.7) * FIELD_CELL_M / kx,
@@ -254,6 +323,7 @@ export class Coins {
           const [cols, rows] = FIELD_GRIDS[Math.floor(hash(gx, gy, 3) * FIELD_GRIDS.length)];
           const turn = hash(gx, gy, 4) * Math.PI;
           spots = this.layFieldGrid(center, cols, rows, turn);
+          if (this.fieldCells.size >= 64) this.fieldCells.delete(this.fieldCells.keys().next().value!);
           this.fieldCells.set(key, spots);
         }
         if (!spots) continue;

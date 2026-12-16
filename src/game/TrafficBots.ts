@@ -1,9 +1,13 @@
-import type { Car } from '@/config/vehicle.config';
+import type { HornCall } from '../audio/trafficHorn.ts';
+import { isWheeledCar, type Car } from '../config/vehicle.config.ts';
 import { Nitro } from './Nitro.ts';
 import type { MapFeature } from './WaterCollisionController.ts';
 import { VehicleController, type Position, metersBetween, METERS_PER_DEGREE, offsetPosition } from './VehicleController.ts';
 import { raceCourse, RACE_CHECKPOINTS, type RaceCourse } from './RaceCourse.ts';
-import { carShootsGuns } from './tuning.ts';
+import { carShootsGuns, hasEmergencySiren, isAmbulanceWreckId, TOW_CAR_ID } from './tuning.ts';
+import { canReverse, giveWay, type ClearLane, type Passing, type RoadUser } from './ai/TrafficYield.ts';
+import { keySeed, seededRandom } from '../world3d/map/sharedRandom.ts';
+import { ROAD_CLEARANCE } from '../world3d/tiles/roadNetwork.ts';
 
 const ROAD_CLASSES = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service']);
 const NODE_SNAP_METERS = 2.5;
@@ -768,14 +772,42 @@ export class TrafficRoadNetwork {
 export type BotMood = 'explore' | 'hunt';
 export type TrafficPeer = { id: string; position: Position; alive: boolean };
 
+/** Pick once per driver. Waiting longer must not turn a quiet driver into a noisy one. */
+function driverHorn(id: string, car: Car, seed: number) {
+  if (!isWheeledCar(car.id) || hasEmergencySiren(id) || id === TOW_CAR_ID || isAmbulanceWreckId(id)) return;
+  const random = seededRandom(keySeed(id) ^ seed);
+  if (random() >= 0.5) return;
+  const kind: HornCall['kind'] = random() < 0.5 ? 'double' : 'insistent';
+  return { kind, delay: 140 + random() * 230, at: -Infinity, readyAt: -Infinity };
+}
+
+/** Repeated contact extends the quiet period without restarting the current call. */
+export function honk(bot: TrafficBot, now: number) {
+  const horn = bot.horn;
+  if (!horn) return;
+  if (now >= horn.readyAt) horn.at = now + horn.delay;
+  horn.readyAt = now + 6000;
+}
+
+/** Announce the start over several traffic snapshots. Peers play the rhythm locally. */
+export function hornSignal(bot: TrafficBot, now: number) {
+  const horn = bot.horn;
+  return horn && now >= horn.at && now - horn.at < 350 ? horn.kind : undefined;
+}
+
 export type TrafficBot = {
   id: string;
+  /** Seed the very first query from the route, then follow this car's wheels. */
+  spawnLevel?: number;
+  roadAltitude?: number;
   driver: string;
   car: Car;
   controller: VehicleController;
   position: Position;
   heading: number;
   route: Position[];
+  /** Destination used to plan this route. The live goal can move a little every frame. */
+  routeGoal?: Position;
   routeIndex: number;
   routeSeed: number;
   lastRouteRevision: number;
@@ -788,9 +820,18 @@ export type TrafficBot = {
   money: number;
   /** traffic: how long somebody has stood in its way (s) */
   blockedFor?: number;
+  horn?: ReturnType<typeof driverHorn>;
+  passing?: Passing;
+  passCheckAt?: number;
+  /** After a wall contact, finish backing and turning before trying a shortcut again. */
+  noCutUntil?: number;
+  escapeHeading?: number;
+  /** Short changes of position between bursts, with the player still in view. */
+  shiftAt?: number;
+  shiftSide?: number;
   /** driving straight at something it can see, off the roads */
   cutting?: boolean;
-  /** calm traffic backing out (ms timestamp): reverse with the wheel turned, then turn about */
+  /** backing out (ms timestamp): reverse with the wheel turned, then turn about */
   backingUntil?: number;
   backingSide?: number;
   /** the next route starts the other way (it gave up on the road ahead) */
@@ -814,7 +855,7 @@ export type TrafficBot = {
 /** after it ran into a player a car backs off this long (ms), and keeps this much further off for a while (ms, m) */
 const RECOIL_MS = 1300, KEEP_OFF_MS = 9000, KEEP_OFF_M = 9;
 /** a car that has rammed a player does not ram again for this long (ms) */
-const RAM_AGAIN_MS = 30000;
+const RAM_AGAIN_MS = 45000;
 
 /**
  * The car ran into a player (`range`: from its middle to theirs): it loses its way on, and is to
@@ -822,11 +863,14 @@ const RAM_AGAIN_MS = 30000;
  */
 export function bumpedPlayer(bot: TrafficBot, range: number, now = performance.now()) {
   if (isHeistPursuer(bot.id)) return;
-  const fresh = !bot.bumpedAt || now - bot.bumpedAt > RECOIL_MS + 400;
+  const fresh = bot.bumpedAt == null || now - bot.bumpedAt > RECOIL_MS + 400;
   bot.bumpedAt = now;
   bot.bumpRange = range;
   // one ram is its revenge: after that it stands off (and shoots, if it has guns), not at them again for a good while
-  if (bot.ram) bot.ram.readyAt = Math.max(bot.ram.readyAt, now + RAM_AGAIN_MS);
+  if (!carShootsGuns(bot.car.id)) {
+    bot.ram ??= { until: now, readyAt: 0 };
+    bot.ram.readyAt = Math.max(bot.ram.readyAt, now + RAM_AGAIN_MS);
+  }
   if (fresh) {
     bot.recoilUntil = now + RECOIL_MS;
     bot.recoilSide = (bot.routeSeed || 0) % 2 ? 1 : -1;
@@ -855,8 +899,9 @@ export function createTrafficBot(
   const position = start ? [...start.position] as Position : [...fallbackPosition] as Position;
   const provisional: TrafficBot = {
     id, driver, car,
+    horn: driverHorn(id, car, spawnSeed),
     controller: new VehicleController(position, fallbackHeading * 180 / Math.PI),
-    position, heading: fallbackHeading,
+    position, heading: fallbackHeading, spawnLevel: start?.level,
     route: [] as Position[], routeIndex: 1, routeSeed: (id.charCodeAt(id.length - 1) || 0) + spawnSeed,
     lastRouteRevision: network.revision, retryFrames: 0,
     repathAt: performance.now() + (Math.abs(spawnSeed) % 450), // stagger first paths
@@ -873,6 +918,24 @@ export function createTrafficBot(
     }
   }
   return provisional;
+}
+
+export type TrafficGround = (position: Position, hint: number | null) => number | null;
+
+/** An explicit null asks for street level. An omitted hint in ThreeMap
+ * follows the camera car, which can be on a different floor altogether. */
+export function followRoad(bot: TrafficBot, ground: TrafficGround) {
+  let hint = bot.roadAltitude ?? null;
+  if (hint == null && bot.spawnLevel && bot.spawnLevel > 0) {
+    const street = ground(bot.position, null);
+    if (street != null) hint = street + bot.spawnLevel * ROAD_CLEARANCE;
+  }
+  const support = ground(bot.position, hint);
+  if (support != null) {
+    bot.roadAltitude = support;
+    bot.spawnLevel = undefined;
+  }
+  return bot.roadAltitude;
 }
 
 /** Prefer the player a bit so arena bots come for you, not only each other. */
@@ -893,6 +956,8 @@ export function steerTrafficBot(bot: TrafficBot, network: TrafficRoadNetwork, pe
   let bestScore = engage;
   for (const peer of peers) {
     if (!peer.alive || peer.id === bot.id) continue;
+    const north = Math.abs(bot.position[1] - peer.position[1]) * METERS_PER_DEGREE;
+    if (north > engage || huntScore(peer, north) >= bestScore) continue;
     const distance = metersBetween(bot.position, peer.position);
     if (distance > engage) continue;
     const score = bot.mood === 'hunt' ? huntScore(peer, distance) : distance;
@@ -905,7 +970,8 @@ export function steerTrafficBot(bot: TrafficBot, network: TrafficRoadNetwork, pe
   if (prey) {
     // Far targets: update goal, but don't trash the route every few metres (route() is expensive).
     const slack = best < 220 ? 35 : best < 800 ? 120 : 280;
-    const moved = !bot.goal || metersBetween(bot.goal, prey.position) > slack;
+    const planned = bot.routeGoal ?? bot.goal;
+    const moved = !planned || metersBetween(planned, prey.position) > slack;
     bot.goal = [...prey.position] as Position;
     bot.huntId = prey.id;
     bot.huntRange = best;
@@ -970,9 +1036,10 @@ export function trafficBotKeys(bot: TrafficBot, network: TrafficRoadNetwork, hun
       if (away) bot.goal = [...away.position] as Position;
     }
     const route = network.routeForBot(bot.position, bot.turnBack ? bot.heading + Math.PI : bot.heading, bot.routeSeed, bot.goal ?? undefined);
-    bot.turnBack = false;
     if (route == null) return cruiseKeys(bot);
+    bot.turnBack = false;
     bot.route = route;
+    bot.routeGoal = bot.goal ? [...bot.goal] : undefined;
     bot.routeIndex = 1;
     bot.lastRouteRevision = network.revision;
     // Stagger bots (~3–5 Hz max) so three racers don't Dijkstra the same frame.
@@ -994,13 +1061,6 @@ export function trafficBotKeys(bot: TrafficBot, network: TrafficRoadNetwork, hun
   while (bot.routeIndex < bot.route.length && passed(bot.route[bot.routeIndex])) bot.routeIndex++;
   if (bot.routeIndex >= bot.route.length) return cruiseKeys(bot);
   const keys = new Set<string>();
-  // Wall/corner escape: keep reversing+turning for a bit so step() doesn't cancel it with KeyW.
-  if (bot.retryFrames > 8) {
-    const side = (bot.id.charCodeAt(bot.id.length - 1) + bot.retryFrames) % 2 ? 1 : -1;
-    keys.add('KeyS');
-    keys.add(side > 0 ? 'KeyD' : 'KeyA');
-    return keys;
-  }
   const target = bot.route[bot.routeIndex];
   const laneTarget = bot.cutting ? target : trafficLanePoint(bot.route[bot.routeIndex - 1] ?? bot.position, target);
   const desiredHeading = headingTo(bot.position, laneTarget);
@@ -1037,26 +1097,39 @@ export function trafficBotKeys(bot: TrafficBot, network: TrafficRoadNetwork, hun
 
 function hunterKeys(bot: TrafficBot, aim: Position, clear: boolean, now: number): Set<string> | null {
   const range = bot.huntRange;
-  if (range > ROAD_HUNTER_RANGE || (!clear && range > 18)) return null;
+  if (range > ROAD_HUNTER_RANGE || !clear) {
+    bot.shiftAt = undefined;
+    if (bot.ram) bot.ram.until = Math.min(now, bot.ram.until);
+    return null;
+  }
   const armed = carShootsGuns(bot.car.id);
   const error = angleDifference(headingTo(bot.position, aim), bot.heading);
   const off = Math.abs(error);
   const speed = bot.controller.speed;
   const ready = now >= (bot.ram?.readyAt ?? 0);
-  if (!armed && ready && clear && range >= 16 && range <= 27 && off < 0.35) {
-    bot.ram = { until: now + 2200, readyAt: now + 7000 };
+  if (!armed && ready && range >= 19 && range <= 25 && off < 0.2) {
+    bot.ram = { until: now + 1900, readyAt: now + 22000 };
   }
-  if (bot.ram && (!clear || off > 1)) bot.ram.until = now;
+  if (bot.ram && off > 0.55) bot.ram.until = Math.min(now, bot.ram.until);
   const ramming = now < (bot.ram?.until ?? 0);
   // it ran into them a moment ago: their body reaches further than their middle (a plane's wings), it keeps off that
-  const keepOff = bot.bumpedAt && now - bot.bumpedAt < KEEP_OFF_MS ? (bot.bumpRange ?? 0) + KEEP_OFF_M : 0;
-  const retreat = range < Math.max(armed ? 28 : ready ? 16 : 27, keepOff - 3);
+  const keepOff = bot.bumpedAt != null && now - bot.bumpedAt < KEEP_OFF_MS ? (bot.bumpRange ?? 0) + KEEP_OFF_M : 0;
+  const preferred = Math.max(armed ? 42 : ready ? 23 : 34, keepOff);
+  if (ramming || Math.abs(range - preferred) > 13 || off > 0.75) bot.shiftAt = undefined;
+  if (bot.shiftAt == null && !ramming && range < preferred + 3 && range >= preferred - 10 && Math.abs(speed) < 1) bot.shiftAt = now + 850;
+  if (bot.shiftAt != null && now >= bot.shiftAt + 1650) {
+    bot.shiftAt = undefined;
+    bot.shiftSide = -(bot.shiftSide ?? (bot.routeSeed % 2 ? 1 : -1));
+  }
+  const shifting = now >= (bot.shiftAt ?? Infinity);
+  const retreat = shifting || range < Math.max(armed ? 32 : ready ? 18 : 29, keepOff - 3);
   const reverse = retreat && off <= Math.PI / 2;
-  const gap = range - Math.max(armed ? 42 : 23, keepOff);
+  const gap = range - preferred;
   const targetSpeed = ramming ? 24 : retreat ? (reverse ? -5 : 6) : off > 0.35
-    ? 4 : Math.min(12, Math.max(0, gap * 0.65));
+    ? 4 : Math.min(12, Math.max(0, gap * 0.95));
   const keys = new Set<string>();
-  const turn = retreat && !reverse ? angleDifference(error + Math.PI, 0) : error;
+  const turn = shifting ? error + (bot.shiftSide ?? (bot.routeSeed % 2 ? 1 : -1)) * 0.42
+    : retreat && !reverse ? angleDifference(error + Math.PI, 0) : error;
   if (Math.abs(turn) > 0.045) {
     keys.add(turn * (speed < -0.3 || (speed <= 0.3 && reverse) ? -1 : 1) > 0 ? 'KeyD' : 'KeyA');
   }
@@ -1072,60 +1145,72 @@ export function advanceTrafficBot(
   network: TrafficRoadNetwork,
   config: Parameters<VehicleController['step']>[2],
   peers: TrafficPeer[] = [],
-  /** traffic gives way to these (players' cars): brakes, and after a moment goes round */
-  obstacles: Position[] = [],
+  obstacles: readonly RoadUser[] | readonly Position[] = [],
   /** in plain sight: drive straight here across lawns, squares and yards, not round by the roads */
   direct: Position | null = null,
   /** pursuit speed on the straights (m/s), see trafficBotKeys */
   huntTop: number | null = null,
   now = performance.now(),
+  clearLane?: ClearLane,
 ) {
   steerTrafficBot(bot, network, peers);
+  if (now < (bot.noCutUntil ?? 0)) direct = null;
   if (direct) {
     bot.route = [[...bot.position] as Position, [...direct] as Position];
     bot.routeIndex = 1;
     bot.repathAt = now + 300;
     bot.cutting = true;
+    bot.retryFrames = 0;
   } else if (bot.cutting) {
     // lost sight: back onto the roads
     bot.cutting = false;
     bot.route = [];
     bot.routeIndex = 1;
+    bot.repathAt = 0;
   }
   const calm = bot.mood !== 'hunt';
+  const users = Array.isArray(obstacles[0])
+    ? (obstacles as Position[]).map((position, i) => ({ id: 'obstacle-' + i, position, priority: true }))
+    : obstacles as readonly RoadUser[];
   // it ran into a player: calm traffic gives up the way ahead; one after them backs off a car's length first
   if (bot.recoilUntil && now < bot.recoilUntil && calm) { bot.recoilUntil = 0; backOff(bot, bot.recoilSide ?? 1, now); }
-  if (bot.recoilUntil && now < bot.recoilUntil) {
+  const recoil = now < (bot.recoilUntil ?? 0);
+  if (recoil || now < (bot.backingUntil ?? 0)) {
     if (bot.ram) bot.ram.until = now;
-    const back = new Set(['KeyS', (bot.recoilSide ?? 1) > 0 ? 'KeyD' : 'KeyA']);
-    bot.controller.step(dt, back, { ...config, reverseSpeed: Math.min(config.reverseSpeed, 5) });
-    bot.position = [...bot.controller.position];
-    bot.heading = bot.controller.heading;
-    return;
-  }
-  if (calm && bot.backingUntil && now < bot.backingUntil) {
-    // backing out: slow, wheel turned so the nose swings away
-    const back = new Set(['KeyS', (bot.backingSide ?? 1) > 0 ? 'KeyD' : 'KeyA']);
-    bot.controller.step(dt, back, { ...config, reverseSpeed: Math.min(config.reverseSpeed, 3.5) });
+    const side = (recoil ? bot.recoilSide : bot.backingSide) ?? 1;
+    const back = new Set([side > 0 ? 'KeyD' : 'KeyA']);
+    if (canReverse(bot, users) || bot.controller.speed > config.braking * dt) back.add('KeyS');
+    else if (bot.controller.speed < -config.braking * dt) back.add('KeyW');
+    bot.controller.step(dt, back, { ...config, reverseSpeed: Math.min(config.reverseSpeed, recoil ? 5 : 4) });
     bot.position = [...bot.controller.position];
     bot.heading = bot.controller.heading;
     return;
   }
   const aim = bot.goal;
-  let keys = !calm && bot.huntId && aim && !isHeistPursuer(bot.id) && bot.retryFrames <= 8
+  let keys = !calm && bot.huntId && aim && !isHeistPursuer(bot.id)
     ? hunterKeys(bot, aim, direct != null, now) : null;
   keys ??= trafficBotKeys(bot, network, huntTop);
-  const block = calm ? inTheWay(bot, obstacles) : null;
-  if (block) {
-    bot.blockedFor = (bot.blockedFor ?? 0) + dt;
-    // brake to a stop and wait — never shove through; after a while give up and turn about
-    keys = new Set(bot.controller.speed > 0.4 ? ['KeyS'] : []);
-    if (bot.blockedFor > 2.5) backOff(bot, block.side > 0 ? 1 : -1, now);
-  } else if (bot.blockedFor) bot.blockedFor = Math.max(0, bot.blockedFor - dt * 2);
+  // Follow the facade for a few car lengths. Immediately resuming the same road
+  // can steer straight back into the same building on a misaligned map.
+  if (bot.escapeHeading != null && now < (bot.noCutUntil ?? 0)) {
+    const turn = angleDifference(bot.escapeHeading, bot.heading);
+    keys = new Set<string>();
+    if (Math.abs(turn) > 0.045) keys.add(turn * (bot.controller.speed < 0 ? -1 : 1) > 0 ? 'KeyD' : 'KeyA');
+    if (bot.controller.speed < (Math.abs(turn) > 0.2 ? 5 : 8)) keys.add('KeyW');
+  }
+  if (obstacles.length && !isHeistPursuer(bot.id) && now >= (bot.ram?.until ?? 0)) {
+    const waited = bot.blockedFor ?? 0;
+    const reverse = giveWay(bot, users, keys, dt, now, config.braking, clearLane);
+    if (waited < 0.7 && (bot.blockedFor ?? 0) >= 0.7) honk(bot, now);
+    if (reverse) backOff(bot, reverse, now);
+  } else {
+    bot.passing = undefined;
+    bot.blockedFor = 0;
+  }
   // gas down and going nowhere (a wall, a kerb post, a car it can't see): back out and turn about
-  if (calm && keys.has('KeyW') && Math.abs(bot.controller.speed) < 0.6) {
+  if (keys.has('KeyW') && Math.abs(bot.controller.speed) < 0.6) {
     bot.stalledFor = (bot.stalledFor ?? 0) + dt;
-    if (bot.stalledFor > 1.5) backOff(bot, Math.random() < 0.5 ? 1 : -1, now);
+    if (bot.stalledFor > 0.85) backOff(bot, undefined, now);
   } else if (bot.stalledFor) bot.stalledFor = Math.max(0, bot.stalledFor - dt);
   // the boost is the nitro, as for us: it burns a bar and refills; empty, no boost
   bot.nitro ??= new Nitro();
@@ -1136,37 +1221,25 @@ export function advanceTrafficBot(
 }
 
 /**
- * Calm traffic gives up on the way ahead: about a second and a half in reverse with the
- * wheel turned (`side` > 0 swings the nose left), then a fresh route the other way.
+ * Reverse against the steering lock, then take a fresh road route. Keep mission goals.
+ * Repeated contact while reversing must not restart the timer.
  */
-export function backOff(bot: TrafficBot, side: number, now = performance.now()) {
-  if (bot.mood === 'hunt' || (bot.backingUntil && now < bot.backingUntil)) return;
-  bot.backingUntil = now + 1400;
-  bot.backingSide = side;
+export function backOff(bot: TrafficBot, side?: number, now = performance.now()) {
+  if (bot.backingUntil && now < bot.backingUntil) return;
+  bot.backingUntil = now + 1750;
+  bot.backingSide = side ?? (bot.backingSide ? -bot.backingSide : bot.routeSeed % 2 ? 1 : -1);
+  bot.escapeHeading = bot.heading - bot.backingSide * 1.75;
+  bot.noCutUntil = bot.backingUntil + 4750;
+  bot.passing = undefined;
+  bot.shiftAt = undefined;
+  if (bot.ram) bot.ram.until = now;
+  if (bot.mood === 'explore' && !bot.goalLocked) bot.goal = null;
   bot.turnBack = true;
   bot.blockedFor = 0;
   bot.stalledFor = 0;
   bot.cutting = false;
   bot.route = [];
   bot.routeIndex = 1;
+  bot.retryFrames = 0;
   bot.repathAt = 0;
-}
-
-/**
- * The nearest of `obstacles` standing in the bot's way: up to ~14 m ahead, within its
- * lane. `side` > 0: it is to the right of the bot's line (so go round on the left).
- */
-function inTheWay(bot: TrafficBot, obstacles: Position[]) {
-  let best: { ahead: number; side: number } | null = null;
-  const h = bot.heading;
-  const kx = METERS_PER_DEGREE * Math.cos(bot.position[1] * Math.PI / 180);
-  for (const o of obstacles) {
-    const e = (o[0] - bot.position[0]) * kx, n = (o[1] - bot.position[1]) * METERS_PER_DEGREE;
-    const ahead = e * Math.sin(h) + n * Math.cos(h);
-    const side = e * Math.cos(h) - n * Math.sin(h);
-    const reach = 6 + Math.max(0, bot.controller.speed) * 0.9;
-    if (ahead < 0.5 || ahead > Math.min(14, reach) || Math.abs(side) > 2.6) continue;
-    if (!best || ahead < best.ahead) best = { ahead, side };
-  }
-  return best;
 }

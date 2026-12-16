@@ -25,7 +25,7 @@ type Live = {
   ground: number | null;
   /** the LOD shown (-1: none yet) */
   shown: number;
-  /** per LOD: its shaders, linking (null: not built) */
+  /** Per LOD, its shaders in the current WebGL context (null until submitted). */
   programs: (Program[] | null)[];
 };
 
@@ -129,17 +129,23 @@ export function landmarksLayer(): MapLayer & { scene: THREE.Scene; placement: TH
   function buildOne() {
     for (const item of live.values()) {
       if (!item.loaded) continue;
-      const detail = item.model.details.find((d) => !item.model.lods[d]);
+      const detail = item.model.details.find((d) => !item.programs[d]);
       if (detail === undefined) continue;
-      const group = item.model.build(detail);
-      group.visible = false;
-      item.root.add(group);
+      let group = item.model.lods[detail];
+      if (!group) {
+        group = item.model.build(detail);
+        group.visible = false;
+        item.root.add(group);
+      }
       item.programs[detail] = map!.prepareShaders(group);
       return;
     }
   }
 
   const ready = (item: Live, d: number) => item.programs[d]?.every((p) => p.isReady()) ?? false;
+  const resetPrograms = () => {
+    for (const item of live.values()) item.programs.fill(null);
+  };
 
   return {
     id: 'landmarks',
@@ -155,6 +161,7 @@ export function landmarksLayer(): MapLayer & { scene: THREE.Scene; placement: TH
     },
     onAdd(next) {
       map = next;
+      map.on('webglcontextlost', resetPrograms);
       refresh();
     },
     render() {
@@ -178,6 +185,7 @@ export function landmarksLayer(): MapLayer & { scene: THREE.Scene; placement: TH
       }
     },
     onRemove() {
+      map?.off('webglcontextlost', resetPrograms);
       for (const [id, item] of live) drop(id, item);
     },
   };

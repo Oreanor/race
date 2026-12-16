@@ -104,6 +104,13 @@ const geometryByModel = new Map<string, THREE.BufferGeometry>();
 // Each pair of rows follows the slope of the door from the sill to the roof.
 type Row = [height: number, start: number, end: number, halfWidth: number];
 const openings: Record<string, Row[][]> = {
+  // The door and quarter windows have holes in the scan, especially on the LOD.
+  // Follow the arched roof with separate panes so the tint cannot spill onto it.
+  'chevy-taxi': [
+    [[234,382,522,152],[306,382,522,138],[311,384,522,137],[315,390,517,136]],
+    [[234,540,658,152],[300,540,658,140],[307,540,654,139],[312,540,628,138],[315,544,585,137]],
+    [[234,666,750,152],[250,666,739,149],[270,666,718,145],[290,666,692,141],[301,666,672,139]],
+  ],
   'ford-32-tudor': [
     [[312,413,620,148],[389,425,620,143],[408,445,615,139]],
     [[312,641,837,148],[392,641,837,147],[407,646,823,144]],
@@ -123,6 +130,8 @@ const openings: Record<string, Row[][]> = {
 type FlatPane = [number, number, number, number, number, number];
 const endOpenings: Record<string, FlatPane[]> = {
   'car-2': [[276,358,-127,127,444,441]],
+  // Back the two open seams beside the taxi's curved rear glass.
+  'chevy-taxi': [[231,305,-110,110,794,724]],
   'ford-32-tudor': [[326,396,-101,101,916,903]],
   'double-decker': [
     [350,418,-90,90,55,66], [349,410,-82,82,986,975],

@@ -1,0 +1,28 @@
+{
+  "radio": {
+    "spotted": "I've got eyes on the suspect.",
+    "pursuit": "I'm in pursuit.",
+    "lost": "I lost him!",
+    "backup": "I need backup!",
+    "responding": "Copy that. On my way.",
+    "joining": "I'm right behind you.",
+    "north": "He's heading north!",
+    "bridge": "He's crossing the bridge!",
+    "speed": "He's picking up speed!",
+    "red": "He just ran a red light!",
+    "turn": "Hard left at the lights!",
+    "traffic": "He's weaving through traffic!",
+    "visual": "Anyone have a visual?",
+    "negative": "Negative. No sign of him.",
+    "found": "I've got him again!",
+    "ahead": "He's right up ahead!",
+    "slowing": "He's slowing down.",
+    "stopped": "The car's stopped.",
+    "arrived": "We're on scene."
+  },
+  "megaphone": {
+    "exit": "Police! Step out of the car! Get on the ground!",
+    "hands": "Turn off the engine! Let me see your hands!",
+    "resist": "Stop resisting! Drop your weapon! Hands up!"
+  }
+}

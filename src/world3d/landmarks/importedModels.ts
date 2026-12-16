@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { modelLoader } from '../../rendering/modelLoader.ts';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { asset } from '../../config/basePath.ts';
 import { ATLAS } from '../map/buildingAtlas.ts';
@@ -117,7 +117,7 @@ export function loadImportedLandmark(landmark: Landmark, world: SimpleLitUniform
   const file = FILES[landmark.id];
   if (!file) return null;
 
-  return new GLTFLoader().loadAsync(asset(`/models/landmarks/${file}`)).then(({ scene }) => {
+  return modelLoader().loadAsync(asset(`/models/landmarks/${file}`)).then(({ scene }) => {
     scene.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(scene);
     const size = box.getSize(new THREE.Vector3());

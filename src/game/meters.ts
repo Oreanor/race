@@ -1,10 +1,12 @@
+import { DEG_TO_RAD } from './units.ts';
+
 /** Flat-earth city scale: metres per degree of latitude (WGS84 approx). */
 export const METERS_PER_DEGREE = 111319.49;
 
 /** Local metres-per-degree at `lat` (x = east/lng, y = north/lat). */
 export function metersScale(lat: number) {
   return {
-    x: METERS_PER_DEGREE * Math.cos(lat * Math.PI / 180),
+    x: METERS_PER_DEGREE * Math.cos(lat * DEG_TO_RAD),
     y: METERS_PER_DEGREE,
   };
 }
@@ -33,6 +35,6 @@ export function metersBetween(
   a: readonly [number, number],
   b: readonly [number, number],
 ) {
-  const cos = Math.cos(((a[1] + b[1]) / 2) * Math.PI / 180);
+  const cos = Math.cos(((a[1] + b[1]) / 2) * DEG_TO_RAD);
   return Math.hypot((b[0] - a[0]) * METERS_PER_DEGREE * cos, (b[1] - a[1]) * METERS_PER_DEGREE);
 }

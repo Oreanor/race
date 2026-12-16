@@ -1,13 +1,20 @@
-import type { ArchitectureSetting, BuildingDetail } from './buildings/BuildingStyles.ts';
+import type { ArchitectureSetting, BuildingDetail, Quality } from './buildings/BuildingStyles.ts';
+import type { stationService } from '../config/vehicle.config.ts';
 import type { DeliveryItem } from './Errands.ts';
 import type { HubKind } from './Travel.ts';
+import type { EventResultKind, MissionKind, RideKind } from './events/missionKind.ts';
 import type { StoryFight } from './events/RaiderInvasion.ts';
 import type { SkinId } from '@/world3d/buildings/skins';
+
+export { QUALITY_LEVELS } from './buildings/BuildingStyles.ts';
+export type { Quality };
+export type { EventResultKind, MissionKind, RaidMissionKind, RideKind } from './events/missionKind.ts';
 
 /** Fuel gauge + purse + nearest travel hub, pushed to the HUD. */
 export type FuelHud = {
   level: number;
   tank: number;
+  battery: boolean;
   /** engine revs 0..1; null for anything but a car (planes, walkers, beasts, tanks): no tachometer */
   rpm: number | null;
   refuelling: boolean;
@@ -22,7 +29,7 @@ export type PlayerCarry = {
   fuel: number;
   hpRatio: number;
   /** page reload: keep the car where it was */
-  at?: { position: [number, number]; heading: number };
+  at?: { position: [number, number]; heading: number; roadAltitude?: number };
   /** road coins already collected (reload only) */
   collected?: string[];
   /** what we owe the bank (one network, one loan at a time) */
@@ -56,7 +63,7 @@ export type BountyOffer = {
 
 /** Taxi passenger, bus group, or ambulance victims — confirm before the run starts. */
 export type RideOffer = {
-  kind: 'taxi' | 'bus' | 'ambulance';
+  kind: RideKind;
   /** bus: group size; ambulance: victims; taxi: 1 */
   n: number;
   /** bus: hotel/museum label; ambulance: 'crash' | 'burn'; taxi: unused */
@@ -67,10 +74,8 @@ export type RideOffer = {
 
 /** Arena/race finished — UI shows a result dialog. */
 /** 'invasion': the story's fights against the robomonsters (the dragon's is 'dragon'); 'ufo': the fighter's saucer */
-export type MissionKind = 'arena' | 'race' | 'delivery' | 'collect' | 'invasion' | 'ufo' | 'battle' | 'future' | 'dragon' | 'tanks';
-
 export type EventResult = {
-  kind: MissionKind | 'arrest' | 'heist' | 'hijack' | 'fire' | 'impound' | 'taxi' | 'bus' | 'ambulance' | 'bounty' | 'wreck';
+  kind: EventResultKind;
   won: boolean;
   name?: string;
   cash?: number;
@@ -93,13 +98,11 @@ export type EventOffer = {
 
 /** Arrived at a fuel station or a car service: what the dialog needs to show. */
 export type ServiceOffer =
-  | { kind: 'fuel'; level: number; tank: number; money: number; price: number }
+  | { kind: 'fuel'; service: ReturnType<typeof stationService>; level: number; tank: number; money: number; price: number }
   | { kind: 'repair'; hp: number; maxHp: number; money: number; price: number };
 
 /** the showroom: our coins, the car we sit in and every car already in our garage */
 export type DealerOffer = { money: number; currentId: string; owned: string[] };
-
-export type Quality = 'low' | 'medium' | 'high';
 
 /** Interface look only — not the sun in the world. */
 export type Theme = 'light' | 'night';

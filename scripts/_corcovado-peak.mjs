@@ -3,7 +3,8 @@ import zlib from 'node:zlib';
 import { decodeTerrarium, sampleDem, DEM_SIZE } from '../src/world3d/tiles/dem.ts';
 import { mercatorX, mercatorY, lngFromMercator, latFromMercator, tileAt, tileCorner, tileSpan, WORLD_SIZE } from '../src/world3d/mercator.ts';
 
-const ANCHOR = [-43.2119751, -22.9517545];
+import { LANDMARKS } from '../src/world3d/landmarks/registry.ts';
+const ANCHOR = LANDMARKS.find(l => l.id === 'christ_the_redeemer').anchor;
 const GRID = 64;
 
 function decodePng(buf) {
@@ -127,8 +128,7 @@ const pbfUrl = `https://tiles.openfreemap.org/planet/14/${tile.x}/${tile.y}.pbf`
 const pbf = new Pbf(Buffer.from(await (await fetch(pbfUrl)).arrayBuffer()));
 const vt = new VectorTile(pbf);
 
-const ORIGIN = [-43.210457, -22.951917];
-const enOf = (lng, lat) => [(lng - ORIGIN[0]) * mPerDegLng, (lat - ORIGIN[1]) * mPerDegLat];
+const enOf = (lng, lat) => [(lng - ANCHOR[0]) * mPerDegLng, (lat - ANCHOR[1]) * mPerDegLat];
 const lines = [];
 const layer = vt.layers.transportation;
 if (layer) {

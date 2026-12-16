@@ -27,7 +27,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { modelLoader } from '../../rendering/modelLoader.ts';
 import { asset } from '@/config/basePath';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import { buildMech } from '@/rendering/mech/mechModel';
@@ -194,7 +194,7 @@ export default function MechCheck() {
       // walkerSkin attaches the decoded atlas in a promise callback.
       queueMicrotask(() => { if (renderer.domElement.isConnected) draw(); });
       const raw = params.get('raw');
-      if (raw) new GLTFLoader().loadAsync(asset(raw)).then(({ scene: loaded }) => {
+      if (raw) modelLoader().loadAsync(asset(raw)).then(({ scene: loaded }) => {
         loaded.updateMatrixWorld(true);
         const at = new THREE.Box3().setFromObject(loaded);
         const fit = 8.2 / (at.max.y - at.min.y);

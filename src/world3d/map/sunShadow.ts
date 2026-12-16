@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fadesByInstance, visiblePropCount } from './propCulling.ts';
 
 /**
  * The sun's shadows around the car: one depth map from the sun over a few hundred metres of
@@ -41,13 +42,13 @@ export type ShadowUniforms = {
   uShadowArea: { value: THREE.Vector4 };
   /** x: strength (0 off), y: a texel in metres, z: depth bias (map units), w: 1 for four reads */
   uShadowParams: { value: THREE.Vector4 };
-  /** the same four for the sharp map round the car (NEAR): posts, fences, bollards, parked cars */
+  /** the same four for the sharp map round the car (NEAR): posts, fences, bollards */
   uNearMap: { value: THREE.DepthTexture };
   uNearMatrix: { value: THREE.Matrix4 };
   uNearArea: { value: THREE.Vector4 };
   /** x: 1 while it is drawn and in use, 0 off (the wide map alone); y, z as uShadowParams */
   uNearParams: { value: THREE.Vector4 };
-  /** the same four for the map of what moves (MOVING): our car, the traffic, walkers, jets */
+  /** the same four for the moving map (MOVING): all vehicles, including parked cars */
   uMoveMap: { value: THREE.DepthTexture };
   uMoveMatrix: { value: THREE.Matrix4 };
   uMoveArea: { value: THREE.Vector4 };
@@ -134,7 +135,7 @@ vec2 shadowRead(sampler2DShadow map, mat4 toMap, vec4 area, vec4 params, vec3 wo
 }
 float sunShadow(vec3 world, vec3 n) {
   if (uShadowParams.x < 0.01) return 1.0;
-  // the sharp map round the car first (a lamp post, a bollard, a parked car), the wide one past it
+  // the sharp map round the car first (a lamp post, a bollard, a fence), the wide one past it
   vec2 near = uNearParams.x > 0.01 ? shadowRead(uNearMap, uNearMatrix, uNearArea, uNearParams, world, n) : vec2(1.0, 0.0);
   float lit = near.x;
   if (near.y < 0.999) {
@@ -152,6 +153,14 @@ float sunShadow(vec3 world, vec3 n) {
 
 /** the depth pass's own fragment: nothing to colour, the depth is all it leaves */
 const DEPTH_FRAGMENT = /* glsl */ `void main() { gl_FragColor = vec4(1.0); }`;
+/** trees: the same clip as the colour pass, so a broken crown does not shadow as a whole tree */
+const FLORA_DEPTH_FRAGMENT = /* glsl */ `
+  varying float vClip;
+  void main() {
+    if (vClip > 0.5) discard;
+    gl_FragColor = vec4(1.0);
+  }
+`;
 
 type Program = { isReady: () => boolean };
 
@@ -160,8 +169,8 @@ type MapKind = { size: number; half: number; steps: number; reach: number };
 /** the wide one: the city round the car, the houses' and trees' shadows (a texel ~22 cm) */
 const WIDE: MapKind = { size: 3072, half: 340, steps: 6, reach: 1200 };
 /**
- * The sharp one round the car: a texel ~4.4 cm, enough for a lamp post, a bollard, a fence's
- * bars and a parked car, which in the wide map's 22 cm came out as nothing. It covers less, and
+ * The sharp one round the car: a texel ~4.4 cm, enough for a lamp post, a bollard or a fence's
+ * bars, which in the wide map's 22 cm came out as nothing. It covers less, and
  * moves after the car more often (every ~10 m), but is drawn only then.
  */
 const NEAR: MapKind = { size: 2048, half: 45, steps: 0, reach: 500 };
@@ -219,17 +228,19 @@ export class SunShadow {
   private readonly right = new THREE.Vector3();
   private readonly up = new THREE.Vector3();
   private readonly frustum = new THREE.Frustum();
+  private readonly buildingBox = new THREE.Box3();
   private readonly scratch = new THREE.Matrix4();
   /** something in the map changed and it has not been drawn since */
   private changed = false;
   /** drawn with some casters left out while their shaders linked: draw again once they are */
   private waiting: Program[] = [];
   private drawnAt = -Infinity;
+  private deferred = false;
   private readonly variants = new WeakMap<THREE.Material, THREE.Material | null>();
   /** per caster: its depth variant and shader, looked up once (thousands of plant batches) */
-  private readonly casters = new WeakMap<THREE.Mesh, { material: THREE.Material | THREE.Material[]; variant: THREE.Material | null; program: Program | null }>();
+  private casters = new WeakMap<THREE.Mesh, { material: THREE.Material | THREE.Material[]; variant: THREE.Material | null; program: Program | null }>();
   /** per moving caster: which of its materials cast (a bit each), and what it is drawn with */
-  private readonly movers = new WeakMap<THREE.Mesh, { material: THREE.Material | THREE.Material[]; solid: number; variant: THREE.Material | THREE.Material[]; programs: Program[] }>();
+  private movers = new WeakMap<THREE.Mesh, { material: THREE.Material | THREE.Material[]; solid: number; variant: THREE.Material | THREE.Material[]; programs: Program[] }>();
   /** a car's paint and the like (not the world's own shaders): depth alone, the same for all */
   private plainDepth: THREE.MeshBasicMaterial | null = null;
   private readonly programs = new Map<string, Program>();
@@ -318,7 +329,7 @@ export class SunShadow {
    * `height`: the car's height over the ground (m), the higher the further the shadows reach.
    * Draws the map when it must; returns whether it did.
    */
-  update(renderer: THREE.WebGLRenderer, root: THREE.Object3D, focus: THREE.Vector3, ahead: THREE.Vector3, sun: THREE.Vector3, strength: number, now = performance.now(), height = 0) {
+  update(renderer: THREE.WebGLRenderer, root: THREE.Object3D, focus: THREE.Vector3, ahead: THREE.Vector3, sun: THREE.Vector3, strength: number, now = performance.now(), height = 0, wideDrawn = false) {
     const params = this.uniforms.uShadowParams.value;
     if (this.mode === 'off' || strength < 0.01) { params.x = 0; return false; }
     params.x = strength;
@@ -341,6 +352,13 @@ export class SunShadow {
     const changed = this.changed && now - this.drawnAt >= CONTENT_EVERY;
     const linked = this.waiting.length > 0 && this.waiting.every(program => program.isReady());
     if (!moved && !turned && !changed && !linked) return false;
+    // Streaming often dirties both maps together. Keep the current near map
+    // for at most one extra frame, only while its placement is still valid.
+    if (this.kind === NEAR && wideDrawn && !this.deferred && !moved && !turned) {
+      this.deferred = true;
+      return false;
+    }
+    this.deferred = false;
     if (moved) this.center.copy(this.desired);
     if (turned) this.sun.copy(sun).normalize();
     this.aim();
@@ -351,13 +369,22 @@ export class SunShadow {
 
   /** the moving map's strength as last asked for (0: not in use) */
   private live = 0;
+  private readonly movingRoots: THREE.Object3D[] = [];
+  private readonly hiddenParts: THREE.Object3D[] = [];
+  private readonly movingMeshes: THREE.Mesh[] = [];
+  private readonly originalMaterials: (THREE.Material | THREE.Material[])[] = [];
+  private readonly staticMeshes: THREE.Mesh[] = [];
+  private readonly staticMaterials: (THREE.Material | THREE.Material[])[] = [];
+  private readonly staticCulled: boolean[] = [];
+  private readonly trimmed: THREE.InstancedMesh[] = [];
+  private readonly originalCounts: number[] = [];
 
   /**
    * The moving map, per frame: placed as the still ones are (ahead of the car, in whole texels),
    * and drawn with `casters` alone in it, every frame there are any. With none it is not drawn,
    * and not read. Returns whether it drew.
    */
-  drawMoving(renderer: THREE.WebGLRenderer, casters: Iterable<THREE.Object3D>, focus: THREE.Vector3, ahead: THREE.Vector3, sun: THREE.Vector3, strength: number) {
+  drawMoving(renderer: THREE.WebGLRenderer, casters: Iterable<THREE.Object3D>, focus: THREE.Vector3, ahead: THREE.Vector3, sun: THREE.Vector3, strength: number, matricesReady = false) {
     const params = this.uniforms.uShadowParams.value;
     this.live = this.mode === 'off' ? 0 : strength;
     if (this.live < 0.01) { params.x = 0; return false; }
@@ -370,10 +397,10 @@ export class SunShadow {
     if (moved) this.center.copy(this.desired);
     if (turned) this.sun.copy(sun).normalize();
     if (moved || turned) this.aim();
-    const roots: THREE.Object3D[] = [];
+    const roots = this.movingRoots;
     for (const root of casters) if (shown(root)) roots.push(root);
     if (!roots.length) { params.x = 0; return false; }
-    this.drawRoots(renderer, roots);
+    this.drawRoots(renderer, roots, matricesReady);
     params.x = 1;
     return true;
   }
@@ -391,23 +418,22 @@ export class SunShadow {
   }
 
   /** Each root's solid parts, as they stand this frame: glass, lamps, sprites and small bits left out. */
-  private drawRoots(renderer: THREE.WebGLRenderer, roots: THREE.Object3D[]) {
+  private drawRoots(renderer: THREE.WebGLRenderer, roots: THREE.Object3D[], matricesReady: boolean) {
     const target = this.ensureTarget();
     const previous = renderer.getRenderTarget();
     const autoClear = renderer.autoClear;
-    const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
-    const hidden: THREE.Object3D[] = [];
+    const swapped = this.movingMeshes, materials = this.originalMaterials;
+    const hidden = this.hiddenParts;
     const hide = (object: THREE.Object3D) => { object.visible = false; hidden.push(object); };
     try {
       renderer.setRenderTarget(target);
       renderer.clear(false, true, false);
       renderer.autoClear = false;
       for (const root of roots) {
-        // where it stands now: the layer has just placed it, the scene's own update comes later
-        // traverseVisible visits parents first. Update only the visible branch,
-        // skipping hidden LODs and the separate full subtree matrix walk.
+        // ThreeMap has already updated the scene. Standalone callers can
+        // still pass a freshly posed root: traverseVisible visits parents first.
         root.traverseVisible((object) => {
-          object.updateWorldMatrix(object === root, false);
+          if (!matricesReady) object.updateWorldMatrix(object === root, false);
           const mesh = object as THREE.Mesh;
           if (!mesh.isMesh) {
             const drawn = object as THREE.Object3D & { isSprite?: boolean; isPoints?: boolean; isLine?: boolean };
@@ -444,7 +470,8 @@ export class SunShadow {
             this.movers.set(mesh, entry);
           }
           if (!entry.programs.every(program => program.isReady())) { hide(mesh); return; }
-          swapped.push([mesh, material]);
+          swapped.push(mesh);
+          materials.push(material);
           mesh.material = entry.variant;
         });
       }
@@ -454,9 +481,10 @@ export class SunShadow {
       renderer.render(this.batch, this.camera);
       this.draws++;
     } finally {
-      this.batch.children = [];
-      for (const [mesh, material] of swapped) mesh.material = material;
+      roots.length = 0;
+      for (let i = swapped.length - 1; i >= 0; i--) swapped[i].material = materials[i];
       for (const object of hidden) object.visible = true;
+      swapped.length = materials.length = hidden.length = 0;
       renderer.autoClear = autoClear;
       renderer.setRenderTarget(previous);
     }
@@ -501,24 +529,52 @@ export class SunShadow {
     this.placed = true;
   }
 
+  /** A flat city block's sphere can extend hundreds of metres above its roof.
+   * Test its raised box against the light camera, independently of the player's view. */
+  private buildingInView(mesh: THREE.Mesh) {
+    const geometry = mesh.geometry;
+    const span = geometry.userData.groundSpan;
+    if (!span || !geometry.boundingBox || !geometry.attributes.aFacade) return true;
+    const relief = (mesh.material as THREE.ShaderMaterial).uniforms?.uExag?.value;
+    if (!Number.isFinite(relief)) return true;
+    const box = this.buildingBox.copy(geometry.boundingBox);
+    box.min.y += Math.min(span[0] * relief, span[1] * relief);
+    box.max.y += Math.max(span[0] * relief, span[1] * relief);
+    box.applyMatrix4(mesh.matrixWorld).expandByScalar(2);
+    return this.frustum.intersectsBox(box);
+  }
+
+  private propCount(mesh: THREE.InstancedMesh) {
+    if (!mesh.userData.floraExtent && !fadesByInstance(mesh)) return mesh.count;
+    return visiblePropCount(mesh, this.frustum, true);
+  }
+
   private draw(renderer: THREE.WebGLRenderer, root: THREE.Object3D) {
     const target = this.ensureTarget();
     const previous = renderer.getRenderTarget();
-    const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
-    const skipped: THREE.Object3D[] = [];
+    const swapped = this.staticMeshes, materials = this.staticMaterials, culled = this.staticCulled;
+    const skipped = this.hiddenParts;
+    let leavesOnly = true;
     const waiting: Program[] = [];
     try {
       renderer.setRenderTarget(target);
-      root.traverse((object) => {
+      root.traverseVisible((object) => {
         const mesh = object as THREE.Mesh;
         if (!mesh.isMesh || !mesh.visible || !mesh.layers.isEnabled(SHADOW_LAYER)) return;
+        // Most casters are outside the map. Reject them before inspecting their names and materials.
+        if (mesh.frustumCulled && !this.frustum.intersectsObject(mesh)) return;
         if (this.kind === NEAR && WIDE_ONLY.has(mesh.name.replace(/\d+$/, ''))) {
           mesh.visible = false;
           skipped.push(mesh);
           return;
         }
-        // outside the map three culls it too (the same frustum): nothing to swap
-        if (mesh.frustumCulled && !this.frustum.intersectsObject(mesh)) return;
+        const instances = mesh.frustumCulled && mesh instanceof THREE.InstancedMesh ? mesh : null;
+        const count = instances ? this.propCount(instances) : undefined;
+        if (count === 0 || (mesh.frustumCulled && !instances && !this.buildingInView(mesh))) {
+          mesh.visible = false;
+          skipped.push(mesh);
+          return;
+        }
         let entry = this.casters.get(mesh);
         if (!entry || entry.material !== mesh.material) {
           const variant = Array.isArray(mesh.material) ? null : this.variant(mesh.material);
@@ -532,14 +588,42 @@ export class SunShadow {
           skipped.push(mesh);
           return;
         }
-        swapped.push([mesh, mesh.material]);
+        if (mesh.children.length) leavesOnly = false;
+        if (instances && count !== undefined && count < instances.count) {
+          this.trimmed.push(instances);
+          this.originalCounts.push(instances.count);
+          instances.count = count;
+        }
+        swapped.push(mesh);
+        materials.push(mesh.material);
+        culled.push(mesh.frustumCulled);
         mesh.material = variant;
       });
-      renderer.render(root, this.camera);
+      // The scene matrices and the sun frustum are already current. Submit
+      // only accepted leaves, without a second walk over every tile and car.
+      // Nested casters need the original hierarchy to avoid double draws.
+      if (leavesOnly) {
+        for (const mesh of swapped) mesh.frustumCulled = false;
+        this.batch.children = swapped;
+        renderer.render(this.batch, this.camera);
+      } else {
+        renderer.render(root, this.camera);
+      }
       this.draws++;
+    } catch (error) {
+      // aim() already advanced the map centre. Retry even if the camera
+      // stays still after a failed draw.
+      this.placed = false;
+      throw error;
     } finally {
-      for (const [mesh, material] of swapped) mesh.material = material;
+      for (let i = swapped.length - 1; i >= 0; i--) {
+        swapped[i].material = materials[i];
+        swapped[i].frustumCulled = culled[i];
+      }
       for (const object of skipped) object.visible = true;
+      for (let i = 0; i < this.trimmed.length; i++) this.trimmed[i].count = this.originalCounts[i];
+      this.trimmed.length = this.originalCounts.length = 0;
+      swapped.length = materials.length = culled.length = skipped.length = 0;
       renderer.setRenderTarget(previous);
     }
     this.changed = false;
@@ -554,7 +638,7 @@ export class SunShadow {
     if (material instanceof THREE.ShaderMaterial) {
       const depth = new THREE.ShaderMaterial({
         vertexShader: material.vertexShader,
-        fragmentShader: DEPTH_FRAGMENT,
+        fragmentShader: material.vertexShader.includes('attribute float iBreak') ? FLORA_DEPTH_FRAGMENT : DEPTH_FRAGMENT,
         uniforms: material.uniforms,
         defines: { ...material.defines, SHADOW_PASS: '' },
         // both faces: walls and open props shadow whichever way they face the sun
@@ -573,7 +657,7 @@ export class SunShadow {
     return variant;
   }
 
-  /** the moving casters, lent for their one draw (see drawRoots) */
+  /** Accepted casters, lent for one draw with their original parents and world matrices. */
   private readonly batch = (() => {
     const scene = new THREE.Scene();
     scene.matrixAutoUpdate = false;
@@ -644,6 +728,15 @@ export class SunShadow {
       renderer.setRenderTarget(previous);
     }
     return [...programs];
+  }
+
+  resetContext() {
+    this.dispose();
+    this.placed = false;
+    this.waiting.length = 0;
+    this.programs.clear();
+    this.casters = new WeakMap();
+    this.movers = new WeakMap();
   }
 
   dispose() {

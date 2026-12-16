@@ -1,21 +1,23 @@
 import { MARKER_PIN_METERS, nameIndicator } from './hud/indicators.ts';
 import { isLowRoadCar, isWheeledCar, vehicleMaxHp, vehicleName, type Car } from '@/config/vehicle.config';
 import { VehicleController, bumpDamage, vehicleImpact, resolveVehicleCollision, offsetPosition, type Position } from './VehicleController.ts';
-import { shoveFromHit, stepShove, type Shove } from './carShove.ts';
+import { noteShot, shotBlow, shoveFromHit, stepShove, type ShotKind, type Shove } from './carShove.ts';
 import { PLAYER_MARKER_COLOR } from './net/NetPlayers.ts';
 import { HealthMeters, meterAnchor, type Meter } from './hud/HealthMeters.ts';
-import { bumpedPlayer, isHeistPursuer, ROAD_HUNTER_RANGE, type TrafficBot } from './TrafficBots.ts';
+import { bumpedPlayer, honk, isHeistPursuer, ROAD_HUNTER_RANGE, type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
-import { metersBetween } from './meters.ts';
-import { DINO_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout } from './mech/MechSpec.ts';
+import { METERS_PER_DEGREE, metersBetween } from './meters.ts';
+import { DINO_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout, robotVoiceFor } from './mech/MechSpec.ts';
 import { FIGHTER_ID } from './Fighter.ts';
 import { UFO_ID } from './events/Invasion.ts';
 import { BATTLE_PAINT } from './events/Battle.ts';
 import { LIZARD_ID } from './Spider.ts';
 import { Wanted } from './events/Wanted.ts';
 import type { HudParticipant } from './offers.ts';
-import { AMBULANCE_ID, FIRE_TRUCK_ID, isEmergencyResponse, isPatrolCar, MISSION_COLORS, POLICE_IDS, PURSUIT_ESCAPE_M, TRAFFIC_MARKER_COLORS, WRECK_COSTS } from './tuning.ts';
+import { AMBULANCE_ID, FIRE_TRUCK_ID, isEmergencyResponse, isPatrolCar, MISSION_COLORS, PARKED_ATTACK_MS, POLICE_IDS, PURSUIT_ESCAPE_M, TRAFFIC_MARKER_COLORS, WRECK_COSTS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
+
+const MIN_IMPACT_SPEED = 1.5; // m/s of relative motion
 
 function driverLabel({ id, driver, car }: { id: string; driver: string; car: Car }) {
   if (id.startsWith('police-')) return t('heist.police');
@@ -34,8 +36,33 @@ export class Combat {
 
   vehicleContactTimes = new Map<string, number>();
 
-  /** cars we rammed, sliding and spinning off (see carShove) */
+  /** cars we rammed or shot, sliding and yawing off (see carShove). They stay on their wheels. */
   private shoves = new Map<string, Shove>();
+
+  /** A hose is continuous: one push per car per this long, at two machine-guns. */
+  private waterShoveAt = new Map<string, number>();
+
+  /** Same shove for every shot. The car steps away and yaws to the side that was hit. */
+  shotCar(id: string, push: { e: number; n: number }, hit: { e: number; n: number }, kind: ShotKind) {
+    const bot = this.game.trafficBots.find(entry => entry.id === id);
+    // kerb cars are not traffic: they stand on their own controller until hit
+    const parked = bot ? undefined : this.game.sharedTraffic.parkedBodies().find(entry => entry.id === id);
+    const controller = bot?.controller ?? parked?.controller;
+    const car = bot?.car ?? parked?.car;
+    if (!controller || !car || !isWheeledCar(car.id)) return;
+    if (kind === 'water') {
+      const now = performance.now();
+      if (now - (this.waterShoveAt.get(id) ?? 0) < 50) return;
+      this.waterShoveAt.set(id, now);
+    }
+    const blow = shotBlow({
+      heading: controller.heading, length: car.length,
+      pushE: push.e, pushN: push.n, hitE: hit.e, hitN: hit.n, kind,
+    });
+    if (blow.flip) controller.speed *= 0.55;
+    // the step plays out over the next frames (see stepShove), not as one jump
+    this.shoves.set(id, noteShot(this.shoves.get(id), blow));
+  }
   private shoveStep = { de: 0, dn: 0, turn: 0 };
 
   trafficMarkerLayer: HTMLElement | null = null;
@@ -56,7 +83,12 @@ export class Combat {
     const layer = this.game.combatLayer;
     if (!layer) return;
     const tests = this.game.testCars.update(now, this.game.driving, this.game.vehicle, (id) => layer.isTargetAlive(id));
-    layer.setExtraTargets([...this.game.sharedTraffic.update(dt, now), ...tests]);
+    const extras = [...this.game.sharedTraffic.update(dt, now), ...tests];
+    for (const spec of extras) {
+      const roll = this.shoves.get(spec.id)?.roll;
+      if (roll) spec.lean = roll;
+    }
+    layer.setExtraTargets(extras);
   }
 
   targetVehicles() {
@@ -71,9 +103,11 @@ export class Combat {
       row.car = bot.car;
       row.position = bot.position;
       row.heading = bot.heading;
+      row.roadAltitude = bot.roadAltitude;
       row.speed = bot.controller.speed;
       row.boost = bot.controller.boost;
       row.hostile = bot.mood === 'hunt';
+      row.lean = this.shoves.get(bot.id)?.roll ?? 0;
       row.mechLoadout = this.game.mode === 'arena' && bot.car.id === MECH_ID ? this.game.mechLoadout : undefined;
     }
     return out;
@@ -89,20 +123,23 @@ export class Combat {
     // movers vs movers + movers vs parked — never parked×parked (O(n²) waste on kerb props)
     type Body = { id: string; controller: VehicleController; car: Car; ram?: TrafficBot['ram']; bot?: TrafficBot };
     const haulId = this.game.hauler.haul?.id;
-    const movers: Body[] = [
-      { id: 'player', controller: this.game.vehicle, car: this.game.car },
-      ...this.game.sharedTraffic.drivenBodies(),
-      ...this.game.trafficBots
-        .filter(bot => !this.game.combatLayer || this.game.combatLayer.isTargetAlive(bot.id))
-        .map(bot => ({ id: bot.id, controller: bot.controller, car: bot.car, ram: bot.ram, bot })),
-    ].filter(participant => participant.id !== haulId);
-    const parked: Body[] = this.game.sharedTraffic.parkedBodies().filter(p => p.id !== haulId);
+    const movers: Body[] = [];
+    if (haulId !== 'player') movers.push({ id: 'player', controller: vehicle, car: this.game.car });
+    for (const body of this.game.sharedTraffic.drivenBodies()) if (body.id !== haulId) movers.push(body);
+    for (const bot of this.game.trafficBots) {
+      if (bot.id === haulId || (combatLayer && !combatLayer.isTargetAlive(bot.id))) continue;
+      movers.push({ id: bot.id, controller: bot.controller, car: bot.car, ram: bot.ram, bot });
+    }
+    const standing = this.game.sharedTraffic.parkedBodies();
+    const parked: Body[] = haulId == null ? standing : standing.filter(p => p.id !== haulId);
 
+    const altitudeOf = (body: Body) => body.id === 'player' ? this.game.altitude
+      : body.bot?.roadAltitude ?? this.game.map.groundAt(body.controller.position, null);
     const applyPosition = (participant: Body, next: [number, number]) => {
       const { controller } = participant;
+      const alt = altitudeOf(participant) ?? -Infinity;
       if (next === controller.position
-        || this.game.collisions.blocked(controller.position, next, controller.heading, 1, participant.id === 'player' ? this.game.altitude : -Infinity)) return;
-      const alt = participant.id === 'player' ? this.game.altitude : (this.game.map.groundAt(controller.position) ?? this.game.altitude);
+        || this.game.collisions.blocked(controller.position, next, controller.heading, 1, alt)) return;
       const water = this.game.water.resolve(controller.position, next, controller.heading, 1, this.game.ground.onBridgeDeck(controller.position, alt));
       if (!water.stopped) controller.position = water.position;
     };
@@ -119,7 +156,7 @@ export class Combat {
         applyPosition(body, offsetPosition(before, step.de, step.dn) as [number, number]);
         if (controller.position === before) { shove.ve *= -0.25; shove.vn *= -0.25; } // hit a wall: bounces off, dead
         controller.heading += step.turn;
-        controller.speed *= 0.85; // its driver is no longer driving
+        if (Math.hypot(shove.ve, shove.vn) > 0.4) controller.speed *= 0.85; // a ram: its driver is no longer driving
       }
     }
 
@@ -128,13 +165,23 @@ export class Combat {
       ram.until = now;
       return true;
     };
+    // Keep the common distance rejection free of per-pair closure state.
     const pair = (a: Body, b: Body) => {
+      const reach = (a.car.length + b.car.length) * 0.85;
+      if (Math.abs(a.controller.position[1] - b.controller.position[1]) * METERS_PER_DEGREE > reach) return;
+      if (metersBetween(a.controller.position, b.controller.position) > reach) return;
+      resolveNear(a, b);
+    };
+    const resolveNear = (a: Body, b: Body) => {
       // Road cars meet the dinosaur's feet in the rig, without pushing its body away first.
       if (a.id === 'player' && a.car.id === DINO_ID && isWheeledCar(b.car.id)) return;
       if (a.id === 'player' && a.car.id === LIZARD_ID && isLowRoadCar(b.car)) return;
-      // cheap reject before SAT — most parked cars are hundreds of metres away
-      const reach = (a.car.length + b.car.length) * 0.85;
-      if (metersBetween(a.controller.position, b.controller.position) > reach) return;
+      const ha = altitudeOf(a), hb = altitudeOf(b);
+      if (ha != null && hb != null) {
+        const lower = ha < hb ? a : b;
+        const height = trackedOf(lower.car.id)?.height ?? (lower.car.id === MECH_ID ? 4.5 : lower.car.length >= 7 ? 3.2 : 1.8);
+        if (Math.abs(ha - hb) >= height) return;
+      }
       const collision = resolveVehicleCollision({
         position: a.controller.position,
         heading: a.controller.heading,
@@ -149,6 +196,11 @@ export class Combat {
         width: trackedOf(b.car.id)?.width,
       });
       if (!collision) return;
+      // Drivers feel the impact before a shove or recoil changes either car's speed.
+      if ((a.bot?.horn || b.bot?.horn) && vehicleImpact(a.controller, b.controller) >= MIN_IMPACT_SPEED) {
+        if (a.bot) honk(a.bot, now);
+        if (b.bot) honk(b.bot, now);
+      }
       // we rammed it: it is shoved off along our way and, off-centre or fast, spins
       if (a.id === 'player' && collision.slower === 'b' && !this.shoves.has(b.id)) {
         const shove = shoveFromHit({
@@ -183,7 +235,7 @@ export class Combat {
       // every knock that flashes a car red takes health off it: the slower side takes
       // the knock, a hunting bot ramming at speed hurts whoever it rams, and harder
       const impact = vehicleImpact(a.controller, b.controller);
-      if (impact < 1.5) return;
+      if (impact < MIN_IMPACT_SPEED) return;
       if (a.id === 'player' || b.id === 'player') this.game.audio.crash(impact / 40);
       const hurt = (victim: Body, attacker: Body, slower: boolean, ram: boolean) => {
         const rammed = impact > 6 && (ram || isHeistPursuer(attacker.id));
@@ -198,6 +250,8 @@ export class Combat {
       };
       hurt(a, b, collision.slower === 'a' || collision.slower === 'both', ramB);
       hurt(b, a, collision.slower === 'b' || collision.slower === 'both', ramA);
+      // a fast crash into a parked car: one time in ten it attacks
+      if (a.id === 'player' && !b.bot && impact >= PARKED_ATTACK_MS) this.game.crime.ramParked(b.id);
     };
 
     for (let i = 0; i < movers.length; i++) {
@@ -416,7 +470,13 @@ export class Combat {
     if (!this.game.driving || amount <= 0 || this.game.playerHp <= 0 || this.game.fighterInvulnerable) return;
     // the shield takes the blow (not a jet's crash into the ground)
     if (jetImpactSpeed == null && this.game.shieldAbsorbs(amount)) return;
-    this.game.playerHp = Math.max(0, this.game.playerHp - amount);
+    const hp = this.game.playerHp;
+    this.game.playerHp = Math.max(0, hp - amount);
+    const critical = this.game.playerMaxHp * 0.25;
+    if (!this.game.playerHp || (hp > critical && this.game.playerHp <= critical)) {
+      const voice = robotVoiceFor(this.game.car.id);
+      if (voice) this.game.audio.robotLine(voice, this.game.playerHp ? 'damage' : 'offline');
+    }
     this.game.combatLayer?.flashPlayer(flash);
     // a bank job ends in an arrest (updateHeist), with its own place and bill
     if (this.game.playerHp > 0 || this.game.crime.heist) return;
@@ -468,8 +528,8 @@ export class Combat {
     const death = this.death;
     if (!death) return;
     if (death.falling && now >= death.puffAt) {
-      death.puffAt = now + 500 + Math.random() * 500;
-      this.game.combatLayer?.explodePlayer(0.6);
+      death.puffAt = now + 420 + Math.random() * 380;
+      this.game.combatLayer?.explodePlayer(0.45);
     }
     if (now < death.until) return;
     this.death = null;

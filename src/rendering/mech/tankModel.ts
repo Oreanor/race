@@ -4,6 +4,7 @@ import { resolveLoadout, TANK_LASER, TANK_SCALE, TANK_WIDTH } from '@/game/mech/
 import { bake, headlampBeam, interleave, type MechModel } from './mechModel.ts';
 import { podFace, walkerMaterials } from './walkerModel.ts';
 import { loadTankParts, tankParts, walkerSkin, type WalkerFinish, type WalkerParts } from './walkerParts.ts';
+import { walkerFinishSwitch } from './nightSteel.ts';
 
 // The tracked tank: a generated sculpture cut into the parts its rig moves (scripts/tank-glb.mjs,
 // public/models/mech/tank.glb): the hull, the wheels, the turret, two lasers and two rocket pods.
@@ -21,7 +22,8 @@ const AT = {
   pod: new THREE.Vector3(1.807, 2.749, -1.12),
   muzzle: new THREE.Vector3(0.639, -0.811, 4.301),
   face: new THREE.Vector3(0.004, 0.648, 0.829),
-  lamp: new THREE.Vector3(0, 1.099, 1.361),
+  // The red lens is recessed behind the front edge used by the GLB's lamp marker.
+  lamp: new THREE.Vector3(0, 1.163, 1.037),
 };
 
 /** The tank, painted `paint` (`accent`: the team's trim in a battle; the sculpture keeps its own colours). */
@@ -114,7 +116,6 @@ export function buildTank(paint: string, _accent?: string, finish?: WalkerFinish
     };
     pelvis.position.copy(wear(root, 'hull')['mount-turret']);
     const at = wear(cabin, 'turret');
-    beam.position.copy(at.lamp);
     cabin.add(...turretGrille(mats));
     sides.forEach((side, i) => {
       const name = side > 0 ? 'left' : 'right';
@@ -124,6 +125,7 @@ export function buildTank(paint: string, _accent?: string, finish?: WalkerFinish
       pods[i].face.position.copy(wear(pods[i].pod, `pod-${name}`).face);
     });
     run = runningGear(root, parts, mats.dark, wear);
+    model.setNightSteel = walkerFinishSwitch(root, skin, mats);
     root.traverse((child) => { if (child instanceof THREE.Mesh) child.frustumCulled = false; });
   };
   const parts = tankParts();

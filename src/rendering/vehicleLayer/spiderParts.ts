@@ -21,8 +21,6 @@ export const SPIDER_STANCE = [
 
 /** The guns' pivots (the right one; the left mirrors it) and how far forward their muzzles are. */
 export const SPIDER_GUN = { x: 0.55, y: 3.3, z: 3.95, length: 2.65 };
-/** The eyes' lamps (the right one): where their beams start. */
-export const SPIDER_EYE = { x: 0.42, y: 4.18, z: 4.98 };
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const at = (x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) =>
@@ -176,6 +174,8 @@ function thorax(): SpiderShape {
 
 const HEAD = { back: 2.0, length: 2.75, width: 3.0, height: 1.65, floor: 3.4,
   frontWidth: 0.62, frontHeight: 0.66, holdWidth: 0.25, holdTop: 0.3 };
+/** The front surface of the eye at its centre, accounting for the lens yaw. */
+export const SPIDER_EYE = { x: 0.42, y: 4.18, z: HEAD.back + HEAD.length + 0.08 + 0.05 / Math.cos(0.15) };
 const headAt = (z: number) => {
   const t = THREE.MathUtils.clamp((z - HEAD.back) / HEAD.length, 0, 1);
   return { half: HEAD.width / 2 * wedgeTaper(t, HEAD.holdWidth, HEAD.frontWidth),

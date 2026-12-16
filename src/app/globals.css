@@ -500,11 +500,18 @@
 .city-option-main{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-width:0}
 .city-option-main em{font-style:normal;font-size:11px;color:var(--ui-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 /* compass, bottom right, always */
-.compass{position:absolute;z-index:7;right:16px;bottom:16px;width:52px;height:52px;border-radius:50%;background:var(--ui-bg);box-shadow:var(--ui-shadow);cursor:pointer;user-select:none}
+.map-compass{position:absolute;z-index:7;right:16px;bottom:16px;display:flex;flex-direction:column;align-items:flex-end;gap:6px;pointer-events:none}
+.compass{position:relative;width:52px;height:52px;border-radius:50%;background:var(--ui-bg);box-shadow:var(--ui-shadow);cursor:pointer;user-select:none;pointer-events:auto}
 .compass-rose{position:absolute;inset:0}
 .compass-needle{position:absolute;left:50%;top:50%;width:0;height:0;margin-left:-6px;margin-top:-17px;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:17px solid #d63a2f}
 .compass-needle::after{content:'';position:absolute;left:-6px;top:17px;border-left:6px solid transparent;border-right:6px solid transparent;border-top:17px solid #b9c4ca}
 .compass-n{position:absolute;left:50%;top:1px;transform:translateX(-50%);font:700 10px var(--ui-font);color:#d63a2f}
+.map-scale{display:flex;justify-content:flex-end;pointer-events:none}
+.map-scale[hidden]{display:none}
+.map-scale-fit{display:flex;flex-direction:column;align-items:stretch;gap:2px;width:80px;max-width:104px}
+.map-scale-bar{display:block;box-sizing:border-box;height:7px;border:2px solid #111;border-top:0;filter:drop-shadow(0 0 0 1.5px #fff) drop-shadow(1px 1px 0 #fff) drop-shadow(-1px -1px 0 #fff)}
+.map-scale-row{display:flex;justify-content:space-between;align-items:baseline;gap:4px;min-width:0;font:800 9px/1 var(--ui-font);color:#111;letter-spacing:-.1px;-webkit-text-stroke:2px #fff;paint-order:stroke fill}
+.map-scale-row b{font:inherit;white-space:nowrap}
 
 
 .intro .trip-card{width:100%;box-sizing:border-box}
@@ -612,47 +619,42 @@
 .traffic-indicator,.mission-indicator{left:0;top:0;will-change:transform}
 
 
-/* The opening story (IntroMovie.tsx): fullscreen stills out of black, a slow pan or push-in
-   of a percent or two, and a comic caption on a white box */
-.intro-movie{position:fixed;inset:0;z-index:1000;background:#000;overflow:hidden;cursor:pointer;-webkit-user-select:none;user-select:none}
-.intro-movie-shot{position:absolute;inset:0;transition:opacity .7s ease-in}
-.intro-movie-shot.is-leaving{opacity:0}
-.intro-movie-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;will-change:transform,opacity;
-  animation:intro-fade 1.8s ease-out forwards,var(--intro-move) var(--shot-ms) linear forwards}
-.intro-movie-img.is-zoom-in{--intro-move:intro-zoom-in}
-.intro-movie-img.is-zoom-out{--intro-move:intro-zoom-out}
-.intro-movie-img.is-pan-left{--intro-move:intro-pan-left}
-.intro-movie-img.is-pan-right{--intro-move:intro-pan-right}
+/* The live intro and its illustrated fallback share the framing and captions. */
+.intro-movie{position:fixed;inset:0;z-index:1000;background:#000;overflow:hidden;cursor:none;-webkit-user-select:none;user-select:none}
+.intro-movie:has(.intro-movie-epigraph:not(.is-out)){cursor:default}
+.intro-movie-frame{position:absolute;inset:0;margin:auto;max-height:75vw;max-width:210vh;opacity:0}
+.intro-movie-frame canvas,.intro-movie-frame img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 @keyframes intro-fade{from{opacity:0}to{opacity:1}}
-@keyframes intro-zoom-in{from{transform:scale(1.02)}to{transform:scale(1.07)}}
-@keyframes intro-zoom-out{from{transform:scale(1.07)}to{transform:scale(1.02)}}
-@keyframes intro-pan-left{from{transform:scale(1.06) translateX(1.6%)}to{transform:scale(1.06) translateX(-1.6%)}}
-@keyframes intro-pan-right{from{transform:scale(1.06) translateX(-1.6%)}to{transform:scale(1.06) translateX(1.6%)}}
-.intro-movie-caption{position:absolute;margin:0;max-width:min(560px,calc(100% - 32px));padding:14px 20px 15px;background:#fff;color:#111;border:3px solid #111;box-shadow:5px 6px 0 #111;
-  font-family:"Comic Sans MS","Comic Sans","Chalkboard SE","Comic Neue",cursive;font-size:clamp(15px,2.1vw,24px);line-height:1.3;font-weight:700;text-transform:uppercase;letter-spacing:.3px;
-  opacity:0;animation:intro-caption .5s cubic-bezier(.2,1.4,.4,1) 1.3s forwards}
-.intro-movie-caption.is-top{top:clamp(16px,5vh,48px);left:clamp(16px,4vw,56px)}
-.intro-movie-caption.is-bottom{bottom:clamp(40px,8vh,72px);right:clamp(16px,4vw,56px)}
-.intro-movie-caption.is-bottom-left{bottom:clamp(40px,8vh,72px);left:clamp(16px,4vw,56px)}
-@keyframes intro-caption{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+.intro-movie-caption{position:absolute;margin:0;max-width:min(28em,87%);padding:.56em .84em .62em;background:#fffbed;color:#171820;border:2px solid #13151c;box-shadow:3px 4px 0 #111;
+  font:italic 800 clamp(12px,min(1.47vw,2.52vh),23px)/1.2 Arial,Helvetica,sans-serif;letter-spacing:.028em;text-transform:uppercase;text-wrap:balance;
+  opacity:0;animation:intro-caption 4.1s ease .44s both}
+@keyframes intro-caption{0%,100%{opacity:0}12%,87%{opacity:1}}
+.intro-movie-caption.is-top{top:6%;left:4%}
+.intro-movie-caption.is-bottom-left{bottom:11%;left:4%}
+.intro-video{position:absolute;inset:0;margin:auto;width:min(100vw,177.77778vh);aspect-ratio:16/9;container-type:inline-size}
+.intro-video video{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.intro-video p{animation:none;opacity:0;pointer-events:none}
+.intro-video .intro-movie-caption{font-size:max(12px,1.198cqw);max-width:92%}
+.intro-video-quote{position:absolute;inset:0;display:grid;place-items:center;margin:0;padding:0 4% 2%;text-align:center;font:italic max(18px,2.29cqw)/1.3 Georgia,serif;color:#fff;letter-spacing:.3px}
 /* before the story: a line on black, alone in the silence while the rest loads */
 .intro-movie-epigraph{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;padding:0 24px;background:#000;color:#fff;text-align:center;transition:opacity .9s ease;pointer-events:none}
 .intro-movie-epigraph.is-out{opacity:0}
 .intro-movie-epigraph p{margin:0;font:italic 400 clamp(22px,3.4vw,44px)/1.3 Georgia,"Times New Roman",serif;color:#fff;letter-spacing:.3px;opacity:0;animation:intro-fade 1.6s ease .3s forwards}
 .intro-movie-epigraph small{min-height:1.2em;font:500 12px/1.2 Arial,Helvetica,sans-serif;letter-spacing:1px;color:#fff8}
-/* while the stills and the track load: three dots breathing on black */
-.intro-movie-loading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;gap:10px}
-.intro-movie-loading i{width:9px;height:9px;border-radius:50%;background:#fff;opacity:.25;animation:intro-loading 1.2s ease-in-out infinite}
-.intro-movie-loading i:nth-child(2){animation-delay:.2s}
-.intro-movie-loading i:nth-child(3){animation-delay:.4s}
-@keyframes intro-loading{50%{opacity:.9}}
-.intro-movie-dots{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:7px;pointer-events:none}
-.intro-movie-dots i{width:7px;height:7px;border-radius:50%;background:#fff5;transition:background .4s}
-.intro-movie-dots i.is-on{background:#fff}
-.intro-movie-dots i.is-past{background:#fffa}
-.intro-movie-skip{position:absolute;z-index:3;right:14px;bottom:10px;padding:7px 12px;border-radius:6px;background:#0007;color:#fffd;font:600 12px/1 Arial,Helvetica,sans-serif;letter-spacing:.6px}
-.intro-movie-skip:hover{background:#000b;color:#fff}
-@media(prefers-reduced-motion:reduce){.intro-movie-img{animation:intro-fade 1.2s ease-out forwards}}
+.intro-end,.intro-movie-logo{position:absolute;inset:0;display:grid;place-content:center;color:#fff;pointer-events:none}
+.intro-end{position:fixed;min-height:0;background:#000}
+.intro-movie-logo{opacity:0}
+.intro-end .brand,.intro-movie .intro-movie-logo .brand{display:flex;font:800 min(7.5vw,13.33vh) / 1 Arial,Helvetica,sans-serif;letter-spacing:-.048em;gap:.24em;color:#fff}
+.intro-end .brand-icon,.intro-movie-logo .brand-icon{font-size:inherit;width:1.034em;height:1.034em;transform:translateY(.103em)}
+@media(max-width:800px){
+  .intro-end .brand,.intro-movie .intro-movie-logo .brand{gap:.275em;letter-spacing:-.05em}
+  .intro-end .brand-icon,.intro-movie-logo .brand-icon{width:1.1em;height:1.1em;transform:translateY(.125em)}
+}
+/* Keep the real logo above the departing film. The loading image and the
+   map stay below it, even when the map finishes loading during the move. */
+.game-shell:has(.intro-movie.is-releasing) .brand-stage{z-index:1001;overflow:hidden}
+.game-shell:has(.intro-movie.is-releasing) .brand-stage-slot{animation:intro-fade .46s ease .86s both}
+.game-shell:has(.intro-movie.is-releasing) .brand-stage *{pointer-events:none}
 
 /* Keep the spawn pin visible in the menu while the gameplay overlays fade away. */
 .roster-hud,.wallet-hud,.map-marker-layer,.map-label-filters{transition:opacity .45s ease,visibility 0s}
@@ -675,6 +677,8 @@
 .loading-screen-img.is-shown{opacity:1;transform:scale(1)}
 .loading-screen:not(.is-out) .loading-screen-img{will-change:transform,opacity}
 .loading-screen-caption{position:absolute;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:56px 20px 30px;background:linear-gradient(transparent,#000c);color:#fff7e0;font:800 22px/1.2 var(--ui-font,Arial,sans-serif);letter-spacing:.6px;text-shadow:0 2px 6px #000}
+.loading-screen-caption > span{text-align:center}
+.loading-screen-caption .ui-btn{width:auto!important;min-width:min(120px,100%);max-width:100%}
 .loading-screen-bar{width:234px;max-width:calc(100vw - 48px);height:3px;border-radius:2px;background:#fff7e04d;overflow:hidden}
 .loading-screen-bar > i{display:block;height:100%;width:0;background:#fff7e0;border-radius:inherit}
 /* the city's loading screen sits under the brand stage: the logo stays on it, light on the picture */

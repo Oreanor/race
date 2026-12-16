@@ -3,6 +3,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { wheelFinishKey, wheelGeometry, wheelMaterials } from '../../../rendering/vehicleLayer/wheel/wheelModel.ts';
+import { defaultWheelStyle } from '../../../rendering/vehicleLayer/wheel/wheelStyle.ts';
+import { stylePresets } from '../stylePresets.ts';
 import type { CarDoc } from './carDoc.ts';
 
 export class CompareView {
@@ -70,6 +72,28 @@ export class CompareView {
   show(doc: CarDoc | null, wheel: number) {
     this.clear();
     if (!doc || wheel >= doc.wheels) { this.draw(); return; }
+    const original = this.reference(doc, wheel);
+    original.position.x = -1.12;
+    const place = doc.place(wheel);
+    const key = wheelFinishKey(doc.style);
+    if (key !== this.builtKey) {
+      for (const material of this.built) material.dispose();
+      this.built = wheelMaterials(doc.style);
+      this.builtKey = key;
+    }
+    const made = new THREE.Mesh(wheelGeometry(doc.style, place.width / place.r, wheel < 2), this.built);
+    made.position.x = 1.12;
+    this.pair.add(original, made);
+    this.draw();
+  }
+
+  private reference(doc: CarDoc, wheel: number) {
+    const mount = doc.mounts?.[wheel];
+    if (mount) {
+      const style = { ...defaultWheelStyle, ...stylePresets[doc.name] };
+      this.own = wheelMaterials(style);
+      return new THREE.Mesh(wheelGeometry(style, mount.width / mount.r, wheel < 2), this.own);
+    }
     const { soup, assign } = doc;
     const cutter = doc.cutters[wheel], side = cutter.side;
     const centre = [cutter.x, cutter.y, cutter.face - side * cutter.width / 2];
@@ -100,19 +124,7 @@ export class CompareView {
       material.side = THREE.DoubleSide;
       return material;
     });
-    const original = new THREE.Mesh(geometry, this.own);
-    original.position.x = -1.12;
-    const place = doc.place(wheel);
-    const key = wheelFinishKey(doc.style);
-    if (key !== this.builtKey) {
-      for (const material of this.built) material.dispose();
-      this.built = wheelMaterials(doc.style);
-      this.builtKey = key;
-    }
-    const made = new THREE.Mesh(wheelGeometry(doc.style, place.width / place.r), this.built);
-    made.position.x = 1.12;
-    this.pair.add(original, made);
-    this.draw();
+    return new THREE.Mesh(geometry, this.own);
   }
 
   dispose() {

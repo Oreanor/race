@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { modelLoader } from './modelLoader.ts';
+import { holdStartup } from './startupAssets.ts';
+import { railModels, trainPaint, type RailModel as ModelName } from './trainPaint.ts';
 import type { MapLayer, ThreeMap } from '@/world3d/map/ThreeMap';
 import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera';
 import { simpleLit, standaloneUniforms, type SimpleLitUniforms } from '@/world3d/map/simpleLit';
@@ -21,20 +23,6 @@ const RAIL_CAR_HEIGHT = 4.3;
  */
 const TALLER: Partial<Record<string, number>> = { lead: 1.2 };
 
-const MODELS = {
-  lead: '/models/trains/train.glb',
-  passenger: '/models/trains/wagon.glb',
-  cargo: '/models/trains/wagon_cargo.glb',
-  tank: '/models/trains/wagon_tank.glb',
-  // the vintage set
-  leadOld: '/models/trains/train_old.glb',
-  passengerOld: '/models/trains/wagon_old.glb',
-  cargoOld: '/models/trains/wagon_cargo_old.glb',
-  // trams (one car = the whole vehicle)
-  tram: '/models/trains/tram.glb',
-  tramOld: '/models/trains/tram_old.glb',
-};
-type ModelName = keyof typeof MODELS;
 /** models drawn facing the other way: turned so their front leads */
 const BACKWARDS = new Set<ModelName>(['leadOld']);
 
@@ -81,10 +69,11 @@ function modelFor(car: Pick<CarPose, 'trainId' | 'index' | 'kind'>): ModelName {
   return hash(`${car.trainId}:${car.index}`) < 0.5 ? 'cargo' : 'tank';
 }
 
-/** The world's haze on a model's own (textured) material. */
-function hazed(material: THREE.Material, world: SimpleLitUniforms) {
+/** Apply local paint before lighting and world haze after lighting. */
+function hazed(material: THREE.Material, world: SimpleLitUniforms, name: ModelName) {
   const m = material.clone();
   m.onBeforeCompile = (shader) => {
+    trainPaint(shader, name);
     Object.assign(shader.uniforms, { uCameraPos: world.uCameraPos, uFogColor: world.uFogColor, uFogNear: world.uFogNear, uFogFar: world.uFogFar });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;')
@@ -101,12 +90,18 @@ function hazed(material: THREE.Material, world: SimpleLitUniforms) {
         gl_FragColor.rgb = mix(gl_FragColor.rgb, pow(uFogColor, vec3(2.2)), haze);
         #include <tonemapping_fragment>`);
   };
-  m.customProgramCacheKey = () => 'hazed';
+  m.customProgramCacheKey = () => 'rail-paint-hazed';
   return m;
 }
 
-/** A model's parts as instanced meshes; `far`: its simplified stand-in (public/models/trains/lod), once loaded. */
-type ModelParts = { meshes: THREE.InstancedMesh[]; base: THREE.Matrix4[]; length: number; far?: { meshes: THREE.InstancedMesh[]; base: THREE.Matrix4[] } };
+type ModelParts = { meshes: THREE.InstancedMesh[]; base: THREE.Matrix4[]; length: number };
+
+// Full model bounds at RAIL_CAR_HEIGHT, in metres. Train simulation must know the
+// spacing before any model loads, even if a consist stays distant for the whole trip.
+const LENGTHS: Record<ModelName, number> = {
+  lead: 14.833529, passenger: 15.189069, cargo: 12.492800, tank: 11.338629,
+  leadOld: 11.287758, passengerOld: 14.793553, cargoOld: 10.026601, tram: 12.204938, tramOld: 6.574606,
+};
 
 /**
  * A car farther than this from us (m) is drawn as its stand-in (~12% of the triangles,
@@ -121,10 +116,10 @@ export function trainsLayer(): MapLayer & {
   placement: THREE.Matrix4;
   fuse: (world?: SimpleLitUniforms) => void;
   setCars: (cars: CarPose[], origin: Position, terrain: boolean, fitLength?: boolean) => void;
-  /** a rail car's length as drawn, once its model is in (null before) */
+  /** a rail car's length as drawn, independent of which detail level is loaded */
   carLength: (trainId: string, index: number, kind: string) => number | null;
-  /** the ground under a car as last drawn (null before it was drawn) */
-  carAltitude: (trainId: string, index: number) => number | null;
+  /** Height along the physical car, from original back (0) to front (1). */
+  carAltitude: (trainId: string, index: number, along?: number) => number | null;
 } {
   let map: ThreeMap | null = null;
   /** Last drawn height of each physical car end, keyed in the original orientation. */
@@ -143,56 +138,71 @@ export function trainsLayer(): MapLayer & {
   const models = new Map<ModelName, ModelParts>();
   /** the models' own materials: their face side follows the world's */
   const modelMaterials: THREE.Material[] = [];
-  let loading = false;
+  const distant = new Map<ModelName, ModelParts>();
+  const requested = new Set<string>();
+  const loader = modelLoader();
+  let disposed = false;
+  let releaseStartup: (() => void) | undefined;
+  let warmMaterial: THREE.Material | undefined;
+
+  async function prepareRailPaint() {
+    // The vehicle layer attaches the scene lights later in the same load event.
+    await Promise.resolve();
+    if (disposed || !map) return;
+    // All rail GLBs share this instanced program. Model selection is a uniform.
+    // Keep its material alive, but leave the models themselves demand-loaded.
+    warmMaterial = hazed(new THREE.MeshStandardMaterial(), uniforms, 'lead');
+    warmMaterial.side = map.faceSide;
+    const sample = new THREE.InstancedMesh(box, warmMaterial, 0);
+    try {
+      await map.prepareObject(sample);
+    } finally {
+      sample.dispose();
+    }
+  }
 
   /** Each model: its parts as instanced meshes, RAIL_CAR_HEIGHT tall, long side along +z, wheels at y = 0. */
-  function loadModels() {
-    if (loading) return;
-    loading = true;
-    const loader = new GLTFLoader();
-    for (const [name, url] of Object.entries(MODELS) as [ModelName, string][]) {
-      const instances = (gltf: { scene: THREE.Group }) => {
-        const root = gltf.scene;
-        root.updateMatrixWorld(true);
-        const bounds = new THREE.Box3().setFromObject(root);
-        const size = bounds.getSize(new THREE.Vector3());
-        const center = bounds.getCenter(new THREE.Vector3());
-        const scale = (RAIL_CAR_HEIGHT * (TALLER[name] ?? 1)) / size.y;
-        // long side → +z (the car's forward), centred, standing on y = 0
-        const normalise = new THREE.Matrix4()
-          .makeRotationY((size.x >= size.z ? -Math.PI / 2 : 0) + (BACKWARDS.has(name) ? Math.PI : 0))
-          .multiply(new THREE.Matrix4().makeScale(scale, scale, scale))
-          .multiply(new THREE.Matrix4().makeTranslation(-center.x, -bounds.min.y, -center.z));
-        const parts: ModelParts = { meshes: [], base: [], length: Math.max(size.x, size.z) * scale };
-        root.traverse((node) => {
-          const mesh = node as THREE.Mesh;
-          if (!mesh.isMesh) return;
-          const material = hazed(mesh.material as THREE.Material, uniforms);
-          // the models are double-sided with an inner skin under the outer one: drawn both
-          // ways the two fight over depth in big diagonal patches. One side only (the
-          // world's, as the projection may mirror) — the inner skin is culled.
-          material.side = map?.faceSide ?? THREE.FrontSide;
-          modelMaterials.push(material);
-          const instanced = new THREE.InstancedMesh(mesh.geometry, material, MAX);
-          instanced.count = 0;
-          instanced.frustumCulled = false;
-          scene.add(instanced);
-          parts.meshes.push(instanced);
-          parts.base.push(normalise.clone().multiply(mesh.matrixWorld));
-        });
-        return parts;
-      };
-      loader.loadAsync(asset(url)).then((gltf) => {
-        const parts = instances(gltf);
-        models.set(name, parts);
-        map?.triggerRepaint();
-        // the far stand-in, after the model itself; without one the model is drawn at every distance
-        loader.loadAsync(asset(url.replace('/models/trains/', '/models/trains/lod/'))).then((far) => {
-          const stand = instances(far);
-          parts.far = { meshes: stand.meshes, base: stand.base };
-        }).catch(() => { /* no stand-in */ });
-      }).catch((error) => console.warn(`Train model ${url} did not load`, error));
-    }
+  function loadModel(name: ModelName, far: boolean) {
+    const url = `/models/trains/${far ? 'lod/' : ''}${railModels[name]}`;
+    if (disposed || requested.has(url)) return;
+    requested.add(url);
+    loader.loadAsync(asset(url)).then(gltf => {
+      if (disposed) return;
+      const root = gltf.scene;
+      root.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(root);
+      const size = bounds.getSize(new THREE.Vector3());
+      const center = bounds.getCenter(new THREE.Vector3());
+      const scale = (RAIL_CAR_HEIGHT * (TALLER[name] ?? 1)) / size.y;
+      // long side → +z (the car's forward), centred, standing on y = 0
+      const normalise = new THREE.Matrix4()
+        .makeRotationY((size.x >= size.z ? -Math.PI / 2 : 0) + (BACKWARDS.has(name) ? Math.PI : 0))
+        .multiply(new THREE.Matrix4().makeScale(scale, scale, scale))
+        .multiply(new THREE.Matrix4().makeTranslation(-center.x, -bounds.min.y, -center.z));
+      const parts: ModelParts = { meshes: [], base: [], length: Math.max(size.x, size.z) * scale };
+      root.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const material = hazed(mesh.material as THREE.Material, uniforms, name);
+        // the models are double-sided with an inner skin under the outer one: drawn both
+        // ways the two fight over depth in big diagonal patches. One side only (the
+        // world's, as the projection may mirror) — the inner skin is culled.
+        material.side = map?.faceSide ?? THREE.FrontSide;
+        modelMaterials.push(material);
+        const instanced = new THREE.InstancedMesh(mesh.geometry, material, MAX);
+        instanced.count = 0;
+        instanced.frustumCulled = false;
+        scene.add(instanced);
+        parts.meshes.push(instanced);
+        parts.base.push(normalise.clone().multiply(mesh.matrixWorld));
+      });
+      (far ? distant : models).set(name, parts);
+      map?.triggerRepaint();
+    }).catch(error => {
+      console.warn(`Train model ${url} did not load`, error);
+      if (far) loadModel(name, false);
+      else loadModel(name, true);
+    });
   }
 
   const place = new THREE.Matrix4();
@@ -215,7 +225,6 @@ export function trainsLayer(): MapLayer & {
         (mesh.material as THREE.Material).dispose();
         mesh.material = simpleLit(PARTS[p].color, uniforms);
       });
-      loadModels();
     },
     setCars(cars, origin, terrain, fitLength) {
       const side = map?.faceSide;
@@ -257,28 +266,31 @@ export function trainsLayer(): MapLayer & {
         ahead = backKey;
         const length = Math.hypot(fx - bx, fz - bz) || 1;
         object.position.set((fx + bx) / 2, (fy + by) / 2, (fz + bz) / 2);
-        // +z points from the back to the front; tilt with the slope
-        object.rotation.set(-Math.atan2(fy - by, length), Math.atan2(fx - bx, fz - bz), 0);
+        // The travel ends swap on reversal, the physical nose and roof do not.
+        const facing = car.reversed ? -1 : 1;
+        object.rotation.set(-Math.atan2((fy - by) * facing, length), Math.atan2((fx - bx) * facing, (fz - bz) * facing), 0);
         if (car.wreck) {
           // off the rails: over on its side about its length, lifted so it lies on that side
           // (it turns about its wheels: half its width would sink into the ground)
-          object.rotation.z = car.wreck.roll;
+          object.rotation.z = car.wreck.roll * facing;
           object.position.y += (car.kind === 'tram' ? 1.3 : 1.5) * Math.abs(Math.sin(car.wreck.roll));
         }
-        const name = modelFor(car);
-        const model = models.get(name);
-        object.scale.z = fitLength && model ? length / model.length : 1;
-        object.updateMatrix();
         const distance = Math.hypot(object.position.x, object.position.z);
         if (distance > TRAIN_HIDE) continue;
+        const name = modelFor(car);
+        // Only fetch stock actually present, with a lead-in before the near switch.
+        if (distance > TRAIN_FAR) loadModel(name, true);
+        if (distance <= TRAIN_FAR + 150) loadModel(name, false);
+        const far = distant.has(name) && (distance > TRAIN_FAR || !models.has(name));
+        const model = far ? distant.get(name) : models.get(name);
+        object.scale.z = model ? (fitLength ? length : LENGTHS[name]) / model.length : 1;
+        object.updateMatrix();
         if (model) {
-          const far = model.far && distance > TRAIN_FAR ? model.far : null;
           const tally = far ? farCounts : counts;
           const i = tally.get(name) ?? 0;
           if (i >= MAX) continue;
           tally.set(name, i + 1);
-          const set = far ?? model;
-          set.meshes.forEach((mesh, p) => mesh.setMatrixAt(i, local.multiplyMatrices(object.matrix, set.base[p])));
+          model.meshes.forEach((mesh, p) => mesh.setMatrixAt(i, local.multiplyMatrices(object.matrix, model.base[p])));
           continue;
         }
         if (boxCount >= MAX) continue;
@@ -301,8 +313,9 @@ export function trainsLayer(): MapLayer & {
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }
-      for (const [name, model] of models) {
-        for (const [meshes, count] of [[model.meshes, counts.get(name) ?? 0], [model.far?.meshes ?? [], farCounts.get(name) ?? 0]] as const) {
+      for (const [loaded, tally] of [[models, counts], [distant, farCounts]] as const) {
+        for (const [name, { meshes }] of loaded) {
+          const count = tally.get(name) ?? 0;
           for (const mesh of meshes) {
             mesh.count = count;
             mesh.visible = count > 0;
@@ -311,22 +324,27 @@ export function trainsLayer(): MapLayer & {
         }
       }
     },
-    carAltitude(trainId, index) {
+    carAltitude(trainId, index, along = 0.5) {
       const f = heights.get(`${trainId}:${index}f`), b = heights.get(`${trainId}:${index}b`);
-      if (f == null && b == null) return null;
-      return ((f ?? b!) + (b ?? f!)) / 2;
+      if (f == null || b == null) return f ?? b ?? null;
+      return b + (f - b) * along;
     },
     carLength(trainId, index, kind) {
       if (kind !== 'rail' && kind !== 'tram') return null;
-      return models.get(modelFor({ trainId, index, kind }))?.length ?? null;
+      return LENGTHS[modelFor({ trainId, index, kind })];
     },
     onAdd(nextMap) {
       map = nextMap;
+      releaseStartup = holdStartup(prepareRailPaint());
     },
     onRemove() {
+      disposed = true;
+      releaseStartup?.();
+      warmMaterial?.dispose();
       box.dispose();
       for (const mesh of boxes) (mesh.material as THREE.Material).dispose();
-      for (const model of models.values()) for (const mesh of [...model.meshes, ...(model.far?.meshes ?? [])]) {
+      for (const model of [...models.values(), ...distant.values()]) for (const mesh of model.meshes) {
+        mesh.dispose();
         mesh.geometry.dispose();
         (mesh.material as THREE.Material).dispose();
       }

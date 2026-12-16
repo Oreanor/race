@@ -1,7 +1,10 @@
 import type { SirenKind } from '../audio/siren.ts';
 import type { CivicKind } from './poi.ts';
 
+import { kmhToMs } from './units.ts';
+
 export { METERS_PER_DEGREE } from './meters.ts';
+export { GRAVITY } from './units.ts';
 
 /** race and arena: what you chip in to start, and what the winner takes */
 export const RACE_FEE = 1000;
@@ -85,6 +88,8 @@ export const BOUNTY_CAR_IDS = new Set([...POLICE_IDS, BATMOBILE_ID]);
 export const UNARMED_IDS = new Set([HAULER_ID, FIRE_TRUCK_ID, AMBULANCE_ID]);
 /** True when the car can shoot guns (arena / bounty combat). */
 export const carShootsGuns = (id: string) => !UNARMED_IDS.has(id);
+/** A crash at least this fast (40 km/h) can make a parked car fight back. */
+export const PARKED_ATTACK_MS = kmhToMs(40);
 
 
 /** coins for each window put out on a fire call */
@@ -203,7 +208,6 @@ export const MISSION_COLORS = {
   ufo: { main: '#5ec8ff', soft: '#bfe8ff' },
   future: { main: '#d487ff', soft: '#efc3ff' },
   dragon: { main: '#ff5a1f', soft: '#ffb08a' },
-  tanks: { main: '#8fa34a', soft: '#d3df9c' },
   race: { main: '#ff7a1a', soft: '#ffb86b' },
   bounty: { main: '#ff3b4a', soft: '#ff8a96' },
   fire: { main: '#ff2bd6', soft: '#ff8ae8' },
@@ -223,7 +227,6 @@ export const CUSTOM_PIN_COLORS = [
   { main: '#ff4f9a', soft: '#ff9ac4', glow: '#b02060' },
 ] as const;
 
-export const GRAVITY = 9.81;
 export const MECH_JET_SWING = 1.35;
 
 /** key J: hold to grow, release to place. Grade is rise/run (30%). */

@@ -19,14 +19,17 @@ test('the loading bar advances through boot and does not skip backward inside a 
   assert.equal(bootProgress('terrain', -1), bootProgress('terrain', 0));
 });
 
-test('boot preloads a look in full and a pan plus a short flight beyond it', () => {
+test('boot covers a full look, initial map zoom and a short flight without a speculative diagonal pan', () => {
   const high = bootReach(1000, 1920, 1080);
   const low = bootReach(-400, 1920, 1080);
   assert.equal(high.full, GROUND_HAZE_M + 1000);
   assert.ok(high.lite > high.full);
   assert.ok(high.lite >= GROUND_HAZE_M + 1000 + FLIGHT_HEADSTART_M);
-  // one screen of pan and a 1.6× zoom-out, not the wheel's zoom-12 city
-  assert.ok(high.lite < 8000);
+  assert.equal(high.lite, high.full + FLIGHT_HEADSTART_M);
+  assert.equal(low.lite, low.full + FLIGHT_HEADSTART_M);
+  const wide = bootReach(-400, 3840, 1080);
+  assert.ok(wide.lite >= Math.hypot(700, 700 * 3840 / 1080) * 1.6 - 1e-6);
+  assert.ok(wide.lite < 4200);
   assert.ok(low.full < high.full);
   assert.ok(low.lite >= low.full);
 });

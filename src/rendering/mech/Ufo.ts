@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { UFO_BEAM_RADIUS, UFO_RADIUS, type UfoPhase } from '@/game/events/Invasion';
 import { cityHazeUniforms } from '../cityHaze.ts';
+import { registerPaint } from '../vehicleLayer/garagePaint.ts';
 
 export function buildUfoShadow() {
   const size = 96;
@@ -117,6 +118,7 @@ export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2)
     `,
   });
   const metal = chrome(paint?.accent ?? '#fffefd', 1);
+  registerPaint(hull, metal.uniforms.tint.value);
   const trim = chrome(paint?.primary ?? '#f3f6f8', 0.86);
   const dark = chrome('#e5ebf0', 0.65);
   const core = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.85, 1.45, 2.4), toneMapped: false });

@@ -342,7 +342,7 @@ export class EditorView {
       const holder = new THREE.Group(), steer = new THREE.Group(), spin = new THREE.Group();
       holder.position.set(ring.x, ring.y, ring.face - side * ring.width / 2);
       if (side === -1) holder.rotation.y = Math.PI;
-      const mesh = new THREE.Mesh(wheelGeometry(doc.style, ring.width / ring.r), this.wheelMats);
+      const mesh = new THREE.Mesh(wheelGeometry(doc.style, ring.width / ring.r, k < 2), this.wheelMats);
       mesh.scale.setScalar(ring.r);
       spin.add(mesh);
       steer.add(spin);

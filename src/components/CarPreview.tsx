@@ -3,14 +3,22 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { loadCar, disposeObject } from '@/rendering/VehicleLayer';
 import { applyBeaconPower } from '@/rendering/vehicleLayer/carModel';
+import { garagePaint, type GaragePaint } from '@/rendering/vehicleLayer/garagePaint';
+import { loadCarPaint } from '@/game/save';
+import CarPaintPicker from './CarPaintPicker';
 import { rollWheels } from '@/rendering/vehicleLayer/wheel/carWheels';
 import type { Car } from '@/config/vehicle.config';
+import { t } from '@/i18n';
+import { useLang } from '@/i18n/react';
 
 /** Car preview: drag to spin, scroll to zoom, hold A/D to steer the front wheels. */
-export default function CarPreview({ car }: { car: Car }) {
+export default function CarPreview({ car, cars }: { car: Car; cars: Car[] }) {
   const host = useRef<HTMLDivElement>(null);
+  const select = useRef<(car: Car, cars: Car[]) => void>(() => {});
   const zoom = useRef(1);
   const [loading, setLoading] = useState(true);
+  const [finish, setFinish] = useState<{ car: Car; paint: GaragePaint }>();
+  const lang = useLang();
   useEffect(() => {
     const el = host.current!;
     let disposed = false;
@@ -19,7 +27,15 @@ export default function CarPreview({ car }: { car: Car }) {
     delete el.dataset.error;
     const scene = new THREE.Scene();
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
-    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    // The browser may allow the map but refuse a second WebGL context.
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
+    if (!context || context.isContextLost()) {
+      el.dataset.error = t('car.preview');
+      setLoading(false);
+      return;
+    }
+    const renderer = new THREE.WebGLRenderer({ canvas, context, alpha: true, antialias: true });
     renderer.setPixelRatio(Math.min(devicePixelRatio, 1.25));
     renderer.setClearColor(0, 0);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -76,13 +92,27 @@ export default function CarPreview({ car }: { car: Car }) {
       camera.position.set(0, center.y + rise * distance, level * distance);
       camera.lookAt(center);
     };
-    loadCar(car).then((m) => {
-      if (disposed) { disposeObject(m); return; }
-      applyBeaconPower(m, false); // police lights off in the showroom too
-      const pivot = new THREE.Group();
-      pivot.add(m);
-      model = pivot;
-      scene.add(pivot);
+    // Keep the WebGL context, programs and the two neighbouring previews across clicks.
+    const cache = new Map<Car, Promise<THREE.Object3D>>();
+    let selected: Car | undefined;
+    let generation = 0;
+    const get = (spec: Car) => {
+      let pending = cache.get(spec);
+      if (!pending) {
+        pending = loadCar(spec);
+        cache.set(spec, pending);
+      }
+      return pending;
+    };
+    const release = (spec: Car) => {
+      cache.get(spec)?.then(disposeObject, () => {});
+      cache.delete(spec);
+    };
+    const fits = new WeakMap<THREE.Object3D, { reach: number; projectedHeight: number; height: number; y: number }>();
+    const measure = (m: THREE.Object3D) => {
+      const known = fits.get(m);
+      if (known) return known;
+      applyBeaconPower(m, false);
       m.updateMatrixWorld(true);
       const box = new THREE.Box3();
       m.traverseVisible((part) => {
@@ -91,7 +121,7 @@ export default function CarPreview({ car }: { car: Car }) {
       const mid = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
       const point = new THREE.Vector3();
-      reach = projectedHeight = 0;
+      let reach = 0, projectedHeight = 0;
       // Fit the model throughout its spin, using the silhouette instead of empty box corners.
       m.traverseVisible((part) => {
         if (!(part instanceof THREE.Mesh)) return;
@@ -117,16 +147,71 @@ export default function CarPreview({ car }: { car: Car }) {
       m.position.x -= mid.x;
       m.position.z -= mid.z;
       reach ||= Math.max(0.1, Math.hypot(size.x, size.z) / 2);
-      height = size.y;
-      center.y = mid.y;
+      const fit = { reach, projectedHeight, height: size.y, y: mid.y };
+      fits.set(m, fit);
+      return fit;
+    };
+    const display = (m: THREE.Object3D, car: Car) => {
+      const paint = garagePaint(m);
+      if (paint) paint.color.set(loadCarPaint(car.id) ?? paint.stock);
+      setFinish(paint ? { car, paint } : undefined);
+      const fit = measure(m);
+      ({ reach, projectedHeight, height } = fit);
+      center.y = fit.y;
+      const pivot = new THREE.Group();
+      pivot.add(m);
+      model = pivot;
+      scene.add(pivot);
       pivot.rotation.y = Math.PI / 5;
       frameCar();
       setLoading(false);
-    }).catch(() => {
-      if (disposed) return;
-      el.dataset.error = 'Модель появится на карте';
-      setLoading(false);
-    });
+    };
+    select.current = async (spec, list) => {
+      const token = ++generation;
+      const i = list.indexOf(spec);
+      const neighbours = [list[(i + 1) % list.length], list[(i + list.length - 1) % list.length]];
+      if (selected !== spec) {
+        if (model) { scene.remove(model); renderer.clear(); }
+        setFinish(undefined);
+        model = undefined;
+        selected = spec;
+        delete el.dataset.error;
+        setLoading(!cache.has(spec));
+      }
+      for (const key of cache.keys()) if (key !== spec && !neighbours.includes(key)) release(key);
+      try {
+        const current = await get(spec);
+        if (disposed || generation !== token) return;
+        if (!model) display(current, spec);
+      } catch {
+        if (disposed || generation !== token) return;
+        release(spec);
+        el.dataset.error = t('car.preview');
+        setLoading(false);
+      }
+      for (const next of neighbours) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        if (disposed || generation !== token) return;
+        if (!next || cache.has(next)) continue;
+        try {
+          const preview = await get(next);
+          if (disposed || generation !== token) return;
+          measure(preview);
+          const materials = renderer.compile(preview, camera, scene);
+          // The showroom has its own WebGL context. A texture uploaded to the
+          // game renderer is still cold here.
+          const maps = new Set<THREE.Texture>();
+          for (const material of materials) {
+            if ('map' in material && material.map instanceof THREE.Texture && material.map.image) maps.add(material.map);
+          }
+          for (const texture of maps) {
+            await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+            if (disposed || generation !== token) return;
+            renderer.initTexture(texture);
+          }
+        } catch { if (generation === token) release(next); }
+      }
+    };
 
     const pointerX = (e: PointerEvent) => e.clientX;
     const onDown = (e: PointerEvent) => {
@@ -171,8 +256,10 @@ export default function CarPreview({ car }: { car: Car }) {
     window.addEventListener('blur', clearSteer);
     document.addEventListener('visibilitychange', clearSteer);
 
+    let visibleSize = false;
     const resize = () => {
-      if (!el.clientWidth || !el.clientHeight) return;
+      visibleSize = el.clientWidth > 0 && el.clientHeight > 0;
+      if (!visibleSize) return;
       renderer.setSize(el.clientWidth, el.clientHeight);
       frameCar();
     };
@@ -182,18 +269,23 @@ export default function CarPreview({ car }: { car: Car }) {
     let lastFrame = 0;
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
-      const dt = lastFrame ? Math.min((now - lastFrame) / 1000, 0.05) : 0;
-      lastFrame = now;
-      if (model) {
-        const steer = Number(steerKeys.has('KeyD')) - Number(steerKeys.has('KeyA'));
-        rollWheels(model, 0, 0, dt, steer);
-        if (!dragging && now >= autoResumeAt) model.rotation.y += 0.004;
+      if (!model || document.hidden || !visibleSize) {
+        lastFrame = 0;
+        return;
       }
+      // Idle rotation needs no more than 30 draws/s. Keep interaction at display rate.
+      if (!dragging && !steerKeys.size && now >= autoResumeAt && now - lastFrame < 1000 / 30 - 1) return;
+      const dt = lastFrame ? Math.min((now - lastFrame) / 1000, 0.08) : 0;
+      lastFrame = now;
+      const steer = Number(steerKeys.has('KeyD')) - Number(steerKeys.has('KeyA'));
+      rollWheels(model, 0, 0, dt, steer);
+      if (!dragging && now >= autoResumeAt) model.rotation.y += 0.24 * dt;
       renderer.render(scene, camera);
     };
     frame = requestAnimationFrame(draw);
     return () => {
       disposed = true;
+      select.current = () => {};
       cancelAnimationFrame(frame);
       observer.disconnect();
       el.removeEventListener('pointerdown', onDown);
@@ -205,17 +297,23 @@ export default function CarPreview({ car }: { car: Car }) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearSteer);
       document.removeEventListener('visibilitychange', clearSteer);
-      disposeObject(scene);
+      for (const key of cache.keys()) release(key);
       renderer.dispose();
-      // let the context go now: a new one is made for every car in the carousel, and past ~16
-      // the browser drops the oldest live one, which is the game map's
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-  }, [car]);
+  }, []);
+  useEffect(() => { select.current(car, cars); }, [car, cars]);
+  useEffect(() => {
+    const el = host.current;
+    if (el?.dataset.error) el.dataset.error = t('car.preview');
+  }, [lang]);
   return (
-    <div className="car-preview" ref={host}>
-      {loading && <span className="car-preview-spinner" aria-hidden />}
-    </div>
+    <>
+      <div className="car-preview" ref={host}>
+        {loading && <span className="car-preview-spinner" aria-hidden />}
+      </div>
+      <CarPaintPicker key={car.id} carId={car.id} paint={finish?.car === car ? finish.paint : undefined} />
+    </>
   );
 }

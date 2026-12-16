@@ -268,8 +268,8 @@ export const bandTile = (at: (z: number) => number[], from: number, to: number, 
 
 /** A claw from its root at (0, 0, 0) forward along z: a cone `r` round at the root, `length` long, its
  * axis bent down through `bend` (rad) to the point; a little narrower across than deep. */
-export const talon = (length: number, r: number, bend: number) => {
-  const geometry = new THREE.CylinderGeometry(0.012, r, length, 12, 8).rotateX(Math.PI / 2).translate(0, 0, length / 2);
+export const talon = (length: number, r: number, bend: number, sides = 12, segments = 8) => {
+  const geometry = new THREE.CylinderGeometry(0.012, r, length, sides, segments).rotateX(Math.PI / 2).translate(0, 0, length / 2);
   const position = geometry.getAttribute('position'), radius = length / bend;
   for (let i = 0; i < position.count; i++) {
     const a = position.getZ(i) / radius, lift = position.getY(i);
@@ -283,6 +283,13 @@ export const fuse = (pieces: THREE.BufferGeometry[]) => mergeGeometries(pieces.m
 
 /** How far the eye's ends lean (along per unit up): the back edge forward at the top, the front edge back. */
 const EYE_LEAN = { back: 0.55, front: 0.9 };
+
+// On the outer face of the glass, just inside the front rim, in the head's frame.
+export const EYE_GLASS_FACE = 0.012;
+export function slitLampPosition(socket: THREE.Object3D, flank: number, size = 1) {
+  return new THREE.Vector3(flank * EYE_GLASS_FACE, 0, 0.24).multiplyScalar(size)
+    .applyQuaternion(socket.quaternion).add(socket.position);
+}
 
 /**
  * A red slit eye as the dragon has it: a pane of glass set into the head's left flank (out along +x; `flank` -1
@@ -305,7 +312,7 @@ export function slitEye(frame: THREE.Material, glow: THREE.Material, flank: numb
   const lens = new THREE.Group();
   lens.scale.x = flank;
   lens.add(new THREE.Mesh(pane(outline(0.72, 0.38, 0.65), glass, -0.12 * size, 0.035 * size, 0.015), frame));
-  lens.add(new THREE.Mesh(pane(glass, null, -0.12 * size, 0.012 * size, 0), glow));
+  lens.add(new THREE.Mesh(pane(glass, null, -0.12 * size, EYE_GLASS_FACE * size, 0), glow));
   return lens;
 }
 
@@ -313,6 +320,53 @@ export function slitEye(frame: THREE.Material, glow: THREE.Material, flank: numb
 
 /** A part's pieces by material: armour, amber trim, black joints, steel, dark grey, the gunmetal underside, the glow. */
 export type BeastPieces = HubPieces & Record<'dark' | 'under' | 'glow', THREE.BufferGeometry[]>;
+
+/** The T-rex's paired dorsal stripes follow the actual skull surface down to the nose. */
+export function skullPlates(into: BeastPieces, rings: THREE.Vector3[][], halfWidth: (z: number) => number) {
+  for (const side of [-1, 1]) {
+    const crown = rings.slice(0, -2);
+    into.stripe.push(skinOver(crown.map((ring, i) => {
+      // The two sloping faces on either side of the dark central ridge.
+      const outer = ring[side > 0 ? 1 : 4], inner = ring[side > 0 ? 2 : 3];
+      const tip = i === 0 || i === crown.length - 1;
+      const at = (t: number, rise: number) => {
+        const v = outer.clone().lerp(inner, tip ? 0.6 + (t - 0.6) * 0.55 : t);
+        v.y += rise;
+        return v;
+      };
+      const section = [at(0.94, -0.035), at(0.22, -0.035), at(0.22, 0.012),
+        at(0.27, 0.028), at(0.89, 0.028), at(0.94, 0.012)];
+      return side > 0 ? section : section.reverse();
+    }), 0.45));
+
+    // The brow sits below the crown and flows down to the bridge of the nose.
+    const plate = (outline: number[][], x: number, width: number, bevel = 0.035) =>
+      pieceAt(extruded(outline, width, bevel), side * x);
+    into.joint.push(plate([[-0.06, 0.76], [0.25, 0.98], [0.87, 0.75], [0.79, 0.43],
+      [0.43, 0.31], [0.05, 0.42]], 0.78, 0.15));
+    into.dark.push(plate([[-0.6, 0.55], [-0.38, 0.92], [-0.08, 1.075], [0.35, 1.085], [0.69, 0.95],
+      [0.89, 0.77], [0.79, 0.7], [0.32, 0.84], [0.11, 0.74], [-0.17, 0.46]], 0.68, 0.46, 0.045));
+    into.under.push(plate([[-0.54, 0.42], [-0.21, 0.73], [0.12, 0.53], [0.26, 0.4],
+      [0.65, 0.34], [0.82, 0.14], [0.56, -0.03], [0.08, -0.16], [-0.37, 0.04]], 0.75, 0.3, 0.055));
+    into.dark.push(plate([[-0.41, 0.4], [-0.22, 0.59], [0.2, 0.26], [0.05, 0.03], [-0.26, 0.12]], 0.895, 0.06, 0.02));
+
+    // Low relief on the side of the snout, with a larger hollow in front of the orbit.
+    const snout = (outline: number[][], depth: number, holes: number[][][] = []) => {
+      const geo = extruded(outline, 0.14, 0.016, holes);
+      const p = geo.getAttribute('position');
+      for (let i = 0; i < p.count; i++) p.setX(i, p.getX(i) + side * (halfWidth(p.getZ(i)) + depth - 0.07));
+      return toCreasedNormals(geo.deleteAttribute('normal'), 0.5);
+    };
+    const hollow = [[0.98, 0.38], [1.1, 0.57], [1.37, 0.53], [1.68, 0.35], [1.52, 0.16], [1.24, 0.12], [1.05, 0.2]];
+    const nostril = [[2.02, 0.26], [2.16, 0.415], [2.31, 0.36], [2.19, 0.25], [2.08, 0.21]];
+    into.joint.push(snout(hollow, 0.006), snout(nostril, 0.006));
+    into.dark.push(snout([[0.79, 0.49], [0.94, 0.71], [1.32, 0.65], [1.78, 0.46],
+      [1.86, 0.24], [1.58, 0.025], [1.16, 0.01], [0.9, 0.14]], 0.048, [hollow]));
+    into.armor.push(snout([[1.86, 0.45], [2.12, 0.52], [2.34, 0.41], [2.43, 0.2],
+      [2.17, 0.11], [1.98, 0.15]], 0.036, [nostril]));
+  }
+}
+
 export const beastPieces = (): BeastPieces => ({ armor: [], stripe: [], joint: [], steel: [], dark: [], under: [], glow: [] });
 
 /** Every piece of `into` moved by `matrix` (built along their own axis, then set into place). */

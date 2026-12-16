@@ -15,7 +15,7 @@ const AUTO = -2;
 
 export type Tool = 'piece' | 'brush';
 
-type Snapshot = { manual: Int8Array; cutters: Cutter[]; places: (Ring | null)[]; mirror: Mirror; plane: number; style: WheelStyle };
+type Snapshot = { auto: Int8Array; manual: Int8Array; cutters: Cutter[]; places: (Ring | null)[]; mirror: Mirror; plane: number; style: WheelStyle };
 
 import { readModel } from '../../../rendering/vehicleLayer/wheel/carSoup.ts';
 
@@ -26,6 +26,7 @@ export class CarDoc {
   readonly soup: Soup;
   readonly topology: Topology;
   readonly materials: THREE.Material[];
+  readonly mounts?: Cutter[];
   cutters: Cutter[];
   /** per triangle: the wheel the cutters give it, or BODY */
   auto: Int8Array;
@@ -54,8 +55,9 @@ export class CarDoc {
     this.materials = materials;
     this.marks = new Uint8Array(topology.triangles);
     for (let t = 0; t < topology.triangles; t++) this.area += topology.area[t];
-    this.cutters = fitCutters(topology, guessCutters(name, topology));
-    this.auto = cutAll(topology, this.cutters);
+    this.mounts = scene.userData.wheelMounts;
+    this.cutters = this.mounts?.map(c => ({ ...c })) ?? fitCutters(topology, guessCutters(name, topology));
+    this.auto = this.initialCut();
     this.manual = new Int8Array(topology.triangles).fill(AUTO);
     this.assign = this.auto.slice();
     this.places = this.cutters.map(() => null);
@@ -64,6 +66,11 @@ export class CarDoc {
   }
 
   get wheels() { return this.cutters.length; }
+
+  // Prepared files have already been cut. Do not cut the arches again on open, undo or reload.
+  private initialCut() {
+    return this.mounts ? new Int8Array(this.topology.triangles).fill(BODY) : cutAll(this.topology, this.cutters);
+  }
 
   /** «1Л»: axle from the nose, the car's own left (+z) or right. */
   label(k: number) { return `${(k >> 1) + 1}${this.cutters[k].side === 1 ? 'Л' : 'П'}`; }
@@ -74,7 +81,7 @@ export class CarDoc {
   }
 
   private snapshot(): Snapshot {
-    return { manual: this.manual.slice(), cutters: this.cutters.map(c => ({ ...c })), places: this.places.map(p => p && { ...p }), mirror: this.mirror, plane: this.plane, style: { ...this.style, band: this.style.band && { ...this.style.band } } };
+    return { auto: this.auto, manual: this.manual.slice(), cutters: this.cutters.map(c => ({ ...c })), places: this.places.map(p => p && { ...p }), mirror: this.mirror, plane: this.plane, style: { ...this.style, band: this.style.band && { ...this.style.band } } };
   }
 
   private restore(shot: Snapshot) {
@@ -84,7 +91,7 @@ export class CarDoc {
     this.mirror = shot.mirror;
     this.plane = shot.plane;
     this.style = shot.style;
-    this.auto = cutAll(this.topology, this.cutters);
+    this.auto = shot.auto;
     this.resolve();
     this.dirty = true;
   }
@@ -248,7 +255,7 @@ export class CarDoc {
     this.mirror = file.mirror;
     this.plane = file.plane * frame.length + frame.origin[2];
     this.style = { ...defaultWheelStyle, ...file.style };
-    this.auto = cutAll(topology, this.cutters);
+    this.auto = this.initialCut();
     // the saved cut is the truth: whatever of it the cutters would not give is there by hand
     const saved = new Int8Array(topology.triangles).fill(BODY);
     file.wheels.forEach((wheel, k) => eachOfRuns(wheel.cut, (t) => { saved[t] = k; }));

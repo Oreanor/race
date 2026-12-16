@@ -47,7 +47,7 @@ export class EmergencyResponse {
   private mechWaveAt?: number;
   private mechExtra = 0;
   /**
-   * A fight in the city (the arena, an invasion, the tanks, the visitors, the dragon): the
+   * A fight in the city (the arena, an invasion, the visitors, the dragon): the
    * shooting is the mission. While it is on, and for the fires it left, none of that calls a patrol.
    */
   private quiet = false;

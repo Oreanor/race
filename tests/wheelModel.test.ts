@@ -109,7 +109,7 @@ test('wheels roll as far as the car goes and the front ones turn into the bend',
   const THREE = await import('three');
   const { rollWheels, wheeledModel } = await import('../src/rendering/vehicleLayer/wheel/carWheels.ts');
   assert.equal(wheeledModel('/models/golf-mk2.glb'), 'golf-mk2');
-  assert.equal(wheeledModel('/models/lod/golf-mk2.glb'), null, 'the far stand-in keeps its own wheels');
+  assert.equal(wheeledModel('/models/lod/golf-mk2.glb'), null, 'only the detailed model has rotating wheels');
   assert.equal(wheeledModel('/models/no-such-car.glb'), null);
 
   const holder = new THREE.Group(), model = new THREE.Group();

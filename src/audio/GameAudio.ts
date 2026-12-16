@@ -1,17 +1,27 @@
-// Web Audio mixes synthesised sounds and recorded effects with the game's music.
+// Web Audio mixes the recordings and offline renders (scripts/sfx-generate.mjs) with music.
 // One AudioContext, made on the first key or click (browsers keep audio locked until then).
 // The engine sets the scene once a frame (`frame`); short sounds are one-shot calls.
 
-import { synthesizeSiren, type SirenKind } from './siren.ts';
+import { CLIPS } from './clips.ts';
+import {
+  defaults as policeDefaults, loadPoliceBank, PatrolRadio, rate as policeRate,
+  readSettings as policeSettings, transmission, type Call as PoliceCall,
+} from './policeRadio.ts';
+import { rate as voiceRate, type DragonLine, type Line, type RobotLine, type Voice } from './robotVoice.ts';
+import { VoiceTracks } from './voiceTracks.ts';
+import type { RobotVoice } from '@/game/mech/MechSpec';
+import type { SirenKind } from './siren.ts';
 import { asset } from '@/config/basePath';
+import { keySeed } from '../world3d/map/sharedRandom.ts';
+import { PROP_KIND } from '@/world3d/tiles/propKind';
 
 /**
- * The music under a fight, tracks in public/music (the soundtrack, docs/ost): the dragon has its own
- * (Overload Protocol), the visitors from the future theirs (MAP-), every robomonster fight plays the rest at random.
+ * The dragon and the visitors from the future both loop MAP- (public/music/map.mp3).
+ * Robomonster fights shuffle their playlist.
  * The intro's theme (public/intro/theme.mp3, Fixed Mechanical Ostinato) is the intro's alone: no fight plays it.
  */
 export const FIGHT_MUSIC = {
-  dragon: ['overload-protocol'],
+  dragon: ['map'],
   future: ['map'],
   robomonsters: ['acid-metal-assault', 'blade-of-the-future', 'map-mechanical-cosmos',
     'mechanical-cosmos', 'overload-protocol-cover', 'overload-protocol-goa', 'ritual-of-the-machine', 'warehouse-ostinato'],
@@ -24,32 +34,38 @@ type MusicSet = keyof typeof MUSIC_TRACKS;
 /** The music's loudness against the game's own volume, and how long it takes to die away. */
 const MUSIC_LEVEL = 0.55;
 const MUSIC_FADE_S = 2;
+const POLICE_GAIN = 0.8; // sirens, radio and loudspeaker
 const MACHINE_GUN_SAMPLES = ['machine-gun-1', 'machine-gun-2', 'machine-gun-3'] as const;
-const SAMPLES = ['window-break-crash', 'window-break-sfx', 'zap-hiphop-a', 'zap-huntemann', 'big-gun-blast', 'missile-launch', 'explosion', 'monster-roar', 'dragon-roar',
-  'pole-hit', 'tree-fall', 'stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4', 'saucer-hum', 'flame-jet', 'water-spray', ...MACHINE_GUN_SAMPLES] as const;
 const STOP_CRASHES = ['stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4'] as const;
-/**
- * what is loaded only when the page has a moment after the first click (or at once, when first
- * wanted): the loops of one vehicle and the dragon's roar, the bigger files. All twenty-one at
- * the first click (5.6 MB) queued with the city's tiles on a slow server.
- */
-const LATER_SAMPLES: ReadonlySet<string> = new Set(['dragon-roar', 'saucer-hum', 'flame-jet', 'water-spray']);
-/** recordings kept as mp3 (the rest are wav) */
-const MP3_SAMPLES: ReadonlySet<string> = new Set(['monster-roar']);
+const BUMPS = ['bump-1', 'bump-2'] as const;
+const CRASHES = ['crash-1', 'crash-2'] as const;
+const WRECKS = ['wreck-1', 'wreck-2'] as const;
+type Sample = keyof typeof CLIPS;
+type Bank = typeof CLIPS[Sample][0];
+const LATER_BANKS = [...new Set(Object.values(CLIPS).map(([bank]) => bank))].filter(bank => bank !== 'drive');
 /** the roar recording opens on a strained rasp: start a fifth of the way in, where the roar itself begins */
 const ROAR_SKIP = 0.2;
+const DRAGON_LINES = {
+  arrival: ['order'],
+  spiral: ['purging'],
+  rear: ['order', 'kneel', 'humans'],
+  tail: ['obey', 'begone', 'pathetic', 'silence'],
+  attack: ['destroy', 'die', 'burn', 'doom', 'humans'],
+  kill: ['pathetic', 'dust', 'ashes', 'silence'],
+} as const satisfies Record<string, readonly DragonLine[]>;
+type DragonCue = keyof typeof DRAGON_LINES;
 
 /** Run when the page has a spare moment (a timer where idle callbacks are missing). */
 function idle(fn: () => void) {
   if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 2000 });
   else setTimeout(fn, 50);
 }
-type Sample = typeof SAMPLES[number];
 
 type Position = [number, number];
 
 /** a car heard around us: where it is, how it moves (m/s east / north) */
 export type HeardCar = { id: string; position: Position; velocity: [number, number] };
+type HeardHorn = HeardCar & { beats: readonly number[]; elapsed: number };
 
 export type AudioFrame = {
   /** driving (not the menu, not paused): the car and the street are heard */
@@ -81,9 +97,10 @@ export type AudioFrame = {
   ownSiren: SirenKind | null;
   /** rivals and traffic close by (their engines) */
   engines: HeardCar[];
+  horns?: HeardHorn[];
   /** trains and trams around: the lead car of each */
   trains: (HeardCar & { kind: 'rail' | 'tram'; vintage: boolean })[];
-  /** Vehicles that don't use the synthesized car engine. */
+  /** Vehicles that don't use the car engine. */
   muteEngine?: boolean;
   /** the mech's jets, 0 off … 1 full roar */
   jet?: number;
@@ -101,7 +118,6 @@ const SOUND = 343; // m/s
 const METERS_PER_DEGREE = 111_319.49;
 
 const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
-const ENGINE_PITCH_RATIO = 2 ** (-4 / 12);
 
 /** east / north metres from `a` to `b` */
 function offset(a: Position, b: Position): [number, number] {
@@ -127,7 +143,7 @@ function spatial(frame: AudioFrame, car: HeardCar, reach: number) {
   return { d, gain, pan, doppler };
 }
 
-/** A recording looped for as long as it is heard (the saucers' drone): through a lowpass and a gain, left/right. */
+/** A loop through a lowpass and a gain, positioned left/right. */
 type LoopVoice = { src: AudioBufferSourceNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode };
 
 export class GameAudio {
@@ -136,24 +152,15 @@ export class GameAudio {
   private hums: { own: LoopVoice | null; ufo: LoopVoice | null } = { own: null, ufo: null };
   private master: GainNode | null = null;
   private volume = 0.5;
-  private noise: AudioBuffer | null = null;
-  private brown: AudioBuffer | null = null;
-  // our car
-  private engine: { a: OscillatorNode; b: OscillatorNode; drive: WaveShaperNode; filter: BiquadFilterNode; gain: GainNode } | null = null;
-  private tyres: { a: OscillatorNode; b: OscillatorNode; lfo: OscillatorNode; gain: GainNode } | null = null;
-  private wind: { filter: BiquadFilterNode; gain: GainNode } | null = null;
-  private town: { gain: GainNode } | null = null;
-  private horn: GainNode | null = null;
-  private jets: { roar: GainNode; roarFilter: BiquadFilterNode; hiss: GainNode } | null = null;
-  private flame: { gain: GainNode; air: BiquadFilterNode } | null = null;
+  private carLoops = new Map<Sample, LoopVoice>();
+  private hornHeld = false;
+  private trafficHorns = new Map<string, LoopVoice & { pitch: number }>();
   private flameVoices: { own: LoopVoice | null; nearby: LoopVoice | null } = { own: null, nearby: null };
   private waterVoice: LoopVoice | null = null;
-  private sirenBuffers = new Map<SirenKind, AudioBuffer>();
-  private sirens = new Map<string, { source: AudioBufferSourceNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode; kind: SirenKind }>();
-  private motors = new Map<string, { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode }>();
-  private trainVoices = new Map<string, { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode; clack: number; chuff: number; whistled: boolean; rang: number }>();
+  private sirens = new Map<string, LoopVoice & { kind: SirenKind }>();
+  private motors = new Map<string, LoopVoice>();
+  private trainVoices = new Map<string, LoopVoice & { clack: number; chuff: number; whistled: boolean; rang: number }>();
   private lastFrame = 0;
-  private boosting = false;
   /** our car's loudness from where the camera is (one-shots and the horn use it too) */
   private nearness = 1;
   /** the last frame (for placing one-shots out in the world) */
@@ -165,9 +172,9 @@ export class GameAudio {
   private lastLaunch = -Infinity;
   private lastGlass = -Infinity;
   private lastGlassSample: Sample | null = null;
-  private lastGunSample = -1;
+  private lastTake = new Map<readonly Sample[], number>();
   private sampleBuffers = new Map<Sample, AudioBuffer>();
-  private sampleLoads = new Map<Sample, Promise<AudioBuffer | null>>();
+  private bankLoads = new Map<Bank, Promise<void>>();
   private samplePending = new Map<Sample, symbol>();
   private hidden = false;
   private music: { set: MusicSet; element: HTMLAudioElement; gain: GainNode } | null = null;
@@ -194,9 +201,17 @@ export class GameAudio {
     if (this.music && this.ctx) this.music.gain.gain.setTargetAtTime(this.volume * MUSIC_LEVEL, this.ctx.currentTime, 0.05);
   }
 
+  private voices = new VoiceTracks();
+
+  /** Decode during the approach or button hold, before the short spiral wind-up. */
+  prepareVoice() {
+    if (this.volume && this.ctx) void this.voices.get(this.ctx, 'dragon').catch(() => {}); // speak retries
+  }
+
   /** A fight starts from a key press, so it can also wake the audio context. */
   fightMusic(set: FightMusic | null) {
     if (set) this.unlock();
+    if (set === 'dragon') this.prepareVoice();
     if (set || this.music?.set !== 'errands') this.playMusic(set);
   }
 
@@ -264,35 +279,35 @@ export class GameAudio {
     this.master = ctx.createGain();
     this.master.gain.value = this.volume;
     this.master.connect(limiter);
-    this.noise = this.makeNoise(false);
-    this.brown = this.makeNoise(true);
-    this.buildCar();
-    for (const sample of SAMPLES) if (!LATER_SAMPLES.has(sample)) this.loadSample(ctx, sample);
-    // the sirens are synthesized now, one at a time when the page is idle: the first patrol of
-    // a chase used to render one (~10-20 ms of sines) in the frame it switched on; then the
-    // bigger recordings, one at a time
-    const kinds: SirenKind[] = ['police', 'ambulance', 'fire'];
-    const later = SAMPLES.filter(sample => LATER_SAMPLES.has(sample));
+    // One small request competes with the city tiles. Warm the others one at a
+    // time when idle. A sound needed sooner requests its own bank immediately.
+    let index = 0;
     const next = () => {
       if (this.ctx !== ctx) return;
-      const kind = kinds.shift();
-      if (kind) { this.sirenBuffer(ctx, kind); idle(next); return; }
-      const sample = later.shift();
-      if (sample) void this.loadSample(ctx, sample).then(() => idle(next));
+      const bank = LATER_BANKS[index++];
+      if (bank) void this.loadBank(ctx, bank).then(() => idle(next));
     };
-    idle(next);
+    void this.loadBank(ctx, 'drive').then(() => idle(next));
   }
 
   dispose() {
+    this.stopRadio();
+    this.voices.dispose();
+    this.patrol = this.policeBank = undefined;
+    this.policeLoadAt = 0;
     this.music?.element.pause();
     this.music = null;
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility);
     void this.ctx?.close();
     this.ctx = null;
-    this.sirenBuffers.clear();
+    this.carLoops.clear();
+    this.hornHeld = false;
+    this.trafficHorns.clear();
+    this.motors.clear();
+    this.trainVoices.clear();
     this.sirens.clear();
     this.sampleBuffers.clear();
-    this.sampleLoads.clear();
+    this.bankLoads.clear();
     this.samplePending.clear();
     this.hums = { own: null, ufo: null };
     this.flameVoices = { own: null, nearby: null };
@@ -300,9 +315,9 @@ export class GameAudio {
   }
 
   /** A loop of the recording, started once it has loaded (silent till then). */
-  private loopVoice(name: Sample): LoopVoice | null {
+  private loopVoice(name: Sample, fromStart = false, gate?: GainNode): LoopVoice | null {
     const ctx = this.ctx, buffer = this.sampleBuffers.get(name);
-    if (ctx && !buffer) void this.loadSample(ctx, name); // wanted before its turn: now (asked again next frame)
+    if (ctx && !buffer) void this.loadBank(ctx, CLIPS[name][0]); // wanted before its turn: now (asked again next frame)
     if (!ctx || !buffer || !this.master) return null;
     const src = ctx.createBufferSource();
     src.buffer = buffer;
@@ -312,10 +327,49 @@ export class GameAudio {
     const gain = ctx.createGain();
     gain.gain.value = 0;
     const pan = ctx.createStereoPanner();
-    src.connect(filter).connect(gain).connect(pan).connect(this.master);
-    // the two saucers start at different places in the loop, so they never drone in step
-    src.start(0, Math.random() * buffer.duration);
+    src.connect(filter).connect(gain).connect(pan).connect(gate ?? this.master);
+    gate?.connect(this.master);
+    src.onended = () => { src.disconnect(); filter.disconnect(); gain.disconnect(); pan.disconnect(); gate?.disconnect(); };
+    // Keep nearby vehicles from droning in step.
+    src.start(0, fromStart ? 0 : Math.random() * buffer.duration);
     return { src, filter, gain, pan };
+  }
+
+  /** Time the taps on the audio clock so a slow frame can't merge them into one long note. */
+  private hornsFrame(ctx: AudioContext, f: AudioFrame, t: number) {
+    if (!this.trafficHorns.size && !f.horns?.length) return;
+    const near = f.active && f.horns
+      ? f.horns.map(car => ({ car, s: spatial(f, car, 160) })).filter(e => e.s.gain > 0)
+        .sort((a, b) => a.s.d - b.s.d).slice(0, 3)
+      : [];
+    for (const [id, voice] of this.trafficHorns) {
+      if (near.some(e => e.car.id === id)) continue;
+      voice.gain.gain.setTargetAtTime(0, t, 0.012);
+      voice.src.stop(t + 0.07);
+      this.trafficHorns.delete(id);
+    }
+    for (const { car, s } of near) {
+      let voice = this.trafficHorns.get(car.id);
+      if (!voice) {
+        const gate = ctx.createGain();
+        const loop = this.loopVoice('horn', false, gate);
+        if (!loop) continue;
+        // A car can come into earshot mid-call. Join the rhythm where it is.
+        for (let i = 0; i < car.beats.length; i++) {
+          const delay = car.beats[i] - car.elapsed;
+          const level = i % 2 === 0 ? 1 : 0;
+          if (delay <= 0) gate.gain.value = level;
+          else gate.gain.setTargetAtTime(level, t + delay, 0.01);
+        }
+        voice = { ...loop, pitch: 0.89 + (keySeed(car.id) % 23) / 100 };
+        voice.src.playbackRate.value = voice.pitch * s.doppler;
+        this.trafficHorns.set(car.id, voice);
+      }
+      voice.src.playbackRate.setTargetAtTime(voice.pitch * s.doppler, t, 0.05);
+      voice.filter.frequency.setTargetAtTime(1800 + 3650 * s.gain, t, 0.04);
+      voice.gain.gain.setTargetAtTime(s.gain * 0.25, t, 0.012);
+      voice.pan.pan.setTargetAtTime(s.pan, t, 0.04);
+    }
   }
 
   /** The saucers' drone: ours swells and rises as it flies faster; the invaders' is heard from far off. */
@@ -370,30 +424,59 @@ export class GameAudio {
     };
     update(this.flameVoices.own, own, ownGain, 0);
     update(this.flameVoices.nearby, nearby.strength, 0.68 * nearby.gain, nearby.pan);
-    if (this.flame) {
-      // Keep a little low rumble under the recording, and cover its first load.
-      const body = this.flameVoices.own ? 0.14 + 0.16 * own : 0.85;
-      this.flame.gain.gain.setTargetAtTime(body * own * ownGain * turbulence, t, own ? 0.028 : 0.06);
-      if (own > 0) this.flame.air.frequency.setTargetAtTime(1780 - 580 * own + 155 * Math.sin(t * 13), t, 0.04);
-    }
   }
 
-  private loadSample(ctx: AudioContext, name: Sample) {
-    let loading = this.sampleLoads.get(name);
+  private loadBank(ctx: AudioContext, bank: Bank) {
+    let loading = this.bankLoads.get(bank);
     if (!loading) {
-      loading = fetch(asset(`/sfx/${name}.${MP3_SAMPLES.has(name) ? 'mp3' : 'wav'}`))
+      loading = fetch(asset(`/sfx/${bank}.mp3`))
         .then(response => {
-          if (!response.ok) return null;
-          return response.arrayBuffer().then(bytes => ctx.decodeAudioData(bytes));
+          if (!response.ok) throw Error(response.statusText);
+          return response.arrayBuffer();
         })
+        .then(bytes => ctx.decodeAudioData(bytes))
         .then(buffer => {
-          if (buffer && this.ctx === ctx) this.sampleBuffers.set(name, buffer);
-          return buffer;
+          if (this.ctx === ctx) this.unpack(ctx, bank, buffer);
         })
-        .catch(() => null);
-      this.sampleLoads.set(name, loading);
+        .catch(() => {
+          // A failed loop is requested every frame. Back off before retrying.
+          setTimeout(() => {
+            if (this.ctx === ctx) this.bankLoads.delete(bank);
+          }, 3000);
+        });
+      this.bankLoads.set(bank, loading);
     }
     return loading;
+  }
+
+  private unpack(ctx: AudioContext, bank: Bank, audio: AudioBuffer) {
+    if (bank === 'monster-roar') {
+      this.sampleBuffers.set('monster-roar', audio);
+      return;
+    }
+    const hz = audio.sampleRate;
+    // Some decoders retain MP3 priming samples. The strongest sample in the
+    // silent leader is a reference pulse, never part of a playable clip.
+    const data = audio.getChannelData(0);
+    let zero = 0;
+    for (let i = 1; i < hz * 0.13; i++) if (Math.abs(data[i]) > Math.abs(data[zero])) zero = i;
+
+    for (const name of Object.keys(CLIPS) as Sample[]) {
+      const [group, offset, seconds, loop] = CLIPS[name];
+      if (group !== bank) continue;
+      const start = zero + Math.round(offset * hz), length = Math.round(seconds * hz);
+      const fade = loop ? Math.round(hz * 0.012) : 0;
+      if (start + length + fade > data.length) throw Error('Incomplete audio bank: ' + bank);
+      const clip = ctx.createBuffer(audio.numberOfChannels, length, hz);
+      for (let channel = 0; channel < audio.numberOfChannels; channel++) {
+        const src = audio.getChannelData(channel), dst = clip.getChannelData(channel);
+        dst.set(src.subarray(start, start + length));
+        // The extra tail contains a second copy of the head. Blend from it to
+        // hide small codec differences at the seam, keeping the exact period.
+        for (let i = 0; i < fade; i++) dst[i] += (src[start + length + i] - dst[i]) * (1 - i / fade);
+      }
+      this.sampleBuffers.set(name, clip);
+    }
   }
 
   /**
@@ -404,7 +487,7 @@ export class GameAudio {
     opts: { skip?: number; delay?: number; lowpass?: number } = {}) {
     const ctx = this.ctx, out = this.master;
     if (!ctx || !out || gain < 0.01) return;
-    const play = (buffer: AudioBuffer) => {
+    this.whenReady(ctx, name, buffer => {
       const source = ctx.createBufferSource(), level = ctx.createGain(), panner = ctx.createStereoPanner();
       const now = ctx.currentTime + (opts.delay ?? 0);
       const offset = (opts.skip ?? 0) * buffer.duration;
@@ -430,7 +513,10 @@ export class GameAudio {
       source.onended = () => { source.disconnect(); filter?.disconnect(); level.disconnect(); panner.disconnect(); };
       source.start(now, offset);
       if (fade) source.stop(now + duration);
-    };
+    });
+  }
+
+  private whenReady(ctx: AudioContext, name: Sample, play: (buffer: AudioBuffer) => void) {
     const buffer = this.sampleBuffers.get(name);
     if (buffer) {
       play(buffer);
@@ -440,163 +526,58 @@ export class GameAudio {
     const started = performance.now();
     const request = Symbol();
     this.samplePending.set(name, request);
-    void this.loadSample(ctx, name).then(decoded => {
+    void this.loadBank(ctx, CLIPS[name][0]).then(() => {
+      const decoded = this.sampleBuffers.get(name);
       if (this.ctx !== ctx || this.samplePending.get(name) !== request) return;
       this.samplePending.delete(name);
       if (decoded && performance.now() - started < 180) play(decoded);
     });
   }
 
-  private sirenBuffer(ctx: AudioContext, kind: SirenKind) {
-    const cached = this.sirenBuffers.get(kind);
-    if (cached) return cached;
-    const rate = 24_000;
-    const samples = synthesizeSiren(kind, rate);
-    const buffer = ctx.createBuffer(1, samples.length, rate);
-    buffer.getChannelData(0).set(samples);
-    this.sirenBuffers.set(kind, buffer);
-    return buffer;
-  }
-
-  private makeNoise(brown: boolean) {
-    const ctx = this.ctx!;
-    const buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    let last = 0;
-    for (let i = 0; i < data.length; i++) {
-      const white = Math.random() * 2 - 1;
-      if (brown) { last = (last + 0.02 * white) / 1.02; data[i] = last * 3.5; }
-      else data[i] = white;
+  /** Hold a continuous sound across frames. Pick up a pending decode next frame. */
+  private carLoop(name: Sample, level: number, rate: number, cutoff: number, t: number, smooth = 0.06) {
+    let voice = this.carLoops.get(name);
+    if (!voice) {
+      if (!level) return;
+      const loaded = this.loopVoice(name);
+      if (!loaded) return;
+      voice = loaded;
+      voice.src.playbackRate.value = rate;
+      voice.filter.frequency.value = cutoff;
+      this.carLoops.set(name, voice);
     }
-    return buffer;
-  }
-
-  private loop(buffer: AudioBuffer) {
-    const src = this.ctx!.createBufferSource();
-    src.buffer = buffer;
-    src.loop = true;
-    src.start();
-    return src;
-  }
-
-  private buildCar() {
-    const ctx = this.ctx!, out = this.master!;
-    // engine: a sawtooth at the firing rate and a square an octave down, through a soft clip and a lowpass
-    const a = ctx.createOscillator(); a.type = 'sawtooth';
-    const b = ctx.createOscillator(); b.type = 'square';
-    const mix = ctx.createGain(); mix.gain.value = 0.5;
-    const drive = ctx.createWaveShaper(); drive.curve = this.curve(1.3);
-    const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.Q.value = 0.9;
-    const gain = ctx.createGain(); gain.gain.value = 0;
-    a.connect(mix); b.connect(mix); mix.connect(drive); drive.connect(filter); filter.connect(gain); gain.connect(out);
-    a.start(); b.start();
-    this.engine = { a, b, drive, filter, gain };
-    // tyres scrubbing: a pulsing "uh-uh-uh" — a hum on the vowel "oo" with a breath of
-    // "h" in it, chopped by a tremolo that runs faster as the car slides faster
-    const ta = ctx.createOscillator(); ta.type = 'triangle'; ta.frequency.value = 330;
-    const tb = ctx.createOscillator(); tb.type = 'triangle'; tb.frequency.value = 495;
-    const vowel = ctx.createBiquadFilter(); vowel.type = 'bandpass'; vowel.frequency.value = 850; vowel.Q.value = 1.4;
-    const breathSrc = this.loop(this.noise!);
-    const breathFilter = ctx.createBiquadFilter(); breathFilter.type = 'lowpass'; breathFilter.frequency.value = 1600;
-    const breath = ctx.createGain(); breath.gain.value = 0.35;
-    const chop = ctx.createGain(); chop.gain.value = 0.5;
-    const lfo = ctx.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 10;
-    const depth = ctx.createGain(); depth.gain.value = 0.5;
-    const tg = ctx.createGain(); tg.gain.value = 0;
-    ta.connect(vowel); tb.connect(vowel); vowel.connect(chop);
-    breathSrc.connect(breathFilter); breathFilter.connect(breath); breath.connect(chop);
-    lfo.connect(depth); depth.connect(chop.gain);
-    chop.connect(tg); tg.connect(out);
-    ta.start(); tb.start(); lfo.start();
-    this.tyres = { a: ta, b: tb, lfo, gain: tg };
-    // wind: low noise rising with speed
-    const windSrc = this.loop(this.noise!);
-    const wf = ctx.createBiquadFilter(); wf.type = 'lowpass'; wf.frequency.value = 500;
-    const wg = ctx.createGain(); wg.gain.value = 0;
-    windSrc.connect(wf); wf.connect(wg); wg.connect(out);
-    this.wind = { filter: wf, gain: wg };
-    // the town: a deep rumble of far traffic
-    const townSrc = this.loop(this.brown!);
-    const nf = ctx.createBiquadFilter(); nf.type = 'lowpass'; nf.frequency.value = 350;
-    const ng = ctx.createGain(); ng.gain.value = 0;
-    townSrc.connect(nf); nf.connect(ng); ng.connect(out);
-    this.town = { gain: ng };
-    // horn: two square tones a third apart
-    const hg = ctx.createGain(); hg.gain.value = 0;
-    const hf = ctx.createBiquadFilter(); hf.type = 'lowpass'; hf.frequency.value = 1800;
-    for (const f of [415, 520]) {
-      const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = f; o.connect(hf); o.start();
+    voice.gain.gain.setTargetAtTime(level, t, smooth);
+    if (level > 0) {
+      voice.src.playbackRate.setTargetAtTime(rate, t, 0.04);
+      voice.filter.frequency.setTargetAtTime(cutoff, t, smooth);
     }
-    hf.connect(hg); hg.connect(out);
-    this.horn = hg;
-    // the mech's jets: a deep roar of brown noise and a hiss of white over it
-    const roarSrc = this.loop(this.brown!);
-    const rf = ctx.createBiquadFilter(); rf.type = 'lowpass'; rf.frequency.value = 600;
-    const rg = ctx.createGain(); rg.gain.value = 0;
-    roarSrc.connect(rf); rf.connect(rg); rg.connect(out);
-    const hissSrc = this.loop(this.noise!);
-    const sf = ctx.createBiquadFilter(); sf.type = 'bandpass'; sf.frequency.value = 2200; sf.Q.value = 0.6;
-    const sg = ctx.createGain(); sg.gain.value = 0;
-    hissSrc.connect(sf); sf.connect(sg); sg.connect(out);
-    this.jets = { roar: rg, roarFilter: rf, hiss: sg };
-
-    const fireGain = ctx.createGain();
-    fireGain.gain.value = 0;
-    const fireBody = ctx.createBiquadFilter();
-    fireBody.type = 'lowpass';
-    fireBody.frequency.value = 460;
-    fireBody.Q.value = 0.65;
-    this.loop(this.brown!).connect(fireBody).connect(fireGain);
-    const fireAir = ctx.createBiquadFilter();
-    fireAir.type = 'bandpass';
-    fireAir.frequency.value = 1400;
-    fireAir.Q.value = 0.65;
-    const airGain = ctx.createGain();
-    airGain.gain.value = 0.37;
-    this.loop(this.noise!).connect(fireAir).connect(airGain).connect(fireGain);
-    fireGain.connect(out);
-    this.flame = { gain: fireGain, air: fireAir };
-  }
-
-  private curve(amount: number): Float32Array<ArrayBuffer> {
-    const n = 1024, curve = new Float32Array(new ArrayBuffer(n * 4));
-    for (let i = 0; i < n; i++) {
-      const x = i / (n - 1) * 2 - 1;
-      curve[i] = Math.tanh(x * amount) / Math.tanh(amount);
-    }
-    return curve;
   }
 
   /** Once a frame: our car, the street, sirens and engines around. */
   frame(f: AudioFrame) {
     const ctx = this.ctx;
-    if (!ctx || !this.engine || !this.tyres || !this.wind || !this.town) return;
+    if (!ctx) return;
+    if (!f.active && (this.radio || this.pendingRadio)) this.stopRadio();
     const t = ctx.currentTime;
-    const smooth = 0.06;
-    // our own car and the air around it fade as the camera rises (the M map: barely a murmur)
+    // Our own car and the air around it fade as the camera rises.
     const near = clamp(22 / Math.max(1, f.ear), 0.06, 1) ** 0.7;
     this.heard = f;
-    const on = (f.active ? 1 : 0) * near;
+    const on = f.active ? near : 0;
     this.nearness = near;
-    // ---- our engine: pitch from revs; a bigger engine sits lower (a small four buzzes,
-    // a V8 rumbles) — the tone stays under ~225 Hz and the filter keeps it warm
-    const size = f.litres < 1.9 ? 1.2 : f.litres < 3.2 ? 1 : f.litres < 5.5 ? 0.82 : 0.7;
-    const pitch = (48 + clamp(f.revs) * 185) * size * ENGINE_PITCH_RATIO;
-    this.engine.a.frequency.setTargetAtTime(pitch, t, 0.03);
-    this.engine.b.frequency.setTargetAtTime(pitch / 2, t, 0.03);
-    this.engine.filter.frequency.setTargetAtTime(220 + clamp(f.revs) * 1300 + (f.boost ? 450 : 0), t, smooth);
-    // the boost growls: a harder clip (swapped only when it changes)
-    if (f.boost !== this.boosting) {
-      this.boosting = f.boost;
-      this.engine.drive.curve = this.curve(f.boost ? 2.2 : 1.3);
-    }
-    const engineLevel = f.muteEngine ? 0 : (0.09 + (f.throttle ? 0.07 : 0) + clamp(f.revs) * 0.06 + (f.boost ? 0.05 : 0)) * on;
-    if (this.jets) {
-      const jet = clamp(f.jet ?? 0);
-      this.jets.roar.gain.setTargetAtTime(jet * 0.55 * on, t, 0.08);
-      this.jets.roarFilter.frequency.setTargetAtTime(350 + jet * 900, t, 0.1);
-      this.jets.hiss.gain.setTargetAtTime(jet * 0.07 * on, t, 0.08);
-    }
+
+    // Equal-power crossfades. The takes have 36, 80 and 164 firings per second.
+    // Match firing rates at each crossover so revs stay continuous on the throttle.
+    const rev = clamp((f.revs - 0.08) / 0.92);
+    const size = f.litres < 1.9 ? 1.13 : f.litres < 3.2 ? 1 : f.litres < 5.5 ? 0.88 : 0.77;
+    const hz = 36 + 142 * rev, pitch = hz * size;
+    const mid = clamp((hz - 36) / 44), high = clamp((hz - 80) / 84);
+    const level = f.muteEngine ? 0 : (0.117 + (f.throttle ? 0.095 : 0) + rev * 0.09 + (f.boost ? 0.06 : 0)) * on;
+    const cutoff = 590 + rev * 2250 + (f.throttle ? 920 : 0) + (f.boost ? 1200 : 0);
+    this.carLoop('engine-idle', level * Math.sqrt(1 - mid), pitch / 36, cutoff, t);
+    this.carLoop('engine-cruise', level * Math.sqrt(mid - high), pitch / 80, cutoff, t);
+    this.carLoop('engine-power', level * 0.82 * Math.sqrt(high), pitch / 164, cutoff, t);
+    const jet = clamp(f.jet ?? 0);
+    this.carLoop('thruster', jet * 0.42 * on, 0.77 + jet * 0.32, 900 + jet * 3600, t, 0.08);
     this.flameFrame(f, t, near);
     const spraying = f.active && f.waterSpraying;
     if (spraying && !this.waterVoice) {
@@ -604,60 +585,59 @@ export class GameAudio {
       if (this.waterVoice) this.waterVoice.filter.frequency.value = 9000;
     }
     this.waterVoice?.gain.gain.setTargetAtTime(spraying ? 0.72 * Math.sqrt(near) : 0, t, spraying ? 0.035 : 0.065);
-    this.engine.gain.gain.setTargetAtTime(engineLevel, t, smooth);
     this.humFrame(f, t, on);
-    // ---- tyres: squeal on a big slide at speed
-    // a hard corner at speed whimpers (the everyday drift tops out at ~0.42 rad), a real
-    // slide or a spin screams; the pitch wavers a little like rubber does
-    const squeal = clamp((Math.abs(f.slip) - 0.34) * 2.2) * clamp(Math.abs(f.speed) / 10);
-    // "uh-uh-uh": 7 … 15 pulses a second as the slide gets faster, the hum a touch higher
-    const pulse = 7 + clamp(Math.abs(f.speed) / 25) * 8;
-    this.tyres.lfo.frequency.setTargetAtTime(pulse, t, 0.05);
-    this.tyres.a.frequency.setTargetAtTime(600 + squeal * 160, t, 0.05);
-    this.tyres.b.frequency.setTargetAtTime((600 + squeal * 160) * 1.5, t, 0.05);
-    this.tyres.gain.gain.setTargetAtTime(squeal * 0.3 * on, t, 0.04);
-    // ---- wind with speed
-    const rush = clamp(Math.abs(f.speed) / 70);
-    this.wind.gain.gain.setTargetAtTime(rush * rush * 0.1 * on, t, 0.3);
-    this.wind.filter.frequency.setTargetAtTime(300 + rush * 700, t, 0.3);
-    // ---- the town by day, softer at night; nearly nothing out in the fields
-    this.town.gain.gain.setTargetAtTime(f.urban * (0.11 - 0.07 * f.night) * on, t, 0.8);
+
+    const speed = Math.abs(f.speed);
+    const squeal = clamp((Math.abs(f.slip) - 0.34) * 2.2) * clamp(speed / 10);
+    this.carLoop('skid', squeal * 0.32 * on, 0.8 + squeal * 0.23 + clamp(speed / 45) * 0.13,
+      1450 + 3750 * squeal, t, 0.04);
+    const rush = clamp(speed / 70);
+    this.carLoop('road', Math.sqrt(rush) * (0.052 + 0.133 * rush) * on, 0.73 + rush * 0.51, 920 + rush * 2900, t, 0.21);
+    this.carLoop('city', f.urban * (0.058 - 0.037 * f.night) * on, 1, 1200, t, 0.8);
+    this.carLoop('horn', this.hornHeld ? 0.32 * on : 0, 1, 5500, t, 0.015);
+    this.hornsFrame(ctx, f, t);
+
     // ---- sirens: the police after us, and ours
     const wanted = new Map<string, { kind: SirenKind; s: ReturnType<typeof spatial> }>();
+    let nearestPatrol = Infinity;
     if (f.active) {
       for (const car of f.police) {
         const s = spatial(f, car, 1500);
-        if (s.gain > 0.01) wanted.set(car.id, { kind: car.kind ?? 'police', s });
+        if (s.gain <= 0.01) continue;
+        const kind = car.kind ?? 'police';
+        wanted.set(car.id, { kind, s });
+        if (kind === 'police') nearestPatrol = Math.min(nearestPatrol, s.d);
       }
       if (f.ownSiren) wanted.set('__own', { kind: f.ownSiren, s: { d: 0, gain: 0.55 * near, pan: 0, doppler: 1 } });
     }
+    // Pausing silences the exchange without announcing the same arrival again on resume.
+    if (!f.active && f.police.length) this.patrol?.cancelReply();
+    else this.patrolFrame(ctx, nearestPatrol, f.ear);
+    const sirenLevel = this.radio?.police ? 0.07 : 0.116;
     for (const [id, voice] of this.sirens) {
       if (wanted.has(id)) continue;
       voice.gain.gain.setTargetAtTime(0, t, 0.1);
-      voice.source.stop(t + 0.5);
+      voice.src.stop(t + 0.5);
       this.sirens.delete(id);
     }
     for (const [id, want] of wanted) {
       let voice = this.sirens.get(id);
       if (!voice || voice.kind !== want.kind) {
-        if (voice) { voice.gain.gain.setTargetAtTime(0, t, 0.05); voice.source.stop(t + 0.3); }
-        const source = ctx.createBufferSource();
-        const buffer = this.sirenBuffer(ctx, want.kind);
-        source.buffer = buffer;
-        source.loop = true;
-        source.playbackRate.value = want.s.doppler;
-        const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.Q.value = 0.2;
-        const gain = ctx.createGain(); gain.gain.value = 0;
-        const pan = ctx.createStereoPanner();
-        source.connect(filter); filter.connect(gain); gain.connect(pan); pan.connect(this.master!);
-        source.onended = () => { source.disconnect(); filter.disconnect(); gain.disconnect(); pan.disconnect(); };
-        source.start(t, id === '__own' ? 0 : Math.random() * buffer.duration);
-        voice = { source, filter, gain, pan, kind: want.kind };
+        if (voice) {
+          voice.gain.gain.setTargetAtTime(0, t, 0.05);
+          voice.src.stop(t + 0.3);
+          this.sirens.delete(id);
+        }
+        const loop = this.loopVoice(`siren-${want.kind}`, id === '__own');
+        if (!loop) continue;
+        loop.src.playbackRate.value = want.s.doppler;
+        voice = { ...loop, kind: want.kind };
         this.sirens.set(id, voice);
       }
-      voice.source.playbackRate.setTargetAtTime(want.s.doppler, t, 0.08);
+      voice.src.playbackRate.setTargetAtTime(want.s.doppler, t, 0.08);
       voice.filter.frequency.setTargetAtTime(1250 + 3000 / (1 + want.s.d / 145), t, 0.1);
-      voice.gain.gain.setTargetAtTime(want.s.gain * 0.22, t, 0.08);
+      const gain = want.kind === 'police' ? sirenLevel * POLICE_GAIN : sirenLevel;
+      voice.gain.gain.setTargetAtTime(want.s.gain * gain, t, 0.08);
       voice.pan.pan.setTargetAtTime(want.s.pan, t, 0.08);
     }
     // ---- other cars' engines nearby (the closest few)
@@ -668,26 +648,21 @@ export class GameAudio {
     for (const [id, voice] of this.motors) {
       if (keep.has(id)) continue;
       voice.gain.gain.setTargetAtTime(0, t, 0.1);
-      voice.osc.stop(t + 0.5);
+      voice.src.stop(t + 0.5);
       this.motors.delete(id);
     }
     for (const { car, s } of nearby) {
       let voice = this.motors.get(car.id);
       if (!voice) {
-        const osc = ctx.createOscillator(); osc.type = 'sawtooth';
-        const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 700;
-        const gain = ctx.createGain(); gain.gain.value = 0;
-        const pan = ctx.createStereoPanner();
-        osc.connect(filter); filter.connect(gain); gain.connect(pan); pan.connect(this.master!);
-        osc.start();
-        voice = { osc, filter, gain, pan };
+        const loop = this.loopVoice('engine-cruise');
+        if (!loop) continue;
+        voice = loop;
         this.motors.set(car.id, voice);
       }
       const speed = Math.hypot(car.velocity[0], car.velocity[1]);
-      const pitch = (40 + speed * 3.2) * s.doppler * ENGINE_PITCH_RATIO;
-      voice.osc.frequency.setTargetAtTime(pitch, t, 0.08);
-      voice.filter.frequency.setTargetAtTime(400 + speed * 30, t, 0.1);
-      voice.gain.gain.setTargetAtTime(s.gain * 0.07, t, 0.1);
+      voice.src.playbackRate.setTargetAtTime((0.55 + clamp(speed / 46) * 1.26) * s.doppler, t, 0.08);
+      voice.filter.frequency.setTargetAtTime(480 + speed * 33, t, 0.1);
+      voice.gain.gain.setTargetAtTime(s.gain * 0.102, t, 0.1);
       voice.pan.pan.setTargetAtTime(s.pan, t, 0.1);
     }
     const dt = this.lastFrame ? Math.min(0.2, t - this.lastFrame) : 0;
@@ -701,7 +676,6 @@ export class GameAudio {
    * the old ones ring their bell now and then.
    */
   private trainsFrame(f: AudioFrame, t: number, dt: number) {
-    const ctx = this.ctx!;
     const near = f.active
       ? f.trains.map((train) => ({ train, s: spatial(f, train, 450) })).filter((e) => e.s.gain > 0.01).sort((a, b) => a.s.d - b.s.d).slice(0, 3)
       : [];
@@ -709,28 +683,25 @@ export class GameAudio {
     for (const [id, voice] of this.trainVoices) {
       if (keep.has(id)) continue;
       voice.gain.gain.setTargetAtTime(0, t, 0.2);
-      voice.osc.stop(t + 1);
+      voice.src.stop(t + 1);
       this.trainVoices.delete(id);
     }
     for (const { train, s } of near) {
       let voice = this.trainVoices.get(train.id);
       if (!voice) {
-        const osc = ctx.createOscillator(); osc.type = 'sawtooth';
-        const filter = ctx.createBiquadFilter(); filter.type = 'lowpass';
-        const gain = ctx.createGain(); gain.gain.value = 0;
-        const pan = ctx.createStereoPanner();
-        osc.connect(filter); filter.connect(gain); gain.connect(pan); pan.connect(this.master!);
-        osc.start();
-        voice = { osc, filter, gain, pan, clack: 0, chuff: 0, whistled: false, rang: 0 };
+        const loop = this.loopVoice('rail');
+        if (!loop) continue;
+        voice = { ...loop, clack: 0, chuff: 0, whistled: false, rang: 0 };
         this.trainVoices.set(train.id, voice);
       }
       const speed = Math.hypot(train.velocity[0], train.velocity[1]);
       const steam = train.kind === 'rail' && train.vintage;
       // the steady voice: an electric hum (higher with speed), or a low firebox rumble
-      const hum = steam ? 45 : train.kind === 'tram' ? 120 + speed * 9 : 70 + speed * 6;
-      voice.osc.frequency.setTargetAtTime(hum * s.doppler, t, 0.2);
-      voice.filter.frequency.setTargetAtTime(steam ? 260 : 600 + speed * 25, t, 0.2);
-      voice.gain.gain.setTargetAtTime(s.gain * (steam ? 0.05 : 0.06) * clamp(0.3 + speed / 10), t, 0.2);
+      const speedFactor = clamp(speed / 32);
+      const rate = steam ? 0.56 : (train.kind === 'tram' ? 0.81 : 0.58) + speedFactor * 0.86;
+      voice.src.playbackRate.setTargetAtTime(rate * s.doppler, t, 0.2);
+      voice.filter.frequency.setTargetAtTime(steam ? 510 : 830 + speedFactor * 2900, t, 0.2);
+      voice.gain.gain.setTargetAtTime(s.gain * (steam ? 0.13 : 0.16) * clamp(0.3 + speed / 10), t, 0.2);
       voice.pan.pan.setTargetAtTime(s.pan, t, 0.1);
       const level = s.gain;
       // clack-clack over the joints: a pair every rail length (25 m)
@@ -738,9 +709,9 @@ export class GameAudio {
         voice.clack += dt * speed / 25;
         if (voice.clack >= 1) {
           voice.clack %= 1;
-          const loud = level * (train.kind === 'tram' ? 0.12 : 0.22);
-          this.burstAt(0, { type: 'bandpass', from: 1500, to: 700, q: 3, level: loud, length: 0.05 }, s.pan);
-          this.burstAt(0.11, { type: 'bandpass', from: 1300, to: 600, q: 3, level: loud * 0.85, length: 0.05 }, s.pan);
+          const loud = level * (train.kind === 'tram' ? 0.21 : 0.36);
+          this.sample('clack', loud, s.pan, s.doppler);
+          this.sample('clack', loud * 0.85, s.pan, s.doppler * 0.93, undefined, { delay: clamp(2.4 / speed, 0.06, 0.25) });
         }
       }
       // steam: four chuffs per wheel turn (2 m driving wheels), even standing a little
@@ -748,128 +719,188 @@ export class GameAudio {
         voice.chuff += dt * Math.max(0.6, speed / (Math.PI * 2) * 4);
         if (voice.chuff >= 1) {
           voice.chuff %= 1;
-          this.burstAt(0, { type: 'bandpass', from: 900, to: 300, q: 0.7, level: level * 0.3, length: 0.22, attack: 0.02 }, s.pan);
+          this.sample('steam', level * 0.27, s.pan, s.doppler * (0.96 + Math.random() * 0.08));
         }
         if (!voice.whistled && s.d < 250) {
           voice.whistled = true;
-          this.whistle(level, s.pan, s.doppler);
+          this.sample('whistle', level * 0.31, s.pan, s.doppler);
         }
       }
       // an old tram rings now and then when close
       if (train.kind === 'tram' && train.vintage && s.d < 120 && t - voice.rang > 7) {
         voice.rang = t;
-        for (const at of [0, 0.32]) this.bell(at, level, s.pan);
+        for (const delay of [0, 0.32]) this.sample('tram-bell', level * 0.36, s.pan, s.doppler, undefined, { delay });
       }
-    }
-  }
-
-  private whistle(level: number, pan: number, doppler: number) {
-    const ctx = this.ctx!, t = ctx.currentTime;
-    const p = ctx.createStereoPanner(); p.pan.value = pan; p.connect(this.master!);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(0.12 * level + 0.0001, t + 0.15);
-    g.gain.setValueAtTime(0.12 * level + 0.0001, t + 1.1);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 1.5);
-    g.connect(p);
-    // a chord of three pipes
-    for (const f of [440, 554, 659]) {
-      const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = f * doppler;
-      o.connect(g); o.start(t); o.stop(t + 1.6);
-    }
-  }
-
-  private bell(at: number, level: number, pan: number) {
-    const ctx = this.ctx!, t = ctx.currentTime + at;
-    const p = ctx.createStereoPanner(); p.pan.value = pan; p.connect(this.master!);
-    for (const [f, l] of [[1180, 1], [2950, 0.4]] as const) {
-      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.12 * level * l + 0.0001, t + 0.004);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
-      o.connect(g); g.connect(p); o.start(t); o.stop(t + 1);
     }
   }
 
   // ---- one-shots -----------------------------------------------------------
 
-  private burstAt(at: number, opts: { type: BiquadFilterType; from: number; to: number; q?: number; level: number; length: number; attack?: number }, pan: number) {
-    const ctx = this.ctx;
-    if (!ctx || !this.noise || opts.level < 0.002) return;
-    const t = ctx.currentTime + at;
-    const src = ctx.createBufferSource(); src.buffer = this.noise;
-    const filter = ctx.createBiquadFilter(); filter.type = opts.type; filter.Q.value = opts.q ?? 1;
-    filter.frequency.setValueAtTime(opts.from, t);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(20, opts.to), t + opts.length);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(opts.level, t + (opts.attack ?? 0.005));
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + opts.length);
-    const p = ctx.createStereoPanner(); p.pan.value = pan;
-    src.connect(filter); filter.connect(gain); gain.connect(p); p.connect(this.master!);
-    src.start(t, Math.random() * 1.5);
-    src.stop(t + opts.length + 0.05);
+  /** Pick a different take on consecutive hits, even when the groups are interleaved. */
+  private variation(group: readonly Sample[]) {
+    const last = this.lastTake.get(group);
+    const index = last == null ? Math.floor(Math.random() * group.length)
+      : (last + 1 + Math.floor(Math.random() * (group.length - 1))) % group.length;
+    this.lastTake.set(group, index);
+    return group[index];
   }
 
-
-  private burst(opts: { type: BiquadFilterType; from: number; to: number; q?: number; level: number; length: number; attack?: number }) {
-    const ctx = this.ctx;
-    if (!ctx || !this.noise) return;
-    const t = ctx.currentTime;
-    const src = ctx.createBufferSource(); src.buffer = this.noise;
-    const filter = ctx.createBiquadFilter(); filter.type = opts.type; filter.Q.value = opts.q ?? 1;
-    filter.frequency.setValueAtTime(opts.from, t);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(20, opts.to), t + opts.length);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(opts.level, t + (opts.attack ?? 0.005));
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + opts.length);
-    src.connect(filter); filter.connect(gain); gain.connect(this.master!);
-    src.start(t, Math.random() * 1.5);
-    src.stop(t + opts.length + 0.05);
-  }
-
-  private tone(freq: number, at: number, length: number, level: number, type: OscillatorType = 'sine', to?: number) {
-    const ctx = this.ctx;
-    if (!ctx) return;
-    const t = ctx.currentTime + at;
-    const osc = ctx.createOscillator(); osc.type = type;
-    osc.frequency.setValueAtTime(freq, t);
-    if (to) osc.frequency.exponentialRampToValueAtTime(to, t + length);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(level, t + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + length);
-    osc.connect(gain); gain.connect(this.master!);
-    osc.start(t);
-    osc.stop(t + length + 0.05);
-  }
-
-  /** the rocket lock: two quick high pips from the cockpit */
   lockOn() {
-    this.tone(2200, 0, 0.06, 0.07, 'square');
-    this.tone(2200, 0.09, 0.06, 0.07, 'square');
+    this.sample('lock-on', 0.088 * this.nearness, 0, 1);
   }
 
-  /** a coin picked up: a bright two-note chime */
+  private radio?: { source: AudioBufferSourceNode; level: GainNode; police: boolean };
+  private patrol?: PatrolRadio;
+  private policeBank?: Float32Array;
+  private policeLoadAt = 0;
+  private pendingRadio?: symbol;
+  private radioReady = 0;
+  private botReady = 0;
+  private contactIndex = 0;
+  private dragonReady = 0;
+  private dragonIndex = { arrival: 0, spiral: 0, rear: 0, tail: 0, attack: 0, kill: 0 };
+  private lastReport = new Map<Line, number>();
+
+  private stopRadio() {
+    this.pendingRadio = undefined;
+    this.radio?.source.stop();
+    this.radio = undefined;
+    this.radioReady = this.botReady = this.dragonReady = 0;
+    this.lastReport.clear();
+  }
+
+  private patrolFrame(ctx: AudioContext, distance: number, ear: number) {
+    if (distance === Infinity) {
+      this.patrol = undefined;
+      if (this.radio?.police) this.fadeRadio(ctx.currentTime);
+      return;
+    }
+    if (this.hidden || !this.volume || !this.master) return;
+    const now = ctx.currentTime;
+    // Load once on demand. Only a live frame can start a transmission after decoding.
+    if (!this.policeBank) {
+      if (now < this.policeLoadAt) return;
+      this.policeLoadAt = Infinity;
+      void loadPoliceBank().then(bank => {
+        if (this.ctx === ctx) this.policeBank = bank;
+      }).catch(() => {
+        if (this.ctx === ctx) this.policeLoadAt = ctx.currentTime + 3;
+      });
+      return;
+    }
+    if (this.pendingRadio || now < this.radioReady) return;
+    // Zoom changes the ear's height, not the patrol's distance along the ground.
+    const ground = Math.sqrt(Math.max(0, distance * distance - ear * ear));
+    const call = (this.patrol ??= new PatrolRadio()).next(ground, now);
+    if (!call) return;
+    let settings = policeDefaults;
+    try { settings = policeSettings(); } catch { /* Storage is optional. */ }
+    const samples = transmission(this.policeBank, call, settings);
+    const buffer = ctx.createBuffer(1, samples.length, policeRate);
+    buffer.getChannelData(0).set(samples);
+    this.playRadio(buffer, 0.75 * POLICE_GAIN, 0, call);
+  }
+
+  private fadeRadio(now: number) {
+    if (!this.radio) return;
+    this.radio.level.gain.setTargetAtTime(0, now, .006);
+    this.radio.source.stop(now + .03);
+    this.radio = undefined;
+    this.radioReady = now + .03;
+  }
+
+  private playRadio(buffer: AudioBuffer, gain: number, pan: number, police?: PoliceCall, offset = 0, duration = buffer.duration) {
+    const ctx = this.ctx, out = this.master;
+    if (!ctx || !out) return;
+    const source = ctx.createBufferSource(), level = ctx.createGain(), panner = ctx.createStereoPanner();
+    source.buffer = buffer;
+    level.gain.value = gain;
+    panner.pan.value = pan;
+    source.connect(level).connect(panner).connect(out);
+    this.radio = { source, level, police: !!police };
+    this.radioReady = ctx.currentTime + duration + (police?.gap ?? 0.4);
+    source.onended = () => {
+      if (this.radio?.source === source) this.radio = undefined;
+      source.disconnect(); level.disconnect(); panner.disconnect();
+    };
+    source.start(0, offset, duration);
+  }
+
+  robotContact(voice: RobotVoice, at: Position) {
+    if (!this.ctx || this.ctx.currentTime < this.botReady || this.ctx.currentTime < this.radioReady) return;
+    const { gain, pan } = this.placed(at, 190);
+    if (gain < 0.1) return;
+    const reports: RobotLine[] = ['spotted', 'contact', 'locked'];
+    if (this.robotLine(voice, reports[this.contactIndex % reports.length], Math.sqrt(gain), pan)) {
+      this.contactIndex++;
+      this.botReady = this.ctx.currentTime + 11;
+    }
+  }
+
+  robotLine(voice: RobotVoice, line: RobotLine, gain = 1, pan = 0) {
+    return this.speak(voice, line, gain, pan);
+  }
+
+  dragonLine(cue: DragonCue, at: Position | null = null) {
+    const ctx = this.ctx;
+    const priority = cue === 'arrival' || cue === 'spiral';
+    if (!ctx || (!priority && ctx.currentTime < this.dragonReady)) return false;
+    const { gain, pan } = at ? this.placed(at, cue === 'arrival' ? 4000 : 1200) : { gain: 1, pan: 0 };
+    if (!gain) return false;
+    const lines = DRAGON_LINES[cue];
+    const line = lines[this.dragonIndex[cue] % lines.length];
+    // The opening line has to carry over the score while the dragon is still far away.
+    const level = Math.min(1, (cue === 'arrival' ? 3.5 : 2) * Math.sqrt(gain));
+    if (!this.speak('dragon', line, level, pan, priority)) return false;
+    this.dragonIndex[cue]++;
+    this.dragonReady = ctx.currentTime + 8;
+    return true;
+  }
+
+  /** The dragon's entrance and spiral warning take priority over radio chatter. */
+  private speak(voice: Voice, line: Line, gain: number, pan: number, priority = false) {
+    const ctx = this.ctx, out = this.master;
+    if (!ctx || !out || this.hidden || !this.volume || !this.heard?.active) return false;
+    const now = ctx.currentTime;
+    if (!priority && (now < this.radioReady || this.pendingRadio)) return false;
+    if (now - (this.lastReport.get(line) ?? -Infinity) < (line === 'purging' ? 2.5 : 6)) return false;
+    const request = this.pendingRadio = Symbol();
+    void this.voices.get(ctx, voice).then(({ buffer, cuts }) => {
+      if (this.pendingRadio !== request || this.ctx !== ctx || this.hidden || !this.volume || !this.heard?.active || ctx.currentTime - now > 1.2) return;
+      const cut = cuts[line];
+      if (!cut) return;
+      if (priority) this.fadeRadio(ctx.currentTime);
+      this.playRadio(buffer, gain, pan, undefined, cut[0] / voiceRate, cut[1] / voiceRate);
+      this.lastReport.set(line, now);
+    }).catch(() => {
+      if (this.pendingRadio === request) this.radioReady = ctx.currentTime + 3;
+    }).finally(() => {
+      if (this.pendingRadio === request) this.pendingRadio = undefined;
+    });
+    return true;
+  }
+
+  private lastCoinAt = -Infinity;
+
   coin() {
-    const k = this.nearness;
-    this.tone(1320, 0, 0.09, 0.16 * k);
-    this.tone(1980, 0.07, 0.16, 0.13 * k);
+    // A pile of coins can be collected in one or two frames. Ring once for the pile.
+    const now = performance.now();
+    if (now - this.lastCoinAt < 85) return;
+    this.lastCoinAt = now;
+    this.sample('coin', this.nearness, 0, 1);
   }
 
-  private lastCrashAt = 0;
+  private lastCrashAt = -Infinity;
 
-  /** hitting a car or a wall; `strength` 0 … 1 */
+  /** Hitting a car or a wall. A car held against the wall can hit it on every physics step. */
   crash(strength: number) {
-    // a car held against a wall hits it on every physics step: one crash at a time
     const at = performance.now();
     if (at - this.lastCrashAt < 180) return;
     this.lastCrashAt = at;
-    const s = clamp(strength, 0.1, 1), k = this.nearness;
-    this.burst({ type: 'lowpass', from: 1800 + s * 2500, to: 200, level: (0.12 + s * 0.4) * k, length: 0.25 + s * 0.35 });
-    this.tone(70 + s * 30, 0, 0.18 + s * 0.2, (0.15 + s * 0.3) * k, 'sine', 40);
+    const s = clamp(strength, 0.1, 1);
+    const takes = s < 0.3 ? BUMPS : s < 0.73 ? CRASHES : WRECKS;
+    this.sample(this.variation(takes), (0.19 + 0.84 * s) * this.nearness, 0,
+      1.07 - s * 0.15 + Math.random() * 0.065, undefined, { lowpass: 2200 + 9200 * s });
   }
 
   /**
@@ -880,29 +911,32 @@ export class GameAudio {
    */
   knocked(kind: number, speed: number, height = 0) {
     const hard = clamp(speed / 25, 0.45, 1) * this.nearness;
-    if (kind === 0) {
+    if (kind === PROP_KIND.tree) {
       const size = clamp((height - 5) / 14, 0, 1); // ~5 m gnarled tree … ~19 m tall pine / eucalyptus
       const rate = 1.25 - size * 0.43 + (Math.random() - 0.5) * 0.08;
       this.sample('tree-fall', (0.55 + size * 0.45) * hard, 0, rate, 1.0 + size * 0.7,
         { lowpass: 14000 - size * 9000 });
-    } else if (kind === 1) {
+    } else if (kind === PROP_KIND.lamp) {
       this.sample('pole-hit', 0.85 * hard, 0, 0.94 + Math.random() * 0.12);
-    } else if (kind === 2) {
-      let pick: number;
-      do pick = Math.floor(Math.random() * STOP_CRASHES.length); while (pick === this.lastStopCrash && STOP_CRASHES.length > 1);
-      this.lastStopCrash = pick;
-      this.sample(STOP_CRASHES[pick], 0.95 * hard, 0, 0.95 + Math.random() * 0.1);
+    } else if (kind === PROP_KIND.shelter) {
+      this.sample(this.variation(STOP_CRASHES), 0.95 * hard, 0, 0.95 + Math.random() * 0.1);
+    } else if (kind === PROP_KIND.bollard || kind === PROP_KIND.railMast || kind === PROP_KIND.fence
+      || kind === PROP_KIND.bin || kind === PROP_KIND.dumpster) {
+      // A fence can shed several panels in consecutive frames.
+      const now = performance.now();
+      if (now - this.lastPropHit < 95) return;
+      this.lastPropHit = now;
+      const heavy = kind === PROP_KIND.dumpster || kind === PROP_KIND.railMast;
+      this.sample(this.variation(heavy ? CRASHES : BUMPS), 0.65 * hard, 0, heavy ? 0.91 : 1.15);
+      this.sample('debris', 0.32 * hard, 0, 1 + Math.random() * 0.25, heavy ? 0.76 : 0.4);
     }
   }
-  private lastStopCrash = -1;
+  private lastPropHit = -Infinity;
 
   /** the car comes down on the ground after a jump or a drop; `strength` 0 … 1 */
   land(strength: number) {
-    const s = clamp(strength, 0.15, 1), k = this.nearness;
-    this.tone(62, 0, 0.22 + s * 0.25, (0.25 + s * 0.45) * k, 'sine', 32);
-    this.burst({ type: 'lowpass', from: 700 + s * 600, to: 90, level: (0.12 + s * 0.3) * k, length: 0.2 + s * 0.25 });
-    // a rattle of the body
-    this.burst({ type: 'bandpass', from: 1800, to: 900, q: 2, level: 0.05 * s * k, length: 0.12 });
+    const s = clamp(strength, 0.15, 1);
+    this.sample('suspension', (0.32 + s * 0.65) * this.nearness, 0, 1.13 - 0.25 * s + Math.random() * 0.05);
   }
 
   /** a car blows up — `at` out in the world (null: ours, right here) */
@@ -914,11 +948,8 @@ export class GameAudio {
     this.lastBoom = now;
     // the recorded blast slowed right down into a long roar, the deep boom under it
     this.sample('explosion', 1.25 * gain, pan, 0.58 + Math.random() * 0.08);
-    this.tone(55, 0, 1.1, 0.5 * gain, 'sine', 24);
-    // debris patter
-    for (let i = 0; i < 5; i++) {
-      this.burstAt(0.35 + Math.random() * 0.9, { type: 'bandpass', from: 2500, to: 1200, q: 3, level: (0.05 + Math.random() * 0.06) * gain, length: 0.06 }, pan);
-    }
+    this.sample('rumble', 0.54 * gain, pan, 0.91 + Math.random() * 0.13);
+    this.sample('debris', 0.27 * gain, pan, 0.88 + Math.random() * 0.24, undefined, { delay: 0.31 });
   }
 
   /** a warhead going off against a wall or the ground: the recorded blast, quicker and cut short */
@@ -931,7 +962,6 @@ export class GameAudio {
     this.sample('explosion', 0.9 * gain, pan, 1.05 + Math.random() * 0.15, 0.7);
   }
 
-  /** how loud (and which side) a sound out in the world is to us: `at` null is ours, right here */
   /**
    * A dragon's fireball bursting: the explosion, heard much further off than a rocket's (they land up to a
    * kilometre away, and a volley's three each get their own), never fading below a distant thud.
@@ -944,10 +974,11 @@ export class GameAudio {
     if (gain < 0.01) return;
     this.lastFireballBoom = ctx.currentTime;
     this.sample('explosion', 1.1 * gain, pan, 0.55 + Math.random() * 0.08);
-    this.tone(48, 0, 1.2, 0.55 * gain, 'sine', 22);
+    this.sample('rumble', 0.6 * gain, pan, 0.84 + Math.random() * 0.1);
   }
   private lastFireballBoom = 0;
 
+  /** How loud and which side. A null position is ours, right here. */
   private placed(at: Position | null, reach: number) {
     if (!at || !this.heard) return { gain: this.nearness, pan: 0 };
     const s = spatial(this.heard, { id: 'placed', position: at, velocity: [0, 0] }, reach);
@@ -975,9 +1006,7 @@ export class GameAudio {
     if (gain < 0.01) return;
     this.lastLaunch = now;
     if (kind === 'fireball') {
-      // a big gout of flame: a roaring whoosh, low under it
-      this.burstAt(0, { type: 'bandpass', from: 900, to: 300, q: 0.7, level: 0.4 * gain, length: 0.32, attack: 0.02 }, pan);
-      this.tone(90, 0, 0.2, 0.16 * gain, 'sine', 45);
+      this.sample('fireball', 0.57 * gain, pan, 0.78 + Math.random() * 0.09);
       return;
     }
     this.rocketLaunch(kind === 'jetLaunch', gain, pan);
@@ -990,47 +1019,22 @@ export class GameAudio {
     else this.sample('missile-launch', 0.62 * gain, pan, 1.42 + jitter, 0.75);
   }
 
-  /** into the water */
   splash() {
-    const k = this.nearness;
-    this.burst({ type: 'bandpass', from: 1400, to: 300, q: 0.8, level: 0.4 * k, length: 0.9, attack: 0.02 });
-    this.burst({ type: 'lowpass', from: 500, to: 120, level: 0.3 * k, length: 1.2, attack: 0.04 });
+    this.sample('splash', 0.77 * this.nearness, 0, 0.91 + Math.random() * 0.16);
   }
 
-  /** a mech's foot comes down: a deep thud and a low, heavy clunk of steel; `strength` 0 … 1 */
   stomp(strength: number) {
-    const s = clamp(strength, 0.2, 1), k = this.nearness;
-    // the weight hitting the ground: a falling sub-bass thump and a dull rumble
-    this.tone(52, 0, 0.38 + s * 0.15, (0.3 + s * 0.3) * k, 'sine', 30);
-    this.burst({ type: 'lowpass', from: 320, to: 50, level: (0.16 + s * 0.2) * k, length: 0.3 });
-    // the leg's steel taking it: a short, low clunk (no ring), a little different every step
-    const tone = 0.9 + Math.random() * 0.2;
-    this.tone(95 * tone, 0, 0.12, 0.1 * s * k, 'square', 70 * tone);
-    this.burst({ type: 'bandpass', from: 420 * tone, to: 260, q: 3, level: 0.07 * s * k, length: 0.12 });
-    // grit under the sole
-    this.burst({ type: 'lowpass', from: 1200, to: 400, level: 0.025 * s * k, length: 0.18, attack: 0.02 });
+    const s = clamp(strength, 0.2, 1);
+    this.sample('stomp', (0.23 + s * 0.38) * this.nearness, 0, 0.92 + Math.random() * 0.16);
   }
 
   lizardStep(onWall: boolean) {
-    const level = this.nearness * (0.85 + Math.random() * 0.3);
-    if (level < 0.01) return;
-    const pitch = 0.9 + Math.random() * 0.2;
-    this.tone((onWall ? 170 : 110) * pitch, 0, 0.065, (onWall ? 0.036 : 0.05) * level, 'sine', 63 * pitch);
-    this.burst({ type: 'bandpass', from: (onWall ? 1150 : 680) * pitch, to: onWall ? 460 : 270,
-      q: 1.3, level: 0.038 * level, length: 0.07 });
+    this.sample(onWall ? 'claw' : 'footstep', (onWall ? 0.057 : 0.075) * this.nearness, 0, 0.86 + Math.random() * 0.28);
   }
 
-  /** the mech landing off its jets: a deep boom, steel ringing, the hydraulics hissing; `strength` 0 … 1 */
   mechLand(strength: number) {
-    const s = clamp(strength, 0.25, 1), k = this.nearness;
-    this.tone(38, 0, 0.7 + s * 0.4, (0.4 + s * 0.45) * k, 'sine', 22);
-    this.burst({ type: 'lowpass', from: 900, to: 60, level: (0.3 + s * 0.35) * k, length: 0.6 + s * 0.4 });
-    // the plates and the frame ringing out, a few struck bells out of tune with each other
-    // the frame groaning under it: low, heavy, no chime
-    this.tone(72 * (0.95 + Math.random() * 0.1), 0.02, 0.6, 0.12 * s * k, 'square', 48);
-    this.burst({ type: 'bandpass', from: 380, to: 160, q: 2.5, level: 0.16 * s * k, length: 0.45 });
-    // the legs taking the weight: a hydraulic hiss a moment later
-    this.burst({ type: 'bandpass', from: 1600, to: 900, q: 1, level: 0.04 * s * k, length: 0.55, attack: 0.08 });
+    const s = clamp(strength, 0.25, 1);
+    this.sample('mech-land', (0.4 + s * 0.66) * this.nearness, 0, 1.15 - s * 0.21);
   }
 
   /** our T-rex: the recorded roar, as it is (it is mastered right up to full scale: kept under the limiter) */
@@ -1039,15 +1043,18 @@ export class GameAudio {
       { skip: ROAR_SKIP, delay: 0.055 });
   }
 
-  dragonRoar(at: Position | null, duration?: number) {
+  dragonRoar(at: Position | null, duration?: number, cue?: 'spiral' | 'rear' | 'tail') {
     const { gain, pan } = this.placed(at, 4000);
-    if (gain >= 0.01) this.sample('dragon-roar', 0.75 * Math.sqrt(gain), pan, 1, duration);
+    if (gain < 0.01) return;
+    // The boss already spoke on the way down. Only the player's rear-up speaks over the roar.
+    const speaking = cue && !(cue === 'rear' && at) && this.dragonLine(cue, at);
+    this.sample('dragon-roar', (speaking ? .18 : .75) * Math.sqrt(gain), pan, 1, duration);
   }
 
   dragonRearVolley(at: Position | null) {
     const { gain, pan } = this.placed(at, 1500);
     if (gain < 0.01) return;
-    this.burstAt(0, { type: 'bandpass', from: 1180, to: 410, q: 0.7, level: 0.19 * gain, length: 0.14, attack: 0.014 }, pan);
+    this.sample('fireball', 0.22 * gain, pan, 1.25 + 0.1 * Math.random(), 0.21);
   }
 
   /**
@@ -1055,8 +1062,11 @@ export class GameAudio {
    * distortion, the throat's resonance pushed up, the level fluttering with two out-of-step wobbles, the ground grinding under it.
    */
   wormRoar() {
-    const ctx = this.ctx, out = this.master, buffer = this.sampleBuffers.get('monster-roar');
-    if (!ctx || !out || !buffer) return;
+    const ctx = this.ctx, out = this.master;
+    if (ctx && out) this.whenReady(ctx, 'monster-roar', buffer => this.playWorm(ctx, out, buffer));
+  }
+
+  private playWorm(ctx: AudioContext, out: GainNode, buffer: AudioBuffer) {
     const k = Math.sqrt(this.nearness);
     const start = ctx.currentTime + 0.055, length = 1.1;
     const voice = ctx.createBufferSource();
@@ -1074,27 +1084,21 @@ export class GameAudio {
     const throat = ctx.createBiquadFilter();
     throat.type = 'peaking'; throat.frequency.value = 900; throat.Q.value = 2.5; throat.gain.value = 9;
     // the flutter: the level wobbles, softly, twice out of step, so the bark comes in gulps with a rattle in it
-    const chop = ctx.createGain();
-    chop.gain.value = 0.7;
-    const rattle = ctx.createOscillator(), rattleDepth = ctx.createGain();
-    rattle.type = 'sine'; rattle.frequency.value = 15 + Math.random() * 4; rattleDepth.gain.value = 0.16;
-    const gulp = ctx.createOscillator(), gulpDepth = ctx.createGain();
-    gulp.type = 'sine'; gulp.frequency.value = 5 + Math.random() * 1.5; gulpDepth.gain.value = 0.12;
-    rattle.connect(rattleDepth).connect(chop.gain);
-    gulp.connect(gulpDepth).connect(chop.gain);
+    const flutter = new Float32Array(256);
+    const rattle = 15 + Math.random() * 4, gulp = 5 + Math.random() * 1.5;
+    for (let i = 0; i < flutter.length; i++) {
+      const t = length * i / (flutter.length - 1);
+      const fade = clamp(Math.min(t / 0.03, (length - t) / 0.3));
+      flutter[i] = 0.65 * k * fade * (0.7 + 0.16 * Math.sin(2 * Math.PI * rattle * t) + 0.12 * Math.sin(2 * Math.PI * gulp * t));
+    }
     const level = ctx.createGain();
-    level.gain.setValueAtTime(0, start);
-    level.gain.linearRampToValueAtTime(0.65 * k, start + 0.03);
-    level.gain.setValueAtTime(0.65 * k, start + length - 0.3);
-    level.gain.linearRampToValueAtTime(0, start + length);
-    voice.connect(rasp).connect(thin).connect(throat).connect(chop).connect(level).connect(out);
-    const nodes: AudioNode[] = [voice, rasp, thin, throat, chop, rattle, rattleDepth, gulp, gulpDepth, level];
-    voice.onended = () => { rattle.stop(); gulp.stop(); for (const node of nodes) node.disconnect(); };
-    rattle.start(start); gulp.start(start);
+    level.gain.setValueCurveAtTime(flutter, start, length);
+    voice.connect(rasp).connect(thin).connect(throat).connect(level).connect(out);
+    voice.onended = () => { for (const node of [voice, rasp, thin, throat, level]) node.disconnect(); };
     voice.start(start, ROAR_SKIP * buffer.duration);
     voice.stop(start + length);
     // earth grinding round it as it heaves
-    this.burst({ type: 'lowpass', from: 420, to: 90, q: 0.7, level: 0.3 * this.nearness, length: 0.8, attack: 0.15 });
+    this.sample('rumble', 0.36 * this.nearness, 0, 1.08, 0.8);
   }
 
   /** One recording per shot, pitched down and reinforced with a thump on heavier vehicles. */
@@ -1103,49 +1107,29 @@ export class GameAudio {
     const weight = clamp(Math.log2(Math.max(1, mass / 2500)) / 3);
     const { gain, pan } = this.placed(at, 230 + 170 * weight);
     if (gain < 0.01) return;
-    const count = MACHINE_GUN_SAMPLES.length;
-    const index = this.lastGunSample < 0 ? Math.floor(Math.random() * count)
-      : (this.lastGunSample + 1 + Math.floor(Math.random() * (count - 1))) % count;
-    this.lastGunSample = index;
-    const sample = MACHINE_GUN_SAMPLES[index];
     const pitch = 0.96 + Math.random() * 0.08 - 0.39 * weight;
-    if (this.sampleBuffers.has(sample)) {
-      this.sample(sample, (0.72 + 0.18 * weight) * gain, pan, pitch, undefined,
-        { lowpass: weight > 0 || at ? 8500 - 4400 * weight : undefined });
-    } else {
-      this.burstAt(0, { type: 'bandpass', from: 2800 * pitch, to: 740 * pitch, level: 0.42 * gain, length: 0.07 }, pan);
-    }
-    if (weight > 0.05) this.tone(88 * pitch, 0, 0.11, 0.19 * weight * gain, 'sine', 37 * pitch);
+    this.sample(this.variation(MACHINE_GUN_SAMPLES), (0.72 + 0.18 * weight) * gain, pan, pitch, undefined,
+      { lowpass: weight > 0 || at ? 8500 - 4400 * weight : undefined });
+    if (weight > 0.05) this.sample('punch', 0.26 * weight * gain, pan, pitch * 1.4);
   }
 
   /** one shot of our other weapons (the hose: a soft hiss; a rocket leaving its tube: a rushing hiss) */
   shot(kind: 'cannon' | 'heavyCannon' | 'water' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'tankLaser' | 'laserEyes' | 'fireball' | 'mine' | 'bite' | 'tail') {
     const k = this.nearness;
     if (kind === 'bite') {
-      // a dragon's jaws: a deep growl as the neck lunges, then steel slamming shut
-      this.tone(70, 0, 0.32, 0.22 * k, 'sawtooth', 48);
-      this.burst({ type: 'lowpass', from: 900, to: 220, q: 0.8, level: 0.28 * k, length: 0.22, attack: 0.18 });
-      this.tone(160, 0.22, 0.12, 0.26 * k, 'square', 60);
-      window.setTimeout(() => this.burst({ type: 'bandpass', from: 2400, to: 900, q: 1.6, level: 0.22 * k, length: 0.09 }), 220);
+      this.sample('bite', 0.62 * k, 0, 0.94 + Math.random() * 0.12);
       return;
     }
     if (kind === 'tail') {
-      // the tail: a long rushing swing
-      this.burst({ type: 'bandpass', from: 220, to: 1300, q: 1.1, level: 0.26 * k, length: 0.55, attack: 0.12 });
-      this.tone(52, 0.18, 0.45, 0.18 * k, 'sine', 34);
+      this.sample('swing', 0.46 * k, 0, 0.95 + Math.random() * 0.1);
       return;
     }
     if (kind === 'mine') {
-      // a mine set down: a heavy clunk on the ground, a metal click, then two rising arming beeps
-      this.tone(95, 0, 0.14, 0.2 * k, 'sine', 48);
-      this.burst({ type: 'bandpass', from: 2600, to: 1500, q: 2.2, level: 0.1 * k, length: 0.05 });
-      this.tone(1320, 0.16, 0.06, 0.05 * k, 'sine', 1320);
-      this.tone(1760, 0.26, 0.08, 0.05 * k, 'sine', 1760);
+      this.sample('deploy', 0.29 * k, 0, 1);
       return;
     }
     if (kind === 'fireball') {
-      this.burst({ type: 'bandpass', from: 1180, to: 410, q: 0.7, level: 0.36 * k, length: 0.2, attack: 0.014 });
-      this.tone(135, 0, 0.11, 0.13 * k, 'sine', 55);
+      this.sample('fireball', 0.51 * k, 0, 0.98 + Math.random() * 0.1);
       return;
     }
     if (kind === 'cannon' || kind === 'heavyCannon') {
@@ -1155,16 +1139,14 @@ export class GameAudio {
       this.sample('big-gun-blast', (heavy ? 1.25 : 1.15) * k, 0,
         (heavy ? 0.8 : 1.08) + Math.random() * 0.04, heavy ? 1.4 : 0.62,
         heavy ? { lowpass: 2800 } : undefined);
-      if (heavy) this.tone(56, 0, 0.36, 0.16 * k, 'sine', 32);
+      if (heavy) this.sample('punch', 0.31 * k, 0, 0.76);
       return;
     }
     if (kind === 'tankLaser') {
       // the tracked tank's lasers: the mech's zap played lower and louder, a deep thump under it
       // and a low rush after, so the shot has weight
       this.sample('zap-hiphop-a', 1.25 * k, 0, 0.7 + Math.random() * 0.05, undefined, { lowpass: 5200 });
-      this.tone(92, 0, 0.16, 0.24 * k, 'sine', 44);
-      this.tone(150, 0, 0.07, 0.08 * k, 'triangle', 70);
-      this.burst({ type: 'lowpass', from: 1500, to: 260, q: 0.7, level: 0.16 * k, length: 0.24, attack: 0.008 });
+      this.sample('punch', 0.41 * k, 0, 1.07);
       return;
     }
     if (kind === 'laser' || kind === 'laserEyes') {
@@ -1178,19 +1160,18 @@ export class GameAudio {
       return;
     }
     if (kind === 'bolt') {
-      this.burst({ type: 'bandpass', from: 3000, to: 540, q: 0.7, level: 0.42 * k, length: 0.45, attack: 0.005 });
-      this.tone(132, 0, 0.17, 0.23 * k, 'triangle', 51);
+      this.sample('bolt', 0.64 * k, 0, 0.94 + Math.random() * 0.12);
       return;
     }
     if (kind === 'water' && !this.sampleBuffers.has('water-spray')) {
-      this.burst({ type: 'highpass', from: 2500, to: 1800, level: 0.03 * k, length: 0.08 });
-      return;
+      // Short lead-in until the continuous spray has decoded.
+      this.sample('steam', 0.09 * k, 0, 1.62, 0.09);
     }
   }
 
   /** the horn held / let go */
   hornOn(on: boolean) {
-    if (!this.ctx || !this.horn) return;
-    this.horn.gain.setTargetAtTime(on ? 0.09 * this.nearness : 0, this.ctx.currentTime, 0.015);
+    this.hornHeld = on;
+    if (this.ctx) this.carLoop('horn', on && this.heard?.active ? 0.32 * this.nearness : 0, 1, 5500, this.ctx.currentTime, 0.015);
   }
 }

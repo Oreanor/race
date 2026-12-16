@@ -3,6 +3,7 @@ import { FIGHTER_FIN_TIP_RISE, FIGHTER_FIN_TIP_SETBACK, FIGHTER_ROLL_AXIS, FIGHT
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildJetFlame, updateJetFlame, type JetFlame } from '../effects/JetFlame.ts';
 import { fighterAlloy, fighterCanopy } from './fighterMaterial.ts';
+import { registerPaint } from './garagePaint.ts';
 import { buildFighterRocket } from './fighterRocketModel.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen } from '../metalSheen.ts';
@@ -238,6 +239,7 @@ export function buildFighter(color: string, accent?: string) {
   airframe.scale.x = FIGHTER_WIDTH_SCALE;
   root.add(airframe);
   const skin = fighterAlloy(color, 1, 0.78, 1, 1);
+  registerPaint(root, skin.color);
   const trim = fighterAlloy(accent ?? '#7c8b99', 0.48, 0.6, 0.45, 0.92);
   const frame = fighterAlloy(accent ?? '#626d75', 0, 0.35, 0);
   // flaps and the tailplanes' trailing edges: a darker grey than the skin, not black (from above

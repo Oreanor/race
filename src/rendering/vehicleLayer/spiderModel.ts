@@ -1,4 +1,5 @@
 import { BEAST_PANEL, BEAST_TRIM } from '../../game/mech/MechSpec.ts';
+import { registerPaint } from './garagePaint.ts';
 import { SPIDER_EYE, SPIDER_GUN, SPIDER_STANCE, spiderShapes, type SpiderPaint, type SpiderShape } from './spiderParts.ts';
 import * as THREE from 'three';
 import { eastNorth, metersBetween } from '../../game/meters.ts';
@@ -15,7 +16,7 @@ import { metalSheen } from '../metalSheen.ts';
 
 type Contact = { position: Position; altitude: number; normal: THREE.Vector3; unsupported?: boolean; onVehicle?: boolean };
 type Footing = (position: Position, altitude: number, heading: number, pitch: number) => Contact | null;
-type Foot = { planted: Contact; from: Contact; target: Contact; t: number; duration: number };
+type Foot = { planted: Contact; from: Contact; target: Contact; t: number; duration: number; searchingFor?: number };
 const UP = new THREE.Vector3(0, 1, 0);
 const GUN_LENGTH = SPIDER_GUN.length;
 const FRONT_GRIP_LANDS = 0.36;
@@ -23,6 +24,8 @@ const HIND_GRIP_LANDS = 0.93;
 
 export type SpiderLeg = {
   group: number; side: number; thigh: number; shin: number;
+  /** Height of this leg's ankle joint above the sole, in model units. */
+  ankle?: number;
   hip: THREE.Vector3; home: THREE.Vector3; frame?: THREE.Group;
 };
 
@@ -35,6 +38,8 @@ export type SpiderMotion = { crouch: number; airborne: boolean; jumpSpread?: num
 export type SpiderModel = {
   root: THREE.Group; hull: THREE.Group; armor: THREE.MeshStandardMaterial | THREE.MeshPhongMaterial; guns: THREE.Group[];
   legData: SpiderLeg[]; pose: (index: number, foot: THREE.Vector3, normal: THREE.Vector3) => void;
+  /** Actual soles in the root frame when the model overrides the gait (e.g. in flight). */
+  feet?: THREE.Group[];
   bodyDrop?: number; legScale?: number; gunLength?: number; rocketMuzzles?: THREE.Group[]; swingLimit?: number;
   eyeLamps?: readonly [THREE.Object3D, THREE.Object3D];
   setHeadlights?: (night: number, groundClearance?: number) => void;
@@ -66,7 +71,7 @@ export type SpiderModel = {
   slumpReach?: number;
   /** Dead, the feet slide back under the body instead of out to the sides: how far out they go per unit back. */
   slumpBack?: number;
-  slump?: (amount: number) => void;
+  slump?: (amount: number, body: number, ground: number) => void;
 };
 
 export function spiderPartMatrix(part: THREE.Object3D, root: THREE.Object3D, matrix = new THREE.Matrix4()) {
@@ -92,18 +97,32 @@ export function spiderHip(leg: SpiderLeg, hull: THREE.Group, root: THREE.Group) 
   return leg.hip.clone().applyMatrix4(spiderPartMatrix(leg.frame ?? hull, root));
 }
 
+const armorMaterial = (color: string) => metalSheen(cityHaze(new THREE.MeshStandardMaterial({
+  color, metalness: 0.48, roughness: 0.42, flatShading: true,
+})), 0.5);
+const blackMaterial = () => cityHaze(new THREE.MeshStandardMaterial({
+  color: '#141617', metalness: 0.4, roughness: 0.55, flatShading: true,
+}));
+
+/** Compile both flat-shaded finishes during loading without building a rig.
+ * Three compiles every material in the list. This mesh is never drawn. */
+export function spiderShaderSample() {
+  return new THREE.Mesh(new THREE.PlaneGeometry(), [armorMaterial('#ffffff'), blackMaterial()]);
+}
+
 export function buildSpider(color: string, _accent?: string) {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   hull.position.y = -SPIDER_BODY_DROP;
   root.add(hull);
   root.userData.width = 14;
-  const armor = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color, metalness: 0.48, roughness: 0.42, flatShading: true })), 0.5);
+  const armor = armorMaterial(color);
+  registerPaint(root, armor.color);
   const dark = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: '#252a2c', metalness: 0.68, roughness: 0.46, flatShading: true })), 0.55);
   /** The underside of the abdomen and the head: light grey, as on the lizard and the dinosaur. */
   const belly = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_PANEL, metalness: 0.35, roughness: 0.5, flatShading: true })), 0.45);
   const hardware = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: '#6a6c6e', metalness: 0.75, roughness: 0.36, flatShading: true })), 0.65);
-  const black = cityHaze(new THREE.MeshStandardMaterial({ color: '#141617', metalness: 0.4, roughness: 0.55, flatShading: true }));
+  const black = blackMaterial();
   const eyes = new THREE.MeshBasicMaterial({ color: '#ff4136' });
   const eyesOff = eyes.color.clone();
   const eyesOn = new THREE.Color().setRGB(2.8, 2.45, 1.95);
@@ -220,6 +239,9 @@ export class SpiderRig {
   private wasAirborne = false;
   private readonly renderedFeet: { point: THREE.Vector3; normal: THREE.Vector3 }[];
   private collapseStart?: { position: THREE.Vector3; rotation: THREE.Quaternion };
+  /** Extra drop (model units) so the belly, not the feet, is what rests on the ground. */
+  private bellySink = 0;
+  private bellyReady = false;
   private readonly collisionMeshes: THREE.Mesh[] = [];
 
   constructor(readonly model: SpiderModel) {
@@ -250,33 +272,65 @@ export class SpiderRig {
     }
   }
 
-  collapseBelly(amount: number) {
+  collapseBelly(amount: number, lean?: { pitch: number; roll: number }, heightAboveGround = 0) {
     const { hull, root, legData, articulate } = this.model;
+    if (!this.collapseStart && this.model.feet) {
+      // Flight and rearing override the gait after the foot targets were recorded.
+      this.model.feet.forEach((sole, i) => {
+        this.renderedFeet[i].point.copy(sole.position);
+        this.renderedFeet[i].normal.copy(UP).applyQuaternion(sole.quaternion);
+      });
+    }
     const start = this.collapseStart ??= { position: hull.position.clone(), rotation: hull.quaternion.clone() };
-    if (amount <= 0) return;
+    // At low altitude a downstroke can already reach the ground on the very first frame.
+    if (amount <= 0 && !this.model.slump) return;
     const drop = this.model.slumpDrop ?? (articulate ? (this.model.bodyDrop ?? 1.12) + 0.5 : 2.96);
     // the body first (the legs giving way under it as it comes down), then the rest settles
     const share = this.model.slumpBodyShare ?? 1;
     const body = share < 1 ? THREE.MathUtils.smoothstep(amount, 0, share) : amount;
     hull.position.copy(start.position).lerp(new THREE.Vector3(0, -drop, 0), body);
-    hull.quaternion.copy(start.rotation).slerp(new THREE.Quaternion(), body);
-    this.model.slump?.(amount);
-    amount = body;
-    legData.forEach((leg, index) => {
-      const { point, normal } = this.renderedFeet[index];
-      if (this.model.slumpKeepsFeet) {
-        this.model.pose(index, point.clone(), normal.clone().lerp(UP, amount).normalize());
-        return;
+    hull.position.y -= this.bellySink * body;
+    // In a staged fall the chest rolls briefly towards the impact, then lies flat
+    // while the wings and heads settle. Wall walkers keep their final lean.
+    const tilt = share < 1 ? 1 - body : 1;
+    const tipped = new THREE.Quaternion().setFromEuler(new THREE.Euler((lean?.pitch ?? 0) * tilt, 0, (lean?.roll ?? 0) * tilt, 'YXZ'));
+    hull.quaternion.copy(start.rotation).slerp(tipped, body);
+    const settleLegs = () => {
+      legData.forEach((leg, index) => {
+        const { point, normal } = this.renderedFeet[index];
+        if (this.model.slumpKeepsFeet) {
+          this.model.pose(index, point.clone(), normal.clone().lerp(UP, body).normalize());
+          return;
+        }
+        const hip = spiderHip(leg, hull, root);
+        const home = leg.frame ? leg.home.clone().applyMatrix4(spiderPartMatrix(leg.frame, hull)) : leg.home;
+        const back = this.model.slumpBack;
+        const along = back != null ? new THREE.Vector3(leg.side * back, 0, -1).normalize()
+          : new THREE.Vector3(home.x - hip.x, 0, home.z - hip.z).normalize();
+        const foot = hip.addScaledVector(along, (leg.thigh + leg.shin) * (this.model.slumpReach ?? 0.96));
+        foot.y = 0.12;
+        this.model.pose(index, point.clone().lerp(foot, body), normal.clone().lerp(UP, body).normalize());
+      });
+    };
+    const ground = -heightAboveGround / root.scale.y;
+    this.model.slump?.(amount, body, ground);
+    settleLegs();
+    // once it is down, sink or lift the torso until it actually meets the ground
+    if (amount > 0.98 && !this.bellyReady) {
+      const gap = this.bodyClearance() - 0.05;
+      this.bellyReady = true;
+      if (Number.isFinite(gap) && gap > 0.03) {
+        this.bellySink += gap;
+        hull.position.y -= gap;
+        this.model.slump?.(amount, body, ground);
+        settleLegs();
       }
-      const hip = spiderHip(leg, hull, root);
-      const home = leg.frame ? leg.home.clone().applyMatrix4(spiderPartMatrix(leg.frame, hull)) : leg.home;
-      const back = this.model.slumpBack;
-      const along = back != null ? new THREE.Vector3(leg.side * back, 0, -1).normalize()
-        : new THREE.Vector3(home.x - hip.x, 0, home.z - hip.z).normalize();
-      const foot = hip.addScaledVector(along, (leg.thigh + leg.shin) * (this.model.slumpReach ?? 0.96));
-      foot.y = 0.12;
-      this.model.pose(index, point.clone().lerp(foot, amount), normal.clone().lerp(UP, amount).normalize());
-    });
+    }
+  }
+
+  /** How far the belly still sits above the root's ground (model units). */
+  bodyClearance() {
+    return modelFloor(this.model.hull, false, this.model.root);
   }
 
   wreckFloor() { return modelFloor(this.model.root, true); }
@@ -364,7 +418,7 @@ export class SpiderRig {
     const { hull, guns, legData, root } = this.model;
     const size = root.scale.x;
     const legScale = this.model.legScale ?? 1;
-    const ankleHeight = 0.56 * legScale;
+    const ankleHeight = (leg: SpiderLeg) => leg.ankle ?? 0.56 * legScale;
     const stanceRotation = new THREE.Euler(-this.pitch, 0, 0);
     hull.rotation.set(-this.pitch, 0, this.lean);
     const drop = (this.model.bodyDrop ?? SPIDER_BODY_DROP) + this.crouch * 0.95;
@@ -421,7 +475,7 @@ export class SpiderRig {
         const point = local.clone().applyEuler(stanceRotation);
         const contact = ground(toWorld(point), altitude + point.y * size, heading, this.pitch);
         if (!contact) return null;
-        const ankle = toLocal(contact.position, contact.altitude).addScaledVector(localNormal(contact.normal), ankleHeight);
+        const ankle = toLocal(contact.position, contact.altitude).addScaledVector(localNormal(contact.normal), ankleHeight(leg));
         return ankle.distanceTo(hips[i]) <= leg.thigh + leg.shin - 0.36 * legScale ? contact : null;
       };
       const direct = probe(home);
@@ -542,6 +596,11 @@ export class SpiderRig {
     const inFlight = this.feet.filter(foot => foot.t < 1).length;
     const swingLimit = this.model.swingLimit ?? 3;
     const order = this.model.gaitOrder;
+    // At rest all three probes would search the same patch of ground.
+    const reachFor = (i: number) => {
+      if (lead.lengthSq() < 1e-6) return find(i, zero);
+      return find(i, lead) ?? (order && find(i, lead.clone().multiplyScalar(0.5))) ?? find(i, zero);
+    };
     if (order && !wallGrip && !motion.airborne && this.retry <= 0) {
       // the walk of a cat: one foot at a time round the order; faster, the next sets off sooner
       // (the swings overlap) and each is quicker. Standing, a foot moves only when well out of place.
@@ -550,7 +609,6 @@ export class SpiderRig {
       const pace = THREE.MathUtils.smoothstep(speed / size, 0.6, 9);
       const overlap = 0.8 - 0.45 * pace;
       const ready = this.feet.every(foot => foot.t >= overlap);
-      const reachFor = (i: number) => find(i, lead) ?? find(i, lead.clone().multiplyScalar(0.5)) ?? find(i, zero);
       // how far a foot is out of place along the ground under the body: a home is only where to look
       // for the ground, its height no matter (a body standing low has its homes under the ground)
       const bodyUp = new THREE.Vector3(0, 1, 0).applyEuler(stanceRotation);
@@ -558,7 +616,7 @@ export class SpiderRig {
       const foot = this.feet[i], leg = legData[i];
       if (ready && foot && foot.t >= 1) {
         const at = toLocal(foot.planted.position, foot.planted.altitude);
-        const reach = at.clone().addScaledVector(localNormal(foot.planted.normal), ankleHeight).distanceTo(hips[i]);
+        const reach = at.clone().addScaledVector(localNormal(foot.planted.normal), ankleHeight(leg)).distanceTo(hips[i]);
         const urgent = foot.planted.unsupported || reach >= leg.thigh + leg.shin - 1.05 * legScale;
         const off = at.clone().sub(homes[i]);
         const lag = off.addScaledVector(bodyUp, -off.dot(bodyUp)).length();
@@ -579,7 +637,7 @@ export class SpiderRig {
       const available = this.feet.map((foot, i) => {
         const leg = legData[i];
         const at = toLocal(foot.planted.position, foot.planted.altitude);
-        const reach = at.clone().addScaledVector(localNormal(foot.planted.normal), ankleHeight).distanceTo(hips[i]);
+        const reach = at.clone().addScaledVector(localNormal(foot.planted.normal), ankleHeight(leg)).distanceTo(hips[i]);
         const urgent = foot.planted.unsupported || reach >= leg.thigh + leg.shin - 1.05 * legScale;
         return { foot, i, urgent, lag: at.distanceTo(homes[i]), group: leg.group };
       }).filter(candidate => candidate.foot.t >= 1 && (candidate.urgent || candidate.lag > 1.48 * legScale))
@@ -589,7 +647,7 @@ export class SpiderRig {
       for (const { foot, i, urgent, group: footGroup } of available) {
         if (inFlight + moved >= swingLimit) break;
         if (!urgent && (inFlight || footGroup !== group)) continue;
-        const target = find(i, lead) ?? find(i, zero);
+        const target = reachFor(i);
         if (!target || !foot.planted.unsupported && Math.hypot(metersBetween(foot.planted.position, target.position), foot.planted.altitude - target.altitude) < 0.34 * size) continue;
         foot.from = foot.planted;
         foot.target = target;
@@ -661,13 +719,17 @@ export class SpiderRig {
       const q = foot.t * foot.t * (3 - 2 * foot.t);
       const target = toLocal(foot.target.position, foot.target.altitude);
       const hip = hips[i];
+      const reached = !foot.target.unsupported && target.clone().addScaledVector(normal, ankleHeight(leg)).distanceTo(hip) < leg.thigh + leg.shin;
+      // Probe briefly, then hold a tucked pose. Keep looking for support independently
+      // and start the recovery step from that same pose when a surface comes into reach.
+      if (!reached) foot.searchingFor = (foot.searchingFor ?? 0) + dt;
+      const amplitude = 1 - THREE.MathUtils.smoothstep(foot.searchingFor ?? 0, 0.08, 0.55);
       const folded = homeAt(leg);
       const searching = this.time * 10 + i * 1.3;
-      folded.x *= 0.72 + Math.sin(searching) * 0.08;
-      folded.y = 0.8 + 0.24 * Math.cos(searching);
-      folded.z += Math.sin(searching * 0.8) * 0.62;
+      folded.x *= 0.72 + Math.sin(searching) * 0.08 * amplitude;
+      folded.y = 0.8 + 0.24 * Math.cos(searching) * amplitude;
+      folded.z += Math.sin(searching * 0.8) * 0.62 * amplitude;
       folded.applyEuler(stanceRotation);
-      const reached = !foot.target.unsupported && target.clone().addScaledVector(normal, ankleHeight).distanceTo(hip) < leg.thigh + leg.shin;
       if (!reached) {
         pose(i, folded, UP.clone().applyEuler(stanceRotation));
         continue;
@@ -678,6 +740,7 @@ export class SpiderRig {
       point.addScaledVector(normal, 0.93 * legScale * Math.sin(Math.PI * foot.t));
       pose(i, point, normal);
       if (foot.t >= 1) {
+        foot.searchingFor = undefined;
         if (wasSwinging || landed) footfall = Math.abs(foot.target.normal.y) < 0.5 ? 'wall' : 'ground';
         supportSide += target.x;
         supports++;

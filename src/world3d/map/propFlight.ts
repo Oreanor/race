@@ -6,20 +6,21 @@
  * Directions are tile-local unit vectors (x east, z south), speeds in m/s.
  */
 
+import { GRAVITY, kmhToMs } from '../../game/units.ts';
+import { PROP_KIND } from '../tiles/propKind.ts';
+
 export const FLY_KMH = 100;
-export const GRAVITY = 9.81;
 /** lies almost flat, a bit propped (same as a toppled prop) */
 export const LIE_ANGLE = Math.PI / 2 - 0.06;
 
-/** fell kinds: 0 tree, 1 lamp, 2 shelter, 3 figure, 4 rider, 5 bollard, 6 bin, 7 dumpster, 8 fence rail */
 export function canFly(kind: number): boolean {
   // trees have roots and riders (horse statues) are too heavy: they only tip
-  return kind !== 0 && kind !== 4;
+  return kind !== PROP_KIND.tree && kind !== PROP_KIND.rider;
 }
 
 /** How far and high a thrown prop goes, 1 = all the way: a bus shelter flies low and short, a dumpster a bit less far. */
 export function heftOf(kind: number): number {
-  return kind === 2 ? 0.45 : kind === 7 ? 0.7 : 1;
+  return kind === PROP_KIND.shelter ? 0.45 : kind === PROP_KIND.dumpster ? 0.7 : 1;
 }
 
 /**
@@ -71,7 +72,7 @@ function airTime(up: number, drop: number) {
  * `heft` (heftOf) shortens and lowers the throw of heavy things.
  */
 export function planFlight(speed: number, height: number, rest: number, drop = 0, heft = 1): Flight {
-  const v = Math.max(speed, FLY_KMH / 3.6);
+  const v = Math.max(speed, kmhToMs(FLY_KMH));
   const speedH = Math.min(v * 0.8, 50) * heft;
   const up = (2.5 + v * 0.12) * Math.sqrt(heft);
   const time = airTime(up, drop);

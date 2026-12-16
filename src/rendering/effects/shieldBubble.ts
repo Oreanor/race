@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { ARRIVAL_ARCS } from './arrivalArcs.ts';
+import { fireNoise } from './fireFx.ts';
 
 // The mech's shield: a pale blue see-through bubble round the vehicle,
 // brighter at its rim, that flares white where (and whenever) it takes a hit.
@@ -9,6 +11,19 @@ const WHITE = new THREE.Color(0xffffff);
 const FLARE_MS = 260;
 /** the bubble grows out of / shrinks into the vehicle over this long (s) */
 const GROW_S = 0.18;
+
+// Short discharges follow the sphere as it grows and melts. Keep some blue even at
+// peak brightness so the white cores of the sparks are visible against a daytime sky.
+const TELEPORT = /* glsl */ `
+  float beat = shieldTime * 5.5;
+  vec3 p = vShieldLocal * 0.29 + vec3(0.0, fract(beat) * 0.024, fract(floor(beat) * 0.317));
+  vec3 arcs = arrivalArcs(texture(uNoise, p), texture(uNoise, p * 4.0), texture(uNoise, p * 13.0).rg, fract(beat));
+  float spark = min(1.0, arcs.b);
+  vec3 field = mix(vec3(0.012, 0.08, 0.32), vec3(0.24, 0.87, 1.8), rim);
+  field += vec3(0.09, 0.24, 0.45) * shieldFlare * (0.25 + 2.0 * rim);
+  diffuseColor.rgb = field * (1.0 - spark) + arcs;
+  diffuseColor.a = mix(diffuseColor.a, opacity, spark);
+`;
 
 const part = new THREE.Box3();
 /**
@@ -39,14 +54,16 @@ export class ShieldBubble {
   private grown = 0;
   private flareAt = -Infinity;
 
-  constructor() {
+  constructor(mode: 'guard' | 'arrival' = 'guard') {
     this.material = new THREE.MeshBasicMaterial({
       color: BLUE.clone(), transparent: true, opacity: 1, depthWrite: false,
       side: THREE.DoubleSide, forceSinglePass: true,
     });
     const uniforms = this.uniforms;
+    this.material.customProgramCacheKey = () => 'shield-' + mode;
     this.material.onBeforeCompile = shader => {
       Object.assign(shader.uniforms, uniforms);
+      if (mode === 'arrival') shader.uniforms.uNoise = { value: fireNoise() };
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>
           varying vec3 vShieldNormal, vShieldEye, vShieldLocal;`)
@@ -58,6 +75,7 @@ export class ShieldBubble {
           vShieldLocal = position;`);
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
+          ${mode === 'arrival' ? 'uniform highp sampler3D uNoise;' + ARRIVAL_ARCS : ''}
           uniform float shieldFlare, shieldTime;
           varying vec3 vShieldNormal, vShieldEye, vShieldLocal;`)
         .replace('#include <alphamap_fragment>', `#include <alphamap_fragment>
@@ -65,8 +83,8 @@ export class ShieldBubble {
           float rim = pow(1.0 - facing, 2.6);
           // slow bands drifting up the bubble, so it reads as a field and not as glass
           float bands = 0.5 + 0.5 * sin(vShieldLocal.y * 9.0 - shieldTime * 2.2 + sin(vShieldLocal.x * 4.0 + shieldTime) * 0.8);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0), clamp(shieldFlare * 0.9 + rim * 0.25, 0.0, 1.0));
-          diffuseColor.a *= clamp(0.07 + 0.05 * bands + rim * 0.75 + shieldFlare * (0.35 + rim * 0.4), 0.0, 0.95);`);
+          diffuseColor.a *= clamp(0.07 + 0.05 * bands + rim * 0.75 + shieldFlare * (0.35 + rim * 0.4), 0.0, 0.95);
+          ${mode === 'arrival' ? TELEPORT : 'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0), clamp(shieldFlare * 0.9 + rim * 0.25, 0.0, 1.0));'}`);
     };
     // a unit sphere: scaled to the vehicle each frame
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 24), this.material);
@@ -78,6 +96,25 @@ export class ShieldBubble {
 
   /** a hit on the bubble: it flares white */
   hit(now = performance.now()) { this.flareAt = now; }
+
+  /**
+   * A spawn bubble driven from outside (the visitors from the future): `size` 0…1 how far it has
+   * grown or how much is left, `melt` 0…1 as it slumps and sinks, `flash` 0…1 a blue teleport
+   * blast (brighter and denser than a combat hit). Does not use the combat grow.
+   */
+  present(now: number, center: THREE.Vector3, radius: number, size: number, melt = 0, flash = 0) {
+    const visible = size > 0.004 && radius > 0;
+    this.mesh.visible = visible;
+    if (!visible) return;
+    this.uniforms.shieldFlare.value = flash * flash;
+    // Stagger the strokes across the group arriving together.
+    this.uniforms.shieldTime.value = (now / 1000 + this.mesh.id * 0.137) % 1000;
+    this.material.opacity = Math.min(1, size * (1 - melt * 0.45) * (0.45 + flash * 0.85));
+    const wide = radius * size * (1 + melt * 0.18) * (1 + flash * 0.1);
+    this.mesh.scale.set(wide, radius * size * (1 - melt * 0.55) * (1 + flash * 0.06), wide);
+    this.mesh.position.copy(center);
+    this.mesh.position.y -= radius * melt * 0.28;
+  }
 
   /** Every frame: `up` whether the shield is on, `center` and `radius` (scene units) where it stands. */
   update(now: number, dt: number, up: boolean, center: THREE.Vector3, radius: number) {

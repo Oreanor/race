@@ -1,13 +1,13 @@
 // Recordings stored as 32-bit floats are twice the bytes of 16-bit ones and sound no different
-// in the game: rewrite each such public/sfx/*.wav (or the files named) as 16-bit PCM, channels
+// in the game: rewrite each such art/sfx/*.wav (or the files named) as 16-bit PCM, channels
 // and rate kept. A file already 16-bit is left alone.
 //
-//   node scripts/sfx-16bit.mjs [public/sfx/dragon-roar.wav ...]
+//   node scripts/sfx-16bit.mjs [art/sfx/dragon-roar.wav ...]
 
 import fs from 'node:fs';
 import path from 'node:path';
 
-const dir = path.resolve('public/sfx');
+const dir = path.resolve('art/sfx');
 const files = process.argv.slice(2).length
   ? process.argv.slice(2).map(file => path.resolve(file))
   : fs.readdirSync(dir).filter(file => file.endsWith('.wav')).map(file => path.join(dir, file));

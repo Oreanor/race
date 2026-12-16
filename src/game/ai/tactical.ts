@@ -4,6 +4,43 @@ import { offsetPosition, type Position } from '../VehicleController.ts';
 /** What a bot asks of the town to pick a spot: is there a wall between two places, and can it stand at one. */
 export type TacticalWorld = { blocked: (from: Position, to: Position) => boolean; open: (at: Position) => boolean };
 
+/** One local leg around an obstruction. Prefer a complete way around, otherwise follow
+ * the same side of the wall to its next corner. Longer journeys still use the road graph. */
+export function detourAround(self: Position, goal: Position, side: number, world: TacticalWorld) {
+  const d = eastNorth(self, goal);
+  const heading = Math.atan2(d.east, d.north);
+  let fallback: Position | null = null;
+  for (const turn of [0.72, 1.15, Math.PI / 2, 1.95, 2.5]) {
+    for (const sign of [side, -side]) {
+      const h = heading + sign * turn;
+      const at = (distance: number) => offsetPosition(self, Math.sin(h) * distance, Math.cos(h) * distance);
+      const first = at(12);
+      if (!world.open(first) || world.blocked(self, first)) continue;
+      fallback ??= first;
+      if (!world.blocked(first, goal)) return first;
+      if (turn > Math.PI / 2) continue;
+      const far = at(32);
+      if (world.open(far) && !world.blocked(first, far) && !world.blocked(far, goal)) return far;
+    }
+  }
+  return fallback;
+}
+
+/** Step along the arc around a visible opponent without giving up a clear view of it. */
+export function moveAround(self: Position, target: Position, side: number, standoff: number, world: TacticalWorld) {
+  const d = eastNorth(target, self);
+  const distance = Math.hypot(d.east, d.north);
+  // Restore distance lost by cutting across the chord on the last leg.
+  const radius = Math.max(distance, Math.min(standoff + 1, distance + 12));
+  const bearing = Math.atan2(d.east, d.north);
+  for (const step of [1, -1, 0.5, -0.5]) {
+    const h = bearing + side * step * Math.min(0.65, 18 / radius);
+    const at = offsetPosition(target, Math.sin(h) * radius, Math.cos(h) * radius);
+    if (world.open(at) && !world.blocked(self, at) && !world.blocked(at, target)) return at;
+  }
+  return null;
+}
+
 /** rings looked over round the bot (m) and how many ways round each */
 const RINGS = [16, 30, 48, 70];
 const WAYS = 12;
