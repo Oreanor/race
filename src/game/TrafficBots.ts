@@ -8,6 +8,10 @@ import { carShootsGuns } from './tuning.ts';
 const ROAD_CLASSES = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service']);
 const NODE_SNAP_METERS = 2.5;
 const SAMPLE_METERS = 10;
+const JOIN_METERS = 4.5;
+
+// 8 m cells span just over 5 million columns around the equator.
+function cellId(x: number, y: number) { return y * 8388608 + x; }
 
 /** Right-hand lane centre; reversing travel direction puts traffic on the other side. */
 export function trafficLanePoint(from: Position, to: Position, offset = 1.5): Position {
@@ -15,7 +19,15 @@ export function trafficLanePoint(from: Position, to: Position, offset = 1.5): Po
   return offsetPosition(to, Math.cos(h) * offset, -Math.sin(h) * offset);
 }
 
-type RoadNode = { id: string; position: Position; edges: Map<string, number> };
+type RoadVertex = { line: Position[]; index: number };
+/** One link in both directions. Zero owners means a join inferred from nearby tips. */
+type RoadEdge = { distance: number; owners: number };
+type RoadNode = {
+  id: string; position: Position; level: number; owners: number; end: boolean;
+  edges: Map<string, RoadEdge>; vertices?: RoadVertex[];
+};
+export type RoadSource = { key: string; repaired: boolean };
+type TileRoads = { repaired: boolean; keys: Set<string>; previous?: Set<string> };
 type QueueEntry = { id: string; distance: number };
 export type RoadPickup = { id: string; position: Position };
 
@@ -36,11 +48,26 @@ function linesOf(feature: MapFeature): Position[][] {
   return [];
 }
 
-function lineKey(line: Position[]) {
+function lineKey(line: Position[], level: number) {
   const pointKey = (point: Position) => `${point[0].toFixed(5)},${point[1].toFixed(5)}`;
   const forward = line.map(pointKey).join(';');
   const reverse = [...line].reverse().map(pointKey).join(';');
-  return forward < reverse ? forward : reverse;
+  const key = forward < reverse ? forward : reverse;
+  return level ? key + '@' + level : key;
+}
+
+const isEnd = (v: RoadVertex) => v.index === 0 || v.index === v.line.length - 1;
+
+/** Only mapped vertices can connect storeys. A grid cell also contains
+ * interpolated samples and can represent several distinct source points. */
+function sharedLanding(a: RoadNode, b: RoadNode) {
+  if (!a.vertices || !b.vertices) return false;
+  for (const v of a.vertices) for (const w of b.vertices) {
+    if (!isEnd(v) && !isEnd(w)) continue;
+    const p = v.line[v.index], q = w.line[w.index];
+    if (p[0] === q[0] && p[1] === q[1]) return true;
+  }
+  return false;
 }
 
 class MinQueue {
@@ -78,7 +105,7 @@ class MinQueue {
 }
 
 /** a road feature's drivable lines with their keys, worked out once */
-const featureLines = new WeakMap<MapFeature, { key: string; line: Position[] }[]>();
+const featureLines = new WeakMap<MapFeature, { key: string; line: Position[]; level: number }[]>();
 
 /** a line's lng/lat box, worked out once */
 const lineBoxes = new WeakMap<Position[], [number, number, number, number]>();
@@ -94,18 +121,44 @@ function lineBox(line: Position[]) {
 
 type KerbSpot = { id: string; position: Position; heading: number; on: Position };
 const kerbCache = new WeakMap<Position[], { spacing: number; side: number; scaleX: number; spots: KerbSpot[] }>();
+const pickupCache = new WeakMap<Position[], { spacing: number; spots: RoadPickup[] }>();
+
+function linePickups(line: Position[], spacing: number) {
+  const cached = pickupCache.get(line);
+  if (cached?.spacing === spacing) return cached.spots;
+  const spots: RoadPickup[] = [];
+  let traveled = 0, next = spacing / 2;
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1], b = line[i];
+    const length = metersBetween(a, b);
+    while (next <= traveled + length) {
+      const t = length ? (next - traveled) / length : 0;
+      const position: Position = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      // Persistent keys use the latitude of the 8 m row, never the first loaded road.
+      const y = Math.round(position[1] * METERS_PER_DEGREE / 8);
+      const scale = METERS_PER_DEGREE * Math.cos(y * 8 / METERS_PER_DEGREE * Math.PI / 180);
+      const id = `v2:${Math.round(position[0] * scale / 8)}:${y}`;
+      spots.push({ id, position });
+      next += spacing;
+    }
+    traveled += length;
+  }
+  pickupCache.set(line, { spacing, spots });
+  return spots;
+}
 
 export class TrafficRoadNetwork {
   private lines = new Map<string, Position[]>();
+  private tileRoads = new Map<string, TileRoads>();
   private nodes = new Map<string, RoadNode>();
-  private endpointIds = new Set<string>();
   private scaleX = METERS_PER_DEGREE;
-  private pendingLines = new Map<string, Position[]>();
+  private pendingLines = new Map<string, { line: Position[]; level: number }>();
+  private retiring = new Set<string>();
   /** line ends taken into the graph and not yet joined to the roads they meet */
   private unstitched: RoadNode[] = [];
-  private lineNodes = new Map<string, Set<string>>();
-  private nodeOwners = new Map<string, number>();
-  private spatialCells = new Map<string, Set<RoadNode>>();
+  private stitchedCount = 0;
+  private lineNodes = new Map<string, RoadNode[]>();
+  private spatialCells = new Map<number, Set<RoadNode>>();
   revision = 0;
   private routeBudget = Infinity;
 
@@ -122,7 +175,14 @@ export class TrafficRoadNetwork {
     return result;
   }
 
-  addFeatures(features: Iterable<MapFeature>) {
+  addFeatures(features: Iterable<MapFeature>, tile?: RoadSource, last = true) {
+    let source = tile && this.tileRoads.get(tile.key);
+    if (tile && source?.repaired !== tile.repaired) {
+      // Include a partially staged version if an earlier read was interrupted.
+      if (source?.previous) for (const key of source.previous) source.keys.add(key);
+      source = { repaired: tile.repaired, keys: new Set(), previous: source?.keys };
+      this.tileRoads.set(tile.key, source);
+    }
     let changed = false;
     for (const feature of features) {
       // A feature object is the same one on every read of its tile: its lines are cleaned and
@@ -130,22 +190,39 @@ export class TrafficRoadNetwork {
       let lines = featureLines.get(feature);
       if (!lines) {
         lines = [];
-        if (ROAD_CLASSES.has(String(feature.properties?.class ?? ''))) {
+        const p = feature.properties;
+        if (ROAD_CLASSES.has(String(p?.class ?? ''))) {
+          const level = Number(p?.layer ?? (p?.brunnel === 'bridge' ? 1 : p?.brunnel === 'tunnel' ? -1 : 0)) || 0;
           for (const rawLine of linesOf(feature)) {
             const line = rawLine.filter(point => Number.isFinite(point[0]) && Number.isFinite(point[1]));
-            if (line.length >= 2) lines.push({ key: lineKey(line), line });
+            if (line.length >= 2) lines.push({ key: lineKey(line, level), line, level });
           }
         }
         featureLines.set(feature, lines);
       }
-      for (const { key, line } of lines) {
+      for (const { key, line, level } of lines) {
+        source?.keys.add(key);
+        source?.previous?.delete(key);
+        this.retiring.delete(key);
         if (this.lines.has(key)) continue;
         const copy = line.map(point => [point[0], point[1]] as Position);
         this.lines.set(key, copy);
-        this.pendingLines.set(key, copy);
+        this.pendingLines.set(key, { line: copy, level });
         changed = true;
       }
     }
+    if (!tile || !source || !last) return changed;
+    if (source.previous) {
+      // A neighbouring tile can still own the old line, including in reverse order.
+      const owners = [...this.tileRoads.values()];
+      for (const key of source.previous) {
+        if (!this.lines.has(key) || owners.some(t => t.keys.has(key))) continue;
+        this.retiring.add(key);
+        changed = true;
+      }
+      source.previous = undefined;
+    }
+    if (!source.keys.size) this.tileRoads.delete(tile.key);
     return changed;
   }
 
@@ -157,25 +234,34 @@ export class TrafficRoadNetwork {
    * the next one joins the ends it left.
    */
   *flushSteps(sliceMs = 1.5): Generator<null, boolean> {
-    if (!this.pendingLines.size && !this.unstitched.length) return false;
+    if (!this.pendingLines.size && !this.unstitched.length && !this.retiring.size) return false;
     if (!this.nodes.size && this.pendingLines.size === this.lines.size) {
       const firstLine = this.lines.values().next().value as Position[] | undefined;
       if (firstLine?.length) this.scaleX = METERS_PER_DEGREE * Math.cos(firstLine[0][1] * Math.PI / 180);
     }
     let sliceFrom = performance.now();
-    for (const [key, line] of this.pendingLines) {
-      const owned = new Set<string>();
-      for (const endpoint of this.ingestLine(line, owned)) this.unstitched.push(endpoint);
-      this.lineNodes.set(key, owned);
-      for (const id of owned) this.nodeOwners.set(id, (this.nodeOwners.get(id) ?? 0) + 1);
+    for (const [key, { line, level }] of this.pendingLines) {
+      this.lineNodes.set(key, this.ingestLine(line, level));
       this.pendingLines.delete(key);
       if (performance.now() - sliceFrom > sliceMs) { yield null; sliceFrom = performance.now(); }
     }
     // once, at the end (a T-junction onto a line of a later slice would be missed), and only
     // the ends still in the graph: a prune may have run between slices
-    const ends = this.unstitched;
-    this.unstitched = [];
-    this.stitchEndpoints(ends.filter(node => this.nodes.get(node.id) === node));
+    while (this.stitchedCount < this.unstitched.length) {
+      const end = this.unstitched[this.stitchedCount++];
+      if (this.nodes.get(end.id) === end) this.stitch(end);
+      if (this.stitchedCount % 8 === 0 && performance.now() - sliceFrom >= sliceMs) {
+        yield null;
+        sliceFrom = performance.now();
+      }
+    }
+    this.unstitched.length = this.stitchedCount = 0;
+    // Keep the previous street routable through every yield until its replacement is joined.
+    for (const key of this.retiring) {
+      const line = this.lines.get(key);
+      if (line) this.removeLine(key, line);
+    }
+    this.retiring.clear();
     // once: coins and the bots' routes are worked out again by it
     this.revision++;
     return true;
@@ -202,31 +288,58 @@ export class TrafficRoadNetwork {
     for (const [key, line] of this.lines) {
       const [west, south, east, north] = lineBox(line);
       if (east >= center[0] - dx && west <= center[0] + dx && north >= center[1] - dy && south <= center[1] + dy) continue;
-      this.lines.delete(key);
-      this.pendingLines.delete(key);
-      for (const id of this.lineNodes.get(key) ?? []) {
-        const owners = (this.nodeOwners.get(id) ?? 1) - 1;
-        if (owners > 0) { this.nodeOwners.set(id, owners); continue; }
-        this.nodeOwners.delete(id);
-        const node = this.nodes.get(id);
-        if (!node) continue;
-        for (const neighbour of node.edges.keys()) this.nodes.get(neighbour)?.edges.delete(id);
-        const cellKey = this.spatialKey(node.position);
-        const cell = this.spatialCells.get(cellKey);
-        cell?.delete(node);
-        if (!cell?.size) this.spatialCells.delete(cellKey);
-        this.nodes.delete(id);
-        this.endpointIds.delete(id);
-      }
-      this.lineNodes.delete(key);
+      this.removeLine(key, line);
       changed = true;
     }
-    if (changed) this.revision++;
+    if (changed) {
+      for (const [tile, source] of this.tileRoads) {
+        for (const key of source.keys) if (!this.lines.has(key)) source.keys.delete(key);
+        if (source.previous) for (const key of source.previous) if (!this.lines.has(key)) source.previous.delete(key);
+        if (!source.keys.size && !source.previous?.size) this.tileRoads.delete(tile);
+      }
+      this.revision++;
+    }
     return changed;
   }
 
+  private removeLine(key: string, line: Position[]) {
+    this.lines.delete(key);
+    this.pendingLines.delete(key);
+    const path = this.lineNodes.get(key);
+    if (!path) return;
+    // Drop every traversal, including repeated ones, before rechecking the remaining joins.
+    for (let i = 1; i < path.length; i++) {
+      const edge = path[i - 1].edges.get(path[i].id);
+      if (edge) edge.owners--;
+    }
+    for (const node of path) {
+      const { id } = node;
+      if (--node.owners > 0) {
+        if (node.vertices) {
+          node.vertices = node.vertices.filter(v => v.line !== line);
+          node.end = node.vertices.some(isEnd);
+        }
+        for (const [otherId, edge] of node.edges) {
+          if (edge.owners) continue;
+          const other = this.nodes.get(otherId)!;
+          if (this.canJoin(node, other, edge.distance)) continue;
+          node.edges.delete(otherId);
+          other.edges.delete(id);
+        }
+        continue;
+      }
+      for (const neighbour of node.edges.keys()) this.nodes.get(neighbour)?.edges.delete(id);
+      const cellKey = this.spatialKey(node.position);
+      const cell = this.spatialCells.get(cellKey);
+      cell?.delete(node);
+      if (!cell?.size) this.spatialCells.delete(cellKey);
+      this.nodes.delete(id);
+    }
+    this.lineNodes.delete(key);
+  }
+
   private spatialKey(position: Position) {
-    return `${Math.floor(position[0] * this.scaleX / 8)}:${Math.floor(position[1] * METERS_PER_DEGREE / 8)}`;
+    return cellId(Math.floor(position[0] * this.scaleX / 8), Math.floor(position[1] * METERS_PER_DEGREE / 8));
   }
 
   nearest(position: Position, excluded: Set<string> = new Set(), separation = 0, maxDistance = 70) {
@@ -240,14 +353,20 @@ export class TrafficRoadNetwork {
       for (let r = 0; r <= rings; r++) {
         // nothing in this ring can beat what we have
         if ((r - 1) * 8 > bestDistance) break;
-        for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) {
-          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-          for (const node of this.spatialCells.get(`${cx + dx}:${cy + dy}`) ?? []) {
-            if (excluded.has(node.id)) continue;
-            const distance = metersBetween(node.position, position);
-            if (distance < separation || distance >= bestDistance) continue;
-            best = node;
-            bestDistance = distance;
+        // Only the two border columns span the full height. Keep the original
+        // traversal order so equidistant nodes still break ties the same way.
+        for (let dx = -r; dx <= r; dx++) {
+          const stride = Math.abs(dx) === r ? 1 : 2 * r;
+          for (let dy = -r; dy <= r; dy += stride) {
+            const cell = this.spatialCells.get(cellId(cx + dx, cy + dy));
+            if (!cell) continue;
+            for (const node of cell) {
+              if (excluded.has(node.id)) continue;
+              const distance = metersBetween(node.position, position);
+              if (distance < separation || distance >= bestDistance) continue;
+              best = node;
+              bestDistance = distance;
+            }
           }
         }
       }
@@ -276,6 +395,8 @@ export class TrafficRoadNetwork {
       for (const node of this.nodes.values()) {
         if ((i++ - startAt) % stride !== 0) continue;
         if (excluded.has(node.id)) continue;
+        // Prefer an unambiguous spawn at a shared landing.
+        if (node.level !== 0 && this.nodes.has(this.nodeId(node.position, 0))) continue;
         const distance = metersBetween(node.position, position);
         if (loose) {
           if (distance < minD) continue;
@@ -347,44 +468,45 @@ export class TrafficRoadNetwork {
    * Spots along the roads every `spacing` m (nearest `limit` within `radius`). Out of town a
    * road is all there is, so a dense row keeps the drive paying; in town `limit` caps the count.
    */
+  legacyPickupId(position: Position) {
+    return `${Math.round(position[0] * this.scaleX / 8)}:${Math.round(position[1] * METERS_PER_DEGREE / 8)}`;
+  }
+
   pickupLocations(center: Position, radius = 650, limit = 110, spacing = 40): RoadPickup[] {
-    const start = spacing / 2;
-    const candidates = new Map<string, Position>();
+    const steps = this.pickupLocationSteps(center, radius, limit, spacing);
+    let result = steps.next();
+    while (!result.done) result = steps.next();
+    return result.value;
+  }
+
+  *pickupLocationSteps(center: Position, radius: number, limit: number, spacing: number): Generator<null, RoadPickup[]> {
+    if (!(spacing > 0) || limit <= 0) return [];
+    let scanned = 0;
+    const candidates = new Map<string, RoadPickup & { distance: number }>();
     // only roads whose box reaches the circle (as kerbSpots): the network holds the roads 6 km round
     const rx = radius / this.scaleX, ry = radius / METERS_PER_DEGREE;
     for (const line of this.lines.values()) {
+      if (++scanned % 128 === 0) yield null;
       const box = lineBox(line);
       if (box[0] > center[0] + rx || box[2] < center[0] - rx || box[1] > center[1] + ry || box[3] < center[1] - ry) continue;
-      let traveled = 0;
-      let nextPickup = start;
-      for (let index = 1; index < line.length; index++) {
-        const from = line[index - 1];
-        const to = line[index];
-        const length = metersBetween(from, to);
-        while (nextPickup <= traveled + length) {
-          const fraction = length > 0 ? (nextPickup - traveled) / length : 0;
-          const position: Position = [
-            from[0] + (to[0] - from[0]) * fraction,
-            from[1] + (to[1] - from[1]) * fraction,
-          ];
-          if (metersBetween(center, position) <= radius) {
-            const id = `${Math.round(position[0] * this.scaleX / 8)}:${Math.round(position[1] * METERS_PER_DEGREE / 8)}`;
-            if (!candidates.has(id)) candidates.set(id, position);
-          }
-          nextPickup += spacing;
-        }
-        traveled += length;
+      for (const { id, position } of linePickups(line, spacing)) {
+        const distance = metersBetween(center, position);
+        if (distance > radius) continue;
+        const prev = candidates.get(id);
+        if (!prev || distance < prev.distance) candidates.set(id, { id, position, distance });
       }
     }
     const spacingSquared = spacing * spacing;
     const cos = Math.cos(center[1] * Math.PI / 180);
-    const nearby = new Map<string, Position[]>();
+    const nearby = new Map<number, Position[]>();
     const selected: RoadPickup[] = [];
-    const ordered = [...candidates]
-      .map(([id, position]) => ({ id, position, distance: metersBetween(center, position) }))
+    yield null;
+    const ordered = [...candidates.values()]
       .sort((a, b) => a.distance - b.distance || a.id.localeCompare(b.id));
 
+    let checked = 0;
     for (const candidate of ordered) {
+      if (checked++ % 64 === 0) yield null;
       const x = (candidate.position[0] - center[0]) * METERS_PER_DEGREE * cos;
       const y = (candidate.position[1] - center[1]) * METERS_PER_DEGREE;
       const cellX = Math.floor(x / spacing);
@@ -392,7 +514,7 @@ export class TrafficRoadNetwork {
       let tooClose = false;
       for (let dx = -1; dx <= 1 && !tooClose; dx++) {
         for (let dy = -1; dy <= 1 && !tooClose; dy++) {
-          for (const point of nearby.get(`${cellX + dx}:${cellY + dy}`) ?? []) {
+          for (const point of nearby.get(cellId(cellX + dx, cellY + dy)) ?? []) {
             const pointX = (point[0] - center[0]) * METERS_PER_DEGREE * cos;
             const pointY = (point[1] - center[1]) * METERS_PER_DEGREE;
             if ((pointX - x) ** 2 + (pointY - y) ** 2 < spacingSquared * 0.998) {
@@ -403,11 +525,11 @@ export class TrafficRoadNetwork {
         }
       }
       if (tooClose) continue;
-      const key = `${cellX}:${cellY}`;
+      const key = cellId(cellX, cellY);
       const points = nearby.get(key) ?? [];
       points.push(candidate.position);
       nearby.set(key, points);
-      selected.push({ id: candidate.id, position: candidate.position });
+      selected.push({ id: candidate.id, position: [...candidate.position] });
       if (selected.length >= limit) break;
     }
 
@@ -524,8 +646,8 @@ export class TrafficRoadNetwork {
           else { farId = current.id; farG = g; }
         }
       }
-      for (const [neighbor, cost] of node.edges) {
-        const nextG = g + cost;
+      for (const [neighbor, edge] of node.edges) {
+        const nextG = g + edge.distance;
         if (nextG >= (gScore.get(neighbor) ?? Infinity)) continue;
         const nextNode = this.nodes.get(neighbor);
         if (!nextNode) continue;
@@ -547,40 +669,63 @@ export class TrafficRoadNetwork {
       routeIds.push(parent);
     }
     routeIds.reverse();
-    return routeIds.map(id => this.nodes.get(id)!.position);
+    // A transfer at a shared landing is one waypoint in the driving path.
+    const path: Position[] = [];
+    for (const id of routeIds) {
+      const p = this.nodes.get(id)!.position, prev = path.at(-1);
+      if (!prev || p[0] !== prev[0] || p[1] !== prev[1]) path.push(p);
+    }
+    return path;
   }
 
-  private nodeId(position: Position) {
+  private nodeId(position: Position, level: number) {
     const x = Math.round(position[0] * this.scaleX / NODE_SNAP_METERS);
     const y = Math.round(position[1] * METERS_PER_DEGREE / NODE_SNAP_METERS);
-    return `${x}:${y}`;
+    return level ? `${x}:${y}:${level}` : `${x}:${y}`;
   }
 
-  private addNode(position: Position) {
-    const id = this.nodeId(position);
+  private addNode(position: Position, level: number, vertex?: RoadVertex) {
+    const id = this.nodeId(position, level);
     let node = this.nodes.get(id);
+    const fresh = !node;
     if (!node) {
-      node = { id, position: [...position], edges: new Map() };
+      node = { id, position: [...position], level, owners: 0, end: false, edges: new Map() };
       this.nodes.set(id, node);
       const key = this.spatialKey(position);
       let cell = this.spatialCells.get(key);
       if (!cell) this.spatialCells.set(key, cell = new Set());
       cell.add(node);
     }
+    if (vertex) {
+      if (node.vertices) node.vertices.push(vertex);
+      else node.vertices = [vertex];
+    }
+    // An earlier endpoint may now meet a real vertex in a previously sampled cell.
+    if ((fresh || vertex) && (this.revision || this.stitchedCount)) this.stitch(node, true);
     return node;
   }
 
-  private connect(a: RoadNode, b: RoadNode) {
-    if (a.id === b.id) return;
-    const distance = metersBetween(a.position, b.position);
-    if (distance < 0.1) return;
-    a.edges.set(b.id, distance);
-    b.edges.set(a.id, distance);
+  private canJoin(a: RoadNode, b: RoadNode, distance: number) {
+    return distance <= JOIN_METERS && (a.end || b.end) && (a.level === b.level || sharedLanding(a, b));
   }
 
-  private ingestLine(line: Position[], owned: Set<string>) {
-    const endpoints: RoadNode[] = [];
-    let previous: RoadNode | null = null;
+  private connect(a: RoadNode, b: RoadNode, mapped: boolean) {
+    if (a === b) return;
+    const existing = a.edges.get(b.id);
+    if (existing) {
+      if (mapped) existing.owners++;
+      return;
+    }
+    const distance = metersBetween(a.position, b.position);
+    if (distance < 0.1 && a.level === b.level) return;
+    if (!mapped && !this.canJoin(a, b, distance)) return;
+    const edge = { distance, owners: mapped ? 1 : 0 };
+    a.edges.set(b.id, edge);
+    b.edges.set(a.id, edge);
+  }
+
+  private ingestLine(line: Position[], level: number) {
+    const path: RoadNode[] = [];
     for (let index = 1; index < line.length; index++) {
       const from = line[index - 1];
       const to = line[index];
@@ -588,33 +733,32 @@ export class TrafficRoadNetwork {
       const steps = Math.max(1, Math.ceil(length / SAMPLE_METERS));
       for (let step = index === 1 ? 0 : 1; step <= steps; step++) {
         const fraction = step / steps;
-        const position: Position = [from[0] + (to[0] - from[0]) * fraction, from[1] + (to[1] - from[1]) * fraction];
-        const node = this.addNode(position);
-        owned.add(node.id);
-        if (previous) this.connect(previous, node);
-        previous = node;
-        if ((index === 1 && step === 0) || (index === line.length - 1 && step === steps)) {
-          this.endpointIds.add(node.id);
-          endpoints.push(node);
+        const point = step === 0 ? index - 1 : step === steps ? index : -1;
+        const position: Position = point >= 0 ? line[point] : [from[0] + (to[0] - from[0]) * fraction, from[1] + (to[1] - from[1]) * fraction];
+        const vertex = point >= 0 ? { line, index: point } : undefined;
+        const node = this.addNode(position, level, vertex);
+        node.owners++;
+        if (path.length) this.connect(path[path.length - 1], node, true);
+        path.push(node);
+        if (vertex && isEnd(vertex)) {
+          node.end = true;
+          this.unstitched.push(node);
         }
       }
     }
-    return endpoints;
+    return path;
   }
 
-  private stitchEndpoints(endpoints: RoadNode[]) {
-    if (!endpoints.length) return;
-    const cellSize = 8;
-    const cellFor = (position: Position) => [
-      Math.floor(position[0] * this.scaleX / cellSize),
-      Math.floor(position[1] * METERS_PER_DEGREE / cellSize),
-    ];
-    for (const endpoint of endpoints) {
-      const [x, y] = cellFor(endpoint.position);
-      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-        for (const nearby of this.spatialCells.get(`${x + dx}:${y + dy}`) ?? []) {
-          if (nearby.id === endpoint.id || endpoint.edges.has(nearby.id)) continue;
-          if (metersBetween(endpoint.position, nearby.position) <= 4.5) this.connect(endpoint, nearby);
+  private stitch(endpoint: RoadNode, endsOnly = false) {
+    const x = endpoint.position[0] * this.scaleX, y = endpoint.position[1] * METERS_PER_DEGREE;
+    const east = Math.floor((x + JOIN_METERS) / 8), north = Math.floor((y + JOIN_METERS) / 8);
+    for (let i = Math.floor((x - JOIN_METERS) / 8); i <= east; i++) {
+      for (let j = Math.floor((y - JOIN_METERS) / 8); j <= north; j++) {
+        const cell = this.spatialCells.get(cellId(i, j));
+        if (!cell) continue;
+        for (const nearby of cell) {
+          if (endsOnly && !nearby.end) continue;
+          this.connect(endpoint, nearby, false);
         }
       }
     }
