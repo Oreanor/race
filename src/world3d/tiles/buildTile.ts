@@ -1448,45 +1448,224 @@ function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch
   return { points, top, lift, clear, trim, shrunk, bx0, bz0, bx1, bz1, deck, longZ, longX, longestSq, wall, roof };
 }
 
-function buildRoofGeometry(volume: Volume, shell: ReturnType<typeof buildWallRings>, k: number, batch: BuildingBatch) {
-  const { pitchMasks, fpHeights, fpRoofs, fpTrim, flatRoofs, span, decks, toMerc, chimneys, vents, antennas, dishes } = batch;
-  const { pavilion, recipe, chunk, assembly, freeRoof, hitsBridge, roofMerc, crest, rings, internalCut, glassIndex, seed } = volume;
-  const { points, top, lift, clear, trim, shrunk, bx0, bz0, bx1, bz1, deck, longZ, longX, longestSq, wall, roof } = shell;
-  // Pitched roof (as the detailed layer chose it), only for free-standing footprints.
+type BuildingShell = ReturnType<typeof buildWallRings>;
+
+/** Choose a single roof profile for the visible mesh, collision queries and props. */
+function planRoof(volume: Volume, shell: BuildingShell) {
+  const { pavilion, recipe, chunk, freeRoof, hitsBridge } = volume;
+  const { points, top, lift, clear, trim, wall, roof } = shell;
   const roofKind = pavilion ? 'flat' : recipe?.roofKind ?? 'flat';
   const mixed = chunk.styleValues[0];
   const period = isAirportStyle(chunk.styleValues[1]) ? 0 : 0b01001 | (mixed === 0 || mixed === 3 ? 0b10000 : 0);
   const contemporary = 0b11111 ^ period;
-  const wantsPitch = period !== 0 && roofKind !== 'flat' && roofKind !== 'parapet';
-  const pitched = Boolean(recipe) && wantsPitch && freeRoof
+  const canShape = recipe && freeRoof;
+  const pitched = canShape && period !== 0 && roofKind !== 'flat' && roofKind !== 'parapet'
     && (roofKind === 'compound' || canPitch(simplifyRing(points)));
   // eaves standing 30–50 cm out past the walls, the gable ends 25 cm
-  const eaves = pitched ? 0.3 + Math.floor(trimRoll(recipe!.seed, 0x7a11) * 3) * 0.1 : 0;
-  let ridge = pitched ? buildRoof(points, top + ROOF_LIP - 0.04, roofKind as PitchedKind, recipe!.seed, { eaves, rake: 0.25 }) : null;
+  const eaves = pitched ? 0.3 + Math.floor(trimRoll(recipe.seed, 0x7a11) * 3) * 0.1 : 0;
+  let ridge = pitched ? buildRoof(points, top + ROOF_LIP - 0.04, roofKind as PitchedKind, recipe.seed, { eaves, rake: 0.25 }) : null;
   // A low building can fit below a viaduct while its generated ridge
   // pokes through the asphalt. Keep the flat roof and its collider.
   if (ridge && hitsBridge?.(ridge.ridgeY + lift)) ridge = null;
-  // a low parapet round a flat roof: chosen ones, and some taller blocks whose footprint
-  // could not take the pitched roof they were given
-  const parapet = Boolean(recipe) && !ridge && freeRoof
-    && (roofKind === 'parapet' || (clear >= 12 && recipe!.seed % 5 < 2));
+  const parapet = canShape && !ridge && (roofKind === 'parapet' || (clear >= 12 && recipe.seed % 5 < 2))
+    ? parapetHeight(recipe.seed) : 0;
+  const capY = recipe ? top + ROOF_LIP : top;
+  const flatY = ridge ? ridge.eavesY - DECK_RECESS : capY;
   // light stone or stucco for mouldings and the boards under the eaves
   const trimRgb: Pt3 = [0, 1, 2].map((c) => Math.round(wall[c] * 0.45 + [238, 232, 220][c] * 0.55)) as Pt3;
   if (ridge) {
     // the wall goes on up to meet the roof's underside at its line
     Object.assign(trim, { mode: 'eaves', height: ROOF_LIP - 0.04, rgb: wall });
+  } else if (parapet) {
+    Object.assign(trim, { mode: 'parapet', top: capY + parapet });
   } else if (pavilion) {
     Object.assign(trim, { mode: 'cornice', depth: .24, height: ROOF_LIP + .09, rgb: roof });
-  } else if (recipe && !parapet && clear >= 4 && clear <= 45 && trimRoll(recipe.seed, 0x2c1b) < 0.7) {
+  } else if (recipe && clear >= 4 && clear <= 45 && trimRoll(recipe.seed, 0x2c1b) < 0.7) {
     // a cornice on most houses and middle blocks (towers and sheds keep a plain edge):
     // 16–32 cm out, its face down to just past the wall's top
     const depth = [0.16, 0.24, 0.32][Math.floor(trimRoll(recipe.seed, 0x5e3d) * 3)];
     Object.assign(trim, { mode: 'cornice', depth, height: ROOF_LIP + 0.06 + depth * 0.6, rgb: trimRgb });
   }
+  const projection = ridge ? eaves + 0.14 : trim.mode === 'cornice' ? trim.depth : 0;
+  return { ridge, parapet, capY, flatY, projection, trimRgb, period, contemporary, roofKind };
+}
+type RoofPlan = ReturnType<typeof planRoof>;
 
-  // Flat roof. Under a pitched one too, a little lower (where the two would fight for the same
-  // pixels the pitched one is far above): it closes the box where the footprint strays outside
-  // the simpler shape the pitched roof was built on.
+/** Follow the same inset and artificial tile cuts for both kinds of rim. */
+function buildRoofRim(volume: Volume, shell: BuildingShell, plan: RoofPlan, k: number) {
+  const { ridge, parapet, capY, flatY, contemporary } = plan;
+  if (!ridge && !parapet) return;
+  const { chunk, crest, assembly, rings, internalCut, roofMerc, glassIndex } = volume;
+  const { wall, shrunk, trim } = shell;
+  const ring = shrunk[0], outline = rings[0], sign = signedArea(outline) > 0 ? 1 : -1;
+  const inner = insetRing(ring, sign, (ridge ? 0.31 : 0.26) * roofMerc / k, assembly?.outline ? internalCut : undefined);
+  if (ridge) {
+    // The wall already reaches the eaves. One bevel per edge closes the
+    // inside of that rim on the flat styles (two shared vertices per corner).
+    const first = chunk.count;
+    chunk.grid = [0, ROOF_ROWS, contemporary, -2, 0, 0];
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = inner[i];
+      chunk.vertex(a[0] * k, ridge.eavesY, a[1] * k, 0, 1, 0, wall, 0, 1, ROOF_SHADE, crest);
+      chunk.vertex(b[0] * k, flatY, b[1] * k, 0, 1, 0, wall, 0, 0, ROOF_SHADE, crest);
+    }
+    for (let i = 0; i < ring.length; i++) {
+      const j = (i + 1) % ring.length;
+      if (internalCut(outline[i], outline[j])) continue;
+      const a = first + i * 2, b = first + j * 2;
+      if (sign > 0) chunk.index.push(a, a + 1, b, b, a + 1, b + 1);
+      else chunk.index.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+    return;
+  }
+  // The wall supplies the outer face of the parapet.
+  const y1 = trim.top;
+  const shade: Pt3 = [Math.round(wall[0] * 0.86), Math.round(wall[1] * 0.86), Math.round(wall[2] * 0.86)];
+  const g4: [number, number, number, number] = [crest, crest, crest, crest];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    if (internalCut(outline[i], outline[(i+1)%ring.length])) continue;
+    const ax = a[0] * k, az = a[1] * k, bx = b[0] * k, bz = b[1] * k;
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 1e-3) continue;
+    const nx = sign * (bz - az) / len, nz = sign * -(bx - ax) / len;
+    const ia = inner[i], ib = inner[(i + 1) % ring.length];
+    const iax = ia[0] * k, iaz = ia[1] * k, ibx = ib[0] * k, ibz = ib[1] * k;
+    chunk.quad(iax, iaz, ibx, ibz, capY - 0.02, y1, -nx, -nz, shade, 0, 0, 0, glassIndex, false, g4);
+    chunk.slab([[ax, az], [bx, bz], [ibx, ibz], [iax, iaz]], y1, true, wall, glassIndex, crest);
+  }
+}
+
+function buildRoofSlopes(volume: Volume, shell: BuildingShell, plan: RoofPlan, span: number) {
+  const { ridge, period, roofKind, trimRgb } = plan;
+  if (!ridge) return;
+  const { chunk, assembly, roofMerc, crest } = volume;
+  const { wall, roof } = shell;
+  const slopeGrid: typeof chunk.grid = [0, ROOF_ROWS, period, 0, 0, roofKind === 'mansard' ? 1 : 0];
+  chunk.grid = slopeGrid;
+  // triangles of one flat face (a slope's two halves, a board) share their corners
+  // (found by its numbers: the corner's place in the roof's own arrays, its face's
+  // normal and part; a string key a corner was a fortieth of the whole tile's build)
+  const pos = ridge.positions;
+  const shared = new Map<number, number[]>();
+  for (let i = 0; i < pos.length; i += 9) {
+    const nxr = ridge.normals[i], nyr = ridge.normals[i + 1], nzr = ridge.normals[i + 2];
+    const x0 = chunk.cx + pos[i] * roofMerc, y0 = pos[i + 1], z0 = chunk.cz + pos[i + 2] * roofMerc;
+    const x1 = chunk.cx + pos[i + 3] * roofMerc, y1r = pos[i + 4], z1 = chunk.cz + pos[i + 5] * roofMerc;
+    const x2 = chunk.cx + pos[i + 6] * roofMerc, y2 = pos[i + 7], z2 = chunk.cz + pos[i + 8] * roofMerc;
+    // keep the side the normal points to as the front face
+    const ux = x1 - x0, uy = y1r - y0, uz = z1 - z0;
+    const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+    const gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
+    const front = gx * nxr + gy * nyr + gz * nzr >= 0;
+    // gable ends in the wall's colour, the boards and soffit under the eaves in trim
+    const part = ridge.parts[i / 9];
+    const dormer = part === ROOF_DORMER;
+    const rgb = dormer || part === ROOF_GABLE ? wall : part === ROOF_TRIM ? trimRgb : roof;
+    if (assembly || dormer) {
+      const corners: Pt3[] = [[x0, y0, z0], [x1, y1r, z1], [x2, y2, z2]];
+      const poly = assembly ? clipRoof(corners, span) : corners;
+      if (poly.length < 3) continue;
+      const start = chunk.count;
+      if (dormer) {
+        // Both triangles span the full width and height. Project clipped vertices
+        // in the original frame too, so a tile boundary cannot restart the picture.
+        const along = (x: number, z: number) => (x - x0) * nzr - (z - z0) * nxr;
+        const a = along(x1,z1), b = along(x2,z2);
+        const left = Math.min(0,a,b), width = Math.max(0,a,b) - left;
+        const bottom = Math.min(y0,y1r,y2), h = Math.max(y0,y1r,y2) - bottom;
+        if (width < 1e-4 || h < 1e-4) continue;
+        chunk.grid = [0, ROOF_ROWS, period, -1, 0, 0];
+        for (const [x,y,z] of poly) chunk.vertex(x,y,z,nxr,nyr,nzr,rgb,
+          (along(x,z) - left) / width, (y - bottom) / h, ROOF_SHADE, crest);
+        chunk.grid = slopeGrid;
+      } else {
+        for (const [x, y, z] of poly) chunk.vertex(x, y, z, nxr, nyr, nzr, rgb, SOLID_U, SOLID_V, ROOF_SHADE, crest);
+      }
+      for (let j = 2; j < poly.length; j++)
+        chunk.index.push(start, start + (front ? j - 1 : j), start + (front ? j : j - 1));
+      continue;
+    }
+    let id0 = 0, id1 = 0, id2 = 0;
+    for (let c = 0; c < 3; c++) {
+      // the roof builder gives a shared corner the same numbers each time
+      const o = i + c * 3;
+      const px = pos[o], py = pos[o + 1], pz = pos[o + 2];
+      let bucket = shared.get(px);
+      if (!bucket) shared.set(px, bucket = []);
+      let id = -1;
+      // a bucket: the corners with this x, each as [its place in pos, its triangle's start, its vertex]
+      for (let b = 0; b < bucket.length; b += 3) {
+        const q = bucket[b], t = bucket[b + 1];
+        if (pos[q + 1] === py && pos[q + 2] === pz && ridge.normals[t] === nxr && ridge.normals[t + 1] === nyr && ridge.normals[t + 2] === nzr && ridge.parts[t / 9] === part) { id = bucket[b + 2]; break; }
+      }
+      if (id < 0) {
+        id = chunk.vertex(chunk.cx + px * roofMerc, py, chunk.cz + pz * roofMerc,
+          nxr, nyr, nzr, rgb, SOLID_U, SOLID_V, ROOF_SHADE, crest);
+        bucket.push(o, i, id);
+      }
+      if (c === 0) id0 = id; else if (c === 1) id1 = id; else id2 = id;
+    }
+    if (front) chunk.index.push(id0, id1, id2); else chunk.index.push(id0, id2, id1);
+  }
+  chunk.grid = [0, 0, 0, 0, 0, 0];
+  chunk.maxHeight = Math.max(chunk.maxHeight, ridge.ridgeY + 1);
+}
+
+function placeRoofProps(volume: Volume, shell: BuildingShell, plan: RoofPlan, batch: BuildingBatch) {
+  const { recipe, pavilion, assembly, chunk, rings, seed, roofMerc, crest } = volume;
+  if (!recipe || pavilion) return;
+  const { span, toMerc, chimneys, vents, antennas, dishes } = batch;
+  const { points, deck, longZ, longX, longestSq } = shell;
+  const { ridge, period, contemporary, flatY } = plan;
+  const at = (p: RoofPoint) => [chunk.cx + p.x * roofMerc, chunk.cz + p.z * roofMerc] as const;
+  const owns = (x: number, z: number) => !assembly || (x >= 0 && z >= 0 && x < span && z < span);
+  const yaw = Math.atan2(-longZ, longX);
+  const spotAt = (t: number, flatSeed: number) => ridge ? {
+    x: ridge.ridgeA.x + (ridge.ridgeB.x - ridge.ridgeA.x) * t,
+    z: ridge.ridgeA.z + (ridge.ridgeB.z - ridge.ridgeA.z) * t,
+  } : decorPoint(points, flatSeed);
+  if (period && (recipe.features.chimney || (ridge && unitRand(seed ^ 0x4ab) < .48))) {
+    const size = PIECES.chimney;
+    const ridgeT = 0.18 + unitRand(recipe.seed ^ 191) * 0.37;
+    const spot = spotAt(ridgeT, recipe.seed);
+    const scale = ridge ? 1.36 : 1.12;
+    const y = (ridge ? ridge.ridgeY : flatY) + size.h * scale * .36;
+    const [x, z] = at(spot);
+    if (owns(x, z) && (ridge || (rings.length === 1 && fitsCabinet(points, spot, .5)))) chimneys.push(x, y, z, toMerc, crest, linearRgb(recipe.colors.roof), yaw, period, scale, scale);
+  }
+  // A low plant room or HVAC cabinet on the flat deck. Keep the existing
+  // instanced vent batch, aligned to the long wall, and away from courtyards.
+  if ((recipe.features.vent || unitRand(seed ^ 0x55ab) < .54) && rings.length === 1 && longestSq > 25) {
+    const spot = decorPoint(points, recipe.seed ^ 91);
+    const [x, z] = at(spot);
+    const width = longestSq > 110 ? 3.2 : 1.9;
+    const h = width * (unitRand(seed ^ 0x411) < .3 ? 1.5 : .94);
+    if (owns(x, z) && fitsCabinet(points, spot, width * .46)) {
+      vents.push(x, flatY + PIECES.vent.h * h * .49, z, toMerc, crest, [.64, .69, .74], yaw, contemporary, width, h, deck);
+    }
+  }
+  // a TV mast on one roof in three, a satellite dish on one flat roof in eight
+  const roll = (salt: number) => ((recipe.seed ^ salt) * 2654435761 >>> 0) / 4294967296;
+  if (roll(0x51ed) < 0.33) {
+    const spot = spotAt(0.7, recipe.seed ^ 0x2b7);
+    const [x, z] = at(spot);
+    if (owns(x, z)) antennas.push(x, ridge ? ridge.ridgeY : flatY, z, toMerc, crest, [0.18, 0.18, 0.2], roll(0x77) * Math.PI, ridge ? period : 31, 1, 1, deck);
+  }
+  if (!ridge && roll(0xd15) < 0.125) {
+    const [x, z] = at(decorPoint(points, recipe.seed ^ 0x4c1));
+    if (owns(x, z)) dishes.push(x, flatY, z, toMerc, crest, [0.82, 0.82, 0.8], roll(0x99) * Math.PI * 2, 31, 1, 1, deck);
+  }
+}
+
+function buildRoofGeometry(volume: Volume, shell: BuildingShell, k: number, batch: BuildingBatch) {
+  const { pitchMasks, fpHeights, fpRoofs, fpTrim, flatRoofs, span, decks } = batch;
+  const { chunk, roofMerc, crest } = volume;
+  const { lift, trim, shrunk, bx0, bz0, bx1, bz1, deck, roof } = shell;
+  const plan = planRoof(volume, shell);
+  const { ridge, period, capY, flatY, parapet, projection } = plan;
+
+  // A recessed flat deck also closes the gaps around a simplified pitched outline.
   const flat: number[] = [];
   const holes: number[] = [];
   for (let r = 0; r < shrunk.length; r++) {
@@ -1494,8 +1673,6 @@ function buildRoofGeometry(volume: Volume, shell: ReturnType<typeof buildWallRin
     for (const p of shrunk[r]) flat.push(p[0] * k, p[1] * k);
   }
   const triangles = earcut(flat, holes, 2);
-  const capY = recipe ? top + ROOF_LIP : top;
-  const flatY = ridge ? ridge.eavesY - DECK_RECESS : capY;
   pitchMasks.push(ridge ? period : 0);
   // collision roof: pitched falls from the ridge to the eaves; flat is a slab
   const eavesY = ridge ? ridge.eavesY : capY;
@@ -1511,7 +1688,7 @@ function buildRoofGeometry(volume: Volume, shell: ReturnType<typeof buildWallRin
   } else {
     fpRoofs.push(eavesY, peakY, 0, 0, 0, 0, 0, crest);
   }
-  fpTrim.push(parapet ? parapetHeight(recipe!.seed) : 0, ridge ? eaves + 0.14 : trim.mode === 'cornice' ? trim.depth : 0);
+  fpTrim.push(parapet, projection);
   const deckStart = chunk.count;
   // A switchable roof can move independently of the neighbour above it.
   // Only permanent flat decks can safely share a surface across all skins.
@@ -1524,169 +1701,11 @@ function buildRoofGeometry(volume: Volume, shell: ReturnType<typeof buildWallRin
     flatRoofs.push(surface);
     if (trim.mode === 'cornice') trim.deck = surface;
   }
-  if (parapet) {
-    // the wall going up past the roof: outer face in the wall's own plane from its top,
-    // a thin top and an inner face, in wall colour; the walls skip their roof lip
-    const ring = shrunk[0];
-    const sign = signedArea(rings[0]) > 0 ? 1 : -1;
-    const h = parapetHeight(recipe!.seed);
-    const y1 = capY + h;
-    Object.assign(trim, { mode: 'parapet', top: y1 });
-    // the inner face on the ring moved in, mitred: its corners meet
-    const innerRing = insetRing(ring, sign, 0.26 * roofMerc / k, assembly?.outline ? internalCut : undefined);
-    const inner: Pt3 = [Math.round(wall[0] * 0.86), Math.round(wall[1] * 0.86), Math.round(wall[2] * 0.86)];
-    const g4: [number, number, number, number] = [crest, crest, crest, crest];
-    for (let i = 0; i < ring.length; i++) {
-      const a = ring[i], b = ring[(i + 1) % ring.length];
-      if (internalCut(rings[0][i], rings[0][(i+1)%ring.length])) continue;
-      const ax = a[0] * k, az = a[1] * k, bx = b[0] * k, bz = b[1] * k;
-      const len = Math.hypot(bx - ax, bz - az);
-      if (len < 1e-3) continue;
-      const nx = sign * (bz - az) / len, nz = sign * -(bx - ax) / len;
-      const ia = innerRing[i], ib = innerRing[(i + 1) % ring.length];
-      const iax = ia[0] * k, iaz = ia[1] * k, ibx = ib[0] * k, ibz = ib[1] * k;
-      chunk.quad(iax, iaz, ibx, ibz, capY - 0.02, y1, -nx, -nz, inner, 0, 0, 0, glassIndex, false, g4);
-      chunk.slab([[ax, az], [bx, bz], [ibx, ibz], [iax, iaz]], y1, true, wall, glassIndex, crest);
-    }
-  }
-  if (recipe) {
-    let deckEnd = chunk.count;
-    if (ridge) {
-      // The wall already reaches the eaves. One bevel per edge closes the
-      // inside of that rim on the flat styles (two shared vertices per corner).
-      const ring = shrunk[0];
-      const sign = signedArea(rings[0]) > 0 ? 1 : -1;
-      const inner = insetRing(ring, sign, 0.31 * roofMerc / k, assembly?.outline ? internalCut : undefined);
-      const first = chunk.count;
-      chunk.grid = [0, ROOF_ROWS, contemporary, -2, 0, 0];
-      for (let i = 0; i < ring.length; i++) {
-        const a = ring[i], b = inner[i];
-        chunk.vertex(a[0] * k, eavesY, a[1] * k, 0, 1, 0, wall, 0, 1, ROOF_SHADE, crest);
-        chunk.vertex(b[0] * k, flatY, b[1] * k, 0, 1, 0, wall, 0, 0, ROOF_SHADE, crest);
-      }
-      for (let i = 0; i < ring.length; i++) {
-        const j = (i + 1) % ring.length;
-        if (internalCut(rings[0][i], rings[0][j])) continue;
-        const a = first + i * 2, b = first + j * 2;
-        if (sign > 0) chunk.index.push(a, a + 1, b, b, a + 1, b + 1);
-        else chunk.index.push(a, b, a + 1, b, b + 1, a + 1);
-      }
-      deckEnd = chunk.count;
-      const slopeGrid: typeof chunk.grid = [0, ROOF_ROWS, period, 0, 0, roofKind === 'mansard' ? 1 : 0];
-      chunk.grid = slopeGrid;
-      // triangles of one flat face (a slope's two halves, a board) share their corners
-      // (found by its numbers: the corner's place in the roof's own arrays, its face's
-      // normal and part; a string key a corner was a fortieth of the whole tile's build)
-      const pos = ridge.positions;
-      const shared = new Map<number, number[]>();
-      for (let i = 0; i < pos.length; i += 9) {
-        const nxr = ridge.normals[i], nyr = ridge.normals[i + 1], nzr = ridge.normals[i + 2];
-        const x0 = chunk.cx + pos[i] * roofMerc, y0 = pos[i + 1], z0 = chunk.cz + pos[i + 2] * roofMerc;
-        const x1 = chunk.cx + pos[i + 3] * roofMerc, y1r = pos[i + 4], z1 = chunk.cz + pos[i + 5] * roofMerc;
-        const x2 = chunk.cx + pos[i + 6] * roofMerc, y2 = pos[i + 7], z2 = chunk.cz + pos[i + 8] * roofMerc;
-        // keep the side the normal points to as the front face
-        const ux = x1 - x0, uy = y1r - y0, uz = z1 - z0;
-        const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
-        const gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
-        const front = gx * nxr + gy * nyr + gz * nzr >= 0;
-        // gable ends in the wall's colour, the boards and soffit under the eaves in trim
-        const part = ridge.parts[i / 9];
-        if (part === ROOF_DORMER) {
-          // Both triangles span the full width and height. Project clipped vertices
-          // in the original frame too, so a tile boundary cannot restart the picture.
-          const p: Pt3[] = [[x0,y0,z0],[x1,y1r,z1],[x2,y2,z2]];
-          const along = (x: number, z: number) => (x - x0) * nzr - (z - z0) * nxr;
-          const a = along(x1,z1), b = along(x2,z2);
-          const left = Math.min(0,a,b), width = Math.max(0,a,b) - left;
-          const bottom = Math.min(y0,y1r,y2), h = Math.max(y0,y1r,y2) - bottom;
-          if (width < 1e-4 || h < 1e-4) continue;
-          const poly = assembly ? clipRoof(p, span) : p;
-          const start = chunk.count;
-          chunk.grid = [0, ROOF_ROWS, period, -1, 0, 0];
-          for (const [x,y,z] of poly) chunk.vertex(x,y,z,nxr,nyr,nzr,wall,
-            (along(x,z) - left) / width, (y - bottom) / h, ROOF_SHADE, crest);
-          chunk.grid = slopeGrid;
-          for (let j = 2; j < poly.length; j++)
-            chunk.index.push(start, start + (front ? j-1 : j), start + (front ? j : j-1));
-          continue;
-        }
-        const rgb = part === ROOF_GABLE ? wall : part === ROOF_TRIM ? trimRgb : roof;
-        if (assembly) {
-          const clipped = clipRoof([[x0,y0,z0],[x1,y1r,z1],[x2,y2,z2]], span);
-          if (clipped.length < 3) continue;
-          const start = chunk.count;
-          for (const [x,y,z] of clipped) chunk.vertex(x,y,z,nxr,nyr,nzr,rgb,SOLID_U,SOLID_V,ROOF_SHADE,crest);
-          for (let j = 2; j < clipped.length; j++)
-            chunk.index.push(start, start + (front ? j-1 : j), start + (front ? j : j-1));
-          continue;
-        }
-        let id0 = 0, id1 = 0, id2 = 0;
-        for (let c = 0; c < 3; c++) {
-          // the roof builder gives a shared corner the same numbers each time
-          const o = i + c * 3;
-          const px = pos[o], py = pos[o + 1], pz = pos[o + 2];
-          let bucket = shared.get(px);
-          if (!bucket) shared.set(px, bucket = []);
-          let id = -1;
-          // a bucket: the corners with this x, each as [its place in pos, its triangle's start, its vertex]
-          for (let b = 0; b < bucket.length; b += 3) {
-            const q = bucket[b], t = bucket[b + 1];
-            if (pos[q + 1] === py && pos[q + 2] === pz && ridge.normals[t] === nxr && ridge.normals[t + 1] === nyr && ridge.normals[t + 2] === nzr && ridge.parts[t / 9] === part) { id = bucket[b + 2]; break; }
-          }
-          if (id < 0) {
-            id = c === 0 ? chunk.vertex(x0, y0, z0, nxr, nyr, nzr, rgb, SOLID_U, SOLID_V, ROOF_SHADE, crest)
-              : c === 1 ? chunk.vertex(x1, y1r, z1, nxr, nyr, nzr, rgb, SOLID_U, SOLID_V, ROOF_SHADE, crest)
-              : chunk.vertex(x2, y2, z2, nxr, nyr, nzr, rgb, SOLID_U, SOLID_V, ROOF_SHADE, crest);
-            bucket.push(o, i, id);
-          }
-          if (c === 0) id0 = id; else if (c === 1) id1 = id; else id2 = id;
-        }
-        if (front) chunk.index.push(id0, id1, id2); else chunk.index.push(id0, id2, id1);
-      }
-      chunk.grid = [0, 0, 0, 0, 0, 0];
-      chunk.maxHeight = Math.max(chunk.maxHeight, ridge.ridgeY + 1);
-    }
-    if (lift) decks.push({ chunk, fp: deck, start: deckStart, end: deckEnd });
-    if (pavilion) return;
-    const at = (p: RoofPoint) => [chunk.cx + p.x * roofMerc, chunk.cz + p.z * roofMerc] as const;
-    const owns = (x: number, z: number) => !assembly || (x >= 0 && z >= 0 && x < span && z < span);
-    const yaw = Math.atan2(-longZ, longX);
-    if (period && (recipe.features.chimney || (ridge && unitRand(seed ^ 0x4ab) < .48))) {
-      const size = PIECES.chimney;
-      const ridgeT = 0.18 + unitRand(recipe.seed ^ 191) * 0.37;
-      const spot = ridge
-        ? { x: ridge.ridgeA.x + (ridge.ridgeB.x - ridge.ridgeA.x) * ridgeT, z: ridge.ridgeA.z + (ridge.ridgeB.z - ridge.ridgeA.z) * ridgeT }
-        : decorPoint(points, recipe.seed);
-      const scale = ridge ? 1.36 : 1.12;
-      const y = (ridge ? ridge.ridgeY : flatY) + size.h * scale * .36;
-      const [x, z] = at(spot);
-      if (owns(x, z) && (ridge || (rings.length === 1 && fitsCabinet(points, spot, .5)))) chimneys.push(x, y, z, toMerc, crest, linearRgb(recipe.colors.roof), yaw, period, scale, scale);
-    }
-    // A low plant room or HVAC cabinet on the flat deck. Keep the existing
-    // instanced vent batch, aligned to the long wall, and away from courtyards.
-    if ((recipe.features.vent || unitRand(seed ^ 0x55ab) < .54) && rings.length === 1 && longestSq > 25) {
-      const spot = decorPoint(points, recipe.seed ^ 91);
-      const [x, z] = at(spot);
-      const width = longestSq > 110 ? 3.2 : 1.9;
-      const h = width * (unitRand(seed ^ 0x411) < .3 ? 1.5 : .94);
-      if (owns(x, z) && fitsCabinet(points, spot, width * .46)) {
-        vents.push(x, flatY + PIECES.vent.h * h * .49, z, toMerc, crest, [.64, .69, .74], yaw, contemporary, width, h, deck);
-      }
-    }
-    // a TV mast on one roof in three, a satellite dish on one flat roof in eight
-    const roll = (salt: number) => ((recipe.seed ^ salt) * 2654435761 >>> 0) / 4294967296;
-    if (roll(0x51ed) < 0.33) {
-      const spot = ridge
-        ? { x: ridge.ridgeA.x + (ridge.ridgeB.x - ridge.ridgeA.x) * 0.7, z: ridge.ridgeA.z + (ridge.ridgeB.z - ridge.ridgeA.z) * 0.7 }
-        : decorPoint(points, recipe.seed ^ 0x2b7);
-      const [x, z] = at(spot);
-      if (owns(x, z)) antennas.push(x, ridge ? ridge.ridgeY : flatY, z, toMerc, crest, [0.18, 0.18, 0.2], roll(0x77) * Math.PI, ridge ? period : 31, 1, 1, deck);
-    }
-    if (!ridge && roll(0xd15) < 0.125) {
-      const [x, z] = at(decorPoint(points, recipe.seed ^ 0x4c1));
-      if (owns(x, z)) dishes.push(x, flatY, z, toMerc, crest, [0.82, 0.82, 0.8], roll(0x99) * Math.PI * 2, 31, 1, 1, deck);
-    }
-  }
+  buildRoofRim(volume, shell, plan, k);
+  // Only the flat deck and rim move with the extra floors in the flat skin.
+  if (lift) decks.push({ chunk, fp: deck, start: deckStart, end: chunk.count });
+  buildRoofSlopes(volume, shell, plan, span);
+  placeRoofProps(volume, shell, plan, batch);
 }
 
 /** Resolve shared walls, storefronts and roof heights before laying out bays. */
