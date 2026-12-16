@@ -60,7 +60,7 @@ float cloudSun(vec3 w) {
   vec2 p = w.xz / 260.0 + vec2(uClock * 0.012, uClock * 0.006);
   // light haze: one octave; heavier cover: a second for softer edges
   float c = uClouds < 0.35 ? vnoise(p) : vnoise(p) * 0.65 + vnoise(p * 2.3 + 7.1) * 0.35;
-  return 1.0 - uClouds * 0.55 * smoothstep(0.5, 0.72, c);
+  return 1.0 - uClouds * 0.32 * smoothstep(0.5, 0.72, c);
 }
 ${SUN_SHADOW}
 // the share of sunlight reaching a point: under the clouds, out of the buildings' and trees' shadows

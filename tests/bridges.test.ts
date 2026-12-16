@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { driveTerrainHeight, planBridges } from '../src/world3d/tiles/worldTile.ts';
+import { driveTerrainHeight, groundRoadLines, planBridges } from '../src/world3d/tiles/worldTile.ts';
+import { stairTower } from '../src/world3d/tiles/footbridge.ts';
 import { planRoadNetwork, ROAD_GRADE, ROAD_GRADE_MAX, ROAD_CLEARANCE, ROAD_CLEARANCE_MIN, ROAD_CREST_GIVE, type RoadWay } from '../src/world3d/tiles/roadNetwork.ts';
-import { buildRoadSurface, deckSections, deckSideOpening, surfaceHeight } from '../src/world3d/tiles/roadSurface.ts';
+import { buildRoadSurface, deckHeight, deckSections, deckSideOpening, pavementHeight, roadPavement, surfaceHeight } from '../src/world3d/tiles/roadSurface.ts';
 
 type Way = { lines: { x: number; y: number }[][]; bridge: boolean; level: number; foot: boolean };
 
@@ -83,6 +84,219 @@ test('border tip extension does not yank glancing ramps onto the edge', () => {
 
 const line = (points: [number, number][], options: Partial<RoadWay> = {}): RoadWay => ({ lines: [points.map(([x, y]) => ({ x, y }))], bridge: true, level: 1, foot: false, ...options });
 
+test('a ramp layer ends at the shared vertex inside a through street', () => {
+  const street = { bridge: false, level: 0 };
+  const plan = planRoadNetwork(new Map([
+    [1, line([[100, 100], [210, 100]])],
+    [2, line([[108, 0], [108, 200]], street)],
+    [3, line([[72, 100], [100, 100]], { bridge: false, level: 1 })],
+    [4, line([[72, 40], [72, 100], [72, 160]], street)],
+    [5, line([[85, 40], [85, 100], [85, 160]], street)],
+  ]), 240, 240, { ...flat, groundAt: flat.driveAt });
+  const ramp = plan.get(3)!.decks[0], road = plan.get(4)!.decks[0];
+  assert.ok(ramp.h[0] > 11);
+  const i = road.nodes!.indexOf(ramp.nodes![0]);
+  assert.ok(i > 0 && i < road.pts.length - 1);
+  assert.equal(road.h[i], ramp.h[0]);
+  assert.equal(plan.get(5)!.decks.length, 0, 'an interior crossing on another level stays separate');
+});
+
+test('a simplified ramp endpoint snaps to the through street without shifting its axis', () => {
+  const street = { bridge: false, level: 0 };
+  const plan = planRoadNetwork(new Map([
+    [1, line([[100, 0], [100, 200]], street)],
+    [2, line([[100.7, 100], [130, 100]], street)],
+    [3, line([[130, 100], [230, 100]])],
+    [4, line([[140, 0], [140, 200]], street)],
+  ]), 240, 240, { ...flat, groundAt: flat.driveAt });
+  assert.deepEqual(plan.get(2)!.decks[0].pts[0], [100, 100]);
+  assert.ok(plan.get(1)!.decks[0].pts.every(([x]) => x === 100));
+});
+
+test('a mapped slip road changes layer where it ends at a vertex of a through viaduct', () => {
+  const ramp = { ramp: true, level: 2, oneway: true };
+  const plan = planRoadNetwork(new Map([
+    [1, line([[0, 100], [100, 100], [200, 100]], { level: 4, oneway: true })],
+    [2, line([[0, 76], [100, 100]], ramp)],
+    [3, line([[100, 0], [100, 200]], { bridge: false, level: 0 })],
+    [4, line([[155, 0], [155, 100], [155, 200]], ramp)],
+  ]), 200, 200, flat);
+  const main = plan.get(1)!.decks[0], slip = plan.get(2)!.decks[0];
+  const i = main.pts.findIndex(([x]) => x === 100);
+  assert.ok(i > 0 && main.h[i] >= 10 + ROAD_CLEARANCE_MIN);
+  assert.equal(main.nodes![i], slip.nodes!.at(-1));
+  assert.equal(main.h[i], slip.h.at(-1));
+  const crossing = plan.get(4)!.decks[0];
+  assert.ok(!crossing.nodes!.some(id => main.nodes!.includes(id)), 'two interiors still cross separately');
+});
+
+test('a same-level ramp just past the through axis makes one join without a folded tip', () => {
+  for (const reverse of [false, true]) {
+    const tip: [number, number][] = [[67, 25], [93, 100.3]];
+    const plan = planRoadNetwork(new Map([
+      [1, line([[0, 100], [200, 100]])],
+      [2, line(reverse ? tip.reverse() : tip)],
+    ]), 200, 200, flat);
+    const main = plan.get(1)!.decks[0], ramp = plan.get(2)!.decks[0];
+    const common = main.nodes!.filter(n => ramp.nodes!.includes(n));
+    assert.deepEqual(common, [ramp.nodes!.at(reverse ? 0 : -1)]);
+    assert.ok(main.pts.every(([, z]) => z === 100));
+    assert.ok(ramp.s.every((s, j) => !j || s - ramp.s[j - 1] > 1));
+    assert.ok(main.s.every((s, j) => !j || s - main.s[j - 1] > 1));
+  }
+});
+
+test('a shared abutment cannot be snapped sideways to a ramp passing under its span', () => {
+  const street = { bridge: false, level: 0 };
+  const plan = planRoadNetwork(new Map([
+    [1, line([[20, 100], [120, 100]])],
+    [2, line([[120, 100], [190, 110]], street)],
+    [3, line([[120, 100], [175, 140]], street)],
+    [4, line([[118.8, 10], [118.8, 190]], street)],
+  ]), 200, 200, { ...flat, groundAt: flat.driveAt });
+  const bridge = plan.get(1)!.decks[0];
+  assert.deepEqual(bridge.pts.at(-1), [120, 100]);
+  assert.ok(bridge.h.at(-1)! > 14);
+  for (const id of [2, 3]) assert.equal(plan.get(id)!.decks[0].nodes![0], bridge.nodes!.at(-1));
+  assert.equal(plan.get(4)!.decks.length, 0);
+});
+
+test('a street junction 60 cm from the axis of an overpass stays underneath it', () => {
+  const street = { bridge: false, level: 0 };
+  const plan = planRoadNetwork(new Map([
+    [1, line([[100, 0], [100, 200]])],
+    [2, line([[20, 100], [100.6, 100]], street)],
+    [3, line([[100.6, 100], [180, 100]], street)],
+    [4, line([[100.6, 100], [120, 160]], street)],
+  ]), 200, 200, { ...flat, groundAt: flat.driveAt });
+  const span = plan.get(1)!.decks[0];
+  const crossing = span.pts.findIndex(([, z]) => Math.abs(z - 100) < 1e-6);
+  assert.ok(crossing >= 0 && span.h[crossing] >= 10 + ROAD_CLEARANCE_MIN - 1e-6);
+  for (const id of [2, 3, 4]) assert.equal(plan.get(id)!.decks.length, 0);
+});
+
+test('facing tips on different levels do not move to meet across a gap', () => {
+  const plan = planRoadNetwork(new Map([
+    [1, line([[0, 100], [98, 100]])],
+    [2, line([[102, 100], [200, 100]], { level: 2 })],
+  ]), 200, 200, flat);
+  assert.deepEqual(plan.get(1)!.decks[0].pts.at(-1), [98, 100]);
+  assert.deepEqual(plan.get(2)!.decks[0].pts[0], [102, 100]);
+});
+
+test('staggered abutments of parallel carriageways do not ask for a storey between them', () => {
+  const deck = { half: 5.5, width: 8, oneway: true };
+  const approach = { ...deck, bridge: false, level: 0 };
+  const plan = planRoadNetwork(new Map([
+    [1, line([[100, 100], [220, 100]], deck)],
+    [2, line([[220, 107], [105, 107]], deck)],
+    [3, line([[10, 100], [100, 100]], approach)],
+    [4, line([[105, 107], [10, 107]], approach)],
+  ]), 240, 240, { ...flat, groundAt: flat.driveAt });
+  for (const id of [1, 2]) assert.ok(plan.get(id)!.decks[0].h.every(h => h === 10));
+  for (const id of [3, 4]) assert.equal(plan.get(id)!.decks.length, 0);
+});
+
+test('both edges and the terrain crease meet the draped approach at the full carriageway width', () => {
+  const road = { half: 5.5, width: 8, lift: 0.155 };
+  const ground = (_x: number, z: number) => 10 + 0.12 * (z - 100) + 0.04 * Math.abs(z - 99);
+  const plan = planRoadNetwork(new Map([
+    [1, line([[100, 100], [210, 100]], road)],
+    [2, line([[0, 100], [100, 100]], { ...road, bridge: false, level: 0 })],
+    [3, line([[108, 0], [108, 200]], { bridge: false, level: 0 })],
+  ]), 240, 240, { ...flat, cell: 11, groundAt: ground, driveAt: ground });
+  const ramp = plan.get(2)!.decks[0];
+  assert.equal(ramp.half![0], 4);
+  assert.equal(ramp.half!.at(-1), plan.get(1)!.decks[0].half![0]);
+  const vertices: number[] = [];
+  for (const piece of roadPavement(ramp, 5.5)) for (const { corners } of piece) {
+    for (const i of [0, 1, 2, 0, 2, 3]) {
+      const [x, z, h, lift] = corners[i];
+      vertices.push(x, h + lift, z);
+    }
+  }
+  const mesh = buildRoadSurface(Float32Array.from(vertices));
+  const x = ramp.pts[0][0];
+  for (let z = 96; z <= 104; z += 0.25) {
+    const height = surfaceHeight(mesh, x, z);
+    assert.ok(height != null && Math.abs(height - ground(x, z) - road.lift) < 1e-4, 'at z=' + z);
+  }
+});
+
+test('only the edge shared with a draped fork stays on the terrain as the other arm climbs', () => {
+  const street = { bridge: false, level: 0, width: 8, half: 5.5 };
+  const plan = planRoadNetwork(new Map([
+    [1, line([[100, 100], [210, 100]], { width: 8, half: 5.5 })],
+    [2, line([[0, 100], [100, 100]], street)],
+    [3, line([[108, 0], [108, 200]], street)],
+    [4, line([[25, 100], [45, 106], [80, 116]], street)],
+  ]), 240, 240, { ...flat, groundAt: flat.driveAt });
+  assert.equal(plan.get(4)!.decks.length, 0);
+  const ramp = plan.get(2)!.decks[0];
+  const sections = deckSections(ramp, 5.5, true);
+  const i = sections.findIndex(s => s.x > 36 && s.x < 44);
+  assert.ok(i >= 0);
+  const { left, right, x, z } = sections[i];
+  assert.ok(Math.abs(deckHeight(ramp, i, ...left) - 10) < 1e-6);
+  assert.ok(deckHeight(ramp, i, ...right) > 10.5);
+  assert.equal(deckHeight(ramp, i, x, z), ramp.h[i]);
+});
+
+test('a lift in a narrow median shares the same footprint for glass and collisions', () => {
+  const bridgeSolids: number[] = [], points: number[][] = [];
+  stairTower({ bridgeSolids, quad: corners => { points.push(...corners); } },
+    [0, 0], [1, 0], 1, 8, 13.5, (x, z) => Math.abs(z) > 0.57 || x > 3);
+  assert.equal(bridgeSolids.length, 13);
+  assert.ok(points.length > 0);
+  const half = Math.max(...points.map(p => Math.abs(p[1])));
+  assert.ok(half >= 0.5 && half <= 0.57);
+  assert.equal(bridgeSolids[1], -half);
+  assert.equal(bridgeSolids[5], half);
+});
+
+test('a rotated stair tower blocks exactly the built shaft, including its compact variant', () => {
+  const build = (blocked: (x: number, z: number) => boolean) => {
+    const points: number[][] = [];
+    const bridgeSolids: number[] = [];
+    stairTower({ bridgeSolids, quad: corners => { points.push(...corners); } }, [10, 20], [0, -1], 2, 8, 13.5, blocked);
+    assert.ok(points.flat().every(Number.isFinite));
+    if (!points.length) {
+      assert.deepEqual(bridgeSolids, []);
+      return null;
+    }
+    const end = Math.min(...points.map(p => p[1]));
+    assert.deepEqual(bridgeSolids.slice(0, 8), [7, 20, 7, end, 13, end, 13, 20]);
+    assert.equal(bridgeSolids.length, 13);
+    assert.equal(bridgeSolids[8], 7);
+    assert.ok(bridgeSolids[9] > 13.5);
+    assert.equal(bridgeSolids[12], 0);
+    return end;
+  };
+  assert.ok(build(() => false)! < 10);
+  assert.ok(build((_, z) => z < 12)! >= 12);
+  assert.equal(build(() => true), null);
+});
+
+test('a split dogleg overpass stays level through turns without lifting either sidewalk', () => {
+  const foot = { foot: true, bridge: false, level: 0 };
+  const ways = new Map([
+    [1, line([[10, 30], [40, 30]], foot)],
+    [2, line([[40, 30], [40, 50], [60, 50]], { foot: true })],
+    [3, line([[60, 50], [100, 50]], { foot: true })],
+    [4, line([[100, 50], [100, 30]], { foot: true })],
+    [5, line([[100, 30], [130, 30]], foot)],
+    [6, line([[80, 10], [80, 100]], { bridge: false, level: 0 })],
+  ]);
+  const plan = planRoadNetwork(ways, 150, 150, { ...flat, groundAt: flat.driveAt });
+  for (const id of [1, 5, 6]) assert.equal(plan.get(id)!.decks.length, 0);
+  const decks = [2, 3, 4].map(id => plan.get(id)!.decks[0]);
+  for (const deck of decks) {
+    assert.ok(deck.gallery);
+    for (const h of deck.h) assert.ok(Math.abs(h - 10 - ROAD_CLEARANCE) < 1e-6);
+  }
+  assert.deepEqual(decks[1].frame!.at(-1), decks[2].frame![0]);
+});
+
 test('a clearance propagates through a long chain of split ways, independent of input order', () => {
   const entries: [number, RoadWay][] = [];
   for (let i = 0; i < 9; i++) entries.push([i, line([[20 + i * 10, 100], [30 + i * 10, 100]])]);
@@ -113,6 +327,28 @@ test('approach lift crosses several ground features and reaches the ground witho
   for (const p of plan.values()) for (const d of p.decks) for (let i = 1; i < d.h.length; i++) assert.ok(Math.abs(d.h[i] - d.h[i - 1]) <= ROAD_GRADE * (d.s[i] - d.s[i - 1]) + 1e-6);
 });
 
+test('packing a buffered driveway with a bridge approach leaves both ribbons unchanged', () => {
+  const ground = { bridge:false,level:0 };
+  const driveway = line([[28,-25],[34,-5],[53,1]],ground);
+  const ramp = line([[40,100],[100,100]],ground);
+  function solve(packed:boolean) {
+    const ways = new Map<number,RoadWay>([
+      [1,line([[100,100],[180,100]])],
+      [2,packed ? {...ramp,lines:[...ramp.lines,...driveway.lines]} : ramp],
+      [3,line([[0,100],[40,100]],ground)],
+      [4,line([[105,0],[105,200]],ground)],
+    ]);
+    if (!packed) ways.set(5,driveway);
+    const plan = planBridges(ways,200,200,flat);
+    const runs = groundRoadLines(ways,new Map(),plan,200,2);
+    assert.ok(plan.get(2)!.decks.length);
+    return {h:plan.get(2)!.decks.map(d=>d.h), pavement:[...runs.get(2)!,...(runs.get(5) ?? [])]};
+  }
+  const separate = solve(false);
+  assert.deepEqual(separate.pavement.at(-1),driveway.lines[0]);
+  assert.deepEqual(solve(true),separate);
+});
+
 test('an endpoint merging into a segment shares an inserted station and its height', () => {
   const plan = planBridges(new Map([
     [1, line([[0, 100], [200, 100]])],
@@ -123,6 +359,92 @@ test('an endpoint merging into a segment shares an inserted station and its heig
   const n = main.pts.findIndex(([x, z]) => x === 87 && z === 100);
   assert.ok(n > 0, 'merge split is in the main road');
   assert.equal(main.h[n], ramp.h.at(-1));
+});
+
+test('a clearance sample just before a bend cannot fold the inside edge back on itself', () => {
+  for (const reverse of [false, true]) {
+    const points: [number, number][] = [[0, 100], [100, 100], [180, 140]];
+    const plan = planRoadNetwork(new Map([
+      [1, line(reverse ? points.reverse() : points, { half: 5.5, width: 8 })],
+      [2, line([[99.9, 0], [99.9, 200]], { bridge: false, level: 0 })],
+    ]), 200, 200, { ...flat, groundAt: flat.driveAt });
+    const deck = plan.get(1)!.decks[0];
+    const crossing = deck.pts.findIndex(([x]) => Math.abs(x - 99.9) < 1e-6);
+    assert.ok(crossing > 0 && deck.h[crossing] >= 10 + ROAD_CLEARANCE_MIN);
+    assert.ok(deck.pts.some(([x, z]) => x === 100 && z === 100));
+    for (const piece of roadPavement(deck, 5.5)) for (const { corners } of piece) {
+      const [a, b, c, d] = corners;
+      const area = (p: number[], q: number[]) => (p[0] - a[0]) * (q[1] - a[1]) - (p[1] - a[1]) * (q[0] - a[0]);
+      assert.ok(area(b, c) < 0 && area(c, d) < 0, 'both pavement triangles face up');
+    }
+  }
+});
+
+test('two near-parallel ramps ending together share a transverse section, even with no visible continuation', () => {
+  for (const reverse of [false, true]) {
+    const side: [number, number][] = [[50, 93], [100, 100]];
+    const plan = planRoadNetwork(new Map([
+      [1, line([[0, 100], [100, 100]])],
+      [2, line(reverse ? side.reverse() : side)],
+    ]), 200, 200, flat);
+    const main = deckSections(plan.get(1)!.decks[0], 4.2, true).at(-1)!;
+    const other = deckSections(plan.get(2)!.decks[0], 4.2, true).at(reverse ? 0 : -1)!;
+    assert.ok(main.left[1] > 104 && main.right[1] < 96);
+    assert.deepEqual(main.left, reverse ? other.right : other.left);
+    assert.deepEqual(main.right, reverse ? other.left : other.right);
+  }
+});
+
+test('slightly different clips of the same span make one seam, without moving the source lines', () => {
+  for (const vertical of [true, false]) {
+    const at = (x: number, y: number): [number, number] => vertical ? [x, y] : [y, x];
+    const left = line([at(900, 550), at(1000, 500)], { source: 'motorway:99' });
+    const right = line([at(1000, 500.5), at(1100, 450)], { source: 'motorway:99' });
+    const plan = planBridges(new Map([[1, left]]), 1000, 1000, flat, new Map([[2, right]]));
+    const a = plan.get(1)!.decks[0], b = plan.get(2)!.decks[0];
+    // The reassembled route is oriented west to east on both tiles.
+    const i = vertical ? -1 : 0, j = vertical ? 0 : -1;
+    assert.deepEqual(a.pts.at(i), at(1000, 500.25));
+    assert.deepEqual(a.pts.at(i), b.pts.at(j));
+    assert.deepEqual(a.frame!.at(i), b.frame!.at(j));
+    assert.equal(a.h.at(i), b.h.at(j));
+    for (const deck of [a, b]) assert.ok(deck.s.every((s, j) => !j || s - deck.s[j-1] > 1));
+    const [x, y] = at(1000, 500.5);
+    assert.deepEqual(right.lines[0][0], { x, y });
+  }
+});
+
+test('a span returning to the same tile shares the rounded seam without losing either line', () => {
+  const span = line([[900, 500], [1000, 500]], { source: 'bridge:42' });
+  span.lines.push([{ x: 900, y: 1000 }, { x: 900, y: 680 }]);
+  const neighbour = line([[1000, 500.5], [1100, 500]], { source: span.source });
+  for (const [a, b] of [[1, 2], [2, 1]]) {
+    const plan = planBridges(new Map([[a, span]]), 1000, 1000, flat, new Map([[b, neighbour]]));
+    const decks = plan.get(a)!.decks;
+    assert.equal(decks.length, 2);
+    const seam = [1000, 500.25];
+    assert.ok(decks.some(d => d.pts.some(([x, z]) => x === seam[0] && z === seam[1])));
+    assert.ok(decks.some(d => d.pts.some(([x, z]) => x === 900 && z === 680)));
+    assert.deepEqual(plan.get(b)!.decks[0].pts[0], seam);
+    assert.equal(span.lines[0][1].y, 500);
+    assert.equal(neighbour.lines[0][0].y, 500.5);
+  }
+});
+
+test('a slip road meets both edges of a sloping through deck in either direction', () => {
+  const at = { ...flat, driveAt: (x: number) => 10 + 0.05 * x };
+  for (const reverse of [false, true]) {
+    const plan = planRoadNetwork(new Map([
+      [1, line([[0, 100], [100, 100], [180, 110]], { half: 5.5, width: 8 })],
+      [2, line(reverse ? [[100, 100], [40, 76]] : [[40, 76], [100, 100]], { half: 5.5, width: 8 })],
+    ]), 200, 200, at);
+    const road = plan.get(1)!.decks[0], ramp = plan.get(2)!.decks[0];
+    const station = road.pts.findIndex(([x, z]) => x === 100 && z === 100);
+    const a = deckSections(road, 5.5, true)[station];
+    const b = deckSections(ramp, 5.5, true).at(reverse ? 0 : -1)!;
+    assert.deepEqual(a.left, reverse ? b.right : b.left);
+    assert.deepEqual(a.right, reverse ? b.left : b.right);
+  }
 });
 
 test('a narrow link tapers into the wide deck and shares its cross section', () => {
@@ -195,6 +517,29 @@ test('a crossing too close to a shared junction is built level, with a driveable
   const clearance = upper.h[crossing] - 10;
   // 1.6 m from the junction no storey fits: one plane, not a slab a hand above the road under it
   assert.ok(Math.abs(clearance) < 0.05, `a crossing that cannot be cleared is level, got ${clearance} m`);
+});
+
+test('relaxing several clearance cycles preserves the independent solution of every approach', () => {
+  const at = { ...flat, groundAt: flat.driveAt };
+  const groups = [50,150,250].map((z,i) => new Map([
+    [2*i, line([[0,z],[100,z]])],
+    [2*i+1, line(i===1
+      ? [[100,z],[100,z+12],[75,z+12],[75,z-10]]
+      : [[100,z],[98.4,z-0.2],[98.4,z+12]], {bridge:false,level:0})],
+  ]));
+  const all = groups.flatMap(group => [...group]);
+  const profiles = (ways: Map<number,RoadWay>) => {
+    const plan = planRoadNetwork(ways,300,300,at);
+    return (id:number) => plan.get(id)!.decks.map(deck => deck.h);
+  };
+  const together = profiles(new Map(all)), backwards = profiles(new Map(all.reverse()));
+  for (const group of groups) {
+    const alone = profiles(group);
+    for (const id of group.keys()) {
+      assert.deepEqual(together(id),alone(id));
+      assert.deepEqual(backwards(id),alone(id));
+    }
+  }
 });
 
 test('a crossing a short way from a junction gets a steeper approach before its clearance is cut', () => {
@@ -316,6 +661,70 @@ test('a short bridge with nothing under it lies on the sloping street, not as a 
   assert.ok(planRoadNetwork(ways(true), 200, 200, slope).get(2)!.decks.length > 0, 'a bridge over a road keeps its deck');
 });
 
+test('a hillside bridge tag alone does not raise a kilometre of road, but a valley still needs a span', () => {
+  const ground = { bridge: false, level: 0 };
+  const ways = new Map([
+    [1, line([[0, 100], [1000, 100]], ground)],
+    [2, line([[1000, 100], [1080, 100]])],
+    [3, line([[1080, 100], [1200, 100]], ground)],
+  ]);
+  const build = (height: (x: number) => number) => planRoadNetwork(ways, 1200, 1200, {
+    ...flat, driveAt: height, groundAt: height,
+  });
+  const slope = (x: number) => 0.12 * x;
+  for (const way of build(slope).values()) assert.equal(way.decks.length, 0);
+  const valley = build(x => slope(x) - Math.max(0, 4 - Math.abs(x - 1040) / 10));
+  assert.ok(valley.get(2)!.decks.length);
+});
+
+test('a short span clears the railway without carrying its high bank down the hill', () => {
+  const ground = { bridge: false, level: 0 };
+  for (const grade of [0.05, 0.08]) for (const reverse of [false, true]) {
+    const height = (x: number) => 100 - grade * (x - 200);
+    const along = (a: number, b: number, bridge = false) => line(
+      reverse ? [[b, 100], [a, 100]] : [[a, 100], [b, 100]], { half: 4.6, bridge, level: +bridge });
+    const plan = planRoadNetwork(new Map([
+      [1, along(0, 200)], [2, along(200, 226, true)], [3, along(226, 440)],
+      [4, line([[204, 0], [204, 200]], { ...ground, rail: true, half: 1.7 })],
+    ]), 440, 440, { ...flat, driveAt: height, groundAt: height });
+    const span = plan.get(2)!.decks[0], ramp = plan.get(3)!.decks[0];
+    const crossing = span.pts.findIndex(([x]) => x === 204);
+    assert.ok(span.h[crossing] - height(204) >= ROAD_CLEARANCE - ROAD_CREST_GIVE);
+    const joint = span.h[reverse ? 0 : span.h.length - 1];
+    assert.equal(joint, ramp.h[reverse ? ramp.h.length - 1 : 0]);
+    assert.ok(joint - height(226) <= ROAD_CLEARANCE + ROAD_CREST_GIVE);
+    // At 5% the full normal grade is available for returning to ground.
+    // At 8% only 5 percentage points remain before reaching the grade limit.
+    const returnGrade = Math.min(ROAD_GRADE, ROAD_GRADE_MAX - grade);
+    const last = reverse ? 0 : ramp.h.length - 1;
+    assert.ok(ramp.length < (joint - height(226)) / returnGrade + 32);
+    assert.equal(ramp.h[last], ramp.bed[last]);
+    for (let i = 1; i < ramp.h.length; i++) {
+      assert.ok(Math.abs(ramp.h[i] - ramp.h[i - 1]) <= ROAD_GRADE_MAX * (ramp.s[i] - ramp.s[i - 1]) + 1e-6);
+    }
+  }
+});
+
+test('a real overpass sheds its extra height downhill across split streets in either direction', () => {
+  const ground = { bridge: false, level: 0 };
+  for (const grade of [0.08, 0.12, 0.18]) for (const reverse of [false, true]) {
+    const height = (x: number) => grade * x;
+    const ways = new Map<number, RoadWay>();
+    for (let i = 0; i < 10; i++) {
+      const points: [number, number][] = [[100 * i, 100], [100 * (i + 1), 100]];
+      ways.set(i, line(reverse ? points.reverse() : points, ground));
+    }
+    ways.set(10, line([[1000, 100], [1050, 100]]));
+    ways.set(11, line([[1025, 0], [1025, 200]], ground));
+    const plan = planRoadNetwork(ways, 1200, 1200, { ...flat, driveAt: height, groundAt: height });
+    const span = plan.get(10)!.decks[0];
+    assert.ok(span.h[span.pts.findIndex(([x]) => x === 1025)] - height(1025) >= ROAD_CLEARANCE_MIN);
+    const ramp = plan.get(9)!.decks[0];
+    assert.equal(ramp.h[reverse ? 0 : ramp.h.length - 1], span.h[0]);
+    for (let i = 0; i < 6; i++) assert.equal(plan.get(i)!.decks.length, 0, 'lower 600 m stay draped');
+  }
+});
+
 test('a short connected loop cannot make the height solver diverge', () => {
   const ways = new Map([
     [1, line([[30, 30], [70, 30], [70, 70], [30, 70], [30, 30]])],
@@ -357,6 +766,16 @@ test('a tiny source stub absorbed into a junction does not crash the tile builde
     [2, line([[40.05, 10], [40.05, 50]])],
   ]), 100, 100, flat);
   assert.ok(plan.get(2)!.decks[0].h.every(Number.isFinite));
+});
+
+test('a parapet on the outside of a mitred bend recognizes the actual overlapping pavement', () => {
+  const plan = planRoadNetwork(new Map([[1, line([[0, 0], [80, 0], [80, 80]], { half: 4 })]]), 120, 120, flat);
+  const deck = plan.get(1)!.decks[0];
+  const turn = deck.pts.findIndex(([x, z]) => x === 80 && z === 0);
+  // Both projections are beyond the ends of the axes here.
+  assert.equal(pavementHeight(deck, 4, turn, 81, -2), 10);
+  assert.equal(pavementHeight(deck, 4, turn + 1, 82, -1), 10);
+  assert.equal(pavementHeight(deck, 4, turn, 81, -5), null);
 });
 
 test('parapets open onto a connected side road, not nearby spans or the air past a tip', () => {

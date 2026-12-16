@@ -2,9 +2,13 @@ import type { Tone } from './pieces.ts';
 
 export type StyleId = 'european' | 'portuguese' | 'modern' | 'brick' | 'commercial';
 export type ArchitectureSetting = 'auto' | StyleId | 'mixed';
-export type BuildingDetail = 'off' | 'low' | 'medium' | 'high';
+export const QUALITY_LEVELS = ['low', 'medium', 'high'] as const;
+export type Quality = (typeof QUALITY_LEVELS)[number];
+export type BuildingDetail = 'off' | Quality;
 export type RoofKind = 'flat' | 'parapet' | 'gable' | 'hip' | 'tile' | 'mansard' | 'gableFront' | 'compound';
 export type WindowKind = 'eu' | 'narrow' | 'wide';
+/** Switch from domestic windows to glazed bays at this building height (m). */
+export const HIGH_RISE_HEIGHT = 30;
 
 export const portuguesePastel = {
   name: 'Portuguese Pastel',
@@ -153,7 +157,7 @@ export function chooseStyle(facts: BuildingFacts, setting: ArchitectureSetting, 
   if (/retail|commercial|shop|mall|supermarket/.test(kind)) return roll < 0.82 ? 'commercial' : 'modern';
   if (/industrial|warehouse/.test(kind)) return roll < 0.7 ? 'brick' : 'commercial';
   const clear = Math.max(0, facts.height - facts.base);
-  if ((facts.levels ?? 0) >= 9 || clear >= 30) return roll < 0.75 ? 'modern' : 'brick';
+  if ((facts.levels ?? 0) >= 9 || clear >= HIGH_RISE_HEIGHT) return roll < 0.75 ? 'modern' : 'brick';
   if (setting === 'mixed') {
     const all: StyleId[] = ['european', 'portuguese', 'modern', 'brick', 'commercial'];
     return all[Math.min(all.length - 1, Math.floor(roll * all.length))];
@@ -180,7 +184,7 @@ function chooseRoof(style: StyleId, seed: number, roofShape: string, floors: num
   if (/flat|skillion/.test(shape)) return roll < 0.5 ? 'parapet' : 'flat';
   if (/hip/.test(shape)) return 'hip';
   if (/gabled|gable/.test(shape)) return roll < 0.25 ? 'gableFront' : 'gable';
-  if (style === 'modern' || style === 'commercial' || floors >= 9 || height >= 30) return roll < 0.55 ? 'parapet' : 'flat';
+  if (style === 'modern' || style === 'commercial' || floors >= 9 || height >= HIGH_RISE_HEIGHT) return roll < 0.55 ? 'parapet' : 'flat';
   if (floors >= 5 || height >= 17) return roll < 0.35 ? 'mansard' : roll < 0.7 ? 'parapet' : roll < 0.85 ? 'hip' : 'flat';
   return roll < 0.2 ? 'gable' : roll < 0.3 ? 'tile' : roll < 0.55 ? 'hip' : roll < 0.7 ? 'mansard'
     : roll < 0.85 ? 'parapet' : roll < 0.95 ? 'gableFront' : 'compound';

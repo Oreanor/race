@@ -4,33 +4,35 @@ import { FLORA_MODELS, type FloraModel } from '../tiles/flora.ts';
 
 // Shared indexed plant meshes. Rounded lobes carry the silhouette at every distance.
 // Meters, base at y = 0, up +Y. Each vertex
-// carries `aPart` (0 bark, 1 leaf) and `aShade` (0 → 1 up the foliage) so one
+// carries `aPart` (0 bark, 1 leaf) and `aCenter.w` (0 → 1 up the foliage) so one
 // shader colours every species, drops the leaves in winter and sways the crowns.
 // Species differ by colour and proportions per instance (tiles/flora).
 
 type V = THREE.Vector3;
 /** which shape of a tree: by the car, down the street, or its far stand-in */
-type Detail = 'close' | 'normal' | 'far';
+type Detail = 'film' | 'close' | 'normal' | 'far';
 /** (far) limbs thinner than this at their foot are left out (m) */
 const FAR_LIMB = 0.14;
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const UP = v(0, 1, 0);
 
 class Shape {
-  private parts: { g: THREE.BufferGeometry; leaf: boolean; tone: number }[] = [];
+  private parts: { g: THREE.BufferGeometry; leaf: boolean; join?: number }[] = [];
   private s: number;
   /** trunks and branches bend (the far stand-ins keep a straight post) */
   supple = true;
   /** which bark of public/textures/bark.webp the trunk wears: 0 furrowed, 1 birch, 2 palm */
   bark = 0;
   private close: boolean;
+  private film: boolean;
   private far: boolean;
   /** (far) the first stem is the trunk: put up as a post in build(), reaching into the crown */
   private trunk?: { a: V; b: V; r: number };
   private limbsKept = 0;
   constructor(seed: number, detail: Detail = 'normal') {
     this.s = seed >>> 0 || 1;
-    this.close = detail === 'close';
+    this.film = detail === 'film';
+    this.close = this.film || detail === 'close';
     this.far = detail === 'far';
     if (this.far) this.supple = false;
   }
@@ -39,11 +41,12 @@ class Shape {
   /** deterministic -1..1 */
   j() { return this.rnd() * 2 - 1; }
 
-  private add(g: THREE.BufferGeometry, leaf: boolean, tone = 0) {
+  /** `join`: foliage that must stay in one piece (a spruce cone, a palm frond) shares this height. */
+  private add(g: THREE.BufferGeometry, leaf: boolean, join?: number) {
     for (const name of Object.keys(g.attributes)) if (name !== 'position' && name !== 'normal') g.deleteAttribute(name);
     // Keep shared vertices through the merge, including across all instances of this model.
     if (!g.index) g.setIndex(Array.from({ length: g.getAttribute('position').count }, (_, i) => i));
-    this.parts.push({ g, leaf, tone });
+    this.parts.push({ g, leaf, join });
   }
 
   /** A tapered branch or trunk piece from a to b: a long one bows a little, as no branch grows straight. */
@@ -159,25 +162,29 @@ class Shape {
 
   /** Staggered latitude rings round the outline without doubling up at seams or poles.
    * One random phase per lobe keeps the branch layout identical at every detail level. */
-  blob(c: V, rx: number, ry: number, rz: number, centre: V = c, lump = 0.22, sides = this.close ? 9 : 5, rings = this.close ? 5 : this.far ? 2 : 3) {
+  blob(c: V, rx: number, ry: number, rz: number, centre: V = c, lump = 0.22,
+    sides = this.film ? 18 : this.close ? 9 : 5,
+    profile: number | readonly number[] = this.film ? 10 : this.close ? 5 : this.far ? 2 : 3) {
+    const rings = typeof profile === 'number' ? profile : profile.length;
     const phase = this.rnd() * Math.PI * 2;
     const positions: number[] = [], normals: number[] = [], index: number[] = [];
     const n = new THREE.Vector3(), radial = new THREE.Vector3();
     const vertex = (x: number, y: number, z: number, k: number) => {
       const px = c.x + rx * x * k, py = c.y + ry * y * k, pz = c.z + rz * z * k;
-      positions.push(px, py, pz);
       radial.set(x / rx, y / ry, z / rz).normalize();
+      positions.push(px, py, pz);
       n.set(px - centre.x, py - centre.y, pz - centre.z).normalize().lerp(radial, 0.68).normalize();
       normals.push(n.x, n.y, n.z);
     };
     vertex(0, -1, 0, 1);
     for (let i = 0; i < rings; i++) {
-      const lat = Math.PI * ((i + 1) / (rings + 1) - 0.5);
-      const y = Math.sin(lat), r = Math.cos(lat);
+      const y = typeof profile !== 'number' ? profile[i] : Math.sin(Math.PI * ((i + 1) / (rings + 1) - 0.5));
+      const r = Math.sqrt(1 - y * y);
       for (let j = 0; j < sides; j++) {
         const a = phase + (j + i * 0.5) * Math.PI * 2 / sides;
         const wave = Math.sin(3 * a + y * 2 + phase) + 0.5 * Math.cos(5 * a - y * 3);
-        vertex(r * Math.cos(a), y, r * Math.sin(a), 1 + lump * 0.3 * wave);
+        // Fade the lobes into the poles so the highest ring never forms a pointed ridge.
+        vertex(r * Math.cos(a), y, r * Math.sin(a), 1 + lump * 0.24 * wave * r * r);
         const p = 1 + i * sides + j, q = 1 + i * sides + (j + 1) % sides;
         if (!i) index.push(0, p, q);
         if (i + 1 === rings) index.push(p, 1 + rings * sides, q);
@@ -226,22 +233,24 @@ class Shape {
 
   /** A conifer tier: a cone with a ragged, drooping rim. */
   tier(c: V, r: number, h: number, sides = 7) {
-    const g = new THREE.ConeGeometry(r, h, this.close ? sides * 2 : this.far ? Math.min(5, sides) : sides, 1, false);
-    const pos = g.getAttribute('position');
-    const salt = this.rnd() * 1000;
-    const tip = v(this.j() * r * 0.08, 0, this.j() * r * 0.08);
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      if (y > h / 2 - 1e-4) { pos.setXYZ(i, x + tip.x, y, z + tip.z); continue; }
-      const a = Math.atan2(z, x);
-      const hsh = Math.sin(Math.round(a * 100) * 12.9898 + salt) * 43758.5453;
-      const k = 1 + 0.16 * ((hsh - Math.floor(hsh)) - 0.5) * 2;
-      // rim points sag a little, like heavy branch tips
-      pos.setXYZ(i, x * k, y - (k - 0.84) * h * 0.18, z * k);
+    const count = this.close ? sides + 4 : this.far ? 5 : sides;
+    const phase = this.rnd() * Math.PI * 2;
+    const positions = [0, h, 0, 0, h * 0.09, 0], normals = [0, 1, 0, 0, -1, 0], index: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const a = phase + i * Math.PI * 2 / count;
+      const k = 1 + 0.08 * Math.sin(3 * a + phase);
+      const x = Math.cos(a), z = Math.sin(a);
+      positions.push(r * k * x, (1 - k) * h * 0.55, r * k * z);
+      normals.push(x * 0.96, 0.28, z * 0.96);
+      const p = i + 2, q = (i + 1) % count + 2;
+      index.push(0, q, p, 1, p, q);
     }
-    g.computeVertexNormals();
-    g.translate(c.x, c.y + h / 2, c.z);
-    this.add(g, true);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    g.setIndex(index);
+    g.translate(c.x, c.y, c.z);
+    this.add(g, true, c.y);
   }
 
   /** Free triangles, seen from both sides (fronds, blades, fins). */
@@ -265,22 +274,31 @@ class Shape {
   frond(base: V, yaw: number, length: number, lift: number, droop: number, width: number) {
     const dir = v(Math.cos(yaw), 0, Math.sin(yaw));
     const side = v(-dir.z, 0, dir.x);
-    const segs = this.close ? 10 : 5;
-    const spine: V[] = [], left: V[] = [], right: V[] = [];
-    for (let i = 0; i <= segs; i++) {
-      const t = i / segs;
-      const s = base.clone().addScaledVector(dir, length * t).addScaledVector(UP, length * (lift * t - droop * t * t));
-      const w = width * Math.sin(Math.PI * Math.min(1, t * 1.15)) * (1 - t * 0.35);
-      spine.push(s);
-      left.push(s.clone().addScaledVector(side, w).addScaledVector(UP, -w * 0.35));
-      right.push(s.clone().addScaledVector(side, -w).addScaledVector(UP, -w * 0.35));
+    const segs = this.close ? 8 : 5;
+    const positions: number[] = [], normals: number[] = [], index: number[] = [];
+    // One curved ribbon per face, with shared normals along the arch.
+    for (const face of [1, -1]) {
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs, w = width * Math.sin(Math.PI * t) * (1 - t * 0.35);
+        const mid = base.clone().addScaledVector(dir, length * t).addScaledVector(UP, length * t * (lift - droop * t));
+        const first = positions.length / 3;
+        for (const sign of [-1, 1]) {
+          const p = mid.clone().addScaledVector(side, sign * w);
+          const n = UP.clone().addScaledVector(dir, 2 * droop * t - lift).addScaledVector(side, sign * 0.28).normalize().multiplyScalar(face);
+          positions.push(p.x, p.y, p.z);
+          normals.push(n.x, n.y, n.z);
+        }
+        if (!i) continue;
+        const a = first - 2, b = first - 1;
+        if (i > 1) index.push(...(face > 0 ? [a, b, first] : [b, a, first]));
+        if (i < segs) index.push(...(face > 0 ? [b, first + 1, first] : [first + 1, b, first]));
+      }
     }
-    const tris: V[][] = [];
-    for (let i = 0; i < segs; i++) {
-      tris.push([spine[i], left[i], spine[i + 1]], [left[i], left[i + 1], spine[i + 1]]);
-      tris.push([spine[i], spine[i + 1], right[i]], [right[i], spine[i + 1], right[i + 1]]);
-    }
-    this.fins(tris, true);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    g.setIndex(index);
+    this.add(g, true, base.y);
   }
 
   /** Merge, tag bark / leaves and the foliage height gradient. */
@@ -297,30 +315,37 @@ class Shape {
     }
     const geometry = mergeGeometries(this.parts.map((p) => p.g), false)!;
     const count = geometry.getAttribute('position').count;
-    const part = new Float32Array(count), tones = new Float32Array(count);
+    const part = new Float32Array(count);
     // every vertex knows the middle of its own piece: in winter a foliage mass shrinks
     // into its own centre, not toward the trunk
-    const centre = new Float32Array(count * 3);
+    // Share a vertex attribute with the gradient to stay below 16 locations
+    // including the instance transform, colour and break state.
+    const centre = new Float32Array(count * 4);
+    // where a shot may separate this vertex: bark along its own height, a leaf mass all at once
+    const join = new Float32Array(count);
     const box = new THREE.Box3(), mid = new THREE.Vector3();
     let at = 0;
     for (const p of this.parts) {
-      const n = p.g.getAttribute('position').count;
+      const pos = p.g.getAttribute('position');
+      const n = pos.count;
       if (p.leaf) part.fill(1, at, at + n);
-      tones.fill(p.tone, at, at + n);
-      box.setFromBufferAttribute(p.g.getAttribute('position') as THREE.BufferAttribute).getCenter(mid);
-      for (let i = at; i < at + n; i++) centre.set([mid.x, mid.y, mid.z], i * 3);
+      box.setFromBufferAttribute(pos as THREE.BufferAttribute).getCenter(mid);
+      const seat = p.leaf ? (p.join ?? mid.y) : 0;
+      for (let i = 0; i < n; i++) {
+        centre.set([mid.x, mid.y, mid.z], (at + i) * 4);
+        join[at + i] = p.leaf ? seat : pos.getY(i);
+      }
       at += n;
       p.g.dispose();
     }
     const position = geometry.getAttribute('position');
     let lo = Infinity, hi = -Infinity;
     for (let i = 0; i < count; i++) if (part[i]) { lo = Math.min(lo, position.getY(i)); hi = Math.max(hi, position.getY(i)); }
-    const shade = new Float32Array(count);
     // (a bark vertex has no use for the foliage gradient: it carries the kind of bark there)
-    for (let i = 0; i < count; i++) shade[i] = part[i] ? (position.getY(i) - lo) / Math.max(1e-3, hi - lo) + tones[i] : this.bark;
+    for (let i = 0; i < count; i++) centre[4 * i + 3] = part[i] ? (position.getY(i) - lo) / Math.max(1e-3, hi - lo) : this.bark;
     geometry.setAttribute('aPart', new THREE.BufferAttribute(part, 1));
-    geometry.setAttribute('aShade', new THREE.BufferAttribute(shade, 1));
-    geometry.setAttribute('aCenter', new THREE.BufferAttribute(centre, 3));
+    geometry.setAttribute('aCenter', new THREE.BufferAttribute(centre, 4));
+    geometry.setAttribute('aJoin', new THREE.BufferAttribute(join, 1));
     geometry.computeBoundingSphere();
     return geometry;
   }
@@ -350,6 +375,37 @@ function fan(t: Shape, from: V, count: number, reach: number, rise: number, r0: 
     tips.push(tip);
   }
   return tips;
+}
+
+/** Fit a single mesh to a smooth union of ellipsoids, once per shrub model.
+ * The dominant lobe supplies the normal. Overlapping lobes shade their shared crease. */
+function shrub(g: THREE.BufferGeometry, lobes: [V, V][]) {
+  const { position, normal, aCenter, aPart } = g.attributes;
+  const p = new THREE.Vector3(), local = new THREE.Vector3(), n = new THREE.Vector3(), radial = new THREE.Vector3();
+  const falloff = 16;
+  for (let i = 0; i < position.count; i++) {
+    if (!aPart.getX(i)) continue;
+    p.fromBufferAttribute(position, i);
+    radial.fromBufferAttribute(normal, i);
+    n.set(0, 0, 0);
+    let total = 0, peak = 0;
+    for (const [origin, size] of lobes) {
+      local.subVectors(p, origin).divide(size);
+      const distance = (local.length() - 1) * size.y;
+      const weight = Math.exp(-falloff * distance);
+      total += weight;
+      peak = Math.max(peak, weight);
+      n.addScaledVector(local.divide(size).normalize(), weight);
+    }
+    n.normalize().lerp(radial, 0.12).normalize();
+    const crease = 1 - peak / total;
+    p.addScaledVector(radial, Math.log(total) / falloff - 0.18 * crease);
+    position.setXYZ(i, p.x, p.y, p.z);
+    normal.setXYZ(i, n.x, n.y, n.z);
+    aCenter.setW(i, THREE.MathUtils.clamp(aCenter.getW(i) + 0.16 - crease * 1.8, 0, 1));
+  }
+  g.computeBoundingSphere();
+  return g;
 }
 
 const BUILD: Record<FloraModel, (detail?: Detail) => THREE.BufferGeometry> = {
@@ -484,7 +540,7 @@ const BUILD: Record<FloraModel, (detail?: Detail) => THREE.BufferGeometry> = {
     }
     t.stem(pts, radii, 6);
     const top = pts[6];
-    t.blob(v(top.x, top.y + 0.1, top.z), 0.42, 0.55, 0.42, top, 0.1);
+    t.blob(v(top.x, top.y + 0.1, top.z), 0.42, 0.55, 0.42, top, 0.1, 5, 2);
     const count = 10;
     const turn = t.rnd() * Math.PI * 2;
     for (let i = 0; i < count; i++) {
@@ -527,31 +583,32 @@ const BUILD: Record<FloraModel, (detail?: Detail) => THREE.BufferGeometry> = {
     t.blob(v(0.4, 16.5, 0), 0.9, 0.9, 0.85, c, 0.25);
     return t.build();
   },
-  // boxwood, hazel, rhododendron: a low rounded mound of a few lumps
+  // Project a single skin over the four overlapping crowns. No faces buried inside.
   bush_round() {
     const t = new Shape(131);
     const c = v(0, 0.54, 0);
     t.limb(v(0, 0, 0), c, 0.07, 0.03, 4);
-    t.blob(v(-0.14, 0.75, -0.08), 0.92, 0.77, 0.86, c, 0.24, 9, 4);
-    t.blob(v(0.65, 0.52, 0.22), 0.68, 0.58, 0.72, c, 0.21, 7, 3);
-    t.blob(v(-0.72, 0.44, 0.22), 0.62, 0.5, 0.65, c, 0.22, 7, 3);
-    return t.build();
+    t.blob(v(0, 0.64, 0), 1.34, 0.85, 1.04, c, 0, 12, [-0.73, -0.3, 0.14, 0.51, 0.78, 0.94]);
+    return shrub(t.build(), [
+      [v(-0.24, 0.86, -0.28), v(0.68, 0.74, 0.66)],
+      [v(0.73, 0.61, -0.14), v(0.63, 0.68, 0.62)],
+      [v(-0.83, 0.48, 0.27), v(0.56, 0.59, 0.59)],
+      [v(0.05, 0.47, 0.61), v(0.64, 0.59, 0.52)],
+    ]);
   },
   hedge() {
     return hedgeShape(true);
   },
-  // rosemary, sagebrush, saltbush: twiggy, open, small grey tufts
   bush_dry() {
     const t = new Shape(139);
     const c = v(0, 0.6, 0);
-    const turn = t.rnd() * 6.28;
     t.limb(v(0, 0, 0), c, 0.05, 0.02, 3);
-    for (let i = 0; i < 3; i++) {
-      const a = turn + i * 2.1, r = 0.36 + t.j() * 0.05;
-      const tip = v(Math.cos(a) * r, 0.54 + i * 0.11, Math.sin(a) * r);
-      t.blob(tip, 0.57, 0.39, 0.52, c, 0.26, 5, 2);
-    }
-    return t.build();
+    t.blob(c, 0.94, 0.55, 0.8, c, 0, 10, [-0.55, 0.16, 0.78]);
+    return shrub(t.build(), [
+      [v(-0.29, 0.69, -0.17), v(0.59, 0.46, 0.53)],
+      [v(0.42, 0.52, -0.09), v(0.56, 0.41, 0.5)],
+      [v(-0.08, 0.42, 0.39), v(0.54, 0.33, 0.46)],
+    ]);
   },
   // grass and sedge: a tuft of bent wedge blades
   grass_tuft() {
@@ -642,14 +699,19 @@ function hedgeShape(fine: boolean) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   g.setAttribute('aPart', new THREE.Float32BufferAttribute(new Array(positions.length / 3).fill(1), 1));
-  g.setAttribute('aShade', new THREE.Float32BufferAttribute(shade, 1));
+  g.setAttribute('aJoin', new THREE.Float32BufferAttribute(positions.filter((_, i) => i % 3 === 1), 1));
   // a hedge thins toward its own core line
   const core: number[] = [];
-  for (let i = 0; i < positions.length; i += 3) core.push(positions[i], centre, 0);
-  g.setAttribute('aCenter', new THREE.Float32BufferAttribute(core, 3));
+  for (let i = 0; i < positions.length; i += 3) core.push(positions[i], centre, 0, shade[i / 3]);
+  g.setAttribute('aCenter', new THREE.Float32BufferAttribute(core, 4));
   g.setIndex(index);
   g.computeBoundingSphere();
   return g;
+}
+
+/** A fixed camera can request just the few shapes it sees in close-up. */
+export function createFloraModel(id: FloraModel, detail: Detail) {
+  return BUILD[id](detail);
 }
 
 /** Geometry of every base shape, in FLORA_MODELS order. */

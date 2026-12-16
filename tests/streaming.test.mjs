@@ -2356,7 +2356,7 @@ test('building culling preserves shadows, terrain lift and pending uploads', asy
   building.layers.enable(SHADOW_LAYER);
   const world = Object.assign(Object.create(WorldTiles.prototype), {
     frustum: new THREE.Frustum(), buildingBox: new THREE.Box3(), sceneScale: 0.75,
-    uniforms: { uExag: { value: 1 } }, tiles: new Map([['test', { group, buildings: [building] }]]),
+    uniforms: { uExag: { value: 1 } }, tiles: new Map([['test', { group, buildings: [building], surfaces: [] }]]),
   });
   const eye = new THREE.Vector3(0, 0, 20);
   const check = (far = 100) => world.cullBuildings(new THREE.Matrix4(), eye, far);
@@ -2384,11 +2384,12 @@ test('tile jobs use a free worker with warm neighbours and keep shared source bu
   } }));
   const world = Object.assign(Object.create(WorldTiles.prototype), {
     pending: new Map(ready.map(r => [r.key, r])), jobs: new Map(ready.map(r => [r.id, { key: r.key, worker: -1 }])),
-    ready, workers, workerReady: [true, true], load: [0, 0], options: { grid: 16 },
+    ready, workers, workerReady: [true, true], load: [0, 0], options: { grid: 16 }, uniforms: { uSkin: { value: 4 } },
     workerCache: new WeakMap([[workers[1], new Set(['west', 'east'])]]),
   });
   world.pump();
   assert.deepEqual(sent.map(r => r.worker), [1, 0]);
+  assert.deepEqual(sent.map(r => r.message.options.facadeSkin), [4, 4]);
   assert.deepEqual(world.load, [1, 1]);
   assert.equal(world.ready.length, 1);
   assert.deepEqual(Object.keys(sent[0].message.vectors), ['centre']);
@@ -2535,17 +2536,26 @@ test('bridge geometry blocks parapets and piers, and checks vehicle height under
   assert.equal(sweep(pier, 0, 1.8), true, 'the pier blocks even a short car');
 });
 
-test('close tree crowns are many small leaf sprays, in the existing instance batch', () => {
+test('indexed crowns keep their silhouette and vertex budget in the existing instance batch', () => {
   const flora = createFloraModels(), floraClose = createCloseTreeModels(), floraFar = createFarFloraModels(flora);
   const index = FLORA_MODELS.indexOf('tree_round');
   const [normal, close, far] = [flora[index], floraClose[index], floraFar[index]];
-  const leafTriangles = geometry => geometry.getAttribute('aPart').array.reduce((sum, part) => sum + part, 0) / 3;
-  // five masses: a core each (20 faces, 42 close) and leaf sprays standing out of it (4 triangles each)
-  const sprays = geometry => (leafTriangles(geometry) - 5 * (geometry === close ? 42 : 20)) / 4;
-  assert.ok(sprays(normal) >= 20 && sprays(normal) <= 32, `${sprays(normal)} sprays down the street`);
-  assert.ok(sprays(close) >= 150 && sprays(close) <= 230, `${sprays(close)} sprays by the car`);
-  assert.ok(Number.isInteger(sprays(normal)) && Number.isInteger(sprays(close)));
-  // the far stand-in is the same five masses, bare, where the near shape has them
+  const triangles = g => g.index.count / 3;
+  const leafTriangles = g => g.index.array.reduce((sum, i) => sum + g.getAttribute('aPart').getX(i), 0) / 3;
+  assert.equal(leafTriangles(close), 5 * 90);
+  assert.equal(leafTriangles(normal), 5 * 30);
+  for (const g of [...flora, ...floraClose.filter(Boolean), ...floraFar]) {
+    const count = g.getAttribute('position').count;
+    assert.ok(g.index.array.every(i => i < count));
+    for (const attr of Object.values(g.attributes)) {
+      assert.equal(attr.count, count);
+      assert.ok(attr.array.every(Number.isFinite));
+    }
+  }
+  for (const [id, budget] of [['bush_round', 170], ['bush_dry', 70], ['hedge', 170], ['tree_round', 275]]) {
+    const g = flora[FLORA_MODELS.indexOf(id)];
+    assert.ok(triangles(g) <= budget && g.getAttribute('position').count <= budget, id);
+  }
   assert.equal(leafTriangles(far), 5 * 20);
   const leafBox = geometry => {
     const box = new THREE.Box3(), p = new THREE.Vector3(), position = geometry.getAttribute('position'), part = geometry.getAttribute('aPart');
@@ -2557,12 +2567,9 @@ test('close tree crowns are many small leaf sprays, in the existing instance bat
     assert.ok(Math.abs(nearCrown[key][axis] - farCrown[key][axis]) < 0.5, `far crown ${key}.${axis}: ${farCrown[key][axis]} against ${nearCrown[key][axis]}`);
   }
   for (let i = 0; i < FLORA_MODELS.length; i++) {
-    const tris = floraFar[i].getAttribute('position').count / 3, near = flora[i].getAttribute('position').count / 3;
+    const tris = triangles(floraFar[i]), near = triangles(flora[i]);
     assert.ok(tris <= near * 0.6, `${FLORA_MODELS[i]}: far ${tris} triangles against ${near}`);
   }
-  // a knee-high bush is planted by the hundred: it must not cost what a tree does
-  const dry = flora[FLORA_MODELS.indexOf('bush_dry')];
-  assert.ok(dry.getAttribute('position').count / 3 <= 100, `a dry bush is ${dry.getAttribute('position').count / 3} triangles`);
   assert.ok(floraClose.every((model, i) => Boolean(model) === FLORA_MODELS[i].startsWith('tree_')));
   const floraDistant = createFarFloraModels(flora, false);
   assert.equal(leafTriangles(floraDistant[index]), 20, 'past a kilometre, one bare lump on a post');

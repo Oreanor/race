@@ -19,6 +19,20 @@ export function decodeTerrarium(rgba: Uint8ClampedArray, size = DEM_SIZE): Float
     // no data: sea level (only the open ocean has it; the sea's own handling takes it from there)
     out[i] = h < NO_DATA ? 0 : h;
   }
+  // A resampled no-data stripe can survive the cutoff on the outermost
+  // pixel row. Repair it before neighbours borrow this rim. Require a
+  // kilometre drop in one pixel and two stable land samples just inland.
+  const repair = (i: number, step: number) => {
+    if (out[i] > -1000) return;
+    const near = out[i + step], next = out[i + 2 * step];
+    if (near > 0 && next > 0 && Math.abs(near - next) < 10) out[i] = near;
+  };
+  if (size >= 3) for (let i = 0; i < size; i++) {
+    repair(i, size);
+    repair((size - 1) * size + i, -size);
+    repair(i * size, 1);
+    repair((i + 1) * size - 1, -1);
+  }
   return out;
 }
 

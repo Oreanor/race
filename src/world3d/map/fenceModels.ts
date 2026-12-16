@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { FENCE_FULL_M, FENCE_HALF_M, type FencePart } from '../tiles/fenceStyle.ts';
+import { FENCE_FULL_M, FENCE_HALF_M, MILITARY_FENCE_HEIGHT, type FencePart } from '../tiles/fenceStyle.ts';
 
 // The shapes fences are built of (tiles/fenceStyle): three posts and the panels that hang
 // between them, one instance a bay. A panel is drawn for a bay one unit long (x from −0.5 to
@@ -207,6 +207,11 @@ function latticePanel(length: number, pitches: number) {
 }
 
 export function createFenceModels(): Record<FencePart, THREE.BufferGeometry> {
+  const militaryPanel = new FenceShape();
+  rail(militaryPanel, 0.1, 0.17, -0.025, 0.025);
+  rail(militaryPanel, 1.48, 1.54, -0.025, 0.025);
+  rail(militaryPanel, MILITARY_FENCE_HEIGHT - 0.07, MILITARY_FENCE_HEIGHT, -0.025, 0.025);
+  for (let i = 1; i < 12; i++) militaryPanel.bar(i / 12 - 0.5, 0.14, MILITARY_FENCE_HEIGHT, 0.008, 0.025);
   return {
     fencePostIron: ironPost(),
     fencePostWood: woodPost(),
@@ -219,5 +224,7 @@ export function createFenceModels(): Record<FencePart, THREE.BufferGeometry> {
     fenceCross: crossPanel(),
     fenceLattice: latticePanel(FENCE_FULL_M, 4),
     fenceLatticeHalf: latticePanel(FENCE_HALF_M, 2),
+    fenceMilitaryPost: new FenceShape().box(-0.09, 0.09, -0.35, MILITARY_FENCE_HEIGHT, -0.09, 0.09).done(),
+    fenceMilitaryPanel: militaryPanel.done(),
   };
 }

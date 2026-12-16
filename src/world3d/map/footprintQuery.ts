@@ -1,6 +1,6 @@
 import type { RoofProfile } from '@/game/buildings/RoofGenerator';
 import type { FootprintData } from '../tiles/buildTile.ts';
-import { ROOF_STRIDE } from '../tiles/buildTile.ts';
+import { DECK_RECESS, ROOF_STRIDE } from '../tiles/buildTile.ts';
 import { latFromMercator, lngFromMercator } from '../mercator.ts';
 
 /**
@@ -23,11 +23,16 @@ export function insideFootprint(f: Pick<FootprintData, 'coords' | 'ringStart' | 
 }
 
 /** The roof of building `b` with its ridge in lng/lat (RoofPoint.x/z), as the gameplay reads it. */
-export function roofProfileOf(f: Pick<FootprintData, 'roofs'>, b: number, cx: number, cy: number): RoofProfile {
+export function roofProfileOf(f: Pick<FootprintData, 'roofs' | 'pitchMask' | 'mixedRise'>, b: number, cx: number, cy: number, skin = 0): RoofProfile {
   const o = b * ROOF_STRIDE;
   const roofs = f.roofs;
   const half = roofs[o + 6];
-  const eaves = roofs[o], peak = roofs[o + 1];
+  const rise = skin === 4 ? f.mixedRise?.[b] ?? 0 : 0;
+  const eaves = roofs[o] + rise, peak = roofs[o + 1] + rise;
+  if (half > 0 && f.pitchMask && !(f.pitchMask[b] & (1 << skin))) {
+    const deck = eaves - DECK_RECESS;
+    return { eaves: deck, peak: deck, half: 0, ridgeA: null, ridgeB: null };
+  }
   return half > 0
     ? {
       eaves, peak, half,

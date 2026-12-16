@@ -18,7 +18,7 @@ import { seasonAt, snowCoverAt, SEASON_MODES, SEASONS, type Season, type SeasonM
 import { SkyBodies } from './sky.ts';
 import { LensFlare } from './LensFlare.ts';
 import { skyDirection } from '../astro.ts';
-import { PAINTED_SKINS, SKIN_DATA, type Skin, type SkinId } from '../buildings/skins.ts';
+import { SKIN_DATA, type SkinId } from '../buildings/skins.ts';
 import { eastNorth, metersBetween, METERS_PER_DEGREE } from '@/game/meters';
 import { wrapDegrees } from '@/game/cameraTransition';
 import { FIGHTER_ID } from '@/game/Fighter';
@@ -404,7 +404,7 @@ export class ThreeMap {
     this.nearShadow = new SunShadow(this.uniforms, 'near');
     this.movingShadow = new SunShadow(this.uniforms, 'moving');
     this.mask = facadeMask();
-    this.world = new WorldTiles(this.uniforms, this.mask, { ...defaultWorldOptions, demTemplate: options.dem ?? null, region: options.region ?? '' });
+    this.world = new WorldTiles(this.uniforms, this.mask, { ...defaultWorldOptions, demTemplate: options.dem ?? null, region: options.region ?? '', cityCenter: options.center });
     this.world.onMesh = mesh => {
       // An unprepared visible mesh bypassed the upload queue: the main render
       // uploaded every new tile anyway, outside warmGpu's frame budget.
@@ -1156,41 +1156,10 @@ export class ThreeMap {
   /** Repaint every building in an architecture skin (or the city's own look); instant, nothing reloads. */
   setSkin(id: SkinId) {
     const u = this.uniforms;
+    if (this.skinId !== id) this.shadowTouched();
     this.skinId = id;
-    // neon lamps + spires only for a fully futuristic city (mixed keeps classic streets)
-    this.world.setSpires(id === 'futuristic');
-    if (id === 'original') { u.uSkin.value = 0; this.triggerRepaint(); return; }
-    const lin = (hex: string) => new THREE.Color().setStyle(hex, THREE.SRGBColorSpace); // three keeps colours linear
-    const weighted = (list: [string, number][], into: THREE.Vector4[], offset: number) => {
-      const total = list.reduce((sum, [, w]) => sum + w, 0);
-      let acc = 0;
-      for (let i = 0; i < 5; i++) {
-        const [hex, w] = list[Math.min(i, list.length - 1)];
-        if (i < list.length) acc += w / total;
-        const c = lin(hex);
-        into[offset + i].set(c.r, c.g, c.b, i < list.length - 1 ? acc : 1);
-      }
-    };
-    const fillBank = (skin: Skin, bank: number) => {
-      weighted(skin.wall, u.uSkinWall.value, bank * 5);
-      weighted(skin.roof, u.uSkinRoof.value, bank * 5);
-      [skin.secondary, skin.glass, skin.frame, skin.trim, skin.accent, skin.glow].forEach((list, k) => {
-        for (let i = 0; i < 4; i++) {
-          const c = lin(list[i % list.length]);
-          u.uSkinColors.value[bank * 24 + k * 4 + i].set(c.r, c.g, c.b);
-        }
-      });
-      u.uSkinOpt.value[bank].set(skin.lit, skin.accentChance, skin.featureChance, skin.wallRange);
-      u.uSkinRoofRange.value.setComponent(bank, skin.roofRange);
-    };
-    if (id === 'mixed') {
-      for (const painted of PAINTED_SKINS) fillBank(SKIN_DATA[painted], SKIN_DATA[painted].index - 1);
-      u.uSkin.value = 4;
-    } else {
-      const skin = SKIN_DATA[id];
-      fillBank(skin, skin.index - 1);
-      u.uSkin.value = skin.index;
-    }
+    this.world.setStreetSkin(id);
+    u.uSkin.value = id === 'original' ? 0 : id === 'mixed' ? 4 : SKIN_DATA[id].index;
     this.triggerRepaint();
   }
 
@@ -1374,8 +1343,11 @@ export class ThreeMap {
     // the cones show only from classic heads after dusk; by day they were thousands of
     // cones of pixels drawn just to be discarded
     this.world.setLampBeams(!futuristic && u.uLampOn.value > 0.01);
-    const warm = (futuristic ? [0.35, 0.8, 1.15] : [1, 0.8, 0.52]) as [number, number, number];
-    u.uLampColor.value.setRGB(...(JUDGMENT_DAY.enabled ? JUDGMENT_DAY.lights.color : warm));
+    if (JUDGMENT_DAY.enabled) u.uLampColor.value.setRGB(...JUDGMENT_DAY.lights.color);
+    else if (futuristic) u.uLampColor.value.setRGB(0.35, 0.8, 1.15);
+    else if (this.skinId === 'modern') u.uLampColor.value.setRGB(0.92, 0.95, 1);
+    else if (this.skinId === 'victorian') u.uLampColor.value.setRGB(1, 0.65, 0.33);
+    else u.uLampColor.value.setRGB(1, 0.8, 0.52);
   }
 
   /** Broken panes: forget those past the drawn area, hand the nearest ones to the facade shader. */
@@ -1956,6 +1928,7 @@ export class ThreeMap {
     const eye = cam.cameraMercator;
     this.uniforms.uCameraPos.value.set((eye.x - this.origin.x01) / perMeter, eye.z / perMeter, (eye.y - this.origin.y01) / perMeter);
     this.uniforms.uFlightDetail.value = flightDetail;
+    this.uniforms.uPaneDetail.value = this.windowDetail(mapView);
     // At 85% of the fog interval smoothstep exceeds the façade shader's
     // 0.92 cutoff. The overhead map keeps the entire screen rectangle.
     this.world.cullBuildings(clip, this.uniforms.uCameraPos.value, mapView ? Infinity : fogNear + (fogFar - fogNear) * 0.85);
@@ -2212,6 +2185,14 @@ export class ThreeMap {
     this.movingShadow.drawMoving(this.renderer, this.movingCasters, this.movingFocus, ahead, sun, strength);
     this.perfMonitor?.reportStages({ 'Тени движущихся объектов': performance.now() - startMoving });
     this.movingCasters.clear();
+  }
+
+  // The chase target can be airborne or well uphill from the camera.
+  private windowDetail(mapView: boolean) {
+    if (mapView) return 0;
+    const eye = this.camera.cameraMercator;
+    const ground = this.relief ? this.world.groundAt(lngFrom01(eye.x), latFrom01(eye.y)) : 0;
+    return ground == null ? 0 : 1 - THREE.MathUtils.smoothstep(this.camera.cameraAltitude() - ground, 15, 35);
   }
 
   /** Sun or moon light for this place and moment; recomputed twice a second. */

@@ -50,7 +50,7 @@ def detail(path: Path) -> Image.Image:
 
 for name, suffix in SETS.items():
     planes = [detail(ROOT / 'docs' / f'{c}{suffix}.png') for c in CHANNELS]
-    out = ROOT / 'public' / 'textures' / f'ground-{name}.png'
+    out = ROOT / 'public' / 'textures' / f'ground-{name}.webp'
     out.parent.mkdir(parents=True, exist_ok=True)
-    Image.merge('RGBA', planes).save(out, optimize=True)
+    Image.merge('RGBA', planes).save(out, lossless=True, exact=True, method=5)
     print(out.relative_to(ROOT), out.stat().st_size // 1024, 'KB')

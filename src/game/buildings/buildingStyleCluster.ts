@@ -25,6 +25,7 @@ export type StyleClusterOptions = {
 };
 
 type Node = {
+  ring: StyleClusterPart['ring'];
   parent: string;
   area: number;
   styleKey: string;
@@ -135,6 +136,19 @@ function bboxGap(a: readonly number[], b: readonly number[]) {
   return Math.hypot(dx, dy);
 }
 
+// Rotated rows of houses can have overlapping bounding boxes for entire
+// streets. At zero proximity only join a setback over the actual footprint.
+// Shared wall edges have already been matched separately.
+function coversCenter(outline: StyleClusterPart['ring'], box: readonly number[]) {
+  const x = (box[0] + box[2]) / 2, y = (box[1] + box[3]) / 2;
+  let inside = false;
+  for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) {
+    const a = outline[j], b = outline[i];
+    if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
 export function clusterBuildingStyleKeys(
   parts: readonly StyleClusterPart[],
   options: StyleClusterOptions,
@@ -151,7 +165,7 @@ export function clusterBuildingStyleKeys(
   const boxes = new Map<string, [number, number, number, number]>();
   for (const p of parts) {
     nodes.set(p.id, {
-      parent: p.id,
+      ring: p.ring, parent: p.id,
       area: p.area,
       styleKey: p.styleKey,
       height: p.height,
@@ -211,7 +225,9 @@ export function clusterBuildingStyleKeys(
         if (seen.has(pair)) continue;
         seen.add(pair);
         if (Math.abs(nodes.get(a)!.height - nodes.get(b)!.height) > maxHeightDelta) continue;
-        if (bboxGap(boxes.get(a)!, boxes.get(b)!) > proximityPx) continue;
+        const boxA = boxes.get(a)!, boxB = boxes.get(b)!;
+        if (bboxGap(boxA, boxB) > proximityPx) continue;
+        if (proximityM === 0 && !coversCenter(nodes.get(a)!.ring, boxB) && !coversCenter(nodes.get(b)!.ring, boxA)) continue;
         unite(nodes, a, b);
       }
     }

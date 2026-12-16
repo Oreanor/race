@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { surfaceBounds, type SurfaceBounds } from '../tiles/surfaceGeometry.ts';
 
 /**
  * Raise a world mesh's culling sphere to where the vertex shader draws it: positions
@@ -29,36 +30,29 @@ export function liftSphere(geometry: THREE.BufferGeometry, exaggeration: number)
   sphere.radius = base.radius + (hi - lo) / 2 * exaggeration + 10;
 }
 
-/**
- * geometry.computeBoundingSphere() for a plain position buffer, as three works it out (the
- * middle of the box, the farthest point from it) but in two bare loops over the array:
- * three reads every point through an accessor into a vector, up to 4 ms a mesh on the main
- * thread as a tile comes in.
- */
-export function plainSphere(geometry: THREE.BufferGeometry) {
-  const attribute = geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
-  const p = attribute?.array;
-  if (!attribute || !p || attribute.itemSize !== 3 || (attribute as unknown as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute || !p.length) {
-    geometry.computeBoundingSphere();
-    return;
+/** Use worker bounds for tile surfaces, with a local fallback for plain position buffers. */
+export function plainSphere(geometry: THREE.BufferGeometry, bounds?: SurfaceBounds) {
+  if (!bounds) {
+    const attribute = geometry.getAttribute('position');
+    if (attribute?.itemSize === 3 && !('isInterleavedBufferAttribute' in attribute)) {
+      bounds = surfaceBounds(attribute.array);
+    }
+    if (!bounds) {
+      geometry.computeBoundingSphere();
+      return;
+    }
   }
-  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
-  for (let i = 0; i < p.length; i += 3) {
-    const x = p[i], y = p[i + 1], z = p[i + 2];
-    if (x < x0) x0 = x; if (x > x1) x1 = x;
-    if (y < y0) y0 = y; if (y > y1) y1 = y;
-    if (z < z0) z0 = z; if (z > z1) z1 = z;
-  }
-  const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5, cz = (z0 + z1) * 0.5;
-  let far = 0;
-  for (let i = 0; i < p.length; i += 3) {
-    const dx = cx - p[i], dy = cy - p[i + 1], dz = cz - p[i + 2];
-    const d = dx * dx + dy * dy + dz * dz;
-    if (d > far) far = d;
-  }
-  const radius = Math.sqrt(far);
-  if (!Number.isFinite(radius)) { geometry.computeBoundingSphere(); return; }
+  const [x0, y0, z0, x1, y1, z1] = bounds.box;
+  // Keep the extrema already found for the sphere. A flat tile's sphere
+  // extends far above the ground and often reaches behind the camera.
+  const box = geometry.boundingBox ?? (geometry.boundingBox = new THREE.Box3());
+  box.min.set(x0, y0, z0);
+  box.max.set(x1, y1, z1);
   const sphere = geometry.boundingSphere ?? (geometry.boundingSphere = new THREE.Sphere());
-  sphere.center.set(cx, cy, cz);
-  sphere.radius = radius;
+  box.getCenter(sphere.center);
+  sphere.radius = bounds.radius;
+  if (bounds.groundSpan) {
+    geometry.userData.groundSpan = bounds.groundSpan;
+    geometry.userData.baseSphere = sphere.clone();
+  }
 }

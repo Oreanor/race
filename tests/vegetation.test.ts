@@ -1,10 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planVegetation, PLANT_CAP, ThicketCollision, type VegetationInput } from '../src/game/Vegetation.ts';
+import { readFileSync } from 'node:fs';
+import { VectorTile } from '@mapbox/vector-tile';
+import { PbfReader } from 'pbf';
+import { planParkFences, planVegetation, PLANT_CAP, ThicketCollision, type VegetationInput } from '../src/game/Vegetation.ts';
 import type { MapFeature } from '../src/game/WaterCollisionController.ts';
-import { buildVegetation } from '../src/world3d/tiles/vegetationTile.ts';
+import { buildVegetation, FELL_STRIDE } from '../src/world3d/tiles/vegetationTile.ts';
+import { FENCE_PARTS } from '../src/world3d/tiles/fenceStyle.ts';
+import { PROP_KIND } from '../src/world3d/tiles/propKind.ts';
+import { streetFurniture } from '../src/world3d/tiles/furniture.ts';
+import { buildRoadSurface, surfaceHeight } from '../src/world3d/tiles/roadSurface.ts';
+import { buildWorldTile } from '../src/world3d/tiles/worldTile.ts';
 import { planStreets } from '../src/world3d/tiles/streetscape.ts';
-import { latFromMercator, lngFromMercator } from '../src/world3d/mercator.ts';
+import { createCloseTreeModels, createFarFloraModels, createFloraModels } from '../src/world3d/map/floraModels.ts';
+import { latFromMercator, lngFromMercator, tileSpan } from '../src/world3d/mercator.ts';
 const M=111319.49;
 function avenue(district: number, pieces: number[][], stopX?: number) {
   const left = district * 360;
@@ -13,37 +22,46 @@ function avenue(district: number, pieces: number[][], stopX?: number) {
     geometry: { type: 'LineString', coordinates: xs.map(x => [lngFromMercator(left + x), latFromMercator(-100)]) },
   }));
   const stops = stopX === undefined ? [] : [{ x: stopX, z: 93.855, yaw: 0, seed: 1 }];
-  return planStreets([left, 0], 350, 1, { transportation }, stops);
+  return planStreets([left, 0], 350, 1, { transportation }, stops, [], undefined, { builtUp: () => true });
 }
 
-test('a split avenue keeps paired lights, trees and kerb furniture on the same stations', () => {
+test('a split avenue keeps staggered lights and paired tree rows without invented street furniture', () => {
   const whole = avenue(4, [[10, 310]]);
   const split = avenue(4, [[162, 58], [310, 162], [10, 58]]);
   for (const kind of ['lamps', 'plants', 'bollards', 'bins'] as const) {
     const positions = (plan: typeof whole) => plan[kind].map(p => [Math.round(p.x * 100), Math.round(p.z * 100)]);
     assert.deepEqual(positions(split), positions(whole));
   }
-  assert.equal(split.lamps.length, 12);
-  assert.equal(split.plants.length, 24);
-  assert.equal(split.bollards.length, 8);
-  assert.equal(split.bins.length, 2);
+  assert.equal(split.lamps.length, 9);
+  assert.ok(split.plants.length >= 16);
+  assert.equal(split.bollards.length, 0);
+  assert.equal(split.bins.length, 0);
   assert.equal(split.dumpsters.length, 0);
-  for (const lamp of split.lamps) {
-    assert.equal((Math.round(lamp.x) - 34) % 48, 0);
+  for (const [i, lamp] of split.lamps.entries()) {
+    assert.equal(Math.round(lamp.x), 26 + 32 * i);
+    if (i) assert.ok((lamp.z - 100) * (split.lamps[i - 1].z - 100) < 0);
     assert.ok(-Math.sin(lamp.yaw) * (100 - lamp.z) > 0);
   }
-  for (const tree of split.plants) assert.equal((Math.round(tree.x) - 22) % 24, 0);
+  const north = split.plants.filter(p => p.z < 100), south = split.plants.filter(p => p.z > 100);
+  assert.ok(Math.abs(north.length - south.length) <= 1);
+  for (const row of [north, south]) for (let i = 1; i < row.length; i++) {
+    assert.ok(Math.abs(row[i].x - row[i-1].x - 32) < 0.01);
+  }
+  assert.ok(Math.abs(Math.abs(north[0].x - south[0].x) - 16) < 0.01);
+  assert.equal(avenue(4, [[10, 70]]).plants.length, 0, 'a stub cannot start a one-tree row');
 });
 
 test('a shelter takes priority over a light and breaks the hedge without shifting the next light', () => {
-  const plan = avenue(9, [[10, 310]], 34);
+  const plan = avenue(9, [[10, 310]], 58);
   assert.equal(plan.shelters.length, 1);
-  assert.equal(plan.lamps.length, 11);
-  assert.ok(plan.bins.some(p => Math.abs(p.x - 37.3) < 0.01));
-  assert.equal(plan.lamps.filter(p => Math.abs(p.x - 82) < 0.01).length, 2);
+  assert.equal(plan.lamps.length, 8);
+  assert.ok(plan.bins.some(p => Math.abs(p.x - 61.3) < 0.01));
+  assert.ok(plan.lamps.some(p => Math.abs(p.x - 90) < 0.01));
   assert.ok(plan.plants.some(p => p.species === 'hedge'));
-  for (const p of plan.plants) {
-    if (p.z < 100) assert.ok(Math.abs(p.x - 34) > 2.5 + (p.len ?? 1) * 3.4);
+  assert.ok(plan.plants.some(p => p.z < 100));
+  assert.ok(plan.plants.some(p => p.z > 100 && Math.abs(p.x - 58) <= p.len! * 3.6));
+  for (const p of plan.plants) if (p.z < 100) {
+    assert.ok(Math.abs(p.x - 58) > 2.5 + p.len! * 3.6);
   }
 });
 const p=(x:number,y:number): [number,number]=>[x/M,y/M];
@@ -53,19 +71,202 @@ function run(input: Partial<VegetationInput>={}) {
   const job=planVegetation({origin:[0,0],focus:[0,0],green:[feature([ring(-100,-100,200,200)])],obstacles:[],roads:[],...input});
   let result=job.next();while(!result.done)result=job.next();return result.value;
 }
-test('a side street clears the whole bollard group and leaves the next pair of lights in place', () => {
-  const road = (cls: string, points: number[][]): MapFeature => ({
-    properties: { class: cls }, geometry: { type: 'LineString',
-      coordinates: points.map(([x, z]) => [lngFromMercator(x), latFromMercator(-z)]) },
-  });
+const road = (cls: string, points: number[][]): MapFeature => ({
+  properties: { class: cls }, geometry: { type: 'LineString',
+    coordinates: points.map(([x, z]) => [lngFromMercator(x), latFromMercator(-z)]) },
+});
+test('bridge lights need deck support at their own position, even above a ground road', () => {
+  const bridge = road('primary', [[10, 100], [310, 100]]);
+  bridge.properties = { class: 'primary', brunnel: 'bridge' };
+  const plan = planStreets([0, 0], 350, 1, { transportation: [bridge] }, [], [],
+    (x, _z, deckOnly) => !deckOnly || x < 100);
+  assert.deepEqual(plan.lamps.map(p => Math.round(p.x)), [26, 58, 90]);
+  // The deck adds a 1.5 m shoulder, with a 0.3 m parapet on its outer edge.
+  for (const p of plan.lamps) {
+    const setback = Math.abs(p.z - 100) - 4.045;
+    assert.ok(setback > 0.4 && setback < 0.95);
+  }
+});
+
+test('a parapet of a parallel span blocks the lamp only at the same height', () => {
+  const way = road('primary', [[10, 100], [310, 100]]);
+  way.properties = { class: 'primary', brunnel: 'bridge' };
+  const features = { transportation: [way] };
+  const surface = buildRoadSurface(Float32Array.of(0, 7, 94, 350, 7, 94, 0, 7, 106, 350, 7, 94, 350, 7, 106, 0, 7, 106), 0);
+  const post = planStreets([0, 0], 350, 1, features).lamps[0];
+  const next = (h: number) => {
+    const { x, z } = post;
+    const solids = Float32Array.of(x-2, z-0.1, x+2, z-0.1, x+2, z+0.2, x-2, z+0.2, h, h+0.7, h, h+0.7, 0);
+    return planStreets([0,0], 350, 1, features, [], [], () => true, { bridge: { surface, solids } }).lamps;
+  };
+  assert.equal(next(7).length, 8);
+  assert.deepEqual(next(7), next(1).slice(1));
+});
+
+test('cross streets interrupt lights and reject mapped bollards in the carriageway', () => {
   const plan = planStreets([0, 0], 350, 1, { transportation: [
     road('primary', [[10, 100], [310, 100]]),
     road('residential', [[90, 80], [90, 120]]),
-  ] });
-  assert.equal(plan.lamps.length, 12);
-  assert.equal(plan.bollards.length, 4);
-  assert.ok(plan.bollards.every(p => p.x > 200));
-  assert.equal(plan.lamps.filter(p => Math.abs(p.x - 130) < 0.01).length, 2);
+  ] }, [], [90, 160, 160.4].map(x => ({ x, z: 95, yaw: 0, kind: 'bollard' })), undefined, { builtUp: () => true });
+  assert.equal(plan.lamps.length, 8);
+  assert.deepEqual(plan.bollards.map(p => p.x), [160]);
+  assert.ok(plan.lamps.every(p => Math.abs(p.x - 90) > 8));
+  assert.ok(plan.lamps.some(p => Math.abs(p.x - 122) < 0.01));
+});
+
+test('service roads generate no clutter, and mapped waste sites keep physical spacing at high latitudes', () => {
+  const plan = planStreets([0, 0], 350, 0.5, { transportation: [
+    road('service', [[10, 100], [310, 100]]), road('track', [[10, 200], [310, 200]]),
+  ] }, [], [
+    { x: 10, z: 100, kind: 'dumpster', yaw: 0 },
+    { x: 15, z: 90, kind: 'bin', yaw: 0 },
+    { x: 60, z: 90, kind: 'bin', yaw: 0 },
+    { x: 120, z: 90, kind: 'dumpster', yaw: 0 },
+  ], undefined, { builtUp: () => true });
+  assert.equal(plan.lamps.length + plan.plants.length + plan.bollards.length, 0);
+  assert.deepEqual(plan.bins.map(p => p.x), [15]);
+  assert.deepEqual(plan.dumpsters.map(p => p.x), [120]);
+});
+
+test('a rural bus stop and occasional lights survive without automatic bins or urban planting', () => {
+  const x = 9 * 360;
+  const plan = planStreets([x, 0], 350, 1, {
+    transportation: [road('primary', [[x + 10, 100], [x + 310, 100]])],
+    landuse: [feature([ring(x, -350, 350, 350)], 'residential')],
+  }, [{ x: 58, z: 93.855, yaw: 0, seed: 1 }],
+  [{ x: 185, z: 94, yaw: 0, kind: 'bin' }, { x: 256, z: 94, yaw: 0, kind: 'dumpster' }]);
+  assert.equal(plan.shelters.length, 1);
+  assert.ok(plan.lamps.length > 0 && plan.lamps.length <= 3);
+  assert.equal(plan.bins.length + plan.dumpsters.length + plan.plants.length, 0);
+});
+
+test('hedges leave the walk and the crossing open, sharing endpoints through a bend', () => {
+  const left = 9 * 360;
+  const plan = planStreets([left, 0], 350, 1, {
+    transportation: [road('primary', [[left + 10, 100], [left + 123, 100], [left + 310, 116]])],
+  }, [], [], undefined, { builtUp: () => true, landings: [[[81, 96], [81, 92.5]]] });
+  const row = plan.plants.filter(p => p.species === 'hedge' && p.z < 100);
+  assert.ok(row.length > 15);
+  assert.ok(row.some(p => p.x < 81) && row.some(p => p.x > 150));
+  const end = (i: number, sign: number) => {
+    const p = row[i], d = 3.4 * p.len! * sign;
+    return [p.x + Math.cos(p.yaw) * d, p.z - Math.sin(p.yaw) * d];
+  };
+  let joined = false;
+  for (let i = 0; i < row.length; i++) {
+    const p = row[i];
+    if (p.x < 115) {
+      assert.ok(100 - p.z > 4.045 + 2 * 1.16 + 0.75);
+      assert.ok(Math.abs(p.x - 81) > 1.5 + 3.6 * p.len!);
+    }
+    if (!i || Math.abs(p.x - 123) > 10 || row[i-1].yaw === p.yaw) continue;
+    const a = end(i - 1, 1), b = end(i, -1);
+    assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.001);
+    joined = true;
+  }
+  assert.ok(joined);
+});
+
+test('park trees and hedges respect a pedestal and the full length of a fence', () => {
+  const center: [number, number] = [-100, 100];
+  const features = { landcover: [feature([ring(-100, -100, 200, 200)], 'park')] };
+  const tree = buildVegetation(center, 200, 1, features, () => 0).flora.find(set => set.count)!;
+  const x = tree.matrices[12], z = tree.matrices[14];
+  const furniture = { monuments: [{ x, z, yaw: 0, seed: 7 }], fountains: [], goals: [], lines: [], shelters: [], fixtures: [] };
+  const data = buildVegetation(center, 200, 1, features, () => 0, furniture);
+  assert.equal(data.solids.length, 7);
+  for (const set of data.flora) for (let i = 0; i < set.count; i++) {
+    assert.ok(Math.hypot(set.matrices[i*16+12] - x, set.matrices[i*16+14] - z) > 1.5);
+  }
+  const plan = planStreets(center, 200, 1, {});
+  plan.reserveLine([20, 42], [170, 42], 0.2);
+  assert.equal(plan.available(95, 42, 0.8), false);
+  assert.equal(plan.available(95, 44, 0.8), true);
+});
+
+test('city parks have street-facing open railings with entrances and matching break heights', () => {
+  const transportation = [road('minor', [[-100, 0], [100, 0]]), road('path', [[0, 0], [0, 55]])];
+  const build = (width: number, kind: string) => buildVegetation([-150, 150], 300, 1, {
+    transportation, landcover: [feature([ring(-width / 2, -110, width, 100)], kind)],
+  }, () => 0);
+  for (const [width, shape, height] of [[120, 'fenceSpear', 3], [60, 'fenceEstate', 1.15]] as const) {
+    const data = build(width, 'park');
+    const panels = data.fence[FENCE_PARTS.indexOf(shape)];
+    assert.ok(panels.count > 10);
+    assert.equal(data.solids.length + data.militaryFences.length, 0);
+    assert.ok(data.fence[FENCE_PARTS.indexOf('fencePostIron')].count > 0);
+    const sides = new Set<number>();
+    for (let i = 0; i < panels.count; i++) {
+      const m = panels.matrices.subarray(i * 16);
+      assert.ok(Math.abs(m[5] - (height === 3 ? 3 / 1.4 : 1)) < 1e-5);
+      assert.ok(Math.abs(m[12] - 150) > 1.9 + Math.abs(m[0]) / 2, 'footpath stays open');
+      assert.ok(m[14] < 173, 'only the street frontage');
+      sides.add(Math.sign(m[12] - 150));
+    }
+    assert.equal(sides.size, 2);
+    let breakable = 0;
+    for (let i = 0; i < data.fell.length; i += FELL_STRIDE) if (data.fell[i] === PROP_KIND.fence) {
+      assert.ok(Math.abs(data.fell[i + 4] - height) < 1e-5);
+      breakable++;
+    }
+    assert.equal(breakable, panels.count);
+  }
+  assert.ok(build(120, 'garden').fence.every(set => !set.count));
+  assert.ok(build(5, 'park').fence.every(set => !set.count));
+});
+
+test('a shared park and woodland boundary has one railing even with reversed contours', () => {
+  const contour = ring(-60, -110, 120, 100);
+  const park = feature([contour]);
+  const woods = feature([[...contour].reverse()], 'wood');
+  const fence = (landcover: MapFeature[]) => buildVegetation([-150, 150], 300, 1, {
+    transportation: [road('minor', [[-100, 0], [100, 0]])], landcover,
+  }, () => 0).fence.map(set => set.count);
+  assert.deepEqual(fence([woods, park]), fence([park]));
+});
+
+test('a park surrounded by streets keeps a four-metre entrance even under duplicate woodland', () => {
+  const contour = ring(-60, -50, 120, 100);
+  const green = [feature([[...contour].reverse()], 'wood'), feature([contour])];
+  const job = planParkFences({ origin: [0, 0], focus: [0, 0], green, obstacles: [], roads: [] }, () => true);
+  let step = job.next();
+  while (!step.done) step = job.next();
+  assert.ok(step.value.every(e => e.kind === 'largePark'));
+  const length = step.value.reduce((sum, e) => sum + Math.hypot(e.ax - e.bx, e.az - e.bz), 0);
+  assert.ok(Math.abs(length - (440 - 4)) < 0.001);
+});
+
+test('all foliage detail levels pack shading into the fourth centre component', () => {
+  const base = createFloraModels();
+  for (const shape of [...base, ...createCloseTreeModels(), ...createFarFloraModels(base), ...createFarFloraModels(base, false)]) {
+    if (!shape) continue;
+    const centre = shape.getAttribute('aCenter');
+    assert.equal(centre.itemSize, 4);
+    assert.equal(centre.count, shape.getAttribute('position').count);
+    assert.ok(centre.array.every(Number.isFinite));
+    assert.equal(shape.getAttribute('aShade'), undefined);
+    shape.dispose();
+  }
+});
+
+test('Coimbra reads real fixture locations and keeps plants and clutter off the finished road mesh', () => {
+  const bytes = readFileSync(new URL('./fixtures/coimbra-14-7808-6190.pbf', import.meta.url));
+  const tile = { z: 14, x: 7808, y: 6190 };
+  const { vegetation, roadSurface, metersScale } = buildWorldTile(Uint8Array.from(bytes).buffer, tile,
+    { grid: 16, chunks: 1, inset: 0, dem: null, region: 'Portugal' });
+  const { fixtures } = streetFurniture(new VectorTile(new PbfReader(bytes)), tileSpan(tile.z), metersScale);
+  assert.deepEqual(new Set(fixtures.map(p => p.kind)), new Set(['bin', 'bollard', 'dumpster']));
+  assert.ok(vegetation.bins.count && vegetation.dumpsters.count && vegetation.lamps.count);
+  for (const set of [...vegetation.flora, vegetation.bins, vegetation.dumpsters, vegetation.bollards, vegetation.shelters]) {
+    for (let i = 0; i < set.count; i++) {
+      const x = set.matrices[16 * i + 12], z = set.matrices[16 * i + 14];
+      assert.equal(surfaceHeight(roadSurface, x, z), null);
+      if (set === vegetation.dumpsters || set === vegetation.bollards) {
+        const kind = set === vegetation.dumpsters ? 'dumpster' : 'bollard';
+        assert.ok(fixtures.some(p => p.kind === kind && Math.hypot(p.x - x, p.z - z) < 0.001));
+      }
+    }
+  }
 });
 
 test('surface tracks keep foliage and complete bus shelters clear, including their colliders', () => {
@@ -79,7 +280,7 @@ test('surface tracks keep foliage and complete bus shelters clear, including the
   const safeZ = z + (z < 100 ? 12 : -12);
   const shelter = (z: number) => ({ x: 100, z, yaw: 0, seed: 1 });
   const data = buildVegetation(corner, 200, 1, { landcover, transportation: [track] }, () => 0,
-    { monuments: [], fountains: [], goals: [], lines: [], shelters: [shelter(z + 2.2), shelter(safeZ)] });
+    { monuments: [], fountains: [], goals: [], lines: [], fixtures: [], shelters: [shelter(z + 2.2), shelter(safeZ)] });
   assert.ok(data.flora.some(set => set.count > 0));
   assert.ok(data.flora.reduce((n, set) => n + set.count, 0) < control.flora.reduce((n, set) => n + set.count, 0));
   for (const set of data.flora) for (let i = 0; i < set.count; i++) {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PAINTED_SKINS, SKIN_DATA, type Skin } from '../../buildings/skins.ts';
 import { tileSpan } from '../../mercator.ts';
 
 import { LIGHT_GLOW, MAX_FIRES, MAX_SHOTS } from './common.ts';
@@ -35,6 +36,8 @@ export type BaseUniforms = {
   uClouds: { value: number };
   uFogFar: { value: number };
   uFlightDetail: { value: number };
+  /** Glass recesses fade as the camera rises above the local ground. */
+  uPaneDetail: { value: number };
   /** per-tile ease-in (set just before each mesh draws); 1 = fully present */
   uTileFade: { value: number };
   /** player car in scene space; buildings between it and the camera turn see-through */
@@ -70,6 +73,33 @@ export type BaseUniforms = {
   uSkinRoofRange: { value: THREE.Vector3 };
 } & ShadowUniforms & HeadlightUniforms;
 
+/** All three banks are live from the first draw. Airports use the futuristic
+ * bank even in cities that have never switched away from the original skin. */
+function skinUniforms() {
+  const weighted = (list: Skin['wall']) => {
+    const total = list.reduce((sum, [, w]) => sum + w, 0);
+    let acc = 0;
+    return Array.from({ length: 5 }, (_, i) => {
+      const [hex, w] = list[Math.min(i, list.length - 1)];
+      const c = new THREE.Color(hex);
+      acc += w;
+      return new THREE.Vector4(c.r, c.g, c.b, i < list.length - 1 ? acc / total : 1);
+    });
+  };
+  const colors = (skin: Skin) => {
+    const groups = [skin.secondary, skin.glass, skin.frame, skin.trim, skin.accent, skin.glow];
+    return groups.flatMap(list => Array.from({ length: 4 }, (_, i) =>
+      new THREE.Vector3().setFromColor(new THREE.Color(list[i % list.length]))));
+  };
+  const banks = PAINTED_SKINS.map(id => SKIN_DATA[id]);
+  return {
+    uSkinWall: { value: banks.flatMap(s => weighted(s.wall)) },
+    uSkinRoof: { value: banks.flatMap(s => weighted(s.roof)) },
+    uSkinColors: { value: banks.flatMap(colors) },
+    uSkinOpt: { value: banks.map(s => new THREE.Vector4(s.lit, s.accentChance, s.featureChance, s.wallRange)) },
+    uSkinRoofRange: { value: new THREE.Vector3().fromArray(banks.map(s => s.roofRange)) },
+  };
+}
 
 export function baseUniforms(fogColor: string): BaseUniforms {
   return {
@@ -92,6 +122,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uClouds: { value: 0 },
     uFogFar: { value: 2000 },
     uFlightDetail: { value: 0 },
+    uPaneDetail: { value: 0 },
     uTileFade: { value: 1 },
     uCar: { value: new THREE.Vector3() },
     uXray: { value: 0 },
@@ -103,11 +134,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uFireCount: { value: 0 },
     uFireBounds: { value: new THREE.Vector4() },
     uSkin: { value: 0 },
-    uSkinWall: { value: Array.from({ length: 15 }, () => new THREE.Vector4()) },
-    uSkinRoof: { value: Array.from({ length: 15 }, () => new THREE.Vector4()) },
-    uSkinColors: { value: Array.from({ length: 72 }, () => new THREE.Vector3()) },
-    uSkinOpt: { value: Array.from({ length: 3 }, () => new THREE.Vector4(0.38, 0, 0, 0)) },
-    uSkinRoofRange: { value: new THREE.Vector3() },
+    ...skinUniforms(),
     ...shadowUniforms(),
   };
 }

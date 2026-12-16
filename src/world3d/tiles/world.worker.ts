@@ -5,9 +5,9 @@
 // DEM arrives with the tile, nothing on the main thread ever sees a tile
 // without its final heights.
 import { buildWorldTile, worldTransferables, type WorldBuildOptions } from './worldTile.ts';
-import { decodeTerrarium, DEM_SIZE, padDem } from './dem.ts';
+import { decodeTerrarium, DEM_SIZE, padDem, sampleDem } from './dem.ts';
 import type { TileId } from '../mercator.ts';
-import { assembleBuildings } from './buildingAssembly.ts';
+import { assembleBuildings, foundationHeight } from './buildingAssembly.ts';
 
 type Job = {
   type: 'world';
@@ -16,6 +16,7 @@ type Job = {
   vectorUrl: string;
   vectorTemplate?: string;
   demUrl: string | null;
+  demTemplate?: string | null;
   /** the 8 neighbours' DEMs: w, e, n, s, nw, ne, sw, se (their edges stitch the seams) */
   demNeighbours?: (string | null)[];
   /**
@@ -58,11 +59,17 @@ async function decodeDem(image: Blob): Promise<Float32Array | null> {
  * for their edges, then usually again as tiles of their own. Not tied to one job's abort.
  */
 const dems = new Map<string, Promise<Float32Array | null>>();
-function cachedDem(url: string) {
+function cachedDem(url: string, supplied?: ArrayBuffer | null, invalid?: string[]) {
   let hit = dems.get(url);
   if (hit) { dems.delete(url); dems.set(url, hit); return hit; } // most recent last
   // a failure is not kept: the tile fails and comes back later (WorldTiles' retry)
-  const request = loadDem(url, AbortSignal.timeout(15000)).catch(error => { if (dems.get(url) === request) dems.delete(url); throw error; });
+  const source = supplied === undefined ? loadDem(url, AbortSignal.timeout(15000))
+    : supplied === null ? Promise.resolve(null) : decodeDem(new Blob([supplied]));
+  const request = source.catch(error => {
+    if (dems.get(url) === request) dems.delete(url);
+    if (supplied) invalid?.push(url);
+    throw error;
+  });
   hit = request;
   dems.set(url, hit);
   while (dems.size > CACHE_SIZE) dems.delete(dems.keys().next().value!);
@@ -101,16 +108,15 @@ scope.onmessage = async (event: MessageEvent<Request>) => {
   for (const [url, bytes] of Object.entries(message.vectors ?? {})) {
     if (!vectors.has(url)) vectors.set(url, Promise.resolve(bytes));
   }
-  for (const [url, bytes] of Object.entries(message.demBytes ?? {})) {
-    if (!dems.has(url)) dems.set(url, bytes ? decodeDem(new Blob([bytes])).catch(() => null) : Promise.resolve(null));
-  }
+  const invalidDems: string[] = [];
+  const height = (url: string) => cachedDem(url, message.demBytes?.[url], invalidDems);
   while (vectors.size > CACHE_SIZE) vectors.delete(vectors.keys().next().value!);
   while (dems.size > CACHE_SIZE) dems.delete(dems.keys().next().value!);
   try {
     const [buffer, center, neighbourDems] = await Promise.all([
       cachedVector(message.vectorUrl),
-      message.demUrl ? cachedDem(message.demUrl) : Promise.resolve(null),
-      Promise.all((message.demNeighbours ?? []).concat(Array(8).fill(null)).slice(0, 8).map(url => url ? cachedDem(url).catch(() => null) : Promise.resolve(null))),
+      message.demUrl ? height(message.demUrl) : Promise.resolve(null),
+      Promise.all((message.demNeighbours ?? []).concat(Array(8).fill(null)).slice(0, 8).map(url => url ? height(url).catch(() => null) : Promise.resolve(null))),
     ]);
     const [w, e, n, s, nw, ne, sw, se] = neighbourDems;
     const dem = center ? padDem(center, { w, e, n, s, nw, ne, sw, se }) : null;
@@ -129,18 +135,36 @@ scope.onmessage = async (event: MessageEvent<Request>) => {
         return { tile, buffer: await cachedVector(url) };
       })));
     }
-    // the eight tiles around: their roads go into the bridge plan, so a bridge over the
-    // edge has the same heights on both sides (one that fails to load is left out)
-    // a map-only tile plans no bridges: no neighbours' roads to load
-    const neighbours = message.vectorTemplate && !message.options.lite
+    // Detail controls props and bridge planning, never the terrain inputs.
+    const neighbours = message.vectorTemplate
       ? (await Promise.all([-1, 0, 1].flatMap((dy) => [-1, 0, 1].map(async (dx) => {
         if (!dx && !dy) return null;
-        const tile = { z: message.tile.z, x: message.tile.x + dx, y: message.tile.y + dy };
+        const size = 2 ** message.tile.z;
+        const tile = { z: message.tile.z, x: (message.tile.x + dx + size) % size, y: message.tile.y + dy };
+        if (tile.y < 0 || tile.y >= size) return null;
         const url = message.vectorTemplate!.replace('{z}', String(tile.z)).replace('{x}', String(tile.x)).replace('{y}', String(tile.y));
         const demIndex = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]].findIndex(([x, y]) => x === dx && y === dy);
         try { return { dx, dy, buffer: await cachedVector(url), dem: neighbourDems[demIndex] }; } catch { return null; }
       })))).filter((n): n is { dx: number; dy: number; buffer: ArrayBuffer; dem: Float32Array | null } => !!n)
       : [];
+    // A long building can outgrow the 3x3 terrain window. All fragments
+    // then use the same source DEMs, even the middle tile which sees both ends.
+    if (message.demTemplate && center) {
+      const template = message.demTemplate;
+      const remote = new Set([...buildingAssemblies.values()].filter(a => {
+        const tiles = a.tiles ?? [];
+        return tiles.some(t => tiles.some(o =>
+          Math.abs(t.x-o.x) > 1 || Math.abs(t.y-o.y) > 1));
+      }));
+      const inputs = new Map<string, Float32Array | null>();
+      const urlOf = (t: TileId) => template.replace('{z}', String(t.z)).replace('{x}', String(t.x)).replace('{y}', String(t.y));
+      const urls = new Set([...remote].flatMap(a => (a.tiles ?? []).map(urlOf)));
+      await Promise.all([...urls].map(async url => inputs.set(url, await cachedDem(url))));
+      for (const assembly of remote) assembly.crest = foundationHeight(assembly, (t, u, v) => {
+        const d = inputs.get(urlOf(t));
+        return d ? sampleDem(d, u*DEM_SIZE, v*DEM_SIZE) : undefined;
+      });
+    }
     const fetchMs = performance.now() - started;
     if (controller.signal.aborted) return;
     const data = buildWorldTile(buffer.slice(0), message.tile, { ...message.options, dem, buildingAssemblies, neighbours });
@@ -150,10 +174,10 @@ scope.onmessage = async (event: MessageEvent<Request>) => {
     // At most nine new inputs per cache arrive with the next job. Advertise
     // only the newer entries that survive that insertion.
     const cached = [...Array.from(vectors.keys()).slice(-15), ...Array.from(dems.keys()).slice(-15)];
-    scope.postMessage({ id: message.id, ok: true, data, cached, fetchMs, buildMs: performance.now() - started - fetchMs }, transfer);
+    scope.postMessage({ id: message.id, ok: true, data, cached, invalidDems, fetchMs, buildMs: performance.now() - started - fetchMs }, transfer);
   } catch (error) {
     const aborted = controller.signal.aborted;
-    scope.postMessage({ id: message.id, ok: false, aborted, error: aborted ? 'aborted' : String(error) });
+    scope.postMessage({ id: message.id, ok: false, aborted, invalidDems, error: aborted ? 'aborted' : String(error) });
   } finally {
     running.delete(message.id);
   }

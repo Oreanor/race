@@ -8,14 +8,15 @@ import {
   lampMapUniform,
 } from './shaders/common.ts';
 import { baseUniforms, type BaseUniforms } from './shaders/uniforms.ts';
-import { SLEEPER_PITCH, TRACK_HALF } from '../tiles/roadStyle.ts';
+import { ASPHALT, RAIL_HALF_GAUGE, SLEEPER_PITCH, TRACK_HALF, TRACK_REPEAT } from '../tiles/roadStyle.ts';
 import { asset } from '../../config/basePath.ts';
 import { ATLAS, ATLAS_GLSL, buildingAtlas } from './buildingAtlas.ts';
+import { SURFACE_REPEAT, surfaceNoise } from './surfaceNoise.ts';
 
 export type { BaseUniforms } from './shaders/uniforms.ts';
 export { baseUniforms } from './shaders/uniforms.ts';
 export { FIRE_SOOT_S, MAX_FIRES, MAX_SHOTS } from './shaders/common.ts';
-export { facadeMask, farBuildingMaterial } from './facadeMaterial.ts';
+export { facadeMask, farBuildingMaterial, distantFacadeMaterial } from './facadeMaterial.ts';
 
 // Shaders of the base world (ground, roads, water). Facade lives in facadeMaterial.ts.
 
@@ -84,14 +85,25 @@ const ANCHOR = /* glsl */ `
 `;
 
 let groundTexture: THREE.Texture | null = null;
-/** Put the ground texture on (public/textures/ground-realistic.png, scripts/ground-textures.py); loaded once. */
+// Share the neutral 1x1 texel until the four pavement patterns have loaded.
+const pavingTexture = { value: groundDetail.uDetail.value };
+/** Load the packed ground and sidewalk patterns once, shared across world tiles. */
 export function useGroundTexture(anisotropy = 4, onLoad?: () => void) {
   if (!groundTexture) {
-    groundTexture = new THREE.TextureLoader().load(asset('/textures/ground-realistic.png'), () => onLoad?.());
-    groundTexture.wrapS = groundTexture.wrapT = THREE.RepeatWrapping;
-    groundTexture.colorSpace = THREE.NoColorSpace; // data, not colour
-    groundTexture.anisotropy = anisotropy;
-    groundTexture.premultiplyAlpha = false;
+    const loader = new THREE.TextureLoader();
+    const load = (file: string, ready: (texture: THREE.Texture) => void) => {
+      const texture = loader.load(asset(file), ready);
+      texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+      texture.colorSpace = THREE.NoColorSpace; // data, not colour
+      texture.anisotropy = anisotropy;
+      texture.premultiplyAlpha = false;
+      return texture;
+    };
+    groundTexture = load('/textures/ground-realistic.webp', () => onLoad?.());
+    load('/textures/paving.webp', t => {
+      pavingTexture.value = t;
+      onLoad?.();
+    });
   }
   groundDetail.uDetail.value = groundTexture;
   groundDetail.uDetailOn.value = 1;
@@ -100,9 +112,13 @@ export function useGroundTexture(anisotropy = 4, onLoad?: () => void) {
 /** GLSL: the four grains at a world point, -0.5 … 0.5, faded out with distance (no shimmer far off). */
 const DETAIL = /* glsl */ `
   uniform sampler2D uDetail;
+  uniform sampler2D uSurface;
   uniform float uDetailOn;
   uniform vec2 uDetailShift;
   ${ANCHOR}
+  vec4 surfacePattern(vec3 world) {
+    return texture2D(uSurface, (world.xz * uDetailScale + uDetailShift) / ${SURFACE_REPEAT.toFixed(1)}) - 0.5;
+  }
   vec4 groundGrain(vec3 world) {
     if (uDetailOn < 0.5) return vec4(0.0);
     float near = 1.0 - smoothstep(140.0, 420.0, distance(world, uCameraPos));
@@ -135,6 +151,7 @@ const GROUND_FRAGMENT = /* glsl */ `
   ${AERIAL_DETAIL}
   uniform vec4 uSeason;
   uniform float uSnow;
+  uniform float uMown;
   varying vec3 vColor;
   varying vec3 vWorld;
   void main() {
@@ -155,18 +172,27 @@ const GROUND_FRAGMENT = /* glsl */ `
     // the texture's grain on grass, sand and earth: warm (yellow-brown) ground is sand when light,
     // earth when dark; grey city ground and concrete take the asphalt grain, softer than the road's,
     // and wear in broad lighter and darker stretches (ice and snow-white ground stay plain)
-    float warm = smoothstep(0.05, 0.08, vColor.g - vColor.b) * step(vColor.g, vColor.r + 0.02) * (1.0 - greenish);
+    // Let the grass fade out the sand grain continuously across a mixed bank.
+    float warm = smoothstep(0.05, 0.08, vColor.g - vColor.b) * (1.0 - greenish);
     float lum = dot(vColor, vec3(0.2126, 0.7152, 0.0722));
     float sandy = warm * smoothstep(0.7, 0.74, lum);
     float spread = max(vColor.r, max(vColor.g, vColor.b)) - min(vColor.r, min(vColor.g, vColor.b));
     float paved = (1.0 - greenish) * (1.0 - warm) * (1.0 - smoothstep(0.06, 0.1, spread)) * (1.0 - smoothstep(0.92, 0.95, lum));
-    float tone = greenish > 0.0 ? 0.90 + 0.2 * vnoise(wa * 0.05) : 1.0;
+    vec4 pattern = surfacePattern(vWorld);
+    // Broad changes in hue survive the fine grain's fade. Keep the terrain and
+    // its drive heights untouched: small undulations affect direct light only.
+    float lawn = greenish * (1.0 - cutFace) * (1.0 - snowShare);
+    vec3 tint = vec3(1.0) + lawn * (vec3(0.39, 0.21, 0.075) * pattern.r
+      + vec3(0.012, -0.035, -0.036) + 0.115 * pattern.a * (1.0 - aerial));
+    // Alternate the nap of cut lawns. Leave the base meadow and woods alone.
+    float swath = abs(fract(dot(wa, vec2(0.15, -0.2))) - 0.5);
+    tint += uMown * lawn * step(0.72, vColor.g) * (smoothstep(0.18, 0.32, swath) - 0.5)
+      * 0.042 * (1.0 - smoothstep(50.0, 155.0, distance(vWorld, uCameraPos)));
     float detail = 1.0;
     if (aerial < 1.0) {
-      if (greenish > 0.0) tone += (0.08 * vnoise(wa * 0.4) - 0.04) * (1.0 - aerial);
       if (cutFace < 1.0 && greenish + warm + paved > 0.0) {
         vec4 grain = groundGrain(vWorld);
-        float wear = paved > 0.0 ? 0.06 * vnoise(wa * 0.07) + 0.03 * vnoise(wa * 0.6) - 0.045 : 0.0;
+        float wear = 0.075 * pattern.r + 0.045 * pattern.a;
         detail += (grain.r * greenish * (grain.r > 0.0 ? 0.3 : 0.6) + grain.g * sandy * 0.5 + grain.b * (warm - sandy) * 0.55
           + (grain.a * 0.45 + wear) * paved) * (1.0 - aerial);
       }
@@ -182,10 +208,13 @@ const GROUND_FRAGMENT = /* glsl */ `
         detail = mix(detail, 1.0 + earth * 0.35 * (1.0 - aerial), cutFace);
       }
     }
-    vec3 albedo = mix(vColor * mix(1.0, tone, greenish) * detail, snow, snowShare);
+    vec3 albedo = mix(vColor * tint * detail, snow, snowShare);
     // sky light plus sunlight on the slope (hillshade comes from the real sun)
-    // The short facets of a cut share some light with the surface above them.
-    vec3 sunNormal = mix(n, vec3(0.0, 1.0, 0.0), cutFace * 0.65);
+    // Soften the small facets along the bank. Its sand is less red than
+    // desert sand, and the land-use overlays keep their own lighting.
+    float bank = (1.0 - uMown) * warm * (1.0 - smoothstep(0.14, 0.26, vColor.r - vColor.b));
+    vec3 sunNormal = mix(n, vec3(0.0, 1.0, 0.0), mix(bank * 0.82, 0.65, cutFace));
+    sunNormal.xz += pattern.gb * (0.54 * lawn * (1.0 - aerial));
     float sunOn = max(dot(sunNormal, uSun), 0.0);
     float sunSeen = sunOn > 0.0 ? sunShadow(vWorld, n) : 1.0;
     sunOn *= cloudSun(vWorld) * sunSeen;
@@ -199,7 +228,7 @@ const GROUND_FRAGMENT = /* glsl */ `
 /** Terrain: vertex-coloured ground (bank colour next to water). */
 export function groundMaterial(u: BaseUniforms) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, ...lampMapUniform(), uSeason: seasonWeights, uSnow: snowCover, ...groundDetail },
+    uniforms: { ...u, ...lampMapUniform(), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 0 }, uSurface: { value: surfaceNoise() }, ...groundDetail },
     vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT,
   });
 }
@@ -210,7 +239,7 @@ export function groundMaterial(u: BaseUniforms) {
  */
 export function overlayMaterial(u: BaseUniforms, layer: number) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, ...lampMapUniform(), uSeason: seasonWeights, uSnow: snowCover, ...groundDetail },
+    uniforms: { ...u, ...lampMapUniform(), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 1 }, uSurface: { value: surfaceNoise() }, ...groundDetail },
     vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT,
     // overlapping land-use polygons lie in the same plane: no depth writes, so they never
     // fight each other; the draw order (renderOrder per layer) decides which is on top
@@ -220,48 +249,163 @@ export function overlayMaterial(u: BaseUniforms, layer: number) {
 }
 
 /**
- * Water as a flat blue: shore a little lighter, deep a little darker, lit by the sky and the
- * sun with no glint. The swell, the noise and the sun path were a shader of their own and
- * only cost time to compile and to draw.
+ * Water, drawn the comic way: a light swell, wind waves and ripples as layers of drifting
+ * noise (no cos-grid), shown as flat light and dark strokes over the shore→deep colour and
+ * the sky; the sun as a path of hard white flecks; broken foam along the banks. The mesh
+ * is flat: the waves are all in the shading.
  */
 export function waterMaterial(u: BaseUniforms) {
   return new THREE.ShaderMaterial({
-    uniforms: {
-      uExag: u.uExag, uCameraPos: u.uCameraPos, uAmbient: u.uAmbient, uSun: u.uSun, uSunColor: u.uSunColor,
-      uFogColor: u.uFogColor, uFogNear: u.uFogNear, uFogFar: u.uFogFar, uTileFade: u.uTileFade,
-    },
+    uniforms: { ...u, uWorldShift: groundDetail.uWorldShift, uDetailScale: groundDetail.uDetailScale },
     vertexShader: /* glsl */ `
       uniform float uExag;
       attribute float aGround;
       attribute float aShore;
+      attribute vec3 aColor;
       varying float vShore;
+      varying float vPool;
       varying vec3 vWorld;
       void main() {
         vShore = aShore;
+        vPool = aColor.r * 255.0;
         vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
         vWorld = world.xyz;
         gl_Position = projectionMatrix * viewMatrix * world;
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform vec3 uAmbient;
-      uniform vec3 uSun;
-      uniform vec3 uSunColor;
-      uniform vec3 uFogColor;
-      uniform float uFogNear;
-      uniform float uFogFar;
-      uniform float uTileFade;
-      uniform vec3 uCameraPos;
+      ${COMMON}
       varying float vShore;
+      varying float vPool;
       varying vec3 vWorld;
-      vec3 toLinear(vec3 c) { return pow(c, vec3(2.2)); }
+      ${ANCHOR}
+
+      vec2 hash22(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.xx + p3.yz) * p3.zy) * 2.0 - 1.0;
+      }
+      // Gradient noise with its slope from the same four corners: x the value (about -0.5..0.5),
+      // yz its gradient. A wave's height and its tilt in one lookup, where differencing the
+      // height took four more. Quintic, so the tilt is smooth too (a cubic's creases showed
+      // in the glints); value noise is flat at every corner, which set the glints out in a grid.
+      vec3 noised(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0), du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+        vec2 ga = hash22(i), gb = hash22(i + vec2(1.0, 0.0)), gc = hash22(i + vec2(0.0, 1.0)), gd = hash22(i + vec2(1.0, 1.0));
+        float va = dot(ga, f), vb = dot(gb, f - vec2(1.0, 0.0)), vc = dot(gc, f - vec2(0.0, 1.0)), vd = dot(gd, f - vec2(1.0, 1.0));
+        float k = va - vb - vc + vd;
+        return vec3(va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k,
+          ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd) + du * (u.yx * k + vec2(vb, vc) - va));
+      }
+
+      /**
+       * One layer of waves: noise stretched along the crests (cell: metres across a wave and
+       * along it), drifting across them at speed (m/s), steep being its slope (RMS). The
+       * layers before it push it about a little, so no two frames of the lattice line up.
+       * A layer whose waves are down to a few pixels (foot: a pixel's size on the water, m)
+       * is left out: it would only shimmer. seen adds up what is drawn, so the sun's path
+       * can stand in for the rest.
+       */
+      void waves(vec2 p, float foot, vec2 dir, vec2 cell, float speed, float steep, inout vec2 slope, inout float height, inout float seen) {
+        float w = 1.0 - smoothstep(cell.x * 0.18, cell.x * 0.55, foot);
+        if (w <= 0.0) return;
+        vec2 across = vec2(-dir.y, dir.x);
+        p += slope * cell.x * 1.5;
+        vec3 nz = noised(vec2((dot(p, dir) - uClock * speed) / cell.x, dot(p, across) / cell.y));
+        w *= steep;
+        slope += w * 2.0 * (dir * nz.y + across * nz.z * (cell.x / cell.y));
+        height += w * nz.x;
+        seen += w * w;
+      }
+
       void main() {
+        vec2 p = anchored(vWorld.xz);
+        float t = uClock;
+        vec3 eyeVec = uCameraPos - vWorld;
+        float dist = length(eyeVec);
+        vec3 toEye = eyeVec / dist;
+        float footX = length(dFdx(p)), footY = length(dFdy(p));
+        float foot = sqrt(footX * footY);
+
+        // a light swell, wind waves across it, and two sizes of ripple (a pool has ripples only)
+        float calm = vPool > 0.5 ? 0.35 : 1.0;
+        vec2 slope = vec2(0.0);
+        float height = 0.0, seen = 0.0;
+        waves(p, foot, vec2(0.819, 0.574), vec2(9.0, 26.0), 1.3, 0.045 * calm, slope, height, seen);
+        waves(p, foot, vec2(0.996, -0.087), vec2(4.2, 10.0), 0.9, 0.075 * calm, slope, height, seen);
+        waves(p, foot, vec2(0.469, 0.883), vec2(1.5, 3.0), 0.55, 0.1 * calm, slope, height, seen);
+        waves(p, foot, vec2(-0.737, 0.675), vec2(0.6, 0.8), 0.3, 0.06 * calm, slope, height, seen);
+        // the slope (variance) of the layers too small to draw here, and the steepness of those drawn
+        float lost = max(0.02125 * calm * calm - seen, 0.0);
+        float rough = sqrt(seen);
+
         float depth = smoothstep(0.0, 28.0, vShore);
-        vec3 blue = mix(vec3(0.34, 0.70, 0.76), vec3(0.10, 0.32, 0.48), depth);
-        vec3 lit = toLinear(blue) * (uAmbient * 0.95 + uSunColor * max(uSun.y, 0.0) * 0.2);
-        float fog = smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos));
-        fog = 1.0 - (1.0 - fog) * uTileFade;
-        gl_FragColor = linearToOutputTexel(vec4(mix(lit, toLinear(uFogColor), fog), 1.0));
+        // soft mottling in the body of water, a touch lighter on the crests
+        float body = 0.92 + 0.1 * vnoise(p * 0.02 + t * 0.01) + 0.5 * height;
+
+        vec3 shallow = toLinear(vPool > 0.5 ? vec3(0.52, 0.84, 0.88) : vec3(0.34, 0.72, 0.76));
+        vec3 deep = toLinear(vPool > 0.5 ? vec3(0.22, 0.58, 0.72) : vec3(0.08, 0.28, 0.42));
+        // dusk-friendly: lean on ambient, keep a little sun on the surface
+        float sunAmt = max(uSun.y, 0.0);
+        float sunSeen = sunShadow(vWorld, vec3(0.0, 1.0, 0.0));
+        float sunVis = cloudSun(vWorld) * sunSeen;
+        vec3 lit = uAmbient * 1.05 * shadeSky(sunSeen) + uSunColor * (0.22 + 0.28 * sunAmt) * sunVis;
+        vec3 base = moonSurface(mix(shallow, deep, depth)) * body * lit;
+
+        // the sky on the level water, smooth; the waves are drawn over it in flat strokes
+        float fresnel = pow(1.0 - max(toEye.y, 0.0), 3.2);
+        vec3 sky = toLinear(uFogColor) * vec3(0.82, 0.9, 1.02) * (0.55 + 0.45 * uAmbient.g / 0.73);
+        vec3 color = mix(base, sky, 0.08 + 0.42 * fresnel);
+
+        // A wave's far side takes the sky (a light stroke), the side facing the eye shows the
+        // deep water (a dark one): two flat tones with a clean edge, not a gradient. The tilt is
+        // counted in steepnesses, so the strokes cover the same share at any distance.
+        vec2 away = -normalize(toEye.xz + vec2(1e-5, 0.0));
+        float tilt = dot(slope, away) / max(rough, 0.02);
+        float edgeW = clamp(fwidth(tilt), 0.02, 0.6);
+        float strokes = smoothstep(0.02, 0.07, rough);
+        color = mix(color, sky, 0.3 * strokes * smoothstep(1.0 - edgeW, 1.0 + edgeW, -tilt));
+        color *= 1.0 - 0.16 * strokes * smoothstep(1.15 - edgeW, 1.15 + edgeW, tilt);
+
+        // The sun on the water: a patch glints where its slope is the one that mirrors the sun
+        // into the eye, to within the glint's size — hard-edged flecks, brighter than white.
+        vec3 halfV = normalize(uSun + toEye);
+        float miss = length(slope + halfV.xz / max(halfV.y, 0.05));
+        const float GLINT = 0.055;
+        float missW = clamp(fwidth(miss), 0.002, GLINT * 0.6);
+        float flecks = 1.0 - smoothstep(GLINT - missW, GLINT + missW, miss);
+        // Where the ripples are too small to draw their glints would be too: there the path is
+        // the share of them that would glint (wider and fainter the more is left out, stronger
+        // at a grazing angle), drawn as sparks a few pixels across at any distance.
+        float spread = GLINT * GLINT + 2.0 * lost;
+        float graze = clamp(0.3 / max(toEye.y, 0.01), 1.0, 3.0);
+        float path = min(graze * GLINT * GLINT / spread, 1.0) * exp(-miss * miss / spread);
+        float far = smoothstep(0.0, 0.7, 2.0 * lost / spread);
+        if (far > 0.0 && path > 0.004) {
+          // two sizes of spark, a power of two apart, faded one into the other (never finer
+          // than 0.25 m: the noise's coordinates run out of digits)
+          float lod = max(log2(max(footX, footY) * 2.5), -2.0);
+          float l0 = floor(lod), blend = lod - l0;
+          float size = exp2(l0);
+          float s = mix(vnoise(p / size + vec2(t * 0.35, t * 0.2)), vnoise(p / (2.0 * size) + vec2(11.3 - t * 0.25, t * 0.3)), blend);
+          // a blend of two is flatter than either: stretch it back, or the sparks thin out halfway
+          s = (s - 0.5) / sqrt(blend * blend + (1.0 - blend) * (1.0 - blend)) + 0.5;
+          float level = 1.0 - sqrt(min(path * 0.8, 1.0)) * 0.83;
+          path = mix(path, smoothstep(level, level + 0.05, s), 0.8 * smoothstep(0.004, 0.02, path));
+        }
+        color += uSunColor * 3.0 * mix(flecks, path, far) * smoothstep(0.0, 0.08, uSun.y) * sunVis;
+
+        // foam: noisy broken lace along the bank — never sin(x)*sin(y)
+        float near = 1.0 - smoothstep(60.0, 420.0, dist);
+        float edge = 1.0 - smoothstep(0.05, 1.15, vShore);
+        if (near > 0.0 && edge > 0.0) {
+          float lace = vnoise(p * 0.55 + t * 0.12) * 0.55 + vnoise(p * 1.4 - t * 0.2) * 0.45;
+          float foam = edge * smoothstep(0.35, 0.72, lace) * (vPool > 0.5 ? 0.25 : 0.55) * near;
+          color = mix(color, toLinear(vec3(0.93, 0.97, 0.98)) * (uAmbient + uSunColor * 0.35), foam);
+        }
+
+        gl_FragColor = linearToOutputTexel(vec4(fogged(color, vWorld), 1.0));
       }
     `,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
@@ -270,26 +414,36 @@ export function waterMaterial(u: BaseUniforms) {
 
 let trackTexture: THREE.DataTexture | null = null;
 /**
- * A railway track seen from above, drawn once in code: the pale shoulder, the ballast
- * (a little gravel in it), a sleeper and the two rails (dark foot, bright head) at
- * standard gauge. Across: s 0..1 is -TRACK_HALF..TRACK_HALF m; along: one sleeper pitch.
+ * Bake the ballast, three different ties, contact shadows and rusty rail feet once.
+ * The steel running surfaces are in the road mesh, above the pavement at crossings.
  */
 function trackMap() {
   if (trackTexture) return trackTexture;
   const W = 128, H = 64, data = new Uint8Array(W * H * 4);
   const hex = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
-  const shoulder = hex('#8b847a'), ballast = hex('#6c665f'), sleeper = hex('#4a3d33'), foot = hex('#34373b'), head = hex('#b4bac0');
+  const ballast = hex('#817b72'), wood = hex('#594b41'), plate = hex('#403e39'), foot = hex('#614537');
   let seed = 9;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-    const m = Math.abs((i + 0.5) / W * 2 - 1) * TRACK_HALF; // metres from the centre
-    const along = (j + 0.5) / H * SLEEPER_PITCH;            // metres into the pitch
-    let c = m > 1.2 ? shoulder : ballast;
-    let shade = 1 + (rnd() - 0.5) * (m > 1.2 ? 0.08 : 0.22); // gravel
-    if (m < 1.17 && along < 0.22) { c = sleeper; shade = 1 + (rnd() - 0.5) * 0.06; }
-    const rail = Math.abs(m - 0.72);
-    if (rail < 0.06) { c = foot; shade = 1; }
-    if (rail < 0.025) { c = head; shade = 1; }
+    const across = ((i + 0.5) / W * 2 - 1) * TRACK_HALF, m = Math.abs(across);
+    const along = (j + 0.5) / H * TRACK_REPEAT;
+    const tie = Math.floor(along / SLEEPER_PITCH);
+    const d = along - (tie + 0.5) * SLEEPER_PITCH;
+    const end = Math.abs(across - (tie - 1) * 0.022) - 1.25;
+    const rail = Math.abs(m - RAIL_HALF_GAUGE);
+    let c = ballast;
+    // Lighter exposed stones on the shoulders, darker fines near the track centre.
+    let shade = 0.84 + Math.max(0, m - 1.04) * 0.46 + (rnd() - 0.5) * 0.38;
+    if (end < 0.045 && Math.abs(d) < 0.17) shade *= 0.69;
+    if (end < 0 && Math.abs(d) < 0.125) {
+      c = wood;
+      shade = 0.95 + (tie - 1) * 0.09 + rnd() * 0.09;
+      if (d < -0.09) shade += 0.24;
+      if (d > 0.09) shade -= 0.26;
+      if (rail < 0.165 && Math.abs(d) < 0.095) { c = plate; shade = rail > 0.105 ? 1.4 : 0.9; }
+    }
+    if (rail < 0.115) shade *= 0.68;
+    if (rail < 0.075) { c = foot; shade = rail > 0.045 ? 1.12 : 0.74; }
     const o = (j * W + i) * 4;
     for (let k = 0; k < 3; k++) data[o + k] = Math.max(0, Math.min(255, Math.round(c[k] * shade)));
     data[o + 3] = 255;
@@ -311,14 +465,20 @@ function trackMap() {
  * a shoulder, a bed, a ribbon a sleeper and four for the rails: a few times fewer triangles.
  */
 export function roadMaterial(u: BaseUniforms, track = false) {
+  const asphaltRGB = new THREE.Color().setStyle(ASPHALT, THREE.NoColorSpace).toArray().join(', ');
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, ...lampMapUniform(), ...groundDetail, ...buildingAtlas(), ...(track ? { uTrack: { value: trackMap() } } : {}) },
+    uniforms: {
+      ...u, ...lampMapUniform(), ...groundDetail, ...buildingAtlas(),
+      ...(track ? { uTrack: { value: trackMap() } } : { uSurface: { value: surfaceNoise() }, uPaving: pavingTexture }),
+    },
     defines: track ? { TRACK: 1 } : {},
     vertexShader: /* glsl */ `
       uniform float uExag;
       attribute float aGround;
       attribute vec3 aColor;
       varying vec3 vColor;
+      varying float vAcross;
+      varying float vRoadData;
       varying vec3 vWorld;
       #ifdef TRACK
         varying vec2 vTrack;
@@ -329,6 +489,20 @@ export function roadMaterial(u: BaseUniforms, track = false) {
           vTrack = uv;
         #endif
         vColor = aColor;
+        // The street strips store their transverse coordinate in red.
+        // Decode tags per vertex so the fragment sees one interpolant.
+        vAcross = -1.0;
+        vRoadData = 0.0;
+        if (aColor.b == 0.0) {
+          bool kerb = aColor.g > 0.9;
+          vAcross = aColor.r + (kerb ? 2.0 : 0.0);
+          // Paving channel on a sidewalk, distance to a junction on asphalt.
+          vRoadData = kerb ? aColor.g * 255.0 - 252.0 : aColor.g * (255.0 / 4.0);
+          vColor = kerb ? (position.y < 0.0 ? vec3(0.26, 0.25, 0.23) : vec3(0.79, 0.775, 0.74))
+            : vec3(${asphaltRGB});
+        } else if (aColor.b < 2.5 / 255.0) {
+          vAcross = aColor.b < 1.5 / 255.0 ? -2.0 : -3.0;
+        }
         vLampUv = position.xz / uTileSpan;
         vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
         vWorld = world.xyz;
@@ -341,19 +515,36 @@ export function roadMaterial(u: BaseUniforms, track = false) {
       ${DETAIL}
       ${ATLAS_GLSL}
       varying vec3 vColor;
+      varying float vAcross;
+      varying float vRoadData;
+      uniform sampler2D uPaving;
       varying vec3 vWorld;
       ${AERIAL_DETAIL}
       /**
-       * Kerbs, pavements and footpaths in flagstones, and every wall of the road mesh (parapets,
-       * deck sides, piers, kerb faces) in concrete, from the building atlases; near only.
+       * Raised sidewalks have their own paving. Mapped paths and bridge
+       * walls keep the stone and concrete from the building atlases.
        * The mesh has no normals: the slope comes from the screen derivatives.
        */
       float pavedSurface(float asphalt, float green, float lum, float aerial) {
         float near = (1.0 - smoothstep(90.0, 260.0, distance(vWorld, uCameraPos))) * (1.0 - aerial);
-        if (uAtlasOn < 0.5 || near <= 0.0) return 1.0;
+        if (near <= 0.0) return 1.0;
         vec3 fn = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
         float wall = 1.0 - smoothstep(0.45, 0.7, abs(fn.y));
         vec2 at = anchored(vWorld.xz);
+        if (vAcross > 1.5) {
+          // 0 at the kerb, 1 at the back of the level walk, 2 at grade.
+          float width = (vAcross - 2.0) * 2.0;
+          float rim = 1.0 - smoothstep(0.14, 0.16, width);
+          float seam = 1.0 - smoothstep(0.0, 0.016, abs(width - 0.155));
+          vec2 offset = abs(fract(at) - 0.5);
+          float joint = 1.0 - smoothstep(0.0, 0.014, min(offset.x, offset.y));
+          float close = 1.0 - smoothstep(8.0, 29.0, distance(vWorld, uCameraPos));
+          vec4 tiles = texture2D(uPaving, (vWorld.xz * uDetailScale + uDetailShift) / 2.0);
+          float stone = (vRoadData < 0.5 ? tiles.r : vRoadData < 1.5 ? tiles.g : vRoadData < 2.5 ? tiles.b : tiles.a) - 0.5;
+          float top = 0.16 * rim + stone * (1.1 - rim * 0.85);
+          return 1.0 + near * (mix(top, -0.21, wall) - close * (0.42 * seam + 0.45 * joint * rim));
+        }
+        if (uAtlasOn < 0.5) return 1.0;
         float f = 1.0;
         if (wall > 0.01) {
           vec2 h = normalize(fn.xz + vec2(1e-5, 0.0));
@@ -370,6 +561,24 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         uniform sampler2D uTrack;
         varying vec2 vTrack;
       #endif
+      // Recessed grates and round covers in a rectangular repair, in the
+      // existing paint batch. Fade the narrow slots before they shimmer.
+      vec3 ironwork(vec2 uv, float dist) {
+        vec2 p = abs(uv - 0.5);
+        float near = 1.0 - smoothstep(8.0, 28.0, dist);
+        float grey;
+        if (vAcross < -2.5) {
+          float r = length(p);
+          grey = r > 0.425 ? 0.535 : r > 0.40 ? 0.275 : r > 0.38 ? 0.55 : r > 0.36 ? 0.25 : 0.40;
+          vec2 grip = abs(fract(uv * 13.0) - 0.5);
+          grey += near * step(0.30, min(grip.x, grip.y)) * 0.125;
+        } else {
+          float frame = max(p.x, p.y);
+          float slot = smoothstep(0.15, 0.23, abs(fract(uv.x * 10.0) - 0.5));
+          grey = frame > 0.47 ? 0.21 : frame > 0.408 ? 0.42 : mix(0.30, 0.12 + slot * 0.29, near);
+        }
+        return mix(vec3(grey), vec3(${asphaltRGB}), smoothstep(40.0, 85.0, dist));
+      }
       void main() {
         float sunSeen = sunShadow(vWorld, vec3(0.0, 1.0, 0.0));
         vec3 light = (uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * max(uSun.y, 0.0) * cloudSun(vWorld) * sunSeen) / 0.91 + headlight(vWorld, vec3(0.0, 1.0, 0.0)) + lampLight();
@@ -378,16 +587,26 @@ export function roadMaterial(u: BaseUniforms, track = false) {
           gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(bed) * light, vWorld), 1.0));
           return;
         #endif
-        float aerial = aerialDetail(distance(vWorld, uCameraPos), 230.0, 620.0);
+        float dist = distance(vWorld, uCameraPos);
+        if (vAcross < -1.5) {
+          gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(ironwork(vColor.rg, dist)) * light, vWorld), 1.0));
+          return;
+        }
+        float aerial = aerialDetail(dist, 230.0, 620.0);
         if (aerial > 0.99) {
           gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * 0.98 * light, vWorld), 1.0));
           return;
         }
+        if (vAcross > 1.5) {
+          float surface = pavedSurface(0.0, 0.0, 0.78, aerial);
+          gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * mix(surface, 0.98, aerial) * light, vWorld), 1.0));
+          return;
+        }
         // asphalt is worn unevenly: broad lighter and darker stretches, and darker patched spots
         // (on the asphalt only, below: paint, kerbs and paths keep an even tone)
-        vec2 wa = anchored(vWorld.xz);
-        float wear = 0.94 + 0.1 * vnoise(wa * 0.08) + 0.04 * vnoise(wa * 0.9);
-        float mend = smoothstep(0.66, 0.74, vnoise(wa * 0.21 + 13.0)) * 0.08;
+        vec4 pattern = surfacePattern(vWorld);
+        float wear = 0.98 + 0.17 * pattern.r + 0.075 * pattern.a;
+        float mend = smoothstep(0.20, 0.28, pattern.a) * 0.10;
         // asphalt grain on the carriageway (grey, not light): kerbs, pavements, paint and
         // concrete keep their plain colour
         float spread = max(vColor.r, max(vColor.g, vColor.b)) - min(vColor.r, min(vColor.g, vColor.b));
@@ -396,14 +615,31 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         // and grass on the lawn strips under hedges
         float green = smoothstep(0.02, 0.1, vColor.g - max(vColor.r, vColor.b));
         vec4 grain = groundGrain(vWorld);
-        float detail = (1.0 + grain.a * asphalt * 0.7 + grain.r * green * 0.6) * pavedSurface(asphalt, green, lum, aerial);
+        float detail = 1.0 + grain.a * asphalt * 0.7 + grain.r * green * 0.6;
+        if (vAcross > -0.5 && vAcross < 1.5) {
+          // A pair of soft wheel paths per lane. Fade before the two paths
+          // resolve to the same pixel, leaving the broad aggregate variation.
+          float across = abs(vAcross * 2.0 - 1.0);
+          float path = abs(abs(across - 0.5) - 0.245);
+          float track = 1.0 - smoothstep(0.015, 0.135, path);
+          float verge = smoothstep(0.86, 1.0, across);
+          float contact = smoothstep(0.96, 1.0, across);
+          // A rounded corner replaces the straight gutter for several
+          // metres beyond the crossing street. Fade out before the arc.
+          detail *= 1.0 - smoothstep(8.0, 13.0, vRoadData) * (track * (0.135 + 0.11 * pattern.a) + 0.16 * verge + 0.28 * contact)
+            * (1.0 - smoothstep(72.0, 205.0, distance(vWorld, uCameraPos)));
+        } else {
+          detail *= pavedSurface(asphalt, green, lum, aerial);
+        }
         // the rest at the neutral tone the far road has, so nothing steps where detail fades out
         float worn = mix(0.98, wear - mend, asphalt);
         gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * mix(worn * detail, 0.98, aerial) * light, vWorld), 1.0));
       }
     `,
     polygonOffset: true,
-    polygonOffsetFactor: -4,
+    // Keep the constant bias for paint. A steep slope bias pulls the
+    // vertical sides of supports through the asphalt above them.
+    polygonOffsetFactor: track ? -4 : -1,
     polygonOffsetUnits: -10,
   });
 }

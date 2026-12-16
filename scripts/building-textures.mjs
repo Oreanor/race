@@ -1,14 +1,14 @@
 // Builds the building texture atlases from the source pictures in art/textures:
 //
-// public/textures/building-mat-a.png, -b.png, -c.png: the wall and roof materials as data, not
+// public/textures/building-mat-a.webp, -b.webp, -c.webp: the wall and roof materials as data, not
 //   colour (a building's own tint colours them), one material per channel so each tiles with plain
 //   repeat wrapping and mipmaps never mix two materials. A channel holds the material's shading
 //   relative to its own broad brightness: 0.5 = the house's tone, 0 black, 1 twice as bright, so the
 //   pictures' light patches and gradients are gone and only joints, ribs and grain stay.
 //     a: r brick, g plaster, b stone, a corrugated steel
 //     b: r bitumen roofing, g barrel tiles, b concrete panels, a slate
-//     c: r metal panels
-// public/textures/building-openings.png: windows and doors, each cropped to its picture and
+//     c: r metal panels, g ironwork coverage, b baked ironwork light
+// public/textures/building-openings.webp: windows and doors, each cropped to its picture and
 //   stretched over one to three cells (CELL_W x CELL_H) side by side: r the frame's brightness,
 //   g glass, b cover (0 where the wall shows through). Glass in the pictures is flat #404040, the
 //   background magenta. Pictures that repeat (a ribbon window, a curtain wall) are cut joint to
@@ -112,15 +112,33 @@ async function material({ file, crop }) {
 async function pack(channels, file) {
   const out = Buffer.alloc(MAT * MAT * 4, 128);
   channels.forEach((ch, c) => { for (let i = 0; i < MAT * MAT; i++) out[i * 4 + c] = ch[i]; });
-  await sharp(out, { raw: { width: MAT, height: MAT, channels: 4 } }).png({ compressionLevel: 9 }).toFile(file);
+  await sharp(out, { raw: { width: MAT, height: MAT, channels: 4 } }).webp({ lossless: true, exact: true, effort: 5 }).toFile(file);
   console.log(file);
 }
 
 const mats = [];
 for (const m of materials) mats.push(await material(m));
-await pack(mats.slice(0, 4), 'public/textures/building-mat-a.png');
-await pack(mats.slice(4, 8), 'public/textures/building-mat-b.png');
-await pack(mats.slice(8, 9), 'public/textures/building-mat-c.png');
+await pack(mats.slice(0, 4), 'public/textures/building-mat-a.webp');
+await pack(mats.slice(4, 8), 'public/textures/building-mat-b.webp');
+// A 1.2 m repeat of eight turned balusters with collars and two cross rails.
+// Keep coverage and baked bevel light separate so the same mask can tint either style.
+function ironwork() {
+  const cover = Buffer.alloc(MAT * MAT), light = Buffer.alloc(MAT * MAT);
+  for (let y = 0; y < MAT; y++) {
+    const v = (y + .5) / MAT, edge = Math.min(v, 1 - v);
+    const collar = Math.abs(edge - .16);
+    const radius = collar < .022 ? .23 : collar < .065 ? .15 : .092;
+    for (let x = 0; x < MAT; x++) {
+      const u = ((x + .5) * 8 / MAT) % 1 - .5;
+      const i = y * MAT + x;
+      cover[i] = edge < .066 || Math.abs(u) < radius ? 255 : 0;
+      light[i] = edge < .066 ? (edge < .018 ? 210 : 110)
+        : Math.round(78 + 120 * Math.max(0, 1 - Math.abs(u / radius + .35)) - (collar < .035 ? 24 : 0));
+    }
+  }
+  return [cover, light];
+}
+await pack([mats[8], ...ironwork()], 'public/textures/building-mat-c.webp');
 
 /** magenta background: strong red and blue, little green; and the edge pixels blended with it
  * (red and blue both well over green), which would otherwise frame each picture in pink */
@@ -194,8 +212,8 @@ for (let n = 0; n < openings.length; n++) {
     rect: [cx / AW, cy / AH, cw / AW, CELL_H / AH].map((v) => +v.toFixed(6)) });
   console.log(o.id, `${w}x${h}`, 'aspect', (w / h).toFixed(3));
 }
-await sharp(atlas, { raw: { width: AW, height: AH, channels: 3 } }).png({ compressionLevel: 9 }).toFile('public/textures/building-openings.png');
-fs.writeFileSync('src/world3d/map/buildingOpenings.ts', `// Written by scripts/building-textures.mjs: the pictures of public/textures/building-openings.png.
+await sharp(atlas, { raw: { width: AW, height: AH, channels: 3 } }).webp({ lossless: true, exact: true, effort: 5 }).toFile('public/textures/building-openings.webp');
+fs.writeFileSync('src/world3d/map/buildingOpenings.ts', `// Written by scripts/building-textures.mjs: the pictures of public/textures/building-openings.webp.
 /** The atlas in pixels. */
 export const OPENING_ATLAS = [${AW}, ${AH}] as const;
 /** Each picture: the shader's id (OP_<id>, its index), its source, width over height, its glass's box
@@ -204,4 +222,4 @@ export const OPENINGS: { id: string; name: string; aspect: number; pane: [number
 ${table.map((t) => `  { id: '${t.id}', name: '${t.name}', aspect: ${t.aspect}, pane: [${t.pane.join(', ')}], rect: [${t.rect.join(', ')}] },`).join('\n')}
 ];
 `);
-console.log(`public/textures/building-openings.png ${AW}x${AH}, src/world3d/map/buildingOpenings.ts`);
+console.log(`public/textures/building-openings.webp ${AW}x${AH}, src/world3d/map/buildingOpenings.ts`);

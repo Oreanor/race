@@ -15,7 +15,9 @@
 import earcut from 'earcut';
 import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
 import { clipHalf } from './groundVector.ts';
-import type { RoadDeck as Deck } from './roadNetwork.ts';
+import { ROAD_CLEARANCE_MIN, type RoadDeck as Deck } from './roadNetwork.ts';
+import { exposedIntervals, fitBank, pavementHeight, roadPavement, surfacePlane } from './roadSurface.ts';
+import { PARAPET, PARAPET_WIDTH, type Parapet } from './parapets.ts';
 
 type Pt = [number, number];
 type RGB = [number, number, number];
@@ -28,6 +30,7 @@ export interface StructureBuilder {
   quad(corners: Corner[], rgb: RGB, facing?: 'up' | 'down'): void;
   triangle(corners: Corner[], rgb: RGB, facing?: 'up' | 'down'): void;
   bridgeSolids: number[];
+  parapets: Parapet[];
   captureSurface: boolean;
 }
 
@@ -39,20 +42,25 @@ export type PlanDeck = { deck: Deck; bridge: boolean; level: number; rail: boole
 
 export type SlabWorld = {
   span: number;
+  cell?: number;
   toMerc: number;
   groundAt: (x: number, z: number) => number;
+  groundRoadAt?: (x: number, z: number) => number | null;
   waterAt: (x: number, z: number) => number | null;
   /** a pier here would stand on a road or a track on the ground, or in a lower deck */
   pierBlocked: (x: number, z: number, h: number) => boolean;
-  /**
-   * Another deck carries on here at about this height: a parapet opens onto it. The pieces
-   * `skip` takes (by their two ends) are left out.
-   */
-  deckAt: (x: number, z: number, h: number, skip?: (a: Pt, b: Pt) => boolean) => boolean;
+  /** Parts of this outline occupied by the actual adjoining carriageways. */
+  openings: (a: Pt, b: Pt, ha: number, hb: number) => [number, number][];
+  pavement?: (x: number, z: number, h: number) => number;
+  pieces?: (x: number, z: number) => { deck: Deck; n: number }[];
 };
 
 /** True where a deck at height h lies on one of the slabs (its own parapets and piers are the slab's). */
-export type SlabCover = (x: number, z: number, h: number) => boolean;
+export type SlabCover = {
+  (x: number, z: number, h: number): boolean;
+  sidewalk?: (deck: Deck, level: number) => boolean;
+  intervals?: (a: Pt, b: Pt, ha: number, hb: number, cuts: [number,number][]) => void;
+};
 
 export type BridgeKind = 'beam' | 'stoneArch' | 'steelArch' | 'cable' | 'suspension';
 
@@ -97,7 +105,6 @@ const lit = (nx: number, nz: number) => 0.7 + 0.2 * (nx * 0.6 + nz * 0.8);
 /** the slab's top over the deck's height (under every road ribbon on it: those lie at 0.13 and more) */
 const TOP = 0.1;
 const SLAB = 0.9;
-const PARAPET = 0.95;
 /** a deck within this (m) of the slab's height lies on it */
 const ON_SLAB = 1.5;
 /** room (m) kept under the slab over a road beneath, the girder's depth giving way */
@@ -112,6 +119,44 @@ function inRing(ring: Pt[], x: number, z: number) {
     if ((a[1] > z) !== (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0]) hit = !hit;
   }
   return hit;
+}
+
+/** The difference of two planes is affine. Its maximum over their
+ * overlap is at a vertex of the clipped polygon, including where the
+ * asphalt edge crosses a slab edge between two height samples. */
+function recess(face: Corner[], w: SlabWorld) {
+  const [a, b, c] = face;
+  const slab = surfacePlane(a, b, c);
+  if (!slab || !w.pieces) return 0;
+  const left = Math.min(a[0], b[0], c[0]), right = Math.max(a[0], b[0], c[0]);
+  const front = Math.min(a[1], b[1], c[1]), back = Math.max(a[1], b[1], c[1]);
+  const triangle = face.map(([x, z]): Pt => [x, z]);
+  const candidates = w.pieces((a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3);
+  let lower = 0;
+  for (const { deck, n } of candidates) {
+    if (Math.min(deck.h[n - 1], deck.h[n]) > Math.max(a[2], b[2], c[2]) + 1 ||
+        Math.max(deck.h[n - 1], deck.h[n]) < Math.min(a[2], b[2], c[2]) - 1) continue;
+    for (const { corners } of roadPavement(deck, 4 * w.toMerc)[n]) for (let j = 1; j <= 2; j++) {
+      const p = corners[0], q = corners[j], r = corners[j + 1];
+      if (Math.max(p[0], q[0], r[0]) < left || Math.min(p[0], q[0], r[0]) > right ||
+          Math.max(p[1], q[1], r[1]) < front || Math.min(p[1], q[1], r[1]) > back) continue;
+      const points = [p, q, r];
+      const road = surfacePlane(p, q, r);
+      if (!road) continue;
+      const gap = (p: Pt) => slab.at(...p) - road.at(...p) + 0.015;
+      if (triangle.every(p => gap(p) <= lower)) continue;
+      let overlap = triangle;
+      for (let i = 0; i < 3 && overlap.length; i++) {
+        const p = points[i], q = points[(i + 1) % 3];
+        const nx = (p[1] - q[1]) * road.sign, nz = (q[0] - p[0]) * road.sign;
+        overlap = clipHalf(overlap, nx, nz, -nx * p[0] - nz * p[1]);
+      }
+      if (overlap.length < 3) continue;
+      const difference = Math.max(...overlap.map(gap));
+      if (difference < 0.45) lower = Math.max(lower, difference);
+    }
+  }
+  return lower;
 }
 
 function ringArea(ring: Pt[]) {
@@ -151,22 +196,41 @@ function pick<T>(rand: () => number, options: [T, number][]): T {
 
 /** An outline's extent across its axis at u (from c along a, across n): [v min, v max], or null past its ends. */
 function across(rings: Pt[][], a: Pt, n: Pt, c: Pt, u: number): [number, number] | null {
+  const spans = sectionsAcross(rings, a, n, c, u);
+  return spans.length ? [spans[0][0], spans[spans.length - 1][1]] : null;
+}
+
+/** Intersect each outline separately. At a fork the opening between
+ * the two arms must not carry a beam, columns or a solid cross-wall. */
+function sectionsAcross(rings: Pt[][], a: Pt, n: Pt, c: Pt, u: number) {
   const ox = c[0] + a[0] * u, oz = c[1] + a[1] * u;
-  let lo = Infinity, hi = -Infinity;
-  for (const r of rings) for (let i = 0; i < r.length; i++) {
-    const p = r[i], q = r[(i + 1) % r.length];
-    const dp = (p[0] - ox) * a[0] + (p[1] - oz) * a[1], dq = (q[0] - ox) * a[0] + (q[1] - oz) * a[1];
-    if ((dp >= 0) === (dq >= 0)) continue;
-    const t = dp / (dp - dq);
-    const v = (p[0] + (q[0] - p[0]) * t - c[0]) * n[0] + (p[1] + (q[1] - p[1]) * t - c[1]) * n[1];
-    lo = Math.min(lo, v); hi = Math.max(hi, v);
+  const spans: Pt[] = [];
+  for (const r of rings) {
+    const hits: number[] = [];
+    for (let i = 0; i < r.length; i++) {
+      const p = r[i], q = r[(i + 1) % r.length];
+      const dp = (p[0] - ox) * a[0] + (p[1] - oz) * a[1], dq = (q[0] - ox) * a[0] + (q[1] - oz) * a[1];
+      if ((dp >= 0) === (dq >= 0)) continue;
+      const t = dp / (dp - dq);
+      hits.push((p[0] + (q[0] - p[0]) * t - c[0]) * n[0] + (p[1] + (q[1] - p[1]) * t - c[1]) * n[1]);
+    }
+    hits.sort((x, y) => x - y);
+    for (let i = 1; i < hits.length; i += 2) spans.push([hits[i - 1], hits[i]]);
   }
-  return lo <= hi ? [lo, hi] : null;
+  spans.sort((x, y) => x[0] - y[0]);
+  const merged: Pt[] = [];
+  for (const span of spans) {
+    const last = merged[merged.length - 1];
+    if (last && last[1] >= span[0] - 1e-6) last[1] = Math.max(last[1], span[1]);
+    else merged.push(span);
+  }
+  return merged;
 }
 
 // ---- a bridge ------------------------------------------------------------------------
 
 type Bridge = {
+  roadLevel?: number;
   id: number;
   rings: Pt[][];
   own: Pt[][];
@@ -185,6 +249,36 @@ type Bridge = {
   /** structure colours */
   face: RGB; steel: RGB;
 };
+
+/** Claim only a complete longitudinal walk. Both an outlined slab and
+ * the pavement of an unoutlined road bridge can carry one. */
+function followsSpan(pts: Pt[], axis: Pt, inside: (x: number, z: number) => boolean) {
+  const last = pts[pts.length - 1], dx = last[0] - pts[0][0], dz = last[1] - pts[0][1];
+  if (Math.abs(dx * axis[0] + dz * axis[1]) <= 0.94 * Math.hypot(dx, dz)) return false;
+  return pts.every(([x, z], i) => {
+    if (!i) return true;
+    // The last few metres can extend onto the bank.
+    const t = pts.length === 2 ? 0.5 : i === 1 ? 0.75 : i === pts.length - 1 ? 0.25 : 0.5;
+    const [px, pz] = pts[i - 1];
+    return inside(px + t * (x - px), pz + t * (z - pz));
+  });
+}
+
+/** With no outline require both landings on the same road span, in
+ * either direction. A nearby parallel bridge is not enough. */
+export function carriesWalk(walk: Deck, half: number, road: Deck) {
+  const a = road.pts[0], n = road.pts.length - 1, b = road.pts[n];
+  const dx = b[0] - a[0], dz = b[1] - a[1], length = Math.hypot(dx, dz);
+  if (!length || !road.half) return false;
+  const fits = ([x, z]: Pt, i: number) =>
+    Math.hypot(road.pts[i][0] - x, road.pts[i][1] - z) + half <= road.half![i];
+  const p = walk.pts[0], q = walk.pts[walk.pts.length - 1];
+  if (!(fits(p, 0) && fits(q, n) || fits(q, 0) && fits(p, n))) return false;
+  return followsSpan(walk.pts, [dx / length, dz / length], (x, z) => {
+    for (let i = 1; i <= n; i++) if (pavementHeight(road, 0, i, x, z) != null) return true;
+    return false;
+  });
+}
 
 /**
  * Lay the slabs of the bridges with an outline in this tile, and the structure that carries
@@ -205,8 +299,36 @@ export function buildBridgeSlabs(b: StructureBuilder, outlines: BridgeOutline[],
   }
   for (const bridge of bridges) new Builder(b, bridge, w).build();
   if (!bridges.length) return () => false;
-  return (x, z, h) => bridges.some((br) => x >= br.box[0] && x <= br.box[2] && z >= br.box[1] && z <= br.box[3]
+  const cover: SlabCover = (x, z, h) => bridges.some((br) => x >= br.box[0] && x <= br.box[2] && z >= br.box[1] && z <= br.box[3]
     && br.rings.some((r) => inRing(r, x, z)) && Math.abs(br.H(x, z) - h) < ON_SLAB);
+  // A walk along a road bridge also crosses every street underneath it.
+  // The mapped slab already carries that sidewalk. Only claim a complete
+  // longitudinal walk, never a higher promenade or a transverse crossing.
+  cover.sidewalk = (deck, level) => bridges.some(br => br.roadLevel === level &&
+    followsSpan(deck.pts, br.a, (x, z) => br.rings.some(ring => inRing(ring, x, z))));
+  cover.intervals = (a,b,ha,hb,cuts) => {
+    const dx = b[0]-a[0], dz = b[1]-a[1];
+    for (const br of bridges) {
+      if (Math.min(a[0],b[0]) > br.box[2] || Math.max(a[0],b[0]) < br.box[0] ||
+          Math.min(a[1],b[1]) > br.box[3] || Math.max(a[1],b[1]) < br.box[1]) continue;
+      for (const ring of br.rings) {
+        const ts = [0,1];
+        for (let i=0;i<ring.length;i++) {
+          const p=ring[i], q=ring[(i+1)%ring.length], ux=q[0]-p[0], uz=q[1]-p[1];
+          const det=dx*uz-dz*ux;
+          if (Math.abs(det)<1e-9) continue;
+          const x=p[0]-a[0], z=p[1]-a[1], t=(x*uz-z*ux)/det, v=(x*dz-z*dx)/det;
+          if (t>0 && t<1 && v>=0 && v<=1) ts.push(t);
+        }
+        ts.sort((l,r)=>l-r);
+        for (let j=1;j<ts.length;j++) {
+          const t=(ts[j-1]+ts[j])/2, x=a[0]+t*dx, z=a[1]+t*dz;
+          if (inRing(ring,x,z) && Math.abs(br.H(x,z)-ha-t*(hb-ha))<ON_SLAB) cuts.push([ts[j-1],ts[j]]);
+        }
+      }
+    }
+  };
+  return cover;
 }
 
 function analyse(id: number, group: BridgeOutline[], decks: PlanDeck[], w: SlabWorld): Bridge | null {
@@ -220,6 +342,7 @@ function analyse(id: number, group: BridgeOutline[], decks: PlanDeck[], w: SlabW
   // (walks are kept apart: a promenade over the roadway, as on the Brooklyn Bridge, keeps its own deck)
   type Members = { segs: number[]; walks: number[]; length: number; road: boolean; rail: boolean; foot: boolean; dir: Pt };
   const byLevel = new Map<number, Members>();
+  const insideDecks = new Map<PlanDeck, number[]>();
   for (const d of decks) {
     if (!d.bridge) continue;
     const { pts, h } = d.deck;
@@ -229,7 +352,13 @@ function analyse(id: number, group: BridgeOutline[], decks: PlanDeck[], w: SlabW
       let m = byLevel.get(d.level);
       if (!m) { m = { segs: [], walks: [], length: 0, road: false, rail: false, foot: true, dir: [0, 0] }; byLevel.set(d.level, m); }
       const len = Math.hypot(bx - ax, bz - az);
-      (d.foot && !d.rail ? m.walks : m.segs).push(ax, az, bx, bz, h[i - 1], h[i]);
+      const segment = [ax, az, bx, bz, h[i - 1], h[i]];
+      (d.foot && !d.rail ? m.walks : m.segs).push(...segment);
+      if (!d.foot && !d.rail) {
+        let pieces = insideDecks.get(d);
+        if (!pieces) insideDecks.set(d, pieces = []);
+        pieces.push(...segment);
+      }
       m.length += len;
       if (d.rail) m.rail = true; else m.road = true;
       if (!d.rail && !d.foot) m.foot = false;
@@ -243,6 +372,41 @@ function analyse(id: number, group: BridgeOutline[], decks: PlanDeck[], w: SlabW
   if (!members) for (const m of byLevel.values()) if (!members || m.length > members.length) members = m;
   // a railway alone keeps its own deck and truss
   if (!members || !members.road) return null;
+  // A layer number often changes at the bank where the main span forks.
+  // Follow the solved junctions inside the outline onto each arm. Never
+  // include the other floor of the bridge merely because it runs below.
+  if (!members.foot) {
+    const nodes = new Set<number>();
+    const include = (d: PlanDeck) => {
+      d.deck.nodes?.forEach((id, i) => {
+        if (inside(...d.deck.pts[i])) nodes.add(id);
+      });
+      insideDecks.delete(d);
+    };
+    for (const d of insideDecks.keys()) if (byLevel.get(d.level) === members) include(d);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [d, pieces] of insideDecks) {
+        if (!d.deck.nodes?.some(id => nodes.has(id))) continue;
+        members.segs.push(...pieces);
+        include(d);
+        changed = true;
+      }
+    }
+    // The bridge tag may start well inside the mapped abutment. Continue
+    // its grade over the joined approaches, or the end of the slab stays
+    // at the first bridge height and sticks up through a climbing lane.
+    // Only the bridge nodes seed this pass, never the approaches themselves.
+    if (!members.rail && nodes.size) for (const d of decks) {
+      if (d.bridge || d.foot || d.rail || !d.deck.nodes?.some(id => nodes.has(id))) continue;
+      const { pts, h } = d.deck;
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, az] = pts[i - 1], [bx, bz] = pts[i];
+        if (inside((ax + bx) / 2, (az + bz) / 2)) members.segs.push(ax, az, bx, bz, h[i - 1], h[i]);
+      }
+    }
+  }
   const segs = Float64Array.from(members.segs.length ? members.segs : members.walks);
   const count = segs.length / 6;
 
@@ -272,7 +436,11 @@ function analyse(id: number, group: BridgeOutline[], decks: PlanDeck[], w: SlabW
       const wgt = 1 / (d2 + 0.3) ** 2;
       sw += wgt; sh += wgt * (segs[o + 4] + (segs[o + 5] - segs[o + 4]) * t);
     }
-    return sh / sw;
+    const height = sh / sw;
+    // Beyond the road ribbon a wide abutment can meet a rising bank
+    // before its axis does. Its paving, edge wall and collider must all
+    // follow that bank. The recess pass still gives the asphalt priority.
+    return Math.max(w.groundAt(x, z), w.pavement?.(x, z, height) ?? height);
   };
 
   // two storeys (a deck over a deck in one outline): left as it was. Ramps that part from the
@@ -297,6 +465,51 @@ function analyse(id: number, group: BridgeOutline[], decks: PlanDeck[], w: SlabW
     if (hi - lo > 3) stacked++;
   }
   if (stacked > sections * 0.25) return null;
+
+  // A single outline can include only a short stretch of a second
+  // storey or extend well beyond the bridge onto a diverging approach.
+  // Interpolating between those surfaces makes a concrete wedge across
+  // a lane. Keep independent decks and their own supports in that case.
+  // A track inside the outline can run on a different grade from the
+  // street, even when both features have the same mapped layer.
+  if (!members.foot) {
+    // A mapped apron may extend beyond the elevated carriageways and
+    // cut straight through a draped street. Fall back to separate spans.
+    if (w.groundRoadAt) for (const ring of rings) {
+      for (let i = 0; i < ring.length; i++) {
+        const [ax, az] = ring[i], [bx, bz] = ring[(i + 1) % ring.length];
+        const steps = Math.ceil(Math.hypot(bx - ax, bz - az) / (2 * M));
+        for (let j = 0; j < steps; j++) {
+          const x = ax + (bx - ax) * j / steps, z = az + (bz - az) * j / steps;
+          const road = w.groundRoadAt(x, z);
+          if (road == null) continue;
+          const gap = H(x, z) - road;
+          if (gap > 0.6 && gap < ROAD_CLEARANCE_MIN) return null;
+        }
+      }
+    }
+    for (const { deck, foot, rail } of decks) {
+      if (foot || rail) continue;
+      for (let i = 1; i < deck.pts.length; i++) {
+        const [ax, az] = deck.pts[i-1], [bx, bz] = deck.pts[i];
+        const x = (ax + bx) / 2, z = (az + bz) / 2;
+        const width = deck.half ? (deck.half[i-1] + deck.half[i]) / 2 : 4 * M;
+        if (x + width < box[0] || x - width > box[2] || z + width < box[1] || z - width > box[3]) continue;
+        const h = (deck.h[i-1] + deck.h[i]) / 2;
+        const t = width / (Math.hypot(bx - ax, bz - az) || 1);
+        let low = Infinity, high = -Infinity;
+        for (const side of [0, -t, t]) {
+          const px = x - (bz - az) * side, pz = z + (bx - ax) * side;
+          if (!inside(px, pz)) continue;
+          const gap = H(px, pz) - h;
+          if (gap > (side === 0 ? 0.8 : 2.4) && gap < ROAD_CLEARANCE_MIN) return null;
+          low = Math.min(low, gap);
+          high = Math.max(high, gap);
+        }
+        if (low <= 0.8 && high >= -0.8 && high - low > 1.2) return null;
+      }
+    }
+  }
 
   // along the middle: how high it stands, and over how much water
   const sample = 4 * M;
@@ -335,6 +548,7 @@ function analyse(id: number, group: BridgeOutline[], decks: PlanDeck[], w: SlabW
   const girder = kind === 'beam' ? 1.3 + Math.min(1.3, W / 120) : kind === 'stoneArch' ? SLAB : kind === 'suspension' ? 2.4 : 1.8;
   const steel = STEEL[Math.floor(rand() * STEEL.length)];
   return {
+    roadLevel: !members.foot && members === byLevel.get(layer) ? layer : undefined,
     id, rings, own: group.filter((o) => o.own).map((o) => o.ring), box, a, n: nrm, c, u0, u1, H, kind, girder,
     wet: best && W >= 25 ? best : null, rand, face: kind === 'stoneArch' ? STONE : CONCRETE, steel,
   };
@@ -354,9 +568,6 @@ class Builder {
   private uOf(x: number, z: number) { const { a, c } = this.br; return (x - c[0]) * a[0] + (z - c[1]) * a[1]; }
   private vOf(x: number, z: number) { const { n, c } = this.br; return (x - c[0]) * n[0] + (z - c[1]) * n[1]; }
   private own(x: number, z: number) { return x >= 0 && z >= 0 && x < this.w.span && z < this.w.span; }
-  /** a deck piece with both ends on the bridge: one of its own roads (drawn a little wider than the outline), not one leaving it */
-  private within = (p: Pt, q: Pt) => this.br.rings.some((r) => inRing(r, p[0], p[1])) && this.br.rings.some((r) => inRing(r, q[0], q[1]));
-
   /** the outline's extent across at u: [v min, v max], or null past its ends */
   private across(u: number) { return across(this.br.rings, this.br.a, this.br.n, this.br.c, u); }
 
@@ -383,44 +594,74 @@ class Builder {
   private slab() {
     const { a, n, c, H } = this.br, M = this.M, span = this.w.span;
     const ca = c[0] * a[0] + c[1] * a[1], cn = c[0] * n[0] + c[1] * n[1];
-    const du = 8 * M, dv = 6 * M;
+    const du = 5 * M, dv = 4 * M;
     const solids = this.b.bridgeSolids;
-    for (let ring of this.br.own) {
+    const vertices = new Map<string, Corner>();
+    const faces: Corner[][] = [];
+    const vertex = ([x, z]: Pt) => {
+      const key = Math.round(x * 1e5) + ',' + Math.round(z * 1e5);
+      let p = vertices.get(key);
+      if (!p) vertices.set(key, p = [x, z, H(x, z), TOP]);
+      return p;
+    };
+    const emit = (ring: Pt[]) => {
       ring = clipHalf(clipHalf(clipHalf(clipHalf(ring, 1, 0, 0), -1, 0, span), 0, 1, 0), 0, -1, span);
-      if (ring.length < 3) continue;
+      if (ring.length < 3) return;
       let lo = Infinity, hi = -Infinity, vlo = Infinity, vhi = -Infinity;
       for (const [x, z] of ring) { const u = this.uOf(x, z), v = this.vOf(x, z); lo = Math.min(lo, u); hi = Math.max(hi, u); vlo = Math.min(vlo, v); vhi = Math.max(vhi, v); }
       for (let us = Math.floor(lo / du) * du; us < hi; us += du) {
         const strip = clipHalf(clipHalf(ring, a[0], a[1], -ca - us), -a[0], -a[1], ca + us + du);
         if (strip.length < 3) continue;
-        // the slab as a body for collisions, strip by strip (where it stands clear of the ground)
-        let sv0 = Infinity, sv1 = -Infinity;
-        for (const [x, z] of strip) { const v = this.vOf(x, z); sv0 = Math.min(sv0, v); sv1 = Math.max(sv1, v); }
-        const mid = (sv0 + sv1) / 2, pa = this.at(us, mid), pb = this.at(us + du, mid);
-        const ha = H(pa[0], pa[1]), hb = H(pb[0], pb[1]);
-        if (Math.max(ha - this.w.groundAt(pa[0], pa[1]), hb - this.w.groundAt(pb[0], pb[1])) > 1.2) {
-          const ua = Math.max(us, lo), ub = Math.min(us + du, hi);
-          const q = [this.at(ua, sv0), this.at(ub, sv0), this.at(ub, sv1), this.at(ua, sv1)];
-          solids.push(...q[0], ...q[1], ...q[2], ...q[3], ha - this.depth(pa[0], pa[1], ha), ha + TOP, hb - this.depth(pb[0], pb[1], hb), hb + TOP, 1);
-        }
         for (let vs = Math.floor(vlo / dv) * dv; vs < vhi; vs += dv) {
           const cell = clipHalf(clipHalf(strip, n[0], n[1], -cn - vs), -n[0], -n[1], cn + vs + dv);
           if (cell.length < 3) continue;
           const flat = cell.flat();
           const tris = earcut(flat, undefined, 2);
-          const hs = cell.map(([x, z]) => H(x, z));
-          const ds = cell.map(([x, z], i) => this.depth(x, z, hs[i]));
+          const corners = cell.map(vertex);
           for (let t = 0; t < tris.length; t += 3) {
             const ids = [tris[t], tris[t + 1], tris[t + 2]];
-            const saved = this.b.captureSurface;
-            this.b.captureSurface = true;
-            this.b.triangle(ids.map((i) => [cell[i][0], cell[i][1], hs[i], TOP] as Corner), PAVEMENT, 'up');
-            this.b.captureSurface = saved;
-            this.b.triangle(ids.map((i) => [cell[i][0], cell[i][1], hs[i], -ds[i]] as Corner), UNDERSIDE, 'down');
+            const [p, q, r] = ids.map(i => cell[i]);
+            // Both the GPU and the collider receive Float32 positions.
+            const f = Math.fround;
+            const area = (f(q[0]) - f(p[0])) * (f(r[1]) - f(p[1])) - (f(q[1]) - f(p[1])) * (f(r[0]) - f(p[0]));
+            if (Math.abs(area) < 1e-7 * M * M) continue;
+            faces.push(ids.map(i => corners[i]));
           }
         }
       }
+    };
+    // Clip convex pieces only. Clipping a concave fork as one polygon
+    // connects disjoint arms with invisible, collidable diagonals.
+    for (const outline of this.br.own) {
+      const indices = earcut(outline.flat(), undefined, 2);
+      for (let i = 0; i < indices.length; i += 3) {
+        emit([outline[indices[i]], outline[indices[i + 1]], outline[indices[i + 2]]]);
+      }
     }
+    // Compute corrections on the original planes, then apply the tightest
+    // clearance at each shared vertex. Adjacent triangles stay welded.
+    const lower = faces.map(face => recess(face, this.w));
+    faces.forEach((face, i) => {
+      if (lower[i]) for (const v of face) v[3] = Math.min(v[3], TOP - lower[i]);
+    });
+    const saved = this.b.captureSurface;
+    const emitFace = (face: Corner[]) => {
+      const bottom = face.map(([x, z, h]): Corner => [x, z, h, -this.depth(x, z, h)]);
+      if (face.some(([x, z, h]) => h - this.w.groundAt(x, z) > 1.2)) {
+        for (const [x, z] of face) solids.push(x, z);
+        for (const i of [2, 0, 1]) solids.push(bottom[i][2] + bottom[i][3], face[i][2] + face[i][3]);
+        solids.push(2);
+      }
+      this.b.captureSurface = true;
+      this.b.triangle(face, PAVEMENT, 'up');
+      this.b.captureSurface = false;
+      this.b.triangle(bottom, UNDERSIDE, 'down');
+    };
+    // Sharing a recessed vertex with an adjacent road can push a different
+    // part of the slab into the bank. Resolve that after recess, before
+    // deriving the underside, collision solids and the driving surface.
+    for (const face of faces) fitBank(face, this.w.cell, this.w.groundAt, 0.02, emitFace);
+    this.b.captureSurface = saved;
   }
 
   /** the slab's edge all round, and a parapet along its two long sides where it stands clear */
@@ -432,7 +673,7 @@ class Builder {
     for (let ring of this.br.own) {
       ring = clipHalf(clipHalf(clipHalf(clipHalf(ring, 1, 0, 0), -1, 0, span), 0, 1, 0), 0, -1, span);
       if (ring.length < 3) continue;
-      const out = ringArea(ring) > 0 ? -1 : 1;
+      const out = ringArea(ring) > 0 ? 1 : -1;
       for (let e = 0; e < ring.length; e++) {
         const p = ring[e], q = ring[(e + 1) % ring.length];
         if (onBorder(p, q)) continue;
@@ -444,7 +685,7 @@ class Builder {
         const f = lit(ox, oz);
         const side = Math.abs(ex * a[0] + ez * a[1]) > 0.6;
         const pieces = Math.max(1, Math.ceil(len / (3 * M)));
-        const inset = 0.3 * M;
+        const inset = PARAPET_WIDTH * M;
         for (let k = 0; k < pieces; k++) {
           const p0: Pt = [p[0] + (q[0] - p[0]) * k / pieces, p[1] + (q[1] - p[1]) * k / pieces];
           const p1: Pt = [p[0] + (q[0] - p[0]) * (k + 1) / pieces, p[1] + (q[1] - p[1]) * (k + 1) / pieces];
@@ -453,16 +694,17 @@ class Builder {
           // low over the ground: a wall down into it (an abutment); else the girder's face
           if (h0 - g0 < 2.5 && h1 - g1 < 2.5) this.b.quad([[...p0, g0, -2.5], [...p1, g1, -2.5], [...p1, h1, TOP], [...p0, h0, TOP]], shade(face, f));
           else this.b.quad([[...p0, h0, -this.depth(p0[0], p0[1], h0)], [...p1, h1, -this.depth(p1[0], p1[1], h1)], [...p1, h1, TOP], [...p0, h0, TOP]], shade(face, f));
-          if (!side || Math.max(h0 - g0, h1 - g1) < 1.2) continue;
-          // a road carrying on past the side (a ramp leaving the bridge) opens the parapet; tested
-          // well out, past the shoulder of a pavement drawn along the very edge
-          const mx = (p0[0] + p1[0]) / 2 + ox * 2.5 * M, mz = (p0[1] + p1[1]) / 2 + oz * 2.5 * M;
-          if (this.w.deckAt(mx, mz, (h0 + h1) / 2, this.within)) continue;
-          const i0: Pt = [p0[0] - ox * inset, p0[1] - oz * inset], i1: Pt = [p1[0] - ox * inset, p1[1] - oz * inset];
-          this.b.quad([[...p0, h0, TOP], [...p1, h1, TOP], [...p1, h1, PARAPET], [...p0, h0, PARAPET]], shade(face, f));
-          this.b.quad([[...p0, h0, PARAPET], [...p1, h1, PARAPET], [...i1, h1, PARAPET], [...i0, h0, PARAPET]], cap, 'up');
-          this.b.quad([[...i0, h0, PARAPET], [...i1, h1, PARAPET], [...i1, h1, TOP], [...i0, h0, TOP]], shade(face, 1.05 - f * 0.25));
-          this.b.bridgeSolids.push(...p0, ...p1, ...i1, ...i0, h0 + 0.05, h0 + PARAPET, h1 + 0.05, h1 + PARAPET, 0);
+          if (Math.max(h0 - g0, h1 - g1) < 1.2) continue;
+          // Keep the apron open at a ground landing. Up in the air even
+          // a transverse edge needs a return to the approach parapet.
+          if (!side && Math.min(h0 - g0, h1 - g1) < 2.5) continue;
+          const end = (t: number) => {
+            const x = p0[0]+t*(p1[0]-p0[0]), z = p0[1]+t*(p1[1]-p0[1]);
+            return { p: [x,z] as Pt, inner: [x-ox*inset,z-oz*inset] as Pt, h: h0+t*(h1-h0) };
+          };
+          for (const [t0,t1] of exposedIntervals(this.w.openings(p0,p1,h0,h1))) {
+            this.b.parapets.push({a:end(t0),b:end(t1),face:shade(face,f),back:shade(face,1.05-f*0.25),cap});
+          }
         }
       }
     }
@@ -497,9 +739,14 @@ class Builder {
 
   /** one pier at u, `thick` m along the bridge */
   private pier(u: number, thick: number, top?: (x: number, z: number, h: number) => number) {
+    const { rings, a, n, c } = this.br;
+    for (const ext of sectionsAcross(rings, a, n, c, u)) {
+      if (ext[1] - ext[0] > 1.5 * this.M) this.support(ext, u, thick, top);
+    }
+  }
+
+  private support(ext: Pt, u: number, thick: number, top?: (x: number, z: number, h: number) => number) {
     const { H } = this.br, M = this.M;
-    const ext = this.across(u);
-    if (!ext) return;
     const vm = (ext[0] + ext[1]) / 2, [cx, cz] = this.at(u, vm);
     if (!this.own(cx, cz)) return;
     const h = H(cx, cz);
@@ -509,9 +756,24 @@ class Builder {
     const under = top ?? ((x: number, z: number, hh: number) => -this.depth(x, z, hh));
     const water = this.w.waterAt(cx, cz);
     const face = this.br.face;
-    if (water != null) {
+    // Both banks and water can carry a lower deck. Check the entire
+    // footprint, including pointed ends, before choosing a full pier.
+    const blocked = (v: number) => {
+      for (const dv of [-0.75, 0, 0.75]) for (const da of [-1, 0, 1]) {
+        const [x, z] = this.at(u + da * t, v + dv * M);
+        if (this.w.pierBlocked(x, z, H(x, z))) return true;
+      }
+      return false;
+    };
+    const nose = water == null ? 0 : Math.min(thick * 0.8, 3) * M;
+    const countAcross = Math.max(1, Math.ceil((v1 - v0 + 2 * nose) / (1.5 * M)));
+    let wall = true;
+    for (let i = 0; i <= countAcross; i++) {
+      const v = v0 - nose + (v1 - v0 + 2 * nose) * i / countAcross;
+      if (blocked(v)) { wall = false; break; }
+    }
+    if (wall && water != null) {
       // a wall with cutwaters: pointed ends up and down the stream
-      const nose = Math.min(thick * 0.8, 3) * M;
       const ring: Pt[] = [this.at(u, v0 - nose), this.at(u + t, v0), this.at(u + t, v1), this.at(u, v1 + nose), this.at(u - t, v1), this.at(u - t, v0)];
       this.prism(ring, under, face);
       const r = [this.at(u - t, v0), this.at(u + t, v0), this.at(u + t, v1), this.at(u - t, v1)];
@@ -519,15 +781,6 @@ class Builder {
       this.b.bridgeSolids.push(...r[0], ...r[1], ...r[2], ...r[3], this.w.groundAt(cx, cz) - 1.5, hb, this.w.groundAt(cx, cz) - 1.5, hb, 0);
       return;
     }
-    const blocked = (v: number) => {
-      for (const dv of [-0.7, 0, 0.7]) for (const da of [-1, 1]) {
-        const [x, z] = this.at(u + da * t, v + dv * M);
-        if (this.w.pierBlocked(x, z, h)) return true;
-      }
-      return false;
-    };
-    let wall = true;
-    for (let v = v0; v <= v1 + 1e-9; v += Math.max(1e-9, (v1 - v0) / 8)) if (blocked(v)) { wall = false; break; }
     if (wall) {
       const ring: Pt[] = [this.at(u - t, v0), this.at(u + t, v0), this.at(u + t, v1), this.at(u - t, v1)];
       this.prism(ring, under, face);
@@ -547,7 +800,7 @@ class Builder {
     for (const v of cols) {
       const ring: Pt[] = [this.at(u - s, v - s), this.at(u + s, v - s), this.at(u + s, v + s), this.at(u - s, v + s)];
       this.prism(ring, (x, z, hh) => under(x, z, hh) - 1.1, face);
-      const [x, z] = this.at(u, v), hb = h + under(x, z, h);
+      const [x, z] = this.at(u, v), local = H(x, z), hb = local + under(x, z, local) - 1.1;
       this.b.bridgeSolids.push(...ring[0], ...ring[1], ...ring[2], ...ring[3], this.w.groundAt(x, z) - 1.5, hb, this.w.groundAt(x, z) - 1.5, hb, 0);
     }
     if (cols.length > 1 || v1 - v0 > 4 * M) {

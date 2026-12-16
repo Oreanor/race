@@ -19,8 +19,9 @@ export const MODEL_HEIGHT: Record<FloraModel, number> = {
   bush_round: 1.5, bush_dry: 1.1, grass_tuft: 0.7, succulent: 1.1, hedge: 1.08,
 };
 
-/** 0 evergreen, 1 deciduous (bare in winter), 2 semi / drought deciduous (thins out), 3 seasonal grass. */
-export type Habit = 0 | 1 | 2 | 3;
+/** Leaf habit in the flora table — not facade CITY_PANE / debris kinds, even though the numbers overlap. */
+export const HABIT = { evergreen: 0, deciduous: 1, semi: 2, grass: 3 } as const;
+export type Habit = (typeof HABIT)[keyof typeof HABIT];
 
 export type Variant = {
   model: FloraModel;
@@ -91,6 +92,8 @@ const RAW: [string, FloraModel, Habit, string, string, string, number, number][]
   ['rhododendron', 'bush_round', 0, '#3a6232', '#3a6232', '#4a3e30', 1.1, 1.1],
   ['tropical_shrub', 'bush_round', 0, '#3e7a34', '#3e7a34', '#4a3e30', 1.15, 1.1],
   ['tundra_dwarf_willow', 'bush_round', 1, '#7a9050', '#c09040', '#5a4a3a', 0.9, 0.45],
+  ['tundra_willow', 'bush_round', 1, '#70844e', '#bc9045', '#615040', 1.15, 1.15],
+  ['tundra_planted_willow', 'tree_birch_airy', 1, '#819957', '#c69a50', '#776a56', 0.46, 0.21],
   ['rosemary', 'bush_dry', 0, '#6e7f5e', '#6e7f5e', '#5a4a3a', 0.9, 0.9],
   ['cistus', 'bush_dry', 0, '#7a8a5a', '#7a8a5a', '#5a4a3a', 1, 0.9],
   ['sagebrush', 'bush_dry', 0, '#9aa28a', '#9aa28a', '#6a5a4a', 1, 1],
@@ -142,14 +145,32 @@ export const PRESETS: Record<string, Preset> = {
   southern_temperate_chile_argentina: { trees: [['southern_beech', 40], ['southern_beech_evergreen', 60]], under: [['tropical_shrub', 35], ['temperate_grass', 65]], street: ['plane_tree', 'southern_beech', 'linden', 'lombardy_poplar'], hedge: 'boxwood' },
   southern_temperate_new_zealand: { trees: [['nz_beech', 45], ['nz_podocarp', 30], ['nz_evergreen_broadleaf', 25]], under: [['tropical_fern', 35], ['tropical_shrub', 65]], street: ['nz_evergreen_broadleaf', 'plane_tree', 'nz_beech', 'oak'], hedge: 'boxwood' },
   southern_temperate_tasmania: { trees: [['eucalyptus', 60], ['southern_beech_evergreen', 25], ['southern_beech', 15]], under: [['australian_heath', 45], ['tropical_fern', 55]], street: ['eucalyptus', 'plane_tree', 'oak', 'linden'], hedge: 'australian_heath' },
-  tundra: { trees: [], under: [['tundra_dwarf_willow', 45], ['tundra_sedge', 55]], street: [], hedge: 'tundra_dwarf_willow' },
+  tundra: { trees: [], under: [['tundra_dwarf_willow', 45], ['tundra_sedge', 55]], street: ['tundra_planted_willow'], hedge: 'tundra_dwarf_willow' },
   polar_ice: { trees: [], under: [], street: [], hedge: '' },
 };
 
 const box = (lng: number, lat: number, w: number, e: number, s: number, n: number) => lng >= w && lng <= e && lat >= s && lat <= n;
 
-/** Approximate polar circles: beyond these, only tundra shrubs (or ice). */
-const POLAR = 66.5;
+/** Gameplay climate bands in both hemispheres, at every longitude. */
+export const POLAR = 66.5, ICE = 75;
+
+/** Continuous cover in world Mercator metres. A broad bare patch can
+ * span a tile edge, while denser pockets carry small willow groves. */
+export function tundraCover(x: number, y: number) {
+  const noise = (cell: number) => {
+    const u = x / cell, v = y / cell, i = Math.floor(u), j = Math.floor(v);
+    const value = (a: number, b: number) => {
+      let n = Math.imul(a, 0x85ebca6b) ^ Math.imul(b, 0xc2b2ae35);
+      n = Math.imul(n ^ (n >>> 15), 0x27d4eb2d);
+      return ((n ^ (n >>> 13)) >>> 0) / 4294967296;
+    };
+    const smooth = (t: number) => t * t * (3 - 2 * t);
+    const dx = smooth(u - i), dy = smooth(v - j);
+    const row = (b: number) => value(i, b) * (1 - dx) + value(i + 1, b) * dx;
+    return row(j) * (1 - dy) + row(j + 1) * dy;
+  };
+  return noise(320) * 0.72 + noise(92) * 0.28;
+}
 
 /**
  * Climate preset of a place. Geography wins over latitude: New Zealand is not
@@ -158,8 +179,8 @@ const POLAR = 66.5;
 export function selectPreset(lat: number, lng: number): string {
   const a = Math.abs(lat);
   // Past the polar circle first: Vorkuta, Murmansk, northern Alaska — no tall trees
-  if (a > 75) return 'polar_ice';
-  if (a > POLAR) return 'tundra';
+  if (a > ICE) return 'polar_ice';
+  if (a >= POLAR) return 'tundra';
   // Oceania
   if (box(lng, lat, 165, 179.9, -48, -33)) return 'southern_temperate_new_zealand';
   if (box(lng, lat, 143.5, 149, -44, -39.5)) return 'southern_temperate_tasmania';

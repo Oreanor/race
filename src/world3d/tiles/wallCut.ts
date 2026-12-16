@@ -26,7 +26,7 @@ const MAX_SKEW = 0.17;
 /** back-to-back walls both go only when this parallel (~3°) and this close (share of the tolerance) */
 const TWIN_SKEW = 0.05;
 const TWIN_GAP = 0.3;
-/** how far past a rival's end, or off its face into the open, it still covers (share of the tolerance) */
+/** How far off a rival's plane into the open it still covers (share of the tolerance). */
 const SLACK = 0.05;
 /** a wall facing the same way this far in front of a rival still goes: closer, the two flicker */
 const SAME_FACE = 0.25;
@@ -98,7 +98,10 @@ export function cutCoveredWalls<T extends CutWall>(walls: T[], tolerance = 0.06)
     const slack = tolerance * SLACK;
     const cuts = [0, 1];
     const crossing = (f0: number, f1: number, c: number) => {
-      if (Math.abs(f1 - f0) > 1e-12) cuts.push((c - f0) / (f1 - f0));
+      if (Math.abs(f1 - f0) <= 1e-12) return;
+      const t = (c - f0) / (f1 - f0);
+      // Round-off at an endpoint must not split an uncut facade (t0=0, t1=1).
+      if (t > 1e-9 && t < 1 - 1e-9) cuts.push(t);
     };
     const frames = rivals.map(({ wall: o, twin }) => {
       const ox = o.bx - o.ax, oz = o.bz - o.az, ol = Math.hypot(ox, oz);
@@ -117,12 +120,14 @@ export function cutCoveredWalls<T extends CutWall>(walls: T[], tolerance = 0.06)
       const inside = known ? (facing ? tolerance * SAME_FACE : slack) : Infinity;
       const a0 = along(w.ax, w.az), a1 = along(w.bx, w.bz);
       const c0 = across(w.ax, w.az), c1 = across(w.bx, w.bz);
-      crossing(a0, a1, -slack); crossing(a0, a1, ol + slack);
+      // Only the distance across the rival has a tolerance. Extending its
+      // length stole 2 cm of the next street front even at a shared vertex.
+      crossing(a0, a1, 0); crossing(a0, a1, ol);
       crossing(c0, c1, reach); crossing(c0, c1, -reach);
       if (inside !== Infinity) crossing(c0, c1, inside);
       return { o, ol, along, across, reach, inside };
     });
-    const marks = cuts.filter((t) => t >= 0 && t <= 1).sort((p, q) => p - q);
+    const marks = cuts.sort((p, q) => p - q);
     // per stretch: how high this wall may still go (Infinity: all of it, -Infinity: none)
     const stretches: { t0: number; t1: number; cap: number }[] = [];
     for (let i = 0; i + 1 < marks.length; i++) {
@@ -132,7 +137,7 @@ export function cutCoveredWalls<T extends CutWall>(walls: T[], tolerance = 0.06)
       let cap = Infinity;
       for (const { o, ol, along, across, reach, inside } of frames) {
         const s = along(px, pz);
-        if (s < -slack || s > ol + slack) continue;
+        if (s < 0 || s > ol) continue;
         const d = across(px, pz);
         if (Math.abs(d) > reach || d > inside) continue;
         if (o.y0 <= w.y0 + 0.08) { cap = -Infinity; break; } // covered top to bottom

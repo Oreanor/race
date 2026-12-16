@@ -1,11 +1,12 @@
 import type { InstanceSet } from '../tiles/vegetationTile.ts';
 
 /** Spatial batches preserve the original slot IDs used by destruction/gameplay. */
-export function* instanceGroups(set: InstanceSet, metersScale: number, cellMeters = 256) {
+export function* instanceGroups(set: InstanceSet, metersScale: number, cellMeters = 256, masks?: Uint8Array) {
   const cells = new Map<string, number[]>();
   const cell = cellMeters / metersScale;
   for (let i = 0; i < set.count; i++) {
-    const key = `${Math.floor(set.matrices[i * 16 + 12] / cell)}:${Math.floor(set.matrices[i * 16 + 14] / cell)}`;
+    const cellKey = `${Math.floor(set.matrices[i * 16 + 12] / cell)}:${Math.floor(set.matrices[i * 16 + 14] / cell)}`;
+    const key = masks ? cellKey + '/' + masks[i] : cellKey;
     let ids = cells.get(key);
     if (!ids) cells.set(key, ids = []);
     ids.push(i);
@@ -28,7 +29,7 @@ export function* instanceGroups(set: InstanceSet, metersScale: number, cellMeter
         x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
       }
       // `cell`: the same for every set cut with this cell size (all the kinds of plants standing there)
-      yield { data, slots: new Map(slots.map((id, i) => [id, i])), bounds: [x0, z0, x1, z1], cell: key };
+      yield { data, mask: masks?.[slots[0]] ?? 31, slots: new Map(slots.map((id, i) => [id, i])), bounds: [x0, z0, x1, z1], cell: key };
     }
   }
 }

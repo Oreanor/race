@@ -8,11 +8,13 @@ import { roadSegments } from './groundVector.ts';
 
 /** A piece of furniture: tile-local mercator x, z; yaw as the instances turn (local +Z → (sin, cos)); a stable seed. */
 export type Spot = { x: number; z: number; yaw: number; seed: number };
+export type StreetFixture = { x: number; z: number; yaw: number; kind: 'bin' | 'bollard' | 'dumpster' };
 
 export type Furniture = {
   monuments: Spot[];
   fountains: Spot[];
   shelters: Spot[];
+  fixtures: StreetFixture[];
   /** football goals: on the goal line, facing into the pitch; `scale` 1 = full size */
   goals: (Spot & { scale: number })[];
   /** pitch markings: x0, z0, x1, z1 (tile-local mercator), 5 floats a line */
@@ -26,7 +28,7 @@ const FOUNTAIN_NAME = /\b(fonte|fontaine|fountain|fuente|fontana|brunnen|chafari
 /** Everything of the tile, one list per kind. */
 /** No furniture (a map-only tile). */
 export function emptyFurniture(): Furniture {
-  return { monuments: [], fountains: [], shelters: [], goals: [], lines: [] };
+  return { monuments: [], fountains: [], shelters: [], fixtures: [], goals: [], lines: [] };
 }
 
 export function streetFurniture(vt: VectorTile, span: number, metersScale: number): Furniture {
@@ -43,16 +45,31 @@ export function streetFurniture(vt: VectorTile, span: number, metersScale: numbe
       if (feature.type !== 1) continue;
       const p = feature.properties;
       const sub = String(p.subclass ?? ''), cls = String(p.class ?? ''), name = String(p.name ?? '');
+      const kind = sub || cls;
+      const fixture = kind === 'waste_basket' ? 'bin' : kind === 'bollard' ? 'bollard'
+        : kind === 'recycling' || kind === 'waste_disposal' ? 'dumpster' : null;
+      const fountain = cls === 'attraction' && FOUNTAIN_NAME.test(name);
+      const monument = MONUMENT_SUBCLASS.test(sub) || cls === 'monument' || (cls === 'attraction' && MONUMENT_NAME.test(name));
+      if (!fixture && !fountain && !monument && !(cls === 'bus' && sub === 'bus_stop')) continue;
       const point = feature.loadGeometry()[0]?.[0];
       if (!point || point.x < 0 || point.y < 0 || point.x >= poi.extent || point.y >= poi.extent) continue;
       const x = point.x * k, z = point.y * k;
+      if (fixture) {
+        if (p.indoor || Number(p.level ?? 0) !== 0) continue;
+        // Keep the surveyed position. Only the large container needs an access
+        // road and an orientation. Clearance and spacing are checked in planStreets.
+        const street = fixture === 'dumpster' ? nearestRoad(roads, x, z) : null;
+        if (fixture === 'dumpster' && (!street || street.distance > 14 * toMerc)) continue;
+        out.fixtures.push({ kind: fixture, x, z, yaw: street ? Math.atan2(-street.nx, -street.nz) : 0 });
+        continue;
+      }
       const seed = ((point.x * 73856093) ^ (point.y * 19349663)) >>> 0;
       const street = nearestRoad(roads, x, z);
-      if (cls === 'attraction' && FOUNTAIN_NAME.test(name)) {
+      if (fountain) {
         if (!free(x, z, 25)) continue;
         const spot = { x, z, yaw: street ? facing(street, x, z) : 0, seed };
         out.fountains.push(spot); taken.push(spot);
-      } else if (MONUMENT_SUBCLASS.test(sub) || cls === 'monument' || (cls === 'attraction' && MONUMENT_NAME.test(name))) {
+      } else if (monument) {
         if (!free(x, z, 30)) continue;
         // facing the street if there is one close by, else as the seed falls
         const yaw = street && street.distance < 40 * toMerc ? facing(street, x, z) : (seed % 360) * Math.PI / 180;

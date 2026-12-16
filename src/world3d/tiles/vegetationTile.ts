@@ -8,12 +8,13 @@
 import { planParkFences, planVegetation, type VegetationInput } from '../../game/Vegetation.ts';
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import { latFromMercator, lngFromMercator, mercatorX, mercatorY } from '../mercator.ts';
-import { planStreets } from './streetscape.ts';
+import { PROP_KIND } from './propKind.ts';
+import { planStreets, type StreetTreeSpecies } from './streetscape.ts';
 import { MONUMENTS, PLINTH_TONES, STATUE_TONES, monumentAt, monumentBaseTop, monumentHeight, monumentTones } from './monuments.ts';
-import type { Furniture } from './furniture.ts';
-import { RAIL_MAST_HEIGHT, RAIL_MAST_KIND, type RailMast } from './roadStyle.ts';
-import { FENCE_BAY, FENCE_HALF_BELOW, FENCE_PARTS, fenceStyle } from './fenceStyle.ts';
-import { FLORA_MODELS, MODEL_HEIGHT, PRESETS, VARIANTS, pickMix, selectPreset, type FloraModel } from './flora.ts';
+import { emptyFurniture, type Furniture } from './furniture.ts';
+import { isPedestrianPaving, RAIL_MAST_HEIGHT, RAIL_MAST_KIND, RAIL_MAST_OFFSET, type RailMast } from './roadStyle.ts';
+import { FENCE_BAY, FENCE_HALF_BELOW, FENCE_PARTS, LARGE_PARK_HEIGHT, PARK_IRON, PARK_RAIL, fenceStyle } from './fenceStyle.ts';
+import { FLORA_MODELS, MODEL_HEIGHT, PRESETS, VARIANTS, pickMix, selectPreset, tundraCover, POLAR, ICE, type FloraModel } from './flora.ts';
 
 export type InstanceSet = {
   count: number;
@@ -34,8 +35,10 @@ export type VegetationData = {
   flora: InstanceSet[];
   /** climate preset the tile was planted with */
   preset: string;
-  /** fences round the woods: posts and panels, one set per shape in FENCE_PARTS order (painted per instance) */
+  /** Fence posts and panels, one set per shape in FENCE_PARTS order. */
   fence: InstanceSet[];
+  /** Permanent fence bays, in MILITARY_FENCE_STRIDE order. */
+  militaryFences: Float32Array;
   /** street lamps (model in meters, arm along +X) */
   lamps: InstanceSet;
   railMasts: InstanceSet;
@@ -55,7 +58,7 @@ export type VegetationData = {
   glass: Float32Array;
   /** football goals */
   goals: InstanceSet;
-  /** street clutter by the lamps: litter bins, big waste containers, bollards at the kerb */
+  /** mapped street fixtures and litter bins by stops */
   bins: InstanceSet;
   dumpsters: InstanceSet;
   bollards: InstanceSet;
@@ -66,8 +69,8 @@ export type VegetationData = {
   solids: Float32Array;
   /**
    * Things gunfire or a car can knock over, FELL_STRIDE floats each: kind
-   * (0 tree, 1 lamp, 2 shelter, 3 figure, 4 rider, 5 bollard, 6 bin, 7 dumpster,
-   * 8 fence bay, 9 railway mast), x, z (tile-local mercator), ground, top (m above ground),
+   * (`PROP_KIND`: tree, lamp, shelter, figure, rider, bollard, bin, dumpster,
+   * fence, railMast), x, z (tile-local mercator), ground, top (m above ground),
    * instance (prop slot), flora shape / glass / fence panel shape (FENCE_PARTS index; −1 none),
    * solid index into `solids` (−1 if none).
    */
@@ -199,26 +202,33 @@ export function buildVegetation(
   metersScale: number,
   features: Record<string, MapFeature[]>,
   groundAt: (x: number, z: number) => number,
-  furniture: Furniture = { monuments: [], fountains: [], shelters: [], goals: [], lines: [] },
+  furniture: Furniture = emptyFurniture(),
   /** the planted streets, when the caller has them already */
   planned?: ReturnType<typeof planStreets>,
   masts: RailMast[] = [],
+  militaryEdges: readonly [number, number, number, number][] = [],
 ): VegetationData {
   const toMerc = 1 / metersScale;
   const center: [number, number] = [lngFromMercator(corner[0] + span / 2), latFromMercator(corner[1] - span / 2)];
   const presetId = selectPreset(center[1], center[0]);
-  const preset = PRESETS[presetId];
+  // Tiles can straddle either latitude. Keep the usual one lookup per
+  // tile elsewhere, including tiles crossing a regional palette boundary.
+  const north = latFromMercator(corner[1]), south = latFromMercator(corner[1] - span);
+  const split = [POLAR, -POLAR, ICE, -ICE].some(lat => south <= lat && north >= lat);
+  const climate = (z: number) => split ? selectPreset(latFromMercator(corner[1] - z), center[0]) : presetId;
   const landuse = features.landuse ?? [];
   const input: VegetationInput = {
     green: [...(features.landcover ?? []), ...landuse, ...(features.park ?? [])],
     obstacles: [
       ...(features.water ?? []),
+      ...(features.transportation ?? []).filter(f => f.geometry.type.endsWith('Polygon') && isPedestrianPaving(f.properties)),
       ...landuse.filter((f) => /^(pitch|playground|track|stadium|parking)$/.test(String(f.properties?.class ?? ''))),
       ...(features.building ?? []),
       // airfields are paved: no trees on the field or the aprons
       ...(features.airfields ?? []),
     ],
     roads: features.transportation ?? [],
+    roadside: false,
     focus: center,
     origin: center,
     // cover the whole tile, keep every plant
@@ -229,7 +239,23 @@ export function buildVegetation(
   const flora = FLORA_MODELS.map(() => new Instances());
   const fell: number[] = [];
   const inside = (x: number, z: number) => x >= 0 && z >= 0 && x < span && z < span;
-  const streets = planned ?? planStreets(corner, span, metersScale, features, furniture.shelters);
+  const streets = planned ?? planStreets(corner, span, metersScale, features, furniture.shelters, furniture.fixtures, undefined, { furniture });
+  const railMasts = new Instances();
+  for (const mast of masts) {
+    let { x, z, yaw } = mast;
+    if (!streets.placeMast(mast, 0.7)) {
+      x += Math.cos(yaw) * 2 * RAIL_MAST_OFFSET * toMerc;
+      z -= Math.sin(yaw) * 2 * RAIL_MAST_OFFSET * toMerc;
+      yaw += Math.PI;
+      const opposite = { x, z, yaw };
+      if (!streets.placeMast(opposite, 0.7)) {
+        // A tight yard may have only a narrow strip clear between two trains.
+        if (streets.placeMast(mast, 0.18)) ({ x, z, yaw } = mast);
+        else if (!streets.placeMast(opposite, 0.18)) continue;
+      }
+    }
+    railMasts.push(x, 0, z, yaw, toMerc, 1, toMerc, mast.ground);
+  }
 
   /**
    * Plant one specimen of a species. `w`/`h` stretch it, `s` is its size; `shape`
@@ -253,11 +279,19 @@ export function buildVegetation(
     set.bark.push(...bark);
     const autumn = linear(variant.autumn);
     set.traits.push(variant.habit, autumn[0], autumn[1], autumn[2]);
-    if (variant.model.startsWith('tree')) fell.push(0, x, z, ground, MODEL_HEIGHT[variant.model as FloraModel] * variant.h * s * h, set.count - 1, m, 0);
+    if (variant.model.startsWith('tree')) fell.push(PROP_KIND.tree, x, z, ground, MODEL_HEIGHT[variant.model as FloraModel] * variant.h * s * h, set.count - 1, m, 0);
   };
 
+  // Fence lines take precedence over scattered planting. Plan complete
+  // runs first, so their own posts cannot split the row or close a gate.
+  for (const [ax, az, bx, bz] of militaryEdges) streets.reserveLine([ax, az], [bx, bz], 0.2);
+  const fits = (x: number, z: number) => streets.fenceFits(span / 2 + x * toMerc, span / 2 + z * toMerc);
+  const edges = drain(planParkFences(input, fits));
+  for (const e of edges) streets.reserveLine([span / 2 + e.ax * toMerc, span / 2 + e.az * toMerc],
+    [span / 2 + e.bx * toMerc, span / 2 + e.bz * toMerc], 0.2);
+
   // parks, woods, green areas: the preset's mix, species in patches
-  const plants = drain(planVegetation(input)).filter((p) => !p.key.startsWith('r:'));
+  const plants = drain(planVegetation(input));
   const patch = PATCH * toMerc;
   for (const p of plants) {
     const x = mercatorX(p.position[0]) - corner[0];
@@ -265,6 +299,21 @@ export function buildVegetation(
     if (!inside(x, z) || !streets.clearOfRails(x, z, 1) || !streets.available(x, z, p.bush ? 0.8 : 2)) continue;
     const gx = Math.floor((corner[0] + x) / patch), gz = Math.floor((corner[1] - z) / patch);
     const roll = (hash(gx, gz, p.bush ? 17 : 13) * 0.75 + p.seed * 0.25) % 1;
+    const zone = climate(z), preset = PRESETS[zone];
+    if (zone === 'tundra') {
+      const cover = tundraCover(corner[0] + x, corner[1] - z);
+      if (p.garden && !p.bush && p.seed < 0.4) {
+        plant('tundra_planted_willow', x, z, p.seed * Math.PI * 2, 0.85 + p.seed * 0.65, p.seed);
+        continue;
+      }
+      // The ground carries the moss. Leave large patches without
+      // upright plants, even where landcover is mapped as forest.
+      if (!p.garden && cover < 0.34) continue;
+      if (cover > 0.69 && p.seed < 0.75) {
+        plant('tundra_willow', x, z, p.seed * Math.PI * 2, 0.78 + p.seed * 0.38, p.seed);
+        continue;
+      }
+    }
     const id = p.bush ? pickMix(preset.under, roll) : pickMix(preset.trees, roll) ?? pickMix(preset.under, roll);
     if (!id) continue;
     const boost = VARIANTS[id].model === 'grass_tuft' ? 1.4 : 1; // tufts would vanish at a bush's spot
@@ -272,8 +321,9 @@ export function buildVegetation(
   }
 
   // Planted streets: one species per street from the preset's urban list.
-  const slot = { plane: 0, jacaranda: 1, pine: 2, cypress: 3 } as const;
+  const slot: Record<StreetTreeSpecies, number> = { plane: 0, jacaranda: 1, pine: 2, cypress: 3 };
   for (const p of streets.plants) {
+    const zone = climate(p.z), preset = PRESETS[zone];
     if (p.species === 'hedge') {
       // one section of bushes 7.2 m long, overlapping the next (fitted to its run: `len`);
       // each a shade of its own, as trees are
@@ -282,32 +332,33 @@ export function buildVegetation(
     }
     if (!preset.street.length) continue;
     const id = preset.street[slot[p.species] % preset.street.length];
-    plant(id, p.x, p.z, p.yaw, p.s, (p.s - 0.9) / 0.25);
+    plant(id, p.x, p.z, p.yaw, zone === 'tundra' ? Math.min(1.12, p.s) : p.s, (p.s - 0.9) / 0.25);
   }
   const lamps = new Instances();
   for (const lamp of streets.lamps) {
     const ground = groundAt(lamp.x, lamp.z);
-    lamps.push(lamp.x, 0, lamp.z, lamp.yaw, toMerc, 1, toMerc, ground);
-    fell.push(1, lamp.x, lamp.z, ground, 7.1, lamps.count - 1, -1, 0);
+    lamps.push(lamp.x, 0, lamp.z, lamp.yaw, toMerc, lamp.heightScale, toMerc, ground);
+    fell.push(PROP_KIND.lamp, lamp.x, lamp.z, ground, 7.1 * lamp.heightScale, lamps.count - 1, -1, 0);
   }
-  const railMasts = new Instances();
-  for (const { x, z, yaw, ground } of masts) {
-    railMasts.push(x, 0, z, yaw, toMerc, 1, toMerc, ground);
-    fell.push(RAIL_MAST_KIND, x, z, ground, RAIL_MAST_HEIGHT, railMasts.count - 1, -1, -1);
+  for (let i = 0; i < railMasts.count; i++) {
+    fell.push(RAIL_MAST_KIND, railMasts.matrices[i * 16 + 12], railMasts.matrices[i * 16 + 14],
+      railMasts.ground[i], RAIL_MAST_HEIGHT, i, -1, -1);
   }
 
   // Park fences: edges are in meters around the tile centre (x east, z south).
-  // One kind of fence round a wood (tiles/fenceStyle), in one paint; its panels face out of the wood.
+  // Open ironwork around parks. The posts and breakable panels share their height scale.
   // Each bay (the panel between two posts) is a fell kind=8 so a car or shot can break just that section.
   const fence = FENCE_PARTS.map(() => new Instances());
   const posted = new Set<number>();
-  for (const edge of drain(planParkFences(input))) {
+  const postKey = (x: number, z: number) => Math.round(x * metersScale * 4) * 65536 + Math.round(z * metersScale * 4);
+  for (const edge of edges) {
     const ax = span / 2 + edge.ax * toMerc, az = span / 2 + edge.az * toMerc;
     const bx = span / 2 + edge.bx * toMerc, bz = span / 2 + edge.bz * toMerc;
     if (!inside((ax + bx) / 2, (az + bz) / 2)) continue;
     const lengthM = Math.hypot(edge.bx - edge.ax, edge.bz - edge.az);
-    if (lengthM < 0.5) continue;
-    const style = fenceStyle(edge.seed);
+    const style = edge.kind === 'largePark' ? PARK_IRON : edge.kind === 'park' ? PARK_RAIL : fenceStyle(edge.seed);
+    const height = edge.kind === 'largePark' ? LARGE_PARK_HEIGHT : style.top;
+    const heightScale = height / style.top;
     const paint = linear(style.paints[Math.floor(hash(Math.floor(edge.seed * 1e6), 7, 31) * style.paints.length)]);
     const postPaint = style.postPaint ? linear(style.postPaint) : paint;
     const posts = fence[FENCE_PARTS.indexOf(style.post)];
@@ -322,24 +373,53 @@ export function buildVegetation(
       const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
       const g = groundAt(x, z);
       // one post where two runs meet (a corner of the wood), not one of each
-      const spot = Math.round(x * metersScale * 4) * 65536 + Math.round(z * metersScale * 4);
+      const spot = postKey(x, z);
       if (!posted.has(spot)) {
         posted.add(spot);
-        posts.push(x, 0, z, yaw, toMerc, 1, toMerc, g, postPaint);
+        posts.push(x, 0, z, yaw, toMerc, heightScale, toMerc, g, postPaint);
       }
       if (i > 0) {
         const midX = (px + x) / 2, midZ = (pz + z) / 2;
-        panels.push(midX, 0, midZ, yaw, bayM * toMerc, 1, toMerc, (pg + g) / 2, paint);
+        panels.push(midX, 0, midZ, yaw, bayM * toMerc, heightScale, toMerc, (pg + g) / 2, paint);
         // one knockable bay: its panel; posts stay (shared with neighbours)
-        fell.push(8, midX, midZ, (pg + g) / 2, style.top, panels.count - 1, part, -1);
+        fell.push(PROP_KIND.fence, midX, midZ, (pg + g) / 2, height, panels.count - 1, part, -1);
       }
       px = x; pz = z; pg = g;
     }
   }
+  const militaryFences: number[] = [];
+  const militaryPosts = fence[FENCE_PARTS.indexOf('fenceMilitaryPost')];
+  const militaryPanels = fence[FENCE_PARTS.indexOf('fenceMilitaryPanel')];
+  const militaryPaint = linear('#515c54');
+  const militaryPosted = new Set<string>();
+  for (const [ax, az, bx, bz] of militaryEdges) {
+    const length = Math.hypot(bx - ax, bz - az);
+    const count = Math.ceil(length * metersScale / FENCE_BAY);
+    const yaw = Math.atan2(az - bz, bx - ax);
+    let px = ax, pz = az;
+    for (let i = 0; i <= count; i++) {
+      const x = i === count ? bx : ax + (bx - ax) * i / count;
+      const z = i === count ? bz : az + (bz - az) * i / count;
+      const key = `${Math.round(x * 1000)}:${Math.round(z * 1000)}`;
+      if (!militaryPosted.has(key)) {
+        militaryPosted.add(key);
+        militaryPosts.push(x, 0, z, 0, toMerc, 1, toMerc, groundAt(x, z), militaryPaint);
+      }
+      if (i > 0) {
+        const midX = (px + x) / 2, midZ = (pz + z) / 2;
+        const ground = groundAt(midX, midZ);
+        militaryPanels.push(midX, 0, midZ, yaw, length / count, 1, toMerc, ground, militaryPaint);
+        militaryFences.push(px, pz, x, z, ground);
+      }
+      px = x; pz = z;
+    }
+  }
   // ---- baked street light: a soft pool under every lamp head ------------------
-  // the head over the road: along the lamp's +X (yaw as planted)
+  // Use the same +X column as WorldTiles.lampOut when it re-bakes the pool.
   const heads: number[] = [];
-  for (const lamp of streets.lamps) heads.push(lamp.x + Math.cos(lamp.yaw) * LAMP_ARM * toMerc, lamp.z - Math.sin(lamp.yaw) * LAMP_ARM * toMerc);
+  for (let i = 0; i < lamps.matrices.length; i += 16) {
+    heads.push(lamps.matrices[i + 12] + lamps.matrices[i] * LAMP_ARM, lamps.matrices[i + 14] + lamps.matrices[i + 2] * LAMP_ARM);
+  }
   const lampLight = new Uint8Array(LAMP_MAP * LAMP_MAP);
   bakeLampLight(heads, span, metersScale, lampLight);
   // ---- street furniture: statues, fountains, bus shelters, goals -------------------
@@ -350,7 +430,7 @@ export function buildVegetation(
   const glass: number[] = [];
   const at = (set: Instances, spot: { x: number; z: number; yaw: number }, y: number, ground: number, scale = 1) =>
     set.push(spot.x, y, spot.z, spot.yaw, toMerc * scale, scale, toMerc * scale, ground);
-  for (const spot of furniture.monuments) {
+  for (const spot of streets.monuments) {
     const ground = groundAt(spot.x, spot.z);
     // one of the sculpted statues, the same one each time for this spot — the bronze can
     // fall; the stone base stays solid. fell: kind 4 on horseback (only tips), 3 the others;
@@ -362,9 +442,9 @@ export function buildVegetation(
     statues[model].push(spot.x, top, spot.z, spot.yaw, toMerc, 1, toMerc, ground, linear(STATUE_TONES[metal]));
     const solid = solids.length / SOLID_STRIDE;
     solids.push(spot.x, spot.z, ground, m.half[0], m.half[1], spot.yaw, top);
-    fell.push(m.rider ? 4 : 3, spot.x, spot.z, ground, monumentHeight(m), statues[model].count - 1, model, solid);
+    fell.push(m.rider ? PROP_KIND.rider : PROP_KIND.figure, spot.x, spot.z, ground, monumentHeight(m), statues[model].count - 1, model, solid);
   }
-  for (const spot of furniture.fountains) {
+  for (const spot of streets.fountains) {
     const ground = groundAt(spot.x, spot.z);
     at(fountains, spot, 0, ground); at(fountainWater, spot, 0, ground);
     solids.push(spot.x, spot.z, ground, 3, 3, spot.yaw, 0.7);
@@ -376,33 +456,33 @@ export function buildVegetation(
     solids.push(spot.x, spot.z, ground, 1.7, 0.75, spot.yaw, 2.6);
     glass.push(spot.x, spot.z, ground, spot.yaw);
     // glass slot in field 6 so a knock takes the panes with the frame
-    fell.push(2, spot.x, spot.z, ground, 2.6, shelters.count - 1, shelterGlass.count - 1, solid);
+    fell.push(PROP_KIND.shelter, spot.x, spot.z, ground, 2.6, shelters.count - 1, shelterGlass.count - 1, solid);
   }
   for (const goal of furniture.goals) at(goals, goal, 0, groundAt(goal.x, goal.z), goal.scale);
   const bins = new Instances(), dumpsters = new Instances(), bollards = new Instances();
   for (const s of streets.bins) {
     const ground = groundAt(s.x, s.z);
     at(bins, s, 0, ground);
-    fell.push(6, s.x, s.z, ground, 1.1, bins.count - 1, -1, -1);
+    fell.push(PROP_KIND.bin, s.x, s.z, ground, 1.1, bins.count - 1, -1, -1);
   }
   for (const s of streets.dumpsters) {
     const ground = groundAt(s.x, s.z);
     at(dumpsters, s, 0, ground);
     const solid = solids.length / SOLID_STRIDE;
     solids.push(s.x, s.z, ground, 0.85, 0.6, s.yaw, 1.3);
-    fell.push(7, s.x, s.z, ground, 1.3, dumpsters.count - 1, -1, solid);
+    fell.push(PROP_KIND.dumpster, s.x, s.z, ground, 1.3, dumpsters.count - 1, -1, solid);
   }
   for (const s of streets.bollards) {
     const ground = groundAt(s.x, s.z);
     at(bollards, s, 0, ground);
-    fell.push(5, s.x, s.z, ground, 0.95, bollards.count - 1, -1, -1);
+    fell.push(PROP_KIND.bollard, s.x, s.z, ground, 0.95, bollards.count - 1, -1, -1);
   }
   return {
     flora: flora.map((f) => f.done(true)), preset: presetId, fence: fence.map((f) => f.done(true)), lamps: lamps.done(), railMasts: railMasts.done(),
     statueBases: statueBases.map((s) => s.done(true)), statues: statues.map((s) => s.done(true)),
     fountains: fountains.done(), fountainWater: fountainWater.done(), shelters: shelters.done(), shelterGlass: shelterGlass.done(), goals: goals.done(),
     bins: bins.done(), dumpsters: dumpsters.done(), bollards: bollards.done(),
-    solids: new Float32Array(solids),
+    solids: new Float32Array(solids), militaryFences: new Float32Array(militaryFences),
     glass: new Float32Array(glass),
     fell: new Float32Array(fell), lampLight,
   };
@@ -414,6 +494,6 @@ export function vegetationTransferables(v: VegetationData): ArrayBuffer[] {
     out.push(set.matrices.buffer as ArrayBuffer, set.ground.buffer as ArrayBuffer);
     for (const extra of [set.colors, set.bark, set.traits]) if (extra) out.push(extra.buffer as ArrayBuffer);
   }
-  out.push(v.fell.buffer as ArrayBuffer, v.lampLight.buffer as ArrayBuffer, v.solids.buffer as ArrayBuffer, v.glass.buffer as ArrayBuffer);
+  out.push(v.fell.buffer as ArrayBuffer, v.lampLight.buffer as ArrayBuffer, v.solids.buffer as ArrayBuffer, v.glass.buffer as ArrayBuffer, v.militaryFences.buffer as ArrayBuffer);
   return out;
 }

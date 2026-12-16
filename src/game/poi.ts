@@ -47,13 +47,24 @@ export type PoiFeature = {
   properties?: Record<string, unknown> | null;
 };
 
-/** Real fuel stations from POI features (points or polygons), deduplicated across tiles. */
-export function stationsFromFeatures(features: PoiFeature[]): Station[] {
+/** Businesses with a street sign. Map-only labels (including ATMs and museums) do not qualify. */
+export const SIGN_KINDS = ['fuel', 'repair', 'dealer', 'bank', 'hotel'] as const;
+export type SignKind = typeof SIGN_KINDS[number];
+export function signKind(props: PoiFeature['properties']): SignKind | null {
+  const cls = props?.class, sub = props?.subclass;
+  if (cls === 'fuel' && sub !== 'charging_station') return 'fuel';
+  if (sub === 'car_repair' || (cls === 'car' && /repair|tyres?/.test(String(sub)))) return 'repair';
+  if (cls === 'car' && (sub == null || sub === 'car' || sub === 'car_dealer' || sub === 'vehicle')) return 'dealer';
+  if ((cls === 'bank' || sub === 'bank') && sub !== 'atm') return 'bank';
+  if (cls === 'hotel' || sub === 'hotel') return 'hotel';
+  return null;
+}
+
+/** Real service locations from POI features (points or polygons), deduplicated across tiles. */
+function serviceLocations(features: PoiFeature[], kind: SignKind): Station[] {
   const out: Station[] = [];
   for (const feature of features) {
-    const props = feature.properties ?? {};
-    // class "fuel" also holds EV chargers (subclass charging_station): petrol only for now
-    if (props.class !== 'fuel' || props.subclass === 'charging_station') continue;
+    if (signKind(feature.properties) !== kind) continue;
     let position: Position | null = null;
     const g = feature.geometry;
     if (g.type === 'Point') position = g.coordinates as Position;
@@ -64,38 +75,29 @@ export function stationsFromFeatures(features: PoiFeature[]): Station[] {
     if (!position) continue;
     // tiles repeat POIs near their edges: one station per ~25 m
     if (out.some((s) => metersBetween(s.position, position!) < 25)) continue;
-    out.push({ id: `${position[0].toFixed(5)},${position[1].toFixed(5)}`, position });
+    const id = `${position[0].toFixed(5)},${position[1].toFixed(5)}`;
+    out.push({ id: kind === 'fuel' ? id : `${kind}:${id}`, position });
   }
   return out;
 }
 
+export function stationsFromFeatures(features: PoiFeature[]): Station[] {
+  return serviceLocations(features, 'fuel');
+}
+
 /** Car repair shops (OpenMapTiles poi: class car, subclass car_repair). */
 export function repairShopsFromFeatures(features: PoiFeature[]): Station[] {
-  const shops = features.filter((f) => {
-    const p = f.properties ?? {};
-    return p.subclass === 'car_repair' || (p.class === 'car' && /repair|tyres?/.test(String(p.subclass ?? '')));
-  }).map((f) => ({ ...f, properties: { ...(f.properties ?? {}), class: 'fuel', subclass: 'repair' } }));
-  return stationsFromFeatures(shops).map((s) => ({ ...s, id: `repair:${s.id}` }));
+  return serviceLocations(features, 'repair');
 }
 
 /** Car dealerships (OpenMapTiles poi: class car, subclass car — not repair). */
 export function dealershipsFromFeatures(features: PoiFeature[]): Station[] {
-  const shops = features.filter((f) => {
-    const p = f.properties ?? {};
-    if (p.class !== 'car') return false;
-    const sub = String(p.subclass ?? 'car');
-    return sub === 'car' || sub === 'car_dealer' || sub === 'vehicle';
-  }).map((f) => ({ ...f, properties: { ...(f.properties ?? {}), class: 'fuel', subclass: 'dealer' } }));
-  return stationsFromFeatures(shops).map((s) => ({ ...s, id: `dealer:${s.id}` }));
+  return serviceLocations(features, 'dealer');
 }
 
 /** Banks (OpenMapTiles poi: class / subclass bank; cash machines left out). */
 export function banksFromFeatures(features: PoiFeature[]): Station[] {
-  const banks = features.filter((f) => {
-    const p = f.properties ?? {};
-    return (p.class === 'bank' || p.subclass === 'bank') && p.subclass !== 'atm';
-  }).map((f) => ({ ...f, properties: { ...(f.properties ?? {}), class: 'fuel', subclass: 'bank' } }));
-  return stationsFromFeatures(banks).map((s) => ({ ...s, id: `bank:${s.id}` }));
+  return serviceLocations(features, 'bank');
 }
 
 /** Police / prison / court / hospital — where an arrest drops you. */

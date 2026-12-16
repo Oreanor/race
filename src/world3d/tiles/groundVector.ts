@@ -2,15 +2,17 @@
 // lying exactly on the terrain mesh. Every polygon is triangulated, then cut
 // along the terrain cells and their diagonals; each piece takes its heights from
 // the terrain triangle it sits in, so nothing floats or digs into a slope.
-// Water is a flat surface at the level of its banks; the terrain under it is
+// Water follows the level of its banks; the terrain under it is
 // lowered, which gives a real shore slope.
 
 import earcut from 'earcut';
 import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
 import { DEM_SIZE, sampleDem } from './dem.ts';
 import { restoreSummits } from './summits.ts';
-import { isPedestrian, roadStyle } from './roadStyle.ts';
+import { roadSegments } from './roadStyle.ts';
 import { desertness } from './desertGround.ts';
+import { ICE, POLAR, tundraCover } from './flora.ts';
+import { surfaceMetadata, surfaceIndexType, type SurfaceBounds, type SurfaceCells } from './surfaceGeometry.ts';
 import { EARTH_RADIUS, latFromMercator } from '../mercator.ts';
 
 type Pt = [number, number];
@@ -19,13 +21,30 @@ type WaterArea = {
   rings: Pt[][];
   box: readonly [number, number, number, number];
   level: number;
+  profile?: WaterProfile;
 };
+
+const DIVISIONS = 8;
+type WaterProfile = { span: number; heights: number[] };
+
+function surfaceAt(area: Pick<WaterArea, 'profile' | 'level'>, x: number, z: number) {
+  const profile = area.profile;
+  if (!profile) return area.level;
+  const u = Math.max(0, Math.min(1, x / profile.span)) * DIVISIONS;
+  const v = Math.max(0, Math.min(1, z / profile.span)) * DIVISIONS;
+  const i = Math.min(DIVISIONS-1, Math.floor(u)), j = Math.min(DIVISIONS-1, Math.floor(v));
+  const a = u-i, b = v-j, n = DIVISIONS+1, k = j*n+i, h = profile.heights;
+  return a+b <= 1 ? h[k]*(1-a-b) + h[k+1]*a + h[k+n]*b
+    : h[k+n+1]*(a+b-1) + h[k+1]*(1-b) + h[k+n]*(1-a);
+}
 
 export type GroundMesh = {
   positions: Float32Array;
   ground: Float32Array;
   colors: Uint8Array;
-  index: Uint32Array;
+  index: Uint16Array | Uint32Array;
+  bounds?: SurfaceBounds;
+  cells?: SurfaceCells;
   /** water only: distance to the shore (m), and kind (0 natural, 1 pool) */
   shore?: Float32Array;
 };
@@ -126,8 +145,8 @@ function cellsOf(areas: readonly WaterArea[]): AreaCells | null {
 
 // Called for every road vertex of a tile and many times a frame in the game: plain indexed
 // reads (destructuring the box here was the hottest line of the whole tile build).
-export function waterLevelIn(areas: readonly WaterArea[], x: number, z: number): number | null {
-  let level: number | null = null;
+function waterAreaIn(areas: readonly WaterArea[], x: number, z: number): WaterArea | null {
+  let best: WaterArea | null = null;
   if (areas.length > AREA_CELLS_FROM) {
     // a tile with many ponds and river pieces: only those whose box reaches the point's cell
     let cells = areaCells.get(areas);
@@ -139,20 +158,23 @@ export function waterLevelIn(areas: readonly WaterArea[], x: number, z: number):
       for (let k = 0; k < list.length; k++) {
         const area = areas[list[k]], box = area.box;
         if (x < box[0] || x > box[2] || z < box[1] || z > box[3]) continue;
-        if (level !== null && !(area.level > level)) continue;
-        if (inside(x, z, area.rings)) level = area.level;
+        if ((!best || surfaceAt(area, x, z) > surfaceAt(best, x, z)) && inside(x, z, area.rings)) best = area;
       }
-      return level;
+      return best;
     }
   }
   for (let i = 0; i < areas.length; i++) {
     const area = areas[i], box = area.box;
     if (x < box[0] || x > box[2] || z < box[1] || z > box[3]) continue;
     // an area no higher than the answer cannot change it
-    if (level !== null && !(area.level > level)) continue;
-    if (inside(x, z, area.rings)) level = area.level;
+    if ((!best || surfaceAt(area, x, z) > surfaceAt(best, x, z)) && inside(x, z, area.rings)) best = area;
   }
-  return level;
+  return best;
+}
+
+export function waterLevelIn(areas: readonly WaterArea[], x: number, z: number): number | null {
+  const area = waterAreaIn(areas, x, z);
+  return area && surfaceAt(area, x, z);
 }
 
 const BACKGROUND = '#93c272';
@@ -211,15 +233,16 @@ class Builder {
   colors: number[] = [];
   index: number[] = [];
   shore: number[] = [];
-  /** convex polygon (x, z, height) with one colour, fan-triangulated, facing up */
-  polygon(points: [number, number, number][], rgb: Rgb, shore?: number[]) {
+  /** Convex polygon (x, z, height), fan-triangulated, facing up. */
+  polygon(points: [number, number, number][], rgb: Rgb, shore?: number[], tint?: (x: number, z: number) => Rgb) {
     if (points.length < 3) return;
     const start = this.positions.length / 3;
     for (let i = 0; i < points.length; i++) {
       const [x, z, h] = points[i];
       this.positions.push(x, 0, z);
       this.ground.push(h);
-      this.colors.push(rgb[0], rgb[1], rgb[2]);
+      const color = tint ? tint(x, z) : rgb;
+      this.colors.push(color[0], color[1], color[2]);
       if (shore) this.shore.push(shore[i]);
     }
     const [x0, z0] = points[0], [x1, z1] = points[1], [x2, z2] = points[2];
@@ -231,14 +254,30 @@ class Builder {
     }
   }
   done(withShore = false): GroundMesh {
+    const positions = new Float32Array(this.positions), ground = new Float32Array(this.ground);
+    const Index = surfaceIndexType(ground.length);
+    const index = new Index(this.index);
     return {
-      positions: new Float32Array(this.positions),
-      ground: new Float32Array(this.ground),
+      positions, ground, index, ...surfaceMetadata(positions, ground, index),
       colors: new Uint8Array(this.colors),
-      index: new Uint32Array(this.index),
       shore: withShore ? new Float32Array(this.shore) : undefined,
     };
   }
+}
+
+/** Liang–Barsky: clip a segment to the tile square [0, extent]². */
+export function clipSegment(ax: number, ay: number, bx: number, by: number, extent: number): [number, number, number, number] | null {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  const p = [-dx, dx, -dy, dy];
+  const q = [ax, extent - ax, ay, extent - ay];
+  for (let i = 0; i < 4; i++) {
+    if (p[i] === 0) { if (q[i] < 0) return null; continue; }
+    const r = q[i] / p[i];
+    if (p[i] < 0) { if (r > t1) return null; if (r > t0) t0 = r; }
+    else { if (r < t0) return null; if (r < t1) t1 = r; }
+  }
+  return [ax + dx * t0, ay + dy * t0, ax + dx * t1, ay + dy * t1];
 }
 
 /** Keep the part of a convex polygon where a·x + b·z + c ≥ 0. */
@@ -256,35 +295,16 @@ export function clipHalf(poly: Pt[], a: number, b: number, c: number): Pt[] {
   return out;
 }
 
-/** Drivable road centre lines as x0, z0, x1, z1, half width (tile-local mercator). Bridges and tunnels left out. */
-export function roadSegments(vt: VectorTile, span: number, metersScale: number, vehiclesOnly = false): number[] {
-  const out: number[] = [];
-  const layer = vt.layers.transportation;
-  if (!layer) return out;
-  const k = span / layer.extent;
-  for (let f = 0; f < layer.length; f++) {
-    const feature = layer.feature(f);
-    if (feature.type !== 2) continue;
-    const p = feature.properties;
-    if (p.brunnel === 'tunnel' || p.brunnel === 'bridge') continue;
-    if (vehiclesOnly && isPedestrian(String(p.class ?? ''), String(p.subclass ?? ''))) continue;
-    const style = roadStyle(String(p.class ?? ''), String(p.subclass ?? ''), Number(p.ramp) === 1);
-    if (!style) continue;
-    const half = style.width / 2 / metersScale;
-    for (const line of feature.loadGeometry()) for (let j = 0; j + 1 < line.length; j++) {
-      out.push(line[j].x * k, line[j].y * k, line[j + 1].x * k, line[j + 1].y * k, half);
-    }
-  }
-  return out;
-}
+export { roadSegments };
 
-/** Grid points under a road or within ¾ of a cell of it. */
+/** Allow one cell beyond the pavement. The next row of vertices
+ * contributes to the road even when it runs near a grid line. */
 export function roadMask(grid: number, cs: number, segs: number[]): Uint8Array {
   const n = grid + 1;
   const mask = new Uint8Array(n * n);
   for (let s = 0; s < segs.length; s += 5) {
     const ax = segs[s], az = segs[s + 1], bx = segs[s + 2], bz = segs[s + 3];
-    const reach = segs[s + 4] + cs * 0.75;
+    const reach = segs[s + 4] + cs;
     const i0 = Math.max(0, Math.ceil((Math.min(ax, bx) - reach) / cs)), i1 = Math.min(grid, Math.floor((Math.max(ax, bx) + reach) / cs));
     const j0 = Math.max(0, Math.ceil((Math.min(az, bz) - reach) / cs)), j1 = Math.min(grid, Math.floor((Math.max(az, bz) + reach) / cs));
     const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1;
@@ -308,13 +328,32 @@ export function roadMask(grid: number, cs: number, segs: number[]): Uint8Array {
  * road's end or in a bend, where an average would pull it off. Water and the tile's
  * edge stay as they are, so tiles still meet.
  */
-export function flattenUnderRoads(H: Float32Array, grid: number, mask: Uint8Array, wet: Uint8Array, passes = 2) {
+export function flattenUnderRoads(H: Float32Array, grid: number, mask: Uint8Array, wet: Uint8Array, passes = 2,
+  rowPasses?: Uint8Array) {
   const n = grid + 1, R = 2;
+  // Fade the fit into courtyards over the same stencil. An axis-aligned
+  // enclosure test left isolated raw DEM peaks between skew streets.
+  // Four adjacent paved samples (or eight distant ones) give full support.
+  // Water and missing neighbours keep their original dry bank or edge.
+  const support = new Uint8Array(H.length);
+  for (let j = 1; j < grid; j++) for (let i = 1; i < grid; i++) {
+    const k = j * n + i;
+    if (wet[k]) continue;
+    if (mask[k]) { support[k] = 8; continue; }
+    if (i < R || i > grid - R || j < R || j > grid - R
+      || wet[k-1] || wet[k+1] || wet[k-n] || wet[k+n]) continue;
+    let weight = 0;
+    for (let dj = -R; dj <= R; dj++) for (let di = -R; di <= R; di++) {
+      const p = k + dj * n + di;
+      if (mask[p] && !wet[p]) weight += Math.abs(di) <= 1 && Math.abs(dj) <= 1 ? 2 : 1;
+    }
+    support[k] = Math.min(8, weight);
+  }
   for (let pass = 0; pass < passes; pass++) {
     const next = Float32Array.from(H);
     for (let j = 1; j < grid; j++) for (let i = 1; i < grid; i++) {
       const k = j * n + i;
-      if (!mask[k] || wet[k]) continue;
+      if (!support[k] || rowPasses && pass >= rowPasses[j]) continue;
       // weighted least squares h = a + b·di + c·dj, solved at the point (a)
       let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0, sh = 0, sxh = 0, syh = 0;
       for (let dj = -R; dj <= R; dj++) for (let di = -R; di <= R; di++) {
@@ -332,7 +371,8 @@ export function flattenUnderRoads(H: Float32Array, grid: number, mask: Uint8Arra
       // Cramer on [[sw sx sy] [sx sxx sxy] [sy sxy syy]] · [a b c] = [sh sxh syh]
       const det = sw * (sxx * syy - sxy * sxy) - sx * (sx * syy - sxy * sy) + sy * (sx * sxy - sxx * sy);
       if (Math.abs(det) < 1e-6) continue;
-      next[k] = (sh * (sxx * syy - sxy * sxy) - sx * (sxh * syy - sxy * syh) + sy * (sxh * sxy - sxx * syh)) / det;
+      const fitted = (sh * (sxx * syy - sxy * sxy) - sx * (sxh * syy - sxy * syh) + sy * (sxh * sxy - sxx * syh)) / det;
+      next[k] = H[k] + support[k] / 8 * (fitted - H[k]);
     }
     H.set(next);
   }
@@ -375,10 +415,9 @@ class SegmentGrid {
  * the crossings of every edge, filled between pairs. O(edges × rows) instead of
  * O(points × vertices) for a point-by-point test.
  */
-function fillRings(rings: Pt[][], grid: number, cs: number): Uint8Array {
+export function fillRings(rings: Pt[][], grid: number, cs: number, mask = new Uint8Array((grid + 1) ** 2)): Uint8Array {
   const n = grid + 1;
-  const mask = new Uint8Array(n * n);
-  const rows: number[][] = Array.from({ length: n }, () => []);
+  const rows: number[][] = new Array(n);
   for (const ring of rings) for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const a = ring[i], b = ring[j];
     if (a[1] === b[1]) continue;
@@ -387,10 +426,11 @@ function fillRings(rings: Pt[][], grid: number, cs: number): Uint8Array {
     for (let r = lo; r <= hi; r++) {
       const z = r * cs;
       if ((a[1] > z) === (b[1] > z)) continue;
-      rows[r].push((b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0]);
+      (rows[r] ??= []).push((b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0]);
     }
   }
   for (let r = 0; r < n; r++) {
+    if (!rows[r]) continue;
     const xs = rows[r].sort((p, q) => p - q);
     // inside exactly when an odd number of crossings lie right of the point: xs[2k] <= x < xs[2k+1]
     for (let k = 0; k + 1 < xs.length; k += 2) {
@@ -402,20 +442,44 @@ function fillRings(rings: Pt[][], grid: number, cs: number): Uint8Array {
   return mask;
 }
 
-export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly?: false, corner?: [number, number]): GroundData;
-export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly: true): GroundHeights;
-export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly = false, corner?: [number, number]): GroundData | GroundHeights {
+function terrainSampler(H: Float32Array, grid: number, cs: number) {
   const n = grid + 1;
-  const cs = span / grid;
-  const H = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) H[j * n + i] = dem ? sampleDem(dem, i / grid * DEM_SIZE, j / grid * DEM_SIZE) : 0;
-  const heightAt = (x: number, z: number) => {
+  return (x: number, z: number) => {
     const u = Math.min(grid, Math.max(0, x / cs)), v = Math.min(grid, Math.max(0, z / cs));
     const i = Math.min(grid - 1, Math.floor(u)), j = Math.min(grid - 1, Math.floor(v));
     const fu = u - i, fv = v - j;
     const ha = H[j * n + i], hb = H[j * n + i + 1], hc = H[(j + 1) * n + i], hd = H[(j + 1) * n + i + 1];
     return fu + fv <= 1 ? ha + (hb - ha) * fu + (hc - ha) * fv : hd + (hc - hd) * (1 - fu) + (hb - hd) * (1 - fv);
   };
+}
+
+// Between terrain triangle edges the bank is linear. Its minimum is at a ring
+// vertex or a crossing with a grid line or the x + z diagonal of a cell.
+function lowestBank(rings: Pt[][], cs: number, heightAt: (x: number, z: number) => number) {
+  let low = Infinity;
+  for (const ring of rings) for (let i = 0; i < ring.length; i++) {
+    const [x, z] = ring[i], [u, v] = ring[(i + 1) % ring.length];
+    low = Math.min(low, heightAt(x, z));
+    const crossings = (a: number, b: number) => {
+      for (let k = Math.floor(Math.min(a, b) / cs) + 1; k * cs < Math.max(a, b); k++) {
+        const t = (k * cs - a) / (b - a);
+        low = Math.min(low, heightAt(x + t * (u - x), z + t * (v - z)));
+      }
+    };
+    crossings(x, u);
+    crossings(z, v);
+    crossings(x + z, u + v);
+  }
+  return low;
+}
+
+/** Intermediate grids are immutable once shared with another tile's filter. */
+export function surveyGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number) {
+  const n = grid + 1;
+  const cs = span / grid;
+  const H = new Float32Array(n * n);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) H[j * n + i] = dem ? sampleDem(dem, i / grid * DEM_SIZE, j / grid * DEM_SIZE) : 0;
+  const heightAt = terrainSampler(H, grid, cs);
 
   // polygons of a layer, in tile-local mercator meters
   const polygonsOf = (name: string) => {
@@ -439,8 +503,10 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   const waters = polygonsOf('water').map((w) => {
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
     for (const [x, z] of w.rings[0]) { x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z); }
-    return { ...w, level: 0, pool: w.props.class === 'swimming_pool', ocean: w.props.class === 'ocean', box: [x0, z0, x1, z1] as const };
-  });
+    const ocean = w.props.class === 'ocean';
+    const fitBank = !ocean && x0 > 0 && z0 > 0 && x1 < span && z1 < span;
+    return { ...w, contacts: new Map<number, { lo: number; hi: number }[]>(), level: 0, profile: undefined as WaterProfile | undefined, pool: w.props.class === 'swimming_pool', ocean, fitBank, box: [x0, z0, x1, z1] as const };
+  }).filter(({box:[x0,z0,x1,z1]}) => x1 > 0 && z1 > 0 && x0 < span && z0 < span);
   // Water polygons overlap and touch (a river drawn over the ocean, big water cut into
   // chunks along straight lines). An edge with water on both sides is no shore: no foam,
   // no shallows along it, and the pieces it joins share one level.
@@ -459,98 +525,292 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     if (one < 0 || two < 0) return -1;
     return one !== k ? one : two !== k ? two : k;
   };
-  // The surface stands at its low bank: any higher and the water would hang over it (a
-  // percentile of the outline's vertices did, by 1.7 m at the Eiffel Tower's pond, as the
-  // vertices crowd along one side). Banks sampled evenly along the real shore inside the tile:
-  // not the cut along the tile's edge, nor an edge with water on its other side too, as those
-  // are out in the water, where the DEM has the sea bed (and holes 12 km deep: the lowest of
-  // them put New York's bay 40 m down in one tile and at 0 in the next, a wall of bank between).
-  // Not the very lowest either: the 10th percentile, for a sample over the bed beside the bank.
-  // The sea stands at 0, the same in every tile, and so does any water joined to it.
-  waters.forEach((w, k) => {
-    if (w.ocean) return;
-    const outline = w.rings[0];
-    const samples: number[] = [];
-    for (let i = 0; i < outline.length; i++) {
-      const a = outline[i], b = outline[(i + 1) % outline.length];
-      if (!w.pool && across(k, a, b) >= 0) continue;
-      const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (cs / 4)));
-      for (let s = 0; s < steps; s++) {
-        const x = a[0] + (b[0] - a[0]) * s / steps, z = a[1] + (b[1] - a[1]) * s / steps;
-        if (x >= 0 && z >= 0 && x <= span && z <= span) samples.push(heightAt(x, z));
-      }
+  return { H, onRoad, waters, polygonsOf, across, heightAt, span, grid };
+}
+
+type Survey = ReturnType<typeof surveyGround>;
+type Water = Survey['waters'][number];
+type Bank = { w: Water; lo: number; hi: number };
+
+// Intervals occupied just inside a tile side. Even/odd crossings include
+// islands and work for both pre-clipped polygons and buffered vector tiles.
+function waterIntervals(w: Water, axis: number, at: number, span: number): Bank[] {
+  const values: number[] = [];
+  for (const ring of w.rings) for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i+1) % ring.length];
+    if ((a[axis] > at) === (b[axis] > at)) continue;
+    const t = (at - a[axis]) / (b[axis] - a[axis]);
+    values.push(a[1-axis] + t * (b[1-axis] - a[1-axis]));
+  }
+  values.sort((a,b) => a-b);
+  const out: Bank[] = [];
+  for (let i = 1; i < values.length; i += 2) {
+    const lo = Math.max(0, values[i-1]), hi = Math.min(span, values[i]);
+    if (hi > lo) out.push({ w, lo, hi });
+  }
+  return out;
+}
+
+/** Resolve surfaces before any tile carves its bed. A common edge is not a
+ * bank. Only positive-length wet contacts join, never a pair of corners. */
+export function resolveWater(tiles: { dx: number; dy: number; survey: Survey }[]) {
+  const parent = new Map<Water, Water>();
+  function root(w: Water): Water {
+    let r = w;
+    while (parent.has(r)) r = parent.get(r)!;
+    if (w !== r) parent.set(w, r);
+    return r;
+  }
+  function join(a: Water, b: Water) {
+    const x = root(a), y = root(b);
+    if (x !== y) {
+      parent.set(x, y);
+      a.fitBank = b.fitBank = false; // never move one piece of a shared surface
     }
-    // no shore in this tile (a river crossing it): the nearest edge heights at its vertices
-    if (!samples.length) for (const p of outline) samples.push(heightAt(p[0], p[1]));
-    samples.sort((p, q) => p - q);
-    w.level = samples.length ? samples[Math.floor((samples.length - 1) * 0.1)] : 0;
-  });
-  {
-    const group = waters.map((_, k) => k);
-    const root = (k: number): number => (group[k] === k ? k : (group[k] = root(group[k])));
-    waters.forEach((w, k) => {
+  }
+  function cut(w: Water, side: number, interval: { lo: number; hi: number }) {
+    const sides = w.contacts;
+    const list = sides.get(side) ?? [];
+    list.push({ lo: interval.lo, hi: interval.hi });
+    sides.set(side, list);
+  }
+  for (const { dx, dy, survey } of tiles) {
+    const { waters, across, span } = survey;
+    waters.forEach((w,k) => {
       if (w.pool) return;
       for (const ring of w.rings) for (let i = 0; i < ring.length; i++) {
-        const other = across(k, ring[i], ring[(i + 1) % ring.length]);
-        if (other >= 0) group[root(k)] = root(other);
+        const other = across(k, ring[i], ring[(i+1) % ring.length]);
+        if (other >= 0) join(w, waters[other]);
       }
     });
-    const low = new Map<number, number>();
-    waters.forEach((w, k) => { if (!w.pool) low.set(root(k), Math.min(low.get(root(k)) ?? Infinity, w.level)); });
-    waters.forEach((w, k) => { if (w.ocean) low.set(root(k), 0); });
-    waters.forEach((w, k) => { if (!w.pool) w.level = low.get(root(k))!; });
+    for (const axis of [0,1]) {
+      const next = tiles.find(t => t.dx === dx+1-axis && t.dy === dy+axis);
+      if (!next) continue;
+      const left = waters.filter(w => w.box[axis+2] >= span).flatMap(w => waterIntervals(w, axis, span-1e-6, span));
+      const right = next.survey.waters.filter(w => w.box[axis] <= 0).flatMap(w => waterIntervals(w, axis, 1e-6, span));
+      for (const a of left) for (const b of right) {
+        if (a.w.pool !== b.w.pool || Math.min(a.hi,b.hi) <= Math.max(a.lo,b.lo)) continue;
+        join(a.w, b.w);
+        const contact = { lo: Math.max(a.lo,b.lo), hi: Math.min(a.hi,b.hi) };
+        cut(a.w, axis*2+1, contact);
+        cut(b.w, axis*2, contact);
+      }
+    }
   }
+
+  type Station = { x: number; z: number; h: number };
+  const samples = new Map<Water, Station[]>(), sea = new Set<Water>();
+  for (const { dx, dy, survey: { waters, across, heightAt, span, grid } } of tiles) {
+    waters.forEach((w,k) => {
+      const group = root(w);
+      if (w.ocean) sea.add(group);
+      if (sea.has(group)) return;
+      const values = samples.get(group) ?? [];
+      samples.set(group, values);
+      const outline = w.rings[0], step = span / (4 * grid);
+      for (let i = 0; i < outline.length; i++) {
+        const a = outline[i], b = outline[(i+1) % outline.length];
+        if (!w.pool && across(k,a,b) >= 0) continue;
+        // Anchor samples to the grid, so splitting a straight bank doesn't
+        // change its weight or the phase of its low-bank samples.
+        const axis = Math.abs(b[0]-a[0]) >= Math.abs(b[1]-a[1]) ? 0 : 1;
+        const lo = Math.max(0, Math.min(a[axis],b[axis])), hi = Math.min(span, Math.max(a[axis],b[axis]));
+        const cross = 1-axis;
+        const side = a[cross] === b[cross] && (a[cross] === 0 || a[cross] === span)
+          ? w.contacts.get(cross*2 + Number(a[cross] === span)) : undefined;
+        for (let j = Math.ceil(lo/step - 0.5); (j+0.5)*step < hi; j++) {
+          const u = (j+0.5)*step;
+          if (side?.some(band => u >= band.lo && u <= band.hi)) continue;
+          const t = (u-a[axis])/(b[axis]-a[axis]);
+          const v = a[cross] + t*(b[cross]-a[cross]);
+          if (v >= 0 && v <= span) {
+            const x = axis ? v : u, z = axis ? u : v;
+            values.push({ x: dx+x/span, z: dy+z/span, h: heightAt(x,z) });
+          }
+        }
+      }
+    });
+  }
+  // Tiny ponds or an entirely submerged window may have no bank stations.
+  // Pool all fallback vertices too, independent of the order tiles arrived.
+  const fallback = new Map<Water, Station[]>();
+  for (const { dx, dy, survey: { waters, heightAt, span } } of tiles) for (const w of waters) {
+    const group = root(w);
+    if (sea.has(group) || samples.get(group)?.length) continue;
+    const points = fallback.get(group) ?? [];
+    for (const p of w.rings[0]) points.push({ x: dx+p[0]/span, z: dy+p[1]/span, h: heightAt(...p) });
+    fallback.set(group, points);
+  }
+  for (const [group, points] of fallback) samples.set(group, points);
+  // A 3x3 window moves with the worker. At a shared vertex only stations
+  // less than one tile away are guaranteed to occur in both windows.
+  // Taper their weights near the limit. Compact lakes keep a single p10.
+  function bankLevel(values: Station[], x: number, z: number, fallback: number) {
+    function weight(p: Station) {
+      const d = Math.max(Math.abs(p.x-x), Math.abs(p.z-z));
+      return Math.max(0, Math.min(1, (1-d)*4));
+    }
+    let sum = 0, peak = 0;
+    for (const p of values) {
+      const w = weight(p);
+      sum += w;
+      peak = Math.max(peak, w);
+    }
+    let target = (sum-peak)*0.1;
+    for (const p of values) if ((target -= weight(p)) < 0) return p.h;
+    return fallback;
+  }
+  for (const values of samples.values()) values.sort((a,b) => a.h-b.h || a.x-b.x || a.z-b.z);
+  for (const { dx, dy, survey: { waters, span } } of tiles) {
+    const profiles = new Map<Water, WaterProfile>();
+    for (const w of waters) {
+      const group = root(w), values = samples.get(group);
+      if (sea.has(group) || !values?.length) continue;
+      w.level = values[Math.floor((values.length-1)*0.1)].h;
+      if (!w.contacts.size || w.pool) continue;
+      let profile = profiles.get(group);
+      if (!profile) {
+        const heights = [];
+        for (let j = 0; j <= DIVISIONS; j++) for (let i = 0; i <= DIVISIONS; i++)
+          heights.push(bankLevel(values, dx+i/DIVISIONS, dy+j/DIVISIONS, w.level));
+        profile = { span, heights };
+        profiles.set(group, profile);
+      }
+      w.profile = profile;
+    }
+  }
+}
+
+export function carveGround(survey: Survey) {
+  const { H, onRoad, waters, polygonsOf, across, span, grid } = survey;
+  const n = grid + 1, cs = span/grid;
   const wet = new Uint8Array(n * n);
   const waterLevel = new Float32Array(n * n).fill(Number.NaN);
   for (const w of waters) {
     const [x0, z0, x1, z1] = w.box;
     const depth = w.pool ? 1.6 : 2.4;
     const within = fillRings(w.rings, grid, cs);
+    w.fitBank &&= !within.includes(1);
+    // Scan conversion is half-open. A shared cut is wet on both copies.
+    for (const [side, bands] of w.contacts) for (const { lo, hi } of bands) {
+      const fixed = side % 2 ? grid : 0;
+      // The final sample belongs to the next interval except at a tile
+      // corner where the same water continues across the other side too.
+      const perpendicular = side < 2 ? 3 : 1;
+      const wraps = hi === span && w.contacts.get(perpendicular)?.some(b =>
+        fixed === 0 ? b.lo === 0 : b.hi === span);
+      for (let t = Math.ceil(lo/cs); t < grid && t*cs < hi; t++)
+        within[side < 2 ? t*n+fixed : fixed*n+t] = 1;
+      if (wraps) within[side < 2 ? grid*n+fixed : fixed*n+grid] = 1;
+    }
     // shoreline segments, to find the grid points just outside the bank
     const shore = new SegmentGrid(cs * 2, cs * 1.4);
     for (const ring of w.rings) for (let i = 0; i < ring.length; i++) shore.add(ring[i], ring[(i + 1) % ring.length]);
     const nearShore = (x: number, z: number) => shore.distance(x, z) < cs * 1.4;
     for (let j = Math.max(0, Math.ceil(z0 / cs) - 1); j <= Math.min(grid, Math.floor(z1 / cs) + 1); j++)
       for (let i = Math.max(0, Math.ceil(x0 / cs) - 1); i <= Math.min(grid, Math.floor(x1 / cs) + 1); i++) {
+        const level = surfaceAt(w, i*cs, j*cs);
         if (within[j * n + i]) {
-          H[j * n + i] = Math.min(H[j * n + i], w.level - depth);
+          H[j * n + i] = Math.min(H[j * n + i], level - depth);
           wet[j * n + i] = 1;
           waterLevel[j * n + i] = Number.isFinite(waterLevel[j * n + i])
-            ? Math.max(waterLevel[j * n + i], w.level)
-            : w.level;
-        } else if (!w.pool && Math.abs(H[j * n + i] - w.level) < 1.5 && nearShore(i * cs, j * cs)) {
+            ? Math.max(waterLevel[j * n + i], level)
+            : level;
+        } else if (!w.pool && Math.abs(H[j * n + i] - level) < 1.5 && nearShore(i * cs, j * cs)) {
           // Only the low bank shares the water's height range. A hillside or a lower
           // terrace beside the pond keeps its own elevation.
-          H[j * n + i] = Math.min(H[j * n + i], w.level - 0.08);
+          H[j * n + i] = Math.min(H[j * n + i], level - 0.08);
           // remember the water next door so roads can stay above it
           waterLevel[j * n + i] = Number.isFinite(waterLevel[j * n + i])
-            ? Math.max(waterLevel[j * n + i], w.level)
-            : w.level;
+            ? Math.max(waterLevel[j * n + i], level)
+            : level;
         }
       }
   }
 
-  // Raise the bed to a shallow shelf near low banks. The shore mesh clips the
-  // bed at the water's edge and draws the wall at high banks.
-  {
-    for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
-      const k = j * n + i;
-      if (!wet[k]) continue;
-      let dryN = 0, bank = -Infinity;
-      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-        const neighbour = (j + dj) * n + (i + di);
-        if (wet[neighbour]) continue;
-        dryN++;
-        bank = Math.max(bank, H[neighbour]);
+  return { H, wet, onRoad, waterLevel, waters, polygonsOf, across };
+}
+
+type Prepared = ReturnType<typeof carveGround>;
+
+type GroundContext = (dx: number, dy: number) => Prepared | undefined;
+
+// A repeated local fit spreads with the square root of the pass count.
+// Keep at least the reach of three passes on a 24 m grid as Mercator
+// cells shrink. Use world northing so a shared row gets the same fit
+// from either tile, even where the pass count changes.
+function smoothRoads(own: Prepared, grid: number, cell: number, north?: number, context?: GroundContext) {
+  const maxPasses = 9;
+  const count = (row: number) => {
+    if (north == null) return 3;
+    const metres = cell / Math.cosh((north - row * cell) / EARTH_RADIUS);
+    return Math.max(3, Math.min(maxPasses, Math.floor(grid / 2), Math.round(3 * (24 / metres) ** 2)));
+  };
+  // Two cells per pass, including the dependency cone outside this tile.
+  const passes = Math.max(count(-2 * maxPasses), count(grid + 2 * maxPasses));
+  const limits = (pad: number) => passes === 3 ? undefined
+    : Uint8Array.from({ length: grid + 2 * pad + 1 }, (_, j) => count(j - pad));
+  const H = own.H.slice();
+  if (!context || grid < 2 * passes) {
+    flattenUnderRoads(H, grid, own.onRoad, own.wet, passes, limits(0));
+    return { H };
+  }
+  const pad = 2 * passes, size = grid + 2 * pad, stride = size + 1, n = grid + 1;
+  const field = new Float32Array(stride ** 2);
+  const banks = new Float32Array(field.length).fill(NaN);
+  const waterLevel = own.waterLevel.slice();
+  const mask = new Uint8Array(field.length), blocked = new Uint8Array(field.length).fill(1);
+  // Missing neighbours contribute no samples. Keep the original edge fixed
+  // there, as in a standalone tile. Combine both road masks on shared nodes.
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const src = context(dx, dy);
+    if (!src) continue;
+    const x = pad + dx * grid, y = pad + dy * grid;
+    for (let j = Math.max(0, -y); j <= Math.min(grid, size-y); j++) {
+      for (let i = Math.max(0, -x); i <= Math.min(grid, size-x); i++) {
+        const a = j*n+i, b = (y+j)*stride+x+i;
+        // A pond entirely in one tile can still lower a shared dry
+        // bank. Combine contributions like overlapping shores in a tile.
+        const level = src.waterLevel[a];
+        if (!src.wet[a] && Number.isFinite(banks[b])) {
+          field[b] = Math.min(field[b], src.H[a]);
+          if (level > banks[b]) banks[b] = level;
+        } else {
+          field[b] = src.H[a];
+          banks[b] = src.wet[a] ? NaN : level;
+        }
+        mask[b] |= src.onRoad[a];
+        blocked[b] = src.wet[a];
       }
-      const level = waterLevel[k];
-      if (dryN === 0 || bank > level + 0.4) continue;
-      const shelf = level - (0.12 + 0.35 * (1 - dryN / 8));
-      H[k] = Math.max(H[k], shelf);
     }
   }
+  for (let j = 0; j <= grid; j++) for (let i = 0; i <= grid; i++) {
+    const dx = i === 0 ? -1 : i === grid ? 1 : 0;
+    const dy = j === 0 ? -1 : j === grid ? 1 : 0;
+    if ((dx || dy) && !context(dx, dy)) mask[(j+pad)*stride+i+pad] = 0;
+  }
+  flattenUnderRoads(field, size, mask, blocked, passes, limits(pad));
+  for (let j = 0; j <= grid; j++) for (let i = 0; i <= grid; i++) {
+    const a = j*n+i, b = (j+pad)*stride+i+pad;
+    if (own.wet[a] || blocked[b]) continue;
+    H[a] = field[b];
+    if (Number.isFinite(banks[b])) waterLevel[a] = banks[b];
+  }
+  return { H, waterLevel, halo: { field, blocked, pad, stride } };
+}
 
-  flattenUnderRoads(H, grid, onRoad, wet, 3);
+export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly?: false, corner?: [number, number], context?: GroundContext): GroundData;
+export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly: true, corner?: [number, number], context?: GroundContext): GroundHeights;
+export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly = false, corner?: [number, number], context?: GroundContext): GroundData | GroundHeights {
+  const n = grid + 1, cs = span / grid;
+  let prepared = context?.(0, 0);
+  if (!prepared) {
+    const survey = surveyGround(vt, span, grid, dem, metersScale);
+    resolveWater([{ dx: 0, dy: 0, survey }]);
+    prepared = carveGround(survey);
+  }
+  const { wet, onRoad, waters, polygonsOf, across } = prepared;
+  const { H, halo, waterLevel = prepared.waterLevel } = smoothRoads(prepared, grid, cs, corner?.[1], context);
   if (dem) restoreSummits(vt, H, grid, cs * metersScale, waterLevel, onRoad);
 
   // The ground the car drives on is exactly the ground drawn: dry points as they are
@@ -562,18 +822,41 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const k = j * n + i;
     if (!wet[k]) continue;
-    let sum = 0, count = 0;
+    let sum = 0, count = 0, bank = -Infinity;
     for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
       const ii = i + di, jj = j + dj;
-      if (ii < 0 || jj < 0 || ii >= n || jj >= n || wet[jj * n + ii]) continue;
-      sum += H[jj * n + ii];
+      let h: number;
+      if (ii < 0 || jj < 0 || ii >= n || jj >= n) {
+        if (!halo) continue;
+        const p = (jj+halo.pad)*halo.stride + ii+halo.pad;
+        if (halo.blocked[p]) continue;
+        h = halo.field[p];
+      } else {
+        if (wet[jj*n+ii]) continue;
+        h = H[jj*n+ii];
+      }
+      bank = Math.max(bank, h);
+      sum += h;
       count++;
     }
     const surface = Number.isFinite(waterLevel[k]) ? waterLevel[k] : H[k];
+    // The shallow shelf and the driving bank use the same neighbourhood.
+    if (count && bank <= surface + 0.4)
+      H[k] = Math.max(H[k], surface - (0.12 + 0.35 * (1 - count / 8)));
     driveHeights[k] = count ? Math.max(sum / count, surface) : surface;
   }
 
-  const waterAreas = waters.map(({ rings, box, level }) => ({ rings, box, level }));
+  // A pond between grid points has no carved node anchoring its surface.
+  // Grading a nearby street can lower the whole bank after the DEM survey.
+  // Use the finished bank for both the mesh and gameplay, including heights-only tiles.
+  const bankAt = terrainSampler(driveHeights, grid, cs);
+  const waterAreas = waters.map(({ rings, box, level, profile, fitBank }) => {
+    if (fitBank) {
+      const low = lowestBank(rings, cs, bankAt);
+      if (level - low > 0.1) level = low; // allow the intentional 8 cm bank dip
+    }
+    return { rings, box, level, profile };
+  });
   if (heightsOnly) return { heights: H, driveHeights, waterLevel, waterAreas };
 
   // ---- the cells a shoreline runs through, with the shore segments in each ----
@@ -592,27 +875,62 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     }
   }
 
+  // Both the grid and the pieces cut out of it sample one continuous strip
+  // of sand. Include the neighbouring shores even on a completely dry tile.
+  const bankWidth = 1.8 * cs;
+  const banks = new SegmentGrid(cs, bankWidth);
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const source = dx || dy ? context?.(dx, dy) : prepared;
+    if (!source) continue;
+    const ox = dx * span, oz = dy * span;
+    const x0 = -ox - bankWidth, x1 = span - ox + bankWidth;
+    const z0 = -oz - bankWidth, z1 = span - oz + bankWidth;
+    for (const { rings, box } of source.waters) {
+      if (box[0] > x1 || box[2] < x0 || box[1] > z1 || box[3] < z0) continue;
+      for (const ring of rings) for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
+        if (Math.min(a[0], b[0]) > x1 || Math.max(a[0], b[0]) < x0 ||
+            Math.min(a[1], b[1]) > z1 || Math.max(a[1], b[1]) < z0) continue;
+        // Clip each tile's padded vector data to its own square.
+        const edge = clipSegment(a[0], a[1], b[0], b[1], span);
+        if (edge) banks.add([edge[0] + ox, edge[1] + oz], [edge[2] + ox, edge[3] + oz]);
+      }
+    }
+  }
+  const base = hex(BACKGROUND), bank = hex(BANK), sand = hex(DESERT);
+  const deg = 180 / Math.PI / EARTH_RADIUS;
+  const polar = corner && (Math.abs(latFromMercator(corner[1])) >= POLAR || Math.abs(latFromMercator(corner[1] - span)) >= POLAR);
+  const moss = (x: number, z: number): Rgb => {
+    const lat = Math.abs(latFromMercator(corner![1] - z));
+    if (lat < POLAR) return base;
+    if (lat > ICE) return [243, 246, 246];
+    // The light, lichen-covered stretches share their footprint with
+    // the gaps between plants. Keep roads and developed land untinted.
+    const t = tundraCover(corner![0] + x, corner![1] - z);
+    return [Math.round(184 - 78 * t), Math.round(187 - 48 * t), Math.round(137 - 61 * t)];
+  };
+  const landColorAt = (x: number, z: number): Rgb => {
+    const t = banks.distance(x, z) / bankWidth;
+    if (t === 0) return bank;
+    if (polar) {
+      const cover = moss(x, z);
+      if (t === 1) return cover;
+      return cover.map((c, i) => Math.round(bank[i] + t * (c - bank[i]))) as Rgb;
+    }
+    const arid = corner ? desertness((corner[0] + x) * deg, latFromMercator(corner[1] - z)) : 0;
+    if (t === 1 && !arid) return base;
+    const channel = (k: number) => Math.round(bank[k] + t * (base[k] + arid * (sand[k] - base[k]) - bank[k]));
+    return [channel(0), channel(1), channel(2)];
+  };
+
   // ---- terrain: grid with a stony bank colour next to water ----------------
   const terrain = new Builder();
   {
-    const base = hex(BACKGROUND), bank = hex(BANK), sand = hex(DESERT);
-    // the tile's north-west corner (mercator metres): untagged ground there may be desert
-    const deg = 180 / Math.PI / EARTH_RADIUS;
-    const open = (i: number, j: number): Rgb => {
-      if (!corner) return base;
-      const t = desertness((corner[0] + i * cs) * deg, latFromMercator(corner[1] - j * cs));
-      return t <= 0 ? base : [0, 1, 2].map((k) => Math.round(base[k] + (sand[k] - base[k]) * t)) as Rgb;
-    };
     const positions: number[] = [], ground: number[] = [], colors: number[] = [], index: number[] = [];
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       positions.push(i * cs, 0, j * cs);
       ground.push(H[j * n + i]);
-      let near = false;
-      for (let dj = -1; dj <= 1 && !near; dj++) for (let di = -1; di <= 1; di++) {
-        const ii = i + di, jj = j + dj;
-        if (ii >= 0 && jj >= 0 && ii < n && jj < n && wet[jj * n + ii]) { near = true; break; }
-      }
-      const c = near ? bank : open(i, j);
+      const c = wet[j * n + i] ? bank : landColorAt(i * cs, j * cs);
       colors.push(c[0], c[1], c[2]);
     }
     for (let j = 0; j < grid; j++) for (let i = 0; i < grid; i++) {
@@ -690,10 +1008,10 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
 
   // ---- shore cells: each terrain triangle split along the shore lines in it -----
   // Every piece then lies wholly on land or wholly in the water: land keeps the
-  // terrain, the water side is held just under the surface, and where the bank
-  // stands higher a wall drops from it straight to the water, right on the shoreline.
+  // terrain, the water side is held just under the surface, and a wall joins
+  // them along the shoreline, even where the dry bank is below the water.
   {
-    const level = (x: number, z: number) => waterLevelIn(waterAreas, x, z);
+    const waterAt = (x: number, z: number) => waterAreaIn(waterAreas, x, z);
     const area = (poly: Pt[]) => {
       let sum = 0;
       for (let i = 0; i < poly.length; i++) { const p = poly[i], q = poly[(i + 1) % poly.length]; sum += p[0] * q[1] - q[0] * p[1]; }
@@ -713,12 +1031,17 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       return out;
     };
     const { positions, ground, colors, index } = terrain;
-    const bank = hex(BANK), soil = hex(BANK_SOIL);
+    const soil = hex(BANK_SOIL);
     const vertex = (p: Pt, h: number, rgb = bank) => {
       positions.push(p[0], 0, p[1]);
       ground.push(h);
       colors.push(rgb[0], rgb[1], rgb[2]);
       return positions.length / 3 - 1;
+    };
+    const wall = (p: Pt, q: Pt, bottomP: number, bottomQ: number, topP: number, topQ: number) => {
+      const a = vertex(p, bottomP, soil), b = vertex(q, bottomQ, soil);
+      const c = vertex(p, topP), d = vertex(q, topQ);
+      index.push(a, b, c, b, d, c, a, c, b, b, c, d);
     };
     const nudge = cs * 1e-3;
     // the land side sees no river bed: a wet grid point stands at the height of the dry
@@ -739,7 +1062,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       for (const part of pieces) {
         let cx = 0, cz = 0;
         for (const p of part) { cx += p[0]; cz += p[1]; }
-        if (level(cx / part.length, cz / part.length) !== null) continue;
+        if (waterAt(cx / part.length, cz / part.length)) continue;
         emit(part.map((p) => [p[0], p[1], dryPlane(p, ci, cj, upper)]));
       }
     };
@@ -756,24 +1079,31 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
         for (const piece of pieces) {
           let cx = 0, cz = 0;
           for (const p of piece) { cx += p[0]; cz += p[1]; }
-          const surface = level(cx / piece.length, cz / piece.length);
-          const wet = surface !== null;
+          const water = waterAt(cx / piece.length, cz / piece.length);
+          const surface = water && piece.map((p) => surfaceAt(water, ...p));
           const land = piece.map((p) => dryPlane(p, ci, cj, upper));
-          const heights = wet ? piece.map((p) => Math.min(plane(p, ci, cj, upper), surface - 0.05)) : land;
-          const ids = piece.map((p, i) => vertex(p, heights[i]));
+          const heights = surface ? piece.map((p, i) => Math.min(plane(p, ci, cj, upper), surface[i] - 0.05)) : land;
+          const ids = piece.map((p, i) => vertex(p, heights[i], surface ? bank : landColorAt(p[0], p[1])));
           for (let i = 1; i + 1 < ids.length; i++) index.push(ids[0], ids[i], ids[i + 1]);
-          if (!wet) continue;
-          // a wall where this water piece meets land standing above it
+          if (!surface) continue;
           for (let i = 0; i < piece.length; i++) {
             const k = (i + 1) % piece.length, p = piece[i], q = piece[k];
-            if (land[i] - heights[i] < 0.02 && land[k] - heights[k] < 0.02) continue;
             const dx = q[0] - p[0], dz = q[1] - p[1], len = Math.hypot(dx, dz);
             if (len < 1e-9) continue;
             const mx = (p[0] + q[0]) / 2, mz = (p[1] + q[1]) / 2, ox = -dz / len * nudge, oz = dx / len * nudge;
-            if (level(mx + ox, mz + oz) !== null && level(mx - ox, mz - oz) !== null) continue; // water on both sides
-            const a = vertex(p, heights[i], soil), b = vertex(q, heights[k], soil);
-            const c = vertex(p, land[i]), d = vertex(q, land[k]);
-            index.push(a, b, c, b, d, c, a, c, b, b, c, d);
+            if (waterAt(mx + ox, mz + oz) && waterAt(mx - ox, mz - oz)) continue;
+            const topP = Math.max(land[i], surface[i]), topQ = Math.max(land[k], surface[k]);
+            const dp = land[i] - surface[i], dq = land[k] - surface[k];
+            if (dp * dq < 0) {
+              // Split at the waterline so a sloping bank never sticks up above both surfaces.
+              const t = dp / (dp - dq), mid: Pt = [p[0] + t * dx, p[1] + t * dz];
+              const bottom = heights[i] + t * (heights[k] - heights[i]);
+              const top = land[i] + t * (land[k] - land[i]);
+              wall(p, mid, heights[i], bottom, topP, top);
+              wall(mid, q, bottom, heights[k], top, topQ);
+            } else {
+              wall(p, q, heights[i], heights[k], topP, topQ);
+            }
           }
         }
       }
@@ -791,7 +1121,8 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       const color = landColor(name, String(props.class ?? ''), String(props.subclass ?? ''));
       if (!color) continue;
       const rgb = hex(color);
-      drape(rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb)));
+      const tint = polar && (color === GREEN || color === WOOD) ? moss : undefined;
+      drape(rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb, undefined, tint)));
     }
   }
   // the airfield over everything else on the ground (its grass would read as a meadow):
@@ -828,7 +1159,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   }
   layers.push(b.done());
 
-  // ---- water: flat at its level, with the distance to the shore -------------
+  // ---- water: at the local bank level, with the distance to the shore -------------
   const water = new Builder();
   waters.forEach((w, k) => {
     // distance to the shore (capped at 60 m) for the water's colour and foam
@@ -842,8 +1173,8 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     }
     const shoreOf = (p: Pt) => shore.distance(p[0], p[1]) * metersScale;
     const rgb: Rgb = w.pool ? [1, 0, 0] : [0, 0, 0]; // kind in the colour channel
-    // flat at the water level: the terrain is cut along the shore and kept under it
-    drape(w.rings, (piece) => water.polygon(piece.map((p) => [p[0], p[1], w.level]), rgb, piece.map(shoreOf)));
+    // follow the same profile as the bed: the terrain is cut along the shore and kept under it
+    drape(w.rings, (piece) => water.polygon(piece.map((p) => [p[0], p[1], surfaceAt(waterAreas[k], ...p)]), rgb, piece.map(shoreOf)));
   });
 
   return { heights: H, driveHeights, waterLevel, waterAreas, terrain: terrain.done(), layers, water: water.done(true) };
@@ -853,6 +1184,7 @@ export function groundTransferables(g: GroundData): ArrayBuffer[] {
   const out: ArrayBuffer[] = [g.heights.buffer as ArrayBuffer, g.driveHeights.buffer as ArrayBuffer, g.waterLevel.buffer as ArrayBuffer];
   for (const m of [g.terrain, ...g.layers, g.water]) {
     out.push(m.positions.buffer as ArrayBuffer, m.ground.buffer as ArrayBuffer, m.colors.buffer as ArrayBuffer, m.index.buffer as ArrayBuffer);
+    if (m.cells) out.push(m.cells.boxes.buffer as ArrayBuffer, m.cells.ends.buffer as ArrayBuffer);
     if (m.shore) out.push(m.shore.buffer as ArrayBuffer);
   }
   return out;

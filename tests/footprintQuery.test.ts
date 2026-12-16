@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildTile, ROOF_STRIDE } from '../src/world3d/tiles/buildTile.ts';
+import { buildTile, DECK_RECESS, ROOF_STRIDE } from '../src/world3d/tiles/buildTile.ts';
 import { latFromMercator, lngFromMercator } from '../src/world3d/mercator.ts';
 import { insideFootprint, roofProfileOf } from '../src/world3d/map/footprintQuery.ts';
 
@@ -49,6 +49,7 @@ test('the roof profile carries the stored eaves, peak and ridge as lng/lat', () 
   const f = data.footprints;
   const [cx, cy] = data.corner;
   const count = f.buildingStart.length - 1;
+  assert.equal(f.pitchMask!.length, count);
   let pitched = 0;
   for (let b = 0; b < count; b++) {
     const o = b * ROOF_STRIDE;
@@ -57,6 +58,12 @@ test('the roof profile carries the stored eaves, peak and ridge as lng/lat', () 
     assert.equal(roof.peak, f.roofs[o + 1]);
     if (f.roofs[o + 6] > 0) {
       pitched++;
+      assert.equal(f.pitchMask![b] & 15, 9);
+      assert.deepEqual(roofProfileOf(f, b, cx, cy, 3), roof);
+      const deck = roof.eaves - DECK_RECESS;
+      const flat = { eaves: deck, peak: deck, half: 0, ridgeA: null, ridgeB: null };
+      for (const skin of [1, 2]) assert.deepEqual(roofProfileOf(f, b, cx, cy, skin), flat);
+      assert.deepEqual(roofProfileOf(f, b, cx, cy, 4), (f.pitchMask![b] & 16) ? roof : flat);
       assert.equal(roof.half, f.roofs[o + 6]);
       assert.equal(roof.ridgeA!.x, lngFromMercator(cx + f.roofs[o + 2]));
       assert.equal(roof.ridgeB!.z, latFromMercator(cy - f.roofs[o + 5]));

@@ -1,4 +1,4 @@
-// Written by scripts/building-textures.mjs: the pictures of public/textures/building-openings.png.
+// Written by scripts/building-textures.mjs: the pictures of public/textures/building-openings.webp.
 /** The atlas in pixels. */
 export const OPENING_ATLAS = [1152, 2304] as const;
 /** Each picture: the shader's id (OP_<id>, its index), its source, width over height, its glass's box

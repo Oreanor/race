@@ -1,4 +1,4 @@
-// Fences round the woods: the kinds there are, what each is built of and painted with.
+// Fences round woods and parks: what each is built of and painted with.
 // Shared by the tile worker (which plants them) and the renderer (which has the shapes:
 // map/fenceModels), so nothing of three.js in here.
 
@@ -10,8 +10,14 @@
 export const FENCE_PARTS = [
   'fencePostIron', 'fencePostWood', 'fencePier',
   'fenceSpear', 'fenceSpearHalf', 'fenceEstate', 'fencePicket', 'fencePicketHalf', 'fenceCross', 'fenceLattice', 'fenceLatticeHalf',
+  'fenceMilitaryPost', 'fenceMilitaryPanel',
 ] as const;
 export type FencePart = (typeof FENCE_PARTS)[number];
+
+export const MILITARY_FENCE_HEIGHT = 3;
+export const MILITARY_FENCE_HALF_DEPTH = 0.1;
+/** Each bay's tile-local endpoints, followed by its ground height. */
+export const MILITARY_FENCE_STRIDE = 5;
 
 /** a post at most this far from the next (m) */
 export const FENCE_BAY = 2.4;
@@ -36,13 +42,17 @@ export type FenceStyle = {
   weight: number;
 };
 
+// Parks reuse the open ironwork batches. The large park's upright bars are
+// stretched vertically only, preserving the gap between rods and the bay width.
+export const PARK_IRON: FenceStyle = { post: 'fencePostIron', panel: 'fenceSpear', half: 'fenceSpearHalf', top: 1.4, paints: ['#1b211e', '#22252a', '#24382c'], weight: 0.2 };
+export const PARK_RAIL: FenceStyle = { post: 'fencePostIron', panel: 'fenceEstate', half: 'fenceEstate', top: 1.15, paints: ['#1d1f22', '#2b2e30', '#d9d6cc'], weight: 0.2 };
+export const LARGE_PARK_HEIGHT = 3;
+
 export const FENCE_STYLES: FenceStyle[] = [
-  // wrought iron: slender bars with spearheads, tall and short in turn, between ball-topped posts
-  { post: 'fencePostIron', panel: 'fenceSpear', half: 'fenceSpearHalf', top: 1.4, paints: ['#1b211e', '#22252a', '#24382c'], weight: 0.2 },
+  PARK_IRON,
   // the same ironwork between stone piers
   { post: 'fencePier', panel: 'fenceSpear', half: 'fenceSpearHalf', top: 1.4, paints: ['#1b211e', '#22252a'], postPaint: '#cdc5b6', weight: 0.12 },
-  // estate railing: five thin flat bars, the old parkland fence
-  { post: 'fencePostIron', panel: 'fenceEstate', half: 'fenceEstate', top: 1.15, paints: ['#1d1f22', '#2b2e30', '#d9d6cc'], weight: 0.2 },
+  PARK_RAIL,
   // pickets, their tops dipping from post to post
   { post: 'fencePostWood', panel: 'fencePicket', half: 'fencePicketHalf', top: 1.2, paints: ['#ebe7db', '#d6d0c0', '#a3b394', '#8d7255'], weight: 0.18 },
   // two rails and a cross of boards between them

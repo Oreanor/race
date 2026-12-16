@@ -13,22 +13,24 @@ export type BuildingSolid = {
   /** a raised part (min_height): open below this height over the crest (m) */
   base?: number;
   /**
-   * Absolute bottom and top at the two ends of a bridge obstacle. `deck`: the slab cars ride on
-   * (not a parapet, a retaining wall or a pier).
+   * Absolute bottom and top at the two ends of a bridge obstacle or fence. With no bottom
+   * the obstacle extends to the ground. `deck` marks the slab cars ride on.
    */
-  bridge?: { bottom: Point; top: Point; deck?: boolean };
+  bridge?: { bottom?: Point; top: Point; deck?: boolean; /** Bottom and top of the third vertex of a clipped slab. */ third?: Point };
 };
 
 /**
  * How high a body stands against the walls around it. A bare number: its altitude, 1.8 m tall.
- * `ground`: a car that keeps no level of its own (traffic) — the ground under it, whether it
- * drives there or on a deck above. The full form: the player's car, with its pitch and size.
+ * `ground` gives the support of a traffic car without a wheel or pitch model.
+ * The full form describes the player's car, with its pitch and size.
  */
 export type WallClearance = number | { ground: number } | {
   stepAltitude: number;
   altitude: number;
   height: number;
   pitch: number;
+  /** Wheel support at the bumper, only while driving on the ground. */
+  driveHeight?: (at: Position) => number | null;
   width?: number;
   length?: number;
 };
@@ -47,7 +49,7 @@ type CollisionPolygon = {
   crest: number;
   roof: RoofProfile;
   base: number;
-  bridge?: NonNullable<BuildingSolid['bridge']> & { origin: Point; gradient: Point };
+  bridge?: NonNullable<BuildingSolid['bridge']> & { origin: Point; gradient: Point; across?: Point };
 };
 
 function inside(point: Point, ring: Point[]) {
@@ -175,22 +177,97 @@ export class BuildingCollisions {
   }
 
   /** Belly clears this building at `point` (small margin so we don't clip the skin). */
-  private clears(point: Point, polygon: CollisionPolygon, clearance: WallClearance, shift: number) {
+  private clears(point: Point, polygon: CollisionPolygon, clearance: WallClearance, shift: number, heading: number) {
     const body = bare(clearance) ? null : clearance;
     const flat = typeof clearance === 'number' ? clearance : 'ground' in clearance ? clearance.ground : 0;
     if (polygon.bridge) {
-      const { bottom, top, origin, gradient, deck } = polygon.bridge;
+      const { bottom, top, origin, gradient, deck, third, across } = polygon.bridge;
       const altitude = body ? body.altitude + Math.tan(body.pitch) * shift : flat;
-      if (!Number.isFinite(altitude)) return true;
-      // Traffic rides the deck with only the ground under it for an altitude: on a low approach
-      // that reads as a body inside the slab. The slab lets it by; parapets, walls and piers
-      // still stop it.
+      if (!Number.isFinite(altitude)) return bottom !== undefined || altitude === Infinity;
+      // Traffic tracks the surface but has no pitch to clear the uphill
+      // end of a slab. Test parapets, walls and piers at its own level.
       if (deck && typeof clearance === 'object' && 'ground' in clearance) return true;
-      const t = Math.max(0, Math.min(1, (point[0] - origin[0]) * gradient[0] + (point[1] - origin[1]) * gradient[1]));
-      const underside = bottom[0] + (bottom[1] - bottom[0]) * t;
-      const surface = top[0] + (top[1] - top[0]) * t;
+      const dx = point[0] - origin[0], dy = point[1] - origin[1];
+      let t = dx * gradient[0] + dy * gradient[1];
+      let u = across ? dx * across[0] + dy * across[1] : 0;
+      let run = 0, contactRise = 0;
+      if (!across) t = Math.max(0, Math.min(1, t));
+      else if (t < 0 || u < 0 || t + u > 1) {
+        // A wheel overlaps several triangles at once. Clamping barycentric
+        // weights can sample the far tip of a thin triangle several metres
+        // uphill. Find the actual closest point on its three edges.
+        const ring = polygon.rings[0];
+        let nearest = Infinity;
+        for (let i = 0; i < 3; i++) {
+          const a = ring[i], b = ring[(i + 1) % 3];
+          const ex = b[0] - a[0], ey = b[1] - a[1];
+          const x = point[0] - a[0], y = point[1] - a[1];
+          const f = Math.max(0, Math.min(1, (x * ex + y * ey) / (ex * ex + ey * ey || 1)));
+          const d = (x - f * ex) ** 2 + (y - f * ey) ** 2;
+          if (d >= nearest) continue;
+          nearest = d;
+          t = i === 0 ? f : i === 1 ? 1 - f : 0;
+          u = i === 0 ? 0 : i === 1 ? f : 1 - f;
+        }
+        run = Math.sqrt(nearest);
+        if (deck && body && body.pitch) {
+          // A rising approach can meet a horizontal slab. Evaluate the
+          // pitched bumper at the point that touched it, including the
+          // part of the probe in front of (or behind) its centre.
+          const x = t * (ring[1][0] - origin[0]) + u * (ring[2][0] - origin[0]) - dx;
+          const y = t * (ring[1][1] - origin[1]) + u * (ring[2][1] - origin[1]) - dy;
+          contactRise = (Math.sin(heading) * x + Math.cos(heading) * y) * Math.tan(body.pitch);
+        }
+      }
+      const surface = top[0] + (top[1] - top[0]) * t + (third ? (third[1] - top[0]) * u : 0);
+      if (!bottom) return altitude >= surface;
+      const underside = bottom[0] + (bottom[1] - bottom[0]) * t + (third ? (third[0] - bottom[0]) * u : 0);
       const height = body ? body.height : 1.8;
-      return altitude >= surface - 0.06 || altitude + height <= underside;
+      // Across the rest of the contact patch a continuous uphill surface
+      // can rise by its grade. This applies only to the drivable plate.
+      const rise = deck && run && third && across ? run * Math.min(0.13, Math.hypot(
+        (top[1] - top[0]) * gradient[0] + (third[1] - top[0]) * across[0],
+        (top[1] - top[0]) * gradient[1] + (third[1] - top[0]) * across[1])) : 0;
+      const belly = altitude + Math.max(rise, contactRise);
+      if (belly >= surface - 0.06 || altitude + height <= underside) return true;
+      // The sweep reaches the next road triangle before the wheels do. Allow
+      // a short step only if the wheel solver also selects this level there.
+      if (!deck || !body?.driveHeight || surface - belly > 0.4) return false;
+      let contact = point;
+      if (!across && !inside(point, polygon.rings[0])) {
+        // The probe centre may still be on the adjoining lane. Query the
+        // surface at the edge it actually touched, just inside the slab.
+        const ring = polygon.rings[0];
+        let nearest = Infinity;
+        for (let i = 0; i < ring.length; i++) {
+          const a = ring[i], b = ring[(i + 1) % ring.length];
+          const ex = b[0] - a[0], ey = b[1] - a[1];
+          const f = Math.max(0, Math.min(1, ((point[0] - a[0]) * ex + (point[1] - a[1]) * ey) / (ex * ex + ey * ey || 1)));
+          const x = a[0] + f * ex, y = a[1] + f * ey;
+          const d = (point[0] - x) ** 2 + (point[1] - y) ** 2;
+          if (d >= nearest) continue;
+          nearest = d;
+          contact = [x, y];
+        }
+        for (const vertex of ring) {
+          contact[0] += (vertex[0] - contact[0]) * 1e-5;
+          contact[1] += (vertex[1] - contact[1]) * 1e-5;
+        }
+      } else if (run) {
+        const ring = polygon.rings[0];
+        // Sample just inside the edge to survive the round trip through lng/lat.
+        const a = t * 0.9999 + 1 / 30000, b = u * 0.9999 + 1 / 30000;
+        contact = [
+          origin[0] + a * (ring[1][0] - origin[0]) + b * (ring[2][0] - origin[0]),
+          origin[1] + a * (ring[1][1] - origin[1]) + b * (ring[2][1] - origin[1]),
+        ];
+      }
+      const support = body.driveHeight(this.world(contact));
+      // On an ordinary bridge the collision solid ends at the concrete,
+      // up to 18 cm below its wearing course. The bumper can meet this
+      // solid uphill before the body has pitched to the new grade.
+      return support != null && support >= surface - 0.06 && support <= surface + 0.18 + 1e-4 &&
+        support <= belly + 0.4;
     }
     const altitude = body ? body.stepAltitude : flat;
     // under a raised part (a building on posts, a passage through a block): room to drive below it
@@ -272,7 +349,12 @@ export class BuildingCollisions {
       }
       : { eaves: building.roof.eaves, peak: building.roof.peak, half: 0, ridgeA: null, ridgeB: null };
     let bridge: CollisionPolygon['bridge'];
-    if (building.bridge && outer.length === 4) {
+    if (building.bridge?.third && outer.length === 3) {
+      const [a, b, c] = outer;
+      const ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - a[0], vy = c[1] - a[1];
+      const det = ux * vy - uy * vx || 1;
+      bridge = { ...building.bridge, origin: a, gradient: [vy / det, -vx / det], across: [-uy / det, ux / det] };
+    } else if (building.bridge && outer.length === 4) {
       const origin: Point = [(outer[0][0] + outer[3][0]) / 2, (outer[0][1] + outer[3][1]) / 2];
       const dx = (outer[1][0] + outer[2][0]) / 2 - origin[0];
       const dy = (outer[1][1] + outer[2][1]) / 2 - origin[1];
@@ -287,7 +369,7 @@ export class BuildingCollisions {
     const point = this.local(position);
     let best: number | null = null;
     for (const polygon of this.near(point, radius)) {
-      if (polygon.bridge) continue; // the road surface supplies the actual drivable deck
+      if (polygon.bridge) continue; // decks have road support, and fences are too thin to land on
       const [x0, y0, x1, y1] = polygon.bounds;
       if (point[0] + radius < x0 || point[0] - radius > x1 || point[1] + radius < y0 || point[1] - radius > y1) continue;
       if (polygon.crest + polygon.roof.eaves > ceiling) continue;
@@ -346,15 +428,47 @@ export class BuildingCollisions {
   }
 
   blocked(from: Position, to: Position, heading: number, scale = 1, altitude: WallClearance = -Infinity) {
-    return this.hits(this.local(from), this.local(to), heading, scale, altitude);
+    const start = this.local(from), end = this.local(to);
+    const candidates = this.sweepCandidates(start, end, heading, scale, altitude);
+    if (candidates?.length === 0) return false;
+    const depth = this.depth(start, heading, scale, altitude, candidates);
+    return this.hits(start, end, heading, scale, altitude, depth, candidates);
+  }
+
+  /** One grid query covers all three probes through a short, straight move.
+   * Long sweeps keep the local lookup to avoid visiting a large rectangle. */
+  private sweepCandidates(a: Point, b: Point, heading: number, scale: number, altitude: WallClearance) {
+    const radius = bare(altitude) || altitude.width == null ? 1.2 * scale : altitude.width / 2;
+    const reach = bare(altitude) || altitude.length == null ? 1.1 * scale : Math.max(0, altitude.length / 2 - radius);
+    const rx = radius + Math.abs(Math.sin(heading) * reach) + 1e-8;
+    const ry = radius + Math.abs(Math.cos(heading) * reach) + 1e-8;
+    const left = Math.min(a[0], b[0]) - rx, right = Math.max(a[0], b[0]) + rx;
+    const bottom = Math.min(a[1], b[1]) - ry, top = Math.max(a[1], b[1]) + ry;
+    if (right - left > CELL || top - bottom > CELL) return undefined;
+    let result: CollisionPolygon[] | undefined;
+    for (let x = Math.floor(left / CELL); x <= Math.floor(right / CELL); x++) {
+      for (let y = Math.floor(bottom / CELL); y <= Math.floor(top / CELL); y++) {
+        const cell = this.grid.get(cellKey(x, y));
+        if (!cell) continue;
+        for (const polygon of cell) {
+          const box = polygon.bounds;
+          if (box[0] > right || box[2] < left || box[1] > top || box[3] < bottom) continue;
+          if (!result) result = [polygon];
+          else if (!result.includes(polygon)) result.push(polygon);
+        }
+      }
+    }
+    return result ?? NONE;
   }
 
   /** Glancing hits slide along the wall; head-on stops. Corners skim instead of snagging. */
   resolve(from: Position, to: Position, heading: number, scale = 1, altitude: WallClearance = -Infinity) {
     const start = this.local(from);
     const end = this.local(to);
-    if (!this.hits(start, end, heading, scale, altitude)) return { position: to, stopped: false, slid: false };
-    const startDepth = this.depth(start, heading, scale, altitude);
+    const candidates = this.sweepCandidates(start, end, heading, scale, altitude);
+    if (candidates?.length === 0) return { position: to, stopped: false, slid: false };
+    const startDepth = this.depth(start, heading, scale, altitude, candidates);
+    if (!this.hits(start, end, heading, scale, altitude, startDepth, candidates)) return { position: to, stopped: false, slid: false };
     if (startDepth > 0 && this.depth(end, heading, scale, altitude) < startDepth - 1e-6 && !this.deepens(start, end, heading, scale, altitude)) {
       return { position: to, stopped: false, slid: false };
     }
@@ -366,19 +480,18 @@ export class BuildingCollisions {
         return { position: this.world(slid), stopped: false, slid: true };
       }
     }
-    const clamped = this.clamp(start, end, heading, scale, altitude);
+    const clamped = this.clamp(start, end, heading, scale, altitude, startDepth, candidates);
     const moved = Math.hypot(clamped[0] - start[0], clamped[1] - start[1]) > 0.05;
     return { position: moved ? this.world(clamped) : from, stopped: true, slid: false };
   }
 
-  private hits(from: Point, to: Point, heading: number, scale: number, altitude: WallClearance) {
+  private hits(from: Point, to: Point, heading: number, scale: number, altitude: WallClearance, startDepth: number, candidates?: CollisionPolygon[]) {
     const count = this.samples(from, to);
-    const startDepth = this.depth(from, heading, scale, altitude);
     // step 0 is `from` and the last step is `to`: neither is measured twice
     let depth = startDepth;
     for (let step = 1; step <= count; step++) {
       const center: Point = step === count ? to : [from[0] + (to[0] - from[0]) * step / count, from[1] + (to[1] - from[1]) * step / count];
-      depth = this.depth(center, heading, scale, altitude);
+      depth = this.depth(center, heading, scale, altitude, candidates);
       if (startDepth === 0 && depth > 0) return true;
       if (startDepth > 0 && depth > startDepth + 1e-4) return true;
     }
@@ -396,17 +509,17 @@ export class BuildingCollisions {
     return false;
   }
 
-  private depth(center: Point, heading: number, scale: number, altitude: WallClearance) {
+  private depth(center: Point, heading: number, scale: number, altitude: WallClearance, candidates?: CollisionPolygon[]) {
     let deepest = 0;
     const radius = bare(altitude) || altitude.width == null ? 1.2 * scale : altitude.width / 2;
     const reach = bare(altitude) || altitude.length == null ? 1.1 * scale : Math.max(0, altitude.length / 2 - radius);
     for (let shift = -1; shift <= 1; shift++) {
       const scaledShift = shift * reach;
       const point: Point = [center[0] + Math.sin(heading) * scaledShift, center[1] + Math.cos(heading) * scaledShift];
-      for (const polygon of this.near(point, radius)) {
+      for (const polygon of candidates ?? this.near(point, radius)) {
         const [x0, y0, x1, y1] = polygon.bounds;
         if (point[0] + radius < x0 || point[0] - radius > x1 || point[1] + radius < y0 || point[1] - radius > y1) continue;
-        if (this.clears(point, polygon, altitude, scaledShift)) continue;
+        if (this.clears(point, polygon, altitude, scaledShift, heading)) continue;
         deepest = Math.max(deepest, polygonPenetrationDepth(point, radius, polygon.rings));
       }
     }
@@ -423,7 +536,7 @@ export class BuildingCollisions {
       for (const polygon of this.near(point, radius)) {
         const [x0, y0, x1, y1] = polygon.bounds;
         if (point[0] + radius < x0 || point[0] - radius > x1 || point[1] + radius < y0 || point[1] - radius > y1) continue;
-        if (this.clears(point, polygon, altitude, scaledShift)) continue;
+        if (this.clears(point, polygon, altitude, scaledShift, heading)) continue;
         const depth = polygonPenetrationDepth(point, radius, polygon.rings);
         if (depth <= 0) continue;
         if (!best || depth > best.depth) best = { point, polygon, depth };
@@ -544,13 +657,13 @@ export class BuildingCollisions {
     return [from[0] + sx, from[1] + sy] as Point;
   }
 
-  private clamp(from: Point, to: Point, heading: number, scale: number, altitude: WallClearance) {
+  private clamp(from: Point, to: Point, heading: number, scale: number, altitude: WallClearance, startDepth: number, candidates?: CollisionPolygon[]) {
     let lo = 0;
     let hi = 1;
     for (let i = 0; i < 10; i++) {
       const mid = (lo + hi) / 2;
       const point: Point = [from[0] + (to[0] - from[0]) * mid, from[1] + (to[1] - from[1]) * mid];
-      if (this.hits(from, point, heading, scale, altitude)) hi = mid;
+      if (this.hits(from, point, heading, scale, altitude, startDepth, candidates)) hi = mid;
       else lo = mid;
     }
     if (lo < 0.04) return from;

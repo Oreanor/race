@@ -11,8 +11,8 @@ const METERS_PER_DEGREE = 111319.49;
 /**
  * What has to be resident before the city is shown.
  * `full` is a 360° look from the chase camera: real tiles, furniture and all.
- * `lite` is a short flight in any direction plus room to pan the map one screen
- * and zoom it out a step. Those tiles are ground and houses only.
+ * `lite` covers a short flight or the initial map zoomed out a step.
+ * Further panning is streamed by the map's screen plan on demand.
  * Zoom 12 (the wheel's far stop) is the whole city and is not preloaded.
  */
 export function bootReach(extraReach: number, width: number, height: number) {
@@ -24,9 +24,7 @@ export function bootReach(extraReach: number, width: number, height: number) {
   const metresPerPixel = 1400 / h;
   const halfH = (h / 2) * metresPerPixel;
   const halfW = (w / 2) * metresPerPixel;
-  // one screen of pan, then a 1.6× zoom-out, measured to the corner of that view
-  const zoomOut = 1.6;
-  const corner = Math.hypot(halfW * zoomOut + halfW * 2, halfH * zoomOut + halfH * 2);
+  const corner = Math.hypot(halfW, halfH) * 1.6;
   return { full, lite: Math.max(flight, corner) };
 }
 /** the most tiles a covered rectangle may reach each way from its focus (z14: ~30 km) */

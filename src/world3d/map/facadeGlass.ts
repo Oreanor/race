@@ -1,7 +1,9 @@
-import { HUMP_STEPS, ROWS_FROM_FOOT, isAirportStyle, type ChunkData } from '../tiles/buildTile.ts';
-import { seeded3 } from '../tiles/doorSteps.ts';
+import { ROWS_FROM_FOOT, isAirportStyle, type ChunkData } from '../tiles/buildTile.ts';
+import { basementBays, CITY_RHYTHM, cityRhythm, DISPLAY, DOOR_HEADROOM, doorRoom, GARAGE_PITCH, GRADE_SCALE, HUMP_STEPS, OPENING_PLAN, pavementBend, seeded3, SHOP_DOOR_HEIGHT, SIGNED_ENTRY } from '../tiles/doorSteps.ts';
+import { balconyAt, BALCONY_DOOR } from '../tiles/facadeRelief.ts';
 import { OPENINGS } from './buildingOpenings.ts';
 import type { SkinId } from '../buildings/skins.ts';
+import { HIGH_RISE_HEIGHT } from '../../game/buildings/BuildingStyles.ts';
 
 /**
  * The facade fragment shader's windows (facadeMaterial.ts) worked out on the CPU: is a point on
@@ -10,7 +12,8 @@ import type { SkinId } from '../buildings/skins.ts';
  * paneIn gives the glass of one cell. Keep the algebra as the GLSL has it.
  */
 
-type FacadeChunk = Pick<ChunkData, 'positions' | 'normals' | 'facade' | 'ground' | 'win' | 'winSize' | 'windowStart' | 'colors' | 'style'>;
+type FacadeChunk = Pick<ChunkData, 'positions' | 'normals' | 'facade' | 'ground' | 'win' | 'winSize' | 'windowStart' | 'colors' | 'style'>
+  & Partial<Pick<ChunkData, 'wallQuads'>>;
 type WindowChunk = FacadeChunk & Pick<ChunkData, 'center'>;
 
 /**
@@ -22,9 +25,26 @@ type WindowChunk = FacadeChunk & Pick<ChunkData, 'center'>;
 export type FacadeWindow = { x: number; z: number; y: number; nx: number; nz: number; hw: number; hh: number };
 
 const fract = (value: number) => value - Math.floor(value);
-/** the shader's skin numbers */
-const ORIGINAL = 0, MODERN = 1, FUTURISTIC = 2, VICTORIAN = 3;
+/** the shader's skin numbers — not WindowKind ('eu'|'narrow'|'wide') in BuildingStyles */
+const FACADE_SKIN = { original: 0, modern: 1, futuristic: 2, victorian: 3 } as const;
+type FacadeSkin = (typeof FACADE_SKIN)[keyof typeof FACADE_SKIN];
+const ORIGINAL = FACADE_SKIN.original, MODERN = FACADE_SKIN.modern, FUTURISTIC = FACADE_SKIN.futuristic, VICTORIAN = FACADE_SKIN.victorian;
 const skins: SkinId[] = ['original', 'modern', 'futuristic', 'victorian'];
+
+/** cityWindow archetypes (shader). Not the same 0…4 as CITY_PANE or MODERN_USE. */
+const CITY_ARCH = { stucco: 0, italian: 1, portuguese: 2, southern: 3, oldEuropean: 4 } as const;
+type CityArch = (typeof CITY_ARCH)[keyof typeof CITY_ARCH];
+/** cityWindow pane: 0 plain, 1 tall/narrow, 2 framed, 3 shutters, 4 French to the floor. */
+const CITY_PANE = { plain: 0, tall: 1, framed: 2, shutters: 3, french: 4 } as const;
+type CityPane = (typeof CITY_PANE)[keyof typeof CITY_PANE];
+/** blank bays: 0 none, 1 every other, 2 after pairs, 3 after threes. */
+type CityRhythm = (typeof CITY_RHYTHM)[keyof typeof CITY_RHYTHM];
+/** modernWindow building use. Not CITY_ARCH / CITY_PANE. */
+const MODERN_USE = { residential: 0, office: 1, commercial: 2, hotel: 3, public: 4 } as const;
+type ModernUse = (typeof MODERN_USE)[keyof typeof MODERN_USE];
+/** modernWindow layout: 0 vertical, 1 horizontal, 2 pairs, 3 ribbon, 4 groups with blank wall. */
+const MODERN_SCHEME = { vertical: 0, horizontal: 1, pairs: 2, ribbon: 3, groups: 4 } as const;
+type ModernScheme = (typeof MODERN_SCHEME)[keyof typeof MODERN_SCHEME];
 
 /** Match the facade shader's building color hash for the window rhythm. */
 function seeded(colors: Uint8Array, i: number, salt: number) {
@@ -35,24 +55,8 @@ function seeded(colors: Uint8Array, i: number, salt: number) {
   return fract((fract((x + y) * z + s) + fract(2 * x * y + s)) * fract((y + x) * x + s));
 }
 
-/** The shader's resolveMixedSkin. */
-function mixedSkin(chunk: FacadeChunk, i: number) {
-  const district = chunk.style[i] < 0.24 ? 0 : chunk.style[i] < 0.49 ? 1 : chunk.style[i] < 0.72 ? 2 : 3;
-  const height = chunk.style[i + 2], floors = Math.round(height / 3.2);
-  const stick = seeded(chunk.colors, i, 44.1), pick = seeded(chunk.colors, i, 48.7);
-  if (floors >= 9 || height >= 30) {
-    if (stick >= 0.84) return pick < 0.5 ? ORIGINAL : VICTORIAN;
-    if (district === 1 || district === 2) return district;
-    return pick < 0.55 ? MODERN : FUTURISTIC;
-  }
-  if (floors <= 2) {
-    if (stick < 0.8 && district !== 2) return district;
-    return pick < 0.34 ? ORIGINAL : pick < 0.67 ? MODERN : VICTORIAN;
-  }
-  return stick < 0.78 ? district : Math.floor(pick * 3.999);
-}
-
 const picture = (id: string) => OPENINGS.findIndex((o) => o.id === id);
+const balconyLeaf = OPENINGS[picture('DOOR_GLASS')];
 const PIC = {
   cross: picture('CROSS'), ptShutters: picture('PT_SHUTTERS'), french: picture('FRENCH'), oldEuro: picture('OLD_EURO'),
   oldThree: picture('OLD_THREE'), oldCasement: picture('OLD_CASEMENT'), oldShutters: picture('OLD_SHUTTERS'),
@@ -73,51 +77,51 @@ const GLASS_ASPECT = OPENINGS.map((o) => +((o.pane[2] - o.pane[0]) / (o.pane[3] 
  * as there. readWall fills this one object for each quad looked at: no garbage per query.
  */
 const wall = {
-  style: ORIGINAL, cols: 0, rows: 0, cellW: 0, cellH: 0, paneW: 0, paneH: 0,
+  style: ORIGINAL as FacadeSkin, cols: 0, rows: 0, cellW: 0, cellH: 0,
   /** the opening pictures are on: each window takes its picture's shape (fitOpening) */
   textured: false,
   /** leave out the cells a door takes */
-  doors: false,
+  doors: false, signed: false, plan: 0,
   /** the facade's u at corner A, the ground there in rows from the grid's foot, its change per column */
-  u0: 0, foot: 0, footSlope: 0,
+  u0: 0, foot: 0, footSlope: 0, bend: 0,
   /** the terrain's hump along the wall in rows; -1: the rows count from the grid's foot */
   hump: 0,
   /** the building's height (m) */
   tall: 0,
   /** an ordinary cell's glass, half size (m) */
   hx: 0, hy: 0,
-  /** old city: blank bays (0 none, 1 every other, 2 after pairs, 3 after threes), window kind (4 French) */
-  rhythm: 0, kind: 0,
-  /** modern: building type, window scheme (2 pairs, 3 ribbon, 4 groups), the loggia and shop roll */
-  type: 0, scheme: 0, hl: 0,
-  /** the picture roll, the old city's kind roll, the building's first roll */
-  hp: 0, hk: 0, hb: 0,
-  /** futuristic: the kind roll and its second roll */
-  future: 0, hb2: 0,
+  /** old city: blank-bay rhythm and pane kind (CITY_RHYTHM / CITY_PANE) */
+  rhythm: 0 as CityRhythm, kind: 0 as CityPane,
+  /** modern: building use and window scheme (MODERN_USE / MODERN_SCHEME) */
+  type: 0 as ModernUse, scheme: 0 as ModernScheme, hl: 0,
+  /** the picture roll and the building's first roll */
+  hp: 0, hb: 0,
   /** this facade's own rolls: an entrance, a garage door */
   hf: 0, hg: 0,
 };
 /** paneIn's answer: the glass's half size and how far its middle is above the cell's (m); a loggia is a dark recess until its picture glazes it */
 const pane = { hw: 0, hh: 0, oy: 0, loggia: false };
 
-function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin: SkinId, textured: boolean, doors: boolean) {
+function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin: SkinId, textured: boolean, doors: boolean, futureTextures = textured) {
   const { win, winSize, colors, normals } = chunk;
-  const a = vertex * 3, w = vertex * 4, start = chunk.windowStart[vertex];
+  const a = vertex * 3, w = vertex * 4, start = chunk.windowStart[vertex] & 255;
   const cols = wall.cols = win[w], cellW = wall.cellW = win[w + 2], cellH = wall.cellH = win[w + 3];
-  const paneW = wall.paneW = winSize[w], paneH = wall.paneH = winSize[w + 1];
+  const paneW = winSize[w], paneH = winSize[w + 1];
   wall.rows = win[w + 1];
   wall.u0 = chunk.facade[a]; wall.foot = winSize[w + 2]; wall.footSlope = winSize[w + 3];
-  wall.hump = exaggeration < 0.5 || start === ROWS_FROM_FOOT ? -1 : start / HUMP_STEPS;
+  wall.bend = (chunk.windowStart[vertex] >> 8) / GRADE_SCALE / cellH;
+  wall.hump = exaggeration < 0.5 || start === ROWS_FROM_FOOT ? -1 : (start / HUMP_STEPS) ** 2;
   wall.textured = textured; wall.doors = doors;
+  const flags = chunk.facade[a + 2];
+  wall.signed = !!(flags & SIGNED_ENTRY);
+  wall.plan = Math.floor(flags / OPENING_PLAN);
   wall.tall = chunk.style[a + 2];
   // an airport's buildings are futuristic under every skin (as the facade shader)
-  const style = wall.style = isAirportStyle(chunk.style[a + 1]) ? FUTURISTIC : skin === 'mixed' ? mixedSkin(chunk, a) : skins.indexOf(skin);
+  const style = wall.style = isAirportStyle(chunk.style[a + 1]) ? FUTURISTIC : skin === 'mixed' ? chunk.style[a] as FacadeSkin : skins.indexOf(skin) as FacadeSkin;
   if (style === FUTURISTIC) {
-    wall.future = seeded(colors, a, 11.3);
-    wall.hb2 = seeded(colors, a, 3.7);
+    futureLayout(chunk, a, futureTextures);
     return;
   }
-  const hk = wall.hk = seeded(colors, a, 23.3);
   // a facade's own rolls: the building's colour shifted along the wall's normal (vColor + vNormal * 0.37)
   const nl = Math.hypot(normals[a], normals[a + 1], normals[a + 2]) || 1;
   const fr = colors[a] / 255 + normals[a] / nl * 0.37, fg = colors[a + 1] / 255 + normals[a + 1] / nl * 0.37;
@@ -127,40 +131,41 @@ function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin
     if (textured) { wall.hf = seeded3(fr, fg, fb, 8.1); wall.hg = seeded3(fr, fg, fb, 9.7); }
   }
   let hx = paneW * 0.5, hy = paneH * 0.5;
-  if (style === ORIGINAL) {
-    // cityWindow. Archetypes: 0 plain stucco, 1 Italian, 2 Portuguese, 3 southern urban, 4 old European
-    const r = seeded(colors, a, 31.3), hr = seeded(colors, a, 17.9);
-    const arch = r < 0.3 ? 0 : r < 0.5 ? 1 : r < 0.7 ? 2 : r < 0.85 ? 3 : 4;
-    // kinds: 0 plain, 1 tall and narrow, 2 framed, 3 shutters, 4 French (to the floor)
-    let kind = arch === 1 ? 2 : arch === 4 ? 1 : 0;
-    if (arch === 2) kind = hk < 0.3 ? 3 : 2;
-    if (hk > 0.88 && arch !== 0) kind = 4;
-    let rhythm = arch === 0 ? 1 + Math.floor(hr * 2.999) : hr < 0.45 ? 0 : hr < 0.65 ? 1 : hr < 0.85 ? 2 : 3;
-    if (cols < 3) rhythm = 0;
-    if (rhythm === 1 && cellW > 2.6) rhythm = arch === 0 ? 3 : 0;
-    if (rhythm === 1) hx *= 1.3;
-    if (kind === 1) { hx *= 0.75; hy *= 1.15; }
-    if (arch === 3) hx *= 1.25;
+  if (style === ORIGINAL && wall.tall >= HIGH_RISE_HEIGHT) {
+    hx = Math.min(paneW * 0.62, cellW * 0.41);
+    hy = Math.min(paneH * 0.62, cellH * 0.39);
+    if (textured) wall.hp = seeded(colors, a, 57.3);
+  } else if (style === ORIGINAL) {
+    const r = seeded(colors, a, 31.3), hr = seeded(colors, a, 17.9), hk = seeded(colors, a, 23.3);
+    const arch: CityArch = r < 0.3 ? CITY_ARCH.stucco : r < 0.5 ? CITY_ARCH.italian : r < 0.7 ? CITY_ARCH.portuguese : r < 0.85 ? CITY_ARCH.southern : CITY_ARCH.oldEuropean;
+    let kind: CityPane = arch === CITY_ARCH.italian ? CITY_PANE.framed : arch === CITY_ARCH.oldEuropean ? CITY_PANE.tall : CITY_PANE.plain;
+    if (arch === CITY_ARCH.portuguese) kind = hk < 0.83 ? CITY_PANE.shutters : CITY_PANE.framed;
+    if ((arch === CITY_ARCH.italian || arch === CITY_ARCH.stucco) && hk < 0.43) kind = CITY_PANE.shutters;
+    if (hk > 0.88 && arch !== CITY_ARCH.stucco) kind = CITY_PANE.french;
+    const rhythm = cityRhythm(arch === CITY_ARCH.stucco, hr, cols, cellW);
+    if (rhythm === CITY_RHYTHM.everyOther) hx *= 1.3;
+    if (kind === CITY_PANE.tall) { hx *= 0.75; hy *= 1.15; }
+    if (arch === CITY_ARCH.southern) hx *= 1.25;
     hx = Math.min(hx, cellW * 0.42);
     hy = Math.min(hy, cellH * 0.42);
     wall.rhythm = rhythm; wall.kind = kind;
     if (textured) wall.hp = seeded(colors, a, 57.3);
   } else if (style === MODERN) {
-    // modernWindow. Types: 0 residential, 1 office, 2 commercial, 3 apart-hotel, 4 public.
-    // Schemes: 0 vertical, 1 horizontal, 2 pairs, 3 ribbon, 4 groups with blank wall.
     const r = seeded(colors, a, 51.7), hs = seeded(colors, a, 61.3);
-    const type = r < 0.4 ? 0 : r < 0.6 ? 1 : r < 0.75 ? 2 : r < 0.9 ? 3 : 4;
-    let scheme = type === 0 ? (hs < 0.4 ? 0 : hs < 0.7 ? 2 : hs < 0.9 ? 4 : 1)
-      : type === 1 ? (hs < 0.35 ? 3 : hs < 0.7 ? 1 : 2)
-      : type === 2 ? (hs < 0.6 ? 1 : 2) : type === 3 ? (hs < 0.6 ? 0 : 2) : 4;
+    const type: ModernUse = r < 0.4 ? MODERN_USE.residential : r < 0.6 ? MODERN_USE.office : r < 0.75 ? MODERN_USE.commercial : r < 0.9 ? MODERN_USE.hotel : MODERN_USE.public;
+    let scheme: ModernScheme = type === MODERN_USE.residential ? (hs < 0.4 ? MODERN_SCHEME.vertical : hs < 0.7 ? MODERN_SCHEME.pairs : hs < 0.9 ? MODERN_SCHEME.groups : MODERN_SCHEME.horizontal)
+      : type === MODERN_USE.office ? (hs < 0.68 ? MODERN_SCHEME.ribbon : hs < 0.88 ? MODERN_SCHEME.horizontal : MODERN_SCHEME.pairs)
+      : type === MODERN_USE.commercial ? (hs < 0.6 ? MODERN_SCHEME.horizontal : MODERN_SCHEME.pairs)
+      : type === MODERN_USE.hotel ? (hs < 0.6 ? MODERN_SCHEME.vertical : MODERN_SCHEME.pairs)
+      : MODERN_SCHEME.groups;
     // ribbons not on every facade of an office, and never on a short one
-    if (scheme === 3 && (cols < 4 || seeded3(fr, fg, fb, 5.3) < 0.4)) scheme = 1;
-    if (scheme === 0) { hx *= type === 0 ? 0.62 : 0.72; hy *= 1.12; }
-    else if (scheme === 1) { hx *= 1.45; hy *= 0.72; }
+    if (scheme === MODERN_SCHEME.ribbon && (cols < 4 || seeded3(fr, fg, fb, 5.3) < 0.22)) scheme = MODERN_SCHEME.horizontal;
+    if (scheme === MODERN_SCHEME.vertical) { hx *= type === MODERN_USE.residential ? 0.62 : 0.72; hy *= 1.12; }
+    else if (scheme === MODERN_SCHEME.horizontal) { hx *= 1.45; hy *= 0.72; }
     // a ribbon: one pane a cell, edge to edge (the shader's overlaps its neighbours by 2 cm)
-    else if (scheme === 3) { hx = cellW * 0.5; hy = paneH * 0.4; }
-    else if (scheme === 4) hx *= 1.2;
-    if (scheme !== 3) hx = Math.min(hx, cellW * 0.45);
+    else if (scheme === MODERN_SCHEME.ribbon) { hx = cellW * 0.5; hy = paneH * 0.4; }
+    else if (scheme === MODERN_SCHEME.groups) hx *= 1.2;
+    if (scheme !== MODERN_SCHEME.ribbon) hx = Math.min(hx, cellW * 0.45);
     hy = Math.min(hy, cellH * 0.44);
     wall.type = type; wall.scheme = scheme; wall.hl = seeded(colors, a, 67.9);
     if (textured) wall.hp = seeded(colors, a, 59.1);
@@ -175,29 +180,61 @@ function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin
 
 /** The shader's firstRow: a column's lowest window row, the first above the ground there and any hump along the wall. */
 function firstRow(column: number) {
-  return wall.hump < 0 ? 0 : Math.ceil(wall.foot + (column + 0.5 - wall.u0) * wall.footSlope + wall.hump - 0.15);
+  const hidden = Math.max(0, -wall.plan);
+  if (wall.hump < 0) return hidden;
+  // A crest can peak inside a bay. In a hollow either jamb can be uphill.
+  const { cols, footSlope: slope } = wall;
+  const rise = Math.max(0, wall.bend), middle = Math.floor(cols / 2) + .5;
+  const peak = slope * middle < -rise ? 0 : slope * (cols - middle) > rise ? cols : middle;
+  const sash = wall.style === ORIGINAL && wall.tall < HIGH_RISE_HEIGHT && wall.plan < DISPLAY.side && !wall.signed;
+  const sill = sash ? .15 : wall.style === VICTORIAN ? .1 : 0;
+  const edge = Math.min(column + 1, Math.max(column, peak));
+  const high = wall.bend < 0 ? Math.max(pavement(column), pavement(column + 1)) : pavement(edge);
+  const row = Math.ceil(high + wall.hump - sill);
+  if (row >= 0 || hidden > 0 || (wall.plan >= DISPLAY.side && wall.plan !== DISPLAY.officeSide)) return Math.max(row, hidden);
+  // Fit a full run, including the uphill reveal. A regular sash can
+  // clear a low plinth. Full-height glazing needs the whole storey.
+  // In a paired layout the third bay is masonry, not another window.
+  const pair = sash && wall.rhythm === CITY_RHYTHM.skipThird;
+  const run = basementBays(cols, wall.cellW, pair);
+  if (wall.bend < 0) {
+    // At most three complete runs contain this bay. Choose the lowest
+    // of their uphill edges, including a run straddling the low point.
+    let best = Infinity;
+    for (let i = Math.max(0, column + 1 - run); i <= Math.min(column, cols - run); i++) {
+      best = Math.min(best, Math.max(pavement(i), pavement(i + run)));
+    }
+    return Math.min(0, Math.ceil(best + wall.hump - sill));
+  }
+  const start = column < peak ? Math.max(0, column + 1 - run) : Math.min(column, cols - run);
+  const end = Math.min(start + run, Math.max(start, peak));
+  const uphill = wall.foot + (end - wall.u0) * slope + pavementBend(cols, end, rise);
+  return Math.min(0, Math.ceil(uphill + wall.hump - sill));
+}
+
+function pavement(along: number) {
+  return wall.foot + (along - wall.u0) * wall.footSlope + pavementBend(wall.cols, along, wall.bend);
 }
 
 /** The shader's doorColumn >= 0: a door stands on the ground at the foot of the column. */
 function doorAt(column: number) {
-  const { style, cols, cellH, hk } = wall;
-  // no doors on piers, columns and short walls
-  if (cols < 3 || cols * wall.cellW < 6) return false;
-  // how tall each kind of door wants to be (m)
-  let want = 2.5;
-  if (style === VICTORIAN) {
-    if ((column + Math.floor(wall.hb * 7)) % 12 !== 0) return false;
-    want = hk < 0.75 ? 2.9 : 2.8;
-  } else if (column === 0 && wall.hg < 0.07 && wall.tall < 14) {
-    want = 2.3;   // a garage door
-  } else {
-    if (wall.hf > 0.2 || column !== Math.floor(cols * 0.5)) return false;
-    // old city town houses: double doors, wooden or plank ones, a carved portal
-    if (style === ORIGINAL && wall.tall >= 8) want = hk < 0.4 ? 2.8 : hk < 0.9 ? 2.5 : 3;
+  const { style, cols, cellH } = wall;
+  if (wall.signed || wall.plan >= DISPLAY.side) {
+    if (cols < 2) return false;
+    if (wall.signed && column === Math.floor(cols / 2)) return true;
+    const g = pavement(column + .5);
+    const garage = wall.plan === DISPLAY.workshop && column === 0 && wall.cellW >= GARAGE_PITCH;
+    return (garage || wall.plan >= DISPLAY.front && column === Math.floor(cols / 2))
+      && g * cellH >= -2.2 && doorRoom(g, cellH, garage) >= 1.9;
   }
-  const g = wall.foot + (column + 0.5 - wall.u0) * wall.footSlope;
-  const room = (1 - g) * cellH + (cellH - wall.paneH) * 0.5 - 0.3;
-  return !(g * cellH < -2.2 || Math.min(room, want) < 1.9);
+  if (cols < 3 || cols * wall.cellW < 6) return false;
+  // All pictures are at least 1.9 m tall. A garage sits directly on the ground.
+  const garage = style !== VICTORIAN && column === 0 && wall.cellW >= GARAGE_PITCH && wall.hg < 0.07 && wall.tall < 14;
+  if (style === VICTORIAN) {
+    if (wall.hf >= 0.48 || (column - Math.floor(cols * 0.5)) % 12 !== 0) return false;
+  } else if (!garage && (wall.hf > 0.38 || column !== Math.floor(cols * 0.5))) return false;
+  const g = pavement(column + .5);
+  return g * cellH >= -2.2 && doorRoom(g, cellH, garage) >= 1.9;
 }
 
 /** The shader's fitOpening on `pane`: picture k's glass in its own shape, the whole picture inside the cell. */
@@ -205,7 +242,8 @@ function fit(k: number) {
   const pb = OPENINGS[k].pane, { cellW, cellH } = wall;
   let hy = pane.hh, hx = Math.min(Math.max(hy * GLASS_ASPECT[k], pane.hw * 0.7), pane.hw * 1.3);
   let picY = 2 * hy / (pb[3] - pb[1]);
-  const s = Math.min(1, Math.min(0.96 * cellW / (2 * hx / (pb[2] - pb[0])), 0.96 * cellH / picY));
+  const reach = 1 + Math.abs(pb[0] + pb[2] - 1);
+  const s = Math.min(1, 0.96 * cellW / (2 * hx * reach / (pb[2] - pb[0])), 0.96 * cellH / picY);
   hx *= s; hy *= s; picY *= s;
   const top = hy + pb[1] * picY, bottom = -hy - (1 - pb[3]) * picY;
   pane.hw = hx; pane.hh = hy;
@@ -227,38 +265,53 @@ function paneIn(column: number, row: number) {
   const c = Math.min(column, cols - 1 - column);
   let k = -1;
   pane.hw = wall.hx; pane.hh = wall.hy; pane.oy = 0; pane.loggia = false;
-  if (style === ORIGINAL) {
+  if (balconyAt(wall.plan, style, cols, column, row)) {
+    const pb = balconyLeaf.pane, height = Math.min(BALCONY_DOOR.height, cellH - BALCONY_DOOR.headroom);
+    pane.hw = Math.min(cellW * BALCONY_DOOR.widthRatio, height * balconyLeaf.aspect) * (pb[2] - pb[0]) / 2;
+    pane.hh = height * (pb[3] - pb[1]) / 2;
+    pane.oy = BALCONY_DOOR.threshold + height * (1 - (pb[1] + pb[3]) / 2) - cellH / 2;
+    return true;
+  }
+  const lobby = wall.signed && row === 0;
+  if (lobby || wall.plan >= DISPLAY.side || style === ORIGINAL && wall.tall >= HIGH_RISE_HEIGHT) {
+    if (row <= 0 || wall.plan === DISPLAY.officeSide) {
+      const reception = wall.plan === DISPLAY.officeSide || wall.plan === DISPLAY.officeFront
+        || lobby && wall.plan < DISPLAY.side && wall.tall < HIGH_RISE_HEIGHT;
+      const h = reception
+        ? Math.min(cellH - DOOR_HEADROOM, SHOP_DOOR_HEIGHT) : cellH;
+      pane.hw = cellW * (reception ? .36 : .44); pane.hh = h * .36; pane.oy = h * .44 - cellH * .5;
+      k = PIC.shopfront;
+    } else k = hp < 0.33 ? PIC.modWide : hp < 0.66 ? PIC.curtain6 : PIC.modCharcoal;
+  } else if (style === ORIGINAL) {
     const { rhythm, kind } = wall;
-    if (rhythm === 1 && c % 2 !== 0 || rhythm === 2 && c % 3 === 2 || rhythm === 3 && c % 4 === 3) return false;
-    if (kind === 4 && row > 0) {
+    if (rhythm === CITY_RHYTHM.everyOther && c % 2 !== 0 || rhythm === CITY_RHYTHM.skipThird && c % 3 === 2 || rhythm === CITY_RHYTHM.skipFourth && c % 4 === 3) return false;
+    if (kind === CITY_PANE.french && row > 0) {
       // French window: from just above the floor to the usual head height
       const bottom = -cellH * 0.5 + 0.12;
       pane.oy = (pane.hh + bottom) * 0.5;
       pane.hh = (pane.hh - bottom) * 0.5;
     }
     // cityPicture
-    k = kind === 3 ? (hp < 0.75 ? PIC.oldShutters : PIC.ptShutters) : kind === 4 ? (row > 0 ? PIC.french : PIC.oldCasement)
-      : kind === 1 ? (hp < 0.6 ? PIC.oldThree : PIC.cross) : kind === 2 ? (hp < 0.6 ? PIC.oldEuro : PIC.cross)
+    k = kind === CITY_PANE.shutters ? (hp < 0.75 ? PIC.oldShutters : PIC.ptShutters) : kind === CITY_PANE.french ? (row > 0 ? PIC.french : PIC.oldCasement)
+      : kind === CITY_PANE.tall ? (hp < 0.6 ? PIC.oldThree : PIC.cross) : kind === CITY_PANE.framed ? (hp < 0.6 ? PIC.oldEuro : PIC.cross)
       : hp < 0.3 ? PIC.oldCasement : hp < 0.55 ? PIC.cross : hp < 0.8 ? PIC.oldEuro : PIC.oldThree;
   } else if (style === MODERN) {
     const { type, scheme, hl } = wall;
-    if (row === 0 && (type === 2 || type === 1 && hl < 0.5)) {
+    if (row === 0 && (type === MODERN_USE.commercial || type === MODERN_USE.office && hl < 0.5)) {
       // shops: one big shopfront per bay on the ground floor
       pane.hw = cellW * 0.44; pane.hh = cellH * 0.36; pane.oy = -cellH * 0.06;
       k = PIC.shopfront;
-    } else if (type === 0 && hl > 0.7 && row > 0 && scheme !== 3 && c % 3 === 1) {
+    } else if (type === MODERN_USE.residential && hl > 0.7 && row > 0 && scheme !== MODERN_SCHEME.ribbon && c % 3 === 1) {
       // a loggia instead of the window in some bays of a few residential houses
       pane.hw = cellW * 0.4; pane.hh = cellH * 0.38; pane.oy = -cellH * 0.06;
       pane.loggia = true;
       k = PIC.modBalcony;
     } else {
-      // short (side) walls, two bays: mostly blank
-      if (scheme !== 3 && cols <= 2 && hl < 0.6 && Math.abs(column - (cols - 1) * 0.5) > 0.1) return false;
-      if (scheme === 2 && c % 3 === 2 || scheme === 4 && c % 4 >= 2) return false;
+      if (scheme === MODERN_SCHEME.pairs && c % 3 === 2 || scheme === MODERN_SCHEME.groups && c % 4 >= 2) return false;
       // modPicture (a ribbon's repeats along the wall: never fitted)
-      if (scheme !== 3) {
+      if (scheme !== MODERN_SCHEME.ribbon) {
         const wide = pane.hw > pane.hh * 1.2;
-        k = wide ? PIC.modWide : type === 1 || type === 4 ? (hp < 0.6 ? PIC.curtain6 : PIC.modCharcoal)
+        k = wide ? PIC.modWide : type === MODERN_USE.office || type === MODERN_USE.public ? (hp < 0.6 ? PIC.curtain6 : PIC.modCharcoal)
           : hp < 0.35 ? PIC.modMin : hp < 0.75 || row < 1 ? PIC.modCharcoal : PIC.modJuliet;
       }
     }
@@ -269,26 +322,70 @@ function paneIn(column: number, row: number) {
   return true;
 }
 
-/** The untextured bay width (m): a curtain room, a ribbon between mullions, or a slot between fins. */
-function futurePitch() {
-  const { future, hb2 } = wall;
-  if (future < 0.4) return 1.6 + Math.floor(hb2 * 2) * 0.55;
-  if (future < 0.7) return 1.4;
-  return 0.95 + hb2 * 0.5;
+// The same centred, whole modules as the futuristic pass in facadeMaterial.
+// Share the computation between point queries and enumerating the panes.
+const run = { pitch: 0, count: 0, start: 0, reach: 0, middle: 0, half: 0, entrance: 0 };
+function futureLayout(chunk: FacadeChunk, a: number, textured: boolean) {
+  const { colors, normals } = chunk;
+  const { cellH, cellW, cols } = wall;
+  const kind = seeded(colors, a, 11.3), hb2 = seeded(colors, a, 3.7);
+  const cuts = (chunk.facade[a + 2] & (SIGNED_ENTRY - 1)) >> 2;
+  const inset = (cuts & 63) * cellW / 128, rise = 1 - (cuts >> 6) / 128;
+  let pitch = 0.95 + hb2 * 0.5, share = 0.32, middle = 0.6, half = 0.24;
+  if (kind < 0.4) {
+    const o = OPENINGS[PIC.futCurtain];
+    pitch = textured ? rise * cellH * o.aspect / CURTAIN_PANES : 1.6 + Math.floor(hb2 * 2) * 0.55;
+    share = 0.46;
+    middle = textured ? 1 - (o.pane[1] + o.pane[3]) * 0.5 : 0.5;
+    half = textured ? (o.pane[3] - o.pane[1]) * 0.5 : 0.46;
+  } else if (kind < 0.7) {
+    const split = 0.28 + hb2 * 0.12;
+    const o = OPENINGS[PIC.ribbon];
+    pitch = textured ? (0.92 - split) * rise * cellH * o.aspect / ((o.pane[3] - o.pane[1]) * RIBBON_PANES) : 1.4;
+    share = textured ? 0.44 : 0.46;
+    middle = (0.92 + split) * 0.5;
+    half = (0.92 - split) * 0.5;
+  } else if (textured) {
+    const o = OPENINGS[PIC.curtain6];
+    share *= o.pane[2] - o.pane[0];
+    middle = 0.84 - 0.24 * (o.pane[1] + o.pane[3]);
+    half = 0.24 * (o.pane[3] - o.pane[1]);
+  }
+  // A single narrow bay still fits one panel between the corner trims.
+  const available = cols * cellW - 2 * inset;
+  run.pitch = pitch = Math.min(pitch, available);
+  run.count = Math.floor((available + 0.0001) / pitch);
+  run.start = (cols * cellW - run.count * pitch) * 0.5;
+  run.reach = pitch * share;
+  run.middle = middle * rise;
+  run.half = half * rise;
+  run.entrance = 0;
+  const span = 2 + run.count % 2;
+  const fits = wall.signed || wall.plan >= DISPLAY.front ? cols >= 2 : cols >= 3 && cols * cellW >= 6;
+  if (textured && wall.plan >= 0 && fits && run.count >= span) {
+    const g = pavement(cols * .5);
+    const nl = Math.hypot(normals[a], normals[a + 1], normals[a + 2]) || 1;
+    const hf = seeded3(colors[a] / 255 + normals[a] / nl * 0.37, colors[a + 1] / 255 + normals[a + 1] / nl * 0.37,
+      colors[a + 2] / 255 + normals[a + 2] / nl * 0.37, 8.1);
+    const entry = wall.plan >= DISPLAY.side ? wall.plan >= DISPLAY.front : hf < 0.42;
+    if (wall.signed || g * cellH >= -2.2 && (0.91 * rise - g) * cellH > 2.12 && entry) run.entrance = span;
+  }
 }
 
-/**
- * Futuristic walls have no cells: glass by metres along the wall and the height within the storey
- * (0..1). A bay the wall's end would slice is not glass — the shader leaves that stretch solid.
- */
-function futureGlass(u: number, y: number) {
-  const along = u * wall.cellW, pitch = futurePitch();
-  const bay = Math.floor(along / pitch) * pitch;
-  if (bay < -0.02 || bay + pitch > wall.cols * wall.cellW + 0.02) return false;
-  const { future, hb2 } = wall;
-  if (future < 0.4) return y > 0.04 && y < 0.96 && Math.abs(fract(along / pitch) - 0.5) < 0.46;
-  if (future < 0.7) return y > 0.32 + hb2 * 0.14 && Math.abs(fract(along / pitch) - 0.5) < 0.46;
-  return y > 0.36 && y < 0.84 && Math.abs(fract(along / pitch) - 0.5) < 0.32;
+function futureFirstRow(i: number) {
+  const a = run.start + i * run.pitch;
+  const first = Math.floor((a + 0.001) / wall.cellW);
+  const last = Math.floor((a + run.pitch - 0.001) / wall.cellW);
+  const entry = Math.abs(2 * i + 1 - run.count) < run.entrance;
+  return Math.max(firstRow(first), firstRow(last), entry ? 1 : -Infinity);
+}
+
+function futureGlass(u: number, v: number) {
+  const along = u * wall.cellW - run.start;
+  const i = Math.floor(along / run.pitch);
+  return i >= 0 && i < run.count && Math.floor(v) >= futureFirstRow(i)
+    && Math.abs(along - (i + 0.5) * run.pitch) < run.reach
+    && Math.abs(fract(v) - run.middle) < run.half;
 }
 
 /**
@@ -305,11 +402,12 @@ function facadeV(along: number, altitude: number, vA: number, vB: number, vT: nu
 }
 
 /**
- * A chunk's wall quads that carry a window grid (each one's first vertex; the grid is on its four
- * consecutive corners), found once a chunk: most of its vertices are roofs, trims and bare walls.
+ * The worker records gridded quads as it emits them. Older chunks store a centre per
+ * vertex and need a single scan to recover the first vertex of each gridded wall.
  */
 const gridded = new WeakMap<object, Uint32Array>();
 function griddedQuads(chunk: FacadeChunk) {
+  if (chunk.wallQuads) return chunk.wallQuads;
   let quads = gridded.get(chunk);
   if (!quads) {
     const { win } = chunk, list: number[] = [];
@@ -321,7 +419,7 @@ function griddedQuads(chunk: FacadeChunk) {
 
 /** Test the window area in the baked facade grid. Window pictures can add finer bars and frames. */
 export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude: number,
-  normal: [number, number, number], exaggeration: number, metersScale: number, skin: SkinId): boolean {
+  normal: [number, number, number], exaggeration: number, metersScale: number, skin: SkinId, futureTextures = false): boolean {
   const { positions, normals, facade, ground } = chunk;
   const tolerance = 0.25 / metersScale;
   for (const first of griddedQuads(chunk)) {
@@ -339,12 +437,12 @@ export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude
     if (altitude < bottomA + (bottomB - bottomA) * along || top <= Math.max(bottomA, bottomB)) continue;
     const u = facade[a] + (facade[b] - facade[a]) * along;
     const v = facadeV(along, altitude, facade[a + 1], facade[b + 1], facade[d + 1], bottomA, bottomB, top);
-    // as the shader draws it without the opening pictures: no window fitted to one, no door
-    readWall(chunk, first, exaggeration, skin, false, false);
+    // The textured curtain and ribbon pitches depend on the picture aspect.
+    readWall(chunk, first, exaggeration, skin, false, false, futureTextures);
     const column = Math.floor(u), row = Math.floor(v);
     if (u < 0 || u >= wall.cols || row < firstRow(column) || v >= wall.rows) continue;
     if (wall.style === FUTURISTIC) {
-      if (futureGlass(u, fract(v))) return true;
+      if (futureGlass(u, v)) return true;
       continue;
     }
     if (!paneIn(column, row)) continue;
@@ -378,7 +476,7 @@ function place(u: number, v: number, hw: number, hh: number, visit: (window: Fac
 }
 
 /**
- * Every window the shader draws on the walls of the building whose centre (the per-vertex one,
+ * Every window the shader draws on the walls of the building whose centre (the tile-local one,
  * buildTile: its outer ring's centroid) is within `tolerance` of (cx, cz) on each axis: one pass
  * over the chunk's wall quads, nothing allocated. `visit` gets one FacadeWindow refilled for each
  * (copy what is kept); `keep`, if given, sees each wall quad first (its ends and outward unit
@@ -390,8 +488,10 @@ export function eachFacadeWindow(chunk: WindowChunk, cx: number, cz: number, tol
   metersScale: number, skin: SkinId, textured: boolean, visit: (window: FacadeWindow) => void,
   keep?: (ax: number, az: number, bx: number, bz: number, nx: number, nz: number) => boolean) {
   const { positions, normals, facade, ground, center } = chunk;
-  for (const first of griddedQuads(chunk)) {
-    if (Math.abs(center[first * 2] - cx) > tolerance || Math.abs(center[first * 2 + 1] - cz) > tolerance) continue;
+  const quads = griddedQuads(chunk);
+  for (let q = 0; q < quads.length; q++) {
+    const first = quads[q], offset = (chunk.wallQuads ? q : first) * 2;
+    if (Math.abs(center[offset] - cx) > tolerance || Math.abs(center[offset + 1] - cz) > tolerance) continue;
     const a = first * 3, b = a + 3, d = a + 9;
     const ax = positions[a], az = positions[a + 2], dx = positions[b] - ax, dz = positions[b + 2] - az;
     const length = Math.hypot(dx, dz), nl = Math.hypot(normals[a], normals[a + 2]);
@@ -409,55 +509,22 @@ export function eachFacadeWindow(chunk: WindowChunk, cx: number, cz: number, tol
     // u is affine along the wall, a column cellW wide: the pane's width as the quad's true length draws it
     quad.stretch = length * metersScale / (Math.abs(uB - uA) * cellW);
     found.nx = nx; found.nz = nz;
-    // the part of the grid on this quad: the columns whose middle it holds, no row under its foot
-    const lo = Math.max(Math.min(uA, uB), 0) - 1e-6, hi = Math.min(Math.max(uA, uB), cols) + 1e-6;
+    // Half-open intervals assign each pane to one tile, even if a cut
+    // passes through its centre. Both tiles draw their share of the glass.
+    const lo = Math.max(Math.min(uA, uB), 0) - 1e-6, hi = Math.min(Math.max(uA, uB), cols) - 1e-6;
     const lowest = Math.floor(Math.min(vA, vB));
     if (wall.style === FUTURISTIC) {
-      // the panels of futureGlass: their pitch along the wall (m), the glass's share of it, and
-      // its middle and half height within the storey
-      const { future, hb2 } = wall;
-      let pitch = 1.4, share = 0.46, middle = 0.5, half = 0.46;
-      if (future < 0.4) {
-        pitch = 1.6 + Math.floor(hb2 * 2) * 0.55;
-        if (textured) {
-          // the curtain wall picture, a storey high: its panes, under the spandrel across its top
-          const o = OPENINGS[PIC.futCurtain];
-          pitch = cellH * o.aspect / CURTAIN_PANES;
-          middle = 1 - (o.pane[1] + o.pane[3]) * 0.5; half = (o.pane[3] - o.pane[1]) * 0.5;
-        }
-      } else if (future < 0.7) {
-        const split = 0.32 + hb2 * 0.14;
-        middle = (1 + split) * 0.5; half = 1 - middle;
-        if (textured) {
-          // the ribbon picture over the band: its mullions for the drawn ones
-          const o = OPENINGS[PIC.ribbon];
-          pitch = (1 - split) * cellH / (o.pane[3] - o.pane[1]) * o.aspect / RIBBON_PANES; share = 0.44;
-        }
-      } else { pitch = 0.95 + hb2 * 0.5; share = 0.32; middle = 0.6; half = 0.24; }
-      const reach = pitch * share / cellW, from = Math.max(Math.min(uA, uB), 0), to = Math.min(Math.max(uA, uB), cols);
-      const slack = 0.02 / cellW;
-      for (let i = Math.max(0, Math.floor(from * cellW / pitch) - 1); ; i++) {
-        const bay0 = i * pitch / cellW, bay1 = bay0 + pitch / cellW;
-        // a bay the wall's end would slice is left out, the same as the shader's wholeBay
-        if (bay0 > to + slack) break;
-        if (bay0 < from - slack || bay1 > to + slack) continue;
-        const u = (bay0 + bay1) * 0.5, left = u - reach, right = u + reach;
-        // the columns it lies over, and the row from which the ground is under all of them
-        const column = Math.floor(u), c0 = Math.floor(left), c1 = Math.max(c0, Math.ceil(right) - 1);
-        const clear = Math.max(firstRow(c0), firstRow(c1));
-        for (let row = Math.max(firstRow(column), lowest); row < rows; row++) {
-          let l = left, r = right;
-          if (row < clear) {
-            // on a slope the ground stands higher under a column beside: the panel ends there
-            for (let c = column - 1; c >= c0; c--) if (firstRow(c) > row) { l = c + 1; break; }
-            for (let c = column + 1; c <= c1; c++) if (firstRow(c) > row) { r = c; break; }
-          }
-          place((l + r) * 0.5, row + middle, (r - l) * 0.5 * cellW, cellH * half, visit);
+      const from = lo * cellW, to = hi * cellW;
+      for (let i = 0; i < run.count; i++) {
+        const x = run.start + (i + 0.5) * run.pitch;
+        if (x < from || x >= to) continue;
+        for (let row = Math.max(futureFirstRow(i), lowest); row < rows; row++) {
+          place(x / cellW, row + run.middle, run.reach, cellH * run.half, visit);
         }
       }
       continue;
     }
-    for (let column = Math.max(0, Math.ceil(lo - 0.5)); column + 0.5 <= hi && column < cols; column++) {
+    for (let column = Math.max(0, Math.ceil(lo - 0.5)); column + 0.5 < hi && column < cols; column++) {
       for (let row = Math.max(firstRow(column), lowest); row < rows; row++) {
         // a loggia is a dark recess, not glass, until its picture glazes it
         if (!paneIn(column, row) || pane.loggia && !textured) continue;

@@ -24,7 +24,7 @@ export type Skin = {
   glow: string[];
   /** share of windows lit at night */
   lit: number;
-  /** chance of the style's accent per building: wood panels / teal stripes / stone trim */
+  /** chance of the style's accent per building, including exposed Victorian brick */
   accentChance: number;
   /** chance of the style's second feature: panel seams / solar roofs / floor bands */
   featureChance: number;
@@ -36,48 +36,42 @@ export type Skin = {
 export const SKIN_DATA: Record<PaintedSkinId, Skin> = {
   modern: {
     index: 1,
-    // white, cream, beige / sand, light grey, warm concrete; sage comes in as a section colour
-    wall: [['#F0EEE6', 22], ['#EDE3CF', 26], ['#DFCFB2', 22], ['#D6D4CE', 14], ['#C2B8A9', 16]],
-    // warm roofs: terracotta, warm grey, light concrete, a little graphite and brown
-    roof: [['#B5654A', 26], ['#8C857C', 24], ['#BDB6AA', 24], ['#45484C', 14], ['#6E5444', 12]],
-    // large contrasting facade sections: graphite, warm dark grey, sand, warm concrete
-    secondary: ['#4A4B4D', '#6E6A64', '#CDBEA2', '#B8B2A8'],
-    // neutral glass (the shader picks it per building, blue on ~5% only)
-    glass: ['#454545', '#686662', '#89847B', '#777F76'],
-    frame: ['#333B42', '#657077', '#F0F0E8'],
-    trim: ['#E7E7E1', '#BBC0BE', '#747D80'],
+    // Warm white, limestone and pale panels with occasional apricot and sky blue.
+    wall: [['#FFFAF1', 30], ['#FFD3A2', 23], ['#EAF1FF', 18], ['#F99877', 12], ['#92C6F1', 17]],
+    roof: [['#72747E', 28], ['#81828C', 27], ['#696B75', 18], ['#908F95', 15], ['#757B8B', 12]],
+    secondary: ['#4B596E', '#BB765F', '#6284A7', '#CD8766'],
+    glass: ['#6597BF', '#5797B9', '#57799E', '#6A91AD'],
+    frame: ['#414D62', '#697891', '#FFFCF6'],
+    trim: ['#FFF9F2', '#E3E4ED', '#ACB4C4'],
     accent: ['#AA8061', '#607F8A', '#BEB2A0'],
     glow: ['#F4D7AD', '#E8E7D9'],
     lit: 0.23, accentChance: 0.14, featureChance: 0.42, wallRange: 0.09, roofRange: 0.07,
   },
   futuristic: {
     index: 2,
-    // bright neo-futurism: near-white composites, light steel, sky glass, clean cyan
-    wall: [['#F7FCFD', 42], ['#EAF4F8', 30], ['#E0EEF4', 18], ['#D2E4EC', 10]],
-    roof: [['#5A7588', 42], ['#7A93A4', 33], ['#A8BBC8', 25]],
+    // Pearl and silver panels. Keep the brightest cyan on the light strips.
+    wall: [['#FFFEFF', 36], ['#F5F5FF', 24], ['#DAE6FF', 16], ['#FFF1E3', 14], ['#C6D9F3', 10]],
+    roof: [['#74798A', 32], ['#85899A', 27], ['#777D8E', 21], ['#9397A7', 12], ['#6C7281', 8]],
     secondary: ['#A8BCC8', '#C2D4DE', '#B4C6D0', '#A8BCC8'],
-    glass: ['#8FD0F8', '#B6E4FF', '#6EB8E8'],
+    glass: ['#437FA8', '#487699', '#529BC1', '#418BB2'],
     frame: ['#7A94A4', '#F4FBFC', '#7A94A4'],
     trim: ['#FFFFFF', '#D0E2EC', '#A8BCC8'],
-    accent: ['#4DE8DC', '#7ECFFF', '#9AF0F4'],
+    accent: ['#3CF3FA', '#68D9FF', '#43E6FF', '#6BF8FF'],
     glow: ['#C4F0FF', '#F2FFFC'],
     lit: 0.2, accentChance: 0.42, featureChance: 0.55, wallRange: 0.04, roofRange: 0.04,
   },
   victorian: {
     index: 3,
-    // the shader paints five facade families of its own (stucco, muted brick, stone,
-    // painted, brick + stucco); this wall palette is only the fallback
-    wall: [['#D9CBB2', 35], ['#7A5444', 25], ['#C9BBA0', 10], ['#A7B59A', 20], ['#8A5A48', 10]],
-    // the shader picks victorian roofs by district (slate, warm graphite, grey-brown, faded
-    // terracotta, brick red, brown tile, grey-olive, light stone); this list is the fallback
-    roof: [['#555A5A', 30], ['#454441', 20], ['#A36B56', 20], ['#766B60', 15], ['#884F45', 15]],
-    secondary: ['#8E8A82', '#A78062', '#E2CAA5', '#8E8A82'],
-    glass: ['#56687A', '#4A5D68', '#5D6E68'],
-    frame: ['#F2EEE4', '#EBE2CE', '#F2EEE4'],
-    trim: ['#F2EEE4', '#E9DFC9', '#DED2B9'],
-    // doors
-    accent: ['#2F4A3A', '#5E2A2E', '#26364A'],
+    // Sandstone and ivory stucco, with white, light blue and coral terraces.
+    // The slate has a slight violet cast, even in the cool light of the sky.
+    wall: [['#F8C295', 25], ['#FFE0C5', 23], ['#FFFBF4', 18], ['#99C8ED', 16], ['#FA957C', 18]],
+    roof: [['#605F68', 30], ['#6A6A72', 24], ['#66636C', 18], ['#5B5B62', 16], ['#777680', 12]],
+    secondary: ['#B86651', '#A35748', '#BD6D57', '#D47F62'],
+    glass: ['#506688', '#5C7C9F', '#505F79', '#6488A9'],
+    frame: ['#FCF8ED', '#FFEAD2', '#FFFCF5'],
+    trim: ['#FFE7CB', '#FFDBB8', '#FFEFDF'],
+    accent: ['#235952', '#953C36', '#2D4D72', '#2D6177'],
     glow: ['#E9BF82', '#FFD8A7'],
-    lit: 0.21, accentChance: 0.83, featureChance: 0.45, wallRange: 0.06, roofRange: 0.06,
+    lit: 0.21, accentChance: 0.48, featureChance: 0.45, wallRange: 0.09, roofRange: 0.09,
   },
 };

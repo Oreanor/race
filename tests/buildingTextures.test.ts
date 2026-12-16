@@ -1,9 +1,34 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
+import { PAINTED_SKINS, SKIN_DATA } from '../src/world3d/buildings/skins.ts';
 import { makeBuildingTextures, type TextureLoad } from '../src/world3d/map/buildingAtlas.ts';
+import { baseUniforms } from '../src/world3d/map/shaders/uniforms.ts';
 
 const FILES = ['building-mat-a', 'building-mat-b', 'building-mat-c', 'building-openings'];
+
+test('all facade palettes are ready before the first skin switch, including airport glass', () => {
+  const u = baseUniforms('#ffffff');
+  assert.equal(u.uSkin.value, 0);
+  assert.equal(u.uSkinWall.value.length, 15);
+  assert.equal(u.uSkinRoof.value.length, 15);
+  assert.equal(u.uSkinColors.value.length, 72);
+  for (const id of PAINTED_SKINS) {
+    const skin = SKIN_DATA[id], bank = skin.index - 1;
+    for (const [tones, packed] of [[skin.wall, u.uSkinWall.value], [skin.roof, u.uSkinRoof.value]] as const) {
+      const total = tones.reduce((sum, [, w]) => sum + w, 0);
+      let weight = 0;
+      for (const [i, [hex, w]] of tones.entries()) {
+        weight += w;
+        const tone = packed[bank * 5 + i];
+        assert.deepEqual(tone.toArray(), [...new THREE.Color(hex).toArray(), weight / total]);
+      }
+    }
+    assert.deepEqual(u.uSkinColors.value[bank * 24 + 4].toArray(), new THREE.Color(skin.glass[0]).toArray());
+    assert.equal(u.uSkinOpt.value[bank].y, skin.accentChance);
+    assert.equal(u.uSkinRoofRange.value.getComponent(bank), skin.roofRange);
+  }
+});
 
 /** A loader that holds each request until the test settles it, and counts them. */
 function heldLoader() {

@@ -1,7 +1,5 @@
-// The city's statues: sculpted models (public/models/monuments), each a bronze on its own
-// stone base in one mesh. The worker picks one per monument on the map and plans its
-// footprint; the renderer loads the model and cuts it at the base's top (stone below, a
-// bronze that can be knocked off above).
+// The worker plans the footprint of each statue. scripts/prepare-statue.mjs uses the same
+// dimensions to bake the stone base and the bronze that can be knocked off above it.
 
 export type Monument = {
   /** file in /models/monuments */

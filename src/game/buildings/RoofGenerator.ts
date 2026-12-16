@@ -51,6 +51,7 @@ type V3 = { x: number; y: number; z: number };
 export const ROOF_SLOPE = 0;
 export const ROOF_GABLE = 1;
 export const ROOF_TRIM = 2;
+export const ROOF_DORMER = 3;
 
 /** How far the eaves stand out past the walls, and the slopes past a gable end (m). */
 export type RoofOverhang = { eaves: number; rake: number };
@@ -58,7 +59,7 @@ export type RoofOverhang = { eaves: number; rake: number };
 export type RoofMesh = {
   positions: number[];
   normals: number[];
-  /** one per triangle: ROOF_SLOPE, ROOF_GABLE or ROOF_TRIM */
+  /** one per triangle: ROOF_SLOPE, ROOF_GABLE, ROOF_TRIM or ROOF_DORMER */
   parts: number[];
   ridgeY: number;
   eavesY: number;
@@ -250,23 +251,23 @@ function buildMansard(ring: RoofPoint[], yBase: number, seed: number, over?: Roo
   mesh.positions.push(...top.positions);
   mesh.normals.push(...top.normals);
   mesh.parts.push(...top.parts);
-  // dormers: small shed boxes on the two long lower slopes (none on a third of the roofs)
-  const count = seed % 3 === 0 ? 0 : (seed >> 3) % 2 + 1;
+  // One or two casements per long side. Leave short mansards clear.
   const longIs0 = lens[0] + lens[2] >= lens[1] + lens[3];
   const cx = ring.reduce((s, p) => s + p.x, 0) / 4, cz = ring.reduce((s, p) => s + p.z, 0) / 4;
   for (const e of longIs0 ? [0, 2] : [1, 3]) {
     const a = ring[e], b = ring[(e + 1) % 4];
     const len = edgeLength(a, b);
-    if (!count || len < 5) continue;
+    if (len < 5 || seed % 7 === 0) continue;
+    const count = len >= 9 && (seed >>> 3) % 4 !== 0 ? 2 : 1;
     const ux = (b.x - a.x) / len, uz = (b.z - a.z) / len;
     const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
     // inward (toward the middle of the roof), across the edge
     let nx = -uz, nz = ux;
     if (nx * (cx - mx) + nz * (cz - mz) < 0) { nx = -nx; nz = -nz; }
-    const w = Math.min(0.75, len * 0.08);
-    const xf = d * 0.3;                                  // front face, in from the eaves
-    const yf = yBase + h1 * 0.3;                         // where the front meets the slope
-    const yt = Math.min(y1 - 0.15, yf + 1.05);           // flat top
+    const w = Math.min(0.68, len * 0.08);
+    const xf = d * 0.18;                                  // front face, in from the eaves
+    const yf = yBase + h1 * 0.18;                         // where the front meets the slope
+    const yt = Math.min(y1 - 0.15, yf + 1.48);           // flat top
     const xb = d * (yt - yBase) / h1;                    // where the top meets the slope
     for (let k = 0; k < count; k++) {
       const t = count === 1 ? 0.5 : k === 0 ? 0.32 : 0.68;
@@ -274,8 +275,8 @@ function buildMansard(ring: RoofPoint[], yBase: number, seed: number, over?: Roo
       const P = (along: number, depth: number, y: number): V3 => ({ x: px + ux * along + nx * depth, y, z: pz + uz * along + nz * depth });
       const dc = { x: px + nx * d * 2, y: yt, z: pz + nz * d * 2 };   // a point inside, for facing
       // front, in the wall's colour
-      mesh.tri(P(-w, xf, yf), P(w, xf, yf), P(w, xf, yt), false, dc, ROOF_GABLE);
-      mesh.tri(P(-w, xf, yf), P(w, xf, yt), P(-w, xf, yt), false, dc, ROOF_GABLE);
+      mesh.tri(P(-w, xf, yf), P(w, xf, yf), P(w, xf, yt), false, dc, ROOF_DORMER);
+      mesh.tri(P(-w, xf, yf), P(w, xf, yt), P(-w, xf, yt), false, dc, ROOF_DORMER);
       // top
       mesh.tri(P(-w, xf, yt), P(w, xf, yt), P(w, xb, yt), true);
       mesh.tri(P(-w, xf, yt), P(w, xb, yt), P(-w, xb, yt), true);

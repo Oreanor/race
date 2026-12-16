@@ -78,13 +78,22 @@ test('a wall facing the same way well in front of a taller one stays; a hair in 
   assert.equal(cutCoveredWalls([tall, behind], 0.4).filter((p) => p.wall === behind).length, 0);
 });
 
+test('adjoining street fronts meet without losing a strip of either house', () => {
+  const left = { ax: 0, az: 0, bx: 8, bz: 0, y0: -1e6, y1: 14, order: 0, nx: 0, nz: -1 };
+  for (const z of [0, 0.32]) {
+    const right = { ...left, ax: 8, bx: 16, bz: z, y1: 11, order: 1 };
+    const pieces = cutCoveredWalls([left, right], 0.4);
+    assert.deepEqual(pieces.map(p => [p.t0, p.t1]), [[0, 1], [0, 1]]);
+  }
+});
+
 test('a lower wall is cut exactly where the taller neighbour ends', () => {
   // the neighbour's corner at 6.1 m, between two of the old 40 cm steps
   const tall = { ax: 0, az: 0, bx: 6.1, bz: 0, y0: -1e6, y1: 20, order: 0, nx: 0, nz: -1 };
   const low = { ax: 0, az: 0, bx: 10, bz: 0, y0: -1e6, y1: 9, order: 1, nx: 0, nz: -1 };
   const rest = cutCoveredWalls([tall, low], 0.4).filter((p) => p.wall === low);
   assert.equal(rest.length, 1);
-  assert.ok(Math.abs(rest[0].t0 * 10 - 6.1) < 0.03, `low wall resumes at ${rest[0].t0 * 10} m`);
+  assert.ok(Math.abs(rest[0].t0 * 10 - 6.1) < 1e-6, `low wall resumes at ${rest[0].t0 * 10} m`);
 });
 
 test('two houses in a narrow wedge keep a wall where they part (no hole to the ground)', () => {

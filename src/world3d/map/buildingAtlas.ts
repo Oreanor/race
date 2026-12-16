@@ -10,7 +10,7 @@ import { asset } from '../../config/basePath.ts';
  * Materials (index: atlas channel, metres per tile):
  *   0 brick (a.r, 0.9)   1 plaster (a.g, 2.5)   2 stone (a.b, 2.0)   3 corrugated steel (a.a, 2.4)
  *   4 bitumen (b.r, 4)   5 barrel tiles (b.g, 2.6)   6 concrete panels (b.b, 6)   7 slate (b.a, 2.4)
- *   8 metal panels (c.r, 4.5)
+ *   8 metal panels (c.r, 4.5), balcony ironwork coverage and light (c.gb, 1.2 m repeat)
  */
 export const ATLAS_TILE_M = [0.9, 2.5, 2.0, 2.4, 4, 2.6, 6, 2.4, 4.5] as const;
 export const ATLAS = { brick: 0, plaster: 1, stone: 2, corrugated: 3, bitumen: 4, barrel: 5, concrete: 6, slate: 7, metal: 8 } as const;
@@ -23,8 +23,8 @@ export type TextureLoad = (url: string, onLoad: () => void, onError: () => void)
 
 const threeLoad: TextureLoad = (url, onLoad, onError) => new THREE.TextureLoader().load(url, onLoad, undefined, onError);
 
-const ATLAS_FILES = { uMatA: '/textures/building-mat-a.png', uMatB: '/textures/building-mat-b.png', uMatC: '/textures/building-mat-c.png' } as const;
-const OPENINGS_FILE = '/textures/building-openings.png';
+const ATLAS_FILES = { uMatA: '/textures/building-mat-a.webp', uMatB: '/textures/building-mat-b.webp', uMatC: '/textures/building-mat-c.webp' } as const;
+const OPENINGS_FILE = '/textures/building-openings.webp';
 
 /**
  * The shared building textures and their loading: the three material atlases (uAtlasOn once

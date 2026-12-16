@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildTile, clipRing, omitBorderWall } from '../src/world3d/tiles/buildTile.ts';
+import { buildTile, clipRing, glazingLimits, omitBorderWall } from '../src/world3d/tiles/buildTile.ts';
 import { tileAt, tileCorner, tileSpan, mercatorX, mercatorY } from '../src/world3d/mercator.ts';
 import { tilesAround, tilesCovering } from '../src/world3d/tiles/tilePlan.ts';
 import { VectorTile } from '@mapbox/vector-tile';
@@ -9,6 +9,8 @@ import { releaseWorkerJobs } from '../src/world3d/tiles/workerRecovery.ts';
 import { PerfMonitor } from '../src/world3d/perf/PerfMonitor.ts';
 import { facadeGlassAt, facadeWindows, type FacadeWindow } from '../src/world3d/map/facadeGlass.ts';
 import { isZebraJunction } from '../src/world3d/tiles/worldTile.ts';
+import { HIGH_RISE_HEIGHT } from '../src/game/buildings/BuildingStyles.ts';
+import { doorSteps, DOOR_HEADROOM, encodeClearance, gradeOffset, HUMP_STEPS, STEP_RISE, STEP_ROWS } from '../src/world3d/tiles/doorSteps.ts';
 
 test('zebras stay on square junctions and skip skewed forks or duplicate arms', () => {
   const arms = (...degrees: number[]) => degrees.map(angle => {
@@ -40,7 +42,7 @@ test('facade glass follows the rendered grid on sloping ground', () => {
   assert.equal(facadeGlassAt(chunk, 2, 0, 11.5, [0, 0, -1], 1, 1, 'original'), false);
   assert.equal(facadeGlassAt(chunk, 1, 1, 11.5, [0, 0, -1], 1, 1, 'original'), false);
   assert.equal(facadeGlassAt(chunk, 1, 0, 11.5, [0, 0, 1], 1, 1, 'original'), false);
-  chunk.windowStart.fill(8); // a hump of one row along the wall
+  chunk.windowStart.fill(encodeClearance(1));
   assert.equal(facadeGlassAt(chunk, 1, 0, 11.5, [0, 0, -1], 1, 1, 'original'), false);
   assert.equal(facadeGlassAt(chunk, 3, 0, 14.5, [0, 0, -1], 1, 1, 'original'), true);
 });
@@ -74,7 +76,7 @@ function wallChunk(walls: TestWall[]) {
     positions: each(new Float32Array(n * 3), 3, (w, c) => [atB(c) ? w.cols * w.cellW : 0, up(c) ? w.y1 : w.y0, w.z]),
     normals: each(new Int8Array(n * 3), 3, () => [0, 0, 127]),
     colors: each(new Uint8Array(n * 3), 3, (w) => w.rgb),
-    style: each(new Float32Array(n * 3), 3, () => [0.1, 0.3, 12]),
+    style: each(new Float32Array(n * 3), 3, () => [0, 0.3, 12]),
     ground: each(new Float32Array(n), 1, (w, c) => [up(c) ? w.ground[2] : w.ground[atB(c) ? 1 : 0]]),
     facade: each(new Float32Array(n * 3), 3, (w, c) => [atB(c) ? w.cols : 0, wallV(w)[up(c) ? 2 : atB(c) ? 1 : 0], 0]),
     win: each(new Float32Array(n * 4), 4, (w) => [w.cols, w.rows, w.cellW, w.cellH]),
@@ -112,12 +114,117 @@ function cellOf(w: TestWall, exaggeration: number, found: FacadeWindow) {
   const row = Math.floor(lo);
   return { u, column: Math.floor(u), row, lift: lo - row - 0.5 };
 }
-/** the shader's firstRow: the first row standing 0.15 of a row over the ground under the column's middle */
-const lowestRow = (w: TestWall, column: number) => Math.ceil(wallFoot(w)[0] + (column + 0.5) * wallFoot(w)[1] - 0.15);
+/** Lowest row that clears the ground across the entire facade. */
+const lowestRow = (w: TestWall) => Math.ceil((Math.max(w.ground[0], w.ground[1]) - w.ground[2] - w.v0) / w.cellH);
 const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps;
 /** a spread of wall colours: each seeds its own rhythm, window kind and scheme */
 const TONES = Array.from({ length: 48 }, (_, i): [number, number, number] => [(i * 37 + 11) % 256, (i * 91 + 60) % 256, (i * 53 + 140) % 256]);
-const SLOPES: [number, number, number][] = [[12, 12, 12], [9, 12, 12], [12, 10, 12]];
+const SLOPES: [number, number, number][] = [[12, 12, 12], [9, 12, 12], [12, 9, 12], [8, 9, 12]];
+
+test('a downhill corner alone does not open a partial basement row', () => {
+  for (const ground of SLOPES) {
+    const chunk = wallChunk([{ ...WALL, ground }]);
+    const exposed = Math.max(ground[0], ground[1]) <= 9;
+    for (const x of [1, 15]) {
+      assert.equal(facadeGlassAt(chunk, x, 0, 10.9, [0, 0, -1], 1, 1, 'victorian'), exposed);
+    }
+    for (const skin of ['original', 'modern', 'victorian', 'futuristic'] as const) {
+      const windows: FacadeWindow[] = [];
+      facadeWindows(chunk, 8, -5, 0.01, 1, 1, skin, true, windows);
+      assert.equal(windows.some(w => w.y < 12.4), exposed, `${skin} on ${ground}`);
+      assert.ok(windows.some(w => w.y > 12.4 && w.y < 15.4));
+    }
+  }
+});
+
+test('a hillside exposes whole bays at its low end in either direction', () => {
+  for (const [low, count] of [[6, 4], [7.7, 3], [8.6, 0]]) for (const reverse of [false, true]) {
+    const chunk = wallChunk([{ ...WALL, ground: reverse ? [12, low, 12] : [low, 12, 12] }]);
+    const windows: FacadeWindow[] = [];
+    facadeWindows(chunk, 8, -5, .01, 1, 1, 'victorian', true, windows);
+    const lower = windows.filter(w => w.y < 12.4);
+    assert.equal(lower.length, count);
+    for (const w of lower) {
+      const uphillEdge = (reverse ? 16 - w.x : w.x) + w.hw;
+      assert.ok(uphillEdge <= 2 * count && w.y - w.hh > low + uphillEdge * (12 - low) / 16);
+    }
+  }
+});
+
+test('a pair of wide downhill bays clears a small rise but not an obstructed reveal', () => {
+  for (const reverse of [false, true]) {
+    const chunk = wallChunk([{ ...WALL, cellW: 3.2, ground: reverse ? [12, 8.6, 12] : [8.6, 12, 12] }]);
+    for (const rise of [.04, .4]) {
+      const code = encodeClearance(rise / WALL.cellH);
+      const allowance = WALL.cellH * (code / HUMP_STEPS) ** 2;
+      assert.ok(allowance >= rise && allowance < rise + .06);
+      chunk.windowStart.fill(code);
+      const windows: FacadeWindow[] = [];
+      facadeWindows(chunk, 8, -5, .01, 1, 1, 'victorian', true, windows);
+      const lower = windows.filter(w => w.y < 12.4);
+      assert.equal(lower.length, rise < .1 ? 2 : 0);
+      for (const w of lower) {
+        assert.ok(facadeGlassAt(chunk, w.x, w.z, w.y, [0, 0, -1], 1, 1, 'victorian', true));
+      }
+    }
+  }
+});
+
+test('paired sashes clear a downhill room without requiring a window in the masonry bay', () => {
+  // Choose a house with pairs at each end and a blank third bay.
+  const rgb = TONES.find(rgb => {
+    const windows: FacadeWindow[] = [];
+    facadeWindows(wallChunk([{ ...WALL, rgb }]), 8, -5, .01, 1, 1, 'original', true, windows);
+    return windows.filter(w => w.y > 15.4).map(w => w.x).sort((a, b) => a - b).join() === '1,3,7,9,13,15';
+  });
+  assert.ok(rgb);
+  for (const reverse of [false, true]) for (const low of [8.9, 9.3]) {
+    const chunk = wallChunk([{ ...WALL, rgb, ground: reverse ? [12, low, 12] : [low, 12, 12] }]);
+    const windows: FacadeWindow[] = [];
+    facadeWindows(chunk, 8, -5, .01, 1, 1, 'original', true, windows);
+    const bottom = windows.filter(w => w.y < 12.4);
+    assert.equal(bottom.length, low === 8.9 ? 2 : 0);
+    for (const w of bottom) {
+      assert.ok(facadeGlassAt(chunk, w.x, w.z, w.y, [0, 0, -1], 1, 1, 'original', true));
+      assert.ok(w.y - w.hh > low + ((reverse ? 16 - w.x : w.x) + w.hw) * (12 - low) / 16);
+    }
+  }
+});
+
+test('a hollow exposes only a full run between the uphill jambs', () => {
+  const chunk = { ...wallChunk([WALL]), windowStart: new Int16Array(4).fill(gradeOffset(-5) * 256) };
+  const windows: FacadeWindow[] = [];
+  facadeWindows(chunk, 8, -5, .01, 1, 1, 'victorian', true, windows);
+  const lower = windows.filter(w => w.y < 12.4);
+  assert.deepEqual(lower.map(w => w.x).sort((a,b) => a-b), [7, 9, 11]);
+  for (const w of lower) {
+    assert.ok(facadeGlassAt(chunk, w.x, w.z, w.y, [0, 0, -1], 1, 1, 'victorian', true));
+  }
+  chunk.windowStart.fill(gradeOffset(-4) * 256);
+  assert.ok(!facadeGlassAt(chunk, 9, 0, 10.9, [0, 0, -1], 1, 1, 'victorian', true));
+});
+
+test('a pavement crest only masks bays it reaches, including the uphill jamb', () => {
+  const c = wallChunk([WALL]);
+  // The peak of this three-metre rise lies in the centre of bay 4.
+  const chunk = { ...c, windowStart: new Int16Array(4).fill(gradeOffset(3) * 256) };
+  const glass = (x: number) => facadeGlassAt(chunk, x, 0, 13.9, [0, 0, -1], 1, 1, 'victorian');
+  assert.ok(glass(1));
+  assert.ok(!glass(9));
+  assert.ok(!glass(15), 'the uphill jamb reaches the slope before the centre');
+  chunk.windowStart.fill(gradeOffset(2) * 256);
+  assert.ok(glass(15));
+  assert.ok(!glass(9));
+});
+
+test('a full-height shopfront cannot use the sill clearance of an ordinary window', () => {
+  const chunk = wallChunk([{ ...WALL, ground: [12.79, 12.79, 12] }]);
+  for (let i = 2; i < chunk.style.length; i += 3) chunk.style[i] = HIGH_RISE_HEIGHT;
+  const windows: FacadeWindow[] = [];
+  facadeWindows(chunk, 8, -5, .01, 1, 1, 'original', true, windows);
+  assert.ok(windows.length > 0);
+  for (const w of windows) assert.ok(w.y - w.hh >= 12.79);
+});
 
 test('facade windows lie on the glass facadeGlassAt finds, under every skin', () => {
   let count = 0;
@@ -163,7 +270,18 @@ test('facade windows stand in their cells at the drawn height, on a slope and wi
         const label = `${skin} ${ground} x${exaggeration} rgb ${rgb}: column ${column} row ${row} lift ${lift}`;
         // the middle of a column, in a row of the grid over the ground
         assert.ok(near(u - column, 0.5) && column >= 0 && column < wall.cols, label);
-        assert.ok(row >= lowestRow(wall, column) && row < wall.rows, label);
+        assert.ok(row < wall.rows, label);
+        if (row < lowestRow(wall)) {
+          // A paired sash may sit below the uphill end. Both openings
+          // must clear the grade, even at the uphill jamb of the pair.
+          const end = ground[0] < ground[1] ? column : wall.cols - 1 - column;
+          assert.ok(skin === 'original' && end < 2 && row === -1, label);
+          const mate = out.some(other => near(Math.abs(other.x - w.x), wall.cellW)
+            && cellOf(wall, exaggeration, other).row === row);
+          assert.ok(mate, label);
+          const uphill = Math.min(ground[0], ground[1]) + Math.abs(ground[1] - ground[0]) * 2 / wall.cols;
+          assert.ok(w.y - w.hh > uphill * exaggeration, label);
+        }
         assert.ok(!cells.has(`${column},${row}`), label);
         cells.add(`${column},${row}`);
         if (row < 0) low++;
@@ -186,8 +304,7 @@ test('facade windows stand in their cells at the drawn height, on a slope and wi
       }
       if (skin !== 'victorian') continue;
       // every cell over the ground but the door's, one bay in five of the ground floor
-      let all = 0;
-      for (let column = 0; column < wall.cols; column++) all += wall.rows - lowestRow(wall, column);
+      const all = wall.cols * (wall.rows - lowestRow(wall));
       const doors = [...Array(wall.cols).keys()].filter((column) => !cells.has(`${column},0`));
       assert.ok(doors.length >= 1 && doors.length <= 2 && cells.size === all - doors.length, `${ground} rgb ${rgb}: ${cells.size} of ${all}`);
       if (doors.length === 2) assert.equal(doors[1] - doors[0], 5);
@@ -228,6 +345,7 @@ test('facade windows keep the old city rhythm: blank bays stay blank', () => {
 test('facade windows are those of the house asked for, added to the list', () => {
   const mine = { ...WALL, rgb: TONES[3] }, other = { ...WALL, z: 10, center: [8, 15] as [number, number], rgb: TONES[3] };
   const chunk = wallChunk([mine, other]);
+  const sparse = { ...chunk, wallQuads: new Uint32Array([0, 4]), center: new Float32Array([8, -5, 8, 15]) };
   for (const skin of ['original', 'modern', 'victorian', 'futuristic', 'mixed'] as const) {
     const out: FacadeWindow[] = [];
     facadeWindows(chunk, 8, -5, 0.01, 1, 1, skin, false, out);
@@ -242,7 +360,41 @@ test('facade windows are those of the house asked for, added to the list', () =>
     const both: FacadeWindow[] = [];
     facadeWindows(chunk, 8, 5, 10.5, 1, 1, skin, false, both);
     assert.equal(both.length, first * 2, skin);
+    const selected: FacadeWindow[] = [];
+    facadeWindows(sparse, 8, 15, 0.01, 1, 1, skin, false, selected);
+    assert.deepEqual(selected, both.slice(first), skin);
   }
+});
+
+test('high rises have a full row of office windows and taller shopfronts in the original skin', () => {
+  for (const rgb of TONES) {
+    const wall = { ...WALL, rgb, cellW: 3.2 };
+    const chunk = wallChunk([wall]);
+    for (let i = 2; i < chunk.style.length; i += 3) chunk.style[i] = HIGH_RISE_HEIGHT;
+    const panes: FacadeWindow[] = [];
+    facadeWindows(chunk, 8, -5, .01, 1, 1, 'original', true, panes);
+    const shops = panes.filter(w => cellOf(wall, 1, w).row === 0);
+    assert.equal(panes.length - shops.length, wall.cols);
+    assert.ok(shops.length >= wall.cols - 1);
+    assert.ok(shops.every(w => cellOf(wall, 1, w).lift < 0 && w.hh > wall.paneH / 2));
+    for (const w of panes) {
+      assert.ok(w.hw < wall.cellW / 2);
+      assert.ok(facadeGlassAt(chunk, w.x, w.z, w.y, [0, 0, -1], 1, 1, 'original'));
+    }
+  }
+});
+
+test('a step and a door must fit below the first belt course even on rising ground', () => {
+  const rowStep = 3.1;
+  const limit = (rowStep - DOOR_HEADROOM - STEP_RISE - 1.9) / rowStep;
+  let entrances = 0;
+  for (const rgb of TONES) {
+    const wall = { rgb, nx: 0, nz: 127, style: [0, .3, 12] as [number, number, number],
+      cols: 5, colW: 3, rowStep, u0: 0, u1: 5, slope: 0 };
+    entrances += doorSteps({ ...wall, foot0: limit - .001 }).length;
+    assert.deepEqual(doorSteps({ ...wall, foot0: limit + .001 }), []);
+  }
+  assert.ok(entrances > 0);
 });
 
 test('with the opening pictures on, each window keeps inside its cell', () => {
@@ -300,19 +452,79 @@ test('with the opening pictures on, loggias are glazed and a glass tower shows i
       count++;
     }
     const low = out.filter((w) => cellOf(wall, 1, w).row === 0);
+    const high = out.filter((w) => cellOf(wall, 1, w).row === 1);
+    // Whole modules, centred on the run with equal margins. A lobby may
+    // replace central ones on the ground floor without shifting its neighbours.
+    assert.ok(near(high[0].x + high.at(-1)!.x, wall.cols * wall.cellW));
+    for (const w of low) assert.ok(high.some(p => near(p.x, w.x) && near(p.hw, w.hw)));
     if (!near(low[0].hh, curtain.hh)) {
-      // ribbons and fins keep their storey band, whatever the picture over it
-      assert.ok(near(low[0].hh, plain[0].hh) && near(low[0].y, plain[0].y), `rgb ${rgb}`);
+      if (near(plain[0].hh, 0.24 * wall.cellH)) {
+        // A whole six-pane picture between fins, including the frame.
+        assert.ok(near(low[0].hh, 0.24 * wall.cellH * (0.9746 - 0.0286)));
+      } else {
+        assert.ok(near(low[0].hh, plain[0].hh) && near(low[0].y, plain[0].y), `rgb ${rgb}`);
+      }
       continue;
     }
     curtains++;
     assert.ok(near(plain[0].hh, 0.46 * wall.cellH) && near(cellOf(wall, 1, low[0]).lift, 0.5 - (0.213 + 0.987) / 2), `rgb ${rgb}`);
-    for (let i = 0; i < low.length; i++) {
-      assert.ok(near(low[i].x, (i + 0.5) * curtain.pitch), `rgb ${rgb}: pane ${i} at ${low[i].x}`);
-      assert.ok(near(low[i].hw, curtain.pitch * 0.46), `rgb ${rgb}: pane ${i} cut to ${low[i].hw}`);
+    const margin = (wall.cols * wall.cellW - high.length * curtain.pitch) / 2;
+    assert.ok(margin >= 0 && margin < curtain.pitch / 2);
+    for (let i = 0; i < high.length; i++) {
+      assert.ok(near(high[i].x, margin + (i + 0.5) * curtain.pitch), `rgb ${rgb}: pane ${i} at ${high[i].x}`);
+      assert.ok(near(high[i].hw, curtain.pitch * 0.46), `rgb ${rgb}: pane ${i} cut to ${high[i].hw}`);
     }
   }
   assert.ok(curtains > 0 && count > 500, `${curtains} curtain walls, ${count} panes`);
+});
+
+test('a seam through a pane never removes or duplicates it in gameplay', () => {
+  for (const skin of ['futuristic', 'modern', 'original', 'victorian'] as const) {
+    for (const rgb of TONES.slice(0, 10)) {
+      const wall = { ...WALL, rgb, ground: [0, 0, 0] as [number, number, number] };
+      const all: FacadeWindow[] = [], split: FacadeWindow[] = [];
+      facadeWindows(wallChunk([wall]), 8, -5, .01, 1, 1, skin, true, all);
+      for (const edge of [[1, 2], [0, 3]]) {
+        const part = wallChunk([wall]);
+        for (const corner of edge) {
+          part.positions[3 * corner] = 7;
+          part.facade[3 * corner] = 3.5;
+        }
+        facadeWindows(part, 8, -5, .01, 1, 1, skin, true, split);
+      }
+      assert.equal(split.length, all.length, skin);
+      all.forEach((pane, i) => assert.ok(near(split[i].x, pane.x) && near(split[i].y, pane.y), skin));
+    }
+  }
+});
+
+test('futuristic glass stays clear of cornices and whole lobby bays, including on slopes', () => {
+  let lobbies = 0, checked = 0;
+  for (const rgb of TONES) for (const ground of SLOPES) {
+    const wall = { ...WALL, y1: 6.15, rgb, ground };
+    const chunk = wallChunk([wall]);
+    const head = wall.rows - wallV(wall)[2];
+    for (let i = 2; i < 12; i += 3) chunk.facade[i] = glazingLimits(3, 0.055, head);
+    const panes: FacadeWindow[] = [];
+    facadeWindows(chunk, 8, -5, 0.01, 1, 1, 'futuristic', true, panes);
+    const upper = panes.filter(w => cellOf(wall, 1, w).row === 1);
+    const low = panes.filter(w => cellOf(wall, 1, w).row === 0);
+    if (low.length < upper.length && ground[0] === ground[1]) {
+      lobbies++;
+      assert.ok(upper.length - low.length === 2 || upper.length - low.length === 3);
+      assert.ok(low.every(w => Math.abs(w.x - 8) > w.hw + 0.9));
+      assert.equal(facadeGlassAt(chunk, 8, 0, 13.5, [0, 0, -1], 1, 1, 'futuristic', true), false);
+    }
+    for (const pane of panes) {
+      assert.ok(pane.y + pane.hh <= wall.y1 + ground[2] + 1e-5);
+      assert.ok(pane.x - pane.hw >= 0.055 * wall.cellW && pane.x + pane.hw <= (wall.cols - 0.055) * wall.cellW);
+      for (const dx of [-0.95, 0, 0.95]) {
+        assert.equal(facadeGlassAt(chunk, pane.x + dx * pane.hw, 0, pane.y, [0, 0, -1], 1, 1, 'futuristic', true), true);
+      }
+      checked++;
+    }
+  }
+  assert.ok(checked > 500 && lobbies > 0);
 });
 
 test('frame diagnostics preserve the worst stage cost and reset the sampling window', () => {
@@ -348,14 +560,19 @@ test('worker failure releases its tiles while preserving other workers and newer
   assert.equal(pending.get('c')!.id, 4);
   assert.deepEqual(releaseWorkerJobs(0, jobs, pending), []);
 });
-import { PbfWriter } from 'pbf';
+import { PbfReader, PbfWriter } from 'pbf';
 import { assembleBuildings, assembledWall } from '../src/world3d/tiles/buildingAssembly.ts';
 
-function buildingPbf(rings: number[][][]) {
+function buildingPbf(rings: number[][][], height?: number) {
   const pbf = new PbfWriter();
   pbf.writeMessage(3, (_, layer) => {
     layer.writeStringField(1, 'building'); layer.writeVarintField(5, 4096); layer.writeVarintField(15, 2);
+    if (height !== undefined) {
+      layer.writeStringField(3, 'render_height');
+      layer.writeMessage(4, (_, value) => value.writeVarintField(5, height), undefined);
+    }
     for (const ring of rings) layer.writeMessage(2, (_, feature) => {
+      if (height !== undefined) feature.writePackedVarint(2, [0, 0]);
       feature.writeVarintField(1, 42); // intentionally shared by unrelated source features
       feature.writeVarintField(3, 3);
       const commands = [9]; let x = 0, y = 0;
@@ -399,9 +616,23 @@ function airfieldPbf(buildings: number[][][], field: number[][]) {
   return pbf.finish().slice().buffer as ArrayBuffer;
 }
 
+test('jagged town blocks keep their chosen skin and windows on the long runs', () => {
+  const shape = [[0, 0], [65, 0], [68, 3], [59, 27], [42, 18], [36, 44], [11, 42], [6, 25], [-3, 22]];
+  const rings = Array.from({ length: 10 }, (_, i) => shape.map(([x, y]) => [250 + i * 95 + x, 280 + y]));
+  const data = buildTile(buildingPbf(rings), { z: 14, x: 7808, y: 6190 }, { chunks: 1, windows: false, detailed: { region: 'Portugal' } });
+  assert.equal(data.footprints.buildingStart.length - 1, rings.length);
+  const c = data.chunks[0];
+  assert.ok(c.style.every((v, i) => i % 3 !== 1 || v < 1));
+  assert.ok(c.wallQuads!.length >= rings.length);
+  for (const q of c.wallQuads!) {
+    const a = q * 3;
+    const length = Math.hypot(c.positions[a + 3] - c.positions[a], c.positions[a + 5] - c.positions[a + 2]);
+    assert.ok(length * data.metersScale >= 3.39);
+  }
+});
+
 test('buildings on an airfield are marked futuristic, the rest keep their roll', async () => {
   const { isAirportStyle } = await import('../src/world3d/tiles/buildTile.ts');
-  const { doorSteps } = await import('../src/world3d/tiles/doorSteps.ts');
   const terminal = [[300, 300], [1500, 300], [1500, 900], [300, 900]];
   const town = [[2600, 2600], [3600, 2600], [3600, 3200], [2600, 3200]];
   const field = [[0, 0], [2000, 0], [2000, 2000], [0, 2000]];
@@ -415,8 +646,69 @@ test('buildings on an airfield are marked futuristic, the rest keep their roll',
     else if (x(i) > 2400) { assert.ok(!isAirportStyle(roll) && roll >= 0 && roll < 1); plain++; }
   }
   assert.ok(airport > 0 && plain > 0);
-  const wall = { rgb: [120, 130, 140] as [number, number, number], nx: 0, nz: 127, cols: 12, colW: 3, rowStep: 3.4, paneH: 1.6, foot0: 0, u0: 0, u1: 12, slope: 0 };
+  const wall = { rgb: [120, 130, 140] as [number, number, number], nx: 0, nz: 127, cols: 12, colW: 3, rowStep: 3.4, foot0: 0, u0: 0, u1: 12, slope: 0 };
   assert.equal(doorSteps({ ...wall, style: [0.1, 2.3, 12] }).length, 0);
+});
+
+test('a complete downhill wall in a cross-tile building uses the local grade', () => {
+  const tile = { z: 14, x: 11107, y: 3981 };
+  // The roof is fixed by the uphill wing. A complete oblique return
+  // measured in tile and world units differs only by rounding.
+  const ring = [[2060,570],[1970,553],[1987,463],[2077,480]];
+  const outline = ring.map(([x,z]): [number,number] => [tile.x*4096+x, tile.y*4096+z]);
+  const buildingAssemblies = new Map([['0:0', {
+    key:'hill', height:5, base:0, crest:6, contours:[outline], outline,
+  }]]);
+  const data = buildTile(buildingPbf([ring]), tile, {
+    chunks:1, windows:false, detailed:{region:'Russia'}, buildingAssemblies,
+    terrain:{grid:1, heights:new Float32Array(4)}, facesStreet:()=>true,
+  });
+  const c=data.chunks[0];
+  assert.equal(c.wallQuads.length,4);
+  for (const q of c.wallQuads) assert.ok(c.win[4*q+1]>=3, 'all four walls have room for three storeys');
+});
+
+test('a shallow slope already exposes the foundation below the entrance level', () => {
+  const tile = { z: 14, x: 7808, y: 6190 };
+  const ring = [[512, 512], [3584, 512], [3584, 768], [512, 768]];
+  const heights = Float32Array.of(0, 2, 0, 2);
+  const c = buildTile(buildingPbf([ring], 8), tile, {
+    chunks: 1, detailed: { region: 'Portugal' }, windows: false, terrain: { heights, grid: 1 },
+  }).chunks[0];
+  const walls = [...c.wallQuads].filter(q => Math.abs(c.normals[q * 3 + 2]) > 120 && c.win[q * 4] > 0);
+  assert.equal(walls.length, 2);
+  for (const q of walls) {
+    const high = Math.max(c.winSize[q * 4 + 2], c.winSize[(q + 1) * 4 + 2]);
+    assert.ok(near(-high * c.win[q * 4 + 3], STEP_RISE), 'first floor starts one step above the uphill end');
+  }
+});
+
+test('the wall reaches the bottom of a hollow deeper than the standard skirt', () => {
+  const tile = { z: 14, x: 7808, y: 6190 };
+  const ring = [[128, 512], [3968, 512], [3968, 720], [128, 720]];
+  const grid = 8, heights = new Float32Array((grid + 1) ** 2);
+  heights[grid + 1 + 4] = -6;
+  const c = buildTile(buildingPbf([ring], 8), tile, {
+    chunks: 1, detailed: { region: 'Portugal' }, windows: false, terrain: { heights, grid },
+  }).chunks[0];
+  const q = c.wallQuads.find(q => c.normals[q * 3 + 2] < -120);
+  assert.ok(q !== undefined);
+  assert.ok(c.positions[q * 3 + 1] < -6);
+  assert.ok(c.positions[(q + 1) * 3 + 1] < -6);
+});
+
+test('a low hall spans a ridge without burying its only storey', () => {
+  const tile = { z: 14, x: 7808, y: 6190 };
+  const ring = [[128, 512], [3968, 512], [3968, 720], [128, 720]];
+  const grid = 8, heights = new Float32Array((grid + 1) ** 2);
+  heights[grid + 1 + 3] = 4;
+  const data = buildTile(buildingPbf([ring], 5), tile, {
+    chunks: 1, detailed: { region: 'Portugal' }, windows: false, terrain: { heights, grid },
+  });
+  const c = data.chunks[0];
+  const crest = data.footprints.roofs[7];
+  assert.ok(crest + 5 - 4 >= 3.19, 'a whole room at the highest crossing');
+  for (const q of c.wallQuads) assert.equal(c.ground[q + 2], crest, 'collision and roof use the same height');
 });
 
 test('a hillside crest between corners masks an entire lower facade row', () => {
@@ -434,9 +726,11 @@ test('a hillside crest between corners masks an entire lower facade row', () => 
   const rows = [...slope.windowStart].filter((_, i) => slope.win[i * 4] > 0 && Math.abs(slope.positions[i * 3 + 2] - north) < 0.01
     && slope.normals[i * 3 + 2] < -120);
   assert.equal(rows.length, 4);
-  assert.ok(rows.every(row => row === rows[0] && row > 0));
+  assert.ok(rows.every(row => row === rows[0] && (row & 255) > 0 && (row >> 8) > 0));
   assert.ok(slope.windowStart.some((row, i) => row === 0 && slope.win[i * 4] > 0));
-  assert.deepEqual(flat.positions, slope.positions);
+  const shell = (c: typeof flat) => c.positions.filter((_, i) => c.win[Math.floor(i / 3) * 4 + 1] !== STEP_ROWS);
+  assert.deepEqual(shell(flat), shell(slope));
+  assert.ok(slope.positions.length < flat.positions.length, 'omit the steps of buried doors');
   for (const chunk of [flat, slope]) {
     const [x0, y0, z0, x1, y1, z1, lo, hi] = chunk.bounds!;
     for (let i = 0; i < chunk.ground.length; i++) {
@@ -485,6 +779,71 @@ test('cross-tile assembly joins geometry before styling without joining unrelate
   assert.equal(wallB.offset, 196, 'window phase continues from the first fragment');
 });
 
+test('both tiles space windows from the high end of a shared downhill wall', () => {
+  const sides = [
+    [[4056, 1000], [4096, 1000], [4096, 1060], [4056, 1060]],
+    [[0, 1000], [40, 1000], [40, 1060], [0, 1060]],
+  ].map((ring, i) => ({ tile: { z: 14, x: 7808 + i, y: 6190 }, buffer: buildingPbf([ring], 5) }));
+  const result = sides.map(({ tile, buffer }, i) => {
+    const assemblies = assembleBuildings(sides, tile);
+    for (const a of assemblies.values()) a.crest = 6;
+    const span = tileSpan(tile.z), across = (x: number) => 2 + (x / span + i - 1) * 64;
+    const c = buildTile(buffer, tile, {
+      chunks: 1, windows: false, detailed: { region: 'Portugal' }, buildingAssemblies: assemblies,
+      terrain: { grid: 1, heights: Float32Array.of(across(0), across(span), across(0), across(span)), across },
+    }).chunks[0];
+    const q = [...c.wallQuads].find(q => c.normals[q * 3 + 2] < -120)!;
+    assert.ok(q != null && c.win[q * 4 + 1] >= 2, 'room for two floors below the common roof');
+    return [c.win[q * 4 + 1], c.win[q * 4 + 3], c.facade[(q + 2) * 3 + 1]];
+  });
+  assert.deepEqual(result[0], result[1]);
+});
+
+test('clipped facades weld mismatched cuts, including UV phase and colours on both tile axes', () => {
+  for (const axis of [0, 1]) {
+    // A diagonal facade, independently rounded and subdivided at the cut.
+    const sources = [
+      [[4056, 1000], [4096, 1011], [4096, 1030], [4096, 1050], [4056, 1040]],
+      [[0, 1010], [40, 1020], [40, 1060], [0, 1051]],
+    ].map((ring, i) => ({
+      tile: { z: 14, x: 7808 + (axis ? 0 : i), y: 6190 + (axis ? i : 0) },
+      buffer: buildingPbf([axis ? ring.map(([x, y]) => [3000 - y, x]) : ring]),
+    }));
+    const halves = sources.map(({ tile, buffer }, i) => {
+      const buildingAssemblies = assembleBuildings(i ? sources.slice().reverse() : sources, tile);
+      assert.equal(buildingAssemblies.get('0:0')!.outline?.length, 4);
+      const built = buildTile(buffer, tile, { buildingAssemblies, chunks: 1, detailed: { region: 'Portugal' },
+        cityCenter: [-8.42922, 40.20805], facadeSkin: 4, windows: false });
+      assert.equal(built.footprints.mixedRise, undefined);
+      const c = built.chunks[0], border = i ? 0 : tileSpan(14);
+      const ends = [];
+      for (const q of c.wallQuads) {
+        for (const v of [q, q + 1]) {
+          const a = 3 * v;
+          if (Math.abs(c.positions[a + 2 * axis] - border) > 0.0005) continue;
+          ends.push({
+            along: c.positions[a + 2 * (1 - axis)], style: [...c.style.slice(a, a + 3)],
+            colour: [...c.colors.slice(a, a + 3)], normal: [...c.normals.slice(a, a + 3)],
+            uv: [...c.facade.slice(a, a + 3)], grid: [...c.win.slice(v * 4, v * 4 + 4)],
+            top: c.positions[3 * (q + 2) + 1], pitch: built.footprints.pitchMask![0],
+          });
+        }
+      }
+      assert.equal(ends.length, 2, 'two continuous outside walls, no internal partition');
+      return ends.sort((a, b) => a.along - b.along);
+    });
+    assert.deepEqual(halves[0], halves[1]);
+  }
+});
+
+test('a building ending exactly at the east edge keeps its wall when its neighbour has no continuation', () => {
+  const tile = { z: 14, x: 7808, y: 6190 };
+  const buffer = buildingPbf([[[4056, 1000], [4096, 1000], [4096, 1040], [4056, 1040]]]);
+  const data = buildTile(buffer, tile, { chunks: 1, detailed: { region: 'Portugal' },
+    windows: false, buildingAssemblies: assembleBuildings([{ tile, buffer }], tile) });
+  assert.equal(data.chunks[0].wallQuads.length, 4);
+});
+
 test('an assembled building keeps its palette across different tile cuts', () => {
   const make = (ring: number[][]) => {
     const vt = Object.create(VectorTile.prototype) as VectorTile;
@@ -506,6 +865,42 @@ test('an assembled building keeps its palette across different tile cuts', () =>
   assert.deepEqual(palette(a.chunks), palette(b.chunks));
 });
 
+test('a flat roof crossing a tile cut covers the overlapping wing once and leaves its extension', () => {
+  // A concave outline and a local part of the same height, as at Forum Coimbra.
+  const outline = [[3500, 100], [4096, 100], [4096, 600], [3800, 600], [3800, 500], [3500, 500]];
+  const wing = [[3450, 200], [3700, 200], [3700, 550], [3450, 550]];
+  const right = { tile: { z: 14, x: 7808, y: 6190 }, buffer: buildingPbf([
+    [[0, 100], [200, 100], [200, 600], [0, 600]],
+  ]) };
+  for (const rings of [[wing, outline], [outline, wing]]) {
+    const left = { tile: { z: 14, x: 7807, y: 6190 }, buffer: buildingPbf(rings) };
+    const data = buildTile(left.buffer, left.tile, { chunks: 8, windows: false, detailed: { region: 'Portugal' },
+      buildingAssemblies: assembleBuildings([left, right], left.tile) });
+    assert.equal(data.stats.buildings, 2);
+    const scale = 4096 / tileSpan(14);
+    // Overlap, exposed ends, main deck, outside, and the cornice crossing the wing.
+    const samples = [[3620, 379], [3473, 384], [3641, 522], [4000, 235], [3774, 567], [3499.8, 379]];
+    const hits = samples.map(() => [] as string[]);
+    for (const c of data.chunks) {
+      const x = (v: number) => c.positions[v * 3] * scale;
+      const z = (v: number) => c.positions[v * 3 + 2] * scale;
+      for (let i = 0; i < c.index.length; i += 3) {
+        const a = c.index[i], b = c.index[i + 1], d = c.index[i + 2];
+        if (c.normals[a * 3 + 1] !== 127 || c.positions[a * 3 + 1] !== data.footprints.heights[0]) continue;
+        samples.forEach(([px, pz], j) => {
+          const inside = (u: number, v: number) => (z(v) - z(u)) * (px - x(u)) > (x(v) - x(u)) * (pz - z(u));
+          if (inside(a, b) && inside(b, d) && inside(d, a)) {
+            hits[j].push(c.colors.slice(3 * a, 3 * a + 3).join(',') + '/' + c.style[3 * a + 1]);
+          }
+        });
+      }
+    }
+    assert.deepEqual(hits.map(h => h.length), [1, 1, 1, 1, 0, 1]);
+    assert.deepEqual(hits[0], hits[3], 'the main roof owns the shared patch');
+    assert.deepEqual(hits[5], hits[3], 'the cornice and main deck have the same finish');
+  }
+});
+
 test('the tile builder gives adjoining building parts one stable style', () => {
   const vt = Object.create(VectorTile.prototype) as VectorTile;
   const rings = [
@@ -521,6 +916,32 @@ test('the tile builder gives adjoining building parts one stable style', () => {
   assert.ok(style.length > 0);
   for (let i = 0; i < style.length; i += 3) assert.deepEqual([...style.subarray(i, i + 3)], [...style.subarray(0, 3)]);
   assert.deepEqual(buildTile(vt, { z: 14, x: 7808, y: 6190 }, { chunks: 1, windows: false }).chunks[0].style, style);
+});
+
+test('footprint grouping preserves source order across hidden and duplicate parts', () => {
+  // The upstairs volume arrives before its foundation, with another house in between.
+  const parts = [
+    { x: 100, base: 20, height: 35 },
+    { x: 300, base: 0, height: 16, hidden: true },
+    { x: 100, base: 20, height: 35 },
+    { x: 500, base: 0, height: 12 },
+    { x: 100, base: 0, height: 20 },
+  ];
+  const reads = parts.map(() => 0);
+  const vt = Object.create(VectorTile.prototype) as VectorTile;
+  vt.layers = { building: { extent: 4096, length: parts.length, feature(i: number) {
+    reads[i]++;
+    const { x, base, height, hidden } = parts[i];
+    return {
+      type: 3, properties: { render_height: height, render_min_height: base, hide_3d: !!hidden },
+      loadGeometry: () => [[{ x, y: 100 }, { x: x + 80, y: 100 }, { x: x + 80, y: 180 }, { x, y: 180 }, { x, y: 100 }]],
+    };
+  } } } as unknown as VectorTile['layers'];
+  const data = buildTile(vt, { z: 14, x: 4823, y: 6156 }, { chunks: 1, windows: false });
+  assert.deepEqual(reads, [1, 1, 1, 1, 1]);
+  assert.equal(data.stats.features, parts.length);
+  assert.deepEqual([...data.footprints.bases], [20, 0, 0]);
+  assert.deepEqual(Array.from(data.footprints.heights, Math.floor), [35, 12, 20]);
 });
 
 test('stacked building parts keep their foundations and duplicate volumes are removed', () => {
@@ -696,16 +1117,54 @@ test('the car drives the ground as drawn: on the bank, never under the river', a
   assert.ok(wetPoints > 10, `the Coimbra tile has its river (${wetPoints} bed points lifted to the bank)`);
 });
 
+test('surface indices never use the WebGL2 restart value for a vertex', async () => {
+  const { surfaceIndexType } = await import('../src/world3d/tiles/surfaceGeometry.ts');
+  assert.equal(surfaceIndexType(65535), Uint16Array);
+  assert.equal(surfaceIndexType(65536), Uint32Array);
+});
+
 test('world tile: terrain, roads facing up, gameplay features and raw data kept', async () => {
-  const { buildWorldTile, GAMEPLAY_LAYERS } = await import('../src/world3d/tiles/worldTile.ts');
+  const { buildWorldTile, GAMEPLAY_LAYERS, worldTransferables } = await import('../src/world3d/tiles/worldTile.ts');
   const { unpackLayer } = await import('../src/world3d/tiles/packedLayer.ts');
   const raw = pbf.buffer.slice(pbf.byteOffset, pbf.byteOffset + pbf.byteLength) as ArrayBuffer;
   const dem = new Float32Array(256 * 256).fill(50);
-  const data = buildWorldTile(raw, tile, { dem, chunks: 4, inset: 0, grid: 32, region: 'Portugal' });
+  const data = buildWorldTile(raw, tile, { dem, chunks: 4, inset: 0, grid: 32, region: 'Portugal', facadeSkin: 4 });
+  const transfer = worldTransferables(data);
+  const buffers = new Set(transfer);
+  assert.equal(buffers.size, transfer.length);
+  for (const mesh of [data.ground.terrain, ...data.ground.layers, data.ground.water,
+    data.streams, data.roads, data.roadEdges, data.roadMarks, data.rails]) {
+    if (!mesh.index.length) continue;
+    assert.ok(mesh.bounds?.groundSpan);
+    if (mesh.index.length >= 4096 * 3) {
+      assert.ok(mesh.cells);
+      assert.ok(buffers.has(mesh.cells.boxes.buffer as ArrayBuffer));
+      assert.ok(buffers.has(mesh.cells.ends.buffer as ArrayBuffer));
+      assert.equal(mesh.cells.ends[mesh.cells.ends.length - 1] >>> 6, mesh.index.length);
+    }
+    assert.equal(mesh.index.BYTES_PER_ELEMENT, mesh.ground.length <= 65535 ? 2 : 4);
+    assert.ok(buffers.has(mesh.index.buffer as ArrayBuffer));
+  }
+  assert.ok(data.buildings.chunks.some(c => c.facadeIndex));
+  for (const { facadeIndex } of data.buildings.chunks) if (facadeIndex) {
+    assert.equal(facadeIndex.skin, 4);
+    assert.ok(buffers.has(facadeIndex.array.buffer as ArrayBuffer));
+    assert.ok(buffers.has(facadeIndex.ranges.buffer as ArrayBuffer));
+  }
   // detailed look: window grids on walls, roof props exist
   let withWindows = 0;
   for (const c of data.buildings.chunks) {
-    for (let i = 0; i < c.win.length; i += 4) if (c.win[i] > 0) withWindows++;
+    const quads: number[] = [];
+    for (let v = 0; v < c.ground.length; v++) if (c.win[4 * v] >= 1) {
+      quads.push(v);
+      for (let j = 1; j < 4; j++) assert.equal(c.win[4 * (v + j)], c.win[4 * v]);
+      v += 3;
+    }
+    withWindows += 4 * quads.length;
+    assert.deepEqual(c.wallQuads, Uint32Array.from(quads));
+    assert.equal(c.center.length, 2 * quads.length);
+    assert.ok(buffers.has(c.wallQuads.buffer as ArrayBuffer));
+    assert.ok(buffers.has(c.center.buffer as ArrayBuffer));
     assert.equal(c.win.length / 4, c.positions.length / 3);
     assert.equal(c.winSize.length / 4, c.positions.length / 3);
   }
@@ -829,6 +1288,65 @@ test('road smoothing keeps an even grade exact at a road end and evens out DEM n
   const before = err();
   flattenUnderRoads(N, grid, long, new Uint8Array(n * n), 3);
   assert.ok(err() < before * 0.6, `noise ${before.toFixed(2)} -> ${err().toFixed(2)}`);
+});
+
+test('a pair of isolated dry samples inside a road block follow the surrounding grade', async () => {
+  const { flattenUnderRoads } = await import('../src/world3d/tiles/groundVector.ts');
+  const grid = 12, n = grid + 1;
+  const heights = Float32Array.from({ length: n * n }, (_, k) => (k % n) * .5 + Math.floor(k / n) * .25);
+  const mask = new Uint8Array(n * n).fill(1), wet = new Uint8Array(n * n);
+  const gap = 6 * n + 5, pond = 3 * n + 9;
+  for (const i of [gap, gap + 1, pond]) {
+    mask[i] = 0;
+    heights[i] += 5;
+  }
+  wet[pond] = 1;
+  flattenUnderRoads(heights, grid, mask, wet);
+  assert.ok(Math.abs(heights[gap] - 4) < .35 && Math.abs(heights[gap + 1] - 4.5) < .35);
+  assert.equal(heights[pond], 10.25);
+});
+
+test('a skew street block follows the local plane on both sides of a ridge', async () => {
+  const { flattenUnderRoads } = await import('../src/world3d/tiles/groundVector.ts');
+  const grid = 12, n = grid + 1, center = 6 * n + 6;
+  for (const sign of [-1, 1]) {
+    const h = Float32Array.from({ length: n * n }, (_, k) => (k % n) * .5 + Math.floor(k / n) * .25);
+    const mask = new Uint8Array(h.length), wet = new Uint8Array(h.length);
+    for (const offset of [2+n, 2*n-1, -2-n, 1-2*n, n+1, 1-n, -n-1, n-1]) mask[center + offset] = 1;
+    h[center] += sign * 5;
+    const remote = center + 5*n;
+    h[remote] += 5;
+    flattenUnderRoads(h, grid, mask, wet, 3);
+    assert.ok(Math.abs(h[center] - 4.5) < .25);
+    assert.equal(h[remote], 10.75);
+  }
+});
+
+test('small Mercator cells smooth an urban ridge across a shared tile edge', async () => {
+  const { buildGround, surveyGround, carveGround } = await import('../src/world3d/tiles/groundVector.ts');
+  const grid = 64, span = tileSpan(14), n = grid + 1;
+  const vt = new VectorTile(new PbfReader(buildingPbf([])));
+  const tiles = [0, 1].map(i => {
+    const g = carveGround(surveyGround(vt, span, grid, null, .38));
+    g.onRoad.fill(1);
+    for (let k = 0; k < g.H.length; k++) {
+      const z = Math.floor(k / n) + (i - 1) * grid;
+      g.H[k] = 10 * Math.exp(-((k % n - 32) ** 2 + z * z) / 8);
+    }
+    return g;
+  });
+  const draw = (north: number, i: number) => buildGround(vt, span, grid, null, .38, true,
+    [0, north + (1 - i) * span], (dx, dy) => dx === 0 ? tiles[i + dy] : undefined).driveHeights;
+  const a = draw(10_300_000, 0), b = draw(10_300_000, 1);
+  assert.deepEqual(a.slice(grid * n), b.slice(0, n));
+  assert.ok(b[32] < draw(0, 1)[32] - 1);
+});
+
+test('a road skimming a terrain triangle still smooths its opposite corner', async () => {
+  const { roadMask } = await import('../src/world3d/tiles/groundVector.ts');
+  const mask = roadMask(10, 30, [80, 91, 150, 91, 2]);
+  assert.equal(mask[4 * 11 + 4], 1);
+  assert.equal(mask[6 * 11 + 6], 0);
 });
 
 test('grid under a road is smoothed, slopes and tile borders are kept', async () => {

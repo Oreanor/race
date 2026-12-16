@@ -22,7 +22,7 @@ export type SimpleLitUniforms = {
    */
   uGlow: { value: number };
   uLampColor: { value: THREE.Color };
-  /** 0 lamps light a cone down (classic heads), 1 all around (glass posts) */
+  /** 0 lamps light a cone down, 1 all around (neon fins) */
   uLampOmni: { value: number };
   uExag: { value: number };
   uCameraPos: { value: THREE.Vector3 };
@@ -76,7 +76,7 @@ function bark() {
 }
 
 /** GLSL (vertex): the point and normal in the plant's own frame, in metres, for the leaves. */
-const LEAF_VERTEX = /* glsl */ `
+export const LEAF_VERTEX = /* glsl */ `
   varying vec3 vLeafPos;
   varying vec3 vLeafN;
   void leafFrame(vec3 local, vec3 localNormal, mat4 inst) {
@@ -93,26 +93,25 @@ const LEAF_VERTEX = /* glsl */ `
  * (it stays on the plant: on world positions it slid at every rebase), a tile every 3.2 m,
  * fading out with distance (far leaves would only shimmer); and warmer / cooler patches.
  */
-const LEAF_FRAGMENT = /* glsl */ `
+export const LEAF_FRAGMENT = /* glsl */ `
   uniform sampler2D uLeaves;
   uniform float uLeavesOn;
   varying vec3 vLeafPos;
   varying vec3 vLeafN;
   vec3 leafy(vec3 color, float dist) {
-    vec3 w = abs(normalize(vLeafN));
-    w = w * w * w * w;
-    w /= (w.x + w.y + w.z + 1e-4);
+    if (dist >= 120.0 || uLeavesOn < 0.5) return color;
+    vec3 w = vLeafN * vLeafN;
+    w *= w;
+    w /= w.x + w.y + w.z + 1e-4;
     vec3 p = vLeafPos / 3.2;
-    float near = 1.0 - smoothstep(35.0, 120.0, dist);
-    float leaf = 0.5;
-    // past 120 m the leaves count for nothing: no three texture reads for them there
-    if (uLeavesOn > 0.5 && near > 0.0) leaf = texture2D(uLeaves, p.zy).r * w.x + texture2D(uLeaves, p.xz).r * w.y + texture2D(uLeaves, p.xy).r * w.z;
-    color *= 1.0 + (leaf - 0.5) * 1.15 * near;
-    // some leaves warmer, some cooler: one crown is never one colour
-    float patchy = sin(vLeafPos.x * 1.3 + vLeafPos.y * 0.9) * sin(vLeafPos.z * 1.1 - vLeafPos.y * 1.4);
-    return color * (1.0 + patchy * vec3(0.1, 0.04, -0.08));
+    float leaf = texture2D(uLeaves, p.zy).r * w.x + texture2D(uLeaves, p.xz).r * w.y + texture2D(uLeaves, p.xy).r * w.z;
+    // Warm highlights, cool shadows. Let the same leaf pattern drive both tone and tint.
+    float ink = (smoothstep(0.22, 0.78, leaf) - 0.5) * (1.0 - smoothstep(35.0, 120.0, dist));
+    return color * (1.0 + ink * vec3(0.65, 0.53, 0.38));
   }
 `;
+
+export { leaves as leafTextures, bark as barkTextures };
 
 /**
  * A prop's surface from the building atlases (buildingAtlas): metal, brick, stone, concrete…
@@ -204,8 +203,6 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       uColor: { value: new THREE.Color(color) }, // linear working colour
       uTime: worldTime,
       uSeason: seasonWeights,
-      // world BaseUniforms may already carry uSkin; keep a default for standalone hosts
-      uSkin: 'uSkin' in uniforms ? (uniforms as { uSkin: { value: number } }).uSkin : { value: 0 },
       ...(options.foliage ? leaves() : {}),
       // uSurf: material, metres per tile, strength
       ...(surface ? { ...buildingAtlas(), uSurf: { value: new THREE.Vector3(surface.m, surface.tile ?? ATLAS_TILE_M[surface.m] ?? 2, surface.strength ?? 0.7) } } : {}),
@@ -236,7 +233,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
         ${SURFACE_VERTEX}
       #endif
       #ifdef GLOW_PARTS
-        attribute float aGlow;
+        attribute vec4 aLamp;
         // per lamp: 1 lit, 0 knocked down (dark)
         attribute float iOn;
         varying float vGlow;
@@ -256,7 +253,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
           #endif
         #endif
         #ifdef GLOW_PARTS
-          vGlow = aGlow * iOn;
+          vGlow = aLamp.a * iOn;
         #endif
         vec3 local = position;
         #if defined(FADE) && defined(USE_INSTANCING)
@@ -305,7 +302,9 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
             p.z += cos(uTime * 0.95 + phase.y) * amp * 0.7;
           #endif
         #endif
-        #ifdef USE_INSTANCING_COLOR
+        #ifdef GLOW_PARTS
+          vTint = aLamp.rgb;
+        #elif defined(USE_INSTANCING_COLOR)
           vTint = instanceColor;
         #else
           vTint = vec3(1.0);
@@ -359,7 +358,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       #endif
       #ifdef GLOW_PARTS
         varying float vGlow;
-        uniform float uSkin;
+        uniform float uLampOmni;
       #endif
       void main() {
         vec3 n = normalize(vNormal);
@@ -387,7 +386,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
           color = leafy(color, distance(vWorld, uCameraPos));
           vec3 toEye = normalize(uCameraPos - vWorld);
           float rim = pow(1.0 - max(dot(n, toEye), 0.0), 2.0);
-          color += uColor * tint * vec3(0.18, 0.22, 0.1) * rim;
+          color += uColor * tint * vec3(0.12, 0.15, 0.07) * rim;
         #else
           // read on the shaded side too: a prop in a house's shadow is as dim as the ground there
           float sunSeen = sunShadow(vWorld, n);
@@ -404,12 +403,10 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
           color += uSunColor * 0.88 * spec + uAmbient * 0.07 * max(n.y, 0.0);
         #endif
         #ifdef GLOW_PARTS
-          // lamp head / neon tube: warm classic, cyan futuristic (skin index 2)
-          float futuristic = step(1.5, uSkin) * (1.0 - step(2.5, uSkin));
-          vec3 lampGlow = mix(vec3(1.0, 0.78, 0.45), vec3(0.35, 0.92, 1.2), futuristic);
-          float strength = mix(2.2 * uNight, 0.65 + 3.1 * uNight, futuristic);
-          color += glowing(lampGlow) * strength * vGlow;
-          color = mix(color, lampGlow * 0.55, vGlow * futuristic * (0.35 + 0.45 * uNight));
+          // The diffuser's daytime tint is also the colour it emits at night.
+          float strength = mix(2.2 * uNight, 0.65 + 3.1 * uNight, uLampOmni);
+          color += glowing(tint) * strength * vGlow;
+          color = mix(color, tint * 0.55, vGlow * uLampOmni * (0.35 + 0.45 * uNight));
         #endif
         float fog = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos))) * uTileFade;
         color = mix(color, pow(uFogColor, vec3(2.2)), fog);
@@ -447,16 +444,20 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
       attribute vec3 iBark;
       attribute vec4 iTraits;
       attribute float iChar;
+      attribute float iBreak;
       attribute float aPart;
-      attribute float aShade;
-      attribute vec3 aCenter;
+      attribute float aJoin;
+      attribute vec4 aCenter;
       varying vec3 vNormal;
       varying vec3 vWorld;
       varying vec3 vColor;
       varying float vLeaf;
       varying float vShade;
+      varying float vClip;
       ${LEAF_VERTEX}
       void main() {
+        // iBreak > 0 keeps the stump (below the cut); < 0 is the piece that comes off
+        vClip = (iBreak > 0.001 && aJoin >= iBreak) || (iBreak < -0.001 && aJoin < -iBreak) ? 1.0 : 0.0;
         float hash = dot(instanceMatrix[3].xz, vec2(0.1031, 0.11369)); hash = fract(hash * (hash + 33.33));
         float habit = iTraits.x;
         #ifdef SHADOW_PASS
@@ -481,6 +482,7 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
           leaf = mix(summer, autumn, 0.7 * uSeason.z);
           leaf = mix(leaf, vec3(0.9, 0.925, 0.95), uSeason.w * uSnow);
         }
+        float aShade = aCenter.w;
         vLeaf = aPart;
         vShade = aShade;
         // (on bark: which bark. The birch shape is also the alder's and the willow's, whose bark
@@ -489,7 +491,7 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
         vColor = aPart > 0.5 ? leaf : mix(iBark, vec3(0.014, 0.010, 0.008), iChar);
         vec3 local = position;
         // each foliage mass shrinks into its own centre (no sliding toward the trunk); at zero it is gone
-        if (aPart > 0.5) local = mix(aCenter, local, leafy * (1.0 - iChar));
+        if (aPart > 0.5) local = mix(aCenter.xyz, local, leafy * (1.0 - iChar));
         #ifdef SMALL_FADE
           vec4 foot = modelMatrix * vec4(instanceMatrix[3].xyz, 1.0);
           foot.y += iGround * uExag;
@@ -498,6 +500,8 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
         #endif
         leafFrame(local, normal, instanceMatrix);
         #ifdef SMALL_FADE
+          // A finer leaf pattern on bushes and clipped hedges.
+          vLeafPos *= 1.8;
           local *= keep;
         #endif
         vec4 p = instanceMatrix * vec4(local, 1.0);
@@ -531,6 +535,7 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
       varying vec3 vColor;
       varying float vLeaf;
       varying float vShade;
+      varying float vClip;
       ${LEAF_FRAGMENT}
 
       float barkHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -566,6 +571,7 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
         return color * mix(1.0, mix(0.5, 1.22, furrow) * (0.9 + 0.2 * ridge), near);
       }
       void main() {
+        if (vClip > 0.5) discard;
         vec3 n = normalize(vNormal);
         if (!gl_FrontFacing) n = -n;
         vec3 color;
@@ -577,7 +583,7 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
           color = vColor * light * mix(0.72, 1.08, vShade);
           color = leafy(color, distance(vWorld, uCameraPos));
           float rim = pow(1.0 - max(dot(n, normalize(uCameraPos - vWorld)), 0.0), 2.0);
-          color += vColor * vec3(0.18, 0.22, 0.1) * rim;
+          color += vColor * vec3(0.12, 0.15, 0.07) * rim;
         } else {
           // read on the shaded side too: a prop in a house's shadow is as dim as the ground there
           float sunSeen = sunShadow(vWorld, n);

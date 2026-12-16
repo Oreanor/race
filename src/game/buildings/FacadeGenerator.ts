@@ -175,17 +175,11 @@ export function quietEnds(recipe: BuildingRecipe) {
   return unitRand(recipe.seed ^ 0x9e1) < 0.4;
 }
 
-/**
- * The window grid one wall gets at lod 1 (what layoutFacade places there, without building
- * the pieces): evenly spaced columns, one row per floor, all panes the same size.
- */
-export function facadeGrid(length: number, base: number, top: number, recipe: BuildingRecipe) {
-  if (length < 1.55) return null;
-  const floors = facadeBands(length, base, base, top, recipe.floorHeight).filter((band) => band.mode === 'windows');
+/** One vertical layout for every face of a storey, including solid returns. */
+export function facadeRows(base: number, top: number, recipe: BuildingRecipe) {
+  const floors = facadeBands(Infinity, base, base, top, recipe.floorHeight).filter(band => band.mode === 'windows');
   if (!floors.length) return null;
   const spec = openingFor(recipe, true, false);
-  const cols = fitColumns(length, spec.w, bayOf(recipe), quietEnds(recipe));
-  if (!cols) return null;
   const band = floors[0];
   const bandH = band.y1 - band.y0;
   const padTop = Math.max(0.1, bandH * 0.08);
@@ -193,12 +187,47 @@ export function facadeGrid(length: number, base: number, top: number, recipe: Bu
   const avail = bandH - padTop - padBottom;
   if (avail < 0.7) return null;
   const h = Math.min(spec.h, avail);
-  const w = Math.min(spec.w, cols.width);
   const y = band.y0 + padBottom + (avail - h) * 0.42 + h / 2;
-  const x = cols.margin + cols.width / 2;
-  const step = cols.count > 1 ? cols.width + cols.gap : Math.max(w * 2, length);
-  const rowStep = floors.length > 1 ? bandH : Math.max(h * 2, top - base);
-  return { n: cols.count, m: floors.length, step, rowStep, w, h, u0: x - step / 2, v0: y - rowStep / 2 };
+  // Extra height above a single floor belongs to the roof wall. Keep the
+  // sill near eye level and repeat at a normal pitch on the downhill side.
+  const single = floors.length === 1;
+  const rowStep = single ? Math.max(h * 2, Math.min(top - base, recipe.floorHeight)) : bandH;
+  const v0 = single ? Math.min(y - rowStep / 2, base + .18) : y - rowStep / 2;
+  return { m: floors.length, rowStep, h, v0 };
+}
+
+/**
+ * The window grid one wall gets at lod 1 (what layoutFacade places there, without building
+ * the pieces): evenly spaced columns, one row per floor, all panes the same size.
+ * Fit complete bays, not just the central sash. The required edge space clears
+ * neighbouring trim. Use the preferred space only if the existing bays still fit.
+ */
+export function facadeGrid(length: number, base: number, top: number, recipe: BuildingRecipe, street = false,
+  edges?: { required: number; preferred: number; rounded?: boolean }) {
+  if (length < 1.55) return null;
+  const rows = facadeRows(base, top, recipe);
+  if (!rows) return null;
+  const spec = openingFor(recipe, true, false);
+  // Two facets of a rounded frontage share the masonry between windows.
+  // Keep the entire opening on its own plane, with a reveal on both sides.
+  const frontage = street || edges?.rounded;
+  const pier = edges?.rounded ? 0.5 : 0.75;
+  const cols = fitColumns(length, spec.w, bayOf(recipe), !frontage && quietEnds(recipe))
+    ?? (frontage && length >= 2 * pier + 1.1 ? { count: 1, width: length - 2 * pier, gap: 0 } : null);
+  if (!cols) return null;
+  const pitch = cols.count > 1 ? Math.min(cols.width + cols.gap, length / cols.count) : length;
+  let step = pitch;
+  if (edges) {
+    const preferred = (length - 2 * edges.preferred) / cols.count;
+    // Keep at least 2.1 m and 82% of the normal pitch when reserving optional space.
+    const usePreferred = preferred >= Math.max(2.1, pitch * .82);
+    const inset = usePreferred ? Math.max(edges.required, edges.preferred) : edges.required;
+    step = Math.min(pitch, (length - 2 * inset) / cols.count);
+    // Keep room for the whole bay after neighbouring trim takes its share.
+    if (step <= 0 || (edges.rounded && step < 1.55)) return null;
+  }
+  const w = Math.min(spec.w, cols.width, step * 0.6);
+  return { ...rows, n: cols.count, step, w, u0: (length - cols.count * step) / 2 };
 }
 
 function addDoor(out: Placement[], along: number, doorBottom: number, band: Band, slotW: number, recipe: BuildingRecipe, simple: boolean) {

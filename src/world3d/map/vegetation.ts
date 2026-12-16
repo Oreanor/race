@@ -3,11 +3,47 @@ import type { InstanceSet, VegetationData } from '../tiles/vegetationTile.ts';
 import type { BaseUniforms } from './materials.ts';
 import { floraLit, simpleLit, type PropSurface } from './simpleLit.ts';
 import { ATLAS } from './buildingAtlas.ts';
-import { createPieceGeometries } from '@/game/buildings/BuildingGeometry';
+import { createPieceGeometries, ventTexture } from '@/game/buildings/BuildingGeometry';
 import { createCloseTreeModels, createFarFloraModels, createFloraModels } from './floraModels.ts';
 import { FLORA_MODELS } from '../tiles/flora.ts';
-import { RAIL_CATENARY_HEIGHT, RAIL_CONTACT_HEIGHT, RAIL_MAST_HEIGHT, RAIL_MAST_OFFSET } from '../tiles/roadStyle.ts';
+import { COOLER } from '../tiles/facadeRelief.ts';
+import { SKINS, type SkinId } from '../buildings/skins.ts';
+import type { AccentData } from '../tiles/buildTile.ts';
+import { LAMP_HEAD, lampGeometry, railMastGeometry, STREET_PAINT } from './streetModels.ts';
 import { instanceGroups } from './instanceGroups.ts';
+import { floraExtent } from './propCulling.ts';
+
+type RoofGroup = { mask: number; bounds: number[]; data: InstanceSet; shown: boolean };
+const roofGroups = new WeakMap<THREE.InstancedMesh, RoofGroup[]>();
+
+// Keep one draw per roof prop type. Repack only when a cell enters or
+// leaves the shader's range, never on a camera turn or a normal frame.
+function selectRoofGroups(mesh: THREE.InstancedMesh, groups: RoofGroup[], reach: number, bit: number,
+  nearest?: (mesh: THREE.InstancedMesh, bounds?: number[]) => number) {
+  let changed = false;
+  for (const group of groups) {
+    const shown = !!(group.mask & bit) && (!nearest || nearest(mesh, group.bounds) < reach);
+    if (shown !== group.shown) changed = true;
+    group.shown = shown;
+  }
+  if (!changed) return;
+  const ground = mesh.geometry.getAttribute('iGround') as THREE.InstancedBufferAttribute;
+  let count = 0;
+  for (const { shown, data } of groups) {
+    if (!shown) continue;
+    mesh.instanceMatrix.array.set(data.matrices, count * 16);
+    ground.array.set(data.ground, count);
+    if (data.colors) mesh.instanceColor?.array.set(data.colors, count * 3);
+    count += data.count;
+  }
+  mesh.count = count;
+  for (const attr of [mesh.instanceMatrix, ground, mesh.instanceColor]) {
+    if (!attr || !count) continue;
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(0, count * attr.itemSize);
+    attr.needsUpdate = true;
+  }
+}
 
 /** Distance to the nearest point of a batch, in metres. */
 const FLORA_CLOSE = 110;
@@ -46,8 +82,8 @@ const FLORA_SMALL_SHRINK = 0.62;
 /** batches sorted into their cells in one upload step, before any is shown (see buildSteps) */
 const FLORA_SORT_STEP = 12;
 const SMALL = new Set(FLORA_MODELS.map((id, i) => (/^(bush|grass|succulent|hedge)/.test(id) ? i : -1)).filter((i) => i >= 0));
-import { mergeGeometries, mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { modelLoader } from '../../rendering/modelLoader.ts';
 import { asset } from '@/config/basePath';
 import { MONUMENTS, monumentBaseTop, type Monument } from '../tiles/monuments.ts';
 import { FENCE_PARTS, type FencePart } from '../tiles/fenceStyle.ts';
@@ -73,6 +109,7 @@ export const PROP_FADE: Partial<Record<string, readonly [number, number]>> = {
   // fences: the panels' bars and boards are under a pixel long before the old plain rails went
   // (380 m), and there is more to a panel now; slim posts go with them, stone piers show longer
   ...fenceParts((id): readonly [number, number] => (id === 'fencePier' ? [260, 380] : id.startsWith('fencePost') ? [190, 280] : [170, 260])),
+  fenceMilitaryPost: [320, 450], fenceMilitaryPanel: [320, 450],
   chimney: [300, 420], shelter: [400, 550], shelterGlass: [400, 550],
   // tall: the lamps shrink into their heads, so a row of lit heads at night does not sink
   lamp: [650, 900], lampBeam: [350, 500], railMast: [650, 900],
@@ -81,11 +118,6 @@ export const PROP_FADE: Partial<Record<string, readonly [number, number]>> = {
   // were a third of every triangle drawn
   ...Object.fromEntries(MONUMENTS.map((_, i) => [`statue${i}`, STATUE_FADE])),
 };
-/** classic lamp head: where a far lamp shrinks to (lamp metres) */
-const LAMP_HEAD = [1.42, 6.86, 0] as const;
-/** the glass post's middle */
-const NEON_MIDDLE = [0, 1.6, 0] as const;
-
 const pieces = createPieceGeometries();
 
 // Draws the per-tile vegetation planned in the worker: one InstancedMesh per
@@ -147,13 +179,22 @@ function dishGeometry() {
   return shape([new THREE.BoxGeometry(0.07, 0.55, 0.07).translate(0, 0.27, 0), bowl]);
 }
 
-/** An air conditioner box hung on a wall (its back against the wall at z = âˆ’0.2). */
+/** The casing shares the roof vent's fan and louvres. Brackets sample plain metal. */
 function acGeometry() {
-  return shape([
-    new THREE.BoxGeometry(0.85, 0.58, 0.32).translate(0, 0, -0.04),
+  const depth = 0.32;
+  const body = new THREE.BoxGeometry(COOLER.width, COOLER.height, depth).translate(0, 0, depth / 2 - COOLER.offset);
+  const brackets = [
     new THREE.BoxGeometry(0.06, 0.06, 0.3).translate(-0.3, -0.31, -0.05),
     new THREE.BoxGeometry(0.06, 0.06, 0.3).translate(0.3, -0.31, -0.05),
-  ]);
+  ];
+  for (const bracket of brackets) bracket.attributes.uv.array.fill(.48);
+  const { uv, normal } = body.attributes;
+  for (let i = 0; i < uv.count; i++) {
+    if (normal.getZ(i) > .5) uv.setXY(i, (uv.getX(i) * 124 + 2) / 128, (uv.getY(i) * 60 + 66) / 128);
+    else if (Math.abs(normal.getX(i)) > .5) uv.setXY(i, (uv.getX(i) * 60 + 2) / 128, (uv.getY(i) * 60 + 2) / 128);
+    else uv.setXY(i, .48, .48);
+  }
+  return mergeGeometries([body, ...brackets])!;
 }
 
 /**
@@ -165,70 +206,6 @@ function statueStandIn(m: Monument) {
     base: shape([new THREE.BoxGeometry(m.half[0] * 2, monumentBaseTop(m), m.half[1] * 2).translate(0, monumentBaseTop(m) / 2, 0)]),
     figure: shape([new THREE.BoxGeometry(0.01, 0.01, 0.01)]),
   };
-}
-
-/**
- * A sculpted statue cut for the game: stood on the ground at its height, turned to face +Z,
- * its base centred on the spot; the base (every triangle under its top) and the bronze apart,
- * the bronze with its foot at the origin (it stands on the base's top, and tips from there).
- */
-function cutStatue(source: THREE.BufferGeometry, m: Monument) {
-  const whole = source.index ? source.toNonIndexed() : source.clone();
-  for (const name of Object.keys(whole.attributes)) if (name !== 'position') whole.deleteAttribute(name);
-  whole.computeBoundingBox();
-  const box = whole.boundingBox!;
-  const k = m.height / (box.max.y - box.min.y);
-  whole.translate(0, -box.min.y, 0).scale(k, k, k).rotateY(m.yaw).translate(0, m.plinth, 0);
-  const position = whole.getAttribute('position');
-  const top = monumentBaseTop(m);
-  const low: number[] = [], high: number[] = [];
-  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-  for (let i = 0; i < position.count; i += 3) {
-    const under = (position.getY(i) + position.getY(i + 1) + position.getY(i + 2)) / 3 < top;
-    for (let v = i; v < i + 3; v++) {
-      (under ? low : high).push(position.getX(v), position.getY(v), position.getZ(v));
-      if (under) { x0 = Math.min(x0, position.getX(v)); x1 = Math.max(x1, position.getX(v)); z0 = Math.min(z0, position.getZ(v)); z1 = Math.max(z1, position.getZ(v)); }
-    }
-  }
-  const cx = Number.isFinite(x0) ? (x0 + x1) / 2 : 0, cz = Number.isFinite(z0) ? (z0 + z1) / 2 : 0;
-  // the pedestal under it: a foot, a shaft a little in from the sculpture's own step, a cornice
-  // the base's top closed under the bronze's feet (the sculpture is one skin: with the
-  // bronze knocked off, the cut stood open)
-  {
-    let ax0 = Infinity, ax1 = -Infinity, az0 = Infinity, az1 = -Infinity;
-    for (let i = 0; i < low.length; i += 3) {
-      if (low[i + 1] < top - 0.12) continue;
-      ax0 = Math.min(ax0, low[i]); ax1 = Math.max(ax1, low[i]); az0 = Math.min(az0, low[i + 2]); az1 = Math.max(az1, low[i + 2]);
-    }
-    if (Number.isFinite(ax0)) {
-      const mx = (ax0 + ax1) / 2, mz = (az0 + az1) / 2, rx = (ax1 - ax0) / 2 * 0.93, rz = (az1 - az0) / 2 * 0.93, y = top - 0.012;
-      for (let k = 0; k < 16; k++) {
-        const a0 = k / 16 * Math.PI * 2, a1 = (k + 1) / 16 * Math.PI * 2;
-        low.push(mx, y, mz, mx + Math.sin(a0) * rx, y, mz + Math.cos(a0) * rz, mx + Math.sin(a1) * rx, y, mz + Math.cos(a1) * rz);
-      }
-    }
-  }
-  const [hw, hl] = m.half;
-  const foot = Math.min(0.3, m.plinth * 0.2), cornice = Math.min(0.16, m.plinth * 0.12);
-  for (const block of [
-    new THREE.BoxGeometry(hw * 2.2, foot, hl * 2.2).translate(cx, foot / 2, cz),
-    new THREE.BoxGeometry(hw * 1.8, m.plinth - foot - cornice, hl * 1.8).translate(cx, (m.plinth - cornice + foot) / 2, cz),
-    new THREE.BoxGeometry(hw * 2.06, cornice, hl * 2.06).translate(cx, m.plinth - cornice / 2, cz),
-  ]) {
-    const flat = block.toNonIndexed();
-    low.push(...(flat.getAttribute('position').array as Float32Array));
-    flat.dispose(); block.dispose();
-  }
-  const part = (list: number[], drop: number) => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(list, 3));
-    g.translate(-cx, -drop, -cz);
-    // smooth where the sculptor's surface is smooth, creased at its edges
-    const out = mergeVertices(toCreasedNormals(g, Math.PI / 5));
-    out.computeBoundingSphere();
-    return out;
-  };
-  return { base: part(low, 0), figure: part(high, top) };
 }
 
 /** A round stone basin (6 m across, 0.7 m rim) with a column and a bowl in the middle. */
@@ -293,55 +270,12 @@ function goalGeometry() {
   ]);
 }
 
-/** Mark every vertex: 0 metal post, 1 neon / lamp head (shader glow). */
-function withGlow(geometry: THREE.BufferGeometry, glow: number) {
-  const n = geometry.getAttribute('position').count;
-  geometry.setAttribute('aGlow', new THREE.Float32BufferAttribute(new Float32Array(n).fill(glow), 1));
-  return geometry;
-}
-
-/** Classic street lamp: pole, arm over the road (+X), warm head. Meters. */
-function classicLampGeometry() {
-  const pole = withGlow(new THREE.CylinderGeometry(0.07, 0.11, 7, 6).translate(0, 3.5, 0), 0);
-  const base = withGlow(new THREE.CylinderGeometry(0.16, 0.18, 0.5, 6).translate(0, 0.25, 0), 0);
-  const arm = withGlow(new THREE.BoxGeometry(1.5, 0.07, 0.07).translate(0.72, 6.95, 0), 0);
-  const head = withGlow(new THREE.BoxGeometry(0.62, 0.16, 0.3).translate(...LAMP_HEAD), 1);
-  const merged = mergeGeometries([pole, base, arm, head].map((g) => g.toNonIndexed()), false)!;
-  merged.deleteAttribute('uv');
-  return mergeVertices(merged);
-}
-
-function railMastGeometry() {
-  const arm = RAIL_MAST_OFFSET + 0.3;
-  return shape([
-    new THREE.BoxGeometry(0.18, RAIL_MAST_HEIGHT, 0.18).translate(0, RAIL_MAST_HEIGHT / 2, 0),
-    new THREE.BoxGeometry(arm, RAIL_CATENARY_HEIGHT - RAIL_CONTACT_HEIGHT + 0.1, 0.09)
-      .translate(arm / 2, (RAIL_CATENARY_HEIGHT + RAIL_CONTACT_HEIGHT) / 2, 0),
-  ]);
-}
-
-/**
- * Futuristic lamp: a glass post about 3 m tall, glowing blue all over, on a short
- * steel foot; it lights the street all around (no arm, no head).
- */
-function neonLampGeometry() {
-  const foot = withGlow(new THREE.CylinderGeometry(0.2, 0.24, 0.18, 6).translate(0, 0.09, 0), 0);
-  const glass = withGlow(new THREE.CylinderGeometry(0.13, 0.15, 2.9, 6).translate(0, 0.18 + 1.45, 0), 1);
-  const cap = withGlow(new THREE.CylinderGeometry(0.17, 0.13, 0.08, 6).translate(0, 3.12, 0), 0);
-  const merged = mergeGeometries([foot, glass, cap].map((g) => g.toNonIndexed()), false)!;
-  merged.deleteAttribute('uv');
-  return mergeVertices(merged);
-}
-
 function applyLampShape(mesh: THREE.InstancedMesh, shape: THREE.BufferGeometry) {
   const geometry = mesh.geometry;
-  for (const name of ['position', 'normal', 'aGlow']) {
-    const attr = shape.getAttribute(name);
-    if (attr) geometry.setAttribute(name, attr);
-  }
+  for (const name of ['position', 'normal', 'aLamp']) geometry.setAttribute(name, shape.getAttribute(name));
   geometry.setIndex(shape.getIndex());
-  geometry.computeBoundingSphere();
-  mesh.boundingSphere = null;
+  if (!shape.boundingSphere) shape.computeBoundingSphere();
+  geometry.boundingSphere = shape.boundingSphere!.clone();
   groundBounds(mesh);
 }
 
@@ -362,10 +296,11 @@ function groundBounds(mesh: THREE.InstancedMesh) {
 
 /** A lamp's cone of light, in the lamp's own meters: from the head down to the street. */
 function beamGeometry() {
-  const cone = new THREE.ConeGeometry(4.2, 6.85, 20, 1, true).translate(1.42, 6.86 - 3.425, 0);
+  const [x, y] = LAMP_HEAD;
+  const cone = new THREE.ConeGeometry(4.2, y, 20, 1, true).translate(x, y / 2, 0);
   const position = cone.getAttribute('position');
   const glow = new Float32Array(position.count);
-  for (let i = 0; i < position.count; i++) glow[i] = Math.max(0, position.getY(i) / 6.86); // 1 at the head, 0 on the ground
+  for (let i = 0; i < position.count; i++) glow[i] = Math.max(0, position.getY(i) / y); // 1 at the head, 0 on the ground
   cone.setAttribute('aGlow', new THREE.BufferAttribute(glow, 1));
   cone.deleteAttribute('uv');
   cone.deleteAttribute('normal');
@@ -373,7 +308,7 @@ function beamGeometry() {
 }
 
 /**
- * Additive, depth-tested, no depth writes; lit only at night, and not for the glass posts
+ * Additive, depth-tested, no depth writes; lit only at night, and not for the neon fins
  * (the batches are not drawn at all then: see setBeams). Far cones fade out.
  */
 function beamMaterial(uniforms: BaseUniforms) {
@@ -441,15 +376,16 @@ export class VegetationRenderer {
   /** the soft cone of light under every classic lamp head, shown at night */
   private beam: THREE.BufferGeometry;
   private beamMat: THREE.ShaderMaterial;
-  private classicLamp: THREE.BufferGeometry;
-  private neonLamp: THREE.BufferGeometry;
+  private lampShapes = new Map<SkinId, THREE.BufferGeometry>();
   private lampMeshes = new Set<THREE.InstancedMesh>();
-  private futuristic = false;
   private beamsLit = false;
+  private skinBit = 1;
+  private readonly ventMap = ventTexture();
 
   constructor(uniforms: BaseUniforms) {
-    this.classicLamp = classicLampGeometry();
-    this.neonLamp = neonLampGeometry();
+    const lamp = lampGeometry('original');
+    this.lampShapes.set('original', lamp);
+    const paint = STREET_PAINT.original;
     this.geometries = {
       ...createFenceModels(),
       // same shapes as the old detailed layer's roof props
@@ -457,7 +393,7 @@ export class VegetationRenderer {
       vent: pieces.vent,
       antenna: antennaGeometry(), dish: dishGeometry(), ac: acGeometry(),
       bin: binGeometry(), dumpster: dumpsterGeometry(), bollard: bollardGeometry(),
-      lamp: this.classicLamp,
+      lamp,
       railMast: railMastGeometry(),
       fountain: fountainGeometry(), fountainWater: fountainWaterGeometry(), shelter: shelterGeometry(), shelterGlass: shelterGlassGeometry(), goal: goalGeometry(),
     };
@@ -468,7 +404,7 @@ export class VegetationRenderer {
     // piers. One material for the shapes that share a surface and a fade.
     const fenceMats = new Map<string, THREE.Material>();
     const fenceMat = (id: FencePart) => {
-      const surface = /Spear|Estate|PostIron/.test(id) ? 'iron' : id === 'fencePier' ? 'stone' : 'wood';
+      const surface = /Spear|Estate|PostIron|Military/.test(id) ? 'iron' : id === 'fencePier' ? 'stone' : 'wood';
       const key = `${surface}:${PROP_FADE[id]}`;
       const made = fenceMats.get(key) ?? (surface === 'iron' ? simpleLit(0xffffff, uniforms, { shiny: true, fade: PROP_FADE[id], surface: metal(1.5, 0.35) })
         : surface === 'stone' ? lambert(0xffffff, id, { m: ATLAS.stone, strength: 0.9 })
@@ -479,16 +415,18 @@ export class VegetationRenderer {
     this.materials = {
       ...fenceParts(fenceMat),
       // roof clutter: brick chimneys, ribbed vents, panelled air conditioners and dishes
-      chimney: lambert(0xffffff, 'chimney', { m: ATLAS.brick, strength: 0.85 }), vent: lambert(0xffffff, 'vent', { m: ATLAS.corrugated, tile: 1.0, strength: 0.6 }),
-      antenna: lambert(0xffffff, 'antenna'), dish: lambert(0xffffff, 'dish', metal(1.5, 0.4)), ac: lambert(0xffffff, 'ac', metal(1.2, 0.7)),
-      bin: lambert('#3f5a48', 'bin', metal(1.0, 0.6)), dumpster: lambert('#4d6b52', 'dumpster', { m: ATLAS.corrugated, tile: 1.4, strength: 0.8 }),
-      bollard: lambert('#3a3d40', 'bollard', metal(1.5, 0.5)),
-      lamp: simpleLit('#9aa1a8', uniforms, { shiny: true, glow: true, fade: PROP_FADE.lamp, surface: metal(3, 0.45) }),
-      railMast: lambert('#6d7378', 'railMast', metal(3, 0.45)),
+      chimney: lambert(0xffffff, 'chimney', { m: ATLAS.brick, strength: 0.85 }),
+      vent: simpleLit(0xffffff, uniforms, { fade: PROP_FADE.vent, map: this.ventMap }),
+      antenna: lambert(0xffffff, 'antenna'), dish: lambert(0xffffff, 'dish', metal(1.5, 0.4)),
+      ac: simpleLit(0xffffff, uniforms, { fade: PROP_FADE.ac, map: this.ventMap }),
+      bin: lambert(paint.bin, 'bin', metal(1.0, 0.6)), dumpster: lambert('#4d6b52', 'dumpster', { m: ATLAS.corrugated, tile: 1.4, strength: 0.8 }),
+      bollard: lambert(paint.bollard, 'bollard', metal(1.5, 0.5)),
+      lamp: simpleLit(0xffffff, uniforms, { shiny: true, glow: true, fade: PROP_FADE.lamp, surface: metal(3, 0.45) }),
+      railMast: lambert(paint.railMast, 'railMast', metal(3, 0.45)),
       // pale stone, dark bronze (cast, mottled)
 
       fountain: lambert('#cfc6b6', undefined, { m: ATLAS.stone, strength: 0.9 }), fountainWater: simpleLit('#4f8fa8', uniforms, { shiny: true }),
-      shelter: simpleLit('#59626b', uniforms, { shiny: true, fade: PROP_FADE.shelter, surface: metal(2.5, 0.5) }), shelterGlass: simpleLit('#a9c4d2', uniforms, { shiny: true, fade: PROP_FADE.shelterGlass }),
+      shelter: simpleLit(paint.shelter, uniforms, { shiny: true, fade: PROP_FADE.shelter, surface: metal(2.5, 0.5) }), shelterGlass: simpleLit('#a9c4d2', uniforms, { shiny: true, fade: PROP_FADE.shelterGlass }),
       goal: lambert('#f2f2ee'),
     };
     (this.materials.lamp as THREE.ShaderMaterial).uniforms.uFadePivot.value.set(...LAMP_HEAD);
@@ -497,7 +435,6 @@ export class VegetationRenderer {
     this.statueStone = lambert(0xffffff, undefined, { m: ATLAS.stone, strength: 0.9 });
     this.statueBronze = simpleLit(0xffffff, uniforms, { shiny: true, fade: STATUE_FADE, surface: { m: ATLAS.plaster, tile: 0.8, strength: 0.6 } });
     this.statueShapes = MONUMENTS.map(statueStandIn);
-    this.loadStatues();
     this.flora = createFloraModels();
     this.floraFar = createFarFloraModels(this.flora);
     this.floraDistant = createFarFloraModels(this.flora, false);
@@ -513,11 +450,25 @@ export class VegetationRenderer {
   }
 
   /** Chimneys and vents of a tile (colours per instance). */
-  buildAccents(accents: { chimney: InstanceSet; vent: InstanceSet; antenna?: InstanceSet; dish?: InstanceSet; ac?: InstanceSet }) {
-    const out = [...this.instanced('chimney', this.geometries.chimney, this.materials.chimney, accents.chimney), ...this.instanced('vent', this.geometries.vent, this.materials.vent, accents.vent)];
-    for (const kind of ['antenna', 'dish', 'ac'] as const) {
+  buildAccents(accents: Partial<AccentData>, metersScale = 1) {
+    const out: THREE.InstancedMesh[] = [];
+    for (const kind of ['chimney', 'vent', 'antenna', 'dish', 'ac'] as const) {
       const set = accents[kind];
-      if (set) out.push(...this.instanced(kind, this.geometries[kind], this.materials[kind], set));
+      if (!set?.count) continue;
+      if (set.count < 96 && !set.skinMask) {
+        out.push(...this.instanced(kind, this.geometries[kind], this.materials[kind], set));
+        continue;
+      }
+      // Roof props are static. Only submit batches that can reach the shader's
+      // fade radius. Keep interactive street props in their original slot order.
+      const groups = Array.from(instanceGroups(set, metersScale, 256, set.skinMask),
+        ({ data, bounds, mask }) => ({ data, bounds, mask, shown: true }));
+      const [mesh] = this.instanced(kind, this.geometries[kind], this.materials[kind], {
+        count: set.count, matrices: set.matrices.slice(), colors: set.colors?.slice(), ground: set.ground.slice(),
+      });
+      roofGroups.set(mesh, groups);
+      if (set.skinMask) selectRoofGroups(mesh, groups, Infinity, this.skinBit);
+      out.push(mesh);
     }
     return out;
   }
@@ -549,6 +500,7 @@ export class VegetationRenderer {
         const meshes = this.instanced(`flora${i}`, this.flora[i], material, group.data);
         for (const mesh of meshes) {
           mesh.userData.floraIndex = i;
+          mesh.userData.floraExtent = floraExtent(mesh.geometry);
           mesh.userData.instanceSlots = group.slots;
           mesh.userData.lodBounds = group.bounds;
         }
@@ -604,20 +556,25 @@ export class VegetationRenderer {
     if (level === 'hidden' && was === 'far' || level === 'far' && was === 'hidden') return;
     const shape = level === 'close' && close ? close : level === 'normal' ? this.flora[index]
       : level === 'distant' ? this.floraDistant[index] : this.floraFar[index];
-    for (const name of ['position', 'normal', 'aPart', 'aShade', 'aCenter']) mesh.geometry.setAttribute(name, shape.getAttribute(name));
+    for (const name of ['position', 'normal', 'aPart', 'aCenter', 'aJoin']) mesh.geometry.setAttribute(name, shape.getAttribute(name));
     mesh.geometry.setIndex(shape.getIndex());
+    mesh.userData.floraExtent = floraExtent(shape);
   }
 
-  /** Swap street lamps to neon tubes (futuristic skin) or back to classic heads. */
-  setFuturistic(on: boolean) {
-    if (this.futuristic === on) return;
-    this.futuristic = on;
-    const shape = on ? this.neonLamp : this.classicLamp;
+  /** Keep live instance slots, lighting switches and fallen transforms across a skin change. */
+  setStreetSkin(id: SkinId) {
+    this.skinBit = 1 << SKINS.indexOf(id);
+    let shape = this.lampShapes.get(id);
+    if (!shape) {
+      shape = lampGeometry(id);
+      this.lampShapes.set(id, shape);
+    }
+    if (this.geometries.lamp === shape) return;
     this.geometries.lamp = shape;
-    const mat = this.materials.lamp as THREE.ShaderMaterial;
-    mat.uniforms.uColor.value.set(on ? '#7a8894' : '#9aa1a8');
-    mat.uniforms.uFadePivot.value.set(...(on ? NEON_MIDDLE : LAMP_HEAD));
     for (const mesh of this.lampMeshes) applyLampShape(mesh, shape);
+    for (const kind of ['bollard', 'bin', 'shelter', 'railMast'] as const) {
+      (this.materials[kind] as THREE.ShaderMaterial).uniforms.uColor.value.set(STREET_PAINT[id][kind]);
+    }
   }
 
   /** Lamp cones are drawn only while lit (night, classic heads); off, every one was a wasted cone of discarded pixels. */
@@ -638,14 +595,16 @@ export class VegetationRenderer {
    * STATUE_FADE[1] in the shader, but a tile within reach drew every vertex of every figure in
    * it (from a plane, half the frame's triangles for statues no bigger than a dot).
    */
-  propDetail(props: Map<string, THREE.InstancedMesh[]>, distance: number, nearest?: (mesh: THREE.InstancedMesh) => number) {
+  propDetail(props: Map<string, THREE.InstancedMesh[]>, distance: number, nearest?: (mesh: THREE.InstancedMesh, bounds?: number[]) => number) {
     for (const [name, meshes] of props) {
       const fade = PROP_FADE[name];
       if (!fade) continue;
       const show = distance < fade[1] && (name !== 'lampBeam' || this.beamsLit);
       const figure = nearest && fade === STATUE_FADE;
       for (const mesh of meshes) {
-        const shown = show && (!figure || nearest(mesh) < fade[1] + 20);
+        const groups = roofGroups.get(mesh);
+        if (show && groups) selectRoofGroups(mesh, groups, fade[1] + 20, this.skinBit ?? 1, nearest);
+        const shown = show && (!figure || nearest!(mesh) < fade[1] + 20) && (!groups || mesh.count > 0);
         if (mesh.visible !== shown) mesh.visible = shown;
       }
     }
@@ -658,9 +617,11 @@ export class VegetationRenderer {
   private statueShapes: { base: THREE.BufferGeometry; figure: THREE.BufferGeometry }[] = [];
   /** the statues standing in the loaded tiles: they take their model's shape when it arrives */
   private statueLive = new Set<THREE.InstancedMesh>();
+  private statueRequests = new Set<number>();
   private disposed = false;
 
   private statueMeshes(name: string, shape: THREE.BufferGeometry, material: THREE.Material, set: InstanceSet, model: number, part: 'base' | 'figure') {
+    this.loadStatue(model);
     const meshes = this.instanced(name, shape, material, set);
     for (const mesh of meshes) {
       mesh.userData.statue = { model, part };
@@ -669,61 +630,70 @@ export class VegetationRenderer {
     return meshes;
   }
 
-  /** Fetch the sculptures (in the page only) and hand each to the statues already standing. */
-  private loadStatues() {
-    if (typeof document === 'undefined') return;
-    const loader = new GLTFLoader();
-    MONUMENTS.forEach((m, i) => {
-      loader.loadAsync(asset(`/models/monuments/${m.file}`)).then((gltf) => {
-        if (this.disposed) return;
-        gltf.scene.updateMatrixWorld(true);
-        let found: THREE.Mesh | null = null;
-        gltf.scene.traverse((o) => { if (!found && (o as THREE.Mesh).isMesh) found = o as THREE.Mesh; });
-        const mesh = found as THREE.Mesh | null;
-        if (!mesh) return;
-        // plain float positions in the model's own space, its node's scale and turn applied
-        const source = new THREE.BufferGeometry();
-        const from = mesh.geometry.getAttribute('position');
-        const flat = new Float32Array(from.count * 3);
-        const v = new THREE.Vector3();
-        for (let k = 0; k < from.count; k++) { v.fromBufferAttribute(from, k).applyMatrix4(mesh.matrixWorld); flat[k * 3] = v.x; flat[k * 3 + 1] = v.y; flat[k * 3 + 2] = v.z; }
-        source.setAttribute('position', new THREE.BufferAttribute(flat, 3));
-        source.setIndex(mesh.geometry.getIndex());
-        const old = this.statueShapes[i];
-        const cut = cutStatue(source, m);
-        this.statueShapes[i] = cut;
-        for (const live of this.statueLive) {
-          const tag = live.userData.statue as { model: number; part: 'base' | 'figure' };
-          if (tag.model !== i) continue;
-          const shape = cut[tag.part];
-          live.geometry.setAttribute('position', shape.getAttribute('position'));
-          live.geometry.setAttribute('normal', shape.getAttribute('normal'));
-          live.geometry.setIndex(shape.getIndex());
-          live.geometry.boundingSphere = shape.boundingSphere!.clone();
-          live.boundingSphere = null;
-          groundBounds(live);
-        }
-        old.base.dispose(); old.figure.dispose();
-        mesh.geometry.dispose();
-      }).catch((error) => console.warn(`[world] statue ${m.file} failed`, error));
+  /** A tile with this monument is being installed. Base and figure share a single request. */
+  private loadStatue(i: number) {
+    if (typeof document === 'undefined' || this.disposed || this.statueRequests.has(i)) return;
+    this.statueRequests.add(i);
+    const m = MONUMENTS[i];
+    modelLoader().loadAsync(asset(`/models/monuments/${m.file}`)).then((gltf) => {
+      if (this.disposed) return;
+      // The figure's origin is the hinge. Each instance already has the plinth offset.
+      const base = gltf.scene.getObjectByName('base'), figure = gltf.scene.getObjectByName('figure');
+      if (!(base instanceof THREE.Mesh) || !(figure instanceof THREE.Mesh)) throw Error('Expected base and figure');
+      const cut = { base: base.geometry as THREE.BufferGeometry, figure: figure.geometry as THREE.BufferGeometry };
+      const old = this.statueShapes[i];
+      this.statueShapes[i] = cut;
+      for (const live of this.statueLive) {
+        const tag = live.userData.statue as { model: number; part: 'base' | 'figure' };
+        if (tag.model !== i) continue;
+        const shape = cut[tag.part];
+        live.geometry.setAttribute('position', shape.getAttribute('position'));
+        live.geometry.setAttribute('normal', shape.getAttribute('normal'));
+        live.geometry.setIndex(shape.getIndex());
+        live.geometry.boundingSphere = shape.boundingSphere!.clone();
+        live.boundingSphere = null;
+        groundBounds(live);
+      }
+      old.base.dispose(); old.figure.dispose();
+    }).catch(error => {
+      this.statueRequests.delete(i);
+      console.warn(`[world] statue ${m.file} failed`, error);
     });
   }
 
   private instanced(name: string, base: THREE.BufferGeometry, material: THREE.Material, set: InstanceSet): THREE.InstancedMesh[] {
     if (!set.count) return [];
+    const floraId = name.startsWith('flora') ? Number(name.slice(5)) : -1;
+    const spare = Number.isInteger(floraId) && FLORA_MODELS[floraId]?.startsWith('tree') ? 12 : 0;
+    const total = set.count + spare;
+    const pad = (src: Float32Array | undefined, stride: number) => {
+      if (!src) return undefined;
+      if (!spare) return src;
+      const out = new Float32Array(total * stride);
+      out.set(src);
+      return out;
+    };
+    const matrices = pad(set.matrices, 16)!;
+    const ground = pad(set.ground, 1)!;
+    if (spare) for (let i = set.count; i < total; i++) matrices[i * 16 + 15] = 1;
     const geometry = new THREE.BufferGeometry();
     for (const attr of Object.keys(base.attributes)) geometry.setAttribute(attr, base.getAttribute(attr));
     geometry.setIndex(base.getIndex());
     geometry.boundingSphere = base.boundingSphere?.clone() ?? null;
-    geometry.setAttribute('iGround', new THREE.InstancedBufferAttribute(set.ground, 1));
-    if (set.bark) geometry.setAttribute('iBark', new THREE.InstancedBufferAttribute(set.bark, 3));
-    if (set.traits) geometry.setAttribute('iTraits', new THREE.InstancedBufferAttribute(set.traits, 4));
-    if (name.startsWith('flora')) geometry.setAttribute('iChar', new THREE.InstancedBufferAttribute(new Float32Array(set.count), 1).setUsage(THREE.DynamicDrawUsage));
-    const mesh = new THREE.InstancedMesh(geometry, material, set.count);
+    geometry.setAttribute('iGround', new THREE.InstancedBufferAttribute(ground, 1));
+    if (set.bark) geometry.setAttribute('iBark', new THREE.InstancedBufferAttribute(pad(set.bark, 3)!, 3));
+    if (set.traits) geometry.setAttribute('iTraits', new THREE.InstancedBufferAttribute(pad(set.traits, 4)!, 4));
+    if (name.startsWith('flora')) {
+      geometry.setAttribute('iChar', new THREE.InstancedBufferAttribute(new Float32Array(total), 1).setUsage(THREE.DynamicDrawUsage));
+      geometry.setAttribute('iBreak', new THREE.InstancedBufferAttribute(new Float32Array(total), 1).setUsage(THREE.DynamicDrawUsage));
+    }
+    // The worker already supplied the matrices. Avoid allocating and filling a second set of identities.
+    const mesh = new THREE.InstancedMesh(geometry, material, 0);
     mesh.name = name; // gunfire and cars find a tree or lamp by its mesh name
-    mesh.instanceMatrix = new THREE.InstancedBufferAttribute(set.matrices, 16);
-    if (set.colors && set.colors.length) mesh.instanceColor = new THREE.InstancedBufferAttribute(set.colors, 3);
+    mesh.instanceMatrix = new THREE.InstancedBufferAttribute(matrices, 16);
+    if (set.colors && set.colors.length) mesh.instanceColor = new THREE.InstancedBufferAttribute(pad(set.colors, 3)!, 3);
     mesh.count = set.count;
+    if (spare) mesh.userData.crownFree = Array.from({ length: spare }, (_, n) => set.count + n);
     mesh.matrixAutoUpdate = false;
     groundBounds(mesh);
     if (name === 'lamp') {
@@ -736,16 +706,18 @@ export class VegetationRenderer {
 
   /** Free a tile's meshes but keep the shared shapes. */
   release(meshes: THREE.InstancedMesh[]) {
-    for (const mesh of meshes) {
-      this.lampMeshes.delete(mesh);
-      this.statueLive.delete(mesh);
-      const geometry = mesh.geometry;
-      // shared shape attributes stay; the per-tile instance attributes go with the geometry
-      for (const name of Object.keys(geometry.attributes)) if (!(geometry.getAttribute(name) instanceof THREE.InstancedBufferAttribute)) geometry.deleteAttribute(name);
-      geometry.setIndex(null);
-      geometry.dispose();
-      mesh.dispose();
-    }
+    for (const mesh of meshes) this.releaseMesh(mesh);
+  }
+
+  releaseMesh(mesh: THREE.InstancedMesh) {
+    this.lampMeshes.delete(mesh);
+    this.statueLive.delete(mesh);
+    const geometry = mesh.geometry;
+    // shared shape attributes stay; the per-tile instance attributes go with the geometry
+    for (const name of Object.keys(geometry.attributes)) if (!(geometry.getAttribute(name) instanceof THREE.InstancedBufferAttribute)) geometry.deleteAttribute(name);
+    geometry.setIndex(null);
+    geometry.dispose();
+    mesh.dispose();
   }
 
   setSide(side: THREE.Side) {
@@ -757,16 +729,17 @@ export class VegetationRenderer {
   }
 
   dispose() {
-    this.classicLamp.dispose();
-    this.neonLamp.dispose();
+    for (const shape of this.lampShapes.values()) shape.dispose();
+    this.lampShapes.clear();
     for (const [kind, g] of Object.entries(this.geometries)) {
-      if (kind === 'lamp') continue; // classic/neon already freed
+      if (kind === 'lamp') continue;
       g.dispose();
     }
     for (const g of this.flora) g.dispose();
     for (const g of this.floraClose) g?.dispose();
     for (const g of [...this.floraFar, ...this.floraDistant]) g.dispose();
     for (const m of new Set(Object.values(this.materials))) m.dispose();
+    this.ventMap.dispose();
     this.floraMat.dispose();
     this.floraSmallMat.dispose();
     this.disposed = true;

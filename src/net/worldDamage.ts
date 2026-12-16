@@ -7,7 +7,7 @@ type Point = [number, number];
 export type WorldDamage =
   | { kind: 'surface'; at: Point; altitude: number; normal: [number, number, number]; hole?: number; scorch?: number; wall?: true }
   | { kind: 'glass' | 'tree'; at: Point; tile: string; index: number }
-  | { kind: 'prop'; at: Point; tile: string; index: number; direction: [number, number]; side: number; speed: number };
+  | { kind: 'prop'; at: Point; tile: string; index: number; direction: [number, number]; side: number; speed: number; cut?: number; force?: number };
 
 export type WorldTrace = {
   kind: 'trace'; at: Point; altitude: number; end: Point; endAltitude: number; weapon: 'gun' | 'laser' | 'flame' | 'shell';
@@ -77,5 +77,8 @@ export function readWorldDamage(value: unknown): WorldChange | undefined {
   const { direction, side, speed } = damage;
   if (!Array.isArray(direction) || !within(direction[0], -1, 1) || !within(direction[1], -1, 1)
     || !within(side, -1, 1) || !within(speed, 0, 200)) return;
-  return { kind: 'prop', at, tile, index, direction: [direction[0], direction[1]], side, speed };
+  const cut = within(damage.cut, 0.15, 80) ? damage.cut : undefined;
+  const force = within(damage.force, 0, 1) ? damage.force : undefined;
+  return { kind: 'prop', at, tile, index, direction: [direction[0], direction[1]], side, speed,
+    ...(cut != null ? { cut, force: force ?? 0.2 } : {}) };
 }

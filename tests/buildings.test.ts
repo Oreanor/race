@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRecipe, HOUSE_PALETTE, indexFor, portuguesePastel } from '../src/game/buildings/BuildingStyles.ts';
 import { CORNER_PIER, facadeBands, facadeGrid, fitColumns, layoutFacade, pieceExtents } from '../src/game/buildings/FacadeGenerator.ts';
 import { buildRoof, canPitch } from '../src/game/buildings/RoofGenerator.ts';
+import { simpleFootprint } from '../src/game/buildings/footprintForm.ts';
 import { PIECES } from '../src/game/buildings/pieces.ts';
 import { buildingStyleKey, primaryTileSeam } from '../src/game/buildings/wallOverlap.ts';
 import { clusterBuildingStyleKeys, isSeamStyleKey } from '../src/game/buildings/buildingStyleCluster.ts';
@@ -61,6 +62,17 @@ test('short walls and odd heights do not emit a partial window', () => {
   }
 });
 
+test('extra height below the roof of a one-storey house does not lift its windows', () => {
+  const plan = recipe(5, 'low-house');
+  const low = facadeGrid(20, 0, 4.5, plan);
+  const high = facadeGrid(20, 0, 5, plan);
+  assert.ok(low && high);
+  assert.equal(low.m, 1);
+  assert.equal(high.m, 1);
+  assert.ok(Math.abs((high.v0 + high.rowStep / 2) - (low.v0 + low.rowStep / 2)) < .05);
+  assert.ok(high.v0 + (high.rowStep - high.h) / 2 < 1.6);
+});
+
 test('windows keep a pier at each corner and one bay of wall between them', () => {
   for (let n = 0; n < 60; n++) {
     const plan = recipe(12, `bay-${n}`);
@@ -68,6 +80,8 @@ test('windows keep a pier at each corner and one bay of wall between them', () =
       const grid = facadeGrid(length, 0, 12, plan);
       if (!grid) continue;
       const first = grid.u0 + grid.step / 2, last = first + (grid.n - 1) * grid.step;
+      assert.ok(grid.u0 >= -1e-6 && grid.u0 + grid.n * grid.step <= length + 1e-6,
+        `edge-to-edge glazing on a ${length} m wall must fit before the corner`);
       assert.ok(first - grid.w / 2 >= CORNER_PIER - 1e-6, `pier ${first - grid.w / 2} on ${length} m`);
       assert.ok(length - last - grid.w / 2 >= CORNER_PIER - 1e-6);
       if (grid.n > 1) assert.ok(grid.w / grid.step <= 0.6, `glass ${grid.w / grid.step} of the bay`);
@@ -218,6 +232,35 @@ test('many Portuguese homes use double-width windows and keep them at low detail
   }).filter((piece) => piece.mesh === 'windowSimple');
   assert.ok(windows.length > 0);
   assert.ok(windows.every((piece) => Math.abs(PIECES.window.w * piece.sx - PIECES.window.w * 1.55) < 1e-6));
+});
+
+test('window grids only belong on a few boxes or a round plan', () => {
+  const box = [{ x: 0, z: 0 }, { x: 12, z: 0 }, { x: 12, z: 8 }, { x: 0, z: 8 }];
+  assert.equal(simpleFootprint(box), true);
+  const ell = [
+    { x: 0, z: 0 }, { x: 16, z: 0 }, { x: 16, z: 8 }, { x: 8, z: 8 }, { x: 8, z: 14 }, { x: 0, z: 14 },
+  ];
+  assert.equal(simpleFootprint(ell), true);
+  const circle: { x: number; z: number }[] = [];
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    circle.push({ x: 10 + Math.cos(a) * 8, z: 10 + Math.sin(a) * 8 });
+  }
+  assert.equal(simpleFootprint(circle), true);
+  const half: { x: number; z: number }[] = [{ x: -8, z: 0 }, { x: 8, z: 0 }];
+  for (let i = 1; i < 10; i++) {
+    const a = Math.PI * (i / 10);
+    half.push({ x: Math.cos(a) * 8, z: Math.sin(a) * 8 });
+  }
+  assert.equal(simpleFootprint(half), true);
+  const blob = [
+    { x: 0, z: 0 }, { x: 18, z: 2 }, { x: 22, z: 9 }, { x: 16, z: 16 }, { x: 20, z: 24 },
+    { x: 11, z: 22 }, { x: 4, z: 28 }, { x: -3, z: 18 }, { x: 2, z: 12 }, { x: -4, z: 6 },
+    { x: 6, z: 4 }, { x: 8, z: 1 }, { x: 12, z: 7 }, { x: 3, z: 8 }, { x: 1, z: 3 },
+    { x: 9, z: 5 }, { x: 14, z: 12 }, { x: 7, z: 15 },
+  ];
+  assert.equal(simpleFootprint(blob), false);
+  assert.equal(simpleFootprint(box, 2), false);
 });
 
 test('only near-rectangular footprints get a pitched roof', () => {

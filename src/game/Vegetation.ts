@@ -2,12 +2,11 @@ import { polygonPenetrationDepth, type Polygon } from './BuildingCollisions.ts';
 import type { MapFeature } from './WaterCollisionController.ts';
 import { METERS_PER_DEGREE, type Position } from './VehicleController.ts';
 
-export type Plant = { key: string; position: Position; x: number; z: number; seed: number; bush: boolean; variant: number };
+export type Plant = { key: string; position: Position; x: number; z: number; seed: number; bush: boolean; variant: number; garden?: boolean };
 /**
- * One straight run of fence, in metres (x east, z south). It runs with the wood on its left:
- * the right-hand side faces out. `seed` (0..1) is the same all round one wood.
+ * One straight run of fence, in metres (x east, z south). The green is on its left.
  */
-export type FenceEdge = { ax: number; az: number; bx: number; bz: number; seed: number };
+export type FenceEdge = { ax: number; az: number; bx: number; bz: number; seed: number; kind: 'wood' | 'park' | 'largePark' };
 export const PLANT_CAP = 1800;
 /** Must stay near ThicketCollision's ±900 m solid window so drive-blocking greens stay marked. */
 export const FENCE_REACH = 880;
@@ -128,7 +127,7 @@ function onRoad(roads: RoadPiece[], p: Position, extra = 0) {
 }
 /** Dense planting band (still open lawn between trees). */
 const DENSE = /^(wood|forest|park|garden)$/;
-/** Solid drive-block + fence: real woods only. Parks stay open except at trees. */
+/** Woods block driving. Park railings are individual breakable sections. */
 const SOLID = /^(wood|forest)$/;
 const SOFT = /^(park|garden)$/;
 const TREE_SPACING = 8;
@@ -149,6 +148,8 @@ export type VegetationInput = {
   focus: Position;
   origin: Position;
   plantCap?: number;
+  /** The 3D tile already plans its own street rows. */
+  roadside?: boolean;
   reachScale?: number;
   /** fence planning radius in meters (default FENCE_REACH); whole-tile planning passes more */
   fenceReach?: number;
@@ -190,7 +191,7 @@ export function* planVegetation(input: VegetationInput): Generator<null, Plant[]
     for (const line of lines) {
       const points = line.map(local);
       const roadReach = 720 * reachScale;
-      if (width > 4 && points.some(point => Math.hypot(point[0] - focus[0], point[1] - focus[1]) <= roadReach)) roadsideLines.push({ points, width });
+      if (input.roadside !== false && width > 4 && points.some(point => Math.hypot(point[0] - focus[0], point[1] - focus[1]) <= roadReach)) roadsideLines.push({ points, width });
       for (let i=1;i<points.length;i++) {
         const a=points[i-1],b=points[i];
         if (Math.min(a[0],b[0])>focus[0]+roadReach || Math.max(a[0],b[0])<focus[0]-roadReach || Math.min(a[1],b[1])>focus[1]+roadReach || Math.max(a[1],b[1])<focus[1]-roadReach) continue;
@@ -200,7 +201,9 @@ export function* planVegetation(input: VegetationInput): Generator<null, Plant[]
   }
   const plants: Plant[] = [];
   const seen = new Set<string>();
-  const thick = greens.filter(area => DENSE.test(area.kind));
+  // Overlapping wood and park polygons use the same planting grid.
+  // Assign the cultivated sites first regardless of vector layer order.
+  const thick = greens.filter(area => DENSE.test(area.kind)).sort((a, b) => Number(SOFT.test(b.kind)) - Number(SOFT.test(a.kind)));
   // obstacles and woods by cell (padded by the largest plant radius used below)
   const obstaclesAt = areaGrid(obstacles, 4);
   const thickAt = areaGrid(thick, 0);
@@ -230,7 +233,8 @@ export function* planVegetation(input: VegetationInput): Generator<null, Plant[]
           if (obstaclesAt(p).some(block => near(block, p, radius) && (contains(block, p) || edgeNear(block, p, radius)))) continue;
           if (onRoad(roads, p)) continue;
           seen.add(key);
-          plants.push({ key, position: [input.origin[0] + p[0] / (M * cos), input.origin[1] + p[1] / M], x: p[0], z: -p[1], seed: plantRandom(gx, gy, 71), bush, variant: Math.floor(plantRandom(gx, gy, 97) * 3) });
+          plants.push({ key, position: [input.origin[0] + p[0] / (M * cos), input.origin[1] + p[1] / M], x: p[0], z: -p[1],
+            seed: plantRandom(gx, gy, 71), bush, variant: Math.floor(plantRandom(gx, gy, 97) * 3), garden: SOFT.test(area.kind) });
         }
       }
     }
@@ -278,125 +282,87 @@ export function* planVegetation(input: VegetationInput): Generator<null, Plant[]
   return limitVegetation(plants, focus[0], focus[1], plantCap);
 }
 
-/** Outer contours of drive-blocking woods/forests, with gaps at roads. Parks stay unfenced. */
-export function* planParkFences(input: VegetationInput): Generator<null, FenceEdge[]> {
+/** Street-facing outside edges only. The tile supplies its actual road, path
+ * and obstacle clearances, so entries and street furniture break the railings.
+ * Gardens, interior clearings, lakes and tiny traffic islands stay unfenced. */
+export function* planParkFences(input: VegetationInput, fits: (x: number, z: number) => boolean): Generator<null, FenceEdge[]> {
   const cos = Math.cos(input.origin[1] * Math.PI / 180);
   const local = (p: Position): Position => [(p[0] - input.origin[0]) * M * cos, (p[1] - input.origin[1]) * M];
   const focus = local(input.focus);
-  // Keep full reach even when plant density is scaled down while driving.
   const reach = input.fenceReach ?? FENCE_REACH;
   const edges: FenceEdge[] = [];
+  // Claim the full run before cutting a gate. Otherwise a matching woodland
+  // outline can add a second fence across the opening, even in reverse order.
+  const runs = new Set<string>();
+  const endKey = ([x, y]: Position) => Math.round(x * 4) + ',' + Math.round(y * 4);
+  const parks = input.green.filter(f => featureKind(f) === 'park');
+  const woods = input.green.filter(f => isThicketKind(featureKind(f)));
   let steps = 0;
-
-  const roads: { a: Position; b: Position; width: number }[] = [];
-  for (const feature of input.roads) {
-    if (++steps % 64 === 0) yield null;
-    if (feature.properties?.brunnel === 'tunnel') continue;
-    const kind = String(feature.properties?.class ?? '');
-    // Match ThicketCollision road widths so fence gaps align with drive-through cuts.
-    const width = /path|foot|cycle|pedestrian|steps/.test(kind) ? 4 : /motorway|trunk|primary/.test(kind) ? 17 : /secondary|tertiary/.test(kind) ? 12 : 8;
-    const lines = feature.geometry.type === 'LineString'
-      ? [feature.geometry.coordinates as Position[]]
-      : feature.geometry.type === 'MultiLineString'
-        ? feature.geometry.coordinates as Position[][]
-        : [];
-    for (const line of lines) {
-      const points = line.map(local);
-      for (let i = 1; i < points.length; i++) {
-        const a = points[i - 1], b = points[i];
-        if (Math.min(a[0], b[0]) > focus[0] + reach || Math.max(a[0], b[0]) < focus[0] - reach
-          || Math.min(a[1], b[1]) > focus[1] + reach || Math.max(a[1], b[1]) < focus[1] - reach) continue;
-        roads.push({ a, b, width });
-      }
-    }
-  }
-
-  // Same clearance pad as ThicketCollision.depth so posts don't claim open road cuts.
-  const blocked = (p: Position) => onRoad(roads, p, 1.6);
-
-  for (const feature of input.green) {
-    if (++steps % 32 === 0) yield null;
+  for (const feature of [...parks, ...woods]) {
     const kind = featureKind(feature);
-    if (!isThicketKind(kind)) continue;
-    const polys = feature.geometry.type === 'Polygon'
-      ? [feature.geometry.coordinates as Position[][]]
-      : feature.geometry.type === 'MultiPolygon'
-        ? feature.geometry.coordinates as Position[][][]
-        : [];
+    const polys = feature.geometry.type === 'Polygon' ? [feature.geometry.coordinates as Position[][]]
+      : feature.geometry.type === 'MultiPolygon' ? feature.geometry.coordinates as Position[][][] : [];
     for (const poly of polys) {
-      const rings = poly
-        .map((ring) => {
-          const points = ring.map(local);
-          if (points.length >= 2) {
-            const first = points[0], last = points[points.length - 1];
-            if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-4) points.pop();
-          }
-          return points;
-        })
-        .filter((ring) => ring.length >= 3);
-      if (!rings.length) continue;
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (const point of rings[0]) {
-        minX = Math.min(minX, point[0]); minY = Math.min(minY, point[1]);
-        maxX = Math.max(maxX, point[0]); maxY = Math.max(maxY, point[1]);
+      const ring = poly[0]?.map(local);
+      if (!ring || ring.length < 3) continue;
+      let turn = 0;
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
+        turn += a[0] * b[1] - b[0] * a[1];
       }
-      if (maxX < focus[0] - reach || minX > focus[0] + reach || maxY < focus[1] - reach || minY > focus[1] + reach) continue;
-
-      // one kind of fence round a wood: from where the wood lies (its box's middle, to a metre or so)
-      const seed = plantRandom(
-        Math.round((input.origin[0] + (minX + maxX) * 0.5 / (M * cos)) * 1e5),
-        Math.round((input.origin[1] + (minY + maxY) * 0.5 / M) * 1e5),
-        211,
-      );
-
-      // Fence every ring: outer perimeter and holes (inner lakes / clearings).
-      for (const ring of rings) {
-        // which side the wood is on: left of an anticlockwise outer ring, and of a clockwise hole
-        let turn = 0;
-        for (let i = 0; i < ring.length; i++) {
-          const p = ring[i], q = ring[(i + 1) % ring.length];
-          turn += p[0] * q[1] - q[0] * p[1];
-        }
-        const woodLeft = (turn > 0) === (ring === rings[0]);
-        for (let i = 0; i < ring.length; i++) {
-          if (++steps % 96 === 0) yield null;
-          const a = ring[i];
-          const b = ring[(i + 1) % ring.length];
-          const dx = b[0] - a[0], dy = b[1] - a[1];
-          const length = Math.hypot(dx, dy);
-          if (length < 0.7) continue;
-          const ux = dx / length, uy = dy / length;
-          let runStart: Position | null = null;
-          const flush = (from: Position, to: Position) => {
-            if (Math.hypot(to[0] - from[0], to[1] - from[1]) < 0.55) return;
-            if (Math.hypot((from[0] + to[0]) * 0.5 - focus[0], (from[1] + to[1]) * 0.5 - focus[1]) > reach) return;
-            const [start, end] = woodLeft ? [from, to] : [to, from];
-            edges.push({ ax: start[0], az: -start[1], bx: end[0], bz: -end[1], seed });
-          };
-          const step = 1.6;
-          for (let along = 0; along <= length + 1e-6; along += step) {
-            const t = Math.min(1, along / length);
-            const point: Position = [a[0] + ux * length * t, a[1] + uy * length * t];
-            const open = !blocked(point);
-            if (open && !runStart) runStart = point;
-            if (!open && runStart) {
-              flush(runStart, point);
-              runStart = null;
+      const area = Math.abs(turn) / 2;
+      if (area < 600) continue;
+      const style = kind !== 'park' ? 'wood' : area >= 10_000 ? 'largePark' : 'park';
+      // A vector feature ID survives clipping and reversal on a neighbouring tile.
+      const seed = plantRandom(Number(feature.id) || Math.round(poly[0][0][0] * 1e5), feature.id ? 0 : Math.round(poly[0][0][1] * 1e5), 211);
+      const first = edges.length;
+      let closed = true;
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
+        const dx = b[0] - a[0], dy = b[1] - a[1];
+        const length = Math.hypot(dx, dy);
+        if (length < 0.1) continue;
+        const count = Math.ceil(length);
+        const point = (j: number): Position => [a[0] + dx * j / count, a[1] + dy * j / count];
+        let start = -1;
+        for (let j = 0; j <= count; j++) {
+          if (++steps % 256 === 0) yield null;
+          const [x, y] = point(j);
+          const open = Math.hypot(x - focus[0], y - focus[1]) <= reach && fits(x, -y);
+          if (!open) closed = false;
+          if (open && start < 0) start = j;
+          if (start < 0 || (open && j < count)) continue;
+          // Stop at the last clear sample, never at the blocked sample.
+          const end = open ? j : j - 1;
+          const complete = start === 0 && end === count;
+          if ((end - start) * length / count >= (complete ? 1 : 3)) {
+            const [p, q] = turn > 0 ? [point(start), point(end)] : [point(end), point(start)];
+            const u = endKey(p), v = endKey(q);
+            const key = u < v ? u + ':' + v : v + ':' + u;
+            if (!runs.has(key)) {
+              runs.add(key);
+              edges.push({ ax: p[0], az: -p[1], bx: q[0], bz: -q[1], kind: style, seed });
             }
           }
-          if (runStart) flush(runStart, b);
+          start = -1;
+        }
+      }
+      // A small park can have a street on every side but no mapped path.
+      // Leave a four-metre gate on its longest side in that case.
+      if (closed && kind === 'park' && edges.length > first) {
+        const length = (e: FenceEdge) => Math.hypot(e.bx - e.ax, e.bz - e.az);
+        const e = edges.slice(first).reduce((a, b) => length(a) > length(b) ? a : b);
+        const t = 0.5 - 2 / length(e);
+        if (t <= 0.15) edges.splice(edges.indexOf(e), 1);
+        else {
+          const dx = (e.bx - e.ax) * t, dz = (e.bz - e.az) * t;
+          edges.push({ ...e, ax: e.bx - dx, az: e.bz - dz });
+          e.bx = e.ax + dx;
+          e.bz = e.az + dz;
         }
       }
     }
   }
-  // Nearest edges first so instance caps still mark the thickets you can hit.
-  edges.sort((left, right) => {
-    const leftEast = (left.ax + left.bx) * 0.5;
-    const leftNorth = -(left.az + left.bz) * 0.5;
-    const rightEast = (right.ax + right.bx) * 0.5;
-    const rightNorth = -(right.az + right.bz) * 0.5;
-    return Math.hypot(leftEast - focus[0], leftNorth - focus[1]) - Math.hypot(rightEast - focus[0], rightNorth - focus[1]);
-  });
   return edges;
 }
 
