@@ -332,8 +332,8 @@ const models = new Map<string, Promise<THREE.Group>>();
 const failed = new WeakSet<Promise<THREE.Group>>();
 
 /** Only explicit startup retries bypass the normal traffic cooldown. */
-export function retryFailedModel(car: Car, far: boolean) {
-  const path = far ? farPath(car.path) : car.path;
+export function retryFailedModel(car: Car, level: 'near' | 'mid' | 'far') {
+  const path = level === 'near' ? car.path : level === 'mid' ? midPath(car.path) : farPath(car.path);
   const entry = models.get(path);
   if (entry && failed.has(entry)) models.delete(path);
 }
@@ -365,13 +365,12 @@ type Level = 0 | 1 | 2;
 type Detail = {
   /** null: not loaded yet (loadCar's nearLater), until the car comes within NEAR_LOAD_AT */
   near: THREE.Object3D | null;
-  /** null: not loaded yet (till MID_LOAD_AT), or there is none (`noMid`) */
+  /** null: not loaded yet (till MID_LOAD_AT) */
   mid: THREE.Object3D | null;
   far: THREE.Object3D;
   /** the level the distance asks for, and the one shown (the nearest of those loaded) */
   wanted: Level;
   shown: Level;
-  noMid?: boolean;
   /** what the late models are loaded for, and a load under way */
   car?: Car;
   loading?: Promise<void> | null;
@@ -394,7 +393,7 @@ function shownLevel(lod: Detail): Level {
 /** The model still missing that the car's distance (m) asks to load, if any. */
 function missingLevel(lod: Detail, distance: number): Level | null {
   if (!lod.car || lod.loading || performance.now() < (lod.retryAt ?? 0)) return null;
-  const near = !lod.near && distance < NEAR_LOAD_AT, mid = !lod.mid && !lod.noMid && distance < MID_LOAD_AT;
+  const near = !lod.near && distance < NEAR_LOAD_AT, mid = !lod.mid && distance < MID_LOAD_AT;
   // the one wanted now first
   if (mid && lod.wanted !== 0) return 1;
   return near ? 0 : mid ? 1 : null;
@@ -465,11 +464,14 @@ function build(car: Car, path: string, beacons: boolean) {
       root.rotation.y = car.yaw;
       polish(root, car.length, path);
       scaleWheels(root, scale);
-      // (the spare wheel and lamps are a pixel or two past FAR_AT: not on the far stand-in, ~16 draws)
-      if (path.endsWith('/ford-32-tudor.glb') && !path.includes('/lod/')) addTudorRear(model, box);
-      if (wheeled === 'car') addDiaboroDetails(model, box);
-      // At traffic LOD the lettering is only a couple of pixels high.
-      if (wheeled === 'optimus') addOptimusLettering(model, box);
+      // The parts built in code: the middle model has them in fewer triangles, or they would vanish
+      // off the car at MID_AT. Past FAR_AT they are a pixel or two: none on the far stand-in.
+      const level = group.userData.detail, middle = level === 'mid';
+      if (level !== 'far') {
+        if (path.endsWith('/ford-32-tudor.glb')) addTudorRear(model, box, middle);
+        if (path.endsWith('/car.glb')) addDiaboroDetails(model, box, middle);
+        if (path.endsWith('/optimus.glb')) addOptimusLettering(model, box, middle);
+      }
       addVehicleWindows(model, path, box);
       if (beacons) addBeacons(root, car, size, scale);
       root.userData.roadModel = car.path;
@@ -572,7 +574,7 @@ export async function loadCar(car: Car, withFar = false, accent?: string, nearLa
     model.visible = false;
     copy.add(model);
   }
-  detail.set(copy, { near, mid, noMid: !mid, far, wanted: 0, shown: 0 });
+  detail.set(copy, { near, mid, far, wanted: 0, shown: 0 });
   return copy;
 }
 
@@ -680,10 +682,8 @@ function loadLevel(root: THREE.Object3D, lod: Detail, car: Car, level: Level) {
     nearArrived?.(root, model);
   }).catch((error: unknown) => {
     lod.loading = null;
-    // a car with no middle model goes on with the two others
-    if (level === 1) { lod.noMid = true; return; }
-    console.error(`Failed to load the near model of ${car.path}`, error);
-    lod.retryAt = performance.now() + 5000; // keep the stand-in and retry only if still close
+    console.error(`Failed to load ${path}`, error);
+    lod.retryAt = performance.now() + 5000; // go on with the models there are and retry only if still close
   });
 }
 

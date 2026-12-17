@@ -52,14 +52,9 @@ export class DensityReach {
   offset = 0;
   /** where it is heading */
   aim = 0;
-  /** the last measure (for the debug overlay) */
-  perKm2 = NaN;
-  share = 0;
 
   /** Take a new aim from the land around: its density and the share of the ring loaded. */
   measure(perKm2: number, share: number) {
-    this.perKm2 = perKm2;
-    this.share = share;
     if (!(share >= MIN_SHARE)) return;
     const aim = densityAim(perKm2);
     // (the ends are always taken, else land a little past "open" stops 60 m short of it)

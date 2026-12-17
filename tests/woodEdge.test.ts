@@ -47,6 +47,13 @@ test('no soft edge along the tile border, where the next tile carries the wood o
   assert.ok(fadeAt(flush, 305, 500)! > 0);
 });
 
+test('a real edge just past the border still fades into the tile', () => {
+  // the wood stands over the left border, its slanting edge 3 to 5 m out: the next tile's band stops at the border
+  const bands = featherBands([[[-60, 0], [-3, 0], [-5, 400], [-60, 400]]], 10, 1000);
+  assert.ok(Math.abs(fadeAt(bands, 2, 200)! - 0.6) < 1e-2);
+  assert.equal(fadeAt(bands, -65, 200), null, 'the cut on its far side');
+});
+
 test('in an inner corner the two bands meet along the bisector and do not lie over each other', () => {
   // an L: its inner corner at (100, 100), the outside there to the right and below
   const ring: Pt[] = [[0, 0], [200, 0], [200, 100], [100, 100], [100, 200], [0, 200]];

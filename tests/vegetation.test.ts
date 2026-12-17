@@ -15,6 +15,7 @@ import { planStreets } from '../src/world3d/tiles/streetscape.ts';
 import { createCloseTreeModels, createFarFloraModels, createFloraModels } from '../src/world3d/map/floraModels.ts';
 import { latFromMercator, lngFromMercator, tileSpan } from '../src/world3d/mercator.ts';
 const M=111319.49;
+const inTown = { builtUp: Object.assign(() => true, { settled: () => true }) };
 function avenue(district: number, pieces: number[][], stopX?: number) {
   const left = district * 360;
   const transportation = pieces.map(xs => ({
@@ -22,7 +23,7 @@ function avenue(district: number, pieces: number[][], stopX?: number) {
     geometry: { type: 'LineString', coordinates: xs.map(x => [lngFromMercator(left + x), latFromMercator(-100)]) },
   }));
   const stops = stopX === undefined ? [] : [{ x: stopX, z: 93.855, yaw: 0, seed: 1 }];
-  return planStreets([left, 0], 350, 1, { transportation }, stops, [], undefined, { builtUp: () => true });
+  return planStreets([left, 0], 350, 1, { transportation }, stops, [], undefined, inTown);
 }
 
 test('a split avenue keeps staggered lights and paired tree rows without invented street furniture', () => {
@@ -112,7 +113,7 @@ test('a cross street moves a light aside without a gap in the row', () => {
   const plan = planStreets([0, 0], 350, 1, { transportation: [
     road('primary', [[10, 100], [310, 100]]),
     road('residential', [[70, 80], [70, 120]]),
-  ] }, [], [], undefined, { builtUp: () => true });
+  ] }, [], [], undefined, inTown);
   assert.equal(plan.lamps.length, 7);
   assert.ok(plan.lamps.every(p => Math.abs(p.x - 70) > 8));
   assert.ok(plan.lamps.some(p => p.x > 74.3 && p.x < 82), 'the post at 74 m stands a few steps on');
@@ -126,7 +127,7 @@ test('service roads generate no clutter, and mapped waste sites keep physical sp
     { x: 15, z: 90, kind: 'bin', yaw: 0 },
     { x: 60, z: 90, kind: 'bin', yaw: 0 },
     { x: 120, z: 90, kind: 'dumpster', yaw: 0 },
-  ], undefined, { builtUp: () => true });
+  ], undefined, inTown);
   assert.equal(plan.lamps.length + plan.plants.length, 0);
   assert.deepEqual(plan.bins.map(p => p.x), [15]);
   assert.deepEqual(plan.dumpsters.map(p => p.x), [120]);
@@ -148,7 +149,7 @@ test('hedges leave the walk and the crossing open, sharing endpoints through a b
   const left = 9 * 360;
   const plan = planStreets([left, 0], 350, 1, {
     transportation: [road('primary', [[left + 10, 100], [left + 123, 100], [left + 310, 116]])],
-  }, [], [], undefined, { builtUp: () => true, landings: [[[81, 96], [81, 92.5]]] });
+  }, [], [], undefined, { ...inTown, landings: [[[81, 96], [81, 92.5]]] });
   const row = plan.plants.filter(p => p.species === 'hedge' && p.z < 100);
   assert.ok(row.length > 15);
   assert.ok(row.some(p => p.x < 81) && row.some(p => p.x > 150));
@@ -228,7 +229,7 @@ test('a park railing runs on behind a bus stop, past lamps and trees', () => {
   const park = { properties: { class: 'park' }, geometry: { type: 'Polygon', coordinates: [[at(20, 10), at(300, 10), at(300, 93), at(20, 93), at(20, 10)]] } };
   const features = { transportation, landcover: [park as MapFeature] } as unknown as Record<string, MapFeature[]>;
   const furniture = { monuments: [], fountains: [], goals: [], lines: [], fixtures: [], shelters: [{ x: 158, z: 93.855, yaw: 0, seed: 1 }] };
-  const planned = planStreets(center, 350, 1, features, furniture.shelters, [], undefined, { builtUp: () => true });
+  const planned = planStreets(center, 350, 1, features, furniture.shelters, [], undefined, inTown);
   assert.equal(planned.shelters.length, 1);
   assert.ok(planned.lamps.some(p => p.z < 100) && planned.plants.some(p => p.z < 100));
   const data = buildVegetation(center, 350, 1, features, () => 0, furniture, planned);

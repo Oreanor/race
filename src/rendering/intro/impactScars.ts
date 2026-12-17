@@ -3,11 +3,11 @@ import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
 import { v } from './geometry.ts';
 import { impactSmoke } from './effects.ts';
 
-/** Project only at contact. Store the clipped patch in the struck plate's
- * frame so it follows the stride, the turning neck and finally the fall. */
 /** How much wider than the hole's own patch the char round it reaches. */
 const HALO = 2.1;
 
+/** Project only at contact. Store the clipped patch in the struck plate's
+ * frame so it follows the stride, the turning neck and finally the fall. */
 export function impactScars(root: THREE.Group) {
   const armour: THREE.Mesh[] = [];
   root.traverse(part => {

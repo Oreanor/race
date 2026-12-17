@@ -8,7 +8,7 @@
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import type { Furniture, Spot, StreetFixture } from './furniture.ts';
 import { MONUMENTS, monumentAt } from './monuments.ts';
-import { builtUpAt, type BuiltUp, type Frontage } from './roadside.ts';
+import { builtUpAt, type BuiltUp } from './roadside.ts';
 import { segmentDistance } from './roadNetwork.ts';
 import type { Lane } from './buildTile.ts';
 import { PARAPET_WIDTH } from './parapets.ts';
@@ -46,7 +46,8 @@ const TABLE: Record<'major' | 'mid' | 'minor', [number, StreetSpecies][]> = {
   minor: [[0.06, 'plane'], [0.04, 'cypress']],
 };
 
-function hash(a: number, b: number, salt: number) {
+/** A number in [0, 1) for a place in a tile: the same planting for every player. */
+export function hash(a: number, b: number, salt: number) {
   let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b ^ salt, 0xc2b2ae35);
   h = Math.imul(h ^ (h >>> 15), 0x27d4eb2d);
   return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
@@ -154,7 +155,7 @@ function vergeLine(line: Pt[], offset: number): Pt[] {
 
 type StreetContext = {
   stationCover?: (tags: Record<string, unknown>, ring: Pt[]) => boolean;
-  builtUp?: Frontage & Partial<BuiltUp>;
+  builtUp?: BuiltUp;
   landings?: [Pt, Pt][];
   furniture?: Pick<Furniture, 'monuments' | 'fountains'>;
   bridge?: { surface: RoadSurfaceData; solids: Float32Array };
@@ -197,7 +198,8 @@ export function streetLanes(toMerc: number) {
       lanes.addBox(Math.min(a[0], b[0]) - carriage, Math.min(a[1], b[1]) - carriage,
         Math.max(a[0], b[0]) + carriage, Math.max(a[1], b[1]) + carriage, { a, b, carriage, main, passage });
     },
-    /** A main street here. A house it runs through goes, see onElevatedBridge. */
+    /** A main street here. A house it runs through goes, see onElevatedBridge. So does one over a
+     * passage: a house has no gateway to drive through, its wall would close the street. */
     main: (x: number, z: number) => lanes.at(x, z).some(lane =>
       lane.main && segmentDistance(x, z, lane.a, lane.b) < lane.carriage),
     at(x: number, z: number) {
@@ -227,9 +229,9 @@ export function planStreets(
   context: StreetContext = {},
 ) {
   const toMerc = 1 / metersScale;
-  const builtUp: StreetContext['builtUp'] & Frontage = context.builtUp ?? builtUpAt(features, corner, span, toMerc);
+  const builtUp = context.builtUp ?? builtUpAt(features, corner, span, toMerc);
   // Like the pavement: a street in a town is one all along, not only where a house stands.
-  const urban = (p: Lamp) => builtUp(p.x, p.z, -Math.sin(p.yaw), -Math.cos(p.yaw)) || !!builtUp.settled?.(p.x, p.z);
+  const urban = (p: Lamp) => builtUp(p.x, p.z, -Math.sin(p.yaw), -Math.cos(p.yaw)) || builtUp.settled(p.x, p.z);
   const local = (p: number[]): Pt => [mercatorX(p[0]) - corner[0], corner[1] - mercatorY(p[1])];
   const inTile = (x: number, z: number) => x >= 0 && z >= 0 && x < span && z < span;
 

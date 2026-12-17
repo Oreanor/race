@@ -14,20 +14,16 @@ export type LandmarkStatus = 'pending' | 'in_progress' | 'awaiting_asset' | 'rev
 
 /**
  * A collider in the model's own frame: a footprint (metres, x and z) raised from `base` to `top` over the ground;
- * `lift`: the ground under it over the anchor's (m, with the relief), for a model that follows the ground (the Kremlin).
+ * `lift`: the ground under it over the anchor's (m, with the relief), for a model that follows the ground (the Kremlin);
+ * `hip`: its top is a pyramid, climbing from `top` all along its outline to `peak` over `apex`, and stood on where the
+ * model draws it, steps and all (RoofProfile.hip).
  */
-/**
- * A solid of a landmark's collider, in its frame. `hip`: its top is a pyramid roof as drawn, climbing from `top` all
- * along its (convex) outline to `peak` over `apex`: stood on where it is drawn, its walls only `top` high; with
- * `scan`, the face as the model draws it, steps and all (RoofProfile.scan), and its walls as high as that.
- */
-export type LandmarkSolid = { rings: [number, number][][]; base: number; top: number; lift?: number; hip?: { peak: number; apex: [number, number]; scan?: FaceScan } };
+export type LandmarkSolid = { rings: [number, number][][]; base: number; top: number; lift?: number; hip?: { peak: number; apex: [number, number]; scan: FaceScan } };
 
 /** The top of a solid over a point inside it (m over its base level): its face there, if it has one. */
 export function landmarkSolidTop(solid: LandmarkSolid, x: number, z: number) {
   if (!solid.hip) return solid.top;
-  const [ax, az] = solid.hip.apex;
-  return hipClearance(x, z, solid.rings[0], { eaves: solid.top, peak: solid.hip.peak, half: 0, ridgeA: { x: ax, z: az }, ridgeB: null, hip: true, scan: solid.hip.scan });
+  return hipClearance(x, z, solid.rings[0], solid.hip.peak, solid.hip.scan);
 }
 
 export type Landmark = {

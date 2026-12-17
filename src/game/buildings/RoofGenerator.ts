@@ -78,19 +78,16 @@ export type RoofProfile = {
   ridgeA: RoofPoint | null;
   ridgeB: RoofPoint | null;
   /**
-   * A pyramid roof: the skin climbs straight from the eaves all along the outline to the peak over ridgeA (a
-   * pyramid's faces). It is stood on, and its walls are only as high as its eaves.
+   * A pyramid: its faces climb from the eaves all along the outline (a box, its corners in the model's x, z
+   * order) to the peak over ridgeA, and are stood on just where the model draws its steps and worn blocks.
    */
-  hip?: boolean;
-  /**
-   * The pyramid's face as the model draws it (pyramidFace.ts), not a smooth one: its steps and worn blocks.
-   * `outline` (hipClearance's) is then a box, its corners in the model's x, z order, `span` its share of the
-   * pyramid's outline; `sink`: how far the model is set into the ground under `eaves` 0 (m). It is stood on, and
-   * its walls are as high as it is drawn.
-   */
-  scan?: FaceScan;
+  hip?: FaceScan;
 };
 
+/**
+ * A pyramid's face as the model draws it (pyramidFace.ts). `span`: the share of the whole pyramid's outline that
+ * the solid's is; `sink`: how far the model is set into the ground (m).
+ */
 export type FaceScan = { span: number; sink: number };
 
 let rise: Int8Array | null = null;
@@ -107,8 +104,8 @@ export function pyramidFaceAt(x: number, z: number) {
   return Math.max(0, 1 - 2 * Math.max(Math.abs(x), Math.abs(z)) + r * PYRAMID_FACE_STEP);
 }
 
-/** A scanned pyramid roof's height over its base at (x, z) (see RoofProfile.scan). */
-function scannedClearance(x: number, z: number, outline: readonly (readonly [number, number])[], peak: number, scan: FaceScan) {
+/** A pyramid's height over its base at (x, z) as it is drawn, `outline` its outer ring (same frame; see RoofProfile.hip). */
+export function hipClearance(x: number, z: number, outline: readonly (readonly [number, number])[], peak: number, scan: FaceScan) {
   const [o, a, , b] = outline;
   const ax = a[0] - o[0], az = a[1] - o[1], bx = b[0] - o[0], bz = b[1] - o[1];
   const den = ax * bz - az * bx, px = x - o[0], pz = z - o[1];
@@ -119,11 +116,10 @@ function scannedClearance(x: number, z: number, outline: readonly (readonly [num
 }
 
 /**
- * A pyramid roof's height over the base at (x, z), `outline` its convex outer ring (same frame): the share of
- * the way from the outline in to the apex, along the line through both.
+ * The same with smooth faces: the share of the way from the outline (any convex one) in to the apex, along the
+ * line through both.
  */
-export function hipClearance(x: number, z: number, outline: readonly (readonly [number, number])[], roof: RoofProfile) {
-  if (roof.scan) return scannedClearance(x, z, outline, roof.peak, roof.scan);
+export function smoothHipClearance(x: number, z: number, outline: readonly (readonly [number, number])[], roof: RoofProfile) {
   const apex = roof.ridgeA;
   if (!apex) return roof.eaves;
   const dx = x - apex.x, dz = z - apex.z;

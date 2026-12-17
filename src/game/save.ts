@@ -73,6 +73,10 @@ export function onCarPaint(listener: (id: string, color?: string) => void) {
   return () => paintListeners.delete(listener);
 }
 
+/** Where the save left the car, as PlayerCarry.at takes it. */
+export const savedSpot = ({ position, heading, roadAltitude, roofAltitude, jetParked }: GameSave) =>
+  ({ position, heading, roadAltitude, roofAltitude, jetParked });
+
 export function savedHealthRatio(save: GameSave) {
   const ratio = save.hpRatio ?? (save.hp ?? 1000) / 1000;
   return Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 1;

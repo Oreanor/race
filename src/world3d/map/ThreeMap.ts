@@ -18,7 +18,7 @@ import { placeClock, placeMoment, placeZone } from '../placeTime.ts';
 import { seasonAt, snowCoverAt, SEASON_MODES, SEASONS, type Season, type SeasonMode } from '../seasons.ts';
 import { SUN_RADIUS, SkyBodies } from './sky.ts';
 import { CityGlow, skyGlow } from './cityGlow.ts';
-import { CloudWeather } from './cloudWeather.ts';
+import type { CloudCover } from '../cloudCover.ts';
 import { skyDirection } from '../astro.ts';
 import { SKIN_DATA, type SkinId } from '../buildings/skins.ts';
 import { kmhToMs } from '@/game/units';
@@ -293,8 +293,8 @@ export class ThreeMap {
   /** ?time=HH:MM: that time on the clocks of the place on screen */
   private fixedClock: [number, number] | null = null;
   private sky = new SkyBodies();
-  /** how cloudy it is here: the place's real weather, or its climate's */
-  private cloudWeather = new CloudWeather();
+  /** `?clouds=0…1`: this much of both layers, not by chance */
+  private fixedClouds?: CloudCover;
   /** the towns' light in the night sky here: how many stars are left to see */
   private cityGlow = new CityGlow(() => this.triggerRepaint());
   private nightGlow = 6;
@@ -491,7 +491,10 @@ export class ThreeMap {
     }
 
     const clouds = new URLSearchParams(window.location.search).get('clouds');
-    if (clouds && Number.isFinite(Number(clouds))) this.cloudWeather.fixed = Math.min(1, Math.max(0, Number(clouds)));
+    if (clouds && Number.isFinite(Number(clouds))) {
+      const share = Math.min(1, Math.max(0, Number(clouds)));
+      this.fixedClouds = { low: share, high: share };
+    }
 
     const s = this.camera.state;
     s.center = [...options.center];
@@ -2534,7 +2537,7 @@ export class ThreeMap {
       u.uAmbient.value.copy(l.ambient);
       u.uNight.value = l.night;
       // cloud shadows by day: none at night, full once the sun is 12° up; fewer under a clear sky
-      u.uClouds.value = Math.min(1, Math.max(0, l.sunPos.altitude * 180 / Math.PI / 12)) * (0.3 + 0.7 * this.sky.clouds.shade);
+      u.uClouds.value = Math.min(1, Math.max(0, l.sunPos.altitude * 180 / Math.PI / 12)) * this.sky.clouds.shade;
       u.uFogColor.value.copy(l.sky);
       this.renderer.setClearColor(new THREE.Color().setRGB(l.sky.r, l.sky.g, l.sky.b, THREE.SRGBColorSpace));
       // colour grade by the time of day: warmer and punchier at sunset, cooler and brighter
@@ -2554,7 +2557,7 @@ export class ThreeMap {
       eye: eyeScene, unproject: this.sceneCamera.projectionMatrixInverse,
       rows: this.canvas.height * this.renderScale, seconds: this.uniforms.uClock.value,
       glow: this.nightGlow,
-      renderer: this.renderer, at, cover: this.cloudWeather.at(at[1], at[0]), shown: this.shownTime(at[1], at[0]).getTime(),
+      renderer: this.renderer, at, cover: this.fixedClouds, shown: this.shownTime(at[1], at[0]).getTime(),
     }, this.lighting);
     this.lightLayers(this.lighting);
   }
@@ -2785,7 +2788,6 @@ export class ThreeMap {
     this.gpuWarmTarget?.dispose();
     this.removed = true;
     this.cityGlow.dispose();
-    this.cloudWeather.dispose();
     this.postFx.dispose();
     this.sunShadow.dispose();
     this.nearShadow.dispose();

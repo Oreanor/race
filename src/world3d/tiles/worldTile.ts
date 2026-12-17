@@ -1300,25 +1300,24 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, surfaces:
         const [t0, t1] = run, guard = high || steep || tail?.guard === run;
         const p0 = lerp(pa, pb, t0), p1 = lerp(pa, pb, t1), i0 = lerp(ia, ib, t0), i1 = lerp(ia, ib, t1);
         const h0 = ha + (hb - ha) * t0, h1 = ha + (hb - ha) * t1;
-        let wallFace: number | undefined;
-        if (solid) {
-          const g0 = bedA + (bedB - bedA) * t0, g1 = bedA + (bedB - bedA) * t1;
-          wallFace = builder.positions.length / 3;
-          const lip = (t: number) => guard || !deck.approach ? 0.05 : (1 - t) * deckLift(deck, i - 1) + t * deckLift(deck, i);
-          builder.quad([[...p0, g0, -EMBANK_DEPTH], [...p1, g1, -EMBANK_DEPTH], [...p1, h1, lip(t1)], [...p0, h0, lip(t0)]], shade(EMBANK, f));
-          // the wall stops a car, and only the wall: a body under the whole width also stood
-          // across every road that joins this one a hand lower at its edge
-          if (high) builder.bridgeSolids.push(...p0, ...p1, ...i1, ...i0, g0 - 1.5, h0 + 0.05, g1 - 1.5, h1 + 0.05, 0);
-        } else builder.quad([[...p0, h0, -SLAB], [...p1, h1, -SLAB], [...p1, h1, 0.05], [...p0, h0, 0.05]], shade(CONCRETE, f));
+        const foot = (t: number, h: number): [number, number] => solid ? [bedA + (bedB - bedA) * t, -EMBANK_DEPTH] : [h, -SLAB];
+        const foot0 = foot(t0, h0), foot1 = foot(t1, h1), skirt = shade(solid ? EMBANK : CONCRETE, f);
+        // under a parapet it is drawn with it, see buildParapets
+        if (!guard) {
+          const lip = (t: number) => !solid || !deck.approach ? 0.05 : (1 - t) * deckLift(deck, i - 1) + t * deckLift(deck, i);
+          builder.quad([[...p0, ...foot0], [...p1, ...foot1], [...p1, h1, lip(t1)], [...p0, h0, lip(t0)]], skirt);
+        }
+        // the wall stops a car, and only the wall: a body under the whole width also stood
+        // across every road that joins this one a hand lower at its edge
+        if (solid && high) builder.bridgeSolids.push(...p0, ...p1, ...i1, ...i0, foot0[0] - 1.5, h0 + 0.05, foot1[0] - 1.5, h1 + 0.05, 0);
         if (deck.gallery) {
           galleryWall(builder, p0, p1, h0, toMerc);
           roofStart = Math.min(roofStart, t0);
           roofEnd = Math.max(roofEnd, t1);
         }
         if (!guard) continue;
-        const foot = (t: number, h: number): [number, number] => solid ? [bedA + (bedB - bedA) * t, -EMBANK_DEPTH] : [h, -SLAB];
-        builder.parapets.push({a:{p:p0,inner:i0,h:h0,foot:foot(t0,h0)},b:{p:p1,inner:i1,h:h1,foot:foot(t1,h1)},
-          wall:wallFace, skirt:shade(solid ? EMBANK : CONCRETE,f), face:shade(CONCRETE,f), back:shade(CONCRETE,1.05-f*0.25), cap:PARAPET_TOP});
+        builder.parapets.push({a:{p:p0,inner:i0,h:h0,foot:foot0},b:{p:p1,inner:i1,h:h1,foot:foot1},
+          skirt, face:shade(CONCRETE,f), back:shade(CONCRETE,1.05-f*0.25), cap:PARAPET_TOP});
       }
     }
     if (mapped) continue;
@@ -1687,6 +1686,32 @@ function joinTracks(lines: TrackLine[]): TrackLine[] {
 /** how far (m) the drawn bend may leave the mapped corner: less than a car's own overhang there */
 const RAIL_EASE = 0.45;
 
+/** The arc in place of the corner `q` between `a` and `b`: points on the circle touching both chords,
+ * one to about two degrees of the bend. null: no visible corner there, or no room for an arc. */
+function railArc(a: XY, q: XY, b: XY, unitsPerMeter: number, extent: number) {
+  const ux = q.x - a.x, uy = q.y - a.y, vx = b.x - q.x, vy = b.y - q.y;
+  const dot = ux * vx + uy * vy, cross = ux * vy - uy * vx, turn = Math.abs(cross);
+  if (turn <= dot * 0.085 || turn >= dot * 1.2) return null;
+  const u = Math.hypot(ux, uy), v = Math.hypot(vx, vy), angle = Math.atan2(turn, dot);
+  // The arc must not cross the seam: the next tile does not know of this corner.
+  const seam = Math.min(q.x, extent - q.x, q.y, extent - q.y);
+  const tangent = Math.min(0.48 * u, 0.48 * v, seam, RAIL_EASE * unitsPerMeter / Math.tan(angle / 4));
+  if (tangent <= 0.5 * unitsPerMeter) return null;
+  const radius = tangent / Math.tan(angle / 2), side = Math.sign(cross), steps = Math.min(16, Math.ceil(angle / 0.035));
+  const dx = ux / u, dy = uy / u;
+  return Array.from({ length: steps + 1 }, (_, n) => {
+    const t = angle * n / steps, along = radius * Math.sin(t) - tangent, across = side * radius * (1 - Math.cos(t));
+    const w = (2 * n / steps - 1) * tangent;
+    return {
+      x: q.x + dx * along - dy * across, y: q.y + dy * along + dx * across,
+      /** the way the track runs here */
+      dx: dx * Math.cos(t) - side * dy * Math.sin(t), dy: dy * Math.cos(t) + side * dx * Math.sin(t),
+      /** how far it is from the corner towards `a` (below 0) or `b`, as a share of that side */
+      to: w / (w < 0 ? u : v),
+    };
+  });
+}
+
 /** Steel bends, it has no corners: lay an arc in place of every visible one. The trains run
  * along the mapped chords, so the arc stays within RAIL_EASE of them, and leaves endpoints,
  * tile seams and switch tips alone. */
@@ -1694,27 +1719,11 @@ function railCurve(line: XY[], unitsPerMeter: number, extent: number) {
   let out: XY[] | undefined;
   const margin = 4 * unitsPerMeter;
   for (let i = 1; i + 1 < line.length; i++) {
-    const a = line[i - 1], q = line[i], b = line[i + 1];
-    const ux = q.x - a.x, uz = q.y - a.y, vx = b.x - q.x, vz = b.y - q.y;
-    const dot = ux * vx + uz * vz, cross = ux * vz - uz * vx, turn = Math.abs(cross);
-    if (turn > dot * 0.085 && turn < dot * 1.2 && q.x > margin && q.x < extent - margin && q.y > margin && q.y < extent - margin) {
-      const u = Math.hypot(ux, uz), v = Math.hypot(vx, vz), angle = Math.atan2(turn, dot);
-      // The arc must not cross the seam: the next tile does not know of this corner.
-      const seam = Math.min(q.x, extent - q.x, q.y, extent - q.y);
-      const tangent = Math.min(0.48 * u, 0.48 * v, seam, RAIL_EASE * unitsPerMeter / Math.tan(angle / 4));
-      if (tangent > 0.5 * unitsPerMeter) {
-        out ??= line.slice(0, i);
-        // Points on the circle touching both chords, one to about two degrees of the bend.
-        const radius = tangent / Math.tan(angle / 2), side = Math.sign(cross), steps = Math.min(16, Math.ceil(angle / 0.035));
-        const sx = q.x - ux / u * tangent, sz = q.y - uz / u * tangent;
-        for (let n = 0; n <= steps; n++) {
-          const t = angle * n / steps, along = radius * Math.sin(t), across = side * radius * (1 - Math.cos(t));
-          out.push({ x: sx + ux / u * along - uz / u * across, y: sz + uz / u * along + ux / u * across });
-        }
-        continue;
-      }
-    }
-    out?.push(q);
+    const q = line[i];
+    const inside = q.x > margin && q.x < extent - margin && q.y > margin && q.y < extent - margin;
+    const arc = inside && railArc(line[i - 1], q, line[i + 1], unitsPerMeter, extent);
+    if (arc) (out ??= line.slice(0, i)).push(...arc.map(({ x, y }) => ({ x, y })));
+    else out?.push(q);
   }
   out?.push(line[line.length - 1]);
   return out ?? line;
@@ -1726,22 +1735,15 @@ function railCurveOnDeck(sections: (TrackSection & { h: number; part: number })[
   return sections.flatMap((q, i) => {
     const a = sections[i - 1], b = sections[i + 1];
     if (!a || !b) return [q];
-    const ux = q.x - a.x, uz = q.z - a.z, vx = b.x - q.x, vz = b.z - q.z;
-    const dot = ux * vx + uz * vz, cross = ux * vz - uz * vx, turn = Math.abs(cross);
-    if (turn <= dot * 0.085 || turn >= dot * 1.2) return [q];
-    const u = Math.hypot(ux, uz), v = Math.hypot(vx, vz), angle = Math.atan2(turn, dot);
-    const seam = Math.min(q.x, span - q.x, q.z, span - q.z);
-    const tangent = Math.min(0.48 * u, 0.48 * v, seam, RAIL_EASE * toMerc / Math.tan(angle / 4));
-    if (tangent <= 0.5 * toMerc) return [q];
-    const radius = tangent / Math.tan(angle / 2), side = Math.sign(cross), steps = Math.min(16, Math.ceil(angle / 0.035));
-    const flip = -uz * q.normal[0] + ux * q.normal[1] < 0 ? -1 : 1;
-    return Array.from({ length: steps + 1 }, (_, n) => {
-      const t = angle * n / steps, along = radius * Math.sin(t), across = side * radius * (1 - Math.cos(t));
-      const dx = (ux * Math.cos(t) - side * uz * Math.sin(t)) / u, dz = (uz * Math.cos(t) + side * ux * Math.sin(t)) / u;
-      const w = (2 * n / steps - 1) * tangent, to = w < 0 ? a : b, f = Math.abs(w) / (w < 0 ? u : v);
+    const flat = ({ x, z }: TrackSection): XY => ({ x, y: z });
+    const arc = railArc(flat(a), flat(q), flat(b), toMerc, span);
+    if (!arc) return [q];
+    const flip = (a.z - q.z) * q.normal[0] + (q.x - a.x) * q.normal[1] < 0 ? -1 : 1;
+    return arc.map(({ x, y, dx, dy, to }) => {
+      const s = to < 0 ? a : b, f = Math.abs(to);
       return {
-        x: q.x + ux / u * (along - tangent) - uz / u * across, z: q.z + uz / u * (along - tangent) + ux / u * across,
-        h: q.h + (to.h - q.h) * f, v: q.v + (to.v - q.v) * f, normal: [-dz * flip, dx * flip] as Pt, part: w < 0 ? a.part : q.part,
+        x, z: y, h: q.h + (s.h - q.h) * f, v: q.v + (s.v - q.v) * f,
+        normal: [-dy * flip, dx * flip] as Pt, part: to < 0 ? a.part : q.part,
       };
     });
   });
@@ -2375,7 +2377,7 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
       // and empty plots too. Only a road with no houses around goes without, and an open shore.
       const paved: Frontage = (x, z, nx, nz) => builtUp(x, z, nx, nz)
         || builtUp.settled(x, z) && at.waterAt(x + 1.5 * WALK_WIDTH * toMerc * nx, z + 1.5 * WALK_WIDTH * toMerc * nz) == null;
-      streetDetails(marks, edges, layer, ways, arms, drawn, plan, k, toMerc, driveAt, paved, details, furniture.shelters);
+      streetDetails(marks, edges, layer, ways, arms, drawn, plan, k, toMerc, driveAt, paved, details, furniture.shelters, occupied);
     }
   } else if (!lite) {
     // A tile without axes of its own may still contain part of a wide deck.
@@ -2447,7 +2449,7 @@ function roundedRoadLines(ways: Map<number, Way>, plan: Map<number, Planned>, un
  * Lanes, tracks, ramps and paths stay plain. Cut each stripe where traffic crosses it. Flat strips
  * in the one road mesh — no extra draw calls.
  */
-function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTile['layers'][string], ways: Map<number, Way>, arms: Map<string, number>, drawn: Map<number, XY[][]>, plan: Map<number, Planned>, k: number, toMerc: number, driveAt: (x: number, z: number) => number, paved: Frontage, details: ReturnType<typeof junctionDetails>, stops: Spot[]) {
+function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTile['layers'][string], ways: Map<number, Way>, arms: Map<string, number>, drawn: Map<number, XY[][]>, plan: Map<number, Planned>, k: number, toMerc: number, driveAt: (x: number, z: number) => number, paved: Frontage, details: ReturnType<typeof junctionDetails>, stops: Spot[], occupied: (ring: Pt[]) => boolean) {
   const { kerbs } = details;
   // Junctions in a grid of clearR cells: a lookup touches the 3×3 cells round the point.
   const clearR = 7 * toMerc;
@@ -2540,7 +2542,7 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
     }
     return false;
   };
-  /** The strip between the two carriageways of an avenue is no pavement. */
+  /** The strip between the two carriageways of an avenue is no pavement. With houses on it they are two streets. */
   const median = (self: number, x: number, z: number, nx: number, nz: number) => {
     for (let out = 1; out <= 22; out += 3) {
       const px = x + nx * out * toMerc, pz = z + nz * out * toMerc;
@@ -2552,7 +2554,9 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
         // pavement either: a stricter test left a scrap of it at each tip.
         if (len2 < 1e-12 || (nx * dx + nz * dz) ** 2 > 0.75 * len2) continue;
         const t = Math.max(0, Math.min(1, ((px - r.ax) * dx + (pz - r.az) * dz) / len2));
-        if (Math.hypot(px - r.ax - t * dx, pz - r.az - t * dz) < r.half) return true;
+        if (Math.hypot(px - r.ax - t * dx, pz - r.az - t * dz) >= r.half) continue;
+        const w = 0.25 * toMerc;
+        return !occupied([[x + nz * w, z - nx * w], [px + nz * w, pz - nx * w], [px - nz * w, pz + nx * w], [x - nz * w, z + nx * w]]);
       }
     }
     return false;

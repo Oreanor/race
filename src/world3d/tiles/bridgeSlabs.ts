@@ -14,6 +14,7 @@
 
 import earcut from 'earcut';
 import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
+import { seededRandom } from '../map/sharedRandom.ts';
 import { clipHalf } from './groundVector.ts';
 import { ROAD_CLEARANCE_MIN, type RoadDeck as Deck } from './roadNetwork.ts';
 import { exposedIntervals, fitBank, pavementHeight, roadPavement, surfacePlane } from './roadSurface.ts';
@@ -175,17 +176,8 @@ function mix(h: number) {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
-/** a small deterministic generator (mulberry32), seeded from an id of up to 53 bits */
-function random(id: number) {
-  let s = mix((id >>> 0) ^ mix(Math.floor(id / 4294967296) + 0x9e3779b9));
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = s;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+/** a seed from an id of up to 53 bits */
+const idSeed = (id: number) => mix((id >>> 0) ^ mix(Math.floor(id / 4294967296) + 0x9e3779b9));
 
 function pick<T>(rand: () => number, options: [T, number][]): T {
   const total = options.reduce((s, [, w]) => s + w, 0);
@@ -531,7 +523,7 @@ function analyse(id: number, group: BridgeOutline[], decks: PlanDeck[], w: SlabW
   if (high < 1.5) return null;
 
   // the guess: by how far it spans water, seeded by the outline's id
-  const rand = random(id);
+  const rand = seededRandom(idSeed(id));
   const L = (u1 - u0) / M, W = best ? (best[1] - best[0]) / M : 0;
   let kind: BridgeKind = 'beam';
   // (trains go over girders and arches; over a strait they hang too, as on the Manhattan Bridge)

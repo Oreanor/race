@@ -9,7 +9,7 @@ import { planParkFences, planVegetation, type VegetationInput } from '../../game
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import { latFromMercator, lngFromMercator, mercatorX, mercatorY } from '../mercator.ts';
 import { PROP_KIND } from './propKind.ts';
-import { planStreets, type StreetTreeSpecies } from './streetscape.ts';
+import { hash, planStreets, type StreetTreeSpecies } from './streetscape.ts';
 import { MONUMENTS, PLINTH_TONES, STATUE_TONES, monumentAt, monumentBaseTop, monumentHeight, monumentTones } from './monuments.ts';
 import { emptyFurniture, type Furniture } from './furniture.ts';
 import { isPedestrianPaving, RAIL_MAST_HEIGHT, RAIL_MAST_KIND, RAIL_MAST_OFFSET, type RailMast } from './roadStyle.ts';
@@ -135,12 +135,6 @@ function linear(hex: string): [number, number, number] {
   const v = Number.parseInt(hex.slice(1), 16);
   const f = (c: number) => { const x = c / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
   return [f((v >> 16) & 255), f((v >> 8) & 255), f(v & 255)];
-}
-
-function hash(a: number, b: number, salt: number) {
-  let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b ^ salt, 0xc2b2ae35);
-  h = Math.imul(h ^ (h >>> 15), 0x27d4eb2d);
-  return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
 }
 
 class Instances {

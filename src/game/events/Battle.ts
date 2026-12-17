@@ -3,6 +3,7 @@ import { SAUCER_ID } from '../Saucer.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 import { BEAST_BODY_PAINT, BEAST_PAINT, DINO_GROWTH, DINO_ID, DRAGON_ID, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
 import { eastNorth, metersBetween, offsetMeters } from '../meters.ts';
+import { seededRandom } from '../../world3d/map/sharedRandom.ts';
 import { FIELD_DIAMETER_M, FIELD_EDGE_M } from './combatField.ts';
 import type { Position } from '../VehicleController.ts';
 
@@ -14,17 +15,6 @@ const UNIT_POWER: Record<string, number> = {
   [SPIDER_ID]: 1, [LIZARD_ID]: 1.6, [DINO_ID]: 3.2,
   [MECH_ID]: 1.6, [TANK_ID]: 2.2, [FIGHTER_ID]: 2,
 };
-
-/** A stable 0..1 stream so the offer and the fight price the same battle. */
-export function battleRandom(seed: number) {
-  let state = seed >>> 0;
-  return () => {
-    state = state + 0x6D2B79F5 | 0;
-    let t = Math.imul(state ^ state >>> 15, 1 | state);
-    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
-  };
-}
 
 /** Missions that already field a plane get two more, so the air side is part of the fight. */
 function morePlanes(ids: string[]) {
@@ -55,7 +45,7 @@ export function rollBattleSides(random: () => number, allies: boolean, beast = f
 /** `beast`: the player is one of the beasts, and fights on their side against the machines.
  * Allies always come, on the ground as well as in the air: the player is not left to the monsters. */
 export function battlePlan(seed: number, _air: boolean, beast = false) {
-  const random = battleRandom(seed);
+  const random = seededRandom(seed);
   return { allies: true, ...rollBattleSides(random, true, beast) };
 }
 /** The beasts' side: the creatures, the dragon among them. */

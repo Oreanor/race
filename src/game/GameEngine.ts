@@ -216,7 +216,7 @@ export class GameEngine {
   private wedgedSteps = 0;
   /** steps left in which one more touch is still the same hit, not a new one */
   private wallHeld = 0;
-  /** What a slide along a wall leaves of the speed: the first touch takes what went into the wall. */
+  /** What a slide along a wall or a shore leaves of the speed: the first touch takes what went into it. */
   skimWall(along: number) {
     const keep = skimKeep(along, this.wallHeld > 0);
     this.wallHeld = 12;
@@ -639,8 +639,9 @@ export class GameEngine {
       this.say(event.mode === 'real' ? t('season.real', { name }) : t('season.set', { name }), true);
     });
     this.map.on('timemode', (event) => {
-      const mode = event.mode as 'real' | 'morning' | 'day' | 'evening' | 'night' | 'held' | undefined;
-      if (mode) this.say(t(`time.${mode}`, { clock: String(event.clock ?? '') }), true);
+      // (a fixed hour, ThreeMap.setTimeMode, is only for the check stands)
+      const { mode } = event;
+      if (mode === 'real' || mode === 'held') this.say(t(`time.${mode}`, { clock: String(event.clock ?? '') }), true);
     });
     this.map.on('load', () => {
       if (this.disposed) return;
@@ -3271,12 +3272,13 @@ export class GameEngine {
             const bridgeSupport = this.ground.waterBridgeSupport(this.altitude, this.vehicle.heading);
             const hit = this.water.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, bridgeSupport);
             this.vehicle.position = hit.position;
-            this.vehicle.speed *= hit.speedScale;
             if (hit.stopped) {
+              this.vehicle.speed = 0;
               shore = true;
-            } else if (this.water.covers(this.vehicle.position, bridgeSupport)) {
+            } else {
+              if (hit.along < 1) this.vehicle.speed *= this.skimWall(hit.along);
               // under a bridge / already in the bath — splash and pull out on shore
-              this.ground.beginPlunge(this.altitude);
+              if (this.water.covers(this.vehicle.position, bridgeSupport)) this.ground.beginPlunge(this.altitude);
             }
           }
         }

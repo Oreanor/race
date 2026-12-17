@@ -26,7 +26,7 @@ import { PROP_KIND } from '../tiles/propKind.ts';
 import { canFly, flightPose, FLY_KMH, heftOf, knockDirection, LIE_ANGLE, planFlight, shortenFlight, type Flight } from './propFlight.ts';
 import { crownRadius, cutLocalY, treeRayT, trunkTopMeters } from './treeBreak.ts';
 import { bakeLampLight, FELL_STRIDE, GLASS_STRIDE, LAMP_ARM, LAMP_MAP, lampRegion, SOLID_STRIDE } from '../tiles/vegetationTile.ts';
-import { hipClearance, roofClearanceAt, type RoofProfile } from '@/game/buildings/RoofGenerator';
+import { hipClearance, roofClearanceAt, type FaceScan, type RoofProfile } from '@/game/buildings/RoofGenerator';
 import { METERS_PER_DEGREE } from '@/game/meters';
 import { RAIL_MAST_KIND, roadStyle } from '../tiles/roadStyle.ts';
 import { FENCE_PARTS, MILITARY_FENCE_HALF_DEPTH, MILITARY_FENCE_HEIGHT, MILITARY_FENCE_STRIDE } from '../tiles/fenceStyle.ts';
@@ -2124,7 +2124,7 @@ export class WorldTiles {
   /**
    * The landmarks' own solids near a point (their OSM parts are left out of the tiles): legs, floors,
    * shafts; a long one, the Kremlin's wall, only its pieces near the point, each on its own ground.
-   * Flat-topped, `base` over the crest (m), as buildingsNear gives them.
+   * Flat-topped or a pyramid's (RoofProfile.hip), `base` over the crest (m), as buildingsNear gives them.
    */
   private landmarkSolids(center: LngLat, radius: number, exaggeration: number) {
     const out: (BuildingCollider & { base: number })[] = [];
@@ -2139,7 +2139,7 @@ export class WorldTiles {
         out.push({
           rings: solid.rings.map((ring) => ring.map(([x, z]) => fromLandmarkFrame(landmark, x, z))),
           crest: (ground + (solid.lift ?? 0)) * exaggeration,
-          roof: solid.hip ? { eaves: solid.top, peak: solid.hip.peak, half: 0, hip: true, scan: solid.hip.scan,
+          roof: solid.hip ? { eaves: solid.top, peak: solid.hip.peak, half: 0, hip: solid.hip.scan,
             ridgeA: (([x, z]) => ({ x, z }))(fromLandmarkFrame(landmark, ...solid.hip.apex)), ridgeB: null }
             : { eaves: solid.top, peak: solid.top, half: 0, ridgeA: null, ridgeB: null },
           base: solid.base,
@@ -2240,7 +2240,7 @@ export class WorldTiles {
     this.eachFootprint(center, radius, (rings, _height, roof, crest) => hold(rings, crest * exaggeration + roof.peak));
     // a face: held over it where the hull's middle is, over its foot where only the hull's edge reaches
     for (const solid of landmarks) hold(() => solid.rings, solid.crest + (!solid.roof.hip ? solid.roof.peak
-      : insideLngLat(center, solid.rings[0]) ? hipAt(center, solid.rings, solid.roof) : solid.roof.eaves));
+      : insideLngLat(center, solid.rings[0]) ? hipAt(center, solid.rings, solid.roof.peak, solid.roof.hip) : solid.roof.eaves));
     return floor;
   }
 
@@ -3203,7 +3203,7 @@ export class WorldTiles {
     const intersects = (live: Live, x0: number, z0: number, x1: number, z1: number) => {
       const data = live.data.buildings;
       const cx = data.corner[0], cy = data.corner[1], pad = 1 / data.metersScale;
-      return segmentMeetsBox(fromX - cx, cy - fromY, toX - cx, cy - toY, x0 - pad, z0 - pad, x1 + pad, z1 + pad);
+      return segmentInBox(fromX - cx, cy - fromY, toX - cx, cy - toY, [x0 - pad, z0 - pad, x1 + pad, z1 + pad]) !== null;
     };
     this.eachFootprint(mid, length / 2 + 30, (rings, height, roof, crest, base) => {
       // a flat outline (a terrace, an underground part, a part with no height) is no wall:
@@ -3270,7 +3270,7 @@ export class WorldTiles {
         if (p[0] < c.box[0] || p[0] > c.box[2] || p[1] < c.box[1] || p[1] > c.box[3]) continue;
         if (!insideLngLat(p, c.rings[0])) continue;
         for (let h = 1; h < c.rings.length; h++) if (insideLngLat(p, c.rings[h])) continue step;
-        const roofHere = c.crest + (c.roof.hip ? hipAt(p, c.rings, c.roof)
+        const roofHere = c.crest + (c.roof.hip ? hipAt(p, c.rings, c.roof.peak, c.roof.hip)
           : roofClearanceAt(0, 0, roofInMeters(c.roof, p[0], p[1])));
         if (altitude > roofHere) continue;
         struck = { c, s, roofHere };
@@ -3452,15 +3452,14 @@ function insideLngLat(point: LngLat, ring: [number, number][]) {
   return hit;
 }
 
-/** Ridge lng/lat (in RoofPoint.x/z) → true meters relative to an origin. */
-/** A pyramid roof's height over its base at a point (rings and apex in lng/lat). */
-function hipAt(point: LngLat, rings: [number, number][][], roof: RoofProfile) {
+/** A pyramid's height over its base at a point (rings in lng/lat). */
+function hipAt(point: LngLat, rings: [number, number][][], peak: number, scan: FaceScan) {
   const east = METERS_PER_DEGREE * Math.cos(point[1] * Math.PI / 180);
   const local = (lng: number, lat: number): [number, number] => [(lng - point[0]) * east, (lat - point[1]) * METERS_PER_DEGREE];
-  const apex = roof.ridgeA && local(roof.ridgeA.x, roof.ridgeA.z);
-  return hipClearance(0, 0, rings[0].map(([lng, lat]) => local(lng, lat)), { ...roof, ridgeA: apex && { x: apex[0], z: apex[1] } });
+  return hipClearance(0, 0, rings[0].map(([lng, lat]) => local(lng, lat)), peak, scan);
 }
 
+/** Ridge lng/lat (in RoofPoint.x/z) → true meters relative to an origin. A pyramid is measured by its outline (hipAt). */
 function roofInMeters(roof: RoofProfile, originLng: number, originLat: number): RoofProfile {
   if (roof.hip) return roof;
   if (roof.half <= 0 || !roof.ridgeA || !roof.ridgeB) {
@@ -3482,33 +3481,23 @@ function roofInMeters(roof: RoofProfile, originLng: number, originLat: number): 
 
 export { tileCorner };
 
-/** The share of the way from (ax, ay) to (bx, by) at which the segment enters and leaves the box; null when it misses it. */
+/** The share of the way from (ax, ay) to (bx, by) at which the segment enters and leaves the box; null when it misses it (Liang-Barsky). */
 export function segmentInBox(ax: number, ay: number, bx: number, by: number, box: readonly [number, number, number, number]): [number, number] | null {
   let t0 = 0, t1 = 1;
-  for (const [a, d, low, high] of [[ax, bx - ax, box[0], box[2]], [ay, by - ay, box[1], box[3]]]) {
-    if (d === 0) {
-      if (a < low || a > high) return null;
-      continue;
-    }
-    t0 = Math.max(t0, ((d > 0 ? low : high) - a) / d);
-    t1 = Math.min(t1, ((d > 0 ? high : low) - a) / d);
+  // (one axis, then the other, no lists: a long ray asks this of thousands of houses)
+  const dx = bx - ax, dy = by - ay;
+  if (dx === 0) {
+    if (ax < box[0] || ax > box[2]) return null;
+  } else {
+    t0 = Math.max(t0, ((dx > 0 ? box[0] : box[2]) - ax) / dx);
+    t1 = Math.min(t1, ((dx > 0 ? box[2] : box[0]) - ax) / dx);
+  }
+  if (dy === 0) {
+    if (ay < box[1] || ay > box[3]) return null;
+  } else {
+    t0 = Math.max(t0, ((dy > 0 ? box[1] : box[3]) - ay) / dy);
+    t1 = Math.min(t1, ((dy > 0 ? box[3] : box[1]) - ay) / dy);
   }
   return t0 <= t1 ? [t0, t1] : null;
 }
 
-/** Does the segment (ax, az) to (bx, bz) touch the box [x0, x1] x [z0, z1]? (Liang-Barsky) */
-export function segmentMeetsBox(ax: number, az: number, bx: number, bz: number, x0: number, z0: number, x1: number, z1: number) {
-  let t0 = 0, t1 = 1;
-  const dx = bx - ax, dz = bz - az;
-  if (dx === 0) {
-    if (ax < x0 || ax > x1) return false;
-  } else {
-    t0 = Math.max(t0, ((dx > 0 ? x0 : x1) - ax) / dx);
-    t1 = Math.min(t1, ((dx > 0 ? x1 : x0) - ax) / dx);
-    if (t0 > t1) return false;
-  }
-  if (dz === 0) return az >= z0 && az <= z1;
-  t0 = Math.max(t0, ((dz > 0 ? z0 : z1) - az) / dz);
-  t1 = Math.min(t1, ((dz > 0 ? z1 : z0) - az) / dz);
-  return t0 <= t1;
-}

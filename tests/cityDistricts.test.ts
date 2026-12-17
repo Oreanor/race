@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { VectorTile } from '@mapbox/vector-tile';
-import { hashSeed } from '../src/game/buildings/BuildingStyles.ts';
+import { keySeed } from '../src/world3d/map/sharedRandom.ts';
 import { clusterBuildingStyleKeys } from '../src/game/buildings/buildingStyleCluster.ts';
 import { mercatorX, mercatorY, type LngLat } from '../src/world3d/mercator.ts';
 import { cityDistricts } from '../src/world3d/tiles/cityDistricts.ts';
@@ -14,7 +14,7 @@ test('the old quarter, eclectic centre and coherent outer districts survive diff
   for (const center of [[-8.42922, 40.20805], [-73.98548, 40.75803], [0, 0], [24.938, 60.17]] as LngLat[]) {
     const sample = cityDistricts(center), scale = Math.cos(center[1] * Math.PI / 180);
     const at = (x: number, y: number) => sample(mercatorX(center[0]) + x / scale,
-      mercatorY(center[1]) + y / scale, 11, hashSeed(x + ',' + y));
+      mercatorY(center[1]) + y / scale, 11, keySeed(x + ',' + y));
     const counters = () => ({ n: 0, historic: 0, modern: 0, same: 0, taller: 0, styles: new Set<number>() });
     const old = counters(), central = counters(), outer = counters();
     for (let x = -4500; x <= 4500; x += 50) for (let y = -4500; y <= 4500; y += 50) {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mercatorX, mercatorY } from '../mercator.ts';
-import { cellHash, cloudDensity, smoothNoise, type CloudCover } from '../cloudCover.ts';
+import { cellHash, cloudCover, smoothNoise, type CloudCover } from '../cloudCover.ts';
 import { cloudLife, cloudShape, heapShape, PUFFS, STROKES, wispShape } from './cloudShape.ts';
 import { SKY_HALO, SKY_LIGHT, skyUniforms } from './shaders/skyLight.ts';
 import type { Lighting } from './lighting.ts';
@@ -48,6 +48,8 @@ export const CLOUD_SOFT = new THREE.Vector2(0.022, 0.014);
  * it. Only there: elsewhere a near cloud's soft edge would put the sky over a cloud behind it.
  */
 export const CLOUD_THROUGH = new THREE.Vector2(5, 1.6);
+/** The share of cells that hold a cloud when there are the most of them: the sun and the blue still show between. */
+const MOST: CloudCover = { low: 0.9, high: 0.78 };
 /** a picture is good for this long on the clouds' clock, seconds: nothing in it has moved by a pixel */
 const STALE = 4;
 /** which clouds there are is worked out so often, ms; in between they only drift */
@@ -394,7 +396,8 @@ export type CloudView = {
   /** the middle of the picture, and the cosine of the angle from it to a corner */
   forward: THREE.Vector3;
   corner: number;
-  cover: CloudCover;
+  /** 0 … 1 of a layer set by hand; what is left out goes by chance */
+  cover?: Partial<CloudCover>;
   /** the moment the sky is lit for, ms */
   shown: number;
 };
@@ -407,7 +410,8 @@ export class Clouds {
   private clock = new CloudClock();
   private held = new Map<string, Held>();
   private free = Array.from({ length: SLOTS }, (_, i) => SLOTS - 1 - i);
-  private density: CloudCover | null = null;
+  /** the share of cells that hold a cloud, as shown now */
+  density: CloudCover | null = null;
   private frame = 0;
   /** the clouds round the place, as last worked out and moved on since */
   private look = { at: -Infinity, seconds: 0, x: 0, y: 0, wisps: [] as Cloud[], heaps: [] as Cloud[] };
@@ -422,16 +426,20 @@ export class Clouds {
   only: 'high' | 'low' | null = null;
 
   /** 0 … 1: how much of the sun the heaps may take from the ground (their shadows: uClouds) */
-  get shade() { return this.density ? THREE.MathUtils.smoothstep(this.density.low, 0.1, 0.6) : 0.5; }
+  get shade() {
+    const low = this.density?.low ?? 0;
+    return THREE.MathUtils.smoothstep(low, 0, 0.1) * (0.3 + 0.7 * THREE.MathUtils.smoothstep(low, 0.1, 0.6));
+  }
 
   update(view: CloudView, light: Lighting, now = performance.now(), real = Date.now()) {
     this.frame++;
     const dt = Math.min(0.2, (now - this.last) / 1000);
     this.last = now;
     const seconds = this.clock.tick(real, view.shown, now);
-    // other weather comes over in some ten seconds, it does not switch
     const x = mercatorX(view.at[0]), y = mercatorY(view.at[1]);
-    const wanted = cloudDensity(view.cover, x, y, seconds);
+    const cover = cloudCover(x, y, seconds);
+    const wanted = { low: (view.cover?.low ?? cover.low) * MOST.low, high: (view.cover?.high ?? cover.high) * MOST.high };
+    // another sky (a jump across the world) comes over in some ten seconds, it does not switch
     if (!this.density || this.frame === 1) this.density = wanted;
     else {
       const ease = 1 - Math.exp(-dt / 5);

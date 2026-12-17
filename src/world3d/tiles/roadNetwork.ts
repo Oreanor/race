@@ -1624,6 +1624,8 @@ function fitRoadHeights(graph: RoadGraph, constraints: RoadConstraints, at: Road
 
 /** Room (m) from a lane's axis to a raised edge beside it: a car keeping to its side, and the least for one. */
 const LANE_ROOM = 2.45, LANE_ROOM_MIN = 1.65;
+/** The arms of a fork are still one road up to this far (m) apart, and this far (m) along from where they part. */
+const FORK_APART = 3, FORK_REACH = 60;
 /** A wheel takes a lip up to this high (m) in its stride. */
 const LOW_LIP = 0.18;
 /** The half width (m) a raised road keeps this far (m) from the axis of a lower lane, with the same room for both. */
@@ -1641,6 +1643,16 @@ function fitRoadWidths({ nodes, routes }: RoadGraph, { edges, pieces }: RoadCons
   const shoulder = nodes.map(n => n.half - n.cap);
   const lifted = (id: number) => nodes[id].h - nodes[id].base > APPROACH_LIFT;
   const gap = SQUEEZE_GAP * scale;
+  /** The two roads part or join within FORK_REACH of this station. */
+  const partsNear = (route: Route, station: number, other: Route) => {
+    const here = nodes[route.nodes[station]].p;
+    for (const step of [-1, 1]) for (let j = station + step; j >= 0 && j < route.nodes.length; j += step) {
+      const { p } = nodes[route.nodes[j]];
+      if (Math.hypot(p[0] - here[0], p[1] - here[1]) > FORK_REACH * scale) break;
+      if (other.nodes.includes(route.nodes[j])) return true;
+    }
+    return false;
+  };
   for (const route of routes) {
     if (route.way.foot) continue;
     for (const [i, id] of route.nodes.entries()) {
@@ -1656,10 +1668,11 @@ function fitRoadWidths({ nodes, routes }: RoadGraph, { edges, pieces }: RoadCons
         if (apart >= STOREY) continue;
         // Two independent decks sometimes have only a single lane each.
         // If they run parallel at different heights, keep the high guard
-        // outside the lower car's 1.2 m contact radius. A merging fork
-        // and a stacked pair with coincident axes must keep their widths.
-        const tight = apart > LOW_LIP && hit.d > 3 * scale && hit.d < 4.1 * scale &&
-          runsAlongside(route, i, piece, .985);
+        // outside the lower car's 1.2 m contact radius. A stacked pair, whose
+        // axes are closer than that lane is wide, must keep its widths, and so
+        // must a fork up to where its arms stand a lane apart.
+        const tight = apart > LOW_LIP && hit.d > LANE_ROOM_MIN * scale && hit.d < (LANE_ROOM + LANE_ROOM_MIN) * scale &&
+          runsAlongside(route, i, piece, .985) && (hit.d > FORK_APART * scale || !partsNear(route, i, other));
         const minSpacing = !route.way.bridge && route.way.ramp ? 3.1 : 3.8;
         // A wheel can pick up a raised lip through a bend while both
         // lanes count as one surface. Separate storeys keep their shoulders.

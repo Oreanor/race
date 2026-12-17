@@ -13,7 +13,7 @@ import { healthColor } from '@/game/health';
 import { GameEngine } from '@/game/GameEngine';
 import { QUALITY_LEVELS, type BountyOffer, type DealerOffer, type EventOffer, type EventResult, type FuelHud, type HudParticipant, type PlayerCarry, type BankOffer, type RideOffer, type ServiceOffer, type Settings, type Theme, type TravelOffer } from '@/game/offers';
 import { EVACUATION_COST } from '@/game/Fuel';
-import { loadSave, savedHealthRatio, wipeProgress, writeSave, type GameSave } from '@/game/save';
+import { loadSave, savedHealthRatio, savedSpot, wipeProgress, writeSave, type GameSave } from '@/game/save';
 import {
   loadMapLabelFilters,
   MAP_LABEL_KINDS,
@@ -544,7 +544,7 @@ export default function Game() {
         money: save.money,
         fuel: save.fuel,
         hpRatio: savedHealthRatio(save),
-        at: { position: save.position, heading: save.heading, roadAltitude: save.roadAltitude, roofAltitude: save.roofAltitude, jetParked: save.jetParked },
+        at: savedSpot(save),
         collected: save.collected ?? [],
         loan: Number.isFinite(save.loan) ? save.loan : 0,
         garage: ownedVehicles(Array.isArray(save.garage) ? save.garage : [save.carId], save.earnedTransport ?? []),
@@ -907,7 +907,7 @@ export default function Game() {
             money: save.money,
             fuel: save.fuel,
             hpRatio: savedHealthRatio(save),
-            at: { position: save.position, heading: save.heading, roadAltitude: save.roadAltitude, roofAltitude: save.roofAltitude, jetParked: save.jetParked },
+            at: savedSpot(save),
             collected: save.collected ?? [],
             loan: save.loan ?? 0,
             garage: save.garage ?? [save.carId],

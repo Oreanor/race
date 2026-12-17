@@ -3,7 +3,7 @@
 // A stand for the sky with its clouds, without the city: the game's own sky, light and last pass over a
 // flat ground. Drag to look round; hold T and the clock runs as in the game.
 //
-//   ?at=lng,lat           the place (its climate makes the clouds unless they are given)
+//   ?at=lng,lat           the place (how many clouds there are goes by chance, unless it is given)
 //   &time=day|morning|evening|night|12:30   the moment; the real one without it
 //   &clouds=0.4           this much of both layers; &low= &high= each on its own; &heaps=0 no heaps at all
 //   &look=az:el           where to look: azimuth from north, height, degrees ("sun": toward the sun or moon)
@@ -18,7 +18,6 @@ import * as THREE from 'three';
 import { SkyBodies } from '@/world3d/map/sky';
 import { PostFx } from '@/world3d/map/postFx';
 import { computeLighting, timeFor, type TimeMode } from '@/world3d/map/lighting';
-import { ruledCover } from '@/world3d/cloudCover';
 import { placeClock, placeMoment } from '@/world3d/placeTime';
 
 const deg = Math.PI / 180;
@@ -53,7 +52,7 @@ export default function CloudCheck() {
     const run = Number(params.get('run') ?? 1);
     let moved = Number(params.get('clock') ?? 0), held = 0;
     let time = params.get('time') ?? 'real';
-    const number = (name: string) => { const v = params.get(name) ?? params.get('clouds'); return v == null ? null : Number(v); };
+    const number = (name: string) => { const v = params.get(name) ?? params.get('clouds'); return v == null ? undefined : Number(v); };
     let low = number('low'), high = number('high');
     let azimuth = 0, height = 20;
     const now = () => new Date(started + (Date.now() - started) * run + moved * 1000);
@@ -81,17 +80,16 @@ export default function CloudCheck() {
       if (holding) held += (tick - last) * 7200;
       last = tick;
       const real = now(), shown = shownAt(), light = computeLighting(shown, lat, lng);
-      const ruled = ruledCover(lat, lng, real);
-      const cover = { low: low ?? ruled.low, high: high ?? ruled.high };
       ground.material.uniforms.uTone.value.copy(light.ambient).multiplyScalar(0.3).add(new THREE.Color().copy(light.sun).multiplyScalar(0.3 * light.dir.y));
       const unproject = new THREE.Matrix4().multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
-      sky.update({ eye: camera.position, unproject, rows, seconds: tick / 1000, glow: 6, renderer, at: [lng, lat], cover, shown: shown.getTime(), real: real.getTime() }, light);
+      sky.update({ eye: camera.position, unproject, rows, seconds: tick / 1000, glow: 6, renderer, at: [lng, lat], cover: { low, high }, shown: shown.getTime(), real: real.getTime() }, light);
       post.setGrade({ saturate: 1.2 + 0.12 * light.warm - 0.18 * light.night, contrast: 1.06 + 0.05 * light.warm + 0.03 * light.night, sepia: 0.12 * light.warm, hue: -6 * light.cool, brightness: 1 + 0.03 * light.cool });
       post.begin(renderer, 1);
       renderer.render(scene, camera);
       post.finish(renderer, light.night);
       if (params.has('slots')) { renderer.setRenderTarget(null); renderer.autoClear = false; renderer.render(slots, flat); renderer.autoClear = true; }
-      setLabel(`${placeClock(shown, lat, lng)} · кучевые ${cover.low.toFixed(2)} · перистые ${cover.high.toFixed(2)} · в кадре ${sky.clouds.mesh.geometry.instanceCount}`);
+      const density = sky.clouds.density!;
+      setLabel(`${placeClock(shown, lat, lng)} · кучевые ${density.low.toFixed(2)} · перистые ${density.high.toFixed(2)} · в кадре ${sky.clouds.mesh.geometry.instanceCount}`);
     };
     // the painted cells, light and opacity as they are stored
     const slots = new THREE.Scene(), flat = new THREE.Camera();

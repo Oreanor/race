@@ -1,4 +1,5 @@
 import type { Tone } from './pieces.ts';
+import { keySeed } from '../../world3d/map/sharedRandom.ts';
 
 export type StyleId = 'european' | 'portuguese' | 'modern' | 'brick' | 'commercial';
 export type ArchitectureSetting = 'auto' | StyleId | 'mixed';
@@ -109,15 +110,6 @@ export function indexFor(length: number, seed: number) {
   return index < 0 ? index + length : index;
 }
 
-export function hashSeed(input: string) {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
 export function unitRand(seed: number) {
   let a = seed >>> 0;
   a = (a + 0x6d2b79f5) | 0;
@@ -152,7 +144,7 @@ function regionWeights(region: string): [StyleId, number][] {
 
 export function chooseStyle(facts: BuildingFacts, setting: ArchitectureSetting, region: string): StyleId {
   if (setting !== 'auto' && setting !== 'mixed') return setting;
-  const roll = unitRand(hashSeed(facts.key) ^ 0x51f0c3);
+  const roll = unitRand(keySeed(facts.key) ^ 0x51f0c3);
   const kind = (facts.kind ?? '').toLowerCase();
   if (/retail|commercial|shop|mall|supermarket/.test(kind)) return roll < 0.82 ? 'commercial' : 'modern';
   if (/industrial|warehouse/.test(kind)) return roll < 0.7 ? 'brick' : 'commercial';
@@ -191,7 +183,7 @@ function chooseRoof(style: StyleId, seed: number, roofShape: string, floors: num
 }
 
 export function createRecipe(facts: BuildingFacts, palette: readonly string[], setting: ArchitectureSetting, region: string): BuildingRecipe {
-  const seed = hashSeed(facts.key || String(facts.id));
+  const seed = keySeed(facts.key || String(facts.id));
   const styleId = chooseStyle(facts, setting, region);
   const style = STYLES[styleId];
   const clear = Math.max(2.4, facts.height - facts.base);

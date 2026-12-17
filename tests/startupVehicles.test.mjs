@@ -105,7 +105,7 @@ test('a shared GLB timeout aborts just that request and automatic retry bypasses
   const car = {path:'/models/hung.glb',length:4,yaw:0};
   const queue = new StartupVehicles();
   const work = queue.run('hung', 'model', retry => {
-    if (retry) retryFailedModel(car, true);
+    if (retry) retryFailedModel(car, 'far');
     return loadFarCar(car);
   });
   holdStartup(work, {required:true});

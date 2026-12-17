@@ -1,58 +1,40 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { climateCover, cloudDensity, reportedCover, ruledCover } from '../src/world3d/cloudCover.ts';
-import { CloudWeather } from '../src/world3d/map/cloudWeather.ts';
+import { cloudCover } from '../src/world3d/cloudCover.ts';
 import { cloudShape, heapShape, PUFFS } from '../src/world3d/map/cloudShape.ts';
 import { CloudClock, cloudsAround } from '../src/world3d/map/clouds.ts';
 
-const winter = new Date('2026-12-17T12:00:00Z'), summer = new Date('2026-07-10T12:00:00Z');
+const winter = new Date('2026-12-17T12:00:00Z');
 
-test('the climate: deserts are clear, wet coasts and rain forests are not, the Mediterranean dries up in summer', () => {
-  const giza = climateCover(29.97, 31.13, winter), atacama = climateCover(-23, -69, winter);
-  const bergen = climateCover(60.4, 5.3, winter), borneo = climateCover(1, 113, winter), chengdu = climateCover(30.6, 104, winter);
-  for (const dry of [giza, atacama]) for (const wet of [bergen, borneo, chengdu]) assert.ok(dry + 0.3 < wet, `${dry} against ${wet}`);
-  assert.ok(climateCover(37.98, 23.7, summer) + 0.1 < climateCover(37.98, 23.7, winter), 'Athens');
-  assert.ok(climateCover(20, 80, summer) > climateCover(20, 80, winter) + 0.2, 'the monsoon');
-  for (let lat = -85; lat <= 85; lat += 5) for (let lng = -180; lng <= 180; lng += 10) {
-    const cover = climateCover(lat, lng, summer);
-    assert.ok(cover >= 0.06 && cover <= 0.85);
+test('how many clouds there are goes by chance, from none to the most, in both layers, and is the same for everybody', () => {
+  const t0 = winter.getTime() / 1000, count = 4000;
+  const none = { low: 0, high: 0 }, few = { low: 0, high: 0 }, many = { low: 0, high: 0 };
+  for (let i = 0; i < count; i++) {
+    const at = [i * 131071 % 3e7, i * 524287 % 2e7, t0 + i * 7919] as const;
+    const cover = cloudCover(...at);
+    assert.deepEqual(cloudCover(...at), cover);
+    for (const layer of ['low', 'high'] as const) {
+      assert.ok(cover[layer] >= 0 && cover[layer] <= 1);
+      if (cover[layer] === 0) none[layer]++;
+      if (cover[layer] < 0.5) few[layer]++; else if (cover[layer] > 0.9) many[layer]++;
+    }
+  }
+  for (const layer of ['low', 'high'] as const) {
+    assert.ok(none[layer] > count * 0.05 && none[layer] < count * 0.2, `${layer}: none in ${none[layer]}`);
+    assert.ok(many[layer] > count * 0.05, `${layer}: many in ${many[layer]}`);
+    assert.ok(Math.abs(few[layer] / count - 0.5) < 0.07, `${layer}: few in ${few[layer]}`);
   }
 });
 
-test('the rules change with the days but not in jumps, and are the same for everybody', () => {
-  const at = (minutes: number) => ruledCover(51.5, -0.1, new Date(winter.getTime() + minutes * 60000));
-  assert.deepEqual(at(7), at(7));
-  let low = 1, high = 0;
-  for (let t = 0; t < 12 * 1440; t += 10) {
-    const a = at(t), b = at(t + 1);
-    assert.ok(Math.abs(a.low - b.low) < 0.01 && Math.abs(a.high - b.high) < 0.01);
-    low = Math.min(low, a.low); high = Math.max(high, a.low);
+test('the sky clears and clouds over gradually, with the time and with the way driven', () => {
+  const t0 = winter.getTime() / 1000;
+  for (let i = 0; i < 5000; i++) {
+    const x = -8e6 + i * 100, y = 5e6, seconds = t0 + i * 60;
+    const a = cloudCover(x, y, seconds);
+    for (const b of [cloudCover(x, y, seconds + 60), cloudCover(x + 100, y, seconds)]) {
+      assert.ok(Math.abs(a.low - b.low) < 0.03 && Math.abs(a.high - b.high) < 0.03);
+    }
   }
-  assert.ok(high - low > 0.35, `fair and foul days: ${low} … ${high}`);
-});
-
-test('a clear day has now a few heaps and now the high wisps alone; a grey one is full of them', () => {
-  let none = 0, some = 0;
-  for (let h = 0; h < 200; h++) {
-    const clear = cloudDensity({ low: 0, high: 0 }, 1e6, 4e6, h * 3600);
-    assert.ok(clear.high > 0.2, 'never a bare sky');
-    if (clear.low === 0) none++; else if (clear.low > 0.1) some++;
-    assert.ok(cloudDensity({ low: 1, high: 1 }, 1e6, 4e6, h * 3600).low > 0.8);
-  }
-  assert.ok(none > 10 && some > 40, `${none} without, ${some} with`);
-});
-
-test('the weather replaces the rules when it comes, and is asked for once', async () => {
-  let asked = 0;
-  const weather = new CloudWeather(async () => { asked++; return { low: 80, mid: 10, high: 30 }; });
-  const now = winter.getTime();
-  assert.deepEqual(weather.at(51.5, -0.1, now), ruledCover(51.5, -0.1, winter));
-  await new Promise(resolve => setImmediate(resolve));
-  for (let i = 0; i < 100; i++) assert.deepEqual(weather.at(51.5, -0.1, now + i * 1000), reportedCover({ low: 80, mid: 10, high: 30 }));
-  assert.equal(asked, 1);
-  const offline = new CloudWeather(async () => { asked++; throw new Error('offline'); });
-  for (let i = 0; i < 100; i++) { offline.at(51.5, -0.1, now + i * 1000); await null; }
-  assert.equal(asked, 2, 'no answer: asked again only minutes later');
 });
 
 test('a cloud boils puff by puff and never jumps', () => {

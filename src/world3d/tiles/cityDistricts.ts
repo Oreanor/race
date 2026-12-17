@@ -1,4 +1,5 @@
-import { hashSeed, unitRand } from '../../game/buildings/BuildingStyles.ts';
+import { unitRand } from '../../game/buildings/BuildingStyles.ts';
+import { keySeed } from '../map/sharedRandom.ts';
 import { mercatorX, mercatorY, type LngLat } from '../mercator.ts';
 
 // Indices in SKINS, also used by the tile index masks and facade shader.
@@ -38,7 +39,7 @@ export function cityDistricts(center?: LngLat) {
   const originX = center ? mercatorX(center[0]) : 0;
   const originY = center ? mercatorY(center[1]) : 0;
   const scale = center ? Math.cos(center[1] * Math.PI / 180) : 0.75;
-  const seed = center ? hashSeed(center[0].toFixed(3) + ',' + center[1].toFixed(3)) : 0;
+  const seed = center ? keySeed(center[0].toFixed(3) + ',' + center[1].toFixed(3)) : 0;
   const turn = unitRand(seed) * Math.PI * 2;
   const sin = Math.sin(turn), cos = Math.cos(turn);
   const radius = 2350 + 950 * unitRand(seed ^ 0x51b2);

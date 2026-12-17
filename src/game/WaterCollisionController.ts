@@ -202,21 +202,22 @@ export class WaterCollisionController {
     this.ready = true;
   }
 
+  /** `along`: the share of the step that ran along the shore (1: clear of it, or moving off), as BuildingCollisions gives it for a wall. */
   resolve(from: Position, to: Position, heading: number, scale = 1, elevated: BridgeSupport = false) {
     const start = this.local(from);
     const end = this.local(to);
     const size = Math.max(0.35, scale);
-    if (!this.hits(start, end, heading, size, elevated)) return { position: to, stopped: false, speedScale: 1 };
+    if (!this.hits(start, end, heading, size, elevated)) return { position: to, stopped: false, along: 1 };
     const startDepth = this.depth(start, heading, size, elevated);
-    if (startDepth > 0 && this.depth(end, heading, size, elevated) < startDepth - 1e-6 && !this.deepens(start, end, heading, size, elevated)) return { position: to, stopped: false, speedScale: 1 };
+    if (startDepth > 0 && this.depth(end, heading, size, elevated) < startDepth - 1e-6 && !this.deepens(start, end, heading, size, elevated)) return { position: to, stopped: false, along: 1 };
     const slid = this.slide(start, end, heading, size, elevated);
     if (slid && (!this.hits(start, slid.position, heading, size, elevated) ||
       (this.hits(start, start, heading, size, elevated) && !this.deepens(start, slid.position, heading, size, elevated)))) {
-      return { position: this.world(slid.position), stopped: false, speedScale: slid.speedScale };
+      return { position: this.world(slid.position), stopped: false, along: slid.along };
     }
     const clamped = this.clamp(start, end, heading, size, elevated);
     const moved = Math.hypot(clamped[0] - start[0], clamped[1] - start[1]) > 0.05;
-    return { position: moved ? this.world(clamped) : from, stopped: true, speedScale: 0 };
+    return { position: moved ? this.world(clamped) : from, stopped: true, along: 0 };
   }
 
   private local(point: Position): Point {
@@ -358,12 +359,12 @@ export class WaterCollisionController {
     const into = dx * normal[0] + dy * normal[1];
     const sx = into < 0 ? dx - normal[0] * into : dx;
     const sy = into < 0 ? dy - normal[1] * into : dy;
-    const along = Math.hypot(sx, sy);
-    if (along < 1e-8) return null;
-    // Discard the inward velocity as well as the blocked displacement.
-    // Use the attempted motion so reverse and drifting keep their direction.
-    const speedScale = into < 0 ? Math.min(1, along / Math.hypot(dx, dy)) : 1;
-    return { position: [from[0] + sx, from[1] + sy] as Point, speedScale };
+    const left = Math.hypot(sx, sy);
+    if (left < 1e-8) return null;
+    const along = into < 0 ? Math.min(1, left / Math.hypot(dx, dy)) : 1;
+    // Off the bank a hair, as off a wall: touching it again on every step would rub the speed away.
+    const lift = 0.04;
+    return { position: [from[0] + sx + normal[0] * lift, from[1] + sy + normal[1] * lift] as Point, along };
   }
 
   private clamp(from: Point, to: Point, heading: number, scale: number, elevated: BridgeSupport = false) {

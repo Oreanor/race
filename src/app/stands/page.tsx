@@ -101,7 +101,7 @@ const groups: { title: string; stands: Stand[] }[] = [
       {
         path: '/cloud-check', title: 'Облака',
         about: 'Одно небо без города: облачность, место, время суток. Зажатая T гонит часы, как в игре.',
-        links: [['Днём', '?clouds=0.4'], ['Закат', '?clouds=0.5&time=evening'], ['Ночь', '?clouds=0.4&time=night'], ['Гиза по климату', '?at=31.13,29.97'], ['Только верхний слой', '?low=0&high=0.6&heaps=0']],
+        links: [['Случайные', ''], ['Днём', '?clouds=0.4'], ['Закат', '?clouds=0.5&time=evening'], ['Ночь', '?clouds=0.4&time=night'], ['Только верхний слой', '?low=0&high=0.6&heaps=0']],
         params: 'at=<долгота,широта> · time=day|morning|evening|night|12:30 · clouds=0…1 (или low, high) · heaps=0 без кучевых · look=<азимут:высота> · run=<во сколько раз быстрее> · clock=<сдвиг, с> · slots=1 сами картинки',
       },
       {
@@ -122,7 +122,7 @@ const groups: { title: string; stands: Stand[] }[] = [
     title: 'Интро',
     stands: [
       { path: '/intro-3d', title: 'Интро', about: 'Интро-ролик целиком, как в игре.' },
-      { path: '/intro-final', title: 'Финальный кадр интро', about: 'Последний кадр ролика отдельно.' },
+      { path: '/intro-final', title: 'Финальный кадр интро', about: 'Редактор последнего кадра ролика: расстановка техники и камера, ссылка и JSON с ними.' },
     ],
   },
   {

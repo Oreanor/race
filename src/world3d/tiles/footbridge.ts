@@ -28,15 +28,19 @@ export function overlapsBuilding(ring: Pt[], outlines: Pt[][]) {
   return Math.abs(area) > 1e-6;
 }
 
-/** Test the whole rotated landing against building outlines, including
- * thin corners between the road probes. Only decode on tiles with stairs. */
+/** Cells across a tile, to look up its buildings by (~30 m each). */
+const CELLS = 64;
+
+/** Test a whole convex outline (a rotated landing, a look across a verge) against the buildings,
+ * including thin corners between the road probes. A tile's are decoded when first asked for. */
 export function buildingSites(vt: VectorTile, span: number, neighbours: { dx: number; dy: number; vt: VectorTile }[]) {
   type Block = { rings: Pt[][]; minX: number; maxX: number; minZ: number; maxZ: number };
-  const cache = new Map<VectorTile, Block[]>();
+  const cell = span / CELLS, at = (v: number) => Math.floor(v / cell);
+  const cache = new Map<VectorTile, Map<string, Block[]>>();
   const blocks = (tile: VectorTile, dx: number, dz: number) => {
     const known = cache.get(tile);
     if (known) return known;
-    const list: Block[] = [], layer = tile.layers.building;
+    const cells = new Map<string, Block[]>(), layer = tile.layers.building;
     if (layer) for (let i = 0; i < layer.length; i++) {
       const feature = layer.feature(i);
       if (feature.type !== 3) continue;
@@ -48,18 +52,23 @@ export function buildingSites(vt: VectorTile, span: number, neighbours: { dx: nu
           minX = Math.min(minX,x); maxX = Math.max(maxX,x);
           minZ = Math.min(minZ,z); maxZ = Math.max(maxZ,z);
         }
-        list.push({rings,minX,maxX,minZ,maxZ});
+        const block = {rings,minX,maxX,minZ,maxZ};
+        for (let i = at(minX); i <= at(maxX); i++) for (let j = at(minZ); j <= at(maxZ); j++) {
+          const list = cells.get(i + ',' + j);
+          if (list) list.push(block); else cells.set(i + ',' + j, [block]);
+        }
       }
     }
-    cache.set(tile,list);
-    return list;
+    cache.set(tile,cells);
+    return cells;
   };
   return (ring: Pt[]) => {
     const xs = ring.map(p => p[0]), zs = ring.map(p => p[1]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
     for (const {vt: tile, dx, dy} of [{vt,dx:0,dy:0},...neighbours]) {
       if (dx*span > x1 || (dx+1)*span < x0 || dy*span > z1 || (dy+1)*span < z0) continue;
-      for (const b of blocks(tile,dx,dy)) {
+      const cells = blocks(tile,dx,dy);
+      for (let i = at(x0); i <= at(x1); i++) for (let j = at(z0); j <= at(z1); j++) for (const b of cells.get(i + ',' + j) ?? []) {
         if (b.minX > x1 || b.maxX < x0 || b.minZ > z1 || b.maxZ < z0) continue;
         if (overlapsBuilding(ring, b.rings)) return true;
       }

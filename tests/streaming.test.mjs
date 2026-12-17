@@ -55,7 +55,8 @@ const { getLang, setLang } = await import('../src/i18n/index.ts');
 const { UnitNames } = await import('../src/game/events/unitNames.ts');
 const { mountTimeMachineJets, updateTimeMachineJets } = await import('../src/rendering/vehicleLayer/timeMachineJets.ts');
 const { Hauler, canCable } = await import('../src/game/Hauler.ts');
-const { Battle, battlePlan, battleRandom, BATTLE_UNITS } = await import('../src/game/events/Battle.ts');
+const { Battle, battlePlan, BATTLE_UNITS } = await import('../src/game/events/Battle.ts');
+const { seededRandom } = await import('../src/world3d/map/sharedRandom.ts');
 const { buildSpider, SpiderRig } = await import('../src/rendering/vehicleLayer/spiderModel.ts');
 const { buildLizard } = await import('../src/rendering/vehicleLayer/lizardModel.ts');
 const { LizardShadow, prepareSilhouette } = await import('../src/rendering/vehicleLayer/lizardShadow.ts');
@@ -377,7 +378,7 @@ test('close in, the dragon breathes fire two or three times and then leaves the 
 });
 
 test('swarm and future fights receive the ground and air support assigned to each side', (t) => {
-  t.mock.method(Math, 'random', battleRandom(42));
+  t.mock.method(Math, 'random', seededRandom(42));
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   // a street grid round the player, a couple of hundred metres apart, two kilometres across
   const lines = [];
@@ -517,7 +518,7 @@ test('visitors from the future appear inside a shield that inflates, holds, then
 });
 
 test('the army comes to fight the dragon once it lands and keeps its numbers up', (t) => {
-  t.mock.method(Math, 'random', battleRandom(42));
+  t.mock.method(Math, 'random', seededRandom(42));
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   // a street grid round the player, a couple of hundred metres apart, two kilometres across
   const lines = [];
@@ -2376,7 +2377,7 @@ test('a destroyed dinosaur stays on its roof after the fight, and the invasion s
   }
 });
 
-function fallScene(t, prepareObject = () => {}) {
+function fallScene(t, prepareObject = () => {}, map = {}) {
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
     createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
@@ -2392,7 +2393,7 @@ function fallScene(t, prepareObject = () => {}) {
   const layer = vehicleLayer(cars.find(car => car.id === MECH_ID), new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
   t.after(() => layer.onRemove());
   layer.fuse();
-  layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, pavedAt: () => true, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject, shadowSun: () => null,
+  layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, pavedAt: () => true, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject, ...map, shadowSun: () => null,
     getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
     project: () => ({ x: -1, y: -1 }), viewSize: () => ({ width: 800, height: 600 }),
     castMovingShadow: () => false, sightRange: () => 2000, world: { raycastBuildings: () => null, roofAt: () => null, scorchTrees() {} } });
@@ -2808,26 +2809,28 @@ test('the dragon draws only the latest simulated spiral volley after a stall', t
   assert.deepEqual(sounds, ['dragonSpiralRoar', 'fireball']);
 });
 
-test('the portal prepares the three allied skins on separate frames before battle', async t => {
+test('the allied walker and tanks are prepared under the loader as they are drawn in battle', async t => {
   const prepared = [], frames = [];
-  const { here, layer } = fallScene(t, object => {
-    if (object.userData.shared) prepared.push(object);
-  });
+  const { layer } = fallScene(t, object => { prepared.push(object); },
+    { prepareTrafficBuffers() {}, prepareSkinnedDraw: async () => false });
   const previous = globalThis.requestAnimationFrame;
   globalThis.requestAnimationFrame = fn => frames.push(fn);
   t.after(() => { globalThis.requestAnimationFrame = previous; });
-  const position = offsetPosition(here, 0, 220);
-  layer.setTargets([{ id: 'dragon', car: cars.find(c => c.id === DRAGON_ID), driver: 'Dragon', position, heading: 0,
-    city: { pitch: 0, altitude: 80, arrival: 0, portal: { position, altitude: 80 } } }]);
-  assert.equal(prepared.length, 0);
-  for (let frame = 0; frame < 10 && frames.length; frame++) {
+  let done = false;
+  const work = layer.warmCars([], []).then(() => { done = true; });
+  while (!done) {
     const before = prepared.length;
     for (const fn of frames.splice(0)) fn();
     await new Promise(resolve => setImmediate(resolve));
-    assert.ok(prepared.length <= before + 1);
+    // a model and the articulated skin of the same model at most
+    assert.ok(prepared.length <= before + 2);
   }
-  assert.equal(new Set(prepared.map(mesh => mesh.geometry)).size, 3);
-  assert.ok(prepared.every(mesh => mesh.material.every(mat => mat.alphaHash)));
+  await work;
+  // the walker and the tank; the battle tank is put together of its parts
+  const skins = prepared.filter(object => object instanceof THREE.SkinnedMesh);
+  assert.equal(new Set(skins.map(mesh => mesh.geometry)).size, 2);
+  // they fade in as they arrive: the shader of the fade is the one to have ready
+  assert.ok(skins.every(mesh => mesh.material.every(mat => mat.alphaHash)));
 });
 
 test('a destroyed tank in the dragon fight sheds its turret without tearing the chassis apart', t => {
@@ -7707,7 +7710,7 @@ test('a raider does not see a player behind its back, comes to their shots, and 
 });
 
 test('a swarm comes to the player\'s gunfire from all over, and no more than three of it press them at once', (t) => {
-  t.mock.method(Math, 'random', battleRandom(42));
+  t.mock.method(Math, 'random', seededRandom(42));
   const origin = [-8.8, 40.15];
   const { network, clock } = botTown(origin);
   try {
@@ -7959,7 +7962,7 @@ test('the invaders\' saucer goes up out of the way when shot at, and throws a ca
 
 test('a ray into a house still hits it with the box pre-check, and a box miss is a miss', async () => {
   const { buildTile, ROOF_STRIDE } = await import('../src/world3d/tiles/buildTile.ts');
-  const { segmentMeetsBox } = await import('../src/world3d/map/WorldTiles.ts');
+  const { segmentInBox } = await import('../src/world3d/map/WorldTiles.ts');
   const { insideFootprint } = await import('../src/world3d/map/footprintQuery.ts');
   // the slab test against sampling the segment
   let seed = 11;
@@ -7970,13 +7973,13 @@ test('a ray into a house still hits it with the box pre-check, and a box miss is
       const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
       return x >= -5 && x <= 5 && z >= -3 && z <= 3;
     });
-    if (sampled) assert.equal(segmentMeetsBox(ax, az, bx, bz, -5, -3, 5, 3), true, `${ax},${az} → ${bx},${bz}`);
+    if (sampled) assert.equal(segmentInBox(ax, az, bx, bz, [-5, -3, 5, 3]) !== null, true, `${ax},${az} → ${bx},${bz}`);
   }
-  assert.equal(segmentMeetsBox(-10, 10, 10, 10, -5, -3, 5, 3), false);
-  assert.equal(segmentMeetsBox(-5, 9, -5, 3, -5, -3, 5, 3), true);
-  assert.equal(segmentMeetsBox(-6, 9, -6, -9, -5, -3, 5, 3), false);
-  assert.equal(segmentMeetsBox(5, -3, 5, -3, -5, -3, 5, 3), true);
-  assert.equal(segmentMeetsBox(9, 3, -5, 3, -5, -3, 5, 3), true);
+  assert.equal(segmentInBox(-10, 10, 10, 10, [-5, -3, 5, 3]) !== null, false);
+  assert.equal(segmentInBox(-5, 9, -5, 3, [-5, -3, 5, 3]) !== null, true);
+  assert.equal(segmentInBox(-6, 9, -6, -9, [-5, -3, 5, 3]) !== null, false);
+  assert.equal(segmentInBox(5, -3, 5, -3, [-5, -3, 5, 3]) !== null, true);
+  assert.equal(segmentInBox(9, 3, -5, 3, [-5, -3, 5, 3]) !== null, true);
   // real houses: aim from 40 m off at a point inside each, a metre over its foot
   const pbf = readFileSync(new URL('./fixtures/coimbra-14-7808-6190.pbf', import.meta.url));
   const tile = { z: 14, x: 7808, y: 6190 };

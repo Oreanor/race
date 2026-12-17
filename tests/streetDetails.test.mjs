@@ -580,7 +580,8 @@ test('the island between two one-way roads parting at a fork gets no pavement, i
   const town = roadsideTile([
     [[[1700,2048],[2400,2048]], 'minor', undefined, undefined, '1'],
     [[[1700,2048],[1820,2048],[1900,2010],[2200,2010],[2280,2048],[2400,2048]], 'minor', undefined, undefined, '1'],
-  ], [district]);
+    // (the row of houses the island would cut through is left out: the island is bare)
+  ], [[...district.slice(0, 2), district[2].filter(([, z]) => z !== 2004)]]);
   const at = kerbHeight(town, 2048, 2048), m = k * town.metersScale;
   const paved = [];
   // from just past the fork to just before the join, on the island's side of the straight road
@@ -590,6 +591,28 @@ test('the island between two one-way roads parting at a fork gets no pavement, i
   let outside = 0;
   for (let x = -60; x <= 60; x += 1) if (at(x, 3.5) != null) outside++;
   assert.ok(outside > 100, 'pavement on the street side: ' + outside);
+});
+
+test('a main street stays open where a house stands in it, over a mapped passage too', () => {
+  const z = 2048, house = [['building', 'house', [[2000, 2020, 70, 56, 12]]]];
+  const standing = middle => roadsideTile([
+    [[[1700,z],[1996,z]], 'secondary'], [[[2074,z],[2400,z]], 'secondary'], [[[1996,z],[2074,z]], 'secondary', undefined, middle],
+  ], house).buildings.footprints.heights.length;
+  assert.equal(standing('tunnel'), 0);
+  assert.equal(standing(undefined), 0);
+});
+
+test('two one-way streets with houses between them are two streets, each with its pavement', () => {
+  const streets = [2030, 2080].map(z => [[[1700,z],[2400,z]], 'minor', undefined, undefined, '1']);
+  const row = ['building', 'house', [1670, 1720, 1870, 1920, 2120, 2270].flatMap(z => Array.from({ length: 10 }, (_, i) => [1700 + i * 70, z, 63, 20, 18]))];
+  const between = houses => {
+    const at = kerbHeight(roadsideTile(streets, [row, ...houses]), 2048, 2030);
+    let paved = 0;
+    for (let x = -60; x <= 60; x += 1) if (at(x, 3.5) != null) paved++;
+    return paved;
+  };
+  assert.equal(between([]), 0, 'the bare strip between two carriageways');
+  assert.ok(between([['building', 'house', Array.from({ length: 10 }, (_, i) => [1700 + i * 70, 2047, 70, 16, 18])]]) > 100, 'in front of the houses');
 });
 
 test('a path beside a cross street preserves the rounded corner and the open lane', () => {

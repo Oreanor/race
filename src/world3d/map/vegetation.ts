@@ -100,7 +100,7 @@ function fenceParts<T>(make: (id: FencePart) => T) {
 /**
  * Small street and roof props shrink away between these distances (m from the camera):
  * by then they are a few pixels (an antenna's bars), and there were thousands
- * of them a tile, drawn out to the fog â€” about as many triangles as all the roads. Past
+ * of them a tile, drawn out to the fog — about as many triangles as all the roads. Past
  * the far end a tile's whole batch of that kind is left out.
  */
 export const PROP_FADE: Partial<Record<string, readonly [number, number]>> = {

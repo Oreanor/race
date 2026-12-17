@@ -95,7 +95,7 @@ const letters: Record<string, Letter> = {
 
 // Both inscriptions share one mesh. A strip follows each pen path, leaning
 // the whole alphabet together so that connecting strokes meet at the same slant.
-function lettering() {
+function lettering(bends: number) {
   const points: number[] = [], indices: number[] = [];
   function write(text: string, side: number) {
     const run = [...text].map(c => letters[c]);
@@ -104,7 +104,7 @@ function lettering() {
     for (const letter of run) {
       for (const path of letter.paths) {
         const curve = new THREE.CatmullRomCurve3(path.map(([x,y,w]) => new THREE.Vector3(x,y,w)), false, 'catmullrom');
-        const line = curve.getPoints(path.length === 2 ? 1 : (path.length - 1) * 3);
+        const line = curve.getPoints(path.length === 2 ? 1 : (path.length - 1) * bends);
         for (const [i, p] of line.entries()) {
           const start = line[Math.max(0,i-1)], end = line[Math.min(line.length-1,i+1)];
           const dx = end.x-start.x, dy = end.y-start.y;
@@ -130,8 +130,9 @@ function lettering() {
   return geometry;
 }
 
-export function addOptimusLettering(model: THREE.Group, box: THREE.Box3) {
-  const mesh = new THREE.Mesh(lettering(), cityHaze(new THREE.MeshPhongMaterial({
+/** `middle`: with fewer bends, for the middle model (45-140 m off). */
+export function addOptimusLettering(model: THREE.Group, box: THREE.Box3, middle = false) {
+  const mesh = new THREE.Mesh(lettering(middle ? 1 : 3), cityHaze(new THREE.MeshPhongMaterial({
     color: new THREE.Color(...optimusBlue), specular: 0x000000,
   })));
   mesh.name = 'Optimus lettering';

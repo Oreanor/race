@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WaterCollisionController } from '../src/game/WaterCollisionController.ts';
+import { skimKeep } from '../src/game/BuildingCollisions.ts';
 import type { Position } from '../src/game/VehicleController.ts';
 
 const meters = 111319.49;
@@ -19,7 +20,7 @@ test('the bank stops a move into the water', () => {
   const water = shore();
   const hit = water.resolve(at(0, 10), at(0, 50), 0, 1);
   assert.equal(hit.stopped, true);
-  assert.equal(hit.speedScale, 0);
+  assert.equal(hit.along, 0);
   assert.ok(northOf(hit.position) < 29);
   assert.ok(northOf(hit.position) > 9);
 });
@@ -30,8 +31,27 @@ test('a fast oblique impact loses the inward speed, including in reverse', () =>
     const hit = water.resolve(at(0, 27.6), at(.6 * sign, 28.4), 0);
     assert.equal(hit.stopped, false);
     assert.ok(Math.abs(eastOf(hit.position) - .6 * sign) < 1e-6);
-    assert.ok(Math.abs(northOf(hit.position) - 27.6) < 1e-6);
-    assert.ok(Math.abs(60 * sign * hit.speedScale - 36 * sign) < 1e-6);
+    assert.ok(Math.abs(northOf(hit.position) - 27.56) < 1e-6, 'a hair off the bank');
+    assert.ok(Math.abs(60 * sign * hit.along - 36 * sign) < 1e-6);
+  }
+});
+
+test('held against the bank at an angle the car skims on, it does not come to rest', () => {
+  const water = shore();
+  for (const degrees of [10, 20, 30]) {
+    const heading = (90 - degrees) * Math.PI / 180;
+    let p = at(-30, 27), speed = 60 / 3.6, held = 0, touched = 0;
+    for (let i = 0; i < 90 && touched < 30; i++) {
+      speed += 8 / 60;
+      if (held > 0) held--;
+      // as the engine does (GameEngine.skimWall)
+      const hit = water.resolve(p, at(eastOf(p) + Math.sin(heading) * speed / 60, northOf(p) + Math.cos(heading) * speed / 60), heading);
+      p = hit.position;
+      if (hit.along < 1) { speed *= skimKeep(hit.along, held > 0); held = 12; }
+      if (touched || hit.along < 1) touched++;
+    }
+    assert.equal(touched, 30, 'it reached the bank');
+    assert.ok(speed * 3.6 > 35, `${degrees} degrees: ${(speed * 3.6).toFixed(0)} km/h half a second on`);
   }
 });
 
@@ -39,12 +59,12 @@ test('movement along the bank and back onto land stays free', () => {
   const water = shore();
   const along = water.resolve(at(0, 29.2), at(12, 29.2), Math.PI / 2, 1);
   assert.equal(along.stopped, false);
-  assert.equal(along.speedScale, 1);
+  assert.equal(along.along, 1);
   assert.ok(eastOf(along.position) > 10);
   assert.ok(northOf(along.position) < 30.2);
   const back = water.resolve(at(0, 29.4), at(0, 18), Math.PI, 1);
   assert.equal(back.stopped, false);
-  assert.equal(back.speedScale, 1);
+  assert.equal(back.along, 1);
   assert.ok(northOf(back.position) < 22);
 });
 

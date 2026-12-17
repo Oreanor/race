@@ -3,16 +3,15 @@ import type { RoadPoint as Pt } from './roadNetwork.ts';
 
 type Color = [number, number, number];
 type Corner = [number, number, number, number];
-/** `wall`: the first vertex of the wall face under the parapet, its top edge being the last two.
- * `foot`: where the wall or the slab edge under this end of the parapet stops (height, lift). */
+/** `foot`: where the wall or the slab edge under this end of the parapet stops (height, lift). */
 type End = { p: Pt; inner: Pt; h: number; foot?: [number, number]; joined?: boolean };
-export type Parapet = { a: End; b: End; face: Color; back: Color; cap: Color; skirt?: Color; wall?: number };
+/** `skirt`: the colour of the wall or the slab edge under the parapet, drawn with it. */
+export type Parapet = { a: End; b: End; face: Color; back: Color; cap: Color; skirt?: Color };
 type Mesh = {
   quad(corners: Corner[], color: Color, facing?: 'up' | 'down'): void;
   triangle(corners: Corner[], color: Color, facing?: 'up' | 'down'): void;
   bridgeSolids: number[];
   parapets: Parapet[];
-  positions?: number[];
 };
 export const PARAPET = 0.75;
 export const PARAPET_WIDTH = 0.3;
@@ -26,26 +25,37 @@ const SAME_LEVEL = 0.45;
 
 const tipKey = (p: Pt) => Math.round(p[0] * 1000) + ',' + Math.round(p[1] * 1000);
 
+type Tip = { wall: Parapet; end: End; other: End };
+/** The ends that meet at one point of one storey, two by two, and the ends left over. */
+function pairTips(walls: Parapet[]) {
+  const open = new Map<string, Tip[]>(), pairs: [Tip, Tip][] = [];
+  for (const wall of walls) for (const [end, other] of [[wall.a, wall.b], [wall.b, wall.a]]) {
+    const key = tipKey(end.p), list = open.get(key);
+    const i = list ? list.findIndex(t => Math.abs(t.end.h - end.h) < SAME_LEVEL) : -1;
+    if (i >= 0) pairs.push([list!.splice(i, 1)[0], { wall, end, other }]);
+    else if (list) list.push({ wall, end, other });
+    else open.set(key, [{ wall, end, other }]);
+  }
+  return { pairs, loose: [...open.values()].flat() };
+}
+
+/** The wall or the slab edge between two ends, from its foot up to `top` (m) over the road. */
+const skirt = (a: End, b: End, top = BASE): Corner[] =>
+  [[...a.p, ...foot(a)], [...b.p, ...foot(b)], [...b.p, b.h, top], [...a.p, a.h, top]];
+const foot = (end: End): [number, number] => end.foot ?? [end.h, BASE];
+
 /** Close the wall before it is built. Each piece of a deck cuts its side on its own
  * (a neighbour's pavement, a taper, a change of map feature), so two runs of one
  * barrier can stop short of each other. Pair the loose ends, nearest first: weld those
  * that almost touch and put a wall across the narrow tears that run on in line.
  * The retaining wall (or slab edge) below is torn in the same place: close it with them. */
 export function closeParapets(walls: Parapet[], scale: number, mesh?: Pick<Mesh, 'quad' | 'bridgeSolids'>) {
-  type Loose = { wall: Parapet; end: End; out: Pt; used?: boolean };
-  const tips = new Map<string, Loose[]>();
-  for (const wall of walls) for (const [end, other] of [[wall.a, wall.b], [wall.b, wall.a]]) {
-    const dx = end.p[0] - other.p[0], dz = end.p[1] - other.p[1], len = Math.hypot(dx, dz) || 1;
-    const key = tipKey(end.p), list = tips.get(key) ?? [];
-    const mate = list.find(t => !t.used && Math.abs(t.end.h - end.h) < SAME_LEVEL);
-    if (mate) mate.used = true;
-    list.push({ wall, end, out: [dx / len, dz / len], used: !!mate });
-    tips.set(key, list);
-  }
+  type Loose = Tip & { out: Pt; used?: boolean };
   const cell = TEAR * scale, cells = new Map<string, Loose[]>();
   const pairs: { a: Loose; b: Loose; d: number }[] = [];
-  for (const list of tips.values()) for (const b of list) {
-    if (b.used) continue;
+  for (const tip of pairTips(walls).loose) {
+    const ex = tip.end.p[0] - tip.other.p[0], ez = tip.end.p[1] - tip.other.p[1], len = Math.hypot(ex, ez) || 1;
+    const b: Loose = { ...tip, out: [ex / len, ez / len] };
     const [x, z] = b.end.p, cx = Math.floor(x / cell), cz = Math.floor(z / cell);
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const a of cells.get((cx + i) + ',' + (cz + j)) ?? []) {
       if (a.wall === b.wall || Math.abs(a.end.h - b.end.h) >= SAME_LEVEL) continue;
@@ -65,15 +75,14 @@ export function closeParapets(walls: Parapet[], scale: number, mesh?: Pick<Mesh,
   for (const { a, b, d } of pairs.sort((p, q) => p.d - q.d)) {
     if (a.used || b.used) continue;
     a.used = b.used = true;
-    const skirt = a.wall.skirt ?? b.wall.skirt;
-    if (mesh && skirt && d > 0.005 * scale) {
-      const foot = (end: End) => end.foot ?? [end.h, BASE] as const;
-      mesh.quad([[...a.end.p, ...foot(a.end)], [...b.end.p, ...foot(b.end)], [...b.end.p, b.end.h, BASE], [...a.end.p, a.end.h, BASE]], skirt);
-      const bottom = (end: End) => foot(end)[0] + foot(end)[1];
-      if (d > WELD * scale) mesh.bridgeSolids.push(...a.end.p, ...b.end.p, ...b.end.inner, ...a.end.inner,
-        bottom(a.end), a.end.h + BASE, bottom(b.end), b.end.h + BASE, 0);
-    }
     if (d > WELD * scale) {
+      const color = a.wall.skirt ?? b.wall.skirt;
+      if (mesh && color) {
+        const bottom = (end: End) => foot(end)[0] + foot(end)[1];
+        mesh.quad(skirt(a.end, b.end), color);
+        mesh.bridgeSolids.push(...a.end.p, ...b.end.p, ...b.end.inner, ...a.end.inner,
+          bottom(a.end), a.end.h + BASE, bottom(b.end), b.end.h + BASE, 0);
+      }
       const { face, back, cap } = a.wall;
       walls.push({ a: { p: a.end.p, inner: a.end.inner, h: a.end.h }, b: { p: b.end.p, inner: b.end.inner, h: b.end.h }, face, back, cap });
       continue;
@@ -101,27 +110,23 @@ type Beside = (x: number, z: number, h: number) => number | null;
  * starts at nothing and ends in the middle of the pavement. The slit it stood over is
  * paved instead. A divider that runs the whole bridge, or stands over a drop, stays. */
 function mergeDividers(mesh: Mesh, scale: number, beside: Beside, pave: (corners: Corner[]) => void) {
-  const walls = mesh.parapets, root = walls.map((_, i) => i);
-  const find = (i: number): number => root[i] === i ? i : root[i] = find(root[i]);
-  const tips = new Map<string, { i: number; end: End; mate?: boolean }[]>();
-  walls.forEach((wall, i) => {
-    for (const end of [wall.a, wall.b]) {
-      const key = tipKey(end.p), list = tips.get(key) ?? [];
-      const mate = list.find(t => !t.mate && Math.abs(t.end.h - end.h) < SAME_LEVEL);
-      if (mate) { mate.mate = true; root[find(i)] = find(mate.i); }
-      list.push({ i, end, mate: !!mate });
-      tips.set(key, list);
-    }
-  });
-  const loose = new Map<number, End[]>(), runs = new Map<number, Parapet[]>();
-  for (const list of tips.values()) for (const { i, end, mate } of list) if (!mate) {
-    const key = find(i), ends = loose.get(key);
+  const walls = mesh.parapets, tips = pairTips(walls), root = new Map(walls.map(wall => [wall, wall]));
+  const find = (wall: Parapet): Parapet => {
+    let top = wall;
+    while (root.get(top) !== top) top = root.get(top)!;
+    root.set(wall, top);
+    return top;
+  };
+  for (const [mate, tip] of tips.pairs) root.set(find(tip.wall), find(mate.wall));
+  const loose = new Map<Parapet, End[]>(), runs = new Map<Parapet, Parapet[]>();
+  for (const { wall, end } of tips.loose) {
+    const key = find(wall), ends = loose.get(key);
     if (ends) ends.push(end); else loose.set(key, [end]);
   }
-  walls.forEach((wall, i) => {
-    const key = find(i), run = runs.get(key);
+  for (const wall of walls) {
+    const key = find(wall), run = runs.get(key);
     if (run) run.push(wall); else runs.set(key, [wall]);
-  });
+  }
   // From the outer face of the wall across to the other road's pavement.
   const across = (p: Pt, inner: Pt, h: number) => {
     const dx = p[0] - inner[0], dz = p[1] - inner[1], len = Math.hypot(dx, dz) || 1;
@@ -151,8 +156,8 @@ function mergeDividers(mesh: Mesh, scale: number, beside: Beside, pave: (corners
   const lap = (end: End): Corner => [end.p[0] + (end.inner[0] - end.p[0]) * 0.5, end.p[1] + (end.inner[1] - end.p[1]) * 0.5, own(end), -0.015];
   const remove = (run: Parapet[]) => run.forEach(wall => {
     gone.add(wall);
-    // The wall that carried it stays below the paving, its top edge must not show through.
-    if (wall.wall != null && mesh.positions) for (const v of [2, 3]) mesh.positions[(wall.wall + v) * 3 + 1] -= 0.3;
+    // What carried it stays, its top edge under the paving.
+    if (wall.skirt) mesh.quad(skirt(wall.a, wall.b, BASE - 0.3), wall.skirt);
   });
   const cover = (top: Corner[], color: Color) => {
     pave(top);
@@ -202,19 +207,9 @@ function mergeDividers(mesh: Mesh, scale: number, beside: Beside, pave: (corners
 export function buildParapets(mesh: Mesh, scale: number, beside?: Beside, pave?: (corners: Corner[]) => void) {
   closeParapets(mesh.parapets, scale, mesh);
   if (beside && pave) mergeDividers(mesh, scale, beside, pave);
-  const tips = new Map<string, { end: End; other: End }[]>();
   const side = (p: Pt, q: Pt, h: number, color: Color) =>
     mesh.quad([[...p, h, BASE], [...q, h, BASE], [...q, h, PARAPET], [...p, h, PARAPET]], color);
-  const connect = (a: End, b: End, wall: Parapet) => {
-    const key = tipKey(a.p);
-    const list = tips.get(key) ?? [];
-    const mate = list.find(({ end }) => !end.joined && Math.abs(end.h - a.h) < SAME_LEVEL);
-    if (!mate) {
-      list.push({ end: a, other: b });
-      tips.set(key, list);
-      return;
-    }
-    const c = mate.end, d = mate.other;
+  const connect = ({ end: c, other: d }: Tip, { end: a, other: b, wall }: Tip) => {
     a.p = c.p;
     a.h = c.h = Math.max(a.h, c.h);
     a.joined = c.joined = true;
@@ -242,10 +237,9 @@ export function buildParapets(mesh: Mesh, scale: number, beside?: Beside, pave?:
     side(a.inner, c.inner, a.h, wall.back);
     mesh.bridgeSolids.push(x, z, ...a.inner, ...c.inner, x, z, a.h + BASE, top, a.h + BASE, top, 0);
   };
-  for (const wall of mesh.parapets) {
-    connect(wall.a, wall.b, wall);
-    connect(wall.b, wall.a, wall);
-  }
+  // (before the joints level the ends: the wall stands under its own piece of the road)
+  for (const { a, b, skirt: color } of mesh.parapets) if (color) mesh.quad(skirt(a, b), color);
+  for (const [mate, tip] of pairTips(mesh.parapets).pairs) connect(mate, tip);
   for (const { a, b, face, cap, back } of mesh.parapets) {
     const pt = (v: End, inner: boolean, y: number): Corner => [...(inner ? v.inner : v.p), v.h, y];
     mesh.quad([pt(a, false, BASE), pt(b, false, BASE), pt(b, false, PARAPET), pt(a, false, PARAPET)], face);

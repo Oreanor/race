@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { seededRandom } from '../../world3d/map/sharedRandom.ts';
 
 // The dragon's fire, drawn as volumes: each is a box the ray marches through, gathering the light of
 // soft fire (and the shade of smoke) out of a density built from 3D noise that streams with the flame.
@@ -45,14 +46,7 @@ export function fireNoise() {
   if (noiseCube) return noiseCube;
   const N = 64, P = 8, step = P / N;
   const grads = new Float32Array(P * P * P * 4 * 3);
-  let seed = 1234567;
-  const random = () => {
-    // mulberry32
-    let t = (seed = (seed + 0x6d2b79f5) >>> 0);
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  const random = seededRandom(1234567);
   for (let i = 0; i < grads.length; i += 3) {
     const z = random() * 2 - 1, a = random() * Math.PI * 2, r = Math.sqrt(1 - z * z);
     grads[i] = r * Math.cos(a); grads[i + 1] = r * Math.sin(a); grads[i + 2] = z;

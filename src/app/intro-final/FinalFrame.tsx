@@ -3,18 +3,22 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Stage } from '@/rendering/intro/stage';
 import type { Framing } from '@/rendering/intro/alliance';
-import { atPose, FINAL_FRAME, EPIGRAPH_SECONDS, SNAP, STILL } from '@/rendering/intro/timeline';
-import { FPS, frameSeconds } from '../../../scripts/intro/format';
+import { FORMATION } from '@/rendering/intro/formation';
+import { FINAL_FRAME, EPIGRAPH_SECONDS, SNAP, STILL } from '@/rendering/intro/timeline';
+import { FINALE_FIRST, FPS, frameSeconds } from '../../../scripts/intro/format';
 import styles from './frame.module.css';
 
 const original: Framing = FINAL_FRAME;
+/** the places the moves in a link are counted from: another number when those in formation.ts change */
+const LAYOUT = '2';
 const controls = {
   forward: { label: 'Весь строй и камера', min: -100, max: 100, step: .1, keys: 'S / W', hint: 'Назад / к дракону' },
   tilt: { label: 'Наклон камеры', min: -.5, max: 15, step: .05, keys: 'Q / E', hint: 'Ниже / выше' },
   yaw: { label: 'Облёт камеры', min: -180, max: 180, step: .1, keys: 'A / D', hint: 'Влево / вправо' },
 };
 type Axis = keyof typeof controls;
-const templates = [[6, 'Танк'], [1, 'Мех'], [12, 'Тяжёлый мех'], [14, 'Патруль'], [23, 'Купе'], [24, 'Пожарная']] as const;
+/** what can be added: a copy of the vehicle with this number (formation.ts) */
+const templates = [[6, 'Танк'], [1, 'Мех'], [12, 'Тяжёлый мех'], [20, 'Патруль'], [23, 'Купе'], [24, 'Пожарная']] as const;
 const axes = Object.keys(controls) as Axis[];
 const hotkeys: Record<string, [Axis, number]> = {
   KeyS: ['forward', -1], KeyW: ['forward', 1],
@@ -46,18 +50,18 @@ export default function FinalFrame() {
   useEffect(() => {
     const life = new AbortController();
     const params = new URLSearchParams(location.search);
-    // Camera-only links inherit the approved layout. Older edits can supply
-    // individual moves without resetting the rest of the convoy.
-    const complete = params.get('layout') === 'full';
-    const initial: Framing = complete ? { forward: 0, tilt: 0, yaw: 0 } : { ...original, offsets: { ...original.offsets } };
+    // The moves in a link count from the places in formation.ts. Links made before those were
+    // the approved ones (`layout=full`) keep only their camera.
+    const complete = params.get('layout') === LAYOUT;
+    const initial: Framing = { ...original };
     for (const axis of axes) if (params.has(axis)) initial[axis] = limit(axis, Number(params.get(axis)));
     const zoom = Number(params.get('zoom'));
     if (zoom >= .35 && zoom <= 4) initial.zoom = zoom;
-    initial.added = params.getAll('add').map(Number).filter(n => templates.some(([id]) => id === n)).slice(0, 12);
-    if (complete || params.has('hide')) initial.removed = params.getAll('hide').map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < 25 + initial.added!.length);
-    for (const token of params.getAll('move')) {
+    initial.added = (complete ? params.getAll('add') : []).map(Number).filter(n => templates.some(([id]) => id === n)).slice(0, 12);
+    if (complete) initial.removed = params.getAll('hide').map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < FORMATION + initial.added!.length);
+    for (const token of complete ? params.getAll('move') : []) {
       const [i, x, z] = token.split(',').map(Number);
-      if (Number.isInteger(i) && i >= -3 && i < 25 + initial.added.length && Math.max(Math.abs(x), Math.abs(z)) <= (i < 0 ? .28 : 100)) {
+      if (Number.isInteger(i) && i >= -3 && i < FORMATION + initial.added.length && Math.max(Math.abs(x), Math.abs(z)) <= (i < 0 ? .28 : 100)) {
         (initial.offsets ??= {})[i] = [x, z];
       }
     }
@@ -67,9 +71,8 @@ export default function FinalFrame() {
       life.signal.throwIfAborted();
       const scene = await makeStage(canvas.current!, life.signal, 'still');
       // Run the same poses as the export, including the first frozen frame.
-      const first = Math.ceil((atPose(53.8) + EPIGRAPH_SECONDS) * FPS);
       const last = Math.ceil((SNAP + EPIGRAPH_SECONDS) * FPS);
-      for (let i = first; i <= last; i++) scene.render(frameSeconds(i));
+      for (let i = FINALE_FIRST; i <= last; i++) scene.render(frameSeconds(i));
       setStage(scene);
     }
     prepare().catch(reason => {
@@ -104,11 +107,10 @@ export default function FinalFrame() {
         const { makeStage } = await import('@/rendering/intro/stage');
         life.signal.throwIfAborted();
         const scene = await makeStage(playback.current!, life.signal, 'still');
-        const first = Math.ceil((atPose(53.8) + EPIGRAPH_SECONDS) * FPS);
         const start = performance.now();
-        let next = first;
+        let next = FINALE_FIRST;
         function play(now: number) {
-          const due = first + Math.floor((now - start) * FPS / 1000);
+          const due = FINALE_FIRST + Math.floor((now - start) * FPS / 1000);
           for (let count = 0; next <= due && count < 2; count++) {
             const time = frameSeconds(next++);
             scene.render(Math.min(STILL, time), current.current);
@@ -153,7 +155,7 @@ export default function FinalFrame() {
 
   async function copyFrame(format: "link" | "json") {
     const url = new URL(location.href);
-    url.search = '?layout=full';
+    url.search = '?layout=' + LAYOUT;
     for (const axis of axes) url.searchParams.set(axis, String(settings[axis]));
     if (settings.zoom) url.searchParams.set('zoom', String(settings.zoom));
     for (const id of settings.added ?? []) url.searchParams.append('add', String(id));
@@ -182,7 +184,7 @@ export default function FinalFrame() {
         const added = [...s.added ?? [], template];
         const k = added.length - 1;
         const offset: [number, number] = [((k + 2) % 5 - 2) * 9, -Math.floor(k / 5) * 13];
-        return { ...s, added, offsets: { ...s.offsets, [25 + k]: offset } };
+        return { ...s, added, offsets: { ...s.offsets, [FORMATION + k]: offset } };
       })}>+ Добавить</button>
       <button onClick={() => setSettings(original)}>Сбросить</button>
       <button onClick={() => copyFrame('json')}>{copied === 'json' ? 'Скопировано' : 'Копировать JSON'}</button>

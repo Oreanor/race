@@ -112,7 +112,6 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
     if (mode === 'capture') cleanups.push(captureFiltering(scene, renderer));
     let lastSize = '';
     let edits: Framing | undefined;
-    let forward = FINAL_FRAME.forward;
     function render(seconds: number, framing?: Framing) {
       if (disposed) return;
       const frame = frameAt(seconds);
@@ -152,10 +151,9 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
       }
       if (frozen) {
         const layout: Framing = framing ?? FINAL_FRAME;
-        if (!edits || forward !== layout.forward || edits.offsets !== layout.offsets || edits.removed !== layout.removed || edits.added !== layout.added) {
-          forward = layout.forward;
+        if (!edits || edits.forward !== layout.forward || edits.offsets !== layout.offsets || edits.removed !== layout.removed || edits.added !== layout.added) {
           edits = layout;
-          second.moveFormation(forward, edits);
+          second.moveFormation(layout.forward, layout);
           renderer.shadowMap.needsUpdate = true;
         }
         second.waterfrontView(frame, frame.time >= STILL ? framing : undefined, layout);

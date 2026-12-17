@@ -90,7 +90,7 @@ import { MECH_ARM_RANGE, MECH_COLLAPSE_MS, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO
 import { buildDinoMech, buildMech, replaceArms } from './mech/mechModel.ts';
 import { buildTank } from './mech/tankModel.ts';
 import { buildBattleTank } from './mech/battleTankModel.ts';
-import { loadSculptureParts, walkerSkin, type Sculpture } from './mech/walkerParts.ts';
+import { loadSculptureParts, type Sculpture } from './mech/walkerParts.ts';
 import { BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_SCALE, DINO_STEP_HEIGHT, robotVoiceFor, standHeight, TANK_ID, trackedOf } from '@/game/mech/MechSpec';
 import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_CHARGE_BLAST, DRAGON_CHARGE_DAMAGE, DRAGON_CHARGE_MS, DRAGON_CHARGE_RANGE, DRAGON_CHARGE_SIZE, DRAGON_CHARGE_SPEED, DRAGON_PILLAR_RISE_MS, DRAGON_PILLAR_STAND,
   DRAGON_PILLAR_DAMAGE, DRAGON_PILLAR_FROM, DRAGON_PILLAR_HEIGHT, DRAGON_PILLAR_MS, DRAGON_PILLAR_TICK_MS, DRAGON_PILLAR_WIDTH, DRAGON_FLAME_SPREAD, DRAGON_FIREBALL_MS, DRAGON_FIREBALL_RANGE, DRAGON_FIREBALL_SCALE, DRAGON_FIREBALL_SPEED,
@@ -536,7 +536,6 @@ export function vehicleLayer(
    * programs shared by the player, traffic and effects.
    */
   const warmKept: THREE.Object3D[] = [];
-  let garageHasFighter = false;
   const startup = new StartupVehicles();
   async function warmCars(near: readonly Car[], far: readonly Car[], needed = 1) {
     const group = new THREE.Group();
@@ -551,13 +550,11 @@ export function vehicleLayer(
     // model while this one's textures are still uploading.
     warmKept.push(group);
     const traffic = new Set(far.map(car => car.id));
-    garageHasFighter = near.some(car => car.id === FIGHTER_ID);
-    if (garageHasFighter) void prepareReinforcements().catch(error => console.warn('Flight models', error));
     async function warm(car: Car, distant: boolean) {
       await nextAssetFrame();
       if (disposed) return;
       const model = await startup.run(car.name, 'model', retry => {
-        if (retry) retryFailedModel(car, distant);
+        if (retry) retryFailedModel(car, distant ? 'far' : 'near');
         return distant ? loadFarCar(car) : loadCar(car);
       });
       if (!model) return; // unavailable or a procedural vehicle without a far asset
@@ -588,7 +585,7 @@ export function vehicleLayer(
       if (disposed) return;
       const distant = level !== 'near';
       const loaded = await Promise.all(cars.map(car => startup.run(car.name, 'model', retry => {
-        if (retry) retryFailedModel(car, distant);
+        if (retry) retryFailedModel(car, level);
         return level === 'mid' ? loadMidCar(car) : distant ? loadFarCar(car) : loadCar(car);
       }).then(model => model ? { car, model } : null)));
       const models = loaded.filter(entry => entry != null);
@@ -667,6 +664,10 @@ export function vehicleLayer(
       const finishes = new Set<THREE.Material>();
       model.traverse(part => { if (part instanceof THREE.Mesh && !part.userData.beacon) for (const finish of [part.material].flat()) finishes.add(finish); });
       await map.prepareObject(model); // as it's drawn until its parts are put together
+      // the walker and the tank are drawn as one articulated skin (WalkerSurface): the same finishes, another shader
+      const panel = body !== 'battleTank' && model.getObjectsByProperty('isMesh', true)
+        .find((part): part is THREE.Mesh => part.userData.shared && Array.isArray((part as THREE.Mesh).material));
+      if (panel) await map.prepareObject(new THREE.SkinnedMesh(panel.geometry, panel.material));
       for (const finish of await RigSurface.warm(model, surface => map.prepareSkinnedDraw(surface))) finishes.add(finish);
       // a disposed material would take its shaders with it
       const kept = new THREE.Group();
@@ -675,44 +676,6 @@ export function vehicleLayer(
       warmKept.push(kept);
     }
     beastSamples = null;
-  }
-  // Decode the formations' shared skins before a turn brings them all into
-  // view. Start alongside garage loading for a pilot, or during the portal
-  // sequence otherwise. This optional work never gates the loader.
-  let armyPrepared = false;
-  async function prepareReinforcements() {
-    if (armyPrepared) return;
-    armyPrepared = true;
-    // The six supporting jets arrive even if the player doesn't own one.
-    if (!garageHasFighter && currentCar.id !== FIGHTER_ID) {
-      await nextAssetFrame();
-      if (disposed) return;
-      const fighter = buildFighter(FIGHTER_PAINT);
-      hazeObject(fighter);
-      warmKept.push(fighter);
-      await map.prepareObject(fighter);
-    }
-    for (const body of ['walker', 'battleTank', 'tank'] as const) {
-      await nextAssetFrame();
-      if (disposed) return;
-      const parts = await loadSculptureParts(body).catch(() => null); // a live unit retries a failed load
-      if (!parts) continue;
-      await nextAssetFrame();
-      if (disposed) return;
-      const part = parts.parts.values().next().value;
-      if (!part) continue;
-      const skin = body === 'battleTank' ? walkerSkin(parts, 'texture', false) : walkerSkin(parts);
-      const sample = new THREE.Mesh(part.geometry, skin);
-      sample.userData.shared = true;
-      if (body !== 'battleTank') {
-        const articulated = new THREE.SkinnedMesh(part.geometry, skin);
-        articulated.userData.shared = true;
-        sample.add(articulated);
-      }
-      primeTrafficFade(sample);
-      warmKept.push(sample);
-      await map.prepareObject(sample);
-    }
   }
   async function prewarm() {
     const group = new THREE.Group();
@@ -725,6 +688,7 @@ export function vehicleLayer(
     // The rocket samples include the round ball. Its feed from the jaws has a separate shader.
     group.add(fire.group, rocketWarmMeshes(), chargeFeed(0), new FireBurst().group, new FirePillarFx().group);
     const jet = buildJetFlame();
+    jet.flame.visible = jet.core.visible = true; // built unlit; only what shows is drawn below
     group.add(jet.flame, jet.core);
     // What the drive puts up as it begins (the missions' beacons) or later (pickups, the race's
     // finish, a ramp): linked on first sight, the beacons held the frame the fly-in ended 70-140 ms.
@@ -2255,7 +2219,7 @@ export function vehicleLayer(
         gate.visible = false;
         scene.add(gate);
         if (fused) {
-          void Promise.all([map.prepareObject(gate), map.prepareObject(root), prepareReinforcements()])
+          void Promise.all([map.prepareObject(gate), map.prepareObject(root)])
             .catch(error => console.warn('Dragon arrival', error));
         }
       }
@@ -5328,7 +5292,6 @@ export function vehicleLayer(
     playerPaint = undefined;
     if (currentCar.id === TIME_MACHINE_ID) updateTimeMachineJets(root.children[0], 0);
     currentCar = next;
-    if (fused && next.id === FIGHTER_ID) void prepareReinforcements().catch(error => console.warn('Flight models', error));
     playerFlame = 0;
     playerWaterUntil = -Infinity;
     dinoClickAt = dinoTapUntil = -Infinity;

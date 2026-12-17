@@ -22,6 +22,8 @@
 //   to match the photos' density), the fallen stones' exact places, the Slaughter and Station
 //   stones' places (±several metres).
 
+import { seededRandom } from '../map/sharedRandom.ts';
+
 export type StoneMaterial = 'sarsen' | 'sarsenAged' | 'bluestone' | 'altar';
 
 /**
@@ -87,21 +89,10 @@ const yawAlong = (dx: number, dz: number) => Math.atan2(-dz, dx);
 /** sarsen k's place on the ring */
 export const sarsenPhi = (k: number) => (k - 0.5) * 12 * DEG;
 
-function mulberry32(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 function layout(): { stones: Stone[]; lintels: Lintel[] } {
   const stones: Stone[] = [];
   const lintels: Lintel[] = [];
-  const rand = mulberry32(23);
+  const rand = seededRandom(23);
   const between = (a: number, b: number) => a + (b - a) * rand();
 
   // ---- the sarsen circle ---------------------------------------------------------------------

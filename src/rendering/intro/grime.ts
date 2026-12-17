@@ -8,8 +8,6 @@ export type GrimeLook = {
   splash: number;
   /** mottle frequency in the mesh's own units: larger bodies take larger blotches */
   scale?: number;
-  /** the ground's height under it (m, world) */
-  ground?: number;
 };
 
 const DUST = new THREE.Color('#b3a185');
@@ -25,7 +23,7 @@ const vertex = /* glsl */ `
 const common = /* glsl */ `
 varying vec3 vGrimeLocal;
 varying vec3 vGrimeWorld;
-uniform vec4 uGrime;
+uniform vec3 uGrime;
 uniform vec4 uGrimeSoot;
 uniform vec3 uGrimeColor;
 float grimeHash(vec3 p) {
@@ -46,11 +44,11 @@ float grimeNoise(vec3 x) {
 // rather than as an even film. It takes the gloss with it.
 const surface = /* glsl */ `
   vec3 grimeUp = inverseTransformDirection(normal, viewMatrix);
-  vec3 grimeP = vGrimeLocal * uGrime.w;
+  vec3 grimeP = vGrimeLocal * uGrime.z;
   float grimeMottle = 0.55 * grimeNoise(grimeP) + 0.3 * grimeNoise(grimeP * 2.3 + 7.1) + 0.15 * grimeNoise(grimeP * 5.1 - 3.3);
   float grimeGrain = grimeNoise(grimeP * 11.0);
   float grimeTop = smoothstep(-0.15, 0.9, grimeUp.y);
-  float grimeLow = 1.0 - smoothstep(0.0, max(uGrime.y, 0.01), vGrimeWorld.y - uGrime.z);
+  float grimeLow = 1.0 - smoothstep(0.0, max(uGrime.y, 0.01), vGrimeWorld.y);
   float grimeCover = 0.38 + 0.5 * grimeTop + 0.7 * grimeLow * grimeLow;
   float grimeDust = uGrime.x * clamp(grimeCover * smoothstep(0.2, 0.75, grimeMottle + 0.2 * grimeGrain), 0.0, 1.0);
   grimeDust = min(grimeDust, 0.86);
@@ -89,7 +87,7 @@ const plain = (physical: boolean) => /* glsl */ `{
  */
 export function grime(root: THREE.Object3D, look: GrimeLook) {
   const uniforms = {
-    uGrime: { value: new THREE.Vector4(look.dust, look.splash, look.ground ?? 0, look.scale ?? 1.1) },
+    uGrime: { value: new THREE.Vector3(look.dust, look.splash, look.scale ?? 1.1) },
     uGrimeSoot: { value: new THREE.Vector4(0, 0, 0, 0) },
     uGrimeColor: { value: DUST },
   };
@@ -122,7 +120,5 @@ export function grime(root: THREE.Object3D, look: GrimeLook) {
     set dust(value: number) { uniforms.uGrime.value.x = value; },
     /** Char round a point of the meshes' own space, out to `radius`; 0 for none. */
     soot(at: THREE.Vector3, radius: number) { uniforms.uGrimeSoot.value.set(at.x, at.y, at.z, radius); },
-    /** Height of the ground under it, m (world). */
-    set ground(value: number) { uniforms.uGrime.value.z = value; },
   };
 }

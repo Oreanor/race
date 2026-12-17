@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { keySeed, seededRandom } from '../map/sharedRandom.ts';
 import { MeshKit, v3, type V3 } from './meshKit.ts';
 import { ringPoint, STONEHENGE, STONEHENGE_LAYOUT, type Lintel, type Stone } from './stonehengeLayout.ts';
 
@@ -19,17 +20,10 @@ export const STONEHENGE_PALETTE: Record<string, string> = {
   altar: '#8e8a70',
 };
 
+/** Numbers in [-1, 1), the same run of them for the same stone. */
 function seeded(id: string) {
-  let h = 2166136261;
-  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
-  let a = h >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296 * 2 - 1;
-  };
+  const random = seededRandom(keySeed(id));
+  return () => random() * 2 - 1;
 }
 
 /** a chamfered rectangle w × d round the origin (8 corners; 4 with no chamfer) */

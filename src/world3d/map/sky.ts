@@ -182,7 +182,8 @@ export type SkyView = {
   renderer: THREE.WebGLRenderer;
   /** the place under the eye */
   at: readonly [lng: number, lat: number];
-  cover: CloudCover;
+  /** the clouds set by hand, 0 … 1; by chance without it */
+  cover?: Partial<CloudCover>;
   /** the moment the sky is lit for, ms */
   shown: number;
   /** the moment now, ms, when it is not the machine's (the stand) */

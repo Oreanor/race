@@ -9,7 +9,8 @@
 import { PbfReader } from 'pbf';
 import { VectorTile, classifyRings } from '@mapbox/vector-tile';
 import earcut from 'earcut';
-import { createRecipe, hashSeed, HIGH_RISE_HEIGHT, HOUSE_PALETTE, indexFor, portuguesePastel, unitRand, type BuildingRecipe } from '../../game/buildings/BuildingStyles.ts';
+import { createRecipe, HIGH_RISE_HEIGHT, HOUSE_PALETTE, indexFor, portuguesePastel, unitRand, type BuildingRecipe } from '../../game/buildings/BuildingStyles.ts';
+import { keySeed } from '../map/sharedRandom.ts';
 import { simpleFootprint } from '../../game/buildings/footprintForm.ts';
 import { facadeGrid, facadeRows } from '../../game/buildings/FacadeGenerator.ts';
 import { buildRoof, canPitch, simplifyRing, ROOF_DORMER, ROOF_GABLE, ROOF_TRIM, type RoofKind as PitchedKind, type RoofPoint } from '../../game/buildings/RoofGenerator.ts';
@@ -1008,10 +1009,10 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
     }
   }
   for (const [key, style] of styles) {
-    const district = districts(style[0], style[1], style[2], hashSeed(key));
+    const district = districts(style[0], style[1], style[2], keySeed(key));
     if (district.floors && !airport.has(key) && !multipart.has(key)) extraFloors.set(key, district.floors);
     style[0] = airport.has(key) ? 2 : district.style;
-    style[1] = hashSeed(`roof:${key}`) / 4294967296;
+    style[1] = keySeed(`roof:${key}`) / 4294967296;
     if (airport.has(key)) style[1] += AIRPORT_STYLE;
   }
   // Style ties use group order. Emit walls in source order, even when two
@@ -1370,7 +1371,7 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
     && !props['building:part'] && !props.building && unsupportedTrim(outer, base)) return;
   const key = styleKeys.get(buildingId)!;
   const style = styles.get(key)!;
-  const seed = hashSeed(key);
+  const seed = keySeed(key);
   const glassIndex = indexFor(GLASS_VARIANTS, seed ^ 0x6d2b79f5);
   const cellIndex = (v: number) => Math.min(n - 1, Math.max(0, Math.floor(v / extent * n)));
   const chunk = builders[cellIndex(cy) * n + cellIndex(cx)];

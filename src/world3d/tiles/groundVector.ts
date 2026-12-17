@@ -237,7 +237,8 @@ class Builder {
   colors: number[] = [];
   index: number[] = [];
   shore: number[] = [];
-  edge: number[] = [];
+  /** by vertex, only those of a soft edge */
+  edge = new Map<number, number>();
   /** Convex polygon (x, z, height), fan-triangulated, facing up. `fade`: 0 … 1, how far a point is into a soft edge. */
   polygon(points: [number, number, number][], rgb: Rgb, shore?: number[], tint?: (x: number, z: number) => Rgb, fade?: (x: number, z: number) => number) {
     if (points.length < 3) return;
@@ -249,7 +250,7 @@ class Builder {
       const color = tint ? tint(x, z) : rgb;
       this.colors.push(color[0], color[1], color[2]);
       if (shore) this.shore.push(shore[i]);
-      this.edge.push(fade ? Math.round(255 * Math.max(0, Math.min(1, fade(x, z)))) : 0);
+      if (fade) this.edge.set(start + i, Math.round(255 * Math.max(0, Math.min(1, fade(x, z)))));
     }
     const [x0, z0] = points[0], [x1, z1] = points[1], [x2, z2] = points[2];
     const cross = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
@@ -259,15 +260,17 @@ class Builder {
       else this.index.push(start, start + i + 1, start + i);
     }
   }
-  done(withShore = false, withEdge = false): GroundMesh {
+  done(withShore = false): GroundMesh {
     const positions = new Float32Array(this.positions), ground = new Float32Array(this.ground);
     const Index = surfaceIndexType(ground.length);
     const index = new Index(this.index);
+    const edge = this.edge.size ? new Uint8Array(ground.length) : undefined;
+    for (const [i, e] of this.edge) edge![i] = e;
     return {
       positions, ground, index, ...surfaceMetadata(positions, ground, index),
       colors: new Uint8Array(this.colors),
       shore: withShore ? new Float32Array(this.shore) : undefined,
-      edge: withEdge && this.edge.some(e => e > 0) ? new Uint8Array(this.edge) : undefined,
+      edge,
     };
   }
 }
@@ -307,14 +310,17 @@ export { roadSegments };
 /**
  * The soft edge round a polygon: a band `width` wide outside each edge and a fan round each
  * outer corner, with each point's share of the way out (0 at the outline, 1 at the band's far
- * side). Edges on or past the tile's border get none: the next tile draws the wood on from there.
+ * side). Edges along the line the source cut the wood at, on or past the tile's border, get none:
+ * the next tile draws the wood on from there. A real edge just past the border still fades into this tile.
  */
 export function featherBands(rings: Pt[][], width: number, span: number): { band: Pt[]; fade: (x: number, z: number) => number }[] {
   const out: { band: Pt[]; fade: (x: number, z: number) => number }[] = [];
   const eps = span * 1e-4;
-  const border = (p: Pt, q: Pt) => (p[0] <= eps && q[0] <= eps) || (p[0] >= span - eps && q[0] >= span - eps)
-    || (p[1] <= eps && q[1] <= eps) || (p[1] >= span - eps && q[1] >= span - eps);
   rings.forEach((ring, r) => {
+    // a cut runs straight along the outermost line of what is left
+    const low = [0, 1].map(i => Math.min(...ring.map(p => p[i]))), high = [0, 1].map(i => Math.max(...ring.map(p => p[i])));
+    const border = (p: Pt, q: Pt) => [0, 1].some(i => Math.abs(p[i] - q[i]) < eps
+      && (p[i] <= eps && p[i] < low[i] + eps || p[i] >= span - eps && p[i] > high[i] - eps));
     let area = 0;
     for (let i = 0; i < ring.length; i++) {
       const p = ring[i], q = ring[(i + 1) % ring.length];
@@ -1231,7 +1237,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       }
     }
   }
-  layers.push(b.done(false, true));
+  layers.push(b.done());
 
   // ---- water: at the local bank level, with the distance to the shore -------------
   const water = new Builder();

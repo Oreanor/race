@@ -1,5 +1,5 @@
 import { METERS_PER_DEGREE, type Position } from './VehicleController.ts';
-import { hipClearance, roofClearanceAt, type RoofProfile } from './buildings/RoofGenerator.ts';
+import { hipClearance, roofClearanceAt, smoothHipClearance, type RoofProfile } from './buildings/RoofGenerator.ts';
 
 
 type Point = [number, number];
@@ -188,20 +188,19 @@ export class BuildingCollisions {
 
   /** Absolute roof altitude at a local-metre point. */
   private roofAlt(point: Point, polygon: CollisionPolygon) {
-    return polygon.crest + (polygon.roof.hip ? hipClearance(point[0], point[1], polygon.rings[0], polygon.roof)
-      : roofClearanceAt(point[0], point[1], polygon.roof));
+    const { roof } = polygon;
+    return polygon.crest + (roof.hip ? hipClearance(point[0], point[1], polygon.rings[0], roof.peak, roof.hip)
+      : roofClearanceAt(point[0], point[1], roof));
   }
 
   /**
-   * How high a building stops a body at a local-metre point: its roof; a hipped face, stood on, only its eaves,
-   * and a scanned one (RoofProfile.scan) as much lower than where it is drawn as the smooth face there is over
-   * the eaves: a wall where a step begins, none on the step.
+   * How high a building stops a body at a local-metre point: its roof; a pyramid's face, stood on, as much
+   * lower than where it is drawn as a smooth face there is over the eaves: a wall where a step begins, none on the step.
    */
   private wallAlt(point: Point, polygon: CollisionPolygon) {
     const { roof } = polygon;
     if (!roof.hip) return this.roofAlt(point, polygon);
-    if (!roof.scan) return polygon.crest + roof.eaves;
-    const smooth = hipClearance(point[0], point[1], polygon.rings[0], { ...roof, scan: undefined });
+    const smooth = smoothHipClearance(point[0], point[1], polygon.rings[0], roof);
     return this.roofAlt(point, polygon) - Math.max(0, smooth - roof.eaves);
   }
 

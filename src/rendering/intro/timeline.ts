@@ -16,18 +16,8 @@ export const DRAGON_REACH = 58.98;
 // differences in pose are about four frames apart in the finished shot.
 export const DRAGON_FIRE = [59.435, 59.389, 59.411] as const;
 export const SNAP = cue(55.98);
-export const FINAL_FRAME = {
-  forward: 25, tilt: 2, yaw: 0, zoom: .9,
-  removed: [16, 14, 2, 18],
-  offsets: {
-    0: [17.28, 3.79], 1: [-13.34, -2.11], 2: [6.57, 17.45], 3: [1.7, -8.14],
-    4: [-3, -16.52], 5: [10.45, -10.16], 6: [-14.02, -17.58], 7: [-6.92, 8.58],
-    8: [27.24, 9.97], 9: [-8.72, 7.25], 10: [12.3, -27.38], 11: [20.5, -21.26],
-    12: [5.58, 9.21], 13: [-10.12, 11.7], 15: [6.7, 1.24], 16: [-1.56, -3.81],
-    17: [15.24, 4.68], 18: [3.2, -6.95], 19: [-14.81, -8.46], 20: [-1.17, -3.65],
-    21: [-15.17, -8.47], 22: [-4.02, -6.42], 23: [-19.76, -2.41], 24: [-8.34, -37.83],
-  } as Record<number, [number, number]>,
-};
+/** The camera of the final frame, and how far the whole formation has moved up with it. */
+export const FINAL_FRAME = { forward: 25, tilt: 2, yaw: 0, zoom: .9 };
 export const DOLLY_TRAVEL = 248;
 
 // Hold the tableau, fade completely to black, then bring up the title.
