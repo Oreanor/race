@@ -17,7 +17,7 @@ import { surfaceHeight } from '../tiles/roadSurface.ts';
 import { tileTemplate } from '../tiles/tileSource.ts';
 import { tilesAround, tilesCovering, distanceToTile, STARTUP_TILE_RADIUS, type PlannedTile } from '../tiles/tilePlan.ts';
 import { latFromMercator, lngFromMercator, mercatorX, mercatorY, tileCorner, tileSpan, WORLD_SIZE, type LngLat, type TileId } from '../mercator.ts';
-import { distantFacadeMaterial, farBuildingMaterial, groundMaterial, overlayMaterial, roadMaterial, waterMaterial, type BaseUniforms } from './materials.ts';
+import { distantFacadeMaterial, farBuildingMaterial, groundMaterial, overlayMaterial, roadMaterial, standMaterial, waterMaterial, type BaseUniforms } from './materials.ts';
 import { VegetationRenderer } from './vegetation.ts';
 import { simpleLit } from './simpleLit.ts';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -364,6 +364,7 @@ export class WorldTiles {
   private template: string | null = null;
   private disposed = false;
   private roadMat: THREE.ShaderMaterial;
+  private standMat: THREE.ShaderMaterial;
   /** the railway beds: the road shader with the track texture */
   private railMat: THREE.ShaderMaterial;
   readonly farMat: THREE.ShaderMaterial;
@@ -410,6 +411,7 @@ export class WorldTiles {
     this.root.matrixAutoUpdate = false;
     this.roadMat = roadMaterial(uniforms);
     this.railMat = roadMaterial(uniforms, true);
+    this.standMat = standMaterial(uniforms);
     this.farMat = farBuildingMaterial(uniforms);
     this.selectFacadeProgram(uniforms.uSkin.value);
     // Airport buildings always use futuristic glazing, even when a chunk also
@@ -521,7 +523,7 @@ export class WorldTiles {
   }
 
   setMaterialSide(side: THREE.Side) {
-    for (const m of [this.roadMat, this.railMat, this.farMat, this.airportMat, this.distantMat, this.groundMat, this.waterMat, ...this.overlayMats]) m.side = side;
+    for (const m of [this.roadMat, this.railMat, this.standMat, this.farMat, this.airportMat, this.distantMat, this.groundMat, this.waterMat, ...this.overlayMats]) m.side = side;
     this.vegetation.setSide(side);
     this.side = side;
     if (this.spireMaterial) this.spireMaterial.side = side;
@@ -1204,6 +1206,12 @@ export class WorldTiles {
         rails.renderOrder = -1;
         group.add(rails);
         live.disposables.push(rails.geometry);
+      }
+      if (data.stands) {
+        // a stadium's stands: one solid mesh, in the shadows like the houses
+        const stands = this.lampLit(caster(this.mesh(data.stands, this.standMat, false)), live);
+        group.add(stands);
+        live.disposables.push(stands.geometry);
       }
       group.updateMatrixWorld(true);
       live.baseMeshes = group.children.slice();
@@ -3421,7 +3429,7 @@ export class WorldTiles {
     for (const d of this.doomed.splice(0)) this.disposeResource(d);
     for (const w of this.workers) w?.terminate();
     this.workers = [];
-    for (const m of [this.roadMat, this.railMat, this.farMat, this.airportMat, this.distantMat, this.groundMat, this.waterMat, ...this.overlayMats]) m.dispose();
+    for (const m of [this.roadMat, this.railMat, this.standMat, this.farMat, this.airportMat, this.distantMat, this.groundMat, this.waterMat, ...this.overlayMats]) m.dispose();
     this.farMat.uniforms.uSigns.value.dispose();
     this.vegetation.dispose();
     this.spireGeometry?.dispose();

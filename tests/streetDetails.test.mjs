@@ -882,3 +882,21 @@ test('a pronounced bend eases into the next chord without moving the rail endpoi
     assert.ok(chord * m < 0.46, 'track off the chord at ' + [x, z]);
   }
 });
+
+test('a one-way street has no centre line, a one-way main road only marks its lanes', () => {
+  const marks = (cls, oneway) => {
+    const { roadMarks: m, metersScale } = build([[[[1024, 2048], [3072, 2048]], cls, '', '', oneway]]);
+    const positions = m.positions, middle = 2048 * k;
+    let near = 0;
+    for (let i = 0; i + 8 < positions.length; i += 9) {
+      const z = (positions[i + 2] + positions[i + 5] + positions[i + 8]) / 3;
+      if (Math.abs(z - middle) * (metersScale ?? 1) < 0.2 * (metersScale ?? 1) * k * 4) near++;
+    }
+    return { near, all: positions.length };
+  };
+  assert.ok(marks('minor').near > 50);
+  assert.equal(marks('minor', '1').all, 0);
+  // the edges stay, a solid line between two ways becomes a dashed one between two lanes
+  const both = marks('primary'), one = marks('primary', '1');
+  assert.ok(one.near > 50 && one.near < both.near && one.all > one.near * 5);
+});

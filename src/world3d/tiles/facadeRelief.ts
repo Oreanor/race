@@ -1,7 +1,6 @@
 import { HIGH_RISE_HEIGHT, unitRand } from '../../game/buildings/BuildingStyles.ts';
 import { DISPLAY, seeded3 } from './doorSteps.ts';
 import type { facadeGrid } from '../../game/buildings/FacadeGenerator.ts';
-import type { ExtraFloors } from './mixedHeights.ts';
 import type { SkinId } from '../buildings/skins.ts';
 
 type V3 = [number, number, number];
@@ -14,7 +13,6 @@ type Wall = {
 type Batch = {
   grid: [number, number, number, number, number, number];
   relief: number[];
-  extra?: ExtraFloors;
   vertex(x: number, y: number, z: number, nx: number, ny: number, nz: number,
     rgb: V3, u: number, v: number, glass: number, ground: number): number;
 };
@@ -69,7 +67,7 @@ export function coolerMount(stretches: { t0: number; t1: number; grid: Grid | nu
 }
 
 export function addFacadeRelief(batch: Batch, wall: Wall, g: Grid, scale: number,
-  blocked: (x: number, z: number, xx: number, zz: number, depth: number) => boolean, rise = 0, mount: number | null = null,
+  blocked: (x: number, z: number, xx: number, zz: number, depth: number) => boolean, mount: number | null = null,
   terrainAt?: (x: number, z: number) => number) {
   const { nx, nz, wall: rgb, crest, styleValues } = wall;
   const seed = wall.recipe.seed ^ Math.imul(Math.round(nx * 127), 997) ^ Math.imul(Math.round(nz * 127), 7919);
@@ -118,7 +116,6 @@ export function addFacadeRelief(batch: Batch, wall: Wall, g: Grid, scale: number
       return i;
     }
     const a = ring(0), b = ring(high - low);
-    if (rise && key === 'pier' && (bits & 16)) batch.extra?.pier(a, b, high, high - low, rise);
     quad(a, a + 1, a + 2, a + 3);
     quad(a, a + 3, b + 3, b);
     quad(a + 2, a + 1, b + 1, b + 2);

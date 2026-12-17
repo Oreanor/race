@@ -142,3 +142,20 @@ test('shore clearance scales with the full car footprint', () => {
     assert.ok(northOf(hit.position) + 2.6 * scale <= 30.001);
   }
 });
+
+test('water deepens from its real shores, by what kind of water it is', () => {
+  const at = (east: number, north: number): [number, number] => [east / 111319.49, north / 111319.49];
+  const box = (x0: number, y0: number, x1: number, y1: number) => [[at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1), at(x0, y0)]];
+  const water = new WaterCollisionController();
+  // a river 40 m wide, cut in two where the tiles meet (they overlap by 2 m)
+  water.update([0, 0], [box(-300, 0, 1, 40), box(-1, 0, 300, 40)], [], ['river', 'river']);
+  assert.equal(water.depthAt(at(0, -3)), null, 'dry land');
+  for (const x of [-80, -1.5, 0, 0.5, 80]) {
+    assert.ok(Math.abs(water.depthAt(at(x, 4))! - 0.6) < 0.01, 'knee-deep 4 m off the bank');
+    assert.ok(Math.abs(water.depthAt(at(x, 20))! - 3) < 0.01, 'the tile cut is no shore');
+  }
+  assert.ok(water.depthAt(at(50, 1e-5))! < 0.01, 'right on the shoreline it is not deep');
+  water.update([0, 0], [box(-800, 0, 800, 800)], [], ['ocean']);
+  assert.ok(water.depthAt(at(0, 20))! < 0.61, 'a beach runs out gently');
+  assert.ok(water.depthAt(at(0, 400))! > 70, 'the open sea is deep');
+});

@@ -24,7 +24,7 @@ function eastNorth(origin: Position, point: Position) {
 /** World offset relative to the car, meters. */
 export type Enu = { e: number; n: number; u: number };
 
-type Kind = 'flash' | 'flame' | 'spark' | 'chipspark' | 'clod' | 'fire' | 'smoke' | 'jetSmoke' | 'dust' | 'slideDust' | 'ring' | 'ember' | 'tracer' | 'tiresmoke' | 'grit' | 'water' | 'mist' | 'drop' | 'ripple';
+type Kind = 'flash' | 'flame' | 'spark' | 'chipspark' | 'clod' | 'fire' | 'smoke' | 'jetSmoke' | 'dust' | 'slideDust' | 'ring' | 'ember' | 'tracer' | 'tiresmoke' | 'grit' | 'water' | 'mist' | 'drop' | 'ripple' | 'swell' | 'bubble';
 
 /** What the rear wheels are on: asphalt and pavements smoke, the rest throws dust and grit. */
 export type Surface = 'paved' | 'dirt' | 'grass' | 'sand';
@@ -57,8 +57,8 @@ type Particle = {
   e0: number; n0: number; u0: number;
 };
 
-const SHAPE: Record<Kind, number> = { flash: 0, flame: 0, spark: 0, chipspark: 0, clod: 4, ember: 0, fire: 0, smoke: 2, jetSmoke: 2.25, dust: 2, slideDust: 2, ring: 1, tracer: 0, tiresmoke: 2, grit: 0, water: 3, mist: 2, drop: 5, ripple: 6 };
-const ADDITIVE: Record<Kind, boolean> = { flash: true, flame: true, spark: true, chipspark: true, clod: false, ember: true, fire: true, smoke: false, jetSmoke: false, dust: false, slideDust: false, ring: true, tracer: true, tiresmoke: false, grit: false, water: false, mist: false, drop: false, ripple: false };
+const SHAPE: Record<Kind, number> = { flash: 0, flame: 0, spark: 0, chipspark: 0, clod: 4, ember: 0, fire: 0, smoke: 2, jetSmoke: 2.25, dust: 2, slideDust: 2, ring: 1, tracer: 0, tiresmoke: 2, grit: 0, water: 3, mist: 2, drop: 5, ripple: 6, swell: 7, bubble: 8 };
+const ADDITIVE: Record<Kind, boolean> = { flash: true, flame: true, spark: true, chipspark: true, clod: false, ember: true, fire: true, smoke: false, jetSmoke: false, dust: false, slideDust: false, ring: true, tracer: true, tiresmoke: false, grit: false, water: false, mist: false, drop: false, ripple: false, swell: false, bubble: false };
 
 /** dust cloud, grit and tyre-smoke colours per surface (linear) */
 const SURFACE_FX: Record<Surface, { dust: [number, number, number]; grit: [number, number, number] }> = {
@@ -160,6 +160,9 @@ function shade(p: Particle, t: number): [number, number, number, number] {
     // a hose's drops keep their shape and go out at the very end; the rings they leave thin as they widen
     case 'drop': return [0.8, 0.93, 1.02, 0.95 * (1 - t * t * t)];
     case 'ripple': return [0.86, 0.95, 1.02, 0.62 * (1 - t) * (1 - t)];
+    // (a bubble stays as it is and bursts)
+    case 'bubble': return [0.86, 0.96, 1.02, 0.8 * Math.min(1, t * 8) * (t > 0.9 ? (1 - t) * 10 : 1)];
+    case 'swell': return [0.86, 0.95, 1.02, 0.28 * (1 - t) * (1 - t)];
   }
 }
 
@@ -181,8 +184,8 @@ const VERTEX = /* glsl */ `
     vUv = position.xy * 2.0;
     vColor = iColor;
     vMeta = iMeta.yz;
-    // rings lie flat on the ground: a shockwave's (1) and a ripple's (6)
-    bool lying = (iMeta.y > 0.5 && iMeta.y < 1.5) || iMeta.y > 5.5;
+    // rings lie flat on the ground: a shockwave's (1) and a ripple's (6), a wave's (7)
+    bool lying = (iMeta.y > 0.5 && iMeta.y < 1.5) || (iMeta.y > 5.5 && iMeta.y < 7.5);
     if (dot(iAxis, iAxis) > 1e-6 && !lying) {
       // streak: a band between its two ends (centre -/+ half the axis), each end in its own
       // perspective and the width across the band as seen from there. A camera-facing quad
@@ -226,7 +229,14 @@ const FRAGMENT = /* glsl */ `
     float r = length(vUv);
     float a;
     vec3 rgb = vColor.rgb;
-    if (vMeta.x > 5.5) {
+    if (vMeta.x > 7.5) {
+      // a bubble: a thin skin, nearly clear inside, with a glint up on one side
+      float glint = 1.0 - smoothstep(0.1, 0.26, length(vUv - vec2(-0.32, 0.36)));
+      a = max(smoothstep(0.55, 0.88, r) * (1.0 - smoothstep(0.9, 1.0, r)), glint) + 0.16 * (1.0 - smoothstep(0.85, 0.95, r));
+    } else if (vMeta.x > 6.5) {
+      // a low wave running out from a body in the water: a broad ring with no edge to it
+      a = smoothstep(0.5, 0.8, r) * (1.0 - smoothstep(0.8, 1.0, r));
+    } else if (vMeta.x > 5.5) {
       // a ripple where water lands: a thin ring
       a = smoothstep(0.76, 0.84, r) * (1.0 - smoothstep(0.93, 1.0, r));
     } else if (vMeta.x > 4.5) {
@@ -799,6 +809,27 @@ export class WorldParticles {
         drag: 0.35, gravity: -0.35, stretch: 0,
       }, now + i * 70 * r);
     }
+  }
+
+  /** Air coming up at `at` on the water, over `spread` m: a few bubbles that sit on it a moment and burst. */
+  bubbles(here: Position, at: Enu, spread: number, count: number, now: number) {
+    for (let i = 0; i < count; i++) {
+      const size = rand(0.07, 0.2);
+      this.add(here, { e: at.e + rand(-1, 1) * spread, n: at.n + rand(-1, 1) * spread, u: at.u + size * 0.3 }, {
+        kind: 'bubble', ve: rand(-0.25, 0.25), vn: rand(-0.25, 0.25), vu: 0,
+        life: rand(350, 900), size0: size * 0.5, size1: size, drag: 1, gravity: 0, stretch: 0,
+      }, now + rand(0, 40));
+    }
+  }
+
+  /** A ring running out over the water (its surface at `up`) from a body `width` m across. */
+  waterRing(here: Position, up: number, width: number, now: number, east = 0, north = 0) {
+    // (a giant is seen from far off, where a few cm over the water are lost in the depth buffer)
+    this.add(here, { e: east + rand(-0.08, 0.08) * width, n: north + rand(-0.08, 0.08) * width, u: up + Math.max(0.08, width * 0.025) }, {
+      kind: 'swell', ve: 0, vn: 0, vu: 0,
+      life: rand(1500, 2000) * Math.sqrt(Math.max(1, width / 3)), size0: width * 0.8, size1: width * rand(3, 3.8),
+      drag: 0, gravity: 0, stretch: 0,
+    }, now);
   }
 
   /**

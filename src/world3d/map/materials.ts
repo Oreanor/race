@@ -267,8 +267,8 @@ export function overlayMaterial(u: BaseUniforms) {
 /**
  * Water, drawn the comic way: a light swell, wind waves and ripples as layers of drifting
  * noise (no cos-grid), shown as flat light and dark strokes over the shore→deep colour and
- * the sky; the sun as a path of hard white flecks; broken foam along the banks. The mesh
- * is flat: the waves are all in the shading.
+ * the sky; the sun as a path of hard white flecks; broken foam along the banks, and the surf
+ * rolling in along the sea's shores. The mesh is flat: the waves are all in the shading.
  */
 export function waterMaterial(u: BaseUniforms) {
   return new THREE.ShaderMaterial({
@@ -280,10 +280,12 @@ export function waterMaterial(u: BaseUniforms) {
       attribute vec3 aColor;
       varying float vShore;
       varying float vPool;
+      varying float vSurf;
       varying vec3 vWorld;
       void main() {
         vShore = aShore;
         vPool = aColor.r * 255.0;
+        vSurf = aColor.g; // the sea: 0.4 (quays, rocks) … 1 (sand); other water 0
         vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
         vWorld = world.xyz;
         gl_Position = projectionMatrix * viewMatrix * world;
@@ -293,6 +295,7 @@ export function waterMaterial(u: BaseUniforms) {
       ${COMMON}
       varying float vShore;
       varying float vPool;
+      varying float vSurf;
       varying vec3 vWorld;
       ${ANCHOR}
 
@@ -342,7 +345,7 @@ export function waterMaterial(u: BaseUniforms) {
         float dist = length(eyeVec);
         vec3 toEye = eyeVec / dist;
         float footX = length(dFdx(p)), footY = length(dFdy(p));
-        float foot = sqrt(footX * footY);
+        float foot = sqrt(footX * footY), shoreW = fwidth(vShore);
 
         // a light swell, wind waves across it, and two sizes of ripple (a pool has ripples only)
         float calm = vPool > 0.5 ? 0.35 : 1.0;
@@ -415,10 +418,34 @@ export function waterMaterial(u: BaseUniforms) {
         // foam: noisy broken lace along the bank — never sin(x)*sin(y)
         float near = 1.0 - smoothstep(60.0, 420.0, dist);
         float edge = 1.0 - smoothstep(0.05, 1.15, vShore);
-        if (near > 0.0 && edge > 0.0) {
+        // the surf: how far out it starts (a beach 38 m, a quay 7 m), seen from farther than the lace
+        float beach = clamp((vSurf - 0.4) / 0.6, 0.0, 1.0);
+        float reach = mix(7.0, 38.0, beach);
+        float surf = step(0.2, vSurf) * (1.0 - smoothstep(0.7, 1.0, vShore / reach)) * (1.0 - smoothstep(450.0, 1100.0, dist));
+        if (surf > 0.0 || near > 0.0 && edge > 0.0) {
           float lace = vnoise(p * 0.55 + t * 0.12) * 0.55 + vnoise(p * 1.4 - t * 0.2) * 0.45;
           float foam = edge * smoothstep(0.35, 0.72, lace) * (vPool > 0.5 ? 0.25 : 0.55) * near;
-          color = mix(color, toLinear(vec3(0.93, 0.97, 0.98)) * (uAmbient + uSunColor * 0.35), foam);
+          if (surf > 0.0) {
+            // Crests come in every 7 s. They crowd together and slow down as the water gets
+            // shallow (the root of the distance), and some stretches of a crest run ahead.
+            float ahead = vnoise(p * 0.021 + 5.3);
+            float ph = 0.62 * sqrt(vShore + 1.0) + t / 7.0 + 1.5 * ahead + 0.2;
+            float wave = floor(ph), g = ph - wave; // g: 0.2 on the crest, less before it, more behind
+            // each crest has its own strong and weak stretches, with gaps between
+            float power = smoothstep(0.22, 0.62, vnoise(p * 0.035 + wave * vec2(7.31, 3.77)));
+            power *= surf * mix(0.45, 1.0, beach);
+            float breaking = 1.0 - smoothstep(0.25, 0.75, vShore / reach);
+            // the dark face before the crest, the hard white crest, the lace it leaves behind
+            float gw = clamp(shoreW * 0.31 / sqrt(vShore + 1.0), 0.004, 0.2); // a pixel's share of a wave
+            color *= 1.0 - 0.28 * power * smoothstep(0.0, 0.17, g) * (1.0 - smoothstep(0.2 - gw, 0.2 + gw, g));
+            float ragged = (lace - 0.5) * 0.16;
+            float wide = mix(0.035, 0.13, breaking);
+            float crest = smoothstep(0.2 - gw, 0.2 + gw, g) * (1.0 - smoothstep(wide - gw, wide + gw, g - 0.2 + ragged));
+            float left = smoothstep(0.2, 0.24, g) * (1.0 - smoothstep(0.3, 1.0, g)) * breaking;
+            float trail = left * smoothstep(0.62 - 0.3 * left, 0.7 - 0.2 * left, lace);
+            foam = max(foam, power * max(crest * mix(0.45, 0.95, breaking), 0.6 * trail));
+          }
+          color = mix(color, toLinear(vec3(0.93, 0.97, 0.98)) * (uAmbient * shadeSky(sunSeen) + uSunColor * 0.35 * sunVis), foam);
         }
 
         gl_FragColor = linearToOutputTexel(vec4(fogged(color, vWorld), 1.0));
@@ -662,3 +689,45 @@ export function roadMaterial(u: BaseUniforms, track = false) {
   });
 }
 
+
+/**
+ * Stadium stands (tiles/stadium.ts): plain painted concrete. The mesh has no normals: each
+ * face is flat and faces the viewer, so the screen derivatives give its slope.
+ */
+export function standMaterial(u: BaseUniforms) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...u, ...lampMapUniform() },
+    vertexShader: /* glsl */ `
+      uniform float uExag;
+      attribute float aGround;
+      attribute vec3 aColor;
+      varying vec3 vColor;
+      varying vec3 vWorld;
+      ${LAMP_VERTEX}
+      void main() {
+        vColor = aColor;
+        vLampUv = position.xz / uTileSpan;
+        vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
+        vWorld = world.xyz;
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${COMMON}
+      ${LAMP_FRAGMENT}
+      varying vec3 vColor;
+      varying vec3 vWorld;
+      void main() {
+        vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+        if (dot(n, uCameraPos - vWorld) < 0.0) n = -n;
+        float sunSeen = sunShadow(vWorld, n);
+        float sun = max(dot(n, uSun), 0.0) * cloudSun(vWorld) * sunSeen;
+        // as the houses: a level face and a wall have their own share of the sky
+        vec3 light = mix((uAmbient * shadeSky(sunSeen) + uSunColor * 0.5 * sun) / 0.95,
+          (uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * sun) / 0.91, smoothstep(0.3, 0.8, n.y))
+          + headlight(vWorld, n) + lampLight();
+        gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * 0.98 * light, vWorld), 1.0));
+      }
+    `,
+  });
+}

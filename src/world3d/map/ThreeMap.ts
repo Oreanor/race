@@ -2409,9 +2409,16 @@ export class ThreeMap {
       if (next !== value) moving = true;
       w.setComponent(i, next);
     }
-    // lying snow follows the view latitude (~42° N/S), same soft blend
-    const [, lat] = this.camera.state.center;
-    const snowGoal = snowCoverAt(lat);
+    // lying snow follows the place (its climate and how high it lies), same soft blend. Asked once a
+    // ~10 km cell: a hill climbed in town must not turn the whole town white
+    const [lng, lat] = this.camera.state.center;
+    const cell = `${Math.round(lng * 10)}:${Math.round(lat * 10)}`;
+    if (this.snowPlace?.cell !== cell) {
+      const ground = this.groundAt([lng, lat], null);
+      const goal = snowCoverAt(lat, lng, ground ?? 0);
+      this.snowPlace = { cell: ground == null ? '' : cell, goal };
+    }
+    const snowGoal = this.snowPlace.goal;
     const snowNext = snowGoal > snowCover.value
       ? Math.min(snowGoal, snowCover.value + step)
       : Math.max(snowGoal, snowCover.value - step);
@@ -2419,6 +2426,8 @@ export class ThreeMap {
     snowCover.value = snowNext;
     if (moving) this.triggerRepaint();
   }
+  /** the snow of the last ~10 km cell asked about */
+  private snowPlace: { cell: string; goal: number } | null = null;
   /** the time zone of the last ~10 km cell asked about */
   private clockZone: { cell: string; timeZone: string } | null = null;
 

@@ -30,3 +30,19 @@ export function fieldSlot(origin: Position, heading: number, index: number, coun
     Math.sin(heading) * (center + forward) + Math.cos(heading) * side,
     Math.cos(heading) * (center + forward) - Math.sin(heading) * side);
 }
+
+/**
+ * The nearest place to `at` that is `open`, looked for in rings out to `reach` m. A side that would
+ * stand in a river or the sea is put on its bank. Null if there is none (or no map there yet).
+ */
+export function nearestOpen(at: Position, heading: number, open: (p: Position) => boolean, reach = 1500): Position | null {
+  if (open(at)) return at;
+  for (let distance = 30; distance <= reach; distance *= 1.35) {
+    for (let i = 0; i < 12; i++) {
+      const angle = heading + i * Math.PI / 6;
+      const p = offsetPosition(at, Math.sin(angle) * distance, Math.cos(angle) * distance);
+      if (open(p)) return p;
+    }
+  }
+  return null;
+}

@@ -198,9 +198,10 @@ function inside(x: number, z: number, ring: [number, number][]) {
 }
 
 /**
- * White lines on every pitch (and stadium) outline: football, tennis or a court
- * for the rest, by the sport of a pitch point inside it or else by its size;
- * goals on football pitches.
+ * White lines on every pitch outline: football, tennis or a court for the rest,
+ * by the sport of a pitch point inside it or else by its size; goals on football
+ * pitches. A stadium's outline is its stands too: one is a field only if it has
+ * a field's size and no pitch in it.
  */
 function pitches(vt: VectorTile, span: number, metersScale: number, out: Furniture) {
   const layer = vt.layers.landuse;
@@ -216,13 +217,16 @@ function pitches(vt: VectorTile, span: number, metersScale: number, out: Furnitu
     const pt = f.loadGeometry()[0]?.[0];
     if (pt) sports.push({ x: pt.x * span / poi.extent, z: pt.y * span / poi.extent, sport: String(f.properties.subclass ?? '') });
   }
-  for (let i = 0; i < layer.length; i++) {
+  const rects: Rect[] = [];
+  for (const wanted of ['pitch', 'stadium']) for (let i = 0; i < layer.length; i++) {
     const feature = layer.feature(i);
     const cls = feature.properties.class;
-    if (feature.type !== 3 || (cls !== 'pitch' && cls !== 'stadium')) continue;
+    if (feature.type !== 3 || cls !== wanted) continue;
     const ring = feature.loadGeometry()[0]?.map((p) => [p.x * k, p.y * k] as [number, number]);
     if (!ring || ring.length < 4) continue;
     const rect = boundingRect(ring);
+    if (rect && cls === 'pitch') rects.push(rect);
+    if (rect && cls === 'stadium' && (rect.length > 130 * toMerc || rect.width > 95 * toMerc || rects.some(r => inside(r.cx, r.cz, ring)))) continue;
     if (!rect || rect.cx < 0 || rect.cz < 0 || rect.cx >= span || rect.cz >= span) continue; // the tile holding the middle draws it
     const L = rect.length / toMerc, W = rect.width / toMerc; // meters
     if (L < 12 || W < 6) continue;
@@ -231,6 +235,13 @@ function pitches(vt: VectorTile, span: number, metersScale: number, out: Furnitu
       : /tennis|padel/.test(sport) || (!sport && L < 40 && W < 22) ? 'tennis' : 'court';
     markings(rect, L, W, kind, toMerc, out);
   }
+}
+
+/** The lines and goals of a football field the map does not have (a stadium's own), `length` × `width` m round (x, z). */
+export function footballField(x: number, z: number, u: [number, number], length: number, width: number, metersScale: number) {
+  const out = emptyFurniture(), toMerc = 1 / metersScale;
+  markings({ cx: x, cz: z, ux: u[0], uz: u[1], length: length * toMerc, width: width * toMerc }, length, width, 'football', toMerc, out);
+  return out;
 }
 
 /** Lines of one pitch in its own meters (u along, v across), drawn into `out.lines`. */

@@ -3,7 +3,7 @@ import { MECH_JET_SWING } from './tuning.ts';
 export type Position = [number, number];
 const radius = 6378137;
 export function offsetPosition(origin: Position, east: number, north: number): Position { return [origin[0]+east/(radius*Math.cos(origin[1]*Math.PI/180))*180/Math.PI, origin[1]+north/radius*180/Math.PI]; }
-export type VehicleBody = { position: Position; heading: number; speed: number; length: number; width?: number };
+export type VehicleBody = { position: Position; heading: number; speed: number; length: number; width?: number; /** kg; left out: nobody outweighs anybody */ mass?: number };
 /** Long vehicles grow in length, not proportionally in width. */
 export function vehicleWidth(length: number) { return Math.min(2.6, Math.max(1.6, length * 0.45)); }
 
@@ -21,7 +21,20 @@ export function bumpDamage(impact: number) {
   return Math.round(Math.min(500, 3 + impact * impact * 0.041));
 }
 
-export function resolveVehicleCollision(a: VehicleBody, b: VehicleBody, scale = 1) {
+/** A body this many times heavier does not budge, however fast the light one comes. */
+const OUTWEIGHS = 3;
+export const outweighs = (a: number | undefined, b: number | undefined) => a != null && b != null && a >= b * OUTWEIGHS;
+
+export type BodyOverlap = {
+  /** how deep one is in the other (m), along `axis` */
+  overlap: number;
+  /** unit, from a toward b (m east, north) */
+  axis: [number, number];
+  /** b's centre from a's (m east, north) */
+  delta: [number, number];
+};
+
+export function bodyOverlap(a: VehicleBody, b: VehicleBody, scale = 1): BodyOverlap | null {
   const halfLengthA = a.length * scale * 0.5;
   const halfLengthB = b.length * scale * 0.5;
   const halfWidthA = (a.width ?? vehicleWidth(a.length)) * scale * 0.5;
@@ -58,15 +71,26 @@ export function resolveVehicleCollision(a: VehicleBody, b: VehicleBody, scale = 
     }
   }
 
-  if (!collisionAxis) return null;
+  return collisionAxis && { overlap: minimumOverlap, axis: collisionAxis, delta };
+}
+
+/**
+ * Who gives way and where to: the slower of two, unless one far outweighs the other; then always
+ * the light one. `found`: the overlap, when it was already looked for.
+ */
+export function resolveVehicleCollision(a: VehicleBody, b: VehicleBody, scale = 1, found = bodyOverlap(a, b, scale)) {
+  if (!found) return null;
+  const { axis: collisionAxis, delta, overlap: minimumOverlap } = found;
   const speedA = Math.abs(a.speed);
   const speedB = Math.abs(b.speed);
   const impulse = Math.min(1.5, Math.max(0.35, Math.abs(speedA - speedB) * 0.08));
-  const separation = minimumOverlap + impulse;
-  if (speedA > speedB + 0.1) {
+  const heavyA = outweighs(a.mass, b.mass), heavyB = outweighs(b.mass, a.mass);
+  // against a heavy one the light one is thrown back by its speed (see recoil), not set a step off
+  const separation = minimumOverlap + (heavyA || heavyB ? 0.02 : impulse);
+  if (heavyA || !heavyB && speedA > speedB + 0.1) {
     return { slower: 'b' as const, axis: collisionAxis, delta, a: a.position, b: offsetPosition(b.position, collisionAxis[0] * separation, collisionAxis[1] * separation) };
   }
-  if (speedB > speedA + 0.1) {
+  if (heavyB || speedB > speedA + 0.1) {
     return { slower: 'a' as const, axis: collisionAxis, delta, a: offsetPosition(a.position, -collisionAxis[0] * separation, -collisionAxis[1] * separation), b: b.position };
   }
   return {

@@ -10,6 +10,7 @@ import { advanceTrafficBot, backOff, createTrafficBot, followRoad, hornSignal, t
 import { METERS_PER_DEGREE, metersBetween, offsetPosition, VehicleController, type Position } from '../VehicleController.ts';
 import { CityPatrol, cityDamage, isCityRaider, type CityPose, type CityThreat, type CityWorld, type WebSource } from '../traffic/CityPatrol.ts';
 import { carShootsGuns, emergencySirenKind, hasEmergencySiren, isPatrolCar, PURSUIT_ESCAPE_M } from '../tuning.ts';
+import { commonCar } from '../trafficRules.ts';
 import { Hunters } from '../ai/Hunters.ts';
 import { roadUser, type RoadUser } from '../ai/TrafficYield.ts';
 
@@ -441,7 +442,7 @@ export class SharedTraffic {
       // about one kerb in three holds a service car: the only way to get one is to steal it
       const pick = spotHash(spot + ':car'), service = pick < 1 / 3;
       const choices = carsConfig.filter((car) => !NOT_PARKED.has(car.id) && SERVICE_IDS.has(car.id) === service);
-      const car = choices[Math.floor((service ? pick * 3 : (pick - 1 / 3) * 1.5) * choices.length)] ?? carsConfig[0];
+      const car = service ? choices[Math.floor(pick * 3 * choices.length)] ?? carsConfig[0] : commonCar(choices, (pick - 1 / 3) * 1.5);
       used.add(spot);
       this.parked.push({ id: `${me}:k${this.serial++}`, spot, car, controller: new VehicleController(position, heading * 180 / Math.PI) });
     };
@@ -671,7 +672,7 @@ export class SharedTraffic {
     // a new car now and then, out of sight down some road
     if (this.driven.length < COUNT && now >= this.spawnAt) {
       this.spawnAt = now + 600;
-      const car = roadTraffic[Math.floor(Math.random() * roadTraffic.length)];
+      const car = commonCar(roadTraffic, Math.random());
       const taken = new Set<string>();
       const bot = createTrafficBot(`${me}:t${this.serial++}`, car.name, car, this.host.network, here, this.host.vehicle.heading, taken, 'explore', Math.floor(Math.random() * 1e6), SPAWN);
       // no road found: it would sit on top of us

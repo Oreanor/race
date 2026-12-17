@@ -10,6 +10,9 @@ export type RoofKind = 'flat' | 'parapet' | 'gable' | 'hip' | 'tile' | 'mansard'
 export type WindowKind = 'eu' | 'narrow' | 'wide';
 /** Switch from domestic windows to glazed bays at this building height (m). */
 export const HIGH_RISE_HEIGHT = 30;
+/** One storey in the map's heights: the tiles give building:levels × 3.66 m, rounded up.
+ * Count storeys with it; a style's floorHeight only shapes the window, never adds a row. */
+export const MAP_STOREY = 3.66;
 
 export const portuguesePastel = {
   name: 'Portuguese Pastel',
@@ -187,7 +190,7 @@ export function createRecipe(facts: BuildingFacts, palette: readonly string[], s
   const styleId = chooseStyle(facts, setting, region);
   const style = STYLES[styleId];
   const clear = Math.max(2.4, facts.height - facts.base);
-  let floors = facts.levels && facts.levels > 0 ? Math.round(facts.levels) : Math.max(1, Math.round(clear / style.floorHeight));
+  let floors = facts.levels && facts.levels > 0 ? Math.round(facts.levels) : Math.max(1, Math.round(clear / MAP_STOREY));
   while (floors > 1 && clear / floors < 2.35) floors--;
   floors = Math.max(1, Math.min(40, floors));
   const slot = indexFor(palette.length, seed);

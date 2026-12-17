@@ -1,14 +1,15 @@
 import { roadStart } from './roadStart.ts';
+import { contactOverlap, groundBoxes, isLorry, recoil, tipsTrain } from './vehicleContact.ts';
 import { leavesSupport, supportAltitude, type GroundSample } from './groundSupport.ts';
 import { offsetPosition, type Position } from './VehicleController.ts';
 import { t } from '@/i18n';
 import { isVintageTrain } from '@/rendering/TrainsLayer';
 import type { Car } from '@/config/vehicle.config';
-import type { TrainAction } from './Trains.ts';
+import type { CarPose, TrainAction } from './Trains.ts';
 import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 import type { WallClearance } from './BuildingCollisions.ts';
-import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, giantOf, trackedOf } from './mech/MechSpec.ts';
+import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, giantOf, trackedOf, WORM_ID, WORM_RADIUS } from './mech/MechSpec.ts';
 
 /** What this part reads and drives in the game. */
 export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'city' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'skimWall' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
@@ -23,6 +24,12 @@ const JET_CLIMB = 14;
 /** the mech falls this many times harder than gravity alone would pull it */
 const MECH_FALL = 1.8;
 const DINO_CROUCH_SECONDS = 0.224;
+/** How much of the speed the water takes a second, in as deep as it can wade. */
+const WADE_DRAG = 1.4;
+/** Up out of the water onto a steep bank: how fast the body rises and how fast it goes on meanwhile (m/s). */
+const CLIMB_OUT = 6, CLIMB_OUT_SPEED = 2.5;
+/** One ring on the water after another (ms). */
+const RING_MS = 280;
 
 export class Ground {
   constructor(private game: GroundGame) {}
@@ -149,7 +156,7 @@ export class Ground {
   wasOnRamp = false;
 
   /** fell in the river: splash → sink → respawn on the nearest shore road */
-  plunge: { at: number; waterAlt: number; depth: number; ms: number } | null = null;
+  plunge: { at: number; waterAlt: number; from: number; depth: number; ms: number } | null = null;
   /** the last dry land under us (driving or flying over it): out at sea, where we come back up */
   lastDry: Position | null = null;
   private dryAt = 0;
@@ -171,6 +178,65 @@ export class Ground {
       }
     }
     return null;
+  }
+
+  /** The water under a point: its level and how deep it is. Null on land and up on a bridge. */
+  waterAt(at: Position): { level: number; depth: number } | null {
+    const { map, water, altitude, vehicle } = this.game;
+    if (!water.covers(at, this.waterBridgeSupport(altitude, vehicle.heading))) return null;
+    const level = map.waterLevelAt(at), depth = water.depthAt(at);
+    return level == null || depth == null ? null : { level, depth };
+  }
+
+  /** How deep we can stand in water (m): a car to its sills, a lorry over its wheels, a tank to its turret, a walker to its hips. */
+  wadeDepth() {
+    const car = this.game.car;
+    const giant = giantOf(car.id), tracked = trackedOf(car.id);
+    if (giant) return giant.length * 0.45;
+    if (tracked) return tracked.height * 0.45;
+    if (car.id === WORM_ID) return WORM_RADIUS;
+    if (this.game.isMech()) return 4;
+    return isLorry(car) ? 1.1 : 0.6;
+  }
+
+  private ringAt = -Infinity;
+  private wading = false;
+  /** it was in the air the step before: what it lands in now it has jumped or fallen into */
+  private fellIn = false;
+  /** hauling itself out of the water up a bank higher than a kerb */
+  private climbingOut = false;
+
+  /** A ring runs out over the water from where we are in it, the bigger we are the wider. */
+  private ring(now: number, level: number) {
+    if (now - this.ringAt < RING_MS) return;
+    this.ringAt = now;
+    const { car } = this.game;
+    this.game.combatLayer?.waterRing(level, trackedOf(car.id)?.width ?? (giantOf(car.id)?.length ?? Math.max(car.length, this.game.isMech() ? 6 : 0)) * 0.6);
+  }
+
+  /** The bed under the water at `at` for someone standing there at `altitude`; null on land and on a bridge. */
+  bedAt(at: Position, altitude: number): number | null {
+    const { map, water } = this.game;
+    const level = map.waterLevelAt(at);
+    if (level == null || map.isDeckAt(at, altitude)) return null;
+    const depth = water.depthAt(at);
+    return depth == null ? null : level - depth;
+  }
+
+  /** In shallow water: it holds us back. Going in, a ring runs out (a walker's feet make their own,
+   * unless it jumped in), and at speed there is a splash. */
+  private wade(dt: number, now: number, water: { level: number; depth: number } | null) {
+    const inWater = water != null && this.game.altitude < water.level;
+    if (inWater) {
+      const speed = Math.abs(this.game.vehicle.speed);
+      if (!this.wading) {
+        if (speed > 4 || this.fellIn) this.game.audio.splash();
+        if (this.fellIn || !this.game.isMech() && !giantOf(this.game.car.id)) this.ring(now, water.level);
+      }
+      this.game.vehicle.speed *= Math.exp(-dt * WADE_DRAG * Math.min(1, water.depth / this.wadeDepth()));
+    }
+    this.wading = inWater;
+    this.fellIn = false;
   }
 
   /** Every half second: if there is dry land under us, remember it (see tickPlunge). */
@@ -228,11 +294,18 @@ export class Ground {
       const reach = giant ? giant.reach : this.game.car.length * 0.38;
       const track = giant ? giant.track : tank ? tank.trackHalf : 0.85;
       let dinoRoof: number | null = null;
+      const inWater = !giant && this.waterAt(pose.position) != null;
       // terrain and roofs both support the car; clear a building only above its skin
       const sample = (along: number, side: number) => {
         const at = offsetPosition(pose.position, forwardEast * along + rightEast * side, forwardNorth * along + rightNorth * side);
         // pass altitude so overpass seams keep the deck (bare groundAt drops to the road below)
-        const terrain = this.game.map.groundAt(at, this.game.altitude);
+        const drawn = this.game.map.groundAt(at, this.game.altitude);
+        // in the water the wheels go down to its bed
+        const water = drawn == null ? null : this.waterAt(at);
+        const terrain = drawn != null && water ? Math.min(drawn, water.level - water.depth) : drawn;
+        // down in the water off a quay: the quay behind us (or beside us as we fall) no longer holds us up
+        if (inWater && !water && terrain != null && terrain > this.game.altitude + 1
+          && (this.airborne || along * this.game.vehicle.speed < 0)) return null;
         // a roof carries the car only if it came from above (a jump, a landing): one far above
         // its wheels is a wall it is touching — long cars' bumpers reach past the wall
         // test, and taking that roof as ground used to lift them onto houses like a ramp
@@ -242,8 +315,10 @@ export class Ground {
         const roof = top != null && top <= limit ? top : null;
         if (dino && roof != null) dinoRoof = Math.max(dinoRoof ?? -Infinity, roof);
         const wreck = tank ? this.game.combatLayer?.tankWreckSupport(at, this.game.altitude) : null;
-        if (terrain == null && roof == null && wreck == null) return null;
-        return Math.max(terrain ?? -Infinity, roof ?? -Infinity, wreck ?? -Infinity);
+        // a parapet or a low retaining wall it steps over: the track rides up over it, all its width
+        const guard = tank ? this.game.collisions.wallTopAt(at, limit, tank.trackWidth / 2) : null;
+        if (terrain == null && roof == null && wreck == null && guard == null) return null;
+        return Math.max(terrain ?? -Infinity, roof ?? -Infinity, wreck ?? -Infinity, guard ?? -Infinity);
       };
       const frontLeft = sample(reach, -track);
       const frontRight = sample(reach, track);
@@ -284,7 +359,7 @@ export class Ground {
           // a tank stands on its tracks (on a steep slope its ends hold it more than a metre over the
           // ground at its middle, and dropping it to there shook it up and down while it stood)
           altitude: dino ? Math.max(dinoRoof ?? -Infinity, center ?? -Infinity, ...known)
-            : !tank && center != null && this.game.altitude - center > 1 ? center : supportAltitude(supports, pitch, roll),
+            : !tank && !this.climbingOut && center != null && this.game.altitude - center > 1 ? center : supportAltitude(supports, pitch, roll),
           pitch: this.game.settings.terrain ? pitch : 0,
           roll: this.game.settings.terrain ? roll : 0,
           ready: true,
@@ -297,12 +372,16 @@ export class Ground {
     let ground = this.wheelTargets.altitude + (lift ?? 0);
     const speed = Math.abs(this.game.vehicle.speed);
     if (this.plunge) return;
-    if (!this.airborne && lift == null && this.game.altitude <= ground + 0.7
-      && this.game.water.covers(this.game.vehicle.position, this.waterBridgeSupport(this.game.altitude, this.game.vehicle.heading))) {
-      this.beginPlunge(ground);
+    // deeper than it can stand in: it sinks, off a quay or out of the air from the surface down
+    const water = lift == null ? this.waterAt(this.game.vehicle.position) : null;
+    if (water && water.depth > this.wadeDepth() && this.game.altitude <= water.level + (this.airborne ? 0 : 0.7)) {
+      this.beginPlunge(water.level);
       return;
     }
+    if (!this.airborne) this.wade(dt, now, water);
     if (this.airborne) {
+      this.wading = false;
+      this.fellIn = true;
       // Apply gravity after any jet impulse. The nose follows the flight path.
       const gravity = this.dinoLeaping || this.dinoBounding ? DINO_JUMP_GRAVITY : GRAVITY * (this.game.isMech() ? MECH_FALL : 1);
       const change = gravity * dt;
@@ -328,9 +407,6 @@ export class Ground {
         }
         this.dinoLeaping = false;
         this.climb = 0;
-        // landed in the river (not on a bridge deck) → splash and pull out on shore
-        const support = this.waterBridgeSupport(ground, this.game.vehicle.heading);
-        if (this.game.water.covers(this.game.vehicle.position, support)) this.beginPlunge(ground);
       }
       return;
     }
@@ -358,6 +434,17 @@ export class Ground {
       return;
     }
     const before = this.game.altitude;
+    const rise = ground - before;
+    this.climbingOut = !giant && lift == null && rise > 0.05 && (this.climbingOut || this.wading && rise > 0.6);
+    if (this.climbingOut) {
+      // (at once it would jump up the whole quay in a frame)
+      this.game.altitude += Math.min(rise, CLIMB_OUT * dt);
+      this.game.vehicle.speed = Math.max(-CLIMB_OUT_SPEED, Math.min(CLIMB_OUT_SPEED, this.game.vehicle.speed));
+      this.game.modelPitch = settle(this.game.modelPitch, this.wheelTargets.pitch);
+      this.game.modelRoll = settle(this.game.modelRoll, this.wheelTargets.roll);
+      this.climb = 0;
+      return;
+    }
     if (lift != null) {
       // on the ramp: straight up its slope
       this.game.altitude = ground;
@@ -385,7 +472,7 @@ export class Ground {
     return {
       altitude, stepAltitude, pitch: modelPitch,
       driveHeight: this.airborne ? undefined : at => this.game.map.groundAt(at, altitude),
-      height: tank?.height ?? (giant ? giant.step * 2.3 : this.game.isMech() ? 4.5 : car.length >= 7 ? 3.2 * scale : 1.8 * scale),
+      height: tank?.height ?? (giant ? giant.step * 2.3 : this.game.isMech() ? 4.5 : isLorry(car) ? 3.2 * scale : 1.8 * scale),
       length: tank?.length ?? (car.length >= 7 ? car.length : undefined),
       width: tank?.width,
     };
@@ -429,7 +516,7 @@ export class Ground {
     const tracked = trackedOf(car.id);
     if (tracked) return tracked.height;
     if (this.game.isMech()) return 9;
-    return car.length >= 7 ? 4.5 : 3.2;
+    return isLorry(car) ? 4.5 : 3.2;
   }
 
   /** Splash, sink under the surface (all of it, the taller the slower), then appear on the nearest dry road. */
@@ -439,7 +526,9 @@ export class Ground {
     this.game.audio.splash();
     const height = this.plungeHeight();
     const depth = height <= 3.2 ? 3.2 : height + 2;
-    this.plunge = { at: performance.now(), waterAlt, depth, ms: Math.min(5000, 1600 + Math.max(0, depth - 3.2) * 50) };
+    // (from where it is: waded in, it is under the surface already)
+    this.plunge = { at: performance.now(), waterAlt, from: Math.min(waterAlt, this.game.altitude), depth,
+      ms: Math.min(5000, 2400 + Math.max(0, depth - 3.2) * 50) };
     this.airborne = false;
     this.dinoLeaping = false;
     this.climb = 0;
@@ -456,7 +545,8 @@ export class Ground {
     // nose down and drop below the surface: a car at once, a giant slow at first and faster as it goes
     const t = Math.min(1, age / plunge.ms);
     const big = plunge.depth > 3.2;
-    this.game.altitude = plunge.waterAlt - (big ? t * t * (2 - t) : t) * plunge.depth;
+    this.game.altitude = plunge.from + (plunge.waterAlt - plunge.depth - plunge.from) * (big ? t * t * (2 - t) : t);
+    this.ring(now, plunge.waterAlt);
     this.game.modelPitch = (big ? 0.35 : 0.55) * t;
     this.game.modelRoll = (big ? 0.3 : 0.22) * Math.sin(t * Math.PI) * (t > 0.15 ? 1 : 0);
     if (age < plunge.ms + 100) return true;
@@ -478,7 +568,7 @@ export class Ground {
   /** Train cars near `around` as flat capsules in metres east/north of it, with their ground height. */
   trainBoxes(around: [number, number], reach: number) {
     const kx = METERS_PER_DEGREE * Math.cos(around[1] * Math.PI / 180), ky = METERS_PER_DEGREE;
-    const out: { ax: number; ay: number; bx: number; by: number; half: number; alt: number; vintage: boolean; trainId: string; index: number }[] = [];
+    const out: { ax: number; ay: number; bx: number; by: number; half: number; alt: number; vintage: boolean; trainId: string; index: number; pose: CarPose }[] = [];
     for (const car of this.game.trainTraffic.poses()) {
       const ax = (car.front[0] - around[0]) * kx, ay = (car.front[1] - around[1]) * ky;
       const bx = (car.back[0] - around[0]) * kx, by = (car.back[1] - around[1]) * ky;
@@ -486,7 +576,7 @@ export class Ground {
       const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
       if (Math.hypot(ax + t * dx, ay + t * dy) > reach) continue;
       const alt = this.game.trainLayer?.carAltitude(car.trainId, car.index) ?? this.game.map.groundAt([(car.front[0] + car.back[0]) / 2, (car.front[1] + car.back[1]) / 2]) ?? this.game.altitude;
-      out.push({ ax, ay, bx, by, half: car.kind === 'tram' ? 1.3 : 1.6, alt, vintage: isVintageTrain(car.trainId), trainId: car.trainId, index: car.index });
+      out.push({ ax, ay, bx, by, half: car.kind === 'tram' ? 1.3 : 1.6, alt, vintage: isVintageTrain(car.trainId), trainId: car.trainId, index: car.index, pose: car });
     }
     return out;
   }
@@ -532,10 +622,34 @@ export class Ground {
     return hit;
   }
 
+  /**
+   * Us and a train: something heavy driving into it tips it. Otherwise the train does not give:
+   * it shoves us along with it, and the closing speed comes back as how hard it struck (m/s; 0: it did not).
+   */
+  trainStrike(controller: { position: Position; heading: number; speed: number }, altitude: number, car: Car) {
+    if (tipsTrain(car, controller.speed)
+      && this.trainImpact(controller.position, altitude + 1, Math.min(8, car.length * 0.42), 'push')) return 0;
+    let struck = 0;
+    const around = controller.position;
+    for (const box of this.trainBoxes(around, car.length / 2 + 4)) {
+      if (Math.abs(box.alt - altitude) > 3) continue;
+      const east = box.ax - box.bx, north = box.ay - box.by;
+      const speed = this.game.trainTraffic.speedOf(box.pose);
+      const train = { position: offsetPosition(around, (box.ax + box.bx) / 2, (box.ay + box.by) / 2), heading: Math.atan2(east, north), speed,
+        boxes: [{ along: 0, side: 0, length: Math.hypot(east, north), width: box.half * 2 }] };
+      const hit = contactOverlap({ ...controller, boxes: groundBoxes(car) }, train);
+      if (!hit) continue;
+      struck = Math.max(struck, recoil(controller, train, hit.axis));
+      const out = hit.overlap + 0.05;
+      controller.position = offsetPosition(controller.position, -hit.axis[0] * out, -hit.axis[1] * out);
+    }
+    return struck;
+  }
+
   /** Heavy vehicles tip a train. Other cars are pushed back along the shortest way out. */
   trainBlock(controller: { position: Position; speed: number }, altitude: number, car?: Car) {
     const at = controller.position as [number, number];
-    if (car && (giantOf(car.id) || trackedOf(car.id) || this.game.isMech() && car === this.game.car || car.length >= 7)
+    if (car && tipsTrain(car, controller.speed)
       && this.trainImpact(at, altitude + 1, Math.min(8, car.length * 0.42), 'push')) return false;
     const boxes = this.trainBoxes(at, 40);
     if (!boxes.length) return false;

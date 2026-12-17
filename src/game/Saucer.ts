@@ -4,7 +4,7 @@ import { GRAVITY, kmhToMs } from './units.ts';
 export const SAUCER_ID = '33';
 export const TIME_MACHINE_ID = '07';
 export const SAUCER_PATH = 'ufo:saucer';
-export const SAUCER_SPEED = kmhToMs(500);
+export const SAUCER_SPEED = kmhToMs(900);
 export const TIME_MACHINE_SPEED = kmhToMs(160);
 export const SAUCER_RADIUS = 50;
 export const SAUCER_HULL_LIFT = 12.5;

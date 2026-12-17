@@ -63,6 +63,7 @@ const { LizardShadow, prepareSilhouette } = await import('../src/rendering/vehic
 const { buildFighter, placeFighterRollPivot, updateFighterJets } = await import('../src/rendering/vehicleLayer/fighterModel.ts');
 const { FIGHTER_ROCKET_TAIL } = await import('../src/rendering/vehicleLayer/fighterRocketModel.ts');
 const { eastNorth, metersBetween } = await import('../src/game/meters.ts');
+const { WaterCollisionController } = await import('../src/game/WaterCollisionController.ts');
 const { placeIndicator } = await import('../src/game/hud/indicators.ts');
 const { createFireCallState, startFireCall, updateFireCall } = await import('../src/game/missions/fireCall.ts');
 const { PreparedTransfer } = await import('../src/game/PreparedTransfer.ts');
@@ -86,6 +87,7 @@ for (const [body, file] of Object.entries({ walker: 'walker', tank: 'tank', batt
 const { buildTank } = await import('../src/rendering/mech/tankModel.ts');
 const { WalkerSurface } = await import('../src/rendering/mech/walkerSurface.ts');
 const { TireTracks } = await import('../src/rendering/TireTracks.ts');
+const { WaterWake } = await import('../src/rendering/WaterWake.ts');
 const { loadCar } = await import('../src/rendering/vehicleLayer/carModel.ts');
 const { vehicleLayer } = await import('../src/rendering/VehicleLayer.ts');
 const { carStepRise, tankWreckRise } = await import('../src/game/groundSupport.ts');
@@ -1497,7 +1499,7 @@ test('tank support follows a low crushed car and keeps the tank grounded on the 
   vehicle.speed = 5;
   const game = {
     car: tank, altitude: 0, vehicle, renderVehicle: vehicle, modelPitch: 0, modelRoll: 0,
-    map: { groundAt: () => 0, isDeckAt: () => false }, collisions: { supportAt: () => null },
+    map: { groundAt: () => 0, isDeckAt: () => false }, collisions: { supportAt: () => null, wallTopAt: () => null },
     water: { covers: () => false }, hauler: { hangAltitude: null }, settings: { terrain: true },
     combatLayer: { tankWreckSupport: at => tankWreckRise((at[1] - origin[1]) * 111319.49, (at[0] - origin[0]) * 85000, 4.4) },
     rampTool: { lift: () => null }, wheelSampleTime: 0,
@@ -2113,7 +2115,7 @@ test('a laser hit lowers the spider HP and flashes its armour before restoring i
     layer = vehicleLayer(mech, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ height: 800 }),
     });
@@ -2164,7 +2166,7 @@ test('a fire engine keeps spraying water and only extinguishes the window once t
     layer = vehicleLayer(car, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, setFirePanes() {},
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, setFirePanes() {},
       shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
       fireFacadesNear: () => ({ middle: position, crest: 20, top: 28, panes: [pane] }),
       raycastBuildings: (from, _fromAltitude, to) => blocked && from[1] < barrier[1] && to[1] >= barrier[1]
@@ -2208,7 +2210,7 @@ test('the worm loses its ground shadow while burrowed and regains it on the surf
     const car = cars.find(car => car.id === MECH_ID), worm = cars.find(car => car.id === WORM_ID);
     layer = vehicleLayer(car, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
-    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'paved', wetAt: () => false, triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000,
+    layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', wetAt: () => false, triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000,
       world: { raycastBuildings: () => null } });
     const sceneObjects = new Set(layer.scene.children);
     const setWorm = (under, seq) => layer.setExtraTargets([{ id: 'enemy-worm', position, heading: 0, car: worm, driver: 'Worm',
@@ -2248,7 +2250,7 @@ test('an enemy worm crater opens on the ground where its body breaks through, on
     const car = cars.find(car => car.id === MECH_ID), worm = cars.find(car => car.id === WORM_ID);
     layer = vehicleLayer(car, new VehicleController(here, 0), () => 50, () => 0, () => 0, () => {});
     layer.fuse();
-    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'dirt', wetAt: () => false, triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false,
+    layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'dirt', wetAt: () => false, triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false,
       sightRange: () => 2000, world: { raycastBuildings: () => null } });
     const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
     const setWorm = (under, seq) => layer.setExtraTargets([{ id: 'enemy-worm', position, heading: 0, car: worm, driver: 'Worm',
@@ -2293,7 +2295,7 @@ test('a destroyed dinosaur stays on its roof after the fight, and the invasion s
     const vehicle = new VehicleController(here, 0);
     layer = vehicleLayer(mech, vehicle, () => carAltitude, () => 0, () => 0, () => {});
     layer.fuse();
-    layer.onAdd({ groundAt: () => 0, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { raycastBuildings: () => null } });
+    layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { raycastBuildings: () => null } });
     const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
     // in the game the layer's scene sits inside the map's, lifted to the car's height: the wreck
     // must still lie on its roof, not that far below it
@@ -3381,7 +3383,7 @@ test('garage swaps from flight preserve height, with a real fall for ground vehi
       dragonFlight: new DragonFlight(), dinoFeet: { reset() {} }, spider: new Spider(), parachuteSize: 0,
       garage: new Set([from, to]), hauler: { hangAltitude: null }, fuel: { changeSpec() {} }, keys: new Set(), nitro: new Nitro(),
       map: { setFlightStream() {}, setMinimumViewDistance() {}, groundAt: () => 0, isDeckAt: () => false },
-      collisions: { supportAt: () => null }, rampTool: { lift: () => null }, water: { covers: () => false },
+      collisions: { supportAt: () => null, wallTopAt: () => null }, rampTool: { lift: () => null }, water: { covers: () => false },
       audio: { land() {}, mechLand() {} }, onSpecialVehicleChange() {}, onCarBought() {}, say() {}, canChangeVehicle: () => true,
     });
     engine.ground = new Ground(engine);
@@ -3839,9 +3841,11 @@ test('bridge geometry blocks parapets and piers, and checks vehicle height under
   assert.equal(sweep(slab, 0, 1.8), false, 'a low car fits under the slab');
   assert.equal(sweep(slab, 0, 10, 2, 8), true, 'the hull of a large tank hits the underside');
   assert.equal(sweep(slab, Math.max(...slab.bridge.top) + 0.18, 10), false, 'the slab can be driven over');
-  assert.equal(sweep(edge, edge.bridge.top[0] - 0.5, 10, edge.bridge.top[0] + 2, 8), true,
-    'the step height of a tank does not let it ignore the parapet');
+  assert.equal(sweep(edge, edge.bridge.top[0] - 0.7, 10, edge.bridge.top[0] + 0.3, 8), false,
+    'a tank steps over the parapet');
+  assert.equal(sweep(edge, edge.bridge.top[0] - 0.7, 1.8), true, 'a car does not');
   assert.equal(sweep(pier, 0, 1.8), true, 'the pier blocks even a short car');
+  assert.equal(sweep(pier, 0, 10, 1.78, 8), true, 'and a tank: it is higher than its step');
 });
 
 test('military fence closes the perimeter across roads and tile seams, and a ramp clears it', async () => {
@@ -5824,13 +5828,13 @@ test('a player saucer lifts with Space and brakes to a stationary hover', () => 
     for (let i = 0; i < Math.round(seconds * 60); i++) altitude = saucer.step(1 / 60, body, altitude, held, support);
   };
   ticks(1, 'Space');
-  assert.equal(SAUCER_SPEED * 3.6, 500);
+  assert.equal(Math.round(SAUCER_SPEED * 3.6), 900);
   assert.ok(altitude > 24 && saucer.airborne);
   ticks(0.45, 'KeyW');
   assert.ok(body.speed > 0 && body.speed < SAUCER_SPEED * 0.7);
   ticks(1.3, 'KeyW');
   assert.ok(body.speed > SAUCER_SPEED * 0.95);
-  ticks(0.9);
+  ticks(1);
   assert.equal(body.speed, 0);
   const hovering = altitude, spot = body.position;
   ticks(2);
@@ -7048,6 +7052,23 @@ test('jet rocket smoke appears close to the rocket in the first frames of a movi
   fx.dispose();
 });
 
+test('a rocket stays ahead of a jet at full speed', () => {
+  const scene = new THREE.Scene(), rockets = new Rockets(scene), fx = new WorldParticles(scene), origin = [0, 0], dt = 1 / 60;
+  const speed = 900 / 3.6;
+  let reached = null;
+  rockets.launch(origin, 100, { e: 0, n: 1, u: 0 }, { position: offsetPosition(origin, 0, 900), altitude: 100 }, 1000,
+    resolveLoadout().shoulders, 0, true, 0, undefined, speed);
+  const world = { ground: () => null, wall: () => null, cars: () => [], explode(...args) { reached ??= args; } };
+  for (let frame = 1; frame < 180 && !reached; frame++) {
+    rockets.update(dt, 1000 + frame * dt * 1000, origin, 0, 100, world, fx);
+    const rocket = rockets.flying[0];
+    if (rocket && frame > 6) assert.ok(metersBetween(origin, rocket.position) > speed * frame * dt, `frame ${frame}`);
+  }
+  assert.ok(reached, 'it arrives');
+  rockets.dispose();
+  fx.dispose();
+});
+
 test('jet rockets make a visible explosion and emit its sound on glass, roofs, ground and water', (t) => {
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
@@ -7079,7 +7100,7 @@ test('jet rockets make a visible explosion and emit its sound on glass, roofs, g
       const layer = vehicleLayer(car, new VehicleController(origin, 0), () => 55, () => 0, () => 0, () => {}, resolve);
       try {
         layer.fuse();
-        layer.onAdd({ groundAt: () => 0, waterLevelAt: () => water, wetAt: () => water != null,
+        layer.onAdd({ groundAt: () => 0, waterLevelAt: () => water, drawnGroundAt: () => 0, isDeckAt: () => false, wetAt: () => water != null,
           world: { raycastBuildings: () => null },
           surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, fireFacadesNear: () => null });
         layer.onShot = (kind, point) => { if (kind === 'impact') sounds.push(point); };
@@ -7259,7 +7280,7 @@ test('an airborne mech tilts its powered jets to 45 degrees and descends gently 
   const game = {
     altitude: 160, vehicle, renderVehicle: vehicle, isMech: () => true,
     car: cars.find(car => car.id === MECH_ID), map: { groundAt: () => 0 },
-    collisions: { supportAt: () => null }, hauler: { hangAltitude: null },
+    collisions: { supportAt: () => null }, water: { covers: () => false }, hauler: { hangAltitude: null },
     rampTool: { lift: () => null }, settings: { terrain: true }, modelPitch: 0, modelRoll: 0,
   };
   const ground = new Ground(game);
@@ -7652,6 +7673,124 @@ test('sunk out in the open sea, the player comes back on the nearest land, not o
   ground.plunge.at = -10000;
   ground.tickPlunge(0);
   assert.deepEqual(placed[0], [-8.42, 40.2]);
+});
+
+/** a river of `width` m running east, its south bank at `here`, standing `quay` m over the water */
+function riverGame(id, width, quay = 0) {
+  const here = [-8.8, 40.15], north = p => eastNorth(here, p).north;
+  const water = new WaterCollisionController();
+  water.update(here, [[[[-800, 0], [800, 0], [800, width], [-800, width]].map(([x, y]) => offsetPosition(here, x, y))]], [], ['river']);
+  const vehicle = new VehicleController(offsetPosition(here, 0, -15), 0), rings = [];
+  const wet = p => north(p) >= 0 && north(p) <= width;
+  const game = {
+    car: cars.find(car => car.id === id), altitude: quay, vehicle, renderVehicle: vehicle, modelPitch: 0, modelRoll: 0, water,
+    map: { groundAt: p => wet(p) ? -0.12 : quay, waterLevelAt: p => wet(p) ? 0 : null, isDeckAt: () => false },
+    collisions: new BuildingCollisions(), hauler: { hangAltitude: null }, settings: { terrain: true }, rampTool: { lift: () => null },
+    wheelSampleTime: 0, isMech: () => id === '30', mechTouchdown() {}, audio: { splash() {}, land() {} }, say() {},
+    combatLayer: { plungeSplash() {}, waterRing: (level, size) => rings.push({ level, size }), tankWreckSupport: () => null },
+  };
+  const ground = new Ground(game);
+  /** on north at `speed` until it sinks or is `far` m on; the lowest it went and where it ended */
+  const drive = (speed, far) => {
+    let lowest = Infinity, now = 1000;
+    for (let i = 0; i < 6000 && !ground.plunge && north(vehicle.position) < far; i++) {
+      vehicle.speed = speed;
+      vehicle.position = offsetPosition(vehicle.position, 0, speed / 60);
+      ground.plantWheels(1 / 60, now += 1000 / 60, vehicle);
+      lowest = Math.min(lowest, game.altitude);
+    }
+    return { lowest, north: north(vehicle.position), sank: ground.plunge != null };
+  };
+  return { game, ground, rings, drive };
+}
+
+test('a car wades in and sinks where it is too deep for it, off a low bank or a high one', () => {
+  const shallow = riverGame('15', 7);
+  const ford = shallow.drive(4, 20);
+  assert.equal(ford.sank, false, 'a brook is forded');
+  assert.ok(ford.lowest < -0.15 && ford.lowest > -0.7, 'its wheels on the bed: ' + ford.lowest);
+  assert.deepEqual(shallow.rings.map(ring => ring.level), [0], 'one ring as it goes in');
+  const river = riverGame('15', 60);
+  const deep = river.drive(4, 80);
+  assert.ok(deep.sank && deep.north > 3 && deep.north < 8, 'it drove about knee-deep first: ' + deep.north);
+  // going down: rings above it, from where it stood and never back up
+  river.rings.length = 0;
+  river.ground.ringAt = -Infinity; // (the plunge runs on the real clock, the drive on a made-up one)
+  let last = river.game.altitude;
+  for (let t = 0; t < 2400; t += 50) {
+    river.ground.tickPlunge(river.ground.plunge.at + t);
+    assert.ok(river.game.altitude <= last + 1e-9);
+    last = river.game.altitude;
+  }
+  assert.ok(last < -3 && river.rings.length >= 6);
+  const quay = riverGame('15', 60, 5).drive(4, 80);
+  assert.ok(quay.sank && quay.north > 3 && quay.north < 12, 'off the quay: ' + quay.north);
+});
+
+test('whoever does not fit in a river stands in it: the dragon and the dinosaur cross, the battle tank does not', () => {
+  for (const id of [DRAGON_ID, DINO_ID, TANK_ID]) {
+    const run = riverGame(id, 60).drive(8, 100);
+    assert.equal(run.sank, false, id + ' crosses');
+    // (the dragon's feet stand on both banks at once)
+    if (id !== DRAGON_ID) assert.ok(run.lowest < -3, id + ' walks on the bed: ' + run.lowest);
+  }
+  // between quays 5 m high the mech climbs out, in steps and not in one jump
+  const mech = riverGame(MECH_ID, 40, 5);
+  let rise = 0, before = 5;
+  const plant = mech.ground.plantWheels.bind(mech.ground);
+  mech.ground.plantWheels = (...args) => { plant(...args); rise = Math.max(rise, mech.game.altitude - before); before = mech.game.altitude; };
+  const out = mech.drive(6, 60);
+  assert.equal(out.sank, false, 'the mech fords it');
+  assert.ok(out.lowest < -2.5 && mech.game.altitude > 4.9, out.lowest + ' … ' + mech.game.altitude);
+  assert.ok(rise < 0.2, 'it rose ' + rise + ' m in one frame');
+  const run = riverGame('38', 60).drive(8, 100);
+  assert.ok(run.sank && run.north > 8, 'the tank wades farther than a car: ' + run.north);
+});
+
+test('a walker walks into the water without a ring from its body, jumping in makes one', () => {
+  const walked = riverGame(MECH_ID, 14);
+  walked.drive(4, 12);
+  assert.equal(walked.rings.length, 0, 'its feet make their own');
+  const jumped = riverGame(MECH_ID, 14);
+  jumped.game.vehicle.position = offsetPosition([-8.8, 40.15], 0, 5);
+  jumped.game.altitude = 6;
+  jumped.ground.airborne = true;
+  for (let i = 0; i < 240; i++) jumped.ground.plantWheels(1 / 60, 1000 + i * 1000 / 60, jumped.game.vehicle);
+  assert.equal(jumped.ground.airborne, false);
+  assert.equal(jumped.rings.length, 1);
+  // the bed under a foot, for the walker's legs
+  assert.ok(Math.abs(jumped.ground.bedAt(offsetPosition([-8.8, 40.15], 0, 4), -0.5) + 0.6) < 0.01);
+  assert.equal(jumped.ground.bedAt(offsetPosition([-8.8, 40.15], 0, -4), 0), null);
+});
+
+test('two waves run apart behind a body moving through the water and die away when it stops', () => {
+  const scene = new THREE.Scene(), wake = new WaterWake(scene), mesh = scene.children[0];
+  const origin = [-8.8, 40.15];
+  const at = i => offsetPosition(origin, 0, i * 0.1);
+  for (let i = 0; i <= 100; i++) wake.update(at(i), 0, -0.5, null, 2, 4, 6, i * 1000 / 60);
+  assert.equal(mesh.visible, false, 'nothing on dry land');
+  for (let i = 100; i <= 200; i++) wake.update(at(i), 0, -0.5, 0, 2, 4, 6, i * 1000 / 60);
+  assert.ok(mesh.visible);
+  const p = mesh.geometry.getAttribute('position'), last = Math.floor(mesh.geometry.index.getX(mesh.geometry.drawRange.count - 1) / 6);
+  const apart = i => Math.abs(p.getX(i * 6 + 3) - p.getX(i * 6));
+  assert.ok(Math.abs(p.getY(0) - 0.58) < 1e-5, 'on the surface, over a body down on the bed');
+  assert.ok(apart(last) < 1.5 && apart(0) > 5 && p.getZ(last * 6) > 1.3, 'from the nose outwards: ' + apart(last) + ' … ' + apart(0));
+  const slope = (apart(0) - apart(last)) / 2 / Math.abs(p.getZ(last * 6) - p.getZ(0));
+  assert.ok(slope > 0.25 && slope < 0.45, 'at an angle: ' + slope);
+  wake.update(at(200), 0, -0.5, 0, 2, 4, 0, 200 * 1000 / 60 + 3000);
+  assert.equal(mesh.visible, false);
+});
+
+test('the dragon and the raiders never stand over the water', async () => {
+  const { RaiderInvasion } = await import('../src/game/events/RaiderInvasion.ts');
+  const here = [-8.8, 40.15], network = new TrafficRoadNetwork();
+  // the sea from 100 m ahead on and all the way; land only behind and to the sides of us
+  const dry = p => eastNorth(here, p).north < 100;
+  const world = { ground: p => dry(p) ? 0 : null, roof: () => null, wall: () => null, breakProps() {} };
+  for (const variant of ['dragon', 'dino', 'worm', 'future']) {
+    const raid = new RaiderInvasion(variant, here, 0, 0, network, world, 7);
+    for (const { bot } of raid.units) assert.ok(dry(bot.position), variant + ' at ' + JSON.stringify(eastNorth(here, bot.position)));
+  }
 });
 
 /** a street grid two kilometres across, a couple of hundred metres between streets, and the bots' clock (their road routes are paced by it) */

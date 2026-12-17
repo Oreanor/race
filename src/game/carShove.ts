@@ -39,8 +39,8 @@ export type Shove = {
  * `offset`: from the struck car's centre to the rammer's (m east, north).
  */
 export function shoveFromHit(hit: {
-  heading: number; speed: number; length: number;
-  victimHeading: number; victimSpeed: number; victimLength: number;
+  heading: number; speed: number; length: number; mass?: number;
+  victimHeading: number; victimSpeed: number; victimLength: number; victimMass?: number;
   axis: [number, number]; offset: [number, number];
 }): Shove | null {
   const fe = Math.sin(hit.heading), fn = Math.cos(hit.heading);
@@ -51,7 +51,8 @@ export function shoveFromHit(hit: {
   const impact = Math.max(closing, Math.abs(hit.speed) - Math.abs(hit.victimSpeed));
   if (impact < SHOVE_MIN) return null;
   // a bus barely moves for a hatchback; a hatchback flies off a truck's bumper
-  const weight = Math.min(1.5, Math.max(0.25, hit.length / Math.max(1, hit.victimLength)));
+  const weight = Math.min(1.5, Math.max(0.25, hit.mass && hit.victimMass
+    ? hit.mass / hit.victimMass : hit.length / Math.max(1, hit.victimLength)));
   const kick = Math.min(32, impact * 0.55 * weight);
   // carried on along our way, and out to the side the contact faces
   const sign = Math.sign(hit.speed) || 1;

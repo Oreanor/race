@@ -405,6 +405,15 @@ export class TrainTraffic {
     return hit;
   }
 
+  /** How fast a train runs now (m/s), the way its first car faces; the server's is read off its last packets. */
+  speedOf(pose: CarPose) {
+    if (!this.remote) return this.trains.find(train => train.id === pose.trainId)?.speed ?? 0;
+    const b = this.snapshots.at(-1), a = this.snapshots.at(-2);
+    const from = a?.cars.get(poseKey(pose)), to = b?.cars.get(poseKey(pose));
+    if (!a || !b || !from || !to || to.wreck?.roll || from.reversed !== to.reversed) return 0;
+    return meters(from.front, to.front) / Math.max(0.001, (b.at - a.at) / 1000);
+  }
+
   /** A web pulls a specific train toward its anchor point. */
   derail(trainId: string, index: number, from: Position) {
     return this.act(trainId, index, 'pull', from);

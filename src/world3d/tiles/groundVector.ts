@@ -45,7 +45,7 @@ export type GroundMesh = {
   index: Uint16Array | Uint32Array;
   bounds?: SurfaceBounds;
   cells?: SurfaceCells;
-  /** water only: distance to the shore (m), and kind (0 natural, 1 pool) */
+  /** water only: distance to the shore (m). The colours carry its kind: red 1 in a pool, green the surf (surfOn) */
   shore?: Float32Array;
   /** overlays only: how far into a soft edge a vertex is, 0 (solid) … 255 (gone) */
   edge?: Uint8Array;
@@ -549,6 +549,16 @@ function lowestBank(rings: Pt[][], cs: number, heightAt: (x: number, z: number) 
   return low;
 }
 
+/** how far from the shore the surf is drawn (m); the sea's mesh is finer up to there */
+const SURF_REACH = 45;
+/** the sea this near to sand (m) has the full surf, and only a lapping at the edge from the second distance on */
+const SURF_SAND = [50, 110] as const;
+/** the surf by the distance to the nearest sand, as the water's green: a lapping under quays and rocks, breakers on a beach */
+export function surfOn(sand: number) {
+  const t = Math.max(0, Math.min(1, (SURF_SAND[1] - sand) / (SURF_SAND[1] - SURF_SAND[0])));
+  return Math.round(255 * (0.4 + 0.6 * t * t * (3 - 2 * t)));
+}
+
 /** Intermediate grids are immutable once shared with another tile's filter. */
 export function surveyGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number) {
   const n = grid + 1;
@@ -558,14 +568,14 @@ export function surveyGround(vt: VectorTile, span: number, grid: number, dem: Fl
   const heightAt = terrainSampler(H, grid, cs);
 
   // polygons of a layer, in tile-local mercator meters
-  const polygonsOf = (name: string) => {
+  const polygonsOf = (name: string, only?: string) => {
     const layer = vt.layers[name];
     const out: { rings: Pt[][]; props: Record<string, unknown> }[] = [];
     if (!layer) return out;
     const k = span / layer.extent;
     for (let f = 0; f < layer.length; f++) {
       const feature = layer.feature(f);
-      if (feature.type !== 3) continue;
+      if (feature.type !== 3 || only && feature.properties.class !== only) continue;
       for (const polygon of classifyRings(feature.loadGeometry())) {
         const rings = polygon.map((ring) => ring.map((p) => [p.x * k, p.y * k] as Pt)).filter((r) => r.length >= 3);
         if (rings.length) out.push({ rings, props: feature.properties });
@@ -1192,8 +1202,12 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   // upload of the ground material's uniforms, were one)
   const layers: GroundMesh[] = [];
   const b = new Builder();
+  // the tiles give a field before the stadium or the quarter it lies in: the field goes over them
+  const rank = (cls: unknown) => ['stadium', 'track', 'pitch'].indexOf(String(cls));
   for (const name of ['landuse', 'landcover', 'park']) {
-    for (const { rings, props } of polygonsOf(name)) {
+    const areas = polygonsOf(name);
+    if (name === 'landuse') areas.sort((p, q) => rank(p.props.class) - rank(q.props.class));
+    for (const { rings, props } of areas) {
       const color = landColor(name, String(props.class ?? ''), String(props.subclass ?? ''));
       if (!color) continue;
       const rgb = hex(color);
@@ -1241,15 +1255,76 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
 
   // ---- water: at the local bank level, with the distance to the shore -------------
   const water = new Builder();
+  /**
+   * The sea's shores and sands, the neighbours' too: the surf rolls along the shore across a
+   * tile's edge, so both tiles must know the same distances there. One grid for all the sea's
+   * pieces, for the same reason.
+   */
+  const coast = () => {
+    const reach = 60 / metersScale, far = SURF_SAND[1] / metersScale;
+    const shore = new SegmentGrid(reach, reach), sands = new SegmentGrid(far, far);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const source = dx || dy ? context?.(dx, dy) : prepared;
+      if (!source) continue;
+      const ox = dx * span, oz = dy * span;
+      const add = (to: SegmentGrid, rings: Pt[][], within: number, keep?: (a: Pt, b: Pt) => boolean) => {
+        for (const ring of rings) for (let i = 0; i < ring.length; i++) {
+          const a = ring[i], b = ring[(i + 1) % ring.length];
+          if (Math.min(a[0], b[0]) + ox > span + within || Math.max(a[0], b[0]) + ox < -within ||
+              Math.min(a[1], b[1]) + oz > span + within || Math.max(a[1], b[1]) + oz < -within) continue;
+          if (onBorder(a, b) || keep && !keep(a, b)) continue;
+          // a neighbour's padding repeats what its own neighbours have
+          const edge = dx || dy ? clipSegment(a[0], a[1], b[0], b[1], span) : [a[0], a[1], b[0], b[1]];
+          if (edge) to.add([edge[0] + ox, edge[1] + oz], [edge[2] + ox, edge[3] + oz]);
+        }
+      };
+      source.waters.forEach((w, k) => { if (w.ocean) add(shore, w.rings, reach, (a, b) => source.across(k, a, b) < 0); });
+      for (const { rings } of source.polygonsOf('landcover', 'sand')) add(sands, rings, far);
+    }
+    return { shore, sands };
+  };
+  // tile-border edges are cuts, not shores
+  const onBorder = (a: Pt, b: Pt) => (a[0] <= 0.5 && b[0] <= 0.5) || (a[0] >= span - 0.5 && b[0] >= span - 0.5) || (a[1] <= 0.5 && b[1] <= 0.5) || (a[1] >= span - 0.5 && b[1] >= span - 0.5);
+  const sea = waters.some((w) => w.ocean) ? coast() : null;
   waters.forEach((w, k) => {
+    if (sea && w.ocean) {
+      const shoreOf = (p: Pt) => sea.shore.distance(p[0], p[1]) * metersScale;
+      const tint = (x: number, z: number): Rgb => [0, surfOn(sea.sands.distance(x, z) * metersScale), 0];
+      // The crests follow the distance to the shore, which is only known at the vertices: over
+      // a 20-odd m cell they ran in straight pieces with corners. By a beach a whole cell is
+      // cut in thirds each way (the sea is level, so the finer cells leave no gaps beside the rest).
+      const near = (SURF_REACH / metersScale) + cs * Math.SQRT1_2;
+      const fine = new Map<number, boolean>();
+      const put = (piece: Pt[]) => water.polygon(piece.map((p) => [p[0], p[1], surfaceAt(waterAreas[k], ...p)]), [0, 0, 0], piece.map(shoreOf), tint);
+      drape(w.rings, (piece, ci, cj) => {
+        const key = cj * grid + ci;
+        let split = fine.get(key);
+        if (split === undefined) {
+          const x = (ci + 0.5) * cs, z = (cj + 0.5) * cs;
+          split = sea.shore.distance(x, z) < Math.min(near, 59.9 / metersScale) && sea.sands.distance(x, z) < SURF_SAND[1] / metersScale;
+          fine.set(key, split);
+        }
+        if (!split) return put(piece);
+        for (let i = 0; i < 3; i++) {
+          let strip = i > 0 ? clipHalf(piece, 1, 0, -(ci + i / 3) * cs) : piece;
+          if (i < 2) strip = clipHalf(strip, -1, 0, (ci + (i + 1) / 3) * cs);
+          if (strip.length < 3) continue;
+          for (let j = 0; j < 3; j++) {
+            let part = j > 0 ? clipHalf(strip, 0, 1, -(cj + j / 3) * cs) : strip;
+            if (j < 2) part = clipHalf(part, 0, -1, (cj + (j + 1) / 3) * cs);
+            if (part.length >= 3) put(part);
+          }
+        }
+      });
+      return;
+    }
     // distance to the shore (capped at 60 m) for the water's colour and foam
     const reach = 60 / metersScale;
     const shore = new SegmentGrid(reach, reach);
     for (const ring of w.rings) for (let i = 0; i < ring.length; i++) {
       const a = ring[i], b = ring[(i + 1) % ring.length];
-      // tile-border edges are cuts, not shores; neither are edges with water on both sides
-      const border = (a[0] <= 0.5 && b[0] <= 0.5) || (a[0] >= span - 0.5 && b[0] >= span - 0.5) || (a[1] <= 0.5 && b[1] <= 0.5) || (a[1] >= span - 0.5 && b[1] >= span - 0.5);
-      if (!border && (w.pool || across(k, a, b) < 0)) shore.add(a, b);
+      // neither tile-border edges nor edges with water on both sides are shores
+      if (!onBorder(a, b) && (w.pool || across(k, a, b) < 0)) shore.add(a, b);
     }
     const shoreOf = (p: Pt) => shore.distance(p[0], p[1]) * metersScale;
     const rgb: Rgb = w.pool ? [1, 0, 0] : [0, 0, 0]; // kind in the colour channel

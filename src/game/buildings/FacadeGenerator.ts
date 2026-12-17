@@ -1,13 +1,11 @@
 import { PIECES, type Placement } from './pieces.ts';
-import { sillRatio, unitRand, type BuildingDetail, type BuildingRecipe } from './BuildingStyles.ts';
+import { MAP_STOREY, sillRatio, unitRand, type BuildingDetail, type BuildingRecipe } from './BuildingStyles.ts';
 
 export type Band = { y0: number; y1: number; mode: 'solid' | 'windows' };
 
-const FLOOR = 3.2;
-
 // Vertical slots that always tile the wall. Window slots are whole floors;
 // whatever is left above and below stays solid, so a row is never sliced by the roof.
-export function facadeBands(length: number, y0a: number, y0b: number, yTop: number, floorHeight = FLOOR): Band[] {
+export function facadeBands(length: number, y0a: number, y0b: number, yTop: number): Band[] {
   const yBase = Math.max(y0a, y0b);
   const yLow = Math.min(y0a, y0b);
   const bands: Band[] = [];
@@ -21,7 +19,7 @@ export function facadeBands(length: number, y0a: number, y0b: number, yTop: numb
   const plinth = Math.min(0.42, Math.max(0.16, height * 0.1));
   const cap = Math.min(0.5, Math.max(0.18, height * 0.09));
   const usable = Math.max(0.8, height - plinth - cap);
-  let floors = Math.max(1, Math.round(usable / floorHeight));
+  let floors = Math.max(1, Math.round(usable / MAP_STOREY));
   while (floors > 1 && usable / floors < 2.2) floors--;
   const floorH = usable / floors;
   const body0 = yBase + (height - usable) * (plinth / (plinth + cap));
@@ -72,7 +70,7 @@ export function layoutFacade(length: number, y0a: number, y0b: number, yTop: num
   const rich = options.detail === 'high' && options.lod === 0;
   const mid = options.detail !== 'low' && options.lod === 0;
   const simple = options.lod === 1 || options.detail === 'low';
-  const bands = facadeBands(length, y0a, y0b, yTop, recipe.floorHeight);
+  const bands = facadeBands(length, y0a, y0b, yTop);
   const floors = bands.filter((band) => band.mode === 'windows');
   if (mid && recipe.features.cornice && length > 2.1 && height > 1.4) {
     const sy = 1;
@@ -177,7 +175,7 @@ export function quietEnds(recipe: BuildingRecipe) {
 
 /** One vertical layout for every face of a storey, including solid returns. */
 export function facadeRows(base: number, top: number, recipe: BuildingRecipe) {
-  const floors = facadeBands(Infinity, base, base, top, recipe.floorHeight).filter(band => band.mode === 'windows');
+  const floors = facadeBands(Infinity, base, base, top).filter(band => band.mode === 'windows');
   if (!floors.length) return null;
   const spec = openingFor(recipe, true, false);
   const band = floors[0];

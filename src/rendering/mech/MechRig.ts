@@ -7,6 +7,7 @@ import { MECH_JET_SWING } from '@/game/tuning';
 import { eastNorth } from '../vehicleLayer/geo.ts';
 import { modelFloor } from '../vehicleLayer/modelFloor.ts';
 import type { Enu } from '../effects/WorldParticles.ts';
+import { boxesAim, rigToEnu } from './bodyAim.ts';
 import { updateJetFlame } from '../effects/JetFlame.ts';
 import { eyeLampPose } from '../effects/eyeHeadlights.ts';
 import { DINO_JAW_REST, poseLeg, type MechModel } from './mechModel.ts';
@@ -176,6 +177,11 @@ export class MechRig {
     }
   }
 
+  /** Every solid part with its box, as it stands or lies now (see groundHull). */
+  *hullParts(): Generator<[THREE.Object3D, THREE.Box3]> {
+    for (const part of this.hitParts()) yield [part, partBounds(part, !this.model.dino && part === this.model.cabin)];
+  }
+
   /** Nearest intersection with the posed armour, weapons or legs. */
   hitRay = (origin: Enu, direction: Enu, heading: number, min: number, max: number, padding = 0) => {
     if (max < min) return null;
@@ -208,6 +214,15 @@ export class MechRig {
     return nearest * size;
   }
 
+  /** Where a lock aims (ENU from its spot on the ground): on the posed armour, legs or tail, nearest its middle. */
+  aimPoint(heading: number): Enu | null {
+    const root = this.model.root, cabin = this.model.dino ? null : this.model.cabin;
+    const at = boxesAim(add => {
+      for (const part of this.hitParts()) add(partBounds(part, part === cabin), inScene(part, hitTransform, root));
+    }, hitPoint);
+    return at && rigToEnu(at.multiplyScalar(root.scale.x), heading);
+  }
+
   /** It came down off its jets (`strength` 0…1): the knees give. */
   land(strength: number) {
     this.squat = 0;
@@ -221,6 +236,13 @@ export class MechRig {
       position: offsetPosition(anchor, foot.e, foot.n), heading: foot.yaw, altitude: foot.u,
       speed: 0, length: this.gaitChassis.footLength, width: this.gaitChassis.footWidth,
     }));
+  }
+
+  /** Where each sole is now, in a step or on the ground, and how wide the foot is (m). */
+  soles() {
+    const { gait, anchor } = this;
+    if (!gait || !anchor) return [];
+    return gait.feet.map(foot => ({ position: offsetPosition(anchor, foot.e, foot.n), altitude: foot.u, width: this.gaitChassis.footLength }));
   }
 
   /** the guns' kick: arm 0 left, 1 right */

@@ -1,9 +1,8 @@
 import * as THREE from 'three';
-import { selectMixedHeights, type MixedHeights } from '../tiles/mixedHeights.ts';
 import type { ChunkData } from '../tiles/buildTile.ts';
 import { fillFacadeIndex, prepareFacadeIndex, type FacadeIndex } from '../tiles/facadeIndices.ts';
 
-type Source = Pick<ChunkData, 'index' | 'win' | 'baseIndexCount' | 'facadeIndex' | 'mixedHeights'>;
+type Source = Pick<ChunkData, 'index' | 'win' | 'baseIndexCount' | 'facadeIndex'>;
 
 function applyRange(geometry: THREE.BufferGeometry, active: FacadeIndex) {
   const data = geometry.userData;
@@ -12,26 +11,12 @@ function applyRange(geometry: THREE.BufferGeometry, active: FacadeIndex) {
   geometry.setDrawRange(0, data.facadeFar ? active.baseCount : active.fullCount);
 }
 
-function setHeights(geometry: THREE.BufferGeometry, skin: number) {
-  const alt = geometry.userData.mixedHeights as MixedHeights | undefined;
-  if (!alt || alt.active === (skin === 4)) return;
-  const { position, aWin, aFacade } = geometry.attributes;
-  selectMixedHeights({
-    positions: position.array as Float32Array, win: aWin.array as Float32Array, facade: aFacade.array as Float32Array,
-  }, alt, skin === 4);
-  position.needsUpdate = aWin.needsUpdate = aFacade.needsUpdate = true;
-}
-
 /** Use the worker's buffers directly. Only locally created buffers are extra
  * resident bytes: the worker already counted everything it transferred. */
 export function installFacadeIndex(geometry: THREE.BufferGeometry, chunk: Source, skin: number) {
   const { index, win, baseIndexCount = index.length, facadeIndex } = chunk;
   const active = facadeIndex === undefined ? prepareFacadeIndex(index, win, baseIndexCount, skin) : facadeIndex;
   const data = geometry.userData;
-  if (chunk.mixedHeights) {
-    data.mixedHeights = chunk.mixedHeights;
-    setHeights(geometry, skin);
-  }
   if (!active) {
     geometry.setIndex(new THREE.BufferAttribute(index, 1));
     data.baseIndexCount = baseIndexCount;
@@ -50,7 +35,6 @@ export function installFacadeIndex(geometry: THREE.BufferGeometry, chunk: Source
 
 export function selectFacadeSkin(geometry: THREE.BufferGeometry, skin: number) {
   const data = geometry.userData;
-  setHeights(geometry, skin);
   const active = data.facadeIndex as FacadeIndex | undefined;
   if (!active || active.skin === skin) return;
   fillFacadeIndex(active, data.sourceIndex, data.sourceBaseCount, skin);

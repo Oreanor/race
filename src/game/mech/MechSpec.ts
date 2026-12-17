@@ -70,7 +70,8 @@ const TRACKED: Record<string, Tracked> = {
   // the turret's roof 2.76 up, the tracks 1.2 off the middle
   // cleats: asset extras.gear (width 0.4964, pitch 0.2044, link 0.1318)
   [BATTLE_TANK_ID]: { scale: BATTLE_TANK_SCALE, length: 6.63 * BATTLE_TANK_SCALE, width: 3.28 * BATTLE_TANK_SCALE,
-    height: 2.76 * BATTLE_TANK_SCALE, trackHalf: 1.2 * BATTLE_TANK_SCALE, step: 0.5 * BATTLE_TANK_SCALE,
+    // its step: a metre, as a real tank climbs, over the road's 0.75 m parapets
+    height: 2.76 * BATTLE_TANK_SCALE, trackHalf: 1.2 * BATTLE_TANK_SCALE, step: 0.7 * BATTLE_TANK_SCALE,
     trackWidth: 0.4964 * BATTLE_TANK_SCALE, trackPitch: 0.2044 * BATTLE_TANK_SCALE, trackShoe: 0.1318 * BATTLE_TANK_SCALE },
 };
 /** The giant tank or the battle tank: their measures; anything else: null. */

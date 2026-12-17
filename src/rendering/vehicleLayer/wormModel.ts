@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORM_RADIUS, WORM_SCALE } from '../../game/mech/MechSpec.ts';
 import { WORM_RINGS, WORM_STATIONS, WormBody, type WormArch, type WormRingPose, type WormSlam } from '../../game/mech/Worm.ts';
-import type { Position } from '../../game/VehicleController.ts';
+import { offsetPosition, type Position } from '../../game/VehicleController.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { dinoMaterials } from '../mech/mechModel.ts';
 import {
@@ -634,6 +634,9 @@ export class WormRig {
   private poses: WormRingPose[] = [];
   private jawOpen = 0;
   private time = 0;
+  /** the head's spot and its ground, as last posed: the rings are measured from them */
+  private origin: Position | null = null;
+  private base = 0;
   /** underground, the outline shows (ours only; a bot's worm never goes under) */
   ghost = true;
 
@@ -647,6 +650,8 @@ export class WormRig {
     motion: { under?: boolean; seq?: number; speed?: number; rear?: number; peek?: number; open?: number; dead?: boolean;
       arch?: WormArch | null; archSeq?: number; slam?: WormSlam | null }) {
     this.time += dt;
+    this.origin = position;
+    this.base = altitude;
     if (!motion.dead) this.body.follow(dt, position, heading, altitude, Boolean(motion.under), motion.seq ?? 0, motion.speed ?? 0, motion.peek ?? 0, motion.archSeq ?? 0);
     else if (!this.body.ready) this.body.reset(position, heading, altitude);
     const peek = motion.dead ? 0 : motion.peek ?? 0;
@@ -713,6 +718,45 @@ export class WormRig {
     }
     return Number.isFinite(first) ? first : null;
   };
+
+  /**
+   * Where a lock aims (ENU from the head's spot): on what of it stands out of the ground, as the
+   * rockets hit it (a ring going under: the part of it still above the ground). Their middle if that
+   * is in one of them, else the nearest: not the air under an arch, nor the head's spot down its
+   * hole. null: none of it is out.
+   */
+  aimPoint(_heading?: number): Enu | null {
+    const out: { e: number; n: number; u: number; ring: WormRingPose; ground: number }[] = [];
+    let e = 0, n = 0, u = 0, total = 0;
+    for (const ring of this.poses) {
+      if (ring.depth > 0.6) continue;
+      const ground = this.groundUnder(ring.e, ring.n);
+      const top = ring.u + ring.radius, bottom = Math.max(ring.u - ring.radius, ground);
+      if (top <= ground + 0.3) continue;
+      // the middle of what shows, the ring's own middle when that is above the ground
+      const spot = { e: ring.e, n: ring.n, u: ring.u >= ground ? ring.u : (ground + top) / 2, ring, ground };
+      out.push(spot);
+      const weight = ring.radius ** 2 * (top - bottom);
+      e += spot.e * weight; n += spot.n * weight; u += spot.u * weight; total += weight;
+    }
+    if (!total) return null;
+    const middle = { e: e / total, n: n / total, u: u / total };
+    let best = out[0], nearest = Infinity;
+    for (const spot of out) {
+      const { ring } = spot;
+      const d = Math.hypot(middle.e - ring.e, middle.n - ring.n, middle.u - ring.u);
+      if (d <= ring.radius && middle.u > this.groundUnder(middle.e, middle.n)) return middle;
+      const gap = Math.hypot(middle.e - spot.e, middle.n - spot.n, middle.u - spot.u);
+      if (gap < nearest) { nearest = gap; best = spot; }
+    }
+    return { e: best.e, n: best.n, u: best.u };
+  }
+
+  /** The ground under a spot east/north of the head's (m, from the head's ground). */
+  private groundUnder(e: number, n: number) {
+    const ground = this.origin && this.body.ground?.(offsetPosition(this.origin, e, n));
+    return ground == null ? 0 : ground - this.base;
+  }
 
   hitDistance(point: Enu, _heading?: number) {
     let nearest = Infinity;

@@ -71,17 +71,6 @@ export function cityDistricts(center?: LngLat) {
         style = unitRand(house ^ 0x132) < 0.23 + tower * 0.31 ? FUTURE : MODERN;
       }
     }
-    // Construction comes in waves. Neighbouring lots share a target skyline,
-    // with an occasional taller replacement in an otherwise low-rise street.
-    let floors = 0;
-    if (center && (style === MODERN || style === FUTURE) && height >= 7 && height <= 25) {
-      const boom = unitRand(area ^ 0xce65);
-      const chance = (0.055 + outskirts * (0.21 + 0.56 * boom)) * (1 - historic);
-      if (unitRand(house ^ 0xb45) < chance) {
-        const target = 4 + Math.round(boom * 4 + outskirts * 2 + unitRand(house ^ 0x83b) * 2);
-        floors = Math.min(7, Math.max(0, target - Math.round(height / 3.2)));
-      }
-    }
-    return { style, floors, historic, outskirts };
+    return { style, historic, outskirts };
   };
 }

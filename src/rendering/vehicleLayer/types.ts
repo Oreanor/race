@@ -4,6 +4,7 @@ import type { MapLayer } from '@/world3d/map/ThreeMap';
 import type { Car } from '@/config/vehicle.config';
 import type { Position } from '@/game/VehicleController';
 import type { WormArch, WormSlam } from '@/game/mech/Worm';
+import type { GroundBox } from '@/game/vehicleContact';
 import type { MechLoadout, RobotVoice } from '@/game/mech/MechSpec';
 import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
 import type { TrafficShot, WalkerPose } from '@/net/protocol';
@@ -75,6 +76,13 @@ export type MissionBeaconSpec = {
   kind?: 'arena' | 'race' | 'bounty' | 'fire' | 'impound' | 'taxi' | 'bus' | 'ambulance';
   colors?: { pole: string; glow: string; orb: string };
 };
+
+/** Something standing or lying round us that nobody drives into us by the rules of traffic: a wreck, a live beast, a car or a giant of another player. */
+export type GroundObstacle = { id: string; car: Car; position: Position; heading: number; speed: number; altitude: number; boxes: readonly GroundBox[];
+  /** dead: a light one is shoved along (pushWreck) */
+  wreck: boolean;
+  /** another player's traffic: they own it, we only tell them of the knock */
+  shared: boolean };
 
 export type VehicleSceneLayer = MapLayer & {
   /** host-drawn mode: the host renders `scene` placed by `placement` (local → mercator) */
@@ -208,6 +216,8 @@ export type VehicleSceneLayer = MapLayer & {
   restorePlayer: () => void;
   /** fell in the river: big splash at the car (`scale` for how big it is), no shadow for `ms` while it sinks */
   plungeSplash: (ms: number, scale: number) => void;
+  /** a ring running out over the water round the car: the water's `level` and the body's `width` (m) */
+  waterRing: (level: number, width: number) => void;
   updateTargets: (vehicles: TargetVehicle[]) => void;
   flashTarget: (id: string, duration: number) => void;
   damageTarget: (id: string, amount: number, reward?: boolean) => boolean;
@@ -215,6 +225,10 @@ export type VehicleSceneLayer = MapLayer & {
   isTargetAlive: (id: string) => boolean;
   tankRunOver: (position: Position, heading: number, speed: number, altitude: number) => boolean;
   dinoRunOver: (feet: DinoFootContact[], now: number, player?: boolean) => void;
+  /** wrecks, beasts and other players' vehicles within `reach` m of us, but those `known` to the contacts already */
+  obstaclesNear: (position: Position, reach: number, known: (id: string) => boolean) => GroundObstacle[];
+  /** a wreck shoved to a new spot */
+  pushWreck: (id: string, position: Position) => void;
   tankWreckSupport: (position: Position, altitude: number) => number | null;
   lizardCarSupport: (position: Position, altitude: number) => number | null;
   targetHealth: () => TargetHealth[];

@@ -2,7 +2,7 @@ import { cars } from '../../config/vehicle.config.ts';
 import { CityPatrol, cityDamage, stillArriving, type CityAlly, type CityThreat, type CityWorld, type SpiralBall, type WebSource } from '../traffic/CityPatrol.ts';
 import { createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
-import { FIELD_DIAMETER_M, FIELD_EDGE_M, fieldSlot } from './combatField.ts';
+import { FIELD_DIAMETER_M, FIELD_EDGE_M, fieldSlot, nearestOpen } from './combatField.ts';
 import { eastNorth, metersBetween } from '../meters.ts';
 import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, DRAGON_PORTAL_HEIGHT, DRAGON_SCALE, DRAGON_SPIRAL_HIT, DRAGON_SPIRAL_RANGE, DRAGON_SPIRAL_SPEED, MECH_ID, TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
@@ -76,13 +76,19 @@ const DRAGON_CLEARING = 45;
 /**
  * The dragon comes down where the player can watch: ahead of the car (the camera looks that way),
  * within a field of view either side, on open ground with nothing built within DRAGON_CLEARING.
- * Failing that, wherever the bot already stands.
+ * Failing that, the nearest dry land to there: never over the water.
  */
 function placeInView(bot: TrafficBot, origin: Position, heading: number, altitude: number, world: CityWorld,
   range: { min: number; max: number }) {
-  const clear = (p: Position) => world.ground(p, altitude) != null && world.roof(p) == null
-    && Array.from({ length: 8 }, (_, k) => k / 8 * Math.PI * 2)
-      .every(a => world.roof(offsetPosition(p, Math.sin(a) * DRAGON_CLEARING, Math.cos(a) * DRAGON_CLEARING)) == null);
+  const around = (p: Position, ok: (p: Position) => boolean) => ok(p) && Array.from({ length: 8 }, (_, k) => k / 8 * Math.PI * 2)
+    .every(a => ok(offsetPosition(p, Math.sin(a) * DRAGON_CLEARING, Math.cos(a) * DRAGON_CLEARING)));
+  const land = (p: Position) => world.ground(p, altitude) != null;
+  const clear = (p: Position) => around(p, at => world.roof(at) == null && land(at));
+  const put = (p: Position, facing: number) => {
+    bot.position = bot.controller.position = p;
+    bot.heading = bot.controller.heading = facing;
+    bot.route = [];
+  };
   for (let attempt = 0; attempt < 40; attempt++) {
     // straight ahead first, then out to either side, nearer and farther
     const side = (attempt % 2 ? 1 : -1) * Math.ceil(attempt / 2) * 0.04;
@@ -90,21 +96,21 @@ function placeInView(bot: TrafficBot, origin: Position, heading: number, altitud
     const distance = range.min + (range.max - range.min) * ((attempt * 0.37) % 1);
     const p = offsetPosition(origin, Math.sin(angle) * distance, Math.cos(angle) * distance);
     if (!clear(p)) continue;
-    bot.position = bot.controller.position = p;
     // facing the player
-    bot.heading = bot.controller.heading = angle + Math.PI;
-    bot.route = [];
+    put(p, angle + Math.PI);
     return;
   }
   // no clear patch: still ahead, nearest first, so the portal stays in the chase view
   for (let distance = range.min; distance <= range.max; distance += 60) {
     const p = offsetPosition(origin, Math.sin(heading) * distance, Math.cos(heading) * distance);
-    if (world.ground(p, altitude) == null) continue;
-    bot.position = bot.controller.position = p;
-    bot.heading = bot.controller.heading = heading + Math.PI;
-    bot.route = [];
+    if (!around(p, land)) continue;
+    put(p, heading + Math.PI);
     return;
   }
+  // water all the way ahead: the nearest land round there, wherever it is
+  const ahead = offsetPosition(origin, Math.sin(heading) * range.min, Math.cos(heading) * range.min);
+  const dry = nearestOpen(ahead, heading, p => around(p, land)) ?? nearestOpen(ahead, heading, land);
+  if (dry) put(dry, Math.atan2((origin[0] - dry[0]) * Math.cos(origin[1] * Math.PI / 180), origin[1] - dry[1]));
 }
 
 /** Where the dragon comes down for a player in the air: a jet covers 400 m in a few seconds, and the
@@ -275,20 +281,10 @@ export class RaiderInvasion {
       } else spot = fieldSlot(origin, heading, index, count);
       const clear = (p: Position) => world.ground(p, altitude) != null && world.roof(p) == null && !crowded(p)
         && metersBetween(origin, p) >= FIELD_EDGE_M - 30 && metersBetween(origin, p) <= FIELD_EDGE_M + FIELD_DIAMETER_M + 40;
-      let planted = spot;
-      if (!clear(spot)) {
-        for (const distance of [50, 110, 180]) {
-          let found = false;
-          for (let i = 0; i < 8; i++) {
-            const p = offsetPosition(spot, Math.sin(heading + i * Math.PI / 4) * distance, Math.cos(heading + i * Math.PI / 4) * distance);
-            if (!clear(p)) continue;
-            planted = p;
-            found = true;
-            break;
-          }
-          if (found) break;
-        }
-      }
+      // in a built-up place the spot itself will do, over the water never: the nearest dry land then
+      const land = (p: Position) => world.ground(p, altitude) != null;
+      const planted = nearestOpen(spot, heading, clear, 180) ?? (land(spot) ? spot
+        : nearestOpen(spot, heading, clear) ?? nearestOpen(spot, heading, p => land(p) && !crowded(p)) ?? spot);
       bot.position = bot.controller.position = planted;
       bot.heading = bot.controller.heading = heading + Math.PI;
       bot.route = [];

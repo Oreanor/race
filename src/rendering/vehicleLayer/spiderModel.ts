@@ -8,6 +8,7 @@ import { solveTwoBone } from '../../game/mech/legIK.ts';
 import { LIZARD_GRIP_TIME, SPIDER_BODY_DROP, type LizardWallGrip } from '../../game/Spider.ts';
 import type { FocusLamps } from '@/world3d/map/ThreeMap';
 import type { Enu } from '../effects/WorldParticles.ts';
+import { boxesAim, rigToEnu } from '../mech/bodyAim.ts';
 import { eyeLampPose, setEyeBeams } from '../effects/eyeHeadlights.ts';
 import { headlampBeam } from '../mech/mechModel.ts';
 import { modelFloor } from './modelFloor.ts';
@@ -364,6 +365,11 @@ export class SpiderRig {
     return first <= end ? first * size : null;
   };
 
+  /** Every solid part with its box, as it stands or lies now (see groundHull). */
+  *hullParts(): Generator<[THREE.Object3D, THREE.Box3]> {
+    for (const mesh of this.collisionMeshes) if (mesh.geometry.boundingBox) yield [mesh, mesh.geometry.boundingBox];
+  }
+
   hitDistance(point: Enu, heading: number) {
     const root = this.model.root, size = root.scale.x;
     hullLocal(hullPoint, point, heading).divideScalar(size);
@@ -377,6 +383,17 @@ export class SpiderRig {
       nearest = Math.min(nearest, hullNearest.distanceTo(hullPoint));
     }
     return nearest * size;
+  }
+
+  /** Where a lock aims (ENU from its spot on the ground): on the posed body, nearest its middle. */
+  aimPoint(heading: number): Enu | null {
+    const root = this.model.root;
+    const at = boxesAim(add => {
+      for (const mesh of this.collisionMeshes) {
+        if (mesh.geometry.boundingBox) add(mesh.geometry.boundingBox, spiderPartMatrix(mesh, root, hullMatrix));
+      }
+    }, hullPoint);
+    return at && rigToEnu(at.multiplyScalar(root.scale.x), heading);
   }
 
   muzzle(index: number, heading: number) {

@@ -44,6 +44,12 @@ const volumes: Record<string, readonly Volume[]> = {
     [z, y, width * FIGHTER_WIDTH_SCALE, tall, length, x * FIGHTER_WIDTH_SCALE]),
 };
 
+/** The boxes of its hull that reach below `height` m, as seen from above: what a car meets on the ground. */
+export function groundVolumes(id: string, height: number) {
+  return (volumes[id] ?? []).filter(([, y, , tall]) => y - tall < height)
+    .map(([z, y, width, tall, length, x = 0]) => ({ along: z, side: x, length: length * 2, width: width * 2, bottom: Math.max(0, y - tall), top: y + tall }));
+}
+
 export const hasWalkerHull = (id: string) => Boolean(volumes[id]);
 
 function local(v: Vector, heading: number, pitch: number, roll: number, pivot: number) {

@@ -814,7 +814,6 @@ test('clipped facades weld mismatched cuts, including UV phase and colours on bo
       assert.equal(buildingAssemblies.get('0:0')!.outline?.length, 4);
       const built = buildTile(buffer, tile, { buildingAssemblies, chunks: 1, detailed: { region: 'Portugal' },
         cityCenter: [-8.42922, 40.20805], facadeSkin: 4, windows: false });
-      assert.equal(built.footprints.mixedRise, undefined);
       const c = built.chunks[0], border = i ? 0 : tileSpan(14);
       const ends = [];
       for (const q of c.wallQuads) {

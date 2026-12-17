@@ -57,6 +57,8 @@ import { WorldFeed } from './world/WorldFeed.ts';
 import { Ground } from './Ground.ts';
 import { Spawn, spawnHeight, spawnRoadHeight } from './world/Spawn.ts';
 import { Combat } from './Combat.ts';
+import { isLorry } from './vehicleContact.ts';
+import { roadSideAt } from './trafficRules.ts';
 import { Places } from './world/Places.ts';
 import { Missions } from './events/Missions.ts';
 import { Coins } from './Coins.ts';
@@ -80,6 +82,8 @@ import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
 
+/** Higher over the ground than this (m) we are on a roof or a bridge, not at a pump or a door. */
+const STREET_LEVEL = 4;
 const APPROACH_RADIUS = 1400;
 /** a tow, a ticket, a respawn: the ground this far (m) round the arrival must be in first */
 const ARRIVAL_M = 400;
@@ -275,6 +279,8 @@ export class GameEngine {
   /** reused by targetVehicles() so the chase tick doesn't allocate every frame */
   targetScratch: TargetVehicle[] = [];
   trafficNetwork = new TrafficRoadNetwork();
+  /** where we last asked which side they drive on */
+  private sideAskedAt: Position | null = null;
   /** light traffic shared with the players around */
   sharedTraffic!: SharedTraffic;
   mode: 'roam' | 'arena' | 'race' = 'roam';
@@ -677,6 +683,7 @@ export class GameEngine {
         () => this.wormMotion(),
         () => this.carAirRoll.angle,
         () => this.parachuteSize,
+        (p, altitude) => this.ground.bedAt(p, altitude),
       );
       this.combatLayer.onRemoteHit = (id) => {
         const hit = this.players.shot(id);
@@ -1525,7 +1532,7 @@ export class GameEngine {
       get trainTraffic() { return game.trainTraffic; },
       trainAltitude: (car, along) => game.trainLayer?.carAltitude(car.trainId, car.index, car.reversed ? 1 - along : along),
       cableBlocked: (from, to, heading, altitude, pitch) => game.collisions.blocked(from, to, heading, 1, {
-        altitude, stepAltitude: altitude, pitch, length: game.car.length * Math.cos(pitch), height: game.car.length >= 7 ? 3.2 : 1.8,
+        altitude, stepAltitude: altitude, pitch, length: game.car.length * Math.cos(pitch), height: isLorry(game.car) ? 3.2 : 1.8,
       }),
       get sharedTraffic() { return game.sharedTraffic; },
       get trafficBots() { return game.trafficBots; },
@@ -2339,13 +2346,24 @@ export class GameEngine {
       ...this.board.sharedUnits()];
   }
 
+  /** Down on the street, where a pump or a door is: not in the air, on a roof or on a bridge over it. */
+  private atStreetLevel() {
+    if (this.fighterAirborne() || this.hoverFlight() || this.isDragon() && this.dragonFlight.aloft) return false;
+    const ground = this.map.groundAt(this.vehicle.position, null);
+    return ground == null || this.altitude - ground < STREET_LEVEL;
+  }
+
   private updateFuel(_dt: number) {
     const herePos = this.vehicle.position;
-    const station = atStation(herePos, [...this.places.stations.values()], SERVICE_REACH.fuel);
-    const shop = atStation(herePos, [...this.places.repairShops.values()], SERVICE_REACH.repair);
-    const dealer = atStation(herePos, [...this.places.dealerships.values()], SERVICE_REACH.dealer);
+    const at = (places: Iterable<Station>, reach: number) => {
+      const place = atStation(herePos, [...places], reach);
+      return place && this.atStreetLevel() ? place : null;
+    };
+    const station = at(this.places.stations.values(), SERVICE_REACH.fuel);
+    const shop = at(this.places.repairShops.values(), SERVICE_REACH.repair);
+    const dealer = at(this.places.dealerships.values(), SERVICE_REACH.dealer);
     const now = performance.now();
-    const bank = atStation(herePos, [...this.places.banks.values()].filter((b) => (this.crime.bankShut.get(b.id) ?? 0) <= now), SERVICE_REACH.bank);
+    const bank = at([...this.places.banks.values()].filter((b) => (this.crime.bankShut.get(b.id) ?? 0) <= now), SERVICE_REACH.bank);
     this.refuelling = false;
     // arriving (slowly) at a station, service, showroom or bank opens its dialog once per visit
     const here = station ?? shop ?? dealer ?? bank;
@@ -2968,7 +2986,7 @@ export class GameEngine {
   /**
    * The jet, the saucer, the spider and the worm down on the water (not flying over it, not on
    * a bridge): a splash, they sink and come back up on land. Cars, tanks and walkers do this in
-   * Ground (they also stop at the bank).
+   * Ground (and wade where it is shallow).
    */
   private sinkInWater() {
     if (this.ground.plunge || this.hauler.hangAltitude != null || this.hauler.towed) return;
@@ -2984,6 +3002,8 @@ export class GameEngine {
     const level = this.map.waterLevelAt(at);
     if (level == null || this.altitude > level + 0.7) return;
     if (this.map.isDeckAt(at, this.altitude, true) || !this.water.covers(at)) return;
+    // (the worm is as thick as a house: in a small river it only lies in the water)
+    if (this.isWorm() && (this.ground.waterAt(at)?.depth ?? 0) <= this.ground.wadeDepth()) return;
     if (this.isFighter()) this.resetFighter();
     if (this.isSpider()) this.spider.reset();
     this.ground.beginPlunge(level);
@@ -3088,12 +3108,15 @@ export class GameEngine {
       // steps of the car, the bots and their walls made the next frame long as well, and the one after
       this.accumulator = Math.min(this.accumulator + dt, 4 / 60 + 1e-6);
       let blocked = false;
-      let shore = false;
       // in the water any of them sinks (the jet, the saucer and the spider too: they once floated)
       this.ground.tickPlunge(now);
       this.ground.noteDry(now);
       const gridded = this.race.countdown(now);
       this.trafficNetwork.beginFrame();
+      if (!this.sideAskedAt || metersBetween(this.sideAskedAt, this.vehicle.position) > 1000) {
+        this.sideAskedAt = [...this.vehicle.position];
+        this.trafficNetwork.side = roadSideAt(this.vehicle.position[1], this.vehicle.position[0]);
+      }
       const simulationStart = this.map.perfMonitor ? performance.now() : 0;
       let botMs = 0;
       while (this.accumulator >= 1 / 60) {
@@ -3265,29 +3288,18 @@ export class GameEngine {
             // a shallow graze keeps its speed (heavy damping made corners sticky), a steep one loses
             // what went into the wall; a car that is not moving at all comes to rest
             this.vehicle.speed *= Math.min(this.skimWall(building.along ?? 1), this.wedgedSteps >= 5 ? 0.8 : 1);
-          } else if (this.rampTool.lift(previous, 3) != null || this.rampTool.lift(this.vehicle.position as [number, number], 3) != null) {
-            // on a ramp out over a river: no shore, no water under the wheels — up it and off
-            // its lip into the air (from there the jump decides: the far bank, or a splash)
-          } else {
-            const bridgeSupport = this.ground.waterBridgeSupport(this.altitude, this.vehicle.heading);
-            const hit = this.water.resolve(previous, this.vehicle.position, this.vehicle.heading, contactScale, bridgeSupport);
-            this.vehicle.position = hit.position;
-            if (hit.stopped) {
-              this.vehicle.speed = 0;
-              shore = true;
-            } else {
-              if (hit.along < 1) this.vehicle.speed *= this.skimWall(hit.along);
-              // under a bridge / already in the bath — splash and pull out on shore
-              if (this.water.covers(this.vehicle.position, bridgeSupport)) this.ground.beginPlunge(this.altitude);
-            }
           }
+          // (the shore is no wall: it wades in, and sinks where it is too deep, see Ground.plantWheels)
         }
         // impound car waits still on the pin until hooked; a crash wreck stays planted
         const botsStart = this.map.perfMonitor ? performance.now() : 0;
         this.botDriver.step(now, (bot) => gridded || this.emergency.isParked(bot.id) || bot.id === this.hauler.haul?.id
           || (bot.id === TOW_CAR_ID && this.jobs.impoundActive && this.hauler.haul?.id !== TOW_CAR_ID)
           || isAmbulanceWreckId(bot.id));
-        if (!this.isFighter() && !hover && !this.hauler.onCable && !(this.isWorm() && this.worm.under)) this.ground.trainBlock(this.vehicle, this.altitude, this.car);
+        if (!this.isFighter() && !hover && !this.hauler.onCable && !(this.isWorm() && this.worm.under)) {
+          const struck = this.ground.trainStrike(this.vehicle, this.altitude, this.car);
+          if (struck) this.combat.struckByTrain(struck, now);
+        }
         for (const bot of this.trafficBots) {
           if (this.ground.trainBlock(bot.controller, bot.roadAltitude ?? this.map.groundAt(bot.position, null) ?? 0, bot.car)) bot.position = [...bot.controller.position];
         }
@@ -3332,8 +3344,7 @@ export class GameEngine {
       this.updateFuel(dt);
       if (!this.fighterAirborne()) this.travel.update();
       if (blocked) this.say(t('hint.building'));
-      else if (shore) this.say(t('hint.shore'));
-      else if ([t('hint.building'), t('hint.shore')].includes(this.message)) this.say('');
+      else if (this.message === t('hint.building')) this.say('');
       this.board.updateEvents(dt);
       const blend = this.accumulator * 60;
       this.renderVehicle.update(this.vehicle, blend);
@@ -3381,7 +3392,7 @@ export class GameEngine {
       this.map.setFlightView(Math.max(this.fighterView, hovering ? 0.65 : 0));
       if ((flying || hovering) && now - this.fighterStreamAt >= 450) {
         this.fighterStreamAt = now;
-        const ahead = Math.min(4500, Math.max(2400, 2100 + Math.abs(this.vehicle.speed) * 11));
+        const ahead = Math.min(5000, Math.max(2400, 2100 + Math.abs(this.vehicle.speed) * 11.6));
         const direction = this.vehicle.heading;
         this.map.setFlightStream(offsetPosition(this.vehicle.position, Math.sin(direction) * ahead, Math.cos(direction) * ahead));
       } else if (!flying && !hovering && this.fighterStreamAt !== 0) {

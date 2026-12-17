@@ -89,6 +89,8 @@ const LOB_ANGLE = 0.35;
  */
 const DIVE_START = 12;
 const TOP_SPEED = 120;
+/** a jet's rocket: these speeds (m/s) hold for a carrier up to AIRCRAFT_CARRIER, a faster one adds the difference */
+const AIRCRAFT_START = 185, AIRCRAFT_TOP = 265, AIRCRAFT_CARRIER = 172, AIRCRAFT_CLIMB = 0.2;
 const DIVE_BOOST = 170;
 const LIFE_MS = 8000;
 /** it never arms in the tube: no hits for the first moment */
@@ -332,7 +334,8 @@ export class Rockets {
    * `fan` (−1…1) sets it off to one side so a salvo spreads in the air and meets at the target.
    */
   launch(from: Position, altitude: number, dir: Enu, target: { position: Position; altitude: number; wall?: boolean }, now: number, warhead: ShouldersPart, fan = 0, fromAircraft = false, bank = 0,
-    homing?: () => { position: Position; altitude: number } | null) {
+    homing?: () => { position: Position; altitude: number } | null, carrierSpeed = 0) {
+    const carried = fromAircraft ? Math.max(0, carrierSpeed - AIRCRAFT_CARRIER) : 0;
     // (a walker's in the paint its tubes have: the T-rex's black)
     const paint = warhead.rocketPaint ?? this.paint;
     const mesh = fromAircraft ? this.aircraftPool.pop() ?? aircraftRocket() : this.poolOf(paint).pop() ?? rocketMesh(paint);
@@ -351,7 +354,7 @@ export class Rockets {
     const rise = fromAircraft ? 3 : target.wall ? Math.min(8, 2.5 + flat * 0.04) : Math.min(18, 4 + flat * 0.07);
     // the jet's salvo fans out wide off the wings before it closes on the target
     const aside = fan * (fromAircraft ? Math.min(16, 6 + flat * 0.05) : Math.min(5, 1.5 + flat * 0.04));
-    const fraction = fromAircraft ? Math.min(0.2, 42 / Math.max(1, flat)) : 0.2;
+    const fraction = fromAircraft ? Math.min(0.2, (42 + carried * AIRCRAFT_CLIMB) / Math.max(1, flat)) : 0.2;
     const apex: Vec = { e: fe * flat * fraction + fn * aside, n: fn * flat * fraction - fe * aside,
       u: (fromAircraft ? goal.u * fraction : Math.max(0, goal.u)) + rise };
     const toGoal = { e: goal.e - apex.e, n: goal.n - apex.n, u: goal.u - apex.u };
@@ -364,8 +367,8 @@ export class Rockets {
     const c2: Vec = { e: apex.e - dive.e * rise * 0.45, n: apex.n - dive.n * rise * 0.45, u: apex.u - dive.u * rise * 0.45 };
     this.flying.push({
       origin: [...from] as Position, originAlt: altitude,
-      c1, c2, apex, climb: fromAircraft ? 0.20 : 0.55 + rise / 70, dive, reach, along: 0,
-      speed: fromAircraft ? 185 : DIVE_START, topSpeed: fromAircraft ? 265 : TOP_SPEED,
+      c1, c2, apex, climb: fromAircraft ? AIRCRAFT_CLIMB : 0.55 + rise / 70, dive, reach, along: 0,
+      speed: fromAircraft ? AIRCRAFT_START + carried : DIVE_START, topSpeed: fromAircraft ? AIRCRAFT_TOP + carried : TOP_SPEED,
       target: { position: [...target.position] as Position, altitude: target.altitude, wall: target.wall },
       born: now, position: [...from] as Position, altitude, mesh, warhead, exhaust, aircraft: fromAircraft, launchDirection: fromAircraft ? dir : undefined, launchBank: bank, homing,
       paint: fromAircraft ? undefined : paint,

@@ -23,12 +23,11 @@ export function insideFootprint(f: Pick<FootprintData, 'coords' | 'ringStart' | 
 }
 
 /** The roof of building `b` with its ridge in lng/lat (RoofPoint.x/z), as the gameplay reads it. */
-export function roofProfileOf(f: Pick<FootprintData, 'roofs' | 'pitchMask' | 'mixedRise'>, b: number, cx: number, cy: number, skin = 0): RoofProfile {
+export function roofProfileOf(f: Pick<FootprintData, 'roofs' | 'pitchMask'>, b: number, cx: number, cy: number, skin = 0): RoofProfile {
   const o = b * ROOF_STRIDE;
   const roofs = f.roofs;
   const half = roofs[o + 6];
-  const rise = skin === 4 ? f.mixedRise?.[b] ?? 0 : 0;
-  const eaves = roofs[o] + rise, peak = roofs[o + 1] + rise;
+  const eaves = roofs[o], peak = roofs[o + 1];
   if (half > 0 && f.pitchMask && !(f.pitchMask[b] & (1 << skin))) {
     const deck = eaves - DECK_RECESS;
     return { eaves: deck, peak: deck, half: 0, ridgeA: null, ridgeB: null };

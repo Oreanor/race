@@ -590,6 +590,37 @@ test('traffic rides a low bridge approach through its slab; parapets and a body 
   assert.equal(walls.blocked(at(0, 10), at(0, 14), 0, 1, 102), false, 'riding the deck');
 });
 
+test('tanks roll over a road parapet and a low retaining wall; a car and a tall wall still stop', async () => {
+  const { trackedOf, TANK_ID, BATTLE_TANK_ID } = await import('../src/game/mech/MechSpec.ts');
+  const meters = 111319.49;
+  const at = (east: number, north: number): [number, number] => [east / meters, north / meters];
+  const roof = { eaves: 0, peak: 0, half: 0, ridgeA: null, ridgeB: null };
+  // a road at 100 m running north, a parapet 30 cm thick along its east side (as parapets.ts builds it)
+  const parapet = { rings: [[at(4, -40), at(4, 40), at(4.3, 40), at(4.3, -40)]], crest: 0, roof,
+    bridge: { bottom: [100.05, 100.05] as [number, number], top: [100.75, 100.75] as [number, number] } };
+  const walls = new BuildingCollisions();
+  walls.update([0, 0], [parapet]);
+  const body = (id: string | null, step: number) => {
+    const tank = id ? trackedOf(id)! : null;
+    return { altitude: 100, stepAltitude: 100 + step, pitch: 0, height: tank?.height ?? 1.8, width: tank?.width, length: tank?.length };
+  };
+  const across = (clearance: ReturnType<typeof body>) => walls.resolve(at(0, 0), at(12, 0), Math.PI / 2, 1, clearance);
+  for (const id of [BATTLE_TANK_ID, TANK_ID]) {
+    const hit = across(body(id, trackedOf(id)!.step));
+    assert.equal(hit.stopped || hit.slid, false, `tank ${id} crosses the parapet`);
+  }
+  const car = across(body(null, 0));
+  assert.ok(car.stopped || car.slid, 'a car stops at it');
+  // the tracks ride up over the wall's top, and only where it is
+  assert.equal(walls.wallTopAt(at(4.2, 0), 101.7, 0.5), 100.75);
+  assert.equal(walls.wallTopAt(at(2, 0), 101.7, 0.5), null);
+  assert.equal(walls.wallTopAt(at(4.2, 0), 100.5, 0.5), null, 'nothing over its step');
+  // a wall higher than the step: a retaining wall 3 m tall, a pier
+  walls.update([0, 0], [{ ...parapet, bridge: { bottom: [98.5, 98.5] as [number, number], top: [103, 103] as [number, number] } }]);
+  const tall = across(body(BATTLE_TANK_ID, trackedOf(BATTLE_TANK_ID)!.step));
+  assert.ok(tall.stopped || tall.slid, 'a tall wall stops the tank');
+});
+
 test('a road graph ingest dropped half-way still joins the ends it took in', () => {
   // a side street ending on the middle of an avenue (no shared vertex: only the stitch joins them)
   const street = { geometry: { type: 'LineString', coordinates: [[0.0005, 0.0008], [0.0005, 0.00001]] }, properties: { class: 'secondary' } };

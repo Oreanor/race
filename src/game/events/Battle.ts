@@ -4,7 +4,7 @@ import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 import { BEAST_BODY_PAINT, BEAST_PAINT, DINO_GROWTH, DINO_ID, DRAGON_ID, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
 import { eastNorth, metersBetween, offsetMeters } from '../meters.ts';
 import { seededRandom } from '../../world3d/map/sharedRandom.ts';
-import { FIELD_DIAMETER_M, FIELD_EDGE_M } from './combatField.ts';
+import { FIELD_DIAMETER_M, FIELD_EDGE_M, nearestOpen } from './combatField.ts';
 import type { Position } from '../VehicleController.ts';
 
 export const BATTLE_PAY_MIN = 25_000;
@@ -166,7 +166,8 @@ export class Battle {
         if (world.ground(alternate) != null) return alternate;
       }
     }
-    return point;
+    // a wide river or the sea there: onto its bank
+    return nearestOpen(point, heading, p => world.ground(p) != null) ?? point;
   }
 
   /** Where the marching stops: the centres this far apart, the front ranks about BATTLE_STANDOFF_M. */

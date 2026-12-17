@@ -9,7 +9,7 @@
 import { PbfReader } from 'pbf';
 import { VectorTile, classifyRings } from '@mapbox/vector-tile';
 import earcut from 'earcut';
-import { createRecipe, HIGH_RISE_HEIGHT, HOUSE_PALETTE, indexFor, portuguesePastel, unitRand, type BuildingRecipe } from '../../game/buildings/BuildingStyles.ts';
+import { createRecipe, HIGH_RISE_HEIGHT, HOUSE_PALETTE, indexFor, MAP_STOREY, portuguesePastel, unitRand, type BuildingRecipe } from '../../game/buildings/BuildingStyles.ts';
 import { keySeed } from '../map/sharedRandom.ts';
 import { simpleFootprint } from '../../game/buildings/footprintForm.ts';
 import { facadeGrid, facadeRows } from '../../game/buildings/FacadeGenerator.ts';
@@ -25,8 +25,8 @@ import { cutCoveredWalls } from './wallCut.ts';
 import { cutCoveredRoofs, type FlatRoof } from './roofCut.ts';
 import { addFacadeRelief, COOLER, coolerMount } from './facadeRelief.ts';
 import { prepareFacadeIndex, type FacadeIndex } from './facadeIndices.ts';
-import { ExtraFloors, selectMixedHeights, type MixedHeights } from './mixedHeights.ts';
 import { cityDistricts } from './cityDistricts.ts';
+import type { StandFootprint } from './stadium.ts';
 import { basementBays, CITY_RHYTHM, cityRhythm, DISPLAY, doorRoom, doorSteps, encodeClearance, GRADE_SCALE, gradeOffset, HUMP_STEPS, OPENING_PLAN, pavementBend, seeded3, SIGNED_ENTRY, stepGrade, STEP_DEPTH, STEP_RISE, STEP_ROWS, STEP_SINK, type Display } from './doorSteps.ts';
 import { segmentDistance as laneDistance } from './roadNetwork.ts';
 import { addSign, entrySignFits, fasciaCenter, roofSign, signBottom, signFronts, type StreetTest } from './frontageSigns.ts';
@@ -90,8 +90,6 @@ export type ChunkData = {
   index: Uint16Array | Uint32Array;
   /** Undefined for offline builds without a requested style, null if no filtering is needed. */
   facadeIndex?: FacadeIndex | null;
-  /** Present only for chunks containing taller blocks in the mixed city. */
-  mixedHeights?: MixedHeights;
   windows: WindowData;
 };
 
@@ -124,8 +122,6 @@ export type FootprintData = {
   roofs: Float32Array;
   /** Skins that show the ridge instead of the recessed deck, per footprint. */
   pitchMask?: Uint8Array;
-  /** Extra height of a mixed-mode flat deck in metres, per footprint. */
-  mixedRise?: Float32Array;
 };
 
 /** floats per building in FootprintData.roofs */
@@ -195,6 +191,8 @@ export type BuildOptions = {
    * Skipped so overpasses keep a clear carriageway and their piers.
    */
   onElevatedBridge?: (x: number, z: number, crest: number, foot: number, top: number, decksOnly?: boolean) => boolean;
+  /** Stadium stands (stadium.ts), drawn on their own: the parts they replace and their footprints for the collisions. */
+  stands?: { replace: (id: string, ring: Pt[]) => boolean; footprints: StandFootprint[] };
 };
 
 /** Sample the two terrain triangles at tile fraction (u, v). */
@@ -282,7 +280,6 @@ const WALL_SKIRT = 3.5;
 type Pt = [number, number];
 
 class ChunkBuilder {
-  extra?: ExtraFloors;
   // The vertices, written straight into typed buffers that double when full (as plain arrays
   // with a push a number they were 7 % of a tile's build, and most of its garbage).
   /** vertices written */
@@ -615,14 +612,11 @@ export function glazingLimits(glass: number, inset: number, head: number) {
 
 class Props {
   masks: number[] = [];
-  /** Instance and footprint, resolved after shared walls have been cut. */
-  onDeck: [number, number][] = [];
   matrices: number[] = [];
   ground: number[] = [];
   colors: number[] = [];
   /** `yaw`: turned about the vertical (radians), +z of the model toward (sin, cos) */
-  push(x: number, y: number, z: number, toMerc: number, ground: number, rgb: Pt3, yaw = 0, mask = 31, width = 1, height = 1, deck = -1) {
-    if (deck >= 0 && (mask & 16)) this.onDeck.push([this.masks.length, deck]);
+  push(x: number, y: number, z: number, toMerc: number, ground: number, rgb: Pt3, yaw = 0, mask = 31, width = 1, height = 1) {
     const c = Math.cos(yaw), s = Math.sin(yaw);
     const scale = width * toMerc;
     this.matrices.push(c * scale, 0, -s * scale, 0, 0, height, 0, 0, s * scale, 0, c * scale, 0, x, y, z, 1);
@@ -630,18 +624,7 @@ class Props {
     this.ground.push(ground);
     this.colors.push(rgb[0], rgb[1], rgb[2]);
   }
-  done(mixedRise: number[] = []): RoofInstances {
-    for (const [i, fp] of this.onDeck) {
-      const rise = mixedRise[fp];
-      if (!rise) continue;
-      this.masks[i] &= ~16;
-      this.masks.push(16);
-      this.ground.push(this.ground[i]);
-      this.colors.push(this.colors[3 * i], this.colors[3 * i + 1], this.colors[3 * i + 2]);
-      const start = this.matrices.length;
-      for (let k = 0; k < 16; k++) this.matrices.push(this.matrices[i * 16 + k]);
-      this.matrices[start + 13] += rise;
-    }
+  done(): RoofInstances {
     const skinMask = this.masks.some(mask => mask !== 31) ? Uint8Array.from(this.masks) : undefined;
     return { skinMask, count: this.ground.length, matrices: new Float32Array(this.matrices), ground: new Float32Array(this.ground), colors: new Float32Array(this.colors) };
   }
@@ -743,8 +726,8 @@ type Face = {
   ma: Pt | null; mb: Pt | null;
 };
 
-/** Resolve ownership once before emitting walls, extra storeys and cornices. */
-function visibleWalls(faces: Face[], mixedRise: number[], toMerc: number, hasDecks: boolean) {
+/** Resolve ownership once before emitting walls and cornices. */
+function visibleWalls(faces: Face[], toMerc: number) {
   // walls up to 40 cm apart are one wall: OSM neighbours rarely share their vertices
   // exactly, and two faces that close flicker through each other from any distance
   const pieces = cutCoveredWalls(faces, 0.4 * toMerc);
@@ -753,15 +736,10 @@ function visibleWalls(faces: Face[], mixedRise: number[], toMerc: number, hasDec
   // corner onto the next wall only where that wall is there to take it
   const openA = new Uint8Array(faces.length), openB = new Uint8Array(faces.length);
   for (const { wall, t0, t1, top } of pieces) {
-    // The visible portion of a shared wall may depend on its neighbour's
-    // original height. Raising just one side would expose the missing part.
-    if ((t0 > 0 || t1 < 1 || top != null) && mixedRise[wall.fp]) mixedRise[wall.fp] = 0;
     if (!reachesTop(wall, top)) continue;
     if (t0 === 0) openA[wall.order] = 1;
     if (t1 === 1) openB[wall.order] = 1;
   }
-  // Fully hidden walls don't appear in pieces at all.
-  if (hasDecks) for (const face of faces) if (mixedRise[face.fp] && !openA[face.order]) mixedRise[face.fp] = 0;
   const corniceTurn = (face: Face, start: boolean) => {
     const adjacent = start ? face.prev : face.next;
     if (adjacent < 0 || faces[adjacent].trim !== face.trim) return null;
@@ -864,8 +842,6 @@ function startBuildings(tile: TileId, options: BuildOptions) {
   const fpBases: number[] = [];
   const fpRoofs: number[] = [];
   const pitchMasks: number[] = [];
-  const mixedRise: number[] = [];
-  const decks: { chunk: ChunkBuilder; fp: number; start: number; end: number }[] = [];
   const flatRoofs: (FlatRoof & { chunk: ChunkBuilder; rgb: Pt3; style: Pt3 })[] = [];
   /** Per footprint: how far its roof's trim stands up over the roof (a parapet) and out past its walls (eaves, a cornice), in metres. */
   const fpTrim: number[] = [];
@@ -881,7 +857,7 @@ function startBuildings(tile: TileId, options: BuildOptions) {
       : height;
   };
   return { tile, options, span, corner, metersScale, toMerc, terrain, terrainAt, builders, n, stats,
-    chimneys, vents, antennas, dishes, coolers, faces, flatRoofs, decks, mixedRise, pitchMasks,
+    chimneys, vents, antennas, dishes, coolers, faces, flatRoofs, pitchMasks,
     fpCoords, fpRings, fpBuildings, fpBounds, fpHeights, fpBases, fpRoofs, fpTrim };
 }
 type BuildingBatch = ReturnType<typeof startBuildings>;
@@ -900,7 +876,7 @@ function containsHeight(outer: Candidate, inner: Candidate) {
 
 /** Decode every source feature once. Group equal outlines for comparison
  * while retaining their original order for wall and roof ownership. */
-function readBuildingParts(layer: VectorTile['layers'][string], tile: TileId, metresPerPixel: number) {
+function readBuildingParts(layer: VectorTile['layers'][string], tile: TileId, metresPerPixel: number, stands?: BuildOptions['stands']) {
   const extent = layer.extent;
   let order = 0;
   const byFootprint = new Map<string, Candidate[]>();
@@ -922,6 +898,8 @@ function readBuildingParts(layer: VectorTile['layers'][string], tile: TileId, me
       // a landmark's own model stands here (landmarks/registry): its OSM parts give way
       const span = Math.hypot(x1 - x0, y1 - y0) * metresPerPixel;
       if (clearedByLandmark(...lngLatOf(tile, extent, sx / ring.length, sy / ring.length), span)) return;
+      // a stadium's stands stand here (stadium.ts)
+      if (stands?.replace(`${f}:${pi}`, ring.map((p): Pt => [p.x * tileSpan(tile.z) / extent, p.y * tileSpan(tile.z) / extent]))) return;
       const candidate: Candidate = {
         id: `${f}:${pi}`, order: order++, props, polygon, height: height0, base: base0,
         ring, cx: sx / ring.length, cy: sy / ring.length,
@@ -992,8 +970,6 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
   // Reuse the tuple for GPU data after sampling at the canonical part.
   const districts = cityDistricts(options.cityCenter);
   const styles = new Map<string, [number, number, number]>();
-  const extraFloors = new Map<string, number>();
-  const multipart = new Set<string>();
   const fields = airfieldRings(vt, extent);
   const airport = new Set<string>();
   for (const part of styleParts) {
@@ -1003,14 +979,12 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
     const styleHeight = part.assembly?.height ?? part.height;
     if (!prior) styles.set(key, [part.east, part.north, styleHeight]);
     else {
-      multipart.add(key);
       if (key === part.styleKey) { prior[0] = part.east; prior[1] = part.north; }
       prior[2] = Math.max(prior[2], styleHeight);
     }
   }
   for (const [key, style] of styles) {
     const district = districts(style[0], style[1], style[2], keySeed(key));
-    if (district.floors && !airport.has(key) && !multipart.has(key)) extraFloors.set(key, district.floors);
     style[0] = airport.has(key) ? 2 : district.style;
     style[1] = keySeed(`roof:${key}`) / 4294967296;
     if (airport.has(key)) style[1] += AIRPORT_STYLE;
@@ -1019,7 +993,7 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
   // separated features contributed to the same footprint.
   const parts: typeof styleParts = [];
   for (const part of styleParts) parts[part.order] = part;
-  return { parts, styleKeys, styles, extraFloors };
+  return { parts, styleKeys, styles };
 }
 
 function buildingNeighbours(candidates: Candidate[], metresPerPixel: number) {
@@ -1132,8 +1106,8 @@ function planBuildings(vt: VectorTile, batch: BuildingBatch) {
   const { monuments, kiosks } = buildingPoints(vt, extent);
   const coversStation = options.stationCovers === undefined ? stationCovers(vt, span, metersScale) : options.stationCovers;
   const isPavilion = options.detailed && plazaPavilions(vt, extent, kiosks);
-  const candidates = readBuildingParts(layer, tile, metresPerPixel);
-  const { parts, styleKeys, styles, extraFloors } = planBuildingStyles(candidates, vt, batch, k);
+  const candidates = readBuildingParts(layer, tile, metresPerPixel, options.stands);
+  const { parts, styleKeys, styles } = planBuildingStyles(candidates, vt, batch, k);
   const { buried, crowded, backsFacade, unsupportedTrim } = buildingNeighbours(candidates, metresPerPixel);
   // A building on a historic site in a desert is a ruin (Giza's mastabas and temples, untagged in
   // the tiles): bare stone, no windows, roofs or mouldings. Not in the cities' historic sites,
@@ -1142,7 +1116,7 @@ function planBuildings(vt: VectorTile, batch: BuildingBatch) {
   const ruinAt = (x: number, y: number) => sites.length > 0 && insideAny(x, y, sites) && desertness(...lngLatOf(tile, extent, x, y)) >= 0.5;
   // Filtering also removes empty slots left by discarded duplicate volumes.
   return { parts: parts.filter(p => !buried.has(p.id)), k, extent, groundAt, inset, metresPerPixel,
-    styleKeys, styles, extraFloors, crowded, backsFacade, unsupportedTrim, ruinAt, monuments, coversStation, isPavilion,
+    styleKeys, styles, crowded, backsFacade, unsupportedTrim, ruinAt, monuments, coversStation, isPavilion,
     /** Houses across a tile edge, trimmed once for all their parts. */
     cleared: new Map<BuildingAssembly, BuildingAssembly>() };
 }
@@ -1309,7 +1283,7 @@ function clearAssembly(assembly: BuildingAssembly, tile: TileId, extent: number,
 /** Resolve one volume and its clearance before committing any geometry. */
 function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, batch: BuildingBatch) {
   const { tile, options, metersScale, span, terrain, terrainAt, n, builders } = batch;
-  const { extent, k, groundAt, metresPerPixel, styleKeys, styles, extraFloors, crowded,
+  const { extent, k, groundAt, metresPerPixel, styleKeys, styles, crowded,
     backsFacade, unsupportedTrim, ruinAt, monuments, coversStation, isPavilion } = plan;
   const { id: buildingId, props, polygon, height: measured } = part;
   let assembly = part.assembly;
@@ -1392,12 +1366,6 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
       crest = Math.max(crest, high - Math.max(0, height - FLOOR));
     }
   }
-  // Only free-standing blocks with generated heights. Keep known
-  // storeys, landmarks, joined outlines and cross-tile parts intact.
-  let extra = extraFloors.get(key) ?? 0;
-  if (extra && (!options.detailed || base || !local || ruin || solid || crowded.has(buildingId)
-    || rings.length > 1 || props.height != null || props['building:levels'] != null
-    || props.levels != null || Math.abs(signedArea(outer)) * metresPerPixel ** 2 < 110)) extra = 0;
   // overpass through this volume → no house (keeps the deck / piers clear)
   let hitsBridge: ((top: number) => boolean) | undefined;
   if (options.onElevatedBridge) {
@@ -1452,7 +1420,6 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
     };
     const capHeight = height + (options.detailed && !ruin && !solid ? ROOF_LIP : 0);
     if (hitsBridge(capHeight)) return;
-    if (extra && hitsBridge(capHeight + extra * 5 + 2)) extra = 0;
   }
   const wallRecipe = options.detailed && !ruin
     ? createRecipe(recipeFacts(key, assembly, style, measured, base), HOUSE_PALETTE, 'auto', options.detailed.region)
@@ -1460,7 +1427,7 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
   const recipe = solid ? null : wallRecipe;
   const pavilion = recipe && !base && local && rings.length === 1
     && !isAirportStyle(chunk.styleValues[1]) && isPavilion?.(props, outer, metresPerPixel, height);
-  return { chunk, height, rings, base, ruin, solid, recipe, footprint, roofScale, extra,
+  return { chunk, height, rings, base, ruin, solid, recipe, footprint, roofScale,
     pavilion, props, landmarkStone, wallRecipe, seed, assembly, internalCut, crest, buildingId,
     glassIndex, hitsBridge, roofMerc, freeRoof: assembly ? !!assembly.outline : !crowded.has(buildingId) };
 }
@@ -1468,10 +1435,10 @@ type Volume = NonNullable<ReturnType<typeof planVolume>>;
 
 /** Write collision outlines in the same order as the walls they support. */
 function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch) {
-  const { stats, fpBuildings, fpRings, fpCoords, fpBounds, fpHeights, fpBases, mixedRise, options,
+  const { stats, fpBuildings, fpRings, fpCoords, fpBounds, fpHeights, fpBases, options,
     tile, span, faces, toMerc } = batch;
   const { k, inset, extent, groundAt } = plan;
-  const { chunk, height, rings, base, ruin, solid, recipe, footprint, roofScale, extra, pavilion, props,
+  const { chunk, height, rings, base, ruin, solid, recipe, footprint, roofScale, pavilion, props,
     landmarkStone, wallRecipe, seed, assembly, internalCut, crest, buildingId, glassIndex } = volume;
   let wall = WALLS[indexFor(WALLS.length, seed)];
   let roof = ROOFS[indexFor(ROOFS.length, seed ^ 0x51f0c3)];
@@ -1500,7 +1467,7 @@ function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch
   const plinth = Math.min(0.42, Math.max(0.16, clear * 0.1));
   const cap = Math.min(0.5, Math.max(0.18, clear * 0.09));
   const usable = clear - plinth - cap;
-  let floors = Math.max(1, Math.round(usable / FLOOR));
+  let floors = Math.max(1, Math.round(usable / MAP_STOREY));
   while (floors > 1 && usable / floors < 2.2) floors--;
   const hasWindows = !ruin && !solid && clear >= 2.2 && usable > 0.8;
   const points: RoofPoint[] = recipe || hasWindows ? footprint.map(p => ({
@@ -1522,10 +1489,6 @@ function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch
   const body1 = height - cap;
 
   const top = height - (options.inset ?? 0);
-  const grid = extra && recipe && longestSq >= 100 ? facadeGrid(Math.sqrt(longestSq), base, top, recipe) : null;
-  const lift = grid && grid.m >= 2 ? Math.fround(grid.rowStep * extra) : 0;
-  const deck = lift ? fpBuildings.length - 1 : -1;
-  if (lift) mixedRise[deck] = lift;
   if (recipe) {
     wall = rgbBytes(recipe.colors.wall);
     roof = rgbBytes(recipe.colors.roof);
@@ -1661,7 +1624,7 @@ function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch
     }
     if (front) front.pavilion = 'front';
   }
-  return { points, top, lift, clear, trim, shrunk, bx0, bz0, bx1, bz1, deck, longZ, longX, longestSq, wall, roof };
+  return { points, top, clear, trim, shrunk, bx0, bz0, bx1, bz1, longZ, longX, longestSq, wall, roof };
 }
 
 type BuildingShell = ReturnType<typeof buildWallRings>;
@@ -1669,7 +1632,7 @@ type BuildingShell = ReturnType<typeof buildWallRings>;
 /** Choose a single roof profile for the visible mesh, collision queries and props. */
 function planRoof(volume: Volume, shell: BuildingShell) {
   const { pavilion, recipe, chunk, freeRoof, hitsBridge } = volume;
-  const { points, top, lift, clear, trim, wall, roof } = shell;
+  const { points, top, clear, trim, wall, roof } = shell;
   const roofKind = pavilion ? 'flat' : recipe?.roofKind ?? 'flat';
   const mixed = chunk.styleValues[0];
   const period = isAirportStyle(chunk.styleValues[1]) ? 0 : 0b01001 | (mixed === 0 || mixed === 3 ? 0b10000 : 0);
@@ -1682,7 +1645,7 @@ function planRoof(volume: Volume, shell: BuildingShell) {
   let ridge = pitched ? buildRoof(points, top + ROOF_LIP - 0.04, roofKind as PitchedKind, recipe.seed, { eaves, rake: 0.25 }) : null;
   // A low building can fit below a viaduct while its generated ridge
   // pokes through the asphalt. Keep the flat roof and its collider.
-  if (ridge && hitsBridge?.(ridge.ridgeY + lift)) ridge = null;
+  if (ridge && hitsBridge?.(ridge.ridgeY)) ridge = null;
   const parapet = canShape && !ridge && (roofKind === 'parapet' || (clear >= 12 && recipe.seed % 5 < 2))
     ? parapetHeight(recipe.seed) : 0;
   const capY = recipe ? top + ROOF_LIP : top;
@@ -1832,7 +1795,7 @@ function placeRoofProps(volume: Volume, shell: BuildingShell, plan: RoofPlan, ba
   const { recipe, pavilion, assembly, chunk, rings, seed, roofMerc, crest } = volume;
   if (!recipe || pavilion) return;
   const { span, toMerc, chimneys, vents, antennas, dishes } = batch;
-  const { points, deck, longZ, longX, longestSq } = shell;
+  const { points, longZ, longX, longestSq } = shell;
   const { ridge, period, contemporary, flatY } = plan;
   const at = (p: RoofPoint) => [chunk.cx + p.x * roofMerc, chunk.cz + p.z * roofMerc] as const;
   const owns = (x: number, z: number) => !assembly || (x >= 0 && z >= 0 && x < span && z < span);
@@ -1858,7 +1821,7 @@ function placeRoofProps(volume: Volume, shell: BuildingShell, plan: RoofPlan, ba
     const width = longestSq > 110 ? 3.2 : 1.9;
     const h = width * (unitRand(seed ^ 0x411) < .3 ? 1.5 : .94);
     if (owns(x, z) && fitsCabinet(points, spot, width * .46)) {
-      vents.push(x, flatY + PIECES.vent.h * h * .49, z, toMerc, crest, [.64, .69, .74], yaw, contemporary, width, h, deck);
+      vents.push(x, flatY + PIECES.vent.h * h * .49, z, toMerc, crest, [.64, .69, .74], yaw, contemporary, width, h);
     }
   }
   // a TV mast on one roof in three, a satellite dish on one flat roof in eight
@@ -1866,18 +1829,18 @@ function placeRoofProps(volume: Volume, shell: BuildingShell, plan: RoofPlan, ba
   if (roll(0x51ed) < 0.33) {
     const spot = spotAt(0.7, recipe.seed ^ 0x2b7);
     const [x, z] = at(spot);
-    if (owns(x, z)) antennas.push(x, ridge ? ridge.ridgeY : flatY, z, toMerc, crest, [0.18, 0.18, 0.2], roll(0x77) * Math.PI, ridge ? period : 31, 1, 1, deck);
+    if (owns(x, z)) antennas.push(x, ridge ? ridge.ridgeY : flatY, z, toMerc, crest, [0.18, 0.18, 0.2], roll(0x77) * Math.PI, ridge ? period : 31);
   }
   if (!ridge && roll(0xd15) < 0.125) {
     const [x, z] = at(decorPoint(points, recipe.seed ^ 0x4c1));
-    if (owns(x, z)) dishes.push(x, flatY, z, toMerc, crest, [0.82, 0.82, 0.8], roll(0x99) * Math.PI * 2, 31, 1, 1, deck);
+    if (owns(x, z)) dishes.push(x, flatY, z, toMerc, crest, [0.82, 0.82, 0.8], roll(0x99) * Math.PI * 2);
   }
 }
 
 function buildRoofGeometry(volume: Volume, shell: BuildingShell, k: number, batch: BuildingBatch) {
-  const { pitchMasks, fpHeights, fpRoofs, fpTrim, flatRoofs, span, decks } = batch;
+  const { pitchMasks, fpHeights, fpRoofs, fpTrim, flatRoofs, span } = batch;
   const { chunk, roofMerc, crest } = volume;
-  const { lift, trim, shrunk, bx0, bz0, bx1, bz1, deck, roof } = shell;
+  const { trim, shrunk, bx0, bz0, bx1, bz1, roof } = shell;
   const plan = planRoof(volume, shell);
   const { ridge, period, capY, flatY, parapet, projection } = plan;
 
@@ -1905,10 +1868,9 @@ function buildRoofGeometry(volume: Volume, shell: BuildingShell, k: number, batc
     fpRoofs.push(eavesY, peakY, 0, 0, 0, 0, 0, crest);
   }
   fpTrim.push(parapet, projection);
-  const deckStart = chunk.count;
   // A switchable roof can move independently of the neighbour above it.
   // Only permanent flat decks can safely share a surface across all skins.
-  if (ridge || lift) chunk.flatRoof(flat, triangles, flatY, roof, crest);
+  if (ridge) chunk.flatRoof(flat, triangles, flatY, roof, crest);
   else if (triangles.length) {
     const surface = {
       flat, triangles, height: Math.fround(flatY), crest: Math.fround(crest),
@@ -1918,22 +1880,15 @@ function buildRoofGeometry(volume: Volume, shell: BuildingShell, k: number, batc
     if (trim.mode === 'cornice') trim.deck = surface;
   }
   buildRoofRim(volume, shell, plan, k);
-  // Only the flat deck and rim move with the extra floors in the flat skin.
-  if (lift) decks.push({ chunk, fp: deck, start: deckStart, end: chunk.count });
   buildRoofSlopes(volume, shell, plan, span);
   placeRoofProps(volume, shell, plan, batch);
 }
 
 /** Resolve shared walls, storefronts and roof heights before laying out bays. */
 function planFacades(batch: BuildingBatch) {
-  const { faces, mixedRise, toMerc, decks, fpBuildings, fpRings, fpCoords, fpBounds, metersScale,
+  const { faces, toMerc, fpBuildings, fpRings, fpCoords, fpBounds, metersScale,
     options, corner, span, fpBases, fpRoofs, fpHeights, fpTrim } = batch;
-  const { pieces, reachesTop, corniceTurn } = visibleWalls(faces, mixedRise, toMerc, decks.length > 0);
-  for (const { chunk, fp, start, end } of decks) {
-    if (!mixedRise[fp]) continue;
-    chunk.extra ??= new ExtraFloors();
-    chunk.extra.roof(chunk, start, end, mixedRise[fp]);
-  }
+  const { pieces, reachesTop, corniceTurn } = visibleWalls(faces, toMerc);
   const { atPoint, insideFp, standingNear, footprintToSegment } =
     footprintIndex(fpBuildings, fpRings, fpCoords, fpBounds, metersScale);
   const fronts = options.pois?.length && options.facesStreet ? signFronts(options.pois, corner, span,
@@ -1943,7 +1898,7 @@ function planFacades(batch: BuildingBatch) {
   // on the ground floor of a taller house keeps the upper storeys intact.
   const storefronts = new Map<number, SignKind>();
   if (fronts) for (const [front, kind] of fronts) {
-    if (front.top < 2.8 || front.top > 7 || mixedRise[front.fp]) continue;
+    if (front.top < 2.8 || front.top > 7) continue;
     if (kind === 'fuel' || kind === 'repair' || kind === 'dealer' || facadeRows(front.base, front.top, front.recipe)?.m === 1)
       storefronts.set(front.fp, kind);
   }
@@ -1966,7 +1921,7 @@ type WallSpan = FacadePlan['pieces'][number];
 function layoutFacade(piece: WallSpan, plan: FacadePlan, batch: BuildingBatch) {
   const { wall: face, t0, t1, top: cap } = piece;
   const { reachesTop, fronts, storefronts, standingNear } = plan;
-  const { mixedRise, terrainAt, terrain, span, toMerc, pitchMasks } = batch;
+  const { terrainAt, terrain, span, toMerc, pitchMasks } = batch;
   const ax = face.ax + (face.bx - face.ax) * t0, az = face.az + (face.bz - face.az) * t0;
   const bx = face.ax + (face.bx - face.ax) * t1, bz = face.az + (face.bz - face.az) * t1;
   // a wall on the ground hangs into it (no gap on a slope / DEM mismatch); a raised part
@@ -1974,7 +1929,6 @@ function layoutFacade(piece: WallSpan, plan: FacadePlan, batch: BuildingBatch) {
   const bottom = face.base > 0.3 ? face.base : face.base - WALL_SKIRT;
   // under a raised part the wall stops where that part begins (no roof lip up there)
   const capped = !reachesTop(face, cap);
-  const lift = capped ? 0 : mixedRise[face.fp] ?? 0;
   const wallTop = capped ? Math.max(bottom + 0.1, cap! - face.crest) : face.top;
   // Keep the entire top row below a projecting cornice, including continuous glazing.
   const ceiling = !capped && face.trim.mode === 'cornice' ? Math.min(wallTop, face.top + ROOF_LIP - face.trim.height) : wallTop;
@@ -2013,26 +1967,15 @@ function layoutFacade(piece: WallSpan, plan: FacadePlan, batch: BuildingBatch) {
   const hillside = grounded && grade && (grade.low < face.crest - 1 || streetFloor > 1) ? grade : null;
   const datum = hillside ? Math.min(Math.max(face.base, face.top - FLOOR), streetFloor) : face.base;
   const full = !face.windows ? null : display ? displayGrid(face.facadeLength, face.top, streetFloor, display)
-    : facadeGrid(face.facadeLength, lift ? face.base : datum, face.top, face.recipe, face.street, edges);
+    : facadeGrid(face.facadeLength, datum, face.top, face.recipe, face.street, edges);
   // Measure the drop across a usable room, not just at the low corner.
   // Narrow sashes need three bays unless paired. When only a plinth
   // fits, the slope already exposes the foundation: start at step height.
   if (hillside && full && !display) {
     const { low, highEnd, crown } = hillside;
     const basement = Math.max(2.8, full.h * 1.65);
-    // A switchable roof must rise by a whole number of storeys.
-    // At a low return use the next compatible pitch if that fits
-    // one more complete floor under the cornice.
-    if (lift) {
-      full.v0 += datum - face.base;
-      const pitch = lift / (Math.round(lift / full.rowStep) + 1);
-      const available = ceiling - datum - STEP_RISE - WINDOW_CLEAR;
-      if (datum < face.base && pitch >= basement &&
-        Math.floor(available / pitch) > Math.floor(available / full.rowStep)) full.rowStep = pitch;
-      full.m = Math.max(1, Math.ceil((face.top - full.v0) / full.rowStep));
-    }
     const drop = face.crest + full.v0 - low;
-    if (!lift && basement < full.rowStep && (full.m === 1 || drop >= basement)) {
+    if (basement < full.rowStep && (full.m === 1 || drop >= basement)) {
       // Share the shorter rise while keeping the main floor centre fixed.
       const reduction = (full.rowStep - basement) / full.m;
       full.v0 += reduction * .5;
@@ -2052,9 +1995,9 @@ function layoutFacade(piece: WallSpan, plan: FacadePlan, batch: BuildingBatch) {
     }
   }
   const fascia = business && storefront && !office && full ? fasciaCenter(full.v0 + full.rowStep, ceiling) : null;
-  const highSign = business && (fascia !== null || (!pitchMasks[face.fp] && !lift && roofSign(business, face.top)));
+  const highSign = business && (fascia !== null || (!pitchMasks[face.fp] && roofSign(business, face.top)));
   return { full, ceiling, near, wantsUnit, roll, datum, bottom, cell, wallTop, display, business,
-    highSign, fascia, capped, lift, ax, az, bx, bz };
+    highSign, fascia, capped, ax, az, bx, bz };
 }
 type FacadeLayout = ReturnType<typeof layoutFacade>;
 
@@ -2168,7 +2111,7 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
   const dem = options.dem ?? null;
   const { footprintToSegment } = plan;
   const { full, ceiling, near, wantsUnit, roll, datum, bottom, cell, wallTop, display, business,
-    highSign, fascia, capped, lift } = layout;
+    highSign, fascia, capped } = layout;
   const chunk = face.chunk;
   chunk.cx = face.cx;
   chunk.cz = face.cz;
@@ -2307,13 +2250,12 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
     if (face.allowRelief && grid && grid.m >= 2 && grid.n >= 3 && !rowSkip && !capped && face.base <= 0.3
       && chunk.firstWindowRow <= HUMP_STEPS && u0 <= 0.05 && u1 >= grid.n - 0.05) {
       glass += OPENING_PLAN * addFacadeRelief(chunk, face, grid, toMerc, (x, z, xx, zz, depth) =>
-        near.some(b => footprintToSegment(b, x, z, xx, zz, depth) <= depth), lift, mount, terrainAt);
+        near.some(b => footprintToSegment(b, x, z, xx, zz, depth) <= depth), mount, terrainAt);
     }
     chunk.firstWindowRow += grade * 256;
     const v0 = rows ? (y0 + ga - face.crest - rows.v0) / rows.rowStep : 0;
     const v0b = rows ? (y0 + gb - face.crest - rows.v0) / rows.rowStep : 0;
     chunk.quad(ax, az, bx, bz, y0, wallTop, face.nx, face.nz, face.wall, u1, v0, v1, glass, true, [ga, gb, face.crest, face.crest], u0, v0b);
-    if (lift) chunk.extra!.wall(chunk, chunk.count - 4, lift);
     // a step under each front door, sunk into the ground: the terrain cuts it where it rises
     if (grid && !rowSkip && face.base <= 0.3) {
       const [fa, , slope] = chunk.feet;
@@ -2357,11 +2299,10 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
 
 function emitTrim({ wall: face, t0, t1 }: WallSpan, layout: FacadeLayout, { corniceTurn }: FacadePlan, toMerc: number) {
   const { chunk, trim } = face;
-  const { capped, ax, az, bx, bz, lift } = layout;
+  const { capped, ax, az, bx, bz } = layout;
   // Structural parts take part in shared-wall clipping, but end at their
   // measured cap. They carry neither equipment nor a decorative cornice.
   if (!trim.height || capped) return;
-  const trimStart = chunk.count;
   const g4: [number, number, number, number] = [face.crest, face.crest, face.crest, face.crest];
   if (trim.mode !== 'cornice') {
     // in the wall's own plane, so it meets the next wall's on the corner: the parapet, the
@@ -2371,7 +2312,6 @@ function emitTrim({ wall: face, t0, t1 }: WallSpan, layout: FacadeLayout, { corn
     // carry the bottom and height so the shader can profile the existing quad.
     chunk.grid = [0, 0, face.top, y1 - face.top, 0, 0];
     chunk.quad(ax, az, bx, bz, face.top, y1, face.nx, face.nz, face.wall, 0, 0, 0, face.glass, false, g4);
-    if (lift) chunk.extra!.roof(chunk, trimStart, chunk.count, lift);
     return;
   }
   // Cornice: a cove sloping out of the wall up to a lip under the roof's edge, its top flush
@@ -2407,12 +2347,11 @@ function emitTrim({ wall: face, t0, t1 }: WallSpan, layout: FacadeLayout, { corn
   const ux = (bx - ax) / len, uz = (bz - az) / len;
   if (!turnA) chunk.face([[ax, yLow, az], [ax, yTop, az], [fa[0], yTop, fa[1]]], [-ux, 0, -uz], trim.rgb, face.glass, face.crest);
   if (!turnB) chunk.face([[bx, yLow, bz], [bx, yTop, bz], [fb[0], yTop, fb[1]]], [ux, 0, uz], trim.rgb, face.glass, face.crest);
-  if (lift) chunk.extra!.roof(chunk, trimStart, chunk.count, lift);
 }
 
 function finishBuildings(batch: BuildingBatch, started: number): TileData {
   const { flatRoofs, span, n, builders, options, stats, fpCoords, fpRings, fpBuildings, fpBounds,
-    fpHeights, fpBases, fpRoofs, pitchMasks, mixedRise, chimneys, vents, antennas, dishes, coolers,
+    fpHeights, fpBases, fpRoofs, pitchMasks, chimneys, vents, antennas, dishes, coolers,
     tile, corner, metersScale } = batch;
   cutCoveredRoofs(flatRoofs);
   for (const { chunk, style, flat, triangles, height, rgb, crest } of flatRoofs) {
@@ -2440,10 +2379,6 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
       y0 = Math.min(y0, y); y1 = Math.max(y1, y);
       z0 = Math.min(z0, z); z1 = Math.max(z1, z);
       g0 = Math.min(g0, g); g1 = Math.max(g1, g);
-    }
-    if (b.extra) {
-      y1 = Math.max(y1, b.extra.maxHeight);
-      b.maxHeight = Math.max(b.maxHeight, y1);
     }
     const baseIndexCount = b.index.length;
     const Index = b.count <= 65535 ? Uint16Array : Uint32Array;
@@ -2474,11 +2409,6 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
       index,
       windows,
     };
-    if (b.extra) {
-      const other = chunk.mixedHeights = b.extra.finish();
-      if (options.facadeSkin === 4) selectMixedHeights(chunk, other, true);
-      stats.bytes += other.positions.byteLength + other.win.byteLength + other.facade.byteLength;
-    }
     if (options.facadeSkin !== undefined) {
       const active = prepareFacadeIndex(index, chunk.win, baseIndexCount, options.facadeSkin);
       chunk.facadeIndex = active;
@@ -2503,17 +2433,28 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
     roofs: new Float32Array(fpRoofs),
     pitchMask: Uint8Array.from(pitchMasks),
   };
-  if (mixedRise.some(Boolean)) {
-    const heights = footprints.mixedRise = new Float32Array(fpHeights.length);
-    mixedRise.forEach((rise, b) => { heights[b] = rise; });
-    stats.bytes += heights.byteLength;
-  }
   stats.bytes += footprints.coords.byteLength + footprints.ringStart.byteLength + footprints.buildingStart.byteLength
     + footprints.bounds.byteLength + footprints.heights.byteLength + footprints.bases.byteLength + footprints.roofs.byteLength;
-  const accents = { chimney: chimneys.done(), vent: vents.done(mixedRise), antenna: antennas.done(mixedRise), dish: dishes.done(mixedRise), ac: coolers.done() };
+  const accents = { chimney: chimneys.done(), vent: vents.done(), antenna: antennas.done(), dish: dishes.done(), ac: coolers.done() };
   stats.bytes += pitchMasks.length;
   for (const set of Object.values(accents)) stats.bytes += set.skinMask?.byteLength ?? 0;
   return { tile, corner, metersScale, chunks, footprints, accents, stats };
+}
+
+/** A stand's sectors go in as roofs sloping from the rim to the field, the same under every skin. */
+function addStands(sectors: StandFootprint[], { fpBuildings, fpRings, fpCoords, fpBounds, fpHeights, fpBases, fpRoofs, fpTrim, pitchMasks }: BuildingBatch) {
+  for (const { ring, eaves, peak, ridge: [a, b], half, base, crest } of sectors) {
+    fpBuildings.push(fpRings.length);
+    fpRings.push(fpCoords.length / 2);
+    const xs = ring.map(p => p[0]), zs = ring.map(p => p[1]);
+    for (const [x, z] of ring) fpCoords.push(x, z);
+    fpBounds.push(Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs));
+    fpHeights.push(peak);
+    fpBases.push(base);
+    fpRoofs.push(eaves, peak, a[0], a[1], b[0], b[1], half, crest);
+    fpTrim.push(0, 0);
+    pitchMasks.push(0b11111);
+  }
 }
 
 export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: TileId, options: BuildOptions): TileData {
@@ -2530,6 +2471,8 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       buildRoofGeometry(volume, shell, plan.k, batch);
     }
   }
+
+  if (options.stands) addStands(options.stands.footprints, batch);
 
   // Close the last ring and building before indexing, including empty tiles.
   batch.fpRings.push(batch.fpCoords.length / 2);
@@ -2549,15 +2492,10 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
 export function transferables(data: TileData): ArrayBuffer[] {
   const f = data.footprints;
   const out: ArrayBuffer[] = [f.coords.buffer, f.ringStart.buffer, f.buildingStart.buffer, f.bounds.buffer, f.heights.buffer, f.bases.buffer, f.roofs.buffer] as ArrayBuffer[];
-  if (f.mixedRise) out.push(f.mixedRise.buffer as ArrayBuffer);
   if (f.pitchMask) out.push(f.pitchMask.buffer as ArrayBuffer);
   for (const set of Object.values(data.accents)) if (set.skinMask) out.push(set.skinMask.buffer as ArrayBuffer);
   for (const set of [data.accents.chimney, data.accents.vent, data.accents.antenna, data.accents.dish, data.accents.ac]) out.push(set.matrices.buffer as ArrayBuffer, set.ground.buffer as ArrayBuffer, set.colors!.buffer as ArrayBuffer);
   for (const c of data.chunks) {
-    if (c.mixedHeights) {
-      const { positions, win, facade } = c.mixedHeights;
-      out.push(positions.buffer as ArrayBuffer, win.buffer as ArrayBuffer, facade.buffer as ArrayBuffer);
-    }
     if (c.facadeIndex) out.push(c.facadeIndex.array.buffer as ArrayBuffer, c.facadeIndex.ranges.buffer as ArrayBuffer);
     out.push(c.positions.buffer as ArrayBuffer, c.normals.buffer as ArrayBuffer, c.colors.buffer as ArrayBuffer,
       c.facade.buffer as ArrayBuffer, c.ground.buffer as ArrayBuffer, c.wallQuads.buffer as ArrayBuffer,

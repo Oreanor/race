@@ -1,13 +1,14 @@
 import { MARKER_PIN_METERS, nameIndicator } from './hud/indicators.ts';
 import { isLowRoadCar, isWheeledCar, vehicleMaxHp, vehicleName, type Car } from '@/config/vehicle.config';
-import { VehicleController, bumpDamage, vehicleImpact, resolveVehicleCollision, offsetPosition, type Position } from './VehicleController.ts';
+import { VehicleController, bumpDamage, outweighs, vehicleImpact, offsetPosition, type Position } from './VehicleController.ts';
+import { contactHeight, contactOverlap, contactStep, groundBoxes, recoil, resolveContact } from './vehicleContact.ts';
 import { noteShot, shotBlow, shoveFromHit, stepShove, type ShotKind, type Shove } from './carShove.ts';
 import { PLAYER_MARKER_COLOR } from './net/NetPlayers.ts';
 import { HealthMeters, meterAnchor, type Meter } from './hud/HealthMeters.ts';
 import { bumpedPlayer, honk, isHeistPursuer, ROAD_HUNTER_RANGE, type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
 import { METERS_PER_DEGREE, metersBetween } from './meters.ts';
-import { DINO_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout, robotVoiceFor } from './mech/MechSpec.ts';
+import { DINO_ID, DRAGON_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout, robotVoiceFor } from './mech/MechSpec.ts';
 import { FIGHTER_ID, type FighterImpact } from './Fighter.ts';
 import { UFO_ID } from './events/Invasion.ts';
 import { BATTLE_PAINT } from './events/Battle.ts';
@@ -18,6 +19,16 @@ import { AMBULANCE_ID, FIRE_TRUCK_ID, isEmergencyResponse, isPatrolCar, MISSION_
 import type { GameEngine } from './GameEngine.ts';
 
 const MIN_IMPACT_SPEED = 1.5; // m/s of relative motion
+/** the least time between two blows from the same thing (ms) */
+const CONTACT_MS = 280;
+/** A train is not a bumper: this many times the damage a car would do at that speed. */
+const TRAIN_BLOW = 5;
+/** Deeper in a wreck or a beast than this (m) it came down on us, or we were put there: we may drive out. */
+const BURIED = 2.5;
+/** …and no step out of one takes us farther than this (m) */
+const PUSH_OUT = 0.5;
+/** a wreck dragged along scrapes on the road: this much of its weight holds it back (m/s²) */
+const SCRAPE = 6;
 
 function driverLabel({ id, driver, car }: { id: string; driver: string; car: Car }) {
   if (id.startsWith('police-')) return t('heist.police');
@@ -173,28 +184,17 @@ export class Combat {
       resolveNear(a, b);
     };
     const resolveNear = (a: Body, b: Body) => {
-      // Road cars meet the dinosaur's feet in the rig, without pushing its body away first.
-      if (a.id === 'player' && a.car.id === DINO_ID && isWheeledCar(b.car.id)) return;
+      // Road cars meet the dinosaur's and the dragon's feet in the rig, without pushing its body away first.
+      if (a.id === 'player' && (a.car.id === DINO_ID || a.car.id === DRAGON_ID) && isWheeledCar(b.car.id)) return;
       if (a.id === 'player' && a.car.id === LIZARD_ID && isLowRoadCar(b.car)) return;
       const ha = altitudeOf(a), hb = altitudeOf(b);
       if (ha != null && hb != null) {
         const lower = ha < hb ? a : b;
-        const height = trackedOf(lower.car.id)?.height ?? (lower.car.id === MECH_ID ? 4.5 : lower.car.length >= 7 ? 3.2 : 1.8);
-        if (Math.abs(ha - hb) >= height) return;
+        if (Math.abs(ha - hb) >= contactHeight(lower.car)) return;
       }
-      const collision = resolveVehicleCollision({
-        position: a.controller.position,
-        heading: a.controller.heading,
-        speed: a.controller.speed,
-        length: a.car.length,
-        width: trackedOf(a.car.id)?.width,
-      }, {
-        position: b.controller.position,
-        heading: b.controller.heading,
-        speed: b.controller.speed,
-        length: b.car.length,
-        width: trackedOf(b.car.id)?.width,
-      });
+      const body = ({ controller, car }: Body) => ({ position: controller.position, heading: controller.heading, speed: controller.speed,
+        mass: car.mass, boxes: groundBoxes(car) });
+      const collision = resolveContact(body(a), body(b));
       if (!collision) return;
       // Drivers feel the impact before a shove or recoil changes either car's speed.
       if ((a.bot?.horn || b.bot?.horn) && vehicleImpact(a.controller, b.controller) >= MIN_IMPACT_SPEED) {
@@ -202,26 +202,32 @@ export class Combat {
         if (b.bot) honk(b.bot, now);
       }
       // we rammed it: it is shoved off along our way and, off-centre or fast, spins
-      if (a.id === 'player' && collision.slower === 'b' && !this.shoves.has(b.id)) {
+      const drove = Math.abs(a.controller.speed) > Math.abs(b.controller.speed) + 0.1;
+      // it far outweighs us, or we it: the light one is thrown back, the heavy one drives on
+      const heavyA = outweighs(a.car.mass, b.car.mass), heavyB = outweighs(b.car.mass, a.car.mass);
+      const blow = heavyA || heavyB ? vehicleImpact(a.controller, b.controller) : null;
+      if (a.id === 'player' && collision.slower === 'b' && drove && !this.shoves.has(b.id)) {
         const shove = shoveFromHit({
-          heading: a.controller.heading, speed: a.controller.speed, length: a.car.length,
-          victimHeading: b.controller.heading, victimSpeed: b.controller.speed, victimLength: b.car.length,
+          heading: a.controller.heading, speed: a.controller.speed, length: a.car.length, mass: a.car.mass,
+          victimHeading: b.controller.heading, victimSpeed: b.controller.speed, victimLength: b.car.length, victimMass: b.car.mass,
           axis: collision.axis, offset: [-collision.delta[0], -collision.delta[1]],
         });
         if (shove) {
           this.shoves.set(b.id, shove);
           // what it took off us
-          const share = Math.min(0.45, 0.25 * b.car.length / Math.max(1, a.car.length));
+          const share = Math.min(0.45, 0.25 * b.car.mass / Math.max(1, a.car.mass));
           a.controller.speed -= Math.sign(a.controller.speed) * Math.hypot(shove.ve, shove.vn) * share;
         }
       }
 
+      if (heavyB) recoil(a.controller, b.controller, collision.axis);
+      else if (heavyA && !this.shoves.has(b.id)) recoil(b.controller, a.controller, [-collision.axis[0], -collision.axis[1]]);
       applyPosition(a, collision.a);
       applyPosition(b, collision.b);
       // a bot driving into us loses its way on (else it pushes on into us for ever) and backs off
       if (a.id === 'player' && b.bot) {
         const toUs = Math.atan2(-collision.delta[0], -collision.delta[1]);
-        if (Math.cos(toUs - b.controller.heading) * Math.sign(b.controller.speed) > 0.2) b.controller.speed *= -0.2;
+        if (blow == null && Math.cos(toUs - b.controller.heading) * Math.sign(b.controller.speed) > 0.2) b.controller.speed *= -0.2;
         bumpedPlayer(b.bot, metersBetween(a.controller.position, b.controller.position), now);
       }
       if (this.game.crime.heist && ((a.id === 'player' && b.id.startsWith('police')) || (b.id === 'player' && a.id.startsWith('police')))) {
@@ -230,11 +236,15 @@ export class Combat {
       const key = `${a.id}:${b.id}`;
       const ramA = finishRam(a.ram);
       const ramB = finishRam(b.ram);
-      if (now - (this.vehicleContactTimes.get(key) ?? 0) < 280) return;
+      // pressed on against something that does not give: one blow, not one every CONTACT_MS
+      if (now - (this.vehicleContactTimes.get(key) ?? 0) < CONTACT_MS) {
+        if (blow != null) this.vehicleContactTimes.set(key, now);
+        return;
+      }
       this.vehicleContactTimes.set(key, now);
       // every knock that flashes a car red takes health off it: the slower side takes
       // the knock, a hunting bot ramming at speed hurts whoever it rams, and harder
-      const impact = vehicleImpact(a.controller, b.controller);
+      const impact = blow ?? vehicleImpact(a.controller, b.controller);
       if (impact < MIN_IMPACT_SPEED) return;
       if (a.id === 'player' || b.id === 'player') this.game.audio.crash(impact / 40);
       const hurt = (victim: Body, attacker: Body, slower: boolean, ram: boolean) => {
@@ -243,9 +253,11 @@ export class Combat {
         const amount = rammed ? Math.max(bumpDamage(impact), Math.min(55, 12 + impact * 2.2)) : bumpDamage(impact);
         if (victim.id === 'player') this.damagePlayer(amount, 180);
         else {
-          this.game.combatLayer?.damageTarget(victim.id, amount, attacker.id === 'player');
+          // (a light one that ran into us while we stood has itself to blame)
+          const ours = attacker.id === 'player' && (drove || blow == null);
+          this.game.combatLayer?.damageTarget(victim.id, amount, ours);
           // we hit them — they leave the route and come after us
-          if (attacker.id === 'player') this.provoke(victim.id);
+          if (ours) this.provoke(victim.id);
         }
       };
       hurt(a, b, collision.slower === 'a' || collision.slower === 'both', ramB);
@@ -258,11 +270,67 @@ export class Combat {
       for (let j = i + 1; j < movers.length; j++) pair(movers[i], movers[j]);
       for (const curb of parked) pair(movers[i], curb);
     }
+    if (haulId !== 'player') this.meetObstacles(now, id => movers.some(body => body.id === id) || parked.some(body => body.id === id));
 
     for (const bot of this.game.trafficBots) {
       bot.position = [...bot.controller.position];
       bot.heading = bot.controller.heading;
     }
+  }
+
+  /**
+   * Us against what is not traffic of ours: wrecks, live beasts on their feet, other players' cars.
+   * Only we are checked, and only against what is near, so it costs the same however many there are.
+   * A wreck we can move is shoved ahead of us; anything else does not give.
+   */
+  private meetObstacles(now: number, known: (id: string) => boolean) {
+    const { vehicle, car, combatLayer } = this.game;
+    if (!combatLayer?.obstaclesNear) return;
+    const height = contactHeight(car), step = contactStep(car);
+    for (const thing of combatLayer.obstaclesNear(vehicle.position, car.length / 2 + 3, known)) {
+      // feet come down on road cars in the rig, and the lizard walks over them
+      if (isWheeledCar(thing.car.id) && (car.id === DINO_ID || car.id === DRAGON_ID || car.id === LIZARD_ID && isLowRoadCar(thing.car))) continue;
+      const us = { position: vehicle.position, heading: vehicle.heading, speed: vehicle.speed, boxes: groundBoxes(car) };
+      const lift = thing.altitude - this.game.altitude, tall = contactHeight(thing.car);
+      const hit = contactOverlap(us, thing, box => lift + (box.bottom ?? 0) < height && lift + (box.top ?? tall) > step);
+      if (!hit || hit.overlap > BURIED) continue;
+      const loose = thing.wreck && !outweighs(thing.car.mass, car.mass);
+      // a live one far lighter than we are gets out of the way itself
+      if (!thing.wreck && outweighs(car.mass, thing.car.mass) && !thing.shared) continue;
+      const before = vehicle.speed;
+      const fresh = now - (this.vehicleContactTimes.get(`player:${thing.id}`) ?? 0) >= CONTACT_MS;
+      let impact: number;
+      const shoved = loose ? offsetPosition(thing.position, hit.axis[0] * (hit.overlap + 0.02), hit.axis[1] * (hit.overlap + 0.02)) : null;
+      if (shoved && !this.game.collisions.blocked(thing.position, shoved, thing.heading, 1, thing.altitude)) {
+        // the two go on together, slower by its share of the weight, and it scrapes
+        impact = Math.max(0, recoil({ heading: vehicle.heading, speed: vehicle.speed }, thing, hit.axis));
+        const share = thing.car.mass / (thing.car.mass + car.mass);
+        const left = Math.abs(before) * (fresh && impact > MIN_IMPACT_SPEED ? 1 - share : 1) - SCRAPE * thing.car.mass / car.mass / 60;
+        vehicle.speed = Math.sign(before) * Math.max(0, left);
+        combatLayer.pushWreck(thing.id, shoved);
+      } else if (thing.shared && outweighs(car.mass, thing.car.mass)) {
+        impact = Math.abs(before - thing.speed * Math.cos(thing.heading - vehicle.heading));
+      } else {
+        impact = recoil(vehicle, thing, hit.axis);
+        const out = Math.min(PUSH_OUT, hit.overlap + 0.02);
+        const next = offsetPosition(vehicle.position, -hit.axis[0] * out, -hit.axis[1] * out);
+        if (!this.game.collisions.blocked(vehicle.position, next, vehicle.heading, 1, this.game.altitude)) vehicle.position = next;
+      }
+      // (held against it, the touch goes on: the next blow needs a fresh hit)
+      this.vehicleContactTimes.set(`player:${thing.id}`, now);
+      if (impact < MIN_IMPACT_SPEED || !fresh) continue;
+      this.game.audio.crash(impact / 40);
+      if (thing.shared) this.game.players.hitTraffic(thing.id, bumpDamage(impact));
+      if (!loose && !outweighs(car.mass, thing.car.mass)) this.damagePlayer(bumpDamage(impact), 180);
+    }
+  }
+
+  /** A train ran into us, or we into it: `impact` is how fast we closed (m/s). */
+  struckByTrain(impact: number, now: number) {
+    if (impact < MIN_IMPACT_SPEED || now - (this.vehicleContactTimes.get('player:train') ?? 0) < CONTACT_MS) return;
+    this.vehicleContactTimes.set('player:train', now);
+    this.game.audio.crash(impact / 30);
+    this.damagePlayer(bumpDamage(impact) * TRAIN_BLOW, 240);
   }
 
   hudParticipants(): HudParticipant[] {

@@ -199,7 +199,7 @@ test('corner piers extend from the local pavement to the roof even with a short 
   for (let seed = 0; seed < 100 && !piers.length; seed++) {
     addFacadeRelief(batch, { ax: 0, az: 0, bx: 13.6, bz: 0, nx: 0, nz: -1,
       facadeOffset: 0, wall: [207, 204, 198], styleValues: [0, .5, 8], glass: 0,
-      crest: 10, top: 8, recipe: { seed } }, grid, 1, () => false, 0, null, x => 7 + x / 10);
+      crest: 10, top: 8, recipe: { seed } }, grid, 1, () => false, null, x => 7 + x / 10);
   }
   assert.equal(piers.length, 16);
   assert.ok(piers[0] < -3 && piers[8] > -2 && piers[8] < -1.72);

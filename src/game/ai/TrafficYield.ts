@@ -1,6 +1,7 @@
 import { eastNorth, METERS_PER_DEGREE, offsetMeters } from '../meters.ts';
 import type { Position } from '../VehicleController.ts';
 import type { TrafficBot } from '../TrafficBots.ts';
+import type { RoadSide } from '../trafficRules.ts';
 
 /** Snapshot at the start of the physics step, so two drivers see the same encounter. */
 export type RoadUser = {
@@ -47,13 +48,14 @@ function limitSpeed(keys: Set<string>, speed: number, limit: number, dt: number,
 
 /** Check both halves of a lane change, including traffic coming towards the free side. */
 function passLine(bot: TrafficBot, users: readonly RoadUser[], obstacle: RoadUser, ahead: number, side: number,
-  oncoming: boolean, clear?: ClearLane): Position | null {
+  oncoming: boolean, clear: ClearLane | undefined, hand: RoadSide): Position | null {
   const h = bot.heading;
   const sin = Math.sin(h), cos = Math.cos(h);
   const length = Math.min(24, ahead + 6);
-  const prefer = oncoming || side <= 0 ? 1 : -1;
-  for (const sign of oncoming ? [1] : [prefer, -prefer]) {
-    const shift = oncoming ? Math.max(1.7, side + (obstacle.priority ? 3.6 : 2.2)) : side + sign * 3.8;
+  const prefer = side <= 0 ? 1 : -1;
+  // from an oncoming one we pull over to our own kerb
+  for (const sign of oncoming ? [hand] : [prefer, -prefer]) {
+    const shift = oncoming ? hand * Math.max(1.7, hand * side + (obstacle.priority ? 3.6 : 2.2)) : side + sign * 3.8;
     if (Math.abs(shift) > 5) continue;
     const start = along(bot.position, h, Math.min(9, ahead * 0.65), shift);
     const end = along(bot.position, h, length, shift);
@@ -85,7 +87,7 @@ function followPass(bot: TrafficBot, pass: Passing, keys: Set<string>) {
 
 /** Predict a crossing in the driver's frame, pace a moving queue, and only pass into a free lane. */
 export function giveWay(bot: TrafficBot, users: readonly RoadUser[], keys: Set<string>, dt: number, now: number,
-  braking: number, clear?: ClearLane) {
+  braking: number, clear?: ClearLane, hand: RoadSide = 1) {
   const h = bot.heading;
   const sin = Math.sin(h), cos = Math.cos(h);
   const scale = METERS_PER_DEGREE * Math.cos(bot.position[1] * Math.PI / 180);
@@ -150,7 +152,7 @@ export function giveWay(bot: TrafficBot, users: readonly RoadUser[], keys: Set<s
     const room = nearest - half - (obstacle.length ?? 4.6) / 2;
     if (!pass && room > 7 && speed > 1 && now >= (bot.passCheckAt ?? 0)) {
       bot.passCheckAt = now + 350;
-      const line = passLine(bot, users, obstacle, nearest, offset, oncoming, clear);
+      const line = passLine(bot, users, obstacle, nearest, offset, oncoming, clear, hand);
       if (line) pass = { id: obstacle.id, heading: h, line, until: now + 5500 };
     }
     if (pass?.id !== obstacle.id) limit = Math.min(limit, Math.max(0, (room - 2) * 0.9));

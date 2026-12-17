@@ -116,6 +116,12 @@ const groups: { title: string; stands: Stand[] }[] = [
         links: [['Останкино', '?id=ostankino_tower'], ['Родина-мать', '?id=the_motherland_calls'], ['Христос-Искупитель', '?id=christ_the_redeemer']],
         params: 'id=<памятник> · zoom · pitch · bearing · elevation=м · east=м · north=м',
       },
+      {
+        path: '/stadium-check', title: 'Стадионы',
+        about: 'Трибуны стадионов на настоящей карте: большие чаши, отдельные трибуны и маленькие поля. Мышь поворачивает, колесо приближает.',
+        links: [['Локомотив', ''], ['Лужники', '?at=37.5537,55.7158'], ['Коимбра', '?at=-8.4075,40.2036'], ['Малый стадион', '?at=37.5467,55.7178&zoom=18']],
+        params: 'at=долгота,широта · zoom · pitch · bearing · up=м · time=day|morning|evening|night',
+      },
     ],
   },
   {

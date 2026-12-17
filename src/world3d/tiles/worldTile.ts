@@ -31,8 +31,9 @@ import { subtractConvex } from './roofCut.ts';
 import { FULL_SHOULDER, ONE_SURFACE, PARALLEL_SIN, RAIL_PAIR_WIDTH, ROAD_CLEARANCE_MIN, type RoadDeck as Deck, type RoadWay as Way, type PlannedRoad as Planned, type RoadSurfaces as Surfaces, type RoadXY as XY } from './roadNetwork.ts';
 import { buildingSites, galleryWall, GALLERY_TOP, stairTower } from './footbridge.ts';
 import { buildRoadSurface, deckHeight, deckLift, deckSections, deckSideOpening, exposedIntervals, fitBank, pavementHeight, pavementIntervals, roadPavement, surfaceHeight, surfacePlane, type RoadSurfaceData } from './roadSurface.ts';
-import { emptyFurniture, streetFurniture, type Furniture, type Spot } from './furniture.ts';
+import { emptyFurniture, footballField, streetFurniture, type Furniture, type Spot } from './furniture.ts';
 import { openBuildingPassages } from './buildingPassages.ts';
+import { buildStands, planStadiums, standsReplace } from './stadium.ts';
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import { packLayer, packedTransferables, type PackedLayer } from './packedLayer.ts';
 import { buildBridgeSlabs, carriesWalk, readBridgeOutlines, type BridgeOutline, type PlanDeck, type SlabCover } from './bridgeSlabs.ts';
@@ -86,6 +87,8 @@ export type WorldTileData = {
   repairedRoads?: boolean;
   /** the railway beds on ground and decks: one textured strip a track (shoulder, ballast, sleepers, rails) */
   rails: MeshData;
+  /** stadium stands: solid colours, lit by their slope (null in most tiles) */
+  stands: MeshData | null;
   /** streams, canals, ditches: ribbons drawn with the water material */
   streams: MeshData;
   buildings: TileData;
@@ -2591,10 +2594,11 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
     // centre: [half width, dash, gap] (gap 0 = solid); edges solid on the big roads
     const motorway = cls === 'motorway';
     const main = cls === 'trunk' || cls === 'primary';
-    const centre: [number, number, number] | null = motorway ? [0.07, 3, 6]
+    // one way: nobody comes towards you, so nothing to keep apart but the lanes of a wide road
+    const centre: [number, number, number] | null = motorway || main && way.oneway ? [0.07, 3, 6]
       : main ? [0.07, 1, 0]
         : cls === 'secondary' || cls === 'tertiary' ? [0.065, 3, 5]
-          : cls === 'minor' ? [0.05, 2, 6] : null;
+          : cls === 'minor' && !way.oneway ? [0.05, 2, 6] : null;
     if (!centre) continue;
     const [half, dash, gap] = centre;
     const period = dash + gap;
@@ -3154,7 +3158,29 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   // on a bridge / causeway the surface is the deck
   const surfaceAt = (x: number, z: number) => Math.max(groundAt(x, z), surfaceHeight(roadSurface, x, z) ?? -Infinity);
 
+  const stadiums = planStadiums([{ vt, dx: 0, dy: 0 }, ...around], { span, corner, metersAt: metersAtZ,
+    streetAt: (x, z) => lanes.at(x, z) != null });
+  const stands = buildStands(stadiums, span, groundAt);
+  // the field of a stadium the map has none for: turf in strips, each cut at the tile's edge
+  if (!options.lite) for (const { field, scale } of stadiums) if (field && field.length >= 50 && field.width >= 30) {
+    const { c, u, length, width } = field;
+    const strip = (along: number, v: number, half: number, y: number, rgb: [number, number, number]) => {
+      const x = c[0] - u[1] * v * scale, z = c[1] + u[0] * v * scale, dx = u[0] * along * scale, dz = u[1] * along * scale;
+      const part = clipSegment(x - dx, z - dz, x + dx, z + dz, span);
+      if (part) builder.segment(...part, half * scale, y, rgb);
+    };
+    const count = Math.round(width / 4), each = width / count;
+    for (let i = 0; i < count; i++) strip(length / 2, (i + 0.5) * each - width / 2, each / 2, 0.03, hex('#a9cf92'));
+    const { lines, goals } = footballField(c[0], c[1], u, length, width, metersScale);
+    for (let i = 0; i < lines.length; i += 5) {
+      const part = clipSegment(lines[i], lines[i + 1], lines[i + 2], lines[i + 3], span);
+      if (part) builder.segment(...part, 0.07 * scale, 0.05, hex('#f4f4ee'));
+    }
+    furniture.goals.push(...goals.filter(g => g.x >= 0 && g.z >= 0 && g.x < span && g.z < span));
+  }
+
   const buildings = buildTile(vt, tile, {
+    stands: stadiums.length ? { replace: (id, ring) => standsReplace(stadiums, id, ring), footprints: stands.footprints } : undefined,
     stationCovers: covers,
     facadeSkin: options.facadeSkin,
     cityCenter: options.cityCenter,
@@ -3222,6 +3248,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
     repairedRoads,
     lite: options.lite === true,
     rails,
+    stands: stands.mesh,
     streams,
     buildings,
     roads: meshOf(builder),
@@ -3289,7 +3316,8 @@ export function worldTransferables(data: WorldTileData): ArrayBuffer[] {
   out.push(...groundTransferables(data.ground), data.bridges.buffer as ArrayBuffer);
   out.push(data.bridgeSolids.buffer as ArrayBuffer);
   out.push(data.roadSurface.triangles.buffer as ArrayBuffer, data.roadSurface.offsets.buffer as ArrayBuffer, data.roadSurface.entries.buffer as ArrayBuffer);
-  for (const mesh of [data.roads, data.roadEdges, data.roadMarks, data.rails, data.streams]) {
+  for (const mesh of [data.roads, data.roadEdges, data.roadMarks, data.rails, data.streams, data.stands]) {
+    if (!mesh) continue;
     out.push(mesh.positions.buffer as ArrayBuffer, mesh.ground.buffer as ArrayBuffer, mesh.index.buffer as ArrayBuffer);
     if (mesh.cells) out.push(mesh.cells.boxes.buffer as ArrayBuffer, mesh.cells.ends.buffer as ArrayBuffer);
     if (mesh.colors) out.push(mesh.colors.buffer as ArrayBuffer);

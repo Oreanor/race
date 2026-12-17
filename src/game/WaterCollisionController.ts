@@ -2,7 +2,7 @@ import { circleHitsPolygon, type Polygon } from './BuildingCollisions.ts';
 import { type Position, metersBetween, METERS_PER_DEGREE } from './VehicleController.ts';
 
 type Point = [number, number];
-type LocalPolygon = { rings: Polygon; bounds: number[] };
+type LocalPolygon = { rings: Polygon; bounds: number[]; kind: string };
 type LocalBridge = { ax: number; ay: number; bx: number; by: number; half: number };
 type BridgeSupport = boolean | ((at: Position, reach: number) => boolean);
 
@@ -14,6 +14,21 @@ export type MapFeature = {
 
 const METERS = METERS_PER_DEGREE;
 const REACH = 900;
+/** The shore is looked for this far (m): beyond it the water is as deep as it gets. */
+const SHORE_REACH = 250;
+
+/**
+ * How deep the water is (m) this far from its nearest shore. The map has no depths, so each kind of
+ * water has an average bed: a river falls off at 15% to 10 m, a lake at 10% to 25 m, and the sea
+ * has a long shallow beach (3% for 60 m) before it goes down.
+ */
+export function bedDepth(kind: string, shore: number) {
+  if (kind === 'swimming_pool') return Math.min(1.8, shore * 0.5);
+  if (kind === 'dock') return Math.min(10, 4 + shore * 0.2);
+  if (kind === 'ocean') return Math.min(60, shore) * 0.03 + Math.max(0, shore - 60) * 0.4;
+  if (kind === 'lake' || kind === 'pond') return Math.min(25, shore * 0.1);
+  return Math.min(10, shore * 0.15);
+}
 
 function inside(point: Point, ring: Point[]) {
   let hit = false;
@@ -102,6 +117,48 @@ export class WaterCollisionController {
   }
 
   /**
+   * How deep the water is at `position` (m), by the distance to the nearest shore. Null on dry land.
+   * An edge with water on both sides is no shore: there a tile cut the polygon, or one feature runs
+   * into another.
+   */
+  depthAt(position: Position): number | null {
+    if (!this.ready) return null;
+    const p = this.local(position);
+    const under = this.polygonAt(p);
+    if (!under) return null;
+    let best = SHORE_REACH;
+    for (const { rings, bounds } of this.polygons) {
+      if (p[0] + best < bounds[0] || p[0] - best > bounds[2] || p[1] + best < bounds[1] || p[1] - best > bounds[3]) continue;
+      for (const ring of rings) {
+        for (let i = 0; i < ring.length; i++) {
+          const a = ring[i], b = ring[i + 1 < ring.length ? i + 1 : 0];
+          if (Math.min(a[0], b[0]) > p[0] + best || Math.max(a[0], b[0]) < p[0] - best
+            || Math.min(a[1], b[1]) > p[1] + best || Math.max(a[1], b[1]) < p[1] - best) continue;
+          const dx = b[0] - a[0], dy = b[1] - a[1];
+          const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+          let ox = a[0] + t * dx - p[0], oy = a[1] + t * dy - p[1];
+          const d = Math.hypot(ox, oy);
+          if (d >= best) continue;
+          if (d > 1e-3) { ox /= d; oy /= d; } else {
+            // right on the line: out is whichever side of it is dry
+            const length = Math.hypot(dx, dy) || 1;
+            ox = -dy / length; oy = dx / length;
+            if (this.polygonAt([p[0] + ox * 0.6, p[1] + oy * 0.6])) { ox = -ox; oy = -oy; }
+          }
+          if (this.polygonAt([p[0] + ox * (d + 0.6), p[1] + oy * (d + 0.6)])) continue;
+          best = d;
+        }
+      }
+    }
+    return bedDepth(under.kind, best);
+  }
+
+  private polygonAt(point: Point) {
+    return this.polygons.find(({ rings, bounds }) => point[0] >= bounds[0] && point[0] <= bounds[2]
+      && point[1] >= bounds[1] && point[1] <= bounds[3] && contained(point, rings));
+  }
+
+  /**
    * Beacon / mission placement: wet if our loaded polygons say so, else fall back
    * to the map's water features (spots can be far beyond the car's water cache).
    */
@@ -126,7 +183,7 @@ export class WaterCollisionController {
   *collectSteps(at: Position, water: Iterable<MapFeature>, roads: Iterable<MapFeature>) {
     const origin: Position = [...at];
     const seen = new Set<string>();
-    const polygons: Polygon[] = [];
+    const polygons: Polygon[] = [], kinds: string[] = [];
     let scanned = 0;
     for (const feature of water) {
       if (++scanned % 32 === 0) yield null;
@@ -137,6 +194,7 @@ export class WaterCollisionController {
         if (seen.has(key)) continue;
         seen.add(key);
         polygons.push(shape);
+        kinds.push(String(feature.properties?.class ?? ''));
       }
     }
     const bridges: { line: Position[]; half: number }[] = [];
@@ -150,20 +208,20 @@ export class WaterCollisionController {
       }
     }
     yield null;
-    yield* this.projectSteps(origin, polygons, bridges);
+    yield* this.projectSteps(origin, polygons, bridges, kinds);
   }
 
-  update(origin: Position, polygons: Polygon[], bridges: { line: Position[]; half: number }[]) {
-    for (const _ of this.projectSteps(origin, polygons, bridges)) { /* synchronous replacement */ }
+  update(origin: Position, polygons: Polygon[], bridges: { line: Position[]; half: number }[], kinds: string[] = []) {
+    for (const _ of this.projectSteps(origin, polygons, bridges, kinds)) { /* synchronous replacement */ }
   }
 
-  private *projectSteps(origin: Position, polygons: Polygon[], bridges: { line: Position[]; half: number }[]) {
+  private *projectSteps(origin: Position, polygons: Polygon[], bridges: { line: Position[]; half: number }[], kinds: string[]) {
     const nextPolygons: LocalPolygon[] = [];
     const nextBridges: LocalBridge[] = [];
     const cos = Math.cos(origin[1] * Math.PI / 180);
     const project = (p: Point): Point => [(p[0] - origin[0]) * METERS * cos, (p[1] - origin[1]) * METERS];
     let count = 0;
-    for (const polygon of polygons) {
+    for (const [index, polygon] of polygons.entries()) {
       if (!polygon[0] || polygon[0].length < 3) continue;
       const rings: Polygon = [];
       const bounds = [Infinity, Infinity, -Infinity, -Infinity];
@@ -182,7 +240,7 @@ export class WaterCollisionController {
         }
         rings.push(points);
       }
-      nextPolygons.push({ rings, bounds });
+      nextPolygons.push({ rings, bounds, kind: kinds[index] ?? '' });
     }
     for (const { line, half } of bridges) {
       if (line.length < 2) continue;

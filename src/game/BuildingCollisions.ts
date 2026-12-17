@@ -249,6 +249,9 @@ export class BuildingCollisions {
       }
       const surface = top[0] + (top[1] - top[0]) * t + (third ? (third[1] - top[0]) * u : 0);
       if (!bottom) return altitude >= surface;
+      // A tank or a giant steps over a guard as over a kerb: a parapet, or a retaining wall no
+      // higher than its step. A car's step is its altitude: the wall stops it.
+      if (!deck && body && body.stepAltitude > body.altitude && body.stepAltitude >= surface - 0.06) return true;
       const underside = bottom[0] + (bottom[1] - bottom[0]) * t + (third ? (third[0] - bottom[0]) * u : 0);
       const height = body ? body.height : 1.8;
       // Across the rest of the contact patch a continuous uphill surface
@@ -422,6 +425,26 @@ export class BuildingCollisions {
       }
       if (!contact) continue;
       const top = this.roofAlt(contact, polygon);
+      if (top <= ceiling && (best == null || top > best)) best = top;
+    }
+    return best;
+  }
+
+  /**
+   * The highest top of a bridge's walls (parapets, retaining walls, piers: no deck) within `radius`
+   * of `position` and no higher than `ceiling`: what a track rides up on as it crosses one.
+   */
+  wallTopAt(position: Position, ceiling: number, radius = 0): number | null {
+    const point = this.local(position);
+    let best: number | null = null;
+    for (const polygon of this.near(point, radius)) {
+      const bridge = polygon.bridge;
+      if (!bridge?.bottom || bridge.deck) continue;
+      const [x0, y0, x1, y1] = polygon.bounds;
+      if (point[0] + radius < x0 || point[0] - radius > x1 || point[1] + radius < y0 || point[1] - radius > y1) continue;
+      if (!circleHitsPolygon(point, radius, polygon.rings)) continue;
+      const t = Math.max(0, Math.min(1, (point[0] - bridge.origin[0]) * bridge.gradient[0] + (point[1] - bridge.origin[1]) * bridge.gradient[1]));
+      const top = bridge.top[0] + (bridge.top[1] - bridge.top[0]) * t;
       if (top <= ceiling && (best == null || top > best)) best = top;
     }
     return best;

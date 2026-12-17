@@ -5,6 +5,7 @@ import type { MapFeature } from './WaterCollisionController.ts';
 import { VehicleController, type Position, metersBetween, METERS_PER_DEGREE, offsetPosition } from './VehicleController.ts';
 import { raceCourse, RACE_CHECKPOINTS, type RaceCourse } from './RaceCourse.ts';
 import { carShootsGuns, hasEmergencySiren, isAmbulanceWreckId, TOW_CAR_ID } from './tuning.ts';
+import type { RoadSide } from './trafficRules.ts';
 import { canReverse, giveWay, type ClearLane, type Passing, type RoadUser } from './ai/TrafficYield.ts';
 import { keySeed, seededRandom } from '../world3d/map/sharedRandom.ts';
 import { ROAD_CLEARANCE } from '../world3d/tiles/roadNetwork.ts';
@@ -17,7 +18,7 @@ const JOIN_METERS = 4.5;
 // 8 m cells span just over 5 million columns around the equator.
 function cellId(x: number, y: number) { return y * 8388608 + x; }
 
-/** Right-hand lane centre; reversing travel direction puts traffic on the other side. */
+/** Right-hand lane centre (a negative offset: the left one); reversing travel direction puts traffic on the other side. */
 export function trafficLanePoint(from: Position, to: Position, offset = 1.5): Position {
   const h = headingTo(from, to);
   return offsetPosition(to, Math.cos(h) * offset, -Math.sin(h) * offset);
@@ -156,6 +157,8 @@ export class TrafficRoadNetwork {
   private tileRoads = new Map<string, TileRoads>();
   private nodes = new Map<string, RoadNode>();
   private scaleX = METERS_PER_DEGREE;
+  /** which side they drive and park on here (the game sets it by the country) */
+  side: RoadSide = 1;
   private pendingLines = new Map<string, { line: Position[]; level: number }>();
   private retiring = new Set<string>();
   /** line ends taken into the graph and not yet joined to the roads they meet */
@@ -437,11 +440,12 @@ export class TrafficRoadNetwork {
    * line, facing along it. Ids come from the rounded spot, the same for everybody.
    */
   /**
-   * Spots at the kerb every `spacing` m along each road, `side` m right of its centre;
+   * Spots at the kerb every `spacing` m along each road, `offset` m out from its centre on the side they drive;
    * `on` is the centre point, for a narrower street to pull the spot in. Each road starts
    * at its own stable offset — short ways (a city of short blocks, Tokyo) get spots too.
    */
-  kerbSpots(center: Position, radius = 600, spacing = 90, side = 4.4): KerbSpot[] {
+  kerbSpots(center: Position, radius = 600, spacing = 90, offset = 4.4): KerbSpot[] {
+    const side = offset * this.side;
     const out: KerbSpot[] = [];
     const ids = new Set<string>();
     // only roads whose box reaches the circle: a big city has tens of thousands of ways
@@ -1080,7 +1084,7 @@ export function trafficBotKeys(bot: TrafficBot, network: TrafficRoadNetwork, hun
   if (bot.routeIndex >= bot.route.length) return cruiseKeys(bot);
   const keys = new Set<string>();
   const target = bot.route[bot.routeIndex];
-  const laneTarget = bot.cutting ? target : trafficLanePoint(bot.route[bot.routeIndex - 1] ?? bot.position, target);
+  const laneTarget = bot.cutting ? target : trafficLanePoint(bot.route[bot.routeIndex - 1] ?? bot.position, target, 1.5 * network.side);
   const desiredHeading = headingTo(bot.position, laneTarget);
   const error = angleDifference(desiredHeading, bot.heading);
   let turnAngle = 0;
@@ -1218,7 +1222,7 @@ export function advanceTrafficBot(
   }
   if (obstacles.length && !isHeistPursuer(bot.id) && now >= (bot.ram?.until ?? 0)) {
     const waited = bot.blockedFor ?? 0;
-    const reverse = giveWay(bot, users, keys, dt, now, config.braking, clearLane);
+    const reverse = giveWay(bot, users, keys, dt, now, config.braking, clearLane, network.side);
     if (waited < 0.7 && (bot.blockedFor ?? 0) >= 0.7) honk(bot, now);
     if (reverse) backOff(bot, reverse, now);
   } else {

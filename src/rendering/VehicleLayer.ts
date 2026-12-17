@@ -1,6 +1,7 @@
 import { BurningHouse, type FirePaneSpec } from './BurningHouse.ts';
 import { WindowFires, type FireIncident } from './WindowFires.ts';
 import { TireTracks } from './TireTracks.ts';
+import { WaterWake } from './WaterWake.ts';
 import { createCarParachute } from './effects/CarParachute.ts';
 import { WinchCable } from './effects/WinchCable.ts';
 import { DragonPortal } from './effects/dragonPortal.ts';
@@ -61,6 +62,7 @@ import {
   type RemoteCar,
   type TargetHealth,
   type TargetVehicle,
+  type GroundObstacle,
   type VehicleSceneLayer,
   type WormMotion,
 } from './vehicleLayer/types.ts';
@@ -98,6 +100,8 @@ import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_CHARGE_BLAST, DRAGON_CHA
   WORM_BURST_DAMAGE, WORM_BURST_RADIUS, WORM_FIREBALL_MS, WORM_FIREBALL_RANGE, WORM_FIREBALL_SCALE, WORM_FIREBALL_SPEED, WORM_ID, WORM_RADIUS, WORM_SCALE, WORM_SLAM_DAMAGE, WORM_SLAM_RADIUS } from '@/game/mech/MechSpec';
 import type { CityPose, CityShot, WebSource } from '@/game/traffic/CityPatrol';
 import { MechRig } from './mech/MechRig.ts';
+import { groundBoxes, standsOnFeet, within, type GroundBox } from '@/game/vehicleContact';
+import { groundHull, wormHull } from './vehicleLayer/groundHull.ts';
 import { deathCourse } from '@/game/deathFall';
 import { nightPanorama, nightSteelSamples } from './mech/nightSteel.ts';
 import { eyeLampPose } from './effects/eyeHeadlights.ts';
@@ -125,7 +129,7 @@ function fighterGear(holder: THREE.Object3D): THREE.Object3D | null {
   return gear;
 }
 
-type HitRig = Pick<MechRig, 'hitRay' | 'hitDistance'>;
+type HitRig = Pick<MechRig, 'hitRay' | 'hitDistance' | 'aimPoint'>;
 /** whichever rig a vehicle is drawn with (a mech or tank, a spider or beast, a worm), for its hit shape */
 const rigOf = (v: { rig?: MechRig; spiderRig?: SpiderRig; wormRig?: WormRig }): HitRig | undefined => v.rig ?? v.spiderRig ?? v.wormRig;
 /** a worm drawn live, ours to others or a boss: where it is, and what was last heard and seen of it */
@@ -160,6 +164,9 @@ function hullDistance(id: string, point: Enu, heading: number, pitch: number, ro
 type DeathPhase = 'tumble' | 'burn' | 'wreck' | 'shattered';
 type CharMat = { material: THREE.MeshPhongMaterial | THREE.MeshBasicMaterial; r: number; g: number; b: number };
 const DINO_WRECK_MS = 90_000;
+/** a live beast's footprint is measured anew this often (ms), a wreck's until it has surely settled */
+const HULL_KEEP_MS = 30;
+const WRECK_SETTLES_MS = 9000;
 /** the fire-call house's windows, told to the other players: each burns this long there (ms; the most a window fire may)… */
 const HOUSE_FIRE_TELL_MS = 90_000;
 /** …and is told again this often while it burns here, so it never goes out there on its own */
@@ -502,6 +509,8 @@ export function vehicleLayer(
   wormMotion: () => WormMotion = () => ({ under: false, seq: 0, rear: 0, speed: 0, peek: 0, peekSeq: 0, arch: null, archSeq: 0, slam: null, slamSeq: 0, emerge: null }),
   carAirRoll: () => number = () => 0,
   parachuteSize: () => number = () => 0,
+  /** the bed of a river or a lake under a foot (null: no water there) */
+  waterBed: (p: Position, altitude: number) => number | null = () => null,
 ): VehicleSceneLayer {
   const scene = new VehicleScene();
   const camera = new THREE.Camera();
@@ -805,6 +814,7 @@ export function vehicleLayer(
   const playerShadow = makeShadow(car.length, car.length * 0.44);
   /** sinking in a river (Ground.tickPlunge): no shadow on the water */
   let sinkingUntil = 0;
+  let lastBubbles = 0;
   let fighterShadow: THREE.CanvasTexture | undefined;
   let ufoShadow: THREE.DataTexture | undefined;
   /**
@@ -915,6 +925,39 @@ export function vehicleLayer(
   let surfaceAt = 0;
   let lastFrame = 0;
   const tireTracks = new TireTracks(scene);
+  const waterWake = new WaterWake(scene);
+  /** the player's feet that were over the water's surface a frame ago */
+  let feetOver: boolean[] = [];
+  /** The water's surface cuts whoever is in it. A foot that comes down through it sends out a ring;
+   * a body moving in it (a car, a tank, the worm) trails two waves. */
+  function wadeWaves(here: Position, heading: number, carAlt: number, now: number) {
+    const feet = mech ? mech.soles()
+      : spider && dragon ? dragon.feet.map(foot => {
+        const at = spider!.partEnu(foot, heading);
+        return { position: offsetPosition(here, at.e, at.n), altitude: carAlt + at.u, width: 2.2 * DRAGON_SCALE };
+      }) : null;
+    const over = feet?.map((foot, i) => {
+      if (!onWater(foot.position)) return true;
+      const level = map.waterLevelAt(foot.position)!;
+      if (foot.altitude > level) return true;
+      if (feetOver[i]) {
+        const at = eastNorth(here, foot.position);
+        fx.altitude = carAlt;
+        fx.waterRing(here, level - carAlt, foot.width, now, at.east, at.north);
+      }
+      return false;
+    });
+    feetOver = over ?? [];
+    const level = !feet && !spider && now >= sinkingUntil && onWater(here) ? map.waterLevelAt(here) : null;
+    waterWake.update(here, heading, carAlt, level != null && carAlt < level ? level : null,
+      trackedOf(currentCar.id)?.width ?? (worm ? WORM_RADIUS * 2 : carWidth), worm ? WORM_RADIUS * 2 : currentCar.length, vehicle.speed ?? 0, now);
+  }
+  /** water there, and not a bridge over it: wheels wading in it leave no marks and raise no dust */
+  const onWater = (p: Position) => {
+    if (map.waterLevelAt(p) == null) return false;
+    const ground = map.drawnGroundAt(p);
+    return ground == null || !map.isDeckAt(p, ground);
+  };
   const targets = new Map<string, TargetState>();
   let playerWreckSerial = 0;
   const pickups = new Map<string, { position: Position; mesh: THREE.Object3D; phase: number; coin: boolean; instanced: boolean; ground: number | null; drop?: { from: Position; at: number; up?: number } }>();
@@ -1197,7 +1240,7 @@ export function vehicleLayer(
    */
   /** A foot's support: terrain or a roof up to `step` above the body, never more than `down` below it. */
   const footing = (point: Position, hint: number, radius = 0, step = 0.6, down = 1.2) => {
-    const terrain = map.groundAt(point, hint);
+    const terrain = waterBed(point, hint) ?? map.groundAt(point, hint);
     const roof = roofAt(point, hint + step, radius);
     const under = Math.max(terrain ?? -Infinity, roof ?? -Infinity);
     if (!Number.isFinite(under)) return null;
@@ -2436,6 +2479,46 @@ export function vehicleLayer(
     if (roof != null && Math.abs(roof - approx) < 0.3 && incline < 1.25) return flatContact;
     return { position: hit.point, altitude: hit.altitude, normal: new THREE.Vector3(...hit.normal) };
   }
+  /** footprints of posed rigs, kept a moment: a live beast's for a couple of frames, a wreck's till it has settled and then for good */
+  const hulls = new WeakMap<object, { until: number; boxes: readonly GroundBox[] }>();
+  function hullOf(of: { rig?: MechRig; spiderRig?: SpiderRig; wormRig?: WormRig; root: THREE.Object3D }, car: Car, heading: number, altitude: number, explodedAt: number | null) {
+    const now = performance.now(), kept = hulls.get(of);
+    if (kept && now < kept.until) return kept.boxes;
+    const posed = of.rig ?? of.spiderRig;
+    let boxes = of.wormRig ? wormHull(of.wormRig.rings, heading)
+      : posed && (explodedAt != null || !of.rig?.model.tracks) ? groundHull(posed.hullParts(), of.root, vehicle.heading, heading, altitude - height())
+        : groundBoxes(car);
+    if (!of.wormRig && !boxes.length) boxes = groundBoxes(car);
+    hulls.set(of, { until: explodedAt == null ? now + HULL_KEEP_MS : now - explodedAt < WRECK_SETTLES_MS ? now + 250 : Infinity, boxes });
+    return boxes;
+  }
+
+  function obstaclesNear(position: Position, reach: number, known: (id: string) => boolean) {
+    const out: GroundObstacle[] = [];
+    for (const target of targets.values()) {
+      const { car } = target;
+      if (!within(position, target.position, reach + car.length * 0.6) || target.ufo || target.fighter || target.crushed
+        || target.waterSink != null || carried?.id === target.id || !target.loaded || known(target.id)) continue;
+      const wreck = target.destroyed;
+      if (wreck && (target.deathPhase === 'shattered' || target.deathPhase === 'tumble') || !wreck && stillArriving(target.city)) continue;
+      const altitude = target.altitude ?? map.groundAt(target.position, null);
+      if (altitude == null) continue;
+      const rigged = target.rig ?? target.spiderRig ?? target.wormRig;
+      out.push({ id: target.id, car, position: target.position, altitude, speed: wreck ? 0 : target.speed ?? 0, wreck, shared: target.sharedHp != null,
+        // (a wheeled wreck lies turned by its tumble)
+        heading: wreck && !rigged ? target.heading - target.spinY : target.heading,
+        boxes: rigged ? hullOf(target, car, target.heading, altitude, wreck ? target.explodedAt : null) : groundBoxes(car) });
+    }
+    // other players' cars meet ours in NetPlayers; what stands on feet, or is a worm, is known only here
+    for (const remote of remotes.values()) {
+      const { spec } = remote;
+      if (!standsOnFeet(spec.car.id) || spec.hp === 0 || !within(position, spec.position, reach + spec.car.length * 0.6)) continue;
+      out.push({ id: `net:${spec.id}`, car: spec.car, position: spec.position, altitude: spec.altitude, heading: spec.heading, speed: spec.speed ?? 0,
+        wreck: false, shared: false, boxes: hullOf(remote, spec.car, spec.heading, spec.altitude, null) });
+    }
+    return out;
+  }
+
   function lizardCarSupport(point: Position, altitude: number) {
     let top: number | null = null;
     const sample = (at: Position, base: number | null, heading: number, car: Car, model?: THREE.Object3D, crushed = false) => {
@@ -2471,7 +2554,7 @@ export function vehicleLayer(
 
   /** The dragon's foot: on the ground, or on a roof no more than a step above the body; never a step below it. */
   function dragonFooting(p: Position, approx: number) {
-    const floor = map.groundAt(p, approx);
+    const floor = waterBed(p, approx) ?? map.groundAt(p, approx);
     const top = map.world.roofAt(p[0], p[1], map.exaggeration);
     const roof = top != null && top - approx < DRAGON_STEP_HEIGHT ? top : null;
     const under = Math.max(roof ?? -Infinity, floor ?? -Infinity);
@@ -4417,6 +4500,8 @@ export function vehicleLayer(
   }
 
   function saucerTarget(target: TargetState) {
+    // a beast or a mech: at its body, as the rockets' lock
+    if (bodyAim(target, performance.now())) return lockPoint(target);
     return { position: target.position, altitude: height() + targetLift(target) + (target.ufo ? 0 : 1.3) };
   }
 
@@ -4737,8 +4822,24 @@ export function vehicleLayer(
   let lockScanAt = 0;
 
   /**
-   * Height of a large body's middle, in the model's own frame (m). A metre off the ground put the
-   * bracket under a dinosaur's feet; it belongs on the figure. The box itself stays the usual size.
+   * Where a lock aims on a body with a hit shape (a mech, a tank, a beast, a worm), ENU from its spot:
+   * on what the rockets hit, not its spot on the ground (a worm's head is down a hole, its body arched
+   * behind). Looked at again every 50 ms. undefined: no hit shape; null: none of it out to hit.
+   */
+  const bodyAims = new WeakMap<TargetState, { at: number; aim: Enu | null }>();
+  function bodyAim(target: TargetState, now: number): Enu | null | undefined {
+    const rig = rigOf(target);
+    if (!rig || !target.loaded) return undefined;
+    const cached = bodyAims.get(target);
+    if (cached && now - cached.at < 50) return cached.aim;
+    const aim = rig.aimPoint(target.heading);
+    bodyAims.set(target, { at: now, aim });
+    return aim;
+  }
+
+  /**
+   * Height of a large body's middle, in the model's own frame (m): a bus, a saucer (a rig's body
+   * answers for itself, above). The box itself stays the usual size.
    */
   type FigureFrame = { at: number; ready: boolean; y: number };
   const figureFrames = new WeakMap<TargetState, FigureFrame>();
@@ -4747,15 +4848,10 @@ export function vehicleLayer(
   const figureSize = new THREE.Vector3(), figureCenter = new THREE.Vector3();
   /** A bus, a beast, a saucer: long enough that a bracket on the axle misses the body. Not the jet. */
   const largeLockBody = (target: TargetState) => target.car.id !== FIGHTER_ID && target.car.length >= 10;
-  /** Chest height until the meshes have been measured (a dinosaur stands up a frame later). */
+  /** Its middle's height until the meshes have been measured. */
   function nominalFigure(target: TargetState): number | null {
     if (!largeLockBody(target)) return null;
-    const id = target.car.id;
-    if (id === DINO_ID) return standHeight(DINO_CHASSIS) * DINO_SCALE;
-    if (id === DRAGON_ID) return 5.4 * DRAGON_SCALE;
-    if (id === WORM_ID) return WORM_RADIUS * 0.9;
-    if (id === SPIDER_ID) return 4.1;
-    if (id === SAUCER_ID || target.ufo) return 0;
+    if (target.car.id === SAUCER_ID || target.ufo) return 0;
     return Math.min(3.2, target.car.length * 0.18);
   }
   /** Glow, beams and the saucer's column: not part of the figure. */
@@ -4785,9 +4881,7 @@ export function vehicleLayer(
     }
     figureBox.getSize(figureSize);
     figureBox.getCenter(figureCenter);
-    const span = Math.max(figureSize.x, figureSize.y, figureSize.z);
-    // before its legs plant, a dinosaur's hips are still on the origin: not a body yet
-    const ready = target.car.id === DINO_ID ? figureCenter.y > 8 : span > 4;
+    const ready = Math.max(figureSize.x, figureSize.y, figureSize.z) > 4;
     const frame = { at: now, ready, y: figureCenter.y };
     figureFrames.set(target, frame);
     return ready ? frame : null;
@@ -4795,9 +4889,12 @@ export function vehicleLayer(
 
   function lockPoint(target: TargetState): ShotPoint {
     const base = height() + targetLift(target);
+    const now = performance.now();
+    const aim = bodyAim(target, now);
+    if (aim) return { position: offsetPosition(target.position, aim.e, aim.n), altitude: base + aim.u };
     const body = target.ufo ? 0 : target.fighter ? 1.6 : target.rig ? 1.5 : 1.1;
     if (!largeLockBody(target)) return { position: target.position, altitude: base + body };
-    const frame = figureFrame(target, performance.now());
+    const frame = figureFrame(target, now);
     if (frame) return { position: target.position, altitude: base + frame.y };
     const nom = nominalFigure(target);
     return { position: target.position, altitude: base + (nom ?? body) };
@@ -4813,7 +4910,10 @@ export function vehicleLayer(
 
   function lockView(target: TargetState, here: Position, altitude: number, range: number) {
     if (!target.loaded || !canBeHit(target) || target.deathPhase || target.battle?.team === 'blue'
-      || target.parked || target.propWreck || target.ufo?.hidden || target.city?.worm?.under) return null;
+      || target.parked || target.propWreck || target.ufo?.hidden) return null;
+    // a body with nothing of it out to hit (a worm all down its hole): nothing to lock on. Half way
+    // up out of its hole, or with its tail still going in, the worm is there to lock on.
+    if (bodyAim(target, performance.now()) === null) return null;
     const point = lockPoint(target);
     const d = eastNorth(here, point.position);
     const distance = Math.hypot(d.east, d.north, point.altitude - altitude);
@@ -4903,7 +5003,7 @@ export function vehicleLayer(
       n: -Math.sin(heading) * right + Math.cos(heading) * ahead, u: FIGHTER_ROLL_AXIS + high * Math.cos(pitch) + forward * Math.sin(pitch) };
   }
 
-  function stepJetSalvo(now: number, here: Position, heading: number, carAlt: number) {
+  function stepJetSalvo(now: number, here: Position, heading: number, carAlt: number, speed: number) {
     const queued = jetSalvos[0];
     if (holdFire || !queued || now < Math.max(queued.at, jetNextWaveAt, jetReload)) return;
     jetSalvos.shift();
@@ -4922,7 +5022,7 @@ export function vehicleLayer(
     for (const { x, y, z } of stations) {
       const at = fighterPort(heading, p, bank, -x, z, y);
       rockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, target, now, FIGHTER_ROCKETS,
-        all ? -x * 0.075 : 0, true, bank, locked?.homing);
+        all ? -x * 0.075 : 0, true, bank, locked?.homing, speed);
       fx.altitude = carAlt;
       fx.muzzle(here, at, dir, now);
     }
@@ -5701,6 +5801,10 @@ export function vehicleLayer(
       fx.carSplash(here, { e: 0, n: 0, u: 0.25 }, now, scale);
       sinkingUntil = now + ms;
     },
+    waterRing(level, width) {
+      fx.altitude = height();
+      fx.waterRing(vehicle.position, level - height(), width, performance.now());
+    },
     setCar(next) {
       if (next.id === currentCar.id && next.path === currentCar.path && next.color === currentCar.color) return;
       playerBroken = playerSmoking = false;
@@ -6007,6 +6111,13 @@ export function vehicleLayer(
     },
     lizardCarSupport,
     dinoRunOver,
+    obstaclesNear,
+    pushWreck(id, position) {
+      const target = targets.get(id);
+      if (!target?.destroyed) return;
+      target.position = position;
+      target.altitude = map.groundAt(position, target.altitude) ?? target.altitude;
+    },
     aliveTargetCount: () => [...targets.values()].filter(target => !target.destroyed && !extraIds.has(target.id)).length,
     isTargetAlive: id => {
       const target = targets.get(id);
@@ -6341,15 +6452,35 @@ export function vehicleLayer(
       }
       // tailpipes, tyre smoke and tyre dust: wheeled cars only (not walkers, beasts, the worm, tanks, aircraft)
       const wheeled = isWheeledCar(currentCar.id) && !saucer;
+      const onTyres = wheeled && !onWater(here);
       if (wheeled && vehicle.throttle && now - lastSpawn > 45) {
         lastSpawn = now;
-        spawn(1, now);
-        spawn(-1, now);
+        // a tail pipe under the water blows bubbles and no smoke (the Howler's stacks stand clear of it)
+        const pipe = currentCar.id === '03' ? 1.85 : 0.3;
+        const tail = offsetPosition(here, -Math.sin(heading) * currentCar.length * 0.52, -Math.cos(heading) * currentCar.length * 0.52);
+        const level = onWater(tail) ? map.waterLevelAt(tail) : null;
+        if (level != null && carAlt + pipe < level) {
+          fx.altitude = carAlt;
+          const at = eastNorth(here, tail);
+          for (const side of [-0.65, 0.65]) fx.bubbles(here, { e: at.east + Math.cos(heading) * side, n: at.north - Math.sin(heading) * side, u: level - carAlt }, 0.22, 1, now);
+        } else {
+          spawn(1, now);
+          spawn(-1, now);
+        }
+      }
+      // going down, the air comes out of it
+      if (now < sinkingUntil && now - lastBubbles > 45) {
+        const level = map.waterLevelAt(here);
+        if (level != null) {
+          lastBubbles = now;
+          fx.altitude = carAlt;
+          fx.bubbles(here, { e: 0, n: 0, u: level - carAlt }, Math.min(8, currentCar.length * 0.3), 3, now);
+        }
       }
       const drift = vehicle.slip ?? 0, speed = vehicle.speed ?? 0;
       const staging = Math.abs(speed) < 1 ? vehicle.staging ?? 0 : 0;
       stagingHeat = Math.max(0, Math.min(1, stagingHeat + dt * (staging > 0 ? 0.45 : -2.5)));
-      if (wheeled && staging > 0.04 && now - lastStagingSmoke > 70 - 45 * staging) {
+      if (onTyres && staging > 0.04 && now - lastStagingSmoke > 70 - 45 * staging) {
         lastStagingSmoke = now;
         const rear = offsetPosition(here, -Math.sin(heading) * currentCar.length * 0.36, -Math.cos(heading) * currentCar.length * 0.36);
         fx.altitude = height();
@@ -6357,14 +6488,14 @@ export function vehicleLayer(
       }
       // a clutch launch: the rear tyres light up — puffs twice as big, twice as often
       const launching = vehicle.launching ?? 0;
-      if (wheeled && launching > 0.05 && now - lastLaunchSmoke > 22) {
+      if (onTyres && launching > 0.05 && now - lastLaunchSmoke > 22) {
         lastLaunchSmoke = now;
         const rear = offsetPosition(here, -Math.sin(heading) * currentCar.length * 0.36, -Math.cos(heading) * currentCar.length * 0.36);
         fx.altitude = height();
         fx.launchSmoke(here, heading, currentCar.length, launching, now, map?.surfaceAt(rear) ?? 'paved');
       }
       const slip = Math.abs(drift);
-      if (wheeled && slip > 0.28 && Math.abs(speed) > 3) {
+      if (onTyres && slip > 0.28 && Math.abs(speed) > 3) {
         const dustGap = 45 - Math.min(25, slip * 20);
         if (now - lastDust > dustGap) {
           lastDust = now;
@@ -6435,7 +6566,7 @@ export function vehicleLayer(
       }
       updateRocketLock(now, here, carAlt);
       stepSalvo(now, here, heading, carAlt);
-      stepJetSalvo(now, here, heading, carAlt);
+      stepJetSalvo(now, here, heading, carAlt, vehicle.speed ?? 0);
       {
         const collision: Pick<RocketWorld, 'ground' | 'wall'> = {
           ground: (p, hint) => {
@@ -7124,7 +7255,8 @@ export function vehicleLayer(
       const hoverThrust = timeMachineThrust();
       const tracked = hoverThrust === 0 ? trackedOf(currentCar.id) : null;
       const hasTyres = !tracked && isWheeledCar(currentCar.id) && !saucer && hoverThrust === 0;
-      tireTracks.update(here, heading, 1, currentCar.length, carAlt, p => map.drawnGroundAt(p),
+      wadeWaves(here, heading, carAlt, now);
+      tireTracks.update(here, heading, 1, currentCar.length, carAlt, p => onWater(p) ? null : map.drawnGroundAt(p),
         tracked ? tracked.trackHalf : Math.max(0.55, carWidth / 2 - 0.2), Boolean(tracked) || hasTyres,
         tracked ? { pitch: tracked.trackPitch, shoe: tracked.trackShoe, width: tracked.trackWidth } : null);
       let livePuffs = 0;

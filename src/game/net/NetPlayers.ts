@@ -5,10 +5,10 @@ import type { TrafficCar, WalkerPose } from '@/net/protocol';
 import type { WorldChange } from '@/net/worldDamage';
 import type { CarPose, RailSegment, TrainAction } from '../Trains.ts';
 import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
-import { bumpDamage, metersBetween, resolveVehicleCollision, type Position, type VehicleController } from '../VehicleController.ts';
+import { contactHeight, groundBoxes, recoil, resolveContact, standsOnFeet, within } from '../vehicleContact.ts';
+import { bumpDamage, metersBetween, outweighs, type Position, type VehicleController } from '../VehicleController.ts';
 import { nameIndicator, placeIndicator, type IndicatorView } from '../hud/indicators.ts';
 import { LIZARD_ID } from '../Spider.ts';
-import { trackedOf } from '../mech/MechSpec.ts';
 
 /** other players' map marker and the name over their health bar */
 export const PLAYER_MARKER_COLOR = '#7cf0b0';
@@ -162,7 +162,8 @@ export class NetPlayers {
 
   /**
    * Bump into other players. Each client moves only its own car: we take the whole
-   * separation and lose some pace; the other side does the same on its screen.
+   * separation and lose some pace; the other side does the same on its screen. Whoever far outweighs
+   * the other stays as they were. A giant's feet and a worm's rings are the layer's (see Combat's obstacles).
    */
   bump(now: number) {
     if (!this.remotes.length || this.busy) return; // on a mission nobody's bumper touches us
@@ -170,22 +171,29 @@ export class NetPlayers {
     const altitude = this.game.altitude();
     const ownCar = this.game.car();
     for (const remote of this.remotes) {
-      if (remote.busy || Math.abs(remote.altitude - altitude) > 3) continue; // a bridge above, a road below
+      if (remote.busy || !within(remote.position, vehicle.position, 450)) continue;
       const remoteCar = carOf(remote.car);
+      // a bridge above, a road below
+      if (Math.abs(remote.altitude - altitude) > Math.max(3, contactHeight(remote.altitude < altitude ? remoteCar : ownCar))) continue;
+      if (standsOnFeet(remoteCar.id) && !standsOnFeet(ownCar.id) || outweighs(ownCar.mass, remoteCar.mass)) continue;
       if (ownCar.id === LIZARD_ID && isLowRoadCar(remoteCar) || remoteCar.id === LIZARD_ID && isLowRoadCar(ownCar)) continue;
-      const hit = resolveVehicleCollision(
-        { position: vehicle.position, heading: vehicle.heading, speed: vehicle.speed, length: ownCar.length, width: trackedOf(ownCar.id)?.width },
-        { position: remote.position, heading: remote.heading, speed: remote.speed, length: remoteCar.length, width: trackedOf(remoteCar.id)?.width },
+      const hit = resolveContact(
+        { position: vehicle.position, heading: vehicle.heading, speed: vehicle.speed, mass: ownCar.mass, boxes: groundBoxes(ownCar) },
+        { position: remote.position, heading: remote.heading, speed: remote.speed, mass: remoteCar.mass, boxes: groundBoxes(remoteCar) },
       );
       if (!hit) continue;
       // our share plus theirs: where they would have been pushed, we go the other way
       const next: Position = [hit.a[0] - (hit.b[0] - remote.position[0]), hit.a[1] - (hit.b[1] - remote.position[1])];
       if (this.game.canMove(vehicle.position, next, vehicle.heading)) vehicle.position = next;
+      // (how hard it was, before we are thrown back)
+      const impact = Math.abs(vehicle.speed) + Math.abs(remote.speed);
+      const thrown = outweighs(remoteCar.mass, ownCar.mass);
+      if (thrown) recoil(vehicle, remote, hit.axis);
       if (now - (this.bumpedAt.get(remote.id) ?? 0) < 280) continue;
       this.bumpedAt.set(remote.id, now);
       // both sides take the knock, each on their own screen
-      this.game.bumped(bumpDamage(Math.abs(vehicle.speed) + Math.abs(remote.speed)));
-      vehicle.speed *= 0.6;
+      this.game.bumped(bumpDamage(impact));
+      if (!thrown) vehicle.speed *= 0.6;
     }
   }
 

@@ -101,6 +101,8 @@ test('empty tank at a station offers fuel once per visit and only requests a tow
   const game = session(), events = [];
   game.setTargetVehicles(place.coords, 0);
   game.fuel.level = 0;
+  game.altitude = 0;
+  game.map.groundAt = () => 0;
   game.places = { stations: new Map([['a', { id: 'a', position: [...place.coords] }]]),
     banks: new Map(), repairShops: new Map(), dealerships: new Map() };
   game.travel = game.dealer = { open: false };
@@ -109,6 +111,14 @@ test('empty tank at a station offers fuel once per visit and only requests a tow
   game.updateFuel(0);
   game.updateFuel(0);
   assert.deepEqual(events, ['fuel']);
+  // a visit is on the street: not over the pumps in the air or on the roof
+  game.offeredService = null;
+  game.altitude = 12;
+  game.vehicle.speed = 1;
+  game.updateFuel(0);
+  assert.deepEqual(events, ['fuel']);
+  game.altitude = 0;
+  game.offeredService = 'a';
   game.vehicle.speed = 3;
   game.vehicle.position = [0, 0];
   game.updateFuel(0);
