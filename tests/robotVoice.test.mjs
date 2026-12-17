@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import cuts from '../src/audio/voiceClips.json' with { type: 'json' };
-const { parseBank, synthesize, synthesizeLine, renderVoiceTrack, defaultPatch, presets, linesFor, lines, rate, readPatch, savePatch } = await import('../src/audio/robotVoice.ts');
+const { stressFrame, parseBank, synthesize, synthesizeLine, renderVoiceTrack, defaultPatch, presets, linesFor, lines, rate, readPatch, savePatch } = await import('../src/audio/robotVoice.ts');
 const { MECH_ID, TANK_ID, BATTLE_TANK_ID, DRAGON_ID, robotVoiceFor } = await import('../src/game/mech/MechSpec.ts');
 const { GameAudio } = await import('../src/audio/GameAudio.ts');
 
@@ -72,7 +72,7 @@ test('Bass is audible above the sub range without simply turning up the whole vo
 });
 
 test('the roar adds bass to the opening words without covering consonants or filling pauses', () => {
-  const patch = defaultPatch('dragon', 'abyss');
+  const patch = { ...defaultPatch('dragon', 'abyss'), drive: 100, metal: 49, accent: 0 };
   const original = synthesize(clips.order, patch);
   const spoken = synthesizeLine(clips, 'order', patch);
   assert.equal(spoken.length, original.length);
@@ -95,7 +95,7 @@ test('the carrier is repeatable and tuning pitch does not change speech speed', 
   assert.ok(synthesize(clip, {...presets.standard, speed: 120}).length < a.length);
 });
 
-test('only the walker and heavy tank use Atlas, with the same mix except for pitch', () => {
+test('only the walker and heavy tank use Atlas, each with its own Abyss mix', () => {
   assert.equal(robotVoiceFor(MECH_ID), 'mech');
   assert.equal(robotVoiceFor(TANK_ID), 'tank');
   assert.equal(robotVoiceFor(BATTLE_TANK_ID), null);
@@ -103,18 +103,20 @@ test('only the walker and heavy tank use Atlas, with the same mix except for pit
   assert.equal(robotVoiceFor('01'), null);
   const tank = defaultPatch('tank', 'abyss'), mech = defaultPatch('mech', 'abyss');
   assert.deepEqual(tank, {
-    bass: 86, hall: 56, pitch: 40, speed: 91, formant: 70, brightness: 87, sub: 18, metal: 30, drive: 9, echo: 18,
+    bass: 100, hall: 55, pitch: 42, speed: 95, formant: 70, brightness: 87, sub: 18, metal: 35, drive: 50, echo: 49, accent: 10,
   });
-  assert.deepEqual(mech, {...tank, pitch: 45});
+  assert.deepEqual(mech, {
+    bass: 98, hall: 25, pitch: 44, speed: 100, formant: 70, brightness: 100, sub: 18, metal: 0, drive: 41, echo: 46, accent: 10,
+  });
   const a = synthesize(clips.scan, mech), b = synthesize(clips.scan, tank);
-  assert.equal((a.length / rate).toFixed(2), '2.14');
-  assert.equal(a.length, b.length);
+  assert.equal((a.length / rate).toFixed(2), '2.03');
+  assert.ok(a.length < b.length);
   assert.notDeepEqual(a, b);
 });
 
 test('the dragon has its own vocabulary and Abyss tuning', () => {
   assert.deepEqual(defaultPatch('dragon', 'abyss'), {
-    bass: 100, hall: 42, pitch: 40, speed: 70, formant: 70, brightness: 100, sub: 28, metal: 49, drive: 100, echo: 36,
+    bass: 100, hall: 48, pitch: 40, speed: 83, formant: 70, brightness: 100, sub: 28, metal: 0, drive: 58, echo: 32, accent: 11,
   });
   assert.equal(linesFor('mech').length, 19);
   assert.deepEqual(linesFor('mech'), linesFor('tank'));
@@ -133,11 +135,11 @@ test('game and lab share independent, range-checked voice settings', t => {
   } });
   t.after(() => { delete globalThis.localStorage; });
   data.set('omni.voice.2.atlas.abyss', JSON.stringify({ pitch: 40 }));
-  assert.equal(readPatch('mech').pitch, 45);
+  assert.equal(readPatch('mech').pitch, 44);
   savePatch('tank', {...presets.standard, pitch: 110, speed: 0}, 'standard');
   assert.deepEqual(readPatch('tank'), {...presets.standard, pitch: 110});
   savePatch('mech', {...readPatch('mech'), bass: 95}, 'abyss');
-  const oldDragon = { bass: 33, hall: 25, pitch: 76, speed: 60, formant: 95, brightness: 68, sub: 17, metal: 12, drive: 20, echo: 7 };
+  const oldDragon = { bass: 33, hall: 25, pitch: 76, speed: 60, formant: 95, brightness: 68, sub: 17, metal: 12, drive: 20, echo: 7, accent: 0 };
   savePatch('dragon', oldDragon, 'abyss');
   assert.deepEqual(readPatch('dragon'), defaultPatch('dragon', 'abyss'));
   savePatch('dragon', {...oldDragon, drive: 80}, 'abyss');
@@ -145,10 +147,10 @@ test('game and lab share independent, range-checked voice settings', t => {
   savePatch('dragon', defaultPatch('dragon', 'abyss'), 'abyss');
   savePatch('dragon', {...readPatch('dragon'), speed: 75}, 'abyss');
   assert.deepEqual(readPatch('dragon'), {...defaultPatch('dragon', 'abyss'), speed: 75});
-  assert.deepEqual(readPatch('mech'), {...presets.abyss, pitch: 45, bass: 95});
+  assert.deepEqual(readPatch('mech'), {...defaultPatch('mech', 'abyss'), bass: 95});
   assert.deepEqual(readPatch('tank', 'abyss'), presets.abyss);
   assert.equal(readPatch('tank').pitch, 110);
-  assert.equal(defaultPatch('mech', 'abyss').bass, 86);
+  assert.equal(defaultPatch('mech', 'abyss').bass, 98);
 });
 
 test('the game MP3s contain a cut for every line of both Voice Lab presets', () => {
@@ -309,4 +311,17 @@ test('custom dragon tuning is prepared off-thread once and switching back restor
   savePatch('dragon', presets.standard, 'standard');
   await sound.voices.get(sound.ctx, 'dragon');
   assert.deepEqual(requests, ['/sfx/voices/dragon-standard.mp3']);
+});
+
+test('Accent lifts stressed syllables without changing timing', () => {
+  const flat = { ...defaultPatch('dragon', 'abyss'), accent: 0 };
+  const a = synthesize(clips.order, flat, [62]), b = synthesize(clips.order, { ...flat, accent: 60 }, [62]);
+  assert.equal(a.length, b.length);
+  assert.notDeepEqual(a, b);
+  assert.ok(synthesize(new Uint8Array(clips.order.length), { ...flat, accent: 100 }, [62]).every(s => s === 0));
+});
+
+test('every marked stress falls inside its clip', () => {
+  for (const [line, marks] of Object.entries(stressFrame)) for (const at of marks) assert.ok(at >= 0 && at < clips[line].length / 40, line);
+  assert.deepEqual(stressFrame.humans, [12, 73]);
 });

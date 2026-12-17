@@ -14,7 +14,7 @@ import { INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_HALF_HEIGHT, UFO_RADIUS } 
 import { saucerCamera } from '@/world3d/map/camera';
 import { mapConfig, cars as carsConfig, carPrice, compareFleet, isShopCar, isWheeledCar, ownedVehicles, SERVICE_IDS, stationService, STARTING_CASH, type City, type Car, vehicleConfig, vehicleName } from '@/config/vehicle.config';
 import { cameraConfig, lookAheadFor, zoomForDistance } from '@/config/camera.config';
-import { VehicleController, offsetPosition, wantsMechJets, type Position } from './VehicleController.ts';
+import { VehicleController, offsetPosition, type Position } from './VehicleController.ts';
 import { GameAudio } from '@/audio/GameAudio';
 import { vehicleLayer, type TargetVehicle, type VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import type { VehicleShotKind } from '@/rendering/vehicleLayer/types';
@@ -448,7 +448,7 @@ export class GameEngine {
 
   private releaseStartupCars?: () => void;
 
-  /** Prepare every vehicle the player can select, starting with the current one. The loader waits for the garage. */
+  /** Prepare every vehicle, starting with the current one and the garage: the loader waits for them all (shop and traffic too). */
   preloadStartupModels() {
     const layer = this.combatLayer;
     if (!layer) return;
@@ -1489,11 +1489,9 @@ export class GameEngine {
     return true;
   }
 
-  /** Air steering uses the same pack and bar as lift, even with Space released. */
   private tickNitro(dt: number) {
     const mech = this.isMech();
-    const requested = mech ? wantsMechJets(this.keys, this.ground.airborne) : this.keys.has('Space');
-    this.nitro.tick(dt, requested && !this.hauler.onCable && !this.combat.dying, !this.fuel.empty, mech ? NITRO_BURN_S * 2 : NITRO_BURN_S);
+    this.nitro.tick(dt, this.keys.has('Space') && !this.hauler.onCable && !this.combat.dying, !this.fuel.empty, mech ? NITRO_BURN_S * 2 : NITRO_BURN_S);
   }
 
   /** The layer the edge arrows (off-frame goals) live in, made on first need. */

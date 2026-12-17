@@ -304,7 +304,7 @@ test('on the jets or in the air A/D strafe; just walking they turn', async () =>
   assert.ok(walking.heading > 0.5, 'turned right');
 });
 
-test('after lift the mech can redirect a fall quickly, with one speed limit for every heading', () => {
+test('only Space fires the jets: let go in the air and it brakes as it falls', () => {
   for (const c of CHASSIS) {
     const top = c.speed * c.jet;
     const body = new VehicleController([0, 0], 90);
@@ -314,20 +314,19 @@ test('after lift the mech can redirect a fall quickly, with one speed limit for 
     };
     fly(60, 'Space');
     assert.ok(body.jetUp > 0.99);
-    fly(30, 'KeyW');
-    assert.ok(body.boost > 0.99 && body.jetUp < 0.01);
-    assert.ok(body.speed > top * 0.9 && body.position[0] * 111319 > 8, 'a short fall clears a street');
+    // Space and W: ahead on the jets, swung to 45°
+    fly(120, 'Space', 'KeyW');
+    assert.ok(body.boost > 0.99 && body.speed > c.speed * 1.5 && body.speed <= top, `jets ahead: ${body.speed.toFixed(1)} of ${top.toFixed(1)}`);
+    // W still held, Space let go: the jets cut out and it brakes to a walking pace
+    fly(45, 'KeyW');
+    assert.ok(body.boost < 0.1, `jets out: boost ${body.boost.toFixed(2)}`);
+    assert.ok(body.speed <= c.speed + 0.05, `braked to a walk: ${body.speed.toFixed(1)}`);
+    // A or D alone light no jets either
     fly(30, 'KeyA');
-    assert.ok(body.strafe < -top * 0.9 && body.speed < top * 0.1);
-    assert.ok(body.position[1] > 0 && body.jetUp > 0.99, 'strafing left while facing east goes north');
-    fly(15, 'KeyD');
-    assert.ok(body.strafe > top * 0.4, 'can reverse a strafe before landing');
-    fly(90, 'KeyD', 'KeyW');
-    assert.ok(Math.abs(body.speed - body.strafe) < 0.05);
-    assert.ok(Math.hypot(body.speed, body.strafe) <= top);
-    assert.equal(body.heading, Math.PI / 2);
+    assert.ok(body.boost < 0.1 && body.strafe < 0 && Math.abs(body.strafe) <= c.speed * 1.8 + 0.05);
     fly(30);
-    assert.ok(body.boost < 0.1 && Math.hypot(body.speed, body.strafe) < 0.5, 'release arrests the drift');
+    assert.ok(Math.hypot(body.speed, body.strafe) < 0.5, 'release arrests the drift');
+    assert.equal(body.heading, Math.PI / 2);
   }
 });
 

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { moonIllumination, siderealAngle, skyDirection, sunPosition } from '../src/world3d/astro.ts';
-import { computeLighting, moonShownAt } from '../src/world3d/map/lighting.ts';
+import { moonIllumination, moonPosition, siderealAngle, skyDirection, sunPosition } from '../src/world3d/astro.ts';
+import { computeLighting, moonKeyHeight, type Lighting } from '../src/world3d/map/lighting.ts';
 import { GALACTIC, skyTurn, starField } from '../src/world3d/map/stars.ts';
 import { CityGlow, faintestStar, skyGlow, townGlow, townLight } from '../src/world3d/map/cityGlow.ts';
 import { mercatorX, mercatorY } from '../src/world3d/mercator.ts';
@@ -61,24 +61,46 @@ test('towns that will not load leave a suburb sky and are not asked for every fr
   assert.ok(asked > after, 'asked again later');
 });
 
-test('the moon shows the phase of the day, its bright side toward the sun, and is never out of sight at night', () => {
+test('the moon is the real one in the day\'s phase, its bright side toward the sun, and lights the night from its side', () => {
   for (let day = 1; day <= 29; day += 2) {
     const date = new Date(Date.UTC(2026, 11, day, 5));
     const light = computeLighting(date, 40.75, -73.98);
-    assert.ok(light.night === 1 && light.moonPos.altitude > 0.4, `day ${day}`);
+    const real = moonPosition(date, 40.75, -73.98);
+    assert.ok(light.night === 1 && light.moonPos.altitude === real.altitude && light.moonPos.azimuth === real.azimuth, `day ${day}`);
     // the share of the face seen from here that the light falls on
     const seen = (1 - light.moonLit.dot(light.moonDir)) / 2;
     assert.ok(Math.abs(seen - moonIllumination(date).fraction) < 0.02, `day ${day}: ${seen}`);
-    assert.ok(light.dir.angleTo(light.moonDir) < 1e-6, 'the moonlight comes from the moon');
+    // the moonlight comes from the moon's bearing, from the moon itself when it stands high
+    const bearing = (v: THREE.Vector3) => Math.atan2(v.x, -v.z);
+    assert.ok(Math.abs(Math.sin(bearing(light.dir) - bearing(light.moonDir))) < 1e-6, `day ${day}: from the moon's side`);
+    assert.ok(light.dir.y > 0.4, `day ${day}: from high enough to light the streets`);
+    if (real.altitude > 0.8) assert.ok(light.dir.angleTo(light.moonDir) < 0.01, `day ${day}: from the moon`);
   }
 });
 
-test('the moon is lifted without a jump, and not at all by day', () => {
-  assert.equal(moonShownAt(-0.3, 0), -0.3);
-  let last = moonShownAt(-Math.PI / 2, 1);
+test('the moon and its light cross the sky at the sky\'s own pace: no jump, no drop at dawn', () => {
+  // the sky turns 3.75° in 15 minutes; neither the moon nor where its light comes from moves faster
+  for (const [lat, lng] of [[40.77, -73.97], [55.75, 37.6], [-33.87, 151.2]]) {
+    for (const month of [0, 3, 6, 9, 11]) {
+      let last: Lighting | null = null;
+      for (let m = 0; m <= 1440; m += 15) {
+        const light = computeLighting(new Date(Date.UTC(2026, month, 17, 12) + m * 60000), lat, lng);
+        if (last) {
+          assert.ok(light.moonDir.angleTo(last.moonDir) * 180 / Math.PI < 3.9, `${lat} ${month} ${m}: the moon`);
+          if (light.night === 1 && last.night === 1) assert.ok(light.dir.angleTo(last.dir) * 180 / Math.PI < 3.9, `${lat} ${month} ${m}: its light`);
+        }
+        last = light;
+      }
+    }
+  }
+});
+
+test('the moonlight is held over the floor without a jump, a moon under the ground as its mirror', () => {
+  let last = moonKeyHeight(-Math.PI / 2);
   for (let a = -Math.PI / 2; a <= Math.PI / 2; a += 0.01) {
-    const now = moonShownAt(a, 1);
-    assert.ok(now >= last - 1e-9 && now - last < 0.011 && now <= Math.PI / 2);
+    const now = moonKeyHeight(a);
+    assert.ok(Math.abs(now - last) < 0.011 && now <= Math.PI / 2 && now >= Math.abs(a) - 1e-3 && now > 0.43);
+    assert.equal(now, moonKeyHeight(-a));
     last = now;
   }
 });
@@ -91,5 +113,10 @@ test('the houses around dim the stars smoothly, a village less than a city', () 
     last = limit;
   }
   assert.ok(faintestStar(skyGlow(5, 0)) > 6.3, 'a lone farm hides next to nothing');
-  assert.ok(faintestStar(skyGlow(0, 40)) < 4.5, 'a park in a metropolis stays under its glow');
+  // read in the game (houses, towns): Central Park 3669, 38.5; midtown 9262, 43.3; Khufu 673, 35.9
+  assert.ok(faintestStar(skyGlow(3669, 38.5)) < 4.2, 'a park in a metropolis stays under its glow');
+  assert.ok(faintestStar(skyGlow(9262, 43.3)) < 3.9, 'the middle of a metropolis leaves the brightest only');
+  const giza = faintestStar(skyGlow(673, 35.9));
+  assert.ok(giza > 5.2 && giza < 5.6, `a few houses by a metropolis: more stars than in it, not a wild sky (${giza})`);
+  assert.ok(faintestStar(skyGlow(0, 10)) > faintestStar(skyGlow(0, 30)), 'further from the towns, more');
 });

@@ -12,6 +12,8 @@ export const PUFFS = 22;
 export const STROKES = 8;
 /** puffs that are always there and only breathe: they hold the cloud's outline together */
 const CORE = 6;
+/** where the tail ends: a short one, a long thin tail read as a high wisp crossing in front */
+const TAIL = 0.55;
 
 /** What is drawn. A puff: x, y, radius, how clearly its edge shows against the others. A stroke: a blade from `ends.x` to `ends.y`, see strokeAt in clouds.ts. */
 export type CloudShape = {
@@ -32,22 +34,22 @@ export function cloudShape(): CloudShape {
 const smooth = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
 const wave = (t: number, period: number, phase: number) => Math.sin((t / period + phase) * Math.PI * 2);
 
-/** A cloud's life, 0 … 1: how far it has grown and how far it has melted. */
-export function cloudLife(age: number) {
-  return { grown: smooth(0, 0.28, age), melted: smooth(0.68, 1, age) };
+/** A cloud's life, 0 … 1: how far it has grown and how far it has melted (at its end, or for coming close: `near`). */
+export function cloudLife(age: number, near = 0) {
+  return { grown: smooth(0, 0.28, age), melted: Math.max(smooth(0.68, 1, age), near) };
 }
 
-/** A heap: `seconds` is the sky's clock, `age` 0 … 1 its life, `tall` 0 … 1 a flat bank or a tower. */
-export function heapShape(out: CloudShape, seed: number, seconds: number, age: number, tall: number) {
+/** A heap: `seconds` is the sky's clock, `age` 0 … 1 its life, `tall` 0 … 1 a flat bank or a tower, `near` 0 … 1 how far it has melted for coming close. */
+export function heapShape(out: CloudShape, seed: number, seconds: number, age: number, tall: number, near = 0) {
   const rnd = (i: number, n = 0) => cellHash(seed, i, n, 5);
-  const { grown, melted } = cloudLife(age);
+  const { grown, melted } = cloudLife(age, near);
   const peak = -0.42 + 0.3 * rnd(1);
   const height = (0.2 + 0.28 * tall) * (0.45 + 0.55 * grown) * (1 - 0.35 * melted);
   const drop = -0.05 - 0.12 * rnd(2), sag = 0.05 + 0.06 * rnd(3);
   out.base.set(-0.16, drop, -sag, melted);
   const baseAt = (x: number) => { const s = (x + 1) / 2; return -0.16 + drop * s - sag * 4 * s * (1 - s); };
   /** the height of the cloud's outline over its base: steep behind, running out along the tail */
-  const top = (x: number) => height * (x < peak ? Math.max(0, 1 - ((peak - x) / 0.62) ** 2) : Math.max(0, 1 - (x - peak) / (0.92 - peak)) ** 1.5);
+  const top = (x: number) => height * (x < peak ? Math.max(0, 1 - ((peak - x) / 0.62) ** 2) : Math.max(0, 1 - (x - peak) / (TAIL - peak)) ** 1.5);
 
   for (let i = 0; i < PUFFS; i++) {
     const puff = out.puffs[i];
@@ -79,14 +81,16 @@ export function heapShape(out: CloudShape, seed: number, seconds: number, age: n
   const still = (i: number, n: number) => rnd(40 + i, n);
   // the body, from behind the heads to the tip of the tail
   const thick = height * 0.36;
-  out.ends[0].set(-0.97, 0.9 + 0.07 * wave(seconds, 1500, rnd(4)), -0.16, drop * 0.96 + 0.01);
-  out.blades[0].set(-sag * 4 + thick * 2.6, thick, 0.36, 1);
+  const end = TAIL - 0.02 + 0.05 * wave(seconds, 1500, rnd(4)), reach = (end + 1) / 2;
+  // (along the base: its climb and sag over the body's own length)
+  out.ends[0].set(-0.97, end, -0.16, baseAt(end) - baseAt(-0.97) + 0.01);
+  out.blades[0].set(-sag * 4 * reach * reach + thick * 2.6, thick, 0.36, 1);
   for (let i = 1; i < STROKES; i++) {
     // streaks drawn out along the base, under it and over the tail
     const over = i % 3 === 0;
-    const length = 0.45 + 0.6 * still(i, 0);
+    const length = 0.3 + 0.35 * still(i, 0);
     const from = (over ? 0 : -0.7) + 0.5 * still(i, 1) + 0.06 * wave(seconds, 900 + 900 * still(i, 2), still(i, 3));
-    const to = Math.min(0.98, from + length * (0.6 + 0.4 * grown));
+    const to = Math.min(TAIL, from + length * (0.6 + 0.4 * grown));
     const y = baseAt(from) + (over ? 0.05 + 0.05 * still(i, 4) : -0.03 - 0.12 * still(i, 4)) + 0.01 * wave(seconds, 800, still(i, 5));
     const there = smooth(0.25, 0.6, 0.5 + 0.5 * wave(seconds, 1300 + 900 * still(i, 6), still(i, 7)));
     const shown = i <= 5 ? there * grown : 0;
@@ -97,9 +101,9 @@ export function heapShape(out: CloudShape, seed: number, seconds: number, age: n
 }
 
 /** High wisps: blades side by side along the wind, each with its own slight bend, and gaps cut between them. */
-export function wispShape(out: CloudShape, seed: number, seconds: number, age: number) {
+export function wispShape(out: CloudShape, seed: number, seconds: number, age: number, near = 0) {
   const rnd = (i: number, n = 0) => cellHash(seed, i, n, 9);
-  const { grown, melted } = cloudLife(age);
+  const { grown, melted } = cloudLife(age, near);
   for (const puff of out.puffs) puff.set(0, 0, 0, 0);
   out.base.set(-9, 0, 0, melted);
   const root = -0.1 + 0.2 * rnd(0), climb = (rnd(1) - 0.5) * 0.1, bow = (rnd(2) - 0.5) * 0.16;

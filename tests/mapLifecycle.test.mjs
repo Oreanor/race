@@ -804,15 +804,15 @@ test('a context restored between frames restarts shader preparation without poll
   assert.equal(links, 2);
 });
 
-test('prewarming waits for linking and uploads each new texture once, restoring the previous render target', async t => {
+test('prewarming waits for linking and uploads each new texture once, a car skin a frame and small ones together, restoring the previous render target', async t => {
   const frames = [], uploads = [];
   globalThis.requestAnimationFrame = fn => frames.push(fn);
   t.after(() => { delete globalThis.requestAnimationFrame; });
   let linked = false, bound = 'previous';
-  const skin = new THREE.DataTexture(), current = new THREE.DataTexture(), decal = new THREE.DataTexture();
+  const skin = new THREE.DataTexture(null, 2048, 2048), current = new THREE.DataTexture(), decal = new THREE.DataTexture(), tiny = new THREE.DataTexture();
   const materials = new Set([
     new THREE.MeshBasicMaterial({ map: skin, alphaMap: current }),
-    new THREE.ShaderMaterial({ uniforms: { shared: { value: skin }, detail: { value: decal } } }),
+    new THREE.ShaderMaterial({ uniforms: { shared: { value: skin }, detail: { value: decal }, small: { value: tiny } } }),
   ]);
   const map = mapWith({ renderer: {
     getRenderTarget: () => bound, setRenderTarget(target) { bound = target; },
@@ -832,7 +832,7 @@ test('prewarming waits for linking and uploads each new texture once, restoring 
   assert.deepEqual(uploads, [skin]);
   frames.shift()();
   await Promise.resolve();
-  assert.deepEqual(uploads, [skin, decal]);
+  assert.deepEqual(uploads, [skin, decal, tiny]);
   frames.shift()();
   await ready;
   assert.equal(frames.length, 0);

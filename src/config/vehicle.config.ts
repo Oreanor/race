@@ -114,6 +114,19 @@ export const cities = [
   { name:'Tokyo', country:'Japan', coords:[139.70060,35.65957] as [number,number], heading:30, road:'Meiji-dori' },
 ];
 export type City = (typeof cities)[number] & { note?: string };
+
+/** A place that carries a built-in city's own name and lies near it: the city itself, its airport or port, a save of it. */
+export function builtInCity(place: { name: string; coords?: readonly [number, number] }) {
+  return cities.find((c) => c.name === place.name && (!place.coords
+    || Math.hypot((c.coords[0] - place.coords[0]) * Math.cos(c.coords[1] * Math.PI / 180), c.coords[1] - place.coords[1]) < 0.5));
+}
+
+/** Name and country in the current language: built-in cities have translations, search results come already in it. */
+export function placeLabel(place: { name: string; country: string; coords?: readonly [number, number] }) {
+  const city = builtInCity(place);
+  if (!city) return { name: place.name, country: place.country };
+  return { name: t(`city.${city.name}` as MessageKey), country: t(`country.${city.country}` as MessageKey) };
+}
 export type Car = typeof cars[number];
 
 const vehicleNameKeys: Partial<Record<string, Extract<MessageKey, `vehicle.${string}`>>> = {

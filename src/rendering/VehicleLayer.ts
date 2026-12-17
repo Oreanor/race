@@ -75,6 +75,8 @@ import {
   fallbackCar,
   loadCar,
   loadFarCar,
+  loadMidCar,
+  fetchCarModels,
   NearCarBudget,
   retryFailedModel,
   onNearModel,
@@ -571,30 +573,73 @@ export function vehicleLayer(
           if ((!traffic.has(car.id) && car.id !== FIGHTER_ID) || disposed || controller.signal.aborted) return;
           primeTrafficFade(model);
           await map.prepareObject(model, controller.signal);
-          if (traffic.has(car.id) && !disposed && !controller.signal.aborted) map.prepareTrafficBuffers(model);
+          if (traffic.has(car.id) && !disposed && !controller.signal.aborted) map.prepareTrafficBuffers(model, 0);
+        };
+        return modelDeadline(prepare(), () => controller.abort());
+      });
+    }
+    /**
+     * The same for a batch of cars whose files are already in: their shaders link side by side
+     * and the frames are waited for once a batch, not once a car (a car at a time under the
+     * loader was ~0.35 s each, half a minute for the fleet).
+     */
+    async function warmSet(cars: readonly Car[], level: 'near' | 'mid' | 'far') {
+      await nextAssetFrame();
+      if (disposed) return;
+      const distant = level !== 'near';
+      const loaded = await Promise.all(cars.map(car => startup.run(car.name, 'model', retry => {
+        if (retry) retryFailedModel(car, distant);
+        return level === 'mid' ? loadMidCar(car) : distant ? loadFarCar(car) : loadCar(car);
+      }).then(model => model ? { car, model } : null)));
+      const models = loaded.filter(entry => entry != null);
+      if (disposed) { for (const { model } of models) disposeObject(model); return; }
+      if (!models.length) return;
+      const batch = new THREE.Group();
+      for (const { model } of models) {
+        hazeObject(model);
+        batch.add(model);
+      }
+      group.add(batch);
+      await startup.run(cars.map(car => car.name).join(', '), 'gpu', () => {
+        const controller = new AbortController();
+        const prepare = async () => {
+          if (!distant) await map.prepareObject(batch, controller.signal);
+          const fading = models.filter(({ car }) => traffic.has(car.id) || car.id === FIGHTER_ID);
+          if (!fading.length || disposed || controller.signal.aborted) return;
+          for (const { model } of fading) primeTrafficFade(model);
+          await map.prepareObject(batch, controller.signal);
+          for (const { car, model } of fading) {
+            if (disposed || controller.signal.aborted) return;
+            if (traffic.has(car.id)) map.prepareTrafficBuffers(model, 0);
+          }
         };
         return modelDeadline(prepare(), () => controller.abort());
       });
     }
 
-    // The loader waits for the selected car and the whole garage: each must turn up at once in
-    // the carousel. The shop and the traffic follow on the same paced queue, sharing the
-    // cache with the live showroom and the street.
+    // The loader waits for every vehicle: the selected car and the garage first (the carousel),
+    // then the shop (leafed through in the menu) and the traffic with its middle and far models.
+    // Left to the first seconds of driving, the traffic's ~50 files and ~30 shaders froze a frame
+    // for up to a second and held the street at 37-50 fps for ~15 s.
     for (const car of near.slice(0, needed)) {
       if (disposed) return;
       await warm(car, false);
     }
-    async function warmFleet() {
-      for (const car of near.slice(needed)) {
-        if (disposed) return;
-        await warm(car, false);
-      }
-      for (const car of far) {
-        if (disposed) return;
-        await warm(car, true);
-      }
-    }
-    void warmFleet().then(prepareFighters).catch(error => console.warn('Vehicle preloading', error));
+    // One after another the rest took ~1 s a car (fetch, parse, wheels, then the shaders):
+    // ~13 s past the street. Their files come in side by side, a few at a time; only the
+    // copies and the shaders stay on the queue below.
+    const files: [Car, { near?: boolean; lower?: boolean }][] = [];
+    const lower = new Set(far.map(car => car.id));
+    for (const car of near.slice(needed)) files.push([car, { near: true, lower: lower.delete(car.id) }]);
+    for (const car of far) if (lower.has(car.id)) files.push([car, { lower: true }]);
+    const fetching = Array.from({ length: 4 }, async () => {
+      for (let next = files.shift(); next && !disposed; next = files.shift()) await fetchCarModels(...next);
+    });
+    await Promise.all(fetching);
+    // all at once: one after another the batches still waited on the loader's slow frames
+    await Promise.all([warmSet(near.slice(needed), 'near'), warmSet(far, 'far'), warmSet(far, 'mid')]);
+    // the bots' shaders too: left behind the menu they were still linking as the drive began
+    await prepareFighters().catch(error => console.warn('Vehicle preloading', error));
   }
   /** Built under the loading screen: the first of each takes long, the later ones reuse its shapes. */
   let beastSamples: { dino: THREE.Object3D; lizard: THREE.Object3D } | null = null;
@@ -681,9 +726,18 @@ export function vehicleLayer(
     group.add(fire.group, rocketWarmMeshes(), chargeFeed(0), new FireBurst().group, new FirePillarFx().group);
     const jet = buildJetFlame();
     group.add(jet.flame, jet.core);
+    // What the drive puts up as it begins (the missions' beacons) or later (pickups, the race's
+    // finish, a ramp): linked on first sight, the beacons held the frame the fly-in ended 70-140 ms.
+    // Their shaders depend on the kind of material, not on its colour: one of each.
+    const beacon = makeBeacon('#ffffff', '#ffffff', '#ffffff').group;
+    beacon.visible = true;
+    group.add(beacon, makeBox(), makeCash(), new THREE.Mesh(pickupGeometry, pickupMaterial('#ffffff')),
+      ...[finishPole, finishFlag, rampMesh].map(part => new THREE.Mesh(part.geometry, part.material)));
     if (fused) beastSamples = { dino: buildDinoMech(FIGHTER_PAINT).root, lizard: buildLizard(FIGHTER_PAINT).root };
     warmKept.push(group);
     await map.prepareObject(group);
+    // and drawn once: a shader linked but never drawn still cost the driver ~100 ms on its first sight
+    if (!disposed) map.prepareTrafficBuffers(group, 0);
   }
   const root = new THREE.Group();
   root.add(fallbackCar(car.color));

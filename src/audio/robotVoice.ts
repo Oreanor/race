@@ -28,27 +28,29 @@ export const controls = {
   metal: ['Ring mod', 0, 100, '%'],
   drive: ['Overdrive', 0, 100, '%'],
   echo: ['Tape echo', 0, 100, '%'],
+  accent: ['Accent', 0, 100, '%'],
 } as const;
 export type Patch = Record<keyof typeof controls, number>;
-// Both vehicles share the Atlas mix. Only the carrier pitch differs.
+// Abyss is the tank's mix; the mech and the dragon have their own below.
 export const presets = {
-  abyss: { bass: 86, hall: 56, pitch: 40, speed: 91, formant: 70, brightness: 87, sub: 18, metal: 30, drive: 9, echo: 18 },
-  standard: { bass: 0, hall: 0, pitch: 87, speed: 86, formant: 93, brightness: 43, sub: 37, metal: 14, drive: 24, echo: 24 },
+  abyss: { bass: 100, hall: 55, pitch: 42, speed: 95, formant: 70, brightness: 87, sub: 18, metal: 35, drive: 50, echo: 49, accent: 10 },
+  standard: { bass: 0, hall: 0, pitch: 87, speed: 86, formant: 93, brightness: 43, sub: 37, metal: 14, drive: 24, echo: 24, accent: 0 },
 } satisfies Record<string, Patch>;
 export type Preset = keyof typeof presets;
 
 // Voice Lab could save the brighter trial preset just by selecting the dragon.
 const previousDragonAbyss: Patch = {
-  bass: 33, hall: 25, pitch: 76, speed: 60, formant: 95, brightness: 68, sub: 17, metal: 12, drive: 20, echo: 7,
+  bass: 33, hall: 25, pitch: 76, speed: 60, formant: 95, brightness: 68, sub: 17, metal: 12, drive: 20, echo: 7, accent: 0,
 };
 
 export function defaultPatch(voice: Voice, preset: Preset): Patch {
   if (preset === 'abyss' && voice === 'dragon') {
-    return { bass: 100, hall: 42, pitch: 40, speed: 70, formant: 70, brightness: 100, sub: 28, metal: 49, drive: 100, echo: 36 };
+    return { bass: 100, hall: 48, pitch: 40, speed: 83, formant: 70, brightness: 100, sub: 28, metal: 0, drive: 58, echo: 32, accent: 11 };
   }
-  const patch = { ...presets[preset] };
-  if (preset === 'abyss' && voice === 'mech') patch.pitch = 45;
-  return patch;
+  if (preset === 'abyss' && voice === 'mech') {
+    return { bass: 98, hall: 25, pitch: 44, speed: 100, formant: 70, brightness: 100, sub: 18, metal: 0, drive: 41, echo: 46, accent: 10 };
+  }
+  return { ...presets[preset] };
 }
 
 const storageKey = (voice: Voice) => voice === 'dragon' ? 'omni.voice.2.dragon' : 'omni.voice.2.atlas.' + voice;
@@ -63,7 +65,7 @@ export function readPatch(voice: Voice, preset = activePreset(voice)): Patch {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey(voice) + '.' + preset) || '{}');
     const keys = Object.keys(controls) as (keyof Patch)[];
-    if (voice === 'dragon' && preset === 'abyss' && keys.every(key => saved[key] === previousDragonAbyss[key])) return patch;
+    if (voice === 'dragon' && preset === 'abyss' && keys.every(key => key === 'accent' || saved[key] === previousDragonAbyss[key])) return patch;
     for (const key of keys) {
       const [, min, max] = controls[key];
       if (Number.isInteger(saved[key]) && saved[key] >= min && saved[key] <= max) patch[key] = saved[key];
@@ -197,10 +199,30 @@ function addHall(samples: Float32Array, amount: number) {
   }
 }
 
+/** Frames (8 ms) at the vowels of each line's main stresses, read off the clips' energy. Equal stresses get equal weight. Unsure lines are left out. */
+export const stressFrame: Partial<Record<Line, readonly number[]>> = {
+  // Every content word gets its own stress; function words (the, to, is, thou, thy) get none.
+  purging: [15, 77], humans: [12, 73], destroy: [53], order: [8, 62], pathetic: [36], obey: [40], silence: [22],
+  burn: [18], kneel: [14, 92], ashes: [12, 53, 129], die: [103], doom: [46, 104], begone: [38], dust: [11, 76],
+  locked: [16, 76], spotted: [10, 81], destroyed: [16, 114], online: [11, 54, 156], scan: [25, 79],
+  shield: [23, 61], lost: [16, 98], damage: [10, 69], pursuit: [36, 82], contact: [16, 127],
+  multiple: [15, 87], human: [21, 84], silent: [19, 71], lifeless: [47, 94], search: [21, 95],
+  signal: [20, 76], reboot: [37], offline: [14, 78], clear: [20, 98],
+};
+
+/** 0…1 per frame: a bump around the stressed vowel, quick to rise and slower to let go. */
+function stressCurve(frames: number, marks: readonly number[]) {
+  const stress = new Float32Array(frames);
+  for (const at of marks) {
+    for (let f = 0; f < frames; f++) stress[f] = Math.max(stress[f], Math.exp(-(((f - at) / (f < at ? 7 : 12)) ** 2)));
+  }
+  return stress;
+}
+
 // A channel vocoder. The speech supplies only band levels. Two fixed-frequency
 // pulse trains supply the harmonics, with noise for fricatives and plosives.
-// There is deliberately no pitch contour, vibrato or random pitch drift.
-export function synthesize(clip: Uint8Array, patch: Patch) {
+// Pitch is fixed except for Accent, which lifts the main stressed syllable. No vibrato or drift.
+export function synthesize(clip: Uint8Array, patch: Patch, stressAt?: readonly number[]) {
   const frames = clip.length / bands;
   const stride = Math.round(hop * 100 / patch.speed);
   const length = frames * stride;
@@ -209,8 +231,10 @@ export function synthesize(clip: Uint8Array, patch: Patch) {
   const out = new Float32Array(length + tail);
   const pulse = new Float32Array(length);
   const noise = new Float32Array(length);
-  const period = rate / patch.pitch;
-  for (let t = 0, n = 0; t < length - 1; t += period, n++) {
+  const stress = patch.accent && stressAt?.length ? stressCurve(frames, stressAt) : null;
+  const push = (i: number) => stress ? patch.accent / 100 * stress[Math.min(frames - 1, Math.floor(i / stride))] : 0;
+  for (let t = 0, n = 0, period = 0; t < length - 1; t += period, n++) {
+    period = rate / (patch.pitch * 2 ** (push(t) * 3 / 12));
     const i = Math.floor(t), f = t - i;
     const strength = Math.sqrt(period) * (1 + (n % 2 ? -1 : 1) * patch.sub / 110);
     pulse[i] = strength * (1 - f);
@@ -251,7 +275,7 @@ export function synthesize(clip: Uint8Array, patch: Patch) {
   const bass = patch.bass ? bassLayer(clip, stride, patch.pitch) : null;
   for (let i = 0; i < length; i++) {
     const ring = 1 - depth + depth * Math.cos(i * 2 * Math.PI * 37 / rate);
-    out[i] = Math.tanh(out[i] * ring * gain) * (.93 - patch.drive * .004);
+    out[i] = Math.tanh(out[i] * ring * gain * (1 + .9 * push(i))) * (.93 - patch.drive * .004);
   }
   if (bass) boostBody(out, length, patch.bass);
   let tape = 0;
@@ -266,13 +290,13 @@ export function synthesize(clip: Uint8Array, patch: Patch) {
 
 /** Restore articulation lost to heavy overdrive. Both paths use the same pulse train and timing. */
 export function synthesizeLine(bank: Bank, line: Line, patch: Patch) {
-  const voice = synthesize(bank[line], patch);
+  const voice = synthesize(bank[line], patch, stressFrame[line]);
   if (!(line in dragonLines) || patch.drive <= 50) return voice;
 
   // Use the original speech bands for the dry detail. Keep the dragon's bass and reverb tail.
   const detail = synthesize(bank[line], {
     ...patch, bass: 0, hall: 0, formant: 100, brightness: 62, metal: 0, drive: 16, echo: 0,
-  });
+  }, stressFrame[line]);
   const mix = (patch.drive - 50) / 50;
   const bass = mix * patch.bass / 100;
   const growl = dragonGrowl(bank[line], Math.round(hop * 100 / patch.speed), bank.growl);

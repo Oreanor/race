@@ -82,13 +82,6 @@ export function resolveVehicleCollision(a: VehicleBody, b: VehicleBody, scale = 
 
 export { metersBetween, METERS_PER_DEGREE } from './meters.ts';
 
-/** Only Space supplies lift. In free fall W and either strafe key request horizontal thrust. */
-export function wantsMechJets(keys: ReadonlySet<string>, air: boolean) {
-  return keys.has('Space') || air && (
-    keys.has('KeyW') && !keys.has('KeyS') || keys.has('KeyD') !== keys.has('KeyA')
-  );
-}
-
 /** handbrake spin: from this speed (m/s) the tail comes round */
 const SPIN_MIN_SPEED = 5;
 /** Maximum yaw rate and angle for a held handbrake turn. */
@@ -146,37 +139,28 @@ export class VehicleController {
   strafe=0;
   /**
    * On foot A/D turn, Shift+A/D sidestep. Space lifts the mech, or with W
-   * drives a dash on the ground and a 45° glide in the air. Letting go of
-   * Space frees the pack to steer the landing without adding lift.
+   * drives a dash on the ground and a 45° glide in the air. Only Space fires
+   * the jets: let go in the air and it slows to a walking pace as it falls.
    */
   walk(dt: number, keys: ReadonlySet<string>, pace: number, turnRate: number,
     jet = 1, thrust = 0, air = false, paceResponse = 0, powered = true) {
     const forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
     const steer = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
     const freeFall = air && thrust > 0 && !keys.has('Space');
-    const jets = thrust > 0 && powered && wantsMechJets(keys, air);
+    const jets = thrust > 0 && powered && keys.has('Space');
     this.boost += (Number(jets) - this.boost) * (1 - Math.exp(-dt * (jets ? 14 : 5)));
     if (jets) {
       // For a pure strafe the rig swings the bells sideways from the vertical.
-      const pitch = forward <= 0 ? 1 : air && !freeFall ? 1 - Math.PI / (4 * MECH_JET_SWING) : 0;
+      const pitch = forward <= 0 ? 1 : air ? 1 - Math.PI / (4 * MECH_JET_SWING) : 0;
       this.jetUp += (pitch - this.jetUp) * (1 - Math.exp(-dt * 12));
     }
 
     const sideways = jets || air || keys.has('ShiftLeft') || keys.has('ShiftRight');
     const walkSpeed = forward < 0 ? -pace * 0.5 : forward * pace;
-    const blend = 1 - Math.exp(-dt * (freeFall ? (jets ? 5 : 9) : 6));
-    let sideSpeed = sideways ? steer * pace * (jets || air ? 1.8 : 0.65) : 0;
+    const blend = 1 - Math.exp(-dt * (freeFall ? 9 : 6));
+    const sideSpeed = sideways ? steer * pace * (jets || air ? 1.8 : 0.65) : 0;
     if (freeFall) {
-      // Steer the whole velocity vector so a sideways correction also kills forward drift.
-      // One shared speed limit keeps diagonal travel as fast as straight travel.
-      let goal = walkSpeed;
-      if (jets) {
-        const ahead = Math.max(0, forward);
-        const speed = pace * jet / Math.hypot(ahead, steer);
-        goal = ahead * speed;
-        sideSpeed = steer * speed;
-      }
-      this.speed += (goal - this.speed) * blend;
+      this.speed += (walkSpeed - this.speed) * blend;
       if (Math.abs(this.speed) < 0.01) this.speed = 0;
     } else if (jets && forward <= 0) {
       this.speed = Math.sign(this.speed) * Math.max(0, Math.abs(this.speed) - thrust * 0.5 * dt);

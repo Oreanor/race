@@ -59,8 +59,10 @@ float vnoise(vec2 p) {
 float cloudSun(vec3 w) {
   if (uClouds < 0.01) return 1.0;
   vec2 p = w.xz / 260.0 + vec2(uClock * 0.012, uClock * 0.006);
-  // light haze: one octave; heavier cover: a second for softer edges
-  float c = uClouds < 0.35 ? vnoise(p) : vnoise(p) * 0.65 + vnoise(p * 2.3 + 7.1) * 0.35;
+  // light haze: one octave; heavier cover brings in a second for softer edges, gradually
+  float c = vnoise(p);
+  float soft = smoothstep(0.25, 0.45, uClouds);
+  if (soft > 0.0) c = mix(c, c * 0.65 + vnoise(p * 2.3 + 7.1) * 0.35, soft);
   return 1.0 - uClouds * 0.32 * smoothstep(0.5, 0.72, c);
 }
 ${SUN_SHADOW}

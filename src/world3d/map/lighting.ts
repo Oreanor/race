@@ -15,8 +15,13 @@ export type TimeMode = 'real' | 'morning' | 'day' | 'evening' | 'night';
 export type Lighting = {
   /** direction toward the main light (sun, or moon at night), scene axes */
   dir: THREE.Vector3;
-  /** main light colour × intensity, linear */
+  /**
+   * main light colour × intensity on the ground, linear. A low sun fades out of it as its shadows
+   * fade (see sunReach): a sun too low for shadows would light every wall, the hidden ones too.
+   */
   sun: THREE.Color;
+  /** the same light high up, on the clouds: a sun under the houses' line still lights them */
+  sunAbove: THREE.Color;
   /** sky light colour × intensity, linear */
   ambient: THREE.Color;
   /** sky and fog colour, sRGB */
@@ -26,7 +31,7 @@ export type Lighting = {
   /** 0 … 1: how far into its own day the sun is (the zenith turns blue); see skyHeight */
   day: number;
   sunPos: SkyPosition;
-  /** where the moon is shown: its real bearing, lifted at night to where it can be seen */
+  /** where the moon is: the real one (Judgment Day's moonlight comes from over it when it is low, see moonKeyHeight) */
   moonPos: SkyPosition;
   /** toward the sun and the moon shown, scene axes (not held over the horizon as `dir` is) */
   sunDir: THREE.Vector3;
@@ -105,13 +110,25 @@ function sample(h: number, keys: Key[]) {
   return { sun: mix(a.sun, b.sun), amb: mix(a.amb, b.amb), sky };
 }
 
-const MOON_FLOOR = Math.asin(JUDGMENT_DAY.moon.height);
+/**
+ * How much of the sun reaches the streets, by its real height (radians): the houses' shadows fade
+ * in from 1° to 7° (too long below that for the shadow maps), and the sunlight with them.
+ */
+export function sunReach(altitude: number) {
+  return THREE.MathUtils.smoothstep(altitude * 180 / Math.PI, 1, 7);
+}
 
-/** The moon's height as shown: lifted smoothly over the floor as the night comes, so it never jumps. */
-export function moonShownAt(altitude: number, night: number) {
+const KEY_FLOOR = Math.asin(JUDGMENT_DAY.moon.height);
+const NO_TURN = new THREE.Quaternion();
+
+/**
+ * How high Judgment Day's moonlight comes from: the real moon's height, held softly over a floor
+ * while the moon is low. A moon under the ground lights as its mirror over it, on the same side:
+ * that moves as fast as the sky, where the bearing of a moon near the nadir would sweep round.
+ */
+export function moonKeyHeight(altitude: number) {
   const soft = 0.12;
-  const lifted = MOON_FLOOR + soft * Math.log1p(Math.exp((altitude - MOON_FLOOR) / soft));
-  return altitude + (Math.min(Math.PI / 2, lifted) - altitude) * THREE.MathUtils.smoothstep(night, 0, 1);
+  return Math.min(Math.PI / 2, KEY_FLOOR + soft * Math.log1p(Math.exp((Math.abs(altitude) - KEY_FLOOR) / soft)));
 }
 
 /** Where the moon's light comes from, kept at the real angle from the sun when the moon is lifted. */
@@ -140,20 +157,28 @@ export function computeLighting(date: Date, lat: number, lng: number): Lighting 
   const sun = new THREE.Color(s.sun[0], s.sun[1], s.sun[2]);
   const ambient = new THREE.Color(s.amb[0], s.amb[1], s.amb[2]);
   const sky = s.sky.clone();
-  let dir = new THREE.Vector3(...skyDirection(sunPos));
   const night = Math.min(1, Math.max(0, (-2 - h) / 8));
-  if (JUDGMENT_DAY.enabled) moonPos.altitude = moonShownAt(moonPos.altitude, night);
   const sunDir = new THREE.Vector3(...skyDirection(sunPos)), moonDir = new THREE.Vector3(...skyDirection(moonPos));
-  if (h < -4 && JUDGMENT_DAY.enabled) {
-    // Judgment Day: a steel-blue moon is always up as the key, the sky's fill weak and cold so the
-    // shadows go near black, the haze a cold grey-blue
-    const m = JUDGMENT_DAY.moon;
-    const up = Math.min(1, Math.max(0, moonPos.altitude * 180 / Math.PI / 25));
-    const moon = Math.max(m.floor, fraction * up) * Math.min(1, (-4 - h) / 6);
-    sun.copy(JD_MOON).multiplyScalar(m.strength * moon);
+  // light never comes from below the ground
+  const sunward = sunDir.clone();
+  if (sunward.y < 0.05) { sunward.y = 0.05; sunward.normalize(); }
+  /** where the moonlight comes from once the dusk is deep */
+  let moonward: THREE.Vector3 | null = null;
+  if (JUDGMENT_DAY.enabled) {
+    // the night grade comes in with the night itself (it is nothing until the sun is 2° down)
     ambient.lerp(JD_AMBIENT, night);
     sky.lerp(JD_FOG, JUDGMENT_DAY.night.fogShare * night);
-    dir = moonDir.clone();
+  }
+  if (h < -4 && JUDGMENT_DAY.enabled) {
+    // Judgment Day: a steel-blue moonlight is always the key, the sky's fill weak and cold so the
+    // shadows go near black, the haze a cold grey-blue. The moon in the sky is the real one; while
+    // it is low or down its light still comes from its side, from over the floor height.
+    const m = JUDGMENT_DAY.moon;
+    const key = { azimuth: moonPos.azimuth, altitude: moonKeyHeight(moonPos.altitude) };
+    const up = Math.min(1, Math.max(0, key.altitude * 180 / Math.PI / 25));
+    const moon = Math.max(m.floor, fraction * up) * Math.min(1, (-4 - h) / 6);
+    sun.copy(JD_MOON).multiplyScalar(m.strength * moon);
+    moonward = new THREE.Vector3(...skyDirection(key));
   } else if (h < -4) {
     // moonlight: cold, as strong as the lit fraction and the moon's height allow
     const up = Math.min(1, Math.max(0, moonPos.altitude * 180 / Math.PI / 25));
@@ -162,14 +187,19 @@ export function computeLighting(date: Date, lat: number, lng: number): Lighting 
     sun.setRGB(0.2 * moon, 0.24 * moon, 0.34 * moon);
     ambient.r += 0.04 * moon; ambient.g += 0.05 * moon; ambient.b += 0.08 * moon;
     sky.lerp(new THREE.Color().setStyle('#2b3a5c', THREE.NoColorSpace), 0.25 * moon * night);
-    if (moonPos.altitude > 0) dir = new THREE.Vector3(...skyDirection(moonPos));
+    if (moonPos.altitude > 0) moonward = moonDir.clone();
   }
-  if (dir.y < 0.05) { dir.y = 0.05; dir.normalize(); } // light never comes from below the ground
+  const sunAbove = sun.clone();
+  if (h >= -4) sun.multiplyScalar(sunReach(sunPos.altitude));
+  // the light turns from the set sun to the moon as the moonlight comes up (sun −4° … −10°)
+  const dir = sunward.clone();
+  if (moonward) dir.applyQuaternion(NO_TURN.clone().slerp(new THREE.Quaternion().setFromUnitVectors(sunward, moonward), Math.min(1, (-4 - h) / 6)));
+  if (dir.y < 0.05) { dir.y = 0.05; dir.normalize(); }
   const level = Math.min(1, (ambient.r + ambient.g + ambient.b) / 3 / 0.6); // full day = 1
   // a low sun tints the whole picture: warm late in the day, fresh and cool early
   const low = Math.max(0, Math.min(1, 1 - hSky / 20)) * Math.max(0, Math.min(1, (hSky + 6) / 6));
   const day = THREE.MathUtils.smoothstep(hSky, 2.3, 17);
-  return { dir, sun, ambient, sky, night, day, sunPos, moonPos, moonPhase: phase, moonFraction: fraction, level,
+  return { dir, sun, sunAbove, ambient, sky, night, day, sunPos, moonPos, moonPhase: phase, moonFraction: fraction, level,
     sunDir, moonDir, moonLit: moonLight(moonDir, sunDir, phase), turn: { sidereal: siderealAngle(date, lng), lat: lat * Math.PI / 180 },
     warm: low * eveningShare, cool: low * (1 - eveningShare) };
 }

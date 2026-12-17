@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { FIGHTER_ID } from '@/game/Fighter';
-import { cars, carPrice, cities, compareFleet, isShopCar, ownedVehicles, SERVICE_IDS, stationService, STARTING_CASH, type City } from '@/config/vehicle.config';
+import { cars, carPrice, cities, placeLabel, compareFleet, isShopCar, ownedVehicles, SERVICE_IDS, stationService, STARTING_CASH, type City } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
 import { SKINS } from '@/world3d/buildings/skins';
 import { WebGLUnavailableError } from '@/world3d/map/ThreeMap';
@@ -1226,15 +1226,15 @@ export default function Game() {
       onClick={() => {
         stashProgress(c);
         setPlace(c);
-        setSearch(c.name);
+        setSearch(placeLabel(c).name);
         setSearchOpen(false);
       }}
     >
       <span className="city-option-main">
-        <span>{c.name}</span>
+        <span>{placeLabel(c).name}</span>
         <em>{cityNote(c)}</em>
       </span>
-      <small>{c.country}</small>
+      <small>{placeLabel(c).country}</small>
       {chosen(c) && <b>↗</b>}
     </button>
   );
@@ -1361,7 +1361,7 @@ export default function Game() {
                             <input
                               className="ui-input intro-city"
                               aria-label={t('intro.destination')}
-                              placeholder={place.name}
+                              placeholder={placeLabel(place).name}
                               value={search}
                               onFocus={() => setSearchOpen(search.trim().length >= 2)}
                               onChange={e => {
@@ -1448,7 +1448,8 @@ export default function Game() {
         </>
       ) : null}
 
-      {settingsOpen && driving && (
+      {/* a confirmation takes the settings' place, so the two never show through each other; "no" brings them back */}
+      {settingsOpen && driving && !exitConfirm && !restartConfirm && (
         <Dialog
           title={t('settings.title')}
           onBackdrop={closeSettings}
@@ -1569,7 +1570,7 @@ export default function Game() {
             setStatus(t('loading.city'));
             setTravelOffer(null);
             setApproaching(false);
-            setSearch(city.name);
+            setSearch(placeLabel(city).name);
             // land at the airport (or port) nearest to the chosen place
             fetch(asset(`/api/hub?kind=${kind}&lat=${city.coords[1]}&lng=${city.coords[0]}`), { signal: AbortSignal.timeout(12000) })
               .then((response) => response.json() as Promise<[number, number] | null>)

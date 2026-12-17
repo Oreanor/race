@@ -1,4 +1,4 @@
-import { cars as carsConfig, vehicleName, type City } from '@/config/vehicle.config';
+import { cars as carsConfig, placeLabel, vehicleName, type City } from '@/config/vehicle.config';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
 import { formatNumber, t } from '@/i18n';
 import { BOUNTY_RANGE_KM, loadBounty, makeBounty, saveBounty, type Bounty } from '../Bounty.ts';
@@ -141,8 +141,8 @@ export class Wanted {
     return {
       name: bounty.name,
       car: car ? vehicleName(car) : '',
-      place: bounty.place.name,
-      country: bounty.place.country,
+      place: placeLabel(bounty.place).name,
+      country: placeLabel(bounty.place).country,
       km: Math.max(1, Math.round(kilometres(this.host.vehicle.position, target))),
       reward: bounty.reward,
     };
@@ -161,7 +161,7 @@ export class Wanted {
     this.host.syncMissionVisuals(true);
     const target = this.bounty.spot ?? this.bounty.place.coords;
     const km = Math.max(1, Math.round(kilometres(this.host.vehicle.position, target)));
-    this.host.say(t('bounty.accepted', { place: this.bounty.place.name, km: formatNumber(km) }), true);
+    this.host.say(t('bounty.accepted', { place: placeLabel(this.bounty.place).name, km: formatNumber(km) }), true);
   }
 
   decline() {

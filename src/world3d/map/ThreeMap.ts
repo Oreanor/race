@@ -13,7 +13,7 @@ import { seasonWeights, snowCover, worldTime, type SimpleLitUniforms } from './s
 import { MAX_GLOWS, MAX_HEADLIGHT_PAIRS } from './shaders/headlights.ts';
 import { glowLights } from '../../rendering/effects/glowLights.ts';
 import { JUDGMENT_DAY } from './judgmentDay.ts';
-import { computeLighting, timeFor, type Lighting, type TimeMode } from './lighting.ts';
+import { computeLighting, sunReach, timeFor, type Lighting, type TimeMode } from './lighting.ts';
 import { placeClock, placeMoment, placeZone } from '../placeTime.ts';
 import { seasonAt, snowCoverAt, SEASON_MODES, SEASONS, type Season, type SeasonMode } from '../seasons.ts';
 import { SUN_RADIUS, SkyBodies } from './sky.ts';
@@ -32,6 +32,7 @@ import { walkerHitRay } from '@/game/WalkerHitbox';
 import { intersectUfo, UFO_ID, type UfoPose } from '@/game/events/Invasion';
 import type { PerfMonitor } from '../perf/PerfMonitor.ts';
 import { FlightResolution } from '../perf/FlightResolution.ts';
+import { COVER_MARGIN_M, DensityReach } from './densityReach.ts';
 import { SunShadow, type ShadowMode } from './sunShadow.ts';
 import type { WorldDamage } from '@/net/worldDamage';
 import { placeSeed, seededRandom } from './sharedRandom.ts';
@@ -215,6 +216,11 @@ const TIME_HOLD_DELAY_MS = 200;
 const TIME_HOLD_RATE = 86400 / 12;
 /** and the clocks on screen go in steps this long (ms): every zone's offset is a whole number of them */
 const TIME_HOLD_STEP = 15 * 60000;
+/**
+ * The most real time (ms) one frame moves the held clock by: a frame that hangs slows the run down
+ * for a moment instead of throwing the clock hours on (6 min a frame, under one step of the clocks).
+ */
+const TIME_HOLD_FRAME_MS = 50;
 
 /** Centre and half-separation in metres relative to the vehicle, aimed `dip` radians down. */
 export type FocusLamps = {
@@ -722,15 +728,26 @@ export class ThreeMap {
     while (current() && !this.removed && !signal?.aborted && [...programs].some(p => !p.isReady())) {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     }
-    // one upload a frame (a 2048² car skin and its mipmaps is a few ms on a laptop)
+    // a 2048² car skin and its mipmaps a frame (a few ms on a laptop); the far and middle
+    // models' small pictures several to a frame, else a fleet of them took a frame each
+    let pixels = 0;
     for (const texture of textures) {
       if (this.removed || signal?.aborted) return;
       if (!current()) break;
       const state = renderer.properties.get(texture) as { __version?: number };
       if (state.__version === texture.version) continue;
+      const image = texture.image as { width?: number; height?: number };
+      const size = (image.width ?? 2048) * (image.height ?? 2048);
+      if (pixels && pixels + size > 2048 * 2048) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        if (this.removed || signal?.aborted) return;
+        if (!current()) break;
+        pixels = 0;
+      }
       renderer.initTexture(texture);
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      pixels += size;
     }
+    if (pixels) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     if (!current()) return this.prepareObject(object, signal);
   }
 
@@ -773,12 +790,13 @@ export class ThreeMap {
   }
 
   /** compile() links programs but leaves geometry uploads for first use.
-   * Submit the shared body and wheel buffers under the loading screen. */
-  prepareTrafficBuffers(model: THREE.Object3D) {
+   * Submit the shared body and wheel buffers under the loading screen. `minVertices` 0: every
+   * mesh, a draw of each being the driver's first sight of its shader with those buffers. */
+  prepareTrafficBuffers(model: THREE.Object3D, minVertices = 1000) {
     if (this.removed || this.contextLost) return;
     const meshes: THREE.Mesh[] = [];
     model.traverseVisible(child => {
-      if (child instanceof THREE.Mesh && child.geometry.attributes.position?.count >= 1000) meshes.push(child);
+      if (child instanceof THREE.Mesh && child.geometry.attributes.position?.count >= minVertices) meshes.push(child);
     });
     if (!meshes.length) return;
     this.syncWarmLights();
@@ -941,9 +959,17 @@ export class ThreeMap {
    * (flightHaze): what can be seen and shot must not depend on the frame rate.
    */
   private sightFar = 1600;
-  /** extraReach as drawn now: the quality setting's extra metres go with the haze steps of a slow frame (on the ground too) */
-  private reachNow() { return this.extraReach > 0 ? this.extraReach * this.flightHaze : this.extraReach; }
+  /**
+   * extraReach as drawn now: the quality setting's extra metres go with the haze steps of a slow frame
+   * (on the ground too). Low quality's shorter haze is for the street: in flight, where the land below
+   * is all there is to see, it fades away (a slow machine still pulls the haze in by flightHaze).
+   */
+  private reachNow() { return this.extraReach > 0 ? this.extraReach * this.flightHaze : this.extraReach * (1 - this.flightView); }
   private hazeClock = 0;
+  /** the haze a little nearer over a dense downtown, a little further over open land (densityReach.ts) */
+  readonly densityReach = new DensityReach();
+  private densityAt = 0;
+  private densityClock = 0;
 
   setFlightView(amount: number) { this.flightView = amount; }
 
@@ -1191,7 +1217,7 @@ export class ThreeMap {
     else if (hold) this.sayHeldTime();
   }
 
-  /** While T is held the clock runs on from the time shown, TIME_HOLD_RATE times faster than real. */
+  /** While T is held the clock runs on from the time shown, TIME_HOLD_RATE times faster than real (frame by frame, see TIME_HOLD_FRAME_MS). */
   private advanceHeldTime(now: number) {
     const hold = this.timeHold;
     if (!hold || now - hold.down < TIME_HOLD_DELAY_MS) return;
@@ -1203,7 +1229,7 @@ export class ThreeMap {
       this.timeMode = 'held';
       hold.last = hold.down + TIME_HOLD_DELAY_MS;
     }
-    this.modeDate = new Date(this.modeDate!.getTime() + (now - hold.last) * TIME_HOLD_RATE);
+    this.modeDate = new Date(this.modeDate!.getTime() + Math.min(TIME_HOLD_FRAME_MS, now - hold.last) * TIME_HOLD_RATE);
     hold.last = now;
     if (Math.floor(this.modeDate.getTime() / TIME_HOLD_STEP) !== this.timeHoldSaid) this.sayHeldTime();
   }
@@ -1842,6 +1868,32 @@ export class ThreeMap {
     this.render();
   }
 
+  /**
+   * Measure the land at the haze's edge about once a second and ease the offset toward its aim;
+   * returns the metres to add to the haze. It moves out only into ground that is ready
+   * (else the sun sets behind an empty strip), and stays put on the map, on a trip and at the start.
+   */
+  private updateDensityReach(now: number, mapView: boolean, heading: number, far: number) {
+    const density = this.densityReach;
+    const dt = this.densityClock ? Math.min(0.1, (now - this.densityClock) / 1000) : 0;
+    this.densityClock = now;
+    if (this.starting) { density.reset(); return 0; }
+    if (mapView || this.streamDestination) return density.offset;
+    const eye = this.camera.cameraMercator;
+    const at: LngLat = [lngFrom01(eye.x), latFrom01(eye.y)];
+    if (now - this.densityAt > 1000) {
+      this.densityAt = now;
+      const land = this.world.builtUpAround(at, heading, far);
+      density.measure(land.perKm2, land.share);
+    }
+    // the ready ground is looked up only while the haze stands (or heads) out past where it would be
+    const drawn = far + density.offset;
+    const room = density.aim > density.offset || density.offset > 0
+      ? this.world.flightCoverage(at, drawn + COVER_MARGIN_M + 400) - drawn
+      : Infinity;
+    return density.step(dt, room);
+  }
+
   private resize() {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
@@ -2117,6 +2169,7 @@ export class ThreeMap {
     // the tiles load as much less wide as the haze is nearer
     this.world.hazeCut = FLIGHT_HAZE_M * this.flightView * (1 - this.flightHaze);
     this.world.reachMore = this.reachNow();
+    this.world.densityMore = this.starting ? 0 : this.densityReach.offset;
     this.world.uploadBacklog = this.gpuWarmQueue.length;
     if (this.starting) this.updateBootReach();
     this.world.update(
@@ -2162,6 +2215,10 @@ export class ThreeMap {
     const reach = this.reachNow();
     let fogNear = 900 + fogLift + 760 * this.flightView * this.flightHaze + reach * 0.6;
     let fogFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView * this.flightHaze + reach;
+    // (a little nearer over a dense downtown, a little further over open land: densityReach)
+    const dense = this.updateDensityReach(cpuStart, mapView, streamHeading, fogFar);
+    fogNear += dense * 0.6;
+    fogFar += dense;
     this.sightFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView + this.extraReach;
     // A late worker or a slow network must not expose the end of the ground.
     // Pull haze in immediately, ease it back out once the base buffers arrive.
@@ -2408,9 +2465,9 @@ export class ThreeMap {
    */
   private updateShadow(above: number, mapView: boolean, flightDetail: number, perMeter: number) {
     if (!this.sunShadow.enabled) return;
-    const sunUp = this.lighting ? this.lighting.sunPos.altitude * 180 / Math.PI : -90;
-    const strength = mapView ? 0
-      : THREE.MathUtils.smoothstep(sunUp, 1, 7) * (1 - THREE.MathUtils.smoothstep(above, 220, 480)) * (1 - flightDetail);
+    // as the sunlight on the streets does (see sunReach: no low sun lights what it cannot shadow)
+    const strength = mapView || !this.lighting ? 0
+      : sunReach(this.lighting.sunPos.altitude) * (1 - THREE.MathUtils.smoothstep(above, 220, 480)) * (1 - flightDetail);
     const focus = this.shadowFocus;
     if (this.focusCar) focus.copy(this.uniforms.uCar.value);
     else {

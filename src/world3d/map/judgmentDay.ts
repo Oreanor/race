@@ -18,8 +18,9 @@ export const JUDGMENT_DAY = {
     /** never weaker than this share of it, whatever the phase and height: the films always have a moon */
     floor: 0.7,
     /**
-     * The moon stands at least this high at night (sine of the elevation), though the real one may
-     * be low or down: it is there to be seen, and the moonlight comes from it.
+     * The moonlight comes from at least this high (sine of the elevation), from the real moon's side,
+     * while the moon itself is low or down: the films always have a moon to light them.
+     * The /mech-check stand puts its moonlight here too.
      */
     height: 0.42,
   },

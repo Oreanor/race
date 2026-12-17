@@ -47,13 +47,17 @@ export function sunPosition(date: Date, lat: number, lng: number): SkyPosition {
   return { azimuth: azimuthFromNorth(H, phi, c.dec), altitude: altitudeOf(H, phi, c.dec) };
 }
 
+function moonAt(H: number, phi: number, dec: number): SkyPosition {
+  const h = altitudeOf(H, phi, dec);
+  // refraction (Bennett, degrees inside), as on the horizon for anything below it
+  const g = Math.max(0, h) / rad;
+  return { azimuth: azimuthFromNorth(H, phi, dec), altitude: h + rad * 0.017 / Math.tan(rad * (g + 10.26 / (g + 5.10))) };
+}
+
 export function moonPosition(date: Date, lat: number, lng: number): SkyPosition {
   const lw = rad * -lng, phi = rad * lat, d = toDays(date);
   const c = moonCoords(d);
-  const H = siderealTime(d, lw) - c.ra;
-  let h = altitudeOf(H, phi, c.dec);
-  h += rad * 0.017 / Math.tan(h + rad * 10.26 / (h + rad * 5.10)); // refraction
-  return { azimuth: azimuthFromNorth(H, phi, c.dec), altitude: h };
+  return moonAt(siderealTime(d, lw) - c.ra, phi, c.dec);
 }
 
 /** fraction lit 0..1; phase 0 new → 0.25 first quarter → 0.5 full → 0.75 last quarter. */

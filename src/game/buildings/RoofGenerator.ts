@@ -1,3 +1,5 @@
+import { PYRAMID_FACE_RISE, PYRAMID_FACE_SIZE, PYRAMID_FACE_STEP } from './pyramidFace.ts';
+
 export type RoofPoint = { x: number; z: number };
 export type RoofKind = 'gable' | 'hip' | 'tile' | 'mansard' | 'gableFront' | 'compound';
 
@@ -80,13 +82,48 @@ export type RoofProfile = {
    * pyramid's faces). It is stood on, and its walls are only as high as its eaves.
    */
   hip?: boolean;
+  /**
+   * The pyramid's face as the model draws it (pyramidFace.ts), not a smooth one: its steps and worn blocks.
+   * `outline` (hipClearance's) is then a box, its corners in the model's x, z order, `span` its share of the
+   * pyramid's outline; `sink`: how far the model is set into the ground under `eaves` 0 (m). It is stood on, and
+   * its walls are as high as it is drawn.
+   */
+  scan?: FaceScan;
 };
+
+export type FaceScan = { span: number; sink: number };
+
+let rise: Int8Array | null = null;
+
+/** The model pyramid's drawn height (share of its height) at (x, z) across its box (-0.5 to 0.5). */
+export function pyramidFaceAt(x: number, z: number) {
+  if (Math.abs(x) > 0.5 || Math.abs(z) > 0.5) return 0;
+  rise ??= new Int8Array(Uint8Array.from(atob(PYRAMID_FACE_RISE), (c) => c.charCodeAt(0)).buffer);
+  const last = PYRAMID_FACE_SIZE - 1;
+  const gx = (x + 0.5) * last, gz = (z + 0.5) * last;
+  const i = Math.min(last - 1, Math.floor(gx)), j = Math.min(last - 1, Math.floor(gz)), fx = gx - i, fz = gz - j;
+  const at = (a: number, b: number) => rise![b * PYRAMID_FACE_SIZE + a];
+  const r = (at(i, j) * (1 - fx) + at(i + 1, j) * fx) * (1 - fz) + (at(i, j + 1) * (1 - fx) + at(i + 1, j + 1) * fx) * fz;
+  return Math.max(0, 1 - 2 * Math.max(Math.abs(x), Math.abs(z)) + r * PYRAMID_FACE_STEP);
+}
+
+/** A scanned pyramid roof's height over its base at (x, z) (see RoofProfile.scan). */
+function scannedClearance(x: number, z: number, outline: readonly (readonly [number, number])[], peak: number, scan: FaceScan) {
+  const [o, a, , b] = outline;
+  const ax = a[0] - o[0], az = a[1] - o[1], bx = b[0] - o[0], bz = b[1] - o[1];
+  const den = ax * bz - az * bx, px = x - o[0], pz = z - o[1];
+  // across the pyramid's outline from -0.5 to 0.5, then the model's box: grown so its cut at the ground is that wide
+  const tall = peak + scan.sink, grow = tall / peak;
+  const u = ((px * bz - pz * bx) / den - 0.5) * scan.span / grow, w = ((ax * pz - az * px) / den - 0.5) * scan.span / grow;
+  return Math.max(0, tall * pyramidFaceAt(u, w) - scan.sink);
+}
 
 /**
  * A pyramid roof's height over the base at (x, z), `outline` its convex outer ring (same frame): the share of
  * the way from the outline in to the apex, along the line through both.
  */
 export function hipClearance(x: number, z: number, outline: readonly (readonly [number, number])[], roof: RoofProfile) {
+  if (roof.scan) return scannedClearance(x, z, outline, roof.peak, roof.scan);
   const apex = roof.ridgeA;
   if (!apex) return roof.eaves;
   const dx = x - apex.x, dz = z - apex.z;

@@ -4253,7 +4253,7 @@ test('map streaming expands the driving ring, cancels distant work on close, and
     tiles: new Map(ring.map(t => [t.key, { waiting: [], fade: 1 }])),
     pending: new Map(), jobs: new Map(), workers: [{}, {}, {}], failures: new Map(), ringKeys: new Set(),
     softKeep: new Set(), softKeepUntil: 0, softKeepAt: null,
-    streamPlan: null, mapLite: false, speed: 0, hazeCut: 0, reachMore: 0, moveAt: 0, moveFrom: null,
+    streamPlan: null, mapLite: false, speed: 0, hazeCut: 0, reachMore: 0, densityMore: 0, moveAt: 0, moveFrom: null,
     lastFadeMs: 0, serial: 0, requested: [], cancelled: [], requestedDetail: new Map(),
     request(key, tile, lite) { this.requested.push(key); this.requestedDetail.set(key, lite); this.pending.set(key, { id: ++this.serial, key, tile }); },
     cancel(id) { this.cancelled.push(id); },
@@ -5248,9 +5248,11 @@ test('a pyramid is stood on where it is drawn, though the relief holds a hill in
   const top = drawn + pyramid.dimensionsMeters[1];
   assert.ok(Math.abs(world.roofAt(lng, lat, 1) - top) < 0.01);
   assert.ok(Math.abs(Math.max(...world.buildingsNear([lng, lat], 60, 1).map(b => b.crest + b.roof.peak)) - top) < 0.01);
-  // anywhere on its faces, up the middle of one and up a hip: stood on just where the slope is drawn
+  // anywhere on its faces, up the middle of one and up a hip: stood on just where the model draws its steps
+  const { pyramidFaceAt } = await import('../src/game/buildings/RoofGenerator.ts');
   const [width, height, depth] = pyramid.dimensionsMeters;
-  const slope = (x, z) => drawn + height * (1 - Math.max(Math.abs(x) / (width / 2), Math.abs(z) / (depth / 2)));
+  const tall = height + pyramid.sink, grow = tall / height;
+  const slope = (x, z) => drawn + Math.max(0, tall * pyramidFaceAt(x / width / grow, z / depth / grow) - pyramid.sink);
   const collisions = new BuildingCollisions();
   collisions.update([lng, lat], world.buildingsNear([lng, lat], 200, 1));
   for (let k = 0.5; k < 114; k += 0.75) {
@@ -5264,7 +5266,9 @@ test('a pyramid is stood on where it is drawn, though the relief holds a hill in
   for (const up of [3, 20, 47.5, 90, 125]) {
     const hit = world.raycastBuildings(fromLandmarkFrame(pyramid, 200, 7), drawn + up, fromLandmarkFrame(pyramid, 0, 7), drawn + up, 1);
     const [x] = toLandmarkFrame(pyramid, ...hit.point);
-    assert.ok(Math.abs(x - width / 2 * (1 - up / height)) < 1, `at ${up} m: ${x}`);
+    let face = width / 2;
+    while (slope(face, 7) < drawn + up) face -= 0.05;
+    assert.ok(Math.abs(x - face) < 1, `at ${up} m: ${x}, drawn at ${face}`);
   }
   // the mech stood on a face stays put, walks along it and down it, and the next step up is still a wall
   const body = { stepAltitude: 0, altitude: 0, height: 4.5, pitch: 0 };
@@ -7270,10 +7274,11 @@ test('an airborne mech tilts its powered jets to 45 degrees and descends gently 
   const poweredDescent = ground.climb;
   for (let i = 180; i < 210; i++) step(new Set(['KeyW']), i);
   assert.ok(ground.climb < poweredDescent - 8);
-  assert.ok(vehicle.boost > 0.99 && vehicle.jetUp < 0.01 && vehicle.speed > 28, 'all thrust goes forward after releasing Space');
+  // only Space fires the jets: let go and they go out, and the mech slows to a walk as it falls
+  assert.ok(vehicle.boost < 0.1 && vehicle.speed < 6, 'the jets go out after releasing Space');
 });
 
-test('air steering fires the mech jets sideways, respects the shared nitro bar and stops on touchdown', () => {
+test('in the air the mech jets fire only with Space and its nitro bar; touchdown stops the drift', () => {
   const dt = 1 / 60, vehicle = new VehicleController([0, 0], 0);
   const game = Object.assign(Object.create(GameEngine.prototype), {
     car: cars.find(car => car.id === MECH_ID), vehicle, keys: new Set(), nitro: new Nitro(),
@@ -7289,23 +7294,32 @@ test('air steering fires the mech jets sideways, respects the shared nitro bar a
         { boost: vehicle.boost, up: vehicle.jetUp, night: 0, strafe: vehicle.strafe });
     }
   };
+  // A/D or W alone steer the fall without the jets and spend no nitro
   steer(60, 'KeyD');
-  assert.ok(Math.abs(game.nitro.level - 0.95) < 1e-6);
-  assert.ok(vehicle.strafe > 25 && vehicle.speed === 0);
-  assert.equal(model.jets.length, 2);
-  assert.ok(model.jets.every((jet, i) => jet.flame.visible && rig.jetExhaust(i, 0).dir.e < -0.95));
-  steer(12, 'KeyA', 'KeyD');
-  assert.ok(!game.nitro.active && game.nitro.level > 0.95);
-  game.nitro.level = 0.001;
+  assert.ok(!game.nitro.active && game.nitro.level === 1 && vehicle.boost < 0.01);
+  assert.ok(model.jets.every(jet => !jet.flame.visible));
   steer(60, 'KeyW');
   assert.ok(!game.nitro.active && vehicle.boost < 0.01 && vehicle.speed <= c.speed);
+  // Space with a strafe fires them from the shared bar
+  steer(60, 'Space', 'KeyD');
+  assert.ok(Math.abs(game.nitro.level - 0.95) < 1e-6);
+  assert.ok(vehicle.boost > 0.99 && vehicle.strafe > c.speed);
+  assert.equal(model.jets.length, 2);
+  assert.ok(model.jets.every(jet => jet.flame.visible));
+  // an empty bar or an empty tank leaves them out even with Space
+  game.nitro.level = 0.001;
+  steer(60, 'Space', 'KeyW');
+  assert.ok(!game.nitro.active && vehicle.boost < 0.01);
   steer(1);
   game.fuel.empty = true;
-  steer(12, 'KeyA');
+  steer(12, 'Space', 'KeyA');
   assert.ok(!game.nitro.active && vehicle.boost < 0.01);
   game.fuel.empty = false;
-  steer(30, 'KeyW', 'KeyA');
+  game.nitro.level = 1;
+  steer(120, 'Space', 'KeyW', 'KeyA');
   assert.ok(game.nitro.active && vehicle.speed > c.speed && vehicle.strafe < -c.speed);
+  // Space let go just before the feet touch: they plant (a held dash would keep skating)
+  game.keys = new Set(['KeyW', 'KeyA']);
   game.mechTouchdown(10);
   assert.ok(vehicle.speed <= c.speed && vehicle.strafe === 0);
   game.ground.airborne = false;

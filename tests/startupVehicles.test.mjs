@@ -131,7 +131,7 @@ test('a shared GLB timeout aborts just that request and automatic retry bypasses
   assert.equal(startupAssetsReady(true), true);
 });
 
-test('automatic recovery replaces the player fallback, reuses the GPU copy and releases boot before the shop', async t => {
+test('automatic recovery replaces the player fallback, reuses the GPU copy and holds boot for the shop too', async t => {
   const { vehicleLayer } = await import('../src/rendering/VehicleLayer.ts');
   const { VehicleController } = await import('../src/game/VehicleController.ts');
   const { cars } = await import('../src/config/vehicle.config.ts');
@@ -169,20 +169,23 @@ test('automatic recovery replaces the player fallback, reuses the GPU copy and r
   await turn();
   assert.equal(startupAssetsReady(), false);
   advance(500);
-  await work;
-  await turn();
+  for (let i = 0; i < 20 && attempts.length < 2; i++) await turn();
   assert.equal(calls,2);
   assert.equal(attempts.length,2);
   assert.equal(attempts[0],attempts[1]);
   assert.ok(layer.scene.getObjectByName('car-model'));
   assert.equal(previews, 1);
-  assert.equal(startupAssetsReady(), true);
+  // the shop is leafed through in the menu: its model holds the loader as well
+  assert.equal(startupAssetsReady(), false);
   pending.resolve(mockModel());
+  await work;
   await turn();
+  assert.equal(previews, 1, 'its file was fetched once, ahead, and the copy came from the cache');
   assert.equal(attempts.length, 3);
+  assert.equal(startupAssetsReady(), true);
 });
 
-test('boot is held by the garage and not by the shop, and the mech file is asked for before its turn', async t => {
+test('boot is held by every vehicle, the garage first, and the mech file is asked for before its turn', async t => {
   const { vehicleLayer } = await import('../src/rendering/VehicleLayer.ts');
   const { VehicleController } = await import('../src/game/VehicleController.ts');
   const { cars } = await import('../src/config/vehicle.config.ts');
@@ -212,7 +215,8 @@ test('boot is held by the garage and not by the shop, and the mech file is asked
   layer.fuse();
   layer.onAdd({triggerRepaint(){}, async prepareObject(){}});
   await turn();
-  const release = holdStartup(layer.warmCars([car, owned, shop], [], 2), {required:true});
+  const work = layer.warmCars([car, owned, shop], [], 2);
+  const release = holdStartup(work, {required:true});
   t.after(release);
   for (let i = 0; i < 20; i++) await turn();
   assert.equal(startupAssetsReady(true), false, 'the owned car is still on its way');
@@ -220,7 +224,11 @@ test('boot is held by the garage and not by the shop, and the mech file is asked
   held.resolve(mockModel());
   for (let i = 0; i < 20; i++) await turn();
   assert.ok(asked.some(url => url.endsWith('later-test.glb')), 'the shop follows');
-  assert.equal(startupAssetsReady(true), true, 'and does not hold the loader');
+  assert.equal(startupAssetsReady(true), false, 'and holds the loader too');
+  shopHeld.resolve(mockModel());
+  await work;
+  await turn();
+  assert.equal(startupAssetsReady(true), true, 'until it is in');
 
   const stuck = { ...owned, path:'/models/owned-test-2.glb' };
   asked.length = 0;

@@ -35,6 +35,7 @@ import { eachFacadeWindow, facadeGlassAt, type FacadeWindow } from './facadeGlas
 import { SHADOW_LAYER } from './sunShadow.ts';
 import { fadesByInstance, propInView } from './propCulling.ts';
 import { TileGroup } from './frameMatrices.ts';
+import { trianglesPerKm2 } from './densityReach.ts';
 import type { BuildingSolid } from '@/game/BuildingCollisions';
 import type { WorldDamage } from '@/net/worldDamage';
 import { keySeed, seededRandom } from './sharedRandom.ts';
@@ -394,6 +395,13 @@ export class WorldTiles {
   private compactUntil = 0;
   /** metres the haze stands further off than on medium quality (ThreeMap.setReach; less than 0 on low): the tiles load that much wider */
   reachMore = 0;
+  /**
+   * metres the haze stands further off (less than 0: nearer) for how built up the land is
+   * (ThreeMap, densityReach.ts): the tiles load that much wider in 250 m steps: a step
+   * out as soon as the haze starts out (it moves only into ground that is ready), a step in only once
+   * the haze has come in all the way
+   */
+  densityMore = 0;
   /** something that casts the sun's shadow moved, came or went (the shadow map may redraw) */
   onShape: (object: THREE.Object3D) => void = () => {};
   revision = 0;
@@ -601,7 +609,7 @@ export class WorldTiles {
     // (and in flight at any speed, a hovering saucer too: the fog stands further off there)
     // (less wide when the haze is pulled in for a slow machine: hazeCut)
     const reachExtra = burst || starting ? 0 : Math.max(0, Math.round((Math.min(FAST_REACH, Math.max((this.speed - 40) * 9, 700 * flightDetail, 0)) - this.hazeCut) / 300) * 300);
-    const more = burst || starting ? 0 : Math.round(this.reachMore / 250) * 250;
+    const more = burst || starting ? 0 : Math.round(this.reachMore / 250) * 250 + (this.densityMore > 0 ? Math.ceil(this.densityMore / 250) : Math.trunc(this.densityMore / 250)) * 250;
     // Keep the current view and a runway ahead, but drop speculative tiles
     // around the sides under pressure. Hysteresis avoids rebuilding the ring
     // immediately after eviction. Map and destination preparation keep priority.
@@ -1567,6 +1575,31 @@ export class WorldTiles {
     return reach;
   }
 
+  /**
+   * How built up the land at the haze's edge is (densityReach.ts): building triangles
+   * per km² of the loaded tiles under a ring of points 0.55-0.95 of `far` off the eye,
+   * those ahead (`heading`, rad from north) weighing three times those behind; and the
+   * share of the ring loaded at all.
+   */
+  builtUpAround(eye: LngLat, heading: number, far: number) {
+    const cosLat = Math.cos(eye[1] * Math.PI / 180);
+    const edgeM = tileSpan(this.options.zoom) * cosLat;
+    let sum = 0, weight = 0, all = 0;
+    for (const share of [0.55, 0.75, 0.95]) {
+      const r = far * share;
+      for (let i = 0; i < 16; i++) {
+        const a = heading + i * Math.PI / 8;
+        const w = 2 + Math.cos(i * Math.PI / 8);
+        all += w;
+        const live = this.liveAt(eye[0] + Math.sin(a) * r / (METERS_PER_DEGREE * cosLat), eye[1] + Math.cos(a) * r / METERS_PER_DEGREE);
+        if (!live) continue;
+        sum += trianglesPerKm2(live.data.buildings.stats.triangles, edgeM) * w;
+        weight += w;
+      }
+    }
+    return { perKm2: weight ? sum / weight : 0, share: all ? weight / all : 0 };
+  }
+
   /** Hide tiles wholly outside the lng/lat rectangle (top-down map: keep the screen filled). */
   cullOutside(west: number, south: number, east: number, north: number) {
     for (const live of this.tiles.values()) {
@@ -2106,7 +2139,7 @@ export class WorldTiles {
         out.push({
           rings: solid.rings.map((ring) => ring.map(([x, z]) => fromLandmarkFrame(landmark, x, z))),
           crest: (ground + (solid.lift ?? 0)) * exaggeration,
-          roof: solid.hip ? { eaves: solid.top, peak: solid.hip.peak, half: 0, hip: true,
+          roof: solid.hip ? { eaves: solid.top, peak: solid.hip.peak, half: 0, hip: true, scan: solid.hip.scan,
             ridgeA: (([x, z]) => ({ x, z }))(fromLandmarkFrame(landmark, ...solid.hip.apex)), ridgeB: null }
             : { eaves: solid.top, peak: solid.top, half: 0, ridgeA: null, ridgeB: null },
           base: solid.base,

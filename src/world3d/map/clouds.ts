@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mercatorX, mercatorY } from '../mercator.ts';
 import { cellHash, cloudDensity, smoothNoise, type CloudCover } from '../cloudCover.ts';
 import { cloudLife, cloudShape, heapShape, PUFFS, STROKES, wispShape } from './cloudShape.ts';
-import { SKY_LIGHT, skyUniforms } from './shaders/skyLight.ts';
+import { SKY_HALO, SKY_LIGHT, skyUniforms } from './shaders/skyLight.ts';
 import type { Lighting } from './lighting.ts';
 
 // The clouds: heaps low down and wisps high above them, each a drawing that slowly changes.
@@ -41,6 +41,13 @@ const SLOTS = COLUMNS * ROWS;
 const REACH = 0.06;
 /** how wide the outline goes soft, in the drawing's units: heaps, and the wisps on top of that */
 export const CLOUD_SOFT = new THREE.Vector2(0.022, 0.014);
+/**
+ * Over the sun and the moon a cloud lets through only its clear share to this power (heaps, wisps):
+ * the sun is forty times as bright as white, and the fifth of it left behind a cloud's tail was
+ * still a white disc. The sky round them is put back as it was, so the cloud looks the same against
+ * it. Only there: elsewhere a near cloud's soft edge would put the sky over a cloud behind it.
+ */
+export const CLOUD_THROUGH = new THREE.Vector2(5, 1.6);
 /** a picture is good for this long on the clouds' clock, seconds: nothing in it has moved by a pixel */
 const STALE = 4;
 /** which clouds there are is worked out so often, ms; in between they only drift */
@@ -89,6 +96,8 @@ export type Cloud = {
   half: number;
   /** 0 … 1: how much of it is there */
   strength: number;
+  /** 0 … 1: how far it has melted for coming close (it is gone before it is overhead) */
+  near: number;
 };
 
 /** The clouds of a layer round a place (mercator metres) at a moment of their clock. `density`: the share of cells that hold one. */
@@ -118,14 +127,17 @@ export function cloudsAround(layer: Layer, x: number, y: number, seconds: number
     const loose = id ? 0.4 : 0.76;
     const dx = (i + 0.5 + loose * (roll(1) - 0.5)) * cell + ox - x, dy = (j + 0.5 + loose * (roll(2) - 0.5)) * cell + oy - y;
     const distance = Math.hypot(dx, dy);
-    const { grown, melted } = cloudLife(age);
+    // Coming close it melts as at the end of its life, torn along the wind, and is all but gone before
+    // it goes thin: a whole cloud fading there was a huge glass one
+    const close = 1 - THREE.MathUtils.smoothstep(distance, near[0], near[1] + 0.8 * (near[1] - near[0]));
+    const { grown, melted } = cloudLife(age, close);
     // few clouds are thin and small ones, many are thick and large; and no two alike
     const thick = THREE.MathUtils.clamp((id ? 0.16 : 0.7) + (id ? 0.2 : 0.45) * here + (id ? 0.3 : 0.45) * roll(5), 0, 1);
-    const strength = there * thick * THREE.MathUtils.smoothstep(grown, 0, 0.55) * (1 - THREE.MathUtils.smoothstep(melted, 0.35, 1))
-      * (1 - THREE.MathUtils.smoothstep(distance, far[0], far[1])) * THREE.MathUtils.smoothstep(distance, near[0], near[1]);
+    const strength = there * thick * THREE.MathUtils.smoothstep(grown, 0, 0.55) * (1 - THREE.MathUtils.smoothstep(melted, 0.55, 1))
+      * (1 - THREE.MathUtils.smoothstep(distance, far[0], far[1]));
     if (strength < 0.01) continue;
     out.push({ key: `${id}:${seed}`, layer, seed, age, x: dx, y: layer.height * (0.85 + 0.35 * roll(3)), z: -dy, distance,
-      half: (layer.size[0] + layer.size[1] * roll(4)) / 2 * (0.82 + 0.4 * here), strength });
+      half: (layer.size[0] + layer.size[1] * roll(4)) / 2 * (0.82 + 0.4 * here), strength, near: close });
   }
   return out;
 }
@@ -266,8 +278,8 @@ class CloudPainter {
       for (const { cloud, slot } of clouds) {
         const wisp = cloud.layer === WISPS;
         // (a clock of its own, short enough for the shapes' arithmetic)
-        if (wisp) wispShape(this.shape, cloud.seed, seconds, cloud.age);
-        else heapShape(this.shape, cloud.seed, seconds, cloud.age, cellHash(cloud.seed, 5, 0, 71));
+        if (wisp) wispShape(this.shape, cloud.seed, seconds, cloud.age, cloud.near);
+        else heapShape(this.shape, cloud.seed, seconds, cloud.age, cellHash(cloud.seed, 5, 0, 71), cloud.near);
         this.material.uniforms.uWisp.value = wisp ? 1 : 0;
         this.material.uniforms.uSeed.value.set(cloud.seed % 211, cloud.seed % 173);
         const x = slot % COLUMNS * SLOT_W, y = Math.floor(slot / COLUMNS) * SLOT_H;
@@ -296,9 +308,11 @@ function cloudCards(picture: THREE.Texture) {
   const mesh = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
     uniforms: {
       ...skyUniforms,
-      uFogColor: { value: new THREE.Color() }, uEye: { value: new THREE.Vector3() }, uPicture: { value: picture }, uSoft: { value: CLOUD_SOFT },
+      uFogColor: { value: new THREE.Color() }, uEye: { value: new THREE.Vector3() }, uPicture: { value: picture }, uSoft: { value: CLOUD_SOFT }, uThrough: { value: CLOUD_THROUGH },
+      // (the sky dome's own, set by SkyBodies)
+      uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunDisc: { value: new THREE.Color() }, uMoonDir: { value: new THREE.Vector3(0, 1, 0) }, uMoon: { value: new THREE.Vector3() },
       uLit: { value: new THREE.Color() }, uShade: { value: new THREE.Color() }, uRim: { value: new THREE.Color() },
-      uBehind: { value: new THREE.Color() }, uLightDir: { value: new THREE.Vector3(0, 1, 0) },
+      uBehind: { value: new THREE.Color() }, uLightDir: { value: new THREE.Vector3(0, 1, 0) }, uDark: { value: 0 },
     },
     vertexShader: /* glsl */ `
       attribute vec3 aMiddle;
@@ -324,13 +338,16 @@ function cloudCards(picture: THREE.Texture) {
       varying vec2 vKind;
       uniform sampler2D uPicture;
       uniform vec2 uSoft;
+      uniform vec2 uThrough;
       uniform vec3 uFogColor;
       uniform vec3 uLit;
       uniform vec3 uShade;
       uniform vec3 uRim;
       uniform vec3 uBehind;   // the sun's (moon's) light coming through from behind
       uniform vec3 uLightDir;
+      uniform float uDark;    // the night: the underside goes into the sky's own colour
       ${SKY_LIGHT}
+      ${SKY_HALO}
       void main() {
         vec4 c = texture2D(uPicture, vUv);
         float d = (0.5 - c.r) * ${(REACH * 2).toFixed(3)};
@@ -346,10 +363,17 @@ function cloudCards(picture: THREE.Texture) {
         toward *= toward; toward *= toward;
         // the edge shines where the light is behind it
         float thin = c.b * 0.7 + smoothstep(-0.03, 0.0, d) * 0.5;
+        vec3 behind = skyLight(ray);
         vec3 color = mix(uShade, uLit, c.g) + uRim * c.b + uBehind * (toward * thin + toward * toward * toward * 0.35);
+        // by night only the moon lights them, from above: their lower edge (the outline, not where
+        // one head stands before another) goes into the sky behind
+        color = mix(color, behind, uDark * smoothstep(-0.06, 0.0, d) * (1.0 - smoothstep(0.3, 0.75, c.g)));
         // the far ones stand in the same haze as the houses
-        color = mix(skyLight(ray), color, 0.45 + 0.55 * smoothstep(0.05, 0.3, ray.y));
-        gl_FragColor = linearToOutputTexel(vec4(color, 1.0)) * a;
+        color = mix(behind, color, 0.45 + 0.55 * smoothstep(0.05, 0.3, ray.y));
+        // the bright things behind it go under sooner than the sky they stand in
+        float through = pow(1.0 - a, mix(1.0, mix(uThrough.x, uThrough.y, vKind.y), nearDisc(ray)));
+        vec3 sky = behind + skyHalo(ray);
+        gl_FragColor = vec4(linearToOutputTexel(vec4(color, 1.0)).rgb * a + linearToOutputTexel(vec4(sky, 1.0)).rgb * (1.0 - a - through), 1.0 - through);
       }
     `,
     // (not `transparent`, as the stars: those are drawn after the land)
@@ -375,7 +399,7 @@ export type CloudView = {
   shown: number;
 };
 
-type Held = { slot: number; painted: number; used: number };
+type Held = { slot: number; painted: number; used: number; near: number };
 
 export class Clouds {
   private painter = new CloudPainter();
@@ -450,18 +474,19 @@ export class Clouds {
     for (const cloud of shown) { const held = this.held.get(cloud.key); if (held) held.used = this.frame; }
     for (const cloud of shown) {
       const held = this.held.get(cloud.key);
-      if (held) { if (Math.abs(seconds - held.painted) > STALE) stale.push({ cloud, held }); continue; }
+      // (melting as one flies at it: painted anew in small steps)
+      if (held) { if (Math.abs(seconds - held.painted) > STALE || Math.abs(cloud.near - held.near) > 0.02) stale.push({ cloud, held }); continue; }
       if (fresh.length >= NEW_A_FRAME) continue;
       const slot = this.free.pop() ?? this.reclaim();
       if (slot == null) continue;
-      this.held.set(cloud.key, { slot, painted: seconds, used: this.frame });
+      this.held.set(cloud.key, { slot, painted: seconds, used: this.frame, near: cloud.near });
       fresh.push({ cloud, slot });
     }
     // the longest waiting first; one is enough unless the clock is running
     stale.sort((p, q) => Math.abs(seconds - q.held.painted) - Math.abs(seconds - p.held.painted));
     const waited = stale.length ? Math.abs(seconds - stale[0].held.painted) : 0;
     stale.length = Math.min(stale.length, waited > STALE * 3 ? OLD_A_FRAME : 1);
-    for (const { cloud, held } of stale) { held.painted = seconds; fresh.push({ cloud, slot: held.slot }); }
+    for (const { cloud, held } of stale) { held.painted = seconds; held.near = cloud.near; fresh.push({ cloud, slot: held.slot }); }
     this.painter.paint(renderer, fresh, seconds);
   }
 
@@ -522,17 +547,23 @@ export class Clouds {
     const u = this.mesh.material.uniforms;
     u.uFogColor.value.copy(light.sky);
     const horizon = this.horizon.setRGB(light.sky.r ** 2.2, light.sky.g ** 2.2, light.sky.b ** 2.2);
-    const { sun, ambient, night } = light;
+    const { sunAbove: sun, ambient, night } = light;
     const dayLit = 1 - night;
     u.uLit.value.setRGB(sun.r * 0.62 + ambient.r * 0.42, sun.g * 0.6 + ambient.g * 0.42, sun.b * 0.56 + ambient.b * 0.42).multiplyScalar(dayLit)
       .add(this.grey.setRGB(0.07, 0.1, 0.15).multiplyScalar(night * (0.5 + 0.5 * light.moonFraction)));
     u.uShade.value.copy(horizon).lerp(skyUniforms.uSkyZenith.value, 0.22).multiplyScalar(0.97 * dayLit + 1.1 * night)
       .add(this.grey.setRGB(0.075, 0.02, 0.045).multiplyScalar(light.day));
+    u.uDark.value = night;
     u.uRim.value.setRGB(0.1, 0.09, 0.07).multiplyScalar(dayLit).add(this.grey.setRGB(0.07, 0.11, 0.17).multiplyScalar(night * (0.35 + 0.65 * light.moonFraction)));
-    const down = light.sunPos.altitude < -0.12;
+    // the light through them from behind: the sun's, gone by −6° (its warm tint with it), then the
+    // moon's, coming up from −7° as the night deepens; they hand over where both are nothing
+    const h = light.sunPos.altitude * 180 / Math.PI;
+    const down = h < -6.5;
     u.uLightDir.value.copy(down ? light.moonDir : light.sunDir);
-    if (down) u.uBehind.value.setRGB(0.16, 0.23, 0.33).multiplyScalar(night * light.moonFraction);
-    else u.uBehind.value.copy(sun).multiplyScalar(0.55).add(this.grey.setRGB(0.5, 0.2, 0.1).multiplyScalar(light.warm * 0.5));
+    if (down) {
+      const moonUp = THREE.MathUtils.smoothstep(light.moonPos.altitude, -0.02, 0.04);
+      u.uBehind.value.setRGB(0.16, 0.23, 0.33).multiplyScalar((1 - THREE.MathUtils.smoothstep(h, -11, -7)) * moonUp * light.moonFraction);
+    } else u.uBehind.value.copy(sun).multiplyScalar(0.55 * (h < -4 ? 0 : 1)).add(this.grey.setRGB(0.5, 0.2, 0.1).multiplyScalar(light.warm * 0.5));
   }
 
   /** The GPU was reset: the pictures are gone. */

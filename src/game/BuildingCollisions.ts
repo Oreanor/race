@@ -192,6 +192,19 @@ export class BuildingCollisions {
       : roofClearanceAt(point[0], point[1], polygon.roof));
   }
 
+  /**
+   * How high a building stops a body at a local-metre point: its roof; a hipped face, stood on, only its eaves,
+   * and a scanned one (RoofProfile.scan) as much lower than where it is drawn as the smooth face there is over
+   * the eaves: a wall where a step begins, none on the step.
+   */
+  private wallAlt(point: Point, polygon: CollisionPolygon) {
+    const { roof } = polygon;
+    if (!roof.hip) return this.roofAlt(point, polygon);
+    if (!roof.scan) return polygon.crest + roof.eaves;
+    const smooth = hipClearance(point[0], point[1], polygon.rings[0], { ...roof, scan: undefined });
+    return this.roofAlt(point, polygon) - Math.max(0, smooth - roof.eaves);
+  }
+
   /** Belly clears this building at `point` (small margin so we don't clip the skin). */
   private clears(point: Point, polygon: CollisionPolygon, clearance: WallClearance, shift: number, heading: number) {
     const body = bare(clearance) ? null : clearance;
@@ -289,8 +302,7 @@ export class BuildingCollisions {
     // under a raised part (a building on posts, a passage through a block): room to drive below it
     // (no altitude given: we are on the ground it stands on)
     if (polygon.base > 0 && polygon.crest + polygon.base > (Number.isFinite(altitude) ? altitude : polygon.crest) + UNDER_CLEARANCE) return true;
-    // a hipped face is stood on: as a wall it is only as high as its eaves
-    return altitude > (polygon.roof.hip ? polygon.crest + polygon.roof.eaves : this.roofAlt(point, polygon)) - 0.05;
+    return altitude > this.wallAlt(point, polygon) - 0.05;
   }
 
   /**

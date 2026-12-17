@@ -582,6 +582,25 @@ export async function loadFarCar(car: Car) {
   return ownCopy(await build(car, farPath(car.path), false));
 }
 
+/**
+ * Fetch and set up (parse, wheels, windows) a car's files ahead: its own model and, for traffic,
+ * the middle and far ones. Only the shared cache is filled; the copies come later from loadCar etc.
+ * A failure is left for those to retry.
+ */
+export async function fetchCarModels(car: Car, levels: { near?: boolean; lower?: boolean }) {
+  if (!car.path.endsWith('.glb') || car.path === MECH_PATH) return;
+  const work: Promise<unknown>[] = [];
+  if (levels.near) work.push(build(car, car.path, true));
+  if (levels.lower) work.push(build(car, midPath(car.path), false), build(car, farPath(car.path), false));
+  await Promise.allSettled(work);
+}
+
+/** A car's middle model alone, as traffic shows it between MID_AT and FAR_AT (null: none for it). */
+export async function loadMidCar(car: Car) {
+  if (!car.path.endsWith('.glb') || car.path === MECH_PATH) return null;
+  return ownCopy(await build(car, midPath(car.path), false));
+}
+
 /** Pick again each frame so moving away or removing a car cancels its request.
  * Keep showing what is in while closer cars get their more detailed models, one load at a time. */
 export class NearCarBudget {

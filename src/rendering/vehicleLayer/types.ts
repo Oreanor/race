@@ -81,7 +81,7 @@ export type VehicleSceneLayer = MapLayer & {
   scene: import('three').Scene;
   placement: import('three').Matrix4;
   fuse: () => void;
-  /** Resolves after the first `needed` of `near` (the selected car and the garage). The other models and traffic stand-ins warm in the background. */
+  /** Resolves once every vehicle is in: `near` (the first `needed` of them, the selected car and the garage, first), then the traffic's middle and far models. */
   warmCars: (near: readonly Car[], far: readonly Car[], needed?: number) => Promise<void>;
   /** headlamp glow, 0 off … 1 full (night) */
   setHeadlights: (night: number, player?: number) => void;

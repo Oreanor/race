@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import { cities, type City } from '@/config/vehicle.config';
+import { cities, placeLabel, type City } from '@/config/vehicle.config';
 import { findPlaces } from '@/game/findPlaces';
 import { kilometres, ticketPrice, type HubKind } from '@/game/Travel';
 import type { TravelOffer } from '@/game/offers';
@@ -76,6 +76,7 @@ export default function TravelDialog({ offer, current, onBuy, onStay }: {
       <div className="ui-list" role="list">
         {options.map(({ city, km, price, target }) => {
           const affordable = price <= offer.money;
+          const label = placeLabel(city);
           return (
             <button
               key={key(city)}
@@ -84,9 +85,9 @@ export default function TravelDialog({ offer, current, onBuy, onStay }: {
               className="ui-list-item"
               disabled={!affordable}
               onClick={() => onBuy(city)}
-              title={affordable ? t(copy.go, { city: city.name }) : t('travel.short')}
+              title={affordable ? t(copy.go, { city: label.name }) : t('travel.short')}
             >
-              <span className="ui-list-main"><b>{target ? `${t('travel.nearTarget')} · ` : ''}{city.name}</b><small>{city.country} · {t('unit.km', { n: formatNumber(km) })}</small></span>
+              <span className="ui-list-main"><b>{target ? `${t('travel.nearTarget')} · ` : ''}{label.name}</b><small>{label.country} · {t('unit.km', { n: formatNumber(km) })}</small></span>
               <span className="ui-price"><Price value={price} /></span>
             </button>
           );

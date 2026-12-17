@@ -4,16 +4,15 @@ import { FAINTEST, GALACTIC, MILKY_REACH, milkyWayMap, skyTurn, starField } from
 import { faintestStar } from './cityGlow.ts';
 import { Clouds } from './clouds.ts';
 import type { CloudCover } from '../cloudCover.ts';
-import { SKY_LIGHT, skyUniforms } from './shaders/skyLight.ts';
+import { MOON_RADIUS, SKY_HALO, SKY_LIGHT, SUN_RADIUS, skyUniforms } from './shaders/skyLight.ts';
+
+export { SUN_RADIUS };
 
 // The sky behind everything: its colour (the one the haze takes too, see shaders/skyLight), the
 // sun, the moon and the stars at their real places. Drawn first, over the whole frame, from each
 // pixel's own direction: the sun and the moon are in the same pass, so there is no card with a
 // square edge for a glow to be cut off at. The clouds (clouds.ts) go over all of them.
 
-/** Half the width of the sun's disc, radians: three times the real one, to hold its own among the clouds. */
-export const SUN_RADIUS = 0.0148;
-const MOON_RADIUS = 0.025;
 /** The disc's light (linear). Far above white: the last pass finds the sun by it (postFx). */
 const SUN_LIGHT = 42;
 
@@ -46,16 +45,13 @@ function skyDome(milky: THREE.Texture) {
     fragmentShader: /* glsl */ `
       varying vec3 vRay;
       uniform vec3 uFogColor;
-      uniform vec3 uSunDir;
-      uniform vec3 uSunDisc;
-      uniform vec3 uMoonDir;
       uniform vec3 uMoonLit;   // from the moon toward the sun
       uniform vec3 uMoonPole;  // up on the moon: toward the sky's pole
-      uniform vec3 uMoon;      // x how much it shows, y night, z its halo
       uniform sampler2D uMilky;
       uniform mat3 uGalactic;
       uniform float uMilkyLight;
       ${SKY_LIGHT}
+      ${SKY_HALO}
       float spot(vec2 p, float x, float y, float r) {
         vec2 d = (p - vec2(x, y)) / r;
         return exp(-dot(d, d) * 1.6);
@@ -72,12 +68,12 @@ function skyDome(milky: THREE.Texture) {
           }
         }
         float above = smoothstep(-0.006, 0.0, ray.y);
+        color += skyHalo(ray) * above;
         // the sun: a clean disc, and only a narrow light round it, so the sky stays clear
         float d = distance(ray, uSunDir);
         if (uSunDisc.r > 0.0 && d < 0.5) {
           float px = fwidth(d);
           color += uSunDisc * (1.0 - smoothstep(${SUN_RADIUS} - px, ${SUN_RADIUS} + px, d)) * above;
-          color += uSunDisc * (0.016 * exp(-d * 46.0) + 0.0032 * exp(-d * 11.0)) * above;
         }
         float m = distance(ray, uMoonDir);
         if (uMoon.x > 0.0 && m < 0.5) {
@@ -87,7 +83,6 @@ function skyDome(milky: THREE.Texture) {
           float r = length(p);
           float px = fwidth(r);
           float disc = 1.0 - smoothstep(1.0 - px, 1.0 + px * 0.5, r);
-          color += vec3(0.5, 0.66, 1.0) * uMoon.z * (0.1 * exp(-max(m - ${MOON_RADIUS}, 0.0) * 42.0) + 0.02 * exp(-m * 9.0)) * above;
           if (disc > 0.0) {
             vec3 n = p.x * right + p.y * up - sqrt(max(1.0 - r * r, 0.0)) * uMoonDir;
             // lit by the real sun's side: the phase and its tilt come out by themselves
@@ -205,7 +200,12 @@ export class SkyBodies {
   private near = new THREE.Vector3();
   private corner = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
 
-  constructor() { this.group.add(this.dome, this.stars, this.clouds.mesh); }
+  constructor() {
+    this.group.add(this.dome, this.stars, this.clouds.mesh);
+    // the clouds put back the sky they hide, the light round the sun and the moon with it
+    const clouds = this.clouds.mesh.material.uniforms, dome = this.dome.material.uniforms;
+    for (const name of ['uSunDir', 'uSunDisc', 'uMoonDir', 'uMoon']) clouds[name] = dome[name];
+  }
 
   update(view: SkyView, light: Lighting) {
     const u = this.dome.material.uniforms;
@@ -231,6 +231,7 @@ export class SkyBodies {
     skyUniforms.uSkyZenith.value.copy(horizon).multiplyScalar(0.6 - 0.28 * wild * light.night)
       .lerp(DUSK_ZENITH, 0.6 * low).lerp(DAY_ZENITH, light.day);
 
+    const moonUp = THREE.MathUtils.smoothstep(light.moonPos.altitude, -0.02, 0.04);
     const sunUp = THREE.MathUtils.smoothstep(light.sunPos.altitude, -0.03, 0);
     // a low sun comes through more air: redder and weaker
     const red = THREE.MathUtils.clamp(1 - light.sunPos.altitude / 0.3, 0, 1) ** 2;
@@ -241,11 +242,12 @@ export class SkyBodies {
       skyUniforms.uSkySun.value.set(light.sunDir.x, light.sunDir.y, light.sunDir.z, 7 - 2.5 * low);
       skyUniforms.uSkyGlow.value.setRGB(1, 0.86 - 0.4 * low, 0.66 - 0.5 * low).multiplyScalar((0.1 + 0.45 * low) * day);
     } else {
+      // the moon's glow comes up as the sun's has gone (−9° … −13°), round a moon that is up
       skyUniforms.uSkySun.value.set(light.moonDir.x, light.moonDir.y, light.moonDir.z, 7);
-      skyUniforms.uSkyGlow.value.setRGB(0.012, 0.02, 0.036).multiplyScalar(light.moonFraction * light.night);
+      skyUniforms.uSkyGlow.value.setRGB(0.012, 0.02, 0.036)
+        .multiplyScalar(light.moonFraction * light.night * (1 - THREE.MathUtils.smoothstep(h, -13, -9)) * moonUp);
     }
 
-    const moonUp = THREE.MathUtils.smoothstep(light.moonPos.altitude, -0.02, 0.04);
     u.uMoonDir.value.copy(light.moonDir);
     u.uMoonLit.value.copy(light.moonLit);
     u.uMoonPole.value.set(0, Math.sin(light.turn.lat), -Math.cos(light.turn.lat));

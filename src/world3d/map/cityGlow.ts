@@ -42,10 +42,14 @@ export function townGlow(at: LngLat, towns: Iterable<TownLight>) {
 /**
  * All the light in the sky at a place: the houses right around (per km², WorldTiles.housesAround),
  * which change as you drive out of a village, and the glow of the towns over the horizon, so that
- * a park in the middle of a metropolis is not a wild place.
+ * a park in the middle of a metropolis is not a wild place. A little kinder than the real sky where
+ * few houses stand: a village (a few hundred) lights next to nothing, and the towns' glow over it
+ * counts a tenth, the whole only where the houses are a city's (thousands). Further out from the
+ * towns the sky is wild indeed.
  */
 export function skyGlow(houses: number, towns: number) {
-  return 14 * (1 - Math.exp(-Math.max(0, houses) / 1500)) + 0.6 * towns;
+  const built = 1 - Math.exp(-((Math.max(0, houses) / 2500) ** 1.5));
+  return 14 * built + 0.6 * towns * (0.1 + 0.9 * built);
 }
 
 /** The faintest star the eye still finds under that much light in the sky. */
