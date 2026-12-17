@@ -11,7 +11,7 @@ import type { WallClearance } from './BuildingCollisions.ts';
 import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, giantOf, trackedOf } from './mech/MechSpec.ts';
 
 /** What this part reads and drives in the game. */
-export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'city' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
+export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'city' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'skimWall' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
 
 /**
  * Our car against the ground: the wheels planted on the terrain (height, pitch, roll), flying
@@ -397,6 +397,7 @@ export class Ground {
     const contact = collisions.resolve(from, vehicle.position, vehicle.heading, scale, this.wallClearance(scale));
     if (contact.stopped || contact.slid) vehicle.position = contact.position;
     if (contact.stopped) vehicle.speed = 0;
+    else if (contact.slid) vehicle.speed *= this.game.skimWall(contact.along ?? 1);
   }
 
   /**

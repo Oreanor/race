@@ -161,6 +161,35 @@ export function detectRing(topology: Topology, guess: Ring, side: 1 | -1, wander
   return detect(topology, guess, side, wander).ring;
 }
 
+/** A piece of tread across the car, outward positive, and its area. */
+type Span = { low: number; high: number; w: number };
+
+/** Where a tread lies across the car, without the stray 3% at either edge; null if there is too little of it. */
+function extent(spans: readonly Span[]) {
+  if (spans.length < 6) return null;
+  const total = spans.reduce((sum, span) => sum + span.w, 0);
+  const at = (edge: 'low' | 'high', share: number) => {
+    const sorted = [...spans].sort((a, b) => a[edge] - b[edge]);
+    let sum = 0;
+    for (const span of sorted) { sum += span.w; if (sum >= total * share) return span[edge]; }
+    return sorted[sorted.length - 1][edge];
+  };
+  const inner = at('low', 0.03), far = at('high', 0.97), width = (far - inner) * 1.04;
+  return { width, face: far + (width - (far - inner)) / 2 };
+}
+
+/** The spans from the outermost one inward, up to the first gap wider than `gap`. */
+function outerRun(spans: readonly Span[], gap: number) {
+  const sorted = [...spans].sort((a, b) => b.high - a.high);
+  let inner = Infinity;
+  const end = sorted.findIndex(({ low, high }) => {
+    if (inner !== Infinity && high < inner - gap) return true;
+    inner = Math.min(inner, low);
+    return false;
+  });
+  return end < 0 ? sorted : sorted.slice(0, end);
+}
+
 /** `sure`: how much of the way round the tyre a tread was found, 0 to 1. */
 function detect(topology: Topology, guess: Ring, side: 1 | -1, wander: number): { ring: Ring; sure: number } {
   const { triangles, centroid, normal, area, min, max, corner, point } = topology;
@@ -267,8 +296,7 @@ function detect(topology: Topology, guess: Ring, side: 1 | -1, wander: number): 
 
   // across the car: where the tread lies under the axle — from edge to edge of its triangles,
   // a coarse tyre has a tread two triangles wide
-  const ins: { z: number; w: number }[] = [], outs: { z: number; w: number }[] = [];
-  let total = 0;
+  const spans: Span[] = [];
   for (const t of tread) {
     if (centroid[t * 3 + 1] - ring.y > -ring.r * 0.5) continue;
     let low = Infinity, high = -Infinity;
@@ -277,22 +305,15 @@ function detect(topology: Topology, guess: Ring, side: 1 | -1, wander: number): 
       if (z < low) low = z;
       if (z > high) high = z;
     }
-    ins.push({ z: low, w: area[t] });
-    outs.push({ z: high, w: area[t] });
-    total += area[t];
+    spans.push({ low, high, w: area[t] });
   }
-  if (ins.length >= 6) {
-    const at = (entries: { z: number; w: number }[], share: number) => {
-      entries.sort((a, b) => a.z - b.z);
-      let sum = 0;
-      for (const entry of entries) { sum += entry.w; if (sum >= total * share) return entry.z; }
-      return entries[entries.length - 1].z;
-    };
-    const inner = at(ins, 0.03), far = at(outs, 0.97), width = (far - inner) * 1.04;
-    if (width > ring.r * 0.25 && width < ring.r * 1.7) {
-      ring.width = width;
-      ring.face = (far + (width - (far - inner)) / 2) * side;
-    }
+  let tyre = extent(spans);
+  // an open wheel: the axle and the floor between the wheels hang as low as the tread and read
+  // as more of it. The tyre is then the outermost run of it, up to the first gap.
+  if (tyre && tyre.width >= ring.r * 1.7) tyre = extent(outerRun(spans, ring.r * 0.1));
+  if (tyre && tyre.width > ring.r * 0.25 && tyre.width < ring.r * 1.7) {
+    ring.width = tyre.width;
+    ring.face = tyre.face * side;
   }
   return { ring, sure };
 }

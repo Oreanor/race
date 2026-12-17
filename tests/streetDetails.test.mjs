@@ -20,12 +20,12 @@ function transport(lines) {
     layer.writeStringField(1, 'transportation');
     layer.writeVarintField(5, 4096);
     layer.writeVarintField(15, 2);
-    const fields = ['class', 'subclass', 'brunnel'];
+    const fields = ['class', 'subclass', 'brunnel', 'oneway'];
     for (const key of fields) layer.writeStringField(3, key);
     let value = 0;
-    for (const [points, cls, sub, bridge] of lines) {
+    for (const [points, cls, sub, bridge, oneway] of lines) {
       const tags = [];
-      [cls, sub, bridge].forEach((v, i) => {
+      [cls, sub, bridge, oneway].forEach((v, i) => {
         if (!v) return;
         layer.writeMessage(4, (_, field) => field.writeStringField(1, v));
         tags.push(i, value++);
@@ -261,16 +261,17 @@ test('only urban sidewalks select the four paving patterns, consistently through
   assert.ok(town.roads.colors.every((v, i) => i % 3 !== 1 || v < 252));
 });
 
-test('roadside changes within a single segment and treats both sides independently', () => {
-  const { roadEdges: e } = roadsideTile(street, [district, ['landcover', 'farmland', [[2000, 2048, 1200, 500]]]]);
-  let town = 0, country = 0;
-  for (let i = 0; i < e.ground.length; i++) {
-    const [x,y,z] = e.positions.subarray(3*i, 3*i+3);
-    if (z > 2048*k && x > 2050*k) country++;
-    if (z < 2048*k && x > 2050*k && y > 0.22) town++;
+test('a street with houses around is paved on both sides all along, and stops where they end', () => {
+  // three pairs of houses on one side only, 170 m apart, opposite a field
+  const houses = [1500, 1540, 1920, 1960, 2340, 2380].map(x => [x, 2080, 24, 24]);
+  const long = [[[[1300, 2048], [3600, 2048]], 'minor']];
+  const town = roadsideTile(long, [['building', 'house', houses], ['landuse', 'residential', [[1300, 1900, 1200, 400]]],
+    ['landcover', 'farmland', [[1300, 1500, 2300, 540]]]]);
+  const at = kerbHeight(town, 2048, 2048);
+  for (const side of [-3.35, 3.35]) {
+    for (let x = -240; x <= 150; x += 2) assert.ok(at(x, side) > 0.2, 'gap in the pavement at ' + x + ', ' + side);
+    for (let x = 400; x <= 600; x += 10) assert.equal(at(x, side), null, 'an open road at ' + x);
   }
-  assert.ok(town > 0);
-  assert.equal(country, 0, 'no dirt strips alongside farmland');
 });
 
 // Query the actual triangles, including gaps between consecutive strips.
@@ -368,14 +369,13 @@ test('zoning and roads alone cannot produce a paved junction or crossing', () =>
   }
 });
 
-test('one long tower frontage supports the whole block and leaves the far side bare', () => {
+test('one long block makes a street of the whole neighbourhood, on both sides, and no further', () => {
   const town = roadsideTile(street, [['building', 'tower', [[1780, 2074, 536, 160, 62]]]]);
   const at = kerbHeight(town, 2048, 2048);
   for (let x = -115; x <= 115; x += 2) {
-    assert.ok(at(x, 3.35) > 0.23, 'missing paving at ' + x);
-    assert.equal(at(x, -3.35), null);
+    for (const side of [-3.35, 3.35]) assert.ok(at(x, side) > 0.23, 'missing paving at ' + x + ', ' + side);
   }
-  assert.equal(at(185, 3.35), null);
+  for (const side of [-3.35, 3.35]) assert.equal(at(300, side), null);
 });
 
 test('a side street only interrupts the kerb on the side it enters', () => {
@@ -389,6 +389,35 @@ test('a side street only interrupts the kerb on the side it enters', () => {
     const asphalt = surfaceHeight(town.roadSurface, 2048*k - 2/town.metersScale, 2048*k - 3.2/town.metersScale);
     assert.ok(asphalt > 0 && (at(-2, -3.2) ?? 0) < asphalt, 'side street remains open');
   }
+});
+
+test('the pavement passes a fork and the far side of a T that overshoots the axis', () => {
+  // the street splits into two one-way arms, as it does before a roundabout
+  const q = [2048, 2048];
+  const fork = roadsideTile([[[[1700, 2048], q], 'minor'], [[q, [2100, 2040]], 'minor'], [[q, [2100, 2056]], 'minor']], [district]);
+  const at = kerbHeight(fork, ...q);
+  for (let x = -14; x <= 14; x += 0.5) for (const side of [-1, 1]) {
+    const z = 3.6 + Math.max(0, x) * 8 / 52;
+    assert.ok(at(x, side * z) != null, 'gap at the fork at ' + x + ', ' + side);
+  }
+  const tee = roadsideTile([[[[1700, 2048], [2400, 2048]], 'minor'], [[[2048, 2047], [2048, 2300]], 'minor']], [district]);
+  const opposite = kerbHeight(tee, ...q);
+  for (let x = -10; x <= 10; x += 0.5) assert.ok(opposite(x, -3.4) != null, 'gap opposite the T at ' + x);
+});
+
+test('a roundabout drawn in one line with its street keeps the pavement off its own asphalt', () => {
+  const ring = Array.from({ length: 13 }, (_, i) => {
+    const t = i * Math.PI / 6;
+    return [Math.round(2048 + 24 * Math.cos(t)), Math.round(2048 + 24 * Math.sin(t))];
+  });
+  const town = roadsideTile([[[...ring, [2400, 2048]], 'minor']], [district]);
+  const at = kerbHeight(town, 2048, 2048), m = k * town.metersScale;
+  for (let i = 0; i < 12; i++) for (const t of [0.1, 0.5, 0.9]) {
+    const x = (ring[i][0] + t * (ring[i + 1][0] - ring[i][0]) - 2048) * m;
+    const z = (ring[i][1] + t * (ring[i + 1][1] - ring[i][1]) - 2048) * m;
+    assert.equal(at(x, z), null, 'pavement across the ring at ' + x + ', ' + z);
+  }
+  assert.ok(at(60, 3.4) > 0.2 && at(60, -3.4) > 0.2, 'the street has lost its pavement');
 });
 
 test('an unbranched verge keeps its height across a reversed map split, even opposite a T', () => {
@@ -544,6 +573,23 @@ test('footpaths lower the paving without cutting a grassy slot through a median'
       assert.ok(at(0, side * 3.5) > 0.23);
     }
   }
+});
+
+test('the island between two one-way roads parting at a fork gets no pavement, its tips neither', () => {
+  // one way along z = 2048; the other parts from it, runs 17 m beside it and comes back
+  const town = roadsideTile([
+    [[[1700,2048],[2400,2048]], 'minor', undefined, undefined, '1'],
+    [[[1700,2048],[1820,2048],[1900,2010],[2200,2010],[2280,2048],[2400,2048]], 'minor', undefined, undefined, '1'],
+  ], [district]);
+  const at = kerbHeight(town, 2048, 2048), m = k * town.metersScale;
+  const paved = [];
+  // from just past the fork to just before the join, on the island's side of the straight road
+  for (let x = (1850 - 2048) * m; x <= (2250 - 2048) * m; x += 1) if (at(x, -3.5) != null) paved.push(Math.round(x));
+  assert.deepEqual(paved, [], 'pavement on the island');
+  // the other side is an ordinary street front
+  let outside = 0;
+  for (let x = -60; x <= 60; x += 1) if (at(x, 3.5) != null) outside++;
+  assert.ok(outside > 100, 'pavement on the street side: ' + outside);
 });
 
 test('a path beside a cross street preserves the rounded corner and the open lane', () => {
@@ -763,6 +809,26 @@ test('a crowded yard still has supports on interior lines and gravel between tra
   assert.ok(rails.uvs.some((u, i) => i % 2 === 0 && u > 0.81 && u < 0.995));
 });
 
+test('a line split into map features stays one track: one section, one sleeper phase, either way round', () => {
+  const a = [920, 1600], b = [1120, 1600], c = [1320, 1616];
+  const whole = build([[[a, b, c], 'rail', 'rail']]);
+  const { metersScale } = whole;
+  for (const parts of [[[a, b], [b, c]], [[b, a], [b, c]], [[a, b], [c, b]]]) {
+    const split = build(parts.map(line => [line, 'rail', 'rail']));
+    const jointV = split.rails.uvs.filter((_, i) => i % 2).reduce((m, v) => Math.max(m, v), 0);
+    assert.ok(Math.abs(jointV - (200 + Math.hypot(200, 16)) * k * metersScale / TRACK_REPEAT) < 0.01, 'sleepers start again at the joint');
+    const ends = data => {
+      const out = [];
+      for (let i = 0; i < data.roads.positions.length; i += 3) {
+        const [x, y, z] = data.roads.positions.subarray(i, i + 3);
+        if (Math.abs(y - 0.22) < 1e-5 && Math.abs(x - 1120 * k) < 0.2) out.push(+((z - 1600 * k) * metersScale).toFixed(3));
+      }
+      return out.sort((p, q) => p - q);
+    };
+    assert.deepEqual(ends(split), ends(whole), 'the railheads meet on one section');
+  }
+});
+
 test('a pronounced bend eases into the next chord without moving the rail endpoints', () => {
   const { rails, metersScale } = build([[[[920, 1600], [1120, 1600], [1320, 1660]], 'rail', 'preserved']]);
   // Only original cross sections have both an outer and inner vertex at the same v.
@@ -776,9 +842,20 @@ test('a pronounced bend eases into the next chord without moving the rail endpoi
   }
   const centers = [...ends].filter(([, p]) => p.length === 2).sort(([a], [b]) => a - b)
     .map(([, [a, b]]) => [(a[0] + b[0]) / (2 * k), (a[1] + b[1]) / (2 * k)]);
-  assert.equal(centers.length, 4);
+  const last = centers.length - 1, m = k * metersScale;
   assert.ok(Math.hypot(centers[0][0] - 920, centers[0][1] - 1600) < 0.001);
-  assert.ok(Math.hypot(centers[3][0] - 1320, centers[3][1] - 1660) < 0.001);
-  const dx = (centers[1][0] + centers[2][0]) / 2 - 1120, dz = (centers[1][1] + centers[2][1]) / 2 - 1600;
-  assert.ok(Math.hypot(dx, dz) * k * metersScale <= 0.181);
+  assert.ok(Math.hypot(centers[last][0] - 1320, centers[last][1] - 1660) < 0.001);
+  // No corner left to see, and no further from the trains' chords than their own overhang.
+  const turns = [];
+  for (let i = 1; i < last; i++) {
+    const [p, q, r] = [centers[i - 1], centers[i], centers[i + 1]];
+    turns.push(Math.atan2(r[1] - q[1], r[0] - q[0]) - Math.atan2(q[1] - p[1], q[0] - p[0]));
+  }
+  assert.ok(turns.length > 5);
+  assert.ok(turns.every(t => t > -0.001 && t < 0.036), turns.join());
+  assert.ok(Math.abs(turns.reduce((a, b) => a + b, 0) - Math.atan2(60, 200)) < 0.001);
+  for (const [x, z] of centers) {
+    const chord = Math.min(Math.abs(z - 1600), Math.abs((x - 1120) * 60 - (z - 1600) * 200) / Math.hypot(60, 200));
+    assert.ok(chord * m < 0.46, 'track off the chord at ' + [x, z]);
+  }
 });

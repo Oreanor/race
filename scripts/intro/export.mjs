@@ -6,11 +6,14 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { FPS, FRAMES, ORIGIN, PORT, RATE, SAMPLES, exportProfile } from './format.ts';
+import { FINALE_FRAMES, FPS, FRAMES as TOTAL, ORIGIN, PORT, RATE, exportProfile } from './format.ts';
 
 if (process.argv.length > 4) throw Error('Choose one output per invocation');
+const finale = process.argv[3] === '--finale';
+const FRAMES = finale ? FINALE_FRAMES : TOTAL;
+const SAMPLES = FRAMES * RATE / FPS;
 const stills = process.argv[3]?.match(/^--stills=([a-z]+)$/)?.[1];
-const profile = exportProfile(process.argv[2], stills ? undefined : process.argv[3]);
+const profile = exportProfile(process.argv[2], stills || finale ? undefined : process.argv[3]);
 const folder = resolve('output', 'intro', stills ? 'stills' : 'videos');
 mkdirSync(folder, { recursive: true });
 const output = resolve(folder, stills ? profile.file.replace('.mp4', '-' + stills) : profile.file);
@@ -131,7 +134,7 @@ const server = createServer(async (req, res) => {
 process.once('SIGINT', () => shutdown(Error('Cancelled')));
 process.once('SIGTERM', () => shutdown(Error('Cancelled')));
 server.listen(PORT, '127.0.0.1', () => {
-  const query = stills ? '?take=' + stills + '&stills=1' : '';
+  const query = finale ? '?finale=1' : stills ? '?take=' + stills + '&stills=1' : '';
   console.log(ORIGIN + '/intro-3d' + query + '#capture=' + token + profile.suffix);
   timeout = setTimeout(() => shutdown(Error('No capture started')), 600000);
 });

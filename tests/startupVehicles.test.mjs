@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { modelDeadline, StartupVehicles } from '../src/rendering/startupVehicles.ts';
 
-const { loadCar, loadFarCar, retryFailedModel, carDetail, showsNear, NearCarBudget } = await import('../src/rendering/vehicleLayer/carModel.ts');
+const { loadCar, loadFarCar, retryFailedModel, carDetail, showsNear, showsFar, NearCarBudget } = await import('../src/rendering/vehicleLayer/carModel.ts');
 const { holdStartup, startupAssetsReady } = await import('../src/rendering/startupAssets.ts');
 const { ThreeMap } = await import('../src/world3d/map/ThreeMap.ts');
 const { FlightResolution } = await import('../src/world3d/perf/FlightResolution.ts');
@@ -182,6 +182,54 @@ test('automatic recovery replaces the player fallback, reuses the GPU copy and r
   assert.equal(attempts.length, 3);
 });
 
+test('boot is held by the garage and not by the shop, and the mech file is asked for before its turn', async t => {
+  const { vehicleLayer } = await import('../src/rendering/VehicleLayer.ts');
+  const { VehicleController } = await import('../src/game/VehicleController.ts');
+  const { cars } = await import('../src/config/vehicle.config.ts');
+  const { MECH_ID } = await import('../src/game/mech/MechSpec.ts');
+  const ctx = { createRadialGradient: () => ({addColorStop(){}}), fillRect(){},
+    beginPath(){}, moveTo(){}, lineTo(){}, closePath(){}, fill(){}, save(){}, restore(){} };
+  tab(t);
+  document.createElement = () => ({getContext:() => ctx});
+  globalThis.requestAnimationFrame = fn => setImmediate(fn);
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  t.mock.method(console,'warn',()=>{});
+  t.mock.method(console,'error',()=>{});
+  const asked = [];
+  t.mock.method(globalThis, 'fetch', async url => { asked.push(String(url)); throw Error('offline'); });
+  const held = Promise.withResolvers(), shopHeld = Promise.withResolvers();
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', async url => {
+    asked.push(url);
+    if (url.endsWith('owned-test.glb')) return held.promise;
+    if (url.endsWith('later-test.glb')) return shopHeld.promise;
+    return mockModel();
+  });
+  const car = { ...cars[0], path:'/models/first-test.glb' };
+  const owned = { ...cars[1], path:'/models/owned-test.glb' };
+  const shop = { ...cars[2], path:'/models/later-test.glb' };
+  const layer = vehicleLayer(car, new VehicleController([0,0],0), () => 0, () => 0, () => 0, () => {});
+  t.after(() => layer.onRemove());
+  layer.fuse();
+  layer.onAdd({triggerRepaint(){}, async prepareObject(){}});
+  await turn();
+  const release = holdStartup(layer.warmCars([car, owned, shop], [], 2), {required:true});
+  t.after(release);
+  for (let i = 0; i < 20; i++) await turn();
+  assert.equal(startupAssetsReady(true), false, 'the owned car is still on its way');
+  assert.ok(!asked.some(url => url.endsWith('later-test.glb')));
+  held.resolve(mockModel());
+  for (let i = 0; i < 20; i++) await turn();
+  assert.ok(asked.some(url => url.endsWith('later-test.glb')), 'the shop follows');
+  assert.equal(startupAssetsReady(true), true, 'and does not hold the loader');
+
+  const stuck = { ...owned, path:'/models/owned-test-2.glb' };
+  asked.length = 0;
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', url => { asked.push(url); return new Promise(() => {}); });
+  void layer.warmCars([stuck, cars.find(c => c.id === MECH_ID)], [], 2);
+  await turn();
+  assert.ok(asked.some(url => url.endsWith('/mech/walker.glb')));
+});
+
 test('a persistent failure gets a single automatic retry and cannot strand the next vehicle', async t => {
   t.mock.method(console,'warn',()=>{});
   const { advance, hide, listeners } = tab(t);
@@ -238,9 +286,11 @@ test('near traffic copies are installed closest first, one per frame and only wh
   budget.flush();
   await turn();
   carDetail(a,70,budget);
-  assert.equal(showsNear(a), true);
-  carDetail(a,160,budget);
+  // at 70 m the middle model: neither its own nor the far stand-in
   assert.equal(showsNear(a), false);
+  assert.equal(showsFar(a), false);
+  carDetail(a,160,budget);
+  assert.equal(showsFar(a), true);
 });
 
 test('GPU retry cancels the previous poll without uploading a stale texture', async t => {

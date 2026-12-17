@@ -1169,5 +1169,6 @@ export function cityDamage(id: string, kind?: CityShot['kind']) {
   if (kind === 'fireball' && id === DRAGON_ID) return 180;
   if (id === DRAGON_ID) return 150;
   if (id === WORM_ID) return 110;
-  return id === DINO_ID ? 70 : id === TANK_ID ? 75 : id === BATTLE_TANK_ID ? 60 : id === LIZARD_ID ? 44 : id === SPIDER_ID ? 32 : 48;
+  // the giant tank's lasers hit twice as hard as a walker's (the 48 below)
+  return id === DINO_ID ? 70 : id === TANK_ID ? 96 :id === BATTLE_TANK_ID ? 60 : id === LIZARD_ID ? 44 : id === SPIDER_ID ? 32 : 48;
 }

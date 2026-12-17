@@ -628,6 +628,46 @@ test('a bridge running along over a lower road clears it all the way, not only a
   assert.ok(deck.h.every(h => h - 10 >= ROAD_CLEARANCE - 1e-6), `lowest ${Math.min(...deck.h) - 10} m over the road under it`);
 });
 
+test('a flyover above a roof does not conceal a lower deck inside the building', () => {
+  const surface = buildRoadSurface(Float32Array.from([4, 12, 21].flatMap(h => [0,h,0, 10,h,0, 0,h,10])), 0);
+  assert.equal(surfaceHeight(surface, 2, 2, undefined, 'deck'), 21);
+  assert.equal(surfaceHeight(surface, 2, 2, undefined, 'deck', 14), 12);
+  assert.equal(surfaceHeight(surface, 2, 2, undefined, 'deck', 12), 4);
+  assert.equal(surfaceHeight(surface, 2, 2, undefined, 'deck', 4), null);
+});
+
+test('a narrow parallel bridge leaves a car and a guard clear on both axes', () => {
+  const plan = planRoadNetwork(new Map([
+    [1, line([[0, 100], [200, 100]], { half: 4.2 })],
+    [2, line([[0, 103.5], [200, 103.5]], { half: 4.2 })],
+    [3, line([[100, 102], [100, 200]], { bridge: false, level: 0 })],
+  ]), 200, 200, { ...flat, groundAt: flat.driveAt });
+  const upper = plan.get(2)!.decks[0];
+  const i = upper.pts.findIndex(([x]) => x === 40);
+  assert.ok(upper.h[i] > 11 && upper.h[i] < 14);
+  assert.ok(upper.half![i] >= 1.2 + .3);
+  assert.ok(3.5 - upper.half![i] > 1.2);
+});
+
+test('a street keeps its whole carriageway beside a lip a wheel takes in its stride', () => {
+  const street = { bridge: false, level: 0, half: 5.5 };
+  for (const spacing of [4.6, 5.2, 5.8]) {
+    const plan = planRoadNetwork(new Map([
+      [1, line([[0, 100], [200, 100]], street)], [2, line([[200, 100], [300, 100]], { half: 5.5 })],
+      [3, line([[250, 0], [250, 200]], street)],
+      [4, line([[0, 100 + spacing], [200, 100 + spacing]], street)],
+    ]), 300, 300, { ...flat, groundAt: flat.driveAt });
+    const ramp = plan.get(1)!.decks[0];
+    let low = 0;
+    ramp.h.forEach((h, i) => {
+      if (h - 10 <= 0.05 || h - 10 > 0.18) return;
+      low++;
+      assert.ok(ramp.half![i] >= 4 - 1e-6, `${ramp.half![i]} m at a lip of ${h - 10} m, ${spacing} m apart`);
+    });
+    assert.ok(low, 'the ramp starts with a low lip');
+  }
+});
+
 test('decks side by side at different heights give up shoulder instead of running into each other', () => {
   // two bridges 6 m apart; the second is held a few metres up by a road it crosses
   const plan = planRoadNetwork(new Map([

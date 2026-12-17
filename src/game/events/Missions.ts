@@ -439,7 +439,7 @@ export class Missions {
         const cellHeight = (tileBounds.north - tileBounds.south) / 4;
         const [, x, y] = tile.id.split('/').map(Number);
         for (const [slot, area] of cells.entries()) {
-          const kind = TEST_KINDS[(slot + x * 3 + y * 7) % TEST_KINDS.length];
+          const kind = sharedKind(x, y, slot);
           const id = `m:${kind}:${tile.id}:${slot}`;
           if (!kinds.includes(kind) || this.claimed.has(id)) continue;
           const spot = missionRoadSpot(tile.roads, area.at, area.radius, ([lng, lat]) =>
@@ -1540,6 +1540,23 @@ export class Missions {
 const UFO_APART = 10_000;
 
 const TEST_KINDS: readonly MissionKind[] = ['arena', 'race', 'delivery', 'collect', 'invasion', 'ufo', 'future', 'dragon'];
+
+/** How often each kind comes, against the rest: the dragon a twelfth as often (as the board off line). */
+const KIND_WEIGHT = (kind: MissionKind) => kind === 'dragon' ? 1 / 12 : 1;
+
+/**
+ * The kind of a cell of the board all players share: the same for everyone, from the tile and
+ * the cell alone, every kind as often as its weight says. Whatever kinds a vehicle may start,
+ * those keep the same proportions among themselves.
+ */
+export function sharedKind(x: number, y: number, slot: number): MissionKind {
+  let h = Math.imul(x, 0x27d4eb2d) ^ Math.imul(y, 0x165667b1) ^ Math.imul(slot + 1, 0x9e3779b1);
+  h = Math.imul(h ^ h >>> 15, 0x85ebca6b);
+  h = Math.imul(h ^ h >>> 13, 0xc2b2ae35);
+  let pick = ((h ^ h >>> 16) >>> 0) / 2 ** 32 * TEST_KINDS.reduce((sum, kind) => sum + KIND_WEIGHT(kind), 0);
+  for (const kind of TEST_KINDS) if ((pick -= KIND_WEIGHT(kind)) < 0) return kind;
+  return TEST_KINDS[0];
+}
 
 /** ?mission=dragon (or another kind): a test puts one on a road near the car and opens it for any fighting vehicle */
 function testMissionKind(): MissionKind | null {

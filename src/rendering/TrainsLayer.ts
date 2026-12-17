@@ -5,6 +5,7 @@ import { railModels, trainPaint, type RailModel as ModelName } from './trainPain
 import type { MapLayer, ThreeMap } from '@/world3d/map/ThreeMap';
 import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera';
 import { simpleLit, standaloneUniforms, type SimpleLitUniforms } from '@/world3d/map/simpleLit';
+import { SKY_LIGHT, skyUniforms } from '@/world3d/map/shaders/skyLight';
 import type { CarPose } from '@/game/Trains';
 import type { Position } from '@/game/VehicleController';
 import { asset } from '@/config/basePath';
@@ -74,7 +75,7 @@ function hazed(material: THREE.Material, world: SimpleLitUniforms, name: ModelNa
   const m = material.clone();
   m.onBeforeCompile = (shader) => {
     trainPaint(shader, name);
-    Object.assign(shader.uniforms, { uCameraPos: world.uCameraPos, uFogColor: world.uFogColor, uFogNear: world.uFogNear, uFogFar: world.uFogFar });
+    Object.assign(shader.uniforms, { uCameraPos: world.uCameraPos, uFogColor: world.uFogColor, uFogNear: world.uFogNear, uFogFar: world.uFogFar }, skyUniforms);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;')
       .replace('#include <project_vertex>', `#include <project_vertex>
@@ -84,10 +85,10 @@ function hazed(material: THREE.Material, world: SimpleLitUniforms, name: ModelNa
         #endif
         vHazeWorld = (modelMatrix * hazeAt).xyz;`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;\n' + SKY_LIGHT)
       // in linear light before the colour-space write, as the city's fog (uFogColor is sRGB)
       .replace('#include <tonemapping_fragment>', `float haze = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, pow(uFogColor, vec3(2.2)), haze);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, skyLight(normalize(vHazeWorld - uCameraPos)), haze);
         #include <tonemapping_fragment>`);
   };
   m.customProgramCacheKey = () => 'rail-paint-hazed';

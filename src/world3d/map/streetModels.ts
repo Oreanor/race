@@ -9,12 +9,12 @@ import { FenceShape } from './fenceModels.ts';
 export const LAMP_HEAD = [LAMP_ARM, 6.86, 0] as const;
 
 /** Paint for the adjacent street furniture. Only the shared material changes. */
-export const STREET_PAINT: Record<SkinId, { bollard: string; bin: string; shelter: string; railMast: string }> = {
-  original:   { bollard: '#3a3d40', bin: '#3f5a48', shelter: '#59626b', railMast: '#6d7378' },
-  modern:     { bollard: '#41494d', bin: '#56635f', shelter: '#747d80', railMast: '#858e93' },
-  futuristic: { bollard: '#7994a5', bin: '#628897', shelter: '#c4d9e3', railMast: '#99b1c2' },
-  victorian:  { bollard: '#283639', bin: '#30463d', shelter: '#354b46', railMast: '#4f5956' },
-  mixed:      { bollard: '#384449', bin: '#465b54', shelter: '#536668', railMast: '#667376' },
+export const STREET_PAINT: Record<SkinId, { bin: string; shelter: string; railMast: string }> = {
+  original:   { bin: '#3f5a48', shelter: '#59626b', railMast: '#6d7378' },
+  modern:     { bin: '#56635f', shelter: '#747d80', railMast: '#858e93' },
+  futuristic: { bin: '#628897', shelter: '#c4d9e3', railMast: '#99b1c2' },
+  victorian:  { bin: '#30463d', shelter: '#354b46', railMast: '#4f5956' },
+  mixed:      { bin: '#465b54', shelter: '#536668', railMast: '#667376' },
 };
 
 /** Slim triangular stock for brackets, ends buried in the pieces they join. */

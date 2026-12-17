@@ -5,8 +5,8 @@ import { partTop } from './buildingForm.ts';
 import type { TileId } from '../mercator.ts';
 
 type Point = [number, number];
-export type BuildingAssembly = { key: string; height: number; base: number; contours: Point[][]; local?: Map<string, Point[]>; tiles?: TileId[]; outline?: Point[]; crest?: number };
-type Part = { tile: TileId; id: string; ring: Point[]; height: number; base: number; parent: number };
+export type BuildingAssembly = { key: string; height: number; base: number; contours: Point[][]; local?: Map<string, Point[]>; tiles?: TileId[]; outline?: Point[]; crest?: number; /** A part has a courtyard inside. */ holes?: boolean };
+type Part = { tile: TileId; id: string; ring: Point[]; height: number; base: number; parent: number; holes: boolean };
 export type BuildingSource = { tile: TileId; buffer: ArrayBuffer };
 // Neighbour tiles participate in several assemblies. Decode their polygons once;
 // weak keys let the worker's bounded vector cache control their lifetime.
@@ -86,7 +86,7 @@ export function assembleBuildings(sources: BuildingSource[], target: TileId, nee
         if (Math.abs(area) < 0.01) return; // buffered neighbours may clip to a line
         const index = parts.length;
         const ring: Point[] = local.map(([x, y]) => [tile.x * 4096 + x * scale, tile.y * 4096 + y * scale]);
-        parts.push({ tile, id: `${f}:${pi}`, ring, height, base, parent: index });
+        parts.push({ tile, id: `${f}:${pi}`, ring, height, base, parent: index, holes: polygon.length > 1 });
         for (let i = 0; i < local.length; i++) {
           const a = local[i], b = local[(i + 1) % local.length];
           const vertical = Math.abs(a[0] - b[0]) < 0.01 && (Math.abs(a[0]) < 0.01 || Math.abs(a[0] - extent) < 0.01);
@@ -147,7 +147,7 @@ export function assembleBuildings(sources: BuildingSource[], target: TileId, nee
     for (const p of group) if (p.tile.x === target.x && p.tile.y === target.y) local.set(p.id, p.ring);
     // Canonical global geometry, independent of which tile requested this assembly.
     const vertices = [...new Set(contours.flat().map(([x, y]) => `${Math.round(x * 16)},${Math.round(y * 16)}`))].sort();
-    const assembly = { key: `assembled:${vertices.join(';')}`, height: Math.max(...group.map(p => p.height)), base: Math.min(...group.map(p => p.base)), contours, local, outline: exterior(contours), tiles: group.map(p => p.tile) };
+    const assembly = { key: `assembled:${vertices.join(';')}`, height: Math.max(...group.map(p => p.height)), base: Math.min(...group.map(p => p.base)), contours, local, outline: exterior(contours), holes: group.some(p => p.holes), tiles: group.map(p => p.tile) };
     for (const p of group) if (p.tile.x === target.x && p.tile.y === target.y && p.tile.z === target.z) result.set(p.id, assembly);
   }
   return result;

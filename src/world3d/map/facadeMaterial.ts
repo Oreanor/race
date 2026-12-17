@@ -110,31 +110,6 @@ const OPENING_GLSL = /* glsl */ `
 `;
 
 
-/** Window mask, same layout as the detailed facade texture. */
-export function facadeMask(): THREE.Texture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 160;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, 160, 64);
-  for (const x of [10, 48, 86, 124]) {
-    ctx.fillStyle = '#00ff00';
-    ctx.fillRect(x, 8, 30, 42);
-    ctx.fillStyle = '#ff0000';
-    ctx.fillRect(x + 4, 12, 22, 34);
-    ctx.fillStyle = '#00ff00';
-    ctx.fillRect(x + 14, 12, 2, 34);
-    ctx.fillRect(x + 4, 27, 22, 2);
-  }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.NoColorSpace;
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.anisotropy = 4;
-  return texture;
-}
-
 const FACADE_BLOCK = /* glsl */ `
       layout(std140) uniform FacadeArrays {
         vec4 uShots[${MAX_SHOTS}];
@@ -234,12 +209,25 @@ const WINDOW_GRID = /* glsl */ `
 `;
 
 /**
+ * Take flat inputs from a triangle's first vertex, as Direct3D does. WebGL's own rule is the
+ * last one: on Windows the browser then runs a geometry shader over every building triangle,
+ * which took most of the GPU's frame. All three vertices of a facade triangle carry the same
+ * flat values, so the picture is the same. The setting belongs to the context: repeat it
+ * after a restore.
+ */
+export function flatFromFirstVertex(gl: Pick<WebGL2RenderingContext, 'getExtension'>) {
+  const ext = gl.getExtension('WEBGL_provoking_vertex') as
+    { FIRST_VERTEX_CONVENTION_WEBGL: number; provokingVertexWEBGL(mode: number): void } | null;
+  ext?.provokingVertexWEBGL(ext.FIRST_VERTEX_CONVENTION_WEBGL);
+}
+
+/**
  * All buildings: one draw call per chunk. Windows are drawn analytically from
  * each wall's grid (columns, rows, steps, pane size — the same layout the old
  * detailed layer painted), crisp up close and averaged far away, so the look is
  * continuous at every distance. Walls between the camera and the car dither away.
  */
-export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
+export function farBuildingMaterial(u: BaseUniforms) {
   // the arrays go in a uniform block: left among the uniforms they would still be flattened for every tile
   const plain: Record<string, THREE.IUniform> = { ...u };
   for (const name of FACADE_ARRAYS) delete plain[name];
@@ -249,7 +237,6 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
     uniforms: {
       ...plain,
       ...lampMapUniform(),
-      uMask: { value: mask },
       uSigns: { value: businessSigns() },
       ...loadBuildingTextures(),
       uGlass0: { value: hex(portuguesePastel.windowColors[0]) },
@@ -429,7 +416,6 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
     fragmentShader: /* glsl */ `
       ${COMMON}
       ${LAMP_FRAGMENT}
-      uniform sampler2D uMask;
       uniform sampler2D uMatA;
       uniform sampler2D uMatB;
       uniform sampler2D uMatC;
@@ -656,7 +642,12 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         else if (scheme == 1.0) h *= vec2(1.45, 0.72);
         else if (scheme == 2.0) w.open = step(0.5, abs(mod(c, 3.0) - 2.0));
         else if (scheme == 3.0) { h = vec2(cellM.x * 0.5 + 0.02, pane.y * 0.4); w.kind = 1.0; }
-        else { w.open = mod(c, 4.0) < 2.0 ? 1.0 : 0.0; h *= vec2(1.2, 1.0); }
+        else {
+          // two bays of windows, two of wall; where the wall's halves meet, the bays that would
+          // join both halves' blank runs into three or four take windows instead
+          bool join = c == floor((cols - 1.0) * 0.5) && mod(c, 4.0) == 3.0;
+          w.open = mod(c, 4.0) < 2.0 || join ? 1.0 : 0.0; h *= vec2(1.2, 1.0);
+        }
         if (scheme != 3.0) h.x = min(h.x, cellM.x * 0.45);
         h.y = min(h.y, cellM.y * 0.44);
         // a loggia instead of the window in some bays of a few residential houses
@@ -948,7 +939,7 @@ export function farBuildingMaterial(u: BaseUniforms, mask: THREE.Texture) {
         float aerial = aerialDetail(fogDist, 340.0, 810.0);
         float fogAmt = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, fogDist)) * uTileFade;
         if (fogAmt > 0.92) {
-          gl_FragColor = linearToOutputTexel(vec4(toLinear(uFogColor), 1.0));
+          gl_FragColor = linearToOutputTexel(vec4(skyLight((vWorld - uCameraPos) / fogDist), 1.0));
           return;
         }
         if (uXray > 0.5) {

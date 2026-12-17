@@ -42,15 +42,16 @@ test('startup prepares the selected vehicle, whole garage and remaining shop exa
   const owned = cars.filter(c => garage.has(c.id)).sort(compareFleet);
   const shop = cars.filter(c => isShopCar(c.id) && !garage.has(c.id)).sort(compareFleet);
   for (const car of [shop[3], owned.find(c => c.id === MECH_ID)]) {
-    let ids;
+    let ids, needed;
     const game = {
       car, garage,
-      combatLayer: { async warmCars(near) { ids = near.map(c => c.id); } },
+      combatLayer: { async warmCars(near, far, count) { ids = near.map(c => c.id); needed = ids.slice(0, count); } },
     };
     GameEngine.prototype.preloadStartupModels.call(game);
     game.releaseStartupCars();
     const { roadTraffic } = await import('../src/game/net/SharedTraffic.ts');
     assert.deepEqual(ids, [...new Set([car.id, ...[...owned, ...shop, ...roadTraffic].map(c => c.id)])]);
+    assert.deepEqual(new Set(needed), new Set([car.id, ...garage]), 'the loader waits for the whole garage and no more');
   }
 });
 
@@ -130,7 +131,7 @@ test('boot waits for stable terrain, streets, collisions, shaders, models and th
   assert.ok(progress.every((p, i) => !i || p > progress[i - 1]));
 });
 
-test('a hidden tab consumes neither the terrain timeout nor the final wait for the player model', t => {
+test('a hidden tab consumes neither the terrain timeout nor the final wait for the garage', t => {
   let now = 0, ground = false, covered = false;
   t.mock.method(performance, 'now', () => now);
   globalThis.document = Object.assign(new EventTarget(), { hidden: true });
@@ -145,7 +146,7 @@ test('a hidden tab consumes neither the terrain timeout nor the final wait for t
     vehicle: { position: [1, 2] }, spawn: { spawnResolved: true }, syncedAt: [1, 2],
     say() {}, preloadStartupModels() {}, onLoadProgress() {}, onTerrainStalled(value) { changes.push(value); },
     map: { hasGround: () => ground, groundAt: () => 0, world: { retryStartup() { changes.push('retry'); } },
-      startupShare: () => 1, startupProgramsReady: () => true, finishStartup() { covered = true; } },
+      startupShare: () => 1, startupProgramsReady: () => true, startupUploadsPending: () => false, finishStartup() { covered = true; } },
   };
   const feed = new WorldFeed(game);
   t.after(feed.bootClock.watch());
@@ -166,7 +167,7 @@ test('a hidden tab consumes neither the terrain timeout nor the final wait for t
   const release = holdStartup(new Promise(() => {}), { required: true });
   t.after(release);
   feed.settleBoot();
-  now += 1500;
+  now += 29_500;
   hide(true);
   now += 60_000;
   hide(false);
@@ -283,7 +284,7 @@ test('first refresh indexes resident layers before any tile event, then only ing
       },
     },
     collisions: { *updateSteps() {} },
-    trafficNetwork: { prune() { prunes++; }, addFeatures(batch) { traffic.push(...batch); }, *flushSteps() { return true; } },
+    trafficNetwork: { *pruneSteps() { prunes++; }, addFeatures(batch) { traffic.push(...batch); }, *flushSteps() { return true; } },
     rails: { prune() {}, addFeatures(batch) { rails.push(...batch); } },
     water: { near: () => true, *collectSteps(at, lakes, roads) { water.push([[...at], [...lakes], [...roads]]); } },
     coins: { *syncRoadPickupSteps() {} }, travel: { refreshMarkers() { markers++; } },

@@ -4,6 +4,7 @@ import { ATLAS_GLSL, ATLAS_TILE_M, buildingAtlas } from './buildingAtlas.ts';
 import { LIGHT_GLOW } from './shaders/common.ts';
 import { headlightShader, headlightUniforms, type HeadlightUniforms } from './shaders/headlights.ts';
 import { SUN_SHADOW, shadowUniforms, type ShadowUniforms } from './sunShadow.ts';
+import { SKY_LIGHT, skyUniforms, type SkyUniforms } from './shaders/skyLight.ts';
 
 // Self-lit material for world props (trees, fences, stations, chimneys…).
 // It ignores scene lights on purpose: the shared scene also holds the car's
@@ -30,7 +31,7 @@ export type SimpleLitUniforms = {
   uFogNear: { value: number };
   uFogFar: { value: number };
   uTileFade: { value: number };
-} & ShadowUniforms & HeadlightUniforms;
+} & ShadowUniforms & HeadlightUniforms & SkyUniforms;
 
 const SUN = new THREE.Vector3(0.45, 0.8, 0.3).normalize();
 
@@ -175,6 +176,7 @@ export function standaloneUniforms(): SimpleLitUniforms {
     uFogFar: { value: 2e9 },
     uTileFade: { value: 1 },
     ...shadowUniforms(),
+    ...skyUniforms,
   };
 }
 
@@ -336,6 +338,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
       
       uniform vec3 uCameraPos;
       uniform vec3 uFogColor;
+      ${SKY_LIGHT}
       uniform float uFogNear;
       uniform float uFogFar;
       uniform float uTileFade;
@@ -409,7 +412,7 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
           color = mix(color, tint * 0.55, vGlow * uLampOmni * (0.35 + 0.45 * uNight));
         #endif
         float fog = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos))) * uTileFade;
-        color = mix(color, pow(uFogColor, vec3(2.2)), fog);
+        color = mix(color, skyLight(normalize(vWorld - uCameraPos)), fog);
         gl_FragColor = linearToOutputTexel(vec4(color, 1.0));
       }
     `,
@@ -527,6 +530,7 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
       ${SUN_SHADOW}
       uniform vec3 uCameraPos;
       uniform vec3 uFogColor;
+      ${SKY_LIGHT}
       uniform float uFogNear;
       uniform float uFogFar;
       uniform float uTileFade;
@@ -591,7 +595,7 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
           color = barky(vColor, distance(vWorld, uCameraPos)) * light;
         }
         float fog = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos))) * uTileFade;
-        color = mix(color, pow(uFogColor, vec3(2.2)), fog);
+        color = mix(color, skyLight(normalize(vWorld - uCameraPos)), fog);
         gl_FragColor = linearToOutputTexel(vec4(color, 1.0));
       }
     `,

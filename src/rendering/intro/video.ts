@@ -1,7 +1,10 @@
 import { asset } from '../../config/basePath.ts';
 import { storyAt } from './timeline.ts';
 
-export const INTRO_VIDEO = asset('/intro/omni-rider-v15.mp4');
+export const INTRO_VIDEO = asset('/intro/omni-rider-v17.mp4');
+/** The same cut and sound in AV1, about 40% smaller. INTRO_VIDEO (H.264) is for browsers without it. */
+export const INTRO_VIDEO_AV1 = asset('/intro/omni-rider-v17-av1.mp4');
+const AV1 = 'video/mp4; codecs="av01.0.08M.10, mp4a.40.2"';
 export type StoryCue = ReturnType<typeof storyAt>;
 
 type Hooks = {
@@ -18,6 +21,7 @@ export function playIntroVideo(video: HTMLVideoElement, signal: AbortSignal, hoo
   let animation = 0, deadline = 0, attempt = 0;
   const frameClock = typeof video.requestVideoFrameCallback === 'function';
   let lastTime = -1;
+  const sources = video.canPlayType(AV1) ? [INTRO_VIDEO_AV1, INTRO_VIDEO] : [INTRO_VIDEO];
   const active = () => !finished && !signal.aborted;
   function paint(seconds: number) {
     if (seconds === lastTime) return;
@@ -65,11 +69,23 @@ export function playIntroVideo(video: HTMLVideoElement, signal: AbortSignal, hoo
     waiting();
     void video.play().catch(error => {
       if (!active() || id !== attempt) return;
-      if (error.name !== 'NotAllowedError') return fallback();
+      if (error.name !== 'NotAllowedError') {
+        // a file that cannot be read also raises the error event, which moves on to the next one
+        if (!sources.length) fallback();
+        return;
+      }
       window.clearTimeout(deadline);
       blocked = true;
       hooks.status('tap');
     });
+  }
+  /** The next file, from where the last one stopped. */
+  function load() {
+    const at = video.currentTime;
+    video.src = sources.shift()!;
+    if (at > 0) video.currentTime = at;
+    started = false;
+    start();
   }
   video.addEventListener('playing', () => {
     if (!active() || document.hidden) return;
@@ -88,7 +104,11 @@ export function playIntroVideo(video: HTMLVideoElement, signal: AbortSignal, hoo
   }, { signal });
   video.addEventListener('waiting', waiting, { signal });
   video.addEventListener('pause', hold, { signal });
-  video.addEventListener('error', fallback, { signal });
+  video.addEventListener('error', () => {
+    if (!active()) return;
+    if (sources.length) load();
+    else fallback();
+  }, { signal });
   document.addEventListener('visibilitychange', () => {
     if (!active() || blocked) return;
     if (document.hidden) pause();
@@ -99,7 +119,6 @@ export function playIntroVideo(video: HTMLVideoElement, signal: AbortSignal, hoo
     video.removeAttribute('src');
     video.load();
   }, { once: true });
-  video.src = INTRO_VIDEO;
-  start();
+  load();
   return () => { if (blocked) start(); };
 }

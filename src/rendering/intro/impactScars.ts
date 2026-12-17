@@ -5,6 +5,9 @@ import { impactSmoke } from './effects.ts';
 
 /** Project only at contact. Store the clipped patch in the struck plate's
  * frame so it follows the stride, the turning neck and finally the fall. */
+/** How much wider than the hole's own patch the char round it reaches. */
+const HALO = 2.1;
+
 export function impactScars(root: THREE.Group) {
   const armour: THREE.Mesh[] = [];
   root.traverse(part => {
@@ -65,17 +68,19 @@ export function impactScars(root: THREE.Group) {
     const normal = contact.face.normal.clone().transformDirection(plate.matrixWorld);
     const aim = new THREE.Quaternion().setFromUnitVectors(v(0, 0, 1), normal);
     const decal = new DecalGeometry(plate, contact.point, new THREE.Euler().setFromQuaternion(aim),
-      v(span, span * .91, span * .52));
+      v(span * HALO, span * .91 * HALO, span * .7));
     decal.applyMatrix4(plate.matrixWorld.clone().invert());
     const mark = new THREE.Mesh(decal, new THREE.ShaderMaterial({
       uniforms: { now: clock, struck: { value: start }, seed: { value: marks.size * 3.73 } },
       transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
-      vertexShader: `varying vec2 p;
-        void main(){p=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      vertexShader: `varying vec2 q;
+        void main(){q=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
       fragmentShader: `
-        varying vec2 p;
+        varying vec2 q;
         uniform float now, struck, seed;
         void main(){
+          // The hole keeps its size. The wider patch only carries the light char round it.
+          vec2 p=q*${HALO.toFixed(2)};
           float a=atan(p.y,p.x)+seed;
           float filaments=sin(17.*a+sin(7.*a))*.53+.47*sin(31.*a);
           float r=length(p)*(1.+.11*cos(a*5.)+.13*filaments);
@@ -97,7 +102,13 @@ export function impactScars(root: THREE.Group) {
             float core=1.-smoothstep(.012,.036+.04*hot,d);
             heat+=hot*(vec3(3.9,.78,.045)*core+vec3(.82,.049,.004)*exp(-d*14.));
           }
-          gl_FragColor=vec4(metal+heat,soot*(1.-smoothstep(.85,1.,length(p))));
+          float inner=soot*(1.-smoothstep(.85,1.,length(p)));
+          // Blistered paint, then soot thinning out in tongues.
+          float reach=length(p)*(1.+.17*sin(5.*a+1.7*seed)+.1*sin(13.*a-seed)+.06*filaments);
+          float scorch=.62*(1.-smoothstep(.6,${HALO.toFixed(2)},reach))*(1.-smoothstep(.8,1.,length(q)));
+          vec3 burnt=mix(vec3(.02,.016,.013),vec3(.12,.065,.032),smoothstep(.7,1.7,reach));
+          float alpha=inner+scorch*(1.-inner);
+          gl_FragColor=vec4(((metal+heat)*inner+burnt*scorch*(1.-inner))/max(alpha,1e-4),alpha);
         }`,
     }));
     mark.name = 'rex-impact';

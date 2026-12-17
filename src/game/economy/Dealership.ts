@@ -22,7 +22,7 @@ export interface DealershipHost {
   readonly car: Car;
   readonly garage: Set<string>;
   playerMoney: number;
-  setCar(car: Car): void;
+  setCar(car: Car, inStreet?: boolean): void;
   onCarBought(car: Car): void;
   say(text: string, toast?: boolean): void;
 }
@@ -72,7 +72,7 @@ export class Dealership {
       this.host.playerMoney -= price;
       this.host.garage.add(next.id);
     }
-    this.host.setCar(next);
+    this.host.setCar(next, true);
     this.host.onCarBought(next);
     this.onOffer(this.state());
   }
@@ -88,7 +88,7 @@ export class Dealership {
     const nextIndex = at < 0 ? (direction === 1 ? 0 : choices.length - 1) : (at + direction + choices.length) % choices.length;
     const next = choices[nextIndex];
     if (!next || next.id === current) { this.host.say(t('garage.locked'), true); return; }
-    this.host.setCar(next);
+    this.host.setCar(next, true);
     this.host.onCarBought(next);
     this.host.say(t('garage.swap', { car: vehicleName(next) }), true);
   }

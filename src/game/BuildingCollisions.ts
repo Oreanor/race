@@ -104,6 +104,21 @@ function flatSolid(rings: Polygon): BuildingSolid {
   return { rings, crest: 0, roof: { eaves: 1e9, peak: 1e9, half: 0, ridgeA: null, ridgeB: null } };
 }
 
+/** Share of a step along the wall below which the hit is head-on (within ~20° of square): it stops dead. */
+const HEAD_ON = 0.35;
+/** ... and from which a car held against the wall keeps skimming along it (45° and shallower). */
+const SKIM = 0.7;
+
+/**
+ * What is left of the speed after a step along a wall. The hit itself takes all that went into the
+ * wall. Held against it after that, a shallow skim barely rubs, and a steep one comes to rest.
+ */
+export function skimKeep(along: number, held: boolean) {
+  if (!held) return Math.min(0.97, along);
+  const t = Math.max(0, Math.min(1, (along - HEAD_ON) / (SKIM - HEAD_ON)));
+  return 0.97 * t * t * (3 - 2 * t);
+}
+
 /** grid cell (m) of the polygon index */
 const CELL = 20;
 const cellKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
@@ -461,7 +476,10 @@ export class BuildingCollisions {
     return result ?? NONE;
   }
 
-  /** Glancing hits slide along the wall; head-on stops. Corners skim instead of snagging. */
+  /**
+   * Glancing hits slide along the wall; near head-on ones stop. `along` is the share of the step
+   * that ran along the wall (1 a graze, 0 square into it): `skimKeep` turns it into speed.
+   */
   resolve(from: Position, to: Position, heading: number, scale = 1, altitude: WallClearance = -Infinity) {
     const start = this.local(from);
     const end = this.local(to);
@@ -473,11 +491,11 @@ export class BuildingCollisions {
       return { position: to, stopped: false, slid: false };
     }
     const slid = this.slide(start, end, heading, scale, altitude);
-    if (slid) {
-      const slidDepth = this.depth(slid, heading, scale, altitude);
+    if (slid && slid.along > HEAD_ON) {
+      const slidDepth = this.depth(slid.position, heading, scale, altitude);
       // Accept slides that skim or ease out — including corner grazes that still touch.
-      if (slidDepth <= startDepth + 0.12 && !this.deepens(start, slid, heading, scale, altitude)) {
-        return { position: this.world(slid), stopped: false, slid: true };
+      if (slidDepth <= startDepth + 0.12 && !this.deepens(start, slid.position, heading, scale, altitude)) {
+        return { position: this.world(slid.position), stopped: false, slid: true, along: slid.along };
       }
     }
     const clamped = this.clamp(start, end, heading, scale, altitude, startDepth, candidates);
@@ -545,88 +563,39 @@ export class BuildingCollisions {
     return best;
   }
 
-  /** Unit outward normal at `point`; near vertices, blend both edges so corners don't snag. */
+  /**
+   * Unit normal out of the wall at `point`: away from the nearest place on its outline. Round a
+   * corner it turns with the bumper, so a hit off the corner's edge skims by, and one square on
+   * the face meets the face all the way to its end.
+   */
   private outward(point: Point, polygon: CollisionPolygon): Point {
-    type EdgeHit = { ax: number; ay: number; bx: number; by: number; t: number; dist: number };
-    let best: EdgeHit | null = null;
-    let ring = polygon.rings[0] ?? [];
-    let index = 0;
-    for (const candidate of polygon.rings) {
-      for (let i = 0; i < candidate.length; i++) {
-        const a = candidate[i];
-        const b = candidate[(i + 1) % candidate.length];
+    let best = Infinity;
+    let nx = 0, ny = 1;
+    let ex = 1, ey = 0;
+    for (const ring of polygon.rings) {
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
         const dx = b[0] - a[0], dy = b[1] - a[1];
-        const span2 = dx * dx + dy * dy || 1;
+        const span2 = dx * dx + dy * dy;
+        if (span2 < 1e-10) continue; // a closed ring repeats its first point
         const t = Math.max(0, Math.min(1, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / span2));
-        const cx = a[0] + t * dx, cy = a[1] + t * dy;
-        const dist = Math.hypot(point[0] - cx, point[1] - cy);
-        if (!best || dist < best.dist) {
-          best = { ax: a[0], ay: a[1], bx: b[0], by: b[1], t, dist };
-          ring = candidate;
-          index = i;
-        }
+        const ox = point[0] - a[0] - t * dx, oy = point[1] - a[1] - t * dy;
+        const dist = Math.hypot(ox, oy);
+        if (dist >= best) continue;
+        best = dist;
+        nx = ox; ny = oy;
+        ex = dx; ey = dy;
       }
     }
-    if (!best) return [0, 1];
-
-    const edgeNormal = (ax: number, ay: number, bx: number, by: number): Point => {
-      const dx = bx - ax, dy = by - ay;
-      const span = Math.hypot(dx, dy) || 1;
-      // outward for CCW rings: right-hand perpendicular
-      let nx = dy / span, ny = -dx / span;
-      const mid: Point = [(ax + bx) / 2, (ay + by) / 2];
-      if (inside([mid[0] + nx * 0.35, mid[1] + ny * 0.35], polygon.rings[0] ?? [])) {
-        nx = -nx;
-        ny = -ny;
-      }
-      return [nx, ny];
-    };
-
-    let nx: number;
-    let ny: number;
-    const corner = 0.22; // metres along the edge — blend so sharp corners feel rounded
-    if (best.t <= corner || best.t >= 1 - corner) {
-      const prev = ring[(index - 1 + ring.length) % ring.length];
-      const a = ring[index];
-      const b = ring[(index + 1) % ring.length];
-      const next = ring[(index + 2) % ring.length];
-      const n0 = edgeNormal(prev[0], prev[1], a[0], a[1]);
-      const n1 = edgeNormal(a[0], a[1], b[0], b[1]);
-      const n2 = edgeNormal(b[0], b[1], next[0], next[1]);
-      const blend = best.t <= corner ? (corner - best.t) / corner : (best.t - (1 - corner)) / corner;
-      const left = best.t <= corner ? n0 : n1;
-      const right = best.t <= corner ? n1 : n2;
-      nx = left[0] * blend + right[0] * (1 - blend);
-      ny = left[1] * blend + right[1] * (1 - blend);
-      // At the vertex itself, average both faces (rounded corner).
-      if (best.t < 0.02 || best.t > 0.98) {
-        nx = left[0] + right[0];
-        ny = left[1] + right[1];
-      }
-      const len = Math.hypot(nx, ny) || 1;
-      nx /= len;
-      ny /= len;
-    } else {
-      const closest: Point = [
-        best.ax + best.t * (best.bx - best.ax),
-        best.ay + best.t * (best.by - best.ay),
-      ];
-      nx = point[0] - closest[0];
-      ny = point[1] - closest[1];
-      const length = Math.hypot(nx, ny);
-      if (length < 0.001) {
-        [nx, ny] = edgeNormal(best.ax, best.ay, best.bx, best.by);
-      } else {
-        nx /= length;
-        ny /= length;
-      }
-      const solid = insideSolid(point, polygon.rings);
-      if (solid || inside([closest[0] + nx * 0.35, closest[1] + ny * 0.35], polygon.rings[0] ?? [])) {
-        nx = -nx;
-        ny = -ny;
-      }
+    if (best === Infinity) return [0, 1];
+    if (best < 0.001) {
+      // right on the outline: square to the edge, to the side that is open
+      const span = Math.hypot(ex, ey);
+      nx = ey / span; ny = -ex / span;
+      return insideSolid([point[0] + nx * 0.05, point[1] + ny * 0.05], polygon.rings) ? [-nx, -ny] : [nx, ny];
     }
-    return [nx, ny];
+    const sign = insideSolid(point, polygon.rings) ? -1 : 1;
+    return [sign * nx / best, sign * ny / best];
   }
 
   private slide(from: Point, to: Point, heading: number, scale: number, altitude: WallClearance) {
@@ -654,7 +623,9 @@ export class BuildingCollisions {
     sx += normal[0] * lift;
     sy += normal[1] * lift;
     if (Math.hypot(sx, sy) < 1e-8) return null;
-    return [from[0] + sx, from[1] + sy] as Point;
+    const total = Math.hypot(dx, dy);
+    const along = into < 0 && total > 1e-8 ? Math.sqrt(Math.max(0, 1 - (into / total) ** 2)) : 1;
+    return { position: [from[0] + sx, from[1] + sy] as Point, along };
   }
 
   private clamp(from: Point, to: Point, heading: number, scale: number, altitude: WallClearance, startDepth: number, candidates?: CollisionPolygon[]) {

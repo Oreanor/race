@@ -47,6 +47,8 @@ export type GroundMesh = {
   cells?: SurfaceCells;
   /** water only: distance to the shore (m), and kind (0 natural, 1 pool) */
   shore?: Float32Array;
+  /** overlays only: how far into a soft edge a vertex is, 0 (solid) … 255 (gone) */
+  edge?: Uint8Array;
 };
 
 export type GroundData = {
@@ -184,6 +186,8 @@ const BANK = '#cdc4ad';
 const BANK_SOIL = '#a48a6c';
 const GREEN = '#93c272';
 const WOOD = '#68a25e';
+/** A wood's edge fades out over this many metres past its outline, not cut off as with a knife. */
+export const WOOD_FADE_M = 12;
 /** an airfield's ground, its aprons and its strips (grey keeps the plain colour in the ground shader) */
 const CONCRETE = '#cfcdc6';
 const APRON = '#bdbbb3';
@@ -233,8 +237,9 @@ class Builder {
   colors: number[] = [];
   index: number[] = [];
   shore: number[] = [];
-  /** Convex polygon (x, z, height), fan-triangulated, facing up. */
-  polygon(points: [number, number, number][], rgb: Rgb, shore?: number[], tint?: (x: number, z: number) => Rgb) {
+  edge: number[] = [];
+  /** Convex polygon (x, z, height), fan-triangulated, facing up. `fade`: 0 … 1, how far a point is into a soft edge. */
+  polygon(points: [number, number, number][], rgb: Rgb, shore?: number[], tint?: (x: number, z: number) => Rgb, fade?: (x: number, z: number) => number) {
     if (points.length < 3) return;
     const start = this.positions.length / 3;
     for (let i = 0; i < points.length; i++) {
@@ -244,6 +249,7 @@ class Builder {
       const color = tint ? tint(x, z) : rgb;
       this.colors.push(color[0], color[1], color[2]);
       if (shore) this.shore.push(shore[i]);
+      this.edge.push(fade ? Math.round(255 * Math.max(0, Math.min(1, fade(x, z)))) : 0);
     }
     const [x0, z0] = points[0], [x1, z1] = points[1], [x2, z2] = points[2];
     const cross = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
@@ -253,7 +259,7 @@ class Builder {
       else this.index.push(start, start + i + 1, start + i);
     }
   }
-  done(withShore = false): GroundMesh {
+  done(withShore = false, withEdge = false): GroundMesh {
     const positions = new Float32Array(this.positions), ground = new Float32Array(this.ground);
     const Index = surfaceIndexType(ground.length);
     const index = new Index(this.index);
@@ -261,6 +267,7 @@ class Builder {
       positions, ground, index, ...surfaceMetadata(positions, ground, index),
       colors: new Uint8Array(this.colors),
       shore: withShore ? new Float32Array(this.shore) : undefined,
+      edge: withEdge && this.edge.some(e => e > 0) ? new Uint8Array(this.edge) : undefined,
     };
   }
 }
@@ -296,6 +303,69 @@ export function clipHalf(poly: Pt[], a: number, b: number, c: number): Pt[] {
 }
 
 export { roadSegments };
+
+/**
+ * The soft edge round a polygon: a band `width` wide outside each edge and a fan round each
+ * outer corner, with each point's share of the way out (0 at the outline, 1 at the band's far
+ * side). Edges on or past the tile's border get none: the next tile draws the wood on from there.
+ */
+export function featherBands(rings: Pt[][], width: number, span: number): { band: Pt[]; fade: (x: number, z: number) => number }[] {
+  const out: { band: Pt[]; fade: (x: number, z: number) => number }[] = [];
+  const eps = span * 1e-4;
+  const border = (p: Pt, q: Pt) => (p[0] <= eps && q[0] <= eps) || (p[0] >= span - eps && q[0] >= span - eps)
+    || (p[1] <= eps && q[1] <= eps) || (p[1] >= span - eps && q[1] >= span - eps);
+  rings.forEach((ring, r) => {
+    let area = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i], q = ring[(i + 1) % ring.length];
+      area += p[0] * q[1] - q[0] * p[1];
+    }
+    // outward from the wood: away from an outline's inside, into a hole
+    const side = (area > 0 ? 1 : -1) * (r ? -1 : 1);
+    const pts = ring.length > 1 && ring[0][0] === ring.at(-1)![0] && ring[0][1] === ring.at(-1)![1] ? ring.slice(0, -1) : ring;
+    const normals: (Pt | null)[] = pts.map((p, i) => {
+      const q = pts[(i + 1) % pts.length], dx = q[0] - p[0], dz = q[1] - p[1], len = Math.hypot(dx, dz);
+      return len < 1e-9 || border(p, q) ? null : [dz / len * side, -dx / len * side];
+    });
+    const count = pts.length;
+    /** the turn from edge i's normal to the next edge's at their shared corner; null with no band on either */
+    const turnAt = (i: number) => {
+      const a = normals[i], b = normals[(i + 1) % count];
+      return a && b ? Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) : null;
+    };
+    /** In an inner corner two bands would lie over each other and thicken: split them along the corner's bisector. */
+    const splitInner = (band: Pt[], corner: number, keep: Pt) => {
+      const turn = turnAt(corner);
+      if (turn == null || side * turn >= -1e-3) return band;
+      const a = normals[corner]!, b = normals[(corner + 1) % count]!, v = pts[(corner + 1) % count];
+      const m: Pt = [-(a[1] + b[1]), a[0] + b[0]];
+      const s = Math.sign((keep[0] - v[0]) * m[0] + (keep[1] - v[1]) * m[1]) || 1;
+      return clipHalf(band, s * m[0], s * m[1], -s * (m[0] * v[0] + m[1] * v[1]));
+    };
+    pts.forEach((p, i) => {
+      const nrm = normals[i];
+      if (!nrm) return;
+      const q = pts[(i + 1) % count];
+      let band: Pt[] = [p, q, [q[0] + nrm[0] * width, q[1] + nrm[1] * width], [p[0] + nrm[0] * width, p[1] + nrm[1] * width]];
+      band = splitInner(splitInner(band, (i - 1 + count) % count, q), i, p);
+      if (band.length >= 3) out.push({ band, fade: (x, z) => ((x - p[0]) * nrm[0] + (z - p[1]) * nrm[1]) / width });
+      // round an outer corner from this edge's band to the next one's
+      const next = normals[(i + 1) % count];
+      const turn = turnAt(i);
+      if (!next || turn == null) return;
+      const outer = side * turn > 0;
+      if (!outer || Math.abs(turn) < 1e-3) return;
+      const steps = Math.max(1, Math.ceil(Math.abs(turn) / (Math.PI / 8)));
+      const start = Math.atan2(nrm[1], nrm[0]);
+      for (let k = 0; k < steps; k++) {
+        const a0 = start + turn * k / steps, a1 = start + turn * (k + 1) / steps;
+        const fan: Pt[] = [q, [q[0] + Math.cos(a0) * width, q[1] + Math.sin(a0) * width], [q[0] + Math.cos(a1) * width, q[1] + Math.sin(a1) * width]];
+        out.push({ band: fan, fade: (x, z) => Math.hypot(x - q[0], z - q[1]) / width });
+      }
+    });
+  });
+  return out;
+}
 
 /** Allow one cell beyond the pavement. The next row of vertices
  * contributes to the road even when it runs near a grid line. */
@@ -1123,6 +1193,10 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       const rgb = hex(color);
       const tint = polar && (color === GREEN || color === WOOD) ? moss : undefined;
       drape(rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb, undefined, tint)));
+      if (color !== WOOD) continue;
+      for (const { band, fade } of featherBands(rings, WOOD_FADE_M / metersScale, span)) {
+        drape([band], (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb, undefined, tint, fade)));
+      }
     }
   }
   // the airfield over everything else on the ground (its grass would read as a meadow):
@@ -1157,7 +1231,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       }
     }
   }
-  layers.push(b.done());
+  layers.push(b.done(false, true));
 
   // ---- water: at the local bank level, with the distance to the shore -------------
   const water = new Builder();
@@ -1186,6 +1260,7 @@ export function groundTransferables(g: GroundData): ArrayBuffer[] {
     out.push(m.positions.buffer as ArrayBuffer, m.ground.buffer as ArrayBuffer, m.colors.buffer as ArrayBuffer, m.index.buffer as ArrayBuffer);
     if (m.cells) out.push(m.cells.boxes.buffer as ArrayBuffer, m.cells.ends.buffer as ArrayBuffer);
     if (m.shore) out.push(m.shore.buffer as ArrayBuffer);
+    if (m.edge) out.push(m.edge.buffer as ArrayBuffer);
   }
   return out;
 }

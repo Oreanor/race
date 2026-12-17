@@ -48,7 +48,9 @@ const SUN_GLARE = 0.1;
  * picture: near black and low on the car.
  *
  * That city is lit as the scene is: it follows the scene's sky light (the first hemisphere
- * light) down into the night, and lies under snow when the ground does.
+ * light) down into the night, its sky and horizon band are brighter toward the sun than away
+ * from it (a part turned from a low sun shows the dim side of the sky), and it lies under snow
+ * when the ground does.
  *
  * Works on Phong and Standard materials and chains with any shader patch already on them (armour
  * plates, the city haze, which is mixed in after this). The map camera folds its view into the
@@ -117,6 +119,7 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
         uniform float uSheenCoat;
         uniform float uSheenSnow;
         ${matte ? 'varying float vSheenHeight;\nuniform float uSheenTop;' : ''}
+        ${sunSide}
         ${clear ? lacquerSky : metalSky}`)
       // the lights' glints from where the eye is (see above)
       .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin
@@ -131,6 +134,11 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
           #if NUM_HEMI_LIGHTS > 0
             sheenDay = min(hemisphereLights[0].skyColor / vec3(${DAY_SKY.map((v) => v.toFixed(3)).join(', ')}), vec3(1.0));
           #endif
+          #if NUM_DIR_LIGHTS > 0
+            vec3 sheenSun = inverseTransformDirection(directionalLights[0].direction, viewMatrix);
+          #else
+            vec3 sheenSun = vec3(0.0, 1.0, 0.0);
+          #endif
           ${clear ? '' : metalReflection}
           if (uSheenCoat > 0.0) {
             float sheenCoat = uSheenCoat * mix(${(clear ? CLEAR_FACE : COAT_FACE).toFixed(3)}, 1.0, grazing4);
@@ -142,11 +150,6 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
             #ifdef USE_MAP
               // a burnt-out wreck (its picture darkened by the material's colour) has no lacquer left
               sheenCoat *= smoothstep(0.15, 0.6, max(diffuse.r, max(diffuse.g, diffuse.b)));
-            #endif
-            #if NUM_DIR_LIGHTS > 0
-              vec3 sheenSun = inverseTransformDirection(directionalLights[0].direction, viewMatrix);
-            #else
-              vec3 sheenSun = vec3(0.0, 1.0, 0.0);
             #endif
             vec3 sheenSeen = ${clear ? 'sheenLacquer(sheenR, sheenSun)' : 'sheenStreet(sheenAround, sheenR, sheenSun)'} * sheenDay;
             #if NUM_DIR_LIGHTS > 0
@@ -164,6 +167,19 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
   return material;
 }
 
+const sunSide = /* glsl */ `
+  // The sky a surface reflects is lit by the sun: brightest round it, dimmer away from it, the
+  // more so the lower the sun. At a high sun it is nearly even; at a low one the sky behind the
+  // viewer's back is about half as bright, and the bright band over the horizon lies on the
+  // sun's side. Overhead it evens out. x: the sky's brightness, y: the horizon band's.
+  vec2 sheenSunSide(vec3 r, vec3 sun) {
+    float low = 1.0 - smoothstep(0.15, 0.75, sun.y);
+    float toward = 0.5 + 0.5 * dot(normalize(r.xz + vec2(1e-4)), normalize(sun.xz + vec2(1e-4)));
+    float high = smoothstep(0.25, 0.95, r.y);
+    return vec2(1.0 - low * (1.0 - toward) * mix(0.55, 0.3, high), mix(1.0, 0.2 + 0.8 * toward * toward, low));
+  }
+`;
+
 const lacquerSky = /* glsl */ `
   // Paint and glass: broad silhouettes with a bright strip of sky above.
   // Two projections keep the roofline continuous as the car turns.
@@ -175,8 +191,9 @@ const lacquerSky = /* glsl */ `
     float sky = smoothstep(-width, width, edge);
     // Fade the narrow rim once it is smaller than a pixel.
     float rim = 1.0 - smoothstep(0.0, 0.13, abs(edge - 0.045) + 0.4 * width);
-    vec3 heaven = mix(vec3(0.67, 0.77, 0.93), vec3(0.21, 0.32, 0.51), smoothstep(0.15, 0.95, r.y));
-    heaven += vec3(1.16, 1.08, 0.96) * rim;
+    vec2 side = sheenSunSide(r, sun);
+    vec3 heaven = mix(vec3(0.67, 0.77, 0.93), vec3(0.21, 0.32, 0.51), smoothstep(0.15, 0.95, r.y)) * side.x;
+    heaven += vec3(1.16, 1.08, 0.96) * rim * side.y;
     float lit = max(-dot(r.xz, sun.xz), 0.0);
     vec3 wall = vec3(0.13, 0.15, 0.19) + vec3(0.38, 0.33, 0.26) * lit;
     vec3 ground = mix(vec3(0.065, 0.07, 0.08), vec3(0.5, 0.53, 0.58),
@@ -189,7 +206,7 @@ const metalSky = /* glsl */ `
   uniform float uSheen;
   uniform float uSheenMirror;
   // the city as a polished surface sees it, by the direction of the reflected ray (y up)
-  vec3 sheenCity(vec3 r) {
+  vec3 sheenCity(vec3 r, vec3 sun) {
     float azimuth = atan(r.z, r.x);
     float skyline = 0.06 + 0.035 * cos(azimuth * 7.0) + 0.02 * cos(azimuth * 19.0);
     float sky = smoothstep(skyline - 0.03, skyline + 0.05, r.y);
@@ -198,8 +215,11 @@ const metalSky = /* glsl */ `
     vec3 ground = vec3(0.07, 0.075, 0.08) + vec3(0.1) * street;
     // snow lies beside the street, not on it: brightest a little way off, toward the horizon
     ground = mix(ground, vec3(0.5, 0.53, 0.58), uSheenSnow * (0.35 + 0.65 * smoothstep(-0.7, -0.08, r.y)));
-    vec3 heaven = mix(vec3(0.62, 0.68, 0.76), vec3(0.88, 0.92, 0.98), smoothstep(0.2, 0.9, r.y));
-    return mix(ground, heaven, sky) + vec3(0.55, 0.53, 0.5) * glow;
+    // a real sky is palest low down and deepens toward the zenith (a white zenith lit every
+    // upturned plate as if the sun were on it)
+    vec2 side = sheenSunSide(r, sun);
+    vec3 heaven = mix(vec3(0.68, 0.74, 0.82), vec3(0.42, 0.5, 0.62), smoothstep(0.2, 0.9, r.y)) * side.x;
+    return mix(ground, heaven, sky) + vec3(0.55, 0.53, 0.5) * glow * side.y;
   }
   // Coated metal keeps its detailed skyline over the same base as the metal.
   vec3 sheenStreet(vec3 city, vec3 r, vec3 sun) {
@@ -212,7 +232,7 @@ const metalSky = /* glsl */ `
 `;
 
 const metalReflection = /* glsl */ `
-  vec3 sheenAround = sheenCity(sheenR);
+  vec3 sheenAround = sheenCity(sheenR, sheenSun);
   outgoingLight -= (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * uSheenMirror;
   vec3 sheenTint = mix(diffuseColor.rgb, vec3(1.0), grazing4 * grazing * 0.85);
   outgoingLight = outgoingLight * (1.0 - 0.45 * uSheen) + sheenAround * sheenDay * sheenTint * uSheen;

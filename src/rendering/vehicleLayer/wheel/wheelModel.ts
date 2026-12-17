@@ -5,7 +5,14 @@ import * as THREE from 'three';
 import { metalSheen } from '../../metalSheen.ts';
 import type { Finish, WheelStyle } from './wheelStyle.ts';
 
-const AROUND = 40;
+/**
+ * How many sections a ring of this radius (in tyre radii) is cut into. The tyre's outline is the
+ * one seen against the road; the rings inside it (the lip, the hub, the cap) are smaller on the
+ * screen and need fewer: a chord sags under 1% of the radius on the tyre and the rim, 2% on the small rings.
+ */
+const around = (radius: number) => radius >= 0.75 ? 28 : radius >= 0.3 ? 24 : 16;
+/** A wheel's triangles at most, whatever its style (the tyre ~560, spokes ~720 of them). */
+export const WHEEL_TRIANGLES = 1800;
 type Rgb = [number, number, number];
 
 function rgb(hex: string, shade = 1): Rgb {
@@ -50,6 +57,8 @@ class Part {
    * its inner bead to its outer one faces out.
    */
   lathe(profile: readonly { r: number; z: number; c: Rgb; hard?: boolean }[]) {
+    // one count for the whole surface, by its widest ring: its rings stay joined
+    const sections = around(Math.max(...profile.map(point => point.r)));
     const normals: [number, number][] = [];
     for (let i = 0; i + 1 < profile.length; i++) {
       const dr = profile[i + 1].r - profile[i].r, dz = profile[i + 1].z - profile[i].z, length = Math.hypot(dr, dz) || 1;
@@ -65,8 +74,8 @@ class Part {
         return [r / length, z / length];
       };
       const na = blend(normals[i], normals[i - 1], a.hard), nb = blend(normals[i], normals[i + 1], b.hard);
-      for (let s = 0; s < AROUND; s++) {
-        const t0 = s / AROUND * Math.PI * 2, t1 = (s + 1) / AROUND * Math.PI * 2;
+      for (let s = 0; s < sections; s++) {
+        const t0 = s / sections * Math.PI * 2, t1 = (s + 1) / sections * Math.PI * 2;
         const c0 = Math.cos(t0), s0 = Math.sin(t0), c1 = Math.cos(t1), s1 = Math.sin(t1);
         const a0 = [a.r * c0, a.r * s0, a.z], a1 = [a.r * c1, a.r * s1, a.z], b0 = [b.r * c0, b.r * s0, b.z], b1 = [b.r * c1, b.r * s1, b.z];
         const na0 = [na[0] * c0, na[0] * s0, na[1]], na1 = [na[0] * c1, na[0] * s1, na[1]], nb0 = [nb[0] * c0, nb[0] * s0, nb[1]], nb1 = [nb[0] * c1, nb[0] * s1, nb[1]];
@@ -182,13 +191,14 @@ const polar = (radius: number, angle: number, z: number): [number, number, numbe
 function tyre(part: Part, style: WheelStyle, width: number) {
   const half = width / 2, rim = style.rim, wall = 1 - rim;
   // the outer sidewall, with a band across it if there is one
-  const sidewall = (z: number, bulge: number, band: WheelStyle['band']) => {
+  const sidewall = (z: number, bulge: number, band: WheelStyle['band'], hidden = false) => {
     const points: { r: number; z: number; c: Rgb; hard?: boolean }[] = [];
     const at = (r: number) => {
       const t = (r - rim) / (0.955 - rim);
       return z * (0.92 + 0.08 * Math.sin(Math.PI * Math.min(1, Math.max(0, t)))) + Math.sign(z) * bulge * Math.sin(Math.PI * t);
     };
-    const stops = [0.955, rim + wall * 0.62, rim + wall * 0.3, rim];
+    // the inner wall faces the car and is all but hidden by it: a plain cone
+    const stops = hidden ? [0.955, rim] : [0.955, rim + wall * 0.62, rim + wall * 0.3, rim];
     if (band) {
       const from = Math.max(rim + 0.004, Math.min(band.from, band.to)), to = Math.min(0.95, Math.max(band.from, band.to));
       const paint = rgb(band.color);
@@ -210,7 +220,7 @@ function tyre(part: Part, style: WheelStyle, width: number) {
     return points;
   };
   const outer = sidewall(half, wall * 0.05, style.band);
-  const inner = sidewall(-half, wall * 0.05, null).reverse();
+  const inner = sidewall(-half, wall * 0.05, null, true).reverse();
   part.lathe([
     ...inner,
     { r: 0.99, z: -half * 0.84, c: TREAD },
@@ -230,6 +240,9 @@ function tyre(part: Part, style: WheelStyle, width: number) {
     }
   }
 }
+
+/** How many sides a hole has when there are `count` of them round the wheel: many are small, a few pixels each. */
+const holeSides = (count: number, sides: number) => count > 16 ? 6 : count > 10 ? Math.min(sides, 8) : sides;
 
 /** How much of the rim is a broad lip, and the radius the face inside it is left with. */
 const dishOf = (style: WheelStyle) => Math.min(0.5, Math.max(0, style.dish));
@@ -296,8 +309,8 @@ function tractorFace(parts: Parts, style: WheelStyle, width: number, front: bool
     const vent = Math.min(rim*(0.03 + style.spoke*0.067), ring*2.4/style.count);
     for (let i = 0; i < style.count; i++) {
       const [x,y] = polar(ring, i * Math.PI*2/style.count, dish);
-      parts.face.disc(x, y, dish+0.002, vent*1.25, shade, 10);
-      parts.dark.disc(x, y, dish+0.005, vent, HOLE, 10);
+      parts.face.disc(x, y, dish+0.002, vent*1.25, shade, holeSides(style.count, 10));
+      parts.dark.disc(x, y, dish+0.005, vent, HOLE, holeSides(style.count, 10));
     }
   }
   for (let i = 0; i < style.lugs; i++) {
@@ -344,10 +357,13 @@ function face(parts: Parts, style: WheelStyle, width: number) {
       const sag = Math.min(0.022, width * 0.04);
       // the window between two spokes ends round, just clear of the hub
       const span = outer - inner, clear = Math.min(0.3, Math.max(0, (hub * 1.04 * Math.cos(sector) - inner) / span)), fillet = 0.26;
-      // many thin spokes need fewer sections each: their curves are a few pixels
-      const stations = count > 20 ? [0, clear + 0.03, clear + fillet, 1]
-        : count > 12 ? [0, clear, clear + 0.03, clear + 0.1, clear + fillet, 0.9, 1]
-        : [0, clear, clear + 0.006, clear + 0.022, clear + 0.05, clear + 0.095, clear + 0.16, clear + fillet, 0.68, 0.8, 0.88, 0.94, 1];
+      // many thin spokes need fewer sections each: their curves are a few pixels. A section of a
+      // spoke is 12 triangles, and all the spokes share about 720 (WHEEL_TRIANGLES)
+      const sections = Math.floor(720 / 12 / count);
+      const stations = sections >= 8 ? [0, clear, clear + 0.015, clear + 0.05, clear + 0.12, clear + fillet, 0.7, 0.88, 1]
+        : sections >= 6 ? [0, clear, clear + 0.03, clear + 0.1, clear + fillet, 0.9, 1]
+        : sections >= 3 ? [0, clear + 0.03, clear + fillet, 1]
+        : sections >= 2 ? [0, clear + fillet, 1] : [0, 1];
       for (let i = 0; i < count; i++) {
         const t = i / count * Math.PI * 2;
         parts.face.blade(stations, u => {
@@ -366,11 +382,15 @@ function face(parts: Parts, style: WheelStyle, width: number) {
     }
     case 'split': {
       const thin = reach * Math.sin(sector * style.spoke * 0.3);
+      // two blades a spoke, sharing the spokes' ~720 triangles (12 a section); with too many for
+      // a section each, a plain bar of 6
+      const sections = Math.floor(720 / 12 / (2 * count));
       for (let i = 0; i < count; i++) {
         const t = i / count * Math.PI * 2;
         for (const way of [-1, 1]) {
           const from = polar(hub * 0.86, t + way * sector * 0.14, centre), to = polar(reach + 0.012, t + way * sector * 0.44, edge - 0.006);
-          parts.face.blade(count > 10 ? [0, 0.5, 1] : [0, 0.2, 0.5, 0.85, 1], u => ({
+          if (!sections) { parts.face.bar(from, to, thin * 1.25, thin * 0.95, 0.05, metal, shade); continue; }
+          parts.face.blade(sections >= 4 ? [0, 0.2, 0.5, 0.85, 1] : sections >= 2 ? [0, 0.5, 1] : [0, 1], u => ({
             p: [from[0] + (to[0] - from[0]) * u, from[1] + (to[1] - from[1]) * u, from[2] + (to[2] - from[2]) * u],
             half: thin * (1.25 - 0.3 * u + 0.5 * Math.max(0, (u - 0.85) / 0.15) ** 2),
             deep: 0.06 - 0.02 * u,
@@ -412,8 +432,8 @@ function face(parts: Parts, style: WheelStyle, width: number) {
       const z = edge + (mid - edge) * (rim * 0.86 - at) / (rim * 0.36) + 0.004 + slope * (style.kind === 'disc' ? round : slot);
       for (let i = 0; i < holes; i++) {
         const t = i / count * Math.PI * 2;
-        if (style.kind === 'disc') parts.dark.disc(Math.cos(t) * at, Math.sin(t) * at, z, round, HOLE);
-        else parts.dark.disc(Math.cos(t) * at, Math.sin(t) * at, z, slot, HOLE, 14, Math.min(2.6, at * Math.sin(sector) * 0.8 / slot), t + Math.PI / 2);
+        if (style.kind === 'disc') parts.dark.disc(Math.cos(t) * at, Math.sin(t) * at, z, round, HOLE, holeSides(holes, 14));
+        else parts.dark.disc(Math.cos(t) * at, Math.sin(t) * at, z, slot, HOLE, holeSides(holes, 14), Math.min(2.6, at * Math.sin(sector) * 0.8 / slot), t + Math.PI / 2);
       }
       parts.cap.lathe([
         { r: hub * 0.55, z: centre, c: capSide, hard: true },
@@ -464,7 +484,7 @@ function face(parts: Parts, style: WheelStyle, width: number) {
       ]);
       for (let i = 0; i < holes; i++) {
         const t = i / count * Math.PI * 2;
-        parts.dark.disc(Math.cos(t) * rim * 0.7, Math.sin(t) * rim * 0.7, edge - depth * 0.93 + 0.004, rim * (0.045 + 0.06 * style.spoke), HOLE, 12, 1.5, t + Math.PI / 2);
+        parts.dark.disc(Math.cos(t) * rim * 0.7, Math.sin(t) * rim * 0.7, edge - depth * 0.93 + 0.004, rim * (0.045 + 0.06 * style.spoke), HOLE, holeSides(holes, 12), 1.5, t + Math.PI / 2);
       }
       if (style.lugs) nuts(parts.face, style.lugs, rim * 0.4, centre - 0.004);
       break;

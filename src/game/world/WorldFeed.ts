@@ -14,6 +14,9 @@ import { bootProgress, type BootStage } from './bootProgress.ts';
 /** tiles this close to the car feed gameplay (the world's feature radius, plus slack) */
 const NEAR_TILE_METERS = 2600;
 
+/** With the street ready, the loader waits this long at most for the garage's models (a slow line). */
+const GARAGE_WAIT_MS = 30_000;
+
 /** Keep the resident layer by reference, in the same order as cachedRoads. */
 type RoadTile = RoadSource & { roads: MapFeature[] };
 
@@ -196,11 +199,12 @@ export class WorldFeed {
       return;
     }
     if (!programsReady && waited < warmCap) { this.note('programs'); return; }
-    // The player already has a fallback. Once the street is ready, slow
-    // downloads or shader samples get at most two more seconds under cover.
+    // Once the street is ready, shader samples get at most two more seconds under
+    // cover. The garage is waited for: its models must be in before the carousel shows.
     if (!startupAssetsReady(waited >= warmCap)) {
       this.assetWaitAt ??= waited;
-      if (waited - this.assetWaitAt < 2000) { this.note('models'); return; }
+      const grace = startupAssetsReady(true) ? 2000 : GARAGE_WAIT_MS;
+      if (waited - this.assetWaitAt < grace) { this.note('models'); return; }
     }
     // The street timeout covers missing tiles. Local work already submitted to
     // the driver can still be draining when the selected car is ready.

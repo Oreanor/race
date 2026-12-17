@@ -99,16 +99,16 @@ function fenceParts<T>(make: (id: FencePart) => T) {
 
 /**
  * Small street and roof props shrink away between these distances (m from the camera):
- * by then they are a few pixels (an antenna's bars, a bollard), and there were thousands
+ * by then they are a few pixels (an antenna's bars), and there were thousands
  * of them a tile, drawn out to the fog â€” about as many triangles as all the roads. Past
  * the far end a tile's whole batch of that kind is left out.
  */
 export const PROP_FADE: Partial<Record<string, readonly [number, number]>> = {
-  ac: [150, 230], bollard: [150, 230], bin: [150, 230], vent: [180, 260],
+  ac: [150, 230], bin: [150, 230], vent: [180, 260],
   dish: [200, 300], antenna: [220, 320], dumpster: [220, 320],
   // fences: the panels' bars and boards are under a pixel long before the old plain rails went
-  // (380 m), and there is more to a panel now; slim posts go with them, stone piers show longer
-  ...fenceParts((id): readonly [number, number] => (id === 'fencePier' ? [260, 380] : id.startsWith('fencePost') ? [190, 280] : [170, 260])),
+  // (380 m), and there is more to a panel now; slim posts go with them
+  ...fenceParts((id): readonly [number, number] => (id.startsWith('fencePost') ? [190, 280] : [170, 260])),
   fenceMilitaryPost: [320, 450], fenceMilitaryPanel: [320, 450],
   chimney: [300, 420], shelter: [400, 550], shelterGlass: [400, 550],
   // tall: the lamps shrink into their heads, so a row of lit heads at night does not sink
@@ -125,7 +125,7 @@ const pieces = createPieceGeometries();
 // roof props. Ground height and fog in the shader.
 
 type Kind = FencePart | 'chimney' | 'vent' | 'antenna' | 'dish' | 'ac' | 'lamp'
-  | 'fountain' | 'fountainWater' | 'shelter' | 'shelterGlass' | 'goal' | 'bin' | 'dumpster' | 'bollard' | 'railMast';
+  | 'fountain' | 'fountainWater' | 'shelter' | 'shelterGlass' | 'goal' | 'bin' | 'dumpster' | 'railMast';
 
 /**
  * Merge simple pieces into one shape, no uvs: faceted (a normal per face), and indexed so
@@ -152,14 +152,6 @@ function dumpsterGeometry() {
     new THREE.BoxGeometry(1.7, 1.05, 1.1).translate(0, 0.68, 0),
     new THREE.BoxGeometry(1.76, 0.08, 1.2).translate(0, 1.24, -0.02),
     ...[-0.7, 0.7].flatMap((x) => [-0.42, 0.42].map((z) => new THREE.CylinderGeometry(0.08, 0.08, 0.06, 8).rotateZ(Math.PI / 2).translate(x, 0.1, z))),
-  ]);
-}
-
-/** A kerb bollard: a short post with a cap. */
-function bollardGeometry() {
-  return shape([
-    new THREE.CylinderGeometry(0.09, 0.1, 0.85, 8).translate(0, 0.425, 0),
-    new THREE.CylinderGeometry(0.11, 0.11, 0.07, 8).translate(0, 0.87, 0),
   ]);
 }
 
@@ -392,7 +384,7 @@ export class VegetationRenderer {
       chimney: pieces.chimney,
       vent: pieces.vent,
       antenna: antennaGeometry(), dish: dishGeometry(), ac: acGeometry(),
-      bin: binGeometry(), dumpster: dumpsterGeometry(), bollard: bollardGeometry(),
+      bin: binGeometry(), dumpster: dumpsterGeometry(),
       lamp,
       railMast: railMastGeometry(),
       fountain: fountainGeometry(), fountainWater: fountainWaterGeometry(), shelter: shelterGeometry(), shelterGlass: shelterGlassGeometry(), goal: goalGeometry(),
@@ -400,15 +392,12 @@ export class VegetationRenderer {
     // surfaces from the building atlases (one texture read set near the camera, none far off)
     const lambert = (color: string | number, kind?: Kind, surface?: PropSurface) => simpleLit(color, uniforms, { fade: kind && PROP_FADE[kind], surface });
     const metal = (tile: number, strength: number): PropSurface => ({ m: ATLAS.metal, tile, strength });
-    // fences, painted per instance: ironwork with a little shine, boards and laths grainy, stone
-    // piers. One material for the shapes that share a surface and a fade.
+    // fences, painted per instance: ironwork with a little shine.
+    // One material for the shapes that share a fade.
     const fenceMats = new Map<string, THREE.Material>();
     const fenceMat = (id: FencePart) => {
-      const surface = /Spear|Estate|PostIron|Military/.test(id) ? 'iron' : id === 'fencePier' ? 'stone' : 'wood';
-      const key = `${surface}:${PROP_FADE[id]}`;
-      const made = fenceMats.get(key) ?? (surface === 'iron' ? simpleLit(0xffffff, uniforms, { shiny: true, fade: PROP_FADE[id], surface: metal(1.5, 0.35) })
-        : surface === 'stone' ? lambert(0xffffff, id, { m: ATLAS.stone, strength: 0.9 })
-          : lambert(0xffffff, id, { m: ATLAS.bitumen, tile: 1.2, strength: 0.4 }));
+      const key = String(PROP_FADE[id]);
+      const made = fenceMats.get(key) ?? simpleLit(0xffffff, uniforms, { shiny: true, fade: PROP_FADE[id], surface: metal(1.5, 0.35) });
       fenceMats.set(key, made);
       return made;
     };
@@ -420,7 +409,6 @@ export class VegetationRenderer {
       antenna: lambert(0xffffff, 'antenna'), dish: lambert(0xffffff, 'dish', metal(1.5, 0.4)),
       ac: simpleLit(0xffffff, uniforms, { fade: PROP_FADE.ac, map: this.ventMap }),
       bin: lambert(paint.bin, 'bin', metal(1.0, 0.6)), dumpster: lambert('#4d6b52', 'dumpster', { m: ATLAS.corrugated, tile: 1.4, strength: 0.8 }),
-      bollard: lambert(paint.bollard, 'bollard', metal(1.5, 0.5)),
       lamp: simpleLit(0xffffff, uniforms, { shiny: true, glow: true, fade: PROP_FADE.lamp, surface: metal(3, 0.45) }),
       railMast: lambert(paint.railMast, 'railMast', metal(3, 0.45)),
       // pale stone, dark bronze (cast, mottled)
@@ -512,7 +500,7 @@ export class VegetationRenderer {
     for (const meshes of cells.values()) yield meshes;
     for (const [kind, set] of [...FENCE_PARTS.map((id, i) => [id, data.fence[i]]), ['lamp', data.lamps],
       ['fountain', data.fountains], ['fountainWater', data.fountainWater], ['shelter', data.shelters], ['shelterGlass', data.shelterGlass], ['goal', data.goals],
-      ['bin', data.bins], ['dumpster', data.dumpsters], ['bollard', data.bollards], ['railMast', data.railMasts]] as [Kind, InstanceSet | undefined][]) {
+      ['bin', data.bins], ['dumpster', data.dumpsters], ['railMast', data.railMasts]] as [Kind, InstanceSet | undefined][]) {
       if (set && want(!!PROP_FADE[kind])) yield this.instanced(kind, this.geometries[kind], this.materials[kind], set);
     }
     // the statues: the stone base and the bronze of each model that stands in this tile
@@ -572,7 +560,7 @@ export class VegetationRenderer {
     if (this.geometries.lamp === shape) return;
     this.geometries.lamp = shape;
     for (const mesh of this.lampMeshes) applyLampShape(mesh, shape);
-    for (const kind of ['bollard', 'bin', 'shelter', 'railMast'] as const) {
+    for (const kind of ['bin', 'shelter', 'railMast'] as const) {
       (this.materials[kind] as THREE.ShaderMaterial).uniforms.uColor.value.set(STREET_PAINT[id][kind]);
     }
   }

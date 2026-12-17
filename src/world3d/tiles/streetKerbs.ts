@@ -360,16 +360,18 @@ function mitre(ux: number, uz: number, len: number, dx: number, dz: number, reac
 
 export function streetKerbs(out: EdgeMesh, line: RoadXY[], k: number, toMerc: number, half: number, lift: number, cls: string,
   builtUp: Frontage,
-  blocked: (x: number, z: number, ux: number, uz: number, paths?: Map<object, Crossing>) => Obstacle,
+  blocked: (x: number, z: number, ux: number, uz: number, paths?: Map<object, Crossing>, side?: number, along?: number) => Obstacle,
   inset?: (x: number, z: number, ux: number, uz: number, cover: boolean) => void,
   plan?: KerbPlan, level = 0) {
   const width = WALK_WIDTH * toMerc, reach = half + 2 * width, span = out.cell * out.grid;
   // Keep the pattern continuous through bends and over tile boundaries.
   const paving = cls === 'primary' ? 252 : cls === 'secondary' ? 253 : cls === 'tertiary' ? 254 : 255;
-  for (let i = 1; i < line.length; i++) {
+  for (let i = 1, from = 0, to = 0; i < line.length; i++) {
     const p = line[i - 1], q = line[i], before = line[i - 2], after = line[i + 1];
     const ax = p.x * k, az = p.y * k, dx = (q.x - p.x) * k, dz = (q.y - p.y) * k;
     const len = Math.hypot(dx, dz);
+    from = to;
+    to += len;
     if (len < 1e-6) continue;
     const ux = dx / len, uz = dz / len;
     for (const side of [-1, 1]) {
@@ -397,7 +399,7 @@ export function streetKerbs(out: EdgeMesh, line: RoadXY[], k: number, toMerc: nu
         const z = az + uz * s + ux * offset;
         // Inspect land behind each verge independently, including on long
         // roads where the last houses give way to fields part way along.
-        const hit = j === count || !builtUp(x, z, -uz * side, ux * side) || blocked(x, z, ux, uz, paths);
+        const hit = j === count || !builtUp(x, z, -uz * side, ux * side) || blocked(x, z, ux, uz, paths, side, from + s);
         if (!hit) {
           if (first < 0) first = j;
           continue;

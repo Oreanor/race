@@ -98,8 +98,9 @@ const basilicaFootprint: [number, number][] = [
  *  corners: the sink is at least how far the lowest lies under it). */
 function gizaPyramid(id: string, name: string, base: [number, number], height: number, anchor: [number, number], sink: number, source: string): Landmark {
   const [hx, hz] = [base[0] / 2, base[1] / 2];
-  // the slope in steps a car runs into, each a bit inside the faces
-  const steps = 6;
+  // the slope in steps a car runs into, each its half-way cut of the faces: some 6 m high, so a web
+  // or a climbing spider meets the face within 2.5 m of where it is drawn
+  const steps = Math.ceil(height / 6);
   const collider: LandmarkSolid[] = Array.from({ length: steps }, (_, k) => {
     const t = (k + 0.5) / steps;
     return { rings: [box(-hx * (1 - t), -hz * (1 - t), hx * (1 - t), hz * (1 - t))], base: height * k / steps, top: height * (k + 1) / steps };
@@ -348,9 +349,18 @@ export const LANDMARKS: readonly Landmark[] = [
     bounds: [-9.5, 0, -36.5, 9.5, 20, 36.5],
     lods: [600, 1600],
     clear: box(-10, -37, 10, 37),
+    // to the fitted model's height map (sphynx2.glb at 19 × 20 × 73 m): the back stands 10–11 m, the head
+    // 17–20 m, the paws ahead and the tail behind 3–4 m
     collider: [
-      { rings: [box(-8, -34, 8, 24)], base: 0, top: 7 },
-      { rings: [box(-5, 7, 5, 21)], base: 7, top: 18 },
+      { rings: [box(-8, -36.5, 8, -33)], base: 0, top: 3.5 },
+      { rings: [box(-5, -35, 5, -31)], base: 0, top: 8 },
+      { rings: [box(-8, -33, 8, -11)], base: 0, top: 5 },
+      { rings: [box(-6.5, -33, 6.5, 22)], base: 0, top: 7 },
+      { rings: [box(-5, -31, 5, 5)], base: 0, top: 10.5 },
+      { rings: [box(-5, 5, 5, 16)], base: 0, top: 17 },
+      { rings: [box(-3.5, 6, 3.5, 19)], base: 0, top: 19.5 },
+      { rings: [box(-2, 19, 2, 21.5)], base: 0, top: 15 },
+      { rings: [box(-8, 21, 8, 36)], base: 0, top: 3.5 },
     ],
     status: 'review_needed',
     assetRequests: [],
@@ -487,6 +497,21 @@ export function landmarkSolidsNear(l: Landmark, lng: number, lat: number, radius
   }
   const [x, z] = toLandmarkFrame(l, lng, lat);
   return circles.filter((c) => Math.hypot(c.x - x, c.z - z) < radius + c.r).map((c) => c.solid);
+}
+
+/** Each landmark whose footprint covers a point (lng, lat), with its solids over it (holes left out), lowest first. */
+export function landmarkSolidsAt(lng: number, lat: number) {
+  const out: { landmark: Landmark; solids: LandmarkSolid[] }[] = [];
+  for (const l of LANDMARKS) {
+    const reach = landmarkReach(l);
+    if (Math.abs(lat - l.anchor[1]) * METERS_PER_DEGREE_LAT > reach) continue;
+    const [x, z] = toLandmarkFrame(l, lng, lat);
+    if (Math.abs(x) > reach || Math.abs(z) > reach) continue;
+    const near = reach > 400 ? landmarkSolidsNear(l, lng, lat, 0) : l.collider;
+    const solids = near.filter((s) => inside(x, z, s.rings[0]) && !s.rings.slice(1).some((ring) => inside(x, z, ring)));
+    if (solids.length) out.push({ landmark: l, solids: solids.sort((a, b) => (a.lift ?? 0) + a.base - (b.lift ?? 0) - b.base) });
+  }
+  return out;
 }
 
 /** How far a landmark's model reaches from its anchor (m, level). */

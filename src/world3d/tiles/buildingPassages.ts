@@ -114,7 +114,11 @@ export function openBuildingPassages(vt: VectorTile, tileMeters: number) {
   const feature = roads.feature.bind(roads);
   roads.feature = (i: number) => {
     const f = feature(i);
-    if (open.has(i)) delete f.properties.brunnel;
+    if (open.has(i)) {
+      delete f.properties.brunnel;
+      // Still a street, but the house over it keeps its outline.
+      f.properties.passage = true;
+    }
     if (underpasses.has(i)) {
       f.properties.brunnel = 'underpass';
       f.properties.layer = Math.min(-1, Number(f.properties.layer) || 0);

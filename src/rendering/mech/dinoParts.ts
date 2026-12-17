@@ -6,10 +6,24 @@ import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/Buff
 // tapering plate, ribbed ball joints, hooked claws and the slit eye in its black frame.
 // Frame as the mech's: +z forward, +y up, +x the beast's left.
 
+/**
+ * `make`, worked out once for the same arguments: a T-rex repeats its joints from leg to leg, and every
+ * T-rex repeats the last one (a battle's froze the game for a quarter of a second). A fresh copy each time.
+ */
+const remembered = <A extends unknown[]>(make: (...args: A) => THREE.BufferGeometry) => {
+  const made = new Map<string, THREE.BufferGeometry>();
+  return (...args: A) => {
+    const key = JSON.stringify(args);
+    let geometry = made.get(key);
+    if (!geometry) made.set(key, geometry = make(...args));
+    return geometry.clone();
+  };
+};
+
 /** A solid turned about the x axis from its outline, (radius, x) points from the inner end round to the
  * outer; `outward` which way its +x faces. Soft round the turn, hard at the outline's corners. */
-export const spun = (outline: number[][], outward = 1, segments = 32) => toCreasedNormals(new THREE.LatheGeometry(
-  outline.map(([r, x]) => new THREE.Vector2(Math.max(r, 0.001), x)), segments).rotateZ(-outward * Math.PI / 2), 0.5);
+export const spun = remembered<[outline: number[][], outward?: number, segments?: number]>((outline, outward = 1, segments = 32) => toCreasedNormals(new THREE.LatheGeometry(
+  outline.map(([r, x]) => new THREE.Vector2(Math.max(r, 0.001), x)), segments).rotateZ(-outward * Math.PI / 2), 0.5));
 
 /** A copy of `geometry` laid where it goes in its part (at x, y, z, turned by rx, ry, rz): positions and
  * normals only, ready to merge with the part's other pieces of the same material. */
@@ -22,7 +36,7 @@ export const pieceAt = (geometry: THREE.BufferGeometry, x = 0, y = 0, z = 0, rx 
 };
 
 /** An outline of (z, y) points (and holes through it) extruded across x, `width` wide, its edges chamfered `bevel` in from the outline. */
-export const extruded = (outline: number[][], width: number, bevel: number, holes: number[][][] = []) => {
+export const extruded = remembered((outline: number[][], width: number, bevel: number, holes: number[][][] = []) => {
   // the outline clockwise, its holes the other way (as the extrusion takes them as they are then)
   const points = (list: number[][], clockwise: boolean) => {
     const vectors = list.map(([z, y]) => new THREE.Vector2(z, y));
@@ -33,7 +47,7 @@ export const extruded = (outline: number[][], width: number, bevel: number, hole
   const depth = Math.max(0.01, width - 2 * bevel);
   return toCreasedNormals(new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel,
     bevelOffset: -bevel, bevelSegments: 1, curveSegments: 1 }).translate(0, 0, -depth / 2).rotateY(-Math.PI / 2).deleteAttribute('normal'), 0.5);
-};
+});
 
 /** (z, y) points round a joint at (0, y), `r` out, from angle `from` to `to` (0 the front, π/2 up) */
 export const arcRound = (y: number, r: number, from: number, to: number, n: number) =>

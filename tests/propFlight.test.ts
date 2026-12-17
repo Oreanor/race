@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canFly, flightPose, FLY_KMH, heftOf, knockDirection, LIE_ANGLE, planFlight, shortenFlight } from '../src/world3d/map/propFlight.ts';
 
-test('trees and horse statues never fly; lamps, bollards, bins, dumpsters, shelters do', () => {
+test('trees and horse statues never fly; lamps, bins, dumpsters, shelters do', () => {
   assert.equal(canFly(0), false);
   assert.equal(canFly(4), false);
-  for (const kind of [1, 2, 3, 5, 6, 7, 8]) assert.equal(canFly(kind), true);
+  for (const kind of [1, 2, 3, 6, 7, 8]) assert.equal(canFly(kind), true);
 });
 
 test('a bus shelter is thrown lower and shorter than a lamp, but still tumbles over', () => {

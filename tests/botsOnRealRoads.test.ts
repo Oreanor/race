@@ -95,6 +95,42 @@ function roads(): MapFeature[] {
   return out;
 }
 
+test('roads left behind go a slice at a time and leave the same graph as in one go', () => {
+  type Graph = { nodes: Map<string, { edges: Map<string, unknown>; end: boolean }>; lines: Map<string, unknown>; spatialCells: Map<unknown, Set<unknown>>; revision: number };
+  const shape = (network: TrafficRoadNetwork) => {
+    const { nodes, lines, spatialCells } = network as unknown as Graph;
+    return { lines: [...lines.keys()], cells: spatialCells.size, nodes: [...nodes].map(([id, node]) => id + (node.end ? '!' : '') + '>' + [...node.edges.keys()].join()) };
+  };
+  const [whole, sliced, dropped] = [0, 1, 2].map(() => {
+    const network = new TrafficRoadNetwork();
+    network.addFeatures(roads());
+    network.flushRebuild();
+    return network;
+  });
+  const here = (roads()[0].geometry.coordinates as [number, number][])[0], before = shape(whole).nodes.length;
+  assert.equal(whole.prune(here, 300), true);
+  assert.ok(shape(whole).nodes.length < before / 2);
+
+  const { revision } = sliced as unknown as Graph;
+  const steps = sliced.pruneSteps(here, 300, 0);
+  let slices = 0, step = steps.next();
+  for (; !step.done; step = steps.next()) {
+    slices++;
+    assert.equal((sliced as unknown as Graph).revision, revision, 'the routes are worked out again once, at the end');
+    if (slices % 40 === 0) sliced.randomAway(here, new Set(), 50, 2000, slices);
+  }
+  assert.equal(step.value, true);
+  assert.ok(slices > 20);
+  assert.deepEqual(shape(sliced), shape(whole));
+  assert.equal(sliced.prune(here, 300), false);
+
+  // a run dropped half-way: the next one ends it, even when it finds nothing more to take out
+  const half = dropped.pruneSteps(here, 300, 0);
+  for (let i = 0; i < slices; i++) half.next();
+  assert.equal(dropped.prune(here, 300), true);
+  assert.deepEqual(shape(dropped), shape(whole));
+});
+
 test('a bot on real streets drives on for a minute and keeps to the roads', () => {
   const network = new TrafficRoadNetwork();
   network.addFeatures(roads());

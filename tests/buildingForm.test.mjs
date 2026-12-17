@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { VectorTile } from '@mapbox/vector-tile';
-import { buildTile } from '../src/world3d/tiles/buildTile.ts';
+import { buildTile, clearLane, clearOfLanes } from '../src/world3d/tiles/buildTile.ts';
 import { solidPart } from '../src/world3d/tiles/buildingForm.ts';
-import { OPENING_PLAN, DISPLAY, GRADE_SCALE, SHOP_DOOR_HEIGHT, SIGNED_ENTRY, STEP_RISE, STEP_ROWS } from '../src/world3d/tiles/doorSteps.ts';
+import { OPENING_PLAN, DISPLAY, GRADE_SCALE, SHOP_DOOR_HEIGHT, SIGNED_ENTRY, stepGrade, STEP_RISE, STEP_ROWS } from '../src/world3d/tiles/doorSteps.ts';
 import { SIGN_SURFACE } from '../src/world3d/tiles/frontageSigns.ts';
 import { eachFacadeWindow } from '../src/world3d/map/facadeGlass.ts';
 import { builtUpAt } from '../src/world3d/tiles/roadside.ts';
@@ -13,7 +13,7 @@ const tile = { z: 14, x: 7808, y: 6190 }, span = tileSpan(14);
 const rect = (w, h) => [[0,0],[w,0],[w,h],[0,h]];
 
 // One synthetic building layer in vector-tile coordinates with optional POIs.
-function town(parts, poi = [], detailed = true, plaza = false, terrain, facesStreet = () => true) {
+function town(parts, poi = [], detailed = true, plaza = false, terrain, facesStreet = () => true, options = {}) {
   const block = ([w,h,height,base=0,x=1000,z=1000,tags={}]) => {
     const ring = (Array.isArray(w) ? w : rect(w,h)).map(([u,v]) => ({x:u+x, y:v+z}));
     return { type: 3, properties: {render_height:height,render_min_height:base,...tags},
@@ -39,10 +39,106 @@ function town(parts, poi = [], detailed = true, plaza = false, terrain, facesStr
   const [mx,my] = tileCorner(tile);
   const pois = poi.map(({x,z,tags}) => ({properties:tags,geometry:{type:'Point',
     coordinates:[lngFromMercator(mx + x*span/4096),latFromMercator(my - z*span/4096)]}}));
-  return buildTile(data,tile,{chunks:1,windows:true,inset:0,facesStreet,pois,terrain,
+  return buildTile(data,tile,{chunks:1,windows:true,inset:0,facesStreet,pois,terrain,...options,
     detailed:detailed ? {region:'Portugal'} : undefined});
 }
 const grids = data => data.chunks.reduce((n,c)=>n+c.wallQuads.length,0);
+
+test('a corner intruding into a bend retreats without moving the back of the house', () => {
+  const lane = {a:[-10,0], b:[0,0], carriage:1.75};
+  for (const ring of [rect(16,16), rect(16,16).reverse()]) {
+    const { ring: clipped, cuts } = clearLane({ring, cuts:[]}, .5, lane);
+    assert.equal(cuts.length, 1);
+    assert.equal(clipped.length, 5);
+    assert.ok(clipped.every(([x,z])=>Math.hypot(x,z)*.5>=lane.carriage));
+    assert.ok(clipped.some(([x,z])=>x===16 && z===16));
+    assert.deepEqual(clearLane({ring:clipped, cuts:[]},.5,lane).ring,clipped);
+  }
+});
+
+test('every vertex of a facade triangle carries the same flat values', () => {
+  // flatFromFirstVertex lets the GPU take them from either end of a triangle
+  const parts = Array.from({ length: 24 }, (_, i) => [60 + 9 * (i % 5), 48, 6 + 3.1 * i, 0, 400 + 420 * (i % 6), 400 + 420 * Math.floor(i / 6)]);
+  let triangles = 0, relief = 0;
+  for (const c of town(parts).chunks) {
+    const plan = i => [Math.floor(c.facade[3 * i + 2] / OPENING_PLAN)];
+    const flat = i => [...c.normals.subarray(3 * i, 3 * i + 3), ...c.colors.subarray(3 * i, 3 * i + 3), ...c.win.subarray(4 * i, 4 * i + 4),
+      ...c.winSize.subarray(4 * i, 4 * i + 2), c.windowStart[i], ...c.style.subarray(3 * i, 3 * i + 3), ...plan(i)];
+    const index = c.index;
+    for (let t = 0; t < index.length; t += 3) {
+      triangles++;
+      if (c.win[4 * index[t]] < 0) relief++;
+      const first = flat(index[t]);
+      assert.deepEqual(flat(index[t + 1]), first);
+      assert.deepEqual(flat(index[t + 2]), first);
+    }
+  }
+  assert.ok(triangles > 500 && relief > 50, `${triangles} triangles, ${relief} of them relief`);
+});
+
+const planArea = ring => Math.abs(ring.reduce((sum,[x,z],i) => {
+  const [u,v] = ring[(i+1)%ring.length];
+  return sum + x*v - u*z;
+}, 0)) / 2;
+const depthIn = ({a,b,carriage}, x, z) => {
+  const dx = b[0]-a[0], dz = b[1]-a[1];
+  const t = Math.max(0, Math.min(1, ((x-a[0])*dx + (z-a[1])*dz) / (dx*dx + dz*dz)));
+  return carriage - Math.hypot(x-a[0]-t*dx, z-a[1]-t*dz);
+};
+const streets = (...lanes) => (x, z) => lanes.filter(l => depthIn(l,x,z) > 0)
+  .sort((p,q) => depthIn(q,x,z) - depthIn(p,x,z))[0];
+
+test('a wall grazing a street made of short pieces retreats along the street only', () => {
+  const lanes = [0,10,20,30,40].map(x => ({a:[x,0], b:[x+10,0], carriage:1.75}));
+  const house = [[5,1],[45,1],[45,11],[5,11]];
+  for (const ring of [house, house.toReversed()]) {
+    const out = clearOfLanes(ring, 1, 2, streets(...lanes)).ring;
+    // 0.75 m of the house stands in the lane: take that strip, not a slice off its end.
+    assert.ok(Math.abs(planArea(out) - 40*(11-1.7675)) < .01);
+    assert.deepEqual([Math.min(...out.map(p=>p[0])),Math.max(...out.map(p=>p[0]))],[5,45]);
+    assert.equal(clearOfLanes(out, 1, 2, streets(...lanes)).ring, out, 'a clear house is left as it is');
+  }
+});
+
+test('both wings of a courtyard house are shortened without losing the house', () => {
+  const ring = [[0,1],[8,1],[8,14],[22,14],[22,1],[30,1],[30,24],[0,24]];
+  const out = clearOfLanes(ring, 1, 2, streets({a:[-20,0], b:[60,0], carriage:1.75})).ring;
+  assert.equal(out.length, 8);
+  assert.ok(Math.abs(planArea(ring) - planArea(out) - 16*.7675) < .01);
+});
+
+test('a house keeps its mapped outline over a passage and across a street that runs through it', () => {
+  const ring = rect(30,20), through = {a:[15,-30], b:[15,50], carriage:1.75};
+  assert.equal(clearOfLanes(ring, 1, 2, streets(through)).ring, ring);
+  const graze = {a:[-20,0], b:[60,0], carriage:1.75};
+  assert.notEqual(clearOfLanes(ring, 1, 2, streets(graze)).ring, ring);
+  assert.equal(clearOfLanes(ring, 1, 2, streets(graze, {...through, passage:true})).ring, ring);
+  // No cut may join the two ends of a house by a wall along the street.
+  const bar = [[0,0],[40,0],[40,10],[30,10],[30,4],[10,4],[10,10],[0,10]];
+  const out = clearLane({ring:bar, cuts:[]}, 1, {a:[-10,1], b:[50,1], carriage:4})?.ring;
+  assert.ok(!out || out.every(([x]) => x <= 10) || out.every(([x]) => x >= 30));
+});
+
+test('the tip of a ramp at a long wall does not remove the building, a deck through it does', () => {
+  const metres = 4096 / (span * Math.cos(latFromMercator(tileCorner(tile)[1]) * Math.PI / 180));
+  const at = ramp => town([[60*metres,30*metres,20]],[],true,false,undefined,()=>true,{
+    onElevatedBridge:(x,z) => {
+      const u = (x*4096/span - 1000)/metres, v = (z*4096/span - 1000)/metres;
+      return Math.abs(u-15) < 3 && v > -20 && v < ramp;
+    },
+  }).footprints.heights.length;
+  assert.equal(at(-5), 1);
+  assert.equal(at(1), 1);
+  assert.equal(at(40), 0);
+});
+
+test('a rising pavement lifts the entrance without losing headroom or making a high step', () => {
+  const height = (high, room) => stepGrade(0, high, 0, room, 0) / GRADE_SCALE + STEP_RISE;
+  assert.equal(height(.08, 2.5), STEP_RISE);
+  assert.ok(height(.24, 2.5) > .24);
+  assert.ok(height(.6, 2.5) <= .33);
+  assert.equal(height(.24, 1.92), STEP_RISE);
+});
 
 test('only a low cover over both live tracks and a platform leaves the railway open', () => {
   const line = (subclass, x, brunnel) => ({
@@ -105,6 +201,26 @@ test('a lower roof hides windows without lifting the storeys on part of a facade
     assert.ok(panes.length>0);
     assert.ok(panes.every(p=>p.y-p.hh>5));
     assert.ok(panes.some(p=>p.y>=first && p.y<first+c.win[blocked*4+3]), 'first clear storey has glass');
+  }
+});
+
+test('a setback standing on the roof leaves every window on the facade beneath it', () => {
+  // a tower part rises from the podium's roof flush with three of its walls
+  const podium = [60,40,30], tower = [20,40,60,30];
+  const panes = parts => {
+    const data = town(parts), out = {};
+    for (const c of data.chunks) for (const side of ['west','north','south']) {
+      const keep = (_ax,_az,_bx,_bz,nx,nz) => side === 'west' ? nx < -.99 : side === 'north' ? nz < -.99 : nz > .99;
+      eachFacadeWindow(c,0,0,Infinity,0,data.metersScale,'original',true,p => {
+        if (p.y < 30) out[side] = (out[side] ?? 0) + 1;
+      },keep);
+    }
+    return out;
+  };
+  const alone = panes([podium]), stacked = panes([podium,tower]);
+  for (const side of ['west','north','south']) {
+    assert.ok(alone[side] > 20, `${side}: ${alone[side]} panes on the podium alone`);
+    assert.equal(stacked[side], alone[side], `${side} wall under the setback`);
   }
 });
 

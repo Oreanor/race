@@ -3,6 +3,7 @@ import { type MapFeature } from '../WaterCollisionController.ts';
 import { t } from '@/i18n';
 import { banksFromFeatures, busStopsFromFeatures, courtsFromFeatures, dealershipsFromFeatures, hospitalsFromFeatures, landmarksFromFeatures, policeFromFeatures, prisonsFromFeatures, repairShopsFromFeatures, stationsFromFeatures, type CivicKind, type Landmark, type Station } from '../poi.ts';
 import { metersBetween } from '../meters.ts';
+import { NearIndex } from '../nearIndex.ts';
 import { defaultMapLabelFilters, type MapLabelFilters, type MapLabelKind } from '../mapLabels.ts';
 import { Heist } from '../crime/Heist.ts';
 import { makeMapLabel, newMarker, type MapMarker } from '../hud/mapPins.ts';
@@ -98,12 +99,27 @@ export class Places {
     return fresh;
   }
 
+  /** The new ones of one sort, none within `apart` m of a `rival` already known: placed one a step. */
+  private *placeNew<S extends Station>(found: S[], known: Map<string, S>, apart: number, rivals: Iterable<Station> = known.values()): Generator<null, void> {
+    const taken = new NearIndex(Array.from(rivals, (station) => station.place ?? station.position));
+    for (const spot of found) {
+      if (known.has(spot.id) || taken.has(spot.position, apart)) continue;
+      const placed = { ...spot, ...this.place(spot) };
+      known.set(spot.id, placed);
+      taken.add(placed.place ?? placed.position);
+      if (this.freshPlaced()) yield null;
+    }
+    yield null;
+  }
+
   /**
    * collectStations a step at a time: placing a POI costs a few ms (road search, house lookup)
    * and a big city has hundreds of them — all in one go froze the game for seconds.
    */
   *collectStationsSteps(pois = this.game.feed.readSourceLayer('poi')): Generator<null, void> {
     this.collectHubs(pois);
+    yield null;
+    const lots = new NearIndex(this.parkingLots.values());
     for (const feature of pois) {
       const p = feature.properties ?? {};
       if (p.class !== 'parking' && p.subclass !== 'parking') continue;
@@ -111,39 +127,21 @@ export class Places {
       const at = g.type === 'Point' ? g.coordinates as [number, number] : null;
       if (!at) continue;
       const key = `${at[0].toFixed(4)},${at[1].toFixed(4)}`;
-      if (this.parkingLots.has(key) || [...this.parkingLots.values()].some((lot) => metersBetween(lot, at) < 40)) continue;
+      if (this.parkingLots.has(key) || lots.has(at, 40)) continue;
       this.parkingLots.set(key, [at[0], at[1]]);
+      lots.add([at[0], at[1]]);
     }
+    yield null;
     const pos = () => this.game.vehicle.position;
-    for (const station of stationsFromFeatures(pois)) {
-      if (this.stations.has(station.id)) continue;
-      if ([...this.stations.values()].some(known => metersBetween(known.place ?? known.position, station.position) < 35)) continue;
-      this.stations.set(station.id, this.place(station));
-      if (this.freshPlaced()) yield null;
-    }
+    yield* this.placeNew(stationsFromFeatures(pois), this.stations, 35);
     // keep the nearest few hundred; far ones come back when we drive there again
     if (this.stations.size > 300) {
       const keep = [...this.stations.values()].sort((a, b) => metersBetween(a.position, pos()) - metersBetween(b.position, pos())).slice(0, 300);
       this.stations = new Map(keep.map(station => [station.id, station]));
     }
-    for (const shop of repairShopsFromFeatures(pois)) {
-      if (this.repairShops.has(shop.id)) continue;
-      if ([...this.repairShops.values()].some(known => metersBetween(known.place ?? known.position, shop.position) < 35)) continue;
-      this.repairShops.set(shop.id, this.place(shop));
-      if (this.freshPlaced()) yield null;
-    }
-    for (const bank of banksFromFeatures(pois)) {
-      if (this.banks.has(bank.id)) continue;
-      if ([...this.banks.values()].some(known => metersBetween(known.place ?? known.position, bank.position) < 35)) continue;
-      this.banks.set(bank.id, this.place(bank));
-      if (this.freshPlaced()) yield null;
-    }
-    for (const shop of dealershipsFromFeatures(pois)) {
-      if (this.dealerships.has(shop.id)) continue;
-      if ([...this.dealerships.values()].some(known => metersBetween(known.place ?? known.position, shop.position) < 35)) continue;
-      this.dealerships.set(shop.id, this.place(shop));
-      if (this.freshPlaced()) yield null;
-    }
+    yield* this.placeNew(repairShopsFromFeatures(pois), this.repairShops, 35);
+    yield* this.placeNew(banksFromFeatures(pois), this.banks, 35);
+    yield* this.placeNew(dealershipsFromFeatures(pois), this.dealerships, 35);
     const civics: [CivicKind, Station[]][] = [
       ['police', policeFromFeatures(pois)],
       ['prison', prisonsFromFeatures(pois)],
@@ -151,28 +149,18 @@ export class Places {
       ['hospital', hospitalsFromFeatures(pois)],
     ];
     for (const [kind, list] of civics) {
-      for (const station of list) {
-        if (this.civics.has(station.id)) continue;
-        if ([...this.civics.values()].some(known => known.kind === kind && metersBetween(known.place ?? known.position, station.position) < 35)) continue;
-        this.civics.set(station.id, { ...this.place(station), kind });
-        if (this.freshPlaced()) yield null;
-      }
+      const rivals = [...this.civics.values()].filter((known) => known.kind === kind);
+      yield* this.placeNew(list.map((station) => ({ ...station, kind })), this.civics, 35, rivals);
     }
-    for (const stop of busStopsFromFeatures(pois)) {
-      if (this.game.jobs.busStops.has(stop.id)) continue;
-      if ([...this.game.jobs.busStops.values()].some(known => metersBetween(known.place ?? known.position, stop.position) < 25)) continue;
-      this.game.jobs.busStops.set(stop.id, this.place(stop));
-      if (this.freshPlaced()) yield null;
-    }
+    yield* this.placeNew(busStopsFromFeatures(pois), this.game.jobs.busStops, 25);
     if (this.game.jobs.busStops.size > 400) {
       const keep = [...this.game.jobs.busStops.values()].sort((a, b) => metersBetween(a.position, pos()) - metersBetween(b.position, pos())).slice(0, 400);
       this.game.jobs.busStops = new Map(keep.map(stop => [stop.id, stop]));
     }
-    for (const spot of landmarksFromFeatures(pois)) {
-      if (this.landmarks.has(spot.id)) continue;
-      if ([...this.landmarks.values()].some(known => known.kind === spot.kind && metersBetween(known.place ?? known.position, spot.position) < 40)) continue;
-      this.landmarks.set(spot.id, { ...this.place(spot), kind: spot.kind, name: spot.name });
-      if (this.freshPlaced()) yield null;
+    const sights = landmarksFromFeatures(pois);
+    for (const kind of ['hotel', 'museum'] as const) {
+      const rivals = [...this.landmarks.values()].filter((known) => known.kind === kind);
+      yield* this.placeNew(sights.filter((spot) => spot.kind === kind), this.landmarks, 40, rivals);
     }
     if (this.landmarks.size > 250) {
       const keep = [...this.landmarks.values()].sort((a, b) => metersBetween(a.position, pos()) - metersBetween(b.position, pos())).slice(0, 250);

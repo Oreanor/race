@@ -238,6 +238,7 @@ export function buildFighter(color: string, accent?: string) {
   const airframe = new THREE.Group();
   airframe.scale.x = FIGHTER_WIDTH_SCALE;
   root.add(airframe);
+  root.userData.airframe = airframe;
   const skin = fighterAlloy(color, 1, 0.78, 1, 1);
   registerPaint(root, skin.color);
   const trim = fighterAlloy(accent ?? '#7c8b99', 0.48, 0.6, 0.45, 0.92);

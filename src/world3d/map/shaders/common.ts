@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { SUN_SHADOW } from '../sunShadow.ts';
 import { headlightShader } from './headlights.ts';
 import { JUDGMENT_DAY } from '../judgmentDay.ts';
+import { SKY_LIGHT } from './skyLight.ts';
 
 /** bullet-hit windows the facade shader knows about at once */
 export const MAX_SHOTS = 128;
@@ -73,10 +74,12 @@ uniform float uFogFar;
 uniform float uTileFade;
 uniform vec3 uCameraPos;
 vec3 toLinear(vec3 c) { return pow(c, vec3(2.2)); }
+${SKY_LIGHT}
+// into the sky that is behind it, not into one colour: see skyLight
 vec3 fogged(vec3 color, vec3 world) {
-  float f = smoothstep(uFogNear, uFogFar, distance(world, uCameraPos));
-  f = 1.0 - (1.0 - f) * uTileFade;
-  return mix(color, toLinear(uFogColor), f);
+  float far = distance(world, uCameraPos);
+  float f = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, far)) * uTileFade;
+  return f > 0.0 ? mix(color, skyLight((world - uCameraPos) / max(far, 0.01)), f) : color;
 }
 `;
 

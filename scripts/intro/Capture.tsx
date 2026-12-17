@@ -7,7 +7,7 @@ import { viewfinder } from '@/rendering/intro/lens';
 import { introSound } from '@/rendering/intro/score';
 import { makeStage } from '@/rendering/intro/stage';
 import { atPose, EPIGRAPH_SECONDS, frameAt, STILL, storyAt } from '@/rendering/intro/timeline';
-import { FPS, FRAMES, PORT, RATE, SAMPLES, frameSeconds } from './format.ts';
+import { FINALE_FIRST, FINALE_FRAMES, FPS, FRAMES, PORT, RATE, SAMPLES, frameSeconds } from './format.ts';
 
 type Status = (message: string) => void;
 
@@ -200,18 +200,22 @@ async function render(token: string, review: Lang | undefined, preview: HTMLCanv
     status('Proof ready');
     return;
   }
-  await send('audio', await mixAudio(signal));
+  const finale = query.has('finale');
+  const first = finale ? FINALE_FIRST : 0;
+  const count = finale ? FINALE_FRAMES : FRAMES;
+  const audio = await mixAudio(signal);
+  await send('audio', audio.subarray(first * 2 * RATE / FPS, (first + count) * 2 * RATE / FPS));
   // Bound the queue and preserve the frame order.
   let stream = Promise.resolve('');
   const pending: Promise<string>[] = [];
-  for (let n = 0; n < FRAMES; n++) {
+  for (let n = 0; n < count; n++) {
     signal.throwIfAborted();
-    const time = frameSeconds(n);
+    const time = frameSeconds(first + n);
     if (time >= 0 && time < STILL + 1 / FPS) stage.render(time);
     if (scene.width !== frame.width || scene.height !== frame.height) throw Error('Wrong resolution');
     paint(time, scene);
     if (n % 12 === 0) {
-      status(n + ' / ' + FRAMES);
+      status(n + ' / ' + count);
       out.drawImage(frame, 0, 0, 960, 540);
     }
     const image = jpeg(frame);

@@ -307,7 +307,8 @@ function paneIn(column: number, row: number) {
       pane.loggia = true;
       k = PIC.modBalcony;
     } else {
-      if (scheme === MODERN_SCHEME.pairs && c % 3 === 2 || scheme === MODERN_SCHEME.groups && c % 4 >= 2) return false;
+      if (scheme === MODERN_SCHEME.pairs && c % 3 === 2 || scheme === MODERN_SCHEME.groups && c % 4 >= 2
+        && !(c === Math.floor((cols - 1) / 2) && c % 4 === 3)) return false;
       // modPicture (a ribbon's repeats along the wall: never fitted)
       if (scheme !== MODERN_SCHEME.ribbon) {
         const wide = pane.hw > pane.hh * 1.2;

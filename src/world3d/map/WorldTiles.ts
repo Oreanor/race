@@ -38,7 +38,7 @@ import { TileGroup } from './frameMatrices.ts';
 import type { BuildingSolid } from '@/game/BuildingCollisions';
 import type { WorldDamage } from '@/net/worldDamage';
 import { keySeed, seededRandom } from './sharedRandom.ts';
-import { fromLandmarkFrame, toLandmarkFrame, landmarkReach, landmarkSolidsNear, landmarksNear } from '../landmarks/registry.ts';
+import { fromLandmarkFrame, toLandmarkFrame, landmarkReach, landmarkSolidsAt, landmarkSolidsNear, landmarksNear, type Landmark } from '../landmarks/registry.ts';
 
 /**
  * Casts the sun's shadow: drawn into the shadow map too (sunShadow.ts). Not what light passes
@@ -192,7 +192,7 @@ type Fallen = {
   /** tips toward this direction (tile-local, unit, horizontal) */
   dirX: number;
   dirZ: number;
-  /** how far it slides aside while tipping (meters); bollards/shelters scale with impact speed */
+  /** how far it slides aside while tipping (meters); shelters scale with impact speed */
   slideM: number;
   /** tip duration (s); shelters finish faster when hit hard */
   fallS: number;
@@ -398,11 +398,11 @@ export class WorldTiles {
   onShape: (object: THREE.Object3D) => void = () => {};
   revision = 0;
 
-  constructor(private uniforms: BaseUniforms, mask: THREE.Texture, readonly options: WorldTilesOptions = defaultWorldOptions) {
+  constructor(private uniforms: BaseUniforms, readonly options: WorldTilesOptions = defaultWorldOptions) {
     this.root.matrixAutoUpdate = false;
     this.roadMat = roadMaterial(uniforms);
     this.railMat = roadMaterial(uniforms, true);
-    this.farMat = farBuildingMaterial(uniforms, mask);
+    this.farMat = farBuildingMaterial(uniforms);
     this.selectFacadeProgram(uniforms.uSkin.value);
     // Airport buildings always use futuristic glazing, even when a chunk also
     // contains regular houses. Keep the per-building choice on those chunks.
@@ -414,7 +414,7 @@ export class WorldTiles {
     this.groundMat = groundMaterial(uniforms);
     // landuse, landcover, park, and the airfields' paving on top
     // the land-use overlays are one mesh a tile (groundVector), in order inside it
-    this.overlayMats = [overlayMaterial(uniforms, 0)];
+    this.overlayMats = [overlayMaterial(uniforms)];
     this.waterMat = waterMaterial(uniforms);
     this.vegetation = new VegetationRenderer(uniforms);
     tileTemplate().then((t) => { this.template = t; });
@@ -948,7 +948,7 @@ export class WorldTiles {
       const r = this.ready.shift()!;
       this.jobs.set(r.id, { key: r.key, worker });
       this.load[worker]++;
-      this.post(worker, r.id, r.key, r.tile, r.lite, r.vectorUrl, r.demUrl, r.demNeighbours, r.vectors, r.demBytes);
+      this.post(worker, r.id, r.tile, r.lite, r.vectorUrl, r.demUrl, r.demNeighbours, r.vectors, r.demBytes);
     }
   }
 
@@ -984,7 +984,7 @@ export class WorldTiles {
     });
   }
 
-  private post(worker: number, id: number, key: string, tile: TileId, lite: boolean, vectorUrl: string, demUrl: string | null, demNeighbours: (string | null)[] | null, vectors: Record<string, ArrayBuffer>, demBytes: Record<string, ArrayBuffer | null>) {
+  private post(worker: number, id: number, tile: TileId, lite: boolean, vectorUrl: string, demUrl: string | null, demNeighbours: (string | null)[] | null, vectors: Record<string, ArrayBuffer>, demBytes: Record<string, ArrayBuffer | null>) {
     try {
     // Queued jobs share the page cache. Only copy missing inputs for the
     // selected worker, never transfer (and detach) the page's originals.
@@ -1145,6 +1145,7 @@ export class WorldTiles {
       g.layers.forEach((layer, i) => {
         if (!layer.index.length) return;
         const mesh = this.lampLit(this.mesh(layer, this.overlayMats[i], false), live);
+        if (layer.edge) mesh.geometry.setAttribute('aEdge', new THREE.BufferAttribute(layer.edge, 1, true));
         live.surfaces.push(mesh.geometry);
         mesh.renderOrder = -3.9 + i * 0.1; // after the terrain, before water and roads
         group.add(mesh);
@@ -1839,6 +1840,30 @@ export class WorldTiles {
   }
 
   /**
+   * How built-up it is round a point: houses to a square kilometre, each counted the less the
+   * further it stands (a smooth fall to nothing some 1.5 km out, no steps at tile edges). A big
+   * building counts for several.
+   */
+  housesAround(point: LngLat) {
+    const REACH = 600;
+    const mx = mercatorX(point[0]), my = mercatorY(point[1]);
+    let sum = 0;
+    for (const live of this.tiles.values()) {
+      const data = live.data.buildings, { bounds, heights } = data.footprints, scale = data.metersScale;
+      if (distanceToTile(mx, my, live.tile, scale) > REACH * 2.5) continue;
+      const x = mx - data.corner[0], z = data.corner[1] - my;
+      for (let i = 0, b = 0; i < bounds.length; i += 4, b++) {
+        const dx = ((bounds[i] + bounds[i + 2]) / 2 - x) * scale, dz = ((bounds[i + 1] + bounds[i + 3]) / 2 - z) * scale;
+        const far = (dx * dx + dz * dz) / (REACH * REACH);
+        if (far > 6) continue;
+        const floors = Math.max(1, heights[b] / 3), area = (bounds[i + 2] - bounds[i]) * (bounds[i + 3] - bounds[i + 1]) * scale * scale;
+        sum += Math.min(10, Math.max(0.5, area * floors / 300)) * Math.exp(-far);
+      }
+    }
+    return sum / (Math.PI * (REACH / 1000) ** 2);
+  }
+
+  /**
    * The house a shop is in: the building around the point, else the nearest one
    * within `radius` m. Middle, top height (m, not exaggerated), and footprint
    * radius (m from middle to the farthest corner) for service reach.
@@ -2057,15 +2082,24 @@ export class WorldTiles {
         out.push({ rings: [ring], crest: m[i + 2] * exaggeration, roof: { eaves: m[i + 6], peak: m[i + 6], half: 0, ridgeA: null, ridgeB: null } });
       }
     }
-    // the landmarks' own solids (their OSM parts are left out of the tiles): legs, floors, shafts
-    // (a long one, the Kremlin's wall: only its pieces near the point, each on its own ground)
+    out.push(...this.landmarkSolids(center, radius, exaggeration));
+    return out;
+  }
+
+  /**
+   * The landmarks' own solids near a point (their OSM parts are left out of the tiles): legs, floors,
+   * shafts; a long one, the Kremlin's wall, only its pieces near the point, each on its own ground.
+   * Flat-topped, `base` over the crest (m), as buildingsNear gives them.
+   */
+  private landmarkSolids(center: LngLat, radius: number, exaggeration: number) {
+    const out: (BuildingCollider & { base: number })[] = [];
     for (const landmark of landmarksNear(center[0], center[1], radius + 1000)) {
       const reach = landmarkReach(landmark);
       const [fx, fz] = toLandmarkFrame(landmark, center[0], center[1]);
       if (Math.hypot(fx, fz) > radius + Math.max(400, reach)) continue;
       const near = reach > 400 ? landmarkSolidsNear(landmark, center[0], center[1], radius) : landmark.collider;
       if (!near.length) continue;
-      const ground = exaggeration ? (this.groundAt(landmark.anchor[0], landmark.anchor[1]) ?? 0) : 0;
+      const ground = this.landmarkGround(landmark, exaggeration);
       for (const solid of near) {
         out.push({
           rings: solid.rings.map((ring) => ring.map(([x, z]) => fromLandmarkFrame(landmark, x, z))),
@@ -2078,6 +2112,30 @@ export class WorldTiles {
     return out;
   }
 
+  private landmarkGround(landmark: Landmark, exaggeration: number) {
+    return exaggeration ? (this.groundAt(landmark.anchor[0], landmark.anchor[1]) ?? 0) : 0;
+  }
+
+  /**
+   * The top of a landmark's solids under a point (exaggerated meters), or null: the stack that stands on the
+   * ground there, each solid resting on the one below (a floor high up a tower is no roof over the ground
+   * between its legs; the steps of a pyramid are).
+   */
+  private landmarkTopAt(lng: number, lat: number, exaggeration: number): number | null {
+    let best: number | null = null;
+    for (const { landmark, solids } of landmarkSolidsAt(lng, lat)) {
+      const ground = this.landmarkGround(landmark, exaggeration);
+      let top: number | null = null;
+      for (const solid of solids) {
+        const crest = (ground + (solid.lift ?? 0)) * exaggeration;
+        if (top == null ? solid.base > 0.5 : crest + solid.base > top + 0.5) continue;
+        top = Math.max(top ?? -Infinity, crest + solid.top);
+      }
+      if (top != null && (best == null || top > best)) best = top;
+    }
+    return best;
+  }
+
   /**
    * Roof altitude under a point (exaggerated meters), or null if none.
    * Matches the drawn roof: flat slab or pitch falling from the ridge to the eaves.
@@ -2085,7 +2143,8 @@ export class WorldTiles {
   roofAt(lng: number, lat: number, exaggeration: number): number | null {
     // Asked many times a frame (bots, spiders, the saucer, shots): only the one index cell
     // under the point, the rings tested in the tile's own frame, the roof built for a hit.
-    let best: number | null = null;
+    // A landmark is a building too: its model stands where the tiles' houses were cleared.
+    let best: number | null = this.landmarkTopAt(lng, lat, exaggeration);
     const mx = mercatorX(lng), my = mercatorY(lat);
     for (const live of this.tiles.values()) {
       const data = live.data.buildings;
@@ -2114,8 +2173,8 @@ export class WorldTiles {
     const m = METERS_PER_DEGREE;
     const east = m * Math.cos(center[1] * Math.PI / 180);
     let floor = -Infinity;
-    this.eachFootprint(center, radius, (rings, _height, roof, crest) => {
-      const top = crest * exaggeration + roof.peak;
+    const landmarks = this.landmarkSolids(center, radius, exaggeration);
+    const hold = (rings: () => [number, number][][], top: number) => {
       if (top <= floor) return;
       const list = rings();
       const inside = insideLngLat(center, list[0]) && !list.slice(1).some(ring => insideLngLat(center, ring));
@@ -2134,7 +2193,9 @@ export class WorldTiles {
         }
       }
       if (overlaps) floor = Math.max(floor, top - clearance(Math.sqrt(nearest)));
-    });
+    };
+    this.eachFootprint(center, radius, (rings, _height, roof, crest) => hold(rings, crest * exaggeration + roof.peak));
+    for (const solid of landmarks) hold(() => solid.rings, solid.crest + solid.roof.peak);
     return floor;
   }
 
@@ -2146,7 +2207,8 @@ export class WorldTiles {
     radius: number,
     /** live, b: the tile holding the building and its number in the tile's footprints */
     visit: (rings: () => [number, number][][], height: number, roof: RoofProfile, crest: number, base: number, live: Live, b: number) => void,
-    accept?: (live: Live, building: number) => boolean,
+    /** a box (the tile's own units) worth looking in: asked of each bucket, then of each building in it */
+    accept?: (live: Live, x0: number, z0: number, x1: number, z1: number) => boolean,
   ) {
     const mx = mercatorX(center[0]), my = mercatorY(center[1]);
     const query = ++this.footprintQuery;
@@ -2163,6 +2225,8 @@ export class WorldTiles {
       const seen = live.footprintSeen!;
       for (let cj = Math.floor((lz - r) / cell); cj <= Math.floor((lz + r) / cell); cj++)
         for (let ci = Math.floor((lx - r) / cell); ci <= Math.floor((lx + r) / cell); ci++) {
+          // first the box, it is a few sums: a long ray's circle spans a thousand buckets and crosses forty
+          if (accept && !accept(live, ci * cell, cj * cell, (ci + 1) * cell, (cj + 1) * cell)) continue;
           const bucket = cells.get(cellKey(ci, cj));
           if (!bucket) continue;
           for (let k = 0; k < bucket.length; k++) {
@@ -2171,7 +2235,7 @@ export class WorldTiles {
             seen[b] = query;
             const i = b * 4;
             if (f.bounds[i] > lx + r || f.bounds[i + 2] < lx - r || f.bounds[i + 1] > lz + r || f.bounds[i + 3] < lz - r) continue;
-            if (accept && !accept(live, b)) continue;
+            if (accept && !accept(live, f.bounds[i], f.bounds[i + 1], f.bounds[i + 2], f.bounds[i + 3])) continue;
             // ridge endpoints as lng/lat (stored in RoofPoint.x/z)
             const roof = roofProfileOf(f, b, cx, cy, this.uniforms?.uSkin?.value);
             visit(footprintReader(f, b, cx, cy), roof.peak, roof, f.roofs[b * ROOF_STRIDE + 7], f.bases?.[b] ?? 0, live, b);
@@ -2321,10 +2385,9 @@ export class WorldTiles {
           // bullets: trunk; car (reach>0): point + half-width. Shelters/statues/clutter are wider.
           const body = kind === PROP_KIND.shelter ? 1.4
             : kind === PROP_KIND.figure || kind === PROP_KIND.rider ? 0.9
-              : kind === PROP_KIND.bollard ? 0.25
-                : kind === PROP_KIND.bin || kind === PROP_KIND.dumpster ? 0.55
-                  : kind === PROP_KIND.fence ? 0.7
-                    : pole || charred ? 0.3 : 0.75;
+              : kind === PROP_KIND.bin || kind === PROP_KIND.dumpster ? 0.55
+                : kind === PROP_KIND.fence ? 0.7
+                  : pole || charred ? 0.3 : 0.75;
           const r = (reach > 0 ? Math.max(reach * (kind >= 5 && !pole ? 0.55 : 1), body * 0.5) : body) / live.data.metersScale;
           // a fence bay is long and thin: three rounds along it, post to post (one in its middle
           // let a car through beside the posts)
@@ -2706,7 +2769,7 @@ export class WorldTiles {
    * Knock a prop over away from the shot / along the car's path.
    * `speed` is impact m/s (car); bullets omit it. A shot may pass `snap` (break the trunk
    * under the crown); a car does not, and the whole tree goes down.
-   * Returns km/h to shave: 50 tree/shelter, 10 bollard/bin/dumpster/fence, 0 else.
+   * Returns km/h to shave: 50 tree/shelter, 10 bin/dumpster/fence, 0 else.
    */
   topple(hit: NonNullable<ReturnType<WorldTiles['raycastProps']>>, now: number, speed = 0, report = true, snap: { cut: number; force: number } | null = null): number {
     if (this.fallen.has(hit.key)) return 0;
@@ -2754,8 +2817,6 @@ export class WorldTiles {
       take([`statue${fell[index + 6]}`], fell[index + 5]); // the bronze; its stone base stays
     } else if (kind === PROP_KIND.rider) {
       take([`statue${fell[index + 6]}`], fell[index + 5]);
-    } else if (kind === PROP_KIND.bollard) {
-      take(['bollard'], fell[index + 5]);
     } else if (kind === PROP_KIND.bin) {
       take(['bin'], fell[index + 5]);
     } else if (kind === PROP_KIND.dumpster) {
@@ -2792,17 +2853,16 @@ export class WorldTiles {
       dirX = Math.sin(snapped);
       dirZ = Math.cos(snapped);
     }
-    // shelters/bollards: farther + faster the harder the hit
+    // shelters: farther + faster the harder the hit
     const v = Math.max(speed, 4);
-    const slideM = kind === PROP_KIND.bollard ? Math.min(55, 3 + v * 1.35)
-      : kind === PROP_KIND.shelter ? Math.min(48, 5 + v * 1.15)
-        : kind === PROP_KIND.fence ? (0.6 + random() * 1.8) * (speed > 0 ? Math.min(2.2, 0.7 + v * 0.03) : 1)
-          : kind === PROP_KIND.bin || kind === PROP_KIND.dumpster ? 1.2 + (speed > 0 ? Math.min(3, v * 0.08) : 0)
-            : kind !== 0 && speed > 0 ? Math.min(4, 0.4 + v * 0.1) // lamps, statues: shoved off their spot
-              : 0;
+    const slideM = kind === PROP_KIND.shelter ? Math.min(48, 5 + v * 1.15)
+      : kind === PROP_KIND.fence ? (0.6 + random() * 1.8) * (speed > 0 ? Math.min(2.2, 0.7 + v * 0.03) : 1)
+        : kind === PROP_KIND.bin || kind === PROP_KIND.dumpster ? 1.2 + (speed > 0 ? Math.min(3, v * 0.08) : 0)
+          : kind !== 0 && speed > 0 ? Math.min(4, 0.4 + v * 0.1) // lamps, statues: shoved off their spot
+            : 0;
     const fallS = kind === PROP_KIND.shelter ? Math.max(0.32, FALL_TIME - v * 0.012) : FALL_TIME * (1 + jitter(0.3));
     // shelter depth ~0.75 m past the foot — lift so the side rests on the ground
-    const restLift = kind === PROP_KIND.shelter ? 0.95 : kind === PROP_KIND.bollard || kind === PROP_KIND.bin || kind === PROP_KIND.dumpster ? 0.35 : 0;
+    const restLift = kind === PROP_KIND.shelter ? 0.95 : kind === PROP_KIND.bin || kind === PROP_KIND.dumpster ? 0.35 : 0;
     const toMerc = 1 / live.data.metersScale;
     const top = fell[index + 4];
     let flight: Flight | undefined;
@@ -2833,7 +2893,7 @@ export class WorldTiles {
       this.onDamage({ kind: 'prop', at, tile: live.key, index, direction: [hit.dirX, hit.dirZ], side: hit.side, speed });
     }
     if (kind === PROP_KIND.tree || kind === PROP_KIND.shelter) return 50;
-    if (kind === PROP_KIND.bollard || kind === PROP_KIND.bin || kind === PROP_KIND.dumpster || kind === PROP_KIND.fence) return 10;
+    if (kind === PROP_KIND.bin || kind === PROP_KIND.dumpster || kind === PROP_KIND.fence) return 10;
     return 0;
   }
 
@@ -2976,13 +3036,13 @@ export class WorldTiles {
       }
       // falls like a cut tree: slow start, hits the ground fast (shelters finish quicker when hit hard)
       const k = Math.min(1, (now - f.started) / 1000 / f.fallS);
-      // shelter flops flat onto a side; fence tips; bollard/bin/dumpster onto a face; statues off the plinth
-      const maxAngle = f.kind === PROP_KIND.shelter || f.kind === PROP_KIND.bollard || f.kind === PROP_KIND.bin || f.kind === PROP_KIND.dumpster ? FALL_ANGLE
+      // shelter flops flat onto a side; fence tips; bin/dumpster onto a face; statues off the plinth
+      const maxAngle = f.kind === PROP_KIND.shelter || f.kind === PROP_KIND.bin || f.kind === PROP_KIND.dumpster ? FALL_ANGLE
         : f.kind === PROP_KIND.fence ? FALL_ANGLE * (f.reach ?? 0.85)
           : FALL_ANGLE;
       const angle = maxAngle * k * k;
-      // shelters/bollards ease out so they keep sailing forward late in the tip
-      const slideK = f.kind === PROP_KIND.shelter || f.kind === PROP_KIND.bollard ? 1 - (1 - k) * (1 - k) : k * k;
+      // shelters ease out so they keep sailing forward late in the tip
+      const slideK = f.kind === PROP_KIND.shelter ? 1 - (1 - k) * (1 - k) : k * k;
       const slide = f.slideM * slideK * toMerc;
       // lift while tipping: the resting face sits on the ground instead of burying past the foot
       const lift = f.restLift * Math.sin(angle);
@@ -3093,12 +3153,12 @@ export class WorldTiles {
     // the segment in mercator units, to drop a building whose box it misses before its rings are
     // turned into lng/lat (a long ray's search circle holds hundreds of them)
     const fromX = mercatorX(from[0]), fromY = mercatorY(from[1]), toX = mercatorX(to[0]), toY = mercatorY(to[1]);
-    // Discard misses before creating a ring reader or converting roof ridges.
-    const intersects = (live: Live, b: number) => {
-      const data = live.data.buildings, bounds = data.footprints.bounds;
-      const cx = data.corner[0], cy = data.corner[1], pad = 1 / data.metersScale, i = b * 4;
-      return segmentMeetsBox(fromX - cx, cy - fromY, toX - cx, cy - toY,
-        bounds[i] - pad, bounds[i + 1] - pad, bounds[i + 2] + pad, bounds[i + 3] + pad);
+    // Discard misses before creating a ring reader or converting roof ridges, whole blocks of the
+    // city at once: the circle round a kilometre's ray holds thousands of houses.
+    const intersects = (live: Live, x0: number, z0: number, x1: number, z1: number) => {
+      const data = live.data.buildings;
+      const cx = data.corner[0], cy = data.corner[1], pad = 1 / data.metersScale;
+      return segmentMeetsBox(fromX - cx, cy - fromY, toX - cx, cy - toY, x0 - pad, z0 - pad, x1 + pad, z1 + pad);
     };
     this.eachFootprint(mid, length / 2 + 30, (rings, height, roof, crest, base) => {
       // a flat outline (a terrace, an underground part, a part with no height) is no wall:
@@ -3132,62 +3192,87 @@ export class WorldTiles {
       }
       candidates.push({ rings: footprint, crest: feet, roof, peak, under, box });
     }, intersects);
+    // the landmarks: their solids stand where the tiles' houses were cleared (a web, a shot, a wall)
+    for (const solid of this.landmarkSolids(mid, length / 2 + 30, exaggeration)) {
+      const peak = solid.crest + solid.roof.peak;
+      const under = solid.base > 0.3 ? solid.crest + solid.base : -Infinity;
+      if (Math.min(fromAlt, toAlt) > peak || Math.max(fromAlt, toAlt) < Math.max(under, solid.crest - 0.5)) continue;
+      const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const [lng, lat] of solid.rings[0]) {
+        box[0] = Math.min(box[0], lng); box[1] = Math.min(box[1], lat);
+        box[2] = Math.max(box[2], lng); box[3] = Math.max(box[3], lat);
+      }
+      if (!segmentInBox(from[0], from[1], to[0], to[1], box)) continue;
+      candidates.push({ rings: solid.rings, crest: solid.crest, roof: solid.roof, peak, under, box });
+    }
     if (!candidates.length) return null;
     const steps = Math.ceil((shadowReceiver ? Math.hypot(length, toAlt - fromAlt) : length) / 0.75);
     const p: LngLat = [0, 0];
-    for (let s = 1; s <= steps; s++) {
-      const t = s / steps;
-      p[0] = from[0] + (to[0] - from[0]) * t;
-      p[1] = from[1] + (to[1] - from[1]) * t;
-      const altitude = fromAlt + (toAlt - fromAlt) * t;
-      candidate: for (const c of candidates) {
+    // each house only over the stretch of the ray above its box: every house at every step was
+    // millions of looks for a target two kilometres off
+    let struck: { c: Cand; s: number; roofHere: number } | null = null;
+    for (const c of candidates) {
+      const stretch = segmentInBox(from[0], from[1], to[0], to[1], c.box);
+      if (!stretch) continue;
+      const last = Math.min(Math.floor(stretch[1] * steps) + 1, struck ? struck.s - 1 : steps);
+      step: for (let s = Math.max(1, Math.ceil(stretch[0] * steps) - 1); s <= last; s++) {
+        const t = s / steps;
+        p[0] = from[0] + (to[0] - from[0]) * t;
+        p[1] = from[1] + (to[1] - from[1]) * t;
+        const altitude = fromAlt + (toAlt - fromAlt) * t;
         // nor below its foot: a ray gone under the ground is not hitting a wall
         if (altitude > c.peak || altitude < c.under || altitude < c.crest - 0.5) continue;
         if (p[0] < c.box[0] || p[0] > c.box[2] || p[1] < c.box[1] || p[1] > c.box[3]) continue;
         if (!insideLngLat(p, c.rings[0])) continue;
-        for (let h = 1; h < c.rings.length; h++) if (insideLngLat(p, c.rings[h])) continue candidate;
+        for (let h = 1; h < c.rings.length; h++) if (insideLngLat(p, c.rings[h])) continue step;
         const roofHere = c.crest + roofClearanceAt(0, 0, roofInMeters(c.roof, p[0], p[1]));
         if (altitude > roofHere) continue;
-        const prevT = (s - 1) / steps;
-        const q: LngLat = [from[0] + (to[0] - from[0]) * prevT, from[1] + (to[1] - from[1]) * prevT];
-        const prevAlt = fromAlt + (toAlt - fromAlt) * prevT;
-        // came in through the roof, or through a wall: find the crossed edge
-        if (prevAlt > roofHere + 0.05) return {
-          point: p, altitude: roofHere, normal: [0, 1, 0],
-          shadowBoundary: shadowReceiver ? c.rings.map(ring => ring.map(point => ({ point, altitude: roofHere }))) : undefined,
-        };
-        const qx = (q[0] - from[0]) * METERS_PER_DEGREE * cos, qz = (q[1] - from[1]) * METERS_PER_DEGREE;
-        const px = (p[0] - from[0]) * METERS_PER_DEGREE * cos, pz = (p[1] - from[1]) * METERS_PER_DEGREE;
-        let best: { t: number; nx: number; nz: number; a: LngLat; b: LngLat } | null = null;
-        for (const ring of c.rings) {
-          for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-            const ax = (ring[j][0] - from[0]) * METERS_PER_DEGREE * cos, az = (ring[j][1] - from[1]) * METERS_PER_DEGREE;
-            const bx = (ring[i][0] - from[0]) * METERS_PER_DEGREE * cos, bz = (ring[i][1] - from[1]) * METERS_PER_DEGREE;
-            const den = (px - qx) * (bz - az) - (pz - qz) * (bx - ax);
-            if (Math.abs(den) < 1e-9) continue;
-            const u = ((ax - qx) * (bz - az) - (az - qz) * (bx - ax)) / den;
-            const v = ((ax - qx) * (pz - qz) - (az - qz) * (px - qx)) / den;
-            if (u < 0 || u > 1 || v < 0 || v > 1 || (best && u >= best.t)) continue;
-            const ex = bx - ax, ez = bz - az, len = Math.hypot(ex, ez) || 1;
-            let nx = -ez / len, nz = ex / len;
-            if (nx * (qx - px) + nz * (qz - pz) < 0) { nx = -nx; nz = -nz; } // face the shooter
-            best = { t: u, nx, nz, a: ring[j], b: ring[i] };
-          }
-        }
-        const hitT = best ? prevT + (t - prevT) * best.t : t;
-        const point: LngLat = [from[0] + (to[0] - from[0]) * hitT, from[1] + (to[1] - from[1]) * hitT];
-        // east, up, north
-        let shadowBoundary;
-        if (shadowReceiver && best) {
-          const base = Math.max(c.crest, c.under);
-          const top = (at: LngLat) => c.crest + roofClearanceAt(0, 0, roofInMeters(c.roof, at[0], at[1]));
-          shadowBoundary = [[{ point: best.a, altitude: base }, { point: best.b, altitude: base },
-            { point: best.b, altitude: top(best.b) }, { point: best.a, altitude: top(best.a) }]];
-        }
-        return { point, altitude: fromAlt + (toAlt - fromAlt) * hitT, normal: best ? [best.nx, 0, best.nz] : [0, 1, 0], shadowBoundary };
+        struck = { c, s, roofHere };
+        break;
       }
     }
-    return null;
+    if (!struck) return null;
+    const { c, s, roofHere } = struck;
+    const t = s / steps;
+    p[0] = from[0] + (to[0] - from[0]) * t;
+    p[1] = from[1] + (to[1] - from[1]) * t;
+    const prevT = (s - 1) / steps;
+    const q: LngLat = [from[0] + (to[0] - from[0]) * prevT, from[1] + (to[1] - from[1]) * prevT];
+    const prevAlt = fromAlt + (toAlt - fromAlt) * prevT;
+    // came in through the roof, or through a wall: find the crossed edge
+    if (prevAlt > roofHere + 0.05) return {
+      point: p, altitude: roofHere, normal: [0, 1, 0],
+      shadowBoundary: shadowReceiver ? c.rings.map(ring => ring.map(point => ({ point, altitude: roofHere }))) : undefined,
+    };
+    const qx = (q[0] - from[0]) * METERS_PER_DEGREE * cos, qz = (q[1] - from[1]) * METERS_PER_DEGREE;
+    const px = (p[0] - from[0]) * METERS_PER_DEGREE * cos, pz = (p[1] - from[1]) * METERS_PER_DEGREE;
+    let best: { t: number; nx: number; nz: number; a: LngLat; b: LngLat } | null = null;
+    for (const ring of c.rings) {
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const ax = (ring[j][0] - from[0]) * METERS_PER_DEGREE * cos, az = (ring[j][1] - from[1]) * METERS_PER_DEGREE;
+        const bx = (ring[i][0] - from[0]) * METERS_PER_DEGREE * cos, bz = (ring[i][1] - from[1]) * METERS_PER_DEGREE;
+        const den = (px - qx) * (bz - az) - (pz - qz) * (bx - ax);
+        if (Math.abs(den) < 1e-9) continue;
+        const u = ((ax - qx) * (bz - az) - (az - qz) * (bx - ax)) / den;
+        const v = ((ax - qx) * (pz - qz) - (az - qz) * (px - qx)) / den;
+        if (u < 0 || u > 1 || v < 0 || v > 1 || (best && u >= best.t)) continue;
+        const ex = bx - ax, ez = bz - az, len = Math.hypot(ex, ez) || 1;
+        let nx = -ez / len, nz = ex / len;
+        if (nx * (qx - px) + nz * (qz - pz) < 0) { nx = -nx; nz = -nz; } // face the shooter
+        best = { t: u, nx, nz, a: ring[j], b: ring[i] };
+      }
+    }
+    const hitT = best ? prevT + (t - prevT) * best.t : t;
+    const point: LngLat = [from[0] + (to[0] - from[0]) * hitT, from[1] + (to[1] - from[1]) * hitT];
+    // east, up, north
+    let shadowBoundary;
+    if (shadowReceiver && best) {
+      const base = Math.max(c.crest, c.under);
+      const top = (at: LngLat) => c.crest + roofClearanceAt(0, 0, roofInMeters(c.roof, at[0], at[1]));
+      shadowBoundary = [[{ point: best.a, altitude: base }, { point: best.b, altitude: base },
+        { point: best.b, altitude: top(best.b) }, { point: best.a, altitude: top(best.a) }]];
+    }
+    return { point, altitude: fromAlt + (toAlt - fromAlt) * hitT, normal: best ? [best.nx, 0, best.nz] : [0, 1, 0], shadowBoundary };
   }
 
   /** Every layer name seen in loaded tiles (poi, housenumber, mountain_peak, …). */
@@ -3341,6 +3426,20 @@ function roofInMeters(roof: RoofProfile, originLng: number, originLat: number): 
 }
 
 export { tileCorner };
+
+/** The share of the way from (ax, ay) to (bx, by) at which the segment enters and leaves the box; null when it misses it. */
+export function segmentInBox(ax: number, ay: number, bx: number, by: number, box: readonly [number, number, number, number]): [number, number] | null {
+  let t0 = 0, t1 = 1;
+  for (const [a, d, low, high] of [[ax, bx - ax, box[0], box[2]], [ay, by - ay, box[1], box[3]]]) {
+    if (d === 0) {
+      if (a < low || a > high) return null;
+      continue;
+    }
+    t0 = Math.max(t0, ((d > 0 ? low : high) - a) / d);
+    t1 = Math.min(t1, ((d > 0 ? high : low) - a) / d);
+  }
+  return t0 <= t1 ? [t0, t1] : null;
+}
 
 /** Does the segment (ax, az) to (bx, bz) touch the box [x0, x1] x [z0, z1]? (Liang-Barsky) */
 export function segmentMeetsBox(ax: number, az: number, bx: number, bz: number, x0: number, z0: number, x1: number, z1: number) {

@@ -19,18 +19,32 @@ test('the bank stops a move into the water', () => {
   const water = shore();
   const hit = water.resolve(at(0, 10), at(0, 50), 0, 1);
   assert.equal(hit.stopped, true);
+  assert.equal(hit.speedScale, 0);
   assert.ok(northOf(hit.position) < 29);
   assert.ok(northOf(hit.position) > 9);
+});
+
+test('a fast oblique impact loses the inward speed, including in reverse', () => {
+  const water = shore();
+  for (const sign of [-1, 1]) {
+    const hit = water.resolve(at(0, 27.6), at(.6 * sign, 28.4), 0);
+    assert.equal(hit.stopped, false);
+    assert.ok(Math.abs(eastOf(hit.position) - .6 * sign) < 1e-6);
+    assert.ok(Math.abs(northOf(hit.position) - 27.6) < 1e-6);
+    assert.ok(Math.abs(60 * sign * hit.speedScale - 36 * sign) < 1e-6);
+  }
 });
 
 test('movement along the bank and back onto land stays free', () => {
   const water = shore();
   const along = water.resolve(at(0, 29.2), at(12, 29.2), Math.PI / 2, 1);
   assert.equal(along.stopped, false);
+  assert.equal(along.speedScale, 1);
   assert.ok(eastOf(along.position) > 10);
   assert.ok(northOf(along.position) < 30.2);
   const back = water.resolve(at(0, 29.4), at(0, 18), Math.PI, 1);
   assert.equal(back.stopped, false);
+  assert.equal(back.speedScale, 1);
   assert.ok(northOf(back.position) < 22);
 });
 

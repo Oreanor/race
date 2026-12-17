@@ -42,7 +42,7 @@ export type ShadowUniforms = {
   uShadowArea: { value: THREE.Vector4 };
   /** x: strength (0 off), y: a texel in metres, z: depth bias (map units), w: 1 for four reads */
   uShadowParams: { value: THREE.Vector4 };
-  /** the same four for the sharp map round the car (NEAR): posts, fences, bollards */
+  /** the same four for the sharp map round the car (NEAR): posts, fences */
   uNearMap: { value: THREE.DepthTexture };
   uNearMatrix: { value: THREE.Matrix4 };
   uNearArea: { value: THREE.Vector4 };
@@ -135,7 +135,7 @@ vec2 shadowRead(sampler2DShadow map, mat4 toMap, vec4 area, vec4 params, vec3 wo
 }
 float sunShadow(vec3 world, vec3 n) {
   if (uShadowParams.x < 0.01) return 1.0;
-  // the sharp map round the car first (a lamp post, a bollard, a fence), the wide one past it
+  // the sharp map round the car first (a lamp post, a fence), the wide one past it
   vec2 near = uNearParams.x > 0.01 ? shadowRead(uNearMap, uNearMatrix, uNearArea, uNearParams, world, n) : vec2(1.0, 0.0);
   float lit = near.x;
   if (near.y < 0.999) {
@@ -169,7 +169,7 @@ type MapKind = { size: number; half: number; steps: number; reach: number };
 /** the wide one: the city round the car, the houses' and trees' shadows (a texel ~22 cm) */
 const WIDE: MapKind = { size: 3072, half: 340, steps: 6, reach: 1200 };
 /**
- * The sharp one round the car: a texel ~4.4 cm, enough for a lamp post, a bollard or a fence's
+ * The sharp one round the car: a texel ~4.4 cm, enough for a lamp post or a fence's
  * bars, which in the wide map's 22 cm came out as nothing. It covers less, and
  * moves after the car more often (every ~10 m), but is drawn only then.
  */

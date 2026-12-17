@@ -71,6 +71,11 @@ export function moonIllumination(date: Date) {
   };
 }
 
+/** The turn of the starry sky over a place: its sidereal time (right ascension on the meridian), radians. */
+export function siderealAngle(date: Date, lng: number) {
+  return siderealTime(toDays(date), rad * -lng) % (2 * Math.PI);
+}
+
 /** Unit vector in scene axes (x east, y up, z south) for a sky position. */
 export function skyDirection(p: SkyPosition): [number, number, number] {
   const c = Math.cos(p.altitude);

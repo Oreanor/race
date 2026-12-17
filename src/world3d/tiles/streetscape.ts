@@ -8,8 +8,9 @@
 import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import type { Furniture, Spot, StreetFixture } from './furniture.ts';
 import { MONUMENTS, monumentAt } from './monuments.ts';
-import { builtUpAt, type Frontage } from './roadside.ts';
+import { builtUpAt, type BuiltUp, type Frontage } from './roadside.ts';
 import { segmentDistance } from './roadNetwork.ts';
+import type { Lane } from './buildTile.ts';
 import { PARAPET_WIDTH } from './parapets.ts';
 import { surfaceHeight, type RoadSurfaceData } from './roadSurface.ts';
 import { WALK_WIDTH, ZEBRA_HALF } from './streetKerbs.ts';
@@ -153,7 +154,7 @@ function vergeLine(line: Pt[], offset: number): Pt[] {
 
 type StreetContext = {
   stationCover?: (tags: Record<string, unknown>, ring: Pt[]) => boolean;
-  builtUp?: Frontage;
+  builtUp?: Frontage & Partial<BuiltUp>;
   landings?: [Pt, Pt][];
   furniture?: Pick<Furniture, 'monuments' | 'fountains'>;
   bridge?: { surface: RoadSurfaceData; solids: Float32Array };
@@ -182,6 +183,39 @@ function clearBridgePost(p: Lamp, bridge: NonNullable<StreetContext['bridge']>, 
   return true;
 }
 
+/** The streets houses have to leave open, as drawn: at a sharp turn the rounded
+ * centre can be several metres inside the mapped corner. */
+export function streetLanes(toMerc: number) {
+  const lanes = new Grid<Lane>(12 * toMerc);
+  const before = (p: Lane, q: Lane) => {
+    for (const [u, v] of [[p.a, q.a], [p.b, q.b]]) for (const i of [0, 1])
+      if (Math.abs(u[i] - v[i]) > 1e-6) return u[i] < v[i];
+    return false;
+  };
+  return {
+    add(a: Pt, b: Pt, carriage: number, main: boolean, passage: boolean) {
+      lanes.addBox(Math.min(a[0], b[0]) - carriage, Math.min(a[1], b[1]) - carriage,
+        Math.max(a[0], b[0]) + carriage, Math.max(a[1], b[1]) + carriage, { a, b, carriage, main, passage });
+    },
+    /** A main street here. A house it runs through goes, see onElevatedBridge. */
+    main: (x: number, z: number) => lanes.at(x, z).some(lane =>
+      lane.main && segmentDistance(x, z, lane.a, lane.b) < lane.carriage),
+    at(x: number, z: number) {
+      let nearest: Lane | undefined, overlap = 0;
+      for (const lane of lanes.at(x, z)) {
+        const depth = lane.carriage - segmentDistance(x, z, lane.a, lane.b);
+        // The street joining a passage ends at the same wall.
+        if (depth > 0 && lane.passage) return lane;
+        // Neighbouring tiles list the streets in a different order. Where two
+        // pieces are equally deep, both have to pick the same one.
+        const tie = nearest && Math.abs(depth - overlap) < 1e-6;
+        if (tie ? before(lane, nearest!) : depth > overlap) { nearest = lane; overlap = depth; }
+      }
+      return nearest;
+    },
+  };
+}
+
 export function planStreets(
   corner: [number, number],
   span: number,
@@ -193,8 +227,9 @@ export function planStreets(
   context: StreetContext = {},
 ) {
   const toMerc = 1 / metersScale;
-  const builtUp = context.builtUp ?? builtUpAt(features, corner, span, toMerc);
-  const urban = (p: Lamp) => builtUp(p.x, p.z, -Math.sin(p.yaw), -Math.cos(p.yaw));
+  const builtUp: StreetContext['builtUp'] & Frontage = context.builtUp ?? builtUpAt(features, corner, span, toMerc);
+  // Like the pavement: a street in a town is one all along, not only where a house stands.
+  const urban = (p: Lamp) => builtUp(p.x, p.z, -Math.sin(p.yaw), -Math.cos(p.yaw)) || !!builtUp.settled?.(p.x, p.z);
   const local = (p: number[]): Pt => [mercatorX(p[0]) - corner[0], corner[1] - mercatorY(p[1])];
   const inTile = (x: number, z: number) => x >= 0 && z >= 0 && x < span && z < span;
 
@@ -222,7 +257,7 @@ export function planStreets(
 
   // roads: lines with their half width (mercator meters)
   const roads: Road[] = [];
-  const segs = new Grid<{ a: Pt; b: Pt; half: number; street: boolean; pedestrianStreet: boolean; foot: boolean; walk: boolean; carriage: boolean }>(30 * toMerc);
+  const segs = new Grid<{ a: Pt; b: Pt; half: number; street: boolean; pedestrianStreet: boolean; foot: boolean; walk: boolean; }>(30 * toMerc);
   const tracks = new Grid<{ a: Pt; b: Pt; half: number }>(30 * toMerc);
   for (const f of features.transportation ?? []) {
     const p = f.properties ?? {};
@@ -257,7 +292,6 @@ export function planStreets(
       const shoulder = roadDeckHalf(style) - PARAPET_WIDTH - style.width / 2;
       if (street) roads.push({ line, half, cls, bridge, ramp, shoulder });
       const frontage = street && !bridge && !ramp && !/motorway|trunk/.test(cls);
-      const carriage = street && !p.brunnel && !Number(p.layer) && /^(motorway|trunk|primary|secondary|tertiary)$/.test(cls);
       // Pedestrian streets also have front doors and windows. Keep ordinary
       // footpaths and pavements from turning a side wall into a frontage.
       const pedestrianStreet = !bridge && !ramp && (cls === 'pedestrian' || sub === 'pedestrian');
@@ -265,7 +299,7 @@ export function planStreets(
       const pad = half + (frontage || pedestrianStreet ? 18 : 5) * toMerc;
       for (let i = 1; i < line.length; i++) {
         const a = line[i - 1], b = line[i];
-        segs.addBox(Math.min(a[0], b[0]) - pad, Math.min(a[1], b[1]) - pad, Math.max(a[0], b[0]) + pad, Math.max(a[1], b[1]) + pad, { a, b, half, street: frontage, pedestrianStreet, foot, walk, carriage });
+        segs.addBox(Math.min(a[0], b[0]) - pad, Math.min(a[1], b[1]) - pad, Math.max(a[0], b[0]) + pad, Math.max(a[1], b[1]) + pad, { a, b, half, street: frontage, pedestrianStreet, foot, walk });
       }
     }
   }
@@ -328,16 +362,17 @@ export function planStreets(
   };
 
   const plants: StreetPlant[] = [], lamps: (Lamp & { heightScale: number })[] = [];
-  const bins: Lamp[] = [], dumpsters: Lamp[] = [], bollards: Lamp[] = [], shelters: Spot[] = [];
+  const bins: Lamp[] = [], dumpsters: Lamp[] = [], shelters: Spot[] = [];
   // Clearance radii in ground metres. Reserve the boarding area and mapped
   // fixtures before fitting lighting and planting into the remaining space.
-  const occupied = new Grid<{ a: Pt; b: Pt; r: number }>(12 * toMerc);
-  const reserveLine = (a: Pt, b: Pt, r: number) => {
+  const occupied = new Grid<{ a: Pt; b: Pt; r: number; loose: boolean }>(12 * toMerc);
+  // `loose`: room kept round something a railing can simply pass by.
+  const reserveLine = (a: Pt, b: Pt, r: number, loose = false) => {
     const pad = (r + 4) * toMerc;
     occupied.addBox(Math.min(a[0], b[0]) - pad, Math.min(a[1], b[1]) - pad,
-      Math.max(a[0], b[0]) + pad, Math.max(a[1], b[1]) + pad, { a, b, r });
+      Math.max(a[0], b[0]) + pad, Math.max(a[1], b[1]) + pad, { a, b, r, loose });
   };
-  const reserve = (p: { x: number; z: number }, r: number) => reserveLine([p.x, p.z], [p.x, p.z], r);
+  const reserve = (p: { x: number; z: number }, r: number, loose = false) => reserveLine([p.x, p.z], [p.x, p.z], r, loose);
   // Only bridge lights and railway masts are meant to stand on a deck.
   const available = (x: number, z: number, r: number, deck = false) => (deck || !pavedAt?.(x, z)) && occupied.at(x, z)
     .every(o => segmentDistance(x, z, o.a, o.b) >= (o.r + r) * toMerc);
@@ -372,38 +407,33 @@ export function planStreets(
     };
   };
   const spacedLight = spacing(14), spacedWaste = spacing(30);
+  // A stop stands by itself: first look along the kerb for a place with room all round
+  // (lamps, trees, houses, the next corner), then for any place it fits at all.
+  const openSite = (p: Lamp) => fits(p, 4.5, 1.9, 3.2) && [-6, 6].every(d => fits(beside(p, d), 0.8, 1, 0.8));
   for (const stop of stops) {
-    for (const shift of [0, 3, -3, 6, -6]) {
-      const p = { ...stop, ...beside(stop, shift) };
-      if (!fits(p, 2.5, 1.9, 1.9) || ![-1.7, 1.7].every(d => fits(beside(p, d), 0.8, 1, 0.8))) continue;
-      shelters.push(p);
-      reserve(p, 2.5);
-      break;
-    }
-  }
-  // Retain actual mapped furniture where it fits. Several POIs may mark a
-  // single collection point. Never move a bollard out into a carriageway.
-  for (const p of fixtures) {
-    const large = p.kind === 'dumpster', post = p.kind === 'bollard';
-    const r = large ? 1.3 : post ? 0.7 : 0.55;
-    const width = large ? 1.2 : post ? 0.35 : 0.5;
-    if ((!post && !builtUp(p.x, p.z, 0, 0)) || !inTile(p.x, p.z) || !available(p.x, p.z, r) || !clearOfRails(p.x, p.z, width)
-      || !clear(p.x, p.z, width * toMerc, width * toMerc, large ? p.yaw : undefined)) continue;
-    if (!post && !spacedWaste(p)) continue;
-    (large ? dumpsters : post ? bollards : bins).push(p);
-    reserve(p, r);
-  }
-  for (const shelter of shelters) {
+    const sites = [0, 3, -3, 6, -6, 9, -9, 12, -12].map(shift => ({ ...stop, ...beside(stop, shift) }))
+      .filter(p => fits(p, 2.5, 1.9, 1.9) && [-1.7, 1.7].every(d => fits(beside(p, d), 0.8, 1, 0.8)));
+    const p = sites.find(openSite) ?? sites.find(p => Math.hypot(p.x - stop.x, p.z - stop.z) < 6.5 * toMerc);
+    if (!p) continue;
+    shelters.push(p);
     // A bin belongs to the stop, outside the boarding area. Vary the
     // preferred end deterministically and try the other end if blocked.
-    if (!urban(shelter)) continue;
-    const along = (shelter.seed & 1 ? 1 : -1) * (3.3 + ((shelter.seed >>> 1) % 8) * 0.1);
-    for (const d of [along, -along]) {
-      const p = beside(shelter, d, 0.8);
-      if (!fits(p, 0.55, 0.5, 0.5) || !spacedWaste(p)) continue;
-      bins.push(p); reserve(p, 0.55);
-      break;
-    }
+    const along = (p.seed & 1 ? 1 : -1) * (3.3 + ((p.seed >>> 1) % 8) * 0.1);
+    const bin = urban(p) && [along, -along].map(d => beside(p, d, 0.8)).find(b => fits(b, 0.55, 0.5, 0.5) && spacedWaste(b));
+    reserve(p, 4, true);
+    if (bin) { bins.push(bin); reserve(bin, 0.55, true); }
+  }
+  // Retain actual mapped furniture where it fits. Several POIs may mark a
+  // single collection point.
+  for (const p of fixtures) {
+    const large = p.kind === 'dumpster';
+    const r = large ? 1.3 : 0.55;
+    const width = large ? 1.2 : 0.5;
+    if (!builtUp(p.x, p.z, 0, 0) || !inTile(p.x, p.z) || !available(p.x, p.z, r) || !clearOfRails(p.x, p.z, width)
+      || !clear(p.x, p.z, width * toMerc, width * toMerc, large ? p.yaw : undefined)) continue;
+    if (!spacedWaste(p)) continue;
+    (large ? dumpsters : bins).push(p);
+    reserve(p, r);
   }
   const hedgeFree = (p: Lamp) => urban(p) && fits(p, 0.85, 2 * WALK_WIDTH + LAWN_HALF, LAWN_HALF, false, 1);
   // Measure along the joined centre line, so a change of segment or a blocked
@@ -429,7 +459,7 @@ export function planStreets(
   };
   type Path = ReturnType<typeof pathOf>;
   const district = 360 * toMerc;
-  const rows: { path: Path; size: number; side: number; species: StreetSpecies; step: number }[] = [];
+  const rows: { path: Path; size: number; side: number; species: StreetSpecies; step: number; first: number }[] = [];
   const rank = (r: Road) => /motorway|trunk|primary/.test(r.cls) ? 0 : /secondary|tertiary/.test(r.cls) ? 1 : 2;
   for (const road of continuousRoads(roads).sort((a, b) => rank(a) - rank(b))) {
     const group = (['major', 'mid', 'minor'] as const)[rank(road)];
@@ -447,52 +477,62 @@ export function planStreets(
     // Both sides use one style and station grid. Only physical clearances
     // and the presence of buildings on that side can interrupt a row.
     const heightScale = highway ? 1.16 : major ? 1.08 : group === 'minor' ? 0.84 : 1;
-    const pitch = (highway ? 48 : major ? 32 : group === 'minor' ? 56 : 44) * toMerc;
+    // A whole number of equal bays from end to end, half a bay before the first lamp.
+    const bay = (highway ? 60 : major ? 44 : group === 'minor' ? 90 : 64) * toMerc;
+    const pitch = path.total / Math.max(1, Math.round(path.total / bay));
     if (species) for (const side of [-lampSide, lampSide]) {
       const row = species === 'hedge'
         ? pathOf({ ...road, line: vergeLine(line, side * (road.half + HEDGE_OUT * toMerc)), half: 0 }) : path;
-      rows.push({ path: row, side, size: 0.9 + hash(gx, gz, 31) * 0.25, species, step: major ? pitch : pitch / 2 });
+      rows.push({ path: row, side, size: 0.9 + hash(gx, gz, 31) * 0.25, species,
+        // single trees on the lamps' own grid: halfway between two lamps, or at the quarters
+        step: major ? pitch : pitch / 2, first: major ? pitch : pitch / 4 });
     }
     for (let j = 0; (j + 0.5) * pitch < path.total; j++) {
       const side = j % 2 ? -lampSide : lampSide;
-      // Centre the post between the traffic lane and the inner parapet.
-      const p = path.at((j + 0.5) * pitch, side, road.bridge ? road.shoulder / 2 : 0.85);
-      if (road.bridge && pavedAt) {
-        // A taper or a skewed abutment can take away the usable shoulder.
-        if (![0, -0.55].every(d => { const q = beside(p, 0, d); return pavedAt(q.x, q.z, true); })) continue;
-      }
+      const station = (j + 0.5) * pitch;
       // Preserve bridge and highway lighting. Outside settlements a through
       // road gets occasional lights, on the same chainage as its town section.
-      if (!road.bridge && !highway && !urban(p) && (group === 'minor' || j % 3 !== 0)) continue;
-      if (road.bridge && context.bridge && !clearBridgePost(p, context.bridge, toMerc)) continue;
-      if (!fits(p, 1.5, 0.5, 0.4, road.bridge) || !spacedLight(p)) continue;
-      lamps.push({ ...p, yaw: p.yaw - Math.PI / 2, heightScale });
-      reserve(p, 1);
+      if (!road.bridge && !highway && (group === 'minor' || j % 3 !== 0) && !urban(path.at(station, side, 0.85))) continue;
+      // A driveway or a stop in the way moves the post a few steps, it does not
+      // leave a dark gap in the row.
+      for (const shift of [0, 2, -2, 4, -4, 6, -6]) {
+        const s = station + shift * toMerc;
+        if (s < 0 || s > path.total) continue;
+        // Centre the post between the traffic lane and the inner parapet.
+        const p = path.at(s, side, road.bridge ? road.shoulder / 2 : 0.85);
+        if (road.bridge && pavedAt) {
+          // A taper or a skewed abutment can take away the usable shoulder.
+          if (![0, -0.55].every(d => { const q = beside(p, 0, d); return pavedAt(q.x, q.z, true); })) continue;
+        }
+        if (road.bridge && context.bridge && !clearBridgePost(p, context.bridge, toMerc)) continue;
+        if (!fits(p, 1.5, 0.5, 0.4, road.bridge) || !spacedLight(p)) continue;
+        lamps.push({ ...p, yaw: p.yaw - Math.PI / 2, heightScale });
+        reserve(p, 1, true);
+        break;
+      }
     }
   }
 
-  for (const { path, size, side, species, step } of rows) {
+  for (const { path, size, side, species, step, first } of rows) {
     if (species === 'hedge' || path.total < 2 * step + 12 * toMerc) continue;
-    const plant = (p: Lamp) => {
-      plants.push({ ...p, species, s: size, yaw: hash(Math.round(p.x * 10), Math.round(p.z * 10), 3) * 6.28 });
-      reserve(p, 4);
-    };
-    // Trees interleave across the road, clear of the lamp stations.
-    // Wait for two consecutive sites before starting a row.
-    let previous: Lamp | undefined, started = false;
-    for (let s = step * (side > 0 ? 0.25 : 0.75); s < path.total - 6 * toMerc; s += step) {
-      const p = path.at(s, side, 2 * WALK_WIDTH + 0.35);
-      if (!urban(p) || !fits(p, 4, 2 * WALK_WIDTH + 0.25, 1.9, false, 2)) {
-        previous = undefined; started = false; continue;
+    // Single trees at an even step. A street has its row or goes without:
+    // a couple of trees left over between driveways are not planted.
+    let row: Lamp[] = [], sites = 0, missed = 0;
+    const finish = () => {
+      if (row.length >= 4 && row.length >= 0.6 * (sites - missed)) for (const p of row) {
+        plants.push({ ...p, species, s: size, yaw: hash(Math.round(p.x * 10), Math.round(p.z * 10), 3) * 6.28 });
+        reserve(p, 4, true);
       }
-      if (previous && Math.hypot(p.x - previous.x, p.z - previous.z) >= step * 0.7
-        && Math.cos(p.yaw - previous.yaw) > 0.7) {
-        if (!started) plant(previous);
-        plant(p);
-        started = true;
-      } else started = false;
-      previous = p;
+      row = []; sites = missed = 0;
+    };
+    for (let s = first; s < path.total - 6 * toMerc; s += step) {
+      if (!urban(path.at(s, side, 2 * WALK_WIDTH + 0.35))) { finish(); continue; }
+      const p = [0, 2, -2].map(d => path.at(s + d * toMerc, side, 2 * WALK_WIDTH + 0.35))
+        .find(p => fits(p, 4, 2 * WALK_WIDTH + 0.25, 1.9, false, 2));
+      sites++;
+      if (p) { row.push(p); missed = 0; } else if (++missed === 3) finish();
     }
+    finish();
   }
   // One continuous verge, split at crossings, stops and other obstructions.
   for (const { path, size, side, species } of rows) {
@@ -552,17 +592,33 @@ export function planStreets(
       }
       finish();
     };
-    let from = 0, before = 0, open = false;
+    let from = 0, before = 0, open = false, town = 0;
+    const runs: Pt[] = [];
     for (let k = 0; k <= count; k++) {
       const s = Math.min(path.total, k * step), now = free(s);
+      if (now || urban(at(s))) town += step;
       if (now && !open) from = k === 0 ? 0 : edge(before, s);
-      if (!now && open) emit(from, edge(s, before));
+      if (!now && open) runs.push([from, edge(s, before)]);
       before = s; open = now;
     }
-    if (open) emit(from, path.total);
+    if (open) runs.push([from, path.total]);
+    // A hedge lines the street or is not there: no odd bushes between driveways.
+    const whole = runs.filter(([a, b]) => b - a >= 11.5 * toMerc);
+    if (whole.reduce((sum, [a, b]) => sum + b - a, 0) >= 0.5 * town) for (const [a, b] of whole) emit(a, b);
   }
-  const fenceFits = (x: number, z: number) => available(x, z, 0.5) && clearOfRails(x, z, 1)
-    && clear(x, z, 1.5 * toMerc, 0.5 * toMerc, undefined, true);
+  /** Room for a park railing: behind the pavement and the back of a bus shelter. Lamps, bins
+   * and street trees leave it alone. Null where no street runs past. */
+  const fenceFits = (x: number, z: number) => {
+    if (!segs.at(x, z).some(s => s.street && segmentDistance(x, z, s.a, s.b) - s.half <= 10 * toMerc)) return null;
+    for (const s of shelters) {
+      const dx = (x - s.x) / toMerc, dz = (z - s.z) / toMerc;
+      if (Math.abs(dx) + Math.abs(dz) > 6) continue;
+      const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw);
+      if (Math.abs(dx * cos - dz * sin) < 3.6 && Math.abs(dx * sin + dz * cos) < 1.9) return false;
+    }
+    return !pavedAt?.(x, z) && occupied.at(x, z).every(o => o.loose || segmentDistance(x, z, o.a, o.b) >= (o.r + 0.5) * toMerc)
+      && clearOfRails(x, z, 1) && clear(x, z, (2 * WALK_WIDTH + 0.2) * toMerc, 0.5 * toMerc, undefined, false, 1.5 * toMerc);
+  };
   // The cantilever can face either way. Check the existing street and rail grids
   // before reserving its foot, including the other track of a double line.
   const placeMast = (p: Lamp, margin: number) => {
@@ -604,10 +660,6 @@ export function planStreets(
     }
     return { x: x + nx * end, z: z + nz * end, half };
   };
-  // The mapped kerb may run through a facade. Reserve the central lane
-  // only, leaving walkways, driveways and covered passages accessible.
-  const inLane = (x: number, z: number) => segs.at(x, z).some(s =>
-    s.carriage && segmentDistance(x, z, s.a, s.b) < Math.min(s.half, 2 * toMerc));
-  return { plants, lamps, shelters, bins, dumpsters, bollards, monuments, fountains, inLane,
+  return { plants, lamps, shelters, bins, dumpsters, monuments, fountains,
     clearOfRails, available, reserveLine, placeMast, fenceFits, facesStreet, entranceWalk };
 }

@@ -379,7 +379,7 @@ export function buildRoadSurface(data: Float32Array, groundEnd = 0): RoadSurface
 }
 
 /** Exact triangle height, selecting the nearest storey when an altitude is supplied. */
-export function surfaceHeight(data: RoadSurfaceData, x: number, z: number, altitude?: number, kind?: 'ground' | 'deck'): number | null {
+export function surfaceHeight(data: RoadSurfaceData, x: number, z: number, altitude?: number, kind?: 'ground' | 'deck', below = Infinity): number | null {
   if ((kind === 'ground' && data.groundEnd === 0) || (kind === 'deck' && data.groundEnd === data.triangles.length)) return null;
   const cx = Math.floor((x - data.x0) / data.cell), cz = Math.floor((z - data.z0) / data.cell);
   if (cx < 0 || cz < 0 || cx >= data.nx || cz >= data.nz) return null;
@@ -409,6 +409,7 @@ export function surfaceHeight(data: RoadSurfaceData, x: number, z: number, altit
     // Float32 coordinates and neighbouring quads can disagree by a few ulps.
     if (u < -1e-4 || v < -1e-4 || u + v > 1.0001) continue;
     const h = triangles[i + 1] + u * (triangles[i + 4] - triangles[i + 1]) + v * (triangles[i + 7] - triangles[i + 1]);
+    if (h >= below) continue;
     const d = altitude == null ? -h : Math.abs(h - altitude);
     // Keep distinct hits only in the overlapping, altitude-aware case.
     if (chooseDeck && best != null && h !== best) (levels ??= [best]).push(h);

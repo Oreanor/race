@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { FENCE_FULL_M, FENCE_HALF_M, MILITARY_FENCE_HEIGHT, type FencePart } from '../tiles/fenceStyle.ts';
 
-// The shapes fences are built of (tiles/fenceStyle): three posts and the panels that hang
+// The shapes fences are built of (tiles/fenceStyle): the posts and the panels that hang
 // between them, one instance a bay. A panel is drawn for a bay one unit long (x from −0.5 to
-// 0.5, stretched to the bay by its instance), y and z in metres; +z faces out of the wood.
+// 0.5, stretched to the bay by its instance), y and z in metres; +z faces out of the park.
 // Everything is a few flat faces: thin boards and laths are one face seen from both sides
 // (drawn twice, so the materials need no double side), bars have three sides.
 
@@ -96,23 +96,6 @@ function ironPost() {
     .done();
 }
 
-/** A square wooden post under a pointed cap. */
-function woodPost() {
-  return new FenceShape()
-    .box(-0.055, 0.055, -0.25, 1.2, -0.055, 0.055, [0, 2])
-    .pyramid(-0.07, 0.07, -0.07, 0.07, 1.2, 1.29)
-    .done();
-}
-
-/** A stone pier: the shaft, a cap stone and its pointed top. */
-function pier() {
-  return new FenceShape()
-    .box(-0.17, 0.17, -0.25, 1.3, -0.17, 0.17, [0, 2])
-    .box(-0.22, 0.22, 1.3, 1.38, -0.22, 0.22, [0])
-    .pyramid(-0.2, 0.2, -0.2, 0.2, 1.38, 1.5)
-    .done();
-}
-
 /** a rail the whole bay long: no ends (the posts hide them) */
 const rail = (shape: FenceShape, y0: number, y1: number, z0: number, z1: number) => shape.box(-0.5, 0.5, y0, y1, z0, z1, [1, 3]);
 
@@ -141,71 +124,6 @@ function estatePanel(length: number) {
   return shape.done();
 }
 
-/** Pickets on two rails behind them: pointed boards, their tops dipping toward mid bay. */
-function picketPanel(length: number, boards: number) {
-  const shape = new FenceShape();
-  rail(shape, 0.28, 0.36, -0.04, -0.005);
-  rail(shape, 0.78, 0.86, -0.04, -0.005);
-  const half = 0.0425 / length;
-  for (let i = 0; i < boards; i++) {
-    const x = -0.5 + (i + 0.5) / boards;
-    const top = 0.97 + 0.21 * (2 * x) ** 2;
-    shape.plate([[x - half, 0.08], [x + half, 0.08], [x + half, top - 0.055], [x, top], [x - half, top - 0.055]], 0.02);
-  }
-  return shape.done();
-}
-
-/** Two board rails and a cross of boards between them, one in front of the other. */
-function crossPanel() {
-  const shape = new FenceShape();
-  rail(shape, 0.24, 0.34, -0.016, 0.016);
-  rail(shape, 0.96, 1.06, -0.016, 0.016);
-  shape.slab([[-0.5, 0.315], [0.5, 0.895], [0.5, 0.985], [-0.5, 0.405]], 0.016, 0.04, [1, 3]);
-  shape.slab([[-0.5, 0.895], [0.5, 0.315], [0.5, 0.405], [-0.5, 0.985]], -0.04, -0.016, [1, 3]);
-  return shape.done();
-}
-
-/** What of a convex outline lies between x = −0.5 and 0.5. */
-function clipToBay(outline: XY[]) {
-  let points = outline;
-  for (const side of [-1, 1]) {
-    const inside = (p: XY) => p[0] * side <= 0.5;
-    const next: XY[] = [];
-    for (let i = 0; i < points.length; i++) {
-      const p = points[i], q = points[(i + 1) % points.length];
-      if (inside(p)) next.push(p);
-      if (inside(p) !== inside(q)) {
-        const t = (0.5 * side - p[0]) / (q[0] - p[0]);
-        next.push([0.5 * side, p[1] + (q[1] - p[1]) * t]);
-      }
-    }
-    points = next;
-  }
-  return points;
-}
-
-/**
- * Garden trellis: thin laths at 45° both ways in a frame of two rails, `pitches` laths to the
- * bay each way (so the pattern runs on from bay to bay).
- */
-function latticePanel(length: number, pitches: number) {
-  const shape = new FenceShape();
-  const y0 = 0.22, y1 = 1.1;
-  rail(shape, 0.16, y0, -0.02, 0.02);
-  rail(shape, y1, 1.16, -0.02, 0.02);
-  // a lath climbs the frame's height over this much of the bay; half its width along the bay
-  const run = (y1 - y0) / length, half = 0.03 / length;
-  for (let j = -Math.ceil(run * pitches); j < pitches; j++) {
-    const x = -0.5 + j / pitches;
-    const lath = clipToBay([[x - half, y0], [x + half, y0], [x + run + half, y1], [x + run - half, y1]]);
-    if (lath.length < 3) continue;
-    shape.plate(lath, 0.008);
-    // and its mirror image, leaning the other way, behind it
-    shape.plate(lath.map(([px, py]): XY => [-px, py]).reverse(), -0.008);
-  }
-  return shape.done();
-}
-
 export function createFenceModels(): Record<FencePart, THREE.BufferGeometry> {
   const militaryPanel = new FenceShape();
   rail(militaryPanel, 0.1, 0.17, -0.025, 0.025);
@@ -214,16 +132,9 @@ export function createFenceModels(): Record<FencePart, THREE.BufferGeometry> {
   for (let i = 1; i < 12; i++) militaryPanel.bar(i / 12 - 0.5, 0.14, MILITARY_FENCE_HEIGHT, 0.008, 0.025);
   return {
     fencePostIron: ironPost(),
-    fencePostWood: woodPost(),
-    fencePier: pier(),
-    fenceSpear: spearPanel(FENCE_FULL_M, 8),
+    fenceSpear: spearPanel(FENCE_FULL_M, 9),
     fenceSpearHalf: spearPanel(FENCE_HALF_M, 4),
     fenceEstate: estatePanel(FENCE_FULL_M),
-    fencePicket: picketPanel(FENCE_FULL_M, 9),
-    fencePicketHalf: picketPanel(FENCE_HALF_M, 4),
-    fenceCross: crossPanel(),
-    fenceLattice: latticePanel(FENCE_FULL_M, 4),
-    fenceLatticeHalf: latticePanel(FENCE_HALF_M, 2),
     fenceMilitaryPost: new FenceShape().box(-0.09, 0.09, -0.35, MILITARY_FENCE_HEIGHT, -0.09, 0.09).done(),
     fenceMilitaryPanel: militaryPanel.done(),
   };

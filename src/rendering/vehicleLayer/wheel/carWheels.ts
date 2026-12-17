@@ -109,9 +109,56 @@ function attachWheels(scene: THREE.Object3D, cutters: Cutter[], style: WheelStyl
   scene.userData.wheelbase = Math.abs(own(cutters.length - 1).x - own(0).x);
 }
 
+/**
+ * A wheel's face as it is seen from outside, ring by ring from the axle to the rim: the colour
+ * of what is in front along rays at the middle of each ring, averaged round it. The spokes and
+ * the dark between them come out as the shade they make together a few pixels across.
+ */
+const facesSeen = new Map<string, THREE.Color[]>();
+function faceRings(style: WheelStyle, front: boolean, rings: number) {
+  const key = JSON.stringify(style) + front + rings;
+  let found = facesSeen.get(key);
+  if (found) return found;
+  const geometry = wheelGeometry(style, 0.6, front);
+  const p = geometry.getAttribute('position').array, c = geometry.getAttribute('color').array;
+  // the first group is the tyre and what is dark behind the disc (wheelSlots); the rest is metal,
+  // brighter where it catches the light than its own colour
+  const metalFrom = (geometry.groups[0]?.count ?? 0) * 3;
+  found = [];
+  for (let ring = 0; ring < rings; ring++) {
+    const radius = style.rim * (ring + 0.5) / rings, sum = new THREE.Color(0, 0, 0);
+    let seen = 0;
+    for (let a = 0; a < 24; a++) {
+      const t = (a + 0.5) / 24 * Math.PI * 2, x = Math.cos(t) * radius, y = Math.sin(t) * radius;
+      let top = -Infinity, hit = -1, u = 0, v = 0;
+      for (let i = 0; i < p.length; i += 9) {
+        const ax = p[i], ay = p[i + 1], bx = p[i + 3], by = p[i + 4], cx = p[i + 6], cy = p[i + 7];
+        const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+        if (Math.abs(d) < 1e-12) continue;
+        const l1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / d, l2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / d;
+        if (l1 < 0 || l2 < 0 || l1 + l2 > 1) continue;
+        const z = l1 * p[i + 2] + l2 * p[i + 5] + (1 - l1 - l2) * p[i + 8];
+        if (z > top) { top = z; hit = i; u = l1; v = l2; }
+      }
+      if (hit < 0) continue;
+      const shine = hit >= metalFrom ? 0.85 : 1;
+      for (let j = 0; j < 3; j++) {
+        const value = (u * c[hit + j] + v * c[hit + 3 + j] + (1 - u - v) * c[hit + 6 + j]) * shine;
+        if (j === 0) sum.r += value; else if (j === 1) sum.g += value; else sum.b += value;
+      }
+      seen++;
+    }
+    found.push(seen ? sum.multiplyScalar(1 / seen) : new THREE.Color('#161616'));
+  }
+  facesSeen.set(key, found);
+  return found;
+}
+
 /** At traffic distance the tyre spans only a few pixels. One draw for all axles,
- * Usually 48 triangles per wheel, with a darker approximation of the model's rim colour. */
-export function distantWheels(scene: THREE.Group, name: string) {
+ * usually 48 triangles per wheel (`sides` 10), with a darker approximation of the model's rim colour.
+ * With `rings` (the middle model, 10-30 px across) the face is that many rings, each the shade
+ * the real wheel's face has there (faceRings). */
+export function distantWheels(scene: THREE.Group, name: string, sides = 10, rings = 0) {
   const mounts = scene.userData.wheelMounts as Cutter[] | undefined;
   if (!mounts?.length) return null;
   const style = { ...defaultWheelStyle, ...stylePresets[name] };
@@ -125,12 +172,18 @@ export function distantWheels(scene: THREE.Group, name: string) {
     parts.push(shape);
   }
   for (const [k, { x, y, face, side, r, width }] of mounts.entries()) {
-    add(new THREE.CylinderGeometry(r, r, width, 10).rotateX(Math.PI / 2)
+    add(new THREE.CylinderGeometry(r, r, width, sides).rotateX(Math.PI / 2)
       .translate(x, y, face - side * width / 2), rubber);
     const disc = r * style.rim, rear = style.kind === 'tractor' && k >= 2;
     const turn = side < 0 ? Math.PI : 0, z = face + side * r * 0.02;
-    if (rear) add(new THREE.RingGeometry(disc * 0.86, disc, 8).rotateY(turn).translate(x, y, z), rim);
-    add(new THREE.CircleGeometry(rear ? disc * style.hub : disc, 8).rotateY(turn).translate(x, y, z), rim);
+    if (rings) {
+      faceRings(style, k < 2, rings).forEach((color, ring) => add((ring
+        ? new THREE.RingGeometry(disc * ring / rings, disc * (ring + 1) / rings, sides - 2)
+        : new THREE.CircleGeometry(disc / rings, sides - 2)).rotateY(turn).translate(x, y, z), color));
+      continue;
+    }
+    if (rear) add(new THREE.RingGeometry(disc * 0.86, disc, sides - 2).rotateY(turn).translate(x, y, z), rim);
+    add(new THREE.CircleGeometry(rear ? disc * style.hub : disc, sides - 2).rotateY(turn).translate(x, y, z), rim);
   }
   return mergeGeometries(parts);
 }

@@ -2,7 +2,7 @@ import './register-game.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { playIntroVideo, INTRO_VIDEO } = await import('../src/rendering/intro/video.ts');
+const { playIntroVideo, INTRO_VIDEO, INTRO_VIDEO_AV1 } = await import('../src/rendering/intro/video.ts');
 
 function player(t) {
   const life = new AbortController();
@@ -25,7 +25,7 @@ function player(t) {
     }
   });
   const video = Object.assign(new EventTarget(), {
-    currentTime: 0, play: t.mock.fn(async () => {}), pause: t.mock.fn(),
+    currentTime: 0, canPlayType: t.mock.fn(() => ''), play: t.mock.fn(async () => {}), pause: t.mock.fn(),
     load: t.mock.fn(), removeAttribute(key) { delete this[key]; },
   });
   const hooks = { status: t.mock.fn(), caption: t.mock.fn(), finish: t.mock.fn(), fallback: t.mock.fn() };
@@ -39,7 +39,7 @@ test('stream overlays follow the decoded time, stay put while stalled and stop o
   const { doc, video, hooks, life, start, tick } = player(t);
   start();
   assert.equal(video.src, INTRO_VIDEO);
-  assert.ok(INTRO_VIDEO.endsWith('/intro/omni-rider-v15.mp4'));
+  assert.ok(INTRO_VIDEO.endsWith('/intro/omni-rider-v17.mp4'));
   video.dispatchEvent(new Event('playing'));
   const current = () => hooks.caption.mock.calls.at(-1).arguments[0]?.key;
   for (const [time, key] of [[2, 'story.epigraph'], [7, 'story.0'], [18, undefined], [64, 'story.present']]) {
@@ -87,6 +87,31 @@ test('a stalled decoder holds a half-faded caption until a new frame is presente
   assert.equal(cue().opacity, 1);
   present(2, { mediaTime: 18 });
   assert.equal(cue(), undefined);
+});
+
+test('AV1 is asked for where it plays, and H.264 takes over from the same second if it fails', async t => {
+  const { video, hooks, start } = player(t);
+  video.canPlayType = () => 'probably';
+  const failure = Promise.withResolvers();
+  video.play.mock.mockImplementationOnce(() => failure.promise);
+  start();
+  assert.equal(video.src, INTRO_VIDEO_AV1);
+  video.currentTime = 12;
+  failure.reject(new DOMException('decode', 'NotSupportedError'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(hooks.fallback.mock.callCount(), 0);
+  video.dispatchEvent(new Event('error'));
+  assert.equal(video.src, INTRO_VIDEO);
+  assert.equal(video.currentTime, 12);
+  assert.equal(video.play.mock.callCount(), 2);
+  video.dispatchEvent(new Event('error'));
+  assert.deepEqual(hooks.fallback.mock.calls.map(call => call.arguments), [[12]]);
+});
+
+test('both cuts of the intro are in place and AV1 is the smaller', async () => {
+  const { statSync } = await import('node:fs');
+  const size = url => statSync(new URL('../public' + url, import.meta.url)).size;
+  assert.ok(size(INTRO_VIDEO_AV1) < size(INTRO_VIDEO) * .75);
 });
 
 test('a missing video still times out during initial loading', t => {

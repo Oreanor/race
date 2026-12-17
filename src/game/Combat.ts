@@ -8,7 +8,7 @@ import { bumpedPlayer, honk, isHeistPursuer, ROAD_HUNTER_RANGE, type TrafficBot 
 import { formatNumber, t } from '@/i18n';
 import { METERS_PER_DEGREE, metersBetween } from './meters.ts';
 import { DINO_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout, robotVoiceFor } from './mech/MechSpec.ts';
-import { FIGHTER_ID } from './Fighter.ts';
+import { FIGHTER_ID, type FighterImpact } from './Fighter.ts';
 import { UFO_ID } from './events/Invasion.ts';
 import { BATTLE_PAINT } from './events/Battle.ts';
 import { LIZARD_ID } from './Spider.ts';
@@ -466,10 +466,10 @@ export class Combat {
     if (!this.game.evadesProjectiles()) this.damagePlayer(amount);
   }
 
-  damagePlayer(amount: number, flash = 220, jetImpactSpeed?: number) {
+  damagePlayer(amount: number, flash = 220, jetImpact?: FighterImpact) {
     if (!this.game.driving || amount <= 0 || this.game.playerHp <= 0 || this.game.fighterInvulnerable) return;
-    // the shield takes the blow (not a jet's crash into the ground)
-    if (jetImpactSpeed == null && this.game.shieldAbsorbs(amount)) return;
+    // the shield takes the blow (not a jet's crash into the ground or a wall)
+    if (jetImpact == null && this.game.shieldAbsorbs(amount)) return;
     const hp = this.game.playerHp;
     this.game.playerHp = Math.max(0, hp - amount);
     const critical = this.game.playerMaxHp * 0.25;
@@ -480,41 +480,41 @@ export class Combat {
     this.game.combatLayer?.flashPlayer(flash);
     // a bank job ends in an arrest (updateHeist), with its own place and bill
     if (this.game.playerHp > 0 || this.game.crime.heist) return;
-    this.wreck(jetImpactSpeed);
+    this.wreck(jetImpact);
   }
 
   /**
    * Our car blew up: the mission we were on is lost, and we come to at the nearest
    * hospital or filling station, whichever is closer, with the bill for it.
    */
-  wreck(jetImpactSpeed?: number) {
+  wreck(jetImpact?: FighterImpact) {
     if (this.death) return;
-    if (jetImpactSpeed == null) {
+    if (jetImpact == null) {
       this.game.combatLayer?.explodePlayer();
       this.game.audio.explosion(null);
     }
     this.game.hauler.release(null);
     this.game.vehicle.throttle = 0;
-    const falling = jetImpactSpeed == null && this.game.fighterAirborne();
+    const falling = jetImpact == null && this.game.fighterAirborne();
     if (!falling) this.game.vehicle.speed = 0;
     // a jet shot down falls trailing black smoke and fire
     if (falling) this.game.combatLayer?.smokePlayer(true);
     const now = performance.now();
     // Let the blast (and a jet's fall) play before the bill and the move.
-    this.death = { until: now + (falling ? 12000 : 2600), falling, jet: falling || jetImpactSpeed != null, puffAt: now + 250, crash: null };
-    if (jetImpactSpeed != null) this.deathImpact(jetImpactSpeed);
+    this.death = { until: now + (falling ? 12000 : 2600), falling, jet: falling || jetImpact != null, puffAt: now + 250, crash: null };
+    if (jetImpact != null) this.deathImpact(jetImpact);
   }
 
   /** Dying: the controls are dead and nothing more can hurt us. */
   get dying() { return this.death != null; }
   private death: { until: number; falling: boolean; jet: boolean; puffAt: number; crash: Position | null } | null = null;
 
-  /** A jet hit the ground at `speed` m/s: it bursts into pieces, then the result. */
-  deathImpact(speed = 0) {
+  /** A jet hit the ground, a roof or a wall: it bursts into pieces, then the result. */
+  deathImpact(impact: FighterImpact = { speed: 0 }) {
     const death = this.death;
     if (!death) return;
     this.game.combatLayer?.explodePlayer(1.3);
-    this.game.combatLayer?.shatterPlayer(speed);
+    this.game.combatLayer?.shatterPlayer(impact.speed, impact.wall);
     this.game.audio.explosion(null);
     this.game.vehicle.speed = 0;
     death.falling = false;

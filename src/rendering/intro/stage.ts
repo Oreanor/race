@@ -15,9 +15,10 @@ import { alliance, type Framing } from './alliance.ts';
 import { invasion, type View } from './invasion.ts';
 import { focusAt, shutterAt, sunAt } from './lens.ts';
 import { disposeScene, ease, v } from './geometry.ts';
-import { atPose, frameAt, SIGNAL_LOSS, SNAP, STILL } from './timeline.ts';
+import { atPose, FINAL_FRAME, frameAt, SIGNAL_LOSS, SNAP, STILL } from './timeline.ts';
 
-export type Stage = { render: (time: number, framing?: Framing) => void; dispose: () => void };
+type Pick = { index: number; right: number; depth: number; scale: number };
+export type Stage = { pick?: (x: number, y: number) => Pick | undefined; render: (time: number, framing?: Framing) => void; dispose: () => void };
 
 // Only the standalone capture view uses this renderer. Restore the shared
 // atlas settings when it closes, including on an aborted proof.
@@ -110,7 +111,8 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
     cleanups.push(second.dispose);
     if (mode === 'capture') cleanups.push(captureFiltering(scene, renderer));
     let lastSize = '';
-    let forward = 0;
+    let edits: Framing | undefined;
+    let forward = FINAL_FRAME.forward;
     function render(seconds: number, framing?: Framing) {
       if (disposed) return;
       const frame = frameAt(seconds);
@@ -144,16 +146,19 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
       second.rescue.visible = frame.shot === 'rescue';
       second.crowd.visible = frame.chapter === 5;
       if (!frozen) {
+        edits = undefined;
         crew.reset();
         fx.reset();
       }
       if (frozen) {
-        if (framing && forward !== framing.forward) {
-          forward = framing.forward;
-          second.moveFormation(forward);
+        const layout: Framing = framing ?? FINAL_FRAME;
+        if (!edits || forward !== layout.forward || edits.offsets !== layout.offsets || edits.removed !== layout.removed || edits.added !== layout.added) {
+          forward = layout.forward;
+          edits = layout;
+          second.moveFormation(forward, edits);
           renderer.shadowMap.needsUpdate = true;
         }
-        second.waterfrontView(frame, framing);
+        second.waterfrontView(frame, frame.time >= STILL ? framing : undefined, layout);
         faceHalos(scene, camera.position, 1, time * 1000);
       } else if (green && street?.root.visible) {
         // Establish the very same lakeside and playground as the next
@@ -198,7 +203,7 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
         if (haze?.root.visible) haze.update(time);
         if (setting === 'siege') first?.update(frame, dt);
         else if (setting === 'base') base?.update(frame, dt);
-        else second.update(frame, dt, camera.position);
+        else second.update(frame, dt, camera.position, framing);
         if (haze?.root.visible) {
           const flare = 1 + .14 * Math.sin(time * 13) + .08 * Math.cos(time * 21);
           fx.light(v(-29, 11, -109), 0xff4a08, 16300 * flare, 80);
@@ -209,7 +214,7 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
         if (time >= 49.4) faceHalos(scene, camera.position, 1, time * 1000);
       }
       // The still editor runs the waterfront choreography once, off screen.
-      if (mode === 'still' && frame.time < STILL) return;
+      if (mode === 'still' && !framing && frame.time < STILL) return;
       backdrop.light(setting, time, camera, focus);
       // Slow motion stretches the pose clock. Sample shadows with every
       // rendered pose, then reuse the map for the frozen dolly.
@@ -226,7 +231,24 @@ export async function makeStage(canvas: HTMLCanvasElement, signal: AbortSignal, 
       focusAt(frame, camera, focusDistance, field);
       post.finish(renderer, ease(time, 13, 30.5), glare);
     }
-    if (mode === 'still') return { render, dispose };
+    if (mode === 'still') return { render, dispose, pick(x, y) {
+      const ray = new THREE.Raycaster();
+      ray.layers.enableAll();
+      ray.setFromCamera(new THREE.Vector2(x, y), camera);
+      const owners = new Map<THREE.Object3D, number>();
+      second.vehicles().forEach((root, index) => root.traverseVisible(obj => {
+        if (obj instanceof THREE.Mesh && !obj.material.transparent) owners.set(obj, index);
+      }));
+      crew.dragon.heads.forEach(({ head }, i) => head.traverseVisible(obj => {
+        if (obj instanceof THREE.Mesh) owners.set(obj, -1 - i);
+      }));
+      const hit = ray.intersectObjects([...owners.keys()], false)[0];
+      if (!hit) return;
+      const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).setY(0).normalize();
+      const depth = -hit.point.clone().applyMatrix4(camera.matrixWorldInverse).z;
+      return { index: owners.get(hit.object)!, right: right.x, depth: right.z,
+        scale: 2 * depth * Math.tan(camera.fov * Math.PI / 360) / canvas.clientHeight };
+    } };
     // Warm the programs used by the different casts while the screen is black.
     for (const t of [5, 9, 21.76, 35.96, 40.2, 49.4, 54, 0]) {
       render(atPose(t));

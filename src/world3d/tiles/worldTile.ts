@@ -17,14 +17,15 @@ import { surfaceMetadata, surfaceIndexType, type SurfaceBounds, type SurfaceCell
 type Pt = [number, number];
 import { EARTH_RADIUS, latFromMercator, tileCorner, tileSpan, type TileId } from '../mercator.ts';
 import { buildVegetation, vegetationTransferables, type VegetationData } from './vegetationTile.ts';
-import { HEDGE_HALF, LAWN_HALF, planStreets } from './streetscape.ts';
-import { roadStyle, isPedestrian, isPedestrianPaving, roadDeckHalf, railKind, RAIL_MAST_OFFSET, RAIL_CONTACT_HEIGHT, RAIL_CATENARY_HEIGHT, TRACK_REPEAT, RAIL_HALF_GAUGE, TRACK_HALF, type RailMast } from './roadStyle.ts';
+import { HEDGE_HALF, LAWN_HALF, planStreets, streetLanes } from './streetscape.ts';
+import { ASPHALT, roadStyle, isPedestrian, isPedestrianPaving, roadDeckHalf, railKind, RAIL_MAST_OFFSET, RAIL_CONTACT_HEIGHT, RAIL_CATENARY_HEIGHT, TRACK_REPEAT, RAIL_HALF_GAUGE, TRACK_HALF, type RailLineKind, type RailMast } from './roadStyle.ts';
 import { CORNER_RADIUS, streetCorners, streetKerbs, WALK_CLEARANCE, WALK_WIDTH, ZEBRA_HALF, type Crossing, type KerbPlan } from './streetKerbs.ts';
 import { railBed, type RailPiece, type TrackSection } from './railBed.ts';
-import { builtUpAt, type Frontage } from './roadside.ts';
+import { builtUpAt, type BuiltUp, type Frontage } from './roadside.ts';
 import { planBridgeRoutes } from './bridgeRoutes.ts';
 import { joinRoadForks } from './roadForks.ts';
 import { finishApproaches, hasEntrance } from './roadApproaches.ts';
+import { SolidPaint, type PaintEnd } from './solidPaint.ts';
 import { buildParapets, PARAPET, PARAPET_WIDTH, type Parapet } from './parapets.ts';
 import { subtractConvex } from './roofCut.ts';
 import { FULL_SHOULDER, ONE_SURFACE, PARALLEL_SIN, RAIL_PAIR_WIDTH, ROAD_CLEARANCE_MIN, type RoadDeck as Deck, type RoadWay as Way, type PlannedRoad as Planned, type RoadSurfaces as Surfaces, type RoadXY as XY } from './roadNetwork.ts';
@@ -736,9 +737,54 @@ function transportWays(layer: VectorTile['layers'][string], onPaving?: (feature:
       lift: style ? style.lift + 0.04 : undefined,
       half: style ? roadDeckHalf(style) : rail?.tram ? 2.1 : RAIL_DECK_HALF,
       source: feature.id == null ? undefined : cls + ':' + feature.id,
+      lane: laneOf(p, cls, isPedestrian(cls, sub)),
     });
   }
   return ways;
+}
+
+/** The car reaches 1.2 m each side. Keep a little turning space without
+ * clearing houses across the whole stylised pavement. */
+function laneOf(p: VectorTileFeature['properties'], cls: string, foot: boolean): Way['lane'] {
+  if (foot || p.brunnel || Number(p.layer)) return;
+  const main = /^(motorway|trunk|primary|secondary|tertiary)$/.test(cls), passage = p.passage === true;
+  if (!main && !passage && !/^(minor|residential|unclassified|living_street)$/.test(cls)) return;
+  return { half: main ? 2 : 1.75, main, passage };
+}
+
+/** A line shortened by this much from its start. Empty when nothing is left. */
+function pullBack(line: XY[], by: number): XY[] {
+  for (let i = 1; i < line.length; i++) {
+    const p = line[i - 1], q = line[i], length = Math.hypot(q.x - p.x, q.y - p.y);
+    if (length > by) return [{ x: p.x + (q.x - p.x) * by / length, y: p.y + (q.y - p.y) * by / length }, ...line.slice(i)];
+    by -= length;
+  }
+  return [];
+}
+
+/** Register the streets of this tile and the ones round it from the mapped lines alone.
+ * The map-only tile, the full one and the neighbour across the edge then trim a house
+ * alike. Heights would differ: only the full tile solves its ramps. */
+function registerLanes(lanes: ReturnType<typeof streetLanes>, ways: Map<number, Way>, extra: Map<number, Way> | undefined, extent: number, k: number, toMerc: number) {
+  const mapped = new Map(extra);
+  // Cut at the edge as the neighbours' lines are: each side rounds the same arms.
+  for (const [i, way] of ways) mapped.set(i, { ...way, lines: way.lines.flatMap(line => clipLineBox(line, 0, 0, extent, extent)) });
+  const uses = new Map<string, number>();
+  for (const way of mapped.values()) if (!way.foot && !way.rail) for (const line of way.lines) for (const { x, y } of line)
+    uses.set(x + ',' + y, (uses.get(x + ',' + y) ?? 0) + 1);
+  // Nobody drives on past a dead end. A garage standing right there keeps its
+  // front, and a raised driveway still reaches the door.
+  const free = ({ x, y }: XY) => uses.get(x + ',' + y) === 1 && x % extent !== 0 && y % extent !== 0;
+  for (const [i, lines] of roundedRoadLines(mapped, new Map(), toMerc / k)) {
+    const lane = mapped.get(i)!.lane;
+    if (lane) for (let line of lines) {
+      const half = lane.half * toMerc, last = line[line.length - 1];
+      if (free(line[0])) line = pullBack(line, half / k);
+      if (free(last)) line = pullBack([...line].reverse(), half / k).reverse();
+      for (let j = 1; j < line.length; j++)
+        lanes.add([line[j - 1].x * k, line[j - 1].y * k], [line[j].x * k, line[j].y * k], half, lane.main, lane.passage);
+    }
+  }
 }
 
 /** Solve connected routes before constructing their shared junction sections. */
@@ -1132,6 +1178,9 @@ type DeckSides = {
 const EMBANK_DEPTH = 2.5;
 const EMBANK = hex('#7f7b73');
 
+/** A wheel over an edge this high (m) does not come back: the side of a raised road is guarded from here. */
+const GUARD_DROP = 0.6;
+
 function deckStructure(builder: RoadBuilder, deck: Deck, half: number, surfaces: Surfaces, plan: Map<number, Planned>, selfId: number, sides: DeckSides) {
   const { toMerc, groundAt } = surfaces;
   const n = deck.pts.length;
@@ -1241,12 +1290,20 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, surfaces:
       // wall and no slab end across it
       const ha = deckHeight(deck, i - 1, ...pa), hb = deckHeight(deck, i, ...pb);
       const tail = tails.get(sgn * i);
+      // A ramp is guarded by the drop beside it, not by its height over its own axis: across a
+      // slope the lower side falls away first. Narrow driveways and paths keep their sides open.
+      const fall = (p: Pt, inner: Pt, h: number) =>
+        h - surfaces.driveAt(p[0] + (p[0] - inner[0]) / wall * 0.8 * toMerc, p[1] + (p[1] - inner[1]) / wall * 0.8 * toMerc);
+      const steep = !sides.plate && Math.min(a.half, b.half) >= 2.4 * toMerc + wall
+        && Math.max(fall(pa, ia, ha), fall(pb, ib, hb)) > GUARD_DROP;
       for (const run of tail?.runs ?? parapetRuns(deck, i, sgn, half, toMerc, plan, selfId, sides.covered)) {
-        const [t0, t1] = run, guard = high || tail?.guard === run;
+        const [t0, t1] = run, guard = high || steep || tail?.guard === run;
         const p0 = lerp(pa, pb, t0), p1 = lerp(pa, pb, t1), i0 = lerp(ia, ib, t0), i1 = lerp(ia, ib, t1);
         const h0 = ha + (hb - ha) * t0, h1 = ha + (hb - ha) * t1;
+        let wallFace: number | undefined;
         if (solid) {
           const g0 = bedA + (bedB - bedA) * t0, g1 = bedA + (bedB - bedA) * t1;
+          wallFace = builder.positions.length / 3;
           const lip = (t: number) => guard || !deck.approach ? 0.05 : (1 - t) * deckLift(deck, i - 1) + t * deckLift(deck, i);
           builder.quad([[...p0, g0, -EMBANK_DEPTH], [...p1, g1, -EMBANK_DEPTH], [...p1, h1, lip(t1)], [...p0, h0, lip(t0)]], shade(EMBANK, f));
           // the wall stops a car, and only the wall: a body under the whole width also stood
@@ -1259,8 +1316,9 @@ function deckStructure(builder: RoadBuilder, deck: Deck, half: number, surfaces:
           roofEnd = Math.max(roofEnd, t1);
         }
         if (!guard) continue;
-        builder.parapets.push({a:{p:p0,inner:i0,h:h0},b:{p:p1,inner:i1,h:h1},
-          face:shade(CONCRETE,f), back:shade(CONCRETE,1.05-f*0.25), cap:PARAPET_TOP});
+        const foot = (t: number, h: number): [number, number] => solid ? [bedA + (bedB - bedA) * t, -EMBANK_DEPTH] : [h, -SLAB];
+        builder.parapets.push({a:{p:p0,inner:i0,h:h0,foot:foot(t0,h0)},b:{p:p1,inner:i1,h:h1,foot:foot(t1,h1)},
+          wall:wallFace, skirt:shade(solid ? EMBANK : CONCRETE,f), face:shade(CONCRETE,f), back:shade(CONCRETE,1.05-f*0.25), cap:PARAPET_TOP});
       }
     }
     if (mapped) continue;
@@ -1572,22 +1630,87 @@ function trackStrip(out: RoadBuilder, a: TrackSection, b: TrackSection, offset: 
   }
 }
 
-/** Round only conspicuous corners of long chords. Keep the drawn centre within
- * 18 cm of the train path and leave endpoints, tile seams and switch tips alone. */
+type TrackLine = { line: XY[]; kind: RailLineKind };
+const sameTrack = (a: RailLineKind, b: RailLineKind) => a.tram === b.tram && a.gauge === b.gauge && a.wired === b.wired;
+
+/** One track, however many map features it is cut into. Lines that meet end to end are
+ * one rail: they share the section at the joint, the sleeper phase and the masts' spacing.
+ * At a switch the straightest pair carries on and the branch starts from its side. */
+function joinTracks(lines: TrackLine[]): TrackLine[] {
+  const key = (p: XY) => p.x + ',' + p.y;
+  const tips = new Map<string, { i: number; end: 0 | 1; dx: number; dy: number }[]>();
+  lines.forEach(({ line }, i) => {
+    if (line.length < 2) return;
+    for (const end of [0, 1] as const) {
+      const p = end ? line[line.length - 1] : line[0], q = end ? line[line.length - 2] : line[1];
+      const len = Math.hypot(p.x - q.x, p.y - q.y);
+      if (!len) continue;
+      const tip = { i, end, dx: (p.x - q.x) / len, dy: (p.y - q.y) / len }, list = tips.get(key(p));
+      if (list) list.push(tip); else tips.set(key(p), [tip]);
+    }
+  });
+  // the line each end runs on into
+  const next = new Map<string, { i: number; end: 0 | 1 }>();
+  for (const list of tips.values()) {
+    const pairs: { a: typeof list[number]; b: typeof list[number]; cos: number }[] = [];
+    for (let m = 0; m < list.length; m++) for (let n = m + 1; n < list.length; n++) {
+      const a = list[m], b = list[n], cos = -(a.dx * b.dx + a.dy * b.dy);
+      if (a.i !== b.i && cos > 0.7 && sameTrack(lines[a.i].kind, lines[b.i].kind)) pairs.push({ a, b, cos });
+    }
+    for (const { a, b } of pairs.sort((p, q) => q.cos - p.cos)) {
+      if (next.has(a.i + ':' + a.end) || next.has(b.i + ':' + b.end)) continue;
+      next.set(a.i + ':' + a.end, b);
+      next.set(b.i + ':' + b.end, a);
+    }
+  }
+  const out: TrackLine[] = [], done = new Set<number>();
+  const walk = (i: number, from: 0 | 1) => {
+    const line: XY[] = [];
+    for (let at: { i: number; end: 0 | 1 } | undefined = { i, end: from }; at && !done.has(at.i);) {
+      done.add(at.i);
+      const piece: XY[] = at.end ? lines[at.i].line.slice().reverse() : lines[at.i].line;
+      for (let j = line.length ? 1 : 0; j < piece.length; j++) line.push(piece[j]);
+      at = next.get(at.i + ':' + (1 - at.end));
+    }
+    out.push({ line, kind: lines[i].kind });
+  };
+  // open ends first, what is left are closed loops
+  lines.forEach((_, i) => {
+    if (done.has(i)) return;
+    if (!next.has(i + ':0')) walk(i, 0);
+    else if (!next.has(i + ':1')) walk(i, 1);
+  });
+  lines.forEach((_, i) => { if (!done.has(i)) walk(i, 0); });
+  return out;
+}
+
+/** how far (m) the drawn bend may leave the mapped corner: less than a car's own overhang there */
+const RAIL_EASE = 0.45;
+
+/** Steel bends, it has no corners: lay an arc in place of every visible one. The trains run
+ * along the mapped chords, so the arc stays within RAIL_EASE of them, and leaves endpoints,
+ * tile seams and switch tips alone. */
 function railCurve(line: XY[], unitsPerMeter: number, extent: number) {
   let out: XY[] | undefined;
   const margin = 4 * unitsPerMeter;
   for (let i = 1; i + 1 < line.length; i++) {
     const a = line[i - 1], q = line[i], b = line[i + 1];
     const ux = q.x - a.x, uz = q.y - a.y, vx = b.x - q.x, vz = b.y - q.y;
-    const dot = ux * vx + uz * vz, turn = Math.abs(ux * vz - uz * vx);
-    if (turn > dot * 0.1 && turn < dot && q.x > margin && q.x < extent - margin && q.y > margin && q.y < extent - margin) {
-      const u = Math.hypot(ux, uz), v = Math.hypot(vx, vz);
-      if (Math.min(u, v) > margin) {
-        const distance = Math.min(0.24 * Math.min(u, v), 0.18 * unitsPerMeter / Math.sqrt(0.5 - 0.5 * dot / (u * v)));
+    const dot = ux * vx + uz * vz, cross = ux * vz - uz * vx, turn = Math.abs(cross);
+    if (turn > dot * 0.085 && turn < dot * 1.2 && q.x > margin && q.x < extent - margin && q.y > margin && q.y < extent - margin) {
+      const u = Math.hypot(ux, uz), v = Math.hypot(vx, vz), angle = Math.atan2(turn, dot);
+      // The arc must not cross the seam: the next tile does not know of this corner.
+      const seam = Math.min(q.x, extent - q.x, q.y, extent - q.y);
+      const tangent = Math.min(0.48 * u, 0.48 * v, seam, RAIL_EASE * unitsPerMeter / Math.tan(angle / 4));
+      if (tangent > 0.5 * unitsPerMeter) {
         out ??= line.slice(0, i);
-        out.push({ x: q.x - ux * distance / u, y: q.y - uz * distance / u },
-          { x: q.x + vx * distance / v, y: q.y + vz * distance / v });
+        // Points on the circle touching both chords, one to about two degrees of the bend.
+        const radius = tangent / Math.tan(angle / 2), side = Math.sign(cross), steps = Math.min(16, Math.ceil(angle / 0.035));
+        const sx = q.x - ux / u * tangent, sz = q.y - uz / u * tangent;
+        for (let n = 0; n <= steps; n++) {
+          const t = angle * n / steps, along = radius * Math.sin(t), across = side * radius * (1 - Math.cos(t));
+          out.push({ x: sx + ux / u * along - uz / u * across, y: sz + uz / u * along + ux / u * across });
+        }
         continue;
       }
     }
@@ -1595,6 +1718,33 @@ function railCurve(line: XY[], unitsPerMeter: number, extent: number) {
   }
   out?.push(line[line.length - 1]);
   return out ?? line;
+}
+
+/** The same arc for a track on its deck, whose stations already carry their height. `part` is the
+ * deck piece a section starts. The deck keeps its corner: the arc stays well inside its width. */
+function railCurveOnDeck(sections: (TrackSection & { h: number; part: number })[], toMerc: number, span: number) {
+  return sections.flatMap((q, i) => {
+    const a = sections[i - 1], b = sections[i + 1];
+    if (!a || !b) return [q];
+    const ux = q.x - a.x, uz = q.z - a.z, vx = b.x - q.x, vz = b.z - q.z;
+    const dot = ux * vx + uz * vz, cross = ux * vz - uz * vx, turn = Math.abs(cross);
+    if (turn <= dot * 0.085 || turn >= dot * 1.2) return [q];
+    const u = Math.hypot(ux, uz), v = Math.hypot(vx, vz), angle = Math.atan2(turn, dot);
+    const seam = Math.min(q.x, span - q.x, q.z, span - q.z);
+    const tangent = Math.min(0.48 * u, 0.48 * v, seam, RAIL_EASE * toMerc / Math.tan(angle / 4));
+    if (tangent <= 0.5 * toMerc) return [q];
+    const radius = tangent / Math.tan(angle / 2), side = Math.sign(cross), steps = Math.min(16, Math.ceil(angle / 0.035));
+    const flip = -uz * q.normal[0] + ux * q.normal[1] < 0 ? -1 : 1;
+    return Array.from({ length: steps + 1 }, (_, n) => {
+      const t = angle * n / steps, along = radius * Math.sin(t), across = side * radius * (1 - Math.cos(t));
+      const dx = (ux * Math.cos(t) - side * uz * Math.sin(t)) / u, dz = (uz * Math.cos(t) + side * ux * Math.sin(t)) / u;
+      const w = (2 * n / steps - 1) * tangent, to = w < 0 ? a : b, f = Math.abs(w) / (w < 0 ? u : v);
+      return {
+        x: q.x + ux / u * (along - tangent) - uz / u * across, z: q.z + uz / u * (along - tangent) + ux / u * across,
+        h: q.h + (to.h - q.h) * f, v: q.v + (to.v - q.v) * f, normal: [-dz * flip, dx * flip] as Pt, part: w < 0 ? a.part : q.part,
+      };
+    });
+  });
 }
 
 /** Intersection of the two offset lines, bounded at hairpins and tiny map segments. */
@@ -1608,6 +1758,9 @@ function railJoint(nx: number, nz: number, dx: number, dz: number, length: numbe
   const scale = Math.min(2 / sum, 1.5, Math.sqrt(1 + limit * limit)) / sum;
   return [sx * scale, sz * scale];
 }
+
+/** the top of the steel over the ground (m), clear of the asphalt at a crossing, and over a deck */
+const GROUND_HEAD = 0.22, DECK_HEAD = 0.115;
 
 function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k: number, at: Surfaces, bridges: number[], ways: Map<number, Way>, plan: Map<number, Planned>, masts: RailMast[], bed: RoadBuilder, spans: ReturnType<typeof bridgeSpans>, covered?: SlabCover) {
   const toMerc = at.toMerc, groundAt = at.driveAt;
@@ -1690,9 +1843,18 @@ function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k
     }
   }
   const terminal = (p: XY) => interior(p) && railNodes.get(node(p)) === 1;
+  const onGround: TrackLine[] = [];
+  // Where a track comes down from its deck, the ground piece takes over the deck's own section.
+  const touchdowns = new Map<string, Pt>(), groundEnds = new Set<string>();
+  const spot = (x: number, z: number) => Math.round(x * 100) + ',' + Math.round(z * 100);
   for (const [i, way] of ways) {
     const kind = railKind(layer.feature(i).properties);
-    if (!kind) continue;
+    if (kind) for (const line of plan.get(i)?.rest ?? way.lines) {
+      onGround.push({ line, kind });
+      for (const p of [line[0], line[line.length - 1]]) if (p) groundEnds.add(spot(p.x * k, p.y * k));
+    }
+  }
+  const tracksOf = (kind: RailLineKind, bridge = false) => {
     const { tram } = kind;
     const gauge = kind.gauge * toMerc;
     // Scale the painted rail feet with the gauge, including narrow gauge and funiculars.
@@ -1703,14 +1865,17 @@ function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k
         else trackStrip(bed, a, b, 0, halfBed, 0.06, ballast, 1, -1, bank);
       }
       // The steel alone clears asphalt at level crossings. Trams sit in a recessed groove.
-      const headY = a.h == null ? 0.22 : tram ? 0.19 : 0.115;
+      const headY = a.h == null ? GROUND_HEAD : tram ? 0.19 : DECK_HEAD;
+      // The last deck piece brings the steel to the height it has on the ground.
+      const meet = (p: TrackSection) => tram || p.h == null || !groundEnds.has(spot(p.x, p.z)) ? p : { ...p, h: p.h + GROUND_HEAD - DECK_HEAD };
+      const headA = meet(a), headB = meet(b);
       for (const side of [-1, 1]) {
         if (tram) trackStrip(builder, a, b, side * gauge, 0.07 * toMerc, 0.185, groove);
-        trackStrip(builder, a, b, side * gauge, 0.032 * toMerc, headY, head, 1, -1, bank);
+        trackStrip(builder, headA, headB, side * gauge, 0.032 * toMerc, headY, head, 1, -1, bank);
       }
       // The road wearing course sits above the sleepers on a raised
       // crossing. Continue just the two steel heads over its triangles.
-      if (tram || way.bridge || a.h == null || b.h == null) return;
+      if (tram || bridge || a.h == null || b.h == null) return;
       for (const { deck, n } of deckPiecesAt(plan, (a.x + b.x) / 2, (a.z + b.z) / 2)) {
         if (!deck.approach) continue;
         for (const side of [-1, 1]) {
@@ -1730,8 +1895,13 @@ function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k
         }
       }
     };
-    const planned = plan.get(i);
-    for (const deck of planned?.decks ?? []) {
+    return { halfBed, track };
+  };
+  for (const [i, way] of ways) {
+    const kind = railKind(layer.feature(i).properties);
+    if (!kind) continue;
+    const { tram } = kind, { halfBed, track } = tracksOf(kind, way.bridge);
+    for (const deck of plan.get(i)?.decks ?? []) {
       // a railway bridge is wider than its track (walkways, cable runs) and carries a truss;
       // tracks side by side share one plate
       const half = (tram ? 2.1 : RAIL_DECK_HALF) * toMerc;
@@ -1742,6 +1912,7 @@ function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k
       });
       pushDeck(bridges, deck, half);
       const sections = deckSections(deck, halfBed);
+      for (const { x, z, normal } of [sections[0], sections[sections.length - 1]]) touchdowns.set(spot(x, z), normal);
       // The groove sits only millimetres above the asphalt. Even the
       // small grade difference between staggered samples can bury it.
       if (tram) for (const section of sections) {
@@ -1754,62 +1925,69 @@ function railTracks(builder: RoadBuilder, layer: VectorTile['layers'][string], k
           break;
         }
       }
-      for (let n = 1; n < sections.length; n++) {
+      const stations = sections.map((section, n) => ({ ...section, v: deck.s[n] / (toMerc * TRACK_REPEAT), part: n + 1 }));
+      const steel = tram ? stations : railCurveOnDeck(stations, toMerc, layer.extent * k);
+      for (let n = 1; n < steel.length; n++)
+        track(steel[n - 1], steel[n], bankContacts.has(steel[n - 1].part) ? deck.bank : undefined);
+      for (let n = 1; kind.wired && n < sections.length; n++) {
         const a = sections[n - 1], b = sections[n];
-        track({ ...a, v: deck.s[n - 1] / (toMerc * TRACK_REPEAT) }, { ...b, v: deck.s[n] / (toMerc * TRACK_REPEAT) },
-          bankContacts.has(n) ? deck.bank : undefined);
-        if (kind.wired) overhead(a.x, a.z, a.h, b.x, b.z, b.h, ...a.normal, 0, 0);
+        overhead(a.x, a.z, a.h, b.x, b.z, b.h, ...a.normal, 0, 0);
       }
     }
-    for (const source of planned?.rest ?? way.lines) {
-      const line = tram ? source : railCurve(source, toMerc / k, layer.extent);
-      let previous: TrackSection | undefined;
-      let traveled = 0;
-      const halfSpan = MAST_STEP / 2;
-      let station = 1;
-      const sag = (s: number) => 0.2 * (1 - 4 * (s / MAST_STEP - Math.round(s / MAST_STEP)) ** 2);
-      for (let j = 0; j + 1 < line.length; j++) {
-        const cut = clipSegment(line[j].x, line[j].y, line[j + 1].x, line[j + 1].y, layer.extent);
-        if (!cut) continue;
-        const [ax, az, bx, bz] = [cut[0] * k, cut[1] * k, cut[2] * k, cut[3] * k];
-        const len = Math.hypot(bx - ax, bz - az);
-        if (len < 1e-9) continue;
-        const nx = -(bz - az) / len, nz = (bx - ax) / len;
-        const lenM = len / toMerc;
-        const a: TrackSection = previous && Math.abs(previous.x - ax) + Math.abs(previous.z - az) < 1e-6
-          ? previous : { x: ax, z: az, normal: [nx, nz], v: traveled / TRACK_REPEAT };
-        traveled += lenM;
-        const next = line[j + 2];
-        const normal: Pt = next && cut[2] === line[j + 1].x && cut[3] === line[j + 1].y
-          ? railJoint(nx, nz, next.x * k - bx, next.y * k - bz, len, halfBed) : [nx, nz];
-        const b: TrackSection = { x: bx, z: bz, normal, v: traveled / TRACK_REPEAT };
-        track(a, b);
-        previous = b;
-        if (!tram) {
-          if (kind.wired) {
-            let px = ax, pz = az, ph = groundAt(ax, az), drop = sag(traveled - lenM);
-            const mast = (x: number, z: number, ground: number) => masts.push({
-              x: x + nx * RAIL_MAST_OFFSET * toMerc, z: z + nz * RAIL_MAST_OFFSET * toMerc,
-              yaw: Math.atan2(nz, -nx), ground,
-            });
-            const end = j + 2 === line.length && terminal(line[j + 1]);
-            if (j === 0 && terminal(line[0])) {
-              mast(ax, az, ph);
-              drop = 0;
-            }
-            for (; station * halfSpan <= traveled; station++) {
-              const t = 1 - (traveled - station * halfSpan) / lenM;
-              const x = ax + (bx - ax) * t, z = az + (bz - az) * t, h = groundAt(x, z);
-              const support = station % 2 === 1;
-              const nextDrop = support ? 0 : 0.2;
-              overhead(px, pz, ph, x, z, h, nx, nz, drop, nextDrop);
-              if (support && !(end && traveled - station * halfSpan < 5)) mast(x, z, h);
-              px = x; pz = z; ph = h; drop = nextDrop;
-            }
-            const bh = groundAt(bx, bz);
-            if (end) mast(bx, bz, bh);
-            if (px !== bx || pz !== bz) overhead(px, pz, ph, bx, bz, bh, nx, nz, drop, end ? 0 : sag(traveled));
+  }
+  for (const { line: source, kind } of joinTracks(onGround)) {
+    const { tram } = kind, { halfBed, track } = tracksOf(kind);
+    const line = tram ? source : railCurve(source, toMerc / k, layer.extent);
+    const landing = (x: number, z: number, nx: number, nz: number): Pt | undefined => {
+      const n = touchdowns.get(spot(x, z)), dot = n && n[0] * nx + n[1] * nz;
+      return !n || Math.abs(dot!) < 0.7 ? undefined : dot! < 0 ? [-n[0], -n[1]] : n;
+    };
+    let previous: TrackSection | undefined;
+    let traveled = 0;
+    const halfSpan = MAST_STEP / 2;
+    let station = 1;
+    const sag = (s: number) => 0.2 * (1 - 4 * (s / MAST_STEP - Math.round(s / MAST_STEP)) ** 2);
+    for (let j = 0; j + 1 < line.length; j++) {
+      const cut = clipSegment(line[j].x, line[j].y, line[j + 1].x, line[j + 1].y, layer.extent);
+      if (!cut) continue;
+      const [ax, az, bx, bz] = [cut[0] * k, cut[1] * k, cut[2] * k, cut[3] * k];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 1e-9) continue;
+      const nx = -(bz - az) / len, nz = (bx - ax) / len;
+      const lenM = len / toMerc;
+      const a: TrackSection = previous && Math.abs(previous.x - ax) + Math.abs(previous.z - az) < 1e-6
+        ? previous : { x: ax, z: az, normal: landing(ax, az, nx, nz) ?? [nx, nz], v: traveled / TRACK_REPEAT };
+      traveled += lenM;
+      const next = line[j + 2];
+      const normal: Pt = next && cut[2] === line[j + 1].x && cut[3] === line[j + 1].y
+        ? railJoint(nx, nz, next.x * k - bx, next.y * k - bz, len, halfBed) : landing(bx, bz, nx, nz) ?? [nx, nz];
+      const b: TrackSection = { x: bx, z: bz, normal, v: traveled / TRACK_REPEAT };
+      track(a, b);
+      previous = b;
+      if (!tram) {
+        if (kind.wired) {
+          let px = ax, pz = az, ph = groundAt(ax, az), drop = sag(traveled - lenM);
+          const mast = (x: number, z: number, ground: number) => masts.push({
+            x: x + nx * RAIL_MAST_OFFSET * toMerc, z: z + nz * RAIL_MAST_OFFSET * toMerc,
+            yaw: Math.atan2(nz, -nx), ground,
+          });
+          const end = j + 2 === line.length && terminal(line[j + 1]);
+          if (j === 0 && terminal(line[0])) {
+            mast(ax, az, ph);
+            drop = 0;
           }
+          for (; station * halfSpan <= traveled; station++) {
+            const t = 1 - (traveled - station * halfSpan) / lenM;
+            const x = ax + (bx - ax) * t, z = az + (bz - az) * t, h = groundAt(x, z);
+            const support = station % 2 === 1;
+            const nextDrop = support ? 0 : 0.2;
+            overhead(px, pz, ph, x, z, h, nx, nz, drop, nextDrop);
+            if (support && !(end && traveled - station * halfSpan < 5)) mast(x, z, h);
+            px = x; pz = z; ph = h; drop = nextDrop;
+          }
+          const bh = groundAt(bx, bz);
+          if (end) mast(bx, bz, bh);
+          if (px !== bx || pz !== bz) overhead(px, pz, ph, bx, bz, bh, nx, nz, drop, end ? 0 : sag(traveled));
         }
       }
     }
@@ -1964,9 +2142,12 @@ function neighbourDeckSurfaces(extra: Map<number, Way>, plan: Map<number, Planne
   }
 }
 
-function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driveAt: Surfaces['driveAt'], bridges: number[], groundSurface: number[], deckSurface: number[], furniture: Furniture, neighbours: { dx: number; dy: number; vt: VectorTile }[], bed: RoadBuilder, features: GeoFeature[], builtUp: Frontage, lite = false) {
+function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driveAt: Surfaces['driveAt'], bridges: number[], groundSurface: number[], deckSurface: number[], furniture: Furniture, neighbours: { dx: number; dy: number; vt: VectorTile }[], bed: RoadBuilder, features: GeoFeature[], builtUp: BuiltUp, lite = false) {
   const landings: [Pt, Pt][] = [];
   const railLandings: number[] = [];
+  const lanes = streetLanes(at.toMerc);
+  /** the pavement of any road at this height, for the walls between two roads */
+  let roadBeside: ((x: number, z: number, h: number) => number | null) | undefined;
   const pitchLines = furniture.lines;
   const towerSpots = new Set<string>();
   const occupied = buildingSites(vt, span, neighbours);
@@ -1990,6 +2171,7 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
     const ways = transportWays(layer, feature => pavePedestrianArea(builder, feature, k));
     builder.edgeClip = false;
     const extra = neighbours.length ? neighbourWays(neighbours, layer.extent) : undefined;
+    registerLanes(lanes, ways, extra, layer.extent, k, toMerc);
     let plan = lite ? new Map<number, Planned>() : planBridges(ways, layer.extent, span, at, extra);
     const approaches = lite ? undefined : finishApproaches(ways, plan, layer, k, at, occupied, features);
     if (approaches?.changed) {
@@ -2177,9 +2359,23 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
       builder.captureSurface = false;
     }
     if (extra) neighbourDeckSurfaces(extra, plan, span, toMerc, deckSurface, bridges);
+    const streets = groundRoadGrids.get(plan);
+    roadBeside = (x, z, h) => {
+      for (const { deck, n } of deckPiecesAt(plan, x, z)) {
+        if (deck.bank) continue;
+        const y = pavementHeight(deck, deck.half?.[n] ?? 4.2 * toMerc, n, x, z, true);
+        if (y != null && Math.abs(y - h) < ONE_SURFACE) return y;
+      }
+      const y = streets?.blocked(x, z) ? driveAt(x, z) + 0.09 : null;
+      return y != null && Math.abs(y - h) < ONE_SURFACE ? y : null;
+    };
     // Kerbs and paint share the junction and road index.
     if (details) {
-      streetDetails(marks, edges, layer, ways, arms, drawn, plan, k, toMerc, driveAt, builtUp, details, furniture.shelters);
+      // A street in a town or a suburb is paved on both sides all along, past gardens, woods
+      // and empty plots too. Only a road with no houses around goes without, and an open shore.
+      const paved: Frontage = (x, z, nx, nz) => builtUp(x, z, nx, nz)
+        || builtUp.settled(x, z) && at.waterAt(x + 1.5 * WALK_WIDTH * toMerc * nx, z + 1.5 * WALK_WIDTH * toMerc * nz) == null;
+      streetDetails(marks, edges, layer, ways, arms, drawn, plan, k, toMerc, driveAt, paved, details, furniture.shelters);
     }
   } else if (!lite) {
     // A tile without axes of its own may still contain part of a wide deck.
@@ -2192,9 +2388,14 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
   }
   builder.groundAt = driveAt;
   builder.captureSurface = false;
-  buildParapets(builder, at.toMerc);
+  buildParapets(builder, at.toMerc, roadBeside, corners => {
+    builder.surface = deckSurface;
+    builder.captureSurface = true;
+    for (let i = 1; i + 1 < corners.length; i++) builder.triangle([corners[0], corners[i], corners[i + 1]], hex(ASPHALT), 'up');
+    builder.captureSurface = false;
+  });
   const trackBanks = railLandings.length ? groundRoads(railLandings) : undefined;
-  return { builder, edges: meshOf(edges), marks: meshOf(marks), masts, landings, trackBanks, repairedRoads, bridgeSolids: Float32Array.from(builder.bridgeSolids) };
+  return { builder, edges: meshOf(edges), marks: meshOf(marks), masts, landings, trackBanks, lanes, repairedRoads, bridgeSolids: Float32Array.from(builder.bridgeSolids) };
 }
 
 /**
@@ -2246,7 +2447,7 @@ function roundedRoadLines(ways: Map<number, Way>, plan: Map<number, Planned>, un
  * Lanes, tracks, ramps and paths stay plain. Cut each stripe where traffic crosses it. Flat strips
  * in the one road mesh — no extra draw calls.
  */
-function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTile['layers'][string], ways: Map<number, Way>, arms: Map<string, number>, drawn: Map<number, XY[][]>, plan: Map<number, Planned>, k: number, toMerc: number, driveAt: (x: number, z: number) => number, builtUp: Frontage, details: ReturnType<typeof junctionDetails>, stops: Spot[]) {
+function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTile['layers'][string], ways: Map<number, Way>, arms: Map<string, number>, drawn: Map<number, XY[][]>, plan: Map<number, Planned>, k: number, toMerc: number, driveAt: (x: number, z: number) => number, paved: Frontage, details: ReturnType<typeof junctionDetails>, stops: Spot[]) {
   const { kerbs } = details;
   // Junctions in a grid of clearR cells: a lookup touches the 3×3 cells round the point.
   const clearR = 7 * toMerc;
@@ -2273,15 +2474,17 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
   // merging in, a carriageway splitting off) is cut there, so lines never run across each other
   const ribbonCell = 16 * toMerc;
   const walkClearance = WALK_CLEARANCE * toMerc;
-  const ribbons = new Map<number, { id: number; line: XY[]; ax: number; az: number; bx: number; bz: number; half: number; foot: boolean; rail: boolean }[]>();
+  const ribbons = new Map<number, { id: number; line: XY[]; ax: number; az: number; bx: number; bz: number; half: number; foot: boolean; rail: boolean; from: number; to: number }[]>();
   for (const [i, way] of ways) {
     const p = layer.feature(i).properties;
     const style = roadStyle(String(p.class ?? ''), String(p.subclass ?? ''), Number(p.ramp) === 1);
     if (!style && !way.rail) continue;
     const half = (style ? style.width / 2 : TRACK_HALF) * toMerc;
     const pad = half + walkClearance;
-    for (const line of drawn.get(i) ?? plan.get(i)?.rest ?? way.lines) for (let j = 0; j + 1 < line.length; j++) {
-      const piece = { id: i, line, ax: line[j].x * k, az: line[j].y * k, bx: line[j + 1].x * k, bz: line[j + 1].y * k, half, foot: way.foot, rail: !!way.rail };
+    for (const line of drawn.get(i) ?? plan.get(i)?.rest ?? way.lines) for (let j = 0, from = 0; j + 1 < line.length; j++) {
+      const to = from + Math.hypot(line[j + 1].x - line[j].x, line[j + 1].y - line[j].y) * k;
+      const piece = { id: i, line, ax: line[j].x * k, az: line[j].y * k, bx: line[j + 1].x * k, bz: line[j + 1].y * k, half, foot: way.foot, rail: !!way.rail, from, to };
+      from = to;
       for (let cx = Math.floor((Math.min(piece.ax, piece.bx) - pad) / ribbonCell); cx <= Math.floor((Math.max(piece.ax, piece.bx) + pad) / ribbonCell); cx++) {
         for (let cz = Math.floor((Math.min(piece.az, piece.bz) - pad) / ribbonCell); cz <= Math.floor((Math.max(piece.az, piece.bz) + pad) / ribbonCell); cz++) {
           const key = keyOf(cx, cz), list = ribbons.get(key);
@@ -2290,10 +2493,12 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
       }
     }
   }
-  const onOtherRoad = (self: number, x: number, z: number, ux?: number, uz = 0, line?: XY[] | Set<XY[]>, through = false, paths?: Map<object, Crossing>) => {
+  const onOtherRoad = (self: number, x: number, z: number, ux?: number, uz = 0, line?: XY[] | Set<XY[]>, through = false, paths?: Map<object, Crossing>, side = 0, along?: number) => {
     for (const r of ribbons.get(keyOf(Math.floor(x / ribbonCell), Math.floor(z / ribbonCell))) ?? []) {
       if (ux === undefined && (r.foot || r.rail)) continue;
-      if (!line ? r.id === self : Array.isArray(line) ? r.line === line : line.has(r.line)) continue;
+      const own = !line ? r.id === self : Array.isArray(line) ? r.line === line : line.has(r.line);
+      // A roundabout and the street leading to it are often one line, which meets itself.
+      if (own && along === undefined) continue;
       const dx = r.bx - r.ax, dz = r.bz - r.az, len2 = dx * dx + dz * dz;
       if (len2 < 1e-12) continue;
       const u = ((x - r.ax) * dx + (z - r.az) * dz) / len2;
@@ -2303,7 +2508,14 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
         // there cuts a gap on the opposite side of a T or a straight join.
         if (r.foot && (ux * dx + uz * dz) ** 2 > 0.75 * len2) continue;
         const t = Math.max(0, Math.min(1, u));
-        const pad = t !== u && !r.foot && !r.rail ? WALK_WIDTH / 2 * toMerc : walkClearance;
+        let pad = t !== u && !r.foot && !r.rail ? WALK_WIDTH / 2 * toMerc : walkClearance;
+        // Our own street carrying on, or splitting in two, lies on the roadway's side of the
+        // walk. It only takes the walk away where its asphalt really covers it.
+        if (side && !r.foot && !r.rail && (t !== u || (ux * dx + uz * dz) ** 2 > 0.75 * len2)
+            && ((r.ax + t * dx - x) * -uz + (r.az + t * dz - z) * ux) * side < 0) pad = 0;
+        // Round a bend of our own the walk only ends where the asphalt covers it. Further
+        // along, the same line is as good as another street.
+        if (own && Math.max(r.from - along!, along! - r.to) < 2 * (r.half + walkClearance)) pad = -0.05 * toMerc;
         if ((x - r.ax - t * dx) ** 2 + (z - r.az - t * dz) ** 2 < (r.half + pad) ** 2) {
           if (r.rail || ways.get(r.id)?.level !== ways.get(self)?.level) return true;
           // A footway needs a dropped kerb, not a hole. Measure across the
@@ -2328,9 +2540,27 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
     }
     return false;
   };
+  /** The strip between the two carriageways of an avenue is no pavement. */
+  const median = (self: number, x: number, z: number, nx: number, nz: number) => {
+    for (let out = 1; out <= 22; out += 3) {
+      const px = x + nx * out * toMerc, pz = z + nz * out * toMerc;
+      for (const r of ribbons.get(keyOf(Math.floor(px / ribbonCell), Math.floor(pz / ribbonCell))) ?? []) {
+        if (r.id === self || r.foot || r.rail || !ways.get(r.id)?.oneway) continue;
+        const dx = r.bx - r.ax, dz = r.bz - r.az, len2 = dx * dx + dz * dz;
+        // Only a street leading away from the verge (within 30° of the look) is no other carriageway.
+        // Where the two part at a fork they meet at an angle, and the island's ends are no
+        // pavement either: a stricter test left a scrap of it at each tip.
+        if (len2 < 1e-12 || (nx * dx + nz * dz) ** 2 > 0.75 * len2) continue;
+        const t = Math.max(0, Math.min(1, ((px - r.ax) * dx + (pz - r.az) * dz) / len2));
+        if (Math.hypot(px - r.ax - t * dx, pz - r.az - t * dz) < r.half) return true;
+      }
+    }
+    return false;
+  };
   details.midblock(stops, (arm, block, x, z) =>
     !!onOtherRoad(arm.id, x, z, arm.dx, arm.dy, block));
   const paint = hex('#e8e6dc');
+  const solid = new SolidPaint();
   builder.groundAt = driveAt;
   const span = layer.extent * k;
   for (const [i, way] of ways) {
@@ -2347,10 +2577,11 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
       const inset = cls === 'primary' ? undefined : (x: number, z: number, ux: number, uz: number, cover: boolean) => {
         if (!nearJunction(x, z, 6.1 * toMerc)) builder.ironwork(x, z, ux, uz, style.lift + 0.048, toMerc, cover);
       };
+      const walked: Frontage = !way.oneway ? paved : (x, z, nx, nz) => paved(x, z, nx, nz) && !median(i, x, z, nx, nz);
       for (const line of drawn.get(i) ?? plan.get(i)?.rest ?? way.lines) {
-        const blocked = (x: number, z: number, ux: number, uz: number, paths?: Map<object, Crossing>) =>
-          onOtherRoad(i, x, z, ux, uz, line, false, paths);
-        streetKerbs(edges, line, k, toMerc, style.width / 2 * toMerc, style.lift + 0.04, cls, builtUp, blocked, inset, kerbs, way.level);
+        const blocked = (x: number, z: number, ux: number, uz: number, paths?: Map<object, Crossing>, side?: number, along?: number) =>
+          onOtherRoad(i, x, z, ux, uz, line, false, paths, side, along);
+        streetKerbs(edges, line, k, toMerc, style.width / 2 * toMerc, style.lift + 0.04, cls, walked, blocked, inset, kerbs, way.level);
       }
     }
     // centre: [half width, dash, gap] (gap 0 = solid); edges solid on the big roads
@@ -2380,7 +2611,7 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
     };
     /** a strip of paint, in ≤ 1 m bits, leaving out the bits on another road's asphalt */
     const strip = (line: XY[], sx: number, sz: number, ex: number, ez: number, w: number, through: boolean,
-      nx: number, nz: number, mx: number, mz: number) => {
+      nx: number, nz: number, mx: number, mz: number, lasting: boolean) => {
       const count = Math.max(1, Math.ceil(Math.hypot(ex - sx, ez - sz) / toMerc));
       let from = -1;
       for (let q = 0; q <= count; q++) {
@@ -2394,6 +2625,13 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
           const al = point(from/count, 1), ar = point(from/count, -1), bl = point(q/count, 1), br = point(q/count, -1);
           builder.tri(al, bl, ar, y, paint);
           builder.tri(ar, bl, br, y, paint);
+          if (lasting) {
+            const tip = (l: Pt, r: Pt): PaintEnd => {
+              const x = (l[0] + r[0]) / 2, z = (l[1] + r[1]) / 2;
+              return { x, z, across: [l[0] - x, l[1] - z], h: driveAt(x, z), lift: y };
+            };
+            solid.add(tip(al, ar), tip(bl, br), w);
+          }
           from = -1;
         }
       }
@@ -2427,6 +2665,14 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
           const mix = (p: Pt, q: Pt, u: number): Pt =>
             [p[0] + u * (q[0] - p[0]), p[1] + u * (q[1] - p[1])];
           deckMark(builder, pavement[n], [mix(a,b,start), mix(a,b,end), mix(c,d,end), mix(c,d,start)], paint);
+          if (width !== edgeHalf && gap) return;
+          const tip = (t: number): PaintEnd | null => {
+            const l = mix(a,b,t), r = mix(c,d,t), x = (l[0] + r[0]) / 2, z = (l[1] + r[1]) / 2;
+            const h = pavementHeight(deck, extent, n, x, z, true);
+            return h == null ? null : { x, z, across: [l[0] - x, l[1] - z], h, lift: 0.02 };
+          };
+          const from0 = tip(start), to0 = tip(end);
+          if (from0 && to0) solid.add(from0, to0, width * toMerc);
         };
         // A solid line ends exactly where the adjoining pavement begins.
         // Its visible length is independent of the dash phase in the middle.
@@ -2553,11 +2799,11 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
             const ex = ax + ux * e * toMerc, ez = az + uz * e * toMerc;
             const ns = na + (nb - na) * s / lenM, zs = za + (zb - za) * s / lenM;
             const ne = na + (nb - na) * e / lenM, ze = za + (zb - za) * e / lenM;
-            if (on && !ramp) strip(line, sx, sz, ex, ez, half * toMerc, !gap, ns, zs, ne, ze);
+            if (on && !ramp) strip(line, sx, sz, ex, ez, half * toMerc, !gap, ns, zs, ne, ze, !gap);
             if (edge) for (const side of [-1, 1]) {
               const offset = edge * side * toMerc;
               strip(line, sx + ns * offset, sz + zs * offset, ex + ne * offset, ez + ze * offset,
-                edgeHalf * toMerc, false, ns, zs, ne, ze);
+                edgeHalf * toMerc, false, ns, zs, ne, ze, true);
             }
           });
           if (cut < cuts.length) start = Math.max(start, cuts[cut].to);
@@ -2566,7 +2812,8 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
       }
     }
   }
-  streetCorners(edges, kerbs, toMerc, builtUp);
+  solid.close(toMerc, (x, z) => x >= 0 && z >= 0 && x < span && z < span, driveAt, (c, rgb, up) => builder.triangle(c, rgb, up), paint);
+  streetCorners(edges, kerbs, toMerc, paved);
 }
 
 /** A skew deck quad has two different gradients across its diagonal.
@@ -2867,7 +3114,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   // the railway beds and sleepers go into their own small textured mesh
   const railBed = new RoadBuilder(pavementAt, span / options.grid, options.grid, true);
   const builtUp = builtUpAt(features, corner, span, 1 / metersScale, around);
-  const { builder, edges: roadEdges, marks: roadMarks, masts, landings, trackBanks, repairedRoads, bridgeSolids } = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, metersAtZ, toMerc: 1 / metersScale, cell: span / options.grid }, pavementAt, bridgeList, groundSurface, deckSurface, furniture, around, railBed, features.transportation, builtUp, options.lite === true);
+  const { builder, edges: roadEdges, marks: roadMarks, masts, landings, trackBanks, lanes, repairedRoads, bridgeSolids } = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, metersAtZ, toMerc: 1 / metersScale, cell: span / options.grid }, pavementAt, bridgeList, groundSurface, deckSurface, furniture, around, railBed, features.transportation, builtUp, options.lite === true);
   const rails = meshOf(railBed);
   // Follow the drawn bank until the stream actually enters a water polygon.
   // The coarse grid can pick up a pond on a higher terrace across the street.
@@ -2935,18 +3182,20 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
       streets.reserveLine([x, z], [walk.x, walk.z], width / 2);
     },
     pois,
+    laneAt: lanes.at,
+    pavingAt: (x, z) => surfaceHeight(roadSurface, x, z, undefined, 'ground'),
     // no houses punching through overpasses — short sheds under the deck may stay
-    onElevatedBridge: (x, z, crest, foot, top) => {
-      if (foot <= crest && (trackBanks?.blocked(x, z) ||
-        (streets.inLane(x, z) && surfaceHeight(roadSurface, x, z, undefined, 'ground') != null))) return true;
-      const deck = surfaceHeight(roadSurface, x, z, undefined, 'deck');
+    onElevatedBridge: (x, z, crest, foot, top, decksOnly) => {
+      if (!decksOnly && foot <= crest && (trackBanks?.blocked(x, z) ||
+        (lanes.main(x, z) && surfaceHeight(roadSurface, x, z, undefined, 'ground') != null))) return true;
+      // A flyover above the roof must not hide a lower deck through the house.
+      const deck = surfaceHeight(roadSurface, x, z, undefined, 'deck', top + 1);
       if (deck == null) return false;
       // A hillside building takes its roof datum from the highest corner,
       // but the walls below it run down to the local terrain.
       const bed = driveAt(x, z);
       if (deck - bed < 1.8) return false;
-      const underside = deck - 1;
-      return (foot > crest ? foot : bed) < deck + 1.8 && top > underside;
+      return (foot > crest ? foot : bed) < deck + 1.8;
     },
   });
 

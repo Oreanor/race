@@ -5,6 +5,7 @@ import { tileSpan } from '../../mercator.ts';
 import { LIGHT_GLOW, MAX_FIRES, MAX_SHOTS } from './common.ts';
 import { headlightUniforms, type HeadlightUniforms } from './headlights.ts';
 import { shadowUniforms, type ShadowUniforms } from '../sunShadow.ts';
+import { skyUniforms, type SkyUniforms } from './skyLight.ts';
 
 export type BaseUniforms = {
   uExag: { value: number };
@@ -71,7 +72,7 @@ export type BaseUniforms = {
   uSkinOpt: { value: THREE.Vector4[] };
   /** per bank: roof lightness range */
   uSkinRoofRange: { value: THREE.Vector3 };
-} & ShadowUniforms & HeadlightUniforms;
+} & ShadowUniforms & HeadlightUniforms & SkyUniforms;
 
 /** All three banks are live from the first draw. Airports use the futuristic
  * bank even in cities that have never switched away from the original skin. */
@@ -136,6 +137,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uSkin: { value: 0 },
     ...skinUniforms(),
     ...shadowUniforms(),
+    ...skyUniforms,
   };
 }
 

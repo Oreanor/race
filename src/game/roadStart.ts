@@ -28,6 +28,8 @@ export function roadStart(
   origin: Position,
   blocked: (position: Position, heading: number) => boolean,
   maxDistance = 350,
+  /** also try places this far apart (m) along a street whose nearest point is taken */
+  step = 0,
 ) {
   const scaleX = METERS_PER_DEGREE * Math.cos(origin[1] * Math.PI / 180);
   const scaleY = METERS_PER_DEGREE;
@@ -57,14 +59,19 @@ export function roadStart(
         const dx = (b[0] - a[0]) * scaleX;
         const dy = (b[1] - a[1]) * scaleY;
         const along = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
-        const x = ax + along * dx;
-        const y = ay + along * dy;
-        const distance = Math.hypot(x, y);
-        if (distance > maxDistance || (best && distance >= best.distance)) continue;
-
-        const position: Position = [origin[0] + x / scaleX, origin[1] + y / scaleY];
-        const heading = Math.atan2(dx, dy);
-        if (!blocked(position, heading)) best = { position, heading, distance };
+        const heading = Math.atan2(dx, dy), stride = step ? step / (Math.hypot(dx, dy) || 1) : Infinity;
+        // the nearest point first, then out from it both ways, as long as it can be the best
+        for (const way of [0, 1, -1]) for (let n = way ? 1 : 0; ; n++) {
+          const t = way ? along + way * n * stride : along;
+          if (!(t >= 0 && t <= 1)) break;
+          const x = ax + t * dx;
+          const y = ay + t * dy;
+          const distance = Math.hypot(x, y);
+          if (distance > maxDistance || (best && distance >= best.distance)) break;
+          const position: Position = [origin[0] + x / scaleX, origin[1] + y / scaleY];
+          if (!blocked(position, heading)) { best = { position, heading, distance }; break; }
+          if (!way) break;
+        }
       }
     }
   }

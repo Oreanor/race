@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { wheelFinishKey, wheelGeometry, wheelMaterials } from '../src/rendering/vehicleLayer/wheel/wheelModel.ts';
+import { WHEEL_TRIANGLES, wheelFinishKey, wheelGeometry, wheelMaterials } from '../src/rendering/vehicleLayer/wheel/wheelModel.ts';
 import { defaultWheelStyle, finishes, rimKinds, type WheelStyle } from '../src/rendering/vehicleLayer/wheel/wheelStyle.ts';
 import { stylePresets } from '../src/app/wheels/stylePresets.ts';
 
@@ -13,7 +13,7 @@ function check(style: WheelStyle, width: number, what: string) {
   assert.equal(normal.count, position.count, what);
   assert.equal(color.count, position.count, what);
   // a car has four and a street has many cars
-  assert.ok(position.count / 3 <= 4500, `${what}: ${position.count / 3} triangles`);
+  assert.ok(position.count / 3 <= WHEEL_TRIANGLES, `${what}: ${position.count / 3} triangles`);
 
   let reach = 0, deep = 0;
   for (let i = 0; i < position.count; i++) {

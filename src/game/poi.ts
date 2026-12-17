@@ -1,4 +1,5 @@
 import { metersBetween } from './meters.ts';
+import { NearIndex } from './nearIndex.ts';
 import type { Position } from './VehicleController.ts';
 
 /**
@@ -62,7 +63,7 @@ export function signKind(props: PoiFeature['properties']): SignKind | null {
 
 /** Real service locations from POI features (points or polygons), deduplicated across tiles. */
 function serviceLocations(features: PoiFeature[], kind: SignKind): Station[] {
-  const out: Station[] = [];
+  const out: Station[] = [], taken = new NearIndex();
   for (const feature of features) {
     if (signKind(feature.properties) !== kind) continue;
     let position: Position | null = null;
@@ -74,7 +75,8 @@ function serviceLocations(features: PoiFeature[], kind: SignKind): Station[] {
     }
     if (!position) continue;
     // tiles repeat POIs near their edges: one station per ~25 m
-    if (out.some((s) => metersBetween(s.position, position!) < 25)) continue;
+    if (taken.has(position, 25)) continue;
+    taken.add(position);
     const id = `${position[0].toFixed(5)},${position[1].toFixed(5)}`;
     out.push({ id: kind === 'fuel' ? id : `${kind}:${id}`, position });
   }

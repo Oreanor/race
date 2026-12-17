@@ -16,19 +16,19 @@ import { keySeed } from '../world3d/map/sharedRandom.ts';
 import { PROP_KIND } from '@/world3d/tiles/propKind';
 
 /**
- * The dragon and the visitors from the future both loop MAP- (public/music/map.mp3).
+ * The visitors from the future loop MAP- (public/music/map.mp3), the dragon loops Warehouse Ostinato.
  * Robomonster fights shuffle their playlist.
  * The intro's theme (public/intro/theme.mp3, Fixed Mechanical Ostinato) is the intro's alone: no fight plays it.
  */
 export const FIGHT_MUSIC = {
-  dragon: ['map'],
+  dragon: ['warehouse-ostinato'],
   future: ['map'],
-  robomonsters: ['acid-metal-assault', 'blade-of-the-future', 'map-mechanical-cosmos',
-    'mechanical-cosmos', 'overload-protocol-cover', 'overload-protocol-goa', 'ritual-of-the-machine', 'warehouse-ostinato'],
+  robomonsters: ['overload-protocol-goa', 'ritual-of-the-machine'],
 } as const satisfies Record<string, readonly string[]>;
 export type FightMusic = keyof typeof FIGHT_MUSIC;
 
-const MUSIC_TRACKS = { ...FIGHT_MUSIC, errands: ['sunny-morning-in-the-city'] } as const;
+/** Peaceful errands take turns between Sunny Morning in the City and Dangerous Summer. */
+const MUSIC_TRACKS = { ...FIGHT_MUSIC, errands: ['sunny-morning-in-the-city', 'dangerous-summer'] } as const;
 type MusicSet = keyof typeof MUSIC_TRACKS;
 
 /** The music's loudness against the game's own volume, and how long it takes to die away. */
@@ -240,7 +240,7 @@ export class GameAudio {
     const pick = () => {
       const choices = tracks.length > 1 ? tracks.filter(track => track !== this.lastTrack) : tracks;
       const track = choices[Math.floor(Math.random() * choices.length)];
-      if (set !== 'errands') this.lastTrack = track;
+      this.lastTrack = track;
       return asset(`/music/${track}.mp3`);
     };
     const element = new Audio(pick());
@@ -920,7 +920,7 @@ export class GameAudio {
       this.sample('pole-hit', 0.85 * hard, 0, 0.94 + Math.random() * 0.12);
     } else if (kind === PROP_KIND.shelter) {
       this.sample(this.variation(STOP_CRASHES), 0.95 * hard, 0, 0.95 + Math.random() * 0.1);
-    } else if (kind === PROP_KIND.bollard || kind === PROP_KIND.railMast || kind === PROP_KIND.fence
+    } else if (kind === PROP_KIND.railMast || kind === PROP_KIND.fence
       || kind === PROP_KIND.bin || kind === PROP_KIND.dumpster) {
       // A fence can shed several panels in consecutive frames.
       const now = performance.now();

@@ -17,8 +17,11 @@ export const JUDGMENT_DAY = {
     strength: 0.95,
     /** never weaker than this share of it, whatever the phase and height: the films always have a moon */
     floor: 0.7,
-    /** with the real moon down: how high the light comes from (sine of the elevation) */
-    height: 0.55,
+    /**
+     * The moon stands at least this high at night (sine of the elevation), though the real one may
+     * be low or down: it is there to be seen, and the moonlight comes from it.
+     */
+    height: 0.42,
   },
 
   night: {

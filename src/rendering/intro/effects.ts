@@ -318,7 +318,7 @@ export class Cues {
           float core=smoothstep(.854,.976,g);
           gl_FragColor=vec4(vec3(2.6,.46,.026)+vec3(3.2,2.7,1.3)*core,g*g*g*g);
         }`,
-    }), 6);
+    }), 18);
     this.shells.name = 'tank-shells';
     this.shells.frustumCulled = false;
     this.shells.count = 0;
@@ -359,6 +359,7 @@ export class Cues {
     l.color.setHex(color);
     l.intensity = strength;
     l.distance = reach;
+    return l;
   }
 
   blast(p: THREE.Vector3, age: number, radius: number, duration = 1.14) {

@@ -229,7 +229,7 @@ export function invasion(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
         node.rotateZ((i === 0 ? -.38 : .14) * ease(hit, 0, .69));
       }
       if (lost) {
-        const fighter = crew.planes[0](v(7, -.83, 6), -1.02, -.36, .08, true, 2);
+        const fighter = crew.planes[0](v(7, -.83, 6), -1.02, -.36, .08, true, 2, false, true);
         crossWing(fighter, dt, t);
         wreck.group.position.copy(fighter.localToWorld(v(0, .99, -1.71)));
         wreck.group.quaternion.copy(fighter.quaternion);

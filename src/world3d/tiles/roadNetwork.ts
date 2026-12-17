@@ -44,6 +44,8 @@ export type RoadWay = {
   half?: number;
   /** Width of the running surface between shoulders, in metres. */
   width?: number;
+  /** Streets a house must leave open: half the width a car needs (m). */
+  lane?: { half: number; main: boolean; passage: boolean };
   /** Offset of the draped pavement above the terrain. */
   lift?: number;
   /** Stable source identity; tile feature indexes are not identities. */
@@ -967,8 +969,8 @@ function buildRoadGraph(ways: Map<number, RoadWay>, extent: number, span: number
   };
   const makeNode = (p: RoadPoint, route: Route) => {
     const way = route.way;
-    const id = nodes.length, base = at.driveAt(...p), bed = at.groundAt(...p), water = at.waterAt(...p);
-    nodes.push({ p, base, floor: way.bridge && water != null && bed < water - 1 ? Math.max(base, water + waterClearance(route)) : base, h: base, half: route.half, edges: [], cap: way.foot ? 0 : SQUEEZE * at.toMerc });
+    const id = nodes.length, base = at.driveAt(...p), water = way.bridge ? at.waterAt(...p) : null;
+    nodes.push({ p, base, floor: water != null && at.groundAt(...p) < water - 1 ? Math.max(base, water + waterClearance(route)) : base, h: base, half: route.half, edges: [], cap: way.foot ? 0 : SQUEEZE * at.toMerc });
     parent.push(id); return id;
   };
   const root = (id: number): number => { let r = id; while (parent[r] !== r) r = parent[r]; while (parent[id] !== id) { const next = parent[id]; parent[id] = r; id = next; } return r; };
@@ -1620,23 +1622,30 @@ function fitRoadHeights(graph: RoadGraph, constraints: RoadConstraints, at: Road
   return { routeFrames, clearanceNodes };
 }
 
-/** A reduction is shared at the graph node. Apply it only after tapering
- * the nominal widths, so adjoining road features use the same section. */
+/** Room (m) from a lane's axis to a raised edge beside it: a car keeping to its side, and the least for one. */
+const LANE_ROOM = 2.45, LANE_ROOM_MIN = 1.65;
+/** A wheel takes a lip up to this high (m) in its stride. */
+const LOW_LIP = 0.18;
+/** The half width (m) a raised road keeps this far (m) from the axis of a lower lane, with the same room for both. */
+const beside = (d: number, room: number) => Math.max(d - room, room);
+
+/** The widest a road may be at every node. One limit serves all the features that
+ * meet there, so adjoining ones use the same section. */
 function fitRoadWidths({ nodes, routes }: RoadGraph, { edges, pieces }: RoadConstraints, scale: number) {
   const { piecesNear, against, runsAlongside } = pieces;
   // Decks side by side at different heights (a ramp climbing along its road, carriageways a
   // storey apart) are drawn wider than they are built, and their shoulders ran into each other:
   // a slab through the road beside it. There each gives up shoulder until they stand clear.
-  const squeeze = new Float64Array(nodes.length);
+  const limit = new Float64Array(nodes.length).fill(Infinity);
+  /** A road gives up its shoulder freely, the carriageway only to a lane it would reach into. */
+  const shoulder = nodes.map(n => n.half - n.cap);
   const lifted = (id: number) => nodes[id].h - nodes[id].base > APPROACH_LIFT;
   const gap = SQUEEZE_GAP * scale;
-  const laneClearance = 2.45 * scale, minHalf = 2.4 * scale;
   for (const route of routes) {
     if (route.way.foot) continue;
     for (const [i, id] of route.nodes.entries()) {
       if (!route.way.bridge && !lifted(id)) continue;
       const n = nodes[id];
-      if (!n.cap) continue;
       for (const piece of piecesNear(n.p)) {
         const other = piece.route;
         if (other === route || other.way.foot || piece.a === id || piece.b === id) continue;
@@ -1645,59 +1654,65 @@ function fitRoadWidths({ nodes, routes }: RoadGraph, { edges, pieces }: RoadCons
         const neighbour = nodes[piece.a].h + (nodes[piece.b].h - nodes[piece.a].h) * hit.t;
         const apart = Math.abs(n.h - neighbour);
         if (apart >= STOREY) continue;
-        // A narrow parallel ramp can catch a car even before the
-        // height difference is enough to separate ordinary junctions.
+        // Two independent decks sometimes have only a single lane each.
+        // If they run parallel at different heights, keep the high guard
+        // outside the lower car's 1.2 m contact radius. A merging fork
+        // and a stacked pair with coincident axes must keep their widths.
+        const tight = apart > LOW_LIP && hit.d > 3 * scale && hit.d < 4.1 * scale &&
+          runsAlongside(route, i, piece, .985);
         const minSpacing = !route.way.bridge && route.way.ramp ? 3.1 : 3.8;
         // A wheel can pick up a raised lip through a bend while both
         // lanes count as one surface. Separate storeys keep their shoulders.
-        const lip = apart > 0.18 && apart <= ONE_SURFACE;
+        const lip = apart > LOW_LIP && apart <= ONE_SURFACE;
         const narrow = !route.way.rail && !other.way.rail && n.h > neighbour &&
-          hit.d < n.half + laneClearance && hit.d > minSpacing * scale &&
-          runsAlongside(route, i, piece, lip ? Math.cos(Math.PI / 6) : undefined);
+          hit.d < n.half + LANE_ROOM * scale && (tight || (hit.d > minSpacing * scale &&
+          runsAlongside(route, i, piece, lip ? Math.cos(Math.PI / 6) : undefined)));
         const approach = !route.way.bridge && !other.way.bridge;
         const ramp = route.way.level !== other.way.level && (route.way.ramp || other.way.ramp);
         const sameLayer = route.way.bridge && other.way.bridge && route.way.level === other.way.level;
-        if (apart <= ONE_SURFACE && !(narrow && apart > 0.05 && (approach || ramp || (sameLayer && lip)))) continue;
+        if (apart <= ONE_SURFACE && !(narrow && apart > 0.05 && (approach || ramp || tight || (sameLayer && lip)))) continue;
         // the other as built: a deck out to its parapets, a road on the ground its carriageway
         const deck = other.way.bridge || lifted(piece.a) || lifted(piece.b);
         const reach = deck ? other.half : groundHalf(other, scale);
         const overlap = Math.max(route.half, n.half) + reach - hit.d + gap;
         if (overlap <= 0) continue;
-        const gives = deck && Math.min(nodes[piece.a].cap, nodes[piece.b].cap) > 0;
+        limit[id] = Math.min(limit[id], Math.max(shoulder[id], Math.max(route.half, n.half) - (deck ? overlap / 2 : overlap)));
         // Parallel lanes in a narrow right of way can be closer than
         // two nominal carriageways. Keep the raised edge outside the
         // neighbouring lane's swept width even after giving up shoulder.
-        if (narrow) {
-          const give = Math.min(n.half - minHalf, n.half + laneClearance - hit.d);
-          n.cap = Math.max(n.cap, give);
-          squeeze[id] = Math.max(squeeze[id], give);
-        }
-        squeeze[id] = Math.max(squeeze[id], Math.min(n.cap, gives ? overlap / 2 : overlap));
+        // Over a low lip a car just drives: the carriageway and its guard stay whole.
+        if (narrow && apart > LOW_LIP) limit[id] = Math.min(limit[id], beside(hit.d / scale, tight ? LANE_ROOM_MIN : LANE_ROOM) * scale);
       }
     }
   }
-  // An isolated station may have to give up more than its shoulder.
-  // Apply the same taper on the way in, before spreading that cut.
-  // Otherwise a single parapet corner projects into the running lane.
+  // An isolated station may have to give up more than its shoulder. Let it go no
+  // further than a taper from its neighbours allows: a single parapet corner would
+  // stand out into the running lane. Two tight lanes side by side cannot spare that.
+  // There the roads on either side taper instead.
+  const floor = shoulder.map((w, id) => Math.min(w, limit[id]));
+  const firm = Array.from(limit, w => w < LANE_ROOM * scale - EPS); // only tight ones go below
   for (let id = 0; id < nodes.length; id++) {
-    const node = nodes[id];
-    if (squeeze[id] <= SQUEEZE * scale || node.edges.length < 2) continue;
-    const limit = (i: number) => {
-      const e = edges[i];
-      return nodes[otherEnd(e, id)].cap + WIDTH_TAPER * e.length * scale;
-    };
-    squeeze[id] = Math.min(squeeze[id], Math.max(...node.edges.map(limit)));
+    const { edges: ends } = nodes[id];
+    if (firm[id] || limit[id] >= shoulder[id] - EPS || ends.length < 2) continue;
+    limit[id] = Math.max(limit[id], Math.min(...ends.map(i =>
+      floor[otherEnd(edges[i], id)] - WIDTH_TAPER * edges[i].length * scale)));
   }
-  // tapering back to the full width along the roads, as a change of width does
+  // Taper back to the full width along the roads, as a change of width does. Negating
+  // the widths makes the max-heap visit the narrowest point first. Compare exactly:
+  // a tolerance would let the order of the features decide between near ties.
   const queue = new HeightQueue(), top = { id: 0, h: 0 };
-  for (let id = 0; id < nodes.length; id++) if (squeeze[id] > 0) queue.push(id, squeeze[id]);
+  for (let id = 0; id < nodes.length; id++) if (limit[id] < Infinity) queue.push(id, -limit[id]);
   while (queue.size) {
     const { id, h } = queue.pop(top);
-    if (h < squeeze[id] - EPS) continue;
-    for (const e of nodes[id].edges) {
-      const next = otherEnd(edges[e], id);
-      const less = Math.min(nodes[next].cap, h - WIDTH_TAPER * edges[e].length * scale);
-      if (less > squeeze[next] + EPS) { squeeze[next] = less; queue.push(next, less); }
+    if (-h > limit[id]) continue;
+    for (const i of nodes[id].edges) {
+      const e = edges[i], next = otherEnd(e, id);
+      const pass = firm[id] && e.road && !e.rail;
+      const wide = Math.max(pass ? 0 : floor[next], -h + WIDTH_TAPER * e.length * scale);
+      if (wide >= nodes[next].half || wide > limit[next] || (wide === limit[next] && (!pass || firm[next]))) continue;
+      limit[next] = wide;
+      firm[next] = pass;
+      queue.push(next, -wide);
     }
   }
   return (route: Route, s: number[]) => {
@@ -1711,8 +1726,7 @@ function fitRoadWidths({ nodes, routes }: RoadGraph, { edges, pieces }: RoadCons
         widths[i] = Math.max(widths[i], widths[prev] - WIDTH_TAPER * Math.abs(s[i] - s[prev]));
       }
     }
-    for (let i = 0; i < widths.length; i++) widths[i] -= squeeze[ids[i]];
-    return widths;
+    return route.way.foot ? widths : widths.map((w, i) => Math.min(w, limit[ids[i]]));
   };
 }
 
@@ -1744,7 +1758,7 @@ function roadApproaches({ nodes }: RoadGraph, { edges, pieces }: RoadConstraints
     deck.runningHalf = carriage + PARAPET_WIDTH * at.toMerc;
     const guarded = deck.h.some((h, j) => h - deck.bed[j] > 1.2);
     for (let j = 0; j < deck.pts.length; j++) {
-      const height = deck.h[j] - at.driveAt(...deck.pts[j]);
+      const height = deck.h[j] - (nodes[stations[j]]?.base ?? at.driveAt(...deck.pts[j])); // a tile cut has no node
       flat[j] = 1;
       rise[j] = height;
       if (height >= FULL_SHOULDER) continue;
@@ -1817,7 +1831,7 @@ export function planRoadNetwork(ways: Map<number, RoadWay>, extent: number, span
     // Small changes from snapping a junction are pavement tolerances, not an
     // elevated structure. Otherwise a 4 cm correction made isolated flat slabs
     // on a sloping roundabout, with different edges from the draped carriageway.
-    const lift = spans(r) ? null : h.map((height, i) => height - at.driveAt(...pts[i]));
+    const lift = spans(r) ? null : h.map((height, i) => height - nodes[ids[i]].base);
     const elevated = !lift || lift.some(v => v > DRAPED_TOLERANCE);
     // Keep the entire vertical curve of a rail approach. Dropping its
     // last few centimetres creates a step at the first ground sleeper.

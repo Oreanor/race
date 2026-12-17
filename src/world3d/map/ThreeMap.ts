@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { MapCamera, latFrom01, lngFrom01, mercatorPerMeter, mercatorX01, mercatorY01 } from './camera.ts';
 import { WorldTiles, defaultWorldOptions } from './WorldTiles.ts';
 import { WarmBatch, WARM_BATCH_SIZE } from './WarmBatch.ts';
-import { FIRE_SOOT_S, baseUniforms, facadeMask, setGroundDetailOrigin, useGroundTexture, type BaseUniforms } from './materials.ts';
+import { FIRE_SOOT_S, baseUniforms, flatFromFirstVertex, setGroundDetailOrigin, useGroundTexture, type BaseUniforms } from './materials.ts';
 import type { GeoFeature } from '../tiles/worldTile.ts';
 import { bootReach, tilesCovering } from '../tiles/tilePlan.ts';
 import type { LngLat } from '../mercator.ts';
@@ -13,11 +13,11 @@ import { seasonWeights, snowCover, worldTime, type SimpleLitUniforms } from './s
 import { MAX_GLOWS, MAX_HEADLIGHT_PAIRS } from './shaders/headlights.ts';
 import { glowLights } from '../../rendering/effects/glowLights.ts';
 import { JUDGMENT_DAY } from './judgmentDay.ts';
-import { computeLighting, timeFor, TIME_MODES, type Lighting, type TimeMode } from './lighting.ts';
+import { computeLighting, timeFor, type Lighting, type TimeMode } from './lighting.ts';
 import { placeClock, placeMoment, placeZone } from '../placeTime.ts';
 import { seasonAt, snowCoverAt, SEASON_MODES, SEASONS, type Season, type SeasonMode } from '../seasons.ts';
-import { SkyBodies } from './sky.ts';
-import { LensFlare } from './LensFlare.ts';
+import { SUN_RADIUS, SkyBodies } from './sky.ts';
+import { CityGlow, skyGlow } from './cityGlow.ts';
 import { skyDirection } from '../astro.ts';
 import { SKIN_DATA, type SkinId } from '../buildings/skins.ts';
 import { kmhToMs } from '@/game/units';
@@ -208,6 +208,12 @@ export class ThreeMarker {
 
 /** how long a change of time of day takes (ms) */
 const TIME_ROLL_MS = 1000;
+/** T held this long (ms) is a hold, not a tap */
+const TIME_HOLD_DELAY_MS = 200;
+/** while T is held the clock runs a whole day in 12 s */
+const TIME_HOLD_RATE = 86400 / 12;
+/** and the clocks on screen go in steps this long (ms): every zone's offset is a whole number of them */
+const TIME_HOLD_STEP = 15 * 60000;
 
 /** Centre and half-separation in metres relative to the vehicle, aimed `dip` radians down. */
 export type FocusLamps = {
@@ -237,7 +243,6 @@ export class ThreeMap {
   private canvas: HTMLCanvasElement;
   private markerLayer: HTMLDivElement;
   private spawnMarkerLayer: HTMLDivElement;
-  private flare: LensFlare;
   private markers = new Set<ThreeMarker>();
   private scene = new THREE.Scene();
   private sceneCamera = new THREE.Camera();
@@ -258,9 +263,14 @@ export class ThreeMap {
   get faceSide(): THREE.Side { return this.side; }
   private removed = false;
   contextLost = false;
-  private mask: THREE.Texture;
-  /** real time, or a typical morning / day / evening / night of today here (key T) */
-  private timeMode: TimeMode = 'real';
+  /** real time, a typical morning / day / evening / night of today here, or wherever holding T left the clock */
+  private timeMode: TimeMode | 'held' = 'real';
+  /** key T is down: since when, and when the clock was last moved on (0 until it counts as a hold) */
+  private timeHold: { down: number; last: number } | null = null;
+  /** the step of the held clock last said */
+  private timeHoldSaid = 0;
+  /** when the towns' glow in the night sky was last measured (it needs the houses around) */
+  private glowClock = 0;
   /** Shift+T: the place's real season or a chosen one (local to this player) */
   private seasonMode: SeasonMode = 'real';
   private seasonClock = 0;
@@ -276,6 +286,9 @@ export class ThreeMap {
   /** ?time=HH:MM: that time on the clocks of the place on screen */
   private fixedClock: [number, number] | null = null;
   private sky = new SkyBodies();
+  /** the towns' light in the night sky here: how many stars are left to see */
+  private cityGlow = new CityGlow(() => this.triggerRepaint());
+  private nightGlow = 6;
   private lighting: Lighting | null = null;
   private lightClock = 0;
   /** bullet holes on walls, roofs and ground; world positions, oldest replaced first */
@@ -338,7 +351,7 @@ export class ThreeMap {
   private postFx = new PostFx();
   /** the sun's shadow map around the car (set up with the uniforms) */
   private sunShadow!: SunShadow;
-  /** the sharp map round the car: lamp posts, bollards, fences, shelters */
+  /** the sharp map round the car: lamp posts, fences, shelters */
   private nearShadow!: SunShadow;
   /** what moves (our car, the traffic, walkers, jets), drawn every frame: see castMovingShadow */
   private movingShadow!: SunShadow;
@@ -390,6 +403,7 @@ export class ThreeMap {
     const context = this.canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, powerPreference: 'high-performance' });
     if (!context || context.isContextLost()) throw new WebGLUnavailableError('WebGL 2 unavailable');
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, context, depth: false });
+    flatFromFirstVertex(context);
     // a light grade over the whole picture (world, sky, cars): richer colour, a touch more
     // contrast. In the post pass; a CSS filter only while that is off (see applyGrade)
     this.applyGrade();
@@ -401,7 +415,6 @@ export class ThreeMap {
     this.spawnMarkerLayer = this.markerLayer.cloneNode(false) as HTMLDivElement;
     this.spawnMarkerLayer.className = 'map-spawn-layer';
     this.container.appendChild(this.spawnMarkerLayer);
-    this.flare = new LensFlare(this.container, this.markerLayer);
 
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // reading a program's log waits for its link: on first use of a shader still linking in
@@ -424,8 +437,7 @@ export class ThreeMap {
     this.sunShadow = new SunShadow(this.uniforms);
     this.nearShadow = new SunShadow(this.uniforms, 'near');
     this.movingShadow = new SunShadow(this.uniforms, 'moving');
-    this.mask = facadeMask();
-    this.world = new WorldTiles(this.uniforms, this.mask, { ...defaultWorldOptions, demTemplate: options.dem ?? null, region: options.region ?? '',
+    this.world = new WorldTiles(this.uniforms, { ...defaultWorldOptions, demTemplate: options.dem ?? null, region: options.region ?? '',
       cityCenter: options.cityCenter ?? options.center });
     this.world.onMesh = mesh => {
       // An unprepared visible mesh bypassed the upload queue: the main render
@@ -722,6 +734,36 @@ export class ThreeMap {
    */
   private compileTarget() {
     return this.gpuWarmTarget ??= new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+  }
+
+  /**
+   * The first draw of a skinned surface with many finishes, long before it is seen: its buffers and
+   * shaders one finish at a time, a triangle each. Resolves to whether it was all drawn.
+   */
+  async prepareSkinnedDraw(surface: THREE.SkinnedMesh<THREE.BufferGeometry, THREE.Material[]>) {
+    const { geometry } = surface, { start, count } = geometry.drawRange;
+    for (const finish of surface.material) {
+      const proxy = new THREE.SkinnedMesh(geometry, finish);
+      proxy.frustumCulled = false;
+      proxy.bindMode = surface.bindMode;
+      proxy.bind(surface.skeleton, surface.bindMatrix);
+      await this.prepareObject(proxy);
+      if (this.removed || this.contextLost) return false;
+      this.syncWarmLights();
+      const previous = this.renderer.getRenderTarget();
+      try {
+        this.renderer.setRenderTarget(this.compileTarget());
+        geometry.setDrawRange(0, 3);
+        this.gpuWarmScene.add(proxy);
+        this.renderer.render(this.gpuWarmScene, this.sceneCamera);
+      } finally {
+        this.gpuWarmScene.remove(proxy);
+        geometry.setDrawRange(start, count);
+        this.renderer.setRenderTarget(previous);
+      }
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    }
+    return true;
   }
 
   /** compile() links programs but leaves geometry uploads for first use.
@@ -1135,9 +1177,48 @@ export class ThreeMap {
     return null;
   }
 
-  /** Next time of day: real → morning → day → evening → night → real. */
-  cycleTime() {
-    return this.setTimeMode(TIME_MODES[(TIME_MODES.indexOf(this.timeMode) + 1) % TIME_MODES.length]);
+  /** Key T released: a tap goes back to the local time, a hold leaves the clock where it got to. */
+  private timeKeyUp() {
+    const hold = this.timeHold;
+    this.timeHold = null;
+    if (hold && !hold.last) this.setTimeMode('real');
+    else if (hold) this.sayHeldTime();
+  }
+
+  /** While T is held the clock runs on from the time shown, TIME_HOLD_RATE times faster than real. */
+  private advanceHeldTime(now: number) {
+    const hold = this.timeHold;
+    if (!hold || now - hold.down < TIME_HOLD_DELAY_MS) return;
+    if (!hold.last) {
+      const [lng, lat] = this.camera.state.center;
+      // from where the sky is now, a roll in progress included
+      this.modeDate = this.shownTime(lat, lng);
+      this.timeRoll = null;
+      this.timeMode = 'held';
+      hold.last = hold.down + TIME_HOLD_DELAY_MS;
+    }
+    this.modeDate = new Date(this.modeDate!.getTime() + (now - hold.last) * TIME_HOLD_RATE);
+    hold.last = now;
+    if (Math.floor(this.modeDate.getTime() / TIME_HOLD_STEP) !== this.timeHoldSaid) this.sayHeldTime();
+  }
+
+  /** The clock runs with T held (the clocks on screen then follow it every frame). */
+  clockRunning() {
+    return !!this.timeHold?.last;
+  }
+
+  /** The time shown on the clocks: while T is held, in whole steps of TIME_HOLD_STEP. */
+  private clockTime(lat: number, lng: number) {
+    const at = this.shownTime(lat, lng);
+    return this.timeMode === 'held' ? new Date(Math.floor(at.getTime() / TIME_HOLD_STEP) * TIME_HOLD_STEP) : at;
+  }
+
+  /** The held clock in the message line, once a step (off the map it is the only clock in sight). */
+  private sayHeldTime() {
+    const [lng, lat] = this.camera.state.center;
+    const at = this.clockTime(lat, lng);
+    this.timeHoldSaid = at.getTime() / TIME_HOLD_STEP;
+    this.emit('timemode', { mode: 'held', clock: placeClock(at, lat, lng) });
   }
 
   /** Lock the sky to a mode (`real` follows the clock). */
@@ -1146,13 +1227,16 @@ export class ThreeMap {
     const from = this.shownTime(lat, lng).getTime();
     this.timeMode = mode;
     this.modeDate = mode === 'real' ? null : timeFor(mode, new Date(), lat, lng);
+    // where the clock goes (?time= included), said as soon as the roll starts
+    this.timeRoll = null;
+    const target = this.shownTime(lat, lng);
     // the short way round the clock: back from midday to morning, on from evening to night
-    let to = (this.modeDate ?? new Date()).getTime();
+    let to = target.getTime();
     while (to - from > 43200000) to -= 86400000;
     while (from - to > 43200000) to += 86400000;
     this.timeRoll = Math.abs(to - from) > 60000 ? { from, to, start: performance.now() } : null;
     this.lightClock = 0;
-    this.emit('timemode', { mode: this.timeMode, clock: placeClock(this.shownTime(lat, lng), lat, lng) });
+    this.emit('timemode', { mode: this.timeMode, clock: placeClock(target, lat, lng) });
     this.triggerRepaint();
     return this.timeMode;
   }
@@ -1252,7 +1336,7 @@ export class ThreeMap {
 
   /**
    * A car moving from → to at `altitude` knocks over the first tree, lamp,
-   * statue, bollard/bin, or (above ~100 km/h) bus shelter in its way.
+   * statue, bin, or (above ~100 km/h) bus shelter in its way.
    * `speed` is m/s. Returns km/h to shave off, whether a solid was cleared, the fell kind knocked (null: none) and its height (m).
    */
   /** A blast, a flame or a giant's foot at `point`: the fence bays within `radius` (m) go down, away from it. */
@@ -2115,7 +2199,7 @@ export class ThreeMap {
     this.world.updateFloraDetail(this.uniforms.uCameraPos.value, Math.max(above, flightHeight), flightDetail);
     this.placeLamps();
     this.updateLighting(eye, perMeter);
-    this.updateFlare(eye, perMeter);
+    this.updateFlare();
     this.placeHoles(perMeter);
     this.placePanes(perMeter);
     this.placeFires(perMeter);
@@ -2277,7 +2361,7 @@ export class ThreeMap {
     const [lng, lat] = this.focusCar?.at ?? this.camera.state.center;
     const cell = `${Math.round(lng * 10)}:${Math.round(lat * 10)}`;
     if (this.clockZone?.cell !== cell) this.clockZone = { cell, timeZone: placeZone(lat, lng) };
-    return { at: this.shownTime(lat, lng), timeZone: this.clockZone.timeZone };
+    return { at: this.clockTime(lat, lng), timeZone: this.clockZone.timeZone };
   }
 
   /** The moment the world is lit for: the place's real time unless T or ?time= says otherwise. */
@@ -2294,30 +2378,21 @@ export class ThreeMap {
     if (this.fixedClock) return placeMoment(new Date(), lat, lng, ...this.fixedClock);
     return new Date();
   }
-  /** The sun's lens flare: where the sun is on screen, how strong, and whether a house hides it. */
-  private updateFlare(eye: THREE.Vector3, perMeter: number) {
+  private sunClip = new THREE.Vector4();
+  private sunTint = new THREE.Color();
+  /** The sun's lens flare: where the sun is in the picture. What hides it the last pass sees for itself (postFx). */
+  private updateFlare() {
     const l = this.lighting;
-    const h = l ? l.sunPos.altitude * 180 / Math.PI : -90;
-    // from just over the horizon; strongest low (sunrise, sunset), gentler at midday
-    const strength = h < -1 ? 0 : Math.min(1, (h + 1) / 2) * (0.5 + 0.5 * Math.max(0, 1 - h / 25));
-    const s = this.camera.state;
-    if (!l || strength <= 0.01) { this.flare.update(null, s.width, s.height, 0, l?.sun ?? new THREE.Color(), () => true); return; }
-    const lng = eye.x * 360 - 180;
-    const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * eye.y))) * 180 / Math.PI;
-    const alt = eye.z / perMeter;
-    const [east, up, south] = skyDirection(l.sunPos);
-    const toward = (meters: number): [number, number, number] => [
-      lng + east * meters / (METERS_PER_DEGREE * Math.cos(lat * Math.PI / 180)),
-      lat - south * meters / METERS_PER_DEGREE,
-      alt + up * meters,
-    ];
-    const far = toward(5000);
-    const point = this.camera.project(far[0], far[1], far[2]);
-    const sun = Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
-    this.flare.update(sun, s.width, s.height, strength, l.sun, () => {
-      const near = toward(600);
-      return this.raycastBuildings([lng, lat], alt, [near[0], near[1]], near[2]) != null;
-    });
+    const at = l ? this.sunClip.set(l.sunDir.x, l.sunDir.y, l.sunDir.z, 0).applyMatrix4(this.sceneCamera.projectionMatrix) : null;
+    const up = l ? THREE.MathUtils.smoothstep(l.sunPos.altitude, -0.01, 0.02) : 0;
+    if (!l || !at || at.w <= 0 || up <= 0) { this.postFx.setSun(0, 0, 0, 0); return; }
+    const x = 0.5 + 0.5 * at.x / at.w, y = 0.5 + 0.5 * at.y / at.w;
+    const radius = SUN_RADIUS * 0.5 / Math.tan(this.camera.state.fov * Math.PI / 360);
+    // it comes up as the sun moves in from the picture's edge, not all at once
+    const inside = THREE.MathUtils.smoothstep(Math.min(x, y, 1 - x, 1 - y), -radius, 0.06);
+    const low = 1 - l.day;
+    this.sunTint.setRGB(1, 0.9 - 0.32 * low, 0.72 - 0.46 * low);
+    this.postFx.setSun(x, y, radius, inside * up * (1 - 0.35 * low), this.sunTint);
   }
 
   /**
@@ -2371,15 +2446,23 @@ export class ThreeMap {
   /** Sun or moon light for this place and moment; recomputed twice a second. */
   private updateLighting(eye: THREE.Vector3, perMeter: number) {
     const now = performance.now();
-    // while the clock rolls to a new time of day: every frame, and keep drawing
-    if (this.timeRoll) this.triggerRepaint();
-    if (!this.lighting || this.timeRoll || now - this.lightClock > 500) {
+    this.advanceHeldTime(now);
+    // while the clock rolls to a new time of day or runs with T held: every frame, and keep drawing
+    if (this.timeRoll || this.timeHold) this.triggerRepaint();
+    if (!this.lighting || this.timeRoll || this.timeHold || now - this.lightClock > 500) {
       this.lightClock = now;
       const [lng, lat] = this.camera.state.center;
       const date = this.shownTime(lat, lng);
       const wasDark = this.isDark();
       this.lighting = computeLighting(date, lat, lng);
       const l = this.lighting;
+      // from dusk on: by day there is nothing to see of it
+      // (twice a second at most: with T held the light is worked out every frame)
+      if (l.night > 0 && now - this.glowClock > 500) {
+        this.glowClock = now;
+        const at = this.focusCar?.at ?? this.camera.state.center;
+        this.nightGlow = skyGlow(this.world.housesAround(at), this.cityGlow.at(at));
+      }
       const dark = this.isDark();
       if (wasDark !== dark) this.emit('darknesschange', { dark });
       const u = this.uniforms;
@@ -2403,8 +2486,11 @@ export class ThreeMap {
       this.applyGrade();
     }
     const eyeScene = new THREE.Vector3((eye.x - this.origin.x01) / perMeter, eye.z / perMeter, (eye.y - this.origin.y01) / perMeter);
-    const { pitch, fov, width, height } = this.camera.state;
-    this.sky.update(eyeScene, this.lighting, pitch, fov, width / Math.max(1, height));
+    this.sky.update({
+      eye: eyeScene, unproject: this.sceneCamera.projectionMatrixInverse,
+      rows: this.canvas.height * this.renderScale, seconds: this.uniforms.uClock.value,
+      glow: this.nightGlow,
+    }, this.lighting);
     this.lightLayers(this.lighting);
   }
 
@@ -2508,6 +2594,7 @@ export class ThreeMap {
 
   private restoreContext() {
     this.contextLost = false;
+    flatFromFirstVertex(this.renderer.getContext() as WebGL2RenderingContext);
     this.renderer.setClearColor(new THREE.Color(SKY));
     if (this.starting) {
       // Re-upload previously completed tiles under the loader. Pending ones
@@ -2609,8 +2696,17 @@ export class ThreeMap {
       if (e.code !== 'KeyT' || e.repeat) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.shiftKey) this.cycleSeason();
-      else this.cycleTime();
+      else {
+        // a tap or a hold: told apart on release (timeKeyUp) or by the frame (advanceHeldTime)
+        this.timeHold = { down: performance.now(), last: 0 };
+        this.triggerRepaint();
+      }
     }) as EventListener);
+    listen(window, 'keyup', ((e: KeyboardEvent) => {
+      if (e.code === 'KeyT') this.timeKeyUp();
+    }) as EventListener);
+    // the key's release is lost with the focus: the clock stops where it is
+    listen(window, 'blur', () => { if (this.timeHold?.last) this.timeKeyUp(); else this.timeHold = null; });
   }
 
   remove() {
@@ -2622,7 +2718,7 @@ export class ThreeMap {
     this.gpuWarmSubmitted.length = 0;
     this.gpuWarmTarget?.dispose();
     this.removed = true;
-    this.flare.dispose();
+    this.cityGlow.dispose();
     this.postFx.dispose();
     this.sunShadow.dispose();
     this.nearShadow.dispose();
@@ -2634,7 +2730,6 @@ export class ThreeMap {
     for (const marker of [...this.markers]) marker.remove();
     this.world.dispose();
     this.sky.dispose();
-    this.mask.dispose();
     this.renderer.dispose();
     this.canvas.remove();
     this.markerLayer.remove();

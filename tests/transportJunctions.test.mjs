@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PbfWriter } from 'pbf';
 
+const { assembleBuildings } = await import('../src/world3d/tiles/buildingAssembly.ts');
 const { buildWorldTile } = await import('../src/world3d/tiles/worldTile.ts');
 const { buildRoadSurface, deckHeight, fitBank, roadPavement, surfaceHeight } = await import('../src/world3d/tiles/roadSurface.ts');
 const { joinRoadForks } = await import('../src/world3d/tiles/roadForks.ts');
@@ -17,7 +18,7 @@ const { canReverse, giveWay } = await import('../src/game/ai/TrafficYield.ts');
 const tile = { z: 14, x: 7808, y: 6190 }, k = tileSpan(tile.z) / 4096;
 
 // Exercise the actual vector decoder, including multipart features.
-function build(features, water, dem = new Float32Array(256 ** 2).fill(10), buildings = []) {
+function encode(features, water, buildings = []) {
   const zig = v => (v << 1) ^ (v >> 31);
   const bytes = new PbfWriter();
   for (const [name, list] of [['transportation', features], ['building', buildings], ['water', water ? [{ cls: 'river', polygon: water }] : []]]) {
@@ -55,10 +56,85 @@ function build(features, water, dem = new Float32Array(256 ** 2).fill(10), build
       });
     });
   }
-  return buildWorldTile(bytes.finish().slice().buffer, tile, { dem, grid: 64, chunks: 1, inset: 0, region: 'Portugal' });
+  return bytes.finish().slice().buffer;
+}
+function build(features, water, dem = new Float32Array(256 ** 2).fill(10), buildings = [], options = {}) {
+  return buildWorldTile(encode(features, water, buildings), options.tile ?? tile, { dem, grid: 64, chunks: 1, inset: 0, region: 'Portugal', ...options });
 }
 
 const driver = (data, at) => vehicleOnTile(data, at, tile);
+
+test('a rounded residential turn clears the inside house without losing its far walls', () => {
+  const street = {cls:'minor', lines:[[[1800,2048],[2048,2048],[2048,2300]]]};
+  const house = {cls:'building', polygon:rect(2010,2053,2043,2090)};
+  const data = build([street], null, undefined, [house]);
+  const f = data.buildings.footprints;
+  assert.equal(f.heights.length, 1);
+  assert.ok(Math.abs(f.bounds[0]/k-2010)<.001 && Math.abs(f.bounds[3]/k-2090)<.001);
+  // Both straight source lines clear the corner. The fitted curve passes
+  // through the square between them, within 40 cm of the original house.
+  const mid = point(data,2043.5,2052.5);
+  const {game} = driver(data,mid);
+  const hit = game.collisions.resolve(mid, offsetPosition(mid,.2,-.2), Math.PI*.75, 1, 10);
+  assert.ok(!hit.stopped && !hit.slid);
+  const unchanged = build([{...street, cls:'service'}], null, undefined, [house]).buildings.footprints;
+  assert.equal(unchanged.coords.length, 8);
+  assert.ok(f.coords.length > unchanged.coords.length);
+});
+
+test('the map-only tile and the full one give a house by a raised street the same outline', () => {
+  const roads = [path([[1000, 2048], [1950, 2048]]), path([[1950, 2048], [2510, 2048]], true), path([[2230, 1700], [2230, 2450]])];
+  const houses = [rect(1400, 2049, 1440, 2100), rect(1890, 2050, 1930, 2100), rect(1500, 1990, 1540, 2046)]
+    .map(polygon => ({ cls: 'building', polygon }));
+  const [full, lite] = [false, true].map(lite => build(roads, null, undefined, houses, { lite }).buildings.footprints);
+  assert.equal(full.heights.length, 3);
+  assert.deepEqual(full.coords, lite.coords);
+  // Trimmed, not merely equal.
+  assert.ok(full.coords.every((v, i) => i % 2 === 0 || Math.abs(v / k - 2048) > 4));
+});
+
+test('a trimmed house still goes when the raised street covers much of it', () => {
+  // Narrow enough to end within three metres of the trimmed wall.
+  const street = (points, bridge) => ({ ...path(points, bridge), cls: 'minor' });
+  const roads = [street([[1000, 2048], [2100, 2048]]), street([[2100, 2048], [2510, 2048]], true), path([[2130, 1700], [2130, 2450]])];
+  const built = (polygon, lite = false) => build(roads, null, undefined, [{ cls: 'building', polygon }], { lite }).buildings.footprints.heights.length;
+  // The map-only tile knows no heights: both only give way to the lane there.
+  const shed = rect(2050, 2050, 2080, 2085), hall = rect(2050, 2050, 2080, 2400);
+  assert.deepEqual([built(shed, true), built(hall, true)], [1, 1]);
+  assert.equal(built(shed), 0);
+  assert.equal(built(hall), 1);
+});
+
+test('a house across a tile edge is trimmed alike in both tiles', () => {
+  // A street bends right beside the edge and runs on through a corner of the house.
+  const world = [[3900, 1990], [4080, 2004], [4130, 2012], [4300, 2100]];
+  const house = [[4060, 2003], [4150, 2003], [4150, 2070], [4060, 2070]];
+  const clip = (points, side) => {
+    const out = [], within = x => side ? x >= 4096 : x <= 4096;
+    points.forEach((p, i) => {
+      if (within(p[0])) out.push(p);
+      const q = points[i + 1];
+      if (q && within(p[0]) !== within(q[0])) out.push([4096, Math.round(p[1] + (q[1] - p[1]) * (4096 - p[0]) / (q[0] - p[0]))]);
+    });
+    return out.map(([x, y]) => [x - side * 4096, y]);
+  };
+  const tiles = [0, 1].map(side => ({ tile: { ...tile, x: tile.x + side },
+    buffer: encode([{ cls: 'minor', lines: [clip(world, side)] }], null,
+      [{ cls: 'building', polygon: clip([...house, house[0]], side).filter((p, i, all) => !i || String(p) !== String(all[0])) }]) }));
+  const dem = new Float32Array(256 ** 2).fill(10);
+  const [left, right] = tiles.map((own, i) => {
+    const other = tiles[1 - i];
+    return buildWorldTile(own.buffer, own.tile, { dem, grid: 64, chunks: 1, inset: 0, region: 'Portugal',
+      neighbours: [{ dx: other.tile.x - own.tile.x, dy: 0, buffer: other.buffer, dem }],
+      buildingAssemblies: assembleBuildings([own, other], own.tile) }).buildings.footprints;
+  });
+  const points = f => Array.from({ length: f.coords.length / 2 }, (_, i) => [f.coords[i * 2] / k, f.coords[i * 2 + 1] / k]);
+  const edge = (f, x) => points(f).filter(p => Math.abs(p[0] - x) < .01).map(p => p[1]).sort((a, b) => a - b);
+  const a = edge(left, 4096), b = edge(right, 0);
+  assert.equal(a.length, 2);
+  assert.ok(a[0] > 2005, 'the front wall moved back');
+  a.forEach((y, i) => assert.ok(Math.abs(y - b[i]) < .01, JSON.stringify({ a, b })));
+});
 
 test('the wheel update and landing agree with the bumper on a low shoreline deck', () => {
   const at = [-8.8, 40.15], corner = [mercatorX(at[0]) - 10, mercatorY(at[1]) + 10];
@@ -764,7 +840,13 @@ test('only a building that survives the bridge clearance check keeps a raised dr
   assert.equal(entrance.buildings.footprints.heights.length, 1);
   assert.equal(barrier(entrance).length, 0);
 
-  const removed = garage(1901);
+  // A metre too far over the driveway: the front moves back to where it starts.
+  const trimmed = garage(1903);
+  const front = Math.max(...[...trimmed.buildings.footprints.coords].filter((_, i) => i % 2 === 0)) / k;
+  assert.ok(front <= 1900 && front > 1899.5);
+  assert.equal(barrier(trimmed).length, 0);
+
+  const removed = garage(1925);
   assert.equal(removed.buildings.footprints.heights.length, 0);
   assert.equal(barrier(removed).length, 1);
   assert.deepEqual(removed.roadSurface.triangles, data.roadSurface.triangles);
@@ -1019,4 +1101,22 @@ test('a slip road turning across the stem before separation retains its own sect
   assert.equal(turn.seams,undefined);
   assert.equal(main.seams,undefined);
   assert.equal(turn.pts.length,4);
+});
+
+test('a low bridge along a slope is guarded on the side a wheel can drop off, and only there', () => {
+  // the ground falls 16 cm a metre to the south, a low bridge runs across the fall: its axis never stands high
+  const size = 256, dem = new Float32Array(size ** 2);
+  const perPixel = tileSpan(tile.z) / size * 0.763;
+  for (let z = 0; z < size; z++) for (let x = 0; x < size; x++) dem[z * size + x] = 60 - (z - 128) * perPixel * 0.16;
+  const { bridgeSolids: solids, metersScale } = build([
+    path([[1300,2048], [1900,2048]]),
+    path([[1900,2048], [2200,2048]], true),
+    path([[2200,2048], [2700,2048]]),
+  ], undefined, dem);
+  const length = { upper: 0, lower: 0 };
+  for (let i = 0; i < solids.length; i += 13) {
+    if (solids[i+12] || Math.abs(solids[i+9]-solids[i+8]-0.7) > 0.001) continue;
+    length[solids[i+1] > 2048 * k ? 'lower' : 'upper'] += Math.abs(solids[i] - solids[i+2]) * metersScale;
+  }
+  assert.ok(length.lower > 100 && length.upper === 0, JSON.stringify(length));
 });

@@ -54,7 +54,8 @@ test('taxi glazing closes the door and quarter panes without covering the pillar
   const taxi = cars.find(car => car.id === '10');
   const model = await loadCar(taxi, true);
   const levels = model.children.filter(part => part.name === 'car-model');
-  assert.equal(levels.length, 2);
+  // its own model, the middle one and the far stand-in
+  assert.equal(levels.length, 3);
   // Sample the fitted body in the same thousandths of car length as its glass profiles.
   model.scale.setScalar(1000 / taxi.length);
   model.updateWorldMatrix(true, true);
@@ -97,7 +98,7 @@ test('both fire engine ladders have straight rails, seven spaced rungs and seate
   const truck = await loadCar(cars.find(car => car.id === WATER_TRUCK_ID), true);
   const levels = truck.children.filter(part => part.name === 'car-model');
   const lights = truck.children.filter(part => part.userData.beacon && !part.userData.halo);
-  assert.equal(levels.length, 2);
+  assert.equal(levels.length, 3);
   assert.equal(lights.length, 2);
   truck.updateWorldMatrix(true, true);
   const ray = new THREE.Raycaster();

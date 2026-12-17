@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SUN_SHADOW, type ShadowUniforms } from '@/world3d/map/sunShadow';
 import { snowCover } from '@/world3d/map/simpleLit';
+import { SKY_LIGHT, skyUniforms } from '@/world3d/map/shaders/skyLight';
 import { bindSheenSnow } from './metalSheen.ts';
 
 type HazeUniforms = {
@@ -57,6 +58,7 @@ export function cityHaze<T extends THREE.Material>(material: T): T {
     if (shader.vertexShader.includes('vHazeWorld')) return;
     shader.uniforms.uCameraPos = world.uCameraPos;
     shader.uniforms.uFogColor = world.uFogColor;
+    Object.assign(shader.uniforms, skyUniforms);
     shader.uniforms.uFogNear = world.uFogNear;
     shader.uniforms.uFogFar = world.uFogFar;
     const shadowed = world.uShadowMap && world.uShadowMatrix && world.uShadowArea && world.uShadowParams && world.uSun;
@@ -86,7 +88,7 @@ export function cityHaze<T extends THREE.Material>(material: T): T {
       .replace('#include <project_vertex>', `#include <project_vertex>
         vHazeWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;\n' + SKY_LIGHT)
       .replace('#include <common>', shadowed ? `#include <common>
 uniform vec3 uSun;
 // how much of the sun reaches this point (1 in the open), for the patches that come after (metalSheen)
@@ -100,7 +102,7 @@ ${SUN_SHADOW}` : '#include <common>')
           citySunSeen = sunVis;
         }` : '#include <lights_fragment_end>')
       .replace('#include <tonemapping_fragment>', `float hazeAmt = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, pow(uFogColor, vec3(2.2)), hazeAmt);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, skyLight(normalize(vHazeWorld - uCameraPos)), hazeAmt);
         #include <tonemapping_fragment>`);
   };
   material.onBeforeCompile = function (shader, renderer) {

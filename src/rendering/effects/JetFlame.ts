@@ -8,6 +8,9 @@ export function buildJetFlame(): JetFlame {
     const geometry = new THREE.ConeGeometry(radius, 1, sides, 1, true).rotateX(Math.PI).translate(0, -0.5, 0);
     const material = new THREE.MeshBasicMaterial({
       color, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      // light added to light: the order of the two sides does not matter, and two passes cost three
+      // a second draw and a fresh look-up of the shader for each, every frame
+      forceSinglePass: true,
     });
     const mesh = new THREE.Mesh(geometry, material);
     mesh.visible = false;

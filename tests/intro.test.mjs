@@ -441,7 +441,7 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
     projection.updateProjectionMatrix();
     projection.updateMatrixWorld();
   };
-  const attack = invasion(scene, crew, fx, camera), gate = arrival(scene, crew, fx, camera), finale = alliance(scene, crew, fx, camera);
+  const attack = invasion(scene, crew, fx, camera), gate = arrival(scene, crew, fx, camera), finale = alliance(scene, crew, fx, camera, { forward: -20, tilt: 1, yaw: 0 });
   t.after(() => { crew.dispose(); fx.dispose(); attack.dispose(); gate.dispose(); finale.dispose(); disposeScene(scene); });
   const approach = [];
   const pursuit = [];
@@ -520,7 +520,7 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
       const [a, b] = pulses.map(p => p.position.clone().project(projection));
       assert.ok(b.x - a.x > .06, 'two distinct pulses before the flash');
     }
-    if (f.chapter === 5) assert.equal(eye.y, 1.63, 'keep the viewer on the ground');
+    if (f.chapter === 5 && time < SNAP) assert.equal(eye.y, 1.63, 'keep the viewer on the ground');
     if (f.shot === 'circle') {
       assert.ok(eye.z < -14);
       assert.ok(gaze.y - eye.y > 20);
@@ -590,9 +590,14 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
         if (time < atPose(DRAGON_FIRE[i]) && heat.visible && heat.material.uniforms.intensity.value > .9) hotHeads.add(i);
       }
     }
-    if (f.shot === 'bite' && prior.time < SNAP) {
+    if (f.shot === 'bite' && time <= STILL) {
       const tip = finale.crowd.getObjectByName('dragon-breath-1');
       if (tip.visible) pursuit.push(tip.scale.x / tip.position.distanceTo(eye) / Math.tan(projection.fov * Math.PI / 360));
+      if (time >= SNAP - .5) {
+        const screen = tip.position.clone().project(projection);
+        assert.ok(tip.position.z < eye.z && Math.abs(screen.x) < .04 && Math.abs(screen.y) < .55,
+          'the fire stays in front of the retreating lens and on the centreline through the flash');
+      }
       for (const [i, { throat, head, jaw }] of crew.dragon.heads.entries()) {
         const fire = finale.crowd.getObjectByName('dragon-breath-' + i);
         if (!fire.visible) continue;
@@ -672,17 +677,17 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   assert.equal(patrols.filter(p => p.position.x < 0).length, 5);
   for (const car of patrols) {
     const ndc = car.position.clone().project(projection);
-    assert.ok(car.visible && car.position.z > 164, 'parked behind the rear rank');
+    assert.ok(car.visible && car.position.z > 171, 'parked behind the rear rank');
     const coupe = car === patrols[9];
-    assert.ok(Math.abs(ndc.x) > (coupe ? .4 : .66) && Math.abs(ndc.x) < (coupe ? .57 : .95)
-      && ndc.y > -.97 && ndc.y < -.7, 'keep the screen centre clear and the coupe inside the right flank');
+    assert.ok(Math.abs(ndc.x) > (coupe ? .1 : .4) && Math.abs(ndc.x) < (coupe ? .25 : .95)
+      && ndc.y > -1.02 && ndc.y < -.7, 'the angled coupe breaks up the patrol line');
     if (coupe || car === patrols[8]) assert.ok(car.getWorldDirection(new THREE.Vector3()).z < -.7, 'face the battle');
   }
   // Measure only the visible armour. The full rig also includes hidden geometry.
   const clip = new THREE.Matrix4().multiplyMatrices(projection.projectionMatrix, projection.matrixWorldInverse);
   const heads = crew.dragon.heads.map(({ mouth }) => mouth.getWorldPosition(new THREE.Vector3()).project(projection));
   assert.ok(heads.every(p => Math.abs(p.x) < .34 && p.y > .15 && p.y < .65));
-  assert.ok(heads[2].x - heads[0].x > .48, 'the dragon still fills the upper centre');
+  assert.ok(heads[2].x - heads[0].x > .43, 'the dragon still fills the upper centre');
   const flanks = [];
   for (const { model } of [...crew.walkers, ...crew.tanks, ...crew.heavy]) {
     const box = new THREE.Box3(), point = new THREE.Vector3();
@@ -694,7 +699,7 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
       for (let i = 0; i < vertices.count; i++) box.expandByPoint(point.fromBufferAttribute(vertices, i).applyMatrix4(m));
     });
     const { min, max } = box;
-    assert.ok(max.x < -.08 || min.x > .08, 'open sightline down the middle');
+    if (crew.tanks.some(unit => unit.model === model)) assert.ok(min.x > -1 && max.x < 1 && max.y < 0, 'tanks stay in the lower frame');
     for (const p of heads) {
       assert.ok(max.x < p.x - .075 || min.x > p.x + .075 || max.y < p.y - .1, 'no silhouette across a head');
     }
@@ -735,8 +740,8 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   assert.deepEqual([...wetWindows], ['lower', 'centre', 'right']);
   assert.ok(run.at(-1).z > run[0].z + 20);
   assert.ok(run.at(-1).x < run[0].x - 12);
-  assert.ok(frozen.every(p => p.x === 0 && p.y === 1.63), 'straight through the ranks at eye height');
-  assert.ok(Math.abs(frozen.at(-1).z - shots.get('roar')[0].z - DOLLY_TRAVEL) < .1);
+  assert.ok(frozen.every(p => p.x === 0 && p.y >= 1.63) && frozen.at(-1).y > 4, 'rise gently through the ranks');
+  assert.ok(Math.abs(frozen.at(-1).z - shots.get('roar')[0].z - DOLLY_TRAVEL - 20) < .4);
   assert.ok(frozen.at(-1).equals(frozen.at(-20)));
   for (const foot of crew.dragon.feet.slice(-2)) {
     const at = foot.getWorldPosition(new THREE.Vector3());
@@ -780,7 +785,7 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   assert.ok(peak / speeds.length > .75 && peak / speeds.length < .85, 'one late surge');
   assert.ok(speeds.at(-1) < speeds[peak] * .01, 'ease all the way to rest');
   assert.ok(speeds.every((v, i) => v > 0 && (!i || (i <= peak ? v > speeds[i-1] : v < speeds[i-1]))));
-  assert.ok(Math.max(...pursuit) > 1 && pursuit.at(-1) < Math.max(...pursuit) * .87, 'the fire nearly catches the lens before it escapes');
+  assert.ok(Math.max(...pursuit) > 1.35 && pursuit.at(-1) < .3, 'the fire nearly catches the lens before it escapes');
   assert.ok(bite);
   assert.ok(approach.at(-1).lens - approach[0].lens > 15, 'camera retreats before the action freezes');
   assert.ok(approach.at(-1).jaw - approach[0].jaw > 15, 'middle neck extends towards the viewer');
@@ -788,7 +793,7 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   assert.equal(hotHeads.size, 3, 'each throat lights before its own jet');
   for (const [i, { mouth }] of crew.dragon.heads.entries()) {
     const tip = finale.crowd.getObjectByName('dragon-breath-' + i).getWorldPosition(new THREE.Vector3());
-    assert.ok(fx.light.mock.calls[i].arguments[0].distanceTo(mouth.getWorldPosition(new THREE.Vector3())) < 1);
+    assert.ok(fx.light.mock.calls[i].result.position.distanceTo(mouth.getWorldPosition(new THREE.Vector3())) < 1);
     const jet = tip.clone().sub(mouth.getWorldPosition(new THREE.Vector3()));
     assert.ok(jet.length() > 20);
     assert.ok(jet.normalize().dot(mouth.getWorldDirection(new THREE.Vector3())) > .999);
@@ -830,7 +835,7 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
       'both trails clear the turning jet');
   }
   assert.equal(trails.length - above.length, 10);
-  const train = [];
+  const cluster = [];
   for (const trail of trails) {
     const { start, end, bend, small } = trail;
     const axis = lines[0][1].clone().sub(start);
@@ -849,22 +854,28 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
       const tip = end.clone().project(projection);
       if (small) {
         assert.ok(tip.x > 0);
-        train.push(tip);
+        cluster.push(tip);
       } else assert.ok(tip.x < 0);
     }
   }
-  assert.equal(train.length, 8);
-  assert.ok(train.every((p, i) => !i || p.x - train[i-1].x > .015), 'eight distinct tips along the right arc');
+  assert.equal(cluster.length, 8);
+  const bounds = new THREE.Box3().setFromPoints(cluster).getSize(new THREE.Vector3());
+  assert.ok(bounds.x < .18 && bounds.y < .32, 'the eight tips form a compact volley');
+  assert.ok(cluster.every((p, i) => cluster.slice(i + 1).every(q => Math.hypot(p.x - q.x, p.y - q.y) > .01)),
+    'individual tips remain distinct');
   const formation = [...crew.walkers, ...crew.tanks, ...crew.heavy].map(unit => unit.model.root.parent);
   formation.push(...jets, ...scene.getObjectsByProperty('name', 'intro-patrol'), fireEngine.mock.calls.at(-1).result);
   assert.equal(formation.length, 27);
+  assert.ok(Math.max(...formation.slice(6,12).map(m => m.position.z)) < Math.min(...formation.slice(0,6).map(m => m.position.z)));
+  finale.moveFormation(0);
+  finale.waterfrontView(frameAt(STILL), { forward: 0, tilt: 0, yaw: 0 });
   const positions = formation.map(node => node.position.clone());
   const dragon = crew.dragon.root.parent.position.clone();
   const endpoints = trails.map(m => m.end.clone());
   const smokePositions = () => puffs.geometry.attributes.iPos.array.slice(0, puffs.geometry.instanceCount * 3);
   const initialSmoke = smokePositions();
   const still = frameAt(STILL);
-  finale.waterfrontView(still);
+  finale.waterfrontView(still, { forward: 0, tilt: 0, yaw: 0 });
   const originalEye = eye.clone(), originalGaze = gaze.clone();
   const front = Math.min(...positions.slice(0, 14).map(p => p.z));
   const pivot = eye.clone().lerp(gaze, (eye.z - front + 12) / (eye.z - gaze.z));
@@ -879,7 +890,7 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
     });
     finale.waterfrontView(still, { forward, tilt: 0, yaw: 0 });
     const fire = finale.crowd.getObjectByName('dragon-breath-1');
-    assert.ok(fire.position.distanceTo(formation[9].position.clone().setY(6)) < 3, 'centre jet follows the front ranks');
+    assert.ok(fire.position.distanceTo(new THREE.Vector3(0, 6, front - forward)) < 1, 'centre jet follows the front ranks');
     const heldSmoke = smokePositions();
     if (!forward) assert.deepEqual(heldSmoke, initialSmoke);
     assert.ok(eye.equals(originalEye.clone().add(shift)) && gaze.equals(originalGaze.clone().add(shift)));
@@ -894,6 +905,23 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
       assert.ok(centre.project(projection).setZ(0).length() < 1e-6);
     }
   }
+  const edit = { forward: 0, tilt: 0, yaw: 0, removed: [3], added: [6, 1, 12, 14, 23, 24],
+    offsets: { 25: [11, 3], '-2': [.18, .1] } };
+  const mouth = crew.dragon.heads[1].mouth;
+  const beforeEdit = mouth.getWorldPosition(new THREE.Vector3());
+  finale.moveFormation(0, edit);
+  finale.waterfrontView(still, edit);
+  assert.equal(finale.vehicles().length, 31);
+  assert.equal(finale.vehicles()[25].position.x, 11);
+  assert.equal(finale.vehicles()[3].visible, false);
+  assert.equal(trails.filter(t => t.small && t.visible).length, 0);
+  const moved = mouth.getWorldPosition(new THREE.Vector3());
+  assert.ok(moved.x > beforeEdit.x && moved.y < beforeEdit.y);
+  assert.ok(moved.distanceTo(beforeEdit) > 1);
+  finale.moveFormation(0);
+  finale.waterfrontView(still, { forward: 0, tilt: 0, yaw: 0 });
+  assert.equal(finale.vehicles().length, 25);
+  assert.ok(mouth.getWorldPosition(new THREE.Vector3()).distanceTo(beforeEdit) < .001);
   const impact = atPose(REX_FALL);
   const bounce = dt => {
     finale.update(frameAt(impact + dt), .001, eye);

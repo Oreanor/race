@@ -7,7 +7,7 @@ import {
   LAMP_VERTEX,
   lampMapUniform,
 } from './shaders/common.ts';
-import { baseUniforms, type BaseUniforms } from './shaders/uniforms.ts';
+import type { BaseUniforms } from './shaders/uniforms.ts';
 import { ASPHALT, RAIL_HALF_GAUGE, SLEEPER_PITCH, TRACK_HALF, TRACK_REPEAT } from '../tiles/roadStyle.ts';
 import { asset } from '../../config/basePath.ts';
 import { ATLAS, ATLAS_GLSL, buildingAtlas } from './buildingAtlas.ts';
@@ -16,7 +16,7 @@ import { SURFACE_REPEAT, surfaceNoise } from './surfaceNoise.ts';
 export type { BaseUniforms } from './shaders/uniforms.ts';
 export { baseUniforms } from './shaders/uniforms.ts';
 export { FIRE_SOOT_S, MAX_FIRES, MAX_SHOTS } from './shaders/common.ts';
-export { facadeMask, farBuildingMaterial, distantFacadeMaterial } from './facadeMaterial.ts';
+export { farBuildingMaterial, distantFacadeMaterial, flatFromFirstVertex } from './facadeMaterial.ts';
 
 // Shaders of the base world (ground, roads, water). Facade lives in facadeMaterial.ts.
 
@@ -132,11 +132,15 @@ const GROUND_VERTEX = /* glsl */ `
   uniform float uExag;
   attribute float aGround;
   attribute vec3 aColor;
+  /** overlays: 0 solid … 1 gone, across a wood's soft edge (absent: 0) */
+  attribute float aEdge;
   varying vec3 vColor;
   varying vec3 vWorld;
+  varying float vEdge;
   ${LAMP_VERTEX}
   void main() {
     vColor = aColor;
+    vEdge = aEdge;
     vLampUv = position.xz / uTileSpan;
     vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
     vWorld = world.xyz;
@@ -154,6 +158,7 @@ const GROUND_FRAGMENT = /* glsl */ `
   uniform float uMown;
   varying vec3 vColor;
   varying vec3 vWorld;
+  varying float vEdge;
   void main() {
     vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
     if (n.y < 0.0) n = -n;
@@ -221,30 +226,41 @@ const GROUND_FRAGMENT = /* glsl */ `
     vec3 light = uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * sunOn;
     vec3 pigment = toLinear(albedo);
     vec3 groundLit = moonSurface(pigment) * light / 0.91 + pigment * (headlight(vWorld, n) + lampLight());
-    gl_FragColor = linearToOutputTexel(vec4(fogged(groundLit, vWorld), 1.0));
+    // a wood's soft edge: the cover thins out unevenly, in the ground's own broad patches
+    float solid = 1.0 - vEdge;
+    solid = clamp(solid + pattern.r * 0.9 * (1.0 - abs(2.0 * solid - 1.0)), 0.0, 1.0);
+    gl_FragColor = linearToOutputTexel(vec4(fogged(groundLit, vWorld), smoothstep(0.0, 1.0, solid)));
   }
 `;
+
+/** A mesh without aEdge reads 0 there (solid), whatever another program left in that attribute slot. */
+const SOLID_GROUND = { color: [1, 1, 1] as [number, number, number], uv: [0, 0] as [number, number], uv1: [0, 0] as [number, number], aEdge: [0] };
 
 /** Terrain: vertex-coloured ground (bank colour next to water). */
 export function groundMaterial(u: BaseUniforms) {
   return new THREE.ShaderMaterial({
     uniforms: { ...u, ...lampMapUniform(), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 0 }, uSurface: { value: surfaceNoise() }, ...groundDetail },
-    vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT,
+    vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT, defaultAttributeValues: SOLID_GROUND,
   });
 }
 
 /**
- * Land-use polygons lying exactly on the terrain triangles; layer 0..3 are
+ * Land-use polygons lying exactly on the terrain triangles; their layers are
  * stacked in draw order (landuse < landcover < park < airfield paving).
  */
-export function overlayMaterial(u: BaseUniforms, layer: number) {
+export function overlayMaterial(u: BaseUniforms) {
   return new THREE.ShaderMaterial({
     uniforms: { ...u, ...lampMapUniform(), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 1 }, uSurface: { value: surfaceNoise() }, ...groundDetail },
-    vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT,
+    vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT, defaultAttributeValues: SOLID_GROUND,
     // overlapping land-use polygons lie in the same plane: no depth writes, so they never
     // fight each other; the draw order (renderOrder per layer) decides which is on top
     depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+    // a wood's soft edge blends into what lies under it; kept in the opaque pass (renderOrder)
+    // and the canvas's own alpha left as it is
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+    blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
   });
 }
 
@@ -454,7 +470,8 @@ function trackMap() {
   trackTexture.magFilter = THREE.LinearFilter;
   trackTexture.minFilter = THREE.LinearMipmapLinearFilter;
   trackTexture.generateMipmaps = true;
-  trackTexture.anisotropy = 4;
+  // Seen along the line the sleepers are the first thing to blur into a brown strip.
+  trackTexture.anisotropy = 16;
   trackTexture.colorSpace = THREE.NoColorSpace; // sRGB values, made linear in the shader like vColor
   trackTexture.needsUpdate = true;
   return trackTexture;
@@ -637,9 +654,10 @@ export function roadMaterial(u: BaseUniforms, track = false) {
       }
     `,
     polygonOffset: true,
-    // Keep the constant bias for paint. A steep slope bias pulls the
-    // vertical sides of supports through the asphalt above them.
-    polygonOffsetFactor: track ? -4 : -1,
+    // Only the constant bias, for the paint. A bias by slope is metres deep on a road seen along
+    // it: the edge line showed through the guard in front of it, the sides of supports through
+    // the asphalt above them, the track bed over its own railheads.
+    polygonOffsetFactor: 0,
     polygonOffsetUnits: -10,
   });
 }

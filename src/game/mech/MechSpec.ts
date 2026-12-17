@@ -377,8 +377,9 @@ export function giantOf(id: string): Giant | null {
   return null;
 }
 
-/** The tank's laser pair: its own weapon, firing twice as often as the walker's red lasers. */
-export const TANK_LASER: ArmsPart = { id: 'tank-laser', name: 'Tank lasers', weapon: 'laser', barrel: 1.4, fireMs: 180, damage: 60 };
+/** The tank's laser pair: its own weapon, at the walker's red lasers' pace but each beam twice as
+ * hard (the walker has jets and legs for roofs; the tank has only its armour and its guns). */
+export const TANK_LASER: ArmsPart = { id: 'tank-laser', name: 'Tank lasers', weapon: 'laser', barrel: 1.4, fireMs: 180, damage: 120 };
 /** The battle tank's cannon: a shell a second out of the long barrel, heavy hitting (drawn as a
  * shell, a blast and a recoil; the rules take its shots as a laser's: straight, no spread). */
 export const BATTLE_TANK_CANNON: ArmsPart = { id: 'tank-cannon', name: 'Cannon', weapon: 'laser', barrel: 3.4, fireMs: 1000, damage: 400 };

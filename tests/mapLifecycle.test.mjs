@@ -382,7 +382,11 @@ test('a GPU reset discards stale fences and requeues only already uploaded tiles
   assert.equal(map.bootFence, null);
   assert.equal(map.gpuWarmFence, null);
   assert.equal(map.gpuWarmSubmitted.length, 0);
+  const vertex = [];
+  gl.getExtension = name => name === 'WEBGL_provoking_vertex'
+    ? { FIRST_VERTEX_CONVENTION_WEBGL: 1, provokingVertexWEBGL: mode => vertex.push(mode) } : null;
   map.restoreContext();
+  assert.deepEqual(vertex, [1], 'the setting is lost with the context');
   assert.equal(map.contextLost, false);
   assert.deepEqual(uploads, [a]);
   assert.equal(map.gpuWarmLayers.get(b), 5);
@@ -672,7 +676,7 @@ test('hidden startup builds nearby tiles without rendering, with at most two wor
       this.jobs.set(id, { key, worker: -1 });
       this.ready.push(task);
     },
-    post(worker, id, key) { built.push(key); },
+    post(worker, id, { z, x, y }) { built.push(`${z}/${x}/${y}`); },
   });
   const map = mapWith({ starting: true, world });
   map.loadHiddenCity();

@@ -5,14 +5,14 @@ import { groupAt, ease, lampGlows, mix, Scenery, v } from './geometry.ts';
 import { fireStreet } from './locations.ts';
 import type { Cast } from './cast.ts';
 import type { Cues } from './effects.ts';
-import { atPose, DOLLY, DOLLY_TRAVEL, DRAGON_FIRE, DRAGON_REACH, DRAGON_ROAR, FIRST_BREATH, HIT_DELAY, REX_FALL, SNAP_POSE, STILL, type Frame } from './timeline.ts';
+import { atPose, DOLLY, DOLLY_TRAVEL, DRAGON_FIRE, DRAGON_REACH, DRAGON_ROAR, FIRST_BREATH, FINAL_FRAME, frameAt, HIT_DELAY, REX_FALL, SNAP, SNAP_POSE, STILL, type Frame } from './timeline.ts';
 import { volley } from './volley.ts';
 import { DRAGON_Z } from './waterfront.ts';
 import type { View } from './invasion.ts';
 
-export type Framing = { forward: number; tilt: number; yaw: number };
+export type Framing = { forward: number; tilt: number; yaw: number; zoom?: number; removed?: number[]; added?: number[]; offsets?: Record<number, [number, number]> };
 
-export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
+export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View, targetFrame: Framing = FINAL_FRAME) {
   const rescue = groupAt(scene);
   const crowd = groupAt(scene);
   fireStreet(rescue);
@@ -46,9 +46,9 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
     [-14.7, 166.3, 1.27, 1.22], [11.3, 171.8, -1.39, 1.21],
     [14.2, 167.7, -.92, 1.26], [-11.6, 171.2, .88, 1.21],
     [-10.2, 178.2, .7, 1.14], [10.3, 178.6, -1.6, 1.13],
-    [11.7, 175.2, -1.52, 1.13], [-9.4, 183.3, 1.35, 1.18],
-    // The coupe has pulled ahead into the gap, leaving the central sightline clear.
-    [-7.3, 190.2, 2.59, 1.1], [4.87, 181.2, -2.89, 1.14],
+    [11.7, 175.2, -1.52, 1.13], [-12, 180.3, 1.35, 1.18],
+    // The coupe has pulled ahead into the gap, at an angle to the other patrols.
+    [-6.5, 177.1, 2.59, 1.1], [2.95, 173.4, -2.47, 1.14],
   ];
   const lens = new THREE.BoxGeometry(.61, .15, .24);
   const pool = new THREE.PlaneGeometry(7.6, 9.2);
@@ -76,7 +76,7 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
     const [x, z, yaw, size] = posts[i];
     const offset = [0, .37, .52, .61, .31, .12, .68, .47, .24, .81][i];
     return {
-      show, park(forward: number) { show(v(x, .05, z - forward), yaw, size); },
+      node, show, park(forward: number, [dx, dz] = [0, 0]) { show(v(x + dx, .05, z + dz - forward), yaw, size); },
       flash(time: number) {
         const s = Math.sin((time - STILL + offset + .13) * 7.3);
         lamps[0].setRGB(s > 0 ? 6.4 : .16, .01, .025);
@@ -224,9 +224,9 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
   // The left walker is close to us. Across the lane the heavy chassis
   // takes the outside, with the walkers staggered further down the quay.
   const ranks = [
-    [-34.8, 99], [-12.6, 93], [-17.2, 151], [16.4, 122], [12.1, 105], [28.8, 91],
-    [-23.8, 133], [-9.6, 160], [-6.6, 134], [7.6, 115], [9, 151], [28.7, 115],
-    [-18.7, 105], [19.35, 137],
+    [-26, 124], [-15.2, 126], [-16, 151], [18, 132], [13.6, 122], [27, 125],
+    [-15.6, 113], [-10.3, 91], [-23, 104], [3.7, 94], [8.6, 115], [14.2, 102],
+    [-24, 136], [22, 139],
   ];
   const eyeHeight = 1.63;
   // The dragon stands in place. Walking balance would shift the whole
@@ -236,32 +236,43 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
   const neutral = crew.dragon.heads.map(({ head, base }) => ({
     head: head.quaternion.clone(), base: base.quaternion.clone(),
   }));
+  const necks = crew.dragon.heads.map(({ base }) => base.quaternion.clone());
   const exhale = crew.dragon.heads.map(({ head }) => head.quaternion.clone());
-  function directBreath(t: number, forward = 0) {
+  const frontZ = Math.min(...ranks.map(([, z]) => z));
+  const snapPull = frameAt(SNAP).pull;
+  function directBreath(t: number, forward = 0, pull?: number, offsets?: Framing["offsets"]) {
     const snap = ease(t, 59.09, SNAP_POSE);
-    // The central jet brushes the retreating lens first. Lift the neck through
-    // the flash and follow the inner flank as the camera reveals the ranks.
-    const [x, z] = ranks[9];
-    const centre = v(x, 7.5, z - forward);
-    if (!snap) return freeze.breath(t, centre);
-    const lift = ease(t, 59.552, 59.589);
-    crew.dragon.heads.forEach(({ head, side }, i) => {
+    const centre = v(0, 7.5, frontZ - forward);
+    if (!snap) return freeze.breath(t, centre, 0);
+    // Keep the fire on the lens axis through the near miss. Only as the
+    // camera clears it can the middle head follow through to the front rank.
+    const follow = pull !== undefined;
+    const retreat = DOLLY_TRAVEL * ((pull ?? snapPull) - snapPull);
+    const aim = v(0, eyeHeight, -5 + 9.4 * ease(t, 59.533, SNAP_POSE));
+    aim.lerp(centre, 1 - (1 - Math.min(1, retreat / 170)) ** 2);
+    crew.dragon.heads.forEach(({ head, base, side }, i) => {
+      const [yaw, pitch] = offsets?.[-1 - i] ?? [0, 0];
+      if (follow) {
+        base.quaternion.copy(necks[i]);
+        base.rotateY(yaw);
+        base.rotateX(pitch);
+      }
       head.quaternion.copy(exhale[i]);
       const origin = head.getWorldPosition(v());
-      const target = side ? v(side * 72, 9, 93) : centre;
+      const target = side ? v(side * 72, 9, 93) : aim;
       const direction = target.clone().sub(origin).normalize();
-      if (!side && lift < 1) {
-        const near = v(0, eyeHeight, -5 + 9.4 * ease(t, 59.533, SNAP_POSE));
-        direction.lerp(near.sub(origin).normalize(), 1 - lift).normalize();
-      }
       const before = head.getWorldQuaternion(new THREE.Quaternion());
       const align = new THREE.Quaternion().setFromUnitVectors(v(0, 0, 1).applyQuaternion(before), direction);
       const local = head.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(align).multiply(before);
       head.quaternion.slerp(local, side ? ease(t, DRAGON_FIRE[i] - .32, DRAGON_FIRE[i] + .078) : snap);
+      if (follow) {
+        head.rotateY(yaw * .6);
+        head.rotateX(pitch * .6);
+      }
     });
-    freeze.breath(t, centre);
+    freeze.breath(t, centre, ease(retreat, 0, 165), follow);
   }
-  function finale({ action: t, shot }: Frame, dt: number) {
+  function finale({ action: t, shot }: Frame, dt: number, layout: Framing) {
     const elapsed = (t - 53.8) * 2.45;
     const dragon = crew.dragon;
     const rising = t > 56.43;
@@ -321,17 +332,22 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
         - [ .09, .29, .12 ][i] * ease(t, start + .07, SNAP_POSE));
       head.rotation.x += (.12 + .45 * glance + .09 * Math.cos(elapsed + i)) * (1 - lift)
         + lift * (1.01 + .08 * Math.sin(t * 3 + i)) - snap * (i === 1 ? .67 : .32);
+      necks[i].copy(base.quaternion);
       exhale[i].copy(head.quaternion);
     });
-    directBreath(t);
-    if (shot !== 'circle') placeFormation(t, dt);
+    directBreath(t, layout.forward);
+    if (shot !== 'circle') placeFormation(t, dt, layout.forward, layout);
   }
 
-  function placeFormation(t: number, dt: number | null, forward = 0) {
+  const copies: THREE.Object3D[] = [];
+  const vehicles = () => [...freeze.units.map(u => u.model.root.parent!), ...patrols.map(p => p.node), truck, ...copies];
+  let truck: THREE.Object3D;
+  function placeFormation(t: number, dt: number | null, forward = 0, { offsets = {}, removed = [], added = [] }: Partial<Framing> = {}) {
     const chest = v(0, 30, -68);
     freeze.airSupport(t, chest, forward);
     freeze.units.forEach((unit, i) => {
-      const x = ranks[i][0], z = ranks[i][1] - forward;
+      const [dx, dz] = offsets[i] ?? [0, 0];
+      const x = ranks[i][0] + dx, z = ranks[i][1] + dz - forward;
       const angle = Math.atan2(x, z - chest.z);
       const approach = (SNAP_POSE - t) * 1.65;
       const p = v(x + Math.sin(angle) * approach, 0, z + Math.cos(angle) * approach);
@@ -347,15 +363,54 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
         // these joints on each pose, and the still editor keeps that pose.
         for (const pod of unit.model.pods) pod.rotation.x -= THREE.MathUtils.degToRad(15);
       }
-      freeze.launch(i, age, chest);
+      if (dt === null) unit.model.root.parent!.visible = !removed.includes(i);
+      freeze.launch(i, removed.includes(i) ? -1 : age, chest);
     });
     freeze.laySmoke(t);
-    patrols.forEach(car => car.park(forward));
-    crew.backupTruck(v(9.05, .02, 185.65 - forward), -2.91, 1.04);
+    patrols.forEach((car, i) => car.park(forward + 7, offsets[freeze.units.length + i]));
+    const [dx, dz] = offsets[freeze.units.length + patrols.length] ?? [0, 0];
+    truck = crew.backupTruck(v(9.05 + dx, .02, 185.65 + dz - forward), -2.91, 1.04);
+    const roots = vehicles();
+    for (const id of removed) if (roots[id]) roots[id].visible = false;
+    if (dt !== null) return;
+    while (copies.length > added.length) copies.pop()!.removeFromParent();
+    added.forEach((source, k) => {
+      const id = 25 + k;
+      if (copies[k]?.userData.template !== source) {
+        copies[k]?.removeFromParent();
+        const template = roots[source];
+        const copy = template.clone(false);
+        // The extra figures use the frozen joints directly. WalkerSurface is
+        // a live batching sibling whose constructor requires the original rig.
+        for (const child of template.children) {
+          if (child instanceof THREE.SkinnedMesh) continue;
+          const part = child.clone();
+          part.traverse(obj => { if (obj.userData.shared) obj.layers.enable(0); });
+          copy.add(part);
+        }
+        copies[k] = copy;
+        copies[k].userData.template = source;
+        crowd.add(copies[k]);
+      }
+      const copy = copies[k];
+      copy.visible = !removed.includes(id);
+      const [x, dz] = offsets[id] ?? [0, 0];
+      const z = 146 + dz - forward;
+      copy.position.set(x, roots[source].position.y, z);
+      if (source < freeze.units.length) {
+        copy.rotation.y = Math.PI + Math.atan2(x, z - chest.z);
+        if (!copy.visible) return;
+        const unit = freeze.units[source];
+        const from = roots[source].worldToLocal(unit.muzzle(source).clone());
+        copy.localToWorld(from);
+        if (unit.model.cannon) fx.shell(from, chest, .045);
+        else fx.bolt(from, chest, .043);
+      }
+    });
   }
 
-  const pivotZ = Math.min(...ranks.map(([, z]) => z)) - 12;
-  function waterfrontView({ shot, u, time, pull }: Frame, framing?: Framing) {
+  const pivotZ = frontZ - 12;
+  function waterfrontView({ shot, u, time, pull }: Frame, framing?: Framing, destination = targetFrame) {
     if (shot === 'circle') {
       const arc = ease(u, -.16, 1), rear = ease(u, .67, .95);
       const eye = v(-8.8 * (1 - arc), eyeHeight, -15 - 13 * arc);
@@ -369,8 +424,8 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
       return;
     }
     patrols.forEach(car => car.flash(Math.min(time, STILL)));
-    // The operator stays at eye level. Only the line of sight drops as
-    // the camera backs out through the two ranks. No switch at the freeze.
+    if (time >= SNAP) directBreath(SNAP_POSE, framing?.forward ?? destination.forward, pull, framing?.offsets ?? destination.offsets);
+    // Begin at eye level and ease into the approved framing after the flash.
     const step = ease(time, atPose(57.5), FIRST_BREATH);
     // Follow the neck through the dip, then settle as the fire takes over.
     const snap = mix(ease(time, DOLLY - .08, FIRST_BREATH + .14),
@@ -378,6 +433,12 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
     const eye = v(0, eyeHeight, -28 + DOLLY_TRAVEL * pull);
     const look = v(0, 48.9 - 10.1 * snap - 15.6 * pull - 50 * pull * (1 - pull) ** 5,
       -74 + 23.8 * snap + 50.2 * pull);
+    if (!framing && time >= SNAP) {
+      const blend = ease(pull, snapPull, 1);
+      const orbit = ease(eye.z, pivotZ, 220);
+      framing = { forward: destination.forward * blend, tilt: destination.tilt * orbit,
+        yaw: destination.yaw * orbit, zoom: mix(1, destination.zoom ?? 1, blend) };
+    }
     if (framing) {
       // Orbit the point on the original sightline just beyond the front rank.
       // Both ends of the sightline travel with the convoy.
@@ -397,20 +458,21 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
       + 10 * ease(time, DOLLY, FIRST_BREATH + 1.15);
     const focal = mix(1 / Math.tan(wide * half), 1 / Math.tan(18.9 * half), pull);
     freeze.drawSmoke(eye);
-    view(eye, look, Math.atan(1 / focal) / half, (-.015 - .021 * step) * (1 - pull));
+    view(eye, look, Math.atan(1 / (focal * (framing?.zoom ?? 1))) / half, (-.015 - .021 * step) * (1 - pull));
   }
 
   return {
     rescue, crowd, waterfrontView, trails: freeze.trails,
-    moveFormation(forward: number) {
+    vehicles,
+    moveFormation(forward: number, edits?: Framing) {
       fx.reset();
       directBreath(SNAP_POSE, forward);
-      placeFormation(SNAP_POSE, null, forward);
+      placeFormation(SNAP_POSE, null, forward, edits);
     },
-    update(f: Frame, dt: number, eye: THREE.Vector3) {
+    update(f: Frame, dt: number, eye: THREE.Vector3, layout = targetFrame) {
       if (f.shot === 'rescue') extinguish(f, dt, eye);
       else if (f.shot === 'together' || f.shot === 'fall') counterattack(f, dt);
-      else { finale(f, dt); waterfrontView(f); }
+      else { finale(f, dt, layout); waterfrontView(f, undefined, layout); }
     },
     dispose() { freeze.dispose(); fires.forEach(f => f.dispose()); },
   };

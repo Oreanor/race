@@ -61,6 +61,15 @@ export function gradeOffset(delta: number) {
   return Math.min(127, Math.max(-128, Math.round(delta * GRADE_SCALE)));
 }
 
+/** Lift the threshold to clear the uphill corner, subject to door
+ * headroom and the rise at the middle of the approach. */
+export function stepGrade(grade: number, high: number, line: number, room: number, approach: number) {
+  const needed = Math.ceil((high + .01 - STEP_RISE - line) * GRADE_SCALE);
+  const available = Math.floor((room - 1.91) * GRADE_SCALE);
+  const limit = Math.floor((approach + .33 - STEP_RISE - line) * GRADE_SCALE);
+  return Math.max(grade, Math.min(127, needed, grade + available, limit));
+}
+
 /** Piecewise linear pavement through both ends and the centre doorway. */
 export function pavementBend(cols: number, along: number, bend: number) {
   if (!bend) return 0;

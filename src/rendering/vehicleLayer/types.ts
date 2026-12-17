@@ -81,8 +81,8 @@ export type VehicleSceneLayer = MapLayer & {
   scene: import('three').Scene;
   placement: import('three').Matrix4;
   fuse: () => void;
-  /** Resolves after the selected car. Remaining models and traffic stand-ins warm in the background. */
-  warmCars: (near: readonly Car[], far: readonly Car[]) => Promise<void>;
+  /** Resolves after the first `needed` of `near` (the selected car and the garage). The other models and traffic stand-ins warm in the background. */
+  warmCars: (near: readonly Car[], far: readonly Car[], needed?: number) => Promise<void>;
   /** headlamp glow, 0 off … 1 full (night) */
   setHeadlights: (night: number, player?: number) => void;
   setAim: (aim: AimPoint | null) => void;
@@ -202,8 +202,8 @@ export type VehicleSceneLayer = MapLayer & {
   explodePlayer: (size?: number) => void;
   /** our jet shot down and falling: a trail of black smoke and fire off its tail (false: stop it) */
   smokePlayer: (on: boolean) => void;
-  /** our falling jet went into the ground at `speed` m/s: it bursts into pieces of metal and is gone till restorePlayer */
-  shatterPlayer: (speed: number) => void;
+  /** our jet went into the ground, a roof or a wall (`wall`: its outward normal, east and north) at `speed` m/s: it bursts into pieces of metal and is gone till restorePlayer */
+  shatterPlayer: (speed: number, wall?: [number, number]) => void;
   /** whole again (placed somewhere after the wreck): the model back, the trail off; the pieces lie on */
   restorePlayer: () => void;
   /** fell in the river: big splash at the car (`scale` for how big it is), no shadow for `ms` while it sinks */

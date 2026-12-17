@@ -8,8 +8,8 @@ import { buildWorm } from './wormModel.ts';
 import { buildDragon } from './dragonModel.ts';
 import { buildDinoMech, buildMech } from '../mech/mechModel.ts';
 import { buildTank } from '../mech/tankModel.ts';
-import { buildBattleTank, loadBattleTankParts } from '../mech/battleTankModel.ts';
-import { loadTankParts, loadWalkerParts } from '../mech/walkerParts.ts';
+import { buildBattleTank } from '../mech/battleTankModel.ts';
+import { loadSculptureParts, type Sculpture } from '../mech/walkerParts.ts';
 import { FIGHTER_PATH } from '@/game/Fighter';
 import { buildFighter } from './fighterModel.ts';
 import { LIZARD_PATH, SPIDER_PATH } from '../../game/Spider.ts';
@@ -344,23 +344,62 @@ export function retryFailedModel(car: Car, far: boolean) {
  * FAR_AT is a few dozen pixels: its 30 000 triangles were as many as all the roads.
  */
 const farPath = (path: string) => path.replace('/models/', '/models/lod/');
-/** past this (m from the camera) a car shows its far stand-in, and nearer than NEAR_AT its own model again */
+/**
+ * The middle level (public/models/mid, scripts/car-mid-lod.mjs): the own model at ~22% of its
+ * triangles, with the far stand-in's one-draw wheels. Between MID_AT and FAR_AT a car is 30-100 px
+ * long: its own model's 20-28 thousand triangles and 8-16 wheel draws were not to be seen there.
+ */
+const midPath = (path: string) => path.replace('/models/', '/models/mid/');
+/** past this (m from the camera) a car shows its far stand-in, and nearer than NEAR_AT the middle model again */
 // (at 70 / 60 m the swap could be seen: twice as far it cannot)
 const FAR_AT = 140;
 const NEAR_AT = 120;
-/** with a car's own model not yet in, it starts loading once the car is this near (m): it takes a moment to come */
-const NEAR_LOAD_AT = FAR_AT + 60;
+/** past this a car shows its middle model, and nearer than CLOSE_AT its own again */
+const MID_AT = 45;
+const CLOSE_AT = 38;
+/** a model not yet in starts loading this much nearer (m) than it is shown: it takes a moment to come */
+const MID_LOAD_AT = FAR_AT + 60;
+const NEAR_LOAD_AT = MID_AT + 30;
+/** 0 the car's own model, 1 the middle one, 2 the far stand-in */
+type Level = 0 | 1 | 2;
 type Detail = {
   /** null: not loaded yet (loadCar's nearLater), until the car comes within NEAR_LOAD_AT */
   near: THREE.Object3D | null;
+  /** null: not loaded yet (till MID_LOAD_AT), or there is none (`noMid`) */
+  mid: THREE.Object3D | null;
   far: THREE.Object3D;
-  isFar: boolean;
-  /** what the own model is loaded for, and its load under way */
+  /** the level the distance asks for, and the one shown (the nearest of those loaded) */
+  wanted: Level;
+  shown: Level;
+  noMid?: boolean;
+  /** what the late models are loaded for, and a load under way */
   car?: Car;
   loading?: Promise<void> | null;
   retryAt?: number;
 };
-/** a car's two models (see carDetail), by the model copy loadCar returned */
+
+/** The level for `distance` (m), with some slack round each swap so that it does not flicker. */
+function wantedLevel(was: Level, distance: number): Level {
+  if (was === 2 ? distance > NEAR_AT : distance > FAR_AT) return 2;
+  return (was === 0 ? distance > MID_AT : distance > CLOSE_AT) ? 1 : 0;
+}
+
+/** Of the models loaded, the one nearest to the level wanted: rather more detail than less. */
+function shownLevel(lod: Detail): Level {
+  if (lod.wanted === 2) return 2;
+  if (lod.wanted === 1) return lod.mid ? 1 : lod.near ? 0 : 2;
+  return lod.near ? 0 : lod.mid ? 1 : 2;
+}
+
+/** The model still missing that the car's distance (m) asks to load, if any. */
+function missingLevel(lod: Detail, distance: number): Level | null {
+  if (!lod.car || lod.loading || performance.now() < (lod.retryAt ?? 0)) return null;
+  const near = !lod.near && distance < NEAR_LOAD_AT, mid = !lod.mid && !lod.noMid && distance < MID_LOAD_AT;
+  // the one wanted now first
+  if (mid && lod.wanted !== 0) return 1;
+  return near ? 0 : mid ? 1 : null;
+}
+/** a car's models (see carDetail), by the model copy loadCar returned */
 const detail = new WeakMap<THREE.Object3D, Detail>();
 /**
  * Told when a car's own model came in late (loadCar's nearLater) and was put in its copy
@@ -399,8 +438,11 @@ function build(car: Car, path: string, beacons: boolean) {
       if (wheeled) {
         try { await fitWheels(model, wheeled); }
         catch (error) { console.error(`No wheels for ${path}`, error); }
-      } else if (path.includes('/lod/')) {
-        const geometry = distantWheels(model, path.slice(path.lastIndexOf('/') + 1, -4));
+      } else if (path.includes('/lod/') || path.includes('/mid/')) {
+        // the middle model's tyres are rounder and their faces shaded as the real ones (10-30 px
+        // across, against a few)
+        const name = path.slice(path.lastIndexOf('/') + 1, -4);
+        const geometry = path.includes('/mid/') ? distantWheels(model, name, 16, 4) : distantWheels(model, name);
         if (geometry) {
           const wheels = new THREE.Mesh(geometry, cityHaze(new THREE.MeshPhongMaterial({ vertexColors: true, specular: 0x080808 })));
           wheels.userData.distantWheels = true;
@@ -414,6 +456,8 @@ function build(car: Car, path: string, beacons: boolean) {
       model.position.set(-center.x, -box.min.y, -center.z);
       const group = new CarDetailGroup();
       group.name = 'car-model';
+      // which of the car's models this is: its own, the middle one or the far stand-in (the stands tell them apart by it)
+      group.userData.detail = path.includes('/lod/') ? 'far' : path.includes('/mid/') ? 'mid' : 'near';
       group.add(model);
       group.scale.setScalar(scale);
       const root = new THREE.Group();
@@ -460,6 +504,12 @@ function ownCopy(source: THREE.Group, bodyColor?: THREE.Color) {
   return copy;
 }
 
+const SCULPTURES: Partial<Record<string, Sculpture>> = {
+  [MECH_PATH]: 'walker', [TANK_PATH]: 'tank', [BATTLE_TANK_PATH]: 'battleTank',
+};
+/** The body a vehicle built in code is dressed in, if it has one in a file. */
+export const sculptureOf = (path: string) => SCULPTURES[path];
+
 /**
  * A car model. `withFar`: also its far stand-in, hidden until carDetail switches to it
  * (traffic and other players; our own car and the showroom are always near). Both sit in
@@ -474,9 +524,9 @@ export async function loadCar(car: Car, withFar = false, accent?: string, nearLa
   if (car.path === LIZARD_PATH) return buildLizard(car.color, accent).root;
   // Previews are cloned or measured as soon as this resolves. A body attached
   // later to the original rig would be missing from the copy or its bounds.
-  if (car.path === MECH_PATH) await loadWalkerParts();
+  const body = sculptureOf(car.path);
+  if (body) await loadSculptureParts(body);
   if (car.path === TANK_PATH || car.path === BATTLE_TANK_PATH) {
-    await (car.path === TANK_PATH ? loadTankParts() : loadBattleTankParts());
     const model = car.path === TANK_PATH ? buildTank(car.color, accent) : buildBattleTank(car.color, accent);
     for (const beam of model.beams) beam.visible = false;
     return model.root;
@@ -489,7 +539,7 @@ export async function loadCar(car: Car, withFar = false, accent?: string, nearLa
     hull.userData.width = car.length;
     return hull;
   }
-  // Traffic: the far stand-in only, and the car's own model when it first comes near
+  // Traffic: the far stand-in only, the middle model and the car's own when it first comes near
   // (carDetail). Every road model's own (its full paint and detailed wheels) used to be
   // loaded for every car spawned, from a plane too, where none ever comes within 140 m. Not for
   // a car with beacons on its roof: they are on its own model.
@@ -498,7 +548,7 @@ export async function loadCar(car: Car, withFar = false, accent?: string, nearLa
       const copy = ownCopy(await build(car, farPath(car.path), false));
       const far = copy.getObjectByName('car-model');
       if (far) {
-        detail.set(copy, { near: null, far, isFar: true, car, loading: null });
+        detail.set(copy, { near: null, mid: null, far, wanted: 2, shown: 2, car, loading: null });
         return copy;
       }
     } catch {
@@ -511,17 +561,18 @@ export async function loadCar(car: Car, withFar = false, accent?: string, nearLa
   const stock = !withFar && stockBodyColor(car.path);
   const copy = ownCopy(await build(car, car.path, true), stock ? new THREE.Color(stock) : undefined);
   if (!withFar || car.path === MECH_PATH) return copy;
-  try {
-    const far = ownCopy(await build(car, farPath(car.path), false)).getObjectByName('car-model');
-    const near = copy.getObjectByName('car-model');
-    if (far && near) {
-      far.visible = false;
-      copy.add(far);
-      detail.set(copy, { near, far, isFar: false });
-    }
-  } catch {
-    // no stand-in for this model: it stays as it is
+  // other players and cars with beacons: all their models at once (the haze, the fade and the
+  // rest are done to the whole copy when it is put in, so a model coming late would miss them)
+  const [far, mid] = await Promise.all([farPath, midPath].map(level => build(car, level(car.path), false)
+    .then(model => ownCopy(model).getObjectByName('car-model') ?? null, () => null)));
+  const near = copy.getObjectByName('car-model');
+  // no stand-in for this model: it stays as it is
+  if (!far || !near) return copy;
+  for (const model of [far, mid]) if (model) {
+    model.visible = false;
+    copy.add(model);
   }
+  detail.set(copy, { near, mid, noMid: !mid, far, wanted: 0, shown: 0 });
   return copy;
 }
 
@@ -532,69 +583,87 @@ export async function loadFarCar(car: Car) {
 }
 
 /** Pick again each frame so moving away or removing a car cancels its request.
- * Keep showing the stand-in while closer cars get their detailed copies. */
+ * Keep showing what is in while closer cars get their more detailed models, one load at a time. */
 export class NearCarBudget {
   private closest = Infinity;
   private root?: THREE.Object3D;
   private lod?: Detail;
+  private level: Level = 0;
 
-  consider(root: THREE.Object3D, lod: Detail, distance: number) {
-    if (distance >= this.closest) return;
-    this.closest = distance;
+  /**
+   * Asks for the load of `level` (missingLevel): one a frame is made, the nearest car's of those
+   * that need it to be shown as their distance asks, before any loaded ahead.
+   */
+  want(root: THREE.Object3D, lod: Detail, distance: number, level: Level) {
+    const rank = level === lod.wanted ? distance : distance + 1e6;
+    if (rank >= this.closest) return;
+    this.closest = rank;
     this.root = root;
     this.lod = lod;
+    this.level = level;
   }
 
   flush() {
     const { root, lod } = this;
     this.closest = Infinity;
     this.root = this.lod = undefined;
-    if (root && lod?.car && !lod.loading && !lod.near) lod.loading = loadNear(root, lod, lod.car);
+    if (root && lod?.car && !lod.loading) loadLevel(root, lod, lod.car, this.level);
   }
 }
 
-/** Near model or far stand-in for the car model(s) in `holder`, by the distance to the camera (m). */
+/** The car's own model, its middle one or its far stand-in for the car model(s) in `holder`, by the distance to the camera (m). */
 export function carDetail(holder: THREE.Object3D, distance: number, budget?: NearCarBudget) {
   for (const child of holder.children) {
     const lod = detail.get(child);
     if (!lod) continue;
-    if (!lod.near) {
-      if (lod.car && !lod.loading && distance < NEAR_LOAD_AT && performance.now() >= (lod.retryAt ?? 0)) {
-        if (budget) budget.consider(child, lod, distance);
-        else lod.loading = loadNear(child, lod, lod.car);
-      }
-      continue; // the stand-in, till its own model is in
+    lod.wanted = wantedLevel(lod.wanted, distance);
+    const missing = missingLevel(lod, distance);
+    if (missing != null) {
+      if (budget) budget.want(child, lod, distance, missing);
+      else loadLevel(child, lod, lod.car!, missing);
     }
-    const isFar = lod.isFar ? distance > NEAR_AT : distance > FAR_AT;
-    if (isFar === lod.isFar) continue;
-    lod.isFar = isFar;
-    lod.near.visible = !isFar;
-    lod.far.visible = isFar;
+    const shown = shownLevel(lod);
+    if (shown === lod.shown) continue;
+    lod.shown = shown;
+    if (lod.near) lod.near.visible = shown === 0;
+    if (lod.mid) lod.mid.visible = shown === 1;
+    lod.far.visible = shown === 2;
   }
 }
 
-/** Whether the car model(s) in `holder` are shown near: past FAR_AT their built wheels are hidden, and not worth turning. */
+/** Whether the car model(s) in `holder` show their own model: further off their built wheels are hidden, and not worth turning. */
 export function showsNear(holder: THREE.Object3D) {
-  for (const child of holder.children) if (detail.get(child)?.isFar) return false;
+  for (const child of holder.children) if ((detail.get(child)?.shown ?? 0) !== 0) return false;
   return true;
 }
 
-/** The car's own model into its copy, hidden: carDetail shows it on its next call. */
-function loadNear(root: THREE.Object3D, lod: Detail, car: Car) {
-  return build(car, car.path, true).then((source) => {
+/** Whether the car model(s) in `holder` show their far stand-in (its lamps sit a little apart from the others'). */
+export function showsFar(holder: THREE.Object3D) {
+  for (const child of holder.children) if (detail.get(child)?.shown === 2) return true;
+  return false;
+}
+
+/** The car's own model (level 0) or its middle one (1) into its copy, hidden: carDetail shows it on its next call. */
+function loadLevel(root: THREE.Object3D, lod: Detail, car: Car, level: Level) {
+  const path = level === 0 ? car.path : midPath(car.path);
+  lod.loading = build(car, path, level === 0).then((source) => {
+    lod.loading = null;
     // gone meanwhile (the car driven off or blown away and let go): no longer in a scene
     let top = root;
     while (top.parent) top = top.parent;
-    if (!(top as THREE.Scene).isScene) { lod.loading = null; return; }
-    const near = ownCopy(source).getObjectByName('car-model');
-    if (!near) return;
-    near.visible = false;
-    root.add(near);
-    lod.near = near;
-    nearArrived?.(root, near);
+    if (!(top as THREE.Scene).isScene) return;
+    const model = ownCopy(source).getObjectByName('car-model');
+    if (!model) return;
+    model.visible = false;
+    root.add(model);
+    if (level === 0) lod.near = model;
+    else lod.mid = model;
+    nearArrived?.(root, model);
   }).catch((error: unknown) => {
-    console.error(`Failed to load the near model of ${car.path}`, error);
     lod.loading = null;
+    // a car with no middle model goes on with the two others
+    if (level === 1) { lod.noMid = true; return; }
+    console.error(`Failed to load the near model of ${car.path}`, error);
     lod.retryAt = performance.now() + 5000; // keep the stand-in and retry only if still close
   });
 }

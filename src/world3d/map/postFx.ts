@@ -8,6 +8,7 @@ import { JUDGMENT_DAY } from './judgmentDay.ts';
 //    white before the curve ever saw it, as when the picture was copied off an 8-bit canvas
 //  · bloom from that brightness: cut out, blurred at quarter size and laid back over —
 //    strong at night, a touch by day (off on low quality)
+//  · the sun's flare in the lens, as much of it as there is of the sun's disc in the picture
 //  · the colour grade, a faint vignette, a dither against banding.
 // The off-screen target is multisampled (the canvas is not), and it is drawn into at the
 // resolution the frame budget allows while the canvas keeps its size: a slower frame
@@ -23,10 +24,32 @@ uniform sampler2D uDepth;
 uniform vec2 uDrawn;
 uniform vec4 uSun;
 varying float vSun;
+#elif defined(SUN_FLARE)
+uniform sampler2D uFrame;
+uniform vec2 uDrawn;
+uniform vec4 uFlare;
+uniform float uFlareCut;
+varying float vFlare;
 #endif
 void main() {
   vUv = position.xy * 0.5 + 0.5;
   gl_Position = vec4(position.xy, 0.0, 1.0);
+  #if defined(SUN_FLARE) && !defined(CINEMA_LENS)
+  // How much of the sun's disc is in the picture: nothing else in it is as bright, so a roof,
+  // a branch or a lamp post in front of it takes away just its share. Once a corner of the quad.
+  vFlare = 0.0;
+  if (uFlare.w > 0.0) {
+    vec2 size = vec2(textureSize(uFrame, 0)) * uDrawn;
+    vec2 radius = 0.86 * uFlare.z * vec2(size.y / size.x, 1.0);
+    for (int i = 0; i < 24; i++) {
+      float a = float(i) * 2.399963;
+      vec2 at = uFlare.xy + sqrt((float(i) + 0.5) / 24.0) * radius * vec2(cos(a), sin(a));
+      if (at.x <= 0.0 || at.y <= 0.0 || at.x >= 1.0 || at.y >= 1.0) continue;
+      vFlare += step(uFlareCut, textureLod(uFrame, at * uDrawn, 0.0).r);
+    }
+    vFlare *= uFlare.w / 24.0;
+  }
+  #endif
   #ifdef CINEMA_LENS
   // Sample the sun once per corner of the screen quad. Only clear sky
   // contributes, so a roof or a canopy can eclipse part of the disc.
@@ -225,6 +248,39 @@ vec3 exposedFrame(vec2 uv) {
   return result;
 }
 #endif
+#if defined(SUN_FLARE) && !defined(CINEMA_LENS)
+uniform vec4 uFlare;
+uniform vec3 uFlareColor;
+varying float vFlare;
+// one reflection between the lens' glasses: a faint disc, a little brighter at its rim, its
+// colours parted slightly
+vec3 ghost(vec2 p, vec2 at, float radius, vec3 tint) {
+  float r = length(p - at) / radius;
+  vec3 edge = 1.0 - smoothstep(vec3(0.86, 0.9, 0.94), vec3(0.98, 1.02, 1.06), vec3(r));
+  return tint * edge * (0.45 + 0.55 * smoothstep(0.3, 1.0, r));
+}
+vec3 sunFlare() {
+  vec2 scale = vec2(float(textureSize(uFrame, 0).x) * uDrawn.x / (float(textureSize(uFrame, 0).y) * uDrawn.y), 1.0);
+  vec2 p = (vUv - 0.5) * scale, sun = (uFlare.xy - 0.5) * scale;
+  vec2 d = p - sun;
+  float r = length(d);
+  // six long rays from the iris' blades and a finer set between them, dying out along their length
+  float a = atan(d.y, d.x) + 0.21;
+  float rays = pow(abs(cos(a * 3.0)), 220.0) * exp(-r * 13.0) + 0.45 * pow(abs(cos(a * 7.0 + 0.6)), 90.0) * exp(-r * 24.0);
+  rays *= smoothstep(uFlare.z * 0.7, uFlare.z * 2.0, r);
+  vec3 light = uFlareColor * (0.6 * exp(-r * 30.0) + 0.05 * exp(-r * 5.0) + 0.7 * rays);
+  light += ghost(p, sun * 0.56, 0.022, vec3(0.10, 0.07, 0.03));
+  light += ghost(p, sun * 0.3, 0.048, vec3(0.022, 0.05, 0.032));
+  light += ghost(p, sun * -0.18, 0.016, vec3(0.06, 0.10, 0.12));
+  light += ghost(p, sun * -0.42, 0.075, vec3(0.034, 0.022, 0.05));
+  light += ghost(p, sun * -0.7, 0.034, vec3(0.03, 0.075, 0.085));
+  light += ghost(p, sun * -1.12, 0.15, vec3(0.016, 0.032, 0.042));
+  // and a rainbow arc round the far end
+  float arc = (length(p + sun * 0.55) - 0.31) / 0.018;
+  light += 0.014 * exp(-vec3((arc - 1.1) * (arc - 1.1), arc * arc, (arc + 1.1) * (arc + 1.1)));
+  return light * vFlare;
+}
+#endif
 vec3 aces(vec3 x) {
   // Narkowicz's fit of the ACES filmic curve
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
@@ -236,6 +292,9 @@ void main() {
   if (vSun > 0.) lin += sunFlare();
   #else
   vec3 lin = look(frameAt(min(vUv * uDrawn, uLimit))) * uExposure;
+  #ifdef SUN_FLARE
+  if (vFlare > 0.0) lin += sunFlare();
+  #endif
   #endif
   lin += pow(texture2D(uBloom, vUv).rgb, vec3(2.2)) * uBloomStrength;
   vec3 mapped = pow(aces(lin), vec3(1.0 / 2.2));
@@ -398,9 +457,10 @@ export class PostFx {
     uExposure: { value: 0.92 }, uBloomStrength: { value: 0.3 }, uVignette: { value: 0.06 },
     uSaturate: { value: new THREE.Matrix3() }, uContrast: { value: 1 }, uSepia: { value: new THREE.Matrix3() },
     uHue: { value: new THREE.Matrix3() }, uBrightness: { value: 1 }, uNight: { value: 0 }, uNightLook: { value: new THREE.Vector3() }, uFrameSeed: { value: 0 }, uTexel: { value: new THREE.Vector2() },
-  });
+    uFlare: { value: new THREE.Vector4() }, uFlareColor: { value: new THREE.Color(1, 1, 1) }, uFlareCut: { value: 4 },
+  }, { SUN_FLARE: '' });
   /** the same pass with the edges smoothed in it, for a frame drawn without multisampling (the same uniforms) */
-  private readonly finalSmooth = this.material(FINAL, this.final.uniforms, { EDGE_SMOOTH: '' });
+  private readonly finalSmooth = this.material(FINAL, this.final.uniforms, { SUN_FLARE: '', EDGE_SMOOTH: '' });
 
   constructor(lens?: { shutter: THREE.Vector4; focus: THREE.Vector2; sun?: THREE.Vector4 }) {
     if (lens) {
@@ -474,6 +534,15 @@ export class PostFx {
       0.213 - cos * 0.213 - sin * 0.787, 0.715 - cos * 0.715 + sin * 0.715, 0.072 + cos * 0.928 + sin * 0.072,
     );
     u.uBrightness.value = r(grade.brightness);
+  }
+
+  /**
+   * The sun in the picture for the lens flare: its place (0 … 1, from the lower left), its disc's
+   * radius (share of the height) and how strongly it flares (0: not in the picture).
+   */
+  setSun(x: number, y: number, radius: number, strength: number, color?: THREE.Color) {
+    this.final.uniforms.uFlare.value.set(x, y, radius, strength);
+    if (color) this.final.uniforms.uFlareColor.value.copy(color);
   }
 
   private material(fragmentShader: string, uniforms: Record<string, THREE.IUniform>, defines: Record<string, string> = {}) {
@@ -614,6 +683,8 @@ export class PostFx {
     // onto the canvas, tone mapped with the glow (and the edges smoothed here if the frame
     // was drawn without multisampling)
     this.final.uniforms.uFrame.value = frame.texture;
+    // an 8-bit frame has nothing above white: there the disc is found by being white
+    this.final.uniforms.uFlareCut.value = this.chosen?.format === 'srgb8' ? 0.98 : 4;
     if (this.final.uniforms.uDepth) this.final.uniforms.uDepth.value = frame.depthTexture;
     this.final.uniforms.uBloom.value = glow ? a.texture : this.black;
     this.final.uniforms.uBloomStrength.value = glow ? 0.22 + night * JUDGMENT_DAY.grade.bloomNight + .31 * anamorphic : 0;

@@ -1,5 +1,5 @@
 /**
- * The selected vehicle and shared shader samples.
+ * The garage's vehicles and shared shader samples.
  * Owners release their own holds when a layer goes away during a city change.
  * A load that fails lets go too: that model comes the old way, when wanted.
  */
@@ -13,7 +13,7 @@ export function holdStartup(work: Promise<unknown>, { required = false } = {}) {
   return () => { pending.delete(settled); };
 }
 
-/** After the world warm-up timeout, only the selected vehicle gets a grace period. */
+/** After the world warm-up timeout, only the garage (the selected vehicle with it) gets a grace period. */
 export function startupAssetsReady(timedOut = false) {
   for (const required of pending.values()) if (required || !timedOut) return false;
   return true;

@@ -29,6 +29,7 @@ test('a short road under a building is a street; real tunnels stay tunnels', () 
   openBuildingPassages(vt as never, 1000);
   const brunnel = (i: number) => roads.feature(i).properties.brunnel;
   assert.equal(brunnel(0), undefined, 'the passage under the house is a street');
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map(i => roads.feature(i).properties.passage), [true, ...Array(5).fill(undefined)]);
   assert.equal(brunnel(1), 'tunnel', 'underground (layer -1) stays a tunnel');
   assert.equal(brunnel(2), 'tunnel', 'a long one is a real tunnel');
   assert.equal(brunnel(3), 'tunnel', 'not under a building');

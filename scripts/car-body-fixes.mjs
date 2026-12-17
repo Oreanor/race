@@ -42,15 +42,17 @@ export function replaceOptimusBox(position, index, channels) {
 
 // The two ladders are separate islands above the hoses. The old LOD lost
 // nine of the fourteen rungs, so rebuild both sets on the same 14-bit grid.
+// With the wheels fitted, the two detail levels centre at 3311 and 3301.
+const centre = 3306;
+/** Whether the corner at `i` (in vertices) is in the fire engine's ladders, both sides, in the file's units. */
+export const inFireLadders = (position, i) =>
+  position[3 * i] >= 9200 && position[3 * i + 1] >= 3900 && Math.abs(position[3 * i + 2] - centre) >= 1900;
+
 export function replaceFireLadders(position, index, channels, far) {
-  // With the wheels fitted, the two detail levels centre at 3311 and 3301.
-  const centre = 3306;
   const body = buildTopology(position, index);
   const keep = new Set();
   for (let k = 0; k < index.length; k++) {
-    const i = index[k] * 3;
-    if (position[i] < 9200 || position[i+1] < 3900 || Math.abs(position[i+2] - centre) < 1900)
-      keep.add(body.island[Math.floor(k / 3)]);
+    if (!inFireLadders(position, index[k])) keep.add(body.island[Math.floor(k / 3)]);
   }
   // Four rails plus whichever rungs survived the LOD simplifier.
   const removed = body.islands - keep.size;

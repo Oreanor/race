@@ -49,11 +49,15 @@ type Maneuver =
   | { kind: 'reversal' | 'loop'; angle: number; start: number; radius: number | null; rate?: number };
 
 type Surface = { ground: number; water: boolean };
+/** In the way: `wall` the outward normal (east, north) of the face it hit, when it is a wall (not a roof, not a train). */
+export type FlightObstacle = { wall?: [number, number] };
 type FlightWorld = {
   surface: (position: Position) => Surface | null;
   /** Only the proposed ground pose can knock down trees and poles. */
-  blocked: (from: Position, altitude: number, to: Position, nextAltitude: number, taxiSpeed?: number) => boolean;
+  blocked: (from: Position, altitude: number, to: Position, nextAltitude: number, taxiSpeed?: number) => boolean | FlightObstacle;
 };
+/** A crash at `speed` m/s. `wall`: it went into a wall (its outward normal, east and north), not onto the ground or a roof. */
+export type FighterImpact = { speed: number; wall?: [number, number] };
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const approach = (value: number, target: number, dt: number, response: number) =>
@@ -205,7 +209,7 @@ export class Fighter {
 
   step(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>,
     cursor: { x: number; y: number }, world: FlightWorld, fueled = true, tethered = false): {
-      altitude: number; event?: 'takeoff' | 'landing' | 'crash'; impactSpeed?: number;
+      altitude: number; event?: 'takeoff' | 'landing' | 'crash'; impact?: FighterImpact;
     } {
     if (this.buried) { body.speed = 0; body.throttle = 0; return { altitude }; }
     const previous = body.position;
@@ -321,9 +325,11 @@ export class Fighter {
     }
     const nextAltitude = Math.min(Math.max(limit, altitude), altitude + this.climb * dt + runwayRise);
     if (nextAltitude >= limit) this.climb = Math.min(0, this.climb);
-    if (world.blocked(previous, altitude, next, nextAltitude)) {
+    const obstacle = world.blocked(previous, altitude, next, nextAltitude);
+    if (obstacle) {
       if (this.falling) this.bury();
-      return { altitude, event: 'crash' };
+      // into a wall, a roof or a train: it goes to pieces there, as it would on the ground
+      return { altitude, event: 'crash', impact: { speed: contactSpeed, wall: obstacle === true ? undefined : obstacle.wall } };
     }
     body.position = next;
     body.distance += arc?.forward == null ? Math.abs(distance) : Math.hypot(distance, nextAltitude - altitude);
@@ -333,8 +339,9 @@ export class Fighter {
       const landed = !this.webStall && !surface.water && !hardDive;
       if (landed) body.speed = Math.min(body.speed, LANDING_MAX);
       this.reset();
-      if (hardDive && !surface.water) return { altitude: ground, event: 'crash', impactSpeed: contactSpeed };
-      return { altitude: ground, event: landed ? 'landing' : 'crash' };
+      if (landed) return { altitude: ground, event: 'landing' };
+      // a hard dive or a stall onto land goes to pieces; onto the water it splashes down
+      return { altitude: ground, event: 'crash', impact: surface.water ? undefined : { speed: contactSpeed } };
     }
     return { altitude: nextAltitude };
   }

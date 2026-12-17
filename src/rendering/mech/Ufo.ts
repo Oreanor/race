@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { UFO_BEAM_RADIUS, UFO_RADIUS, type UfoPhase } from '@/game/events/Invasion';
+import { SKY_LIGHT, skyUniforms } from '@/world3d/map/shaders/skyLight';
 import { cityHazeUniforms } from '../cityHaze.ts';
 import { registerPaint } from '../vehicleLayer/garagePaint.ts';
 
@@ -47,7 +48,7 @@ export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2)
     toneMapped: false,
     uniforms: {
       tint: { value: new THREE.Color(tint) }, reflectance: { value: reflectance },
-      uCameraPos: fog.uCameraPos, uFogColor: fog.uFogColor, uFogNear: fog.uFogNear, uFogFar: fog.uFogFar,
+      uCameraPos: fog.uCameraPos, uFogColor: fog.uFogColor, uFogNear: fog.uFogNear, uFogFar: fog.uFogFar, ...skyUniforms,
       uGlitch: glitch, uGlitchTime: glitchTime,
     },
     vertexShader: `
@@ -77,6 +78,7 @@ export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2)
       uniform float reflectance;
       uniform vec3 uCameraPos;
       uniform vec3 uFogColor;
+      ${SKY_LIGHT}
       uniform float uFogNear;
       uniform float uFogFar;
       uniform float uGlitch;
@@ -111,9 +113,9 @@ export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2)
           gl_FragColor.rgb = mix(gl_FragColor.rgb, field, uGlitch * (0.25 + 0.65 * tear));
           gl_FragColor.rgb += 0.25 * uGlitch * step(0.5, fract(gl_FragCoord.y * 0.5));
         }
-        #include <colorspace_fragment>
         float hazeAmt = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, hazeAmt);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, skyLight(normalize(vHazeWorld - uCameraPos)), hazeAmt);
+        #include <colorspace_fragment>
       }
     `,
   });

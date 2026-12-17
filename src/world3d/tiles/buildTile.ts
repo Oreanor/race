@@ -26,7 +26,8 @@ import { addFacadeRelief, COOLER, coolerMount } from './facadeRelief.ts';
 import { prepareFacadeIndex, type FacadeIndex } from './facadeIndices.ts';
 import { ExtraFloors, selectMixedHeights, type MixedHeights } from './mixedHeights.ts';
 import { cityDistricts } from './cityDistricts.ts';
-import { basementBays, CITY_RHYTHM, cityRhythm, DISPLAY, doorSteps, encodeClearance, GRADE_SCALE, gradeOffset, HUMP_STEPS, OPENING_PLAN, pavementBend, seeded3, SIGNED_ENTRY, STEP_DEPTH, STEP_RISE, STEP_ROWS, STEP_SINK, type Display } from './doorSteps.ts';
+import { basementBays, CITY_RHYTHM, cityRhythm, DISPLAY, doorRoom, doorSteps, encodeClearance, GRADE_SCALE, gradeOffset, HUMP_STEPS, OPENING_PLAN, pavementBend, seeded3, SIGNED_ENTRY, stepGrade, STEP_DEPTH, STEP_RISE, STEP_ROWS, STEP_SINK, type Display } from './doorSteps.ts';
+import { segmentDistance as laneDistance } from './roadNetwork.ts';
 import { addSign, entrySignFits, fasciaCenter, roofSign, signBottom, signFronts, type StreetTest } from './frontageSigns.ts';
 import type { PoiFeature, SignKind } from '../../game/poi.ts';
 import { tileCorner, tileSpan, latFromMercator, type TileId } from '../mercator.ts';
@@ -184,12 +185,15 @@ export type BuildOptions = {
   facesStreet?: StreetTest;
   /** Ground paving can only follow doors present in every architectural skin. */
   entrance?: (x: number, z: number, nx: number, nz: number, width: number) => void;
+  /** Ground pavement only. A bridge above the entrance is not its doorstep. */
+  pavingAt?: (x: number, z: number) => number | null;
+  laneAt?: (x: number, z: number) => Lane | undefined;
   pois?: PoiFeature[];
   /**
    * True when this building would punch through an elevated deck (tile-local x/z, crest/foot/top m).
    * Skipped so overpasses keep a clear carriageway and their piers.
    */
-  onElevatedBridge?: (x: number, z: number, crest: number, foot: number, top: number) => boolean;
+  onElevatedBridge?: (x: number, z: number, crest: number, foot: number, top: number, decksOnly?: boolean) => boolean;
 };
 
 /** Sample the two terrain triangles at tile fraction (u, v). */
@@ -1137,19 +1141,193 @@ function planBuildings(vt: VectorTile, batch: BuildingBatch) {
   const ruinAt = (x: number, y: number) => sites.length > 0 && insideAny(x, y, sites) && desertness(...lngLatOf(tile, extent, x, y)) >= 0.5;
   // Filtering also removes empty slots left by discarded duplicate volumes.
   return { parts: parts.filter(p => !buried.has(p.id)), k, extent, groundAt, inset, metresPerPixel,
-    styleKeys, styles, extraFloors, crowded, backsFacade, unsupportedTrim, ruinAt, monuments, coversStation, isPavilion };
+    styleKeys, styles, extraFloors, crowded, backsFacade, unsupportedTrim, ruinAt, monuments, coversStation, isPavilion,
+    /** Houses across a tile edge, trimmed once for all their parts. */
+    cleared: new Map<BuildingAssembly, BuildingAssembly>() };
 }
 type BuildingPlan = ReturnType<typeof planBuildings>;
+
+/** A straight piece of a drawn street, with the half width a car needs along it. */
+export type Lane = { a: Pt; b: Pt; carriage: number; main?: boolean; passage?: boolean };
+
+/** The part of a ring where n·p >= offset. Null when that leaves separate pieces:
+ * joining them would run a wall of no thickness along the street. */
+function keepBeyond(ring: Pt[], nx: number, nz: number, offset: number): Pt[] | null {
+  const out: Pt[] = [], cuts: { at: number; leaves: boolean }[] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], q = ring[(i + 1) % ring.length];
+    const u = p[0] * nx + p[1] * nz - offset, v = q[0] * nx + q[1] * nz - offset;
+    if (u >= 0) out.push(p);
+    if ((u >= 0) === (v >= 0)) continue;
+    const f = u / (u - v), x = p[0] + f * (q[0] - p[0]), z = p[1] + f * (q[1] - p[1]);
+    if (f > 1e-6 && f < 1 - 1e-6) out.push([x, z]);
+    cuts.push({ at: x * nz - z * nx, leaves: u >= 0 });
+  }
+  if (cuts.length <= 2) return out;
+  // Every exit closes along the line to the next entry. Two wings shortened
+  // side by side give separate stretches, two halves share the same one.
+  const closing = cuts.flatMap((cut, i) => {
+    const next = cuts[(i + 1) % cuts.length];
+    return cut.leaves ? [[Math.min(cut.at, next.at), Math.max(cut.at, next.at)]] : [];
+  }).sort((a, b) => a[0] - b[0]);
+  return closing.some((c, i) => i > 0 && c[0] < closing[i - 1][1]) ? null : out;
+}
+
+/** An outline and the straight cuts that made it: the part where n·p >= offset stays. */
+type Cleared = { ring: Pt[]; cuts: { nx: number; nz: number; offset: number }[] };
+
+/** Clear some pieces of a street with the one straight cut that takes the least of the
+ * house: along the street, parallel to one of its own walls, or across a corner. Rounded
+ * ends are cleared too. Null when no cut leaves a single outline. */
+export function clearLane({ ring, cuts }: Cleared, k: number, ...lanes: Lane[]): Cleared | null {
+  let best: Cleared | null = null, most = 0;
+  const cut = (x: number, z: number) => {
+    const length = Math.hypot(x, z);
+    if (length < 1e-9) return;
+    const nx = x / length, nz = z / length;
+    const reach = Math.max(...lanes.map(({ a, b, carriage }) =>
+      Math.max(a[0] * nx + a[1] * nz, b[0] * nx + b[1] * nz) + carriage * 1.01));
+    const kept = keepBeyond(ring, nx, nz, reach / k);
+    const area = kept && kept.length >= 3 ? Math.abs(signedArea(kept)) : 0;
+    // Cuts that leave as much keep their order, so that a rounding error cannot
+    // decide between them differently in the next tile.
+    if (area > most * (1 + 1e-6)) { best = { ring: kept!, cuts: [...cuts, { nx, nz, offset: reach / k }] }; most = area; }
+  };
+  for (const { a, b } of lanes) {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    cut(-dz, dx);
+    cut(dz, -dx);
+  }
+  const turn = signedArea(ring) < 0 ? -1 : 1;
+  const inward = ring.map((p, i): Pt => {
+    const q = ring[(i + 1) % ring.length], length = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+    return [-(q[1] - p[1]) / length * turn, (q[0] - p[0]) / length * turn];
+  });
+  for (let i = 0; i < inward.length; i++) {
+    const n = inward[i], m = inward[(i + 1) % inward.length];
+    cut(n[0], n[1]);
+    cut(n[0] + m[0], n[1] + m[1]);
+  }
+  return best;
+}
+
+/** A road that really crosses a house is still there this far (m) behind the wall. */
+const CAR_REACH = 3;
+/** A trimmed house goes when a raised road covers more than this share of it. */
+const DECK_SHARE = 0.1;
+
+/** A house gives up at most this share of its plan to a street. One that would lose more
+ * stands across the street on the map: trimming cannot explain it. */
+const LANE_SHARE = 0.3;
+
+/** Around a bend every piece of the curve can take its own corner. */
+const LANE_CUTS = 16;
+
+/** Trim a house back from the streets drawn past it. The outline stays as mapped over a
+ * passage, and where a street runs through it instead of brushing a wall. */
+export function clearOfLanes(ring: Pt[], k: number, step: number, laneAt: (x: number, z: number) => Lane | undefined): Cleared {
+  const area = (trim: Cleared | null) => trim ? Math.abs(signedArea(trim.ring)) : 0;
+  /** The street pieces an outline stands in, the deepest first. */
+  const standsIn = (outline: Pt[]) => {
+    const depths = new Map<Lane, number>();
+    for (let i = 0; i < outline.length; i++) {
+      const p = outline[i], q = outline[(i + 1) % outline.length];
+      const count = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / step));
+      for (let j = 0; j < count; j++) {
+        const x = (p[0] + (q[0] - p[0]) * j / count) * k, z = (p[1] + (q[1] - p[1]) * j / count) * k;
+        const lane = laneAt(x, z);
+        if (lane) depths.set(lane, Math.max(depths.get(lane) ?? 0, lane.carriage - laneDistance(x, z, lane.a, lane.b)));
+      }
+    }
+    // To a tenth of a millimetre or so: the outline starts at the same
+    // corner in every tile and settles the rest.
+    const order = new Map([...depths].map(([lane, depth]) => [lane, Math.round(depth * 1e4)]));
+    return [...order].sort((p, q) => q[1] - p[1]).map(([lane]) => lane);
+  };
+  const meet = (p: Lane, q: Lane) => [p.a, p.b].some(u => [q.a, q.b].some(v => u[0] === v[0] && u[1] === v[1]));
+  const whole: Cleared = { ring, cuts: [] };
+  const least = area(whole) * (1 - LANE_SHARE);
+  let out = whole;
+  for (let cuts = 0; cuts < LANE_CUTS; cuts++) {
+    const lanes = standsIn(out.ring);
+    if (!lanes.length) return out;
+    if (lanes.some(lane => lane.passage)) return whole;
+    // Pieces of one street count together. A straight one takes a single
+    // strip, a bend can leave more of the house with a cut for each piece.
+    const street = [lanes[0]];
+    for (const known of street) for (const lane of lanes) if (!street.includes(lane) && meet(known, lane)) street.push(lane);
+    let next = clearLane(out, k, ...street);
+    if (street.length > 1) {
+      let bend: Cleared | null = out;
+      for (let i = 0; bend && i < LANE_CUTS; i++) {
+        const left: Lane | undefined = standsIn(bend.ring).find(lane => street.includes(lane));
+        if (!left) break;
+        bend = clearLane(bend, k, left);
+      }
+      // A plainer outline is worth a fiftieth of the house.
+      if (area(bend) > area(next) + area(out) / 50) next = bend;
+    }
+    if (!next || area(next) < least) return whole;
+    out = next;
+  }
+  return whole;
+}
+
+/** The streets round a tile are known this share of a tile past its edge. */
+const SEAM_REACH = 0.4;
+
+/** Trim a house cut by tile edges as a whole, then every part with the same cuts. Each
+ * tile works from the same outline and streets, so the walls still meet at the edge. */
+function clearAssembly(assembly: BuildingAssembly, tile: TileId, extent: number, k: number, laneAt: NonNullable<BuildOptions['laneAt']>): BuildingAssembly {
+  const { outline, contours, tiles, local } = assembly;
+  if (!outline || !tiles || !local || assembly.base || assembly.holes) return assembly;
+  // Beyond that one tile would miss a street the other one sees.
+  for (const t of tiles) for (const [x, y] of outline) {
+    if (Math.abs(x / 4096 - t.x - .5) > .5 + SEAM_REACH || Math.abs(y / 4096 - t.y - .5) > .5 + SEAM_REACH) return assembly;
+  }
+  // Rows of tiles differ in scale. Take the first one's for the same samples in all.
+  const row = tileCorner(tiles[0])[1] - tileSpan(tile.z) / 2;
+  const step = 2 / (k * Math.cos(latFromMercator(row) * Math.PI / 180));
+  const { cuts } = clearOfLanes(outline.map(([x, y]): Pt => [(x / 4096 - tile.x) * extent, (y / 4096 - tile.y) * extent]), k, step, laneAt);
+  if (!cuts.length) return assembly;
+  // Cut in the shared grid: points on the tile edge stay exactly on it.
+  const trim = (ring: Pt[]) => cuts.reduce<Pt[] | null>((out, { nx, nz, offset }) =>
+    out && keepBeyond(out, nx, nz, (offset / extent + nx * tile.x + nz * tile.y) * 4096), ring);
+  const parts = new Map<Pt[], Pt[]>();
+  for (const ring of contours) {
+    const kept = trim(ring);
+    if (!kept) return assembly;
+    parts.set(ring, kept);
+  }
+  const whole = trim(outline);
+  if (!whole) return assembly;
+  return { ...assembly, outline: whole, contours: [...parts.values()].filter(ring => ring.length >= 3),
+    local: new Map([...local].map(([id, ring]) => [id, parts.get(ring) ?? ring])) };
+}
 
 /** Resolve one volume and its clearance before committing any geometry. */
 function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, batch: BuildingBatch) {
   const { tile, options, metersScale, span, terrain, terrainAt, n, builders } = batch;
   const { extent, k, groundAt, metresPerPixel, styleKeys, styles, extraFloors, crowded,
     backsFacade, unsupportedTrim, ruinAt, monuments, coversStation, isPavilion } = plan;
-  const { id: buildingId, assembly, props, polygon, height: measured } = part;
-  const welded = assembly?.local?.get(buildingId);
-  const outer = welded?.map(([x, y]): Pt => [(x / 4096 - tile.x) * extent, (y / 4096 - tile.y) * extent])
-    ?? part.outer;
+  const { id: buildingId, props, polygon, height: measured } = part;
+  let assembly = part.assembly;
+  const inTile = (ring: Pt[] | undefined) => ring?.map(([x, y]): Pt => [(x / 4096 - tile.x) * extent, (y / 4096 - tile.y) * extent]);
+  const mapped = inTile(assembly?.local?.get(buildingId)) ?? part.outer;
+  if (assembly && options.laneAt) {
+    let cleared = plan.cleared.get(assembly);
+    if (!cleared) plan.cleared.set(assembly, cleared = clearAssembly(assembly, tile, extent, k, options.laneAt));
+    assembly = cleared;
+  }
+  let outer = assembly === part.assembly ? mapped : inTile(assembly!.local!.get(buildingId)) ?? mapped;
+  const local = !assembly && !part.onSeam;
+  const base = assembly?.base ?? part.base;
+  if (!base && local && polygon.length === 1 && options.laneAt) {
+    // Work on the source contour before computing the roof, facade grid
+    // and collision footprint. Do not shift one half of a welded house.
+    outer = clearOfLanes(mapped, k, 2 / metresPerPixel, options.laneAt).ring;
+  }
+  const trimmed = outer !== mapped;
   if (outer.length < 3) return;
   let ox = 0, oy = 0;
   for (const p of outer) { ox += p[0]; oy += p[1]; }
@@ -1157,7 +1335,6 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
   // a landmark's stonework (Fort Wood): bare walls as a ruin's
   const landmarkStone = stoneOfLandmark(...lngLatOf(tile, extent, cx, cy));
   const ruin = landmarkStone !== null || ruinAt(cx, cy);
-  const base = assembly?.base ?? part.base;
   const height = assembly?.height ?? measured;
   const footprint: Pt[] = assembly?.outline?.map(([x,y]) =>
     [(x/4096-tile.x)*extent, (y/4096-tile.y)*extent] as Pt) ?? outer;
@@ -1182,7 +1359,6 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
     });
   };
   const rings = [outer, ...polygon.slice(1).map((ring) => prepareRing(ring, extent)).filter((ring) => ring.length >= 3)];
-  const local = !assembly && !part.onSeam;
   if (coversStation && local && !base && !ruin && height < 2 * FLOOR && rings.length === 1
     && coversStation(props, outer, k)) return;
   // Decide on the original part, before a skin adds floors, a roof or
@@ -1227,13 +1403,52 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
     let sx = 0, sz = 0;
     for (const p of outer) { sx += p[0] * k; sz += p[1] * k; }
     const samples: Pt[] = [[sx / outer.length, sz / outer.length]];
-    for (const p of outer) samples.push([p[0] * k, p[1] * k]);
+    // A corner made by trimming lies right beside its street. Only the
+    // mapped ones can tell that a bridge was drawn over the house.
+    for (const p of outer) if (!trimmed || mapped.some(q => q[0] === p[0] && q[1] === p[1])) samples.push([p[0] * k, p[1] * k]);
+    // A dual carriageway can pass either side of a long wall's midpoint.
+    // Between the main samples it has to run on into the house as well:
+    // the tip of a ramp touching a wall is no reason to lose the building.
+    const between: [Pt, Pt][] = [];
+    const inward = (signedArea(outer) < 0 ? -1 : 1) * CAR_REACH / metersScale;
     for (let i = 0; i < outer.length; i++) {
       const a = outer[i], b = outer[(i + 1) % outer.length];
-      samples.push([(a[0] + b[0]) * 0.5 * k, (a[1] + b[1]) * 0.5 * k]);
+      const dx = b[0] - a[0], dz = b[1] - a[1], length = Math.hypot(dx, dz) || 1;
+      const half = Math.ceil(length * metresPerPixel / 10);
+      for (let j = 1; j < half * 2; j++) {
+        const t = j / (half * 2);
+        const p: Pt = [(a[0] + dx * t) * k, (a[1] + dz * t) * k];
+        if (j === half && !trimmed) samples.push(p);
+        else between.push([p, [p[0] - dz / length * inward, p[1] + dx / length * inward]]);
+      }
     }
+    // The car's lane was cut out of the house, but a raised road is wider than that.
+    // Where it was drawn over the mapped house and still covers a good part, the house
+    // goes. A ramp along the edge of a large one is no reason to lose it.
+    const cutAway: Pt[] = !trimmed ? [] : mapped.flatMap((p, i): Pt[] => {
+      const q = mapped[(i + 1) % mapped.length];
+      return [[p[0] * k, p[1] * k], [(p[0] + q[0]) / 2 * k, (p[1] + q[1]) / 2 * k]];
+    });
+    const covered = (deck: (p: Pt) => boolean) => {
+      const rings = [[outer.map(([x, y]) => ({ x, y }))]];
+      const xs = outer.map(p => p[0]), zs = outer.map(p => p[1]), step = 1.5 / metresPerPixel;
+      let all = 0, under = 0;
+      for (let x = Math.min(...xs) + step / 2; x < Math.max(...xs); x += step) {
+        for (let z = Math.min(...zs) + step / 2; z < Math.max(...zs); z += step) {
+          if (!insideAny(x, z, rings)) continue;
+          all++;
+          if (deck([x * k, z * k])) under++;
+        }
+      }
+      return all ? under / all : 0;
+    };
     const foot = crest + base;
-    hitsBridge = top => samples.some(([x, z]) => options.onElevatedBridge!(x, z, crest, foot, crest + top));
+    hitsBridge = top => {
+      const hit = ([x, z]: Pt) => options.onElevatedBridge!(x, z, crest, foot, crest + top);
+      const deck = ([x, z]: Pt) => options.onElevatedBridge!(x, z, crest, foot, crest + top, true);
+      return samples.some(hit) || between.some(([wall, inside]) => hit(wall) && hit(inside))
+        || (cutAway.some(deck) && covered(deck) > DECK_SHARE);
+    };
     const capHeight = height + (options.detailed && !ruin && !solid ? ROOF_LIP : 0);
     if (hitsBridge(capHeight)) return;
     if (extra && hitsBridge(capHeight + extra * 5 + 2)) extra = 0;
@@ -1890,6 +2105,9 @@ function visibleBays({ wall: face, t0, t1 }: WallSpan, { full, ceiling, near }: 
         const x0 = Math.min(px, qx, px + ox, qx + ox) - pad, x1 = Math.max(px, qx, px + ox, qx + ox) + pad;
         const z0 = Math.min(pz, qz, pz + oz, qz + oz) - pad, z1 = Math.max(pz, qz, pz + oz, qz + oz) + pad;
         for (const b of near) {
+          // a part standing on this roof or higher (a setback, a tower on a podium) begins
+          // above every window here, even where its wall runs on in line with this one
+          if (fpBases[b] >= ceiling - WINDOW_CLEAR) continue;
           if (fpBounds[b * 4] > x1 || fpBounds[b * 4 + 2] < x0 || fpBounds[b * 4 + 1] > z1 || fpBounds[b * 4 + 3] < z0) continue;
           // Probe straight out from the bay, so a house touching only the
           // corner of a street front never makes that front a party wall.
@@ -2007,6 +2225,11 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
     let glass = face.glass;
     let signed = false;
     let grade = 0, bend = 0;
+    const stepsFor = (g: NonNullable<typeof grid>, entry: boolean) => doorSteps({
+      rgb: face.wall, nx: Math.round(face.nx * 127), nz: Math.round(face.nz * 127), style: face.styleValues,
+      cols: g.n, colW: g.step, rowStep: g.rowStep, foot0: chunk.feet[0], u0, u1, slope: chunk.feet[2], bend, signed: entry, display,
+    });
+    let planned: ReturnType<typeof doorSteps> | undefined;
     if (grid) {
       // A single straight grade misses dips and crests between corners.
       // Anchor the door, its step, the sign and the stone base to the
@@ -2020,6 +2243,27 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
         const tread = STEP_DEPTH * .5 * toMerc;
         grade = gradeOffset(terrainAt(x + face.nx * tread, z + face.nz * tread) - line);
         bend = grade / GRADE_SCALE / grid.rowStep;
+        // A level tread may disappear into the uphill pavement even
+        // when its centre clears the ground. Use the actual shared width.
+        planned = stepsFor(grid, !!business);
+        let half = 0;
+        for (const step of planned) if (step.col + .5 === middle) half = Math.max(half, step.width / 2);
+        if (half) {
+          let high = -Infinity;
+          for (const side of [-half, half]) for (const depth of [0, STEP_DEPTH]) {
+            const px = x + (face.nx * depth - face.nz * side) * toMerc;
+            const pz = z + (face.nz * depth + face.nx * side) * toMerc;
+            high = Math.max(high, terrainAt(px, pz), options.pavingAt?.(px, pz) ?? -Infinity);
+          }
+          const row = chunk.feet[0] + (middle - u0) * chunk.feet[2] + bend;
+          const approach = terrainAt(x + face.nx * tread * 2, z + face.nz * tread * 2);
+          const next = stepGrade(grade, high, line, doorRoom(row, grid.rowStep, false, !!business), approach);
+          if (next !== grade) {
+            planned = undefined;
+            grade = next;
+            bend = grade / GRADE_SCALE / grid.rowStep;
+          }
+        }
       }
       if (face.base <= .3 && (terrain || dem)) {
         const { hump, dip } = humpAlongWall(ax, az, bx, bz, cell, terrainAt, ga, gb, u0, u1, grid.n, grade / GRADE_SCALE);
@@ -2072,10 +2316,7 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
     // a step under each front door, sunk into the ground: the terrain cuts it where it rises
     if (grid && !rowSkip && face.base <= 0.3) {
       const [fa, , slope] = chunk.feet;
-      const steps = doorSteps({
-        rgb: face.wall, nx: Math.round(face.nx * 127), nz: Math.round(face.nz * 127), style: face.styleValues,
-        cols: grid.n, colW: grid.step, rowStep: grid.rowStep, foot0: fa, u0, u1, slope, bend, signed, display,
-      });
+      const steps = planned && signed === !!business ? planned : stepsFor(grid, signed);
       if (steps.length) {
         const len = Math.hypot(face.bx - face.ax, face.bz - face.az) || 1;
         const ux = (face.bx - face.ax) / len, uz = (face.bz - face.az) / len;

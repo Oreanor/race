@@ -284,23 +284,41 @@ export class TrafficRoadNetwork {
     if (this.pendingLines.size && !this.nodes.size) this.flushRebuild();
   }
 
+  /** lines have gone whose tiles still name them: a run of pruneSteps was dropped half-way */
+  private halfPruned = false;
+
   /** Retain intersecting roads, including long segments crossing the retained area. */
   prune(center: Position, radius = 6000) {
+    const steps = this.pruneSteps(center, radius, Infinity);
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    return step.value;
+  }
+
+  /**
+   * The same a slice at a time: in a jet the roads of a whole district fall behind at once, and
+   * taking them out in one go was 80 ms inside a single frame, every few seconds. Between slices
+   * the graph is whole, only still a little larger than it has to be.
+   */
+  *pruneSteps(center: Position, radius = 6000, sliceMs = 1): Generator<null, boolean> {
+    let sliceFrom = performance.now();
     const dx = radius / (METERS_PER_DEGREE * Math.cos(center[1] * Math.PI / 180));
     const dy = radius / METERS_PER_DEGREE;
-    let changed = false;
     for (const [key, line] of this.lines) {
+      if (performance.now() - sliceFrom >= sliceMs) { yield null; sliceFrom = performance.now(); }
       const [west, south, east, north] = lineBox(line);
       if (east >= center[0] - dx && west <= center[0] + dx && north >= center[1] - dy && south <= center[1] + dy) continue;
       this.removeLine(key, line);
-      changed = true;
+      this.halfPruned = true;
     }
+    const changed = this.halfPruned;
     if (changed) {
       for (const [tile, source] of this.tileRoads) {
         for (const key of source.keys) if (!this.lines.has(key)) source.keys.delete(key);
         if (source.previous) for (const key of source.previous) if (!this.lines.has(key)) source.previous.delete(key);
         if (!source.keys.size && !source.previous?.size) this.tileRoads.delete(tile);
       }
+      this.halfPruned = false;
       this.revision++;
     }
     return changed;

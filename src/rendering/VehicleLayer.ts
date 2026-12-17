@@ -8,6 +8,7 @@ import { WorldParticles, type Enu, type Surface } from './effects/WorldParticles
 import { JetDebris } from './effects/JetDebris.ts';
 import { blackenTank, separateParts } from './mech/wreckParts.ts';
 import { WalkerSurface } from './mech/walkerSurface.ts';
+import { RigSurface } from './mech/rigSurface.ts';
 import { DEFAULT_LOADOUT } from '@/game/mech/MechSpec';
 import { aimedHose, hosePoint, manualHose, type HosePath } from './effects/hoseTrajectory.ts';
 import { WreckFire } from './effects/WreckFire.ts';
@@ -68,6 +69,7 @@ import {
   applyBeaconPower,
   carDetail,
   showsNear,
+  showsFar,
   disposeObject,
   faceHalos,
   fallbackCar,
@@ -76,6 +78,7 @@ import {
   NearCarBudget,
   retryFailedModel,
   onNearModel,
+  sculptureOf,
 } from './vehicleLayer/carModel.ts';
 import { holdStartup } from './startupAssets.ts';
 import { StartupVehicles, modelDeadline } from './startupVehicles.ts';
@@ -85,7 +88,7 @@ import { MECH_ARM_RANGE, MECH_COLLAPSE_MS, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO
 import { buildDinoMech, buildMech, replaceArms } from './mech/mechModel.ts';
 import { buildTank } from './mech/tankModel.ts';
 import { buildBattleTank } from './mech/battleTankModel.ts';
-import { loadSculptureParts, walkerSkin } from './mech/walkerParts.ts';
+import { loadSculptureParts, walkerSkin, type Sculpture } from './mech/walkerParts.ts';
 import { BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_SCALE, DINO_STEP_HEIGHT, robotVoiceFor, standHeight, TANK_ID, trackedOf } from '@/game/mech/MechSpec';
 import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_CHARGE_BLAST, DRAGON_CHARGE_DAMAGE, DRAGON_CHARGE_MS, DRAGON_CHARGE_RANGE, DRAGON_CHARGE_SIZE, DRAGON_CHARGE_SPEED, DRAGON_PILLAR_RISE_MS, DRAGON_PILLAR_STAND,
   DRAGON_PILLAR_DAMAGE, DRAGON_PILLAR_FROM, DRAGON_PILLAR_HEIGHT, DRAGON_PILLAR_MS, DRAGON_PILLAR_TICK_MS, DRAGON_PILLAR_WIDTH, DRAGON_FLAME_SPREAD, DRAGON_FIREBALL_MS, DRAGON_FIREBALL_RANGE, DRAGON_FIREBALL_SCALE, DRAGON_FIREBALL_SPEED,
@@ -172,6 +175,10 @@ const UFO_BLASTS = [
 type TargetState = TargetVehicle & {
   root: THREE.Group;
   surface?: WalkerSurface | null;
+  /** its small parts drawn together, one call a finish (see RigSurface) */
+  stitched?: RigSurface;
+  /** when to look again for parts to stitch: a sculpture finishes loading after its rig stands */
+  stitchAt?: number;
   headlights?: THREE.Group;
   /** soft shadow on the ground under it */
   shadow: THREE.Mesh;
@@ -529,8 +536,14 @@ export function vehicleLayer(
   const warmKept: THREE.Object3D[] = [];
   let garageHasFighter = false;
   const startup = new StartupVehicles();
-  async function warmCars(near: readonly Car[], far: readonly Car[]) {
+  async function warmCars(near: readonly Car[], far: readonly Car[], needed = 1) {
     const group = new THREE.Group();
+    // The sculpted bodies are the largest files of the garage (up to 1.3 MB). Fetch them
+    // at once, side by side: in the queue they come after every wheeled car.
+    for (const car of near.slice(0, needed)) {
+      const body = sculptureOf(car.path);
+      if (body) void loadSculptureParts(body).catch(() => {}); // its turn in the queue retries
+    }
     // GLB parsing, wheel construction and texture setup run on the main thread.
     // Yield even for cache hits. Keep each compile small and don't start the next
     // model while this one's textures are still uploading.
@@ -564,19 +577,59 @@ export function vehicleLayer(
       });
     }
 
-    // Only the first car is needed at spawn. Keep the rest on the same paced
-    // queue, sharing the cache with the live showroom and street traffic.
-    if (near.length) await warm(near[0], false);
+    // The loader waits for the selected car and the whole garage: each must turn up at once in
+    // the carousel. The shop and the traffic follow on the same paced queue, sharing the
+    // cache with the live showroom and the street.
+    for (const car of near.slice(0, needed)) {
+      if (disposed) return;
+      await warm(car, false);
+    }
     async function warmFleet() {
-      for (const list of [near, far]) {
-        for (const car of list) {
-          if (disposed) return;
-          if (list === near && car === near[0]) continue;
-          await warm(car, list === far);
-        }
+      for (const car of near.slice(needed)) {
+        if (disposed) return;
+        await warm(car, false);
+      }
+      for (const car of far) {
+        if (disposed) return;
+        await warm(car, true);
       }
     }
-    void warmFleet().catch(error => console.warn('Vehicle preloading', error));
+    void warmFleet().then(prepareFighters).catch(error => console.warn('Vehicle preloading', error));
+  }
+  /** Built under the loading screen: the first of each takes long, the later ones reuse its shapes. */
+  let beastSamples: { dino: THREE.Object3D; lizard: THREE.Object3D } | null = null;
+  /** Bots are drawn a finish at a time (RigSurface): the shaders for it, while nobody is fighting yet. */
+  async function prepareFighters() {
+    const dressed = (model: THREE.Object3D) => { hazeObject(model); return model; };
+    // the ones that walk in fade in first, and keep the shader of the fade
+    const fading = (model: THREE.Object3D) => { primeTrafficFade(dressed(model)); return model; };
+    const kinds: [build: () => THREE.Object3D, body?: Sculpture][] = [
+      [() => dressed(buildFighter(FIGHTER_PAINT)).userData.airframe as THREE.Object3D],
+      [() => fading(buildMech().root), 'walker'],
+      [() => fading(buildTank(FIGHTER_PAINT).root), 'tank'],
+      [() => fading(buildBattleTank(FIGHTER_PAINT).root), 'battleTank'],
+      [() => dressed(beastSamples?.dino ?? buildDinoMech(FIGHTER_PAINT).root)],
+      [() => dressed(buildSpider(FIGHTER_PAINT).root)],
+      [() => dressed(beastSamples?.lizard ?? buildLizard(FIGHTER_PAINT).root)],
+    ];
+    for (const [build, body] of kinds) {
+      // a battle that began first needs the graphics card for itself: its bots are drawn part by part till it's over
+      while (!disposed && [...targets.values()].some(target => target.battle)) await new Promise(resolve => setTimeout(resolve, 2000));
+      if (body && !await loadSculptureParts(body).catch(() => null)) continue;
+      await nextAssetFrame();
+      if (disposed) return;
+      const model = build();
+      const finishes = new Set<THREE.Material>();
+      model.traverse(part => { if (part instanceof THREE.Mesh && !part.userData.beacon) for (const finish of [part.material].flat()) finishes.add(finish); });
+      await map.prepareObject(model); // as it's drawn until its parts are put together
+      for (const finish of await RigSurface.warm(model, surface => map.prepareSkinnedDraw(surface))) finishes.add(finish);
+      // a disposed material would take its shaders with it
+      const kept = new THREE.Group();
+      for (const finish of finishes) kept.add(new THREE.Mesh(undefined, finish));
+      for (const sample of kept.children) sample.userData.shared = true; // their textures are the cached models'
+      warmKept.push(kept);
+    }
+    beastSamples = null;
   }
   // Decode the formations' shared skins before a turn brings them all into
   // view. Start alongside garage loading for a pilot, or during the portal
@@ -628,6 +681,7 @@ export function vehicleLayer(
     group.add(fire.group, rocketWarmMeshes(), chargeFeed(0), new FireBurst().group, new FirePillarFx().group);
     const jet = buildJetFlame();
     group.add(jet.flame, jet.core);
+    if (fused) beastSamples = { dino: buildDinoMech(FIGHTER_PAINT).root, lizard: buildLizard(FIGHTER_PAINT).root };
     warmKept.push(group);
     await map.prepareObject(group);
   }
@@ -904,7 +958,8 @@ export function vehicleLayer(
   const carDebris = new JetDebris(scene, true);
   let playerSmoking = false, playerBroken = false;
   let smokeTrail: { position: Position; altitude: number; left: number; flameAt: number } | null = null;
-  let crashSite: { position: Position; ground: number; born: number } | null = null;
+  // where our jet went in: `hit` the height it hit at (a wall face up in the air), `ground` the ground under it
+  let crashSite: { position: Position; ground: number; hit: number; born: number } | null = null;
   // whatever blows up or lands hard takes the fences round it down (machine-gun fire does not:
   // see fire). Hooked in here, so every blast and stomp there is does it, and any added later.
   const fenceBlast = (here: Position, at: Enu, radius: number) => {
@@ -1587,6 +1642,40 @@ export function vehicleLayer(
   function releaseSurface(target: TargetState) {
     target.surface?.release();
     target.surface = undefined;
+    target.stitched?.release();
+    target.stitched = undefined;
+  }
+
+  /** the node a fighting machine's parts are posed from; null: not one, or not standing yet */
+  function rigFrame(target: TargetState): THREE.Object3D | null {
+    if (target.fighter) return (target.root.children[0]?.userData.airframe as THREE.Object3D | undefined) ?? null;
+    return target.spiderRig?.model.root ?? target.rig?.model.root ?? null;
+  }
+
+  let stitchedAt = 0;
+  /** Draw a bot's parts together, one call a finish. One model at a time: putting one together takes a few ms. */
+  function stitchParts(target: TargetState, now: number) {
+    const frame = rigFrame(target);
+    const look = now >= (target.stitchAt ?? 0);
+    if (look && target.stitched) target.stitchAt = now + 2500;
+    if (target.stitched && (target.stitched.stale || look && target.stitched.behind)) {
+      target.stitched.release();
+      target.stitched = undefined;
+      target.stitchAt = 0;
+    }
+    if (!target.stitched && frame && fused && target.loaded && !target.destroyed && !target.fadeMats && target.root.visible
+      && now >= (target.stitchAt ?? 0) && now - stitchedAt > 100) {
+      stitchedAt = now;
+      target.stitchAt = now + 2500;
+      const stitched = RigSurface.create(frame);
+      if (stitched) {
+        target.stitched = stitched;
+        scene.add(stitched);
+        // the parts go on being drawn one by one until its shaders are linked: no wait in a frame
+        void map.prepareObject(stitched).then(() => { if (target.stitched === stitched) stitched.activate(); });
+      }
+    }
+    target.stitched?.follow(target.root.visible && !!frame?.visible);
   }
 
   function destroyTarget(target: TargetState, now: number, here: Position, heading: number, reward = true, notify = true, strafe = 0, split = shatters(target.car)) {
@@ -2061,7 +2150,8 @@ export function vehicleLayer(
     }
     if (!next) return;
     pendingRigs.delete(next);
-    installRig(next);
+    if (next.car.id === FIGHTER_ID) loadTargetCar(next);
+    else installRig(next);
   }
 
   function installRig(target: TargetState) {
@@ -2168,35 +2258,42 @@ export function vehicleLayer(
         else installRig(target);
         return;
       }
-      loadCar(spec.car, true, undefined, true).then(model => {
-        if (disposed || targets.get(spec.id) !== target) { disposeObject(model); return; }
-        shapeShadow(target.shadow, spec.car.id, spec.car.length, typeof model.userData.width === 'number' ? model.userData.width : spec.car.length * 0.44);
-        dropLizardShadow(target.shadow);
-        disposeObject(root);
-        root.clear();
-        root.add(model);
-        hazeObject(model);
-        applyBeaconPower(root, !target.destroyed && (hasEmergencySiren(spec.id) || !!target.hostile && isPatrolCar(spec.car.id)));
-        target.loaded = true;
-        // Airborne jets are shown solid from their first frame. Starting and
-        // ending a fade before that draw left a separate alpha-hash shader on
-        // every part instead of reusing the player's programs.
-        if (!target.destroyed && !target.fighter) target.fadeMats = startFade(root);
-        if (target.destroyed) {
-          target.charMats = captureCharMats(root);
-          if (target.deathPhase === 'wreck') applyChar(target, 1, 0);
-          else if (target.deathPhase === 'burn') applyChar(target, 0.7, 0.4);
-        }
-        map.triggerRepaint();
-      }).catch((error: unknown) => {
-        if (disposed || targets.get(spec.id) !== target) return;
-        console.error(`Failed to load target vehicle model ${spec.car.path}`, error);
-        // the stand-in box then, faded in like the real one
-        root.add(fallbackCar(spec.car.color));
-        target.loaded = true;
-        if (!target.destroyed) target.fadeMats = startFade(root);
-      });
+      // a jet is built on the spot too: a battle's whole flight of them at once was a hitch
+      if (stagger && id === FIGHTER_ID) pendingRigs.add(target);
+      else loadTargetCar(target);
     }
+  }
+
+  function loadTargetCar(target: TargetState) {
+    const spec = target, { root } = target;
+    loadCar(spec.car, true, undefined, true).then(model => {
+      if (disposed || targets.get(spec.id) !== target) { disposeObject(model); return; }
+      shapeShadow(target.shadow, spec.car.id, spec.car.length, typeof model.userData.width === 'number' ? model.userData.width : spec.car.length * 0.44);
+      dropLizardShadow(target.shadow);
+      disposeObject(root);
+      root.clear();
+      root.add(model);
+      hazeObject(model);
+      applyBeaconPower(root, !target.destroyed && (hasEmergencySiren(spec.id) || !!target.hostile && isPatrolCar(spec.car.id)));
+      target.loaded = true;
+      // Airborne jets are shown solid from their first frame. Starting and
+      // ending a fade before that draw left a separate alpha-hash shader on
+      // every part instead of reusing the player's programs.
+      if (!target.destroyed && !target.fighter) target.fadeMats = startFade(root);
+      if (target.destroyed) {
+        target.charMats = captureCharMats(root);
+        if (target.deathPhase === 'wreck') applyChar(target, 1, 0);
+        else if (target.deathPhase === 'burn') applyChar(target, 0.7, 0.4);
+      }
+      map.triggerRepaint();
+    }).catch((error: unknown) => {
+      if (disposed || targets.get(spec.id) !== target) return;
+      console.error(`Failed to load target vehicle model ${spec.car.path}`, error);
+      // the stand-in box then, faded in like the real one
+      root.add(fallbackCar(spec.car.color));
+      target.loaded = true;
+      if (!target.destroyed) target.fadeMats = startFade(root);
+    });
   }
 
   function updateTargets(next: TargetVehicle[]) {
@@ -2273,8 +2370,10 @@ export function vehicleLayer(
       const from = eastNorth(here, crashSite.position);
       if (age > 75 || Math.hypot(from.east, from.north) > 3000) crashSite = null;
       else {
+        // the fireball burns out where it hit (on a wall too); what fell smoulders on the ground under it
         const at = { e: from.east, n: from.north, u: crashSite.ground - carAlt };
-        if (age < 12) fx.firePillar(here, at, 1.5 + 3 * (1 - age / 12), 3.2, now, dt, Math.min(1, age / 6));
+        const hit = { ...at, u: crashSite.hit - carAlt };
+        if (age < 12) fx.firePillar(here, hit, 1.5 + 3 * (1 - age / 12), 3.2, now, dt, Math.min(1, age / 6));
         if (Math.random() < 0.5) fx.burning(here, at, Math.max(0.05, 1 - age / 75), now, 2.2);
       }
     }
@@ -2588,7 +2687,7 @@ export function vehicleLayer(
     const water = currentCar.id === WATER_TRUCK_ID || weapon === 'water';
     const laser = weapon === 'laser';
     const flame = weapon === 'flame';
-    // the tank's beams are drawn twice as thick (its pace is its own weapon's, TANK_LASER);
+    // the tank's beams are drawn twice as thick, as they hit twice as hard (TANK_LASER);
     // the battle tank's one cannon beam thicker still
     const cannonBeam = currentCar.id === BATTLE_TANK_ID && !roof;
     const tankGuns = currentCar.id === TANK_ID || cannonBeam;
@@ -4723,29 +4822,38 @@ export function vehicleLayer(
       const cycling = lockCyclePending;
       lockCyclePending = false;
       lockScanAt = now + LOCK_SCAN_MS;
-      const candidates: { id: string; distance: number; enemy: boolean }[] = [];
+      type Candidate = { id: string; distance: number; enemy: boolean; target: TargetState };
+      const near: Candidate[] = [];
       for (const target of targets.values()) {
         const enemy = isLockEnemy(target);
         if (!enemy && !cycling && !(rocketLock?.picked && rocketLock.id === target.id)) continue;
         const seen = lockView(target, here, altitude, range);
-        if (!seen) continue;
-        const point = lockPoint(target);
-        if (map.world.raycastBuildings(here, altitude + 2, point.position, point.altitude, map.exaggeration)) continue;
-        candidates.push({ id: target.id, distance: seen.distance, enemy });
+        if (seen) near.push({ id: target.id, distance: seen.distance, enemy, target });
       }
-      candidates.sort((a, b) => a.distance - b.distance);
-      const previousId = rocketLock?.id;
-      const currentIndex = candidates.findIndex(c => c.id === previousId);
-      const current = candidates[currentIndex];
-      if (!current) rocketLock = null;
-      if (cycling && candidates.length) {
-        const next = candidates[(currentIndex + 1) % candidates.length];
-        if (rocketLock?.id === next.id) rocketLock.picked = true;
-        else startLock(next.id, now, true);
+      near.sort((a, b) => a.distance - b.distance);
+      // a look through the houses costs a millisecond or two over a couple of kilometres of city:
+      // only at those the choice hangs on, the nearest first
+      const open = ({ target }: Candidate) => {
+        const point = lockPoint(target);
+        return !map.world.raycastBuildings(here, altitude + 2, point.position, point.altitude, map.exaggeration);
+      };
+      const held = near.find(c => c.id === rocketLock?.id);
+      if (cycling) {
+        const candidates = near.filter(open);
+        const currentIndex = candidates.findIndex(c => c.id === held?.id);
+        if (currentIndex < 0) rocketLock = null;
+        if (candidates.length) {
+          const next = candidates[(currentIndex + 1) % candidates.length];
+          if (rocketLock?.id === next.id) rocketLock.picked = true;
+          else startLock(next.id, now, true);
+        }
       } else {
-        const nearest = candidates.find(c => c.enemy);
-        if (nearest && (!rocketLock || !rocketLock.picked && nearest.distance < current.distance * 0.75)) {
-          startLock(nearest.id, now, false);
+        const current = held && open(held) ? held : undefined;
+        if (!current) rocketLock = null;
+        if (!rocketLock?.picked) {
+          const reach = current ? current.distance * 0.75 : Infinity;
+          const nearest = near.find(c => c.enemy && c.distance < reach && c !== current && open(c));
+          if (nearest) startLock(nearest.id, now, false);
         }
       }
     }
@@ -5553,11 +5661,13 @@ export function vehicleLayer(
       playerSmoking = on;
       if (!on) smokeTrail = null;
     },
-    shatterPlayer(speed) {
+    shatterPlayer(speed, wall) {
       const here = vehicle.position;
       const ground = map?.groundAt(here, height() + 4) ?? height();
-      jetDebris.burst(here, ground, vehicle.heading, speed);
-      crashSite = { position: [...here], ground, born: performance.now() };
+      // into a wall the jet goes to pieces up where it hit, and they come down from there
+      const hit = Math.max(ground, height());
+      jetDebris.burst(here, hit, vehicle.heading, speed, wall);
+      crashSite = { position: [...here], ground, hit, born: performance.now() };
       playerBroken = true;
       playerSmoking = false;
       smokeTrail = null;
@@ -6477,7 +6587,7 @@ export function vehicleLayer(
         if (headlights) {
           headlights.visible = false;
           if (car.visible && night > 0.02 && remote.body.children[0]?.userData.roadModel === spec.car.path) {
-            placeRoadHeadlights(headlights, car, spec.car, showsNear(remote.body));
+            placeRoadHeadlights(headlights, car, spec.car, !showsFar(remote.body));
           }
         }
       }
@@ -6742,7 +6852,7 @@ export function vehicleLayer(
           // (the height counts: from a plane at 370 m every car under it had its two beams, two draws each)
           && target.root.children[0]?.userData.roadModel === target.car.path && Math.hypot(offset.x, offset.y, offset.z) < 225) {
           target.headlights ??= makeRoadHeadlights(roadBeamMaterial);
-          placeRoadHeadlights(target.headlights, target.root, target.car, showsNear(target.root));
+          placeRoadHeadlights(target.headlights, target.root, target.car, !showsFar(target.root));
         }
         if (target.spiderRig && !held) {
           if (target.prepareShadow?.()) target.prepareShadow = undefined;
@@ -6862,7 +6972,8 @@ export function vehicleLayer(
       // past the fog there is nothing to see (as the other players' cars): a mission's mech far
       // across town was a hundred and sixty draw calls a frame. The giants and the saucer show from afar.
       for (const target of targets.values()) {
-        if (target.ufo || target.car.id === DRAGON_ID || target.car.id === DINO_ID) continue;
+        if (target.ufo) continue;
+        if (target.car.id === DRAGON_ID || target.car.id === DINO_ID) { stitchParts(target, now); continue; }
         const away = metersBetween(here, target.position);
         // a walking robot far off: its far copy, one mesh a material (see farCopyOf), standing as its body stands
         const live = target.spiderRig?.model.root ?? target.rig?.model.root;
@@ -6897,6 +7008,7 @@ export function vehicleLayer(
         // VehicleScene skips hidden branches, so restore the draw sibling
         // here, before the traversal that uploads the new pose.
         if (target.surface) target.surface.visible = target.root.visible && !!live?.visible;
+        stitchParts(target, now);
       }
       // Three only tests the aggregate bounds of an InstancedMesh.
       const sinHeading = Math.sin(heading), cosHeading = Math.cos(heading);

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { moonIllumination, moonPosition, skyDirection, sunPosition, type SkyPosition } from '../astro.ts';
+import { moonIllumination, moonPosition, siderealAngle, skyDirection, sunPosition, type SkyPosition } from '../astro.ts';
 import { JUDGMENT_DAY } from './judgmentDay.ts';
 
 const JD_MOON = new THREE.Color(JUDGMENT_DAY.moon.color); // linear
@@ -11,8 +11,6 @@ const JD_FOG = new THREE.Color().setStyle(JUDGMENT_DAY.night.fog, THREE.NoColorS
 // (by phase and height) takes over and windows light up.
 
 export type TimeMode = 'real' | 'morning' | 'day' | 'evening' | 'night';
-/** T cycles presets first; local time is the last step. */
-export const TIME_MODES: TimeMode[] = ['morning', 'day', 'evening', 'night', 'real'];
 
 export type Lighting = {
   /** direction toward the main light (sun, or moon at night), scene axes */
@@ -28,7 +26,15 @@ export type Lighting = {
   /** 0 … 1: how far into its own day the sun is (the zenith turns blue); see skyHeight */
   day: number;
   sunPos: SkyPosition;
+  /** where the moon is shown: its real bearing, lifted at night to where it can be seen */
   moonPos: SkyPosition;
+  /** toward the sun and the moon shown, scene axes (not held over the horizon as `dir` is) */
+  sunDir: THREE.Vector3;
+  moonDir: THREE.Vector3;
+  /** from the moon toward the sun: lights its face in today's real phase, the bright side to the sun */
+  moonLit: THREE.Vector3;
+  /** the starry sky's turn: sidereal time and latitude, radians */
+  turn: { sidereal: number; lat: number };
   moonPhase: number;
   moonFraction: number;
   /** overall brightness relative to daylight (for the car's lights) */
@@ -99,6 +105,23 @@ function sample(h: number, keys: Key[]) {
   return { sun: mix(a.sun, b.sun), amb: mix(a.amb, b.amb), sky };
 }
 
+const MOON_FLOOR = Math.asin(JUDGMENT_DAY.moon.height);
+
+/** The moon's height as shown: lifted smoothly over the floor as the night comes, so it never jumps. */
+export function moonShownAt(altitude: number, night: number) {
+  const soft = 0.12;
+  const lifted = MOON_FLOOR + soft * Math.log1p(Math.exp((altitude - MOON_FLOOR) / soft));
+  return altitude + (Math.min(Math.PI / 2, lifted) - altitude) * THREE.MathUtils.smoothstep(night, 0, 1);
+}
+
+/** Where the moon's light comes from, kept at the real angle from the sun when the moon is lifted. */
+function moonLight(moon: THREE.Vector3, sun: THREE.Vector3, phase: number) {
+  const away = phase * 2 * Math.PI; // 0 new (the sun behind it) … π full (the sun behind us)
+  const side = sun.clone().addScaledVector(moon, -sun.dot(moon));
+  if (side.lengthSq() < 1e-8) side.set(0, 1, 0).addScaledVector(moon, -moon.y);
+  return side.normalize().multiplyScalar(Math.abs(Math.sin(away))).addScaledVector(moon, Math.cos(away)).normalize();
+}
+
 export function computeLighting(date: Date, lat: number, lng: number): Lighting {
   const sunPos = sunPosition(date, lat, lng);
   const moonPos = moonPosition(date, lat, lng);
@@ -119,6 +142,8 @@ export function computeLighting(date: Date, lat: number, lng: number): Lighting 
   const sky = s.sky.clone();
   let dir = new THREE.Vector3(...skyDirection(sunPos));
   const night = Math.min(1, Math.max(0, (-2 - h) / 8));
+  if (JUDGMENT_DAY.enabled) moonPos.altitude = moonShownAt(moonPos.altitude, night);
+  const sunDir = new THREE.Vector3(...skyDirection(sunPos)), moonDir = new THREE.Vector3(...skyDirection(moonPos));
   if (h < -4 && JUDGMENT_DAY.enabled) {
     // Judgment Day: a steel-blue moon is always up as the key, the sky's fill weak and cold so the
     // shadows go near black, the haze a cold grey-blue
@@ -128,13 +153,7 @@ export function computeLighting(date: Date, lat: number, lng: number): Lighting 
     sun.copy(JD_MOON).multiplyScalar(m.strength * moon);
     ambient.lerp(JD_AMBIENT, night);
     sky.lerp(JD_FOG, JUDGMENT_DAY.night.fogShare * night);
-    if (moonPos.altitude > 0.35) dir = new THREE.Vector3(...skyDirection(moonPos));
-    else {
-      // the real moon low or down: light from high on the side away from where the sun went
-      const away = new THREE.Vector3(...skyDirection(sunPos));
-      dir = new THREE.Vector3(-away.x, 0, -away.z).normalize().multiplyScalar(Math.sqrt(1 - m.height * m.height));
-      dir.y = m.height;
-    }
+    dir = moonDir.clone();
   } else if (h < -4) {
     // moonlight: cold, as strong as the lit fraction and the moon's height allow
     const up = Math.min(1, Math.max(0, moonPos.altitude * 180 / Math.PI / 25));
@@ -150,7 +169,9 @@ export function computeLighting(date: Date, lat: number, lng: number): Lighting 
   // a low sun tints the whole picture: warm late in the day, fresh and cool early
   const low = Math.max(0, Math.min(1, 1 - hSky / 20)) * Math.max(0, Math.min(1, (hSky + 6) / 6));
   const day = THREE.MathUtils.smoothstep(hSky, 2.3, 17);
-  return { dir, sun, ambient, sky, night, day, sunPos, moonPos, moonPhase: phase, moonFraction: fraction, level, warm: low * eveningShare, cool: low * (1 - eveningShare) };
+  return { dir, sun, ambient, sky, night, day, sunPos, moonPos, moonPhase: phase, moonFraction: fraction, level,
+    sunDir, moonDir, moonLit: moonLight(moonDir, sunDir, phase), turn: { sidereal: siderealAngle(date, lng), lat: lat * Math.PI / 180 },
+    warm: low * eveningShare, cool: low * (1 - eveningShare) };
 }
 
 /** Time to show for a mode: the real moment, or a typical one of this day here. */

@@ -1,5 +1,6 @@
 import { roadStart } from '../roadStart.ts';
-import { METERS_PER_DEGREE, type Position } from '../VehicleController.ts';
+import { METERS_PER_DEGREE, offsetPosition, type Position } from '../VehicleController.ts';
+import { FIGHTER_ID } from '../Fighter.ts';
 import { metersBetween } from '../meters.ts';
 import { MECH_ID } from '../mech/MechSpec.ts';
 import { makePlayerMarker, type MapMarker } from '../hud/mapPins.ts';
@@ -8,6 +9,16 @@ import type { PlayerCarry } from '../offers.ts';
 
 // Allow room for the taller walker's head (8.4 m) and the bridge slab overhead.
 const MECH_CLEARANCE = 9.5;
+
+/** The jet's wings pass over guards and cars: the height (m) its taxiing looks for walls at. */
+const WING_HEIGHT = 1.4;
+/** The jet's empty rectangle (m): the outer lanes' middles off its axis (its wingtips are 6.5 out),
+ * and its ends from the jet's middle, its nose 8 ahead and its tail some 7.5 behind. */
+const JET_HALF = 6, JET_BEHIND = 12, JET_AHEAD = 20;
+/** Free ground ahead it gets where there is any, to gather speed. */
+const JET_RUN = 70;
+/** ... and how far round the chosen place (m) it looks for a street its wings fit in. */
+const JET_REACH = 400;
 
 /** Resolve the road level once at spawn. During play the wheels use their current height. */
 export function spawnRoadHeight({ map, car }: Pick<GameEngine, 'map' | 'car'>, at: Position, hint?: number) {
@@ -124,6 +135,51 @@ export class Spawn {
       || this.game.water.resolve(position, position, heading, 1, false).stopped;
   }
 
+  /**
+   * The jet's whole rectangle is empty here: the full span of its wings wide, and longer than it at
+   * both ends, `ahead` metres from its middle. `props`: no trees, lamps or poles in it either.
+   */
+  jetFits(position: Position, heading: number, ahead = JET_AHEAD, props = false) {
+    const { collisions, map } = this.game;
+    const level = (spawnRoadHeight(this.game, position) ?? this.game.altitude) + WING_HEIGHT;
+    const sin = Math.sin(heading), cos = Math.cos(heading);
+    const at = (along: number, side: number) => offsetPosition(position, sin * along + cos * side, cos * along - sin * side);
+    // car-wide lanes side by side, each swept from behind the tail to past the nose
+    for (let side = -JET_HALF; side <= JET_HALF; side += 2) {
+      const from = at(-JET_BEHIND, side), to = at(ahead, side);
+      if (collisions.blocked(from, from, heading, 1, level) || collisions.blocked(from, to, heading, 1, level)) return false;
+      // what stops it as it taxis: porches and railings, which are no walls to a car
+      if (map.raycastBuildings(from, level, to, level) || map.world.raycastGlass(from, level, to, level, map.exaggeration)) return false;
+      if (props && map.world.raycastProps(from, level, to, level, map.exaggeration, 1.2)) return false;
+    }
+    return true;
+  }
+
+  /** Which way along the road the jet fits, or null. */
+  private jetHeading(position: Position, heading: number, ahead: number, props: boolean) {
+    return [heading, heading + Math.PI].find(way => this.jetFits(position, way, ahead, props)) ?? null;
+  }
+
+  /**
+   * The jet may have come into a place picked for a car (changed in the menu, a save, a swap in the
+   * street): with a wing in a wall it could not taxi out. Move it to the nearest street it fits in.
+   */
+  settleJet() {
+    const { vehicle, car } = this.game;
+    if (car?.id !== FIGHTER_ID || !this.game.mapLoaded) return false;
+    this.loadSpawnCollisions(vehicle.position, 120);
+    if (this.jetFits(vehicle.position, vehicle.heading)) return false;
+    const start = this.findFreeRoad(vehicle.position, JET_REACH);
+    if (!start || !this.jetFits(start.position, start.heading)) return false;
+    vehicle.position = [...start.position];
+    vehicle.heading = start.heading;
+    this.game.bearing = start.heading * 180 / Math.PI;
+    this.game.renderVehicle.reset(vehicle);
+    this.game.accumulator = 0;
+    this.game.collisionDirty = true;
+    return true;
+  }
+
   loadSpawnCollisions(at: Position, radius: number) {
     this.game.collisions.update(at, this.game.map.world.buildingsNear(at, radius, this.game.map.exaggeration));
     this.game.water.collect(at, this.game.cachedWater, this.game.cachedRoads);
@@ -135,20 +191,35 @@ export class Spawn {
    * accepted just because the origin radius missed its walls.
    */
   findFreeRoad(origin: Position, maxDistance = 350) {
+    if (this.game.car?.id === FIGHTER_ID) {
+      // an empty rectangle with a run ahead, an empty one, then one with only lamps and trees in it
+      for (const [ahead, props] of [[JET_RUN, true], [JET_AHEAD, true], [JET_AHEAD, false]] as const) {
+        const start = this.freeRoad(origin, Math.max(maxDistance, JET_REACH), { ahead, props });
+        if (start) return start;
+      }
+    }
+    return this.freeRoad(origin, maxDistance);
+  }
+
+  /** `room`: the place must hold the jet's empty rectangle. */
+  private freeRoad(origin: Position, maxDistance: number, room?: { ahead: number; props: boolean }) {
     if (!this.game.mapLoaded) return null;
-    this.loadSpawnCollisions(origin, maxDistance + 40);
+    const reach = maxDistance + 40 + (room?.ahead ?? 0);
+    const jet = (at: Position, heading: number) => room ? this.jetHeading(at, heading, room.ahead, room.props) : heading;
+    this.loadSpawnCollisions(origin, reach);
     const denied: Position[] = [];
     const blocked = (position: Position, heading: number) => {
       if (denied.some((spot) => metersBetween(spot, position) < 5)) return true;
-      return this.spawnSpotTaken(position, heading);
+      return this.spawnSpotTaken(position, heading) || jet(position, heading) == null;
     };
     for (let attempt = 0; attempt < 10; attempt++) {
-      const start = roadStart(this.game.map, origin, blocked, maxDistance);
+      const start = roadStart(this.game.map, origin, blocked, maxDistance, room && 8);
       if (!start) return null;
       this.loadSpawnCollisions(start.position, 120);
-      if (!this.spawnSpotTaken(start.position, start.heading)) return start;
+      const heading = jet(start.position, start.heading);
+      if (heading != null && !this.spawnSpotTaken(start.position, start.heading)) return { ...start, heading };
       denied.push(start.position);
-      this.loadSpawnCollisions(origin, maxDistance + 40);
+      this.loadSpawnCollisions(origin, reach);
     }
     return null;
   }

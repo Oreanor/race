@@ -157,14 +157,25 @@ export class JetDebris {
   get active() { return this.pieces.length > 0; }
 
   /**
-   * The jet goes in at `at`, `ground` (m) the ground there, flying along `heading` at `speed` m/s:
-   * forty-odd pieces fly out, the most of them on along its way.
+   * The jet goes in at `at`, `ground` (m) the height it hit at (the ground, a roof, a wall up in
+   * the air), flying along `heading` at `speed` m/s: forty-odd pieces fly out, the most of them on
+   * along its way. Into a wall (`wall`: its outward normal, east and north) nothing goes on into
+   * the house: the pieces fly back off its face and along it, and fall from where it hit.
    */
-  burst(at: Position, ground: number, heading: number, speed: number) {
+  burst(at: Position, ground: number, heading: number, speed: number, wall?: [number, number]) {
     this.clear();
     this.anchor = [...at];
     const carry = Math.min(48, speed * 0.48);
-    const fe = Math.sin(heading), fn = Math.cos(heading);
+    let fe = Math.sin(heading), fn = Math.cos(heading);
+    // off a wall: what went along it keeps going, what went into it comes back a little
+    const we = wall?.[0] ?? 0, wn = wall?.[1] ?? 0;
+    const into = Math.min(0, fe * we + fn * wn);
+    if (wall) { fe -= 1.3 * into * we; fn -= 1.3 * into * wn; }
+    /** a direction (or an offset) turned back out of the wall's face */
+    const outOfWall = (e: number, n: number): [number, number] => {
+      const d = e * we + n * wn;
+      return d < 0 ? [e - 2 * d * we, n - 2 * d * wn] : [e, n];
+    };
     const counts = [12, 12, 2, 4];
     const spawn = (kind: DebrisKind, big: boolean) => {
       const flat = isPlate(kind);
@@ -178,10 +189,12 @@ export class JetDebris {
         : new THREE.Vector3(size, size, size);
       const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rand(0, 6.3), rand(0, 6.3), rand(0, 6.3)));
       const lift = flat ? 0.05 * scale.y : kind === DEBRIS_KIND.pipe ? 0.46 * size : 0.3 * size;
+      const [se, sn] = outOfWall(rand(-1.5, 1.5), rand(-1.5, 1.5));
+      const [de, dn] = outOfWall(Math.cos(a), Math.sin(a));
       this.pieces.push({
         kind, size, flat, lift,
-        e: rand(-1.5, 1.5) + fe * 2, n: rand(-1.5, 1.5) + fn * 2, u: ground + lift + rand(0.4, 1.8),
-        ve: Math.cos(a) * out + fe * ahead, vn: Math.sin(a) * out + fn * ahead, vu: big ? rand(10, 18) : rand(12, 23),
+        e: se + (wall ? we * 1.5 : fe * 2), n: sn + (wall ? wn * 1.5 : fn * 2), u: ground + lift + rand(0.4, 1.8),
+        ve: de * out + fe * ahead, vn: dn * out + fn * ahead, vu: big ? rand(10, 18) : rand(12, 23),
         q, axis: new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize(), spin: rand(3, 11) / Math.sqrt(size),
         scale, color: COLORS[kind === DEBRIS_KIND.lump || Math.random() < 0.3 ? 3 + Math.floor(Math.random() * 3) : Math.floor(Math.random() * 3)],
         drag: flat ? (big ? 0.55 : 0.3) : 0.08, resting: false, age: 0,

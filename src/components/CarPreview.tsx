@@ -178,7 +178,9 @@ export default function CarPreview({ car, cars }: { car: Car; cars: Car[] }) {
         delete el.dataset.error;
         setLoading(!cache.has(spec));
       }
-      for (const key of cache.keys()) if (key !== spec && !neighbours.includes(key)) release(key);
+      // A vehicle built in code (the dragon, the T-rex) takes up to half a second to build and has no
+      // file cache behind it: it stays until the carousel closes, so coming back to it is instant.
+      for (const key of cache.keys()) if (key !== spec && !neighbours.includes(key) && key.path.endsWith('.glb')) release(key);
       try {
         const current = await get(spec);
         if (disposed || generation !== token) return;

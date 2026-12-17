@@ -699,8 +699,13 @@ export default function Game() {
             nitroRef.current.classList.toggle('is-on', nitro.active);
             nitroRef.current.classList.toggle('is-full', !nitro.active && nitro.level >= 1);
           }
-          // local date and time where the car is, a few times a second at most
+          // local date and time where the car is, a few times a second at most; with T held, every step of the clock
           const now = performance.now();
+          if (clockRef.current && game?.map.clockRunning()) {
+            const { at, timeZone } = game.map.localTime();
+            const text = localClock(at, timeZone);
+            if (clockRef.current.textContent !== text) clockRef.current.textContent = text;
+          }
           if ((placeRef.current || clockRef.current) && now - clockAt > 500 && game) {
             clockAt = now;
             const { at, timeZone } = game.map.localTime();

@@ -6,7 +6,7 @@ export type Plant = { key: string; position: Position; x: number; z: number; see
 /**
  * One straight run of fence, in metres (x east, z south). The green is on its left.
  */
-export type FenceEdge = { ax: number; az: number; bx: number; bz: number; seed: number; kind: 'wood' | 'park' | 'largePark' };
+export type FenceEdge = { ax: number; az: number; bx: number; bz: number; seed: number; kind: 'park' | 'largePark' };
 export const PLANT_CAP = 1800;
 /** Must stay near ThicketCollision's ±900 m solid window so drive-blocking greens stay marked. */
 export const FENCE_REACH = 880;
@@ -282,24 +282,47 @@ export function* planVegetation(input: VegetationInput): Generator<null, Plant[]
   return limitVegetation(plants, focus[0], focus[1], plantCap);
 }
 
-/** Street-facing outside edges only. The tile supplies its actual road, path
- * and obstacle clearances, so entries and street furniture break the railings.
- * Gardens, interior clearings, lakes and tiny traffic islands stay unfenced. */
-export function* planParkFences(input: VegetationInput, fits: (x: number, z: number) => boolean): Generator<null, FenceEdge[]> {
+/** A railing shorter than this (m) between two gaps encloses nothing. */
+const FENCE_MIN_RUN = 20;
+/** A pocket garden (m²) stays open to the street. */
+const FENCE_MIN_PARK = 2000;
+/** How far (m) into the park a railing may step back, from a pavement or round a bus stop. */
+const FENCE_SETBACK = 6;
+/** A step this long (m) is still the same railing. A gate is wider. */
+const FENCE_JOIN = 2.5;
+
+/** Drop the points a straight railing does without (Douglas-Peucker). */
+function straighten(points: Position[], tolerance: number): Position[] {
+  const a = points[0], b = points[points.length - 1];
+  const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
+  let far = 0, at = 0;
+  for (let i = 1; i + 1 < points.length; i++) {
+    const [x, y] = points[i];
+    const off = length ? Math.abs((x - a[0]) * dy - (y - a[1]) * dx) / length : Math.hypot(x - a[0], y - a[1]);
+    if (off > far) { far = off; at = i; }
+  }
+  if (far <= tolerance) return [a, b];
+  return [...straighten(points.slice(0, at + 1), tolerance).slice(0, -1), ...straighten(points.slice(at), tolerance)];
+}
+
+/** Street-facing outside edges of parks only: a park has someone to fence it, while the
+ * edge of a wood or a field is no boundary. The railing steps back from the pavement and
+ * round a bus stop. Only a road, a path or a building opens it.
+ * Gardens, interior clearings, lakes and tiny traffic islands stay unfenced.
+ * `fits`: room for a railing here; null where no street runs past at all. */
+export function* planParkFences(input: VegetationInput, fits: (x: number, z: number) => boolean | null): Generator<null, FenceEdge[]> {
   const cos = Math.cos(input.origin[1] * Math.PI / 180);
   const local = (p: Position): Position => [(p[0] - input.origin[0]) * M * cos, (p[1] - input.origin[1]) * M];
   const focus = local(input.focus);
   const reach = input.fenceReach ?? FENCE_REACH;
   const edges: FenceEdge[] = [];
-  // Claim the full run before cutting a gate. Otherwise a matching woodland
-  // outline can add a second fence across the opening, even in reverse order.
+  // Claim the full run before cutting a gate. Otherwise a second matching
+  // outline can add a fence across the opening, even in reverse order.
   const runs = new Set<string>();
   const endKey = ([x, y]: Position) => Math.round(x * 4) + ',' + Math.round(y * 4);
-  const parks = input.green.filter(f => featureKind(f) === 'park');
-  const woods = input.green.filter(f => isThicketKind(featureKind(f)));
   let steps = 0;
-  for (const feature of [...parks, ...woods]) {
-    const kind = featureKind(feature);
+  for (const feature of input.green) {
+    if (featureKind(feature) !== 'park') continue;
     const polys = feature.geometry.type === 'Polygon' ? [feature.geometry.coordinates as Position[][]]
       : feature.geometry.type === 'MultiPolygon' ? feature.geometry.coordinates as Position[][][] : [];
     for (const poly of polys) {
@@ -311,45 +334,77 @@ export function* planParkFences(input: VegetationInput, fits: (x: number, z: num
         turn += a[0] * b[1] - b[0] * a[1];
       }
       const area = Math.abs(turn) / 2;
-      if (area < 600) continue;
-      const style = kind !== 'park' ? 'wood' : area >= 10_000 ? 'largePark' : 'park';
+      if (area < FENCE_MIN_PARK) continue;
+      const kind = area >= 10_000 ? 'largePark' : 'park';
       // A vector feature ID survives clipping and reversal on a neighbouring tile.
       const seed = plantRandom(Number(feature.id) || Math.round(poly[0][0][0] * 1e5), feature.id ? 0 : Math.round(poly[0][0][1] * 1e5), 211);
       const first = edges.length;
-      let closed = true;
+      // A stretch runs from gap to gap, round the corners of the park.
+      type Stretch = { length: number; edges: FenceEdge[]; from: Position; to: Position };
+      const stretches: Stretch[] = [];
+      let stretch: Stretch | undefined, closed = true;
+      const emit = (into: Stretch, run: Position[]) => {
+        if (run.length < 2) return;
+        const line = straighten(run, 0.35);
+        for (let i = 1; i < line.length; i++) {
+          const length = Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]);
+          into.length += length;
+          if (length < 0.3) continue;
+          const [p, q] = turn > 0 ? [line[i - 1], line[i]] : [line[i], line[i - 1]];
+          const u = endKey(p), v = endKey(q), key = u < v ? u + ':' + v : v + ':' + u;
+          if (runs.has(key)) continue;
+          runs.add(key);
+          const edge: FenceEdge = { ax: p[0], az: -p[1], bx: q[0], bz: -q[1], kind, seed };
+          edges.push(edge);
+          into.edges.push(edge);
+        }
+      };
       for (let i = 0; i < ring.length; i++) {
         const a = ring[i], b = ring[(i + 1) % ring.length];
         const dx = b[0] - a[0], dy = b[1] - a[1];
         const length = Math.hypot(dx, dy);
         if (length < 0.1) continue;
         const count = Math.ceil(length);
-        const point = (j: number): Position => [a[0] + dx * j / count, a[1] + dy * j / count];
-        let start = -1;
+        const inward = Math.sign(turn) / length, nx = -dy * inward, ny = dx * inward;
+        let run: Position[] = [];
         for (let j = 0; j <= count; j++) {
           if (++steps % 256 === 0) yield null;
-          const [x, y] = point(j);
-          const open = Math.hypot(x - focus[0], y - focus[1]) <= reach && fits(x, -y);
-          if (!open) closed = false;
-          if (open && start < 0) start = j;
-          if (start < 0 || (open && j < count)) continue;
-          // Stop at the last clear sample, never at the blocked sample.
-          const end = open ? j : j - 1;
-          const complete = start === 0 && end === count;
-          if ((end - start) * length / count >= (complete ? 1 : 3)) {
-            const [p, q] = turn > 0 ? [point(start), point(end)] : [point(end), point(start)];
-            const u = endKey(p), v = endKey(q);
-            const key = u < v ? u + ':' + v : v + ':' + u;
-            if (!runs.has(key)) {
-              runs.add(key);
-              edges.push({ ax: p[0], az: -p[1], bx: q[0], bz: -q[1], kind: style, seed });
-            }
+          const x = a[0] + dx * j / count, y = a[1] + dy * j / count;
+          let point: Position | undefined;
+          if (Math.hypot(x - focus[0], y - focus[1]) <= reach) for (let d = 0; d <= FENCE_SETBACK; d += 0.5) {
+            const px = x + nx * d, py = y + ny * d, fit = fits(px, -py);
+            if (fit === null) break;
+            if (!fit || (d > 0 && !inside([px, py], ring))) continue;
+            point = [px, py];
+            break;
           }
-          start = -1;
+          if (!point) { closed = false; continue; }
+          const step = stretch ? Math.hypot(point[0] - stretch.to[0], point[1] - stretch.to[1]) : Infinity;
+          if (!stretch || step > FENCE_JOIN) {
+            if (stretch) { emit(stretch, run); closed = false; }
+            stretches.push(stretch = { length: 0, edges: [], from: point, to: point });
+            run = [point];
+          } else {
+            if (!run.length) run.push(stretch.to);
+            if (step > 1e-6) run.push(point);
+          }
+          stretch.to = point;
         }
+        if (stretch) emit(stretch, run);
+      }
+      // The contour has no beginning: the last stretch can run on into the first.
+      if (!closed && stretch) {
+        const head = stretches[0];
+        if (Math.hypot(head.from[0] - stretch.to[0], head.from[1] - stretch.to[1]) <= FENCE_JOIN) {
+          emit(stretch, [stretch.to, head.from]);
+          if (head !== stretch) head.length = stretch.length = head.length + stretch.length;
+        }
+        const stubs = new Set(stretches.filter(s => s.length < FENCE_MIN_RUN).flatMap(s => s.edges));
+        if (stubs.size) edges.splice(first, Infinity, ...edges.slice(first).filter(e => !stubs.has(e)));
       }
       // A small park can have a street on every side but no mapped path.
       // Leave a four-metre gate on its longest side in that case.
-      if (closed && kind === 'park' && edges.length > first) {
+      if (closed && edges.length > first) {
         const length = (e: FenceEdge) => Math.hypot(e.bx - e.ax, e.bz - e.az);
         const e = edges.slice(first).reduce((a, b) => length(a) > length(b) ? a : b);
         const t = 0.5 - 2 / length(e);

@@ -32,7 +32,7 @@ function sparks(parent: THREE.Group, seed: number, laser = false) {
 // Seconds already in flight at the freeze, in formation order. Stagger
 // the left and right ranks so their flashes and leading edges don't line up.
 const LEADS = [
-  .056, .032, .043, .097, .076, .022,
+  .056, .032, .043, .0695, .076, .022,
   .024, .077, .094, .033, .051, .087,
   .063, .019,
 ];
@@ -71,9 +71,8 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
     throat.add(heat);
     const fire = cinematicFlame(.37 + i * .73);
     fire.name = 'dragon-breath-' + i;
-    const embers = sparks(parent, i + 72);
     parent.add(fire);
-    return { heat, fire, embers, ignition: atPose(DRAGON_FIRE[i]) };
+    return { heat, fire, light: undefined as THREE.PointLight | undefined, ignition: atPose(DRAGON_FIRE[i]) };
   });
   const units = [...crew.walkers, ...crew.tanks, ...crew.heavy];
   const flashes = units.map((unit, i) => sparks(parent, i, crew.heavy.includes(unit)));
@@ -92,7 +91,14 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
     mesh.add(flame);
     return { mesh, tail, flame, air, small, start: v(), end: v(), bend: 0, visible: false };
   }
-  const rockets = [1, 0, 1, 8, 0, 0].map(n => Array.from({ length: n }, () => makeRocket(false, n > 1)));
+  // Stagger the two interleaved banks in depth and height in the still.
+  const cluster = [
+    { delay: .006, x: 4, arc: 20 }, { delay: .013, x: -3, arc: 19 },
+    { delay: .018, x: -2, arc: 21 }, { delay: 0, x: -8, arc: 17 },
+    { delay: .003, x: 1, arc: 16 }, { delay: .016, x: 3, arc: 15 },
+    { delay: .011, x: 5, arc: 17 }, { delay: .008, x: 1, arc: 21 },
+  ];
+  const rockets = [1, 0, 1, cluster.length, 0, 0].map(n => Array.from({ length: n }, () => makeRocket(false, n > 1)));
   const overhead = AIR.map(({ mounts }) => mounts.map(() => makeRocket(true)));
   const trails = [...overhead.flat(), ...rockets.flat()];
 
@@ -167,9 +173,10 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
     });
   }
 
-  function breath(t: number, centre: THREE.Vector3) {
+  function breath(t: number, centre: THREE.Vector3, extension: number, follow = false) {
     const seconds = atPose(t);
-    mouths.forEach(({ heat, fire, embers, ignition }, i) => {
+    mouths.forEach(({ heat, fire, ignition }, i) => {
+
       // The initial puff catches up to the lens before the longer follow-through.
       const growth = ease(t, DRAGON_FIRE[i], SNAP_POSE - (i === 1 ? .05 : 0));
       const charge = ease(seconds, ignition - .92, ignition);
@@ -180,18 +187,18 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
         heat.scale.set(.36 + .14 * charge, .74 * jaw.rotation.x, .25 + .55 * charge);
         heat.material.uniforms.intensity.value = charge * (1 - ease(growth, 0, .35));
       }
-      embers.visible = growth > .01;
-      fire.visible = embers.visible;
+      fire.visible = growth > .01;
       if (!charge) return;
       const from = mouth.getWorldPosition(v());
       const direction = mouth.getWorldDirection(v());
       const source = throat.getWorldPosition(v());
       // Move the existing light from the recessed furnace into the jet.
       const light = source.clone().lerp(from, .24 + .43 * charge + .33 * growth).addScaledVector(direction, .75 * growth);
-      fx.light(light, 0xff6816, 82 * charge * charge + 36 * growth, 13);
+      if (follow) mouths[i].light?.position.copy(light);
+      else mouths[i].light = fx.light(light, 0xff6816, 82 * charge * charge + 36 * growth, 13);
       if (!fire.visible) return;
       const length = i === 1
-        ? THREE.MathUtils.lerp(49, from.distanceTo(centre), ease(t, 59.566, SNAP_POSE))
+        ? THREE.MathUtils.lerp(50.5, from.distanceTo(centre), extension)
         : i === 0 ? 46 : 50;
       const reach = growth * (source.distanceTo(from) + length);
       const p = source.addScaledVector(direction, reach);
@@ -202,9 +209,6 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
       fire.material.uniforms.uTime.value = t;
       fire.scale.set(width, width, reach / fire.material.uniforms.uTail.value);
       fire.material.uniforms.uTipScale.value = Math.max(1, fire.scale.z / width);
-      embers.position.copy(p);
-      embers.quaternion.copy(fire.quaternion);
-      embers.scale.setScalar(growth * (i === 1 ? 1.19 : 1.57));
     });
   }
 
@@ -217,9 +221,10 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
     // the quay. The camera has to pass the flame before seeing the volley.
     const from = salvo ? unit.model.rocketMuzzles[i % 2].getWorldPosition(v()) : unit.muzzle(i);
     salvo?.forEach((rocket, k) => {
-      // Short wakes leave each small rocket visible along one continuous arc.
-      if (salvo.length > 1) fly(rocket, from, aim, (age - k * .012) * 4.98, 18, .052);
-      else fly(rocket, from, aim, age * 4.98, i ? 17 : 19);
+      if (salvo.length === 1) return fly(rocket, from, aim, age * 4.98, i ? 17 : 19);
+      const { delay, x, arc } = cluster[k];
+      const socket = unit.model.rocketMuzzles[k].getWorldPosition(v());
+      fly(rocket, socket, aim.clone().setX(aim.x + x), (age - delay) * 4.98, arc, .073);
     });
     flash.visible = age > 0;
     if (!flash.visible) return;

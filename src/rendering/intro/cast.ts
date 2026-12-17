@@ -16,6 +16,7 @@ import { buildSpider, SpiderRig, type SpiderModel } from '../vehicleLayer/spider
 import { buildWorm, WormRig } from '../vehicleLayer/wormModel.ts';
 import { buildFighter, setFighterGear, updateFighterJets, updateFighterRockets } from '../vehicleLayer/fighterModel.ts';
 import { groupAt, v } from './geometry.ts';
+import { grime, type GrimeLook } from './grime.ts';
 import { impactScars } from './impactScars.ts';
 
 function contactShadow(car: THREE.Group, length: number) {
@@ -209,9 +210,12 @@ export function cast(scene: THREE.Scene, vehicles: Awaited<ReturnType<typeof loa
   const planes = [0x93a0ae, 0x7d8d9f, 0x8597ae].map(c => {
     const body = buildFighter('#' + c.toString(16), '#d9ac51');
     const glow = sunset(body);
+    // Only the downed jet: dust from the impact and soot round its fire.
+    const dirt = grime(body, { dust: 0, splash: 1.7, scale: .9 });
     const gear = body.getObjectByName('fighter-gear')!;
     const show = mount(body);
-    return (at: THREE.Vector3, yaw: number, bank = 0, pitch = 0, grounded = false, waves = 0, overFires = false) => {
+    return (at: THREE.Vector3, yaw: number, bank = 0, pitch = 0, grounded = false, waves = 0, overFires = false,
+      crashed = false) => {
       const node = show(at, yaw);
       node.rotateX(pitch);
       node.rotateZ(bank);
@@ -219,6 +223,8 @@ export function cast(scene: THREE.Scene, vehicles: Awaited<ReturnType<typeof loa
       updateFighterJets(body, grounded ? 0 : .72);
       glow.light.value = grounded ? 0 : 1;
       glow.fire.value = overFires;
+      dirt.dust = crashed ? 1.6 : 0;
+      dirt.soot(v(0, .99, -1.71), crashed ? 2.9 : 0);
       updateFighterRockets(body, waves, -1);
       return node;
     };
@@ -235,16 +241,22 @@ export function cast(scene: THREE.Scene, vehicles: Awaited<ReturnType<typeof loa
     return { show: mount(car), roof: (roof?.position.y ?? 1.24) + .17 };
   });
   const dino = biped(buildDinoMech(DINO_PAINT));
+  // The fight's dust on everyone who fights in the city. The visitors from the
+  // portal and the dragon arrive clean.
+  const dusty = <T extends { root: THREE.Group }>(model: T, look: GrimeLook) => (grime(model.root, look), model);
+  // The T-rex's legs carry it up to the knee.
+  dusty(dino.model, { dust: .72, splash: 3.2, scale: .7 });
+  dusty(worm.model, { dust: .4, splash: 2.5, scale: .8 });
   return {
     reset() { actors.forEach(a => a.visible = false); },
     dispose() { surfaces.forEach(s => s.release()); },
     dragon, dragonRig: beast(dragon), planes,
     dino, scars: impactScars(dino.model.root),
-    lizard: beast(buildLizard()),
-    spiders: Array.from({ length: 3 }, () => beast(buildSpider('#505967'))),
+    lizard: beast(dusty(buildLizard(), { dust: .5, splash: .9, scale: 1.6 })),
+    spiders: Array.from({ length: 3 }, () => beast(dusty(buildSpider('#505967'), { dust: .45, splash: 1.3, scale: 1.2 }))),
     walkers: Array.from({ length: 6 }, () => biped(buildMech())),
-    tanks: Array.from({ length: 6 }, () => biped(buildBattleTank(MILITARY_PAINT))),
-    heavy: Array.from({ length: 2 }, () => biped(buildTank(MILITARY_PAINT))),
+    tanks: Array.from({ length: 6 }, () => biped(dusty(buildBattleTank(MILITARY_PAINT), { dust: .5, splash: 1.1, scale: .9 }))),
+    heavy: Array.from({ length: 2 }, () => biped(dusty(buildTank(MILITARY_PAINT), { dust: .45, splash: 1.1, scale: .9 }))),
     fireTruck: mount(vehicles.engine), backupTruck: mount(vehicles.engine.clone()), patrols,
     worm(dt: number, at: THREE.Vector3, yaw: number, size: number, rear: number) {
       showWorm(at, yaw, size);

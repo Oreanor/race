@@ -8,6 +8,15 @@ const TOWN = /^(residential|neighbourhood|suburb|quarter|commercial|retail|indus
 const OPEN = /^(farmland|farmyard|meadow|orchard|vineyard|forest|wood|wetland|scrub|sand|beach|quarry)$/;
 
 export type Frontage = (x: number, z: number, nx: number, nz: number) => boolean;
+/** `settled`: a town or suburb round this point, whatever stands right beside it. */
+export type BuiltUp = Frontage & { settled: (x: number, z: number) => boolean };
+
+/** How far (m) a house makes its surroundings a neighbourhood, and how many it takes.
+ * Gaps of twice this between houses still belong to the same street. */
+const AROUND = 150;
+const SETTLED = 4;
+/** Sheds and kiosks (m² of their bounding box) are no neighbourhood. */
+const HOUSE_AREA = 40;
 type Point = [number, number];
 type Neighbour = { dx: number; dy: number; vt: VectorTile };
 
@@ -19,7 +28,7 @@ function polygons({ geometry: g }: MapFeature) {
 /** One worker-local map for paving, crossings and planting. A district label
  * can support a sparse row of houses, but cannot create a street on its own. */
 export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point, span: number, toMerc: number,
-  neighbours: Neighbour[] = []): Frontage {
+  neighbours: Neighbour[] = []): BuiltUp {
   const grid = 256, stride = grid + 1, step = span / grid;
   const town = new Uint8Array(stride * stride), open = new Uint8Array(town.length);
   const local = (p: number[]): Point => [mercatorX(p[0]) - corner[0], corner[1] - mercatorY(p[1])];
@@ -38,12 +47,29 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
   const reach = 15 * toMerc, radius = reach / step, context = 46 * toMerc / step;
   const pad = Math.ceil(radius) + 1, size = stride + 2 * pad;
   const walls = new Uint8Array(size * size), houses = new Uint8Array(walls.length);
-  const outline = (ring: Point[], props: MapFeature['properties']) => {
+  // Every house within reach of the tile, once: in the tile its middle lies in. Both sides
+  // of a cut count the same houses, so a pavement does not stop there.
+  const around = AROUND * toMerc, cells = Math.ceil(span / around) + 2;
+  const near = new Map<number, [number, number, number, number, number][]>();
+  const outline = (ring: Point[], props: MapFeature['properties'], dx = 0, dy = 0) => {
     if (ring.length < 3) return;
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
     for (const [x, z] of ring) {
       left = Math.min(left, x); right = Math.max(right, x);
       top = Math.min(top, z); bottom = Math.max(bottom, z);
+    }
+    const area = (right - left) * (bottom - top) / toMerc ** 2;
+    const column = (left + right) / 2 / span, row = (top + bottom) / 2 / span;
+    if (area >= HOUSE_AREA && Math.floor(column) === dx && Math.floor(row) === dy) {
+      // an apartment block makes a neighbourhood sooner than a cottage, a shopping centre by itself
+      const weight = area >= 3000 ? SETTLED : area >= 600 || Number(props?.render_height ?? props?.height ?? 0) >= 14 ? 2 : 1;
+      const house: [number, number, number, number, number] = [left, top, right, bottom, weight];
+      for (let j = Math.max(-1, Math.floor(top / around)); j <= Math.min(cells, Math.floor(bottom / around)); j++) {
+        for (let i = Math.max(-1, Math.floor(left / around)); i <= Math.min(cells, Math.floor(right / around)); i++) {
+          const key = j * 4096 + i, list = near.get(key);
+          if (list) list.push(house); else near.set(key, [house]);
+        }
+      }
     }
     const minX = Math.max(0, Math.ceil(left / step + pad - context));
     const maxX = Math.min(size - 1, Math.floor(right / step + pad + context));
@@ -87,7 +113,7 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
   for (const { dx, dy, vt } of neighbours) {
     const layer = vt.layers.building;
     if (!layer) continue;
-    const k = span / layer.extent, margin = (context + pad) * step / k;
+    const k = span / layer.extent, margin = Math.max((context + pad) * step, around) / k;
     for (let i = 0; i < layer.length; i++) {
       const f = layer.feature(i);
       if (f.type !== 3 || raised(f.properties)) continue;
@@ -95,12 +121,28 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
       if ((dx < 0 && u < layer.extent - margin) || (dx > 0 && x > margin) ||
           (dy < 0 && v < layer.extent - margin) || (dy > 0 && z > margin)) continue;
       for (const [ring] of classifyRings(f.loadGeometry())) {
-        outline(ring.map(p => [p.x * k + dx * span, p.y * k + dy * span]), f.properties);
+        outline(ring.map(p => [p.x * k + dx * span, p.y * k + dy * span]), f.properties, dx, dy);
       }
     }
   }
   const cell = (x: number) => Math.min(grid, Math.max(0, Math.round(x / step)));
-  return (x, z, nx, nz) => {
+  const settled = (x: number, z: number) => {
+    const need = town[cell(z) * stride + cell(x)] ? 2 : SETTLED;
+    const cx = Math.floor(x / around), cz = Math.floor(z / around);
+    const seen = new Set<object>();
+    let count = 0;
+    for (let j = cz - 1; j <= cz + 1; j++) for (let i = cx - 1; i <= cx + 1; i++) {
+      for (const house of near.get(j * 4096 + i) ?? []) {
+        const dx = Math.max(house[0] - x, 0, x - house[2]), dz = Math.max(house[1] - z, 0, z - house[3]);
+        if (dx * dx + dz * dz > around * around || seen.has(house)) continue;
+        seen.add(house);
+        count += house[4];
+        if (count >= need) return true;
+      }
+    }
+    return false;
+  };
+  return Object.assign((x: number, z: number, nx: number, nz: number) => {
     const here = cell(z) * stride + cell(x);
     if (open[here]) return false;
     // The disk touches the kerb on this side and extends ~30 m behind
@@ -113,5 +155,5 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
     const land = cell(z + nz * reach) * stride + cell(x + nx * reach);
     return (!!town[here] || !open[land]) &&
       (walls[back] > 1 || houses[back] >= (town[here] || town[land] ? 2 : 3));
-  };
+  }, { settled });
 }

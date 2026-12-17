@@ -5168,7 +5168,7 @@ test('the shadow receiver ray distinguishes the roof from the facade of the same
   const point = (e, n) => offsetPosition(origin, e, n);
   const ring = [[0, 0], [10, 0], [10, 9], [0, 9]].map(([e, n]) => point(e, n));
   const roof = { eaves: 8, peak: 8, half: 0, ridgeA: null, ridgeB: null };
-  const world = { eachFootprint: (_center, _radius, visit) => visit(() => [ring], 8, roof, 0, 0) };
+  const world = { eachFootprint: (_center, _radius, visit) => visit(() => [ring], 8, roof, 0, 0), landmarkSolids: () => [] };
   const trace = WorldTiles.prototype.raycastBuildings;
   const below = trace.call(world, point(5, 5), 12, point(5.6, 5), -10, 1, true);
   assert.equal(below.altitude, 8);
@@ -5784,6 +5784,7 @@ test('a saucer lands on a roof under its rim, stops at a higher wall, and takes 
       visit(() => [rectangle(-10, 55, 10, 65)], 40, slab, 20);
       visit(() => [rectangle(-60, -60, 60, 60), rectangle(-52, -52, 52, 52)], 40, slab, 80);
     },
+    landmarkSolids: () => [],
   };
   const support = position => ({
     ground: null,
@@ -6138,6 +6139,37 @@ test('the fighter reaches takeoff speed, banks, stays under the ceiling and land
   assert.ok(body.speed * 3.6 >= 100 && body.speed * 3.6 <= 150);
 });
 
+test('a jet into a wall goes to pieces there: the impact carries its speed and the wall face, healthy or falling', () => {
+  for (const falling of [false, true]) {
+    const fighter = new Fighter();
+    const body = new VehicleController([-8.8, 40.15], 0);
+    let wallAhead = false;
+    const world = { surface: () => ({ ground: 22, water: false }), blocked: () => wallAhead && { wall: [0, -1] } };
+    let altitude = 22;
+    while (!fighter.airborne) altitude = fighter.step(1 / 60, body, altitude, new Set(['KeyW']), { x: 0, y: 0 }, world).altitude;
+    for (let i = 0; i < 120; i++) altitude = fighter.step(1 / 60, body, altitude, new Set(['KeyW']), { x: 0, y: 0.3 }, world).altitude;
+    if (falling) fighter.fall();
+    wallAhead = true;
+    const result = fighter.step(1 / 60, body, altitude, new Set(), { x: 0, y: 0 }, world);
+    assert.equal(result.event, 'crash');
+    assert.ok(result.altitude > 30, 'hit up in the air, not on the ground');
+    assert.ok(result.impact && result.impact.speed > TAKEOFF_SPEED);
+    assert.deepEqual(result.impact.wall, [0, -1]);
+    assert.equal(fighter.buried, falling);
+  }
+  // a roof or a train (no wall face): still an impact, the pieces just fly on
+  const fighter = new Fighter();
+  const body = new VehicleController([-8.8, 40.15], 0);
+  let hit = false;
+  const world = { surface: () => ({ ground: 22, water: false }), blocked: () => hit };
+  let altitude = 22;
+  while (!fighter.airborne) altitude = fighter.step(1 / 60, body, altitude, new Set(['KeyW']), { x: 0, y: 0 }, world).altitude;
+  hit = true;
+  const result = fighter.step(1 / 60, body, altitude, new Set(['KeyW']), { x: 0, y: 0 }, world);
+  assert.equal(result.event, 'crash');
+  assert.ok(result.impact && result.impact.wall === undefined);
+});
+
 test('a jet and a saucer keep their height over a hillside rising ahead instead of flying into it', () => {
   // flat to 400 m north, then a 35% slope up
   const origin = [-112.1, 36.1];
@@ -6471,6 +6503,7 @@ test('a fighter clears a roof above its collision geometry', () => {
   const roof = { eaves: 20, peak: 20, half: 0, ridgeA: null, ridgeB: null };
   const world = {
     eachFootprint: (_center, _radius, visit) => visit(() => [ring], 20, roof, 0, 0),
+    landmarkSolids: () => [],
     raycastBuildings: WorldTiles.prototype.raycastBuildings,
     raycastProps: () => null,
     raycastGlass: () => null,
@@ -6631,6 +6664,8 @@ test('fighter rocket lock reacquires visible enemies and Tab can hold a neutral'
       layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
       return layer.rocketLock();
     };
+    // the jets are built one a frame
+    for (let i = 0; i < 6; i++) { render(1); await new Promise(resolve => setImmediate(resolve)); }
     const lockOn = target => {
       assert.equal(render()?.locked, false);
       const lock = render(850);

@@ -28,35 +28,38 @@ function avenue(district: number, pieces: number[][], stopX?: number) {
 test('a split avenue keeps staggered lights and paired tree rows without invented street furniture', () => {
   const whole = avenue(4, [[10, 310]]);
   const split = avenue(4, [[162, 58], [310, 162], [10, 58]]);
-  for (const kind of ['lamps', 'plants', 'bollards', 'bins'] as const) {
+  for (const kind of ['lamps', 'plants', 'bins'] as const) {
     const positions = (plan: typeof whole) => plan[kind].map(p => [Math.round(p.x * 100), Math.round(p.z * 100)]);
     assert.deepEqual(positions(split), positions(whole));
   }
-  assert.equal(split.lamps.length, 9);
-  assert.ok(split.plants.length >= 16);
-  assert.equal(split.bollards.length, 0);
+  // 300 m in seven equal bays, half a bay before the first post
+  const bay = 300 / 7;
+  assert.equal(split.lamps.length, 7);
+  assert.ok(split.plants.length >= 10);
   assert.equal(split.bins.length, 0);
   assert.equal(split.dumpsters.length, 0);
   for (const [i, lamp] of split.lamps.entries()) {
-    assert.equal(Math.round(lamp.x), 26 + 32 * i);
+    assert.ok(Math.abs(lamp.x - (10 + bay * (i + 0.5))) < 0.01);
     if (i) assert.ok((lamp.z - 100) * (split.lamps[i - 1].z - 100) < 0);
     assert.ok(-Math.sin(lamp.yaw) * (100 - lamp.z) > 0);
   }
   const north = split.plants.filter(p => p.z < 100), south = split.plants.filter(p => p.z > 100);
-  assert.ok(Math.abs(north.length - south.length) <= 1);
+  assert.equal(north.length, south.length);
   for (const row of [north, south]) for (let i = 1; i < row.length; i++) {
-    assert.ok(Math.abs(row[i].x - row[i-1].x - 32) < 0.01);
+    assert.ok(Math.abs(row[i].x - row[i-1].x - bay) < 0.01);
   }
-  assert.ok(Math.abs(Math.abs(north[0].x - south[0].x) - 16) < 0.01);
-  assert.equal(avenue(4, [[10, 70]]).plants.length, 0, 'a stub cannot start a one-tree row');
+  // pairs of trees halfway between two lamps
+  assert.ok(Math.abs(north[0].x - south[0].x) < 0.01 && Math.abs(north[0].x - 10 - bay) < 0.01);
+  assert.equal(avenue(4, [[10, 130]]).plants.length, 0, 'a stub cannot start a row of a few trees');
 });
 
 test('a shelter takes priority over a light and breaks the hedge without shifting the next light', () => {
   const plan = avenue(9, [[10, 310]], 58);
   assert.equal(plan.shelters.length, 1);
-  assert.equal(plan.lamps.length, 8);
+  assert.equal(plan.lamps.length, 7, 'no dark gap at the stop');
   assert.ok(plan.bins.some(p => Math.abs(p.x - 61.3) < 0.01));
-  assert.ok(plan.lamps.some(p => Math.abs(p.x - 90) < 0.01));
+  for (const p of plan.lamps) assert.ok(Math.hypot(p.x - 58, p.z - 93.855) > 5, 'nothing stands against the shelter');
+  assert.ok(plan.lamps.some(p => Math.abs(p.x - (10 + 300 / 7 * 2.5)) < 0.01));
   assert.ok(plan.plants.some(p => p.species === 'hedge'));
   assert.ok(plan.plants.some(p => p.z < 100));
   assert.ok(plan.plants.some(p => p.z > 100 && Math.abs(p.x - 58) <= p.len! * 3.6));
@@ -80,7 +83,7 @@ test('bridge lights need deck support at their own position, even above a ground
   bridge.properties = { class: 'primary', brunnel: 'bridge' };
   const plan = planStreets([0, 0], 350, 1, { transportation: [bridge] }, [], [],
     (x, _z, deckOnly) => !deckOnly || x < 100);
-  assert.deepEqual(plan.lamps.map(p => Math.round(p.x)), [26, 58, 90]);
+  assert.deepEqual(plan.lamps.map(p => Math.round(p.x)), [31, 74]);
   // The deck adds a 1.5 m shoulder, with a 0.3 m parapet on its outer edge.
   for (const p of plan.lamps) {
     const setback = Math.abs(p.z - 100) - 4.045;
@@ -99,19 +102,20 @@ test('a parapet of a parallel span blocks the lamp only at the same height', () 
     const solids = Float32Array.of(x-2, z-0.1, x+2, z-0.1, x+2, z+0.2, x-2, z+0.2, h, h+0.7, h, h+0.7, 0);
     return planStreets([0,0], 350, 1, features, [], [], () => true, { bridge: { surface, solids } }).lamps;
   };
-  assert.equal(next(7).length, 8);
-  assert.deepEqual(next(7), next(1).slice(1));
+  // it moves along the span, clear of the wall
+  assert.equal(next(1).length, 7);
+  assert.deepEqual(next(7).slice(1), next(1).slice(1));
+  assert.ok(Math.abs(next(7)[0].x - post.x) > 2.3);
 });
 
-test('cross streets interrupt lights and reject mapped bollards in the carriageway', () => {
+test('a cross street moves a light aside without a gap in the row', () => {
   const plan = planStreets([0, 0], 350, 1, { transportation: [
     road('primary', [[10, 100], [310, 100]]),
-    road('residential', [[90, 80], [90, 120]]),
-  ] }, [], [90, 160, 160.4].map(x => ({ x, z: 95, yaw: 0, kind: 'bollard' })), undefined, { builtUp: () => true });
-  assert.equal(plan.lamps.length, 8);
-  assert.deepEqual(plan.bollards.map(p => p.x), [160]);
-  assert.ok(plan.lamps.every(p => Math.abs(p.x - 90) > 8));
-  assert.ok(plan.lamps.some(p => Math.abs(p.x - 122) < 0.01));
+    road('residential', [[70, 80], [70, 120]]),
+  ] }, [], [], undefined, { builtUp: () => true });
+  assert.equal(plan.lamps.length, 7);
+  assert.ok(plan.lamps.every(p => Math.abs(p.x - 70) > 8));
+  assert.ok(plan.lamps.some(p => p.x > 74.3 && p.x < 82), 'the post at 74 m stands a few steps on');
 });
 
 test('service roads generate no clutter, and mapped waste sites keep physical spacing at high latitudes', () => {
@@ -123,7 +127,7 @@ test('service roads generate no clutter, and mapped waste sites keep physical sp
     { x: 60, z: 90, kind: 'bin', yaw: 0 },
     { x: 120, z: 90, kind: 'dumpster', yaw: 0 },
   ], undefined, { builtUp: () => true });
-  assert.equal(plan.lamps.length + plan.plants.length + plan.bollards.length, 0);
+  assert.equal(plan.lamps.length + plan.plants.length, 0);
   assert.deepEqual(plan.bins.map(p => p.x), [15]);
   assert.deepEqual(plan.dumpsters.map(p => p.x), [120]);
 });
@@ -189,7 +193,7 @@ test('city parks have street-facing open railings with entrances and matching br
   const build = (width: number, kind: string) => buildVegetation([-150, 150], 300, 1, {
     transportation, landcover: [feature([ring(-width / 2, -110, width, 100)], kind)],
   }, () => 0);
-  for (const [width, shape, height] of [[120, 'fenceSpear', 3], [60, 'fenceEstate', 1.15]] as const) {
+  for (const [width, shape, height] of [[120, 'fenceSpear', 3], [90, 'fenceEstate', 1.15]] as const) {
     const data = build(width, 'park');
     const panels = data.fence[FENCE_PARTS.indexOf(shape)];
     assert.ok(panels.count > 10);
@@ -212,7 +216,33 @@ test('city parks have street-facing open railings with entrances and matching br
     assert.equal(breakable, panels.count);
   }
   assert.ok(build(120, 'garden').fence.every(set => !set.count));
-  assert.ok(build(5, 'park').fence.every(set => !set.count));
+  assert.ok(build(15, 'park').fence.every(set => !set.count), 'a pocket garden stays open');
+  for (const kind of ['wood', 'forest', 'grass']) assert.ok(build(120, kind).fence.every(set => !set.count), 'nobody fences a ' + kind);
+});
+
+test('a park railing runs on behind a bus stop, past lamps and trees', () => {
+  // the stop, the avenue's lamps and its trees all stand along the park's edge
+  const center: [number, number] = [4 * 360, 0];
+  const at = (x: number, z: number) => [lngFromMercator(center[0] + x), latFromMercator(-z)];
+  const transportation = [{ properties: { class: 'primary' }, geometry: { type: 'LineString', coordinates: [at(10, 100), at(310, 100)] } }];
+  const park = { properties: { class: 'park' }, geometry: { type: 'Polygon', coordinates: [[at(20, 10), at(300, 10), at(300, 93), at(20, 93), at(20, 10)]] } };
+  const features = { transportation, landcover: [park as MapFeature] } as unknown as Record<string, MapFeature[]>;
+  const furniture = { monuments: [], fountains: [], goals: [], lines: [], fixtures: [], shelters: [{ x: 158, z: 93.855, yaw: 0, seed: 1 }] };
+  const planned = planStreets(center, 350, 1, features, furniture.shelters, [], undefined, { builtUp: () => true });
+  assert.equal(planned.shelters.length, 1);
+  assert.ok(planned.lamps.some(p => p.z < 100) && planned.plants.some(p => p.z < 100));
+  const data = buildVegetation(center, 350, 1, features, () => 0, furniture, planned);
+  const panels = data.fence[FENCE_PARTS.indexOf('fenceSpear')];
+  const front: number[][] = [];
+  for (let i = 0; i < panels.count; i++) {
+    const m = panels.matrices.subarray(i * 16), [x, z] = [m[12], m[14]];
+    if (z > 80) front.push([x - Math.abs(m[0]) / 2, x + Math.abs(m[0]) / 2]);
+    if (Math.abs(x - planned.shelters[0].x) < 1.7) assert.ok(planned.shelters[0].z - z > 1.5, 'the railing keeps off the back of the shelter');
+  }
+  front.sort((a, b) => a[0] - b[0]);
+  assert.ok(front[0][0] < 22 && front[front.length - 1][1] > 298);
+  let reached = front[0][1];
+  for (const [from, to] of front) { assert.ok(from - reached < 0.1, 'gap at ' + reached); reached = Math.max(reached, to); }
 });
 
 test('a shared park and woodland boundary has one railing even with reversed contours', () => {
@@ -255,15 +285,14 @@ test('Coimbra reads real fixture locations and keeps plants and clutter off the 
   const { vegetation, roadSurface, metersScale } = buildWorldTile(Uint8Array.from(bytes).buffer, tile,
     { grid: 16, chunks: 1, inset: 0, dem: null, region: 'Portugal' });
   const { fixtures } = streetFurniture(new VectorTile(new PbfReader(bytes)), tileSpan(tile.z), metersScale);
-  assert.deepEqual(new Set(fixtures.map(p => p.kind)), new Set(['bin', 'bollard', 'dumpster']));
+  assert.deepEqual(new Set(fixtures.map(p => p.kind)), new Set(['bin', 'dumpster']));
   assert.ok(vegetation.bins.count && vegetation.dumpsters.count && vegetation.lamps.count);
-  for (const set of [...vegetation.flora, vegetation.bins, vegetation.dumpsters, vegetation.bollards, vegetation.shelters]) {
+  for (const set of [...vegetation.flora, vegetation.bins, vegetation.dumpsters, vegetation.shelters]) {
     for (let i = 0; i < set.count; i++) {
       const x = set.matrices[16 * i + 12], z = set.matrices[16 * i + 14];
       assert.equal(surfaceHeight(roadSurface, x, z), null);
-      if (set === vegetation.dumpsters || set === vegetation.bollards) {
-        const kind = set === vegetation.dumpsters ? 'dumpster' : 'bollard';
-        assert.ok(fixtures.some(p => p.kind === kind && Math.hypot(p.x - x, p.z - z) < 0.001));
+      if (set === vegetation.dumpsters) {
+        assert.ok(fixtures.some(p => p.kind === 'dumpster' && Math.hypot(p.x - x, p.z - z) < 0.001));
       }
     }
   }

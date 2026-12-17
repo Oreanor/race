@@ -8,7 +8,7 @@ import { roadSegments } from './groundVector.ts';
 
 /** A piece of furniture: tile-local mercator x, z; yaw as the instances turn (local +Z → (sin, cos)); a stable seed. */
 export type Spot = { x: number; z: number; yaw: number; seed: number };
-export type StreetFixture = { x: number; z: number; yaw: number; kind: 'bin' | 'bollard' | 'dumpster' };
+export type StreetFixture = { x: number; z: number; yaw: number; kind: 'bin' | 'dumpster' };
 
 export type Furniture = {
   monuments: Spot[];
@@ -46,7 +46,7 @@ export function streetFurniture(vt: VectorTile, span: number, metersScale: numbe
       const p = feature.properties;
       const sub = String(p.subclass ?? ''), cls = String(p.class ?? ''), name = String(p.name ?? '');
       const kind = sub || cls;
-      const fixture = kind === 'waste_basket' ? 'bin' : kind === 'bollard' ? 'bollard'
+      const fixture = kind === 'waste_basket' ? 'bin'
         : kind === 'recycling' || kind === 'waste_disposal' ? 'dumpster' : null;
       const fountain = cls === 'attraction' && FOUNTAIN_NAME.test(name);
       const monument = MONUMENT_SUBCLASS.test(sub) || cls === 'monument' || (cls === 'attraction' && MONUMENT_NAME.test(name));

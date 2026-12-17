@@ -6,7 +6,6 @@ export const STARTUP_TILE_RADIUS = 1000;
 export const GROUND_HAZE_M = 1600;
 /** How much further the haze stands once a plane is up (ThreeMap FLIGHT_HAZE_M). */
 export const FLIGHT_HEADSTART_M = 1250;
-const METERS_PER_DEGREE = 111319.49;
 
 /**
  * What has to be resident before the city is shown.
