@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { resolveLoadout, TANK_LASER, TANK_SCALE, TANK_WIDTH } from '@/game/mech/MechSpec';
 import { bake, headlampBeam, interleave, type MechModel } from './mechModel.ts';
 import { podFace, walkerMaterials } from './walkerModel.ts';
-import { loadTankParts, tankParts, walkerSkin, type WalkerFinish, type WalkerParts } from './walkerParts.ts';
+import { loadTankParts, tankParts, walkerSkin, type WalkerParts } from './walkerParts.ts';
 import { walkerFinishSwitch } from './nightSteel.ts';
 
 // The tracked tank: a generated sculpture cut into the parts its rig moves (scripts/tank-glb.mjs,
@@ -27,7 +27,7 @@ const AT = {
 };
 
 /** The tank, painted `paint` (`accent`: the team's trim in a battle; the sculpture keeps its own colours). */
-export function buildTank(paint: string, _accent?: string, finish?: WalkerFinish): MechModel {
+export function buildTank(paint: string, _accent?: string): MechModel {
   const build = { ...resolveLoadout({ paint, arms: 'laser', shoulders: 'rk6' }), arms: TANK_LASER };
   const mats = walkerMaterials();
   const root = new THREE.Group();
@@ -102,7 +102,7 @@ export function buildTank(paint: string, _accent?: string, finish?: WalkerFinish
 
   const dress = (parts: WalkerParts) => {
     // the walker's polish: a clear coat over the paint, chrome close to a mirror
-    const skin = walkerSkin(parts, finish, true);
+    const skin = walkerSkin(parts);
     const wear = (bone: THREE.Object3D, name: string) => {
       const part = parts.parts.get(name);
       if (!part) throw new Error(`tank model has no ${name}`);

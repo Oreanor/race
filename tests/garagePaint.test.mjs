@@ -50,7 +50,7 @@ test('a live paint uniform belongs to one preview, including after shader recomp
   assert.equal(compile(other).uBodyColor.value.getHexString(), 'eea319');
   assert.equal(compile(traffic).uBodyColor.value.getHexString(), 'eea319');
   assert.equal(paint.stock, '#eea319');
-  assert.equal(stockBodyColor('/models/golf-mk2.glb'), undefined);
+  assert.equal(stockBodyColor('/models/vaz2108.glb'), undefined);
 });
 
 test('models with a dedicated material expose only the colour of their own copy', async t => {

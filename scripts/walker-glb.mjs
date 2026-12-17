@@ -5,10 +5,9 @@
 // the elbow, the gun's muzzle) as empty child nodes. The legs are posed differently in the
 // sculpture: the one under the body (its right) is used for both, mirrored for the left.
 //   node scripts/walker-glb.mjs
-// writes public/models/mech/walker.glb. The colour map is upscaled to 4096 and sharpened; the
-// normal and metal-roughness maps go (the walker is lit by Phong, and the colour map has the
-// shading painted in: in the city the map camera's far-off positions broke the normal map's
-// tangents and darkened the whole body).
+// writes public/models/mech/walker.glb. None of the sculpture's maps go along: the colour map only
+// gives the fills below (the walker is lit by Phong; in the city the map camera's far-off positions
+// broke the normal map's tangents and darkened the whole body).
 //
 // Each triangle also gets a flat fill: the colour map's average under it, snapped to one of a few
 // tones (COLOR_0), and a kind: paint, chrome or glow (the eyes and the chest's lamps; red anywhere

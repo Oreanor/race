@@ -2,7 +2,7 @@ import './register-game.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Box3, Texture } from 'three';
+import { Box3 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 const { SocketNet } = await import('../src/net/NetClient.ts');
@@ -12,7 +12,7 @@ const { standaloneUniforms } = await import('../src/world3d/map/simpleLit.ts');
 const { modelLoader } = await import('../src/rendering/modelLoader.ts');
 const { MONUMENTS, monumentBaseTop, monumentHeight } = await import('../src/world3d/tiles/monuments.ts');
 
-test('walker and tank previews wait for the skin and the first player frame reuses it immediately', async t => {
+test('walker and tank previews and the first player frame share the parts, with no picture to decode', async t => {
   const { cars } = await import('../src/config/vehicle.config.ts');
   const { MECH_ID, TANK_ID, BATTLE_TANK_ID } = await import('../src/game/mech/MechSpec.ts');
   const { loadCar, disposeObject } = await import('../src/rendering/vehicleLayer/carModel.ts');
@@ -25,33 +25,29 @@ test('walker and tank previews wait for the skin and the first player frame reus
     requests.push(path);
     return new Response(readFileSync(new URL('../public' + path, import.meta.url)));
   });
-  const serialize = t.mock.method(Texture.prototype, 'toJSON');
-  const decode = Promise.withResolvers();
-  globalThis.createImageBitmap = () => decode.promise;
-  t.after(() => { delete globalThis.createImageBitmap; });
   const bodies = [
     [MECH_ID, 'pelvis', () => buildMech()],
     [TANK_ID, 'hull', buildTank],
     [BATTLE_TANK_ID, 'hull', buildBattleTank],
   ];
-  const previews = bodies.map(([id]) => loadCar(cars.find(car => car.id === id)));
-  const early = await Promise.race([...previews, new Promise(resolve => setImmediate(resolve))]);
-  assert.equal(early, undefined, 'no preview before decoding');
-  decode.resolve({ width: 1, height: 1, data: new Uint8Array(4) });
-  for (const [i, [id, part, build]] of bodies.entries()) {
-    const preview = await previews[i];
+  for (const [id, part, build] of bodies) {
+    const preview = await loadCar(cars.find(car => car.id === id));
     const mesh = preview.getObjectByName(part);
-    const skin = mesh.material[0].map;
-    assert.ok(skin?.image, id);
+    assert.ok(mesh.material.every(material => !material.map), id);
+    assert.equal(mesh.geometry.getAttribute('uv'), undefined, id);
+    assert.ok(mesh.geometry.getAttribute('color'), id);
     disposeObject(preview);
     const player = build(cars.find(car => car.id === id).color).root;
     const body = player.getObjectByName(part);
     assert.equal(body.geometry, mesh.geometry);
-    assert.equal(body.material[0].map, skin, id);
     disposeObject(player);
   }
-  assert.equal(serialize.mock.callCount(), 0, 'cloning previews must not encode the skin');
   assert.deepEqual(requests.sort(), ['/models/mech/battle-tank.glb', '/models/mech/tank.glb', '/models/mech/walker.glb']);
+  for (const file of ['walker', 'tank', 'battle-tank']) {
+    const bytes = readFileSync(new URL('../public/models/mech/' + file + '.glb', import.meta.url));
+    const json = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString());
+    assert.equal(json.images, undefined, file);
+  }
 });
 
 test('packed monuments have a closed base and a separate figure pivoted at the plinth', async () => {

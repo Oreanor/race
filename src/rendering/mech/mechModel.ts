@@ -21,7 +21,7 @@ import { buildMechRocket } from '../vehicleLayer/fighterRocketModel.ts';
 import {
   buildWalker, fitWalkerWeapon, walkerMaterials,
 } from './walkerModel.ts';
-import { loadWalkerParts, walkerParts, walkerSkin, type WalkerFinish } from './walkerParts.ts';
+import { loadWalkerParts, walkerParts, walkerSkin } from './walkerParts.ts';
 
 export { headlampBeam } from '../effects/headlampBeam.ts';
 
@@ -310,11 +310,11 @@ export function standPose(model: MechModel) {
 
 /**
  * Build the walking mech from its loadout (the tanks are built in tankModel and battleTankModel):
- * the sculpture's parts (walkerParts) on the rig's bones, in `finish` (its texture, or polished
- * fills), whatever paint the loadout carries. Until the parts are read the bones stand bare; they
+ * the sculpture's parts (walkerParts) on the rig's bones, in its tones as polished fills, whatever
+ * paint the loadout carries. Until the parts are read the bones stand bare; they
  * are dressed the moment they are.
  */
-export function buildMech(loadout?: Partial<MechLoadout>, finish?: WalkerFinish): MechModel {
+export function buildMech(loadout?: Partial<MechLoadout>): MechModel {
   const build = resolveLoadout(loadout);
   const mats = walkerMaterials();
   const root = new THREE.Group();
@@ -336,7 +336,7 @@ export function buildMech(loadout?: Partial<MechLoadout>, finish?: WalkerFinish)
     mats,
   };
   const dress = (parts: NonNullable<ReturnType<typeof walkerParts>>) => {
-    const skin = walkerSkin(parts, finish);
+    const skin = walkerSkin(parts);
     body.dress(parts, skin, model.build.arms, model.build.chassis);
     model.setNightSteel = walkerFinishSwitch(root, skin, mats);
     root.traverse((child) => { if (child instanceof THREE.Mesh) child.frustumCulled = false; });

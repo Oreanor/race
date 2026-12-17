@@ -5,6 +5,7 @@ import { classicLiveries } from './classicLiveries.ts';
 import { serviceLiveries } from './serviceLiveries.ts';
 import { sportsLiveries } from './sportsLiveries.ts';
 import { raceLiveries } from './raceLiveries.ts';
+import { eightiesLiveries } from './eightiesLiveries.ts';
 import { markingTools } from './vehicleMarkings.ts';
 
 type Shader = Parameters<THREE.Material['onBeforeCompile']>[0];
@@ -363,7 +364,7 @@ const supraPaint = /* glsl */ `{
   diffuseColor.rgb *= base;
 }`;
 
-const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries };
+const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries };
 const schemes: Record<string, { color: string; paint: string }> = {
   ...projected,
   'mustang-65.glb': { color: '#0a3984', paint: mustangPaint(true) },

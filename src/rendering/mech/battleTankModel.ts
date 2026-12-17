@@ -84,7 +84,7 @@ export function buildBattleTank(paint: string, _accent?: string): MechModel {
   const tracks = { advance: (forward: number, yaw: number) => run?.(forward, yaw) };
 
   const dress = (parts: WalkerParts) => {
-    const skin = walkerSkin(parts, 'texture', false);
+    const skin = walkerSkin(parts, false);
     const wear = (bone: THREE.Object3D, name: string) => {
       const part = parts.parts.get(name);
       if (!part) throw new Error(`battle tank model has no ${name}`);

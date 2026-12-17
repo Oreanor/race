@@ -10,6 +10,7 @@
 //                          pixels to a degree), then blown up
 //   &wire=1                the triangles' edges drawn over the models
 //   &levels=near,mid,far   which rows
+//   &cell=300              each cell's size (px)
 //
 // window.__carCheck = { ready, draw() }.
 
@@ -19,7 +20,7 @@ import { cars } from '@/config/vehicle.config';
 import { applyBeaconPower, loadCar } from '@/rendering/vehicleLayer/carModel';
 
 const deg = Math.PI / 180;
-const CELL = 300;
+let CELL = 300;
 const NAMES: Record<string, string> = { near: 'своя', mid: 'средняя', far: 'дальняя' };
 
 declare global {
@@ -51,6 +52,7 @@ export default function CarCheck() {
     const params = new URLSearchParams(window.location.search);
     const road = cars.filter(car => /^\/models\/[\w-]+\.glb$/.test(car.path));
     const name = params.get('model');
+    CELL = Math.max(100, Number(params.get('cell') ?? 300));
     const car = road.find(entry => entry.path === `/models/${name}.glb`) ?? road[0];
     const views = (params.get('views') ?? '35:15,90:5,150:15,270:30').split(',').map(view => view.split(':').map(Number));
     const levels = (params.get('levels') ?? 'near,mid,far').split(',');

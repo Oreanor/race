@@ -14,7 +14,6 @@
 //   &views=orbit:az:el[:dist[:x:y:z]],…  (degrees; azimuth 0 looks at its front, 90 at its left side; metres)
 //   &cols=2                      cells per row
 //   &sky=%23eef1f4               the background
-//   &finish=texture|polish|both  the walker's colouring (both: the polished one 9 m to its right)
 //   &body=tank                   the tracked tank instead (unscaled, its model units; both: 9 units apart);
 //   &body=battle                 the battle tank instead (unscaled, its model units);
 //                                &walk drives it north
@@ -33,7 +32,7 @@ import { offsetPosition, type Position } from '@/game/VehicleController';
 import { buildMech } from '@/rendering/mech/mechModel';
 import { buildTank } from '@/rendering/mech/tankModel';
 import { buildBattleTank } from '@/rendering/mech/battleTankModel';
-import { loadSculptureParts, type WalkerFinish } from '@/rendering/mech/walkerParts';
+import { loadSculptureParts } from '@/rendering/mech/walkerParts';
 import { MechRig } from '@/rendering/mech/MechRig';
 import { nightPanorama } from '@/rendering/mech/nightSteel';
 import { glowLights } from '@/rendering/effects/glowLights';
@@ -102,28 +101,23 @@ export default function MechCheck() {
         chassis: params.get('chassis') ?? undefined, cabin: params.get('cabin') ?? undefined,
         arms: params.get('arms') ?? undefined, shoulders: params.get('shoulders') ?? undefined,
       };
-      const finish = params.get('finish') ?? 'texture';
       const tank = params.get('body') === 'tank';
       const battle = params.get('body') === 'battle';
-      const make = (look: WalkerFinish) => {
+      const make = () => {
         if (battle) {
           const built = buildBattleTank('#4f5c2e');
           built.root.scale.setScalar(1);
           return built;
         }
-        if (!tank) return buildMech(loadout, look);
+        if (!tank) return buildMech(loadout);
         // the tank at its model's size: the same views frame it as the walker
-        const built = buildTank('#4f5c2e', undefined, look);
+        const built = buildTank('#4f5c2e');
         built.root.scale.setScalar(1);
         return built;
       };
-      const model = make(finish === 'both' ? 'texture' : finish as WalkerFinish);
+      const model = make();
       const root = model.root;
       scene.add(root);
-      // the other finish beside it, posed the same
-      const twin = finish === 'both' ? make('polish') : null;
-      const twinRig = twin ? new MechRig(twin) : null;
-      if (twin) { twin.root.position.x = -9; scene.add(twin.root); }
       const rig = new MechRig(model);
       const speed = Number(params.get('walk') ?? 0);
       const night = Number(params.get('night') ?? (env ? 1 : 0));
@@ -139,7 +133,6 @@ export default function MechCheck() {
           // +x is the mech's left: west, as it faces north
           const target = aim ? { position: offsetPosition(here, -aim[0], aim[2]), altitude: aim[1] } : null;
           rig.update(dt, here, 0, 0, speed, () => 0, target, { boost, up, night });
-          twinRig?.update(dt, here, 0, 0, speed, () => 0, target, { boost, up, night });
         }
       };
       pose(Number(params.get('t') ?? 2));
@@ -158,7 +151,6 @@ export default function MechCheck() {
       });
       const draw = () => {
         model.setNightSteel?.(env);
-        twin?.setNightSteel?.(env);
         if (env) {
           glowLights.begin();
           glowLights.lightJets(model.jets, scene, 1, boost, clock * 1000);

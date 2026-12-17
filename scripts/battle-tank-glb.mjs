@@ -194,7 +194,7 @@ const colourOf = (pieces, share = 1, dark = false) => {
 };
 
 await writeParts(OUT, s, parts, {
-  scale: SCALE, generator: 'scripts/battle-tank-glb.mjs', name: 'battle-tank', mapSize: 2048,
+  scale: SCALE, generator: 'scripts/battle-tank-glb.mjs', name: 'battle-tank',
   // the sculpture's own material is two-sided: many of its plates face in, and drawn one-sided
   // they are holes through the turret and the glacis
   doubleSided: true,

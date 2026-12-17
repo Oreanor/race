@@ -137,12 +137,13 @@ export function fillsOf(s, parts, count = 8) {
  * The parts written to `file`: each a mesh in its frame (`mirror`: flipped across x), its
  * triangles sorted by kind with extras.groups [first index, index count, kind], a COLOR_0 fill,
  * and its `points` as empty child nodes. `kindOf(part, fill, tone)` gives [kind, tone] for a
- * triangle. The colour map goes along upscaled to `mapSize` and sharpened; `extras` is the asset's.
+ * triangle. No picture goes along: the fills are the colour (the game draws them polished, and the
+ * files load a few megabytes lighter); `extras` is the asset's.
  * `doubleSided`: the material is drawn from both faces, as a sculpture whose own says so (some of
  * its triangles face in).
  */
-export async function writeParts(file, s, parts, { scale, generator, name, fills, kindOf, extras, mapSize = 4096, doubleSided = false }) {
-  const { pos, nor, uv, index } = s;
+export async function writeParts(file, s, parts, { scale, generator, name, fills, kindOf, extras, doubleSided = false }) {
+  const { pos, nor, index } = s;
   const { local, localDir } = inFrame(scale);
   const out = { asset: { version: '2.0', generator, extras: {} }, scene: 0, scenes: [{ nodes: [] }], nodes: [], meshes: [], accessors: [], bufferViews: [], buffers: [{ byteLength: 0 }] };
   const views = new Map();
@@ -170,7 +171,7 @@ export async function writeParts(file, s, parts, { scale, generator, name, fills
 
   for (const part of parts) {
     const remap = new Map();
-    const P = [], N = [], T = [], C = [], I = [];
+    const P = [], N = [], C = [], I = [];
     const flip = part.mirror ? -1 : 1;
     const byKind = [[], [], []];
     for (const piece of part.pieces) for (const t of s.trianglesOf.get(piece)) {
@@ -193,7 +194,6 @@ export async function writeParts(file, s, parts, { scale, generator, name, fills
             const n = localDir(part.frame, [nor[v * 3], nor[v * 3 + 1], nor[v * 3 + 2]]);
             P.push(p[0] * flip, p[1], p[2]);
             N.push(n[0] * flip, n[1], n[2]);
-            T.push(uv[v * 2], uv[v * 2 + 1]);
             C.push(...linear(fills.tones[tone]));
           }
           I.push(remap.get(key));
@@ -205,7 +205,6 @@ export async function writeParts(file, s, parts, { scale, generator, name, fills
       attributes: {
         POSITION: addAccessor(new Float32Array(P), 'VEC3', 5126, 34962, true),
         NORMAL: addAccessor(new Float32Array(N), 'VEC3', 5126, 34962),
-        TEXCOORD_0: addAccessor(new Float32Array(T), 'VEC2', 5126, 34962),
         COLOR_0: addAccessor(new Float32Array(C), 'VEC3', 5126, 34962),
       },
       indices: addAccessor(new Uint16Array(I), 'SCALAR', 5123, 34963),
@@ -220,18 +219,7 @@ export async function writeParts(file, s, parts, { scale, generator, name, fills
     out.scenes[0].nodes.push(out.nodes.length - 1);
   }
 
-  // the texture: the colour map upscaled and sharpened
-  const colour = await sharp(s.colourBytes)
-    .resize(mapSize, mapSize, { kernel: 'lanczos3' })
-    .sharpen({ sigma: 1.2, m1: 0.4, m2: 1.8 })
-    .webp({ quality: 88, effort: 6 })
-    .toBuffer();
-  out.images = [colour].map((bytes) => ({ bufferView: addView(bytes), mimeType: 'image/webp' }));
-  out.samplers = [{ magFilter: 9729, minFilter: 9987 }];
-  out.textures = [0].map((source) => ({ sampler: 0, extensions: { EXT_texture_webp: { source } } }));
-  out.extensionsUsed = ['EXT_texture_webp'];
-  out.extensionsRequired = ['EXT_texture_webp'];
-  out.materials = [{ name, pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 1, roughnessFactor: 0.5 }, ...(doubleSided ? { doubleSided } : {}) }];
+  out.materials = [{ name, pbrMetallicRoughness: { metallicFactor: 1, roughnessFactor: 0.5 }, ...(doubleSided ? { doubleSided } : {}) }];
   out.asset.extras = extras;
 
   writeGlb(file, { json: out, bin: Buffer.alloc(0) }, views);

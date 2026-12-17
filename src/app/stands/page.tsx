@@ -30,7 +30,7 @@ const groups: { title: string; stands: Stand[] }[] = [
         path: '/car-check', title: 'Машина на трёх уровнях',
         about: 'Своя модель (ближе 45 м), средняя (45–140 м) и дальняя, по строке на каждую, с нескольких сторон. Треугольники и вызовы отрисовки у каждой.',
         links: [['Golf', '?model=golf-mk2'], ['С сеткой', '?model=golf-mk2&wire=1'], ['Как с 60 м', '?model=golf-mk2&at=60'], ['Тюдор', '?model=ford-32-tudor'], ['Пожарная', '?model=fire-truck-no5'], ['Автобус', '?model=double-decker']],
-        params: 'model=<имя файла без .glb> · views=аз:угол,… · dist=м · at=м (как издали) · wire=1 · levels=near,mid,far',
+        params: 'model=<имя файла без .glb> · views=аз:угол,… · dist=м · at=м (как издали) · wire=1 · levels=near,mid,far · cell=px',
       },
       {
         path: '/wheels', title: 'Редактор колёс',
@@ -46,8 +46,8 @@ const groups: { title: string; stands: Stand[] }[] = [
       {
         path: '/mech-check', title: 'Шагающий мех',
         about: 'Мех из набора деталей на своей оснастке, с нескольких сторон сразу. Также танки.',
-        links: [['Стоит', ''], ['Идёт', '?walk=4&t=2'], ['Залп', '?salvo=1'], ['Ночь', '?night=1'], ['Обе отделки', '?finish=both'], ['Танк', '?body=tank'], ['Боевой танк', '?body=battle']],
-        params: 'chassis, cabin, arms, shoulders (детали MechSpec) · walk=м/с · t=с · aim=x:y:z · salvo=1 · night=1 · judgment=1 · jets=1&up=1 · finish=texture|polish|both · body=tank|battle · raw=/models/mech/x.glb (&solo=1, &pieces=1, &only=3,4) · views=orbit:аз:угол[:дист] · cols · sky',
+        links: [['Стоит', ''], ['Идёт', '?walk=4&t=2'], ['Залп', '?salvo=1'], ['Ночь', '?night=1'], ['Танк', '?body=tank'], ['Боевой танк', '?body=battle']],
+        params: 'chassis, cabin, arms, shoulders (детали MechSpec) · walk=м/с · t=с · aim=x:y:z · salvo=1 · night=1 · judgment=1 · jets=1&up=1 · body=tank|battle · raw=/models/mech/x.glb (&solo=1, &pieces=1, &only=3,4) · views=orbit:аз:угол[:дист] · cols · sky',
       },
       {
         path: '/mech-walk', title: 'Походка меха',
