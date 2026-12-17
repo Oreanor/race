@@ -41,7 +41,7 @@ import { WORM_ARCH_BITE, WORM_ARCH_SPAN, WORM_SLAM_HIT } from '@/game/mech/Worm'
 import { LizardShadow, prepareSilhouette, type ShadowReceiver } from './vehicleLayer/lizardShadow.ts';
 import { buildUfo, buildUfoShadow } from './mech/Ufo.ts';
 import { BATTLE_PAINT, factionPaint } from '@/game/events/Battle';
-import { loadCarPaint, onCarPaint } from '@/game/save';
+import { loadCarDecals, loadCarPaint, onCarDecals, onCarPaint } from '@/game/save';
 import { garagePaint, type GaragePaint } from './vehicleLayer/garagePaint.ts';
 import { buildFighter, buildFighterShadow, FIGHTER_HARDPOINTS, FIGHTER_SHADOW_LENGTH, FIGHTER_SHADOW_WIDTH, placeFighterRollPivot, setFighterGear, updateFighterJets, updateFighterRockets } from './vehicleLayer/fighterModel.ts';
 import { mountTimeMachineJets, updateTimeMachineJets } from './vehicleLayer/timeMachineJets.ts';
@@ -5243,6 +5243,11 @@ export function vehicleLayer(
     playerPaint.color.set(color ?? playerPaint.stock);
     map?.triggerRepaint();
   });
+  const unsubscribeDecals = onCarDecals((id, on) => {
+    if (!playerPaint || currentCar.id !== id) return;
+    playerPaint.decals.value = on ? 1 : 0;
+    map?.triggerRepaint();
+  });
   function installCarModel(model: THREE.Group) {
     for (const child of [...root.children]) {
       root.remove(child);
@@ -5250,7 +5255,10 @@ export function vehicleLayer(
     }
     root.clear();
     playerPaint = garagePaint(saucer?.hull ?? model);
-    if (playerPaint) playerPaint.color.set(loadCarPaint(currentCar.id) ?? playerPaint.stock);
+    if (playerPaint) {
+      playerPaint.color.set(loadCarPaint(currentCar.id) ?? playerPaint.stock);
+      playerPaint.decals.value = loadCarDecals(currentCar.id) ? 1 : 0;
+    }
     if (isWheeledCar(currentCar.id)) {
       carRollHalfHeight = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).y / 2;
     }
@@ -7393,6 +7401,7 @@ export function vehicleLayer(
       startup.dispose();
       unsubscribeNear();
       unsubscribePaint();
+      unsubscribeDecals();
       releaseStartup?.();
       for (const object of warmKept) disposeObject(object);
       warmKept.length = 0;

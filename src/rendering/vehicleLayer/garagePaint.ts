@@ -1,12 +1,21 @@
 import type { Color, Object3D } from 'three';
 
 /** Only the finish exposed by the model is editable. Keep the original shade
- * even when a painted preview is cached and selected again. */
-export type GaragePaint = { stock: string; color: Color };
+ * even when a painted preview is cached and selected again. `decals` is the
+ * body shader's uDecals: 1 puts the makers' stripes on, 0 leaves plain paint. */
+export type GaragePaint = { stock: string; color: Color; decals: { value: number } };
 const finishes = new WeakMap<Object3D, GaragePaint>();
+const switches = new WeakMap<Color, { value: number }>();
+
+/** One switch per paint colour, shared by every body material of a model copy. */
+export function decalSwitch(color: Color) {
+  let decals = switches.get(color);
+  if (!decals) switches.set(color, decals = { value: 0 });
+  return decals;
+}
 
 export function registerPaint(model: Object3D, color: Color) {
-  finishes.set(model, { stock: '#' + color.getHexString(), color });
+  finishes.set(model, { stock: '#' + color.getHexString(), color, decals: decalSwitch(color) });
 }
 
 export function garagePaint(model: Object3D) {

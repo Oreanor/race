@@ -30,7 +30,7 @@ const groups: { title: string; stands: Stand[] }[] = [
         path: '/car-check', title: 'Машина на трёх уровнях',
         about: 'Своя модель (ближе 45 м), средняя (45–140 м) и дальняя, по строке на каждую, с нескольких сторон. Треугольники и вызовы отрисовки у каждой.',
         links: [['Golf', '?model=golf-mk2'], ['С сеткой', '?model=golf-mk2&wire=1'], ['Как с 60 м', '?model=golf-mk2&at=60'], ['Тюдор', '?model=ford-32-tudor'], ['Пожарная', '?model=fire-truck-no5'], ['Автобус', '?model=double-decker']],
-        params: 'model=<имя файла без .glb> · views=аз:угол,… · dist=м · at=м (как издали) · wire=1 · levels=near,mid,far · cell=px',
+        params: 'model=<имя файла без .glb> · views=аз:угол,… · dist=м · at=м (как издали) · wire=1 · levels=near,mid,far · cell=px · decals=1',
       },
       {
         path: '/wheels', title: 'Редактор колёс',

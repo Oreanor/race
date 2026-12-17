@@ -11,6 +11,7 @@
 //   &wire=1                the triangles' edges drawn over the models
 //   &levels=near,mid,far   which rows
 //   &cell=300              each cell's size (px)
+//   &decals=1              the makers' stripes on, as the garage's sticker button puts them (near row)
 //
 // window.__carCheck = { ready, draw() }.
 
@@ -18,6 +19,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { cars } from '@/config/vehicle.config';
 import { applyBeaconPower, loadCar } from '@/rendering/vehicleLayer/carModel';
+import { garagePaint } from '@/rendering/vehicleLayer/garagePaint';
 
 const deg = Math.PI / 180;
 let CELL = 300;
@@ -57,6 +59,7 @@ export default function CarCheck() {
     const views = (params.get('views') ?? '35:15,90:5,150:15,270:30').split(',').map(view => view.split(':').map(Number));
     const levels = (params.get('levels') ?? 'near,mid,far').split(',');
     const wire = params.get('wire') === '1';
+    const decals = params.get('decals') === '1';
     const at = Number(params.get('at') ?? 0);
     const distance = Number(params.get('dist') ?? car.length * 1.9);
     // from `at` metres the car covers this many pixels of a cell's width
@@ -110,12 +113,15 @@ export default function CarCheck() {
         }));
       };
 
-      void Promise.all(levels.map(() => loadCar(car, true))).then((copies) => {
+      // the garage's own copy (near only) has the live paint the sticker button switches
+      void Promise.all(levels.map(level => loadCar(car, !(decals && level === 'near')))).then((copies) => {
         if (disposed) return;
         const found: Label[] = [];
         copies.forEach((copy, row) => {
           const level = levels[row];
           applyBeaconPower(copy, false);
+          const paint = garagePaint(copy);
+          if (paint) paint.decals.value = decals ? 1 : 0;
           let shown: THREE.Object3D | undefined;
           for (const part of copy.children) {
             if (part.name !== 'car-model') continue;

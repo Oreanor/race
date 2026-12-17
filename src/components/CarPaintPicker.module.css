@@ -5,6 +5,13 @@
   box-shadow:0 0 0 1px var(--ui-line),inset 0 0 0 1px #0002,0 2px 5px #14232d19;
 }
 .tile:enabled:hover,.tile[aria-expanded=true]{outline:2px solid var(--ui-accent);outline-offset:1px}
+.decals{
+  position:absolute;right:8px;top:52px;width:36px;height:36px;display:grid;place-items:center;
+  border:3px solid var(--ui-bg);border-radius:var(--ui-radius-sm);color:var(--ui-muted);
+  background:var(--ui-soft);box-shadow:0 0 0 1px var(--ui-line);
+}
+.decals:hover{outline:2px solid var(--ui-accent);outline-offset:1px}
+.decals[aria-pressed=true]{background:var(--ui-accent);color:var(--ui-accent-ink)}
 .tile:disabled{background:var(--ui-line);color:var(--ui-muted);opacity:.62;cursor:not-allowed;box-shadow:none}
 .panel{
   display:grid;gap:12px;padding:4px 14px 12px;color:var(--ui-ink);font:13px/1.2 var(--ui-font);

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
-import { loadCarPaint, writeCarPaint } from '@/game/save';
+import { loadCarDecals, loadCarPaint, writeCarDecals, writeCarPaint } from '@/game/save';
 import { t } from '@/i18n';
 import type { GaragePaint } from '@/rendering/vehicleLayer/garagePaint';
 import { hexToHsv, hsvToHex, type HSV } from './paintColor';
@@ -7,7 +7,7 @@ import styles from './CarPaintPicker.module.css';
 
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
 
-export default function CarPaintPicker({ carId, paint }: { carId: string; paint?: GaragePaint }) {
+export default function CarPaintPicker({ carId, paint, decals }: { carId: string; paint?: GaragePaint; decals?: boolean }) {
   if (!paint) return (
     <button type="button" className={styles.tile} disabled title={t('paint.unavailable')} aria-label={t('paint.unavailable')}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
@@ -15,7 +15,23 @@ export default function CarPaintPicker({ carId, paint }: { carId: string; paint?
       </svg>
     </button>
   );
-  return <Picker carId={carId} paint={paint} />;
+  return <>
+    <Picker carId={carId} paint={paint} />
+    {decals && <Decals carId={carId} paint={paint} />}
+  </>;
+}
+
+/** The makers' stripes on or off; without them the body is one plain colour. */
+function Decals({ carId, paint }: { carId: string; paint: GaragePaint }) {
+  const [on, setOn] = useState(() => loadCarDecals(carId));
+  return (
+    <button type="button" className={styles.decals} aria-pressed={on} title={t('paint.decals')} aria-label={t('paint.decals')}
+      onClick={() => { paint.decals.value = on ? 0 : 1; setOn(!on); writeCarDecals(carId, !on); }}>
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="M21 13V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h7z" /><path d="M13 21v-5a3 3 0 0 1 3-3h5" />
+      </svg>
+    </button>
+  );
 }
 
 function Picker({ carId, paint }: { carId: string; paint: GaragePaint }) {

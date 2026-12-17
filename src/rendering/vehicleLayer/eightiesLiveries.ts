@@ -95,12 +95,12 @@ const audi = livery(/* glsl */ `
   // quattro stripes: black, grey and red low along the sides, rising over the rear wheel,
   // and the same three up the bonnet, the roof and the boot off the middle
   float rise = y - 72.0 - 0.32*max(0.0,x-560.0);
-  float sides = flank*paintBand(x,95.0,990.0);
+  float sides = uDecals*flank*paintBand(x,95.0,990.0);
   base = mix(base,black,sides*paintBand(rise,-30.0,0.0));
   base = mix(base,grey,sides*paintBand(rise,0.0,13.0));
   base = mix(base,red,sides*paintBand(rise,13.0,26.0));
   float s = 1000.0*vBody.x;
-  float roofline = paintBand(z,-1.0,135.0)*paintBand(y,178.0,500.0)*paintBand(x,60.0,1010.0);
+  float roofline = uDecals*paintBand(z,-1.0,135.0)*paintBand(y,178.0,500.0)*paintBand(x,60.0,1010.0);
   base = mix(base,black,roofline*paintBand(s,-78.0,-40.0));
   base = mix(base,grey,roofline*paintBand(s,-40.0,-24.0));
   base = mix(base,red,roofline*paintBand(s,-24.0,-9.0));
@@ -134,12 +134,13 @@ const bmw = livery(/* glsl */ `
   float nose = paintBand(x,-10.0,70.0);
   float tail = paintBand(x,930.0,1010.0);
   float flank = paintBand(z,140.0,260.0);
-  // M stripes on the rear quarters: light blue, blue and red towards the tail, leaning forward
-  float lean = x + 0.45*(y-100.0);
-  float stripes = flank*paintBand(y,36.0,212.0)*paintBand(x,0.0,992.0);
-  base = mix(base,sky,stripes*paintBand(lean,858.0,905.0));
-  base = mix(base,navy,stripes*paintBand(lean,905.0,958.0));
-  base = mix(base,red,stripes*paintBand(lean,958.0,990.0));
+  // M stripes on the rear quarters: light blue, blue and red towards the tail, over the rear wheel
+  // at the belt line and sweeping forward down to the sill in front of it
+  float lean = x - 0.85*(y-205.0);
+  float stripes = uDecals*flank*paintBand(y,36.0,212.0);
+  base = mix(base,sky,stripes*paintBand(lean,772.0,830.0));
+  base = mix(base,navy,stripes*paintBand(lean,830.0,868.0));
+  base = mix(base,red,stripes*paintBand(lean,868.0,895.0));
   ${wells(189, 786, 75, 87, 77)}
   // black B-pillars and bumper strips
   base = mix(base,black,flank*paintBand(x,582.0,620.0)*paintBand(y,205.0,290.0));
@@ -172,6 +173,6 @@ const bmw = livery(/* glsl */ `
 export const eightiesLiveries = {
   'golf-mk2.glb': { color: '#eceeed', paint: golf },
   'vw-passat-b3.glb': { color: '#eceeed', paint: passat },
-  'audi-quattro-87.glb': { color: '#eceeed', paint: audi },
-  'bmw-m3-e30.glb': { color: '#eceeed', paint: bmw },
+  'audi-quattro-87.glb': { color: '#eceeed', paint: audi, decals: true },
+  'bmw-m3-e30.glb': { color: '#eceeed', paint: bmw, decals: true },
 };

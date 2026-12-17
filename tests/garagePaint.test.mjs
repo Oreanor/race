@@ -9,7 +9,7 @@ const { cars } = await import('../src/config/vehicle.config.ts');
 const { hexToHsv, hsvToHex } = await import('../src/components/paintColor.ts');
 const { garagePaint } = await import('../src/rendering/vehicleLayer/garagePaint.ts');
 const { loadCar, disposeObject } = await import('../src/rendering/vehicleLayer/carModel.ts');
-const { stockBodyColor } = await import('../src/rendering/vehicleLayer/bodyPaint.ts');
+const { stockBodyColor, hasDecals } = await import('../src/rendering/vehicleLayer/bodyPaint.ts');
 
 test('the colour plane preserves original paint and covers primary colours, greys and both ends of the hue strip', () => {
   for (const car of cars) {
@@ -51,7 +51,28 @@ test('a live paint uniform belongs to one preview, including after shader recomp
   assert.equal(compile(traffic).uBodyColor.value.getHexString(), 'eea319');
   assert.equal(paint.stock, '#eea319');
   assert.equal(stockBodyColor('/models/vaz2108.glb'), undefined);
-});
+test('makers\' stripes go on only by the garage switch of their own copy; traffic stays plain', async t => {
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', function (url) {
+    const data = readFileSync(new URL('../public' + url.slice(url.indexOf('/models/')), import.meta.url));
+    return this.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), '');
+  });
+  assert.deepEqual(cars.filter(c => hasDecals(c.path)).map(c => c.path).sort(), ['/models/audi-quattro-87.glb', '/models/bmw-m3-e30.glb']);
+  const bmw = cars.find(c => c.path.endsWith('/bmw-m3-e30.glb'));
+  const [preview, other, traffic] = await Promise.all([loadCar(bmw), loadCar(bmw), loadCar(bmw, true)]);
+  t.after(() => [preview, other, traffic].forEach(disposeObject));
+  const compile = root => {
+    const shader = { ...THREE.ShaderLib.phong, uniforms: {} };
+    const body = root.getObjectByName('car-model').getObjectByProperty('isMesh', true);
+    body.material.onBeforeCompile(shader, {});
+    return shader;
+  };
+  const shader = compile(preview);
+  assert.match(shader.fragmentShader, /uniform float uDecals;/);
+  assert.equal(shader.uniforms.uDecals.value, 0);
+  garagePaint(preview).decals.value = 1;
+  assert.equal(compile(preview).uniforms.uDecals.value, 1);
+  assert.equal(compile(other).uniforms.uDecals.value, 0);
+  assert.equal(compile(traffic).uniforms.uDecals.value, 0);
 
 test('models with a dedicated material expose only the colour of their own copy', async t => {
   for (const name of ['Kestrel Fighter', 'Spider Walker', 'Flying Saucer']) {

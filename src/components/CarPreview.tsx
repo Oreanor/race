@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { loadCar, disposeObject } from '@/rendering/VehicleLayer';
 import { applyBeaconPower } from '@/rendering/vehicleLayer/carModel';
 import { garagePaint, type GaragePaint } from '@/rendering/vehicleLayer/garagePaint';
-import { loadCarPaint } from '@/game/save';
+import { loadCarDecals, loadCarPaint } from '@/game/save';
+import { hasDecals } from '@/rendering/vehicleLayer/bodyPaint';
 import CarPaintPicker from './CarPaintPicker';
 import { rollWheels } from '@/rendering/vehicleLayer/wheel/carWheels';
 import type { Car } from '@/config/vehicle.config';
@@ -153,7 +154,10 @@ export default function CarPreview({ car, cars }: { car: Car; cars: Car[] }) {
     };
     const display = (m: THREE.Object3D, car: Car) => {
       const paint = garagePaint(m);
-      if (paint) paint.color.set(loadCarPaint(car.id) ?? paint.stock);
+      if (paint) {
+        paint.color.set(loadCarPaint(car.id) ?? paint.stock);
+        paint.decals.value = loadCarDecals(car.id) ? 1 : 0;
+      }
       setFinish(paint ? { car, paint } : undefined);
       const fit = measure(m);
       ({ reach, projectedHeight, height } = fit);
@@ -315,7 +319,8 @@ export default function CarPreview({ car, cars }: { car: Car; cars: Car[] }) {
       <div className="car-preview" ref={host}>
         {loading && <span className="car-preview-spinner" aria-hidden />}
       </div>
-      <CarPaintPicker key={car.id} carId={car.id} paint={finish?.car === car ? finish.paint : undefined} />
+      <CarPaintPicker key={car.id} carId={car.id} paint={finish?.car === car ? finish.paint : undefined}
+        decals={hasDecals(car.path)} />
     </>
   );
 }

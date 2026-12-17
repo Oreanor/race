@@ -73,6 +73,41 @@ export function onCarPaint(listener: (id: string, color?: string) => void) {
   return () => paintListeners.delete(listener);
 }
 
+// Cars that wear their makers' stripes; the rest stay in plain paint.
+const DECAL_STORE = 'cityRider.decals';
+let decalCars: Set<string> | undefined;
+const decalListeners = new Set<(id: string, on: boolean) => void>();
+
+function decalSet() {
+  if (decalCars) return decalCars;
+  decalCars = new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem(DECAL_STORE) ?? '[]');
+    if (Array.isArray(saved)) for (const id of saved) if (typeof id === 'string') decalCars.add(id);
+  } catch { /* missing, unreadable or private storage */ }
+  return decalCars;
+}
+
+export function loadCarDecals(id: string) {
+  return decalSet().has(id);
+}
+
+export function writeCarDecals(id: string, on: boolean) {
+  const saved = decalSet();
+  if (on) saved.add(id);
+  else saved.delete(id);
+  try {
+    if (saved.size) localStorage.setItem(DECAL_STORE, JSON.stringify([...saved]));
+    else localStorage.removeItem(DECAL_STORE);
+  } catch { /* private mode: this session only */ }
+  for (const listener of decalListeners) listener(id, on);
+}
+
+export function onCarDecals(listener: (id: string, on: boolean) => void) {
+  decalListeners.add(listener);
+  return () => decalListeners.delete(listener);
+}
+
 /** Where the save left the car, as PlayerCarry.at takes it. */
 export const savedSpot = ({ position, heading, roadAltitude, roofAltitude, jetParked }: GameSave) =>
   ({ position, heading, roadAltitude, roofAltitude, jetParked });

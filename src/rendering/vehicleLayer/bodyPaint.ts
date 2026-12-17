@@ -7,12 +7,18 @@ import { sportsLiveries } from './sportsLiveries.ts';
 import { raceLiveries } from './raceLiveries.ts';
 import { eightiesLiveries } from './eightiesLiveries.ts';
 import { markingTools } from './vehicleMarkings.ts';
+import { decalSwitch } from './garagePaint.ts';
 
 type Shader = Parameters<THREE.Material['onBeforeCompile']>[0];
 export type BodyPaint = { key: string; procedural?: boolean; matte?: boolean | 'diffuse'; compile(shader: Shader, color?: THREE.Color): string };
 
 export function stockBodyColor(path: string): string | undefined {
   return schemes[path.slice(path.lastIndexOf('/') + 1)]?.color;
+}
+
+/** Whether the scheme has makers' stripes the garage can put on or leave off (uDecals). */
+export function hasDecals(path: string): boolean {
+  return !!schemes[path.slice(path.lastIndexOf('/') + 1)]?.decals;
 }
 
 // Coverage of a band over the projected pixel, including subpixel stripes.
@@ -60,7 +66,7 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
     procedural: true,
     matte,
     compile(shader, color) {
-      shader.fragmentShader = 'uniform vec3 uBodyColor, uGlassTint;\n' + windowTrim + shader.fragmentShader;
+      shader.fragmentShader = 'uniform vec3 uBodyColor, uGlassTint;\nuniform float uDecals;\n' + windowTrim + shader.fragmentShader;
       if (file in projected) {
         shader.fragmentShader = paneEdges + liveryTools + shader.fragmentShader;
         shader.uniforms.uFarBody = { value: far ? 1 : 0 };
@@ -69,6 +75,8 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
       installFrame(shader, frame);
       shader.uniforms.uGlassTint = { value: glassTint };
       shader.uniforms.uBodyColor = { value: color ?? new THREE.Color(scheme.color) };
+      // Plain paint unless the garage puts the stripes on; traffic keeps them off.
+      shader.uniforms.uDecals = color ? decalSwitch(color) : { value: 0 };
       if (file === 'lada-niva.glb' || file === 'cadillac-ambulance.glb') {
         return scheme.paint + measuredGlass(shader, file === 'lada-niva.glb');
       }
@@ -365,7 +373,7 @@ const supraPaint = /* glsl */ `{
 }`;
 
 const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries };
-const schemes: Record<string, { color: string; paint: string }> = {
+const schemes: Record<string, { color: string; paint: string; decals?: boolean }> = {
   ...projected,
   'mustang-65.glb': { color: '#0a3984', paint: mustangPaint(true) },
   'mustang-2018.glb': { color: '#101972', paint: mustangPaint(false) },
