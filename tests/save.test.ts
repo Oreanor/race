@@ -72,8 +72,13 @@ test('a saved road level survives reload and a malformed hint is ignored', t => 
   const values = storage(t);
   writeSave({ ...run, roadAltitude: 0 });
   assert.equal(loadSave()?.roadAltitude, 0);
-  values.set('cityRider.save', JSON.stringify({ ...run, roadAltitude: 'bad' }));
+  values.set('cityRider.save', JSON.stringify({ ...run, roadAltitude: 'bad', roofAltitude: 'bad', jetParked: 1 }));
   assert.equal(loadSave()?.roadAltitude, undefined);
+  assert.equal(loadSave()?.roofAltitude, undefined);
+  assert.equal(loadSave()?.jetParked, undefined);
+  writeSave({ ...run, roofAltitude: 148.5, jetParked: true });
+  assert.equal(loadSave()?.roofAltitude, 148.5);
+  assert.equal(loadSave()?.jetParked, true);
 });
 
 test('partial progress keeps the player and gets a safe place, heading and fuel', t => {

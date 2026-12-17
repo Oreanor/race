@@ -1,4 +1,5 @@
 import { roadStart } from '../roadStart.ts';
+import { BuildingCollisions } from '../BuildingCollisions.ts';
 import { METERS_PER_DEGREE, offsetPosition, type Position } from '../VehicleController.ts';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { metersBetween } from '../meters.ts';
@@ -34,6 +35,20 @@ export function spawnRoadHeight({ map, car }: Pick<GameEngine, 'map' | 'car'>, a
   // midpoint than either the floor or any higher, non-obstructing deck.
   const overhead = map.groundAt(at, floor + MECH_CLEARANCE / 2);
   return overhead != null && overhead > floor && overhead - floor < MECH_CLEARANCE ? map.groundAt(at, 'top') : floor;
+}
+
+/**
+ * Where a saved spot stands: on the roof, pyramid or statue it was left on, else on its road level. Null
+ * while the ground there is not loaded.
+ */
+export function spawnHeight(game: Pick<GameEngine, 'map' | 'car'>, at: Position, saved?: { roadAltitude?: number; roofAltitude?: number } | null) {
+  const floor = spawnRoadHeight(game, at, saved?.roadAltitude);
+  if (floor == null || saved?.roofAltitude == null) return floor;
+  const solids = new BuildingCollisions();
+  solids.update(at, game.map.world.buildingsNear(at, 5, game.map.exaggeration));
+  const roof = solids.standAt(at, saved.roofAltitude);
+  // on steps the body rests on the higher ones around it, a little over the one under its middle
+  return roof == null ? floor : Math.max(floor, roof, Math.min(saved.roofAltitude, roof + 1));
 }
 
 /** What this part reads and drives in the game. */
@@ -138,10 +153,11 @@ export class Spawn {
   /**
    * The jet's whole rectangle is empty here: the full span of its wings wide, and longer than it at
    * both ends, `ahead` metres from its middle. `props`: no trees, lamps or poles in it either.
+   * `height`: what it stands on there, when that is not the street (a roof).
    */
-  jetFits(position: Position, heading: number, ahead = JET_AHEAD, props = false) {
+  jetFits(position: Position, heading: number, ahead = JET_AHEAD, props = false, height?: number | null) {
     const { collisions, map } = this.game;
-    const level = (spawnRoadHeight(this.game, position) ?? this.game.altitude) + WING_HEIGHT;
+    const level = (height ?? spawnRoadHeight(this.game, position) ?? this.game.altitude) + WING_HEIGHT;
     const sin = Math.sin(heading), cos = Math.cos(heading);
     const at = (along: number, side: number) => offsetPosition(position, sin * along + cos * side, cos * along - sin * side);
     // car-wide lanes side by side, each swept from behind the tail to past the nose
@@ -163,12 +179,13 @@ export class Spawn {
   /**
    * The jet may have come into a place picked for a car (changed in the menu, a save, a swap in the
    * street): with a wing in a wall it could not taxi out. Move it to the nearest street it fits in.
+   * `height`: what it stands on now; on an open roof it stays.
    */
-  settleJet() {
+  settleJet(height?: number | null) {
     const { vehicle, car } = this.game;
     if (car?.id !== FIGHTER_ID || !this.game.mapLoaded) return false;
     this.loadSpawnCollisions(vehicle.position, 120);
-    if (this.jetFits(vehicle.position, vehicle.heading)) return false;
+    if (this.jetFits(vehicle.position, vehicle.heading, undefined, undefined, height)) return false;
     const start = this.findFreeRoad(vehicle.position, JET_REACH);
     if (!start || !this.jetFits(start.position, start.heading)) return false;
     vehicle.position = [...start.position];

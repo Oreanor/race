@@ -1,5 +1,5 @@
 import { roadStart } from '../roadStart.ts';
-import { spawnRoadHeight } from './Spawn.ts';
+import { spawnHeight } from './Spawn.ts';
 import { type MapFeature } from '../WaterCollisionController.ts';
 import { cameraConfig, zoomForDistance } from '@/config/camera.config';
 import { distanceToTile } from '@/world3d/tiles/tilePlan';
@@ -132,7 +132,7 @@ export class WorldFeed {
     }
     if (this.game.settings.terrain) {
       const ground = this.game.map.hasGround()
-        ? spawnRoadHeight(this.game, this.game.vehicle.position, this.game.spawn.customSpawn?.roadAltitude) : null;
+        ? spawnHeight(this.game, this.game.vehicle.position, this.game.spawn.customSpawn) : null;
       const stalled = ground == null && now - Math.max(this.terrainRetryAt, this.game.bootAt) > 45000;
       if (stalled !== this.stalled) {
         this.stalled = stalled;

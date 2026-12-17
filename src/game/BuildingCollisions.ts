@@ -413,6 +413,26 @@ export class BuildingCollisions {
   }
 
   /**
+   * The roof at `position` to stand on again, the one nearest to `altitude`, or null off any building. The
+   * relief may read a little differently from one visit to the next, so a level that has come out inside
+   * another part (a pyramid is steps within steps) goes up to the first one that is open above.
+   */
+  standAt(position: Position, altitude: number): number | null {
+    const point = this.local(position);
+    const parts: { bottom: number; top: number }[] = [];
+    for (const polygon of this.near(point, 0)) {
+      if (polygon.bridge || !insideSolid(point, polygon.rings)) continue;
+      parts.push({ bottom: polygon.base > 0 ? polygon.crest + polygon.base : -Infinity, top: this.roofAlt(point, polygon) });
+    }
+    if (!parts.length) return null;
+    let level = parts.reduce((best, { top }) => Math.abs(top - altitude) < Math.abs(best - altitude) ? top : best, Infinity);
+    for (const { bottom, top } of parts.sort((a, b) => a.top - b.top)) {
+      if (top > level && bottom < level + UNDER_CLEARANCE) level = top;
+    }
+    return level;
+  }
+
+  /**
    * One step of the swept test. The three body probes span the car plus its
    * widest scale, so `step` must stay below the narrowest façade the engine can
    * ever put in this set — otherwise a long leap (frame hitch, tow, launch) can

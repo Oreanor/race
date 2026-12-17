@@ -84,6 +84,14 @@ test('swapping into the jet with a wing in a wall moves it out, a clear place is
   assert.equal(car.spawn.settleJet(), false);
 });
 
+test('on a roof with nothing higher around the jet stays, on a step under a wall it is moved', () => {
+  const block = world([open], rows);
+  block.game.vehicle.position = at(-17, 0);
+  block.game.map.world.buildingsNear = () => [{ rings: box(-60, -60, 50, 60), crest: 0, base: 0, roof: { eaves: 20, peak: 20, half: 0, ridgeA: null, ridgeB: null } }];
+  assert.equal(block.spawn.settleJet(20), false);
+  assert.equal(block.spawn.settleJet(5), true);
+});
+
 test('a street with nothing on it is taken before one with lamps, and a lamp post alone moves no jet', () => {
   const poles = Array.from({ length: 60 }, (_, i) => [5, i * 10 - 300]);
   const lit = street([0, -150], [0, 150]);

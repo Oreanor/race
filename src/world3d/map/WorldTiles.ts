@@ -38,7 +38,7 @@ import { TileGroup } from './frameMatrices.ts';
 import type { BuildingSolid } from '@/game/BuildingCollisions';
 import type { WorldDamage } from '@/net/worldDamage';
 import { keySeed, seededRandom } from './sharedRandom.ts';
-import { fromLandmarkFrame, toLandmarkFrame, landmarkReach, landmarkSolidsAt, landmarkSolidsNear, landmarksNear, type Landmark } from '../landmarks/registry.ts';
+import { fromLandmarkFrame, landmarkGround, toLandmarkFrame, landmarkReach, landmarkSolidsAt, landmarkSolidsNear, landmarksNear, type Landmark } from '../landmarks/registry.ts';
 
 /**
  * Casts the sun's shadow: drawn into the shadow map too (sunShadow.ts). Not what light passes
@@ -2086,6 +2086,8 @@ export class WorldTiles {
     return out;
   }
 
+  private landmarkGrounds = new Map<Landmark, number>();
+
   /**
    * The landmarks' own solids near a point (their OSM parts are left out of the tiles): legs, floors,
    * shafts; a long one, the Kremlin's wall, only its pieces near the point, each on its own ground.
@@ -2112,8 +2114,13 @@ export class WorldTiles {
     return out;
   }
 
+  /** The same ground the model is drawn on; while a tile under it is out, the last one known (the model keeps its own too). */
   private landmarkGround(landmark: Landmark, exaggeration: number) {
-    return exaggeration ? (this.groundAt(landmark.anchor[0], landmark.anchor[1]) ?? 0) : 0;
+    if (!exaggeration) return 0;
+    const ground = landmarkGround(landmark, (lng, lat) => this.groundAt(lng, lat));
+    if (ground == null) return this.landmarkGrounds.get(landmark) ?? this.groundAt(landmark.anchor[0], landmark.anchor[1]) ?? 0;
+    this.landmarkGrounds.set(landmark, ground);
+    return ground;
   }
 
   /**

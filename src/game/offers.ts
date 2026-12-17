@@ -29,7 +29,7 @@ export type PlayerCarry = {
   fuel: number;
   hpRatio: number;
   /** page reload: keep the car where it was */
-  at?: { position: [number, number]; heading: number; roadAltitude?: number };
+  at?: { position: [number, number]; heading: number; roadAltitude?: number; roofAltitude?: number; jetParked?: boolean };
   /** road coins already collected (reload only) */
   collected?: string[];
   /** what we owe the bank (one network, one loan at a time) */

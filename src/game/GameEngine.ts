@@ -37,7 +37,7 @@ import { ThreeMap } from '@/world3d/map/ThreeMap';
 import { EVACUATION_COST, FuelTank } from './Fuel.ts';
 import { atStation, nearestStation, SERVICE_REACH, type CivicKind, type Station } from './poi.ts';
 import { metersBetween, offsetMeters } from './meters.ts';
-import { kmhToMs, msToKmh } from './units.ts';
+import { GRAVITY, kmhToMs, msToKmh } from './units.ts';
 import { fuelStationsLayer } from '@/rendering/FuelStationsLayer';
 import { landmarksLayer } from '@/rendering/LandmarksLayer';
 import { trainsLayer } from '@/rendering/TrainsLayer';
@@ -55,7 +55,7 @@ import { CameraRig, CAMERA_STORE } from './CameraRig.ts';
 import { SoundScene } from './SoundScene.ts';
 import { WorldFeed } from './world/WorldFeed.ts';
 import { Ground } from './Ground.ts';
-import { Spawn, spawnRoadHeight } from './world/Spawn.ts';
+import { Spawn, spawnHeight, spawnRoadHeight } from './world/Spawn.ts';
 import { Combat } from './Combat.ts';
 import { Places } from './world/Places.ts';
 import { Missions } from './events/Missions.ts';
@@ -444,7 +444,7 @@ export class GameEngine {
   }
 
   private carry: PlayerCarry | null = null;
-  private pendingSpawnRoad: { position: Position; roadAltitude?: number } | null = null;
+  private pendingSpawnRoad: { position: Position; roadAltitude?: number; roofAltitude?: number } | null = null;
 
   private releaseStartupCars?: () => void;
 
@@ -1321,7 +1321,7 @@ export class GameEngine {
       this.ground.wasOnRamp = false;
       this.ground.wheelTargets.ready = false;
     }
-    if (inStreet && changed && this.driving && !leavingFlight && this.isFighter() && this.spawn.settleJet()) {
+    if (inStreet && changed && this.driving && !leavingFlight && this.isFighter() && this.spawn.settleJet(this.altitude)) {
       this.altitude = this.map.groundAt(this.vehicle.position, null) ?? this.altitude;
       this.ground.wheelTargets.ready = false;
     }
@@ -1789,6 +1789,14 @@ export class GameEngine {
     this.onEventOffer(null);
   }
 
+  /** The height we stand at on a building or a monument (or are above it at), undefined over open ground. */
+  private roofUnder() {
+    const at = this.vehicle.position;
+    const roof = this.collisions.supportAt(at, this.altitude + 0.6);
+    if (roof == null || roof < (this.map.groundAt(at, null) ?? -Infinity) + 0.3) return undefined;
+    return this.altitude < roof + 1 ? Math.max(roof, this.altitude) : roof;
+  }
+
   /** Snapshot for localStorage so a refresh lands back mid-drive. */
   snapshot(place: { name: string; country: string; coords: [number, number] }): GameSave | null {
     if (!this.runReady) return null;
@@ -1806,6 +1814,8 @@ export class GameEngine {
       roadAltitude: this.settings?.terrain
         ? this.map.groundAt(this.vehicle.position, this.altitude) ?? this.pendingSpawnRoad?.roadAltitude
         : undefined,
+      roofAltitude: this.pendingSpawnRoad ? this.pendingSpawnRoad.roofAltitude : this.roofUnder(),
+      jetParked: !savedCar && this.isFighter() && !this.fighter.airborne && !this.fighter.buried || undefined,
       heading: this.vehicle.heading,
       place: { name: place.name, country: place.country, coords: [...place.coords] as [number, number] },
       collected,
@@ -2418,9 +2428,14 @@ export class GameEngine {
       this.pendingSpawnRoad = null;
       return;
     }
-    const ground = spawnRoadHeight(this, pending.position, pending.roadAltitude);
+    const ground = spawnHeight(this, pending.position, pending);
     if (ground == null) return;
     this.pendingSpawnRoad = null;
+    // the roof must carry us from the first step, before the walls around are next gathered
+    if (pending.roofAltitude != null) {
+      this.spawn.loadSpawnCollisions(pending.position, 120);
+      this.collisionDirty = true;
+    }
     this.altitude = ground;
     this.ground.wheelTargets.ready = false;
     this.ground.airborne = false;
@@ -2504,8 +2519,9 @@ export class GameEngine {
       this.renderVehicle.reset(this.vehicle);
       this.accumulator = 0;
     }
-    // The place may have been picked for a car, or saved in the air.
-    const moved = starting && this.isFighter() && this.spawn.settleJet();
+    // The place may have been picked for a car, or saved in the air; where the jet stood, it stands again.
+    const moved = starting && this.isFighter() && !this.spawn.customSpawn?.jetParked
+      && this.spawn.settleJet(spawnHeight(this, this.vehicle.position, this.spawn.customSpawn));
     // First pull-out: buy the intro car if it isn't already in the garage
     if (starting && !this.garage.has(this.car.id)) {
       if (!isShopCar(this.car.id)) {
@@ -2525,8 +2541,9 @@ export class GameEngine {
     if (this.spawn.spawnMarker) this.spawn.spawnMarker.getElement().style.display = 'none';
     // Disable map interactivity while driving
     this.map.setInteractive({ pan: false, rotate: false });
-    if (starting && this.settings.terrain && !this.isSaucer()) {
-      this.pendingSpawnRoad = { position: [...this.vehicle.position], roadAltitude: moved ? undefined : this.spawn.customSpawn?.roadAltitude };
+    const saved = moved ? null : this.spawn.customSpawn;
+    if (starting && (this.settings.terrain || saved?.roofAltitude != null) && !this.isSaucer()) {
+      this.pendingSpawnRoad = { position: [...this.vehicle.position], roadAltitude: saved?.roadAltitude, roofAltitude: saved?.roofAltitude };
       this.settleSpawnRoad();
     }
     if (starting && this.isSaucer()) this.spawnSaucer();
@@ -2798,6 +2815,7 @@ export class GameEngine {
 
   private resetFighter() {
     this.fighter.reset();
+    this.fighterDrop = 0;
     this.fighterSteadyView = 0;
     this.fighterStreamAt = 0;
     this.map.setFlightStream(null);
@@ -2972,6 +2990,9 @@ export class GameEngine {
     this.ground.beginPlunge(level);
   }
 
+  /** how fast the jet is dropping off the edge of a roof (m/s) */
+  private fighterDrop = 0;
+
   private stepFighter(dt: number, keys: ReadonlySet<string>, tethered = false) {
     if (tethered && !this.fighter.invulnerable && this.vehicle.speed > WEB_CRAWL) this.vehicle.speed *= Math.exp(-dt * 3.5);
     const heading = this.vehicle.heading;
@@ -2986,7 +3007,10 @@ export class GameEngine {
     const result = this.fighter.step(dt, this.vehicle, this.altitude, dying ? new Set<string>() : keys, dying ? { x: 0, y: 0 } : cursor, {
       surface: p => {
         const water = this.map.waterLevelAt(p);
-        const ground = this.map.groundAt(p, this.altitude);
+        // on its wheels a roof it was left on carries it; in the air a roof is an obstacle
+        const roof = this.fighter.airborne ? null : this.collisions.supportAt(p, this.altitude + 0.6);
+        const terrain = this.map.groundAt(p, this.altitude);
+        const ground = roof == null ? terrain : Math.max(terrain ?? -Infinity, roof);
         return ground == null && water == null ? null : { ground: Math.max(ground ?? -Infinity, water ?? -Infinity), water: water != null && (ground == null || water >= ground - 0.3) };
       },
       blocked: (from, altitude, to, nextAltitude, taxiSpeed) => {
@@ -3002,7 +3026,15 @@ export class GameEngine {
         return { wall: normal && Math.abs(normal[1]) < 0.5 ? [normal[0], normal[2]] : undefined };
       },
     }, !this.fuel.empty, tethered);
-    this.altitude = result.altitude;
+    // Rolled off the edge of a roof it drops, it does not appear at the bottom.
+    const drop = this.altitude - result.altitude;
+    if (!this.fighter.airborne && !result.event && (drop > 0.6 || this.fighterDrop > 0 && drop > 0)) {
+      this.fighterDrop += GRAVITY * dt;
+      this.altitude = Math.max(result.altitude, this.altitude - this.fighterDrop * dt);
+    } else {
+      this.fighterDrop = 0;
+      this.altitude = result.altitude;
+    }
     // At the top of the half-loop, the same inverted pose is expressed on the reverse heading.
     if (Math.abs(this.vehicle.heading - heading) > Math.PI / 2) {
       this.renderVehicle.capture(this.vehicle);
@@ -3480,7 +3512,7 @@ export class GameEngine {
       this.renderVehicle.reset(this.vehicle);
       if (!this.mapShown) {
         if (this.settings.terrain) {
-          const ground = spawnRoadHeight(this, this.vehicle.position, this.spawn.customSpawn?.roadAltitude);
+          const ground = spawnHeight(this, this.vehicle.position, this.spawn.customSpawn);
           if (ground != null) this.altitude = ground;
         } else this.altitude = 0;
         const view = this.camera.introView();

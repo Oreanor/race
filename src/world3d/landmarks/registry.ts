@@ -454,6 +454,23 @@ function inside(x: number, z: number, ring: [number, number][]) {
   return hit;
 }
 
+/**
+ * The ground a landmark stands on, for its model and its solids alike, or null while a tile under it is not in.
+ * A sunk one (a pyramid) stands on the mean of its corners: the relief there may hold the monument itself, as at
+ * Giza, where the middle reads 35 m over the sand.
+ */
+export function landmarkGround(l: Landmark, groundAt: (lng: number, lat: number) => number | null): number | null {
+  if (!l.sink) return groundAt(l.anchor[0], l.anchor[1]);
+  const [x0, , z0, x1, , z1] = l.bounds;
+  let sum = 0;
+  for (const [x, z] of [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]) {
+    const height = groundAt(...fromLandmarkFrame(l, x, z));
+    if (height == null) return null;
+    sum += height;
+  }
+  return sum / 4;
+}
+
 /** Whether a map building whose middle is here gives way to a landmark's model. */
 export function clearedByLandmark(lng: number, lat: number, span = 0) {
   for (const l of LANDMARKS) {

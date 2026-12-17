@@ -37,6 +37,7 @@ const { Dealership } = await import('../src/game/economy/Dealership.ts');
 const { Ground } = await import('../src/game/Ground.ts');
 const { DragonFlight } = await import('../src/game/mech/DragonFlight.ts');
 const { BuildingCollisions } = await import('../src/game/BuildingCollisions.ts');
+const { Spawn } = await import('../src/game/world/Spawn.ts');
 const { Heist } = await import('../src/game/crime/Heist.ts');
 const { Race } = await import('../src/game/events/Race.ts');
 const { Missions } = await import('../src/game/events/Missions.ts');
@@ -1301,6 +1302,72 @@ test('a mech resumes on a bridge deck and keeps a saved underpass only with head
   delayed.altitude = 10;
   delayed.settleSpawnRoad();
   assert.equal(delayed.altitude, 10, 'the initial level is only applied once');
+});
+
+test('after a reload the mech and the parked jet stand where they stood on a stepped monument', () => {
+  const at = [0, 0];
+  const square = half => [[[-half, -half], [half, -half], [half, half], [-half, half]].map(([e, n]) => offsetPosition(at, e, n))];
+  const flat = top => ({ eaves: top, peak: top, half: 0, ridgeA: null, ridgeB: null });
+  // steps within steps on the sand at 10 m, over relief that holds the monument itself
+  let shift = 0;
+  const steps = () => [[40, 8], [30, 16], [20, 24]].map(([half, top]) => ({ rings: square(half), crest: 10 + shift, roof: flat(top), base: 0 }));
+  const map = {
+    relief: true, exaggeration: 1, groundAt: () => 20, waterLevelAt: () => null, isDeckAt: () => false,
+    raycastBuildings: () => null, taxiProbeBlocked: () => false, viewSize: () => ({ width: 800, height: 600 }),
+    world: { buildingsNear: steps }, setInteractive() {}, setScreenStream() {}, setFlightStream() {}, setMinimumViewDistance() {},
+  };
+  const start = (id, position, customSpawn) => {
+    const game = Object.assign(Object.create(GameEngine.prototype), {
+      settings: { terrain: true }, car: cars.find(car => car.id === id), garage: new Set([id]), runReady: true,
+      map, vehicle: new VehicleController([...position], 1), renderVehicle: { reset() {}, capture() {} }, altitude: 0, keys: new Set(),
+      driving: false, setMapViewUi() {}, onApproach() {}, modelRoll: 0, modelPitch: 0, hauler: { hangAltitude: null },
+      rampTool: { lift: () => null }, collisions: new BuildingCollisions(), water: { covers: () => false, collect() {} },
+      fighter: new Fighter(), fighterDrop: 0, combat: { dying: false }, fuel: { empty: false, ratio: 1 }, board: {}, crime: {},
+      coins: { collectedPickups: new Map() }, shops: { loanDebt: 0 }, earnedTransport: new Set(), pendingSpawnRoad: null,
+      webbedUntil: 0, mapLoaded: true,
+    });
+    game.spawn = new Spawn(game);
+    game.spawn.customSpawn = { position, heading: 1, ...customSpawn };
+    game.spawn.settleJet = () => assert.fail('a jet that stood here looks for no street');
+    game.ground = new Ground(game);
+    game.ground.trainShot = () => null;
+    assert.ok(game.setDriving(true, false));
+    return game;
+  };
+  const place = { name: 'x', country: '', coords: at };
+  for (const [east, height] of [[0, 34], [25, 26], [35, 20]]) {
+    const spot = offsetPosition(at, east, 0);
+    shift = 0;
+    const mech = start(MECH_ID, spot, { roadAltitude: 20, roofAltitude: height });
+    assert.equal(mech.altitude, height, 'the mech, ' + east);
+    for (let i = 0; i < 30; i++) mech.ground.plantWheels(1 / 60, i * 17, mech.vehicle);
+    assert.ok(Math.abs(mech.altitude - height) < 0.01 && !mech.ground.airborne);
+    const saved = mech.snapshot(place);
+    assert.equal(saved.roofAltitude, height > 20 ? height : undefined);
+    assert.equal(saved.jetParked, undefined);
+
+    const jet = start(FIGHTER_ID, spot, { roadAltitude: 20, roofAltitude: height, jetParked: true });
+    for (let i = 0; i < 30; i++) jet.stepFighter(1 / 60, new Set());
+    assert.equal(jet.altitude, height, 'the jet, ' + east);
+    assert.deepEqual(jet.vehicle.position, spot);
+    assert.equal(jet.snapshot(place).jetParked, true);
+  }
+  // the relief read lower or higher than when it was saved: still on top of a step, never inside one
+  for (shift of [-5, -1, 1, 5]) {
+    assert.equal(start(MECH_ID, at, { roofAltitude: 34 }).collisions.blocked(at, at, 1, 1, 34 + shift), false);
+    const height = start(MECH_ID, at, { roofAltitude: 34 }).altitude;
+    assert.ok(height >= 34 + shift && height <= 35 + shift, 'shift ' + shift + ': ' + height);
+  }
+  shift = 0;
+  // rolled off the top it drops to the next step instead of appearing on it
+  const jet = start(FIGHTER_ID, offsetPosition(at, 19.9, 0), { roofAltitude: 34, jetParked: true });
+  jet.vehicle.heading = Math.PI / 2;
+  jet.vehicle.speed = 6;
+  jet.stepFighter(1 / 60, new Set());
+  jet.stepFighter(1 / 60, new Set());
+  assert.ok(jet.altitude > 33 && jet.altitude < 34, String(jet.altitude));
+  for (let i = 0; i < 120; i++) jet.stepFighter(1 / 60, new Set(['KeyS']));
+  assert.equal(jet.altitude, 26);
 });
 
 test('the dinosaur lands on a narrow roof under the edge of one sole', () => {
@@ -5163,6 +5230,32 @@ test('the lizard finds the edge of a one-storey roof when the forward wall ray m
   assert.ok(body.position[1] < edge && altitude > 0);
 });
 
+test('a pyramid is stood on where it is drawn, though the relief holds a hill in its middle', async () => {
+  const { LANDMARKS, fromLandmarkFrame, landmarkGround, toLandmarkFrame } = await import('../src/world3d/landmarks/registry.ts');
+  const pyramid = LANDMARKS.find(l => l.id === 'pyramid_khufu');
+  const [lng, lat] = pyramid.anchor;
+  // Giza's relief: sand at 64 m, 99 m under the middle of the monument
+  let loaded = true;
+  const groundAt = (x, y) => {
+    const [e, n] = toLandmarkFrame(pyramid, x, y);
+    const aside = Math.max(Math.abs(e), Math.abs(n));
+    if (!loaded && aside > 100) return null;
+    return 64 + 35 * Math.max(0, 1 - aside / 100);
+  };
+  const world = Object.assign(Object.create(WorldTiles.prototype), { tiles: new Map(), landmarkGrounds: new Map(), eachFootprint: () => {}, groundAt });
+  const drawn = landmarkGround(pyramid, groundAt);
+  assert.ok(Math.abs(drawn - 64) < 0.01);
+  const top = drawn + pyramid.dimensionsMeters[1];
+  assert.ok(Math.abs(world.roofAt(lng, lat, 1) - top) < 0.01);
+  assert.ok(Math.abs(Math.max(...world.buildingsNear([lng, lat], 60, 1).map(b => b.crest + b.roof.peak)) - top) < 0.01);
+  // half-way up a face: within half a step of the drawn slope
+  const face = fromLandmarkFrame(pyramid, pyramid.dimensionsMeters[0] / 4, 0);
+  assert.ok(Math.abs(world.roofAt(...face, 1) - (drawn + pyramid.dimensionsMeters[1] / 2)) < 3.1);
+  // a tile under one corner goes out: the solids stay with the model
+  loaded = false;
+  assert.ok(Math.abs(world.roofAt(lng, lat, 1) - top) < 0.01);
+});
+
 test('the shadow receiver ray distinguishes the roof from the facade of the same building', () => {
   const origin = [-8.8, 40.15];
   const point = (e, n) => offsetPosition(origin, e, n);
@@ -6471,7 +6564,7 @@ test('a taxiing fighter knocks down trees and poles with its nose and both wings
   const vehicle = new VehicleController([0, 0], 0);
   const game = Object.assign(Object.create(GameEngine.prototype), {
     map, fighter: new Fighter(), vehicle, altitude: 0, combat: { dying: false }, fuel: { empty: false },
-    ground: { trainShot: () => null }, audio: { knocked: kind => sounds.push(kind) },
+    collisions: new BuildingCollisions(), ground: { trainShot: () => null }, audio: { knocked: kind => sounds.push(kind) },
   });
   const roll = kmh => {
     vehicle.speed = kmh / 3.6 + 2 / 60; // compensate for one tick of coasting

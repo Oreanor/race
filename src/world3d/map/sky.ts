@@ -2,16 +2,18 @@ import * as THREE from 'three';
 import type { Lighting } from './lighting.ts';
 import { FAINTEST, GALACTIC, MILKY_REACH, milkyWayMap, skyTurn, starField } from './stars.ts';
 import { faintestStar } from './cityGlow.ts';
+import { Clouds } from './clouds.ts';
+import type { CloudCover } from '../cloudCover.ts';
 import { SKY_LIGHT, skyUniforms } from './shaders/skyLight.ts';
 
 // The sky behind everything: its colour (the one the haze takes too, see shaders/skyLight), the
 // sun, the moon and the stars at their real places. Drawn first, over the whole frame, from each
 // pixel's own direction: the sun and the moon are in the same pass, so there is no card with a
-// square edge for a glow to be cut off at.
+// square edge for a glow to be cut off at. The clouds (clouds.ts) go over all of them.
 
-/** Half the width of the sun's disc, radians: about twice the real one, to read at a game's field of view. */
-export const SUN_RADIUS = 0.0105;
-const MOON_RADIUS = 0.019;
+/** Half the width of the sun's disc, radians: three times the real one, to hold its own among the clouds. */
+export const SUN_RADIUS = 0.0148;
+const MOON_RADIUS = 0.025;
 /** The disc's light (linear). Far above white: the last pass finds the sun by it (postFx). */
 const SUN_LIGHT = 42;
 
@@ -182,6 +184,14 @@ export type SkyView = {
   seconds: number;
   /** the towns' light in the sky, in wild skies (cityGlow) */
   glow: number;
+  renderer: THREE.WebGLRenderer;
+  /** the place under the eye */
+  at: readonly [lng: number, lat: number];
+  cover: CloudCover;
+  /** the moment the sky is lit for, ms */
+  shown: number;
+  /** the moment now, ms, when it is not the machine's (the stand) */
+  real?: number;
 };
 
 export class SkyBodies {
@@ -189,12 +199,13 @@ export class SkyBodies {
   private milky = milkyWayMap();
   private dome = skyDome(this.milky);
   private stars = starPoints();
+  readonly clouds = new Clouds();
   private glow = -1;
   private turn = new THREE.Matrix3();
   private near = new THREE.Vector3();
   private corner = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
 
-  constructor() { this.group.add(this.dome, this.stars); }
+  constructor() { this.group.add(this.dome, this.stars, this.clouds.mesh); }
 
   update(view: SkyView, light: Lighting) {
     const u = this.dome.material.uniforms;
@@ -253,12 +264,18 @@ export class SkyBodies {
     s.uMoonDir.value.copy(light.moonDir);
     u.uGalactic.value.copy(GALACTIC).multiply(this.inverse.copy(this.turn).transpose());
     u.uMilkyLight.value = 0.15 * dark * (1 - THREE.MathUtils.smoothstep(glow, 0.3, 3.2));
+
+    const forward = this.forward.copy(u.uRay.value).normalize();
+    this.clouds.update({ renderer: view.renderer, at: view.at, eye: view.eye, cover: view.cover, shown: view.shown,
+      forward, corner: Math.min(forward.dot(a.normalize()), forward.dot(b.normalize()), forward.dot(c.normalize())) }, light, performance.now(), view.real);
   }
   private inverse = new THREE.Matrix3();
   private horizon = new THREE.Color();
+  private forward = new THREE.Vector3();
 
   dispose() {
     for (const object of [this.dome, this.stars]) { object.geometry.dispose(); object.material.dispose(); }
     this.milky.dispose();
+    this.clouds.dispose();
   }
 }

@@ -372,7 +372,10 @@ test('a GPU reset discards stale fences and requeues only already uploaded tiles
   map.renderer.setClearColor = () => {};
   map.triggerRepaint = () => events.push('repaint');
   for (const key of ['sunShadow', 'nearShadow', 'movingShadow']) map[key] = new SunShadow(shadowUniforms());
+  let forgotten = 0;
+  map.sky = { clouds: { forget: () => { forgotten++; } } };
   map.loseContext();
+  assert.equal(forgotten, 1, 'the clouds are painted anew');
   assert.equal(map.contextLost, true);
   assert.equal(map.bootDrawReady(), false);
   assert.equal(map.startupProgramsReady(), false);

@@ -9,13 +9,14 @@ const { ticketPrice } = await import('../src/game/Travel.ts');
 const { cars, dealershipCars } = await import('../src/config/vehicle.config.ts');
 const { FIGHTER_ID } = await import('../src/game/Fighter.ts');
 const { MECH_ID, TANK_ID } = await import('../src/game/mech/MechSpec.ts');
+const { BuildingCollisions } = await import('../src/game/BuildingCollisions.ts');
 
 const place = { name: 'Coimbra', country: 'Portugal', coords: [-8.42, 40.2] };
 
 function session() {
   const car = dealershipCars[0];
   return Object.assign(Object.create(GameEngine.prototype), {
-    car, vehicle: { position: [...place.coords], heading: 0, speed: 0 }, renderVehicle: { reset() {} },
+    car, vehicle: { position: [...place.coords], heading: 0, speed: 0 }, renderVehicle: { reset() {} }, collisions: new BuildingCollisions(),
     spawn: { spawnResolved: true, onSpawnSet() {} }, runReady: false, fuel: new FuelTank(car.fuel),
     shops: {}, crime: { bankShut: new Map(), abandon() {} }, race: { dropFinish() {} },
     coins: { pickups: new Map(), syncRoadPickups() {} },

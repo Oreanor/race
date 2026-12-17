@@ -99,6 +99,12 @@ const groups: { title: string; stands: Stand[] }[] = [
         params: 'm=<форма> одна форма · season=0…3 весна…зима · мышью — осмотреться',
       },
       {
+        path: '/cloud-check', title: 'Облака',
+        about: 'Одно небо без города: облачность, место, время суток. Зажатая T гонит часы, как в игре.',
+        links: [['Днём', '?clouds=0.4'], ['Закат', '?clouds=0.5&time=evening'], ['Ночь', '?clouds=0.4&time=night'], ['Гиза по климату', '?at=31.13,29.97'], ['Только верхний слой', '?low=0&high=0.6&heaps=0']],
+        params: 'at=<долгота,широта> · time=day|morning|evening|night|12:30 · clouds=0…1 (или low, high) · heaps=0 без кучевых · look=<азимут:высота> · run=<во сколько раз быстрее> · clock=<сдвиг, с> · slots=1 сами картинки',
+      },
+      {
         path: '/landmarks', title: 'Достопримечательности',
         about: 'Модели на открытой лужайке, рядом человек, машина и шестиэтажный дом для масштаба.',
         links: [['Эйфелева башня', '?id=eiffel_tower'], ['Кремль', '?id=moscow_kremlin'], ['Колизей', '?id=colosseum'], ['Статуя Свободы', '?id=statue_of_liberty'], ['Саграда Фамилия', '?id=sagrada_familia']],

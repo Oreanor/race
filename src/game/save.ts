@@ -13,6 +13,10 @@ export type GameSave = {
   position: [number, number];
   /** Which road level to restore at a bridge. The loaded map supplies the actual height. */
   roadAltitude?: number;
+  /** Standing on a building or a monument: how high. Without it a reload put us on the ground inside its walls. */
+  roofAltitude?: number;
+  /** The jet stood here on its wheels: it goes back to this very place, no street is looked for. */
+  jetParked?: boolean;
   heading: number;
   place: { name: string; country: string; coords: [number, number] };
   /** road coin ids already taken — stay gone after reload */
@@ -131,6 +135,8 @@ export function loadSave(): GameSave | null {
     };
     if (!Number.isFinite(data.heading)) data.heading = 0;
     if (!Number.isFinite(data.roadAltitude)) delete data.roadAltitude;
+    if (!Number.isFinite(data.roofAltitude)) delete data.roofAltitude;
+    if (data.jetParked !== true) delete data.jetParked;
     data.fuel = Number.isFinite(data.fuel) ? Math.max(0, Math.min(1, data.fuel)) : 1;
     if (!Number.isFinite(data.story)) delete data.story;
     if (!Number.isFinite(data.loan)) delete data.loan;

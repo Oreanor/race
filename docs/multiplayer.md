@@ -66,6 +66,10 @@ style and the time of day (and the season that goes with the date).
   lasers, flames) and the bursts of rockets and fireballs are shown and heard by the others
   at once and not kept. Sizes, turns and the way a fence panel falls are seeded by the place
   or the prop (`world3d/map/sharedRandom.ts`), not drawn by chance, so they come out alike.
+- **Clouds** are not sent at all: each page works them out from the place and the clock
+  (`world3d/map/clouds.ts`), the cover from the server's one answer for the area
+  (`/api/weather`), so the same ones stand over everybody. Turning the time of day moves
+  one's own clouds on a little; back at the real time they are the common ones again.
 - Not shared: coins (each player's own reward), the restore of a prop or pane long after it
   fell (each page stands it up again once it has been out of sight a while).
 

@@ -544,7 +544,7 @@ export default function Game() {
         money: save.money,
         fuel: save.fuel,
         hpRatio: savedHealthRatio(save),
-        at: { position: save.position, heading: save.heading, roadAltitude: save.roadAltitude },
+        at: { position: save.position, heading: save.heading, roadAltitude: save.roadAltitude, roofAltitude: save.roofAltitude, jetParked: save.jetParked },
         collected: save.collected ?? [],
         loan: Number.isFinite(save.loan) ? save.loan : 0,
         garage: ownedVehicles(Array.isArray(save.garage) ? save.garage : [save.carId], save.earnedTransport ?? []),
@@ -563,6 +563,8 @@ export default function Game() {
       const heading = nextPlace ? where.heading * Math.PI / 180 : save.heading;
       const position = nextPlace ? [...where.coords] as [number, number] : save.position;
       const roadAltitude = nextPlace ? undefined : save.roadAltitude;
+      const roofAltitude = nextPlace ? undefined : save.roofAltitude;
+      const jetParked = nextPlace ? undefined : save.jetParked;
       writeSave({
         ...save,
         place: { name: where.name, country: where.country, coords: [...where.coords] as [number, number] },
@@ -570,6 +572,8 @@ export default function Game() {
         position,
         heading,
         roadAltitude,
+        roofAltitude,
+        jetParked,
       });
       keepPurse(save.money);
       setMenuHealthRatio(savedHealthRatio(save));
@@ -586,7 +590,7 @@ export default function Game() {
         collected: save.collected,
         // resume-style `at` at the destination — skips intro re-buy, map opens on the new city
         hpRatio: savedHealthRatio(save),
-        at: { position, heading, roadAltitude },
+        at: { position, heading, roadAltitude, roofAltitude, jetParked },
       };
       return;
     }
@@ -903,7 +907,7 @@ export default function Game() {
             money: save.money,
             fuel: save.fuel,
             hpRatio: savedHealthRatio(save),
-            at: { position: save.position, heading: save.heading, roadAltitude: save.roadAltitude },
+            at: { position: save.position, heading: save.heading, roadAltitude: save.roadAltitude, roofAltitude: save.roofAltitude, jetParked: save.jetParked },
             collected: save.collected ?? [],
             loan: save.loan ?? 0,
             garage: save.garage ?? [save.carId],
