@@ -5248,9 +5248,35 @@ test('a pyramid is stood on where it is drawn, though the relief holds a hill in
   const top = drawn + pyramid.dimensionsMeters[1];
   assert.ok(Math.abs(world.roofAt(lng, lat, 1) - top) < 0.01);
   assert.ok(Math.abs(Math.max(...world.buildingsNear([lng, lat], 60, 1).map(b => b.crest + b.roof.peak)) - top) < 0.01);
-  // half-way up a face: within half a step of the drawn slope
-  const face = fromLandmarkFrame(pyramid, pyramid.dimensionsMeters[0] / 4, 0);
-  assert.ok(Math.abs(world.roofAt(...face, 1) - (drawn + pyramid.dimensionsMeters[1] / 2)) < 3.1);
+  // anywhere on its faces, up the middle of one and up a hip: stood on just where the slope is drawn
+  const [width, height, depth] = pyramid.dimensionsMeters;
+  const slope = (x, z) => drawn + height * (1 - Math.max(Math.abs(x) / (width / 2), Math.abs(z) / (depth / 2)));
+  const collisions = new BuildingCollisions();
+  collisions.update([lng, lat], world.buildingsNear([lng, lat], 200, 1));
+  for (let k = 0.5; k < 114; k += 0.75) {
+    for (const [x, z] of [[k, 0], [0, -k], [k * 0.8, k * 0.8], [-k, k * 0.3]]) {
+      const at = fromLandmarkFrame(pyramid, x, z), want = slope(x, z);
+      assert.ok(Math.abs(world.roofAt(...at, 1) - want) < 0.02, `roofAt ${x}, ${z}`);
+      assert.ok(Math.abs(collisions.supportAt(at) - want) < 0.02, `supportAt ${x}, ${z}`);
+    }
+  }
+  // a shot level at the face meets it where it is drawn, not a step in front or behind
+  for (const up of [3, 20, 47.5, 90, 125]) {
+    const hit = world.raycastBuildings(fromLandmarkFrame(pyramid, 200, 7), drawn + up, fromLandmarkFrame(pyramid, 0, 7), drawn + up, 1);
+    const [x] = toLandmarkFrame(pyramid, ...hit.point);
+    assert.ok(Math.abs(x - width / 2 * (1 - up / height)) < 1, `at ${up} m: ${x}`);
+  }
+  // the mech stood on a face stays put, walks along it and down it, and the next step up is still a wall
+  const body = { stepAltitude: 0, altitude: 0, height: 4.5, pitch: 0 };
+  const on = (x, z) => { const at = fromLandmarkFrame(pyramid, x, z); body.altitude = body.stepAltitude = slope(x, z); return at; };
+  const where = on(52, 10);
+  assert.deepEqual(collisions.resolve(where, where, 0, 1, body), { position: where, stopped: false, slid: false });
+  assert.equal(collisions.resolve(where, fromLandmarkFrame(pyramid, 52, 11), 0, 1, body).stopped, false, 'along it');
+  assert.equal(collisions.resolve(where, fromLandmarkFrame(pyramid, 53, 10), Math.PI / 2, 1, body).stopped, false, 'down it');
+  const below = on(57, 10);
+  assert.ok(collisions.blocked(below, fromLandmarkFrame(pyramid, 55.5, 10), -Math.PI / 2, 1, body), 'up the steps');
+  const car = on(-200, 0);
+  assert.ok(collisions.blocked(car, fromLandmarkFrame(pyramid, -114, 0), Math.PI / 2, 1, { ...body, altitude: drawn, stepAltitude: drawn }), 'a car from the sand');
   // a tile under one corner goes out: the solids stay with the model
   loaded = false;
   assert.ok(Math.abs(world.roofAt(lng, lat, 1) - top) < 0.01);

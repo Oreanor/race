@@ -75,10 +75,38 @@ export type RoofProfile = {
   half: number;
   ridgeA: RoofPoint | null;
   ridgeB: RoofPoint | null;
+  /**
+   * A pyramid roof: the skin climbs straight from the eaves all along the outline to the peak over ridgeA (a
+   * pyramid's faces). It is stood on, and its walls are only as high as its eaves.
+   */
+  hip?: boolean;
 };
 
-/** Height of the roof skin above the building base at (x, z). */
+/**
+ * A pyramid roof's height over the base at (x, z), `outline` its convex outer ring (same frame): the share of
+ * the way from the outline in to the apex, along the line through both.
+ */
+export function hipClearance(x: number, z: number, outline: readonly (readonly [number, number])[], roof: RoofProfile) {
+  const apex = roof.ridgeA;
+  if (!apex) return roof.eaves;
+  const dx = x - apex.x, dz = z - apex.z;
+  // how far along apex → point the outline is: the point is 1 / that of the way out
+  let reach = Infinity;
+  for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) {
+    const [px, pz] = outline[j], ex = outline[i][0] - px, ez = outline[i][1] - pz;
+    const den = dx * ez - dz * ex;
+    if (Math.abs(den) < 1e-12) continue;
+    const s = ((px - apex.x) * ez - (pz - apex.z) * ex) / den;
+    const u = ((px - apex.x) * dz - (pz - apex.z) * dx) / den;
+    if (u >= -1e-9 && u <= 1 + 1e-9 && s > 1e-9) reach = Math.min(reach, s);
+  }
+  if (!Number.isFinite(reach)) return roof.peak;
+  return roof.peak - (roof.peak - roof.eaves) * Math.min(1, 1 / reach);
+}
+
+/** Height of the roof skin above the building base at (x, z); a pyramid roof's here is its eaves (see hipClearance). */
 export function roofClearanceAt(x: number, z: number, roof: RoofProfile) {
+  if (roof.hip) return roof.eaves;
   if (roof.half <= 0 || !roof.ridgeA || !roof.ridgeB) return roof.peak;
   const ax = roof.ridgeA.x, az = roof.ridgeA.z;
   const bx = roof.ridgeB.x, bz = roof.ridgeB.z;

@@ -1,5 +1,5 @@
 import { METERS_PER_DEGREE, type Position } from './VehicleController.ts';
-import { roofClearanceAt, type RoofProfile } from './buildings/RoofGenerator.ts';
+import { hipClearance, roofClearanceAt, type RoofProfile } from './buildings/RoofGenerator.ts';
 
 
 type Point = [number, number];
@@ -188,7 +188,8 @@ export class BuildingCollisions {
 
   /** Absolute roof altitude at a local-metre point. */
   private roofAlt(point: Point, polygon: CollisionPolygon) {
-    return polygon.crest + roofClearanceAt(point[0], point[1], polygon.roof);
+    return polygon.crest + (polygon.roof.hip ? hipClearance(point[0], point[1], polygon.rings[0], polygon.roof)
+      : roofClearanceAt(point[0], point[1], polygon.roof));
   }
 
   /** Belly clears this building at `point` (small margin so we don't clip the skin). */
@@ -288,7 +289,8 @@ export class BuildingCollisions {
     // under a raised part (a building on posts, a passage through a block): room to drive below it
     // (no altitude given: we are on the ground it stands on)
     if (polygon.base > 0 && polygon.crest + polygon.base > (Number.isFinite(altitude) ? altitude : polygon.crest) + UNDER_CLEARANCE) return true;
-    return altitude > this.roofAlt(point, polygon) - 0.05;
+    // a hipped face is stood on: as a wall it is only as high as its eaves
+    return altitude > (polygon.roof.hip ? polygon.crest + polygon.roof.eaves : this.roofAlt(point, polygon)) - 0.05;
   }
 
   /**
@@ -354,7 +356,9 @@ export class BuildingCollisions {
       if (x > x1) x1 = x;
       if (y > y1) y1 = y;
     }
-    const roof: RoofProfile = building.roof.half > 0 && building.roof.ridgeA && building.roof.ridgeB
+    const roof: RoofProfile = building.roof.hip
+      ? { ...building.roof, ridgeA: building.roof.ridgeA && this.localXZ(building.roof.ridgeA), ridgeB: null }
+      : building.roof.half > 0 && building.roof.ridgeA && building.roof.ridgeB
       ? {
         eaves: building.roof.eaves,
         peak: building.roof.peak,

@@ -3,6 +3,7 @@
 // and arithmetic, no three.js: the tile worker reads it to leave out the OSM parts a model
 // replaces. The models themselves: landmarks/models.
 
+import { hipClearance } from '../../game/buildings/RoofGenerator.ts';
 import { EIFFEL, eiffelInner, eiffelOuter } from './eiffelProfile.ts';
 import { OSTANKINO, coneRadius, shaftRadius } from './ostankinoProfile.ts';
 import { STONEHENGE_LAYOUT, ringPoint, stoneFootprint } from './stonehengeLayout.ts';
@@ -15,7 +16,18 @@ export type LandmarkStatus = 'pending' | 'in_progress' | 'awaiting_asset' | 'rev
  * A collider in the model's own frame: a footprint (metres, x and z) raised from `base` to `top` over the ground;
  * `lift`: the ground under it over the anchor's (m, with the relief), for a model that follows the ground (the Kremlin).
  */
-export type LandmarkSolid = { rings: [number, number][][]; base: number; top: number; lift?: number };
+/**
+ * A solid of a landmark's collider, in its frame. `hip`: its top is a pyramid roof as drawn, climbing from `top` all
+ * along its (convex) outline to `peak` over `apex`: stood on where it is drawn, its walls only `top` high.
+ */
+export type LandmarkSolid = { rings: [number, number][][]; base: number; top: number; lift?: number; hip?: { peak: number; apex: [number, number] } };
+
+/** The top of a solid over a point inside it (m over its base level): its face there, if it has one. */
+export function landmarkSolidTop(solid: LandmarkSolid, x: number, z: number) {
+  if (!solid.hip) return solid.top;
+  const [ax, az] = solid.hip.apex;
+  return hipClearance(x, z, solid.rings[0], { eaves: solid.top, peak: solid.hip.peak, half: 0, ridgeA: { x: ax, z: az }, ridgeB: null, hip: true });
+}
 
 export type Landmark = {
   id: string;
@@ -98,12 +110,15 @@ const basilicaFootprint: [number, number][] = [
  *  corners: the sink is at least how far the lowest lies under it). */
 function gizaPyramid(id: string, name: string, base: [number, number], height: number, anchor: [number, number], sink: number, source: string): Landmark {
   const [hx, hz] = [base[0] / 2, base[1] / 2];
-  // the slope in steps a car runs into, each its half-way cut of the faces: some 6 m high, so a web
-  // or a climbing spider meets the face within 2.5 m of where it is drawn
+  // the slope in steps a car runs into, each its half-way cut of the faces, some 6 m high (no more: a step's
+  // base stays within 3 m over the face below it, so no one stands under it); stood on, each is the face as
+  // drawn, rising from where it cuts it to the top, and a shot or a web meets the face where it is drawn;
+  // the foot of the face, from the outline in to the first step, is stood on too, and is no wall
   const steps = Math.ceil(height / 6);
-  const collider: LandmarkSolid[] = Array.from({ length: steps }, (_, k) => {
-    const t = (k + 0.5) / steps;
-    return { rings: [box(-hx * (1 - t), -hz * (1 - t), hx * (1 - t), hz * (1 - t))], base: height * k / steps, top: height * (k + 1) / steps };
+  const collider: LandmarkSolid[] = Array.from({ length: steps + 1 }, (_, i) => {
+    const t = Math.max(0, (i - 0.5) / steps);
+    return { rings: [box(-hx * (1 - t), -hz * (1 - t), hx * (1 - t), hz * (1 - t))], base: height * Math.max(0, i - 1) / steps,
+      top: height * t, hip: { peak: height, apex: [0, 0] } };
   });
   return {
     id,

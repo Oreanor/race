@@ -26,7 +26,7 @@ import { PROP_KIND } from '../tiles/propKind.ts';
 import { canFly, flightPose, FLY_KMH, heftOf, knockDirection, LIE_ANGLE, planFlight, shortenFlight, type Flight } from './propFlight.ts';
 import { crownRadius, cutLocalY, treeRayT, trunkTopMeters } from './treeBreak.ts';
 import { bakeLampLight, FELL_STRIDE, GLASS_STRIDE, LAMP_ARM, LAMP_MAP, lampRegion, SOLID_STRIDE } from '../tiles/vegetationTile.ts';
-import { roofClearanceAt, type RoofProfile } from '@/game/buildings/RoofGenerator';
+import { hipClearance, roofClearanceAt, type RoofProfile } from '@/game/buildings/RoofGenerator';
 import { METERS_PER_DEGREE } from '@/game/meters';
 import { RAIL_MAST_KIND, roadStyle } from '../tiles/roadStyle.ts';
 import { FENCE_PARTS, MILITARY_FENCE_HALF_DEPTH, MILITARY_FENCE_HEIGHT, MILITARY_FENCE_STRIDE } from '../tiles/fenceStyle.ts';
@@ -38,7 +38,7 @@ import { TileGroup } from './frameMatrices.ts';
 import type { BuildingSolid } from '@/game/BuildingCollisions';
 import type { WorldDamage } from '@/net/worldDamage';
 import { keySeed, seededRandom } from './sharedRandom.ts';
-import { fromLandmarkFrame, landmarkGround, toLandmarkFrame, landmarkReach, landmarkSolidsAt, landmarkSolidsNear, landmarksNear, type Landmark } from '../landmarks/registry.ts';
+import { fromLandmarkFrame, landmarkGround, landmarkSolidTop, toLandmarkFrame, landmarkReach, landmarkSolidsAt, landmarkSolidsNear, landmarksNear, type Landmark } from '../landmarks/registry.ts';
 
 /**
  * Casts the sun's shadow: drawn into the shadow map too (sunShadow.ts). Not what light passes
@@ -2106,7 +2106,9 @@ export class WorldTiles {
         out.push({
           rings: solid.rings.map((ring) => ring.map(([x, z]) => fromLandmarkFrame(landmark, x, z))),
           crest: (ground + (solid.lift ?? 0)) * exaggeration,
-          roof: { eaves: solid.top, peak: solid.top, half: 0, ridgeA: null, ridgeB: null },
+          roof: solid.hip ? { eaves: solid.top, peak: solid.hip.peak, half: 0, hip: true,
+            ridgeA: (([x, z]) => ({ x, z }))(fromLandmarkFrame(landmark, ...solid.hip.apex)), ridgeB: null }
+            : { eaves: solid.top, peak: solid.top, half: 0, ridgeA: null, ridgeB: null },
           base: solid.base,
         });
       }
@@ -2133,10 +2135,11 @@ export class WorldTiles {
     for (const { landmark, solids } of landmarkSolidsAt(lng, lat)) {
       const ground = this.landmarkGround(landmark, exaggeration);
       let top: number | null = null;
+      const [x, z] = solids.some((solid) => solid.hip) ? toLandmarkFrame(landmark, lng, lat) : [0, 0];
       for (const solid of solids) {
         const crest = (ground + (solid.lift ?? 0)) * exaggeration;
         if (top == null ? solid.base > 0.5 : crest + solid.base > top + 0.5) continue;
-        top = Math.max(top ?? -Infinity, crest + solid.top);
+        top = Math.max(top ?? -Infinity, crest + landmarkSolidTop(solid, x, z));
       }
       if (top != null && (best == null || top > best)) best = top;
     }
@@ -2202,7 +2205,9 @@ export class WorldTiles {
       if (overlaps) floor = Math.max(floor, top - clearance(Math.sqrt(nearest)));
     };
     this.eachFootprint(center, radius, (rings, _height, roof, crest) => hold(rings, crest * exaggeration + roof.peak));
-    for (const solid of landmarks) hold(() => solid.rings, solid.crest + solid.roof.peak);
+    // a face: held over it where the hull's middle is, over its foot where only the hull's edge reaches
+    for (const solid of landmarks) hold(() => solid.rings, solid.crest + (!solid.roof.hip ? solid.roof.peak
+      : insideLngLat(center, solid.rings[0]) ? hipAt(center, solid.rings, solid.roof) : solid.roof.eaves));
     return floor;
   }
 
@@ -3232,7 +3237,8 @@ export class WorldTiles {
         if (p[0] < c.box[0] || p[0] > c.box[2] || p[1] < c.box[1] || p[1] > c.box[3]) continue;
         if (!insideLngLat(p, c.rings[0])) continue;
         for (let h = 1; h < c.rings.length; h++) if (insideLngLat(p, c.rings[h])) continue step;
-        const roofHere = c.crest + roofClearanceAt(0, 0, roofInMeters(c.roof, p[0], p[1]));
+        const roofHere = c.crest + (c.roof.hip ? hipAt(p, c.rings, c.roof)
+          : roofClearanceAt(0, 0, roofInMeters(c.roof, p[0], p[1])));
         if (altitude > roofHere) continue;
         struck = { c, s, roofHere };
         break;
@@ -3414,7 +3420,16 @@ function insideLngLat(point: LngLat, ring: [number, number][]) {
 }
 
 /** Ridge lng/lat (in RoofPoint.x/z) → true meters relative to an origin. */
+/** A pyramid roof's height over its base at a point (rings and apex in lng/lat). */
+function hipAt(point: LngLat, rings: [number, number][][], roof: RoofProfile) {
+  const east = METERS_PER_DEGREE * Math.cos(point[1] * Math.PI / 180);
+  const local = (lng: number, lat: number): [number, number] => [(lng - point[0]) * east, (lat - point[1]) * METERS_PER_DEGREE];
+  const apex = roof.ridgeA && local(roof.ridgeA.x, roof.ridgeA.z);
+  return hipClearance(0, 0, rings[0].map(([lng, lat]) => local(lng, lat)), { ...roof, ridgeA: apex && { x: apex[0], z: apex[1] } });
+}
+
 function roofInMeters(roof: RoofProfile, originLng: number, originLat: number): RoofProfile {
+  if (roof.hip) return roof;
   if (roof.half <= 0 || !roof.ridgeA || !roof.ridgeB) {
     return { eaves: roof.eaves, peak: roof.peak, half: 0, ridgeA: null, ridgeB: null };
   }
