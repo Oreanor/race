@@ -231,7 +231,7 @@ try {
     const original = window.fetch;
     window.retryProbe = {requests:0,clicked:false};
     window.fetch = (input,init) => {
-      if(new URL(input.url ?? input, location.href).pathname.endsWith('/models/car-3.glb')
+      if(new URL(input.url ?? input, location.href).pathname.endsWith('/models/howler.glb')
           && ++retryProbe.requests===1) return Promise.resolve(new Response(null,{status:503}));
       return original(input,init);
     };

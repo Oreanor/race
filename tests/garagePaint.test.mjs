@@ -50,7 +50,9 @@ test('a live paint uniform belongs to one preview, including after shader recomp
   assert.equal(compile(other).uBodyColor.value.getHexString(), 'eea319');
   assert.equal(compile(traffic).uBodyColor.value.getHexString(), 'eea319');
   assert.equal(paint.stock, '#eea319');
-  assert.equal(stockBodyColor('/models/vaz2108.glb'), undefined);
+  assert.equal(stockBodyColor('/models/vaz2108.glb'), '#a3a9af');
+});
+
 test('makers\' stripes go on only by the garage switch of their own copy; traffic stays plain', async t => {
   t.mock.method(GLTFLoader.prototype, 'loadAsync', function (url) {
     const data = readFileSync(new URL('../public' + url.slice(url.indexOf('/models/')), import.meta.url));
@@ -73,6 +75,7 @@ test('makers\' stripes go on only by the garage switch of their own copy; traffi
   assert.equal(compile(preview).uniforms.uDecals.value, 1);
   assert.equal(compile(other).uniforms.uDecals.value, 0);
   assert.equal(compile(traffic).uniforms.uDecals.value, 0);
+});
 
 test('models with a dedicated material expose only the colour of their own copy', async t => {
   for (const name of ['Kestrel Fighter', 'Spider Walker', 'Flying Saucer']) {

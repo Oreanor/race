@@ -196,24 +196,41 @@ test('narrow street fronts have windows on either side of the road between adjoi
   }
 });
 
-test('party walls stay blank above a lower roof, while a clear alley admits side windows', () => {
+test('a shared end stays blank up to the neighbour roof and opens above it', () => {
   for (const gap of [0, 1, 10]) {
-    const windows = houseWindows(street, [1900, 2072, 12, 50, 22], [1912 + gap, 2072, 30, 50, 8]);
-    const panes = windows('victorian');
-    assert.ok(panes.some(p => p.nz < -0.99));
-    assert.equal(panes.some(p => p.nx > 0.99 && p.y > 8), gap === 10);
+    const panes = houseWindows(street, [1900, 2072, 12, 50, 22], [1912 + gap, 2072, 30, 50, 8])('victorian');
+    assert.ok(panes.some(p => p.nz < -0.99), 'the street front keeps its windows');
+    const side = panes.filter(p => p.nx > 0.99);
+    if (gap === 10) {
+      assert.ok(side.some(p => p.y - p.hh < 8), 'an alley is not a party wall');
+    } else {
+      assert.ok(side.some(p => p.y - p.hh > 8), 'the end above the neighbour');
+      assert.ok(side.every(p => p.y - p.hh > 8), 'the shared part of the end stays blank');
+    }
   }
 });
 
-test('a tower opens side windows only above a much lower adjoining roof', () => {
+test('a tower opens side windows only above an adjoining roof', () => {
   for (const gap of [0, 1]) {
     const side = (height) => houseWindows(street, [1900, 2072, 50, 50, 120],
       [1950 + gap, 2072, 30, 50, height])('victorian').filter(p => p.nx > 0.99);
     const panes = side(40);
     assert.ok(panes.some(p => p.y > 100));
     assert.ok(panes.every(p => p.y - p.hh > 40));
-    assert.equal(side(114).length, 0);
+    const crown = side(114);
+    assert.ok(crown.length > 0, 'the storey above a near neighbour');
+    assert.ok(crown.every(p => p.y - p.hh > 114));
   }
+});
+
+test('a projecting ground floor leaves the facade and the back glazed above it', () => {
+  const main = [1900, 2088, 48, 36, 16];
+  const step = [1896, 2072, 56, 20, 4];
+  const panes = houseWindows(street, main, step)('original');
+  const front = panes.filter(p => p.nz < -0.99 && p.y - p.hh > 4);
+  const back = panes.filter(p => p.nz > 0.99 && p.y > 4);
+  assert.ok(front.length > 4, 'windows above the projecting floor');
+  assert.ok(back.length > 4, 'the back is not a party wall');
 });
 
 test('a corner house can have two short street fronts', () => {

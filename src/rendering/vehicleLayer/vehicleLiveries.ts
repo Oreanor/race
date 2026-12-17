@@ -45,8 +45,6 @@ const diaboro = livery(/* glsl */ `
   float roof = cockpit * fillShape(z - 153.0 + 0.37*(y-182.0));
   float mirror = panel(side,vec2(418.0,212.0),vec2(21.0,20.0),4.0) * paintBand(z,149.0,240.0);
   base = mix(base, vec3(0.018,0.023,0.030), max(roof,mirror));
-  float cage = cockpit * paintBand(z,110.0,138.0) * paintBand(x,484.0,661.0) * paintBand(y,170.0,226.0);
-  base = mix(base,chrome,cage);
   float engine = paintBand(x,700.0,900.0-0.002*z*z) * paintBand(y,48.0,350.0) * paintBand(z,-10.0,127.0);
   float blower = paintBand(z,-1.0,42.0) * paintBand(y,210.0,320.0);
   vec3 block = mix(black,chrome,blower * (0.38+0.55*slats(x/12.0,0.68)));
@@ -150,15 +148,11 @@ const niva = livery(/* glsl */ `
   float bonnet = panel(deck,vec2(249.0,0.0),vec2(35.0,53.0),5.0)*paintBand(y,254.0,321.0);
   base = mix(base,black*(1.0+3.0*slats(z/12.0,0.26)),bonnet);
 
-  // Five narrow stamped slots, following the rake of the rear pillar.
+  // The shadow under each of the five louvres in the rear pillar.
   float vent = paintBand(z,160.0,215.0);
   for (int i = -2; i <= 2; ++i) {
-    vec2 slot = side - vec2(856.0-9.0*float(i),360.0+15.0*float(i));
-    float lip = panel(slot,vec2(0.0,1.7),vec2(15.0,4.2),3.7);
-    float cut = panel(slot,vec2(0.0),vec2(13.0,2.0),1.6);
-    float roll = smoothstep(2.0,5.5,slot.y);
-    base = mix(base,uBodyColor*mix(0.54,1.48,roll),vent*lip);
-    base = mix(base,uBodyColor*mix(0.17,0.04,smoothstep(-2.0,2.0,slot.y)),vent*cut);
+    vec2 slot = side - vec2(856.0-9.0*float(i),359.5+15.0*float(i));
+    base = mix(base,black,vent*panel(slot,vec2(0.0),vec2(14.0,1.8),1.6));
   }
 
   float nose = paintBand(x,-10.0,89.0);
@@ -193,7 +187,7 @@ function chevyTrim(taxi: boolean) {
     base = mix(base,black,paintBand(y,-10.0,69.0));
     base = mix(base,chrome,max(sill,bumpers));
     float grille = panel(end,vec2(0.0,137.0),vec2(119.0,31.0),18.0);
-    float bars = ${taxi ? 'slats(z/19.0,0.18)' : 'slats((y-137.0)/15.0,0.34)'};
+    float bars = ${taxi ? 'max(slats(z/19.0,0.2),slats((y-122.6)/8.0,0.34))' : 'slats((y-137.0)/15.0,0.34)'};
     base = mix(base,mix(black,chrome,bars),nose*grille);
     float light = length(end-vec2(146.0,${taxi ? '187.0' : '181.0'}));
     base = mix(base,chrome,nose*fillShape(light-28.0));
@@ -282,7 +276,7 @@ const fleetline = livery(/* glsl */ `
 `);
 
 export const liveries = {
-  'car.glb': { color: '#ce1025', paint: diaboro },
+  'ferrari-diaboro.glb': { color: '#ce1025', paint: diaboro },
   'gt40.glb': { color: '#126dd2', paint: gt40 },
   'lada-niva.glb': { color: '#d41511', paint: niva },
   'chevy-taxi.glb': { color: '#eda60d', paint: taxi },

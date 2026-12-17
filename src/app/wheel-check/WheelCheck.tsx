@@ -18,7 +18,7 @@ import { wheelGeometry, wheelMaterials } from '@/rendering/vehicleLayer/wheel/wh
 import { defaultWheelStyle } from '@/rendering/vehicleLayer/wheel/wheelStyle';
 
 const deg = Math.PI / 180;
-/** the cars' names by their model files: 'car-3' → 'Howler' */
+/** the cars' names by their model files: 'ford-31' → 'Ford 31' */
 const carNames = new Map(cars.map(car => [car.path.slice(car.path.lastIndexOf('/') + 1, -4), car.name]));
 const CELL = 220;
 

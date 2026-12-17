@@ -1403,6 +1403,8 @@ test('parks and landuse at the river lie on the bank as drawn, not under it', as
     return { cell: [i, j], h: fu + fv <= 1 ? ha + (hb - ha) * fu + (hc - ha) * fv : hd + (hc - hd) * (1 - fu) + (hb - hd) * (1 - fv) };
   };
   const wet = (i: number, j: number) => !Number.isNaN(g.waterLevel[j * n + i]);
+  // the bank's lip is chamfered: an overlay follows it down by at most LIP_MAX, never into the bed
+  const { LIP_MAX } = await import('../src/world3d/tiles/groundVector.ts');
   let checked = 0, sunk = 0;
   for (const layer of g.layers) {
     for (let v = 0; v < layer.ground.length; v++) {
@@ -1411,11 +1413,19 @@ test('parks and landuse at the river lie on the bank as drawn, not under it', as
       const corners = [wet(i, j), wet(i + 1, j), wet(i, j + 1), wet(i + 1, j + 1)];
       if (corners.every(c => c) || corners.every(c => !c)) continue; // not a shore cell
       checked++;
-      if (layer.ground[v] < h - 0.01) sunk++;
+      if (layer.ground[v] < h - LIP_MAX - 0.01) sunk++;
     }
   }
   assert.ok(checked > 0, 'the fixture has overlays at the shore');
   assert.equal(sunk, 0, `${sunk} of ${checked} shore overlay vertices under the bank`);
+  // and the terrain itself has the chamfer: land by the shore a little under the grid's bank
+  const t = g.terrain;
+  let lowered = 0;
+  for (let v = 0; v < t.ground.length; v++) {
+    const { h } = dryAt(t.positions[v * 3], t.positions[v * 3 + 2]);
+    if (t.ground[v] < h - 0.05 && t.ground[v] >= h - LIP_MAX - 0.01) lowered++;
+  }
+  assert.ok(lowered > 0, 'a high bank has a chamfered lip');
 });
 
 test('Fort Wood under the Statue of Liberty is grey stone, the island around it is not', async () => {

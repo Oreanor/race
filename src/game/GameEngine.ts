@@ -568,6 +568,14 @@ export class GameEngine {
       hit: (id, damage) => this.players.hitTraffic(id, damage),
       city: {
         ground: (at, altitude) => this.map.waterLevelAt(at) != null && !this.map.isDeckAt(at, altitude) ? null : this.map.groundAt(at, altitude),
+        water: at => this.map.waterLevelAt(at) != null,
+        ford: (at, altitude, maxDepth) => {
+          if (this.map.waterLevelAt(at) == null || this.map.isDeckAt(at, altitude)) return null;
+          const depth = this.water.depthAt(at);
+          const level = this.map.waterLevelAt(at);
+          if (depth == null || level == null || depth > maxDepth) return null;
+          return level - depth;
+        },
         roof: at => this.map.world.roofAt(at[0], at[1], this.map.exaggeration),
         wall: (from, to, altitude, toAltitude = altitude) => this.map.world.raycastBuildings(from, altitude, to, toAltitude, this.map.exaggeration),
         breakProps: (from, to, altitude) => { this.map.knockDown(from, to, altitude, 5.2, 23); },
@@ -735,8 +743,9 @@ export class GameEngine {
       this.combatLayer.onEnemyRocketHit = (damage) => {
         if (this.mode === 'arena' && !this.paused) this.combat.projectileHit(damage);
       };
-      this.combatLayer.onStomp = (strength, kick) => {
-        this.audio.stomp(strength);
+      this.combatLayer.onStomp = (strength, kick, wet) => {
+        if (wet) this.audio.wadeStep(strength);
+        else this.audio.stomp(strength);
         // every step of thirty tonnes nudges the camera a little; a T-rex's stamp (its own or one near) jolts it, once, no rattle
         if (!kick) this.shake = Math.max(this.shake, 0.1 * strength);
         if (kick) this.stampImpact = { at: performance.now(), strength: STAMP_KICK * kick };
@@ -1048,14 +1057,30 @@ export class GameEngine {
         return;
       }
       if (e.button === 2) {
-        // Batmobile: right click throws the Howler cable (LMB stays guns).
+        // Batmobile (LMB stays guns): a right click lets four rockets go, two out of each flank, locking on as the
+        // jet's do, once the double-click window has passed; a double right click throws the Howler cable instead.
         if (this.car.id === BATMOBILE_ID) {
           const bounds = el.getBoundingClientRect();
           const x = e.clientX - bounds.left;
           const y = e.clientY - bounds.top;
           this.aimScreen = [x, y];
           this.updateAim();
-          this.hauler.click();
+          const now = performance.now();
+          const double = this.pendingBatSalvo != null && now - this.lastRocketClick < ROCKET_DOUBLE_CLICK_MS;
+          if (this.pendingBatSalvo != null) { window.clearTimeout(this.pendingBatSalvo); this.pendingBatSalvo = null; }
+          if (double) {
+            this.hauler.click();
+            this.lastRocketClick = 0;
+          } else {
+            this.lastRocketClick = now;
+            this.pendingBatSalvo = window.setTimeout(() => {
+              this.pendingBatSalvo = null;
+              if (!this.driving || this.car.id !== BATMOBILE_ID) return;
+              this.aimScreen = [x, y];
+              this.updateAim();
+              this.combatLayer?.fireRockets(true);
+            }, ROCKET_DOUBLE_CLICK_MS);
+          }
           this.aimHud(x, y, true, false);
           return;
         }
@@ -1071,7 +1096,11 @@ export class GameEngine {
         // slams a bite down onto the ground
         if (this.paused || this.mapInspecting()) return;
         if (this.worm.rear > 0.9) { this.worm.slamDown(this.vehicle); return; }
-        if (this.worm.under && (this.worm.peeking || this.worm.peek > 0)) { this.worm.archDive(this.vehicle); return; }
+        if (this.worm.under && (this.worm.peeking || this.worm.peek > 0)) {
+          const dug = this.worm.archDive(this.vehicle, p => !this.wormOverWater(p));
+          if (!dug && this.worm.peek >= 0.5 && !this.worm.arch) this.say(t('worm.nowater'));
+          return;
+        }
         this.wormBurrow();
         return;
       }
@@ -1354,6 +1383,8 @@ export class GameEngine {
   private lastRocketClick = 0;
   /** the lizard's mine waiting out the double-click window */
   private pendingMine: number | null = null;
+  /** the Batmobile's salvo, let go once a right click turns out not to be the first of a double (that throws the cable) */
+  private pendingBatSalvo: number | null = null;
   /** the dragon: on the wing or not; a tail strike's quarter turn still to make (rad); a single RMB waiting out the double-click window; standing reared until */
   private dragonFlight = new DragonFlight();
   /** the worm: crawling, rearing, going under and coming up */
@@ -2115,6 +2146,10 @@ export class GameEngine {
       const ground = spawnRoadHeight(this, this.vehicle.position);
       if (ground != null) this.altitude = ground;
     }
+    // drawn where it now stands: sinking left the spider, the lizard and the worm drawn at the
+    // bottom of the water they went into (only their shadow came back up on land)
+    this.flightDrawAltitude = null;
+    this.saucerPreviousAltitude = this.altitude;
     if (this.car?.id === SAUCER_ID) this.spawnSaucer();
     else if (this.car?.id === TIME_MACHINE_ID) this.resetSaucer();
     // Commit the view in the same frame as the car. The UI is still paused
@@ -2737,10 +2772,16 @@ export class GameEngine {
       emerge: this.isWorm() && this.worm.under && !this.worm.peeking && this.worm.peek === 0 ? { ok: this.wormCanSurface() } : null };
   }
 
-  /** The worm's step: under the ground, it comes up half way only where there is room over its head. */
+  /** The worm's step: under the ground, it comes up half way only where there is room over its head, and it does not dig on under water. */
   private stepWorm(keys: ReadonlySet<string>) {
     this.worm.peekOk = !this.worm.under || this.wormCanSurface();
-    this.worm.step(1 / 60, this.vehicle, keys);
+    const wet = this.worm.under && this.wormOverWater(this.vehicle.position);
+    this.worm.step(1 / 60, this.vehicle, keys, p => !this.worm.under || wet || !this.wormOverWater(p));
+  }
+
+  /** A river, a lake or the sea under this spot (a bridge deck still counts: the water is below it). */
+  private wormOverWater(at: Position) {
+    return this.map.waterLevelAt(at) != null;
   }
 
   /** Under, it can come up anywhere but in a house or a river. */
@@ -2753,6 +2794,7 @@ export class GameEngine {
   private wormBurrow() {
     if (this.paused || this.mapInspecting()) return;
     if (!this.worm.under) {
+      if (this.wormOverWater(this.vehicle.position)) { this.say(t('worm.nowater')); return; }
       if (this.worm.dive(this.vehicle)) this.combatLayer?.wormHole(false);
       return;
     }
@@ -2986,7 +3028,8 @@ export class GameEngine {
   /**
    * The jet, the saucer, the spider and the worm down on the water (not flying over it, not on
    * a bridge): a splash, they sink and come back up on land. Cars, tanks and walkers do this in
-   * Ground (and wade where it is shallow).
+   * Ground (and wade where it is shallow). A lizard, a spider and a worm walk the bed, and
+   * sink once the body itself is under the water.
    */
   private sinkInWater() {
     if (this.ground.plunge || this.hauler.hangAltitude != null || this.hauler.towed) return;
@@ -2996,14 +3039,17 @@ export class GameEngine {
     const flying = this.isFighter() ? this.fighter.airborne || this.fighter.buried
       : saucer ? !this.saucer.landed
       : this.isSpider() && this.spider.climbing;
-    // (the worm under the ground passes below a river: it only cannot come up there)
+    // (underground it stays on the land side of a river: it does not dig under the water)
     if (flying || this.isWorm() && this.worm.under) return;
     const at = this.vehicle.position;
     const level = this.map.waterLevelAt(at);
     if (level == null || this.altitude > level + 0.7) return;
     if (this.map.isDeckAt(at, this.altitude, true) || !this.water.covers(at)) return;
-    // (the worm is as thick as a house: in a small river it only lies in the water)
-    if (this.isWorm() && (this.ground.waterAt(at)?.depth ?? 0) <= this.ground.wadeDepth()) return;
+    // on the bed with the body still out of the water: stay, and the water drags. Under: sink.
+    if ((this.isSpider() || this.isWorm()) && !this.ground.bodyUnder()) {
+      this.ground.dragWade(1 / 60);
+      return;
+    }
     if (this.isFighter()) this.resetFighter();
     if (this.isSpider()) this.spider.reset();
     this.ground.beginPlunge(level);
@@ -3154,7 +3200,8 @@ export class GameEngine {
         else if (this.isSpider()) {
           if (!gridded && this.hauler.hangAltitude == null && !this.hauler.towed) {
             this.altitude = this.spider.step(1 / 60, this.vehicle, this.altitude, driveKeys, {
-              ground: (p, at) => this.map.waterLevelAt(p) != null && !this.map.isDeckAt(p, at) ? null : this.map.groundAt(p, at),
+              // the bed, so they walk the bottom; sinkInWater takes them once the body is under
+              ground: (p, at) => this.ground.bedAt(p, at) ?? this.map.groundAt(p, at),
               roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration),
               wall: (from, to, at) => this.map.world.raycastBuildings(from, at, to, at, this.map.exaggeration),
               carSupport: (p, at) => this.combatLayer?.lizardCarSupport(p, at) ?? null,
@@ -3208,6 +3255,10 @@ export class GameEngine {
             this.ground.jetLift(1 / 60, this.vehicle.boost, this.vehicle.jetUp, forward);
           }
         } else this.vehicle.step(1 / 60, driveKeys, this.stepConfig(), isWheeledCar(this.car.id));
+        if (this.isWorm() && !this.worm.under && !this.ground.plunge) {
+          const bed = this.ground.bedAt(this.vehicle.position, this.altitude);
+          if (bed != null) this.altitude = bed;
+        }
         if (!gridded) this.sinkInWater();
         if (gridded || this.ground.plunge) {
           // On the grid revs may build for a clutch launch, but the car stays put.
@@ -3364,8 +3415,9 @@ export class GameEngine {
         this.modelRoll = angle(previous.roll, this.fighter.roll);
       } else if (this.isSaucer() || this.timeMachineFlight || this.isDragon() && this.dragonFlight.aloft) this.flightDrawAltitude = this.saucerPreviousAltitude + (this.altitude - this.saucerPreviousAltitude) * blend;
       else if (this.isWorm()) {
-        // the worm lies flat on the ground: its rings find their own footing
-        this.altitude = this.map.groundAt(this.vehicle.position, this.altitude) ?? this.altitude;
+        // on the bed where there is water, so the body lies on the bottom and not on the surface
+        const bed = this.ground.bedAt(this.vehicle.position, this.altitude);
+        this.altitude = bed ?? this.map.groundAt(this.vehicle.position, this.altitude) ?? this.altitude;
         this.modelPitch = this.modelRoll = 0;
       } else if (!this.isSpider() && !giantOf(this.car.id)) this.ground.plantWheels(dt, now);
       this.carAirRoll.step(dt, this.ground.airborne && !this.ground.plunge);

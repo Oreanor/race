@@ -6,7 +6,7 @@ import { FORMATION, FRONT_Z, posts, ranks, TRUCK } from './formation.ts';
 import { fireStreet } from './locations.ts';
 import type { Cast } from './cast.ts';
 import type { Cues } from './effects.ts';
-import { atPose, DOLLY, DOLLY_TRAVEL, DRAGON_FIRE, DRAGON_REACH, DRAGON_ROAR, FIRST_BREATH, FINAL_FRAME, frameAt, HIT_DELAY, REX_FALL, SNAP, SNAP_POSE, STILL, type Frame } from './timeline.ts';
+import { atPose, DOLLY, DOLLY_TRAVEL, dollyPull, DRAGON_FIRE, DRAGON_REACH, DRAGON_ROAR, FIRST_BREATH, FINAL_FRAME, frameAt, HIT_DELAY, REX_FALL, RUN, SNAP, SNAP_POSE, STILL, type Frame } from './timeline.ts';
 import { volley } from './volley.ts';
 import { DRAGON_Z } from './waterfront.ts';
 import type { View } from './invasion.ts';
@@ -217,7 +217,9 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
     crowd.add(shadow);
     return shadow;
   });
-  const eyeHeight = 1.63;
+  const eyeHeight = 1.63, eyeStart = -28;
+  /** Where the lens is on the dolly, before the final framing moves the whole formation. */
+  const lensAt = (time: number) => v(0, eyeHeight, eyeStart + DOLLY_TRAVEL * dollyPull(time));
   // The dragon stands in place. Walking balance would shift the whole
   // body sideways when the raised forefeet change support.
   crew.dragon.sway = 0;
@@ -231,12 +233,14 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
   function directBreath(t: number, forward = 0, pull?: number, offsets?: Framing["offsets"]) {
     const snap = ease(t, 59.09, SNAP_POSE);
     const centre = v(0, 7.5, FRONT_Z - forward);
-    if (!snap) return freeze.breath(t, centre, 0);
+    // Breathe straight at the retreating lens.
+    const lens = lensAt(atPose(Math.min(t, SNAP_POSE)));
+    if (!snap) return freeze.breath(t, centre, lens, 0);
     // Keep the fire on the lens axis through the near miss. Only as the
     // camera clears it can the middle head follow through to the front rank.
     const follow = pull !== undefined;
     const retreat = DOLLY_TRAVEL * ((pull ?? snapPull) - snapPull);
-    const aim = v(0, eyeHeight, -5 + 9.4 * ease(t, 59.533, SNAP_POSE));
+    const aim = lens.clone();
     aim.lerp(centre, 1 - (1 - Math.min(1, retreat / 170)) ** 2);
     crew.dragon.heads.forEach(({ head, base, side }, i) => {
       const [yaw, pitch] = offsets?.[-1 - i] ?? [0, 0];
@@ -258,7 +262,7 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
         head.rotateX(pitch * .6);
       }
     });
-    freeze.breath(t, centre, ease(retreat, 0, 165), follow);
+    freeze.breath(t, centre, lens, ease(retreat, 0, 165), follow);
   }
   function finale({ action: t, shot }: Frame, dt: number, layout: Framing) {
     const elapsed = (t - 53.8) * 2.45;
@@ -420,7 +424,7 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
     // Follow the neck through the dip, then settle as the fire takes over.
     const snap = mix(ease(time, DOLLY - .08, FIRST_BREATH + .14),
       ease(time, DOLLY, FIRST_BREATH - .125), .4);
-    const eye = v(0, eyeHeight, -28 + DOLLY_TRAVEL * pull);
+    const eye = v(0, eyeHeight, eyeStart + DOLLY_TRAVEL * pull);
     const look = v(0, 48.9 - 10.1 * snap - 15.6 * pull - 50 * pull * (1 - pull) ** 5,
       -74 + 23.8 * snap + 50.2 * pull);
     if (!framing && time >= SNAP) {
@@ -442,10 +446,9 @@ export function alliance(scene: THREE.Scene, crew: Cast, fx: Cues, view: View) {
     // Linear focal length with distance keeps the dragon shrinking all
     // the way out. A separate late zoom used to reverse its screen motion.
     const half = Math.PI / 360;
-    // Let the wings enter the frame on the dip. The lunging heads would
-    // otherwise grow on screen even while the operator is running back.
-    const wide = 25 - 2 * step + 11 * ease(time, DOLLY - .06, FIRST_BREATH - .04)
-      + 10 * ease(time, DOLLY, FIRST_BREATH + 1.15);
+    // Open the frame as the operator starts back from the fire. The wings
+    // enter it and the lunging heads stop growing on screen.
+    const wide = 25 - 2 * step + 11 * ease(time, RUN - .04, RUN + .3) + 10 * ease(time, RUN, RUN + 1.15);
     const focal = mix(1 / Math.tan(wide * half), 1 / Math.tan(18.9 * half), pull);
     freeze.drawSmoke(eye);
     view(eye, look, Math.atan(1 / (focal * (framing?.zoom ?? 1))) / half, (-.015 - .021 * step) * (1 - pull));

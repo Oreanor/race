@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { cityHaze } from '../cityHaze.ts';
-import { optimusBlue } from './serviceLiveries.ts';
+import { optimusBlue } from '../../src/rendering/vehicleLayer/serviceLiveries.ts';
+import { tinted, type Parts } from './parts.ts';
 
 // Pen paths in an upright hand, with a 20-unit x-height. Each knot gives
 // x, y and nib width. Thin upstrokes turn into broad downstrokes.
@@ -131,12 +131,8 @@ function lettering(bends: number) {
 }
 
 /** `middle`: with fewer bends, for the middle model (45-140 m off). */
-export function addOptimusLettering(model: THREE.Group, box: THREE.Box3, middle = false) {
-  const mesh = new THREE.Mesh(lettering(middle ? 1 : 3), cityHaze(new THREE.MeshPhongMaterial({
-    color: new THREE.Color(...optimusBlue), specular: 0x000000,
-  })));
-  mesh.name = 'Optimus lettering';
-  mesh.position.set(box.min.x, box.min.y, (box.min.z + box.max.z) / 2);
-  mesh.scale.setScalar((box.max.x-box.min.x) / 1000);
-  model.add(mesh);
+export function optimusParts(box: THREE.Box3, middle: boolean): Parts {
+  const unit = (box.max.x - box.min.x) / 1000;
+  const letters = lettering(middle ? 1 : 3).scale(unit, unit, unit).translate(box.min.x, box.min.y, (box.min.z + box.max.z) / 2);
+  return { matte: [tinted(letters, new THREE.Color(...optimusBlue))], bright: [] };
 }

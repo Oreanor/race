@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { drum, facet, wedge, wedgeTaper } from '../mech/facets.ts';
-import { BEAST_PANEL, BEAST_TRIM, DRAGON_BITE_MS, DRAGON_FIREBALL_SPREAD, DRAGON_REAR_MS, DRAGON_REAR_TOUCHDOWN_HEIGHT, DRAGON_SCALE, DRAGON_TAIL_MS } from '../../game/mech/MechSpec.ts';
+import { BEAST_PANEL, BEAST_TRIM, DRAGON_BITE_MS, DRAGON_FIREBALL_SPREAD, DRAGON_REAR_MS, DRAGON_REAR_TOUCHDOWN_HEIGHT, DRAGON_SCALE, DRAGON_TAIL_MS, dragonBreathGlance } from '../../game/mech/MechSpec.ts';
 import { solveTwoBone } from '../../game/mech/legIK.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen } from '../metalSheen.ts';
@@ -1871,12 +1871,22 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
         let elevation = -0.1 + Math.sin(time * 0.55 + index) * 0.06;
         if (aim && tracking > 0) {
           // the middle head looks at the aim, the outer ones a little to either side of it
-          // (breathing fire, nearly twice as wide: three jets sweep a broad fan; growing its fireballs,
-          // nearer the middle one's line: each along the way its own will go)
+          // (breathing: a flat broom on the sight, each head glancing off at something of its own;
+          // growing its fireballs, nearer the middle one's line: each along the way its own will go)
           lookAt.copy(aimHull);
           const reach = lookAt.length();
-          lateral.set(lookAt.z, 0, -lookAt.x).normalize().multiplyScalar(side * reach * (breathing ? 0.33 : gathering ? Math.tan(DRAGON_FIREBALL_SPREAD) : 0.18));
-          lookAt.add(lateral).applyMatrix4(lookMatrix.copy(spiderPartMatrix(base, hull)).invert());
+          const across = Math.hypot(lookAt.x, lookAt.z) || 1;
+          if (breathing) {
+            const glance = dragonBreathGlance(side, index, time);
+            const ox = lookAt.x, oz = lookAt.z, left = glance.side / DRAGON_SCALE;
+            lookAt.x += oz / across * left;
+            lookAt.z += -ox / across * left;
+            lookAt.y += glance.up / DRAGON_SCALE;
+          } else {
+            lateral.set(lookAt.z, 0, -lookAt.x).normalize().multiplyScalar(side * reach * (gathering ? Math.tan(DRAGON_FIREBALL_SPREAD) : 0.18));
+            lookAt.add(lateral);
+          }
+          lookAt.applyMatrix4(lookMatrix.copy(spiderPartMatrix(base, hull)).invert());
           yaw = THREE.MathUtils.lerp(yaw, THREE.MathUtils.clamp(Math.atan2(lookAt.x, lookAt.z), -1.25, 1.25), tracking);
           const pitchToTarget = Math.atan2(lookAt.y - 3.6 * (1 - lunge), Math.hypot(lookAt.x, lookAt.z));
           elevation = THREE.MathUtils.lerp(elevation, THREE.MathUtils.clamp(pitchToTarget, -1.1, 0.9), tracking);

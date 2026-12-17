@@ -20,6 +20,13 @@ export const LIZARD_BODY_EXTENSION = 6.04 * 0.25;
 export const LIZARD_BODY_LENGTH = 0.72;
 export const LIZARD_TAIL_LENGTH = 0.8;
 export const LIZARD_LENGTH = (23 + LIZARD_BODY_EXTENSION) * LIZARD_SCALE * 0.82;
+/**
+ * How high the body stands over its feet (m). Water over that covers the body, and it sinks.
+ * The lizard is low: nine tenths of it is under 0.8 m, its back at about 0.95 (1.5 let it walk a
+ * canal's bed out of sight, only its shadow on the water).
+ */
+export const LIZARD_WADE = 1;
+export const SPIDER_WADE = 5.4;
 const LIZARD_JUMP_HEIGHT = 12;
 const LIZARD_JUMP_DURATION = 1.27;
 const LIZARD_JUMP_GRAVITY = 8 * LIZARD_JUMP_HEIGHT / LIZARD_JUMP_DURATION ** 2;

@@ -184,6 +184,28 @@ const BACKGROUND = '#93c272';
 const DESERT = '#dcc597';
 const BANK = '#cdc4ad';
 const BANK_SOIL = '#a48a6c';
+/** a beach strip: lighter than the stony lip of a cliff */
+const BEACH = '#efe3c2';
+/** land this close to the water (m) is a slope, not a step. A higher lip is a cliff and stays one. */
+const GENTLE_BANK = 0.9;
+/** A bank's lip is chamfered: a bank this high (m) over the water or more gets one. */
+const LIP_MIN = 0.35;
+/** the chamfer takes this share of the bank's height, at most LIP_MAX m */
+const LIP_SHARE = 0.3;
+export const LIP_MAX = 1.5;
+/** it reaches this many times its depth into the land: flattened, not a round bead */
+const LIP_WIDTH = 4;
+/** the fold between its two faces: this far in (share of the width), this deep (share of the depth) */
+const LIP_KNEE = 0.4;
+const LIP_BEND = 0.2;
+/** past a road's half width (m): its shoulder and walks, where the bank is not chamfered */
+const ROAD_CLEAR = 4;
+/** a shore's pieces this close (m) to a straight run are chamfered along the run */
+const LIP_STRAIGHT = 0.4;
+/** a run's chamfer is fitted to the roads by it in lengths of at most this (m) */
+const LIP_PIECE = 12;
+/** past a footpath's half width (m) */
+const PATH_CLEAR = 0.5;
 const GREEN = '#93c272';
 const WOOD = '#68a25e';
 /** A wood's edge fades out over this many metres past its outline, not cut off as with a knife. */
@@ -961,6 +983,175 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     }
   }
 
+  // ---- the lip of a bank over the water is chamfered, not cut off as with a knife ----
+  // The land dips a little over the last metres, then a steeper face, then the wall: the
+  // rounded top of a cupcake, flattened. Two faces cut along lines parallel to each shore
+  // segment, in the cells within reach of it (cut like shore cells, so nothing cracks).
+  // A low bank gets a small chamfer, a pool none. The car drives on the grid, not on it.
+  type Lip = { a: Pt; b: Pt; c: number; d: number; nx: number; nz: number; box: readonly [number, number, number, number] };
+  const lips = new Map<number, Lip[]>();
+  {
+    const nudge = cs * 1e-3, wetAt = (x: number, z: number) => waterAreaIn(waterAreas, x, z);
+    // A street by the water keeps its ground: the chamfer narrows to end short of the
+    // road with its walks, and next to it there is none (a quay stays a quay). A footpath
+    // on the bank only keeps its own width: the grass beyond it is chamfered.
+    // [ax, az, bx, bz, half width + clearance] each; a street comes twice, the larger counts
+    const roads: number[] = [];
+    const add = (list: number[], clear: number) => {
+      for (let s = 0; s < list.length; s += 5) roads.push(list[s], list[s + 1], list[s + 2], list[s + 3], list[s + 4] + clear / metersScale);
+    };
+    add(roadSegments(vt, span, metersScale, true), ROAD_CLEAR);
+    add(roadSegments(vt, span, metersScale), PATH_CLEAR);
+    const widest = LIP_MAX * LIP_WIDTH / metersScale, roadCells = new Map<number, number[]>();
+    const cellOf = (i: number, j: number) => j * (grid + 2) + i;
+    for (let s = 0; s < roads.length; s += 5) {
+      const pad = roads[s + 4] + widest;
+      const i0 = Math.floor((Math.min(roads[s], roads[s + 2]) - pad) / cs), i1 = Math.floor((Math.max(roads[s], roads[s + 2]) + pad) / cs);
+      const j0 = Math.floor((Math.min(roads[s + 1], roads[s + 3]) - pad) / cs), j1 = Math.floor((Math.max(roads[s + 1], roads[s + 3]) + pad) / cs);
+      for (let j = Math.max(-1, j0); j <= Math.min(grid, j1); j++) for (let i = Math.max(-1, i0); i <= Math.min(grid, i1); i++) {
+        const list = roadCells.get(cellOf(i, j));
+        if (list) list.push(s); else roadCells.set(cellOf(i, j), [s]);
+      }
+    }
+    const toSeg = (x: number, z: number, ax: number, az: number, bx: number, bz: number) => {
+      const dx = bx - ax, dz = bz - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      return Math.hypot(x - ax - t * dx, z - az - t * dz);
+    };
+    /** room between a shore segment and the nearest road's edge with its walks */
+    const roomBy = (a: Pt, b: Pt) => {
+      let room = Infinity;
+      const near = new Set<number>(), mid: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const i0 = Math.max(-1, Math.floor(Math.min(a[0], b[0]) / cs)), i1 = Math.min(grid, Math.floor(Math.max(a[0], b[0]) / cs));
+      const j0 = Math.max(-1, Math.floor(Math.min(a[1], b[1]) / cs)), j1 = Math.min(grid, Math.floor(Math.max(a[1], b[1]) / cs));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) for (const s of roadCells.get(cellOf(i, j)) ?? []) near.add(s);
+      for (const s of near) {
+        const ax = roads[s], az = roads[s + 1], bx = roads[s + 2], bz = roads[s + 3];
+        const gap = Math.min(toSeg(...a, ax, az, bx, bz), toSeg(...b, ax, az, bx, bz), toSeg(...mid, ax, az, bx, bz),
+          toSeg(ax, az, ...a, ...b), toSeg(bx, bz, ...a, ...b));
+        room = Math.min(room, gap - roads[s + 4]);
+      }
+      return room;
+    };
+    // A shore drawn in many short, nearly straight pieces is chamfered along its runs: each
+    // run's fold lines cut the cells once, not once for every little piece of it.
+    const tolerance = LIP_STRAIGHT / metersScale;
+    const runs = (ring: Pt[]) => {
+      const keep = new Uint8Array(ring.length + 1);
+      keep[0] = keep[ring.length] = 1;
+      const at = (i: number) => ring[i % ring.length];
+      const stack: [number, number][] = [[0, ring.length]];
+      while (stack.length) {
+        const [i, j] = stack.pop()!;
+        const a = at(i), b = at(j);
+        let worst = 0, w = -1;
+        for (let m = i + 1; m < j; m++) {
+          const p = at(m), dx = b[0] - a[0], dz = b[1] - a[1];
+          const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz || 1)));
+          const e = Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dz);
+          if (e > worst) { worst = e; w = m; }
+        }
+        if (w >= 0 && worst > tolerance) { keep[w] = 1; stack.push([i, w], [w, j]); }
+      }
+      const out: [number, number][] = [];
+      let from = 0;
+      for (let i = 1; i <= ring.length; i++) if (keep[i]) { out.push([from, i]); from = i; }
+      return { out, at };
+    };
+    waters.forEach((w, k) => {
+      if (w.pool) return;
+      for (const ring of w.rings) {
+        const { out, at } = runs(ring);
+        for (const [i, j] of out) {
+          const a = at(i), b = at(j);
+          const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz);
+          if (len < 1e-9) continue;
+          // which side is land, and how high it stands, from the run's longest real piece
+          let longest = i;
+          for (let m = i; m < j; m++) {
+            const p = at(m), q = at(m + 1), l = at(longest), l1 = at(longest + 1);
+            if (Math.hypot(q[0] - p[0], q[1] - p[1]) > Math.hypot(l1[0] - l[0], l1[1] - l[1])) longest = m;
+          }
+          const p = at(longest), q = at(longest + 1);
+          const mx = (p[0] + q[0]) / 2, mz = (p[1] + q[1]) / 2;
+          let nx = -dz / len, nz = dx / len, px = -(q[1] - p[1]), pz = q[0] - p[0];
+          const pl = Math.hypot(px, pz) || 1;
+          px /= pl; pz /= pl;
+          if (wetAt(mx + px * nudge, mz + pz * nudge)) { px = -px; pz = -pz; } // towards the land
+          if (wetAt(mx + px * nudge, mz + pz * nudge)) continue; // water on both sides
+          if (nx * px + nz * pz < 0) { nx = -nx; nz = -nz; }
+          const rise = bankAt(mx + px * nudge, mz + pz * nudge) - surfaceAt(waterAreas[k], mx, mz);
+          if (!(rise > LIP_MIN)) continue;
+          const full = Math.min(LIP_SHARE * rise, LIP_MAX);
+          // a long run in short lengths, so a road by one end narrows the chamfer only there
+          const count = Math.max(1, Math.ceil(len * metersScale / LIP_PIECE));
+          for (let s = 0; s < count; s++) {
+            const a1: Pt = [a[0] + dx * s / count, a[1] + dz * s / count];
+            const b1: Pt = [a[0] + dx * (s + 1) / count, a[1] + dz * (s + 1) / count];
+            let c = full, d = c * LIP_WIDTH / metersScale;
+            const room = roomBy(a1, b1);
+            if (room < d) { d = Math.max(0, room); c = d * metersScale / LIP_WIDTH; }
+            if (c < LIP_SHARE * LIP_MIN) continue;
+            // the real shore lies within the tolerance of the run
+            const reach = d * 1.02 + tolerance;
+            const box = [Math.min(a1[0], b1[0]) - reach, Math.min(a1[1], b1[1]) - reach, Math.max(a1[0], b1[0]) + reach, Math.max(a1[1], b1[1]) + reach] as const;
+            const lip: Lip = { a: a1, b: b1, c, d, nx, nz, box };
+            const i0 = Math.max(0, Math.floor(box[0] / cs)), i1 = Math.min(grid - 1, Math.floor(box[2] / cs));
+            const j0 = Math.max(0, Math.floor(box[1] / cs)), j1 = Math.min(grid - 1, Math.floor(box[3] / cs));
+            for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) {
+              // only the cells the chamfer reaches, not every cell of a long run's box
+              if (toSeg((ci + 0.5) * cs, (cj + 0.5) * cs, a1[0], a1[1], b1[0], b1[1]) > reach + cs * Math.SQRT1_2) continue;
+              const key = cj * grid + ci;
+              const list = lips.get(key);
+              if (list) list.push(lip); else lips.set(key, [lip]);
+              if (!shoreCells.has(key)) shoreCells.set(key, []);
+            }
+          }
+        }
+      }
+    });
+  }
+  /** how far the land at (x, z) sinks under the chamfer of the banks reaching that cell */
+  const lipDrop = (x: number, z: number, key: number) => {
+    let drop = 0;
+    for (const { a, b, c, d } of lips.get(key) ?? []) {
+      const dx = b[0] - a[0], dz = b[1] - a[1];
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz)));
+      const s = Math.hypot(x - a[0] - t * dx, z - a[1] - t * dz) / d;
+      if (s >= 1) continue;
+      const f = s < LIP_KNEE ? 1 - (1 - LIP_BEND) * s / LIP_KNEE : LIP_BEND * (1 - s) / (1 - LIP_KNEE);
+      drop = Math.max(drop, c * f);
+    }
+    return drop;
+  };
+  /**
+   * Land pieces cut along the chamfer's two fold lines of every bank reaching the cell, only
+   * beside the bank's own run (a fold line goes on past it). Pieces under water stay whole.
+   */
+  const lipCut = (pieces: Pt[][], key: number, wet: (piece: Pt[]) => boolean) => {
+    const list = lips.get(key);
+    if (!list) return pieces;
+    const out: Pt[][] = [];
+    let land: Pt[][] = [];
+    for (const piece of pieces) (wet(piece) ? out : land).push(piece);
+    for (const { a, b, d, nx, nz } of list) {
+      const ux = b[0] - a[0], uz = b[1] - a[1], len = Math.hypot(ux, uz);
+      const along = (p: Pt) => ((p[0] - a[0]) * ux + (p[1] - a[1]) * uz) / len;
+      for (const off of [LIP_KNEE * d, d]) {
+        const c0 = -(nx * a[0] + nz * a[1]) - off, next: Pt[][] = [];
+        for (const piece of land) {
+          let lo = Infinity, hi = -Infinity;
+          for (const p of piece) { const s = along(p); lo = Math.min(lo, s); hi = Math.max(hi, s); }
+          if (hi < -d || lo > len + d) { next.push(piece); continue; }
+          const one = clipHalf(piece, nx, nz, c0), two = clipHalf(piece, -nx, -nz, -c0);
+          if (one.length >= 3 && two.length >= 3) next.push(one, two); else next.push(piece);
+        }
+        land = next;
+      }
+    }
+    return out.concat(land);
+  };
+
   // Both the grid and the pieces cut out of it sample one continuous strip
   // of sand. Include the neighbouring shores even on a completely dry tile.
   const bankWidth = 1.8 * cs;
@@ -983,7 +1174,32 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       }
     }
   }
-  const base = hex(BACKGROUND), bank = hex(BANK), sand = hex(DESERT);
+  const base = hex(BACKGROUND), bank = hex(BANK), sand = hex(DESERT), beach = hex(BEACH);
+  const pools = waters.filter((w) => w.pool);
+  const inPool = (x: number, z: number) => pools.some((w) => x >= w.box[0] && x <= w.box[2] && z >= w.box[1] && z <= w.box[3] && inside(x, z, w.rings));
+  /** the water beside a land point, and how high the bank there stands over it. Pools are not shores. */
+  const shoreLevel = (x: number, z: number) => {
+    const i = Math.max(0, Math.min(grid, Math.round(x / cs))), j = Math.max(0, Math.min(grid, Math.round(z / cs)));
+    let level = NaN, bestD = Infinity, lip = Infinity;
+    for (let dj = -2; dj <= 2; dj++) for (let di = -2; di <= 2; di++) {
+      const ii = i + di, jj = j + dj;
+      if (ii < 0 || jj < 0 || ii > grid || jj > grid) continue;
+      const w = waterLevel[jj * n + ii];
+      if (!Number.isFinite(w)) continue;
+      const px = ii * cs, pz = jj * cs;
+      if (inPool(px, pz)) continue;
+      const d = (px - x) * (px - x) + (pz - z) * (pz - z);
+      if (d < bestD) { bestD = d; level = w; }
+      if (!wet[jj * n + ii]) lip = Math.min(lip, driveHeights[jj * n + ii]);
+    }
+    return { level, lip };
+  };
+  /** a low shore: the ground meets the water. A bank a metre or more above it is a cliff. */
+  const gentleAt = (x: number, z: number) => {
+    const { level, lip } = shoreLevel(x, z);
+    const stand = Number.isFinite(lip) ? lip : bankAt(x, z);
+    return Number.isFinite(level) && stand - level < GENTLE_BANK;
+  };
   const deg = 180 / Math.PI / EARTH_RADIUS;
   const polar = corner && (Math.abs(latFromMercator(corner[1])) >= POLAR || Math.abs(latFromMercator(corner[1] - span)) >= POLAR);
   const moss = (x: number, z: number): Rgb => {
@@ -996,17 +1212,29 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     return [Math.round(184 - 78 * t), Math.round(187 - 48 * t), Math.round(137 - 61 * t)];
   };
   const landColorAt = (x: number, z: number): Rgb => {
-    const t = banks.distance(x, z) / bankWidth;
-    if (t === 0) return bank;
+    let t = banks.distance(x, z) / bankWidth;
+    // a beach is sand, feathered back into the land; a high bank keeps the land's own
+    // cover right over its chamfered lip, and only the cut wall shows the soil
+    const gentle = t < 1 && gentleAt(x, z);
+    if (!gentle) t = 1;
+    const lip = !polar && gentle ? beach : bank;
+    if (t === 0) return lip;
     if (polar) {
       const cover = moss(x, z);
       if (t === 1) return cover;
-      return cover.map((c, i) => Math.round(bank[i] + t * (c - bank[i]))) as Rgb;
+      return cover.map((c, i) => Math.round(lip[i] + t * (c - lip[i]))) as Rgb;
     }
     const arid = corner ? desertness((corner[0] + x) * deg, latFromMercator(corner[1] - z)) : 0;
     if (t === 1 && !arid) return base;
-    const channel = (k: number) => Math.round(bank[k] + t * (base[k] + arid * (sand[k] - base[k]) - bank[k]));
+    const channel = (k: number) => Math.round(lip[k] + t * (base[k] + arid * (sand[k] - base[k]) - lip[k]));
     return [channel(0), channel(1), channel(2)];
+  };
+  /** grass and woods thin out over a beach, so the sand shows; a cliff's cover stays */
+  const beachFade = (x: number, z: number) => {
+    const u = banks.distance(x, z) / bankWidth;
+    if (u >= 1 || !gentleAt(x, z)) return 0;
+    const s = u * u * (3 - 2 * u);
+    return 1 - s;
   };
 
   // ---- terrain: grid with a stony bank colour next to water ----------------
@@ -1139,17 +1367,24 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       const ha = dry[cj * n + ci], hb = dry[cj * n + ci + 1], hc = dry[(cj + 1) * n + ci], hd = dry[(cj + 1) * n + ci + 1];
       return upper ? hd + (hc - hd) * (1 - u) + (hb - hd) * (1 - v) : ha + (hb - ha) * u + (hc - ha) * v;
     };
+    const wetPiece = (piece: Pt[]) => {
+      let cx = 0, cz = 0;
+      for (const p of piece) { cx += p[0]; cz += p[1]; }
+      return !!waterAt(cx / piece.length, cz / piece.length);
+    };
     const flat = overlay;
     overlay = (piece, ci, cj, upper, emit) => {
       const segments = shoreCells.get(cj * grid + ci);
       if (!segments) return flat(piece, ci, cj, upper, emit);
       let pieces: Pt[][] = [piece];
+      const key = cj * grid + ci;
       for (const segment of segments) pieces = split(pieces, segment);
+      pieces = lipCut(pieces, key, wetPiece);
       for (const part of pieces) {
         let cx = 0, cz = 0;
         for (const p of part) { cx += p[0]; cz += p[1]; }
         if (waterAt(cx / part.length, cz / part.length)) continue;
-        emit(part.map((p) => [p[0], p[1], dryPlane(p, ci, cj, upper)]));
+        emit(part.map((p) => [p[0], p[1], dryPlane(p, ci, cj, upper) - lipDrop(p[0], p[1], key)]));
       }
     };
     for (const [key, segments] of shoreCells) {
@@ -1162,12 +1397,14 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       for (const [triangle, upper] of halves) {
         let pieces: Pt[][] = [triangle];
         for (const segment of segments) pieces = split(pieces, segment);
+        pieces = lipCut(pieces, key, wetPiece);
         for (const piece of pieces) {
           let cx = 0, cz = 0;
           for (const p of piece) { cx += p[0]; cz += p[1]; }
           const water = waterAt(cx / piece.length, cz / piece.length);
           const surface = water && piece.map((p) => surfaceAt(water, ...p));
-          const land = piece.map((p) => dryPlane(p, ci, cj, upper));
+          // the land lowered by the chamfer, and the wall's top with it
+          const land = piece.map((p) => dryPlane(p, ci, cj, upper) - lipDrop(p[0], p[1], key));
           const heights = surface ? piece.map((p, i) => Math.min(plane(p, ci, cj, upper), surface[i] - 0.05)) : land;
           const ids = piece.map((p, i) => vertex(p, heights[i], surface ? bank : landColorAt(p[0], p[1])));
           for (let i = 1; i + 1 < ids.length; i++) index.push(ids[0], ids[i], ids[i + 1]);
@@ -1212,7 +1449,10 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       if (!color) continue;
       const rgb = hex(color);
       const tint = polar && (color === GREEN || color === WOOD) ? moss : undefined;
-      drape(rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb, undefined, tint)));
+      // grass and woods give way to a sand strip on a low shore; a cliff keeps its cover
+      const verdant = color === GREEN || color === WOOD || color === '#8dbf88';
+      const fade = verdant ? beachFade : undefined;
+      drape(rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb, undefined, tint, fade)));
       if (color !== WOOD) continue;
       for (const { band, fade } of featherBands(rings, WOOD_FADE_M / metersScale, span)) {
         drape([band], (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb, undefined, tint, fade)));

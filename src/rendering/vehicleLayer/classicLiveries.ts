@@ -111,7 +111,7 @@ const volga = livery(/* glsl */ `
 
 export const classicLiveries = {
   'ford-32-tudor.glb': { color: '#10235b', paint: tudor },
-  'car-2.glb': { color: '#354334', paint: ford31 },
+  'ford-31.glb': { color: '#354334', paint: ford31 },
   'family-car.glb': { color: '#ef5089', paint: sedan },
   'gaz-24-militia.glb': { color: '#f7b80d', paint: volga },
 };

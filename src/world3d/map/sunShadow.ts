@@ -133,7 +133,7 @@ vec2 shadowRead(sampler2DShadow map, mat4 toMap, vec4 area, vec4 params, vec3 wo
   }
   return vec2(lit, reach);
 }
-float sunShadow(vec3 world, vec3 n) {
+float sunLit(vec3 world, vec3 n, float moving) {
   if (uShadowParams.x < 0.01) return 1.0;
   // the sharp map round the car first (a lamp post, a fence), the wide one past it
   vec2 near = uNearParams.x > 0.01 ? shadowRead(uNearMap, uNearMatrix, uNearArea, uNearParams, world, n) : vec2(1.0, 0.0);
@@ -142,13 +142,16 @@ float sunShadow(vec3 world, vec3 n) {
     vec2 wide = shadowRead(uShadowMap, uShadowMatrix, uShadowArea, uShadowParams, world, n);
     lit = mix(mix(1.0, wide.x, wide.y), near.x, near.y);
   }
-  // what moves, from its own map: the darker answer wins (a car in a house's shadow is no darker)
-  if (uMoveParams.x > 0.01) {
-    vec2 moving = shadowRead(uMoveMap, uMoveMatrix, uMoveArea, uMoveParams, world, n);
-    lit = min(lit, mix(1.0, moving.x, moving.y));
+  // what moves, from its own map: the darker answer wins (a car in a house's shadow is no darker).
+  // Water leaves this out: a hull on the water should not paint its own shadow across it.
+  if (moving > 0.5 && uMoveParams.x > 0.01) {
+    vec2 movers = shadowRead(uMoveMap, uMoveMatrix, uMoveArea, uMoveParams, world, n);
+    lit = min(lit, mix(1.0, movers.x, movers.y));
   }
   return mix(1.0, lit, uShadowParams.x);
 }
+float sunShadow(vec3 world, vec3 n) { return sunLit(world, n, 1.0); }
+float sunShadowStill(vec3 world, vec3 n) { return sunLit(world, n, 0.0); }
 `;
 
 /** the depth pass's own fragment: nothing to colour, the depth is all it leaves */

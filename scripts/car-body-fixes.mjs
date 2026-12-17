@@ -129,7 +129,7 @@ function stitchHood(position, index) {
 
 export function repairBody(path, position, index) {
   if (path === 'supra-82.glb' || path === 'lod/supra-82.glb') return stitchHood(position, index);
-  if (path === 'car.glb') {
+  if (path === 'ferrari-diaboro.glb') {
     const body = buildTopology(position, index, weld(position));
     const scoop = scoopIsland(body);
     if (scoop < 0 || body.islandTriangles[scoop] !== 554) throw Error('Unexpected Diaboro intake');

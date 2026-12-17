@@ -1,11 +1,28 @@
 import * as THREE from 'three';
 import { METERS_PER_DEGREE, offsetPosition, type Position } from '@/game/VehicleController';
 
-type Sample = { position: Position; level: number; nx: number; ny: number; half: number; spread: number; at: number; stroke: number };
+type Sample = { position: Position; level: number; nx: number; ny: number; half: number; spread: number; at: number; stroke: number; reach: [number, number] | null };
 /** how long a wave lasts (ms), the points kept, and how far apart they are laid (m) */
 const LIFE = 2400, KEEP = 96, SPACING = 0.6;
 /** how fast the waves run apart against the speed of what makes them: about 19° to each side, as behind a boat */
 const SPREAD = 0.35;
+
+/** How far (m) the wave may run to either side before it leaves the water: left, then right, along the normal. */
+function shoreReach(at: Position, nx: number, ny: number, half: number, spread: number, wet: (p: Position) => boolean): [number, number] {
+  const far = half * 0.4 + spread * (LIFE / 1000) + 0.2 + half * 0.55 + 1;
+  const reach = (sign: number) => {
+    const point = (s: number) => offsetPosition(at, nx * s * sign, ny * s * sign);
+    if (!wet(point(0.2))) return 0;
+    if (wet(point(far))) return far;
+    let lo = 0, hi = far;
+    for (let i = 0; i < 7; i++) {
+      const mid = (lo + hi) / 2;
+      if (wet(point(mid))) lo = mid; else hi = mid;
+    }
+    return lo;
+  };
+  return [reach(-1), reach(1)];
+}
 
 /** The two waves running out at an angle behind a body that moves through the water. */
 export class WaterWake {
@@ -31,12 +48,14 @@ export class WaterWake {
   }
 
   /** `level`: of the water the body is moving through, null out of it. `width`, `length`: the body's at the water (m).
-   * The waves part at its nose, whichever end goes first. */
-  update(here: Position, heading: number, altitude: number, level: number | null, width: number, length: number, speed: number, now: number) {
+   * The waves part at its nose, whichever end goes first. `wet`: where the water still is, so a wave stops at the shore.
+   * `body`: where the body is, when it is not at `here`, the scene's origin (a walker's sole gliding beside it). */
+  update(here: Position, heading: number, altitude: number, level: number | null, width: number, length: number, speed: number, now: number,
+    wet?: (p: Position) => boolean, body: Position = here) {
     const cos = Math.cos(here[1] * Math.PI / 180);
     const from = (p: Position) => ({ x: (p[0] - here[0]) * METERS_PER_DEGREE * cos, y: (p[1] - here[1]) * METERS_PER_DEGREE });
     const ahead = Math.sign(speed) * length / 2;
-    const nose = offsetPosition(here, Math.sin(heading) * ahead, Math.cos(heading) * ahead);
+    const nose = offsetPosition(body, Math.sin(heading) * ahead, Math.cos(heading) * ahead);
     const atNose = from(nose);
     if (level == null || Math.abs(speed) < 0.5) this.last = null;
     else {
@@ -44,8 +63,9 @@ export class WaterWake {
       const distance = back ? Math.hypot(back.x, back.y) : 0;
       if (!back || distance > 12) { this.stroke++; this.last = nose; }
       else if (distance >= SPACING) {
-        this.samples.push({ position: nose, level, nx: back.y / distance, ny: -back.x / distance, half: width / 2,
-          spread: Math.abs(speed) * SPREAD, at: now, stroke: this.stroke });
+        const nx = back.y / distance, ny = -back.x / distance, half = width / 2, spread = Math.abs(speed) * SPREAD;
+        this.samples.push({ position: nose, level, nx, ny, half, spread, at: now, stroke: this.stroke,
+          reach: wet ? shoreReach(nose, nx, ny, half, spread, wet) : null });
         if (this.samples.length > KEEP) this.samples.shift();
         this.last = nose;
       }
@@ -60,7 +80,10 @@ export class WaterWake {
       const p = from(sample.position), age = (now - sample.at) / 1000, t = age * 1000 / LIFE;
       const out = sample.half * 0.4 + sample.spread * age, thick = 0.2 + sample.half * (0.15 + 0.4 * t);
       for (let v = 0; v < 6; v++) {
-        const side = (v < 3 ? -1 : 1) * (out + v % 3 * thick);
+        const sign = v < 3 ? -1 : 1;
+        let side = sign * (out + v % 3 * thick);
+        const limit = sample.reach?.[sign < 0 ? 0 : 1];
+        if (limit != null) side = sign * Math.min(Math.abs(side), limit);
         const x = p.x + sample.nx * side, y = p.y + sample.ny * side;
         positions.setXYZ(i * 6 + v, y * sin - x * along, sample.level + Math.max(0.08, sample.half * 0.05) - altitude, y * along + x * sin);
         colors.setXYZW(i * 6 + v, 1, 1, 1, v % 3 === 1 ? 0.28 * (1 - t) * (1 - t) : 0);

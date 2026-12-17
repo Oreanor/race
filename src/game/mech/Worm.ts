@@ -159,15 +159,22 @@ export class WormDrive {
     return true;
   }
 
-  /** Half way up out of the ground: over in an arch and back into the ground ahead (false if not up). */
-  archDive(body: VehicleController) {
+  /**
+   * Half way up out of the ground: over in an arch and back into the ground ahead (false if not up,
+   * or where `open` is false — it does not bite down into water).
+   */
+  archDive(body: VehicleController, open: (p: Position) => boolean = () => true) {
     if (!this.under || !this.peeking || this.peek < 0.5 || this.arch) return false;
+    for (let m = 4; m <= ARCH_ADVANCE + 1; m += 4) {
+      const along = Math.min(m, ARCH_ADVANCE);
+      if (!open(offsetPosition(body.position, Math.sin(body.heading) * along, Math.cos(body.heading) * along))) return false;
+    }
     this.arch = { bend: 0, q: 0, at: [...body.position] as Position, heading: body.heading };
     return true;
   }
 
   /** The arch under way: it bows over, then pours through, its head's spot moving on ahead under the ground. */
-  private stepArch(dt: number, body: VehicleController, arch: WormArch) {
+  private stepArch(dt: number, body: VehicleController, arch: WormArch, open: (p: Position) => boolean) {
     body.strafe = body.slip = body.throttle = 0;
     if (arch.bend < 1) {
       arch.bend = Math.min(1, arch.bend + dt / ARCH_BEND_S);
@@ -175,11 +182,13 @@ export class WormDrive {
       return;
     }
     const flow = Math.min(ARCH_FLOW * dt, ARCH_END - arch.q);
-    arch.q += flow;
     const move = flow * ARCH_ADVANCE / ARCH_END;
+    const next = offsetPosition(body.position, Math.sin(arch.heading) * move, Math.cos(arch.heading) * move);
+    if (!open(next)) { body.speed = 0; return; }
+    arch.q += flow;
     body.speed = ARCH_FLOW * ARCH_ADVANCE / ARCH_END;
     body.distance += move;
-    body.position = offsetPosition(body.position, Math.sin(arch.heading) * move, Math.cos(arch.heading) * move);
+    body.position = next;
     if (arch.q >= ARCH_END) {
       // all of it down the new hole: a worm under the ground again, crawling on from here
       this.arch = null;
@@ -220,8 +229,9 @@ export class WormDrive {
     return true;
   }
 
-  step(dt: number, body: VehicleController, keys: WormKeys) {
-    if (this.arch) { this.stepArch(dt, body, this.arch); return; }
+  /** `open`: where the head may go while it is under the ground (false over water: it does not dig there). */
+  step(dt: number, body: VehicleController, keys: WormKeys, open: (p: Position) => boolean = () => true) {
+    if (this.arch) { this.stepArch(dt, body, this.arch, open); return; }
     // a slam under way keeps it up on its tail till it is done
     if (this.slam && (this.slam.p += dt / WORM_SLAM_S) >= 1) this.slam = null;
     const rearing = (keys.has('KeyS') || this.slam != null) && !this.under && !this.passing;
@@ -249,8 +259,12 @@ export class WormDrive {
     // it turns as it crawls (the body follows the head round), not on the spot
     if (this.rear === 0) body.heading += steer * WORM_TURN_RATE * Math.min(1, body.speed / (WORM_SPEED * WORM_CREEP)) * dt;
     const move = body.speed * dt;
-    body.distance += move;
-    body.position = offsetPosition(body.position, Math.sin(body.heading) * move, Math.cos(body.heading) * move);
+    const next = offsetPosition(body.position, Math.sin(body.heading) * move, Math.cos(body.heading) * move);
+    // water ahead: it stays where it is and can turn along the bank (the pace is kept, so the turn still happens)
+    if (move === 0 || open(next)) {
+      body.distance += move;
+      body.position = next;
+    }
     body.strafe = body.slip = body.throttle = 0;
     body.revs += ((body.speed > 0.5 ? 0.4 : 0.08) - body.revs) * (1 - Math.exp(-dt * 6));
   }

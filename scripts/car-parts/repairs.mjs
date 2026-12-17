@@ -1,0 +1,347 @@
+import * as THREE from 'three';
+// What is put right in each car's body before its panes go in (see car-rebuild.mjs). Places are
+// in thousandths of the car's length, from the nose, the body's lowest point and its middle.
+import { button } from './body.mjs';
+import { timeMachineBody } from './timeMachineBody.mjs';
+import { busBody } from './busBody.mjs';
+import { haulerBody, haulerMachinery } from './hauler.ts';
+
+const FRONT = [-1, 0, 0];
+/** A round mudguard over a wheel: a band of a cylinder round x along z, its outer side closed. */
+function mudguard(body, [cx, cy], inner, outer, z0, z1, side) {
+  const points = [], normals = [], triangles = [], around = 48, from = -0.08, to = Math.PI + 0.08;
+  const ring = (r, z, normal) => {
+    const base = points.length;
+    for (let k = 0; k <= around; k++) {
+      const a = from + (to - from) * k / around, c = Math.cos(a), n = Math.sin(a);
+      points.push([cx + r * c, cy + r * n, z]);
+      normals.push(normal(c, n));
+    }
+    return base;
+  };
+  const band = (a, b) => { for (let k = 0; k < around; k++) triangles.push(a + k, a + k + 1, b + k + 1, a + k, b + k + 1, b + k); };
+  // the top, the underside over the tyre and the outer face
+  band(ring(outer, z0, (c, n) => [c, n, 0]), ring(outer, z1, (c, n) => [c, n, 0]));
+  band(ring(inner, z0, (c, n) => [-c, -n, 0]), ring(inner, z1, (c, n) => [-c, -n, 0]));
+  band(ring(inner, z1, () => [0, 0, side]), ring(outer, z1, () => [0, 0, side]));
+  body.add(points, normals, body.facing(points, normals, triangles), true);
+}
+
+/** a tube's inside: the same surface facing in */
+function inward(geometry) {
+  const position = geometry.attributes.position, normal = geometry.attributes.normal;
+  for (let i = 0; i < position.count; i += 3) for (const attribute of [position, normal]) {
+    const one = [attribute.getX(i + 1), attribute.getY(i + 1), attribute.getZ(i + 1)];
+    attribute.setXYZ(i + 1, attribute.getX(i + 2), attribute.getY(i + 2), attribute.getZ(i + 2));
+    attribute.setXYZ(i + 2, ...one);
+  }
+  for (let i = 0; i < normal.count; i++) normal.setXYZ(i, -normal.getX(i), -normal.getY(i), -normal.getZ(i));
+  return geometry;
+}
+
+const steps = (from, to, by) => Array.from({ length: Math.floor((to - from) / by + 1e-6) + 1 }, (_, i) => from + i * by);
+
+/** `far`: the stand-in past 140 m, where a grille is a pixel or two. */
+export const repairs = {
+  batmobile(body, far) {
+    // the turbine in the nose was a crumpled lump: a clean one, a cone on a disc and straight blades
+    const [y, r] = [80, 34];
+    body.dropMiddles((x, yy, z) => x > 40 && x < 140 && Math.hypot(yy - y, z) < r + 1);
+    const parts = [new THREE.CylinderGeometry(r, r, 2, far ? 12 : 40).rotateZ(Math.PI / 2).translate(128, y, 0)];
+    parts.push(new THREE.ConeGeometry(15, 74, far ? 8 : 32).rotateZ(Math.PI / 2).translate(90, y, 0));
+    if (!far) for (let k = 0; k < 18; k++) parts.push(new THREE.BoxGeometry(12, 19, 1.6).rotateY(0.7).translate(114, 24.5, 0).rotateX(2 * Math.PI * k / 18).translate(0, y, 0));
+    for (const part of parts) body.addGeometry(part.index ? part.toNonIndexed() : part);
+  },
+  'fire-truck-no5'(body, far) {
+    if (far) return;
+    // the rear mudguards had a lobe at their front: plain round ones, as wide as they were
+    for (const side of [1, -1]) {
+      const [guard] = body.pieces().sort((a, b) => b.triangles.size - a.triangles.size).filter(({ low, high, triangles }) => triangles.size < 800 && low[0] > 630 && high[0] < 920
+        && high[1] > 140 && (side > 0 ? low[2] > 80 && high[2] < 190 : high[2] < -80 && low[2] > -190));
+      if (process.env.GUARD_DEBUG) console.log('guard', side, guard && [guard.triangles.size, ...guard.low, ...guard.high].map(Math.round).join());
+      if (!guard) continue;
+      const inner = side > 0 ? guard.low[2] : -guard.high[2], outer = side > 0 ? guard.high[2] : -guard.low[2];
+      body.dropPieces(({ low, triangles }) => triangles.size === guard.triangles.size && low.every((v, k) => v === guard.low[k]));
+      mudguard(body, [786, 35], 113, 122, inner * side, outer * side, side);
+    }
+  },
+  'gaz-24-militia'(body, far) {
+    if (far) return;
+    const face = z => 5 + 9 * (z / 110) ** 2;
+    body.drop((x, y, z) => x < 27 && y > 89 && y < 143.5 && Math.abs(z) < 117);
+    // thin slats, each bent forward along a crease a little below its middle
+    for (const z of steps(-105, 105, 7)) if (Math.abs(z) > 8) body.rail([[face(z) + 9, 89, z], [face(z) + 3, 112, z], [face(z) + 9, 143, z]], FRONT, 3, 4, 4);
+    body.bar([face(0) + 5, 89, 0], [face(0) + 8, 143, 0], FRONT, 15, 6, 8);
+    body.addGeometry(button(6, 118, 0, 9.5, 5));
+    // the dark behind the bars and the slots under them: it was open right through to the boot
+    const across = steps(-133, 133, 19);
+    body.sheet([68, 100, 149].map(y => across.map(z => [face(z) + 26, y, z])), FRONT);
+  },
+  'double-decker'(body, far) {
+    if (!far) {
+      // radiator: the bars had melted and torn through to the engine; a dark back, straight bars
+      const [z0, z1, y0, y1] = [-45, 55, 47, 108];
+      body.drop((x, y, z) => x > 8 && x < 26 && y > y0 && y < y1 && z > z0 && z < z1);
+      body.sheet([y0 - 3, (y0 + y1) / 2, y1 + 3].map(y => steps(z0 - 3, z1 + 3, (z1 - z0 + 6) / 4).map(z => [25, y, z])), FRONT);
+      for (const z of steps(z0 + 4, z1 - 4, 6.4)) body.bar([19, y0, z], [19, y1, z], FRONT, 2.6, 3);
+      body.bar([18, y0, 5], [18, y1, 5], FRONT, 6, 4);
+    }
+    // the box behind the nose was torn and crooked past saving: built straight, its panes with it
+    body.ownGlass = busBody(body, far);
+  },
+  'ferrari-f40'(body, far) {
+    if (far) return;
+    // the slatted vents behind the rear wheels had come out bent: a dark slot, five straight slats
+    // the one lump in place of its three pipes (put in as fittings)
+    body.dropPiecesIn(955, 1010, 0, 70, -55, 55);
+    const [x0, x1, y0, y1] = [890, 958, 92, 160];
+    for (const side of [1, -1]) {
+      const corner = (x, y) => side * body.flank(x, y, side);
+      const [a, b, c, d] = [corner(x0, y0), corner(x1, y0), corner(x0, y1), corner(x1, y1)];
+      const skin = (x, y) => { const u = (x - x0) / (x1 - x0), v = (y - y0) / (y1 - y0); return side * ((a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v); };
+      body.drop((x, y, z) => x > 893 && x < 956 && y > 89 && y < 158 && z * side > 175);
+      body.sheet(steps(y0, y1, 34).map(y => steps(x0, x1, 34).map(x => [x, y, skin(x, y) - side * 9])), [0, 0, side]);
+      for (const x of steps(902, 947, 11.25)) body.bar([x, 97, skin(x, 97) - side * 1.5], [x, 154, skin(x, 154) - side * 1.5], [0, 0, side], 4, 5);
+    }
+  },
+  'lada-niva'(body, far) {
+    // the vents in the rear pillars came out as torn pockets: a smooth pillar, five straight louvres
+    for (const side of [1, -1]) {
+      body.refill((x, y, z) => z * side > 150 && y > 244 && y < 356
+        && x > 831 + 0.36 * (345 - y) && x < 853 + 0.47 * (350 - y), 2, side);
+      if (!far) for (let i = -2; i <= 2; i++) {
+        const x = 856 - 9 * i, y = 314 + 15 * i, at = end => [end, y, body.flank(end, y, side) - side * 0.4];
+        body.bar(at(x - 14), at(x + 14), [0, 0, side], 6, 3);
+      }
+    }
+  },
+  'ford-32-tudor'(body, far) {
+    if (far) return;
+    // radiator: the bars had melted into each other
+    body.dropPiecesIn(107, 121, 56, 256, -46, 46);
+    body.drop((x, y, z) => x > 107 && x < 121 && y > 56 && y < 250 && Math.abs(z) < 43);
+    body.sheet([56, 150, 250].map(y => steps(-46, 46, 11.5).map(z => [119, y, z])), FRONT);
+    for (const z of steps(-42, 42, 7)) body.bar([118, 57, z], [118, 249, z], FRONT, 3.6, 5);
+    // the number plate had holes
+    body.dropPiecesIn(20, 30, 58, 120, -52, 52);
+    body.drop((x, y, z) => x > 20 && x < 30 && y > 60 && y < 118 && Math.abs(z) < 50);
+    body.sheet([68, 91, 114].map(y => steps(-45, 45, 15).map(z => [24.5, y, z])), FRONT);
+    // the louvres along the bonnet were as bad as the radiator
+    const side = x => 70 + (x - 170) * 0.22;
+    for (const way of [1, -1]) {
+      body.dropPieces(({ low, high }) => low[0] > 171 && high[0] < 313 && low[1] > 113 && high[1] < 224
+        && Math.min(low[2] * way, high[2] * way) > 60 && Math.max(low[2] * way, high[2] * way) < 116);
+      body.sheet([114, 168, 222].map(y => steps(172, 310, 23).map(x => [x, y, way * (side(x) - 0.3)])), [0, 0, way]);
+      for (const x of steps(188.5, 292.5, 13)) body.bar([x, 120, way * side(x)], [x, 219, way * side(x)], [0, 0, way], 7, 5);
+    }
+  },
+  'ford-31'(body, far) {
+    if (far) return;
+    body.drop((x, y, z) => x > 94.5 && x < 106 && y > 92 && y < 222 && Math.abs(z) < 60);
+    body.sheet([90, 160, 224].map(y => steps(-63, 63, 21).map(z => [105, y, z])), FRONT);
+    for (const z of steps(-54, 54, 9)) body.bar([104, 94, z], [104, 219, z], FRONT, 4, 6);
+  },
+  howler(body, far) {
+    // behind the cab all was lumps: built anew (hauler.ts), from the floor under the wheels up
+    body.dropPieces(({ low }) => low[0] > 395);
+    // the door handles would sit in the picture on the doors: the prototype's are shaved off too
+    body.dropPieces(({ low, high }) => low[0] > 335 && high[0] < 375 && low[1] > 144 && high[1] < 153);
+    body.mirror(-1);
+    // one looked over the grille into the empty bonnet
+    body.sheet([4, 50, 95].map(y => steps(-117, 117, 39).map(z => [66, y, z])), FRONT);
+    const { json } = body.glb, floor = Math.min(...json.scenes[json.scene ?? 0].extras.wheelMounts.map(mount => mount.y - mount.r));
+    const { translation, scale } = body.node, lift = 1000 * (translation[1] + body.low[1] * scale[1] - floor) / (body.size * scale[1]);
+    const parts = haulerBody(far ? 'far' : 'near');
+    // far off the machinery is painted with the rest, in one draw
+    if (far) parts.push(...Object.values(haulerMachinery('far')).flat());
+    for (const part of parts) body.addGeometry(part.translate(0, -lift, 0));
+  },
+  'ferrari-diaboro'(body) {
+    // the tubes of a roll cage lay on the side windows
+    body.dropPieces(({ low, high }) => low[0] > 425 && high[0] < 700 && low[1] > 138 && high[1] < 225
+      && Math.min(Math.abs(low[2]), Math.abs(high[2])) > 105 && Math.max(Math.abs(low[2]), Math.abs(high[2])) < 165);
+  },
+  'cadillac-ambulance'(body, far) {
+    if (far) return;
+    // two rows of teeth, each leaning its own way
+    const face = z => Math.min(47, 26 + 0.0024 * z * z);
+    body.dropPiecesIn(23, 54, 61, 84, -108, 108);
+    body.dropPiecesIn(23, 54, 32, 59, -97, 97);
+    for (const z of steps(-98, 98, 14)) body.bar([face(z) + 5, 62, z], [face(z) + 5, 82, z], FRONT, 4, 5);
+    for (const z of steps(-84, 84, 14)) body.bar([face(z) + 5, 33, z], [face(z) + 5, 58, z], FRONT, 4, 5);
+    body.sheet([82, 91].map(y => [-26, -10, 6].map(z => [37, y, z])), FRONT);
+    body.sheet([28, 56, 84].map(y => steps(-108, 108, 18).map(z => [face(z) + 10, y, z])), FRONT);
+  },
+  'chevy-taxi'(body, far) {
+    if (far) return;
+    const face = z => 36 + 0.0011 * z * z, across = steps(-119, 119, 17);
+    body.dropPiecesIn(33, 67, 84, 139, -123, 123);
+    for (const z of steps(-95, 95, 19)) body.bar([face(z) + 5, 85, z], [face(z) + 5, 137, z], FRONT, 4, 5);
+    for (const y of steps(94, 134, 8)) body.rail(across.map(z => [face(z) + 8, y, z]), FRONT, 2.8, 4);
+    body.sheet([82, 110, 140].map(y => across.map(z => [face(z) + 14, y, z])), FRONT);
+  },
+  'bmw-m3-e30'(body, far) {
+    if (far) return;
+    // the kidneys were crumpled, and behind the bars the car was open to its boot
+    const bars = [99.7, 105.7, 111.7, 117.7, 123.7];
+    body.dropPieces(({ triangles, low, high }) => triangles.size < 35 && low[0] > 5 && high[0] < 56 && low[1] > 94 && high[1] < 146
+      && Math.abs(low[2]) < 81 && Math.abs(high[2]) < 81);
+    body.drop((x, y, z) => x > 1 && x < 80 && y > 82 && y < 129 && Math.abs(z) < 33);
+    body.sheet([84, 107, 130].map(y => steps(-75, 75, 15).map(z => [27, y, z])), FRONT);
+    for (const way of [1, -1]) {
+      for (const y of bars) body.bar([15, y, 30 * way], [20, y, 66 * way], FRONT, 2, 3);
+      const rim = steps(0, 32, 1).map((i) => {
+        // a rounded rectangle
+        const angle = i / 32 * Math.PI * 2, c = Math.cos(angle), s = Math.sin(angle), round = v => Math.sign(v) * Math.abs(v) ** 0.5;
+        return [15, 105.7 + 20 * round(s), way * 16 + 13 * round(c)];
+      });
+      body.rail(rim, FRONT, 4, 5, 6, true);
+      body.sheet([86, 105.7, 125].map(y => steps(4, 28, 8).map(z => [18.5, y, z * way])), FRONT);
+      for (const z of steps(10, 20, 5)) body.bar([18, 87, z * way], [18, 124.5, z * way], FRONT, 1.8, 3);
+    }
+  },
+  'audi-quattro-87'(body, far) {
+    if (far) return;
+    // the badge in the grille came out as a lump
+    body.drop((x, y, z) => x > 25 && x < 80 && y > 99 && y < 131 && Math.abs(z) < 40);
+    body.sheet([98, 115, 132].map(y => steps(-40, 40, 10).map(z => [46, y, z])), FRONT);
+    for (const y of [101, 109, 117, 125]) body.bar([45, y, -38], [45, y, 38], FRONT, 2.4, 4);
+  },
+  gt40(body, far) {
+    // scraps over the roof, a lump in the grille, its bars thin as wire
+    body.dropPieces(({ triangles, low, high }) => triangles.size < 70 && low[1] > 200 && high[1] < 216 && low[0] > 540 && high[0] < 570);
+    if (far) return;
+    // the louvres of the rear deck, crumpled
+    const deck = x => 153 - (x - 806) * 0.125;
+    for (const way of [1, -1]) {
+      body.dropPieces(({ low, high }) => low[0] > 807 && high[0] < 886 && low[1] > 132 && high[1] < 154 && Math.min(low[2] * way, high[2] * way) > 14 && Math.max(low[2] * way, high[2] * way) < 98);
+      body.dropMiddles((x, y, z) => x > 805 && x < 882 && z * way > 22 && z * way < 98 && y > 125
+        && (y < deck(x) - 1 || x > 812 && x < 874 && z * way > 26 && z * way < 93));
+      body.sheet(steps(802, 886, 14).map(x => [22, 60, 98].map(z => [x, deck(x) - 8, z * way])), [0, 1, 0]);
+      for (const x of steps(819, 871, 13)) body.bar([x, deck(x) - 7, 24 * way], [x, deck(x) - 7, 96 * way], [-0.5, 1, 0], 6, 5);
+    }
+    const lean = y => 29 + (52 - y) * 0.5;
+    body.dropPiecesIn(3, 52, 12, 60, -75, 75);
+    for (const y of steps(20, 52, 8)) body.bar([lean(y) + 3, y, -74], [lean(y) + 3, y, 74], FRONT, 2.6, 4);
+    // the dark behind the grille and the two ducts beside it
+    body.sheet([11, 25, 45, 68].map(y => steps(-108, 108, 18).map(z => [lean(y) + 13, y, z])), FRONT);
+  },
+  'gallardo-police'(body) {
+    // the slats in the front intakes hung at all angles
+    body.dropPieces(({ triangles, low, high }) => triangles.size <= 12 && low[0] > 30 && high[0] < 71 && low[1] > 15 && high[1] < 60
+      && Math.min(Math.abs(low[2]), Math.abs(high[2])) > 60 && Math.max(Math.abs(low[2]), Math.abs(high[2])) < 155);
+    for (const way of [1, -1]) for (let k = 0; k < 5; k++) {
+      body.bar([42 + 3.7 * k, 50, way * (67 + 10 * k)], [54 + 3.5 * k, 19 + k / 2, way * (87 + 9 * k)], FRONT, 3, 3);
+    }
+  },
+  laferrari(body, far) {
+    if (far) return;
+    // under the lip of the bonnet one looked into the empty nose
+    body.dropPiecesIn(96, 160, 40, 108, -72, 72);
+    body.dropMiddles((x, y, z) => x > 86 && x < 137 && y > 40 && y < 91 && Math.abs(z) < 24 + (x - 80) * 0.28);
+    body.sheet([[80, 66, 26], [100, 77, 32], [120, 86, 40], [146, 93, 46]].map(([x, y, half]) => steps(-1, 1, 0.25).map(k => [x, y - 7 * k * k, half * k])), [0, 1, 0]);
+  },
+  'datsun-280zx-turbo'(body) {
+    // a slot cut right through the pillar behind the door
+    for (const way of [1, -1]) {
+      body.dropPieces(({ low, high }) => low[0] > 639 && high[0] < 663 && low[1] > 167 && high[1] < 233 && Math.min(low[2] * way, high[2] * way) > 110);
+      body.sheet([[168, 148], [185, 141], [200, 133.5], [216, 125.5], [232, 117.5]].map(([y, z]) => [640, 662].map(x => [x, y, way * (z - 0.3)])), [0, 0, way]);
+    }
+  },
+  vaz2108: timeMachineBody,
+  'vw-bug'(body) {
+    body.dropPieces(({ triangles, low }) => triangles.size <= 6 && Math.abs(low[2]) > 170 || triangles.size <= 6 && low[2] < -170);
+    // under the wings the scan was a crumpled mess of liners and drums: plain wells
+    body.wheelWells();
+  },
+  'vw-passat-b3'(body) {
+    // the boot's end panel was dented round its lamps, and open right through under them
+    body.even((x, y, z) => x > 945 && y > 127 && y < 167 && Math.abs(z) < 165, 0, 8);
+    body.even((x, y, z) => x > 945 && y > 170 && y < 216 && Math.abs(z) < 165, 0, 8);
+    body.sheet([117, 123, 130].map(y => steps(-152, 152, 19).map(z => [960, y, z])), [1, 0, 0]);
+  },
+  optimus(body) {
+    // a crumpled wheel left in the scan under the front wing, where the game's own wheel turns
+    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(Math.hypot(x - 141, y - 64) < 66 && Math.abs(z) > 60); });
+    body.wheelWells(1.05, 0.12, w => w.x < 300);
+  },
+  'ford-31'(body, far) {
+    // the boot was a box: rounded off like a roadster's tail, its corners round seen from above and
+    // its back falling away in one curve from the deck to the bottom
+    if (!far) body.subdivide((x, y) => x > 815 && y > 35, 10);
+    const [cx, cz, round] = [930, 90, 70];
+    body.reshape((x, y, z) => {
+      const dz = Math.abs(z) - cz, dx = x - cx, far = Math.hypot(dx, dz);
+      if (dx <= 0 || dz <= 0 || y < 40 || Math.abs(z) > 166 || far <= round) return null;
+      return [cx + dx * round / far, y, Math.sign(z) * (cz + dz * round / far)];
+    });
+    const [ex, ey, a, b] = [820, 45, 182, 190];
+    body.reshape((x, y, z) => {
+      const reach = Math.hypot((x - ex) / a, (y - ey) / b);
+      if (x <= ex || y <= ey || reach <= 1) return null;
+      return [ex + (x - ex) / reach, ey + (y - ey) / reach, z];
+    });
+  },
+  'mustang-2018'(body, far) {
+    // the rear was lumpy all over: evened, and its four crumpled pipes made round
+    body.even((x, y, z) => x > 930 && y > 58 && y < 178 && Math.abs(z) < 168, 0, 3);
+    const pipes = [97, 127, -97, -127], around = far ? 10 : 24;
+    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > 950 && pipes.some(p => Math.hypot(z - p, y - 41) < 12.5)); });
+    for (const p of pipes) {
+      const tube = r => new THREE.CylinderGeometry(r, r, 34, around, 1, true).rotateZ(Math.PI / 2).translate(966, 41, p).toNonIndexed();
+      body.addGeometry(tube(9.5));
+      body.addGeometry(inward(tube(8.2)));
+      body.addGeometry(new THREE.RingGeometry(8.2, 9.5, around).rotateY(Math.PI / 2).translate(983, 41, p).toNonIndexed());
+    }
+    if (far) return;
+    // under the front bumper the car was open right through: a grille across it
+    const depth = z => 50 + 0.0012 * z * z, across = steps(-165, 165, 15);
+    body.sheet([40, 55, 70].map(y => across.map(z => [depth(z), y, z])), FRONT);
+    for (const z of steps(-160, 160, 10)) body.bar([depth(z) - 1.5, 41, z], [depth(z) - 1.5, 69, z], FRONT, 1.6, 1.6, 3);
+    for (const y of [48, 55, 62]) body.rail(across.map(z => [depth(z) - 1.5, y, z]), FRONT, 1.6, 1.6, 3);
+  },
+  'mustang-65'(body) {
+    // the valance under the bumper was crumpled: evened out (the
+    // round lamps in the valance go in after, with the headlamps)
+    for (const side of [1, -1]) {
+      body.even((x, y, z) => x < 75 && y > 24 && y < 58 && z * side > 100 && z * side < 168, 0);
+    }
+    // the tail: its bumper bowed and the lamp panel above it crooked, both evened; the pipes under it
+    // were crumpled, round ones in their place
+    body.even((x, y, z) => x > 940 && y > 92 && y < 120 && Math.abs(z) < 150, 0, 4);
+    body.even((x, y, z) => x > 930 && y > 122 && y < 165 && Math.abs(z) < 165, 0, 3);
+    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > 950 && Math.hypot(Math.abs(z) - 123, y - 74) < 13); });
+    for (const p of [123, -123]) {
+      const around = 16, tube = r => new THREE.CylinderGeometry(r, r, 30, around, 1, true).rotateZ(Math.PI / 2).translate(975, 74, p).toNonIndexed();
+      body.addGeometry(tube(10));
+      body.addGeometry(inward(tube(8.6)));
+      body.addGeometry(new THREE.RingGeometry(8.6, 10, around).rotateY(Math.PI / 2).translate(990, 74, p).toNonIndexed());
+    }
+  },
+  'supra-82'(body, far) {
+    body.dropPiecesIn(120, 150, -1, 30, 140, 185);
+    // the louvres over the rear window were a crumpled washboard: all of it off, and plain steps in
+    // its place going down towards the tail, its sides closed
+    const bed = x => 244 - 0.2875 * (x - 788), [x0, x1, half, count] = [752, 962, 112, 7], pitch = (x1 - x0) / count;
+    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > x0 - 4 && x < x1 + 4 && Math.abs(z) < half + 6 && y > bed(x) - 7); });
+    const top = k => bed(x0 + k * pitch) + 3, floor = x => bed(x) - 7, across = [-half, 0, half];
+    const profile = [[x0, floor(x0)]];
+    for (let k = 0; k < count; k++) profile.push([x0 + k * pitch, top(k)], [x0 + (k + 1) * pitch, top(k)]);
+    profile.push([x1, floor(x1)]);
+    for (let p = 0; p + 1 < profile.length; p++) {
+      const [[xa, ya], [xb, yb]] = [profile[p], profile[p + 1]];
+      // a tread faces up, a riser faces the tail (the first one the roof)
+      const out = ya === yb ? [0, 1, 0] : xa === xb ? [p === 0 ? -1 : 1, 0, 0] : [0, 1, 0];
+      body.sheet(across.map(z => [[xa, ya, z], [xb, yb, z]]), out);
+    }
+    for (const side of [1, -1]) body.sheet([profile.map(([x, y]) => [x, y, side * half]), profile.map(([x]) => [x, floor(x), side * half])], [0, 0, side]);
+    if (far) return;
+    // between the headlamps and under the bumper hung crooked wires: straight bars
+    body.drop((x, y, z) => x < 40 && y > 89 && y < 111.5 && Math.abs(z) < 84);
+    body.sheet([87, 100, 113].map(y => steps(-85, 85, 17).map(z => [29, y, z])), FRONT);
+    for (const y of [94, 100, 106]) body.bar([28, y, -83.5], [28, y, 83.5], FRONT, 3, 4);
+    body.dropPiecesIn(29, 62, 36.5, 58, -98, 98);
+    body.sheet([33, 47, 61].map(y => steps(-94, 94, 23.5).map(z => [48, y, z])), FRONT);
+    for (const y of [39, 44.5, 50, 55.5]) body.bar([47, y, -93], [47, y, 93], FRONT, 2.6, 4);
+  },
+};

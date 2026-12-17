@@ -43,3 +43,42 @@ export const markingTools = /* glsl */ `
                       mix(ink(c+ivec2(0,1),left,right),ink(c+ivec2(1,1),left,right),f.x),f.y);
   }
 `;
+
+// Letters drawn as lines, crisp at any distance: each is its width and its strokes, as corners
+// in a box one high. The round ones are cut in even steps.
+const bow = (x: number, y: number, rx: number, ry: number, from: number, to: number, steps: number) =>
+  Array.from({ length: steps + 1 }, (_, i) => {
+    const angle = (from + (to - from) * i / steps) * Math.PI / 180;
+    return [x + rx * Math.cos(angle), y + ry * Math.sin(angle)];
+  });
+const R = [[[0, 0], [0, 1], [0.32, 1], ...bow(0.32, 0.74, 0.26, 0.26, 60, -60, 4), [0.32, 0.48], [0, 0.48]], [[0.3, 0.48], [0.6, 0]]];
+const drawn: Record<string, [width: number, strokes: number[][][]]> = {
+  C: [0.7, [bow(0.46, 0.5, 0.46, 0.5, 48, 312, 9)]],
+  D: [0.68, [[[0, 0], [0, 1], [0.22, 1], ...bow(0.22, 0.5, 0.46, 0.5, 65, -65, 5), [0.22, 0], [0, 0]]]],
+  E: [0.54, [[[0.54, 1], [0, 1], [0, 0], [0.54, 0]], [[0, 0.5], [0.46, 0.5]]]],
+  I: [0, [[[0, 0], [0, 1]]]],
+  R: [0.6, R],
+  T: [0.68, [[[0, 1], [0.68, 1]], [[0.34, 1], [0.34, 0]]]],
+  Y: [0.68, [[[0, 1], [0.34, 0.48], [0.68, 1]], [[0.34, 0.48], [0.34, 0]]]],
+  ' ': [0.4, []],
+};
+
+/** How far `point` is from the line of `text` centred on it, `height` high: GLSL statements that leave it in `name`. */
+export function lineText(name: string, text: string, point: string, height: number, gap = 0.3) {
+  const total = [...text].reduce((sum, c) => sum + drawn[c][0] + gap, -gap), lines: string[] = [];
+  let left = -total / 2;
+  for (const c of text) {
+    const [width, strokes] = drawn[c];
+    for (const stroke of strokes) for (let i = 1; i < stroke.length; i++) {
+      const [a, b] = [stroke[i - 1], stroke[i]].map(([x, y]) => [(left + x) * height, (y - 0.5) * height]);
+      const d = [b[0] - a[0], b[1] - a[1]], at = (v: number[]) => `vec2(${v.map(n => n.toFixed(2))})`;
+      const along = d.map(n => n / (d[0] ** 2 + d[1] ** 2));
+      lines.push(`o = p-${at(a)}; ${name} = min(${name},length(o-${at(d)}*clamp(dot(o,vec2(${along.map(n => n.toFixed(5))})),0.0,1.0)));`);
+    }
+    left += width + gap;
+  }
+  // outside the box just far enough for no ink: a jump there would draw its edge
+  return `float ${name} = 12.0;
+    { vec2 p = ${point}, o;
+      if (abs(p.x) < ${(total / 2 * height + 9).toFixed(1)} && abs(p.y) < ${(height / 2 + 9).toFixed(1)}) { ${lines.join('\n')} } }`;
+}

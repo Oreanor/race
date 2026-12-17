@@ -164,7 +164,7 @@ export type VehicleSceneLayer = MapLayer & {
   setMechLoadout: (loadout: Partial<import('@/game/mech/MechSpec').MechLoadout> | undefined) => void;
   /** a mech's foot came down (for the thud) */
   /** a foot coming down, 0…1; `kick`: a heavy stamp near us, how hard it jolts the view 0…1 (else a step's nudge) */
-  onStomp: (strength: number, kick?: number) => void;
+  onStomp: (strength: number, kick?: number, wet?: boolean) => void;
   /** The dragon's forefeet touch down after rearing. Omit the position for the player. */
   onDragonTouchdown: (at?: Position) => void;
   onLizardStep: (onWall: boolean) => void;

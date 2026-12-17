@@ -1,5 +1,5 @@
 import { livery } from './vehicleLiveries.ts';
-import { marking } from './vehicleMarkings.ts';
+import { lineText, marking } from './vehicleMarkings.ts';
 
 const cadillac = livery(/* glsl */ `
   float flank = paintBand(z,126.0,210.0);
@@ -44,15 +44,13 @@ const bus = livery(/* glsl */ `
   float banner = panel(side,vec2(489,310),vec2(314,30),3.0)*flank;
   base = mix(base,cream,panel(side,vec2(489,310),vec2(317,33),4.0)*flank);
   vec2 ad = vec2((x-489.0)*sign(vBody.x),y-310.0);
-  base = mix(base,mix(vec3(0.009,0.022,0.05),ivory,${marking('CITY','ad+vec2(157,0)',10,6)} +
-                       ${marking('RIDER','ad-vec2(127,0)',10,6)}),banner);
+  ${lineText('name', 'CITY RIDER', 'ad', 34, 0.36)}
+  base = mix(base,mix(vec3(0.009,0.022,0.05),ivory,fillShape(name-3.6)),banner);
   float route = flank*panel(side,vec2(910,300),vec2(47,20),3.0);
-  vec2 number = vec2((x-910.0)*sign(vBody.x),y-300.0);
-  base = mix(base,mix(black,ivory,${marking('38','number',4.5,4.5)}),route);
+  base = mix(base,black,route);
   vec2 routePanel = vec2(1000.0*vBody.x,y-322.0);
   float board = nose*panel(routePanel,vec2(0),vec2(62,19),2.0);
-  float letters = ${marking('38','routePanel+vec2(36,0)',3,4.5)} + ${marking('CITY','routePanel-vec2(22,0)',2.6,3)};
-  base = mix(base,mix(black,ivory,letters),board);
+  base = mix(base,black,board);
   // Keep the printed panels readable across the large opposing wall facets.
   paintMatte = 0.9*max(board,max(banner,route));
   float badge = abs(length(side-vec2(473,120))-29.0);

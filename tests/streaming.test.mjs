@@ -1492,6 +1492,25 @@ test('existing tyre tracks stay on the road when switching to a flying vehicle',
   assert.ok(scene.children.every(mesh => !mesh.visible));
 });
 
+test('front tyres leave their own marks, on a wider arc than the rear ones in a turn', () => {
+  const scene = new THREE.Scene();
+  const tracks = new TireTracks(scene);
+  const centre = [-8.8, 40.15], radius = 12;
+  // a left-hand circle: heading is the direction of travel, clockwise from north
+  for (let i = 0; i <= 40; i++) {
+    const angle = i * 0.04;
+    tracks.update(offsetPosition(centre, radius * Math.cos(angle), radius * Math.sin(angle)), -angle, 1, 4.4, 0, () => 0);
+  }
+  assert.equal(scene.children.length, 4);
+  assert.ok(scene.children.every(mesh => mesh.visible && mesh.geometry.drawRange.count > 0));
+  // each wheel's marks keep their own distance from the centre: front ones further out than the rear ones on the same side
+  const reach = wheel => {
+    const list = tracks.samples[wheel];
+    return list.reduce((sum, s) => sum + Math.hypot((s.position[0] - centre[0]) * 111319.49 * Math.cos(centre[1] * Math.PI / 180), (s.position[1] - centre[1]) * 111319.49), 0) / list.length;
+  };
+  assert.ok(reach(2) > reach(0) + 0.1 && reach(3) > reach(1) + 0.1, `${[0, 1, 2, 3].map(reach)}`);
+});
+
 test('tank support follows a low crushed car and keeps the tank grounded on the way down', () => {
   const origin = [-8.8, 40.15];
   const tank = cars.find(car => car.id === TANK_ID);
@@ -2144,6 +2163,63 @@ test('a laser hit lowers the spider HP and flashes its armour before restoring i
     layer.setTargetHp(target.id, layer.targetHp(target.id) - 30, false);
     render();
     assert.ok(armour.emissive.equals(new THREE.Color('#ff160b')));
+  } finally {
+    layer?.onRemove();
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('a hit flash lets go of the walker after the night finish swaps in', (t) => {
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
+  }) }) };
+  let now = 1000, layer;
+  t.mock.method(performance, 'now', () => now);
+  const red = () => {
+    const names = [];
+    layer.scene.traverse(node => {
+      if (!node.isMesh) return;
+      for (const material of [node.material].flat()) {
+        if (material.emissive?.getHex?.() === 0xff160b) names.push(node.name || node.parent?.name || material.type);
+      }
+    });
+    return names;
+  };
+  try {
+    const here = [0, 0];
+    const mech = cars.find(car => car.id === MECH_ID);
+    layer = vehicleLayer(mech, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
+    layer.fuse();
+    layer.onAdd({
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
+      getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
+      viewSize: () => ({ height: 800 }),
+    });
+    const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
+    layer.setHeadlights(0);
+    render();
+    layer.flashPlayer(400);
+    render();
+    assert.ok(red().length > 0);
+    // night steel arrives while the body is still red: the new finish shares that colour
+    layer.setHeadlights(1);
+    render();
+    assert.ok(red().length > 0);
+    now += 500;
+    render();
+    assert.deepEqual(red(), []);
+    // refitting the lasers after dark leaves daytime barrels beside the night joints
+    layer.setMechLoadout({ arms: 'flame' });
+    layer.setMechLoadout({ arms: 'laser' });
+    layer.flashPlayer(400);
+    render();
+    assert.ok(red().length > 0);
+    now += 500;
+    render();
+    assert.deepEqual(red(), []);
   } finally {
     layer?.onRemove();
     if (savedDocument === undefined) delete globalThis.document;
@@ -7781,6 +7857,35 @@ test('two waves run apart behind a body moving through the water and die away wh
   assert.equal(mesh.visible, false);
 });
 
+test('a wake stops at the shore instead of running up the bank', () => {
+  const scene = new THREE.Scene(), wake = new WaterWake(scene), mesh = scene.children[0];
+  const origin = [-8.8, 40.15];
+  const at = i => offsetPosition(origin, 0, i * 0.1);
+  // the water is a strip: three metres to either side of the line we drive
+  const wet = p => Math.abs(eastNorth(origin, p).east) <= 3;
+  for (let i = 0; i <= 200; i++) wake.update(at(i), 0, -0.5, i < 100 ? null : 0, 2, 4, 6, i * 1000 / 60, wet);
+  assert.ok(mesh.visible);
+  const p = mesh.geometry.getAttribute('position');
+  let widest = 0;
+  for (let v = 0; v < p.count; v++) widest = Math.max(widest, Math.abs(p.getX(v)));
+  assert.ok(widest <= 3.05, 'the wave stays in the water: ' + widest);
+  assert.ok(widest > 2.2, 'and it does run out to the shore: ' + widest);
+});
+
+test('a walker wades to its chest and then goes right under', () => {
+  const shallow = riverGame(MECH_ID, 40).drive(6, 30);
+  assert.equal(shallow.sank, false, 'knee-deep is still a ford');
+  const deep = riverGame(MECH_ID, 200);
+  const run = deep.drive(6, 160);
+  assert.ok(run.sank, 'chest-deep it goes under');
+  let lowest = Infinity;
+  for (let t = 0; t < 2700; t += 50) {
+    deep.ground.tickPlunge(deep.ground.plunge.at + t);
+    lowest = Math.min(lowest, deep.game.altitude);
+  }
+  assert.ok(lowest < -8, 'the whole walker is under: ' + lowest);
+});
+
 test('the dragon and the raiders never stand over the water', async () => {
   const { RaiderInvasion } = await import('../src/game/events/RaiderInvasion.ts');
   const here = [-8.8, 40.15], network = new TrafficRoadNetwork();
@@ -7982,6 +8087,24 @@ test('a T-rex roars, then charges dead straight: step aside and it thunders past
   assert.ok(hit, 'run down');
   assert.equal(cityDamage(DINO_ID, 'ram') > cityDamage(DINO_ID), true);
   assert.equal(cityDamage(DINO_ID, 'roar'), 0);
+});
+
+test('a worm boss does not dig on under the water', () => {
+  const origin = [-8.8, 40.15];
+  const bot = characterBot(WORM_ID, origin);
+  const patrol = new CityPatrol(bot, 0, true);
+  const player = { id: 'player', position: offsetPosition(origin, 0, 300), altitude: 2, player: true, heading: 0, speed: 8 };
+  const threat = id => id === 'player' ? player : undefined;
+  const shore = 140;
+  const world = { ...flatWorld, water: p => eastNorth(origin, p).north > shore };
+  let now = 1000, under = false;
+  for (let i = 0; i < 20 * 30; i++) {
+    now += 1000 / 30;
+    patrol.step(1 / 30, now, { revision: 1 }, world, [], threat);
+    if (patrol.pose.worm?.under) under = true;
+  }
+  assert.ok(under, 'it bores down on land');
+  assert.ok(eastNorth(origin, bot.position).north <= shore + 1, `it stops at the bank (${eastNorth(origin, bot.position).north.toFixed(0)} m)`);
 });
 
 test('a worm feels what drives, and not what stands still', () => {

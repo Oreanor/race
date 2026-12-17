@@ -637,6 +637,8 @@ export class WormRig {
   /** the head's spot and its ground, as last posed: the rings are measured from them */
   private origin: Position | null = null;
   private base = 0;
+  /** the way the head is leaning toward the sight, smoothed */
+  private aimLean: { e: number; n: number; u: number } | null = null;
   /** underground, the outline shows (ours only; a bot's worm never goes under) */
   ghost = true;
 
@@ -648,7 +650,9 @@ export class WormRig {
    */
   update(dt: number, position: Position, heading: number, altitude: number,
     motion: { under?: boolean; seq?: number; speed?: number; rear?: number; peek?: number; open?: number; dead?: boolean;
-      arch?: WormArch | null; archSeq?: number; slam?: WormSlam | null }) {
+      arch?: WormArch | null; archSeq?: number; slam?: WormSlam | null;
+      /** where the sight is, ENU from the head's spot: the front leans a little that way */
+      aim?: { e: number; n: number; u: number } | null }) {
     this.time += dt;
     this.origin = position;
     this.base = altitude;
@@ -657,6 +661,7 @@ export class WormRig {
     const peek = motion.dead ? 0 : motion.peek ?? 0;
     this.poses = this.body.pose(position, altitude, heading, motion.dead ? 0 : motion.rear ?? 0, peek,
       motion.dead ? {} : { arch: motion.arch, slam: motion.slam });
+    this.leanAtAim(dt, motion);
     const sin = Math.sin(heading), cos = Math.cos(heading);
     // ENU → the model's own frame (+z ahead along `heading`, +x to its left, +y up)
     const local = (e: number, n: number, u: number, out: THREE.Vector3) => out.set(n * sin - e * cos, u, n * cos + e * sin);
@@ -686,6 +691,39 @@ export class WormRig {
     for (const jaw of this.model.jaws) jaw.rotation.x = -(-0.25 + this.jawOpen * 0.95);
     const pinch = motion.dead ? 0.1 : 0.05 + 0.12 * Math.sin(this.time * 2.1);
     this.model.pincers.forEach(pincer => { pincer.rotation.x = pinch; });
+  }
+
+  /**
+   * The front rings turn a little toward the sight. An arch and a slam keep the pose they were given.
+   * The share fades down the body, so the head leans and the rest of it barely follows.
+   */
+  private leanAtAim(dt: number, motion: { dead?: boolean; arch?: WormArch | null; slam?: WormSlam | null; aim?: { e: number; n: number; u: number } | null }) {
+    const aim = !motion.dead && !motion.arch && !motion.slam ? motion.aim : null;
+    const head = this.poses[0];
+    if (!aim || !head || head.depth > 0.85) { this.aimLean = null; return; }
+    const te = aim.e - head.e, tn = aim.n - head.n, tu = aim.u - head.u;
+    const len = Math.hypot(te, tn, tu);
+    if (len < 2) return;
+    const want = { e: te / len, n: tn / len, u: tu / len };
+    const lean = this.aimLean ?? { ...head.dir };
+    const s = 1 - Math.exp(-dt * 5);
+    lean.e += (want.e - lean.e) * s;
+    lean.n += (want.n - lean.n) * s;
+    lean.u += (want.u - lean.u) * s;
+    const leanLen = Math.hypot(lean.e, lean.n, lean.u) || 1;
+    lean.e /= leanLen; lean.n /= leanLen; lean.u /= leanLen;
+    this.aimLean = lean;
+    const share = [0.32, 0.2, 0.1, 0.04];
+    for (let i = 0; i < share.length && i < this.poses.length; i++) {
+      const pose = this.poses[i];
+      if (pose.depth > 0.9) continue;
+      const k = share[i];
+      const e = pose.dir.e + (lean.e - pose.dir.e) * k;
+      const n = pose.dir.n + (lean.n - pose.dir.n) * k;
+      const u = pose.dir.u + (lean.u - pose.dir.u) * k;
+      const d = Math.hypot(e, n, u) || 1;
+      pose.dir = { e: e / d, n: n / d, u: u / d };
+    }
   }
 
   /** The rings now: ENU from the head's spot and its ground. */

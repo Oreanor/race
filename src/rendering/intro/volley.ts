@@ -9,6 +9,12 @@ import { atPose, DRAGON_FIRE, SNAP_POSE } from './timeline.ts';
 import type { Cues } from './effects.ts';
 import type { Cast } from './cast.ts';
 
+/** The middle jet leaves the mouth this fast (m/s of playback), faster than the lens backs away. */
+const JET_SPEED = 70;
+/** Once it has caught up, its fireball keeps this far in front of the lens until everything freezes. */
+const KEEP_GAP = 15;
+/** How fast the fire churns, relative to playback. */
+const BOIL = 1.5;
 const origin: [number, number] = [0, 0];
 const enu = (p: THREE.Vector3): Enu => ({ e: -p.x, n: p.z, u: p.y });
 
@@ -173,12 +179,13 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
     });
   }
 
-  function breath(t: number, centre: THREE.Vector3, extension: number, follow = false) {
+  /** `lens` is where the camera is, held where it was once everything freezes. */
+  function breath(t: number, centre: THREE.Vector3, lens: THREE.Vector3, extension: number, follow = false) {
     const seconds = atPose(t);
     mouths.forEach(({ heat, fire, ignition }, i) => {
-
-      // The initial puff catches up to the lens before the longer follow-through.
-      const growth = ease(t, DRAGON_FIRE[i], SNAP_POSE - (i === 1 ? .05 : 0));
+      // The middle fireball swells quickly as it comes at the lens. The side jets settle into their full length.
+      const x = Math.max(0, Math.min(1, (t - DRAGON_FIRE[i]) / (SNAP_POSE - DRAGON_FIRE[i])));
+      const growth = i === 1 ? 1 - (1 - x) ** 2 : ease(t, DRAGON_FIRE[i], SNAP_POSE);
       const charge = ease(seconds, ignition - .92, ignition);
       const { mouth, throat, jaw } = crew.dragon.heads[i];
       heat.visible = charge > 0 && growth < .35;
@@ -197,16 +204,19 @@ export function volley(parent: THREE.Group, crew: Cast, fx: Cues) {
       if (follow) mouths[i].light?.position.copy(light);
       else mouths[i].light = fx.light(light, 0xff6816, 82 * charge * charge + 36 * growth, 13);
       if (!fire.visible) return;
-      const length = i === 1
-        ? THREE.MathUtils.lerp(50.5, from.distanceTo(centre), extension)
-        : i === 0 ? 46 : 50;
-      const reach = growth * (source.distanceTo(from) + length);
+      // The middle jet runs down the retreating lens, then keeps pace with it. After the
+      // freeze it only stretches on towards the front rank and falls behind the camera.
+      const reach = i === 1
+        ? THREE.MathUtils.lerp(Math.min(JET_SPEED * Math.max(0, seconds - ignition), source.distanceTo(lens) - KEEP_GAP),
+          source.distanceTo(from) + from.distanceTo(centre), extension)
+        : growth * (source.distanceTo(from) + (i === 0 ? 46 : 50));
       const p = source.addScaledVector(direction, reach);
       fire.position.copy(p);
       fire.lookAt(p.clone().add(direction));
       // The tail stays inside the jaw from the first puff through the freeze.
       const width = (i === 1 ? 5.2 : 4.85) * growth;
-      fire.material.uniforms.uTime.value = t;
+      // Boil on the playback clock, not the slow-motion pose, until everything freezes.
+      fire.material.uniforms.uTime.value = seconds * BOIL;
       fire.scale.set(width, width, reach / fire.material.uniforms.uTail.value);
       fire.material.uniforms.uTipScale.value = Math.max(1, fire.scale.z / width);
     });

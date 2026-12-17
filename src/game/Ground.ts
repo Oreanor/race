@@ -9,7 +9,8 @@ import type { CarPose, TrainAction } from './Trains.ts';
 import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 import type { WallClearance } from './BuildingCollisions.ts';
-import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, giantOf, trackedOf, WORM_ID, WORM_RADIUS } from './mech/MechSpec.ts';
+import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, drownDepth, fordDepth, giantOf, hullHeight, trackedOf } from './mech/MechSpec.ts';
+import { LIZARD_ID, LIZARD_WADE, SPIDER_ID, SPIDER_WADE } from './Spider.ts';
 
 /** What this part reads and drives in the game. */
 export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'city' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'skimWall' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
@@ -188,15 +189,37 @@ export class Ground {
     return level == null || depth == null ? null : { level, depth };
   }
 
-  /** How deep we can stand in water (m): a car to its sills, a lorry over its wheels, a tank to its turret, a walker to its hips. */
+  /** How deep we can stand in water (m): a car to its sills, a lorry over its wheels, a tank to its turret, a walker to its chest. */
   wadeDepth() {
     const car = this.game.car;
-    const giant = giantOf(car.id), tracked = trackedOf(car.id);
-    if (giant) return giant.length * 0.45;
-    if (tracked) return tracked.height * 0.45;
-    if (car.id === WORM_ID) return WORM_RADIUS;
-    if (this.game.isMech()) return 4;
-    return isLorry(car) ? 1.1 : 0.6;
+    if (car.id === LIZARD_ID) return LIZARD_WADE;
+    if (car.id === SPIDER_ID) return SPIDER_WADE;
+    return fordDepth(car.id, isLorry(car));
+  }
+
+  /** How high the body stands over the feet (m). At the bed, water deeper than this covers it. */
+  bodyTop() {
+    const car = this.game.car;
+    if (car.id === LIZARD_ID) return LIZARD_WADE;
+    if (car.id === SPIDER_ID) return SPIDER_WADE;
+    return hullHeight(car.id, isLorry(car));
+  }
+
+  /** The body has gone under: its top is at or below the surface. Still up in the air, it has not. */
+  bodyUnder() {
+    const water = this.waterAt(this.game.vehicle.position);
+    if (!water || this.game.altitude > water.level + 0.35) return false;
+    return this.game.altitude + this.bodyTop() <= water.level + 0.2;
+  }
+
+  /** In the water, not yet under: it drags. */
+  dragWade(dt: number) {
+    const water = this.waterAt(this.game.vehicle.position);
+    if (!water || this.game.altitude > water.level) return;
+    const drag = Math.min(1, water.depth / Math.max(0.3, this.bodyTop()));
+    const keep = Math.exp(-dt * WADE_DRAG * drag);
+    this.game.vehicle.speed *= keep;
+    this.game.vehicle.strafe *= keep;
   }
 
   private ringAt = -Infinity;
@@ -294,7 +317,7 @@ export class Ground {
       const reach = giant ? giant.reach : this.game.car.length * 0.38;
       const track = giant ? giant.track : tank ? tank.trackHalf : 0.85;
       let dinoRoof: number | null = null;
-      const inWater = !giant && this.waterAt(pose.position) != null;
+      const inWater = this.waterAt(pose.position) != null;
       // terrain and roofs both support the car; clear a building only above its skin
       const sample = (along: number, side: number) => {
         const at = offsetPosition(pose.position, forwardEast * along + rightEast * side, forwardNorth * along + rightNorth * side);
@@ -372,9 +395,9 @@ export class Ground {
     let ground = this.wheelTargets.altitude + (lift ?? 0);
     const speed = Math.abs(this.game.vehicle.speed);
     if (this.plunge) return;
-    // deeper than it can stand in: it sinks, off a quay or out of the air from the surface down
+    // a car sinks once the water is over its sills. A giant walks the bed and sinks only once its body is under.
     const water = lift == null ? this.waterAt(this.game.vehicle.position) : null;
-    if (water && water.depth > this.wadeDepth() && this.game.altitude <= water.level + (this.airborne ? 0 : 0.7)) {
+    if (water && (giant ? this.bodyUnder() : water.depth > this.wadeDepth() && this.game.altitude <= water.level + (this.airborne ? 0 : 0.7))) {
       this.beginPlunge(water.level);
       return;
     }
@@ -510,13 +533,7 @@ export class Ground {
    * 70 m T-rex standing knee-deep in the bay for a second and a half before it was on the shore.
    */
   private plungeHeight() {
-    const car = this.game.car;
-    const giant = giantOf(car.id);
-    if (giant) return giant.length * 1.05;
-    const tracked = trackedOf(car.id);
-    if (tracked) return tracked.height;
-    if (this.game.isMech()) return 9;
-    return isLorry(car) ? 4.5 : 3.2;
+    return hullHeight(this.game.car.id, isLorry(this.game.car));
   }
 
   /** Splash, sink under the surface (all of it, the taller the slower), then appear on the nearest dry road. */
@@ -525,7 +542,7 @@ export class Ground {
     if (this.game.hauler?.towed) this.game.hauler.release(null);
     this.game.audio.splash();
     const height = this.plungeHeight();
-    const depth = height <= 3.2 ? 3.2 : height + 2;
+    const depth = drownDepth(this.game.car.id, isLorry(this.game.car));
     // (from where it is: waded in, it is under the surface already)
     this.plunge = { at: performance.now(), waterAlt, from: Math.min(waterAlt, this.game.altitude), depth,
       ms: Math.min(5000, 2400 + Math.max(0, depth - 3.2) * 50) };

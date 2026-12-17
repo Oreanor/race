@@ -12,49 +12,10 @@ export const glassCoat = 0.85;
 type Side = [bottom: number, top: number, lowerLeft: number, lowerRight: number, upperLeft: number, upperRight: number, minWidth: number];
 type End = [start: number, end: number, startWidth: number, endWidth: number, minHeight: number, bow: number];
 type Profile = { sides?: Side[]; ends?: End[] };
+// The windows are panes in the model files now (scripts/car-parts/fitGlass.mjs), so none is painted on
+// the body. The F40 keeps its entry: its engine cover glass and trim are painted with the windows' uniforms.
 const profiles: Record<string, Profile> = {
-  'family-car.glb': {
-    sides: [[216,303,558,697,560,655,115]],
-    ends: [[303,397,164,143,215,16],[712,764,139,155,216,-7]],
-  },
-  'chevy-taxi.glb': {
-    // The side panes are separate geometry. Keep the rear glass inside the roof pillars.
-    ends: [[302,363,141,125,236,14],[757,814,99,104,238,0]],
-  },
-  'gaz-24-militia.glb': {
-    sides: [[205,286,319,494,385,494,112],[205,285,515,687,516,626,110]],
-    ends: [[273,355,152,133,204,16],[728,801,132,147,204,-12]],
-  },
-  'fleetline-police.glb': {
-    sides: [[240,312,348,505,399,504,102],[236,309,535,742,535,649,100]],
-    ends: [[311,360,127,116,237,10]],
-  },
-  'ferrari-f40.glb': {
-    ends: [[273,451,154,113,166,43]],
-  },
-  'laferrari.glb': {
-    sides: [[149,206,390,562,458,597,90]],
-    ends: [[241,438,130,101,132,67]],
-  },
-  'mclaren-f1-gtr.glb': {
-    sides: [[155,222,352,603,454,561,94],[165,211,619,725,597,625,88]],
-    ends: [[205,441,147,101,144,72]],
-  },
-  'gallardo-police.glb': {
-    sides: [[207,251,622,737,596,626,102]],
-    ends: [[181,410,171,135,150,56]],
-  },
-  'datsun-280zx-turbo.glb': {
-    sides: [[191,264,415,633,523,633,109],[197,256,675,794,675,700,110]],
-    ends: [[373,495,136,107,195,41],[702,925,105,118,187,-8]],
-  },
-  'batmobile.glb': {
-    sides: [[126,155,450,626,491,601,56]],
-    ends: [[434,614,76,71,122,42]],
-  },
-  'car.glb': { ends: [[350,491,138,106,171,29]] },
-  'ford-32-tudor.glb': { ends: [[384,409,115,116,324,2]] },
-  'car-3.glb': { ends: [[211,239,91,79,197,6],[398,414,75,75,201,0]] },
+  'ferrari-f40.glb': {},
 };
 
 // Fixed-size uniforms keep one shader program for the different silhouettes.

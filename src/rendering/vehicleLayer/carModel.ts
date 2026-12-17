@@ -20,13 +20,10 @@ import { buildUfo } from '../mech/Ufo.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen, type SheenMatte } from '../metalSheen.ts';
 import { distantWheels, fitWheels, ownWheelMaterials, scaleWheels, wheeledModel } from './wheel/carWheels.ts';
-import { addTudorRear } from './tudorRear.ts';
-import { addOptimusLettering } from './optimusLettering.ts';
-import { addDiaboroDetails } from './diaboro.ts';
-import { addVehicleWindows } from './vehicleWindows.ts';
+import { partFinish, takeFittings } from './carFinishes.ts';
 import { bodyPaint, stockBodyColor, type BodyPaint } from './bodyPaint.ts';
 import { registerPaint } from './garagePaint.ts';
-import { carFinish, glassCoat } from './carGlass.ts';
+import { carFinish } from './carGlass.ts';
 
 /** Holds LMB for a water jet instead of bullets. */
 export const WATER_TRUCK_ID = '18';
@@ -236,9 +233,13 @@ function ownMaterial(material: THREE.Material, bodyColor?: THREE.Color) {
  * Every car's paint is lacquered: how much of the street and sky shows in it (metalSheen's
  * coat). Tyres and atlas regions marked matte have their own finish.
  */
-const LACQUER = glassCoat;
+// (less than the glass: on the evened bodies the sky's reflection spread over whole panels and washed them white)
+const LACQUER = 0.5;
 /** the models polished harder or left duller than that, by the model's file */
-const LACQUER_OF: Record<string, number> = { 'ford-32-tudor.glb': 1, 'batmobile.glb': 0.55 };
+const LACQUER_OF: Record<string, number> = { 'ford-32-tudor.glb': 1, 'batmobile.glb': 0.55, 'howler.glb': 0.4 };
+
+/** bodies of bare metal: how much of their look is the city in them (metalSheen's amount and mirror) */
+const METAL_OF: Record<string, [amount: number, mirror: number]> = { 'vaz2108.glb': [0.34, 0.14] };
 
 /**
  * How high a car's tyres reach (m), by its length: 0.62 m on a small car, a metre on a bus or a
@@ -258,7 +259,7 @@ class CarDetailGroup extends THREE.Group {
   }
 }
 
-function glossy(material: THREE.Material, lacquer: number, matte: SheenMatte, body?: BodyPaint) {
+function glossy(material: THREE.Material, lacquer: number, matte: SheenMatte, body?: BodyPaint, metal: [number, number] = [0, 0]) {
   const source = material as THREE.MeshStandardMaterial;
   if (body?.procedural) source.map = null;
   const matteAtlas = !!source.map && source.userData.matteAtlas === true;
@@ -271,6 +272,8 @@ function glossy(material: THREE.Material, lacquer: number, matte: SheenMatte, bo
     // a tight glint, as lacquer gives: the bodies' normals are evened (scripts/car-normals.mjs),
     // so it no longer breaks up on them; the wide soft one read as plasticine
     ...carFinish,
+    // a softer glint than the glass has: a full one went white over the smooth panels
+    specular: new THREE.Color('#8a8f96'),
     // as the model has it: every car's file is two-sided, and a crack in its skin left
     // one-sided showed the street through the car instead of the panel's inside
     side: source.side,
@@ -278,7 +281,7 @@ function glossy(material: THREE.Material, lacquer: number, matte: SheenMatte, bo
   source.map = null;
   source.dispose();
   if (paint.map || body?.procedural) applyPaint(paint, matteAtlas, body);
-  metalSheen(cityHaze(paint), 0, 0, lacquer, matte);
+  metalSheen(cityHaze(paint), ...metal, lacquer, matte);
   if (body) {
     const priorKey = paint.customProgramCacheKey.bind(paint);
     paint.customProgramCacheKey = () => priorKey() + '|' + body.key;
@@ -318,7 +321,7 @@ function polish(object: THREE.Object3D, length: number, path = '') {
     const matte = { floor: new THREE.Vector4(place[1], place[5], place[9], place[13]), top };
     const current = Array.isArray(child.material) ? child.material : [child.material];
     const body = bodyPaint(file, child.matrixWorld, length, path.includes('/lod/'));
-    const next = current.map((material) => glossy(material, lacquer, matte, body));
+    const next = current.map((material) => partFinish(material.name) ?? glossy(material, lacquer, matte, body, METAL_OF[file]));
     child.material = Array.isArray(child.material) ? next : next[0];
   });
 }
@@ -432,7 +435,7 @@ function build(car: Car, path: string, beacons: boolean) {
   if (!built) {
     const manager = new THREE.LoadingManager();
     const work = modelLoader(manager).loadAsync(asset(path)).then(async (gltf) => {
-      const model = gltf.scene;
+      const model = gltf.scene, fittings = takeFittings(model);
       const wheeled = wheeledModel(path);
       if (wheeled) {
         try { await fitWheels(model, wheeled); }
@@ -453,6 +456,7 @@ function build(car: Car, path: string, beacons: boolean) {
       const center = box.getCenter(new THREE.Vector3());
       const scale = car.length / Math.max(size.x, size.z);
       model.position.set(-center.x, -box.min.y, -center.z);
+      if (fittings.length) model.add(...fittings);
       const group = new CarDetailGroup();
       group.name = 'car-model';
       // which of the car's models this is: its own, the middle one or the far stand-in (the stands tell them apart by it)
@@ -464,15 +468,6 @@ function build(car: Car, path: string, beacons: boolean) {
       root.rotation.y = car.yaw;
       polish(root, car.length, path);
       scaleWheels(root, scale);
-      // The parts built in code: the middle model has them in fewer triangles, or they would vanish
-      // off the car at MID_AT. Past FAR_AT they are a pixel or two: none on the far stand-in.
-      const level = group.userData.detail, middle = level === 'mid';
-      if (level !== 'far') {
-        if (path.endsWith('/ford-32-tudor.glb')) addTudorRear(model, box, middle);
-        if (path.endsWith('/car.glb')) addDiaboroDetails(model, box, middle);
-        if (path.endsWith('/optimus.glb')) addOptimusLettering(model, box, middle);
-      }
-      addVehicleWindows(model, path, box);
       if (beacons) addBeacons(root, car, size, scale);
       root.userData.roadModel = car.path;
       root.userData.width = Math.min(size.x, size.z) * scale;

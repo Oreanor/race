@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { fireBall } from '../effects/fireFx.ts';
 import { flicker as fireFlicker, glowLights } from '../effects/glowLights.ts';
 import { JUDGMENT_DAY } from '../../world3d/map/judgmentDay.ts';
+import { kmhToMs } from '@/game/units';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import type { ShouldersPart } from '@/game/mech/MechSpec';
 import { eastNorth } from '../vehicleLayer/geo.ts';
@@ -76,9 +77,27 @@ type Rocket = {
   lob?: { v: Vec; g: number };
   /** locked on: where the target is now (null once it is gone); the dive turns after it every frame */
   homing?: () => { position: Position; altitude: number } | null;
+  /** a jet rocket's own size (1 when unset) */
+  scale?: number;
+  /** slid out of the launcher before it lights (its age is below 0 till then) */
+  pop?: LaunchPop;
   /** a homing rocket's place down the dive (m from the launch point) */
   cur?: Vec;
+  /** straight at the target from where it lit, its nose along `dir` (see LaunchShape); `cur` m from the origin */
+  chase?: { dir: Vec; cur: Vec; boost: number };
 };
+/**
+ * A launcher's own flight, in place of the jet's arc and dive (the Batmobile's): no arc, straight from where it lights
+ * at the target, from `start` m/s gaining `boost` m/s² to `top`, turning after a moving one.
+ */
+export type LaunchShape = { start: number; top: number; boost: number; pop?: LaunchPop; /** a jet rocket at this size (its flame and smoke too) */ scale?: number };
+/** a chasing rocket's turn after its target (rad/s), and how much faster it may turn each second it flies */
+const CHASE_TURN = 2.5, CHASE_TURN_GAIN = 6;
+/**
+ * Before it lights: slid out `offset` m (ENU) off the launcher over `seconds`, easing into its place, nose along the
+ * tube, no flame, no hits, carried along at the launcher's `carry` m/s so it keeps beside it; it lights there.
+ */
+export type LaunchPop = { offset: Vec; seconds: number; carry: Vec };
 /** A lobbed fireball leaves the jaws this steeply (rad above the horizontal, about 20°): a low, flat arc down onto the sight. */
 const LOB_ANGLE = 0.35;
 
@@ -89,8 +108,9 @@ const LOB_ANGLE = 0.35;
  */
 const DIVE_START = 12;
 const TOP_SPEED = 120;
-/** a jet's rocket: these speeds (m/s) hold for a carrier up to AIRCRAFT_CARRIER, a faster one adds the difference */
-const AIRCRAFT_START = 185, AIRCRAFT_TOP = 265, AIRCRAFT_CARRIER = 172, AIRCRAFT_CLIMB = 0.2;
+/** a jet's rocket: these speeds (m/s) hold for a carrier up to AIRCRAFT_CARRIER, a faster one adds the difference.
+ * 900 km/h on top of the old cruise, so a rocket does not fall behind the jet that fired it. */
+const AIRCRAFT_START = 185 + kmhToMs(900), AIRCRAFT_TOP = 265 + kmhToMs(900), AIRCRAFT_CARRIER = 172, AIRCRAFT_CLIMB = 0.2;
 const DIVE_BOOST = 170;
 const LIFE_MS = 8000;
 /** it never arms in the tube: no hits for the first moment */
@@ -334,7 +354,7 @@ export class Rockets {
    * `fan` (−1…1) sets it off to one side so a salvo spreads in the air and meets at the target.
    */
   launch(from: Position, altitude: number, dir: Enu, target: { position: Position; altitude: number; wall?: boolean }, now: number, warhead: ShouldersPart, fan = 0, fromAircraft = false, bank = 0,
-    homing?: () => { position: Position; altitude: number } | null, carrierSpeed = 0) {
+    homing?: () => { position: Position; altitude: number } | null, carrierSpeed = 0, shape?: LaunchShape) {
     const carried = fromAircraft ? Math.max(0, carrierSpeed - AIRCRAFT_CARRIER) : 0;
     // (a walker's in the paint its tubes have: the T-rex's black)
     const paint = warhead.rocketPaint ?? this.paint;
@@ -342,9 +362,17 @@ export class Rockets {
     if (!mesh.parent) this.scene.add(mesh);
     mesh.visible = true;
     // a walker's rocket at its own size (the pool's are shared, so set every time)
-    if (!fromAircraft) mesh.scale.setScalar(warhead.rocketScale ?? 1);
+    // a jet's at the launcher's size (the Batmobile's smaller)
+    mesh.scale.setScalar(fromAircraft ? shape?.scale ?? 1 : warhead.rocketScale ?? 1);
     const exhaust = mesh.children[1];
     if (exhaust) exhaust.scale.z = 0.12;
+    // slid out first (the Batmobile's): the flight starts from where it lights
+    const pop = shape?.pop;
+    const launchFrom = from, launchAlt = altitude;
+    if (pop) {
+      from = offsetPosition(from, pop.offset.e + pop.carry.e * pop.seconds, pop.offset.n + pop.carry.n * pop.seconds) as Position;
+      altitude += pop.offset.u + pop.carry.u * pop.seconds;
+    }
     const to = eastNorth(from, target.position);
     const goal: Vec = { e: to.east, n: to.north, u: target.altitude - altitude };
     const flat = Math.hypot(goal.e, goal.n);
@@ -370,9 +398,20 @@ export class Rockets {
       c1, c2, apex, climb: fromAircraft ? AIRCRAFT_CLIMB : 0.55 + rise / 70, dive, reach, along: 0,
       speed: fromAircraft ? AIRCRAFT_START + carried : DIVE_START, topSpeed: fromAircraft ? AIRCRAFT_TOP + carried : TOP_SPEED,
       target: { position: [...target.position] as Position, altitude: target.altitude, wall: target.wall },
-      born: now, position: [...from] as Position, altitude, mesh, warhead, exhaust, aircraft: fromAircraft, launchDirection: fromAircraft ? dir : undefined, launchBank: bank, homing,
+      born: now + (pop ? pop.seconds * 1000 : 0), position: [...launchFrom] as Position, altitude: launchAlt, pop, scale: fromAircraft ? shape?.scale : undefined, mesh, warhead, exhaust, aircraft: fromAircraft, launchDirection: fromAircraft ? dir : undefined, launchBank: bank, homing,
       paint: fromAircraft ? undefined : paint,
     });
+    if (shape) {
+      // its own flight: nose on the target already as it slides out, straight at it once lit
+      const r = this.flying[this.flying.length - 1];
+      const k = Math.hypot(goal.e, goal.n, goal.u) || 1;
+      const aim: Vec = k > 1 ? { e: goal.e / k, n: goal.n / k, u: goal.u / k } : { e: dir.e, n: dir.n, u: dir.u };
+      r.chase = { dir: aim, cur: { e: 0, n: 0, u: 0 }, boost: shape.boost };
+      r.launchDirection = aim;
+      r.speed = shape.start;
+      r.topSpeed = shape.top;
+      r.climb = 0;
+    }
     // a big walker's: one curve from the tube, the salvo spread to either side of it and meeting at the target
     if (!fromAircraft && (warhead.rocketScale ?? 1) > 1) {
       const r = this.flying[this.flying.length - 1];
@@ -454,7 +493,39 @@ export class Rockets {
       // up the arc fast, easing into its top; then down the straight dive, faster and faster
       let at: Vec;
       let arrived = false;
-      if (r.glide) {
+      const popping = r.pop != null && age < 0;
+      if (popping) {
+        // sliding out to its place beside the launcher, keeping up with it, easing in
+        const { offset, seconds, carry } = r.pop!;
+        const k = 1 - Math.min(1, -age / seconds), left = (1 - k) ** 3;
+        at = { e: -offset.e * left + carry.e * age, n: -offset.n * left + carry.n * age, u: -offset.u * left + carry.u * age };
+      } else if (r.chase) {
+        const c = r.chase;
+        if (r.homing) {
+          const goal = r.homing();
+          if (goal) r.target = { position: [...goal.position] as Position, altitude: goal.altitude };
+        }
+        const g = eastNorth(r.origin, r.target.position);
+        const to: Vec = { e: g.east - c.cur.e, n: g.north - c.cur.n, u: r.target.altitude - r.originAlt - c.cur.u };
+        const left = Math.hypot(to.e, to.n, to.u);
+        r.speed = Math.min(r.topSpeed, r.speed + c.boost * dt);
+        const stride = r.speed * dt;
+        if (left > 1e-3) {
+          // the nose turns onto where the target is now, no faster than it can (harder the longer it flies)
+          const want = { e: to.e / left, n: to.n / left, u: to.u / left };
+          const angle = Math.acos(THREE.MathUtils.clamp(c.dir.e * want.e + c.dir.n * want.n + c.dir.u * want.u, -1, 1));
+          if (angle > 1e-4) {
+            const t = Math.min(1, (CHASE_TURN + age * CHASE_TURN_GAIN) * dt / angle);
+            const d = { e: c.dir.e + (want.e - c.dir.e) * t, n: c.dir.n + (want.n - c.dir.n) * t, u: c.dir.u + (want.u - c.dir.u) * t };
+            const n = Math.hypot(d.e, d.n, d.u) || 1;
+            c.dir = { e: d.e / n, n: d.n / n, u: d.u / n };
+          }
+        }
+        arrived = left <= stride;
+        at = arrived ? { e: c.cur.e + to.e, n: c.cur.n + to.n, u: c.cur.u + to.u }
+          : { e: c.cur.e + c.dir.e * stride, n: c.cur.n + c.dir.n * stride, u: c.cur.u + c.dir.u * stride };
+        c.cur = at;
+      } else if (r.glide) {
         const g = r.glide;
         if (r.homing) {
           // locked on: the far end of its curve goes where the target has gone (a little each frame, so it bends, not jumps)
@@ -505,7 +576,7 @@ export class Rockets {
       const step = eastNorth(from, next);
       const move = { e: step.east, n: step.north, u: nextAlt - fromAlt };
       const moved = Math.hypot(move.e, move.n, move.u);
-      const dir = moved > 1e-4 ? { e: move.e / moved, n: move.n / moved, u: move.u / moved } : r.launchDirection ?? r.dive;
+      const dir = popping && r.launchDirection ? r.launchDirection : moved > 1e-4 ? { e: move.e / moved, n: move.n / moved, u: move.u / moved } : r.launchDirection ?? r.dive;
       // what it meets on the way: a wall, a car, the ground; else its target, or it runs out
       let burst: { at: Position; altitude: number; on: RocketSurface; normal?: ImpactNormal } | null = null;
       const armed = r.fireball || now - r.born > ARM_MS;
@@ -581,16 +652,18 @@ export class Rockets {
       r.altitude = nextAlt;
       // the trail: from the tail, every frame
       const o = eastNorth(here, r.position);
-      const size = r.aircraft ? 1 : r.warhead.rocketScale ?? 1;
-      const tailBack = r.exhaust ? -(r.aircraft ? FIGHTER_ROCKET_TAIL : MECH_ROCKET_TAIL * size) : 0.5;
+      const size = r.aircraft ? r.scale ?? 1 : r.warhead.rocketScale ?? 1;
+      const tailBack = r.exhaust ? -(r.aircraft ? FIGHTER_ROCKET_TAIL * size : MECH_ROCKET_TAIL * size) : 0.5;
       const tail: Enu = { e: o.east - dir.e * tailBack, n: o.north - dir.n * tailBack, u: r.altitude - carAlt - dir.u * tailBack };
       if (r.exhaust) {
         // lights in a sixth of a second, then flickers about its full length
         const flicker = 0.86 + 0.28 * Math.random();
-        r.exhaust.scale.set(0.94 + 0.12 * Math.random(), 0.94 + 0.12 * Math.random(), Math.min(1, 0.12 + age * 5.5) * flicker);
+        r.exhaust.scale.set(0.94 + 0.12 * Math.random(), 0.94 + 0.12 * Math.random(), Math.max(0.001, Math.min(1, 0.12 + age * 5.5)) * flicker);
       }
       fx.altitude = carAlt;
-      if ((r.radius ?? 0) > 2) {
+      if (popping) {
+        // not lit yet: no smoke
+      } else if ((r.radius ?? 0) > 2) {
         // a dragon's fireball: its flame streams back behind it in its own shape (fireBall), no trail of puffs
       } else if (r.exhaust) {
         const prior = eastNorth(here, from);
@@ -598,13 +671,13 @@ export class Rockets {
           e: prior.east - dir.e * tailBack, n: prior.north - dir.n * tailBack, u: fromAlt - carAlt - dir.u * tailBack,
         };
         // the flame is the exhaust mesh; behind it only smoke
-        r.smokeOffset = fx.jetRocketSmoke(here, previousTail, tail, now, age, r.smokeOffset ?? 0, r.aircraft ? 1 : 0.6 * Math.sqrt(size));
+        r.smokeOffset = fx.jetRocketSmoke(here, previousTail, tail, now, age, r.smokeOffset ?? 0, r.aircraft ? size : 0.6 * Math.sqrt(size));
       } else fx.rocketTrail(here, tail, dir, now, !r.fireball && (this.frame + i) % 2 === 0);
       // its model in the layer's frame, nose along the flight
       r.mesh.visible = true;
       r.mesh.position.set(o.north * sin - o.east * cos, r.altitude - carAlt, o.north * cos + o.east * sin);
       // a fireball lights what it flies past (a rocket's motor, a little)
-      const glow = r.fireball ? 1.4 * Math.sqrt(size) : r.exhaust ? 0.25 * Math.sqrt(size) : 0;
+      const glow = popping ? 0 : r.fireball ? 1.4 * Math.sqrt(size) : r.exhaust ? 0.25 * Math.sqrt(size) : 0;
       if (glow > 0) {
         const p = r.mesh.position;
         glowLights.add(p.x, p.y, p.z, JUDGMENT_DAY.fire.color, glow * fireFlicker(now, i * 0.37), JUDGMENT_DAY.fire.range * (r.fireball ? 1.1 : 0.6) * Math.sqrt(size));

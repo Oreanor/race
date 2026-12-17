@@ -234,6 +234,8 @@ export class SpiderRig {
   private lean = 0;
   private shift = 0;
   private time = 0;
+  /** Seconds the gait has been running. */
+  get seconds() { return this.time; }
   private heading: number | null = null;
   private lastPose: Contact[] = [];
   private grip: { edge: Position; from: Contact[]; to: Contact[]; time: number } | null = null;

@@ -365,9 +365,10 @@ export function waterMaterial(u: BaseUniforms) {
 
         vec3 shallow = toLinear(vPool > 0.5 ? vec3(0.52, 0.84, 0.88) : vec3(0.34, 0.72, 0.76));
         vec3 deep = toLinear(vPool > 0.5 ? vec3(0.22, 0.58, 0.72) : vec3(0.08, 0.28, 0.42));
-        // dusk-friendly: lean on ambient, keep a little sun on the surface
+        // dusk-friendly: lean on ambient, keep a little sun on the surface.
+        // houses and trees still shade the water; a car, a tank or a walker on it does not
         float sunAmt = max(uSun.y, 0.0);
-        float sunSeen = sunShadow(vWorld, vec3(0.0, 1.0, 0.0));
+        float sunSeen = sunShadowStill(vWorld, vec3(0.0, 1.0, 0.0));
         float sunVis = cloudSun(vWorld) * sunSeen;
         vec3 lit = uAmbient * 1.05 * shadeSky(sunSeen) + uSunColor * (0.22 + 0.28 * sunAmt) * sunVis;
         vec3 base = moonSurface(mix(shallow, deep, depth)) * body * lit;

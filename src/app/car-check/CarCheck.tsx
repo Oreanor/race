@@ -3,7 +3,8 @@
 // A stand for a road car's three models, as the game loads them: its own (nearer than 45 m), the
 // middle one (45-140 m) and the far stand-in. A row for each, a column for each view.
 //
-//   ?model=golf-mk2        the car, by its file's name (default: the first road car)
+//   ?model=golf-mk2        the car: its file's name, its name in the game or its id ('howler', 'Ford 31', '03';
+//                          default: the first road car)
 //   &views=35:15,90:5,150:15,270:30   azimuth and elevation of each column (degrees)
 //   &dist=8                how far the camera is (m)
 //   &at=60                 each cell drawn as coarse as the car is from that far in the game (about its
@@ -55,7 +56,15 @@ export default function CarCheck() {
     const road = cars.filter(car => /^\/models\/[\w-]+\.glb$/.test(car.path));
     const name = params.get('model');
     CELL = Math.max(100, Number(params.get('cell') ?? 300));
-    const car = road.find(entry => entry.path === `/models/${name}.glb`) ?? road[0];
+    const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const car = name ? road.find(entry => entry.path === `/models/${name}.glb`)
+      ?? road.find(entry => entry.id === name || plain(entry.name) === plain(name)) : road[0];
+    if (!car) {
+      const known = road.map(entry => entry.path.slice(8, -4)).join(', ');
+      window.__carCheck = { error: `no car "${name}"` };
+      setFailure(`Нет машины «${name}». Есть: ${known}`);
+      return;
+    }
     const views = (params.get('views') ?? '35:15,90:5,150:15,270:30').split(',').map(view => view.split(':').map(Number));
     const levels = (params.get('levels') ?? 'near,mid,far').split(',');
     const wire = params.get('wire') === '1';

@@ -8,8 +8,7 @@ import { readGlb } from '../scripts/glb.mjs';
 import { modelLoader } from '../src/rendering/modelLoader.ts';
 
 const { bodyPaint } = await import('../src/rendering/vehicleLayer/bodyPaint.ts');
-const { addDiaboroDetails } = await import('../src/rendering/vehicleLayer/diaboro.ts');
-const { addOptimusLettering } = await import('../src/rendering/vehicleLayer/optimusLettering.ts');
+const { takeFittings } = await import('../src/rendering/vehicleLayer/carFinishes.ts');
 const { fitWheels, distantWheels, rollWheels } = await import('../src/rendering/vehicleLayer/wheel/carWheels.ts');
 const { CarDoc } = await import('../src/app/wheels/editor/carDoc.ts');
 const { BODY } = await import('../src/app/wheels/core/autoCut.ts');
@@ -22,10 +21,10 @@ async function loadBody(file) {
 
 test('procedural body paint ships without an atlas or UVs at either detail level', () => {
   for (const file of [
-    'car.glb', 'gt40.glb', 'chevy-taxi.glb', 'fleetline-police.glb', 'lada-niva.glb',
+    'ferrari-diaboro.glb', 'gt40.glb', 'chevy-taxi.glb', 'fleetline-police.glb', 'lada-niva.glb',
     'ford-32-tudor.glb', 'cadillac-ambulance.glb', 'ferrari-f40.glb', 'laferrari.glb',
-    'gaz-24-militia.glb', 'family-car.glb', 'datsun-280zx-turbo.glb', 'car-3.glb',
-    'mclaren-f1-gtr.glb', 'gallardo-police.glb', 'batmobile.glb', 'car-2.glb',
+    'gaz-24-militia.glb', 'family-car.glb', 'datsun-280zx-turbo.glb', 'howler.glb',
+    'mclaren-f1-gtr.glb', 'gallardo-police.glb', 'batmobile.glb', 'ford-31.glb',
     'double-decker.glb', 'fire-truck-no5.glb', 'optimus.glb',
   ]) {
     for (const far of [false, true]) {
@@ -60,13 +59,12 @@ test('taxi glazing closes the door and quarter panes without covering the pillar
   model.scale.setScalar(1000 / taxi.length);
   model.updateWorldMatrix(true, true);
   for (const level of levels) {
-    const panes = level.getObjectByName('Rebuilt glazing');
-    assert.equal(panes.children.length, 1);
+    const panes = level.getObjectByName('glass');
     for (const side of [-1, 1]) {
       const ray = new THREE.Raycaster();
       function glassAt(x, y) {
         ray.set(new THREE.Vector3(side * 300, y, 500 - x), new THREE.Vector3(-side, 0, 0));
-        return ray.intersectObject(level)[0]?.object === panes.children[0];
+        return ray.intersectObject(level)[0]?.object === panes;
       }
       for (const [x, y] of [[455,280], [615,271], [640,251], [690,282], [710,270], [720,258]]) {
         assert.ok(glassAt(x, y), 'continuous glass at ' + [side, x, y]);
@@ -79,13 +77,13 @@ test('taxi glazing closes the door and quarter panes without covering the pillar
 });
 
 test('prepared wheels attach without rebuilding the body and use one mesh at a distance', async () => {
-  const model = await loadBody('car.glb');
+  const model = await loadBody('ferrari-diaboro.glb');
   const body = model.children[0], geometry = body.geometry;
   await fitWheels(model, 'car');
   assert.equal(model.children[0], body);
   assert.equal(body.geometry, geometry);
   assert.equal(model.getObjectsByProperty('name', 'wheel-steer').length, 4);
-  const far = await loadBody('lod/car.glb');
+  const far = await loadBody('lod/ferrari-diaboro.glb');
   const tyres = distantWheels(far, 'car');
   assert.equal(tyres.index.count / 3, 4 * 48);
   assert.equal(tyres.attributes.color.count, tyres.attributes.position.count);
@@ -131,7 +129,7 @@ test('both fire engine ladders have straight rails, seven spaced rungs and seate
 
 test('Optimus has planar cargo panels at both detail levels and one mesh for both inscriptions', async () => {
   for (const file of ['optimus.glb', 'lod/optimus.glb']) {
-    const model = await loadBody(file);
+    const model = await loadBody(file), fittings = takeFittings(model);
     const box = new THREE.Box3().setFromObject(model);
     const centre = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
     const ray = new THREE.Raycaster();
@@ -152,9 +150,8 @@ test('Optimus has planar cargo panels at both detail levels and one mesh for bot
     }
     if (file !== 'optimus.glb') continue;
     await fitWheels(model, 'optimus');
-    addOptimusLettering(model, new THREE.Box3().setFromObject(model));
-    const lettering = model.getObjectByName('Optimus lettering');
-    assert.ok(lettering.isMesh && !lettering.material.map);
+    const [lettering] = fittings;
+    assert.ok(fittings.length === 1 && !lettering.material.map);
     const ink = new THREE.Box3().setFromObject(lettering);
     assert.ok(ink.min.z < box.min.z && ink.max.z > box.max.z);
     assert.ok(ink.max.z - box.max.z < size.x * 0.001);
@@ -181,8 +178,8 @@ test('Optimus steers the front discs and rolls both pairs of recessed rear wheel
 });
 
 test('the wheel editor keeps a prepared body intact on open, undo and reload', async () => {
-  const model = await loadBody('car.glb');
-  const doc = new CarDoc('car', model);
+  const model = await loadBody('ferrari-diaboro.glb');
+  const doc = new CarDoc('ferrari-diaboro', model);
   assert.equal(doc.wheels, 4);
   assert.ok(doc.assign.every(x => x === BODY));
   doc.checkpoint();
@@ -197,7 +194,7 @@ test('the wheel editor keeps a prepared body intact on open, undo and reload', a
 });
 
 test('Diaboro has a single roof scoop, closed wheel wells and two banks of hollow tips', async () => {
-  const model = await loadBody('car.glb');
+  const model = await loadBody('ferrari-diaboro.glb'), parts = takeFittings(model);
   await fitWheels(model, 'car');
   const box = new THREE.Box3().setFromObject(model);
   const unit = (box.max.x - box.min.x) / 1000;
@@ -209,10 +206,10 @@ test('Diaboro has a single roof scoop, closed wheel wells and two banks of hollo
   }
   const roof = () => hit(model, 570, 350, 0, 0,-1,0);
   assert.ok(roof() > 90 && roof() < 105, 'the original scoop is off and the roof is intact');
-  addDiaboroDetails(model, box);
+  const fittings = new THREE.Group().add(...parts);
+  model.add(fittings);
   model.updateMatrixWorld(true);
   assert.ok(roof() > 50 && roof() < 65, 'the new crown stands above the roof');
-  const fittings = model.getObjectByName('Diaboro fittings');
   assert.equal(fittings.children.length, 2, 'two extra draws per near car');
   for (const side of [-1, 1]) {
     assert.ok(hit(fittings, 860, 110, side*300, 0,0,-side) < 170, 'liner behind rear tyre');

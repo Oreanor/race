@@ -270,8 +270,10 @@ const WINDOW_CLEAR = 0.12;
 const TRIM_REACH = 0.66;
 /** A gap of up to a metre between two houses still reads as a shared wall. */
 const PARTY_GAP = 1;
-/** Five exposed storeys above an adjoining roof get their own windows. */
-const PARTY_WALL_DROP = 5 * FLOOR;
+/** A neighbour within one storey of this roof is the same height: the shared end stays solid.
+ *  Anything lower only covers up to its own roof. A facade or a back above a projecting
+ *  ground floor, and an end wall above a shorter neighbour, keep their windows. */
+const PARTY_WALL_DROP = FLOOR;
 
 
 /** reach below sampled crest so walls still meet DEM on slopes / tile seams */
@@ -2008,8 +2010,8 @@ type FacadeLayout = ReturnType<typeof layoutFacade>;
 // keeping the same storeys make one stretch of wall, split between two columns.
 function visibleBays({ wall: face, t0, t1 }: WallSpan, { full, ceiling, near }: FacadeLayout,
                      plan: FacadePlan, batch: BuildingBatch) {
-  const { insideFp, roofOver, footprintToSegment } = plan;
-  const { toMerc, fpBounds, fpBases, fpTrim } = batch;
+  const { insideFp, roofOver } = plan;
+  const { toMerc, fpBounds, fpBases } = batch;
   const stretches: { t0: number; t1: number; grid: typeof full; rowSkip: number }[] = [];
   if (!full) stretches.push({ t0, t1, grid: null, rowSkip: 0 });
   else {
@@ -2038,8 +2040,8 @@ function visibleBays({ wall: face, t0, t1 }: WallSpan, { full, ceiling, near }: 
       if (hi <= ua || lo >= ub) { skip.push(0); continue; }
       let floor = foot;
       if (near.length) {
-        // the column's strip on the wall, and the same 12 cm out: a building counts if its
-        // eaves or cornice reach the strip, or it stands within 25 cm in front of it
+        // the column's strip on the wall: a building counts when its volume
+        // stands outside the bay, not when it only shares the wall line
         const ta = tAt(lo), tb = tAt(hi), mid = 0.125 * toMerc;
         const px = face.ax + (face.bx - face.ax) * ta, pz = face.az + (face.bz - face.az) * ta;
         const qx = face.ax + (face.bx - face.ax) * tb, qz = face.az + (face.bz - face.az) * tb;
@@ -2068,9 +2070,11 @@ function visibleBays({ wall: face, t0, t1 }: WallSpan, { full, ceiling, near }: 
             floor = Math.max(floor, roof);
             continue;
           }
-          const eaves = Math.max(0.05, fpTrim[b * 2 + 1]) + 0.03;
-          if (footprintToSegment(b, px, pz, qx, qz, eaves) > eaves
-            && footprintToSegment(b, px + ox, pz + oz, qx + ox, qz + oz, 0.125) > 0.125) continue;
+          // A floor plate or another part of the same block can share this
+          // line without standing in front of it. Only a volume outside the
+          // wall covers the bays; a mere shared edge does not.
+          const outside = insideFp(b, mx + face.nx * PARTY_GAP * toMerc, mz + face.nz * PARTY_GAP * toMerc);
+          if (!outside || insideFp(b, mx - ox, mz - oz)) continue;
           floor = Math.max(floor, roofOver(b, px, pz, qx, qz) - face.crest);
         }
       }

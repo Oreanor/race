@@ -1,9 +1,9 @@
 import { asset } from '../../config/basePath.ts';
 import { storyAt } from './timeline.ts';
 
-export const INTRO_VIDEO = asset('/intro/omni-rider-v17.mp4');
+export const INTRO_VIDEO = asset('/intro/omni-rider-v18.mp4');
 /** The same cut and sound in AV1, about 40% smaller. INTRO_VIDEO (H.264) is for browsers without it. */
-export const INTRO_VIDEO_AV1 = asset('/intro/omni-rider-v17-av1.mp4');
+export const INTRO_VIDEO_AV1 = asset('/intro/omni-rider-v18-av1.mp4');
 const AV1 = 'video/mp4; codecs="av01.0.08M.10, mp4a.40.2"';
 export type StoryCue = ReturnType<typeof storyAt>;
 

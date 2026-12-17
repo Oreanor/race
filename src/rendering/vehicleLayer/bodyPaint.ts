@@ -6,8 +6,10 @@ import { serviceLiveries } from './serviceLiveries.ts';
 import { sportsLiveries } from './sportsLiveries.ts';
 import { raceLiveries } from './raceLiveries.ts';
 import { eightiesLiveries } from './eightiesLiveries.ts';
+import { timeMachineLivery } from './timeMachineLivery.ts';
 import { markingTools } from './vehicleMarkings.ts';
 import { decalSwitch } from './garagePaint.ts';
+import { howlerArt, howlerArtTools } from './howlerArt.ts';
 
 type Shader = Parameters<THREE.Material['onBeforeCompile']>[0];
 export type BodyPaint = { key: string; procedural?: boolean; matte?: boolean | 'diffuse'; compile(shader: Shader, color?: THREE.Color): string };
@@ -59,7 +61,7 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
   const frame = placement.clone().multiplyScalar(1 / length);
   const windows = paintedWindows(file);
   const f40 = file === 'ferrari-f40.glb';
-  const matte = file === 'optimus.glb' || file === 'fire-truck-no5.glb'
+  const matte = file === 'optimus.glb' || file === 'fire-truck-no5.glb' || file === 'howler.glb'
     ? 'diffuse' : f40 || file === 'double-decker.glb';
   return {
     key: file,
@@ -72,14 +74,15 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
         shader.uniforms.uFarBody = { value: far ? 1 : 0 };
       }
       if (scheme.paint.includes('stamp(')) shader.fragmentShader = markingTools + shader.fragmentShader;
+      if (scheme.paint.includes('howlerPicture(')) {
+        shader.fragmentShader = howlerArtTools + shader.fragmentShader;
+        Object.assign(shader.uniforms, howlerArt());
+      }
       installFrame(shader, frame);
       shader.uniforms.uGlassTint = { value: glassTint };
       shader.uniforms.uBodyColor = { value: color ?? new THREE.Color(scheme.color) };
       // Plain paint unless the garage puts the stripes on; traffic keeps them off.
       shader.uniforms.uDecals = color ? decalSwitch(color) : { value: 0 };
-      if (file === 'lada-niva.glb' || file === 'cadillac-ambulance.glb') {
-        return scheme.paint + measuredGlass(shader, file === 'lada-niva.glb');
-      }
       const paint = (matte ? 'float paintMatte = 0.0;\n' : '') + scheme.paint;
       if (!windows) return paint;
       Object.assign(shader.uniforms, windows);
@@ -372,7 +375,7 @@ const supraPaint = /* glsl */ `{
   diffuseColor.rgb *= base;
 }`;
 
-const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries };
+const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries, ...timeMachineLivery };
 const schemes: Record<string, { color: string; paint: string; decals?: boolean }> = {
   ...projected,
   'mustang-65.glb': { color: '#0a3984', paint: mustangPaint(true) },
@@ -388,70 +391,4 @@ const paneEdges = /* glsl */ `
     vec2 d = max(lo - p, p - hi) + r;
     return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
   }
-`;
-
-// One smooth reflection per pane, independent of the original facets.
-function measuredGlass(shader: Shader, niva: boolean) {
-  shader.vertexShader = 'varying mat3 vGlassBasis;\n' + shader.vertexShader.replace(
-    '#include <begin_vertex>', '#include <begin_vertex>\nvGlassBasis = normalMatrix;',
-  );
-  shader.fragmentShader = 'varying mat3 vGlassBasis;\n' +
-    shader.fragmentShader.replace('#include <normal_fragment_maps>', `
-      #include <normal_fragment_maps>
-      normal = normalize(mix(normal, normalize(vGlassBasis * paneNormal), paneFill));`);
-  return /* glsl */ `
-    float paneFill;
-    vec3 paneNormal;
-    {
-      float x = 1000.0 * (0.5 - vBody.z);
-      float y = 1000.0 * vBody.y;
-      float z = 1000.0 * abs(vBody.x);
-      float side = sign(vBody.x);
-      vec2 xy = vec2(x,y);
-      vec2 zy = vec2(z,y);
-      ${niva ? nivaPanes : ambulancePanes}
-      float edge = min(min(front, rear), doors);
-      float aa = max(fwidth(edge)*0.55,0.3);
-      paneFill = 1.0 - smoothstep(-aa,aa,edge);
-      float frame = 1.0 - smoothstep(3.0-aa,3.0+aa,edge);
-      vec3 paneColor = mix(vec3(0.013,0.016,0.019), uGlassTint, paneFill);
-      diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * paneColor, frame);
-      ${niva ? nivaPillarNormal : ''}
-    }
-  `;
-}
-
-// Both faces of the flattened vent recesses share the outer panel's reflection.
-const nivaPillarNormal = /* glsl */ `
-  float across = x - 860.0 + 0.56*(y-350.0);
-  float edgeDistance = max(abs(across)-20.0,abs(y-350.0)-55.0);
-  float pillar = (1.0-smoothstep(0.0,15.0,edgeDistance))*smoothstep(157.0,166.0,z);
-  vec3 pillarNormal = vec3(0.09,0.27,side);
-  paneNormal = mix(pillarNormal,paneNormal,step(pillar,paneFill));
-  paneFill = max(paneFill,pillar);
-`;
-
-const nivaPanes = /* glsl */ `
-  float front = paneEdge(zy,vec2(-10.0,304.0),vec2(184.0-0.17*(y-304.0),421.0),10.0);
-  front = max(front,abs(x-365.0)-79.0);
-  float rear = paneEdge(zy,vec2(-10.0,295.0),vec2(157.0-0.24*(y-300.0),406.0),9.0);
-  rear = max(rear,870.0-x);
-  float door = paneEdge(xy,vec2(385.0+0.78*(y-305.0),304.0),vec2(600.0,406.0),8.0);
-  float quarter = paneEdge(xy,vec2(630.0,309.0),vec2(844.0-0.51*(y-310.0),406.0),10.0);
-  float doors = max(min(door,quarter),abs(z-186.0)-23.0);
-  paneNormal = doors < min(front,rear) ? vec3(0.0,0.19,side)
-    : front < rear ? vec3(-1.0,0.82,0.0016*side*z) : vec3(1.0,0.64,0.0004*side*z);
-`;
-
-const ambulancePanes = /* glsl */ `
-  float front = paneEdge(zy,vec2(-10.0,169.0),vec2(146.0-0.47*(y-170.0),233.0),6.0);
-  front = max(front,max(278.0-x,x-(335.0+0.88*(y-170.0))));
-  float rear = max(958.0-x,paneEdge(zy,vec2(-10.0,134.0),vec2(94.0,234.0),6.0));
-  float door = paneEdge(xy,vec2(344.0+0.86*(y-167.0),166.0),vec2(486.0+0.18*(y-166.0),224.0),4.0);
-  float middle = paneEdge(xy,vec2(508.0,162.0),vec2(649.0-0.36*(y-162.0),226.0),3.0);
-  float back = paneEdge(xy,vec2(667.0-0.34*(y-166.0),166.0),vec2(769.0+2.55*(y-166.0),227.0),4.0);
-  float doors = max(108.0-z,min(door,min(middle,back)));
-  doors = max(doors,2.8-abs(x-413.0-0.14*(y-166.0)));
-  paneNormal = doors < min(front,rear) ? vec3(0.0,0.34,side)
-    : front < rear ? vec3(-1.0,1.4,0.004*side*z) : vec3(1.0,0.05,0.0);
 `;

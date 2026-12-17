@@ -7,35 +7,35 @@ import { eyeLampPose } from '../effects/eyeHeadlights.ts';
 // -X and +X measured along +Z from the car centre for each level of detail.
 type Lenses = readonly [x: number, y: number, nearMinus: number, nearPlus: number, farMinus: number, farPlus: number];
 const lenses: Record<string, Lenses> = {
-  '/models/car.glb': [151, 145, 357, 358, 358, 356], // upper housings, above the fog lights
-  '/models/car-2.glb': [103, 149, 416, 416, 416, 416],
-  '/models/car-3.glb': [98, 80, 478, 478, 479, 477],
-  '/models/supra-82.glb': [106, 131, 474, 474, 472, 474],
+  '/models/ferrari-diaboro.glb': [151, 145, 360, 360, 363, 363], // upper housings, above the fog lights
+  '/models/ford-31.glb': [103, 149, 426, 426, 416, 416],
+  '/models/howler.glb': [98, 80, 480, 480, 480, 480],
+  '/models/supra-82.glb': [106, 131, 474, 474, 473, 471.5],
   '/models/gt40.glb': [146, 125, 398, 399, 398, 397],
-  '/models/batmobile.glb': [115, 59, 486, 486, 482, 483], // amber strips
-  '/models/vaz2108.glb': [120, 146, 434, 434, 433, 428],
-  '/models/ford-32-tudor.glb': [94, 255, 407, 407, 412, 414],
-  '/models/fleetline-police.glb': [146, 181, 433, 433, 434, 440],
-  '/models/chevy-taxi.glb': [146, 187, 460, 460, 453, 453],
-  '/models/mclaren-f1-gtr.glb': [143, 128, 373, 375, 375, 375],
-  '/models/mustang-65.glb': [153, 133, 454, 455, 458, 460],
-  '/models/mustang-2018.glb': [161, 132, 403, 402, 398, 402],
-  '/models/optimus.glb': [133, 165, 490, 490, 484, 485],
-  '/models/vw-bug.glb': [140, 163, 430, 430, 429, 426],
-  '/models/gaz-24-militia.glb': [145, 152, 481, 481, 476, 479],
-  '/models/family-car.glb': [169, 145, 483, 483, 476, 479],
+  '/models/batmobile.glb': [115, 59, 487, 487, 483, 483], // amber strips
+  '/models/vaz2108.glb': [131, 155, 452.4, 452.4, 451.7, 451.7],
+  '/models/ford-32-tudor.glb': [94, 255, 423, 423, 414, 414],
+  '/models/fleetline-police.glb': [146, 181, 445, 445, 446, 446],
+  '/models/chevy-taxi.glb': [146, 187, 463, 463, 462, 462],
+  '/models/mclaren-f1-gtr.glb': [143, 128, 374, 374, 394, 394],
+  '/models/mustang-65.glb': [153, 133, 460, 460, 464, 464],
+  '/models/mustang-2018.glb': [161, 132, 404, 403, 402, 402],
+  '/models/optimus.glb': [133, 165, 498, 498, 486, 485],
+  '/models/vw-bug.glb': [140, 163, 432, 432, 426, 426],
+  '/models/gaz-24-militia.glb': [145, 152, 486, 486, 480, 480],
+  '/models/family-car.glb': [169, 145, 486, 486, 480, 480],
   '/models/fire-truck-no5.glb': [104, 232, 305, 306, 306, 303],
-  '/models/double-decker.glb': [86, 97, 486, 485, 485, 485],
-  '/models/cadillac-ambulance.glb': [157, 120, 468, 468, 469, 471],
-  '/models/gallardo-police.glb': [169, 165, 370, 370, 372, 371],
-  '/models/ferrari-f40.glb': [146, 116, 446, 447, 439, 440],
-  '/models/laferrari.glb': [149, 132, 361, 361, 356, 363],
-  '/models/lada-niva.glb': [153, 187, 438, 438, 436, 435],
-  '/models/golf-mk2.glb': [149, 168, 453, 454, 456, 455],
-  '/models/audi-quattro-87.glb': [130, 147, 441, 440, 440, 442], // rectangular headlights
-  '/models/datsun-280zx-turbo.glb': [143, 140, 405, 405, 401, 397],
-  '/models/bmw-m3-e30.glb': [136, 136, 460, 460, 452, 457],
-  '/models/vw-passat-b3.glb': [115, 140, 460, 460, 458, 459],
+  '/models/double-decker.glb': [86, 97, 489.4, 489.3, 486.3, 487.5],
+  '/models/cadillac-ambulance.glb': [157, 120, 471, 471, 471, 471],
+  '/models/gallardo-police.glb': [169, 165, 370, 370, 379, 379],
+  '/models/ferrari-f40.glb': [146, 116, 446, 446, 440, 440],
+  '/models/laferrari.glb': [149, 132, 362, 361, 364, 364],
+  '/models/lada-niva.glb': [153, 187, 449, 449, 437, 437],
+  '/models/golf-mk2.glb': [149, 168, 457, 457, 456, 456],
+  '/models/audi-quattro-87.glb': [130, 147, 436, 436, 440, 440], // rectangular headlights
+  '/models/datsun-280zx-turbo.glb': [143, 140, 405, 405, 398, 398],
+  '/models/bmw-m3-e30.glb': [136, 136, 463, 463, 452, 452],
+  '/models/vw-passat-b3.glb': [115, 140, 457, 457, 457, 457],
 };
 
 export function placeRoadHeadlights(pair: THREE.Group, body: THREE.Group, car: Car, near = true) {

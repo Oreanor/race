@@ -60,19 +60,23 @@ export const SEARCHLIGHT_HALF_ANGLE = 0.17;
 /** What the hull, the ground and the camera need of a tracked vehicle (metres).
  * `trackWidth` / `trackPitch` / `trackShoe`: one belt's width, the gap from cleat to cleat, and how
  * long each cleat is along the run — the transverse marks it leaves (the cut's track, in metres). */
-export type Tracked = { scale: number; length: number; width: number; height: number; trackHalf: number; step: number; trackWidth: number; trackPitch: number; trackShoe: number };
+export type Tracked = { scale: number; length: number; width: number; height: number; trackHalf: number; step: number; trackWidth: number; trackPitch: number; trackShoe: number; trackRear: number };
 const TRACKED: Record<string, Tracked> = {
   // its height: the turret's roof (the pods and the antenna stand over it)
   // cleats: asset extras.track (width 1.0065, pitch 0.386, link 0.2826), model units
   [TANK_ID]: { scale: TANK_SCALE, length: TANK_LENGTH, width: TANK_WIDTH, height: 4.9 * TANK_SCALE, trackHalf: TANK_TRACK_HALF, step: TANK_STEP_HEIGHT,
-    trackWidth: 1.0065 * TANK_SCALE, trackPitch: 0.386 * TANK_SCALE, trackShoe: 0.2826 * TANK_SCALE },
+    trackWidth: 1.0065 * TANK_SCALE, trackPitch: 0.386 * TANK_SCALE, trackShoe: 0.2826 * TANK_SCALE,
+    // the flat run leaves the ground near z=-2.99 (model); print under that shoe, not behind the rising end
+    trackRear: 2.7 * TANK_SCALE },
   // its model's measures (the cut prints them): the hull 6.63 model units long and 3.28 across,
   // the turret's roof 2.76 up, the tracks 1.2 off the middle
   // cleats: asset extras.gear (width 0.4964, pitch 0.2044, link 0.1318)
   [BATTLE_TANK_ID]: { scale: BATTLE_TANK_SCALE, length: 6.63 * BATTLE_TANK_SCALE, width: 3.28 * BATTLE_TANK_SCALE,
     // its step: a metre, as a real tank climbs, over the road's 0.75 m parapets
     height: 2.76 * BATTLE_TANK_SCALE, trackHalf: 1.2 * BATTLE_TANK_SCALE, step: 0.7 * BATTLE_TANK_SCALE,
-    trackWidth: 0.4964 * BATTLE_TANK_SCALE, trackPitch: 0.2044 * BATTLE_TANK_SCALE, trackShoe: 0.1318 * BATTLE_TANK_SCALE },
+    trackWidth: 0.4964 * BATTLE_TANK_SCALE, trackPitch: 0.2044 * BATTLE_TANK_SCALE, trackShoe: 0.1318 * BATTLE_TANK_SCALE,
+    // the rear road wheel is at z=-2.20; the belt is still on the ground there (the sprocket is up behind it)
+    trackRear: 2.15 * BATTLE_TANK_SCALE },
 };
 /** The giant tank or the battle tank: their measures; anything else: null. */
 export function trackedOf(id: string): Tracked | null { return TRACKED[id] ?? null; }
@@ -201,8 +205,22 @@ export const DRAGON_PILLAR_WIDTH = 110;
 export const DRAGON_TURN_RATE = 0.55;
 /** Its breath: three jets, each as strong as the dinosaur's and as much bigger as the dragon is. */
 export const DRAGON_FLAME_RANGE = 5 * DINO_FLAME_RANGE;
-/** The outer heads' jets turn this far off the middle one, which is on the sight. */
-export const DRAGON_FLAME_SPREAD = 20 * Math.PI / 180;
+/**
+ * The breath is a flat broom on the sight, not three jets into one point. The outer heads sit this far
+ * to their own side of it (m); each then wanders on its own, mostly across and only a little up.
+ */
+export const DRAGON_FLAME_FAN_M = 20;
+export const DRAGON_FLAME_WANDER_M = 7;
+export const DRAGON_FLAME_NOD_M = 3.5;
+
+/** Where this head's breath goes relative to the sight (m): `side` along the dragon's left, `up` above it. */
+export function dragonBreathGlance(side: number, index: number, time: number) {
+  const sway = Math.sin(time * (0.85 + index * 0.31) + index * 2.2) * 0.62
+    + Math.sin(time * (1.55 + index * 0.19) + index * 0.9) * 0.38;
+  const nod = Math.sin(time * (0.55 + index * 0.27) + index * 1.7) * 0.6
+    + Math.sin(time * (1.25 + index * 0.14) + 0.4) * 0.4;
+  return { side: side * DRAGON_FLAME_FAN_M + sway * DRAGON_FLAME_WANDER_M, up: nod * DRAGON_FLAME_NOD_M };
+}
 /** How far a neck lunges past its rest for a bite (m), and what the jaws do to whatever they close on. */
 export const DRAGON_BITE_REACH = 5 * DRAGON_SCALE;
 export const DRAGON_BITE_RADIUS = 1.6 * DRAGON_SCALE;
@@ -244,7 +262,8 @@ export const WORM_RAMP = 20 * WORM_SCALE;
 /** Rearing up on its tail (S held): how long to rise or settle. */
 export const WORM_REAR_S = 0.7;
 /** Its fireballs (RMB): how often while held, how big, how fast and how far. */
-export const WORM_FIREBALL_MS = 260;
+/** A third quicker than the 260 ms it spat at before. */
+export const WORM_FIREBALL_MS = 195;
 export const WORM_FIREBALL_SCALE = 9;
 export const WORM_FIREBALL_SPEED = 340;
 export const WORM_FIREBALL_RANGE = 700;
@@ -376,6 +395,37 @@ export function giantOf(id: string): Giant | null {
   if (id === DRAGON_ID) return { scale: DRAGON_SCALE, step: DRAGON_STEP_HEIGHT, soleRadius: 1.1 * DRAGON_SCALE,
     reach: 4.6 * DRAGON_SCALE, track: 3.6 * DRAGON_SCALE, length: 13 * DRAGON_SCALE, speed: DRAGON_SPEED, turnRate: DRAGON_TURN_RATE, jump: false };
   return null;
+}
+
+/**
+ * How tall the body stands (m), so going under takes all of it. The walker is over eight metres:
+ * a car's 3.2 m left it waist-deep.
+ */
+export function hullHeight(id: string, lorry = false) {
+  const giant = giantOf(id);
+  if (giant) return giant.length * 1.05;
+  const tracked = trackedOf(id);
+  if (tracked) return tracked.height;
+  if (id === MECH_ID) return 8.8;
+  if (id === WORM_ID) return WORM_RADIUS * 2;
+  return lorry ? 4.5 : 3.2;
+}
+
+/** Metres below the surface once it has gone under. A body no taller than a car shares the car's 3.2 m. */
+export function drownDepth(id: string, lorry = false) {
+  const height = hullHeight(id, lorry);
+  return height <= 3.2 ? 3.2 : height + 2;
+}
+
+/** How deep the bed may be before it sinks. A walker stands to its chest (the hips are near 4 m). */
+export function fordDepth(id: string, lorry = false) {
+  const giant = giantOf(id);
+  if (giant) return giant.length * 0.45;
+  const tracked = trackedOf(id);
+  if (tracked) return tracked.height * 0.45;
+  if (id === WORM_ID) return WORM_RADIUS;
+  if (id === MECH_ID) return 6.4;
+  return lorry ? 1.1 : 0.6;
 }
 
 /** The tank's laser pair: its own weapon, at the walker's red lasers' pace but each beam twice as

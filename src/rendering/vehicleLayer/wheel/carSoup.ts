@@ -3,8 +3,9 @@
 import * as THREE from 'three';
 import type { Soup } from '../../../app/wheels/core/body.ts';
 import { buildTopology, weld } from '../../../app/wheels/core/topology.ts';
+import { isFitting } from '../carFittings.ts';
 
-/** The model's meshes as one soup in the model's own space, and the materials of its meshes. */
+/** The model's meshes as one soup in the model's own space, and the materials of its meshes. Its fittings (carFinishes.ts) are no part of it. */
 export function readModel(scene: THREE.Object3D) {
   scene.updateMatrixWorld(true);
   const position: number[] = [], normal: number[] = [], uv: number[] = [], index: number[] = [], group: number[] = [];
@@ -12,7 +13,7 @@ export function readModel(scene: THREE.Object3D) {
   const materials: THREE.Material[] = [];
   const point = new THREE.Vector3(), normalMatrix = new THREE.Matrix3();
   scene.traverse((node) => {
-    if (!(node instanceof THREE.Mesh)) return;
+    if (!(node instanceof THREE.Mesh) || isFitting(node)) return;
     const geometry = node.geometry as THREE.BufferGeometry;
     const positions = geometry.getAttribute('position'), normals = geometry.getAttribute('normal'), uvs = geometry.getAttribute('uv');
     const base = position.length / 3, mesh = materials.length;

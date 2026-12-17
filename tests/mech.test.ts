@@ -485,6 +485,41 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
   void offsetPosition;
 });
 
+test('under the ground the worm stops at water, and will not bite down into it', async () => {
+  const { WormDrive } = await import('../src/game/mech/Worm.ts');
+  const { VehicleController } = await import('../src/game/VehicleController.ts');
+  const { eastNorth } = await import('../src/game/meters.ts');
+  const origin: [number, number] = [-8.4, 40.2];
+  const car = new VehicleController(origin, 0);
+  const drive = new WormDrive();
+  const wet = (p: [number, number]) => eastNorth(origin, p).north > 30;
+  const open = (p: [number, number]) => !wet(p);
+  const crawl = (seconds: number, keys: string[]) => {
+    for (let i = 0; i < seconds * 60; i++) drive.step(1 / 60, car, new Set(keys), p => open(p as [number, number]));
+  };
+  assert.ok(drive.dive(car));
+  crawl(4, []);
+  const into = eastNorth(origin, car.position as [number, number]).north;
+  assert.ok(drive.under && into <= 30.5 && into > 20, `it stops at the bank (${into.toFixed(1)} m)`);
+  const face = (want: number) => {
+    for (let i = 0; i < 8 * 60; i++) {
+      const err = Math.atan2(Math.sin(want - car.heading), Math.cos(want - car.heading));
+      if (Math.abs(err) < 0.05) return;
+      drive.step(1 / 60, car, new Set([err > 0 ? 'KeyD' : 'KeyA']), p => open(p as [number, number]));
+    }
+  };
+  face(Math.PI / 2 + 0.25);
+  for (let i = 0; i < 12 * 60 && drive.passing; i++) drive.step(1 / 60, car, new Set(), p => open(p as [number, number]));
+  assert.ok(!drive.passing && eastNorth(origin, car.position as [number, number]).north <= 30.5);
+  face(0);
+  drive.peekOk = true;
+  crawl(0.1, ['KeyS']);
+  crawl(1, []);
+  assert.equal(drive.peek, 1);
+  assert.equal(drive.archDive(car, p => open(p as [number, number])), false);
+  assert.equal(drive.arch, null);
+});
+
 test('planes and tanks are not sold; a fighter bought before that stays in the garage', async () => {
   const { dealershipCars, isShopCar, ownedVehicles } = await import('../src/config/vehicle.config.ts');
   const { keepFormerShopBuys } = await import('../src/game/save.ts');

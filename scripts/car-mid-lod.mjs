@@ -7,6 +7,7 @@
 //
 // With no names: every car that has a far model in public/models/lod. --check: only print what
 // the simplification would give. The written files are packed by optimize-models.mjs at the end.
+import '../tests/register-game.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -15,12 +16,15 @@ import { MeshoptSimplifier } from 'meshoptimizer';
 import { readAccessor, readGlb, viewBytes, writeGlb } from './glb.mjs';
 import { inFireLadders } from './car-body-fixes.mjs';
 
+// loaded after the hooks that let Node read the game's TypeScript
+const { bakeParts, dropParts } = await import('./car-parts/bake.mjs');
+
 await MeshoptSimplifier.ready;
 MeshoptSimplifier.useExperimentalFeatures = true;
 
 const root = 'public/models';
 /** what share of its triangles a body keeps at most, and the most it may move (of its size) */
-const RATIO = 0.22, ERROR = 0.004;
+const RATIO = 0.4, ERROR = 0.004;
 /** how far a normal or a texture coordinate may drift, against the shape (a normal ~0.2 rad ≈ 1 mm of shape) */
 const NORMAL_WEIGHT = 0.06, UV_WEIGHT = 0.4;
 /** the picture's longest side: the car is under 100 px on the screen */
@@ -81,6 +85,8 @@ async function smaller(bytes) {
 const written = [];
 for (const name of names) {
   const glb = readGlb(path.join(root, `${name}.glb`));
+  // only the body is simplified; the panes and fittings have a middle level of their own
+  dropParts(glb);
   const swaps = new Map();
   let before = 0, after = 0, worst = 0;
   for (const mesh of glb.json.meshes) for (const primitive of mesh.primitives) {
@@ -107,7 +113,7 @@ for (const name of names) {
   glb.json.asset.extras = { ...glb.json.asset.extras, mid: 1 };
   fs.mkdirSync(path.join(root, 'mid'), { recursive: true });
   writeGlb(path.join(root, 'mid', `${name}.glb`), glb, swaps);
-  written.push(`mid/${name}.glb`);
+  written.push(await bakeParts(name, 'mid'));
 }
 // welded, compacted to 16-bit indices and meshopt-packed like every other model
 if (written.length) execFileSync(process.execPath, ['scripts/optimize-models.mjs', ...written, '--write'], { stdio: 'inherit' });

@@ -1049,8 +1049,9 @@ export class WorldParticles {
       const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random());
       const out = (0.35 + 0.65 * r) * rand(0.5, 0.9) * Math.sqrt(big);
       this.add(here, { e: at.e + Math.cos(a) * r * spread, n: at.n + Math.sin(a) * r * spread, u: at.u + rand(0.9, 1.3) * big }, {
-        kind: 'smoke', tint: [0.02, 0.018, 0.016], ve: Math.cos(a) * out, vn: Math.sin(a) * out, vu: rand(4.6, 5.8) * (0.6 + strength * 0.4) * Math.sqrt(big),
-        life: rand(3600, 5000) * Math.sqrt(big), size0: rand(0.7, 1.0) * big, size1: rand(3.0, 3.8) * big, growth: 0.8, drag: 0.08, gravity: -1.3, stretch: 0,
+        kind: 'smoke', tint: [0.13, 0.125, 0.12], opacity: 0.4,
+        ve: Math.cos(a) * out, vn: Math.sin(a) * out, vu: rand(5.4, 6.6) * (0.6 + strength * 0.4) * Math.sqrt(big),
+        life: rand(3600, 5000) * Math.sqrt(big), size0: rand(0.32, 0.48) * big, size1: rand(1.45, 1.9) * big, growth: 1.15, drag: 0.08, gravity: -1.6, stretch: 0,
       }, now);
     }
   }
@@ -1062,10 +1063,10 @@ export class WorldParticles {
   blackSmoke(here: Position, at: Enu, now: number, size = 1, life = 6000) {
     // (thick at once, as it leaves the wreck: a plain smoke puff takes a second and a half to come in,
     // and behind a jet falling at 170 m/s the trail only began 250 m back)
-    const grey = rand(0.018, 0.04);
+    const grey = rand(0.09, 0.13);
     this.add(here, { e: at.e + rand(-0.3, 0.3) * size, n: at.n + rand(-0.3, 0.3) * size, u: at.u + rand(-0.3, 0.3) * size }, {
-      kind: 'jetSmoke', tint: [grey, grey * 0.95, grey * 0.9], opacity: 0.95, ve: rand(-0.4, 0.4), vn: rand(-0.4, 0.4), vu: rand(0.3, 0.9),
-      life: rand(0.8, 1.2) * life, size0: rand(0.8, 1.1) * size, size1: rand(2.6, 3.4) * size, drag: 0.8, gravity: -0.25, stretch: 0,
+      kind: 'smoke', tint: [grey, grey * 0.96, grey * 0.92], opacity: 0.58, ve: rand(-0.4, 0.4), vn: rand(-0.4, 0.4), vu: rand(0.6, 1.4),
+      life: rand(0.8, 1.2) * life, size0: rand(0.45, 0.7) * size, size1: rand(1.5, 2.1) * size, growth: 1.1, drag: 0.7, gravity: -0.45, stretch: 0,
     }, now);
   }
 
@@ -1075,16 +1076,15 @@ export class WorldParticles {
    * on the ground, half sunk into it, as the flash before them did.
    */
   pillarSmoke(here: Position, at: Enu, width: number, strength: number, now: number, first = false) {
-    // (black, but thin enough to see into)
-    const grey = rand(0.02, 0.045), spread = width * 0.22;
-    this.add(here, { e: at.e + rand(-spread, spread), n: at.n + rand(-spread, spread), u: at.u + (first ? rand(-0.12, 0) : rand(0.1, 0.35)) * width }, {
-      kind: 'jetSmoke', tint: [grey, grey * 0.95, grey * 0.9], opacity: 0.32 + 0.3 * strength,
-      // up hard off the fire and on up, hot smoke rising faster as it goes (gravity < 0), each puff small at
-      // the fire and swelling ten times over as it climbs: one after another they make a tall cone, narrow at
-      // the foot, widening up into the sky
-      ve: rand(-0.05, 0.05) * width, vn: rand(-0.05, 0.05) * width, vu: rand(0.6, 0.8) * width * (0.55 + 0.45 * strength),
-      life: rand(7000, 9000), size0: rand(0.25, 0.35) * width * (0.6 + 0.4 * strength), size1: rand(3.0, 3.6) * width,
-      drag: 0.12, gravity: -0.12 * width, stretch: 0,
+    // dark grey, thin enough that the ground shows through with the scorch, not before it
+    const grey = rand(0.11, 0.16), spread = width * (first ? 0.06 : 0.1);
+    this.add(here, { e: at.e + rand(-spread, spread), n: at.n + rand(-spread, spread), u: at.u + (first ? rand(0.02, 0.08) : rand(0.12, 0.28)) * width }, {
+      kind: 'smoke', tint: [grey, grey * 0.96, grey * 0.92], opacity: 0.2 + 0.14 * strength,
+      // narrow at the fire and widening as it climbs, so the plume is a cone and not one fat oval.
+      // most of the growth is late (growth > 1): a puff that swells at once piles into a blob at the foot
+      ve: rand(-0.04, 0.04) * width, vn: rand(-0.04, 0.04) * width, vu: rand(0.85, 1.15) * width * (0.55 + 0.45 * strength),
+      life: rand(7000, 9000), size0: rand(0.1, 0.16) * width * (0.65 + 0.35 * strength), size1: rand(0.72, 0.95) * width,
+      growth: 1.35, drag: 0.1, gravity: -0.2 * width, stretch: 0,
     }, now);
   }
 
@@ -1346,15 +1346,15 @@ export class WorldParticles {
       if (p.toSmoke && t >= 0.78) {
         const grow = p.growth === undefined ? Math.sqrt(Math.min(1, t)) : Math.min(1, t) ** p.growth;
         const size = p.size0 + (p.size1 - p.size0) * grow;
-        const grey = 0.018 + Math.random() * 0.022;
-        p.kind = 'jetSmoke';
+        const grey = 0.09 + Math.random() * 0.04;
+        p.kind = 'smoke';
         p.toSmoke = false;
         p.born = now;
         p.life = 4500 + Math.random() * 2500;
         p.size0 = size;
-        p.size1 = size * 2.2;
-        p.tint = [grey, grey * 0.95, grey * 0.9];
-        p.opacity = 0.86;
+        p.size1 = size * 1.55;
+        p.tint = [grey, grey * 0.96, grey * 0.92];
+        p.opacity = 0.5;
         p.fadeIn = 160;
         p.drag = 0.8;
         p.gravity = -0.25;

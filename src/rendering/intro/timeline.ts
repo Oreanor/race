@@ -12,9 +12,9 @@ export const RETURN_AT = cue(29.54);
 export const SNAP_POSE = 59.6;
 export const DRAGON_ROAR = 56.94;
 export const DRAGON_REACH = 58.98;
-// In head order. This beat is already in slow motion, so these small
-// differences in pose are about four frames apart in the finished shot.
-export const DRAGON_FIRE = [59.435, 59.389, 59.411] as const;
+// In head order. The middle head breathes first and the lens backs away from
+// it; the side heads answer a few frames apart in the slow motion that follows.
+export const DRAGON_FIRE = [59.435, 59.33, 59.411] as const;
 export const SNAP = cue(55.98);
 /** The camera of the final frame, and how far the whole formation has moved up with it. */
 export const FINAL_FRAME = { forward: 25, tilt: 2, yaw: 0, zoom: .9 };
@@ -124,17 +124,19 @@ function mapTime(value: number, from: 'time' | 'pose', to: 'pose' | 'time') {
 export const atPose = (pose: number) => mapTime(pose, 'pose', 'time');
 export const DOLLY = atPose(DRAGON_REACH);
 export const FIRST_BREATH = atPose(DRAGON_FIRE[1]);
-export const STILL = FIRST_BREATH + 3.22;
+/** The dolly comes to rest and the last frame holds. */
+export const STILL = SNAP + 1.685;
 
-/** One asymmetric S-curve on the playback clock. The flame gains on the
- * lens for the first half, then the camera races past the ranks. Freezing
- * the actors never switches the camera to a different speed curve. */
-function dollyPull(time: number) {
-  const duration = STILL - DOLLY;
-  const elapsed = Math.max(0, Math.min(duration, time - DOLLY));
-  const u = elapsed / duration;
-  // Ease into a first step as the neck tips down. Blend its distance
-  // into the surge so the lens is already moving when the fire lights.
+/** The operator starts back a moment after the first breath, on reflex. */
+export const RUN = FIRST_BREATH + .2;
+/** One asymmetric S-curve on the playback clock, from the start of the run to the
+ * last frame. The fireball keeps pace with the lens until everything freezes,
+ * then the camera races on past the ranks without changing its speed curve. */
+const DOLLY_SECONDS = STILL - RUN;
+export function dollyPull(time: number) {
+  const elapsed = Math.max(0, Math.min(DOLLY_SECONDS, time - RUN));
+  const u = elapsed / DOLLY_SECONDS;
+  // A quick first step back, blended into the surge.
   const step = 12 * elapsed ** 2 / (elapsed + .06) / DOLLY_TRAVEL;
   const travel = u ** 2.8;
   const remaining = (3.36 * (1 - u)) ** 2.8;

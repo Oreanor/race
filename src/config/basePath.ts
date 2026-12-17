@@ -6,7 +6,7 @@
 
 export const BASE_PATH = (process.env.NEXT_PUBLIC_BASE_PATH ?? '').trim().replace(/\/+$/, '');
 
-/** An absolute path of ours ('/models/car.glb', '/api/places') under the base path. */
+/** An absolute path of ours ('/models/howler.glb', '/api/places') under the base path. */
 export function asset(path: string) {
   return BASE_PATH + path;
 }

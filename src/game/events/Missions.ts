@@ -38,7 +38,7 @@ export class Missions {
   private ownClaims = new Set<string>();
   private claimPending = false;
   private onlineBoard = false;
-  constructor(private game: MissionsGame & Pick<GameEngine, 'players'>) {}
+  constructor(private game: MissionsGame & Pick<GameEngine, 'players' | 'water'>) {}
 
   invasion: InvasionFlight | null = null;
   private raiderInvasion: RaiderInvasion | null = null;
@@ -893,6 +893,14 @@ export class Missions {
     const { map } = this.game;
     return {
       ground: (p: Position, at: number) => map.waterLevelAt(p) != null && !map.isDeckAt(p, at) ? null : map.groundAt(p, at),
+      water: (p: Position) => map.waterLevelAt(p) != null,
+      ford: (p: Position, at: number, maxDepth: number) => {
+        if (map.waterLevelAt(p) == null || map.isDeckAt(p, at)) return null;
+        const depth = this.game.water.depthAt(p);
+        const level = map.waterLevelAt(p);
+        if (depth == null || level == null || depth > maxDepth) return null;
+        return level - depth;
+      },
       roof: (p: Position) => map.world.roofAt(p[0], p[1], map.exaggeration),
       wall: (from: Position, to: Position, at: number, toAltitude = at) => map.world.raycastBuildings(from, at, to, toAltitude, map.exaggeration),
       breakProps: (from: Position, to: Position, at: number) => { map.knockDown(from, to, at, 5.2, 23); },

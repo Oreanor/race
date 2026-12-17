@@ -351,7 +351,12 @@ const BURST_VOLUME = /* glsl */ `
     float t = uTime + uSeed * 13.0;
     float reach = burstReach(age);
     vec3 c = burstMiddle(age);
-    float d = length(p - c) / reach;
+    // smoke rises as a cone: pinched at the foot, wider and higher up. The flash (uSmoke 0) stays a ball.
+    vec3 ps = p - c;
+    float coneUp = clamp(ps.y / max(reach, 0.001) * 0.5 + 0.5, 0.0, 1.0);
+    ps.xz /= max(mix(1.0, mix(0.46, 1.22, coneUp), uSmoke), 0.25);
+    ps.y -= uSmoke * reach * 0.24;
+    float d = length(ps) / reach;
     if (d > 1.5) return vec4(0.0);
     // (uSmoke 0: the flash a pillar is to burst out of — rounder, white hot, gone into the pillar)
     float bubble = 1.0 - uSmoke;
@@ -378,9 +383,9 @@ const BURST_VOLUME = /* glsl */ `
     vec3 ash = mix(vec3(0.039, 0.029, 0.032), vec3(0.38, 0.053, 0.006), smoothstep(0.09, 0.48, heat));
     vec3 color = mix(fire, ash, smoke);
     #else
-    vec3 color = mix(fire, vec3(0.075, 0.068, 0.062) + fireLight(0.45) * 0.08, smoke);
+    vec3 color = mix(fire, vec3(0.16, 0.15, 0.145) + fireLight(0.45) * 0.06, smoke);
     #endif
-    float density = thick * mix(mix(2.4, 0.0, (1.0 - uSmoke) * (1.0 - smoothstep(0.12, 0.4, heat))), 2.2, smoke) * 1.9;
+    float density = thick * mix(mix(2.4, 0.0, (1.0 - uSmoke) * (1.0 - smoothstep(0.12, 0.4, heat))), 1.45, smoke) * 1.9;
     return vec4(color, density);
   }
   #define VOLUME burstVolume
@@ -426,6 +431,8 @@ const PILLAR_VOLUME = /* glsl */ `
     float spread = 1.0 + 1.1 * exp(-y / (uJet * 1.1)) * (1.0 - rooted);
     spread *= mix(1.0, 0.45 + 0.55 * smoothstep(uBase - uJet, uBase + uJet * 3.0, y), rooted);
     float girth = uJet * spread * (1.0 + 0.05 * sin(y / uJet * 1.6 - t * 7.0));
+    // once it is smoke, a cone: narrow off the ground, wider as it climbs, instead of one thick oval
+    girth *= mix(1.0, 0.58 + 0.95 * smoothstep(0.0, max(uHeight, 1.0), y), smoothstep(0.18, 0.62, uSink));
     // the head: a ring rolling outward over itself, a dome on top
     if (uCap > 0.0 && abs(y - uHead) < uTube * 2.4 && r < uRing + uTube * 2.4) {
       vec2 tube = vec2(r - uRing, y - uHead);
@@ -477,11 +484,12 @@ const PILLAR_VOLUME = /* glsl */ `
     heat *= 1.0 - smoke;
     float soot = (1.0 - smoothstep(0.3, 0.46, n)) * (1.0 - smoothstep(0.15, 0.6, body)) * 0.7;
     // smoke: its billows paler where they bulge out, darker in the clefts; warm where fire still glows in it
-    vec3 smokeColor = vec3(0.05, 0.047, 0.044) * (0.6 + 1.5 * n) + fireLight(0.55) * 0.06 * (1.0 - smoke);
+    vec3 smokeColor = vec3(0.17, 0.16, 0.155) * (0.8 + 0.9 * n) + fireLight(0.55) * 0.05 * (1.0 - smoke);
     vec3 color = mix(mix(fireLight(heat), SOOT, soot), smokeColor, smoke);
-    // smoke thinner than the fire, softer at its edges, thinning as it drifts and all gone by the end
+    // smoke thinner than the fire, softer at its edges, thinning as it drifts and all gone by the end.
+    // thick enough to hide a scorch stain the same as the ground under it, not so black the stain shows first
     thick = mix(thick, smoothstep(0.0, 1.0, body), smoke);
-    float density = thick * mix(2.2, 0.8 * (1.0 - smoothstep(0.45, 0.83, uSink)), smoke);
+    float density = thick * mix(2.2, 0.48 * (1.0 - smoothstep(0.45, 0.83, uSink)), smoke);
     return vec4(color, density / uJet * 2.4);
   }
   #define VOLUME pillarVolume
@@ -671,7 +679,7 @@ export class FirePillarFx {
     const u = this.volume.material.uniforms;
     const jet = width * 0.25;
     // (turned to smoke, the head drifts up, spreading as it thins)
-    const ring = width * 1.15 * (0.44 + 0.36 * rise) * (1 + 0.35 * sink / PILLAR_GONE);
+    const ring = width * 1.15 * (0.44 + 0.36 * rise) * (1 + 0.1 * sink / PILLAR_GONE);
     const lift = width * 0.5 * THREE.MathUtils.smoothstep(sink, 0.1, PILLAR_GONE);
     const tube = ring * 0.5;
     // the head opens as it gets up there

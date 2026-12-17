@@ -117,6 +117,17 @@ export function walkerFinishSwitch(root: THREE.Group, skin: THREE.Material[], ma
         if (night) parts.push({ mesh, day: mesh.material, night });
       });
     }
+    // A weapon fitted after the first night still carries the daytime metal. Take it
+    // onto the same finish, or its joints stay beside the night ones and share their glow.
+    if (pairs.size) {
+      root.traverse(mesh => {
+        if (!(mesh instanceof THREE.Mesh) || !(mesh.material instanceof THREE.MeshPhongMaterial)) return;
+        const night = pairs.get(mesh.material);
+        if (!night || parts.some(part => part.mesh === mesh)) return;
+        parts.push({ mesh, day: mesh.material, night });
+        if (active) mesh.material = night;
+      });
+    }
     if (active !== !!env) {
       active = !!env;
       for (let i = 0; i < 2; i++) skin[i] = active ? pairs.get(day[i] as THREE.MeshPhongMaterial)! : day[i];

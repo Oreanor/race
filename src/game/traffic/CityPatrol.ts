@@ -1,6 +1,6 @@
 import { eastNorth, metersBetween } from '../meters.ts';
-import { Spider, LIZARD_ID, SPIDER_ID, SPIDER_WALL_STANDOFF, type LizardWallGrip } from '../Spider.ts';
-import { BATTLE_TANK_CANNON, BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ARRIVAL_STEPS, DRAGON_CHARGE_MS, DRAGON_EMERGE, DRAGON_ID, DRAGON_SCALE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_EVERY_MS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_TICK_MS, DRAGON_SPEED, DRAGON_STEP_HEIGHT, MECH_ID, TANK_ID, trackedOf, WORM_ID, WORM_RADIUS, WORM_SCALE, WORM_SLAM_DAMAGE, WORM_SPEED, WORM_TURN_RATE } from '../mech/MechSpec.ts';
+import { Spider, LIZARD_ID, LIZARD_WADE, SPIDER_ID, SPIDER_WADE, SPIDER_WALL_STANDOFF, type LizardWallGrip } from '../Spider.ts';
+import { BATTLE_TANK_CANNON, BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ARRIVAL_STEPS, DRAGON_CHARGE_MS, DRAGON_EMERGE, DRAGON_ID, DRAGON_SCALE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_EVERY_MS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_TICK_MS, DRAGON_SPEED, DRAGON_STEP_HEIGHT, hullHeight, MECH_ID, TANK_ID, trackedOf, WORM_ID, WORM_RADIUS, WORM_SCALE, WORM_SLAM_DAMAGE, WORM_SPEED, WORM_TURN_RATE } from '../mech/MechSpec.ts';
 import { WORM_PEEK_S, WORM_SLAM_HIT, WORM_SLAM_S, type WormSlam } from '../mech/Worm.ts';
 import { DinoFootContacts } from '../mech/DinoFootContacts.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
@@ -171,7 +171,16 @@ export type CityWorld = {
   roof: (p: Position) => number | null;
   wall: (from: Position, to: Position, altitude: number, toAltitude?: number) => Wall | null;
   breakProps: (from: Position, to: Position, altitude: number) => void;
+  /** a river, lake or the sea: a worm does not burrow under it */
+  water?: (p: Position) => boolean;
+  /** The bed where `p` is wet and no deeper than the body (m); null on land and where the body would be under. */
+  ford?: (p: Position, altitude: number, maxDepth: number) => number | null;
 };
+/** How deep the water may be before the body is under (m). Tanks and mechs stay on the bank. */
+const wadeLimit = (id: string) => id === LIZARD_ID ? LIZARD_WADE : id === SPIDER_ID ? SPIDER_WADE
+  : id === WORM_ID || id === DINO_ID || id === DRAGON_ID ? hullHeight(id) : 0;
+const footing = (world: CityWorld, id: string, p: Position, altitude: number) =>
+  world.ground(p, altitude) ?? world.ford?.(p, altitude, wadeLimit(id)) ?? null;
 const ahead = (p: Position, angle: number, m: number) => offsetPosition(p, Math.sin(angle) * m, Math.cos(angle) * m);
 const unit = (v: number) => Math.max(0, Math.min(1, v));
 
@@ -407,7 +416,7 @@ export class CityPatrol {
       body.heading += Math.max(-rate * dt, Math.min(rate * dt, Math.atan2(Math.sin(error), Math.cos(error))));
       return Math.hypot(d.east, d.north);
     };
-    if (b.mode === 'crawl' && now >= b.until && target && b.peek === 0 && free(body.position)) {
+    if (b.mode === 'crawl' && now >= b.until && target && b.peek === 0 && free(body.position) && !world.water?.(body.position)) {
       b.mode = 'under';
       b.seq++;
       b.until = now + WORM_HUNT_MS;
@@ -427,9 +436,14 @@ export class CityPatrol {
       } else {
         body.speed = WORM_SPEED * (range < 20 ? 0.35 : 0.6);
         const move = body.speed * dt;
-        body.position = offsetPosition(body.position, Math.sin(body.heading) * move, Math.cos(body.heading) * move);
-        body.distance += move;
-        this.pose.altitude = world.ground(body.position, this.pose.altitude) ?? this.pose.altitude;
+        const next = offsetPosition(body.position, Math.sin(body.heading) * move, Math.cos(body.heading) * move);
+        // it hunts under the streets, and stops at the bank: it does not dig on under the water
+        if (!world.water?.(body.position) && world.water?.(next)) body.speed = 0;
+        else {
+          body.position = next;
+          body.distance += move;
+          this.pose.altitude = world.ground(body.position, this.pose.altitude) ?? this.pose.altitude;
+        }
       }
     } else if (b.mode === 'peek') {
       body.speed = 0;
@@ -992,7 +1006,8 @@ export class CityPatrol {
     if (spider) {
       const previousAltitude = this.pose.altitude;
       if (bot.car.id === LIZARD_ID && !this.climb && this.stalled > 0.50 && keys.has('KeyW')) keys.add('Space');
-      this.pose.altitude = spider.step(dt, body, this.pose.altitude, keys, world, bot.car.id === LIZARD_ID, this.invasion ? 16 : 10);
+      const stepWorld = world.ford ? { ...world, ground: (p: Position, at: number) => footing(world, bot.car.id, p, at) } : world;
+      this.pose.altitude = spider.step(dt, body, this.pose.altitude, keys, stepWorld, bot.car.id === LIZARD_ID, this.invasion ? 16 : 10);
       this.pose.pitch = spider.pitch;
       this.pose.grip = spider.wallGrip;
       if (!spider.climbing && keys.has('KeyW') && metersBetween(before, body.position) < dt * 0.35
@@ -1010,7 +1025,7 @@ export class CityPatrol {
       else body.walk(dt, keys, feet ? DINO_CHASSIS.speed * (this.rush?.runUntil ? CHARGE.pace : 1) : 5, 1.15, 1, 0, false, 4);
       const wall = metersBetween(before, body.position) > 0.0001
         ? world.wall(before, body.position, this.pose.altitude + (dragon ? DRAGON_STEP_HEIGHT : feet || worm ? 3 : 0.8)) : null;
-      const ground = world.ground(body.position, this.pose.altitude);
+      const ground = footing(world, bot.car.id, body.position, this.pose.altitude);
       if (wall || ground == null) {
         body.position = before;
         body.speed = 0;
@@ -1030,7 +1045,7 @@ export class CityPatrol {
     let stomp: ReturnType<DinoFootContacts['step']> | undefined;
     if (feet && now >= this.crushAt) {
       this.crushAt = now + 65;
-      stomp = feet.step(0.065, body.position, body.heading, this.pose.altitude, false, p => world.ground(p, this.pose.altitude));
+      stomp = feet.step(0.065, body.position, body.heading, this.pose.altitude, false, p => footing(world, bot.car.id, p, this.pose.altitude));
       if (metersBetween(before, body.position) > 0.03) world.breakProps(before, ahead(body.position, body.heading, 5 * DINO_GROWTH), this.pose.altitude);
     }
     let hit: CityThreat | undefined = slamHit;

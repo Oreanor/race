@@ -1028,6 +1028,16 @@ export class GameAudio {
     this.sample('stomp', (0.23 + s * 0.38) * this.nearness, 0, 0.92 + Math.random() * 0.16);
   }
 
+  /**
+   * A foot set down in the water: a soft swish of the same recorded water as the hose, not the road's thud.
+   * Wide and over half a second long: a short narrow burst squelches. Each step takes another piece of the recording.
+   */
+  wadeStep(strength: number) {
+    const s = clamp(strength, 0.25, 1);
+    this.sample('water-spray', (0.7 + s * 0.6) * this.nearness, 0, 0.55 + Math.random() * 0.13, 0.62,
+      { skip: 0.05 + Math.random() * 0.7, lowpass: 3600 });
+  }
+
   lizardStep(onWall: boolean) {
     this.sample(onWall ? 'claw' : 'footstep', (onWall ? 0.057 : 0.075) * this.nearness, 0, 0.86 + Math.random() * 0.28);
   }

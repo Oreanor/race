@@ -238,6 +238,9 @@ export class MechRig {
     }));
   }
 
+  /** on its jets it glides on its soles instead of stepping */
+  get skating() { return this.mode === 'skate'; }
+
   /** Where each sole is now, in a step or on the ground, and how wide the foot is (m). */
   soles() {
     const { gait, anchor } = this;

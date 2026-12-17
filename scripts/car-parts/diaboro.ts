@@ -1,10 +1,8 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { cityHaze } from '../cityHaze.ts';
-import { metalSheen } from '../metalSheen.ts';
+import { diaboroPipes } from '../../src/rendering/vehicleLayer/carFinishes.ts';
+import { tinted, type Parts } from './parts.ts';
 
 // Dimensions in thousandths of car length, from the nose, floor and centreline.
-export const diaboroPipes = { end: 1026, height: 60, offsets: [64, 93, 122, 151] };
 
 // Arched sections from the throat, around the rolled lip, then tapering
 // back into the roof. The underside of the lip is visible through the mouth.
@@ -53,12 +51,8 @@ function wheelWell(x: number, y: number, radius: number, width: number, side: nu
   return [wall, liner];
 }
 
-/** One draw for the dark recesses and another for the polished parts. `middle`: with fewer sides, for the middle model (45-140 m off). */
-export function addDiaboroDetails(model: THREE.Group, box: THREE.Box3, middle = false) {
-  const fittings = new THREE.Group();
-  fittings.name = 'Diaboro fittings';
-  fittings.position.set(box.min.x, box.min.y, (box.min.z + box.max.z) / 2);
-  fittings.scale.setScalar((box.max.x - box.min.x) / 1000);
+/** The dark recesses and the polished parts. `middle`: with fewer sides, for the middle model (45-140 m off). */
+export function diaboroParts(box: THREE.Box3, middle: boolean): Parts {
   const dark: THREE.BufferGeometry[] = [];
   const bright = [scoop(middle ? 8 : 32)];
   dark.push(new THREE.BoxGeometry(3, 25, 129).translate(580, 263, 0));
@@ -69,11 +63,7 @@ export function addDiaboroDetails(model: THREE.Group, box: THREE.Box3, middle = 
     const part = new THREE.LatheGeometry(profile.map(([r, d]) => new THREE.Vector2(r, d)), middle ? 6 : color ? 24 : 16)
       .rotateZ(-Math.PI / 2).rotateY(yaw).translate(x, y, z);
     if (!color) { dark.push(part); return; }
-    const tint = new THREE.Color(color);
-    const colors = new THREE.BufferAttribute(new Float32Array(part.attributes.position.count * 3), 3);
-    for (let i = 0; i < colors.count; i++) colors.setXYZ(i, tint.r, tint.g, tint.b);
-    part.setAttribute('color', colors);
-    bright.push(part);
+    bright.push(tinted(part, color));
   }
 
   for (const side of [-1, 1]) {
@@ -96,14 +86,8 @@ export function addDiaboroDetails(model: THREE.Group, box: THREE.Box3, middle = 
     }
   }
 
-  for (const part of [...dark, ...bright]) part.deleteAttribute('uv');
-  const lining = mergeGeometries(dark)!;
-  const trim = mergeGeometries(bright)!;
-  fittings.add(
-    new THREE.Mesh(lining, cityHaze(new THREE.MeshPhongMaterial({ color: '#0b0c10', specular: 0x020202, side: THREE.DoubleSide }))),
-    new THREE.Mesh(trim, metalSheen(cityHaze(new THREE.MeshPhongMaterial({
-      vertexColors: true, shininess: 85, specular: 0x999999, side: THREE.DoubleSide,
-    })), 0.44, 0.22, 0.14)),
-  );
-  model.add(fittings);
+  for (const part of dark) tinted(part, '#0b0c10');
+  const unit = (box.max.x - box.min.x) / 1000;
+  for (const part of [...dark, ...bright]) part.scale(unit, unit, unit).translate(box.min.x, box.min.y, (box.min.z + box.max.z) / 2);
+  return { matte: dark, bright };
 }

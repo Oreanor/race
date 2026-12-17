@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import * as THREE from 'three';
 
-const { CUTS, SCORE_AT, STRINGS, SPIDER_CUT, WRECK_AT, RETURN_AT, END, DOLLY, FIRST_BREATH, SNAP, STILL, FADE_AT, BLACK_AT, LOGO_AT,
+const { CUTS, SCORE_AT, STRINGS, SPIDER_CUT, WRECK_AT, RETURN_AT, END, DOLLY, FIRST_BREATH, SNAP, STILL, RUN, FADE_AT, BLACK_AT, LOGO_AT,
   REX_BREATH, REX_FALL, BURST, HIT_DELAY, TANK_BLASTS, SIGNAL_LOSS, SIGNAL_SECONDS, DRAGON_FIRE, DRAGON_REACH, DRAGON_ROAR, DOLLY_TRAVEL, FINAL_FRAME, SPIDER_SHOTS, atPose, captionAt, frameAt, exchange, response } =
   await import('../src/rendering/intro/timeline.ts');
 
@@ -61,7 +61,7 @@ test('the pressure wave reaches the river after ignition and freezes with the ac
   bank.update(frameAt(FIRST_BREATH));
   assert.equal(radius.value, 0);
   assert.equal(spray.visible, false);
-  bank.update(frameAt(FIRST_BREATH + .3));
+  bank.update(frameAt(FIRST_BREATH + .15));
   assert.ok(radius.value > 0 && !spray.visible);
   bank.update(frameAt(SNAP));
   const held = radius.value;
@@ -307,12 +307,11 @@ test('the volley freezes at the bite, the dolly keeps moving and holds the last 
   assert.equal(frameAt(DOLLY).pull, 0);
   assert.equal(DOLLY, atPose(DRAGON_REACH));
   const firstBreath = atPose(DRAGON_FIRE[1]);
-  assert.ok(Math.abs(STILL - firstBreath - 3.22) < .001);
-  assert.ok(firstBreath - DOLLY >= 6 / 24);
-  assert.ok(frameAt(DOLLY + 1 / 24).pull * DOLLY_TRAVEL > .2, 'move on the first frame of the dip');
-  assert.ok(frameAt(firstBreath).pull * DOLLY_TRAVEL > 2.9, 'already running before ignition');
-  assert.ok(SNAP - DOLLY > 1.4 && snap.pull < .14, 'long shallow section until the fire catches up');
-  assert.ok(frameAt(DOLLY + 1.2).pull < .08 && frameAt(STILL - .9).pull < .5, 'most of the escape comes late');
+  assert.equal(frameAt(firstBreath + .15).pull, 0, 'the lens holds still as the fire bursts out');
+  assert.ok(frameAt(RUN + 1 / 24).pull * DOLLY_TRAVEL > .2, 'then starts back on reflex');
+  assert.ok(RUN - firstBreath > .1 && RUN - firstBreath < .3);
+  assert.ok(SNAP - RUN > 1.2 && snap.pull < .15, 'long shallow section while the fireball keeps pace');
+  assert.ok(frameAt(STILL - .9).pull < .5, 'most of the escape comes late');
   const fire = DRAGON_FIRE.map(atPose).sort((a, b) => a - b);
   assert.ok(fire[1] - fire[0] > .13 && fire[2] - fire[1] > .13 && SNAP - fire[2] > .4);
   assert.ok(frameAt(SNAP - .36).pull > 0 && snap.pull < .2);
@@ -657,7 +656,6 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
   }
   for (const [shot, positions] of shots) {
     if (shot === 'roar') {
-      assert.ok(positions.at(-1).z > positions[0].z + .25, 'retreat as the neck dips before the bite');
       assert.ok(roarAngles[0].angleTo(roarAngles.at(-1)) > .04, 'tilt up with the head');
       continue;
     }
@@ -770,10 +768,10 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
     const side = x => new THREE.Vector3(x, 42, -80).project(projection).x;
     return side(20) - side(-20);
   };
-  const beforeDip = shoulderSpan(DOLLY);
   const atIgnition = shoulderSpan(atPose(DRAGON_FIRE[1]));
-  assert.ok(atIgnition < .78 * beforeDip, 'open the frame visibly before the first flame');
-  assert.ok(shoulderSpan(DOLLY + 1) < .85 * atIgnition, 'keep backing out as the flame grows');
+  const underway = shoulderSpan(RUN + .3);
+  assert.ok(underway < .78 * atIgnition, 'open the frame visibly as the operator starts back');
+  assert.ok(shoulderSpan(RUN + 1) < .85 * underway, 'keep backing out as the flame grows');
   let lastSpan = Infinity;
   for (let i = 0; i <= 240; i++) {
     const time = DOLLY + i * (STILL - DOLLY) / 240;
@@ -785,12 +783,18 @@ test('the game rigs keep finite poses, the low camera looks up then reveals the 
     assert.ok(span < lastSpan, 'no optical reversal during the retreat');
     lastSpan = span;
   }
-  const speeds = distances.slice(1).map((z, i) => z - distances[i]);
+  const steps = distances.slice(1).map((z, i) => z - distances[i]);
+  assert.ok(steps.slice(0, steps.findIndex(v => v > 0)).every(v => v === 0), 'hold still until the reflex');
+  const speeds = steps.slice(steps.findIndex(v => v > 0));
   const peak = speeds.indexOf(Math.max(...speeds));
-  assert.ok(peak / speeds.length > .75 && peak / speeds.length < .85, 'one late surge');
+  assert.ok(peak / speeds.length > .7 && peak / speeds.length < .85, 'one late surge');
   assert.ok(speeds.at(-1) < speeds[peak] * .01, 'ease all the way to rest');
   assert.ok(speeds.every((v, i) => v > 0 && (!i || (i <= peak ? v > speeds[i-1] : v < speeds[i-1]))));
-  assert.ok(Math.max(...pursuit) > 1.35 && pursuit.at(-1) < .3, 'the fire nearly catches the lens before it escapes');
+  const pace = pursuit.findIndex(p => p > .7), held = pursuit.slice(pace, pace + 10);
+  assert.ok(held.every(p => p > .7 && p < 1.1) && Math.max(...held) / Math.min(...held) < 1.3,
+    'the fireball runs down the lens and keeps pace with it, large in the frame');
+  const top = pursuit.indexOf(Math.max(...pursuit));
+  assert.ok(pursuit[top + 6] < .65 * pursuit[top] && pursuit.at(-1) < .3, 'it falls behind once everything freezes');
   assert.ok(bite);
   assert.ok(approach.at(-1).lens - approach[0].lens > 15, 'camera retreats before the action freezes');
   assert.ok(approach.at(-1).jaw - approach[0].jaw > 15, 'middle neck extends towards the viewer');

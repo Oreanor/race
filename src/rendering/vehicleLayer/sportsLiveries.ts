@@ -48,32 +48,41 @@ const laferrari = livery(/* glsl */ `
   base = mix(base,black,tail*paintBand(y,19.0,62.0));
 `);
 
+// The machinery behind the cab has its own meshes near by (scripts/car-parts/hauler.ts); far off it is
+// part of the body and coloured here.
 const howler = livery(/* glsl */ `
   float nose = paintBand(x,-10.0,94.0);
-  float deckTop = paintBand(x,455.0,1020.0)*paintBand(y,147.0,280.0);
-  base = mix(base,vec3(0.004),deckTop);
-  float stack = paintBand(x,412.0,458.0)*paintBand(y,52.0,352.0);
-  float rail = paintBand(x,451.0,891.0)*paintBand(y,108.0,137.0)*paintBand(z,82.0,183.0);
-  float pipes = paintBand(x,454.0,683.0)*paintBand(y,40.0,100.0)*paintBand(z,96.0,172.0);
-  base = mix(base,chrome,max(stack,max(rail,pipes)));
+  float behind = paintBand(x,404.0,1020.0);
+  // frame, sills and the sloped tail between the wings; the steel floor of the bed
+  base = mix(base,black,behind*paintBand(y,-10.0,144.0)*(1.0-paintBand(z,96.0,200.0)*paintBand(x,684.0,920.0)));
+  float deck0 = paintBand(x,461.0,1020.0)*paintBand(y,148.5,178.0)*paintBand(z,-10.0,159.9);
+  float track = paintBand(z,62.0,132.0);
+  vec3 floorSteel = vec3(0.017,0.019,0.023)*(1.0+track*paintBand(x,500.0,930.0)*1.6*slats((x+abs(mod(z,12.0)-6.0))/9.0,0.4));
+  floorSteel = mix(floorSteel,vec3(0.10,0.11,0.12),paintBand(x,952.0,996.0)*track*slats(x/8.0,0.35));
+  base = mix(base,floorSteel,deck0);
+  // a worn plate, not lacquer: the whole bed flashed white under the sun
+  paintMatte = deck0;
+  if (uFarBody > 0.5) {
+    float stack = paintBand(x,410.0,456.0)*paintBand(y,50.0,330.0)*paintBand(z,80.0,130.0);
+    float pipes = paintBand(x,456.0,604.0)*paintBand(y,46.0,114.0)*paintBand(z,66.0,134.0);
+    float tank = paintBand(x,612.0,680.0)*paintBand(y,50.0,124.0)*paintBand(z,86.0,142.0);
+    float lamps = paintBand(x,901.0,920.0)*paintBand(y,70.0,92.0)*paintBand(z,98.0,151.0);
+    base = mix(base,chrome,max(max(stack,pipes),max(tank,lamps)));
+    base = mix(base,red,paintBand(x,907.5,920.0)*lamps);
+  }
   base = mix(base,chrome,nose*paintBand(y,28.0,51.0));
+  // the dark behind the grille
+  base = mix(base,vec3(0.003),paintBand(x,60.0,72.0)*paintBand(y,20.0,114.0)*paintBand(z,-10.0,119.0));
   float grille = panel(end,vec2(0,79),vec2(76,15),9.0);
   base = mix(base,mix(black,chrome,slats(y/13.0,0.4)),nose*grille);
   float lamp = length(end-vec2(98,80));
   base = mix(base,chrome,nose*fillShape(lamp-24.0));
   base = mix(base,ivory,nose*fillShape(lamp-16.0));
-  base = mix(base,chrome,paintBand(x,893.0,961.0)*paintBand(y,46.0,107.0));
-  base = mix(base,red,paintBand(x,892.0,966.0)*panel(end,vec2(99,80),vec2(15,9),3.0));
-
-  // Silver skull and swept wings on the cab.
-  vec2 p = vec2(abs(x-311.0),y-109.0);
-  float skull = max(fillShape(length(p-vec2(0,6))-32.0),panel(p,vec2(0,-20),vec2(21,19),6.0));
-  float hollow = max(fillShape(length(p-vec2(14,3))-9.0),fillShape(length(p-vec2(0,-9))-5.0));
-  float teeth = slats(p.x/9.0,0.28)*paintBand(p.y,-40.0,-23.0);
-  float wing = stroke(p,vec2(35,0),vec2(76,27),4.0);
-  wing = max(wing,stroke(p,vec2(35,-9),vec2(67,7),3.4));
-  wing = max(wing,stroke(p,vec2(35,-17),vec2(58,-10),3.0));
-  base = mix(base,chrome,paintBand(z,80.0,141.0)*max(wing,skull*(1.0-max(teeth,hollow))));
+  // the scoop on the bonnet, its mouth open
+  float scoop = paintBand(x,100.0,191.0)*paintBand(z,-10.0,29.0)*paintBand(y-0.09*(x-109.0),176.0,230.0);
+  base = mix(base,chrome,scoop);
+  base = mix(base,black,scoop*paintBand(x,90.0,112.0)*panel(end,vec2(0,186),vec2(20,13),9.0));
+  base = mix(base,vec3(0.86,0.87,0.88),paintBand(z,80.0,240.0)*howlerPicture(x,y,vBody.x > 0.0));
 `);
 
 const batmobile = livery(/* glsl */ `
@@ -99,6 +108,6 @@ const batmobile = livery(/* glsl */ `
 export const sportsLiveries = {
   'ferrari-f40.glb': { color: '#df0d08', paint: f40 },
   'laferrari.glb': { color: '#ba121b', paint: laferrari },
-  'car-3.glb': { color: '#1e242e', paint: howler },
+  'howler.glb': { color: '#17191d', paint: howler },
   'batmobile.glb': { color: '#161820', paint: batmobile },
 };
