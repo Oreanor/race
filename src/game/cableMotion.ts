@@ -69,13 +69,19 @@ export class TrainTow {
     this.reach = reach;
   }
 
-  advance(body: VehicleController, hook: Position, reach: number, halfLength: number, dt: number) {
+  /**
+   * `side`: the train's flank beside the anchor, `depth` metres back from it along `-normal`.
+   * The body is kept off it (no corner through it) and loses its speed into it, as against a wall.
+   */
+  advance(body: VehicleController, hook: Position, reach: number, halfLength: number, dt: number,
+    side?: { east: number; north: number; depth: number }) {
     if (dt <= 0) return;
     const start = eastNorth(body.position, this.anchor);
     const delta = eastNorth(this.anchor, hook);
     const reel = (this.reach - reach) / dt;
     // Interpolate the moving end as well as the winch over the small integration steps.
     const steps = Math.ceil(dt * 120), h = dt / steps;
+    const halfWidth = vehicleWidth(halfLength * 2) / 2;
     let x = 0, y = 0;
     for (let i = 0; i < steps; i++) {
       const t = i / steps;
@@ -105,6 +111,21 @@ export class TrainTow {
       this.north -= n * brake;
       x += this.east * h;
       y += this.north * h;
+      if (side) {
+        const ax = start.east + delta.east * (i + 1) / steps, ay = start.north + delta.north * (i + 1) / steps;
+        const across = angle(body.heading - Math.atan2(side.east, side.north));
+        const extent = Math.abs(Math.cos(across)) * halfLength + Math.abs(Math.sin(across)) * halfWidth;
+        const into = extent - side.depth - ((x - ax) * side.east + (y - ay) * side.north);
+        if (into > 0) {
+          x += side.east * into;
+          y += side.north * into;
+          const closing = (this.east - delta.east / dt) * side.east + (this.north - delta.north / dt) * side.north;
+          if (closing < 0) {
+            this.east -= side.east * closing;
+            this.north -= side.north * closing;
+          }
+        }
+      }
     }
     this.slack = Math.max(0, reach - Math.hypot(start.east + delta.east - x, start.north + delta.north - y));
     this.anchor = hook;

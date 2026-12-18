@@ -112,7 +112,7 @@ function wagon(back, index = 0) {
   return { trainId: 'rail-1', index, reversed: false, kind: 'rail', back, front: offsetMeters(back, 0, 13) };
 }
 
-test('a hook on a passing consist follows its wagon in flight and slips to the tail without jumping', () => {
+test('a hook from the side stays where it bit, and the car is dragged along that side, parallel', () => {
   const host = fixture({ position: point(0, 0), altitude: 0, wall: false });
   const { vehicle, hauler } = host;
   vehicle.position = point(9, 0);
@@ -120,33 +120,57 @@ test('a hook on a passing consist follows its wagon in flight and slips to the t
   let travel = 0;
   host.trainTraffic.poses = () => Array.from({ length: 6 }, (_, index) => wagon(point(0, travel - 5 - 13.35 * index), index));
   hauler.click();
+  assert.equal(hauler.haul.trainSide, 1, 'we are east of a northbound train: its right side');
   const start = hauler.haul.at;
   travel = 1.6;
   hauler.update(start + 100);
   assert.equal(hauler.towed, true);
-  assert.ok(metersBetween(host.cable.position, point(0, travel)) < 0.001);
+  const side = travel => point(1.6, travel);
+  assert.ok(metersBetween(host.cable.position, side(travel)) < 0.001, 'on the wagon side where it bit');
   for (let i = 1; i <= 420; i++) {
     const before = vehicle.position, tip = host.cable.position;
     travel += 16 / 60;
     hauler.update(start + 100 + i * 1000 / 60);
     assert.ok(hauler.towed);
     assert.ok(metersBetween(before, vehicle.position) < 0.5);
-    assert.ok(metersBetween(tip, host.cable.position) < 0.55);
-    if (i < 240) assert.ok(metersBetween(vehicle.position, point(9, 0)) < 0.01);
+    assert.ok(metersBetween(tip, host.cable.position) < 0.3, 'the hook never slides along the train');
+    assert.ok(eastNorth(origin, vehicle.position).east > 1.6 + vehicleWidth(car.length) / 2, 'never into the train');
   }
+  assert.ok(metersBetween(host.cable.position, side(travel)) < 0.001);
   assert.ok(Math.abs(vehicle.speed - 16) < 0.7);
-  assert.ok(metersBetween(host.cable.position, host.trainTraffic.poses().at(-1).back) < 0.001);
+  assert.ok(Math.abs(vehicle.heading) < 0.05, 'nose along the train');
+  const out = 1.6 + vehicleWidth(car.length) / 2 + 0.6;
+  assert.ok(Math.abs(eastNorth(origin, vehicle.position).east - out) < 0.3, 'beside the train, a little gap');
   hauler.click();
   for (let i = 421; i <= 540; i++) {
     travel += 16 / 60;
     hauler.update(start + 100 + i * 1000 / 60);
-    assert.ok(metersBetween(host.cable.position, vehicle.position) > car.length / 2 + 1);
   }
-  assert.ok(Math.abs(metersBetween(host.cable.position, vehicle.position) - car.length / 2 - 2.5) < 0.3);
+  const { north } = eastNorth(origin, vehicle.position);
+  assert.ok(Math.abs(travel - north - car.length / 2 - 2.5) < 0.3, 'reeled up alongside, just behind the hook');
   const speed = vehicle.speed;
   hauler.click();
   assert.ok(!hauler.towed && host.cable === null);
   assert.equal(vehicle.speed, speed);
+});
+
+test('a hook from behind the train takes its tail and we trail in line', () => {
+  const host = fixture({ position: point(0, 0), altitude: 0, wall: false });
+  const { vehicle, hauler } = host;
+  vehicle.position = point(0, -9);
+  host.renderVehicle.reset(vehicle);
+  let travel = 0;
+  host.trainTraffic.poses = () => [wagon(point(0, travel), 0)];
+  hauler.click();
+  assert.equal(hauler.haul.trainSide, 0);
+  const start = hauler.haul.at;
+  for (let i = 0; i <= 300; i++) {
+    travel += 16 / 60;
+    hauler.update(start + 100 + i * 1000 / 60);
+  }
+  assert.ok(hauler.towed);
+  assert.ok(metersBetween(host.cable.position, point(0, travel)) < 0.001);
+  assert.ok(Math.abs(eastNorth(origin, vehicle.position).east) < 0.05 && Math.abs(vehicle.heading) < 0.05);
 });
 
 test('the cable releases on a train reversal or disappearance', () => {

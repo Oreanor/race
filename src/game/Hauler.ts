@@ -1,4 +1,4 @@
-import { offsetPosition, type Position, type VehicleController } from './VehicleController.ts';
+import { offsetPosition, vehicleWidth, type Position, type VehicleController } from './VehicleController.ts';
 import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { DROP_MS } from '@/rendering/VehicleLayer';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
@@ -35,9 +35,13 @@ export type Haul = {
   hookAlt?: number; self?: Position; selfAlt?: number;
   wallNormal?: readonly [number, number, number];
   pullToWall?: ReturnType<typeof wallPull>;
-  /** Train and direction at hooking, rope length (m), and whether we reeled in already. */
-  trainId?: string; trainIndex?: number; trainReversed?: boolean; trainAlong?: number;
-  tow?: { motion: TrainTow; at: number; rope: number; sliding: boolean; reeled: boolean };
+  /**
+   * Train and direction at hooking; the hook stays where it bit: that wagon, that point
+   * along it, on the side we shot from (0: in line with the train, on its end).
+   * Rope length (m), and whether we reeled in already.
+   */
+  trainId?: string; trainIndex?: number; trainReversed?: boolean; trainAlong?: number; trainSide?: number;
+  tow?: { motion: TrainTow; at: number; rope: number; reeled: boolean };
   prop?: NonNullable<ReturnType<ThreeMap['world']['raycastProps']>>;
   propAltitude?: number;
   propPlace?: { position: Position; altitude: number; heading: number; tip: number };
@@ -81,6 +85,29 @@ export interface HaulHost {
 
 function onWagon(car: CarPose, t: number): Position {
   return [car.back[0] + (car.front[0] - car.back[0]) * t, car.back[1] + (car.front[1] - car.back[1]) * t];
+}
+
+/** Half the width of a train car (m): a hook on its side bites this far out of its middle line. */
+const WAGON_HALF_WIDTH = 1.6;
+/** Between our side and the wagon's while we are dragged along it (m). */
+const SIDE_GAP = 0.6;
+
+/** A point beside the wagon: `out` meters off its middle line, to the right (side 1) or left (side −1). */
+function besideWagon(car: CarPose, along: number, side: number, out: number): Position {
+  const at = onWagon(car, along);
+  if (!side) return at;
+  const { east, north } = eastNorth(car.back, car.front);
+  const length = Math.hypot(east, north) || 1;
+  return offsetPosition(at, north / length * out * side, -east / length * out * side);
+}
+
+/** Which side of the wagon `point` is on: 1 right, −1 left, 0 in line with it (ahead or behind). */
+function wagonSide(car: CarPose, at: Position, point: Position) {
+  const { east, north } = eastNorth(car.back, car.front);
+  const length = Math.hypot(east, north) || 1;
+  const p = eastNorth(at, point);
+  const lateral = (p.east * north - p.north * east) / length;
+  return Math.abs(lateral) < WAGON_HALF_WIDTH + 0.3 ? 0 : Math.sign(lateral);
 }
 
 function nearestOnWagon(car: CarPose, point: Position) {
@@ -249,7 +276,8 @@ export class Hauler {
     if (train) {
       const { car, at, along } = train;
       this.haul = { id: '', kind: 'train', car: this.host.car, phase: 'fly', at: now, from: at, fromHeading: heading, fromUp: groundUp(at) + 1.1,
-        trainId: car.trainId, trainIndex: car.index, trainReversed: car.reversed, trainAlong: along };
+        trainId: car.trainId, trainIndex: car.index, trainReversed: car.reversed, trainAlong: along,
+        trainSide: wagonSide(car, at, this.host.vehicle.position) };
       return;
     }
     if (spider && target) {
@@ -284,53 +312,47 @@ export class Hauler {
     return (this.host.trainAltitude(wagon, along) ?? this.host.map.groundAt(at) ?? this.host.altitude) + 1.1;
   }
 
+  /** Our half width (m), to ride beside a wagon without touching it. */
+  private get halfWidth() { return vehicleWidth(this.host.car.length) / 2; }
+
+  /** The wagon's flank as TrainTow keeps us off it: its outward normal, and how far in from our anchor it is. */
+  private flank(wagon: CarPose, side: number) {
+    const { east, north } = eastNorth(wagon.back, wagon.front);
+    const length = Math.hypot(east, north) || 1;
+    return { east: north / length * side, north: -east / length * side, depth: this.halfWidth + SIDE_GAP - 0.05 };
+  }
+
   private updateTow(haul: Haul, now: number, nose: Position) {
     const { vehicle, car, combatLayer: layer } = this.host;
-    const cars = this.host.trainTraffic.poses().filter(c => c.trainId === haul.trainId);
-    const last = cars.at(-1);
-    // Reversing puts the coupling on the opposite end of the train.
-    if (!last || last.reversed !== haul.trainReversed || last.wreck) { this.releaseTrain(); return; }
+    const wagon = this.host.trainTraffic.poses().find(c => c.trainId === haul.trainId && c.index === haul.trainIndex);
+    // Reversing turns the drag around: let go.
+    if (!wagon || wagon.wreck || wagon.reversed !== haul.trainReversed || haul.trainAlong == null) { this.releaseTrain(); return; }
     const half = car.length / 2;
+    const along = haul.trainAlong, side = haul.trainSide ?? 0;
+    // The hook stays where it bit. We are dragged by a point just outside the wagon's
+    // side, so we ride along it, parallel, not into it; in line with the train we trail its end.
+    const hook = besideWagon(wagon, along, side, WAGON_HALF_WIDTH);
+    const anchor = side ? besideWagon(wagon, along, side, WAGON_HALF_WIDTH + this.halfWidth + SIDE_GAP) : hook;
+    const hookAlt = this.hookAltitude(wagon, onWagon(wagon, along), along);
     if (haul.phase === 'fly') {
-      const wagon = cars.find(c => c.index === haul.trainIndex);
-      if (!wagon || wagon.wreck || haul.trainAlong == null) { this.releaseTrain(); return; }
-      const hit = onWagon(wagon, haul.trainAlong);
       const t = Math.max(0, Math.min(1, (now - haul.at) / this.flyTime(nose, haul.from)));
-      const tip: Position = [nose[0] + (hit[0] - nose[0]) * t, nose[1] + (hit[1] - nose[1]) * t];
+      const tip: Position = [nose[0] + (hook[0] - nose[0]) * t, nose[1] + (hook[1] - nose[1]) * t];
       const start = this.host.altitude + this.cableHeight;
-      const altitude = start + (this.hookAltitude(wagon, hit, haul.trainAlong) - start) * t;
-      layer?.setCable({ position: tip, altitude, wave: 1 - t });
+      layer?.setCable({ position: tip, altitude: start + (hookAlt - start) * t, wave: 1 - t });
       if (t < 1) return;
-      const distance = metersBetween(vehicle.position, hit);
+      const distance = metersBetween(vehicle.position, anchor);
       if (distance > this.snapReach) { this.releaseTrain(); return; }
       haul.phase = 'towed';
       haul.at = now;
-      // A little free play lets the hook cross the gaps between coaches.
-      const sliding = wagon !== last || haul.trainAlong > 0;
-      const rope = Math.max(3, distance - half + (sliding ? 0.35 : 0));
-      haul.from = hit;
-      haul.tow = { motion: new TrainTow(vehicle, hit, rope + half), at: now, rope, sliding, reeled: false };
+      const rope = Math.max(3, distance - half);
+      haul.from = hook;
+      haul.tow = { motion: new TrainTow(vehicle, anchor, rope + half), at: now, rope, reeled: false };
       vehicle.interruptClutch();
       return;
     }
-    // A hook caught partway down the train slides along the passing cars until
-    // the rear coupler takes the load. A long train must never teleport us back.
     const tow = haul.tow;
     if (!tow) { this.releaseTrain(); return; }
-    let wagon = last, hook = last.back, along = 0;
-    if (tow.sliding) {
-      let nearest = nearestOnWagon(last, haul.from);
-      for (const c of cars) {
-        if (c === last) continue;
-        const candidate = nearestOnWagon(c, haul.from);
-        if (candidate.d < nearest.d) nearest = candidate;
-      }
-      wagon = nearest.car;
-      hook = nearest.at;
-      along = nearest.along;
-      tow.sliding = wagon !== last || along > 0;
-    }
-    if (wagon.wreck || metersBetween(vehicle.position, hook) > this.snapReach) { this.releaseTrain(); return; }
+    if (metersBetween(vehicle.position, anchor) > this.snapReach) { this.releaseTrain(); return; }
     const dt = Math.max(0, Math.min(0.1, (now - tow.at) / 1000));
     tow.at = now;
     if (haul.phase === 'reel') {
@@ -338,7 +360,7 @@ export class Hauler {
       if (tow.rope === 2.5) haul.phase = 'towed';
     }
     const previous = vehicle.position;
-    tow.motion.advance(vehicle, hook, half + tow.rope, half, dt);
+    tow.motion.advance(vehicle, anchor, half + tow.rope, half, dt, side ? this.flank(wagon, side) : undefined);
     if (car.id !== SPIDER_ID && this.host.cableBlocked(previous, vehicle.position, vehicle.heading, this.host.altitude, this.host.modelPitch)) {
       vehicle.position = previous;
       vehicle.speed = vehicle.slip = 0;
@@ -347,7 +369,8 @@ export class Hauler {
       return;
     }
     this.host.renderVehicle.reset(vehicle);
-    layer?.setCable({ position: hook, altitude: this.hookAltitude(wagon, hook, along), slack: tow.motion.slack,
+    haul.from = hook;
+    layer?.setCable({ position: hook, altitude: hookAlt, slack: tow.motion.slack,
       wave: 0.3 * Math.exp(-(now - haul.at) / 160) });
   }
 
