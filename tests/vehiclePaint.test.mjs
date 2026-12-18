@@ -150,8 +150,10 @@ test('Optimus has planar cargo panels at both detail levels and one mesh for bot
     }
     if (file !== 'optimus.glb') continue;
     await fitWheels(model, 'optimus');
-    const [lettering] = fittings;
-    assert.ok(fittings.length === 1 && !lettering.material.map);
+    // (the matte fitting carries both inscriptions; the stacks are the bright one beside it)
+    const matte = fittings.filter(f => f.name === 'matte'), [lettering] = matte;
+    assert.ok(matte.length === 1 && !lettering.material.map);
+    assert.ok(fittings.every(f => f.name === 'matte' || f.name === 'bright'));
     const ink = new THREE.Box3().setFromObject(lettering);
     assert.ok(ink.min.z < box.min.z && ink.max.z > box.max.z);
     assert.ok(ink.max.z - box.max.z < size.x * 0.001);
