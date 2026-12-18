@@ -9,6 +9,8 @@ const ZC = -6, W = 114, LEFT = ZC + W, RIGHT = ZC - W;
 const X0 = 52, X1 = 998, Y0 = 30, WALL = 405, ROOF = 447, RT = ROOF - WALL, RF = 45, RR = 50;
 const FRONT_ARCH = [107, 41, 62], REAR_ARCH = [730, 43, 66], WELL = 50;
 const PLATFORM = { x: 840, z: 14, floor: 42, top: 250 };
+// on the right just behind the cab, the doorway into the lower saloon, up a step from the floor line
+const DOOR = { x0: 205, x1: 287, floor: 42, top: 228, deep: 40 };
 const DEEP = 4, ROUND = 8;
 // windows: [start, end, bottom, top] along the panel
 const UPPER = Array.from({ length: 6 }, (_, k) => { const a = 104 + k * (124 + 16); return [a, a + 124, 340, 398]; });
@@ -71,9 +73,11 @@ export function busBody(body, far) {
     const z = side > 0 ? LEFT : RIGHT, back = X1 - RR;
     const outline = [...frontArch, ...rearArch];
     if (side > 0) outline.push([back, Y0], [back, PLATFORM.floor], [PLATFORM.x, PLATFORM.floor], [PLATFORM.x, PLATFORM.top], [back, PLATFORM.top]);
-    else outline.push([back, Y0]);
+    else outline.splice(frontArch.length, 0, [DOOR.x0, Y0], [DOOR.x0, DOOR.top], [DOOR.x1, DOOR.top], [DOOR.x1, Y0]), outline.push([back, Y0]);
     outline.push([back, WALL], [X0 + RF, WALL]);
-    const windows = [...UPPER, ...LOWER, CAB, ...(side < 0 ? [[848, 928, 150, 228]] : [])];
+    // (on the right the first lower window starts past the doorway)
+    const lower = side < 0 ? [[DOOR.x1 + 12, LOWER[0][1], 150, 228], ...LOWER.slice(1)] : LOWER;
+    const windows = [...UPPER, ...lower, CAB, ...(side < 0 ? [[848, 928, 150, 228]] : [])];
     panel([0, 0, z], [1, 0, 0], [0, 1, 0], [0, 0, side], outline, windows);
     // the wells over the back wheels: the arch carried in, and a wall at the back of it
     const deep = z - side * WELL, curve = rearArch;
@@ -126,6 +130,17 @@ export function busBody(body, far) {
   const under = (x0, x1, z0, z1) => add([[x0, Y0, z0], [x1, Y0, z0], [x1, Y0, z1], [x0, Y0, z1]], Array(4).fill([0, -1, 0]), [0, 1, 2, 0, 2, 3]);
   under(X0, X1, RIGHT + WELL, LEFT - WELL);
   for (const [z0, z1] of [[LEFT - WELL, LEFT], [RIGHT, RIGHT + WELL]]) { under(180, rearFrom, z0, z1); under(2 * REAR_ARCH[0] - rearFrom, X1 - RR, z0, z1); }
+  // the doorway's step, ceiling, jambs and the wall it looks onto
+  {
+    const { x0, x1, floor, top, deep } = DOOR, z0 = RIGHT, z1 = RIGHT + deep;
+    const quad = (points, n) => add(points, points.map(() => n), [0, 1, 2, 0, 2, 3]);
+    quad([[x0, floor, z0], [x1, floor, z0], [x1, floor, z1], [x0, floor, z1]], [0, 1, 0]);
+    quad([[x0, Y0, z0], [x1, Y0, z0], [x1, floor, z0], [x0, floor, z0]], [0, 0, -1]);
+    quad([[x0, top, z0], [x1, top, z0], [x1, top, z1], [x0, top, z1]], [0, -1, 0]);
+    quad([[x0, floor, z0], [x0, top, z0], [x0, top, z1], [x0, floor, z1]], [1, 0, 0]);
+    quad([[x1, floor, z0], [x1, top, z0], [x1, top, z1], [x1, floor, z1]], [-1, 0, 0]);
+    quad([[x0, floor, z1], [x1, floor, z1], [x1, top, z1], [x0, top, z1]], [0, 0, -1]);
+  }
   // the platform: floor, ceiling, the wall beside the stairs and the bulkhead with its doorway
   const { x: px, z: pz, floor, top: ceiling } = PLATFORM, cx = X1 - RR, cz = LEFT - RR;
   const plan = [[px, pz], [X1, pz], ...Array.from({ length: arcSteps + 1 }, (_, k) => { const a = Math.PI / 2 * k / arcSteps; return [cx + RR * Math.cos(a), cz + RR * Math.sin(a)]; }), [px, LEFT]];
