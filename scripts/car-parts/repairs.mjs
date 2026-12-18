@@ -6,6 +6,7 @@ import { timeMachineBody } from './timeMachineBody.mjs';
 import { busBody } from './busBody.mjs';
 import { haulerBody, haulerMachinery } from './hauler.ts';
 import { audiRearBody } from './audiRear.mjs';
+import { mclarenRearBody } from './mclarenRear.ts';
 
 const FRONT = [-1, 0, 0];
 /** A round mudguard over a wheel: a band of a cylinder round x along z, its outer side closed. */
@@ -284,6 +285,27 @@ export const repairs = {
     body.dropMiddles((x, y, z) => x > 86 && x < 137 && y > 40 && y < 91 && Math.abs(z) < 24 + (x - 80) * 0.28);
     body.sheet([[80, 66, 26], [100, 77, 32], [120, 86, 40], [146, 93, 46]].map(([x, y, half]) => steps(-1, 1, 0.25).map(k => [x, y - 7 * k * k, half * k])), [0, 1, 0]);
   },
+  'mclaren-f1-gtr'(body, far) {
+    // the tail as the road-going GTR's (mclarenRear.ts)
+    mclarenRearBody(body, far);
+    // the scan's tow hook under the pipes, a rod out past the tail on a bracket under the floor: off
+    body.dropPiecesIn(905, 1010, 20, 60, -16, 16);
+    // over the door windows the scan's glass stopped short of the frame's groove, its crumpled lip left
+    // between them in wedges: the lip off, and the glass (see fitGlass's PROFILES) goes up to the groove
+    // (its slanted ends as the window's, in body height: the drawing's is from the ground, 10 lower)
+    const front = y => 352 + (y + 10 - 155) * 102 / 67, back = y => 603 - (y + 10 - 155) * 42 / 67;
+    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(Math.abs(z) > 85 && y > 205 && y < 224.5 && x > front(y) - 1 && x < back(y) + 1); });
+    // and over the pillar behind the door, where both windows' cuts went through that lip in steps: a
+    // smooth skin as the scan's runs there (how far out it stands at its back and front, by height)
+    const pillar = [[198, 134, 128], [202, 129, 124], [206, 124, 119], [210, 118, 113], [214, 112.5, 106], [218, 107, 101], [222, 101, 91], [226, 97, 74], [228, 96, 62]];
+    const out = (x, y) => {
+      const k = Math.max(0, pillar.findIndex(([h]) => h >= y) - 1), [h0, a0, b0] = pillar[k], [h1, a1, b1] = pillar[k + 1], t = Math.min(1, Math.max(0, (y - h0) / (h1 - h0)));
+      const [a, b] = [a0 + t * (a1 - a0), b0 + t * (b1 - b0)];
+      return a + (b - a) * (x - 560) / 72;
+    };
+    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(Math.abs(z) > 85 && y > 199 && y < 223 && x > 556 && x < 640); });
+    for (const side of [1, -1]) body.sheet(steps(198, 224, 2.6).map(y => steps(552, 644, 4).map(x => [x, y, side * out(x, y)])), [0, 0, side]);
+  },
   'datsun-280zx-turbo'(body) {
     // a slot cut right through the pillar behind the door
     for (const way of [1, -1]) {
@@ -397,7 +419,8 @@ export const repairs = {
     // flat along the hatch to the next; the hatch is crowned across and falls off at the tail)
     const bed = x => 235 - 0.2875 * (x - 788), [x0, x1, half, count] = [752, 962, 112, 24], pitch = (x1 - x0) / count;
     const hatch = (x, z) => bed(x) - 3.6 - 0.0004 * z * z - 0.09 * Math.max(0, x - 915);
-    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > x0 - 4 && x < x1 + 4 && Math.abs(z) < half + 6 && y > hatch(x, z) + 0.2); });
+    // (only as high as the washboard stood: the roof's corner over the pillar is higher and stays)
+    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > x0 - 4 && x < x1 + 4 && Math.abs(z) < half + 6 && y > hatch(x, z) + 0.2 && y < hatch(x, z) + 12); });
     const [LOW, TIP] = [0.3, 3], across = steps(-half, half, 16);
     // (the run of the 45-degree face: it climbs as far as it goes, the hatch falling away under it)
     const run = (TIP - LOW) / (1 + 0.2875);
@@ -411,6 +434,9 @@ export const repairs = {
       body.sheet(across.map(z => [[xa, hatch(xa, z) + ya, z], [xb, hatch(xb, z) + yb, z]]), out);
     }
     for (const side of [1, -1]) { const z = side * half; body.sheet([profile.map(([x, y]) => [x, hatch(x, z) + y, z]), profile.map(([x]) => [x, hatch(x, z) - 0.5, z])], [0, 0, side]); }
+    // the side the car is mirrored from has a slit along the roof's edge over the rear side window, behind
+    // the pillar: skin across it, as the other side has it
+    for (const side of [1, -1]) body.sheet([244, 247, 250, 253, 256].map(y => steps(654, 692, 6.3).map(x => [x, y, side * ((y <= 250 ? 117.5 : 117.5 - 1.6 * (y - 250)) - 0.4)])), [0, 0, side]);
     if (far) return;
     // between the headlamps and under the bumper hung crooked wires: straight bars
     body.drop((x, y, z) => x < 40 && y > 89 && y < 111.5 && Math.abs(z) < 84);

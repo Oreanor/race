@@ -7788,7 +7788,8 @@ test('a car wades in and sinks where it is too deep for it, off a low bank or a 
   assert.deepEqual(shallow.rings.map(ring => ring.level), [0], 'one ring as it goes in');
   const river = riverGame('15', 60);
   const deep = river.drive(4, 80);
-  assert.ok(deep.sank && deep.north > 3 && deep.north < 8, 'it drove about knee-deep first: ' + deep.north);
+  // it goes under about knee-deep and has 10 s on the bed (40 m at 4 m/s) before it sinks
+  assert.ok(deep.sank && deep.north > 40 && deep.north < 48, 'it drove the bed for its 10 s: ' + deep.north);
   // going down: rings above it, from where it stood and never back up
   river.rings.length = 0;
   river.ground.ringAt = -Infinity; // (the plunge runs on the real clock, the drive on a made-up one)
@@ -7800,7 +7801,7 @@ test('a car wades in and sinks where it is too deep for it, off a low bank or a 
   }
   assert.ok(last < -3 && river.rings.length >= 6);
   const quay = riverGame('15', 60, 5).drive(4, 80);
-  assert.ok(quay.sank && quay.north > 3 && quay.north < 12, 'off the quay: ' + quay.north);
+  assert.ok(quay.sank && quay.north > 40 && quay.north < 50, 'off the quay: ' + quay.north);
 });
 
 test('whoever does not fit in a river stands in it: the dragon and the dinosaur cross, the battle tank does not', () => {
@@ -7819,8 +7820,10 @@ test('whoever does not fit in a river stands in it: the dragon and the dinosaur 
   assert.equal(out.sank, false, 'the mech fords it');
   assert.ok(out.lowest < -2.5 && mech.game.altitude > 4.9, out.lowest + ' … ' + mech.game.altitude);
   assert.ok(rise < 0.2, 'it rose ' + rise + ' m in one frame');
-  const run = riverGame('38', 60).drive(8, 100);
-  assert.ok(run.sank && run.north > 8, 'the tank wades farther than a car: ' + run.north);
+  // 10 s on the bed take the tank across 60 m of river; a wide one it does not cross, and goes farther in than a car
+  assert.equal(riverGame('38', 60).drive(8, 100).sank, false, 'the tank crosses a river on its bed');
+  const [tank, car] = ['38', '15'].map(id => riverGame(id, 200).drive(8, 250));
+  assert.ok(tank.sank && car.sank && tank.north > car.north + 4, 'the tank wades farther than a car: ' + tank.north + ' against ' + car.north);
 });
 
 test('a walker walks into the water without a ring from its body, jumping in makes one', () => {

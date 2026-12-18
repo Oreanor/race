@@ -3,6 +3,7 @@ import { cityHaze } from '../cityHaze.ts';
 import { metalSheen } from '../metalSheen.ts';
 import { isFitting } from './carFittings.ts';
 import { carFinish, glassCoat, glassTint } from './carGlass.ts';
+import { mclarenTail } from './mclarenTail.ts';
 
 /** The Diaboro's exhausts, in thousandths of its length: where the pipes end, how high and how far out each is (scripts/car-parts builds them). */
 export const diaboroPipes = { end: 1026, height: 60, offsets: [64, 93, 122, 151] };
@@ -31,7 +32,7 @@ export const exhausts: Record<string, Exhaust> = {
   'vaz2108.glb': { pipes: mirrored(998, 73, 66, 90) },
   'gallardo-police.glb': { pipes: mirrored(983, 96, 124) },
   'gt40.glb': { pipes: mirrored(993, 116, 11) },
-  'mclaren-f1-gtr.glb': { pipes: mirrored(1000, 54, 0) },
+  'mclaren-f1-gtr.glb': { pipes: mirrored(mclarenTail.pipes.end, mclarenTail.pipes.height, ...mclarenTail.pipes.offsets) },
   // the jet nozzle in the tail: one wide mouth
   'batmobile.glb': { pipes: mirrored(967, 72, 0), size: 1.8 },
   'howler.glb': { pipes: mirrored(howlerStacks.x, howlerStacks.top, howlerStacks.z), up: true },

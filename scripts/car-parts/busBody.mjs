@@ -24,6 +24,16 @@ export function busBody(body, far) {
   const arcSteps = far ? 2 : 6, roofSteps = far ? 2 : 6, corner = far ? 1 : 3;
   // the nose: bonnet and radiator up to the screen, the front wings and what is under them
   body.filter((...corners) => corners.slice(0, 3).every(([x, y]) => (x < X0 + 2 && y < 160) || (x < 180 && y < 106)));
+  // nothing of the scan in the front wheels' space, side to side (its springs, axle and frame showed
+  // through the arches): the wells built below close them
+  // (inboard of the sides a little past the arch too, and below the floor behind the wheel)
+  body.drop((x, y, z) => x > X0 + 4 && (Math.hypot(x - FRONT_ARCH[0], y - FRONT_ARCH[1]) < FRONT_ARCH[2] + (Math.abs(z - ZC) < W - 2 ? 8 : 0)
+    || x > FRONT_ARCH[0] && x < 190 && y < Y0 + 2));
+  // (long slivers with only a corner in it, inboard of the sides, too)
+  const inWheel = ([x, y, z]) => x > X0 + 4 && Math.abs(z - ZC) < W - 2 && Math.hypot(x - FRONT_ARCH[0], y - FRONT_ARCH[1]) < FRONT_ARCH[2] - 2;
+  body.filter((a, b, c) => ![a, b, c].some(inWheel));
+  // and the scraps that cut left loose round them
+  body.dropPieces(({ triangles, low, high }) => triangles.size < 60 && low[0] > X0 - 10 && high[0] < 190 && high[1] < 110);
   const glass = [];
   const add = (points, normals, triangles) => body.add(points, normals, body.facing(points, normals, triangles), true);
 
@@ -66,7 +76,7 @@ export function busBody(body, far) {
     return Array.from({ length: arcSteps * 3 + 1 }, (_, k) => { const a = start + (end - start) * k / (arcSteps * 3); return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; });
   };
   const rearArch = overWheel(REAR_ARCH), rearFrom = rearArch[0][0];
-  const frontArch = overWheel(FRONT_ARCH, X0 + RF);
+  const frontArch = overWheel(FRONT_ARCH, X0 + RF), frontWell = overWheel(FRONT_ARCH), frontTo = frontWell[frontWell.length - 1][0];
 
   // the sides
   for (const side of [1, -1]) {
@@ -79,13 +89,16 @@ export function busBody(body, far) {
     const lower = side < 0 ? [[DOOR.x1 + 12, LOWER[0][1], 150, 228], ...LOWER.slice(1)] : LOWER;
     const windows = [...UPPER, ...lower, CAB, ...(side < 0 ? [[848, 928, 150, 228]] : [])];
     panel([0, 0, z], [1, 0, 0], [0, 1, 0], [0, 0, side], outline, windows);
-    // the wells over the back wheels: the arch carried in, and a wall at the back of it
-    const deep = z - side * WELL, curve = rearArch;
-    const normals = curve.map(([x, y]) => { const d = [REAR_ARCH[0] - x, REAR_ARCH[1] - y], l = Math.hypot(...d); return [d[0] / l, d[1] / l, 0]; });
-    band(curve.map(([x, y]) => [x, y, z]), curve.map(([x, y]) => [x, y, deep]), normals);
-    const wall = curve.map(([x, y]) => [x, y, deep]), fan = [];
-    for (let k = 1; k + 1 < wall.length; k++) fan.push(0, k, k + 1);
-    add(wall, wall.map(() => [0, 0, side]), fan);
+    // the wells over the wheels, front and back: the arch carried in, and a wall at the back of it
+    // (the front one all round its wheel, under the nose's wing as well)
+    const deep = z - side * WELL;
+    for (const [arch, curve] of [[REAR_ARCH, rearArch], [FRONT_ARCH, frontWell]]) {
+      const normals = curve.map(([x, y]) => { const d = [arch[0] - x, arch[1] - y], l = Math.hypot(...d); return [d[0] / l, d[1] / l, 0]; });
+      band(curve.map(([x, y]) => [x, y, z]), curve.map(([x, y]) => [x, y, deep]), normals);
+      const wall = curve.map(([x, y]) => [x, y, deep]), fan = [];
+      for (let k = 1; k + 1 < wall.length; k++) fan.push(0, k, k + 1);
+      add(wall, wall.map(() => [0, 0, side]), fan);
+    }
   }
   // the front: the lower middle goes down behind the bonnet, the corners stop over the wings
   panel([X0, 0, 0], [0, 0, 1], [0, 1, 0], [-1, 0, 0],
@@ -129,7 +142,7 @@ export function busBody(body, far) {
   // underneath, so the box is shut from below
   const under = (x0, x1, z0, z1) => add([[x0, Y0, z0], [x1, Y0, z0], [x1, Y0, z1], [x0, Y0, z1]], Array(4).fill([0, -1, 0]), [0, 1, 2, 0, 2, 3]);
   under(X0, X1, RIGHT + WELL, LEFT - WELL);
-  for (const [z0, z1] of [[LEFT - WELL, LEFT], [RIGHT, RIGHT + WELL]]) { under(180, rearFrom, z0, z1); under(2 * REAR_ARCH[0] - rearFrom, X1 - RR, z0, z1); }
+  for (const [z0, z1] of [[LEFT - WELL, LEFT], [RIGHT, RIGHT + WELL]]) { under(frontTo, rearFrom, z0, z1); under(2 * REAR_ARCH[0] - rearFrom, X1 - RR, z0, z1); }
   // the doorway's step, ceiling, jambs and the wall it looks onto
   {
     const { x0, x1, floor, top, deep } = DOOR, z0 = RIGHT, z1 = RIGHT + deep;

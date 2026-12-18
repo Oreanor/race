@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { modelLoader } from '../../src/rendering/modelLoader.ts';
 import { distantWheels, fitWheels } from '../../src/rendering/vehicleLayer/wheel/carWheels.ts';
 import { audiParts } from './audiPipes.ts';
+import { mclarenParts } from './mclarenRear.ts';
 import { diaboroParts } from './diaboro.ts';
 import { f40Parts } from './f40.ts';
 import { haulerParts } from './hauler.ts';
@@ -18,7 +19,7 @@ import { readGlb, writeGlb } from '../glb.mjs';
 export const ROOT = 'public/models';
 export const LEVELS = { near: '', mid: 'mid/', far: 'lod/' };
 const FINISHES = ['glass', 'matte', 'bright', 'glow'];
-const fittings = { 'ford-32-tudor': tudorParts, 'ferrari-f40': f40Parts, 'ferrari-diaboro': diaboroParts, howler: haulerParts, optimus: optimusParts, 'audi-quattro-87': audiParts };
+const fittings = { 'ford-32-tudor': tudorParts, 'ferrari-f40': f40Parts, 'ferrari-diaboro': diaboroParts, howler: haulerParts, optimus: optimusParts, 'audi-quattro-87': audiParts, 'mclaren-f1-gtr': mclarenParts };
 
 // three.js looks for its pictures' tools here; without them it only leaves a car's picture out
 globalThis.self ??= globalThis;

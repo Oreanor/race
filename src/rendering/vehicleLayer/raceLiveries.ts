@@ -1,5 +1,6 @@
 import { livery } from './vehicleLiveries.ts';
 import { marking } from './vehicleMarkings.ts';
+import { mclarenTail as tail } from './mclarenTail.ts';
 
 // Mirror the panel positions, but keep the race numbers readable on both doors.
 const datsun = livery(/* glsl */ `
@@ -72,11 +73,19 @@ const mclaren = livery(/* glsl */ `
   base = mix(base,ivory,paintBand(x,0.0,147.0)*panel(end,vec2(143,131),vec2(41,17),11.0));
   float inlet = panel(end,vec2(128,62),vec2(42,20),6.0);
   base = mix(base,black,nose*max(inlet,panel(end,vec2(0,65),vec2(37,13),5.0)));
-  base = mix(base,chrome,rear*paintBand(y,90.0,190.0));
-  float lamp = length(end-vec2(134,148));
-  base = mix(base,black,rear*fillShape(lamp-35.0));
-  base = mix(base,red,rear*fillShape(lamp-31.0));
-  base = mix(base,black,rear*panel(end,vec2(0,132),vec2(74,17),4.0));
+  float face = paintBand(x,${tail.face - 30}.0,1010.0);
+  float band = panel(end,vec2(0,${(tail.band.bottom + tail.band.top) / 2}),vec2(${tail.band.edge},${(tail.band.top - tail.band.bottom) / 2}),6.0);
+  base = mix(base,black,face*band);
+  float mesh = slats(z/4.0,0.3)*slats(y/4.0,0.3);
+  base = mix(base,mix(black,vec3(0.16),mesh),face*band*paintBand(z,-1.0,${tail.grille}.0));
+  float near = length(end-vec2(${tail.lamps.offsets[0]},${tail.lamps.y}));
+  float far = length(end-vec2(${tail.lamps.offsets[1]},${tail.lamps.y}));
+  float lens = fillShape(min(near,far)-${tail.lamps.r - 1}.0);
+  base = mix(base,red,face*lens);
+  float slat = 0.0;
+  ${tail.slats.heights.map(h => `slat = max(slat,paintBand(y,${h - 2}.0,${h + 2}.0));`).join('\n  ')}
+  float rows = max(paintBand(z,${tail.slats.groups[0][0]}.0,${tail.slats.groups[0][1]}.0),paintBand(z,${tail.slats.groups[1][0]}.0,${tail.slats.groups[1][1]}.0));
+  base = mix(base,black,face*slat*rows);
 `);
 
 const patrol = livery(/* glsl */ `
