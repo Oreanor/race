@@ -22,7 +22,7 @@ import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera
 import { isLowRoadCar, isWheeledCar, type Car } from '@/config/vehicle.config';
 import { METERS_PER_DEGREE, offsetPosition, resolveVehicleCollision, vehicleWidth, type Position } from '@/game/VehicleController';
 import { BATMOBILE_ID, hasEmergencySiren, isEmergencyResponse, isPatrolCar, MISSION_COLORS } from '@/game/tuning';
-import { buildJetFlame } from './effects/JetFlame.ts';
+import { buildJetFlame, playerJetHaze } from './effects/JetFlame.ts';
 import { advanceLightning, intersectUfo, lightningDistance, ufoHullDistance, UFO_HP, UFO_RADIUS, type BallLightning } from '@/game/events/Invasion';
 import { FIGHTER_GUN_RANGE, FIGHTER_ID, FIGHTER_PAINT, FIGHTER_ROLL_AXIS, FIGHTER_WIDTH_SCALE, ROCKET_DOUBLE_CLICK_MS } from '@/game/Fighter';
 import { isWallWalker, LIZARD_ID, LIZARD_SCALE, SPIDER_ID } from '@/game/Spider';
@@ -44,8 +44,8 @@ import { BATTLE_PAINT, factionPaint } from '@/game/events/Battle';
 import { loadCarDecals, loadCarPaint, loadCarStance, onCarDecals, onCarPaint, onCarStance } from '@/game/save';
 import { carStance } from './vehicleLayer/carStance.ts';
 import { garagePaint, type GaragePaint } from './vehicleLayer/garagePaint.ts';
-import { buildFighter, buildFighterShadow, FIGHTER_HARDPOINTS, FIGHTER_SHADOW_LENGTH, FIGHTER_SHADOW_WIDTH, placeFighterRollPivot, setFighterGear, updateFighterJets, updateFighterRockets } from './vehicleLayer/fighterModel.ts';
-import { mountTimeMachineJets, updateTimeMachineJets } from './vehicleLayer/timeMachineJets.ts';
+import { buildFighter, buildFighterShadow, FIGHTER_HARDPOINTS, fighterJets, FIGHTER_SHADOW_LENGTH, FIGHTER_SHADOW_WIDTH, placeFighterRollPivot, setFighterGear, updateFighterJets, updateFighterRockets } from './vehicleLayer/fighterModel.ts';
+import { mountTimeMachineJets, timeMachineFlames, updateTimeMachineJets } from './vehicleLayer/timeMachineJets.ts';
 import { exhaustOf } from './vehicleLayer/carFinishes.ts';
 
 import type { Pose } from '@/game/VehiclePose';
@@ -7477,6 +7477,9 @@ export function vehicleLayer(
         updateFighterRockets(root.children[0], spentWaves, reloading ? jetSingleStation : -1);
       }
       if (currentCar.id === TIME_MACHINE_ID) updateTimeMachineJets(root.children[0], hoverThrust);
+      playerJetHaze.jets = currentCar.id === FIGHTER_ID ? fighterJets(root.children[0])
+        : currentCar.id === TIME_MACHINE_ID ? timeMachineFlames(root.children[0])
+        : mech?.model.jets ?? [];
       if (hasTyres) rollWheels(root, vehicle.speed ?? 0, vehicle.heading, dt, vehicle.steer ?? 0);
       root.rotation.order = 'XYZ';
       // Engine vibration belongs to the drawn chassis, not its wheel supports or

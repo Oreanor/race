@@ -133,6 +133,10 @@ export function setFighterGear(gear: THREE.Object3D, down: number) {
 }
 const GEAR_LIFT = 0.45;
 
+export function fighterJets(model: THREE.Object3D | undefined): readonly JetFlame[] {
+  return (model && exhausts.get(model)) || [];
+}
+
 export function updateFighterJets(model: THREE.Object3D | undefined, thrust: number) {
   if (!model) return;
   for (const jet of exhausts.get(model) ?? []) updateJetFlame(jet, thrust, 1.55);

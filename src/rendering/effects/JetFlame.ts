@@ -29,3 +29,10 @@ export function updateJetFlame({ flame, core }: JetFlame, thrust: number, length
   flame.scale.set(width, (1.4 + 2.2 * thrust) * flicker * length, width);
   core.scale.set(1, (0.9 + 1.2 * thrust) * flicker * length, 1);
 }
+
+/**
+ * The player's own jets, for the heat haze the last pass lays behind them (postFx): only the
+ * player's vehicle shimmers, so the cost stays at a handful of jets. The vehicle layer sets
+ * the list every frame; a flame that is hidden, or hangs on a hidden model, puts up nothing.
+ */
+export const playerJetHaze: { jets: readonly JetFlame[] } = { jets: [] };

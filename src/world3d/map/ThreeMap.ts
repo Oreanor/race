@@ -1,4 +1,5 @@
 import { PostFx, type Grade } from './postFx.ts';
+import { playerJetHaze } from '../../rendering/effects/JetFlame.ts';
 import { darkDecal } from './darkDecal.ts';
 import { buildingTexturesLoaded, retryBuildingTextures } from './buildingAtlas.ts';
 import * as THREE from 'three';
@@ -2316,6 +2317,7 @@ export class ThreeMap {
       this.warmGpu();
       warmEnd = performance.now();
       this.scene.updateMatrixWorld();
+      this.postFx.setHaze(playerJetHaze.jets, this.sceneCamera.projectionMatrix, this.renderer.domElement.width / Math.max(1, this.renderer.domElement.height), performance.now() / 1000);
       matricesEnd = performance.now();
       this.updateShadow(above, mapView, flightDetail, perMeter);
       shadowEnd = performance.now();

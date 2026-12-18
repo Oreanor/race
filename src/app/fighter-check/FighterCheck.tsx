@@ -22,7 +22,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { buildFighter, FIGHTER_HARDPOINTS, setFighterGear, updateFighterJets, updateFighterRockets } from '@/rendering/vehicleLayer/fighterModel';
+import { buildFighter, FIGHTER_HARDPOINTS, fighterJets, setFighterGear, updateFighterJets, updateFighterRockets } from '@/rendering/vehicleLayer/fighterModel';
+import { PostFx } from '@/world3d/map/postFx';
 import { Rockets } from '@/rendering/mech/Rockets';
 import { WorldParticles } from '@/rendering/effects/WorldParticles';
 import { offsetPosition, type Position } from '@/game/VehicleController';
@@ -150,8 +151,32 @@ export default function FighterCheck() {
         return { label: view, camera: camera as THREE.Camera };
       });
 
+      // &haze=<seconds>: the first view alone, through the game's last pass with the heat haze
+      // behind the jets at that moment of its ripples (needs &thrust)
+      const hazeAt = params.get('haze');
+      const post = hazeAt != null ? new PostFx() : null;
+      const viewProjection = new THREE.Matrix4();
       const draw = () => {
         const width = container.clientWidth, height = container.clientHeight;
+        if (post) {
+          renderer.setSize(width, height, false);
+          renderer.domElement.style.width = `${width}px`;
+          renderer.domElement.style.height = `${height}px`;
+          frameAll();
+          const camera = cells(width / height)[0].camera;
+          renderer.setScissorTest(false);
+          renderer.setViewport(0, 0, width, height);
+          scene.updateMatrixWorld();
+          camera.updateMatrixWorld();
+          viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+          post.setHaze(fighterJets(model), viewProjection, width / height, Number(hazeAt));
+          post.begin(renderer);
+          renderer.clear();
+          renderer.render(scene, camera);
+          post.finish(renderer, 0);
+          setLabels([]);
+          return;
+        }
         renderer.setSize(width, height, false);
         renderer.domElement.style.width = `${width}px`;
         renderer.domElement.style.height = `${height}px`;

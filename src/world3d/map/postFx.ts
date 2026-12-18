@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { JUDGMENT_DAY } from './judgmentDay.ts';
+import { HAZE_GLSL, hazeUniforms, placeHaze } from './heatHaze.ts';
+import type { JetFlame } from '../../rendering/effects/JetFlame.ts';
 
 // The frame is drawn off screen, in linear light and with room above white, then comes
 // onto the canvas filmic in one last pass:
@@ -114,6 +116,7 @@ void main() {
 }`;
 
 const FINAL = /* glsl */ `
+${HAZE_GLSL}
 uniform sampler2D uFrame;
 uniform sampler2D uBloom;
 uniform vec2 uDrawn;
@@ -287,11 +290,13 @@ vec3 aces(vec3 x) {
 }
 void main() {
   // up to the last drawn texel: the filter must not reach into what was not drawn
+  // read a little off where the player's jets heat the air
+  vec2 seen = vUv + heatHaze(vUv);
   #ifdef CINEMA_LENS
-  vec3 lin = look(exposedFrame(min(vUv * uDrawn, uLimit))) * uExposure;
+  vec3 lin = look(exposedFrame(min(seen * uDrawn, uLimit))) * uExposure;
   if (vSun > 0.) lin += sunFlare();
   #else
-  vec3 lin = look(frameAt(min(vUv * uDrawn, uLimit))) * uExposure;
+  vec3 lin = look(frameAt(min(seen * uDrawn, uLimit))) * uExposure;
   #ifdef SUN_FLARE
   if (vFlare > 0.0) lin += sunFlare();
   #endif
@@ -450,6 +455,7 @@ export class PostFx {
   private readonly black = new THREE.DataTexture(new Uint8Array(4), 1, 1);
   private readonly bright = this.material(BRIGHT, { uFrame: { value: null }, uTexel: { value: new THREE.Vector2() }, uDrawn: { value: this.drawn }, uLimit: { value: this.limit }, uThreshold: { value: 0.8 } });
   private readonly blur = this.material(BLUR, { uSource: { value: null }, uStep: { value: new THREE.Vector2() } });
+  private readonly haze = hazeUniforms();
   private readonly final = this.material(FINAL, {
     uFrame: { value: null }, uBloom: { value: null }, uDrawn: { value: this.drawn }, uLimit: { value: this.limit },
     uShadowTone: { value: new THREE.Vector4() },
@@ -458,6 +464,7 @@ export class PostFx {
     uSaturate: { value: new THREE.Matrix3() }, uContrast: { value: 1 }, uSepia: { value: new THREE.Matrix3() },
     uHue: { value: new THREE.Matrix3() }, uBrightness: { value: 1 }, uNight: { value: 0 }, uNightLook: { value: new THREE.Vector3() }, uFrameSeed: { value: 0 }, uTexel: { value: new THREE.Vector2() },
     uFlare: { value: new THREE.Vector4() }, uFlareColor: { value: new THREE.Color(1, 1, 1) }, uFlareCut: { value: 4 },
+    ...this.haze,
   }, { SUN_FLARE: '' });
   /** the same pass with the edges smoothed in it, for a frame drawn without multisampling (the same uniforms) */
   private readonly finalSmooth = this.material(FINAL, this.final.uniforms, { SUN_FLARE: '', EDGE_SMOOTH: '' });
@@ -540,6 +547,14 @@ export class PostFx {
    * The sun in the picture for the lens flare: its place (0 … 1, from the lower left), its disc's
    * radius (share of the height) and how strongly it flares (0: not in the picture).
    */
+  /**
+   * The heat haze behind these jets (the player's own; up to four), placed by the scene's
+   * world-to-clip matrix after its matrices are updated. An empty list clears it.
+   */
+  setHaze(jets: readonly JetFlame[], viewProjection: THREE.Matrix4, aspect: number, seconds: number) {
+    placeHaze(this.haze, jets, viewProjection, aspect, seconds);
+  }
+
   setSun(x: number, y: number, radius: number, strength: number, color?: THREE.Color) {
     this.final.uniforms.uFlare.value.set(x, y, radius, strength);
     if (color) this.final.uniforms.uFlareColor.value.copy(color);

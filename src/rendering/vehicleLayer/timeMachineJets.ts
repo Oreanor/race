@@ -32,6 +32,10 @@ export function mountTimeMachineJets(model: THREE.Group, length: number, width: 
   mounts.set(model, nozzles);
 }
 
+export function timeMachineFlames(model: THREE.Object3D | undefined): readonly JetFlame[] {
+  return (model && mounts.get(model)) || [];
+}
+
 export function updateTimeMachineJets(model: THREE.Object3D | undefined, thrust: number) {
   if (!model) return;
   for (const flame of mounts.get(model) ?? []) updateJetFlame(flame, thrust, 0.74);
