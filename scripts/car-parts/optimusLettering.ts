@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { optimusBlue } from '../../src/rendering/vehicleLayer/serviceLiveries.ts';
+import { optimusStacks } from '../../src/rendering/vehicleLayer/carFinishes.ts';
 import { tinted, type Parts } from './parts.ts';
 
 // Pen paths in an upright hand, with a 20-unit x-height. Each knot gives
@@ -130,9 +131,32 @@ function lettering(bends: number) {
   return geometry;
 }
 
+/**
+ * The two chrome stacks behind the cab, straight up from where the scan's crooked stubs stood to well
+ * over the roof, hollow at the mouth; in thousandths of the length (see `optimusStacks`).
+ */
+function stacks(middle: boolean) {
+  const { x, z, base, top, radius } = optimusStacks, around = middle ? 10 : 18;
+  const shiny: THREE.BufferGeometry[] = [], dark: THREE.BufferGeometry[] = [];
+  for (const side of [-1, 1]) {
+    // a collar where it stands, the pipe, a lip at the mouth and its inside going down
+    const outline = middle
+      ? [[radius + 2, base], [radius + 2, base + 10], [radius, base + 12], [radius, top], [radius - 2, top], [radius - 2, top - 10]]
+      : [[radius + 2.5, base], [radius + 2.5, base + 9], [radius + 1, base + 11], [radius, base + 12], [radius, top - 3], [radius + 0.8, top - 2], [radius + 0.8, top], [radius - 1.6, top], [radius - 1.6, top - 30]];
+    shiny.push(new THREE.LatheGeometry(outline.map(([r, y]) => new THREE.Vector2(r, y)), around).translate(x, 0, side * z));
+    dark.push(new THREE.CircleGeometry(radius - 1.6, around).rotateX(-Math.PI / 2).translate(x, top - (middle ? 10 : 30), side * z));
+  }
+  return { shiny, dark };
+}
+
 /** `middle`: with fewer bends, for the middle model (45-140 m off). */
 export function optimusParts(box: THREE.Box3, middle: boolean): Parts {
   const unit = (box.max.x - box.min.x) / 1000;
-  const letters = lettering(middle ? 1 : 3).scale(unit, unit, unit).translate(box.min.x, box.min.y, (box.min.z + box.max.z) / 2);
-  return { matte: [tinted(letters, new THREE.Color(...optimusBlue))], bright: [] };
+  const place = (part: THREE.BufferGeometry) => part.scale(unit, unit, unit).translate(box.min.x, box.min.y, (box.min.z + box.max.z) / 2);
+  const letters = place(lettering(middle ? 1 : 3));
+  const { shiny, dark } = stacks(middle);
+  return {
+    matte: [tinted(letters, new THREE.Color(...optimusBlue)), ...dark.map(part => tinted(place(part), '#030304'))],
+    bright: shiny.map(part => tinted(place(part), '#c7ced5')),
+  };
 }

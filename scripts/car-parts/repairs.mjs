@@ -306,7 +306,10 @@ export const repairs = {
     body.sheet(steps(70, 880, 30).map(x => steps(-112, 112, 28).map(z => [x, FLOOR, z])), down);
     for (const side of [1, -1]) body.sheet(steps(290, 700, 41).map(x => [112, 150, 188].map(z => [x, FLOOR, side * z])), down);
   },
-  optimus(body) {
+  optimus(body, far) {
+    // the two stacks behind the cab were short crooked stubs: out, straight pipes put in as fittings
+    // (optimusParts; the far model has no fittings and keeps the scan's)
+    if (!far) body.dropPieces(({ low, high, triangles }) => triangles.size < 300 && low[0] > 320 && high[0] < 375 && low[1] > 330 && high[1] < 460 && Math.min(Math.abs(low[2]), Math.abs(high[2])) > 120 && Math.max(Math.abs(low[2]), Math.abs(high[2])) < 170);
     // a crumpled wheel left in the scan under the front wing, where the game's own wheel turns
     body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(Math.hypot(x - 141, y - 64) < 66 && Math.abs(z) > 60); });
     // and scraps of it round the arch: cleared, with no arch put in (the wing ends in its own lip)

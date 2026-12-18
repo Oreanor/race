@@ -112,13 +112,14 @@ export class Body {
       let length = 0;
       points.forEach((p, k) => { length += Math.hypot(...sub(points[(k + 1) % points.length], p)); });
       const middle = [0, 1, 2].map(k => points.reduce((sum, p) => sum + p[k], 0) / points.length);
-      // (where the axle went through a wheel well's inner wall the hole is as big as the drum was)
+      // (where the axle went through a wheel well's inner wall the hole is as big as the drum was; where
+      // the scan's own tyre grew out of the wall, as big as the tyre: both are the wall's, closed)
       const hub = wheels.find(({ x, y, r, face }) => Math.hypot(middle[0] - x, middle[1] - y) < 0.6 * r && (face - middle[2]) * Math.sign(face) > 0);
-      if (length > (hub ? 4 * hub.r : most) || points.some(p => p[1] - this.low[1] > below)) continue;
+      if (length > (hub ? 7 * hub.r : most) || points.some(p => p[1] - this.low[1] > below)) continue;
       let normal = [0, 0, 0];
       points.forEach((p, k) => { normal = normal.map((v, i) => v + cross(sub(p, points[(k + 1) % points.length]), sub(middle, points[(k + 1) % points.length]))[i]); });
       const area = Math.hypot(...normal) / 2;
-      if (area > (hub ? 1.2 * hub.r * hub.r : room)) continue;
+      if (area > (hub ? 3.4 * hub.r * hub.r : room)) continue;
       closed.push({ points, length, area, middle, normal });
     }
     if (dry) return closed.map(({ length, area, middle }) => [Math.round(length), Math.round(area), ...middle.map(Math.round)]);

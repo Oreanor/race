@@ -26,6 +26,8 @@ const SHEET_INSET = 0.5;
 const SHEET_TRIANGLES = +(process.env.SHEET_TRIANGLES ?? 800);
 /** how sharply the skin bends (its depth against its four neighbours') where a closed window's frame is */
 const EDGE = +(process.env.GLASS_EDGE ?? 0.25);
+/** how far in front of a pane the skin over a notch of its outline is cut */
+const NOTCH = 40;
 const STEP = 1.25, MARGIN = 28, DEEP = 5, INSET = 1, UNDER = 6, AHEAD = 14, SLIT = 2, REACH = 12;
 
 /**
@@ -299,12 +301,12 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     }
     const start = shrink(drawn, W, H, Math.round(8 / STEP)), found = new Uint8Array(cells), queue = [];
     for (let c = 0; c < cells; c++) if (start[c] && bend[c] < EDGE) { found[c] = 1; queue.push(c); }
-    if (queue.length < 20) return null;
+    if (queue.length < 20) { if (process.env.GLASS_DEBUG) console.log('  closed window? no smooth start', queue.length); return null; }
     while (queue.length) {
       const c = queue.pop(), i = c % W, j = Math.floor(c / W);
       for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const x = i + di, y = j + dj;
-        if (x < 0 || y < 0 || x >= W || y >= H) return null;
+        if (x < 0 || y < 0 || x >= W || y >= H) { if (process.env.GLASS_DEBUG) console.log('  closed window? ran to the edge'); return null; }
         const k = at(x, y);
         if (found[k] || bend[k] >= EDGE) continue;
         found[k] = 1; queue.push(k);
@@ -313,6 +315,7 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     let size = 0, drawnSize = 0;
     for (let c = 0; c < cells; c++) { size += found[c]; drawnSize += drawn[c]; }
     // the whole side, not a window: nothing parts it
+    if (process.env.GLASS_DEBUG) console.log('  closed window?', size, 'cells against', drawnSize, 'drawn');
     if (size > (seed ? 1.8 : 1.2) * drawnSize || size < 0.4 * drawnSize) return null;
     // never far past the outline: a frame line with a gap lets it run on over the roof
     const near = grow(drawn, W, H, Math.round(6 / STEP));
@@ -480,6 +483,15 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     }
     const side = ([a, b], p) => ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / Math.hypot(b[0] - a[0], b[1] - a[1]);
     const lowA = Math.min(...hull.map(p => p[0])), highA = Math.max(...hull.map(p => p[0])), lowB = Math.min(...hull.map(p => p[1])), highB = Math.max(...hull.map(p => p[1]));
+    // how far out the skin over the window is cut: just past its own surface; but over a closed window
+    // (the scan's own sheet there is the old window, crumpled out well past the even pane) and where the
+    // outline bridges a notch the window's cells leave, all of it that hangs in front of the pane, so no
+    // lump of it is left over the glass with slits round it
+    const cutTop = (a, b) => {
+      const i = Math.floor((a - lowU) / STEP), j = Math.floor((b - lowV) / STEP);
+      const notch = i >= 0 && j >= 0 && i < W && j < H && !cellsIn[at(i, j)];
+      return mode === 'closed' || notch ? Math.max(skinAt(a, b) + 12, paneAt(a, b) + NOTCH) : skinAt(a, b) + 12;
+    };
     // the skin over the window: dropped, or cut along the outline
     const { index: tris } = body, count = tris.length, kept = [], keptNormals = [], keptTris = [];
     for (let t = 0; t < count; t += 3) {
@@ -508,7 +520,7 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
         if (poly.length < 3) break;
       }
       if (poly.length < 3) continue;
-      if (!poly.every(({ f: p }) => p[2] <= skinAt(p[0], p[1]) + 12 && p[2] >= paneAt(p[0], p[1]) - 25)) continue;
+      if (!poly.every(({ f: p }) => p[2] <= cutTop(p[0], p[1]) && p[2] >= paneAt(p[0], p[1]) - 25)) continue;
       cutHere.push(t / 3);
       if (inside.every(Boolean)) continue;
       for (const keep of outside) {
