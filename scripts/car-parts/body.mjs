@@ -77,11 +77,12 @@ export class Body {
   /**
    * Closes the small holes the scan left in its skin below the windows: a border of a big piece that
    * goes round no further than `most` and holds no more than `room`, wholly under `below`, gets a lid
-   * across it. Windows, arches, scoops and the open underside are far bigger and stay open. `dry`: only
+   * across it. Windows, arches, scoops and the open underside are far bigger and stay open. A hole round
+   * an axle in a wheel well's inner wall, left where the drum went, closes up to the drum's size. `dry`: only
    * says what it would close.
    */
   closeHoles(most = 320, room = 900, below = 0.55 * (this.high[1] - this.low[1]), dry = false) {
-    const ids = new Map(), place = [];
+    const wheels = this.wheels(), ids = new Map(), place = [];
     for (let i = 0; i < this.position.length / 3; i++) {
       const key = this.at(i).map(v => v.toFixed(2)).join();
       if (!ids.has(key)) ids.set(key, i);
@@ -110,12 +111,14 @@ export class Body {
       const points = loop.map(v => this.at(v));
       let length = 0;
       points.forEach((p, k) => { length += Math.hypot(...sub(points[(k + 1) % points.length], p)); });
-      if (length > most || points.some(p => p[1] - this.low[1] > below)) continue;
       const middle = [0, 1, 2].map(k => points.reduce((sum, p) => sum + p[k], 0) / points.length);
+      // (where the axle went through a wheel well's inner wall the hole is as big as the drum was)
+      const hub = wheels.find(({ x, y, r, face }) => Math.hypot(middle[0] - x, middle[1] - y) < 0.6 * r && (face - middle[2]) * Math.sign(face) > 0);
+      if (length > (hub ? 4 * hub.r : most) || points.some(p => p[1] - this.low[1] > below)) continue;
       let normal = [0, 0, 0];
       points.forEach((p, k) => { normal = normal.map((v, i) => v + cross(sub(p, points[(k + 1) % points.length]), sub(middle, points[(k + 1) % points.length]))[i]); });
       const area = Math.hypot(...normal) / 2;
-      if (area > room) continue;
+      if (area > (hub ? 1.2 * hub.r * hub.r : room)) continue;
       closed.push({ points, length, area, middle, normal });
     }
     if (dry) return closed.map(({ length, area, middle }) => [Math.round(length), Math.round(area), ...middle.map(Math.round)]);
@@ -222,10 +225,27 @@ export class Body {
    * arch's inner wall, past the tyre's inner face, stays whole.
    */
   dropWheelSpace(reach = 1.06) {
-    const wheels = this.wheels();
+    const wheels = this.wheels(), liner = this.wellLiner(wheels);
     const inWheel = ([x, y, z]) => wheels.some(({ x: wx, y: wy, r, face, width }) => Math.hypot(x - wx, y - wy) < reach * r
       && (face > 0 ? z < face + 0.05 * r && z > face - width - 0.05 * r : z > face - 0.05 * r && z < face + width + 0.05 * r));
-    return this.filter((a, b, c) => !(inWheel(a) && inWheel(b) && inWheel(c)));
+    return this.filter((a, b, c) => !(inWheel(a) && inWheel(b) && inWheel(c)) || liner(a, b, c));
+  }
+
+  /**
+   * Whether a triangle is the wheel well's own skin, which no clearing may take, or the well is left
+   * open right through: its roof round the tyre's tread (a scan's roof may hug the tyre closer than the
+   * game's wheel is round) and its inner wall, a flat face across the axle, deeper than the tyre's outer
+   * half even where the game's tyre is wider than the scan's and stands in it (the tyre hides it there).
+   */
+  wellLiner(wheels = this.wheels()) {
+    return (a, b, c) => {
+      const m = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3), n = unit(cross(sub(b, a), sub(c, a)));
+      return wheels.some(({ x: wx, y: wy, r, face, width }) => {
+        const round = Math.hypot(m[0] - wx, m[1] - wy), depth = (face - m[2]) * Math.sign(face);
+        if (round > 1.5 * r || depth < -0.3 * r || depth > width + 1.3 * r) return false;
+        return round > 0.9 * r || (Math.abs(n[2]) > 0.7 && depth > 0.4 * width);
+      });
+    };
   }
 
   /**

@@ -47,6 +47,11 @@ export function haulerBody(level: Level) {
   // the bed: a plate that slopes off at the tail, side rails with stake pockets, a raised track for each row of wheels
   parts.push(slab([[462, 150], [1000, 147], [1000, 152], [952, 170], [462, 170]], -161, 161));
   for (const side of SIDES) {
+    // the bed lies on a bearer along each side, over the engine and inside the wings; each bearer stands
+    // on the frame behind the engine and on the sloped tail
+    parts.push(block(462, 990, 136, 150, side * 60, side * 76));
+    parts.push(block(606, 620, 44, 137, side * 60, side * 76));
+    parts.push(block(786, 800, 112, 137, side * 60, side * 76));
     parts.push(flankSlab(side, [[404, 36], [698, 36], [698, 48], [404, 48]], 62, 150, round, 1));
     parts.push(flankSlab(side, [
       [686, 37], ...arc(77, 188, 48, bend), [862, 108], [904, 97], [904, 50], [896, 43],

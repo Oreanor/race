@@ -741,7 +741,8 @@ export const SEEDS = {
   'family-car': [
     { look: 'side', points: [[549, 181], [683, 181], [626, 261], [549, 261]] },
     { look: 'front', points: [[-140, 196], [140, 196], [128, 258], [-128, 258]] },
-    { look: 'back', points: [[-128, 210], [128, 210], [115, 276], [-115, 276]] },
+    // (the rear window stands almost upright: from the boot lid at 180 up to the roof's edge at 267)
+    { look: 'back', points: [[-126, 184], [126, 184], [114, 264], [-114, 264]] },
   ],
   'mustang-65': [
     { look: 'front', points: [[-130, 183], [130, 183], [125, 236], [-125, 236]] },

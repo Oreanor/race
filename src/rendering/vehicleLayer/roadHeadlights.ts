@@ -9,7 +9,7 @@ type Lenses = readonly [x: number, y: number, nearMinus: number, nearPlus: numbe
 const lenses: Record<string, Lenses> = {
   '/models/ferrari-diaboro.glb': [151, 145, 356.7, 356.7, 363.1, 363.1], // upper housings, above the fog lights
   '/models/ford-31.glb': [103, 149, 426, 426, 416, 416],
-  '/models/howler.glb': [98, 80, 480, 480, 480, 480],
+  '/models/howler.glb': [98, 80, 481.9, 481.7, 481.6, 481.7],
   '/models/supra-82.glb': [106, 131, 474, 474, 473, 471.5],
   '/models/gt40.glb': [146, 125, 398, 399, 398, 397],
   '/models/batmobile.glb': [115, 59, 487, 487, 483, 483], // amber strips

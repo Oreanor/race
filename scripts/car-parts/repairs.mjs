@@ -366,9 +366,16 @@ export const repairs = {
     for (const side of [1, -1]) {
       body.even((x, y, z) => x < 75 && y > 24 && y < 58 && z * side > 100 && z * side < 168, 0);
     }
-    // the tail: its bumper bowed and the lamp panel above it crooked, both evened; the pipes under it
-    // were crumpled, round ones in their place
-    body.even((x, y, z) => x > 940 && y > 92 && y < 120 && Math.abs(z) < 150, 0, 4);
+    // the tail: its bumper was bowed and wavy, rising towards its ends: a prism in its place, one
+    // section (the scan's at the middle) carried straight across and wrapped round the corners, its
+    // ends closed. Its top tucks under the lamp panel, its foot behind the valance.
+    const section = [[983, 119], [985, 116], [986, 111], [991, 106.5], [995, 102], [996.5, 97], [995, 93], [993, 90], [988, 84.5], [983, 81], [977, 79], [972, 78]];
+    const wrap = z => { const a = Math.abs(z) - 150; return a > 0 ? -22 * (a / 32) ** 2 : 0; }, end = 182;
+    body.drop((x, y, z) => Math.abs(z) < end + 2 && y > 77 && y < 118 && x > 976 + wrap(Math.min(Math.abs(z), end)));
+    const along = [-end, -178, -174, -170, -165, -160, ...steps(-150, 150, 15), 160, 165, 170, 174, 178, end];
+    body.sheet(section.map(([x, y]) => along.map(z => [x + wrap(z), y, z])), [1, 0, 0]);
+    for (const side of [1, -1]) body.sheet([section, section.map(([, y]) => [972, y])].map(row => row.map(([x, y]) => [x + wrap(end), y, side * end])), [0, 0, side]);
+    // the lamp panel above it was crooked: evened; the pipes under it were crumpled, round ones in their place
     body.even((x, y, z) => x > 930 && y > 122 && y < 165 && Math.abs(z) < 165, 0, 3);
     body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > 950 && Math.hypot(Math.abs(z) - 123, y - 74) < 13); });
     for (const p of [123, -123]) {
