@@ -230,12 +230,13 @@ export class Body {
 
   /**
    * The drums and hubs left standing out of an arch's inner wall cut off flush with it: what lies
-   * inside the wheel between the tyre's outer face and the wall goes onto the wall's plane (as deep as
-   * the wall is round the rim). Nothing is put in. Returns how many corners moved.
+   * inside the wheel between the tyre's outer face and the wall (as deep as the wall is round the rim)
+   * goes. Nothing is pressed flat onto the wall and nothing is put in. Returns how many triangles went.
    */
   flushHubs() {
     let moved = 0;
     const count = this.position.length / 3;
+    const stub = new Uint8Array(count);
     for (const { x: wx, y: wy, r, face, width } of this.wheels()) {
       const side = Math.sign(face), depthOf = i => (face - this.position[3 * i + 2]) * side;
       const round = i => Math.hypot(this.position[3 * i] - wx, this.position[3 * i + 1] - wy);
@@ -249,9 +250,10 @@ export class Body {
       const wall = rim[Math.floor(rim.length / 2)];
       for (let i = 0; i < count; i++) {
         const depth = depthOf(i);
-        if (round(i) < r && depth > -0.1 * r && depth < wall) { this.position[3 * i + 2] = face - side * wall; moved++; }
+        if (round(i) < r && depth > -0.1 * r && depth < wall - 0.02 * r) stub[i] = 1;
       }
     }
+    moved = this.filter((a, b, c, t) => !(stub[this.index[3 * t]] && stub[this.index[3 * t + 1]] && stub[this.index[3 * t + 2]]));
     return moved;
   }
 
