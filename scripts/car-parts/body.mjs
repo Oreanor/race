@@ -702,12 +702,14 @@ export class Body {
    * says, and fills the outline they leave, seen along `axis` (0 x, 2 z) from the side `facing`.
    * The fill keeps the outline's corners, so nothing cracks open along it.
    */
-  refill(inside, axis, facing) {
+  refill(inside, axis, facing, middles = null) {
     const gone = [], hit = v => inside(...this.at(v));
+    // `middles`: also a triangle whose middle lies there (one spanning the patch from rim to rim)
+    const across = corners => middles?.(...[0, 1, 2].map(k => corners.reduce((sum, v) => sum + this.at(v)[k], 0) / 3));
     const { index } = this, kept = [];
     for (let t = 0; t < index.length; t += 3) {
       const corners = index.slice(t, t + 3);
-      (corners.some(hit) && corners.every(v => this.at(v)[axis] * facing > 0) ? gone : kept).push(...corners);
+      ((corners.some(hit) || across(corners)) && corners.every(v => this.at(v)[axis] * facing > 0) ? gone : kept).push(...corners);
     }
     this.index = kept;
     const key = v => this.at(v).map(p => p.toFixed(3)).join(), corner = new Map(), edges = new Map();

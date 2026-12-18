@@ -116,13 +116,18 @@ const audi = livery(/* glsl */ `
   base = mix(base,ivory,face*fillShape(pod));
   base = mix(base,ivory,nose*panel(end,vec2(132,148),vec2(19,12),2.0));
   base = mix(base,amber,nose*panel(end,vec2(149,108),vec2(17,10),2.0));
-  // the dark rear panel: diffuser, a vent under the wing, two lamps a side and the plate
+  // the dark rear panel: diffuser, a vent under the wing; the lamp band across the back (built in
+  // scripts/car-parts/audiRear.mjs): black, a lamp at each end amber over red, a red strip under
+  // the ribs, the plate on them
   base = mix(base,black,tail*paintBand(y,-10.0,103.0));
   base = mix(base,black,tail*panel(end,vec2(0,215),vec2(57,15),3.0));
-  float lamps = tail*paintBand(z,66.0,182.0)*paintBand(y,135.0,164.0);
-  base = mix(base,mix(vec3(0.42,0.01,0.008),red,step(136.0,z)),lamps);
-  base = mix(base,black,lamps*paintBand(z,132.0,138.0));
-  ${plate('tail', 'vec2(0,150)', 'vec2(58,12)')}
+  float band = tail*paintBand(y,133.0,165.5)*paintBand(z,-1.0,190.0);
+  base = mix(base,black,band);
+  float lamp = band*paintBand(z,119.5,190.0);
+  base = mix(base,red,lamp*paintBand(y,135.0,150.5));
+  base = mix(base,amber,lamp*paintBand(y,151.5,163.5));
+  base = mix(base,red,band*paintBand(z,-1.0,118.5)*paintBand(y,135.0,141.0));
+  ${plate('tail', 'vec2(0,152)', 'vec2(55,10.5)')}
   // mirrors, and the rear window seen past the C-pillar
   base = mix(base,black,paintBand(x,315.0,360.0)*paintBand(z,150.0,260.0)*paintBand(y,208.0,236.0));
   base = mix(base,black,paintBand(x,725.0,872.0)*paintBand(y,240.0,286.0)*paintBand(z,-1.0,190.0));

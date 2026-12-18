@@ -72,6 +72,8 @@ export default function CarCheck() {
     const bare = params.get('plain') === '1';
     const decals = params.get('decals') === '1';
     const at = Number(params.get('at') ?? 0);
+    // aim=x,y,z: the point the camera looks at, in metres (the car's middle at 0, 0.7, 0 by default)
+    const [aimX, aimY, aimZ] = (params.get('aim') ?? '0,0.7,0').split(',').map(Number);
     const distance = Number(params.get('dist') ?? car.length * 1.9);
     // from `at` metres the car covers this many pixels of a cell's width
     const pixels = at ? Math.max(8, Math.round(CELL * distance / at)) : CELL;
@@ -99,11 +101,11 @@ export default function CarCheck() {
         renderer.setScissorTest(true);
         scenes.forEach(({ scene }, row) => views.forEach(([azimuth, elevation], column) => {
           camera.position.set(
-            Math.sin(azimuth * deg) * Math.cos(elevation * deg) * distance,
-            Math.sin(elevation * deg) * distance + 0.7,
-            Math.cos(azimuth * deg) * Math.cos(elevation * deg) * distance,
+            Math.sin(azimuth * deg) * Math.cos(elevation * deg) * distance + aimX,
+            Math.sin(elevation * deg) * distance + aimY,
+            Math.cos(azimuth * deg) * Math.cos(elevation * deg) * distance + aimZ,
           );
-          camera.lookAt(0, 0.7, 0);
+          camera.lookAt(aimX, aimY, aimZ);
           const left = column * CELL, y = (levels.length - 1 - row) * CELL;
           if (at) {
             renderer.setRenderTarget(small);
