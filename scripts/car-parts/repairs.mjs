@@ -6,27 +6,94 @@ import { timeMachineBody } from './timeMachineBody.mjs';
 import { busBody } from './busBody.mjs';
 import { haulerBody, haulerMachinery } from './hauler.ts';
 import { audiRearBody } from './audiRear.mjs';
+import { volgaRearBody } from './volgaRear.mjs';
 import { mclarenRearBody } from './mclarenRear.ts';
 
 const FRONT = [-1, 0, 0];
 /** A round mudguard over a wheel: a band of a cylinder round x along z, its outer side closed. */
-function mudguard(body, [cx, cy], inner, outer, z0, z1, side) {
-  const points = [], normals = [], triangles = [], around = 48, from = -0.08, to = Math.PI + 0.08;
-  const ring = (r, z, normal) => {
+/** A curve from `p0` leaving along `t0` to `p3`, arriving level (along x, the way `ahead` says): its points after p0. */
+function sweep(p0, t0, p3, ahead, steps = 16) {
+  const reach = Math.hypot(p3[0] - p0[0], p3[1] - p0[1]);
+  const p1 = [p0[0] + 0.45 * reach * t0[0], p0[1] + 0.45 * reach * t0[1]], p2 = [p3[0] - 0.5 * reach * ahead, p3[1]];
+  const points = [];
+  for (let k = 1; k <= steps; k++) {
+    const t = k / steps, u = 1 - t, w = [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t];
+    points.push([0, 1].map(i => w[0] * p0[i] + w[1] * p1[i] + w[2] * p2[i] + w[3] * p3[i]));
+  }
+  return points;
+}
+
+/**
+ * A wing as a band along its side outline `path` (x, y: its top surface), as thick as `thick` under it,
+ * from z0 to z1: its top, its underside and its outer face (`side`).
+ */
+function wingBand(body, path, thick, z0, z1, side) {
+  // each point's normal across the path, turned to point up at the path's top
+  let out = path.map((p, k) => {
+    const a = path[Math.max(0, k - 1)], b = path[Math.min(path.length - 1, k + 1)];
+    const tx = b[0] - a[0], ty = b[1] - a[1], l = Math.hypot(tx, ty);
+    return [ty / l, -tx / l];
+  });
+  const top = path.reduce((best, p, k) => p[1] > path[best][1] ? k : best, 0);
+  if (out[top][1] < 0) out = out.map(([x, y]) => [-x, -y]);
+  const points = [], normals = [], triangles = [];
+  const row = (offset, z, normal) => {
     const base = points.length;
-    for (let k = 0; k <= around; k++) {
-      const a = from + (to - from) * k / around, c = Math.cos(a), n = Math.sin(a);
-      points.push([cx + r * c, cy + r * n, z]);
-      normals.push(normal(c, n));
-    }
+    path.forEach((p, k) => { points.push([p[0] - offset * out[k][0], p[1] - offset * out[k][1], z]); normals.push(normal(out[k])); });
     return base;
   };
-  const band = (a, b) => { for (let k = 0; k < around; k++) triangles.push(a + k, a + k + 1, b + k + 1, a + k, b + k + 1, b + k); };
-  // the top, the underside over the tyre and the outer face
-  band(ring(outer, z0, (c, n) => [c, n, 0]), ring(outer, z1, (c, n) => [c, n, 0]));
-  band(ring(inner, z0, (c, n) => [-c, -n, 0]), ring(inner, z1, (c, n) => [-c, -n, 0]));
-  band(ring(inner, z1, () => [0, 0, side]), ring(outer, z1, () => [0, 0, side]));
+  const band = (a, b) => { for (let k = 0; k < path.length - 1; k++) triangles.push(a + k, a + k + 1, b + k + 1, a + k, b + k + 1, b + k); };
+  band(row(0, z0, n => [n[0], n[1], 0]), row(0, z1, n => [n[0], n[1], 0]));
+  band(row(thick, z0, n => [-n[0], -n[1], 0]), row(thick, z1, n => [-n[0], -n[1], 0]));
+  band(row(thick, z1, () => [0, 0, side]), row(0, z1, () => [0, 0, side]));
   body.add(points, normals, body.facing(points, normals, triangles), true);
+}
+
+/**
+ * A rear mudguard: round over the wheel (`outer` the top's radius, `inner` the underside's), its front
+ * sweeping down and forward onto the running board's end (`board`, the board's top there), lying level on it.
+ */
+function mudguard(body, [cx, cy], inner, outer, z0, z1, side, board) {
+  const path = [], turn = Math.PI - 0.55, arc = 40;
+  for (let k = 0; k <= arc; k++) {
+    const a = -0.08 + (turn + 0.08) * k / arc;
+    path.push([cx + outer * Math.cos(a), cy + outer * Math.sin(a)]);
+  }
+  if (board) path.push(...sweep(path.at(-1), [-Math.sin(turn), Math.cos(turn)], board, -1));
+  else for (let k = 1; k <= 8; k++) {
+    const a = turn + (Math.PI + 0.08 - turn) * k / 8;
+    path.push([cx + outer * Math.cos(a), cy + outer * Math.sin(a)]);
+  }
+  wingBand(body, path, outer - inner, z0, z1, side);
+}
+
+/**
+ * A front wing's tail: where its top starts falling towards the running board it is cut, and a tail
+ * carries the top's line on down onto the board, lying level on it a little way along. The tail is as
+ * wide as the wing's crown over the board (from the board's inner edge out).
+ */
+function wingOntoBoard(body, wing, board, side) {
+  const outer = side > 0 ? wing.high[2] : -wing.low[2], inner = (side > 0 ? board.low[2] : -board.high[2]) - 7;
+  // the crown's top along x: the highest corner every 8 units, over the board's width
+  const tops = new Map();
+  for (const t of wing.triangles) for (let k = 0; k < 3; k++) {
+    const [x, y, z] = body.at(body.index[3 * t + k]);
+    if (z * side < inner) continue;
+    const key = Math.round(x / 8);
+    tops.set(key, Math.max(tops.get(key) ?? -Infinity, y));
+  }
+  let line = [...tops].sort((a, b) => a[0] - b[0]).map(([key, y]) => [key * 8, y]);
+  for (let round = 0; round < 2; round++) line = line.map((p, k) => [p[0], (line[Math.max(0, k - 1)][1] + 2 * p[1] + line[Math.min(line.length - 1, k + 1)][1]) / 4]);
+  const crown = Math.max(...line.map(p => p[1])), floor = board.high[1];
+  // (the cut: where the top has fallen an eighth of the way to the board)
+  const at = line.findIndex((p, k) => k > line.findIndex(q => q[1] === crown) && p[1] < crown - 0.12 * (crown - floor));
+  if (at < 2) return null;
+  const cut = line[at][0];
+  body.filter((a, b, c, t) => !wing.triangles.has(t) || (a[0] + b[0] + c[0]) / 3 < cut || (a[2] + b[2] + c[2]) / 3 * side < inner);
+  const p0 = line[at - 1], before = line[at - 2], l = Math.hypot(p0[0] - before[0], p0[1] - before[1]);
+  const path = [p0, ...sweep(p0, [(p0[0] - before[0]) / l, (p0[1] - before[1]) / l], [board.low[0] + 50, floor], 1)];
+  wingBand(body, path, 10, inner * side, outer * side, side);
+  return [cut, ...p0.map(Math.round)];
 }
 
 /** a tube's inside: the same surface facing in */
@@ -63,19 +130,35 @@ export const repairs = {
       if (process.env.GUARD_DEBUG) console.log('guard', side, guard && [guard.triangles.size, ...guard.low, ...guard.high].map(Math.round).join());
       if (!guard) continue;
       const inner = side > 0 ? guard.low[2] : -guard.high[2], outer = side > 0 ? guard.high[2] : -guard.low[2];
+      // the running board ahead of it: a thin plate low down, ending just short of the guard
+      const [board] = body.pieces().filter(({ low, high }) => high[1] < 40 && high[1] - low[1] < 20 && high[0] < guard.low[0] && high[0] > guard.low[0] - 60
+        && high[0] - low[0] > 200 && (side > 0 ? high[2] > 80 : low[2] < -80));
+      if (process.env.GUARD_DEBUG) console.log('board', side, board && [...board.low, ...board.high].map(Math.round).join());
       body.dropPieces(({ low, triangles }) => triangles.size === guard.triangles.size && low.every((v, k) => v === guard.low[k]));
-      mudguard(body, [786, 35], 113, 122, inner * side, outer * side, side);
+      // (its front comes down onto the board's end, a little over it so no gap shows)
+      mudguard(body, [786, 35], 113, 122, inner * side, outer * side, side, board && [board.high[0] - 8, board.high[1]]);
+      // the front wing ahead of the board, its tail falling steeply in front of the board's front end
+      const [wing] = board ? body.pieces().filter(({ low, high, triangles }) => triangles.size > 200 && high[1] > 100 && low[1] < 40
+        && Math.abs(high[0] - board.low[0]) < 30 && low[0] < board.low[0] - 100 && (side > 0 ? high[2] > board.high[2] : low[2] < board.low[2])) : [];
+      const tail = wing && wingOntoBoard(body, wing, board, side);
+      if (process.env.GUARD_DEBUG) console.log('wing', side, wing && [wing.triangles.size, ...wing.low, ...wing.high].map(Math.round).join(), 'cut', tail);
     }
   },
   'gaz-24-militia'(body, far) {
+    // the tail: tall corner lamps, a plain panel between them
+    volgaRearBody(body, far);
     if (far) return;
-    // the front doors' handles had come out bent: each side gets its rear door's handle, carried forward
-    // to where the front one was and set on the door as deep as it sat
+    // each door's handle is two pieces in the scan: the long bar (painted chrome) and a small catch
+    // hanging off its rear end, a little below it, which looked slid off the bar. The front doors' bars
+    // had come out bent. Each door keeps one bar: the rear door's own, and a copy of it carried
+    // forward to where the front one was, set on the door as deep as it sat; the catches go
     for (const side of [1, -1]) {
-      const handle = (x0, x1) => body.pieces().find(({ low, high, triangles }) => triangles.size < 200
-        && low[0] > x0 && high[0] < x1 && low[1] > 145 && high[1] < 165 && Math.min(low[2] * side, high[2] * side) > 165);
-      const front = handle(440, 505), rear = handle(640, 700);
-      if (!front || !rear) continue;
+      const handle = (x0, x1) => body.pieces().filter(({ low, high, triangles }) => triangles.size < 200
+        && low[0] > x0 && high[0] < x1 && low[1] > 140 && high[1] < 165 && Math.min(low[2] * side, high[2] * side) > 165)
+        .sort((a, b) => (b.high[0] - b.low[0]) - (a.high[0] - a.low[0]));
+      const fronts = handle(440, 505), rears = handle(640, 700);
+      if (!fronts.length || !rears.length) continue;
+      const [front, rear] = [fronts[0], rears[0]];
       const inner = piece => side > 0 ? piece.low[2] : piece.high[2];
       const shift = [(front.low[0] + front.high[0] - rear.low[0] - rear.high[0]) / 2, (front.low[1] + front.high[1] - rear.low[1] - rear.high[1]) / 2, inner(front) - inner(rear)];
       const points = [], normals = [], triangles = [];
@@ -85,7 +168,7 @@ export const repairs = {
         normals.push(body.normal.slice(3 * v, 3 * v + 3));
         triangles.push(triangles.length);
       }
-      const gone = front.triangles;
+      const gone = new Set([...fronts, ...rears.slice(1)].flatMap(piece => [...piece.triangles]));
       body.filter((a, b, c, t) => !gone.has(t));
       body.add(points, normals, triangles, true);
     }

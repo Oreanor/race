@@ -229,7 +229,16 @@ export class Body {
     const wheels = this.wheels(), liner = this.wellLiner(wheels);
     const inWheel = ([x, y, z]) => wheels.some(({ x: wx, y: wy, r, face, width }) => Math.hypot(x - wx, y - wy) < reach * r
       && (face > 0 ? z < face + 0.05 * r && z > face - width - 0.05 * r : z > face - 0.05 * r && z < face + width + 0.05 * r));
-    return this.filter((a, b, c) => !(inWheel(a) && inWheel(b) && inWheel(c)) || liner(a, b, c));
+    const gone = this.filter((a, b, c) => !(inWheel(a) && inWheel(b) && inWheel(c)) || liner(a, b, c));
+    // the liner is spared as the well's own wall, but scraps of it torn loose from the body (flat squares
+    // hanging in the well round the wheel, a few triangles each) are junk, not a wall; a few big triangles
+    // reaching right across the well (the Chevy's wall is such a sheet) are the wall
+    this.dropPieces(({ triangles, low, high }) => triangles.size <= 40 && wheels.some(({ x: wx, y: wy, r, face, width }) => {
+      if (high[0] - low[0] > 2 * r || high[1] - low[1] > 2 * r) return false;
+      const mx = (low[0] + high[0]) / 2, my = (low[1] + high[1]) / 2, mz = (low[2] + high[2]) / 2, depth = (face - mz) * Math.sign(face);
+      return Math.hypot(mx - wx, my - wy) < 1.3 * r && depth > -0.1 * r && depth < width + 1.3 * r;
+    }));
+    return gone;
   }
 
   /**
@@ -251,31 +260,36 @@ export class Body {
 
   /**
    * The drums and hubs left standing out of an arch's inner wall cut off flush with it: what lies
-   * inside the wheel between the tyre's outer face and the wall (as deep as the wall is round the rim)
-   * goes. Nothing is pressed flat onto the wall and nothing is put in. Returns how many triangles went.
+   * inside the wheel with a face further in right behind it (the wall) goes. Nothing is pressed flat
+   * onto the wall and nothing is put in. Returns how many triangles went.
    */
   flushHubs() {
-    let moved = 0;
-    const count = this.position.length / 3;
+    const count = this.position.length / 3, { index } = this;
     const stub = new Uint8Array(count);
-    for (const { x: wx, y: wy, r, face, width } of this.wheels()) {
-      const side = Math.sign(face), depthOf = i => (face - this.position[3 * i + 2]) * side;
-      const round = i => Math.hypot(this.position[3 * i] - wx, this.position[3 * i + 1] - wy);
-      const rim = [];
-      for (let i = 0; i < count; i++) {
-        const d = round(i), depth = depthOf(i);
-        if (d > 0.8 * r && d < 1.1 * r && depth > width && depth < 1.5 * r) rim.push(depth);
+    for (const { x: wx, y: wy, r, face } of this.wheels()) {
+      const side = Math.sign(face), depthOf = p => (face - p[2]) * side;
+      // the wall is not one depth: a scan's wall may lean (shallow at the top, deep at the bottom) and its
+      // arch's roof runs through every depth, so no one figure tells it. What has some face further in
+      // right behind it, where the wheel turns, stands out of the wall; the deepest face there is the wall
+      // and stays (a wall with nothing behind it is never cut away, a disc or drum in front of it is).
+      const cell = 0.08 * r, deepest = new Map();
+      const keyOf = p => `${Math.floor((p[0] - wx) / cell)},${Math.floor((p[1] - wy) / cell)}`;
+      const within = p => Math.hypot(p[0] - wx, p[1] - wy) < 1.1 * r && depthOf(p) > -0.1 * r && depthOf(p) < 1.5 * r;
+      for (let t = 0; t < index.length; t += 3) {
+        const [a, b, c] = [0, 1, 2].map(k => this.at(index[t + k]));
+        if (!within(a) || !within(b) || !within(c)) continue;
+        const n = Math.min(40, Math.ceil(Math.max(Math.hypot(...sub(b, a)), Math.hypot(...sub(c, a)), Math.hypot(...sub(c, b))) / (0.5 * cell)));
+        for (let i = 0; i <= n; i++) for (let j = 0; i + j <= n; j++) {
+          const p = [0, 1, 2].map(k => a[k] + (b[k] - a[k]) * i / n + (c[k] - a[k]) * j / n), key = keyOf(p);
+          deepest.set(key, Math.max(deepest.get(key) ?? -Infinity, depthOf(p)));
+        }
       }
-      if (rim.length < 5) continue;
-      rim.sort((a, b) => a - b);
-      const wall = rim[Math.floor(rim.length / 2)];
       for (let i = 0; i < count; i++) {
-        const depth = depthOf(i);
-        if (round(i) < r && depth > -0.1 * r && depth < wall - 0.02 * r) stub[i] = 1;
+        const p = this.at(i), depth = depthOf(p);
+        if (Math.hypot(p[0] - wx, p[1] - wy) < r && depth > -0.1 * r && (deepest.get(keyOf(p)) ?? -Infinity) > depth + 0.06 * r) stub[i] = 1;
       }
     }
-    moved = this.filter((a, b, c, t) => !(stub[this.index[3 * t]] && stub[this.index[3 * t + 1]] && stub[this.index[3 * t + 2]]));
-    return moved;
+    return this.filter((a, b, c, t) => !(stub[index[3 * t]] && stub[index[3 * t + 1]] && stub[index[3 * t + 2]]));
   }
 
   /**
@@ -450,7 +464,14 @@ export class Body {
       low[0] > x - 1.25 * r && high[0] < x + 1.25 * r && high[1] < y + 1.05 * r && low[1] > y - 1.1 * r
       && (face > 0 ? low[2] > -0.85 * face && high[2] < face + 0.1 * r : high[2] < -0.85 * face && low[2] > face - 0.1 * r)
       // or a beam right across from wheel to wheel, low down between them
-      || triangles.size < 600 && low[0] > x - 0.6 * r && high[0] < x + 0.6 * r && high[1] < y + 0.5 * r && low[1] > y - 1.1 * r));
+      || triangles.size < 600 && low[0] > x - 0.6 * r && high[0] < x + 0.6 * r && high[1] < y + 0.5 * r && low[1] > y - 1.1 * r
+      // or a live axle's housing, its differential's nose reaching out fore or aft: right across, low by the axle
+      || triangles.size < 1500 && low[0] > x - 1.4 * r && high[0] < x + 1.4 * r && high[1] < y + 0.7 * r && low[1] > y - 1.1 * r
+        && low[2] < -0.6 * Math.abs(face) && high[2] > 0.6 * Math.abs(face)
+      // or a leaf spring: a slim rod slung along the car under the axle, reaching past the wheel fore and aft
+      // (wholly below the axle: the well's own wall, loose sheets as long, rises above it)
+      || triangles.size < 600 && low[0] < x && high[0] > x && high[0] - low[0] < 3 * r && high[1] < y + 0.3 * r && low[1] > y - 1.1 * r
+        && high[2] - low[2] < 0.4 * r && (face > 0 ? low[2] > 0.3 * face && high[2] < face : high[2] < 0.3 * face && low[2] > face)));
   }
 
   /** Drops the pieces that lie wholly in the box [x0,x1,y0,y1,z0,z1]. */

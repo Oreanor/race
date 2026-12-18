@@ -17,7 +17,7 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 /** the most the skin rises or falls from one cell to the next */
 const STEP_RISE = 2.4;
 /** laid glass off the skin under it: more than the skin moves when it is simplified */
-const LAID = 1, RECESS = 3;
+const LAID = 1, RECESS = 1.5;
 /** a closed window's glass behind the sheet it replaces: its own frame is the one rim round it, no step of ours */
 const FLUSH = 0.8;
 /** glass fitted to the scan's own: this far behind it */
@@ -240,6 +240,7 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
   let area = 0, drawnArea = 0;
   for (let c = 0; c < cells; c++) { area += region[c]; drawnArea += drawn[c]; }
   let mode = 'hole', glass = new Float32Array(cells), cutHere = [], recess = RECESS;
+  let ownOpening = false;
   if (spilt || !seeds || area < 0.25 * drawnArea) {
     const out = fallback(spilt ? 'no frame all round' : seeds ? 'small hole' : 'no hole');
     if (out) return out;
@@ -250,18 +251,42 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
    */
   function fallback(why) {
     glass = new Float32Array(cells);
+    ownOpening = false;
     let closed = closedWindow();
     // a rough outline lies inside the window: a crumple in a corner of the scan's sheet does not bite into it
-    if (closed && seed) { const inner = shrink(drawn, W, H, Math.round(4 / STEP)); closed = closed.map((v, c) => v || (inner[c] && Number.isFinite(depth[c])) ? 1 : 0); }
+    // (and its islands, a crumple inside the window, are window too)
+    // (the islands alone left the Volga's door glass short of its crumpled top corners: holes)
+    // (on an opening found as itself only what of the drawing lies sunk below the frame: a pillar's face,
+    // level with the frame, stays out (the Fleetline's B-pillar), the crumpled top corners of a door's
+    // sheet come in (the Volga's rear doors))
+    if (closed && seed) {
+      fillIslands(closed, W, H);
+      const inner = shrink(drawn, W, H, Math.round(4 / STEP));
+      closed = closed.map((v, c) => v || (inner[c] && Number.isFinite(depth[c]) && (!ownOpening || depth[c] < level(plane, c) - 2)) ? 1 : 0);
+    }
     // nothing at all parts the window from the body: the glass lies on it as drawn, nothing cut
     region = closed ?? Uint8Array.from(drawn, (v, c) => v && Number.isFinite(depth[c]) ? 1 : 0);
+    const near6 = grow(drawn, W, H, Math.round(18 / STEP));
     mode = closed ? 'closed' : 'laid';
     area = 0;
     for (let c = 0; c < cells; c++) area += region[c];
     if (!closed && area < 0.8 * drawnArea) return { note: `kept (${why}, the drawing not over the body)` };
+    // a closed window's cells far under its frame are holes in the scan's sheet, the cabin seen through
+    // them (the Volga's rear doors): the glass goes over them at the sheet's own depth, not down into the car
+    let sheet = depth;
+    if (closed) {
+      const hole = Uint8Array.from(region, (v, c) => v && depth[c] < level(plane, c) - 15 ? 1 : 0);
+      let holes = 0;
+      for (let c = 0; c < cells; c++) holes += hole[c];
+      if (holes) {
+        const rest = region.map((v, c) => v && !hole[c] ? 1 : 0), over = smoothest(rest, c => depth[c]);
+        sheet = Float32Array.from(depth, (d, c) => hole[c] ? over(c) : d);
+        if (process.env.GLASS_DEBUG) console.log('  closed window: holes in its sheet', holes, 'cells');
+      }
+    }
     // glass is smooth: the body there with its dents and bumps smoothed right out, or, where that is
     // near enough one even curved sheet, that sheet (smoother still)
-    let smooth = Float32Array.from(depth, (d, c) => region[c] ? d : 0);
+    let smooth = Float32Array.from(sheet, (d, c) => region[c] ? d : 0);
     for (let sweep = 0; sweep < 80; sweep++) {
       const next = Float32Array.from(smooth);
       for (let c = 0; c < cells; c++) {
@@ -276,10 +301,36 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
       }
       smooth = next;
     }
-    const fit = smoothest(region, c => depth[c]);
+    const fit = smoothest(region, c => sheet[c]);
     let off = 0;
     for (let c = 0; c < cells; c++) if (region[c]) off = Math.max(off, Math.abs(fit(c) - smooth[c]));
-    const base = off < 3 ? fit : c => smooth[c];
+    let base = off < 3 ? fit : c => smooth[c];
+    // a closed window's glass keeps to the frame round it, not to the old sheet inside it, which sags
+    // in from the frame (it left the pane deep under the header while flush at the bottom)
+    // (the frame's face, a little way out: a scan's frame is often a channel with a lip round it, and
+    // glass laid to the channel's floor shows three lines; it runs out over the channel to the face)
+    if (closed) {
+      const inner = grow(region, W, H, 1), outer = grow(region, W, H, Math.round(9 / STEP));
+      const rim = outer.map((v, c) => v && !inner[c] && Number.isFinite(depth[c]) && Math.abs(depth[c] - base(c)) < 20 ? 1 : 0);
+      let count = 0;
+      for (let c = 0; c < cells; c++) count += rim[c];
+      if (count > 24) {
+        const frame = smoothest(rim, c => depth[c]);
+        let far = 0;
+        for (let c = 0; c < cells; c++) if (region[c]) far = Math.max(far, Math.abs(frame(c) - base(c)));
+        if (process.env.GLASS_DEBUG) console.log('  closed window to its frame: off the old sheet by', far.toFixed(1));
+        if (far < 15) {
+          base = frame;
+          // the channel between the old sheet and the face: glass too
+          for (let r = 0; r < Math.round(9 / STEP); r++) {
+            const next = grow(region, W, H, 1);
+            let grew = 0;
+            for (let c = 0; c < cells; c++) if (next[c] && !region[c] && near6[c] && Number.isFinite(depth[c]) && depth[c] < frame(c) - 1.5) { region[c] = 1; grew++; }
+            if (!grew) break;
+          }
+        }
+      }
+    }
     const above = [];
     for (let c = 0; c < cells; c++) if (region[c]) above.push(depth[c] - base(c));
     above.sort((a, b) => a - b);
@@ -316,9 +367,64 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     for (let c = 0; c < cells; c++) { size += found[c]; drawnSize += drawn[c]; }
     // the whole side, not a window: nothing parts it
     if (process.env.GLASS_DEBUG) console.log('  closed window?', size, 'cells against', drawnSize, 'drawn');
-    if (size > (seed ? 1.8 : 1.2) * drawnSize || size < 0.4 * drawnSize) return null;
-    // never far past the outline: a frame line with a gap lets it run on over the roof
+    // never far past the outline: a frame line with a gap lets it run on over the roof (a rough outline
+    // is drawn round its frame, so what runs past it is the roof or the deck: it is the window up to it)
     const near = grow(drawn, W, H, Math.round(6 / STEP));
+    {
+      // an outline (a rough one, or one drawn by hand off the old painted windows) only says where the window is: the opening found is the window, the thin leaks
+      // along a door gap cut off, the part over the drawing kept, if it stays near the drawing; one that
+      // runs on far (over a roof, through a gap in the frame line) is cut to the drawing
+      // (a side window lies set into its frame: what is level with the frame round it, a pillar's face
+      // running on smooth past a crumpled corner, is frame, not window)
+      const sunk = Math.abs(n[2]) >= 0.7 ? found.map((v, c) => v && depth[c] < level(plane, c) - 2 ? 1 : 0) : found;
+      const opened = grow(shrink(sunk, W, H, 3), W, H, 3).map((v, c) => v & sunk[c]);
+      const wide = grow(drawn, W, H, Math.round(20 / STEP)), keep = new Uint8Array(cells), stack = [];
+      for (let c = 0; c < cells; c++) if (opened[c] && drawn[c]) { keep[c] = 1; stack.push(c); }
+      let spills = false;
+      while (stack.length) {
+        const c = stack.pop(), i = c % W, j = Math.floor(c / W);
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const x = i + di, y = j + dj;
+          if (x < 0 || y < 0 || x >= W || y >= H) continue;
+          const k = at(x, y);
+          if (keep[k] || !opened[k]) continue;
+          if (!wide[k]) { spills = true; continue; }
+          keep[k] = 1; stack.push(k);
+        }
+      }
+      if (!spills) {
+        size = 0;
+        for (let c = 0; c < cells; c++) size += keep[c];
+        if (process.env.GLASS_DEBUG) console.log('  closed window: the opening itself,', size, 'cells');
+        if (size > 1.8 * drawnSize) return null;
+        // (an opening well short of the drawing: the scan's sheet stands level with the frame over much
+        // of the window, and glass on its sunk part alone leaves the rest of that sheet in the pane, a
+        // crease across it (the Volga's doors): the window as found, the old way)
+        // (0.76: the Volga's rear vents come out at 0.745 and 0.757 and want the old way, both alike; the
+        // Fleetline's side windows, at 0.768 and up, want their opening)
+        if (size >= 0.76 * drawnSize) { fillIslands(keep, W, H); ownOpening = true; return keep; }
+      }
+      // it runs on past the band somewhere: cut back to the drawing only round where it leaks, and kept
+      // to its own frame line everywhere else (a screen's top edge where the roof's crease is)
+      if (spills) {
+      const leak = new Uint8Array(cells);
+      for (let c = 0; c < cells; c++) if (keep[c]) {
+        const i = c % W, j = Math.floor(c / W);
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const x = i + di, y = j + dj;
+          if (x >= 0 && y >= 0 && x < W && y < H && opened[at(x, y)] && !wide[at(x, y)]) leak[c] = 1;
+        }
+      }
+      const round = grow(leak, W, H, Math.round(30 / STEP));
+      const cut = keep.map((v, c) => v && (!round[c] || near[c]) ? 1 : 0);
+      size = 0;
+      for (let c = 0; c < cells; c++) size += cut[c];
+      if (process.env.GLASS_DEBUG) console.log('  closed window: the opening cut back where it leaks,', size, 'cells');
+      if (size <= 1.8 * drawnSize && size >= 0.4 * drawnSize) { fillIslands(cut, W, H); ownOpening = true; return cut; }
+      }
+      size = 0; for (let c = 0; c < cells; c++) size += found[c] & near[c];
+    }
+    if (size > (seed ? 1.8 : 1.2) * drawnSize || size < 0.4 * drawnSize) return null;
     return grow(shrink(found, W, H, 1), W, H, 1).map((v, c) => v & found[c] & near[c]);
   }
   if (mode === 'hole') {
@@ -381,6 +487,36 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     const out = fallback(`the body before the glass in ${Math.round(100 * blocked / area)}%`);
     if (out) return out;
   }
+  }
+  // a frame stepped down to the hole (a lip, then a channel): the glass comes out to its face, over the
+  // steps, rather than three lines round a pane sunk to the innermost one
+  if (mode === 'hole') {
+    const inner = grow(region, W, H, 1), outer = grow(region, W, H, Math.round(9 / STEP)), reach = grow(drawn, W, H, Math.round(18 / STEP));
+    const rim = outer.map((v, c) => v && !inner[c] && Number.isFinite(depth[c]) && depth[c] > level(plane, c) - DEEP && depth[c] < level(plane, c) + 8 ? 1 : 0);
+    let count = 0;
+    for (let c = 0; c < cells; c++) count += rim[c];
+    if (count > 24) {
+      const face = smoothest(rim, c => depth[c]);
+      const rise = [];
+      for (let c = 0; c < cells; c++) if (region[c]) rise.push(face(c) - glass[c]);
+      rise.sort((a, b) => a - b);
+      const lift = rise[rise.length >> 1] ?? 0;
+      if (process.env.GLASS_DEBUG) console.log('  hole: the frame\'s face stands', lift.toFixed(1), 'over the glass');
+      if (lift > 1.5 && lift < 12) {
+        for (let c = 0; c < cells; c++) if (region[c]) glass[c] += lift;
+        for (let r = 0; r < Math.round(9 / STEP); r++) {
+          const next = grow(region, W, H, 1);
+          let grew = 0;
+          for (let c = 0; c < cells; c++) if (next[c] && !region[c] && reach[c] && Number.isFinite(depth[c]) && depth[c] < face(c) - 1.5) {
+            region[c] = 1; grew++;
+            let sum = 0, n = 0;
+            for (const k of [c - 1, c + 1, c - W, c + W]) if (k >= 0 && k < cells && region[k] && k !== c) { sum += glass[k]; n++; }
+            glass[c] = n ? sum / n : face(c);
+          }
+          if (!grew) break;
+        }
+      }
+    }
   }
   // behind the frame's face, set in it
   if (mode === 'hole') for (let c = 0; c < cells; c++) if (region[c]) glass[c] -= RECESS;
@@ -490,7 +626,9 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     const cutTop = (a, b) => {
       const i = Math.floor((a - lowU) / STEP), j = Math.floor((b - lowV) / STEP);
       const notch = i >= 0 && j >= 0 && i < W && j < H && !cellsIn[at(i, j)];
-      return mode === 'closed' || notch ? Math.max(skinAt(a, b) + 12, paneAt(a, b) + NOTCH) : skinAt(a, b) + 12;
+      // (a screen's: a side window's outline runs along pillars, which so deep a cut would tear)
+      const screen = Math.abs(n[2]) < 0.7;
+      return screen && (mode === 'closed' || notch) ? Math.max(skinAt(a, b) + 12, paneAt(a, b) + NOTCH) : skinAt(a, b) + 12;
     };
     // the skin over the window: dropped, or cut along the outline
     const { index: tris } = body, count = tris.length, kept = [], keptNormals = [], keptTris = [];
@@ -752,7 +890,7 @@ export const SEEDS = {
   ],
   'family-car': [
     { look: 'side', points: [[549, 181], [683, 181], [626, 261], [549, 261]] },
-    { look: 'front', points: [[-140, 196], [140, 196], [128, 258], [-128, 258]] },
+    { look: 'front', points: [[-142, 184], [142, 184], [128, 258], [-128, 258]] },
     // (the rear window stands almost upright: from the boot lid at 180 up to the roof's edge at 267)
     { look: 'back', points: [[-126, 184], [126, 184], [114, 264], [-114, 264]] },
   ],
@@ -859,15 +997,16 @@ function hullOf(points) {
 /**
  * The windows of the cars whose scans have none to find, as they were once painted on in the game:
  * side windows [bottom, top, lower start, lower end, upper start, upper end] seen from the side, and the
- * screens [start, end, half width at start, at end, -, bow] seen from above, in thousandths of the
- * length from the nose, the floor and the middle.
+ * screens [start, end, half width at start, at end, -, bow, top bow] seen from above, in thousandths of the
+ * length from the nose, the floor and the middle (top bow: how far back the top edge's ends lie, so it
+ * keeps to a frame that runs straight across while the roof falls away at its sides).
  */
 const PROFILES = {
   'ferrari-f40': { ends: [[273, 451, 154, 113, 166, 43]] },
   'laferrari': { sides: [[149, 206, 390, 562, 458, 597]], ends: [[241, 438, 130, 101, 132, 67]] },
   'mclaren-f1-gtr': { sides: [[155, 235, 352, 603, 474, 553], [165, 211, 619, 725, 597, 625]], ends: [[205, 441, 147, 101, 144, 72]] },
   'gallardo-police': { sides: [[207, 251, 622, 737, 596, 626]], ends: [[181, 410, 171, 135, 150, 56]] },
-  'fleetline-police': { sides: [[240, 312, 348, 505, 399, 504], [236, 309, 535, 742, 535, 649]], ends: [[311, 360, 127, 116, 237, 10]] },
+  'fleetline-police': { sides: [[240, 312, 348, 505, 399, 504], [236, 309, 535, 742, 535, 649]], ends: [[311, 360, 127, 116, 237, 10, 18]] },
   'batmobile': { sides: [[126, 155, 450, 626, 491, 601]], ends: [[434, 614, 76, 71, 122, 42]] },
   'ferrari-diaboro': { ends: [[350, 491, 138, 106, 171, 29]] },
   'howler': { ends: [[211, 239, 91, 79, 197, 6], [398, 414, 75, 75, 201, 0]] },
@@ -876,10 +1015,10 @@ function profileSeeds(name) {
   const { sides = [], ends = [] } = PROFILES[name] ?? {}, seeds = [];
   for (const [bottom, top, lowStart, lowEnd, highStart, highEnd] of sides)
     seeds.push({ look: 'side', fromFloor: true, points: [[lowStart, bottom], [lowEnd, bottom], [highEnd, top], [highStart, top]] });
-  for (const [start, end, w0, w1, , bow] of ends) {
+  for (const [start, end, w0, w1, , bow, topBow = 0] of ends) {
     const points = [];
     for (let k = 0; k <= 6; k++) { const z = -w0 + 2 * w0 * k / 6; points.push([start + Math.max(bow, 0) * (z / w0) ** 2, z]); }
-    for (let k = 0; k <= 6; k++) { const z = w1 - 2 * w1 * k / 6; points.push([end + Math.min(bow, 0) * (z / w1) ** 2, z]); }
+    for (let k = 0; k <= 6; k++) { const z = w1 - 2 * w1 * k / 6; points.push([end + (Math.min(bow, 0) + topBow) * (z / w1) ** 2, z]); }
     seeds.push({ look: 'top', points });
   }
   return seeds;

@@ -13,6 +13,8 @@
 //   &levels=near,mid,far   which rows
 //   &cell=300              each cell's size (px)
 //   &decals=1              the makers' stripes on, as the garage's sticker button puts them (near row)
+//   &dir=check             the car's files from public/models/check/, mid/check/ and lod/check/ (a build
+//                          made with CAR_ROOT, looked at while the game's own files are being rebuilt)
 //
 // window.__carCheck = { ready, draw() }.
 
@@ -57,8 +59,10 @@ export default function CarCheck() {
     const name = params.get('model');
     CELL = Math.max(100, Number(params.get('cell') ?? 300));
     const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '');
-    const car = name ? road.find(entry => entry.path === `/models/${name}.glb`)
+    const listed = name ? road.find(entry => entry.path === `/models/${name}.glb`)
       ?? road.find(entry => entry.id === name || plain(entry.name) === plain(name)) : road[0];
+    const dir = params.get('dir');
+    const car = listed && dir && /^[\w-]+$/.test(dir) ? { ...listed, path: listed.path.replace('/models/', `/models/${dir}/`) } : listed;
     if (!car) {
       const known = road.map(entry => entry.path.slice(8, -4)).join(', ');
       window.__carCheck = { error: `no car "${name}"` };

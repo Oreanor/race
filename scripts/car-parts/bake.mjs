@@ -16,7 +16,8 @@ import { tudorParts } from './tudorRear.ts';
 import { windowPanes } from './windows.ts';
 import { readGlb, writeGlb } from '../glb.mjs';
 
-export const ROOT = 'public/models';
+// (CAR_ROOT: build into another folder, to look at a car while the game's files are being rebuilt)
+export const ROOT = process.env.CAR_ROOT ?? 'public/models';
 export const LEVELS = { near: '', mid: 'mid/', far: 'lod/' };
 const FINISHES = ['glass', 'matte', 'bright', 'glow'];
 const fittings = { 'ford-32-tudor': tudorParts, 'ferrari-f40': f40Parts, 'ferrari-diaboro': diaboroParts, howler: haulerParts, optimus: optimusParts, 'audi-quattro-87': audiParts, 'mclaren-f1-gtr': mclarenParts };

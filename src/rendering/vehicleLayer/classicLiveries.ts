@@ -83,7 +83,7 @@ const volga = livery(/* glsl */ `
   float tail = paintBand(x,924.0,1010.0);
   float flank = paintBand(z,141.0,216.0);
   float belt = y - 184.0 + 0.000034*(x-597.0)*(x-597.0);
-  base = mix(base,vec3(0.015,0.033,0.11),flank*paintBand(belt,-15.0,15.0)*paintBand(x,26.0,976.0));
+  base = mix(base,vec3(0.015,0.033,0.11),flank*paintBand(belt,-15.0,15.0)*paintBand(x,26.0,947.0));
   float handles = panel(vec2(min(abs(x-473.0),abs(x-669.0)),y),vec2(0,192),vec2(20,3.0),2.0);
   float vent = panel(vec2(x-0.7*(252.0-y),y),vec2(714,252),vec2(15,17),2.0);
   base = mix(base,chrome,flank*max(handles,vent));
@@ -94,16 +94,19 @@ const volga = livery(/* glsl */ `
   float lamp = length(end-vec2(145,152));
   base = mix(base,chrome,nose*fillShape(lamp-28.0));
   base = mix(base,ivory,nose*fillShape(lamp-22.0));
-  float rear = length(end-vec2(142,175));
-  base = mix(base,chrome,tail*fillShape(rear-24.0));
-  base = mix(base,red,tail*fillShape(rear-20.0));
-  base = mix(base,amber,tail*fillShape(rear-10.0));
+  // the tall lamps on the rear corners (volgaRear.mjs, boxes from x 948 and z 128, body y 101 to 156):
+  // a chrome rim, red over amber over red
+  float corner = paintBand(x,946.0,1010.0)*paintBand(z,126.0,240.0)*paintBand(y,137.0,194.0);
+  float lens = paintBand(x,951.0,1010.0)*paintBand(z,131.0,240.0)*paintBand(y,140.5,190.5);
+  base = mix(base,chrome,corner);
+  base = mix(base,mix(mix(red,amber,paintBand(y,154.0,171.0)),chrome,
+             max(paintBand(y,153.0,154.0),paintBand(y,171.0,172.0))),lens);
   float bumper = max(paintBand(x,-5.0,77.0)*paintBand(y,93.0,111.0),
                      paintBand(x,900.0,1010.0)*paintBand(y,108.0,131.0));
   base = mix(base,chrome,bumper);
   base = mix(base,black,paintBand(y,-10.0,71.0));
-  float plate = max(nose,tail)*panel(end,vec2(0,tail*92.0+79.0),vec2(54,12),2.0);
-  vec2 lettering = vec2(1000.0*vBody.x*sign(500.0-x),y-79.0-tail*92.0);
+  float plate = max(nose,tail)*panel(end,vec2(0,tail*77.0+79.0),vec2(54,12),2.0);
+  vec2 lettering = vec2(1000.0*vBody.x*sign(500.0-x),y-79.0-tail*77.0);
   base = mix(base,mix(black,ivory,${marking('GAZ 24','lettering',2.7,2.7)}),plate);
   float beacons = paintBand(x,397.0,469.0)*paintBand(y,317.0,420.0);
   base = mix(base,mix(red,vec3(0.012,0.035,0.52),step(60.0,z)),beacons);

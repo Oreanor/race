@@ -254,7 +254,8 @@ function pack(file, glb) {
   return glbBytes(json, Buffer.concat(chunks));
 }
 
-const root = 'public/models';
+// (CAR_ROOT: the folder car-rebuild built into, as in car-parts/bake.mjs)
+const root = process.env.CAR_ROOT ?? 'public/models';
 const args = process.argv.slice(2);
 const source = args.find(arg => arg.startsWith('--from='))?.slice(7) ?? root;
 const paths = args.filter(arg => !arg.startsWith('--'));

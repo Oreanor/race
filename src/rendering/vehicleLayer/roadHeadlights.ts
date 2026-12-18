@@ -17,7 +17,7 @@ const lenses: Record<string, Lenses> = {
   '/models/ford-32-tudor.glb': [94, 255, 427.5, 427.5, 414, 414],
   '/models/fleetline-police.glb': [146, 181, 448.1, 448, 448.8, 448.7],
   '/models/chevy-taxi.glb': [146, 187, 466.1, 466.1, 464.9, 464.9],
-  '/models/mclaren-f1-gtr.glb': [143, 128, 373.8, 373.8, 392.3, 392.3],
+  '/models/mclaren-f1-gtr.glb': [143, 128, 374.9, 374.9, 378.9, 378.9],
   '/models/mustang-65.glb': [153, 133, 462.6, 462.6, 466.8, 466.7],
   '/models/mustang-2018.glb': [161, 132, 404, 403, 402, 402],
   '/models/optimus.glb': [133, 165, 499.7, 499.9, 489.1, 488.9],
@@ -35,7 +35,7 @@ const lenses: Record<string, Lenses> = {
   '/models/audi-quattro-87.glb': [130, 147, 432.6, 432.6, 439.9, 439.9], // rectangular headlights
   '/models/datsun-280zx-turbo.glb': [143, 140, 406.5, 406.6, 401.1, 400.9],
   '/models/bmw-m3-e30.glb': [136, 136, 460.1, 460.1, 394.6, 394.9],
-  '/models/vw-passat-b3.glb': [115, 140, 460, 460, 458.7, 458.7],
+  '/models/vw-passat-b3.glb': [115, 140, 460, 460, 456.7, 456.7],
 };
 
 export function placeRoadHeadlights(pair: THREE.Group, body: THREE.Group, car: Car, near = true) {
