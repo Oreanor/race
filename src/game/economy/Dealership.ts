@@ -3,6 +3,8 @@ import { t } from '@/i18n';
 import type { VehicleController } from '../VehicleController.ts';
 import type { DealerOffer } from '../offers.ts';
 import { atStation, SERVICE_REACH, type Station } from '../poi.ts';
+import { writeCarDecals, writeCarPaint } from '../save.ts';
+import { lotLook } from './lotLook.ts';
 
 /** What the showroom needs from the game: where we are, the purse, the garage, getting in. */
 export interface DealershipHost {
@@ -33,12 +35,14 @@ export class Dealership {
   open = false;
   /** car dealership dialog (Tab when on the lot, or arriving slowly) */
   onOffer: (offer: DealerOffer | null) => void = () => {};
+  /** the lot we stand at */
+  private lotId = '';
 
   constructor(private host: DealershipHost) {}
 
   /** Lot catalogue for the dealership dialog. */
   private state(): DealerOffer {
-    return { money: Math.floor(this.host.playerMoney), currentId: this.host.car.id, owned: [...this.host.garage] };
+    return { money: Math.floor(this.host.playerMoney), currentId: this.host.car.id, owned: [...this.host.garage], lotId: this.lotId };
   }
 
   /** Open the showroom on arriving (slowly) at a dealership lot, once per visit. */
@@ -48,6 +52,7 @@ export class Dealership {
     const lot = atStation(this.host.vehicle.position, [...this.host.dealerships.values()], SERVICE_REACH.dealer);
     if (!lot) return false;
     this.host.offered(lot.id);
+    this.lotId = lot.id;
     this.open = true;
     this.host.keys.clear();
     this.host.vehicle.speed = 0;
@@ -71,6 +76,10 @@ export class Dealership {
       if (price > this.host.playerMoney) return;
       this.host.playerMoney -= price;
       this.host.garage.add(next.id);
+      // it comes in the colour the lot showed it in
+      const look = lotLook(this.lotId, next.id);
+      writeCarPaint(next.id, look.color);
+      writeCarDecals(next.id, look.decals);
     }
     this.host.setCar(next, true);
     this.host.onCarBought(next);

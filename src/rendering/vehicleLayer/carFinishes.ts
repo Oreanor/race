@@ -10,6 +10,8 @@ export const diaboroPipes = { end: 1026, height: 60, offsets: [64, 93, 122, 151]
 export const audiPipes = { end: 993, height: 93, offsets: [47, 69], radius: 5 };
 /** The Howler's stacks behind its cab, in thousandths of its length: how far back, how far out, how high their mouths are. */
 export const howlerStacks = { x: 433, z: 104, top: 313 };
+/** Optimus's two straight stacks behind its cab, in thousandths of its length: how far back, how far out, where they stand, their mouths, how thick. */
+export const optimusStacks = { x: 347, z: 144, base: 340, top: 520, radius: 12.5 };
 
 /**
  * Where a car's exhaust pipes open, measured off its file, in thousandths of its length: x back from the
@@ -33,7 +35,7 @@ export const exhausts: Record<string, Exhaust> = {
   // the jet nozzle in the tail: one wide mouth
   'batmobile.glb': { pipes: mirrored(967, 72, 0), size: 1.8 },
   'howler.glb': { pipes: mirrored(howlerStacks.x, howlerStacks.top, howlerStacks.z), up: true },
-  'optimus.glb': { pipes: mirrored(344, 450, 144), up: true },
+  'optimus.glb': { pipes: mirrored(optimusStacks.x, optimusStacks.top, optimusStacks.z), up: true },
 };
 /** The car's exhaust by its model's path (see `exhausts`). */
 export const exhaustOf = (path: string) => exhausts[path.slice(path.lastIndexOf('/') + 1)];

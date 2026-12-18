@@ -102,7 +102,7 @@ export type ServiceOffer =
   | { kind: 'repair'; hp: number; maxHp: number; money: number; price: number };
 
 /** the showroom: our coins, the car we sit in and every car already in our garage */
-export type DealerOffer = { money: number; currentId: string; owned: string[] };
+export type DealerOffer = { money: number; currentId: string; owned: string[]; /** the lot: what colours it sells its cars in */ lotId: string };
 
 /** Interface look only — not the sun in the world. */
 export type Theme = 'light' | 'night';

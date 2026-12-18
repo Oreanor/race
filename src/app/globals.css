@@ -181,7 +181,7 @@
   position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:6px;
   width:min(var(--hud-width),calc(100vw - 24px));
 }
-.brand-stage-stack:has(.car-pick){width:min(460px,100%)}
+.brand-stage-stack:has(.car-pick){width:min(675px,100%)}
 .brand-stage .map-loader-bg{
   position:absolute;inset:0;z-index:0;
   background:var(--shell-bg,#e5e8dc);pointer-events:none;
@@ -411,10 +411,12 @@
 .intro .car-card .car-name>span:last-child{color:var(--ui-accent)}
 .intro .ui-btn.drive{margin-top:2px!important;width:100%;height:42px!important;font-size:15px!important}
 .intro .ui-btn.drive:disabled{opacity:.5}
-.intro .car-pick{--car-preview-height:224px}
+/* a large stage for the car (645×448 by a 675 card), lower only as far as the card must end on screen:
+   the card starts some 190px down and is about 240px besides the preview */
+.intro .car-pick{--car-preview-height:clamp(142px,calc(100dvh - 446px),448px)}
 .intro .car-pick-name{padding:0 10px 6px}
 .intro .car-pick-name strong{font-size:15px}
-.intro .car-specs{padding:0 10px 6px}
+.intro .car-info{padding:0 10px 6px}
 .intro .car-specs div{padding:3px 0}
 .intro .car-deal{padding:6px 10px 8px}
 .intro .ui-input{height:38px;font-size:14px}
@@ -471,10 +473,12 @@
 .car-arrow.is-next{right:8px}
 .car-pick-name{display:flex;justify-content:space-between;align-items:baseline;padding:0 12px 10px;font:13px var(--ui-font);color:var(--ui-ink)}
 .car-pick-name span{font-size:11px;color:var(--ui-muted);padding:2px 8px;border:1.5px solid var(--ui-line);border-radius:999px;background:var(--ui-bg)}
-@media (max-height:850px){.intro .car-pick{--car-preview-height:216px}.intro{top:105px}}
+@media (max-height:850px){.intro{top:105px}}
 /* short windows: the intro card must end above the map-label chips at the bottom */
-@media (max-height:800px){.intro .car-pick{--car-preview-height:174px}.intro .car-specs div{padding:2px 0}}
-@media (max-height:680px){.intro .car-pick{--car-preview-height:142px}}
+@media (max-height:800px){.intro .car-specs div{padding:2px 0}}
+/* under the car's name: what can be changed on the left, its numbers on the right */
+.car-info{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:2px 12px 10px}
+.car-info .car-specs{padding:0}
 .car-specs{margin:0;padding:2px 12px 10px}
 .car-specs div{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:5px 0;border-top:1px solid var(--ui-line)}
 .car-specs dt{font:12px var(--ui-font);color:var(--ui-muted)}
@@ -579,8 +583,9 @@
 /* under the car in the carousel: always takes its line, so the plaque never jumps */
 .car-buy{padding:0 12px 12px}.car-buy .ui-btn{width:100%}
 .intro .car-buy{padding:0 10px 10px}
-/* the card moves right only as far as the plaque beside it needs to stay on screen */
-.brand-stage .intro:has(.intro-trip){translate:max(0px,calc(294px - (100vw - 460px) / 2)) 0}
+/* the trip plaque and the car card centred as one block: the card moves right by half the plaque
+   and its gap (264 + 18), and further only if the plaque would leave the screen */
+.brand-stage .intro:has(.intro-trip){translate:max(141px,calc(294px - (100vw - 675px) / 2)) 0}
 /* who and where to: a plaque of its own beside the car's card, at its top, so the cities found
    drop down clear of it; on the left, where the paint panel does not open */
 .intro .intro-trip{
@@ -671,8 +676,40 @@
 .roster-hud.is-hidden,.wallet-hud.is-hidden,.game-shell:not(.is-driving) .map-marker-layer,.map-label-filters.is-hidden{opacity:0;visibility:hidden;transition:opacity .45s ease,visibility 0s .45s}
 .trip-card .ui-input.intro-name,.trip-card .ui-input.intro-city{font-weight:800;font-size:17px;color:var(--ui-ink)}
 .trip-card .ui-input.intro-name{text-align:center;font-size:19px}
+/* the purse under the name, as large: the corner wallet is hidden in the menu */
+.trip-card .intro-purse{display:flex;justify-content:center;padding:2px 0 4px}
+.trip-card .intro-purse .price{font-size:19px;font-weight:800;gap:2px}
+.trip-card .intro-purse .money-coin{width:12px;height:19px;margin-right:4px}
 .trip-card .ui-input.intro-name::placeholder,.trip-card .ui-input.intro-city::placeholder{color:var(--ui-ink);opacity:1;font-weight:800}
 .trip-card .search.intro-dest{display:flex;align-items:center;gap:10px}
+/* cities found: a plaque like the game's own (radius, shadow, frosted panel, bold names), not a
+   form's drop-down; it comes last so it overrides the older list rules above */
+.trip-card .city-list{
+  top:calc(100% + 8px);padding:6px;border:0;border-radius:var(--ui-radius);
+  /* solid: the drive button under it must not show through */
+  background:#fbfcfa;box-shadow:var(--ui-shadow);
+  backdrop-filter:none;-webkit-backdrop-filter:none;
+  scrollbar-color:#22313a33 transparent;font-family:var(--ui-font);
+}
+.trip-card .city-option{
+  min-height:44px;padding:7px 12px;margin:0 0 2px;border:0;border-radius:var(--ui-radius-sm);
+  color:var(--ui-ink);transition:background .12s ease;cursor:pointer;
+}
+.trip-card .city-option:last-child{margin-bottom:0}
+.trip-card .city-option-main{flex:1 1 auto;min-width:0}
+.trip-card .city-option-main > span{max-width:100%;font-size:16px;font-weight:800;line-height:1.2;letter-spacing:-.01em}
+.trip-card .city-option-main em{font-size:11.5px;font-weight:600;color:var(--ui-muted)}
+.trip-card .city-option small{
+  font-size:10px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--ui-muted);
+}
+.trip-card .city-option b{margin-left:8px;color:var(--ui-accent);font-weight:900}
+.trip-card .city-option:hover{background:#3b5f7812}
+.trip-card .city-option.selected{background:#3b5f7822}
+.trip-card .city-list .empty{margin:0;padding:12px;font-size:13px;font-weight:700;color:var(--ui-muted);text-align:center}
+.game-shell[data-theme='night'] .trip-card .city-list{background:#161e28;border:0}
+.game-shell[data-theme='night'] .trip-card .city-list{scrollbar-color:#e6edf433 transparent}
+.game-shell[data-theme='night'] .trip-card .city-option:hover{background:#7aa8c81a}
+.game-shell[data-theme='night'] .trip-card .city-option.selected{background:#7aa8c82e}
 .trip-card .intro-dest-label{flex:none;font-size:12px;font-weight:700;letter-spacing:.3px;color:var(--ui-ink);opacity:.7;white-space:nowrap}
 
 /* loading: a still from public/loading over everything, the caption along the bottom */

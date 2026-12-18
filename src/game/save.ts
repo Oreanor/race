@@ -110,8 +110,8 @@ export function onCarDecals(listener: (id: string, on: boolean) => void) {
 
 // How each car stands on its wheels, in metres from the factory: the body's height over them
 // (negative: lower) and how far each wheel sits out (negative: in, under the wing); and the rims
-// picked for it, their shape and colour (none: its own).
-export type CarStance = { ride: number; track: number; rim?: string; tint?: string };
+// picked for it, their shape and colour (none: its own), and their size (a share of their own).
+export type CarStance = { ride: number; track: number; rim?: string; tint?: string; tyre?: number };
 const STANCE_STORE = 'cityRider.stance';
 let stances: Map<string, CarStance> | undefined;
 const stanceListeners = new Set<(id: string, stance: CarStance) => void>();
@@ -128,7 +128,9 @@ function carStances() {
       const kept: CarStance = { ride: metres(ride), track: metres(track) };
       if (typeof rim === 'string') kept.rim = rim;
       if (typeof tint === 'string') kept.tint = tint;
-      if (kept.ride || kept.track || kept.rim || kept.tint) stances.set(id, kept);
+      const { tyre } = stance as Record<string, unknown>;
+      if (typeof tyre === 'number' && tyre > 0.5 && tyre < 2) kept.tyre = tyre;
+      if (kept.ride || kept.track || kept.rim || kept.tint || kept.tyre) stances.set(id, kept);
     }
   } catch { /* missing, unreadable or private storage */ }
   return stances;
@@ -140,7 +142,7 @@ export function loadCarStance(id: string): CarStance {
 
 export function writeCarStance(id: string, stance: CarStance) {
   const saved = carStances();
-  if (stance.ride || stance.track || stance.rim || stance.tint) saved.set(id, { ...stance });
+  if (stance.ride || stance.track || stance.rim || stance.tint || stance.tyre) saved.set(id, { ...stance });
   else saved.delete(id);
   try {
     if (saved.size) localStorage.setItem(STANCE_STORE, JSON.stringify(Object.fromEntries(saved)));

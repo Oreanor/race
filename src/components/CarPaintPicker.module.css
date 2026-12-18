@@ -1,29 +1,21 @@
-/* The row of buttons under the car, centred: the paint, the stripes, the wheels. */
-.tile,.decals,.ride{
-  top:calc(var(--car-preview-height) - 44px);left:calc(50% + (var(--slot) - var(--slots) / 2) * 44px + 4px);
-}
-.tile{
-  position:absolute;width:36px;height:36px;display:grid;place-items:center;
+/* The paint and the wheels, the left half beside the car's numbers. */
+.tools{display:grid;align-content:start;gap:8px;min-width:0}
+.buttons{display:flex;gap:8px}
+.tile,.ride{
+  width:40px;height:40px;display:grid;place-items:center;
   border:3px solid var(--ui-bg);border-radius:var(--ui-radius-sm);
-  box-shadow:0 0 0 1px var(--ui-line),inset 0 0 0 1px #0002,0 2px 5px #14232d19;
 }
-.tile:enabled:hover,.tile[aria-expanded=true]{outline:2px solid var(--ui-accent);outline-offset:1px}
-.decals{
-  position:absolute;width:36px;height:36px;display:grid;place-items:center;
-  border:3px solid var(--ui-bg);border-radius:var(--ui-radius-sm);color:var(--ui-muted);
-  background:var(--ui-soft);box-shadow:0 0 0 1px var(--ui-line);
-}
-.ride{
-  position:absolute;width:36px;height:36px;display:grid;place-items:center;
-  border:3px solid var(--ui-bg);border-radius:var(--ui-radius-sm);color:var(--ui-ink);
-  background:var(--ui-soft);box-shadow:0 0 0 1px var(--ui-line);
-}
-.ride:hover,.ride[aria-expanded=true]{outline:2px solid var(--ui-accent);outline-offset:1px}
-.decals:hover{outline:2px solid var(--ui-accent);outline-offset:1px}
-.decals[aria-pressed=true]{background:var(--ui-accent);color:var(--ui-accent-ink)}
+.tile{box-shadow:0 0 0 1px var(--ui-line),inset 0 0 0 1px #0002,0 2px 5px #14232d19}
+.ride{color:var(--ui-ink);background:var(--ui-soft);box-shadow:0 0 0 1px var(--ui-line)}
+.tile:enabled:hover,.tile[aria-expanded=true],.ride:hover,.ride[aria-expanded=true]{outline:2px solid var(--ui-accent);outline-offset:1px}
 .tile:disabled{background:var(--ui-line);color:var(--ui-muted);opacity:.62;cursor:not-allowed;box-shadow:none}
-.panel{
-  display:grid;gap:12px;padding:4px 14px 12px;color:var(--ui-ink);font:13px/1.2 var(--ui-font);
+.decals{display:flex;align-items:center;gap:7px;font:12px var(--ui-font);color:var(--ui-ink);cursor:pointer}
+.decals input{width:16px;height:16px;margin:0;accent-color:var(--ui-accent);cursor:pointer}
+.panel,.popover{
+  /* over the card, under the car */
+  position:absolute;z-index:6;top:calc(var(--car-preview-height) - 2px);left:8px;width:min(300px,calc(100% - 16px));
+  box-sizing:border-box;display:grid;gap:12px;padding:14px;color:var(--ui-ink);font:13px/1.2 var(--ui-font);
+  background:#fbfcfc;border-radius:var(--ui-radius);box-shadow:var(--ui-shadow),0 0 0 1px var(--ui-line);
 }
 .row{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .hex{font:600 12px ui-monospace,monospace;letter-spacing:.04em;opacity:.8}
@@ -45,14 +37,6 @@
 .plane input,.hue input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 .plane:focus-within i,.hue:focus-within i{outline:2px solid var(--ui-accent);outline-offset:3px}
 .setting{display:grid;gap:2px}
-/* The wheel's settings float over the preview, beside the column of buttons. */
-.popover{
-  /* under the row of buttons, over the numbers below */
-  position:absolute;z-index:6;top:calc(var(--car-preview-height) - 2px);left:50%;transform:translateX(-50%);width:min(300px,calc(100% - 16px));
-  display:grid;gap:12px;padding:14px;color:var(--ui-ink);font:13px/1.2 var(--ui-font);
-  background:#fbfcfc;border-radius:var(--ui-radius);box-shadow:var(--ui-shadow),0 0 0 1px var(--ui-line);
-}
-.menus{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .rimButton{
   display:flex;align-items:center;gap:7px;margin-top:4px;padding:3px 8px 3px 4px;border-radius:8px;min-width:0;
   font-size:12px;font-weight:600;color:var(--ui-ink);background:var(--ui-soft);box-shadow:inset 0 0 0 1px var(--ui-line);
@@ -65,23 +49,24 @@
 .rimList button[aria-selected=true]{box-shadow:inset 0 0 0 2.5px var(--ui-accent)}
 .slider{width:100%;margin:6px 0 0;accent-color:var(--ui-accent);cursor:ew-resize}
 .ends{display:flex;justify-content:space-between;margin-top:-6px;font-size:11px;color:var(--ui-muted)}
-.reset,.done{display:flex;align-items:center;gap:7px;min-height:32px;font-size:12px;font-weight:600}
-.reset{color:var(--ui-accent)}
-.reset i{width:15px;height:15px;box-shadow:inset 0 0 0 1px #0002;border-radius:4px}
-.reset:disabled{cursor:default;color:var(--ui-muted)}
-.reset:enabled:hover{text-decoration:underline}
+.done{display:flex;align-items:center;gap:7px;min-height:32px;font-size:12px;font-weight:600}
+.menus{display:grid}
+.tints{display:flex;gap:6px;margin-top:4px}
+.tint{width:26px;height:26px;border-radius:5px;box-shadow:inset 0 0 0 1px #0003}
+.tint:hover{outline:2px solid var(--ui-accent);outline-offset:1px}
+.tint[aria-checked=true]{outline:2.5px solid var(--ui-accent);outline-offset:2px}
 .done{background:var(--ui-accent);color:var(--ui-accent-ink);border-radius:8px;padding:0 16px}
 .done:hover{background:var(--ui-accent-hover)}
-/* Use the space below the model on small screens and in scrollable dialogs. */
-.panel ~ :global(.car-specs){display:none}
 @media(min-width:1080px){
   :global(.intro) .panel{
-    position:absolute;top:-1px;left:calc(100% + 28px);width:276px;gap:14px;padding:16px;
+    /* in the left column, under the trip plaque (which stands 18 + 15 px left of the car's stage, 264
+       wide and about 205 tall from 15 px above it): the right side has no room left by the wide
+       card, and opening it there scrolled the whole menu sideways */
+    position:absolute;top:208px;right:calc(100% + 33px);width:264px;gap:14px;padding:16px;box-sizing:border-box;
     background:linear-gradient(var(--ui-bg),var(--ui-bg)),var(--ui-soft);
     border-radius:var(--ui-radius);box-shadow:var(--ui-shadow);
   }
   :global(.intro) .plane{height:192px}
-  :global(.intro) .panel ~ :global(.car-specs){display:block}
 }
 @media(max-height:680px){
   .panel{gap:7px}

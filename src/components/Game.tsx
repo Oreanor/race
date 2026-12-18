@@ -1362,6 +1362,10 @@ export default function Game() {
                               engine.current?.joinNetwork(value.trim() || defaultName);
                             }}
                           />
+                          {/* the purse the showroom buys with: shown even before a save, it is what there is to spend */}
+                          <div className="intro-purse" role="group" aria-label={t('roster.coins', { n: formatNumber(purse) })}>
+                            <span aria-hidden="true"><Price value={purse} /></span>
+                          </div>
                           <div className="city-search">
                             <label className="search intro-dest">
                               <span className="intro-dest-label">{t('intro.destination')}</span>
@@ -1438,8 +1442,9 @@ export default function Game() {
           <span className="local-clock" ref={clockRef} />
         </div>
       )}
-      <div className={`roster-hud${!driving && !introIn ? ' is-hidden' : ''}`} ref={rosterRef} aria-label={t('hud.racers')} />
-      <WalletHud purse={purse} known={purseKnown} hidden={!driving && !introIn} subscribe={subscribeWallet} />
+      {/* the corner plaques are the road's: in the menu the name and the purse stand on the trip plaque */}
+      <div className={`roster-hud${!driving ? ' is-hidden' : ''}`} ref={rosterRef} aria-label={t('hud.racers')} />
+      <WalletHud purse={purse} known={purseKnown} hidden={!driving} subscribe={subscribeWallet} />
 
       {driving && approaching && loadingSpawn && <div role="status" className="mission-toast">{t('status.streets')}</div>}
       {driving && !approaching ? (

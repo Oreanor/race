@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import { loadCarDecals, loadCarPaint, loadCarStance, writeCarDecals, writeCarPaint, writeCarStance, type CarStance } from '@/game/save';
 import { t } from '@/i18n';
 import type { GaragePaint } from '@/rendering/vehicleLayer/garagePaint';
@@ -10,38 +10,41 @@ import styles from './CarPaintPicker.module.css';
 
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
 
-/** A button's place in the row under the car: its number and how many there are. */
-export type Slot = { '--slot': number; '--slots': number };
-const slot = (at: number, of: number) => ({ '--slot': at, '--slots': of }) as Slot & CSSProperties;
-
-export default function CarPaintPicker({ carId, paint, decals, slots }: { carId: string; paint?: GaragePaint; decals?: boolean; slots: number }) {
-  if (!paint) return (
-    <button type="button" className={styles.tile} style={slot(0, slots)} disabled title={t('paint.unavailable')} aria-label={t('paint.unavailable')}>
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-        <circle cx="12" cy="12" r="9" /><path d="M6 6l12 12" />
-      </svg>
-    </button>
+/**
+ * What of a car can be changed, beside its numbers: its paint and its wheels, and the makers'
+ * stripes where they are a layer of their own (on the rest they are part of the paint).
+ */
+export function CarTools({ carId, paint, decals, stance }: { carId: string; paint?: GaragePaint; decals?: boolean; stance?: StanceRange }) {
+  return (
+    <div className={styles.tools}>
+      <div className={styles.buttons}>
+        {paint ? <Picker carId={carId} paint={paint} /> : (
+          <button type="button" className={styles.tile} disabled title={t('paint.unavailable')} aria-label={t('paint.unavailable')}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <circle cx="12" cy="12" r="9" /><path d="M6 6l12 12" />
+            </svg>
+          </button>
+        )}
+        {stance && <CarStancePicker carId={carId} stance={stance} />}
+      </div>
+      {paint && decals && <Decals carId={carId} paint={paint} />}
+    </div>
   );
-  return <>
-    <Picker carId={carId} paint={paint} slots={slots} />
-    {decals && <Decals carId={carId} paint={paint} slots={slots} />}
-  </>;
 }
 
 /** The makers' stripes on or off; without them the body is one plain colour. */
-function Decals({ carId, paint, slots }: { carId: string; paint: GaragePaint; slots: number }) {
+function Decals({ carId, paint }: { carId: string; paint: GaragePaint }) {
   const [on, setOn] = useState(() => loadCarDecals(carId));
   return (
-    <button type="button" className={styles.decals} style={slot(1, slots)} aria-pressed={on} title={t('paint.decals')} aria-label={t('paint.decals')}
-      onClick={() => { paint.decals.value = on ? 0 : 1; setOn(!on); writeCarDecals(carId, !on); }}>
-      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <path d="M21 13V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h7z" /><path d="M13 21v-5a3 3 0 0 1 3-3h5" />
-      </svg>
-    </button>
+    <label className={styles.decals}>
+      <input type="checkbox" checked={on}
+        onChange={() => { paint.decals.value = on ? 0 : 1; setOn(!on); writeCarDecals(carId, !on); }} />
+      {t('paint.decals')}
+    </label>
   );
 }
 
-function Picker({ carId, paint, slots }: { carId: string; paint: GaragePaint; slots: number }) {
+function Picker({ carId, paint }: { carId: string; paint: GaragePaint }) {
   const [open, setOpen] = useState(false);
   // Keep the hue even when dragging through white or black.
   const [hsv, setHsv] = useState(() => hexToHsv('#' + paint.color.getHexString()));
@@ -115,7 +118,7 @@ function Picker({ carId, paint, slots }: { carId: string; paint: GaragePaint; sl
     <>
       <button type="button" ref={tile} className={styles.tile} title={t('paint.title')} aria-label={t('paint.title')}
         aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen(!open)}
-        style={{ ...slot(0, slots), backgroundColor: hex, color: light ? '#15212a' : 'white' }}>
+        style={{ backgroundColor: hex, color: light ? '#15212a' : 'white' }}>
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
           <path d="m14 5 3-3a3 3 0 0 1 4 4l-3 3m-6-5 8 8m-7-7L4 14c-1 1-1 3-1 4l-1 3 3-1c1 0 3 0 4-1l9-9" />
         </svg>
@@ -138,10 +141,7 @@ function Picker({ carId, paint, slots }: { carId: string; paint: GaragePaint; sl
             <i style={{ left: `${hsv.h / 3.6}%`, backgroundColor: `hsl(${hsv.h} 100% 50%)` }} />
           </div>
           <div className={styles.row}>
-            <button type="button" className={styles.reset} disabled={hex === paint.stock}
-              onClick={() => { change(hexToHsv(paint.stock)); commit(); }}>
-              <i style={{ backgroundColor: paint.stock }} />{t('paint.stock')}
-            </button>
+            <span />
             <button type="button" className={styles.done} onClick={close}>{t('paint.done')}</button>
           </div>
         </div>
@@ -151,19 +151,20 @@ function Picker({ carId, paint, slots }: { carId: string; paint: GaragePaint; sl
 }
 
 /**
- * The wheel under the paint: how the car stands on its wheels. The body from lifted to almost on
- * the floor, and the wheels from out to in under the wings.
+ * The wheels: how the car stands on them (the body's height, the track), their size, the rims'
+ * shape and colour. Opens over the card.
  */
-export function CarStancePicker({ carId, stance: range, at, slots }: { carId: string; stance: StanceRange; at: number; slots: number }) {
+function CarStancePicker({ carId, stance: range }: { carId: string; stance: StanceRange }) {
   const [open, setOpen] = useState(false);
   const [stance, setStance] = useState(() => {
     const saved = loadCarStance(carId);
-    const fit = (n: number, { low, high }: { low: number; high: number }) => Math.max(low, Math.min(high, n));
-    return { ...saved, ride: fit(saved.ride, range.ride), track: fit(saved.track, range.track) };
+    const tyre = fit(saved.tyre ?? 1, range.tyre);
+    return { ...saved, tyre, ride: fit(saved.ride, range.ride(tyre)), track: fit(saved.track, range.track) };
   });
   const tile = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const panelId = useId();
+  const rim = stance.rim ?? range.rim, tint = stance.tint ?? range.tint;
 
   function close() {
     setOpen(false);
@@ -171,11 +172,15 @@ export function CarStancePicker({ carId, stance: range, at, slots }: { carId: st
   }
 
   function change(next: CarStance) {
-    range.set(next);
-    setStance(next);
-    // half a centimetre from the factory is the factory
-    const even = (n: number) => Math.abs(n) < 0.005 ? 0 : n;
-    writeCarStance(carId, { ...next, ride: even(next.ride), track: even(next.track) });
+    const tyre = fit(next.tyre ?? 1, range.tyre);
+    // a smaller wheel leaves less room under the body
+    const set = { ...next, tyre, ride: fit(next.ride, range.ride(tyre)) };
+    range.set(set);
+    setStance(set);
+    next = set;
+    // half a centimetre, or a hundredth of the size, is none
+    const even = (n: number, by = 0.005) => Math.abs(n) < by ? 0 : n;
+    writeCarStance(carId, { ...next, ride: even(next.ride), track: even(next.track), tyre: even(tyre - 1, 0.01) ? tyre : undefined });
   }
 
   useEffect(() => {
@@ -202,26 +207,26 @@ export function CarStancePicker({ carId, stance: range, at, slots }: { carId: st
 
   const cm = (n: number) => {
     const whole = Math.round(n * 100);
-    return whole ? (whole > 0 ? '+' : '−') + Math.abs(whole) + ' ' + t('ride.cm') : t('ride.stock');
+    return (whole > 0 ? '+' : whole < 0 ? '−' : '') + Math.abs(whole) + ' ' + t('ride.cm');
   };
-  // millimetres in steps of five, so the factory height is a step of its own
-  const slider = (key: 'ride' | 'track', label: string, low: string, high: string) => (
+  // in steps of five millimetres (of a hundredth of the size), so none is a step of its own
+  const slider = (label: string, value: number, { low, high }: { low: number; high: number }, shown: string,
+    ends: [string, string], set: (n: number) => void, unit = 1000, step = 5) => (
     <div className={styles.setting}>
       <div className={styles.row}>
         <strong>{label}</strong>
-        <span className={styles.hex}>{cm(stance[key])}</span>
+        <span className={styles.hex}>{shown}</span>
       </div>
       <input type="range" className={styles.slider} aria-label={label}
-        min={Math.ceil(range[key].low * 200) * 5} max={Math.floor(range[key].high * 200) * 5} step={5}
-        value={Math.round(stance[key] * 1000)}
-        onChange={e => change({ ...stance, [key]: e.target.valueAsNumber / 1000 })} />
-      <div className={styles.ends}><span>{low}</span><span>{high}</span></div>
+        min={Math.ceil(low * unit / step) * step} max={Math.floor(high * unit / step) * step} step={step}
+        value={Math.round(value * unit)} onChange={e => set(e.target.valueAsNumber / unit)} />
+      <div className={styles.ends}><span>{ends[0]}</span><span>{ends[1]}</span></div>
     </div>
   );
 
   return (
     <>
-      <button type="button" ref={tile} className={styles.ride} style={slot(at, slots)} title={t('ride.title')} aria-label={t('ride.title')}
+      <button type="button" ref={tile} className={styles.ride} title={t('ride.title')} aria-label={t('ride.title')}
         aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen(!open)}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
           <circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2.5" />
@@ -230,26 +235,33 @@ export function CarStancePicker({ carId, stance: range, at, slots }: { carId: st
       </button>
       {open && (
         <div ref={panel} id={panelId} className={styles.popover} role="dialog" aria-label={t('ride.title')}>
-          {slider('ride', t('ride.title'), t('ride.low'), t('ride.high'))}
-          {slider('track', t('ride.track'), t('ride.narrow'), t('ride.wide'))}
-          <PictureMenus menus={[
-            range.rims && {
-              label: t('ride.rims'), current: stance.rim, pick: (rim?: string) => change({ ...stance, rim }),
-              options: [undefined, ...Object.keys(RIMS)].map(rim => ({
-                key: rim, name: t(rim ? `ride.rim.${rim}` as 'ride.rim.five' : 'ride.own'), style: restyle(range.own, rim, stance.tint),
+          {slider(t('ride.title'), stance.ride, range.ride(stance.tyre), cm(stance.ride), [t('ride.low'), t('ride.high')],
+            ride => change({ ...stance, ride }))}
+          {slider(t('ride.track'), stance.track, range.track, cm(stance.track), [t('ride.narrow'), t('ride.wide')],
+            track => change({ ...stance, track }))}
+          {slider(t('ride.tyre'), stance.tyre, range.tyre, Math.round(stance.tyre * 100) + '%', [t('ride.smaller'), t('ride.bigger')],
+            tyre => change({ ...stance, tyre }), 100, 1)}
+          {range.rims && (
+            <PictureMenus menus={[{
+              label: t('ride.rims'), current: rim, pick: (key?: string) => change({ ...stance, rim: key }),
+              options: Object.keys(RIMS).map(key => ({
+                key, name: t(`ride.rim.${key}` as 'ride.rim.five'), style: restyle(range.own, key, tint),
               })),
-            },
-            {
-              label: t('ride.tint'), current: stance.tint, pick: (tint?: string) => change({ ...stance, tint }),
-              options: [undefined, ...Object.keys(TINTS)].map(tint => ({
-                key: tint, name: t(tint ? `ride.tint.${tint}` as 'ride.tint.chrome' : 'ride.own'), style: restyle(range.own, stance.rim, tint),
-              })),
-            },
-          ]} />
+            }]} />
+          )}
+          <div className={styles.setting} role="radiogroup" aria-label={t('ride.tint')}>
+            <strong>{t('ride.tint')}</strong>
+            <div className={styles.tints}>
+              {Object.entries(TINTS).map(([key, { color, finish }]) => (
+                <button key={key} type="button" role="radio" aria-checked={tint === key} className={styles.tint}
+                  style={{ background: finish === 'chrome' ? `linear-gradient(150deg,#fff,${color} 45%,#8d949b 62%,#f4f6f8)` : color }}
+                  title={t(`ride.tint.${key}` as 'ride.tint.chrome')} aria-label={t(`ride.tint.${key}` as 'ride.tint.chrome')}
+                  onClick={() => change({ ...stance, tint: key })} />
+              ))}
+            </div>
+          </div>
           <div className={styles.row}>
-            <button type="button" className={styles.reset}
-              disabled={!Math.round(stance.ride * 100) && !Math.round(stance.track * 100) && !stance.rim && !stance.tint}
-              onClick={() => change({ ride: 0, track: 0 })}>{t('ride.stock')}</button>
+            <span />
             <button type="button" className={styles.done} onClick={close}>{t('paint.done')}</button>
           </div>
         </div>
@@ -257,6 +269,8 @@ export function CarStancePicker({ carId, stance: range, at, slots }: { carId: st
     </>
   );
 }
+
+const fit = (n: number, { low, high }: { low: number; high: number }) => Math.max(low, Math.min(high, n));
 
 type Menu = { label: string; options: { key?: string; name: string; style: WheelStyle }[]; current?: string; pick: (key?: string) => void };
 

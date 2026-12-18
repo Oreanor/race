@@ -31,7 +31,7 @@ export default function DealershipDialog({ offer, onBuy, onLeave }: {
     >
       <div className="ui-row ui-wallet is-reward"><span>{t('dealer.garage', { n: offer.owned.length })}</span><Price value={offer.money} /></div>
       <CarShowroom cars={dealerCars} index={index} onIndex={setIndex} money={offer.money} owned={offer.owned}
-        current={offer.currentId} onBuy={onBuy} onTake={onBuy} />
+        current={offer.currentId} onBuy={onBuy} onTake={onBuy} lotId={offer.lotId} />
     </Dialog>
   );
 }

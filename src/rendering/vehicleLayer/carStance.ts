@@ -6,9 +6,11 @@ import { defaultWheelStyle, type Finish, type WheelStyle } from './wheel/wheelSt
  * How a car stands on its wheels, as the showroom sets it. `ride`: how high the body sits, in
  * metres from the factory height (negative lowers); the wheels stay on the floor and the body
  * (and all else in the copy) goes down or up, their mounts the other way by as much. `track`:
- * how far each wheel moves out from the factory place (negative: in, under the wing).
+ * how far each wheel moves out from the factory place (negative: in, under the wing). `tyre`:
+ * the wheels' size, as a share of their own (1 when not set): the car stands on them, so a
+ * bigger wheel lifts the body by as much as it grows.
  */
-export type Stance = { ride: number; track: number; rim?: string; tint?: string };
+export type Stance = { ride: number; track: number; rim?: string; tint?: string; tyre?: number };
 
 /** The wheels the showroom offers: the rim's shape, the colours left as they were. */
 export const RIMS = {
@@ -54,12 +56,17 @@ function wheelIn(style: WheelStyle, width: number, front: boolean) {
   return geometry;
 }
 export type StanceRange = {
-  ride: { low: number; high: number };
+  /** how low the body may go on wheels of this size, and how high */
+  ride(tyre?: number): { low: number; high: number };
   track: { low: number; high: number };
+  tyre: { low: number; high: number };
   /** whether these wheels can take another shape (a lorry's cannot) */
   rims: boolean;
   /** the front wheels' own style, for the showroom's pictures of the rims */
   own: WheelStyle;
+  /** the shape and the colour the wheels have when none is picked: those nearest their own */
+  rim: string;
+  tint: string;
   set(stance: Stance): void;
 };
 
@@ -68,6 +75,7 @@ const RIDE_UP = 0.14;
 const LEFT_UNDER = 0.015;
 const TRACK_IN = 0.14;
 const TRACK_OUT = 0.06;
+const TYRE = { low: 0.8, high: 1.3 };
 const stances = new WeakMap<THREE.Object3D, StanceRange>();
 
 /** The stance of a loaded car copy (loadCar's root); undefined if it has no turning wheels. */
@@ -93,6 +101,8 @@ export function carStance(root: THREE.Object3D): StanceRange | undefined {
   });
   if (box.isEmpty() || wheels.isEmpty()) return;
   const clearance = box.min.y - wheels.min.y;
+  /** the wheels' radius as the root measures it */
+  const wheelRadius = (wheels.max.y - wheels.min.y) / 2;
   // how far across the root a metre of a mount's own space reaches
   const scales = mounts.map(({ mount }) => {
     const scale = new THREE.Vector3();
@@ -100,11 +110,17 @@ export function carStance(root: THREE.Object3D): StanceRange | undefined {
     return scale.y || 1;
   });
   // the wheels as they came, and what they are built in now
-  const wheelMeshes: { mesh: THREE.Mesh; own: WheelStyle; geometry: THREE.BufferGeometry; shape: { width: number; front: boolean } }[] = [];
+  const wheelMeshes: {
+    mesh: THREE.Mesh; own: WheelStyle; geometry: THREE.BufferGeometry; shape: { width: number; front: boolean };
+    scale: number; mark?: { radius: number }; radius: number;
+  }[] = [];
   // (a spare on the body among them: it takes the rims, and goes up and down with the body)
   root.traverse((node) => {
     if (node instanceof THREE.Mesh && node.userData.wheelStyle && node.userData.wheelShape) {
-      wheelMeshes.push({ mesh: node, own: node.userData.wheelStyle, geometry: node.geometry, shape: node.userData.wheelShape });
+      // (the turning part's mark: how far a turn rolls the car)
+      const mark = node.parent?.userData.wheel as { radius: number } | undefined;
+      wheelMeshes.push({ mesh: node, own: node.userData.wheelStyle, geometry: node.geometry, shape: node.userData.wheelShape,
+        scale: node.scale.x, mark, radius: mark?.radius ?? 0 });
     }
   });
   let worn = '';
@@ -137,23 +153,54 @@ export function carStance(root: THREE.Object3D): StanceRange | undefined {
   const across = mounts.map(({ mount }) => mount.position.z);
   const clamp = (n: number, { low, high }: { low: number; high: number }) => Math.max(low, Math.min(high, n));
   const range: StanceRange = {
-    ride: { low: -Math.max(0, clearance - LEFT_UNDER), high: RIDE_UP },
+    // a bigger wheel leaves more room under the body
+    ride: (tyre = 1) => ({ low: -Math.max(0, clearance + (clamp(tyre, TYRE) - 1) * wheelRadius - LEFT_UNDER), high: RIDE_UP }),
     track: { low: -TRACK_IN, high: TRACK_OUT },
+    tyre: TYRE,
     own: wheelMeshes[0]?.own ?? defaultWheelStyle,
+    rim: rimOf(wheelMeshes[0]?.own ?? defaultWheelStyle),
+    tint: tintOf(wheelMeshes[0]?.own ?? defaultWheelStyle),
     rims: wheelMeshes.some(({ own }) => own.kind !== 'tractor' && own.kind !== 'truck'),
     set(stance) {
       wear(stance.rim, stance.tint);
-      const y = clamp(stance.ride, range.ride), out = clamp(stance.track, range.track);
-      for (const node of parts) node.position.y = height.get(node)! + y;
+      const size = clamp(stance.tyre ?? 1, TYRE);
+      const y = clamp(stance.ride, range.ride(size)), out = clamp(stance.track, range.track);
+      // the body rides on the wheels: up by as much as they grew, then where it is set
+      const lift = (size - 1) * wheelRadius;
+      for (const node of parts) node.position.y = height.get(node)! + y + lift;
       mounts.forEach(({ mount, side }, k) => {
         mount.position.y = height.get(mount)! - y / scales[k];
         // a wheel's outer face looks to its side
         mount.position.z = across[k] + side * out / scales[k];
       });
+      for (const wheel of wheelMeshes) {
+        wheel.mesh.scale.setScalar(wheel.scale * size);
+        if (wheel.mark) wheel.mark.radius = wheel.radius * size;
+      }
     },
   };
   stances.set(root, range);
   return range;
+}
+
+/** The offered shape nearest a wheel's own: the same kind and number of spokes, or the kind. */
+function rimOf(style: WheelStyle) {
+  const shapes = Object.entries(RIMS) as [string, Partial<WheelStyle>][];
+  return shapes.find(([, shape]) => shape.kind === style.kind && shape.count === style.count)?.[0]
+    ?? shapes.find(([, shape]) => shape.kind === style.kind)?.[0] ?? 'five';
+}
+
+/** The offered colour nearest a wheel's own main part (rimOf: the disc, or a hubcap's cap). */
+function tintOf(style: WheelStyle) {
+  const [color, finish] = style.kind === 'cap' ? [style.cap, style.capFinish] : [style.metal, style.finish];
+  const own = new THREE.Color(color);
+  let best = 'chrome', far = Infinity;
+  for (const [name, tint] of Object.entries(TINTS)) {
+    const other = new THREE.Color(tint.color);
+    const gap = Math.hypot(own.r - other.r, own.g - other.g, own.b - other.b) + (tint.finish === finish ? 0 : 0.15);
+    if (gap < far) { far = gap; best = name; }
+  }
+  return best;
 }
 
 function isInside(node: THREE.Object3D, holder: THREE.Object3D) {

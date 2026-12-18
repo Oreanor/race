@@ -2,6 +2,7 @@
 import { carPrice, vehicleName, type Car } from '@/config/vehicle.config';
 import { t } from '@/i18n';
 import CarCarousel from './CarCarousel';
+import { lotLook } from '@/game/economy/lotLook';
 import { Price } from './Price';
 
 /**
@@ -10,9 +11,11 @@ import { Price } from './Price';
  * `current`: the car we sit in (none in the garage). `onTake`: get into a car of ours; without
  * it a car of ours is only marked as in the garage. `locked`: why a car cannot be bought here.
  */
-export default function CarShowroom({ cars, index, onIndex, money, owned, current, onBuy, onTake, locked }: {
+export default function CarShowroom({ cars, index, onIndex, money, owned, current, onBuy, onTake, locked, lotId }: {
   cars: Car[]; index: number; onIndex: (index: number) => void; money: number; owned: readonly string[];
   current?: string; onBuy: (carId: string) => void; onTake?: (carId: string) => void; locked?: (car: Car) => string | null;
+  /** the lot, when this is a showroom in town: the colours it sells its cars in */
+  lotId?: string;
 }) {
   const car = cars[index];
   const price = carPrice(car);
@@ -30,7 +33,8 @@ export default function CarShowroom({ cars, index, onIndex, money, owned, curren
   else if (!affordable) button = { label: t('dealer.buy', { car: name }), title: t('dialog.broke') };
   else button = { label: t('dealer.buy', { car: name }), run: () => onBuy(car.id) };
   return (
-    <CarCarousel index={index} onIndex={onIndex} cars={cars}>
+    <CarCarousel index={index} onIndex={onIndex} cars={cars}
+      look={lotId ? (shown: Car) => owned.includes(shown.id) ? undefined : lotLook(lotId, shown.id) : undefined}>
       <div className="car-deal">
         <span>{t('dealer.price')}</span>
         {status ? <strong>{status}</strong> : <strong className={affordable ? undefined : 'is-broke'}><Price value={price} /></strong>}
