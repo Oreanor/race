@@ -68,6 +68,8 @@ export default function CarCheck() {
     const views = (params.get('views') ?? '35:15,90:5,150:15,270:30').split(',').map(view => view.split(':').map(Number));
     const levels = (params.get('levels') ?? 'near,mid,far').split(',');
     const wire = params.get('wire') === '1';
+    // plain=1: the bare shape in white, both faces, as a model viewer shows the file (no paint hides the arches)
+    const bare = params.get('plain') === '1';
     const decals = params.get('decals') === '1';
     const at = Number(params.get('at') ?? 0);
     const distance = Number(params.get('dist') ?? car.length * 1.9);
@@ -146,6 +148,15 @@ export default function CarCheck() {
           ground.position.y = -0.01;
           scene.add(ground, copy);
           copy.updateMatrixWorld(true);
+          if (bare && shown) {
+            // (the wheels and the rest hidden: the arches as the file has them)
+            for (const part of copy.children) part.visible = part === shown;
+            const white = new THREE.MeshStandardMaterial({ color: '#f2f2f2', roughness: 0.8, side: THREE.DoubleSide });
+            shown.traverse((node) => {
+              if (node.name === 'wheel-steer' || node.userData.wheelStyle || node.userData.distantWheels) node.visible = false;
+              else if (node instanceof THREE.Mesh) node.material = white;
+            });
+          }
           if (wire && shown) shown.traverseVisible((node) => {
             if (!(node instanceof THREE.Mesh)) return;
             const lines = new THREE.LineSegments(new THREE.WireframeGeometry(node.geometry), edges);

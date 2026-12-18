@@ -67,6 +67,26 @@ export const repairs = {
   },
   'gaz-24-militia'(body, far) {
     if (far) return;
+    // the front doors' handles had come out bent: each side gets its rear door's handle, carried forward
+    // to where the front one was and set on the door as deep as it sat
+    for (const side of [1, -1]) {
+      const handle = (x0, x1) => body.pieces().find(({ low, high, triangles }) => triangles.size < 200
+        && low[0] > x0 && high[0] < x1 && low[1] > 145 && high[1] < 165 && Math.min(low[2] * side, high[2] * side) > 165);
+      const front = handle(440, 505), rear = handle(640, 700);
+      if (!front || !rear) continue;
+      const inner = piece => side > 0 ? piece.low[2] : piece.high[2];
+      const shift = [(front.low[0] + front.high[0] - rear.low[0] - rear.high[0]) / 2, (front.low[1] + front.high[1] - rear.low[1] - rear.high[1]) / 2, inner(front) - inner(rear)];
+      const points = [], normals = [], triangles = [];
+      for (const t of rear.triangles) for (let k = 0; k < 3; k++) {
+        const v = body.index[3 * t + k];
+        points.push(body.at(v).map((p, a) => p + shift[a]));
+        normals.push(body.normal.slice(3 * v, 3 * v + 3));
+        triangles.push(triangles.length);
+      }
+      const gone = front.triangles;
+      body.filter((a, b, c, t) => !gone.has(t));
+      body.add(points, normals, triangles, true);
+    }
     const face = z => 5 + 9 * (z / 110) ** 2;
     body.drop((x, y, z) => x < 27 && y > 89 && y < 143.5 && Math.abs(z) < 117);
     // thin slats, each bent forward along a crease a little below its middle
@@ -86,11 +106,16 @@ export const repairs = {
       for (const z of steps(z0 + 4, z1 - 4, 6.4)) body.bar([19, y0, z], [19, y1, z], FRONT, 2.6, 3);
       body.bar([18, y0, 5], [18, y1, 5], FRONT, 6, 4);
     }
+    // the running gear under the nose (frame, cross-members, sump, springs) showed from below as loose sticks
+    body.dropPieces(({ low, high, triangles }) => triangles.size < 1000 && low[0] > 18 && high[0] < 210 && high[1] < 75);
     // the box behind the nose was torn and crooked past saving: built straight, its panes with it
     body.ownGlass = busBody(body, far);
   },
   'ferrari-f40'(body, far) {
     if (far) return;
+    // the tail curved forward at its corners, and the black panel across it stood off them in the air:
+    // the skin behind the panel brought out flat to its back, so it sits on the body end to end
+    body.reshape((x, y, z) => x > 968 && x < 997.5 && y > 127 && y < 185 && Math.abs(z) < 180 ? [997.5, y, z] : null);
     // the slatted vents behind the rear wheels had come out bent: a dark slot, five straight slats
     // the one lump in place of its three pipes (put in as fittings)
     body.dropPiecesIn(955, 1010, 0, 70, -55, 55);
@@ -251,19 +276,23 @@ export const repairs = {
   vaz2108: timeMachineBody,
   'vw-bug'(body) {
     body.dropPieces(({ triangles, low }) => triangles.size <= 6 && Math.abs(low[2]) > 170 || triangles.size <= 6 && low[2] < -170);
-    // under the wings the scan was a crumpled mess of liners and drums: plain wells
-    body.wheelWells();
   },
   'vw-passat-b3'(body) {
     // the boot's end panel was dented round its lamps, and open right through under them
     body.even((x, y, z) => x > 945 && y > 127 && y < 167 && Math.abs(z) < 165, 0, 8);
     body.even((x, y, z) => x > 945 && y > 170 && y < 216 && Math.abs(z) < 165, 0, 8);
     body.sheet([117, 123, 130].map(y => steps(-152, 152, 19).map(z => [960, y, z])), [1, 0, 0]);
+    // the scan has no floor at all: from below one looked into the cabin. A flat floor just above the
+    // sills' lower edge, nose to tail between the wheels and between the arches out to the sills
+    const FLOOR = 20, down = [0, -1, 0];
+    body.sheet(steps(70, 880, 30).map(x => steps(-112, 112, 28).map(z => [x, FLOOR, z])), down);
+    for (const side of [1, -1]) body.sheet(steps(290, 700, 41).map(x => [112, 150, 188].map(z => [x, FLOOR, side * z])), down);
   },
   optimus(body) {
     // a crumpled wheel left in the scan under the front wing, where the game's own wheel turns
     body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(Math.hypot(x - 141, y - 64) < 66 && Math.abs(z) > 60); });
-    body.wheelWells(1.05, 0.12, w => w.x < 300);
+    // and scraps of it round the arch: cleared, with no arch put in (the wing ends in its own lip)
+    body.clearWells(1.5, w => w.x < 300, 0.3);
   },
   'ford-31'(body, far) {
     // the boot was a box: rounded off like a roadster's tail, its corners round seen from above and
@@ -301,6 +330,19 @@ export const repairs = {
     for (const y of [48, 55, 62]) body.rail(across.map(z => [depth(z) - 1.5, y, z]), FRONT, 1.6, 1.6, 3);
   },
   'mustang-65'(body) {
+    // the front bumper's blade was lumpy across the middle: its section as at its ends (z ±120)
+    // carried straight across along its own plan curve, from end to end
+    const plan = [[0, 0], [30, 2], [60, 6], [90, 11], [110, 15], [120, 17]];
+    const front = z => {
+      const a = Math.min(Math.abs(z), 120), k = plan.findIndex(([at]) => at >= a), [z1, x1] = plan[k], [z0, x0] = plan[Math.max(0, k - 1)];
+      return z1 === z0 ? x1 : x0 + (x1 - x0) * (a - z0) / (z1 - z0);
+    };
+    body.drop((x, y, z) => Math.abs(z) < 121 && y > 62 && y < 89 && x < front(z) + 32);
+    const across = steps(-120, 120, 10);
+    // from the top, where the grille's lip meets it, down to its front, then under it back to the valance
+    const upper = [[18, 88], [8, 84], [4, 81], [1, 78], [0, 75]], lower = [[0, 75], [2, 72], [4, 69], [8, 66], [20, 64], [32, 63]];
+    body.sheet(upper.map(([dx, y]) => across.map(z => [front(z) + dx, y, z])), [-1, 0.4, 0]);
+    body.sheet(lower.map(([dx, y]) => across.map(z => [front(z) + dx, y, z])), [-1, -0.6, 0]);
     // the valance under the bumper was crumpled: evened out (the
     // round lamps in the valance go in after, with the headlamps)
     for (const side of [1, -1]) {
@@ -322,8 +364,10 @@ export const repairs = {
     body.dropPiecesIn(120, 150, -1, 30, 140, 185);
     // the louvres over the rear window were a crumpled washboard: all of it off, and plain steps in
     // its place going down towards the tail, its sides closed
-    const bed = x => 244 - 0.2875 * (x - 788), [x0, x1, half, count] = [752, 962, 112, 7], pitch = (x1 - x0) / count;
-    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > x0 - 4 && x < x1 + 4 && Math.abs(z) < half + 6 && y > bed(x) - 7); });
+    // (the steps lie down on the hatch: the washboard went whole, its flat base and its mounts at the roof too)
+    body.dropPiecesIn(700, 965, 170, 270, -120, 120);
+    const bed = x => 235 - 0.2875 * (x - 788), [x0, x1, half, count] = [752, 962, 112, 7], pitch = (x1 - x0) / count;
+    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > x0 - 4 && x < x1 + 4 && Math.abs(z) < half + 6 && y > bed(x) - 5); });
     const top = k => bed(x0 + k * pitch) + 3, floor = x => bed(x) - 7, across = [-half, 0, half];
     const profile = [[x0, floor(x0)]];
     for (let k = 0; k < count; k++) profile.push([x0 + k * pitch, top(k)], [x0 + (k + 1) * pitch, top(k)]);

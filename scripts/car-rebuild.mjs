@@ -32,13 +32,14 @@ const names = asked.length ? asked : fs.readdirSync(path.join(ROOT, 'lod')).filt
  * length (1 ≈ 5 mm): the light scans are this heavy and look no worse.
  */
 // every triangle in a near file (body, glass and fittings together) counts against this
-const TRIANGLES = 12000, DRIFT = 0.6;
+const TRIANGLES = 16000, DRIFT = 0.6;
 /**
  * Cars whose fittings are many: a lighter near body, and nothing kept that is seen only from
  * under the floor (the lowest look comes from this far below level, as a sine).
  */
 // the howler's cab scan is a lump of dents: smoothed hard
-const LIGHT = { howler: { triangles: 6000, drift: 1.8, lowest: -0.15, fair: 40 } };
+// the Diaboro's scan is kept as it was: its whole body and its many fittings on top
+const LIGHT = { howler: { triangles: 6000, drift: 1.8, lowest: -0.15, fair: 40 }, 'ferrari-diaboro': { triangles: 30000 } };
 /** the same for the middle level, shown from 45 m on */
 const MID_TRIANGLES = 4500, MID_DRIFT = 4;
 /**
@@ -73,7 +74,7 @@ for (const name of names) {
       if (body.uv) body.dropPicture();
       // the open roadster shows its gear: it keeps it
       // the axles and hubs go, and whatever else sits inside a wheel: the game's wheel goes there
-      if (name !== 'ford-31') { body.dropAxles(); body.dropWheelSpace(); }
+      if (name !== 'ford-31') { body.dropAxles(); body.dropWheelSpace(); body.flushHubs(); }
       // both sides from the better one; the bus has its platform on one side only
       if (!ASYMMETRIC.has(name)) { const { side, twins } = body.mirrorBetter(); console.log(level + '/' + name, 'from side', side, 'parts from across', twins); }
       repairs[name]?.(body, level === 'far');
@@ -92,6 +93,9 @@ for (const name of names) {
       const raw = level === 'near' && name === 'fire-truck-no5' ? body.raw() : [], ladders = [];
       for (let i = 0; i < raw.length / 3; i++) if (inFireLadders(raw, i)) ladders.push(i);
       for (const i of ladders) body.fixed.add(i);
+      // the arches' outline stays round
+      // (not on the far stand-in: its few triangles would be taken from the lamps instead)
+      if (name !== 'ford-31' && level !== 'far') console.log(level + '/' + name, 'arch corners kept', body.lockArches());
       // (the cab-over's panels and pipes are true as they are: smoothing only bends them)
       if (level === 'near' && name !== 'optimus') body.fair(LIGHT[name]?.fair);
       // the panes drawn by hand fitted to the openings this body has
@@ -122,7 +126,8 @@ for (const name of names) {
         if (!onlyNear) {
           middle = new Body(readGlb(from));
           middle.take(body);
-          middle.fixed = new Set(ladders);
+          // what the near level keeps as it is (lamp domes, bars, the arches' outline) stays so here too
+          middle.fixed = new Set(body.fixed);
           // no more than the middle scan had
           const scanMid = path.join(source, LEVELS.mid, `${name}.glb`);
           middle.simplify(Math.min(MID_TRIANGLES, fs.existsSync(scanMid) ? trianglesIn(scanMid) : MID_TRIANGLES), MID_DRIFT, true);

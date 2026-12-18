@@ -117,9 +117,9 @@ function roundLamp(body, z0, y0, twin, found, anyway = false) {
     }
     if (!rimDepths.length) return null;
     const rim = rimDepths.sort((a, b) => a - b)[rimDepths.length >> 2], out = radius + STEP;
-    // a glass lens bulges like a piece of a ball, a third as high as it is wide across its middle; the
-    // old lens in front of the rim goes, so nothing has to be cleared
-    const bulge = 0.3 * out, peak = rim + bulge, ball = (out * out + bulge * bulge) / (2 * bulge);
+    // a glass lens bulges like a piece of a ball, near half as high as its radius (never a flat disc);
+    // the old lens in front of the rim goes, so nothing has to be cleared
+    const bulge = 0.45 * out, peak = rim + bulge, ball = (out * out + bulge * bulge) / (2 * bulge);
     const depthAt = r => peak - (ball - Math.sqrt(ball * ball - r * r));
     // out with the crumpled lens: whatever lies inside the rim in front of the lamp's bowl. A lamp with
     // next to nothing there is no crumpled lens but a flat patch of paint: left alone

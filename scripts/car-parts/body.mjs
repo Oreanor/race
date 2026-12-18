@@ -217,26 +217,68 @@ export class Body {
     return this.filter((a, b, c, t) => !gone.has(t));
   }
 
-  /** Whatever the scan has where the wheels go (tyre scraps, drums, crumpled liners): the wheels fill it. */
+  /**
+   * Whatever the scan has where the tyres go (tyre scraps, crumpled liners): the wheels fill it. The
+   * arch's inner wall, past the tyre's inner face, stays whole.
+   */
   dropWheelSpace(reach = 1.06) {
     const wheels = this.wheels();
-    const inWheel = ([x, y, z]) => wheels.some(({ x: wx, y: wy, r, face }) => Math.hypot(x - wx, y - wy) < reach * r
-      && (face > 0 ? z < face + 0.05 * r && z > face - 1.2 * r : z > face - 0.05 * r && z < face + 1.2 * r));
+    const inWheel = ([x, y, z]) => wheels.some(({ x: wx, y: wy, r, face, width }) => Math.hypot(x - wx, y - wy) < reach * r
+      && (face > 0 ? z < face + 0.05 * r && z > face - width - 0.05 * r : z > face - 0.05 * r && z < face + width + 0.05 * r));
     return this.filter((a, b, c) => !(inWheel(a) && inWheel(b) && inWheel(c)));
   }
 
   /**
-   * Clean wheel wells where the scan's were crumpled: what lies round each wheel inside `reach` of its
-   * radius goes, and a smooth arch goes in over it (from `low` radians below the axle at the front round
-   * to the same at the back) with a wall on its inner side.
+   * The drums and hubs left standing out of an arch's inner wall cut off flush with it: what lies
+   * inside the wheel between the tyre's outer face and the wall goes onto the wall's plane (as deep as
+   * the wall is round the rim). Nothing is put in. Returns how many corners moved.
+   */
+  flushHubs() {
+    let moved = 0;
+    const count = this.position.length / 3;
+    for (const { x: wx, y: wy, r, face, width } of this.wheels()) {
+      const side = Math.sign(face), depthOf = i => (face - this.position[3 * i + 2]) * side;
+      const round = i => Math.hypot(this.position[3 * i] - wx, this.position[3 * i + 1] - wy);
+      const rim = [];
+      for (let i = 0; i < count; i++) {
+        const d = round(i), depth = depthOf(i);
+        if (d > 0.8 * r && d < 1.1 * r && depth > width && depth < 1.5 * r) rim.push(depth);
+      }
+      if (rim.length < 5) continue;
+      rim.sort((a, b) => a - b);
+      const wall = rim[Math.floor(rim.length / 2)];
+      for (let i = 0; i < count; i++) {
+        const depth = depthOf(i);
+        if (round(i) < r && depth > -0.1 * r && depth < wall) { this.position[3 * i + 2] = face - side * wall; moved++; }
+      }
+    }
+    return moved;
+  }
+
+  /**
+   * What the scan left round each wheel (`pick`) inside `reach` of its radius, between its outer face
+   * and a radius in from it, goes: crumpled liners, drums, scraps. The wing's own lip, round the
+   * outside (`lip` of the radius deep), stays, and nothing goes in its place. Returns the wheels cleared.
+   */
+  clearWells(reach = 1.12, pick = () => true, lip = 0.12) {
+    const wheels = this.wheels().filter(pick);
+    for (const { x: wx, y: wy, r, face } of wheels) {
+      const side = Math.sign(face), inner = face - side * 1.05 * r, R = reach * r;
+      const within = ([x, y, z]) => Math.hypot(x - wx, y - wy) < R && (z - inner) * side > 0 && (face - lip * side * r - z) * side > 0;
+      this.filter((a, b, c) => !(within(a) && within(b) && within(c)));
+    }
+    return wheels;
+  }
+
+  /**
+   * Clean wheel wells where the scan's were crumpled: cleared (clearWells), and a smooth arch goes in
+   * over each wheel (from `low` radians below the axle at the front round to the same at the back) with a
+   * wall on its inner side.
    */
   wheelWells(reach = 1.12, low = 0.12, pick = () => true) {
-    const wheels = this.wheels().filter(pick), out = [];
+    const wheels = this.clearWells(reach, pick), out = [];
     for (const { x: wx, y: wy, r, face } of wheels) {
       const side = Math.sign(face), outer = face + side * 0.03 * r, inner = face - side * 1.05 * r, R = reach * r;
-      // (the wing's own lip, round the outside, stays)
-      const within = ([x, y, z]) => Math.hypot(x - wx, y - wy) < R && (z - inner) * side > 0 && (face - 0.12 * side * r - z) * side > 0;
-      this.filter((a, b, c) => !(within(a) && within(b) && within(c)));
       const arc = Array.from({ length: 25 }, (_, i) => -low + (Math.PI + 2 * low) * i / 24);
       // the arch: its inside faces the wheel
       this.sheet([inner, (inner + outer) / 2, outer].map(z => arc.map(t => [wx - R * Math.cos(t), wy + R * Math.sin(t), z])), [0, -1, 0]);
@@ -372,7 +414,7 @@ export class Body {
     const own = this.node.scale?.[0] ?? 1, scale = (parent.scale?.[0] ?? 1) * own;
     const raw = (v, k) => ((v - (parent.translation?.[k] ?? 0)) / (parent.scale?.[0] ?? 1) - (this.node.translation?.[k] ?? 0)) / own;
     const unit = (v, k) => 1000 * (raw(v, k) - (k === 2 ? this.middle : this.low[k])) / this.size;
-    return (scenes[0].extras?.wheelMounts ?? []).map(w => ({ x: unit(w.x, 0), y: unit(w.y, 1), r: 1000 * w.r / scale / this.size, face: unit(w.face, 2) }));
+    return (scenes[0].extras?.wheelMounts ?? []).map(w => ({ x: unit(w.x, 0), y: unit(w.y, 1), r: 1000 * w.r / scale / this.size, width: 1000 * (w.width ?? 0.8 * w.r) / scale / this.size, face: unit(w.face, 2) }));
   }
 
   /**
@@ -925,17 +967,50 @@ export class Body {
   }
 
   /**
+   * Whether a triangle lies in a wheel arch: round the wheel no further than half its radius past the
+   * tyre, from a little inside the tyre's inner face out past its outer one.
+   */
+  inArches(reach = 1.5) {
+    const wheels = this.wheels(), { index } = this;
+    const near = ([x, y, z]) => wheels.some(({ x: wx, y: wy, r, face }) => {
+      const side = Math.sign(face);
+      return Math.hypot(x - wx, y - wy) < reach * r && (z - face) * side < 0.3 * r && (face - z) * side < 1.3 * r;
+    });
+    return t => near(this.at(index[3 * t])) && near(this.at(index[3 * t + 1])) && near(this.at(index[3 * t + 2]));
+  }
+
+  /**
+   * The arches' outline kept as the scan drew it: the corners round each arch's outer lip are left
+   * alone by simplify, which would cut the curve into a few straight pieces. Returns how many.
+   */
+  lockArches() {
+    const wheels = this.wheels(), count = this.position.length / 3;
+    let locked = 0;
+    for (let v = 0; v < count; v++) {
+      const [x, y, z] = this.at(v);
+      if (wheels.some(({ x: wx, y: wy, r, face }) => {
+        const d = Math.hypot(x - wx, y - wy), depth = (face - z) * Math.sign(face);
+        return d > 0.9 * r && d < 1.35 * r && depth > -0.35 * r && depth < 0.35 * r;
+      }) && !this.fixed.has(v)) { this.fixed.add(v); locked++; }
+    }
+    return locked;
+  }
+
+  /**
    * Drops what nobody can see from outside: seats, the steering wheel, the inner walls. The scans'
    * walls are often two skins in one place, some inside out: an inside-out one with a good one by
    * it goes too.
    */
   dropHidden(panes, lowest = -1) {
-    const { seen, seenBack } = this.look(panes, 2.5, 240, lowest), shown = t => seen[t] + seenBack[t] > 2;
+    const { seen, seenBack } = this.look(panes, 2.5, 240, lowest), arch = this.inArches();
+    // (the wheel arches are seen past the tyres, which the looks leave out: the body's liners there stay
+    // whole, never torn; loose parts by the wheels still go by what is seen of them)
+    const shown = t => seen[t] + seenBack[t] > 2;
     // A part on its own (a pipe, a frame, a seat) goes whole or stays whole: cut by what is seen of
     // it, it is left torn. Only the body, one piece with its inner walls, is cut triangle by triangle.
     const keep = new Uint8Array(this.index.length / 3);
     for (const { triangles } of this.pieces()) {
-      if (triangles.size > PART) { for (const t of triangles) keep[t] = shown(t) ? 1 : 0; continue; }
+      if (triangles.size > PART) { for (const t of triangles) keep[t] = shown(t) || arch(t) ? 1 : 0; continue; }
       let visible = 0;
       for (const t of triangles) if (shown(t)) visible++;
       if (visible > Math.max(2, 0.04 * triangles.size)) for (const t of triangles) keep[t] = 1;
