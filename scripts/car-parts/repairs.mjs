@@ -233,6 +233,22 @@ export const repairs = {
     body.drop((x, y, z) => x > 25 && x < 80 && y > 99 && y < 131 && Math.abs(z) < 40);
     body.sheet([98, 115, 132].map(y => steps(-40, 40, 10).map(z => [46, y, z])), FRONT);
     for (const y of [101, 109, 117, 125]) body.bar([45, y, -38], [45, y, 38], FRONT, 2.4, 4);
+    // the intake on each rear wing's shoulder was a crumple of fins: a clean slot in its place, a few
+    // slats across it set back from the skin (the shoulder leans in, `skin` is its depth at height y)
+    // (whatever lay behind the slot went too, so nothing shows through its back wall)
+    const [x0, x1, y0, y1, deep] = [752, 920, 182, 198, 8], skin = y => 165.5 - 0.55 * (y - 182);
+    const along = steps(x0, x1, 14), up = steps(y0, y1, 4);
+    for (const way of [1, -1]) {
+      body.dropMiddles((x, y, z) => x > x0 - 2 && x < x1 + 2 && y > y0 - 1 && y < y1 + 1 && z * way > 110
+        && (z * way < skin(y) - 2.5 || x > x0 && x < x1 && y > y0 + 0.5 && y < y1 - 0.5));
+      const at = (x, y, d) => [x, y, way * (skin(y) - d)];
+      body.sheet(up.map(y => along.map(x => at(x, y, deep))), [0, 0, way]);
+      body.sheet([0, deep].map(d => along.map(x => at(x, y1, d))), [0, -1, 0]);
+      body.sheet([0, deep].map(d => along.map(x => at(x, y0, d))), [0, 1, 0]);
+      body.sheet([0, deep].map(d => up.map(y => at(x0, y, d))), [1, 0, 0]);
+      body.sheet([0, deep].map(d => up.map(y => at(x1, y, d))), [-1, 0, 0]);
+      for (const y of [186.5, 190, 193.5]) body.bar(at(x0 + 1, y, deep - 0.3), at(x1 - 1, y, deep - 0.3), [0, 0, way], 2.2, 5, 3);
+    }
   },
   gt40(body, far) {
     // scraps over the roof, a lump in the grille, its bars thin as wire
