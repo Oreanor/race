@@ -26,6 +26,15 @@ export const LIZARD_LENGTH = (23 + LIZARD_BODY_EXTENSION) * LIZARD_SCALE * 0.82;
  * canal's bed out of sight, only its shadow on the water).
  */
 export const LIZARD_WADE = 1;
+/**
+ * Where its feet no longer reach the bed with half the body under, the lizard swims: it floats
+ * this far (m) under the surface, slowly (a robot, not much of a swimmer), its legs thrashing at
+ * the water as on a run: `LIZARD_SWIM_STRIDE` long (model units), round so many times a second.
+ */
+export const LIZARD_SWIM = 0.7;
+export const LIZARD_SWIM_SPEED = LIZARD_SPEED * 0.2;
+export const LIZARD_SWIM_STRIDE = 3;
+export const LIZARD_SWIM_RATE = { idle: 2.2, going: 3.6 };
 export const SPIDER_WADE = 5.4;
 const LIZARD_JUMP_HEIGHT = 12;
 const LIZARD_JUMP_DURATION = 1.27;

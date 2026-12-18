@@ -10,7 +10,7 @@ import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 import type { WallClearance } from './BuildingCollisions.ts';
 import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, drownDepth, fordDepth, giantOf, hullHeight, trackedOf } from './mech/MechSpec.ts';
-import { LIZARD_ID, LIZARD_WADE, SPIDER_ID, SPIDER_WADE } from './Spider.ts';
+import { LIZARD_ID, LIZARD_SWIM, LIZARD_WADE, SPIDER_ID, SPIDER_WADE } from './Spider.ts';
 
 /** What this part reads and drives in the game. */
 export type GroundGame = Pick<GameEngine, 'altitude' | 'audio' | 'car' | 'city' | 'collisions' | 'combatLayer' | 'driving' | 'hauler' | 'isMech' | 'map' | 'mechTouchdown' | 'modelPitch' | 'modelRoll' | 'placeCarAt' | 'rampTool' | 'renderVehicle' | 'say' | 'settings' | 'skimWall' | 'spawn' | 'trainLayer' | 'trainTraffic' | 'vehicle' | 'water' | 'wheelSampleTime'>;
@@ -31,6 +31,12 @@ const WADE_DRAG = 1.4;
 const CLIMB_OUT = 6, CLIMB_OUT_SPEED = 2.5;
 /** One ring on the water after another (ms). */
 const RING_MS = 280;
+/** Down on the bed deeper than the sills: this long (s) to drive out before it sinks. */
+const UNDER_WATER_S = 10;
+/** Under the surface it drives the bed at most this share of its top speed. */
+const UNDER_SPEED = 0.5;
+/** Falling into water: how fast it takes the fall (1/s) and how much of gravity is left in it. */
+const WATER_FALL_DRAG = 3, WATER_GRAVITY = 0.6;
 
 export class Ground {
   constructor(private game: GroundGame) {}
@@ -158,6 +164,8 @@ export class Ground {
 
   /** fell in the river: splash → sink → respawn on the nearest shore road */
   plunge: { at: number; waterAlt: number; from: number; depth: number; ms: number } | null = null;
+  /** In water over the sills (s): it drives the bed and has UNDER_WATER_S to get out before it sinks. */
+  private underFor: number | null = null;
   /** the last dry land under us (driving or flying over it): out at sea, where we come back up */
   lastDry: Position | null = null;
   private dryAt = 0;
@@ -246,6 +254,13 @@ export class Ground {
     return depth == null ? null : level - depth;
   }
 
+  /** Where the lizard at `altitude` swims at `at`: the height it floats at; null where its feet reach the bed (or on land). */
+  lizardFloat(at: Position, altitude: number): number | null {
+    const bed = this.bedAt(at, altitude);
+    const level = bed == null ? null : this.game.map.waterLevelAt(at);
+    return level == null || bed == null || level - bed <= LIZARD_SWIM ? null : level - LIZARD_SWIM;
+  }
+
   /** In shallow water: it holds us back. Going in, a ring runs out (a walker's feet make their own,
    * unless it jumped in), and at speed there is a splash. */
   private wade(dt: number, now: number, water: { level: number; depth: number } | null) {
@@ -256,7 +271,12 @@ export class Ground {
         if (speed > 4 || this.fellIn) this.game.audio.splash();
         if (this.fellIn || !this.game.isMech() && !giantOf(this.game.car.id)) this.ring(now, water.level);
       }
-      this.game.vehicle.speed *= Math.exp(-dt * WADE_DRAG * Math.min(1, water.depth / this.wadeDepth()));
+      if (water.depth <= this.wadeDepth()) this.game.vehicle.speed *= Math.exp(-dt * WADE_DRAG * water.depth / this.wadeDepth());
+      else {
+        // under the surface on the bed: it still drives, at most half its top speed
+        const top = this.game.car.maxSpeed * UNDER_SPEED;
+        if (speed > top) this.game.vehicle.speed *= Math.max(top / speed, Math.exp(-dt * WADE_DRAG * 2));
+      }
     }
     this.wading = inWater;
     this.fellIn = false;
@@ -395,20 +415,44 @@ export class Ground {
     let ground = this.wheelTargets.altitude + (lift ?? 0);
     const speed = Math.abs(this.game.vehicle.speed);
     if (this.plunge) return;
-    // a car sinks once the water is over its sills. A giant walks the bed and sinks only once its body is under.
+    // A giant walks the bed and sinks only once its body is under. A car in over its sills goes
+    // down to the bed and has UNDER_WATER_S to drive out along it; then it sinks.
     const water = lift == null ? this.waterAt(this.game.vehicle.position) : null;
-    if (water && (giant ? this.bodyUnder() : water.depth > this.wadeDepth() && this.game.altitude <= water.level + (this.airborne ? 0 : 0.7))) {
+    if (water && giant && this.bodyUnder()) {
       this.beginPlunge(water.level);
       return;
     }
+    const under = !giant && water && water.depth > this.wadeDepth() && this.game.altitude < water.level ? water : null;
+    if (!under) this.underFor = null;
+    else {
+      if (this.underFor == null) {
+        this.underFor = 0;
+        // fallen in: the splash is now, as it hits the water
+        if (this.airborne) {
+          this.game.audio.splash();
+          this.game.combatLayer?.plungeSplash(600, Math.max(1, Math.sqrt(this.plungeHeight() / 3.2)));
+          this.ring(now, under.level);
+        }
+      }
+      this.underFor += dt;
+      if (this.underFor > UNDER_WATER_S) {
+        this.beginPlunge(under.level, true);
+        return;
+      }
+    }
     if (!this.airborne) this.wade(dt, now, water);
     if (this.airborne) {
-      this.wading = false;
-      this.fellIn = true;
+      // in the water it is no longer a flight: the water takes the fall and the speed
+      this.wading = under != null;
+      this.fellIn = under == null;
       // Apply gravity after any jet impulse. The nose follows the flight path.
       const gravity = this.dinoLeaping || this.dinoBounding ? DINO_JUMP_GRAVITY : GRAVITY * (this.game.isMech() ? MECH_FALL : 1);
       const change = gravity * dt;
-      this.climb -= change;
+      if (under) {
+        this.climb = this.climb * Math.exp(-dt * WATER_FALL_DRAG) - change * WATER_GRAVITY;
+        this.game.vehicle.speed *= Math.exp(-dt * WATER_FALL_DRAG * 0.7);
+        this.game.vehicle.strafe *= Math.exp(-dt * WATER_FALL_DRAG * 0.7);
+      } else this.climb -= change;
       this.game.altitude += (this.climb + (this.dinoLeaping ? change * 0.5 : 0)) * dt;
       // (a bound only rocks it a little: it runs level, nose a touch up off the push, down to land)
       this.game.modelPitch = settle(this.game.modelPitch, clamp(Math.atan2(this.climb, Math.max(4, speed)) * (this.dinoBounding ? 0.3 : 0.8)));
@@ -536,37 +580,40 @@ export class Ground {
     return hullHeight(this.game.car.id, isLorry(this.game.car));
   }
 
-  /** Splash, sink under the surface (all of it, the taller the slower), then appear on the nearest dry road. */
-  beginPlunge(waterAlt: number) {
+  /** Sink under the surface (all of it, the taller the slower, bubbles coming up), then appear on
+   * the nearest dry road and only then hear that we sank. `splashed`: it fell in, the splash was then. */
+  beginPlunge(waterAlt: number, splashed = false) {
     if (this.plunge) return;
     if (this.game.hauler?.towed) this.game.hauler.release(null);
-    this.game.audio.splash();
+    if (!splashed) this.game.audio.splash();
+    this.underFor = null;
     const height = this.plungeHeight();
     const depth = drownDepth(this.game.car.id, isLorry(this.game.car));
-    // (from where it is: waded in, it is under the surface already)
+    // (from where it is: waded or fallen in, it is under the surface already)
     this.plunge = { at: performance.now(), waterAlt, from: Math.min(waterAlt, this.game.altitude), depth,
-      ms: Math.min(5000, 2400 + Math.max(0, depth - 3.2) * 50) };
+      ms: Math.min(5000, 3000 + Math.max(0, depth - 3.2) * 50) };
     this.airborne = false;
     this.dinoLeaping = false;
     this.climb = 0;
     this.game.vehicle.speed = 0;
+    this.game.vehicle.strafe = 0;
     this.game.vehicle.throttle = 0;
-    this.game.combatLayer?.plungeSplash(this.plunge.ms + 100, Math.max(1, Math.sqrt(height / 3.2)));
-    this.game.say(t('hint.sank'), true);
+    this.game.combatLayer?.plungeSplash(this.plunge.ms + 100, Math.max(1, Math.sqrt(height / 3.2)), !splashed);
   }
 
   tickPlunge(now: number) {
     const plunge = this.plunge;
     if (!plunge) return false;
     const age = now - plunge.at;
-    // nose down and drop below the surface: a car at once, a giant slow at first and faster as it goes
-    const t = Math.min(1, age / plunge.ms);
+    // nose down and drop below the surface, slow at first and faster as the water comes in
     const big = plunge.depth > 3.2;
-    this.game.altitude = plunge.from + (plunge.waterAlt - plunge.depth - plunge.from) * (big ? t * t * (2 - t) : t);
+    const k = Math.min(1, age / plunge.ms);
+    this.game.altitude = plunge.from + (Math.min(plunge.from, plunge.waterAlt - plunge.depth) - plunge.from) * k * k * (2 - k);
     this.ring(now, plunge.waterAlt);
-    this.game.modelPitch = (big ? 0.35 : 0.55) * t;
-    this.game.modelRoll = (big ? 0.3 : 0.22) * Math.sin(t * Math.PI) * (t > 0.15 ? 1 : 0);
+    this.game.modelPitch = (big ? 0.35 : 0.55) * k;
+    this.game.modelRoll = (big ? 0.3 : 0.22) * Math.sin(k * Math.PI) * (k > 0.15 ? 1 : 0);
     if (age < plunge.ms + 100) return true;
+    this.game.say(t('hint.sank'), true);
     // wide rivers: search farther than a normal wreck drop
     // no road near (a canyon floor): the nearest dry ground — never back into the water, or we sink again and again
     // out in the open sea none of these is near: back where we last had land under us (the

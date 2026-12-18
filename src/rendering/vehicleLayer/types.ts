@@ -167,7 +167,8 @@ export type VehicleSceneLayer = MapLayer & {
   onStomp: (strength: number, kick?: number, wet?: boolean) => void;
   /** The dragon's forefeet touch down after rearing. Omit the position for the player. */
   onDragonTouchdown: (at?: Position) => void;
-  onLizardStep: (onWall: boolean) => void;
+  /** a lizard's foot set down (on a wall; `wet`: slapping the water as it swims) */
+  onLizardStep: (onWall: boolean, wet?: boolean) => void;
   /** our police lights on (flashing) or off */
   setBeacons: (on: boolean) => void;
   strikeUfo: (position: Position, bottom: number, top: number, radius: number) => void;
@@ -214,8 +215,9 @@ export type VehicleSceneLayer = MapLayer & {
   shatterPlayer: (speed: number, wall?: [number, number]) => void;
   /** whole again (placed somewhere after the wreck): the model back, the trail off; the pieces lie on */
   restorePlayer: () => void;
-  /** fell in the river: big splash at the car (`scale` for how big it is), no shadow for `ms` while it sinks */
-  plungeSplash: (ms: number, scale: number) => void;
+  /** fell in the river: big splash at the car (`scale` for how big it is; none if not `splash`),
+   * then no shadow and bubbles for `ms` while it sinks */
+  plungeSplash: (ms: number, scale: number, splash?: boolean) => void;
   /** a ring running out over the water round the car: the water's `level` and the body's `width` (m) */
   waterRing: (level: number, width: number) => void;
   updateTargets: (vehicles: TargetVehicle[]) => void;

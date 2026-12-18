@@ -1949,7 +1949,7 @@ export function vehicleLayer(
   let shotHandler: VehicleSceneLayer['onShot'] = () => {};
   let stompHandler: (strength: number, kick?: number, wet?: boolean) => void = () => {};
   let dragonTouchdownHandler: VehicleSceneLayer['onDragonTouchdown'] = () => {};
-  let lizardStepHandler: (onWall: boolean) => void = () => {};
+  let lizardStepHandler: (onWall: boolean, wet?: boolean) => void = () => {};
   /** a rocket went off here (the game knocks trains off their rails) */
   let blastHandler: VehicleSceneLayer['onBlast'] = () => {};
   let trainImpactHandler: VehicleSceneLayer['onTrainImpact'] = () => false;
@@ -5924,11 +5924,11 @@ export function vehicleLayer(
       playerSmoking = false;
       smokeTrail = null;
     },
-    plungeSplash(ms, scale) {
+    plungeSplash(ms, scale, splash = true) {
       const here = vehicle.position;
       const now = performance.now();
       fx.altitude = height();
-      fx.carSplash(here, { e: 0, n: 0, u: 0.25 }, now, scale);
+      if (splash) fx.carSplash(here, { e: 0, n: 0, u: 0.25 }, now, scale);
       sinkingUntil = now + ms;
     },
     waterRing(level, width) {
@@ -6304,7 +6304,7 @@ export function vehicleLayer(
     get onDragonTouchdown() { return dragonTouchdownHandler; },
     set onDragonTouchdown(handler: VehicleSceneLayer['onDragonTouchdown']) { dragonTouchdownHandler = handler; },
     get onLizardStep() { return lizardStepHandler; },
-    set onLizardStep(handler: (onWall: boolean) => void) { lizardStepHandler = handler; },
+    set onLizardStep(handler: (onWall: boolean, wet?: boolean) => void) { lizardStepHandler = handler; },
     get onShot() { return shotHandler; },
     set onShot(handler: VehicleSceneLayer['onShot']) { shotHandler = handler; },
     get onWorldEffect() { return worldEffectHandler; },
@@ -6652,7 +6652,18 @@ export function vehicleLayer(
         const clearance = dragon && dragonLamps > 0.02 ? carAlt - (map.groundAt(here, null) ?? carAlt) : 0;
         spider.model.setHeadlights?.(dragonLamps, clearance);
         const footfall = spider.update(dt, here, heading, carAlt, pitch(), wallWalkerFooting(currentCar.id), target, motion);
-        if (lizard && footfall) lizardStepHandler(footfall === 'wall');
+        const slap = lizard && footfall && motion.swim ? spider.runFootfall : null;
+        if (slap) {
+          // afloat every foot slaps the water: a spray off each, more than a swimmer would raise
+          const level = map.waterLevelAt(slap.position) ?? slap.altitude;
+          const o = eastNorth(here, slap.position);
+          fx.altitude = carAlt;
+          const at = { e: o.east, n: o.north, u: level - carAlt };
+          fx.splash(here, at, { e: 0, n: 0, u: 1 }, now, 0.75);
+          fx.splash(here, at, { e: -Math.sin(heading) * 0.6, n: -Math.cos(heading) * 0.6, u: 1 }, now + 30, 0.55);
+          fx.waterRing(here, level - carAlt, 1.2, now, o.east, o.north);
+          lizardStepHandler(false, true);
+        } else if (lizard && footfall) lizardStepHandler(footfall === 'wall');
         if (dragon && footfall) dragonFootfall(dragon, spider, here, heading, carAlt, now);
       }
       if (worm) updatePlayerWorm(worm, dt, now, here, heading, carAlt);

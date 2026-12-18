@@ -34,7 +34,9 @@ export type SpiderMotion = { crouch: number; airborne: boolean; jumpSpread?: num
   /** the dragon on the wing (not a jump or a fall), rolled `bank` into its turn */
   flying?: boolean;
   /** the dragon on its run-up: its legs go round a stride by themselves (see SpiderModel.runPhases) */
-  run?: { phase: number; stride: number; gallop: number }; bank?: number };
+  run?: { phase: number; stride: number; gallop: number }; bank?: number;
+  /** the lizard afloat: its legs thrash round a run (`run`), its body and tail wave like a snake's */
+  swim?: boolean };
 
 export type SpiderModel = {
   root: THREE.Group; hull: THREE.Group; armor: THREE.MeshStandardMaterial | THREE.MeshPhongMaterial; guns: THREE.Group[];
@@ -44,7 +46,7 @@ export type SpiderModel = {
   bodyDrop?: number; legScale?: number; gunLength?: number; rocketMuzzles?: THREE.Group[]; swingLimit?: number;
   eyeLamps?: readonly [THREE.Object3D, THREE.Object3D];
   setHeadlights?: (night: number, groundClearance?: number) => void;
-  articulate?: (motion: { dt: number; time: number; travel: number; turn: number; pitch: number; aim: THREE.Vector3 | null; gripping: boolean }) => void;
+  articulate?: (motion: { dt: number; time: number; travel: number; turn: number; pitch: number; aim: THREE.Vector3 | null; gripping: boolean; swim?: boolean }) => void;
   /** How fast the body pitch catches the pose (1/s). A long tail on a wall has to level as it meets the ground. */
   pitchFollow?: number;
   /** A tail of segments, root first; each carries `tailReach` and `tailUnder` (its plate's length and underside) in userData. */
@@ -238,6 +240,8 @@ export class SpiderRig {
   get seconds() { return this.time; }
   private heading: number | null = null;
   private lastPose: Contact[] = [];
+  /** On a run (SpiderMotion.run): where the last foot came down, for its splash (models with `articulate`). */
+  runFootfall: Contact | null = null;
   private grip: { edge: Position; from: Contact[]; to: Contact[]; time: number } | null = null;
   private wasAirborne = false;
   private readonly renderedFeet: { point: THREE.Vector3; normal: THREE.Vector3 }[];
@@ -453,7 +457,7 @@ export class SpiderRig {
     if (this.model.articulate) {
       const yaw = heading - (this.heading ?? heading);
       this.model.articulate({ dt, time: this.time, travel, turn: reset ? 0 : Math.atan2(Math.sin(yaw), Math.cos(yaw)) / Math.max(dt, 0.01),
-        pitch: this.pitch, aim: aim ? toLocal(aim.position, aim.altitude) : null, gripping: motion.wallGrip !== undefined });
+        pitch: this.pitch, aim: aim ? toLocal(aim.position, aim.altitude) : null, gripping: motion.wallGrip !== undefined, swim: motion.swim });
       // the tail swings to its animation; where its tip would go under the ground or a roof, lift it to lie on top
       const tail = this.model.tail;
       if (tail && !motion.airborne && !motion.wallGrip && Math.abs(this.pitch) < 0.5) {
@@ -705,10 +709,12 @@ export class SpiderRig {
           foot.z += -sweep / 2 + sweep * s * s * (3 - 2 * s);
           foot.y += lift * Math.sin(Math.PI * s);
         }
-        if (this.runAt[i] !== undefined && u < this.runAt[i]) footfall = 'ground';
+        const fell = this.runAt[i] !== undefined && u < this.runAt[i];
+        if (fell) footfall = 'ground';
         this.runAt[i] = u;
         foot.applyEuler(stanceRotation);
         pose(i, blend < 1 ? this.runFrom![i].clone().lerp(foot, blend) : foot, normal);
+        if (fell) this.runFootfall = this.lastPose[i] ?? null;
       });
     } else if (motion.airborne) {
       this.runAt = [];

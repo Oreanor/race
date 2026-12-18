@@ -8,7 +8,8 @@ import { WaterCollisionController, type MapFeature } from './WaterCollisionContr
 import { Fighter, FIGHTER_GUN_RANGE, FIGHTER_ID, fighterCameraPitch, ROCKET_DOUBLE_CLICK_MS, TAKEOFF_SPEED } from './Fighter.ts';
 import type { WebSource } from './traffic/CityPatrol.ts';
 import { BATTLE_VIEW_DISTANCE } from './events/Battle.ts';
-import { isWallWalker, LIZARD_ID, Spider, SPIDER_ID, SPIDER_WEB_RANGE } from './Spider.ts';
+import { isWallWalker, LIZARD_ID, LIZARD_SWIM_RATE, LIZARD_SWIM_SPEED, LIZARD_SWIM_STRIDE, Spider, SPIDER_ID, SPIDER_WEB_RANGE } from './Spider.ts';
+import type { SpiderMotion } from '@/rendering/vehicleLayer/spiderModel';
 import { Saucer, SAUCER_ID, TIME_MACHINE_ID, TIME_MACHINE_MOTION, saucerHullClearance, saucerSpawnAltitude } from './Saucer.ts';
 import { INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_HALF_HEIGHT, UFO_RADIUS } from './events/Invasion.ts';
 import { saucerCamera } from '@/world3d/map/camera';
@@ -517,8 +518,7 @@ export class GameEngine {
       altitude: () => this.altitude,
       lean: () => ({ pitch: this.modelPitch, roll: this.modelRoll }),
       walker: () => {
-        if (this.isSpider()) return { airborne: this.spider.airborne, crouch: this.spider.crouch,
-          jumpSpread: this.car.id === LIZARD_ID ? this.spider.jumpSpread : undefined, wallGrip: this.spider.wallGrip };
+        if (this.isSpider()) return this.spiderMotion();
         if (this.isDino()) return { airborne: this.ground.airborne, crouch: this.ground.dinoCrouch };
         if (this.isDragon()) return this.dragonMotion();
         if (this.isWorm()) return { airborne: false, crouch: this.worm.rear,
@@ -681,8 +681,7 @@ export class GameEngine {
         },
         (point, altitude, scale, scorch) => this.map.markGround(point, altitude, scale, scorch),
         (from, fromAlt, to, toAlt) => this.ground.trainShot(from, fromAlt, to, toAlt),
-        () => this.isDragon() ? this.dragonMotion() : ({ crouch: this.spider.crouch, airborne: this.spider.airborne,
-          jumpSpread: this.car.id === LIZARD_ID ? this.spider.jumpSpread : undefined, wallGrip: this.spider.wallGrip }),
+        () => this.isDragon() ? this.dragonMotion() : this.spiderMotion(),
         () => ({
           crouch: this.ground.dinoCrouch, airborne: this.ground.airborne,
           canAttack: this.driving && !this.paused && !this.approachFrom && !this.mapInspecting(),
@@ -758,8 +757,11 @@ export class GameEngine {
         this.dragonImpact = { at: now, strength };
         this.dragonEcho = { at: now + DRAGON_TOUCHDOWN_ECHO_MS, strength: strength * DRAGON_TOUCHDOWN_ECHO };
       };
-      this.combatLayer.onLizardStep = (onWall) => {
-        if (this.driving && !this.paused && !this.approachFrom && !this.mapInspecting()) this.audio.lizardStep(onWall);
+      this.combatLayer.onLizardStep = (onWall, wet) => {
+        if (!this.driving || this.paused || this.approachFrom || this.mapInspecting()) return;
+        // (four feet slap the water a dozen times a second: one swish now and then is enough)
+        if (wet) { if (performance.now() - this.swimSoundAt > 160) { this.swimSoundAt = performance.now(); this.audio.wadeStep(0.3); } }
+        else this.audio.lizardStep(onWall);
       };
       this.combatLayer.setMechLoadout(this.mechLoadout);
       this.combatLayer.onRobotContact = (voice, at) => {
@@ -2827,6 +2829,30 @@ export class GameEngine {
   }
 
   /** The dragon's legs and wings: flying, in a bound of its run-up, or on foot. */
+  /** The lizard afloat: how far round its thrashing stride its legs are (cycles). Null: not swimming. */
+  private lizardSwim: { phase: number } | null = null;
+  private swimSoundAt = 0;
+
+  /** Afloat (on its float height, not jumping or on a wall), the lizard's legs go round by themselves, faster with a key held. */
+  private stepLizardSwim(dt: number, lizard: boolean, keys: ReadonlySet<string>) {
+    const float = lizard && !this.spider.airborne && !this.spider.wallGrip ? this.ground.lizardFloat(this.vehicle.position, this.altitude) : null;
+    if (float == null || Math.abs(this.altitude - float) > 0.3) {
+      this.lizardSwim = null;
+      return;
+    }
+    const going = ['KeyW', 'KeyS', 'KeyA', 'KeyD'].some(key => keys.has(key));
+    this.lizardSwim ??= { phase: 0 };
+    this.lizardSwim.phase += dt * (going ? LIZARD_SWIM_RATE.going : LIZARD_SWIM_RATE.idle);
+  }
+
+  /** The spider's or the lizard's motion for its legs (the dragon has its own). */
+  private spiderMotion(): SpiderMotion {
+    const swim = this.car.id === LIZARD_ID ? this.lizardSwim : null;
+    if (swim) return { crouch: 0, airborne: true, swim: true, run: { phase: swim.phase, stride: LIZARD_SWIM_STRIDE, gallop: 1 } };
+    return { crouch: this.spider.crouch, airborne: this.spider.airborne,
+      jumpSpread: this.car.id === LIZARD_ID ? this.spider.jumpSpread : undefined, wallGrip: this.spider.wallGrip };
+  }
+
   private dragonMotion() {
     const flight = this.dragonFlight;
     if (flight.airborne) return { airborne: true, crouch: 0, flying: true, bank: flight.bank };
@@ -3213,13 +3239,16 @@ export class GameEngine {
         }
         else if (this.isSpider()) {
           if (!gridded && this.hauler.hangAltitude == null && !this.hauler.towed) {
+            const lizard = this.car.id === LIZARD_ID;
             this.altitude = this.spider.step(1 / 60, this.vehicle, this.altitude, driveKeys, {
-              // the bed, so they walk the bottom; sinkInWater takes them once the body is under
-              ground: (p, at) => this.ground.bedAt(p, at) ?? this.map.groundAt(p, at),
+              // the bed, so they walk the bottom; sinkInWater takes them once the body is under.
+              // The lizard, out of its depth, floats instead
+              ground: (p, at) => (lizard ? this.ground.lizardFloat(p, at) : null) ?? this.ground.bedAt(p, at) ?? this.map.groundAt(p, at),
               roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration),
               wall: (from, to, at) => this.map.world.raycastBuildings(from, at, to, at, this.map.exaggeration),
               carSupport: (p, at) => this.combatLayer?.lizardCarSupport(p, at) ?? null,
-            }, this.car.id === LIZARD_ID);
+            }, lizard, this.lizardSwim ? LIZARD_SWIM_SPEED : Infinity);
+            this.stepLizardSwim(1 / 60, lizard, driveKeys);
           }
           this.modelPitch = this.spider.pitch;
         }
