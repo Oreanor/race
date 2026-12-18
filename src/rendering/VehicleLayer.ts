@@ -3250,7 +3250,9 @@ export function vehicleLayer(
           fx.cannonBlast(here, muzzleAt, shotDir, under, now, map.pavedAt(muzzle) ? 'paved' : map.surfaceAt(muzzle));
           const flight = fx.shell(here, muzzleAt, hitAt, now, SHELL_SPEED);
           strikeAt = now + flight;
-          if (hit || remoteHit || wallHit || trainHit || groundHit) {
+          // into the water it only splashes (below), its blow still lands
+          if (wetHit && !(hit || remoteHit || wallHit || trainHit)) blastHandler(end, carAlt + hitUp, 9);
+          else if (hit || remoteHit || wallHit || trainHit || groundHit) {
             // the blast backed off the struck face toward the gun, so the wall does not hide it
             const blastAt: Enu = { e: hitAt.e - shotDir.e * 0.8, n: hitAt.n - shotDir.n * 0.8, u: hitAt.u - shotDir.u * 0.8 + 0.2 };
             fx.explosion(here, blastAt, 1.5, strikeAt, true, !!groundHit, hitUp + 0.09);
@@ -3274,7 +3276,8 @@ export function vehicleLayer(
           const burning = laserScorches.find(other => !other.moving && now < other.until && (other.size ?? DINO_GROWTH) === burn
             && Math.hypot(eastNorth(other.position, end).east, eastNorth(other.position, end).north, other.altitude - carAlt - hitUp) < 2.5 * burn);
           if (burning && !hit && !remoteHit) burning.until = Math.max(burning.until, now + LASER_PULSE_TRAVEL_MS + (eyes ? 5000 : 2500));
-          else if (!blocked && (hit || remoteHit || wallHit || trainHit || groundHit)) {
+          // (the water takes no burn: there the beam only splashes, below)
+          else if (!blocked && (hit || remoteHit || wallHit || trainHit || groundHit && !wetHit)) {
             const startsAt = now + LASER_PULSE_TRAVEL_MS;
             const scorch: LaserScorch = {
               position: end, altitude: carAlt + hitUp, startsAt, until: startsAt + (eyes ? 5000 : 2500),
@@ -3391,7 +3394,8 @@ export function vehicleLayer(
       } else if (glassHit) {
         fx.glassShatter(here, hitAt, bounce, strikeAt);
       } else if (wetHit) {
-        fx.splash(here, hitAt, { e: 0, n: 0, u: 1 }, strikeAt, 0.35 * hitFx);
+        // a shell as big as its burst would have been, a bullet a little plop
+        waterStrike(end, cannonBeam ? 1.5 : 0.35 * hitFx, strikeAt);
       } else if (wallHit || groundHit) {
         const normal: Enu = groundHit ? { e: bounce.e * 0.4, n: bounce.n * 0.4, u: 1 } : bounce;
         // the ground: paved chips and sparks, grass, earth and sand throw clods; a wall is stone
@@ -4319,7 +4323,8 @@ export function vehicleLayer(
       });
       if (laserScorches.length >= 48) laserScorches.shift();
       const startsAt = now + LASER_PULSE_TRAVEL_MS;
-      laserScorches.push({ position: shot.point, altitude: shot.altitude, startsAt, until: startsAt + 5000,
+      if (!shot.victim && intoWater(shot.point, shot.altitude)) waterStrike(shot.point, 1.2, startsAt);
+      else laserScorches.push({ position: shot.point, altitude: shot.altitude, startsAt, until: startsAt + 5000,
         outward: { e: -offset.east / length, n: -offset.north / length } });
       return;
     }
@@ -4342,7 +4347,9 @@ export function vehicleLayer(
       });
       if (laserScorches.length >= 48) laserScorches.shift();
       const startsAt = now + LASER_PULSE_TRAVEL_MS;
-      laserScorches.push({ position: shot.point, altitude: shot.altitude, startsAt, until: startsAt + 3000,
+      // the water takes no burn: a beam into it only splashes
+      if (!shot.victim && intoWater(shot.point, shot.altitude)) waterStrike(shot.point, 0.6, startsAt);
+      else laserScorches.push({ position: shot.point, altitude: shot.altitude, startsAt, until: startsAt + 3000,
         outward: { e: -offset.east / length, n: -offset.north / length } });
       shotHandler('laserEyes', target.position, target.car.mass);
       map.raycastBuildings(from, fromAlt, probe, probeAlt, true);
@@ -4368,7 +4375,8 @@ export function vehicleLayer(
       });
       if (laserScorches.length >= 48) laserScorches.shift();
       const startsAt = now + LASER_PULSE_TRAVEL_MS;
-      laserScorches.push({
+      if (!shot.victim && intoWater(shot.point, shot.altitude)) waterStrike(shot.point, tank ? 0.7 : 0.45, startsAt);
+      else laserScorches.push({
         position: shot.point, altitude: shot.altitude, startsAt, until: startsAt + 2500,
         outward: { e: -dir.e, n: -dir.n }, size: tank ? 0.7 : 0.45,
       });
@@ -4391,9 +4399,14 @@ export function vehicleLayer(
       fx.cannonBlast(here, origin, dir, (map.groundAt(muzzleAt) ?? base) - carAlt, now,
         map.pavedAt(muzzleAt) ? 'paved' : map.surfaceAt(muzzleAt));
       const flight = fx.shell(here, origin, impact, now, SHELL_SPEED);
+      shotHandler('heavyCannon', target.position, target.car.mass);
+      // into the water: only a splash
+      if (!shot.victim && intoWater(shot.point, shot.altitude)) {
+        waterStrike(shot.point, 1.5, now + flight);
+        return;
+      }
       fx.explosion(here, { e: impact.e - dir.e * 0.8, n: impact.n - dir.n * 0.8, u: impact.u - dir.u * 0.8 + 0.2 },
         1.5, now + flight, true, false, impact.u);
-      shotHandler('heavyCannon', target.position, target.car.mass);
       window.setTimeout(() => shotHandler('impact', shot.point), flight);
       return;
     }
@@ -4458,9 +4471,13 @@ export function vehicleLayer(
     map.world.scorchTrees(point, bottom, point, top, radius, map.exaggeration);
     fx.altitude = carAlt;
     const d = eastNorth(here, point);
-    fx.explosion(here, { e: d.east, n: d.north, u: bottom - carAlt + 1 }, radius / 5, now, true, radius > 10, bottom - carAlt + 0.09);
-    if (radius > 10 && !map.wetAt(point)) markGround(point, bottom, 2, 7);
-    shotHandler('impact', point);
+    // into the water: only a splash
+    if (intoWater(point, bottom)) waterStrike(point, radius / 5, now);
+    else {
+      fx.explosion(here, { e: d.east, n: d.north, u: bottom - carAlt + 1 }, radius / 5, now, true, radius > 10, bottom - carAlt + 0.09);
+      if (radius > 10) markGround(point, bottom, 2, 7);
+      shotHandler('impact', point);
+    }
 
     const houses = new Set<string>();
     for (let i = 0; i < 7; i++) {
@@ -4688,11 +4705,38 @@ export function vehicleLayer(
     }
   }
 
+  /** A shot coming down at `point`, `altitude` falls into the water there (not onto a bridge or a boat over it). */
+  function intoWater(point: Position, altitude: number) {
+    if (!map?.wetAt(point)) return false;
+    const level = map.waterLevelAt(point) ?? map.groundAt(point) ?? altitude;
+    return altitude <= level + 1.5;
+  }
+
+  /**
+   * Any shot into the water (user, 2026-12-18): it only splashes, with rings and a plop, at `when`;
+   * no blast, no fire, no scorch, whatever it would have done on land. `size` as that blast's.
+   */
+  function waterStrike(point: Position, size: number, when = performance.now()) {
+    if (!map) return;
+    const here = vehicle.position, carAlt = height();
+    const o = eastNorth(here, point);
+    const level = map.waterLevelAt(point) ?? map.groundAt(point) ?? carAlt;
+    fx.altitude = carAlt;
+    fx.waterHit(here, { e: o.east, n: o.north, u: level - carAlt }, size, when);
+    const sound = () => shotHandler('splash', point, size);
+    if (when > performance.now() + 5) window.setTimeout(sound, when - performance.now());
+    else sound();
+  }
+
   function showRocketExplosion(point: Position, altitude: number, on: RocketSurface, came: ShotPoint, size: number, now: number,
     normal?: [number, number, number], smoke = true, fire = true) {
     const here = vehicle.position, carAlt = height();
     const offset = eastNorth(here, point);
     const at = { e: offset.east, n: offset.north, u: altitude - carAlt + 0.3 };
+    if (on === 'ground' && intoWater(point, altitude)) {
+      waterStrike(point, size, now);
+      return at;
+    }
     if (on === 'wall') {
       // Move the center of the explosion out of the struck surface so depth testing doesn't hide it.
       const back = eastNorth(point, came.position);
@@ -4725,9 +4769,12 @@ export function vehicleLayer(
       if (!hostile) worldEffectHandler({ kind: 'blast', at: [point[0], point[1]], altitude, on, size,
         from: [came.position[0], came.position[1]], fromAltitude: came.altitude, fire });
     };
+    // into the water it only splashes: no fire, no blast, no pillar, nothing scorched (its blow still lands)
+    const wet = on === 'ground' && intoWater(point, altitude);
     if (fireball) {
       tell(0.87, true);
-      fx.explosion(here, at, 0.87, now, false);
+      if (wet) waterStrike(point, 0.87, now);
+      else fx.explosion(here, at, 0.87, now, false);
       map.world.scorchTrees(came.position, came.altitude, point, altitude, 3.5, map.exaggeration);
       if (on === 'wall') igniteFacade(point, altitude, came.position, now, true, !hostile);
       if (on === 'ground' && !map.wetAt(point)) map.markFlameScorch(point, altitude, [0, 1, 0], 3.2);
@@ -4741,12 +4788,12 @@ export function vehicleLayer(
       const wormBall = shoulders === WORM_FIREBALL;
       const size = dragonBall ? 16 * grown : wormBall ? 6 : shoulders === FIGHTER_ROCKETS ? 2.8 : on === 'wall' ? 2.2 : 1.6;
       // (one that raises a pillar bursts without smoke: that comes off the pillar as it dies, not over it as it leaps up)
-      const pillar = charge != null && charge >= DRAGON_PILLAR_FROM;
+      const pillar = !wet && charge != null && charge >= DRAGON_PILLAR_FROM;
       tell(dragonBall ? size * 0.4 : size, dragonBall || wormBall ? true : undefined);
       // a dragon's ball: its fire and smoke are the burst's own (below), the particles only the embers and the ring
       const blast = showRocketExplosion(point, altitude, on, came, dragonBall ? size * 0.4 : size, now, normal, !pillar && !dragonBall, !dragonBall);
-      const flashAt = dragonBall ? addFireBurst(point, altitude, blast, grown, !pillar, now) : undefined;
-      if (dragonBall || wormBall) {
+      const flashAt = dragonBall && !wet ? addFireBurst(point, altitude, blast, grown, !pillar, now) : undefined;
+      if ((dragonBall || wormBall) && !wet) {
         map.world.scorchTrees(came.position, came.altitude, point, altitude, dragonBall ? 30 * grown : 11, map.exaggeration);
         if (on === 'wall') igniteFacade(point, altitude, came.position, now, true, !hostile);
         if (on === 'ground' && !map.wetAt(point)) map.markFlameScorch(point, altitude, [0, 1, 0], dragonBall ? 26 * grown : 9);
@@ -4775,7 +4822,7 @@ export function vehicleLayer(
         fx.impact(here, at, { e: back.east / bl, n: back.north / bl, u: Math.max(0.2, (came.altitude - altitude) / bl) }, now, { scale: 3, material: 'hard' });
       }
       const spread = dragonBall ? 30 * grown : wormBall ? 9 : 1.5;
-      if (!dragonBall) fx.explosion(here, { e: blast.e + (Math.random() - 0.5) * spread, n: blast.n + (Math.random() - 0.5) * spread, u: blast.u + spread * 0.5 }, wormBall ? 4 : size * 0.65, now + 90, false, false, 0, !pillar);
+      if (!dragonBall && !wet) fx.explosion(here, { e: blast.e + (Math.random() - 0.5) * spread, n: blast.n + (Math.random() - 0.5) * spread, u: blast.u + spread * 0.5 }, wormBall ? 4 : size * 0.65, now + 90, false, false, 0, !pillar);
       if (on === 'ground' && !map.wetAt(point)) fx.stomp(here, { e: at.e, n: at.n, u: at.u - 0.3 }, dragonBall ? 22 * grown : wormBall ? 8 : 3.2, now, map.surfaceAt(point));
       if (hostile) {
         const playerCenter = carAlt + (mech ? 3 : currentCar.id === FIGHTER_ID ? 1.4 : 0.8);
@@ -4787,8 +4834,7 @@ export function vehicleLayer(
       }
       blastHandler(point, altitude, Math.max(4, shoulders.blast));
       if (on === 'ground') {
-        if (map.wetAt(point)) fx.splash(here, at, { e: 0, n: 0, u: 1 }, now, 1.2);
-        else markGround(point, altitude, 1.5, 4.5);
+        if (!map.wetAt(point)) markGround(point, altitude, 1.5, 4.5);
       }
       if (on === 'wall') {
         // the mark along its own flight (it dives: a level ray from our side skimmed over roofs),
@@ -5803,8 +5849,11 @@ export function vehicleLayer(
           fx.cannonBlast(here, muzzleAt, dir, (map.groundAt(muzzle) ?? carAlt + lift) - carAlt, now,
             map.pavedAt(muzzle) ? 'paved' : map.surfaceAt(muzzle));
           strikeAt = now + fx.shell(here, muzzleAt, hitAt, now, SHELL_SPEED);
-          fx.explosion(here, hitAt, landed ? 1 : 1.3, strikeAt, true, !landed, hitAt.u - 0.5);
-          window.setTimeout(() => shotHandler('impact', spot), strikeAt - now);
+          // short of us into the water: only a splash (below)
+          if (landed || !map.wetAt(spot)) {
+            fx.explosion(here, hitAt, landed ? 1 : 1.3, strikeAt, true, !landed, hitAt.u - 0.5);
+            window.setTimeout(() => shotHandler('impact', spot), strikeAt - now);
+          }
         } else if (laser) {
           const pulses = target.laserPulses ??= createLaserPulses(scene);
           pulses[index].pulse = {
@@ -5826,7 +5875,7 @@ export function vehicleLayer(
         if (flame) continue;
         if (landed) fx.impact(here, hitAt, { e: -dir.e, n: -dir.n, u: Math.max(0.35, -dir.u) }, strikeAt, { scale: 0.9 });
         else if (target.fighter) continue;
-        else if (map.wetAt(spot)) fx.splash(here, hitAt, { e: 0, n: 0, u: 1 }, strikeAt, 0.3);
+        else if (map.wetAt(spot)) waterStrike(spot, shellGun ? 1.3 : 0.3, strikeAt);
         else {
           const hard = map.pavedAt(spot);
           fx.impact(here, hitAt, { e: 0, n: 0, u: 1 }, strikeAt, { scale: 0.6, material: hard ? 'hard' : 'soil', surface: map.surfaceAt(spot) });
@@ -6325,7 +6374,10 @@ export function vehicleLayer(
       if (trace.kind === 'blast') {
         // another player's rocket or fireball going off: seen and heard from where it is
         if (metersBetween(here, trace.at) > 2000) return;
-        if (trace.fire && trace.size < 1) {
+        if (trace.on === 'ground' && intoWater(trace.at, trace.altitude)) {
+          // into the water: only a splash, as ours
+          waterStrike(trace.at, trace.size, now);
+        } else if (trace.fire && trace.size < 1) {
           const o = eastNorth(here, trace.at);
           fx.altitude = carAlt;
           fx.explosion(here, { e: o.east, n: o.north, u: trace.altitude - carAlt + 0.3 }, trace.size, now, false);

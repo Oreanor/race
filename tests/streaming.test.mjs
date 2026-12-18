@@ -2242,7 +2242,7 @@ test('a fire engine keeps spraying water and only extinguishes the window once t
     layer = vehicleLayer(car, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, setFirePanes() {},
+      groundAt: () => 0, waterLevelAt: () => null, wetAt: () => false, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, setFirePanes() {},
       shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
       fireFacadesNear: () => ({ middle: position, crest: 20, top: 28, panes: [pane] }),
       raycastBuildings: (from, _fromAltitude, to) => blocked && from[1] < barrier[1] && to[1] >= barrier[1]
@@ -7145,17 +7145,18 @@ test('a rocket stays ahead of a jet at full speed', () => {
   fx.dispose();
 });
 
-test('jet rockets make a visible explosion and emit its sound on glass, roofs, ground and water', (t) => {
+test('jet rockets make a visible explosion and emit its sound on glass, roofs and ground; into water only a splash', (t) => {
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
     createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
     beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
   }) }) };
   const origin = [0, 0], target = offsetPosition(origin, 0, 140), car = cars.find(car => car.id === FIGHTER_ID);
-  const explosions = [], sounds = [];
+  const explosions = [], sounds = [], splashes = [];
   let now = 1000;
   t.mock.method(performance, 'now', () => now);
   t.mock.method(WorldParticles.prototype, 'explosion', (_, center, size, _now, _major, ring) => explosions.push({ center, size, ring }));
+  t.mock.method(WorldParticles.prototype, 'waterHit', (_, center, size) => splashes.push({ center, size }));
   try {
     for (const surface of ['glass', 'roof', 'ground', 'water']) {
       const water = surface === 'water' ? 8 : null;
@@ -7179,19 +7180,26 @@ test('jet rockets make a visible explosion and emit its sound on glass, roofs, g
         layer.onAdd({ groundAt: () => 0, waterLevelAt: () => water, drawnGroundAt: () => 0, isDeckAt: () => false, wetAt: () => water != null,
           world: { raycastBuildings: () => null },
           surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, fireFacadesNear: () => null });
-        layer.onShot = (kind, point) => { if (kind === 'impact') sounds.push(point); };
+        layer.onShot = (kind, point) => { if (kind === (water != null ? 'splash' : 'impact')) sounds.push(point); };
         layer.setAim({ screen: [0, 0], ground: target, altitude: 0 });
         assert.ok(layer.fireRockets(true));
         layer.setHoldFire(true);
         assert.equal(layer.fireRockets(), false);
         layer.setHoldFire(false);
         assert.ok(layer.fireRockets());
-        sounds.length = explosions.length = 0;
+        sounds.length = explosions.length = splashes.length = 0;
         for (let frame = 0; frame < 110 && !sounds.length; frame++) {
           now += 20;
           layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
         }
         assert.equal(sounds.length, 1, surface);
+        if (water != null) {
+          // the water only splashes, at its surface: no fire, no blast
+          assert.equal(explosions.length, 0);
+          assert.equal(splashes.length, 1);
+          assert.ok(Math.abs(splashes[0].center.u + 55 - water) < 0.01);
+          continue;
+        }
         assert.ok(explosions[0].size > 2, surface);
         const { center, ring } = explosions[0];
         if (surface === 'glass' || surface === 'roof') {

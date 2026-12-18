@@ -27,11 +27,12 @@ export const LIZARD_LENGTH = (23 + LIZARD_BODY_EXTENSION) * LIZARD_SCALE * 0.82;
  */
 export const LIZARD_WADE = 1;
 /**
- * Where its feet no longer reach the bed with half the body under, the lizard swims: it floats
- * this far (m) under the surface, slowly (a robot, not much of a swimmer), its legs thrashing at
- * the water as on a run: `LIZARD_SWIM_STRIDE` long (model units), round so many times a second.
+ * Where its feet no longer reach the bed with most of the body under, the lizard swims: it floats
+ * this far (m) under the surface, low, only the top of its back out (user, 2026-12-18: deeper than
+ * 0.7), slowly (a robot, not much of a swimmer), its legs thrashing at the water as on a run:
+ * `LIZARD_SWIM_STRIDE` long (model units), round so many times a second.
  */
-export const LIZARD_SWIM = 0.7;
+export const LIZARD_SWIM = 0.85;
 export const LIZARD_SWIM_SPEED = LIZARD_SPEED * 0.2;
 export const LIZARD_SWIM_STRIDE = 3;
 export const LIZARD_SWIM_RATE = { idle: 2.2, going: 3.6 };
@@ -159,7 +160,8 @@ export class Spider {
     return Math.max(ground, altitude);
   }
 
-  step(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>, world: SpiderWorld, lizard = false, paceLimit = Infinity) {
+  /** `afloat`: the lizard is swimming, it has nothing to push off and does not jump (user, 2026-12-18). */
+  step(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>, world: SpiderWorld, lizard = false, paceLimit = Infinity, afloat = false) {
     const size = lizard ? LIZARD_SCALE : 1;
     const standoff = SPIDER_WALL_STANDOFF * size;
     const forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
@@ -168,7 +170,7 @@ export class Spider {
     const turn = strafing ? 0 : lateral;
     const sideInput = strafing ? lateral : 0;
     const sidePace = Math.min(paceLimit, lizard ? 14 : 6);
-    const jumping = keys.has('Space') && !this.jumpHeld;
+    const jumping = keys.has('Space') && !this.jumpHeld && !afloat;
     this.jumpHeld = keys.has('Space');
     body.boost = body.slip = body.throttle = 0;
     body.revs += ((forward || lateral ? 0.36 : 0.08) - body.revs) * (1 - Math.exp(-dt * 6));

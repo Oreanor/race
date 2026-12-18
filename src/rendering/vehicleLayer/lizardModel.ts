@@ -29,6 +29,8 @@ const TAIL = LIZARD_TAIL_LENGTH;
 const ANKLE = 0.56 * LEG_SCALE;
 /** Afloat, how fast the snake's wave runs down the body and tail (rad/s). */
 const SWIM_WAVE = 7.5;
+/** Afloat the rear bends down from the chest this much (rad; negative lowers it). */
+const SWIM_REAR_DROP = -0.12;
 
 /** The skull's sections from the back of the head to the nose: [z, half across, underside, top]. */
 const SKULL = [[-0.62, 0.55, -0.32, 0.42], [-0.5, 1.0, -0.52, 0.72], [-0.3, 1.28, -0.6, 0.85], [0.1, 1.35, -0.62, 0.88],
@@ -441,7 +443,8 @@ export function buildLizard(_paint?: string, _accent?: string) {
       backPitch = gripping ? pitch : ease(backPitch, pitch, 4);
       if (swim) {
         rear.rotation.y = ease(rear.rotation.y, steer * 0.5 + Math.sin(wave) * 0.30, 14);
-        rear.rotation.x = ease(rear.rotation.x, 0, 6);
+        // the hips hang a little lower than the chest, as a swimmer's do
+        rear.rotation.x = ease(rear.rotation.x, SWIM_REAR_DROP, 6);
         rear.rotation.z = ease(rear.rotation.z, Math.sin(wave) * 0.10, 14);
         neck.rotation.y = ease(neck.rotation.y, -Math.sin(wave) * 0.22 - steer * 0.3, 14);
         neck.rotation.x = ease(neck.rotation.x, -0.12, 8);

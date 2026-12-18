@@ -67,7 +67,7 @@ export type WormMotion = { under: boolean; seq: number; rear: number; speed: num
   arch: WormArch | null; archSeq: number; slam: WormSlam | null; slamSeq: number;
   emerge: { ok: boolean } | null };
 export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string; coin?: { point: Position; altitude: number } };
-export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'tankLaser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonSpiralRoar' | 'dragonRearRoar' | 'dragonTailRoar' | 'fireballBlast' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
+export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'splash' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'tankLaser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonSpiralRoar' | 'dragonRearRoar' | 'dragonTailRoar' | 'fireballBlast' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
 
 export type MissionBeaconSpec = {
   id: string;
@@ -240,7 +240,7 @@ export type VehicleSceneLayer = MapLayer & {
   movePickup: (id: string, position: Position) => void;
   /** a pickup just taken: it hops up, spins and falls, then is gone */
   popPickup: (id: string) => void;
-  /** each shot of our guns (for its sound) */
+  /** each shot of our guns (for its sound); `gunMass`: the firing gun's mass; for 'splash', the size of the blast it would have made on land */
   onShot: (kind: VehicleShotKind, at?: Position, gunMass?: number) => void;
   onRobotContact: (voice: RobotVoice, at: Position) => void;
   onDragonArrival: (at: Position) => void;

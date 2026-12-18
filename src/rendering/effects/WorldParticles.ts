@@ -826,6 +826,20 @@ export class WorldParticles {
     }
   }
 
+  /**
+   * A shot of any size into the water: no fire, no blast, only the water thrown up, rings running
+   * out and a few bubbles (user, 2026-12-18). `size` is the burst it would have made on land.
+   */
+  waterHit(here: Position, at: Enu, size: number, now: number) {
+    const s = Math.max(0.3, size);
+    if (s >= 2.5) this.carSplash(here, at, now, s * 0.5);
+    else this.splash(here, at, { e: 0, n: 0, u: 1 }, now, s * 0.8);
+    const width = Math.max(0.6, s * 1.6);
+    this.waterRing(here, at.u, width, now, at.e, at.n);
+    if (s >= 1) this.waterRing(here, at.u, width * 0.6, now + 260, at.e, at.n);
+    this.bubbles(here, at, Math.min(3, 0.3 * s), Math.min(14, 3 + Math.round(s * 2)), now + 120);
+  }
+
   /** A ring running out over the water (its surface at `up`) from a body `width` m across. */
   waterRing(here: Position, up: number, width: number, now: number, east = 0, north = 0) {
     // (a giant is seen from far off, where a few cm over the water are lost in the depth buffer)

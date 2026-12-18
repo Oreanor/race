@@ -66,9 +66,10 @@ export class DragonFlight {
 
   /** One step of the run-up: with W held, faster and with a longer stride, and at the end of it up
    * into the air; W let go, it slows twice as fast as it sped up and walks again ('stop'). */
-  run(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>, sky: DragonSky): { altitude: number; event?: 'stop' | 'takeoff' } {
+  run(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>, sky: DragonSky, tooDeep = false): { altitude: number; event?: 'stop' | 'takeoff' } {
     const pressing = keys.has('KeyW') && !keys.has('KeyS');
-    this.runTime += pressing ? dt : -2 * dt;
+    // in deep water the run is over at once
+    this.runTime = tooDeep ? 0 : this.runTime + (pressing ? dt : -2 * dt);
     this.pitch = 0;
     if (this.runTime <= 0) {
       this.runTime = -1;

@@ -78,7 +78,7 @@ import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, Pla
 import { DragonFlight } from './mech/DragonFlight.ts';
 import { robotVoiceFor } from './mech/MechSpec.ts';
 import { WormDrive } from './mech/Worm.ts';
-import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, WORM_SCALE, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_STEP_HEIGHT, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, WORM_SCALE, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
@@ -717,6 +717,8 @@ export class GameEngine {
         else if (kind === 'fireballBlast') this.audio.fireballBlast(at ?? null);
         // a rocket into a wall or the ground: nothing there to blow up but the warhead
         else if (kind === 'impact') this.audio.impact(at ?? null);
+        // into the water: only a plop (gunMass carries the size of the blast it spared)
+        else if (kind === 'splash') this.audio.splashAt(at ?? null, gunMass);
         // something else's launch out in the world: heard from where it is
         else if (at && (kind === 'launch' || kind === 'jetLaunch' || kind === 'fireball')) this.audio.launchAt(at, kind);
         else if (kind === 'roar') this.audio.dinoRoar();
@@ -2870,14 +2872,22 @@ export class GameEngine {
     return right < 0 ? -1 : 1;
   }
 
+  /** In water over its knees (the height it steps up without slowing), the dragon does not gallop. */
+  private dragonTooDeepToRun() {
+    const water = this.ground.waterAt(this.vehicle.position);
+    return water != null && this.altitude < water.level && water.depth > DRAGON_STEP_HEIGHT;
+  }
+
   /** The dragon on the wing, one step. */
   private stepDragonFlight(dt: number, keys: ReadonlySet<string>) {
     this.saucerPreviousAltitude = this.altitude;
     if (this.dragonFlight.running) {
+      // its feet run on the ground and in water on the bed, not on the surface (it skipped over the
+      // sea); in over its knees it can gallop no more and walks on in (user, 2026-12-18)
       const result = this.dragonFlight.run(dt, this.vehicle, this.altitude, keys, {
-        ground: p => this.map.groundAt(p, null) ?? this.map.waterLevelAt(p),
+        ground: p => this.ground.bedAt(p, this.altitude) ?? this.map.groundAt(p, this.altitude) ?? this.map.waterLevelAt(p),
         roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration),
-      });
+      }, this.dragonTooDeepToRun());
       this.altitude = result.altitude;
       this.modelPitch = this.dragonFlight.pitch;
       // stopped, back on its feet it walks again
@@ -3086,7 +3096,8 @@ export class GameEngine {
     if (level == null || this.altitude > level + 0.7) return;
     if (this.map.isDeckAt(at, this.altitude, true) || !this.water.covers(at)) return;
     // on the bed with the body still out of the water: stay, and the water drags. Under: sink.
-    if ((this.isSpider() || this.isWorm()) && !this.ground.bodyUnder()) {
+    // The lizard never sinks: out of its depth it swims, low in the water (user, 2026-12-18)
+    if ((this.isSpider() || this.isWorm()) && (this.car.id === LIZARD_ID || !this.ground.bodyUnder())) {
       this.ground.dragWade(1 / 60);
       return;
     }
@@ -3247,7 +3258,7 @@ export class GameEngine {
               roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration),
               wall: (from, to, at) => this.map.world.raycastBuildings(from, at, to, at, this.map.exaggeration),
               carSupport: (p, at) => this.combatLayer?.lizardCarSupport(p, at) ?? null,
-            }, lizard, this.lizardSwim ? LIZARD_SWIM_SPEED : Infinity);
+            }, lizard, this.lizardSwim ? LIZARD_SWIM_SPEED : Infinity, this.lizardSwim != null);
             this.stepLizardSwim(1 / 60, lizard, driveKeys);
           }
           this.modelPitch = this.spider.pitch;
@@ -3288,7 +3299,7 @@ export class GameEngine {
             this.dragonTurn -= turn;
           }
           // W from its feet: off on its run-up, quicker and longer strides, and up into the air
-          if (dragon && !reared && this.dragonTurn === 0 && !gridded && !this.fuel.empty && this.dragonFlight.startRun(legKeys)) {
+          if (dragon && !reared && this.dragonTurn === 0 && !gridded && !this.fuel.empty && !this.dragonTooDeepToRun() && this.dragonFlight.startRun(legKeys)) {
             this.ground.airborne = true;
             this.saucerPreviousAltitude = this.altitude;
             this.flightDrawAltitude = this.altitude;

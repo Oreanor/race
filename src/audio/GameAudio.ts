@@ -1019,6 +1019,18 @@ export class GameAudio {
     else this.sample('missile-launch', 0.62 * gain, pan, 1.42 + jitter, 0.75);
   }
 
+  /** A shot into the water: a plop, deeper and louder the bigger the blast it would have made on land. */
+  splashAt(at: Position | null, size = 1) {
+    const now = performance.now();
+    if (now - this.lastPlop < 40) return;
+    const s = Math.max(0.3, Math.min(16, size));
+    const { gain, pan } = this.placed(at, 400 + s * 120);
+    if (gain < 0.01) return;
+    this.lastPlop = now;
+    this.sample('splash', Math.min(1, 0.25 + 0.2 * Math.sqrt(s)) * gain, pan, Math.max(0.45, 1.5 - 0.25 * Math.sqrt(s)) + Math.random() * 0.12);
+  }
+  private lastPlop = 0;
+
   splash() {
     this.sample('splash', 0.77 * this.nearness, 0, 0.91 + Math.random() * 0.16);
   }
