@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import * as THREE from 'three';
 import { modelLoader } from '../../src/rendering/modelLoader.ts';
 import { distantWheels, fitWheels } from '../../src/rendering/vehicleLayer/wheel/carWheels.ts';
+import { audiParts } from './audiPipes.ts';
 import { diaboroParts } from './diaboro.ts';
 import { f40Parts } from './f40.ts';
 import { haulerParts } from './hauler.ts';
@@ -17,7 +18,7 @@ import { readGlb, writeGlb } from '../glb.mjs';
 export const ROOT = 'public/models';
 export const LEVELS = { near: '', mid: 'mid/', far: 'lod/' };
 const FINISHES = ['glass', 'matte', 'bright', 'glow'];
-const fittings = { 'ford-32-tudor': tudorParts, 'ferrari-f40': f40Parts, 'ferrari-diaboro': diaboroParts, howler: haulerParts, optimus: optimusParts };
+const fittings = { 'ford-32-tudor': tudorParts, 'ferrari-f40': f40Parts, 'ferrari-diaboro': diaboroParts, howler: haulerParts, optimus: optimusParts, 'audi-quattro-87': audiParts };
 
 // three.js looks for its pictures' tools here; without them it only leaves a car's picture out
 globalThis.self ??= globalThis;
@@ -64,7 +65,7 @@ export function partsOf(name, box, level) {
   const made = name === 'vaz2108' ? timeMachineParts(level) : level === 'far' ? null : fittings[name]?.(box, level === 'mid');
   const glass = fittedGlass.get(`${name}/${level}`) ?? windowPanes(name, box);
   for (const pane of glass) faceOutwards(pane, box);
-  return { glass, matte: made?.matte ?? [], bright: made?.bright ?? [], glow: made?.glow ?? [] };
+  return { glass, matte: made?.matte ?? [], bright: made?.bright ?? [], glow: made?.glow ?? [], spare: made?.spare };
 }
 
 /** Leaves only the body in a GLB as readGlb gives it (its unused data goes when it is packed). */
@@ -141,6 +142,12 @@ export async function bakeParts(name, level) {
     json.scenes[json.scene ?? 0].nodes.push(json.nodes.push({ name: finish, mesh }) - 1);
     added = true;
   }
+  // a spare wheel the game builds (parts.ts SpareWheel)
+  const scene = json.scenes[json.scene ?? 0];
+  const spareWas = JSON.stringify(scene.extras?.spareWheel ?? null);
+  if (parts.spare) scene.extras = { ...scene.extras, spareWheel: parts.spare };
+  else if (scene.extras) delete scene.extras.spareWheel;
+  if (JSON.stringify(scene.extras?.spareWheel ?? null) !== spareWas) added = true;
   for (const key of ['extensionsUsed', 'extensionsRequired']) if (!(json[key] ??= []).includes('KHR_mesh_quantization')) json[key].push('KHR_mesh_quantization');
   if (added || had) writeGlb(file, glb, swaps);
   return `${LEVELS[level]}${name}.glb`;

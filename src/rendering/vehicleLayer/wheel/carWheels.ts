@@ -13,6 +13,9 @@ import { readModel } from './carSoup.ts';
 import { wheelFinishKey, wheelGeometry, wheelMaterials } from './wheelModel.ts';
 import { defaultWheelStyle, type WheelStyle } from './wheelStyle.ts';
 
+/** a spare wheel's place in the file (scripts/car-parts/parts.ts SpareWheel) */
+type SpareWheel = { position: number[]; quaternion: number[]; radius: number; width: number };
+
 /** on a wheel's turning part: which side of the car, which axle, its radius in metres */
 type WheelMark = { side: 1 | -1; axle: number; radius: number };
 
@@ -98,6 +101,8 @@ function attachWheels(scene: THREE.Object3D, cutters: Cutter[], style: WheelStyl
     const mesh = new THREE.Mesh(shape, wheelMats);
     mesh.scale.setScalar(ring.r);
     mesh.userData.wheelStyle = style;
+    // what the showroom needs to build this wheel again in another style
+    mesh.userData.wheelShape = { width, front: k < 2 };
     steer.name = 'wheel-steer';
     spin.userData.wheel = { side: cutter.side, axle: k >> 1, radius: ring.r } satisfies WheelMark;
     spin.add(mesh);
@@ -105,6 +110,22 @@ function attachWheels(scene: THREE.Object3D, cutters: Cutter[], style: WheelStyl
     holder.add(steer);
     scene.add(holder);
   });
+  // a spare carried on the body (scene extras spareWheel, scripts/car-parts/parts.ts): built as the
+  // others are, in their style, so it takes the rims they do; it neither rolls nor steers
+  const spare = scene.userData.spareWheel as SpareWheel | undefined;
+  if (spare) {
+    const width = Math.round(spare.width * 20) / 20;
+    let shape = shapes.get(String(width));
+    if (!shape) shapes.set(String(width), shape = wheelGeometry(style, width, true));
+    const mesh = new THREE.Mesh(shape, wheelMats);
+    mesh.name = 'spare-wheel';
+    mesh.position.fromArray(spare.position);
+    mesh.quaternion.fromArray(spare.quaternion);
+    mesh.scale.setScalar(spare.radius);
+    mesh.userData.wheelStyle = style;
+    mesh.userData.wheelShape = { width, front: true };
+    scene.add(mesh);
+  }
   // between the first axle and the last, for how far the front wheels turn in a bend
   scene.userData.wheelbase = Math.abs(own(cutters.length - 1).x - own(0).x);
 }

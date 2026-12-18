@@ -1,31 +1,38 @@
-import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
-import { loadCarDecals, loadCarPaint, writeCarDecals, writeCarPaint } from '@/game/save';
+import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { loadCarDecals, loadCarPaint, loadCarStance, writeCarDecals, writeCarPaint, writeCarStance, type CarStance } from '@/game/save';
 import { t } from '@/i18n';
 import type { GaragePaint } from '@/rendering/vehicleLayer/garagePaint';
+import { RIMS, TINTS, restyle, type StanceRange } from '@/rendering/vehicleLayer/carStance';
+import type { WheelStyle } from '@/rendering/vehicleLayer/wheel/wheelStyle';
+import { drawRim } from './rimPicture';
 import { hexToHsv, hsvToHex, type HSV } from './paintColor';
 import styles from './CarPaintPicker.module.css';
 
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
 
-export default function CarPaintPicker({ carId, paint, decals }: { carId: string; paint?: GaragePaint; decals?: boolean }) {
+/** A button's place in the row under the car: its number and how many there are. */
+export type Slot = { '--slot': number; '--slots': number };
+const slot = (at: number, of: number) => ({ '--slot': at, '--slots': of }) as Slot & CSSProperties;
+
+export default function CarPaintPicker({ carId, paint, decals, slots }: { carId: string; paint?: GaragePaint; decals?: boolean; slots: number }) {
   if (!paint) return (
-    <button type="button" className={styles.tile} disabled title={t('paint.unavailable')} aria-label={t('paint.unavailable')}>
+    <button type="button" className={styles.tile} style={slot(0, slots)} disabled title={t('paint.unavailable')} aria-label={t('paint.unavailable')}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
         <circle cx="12" cy="12" r="9" /><path d="M6 6l12 12" />
       </svg>
     </button>
   );
   return <>
-    <Picker carId={carId} paint={paint} />
-    {decals && <Decals carId={carId} paint={paint} />}
+    <Picker carId={carId} paint={paint} slots={slots} />
+    {decals && <Decals carId={carId} paint={paint} slots={slots} />}
   </>;
 }
 
 /** The makers' stripes on or off; without them the body is one plain colour. */
-function Decals({ carId, paint }: { carId: string; paint: GaragePaint }) {
+function Decals({ carId, paint, slots }: { carId: string; paint: GaragePaint; slots: number }) {
   const [on, setOn] = useState(() => loadCarDecals(carId));
   return (
-    <button type="button" className={styles.decals} aria-pressed={on} title={t('paint.decals')} aria-label={t('paint.decals')}
+    <button type="button" className={styles.decals} style={slot(1, slots)} aria-pressed={on} title={t('paint.decals')} aria-label={t('paint.decals')}
       onClick={() => { paint.decals.value = on ? 0 : 1; setOn(!on); writeCarDecals(carId, !on); }}>
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
         <path d="M21 13V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h7z" /><path d="M13 21v-5a3 3 0 0 1 3-3h5" />
@@ -34,7 +41,7 @@ function Decals({ carId, paint }: { carId: string; paint: GaragePaint }) {
   );
 }
 
-function Picker({ carId, paint }: { carId: string; paint: GaragePaint }) {
+function Picker({ carId, paint, slots }: { carId: string; paint: GaragePaint; slots: number }) {
   const [open, setOpen] = useState(false);
   // Keep the hue even when dragging through white or black.
   const [hsv, setHsv] = useState(() => hexToHsv('#' + paint.color.getHexString()));
@@ -108,7 +115,7 @@ function Picker({ carId, paint }: { carId: string; paint: GaragePaint }) {
     <>
       <button type="button" ref={tile} className={styles.tile} title={t('paint.title')} aria-label={t('paint.title')}
         aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen(!open)}
-        style={{ backgroundColor: hex, color: light ? '#15212a' : 'white' }}>
+        style={{ ...slot(0, slots), backgroundColor: hex, color: light ? '#15212a' : 'white' }}>
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
           <path d="m14 5 3-3a3 3 0 0 1 4 4l-3 3m-6-5 8 8m-7-7L4 14c-1 1-1 3-1 4l-1 3 3-1c1 0 3 0 4-1l9-9" />
         </svg>
@@ -141,4 +148,163 @@ function Picker({ carId, paint }: { carId: string; paint: GaragePaint }) {
       )}
     </>
   );
+}
+
+/**
+ * The wheel under the paint: how the car stands on its wheels. The body from lifted to almost on
+ * the floor, and the wheels from out to in under the wings.
+ */
+export function CarStancePicker({ carId, stance: range, at, slots }: { carId: string; stance: StanceRange; at: number; slots: number }) {
+  const [open, setOpen] = useState(false);
+  const [stance, setStance] = useState(() => {
+    const saved = loadCarStance(carId);
+    const fit = (n: number, { low, high }: { low: number; high: number }) => Math.max(low, Math.min(high, n));
+    return { ...saved, ride: fit(saved.ride, range.ride), track: fit(saved.track, range.track) };
+  });
+  const tile = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const panelId = useId();
+
+  function close() {
+    setOpen(false);
+    tile.current?.focus({ preventScroll: true });
+  }
+
+  function change(next: CarStance) {
+    range.set(next);
+    setStance(next);
+    // half a centimetre from the factory is the factory
+    const even = (n: number) => Math.abs(n) < 0.005 ? 0 : n;
+    writeCarStance(carId, { ...next, ride: even(next.ride), track: even(next.track) });
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    panel.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const outside = (e: MouseEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element) || tile.current?.contains(target) || panel.current?.contains(target)) return;
+      if (!target.closest('.car-preview')) setOpen(false);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    };
+    document.addEventListener('click', outside, true);
+    window.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('click', outside, true);
+      window.removeEventListener('keydown', escape, true);
+    };
+  }, [open]);
+
+  const cm = (n: number) => {
+    const whole = Math.round(n * 100);
+    return whole ? (whole > 0 ? '+' : '−') + Math.abs(whole) + ' ' + t('ride.cm') : t('ride.stock');
+  };
+  // millimetres in steps of five, so the factory height is a step of its own
+  const slider = (key: 'ride' | 'track', label: string, low: string, high: string) => (
+    <div className={styles.setting}>
+      <div className={styles.row}>
+        <strong>{label}</strong>
+        <span className={styles.hex}>{cm(stance[key])}</span>
+      </div>
+      <input type="range" className={styles.slider} aria-label={label}
+        min={Math.ceil(range[key].low * 200) * 5} max={Math.floor(range[key].high * 200) * 5} step={5}
+        value={Math.round(stance[key] * 1000)}
+        onChange={e => change({ ...stance, [key]: e.target.valueAsNumber / 1000 })} />
+      <div className={styles.ends}><span>{low}</span><span>{high}</span></div>
+    </div>
+  );
+
+  return (
+    <>
+      <button type="button" ref={tile} className={styles.ride} style={slot(at, slots)} title={t('ride.title')} aria-label={t('ride.title')}
+        aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen(!open)}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+          <circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2.5" />
+          <path d="M12 3v6.5M12 14.5V21M3.4 9.2l6.2 2M14.4 12.8l6.2 2M6.7 19.3l3.8-5.2M13.5 9.9l3.8-5.2" strokeWidth="1.6" />
+        </svg>
+      </button>
+      {open && (
+        <div ref={panel} id={panelId} className={styles.popover} role="dialog" aria-label={t('ride.title')}>
+          {slider('ride', t('ride.title'), t('ride.low'), t('ride.high'))}
+          {slider('track', t('ride.track'), t('ride.narrow'), t('ride.wide'))}
+          <PictureMenus menus={[
+            range.rims && {
+              label: t('ride.rims'), current: stance.rim, pick: (rim?: string) => change({ ...stance, rim }),
+              options: [undefined, ...Object.keys(RIMS)].map(rim => ({
+                key: rim, name: t(rim ? `ride.rim.${rim}` as 'ride.rim.five' : 'ride.own'), style: restyle(range.own, rim, stance.tint),
+              })),
+            },
+            {
+              label: t('ride.tint'), current: stance.tint, pick: (tint?: string) => change({ ...stance, tint }),
+              options: [undefined, ...Object.keys(TINTS)].map(tint => ({
+                key: tint, name: t(tint ? `ride.tint.${tint}` as 'ride.tint.chrome' : 'ride.own'), style: restyle(range.own, stance.rim, tint),
+              })),
+            },
+          ]} />
+          <div className={styles.row}>
+            <button type="button" className={styles.reset}
+              disabled={!Math.round(stance.ride * 100) && !Math.round(stance.track * 100) && !stance.rim && !stance.tint}
+              onClick={() => change({ ride: 0, track: 0 })}>{t('ride.stock')}</button>
+            <button type="button" className={styles.done} onClick={close}>{t('paint.done')}</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+type Menu = { label: string; options: { key?: string; name: string; style: WheelStyle }[]; current?: string; pick: (key?: string) => void };
+
+/**
+ * Picks among wheels, side by side: each a button with the one on now drawn; the open one's
+ * choices drawn close together under them all (the rim's shape, its colour).
+ */
+function PictureMenus({ menus }: { menus: (Menu | false)[] }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const listId = useId();
+  const shown = menus.filter((menu): menu is Menu => !!menu);
+  const chosen = (menu: Menu) => menu.options.find(option => option.key === menu.current) ?? menu.options[0];
+  const list = open !== null ? shown[open] : undefined;
+  return (
+    <div className={styles.setting}>
+      <div className={styles.menus}>
+        {shown.map((menu, k) => (
+          <div key={menu.label} className={styles.setting}>
+            <strong>{menu.label}</strong>
+            <button type="button" className={styles.rimButton} aria-haspopup="listbox" aria-expanded={open === k}
+              aria-controls={open === k ? listId : undefined} onClick={() => setOpen(open === k ? null : k)}>
+              <RimPicture style={chosen(menu).style} size={30} />
+              <span>{chosen(menu).name}</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden>
+                <path d={open === k ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'} />
+              </svg>
+            </button>
+          </div>
+        ))}
+      </div>
+      {list && (
+        <div id={listId} className={styles.rimList} role="listbox" aria-label={list.label}>
+          {list.options.map(option => (
+            <button key={option.key ?? 'own'} type="button" role="option" aria-selected={option === chosen(list)}
+              title={option.name} aria-label={option.name} onClick={() => { list.pick(option.key); setOpen(null); }}>
+              <RimPicture style={option.style} size={52} />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RimPicture({ style, size }: { style: WheelStyle; size: number }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const key = JSON.stringify(style);
+  useEffect(() => { if (canvas.current) drawRim(canvas.current, style); }, [key]);
+  const pixels = Math.round(size * Math.min(2, typeof devicePixelRatio === 'number' ? devicePixelRatio : 1));
+  return <canvas ref={canvas} width={pixels} height={pixels} style={{ width: size, height: size }} aria-hidden />;
 }

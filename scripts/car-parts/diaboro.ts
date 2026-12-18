@@ -54,26 +54,27 @@ function wheelWell(x: number, y: number, radius: number, width: number, side: nu
 /** The dark recesses and the polished parts. `middle`: with fewer sides, for the middle model (45-140 m off). */
 export function diaboroParts(box: THREE.Box3, middle: boolean): Parts {
   const dark: THREE.BufferGeometry[] = [];
-  const bright = [scoop(middle ? 8 : 32)];
+  const bright = [scoop(middle ? 8 : 20)];
   dark.push(new THREE.BoxGeometry(3, 25, 129).translate(580, 263, 0));
 
   // Turn a section around the longitudinal axis. Radii can go back inwards
   // at the end of a pipe, leaving a hollow bore behind a bright rolled rim.
-  function turn(x: number, y: number, z: number, yaw: number, profile: number[][], color?: string) {
-    const part = new THREE.LatheGeometry(profile.map(([r, d]) => new THREE.Vector2(r, d)), middle ? 6 : color ? 24 : 16)
+  function turn(x: number, y: number, z: number, yaw: number, profile: number[][], color?: string, sides = 16) {
+    const part = new THREE.LatheGeometry(profile.map(([r, d]) => new THREE.Vector2(r, d)), middle ? 6 : sides)
       .rotateZ(-Math.PI / 2).rotateY(yaw).translate(x, y, z);
     if (!color) { dark.push(part); return; }
     bright.push(tinted(part, color));
   }
 
   for (const side of [-1, 1]) {
-    dark.push(...wheelWell(795, 70, 95, 82, side, middle ? 10 : 24), ...wheelWell(283, 73, 95, 56, side, middle ? 10 : 24));
+    dark.push(...wheelWell(795, 70, 95, 82, side, middle ? 10 : 18), ...wheelWell(283, 73, 95, 56, side, middle ? 10 : 18));
     const { end, height, offsets } = diaboroPipes;
     dark.push(new THREE.BoxGeometry(72, 40, 120).translate(945, 67, side * 107.5));
     for (const offset of offsets) {
       const z = side * offset;
-      turn(end, height, z, 0, [[13, -92], [13.5, -2], [13, 0], [11, 0], [10.5, -2]], '#c7ced5');
-      turn(end, height, z, 0, [[10.6, -1.5], [10.6, -23], [0, -23]]);
+      // (the pipes need not be perfectly round: few sides)
+      turn(end, height, z, 0, [[13, -92], [13.5, -2], [13, 0], [11, 0], [10.5, -2]], '#c7ced5', 10);
+      turn(end, height, z, 0, [[10.6, -1.5], [10.6, -23], [0, -23]], undefined, 8);
     }
     for (const outer of [false, true]) {
       const z = side * (outer ? 181 : 132);

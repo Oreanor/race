@@ -108,6 +108,52 @@ export function onCarDecals(listener: (id: string, on: boolean) => void) {
   return () => decalListeners.delete(listener);
 }
 
+// How each car stands on its wheels, in metres from the factory: the body's height over them
+// (negative: lower) and how far each wheel sits out (negative: in, under the wing); and the rims
+// picked for it, their shape and colour (none: its own).
+export type CarStance = { ride: number; track: number; rim?: string; tint?: string };
+const STANCE_STORE = 'cityRider.stance';
+let stances: Map<string, CarStance> | undefined;
+const stanceListeners = new Set<(id: string, stance: CarStance) => void>();
+const metres = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < 1 ? n : 0;
+
+function carStances() {
+  if (stances) return stances;
+  stances = new Map();
+  try {
+    const saved = JSON.parse(localStorage.getItem(STANCE_STORE) ?? '{}');
+    for (const [id, stance] of Object.entries(saved)) {
+      if (!stance || typeof stance !== 'object') continue;
+      const { ride, track, rim, tint } = stance as Record<string, unknown>;
+      const kept: CarStance = { ride: metres(ride), track: metres(track) };
+      if (typeof rim === 'string') kept.rim = rim;
+      if (typeof tint === 'string') kept.tint = tint;
+      if (kept.ride || kept.track || kept.rim || kept.tint) stances.set(id, kept);
+    }
+  } catch { /* missing, unreadable or private storage */ }
+  return stances;
+}
+
+export function loadCarStance(id: string): CarStance {
+  return carStances().get(id) ?? { ride: 0, track: 0 };
+}
+
+export function writeCarStance(id: string, stance: CarStance) {
+  const saved = carStances();
+  if (stance.ride || stance.track || stance.rim || stance.tint) saved.set(id, { ...stance });
+  else saved.delete(id);
+  try {
+    if (saved.size) localStorage.setItem(STANCE_STORE, JSON.stringify(Object.fromEntries(saved)));
+    else localStorage.removeItem(STANCE_STORE);
+  } catch { /* private mode: this session only */ }
+  for (const listener of stanceListeners) listener(id, stance);
+}
+
+export function onCarStance(listener: (id: string, stance: CarStance) => void) {
+  stanceListeners.add(listener);
+  return () => stanceListeners.delete(listener);
+}
+
 /** Where the save left the car, as PlayerCarry.at takes it. */
 export const savedSpot = ({ position, heading, roadAltitude, roofAltitude, jetParked }: GameSave) =>
   ({ position, heading, roadAltitude, roofAltitude, jetParked });

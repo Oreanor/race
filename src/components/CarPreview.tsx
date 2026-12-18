@@ -4,9 +4,10 @@ import * as THREE from 'three';
 import { loadCar, disposeObject } from '@/rendering/VehicleLayer';
 import { applyBeaconPower } from '@/rendering/vehicleLayer/carModel';
 import { garagePaint, type GaragePaint } from '@/rendering/vehicleLayer/garagePaint';
-import { loadCarDecals, loadCarPaint } from '@/game/save';
+import { loadCarDecals, loadCarPaint, loadCarStance } from '@/game/save';
+import { carStance, type StanceRange } from '@/rendering/vehicleLayer/carStance';
 import { hasDecals } from '@/rendering/vehicleLayer/bodyPaint';
-import CarPaintPicker from './CarPaintPicker';
+import CarPaintPicker, { CarStancePicker } from './CarPaintPicker';
 import { rollWheels } from '@/rendering/vehicleLayer/wheel/carWheels';
 import type { Car } from '@/config/vehicle.config';
 import { t } from '@/i18n';
@@ -19,6 +20,7 @@ export default function CarPreview({ car, cars }: { car: Car; cars: Car[] }) {
   const zoom = useRef(1);
   const [loading, setLoading] = useState(true);
   const [finish, setFinish] = useState<{ car: Car; paint: GaragePaint }>();
+  const [stance, setStance] = useState<{ car: Car; stance: StanceRange }>();
   const lang = useLang();
   useEffect(() => {
     const el = host.current!;
@@ -80,14 +82,17 @@ export default function CarPreview({ car, cars }: { car: Car; cars: Car[] }) {
 
     const frameCar = () => {
       const width = Math.max(1, el.clientWidth);
-      const aspect = width / Math.max(1, el.clientHeight);
+      // the row of buttons under the car keeps a strip of its own
+      const row = scope === el ? 0 : Math.min(48, el.clientHeight * 0.25);
+      const tall = Math.max(1, el.clientHeight - row);
+      const aspect = width / tall;
       const clearWidth = scope === el ? 0.94 : Math.max(0.65, 1 - 92 / width);
       const halfHeight = Math.max(projectedHeight / 0.92, reach / (aspect * clearWidth)) * zoom.current;
       const distance = 2 * reach + height + 1;
       camera.left = -halfHeight * aspect;
       camera.right = halfHeight * aspect;
       camera.top = halfHeight;
-      camera.bottom = -halfHeight;
+      camera.bottom = -halfHeight * (1 + 2 * row / tall);
       camera.far = Math.max(100, distance + 2 * reach);
       camera.updateProjectionMatrix();
       camera.position.set(0, center.y + rise * distance, level * distance);
@@ -160,6 +165,10 @@ export default function CarPreview({ car, cars }: { car: Car; cars: Car[] }) {
       }
       setFinish(paint ? { car, paint } : undefined);
       const fit = measure(m);
+      // measured at the factory height, so the camera does not follow the body down
+      const range = carStance(m);
+      range?.set(loadCarStance(car.id));
+      setStance(range ? { car, stance: range } : undefined);
       ({ reach, projectedHeight, height } = fit);
       center.y = fit.y;
       const pivot = new THREE.Group();
@@ -177,6 +186,7 @@ export default function CarPreview({ car, cars }: { car: Car; cars: Car[] }) {
       if (selected !== spec) {
         if (model) { scene.remove(model); renderer.clear(); }
         setFinish(undefined);
+        setStance(undefined);
         model = undefined;
         selected = spec;
         delete el.dataset.error;
@@ -314,13 +324,18 @@ export default function CarPreview({ car, cars }: { car: Car; cars: Car[] }) {
     const el = host.current;
     if (el?.dataset.error) el.dataset.error = t('car.preview');
   }, [lang]);
+  // the row of buttons under the car: the paint, the makers' stripes, the wheels
+  const paint = finish?.car === car ? finish.paint : undefined;
+  const decals = !!paint && hasDecals(car.path);
+  const wheels = stance?.car === car ? stance.stance : undefined;
+  const slots = 1 + Number(decals) + Number(!!wheels);
   return (
     <>
       <div className="car-preview" ref={host}>
         {loading && <span className="car-preview-spinner" aria-hidden />}
       </div>
-      <CarPaintPicker key={car.id} carId={car.id} paint={finish?.car === car ? finish.paint : undefined}
-        decals={hasDecals(car.path)} />
+      <CarPaintPicker key={car.id} carId={car.id} paint={paint} decals={decals} slots={slots} />
+      {wheels && <CarStancePicker key={'stance' + car.id} carId={car.id} stance={wheels} at={slots - 1} slots={slots} />}
     </>
   );
 }

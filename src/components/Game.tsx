@@ -96,7 +96,7 @@ function cityNote(city: City) {
   if (!builtIn) return city.note || t('place.pin');
   return t(`note.${city.name}` as MessageKey);
 }
-import CarCarousel from './CarCarousel';
+import CarShowroom from './CarShowroom';
 import FuelGauge from './FuelGauge';
 import KeysHelp from './KeysHelp';
 import RulesDialog from './RulesDialog';
@@ -1093,7 +1093,7 @@ export default function Game() {
       }
       if (e.code !== 'KeyW' || e.repeat) return;
       if (drivingRef.current || !booted) return;
-      if (!(garageIds.includes(introCars[car].id) || isShopCar(introCars[car].id) && carPrice(introCars[car]) <= purse)) return;
+      if (!garageIds.includes(introCars[car].id)) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
       e.preventDefault();
       setApproaching(true);
@@ -1212,12 +1212,20 @@ export default function Game() {
   }, [driving, place]);
 
   const query = search.trim().toLowerCase();
-  const starterPrice = carPrice(introCars[car]);
   const ownsStarter = garageIds.includes(introCars[car].id);
-  const missionLocked = !ownsStarter && !isShopCar(introCars[car].id);
   // the fighter is not won but stolen off an airfield, the service cars off the kerb
-  const lockedText = t(introCars[car].id === FIGHTER_ID ? 'garage.stealOnly' : SERVICE_IDS.has(introCars[car].id) ? 'garage.stealService' : 'garage.missionOnly');
-  const canBuyStarter = ownsStarter || !missionLocked && starterPrice <= purse;
+  const lockedText = (id: string) => t(id === FIGHTER_ID ? 'garage.stealOnly' : SERVICE_IDS.has(id) ? 'garage.stealService' : 'garage.missionOnly');
+  /** Buy a car in the garage, before setting off: the money and the car kept in the save there is. */
+  const buyInGarage = (carId: string) => {
+    const left = engine.current?.buyFromGarage(carId);
+    if (left == null) return;
+    keepPurse(left);
+    const garage = [...new Set([...garageIds, carId])];
+    setGarageIds(garage);
+    if (carryRef.current) carryRef.current = { ...carryRef.current, money: left, garage };
+    const save = loadSave();
+    if (save) writeSave({ ...save, money: Math.floor(left), garage });
+  };
   const chosen = (c: City) => c.name === place.name && Math.abs(c.coords[0] - place.coords[0]) < 1e-4 && Math.abs(c.coords[1] - place.coords[1]) < 1e-4;
   const option = (c: City) => (
     <button
@@ -1336,58 +1344,58 @@ export default function Game() {
                       </>
                     ) : (
                       <>
-                        <input
-                          className="ui-input intro-name"
-                          aria-label={t('net.name')}
-                          placeholder={defaultName}
-                          maxLength={24}
-                          value={playerName}
-                          onChange={e => {
-                            const value = e.target.value;
-                            setPlayerName(value);
-                            try { localStorage.setItem('cityRider.name', value.trim()); } catch { /* private mode */ }
-                            engine.current?.joinNetwork(value.trim() || defaultName);
-                          }}
-                        />
-                        <CarCarousel index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))} cars={shownCars} badge={ownsStarter ? t('intro.owned') : ''}>
-                          <div className="car-deal">
-                            <span>{t('dealer.price')}</span>
-                            <strong className={canBuyStarter ? undefined : 'is-broke'}>{missionLocked ? lockedText : <Price value={starterPrice} />}</strong>
+                        <CarShowroom cars={shownCars} index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))}
+                          money={purse} owned={garageIds} onBuy={buyInGarage}
+                          locked={entry => isShopCar(entry.id) ? null : lockedText(entry.id)} />
+                        {/* who and where to: beside the car, high up, so the cities found drop down clear */}
+                        <div className="intro-trip">
+                          <input
+                            className="ui-input intro-name"
+                            aria-label={t('net.name')}
+                            placeholder={defaultName}
+                            maxLength={24}
+                            value={playerName}
+                            onChange={e => {
+                              const value = e.target.value;
+                              setPlayerName(value);
+                              try { localStorage.setItem('cityRider.name', value.trim()); } catch { /* private mode */ }
+                              engine.current?.joinNetwork(value.trim() || defaultName);
+                            }}
+                          />
+                          <div className="city-search">
+                            <label className="search intro-dest">
+                              <span className="intro-dest-label">{t('intro.destination')}</span>
+                              <input
+                                className="ui-input intro-city"
+                                aria-label={t('intro.destination')}
+                                placeholder={placeLabel(place).name}
+                                value={search}
+                                onFocus={() => setSearchOpen(search.trim().length >= 2)}
+                                onChange={e => {
+                                  const value = e.target.value;
+                                  setSearch(value);
+                                  setSearchOpen(value.trim().length >= 2);
+                                }}
+                              />
+                            </label>
+                            {searchOpen && query.length >= 2 && (
+                              <div className="city-list">
+                                {found.map(option)}
+                                {looking && <p className="empty">{t('search.looking')}</p>}
+                                {!looking && searchFailed && <p className="empty">{t('search.failed')}</p>}
+                                {!looking && !searchFailed && !found.length && <p className="empty">{t('search.none')}</p>}
+                              </div>
+                            )}
                           </div>
-                        </CarCarousel>
-                        <div className="city-search">
-                          <label className="search intro-dest">
-                            <span className="intro-dest-label">{t('intro.destination')}</span>
-                            <input
-                              className="ui-input intro-city"
-                              aria-label={t('intro.destination')}
-                              placeholder={placeLabel(place).name}
-                              value={search}
-                              onFocus={() => setSearchOpen(search.trim().length >= 2)}
-                              onChange={e => {
-                                const value = e.target.value;
-                                setSearch(value);
-                                setSearchOpen(value.trim().length >= 2);
-                              }}
-                            />
-                          </label>
-                          {searchOpen && query.length >= 2 && (
-                            <div className="city-list">
-                              {found.map(option)}
-                              {looking && <p className="empty">{t('search.looking')}</p>}
-                              {!looking && searchFailed && <p className="empty">{t('search.failed')}</p>}
-                              {!looking && !searchFailed && !found.length && <p className="empty">{t('search.none')}</p>}
-                            </div>
-                          )}
+                          <button
+                            className="ui-btn drive"
+                            disabled={!ownsStarter}
+                            title={ownsStarter ? undefined : t('intro.buyFirst')}
+                            onClick={() => { setApproaching(true); setDriving(true); setSettingsOpen(false); }}
+                          >
+                            {t('drive')}
+                          </button>
                         </div>
-                        <button
-                          className="ui-btn drive"
-                          disabled={!canBuyStarter}
-                          title={canBuyStarter ? undefined : missionLocked ? lockedText : t('dialog.broke')}
-                          onClick={() => { setApproaching(true); setDriving(true); setSettingsOpen(false); }}
-                        >
-                          {t('drive')}
-                        </button>
                       </>
                     )}
                   </div>

@@ -4,10 +4,39 @@ import { metalSheen } from '../metalSheen.ts';
 import { isFitting } from './carFittings.ts';
 import { carFinish, glassCoat, glassTint } from './carGlass.ts';
 
-/** The Diaboro's exhausts, in thousandths of its length: where the pipes end, how high and how far out each is. */
+/** The Diaboro's exhausts, in thousandths of its length: where the pipes end, how high and how far out each is (scripts/car-parts builds them). */
 export const diaboroPipes = { end: 1026, height: 60, offsets: [64, 93, 122, 151] };
+/** The Audi quattro's two pipes, left of the middle (+z), in thousandths of its length: where they end, how high, how far out, how wide (scripts/car-parts builds them). */
+export const audiPipes = { end: 993, height: 93, offsets: [47, 69], radius: 5 };
 /** The Howler's stacks behind its cab, in thousandths of its length: how far back, how far out, how high their mouths are. */
 export const howlerStacks = { x: 433, z: 104, top: 313 };
+
+/**
+ * Where a car's exhaust pipes open, measured off its file, in thousandths of its length: x back from the
+ * nose, y up from the floor, z out from the middle (each pipe listed once, both sides). `up`: stacks
+ * standing up behind the cab, their smoke rises; otherwise it is blown out behind. A car not listed shows
+ * no pipe of its own: its smoke comes from under the back corners.
+ */
+export interface Exhaust { pipes: readonly (readonly [number, number, number])[]; up?: boolean; size?: number }
+const mirrored = (x: number, y: number, ...zs: number[]) => zs.flatMap(z => z ? [[x, y, -z], [x, y, z]] as const : [[x, y, 0]] as const);
+export const exhausts: Record<string, Exhaust> = {
+  'ferrari-diaboro.glb': { pipes: mirrored(diaboroPipes.end, diaboroPipes.height, ...diaboroPipes.offsets) },
+  'ferrari-f40.glb': { pipes: mirrored(1006, 75, 0, 25) },
+  'laferrari.glb': { pipes: mirrored(990, 47, 23) },
+  'mustang-65.glb': { pipes: mirrored(991, 90, 123) },
+  'mustang-2018.glb': { pipes: mirrored(985, 50, 97, 127) },
+  'audi-quattro-87.glb': { pipes: audiPipes.offsets.map(z => [audiPipes.end, audiPipes.height, z] as const) },
+  'vaz2108.glb': { pipes: mirrored(998, 73, 66, 90) },
+  'gallardo-police.glb': { pipes: mirrored(983, 96, 124) },
+  'gt40.glb': { pipes: mirrored(993, 116, 11) },
+  'mclaren-f1-gtr.glb': { pipes: mirrored(1000, 54, 0) },
+  // the jet nozzle in the tail: one wide mouth
+  'batmobile.glb': { pipes: mirrored(967, 72, 0), size: 1.8 },
+  'howler.glb': { pipes: mirrored(howlerStacks.x, howlerStacks.top, howlerStacks.z), up: true },
+  'optimus.glb': { pipes: mirrored(344, 450, 144), up: true },
+};
+/** The car's exhaust by its model's path (see `exhausts`). */
+export const exhaustOf = (path: string) => exhausts[path.slice(path.lastIndexOf('/') + 1)];
 
 /** brighter than white paint in the sun: a lit tube blooms in the game's frame */
 const GLOW = 1.9;

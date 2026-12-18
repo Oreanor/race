@@ -9,7 +9,7 @@ import { tinted, type LitParts } from './parts.ts';
 // from the body's lowest point, z to the car's left from the middle. `s` is the side, 1 or -1.
 
 type P = [x: number, y: number, z: number];
-type Finish = keyof LitParts;
+type Finish = Exclude<keyof LitParts, 'spare'>;
 type Paint = { color: string; finish: Finish };
 export type Detail = 'near' | 'mid' | 'far';
 

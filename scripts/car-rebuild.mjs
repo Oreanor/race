@@ -16,6 +16,31 @@ import { inFireLadders } from './car-body-fixes.mjs';
 
 const { LEVELS, ROOT, bakeParts, dropParts, fittedGlass, gameBox, partsOf } = await import('./car-parts/bake.mjs');
 const { fitPanes, seedPanes } = await import('./car-parts/fitGlass.mjs');
+const THREE = await import('three');
+const { mergeVertices } = await import('three/examples/jsm/utils/BufferGeometryUtils.js');
+const { MeshoptSimplifier } = await import('meshoptimizer');
+await MeshoptSimplifier.ready;
+
+/**
+ * The panes for a model seen from further off: glass is smooth, so a few triangles keep its shape; the
+ * outline may give a little (error, a share of each pane's size).
+ */
+function coarseGlass(panes, share, error) {
+  return panes.map(pane => {
+    const bare = new THREE.BufferGeometry();
+    bare.setAttribute('position', pane.attributes.position);
+    if (pane.index) bare.setIndex(pane.index);
+    const welded = mergeVertices(bare, 1e-4);
+    const index = new Uint32Array(welded.index.array), position = new Float32Array(welded.attributes.position.array);
+    const [kept] = MeshoptSimplifier.simplify(index, position, 3, Math.max(6, Math.floor(index.length * share / 3) * 3), error, []);
+    if (!kept.length) return pane;
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', welded.attributes.position.clone());
+    out.setIndex(new THREE.BufferAttribute(new Uint32Array(kept), 1));
+    out.computeVertexNormals();
+    return out;
+  });
+}
 const { roundLamps, lampsOf, placeLamps, measuredLamps } = await import('./car-parts/roundLamps.mjs');
 const lampsFound = new Map();
 const { Body } = await import('./car-parts/body.mjs');
@@ -39,7 +64,7 @@ const TRIANGLES = 16000, DRIFT = 0.6;
  */
 // the howler's cab scan is a lump of dents: smoothed hard
 // the Diaboro's scan is kept as it was: its whole body and its many fittings on top
-const LIGHT = { howler: { triangles: 6000, drift: 1.8, lowest: -0.15, fair: 40 }, 'ferrari-diaboro': { triangles: 30000 } };
+const LIGHT = { howler: { triangles: 6000, drift: 1.8, lowest: -0.15, fair: 40 }, 'ferrari-diaboro': { triangles: 18000 } };
 /** the same for the middle level, shown from 45 m on */
 const MID_TRIANGLES = 4500, MID_DRIFT = 4;
 /**
@@ -104,8 +129,8 @@ for (const name of names) {
       const { fitted: glass, exact, report } = fitPanes(body, panes, level === 'far');
       if (body.ownGlass) glass.push(...body.ownGlass);
       console.log(`${level}/${name} glass: ${report.join(' | ')}`);
-      fittedGlass.set(`${name}/${level}`, glass);
-      if (level === 'near') fittedGlass.set(`${name}/mid`, glass);
+      fittedGlass.set(`${name}/${level}`, level === 'far' ? coarseGlass(glass, 0.05, 0.02) : glass);
+      if (level === 'near') fittedGlass.set(`${name}/mid`, coarseGlass(glass, 0.1, 0.01));
       const torn = body.dropBehind(exact);
       const hidden = body.dropHidden(glass, level === 'near' ? LIGHT[name]?.lowest : undefined);
       let middle = null;

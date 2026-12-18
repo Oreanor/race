@@ -1,8 +1,7 @@
 import * as THREE from 'three';
 import { stylePresets } from '../../src/app/wheels/stylePresets.ts';
-import { wheelGeometry } from '../../src/rendering/vehicleLayer/wheel/wheelModel.ts';
 import { defaultWheelStyle, type WheelStyle } from '../../src/rendering/vehicleLayer/wheel/wheelStyle.ts';
-import { tinted, type Parts } from './parts.ts';
+import { tinted, type Parts, type SpareWheel } from './parts.ts';
 
 const spareStyle: WheelStyle = {
   ...defaultWheelStyle,
@@ -28,7 +27,9 @@ export function tudorParts(box: THREE.Box3, middle: boolean): Parts {
   }
   const vertical = new THREE.Vector3(0, 1, 0);
 
-  const spare = spareWheel(middle);
+  // the near model's spare is built in the game, in the wheels' style (scene extras spareWheel);
+  // the middle one, seen from 45 m, keeps a rough one of its own
+  const spare = middle ? spareWheel() : new THREE.Group();
   spare.position.set(-0.049, 0.242, 0);
   spare.rotation.set(0, Math.PI / 2, 0.13, 'ZYX');
   spare.scale.setScalar(0.103);
@@ -72,34 +73,30 @@ export function tudorParts(box: THREE.Box3, middle: boolean): Parts {
     fittings.add(lamp);
   }
   fittings.updateMatrixWorld(true);
+  if (!middle) {
+    const position = new THREE.Vector3(), quaternion = new THREE.Quaternion(), scale = new THREE.Vector3();
+    spare.matrixWorld.decompose(position, quaternion, scale);
+    parts.spare = { position: position.toArray(), quaternion: quaternion.toArray(), radius: scale.x, width: SPARE_WIDTH } satisfies SpareWheel;
+  }
   fittings.traverse((child) => {
     if (!(child instanceof THREE.Mesh)) return;
-    parts[child.userData.finish as keyof Parts].push(child.geometry.applyMatrix4(child.matrixWorld));
+    parts[child.userData.finish as "matte" | "bright"].push(child.geometry.applyMatrix4(child.matrixWorld));
   });
   return parts;
 }
 
-/** A unit wheel facing +Z: the rubber and what is dark behind the disc matte, the metal bright. */
-function spareWheel(middle: boolean) {
+/** the spare's tyre, in its radii */
+const SPARE_WIDTH = 0.34;
+
+/** The middle model's spare: a unit wheel facing +Z, a tyre and a flat disc. */
+function spareWheel() {
   const wheel = new THREE.Group();
   const add = (geometry: THREE.BufferGeometry, finish: keyof Parts) => {
     const part = new THREE.Mesh(geometry);
     part.userData.finish = finish;
     wheel.add(part);
   };
-  if (middle) {
-    add(tinted(new THREE.CylinderGeometry(1, 1, 0.34, 14).rotateX(Math.PI / 2).translate(0, 0, -0.17), '#161616'), 'matte');
-    add(tinted(new THREE.CircleGeometry(spareStyle.rim, 12).translate(0, 0, 0.02), new THREE.Color(spareStyle.metal).multiplyScalar(0.55)), 'bright');
-    return wheel;
-  }
-  const whole = wheelGeometry(spareStyle, 0.34), rubber = whole.groups[0].count;
-  for (const [start, end, finish] of [[0, rubber, 'matte'], [rubber, whole.attributes.position.count, 'bright']] as const) {
-    const geometry = new THREE.BufferGeometry();
-    for (const name of ['position', 'normal', 'color']) {
-      const { array } = whole.getAttribute(name);
-      geometry.setAttribute(name, new THREE.BufferAttribute(array.slice(start * 3, end * 3), 3));
-    }
-    add(geometry, finish);
-  }
+  add(tinted(new THREE.CylinderGeometry(1, 1, SPARE_WIDTH, 14).rotateX(Math.PI / 2).translate(0, 0, -SPARE_WIDTH / 2), '#161616'), 'matte');
+  add(tinted(new THREE.CircleGeometry(spareStyle.rim, 12).translate(0, 0, 0.02), new THREE.Color(spareStyle.metal).multiplyScalar(0.55)), 'bright');
   return wheel;
 }

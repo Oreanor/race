@@ -1834,6 +1834,20 @@ export class GameEngine {
     return this.altitude < roof + 1 ? Math.max(roof, this.altitude) : roof;
   }
 
+  /**
+   * Buy a car in the garage before setting off: its full price, into the garage, as the
+   * showroom sells. Only a car for sale and within the purse; the money left, or null.
+   */
+  buyFromGarage(carId: string): number | null {
+    // (the purse and the garage are read in once a run, setTargetVehicles: not before)
+    if (!this.runReady || this.driving || this.garage.has(carId) || !isShopCar(carId)) return null;
+    const car = carsConfig.find(entry => entry.id === carId);
+    if (!car || carPrice(car) > this.playerMoney) return null;
+    this.playerMoney -= carPrice(car);
+    this.garage.add(car.id);
+    return this.playerMoney;
+  }
+
   /** Snapshot for localStorage so a refresh lands back mid-drive. */
   snapshot(place: { name: string; country: string; coords: [number, number] }): GameSave | null {
     if (!this.runReady) return null;

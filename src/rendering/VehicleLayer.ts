@@ -41,11 +41,12 @@ import { WORM_ARCH_BITE, WORM_ARCH_SPAN, WORM_SLAM_HIT } from '@/game/mech/Worm'
 import { LizardShadow, prepareSilhouette, type ShadowReceiver } from './vehicleLayer/lizardShadow.ts';
 import { buildUfo, buildUfoShadow } from './mech/Ufo.ts';
 import { BATTLE_PAINT, factionPaint } from '@/game/events/Battle';
-import { loadCarDecals, loadCarPaint, onCarDecals, onCarPaint } from '@/game/save';
+import { loadCarDecals, loadCarPaint, loadCarStance, onCarDecals, onCarPaint, onCarStance } from '@/game/save';
+import { carStance } from './vehicleLayer/carStance.ts';
 import { garagePaint, type GaragePaint } from './vehicleLayer/garagePaint.ts';
 import { buildFighter, buildFighterShadow, FIGHTER_HARDPOINTS, FIGHTER_SHADOW_LENGTH, FIGHTER_SHADOW_WIDTH, placeFighterRollPivot, setFighterGear, updateFighterJets, updateFighterRockets } from './vehicleLayer/fighterModel.ts';
 import { mountTimeMachineJets, updateTimeMachineJets } from './vehicleLayer/timeMachineJets.ts';
-import { diaboroPipes, howlerStacks } from './vehicleLayer/carFinishes.ts';
+import { exhaustOf } from './vehicleLayer/carFinishes.ts';
 
 import type { Pose } from '@/game/VehiclePose';
 import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
@@ -5285,19 +5286,20 @@ export function vehicleLayer(
 
   const spawn = (side: number, now: number) => {
     const lean = pitch();
-    const howler = currentCar.id === '03';
-    // Howler: twin stacks behind the cab, straight up; others: rear pipes
+    // the car's own pipes where it has them (a stack's smoke rises); else from under the back corners
+    const exhaust = exhaustOf(currentCar.path);
+    const stacks = !!exhaust?.up;
     const len = currentCar.length;
-    let back = howler ? len * (0.5 - howlerStacks.x / 1000) : -len * 0.56;
-    let rise = howler ? len * howlerStacks.top / 1000 : 0.55;
-    let x: number;
-    if (currentCar.id === '01') {
-      const { end, height, offsets } = diaboroPipes;
-      back = len * (0.5 - end / 1000);
-      rise = len * height / 1000;
-      x = side * len * offsets[Math.floor(Math.random() * offsets.length)] / 1000;
-    } else {
-      x = side * (howler ? len * howlerStacks.z / 1000 : 0.62 + Math.random() * 0.12);
+    let back = -len * 0.56, rise = 0.55, x = side * (0.62 + Math.random() * 0.12);
+    if (exhaust) {
+      // a pipe on this side (or in the middle); a car with its pipes to one side puffs from them all
+      const near = exhaust.pipes.filter(([, , z]) => z * side >= 0);
+      const pipes = near.length ? near : exhaust.pipes;
+      const [px, py, pz] = pipes[Math.floor(Math.random() * pipes.length)];
+      back = len * (0.5 - px / 1000);
+      rise = len * py / 1000;
+      // +z is the car's left, as in its file
+      x = len * pz / 1000;
     }
     // nose-up lean lowers the tail pipe / tips the stacks
     const y = rise * Math.cos(lean) + back * Math.sin(lean);
@@ -5307,7 +5309,7 @@ export function vehicleLayer(
     cursor += 1;
     puff.active = true;
     puff.place = offsetPosition(vehicle.position, -x * Math.cos(heading) + z * Math.sin(heading), x * Math.sin(heading) + z * Math.cos(heading));
-    if (howler) {
+    if (stacks) {
       // only rise — motion leaves the plume behind
       puff.east = (Math.random() - 0.5) * 0.08;
       puff.north = (Math.random() - 0.5) * 0.08;
@@ -5320,7 +5322,7 @@ export function vehicleLayer(
       puff.north = -Math.cos(heading) * backPush + (Math.random() - 0.5) * 0.1;
       puff.rise = 0.7;
       puff.life = 1100 + Math.random() * 400;
-      puff.size = 0.9 + Math.random() * 0.35;
+      puff.size = (0.9 + Math.random() * 0.35) * (exhaust?.size ?? 1);
     }
     puff.up = y;
     puff.born = now;
@@ -5346,6 +5348,15 @@ export function vehicleLayer(
     playerPaint.decals.value = on ? 1 : 0;
     map?.triggerRepaint();
   });
+  // the ride height and track picked in the showroom
+  let playerModel: THREE.Object3D | undefined;
+  const unsubscribeStance = onCarStance((id, stance) => {
+    if (!playerModel || currentCar.id !== id) return;
+    carStance(playerModel)?.set(stance);
+    // rims put on now have new materials: they need the haze the rest of the car has
+    hazeObject(playerModel);
+    map?.triggerRepaint();
+  });
   function installCarModel(model: THREE.Group) {
     for (const child of [...root.children]) {
       root.remove(child);
@@ -5365,6 +5376,8 @@ export function vehicleLayer(
     if (currentCar.id === TIME_MACHINE_ID) {
       mountTimeMachineJets(model, currentCar.length, model.userData.width ?? currentCar.length * 0.44);
     }
+    playerModel = model;
+    carStance(model)?.set(loadCarStance(currentCar.id));
     applyBeacons();
     hazeObject(model);
     if (typeof model.userData.width === 'number') carWidth = model.userData.width;
@@ -5499,6 +5512,7 @@ export function vehicleLayer(
 
   function loadPlayerCar(next: Car, announce: boolean) {
     playerPaint = undefined;
+    playerModel = undefined;
     if (currentCar.id === TIME_MACHINE_ID) updateTimeMachineJets(root.children[0], 0);
     currentCar = next;
     playerFlame = 0;
@@ -6567,8 +6581,9 @@ export function vehicleLayer(
       const onTyres = wheeled && !onWater(here);
       if (wheeled && vehicle.throttle && now - lastSpawn > 45) {
         lastSpawn = now;
-        // a tail pipe under the water blows bubbles and no smoke (the Howler's stacks stand clear of it)
-        const pipe = currentCar.id === '03' ? currentCar.length * howlerStacks.top / 1000 : 0.3;
+        // a tail pipe under the water blows bubbles and no smoke (the stacks of the Howler and the Optimus stand clear of it)
+        const exhaust = exhaustOf(currentCar.path);
+        const pipe = exhaust ? currentCar.length * Math.min(...exhaust.pipes.map(([, y]) => y)) / 1000 : 0.3;
         const tail = offsetPosition(here, -Math.sin(heading) * currentCar.length * 0.52, -Math.cos(heading) * currentCar.length * 0.52);
         const level = onWater(tail) ? map.waterLevelAt(tail) : null;
         if (level != null && carAlt + pipe < level) {
@@ -7513,6 +7528,7 @@ export function vehicleLayer(
       unsubscribeNear();
       unsubscribePaint();
       unsubscribeDecals();
+      unsubscribeStance();
       releaseStartup?.();
       for (const object of warmKept) disposeObject(object);
       warmKept.length = 0;
