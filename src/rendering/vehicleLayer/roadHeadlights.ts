@@ -35,7 +35,7 @@ const lenses: Record<string, Lenses> = {
   '/models/audi-quattro-87.glb': [130, 147, 432.6, 432.6, 439.9, 439.9], // rectangular headlights
   '/models/datsun-280zx-turbo.glb': [143, 140, 406.5, 406.6, 401.1, 400.9],
   '/models/bmw-m3-e30.glb': [136, 136, 460.1, 460.1, 394.6, 394.9],
-  '/models/vw-passat-b3.glb': [115, 140, 460, 460, 456.7, 456.7],
+  '/models/vw-passat-b3.glb': [115, 140, 460, 460, 458.7, 458.7],
 };
 
 export function placeRoadHeadlights(pair: THREE.Group, body: THREE.Group, car: Car, near = true) {

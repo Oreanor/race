@@ -18,6 +18,10 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const STEP_RISE = 2.4;
 /** laid glass off the skin under it: more than the skin moves when it is simplified */
 const LAID = 1, RECESS = 3;
+/** a closed window's glass behind the sheet it replaces: its own frame is the one rim round it, no step of ours */
+const FLUSH = 0.8;
+/** glass fitted to the scan's own: this far behind it */
+const SHEET_INSET = 0.5;
 /** the most triangles a sheet of the scan's glass has */
 const SHEET_TRIANGLES = +(process.env.SHEET_TRIANGLES ?? 800);
 /** how sharply the skin bends (its depth against its four neighbours') where a closed window's frame is */
@@ -161,12 +165,14 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
   // (one that fills nearly all of it is the window itself: out with it all, and the glass fitted to the
   // frame it leaves, even and with no gap at its corners)
   let opened = null, footprint = drawn;
+  // where the scan's glass was: its shape is the one the glass keeps (a screen bent back at its ends)
+  const sheetAt = new Float32Array(cells).fill(NaN);
   if (sheets.length && covered > 0.2 * drawnCells) {
     opened = sheets;
     const whole = covered >= 0.85 * drawnCells;
     if (whole) footprint = Uint8Array.from(drawn);
     // only inside the drawing: a sheet running on over a pillar leaves the pillar its frame
-    for (let c = 0; c < cells; c++) if ((whole || drawn[c]) && owner[c] >= 0 && sheets.includes(pieceOf[owner[c]])) { depth[c] = -Infinity; if (whole) footprint[c] = 1; }
+    for (let c = 0; c < cells; c++) if ((whole || drawn[c]) && owner[c] >= 0 && sheets.includes(pieceOf[owner[c]])) { sheetAt[c] = depth[c]; depth[c] = -Infinity; if (whole) footprint[c] = 1; }
   }
 
   // the frame's own surface, a plane through the skin round the drawn pane (it may sit off it)
@@ -231,7 +237,7 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
   if (process.env.GLASS_DEBUG) debugMaps.push({ W, H, owner, depth: Float32Array.from(depth, (d, c) => d - level(plane, c)), drawn, region, plane });
   let area = 0, drawnArea = 0;
   for (let c = 0; c < cells; c++) { area += region[c]; drawnArea += drawn[c]; }
-  let mode = 'hole', glass = new Float32Array(cells), cutHere = [];
+  let mode = 'hole', glass = new Float32Array(cells), cutHere = [], recess = RECESS;
   if (spilt || !seeds || area < 0.25 * drawnArea) {
     const out = fallback(spilt ? 'no frame all round' : seeds ? 'small hole' : 'no hole');
     if (out) return out;
@@ -242,7 +248,9 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
    */
   function fallback(why) {
     glass = new Float32Array(cells);
-    const closed = closedWindow();
+    let closed = closedWindow();
+    // a rough outline lies inside the window: a crumple in a corner of the scan's sheet does not bite into it
+    if (closed && seed) { const inner = shrink(drawn, W, H, Math.round(4 / STEP)); closed = closed.map((v, c) => v || (inner[c] && Number.isFinite(depth[c])) ? 1 : 0); }
     // nothing at all parts the window from the body: the glass lies on it as drawn, nothing cut
     region = closed ?? Uint8Array.from(drawn, (v, c) => v && Number.isFinite(depth[c]) ? 1 : 0);
     mode = closed ? 'closed' : 'laid';
@@ -276,7 +284,8 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     const lift = Math.min(4, Math.max(0, above[Math.floor(0.98 * (above.length - 1))] ?? 0));
     // set into the window, not laid on it: the skin there (the scan's own window, painted like the body)
     // goes, and the glass sits a little behind where it was, so that the frame round it stands proud
-    for (let c = 0; c < cells; c++) if (region[c]) glass[c] = base(c) - RECESS;
+    if (closed) recess = FLUSH;
+    for (let c = 0; c < cells; c++) if (region[c]) glass[c] = base(c) - recess;
     if (!closed) return { note: `set in the body as drawn (${why})`, fitted: insert(region, region, glass, lift), exact: null, laid: true, cut: cutHere };
     return null;
   }
@@ -352,6 +361,16 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
       if (off < 2.5) for (let c = 0; c < cells; c++) if (region[c]) glass[c] = fit(c);
     }
   }
+  // the scan's own glass over most of the hole: its curve, where it was (not the frame's, flatter and behind it)
+  if (opened) {
+    const kept = region.map((v, c) => v && Number.isFinite(sheetAt[c]) ? 1 : 0);
+    let count = 0;
+    for (let c = 0; c < cells; c++) count += kept[c];
+    if (count > 0.5 * area) {
+      const fit = smoothest(kept, c => sheetAt[c]);
+      for (let c = 0; c < cells; c++) if (region[c]) glass[c] = fit(c) + RECESS - SHEET_INSET;
+    }
+  }
   // the body in front of the glass so found over much of it: a closed window after all (it bends away)
   let blocked = 0;
   for (let c = 0; c < cells; c++) if (region[c] && depth[c] > glass[c] - 1) blocked++;
@@ -394,7 +413,7 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
    * The pane set into the body along one clean line: the hull of the window's cells, so its edge runs
    * straight from corner to corner and does not follow the grid. The skin over the window goes up to
    * that line (a triangle across it is cut there), the pane is laid out from it, and a seal runs from
-   * the cut edge down to the pane. `lift`: how far the skin stands over the pane's surface besides RECESS.
+   * the cut edge down to the pane. `lift`: how far the skin stands over the pane's surface besides the recess.
    */
   function insert(cellsIn, valued, surface, lift) {
     // the pane's depth anywhere: one even curved sheet through it, for glass has no dents
@@ -405,7 +424,7 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
       const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j, i1 = Math.min(W - 1, i + 1), j1 = Math.min(H - 1, j + 1);
       return (near[at(i, j)] * (1 - fx) + near[at(i1, j)] * fx) * (1 - fy) + (near[at(i, j1)] * (1 - fx) + near[at(i1, j1)] * fx) * fy;
     };
-    const skinAt = (a, b) => paneAt(a, b) + RECESS + lift;
+    const skinAt = (a, b) => paneAt(a, b) + recess + lift;
     // the outline: the hull of the cells' corners, counter-clockwise; a window drawn by hand is all of it
     // the opening, where a quarter light's frame or a lump of skin made it look shut (and on a coarse
     // body, whose openings run on over pillars and roof, it is the drawing alone)
@@ -546,19 +565,21 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
   }
 
   /**
-   * The even curved sheet (depth a quadratic of the grid's two ways) that fits `value` over `mask` best,
+   * The even curved sheet (depth a quadratic of the grid's two ways, with a fourth power across) that fits `value` over `mask` best,
    * fitted again without what lies far off it (a bump, a fold, a strip of frame).
    */
   function smoothest(mask, value) {
-    const terms = c => { const u = (c % W) / W - 0.5, v = Math.floor(c / W) / H - 0.5; return [1, u, v, u * u, v * v, u * v]; };
+    // (and the fourth power across: a screen flat in the middle may bend back at its ends)
+    const terms = c => { const u = (c % W) / W - 0.5, v = Math.floor(c / W) / H - 0.5; return [1, u, v, u * u, v * v, u * v, u ** 4, u * u * v]; };
+    const N = 8;
     let weights = null, spread = Infinity;
     for (let round = 0; round < 3; round++) {
-      const A = Array.from({ length: 6 }, () => new Float64Array(6)), B = new Float64Array(6), misses = [];
+      const A = Array.from({ length: N }, () => new Float64Array(N)), B = new Float64Array(N), misses = [];
       for (let c = 0; c < cells; c++) {
         if (!mask[c]) continue;
         const t = terms(c), d = value(c);
         if (weights) { const miss = Math.abs(d - t.reduce((sum, x, k) => sum + x * weights[k], 0)); if (miss > 2.5 * spread) continue; }
-        for (let a = 0; a < 6; a++) { B[a] += t[a] * d; for (let b = 0; b < 6; b++) A[a][b] += t[a] * t[b]; }
+        for (let a = 0; a < N; a++) { B[a] += t[a] * d; for (let b = 0; b < N; b++) A[a][b] += t[a] * t[b]; }
       }
       weights = solveSmall(A, B);
       for (let c = 0; c < cells; c++) if (mask[c]) misses.push(Math.abs(value(c) - terms(c).reduce((sum, x, k) => sum + x * weights[k], 0)));
@@ -695,10 +716,10 @@ export const SEEDS = {
     { look: 'front', points: [[-135, 207], [135, 207], [125, 272], [-125, 272]] },
   ],
   'gaz-24-militia': [
-    { look: 'side', points: [[333, 176], [392, 176], [392, 240]] },
-    { look: 'side', points: [[401, 176], [492, 176], [492, 243], [401, 243]] },
-    { look: 'side', points: [[513, 176], [622, 176], [622, 245], [513, 245]] },
-    { look: 'side', points: [[632, 176], [680, 176], [632, 240]] },
+    { look: 'side', points: [[333, 170], [392, 170], [392, 240]] },
+    { look: 'side', points: [[401, 170], [492, 170], [492, 243], [401, 243]] },
+    { look: 'side', points: [[513, 170], [622, 170], [622, 245], [513, 245]] },
+    { look: 'side', points: [[632, 170], [680, 170], [632, 240]] },
     { look: 'front', points: [[-148, 182], [148, 182], [136, 255], [122, 262], [-122, 262], [-136, 255]] },
     { look: 'back', points: [[-148, 183], [148, 183], [134, 250], [120, 257], [-120, 257], [-134, 250]] },
   ],
@@ -748,7 +769,10 @@ export function seedPanes(body, name) {
   const { translation = [0, 0, 0], scale = [1, 1, 1] } = body.node, origin = [body.low[0], body.low[1], body.middle];
   const toModel = p => p.map((v, k) => (v * body.size / 1000 + origin[k]) * scale[k] + translation[k]);
   const panes = [];
-  for (const [n, { look, points }] of [...(SEEDS[name] ?? []), ...profileSeeds(name)].entries()) {
+  // (the profiles' heights are from the floor the tyres stand on, which is below the body's lowest point)
+  const floor = Math.min(...body.wheels().map(w => w.y - w.r));
+  for (const [n, { look, points: drawn, fromFloor }] of [...(SEEDS[name] ?? []), ...profileSeeds(name)].entries()) {
+    const points = fromFloor ? drawn.map(([a, b]) => [a, b + floor]) : drawn;
     for (const side of look === 'side' ? [1, -1] : [1]) {
       const key = [name, n, side].join('/');
       const corners = seedCorners.get(key) ?? points.map(([a, b]) => {
@@ -838,7 +862,7 @@ const PROFILES = {
 function profileSeeds(name) {
   const { sides = [], ends = [] } = PROFILES[name] ?? {}, seeds = [];
   for (const [bottom, top, lowStart, lowEnd, highStart, highEnd] of sides)
-    seeds.push({ look: 'side', points: [[lowStart, bottom], [lowEnd, bottom], [highEnd, top], [highStart, top]] });
+    seeds.push({ look: 'side', fromFloor: true, points: [[lowStart, bottom], [lowEnd, bottom], [highEnd, top], [highStart, top]] });
   for (const [start, end, w0, w1, , bow] of ends) {
     const points = [];
     for (let k = 0; k <= 6; k++) { const z = -w0 + 2 * w0 * k / 6; points.push([start + Math.max(bow, 0) * (z / w0) ** 2, z]); }

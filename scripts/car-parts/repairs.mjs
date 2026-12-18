@@ -5,6 +5,7 @@ import { button } from './body.mjs';
 import { timeMachineBody } from './timeMachineBody.mjs';
 import { busBody } from './busBody.mjs';
 import { haulerBody, haulerMachinery } from './hauler.ts';
+import { audiRearBody } from './audiRear.mjs';
 
 const FRONT = [-1, 0, 0];
 /** A round mudguard over a wheel: a band of a cylinder round x along z, its outer side closed. */
@@ -226,6 +227,7 @@ export const repairs = {
     }
   },
   'audi-quattro-87'(body, far) {
+    audiRearBody(body, far);
     if (far) return;
     // the badge in the grille came out as a lump
     body.drop((x, y, z) => x > 25 && x < 80 && y > 99 && y < 131 && Math.abs(z) < 40);
@@ -362,23 +364,27 @@ export const repairs = {
   },
   'supra-82'(body, far) {
     body.dropPiecesIn(120, 150, -1, 30, 140, 185);
-    // the louvres over the rear window were a crumpled washboard: all of it off, and plain steps in
-    // its place going down towards the tail, its sides closed
-    // (the steps lie down on the hatch: the washboard went whole, its flat base and its mounts at the roof too)
+    // the louvres over the rear window were a crumpled washboard: all of it off (its flat base and its
+    // mounts at the roof too), and clean slats in its place going down towards the tail, its sides closed
     body.dropPiecesIn(700, 965, 170, 270, -120, 120);
-    const bed = x => 235 - 0.2875 * (x - 788), [x0, x1, half, count] = [752, 962, 112, 7], pitch = (x1 - x0) / count;
-    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > x0 - 4 && x < x1 + 4 && Math.abs(z) < half + 6 && y > bed(x) - 5); });
-    const top = k => bed(x0 + k * pitch) + 3, floor = x => bed(x) - 7, across = [-half, 0, half];
-    const profile = [[x0, floor(x0)]];
-    for (let k = 0; k < count; k++) profile.push([x0 + k * pitch, top(k)], [x0 + (k + 1) * pitch, top(k)]);
-    profile.push([x1, floor(x1)]);
+    // (thin slats on the hatch, each a sharp tooth: up at 45 degrees, straight down at its back, then
+    // flat along the hatch to the next; the hatch is crowned across and falls off at the tail)
+    const bed = x => 235 - 0.2875 * (x - 788), [x0, x1, half, count] = [752, 962, 112, 24], pitch = (x1 - x0) / count;
+    const hatch = (x, z) => bed(x) - 3.6 - 0.0004 * z * z - 0.09 * Math.max(0, x - 915);
+    body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > x0 - 4 && x < x1 + 4 && Math.abs(z) < half + 6 && y > hatch(x, z) + 0.2); });
+    const [LOW, TIP] = [0.3, 3], across = steps(-half, half, 16);
+    // (the run of the 45-degree face: it climbs as far as it goes, the hatch falling away under it)
+    const run = (TIP - LOW) / (1 + 0.2875);
+    const profile = [[x0, -0.5]];
+    for (let k = 0; k < count; k++) { const a = x0 + k * pitch, b = a + run; profile.push([a, LOW], [b, TIP], [b, LOW]); }
+    profile.push([x1, -0.5]);
     for (let p = 0; p + 1 < profile.length; p++) {
       const [[xa, ya], [xb, yb]] = [profile[p], profile[p + 1]];
-      // a tread faces up, a riser faces the tail (the first one the roof)
-      const out = ya === yb ? [0, 1, 0] : xa === xb ? [p === 0 ? -1 : 1, 0, 0] : [0, 1, 0];
-      body.sheet(across.map(z => [[xa, ya, z], [xb, yb, z]]), out);
+      // a slat's face looks up, its sharp back and the end at the tail look back, the first end at the roof
+      const out = xa === xb ? [p === 0 ? -1 : 1, 0, 0] : [0, 1, 0];
+      body.sheet(across.map(z => [[xa, hatch(xa, z) + ya, z], [xb, hatch(xb, z) + yb, z]]), out);
     }
-    for (const side of [1, -1]) body.sheet([profile.map(([x, y]) => [x, y, side * half]), profile.map(([x]) => [x, floor(x), side * half])], [0, 0, side]);
+    for (const side of [1, -1]) { const z = side * half; body.sheet([profile.map(([x, y]) => [x, hatch(x, z) + y, z]), profile.map(([x]) => [x, hatch(x, z) - 0.5, z])], [0, 0, side]); }
     if (far) return;
     // between the headlamps and under the bumper hung crooked wires: straight bars
     body.drop((x, y, z) => x < 40 && y > 89 && y < 111.5 && Math.abs(z) < 84);
