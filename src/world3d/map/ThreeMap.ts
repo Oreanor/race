@@ -214,6 +214,10 @@ export class ThreeMarker {
 const TIME_ROLL_MS = 1000;
 /** T held this long (ms) is a hold, not a tap */
 const TIME_HOLD_DELAY_MS = 200;
+/** a second tap of T this soon (ms) after the first one's release is a double tap: the next of TIME_PRESETS */
+const TIME_DOUBLE_TAP_MS = 350;
+/** the times of day a double tap of T steps through, in the day's order */
+const TIME_PRESETS = ['morning', 'day', 'evening', 'night'] as const;
 /** while T is held the clock runs a whole day in 12 s */
 const TIME_HOLD_RATE = 86400 / 12;
 /** and the clocks on screen go in steps this long (ms): every zone's offset is a whole number of them */
@@ -275,12 +279,14 @@ export class ThreeMap {
   /** real time, a typical morning / day / evening / night of today here, or wherever holding T left the clock */
   private timeMode: TimeMode | 'held' = 'real';
   /** key T is down: since when, and when the clock was last moved on (0 until it counts as a hold) */
-  private timeHold: { down: number; last: number } | null = null;
+  private timeHold: { down: number; last: number; before: { mode: TimeMode | 'held'; at: number }; back: boolean } | null = null;
+  /** the last tap of T: when it was let go, and the sky it found (a double tap steps on from that, not from the real time the tap rolled to) */
+  private timeTap: { up: number; before: { mode: TimeMode | 'held'; at: number } } | null = null;
   /** the step of the held clock last said */
   private timeHoldSaid = 0;
   /** when the towns' glow in the night sky was last measured (it needs the houses around) */
   private glowClock = 0;
-  /** Shift+T: the place's real season or a chosen one (local to this player) */
+  /** Alt+T: the place's real season or a chosen one (local to this player) */
   private seasonMode: SeasonMode = 'real';
   private seasonClock = 0;
   /** the season blended toward, asked for at most once a second (the place's local time costs ~0.7 ms) */
@@ -1214,15 +1220,39 @@ export class ThreeMap {
     return null;
   }
 
-  /** Key T released: a tap goes back to the local time, a hold leaves the clock where it got to. */
-  private timeKeyUp() {
+  /**
+   * Key T released (at: the key event's own time): a tap goes back to the local time (a tap of Shift+T
+   * does nothing), a hold leaves the clock where it got to.
+   */
+  private timeKeyUp(at = performance.now()) {
     const hold = this.timeHold;
     this.timeHold = null;
-    if (hold && !hold.last) this.setTimeMode('real');
-    else if (hold) this.sayHeldTime();
+    this.timeTap = null;
+    if (hold?.back && !hold.last) return;
+    if (hold && !hold.last) {
+      this.timeTap = { up: at, before: hold.before };
+      this.setTimeMode('real');
+    } else if (hold) this.sayHeldTime();
   }
 
-  /** While T is held the clock runs on from the time shown, TIME_HOLD_RATE times faster than real (frame by frame, see TIME_HOLD_FRAME_MS). */
+  /** Double tap of T: the next preset after the sky the first tap found (on round the presets if it was one). */
+  private nextTimePreset(before: { mode: TimeMode | 'held'; at: number }) {
+    const i = TIME_PRESETS.indexOf(before.mode as typeof TIME_PRESETS[number]);
+    if (i >= 0) return TIME_PRESETS[(i + 1) % TIME_PRESETS.length];
+    // the real or a held clock: the preset that comes soonest after it (a quarter of an hour on, not the one just reached)
+    const [lng, lat] = this.camera.state.center;
+    let best: typeof TIME_PRESETS[number] = 'day';
+    let soonest = Infinity;
+    for (const preset of TIME_PRESETS) {
+      for (const day of [-1, 0, 1]) {
+        const ahead = timeFor(preset, new Date(before.at + day * 86400000), lat, lng).getTime() - before.at;
+        if (ahead > 15 * 60000 && ahead < soonest) { soonest = ahead; best = preset; }
+      }
+    }
+    return best;
+  }
+
+  /** While T is held the clock runs on from the time shown, TIME_HOLD_RATE times faster than real (frame by frame, see TIME_HOLD_FRAME_MS); Shift+T, back. */
   private advanceHeldTime(now: number) {
     const hold = this.timeHold;
     if (!hold || now - hold.down < TIME_HOLD_DELAY_MS) return;
@@ -1234,7 +1264,7 @@ export class ThreeMap {
       this.timeMode = 'held';
       hold.last = hold.down + TIME_HOLD_DELAY_MS;
     }
-    this.modeDate = new Date(this.modeDate!.getTime() + Math.min(TIME_HOLD_FRAME_MS, now - hold.last) * TIME_HOLD_RATE);
+    this.modeDate = new Date(this.modeDate!.getTime() + (hold.back ? -1 : 1) * Math.min(TIME_HOLD_FRAME_MS, now - hold.last) * TIME_HOLD_RATE);
     hold.last = now;
     if (Math.floor(this.modeDate.getTime() / TIME_HOLD_STEP) !== this.timeHoldSaid) this.sayHeldTime();
   }
@@ -2778,15 +2808,30 @@ export class ThreeMap {
     listen(window, 'keydown', ((e: KeyboardEvent) => {
       if (e.code !== 'KeyT' || e.repeat) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.shiftKey) this.cycleSeason();
-      else {
-        // a tap or a hold: told apart on release (timeKeyUp) or by the frame (advanceHeldTime)
-        this.timeHold = { down: performance.now(), last: 0 };
+      // Alt+T: the season (Ctrl+T is the browser's new tab, the page never gets it)
+      if (e.altKey) {
+        e.preventDefault();
+        this.timeHold = this.timeTap = null;
+        this.cycleSeason();
+        return;
+      }
+      // the keys' own times: a frame that hangs between the taps (the first one starts the sky rolling) does not part them
+      if (!e.shiftKey && this.timeTap && e.timeStamp - this.timeTap.up < TIME_DOUBLE_TAP_MS) {
+        const { before } = this.timeTap;
+        this.timeTap = null;
+        this.timeHold = null;
+        this.setTimeMode(this.nextTimePreset(before));
+      } else {
+        // a tap or a hold: told apart on release (timeKeyUp) or by the frame (advanceHeldTime); with Shift
+        // a hold runs the clock back
+        const [lng, lat] = this.camera.state.center;
+        this.timeHold = { down: performance.now(), last: 0, before: { mode: this.timeMode, at: this.shownTime(lat, lng).getTime() }, back: e.shiftKey };
+        this.timeTap = null;
         this.triggerRepaint();
       }
     }) as EventListener);
     listen(window, 'keyup', ((e: KeyboardEvent) => {
-      if (e.code === 'KeyT') this.timeKeyUp();
+      if (e.code === 'KeyT') this.timeKeyUp(e.timeStamp);
     }) as EventListener);
     // the key's release is lost with the focus: the clock stops where it is
     listen(window, 'blur', () => { if (this.timeHold?.last) this.timeKeyUp(); else this.timeHold = null; });

@@ -139,7 +139,7 @@
    Light by default; `.game-shell[data-theme=night]` switches to night.
    ====================================================================== */
 :root{
-  --ui-bg:#ffffffcc;--ui-soft:#f2f5f6c8;--ui-line:#e3e9eccc;
+  --ui-bg:#ffffffd9;--ui-soft:#f2f5f6d4;--ui-line:#e3e9eccc;
   --ui-ink:#22313a;--ui-muted:#6c7b84;
   --ui-accent:#3b5f78;--ui-accent-hover:#4a7391;--ui-accent-ink:#ffffff;
   --ui-alert:#d9533f;--ui-good:#2f9e6e;
@@ -150,7 +150,7 @@
   --shell-bg:#e5e8dc;
 }
 .game-shell[data-theme='night']{
-  --ui-bg:#121820cc;--ui-soft:#1c2430cc;--ui-line:#3d4b5caa;
+  --ui-bg:#121820d9;--ui-soft:#1c2430d9;--ui-line:#3d4b5caa;
   --ui-ink:#e6edf4;--ui-muted:#a8b8c6;
   --ui-accent:#7aa8c8;--ui-accent-hover:#8fb9d4;--ui-accent-ink:#0e1620;
   --ui-alert:#ff7a66;--ui-good:#4dcc93;
@@ -181,7 +181,7 @@
   position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:6px;
   width:min(var(--hud-width),calc(100vw - 24px));
 }
-.brand-stage-stack:has(.car-pick){width:min(675px,100%)}
+.brand-stage-stack:has(.car-pick){width:min(608px,100%)}
 .brand-stage .map-loader-bg{
   position:absolute;inset:0;z-index:0;
   background:var(--shell-bg,#e5e8dc);pointer-events:none;
@@ -286,6 +286,8 @@
 .ui-backdrop{position:absolute;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;padding:16px;background:#eef3f566;backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);animation:ui-fade .14s ease-out}
 .ui-dialog{width:min(380px,100%);max-height:calc(100dvh - 32px);overflow:auto;display:flex;flex-direction:column;gap:12px;padding:20px;border-radius:var(--ui-radius);background:var(--ui-bg);color:var(--ui-ink);box-shadow:var(--ui-shadow);font-family:var(--ui-font);animation:ui-rise .16s ease-out}
 .ui-dialog.is-wide{width:min(460px,100%)}
+/* the car service: the garage's cards, as wide as the menu's */
+.ui-dialog:has(.service-garage){width:min(648px,100%)}
 /* how to play: a long read with the car table. Title and button stay put, only the body
    scrolls — inset from the card's edge, with a slim scrollbar in the UI's own colours */
 .ui-dialog.rules{width:min(660px,100%);max-height:calc(100dvh - 72px);overflow:hidden;padding:24px 10px 20px 28px;gap:16px}
@@ -409,16 +411,11 @@
 .intro .car-card .car-number{font-size:11px;color:var(--ui-muted)}
 .intro .car-card .car-name{display:flex;justify-content:space-between;gap:4px;font-size:12px;font-weight:600}
 .intro .car-card .car-name>span:last-child{color:var(--ui-accent)}
-.intro .ui-btn.drive{margin-top:2px!important;width:100%;height:42px!important;font-size:15px!important}
+.intro .ui-btn.drive{height:42px!important;font-size:15px!important}
 .intro .ui-btn.drive:disabled{opacity:.5}
-/* a large stage for the car (645×448 by a 675 card), lower only as far as the card must end on screen:
+/* a large stage for the car (552×336 by a 608 card), lower only as far as the card must end on screen:
    the card starts some 190px down and is about 240px besides the preview */
-.intro .car-pick{--car-preview-height:clamp(142px,calc(100dvh - 446px),448px)}
-.intro .car-pick-name{padding:0 10px 6px}
-.intro .car-pick-name strong{font-size:15px}
-.intro .car-info{padding:0 10px 6px}
-.intro .car-specs div{padding:3px 0}
-.intro .car-deal{padding:6px 10px 8px}
+.intro .car-pick{--car-preview-height:clamp(142px,calc(100dvh - 340px - 3 * var(--stage-gap,26px)),448px)}
 .intro .ui-input{height:38px;font-size:14px}
 .intro .ui-wallet{padding:6px 10px}
 .map-label-filters{position:absolute;z-index:40;left:50%;bottom:18px;top:auto;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:5px;max-width:min(720px,calc(100vw - 24px));padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;pointer-events:none}
@@ -462,29 +459,58 @@
 .map-hint-action{display:inline!important;width:auto!important;height:auto!important;margin:0!important;padding:0!important;border:0;background:none!important;color:var(--ui-accent)!important;font:600 13px var(--ui-font)!important;text-decoration:none!important;cursor:pointer}
 @media (max-width:720px){.map-hint{bottom:12px;white-space:normal;border-radius:14px}}
 
-/* the car carousel (menu and showroom): one car at a time, full width, arrows to flip */
-.car-pick{--car-preview-height:clamp(170px,42dvh,350px);position:relative;border:1.5px solid var(--ui-line);border-radius:var(--ui-radius-sm);background:var(--ui-soft)}
-.car-pick .car-preview{position:relative;height:var(--car-preview-height);width:100%}
+/* the car carousel (menu and showroom), laid out as a collector's card: the car turning on a
+   plain tone, under it a plate (the name in narrow capitals, the numbers, the logo and the
+   car's number), then what can be changed and the deal */
+.car-pick{
+  --car-preview-height:clamp(170px,42dvh,350px);--car-name-height:17px;--card-face:'Bahnschrift','DIN Condensed','Arial Narrow',sans-serif;
+  position:relative;
+}
+/* the card's proportions as an old gum insert's (the Turbo ones): a white-cream border some
+   2.6% of the width, the picture about 1.65 wide to high, a strip under it of a fifth of the
+   picture's height: the name at the left of the first quarter (make and model centred on each other), the numbers in the middle,
+   the logo as high as the make and the number spaced out under it */
+.car-stack{position:relative;isolation:isolate}
+.car-face{position:relative;padding:2.6% 2.6% .8%;background:#f6f4ec;box-shadow:0 1px 4px #0000001f,inset 0 0 0 1px #0000000f}
+/* the crease down the middle of a card that was folded once, pale over the picture too */
+.car-face::after{content:'';position:absolute;z-index:3;top:0;bottom:0;left:50%;width:9px;translate:-50% 0;pointer-events:none;
+  background:linear-gradient(90deg,#0000 0,#ffffff0d 22%,#ffffff2e 42%,#ffffff45 50%,#ffffff21 58%,#00000007 74%,#0000 100%)}
+.car-under{position:absolute;inset:0;z-index:-1;background:#f3f1e8;box-shadow:0 1px 3px #0000001c,inset 0 0 0 1px #0000000f}
+.car-photo{position:relative;overflow:hidden;width:100%;aspect-ratio:1.65;max-height:var(--car-preview-height);box-shadow:0 0 0 1px #00000014;background:linear-gradient(180deg,#e2ecef 0%,#eef1ea 62%,#e5e2d6 100%)}
+.car-pick .car-preview{position:relative;height:100%;width:100%}
 .car-preview-spinner{position:absolute;inset:0;margin:auto;width:22px;height:22px;border:2px solid var(--ui-line,#c4d2da);border-top-color:var(--ui-accent,#3b5f78);border-radius:50%;pointer-events:none;animation:car-preview-spin .7s linear infinite}
 @keyframes car-preview-spin{to{transform:rotate(360deg)}}
-.car-arrow{position:absolute;top:calc(var(--car-preview-height) / 2);transform:translateY(-50%);width:36px;height:36px;border-radius:50%;background:var(--ui-bg);border:1.5px solid var(--ui-line);color:var(--ui-ink);font:600 22px/1 var(--ui-font);display:flex;align-items:center;justify-content:center;padding:0 0 3px}
+.car-arrow{position:absolute;top:50%;transform:translateY(-50%);width:34px;height:34px;border-radius:50%;background:#ffffffcc;border:1.5px solid var(--ui-line);color:var(--ui-ink);font:600 22px/1 var(--ui-font);display:flex;align-items:center;justify-content:center;padding:0 0 3px}
 .car-arrow:hover{border-color:var(--ui-accent);color:var(--ui-accent)}
 .car-arrow.is-prev{left:8px}
 .car-arrow.is-next{right:8px}
-.car-pick-name{display:flex;justify-content:space-between;align-items:baseline;padding:0 12px 10px;font:13px var(--ui-font);color:var(--ui-ink)}
-.car-pick-name span{font-size:11px;color:var(--ui-muted);padding:2px 8px;border:1.5px solid var(--ui-line);border-radius:999px;background:var(--ui-bg)}
+/* the arrows' straight layer: the picture's own box (the card's border, 1.65 wide to high, its cap), not slanted with the card */
+.car-arrows{position:absolute;inset:0;z-index:4;padding:2.6% 2.6% 0;pointer-events:none}
+.car-arrows-box{position:relative;width:100%;aspect-ratio:1.65;max-height:var(--car-preview-height)}
+.car-arrows .car-arrow{pointer-events:auto}
+.car-plate{display:grid;grid-template-columns:27% minmax(0,1fr) 28%;align-items:center;gap:2%;padding:9px 0 7px;color:#1b1f22}
+.car-plate-name{display:grid;justify-self:start;justify-items:center;max-width:100%;min-width:0;text-align:center;padding-left:2px;font-family:var(--card-face);font-stretch:condensed;font-variation-settings:'wdth' 80;text-transform:uppercase;line-height:1}
+.car-plate-name strong{max-width:100%;font-size:27px;font-weight:700;letter-spacing:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.car-plate-name span{max-width:100%;font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.car-pick .car-specs{display:grid;grid-template-columns:max-content max-content;justify-content:center;column-gap:12px;row-gap:2px;margin:0;padding:0;font-family:var(--card-face)}
+.car-pick .car-specs div{display:contents}
+.car-pick .car-specs dt{font:500 12.6px/1.15 var(--card-face);color:#1b1f22}
+.car-pick .car-specs dt::after{content:':'}
+.car-pick .car-specs dd{margin:0;font:500 12.6px/1.15 var(--card-face);color:#1b1f22}
+.car-plate-mark{display:grid;justify-items:center;gap:3px;color:#1b1f22}
+.car-plate-logo{display:flex;align-items:center;gap:5px;font:800 24px/1 var(--ui-font);letter-spacing:-1.1px;white-space:nowrap}
+.car-plate-logo .brand-icon{width:25px;height:25px;display:inline-flex;transform:translateY(2px)}
+.car-plate-logo .brand-icon svg{width:100%;height:100%}
+.car-plate-mark strong{font:900 16px/1 'Arial Black','Segoe UI Black','Segoe UI',Arial,sans-serif;letter-spacing:0}
 @media (max-height:850px){.intro{top:105px}}
 /* short windows: the intro card must end above the map-label chips at the bottom */
-@media (max-height:800px){.intro .car-specs div{padding:2px 0}}
 /* under the car's name: what can be changed on the left, its numbers on the right */
-.car-info{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:2px 12px 10px}
-.car-info .car-specs{padding:0}
+.car-info{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding:12px 2px 2px}
 .car-specs{margin:0;padding:2px 12px 10px}
 .car-specs div{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:5px 0;border-top:1px solid var(--ui-line)}
 .car-specs dt{font:12px var(--ui-font);color:var(--ui-muted)}
 .car-specs dd{margin:0;font:600 12px var(--ui-font);color:var(--ui-ink)}
 
-.car-pick-name strong{font-size:17px;letter-spacing:-.2px}
 /* bounty hunt: red marker and off-screen pointer */
 .bounty-indicator{color:#ff3b4a!important;text-shadow:0 1px 3px #000,0 0 5px #000}
 .bounty-indicator .mission-indicator-arrow{background:#ff3b4a!important}
@@ -579,20 +605,18 @@
 
 .game-shell:not(.is-driving) footer{color:var(--ui-muted);text-shadow:none}
 .server-status{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;margin:22px 0}.server-status-value{display:flex;align-items:center;gap:7px;font-weight:600}.server-status-value i{width:8px;height:8px;border-radius:50%;background:#9aa39a}.server-status-value.is-up i{background:#2fb35a;box-shadow:0 0 6px #2fb35a}.server-status-value.is-down i{background:#d9534f}.server-status-value.is-checking i{animation:boot-pulse 1.1s ease-in-out infinite}
-.car-deal{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:8px 12px 12px;border-top:1px solid var(--ui-line);font:12px var(--ui-font);color:var(--ui-muted)}.car-deal strong{font:700 14px var(--ui-font);color:var(--ui-ink)}
 /* under the car in the carousel: always takes its line, so the plaque never jumps */
-.car-buy{padding:0 12px 12px}.car-buy .ui-btn{width:100%}
-.intro .car-buy{padding:0 10px 10px}
-/* the trip plaque and the car card centred as one block: the card moves right by half the plaque
-   and its gap (264 + 18), and further only if the plaque would leave the screen */
-.brand-stage .intro:has(.intro-trip){translate:max(141px,calc(294px - (100vw - 675px) / 2)) 0}
-/* who and where to: a plaque of its own beside the car's card, at its top, so the cities found
-   drop down clear of it; on the left, where the paint panel does not open */
-.intro .intro-trip{
-  position:absolute;top:0;right:calc(100% + 18px);width:264px;box-sizing:border-box;
-  display:flex;flex-direction:column;gap:8px;padding:14px;
-  border-radius:var(--ui-radius);background:var(--ui-bg);box-shadow:var(--ui-shadow);font-family:var(--ui-font);color:var(--ui-ink);
-}
+.car-buy{display:flex;flex-direction:column;align-items:stretch;gap:8px;flex-shrink:0}.car-buy .ui-btn{width:auto!important;min-width:164px;padding-inline:18px}
+.intro .car-buy{padding:0}
+/* the plaque drags by its background (useDragPlaques) */
+.intro .trip-card{cursor:grab}
+.intro .is-dragged{cursor:grabbing;user-select:none}
+/* who and where to: one line over the card, the name, the purse, the city (its finds drop down) */
+.intro .intro-trip{display:flex;align-items:center;gap:14px;margin:0 0 10px}
+.intro .intro-field{display:flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0}
+.intro .intro-trip .city-search{flex:1 1 0;min-width:0;width:auto}
+/* the purse in the line's right corner */
+.intro .intro-trip .intro-purse{order:3;margin-left:auto}
 
 /* Map pins: label + range + tip (tip matches offscreen arrow 16×22) */
 .map-pin{display:flex;flex-direction:column;align-items:center;gap:4px;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;pointer-events:none;white-space:nowrap}
@@ -675,9 +699,9 @@
 .roster-hud,.wallet-hud,.map-marker-layer,.map-label-filters{transition:opacity .45s ease,visibility 0s}
 .roster-hud.is-hidden,.wallet-hud.is-hidden,.game-shell:not(.is-driving) .map-marker-layer,.map-label-filters.is-hidden{opacity:0;visibility:hidden;transition:opacity .45s ease,visibility 0s .45s}
 .trip-card .ui-input.intro-name,.trip-card .ui-input.intro-city{font-weight:800;font-size:17px;color:var(--ui-ink)}
-.trip-card .ui-input.intro-name{text-align:center;font-size:19px}
+.trip-card .ui-input.intro-name{width:11em;font-size:17px;background:var(--ui-soft);border:1px solid var(--ui-line);padding:0 12px}
 /* the purse under the name, as large: the corner wallet is hidden in the menu */
-.trip-card .intro-purse{display:flex;justify-content:center;padding:2px 0 4px}
+.trip-card .intro-purse{display:flex;justify-content:center;flex:none;padding:0}
 .trip-card .intro-purse .price{font-size:19px;font-weight:800;gap:2px}
 .trip-card .intro-purse .money-coin{width:12px;height:19px;margin-right:4px}
 .trip-card .ui-input.intro-name::placeholder,.trip-card .ui-input.intro-city::placeholder{color:var(--ui-ink);opacity:1;font-weight:800}
@@ -731,15 +755,21 @@
 /* the city's loading screen sits under the brand stage: the logo stays on it, light on the picture */
 .brand-stage .map-loader-bg,.game-shell[data-theme='night'] .brand-stage .map-loader-bg{background:transparent}
 .brand-stage .stage-brand{transition:color .7s ease,text-shadow .7s ease,margin-bottom var(--brand-rise)}
-.brand-stage.is-booting .stage-brand{color:#fff7e0;text-shadow:0 2px 4px #000a,0 4px 18px #0008}
-.brand-stage.is-booting .brand-icon{filter:drop-shadow(0 2px 4px #000a)}
+/* one colour for the logo in every state and theme: its shadow keeps it readable on any map */
+.brand-stage .stage-brand,.game-shell[data-theme='night'] .stage-brand,.brand-stage.is-map-dark .stage-brand{color:#fff7e0;text-shadow:0 2px 4px #000a,0 4px 18px #0008}
+.brand-stage .brand-icon,.brand-stage.is-map-dark .brand-icon{filter:drop-shadow(0 2px 4px #000a)}
 .brand-stage.is-booting .boot-preload{visibility:hidden}
 .trip-card .search .ui-input.intro-city{background:var(--ui-soft);border:1px solid var(--ui-line);padding:0 12px}
-/* the start screen: the logo halfway between the top of the screen and the card (the gap above it
-   equals the gap below it), the card about the middle of the screen when there is room */
-.brand-stage{--stage-gap:max(10px,calc(25vh - 164px))}
-.brand-stage.is-revealing,.brand-stage.is-ready{padding-top:var(--stage-gap)}
-.brand-stage.is-revealing .stage-brand,.brand-stage.is-ready .stage-brand{margin-bottom:calc(var(--stage-gap) - 6px)}
+/* the start screen fills the window's height. The logo's line is drawn no taller than its letters
+   (64px), and the card besides its picture takes some 264px: 328px. The picture takes what the
+   room leaves, up to its own 1.65 width-to-height at the card's width (some 336px); the room,
+   three gaps' worth, goes less round the logo (0.7 of a gap above it and under it) and more
+   under the card (1.6), as the eye wants air at the foot. The gaps round the logo are measured
+   from what is drawn: the wheel and letters start some 10px into the line and end some 2px past
+   it (the wheel is let down 6px), so the margin under it is 12px more than the room above */
+.brand-stage{--stage-gap:max(3.5vh,calc((100dvh - 676px) / 3))}
+.brand-stage.is-revealing,.brand-stage.is-ready{padding-top:calc(var(--stage-gap) * .7);padding-bottom:calc(var(--stage-gap) * 1.6)}
+.brand-stage.is-revealing .stage-brand,.brand-stage.is-ready .stage-brand{line-height:64px;margin-bottom:calc(var(--stage-gap) * .7 + 6px)}
 @media(max-width:800px){.brand-stage{--stage-gap:max(10px,calc(25vh - 140px))}}
 /* the rules' car table fits the dialog: no sideways scroll, long names and notes wrap */
 .rules-table{overflow-x:visible}

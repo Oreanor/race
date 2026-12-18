@@ -255,6 +255,22 @@ test('the entrance stays fixed and the combat rotations include every dragon lin
   assert.deepEqual(heard, new Set(linesFor('dragon')));
 });
 
+test('the horn key makes the dragon say a random line, not over itself and not the one just said', async t => {
+  const { sound, played } = radioFixture(t);
+  assert.equal(sound.dragonTaunt(), true);
+  assert.equal(sound.dragonTaunt(), false, 'a second press while the first line loads is ignored');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(played.length, 1);
+  assert.equal(played[0][0], '/sfx/voices/dragon.mp3');
+  assert.equal(sound.dragonTaunt(), false, 'a second press while the line plays is ignored');
+  const first = Object.entries(cuts.dragon).find(([, cut]) => cut[0] === played[0][1])[0];
+  sound.radio = undefined;
+  sound.ctx.currentTime = 1;
+  assert.equal(sound.dragonTaunt(), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.notEqual(played[1][1], cuts.dragon[first][0]);
+});
+
 test('a nearby spiral announces Purging fire over the roar, even on a busy channel', async t => {
   const { sound, played, requests } = radioFixture(t);
   const roars = [];

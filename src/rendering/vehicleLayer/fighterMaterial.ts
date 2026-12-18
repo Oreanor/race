@@ -11,6 +11,18 @@ uniform vec3 uAircraftBelly;
 uniform vec3 uAircraftCamoLight;
 uniform vec3 uAircraftCamoDark;
 uniform float uAircraftCamo;
+uniform vec3 uAircraftPaint;
+uniform vec3 uAircraftStock;
+
+// A tone of the livery repainted: the chosen colour as much lighter or darker as the tone was
+// than the stock skin; past white it pales instead. The stock colour keeps the tones as drawn.
+vec3 aircraftTint(vec3 tone) {
+  if (distance(uAircraftPaint, uAircraftStock) < 1e-4) return tone;
+  const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+  vec3 v = uAircraftPaint * dot(tone, luma) / max(dot(uAircraftStock, luma), 1e-3);
+  float top = max(max(v.r, v.g), v.b);
+  return top > 1.0 ? mix(v / top, vec3(1.0), 1.0 - 1.0 / top) : v;
+}
 
 float aircraftHash(vec2 p) {
   p = fract(p * vec2(0.1031, 0.11369));
@@ -59,8 +71,8 @@ vec3 aircraftCamo(vec3 base, vec3 point) {
     vec2(-3.9, 2.1), vec2(-4.3, 1.5));
   float stabilizers = aircraftPaintPatch(p + vec2(-0.85, 0.20) * side, vec2(-8.5, 2.1), vec2(-5.75, 2.35),
     vec2(-6.9, 4.12), vec2(-8.35, 4.50));
-  vec3 light = mix(base, uAircraftCamoLight, max(nose, max(chevron, tail)));
-  return mix(light, uAircraftCamoDark, max(spine * (1.0 - centerCut), max(tips, stabilizers)));
+  vec3 light = mix(base, aircraftTint(uAircraftCamoLight), max(nose, max(chevron, tail)));
+  return mix(light, aircraftTint(uAircraftCamoDark), max(spine * (1.0 - centerCut), max(tips, stabilizers)));
 }
 
 vec3 aircraftPanels(vec3 p, vec3 n) {
@@ -88,13 +100,18 @@ const BELLY = new THREE.Color('#9dbdd3');
 const CAMO_LIGHT = new THREE.Color('#d5e0ed');
 const CAMO_DARK = new THREE.Color('#435b6c');
 
+/** The skin's colour as the garage paints it, and as it came: the camouflage tones follow it. */
+export type AircraftPaint = { color: THREE.Color; stock: THREE.Color };
+
 /**
  * Painted alloy with recessed joints, flush fasteners and staining close to the exhaust; every
  * face turned down (the belly, under the wings and the tailplanes) in sky blue, with a crisp
- * line along the lower flanks.
+ * line along the lower flanks. With `paint` the camouflage's light and dark tones are tinted
+ * with the skin's colour (the skin's own material takes `paint.color` as its colour).
  */
-export function fighterAlloy(color: string, panels: number, wear: number, heat: number, camo = 0) {
+export function fighterAlloy(color: string, panels: number, wear: number, heat: number, camo = 0, paint?: AircraftPaint) {
   const material = new THREE.MeshPhongMaterial({ color, specular: '#9099a4', shininess: 88, side: THREE.DoubleSide });
+  const still = new THREE.Color(color);
   const finish = new THREE.Vector3(panels, wear, heat);
   material.onBeforeCompile = shader => {
     shader.uniforms.uAircraftFinish = { value: finish };
@@ -102,6 +119,8 @@ export function fighterAlloy(color: string, panels: number, wear: number, heat: 
     shader.uniforms.uAircraftCamoLight = { value: CAMO_LIGHT };
     shader.uniforms.uAircraftCamoDark = { value: CAMO_DARK };
     shader.uniforms.uAircraftCamo = { value: camo };
+    shader.uniforms.uAircraftPaint = { value: paint?.color ?? still };
+    shader.uniforms.uAircraftStock = { value: paint?.stock ?? still };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float aBelly;\nvarying float vAircraftBelly;\nvarying vec3 vAirframe;\nvarying vec3 vAirframeNormal;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAirframe = position;\nvAirframeNormal = normal;\nvAircraftBelly = aBelly;');

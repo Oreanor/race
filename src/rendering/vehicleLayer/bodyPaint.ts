@@ -23,6 +23,11 @@ export function hasDecals(path: string): boolean {
   return !!schemes[path.slice(path.lastIndexOf('/') + 1)]?.decals;
 }
 
+/** Whether a car with the makers' stripes as a layer of their own wears them unless told not to. */
+export function decalsByDefault(path: string): boolean {
+  return schemes[path.slice(path.lastIndexOf('/') + 1)]?.decals === 'on';
+}
+
 // Coverage of a band over the projected pixel, including subpixel stripes.
 const bands = /* glsl */ `
   varying vec3 vBody;
@@ -81,8 +86,8 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
       installFrame(shader, frame);
       shader.uniforms.uGlassTint = { value: glassTint };
       shader.uniforms.uBodyColor = { value: color ?? new THREE.Color(scheme.color) };
-      // Plain paint unless the garage puts the stripes on; traffic keeps them off.
-      shader.uniforms.uDecals = color ? decalSwitch(color) : { value: 0 };
+      // The stripes as the garage sets them; traffic wears them where they are the car's own look.
+      shader.uniforms.uDecals = color ? decalSwitch(color) : { value: scheme.decals === 'on' ? 1 : 0 };
       const paint = (matte ? 'float paintMatte = 0.0;\n' : '') + scheme.paint;
       if (!windows) return paint;
       Object.assign(shader.uniforms, windows);
@@ -198,7 +203,7 @@ const classicPaint = /* glsl */ `
   float upper = paintBand(y, 0.137, 0.144) * paintBand(x, 0.232, 0.686);
   float lower = paintBand(y, 0.080, 0.085) * paintBand(x, 0.287, 0.663);
   float tip = paintBand(end, 0.679, 0.686) * paintBand(y, 0.080, 0.144);
-  base = mix(base, ivory, max(stripe * deck, flank * max(max(upper, lower), tip)));
+  base = mix(base, ivory, uDecals * max(stripe * deck, flank * max(max(upper, lower), tip)));
 
   float frontGlass = spanEdge(x - 1.18*bow, 0.342, 0.438);
   float rearGlass = spanEdge(x + 0.72*bow, 0.702, 0.881);
@@ -226,7 +231,7 @@ const modernPaint = /* glsl */ `
   float hood = paintBand(x, -0.05, 0.307) * paintBand(y, 0.143, 0.235);
   float stripe = paintBand(z, 0.008, 0.040);
   float sideLine = paintBand(y, 0.119, 0.135) * paintBand(x, 0.285, 0.675);
-  base = mix(base, ivory, max(hood * stripe, flank * sideLine));
+  base = mix(base, ivory, uDecals * max(hood * stripe, flank * sideLine));
 
   float frontGlass = spanEdge(x - 1.55*bow, 0.307, 0.466);
   float rearGlass = spanEdge(x + 1.2*bow, 0.683, 0.871);
@@ -294,7 +299,7 @@ const beetlePaint = /* glsl */ `{
              * paintBand(y, 0.10, 0.45);
   float sideStripe = paintBand(y, 0.1, 0.144) * paintBand(x, 0.304, 0.648) * paintBand(z, 0.135, 0.28);
   float hoodStripe = paintBand(vBody.x, 0.008, 0.071) * paintBand(x, 0.0, 0.341);
-  base = mix(base, red, max(sideStripe, hoodStripe));
+  base = mix(base, red, uDecals * max(sideStripe, hoodStripe));
   base = mix(base, black, max(max(wings, sill), roof));
 
   // Curved panes and a narrow gold pillar between the two side windows.
@@ -376,11 +381,12 @@ const supraPaint = /* glsl */ `{
 }`;
 
 const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries, ...timeMachineLivery };
-const schemes: Record<string, { color: string; paint: string; decals?: boolean }> = {
+/** decals: the stripes are a layer of their own, worn unless told not to ('on') or only when asked (true) */
+const schemes: Record<string, { color: string; paint: string; decals?: boolean | 'on' }> = {
   ...projected,
-  'mustang-65.glb': { color: '#0a3984', paint: mustangPaint(true) },
-  'mustang-2018.glb': { color: '#101972', paint: mustangPaint(false) },
-  'vw-bug.glb': { color: '#eea319', paint: beetlePaint },
+  'mustang-65.glb': { color: '#0a3984', paint: mustangPaint(true), decals: 'on' },
+  'mustang-2018.glb': { color: '#101972', paint: mustangPaint(false), decals: 'on' },
+  'vw-bug.glb': { color: '#eea319', paint: beetlePaint, decals: 'on' },
   'supra-82.glb': { color: '#dc1412', paint: supraPaint },
 };
 

@@ -3,7 +3,8 @@ import { FIGHTER_FIN_TIP_RISE, FIGHTER_FIN_TIP_SETBACK, FIGHTER_ROLL_AXIS, FIGHT
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildJetFlame, updateJetFlame, type JetFlame } from '../effects/JetFlame.ts';
 import { fighterAlloy, fighterCanopy } from './fighterMaterial.ts';
-import { registerPaint } from './garagePaint.ts';
+import { registerPaint, type Insignia } from './garagePaint.ts';
+import { drawInsignia, isInsignia, type InsigniaKey } from './insignia.ts';
 import { buildFighterRocket } from './fighterRocketModel.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen } from '../metalSheen.ts';
@@ -243,13 +244,15 @@ export function buildFighter(color: string, accent?: string) {
   airframe.scale.x = FIGHTER_WIDTH_SCALE;
   root.add(airframe);
   root.userData.airframe = airframe;
-  const skin = fighterAlloy(color, 1, 0.78, 1, 1);
-  registerPaint(root, skin.color);
-  const trim = fighterAlloy(accent ?? '#7c8b99', 0.48, 0.6, 0.45, 0.92);
+  // the garage paints the skin; the camouflage's light and dark tones follow it, on every panel
+  const paint = { color: new THREE.Color(color), stock: new THREE.Color(color) };
+  const skin = fighterAlloy(color, 1, 0.78, 1, 1, paint);
+  skin.color = paint.color;
+  const trim = fighterAlloy(accent ?? '#7c8b99', 0.48, 0.6, 0.45, 0.92, paint);
   const frame = fighterAlloy(accent ?? '#626d75', 0, 0.35, 0);
   // flaps and the tailplanes' trailing edges: a darker grey than the skin, not black (from above
   // a black band read as a gap in the wing)
-  const trailingPaint = fighterAlloy('#4d5a65', 0.45, 0.15, 0, 0.24);
+  const trailingPaint = fighterAlloy('#4d5a65', 0.45, 0.15, 0, 0.24, paint);
   const titanium = metalSheen(cityHaze(new THREE.MeshPhongMaterial({
     color: '#646669', specular: '#c3b4a3', shininess: 85, side: THREE.DoubleSide,
   })), 0.66, 0.20);
@@ -534,5 +537,80 @@ export function buildFighter(color: string, accent?: string) {
       for (const part of geometry) part.dispose();
     }
   }
+  registerPaint(root, skin.color, markings(root, airframe, [skin, trim]));
   return root;
+}
+
+const insigniaTextures = new Map<InsigniaKey, THREE.CanvasTexture>();
+function insigniaTexture(key: InsigniaKey) {
+  let texture = insigniaTextures.get(key);
+  if (!texture) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    drawInsignia(canvas.getContext('2d')!, key, 256);
+    texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    insigniaTextures.set(key, texture);
+  }
+  return texture;
+}
+
+/**
+ * The national markings' six places, found by casting at the painted skin: on each wing,
+ * above and below, out between the second and third pylons; on each fin's outer face, under
+ * the painted tip. Each is a small square laid on the surface, its top toward the nose (on the
+ * wings) or up (on the fins); hidden until a marking is chosen.
+ */
+function markings(root: THREE.Group, airframe: THREE.Group, painted: THREE.Material[]): Insignia {
+  root.updateMatrixWorld(true);
+  const targets = airframe.children.filter((child): child is THREE.Mesh =>
+    child instanceof THREE.Mesh && painted.includes(child.material as THREE.Material));
+  const caster = new THREE.Raycaster();
+  const material = cityHaze(new THREE.MeshPhongMaterial({
+    transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    specular: '#9099a4', shininess: 70, side: THREE.FrontSide,
+  }));
+  const quad = new THREE.PlaneGeometry(1, 1);
+  const group = new THREE.Group();
+  group.visible = false;
+  const place = (from: THREE.Vector3, toward: THREE.Vector3, up: THREE.Vector3, size: number) => {
+    caster.set(from, toward.clone().normalize());
+    const hit = caster.intersectObjects(targets, false)[0];
+    if (!hit?.face) return;
+    const normal = hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
+    if (normal.dot(caster.ray.direction) > 0) normal.negate();
+    const top = up.clone().addScaledVector(normal, -up.dot(normal)).normalize();
+    const across = new THREE.Vector3().crossVectors(top, normal);
+    const decal = new THREE.Mesh(quad, material);
+    decal.matrixAutoUpdate = false;
+    decal.matrix.makeBasis(across, top, normal).scale(new THREE.Vector3(size, size, 1))
+      .setPosition(hit.point.clone().addScaledVector(normal, 0.006));
+    group.add(decal);
+  };
+  const forward = new THREE.Vector3(0, 0, 1), upward = new THREE.Vector3(0, 1, 0);
+  const down = new THREE.Vector3(0, -1, 0), right = new THREE.Vector3(1, 0, 0);
+  for (const side of [-1, 1]) {
+    // the wing: between pylons, mid chord
+    const wing = new THREE.Vector3(side * 4.08 * FIGHTER_WIDTH_SCALE, 0, -2.22 - FIGHTER_WING_SETBACK);
+    place(wing.clone().setY(6), down, forward, 1.1);
+    place(wing.clone().setY(-4), upward, forward, 1.1);
+    // the fin's outer face, under its painted tip
+    const fin = new THREE.Vector3(0, 2.75, -6.05);
+    place(fin.clone().setX(side * 9), right.clone().multiplyScalar(-side), upward, 0.75);
+  }
+  root.add(group);
+  const insignia: Insignia = {
+    key: undefined,
+    set(key) {
+      const shown = isInsignia(key) ? key : undefined;
+      insignia.key = shown;
+      group.visible = !!shown;
+      if (shown && material.map !== insigniaTexture(shown)) {
+        material.map = insigniaTexture(shown);
+        material.needsUpdate = true;
+      }
+    },
+  };
+  return insignia;
 }

@@ -215,6 +215,17 @@ export const repairs = {
     }
   },
   'lada-niva'(body, far) {
+    // the bonnet's rounded side edge on the side the car is mirrored from is pulled in by 2-4 at a few
+    // corners along its length: a fold ran along the bonnet by its edge. Those corners out to where the
+    // scan's other side has them ([x, y, half width there, half width across]; heights from the scan's own
+    // lowest point, the wheels' included)
+    const bonnet = [[259.1, 234.0, 204.4, 208.5], [258.6, 229.3, 209.5, 211.6], [209.8, 226.8, 207.4, 211.6], [125.4, 218.5, 201.8, 205.9],
+      [164.5, 223.2, 204.9, 209], [164.5, 226.8, 200.2, 204.4], [168.7, 229.3, 182.8, 186.9], [164.5, 195.4, 207.4, 209.5],
+      [164.5, 197.5, 207.4, 209.5], [164.5, 199.5, 209.5, 213.7], [209.2, 201.6, 212.1, 216.2], [129, 197.5, 205.9, 210.1]];
+    body.reshape((x, y, z) => {
+      const at = bonnet.find(([bx, by, from]) => Math.abs(x - bx) < 0.4 && Math.abs(y - by) < 0.4 && Math.abs(Math.abs(z) - from) < 0.4);
+      return at ? [x, y, Math.sign(z) * at[3]] : null;
+    });
     // the vents in the rear pillars came out as torn pockets: a smooth pillar, five straight louvres
     for (const side of [1, -1]) {
       body.refill((x, y, z) => z * side > 150 && y > 244 && y < 356
@@ -362,7 +373,49 @@ export const repairs = {
     }
   },
   laferrari(body, far) {
+    // the scan's own door glass, a flat sheet smaller than its opening, left a dark slot round it: off, and
+    // the pane is fitted to the opening as on the other side
+    body.dropPieces(({ triangles, low, high }) => triangles.size < 60 && high[0] - low[0] > 150 && low[0] > 388 && high[0] < 596
+      && low[1] > 128 && high[1] < 197 && Math.min(Math.abs(low[2]), Math.abs(high[2])) > 96 && Math.max(Math.abs(low[2]), Math.abs(high[2])) < 158);
     if (far) return;
+    // the mirrors stood on a blade a centimetre thin poked straight into the door, pins stuck in the car:
+    // the blade off, an arm of their own instead, growing out of a foot laid on the door at the window's
+    // front corner and running up into the mirror's head
+    body.drop((x, y, z) => x > 374 && x < 396 && y > 132 && y < 162.5 && Math.abs(z) > 144.5 && Math.abs(z) < 199.5);
+    const P = body.position;
+    const skin = (x, y, way) => {
+      let most = 0;
+      for (let k = 0; k < P.length; k += 3) {
+        const z = way * P[k + 2];
+        if (Math.abs(P[k] - x) < 4 && Math.abs(P[k + 1] - y) < 3 && z > 100 && z < 150) most = Math.max(most, z);
+      }
+      return most;
+    };
+    // the arm a horn: wide and flat where it grows out of the door (its root sunk in the skin), slimmer as it
+    // runs out and up into the head
+    for (const way of [1, -1]) {
+      const a = [387, 139, skin(387, 139, way) - 6], b = [387, 141, 160], c = [388, 150, 186], d = [389, 166, 204];
+      const points = [], normals = [], triangles = [], N = 14, S = 16;
+      for (let i = 0; i <= S; i++) {
+        const t = i / S, u = 1 - t;
+        const at = [0, 1, 2].map(k => u ** 3 * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t ** 3 * d[k]);
+        const along = [0, 1, 2].map(k => 3 * u * u * (b[k] - a[k]) + 6 * u * t * (c[k] - b[k]) + 3 * t * t * (d[k] - c[k]));
+        const len = Math.hypot(...along), T = along.map(v => v / len);
+        // across the car's length (x, kept square to the arm) and across that
+        const X0 = [1 - T[0] * T[0], -T[0] * T[1], -T[0] * T[2]], xl = Math.hypot(...X0), X = X0.map(v => v / xl);
+        const Y = [T[1] * X[2] - T[2] * X[1], T[2] * X[0] - T[0] * X[2], T[0] * X[1] - T[1] * X[0]];
+        const flare = (1 - Math.min(1, t / 0.45)) ** 2, rx = 4.5 + 11 * flare, ry = 3 + 4 * flare;
+        for (let j = 0; j < N; j++) {
+          const angle = 2 * Math.PI * j / N, cx = Math.cos(angle), cy = Math.sin(angle);
+          points.push([0, 1, 2].map(k => at[k] + X[k] * rx * cx + Y[k] * ry * cy));
+          const n = [0, 1, 2].map(k => X[k] * cx / rx + Y[k] * cy / ry), nl = Math.hypot(...n);
+          normals.push(n.map(v => v / nl));
+          if (i) triangles.push((i - 1) * N + j, (i - 1) * N + (j + 1) % N, i * N + (j + 1) % N, (i - 1) * N + j, i * N + (j + 1) % N, i * N + j);
+        }
+      }
+      const placed = way > 0 ? points : points.map(([x, y, z]) => [x, y, -z]), turned = way > 0 ? normals : normals.map(([x, y, z]) => [x, y, -z]);
+      body.add(placed, turned, body.facing(placed, turned, triangles), true);
+    }
     // under the lip of the bonnet one looked into the empty nose
     body.dropPiecesIn(96, 160, 40, 108, -72, 72);
     body.dropMiddles((x, y, z) => x > 86 && x < 137 && y > 40 && y < 91 && Math.abs(z) < 24 + (x - 80) * 0.28);
@@ -500,7 +553,7 @@ export const repairs = {
     body.dropPiecesIn(700, 965, 170, 270, -120, 120);
     // (thin slats on the hatch, each a sharp tooth: up at 45 degrees, straight down at its back, then
     // flat along the hatch to the next; the hatch is crowned across and falls off at the tail)
-    const bed = x => 235 - 0.2875 * (x - 788), [x0, x1, half, count] = [752, 962, 112, 24], pitch = (x1 - x0) / count;
+    const bed = x => 235 - 0.2875 * (x - 788), [x0, x1, half, count] = [752, 962, 112, 12], pitch = (x1 - x0) / count;
     const hatch = (x, z) => bed(x) - 3.6 - 0.0004 * z * z - 0.09 * Math.max(0, x - 915);
     // (only as high as the washboard stood: the roof's corner over the pillar is higher and stays)
     body.filter((a, b, c) => { const [x, y, z] = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3); return !(x > x0 - 4 && x < x1 + 4 && Math.abs(z) < half + 6 && y > hatch(x, z) + 0.2 && y < hatch(x, z) + 12); });

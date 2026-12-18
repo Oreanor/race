@@ -19,7 +19,7 @@ import { chargeFeed, fireBall, FireBurst, FirePillarFx, FLASH_GONE, flashTop, PI
 import * as THREE from 'three';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
 import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera';
-import { isLowRoadCar, isWheeledCar, type Car } from '@/config/vehicle.config';
+import { isLowRoadCar, isWheeledCar, SERVICE_IDS, type Car } from '@/config/vehicle.config';
 import { METERS_PER_DEGREE, offsetPosition, resolveVehicleCollision, vehicleWidth, type Position } from '@/game/VehicleController';
 import { BATMOBILE_ID, hasEmergencySiren, isEmergencyResponse, isPatrolCar, MISSION_COLORS } from '@/game/tuning';
 import { buildJetFlame, playerJetHaze } from './effects/JetFlame.ts';
@@ -41,9 +41,10 @@ import { WORM_ARCH_BITE, WORM_ARCH_SPAN, WORM_SLAM_HIT } from '@/game/mech/Worm'
 import { LizardShadow, prepareSilhouette, type ShadowReceiver } from './vehicleLayer/lizardShadow.ts';
 import { buildUfo, buildUfoShadow } from './mech/Ufo.ts';
 import { BATTLE_PAINT, factionPaint } from '@/game/events/Battle';
-import { loadCarDecals, loadCarPaint, loadCarStance, onCarDecals, onCarPaint, onCarStance } from '@/game/save';
+import { loadCarDecals, loadCarInsignia, loadCarPaint, loadCarStance, onCarDecals, onCarInsignia, onCarPaint, onCarStance } from '@/game/save';
 import { carStance } from './vehicleLayer/carStance.ts';
 import { garagePaint, type GaragePaint } from './vehicleLayer/garagePaint.ts';
+import { decalsByDefault } from './vehicleLayer/bodyPaint.ts';
 import { buildFighter, buildFighterShadow, FIGHTER_HARDPOINTS, fighterJets, FIGHTER_SHADOW_LENGTH, FIGHTER_SHADOW_WIDTH, placeFighterRollPivot, setFighterGear, updateFighterJets, updateFighterRockets } from './vehicleLayer/fighterModel.ts';
 import { mountTimeMachineJets, timeMachineFlames, updateTimeMachineJets } from './vehicleLayer/timeMachineJets.ts';
 import { exhaustOf } from './vehicleLayer/carFinishes.ts';
@@ -969,7 +970,10 @@ export function vehicleLayer(
     const hips = mech && !mech.model.tracks ? standHeight(mech.gaitChassis) : 0;
     const level = !spider && now >= sinkingUntil && onWater(here) ? map.waterLevelAt(here) : null;
     walkerWake = level != null && carAlt < level && hips > 0 && level - carAlt >= hips * WAIST_DEEP;
-    const parts = level != null && carAlt < level && (!feet || walkerWake);
+    // a body driving the bed with its roof under the surface parts no water
+    const top = playerModel?.userData.height;
+    const covered = typeof top === 'number' && level != null && level - carAlt >= top;
+    const parts = level != null && carAlt < level && !covered && (!feet || walkerWake);
     waterWake.update(here, heading, carAlt, parts ? level : null,
       trackedOf(currentCar.id)?.width ?? (worm ? WORM_RADIUS * 2 : carWidth), worm ? WORM_RADIUS * 2 : currentCar.length, vehicle.speed ?? 0, now, onWater);
     // gliding on its jets it takes no steps, so no rings: in shallow water each sole trails a wedge, in to its waist the body's alone
@@ -5392,6 +5396,11 @@ export function vehicleLayer(
     playerPaint.color.set(color ?? playerPaint.stock);
     map?.triggerRepaint();
   });
+  const unsubscribeInsignia = onCarInsignia((id, key) => {
+    if (!playerPaint || currentCar.id !== id) return;
+    playerPaint.insignia?.set(key);
+    map?.triggerRepaint();
+  });
   const unsubscribeDecals = onCarDecals((id, on) => {
     if (!playerPaint || currentCar.id !== id) return;
     playerPaint.decals.value = on ? 1 : 0;
@@ -5416,8 +5425,10 @@ export function vehicleLayer(
     root.clear();
     playerPaint = garagePaint(saucer?.hull ?? model);
     if (playerPaint) {
-      playerPaint.color.set(loadCarPaint(currentCar.id) ?? playerPaint.stock);
-      playerPaint.decals.value = loadCarDecals(currentCar.id) ? 1 : 0;
+      // a service car keeps its livery, whatever an older save painted it
+      playerPaint.color.set((SERVICE_IDS.has(currentCar.id) ? undefined : loadCarPaint(currentCar.id)) ?? playerPaint.stock);
+      playerPaint.decals.value = loadCarDecals(currentCar.id, decalsByDefault(currentCar.path)) ? 1 : 0;
+      playerPaint.insignia?.set(loadCarInsignia(currentCar.id));
     }
     if (isWheeledCar(currentCar.id)) {
       carRollHalfHeight = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).y / 2;
@@ -7536,9 +7547,12 @@ export function vehicleLayer(
       root.rotation.order = 'XYZ';
       // Engine vibration belongs to the drawn chassis, not its wheel supports or
       // camera altitude. Mostly heave, with only a very small angular tremor.
-      root.position.set(0, staging * (0.025 + 0.018 * Math.sin(now * 0.071) + 0.007 * Math.sin(now * 0.113)), 0);
-      root.rotation.x = -pitch() + Math.cos(now * 0.073) * staging * 0.003;
-      root.rotation.z = roll() + Math.sin(now * 0.055) * staging * 0.004;
+      // The driver's nervous blips on the handbrake: each flare of the revs twists the body over on
+      // its springs and lifts the nose a touch, then it settles as they fall — a jerk with the sound.
+      const blip = staging > 0 ? vehicle.fidget ?? 0 : 0;
+      root.position.set(0, staging * (0.025 + 0.018 * Math.sin(now * 0.071) + 0.007 * Math.sin(now * 0.113)) + blip * 0.02, 0);
+      root.rotation.x = -pitch() + Math.cos(now * 0.073) * staging * 0.003 - blip * 0.006;
+      root.rotation.z = roll() + Math.sin(now * 0.055) * staging * 0.004 + blip * 0.016;
       const airRoll = carAirRoll();
       if (airRoll !== 0) {
         root.rotation.z += airRoll;
@@ -7607,6 +7621,7 @@ export function vehicleLayer(
       unsubscribeNear();
       unsubscribePaint();
       unsubscribeDecals();
+      unsubscribeInsignia();
       unsubscribeStance();
       releaseStartup?.();
       for (const object of warmKept) disposeObject(object);

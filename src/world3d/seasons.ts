@@ -1,6 +1,6 @@
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 export const SEASONS: Season[] = ['spring', 'summer', 'autumn', 'winter'];
-/** Shift+T cycles seasons first; the place's current season is the last step. */
+/** Alt+T cycles seasons first; the place's current season is the last step. */
 export type SeasonMode = 'real' | Season;
 export const SEASON_MODES: SeasonMode[] = [...SEASONS, 'real'];
 

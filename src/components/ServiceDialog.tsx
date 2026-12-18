@@ -1,16 +1,19 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { cars as carsConfig, compareCards } from '@/config/vehicle.config';
 import type { ServiceOffer } from '@/game/offers';
 import { formatNumber, t } from '@/i18n';
 import { useLang } from '@/i18n/react';
 import Dialog from './ui/Dialog';
 import { Price, priced } from './Price';
+import CarCarousel from './CarCarousel';
 
 const stationAction = {
   fuel: 'fuelDlg.go', tank: 'fuelDlg.goTank', kerosene: 'fuelDlg.goJet', battery: 'fuelDlg.charge',
 } as const;
 
-/** Fuel station or car service: what you can buy here with your coins. */
+/** Fuel station or car service: what you can buy here with your coins; at the service, the cars
+ *  of the garage dressed up as in the menu (only ours: nothing is sold here). */
 export default function ServiceDialog({ offer, onBuy, onLeave }: { offer: ServiceOffer; onBuy: (units?: number) => void; onLeave: () => void }) {
   useLang();
   // The slider buys whole units of fuel or charge, limited by capacity and coins.
@@ -19,6 +22,10 @@ export default function ServiceDialog({ offer, onBuy, onLeave }: { offer: Servic
     : 0;
   const [units, setUnits] = useState(most);
   useEffect(() => { setUnits(most); }, [most]);
+  // the service: our cars in the cards' order, opening on the one we came in
+  const owned = offer.kind === 'repair' ? offer.owned : undefined;
+  const garage = useMemo(() => carsConfig.filter(car => owned?.includes(car.id)).sort(compareCards), [owned]);
+  const [shown, setShown] = useState(() => offer.kind === 'repair' ? Math.max(0, garage.findIndex(car => car.id === offer.currentId)) : 0);
   const wallet = <div className="ui-row ui-wallet"><Price value={offer.money} /></div>;
   const leave = <button type="button" className="ui-btn is-ghost" onClick={onLeave}>{t('dialog.leave')}</button>;
 
@@ -68,7 +75,7 @@ export default function ServiceDialog({ offer, onBuy, onLeave }: { offer: Servic
       : affordable > 0 ? priced('service.partial', { cost: Math.ceil(affordable * offer.price) }, { points: formatNumber(affordable) })
         : t('dialog.broke');
   return (
-    <Dialog title={<>🔧 {t('service.title')}</>} actions={<>
+    <Dialog wide title={<>🔧 {t('service.title')}</>} actions={<>
       <button type="button" className="ui-btn" autoFocus disabled={fine || affordable <= 0} onClick={() => onBuy()}>{label}</button>
       {leave}
     </>}>
@@ -78,6 +85,11 @@ export default function ServiceDialog({ offer, onBuy, onLeave }: { offer: Servic
       <div className="ui-row"><span>{t('service.health')}</span><strong>{formatNumber(Math.ceil(offer.hp))} / {formatNumber(offer.maxHp)}</strong></div>
       <div className="ui-row"><span>{t('service.price', { price: offer.price })}</span></div>
       {wallet}
+      {garage.length > 0 && (
+        <div className="service-garage">
+          <CarCarousel index={Math.min(shown, garage.length - 1)} onIndex={setShown} cars={garage} toolsOpen />
+        </div>
+      )}
     </Dialog>
   );
 }

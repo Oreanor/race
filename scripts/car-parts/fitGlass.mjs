@@ -28,6 +28,8 @@ const SHEET_TRIANGLES = +(process.env.SHEET_TRIANGLES ?? 800);
 const EDGE = +(process.env.GLASS_EDGE ?? 0.25);
 /** how far in front of a pane the skin over a notch of its outline is cut */
 const NOTCH = 40;
+/** a screen's glass standing more than this over the pillar beside its end is bent down to it, over so far, by at most so much */
+const BEND_SLACK = 4, BEND_EASE = 36, BEND_MOST = 45;
 const STEP = 1.25, MARGIN = 28, DEEP = 5, INSET = 1, UNDER = 6, AHEAD = 14, SLIT = 2, REACH = 12;
 
 /**
@@ -40,6 +42,7 @@ export function fitPanes(body, panes, coarse = false) {
   const toHere = p => p.map((v, k) => 1000 * ((v - translation[k]) / scale[k] - origin[k]) / body.size);
   const toModel = p => p.map((v, k) => (v * body.size / 1000 + origin[k]) * scale[k] + translation[k]);
   const fitted = [], exact = [], report = [], taken = new Set(), cut = new Set();
+  cutBefore = cut;
   // the scan's own glass: thin sheets of few triangles, each a piece of its own
   const pieces = body.pieces(), pieceOf = new Int32Array(body.index.length / 3).fill(-1);
   pieces.forEach((piece, k) => { if (piece.triangles.size <= SHEET_TRIANGLES) for (const t of piece.triangles) pieceOf[t] = k; });
@@ -62,6 +65,11 @@ export function fitPanes(body, panes, coarse = false) {
   body.filter((a, b, c, t) => !gone.has(t));
   return { fitted, exact, report };
 }
+
+// the triangles the panes fitted so far cut out (they leave the body only once all are in, so a later
+// pane must pass them by: cut again along its own outline, their bits outside it came back as new skin,
+// and a lump of a door's old glass, cut out by the door, was left standing in its opening by the screen)
+let cutBefore = new Set();
 
 /** one of the scan's sheets as a pane in model space; `inward`: drawn in from its edge so much */
 function sheetOf(body, { triangles }, toModel, inward, n) {
@@ -174,7 +182,10 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     const whole = covered >= 0.85 * drawnCells;
     if (whole) footprint = Uint8Array.from(drawn);
     // only inside the drawing: a sheet running on over a pillar leaves the pillar its frame
-    for (let c = 0; c < cells; c++) if ((whole || drawn[c]) && owner[c] >= 0 && sheets.includes(pieceOf[owner[c]])) { sheetAt[c] = depth[c]; depth[c] = -Infinity; if (whole) footprint[c] = 1; }
+    for (let c = 0; c < cells; c++) if (owner[c] >= 0 && sheets.includes(pieceOf[owner[c]])) {
+      sheetAt[c] = depth[c];
+      if (whole || drawn[c]) { depth[c] = -Infinity; if (whole) footprint[c] = 1; }
+    }
   }
 
   // the frame's own surface, a plane through the skin round the drawn pane (it may sit off it)
@@ -236,11 +247,16 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
   }
   // (and on a coarse body, whose frames are too rough to stop it)
   if (opened || coarse) { const near = grow(footprint, W, H, Math.round(4 / STEP)); for (let c = 0; c < cells; c++) region[c] &= near[c]; }
+  // the scan's glass goes out whole: the new pane covers all of it, or where it ran on past the hole
+  // the body is left open there (the LaFerrari's screen, a slot into the pillar at each top corner)
+  if (opened) for (let c = 0; c < cells; c++) if (Number.isFinite(sheetAt[c])) region[c] = 1;
   if (process.env.GLASS_DEBUG) debugMaps.push({ W, H, owner, depth: Float32Array.from(depth, (d, c) => d - level(plane, c)), drawn, region, plane });
   let area = 0, drawnArea = 0;
   for (let c = 0; c < cells; c++) { area += region[c]; drawnArea += drawn[c]; }
   let mode = 'hole', glass = new Float32Array(cells), cutHere = [], recess = RECESS;
   let ownOpening = false;
+  // how far a screen's glass is bent back to its pillars (see bendToPillars)
+  const bendBy = new Float32Array(cells);
   if (spilt || !seeds || area < 0.25 * drawnArea) {
     const out = fallback(spilt ? 'no frame all round' : seeds ? 'small hole' : 'no hole');
     if (out) return out;
@@ -266,6 +282,7 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     }
     // nothing at all parts the window from the body: the glass lies on it as drawn, nothing cut
     region = closed ?? Uint8Array.from(drawn, (v, c) => v && Number.isFinite(depth[c]) ? 1 : 0);
+    if (process.env.GLASS_DEBUG) debugMaps.push({ W, H, owner, depth: Float32Array.from(depth, (d, c) => d - level(plane, c)), drawn, region: Uint8Array.from(region), plane, final: true });
     const near6 = grow(drawn, W, H, Math.round(18 / STEP));
     mode = closed ? 'closed' : 'laid';
     area = 0;
@@ -315,7 +332,12 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
       let count = 0;
       for (let c = 0; c < cells; c++) count += rim[c];
       if (count > 24) {
-        const frame = smoothest(rim, c => depth[c]);
+        // curved one way only, as glass is: a sheet fitted to the ring alone, free to bend both ways, has
+        // nothing inside to hold it and bellies out (the Volga's screen stood 6 cm proud in the middle and
+        // rolled over onto the roof at the top)
+        // stretched over the frame like a skin: its edge held on the ring all round, smooth in between,
+        // never standing out past the ring or sagging in under it (no formula of its own to belly out)
+        const frame = membrane(outer, rim, c => depth[c], base);
         let far = 0;
         for (let c = 0; c < cells; c++) if (region[c]) far = Math.max(far, Math.abs(frame(c) - base(c)));
         if (process.env.GLASS_DEBUG) console.log('  closed window to its frame: off the old sheet by', far.toFixed(1));
@@ -518,6 +540,10 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
       }
     }
   }
+  // a screen's glass bent back at its ends to the pillars: the even sheet through the scan's flat middle,
+  // brought out to the frame above and below, stood in the air over pillars that wrap back (the Niva's
+  // screen, whose own glass curled back there in strips of its own)
+  if (mode === 'hole' && Math.abs(n[2]) < 0.7) bendToPillars();
   // behind the frame's face, set in it
   if (mode === 'hole') for (let c = 0; c < cells; c++) if (region[c]) glass[c] -= RECESS;
   // on under the frame, the slope carried on
@@ -549,6 +575,70 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
   };
 
   /**
+   * Row by row across the window: where the glass at the end of the row stands more than BEND_SLACK over
+   * the frame's face just beyond it, it is brought down to that face, eased in over BEND_EASE towards the
+   * middle (smoothed from row to row, so the bend runs on evenly). Whether any row was bent.
+   */
+  function bendToPillars() {
+    const drop = [new Float32Array(H), new Float32Array(H)], ends = [new Int32Array(H).fill(-1), new Int32Array(H).fill(-1)];
+    let any = 0;
+    for (let j = 0; j < H; j++) {
+      let left = -1, right = -1;
+      for (let i = 0; i < W; i++) if (region[at(i, j)]) { if (left < 0) left = i; right = i; }
+      if (left < 0) continue;
+      ends[0][j] = left; ends[1][j] = right;
+      for (const [s, edge, way] of [[0, left, -1], [1, right, 1]]) {
+        for (let k = 1; k <= Math.round(8 / STEP); k++) {
+          const i = edge + way * k;
+          if (i < 0 || i >= W) break;
+          const c = at(i, j);
+          if (region[c] || !Number.isFinite(depth[c])) continue;
+          const excess = glass[at(edge, j)] - depth[c];
+          if (excess > BEND_SLACK) { drop[s][j] = Math.min(excess, BEND_MOST); any++; }
+          break;
+        }
+      }
+    }
+    // (along most of both sides, or not at all: rows proud here and there are the frame's own corners
+    // and lumps, and a bend in some rows only would dent the glass)
+    let rows = 0;
+    for (let j = 0; j < H; j++) if (ends[0][j] >= 0) rows += 2;
+    if (any < 0.6 * rows) return false;
+    const reach = Math.round(20 / STEP);
+    for (const s of [0, 1]) {
+      const was = Float32Array.from(drop[s]);
+      for (let j = 0; j < H; j++) {
+        if (ends[s][j] < 0) continue;
+        let sum = 0, count = 0;
+        for (let k = Math.max(0, j - reach); k <= Math.min(H - 1, j + reach); k++) if (ends[s][k] >= 0) { sum += was[k]; count++; }
+        drop[s][j] = sum / count;
+      }
+    }
+    // the bend as a field of its own over the whole grid (past the ends as at them, the rows above and
+    // below as the nearest bent row), so the pane laid through the glass later keeps it apart
+    const rowOf = Int32Array.from({ length: H }, (_, j) => {
+      for (let d = 0; d < H; d++) for (const k of [j - d, j + d]) if (k >= 0 && k < H && ends[0][k] >= 0) return k;
+      return j;
+    });
+    for (let j = 0; j < H; j++) {
+      const r = rowOf[j];
+      if (ends[0][r] < 0) continue;
+      for (let i = 0; i < W; i++) {
+        let by = 0;
+        for (const s of [0, 1]) {
+          const inward = s === 0 ? i - ends[0][r] : ends[1][r] - i;
+          const t = Math.min(1, Math.max(0, inward) * STEP / BEND_EASE);
+          by += drop[s][r] * (1 - t * t * (3 - 2 * t));
+        }
+        bendBy[at(i, j)] = by;
+        if (region[at(i, j)]) glass[at(i, j)] -= by;
+      }
+    }
+    if (process.env.GLASS_DEBUG) console.log('  bent to the pillars: rows', any, 'most', Math.max(...drop[0], ...drop[1]).toFixed(1));
+    return true;
+  }
+
+  /**
    * The pane set into the body along one clean line: the hull of the window's cells, so its edge runs
    * straight from corner to corner and does not follow the grid. The skin over the window goes up to
    * that line (a triangle across it is cut there), the pane is laid out from it, and a seal runs from
@@ -556,8 +646,9 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
    */
   function insert(cellsIn, valued, surface, lift) {
     // the pane's depth anywhere: one even curved sheet through it, for glass has no dents
-    const even = smoothest(valued, c => surface[c]), near = new Float32Array(cells);
-    for (let c = 0; c < cells; c++) near[c] = even(c);
+    // (a screen bent to its pillars: the even sheet through it with the bend taken out, the bend put back)
+    const even = smoothest(valued, c => surface[c] + bendBy[c]), near = new Float32Array(cells);
+    for (let c = 0; c < cells; c++) near[c] = even(c) - bendBy[c];
     const paneAt = (a, b) => {
       const x = Math.min(W - 1.001, Math.max(0, (a - lowU) / STEP - 0.5)), y = Math.min(H - 1.001, Math.max(0, (b - lowV) / STEP - 0.5));
       const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j, i1 = Math.min(W - 1, i + 1), j1 = Math.min(H - 1, j + 1);
@@ -633,6 +724,7 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     // the skin over the window: dropped, or cut along the outline
     const { index: tris } = body, count = tris.length, kept = [], keptNormals = [], keptTris = [];
     for (let t = 0; t < count; t += 3) {
+      if (cutBefore.has(t / 3) || taken.has(pieceOf[t / 3])) continue;
       const ids = [0, 1, 2].map(k => tris[t + k]), q = ids.map(v => flat(body.at(v)));
       if (q.every(p => p[0] < lowA) || q.every(p => p[0] > highA) || q.every(p => p[1] < lowB) || q.every(p => p[1] > highB)) continue;
       // inside the outline everything goes from a little behind the pane out to just past the skin: the
@@ -686,16 +778,29 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
     });
     body.add(sealPoints, sealNormals, body.facing(sealPoints, sealNormals, sealTris), true);
     // the pane: rings from the outline in to its middle
-    const RINGS = 4, place = [mid], tri = [];
-    for (let k = RINGS; k >= 1; k--) for (const p of ring) place.push([mid[0] + (p[0] - mid[0]) * k / RINGS, mid[1] + (p[1] - mid[1]) * k / RINGS]);
-    const N = ring.length, id = (k, s) => 1 + (RINGS - k) * N + (s % N);
-    for (let s = 0; s < N; s++) tri.push(0, id(1, s), id(1, s + 1));
-    for (let k = 1; k < RINGS; k++) for (let s = 0; s < N; s++) tri.push(id(k, s), id(k + 1, s), id(k + 1, s + 1), id(k, s), id(k + 1, s + 1), id(k, s + 1));
+    // (closer together by the edge where the glass is bent back to its pillars: four rings alone made long
+    // triangles across the bend, and the glass shaded in folds fanning out from its corners)
+    const scales = bendBy.some(v => v > 0.5) ? [1, 0.98, 0.95, 0.92, 0.88, 0.83, 0.76, 0.6, 0.4, 0.2] : [1, 0.75, 0.5, 0.25];
+    const place = [mid], tri = [], R = scales.length;
+    for (const k of scales) for (const p of ring) place.push([mid[0] + (p[0] - mid[0]) * k, mid[1] + (p[1] - mid[1]) * k]);
+    // (ring r counted in from the outline)
+    const N = ring.length, id = (r, s) => 1 + r * N + (s % N);
+    for (let s = 0; s < N; s++) tri.push(0, id(R - 1, s), id(R - 1, s + 1));
+    for (let r = 0; r + 1 < R; r++) for (let s = 0; s < N; s++) tri.push(id(r + 1, s), id(r, s), id(r, s + 1), id(r + 1, s), id(r, s + 1), id(r + 1, s + 1));
     const positions = place.flatMap(([a, b]) => toModel(back(a, b, paneAt(a, b) - INSET)));
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    // (the bent glass's many rings thinned where it is flat, its outline kept: the near car's triangles
+    // are shared with the body, which lost its finer parts to them)
+    let thinned = tri;
+    if (R > 4) {
+      const flatPlaces = new Float32Array(place.flatMap(([a, b]) => [a, b, paneAt(a, b)]));
+      [thinned] = MeshoptSimplifier.simplify(new Uint32Array(tri), flatPlaces, 3, 0, 0.15, ['ErrorAbsolute', 'LockBorder']);
+    }
+    // (shaded from all the rings, not the few big triangles left)
     geometry.setIndex(tri);
     geometry.computeVertexNormals();
+    geometry.setIndex(Array.from(thinned));
     return geometry;
   }
 
@@ -715,13 +820,50 @@ function fitPane(body, pane, toHere, toModel, pieces, pieceOf, taken, coarse) {
   }
 
   /**
+   * A taut sheet over `inside`: held at `value` on the `held` cells, every other one the mean of its
+   * neighbours (a soap film), started from `start`; outside `inside`, `start` as it was.
+   */
+  function membrane(inside, held, value, start) {
+    const sheet = new Float64Array(cells);
+    const free = [];
+    for (let c = 0; c < cells; c++) {
+      if (!inside[c]) continue;
+      if (held[c]) sheet[c] = value(c); else { sheet[c] = start(c); free.push(c); }
+    }
+    const takes = c => inside[c];
+    for (let sweep = 0; sweep < 1500; sweep++) {
+      let change = 0;
+      for (const c of free) {
+        const i = c % W, j = Math.floor(c / W);
+        let sum = 0, count = 0;
+        if (i > 0 && takes(c - 1)) { sum += sheet[c - 1]; count++; }
+        if (i < W - 1 && takes(c + 1)) { sum += sheet[c + 1]; count++; }
+        if (j > 0 && takes(c - W)) { sum += sheet[c - W]; count++; }
+        if (j < H - 1 && takes(c + W)) { sum += sheet[c + W]; count++; }
+        if (!count) continue;
+        const next = sheet[c] + 1.9 * (sum / count - sheet[c]);
+        change = Math.max(change, Math.abs(next - sheet[c]));
+        sheet[c] = next;
+      }
+      if (change < 0.002) break;
+    }
+    return c => inside[c] ? sheet[c] : start(c);
+  }
+
+  /**
    * The even curved sheet (depth a quadratic of the grid's two ways, with a fourth power across) that fits `value` over `mask` best,
    * fitted again without what lies far off it (a bump, a fold, a strip of frame).
    */
-  function smoothest(mask, value) {
+  function smoothest(mask, value, oneWay = false) {
     // (and the fourth power across: a screen flat in the middle may bend back at its ends)
-    const terms = c => { const u = (c % W) / W - 0.5, v = Math.floor(c / W) / H - 0.5; return [1, u, v, u * u, v * v, u * v, u ** 4, u * u * v]; };
-    const N = 8;
+    // oneWay: bent only the way glass is, a screen across the car (u), a side window up its height (v)
+    const side = Math.abs(n[2]) > 0.7;
+    const terms = c => {
+      const u = (c % W) / W - 0.5, v = Math.floor(c / W) / H - 0.5;
+      if (!oneWay) return [1, u, v, u * u, v * v, u * v, u ** 4, u * u * v];
+      return side ? [1, u, v, v * v, u * v] : [1, u, v, u * u, u * v, u ** 4];
+    };
+    const N = terms(0).length;
     let weights = null, spread = Infinity;
     for (let round = 0; round < 3; round++) {
       const A = Array.from({ length: N }, () => new Float64Array(N)), B = new Float64Array(N), misses = [];
@@ -888,11 +1030,13 @@ export const SEEDS = {
     { look: 'front', points: [[-115, 170], [115, 170], [98, 236], [-98, 236]] },
     { look: 'back', points: [[-110, 205], [110, 205], [98, 238], [-98, 238]] },
   ],
+  // each drawn along the inner edge of its frame's outer line (measured on the scan, rounded corners
+  // cut): the window found then runs out to that line, over the step inside it, and is not cut back
   'family-car': [
-    { look: 'side', points: [[549, 181], [683, 181], [626, 261], [549, 261]] },
-    { look: 'front', points: [[-142, 184], [142, 184], [128, 258], [-128, 258]] },
-    // (the rear window stands almost upright: from the boot lid at 180 up to the roof's edge at 267)
-    { look: 'back', points: [[-126, 184], [126, 184], [114, 264], [-114, 264]] },
+    { look: 'side', points: [[558, 177], [561, 174], [697, 174], [700, 178], [663, 258], [659, 261], [561, 261], [558, 258]] },
+    { look: 'front', points: [[-162, 180], [-158, 177], [158, 177], [162, 180], [154, 217], [138, 253], [134, 256], [-134, 256], [-138, 253], [-154, 217]] },
+    // (the rear window stands almost upright: from the boot lid up to the roof's edge)
+    { look: 'back', points: [[-165, 178], [-161, 175], [161, 175], [165, 178], [157, 217], [139, 255], [135, 258], [-135, 258], [-139, 255], [-157, 217]] },
   ],
   'mustang-65': [
     { look: 'front', points: [[-130, 183], [130, 183], [125, 236], [-125, 236]] },

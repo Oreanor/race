@@ -54,6 +54,7 @@ const DRAGON_LINES = {
   kill: ['pathetic', 'dust', 'ashes', 'silence'],
 } as const satisfies Record<string, readonly DragonLine[]>;
 type DragonCue = keyof typeof DRAGON_LINES;
+const DRAGON_TAUNTS = [...new Set(Object.values(DRAGON_LINES).flat())] as DragonLine[];
 
 /** Run when the page has a spare moment (a timer where idle callbacks are missing). */
 function idle(fn: () => void) {
@@ -72,6 +73,8 @@ export type AudioFrame = {
   active: boolean;
   /** our engine, 0 (idle) … 1 (redline) */
   revs: number;
+  /** 0..1: held too long on the handbrake at full revs, the driver blips the revs higher still */
+  fidget?: number;
   /** our speed, m/s */
   speed: number;
   /** throttle down */
@@ -567,7 +570,9 @@ export class GameAudio {
 
     // Equal-power crossfades. The takes have 36, 80 and 164 firings per second.
     // Match firing rates at each crossover so revs stay continuous on the throttle.
-    const rev = clamp((f.revs - 0.08) / 0.92);
+    // Nervous blips on the handbrake: each one flares the revs above the held note, past the redline.
+    const flare = clamp(f.fidget ?? 0);
+    const rev = clamp((f.revs - 0.08) / 0.92) + flare * 0.3;
     const size = f.litres < 1.9 ? 1.13 : f.litres < 3.2 ? 1 : f.litres < 5.5 ? 0.88 : 0.77;
     const hz = 36 + 142 * rev, pitch = hz * size;
     const mid = clamp((hz - 36) / 44), high = clamp((hz - 80) / 84);
@@ -854,6 +859,19 @@ export class GameAudio {
     if (!this.speak('dragon', line, level, pan, priority)) return false;
     this.dragonIndex[cue]++;
     this.dragonReady = ctx.currentTime + 8;
+    return true;
+  }
+
+  /** The player's dragon answers the horn key with one of its lines, never the one just said. */
+  dragonTaunt() {
+    const ctx = this.ctx;
+    if (!ctx || this.pendingRadio || (this.radio && !this.radio.police)) return false;
+    const now = ctx.currentTime;
+    const fresh = DRAGON_TAUNTS.filter(line => now - (this.lastReport.get(line) ?? -Infinity) >= 6);
+    if (!fresh.length) return false;
+    const line = fresh[Math.floor(Math.random() * fresh.length)];
+    if (!this.speak('dragon', line, 1, 0, true)) return false;
+    this.dragonReady = now + 8;
     return true;
   }
 

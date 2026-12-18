@@ -15,6 +15,8 @@ export interface ShopsHost {
   playerHp: number;
   readonly playerMaxHp: number;
   playerMoney: number;
+  /** the cars the player owns, to dress up at the service */
+  readonly garage: Set<string>;
 }
 
 /**
@@ -37,7 +39,7 @@ export class Shops {
   private serviceState(kind: ServiceOffer['kind']): ServiceOffer {
     return kind === 'fuel'
       ? { kind, service: stationService(this.host.car.id), level: this.host.fuel.level, tank: this.host.fuel.spec.tank, money: Math.floor(this.host.playerMoney), price: FUEL_PRICE }
-      : { kind, hp: this.host.playerHp, maxHp: this.host.playerMaxHp, money: Math.floor(this.host.playerMoney), price: REPAIR_PRICE };
+      : { kind, hp: this.host.playerHp, maxHp: this.host.playerMaxHp, money: Math.floor(this.host.playerMoney), price: REPAIR_PRICE, currentId: this.host.car.id, owned: [...this.host.garage] };
   }
 
   openService(kind: ServiceOffer['kind']) {

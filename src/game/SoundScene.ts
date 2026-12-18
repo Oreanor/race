@@ -185,6 +185,7 @@ export class SoundScene {
     this.game.audio.frame({
       active: this.game.driving && !this.game.paused && !this.game.approachFrom && !this.game.ground.plunge,
       revs: this.game.vehicle.revs,
+      fidget: this.game.vehicle.fidget,
       muteEngine: this.game.isMech() || this.game.car.engine === 0 || hoverJet > 0,
       jet: this.game.isMech() ? this.game.vehicle.boost : hoverJet,
       flame: this.game.combatLayer?.flameIntensity(),

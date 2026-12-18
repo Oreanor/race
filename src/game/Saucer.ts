@@ -43,9 +43,6 @@ export class Saucer {
   private lift = 0;
   private vertical = 0;
   private ground: number | null = null;
-  private spaceHeld = false;
-  private liftCommand = 1;
-  private nextLiftCommand = 1;
   get airborne() { return this.lift > 0.25; }
   get landed() { return this.lift <= 0.001; }
   heightAboveGround(altitude: number) { return Math.max(0, altitude - (this.ground ?? altitude)); }
@@ -55,8 +52,6 @@ export class Saucer {
     this.lift = ground == null ? 0 : Math.max(0, altitude - ground);
     this.vertical = 0;
     this.ground = ground;
-    this.spaceHeld = false;
-    this.liftCommand = this.nextLiftCommand = 1;
   }
 
   step(dt: number, body: VehicleController, altitude: number, keys: ReadonlySet<string>,
@@ -65,13 +60,8 @@ export class Saucer {
     motion = SAUCER_MOTION, powered = true, terrain?: (position: Position) => number | null) {
     const forward = powered ? Number(keys.has('KeyW')) - Number(keys.has('KeyS')) : 0;
     const steer = powered ? Number(keys.has('KeyD')) - Number(keys.has('KeyA')) : 0;
-    const held = keys.has('Space');
-    if (held && !this.spaceHeld) {
-      this.liftCommand = this.airborne ? this.nextLiftCommand : 1;
-      this.nextLiftCommand = -this.liftCommand;
-    }
-    this.spaceHeld = held;
-    const climb = keys.has('ShiftLeft') || keys.has('ShiftRight') ? -1 : held ? this.liftCommand : 0;
+    // held Space climbs, held Shift (Shift+Space on the saucer, its Shift alone is the cloak) goes down; let go, it hovers
+    const climb = keys.has('ShiftLeft') || keys.has('ShiftRight') ? -1 : keys.has('Space') ? 1 : 0;
     body.heading += steer * 1.7 * dt;
     body.boost = body.slip = body.strafe = 0;
     body.throttle = Number(forward !== 0);

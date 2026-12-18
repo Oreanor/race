@@ -133,6 +133,24 @@ export class VehicleController {
   private clutched = false;
   /** Visual intensity while holding the engine against the brake at a stop. */
   get staging() { return this.clutched ? Math.max(0, (this.revs - 0.15) / 0.8) : 0; }
+  /** seconds the engine has been held against the handbrake */
+  private clutchTime = 0;
+  private fidgetPhase = 0;
+  /**
+   * Revs held at the top too long against the handbrake: the driver blips the throttle nervously,
+   * about 2.5 times a second, and it is time to let go. 0 = the steady held revs, 1 = the top of a blip.
+   * Heard as the revs flaring above the held note and falling back; seen as the body jerking on each one.
+   */
+  fidget = 0;
+  private stepFidget(dt: number) {
+    const amount = this.clutched ? Math.min(1, Math.max(0, (this.clutchTime - 1.6) / 0.35)) : 0;
+    if (amount > 0) this.fidgetPhase += dt * (2.5 + 0.4 * Math.sin(this.fidgetPhase * 2.3));
+    else this.fidgetPhase = 0;
+    const cycle = this.fidgetPhase % 1;
+    // a quick stab up over the first 30 % of a cycle, the revs falling back over the rest
+    const flare = cycle < 0.3 ? Math.sin(cycle / 0.3 * Math.PI / 2) : Math.cos((cycle - 0.3) / 0.7 * Math.PI / 2) ** 2;
+    this.fidget = amount * flare;
+  }
   /** 0..1 while a clutch launch is still pushing the car off (its tyres spin and smoke) */
   get launching() { return Math.min(1, this.launch); }
   interruptClutch() {
@@ -293,6 +311,8 @@ export class VehicleController {
       this.speed+=this.revs*acceleration*1.2;
     }
     this.clutched=clutching;
+    this.clutchTime=clutching?this.clutchTime+dt:0;
+    this.stepFidget(dt);
     if(this.launch>0){
       this.speed+=this.launch*acceleration*5.5*dt;
       this.launch=Math.max(0, this.launch-dt*2.2);

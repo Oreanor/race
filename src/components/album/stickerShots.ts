@@ -4,19 +4,19 @@ import { applyBeaconPower } from '@/rendering/vehicleLayer/carModel';
 import { garagePaint } from '@/rendering/vehicleLayer/garagePaint';
 import { decalsByDefault } from '@/rendering/vehicleLayer/bodyPaint';
 import { carStance } from '@/rendering/vehicleLayer/carStance';
-import { loadCarDecals, loadCarInsignia, loadCarPaint, loadCarStance } from '@/game/save';
+import { loadCarDecals, loadCarInsignia, loadCarPaint, loadCarPose, loadCarStance } from '@/game/save';
+import { pose } from '../CarPreview';
 import { SERVICE_IDS, type Car } from '@/config/vehicle.config';
 
 /**
- * The album's stickers: each car of the garage photographed once, as it is painted now,
- * in the same three-quarter view from the front, on a clear background (the panel's own
- * halftone shows through). One small WebGL context for all of them, let go when the album shuts.
+ * The album's cards: each car of the garage photographed once, as it is painted now and as its
+ * card in the menu shows it (the pose kept for it, or the card's own), on a clear background:
+ * the card's tone shows through. One small WebGL context for all of them, let go when the album shuts.
  */
 
-const WIDTH = 640;
+/** the card's picture: 1.65 wide to high */
+const WIDTH = 660;
 const HEIGHT = 400;
-const TURN = 0.62;
-const ELEVATION = THREE.MathUtils.degToRad(13);
 
 /** photos kept for the session: the car's id with its paint, so a repaint takes a new one */
 const shots = new Map<string, Promise<string>>();
@@ -62,7 +62,12 @@ export function closeStudio() {
 function paintKey(car: Car) {
   const service = SERVICE_IDS.has(car.id);
   return [car.id, service ? '' : loadCarPaint(car.id) ?? '', loadCarDecals(car.id, decalsByDefault(car.path)) ? 1 : 0,
-    service ? '' : loadCarInsignia(car.id) ?? '', JSON.stringify(loadCarStance(car.id))].join('|');
+    service ? '' : loadCarInsignia(car.id) ?? '', JSON.stringify(loadCarStance(car.id)), JSON.stringify(look(car))].join('|');
+}
+
+function look(car: Car) {
+  const kept = loadCarPose(car.id);
+  return kept ? { turn: kept.turn, elevation: kept.elevation } : pose(car.id);
 }
 
 /** The sticker of a car as it is now: a picture's address (a blob), taken once per paint job. */
@@ -93,10 +98,11 @@ async function shoot(car: Car): Promise<string> {
     applyBeaconPower(model, false);
     const pivot = new THREE.Group();
     pivot.add(model);
-    pivot.rotation.y = TURN;
+    const { turn, elevation } = look(car);
+    pivot.rotation.y = turn;
     scene.add(pivot);
     try {
-      frame(pivot, camera);
+      frame(pivot, camera, elevation);
       renderer.render(scene, camera);
       const blob = await new Promise<Blob | null>(resolve => renderer.domElement.toBlob(resolve, 'image/webp', 0.9));
       if (!blob) throw new Error('no sticker');
@@ -110,13 +116,13 @@ async function shoot(car: Car): Promise<string> {
 }
 
 /** Points the camera at the model from the sticker's angle and fits its outline, not its box. */
-function frame(root: THREE.Object3D, camera: THREE.OrthographicCamera) {
+function frame(root: THREE.Object3D, camera: THREE.OrthographicCamera, elevation: number) {
   root.updateMatrixWorld(true);
   const box = new THREE.Box3();
   root.traverseVisible(part => { if (part instanceof THREE.Mesh) box.expandByObject(part); });
   const mid = box.getCenter(new THREE.Vector3());
   const reach = Math.max(1, box.getSize(new THREE.Vector3()).length());
-  const away = new THREE.Vector3(0, Math.sin(ELEVATION), Math.cos(ELEVATION)).multiplyScalar(reach * 2);
+  const away = new THREE.Vector3(0, Math.sin(elevation), Math.cos(elevation)).multiplyScalar(reach * 2);
   camera.position.copy(mid).add(away);
   camera.near = 0.1;
   camera.far = reach * 5;
@@ -156,8 +162,8 @@ function frame(root: THREE.Object3D, camera: THREE.OrthographicCamera) {
   if (!Number.isFinite(minX)) { minX = -reach / 2; maxX = reach / 2; minY = -reach / 4; maxY = reach / 4; }
   const aspect = WIDTH / HEIGHT;
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-  // a margin round it, more below for the shadow line the panel draws
-  const half = Math.max((maxY - minY) / 2 / 0.84, (maxX - minX) / 2 / (aspect * 0.9));
+  // framed as the menu's preview frames it: some room above and below, a little at the sides
+  const half = Math.max((maxY - minY) / 2 / 0.86, (maxX - minX) / 2 / (aspect * 0.94 * 0.94));
   camera.left = cx - half * aspect;
   camera.right = cx + half * aspect;
   camera.top = cy + half;

@@ -18,7 +18,7 @@ import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS
 import { DRAGON_AHEAD_IN_AIR, DRAGON_PRIZE, FUTURE_PRIZE, RaiderInvasion, STORY, storyFight, storyReward, storyWave, type GroundEncounter, type StoryFight } from './RaiderInvasion.ts';
 import { fieldSlot } from './combatField.ts';
 import { Battle, battlePlan, BATTLE_UNITS, isBeast } from './Battle.ts';
-import { cars, isWheeledCar } from '@/config/vehicle.config';
+import { cars, isWheeledCar, vehicleName } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { UnitNames } from './unitNames.ts';
 import { SAUCER_ID } from '../Saucer.ts';
@@ -860,8 +860,8 @@ export class Missions {
     const storyWon = won && raid != null && (kind === 'invasion' || kind === 'dragon') && raid.variant === storyFight(step);
     if (storyWon) this.game.storyWins = step + 1;
     const rewards = !won ? [] : storyWon ? storyReward(step) : raid ? raid.rewardCarIds : [SAUCER_ID];
-    const names = rewards.map(id => this.game.unlockMissionVehicle(id)).filter((name): name is string => Boolean(name));
-    const unlocked = names.length ? names.join(', ') : undefined;
+    const unlockedIds = rewards.filter(id => this.game.unlockMissionVehicle(id));
+    const unlocked = unlockedIds.length ? unlockedIds.map(id => vehicleName(cars.find(car => car.id === id)!)).join(', ') : undefined;
     this.game.audio?.fightMusic(null);
     this.game.mode = 'roam';
     this.game.eventCooldown = performance.now() + 8000;
@@ -876,7 +876,7 @@ export class Missions {
     const next = STORY[step + 1];
     if (storyWon && (next === 'worm' || next === 'dino' || next === 'dragon')) text += ` ${t(`story.next.${next}`)}`;
     this.game.say(text, true);
-    this.game.onEventResult({ kind, won, cash: won ? reward : undefined, text, unlocked });
+    this.game.onEventResult({ kind, won, cash: won ? reward : undefined, text, unlocked, unlockedIds: unlockedIds.length ? unlockedIds : undefined });
   }
 
   raiderAttacked(id: string) {

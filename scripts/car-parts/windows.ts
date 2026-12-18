@@ -44,13 +44,27 @@ function pane(frame: WindowFrame, rows: readonly WindowRow[], measure: SurfacePo
 /** the middle of the car in the same coordinates, and in the front view's pixels */
 const TIME_MACHINE_MIDDLE = 3726, SCREEN_MIDDLE = TIME_MACHINE_MIDDLE * 0.098 + 12;
 
-// The windscreen has shallow curvature across the car. The door panes slope in near the roof,
-// and are one another's reflections, as the body's two sides are.
-const screenAt = (u: number, v: number): [number, number, number] => [
-  7725 - 21.60 * (v - 229) + 0.0046 * (u - SCREEN_MIDDLE) ** 2 - 68,
-  (630 - v) / 0.086,
-  (u - 12) / 0.098,
-];
+/** how far the windscreen's top edge bows forward in its middle beyond the bottom's curve, with its ends held */
+export const SCREEN_TOP_BOW = 200;
+/** the windscreen's half width in the front view at a height (rows' v) */
+const screenHalf = (v: number) => {
+  const rows = windshield, found = rows.findIndex(row => row[0] >= v), j = found < 0 ? rows.length - 1 : Math.max(1, found);
+  const [v0, l0, r0] = rows[j - 1], [v1, l1, r1] = rows[Math.min(j, rows.length - 1)];
+  const t = v1 === v0 ? 0 : Math.min(1, Math.max(0, (v - v0) / (v1 - v0)));
+  return ((r0 - l0) + ((r1 - l1) - (r0 - l0)) * t) / 2;
+};
+// The windscreen curves across the car as the Samara's does: the bottom's bow, and towards the
+// roof a deeper one, its middle forward while its corners stay on the pillars. The door panes
+// slope in near the roof, and are one another's reflections, as the body's two sides are.
+const screenAt = (u: number, v: number): [number, number, number] => {
+  const top = windshield[0][0], bottom = windshield[windshield.length - 1][0];
+  const s = (u - SCREEN_MIDDLE) / screenHalf(v), rise = Math.max(0, (bottom - v) / (bottom - top));
+  return [
+    7725 - 21.60 * (v - 229) + 0.0046 * (u - SCREEN_MIDDLE) ** 2 - 68 - SCREEN_TOP_BOW * rise * Math.max(0, 1 - s * s),
+    (630 - v) / 0.086,
+    (u - 12) / 0.098,
+  ];
+};
 const screenRows = () => windshield.map(([v, left, right]): WindowRow => [v, SCREEN_MIDDLE - (right - left) / 2, SCREEN_MIDDLE + (right - left) / 2]);
 
 /** The time machine's windscreen edge all round, in the model's coordinates (as the body's own), for its seal. */
@@ -166,7 +180,10 @@ const curvedEnds: Record<string, EndRow[][]> = {
   ],
   'lada-niva': [
     [[303,164,320.5,340.5],[306,174,322.5,344.5],[314,180,328.5,351],[360,172,363.8,388.5],[404,163,400.2,426.5],[414,159,408,434],[418,150,411.3,434]],
-    [[298,140,950,950],[302,150,947.4,949],[310,154,942.2,944],[350,144,916.8,918],[392,133,890.2,891.5],[401,128,884.4,886],[404,119,882.8,884]],
+    // the sides straight up along the pillars' outer edges, the pillars as wide all the way: the scan's
+    // opening ran straight up from its lower corners first and only then leant in, so the pillar
+    // narrowed downwards (the glass's top corners are cut out of the pillars here)
+    [[298,141,950,950],[302,151,947.4,949],[306,152.3,944.8,946.5],[350,145.7,916.8,918],[392,139.4,890.2,891.5],[400,138,885,886.5],[404,130,882.8,884]],
   ],
 };
 

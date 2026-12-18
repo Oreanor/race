@@ -646,16 +646,18 @@ export class GameEngine {
       if (point && this.driving && Math.random() < 0.3) this.coins.dropCoins(point, 1);
     });
     // key T: a tap back to local time, a hold runs the clock on, in our world only; tell the player the time
-    // Shift+T: the season (trees), also only for this player
+    // Alt+T: the season (trees), also only for this player
     this.map.on('seasonmode', (event) => {
       const season = event.season as 'spring' | 'summer' | 'autumn' | 'winter';
       const name = t(`seasonName.${season}`);
       this.say(event.mode === 'real' ? t('season.real', { name }) : t('season.set', { name }), true);
     });
     this.map.on('timemode', (event) => {
-      // (a fixed hour, ThreeMap.setTimeMode, is only for the check stands)
+      // a preset comes from a double tap of T (the check stands set them too, with no messages shown)
       const { mode } = event;
-      if (mode === 'real' || mode === 'held') this.say(t(`time.${mode}`, { clock: String(event.clock ?? '') }), true);
+      if (mode === 'real' || mode === 'held' || mode === 'morning' || mode === 'day' || mode === 'evening' || mode === 'night') {
+        this.say(t(`time.${mode}`, { clock: String(event.clock ?? '') }), true);
+      }
     });
     this.map.on('load', () => {
       if (this.disposed) return;
@@ -852,7 +854,11 @@ export class GameEngine {
         e.preventDefault();
         this.map.toggleHeadlights();
       }
-      if (e.code === 'KeyG' && !e.repeat) this.audio.hornOn(true);
+      // G is the horn on cars only; the dragon speaks instead, the rest stay silent.
+      if (e.code === 'KeyG' && !e.repeat) {
+        if (isWheeledCar(this.car.id)) this.audio.hornOn(true);
+        else if (this.isDragon()) this.audio.dragonTaunt();
+      }
       if (e.code === 'KeyM' && !e.repeat) this.camera.toggleOverview();
     }) as EventListener);
     listen(window, 'keyup', ((e: KeyboardEvent) => {
@@ -1839,7 +1845,7 @@ export class GameEngine {
   }
 
   /**
-   * Buy a car in the garage before setting off: its full price, into the garage, as the
+   * Buy a car in the menu at the start of a game: its full price, into the garage, as the
    * showroom sells. Only a car for sale and within the purse; the money left, or null.
    */
   buyFromGarage(carId: string): number | null {
@@ -3051,10 +3057,13 @@ export class GameEngine {
     const timeMachine = this.timeMachineFlight;
     const powered = !timeMachine || this.nitro.tick(dt, true, !this.fuel.empty, NITRO_BURN_S * 2, false);
     if (!timeMachine) {
-      // the saucer's Shift is its cloak (it goes down on Space, held again), and burns the nitro bar
+      // the saucer's Shift alone is its cloak, and burns the nitro bar; Shift+Space takes it down
+      // (cloaked already, it stays so going down while Shift is held)
       const shift = keys.has('ShiftLeft') || keys.has('ShiftRight');
-      this.saucerCloak.set(this.nitro.tick(dt, shift && this.driving && !this.paused), performance.now() / 1000);
-      if (shift) keys = new Set([...keys].filter(key => key !== 'ShiftLeft' && key !== 'ShiftRight'));
+      const down = shift && keys.has('Space');
+      const cloak = shift && (!down || this.saucerCloak.on);
+      this.saucerCloak.set(this.nitro.tick(dt, cloak && this.driving && !this.paused), performance.now() / 1000);
+      if (shift && !down) keys = new Set([...keys].filter(key => key !== 'ShiftLeft' && key !== 'ShiftRight'));
     }
     this.altitude = this.saucer.step(dt, this.vehicle, this.altitude, keys, (p, at) => ({
       ground: this.map.groundAt(p, timeMachine ? null : at) ?? this.map.waterLevelAt(p),

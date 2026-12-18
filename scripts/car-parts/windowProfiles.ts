@@ -60,8 +60,10 @@ export const vehicleWindowProfiles: Readonly<Record<string, VehicleWindowProfile
   'vw-passat-b3': {
     unit: 0.0000580883243, origin: [-0.474853992, -0.205321997, -0.211669996],
     front: [
-      { rows: [[211, 153, 565], [218, 143, 578], [235, 137, 589], [255, 125, 601], [280, 113, 613], [302, 103, 623], [320, 98, 629], [338, 94, 634]],
-        depth: [-5345, 28, 819, -543, -5, -72] },
+      // up to the roof's crease, where the scan's screen sheet ends (stopping short at 211 left a band of
+      // that sheet standing over the glass); the depth refitted to the taller outline
+      { rows: [[178, 208, 512], [182, 182, 538], [186, 160, 560], [211, 153, 565], [218, 143, 578], [235, 137, 589], [255, 125, 601], [280, 113, 613], [302, 103, 623], [320, 98, 629], [338, 94, 634]],
+        depth: [-5563, 29, 1079, -543, -6, -114] },
     ],
     rear: [
       { rows: [[183, 223, 510], [189, 183, 548], [196, 168, 557], [219, 157, 568], [246, 142, 582], [268, 134, 591], [283, 132, 598], [287, 138, 593]],

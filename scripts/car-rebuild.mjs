@@ -106,6 +106,9 @@ for (const name of names) {
       // the small holes the scan left in its skin: closed
       const holes = body.closeHoles();
       if (holes) console.log(level + '/' + name, 'holes closed', holes);
+      // the wells' inner walls even where the wheel turns: no crumpled hub stubs or lids left on them
+      if (name !== 'ford-31') console.log(level + '/' + name, 'well walls evened', body.evenWells());
+      if (name !== 'ford-31') console.log(level + '/' + name, 'arches cut round', body.roundArches(), '| cut under the arches', body.cutUnderArches());
       // crumpled round lamps made round: found by the road beams' lens rows (the far stand-in is too coarse to tell)
       if (level !== 'far') {
         const notes = roundLamps(body, lampsOf(name, body));

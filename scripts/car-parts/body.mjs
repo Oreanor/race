@@ -95,19 +95,17 @@ export class Body {
       const a = place[index[t + k]], b = place[index[t + (k + 1) % 3]];
       if (a !== b) uses.set(key(a, b), (uses.get(key(a, b)) ?? 0) + 1);
     }
+    // the border's edges by where they start (a corner two holes touch at starts two)
     const next = new Map();
     for (let t = 0; t < index.length; t += 3) if (big.has(t / 3)) for (let k = 0; k < 3; k++) {
       const a = place[index[t + k]], b = place[index[t + (k + 1) % 3]];
-      if (a !== b && uses.get(key(a, b)) === 1) next.set(a, b);
+      if (a !== b && uses.get(key(a, b)) === 1) { if (!next.has(a)) next.set(a, []); next.get(a).push(b); }
     }
-    const seen = new Set(), closed = [];
-    for (const start of next.keys()) {
-      if (seen.has(start)) continue;
-      const loop = [start];
-      seen.add(start);
-      let at = next.get(start);
-      while (at !== undefined && at !== start && !seen.has(at)) { loop.push(at); seen.add(at); at = next.get(at); }
-      if (at !== start || loop.length < 3) continue;
+    // walked edge by edge, each once: a border pinched at a corner comes out as the two simple holes it is
+    // (one such left the Mustang's front well open where the axle went through)
+    const used = new Set(), closed = [];
+    const take = a => { const out = (next.get(a) ?? []).find(b => !used.has(a * 1e7 + b)); if (out !== undefined) used.add(a * 1e7 + out); return out; };
+    const holeOf = (loop) => {
       const points = loop.map(v => this.at(v));
       let length = 0;
       points.forEach((p, k) => { length += Math.hypot(...sub(points[(k + 1) % points.length], p)); });
@@ -115,12 +113,31 @@ export class Body {
       // (where the axle went through a wheel well's inner wall the hole is as big as the drum was; where
       // the scan's own tyre grew out of the wall, as big as the tyre: both are the wall's, closed)
       const hub = wheels.find(({ x, y, r, face }) => Math.hypot(middle[0] - x, middle[1] - y) < 0.6 * r && (face - middle[2]) * Math.sign(face) > 0);
-      if (length > (hub ? 7 * hub.r : most) || points.some(p => p[1] - this.low[1] > below)) continue;
+      if (length > (hub ? 7 * hub.r : most) || points.some(p => p[1] - this.low[1] > below)) return;
       let normal = [0, 0, 0];
       points.forEach((p, k) => { normal = normal.map((v, i) => v + cross(sub(p, points[(k + 1) % points.length]), sub(middle, points[(k + 1) % points.length]))[i]); });
       const area = Math.hypot(...normal) / 2;
-      if (area > (hub ? 3.4 * hub.r * hub.r : room)) continue;
+      if (area > (hub ? 3.4 * hub.r * hub.r : room)) return;
       closed.push({ points, length, area, middle, normal });
+    };
+    for (const start of [...next.keys()]) {
+      let first;
+      while ((first = take(start)) !== undefined) {
+        const loop = [start], at = new Map([[start, 0]]);
+        let v = first;
+        while (v !== undefined) {
+          if (at.has(v)) {
+            // back at a corner this walk passed: what lies since is a hole of its own
+            const part = loop.splice(at.get(v));
+            for (const u of part) at.delete(u);
+            if (part.length >= 3) holeOf(part);
+            if (!loop.length) break;
+          }
+          at.set(v, loop.length);
+          loop.push(v);
+          v = take(v);
+        }
+      }
     }
     if (dry) return closed.map(({ length, area, middle }) => [Math.round(length), Math.round(area), ...middle.map(Math.round)]);
     for (const { points, middle, normal } of closed) {
@@ -290,6 +307,104 @@ export class Body {
       }
     }
     return this.filter((a, b, c, t) => !(stub[index[3 * t]] && stub[index[3 * t + 1]] && stub[index[3 * t + 2]]));
+  }
+
+  /**
+   * Each well's inner wall made one even sheet where the wheel turns: what is left of a cut hub, the rim
+   * of the hole the axle went through and the lid that closed it are pressed into the wall round them
+   * (they showed as a crumpled star). Only the wall's own corners move: nothing goes in or out; the arch's
+   * roof (round the tread) and what stands well clear of the wall stay. Returns the corners moved.
+   */
+  evenWells() {
+    let moved = 0;
+    for (const { x: wx, y: wy, r, face, width } of this.wheels()) {
+      const side = Math.sign(face), depthOf = z => (face - z) * side;
+      const wall = (x, y, z) => Math.hypot(x - wx, y - wy) < 0.88 * r && depthOf(z) > 0.3 * width && depthOf(z) < width + 1.3 * r;
+      const picked = [];
+      for (let v = 0; v < this.position.length / 3; v++) if (wall(...this.at(v))) picked.push(v);
+      if (picked.length < 12) continue;
+      // the wall's plane: what lies on it, a hub's stub or a dent off it left out
+      let fit = null;
+      for (let round = 0; round < 4; round++) {
+        const use = picked.map(v => this.at(v)).filter(p => !fit || Math.abs(p[2] - (fit[0] + fit[1] * p[0] + fit[2] * p[1])) < (round < 2 ? 0.25 : 0.1) * r);
+        if (use.length < 12) break;
+        const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], B = [0, 0, 0];
+        for (const p of use) {
+          const t = [1, p[0], p[1]];
+          for (let i = 0; i < 3; i++) { B[i] += t[i] * p[2]; for (let j = 0; j < 3; j++) A[i][j] += t[i] * t[j]; }
+        }
+        fit = solve(A, B);
+      }
+      if (!fit || fit.some(v => !Number.isFinite(v))) continue;
+      // in the wheel's round: whatever stands out of the wall, and the shallow dents in it, onto the plane
+      // (what lies well behind it is the frame or the suspension seen through, and stays)
+      moved += this.reshape((x, y, z) => {
+        if (Math.hypot(x - wx, y - wy) >= 0.88 * r || depthOf(z) <= 0.3 * width) return null;
+        // only what lies near the plane, either way, and lands inside the wall's own band (the plane run
+        // out past the wall, by the car's middle, would throw a corner far off the side)
+        const plane = fit[0] + fit[1] * x + fit[2] * y, off = Math.abs(plane - z), depth = depthOf(plane);
+        if (off > 0.35 * r || off < 1e-6 || depth <= 0.3 * width || depth >= width + 1.3 * r) return null;
+        return [x, y, plane];
+      });
+    }
+    return moved;
+  }
+
+  /**
+   * The arch cut round, clean, where the tyre turns: what is left of the skin inside the wheel's round
+   * (the roof hugging the scan's tyre closer than the game's wheel is round, a liner torn when the tyre
+   * went) is set back on a cylinder `reach` of the radius round the axle, across the tyre's width, so
+   * the arch is one even curve rather than a ragged band. Nothing is put in; what lies near the axle
+   * there (lids over the hole the axle left) goes. Returns the corners set back.
+   */
+  roundArches(reach = 1.06) {
+    let moved = 0;
+    for (const { x: wx, y: wy, r, face, width } of this.wheels()) {
+      const side = Math.sign(face), R = reach * r;
+      const depthOf = z => (face - z) * side;
+      const across = z => depthOf(z) > -0.05 * r && depthOf(z) < width + 0.05 * r;
+      this.drop((x, y, z) => across(z) && Math.hypot(x - wx, y - wy) < 0.6 * r);
+      // past the tyre, back to the well's wall, only the roof's band round the rim (not the wall's face)
+      const roof = (round, z) => depthOf(z) >= width + 0.05 * r && depthOf(z) < width + 0.6 * r && round > 0.75 * r;
+      moved += this.reshape((x, y, z) => {
+        const round = Math.hypot(x - wx, y - wy);
+        // (over the axle only: set back below it, a sill's corner would go down past the tyre)
+        if (!(across(z) || roof(round, z)) || round >= R || y <= wy) return null;
+        return [wx + (x - wx) * R / round, wy + (y - wy) * R / round, z];
+      });
+    }
+    return moved;
+  }
+
+  /**
+   * Under each arch the body ends level with the sill beside it: what hangs lower in the arch's opening
+   * (liners, mud flaps, scraps of the floor the axle tore) is cut off straight at that line. Whole
+   * triangles below it go; the corners of the ones it crosses are set on it, so the cut is one even edge.
+   * Returns how many triangles went and corners were set.
+   */
+  cutUnderArches(reach = 1.15) {
+    const wheels = this.wheels();
+    const count = this.position.length / 3, xs = [];
+    for (let v = 0; v < count; v++) xs.push(this.position[3 * v]);
+    const front = Math.min(...xs), back = Math.max(...xs), centre = (front + back) / 2;
+    let gone = 0, set = 0;
+    for (const { x: wx, r, face, width } of wheels) {
+      // the sill: the lowest of the outer skin a little past the arch, on the side towards the car's middle
+      const at = wx + Math.sign(centre - wx) * 1.35 * r, side = Math.sign(face), skin = 0.8 * Math.abs(face);
+      let sill = Infinity;
+      for (let v = 0; v < count; v++) {
+        const [x, y, z] = this.at(v);
+        if (Math.abs(x - at) < 0.12 * r && z * side > skin) sill = Math.min(sill, y);
+      }
+      if (!Number.isFinite(sill)) continue;
+      // only in the well, across the tyre and back to the well's wall: the frame, the grille and the
+      // running gear's mounts further in are the car's own
+      const under = (x, y, z) => { const depth = (face - z) * side;
+        return Math.abs(x - wx) < reach * r && depth > -0.3 * r && depth < width + 0.6 * r && y < sill - 0.5; };
+      gone += this.drop(under);
+      set += this.reshape((x, y, z) => under(x, y, z) ? [x, sill, z] : null);
+    }
+    return `${gone} triangles, ${set} corners`;
   }
 
   /**
@@ -471,7 +586,12 @@ export class Body {
       // or a leaf spring: a slim rod slung along the car under the axle, reaching past the wheel fore and aft
       // (wholly below the axle: the well's own wall, loose sheets as long, rises above it)
       || triangles.size < 600 && low[0] < x && high[0] > x && high[0] - low[0] < 3 * r && high[1] < y + 0.3 * r && low[1] > y - 1.1 * r
-        && high[2] - low[2] < 0.4 * r && (face > 0 ? low[2] > 0.3 * face && high[2] < face : high[2] < 0.3 * face && low[2] > face)));
+        && high[2] - low[2] < 0.4 * r && (face > 0 ? low[2] > 0.3 * face && high[2] < face : high[2] < 0.3 * face && low[2] > face)
+      // or a hub on its drive shaft with the damper standing over it: narrow along the car, from by the tyre
+      // inwards, down to below the axle and up past the tyre's top (the Diaboro's rear ones)
+      || triangles.size < 1000 && low[0] > x - 0.75 * r && high[0] < x + 0.75 * r && low[1] > y - 0.6 * r && low[1] < y
+        && high[1] < y + 1.4 * r && (face > 0 ? low[2] > 0.1 * face && high[2] < face && high[2] > face - 0.9 * r
+          : high[2] < 0.1 * face && low[2] > face && low[2] < face + 0.9 * r)));
   }
 
   /** Drops the pieces that lie wholly in the box [x0,x1,y0,y1,z0,z1]. */

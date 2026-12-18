@@ -5,7 +5,7 @@ import { cars, compareCards } from '@/config/vehicle.config';
 
 // The garage's sticker album by itself, over a plain backdrop, without the game.
 //   ?owned=all | none | 15,26,21 (these ids) · &some=12 every other card, twelve of them (the default: 8)
-//   &open=0..5            leaves already turned (0: shut on the cover, 1–4 the spreads, 5 the back)
+//   &open=0..2            what it opens on: 0 the cover, 1 and 2 the spreads
 export default function AlbumCheck() {
   const [query, setQuery] = useState<URLSearchParams>();
   const [shown, setShown] = useState(true);

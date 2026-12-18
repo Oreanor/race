@@ -88,8 +88,8 @@ const carSpecs = [
   { id: TANK_ID, name: 'Tracked Tank', path: TANK_PATH, length: TANK_LENGTH, yaw: 0, color: TANK_PAINT, acceleration: 5.2, maxSpeed: TANK_SPEED, maxHp: 6000, mass: 43000, engine: 19.2, fuel: { tank: 450, perKm: 1.25 } },
   { id: BATTLE_TANK_ID, name: 'Battle Tank', path: BATTLE_TANK_PATH, length: trackedOf(BATTLE_TANK_ID)!.length, yaw: 0, color: MILITARY_PAINT, acceleration: 6, maxSpeed: BATTLE_TANK_SPEED, maxHp: 3500, mass: 30000, engine: 12, fuel: { tank: 300, perKm: 0.9 } },
   { id: DINO_ID, name: 'Tyrexosaur Mech', path: DINO_PATH, length: DINO_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 5, maxSpeed: DINO_CHASSIS.speed, maxHp: 8000, mass: 48000, engine: 0, fuel: { tank: 500, perKm: 1.25 } },
-  { id: DRAGON_ID, name: 'Three-Headed Dragon', path: DRAGON_PATH, length: DRAGON_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 4, maxSpeed: DRAGON_FLY_MAX, maxHp: 32000, mass: 400000, engine: 0, fuel: { tank: 2000, perKm: 4 } },
-  { id: WORM_ID, name: 'Mech Worm', path: WORM_PATH, length: WORM_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 6, maxSpeed: WORM_SPEED, maxHp: 14000, mass: 260000, engine: 0, fuel: { tank: 1400, perKm: 2.4 } },
+  { id: DRAGON_ID, name: 'Purgatron', path: DRAGON_PATH, length: DRAGON_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 4, maxSpeed: DRAGON_FLY_MAX, maxHp: 32000, mass: 400000, engine: 0, fuel: { tank: 2000, perKm: 4 } },
+  { id: WORM_ID, name: 'Devorator', path: WORM_PATH, length: WORM_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 6, maxSpeed: WORM_SPEED, maxHp: 14000, mass: 260000, engine: 0, fuel: { tank: 1400, perKm: 2.4 } },
   { id: LIZARD_ID, name: 'Lizard Mech', path: LIZARD_PATH, length: LIZARD_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 12, maxSpeed: LIZARD_SPEED, maxHp: 2000, mass: 28000, engine: 0, fuel: { tank: 420, perKm: 0.95 } },
 ];
 
@@ -189,7 +189,33 @@ export function compareFleet(a: { id: string }, b: { id: string }) {
   return carPrice(left) - carPrice(right);
 }
 
-export const dealershipCars = cars.filter(car => isShopCar(car.id)).sort(compareFleet);
+/**
+ * Each car's number in the collection: fixed, and shuffled inside its group, so a car's card
+ * does not tell its price or its place among the cars.
+ */
+const NUMBERS = (() => {
+  // the line-up's groups keep their order (cars, then the fighter, the tanks, the mechs and the
+  // beasts); inside a group the numbers are dealt out of order, the same for everyone
+  const ids = cars.map(car => car.id).sort((x, y) => fleetRank(x) - fleetRank(y) || (x < y ? -1 : x > y ? 1 : 0));
+  let h = 0x9e3779b9;
+  const next = () => { h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d); h = Math.imul(h ^ (h >>> 12), 0x297a2d39); h ^= h >>> 15; return (h >>> 0) / 2 ** 32; };
+  const numbers = ids.map((_, i) => i + 1);
+  for (let start = 0; start < ids.length;) {
+    let end = start;
+    while (end < ids.length && fleetRank(ids[end]) === fleetRank(ids[start])) end++;
+    for (let i = end - 1; i > start; i--) {
+      const j = start + Math.floor(next() * (i - start + 1));
+      [numbers[i], numbers[j]] = [numbers[j], numbers[i]];
+    }
+    start = end;
+  }
+  return new Map(ids.map((id, i) => [id, numbers[i]]));
+})();
+export const cardNumber = (car: { id: string }) => NUMBERS.get(car.id) ?? 0;
+/** The order of the cards: by their numbers (the groups in order, out of order inside each). */
+export const compareCards = (a: { id: string }, b: { id: string }) => cardNumber(a) - cardNumber(b);
+
+export const dealershipCars = cars.filter(car => isShopCar(car.id)).sort(compareCards);
 
 export function ownedVehicles(saved: readonly string[], earned: readonly string[]) {
   const owned = new Set(saved);

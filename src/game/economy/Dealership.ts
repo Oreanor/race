@@ -1,4 +1,4 @@
-import { cars as carsConfig, carPrice, compareFleet, dealershipCars, vehicleName, type Car } from '@/config/vehicle.config';
+import { cars as carsConfig, carPrice, compareCards, dealershipCars, vehicleName, type Car } from '@/config/vehicle.config';
 import { t } from '@/i18n';
 import type { VehicleController } from '../VehicleController.ts';
 import type { DealerOffer } from '../offers.ts';
@@ -92,7 +92,7 @@ export class Dealership {
     if (this.host.garage.size < 2) { this.host.say(t('garage.one'), true); return; }
     const current = this.host.car.id;
     const choices = carsConfig.filter(car => this.host.garage.has(car.id)
-      && (car.id === current || this.host.canChangeVehicle(car.id))).sort(compareFleet);
+      && (car.id === current || this.host.canChangeVehicle(car.id))).sort(compareCards);
     const at = choices.findIndex(car => car.id === current);
     const nextIndex = at < 0 ? (direction === 1 ? 0 : choices.length - 1) : (at + direction + choices.length) % choices.length;
     const next = choices[nextIndex];

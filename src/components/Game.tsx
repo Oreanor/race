@@ -1,13 +1,14 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { FIGHTER_ID } from '@/game/Fighter';
-import { cars, carPrice, cities, placeLabel, compareFleet, isShopCar, ownedVehicles, SERVICE_IDS, stationService, STARTING_CASH, type City } from '@/config/vehicle.config';
+import { cars, carPrice, cities, compareCards, placeLabel, compareFleet, isShopCar, ownedVehicles, SERVICE_IDS, stationService, STARTING_CASH, type City } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
 import { SKINS } from '@/world3d/buildings/skins';
 import { WebGLUnavailableError } from '@/world3d/map/ThreeMap';
 import { NetHud, type NetFeed } from './NetHud';
 import ServerStatus from './ServerStatus';
 import StickerAlbum from './album/StickerAlbum';
+import NewCarCards from './album/NewCarCards';
 import { findPlaces } from '@/game/findPlaces';
 import { LocalityWatch } from '@/game/locality';
 import { healthColor } from '@/game/health';
@@ -50,7 +51,22 @@ const SETTINGS_STORE = 'cityRider.settings';
 function bootSave(): GameSave | null {
   if (typeof window === 'undefined') return null;
   if (placeFromAddress()) return null;
-  return loadSave();
+  const save = loadSave();
+  // a test door: ?garage=all puts every car, mech, beast, plane and tank in the garage of the
+  // game there is (once: the address is put back without it)
+  const url = new URL(window.location.href);
+  if (save && url.searchParams.get('garage') === 'all') {
+    url.searchParams.delete('garage');
+    window.history.replaceState(window.history.state, '', url);
+    const full: GameSave = {
+      ...save,
+      garage: [...new Set([...(save.garage ?? []), ...cars.filter(car => isShopCar(car.id)).map(car => car.id)])],
+      earnedTransport: [...new Set([...(save.earnedTransport ?? []), ...cars.filter(car => !isShopCar(car.id)).map(car => car.id)])],
+    };
+    writeSave(full);
+    return full;
+  }
+  return save;
 }
 
 const LOCALES: Record<Lang, string> = { en: 'en-GB', pt: 'pt-PT', ru: 'ru-RU' };
@@ -97,7 +113,9 @@ function cityNote(city: City) {
   if (!builtIn) return city.note || t('place.pin');
   return t(`note.${city.name}` as MessageKey);
 }
+import CarCarousel from './CarCarousel';
 import CarShowroom from './CarShowroom';
+import { useDragPlaques } from './useDragPlaques';
 import FuelGauge from './FuelGauge';
 import KeysHelp from './KeysHelp';
 import RulesDialog from './RulesDialog';
@@ -531,8 +549,18 @@ export default function Game() {
       : [save.carId];
     return ownedVehicles(owned, save.earnedTransport ?? []);
   });
-  // the carousel shows what can be bought and what is ours: nothing yet to be found or won
-  const shownCars = useMemo(() => introCars.filter(entry => isShopCar(entry.id) || garageIds.includes(entry.id)), [garageIds]);
+  // a new game: no save yet, the menu is a showroom (it sells, and dresses up what it sells);
+  // after the first drive it shows our cars only, as they are
+  const [fresh, setFresh] = useState(() => !firstSave);
+  useEffect(() => { if (driving) setFresh(false); }, [driving]);
+  // (a start's choice: the first three cars of the line-up the starting cash buys)
+  const shownCars = useMemo(() => {
+    const starters = introCars.filter(entry => isShopCar(entry.id) && carPrice(entry) <= STARTING_CASH).slice(0, 3);
+    // shown in the cards' order, by their numbers
+    return introCars.filter(entry => garageIds.includes(entry.id) || (fresh && starters.includes(entry))).sort(compareCards);
+  }, [garageIds, fresh]);
+  // the menu's plaques drag aside to show the map under them; a double click on one puts them back
+  useDragPlaques(introIn && !driving);
   const shownIndex = Math.max(0, shownCars.indexOf(introCars[car]));
   // (a pick that is not on show, say a car that has left the garage, moves to one that is)
   useEffect(() => {
@@ -1219,7 +1247,7 @@ export default function Game() {
   const ownsStarter = garageIds.includes(introCars[car].id);
   // the fighter is not won but stolen off an airfield, the service cars off the kerb
   const lockedText = (id: string) => t(id === FIGHTER_ID ? 'garage.stealOnly' : SERVICE_IDS.has(id) ? 'garage.stealService' : 'garage.missionOnly');
-  /** Buy a car in the garage, before setting off: the money and the car kept in the save there is. */
+  /** Buy a car in the menu at the start of a game: the money and the car kept in the save there is. */
   const buyInGarage = (carId: string) => {
     const left = engine.current?.buyFromGarage(carId);
     if (left == null) return;
@@ -1284,6 +1312,66 @@ export default function Game() {
     </div>
   );
 
+  // who and where to, one line over the menu's card: the name, the purse, the city
+  const tripLine = (
+    <div className="intro-trip">
+      <label className="intro-field">
+      <span className="intro-dest-label">{t('intro.driver')}</span>
+      <input
+        className="ui-input intro-name"
+        aria-label={t('net.name')}
+        placeholder={defaultName}
+        maxLength={24}
+        value={playerName}
+        onChange={e => {
+          const value = e.target.value;
+          setPlayerName(value);
+          try { localStorage.setItem('cityRider.name', value.trim()); } catch { /* private mode */ }
+          engine.current?.joinNetwork(value.trim() || defaultName);
+        }}
+      />
+      </label>
+      {/* the purse the showroom buys with: shown even before a save, it is what there is to spend */}
+      <div className="intro-purse" role="group" aria-label={t('roster.coins', { n: formatNumber(purse) })}>
+        <span aria-hidden="true"><Price value={purse} /></span>
+      </div>
+      <div className="city-search">
+        <label className="search intro-dest">
+          <span className="intro-dest-label">{t('intro.destination')}</span>
+          <input
+            className="ui-input intro-city"
+            aria-label={t('intro.destination')}
+            placeholder={placeLabel(place).name}
+            value={search}
+            onFocus={() => setSearchOpen(search.trim().length >= 2)}
+            onChange={e => {
+              const value = e.target.value;
+              setSearch(value);
+              setSearchOpen(value.trim().length >= 2);
+            }}
+          />
+        </label>
+        {searchOpen && query.length >= 2 && (
+          <div className="city-list">
+            {found.map(option)}
+            {looking && <p className="empty">{t('search.looking')}</p>}
+            {!looking && searchFailed && <p className="empty">{t('search.failed')}</p>}
+            {!looking && !searchFailed && !found.length && <p className="empty">{t('search.none')}</p>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+  const goButton = (
+    <button
+      className="ui-btn drive"
+      disabled={!ownsStarter}
+      title={ownsStarter ? undefined : t('intro.buyFirst')}
+      onClick={() => { setApproaching(true); setDriving(true); setSettingsOpen(false); }}
+    >
+      {t('drive')}
+    </button>
+  );
   return (
     <main className={`game-shell${driving ? ' is-driving' : ''}`} data-theme={settings.theme}>
       <div ref={host} className="map" />
@@ -1349,62 +1437,19 @@ export default function Game() {
                       </>
                     ) : (
                       <>
-                        <CarShowroom cars={shownCars} index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))}
-                          money={purse} owned={garageIds} onBuy={buyInGarage}
-                          locked={entry => isShopCar(entry.id) ? null : lockedText(entry.id)} />
-                        {/* who and where to: beside the car, high up, so the cities found drop down clear */}
-                        <div className="intro-trip">
-                          <input
-                            className="ui-input intro-name"
-                            aria-label={t('net.name')}
-                            placeholder={defaultName}
-                            maxLength={24}
-                            value={playerName}
-                            onChange={e => {
-                              const value = e.target.value;
-                              setPlayerName(value);
-                              try { localStorage.setItem('cityRider.name', value.trim()); } catch { /* private mode */ }
-                              engine.current?.joinNetwork(value.trim() || defaultName);
-                            }}
-                          />
-                          {/* the purse the showroom buys with: shown even before a save, it is what there is to spend */}
-                          <div className="intro-purse" role="group" aria-label={t('roster.coins', { n: formatNumber(purse) })}>
-                            <span aria-hidden="true"><Price value={purse} /></span>
-                          </div>
-                          <div className="city-search">
-                            <label className="search intro-dest">
-                              <span className="intro-dest-label">{t('intro.destination')}</span>
-                              <input
-                                className="ui-input intro-city"
-                                aria-label={t('intro.destination')}
-                                placeholder={placeLabel(place).name}
-                                value={search}
-                                onFocus={() => setSearchOpen(search.trim().length >= 2)}
-                                onChange={e => {
-                                  const value = e.target.value;
-                                  setSearch(value);
-                                  setSearchOpen(value.trim().length >= 2);
-                                }}
-                              />
-                            </label>
-                            {searchOpen && query.length >= 2 && (
-                              <div className="city-list">
-                                {found.map(option)}
-                                {looking && <p className="empty">{t('search.looking')}</p>}
-                                {!looking && searchFailed && <p className="empty">{t('search.failed')}</p>}
-                                {!looking && !searchFailed && !found.length && <p className="empty">{t('search.none')}</p>}
-                              </div>
-                            )}
-                          </div>
-                          <button
-                            className="ui-btn drive"
-                            disabled={!ownsStarter}
-                            title={ownsStarter ? undefined : t('intro.buyFirst')}
-                            onClick={() => { setApproaching(true); setDriving(true); setSettingsOpen(false); }}
-                          >
-                            {t('drive')}
-                          </button>
-                        </div>
+                        {/* at the start of a game the menu sells, and dresses up what it sells;
+                            after it, it only shows our cars: new ones come from a showroom in town or
+                            off the kerb, and they are dressed up at a car service */}
+                        {fresh ? (
+                          <CarShowroom cars={shownCars} index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))}
+                            money={purse} owned={garageIds} onBuy={buyInGarage} toolsOpen
+                            locked={entry => isShopCar(entry.id) ? null : lockedText(entry.id)}
+                            top={tripLine} go={goButton} />
+                        ) : (
+                          <CarCarousel cars={shownCars} index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))} top={tripLine}>
+                            <div className="car-buy">{goButton}</div>
+                          </CarCarousel>
+                        )}
                       </>
                     )}
                   </div>
@@ -1729,9 +1774,12 @@ export default function Game() {
           setEventResult(null);
           engine.current?.finishResult();
         };
+        // what came into the garage (or a theft's car not there yet): its card
+        const fresh = eventResult.spoils ? (eventResult.spoils.owned ? [] : [eventResult.spoils.carId]) : eventResult.unlockedIds ?? [];
         return (
           <Dialog
             title={title}
+            wide={fresh.length > 1}
             tone={eventResult.won ? 'default' : 'alert'}
             onBackdrop={() => { if (eventResult.spoils) (eventResult.spoils.owned ? sellSpoils : keepSpoils)(); else { setEventResult(null); engine.current?.finishResult(); } }}
             actions={eventResult.spoils ? (
@@ -1743,6 +1791,7 @@ export default function Game() {
               <button type="button" className="ui-btn" autoFocus onClick={() => { setEventResult(null); engine.current?.finishResult(); }}>{t('event.result.ok')}</button>
             )}
           >
+            {fresh.length > 0 && <NewCarCards ids={fresh} />}
             <p className="ui-text">{eventResult.text ?? text}</p>
             {eventResult.unlocked && <p className="ui-text">{t('garage.reward', { car: eventResult.unlocked })}</p>}
             {eventResult.won && cash > 0 && (

@@ -195,7 +195,7 @@ export class Heist {
     this.spoils = { ...stolen, price };
     const owned = this.host.garage.has(car.id);
     const name = vehicleName(car);
-    this.host.onEventResult({ kind: 'hijack', won: true, name, spoils: { price, owned },
+    this.host.onEventResult({ kind: 'hijack', won: true, name, spoils: { carId: car.id, price, owned },
       text: t(owned ? 'hijack.spoils.owned' : 'hijack.spoils', { car: name }) });
   }
 

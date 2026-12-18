@@ -5916,13 +5916,15 @@ test('a player saucer lifts with Space and brakes to a stationary hover', () => 
   ticks(2);
   assert.equal(altitude, hovering);
   assert.deepEqual(body.position, spot);
-  ticks(3, 'Space');
-  assert.equal(altitude, 0, 'the second hold lowers the saucer');
+  ticks(3, 'Space', 'ShiftLeft');
+  assert.equal(altitude, 0, 'Shift+Space lowers the saucer');
   ticks(0.1);
   ticks(15, 'Space');
   assert.equal(altitude, SAUCER_CEILING);
   ticks(0.1);
-  ticks(15, 'Space');
+  ticks(1, 'Space');
+  assert.equal(altitude, SAUCER_CEILING, 'Space held again climbs on, it does not turn down');
+  ticks(15, 'Space', 'ShiftLeft');
   assert.equal(altitude, 0);
   assert.equal(saucer.airborne, false);
 });

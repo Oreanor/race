@@ -80,9 +80,11 @@ export type EventResult = {
   name?: string;
   cash?: number;
   unlocked?: string;
+  /** the vehicles that came into the garage just now: the dialog shows their cards */
+  unlockedIds?: string[];
   text?: string;
   /** a stolen car to keep or sell: the dialog asks (see Heist.keepSpoils / sellSpoils) */
-  spoils?: { price: number; owned: boolean };
+  spoils?: { carId: string; price: number; owned: boolean };
 };
 
 /** What the marker's dialog offers; a delivery says what, how far and for how much. */
@@ -99,7 +101,7 @@ export type EventOffer = {
 /** Arrived at a fuel station or a car service: what the dialog needs to show. */
 export type ServiceOffer =
   | { kind: 'fuel'; service: ReturnType<typeof stationService>; level: number; tank: number; money: number; price: number }
-  | { kind: 'repair'; hp: number; maxHp: number; money: number; price: number };
+  | { kind: 'repair'; hp: number; maxHp: number; money: number; price: number; /** the car we came in and every one in our garage, dressed up here */ currentId: string; owned: string[] };
 
 /** the showroom: our coins, the car we sit in and every car already in our garage */
 export type DealerOffer = { money: number; currentId: string; owned: string[]; /** the lot: what colours it sells its cars in */ lotId: string };

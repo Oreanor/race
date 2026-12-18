@@ -9,65 +9,70 @@
 .ride{color:var(--ui-ink);background:var(--ui-soft);box-shadow:0 0 0 1px var(--ui-line)}
 .tile:enabled:hover,.tile[aria-expanded=true],.ride:hover,.ride[aria-expanded=true]{outline:2px solid var(--ui-accent);outline-offset:1px}
 .tile:disabled{background:var(--ui-line);color:var(--ui-muted);opacity:.62;cursor:not-allowed;box-shadow:none}
-.decals{display:flex;align-items:center;gap:7px;font:12px var(--ui-font);color:var(--ui-ink);cursor:pointer}
-.decals input{width:16px;height:16px;margin:0;accent-color:var(--ui-accent);cursor:pointer}
+/* the makers' stripes: a sticker button, filled while they are on */
+.decals{align-self:center;
+  width:30px;height:30px;display:grid;place-items:center;border-radius:7px;color:var(--ui-muted);
+  background:var(--ui-soft);box-shadow:inset 0 0 0 1px var(--ui-line);
+}
+.decals:hover{color:var(--ui-ink);box-shadow:inset 0 0 0 1.5px var(--ui-accent)}
+.decals[aria-pressed=true]{color:var(--ui-accent-ink);background:var(--ui-accent);box-shadow:none}
 .panel,.popover{
   /* over the card, under the car */
-  position:absolute;z-index:6;top:calc(var(--car-preview-height) - 2px);left:8px;width:min(300px,calc(100% - 16px));
+  position:absolute;z-index:6;top:calc(var(--car-name-height, 0px) + var(--car-preview-height) - 2px);left:8px;width:min(300px,calc(100% - 16px));
   box-sizing:border-box;display:grid;gap:12px;padding:14px;color:var(--ui-ink);font:13px/1.2 var(--ui-font);
   background:#fbfcfc;border-radius:var(--ui-radius);box-shadow:var(--ui-shadow),0 0 0 1px var(--ui-line);
 }
 .row{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .hex{font:600 12px ui-monospace,monospace;letter-spacing:.04em;opacity:.8}
-.plane,.hue{position:relative;touch-action:none;cursor:crosshair}
-.plane{
-  height:clamp(108px,19dvh,176px);border-radius:8px;box-shadow:inset 0 0 0 1px #0002;
-  background-image:linear-gradient(transparent,#000),linear-gradient(to right,#fff,transparent);
-}
-.hue{height:24px;cursor:ew-resize}
-.hue::before{
-  content:"";position:absolute;inset:5px 0;border-radius:8px;box-shadow:inset 0 0 0 1px #0002;
-  background:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00);
-}
-.plane i,.hue i{
-  position:absolute;top:50%;width:17px;height:17px;border-radius:50%;transform:translate(-50%,-50%);
-  border:2px solid #fff;box-shadow:0 0 0 1px #0006,0 1px 5px #0005;pointer-events:none;
-}
-.hue i{width:20px;height:20px}
-.plane input,.hue input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
-.plane:focus-within i,.hue:focus-within i{outline:2px solid var(--ui-accent);outline-offset:3px}
-.setting{display:grid;gap:2px}
-.rimButton{
-  display:flex;align-items:center;gap:7px;margin-top:4px;padding:3px 8px 3px 4px;border-radius:8px;min-width:0;
-  font-size:12px;font-weight:600;color:var(--ui-ink);background:var(--ui-soft);box-shadow:inset 0 0 0 1px var(--ui-line);
-}
-.rimButton span{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rimButton:hover,.rimButton[aria-expanded=true]{box-shadow:inset 0 0 0 1.5px var(--ui-accent)}
-.rimList{display:grid;grid-template-columns:repeat(3,auto);justify-content:center;gap:2px;margin-top:6px}
-.rimList button{display:grid;place-items:center;padding:3px;border-radius:50%}
-.rimList button:hover{box-shadow:inset 0 0 0 1.5px var(--ui-accent)}
-.rimList button[aria-selected=true]{box-shadow:inset 0 0 0 2.5px var(--ui-accent)}
-.slider{width:100%;margin:6px 0 0;accent-color:var(--ui-accent);cursor:ew-resize}
-.ends{display:flex;justify-content:space-between;margin-top:-6px;font-size:11px;color:var(--ui-muted)}
+/* a slider in one line: name, the slider, its value */
+.slide{display:grid;grid-template-columns:5.6em 1fr 3.9em;align-items:center;gap:8px}
+.slide .hex{text-align:right;white-space:nowrap}
+.slider{width:100%;min-width:0;margin:0;accent-color:var(--ui-accent);cursor:ew-resize}
 .done{display:flex;align-items:center;gap:7px;min-height:32px;font-size:12px;font-weight:600}
-.menus{display:grid}
-.tints{display:flex;gap:6px;margin-top:4px}
-.tint{width:26px;height:26px;border-radius:5px;box-shadow:inset 0 0 0 1px #0003}
-.tint:hover{outline:2px solid var(--ui-accent);outline-offset:1px}
-.tint[aria-checked=true]{outline:2.5px solid var(--ui-accent);outline-offset:2px}
 .done{background:var(--ui-accent);color:var(--ui-accent-ink);border-radius:8px;padding:0 16px}
 .done:hover{background:var(--ui-accent-hover)}
-@media(min-width:1080px){
-  :global(.intro) .panel{
-    /* in the left column, under the trip plaque (which stands 18 + 15 px left of the car's stage, 264
-       wide and about 205 tall from 15 px above it): the right side has no room left by the wide
-       card, and opening it there scrolled the whole menu sideways */
-    position:absolute;top:208px;right:calc(100% + 33px);width:264px;gap:14px;padding:16px;box-sizing:border-box;
-    background:linear-gradient(var(--ui-bg),var(--ui-bg)),var(--ui-soft);
-    border-radius:var(--ui-radius);box-shadow:var(--ui-shadow);
-  }
-  :global(.intro) .plane{height:192px}
-}
 @media(max-height:680px){
   .panel{gap:7px}
 }
+/* The menu's, in the left half beside the numbers: a row of titled squares (body, wheels,
+   decals), each dropping its choices, and the wheels' sliders under them; nothing stretched. */
+.open{
+  position:relative;min-width:0;flex-shrink:0;display:grid;justify-content:start;align-content:start;gap:8px 14px;
+  grid-template-areas:"body wheels decals";
+  color:var(--ui-ink);font:13px/1.2 var(--ui-font);
+}
+.section{display:grid;justify-items:start;align-content:start;gap:4px}
+.section h3{margin:0;font:700 11px/1 var(--ui-font);letter-spacing:.06em;text-transform:uppercase;color:var(--ui-muted)}
+.group{display:grid;justify-items:start;gap:4px}
+.open .slide{grid-template-columns:5.8em 84px 3.2em;gap:6px}
+.wheels{display:flex;align-items:center;gap:10px}
+.open .wheels .squares{flex-direction:column;align-items:start}
+.open .squares{gap:6px;align-items:center}
+.open .squareButton{padding:2px 4px 2px 2px}
+.noInsignia{display:block;box-sizing:border-box;border-radius:50%;border:2px dashed var(--ui-muted);opacity:.6}
+/* the colours: a column a rainbow colour; the car's own, white, metallics and black first */
+.swatches{display:grid;grid-template-columns:repeat(7,minmax(0,22px));gap:4px}
+.colour{aspect-ratio:1;width:100%;border-radius:4px;box-shadow:inset 0 0 0 1px #0003}
+.colour:hover{outline:2px solid var(--ui-accent);outline-offset:1px}
+.colour[aria-checked=true]{outline:2.5px solid var(--ui-accent);outline-offset:2px}
+/* the car's own: a corner cut, to tell it from the rest */
+.own{clip-path:polygon(0 0,100% 0,100% 70%,70% 100%,0 100%)}
+.own[aria-checked=true]{clip-path:none}
+/* the rims' shape and colour: squares side by side, each opening its choices over what is above */
+.squares{display:flex;gap:14px}
+.square{position:relative;display:grid;gap:4px;justify-items:start}
+.squareButton{
+  display:flex;align-items:center;gap:3px;padding:4px 5px 4px 4px;border-radius:8px;color:var(--ui-ink);
+  background:var(--ui-soft);box-shadow:inset 0 0 0 1px var(--ui-line);
+}
+.squareButton:hover,.squareButton[aria-expanded=true]{box-shadow:inset 0 0 0 1.5px var(--ui-accent)}
+.swatch{display:block;width:28px;height:28px;border-radius:6px;box-shadow:inset 0 0 0 1px #0003}
+.squareList .swatch{width:40px;height:40px}
+.squareList{
+  /* up: the squares stand at the foot of the plaque, by the screen's bottom */
+  position:absolute;z-index:8;bottom:calc(100% + 4px);left:0;display:grid;gap:2px;padding:6px;
+  background:#fbfcfc;border-radius:10px;box-shadow:var(--ui-shadow),0 0 0 1px var(--ui-line);
+}
+.squareList button{display:grid;place-items:center;padding:3px;border-radius:8px}
+.squareList button:hover{box-shadow:inset 0 0 0 1.5px var(--ui-accent)}
+.squareList button[aria-selected=true]{box-shadow:inset 0 0 0 2.5px var(--ui-accent)}

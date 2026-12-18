@@ -1,4 +1,4 @@
-/* Settings → Garage: the sticker album, the comic's last pages */
+/* Settings → Garage: the album of the menu's cards, the comic's last pages */
 
 .backdrop {
   position: absolute;
@@ -8,259 +8,120 @@
   align-items: center;
   justify-content: center;
   background: radial-gradient(ellipse at 50% 45%, #1d2433d9, #0b0f18f2);
-  backdrop-filter: blur(4px);
   animation: fade .18s ease-out;
-  /* a page is the comic's cover: 2 : 3 */
-  --ph: min(84dvh, 62vw);
-  --pw: calc(var(--ph) / 1.5);
-  --line: max(1.5px, calc(var(--ph) * .0028));
-  --ink: #14161c;
+  /* a card's width in the album: five rows in the height, four cards and the gutters in the width */
+  --cw: min(calc((100dvh - 150px) / 5 * 1.36), calc((100vw - 140px) / 4));
+  --gap: calc(var(--cw) * .045);
+  --pad: calc(var(--cw) * .09);
 }
 
 @keyframes fade { from { opacity: 0 } }
+
+/* a card's width, to scale the menu's card by */
+.ruler { position: absolute; width: var(--cw); height: 0; visibility: hidden; pointer-events: none; }
 
 .shell {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: calc(var(--ph) * .025);
-  outline: none;
+  gap: 14px;
 }
 
+/* the book: two halves side by side; shut, it stands on its cover in the middle */
 .book {
   position: relative;
-  width: calc(var(--pw) * 2);
-  height: var(--ph);
-  perspective: calc(var(--ph) * 3.4);
-  touch-action: none;
-  cursor: grab;
-  animation: rise .28s cubic-bezier(.2, .8, .3, 1);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  perspective: calc(var(--cw) * 9);
+  transition: transform .62s cubic-bezier(.45, .05, .3, 1);
+  cursor: pointer;
 }
-.book:active { cursor: grabbing; }
-@keyframes rise { from { opacity: 0; translate: 0 calc(var(--ph) * .04); } }
+.shut { transform: translateX(-25%); }
+/* a half as tall as a page of cards (a menu card is .72 as high as wide), so the cover alone fills it too */
+.half {
+  position: relative;
+  display: grid;
+  min-height: calc(var(--cw) * .7213 * 5 + var(--gap) * 4 + var(--pad) * 2.3);
+  min-width: calc(var(--cw) * 2 + var(--gap) + var(--pad) * 2);
+}
 
+.cover {
+  /* laid over its half, so the picture's own size never stretches the book */
+  position: absolute;
+  inset: 0;
+  display: block;
+  padding: 0;
+  background: #2a3d92;
+  box-shadow: 0 14px 40px #0008;
+}
+.cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+/* the one leaf in the air while it turns: its front is the right page it lifts, its back the left one it lays down */
 .leaf {
   position: absolute;
   top: 0;
   left: 50%;
   width: 50%;
   height: 100%;
+  z-index: 2;
   transform-origin: 0 50%;
   transform-style: preserve-3d;
   will-change: transform;
 }
-
 .face {
   position: absolute;
   inset: 0;
-  overflow: hidden;
+  display: grid;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
-  box-shadow: 0 calc(var(--ph) * .012) calc(var(--ph) * .04) #0007;
 }
-.front { border-radius: 0 3px 3px 0; }
-.back { transform: rotateY(180deg); border-radius: 3px 0 0 3px; }
-
-/* the light on a leaf in the air: darker toward the spine as it stands up */
-.shade {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: calc(var(--bend, 0) * .55);
-}
-.front .shade { background: linear-gradient(to right, #000a, #0003 35%, #0000 70%, #fff2); }
-.back .shade { background: linear-gradient(to left, #000a, #0003 35%, #0000 70%, #fff2); }
-
-/* ---- the covers ---- */
-
-.cover {
-  position: absolute;
-  inset: 0;
-  background: #2a3d92;
-}
-.cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  pointer-events: none;
-}
-.coverBadge {
-  position: absolute;
-  right: 5%;
-  bottom: 4.5%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: .45em .9em .5em;
-  background: #ffe14a;
-  color: var(--ink);
-  border: var(--line) solid var(--ink);
-  box-shadow: calc(var(--ph) * .004) calc(var(--ph) * .005) 0 var(--ink);
-  transform: rotate(-4deg);
-  font: italic 900 calc(var(--ph) * .03) / 1.05 Arial, Helvetica, sans-serif;
-  text-transform: uppercase;
-  letter-spacing: .02em;
-}
-.coverBadge span { font-size: .62em; font-weight: 800; letter-spacing: .04em; }
-
-.backCover {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1em;
-  padding: 12%;
-  background:
-    radial-gradient(#ffffff14 22%, transparent 24%) 0 0 / calc(var(--ph) * .012) calc(var(--ph) * .012),
-    linear-gradient(160deg, #31469c, #1c2b6b);
-  color: #f6efd8;
-  text-align: center;
-}
-.backBrand {
-  font: 800 calc(var(--ph) * .05) / 1 Arial, Helvetica, sans-serif;
-  letter-spacing: -.04em;
-}
-.backCover p {
-  margin: 0;
-  color: #f6efd8cc;
-  font: italic 700 calc(var(--ph) * .019) / 1.4 Arial, Helvetica, sans-serif;
-  text-transform: uppercase;
-}
-
-/* ---- the pages ---- */
+.back { transform: rotateY(180deg); }
+.shade { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+.front .shade { background: linear-gradient(to right, #000a, #0003 40%, #0000 80%); }
+.back .shade { background: linear-gradient(to left, #000a, #0003 40%, #0000 80%); }
 
 .page {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(175deg, #fbf6e6, #f4ecd6);
+  position: relative;
+  box-shadow: 0 14px 40px #0008;
+  padding: var(--pad) var(--pad) calc(var(--pad) * 1.3);
+  background: linear-gradient(175deg, #fbf6e6, #f1e8d1);
 }
-/* the fold: shadow along the spine */
-.left { box-shadow: inset calc(var(--pw) * -.09) 0 calc(var(--pw) * .07) calc(var(--pw) * -.05) #6b5a3a55; }
-.right { box-shadow: inset calc(var(--pw) * .09) 0 calc(var(--pw) * .07) calc(var(--pw) * -.05) #6b5a3a55; }
+/* the fold down the middle */
+/* (and the fold down the middle) */
+.left { box-shadow: 0 14px 40px #0008, inset calc(var(--cw) * -.12) 0 calc(var(--cw) * .1) calc(var(--cw) * -.08) #6b5a3a55; }
+.right { box-shadow: 0 14px 40px #0008, inset calc(var(--cw) * .12) 0 calc(var(--cw) * .1) calc(var(--cw) * -.08) #6b5a3a55; }
 
-.panels {
-  position: absolute;
-  inset: 5.2% 6% 7%;
+.grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1.2fr 1fr 1fr;
-  gap: calc(var(--ph) * .018);
+  grid-template-columns: repeat(2, var(--cw));
+  grid-template-rows: repeat(5, auto);
+  gap: var(--gap);
 }
 
 .folio {
   position: absolute;
-  bottom: 2.4%;
+  bottom: calc(var(--pad) * .35);
   color: #6b6150;
-  font: 700 calc(var(--ph) * .016) / 1 Arial, Helvetica, sans-serif;
+  font: 700 12px / 1 Arial, Helvetica, sans-serif;
 }
-.left .folio { left: 7%; }
-.right .folio { right: 7%; }
+.left .folio { left: var(--pad); }
+.right .folio { right: var(--pad); }
 
-/* a panel is a slot: the comic's black frame on the album's paper */
-.panel {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  border: var(--line) solid var(--ink);
-  background: #eee4cb;
-  font-family: Arial, Helvetica, sans-serif;
+/* the menu's card at its own size (560 px), drawn smaller to the album's width */
+.slot { width: var(--cw); }
+.card {
+  width: 560px;
+  zoom: var(--z, .5);
+  --car-preview-height: none;
 }
-.wide { grid-column: 1 / -1; }
+.photo { display: block; width: 100%; height: 100%; object-fit: contain; }
 
-/* not found yet: the frame and its captions only, faded */
-.missing { opacity: .6; background: transparent; }
-.missing::before {
-  content: '';
-  position: absolute;
-  inset: 7%;
-  border: var(--line) dashed #14161c66;
-}
+/* not found yet: the empty frame with all its writing, faded */
+.missing { opacity: .6; }
+.missing :global(.car-face) { box-shadow: inset 0 0 0 1px #0000002a; }
+.missing :global(.car-photo) { box-shadow: inset 0 0 0 2px #00000026; }
 
-.sticker {
-  position: absolute;
-  inset: 3.5%;
-  padding: calc(var(--ph) * .004);
-  background: #fffdf6;
-  box-shadow: 0 1px 1px #0003, 0 calc(var(--ph) * .004) calc(var(--ph) * .01) #0003;
-  animation: stick .35s cubic-bezier(.2, 1.4, .4, 1);
-}
-@keyframes stick { from { opacity: 0; scale: 1.06; } }
-.sticker img, .developing {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  /* the sticker's own print: a halftone in the car's colour */
-  background:
-    radial-gradient(color-mix(in srgb, var(--tint) 34%, transparent) 26%, transparent 29%) 0 0 / calc(var(--ph) * .009) calc(var(--ph) * .009),
-    radial-gradient(ellipse at 50% 62%, #fffaf0, color-mix(in srgb, var(--tint) 30%, #f6ecd4) 75%);
-}
-.developing { animation: develop 1.1s ease-in-out infinite alternate; }
-@keyframes develop { to { filter: brightness(1.08) saturate(.6); } }
-
-/* the comic's caption box */
-.caption {
-  position: absolute;
-  top: -1px;
-  left: -1px;
-  max-width: 78%;
-  margin: 0;
-  padding: .3em .55em .32em;
-  background: #fffbed;
-  color: #171820;
-  border: var(--line) solid var(--ink);
-  font: italic 800 calc(var(--ph) * .0165) / 1.15 Arial, Helvetica, sans-serif;
-  letter-spacing: .02em;
-  text-transform: uppercase;
-  text-wrap: balance;
-}
-
-.number {
-  position: absolute;
-  top: 4%;
-  right: 3.5%;
-  display: grid;
-  place-items: center;
-  min-width: 2.3em;
-  height: 2.3em;
-  padding: 0 .3em;
-  border-radius: 50%;
-  background: #fffbed;
-  border: var(--line) solid var(--ink);
-  color: var(--ink);
-  font: 900 calc(var(--ph) * .0145) / 1 Arial, Helvetica, sans-serif;
-}
-
-.stats {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  padding: .28em .5em;
-  background: var(--ink);
-  color: #fffbed;
-  font: 700 calc(var(--ph) * .0125) / 1 Arial, Helvetica, sans-serif;
-  letter-spacing: .03em;
-  white-space: nowrap;
-}
-
-.ending {
-  display: grid;
-  place-items: center;
-  background:
-    radial-gradient(#fff2 22%, transparent 25%) 0 0 / calc(var(--ph) * .01) calc(var(--ph) * .01),
-    linear-gradient(160deg, #31469c, #1c2b6b);
-}
-.ending .caption {
-  position: static;
-  max-width: 80%;
-  box-shadow: calc(var(--ph) * .004) calc(var(--ph) * .005) 0 var(--ink);
-  font-size: calc(var(--ph) * .02);
-}
-
-/* ---- under the book ---- */
+/* ---- under the album ---- */
 
 .bar {
   display: flex;

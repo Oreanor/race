@@ -3,7 +3,7 @@
 // wheel arches and nothing torn. The new equipment is timeMachine.ts. Units as in repairs.mjs.
 import * as THREE from 'three';
 import { smoothNormals } from '../smooth-normals.mjs';
-import { timeMachineScreenEdge } from './windows.ts';
+import { SCREEN_TOP_BOW, timeMachineScreenEdge } from './windows.ts';
 
 const steps = (from, to, count) => Array.from({ length: count + 1 }, (_, i) => from + (to - from) * i / count);
 
@@ -89,14 +89,20 @@ export function timeMachineBody(body) {
     body.sheet([ring(112), ring(197)], [0, -1, 0]);
   }
 
-  // a rubber seal round the windscreen as round the door windows, the glass sitting down inside it
   const local = (v, k) => (v - body.node.translation[k]) / body.node.scale[k];
   const edge = timeMachineScreenEdge().map(p => p.map(local)).map(([x, y, z]) => [(x - body.low[0]) * 1000 / body.size, (y - body.low[1]) * 1000 / body.size, (z - body.middle) * 1000 / body.size]);
-  if (process.env.SEAL_DEBUG) console.log('seal', JSON.stringify(edge.filter((_, i) => i % 6 === 0).map(p => p.map(Math.round))));
-  const half = Math.floor(edge.length / 2), across = edge[10].map((v, k) => v - edge[0][k]), up = edge[0].map((v, k) => v - edge[half + 5][k]);
-  let out = [across[1] * up[2] - across[2] * up[1], across[2] * up[0] - across[0] * up[2], across[0] * up[1] - across[1] * up[0]];
-  if (out[1] < 0) out = out.map(v => -v);
-  body.rail(edge, out, 5, 2.4, 4, true);
+  // the roof's front edge bows forward over the windscreen's top as the glass does, between the
+  // pillars, and the roof behind it eases back into its own shape
+  const topY = Math.max(...edge.map(p => p[1])), topEdge = edge.filter(p => p[1] > topY - 0.5);
+  const topX = Math.min(...topEdge.map(p => p[0])), topHalf = Math.max(...topEdge.map(p => Math.abs(p[2])));
+  const bow = SCREEN_TOP_BOW * 1000 / body.size;
+  body.reshape((x, y, z) => {
+    if (y < topY - 14 || Math.abs(z) >= topHalf || x > topX + 90) return null;
+    const ease = Math.min(1, Math.max(0, (topX + 90 - x) / 70));
+    return [x - bow * (1 - (z / topHalf) ** 2) * ease * ease * (3 - 2 * ease), y, z];
+  });
+
+  // (no seal laid round the windscreen: the glass is fitted into the body's own frame, edge to edge)
 
   // wheels alike on both sides, in the middle of their arches and a little smaller than them
   const { scale, translation } = body.node, unit = body.size * scale[0] / 1000;

@@ -88,19 +88,71 @@ function decalSet() {
   return decalCars;
 }
 
-export function loadCarDecals(id: string) {
-  return decalSet().has(id);
+/** The makers' stripes on a car: the save keeps the cars set apart from their default. */
+export function loadCarDecals(id: string, byDefault = false) {
+  return decalSet().has(id) !== byDefault;
 }
 
-export function writeCarDecals(id: string, on: boolean) {
+export function writeCarDecals(id: string, on: boolean, byDefault = false) {
   const saved = decalSet();
-  if (on) saved.add(id);
+  if (on !== byDefault) saved.add(id);
   else saved.delete(id);
   try {
     if (saved.size) localStorage.setItem(DECAL_STORE, JSON.stringify([...saved]));
     else localStorage.removeItem(DECAL_STORE);
   } catch { /* private mode: this session only */ }
   for (const listener of decalListeners) listener(id, on);
+}
+
+const INSIGNIA_STORE = 'cityRider.insignia';
+const insigniaListeners = new Set<(id: string, key?: string) => void>();
+
+/** The national markings a car (the fighter) wears, if any: their key in insignia.ts. */
+export function loadCarInsignia(id: string): string | undefined {
+  try {
+    const saved = JSON.parse(localStorage.getItem(INSIGNIA_STORE) ?? '{}');
+    return typeof saved?.[id] === 'string' ? saved[id] : undefined;
+  } catch { return undefined; }
+}
+
+export function writeCarInsignia(id: string, key?: string) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(INSIGNIA_STORE) ?? '{}') ?? {};
+    if (key) saved[id] = key;
+    else delete saved[id];
+    if (Object.keys(saved).length) localStorage.setItem(INSIGNIA_STORE, JSON.stringify(saved));
+    else localStorage.removeItem(INSIGNIA_STORE);
+  } catch { /* private mode: this session only */ }
+  for (const listener of insigniaListeners) listener(id, key);
+}
+
+export function onCarInsignia(listener: (id: string, key?: string) => void) {
+  insigniaListeners.add(listener);
+  return () => insigniaListeners.delete(listener);
+}
+
+// How the player last left each car on its card in the showroom: turned about its upright axis,
+// the camera's height over the ground (radians), the zoom, and the frame round it then.
+export type CarPose = { turn: number; elevation: number; zoom: number; view: { x: number; y: number; w: number; h: number } };
+const POSE_STORE = 'cityRider.pose';
+
+export function loadCarPose(id: string): CarPose | undefined {
+  try {
+    const pose = JSON.parse(localStorage.getItem(POSE_STORE) ?? '{}')?.[id];
+    const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
+    if (!pose || ![pose.turn, pose.elevation, pose.zoom, pose.view?.x, pose.view?.y, pose.view?.w, pose.view?.h].every(n)) return undefined;
+    return pose;
+  } catch { return undefined; }
+}
+
+export function writeCarPose(id: string, pose?: CarPose) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(POSE_STORE) ?? '{}') ?? {};
+    if (pose) saved[id] = pose;
+    else delete saved[id];
+    if (Object.keys(saved).length) localStorage.setItem(POSE_STORE, JSON.stringify(saved));
+    else localStorage.removeItem(POSE_STORE);
+  } catch { /* private mode: this session only */ }
 }
 
 export function onCarDecals(listener: (id: string, on: boolean) => void) {

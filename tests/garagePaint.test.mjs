@@ -58,7 +58,9 @@ test('makers\' stripes go on only by the garage switch of their own copy; traffi
     const data = readFileSync(new URL('../public' + url.slice(url.indexOf('/models/')), import.meta.url));
     return this.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), '');
   });
-  assert.deepEqual(cars.filter(c => hasDecals(c.path)).map(c => c.path).sort(), ['/models/audi-quattro-87.glb', '/models/bmw-m3-e30.glb']);
+  // the Mustangs and the Beetle wear theirs unless the garage takes them off (traffic too)
+  assert.deepEqual(cars.filter(c => hasDecals(c.path)).map(c => c.path).sort(),
+    ['/models/audi-quattro-87.glb', '/models/bmw-m3-e30.glb', '/models/mustang-2018.glb', '/models/mustang-65.glb', '/models/vw-bug.glb']);
   const bmw = cars.find(c => c.path.endsWith('/bmw-m3-e30.glb'));
   const [preview, other, traffic] = await Promise.all([loadCar(bmw), loadCar(bmw), loadCar(bmw, true)]);
   t.after(() => [preview, other, traffic].forEach(disposeObject));
