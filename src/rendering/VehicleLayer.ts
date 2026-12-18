@@ -87,7 +87,7 @@ import {
 } from './vehicleLayer/carModel.ts';
 import { holdStartup } from './startupAssets.ts';
 import { StartupVehicles, modelDeadline } from './startupVehicles.ts';
-import { forgetWheels, rollWheels } from './vehicleLayer/wheel/carWheels.ts';
+import { forgetWheels, rollWheels, wheelSpots } from './vehicleLayer/wheel/carWheels.ts';
 import { eastNorth, puffField, smokeTexture } from './vehicleLayer/geo.ts';
 import { MECH_ARM_RANGE, MECH_COLLAPSE_MS, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, mechRocketDamage, mechShotInterval, resolveLoadout, type MechLoadout, type ShouldersPart } from '@/game/mech/MechSpec';
 import { buildDinoMech, buildMech, replaceArms } from './mech/mechModel.ts';
@@ -934,6 +934,9 @@ export function vehicleLayer(
   let surfaceAt = 0;
   let lastFrame = 0;
   const tireTracks = new TireTracks(scene);
+  /** where our model's tyres stand (wheelSpots), and the model they were found on */
+  let tyreSpots: { x: number; z: number; axle: number }[] = [];
+  let tyreSpotsOf: THREE.Object3D | undefined;
   const waterWake = new WaterWake(scene);
   /** a walker gliding on its jets: each sole cuts its own wedge */
   const soleWakes: WaterWake[] = [];
@@ -5353,6 +5356,8 @@ export function vehicleLayer(
   const unsubscribeStance = onCarStance((id, stance) => {
     if (!playerModel || currentCar.id !== id) return;
     carStance(playerModel)?.set(stance);
+    // the track moved the tyres in or out
+    tyreSpotsOf = undefined;
     // rims put on now have new materials: they need the haze the rest of the car has
     hazeObject(playerModel);
     map?.triggerRepaint();
@@ -7390,9 +7395,15 @@ export function vehicleLayer(
       const tracked = hoverThrust === 0 ? trackedOf(currentCar.id) : null;
       const hasTyres = !tracked && isWheeledCar(currentCar.id) && !saucer && hoverThrust === 0;
       wadeWaves(here, heading, carAlt, now);
+      // the model's own tyres, looked up again when another model comes in
+      if (hasTyres && tyreSpotsOf !== root.children[0]) {
+        tyreSpotsOf = root.children[0];
+        tyreSpots = wheelSpots(root).sort((a, b) => b.axle - a.axle);
+      }
       tireTracks.update(here, heading, 1, currentCar.length, carAlt, p => onWater(p) ? null : map.drawnGroundAt(p),
         tracked ? tracked.trackHalf : Math.max(0.55, carWidth / 2 - 0.2), Boolean(tracked) || hasTyres,
-        tracked ? { pitch: tracked.trackPitch, shoe: tracked.trackShoe, width: tracked.trackWidth, rear: tracked.trackRear } : null);
+        tracked ? { pitch: tracked.trackPitch, shoe: tracked.trackShoe, width: tracked.trackWidth, rear: tracked.trackRear } : null,
+        hasTyres ? tyreSpots : null);
       let livePuffs = 0;
       for (const puff of puffs) {
         if (!puff.active) continue;

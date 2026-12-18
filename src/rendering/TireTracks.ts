@@ -10,6 +10,9 @@ const LENGTH = 56, KEEP = 192;
 const WHEELS = 4;
 function local(origin: Position, p: Position) { return { x: (p[0] - origin[0]) * METERS_PER_DEGREE * Math.cos(origin[1] * Math.PI / 180), y: (p[1] - origin[1]) * METERS_PER_DEGREE }; }
 
+/** A tyre's place under the car in the scene frame (x across, z forward), in scene units. */
+export type TyreSpot = { x: number; z: number };
+
 /** A tank's mark: metres between cleats, how long each cleat is along the run, how wide the belt is,
  * and how far behind the origin the belt leaves the ground. */
 export type TreadMark = { pitch: number; shoe: number; width: number; rear?: number };
@@ -66,8 +69,11 @@ export class TireTracks {
   });
   constructor(scene: THREE.Scene) { for (const mesh of this.meshes) scene.add(mesh); }
   /** `ground`: the ground as drawn (the asphalt or the bare terrain), which the marks lie on.
-   * `tread`: cleats across each belt. Without it, two tyre ribbons. */
-  update(here: Position, heading: number, scale: number, carLength: number, carAltitude: number, ground: (p: Position) => number | null, halfTrack = 0.85, record = true, tread: TreadMark | null = null) {
+   * `tread`: cleats across each belt. Without it, two tyre ribbons.
+   * `tyres`: where the model's own tyres stand (scene frame, rear axle first): each prints under
+   * itself. Without them the tyres are guessed from the car's length and `halfTrack`. */
+  update(here: Position, heading: number, scale: number, carLength: number, carAltitude: number, ground: (p: Position) => number | null, halfTrack = 0.85, record = true, tread: TreadMark | null = null,
+    tyres: TyreSpot[] | null = null) {
     // The scene follows the active vehicle. Keep transforming old marks even when
     // the new vehicle has no tyres, or the last mesh pose will move with it.
     let cleared = false;
@@ -90,6 +96,13 @@ export class TireTracks {
     const step = this.last ? local(this.last, here) : null;
     const distance = step ? Math.hypot(step.x, step.y) : 0;
     const spacing = tread ? tread.pitch : 0.35 * scale;
+    const own = !tread && tyres?.length === WHEELS ? tyres : null;
+    /** where the model's tyre `wheel` stands now */
+    const ownSpot = (wheel: number) => {
+      // the scene frame turned back to east and north (scenePoint's turn is its own inverse)
+      const x = own![wheel].x * scale, z = own![wheel].z * scale;
+      return offsetPosition(here, -x * Math.cos(heading) + z * Math.sin(heading), x * Math.sin(heading) + z * Math.cos(heading));
+    };
     if (record && (!this.last || distance > 6 * scale || scale !== this.lastScale)) { this.stroke++; this.last = [...here]; this.direction = null; this.lastScale = scale; this.markHeading = heading; this.curve = 0; }
     else if (record && step && distance >= spacing) {
       const direction = { x: step.x / distance, y: step.y / distance };
@@ -109,7 +122,8 @@ export class TireTracks {
       for (let wheel = 0; wheel < (tread ? 2 : WHEELS); wheel++) {
         const side = (wheel % 2 === 0 ? -halfTrack : halfTrack) * scale - (wheel < 2 ? 0 : swing);
         const along = wheel < 2 ? back : front;
-        const position = offsetPosition(here, -Math.sin(heading) * along + Math.cos(heading) * side, -Math.cos(heading) * along - Math.sin(heading) * side);
+        const position = own ? ownSpot(wheel)
+          : offsetPosition(here, -Math.sin(heading) * along + Math.cos(heading) * side, -Math.cos(heading) * along - Math.sin(heading) * side);
         const elevation = ground(position);
         // off the ground (a jump) leaves no mark: the track breaks and starts again on landing
         if (elevation == null || carAltitude - elevation > 0.4) { this.stroke++; continue; }
@@ -122,10 +136,23 @@ export class TireTracks {
         if (list.length > KEEP) list.shift();
       }
     }
+    // A ribbon reaches on from its last point to the tyre itself, so it does not stop short of it
+    // by up to a spacing. Not past a break (a jump, a hard turn): the next stroke starts there.
+    const tails: (Sample | null)[] = this.samples.map((list, wheel) => {
+      const last = list[list.length - 1];
+      if (!record || !own || !last || last.stroke !== this.stroke) return null;
+      const position = ownSpot(wheel), elevation = ground(position);
+      if (elevation == null || carAltitude - elevation > 0.4) return null;
+      const gap = local(last.position, position);
+      if (Math.hypot(gap.x, gap.y) > 6 * scale || Math.hypot(gap.x, gap.y) < 0.02 * scale) return null;
+      return { ...last, position, elevation };
+    });
     const treadMode = this.mode === 'tread';
     for (let wheel = 0; wheel < WHEELS; wheel++) {
-      const list = this.samples[wheel];
-      while (list.length && Math.hypot(...Object.values(local(here, list[0].position))) > LENGTH * scale) list.shift();
+      const kept = this.samples[wheel];
+      while (kept.length && Math.hypot(...Object.values(local(here, kept[0].position))) > LENGTH * scale) kept.shift();
+      const tail = !treadMode && kept.length ? tails[wheel] : null;
+      const list = tail ? [...kept, tail] : kept;
       const mesh = this.meshes[wheel], geo = mesh.geometry, positions = geo.getAttribute('position') as THREE.BufferAttribute, colors = geo.getAttribute('color') as THREE.BufferAttribute, fade = geo.getAttribute('aFade') as THREE.BufferAttribute, index = geo.index!;
       // no marks: nothing to write or upload
       if (!list.length) { mesh.visible = false; if (geo.drawRange.count) geo.setDrawRange(0, 0); continue; }

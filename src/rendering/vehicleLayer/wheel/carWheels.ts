@@ -248,6 +248,29 @@ type Rolling = {
 const rolling = new WeakMap<THREE.Object3D, Rolling>();
 const MAX_STEER = 0.6;
 
+const spotScratch = new THREE.Matrix4(), spotInverse = new THREE.Matrix4(), spotPoint = new THREE.Vector3();
+/**
+ * Where the tyres of the car model in `holder` stand, in the holder's own frame (its tilt left
+ * out): the middle of each tyre's tread under its axle, on the first and the last axle. Left and
+ * right in the order the wheels were made; none when the model has no wheels of its own.
+ */
+export function wheelSpots(holder: THREE.Object3D) {
+  const spots: { x: number; z: number; axle: number; side: number }[] = [];
+  let last = 0;
+  holder.updateMatrixWorld();
+  spotInverse.copy(holder.matrixWorld).invert();
+  holder.traverse((node) => {
+    const mark = node.userData.wheel as WheelMark | undefined;
+    // the mount above the steering, so a turned wheel stands where it did
+    const mount = mark && node.parent?.parent;
+    if (!mark || !mount) return;
+    spotPoint.setFromMatrixPosition(spotScratch.multiplyMatrices(spotInverse, mount.matrixWorld));
+    spots.push({ x: spotPoint.x, z: spotPoint.z, axle: mark.axle, side: mark.side });
+    last = Math.max(last, mark.axle);
+  });
+  return last ? spots.filter(spot => spot.axle === 0 || spot.axle === last) : [];
+}
+
 /** Look for the wheels in `holder` again on the next rollWheels (a model came into it). */
 export function forgetWheels(holder: THREE.Object3D) {
   rolling.delete(holder);
