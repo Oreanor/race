@@ -33,6 +33,12 @@ const groups: { title: string; stands: Stand[] }[] = [
         params: 'model=<имя файла без .glb> · views=аз:угол,… · dist=м · at=м (как издали) · wire=1 · levels=near,mid,far · cell=px · decals=1',
       },
       {
+        path: '/album-check', title: 'Альбом наклеек (гараж)',
+        about: 'Настройки → Гараж: альбом-комикс, по наклейке на каждую машину из гаража, пустые рамки для остальных; листается кликом, перетаскиванием, стрелками и колесом.',
+        links: [['Обложка', ''], ['Первый разворот', '?open=1'], ['Всё собрано', '?owned=all&open=2'], ['Пусто', '?owned=none&open=4']],
+        params: 'owned=all|none|id,id… · some=N каждая вторая по номеру (без owned, по умолчанию 8) · open=0..5 перевёрнутые листы',
+      },
+      {
         path: '/wheels', title: 'Редактор колёс',
         about: 'Вырезка колёс из кузова, их место и стиль для каждой модели. Сохранение пишет public/models/wheels/<модель>.json.',
         links: [['Golf', '?model=golf-mk2'], ['Тюдор', '?model=ford-32-tudor'], ['Нива', '?model=lada-niva'], ['Восьмёрка', '?model=vaz2108']],

@@ -1,5 +1,6 @@
 import { PostFx, type Grade } from './postFx.ts';
 import { playerJetHaze } from '../../rendering/effects/JetFlame.ts';
+import { placeRefractors, refractionScene } from '../../rendering/effects/refraction.ts';
 import { darkDecal } from './darkDecal.ts';
 import { buildingTexturesLoaded, retryBuildingTextures } from './buildingAtlas.ts';
 import * as THREE from 'three';
@@ -358,7 +359,7 @@ export class ThreeMap {
   private gpuWarmLightsAt = -Infinity;
   private gpuWarmTarget: THREE.WebGLRenderTarget | null = null;
   /** tone mapping, bloom and a vignette over the finished frame */
-  private postFx = new PostFx();
+  private postFx = Object.assign(new PostFx(), { water: true });
   /** the sun's shadow map around the car (set up with the uniforms) */
   private sunShadow!: SunShadow;
   /** the sharp map round the car: lamp posts, fences, shelters */
@@ -2324,6 +2325,8 @@ export class ThreeMap {
       drawStart = shadowEnd;
       this.postFx.begin(this.renderer, this.renderScale);
       this.renderer.render(this.scene, this.sceneCamera);
+      // the water's rings and wakes bend what is under them
+      if (placeRefractors()) this.postFx.refract(this.renderer, refractionScene, this.sceneCamera);
       drawEnd = performance.now();
       postStart = drawEnd;
       this.postFx.finish(this.renderer, this.lighting?.night ?? 0);

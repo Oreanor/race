@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Position } from '@/game/VehicleController';
 import { HOSE_GRAVITY, type HosePath } from './hoseTrajectory.ts';
 import { WaterStreams } from './waterStreams.ts';
+import { addRefractor, removeRefractor, ringRefraction } from './refraction.ts';
 import { blastLight, glowLights } from './glowLights.ts';
 import { JUDGMENT_DAY } from '../../world3d/map/judgmentDay.ts';
 
@@ -316,6 +317,8 @@ class Batch {
     this.mesh = new THREE.Mesh(g, material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = additive ? 14 : 13;
+    // the rings on the water bend the picture under them (only the soft batch has them)
+    if (!additive) addRefractor(this.mesh, ringRefraction());
   }
 
   begin() { this.count = 0; }
@@ -341,6 +344,7 @@ class Batch {
   }
 
   dispose() {
+    removeRefractor(this.mesh);
     this.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();
   }

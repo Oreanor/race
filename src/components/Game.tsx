@@ -7,6 +7,7 @@ import { SKINS } from '@/world3d/buildings/skins';
 import { WebGLUnavailableError } from '@/world3d/map/ThreeMap';
 import { NetHud, type NetFeed } from './NetHud';
 import ServerStatus from './ServerStatus';
+import StickerAlbum from './album/StickerAlbum';
 import { findPlaces } from '@/game/findPlaces';
 import { LocalityWatch } from '@/game/locality';
 import { healthColor } from '@/game/health';
@@ -493,6 +494,9 @@ export default function Game() {
   // K, or the settings entry: the list of keys
   const [keysOpen, setKeysOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
+  // Settings → Garage: the sticker album of the cars we have
+  const [albumOpen, setAlbumOpen] = useState(false);
+  const closeAlbum = useCallback(() => setAlbumOpen(false), []);
   // the opening story: by itself on the very first visit, then from Settings
   useEffect(() => { if (!introSeen()) setStoryOpen(true); }, []);
   const closeKeys = useCallback(() => setKeysOpen(false), []);
@@ -1007,8 +1011,8 @@ export default function Game() {
     });
   }, []);
   useEffect(() => {
-    engine.current?.setPaused((settingsOpen || exitConfirm || Boolean(eventOffer) || Boolean(eventResult) || Boolean(bountyOffer) || Boolean(rideOffer) || fuelOut || Boolean(travelOffer) || Boolean(serviceOffer) || Boolean(dealerOffer) || towAsk || keysOpen || Boolean(bankOffer) || Boolean(transfer) || storyOpen || travelLoad === 'pending') && driving);
-  }, [settingsOpen, exitConfirm, eventOffer, eventResult, bountyOffer, rideOffer, fuelOut, travelOffer, serviceOffer, dealerOffer, towAsk, keysOpen, bankOffer, transfer, storyOpen, travelLoad, driving]);
+    engine.current?.setPaused((settingsOpen || exitConfirm || Boolean(eventOffer) || Boolean(eventResult) || Boolean(bountyOffer) || Boolean(rideOffer) || fuelOut || Boolean(travelOffer) || Boolean(serviceOffer) || Boolean(dealerOffer) || towAsk || keysOpen || albumOpen || Boolean(bankOffer) || Boolean(transfer) || storyOpen || travelLoad === 'pending') && driving);
+  }, [settingsOpen, exitConfirm, eventOffer, eventResult, bountyOffer, rideOffer, fuelOut, travelOffer, serviceOffer, dealerOffer, towAsk, keysOpen, albumOpen, bankOffer, transfer, storyOpen, travelLoad, driving]);
   useEffect(() => {
     drivingRef.current = driving;
     if (!driving) {
@@ -1271,6 +1275,7 @@ export default function Game() {
       <label className="toggle">{t('settings.stats')}<input type="checkbox" checked={perfOn} onChange={e => toggleStats(e.target.checked)} /></label>
       <ServerStatus />
       <div className="ui-form-buttons">
+        <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setAlbumOpen(true); }}>{t('album.title')}</button>
         <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setKeysOpen(true); }}>{t('keys.open')} · K</button>
         <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setRulesOpen(true); }}>{t('rules.open')}</button>
         <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setStoryOpen(true); }}>{t('story.open')}</button>
@@ -1477,6 +1482,7 @@ export default function Game() {
 
       {keysOpen && <KeysHelp onClose={closeKeys} />}
       {rulesOpen && <RulesDialog onClose={() => setRulesOpen(false)} />}
+      {albumOpen && <StickerAlbum owned={garageIds} onClose={closeAlbum} />}
       {storyOpen && <IntroMovie volume={settings.volume} loadingLogo={loadingLogo} onClose={() => setStoryOpen(false)} />}
 
       {exitConfirm && (

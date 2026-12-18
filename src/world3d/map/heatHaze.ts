@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { JetFlame } from '../../rendering/effects/JetFlame.ts';
 
 // Hot air behind the player's jets: the last pass reads the frame a little off where it looks
-// through a plume, and the ripples run out of the nozzle. No extra draw and no extra target:
+// through a plume, and its boiling cells are carried out of the nozzle. No extra draw and no extra target:
 // each plume is a tapering strip on the screen (a segment with a width at each end) handed to
 // the last pass, and outside the strips' common box a pixel only compares two numbers.
 
@@ -11,7 +11,7 @@ export const HAZE_MAX = 4;
 /** Plume in the flame's own frame (the cone runs down −Y from the nozzle, radius 0.38 at it). */
 const START_RADIUS = 0.6, END_RADIUS = 1.7, LENGTH = 2.8;
 /** How far the picture is pushed, as a share of the plume's width on screen. */
-const STRENGTH = 0.11;
+const STRENGTH = 0.07;
 /** Not wider than this share of the frame's height: the camera inside a plume sees no swirl. */
 const MAX_WIDTH = 0.22;
 
@@ -21,6 +21,22 @@ uniform vec4 uHazeA[HAZE_MAX]; // nozzle end: place (x by the aspect, y 0 … 1)
 uniform vec4 uHazeB[HAZE_MAX]; // far end: place, width, the near end's depth over the far end's
 uniform vec4 uHazeBox;         // all strips' box; empty when there are none
 uniform vec2 uHazeClock;       // seconds, aspect
+float hazeHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float hazeNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hazeHash(i), hazeHash(i + vec2(1.0, 0.0)), f.x),
+    mix(hazeHash(i + vec2(0.0, 1.0)), hazeHash(i + vec2(1.0, 1.0)), f.x), f.y) * 2.0 - 1.0;
+}
+// Boiling air: small cells of noise carried out of the nozzle, two layers at different speeds
+// and sizes crossing each other, so the pattern churns in place instead of sliding as a wave.
+// p is along and across the plume, in its widths.
+vec2 hazeBoil(vec2 p, float time) {
+  vec2 big = p * vec2(2.6, 3.4) + vec2(-time * 4.2, time * 0.9);
+  vec2 small = p * vec2(6.1, 7.3) + vec2(-time * 7.7, -time * 1.6) + 17.3;
+  return vec2(hazeNoise(big), hazeNoise(big + vec2(5.2, 1.3)))
+    + 0.6 * vec2(hazeNoise(small), hazeNoise(small + vec2(8.3, 2.8)));
+}
 vec2 heatHaze(vec2 uv) {
   vec2 q = vec2(uv.x * uHazeClock.y, uv.y);
   if (any(lessThan(q, uHazeBox.xy)) || any(greaterThan(q, uHazeBox.zw))) return vec2(0.0);
@@ -46,11 +62,10 @@ vec2 heatHaze(vec2 uv) {
     float m = (1.0 - d * d) * (0.35 + 0.65 * smoothstep(0.0, 0.4, u)) * (1.0 - u)
       // and nothing ahead of the nozzle: the jet's own tail stays still
       * smoothstep(-0.4, 0.1, dot(rel, dir) / width);
-    // in widths along and across, so the ripples keep their size as the plume nears
+    // in widths along and across, so the cells keep their size as the plume nears
     float along = (dot(rel, dir)) / width, across = dot(off, side) / width;
-    float s = sin(along * 4.3 - time * 13.0 + across * 2.7) + 0.55 * sin(along * 8.9 - time * 23.0 - across * 4.1);
-    float c = cos(along * 5.6 - time * 17.0 + across * 3.3);
-    push += (side * s + dir * 0.6 * c) * a.w * width * m;
+    vec2 boil = hazeBoil(vec2(along, across), time);
+    push += (dir * boil.x + side * boil.y) * a.w * width * m;
   }
   return vec2(push.x / uHazeClock.y, push.y);
 }

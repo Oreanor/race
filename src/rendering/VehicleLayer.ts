@@ -7550,6 +7550,8 @@ export function vehicleLayer(
     onRemove() {
       disposed = true;
       startup.dispose();
+      waterWake.dispose();
+      for (const wake of soleWakes) wake.dispose();
       unsubscribeNear();
       unsubscribePaint();
       unsubscribeDecals();

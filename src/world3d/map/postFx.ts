@@ -117,6 +117,8 @@ void main() {
 
 const FINAL = /* glsl */ `
 ${HAZE_GLSL}
+uniform sampler2D uRefract;  // how far to read off (pixels), where the water bends the picture
+uniform vec3 uRefractScale;  // a pixel in vUv (x, y); 0 or 1: whether there is any this frame
 uniform sampler2D uFrame;
 uniform sampler2D uBloom;
 uniform vec2 uDrawn;
@@ -292,6 +294,7 @@ void main() {
   // up to the last drawn texel: the filter must not reach into what was not drawn
   // read a little off where the player's jets heat the air
   vec2 seen = vUv + heatHaze(vUv);
+  if (uRefractScale.z > 0.5) seen += texture2D(uRefract, min(vUv * uDrawn, uLimit)).rg * uRefractScale.xy;
   #ifdef CINEMA_LENS
   vec3 lin = look(exposedFrame(min(seen * uDrawn, uLimit))) * uExposure;
   if (vSun > 0.) lin += sunFlare();
@@ -443,6 +446,14 @@ export class PostFx {
   private spare: THREE.WebGLRenderTarget | null = null;
   private spareIdle = 0;
   private bloomA: THREE.WebGLRenderTarget | null = null;
+  /** the water's offsets (refract), drawn against the frame's depth */
+  private offsets: THREE.WebGLRenderTarget | null = null;
+  /** whether half-float offsets can be drawn here (null: not asked yet) */
+  private refractDrawable: boolean | null = null;
+  private readonly clearColor = new THREE.Color();
+  /** Set before the first frame where the water's rings and wakes bend the picture (refract): the frame then keeps its depth as a texture. */
+  water = false;
+  private get refractable() { return this.water && this.refractDrawable === true; }
   private bloomB: THREE.WebGLRenderTarget | null = null;
   /** share of the target drawn into this frame (dynamic resolution) */
   private readonly drawn = new THREE.Vector2(1, 1);
@@ -465,6 +476,7 @@ export class PostFx {
     uHue: { value: new THREE.Matrix3() }, uBrightness: { value: 1 }, uNight: { value: 0 }, uNightLook: { value: new THREE.Vector3() }, uFrameSeed: { value: 0 }, uTexel: { value: new THREE.Vector2() },
     uFlare: { value: new THREE.Vector4() }, uFlareColor: { value: new THREE.Color(1, 1, 1) }, uFlareCut: { value: 4 },
     ...this.haze,
+    uRefract: { value: null }, uRefractScale: { value: new THREE.Vector3() },
   }, { SUN_FLARE: '' });
   /** the same pass with the edges smoothed in it, for a frame drawn without multisampling (the same uniforms) */
   private readonly finalSmooth = this.material(FINAL, this.final.uniforms, { SUN_FLARE: '', EDGE_SMOOTH: '' });
@@ -489,6 +501,51 @@ export class PostFx {
   get samples() { return this.target?.samples ?? 0; }
   /** Bloom asked for and drawable here. */
   get bloomActive() { return this.bloom && this.bloomDrawable === true; }
+
+  /**
+   * Draw what bends the picture (the water's rings and wakes: their twins in `scene`) into the
+   * offsets the last pass reads, against the frame's depth. Called each frame between the scene
+   * and finish, only when there is something to draw; finish forgets it.
+   */
+  refract(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
+    const frame = this.target;
+    if (!frame?.depthTexture || !this.refractable) return;
+    let target = this.offsets;
+    if (!target || target.width !== frame.width || target.height !== frame.height || target.depthTexture !== frame.depthTexture) {
+      this.disposeOffsets();
+      target = this.offsets = new THREE.WebGLRenderTarget(frame.width, frame.height, {
+        type: THREE.HalfFloatType, depthBuffer: true, stencilBuffer: false, generateMipmaps: false,
+        minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+      });
+      target.texture.name = 'refraction offsets';
+      // the frame's own depth, shared: not cleared or written here
+      target.depthTexture = frame.depthTexture;
+    }
+    target.viewport.copy(frame.viewport);
+    target.scissor.copy(frame.scissor);
+    target.scissorTest = frame.scissorTest;
+    const bound = renderer.getRenderTarget(), autoClear = renderer.autoClear;
+    renderer.getClearColor(this.clearColor);
+    const clearAlpha = renderer.getClearAlpha();
+    renderer.setRenderTarget(target);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear(true, false, false);
+    renderer.autoClear = false;
+    renderer.render(scene, camera);
+    renderer.autoClear = autoClear;
+    renderer.setClearColor(this.clearColor, clearAlpha);
+    renderer.setRenderTarget(bound);
+    this.final.uniforms.uRefract.value = target.texture;
+    (this.final.uniforms.uRefractScale.value as THREE.Vector3).set(1 / (frame.width * this.drawn.x), 1 / (frame.height * this.drawn.y), 1);
+  }
+
+  private disposeOffsets() {
+    if (!this.offsets) return;
+    // the depth is the frame's: disposing the target must not take it along
+    this.offsets.depthTexture = null;
+    this.offsets.dispose();
+    this.offsets = null;
+  }
 
   private disposeBloom() {
     this.bloomA?.dispose();
@@ -575,6 +632,10 @@ export class PostFx {
       this.bloomDrawable = canDrawHalfFloat(gl, extension);
       if (!this.bloomDrawable) console.info('Bloom is off: half-float targets cannot be drawn into here');
     }
+    if (this.water && this.refractDrawable === null) {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      this.refractDrawable = canDrawHalfFloat(gl, renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
+    }
     const samples = this.multisample ? this.chosen.samples : 0;
     const fits = (target: THREE.WebGLRenderTarget | null) =>
       !!target && target.width === width && target.height === height && target.samples === samples;
@@ -590,7 +651,8 @@ export class PostFx {
           ...TARGET_TYPE[this.chosen.format],
           samples,
           depthBuffer: true,
-          depthTexture: this.final.uniforms.uDepth ? new THREE.DepthTexture(width, height) : null,
+          // the lens reads it; the water's twins draw against it (refract)
+          depthTexture: this.final.uniforms.uDepth || this.refractable ? new THREE.DepthTexture(width, height) : null,
           stencilBuffer: false,
           minFilter: THREE.LinearFilter,
           magFilter: THREE.LinearFilter,
@@ -712,6 +774,8 @@ export class PostFx {
     this.final.uniforms.uFrameSeed.value = (this.final.uniforms.uFrameSeed.value + 1) % 97;
     (this.final.uniforms.uTexel.value as THREE.Vector2).set(1 / frame.width, 1 / frame.height);
     this.pass(renderer, frame.samples > 0 ? this.final : this.finalSmooth, null);
+    // the offsets are this frame's: the next one draws its own, or has none
+    (this.final.uniforms.uRefractScale.value as THREE.Vector3).z = 0;
     renderer.autoClear = autoClear;
   }
 
@@ -720,6 +784,7 @@ export class PostFx {
     this.spare?.dispose();
     this.target = this.spare = null;
     this.disposeBloom();
+    this.disposeOffsets();
     this.black.dispose();
     this.quad.geometry.dispose();
     for (const m of [this.bright, this.blur, this.final, this.finalSmooth]) m.dispose();

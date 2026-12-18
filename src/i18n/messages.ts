@@ -9,6 +9,16 @@ export const LANGS: { id: Lang; name: string; locale: string }[] = [
 ];
 
 const en = {
+  'album.title': 'Garage',
+  'album.cover': 'Cover',
+  'album.back': 'Back cover',
+  'album.spread': 'Spread {n} of {of}',
+  'album.found': '{n} of {of} found',
+  'album.prev': 'Previous page',
+  'album.next': 'Next page',
+  'album.close': 'Close',
+  'album.continued': 'To be continued…',
+  'album.backNote': 'Every car you own takes its place in the album. The empty frames are still waiting out there.',
   'story.open': 'Intro',
   'story.title': 'The story',
   'story.skip': 'Skip',
@@ -732,6 +742,16 @@ const en = {
 export type MessageKey = keyof typeof en;
 
 const pt: Record<MessageKey, string> = {
+  'album.title': 'Garagem',
+  'album.cover': 'Capa',
+  'album.back': 'Contracapa',
+  'album.spread': 'Página dupla {n} de {of}',
+  'album.found': '{n} de {of} encontrados',
+  'album.prev': 'Página anterior',
+  'album.next': 'Página seguinte',
+  'album.close': 'Fechar',
+  'album.continued': 'Continua…',
+  'album.backNote': 'Cada carro teu ganha o seu lugar no álbum. As molduras vazias ainda esperam lá fora.',
   'story.open': 'Introdução',
   'story.title': 'A história',
   'story.skip': 'Saltar',
@@ -1444,6 +1464,16 @@ const pt: Record<MessageKey, string> = {
 };
 
 const ru: Record<MessageKey, string> = {
+  'album.title': 'Гараж',
+  'album.cover': 'Обложка',
+  'album.back': 'Задняя обложка',
+  'album.spread': 'Разворот {n} из {of}',
+  'album.found': 'Найдено {n} из {of}',
+  'album.prev': 'Назад',
+  'album.next': 'Дальше',
+  'album.close': 'Закрыть',
+  'album.continued': 'Продолжение следует…',
+  'album.backNote': 'Каждая твоя машина занимает своё место в альбоме. Пустые рамки ещё ждут своих.',
   'story.open': 'Заставка',
   'story.title': 'История',
   'story.skip': 'Пропустить',

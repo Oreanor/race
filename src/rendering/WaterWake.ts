@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { METERS_PER_DEGREE, offsetPosition, type Position } from '@/game/VehicleController';
+import { addRefractor, removeRefractor, wakeRefraction } from './effects/refraction.ts';
 
 type Sample = { position: Position; level: number; nx: number; ny: number; half: number; spread: number; at: number; stroke: number; reach: [number, number] | null };
 /** how long a wave lasts (ms), the points kept, and how far apart they are laid (m) */
@@ -38,6 +39,8 @@ export class WaterWake {
     // both waves of a sample: the inner edge, the crest and the outer edge of each, the edges clear
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(KEEP * 6 * 3), 3).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(KEEP * 6 * 4), 4).setUsage(THREE.DynamicDrawUsage));
+    // metres from each wave's crest, out from the body positive: the water bends the picture across it
+    geo.setAttribute('aAcross', new THREE.BufferAttribute(new Float32Array(KEEP * 6), 1).setUsage(THREE.DynamicDrawUsage));
     geo.setIndex(new THREE.BufferAttribute(new Uint16Array(KEEP * 24), 1));
     geo.setDrawRange(0, 0);
     this.mesh = new THREE.Mesh(geo, this.material);
@@ -45,6 +48,14 @@ export class WaterWake {
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 12;
     scene.add(this.mesh);
+    addRefractor(this.mesh, wakeRefraction());
+  }
+
+  dispose() {
+    removeRefractor(this.mesh);
+    this.mesh.removeFromParent();
+    this.mesh.geometry.dispose();
+    this.material.dispose();
   }
 
   /** `level`: of the water the body is moving through, null out of it. `width`, `length`: the body's at the water (m).
@@ -74,6 +85,7 @@ export class WaterWake {
     const { samples, mesh } = this, geo = mesh.geometry;
     if (samples.length < 2) { mesh.visible = false; geo.setDrawRange(0, 0); return; }
     const positions = geo.getAttribute('position') as THREE.BufferAttribute, colors = geo.getAttribute('color') as THREE.BufferAttribute, index = geo.index!;
+    const across = geo.getAttribute('aAcross') as THREE.BufferAttribute;
     const sin = Math.sin(heading), along = Math.cos(heading);
     let count = 0;
     samples.forEach((sample, i) => {
@@ -87,12 +99,13 @@ export class WaterWake {
         const x = p.x + sample.nx * side, y = p.y + sample.ny * side;
         positions.setXYZ(i * 6 + v, y * sin - x * along, sample.level + Math.max(0.08, sample.half * 0.05) - altitude, y * along + x * sin);
         colors.setXYZW(i * 6 + v, 1, 1, 1, v % 3 === 1 ? 0.28 * (1 - t) * (1 - t) : 0);
+        across.setX(i * 6 + v, (v % 3 - 1) * thick);
       }
       if (!i || samples[i - 1].stroke !== sample.stroke) return;
       for (const b of [0, 1, 3, 4].map(v => i * 6 + v)) for (const v of [b - 6, b, b - 5, b - 5, b, b + 1]) index.setX(count++, v);
     });
     mesh.visible = count > 0;
     geo.setDrawRange(0, count);
-    positions.needsUpdate = colors.needsUpdate = index.needsUpdate = true;
+    positions.needsUpdate = colors.needsUpdate = index.needsUpdate = across.needsUpdate = true;
   }
 }
