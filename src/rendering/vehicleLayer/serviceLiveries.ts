@@ -41,6 +41,9 @@ const bus = livery(/* glsl */ `
   float lower = paintBand(y,161.0,229.0)*paintBand(x,216.0,807.0);
   float posts = slats((x-76.0)/149.0,0.07);
   base = mix(base,uGlassTint,flank*max(upper,lower)*(1.0-posts));
+  // Shade the doorway behind the cab: what lies in from the side wall.
+  float doorway = paintBand(x,203.0,289.0)*paintBand(y,36.0,232.0)*step(z,104.0);
+  base = mix(base,vec3(0.035,0.033,0.032),doorway);
   float banner = panel(side,vec2(489,310),vec2(314,30),3.0)*flank;
   base = mix(base,cream,panel(side,vec2(489,310),vec2(317,33),4.0)*flank);
   vec2 ad = vec2((x-489.0)*sign(vBody.x),y-310.0);
