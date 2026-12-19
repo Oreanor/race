@@ -268,3 +268,163 @@ export function drawInsignia(g: Ctx, key: InsigniaKey, size: number) {
     }
   }
 }
+
+/**
+ * What the army paints on its tanks, by the same country keys: few armies carry their air force's
+ * roundel. Germany keeps its cross, Finland and Argentina (by some accounts) their roundels; the US
+ * Army has a plain white star, Ukraine a white Cossack cross since 2022, the PLA a red star; the
+ * rest a small national flag, its detailed emblems (eagles, crests, spheres) left off. Soviet tanks
+ * had a plain red star, mostly in the war and on parade.
+ */
+const ARMY_ROUNDEL = new Set<InsigniaKey>(['germany', 'finland', 'argentina']);
+
+/** A flag `aspect` wide to its height, filling the square's width, centred; its corner and size. */
+function flagBox(size: number, aspect: number) {
+  const w = size * 0.94, h = w / aspect;
+  return { x: (size - w) / 2, y: (size - h) / 2, w, h };
+}
+/** Stripes side by side (`across`) or one over another, in parts of the given widths. */
+function bands(g: Ctx, size: number, aspect: number, colours: string[], across: boolean, parts?: number[]) {
+  const { x, y, w, h } = flagBox(size, aspect);
+  const shares = parts ?? colours.map(() => 1);
+  const total = shares.reduce((a, b) => a + b, 0);
+  let at = 0;
+  colours.forEach((colour, k) => {
+    g.fillStyle = colour;
+    const from = at / total, to = (at += shares[k]) / total;
+    if (across) g.fillRect(x + w * from, y, w * (to - from) + 0.5, h);
+    else g.fillRect(x, y + h * from, w, h * (to - from) + 0.5);
+  });
+  // a thin dark edge, so a white field shows on a light hull
+  g.lineWidth = size * 0.012; g.strokeStyle = '#0006'; g.strokeRect(x, y, w, h);
+  return { x, y, w, h };
+}
+/** A Nordic cross on a flag box, its upright a third in from the hoist. */
+function nordic(g: Ctx, box: { x: number; y: number; w: number; h: number }, colour: string, arm: number) {
+  g.fillStyle = colour;
+  g.fillRect(box.x, box.y + box.h / 2 - arm / 2, box.w, arm);
+  g.fillRect(box.x + box.w * 0.37 - arm / 2, box.y, arm, box.h);
+}
+function crescent(g: Ctx, cx: number, cy: number, r: number, cut: string, fill: string) {
+  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fillStyle = fill; g.fill();
+  g.beginPath(); g.arc(cx + r * 0.25, cy, r * 0.8, 0, Math.PI * 2); g.fillStyle = cut; g.fill();
+}
+
+/** Draws the army's marking over the whole square canvas, `size` pixels wide (clear round a flag). */
+export function drawArmyInsignia(g: Ctx, key: InsigniaKey, size: number) {
+  if (ARMY_ROUNDEL.has(key)) { drawInsignia(g, key, size); return; }
+  const c = size / 2, r = size * 0.47;
+  g.clearRect(0, 0, size, size);
+  g.lineJoin = 'miter';
+  switch (key) {
+    case 'red-star':
+    case 'north-korea':
+      star(g, c, c + r * 0.06, r);
+      g.lineWidth = size * 0.04; g.strokeStyle = WHITE; g.stroke();
+      g.fillStyle = RED; g.fill();
+      break;
+    case 'china':
+      star(g, c, c + r * 0.06, r);
+      g.lineWidth = size * 0.06; g.strokeStyle = GOLD; g.stroke();
+      g.fillStyle = '#de2910'; g.fill();
+      break;
+    case 'usaf':
+      // white, a thin dark edge as on the flags so it shows on a light hull too
+      star(g, c, c + r * 0.06, r);
+      g.fillStyle = WHITE; g.fill();
+      g.lineWidth = size * 0.012; g.strokeStyle = '#0006'; g.stroke();
+      break;
+    case 'ukraine':
+      crossPattee(g, c, r, r * 0.42, r * 0.16);
+      g.fillStyle = WHITE; g.fill();
+      g.lineWidth = size * 0.012; g.strokeStyle = '#0006'; g.stroke();
+      break;
+    case 'raf': {
+      const b = bands(g, size, 2, [BLUE], false);
+      g.save(); g.beginPath(); g.rect(b.x, b.y, b.w, b.h); g.clip();
+      const diagonal = (width: number, colour: string) => {
+        g.lineWidth = width; g.strokeStyle = colour; g.beginPath();
+        g.moveTo(b.x, b.y); g.lineTo(b.x + b.w, b.y + b.h); g.moveTo(b.x + b.w, b.y); g.lineTo(b.x, b.y + b.h); g.stroke();
+      };
+      diagonal(b.h * 0.2, WHITE); diagonal(b.h * 0.07, RED);
+      g.fillStyle = WHITE;
+      g.fillRect(b.x, b.y + b.h * 0.33, b.w, b.h * 0.34); g.fillRect(b.x + b.w / 2 - b.h * 0.17, b.y, b.h * 0.34, b.h);
+      g.fillStyle = RED;
+      g.fillRect(b.x, b.y + b.h * 0.4, b.w, b.h * 0.2); g.fillRect(b.x + b.w / 2 - b.h * 0.1, b.y, b.h * 0.2, b.h);
+      g.restore();
+      break;
+    }
+    case 'france': bands(g, size, 1.5, ['#002654', WHITE, '#ed2939'], true); break;
+    case 'italy': bands(g, size, 1.5, ['#009246', WHITE, '#ce2b37'], true); break;
+    case 'belgium': bands(g, size, 1.5, [BLACK, '#fdda24', '#ef3340'], true); break;
+    case 'mexico': bands(g, size, 1.75, ['#006847', WHITE, '#ce1126'], true); break;
+    case 'russia': bands(g, size, 1.5, [WHITE, '#0039a6', '#d52b1e'], false); break;
+    case 'netherlands': bands(g, size, 1.5, ['#ae1c28', WHITE, '#21468b'], false); break;
+    case 'spain': bands(g, size, 1.5, ['#aa151b', '#f1bf00', '#aa151b'], false, [1, 2, 1]); break;
+    case 'poland': bands(g, size, 1.6, [WHITE, '#dc143c'], false); break;
+    case 'indonesia': bands(g, size, 1.5, ['#ff0000', WHITE], false); break;
+    case 'iran': bands(g, size, 1.75, ['#239f40', WHITE, '#da0000'], false); break;
+    case 'egypt': bands(g, size, 1.5, ['#ce1126', WHITE, BLACK], false); break;
+    case 'portugal': bands(g, size, 1.5, ['#006600', '#ff0000'], true, [2, 3]); break;
+    case 'india': {
+      const b = bands(g, size, 1.5, [SAFFRON, WHITE, '#138808'], false);
+      g.beginPath(); g.arc(c, c, b.h * 0.13, 0, Math.PI * 2);
+      g.lineWidth = size * 0.018; g.strokeStyle = '#06038d'; g.stroke();
+      break;
+    }
+    case 'canada': {
+      const b = bands(g, size, 2, ['#d80621', WHITE, '#d80621'], true, [1, 2, 1]);
+      leaf(g, c, b.h * 0.42);
+      g.fillStyle = '#d80621'; g.fill();
+      break;
+    }
+    case 'japan': {
+      const b = bands(g, size, 1.5, [WHITE], false);
+      disc(g, c, b.h * 0.3, '#bc002d');
+      break;
+    }
+    case 'south-korea': {
+      const b = bands(g, size, 1.5, [WHITE], false);
+      const R = b.h * 0.25;
+      g.beginPath(); g.arc(c, c, R, Math.PI, 0); g.fillStyle = '#cd2e3a'; g.fill();
+      g.beginPath(); g.arc(c, c, R, 0, Math.PI); g.fillStyle = '#0047a0'; g.fill();
+      g.beginPath(); g.arc(c - R / 2, c, R / 2, 0, Math.PI * 2); g.fillStyle = '#cd2e3a'; g.fill();
+      g.beginPath(); g.arc(c + R / 2, c, R / 2, 0, Math.PI * 2); g.fillStyle = '#0047a0'; g.fill();
+      break;
+    }
+    case 'sweden': nordic(g, bands(g, size, 1.6, ['#006aa7'], false), '#fecc00', size * 0.094); break;
+    case 'denmark': nordic(g, bands(g, size, 1.32, ['#c8102e'], false), WHITE, size * 0.1); break;
+    case 'switzerland': drawInsignia(g, key, size); break;
+    case 'greece': {
+      const b = bands(g, size, 1.5, Array.from({ length: 9 }, (_, k) => k % 2 ? WHITE : '#0d5eaf'), false);
+      const s = b.h * 5 / 9;
+      g.fillStyle = '#0d5eaf'; g.fillRect(b.x, b.y, s, s);
+      g.fillStyle = WHITE;
+      g.fillRect(b.x, b.y + s * 0.4, s, s * 0.2); g.fillRect(b.x + s * 0.4, b.y, s * 0.2, s);
+      break;
+    }
+    case 'turkey': {
+      const b = bands(g, size, 1.5, ['#e30a17'], false);
+      crescent(g, b.x + b.w * 0.36, c, b.h * 0.25, '#e30a17', WHITE);
+      star(g, b.x + b.w * 0.55, c, b.h * 0.12); g.fillStyle = WHITE; g.fill();
+      break;
+    }
+    case 'pakistan': {
+      const b = bands(g, size, 1.5, [WHITE, '#01411c'], true, [1, 3]);
+      const mid = b.x + b.w * 0.625;
+      crescent(g, mid - b.h * 0.04, c + b.h * 0.04, b.h * 0.3, '#01411c', WHITE);
+      star(g, mid + b.h * 0.14, c - b.h * 0.14, b.h * 0.1); g.fillStyle = WHITE; g.fill();
+      break;
+    }
+    case 'brazil': {
+      const b = bands(g, size, 1.43, ['#009c3b'], false);
+      g.beginPath();
+      g.moveTo(c, b.y + b.h * 0.08); g.lineTo(b.x + b.w - b.w * 0.06, c); g.lineTo(c, b.y + b.h * 0.92); g.lineTo(b.x + b.w * 0.06, c);
+      g.closePath(); g.fillStyle = '#ffdf00'; g.fill();
+      disc(g, c, b.h * 0.25, '#002776');
+      break;
+    }
+    case 'germany': case 'finland': case 'argentina': break;
+  }
+}
+

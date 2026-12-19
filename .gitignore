@@ -10,3 +10,4 @@ src/app/_api.desktop-stash/
 render-check*.png
 .env*
 .claude/
+/data/

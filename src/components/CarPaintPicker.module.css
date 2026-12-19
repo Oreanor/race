@@ -50,6 +50,7 @@
 .open .bodySquares{flex-direction:column;align-items:start}
 .open .bodySquares .decals{align-self:start}
 .open .squares{gap:6px;align-items:center}
+.toneRow{display:flex;gap:6px;align-items:center}
 .open .squareButton{padding:2px 4px 2px 2px}
 .noInsignia{display:block;box-sizing:border-box;border-radius:50%;border:2px dashed var(--ui-muted);opacity:.6}
 /* the colours: a column a rainbow colour; the car's own, white, metallics and black first */

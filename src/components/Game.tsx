@@ -1440,15 +1440,16 @@ export default function Game() {
                     ) : (
                       <>
                         {/* at the start of a game the menu sells, and dresses up what it sells;
-                            after it, it only shows our cars: new ones come from a showroom in town or
-                            off the kerb, and they are dressed up at a car service */}
+                            after it, it shows our cars: new ones come from a showroom in town or
+                            off the kerb. They are dressed up at a car service, and here too, by
+                            exception: the beasts fit in no car service */}
                         {fresh ? (
                           <CarShowroom cars={shownCars} index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))}
                             money={purse} owned={garageIds} onBuy={buyInGarage} toolsOpen
                             locked={entry => isShopCar(entry.id) ? null : lockedText(entry.id)}
                             top={tripLine} go={goButton} />
                         ) : (
-                          <CarCarousel cars={shownCars} index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))} top={tripLine}>
+                          <CarCarousel cars={shownCars} index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))} top={tripLine} toolsOpen>
                             <div className="car-buy">{goButton}</div>
                           </CarCarousel>
                         )}

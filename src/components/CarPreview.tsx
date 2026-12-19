@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { loadCar, disposeObject } from '@/rendering/VehicleLayer';
 import { applyBeaconPower } from '@/rendering/vehicleLayer/carModel';
 import { garagePaint, type GaragePaint } from '@/rendering/vehicleLayer/garagePaint';
+import { setTones } from '@/rendering/vehicleLayer/savedTones';
 import { decalsByDefault } from '@/rendering/vehicleLayer/bodyPaint';
 import { loadCarDecals, loadCarInsignia, loadCarPaint, loadCarPose, loadCarStance, writeCarPose } from '@/game/save';
 import { carStance, type StanceRange } from '@/rendering/vehicleLayer/carStance';
@@ -243,6 +244,7 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
         paint.color.set(sold?.color ?? (SERVICE_IDS.has(car.id) ? undefined : loadCarPaint(car.id)) ?? paint.stock);
         paint.decals.value = (sold ? sold.decals : loadCarDecals(car.id, decalsByDefault(car.path))) ? 1 : 0;
         paint.insignia?.set(sold ? undefined : loadCarInsignia(car.id));
+        setTones(paint, car.id, !!sold);
       }
       // a car on sale is shown as it is sold: nothing to change on it yet
       setFinish(paint && !lookOf.current?.(car) ? { car, paint } : undefined);

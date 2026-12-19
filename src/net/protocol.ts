@@ -120,7 +120,7 @@ export type ClientMessage =
   | { t: 'take'; id: string }
   /** we would start the shared mission `id` (its pin at `p`): the server says whether it is still free */
   | { t: 'claim-mission'; id: string; p: [number, number] }
-  /** our mission is over (`hold`: won or lost, its spot rests a while) or was never started after all */
+  /** our mission is over (`hold`: won or lost, gone for good) or was never started after all (free again) */
   | { t: 'mission-done'; id: string; hold: boolean }
   /** tracks round us, for the trains the server runs */
   | { t: 'rail'; segments: RailSegment[] }

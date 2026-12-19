@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { basesFromFeatures, hubsFromFeatures, hubAt, kilometres, militaryStands, nearestHub, ticketPrice, TARIFF } from '../src/game/Travel.ts';
+import { baseKind, basesFromFeatures, hubsFromFeatures, hubAt, kilometres, militaryStands, nearestHub, ticketPrice, TARIFF } from '../src/game/Travel.ts';
 
 const lisbon: [number, number] = [-9.14517, 38.71923];
 const newYork: [number, number] = [-73.98548, 40.75803];
@@ -49,13 +49,27 @@ test('jets and tanks stand in groups on the military bases nearby; none at the a
   assert.equal(bases.length, 2);
   const ids = { jet: 'jet', tank: 'tank' };
   const stands = militaryStands([-9.14, 38.77], bases, ids);
-  const big = stands.filter((s) => s.id.includes(bases[0].id)), small = stands.filter((s) => s.id.includes(bases[1].id));
-  assert.deepEqual(big.map((s) => s.carId), ['jet', 'jet', 'tank', 'tank', 'tank']);
-  assert.deepEqual(small.map((s) => s.carId), ['tank', 'tank', 'tank'], 'a small base has tanks only');
-  assert.ok(Math.abs(metersApart(big[0].position, big[1].position) - 22) < 0.5);
-  assert.ok(Math.abs(metersApart(small[0].position, small[1].position) - 12) < 0.5);
+  for (const base of bases) {
+    const on = stands.filter((s) => s.id.includes(base.id));
+    const kind = baseKind(base);
+    assert.deepEqual(on.map((s) => s.carId), kind === 'jet' ? ['jet', 'jet'] : ['tank', 'tank', 'tank'], 'one kind per base');
+    assert.ok(Math.abs(metersApart(on[0].position, on[1].position) - (kind === 'jet' ? 22 : 12)) < 0.5);
+  }
   assert.deepEqual(militaryStands([-9.14, 38.77], bases, ids), stands, 'the same stands every time');
   assert.equal(militaryStands([-9.6, 38.77], bases, ids).length, 0, 'too far from any base');
+});
+
+test('jets take the big bases, tanks the small', () => {
+  const share = (area: number) => {
+    const bases = Array.from({ length: 2000 }, (_, i) => {
+      const position: [number, number] = [-9 + (i % 50) * 0.0137, 38 + Math.floor(i / 50) * 0.0113];
+      return { id: `base:${position[0].toFixed(4)},${position[1].toFixed(4)}`, position, area };
+    });
+    return bases.filter((b) => baseKind(b) === 'jet').length / bases.length;
+  };
+  assert.ok(share(10_000) < 0.03, 'a barracks almost never has jets');
+  assert.ok(Math.abs(share(50_000) - 0.5) < 0.05, 'a middling base by even odds');
+  assert.ok(share(200_000) > 0.95, 'a big base almost always has jets');
 });
 
 const metersApart = (a: [number, number], b: [number, number]) => kilometres(a, b) * 1000;

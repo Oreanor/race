@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
@@ -31,8 +34,10 @@ test('nearby players share mission claims, damage, and a moving train with its f
   reservation.close();
   await once(reservation, 'close');
 
+  const data = mkdtempSync(join(tmpdir(), 'mp-data-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
   const relay = spawn(process.execPath, ['--experimental-strip-types', 'server/multiplayer.ts'], {
-    env: { ...process.env, MP_PORT: String(port), MP_TUNNEL: '0' },
+    env: { ...process.env, MP_PORT: String(port), MP_TUNNEL: '0', MP_DATA_DIR: data },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   t.after(() => { relay.kill(); });
@@ -119,6 +124,11 @@ test('nearby players share mission claims, damage, and a moving train with its f
   await newcomer.next('mission-open', msg => msg.ids.includes(marker));
   newcomer.send({ t: 'claim-mission', id: marker, p });
   assert.equal((await newcomer.next('claim-result', msg => msg.id === marker)).ok, true);
+  // one played through is out of the game for good, kept on disk across restarts
+  newcomer.send({ t: 'mission-done', id: marker, hold: true });
+  await delay(1300);
+  assert.equal(newcomer.received.filter(msg => msg.t === 'mission-open' && msg.ids.includes(marker)).length, 1, 'opened once, when dropped unstarted; never again');
+  assert.deepEqual(JSON.parse(readFileSync(join(data, 'missions-taken.json'), 'utf8')), [marker]);
 
   assert.ok(!newcomer.received.some(msg => msg.t === 'traffic'), 'distant peers do not receive the fleet');
   assert.ok(!owner.received.some(msg => msg.t === 'trains'), 'no empty train frames at startup');

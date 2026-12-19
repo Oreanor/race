@@ -53,7 +53,7 @@ export interface Net {
   onTake: (id: string) => void;
   /** we would start a shared mission: true once the server says it is ours (false: taken, or no answer) */
   claimMission(id: string, p: [number, number]): Promise<boolean>;
-  /** our shared mission is over (`hold`: its spot rests a while) or was never started after all */
+  /** our shared mission is over (`hold`: gone for good) or was never started after all */
   missionDone(id: string, hold: boolean): void;
   /** missions somebody else took (`reset`: the server's whole list starts here) */
   onMissionClaimed: (ids: string[], reset: boolean) => void;

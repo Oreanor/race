@@ -167,7 +167,7 @@ export default function CarCarousel({ index, onIndex, children, top, cars: items
       {/* off the card, under it: what can be changed, and the deal at the row's end */}
       <div className="car-info">
         {/* a car on sale is shown as the lot sells it: changed once it is bought */}
-        {/* cars are dressed up only at a car service; the menu and the showroom show them */}
+        {/* dressed up at a car service, and in the menu (see Game) */}
         {toolsOpen ? <CarTools key={car.id} carId={car.id} paint={paint} decals={paint && hasDecals(car.path) ? { byDefault: decalsByDefault(car.path) } : undefined} stance={mine?.stance} open /> : <span />}
         {children}
       </div>

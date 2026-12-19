@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { registerBeastPaint } from '../vehicleLayer/garagePaint.ts';
 import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { solveTwoBone, type V3 } from '@/game/mech/legIK';
 import {
@@ -422,6 +423,9 @@ export function dinoMaterials() {
     redLamp: new THREE.MeshBasicMaterial({ color: new THREE.Color(...DINO_EYE_GLOW) }),
   });
   const belly = metalSheen(phong(DINO_COLORS.under, { shininess: 46 }), 0.45);
+  // one Color a paint, shared by every material wearing it, so the garage repaints them all at once
+  mats.red.color = mats.armor.color;
+  mats.hazard.color = mats.panel.color;
   return { mats, belly, eye: mats.redLamp };
 }
 
@@ -939,6 +943,7 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   tailSkid.position.copy(tip.applyMatrix4(toRoot.invert()));
   root.scale.setScalar(DINO_SCALE);
   root.updateMatrix();
+  registerBeastPaint(root, mats.armor.color, belly.color, mats.panel.color);
   return model;
 }
 

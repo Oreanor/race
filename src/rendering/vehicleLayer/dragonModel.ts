@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { registerBeastPaint } from './garagePaint.ts';
 import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { drum, facet, wedge, wedgeTaper } from '../mech/facets.ts';
 import { BEAST_PANEL, BEAST_TRIM, DRAGON_BITE_MS, DRAGON_FIREBALL_SPREAD, DRAGON_REAR_MS, DRAGON_REAR_TOUCHDOWN_HEIGHT, DRAGON_SCALE, DRAGON_TAIL_MS, dragonBreathGlance } from '../../game/mech/MechSpec.ts';
@@ -169,6 +170,9 @@ function dragonMaterials() {
   });
   // and its polish, so that wings and body read as one
   metalSheen(mats.wingCWeb, 0.5);
+  // one Color a paint, shared by every material wearing it, so the garage repaints them all at once
+  mats.wingCWeb.color = mats.armor.color;
+  mats.hazard.color = mats.stripe.color;
   return mats;
 }
 
@@ -2002,5 +2006,6 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       sewWings();
     },
   };
+  registerBeastPaint(root, mats.armor.color, mats.panel.color, mats.stripe.color);
   return model;
 }

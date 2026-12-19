@@ -7288,6 +7288,7 @@ test('either the fighter or the battle tank in the garage unlocks Visitors from 
     game.garage = new Set([id]);
     assert.equal(game.futureOpen(), true);
     assert.ok(missions.missionKinds(id).includes('future'));
+    assert.ok(missions.missionKinds(TANK_ID).includes('future'), 'the plain tank takes the visitors too');
     assert.ok(!missions.missionKinds('15').includes('future'));
   }
 });

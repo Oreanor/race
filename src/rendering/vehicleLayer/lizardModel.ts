@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { registerBeastPaint } from './garagePaint.ts';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { LIZARD_BODY_EXTENSION, LIZARD_BODY_LENGTH, LIZARD_SCALE, LIZARD_TAIL_LENGTH } from '../../game/Spider.ts';
 import { solveTwoBone } from '../../game/mech/legIK.ts';
@@ -479,5 +480,6 @@ export function buildLizard(_paint?: string, _accent?: string) {
       });
     },
   } satisfies SpiderModel & { fireMuzzle: THREE.Group; rear: THREE.Group; neck: THREE.Group; head: THREE.Group; tail: THREE.Group[]; spit: () => void };
+  registerBeastPaint(root, mats.armor.color, belly.color, mats.panel.color);
   return model;
 }

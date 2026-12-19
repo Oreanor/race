@@ -84,7 +84,7 @@ export class Missions {
     if (was && was !== id) this.handBack(was, true);
   }
 
-  /** Tell the server a mission of ours is over (`hold`: its spot rests a while) or was never started. */
+  /** Tell the server a mission of ours is over (`hold`: gone for everybody, for good) or was never started. */
   private handBack(id: string, hold: boolean) {
     if (!this.ownClaims.delete(id)) return;
     this.game.players.missionDone(id, hold);
@@ -128,8 +128,8 @@ export class Missions {
     // …and the saucer's invasion is the fighter's from the first: it takes on the UFO in the air
     if (this.game.isFighter(id)) return ['arena', 'ufo', ...future, ...story];
     if (this.game.isMech(id)) return ['arena', ...story];
-    if (id === TANK_ID) return [...story];
-    if (id === BATTLE_TANK_ID) return [...future, ...story];
+    // both tanks take the visitors from the future and the robomonsters' story
+    if (id === TANK_ID || id === BATTLE_TANK_ID) return [...future, ...story];
     if (id === SAUCER_ID) return [...future];
     // the robomonsters won in the story are for driving about in: no missions of their own
     if (id === DRAGON_ID || id === WORM_ID || id != null && BATTLE_UNITS.has(id)) return [];

@@ -12,7 +12,10 @@
 // Env: MP_PORT (3001), MP_NEXT_PORT / MP_NEXT_HOST (127.0.0.1:3000), MP_MAX_PLAYERS (100);
 // MP_TUNNEL=1 opens a Cloudflare tunnel and tells the public site (server/tunnel.ts).
 
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { startTunnel } from './tunnel.ts';
@@ -74,12 +77,31 @@ type Client = {
 };
 
 const clients = new Map<string, Client>();
-/** missions taken: by whom, and till when nobody else may start them (ms) */
-const claimedMissions = new Map<string, { by: string; until: number }>();
-/** a claim nobody reports on lasts this long at most (a mission forgotten, a tab closed mid-way) */
-const MISSION_HOLD_MS = 20 * 60_000;
-/** a mission done (or its player gone) leaves its spot empty this long, then it is offered again */
-const MISSION_RESPAWN_MS = 90_000;
+/**
+ * Missions taken are out of the game for everybody, for good: the world does not grow new ones,
+ * so players have to drive on. `by`: the player who may still hand back one never started
+ * (empty once it is under way, done, or its player gone). Kept on disk across restarts.
+ */
+const claimedMissions = new Map<string, { by: string }>();
+const MISSIONS_FILE = path.join(process.env.MP_DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url)), 'missions-taken.json');
+try {
+  const ids: unknown = JSON.parse(fs.readFileSync(MISSIONS_FILE, 'utf8'));
+  if (Array.isArray(ids)) for (const mission of ids) if (typeof mission === 'string' && SHARED_MISSION_ID.test(mission)) claimedMissions.set(mission, { by: '' });
+} catch { /* none taken yet */ }
+let missionsSaving: ReturnType<typeof setTimeout> | null = null;
+/** Write the taken list a moment later, once for a burst of claims. */
+function saveTakenMissions() {
+  if (missionsSaving) return;
+  missionsSaving = setTimeout(() => {
+    missionsSaving = null;
+    const temp = `${MISSIONS_FILE}.tmp`;
+    try {
+      fs.mkdirSync(path.dirname(MISSIONS_FILE), { recursive: true });
+      fs.writeFileSync(temp, JSON.stringify([...claimedMissions.keys()]));
+      fs.renameSync(temp, MISSIONS_FILE);
+    } catch (error) { console.error('[mp] could not save the taken missions', error); }
+  }, 1000);
+}
 const rails = new RailNetwork();
 const trains = new TrainTraffic(rails);
 let trainsAt = Date.now();
@@ -235,7 +257,7 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
       const valid = Array.isArray(p) && finite(p[0], -180, 180) && finite(p[1], -85.1, 85.1)
         && (at[0] !== 0 || at[1] !== 0) && meters(at, p) <= 120;
       const ok = valid && !claimedMissions.has(mission);
-      if (ok) claimedMissions.set(mission, { by: id, until: now + MISSION_HOLD_MS });
+      if (ok) { claimedMissions.set(mission, { by: id }); saveTakenMissions(); }
       send(socket, { t: 'claim-result', id: mission, ok });
       if (ok) for (const [other, c] of clients) {
         if (other !== id && c.player) send(c.socket, { t: 'mission-claimed', ids: [mission] });
@@ -246,10 +268,11 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
       const mission = String(message.id);
       const claim = claimedMissions.get(mission);
       if (!claim || claim.by !== id) return;
-      // done (won or lost): its spot rests a while; never started after all: free again now
-      if (message.hold === true) claim.until = Math.min(claim.until, now + MISSION_RESPAWN_MS);
+      // done (won or lost): gone for good; never started after all: free again now
+      if (message.hold === true) claim.by = '';
       else {
         claimedMissions.delete(mission);
+        saveTakenMissions();
         broadcast({ t: 'mission-open', ids: [mission] });
       }
       return;
@@ -408,9 +431,8 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
   });
   socket.on('close', (code) => {
     clients.delete(id);
-    // a player gone mid-mission: nobody will finish it, so it comes back after the usual rest
-    const free = Date.now() + MISSION_RESPAWN_MS;
-    for (const claim of claimedMissions.values()) if (claim.by === id) claim.until = Math.min(claim.until, free);
+    // a player gone mid-mission: the mission stays taken, like any other
+    for (const claim of claimedMissions.values()) if (claim.by === id) claim.by = '';
     for (const pair of loggedHits.keys()) if (pair.startsWith(id + '>') || pair.endsWith('>' + id)) loggedHits.delete(pair);
     // 1001: tab closed; 1006: connection lost; 1009: message too big
     console.log(`[mp] ${id} left (${clients.size} online)${code === 1000 || code === 1001 ? '' : `, code ${code}`}`);
@@ -468,18 +490,6 @@ function compactCar(car: CarPose): CarPose {
   return { trainId: car.trainId, index: car.index, kind: car.kind, reversed: car.reversed, front: at(car.front), back: at(car.back),
     ...(wreck ? { wreck: { roll: r(wreck.roll, 1e3), yaw: r(wreck.yaw, 1e3), burn: r(wreck.burn, 1e3) } } : {}) };
 }
-
-// missions whose rest is over are offered again, to everybody
-setInterval(() => {
-  const now = Date.now();
-  const open: string[] = [];
-  for (const [mission, claim] of claimedMissions) {
-    if (claim.until > now) continue;
-    claimedMissions.delete(mission);
-    open.push(mission);
-  }
-  for (let i = 0; i < open.length; i += 100) broadcast({ t: 'mission-open', ids: open.slice(i, i + 100) });
-}, 1000);
 
 setInterval(() => {
   const centers = [...clients.values()].flatMap(({ player, stateAt }) => player && Date.now() - stateAt < 60_000 ? [player.p] : []);

@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { loadCarDecals, loadCarPaint, loadCarStance, writeCarDecals, writeCarInsignia, writeCarPaint, writeCarStance, type CarStance } from '@/game/save';
 import { t } from '@/i18n';
-import type { GaragePaint } from '@/rendering/vehicleLayer/garagePaint';
+import { toneId, TONES, type GaragePaint, type Tone } from '@/rendering/vehicleLayer/garagePaint';
 import { RIMS, TINTS, restyle, type StanceRange } from '@/rendering/vehicleLayer/carStance';
 import type { WheelStyle } from '@/rendering/vehicleLayer/wheel/wheelStyle';
-import { drawInsignia, INSIGNIA, type InsigniaKey } from '@/rendering/vehicleLayer/insignia';
+import { drawArmyInsignia, drawInsignia, INSIGNIA, type InsigniaKey } from '@/rendering/vehicleLayer/insignia';
 import { drawRim } from './rimPicture';
 import styles from './CarPaintPicker.module.css';
 
@@ -26,7 +26,13 @@ export function CarTools({ carId, paint, decals, stance, open }: {
       {paint && (
         <Section title={t('tools.body')} area="body">
           <div className={`${styles.squares} ${styles.bodySquares}`}>
-            <BodyMenu carId={carId} paint={paint} />
+            {/* a beast's second main colour (underside, panels) and its stripes, in a row beside the
+                body's: the column stays as tall as a car's */}
+            <div className={styles.toneRow}>
+              {/* a model in its own colours (the battle tank) changes only its markings */}
+              {!paint.fixed && <BodyMenu saveId={carId} tone={paint} label={t('paint.title')} />}
+              {paint.tones && TONES.map(key => <BodyMenu key={key} saveId={toneId(carId, key)} tone={paint.tones![key]} label={t(`paint.${key}`)} />)}
+            </div>
             {decals && <Decals carId={carId} paint={paint} decals={decals} />}
             {paint.insignia && <InsigniaMenu carId={carId} paint={paint} />}
           </div>
@@ -38,7 +44,7 @@ export function CarTools({ carId, paint, decals, stance, open }: {
   return (
     <div className={styles.tools}>
       <div className={styles.buttons}>
-        {paint ? <Picker carId={carId} paint={paint} /> : (
+        {paint && !paint.fixed ? <Picker carId={carId} paint={paint} /> : (
           <button type="button" className={styles.tile} disabled title={t('paint.unavailable')} aria-label={t('paint.unavailable')}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <circle cx="12" cy="12" r="9" /><path d="M6 6l12 12" />
@@ -72,21 +78,21 @@ function InsigniaMenu({ carId, paint }: { carId: string; paint: GaragePaint }) {
       writeCarInsignia(carId, chosen);
     }} options={[NONE, ...INSIGNIA].map(option => ({
       key: option, name: t(`insignia.${option}` as 'insignia.none'),
-      face: (size: number) => <InsigniaPicture insignia={option === NONE ? undefined : option as InsigniaKey} size={size} />,
+      face: (size: number) => <InsigniaPicture insignia={option === NONE ? undefined : option as InsigniaKey} size={size} army={paint.insignia?.army} />,
     }))} />
   );
 }
 const NONE = 'none';
 
-function InsigniaPicture({ insignia, size }: { insignia?: InsigniaKey; size: number }) {
+function InsigniaPicture({ insignia, size, army }: { insignia?: InsigniaKey; size: number; army?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const pixels = Math.round(size * Math.min(2, typeof devicePixelRatio === 'number' ? devicePixelRatio : 1));
   useEffect(() => {
     const g = canvas.current?.getContext('2d');
     if (!g) return;
     g.clearRect(0, 0, pixels, pixels);
-    if (insignia) drawInsignia(g, insignia, pixels);
-  }, [insignia, pixels]);
+    if (insignia) (army ? drawArmyInsignia : drawInsignia)(g, insignia, pixels);
+  }, [insignia, pixels, army]);
   // none: an empty dashed ring
   return insignia ? <canvas ref={canvas} width={pixels} height={pixels} style={{ width: size, height: size }} aria-hidden />
     : <span className={styles.noInsignia} style={{ width: size, height: size }} aria-hidden />;
@@ -128,8 +134,8 @@ const RAINBOW = [
 // row by row, for a grid a rainbow colour wide
 const SHADES = [0, 1, 2].flatMap(row => RAINBOW.map(column => column[row]));
 
-/** The body's colour, and picking (and saving) another. */
-function usePaint(carId: string, paint: GaragePaint) {
+/** A paint's colour (the body's, or a beast's other two), and picking (and saving, under `saveId`) another. */
+function usePaint(saveId: string, paint: Tone) {
   const [hex, setHex] = useState(() => '#' + paint.color.getHexString());
   return {
     hex,
@@ -138,7 +144,7 @@ function usePaint(carId: string, paint: GaragePaint) {
       const set = '#' + paint.color.getHexString();
       setHex(set);
       const custom = set === paint.stock ? undefined : set;
-      if (custom !== loadCarPaint(carId)) writeCarPaint(carId, custom);
+      if (custom !== loadCarPaint(saveId)) writeCarPaint(saveId, custom);
     },
   };
 }
@@ -165,15 +171,15 @@ function Swatches({ paint, mixing: { hex, pick }, titled }: { paint: GaragePaint
   );
 }
 
-/** The body's colour in the menu: a square of the colour on, the palette dropping from it. */
-function BodyMenu({ carId, paint }: { carId: string; paint: GaragePaint }) {
-  const { hex, pick } = usePaint(carId, paint);
+/** A paint's colour in the menu: a square of the colour on, the palette dropping from it. */
+function BodyMenu({ saveId, tone: paint, label }: { saveId: string; tone: Tone; label: string }) {
+  const { hex, pick } = usePaint(saveId, paint);
   const own = paint.stock.toLowerCase();
   const top = [own, ...NEUTRALS.filter(colour => colour !== own)];
   const colours = [...top, ...Array(RAINBOW.length - top.length).fill(null), ...SHADES] as (string | null)[];
   const current = hex.toLowerCase() === own ? 'c0' : `c${colours.indexOf(hex.toLowerCase())}`;
   return (
-    <SquareMenu label={t('paint.title')} bare columns={RAINBOW.length} listFace={26} current={current}
+    <SquareMenu label={label} bare columns={RAINBOW.length} listFace={26} current={current}
       pick={key => pick(colours[Number(key.slice(1))]!)}
       options={colours.map((colour, k) => colour === null ? { key: `c${k}`, name: '', blank: true, face: () => null } : {
         key: `c${k}`, name: k === 0 ? t('paint.stock') : colour.toUpperCase(),

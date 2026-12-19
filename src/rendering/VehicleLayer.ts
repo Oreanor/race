@@ -44,6 +44,7 @@ import { BATTLE_PAINT, factionPaint } from '@/game/events/Battle';
 import { loadCarDecals, loadCarInsignia, loadCarPaint, loadCarStance, onCarDecals, onCarInsignia, onCarPaint, onCarStance } from '@/game/save';
 import { carStance } from './vehicleLayer/carStance.ts';
 import { garagePaint, type GaragePaint } from './vehicleLayer/garagePaint.ts';
+import { setTones } from './vehicleLayer/savedTones.ts';
 import { decalsByDefault } from './vehicleLayer/bodyPaint.ts';
 import { buildFighter, buildFighterShadow, FIGHTER_HARDPOINTS, fighterJets, FIGHTER_SHADOW_LENGTH, FIGHTER_SHADOW_WIDTH, placeFighterRollPivot, setFighterGear, updateFighterJets, updateFighterRockets } from './vehicleLayer/fighterModel.ts';
 import { mountTimeMachineJets, timeMachineFlames, updateTimeMachineJets } from './vehicleLayer/timeMachineJets.ts';
@@ -5392,8 +5393,11 @@ export function vehicleLayer(
   let playerPaint: GaragePaint | undefined;
   // The player model can already be installed while the menu or dealership is open.
   const unsubscribePaint = onCarPaint((id, color) => {
-    if (!playerPaint || currentCar.id !== id) return;
-    playerPaint.color.set(color ?? playerPaint.stock);
+    if (!playerPaint) return;
+    if (currentCar.id === id) playerPaint.color.set(color ?? playerPaint.stock);
+    // a beast's other two paints, saved under their own keys
+    else if (id.startsWith(currentCar.id + '/')) setTones(playerPaint, currentCar.id);
+    else return;
     map?.triggerRepaint();
   });
   const unsubscribeInsignia = onCarInsignia((id, key) => {
@@ -5429,6 +5433,7 @@ export function vehicleLayer(
       playerPaint.color.set((SERVICE_IDS.has(currentCar.id) ? undefined : loadCarPaint(currentCar.id)) ?? playerPaint.stock);
       playerPaint.decals.value = loadCarDecals(currentCar.id, decalsByDefault(currentCar.path)) ? 1 : 0;
       playerPaint.insignia?.set(loadCarInsignia(currentCar.id));
+      setTones(playerPaint, currentCar.id);
     }
     if (isWheeledCar(currentCar.id)) {
       carRollHalfHeight = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).y / 2;
@@ -6002,6 +6007,7 @@ export function vehicleLayer(
       if (spider && currentCar.id === SPIDER_ID && next.id === SPIDER_ID) {
         currentCar = next;
         spider.model.armor.color.set(loadCarPaint(next.id) ?? factionPaint(next.id) ?? next.color);
+        if (playerPaint) setTones(playerPaint, next.id);
         map?.triggerRepaint();
         return;
       }

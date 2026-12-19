@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { registerBeastPaint } from './garagePaint.ts';
 import { mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORM_RADIUS, WORM_SCALE } from '../../game/mech/MechSpec.ts';
 import { WORM_RINGS, WORM_STATIONS, WormBody, type WormArch, type WormRingPose, type WormSlam } from '../../game/mech/Worm.ts';
@@ -608,6 +609,8 @@ export function buildWorm(): WormModel {
   });
   const silhouette = new WormSilhouette();
   root.add(silhouette.object);
+  const colorOf = (material: THREE.Material) => (material as THREE.MeshPhongMaterial).color;
+  registerBeastPaint(root, colorOf(materials.armor), colorOf(materials.under), colorOf(materials.stripe));
   return { root, rings, joints, jaws, pincers, mouth, silhouette };
 }
 

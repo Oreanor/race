@@ -1,5 +1,5 @@
 import { BEAST_PANEL, BEAST_TRIM } from '../../game/mech/MechSpec.ts';
-import { registerPaint } from './garagePaint.ts';
+import { registerBeastPaint } from './garagePaint.ts';
 import { SPIDER_EYE, SPIDER_GUN, SPIDER_STANCE, spiderShapes, type SpiderPaint, type SpiderShape } from './spiderParts.ts';
 import * as THREE from 'three';
 import { eastNorth, metersBetween } from '../../game/meters.ts';
@@ -120,7 +120,6 @@ export function buildSpider(color: string, _accent?: string) {
   root.add(hull);
   root.userData.width = 14;
   const armor = armorMaterial(color);
-  registerPaint(root, armor.color);
   const dark = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: '#252a2c', metalness: 0.68, roughness: 0.46, flatShading: true })), 0.55);
   /** The underside of the abdomen and the head: light grey, as on the lizard and the dinosaur. */
   const belly = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_PANEL, metalness: 0.35, roughness: 0.5, flatShading: true })), 0.45);
@@ -132,6 +131,7 @@ export function buildSpider(color: string, _accent?: string) {
   const eyeLamps: ReturnType<typeof headlampBeam>[] = [];
   const marking = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_TRIM, metalness: 0.3, roughness: 0.5, flatShading: true })), 0.35);
   const paints: Record<SpiderPaint, THREE.Material> = { armor, dark, belly, trim: marking, steel: hardware, black, eyes };
+  registerBeastPaint(root, armor.color, belly.color, marking.color);
   const mesh = (parent: THREE.Object3D, geometry: THREE.BufferGeometry, material: THREE.Material) => {
     const item = new THREE.Mesh(geometry, material);
     item.castShadow = item.receiveShadow = true;

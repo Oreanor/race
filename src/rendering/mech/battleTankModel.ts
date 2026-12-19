@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BATTLE_TANK_CANNON, BATTLE_TANK_ID, resolveLoadout, trackedOf } from '@/game/mech/MechSpec';
 import { cityHaze } from '../cityHaze.ts';
+import { registerMarkings, type Insignia } from '../vehicleLayer/garagePaint.ts';
+import { drawArmyInsignia, isInsignia, type InsigniaKey } from '../vehicleLayer/insignia.ts';
 import { headlampBeam } from '../effects/headlampBeam.ts';
 import type { MechModel } from './mechModel.ts';
 import { walkerMaterials } from './walkerModel.ts';
@@ -98,12 +100,77 @@ export function buildBattleTank(paint: string, _accent?: string): MechModel {
     };
     pelvis.position.copy(wear(body, 'hull')['mount-turret']);
     const at = wear(cabin, 'turret');
+    markTurret(markings, parts.parts.get('turret')!.geometry);
     cannonMount.position.copy(at['mount-cannon']);
     roofGun.position.copy(at['mount-roof-gun']);
     muzzle.position.copy(wear(arm, 'cannon').muzzle);
     roofMuzzle.position.copy(wear(roofGun, 'roof-gun').muzzle);
     run = runningGear(body, parts.extras.gear as GearCut);
   };
+  // the army's marking on both faces of the turret, turning with it
+  const markings = new THREE.Group();
+  markings.visible = false;
+  cabin.add(markings);
+  const markingMaterial = cityHaze(new THREE.MeshPhongMaterial({
+    transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, shininess: 20,
+  }));
+  const insignia: Insignia = {
+    key: undefined,
+    army: true,
+    set(key) {
+      const shown = isInsignia(key) ? key : undefined;
+      insignia.key = shown;
+      markings.visible = !!shown;
+      if (shown && markingMaterial.map !== armyTexture(shown)) {
+        markingMaterial.map = armyTexture(shown);
+        markingMaterial.needsUpdate = true;
+      }
+    },
+  };
+  /**
+   * A decal on each side of the turret, on the outermost flat stretch of its wall: rays across a grid
+   * of heights and lengths find the wall (antennas and the gun stretch the box well above it), the
+   * points facing out within a little of the outermost make the patch, the decal at its middle.
+   */
+  const markTurret = (into: THREE.Group, geometry: THREE.BufferGeometry) => {
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    const probe = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    const caster = new THREE.Raycaster();
+    const quad = new THREE.PlaneGeometry(1, 1);
+    const STEPS = 28;
+    for (const side of [-1, 1]) {
+      const hits: { point: THREE.Vector3; normal: THREE.Vector3 }[] = [];
+      for (let i = 0; i <= STEPS; i++) for (let k = 0; k <= STEPS; k++) {
+        const y = box.min.y + (box.max.y - box.min.y) * i / STEPS, z = box.min.z + (box.max.z - box.min.z) * k / STEPS;
+        caster.set(new THREE.Vector3(side * (Math.abs(box.max.x) + Math.abs(box.min.x) + 1), y, z), new THREE.Vector3(-side, 0, 0));
+        const hit = caster.intersectObject(probe, false)[0];
+        if (!hit?.face) continue;
+        const normal = hit.face.normal.clone();
+        if (normal.dot(caster.ray.direction) > 0) normal.negate();
+        if (Math.abs(normal.x) > 0.75) hits.push({ point: hit.point, normal });
+      }
+      if (!hits.length) continue;
+      const out = Math.max(...hits.map(h => h.point.x * side));
+      const wall = hits.filter(h => h.point.x * side >= out - 0.12);
+      const ys = wall.map(h => h.point.y), zs = wall.map(h => h.point.z);
+      const mid = new THREE.Vector3(0, (Math.min(...ys) + Math.max(...ys)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2);
+      const size = Math.min(Math.max(...ys) - Math.min(...ys), (Math.max(...zs) - Math.min(...zs)) * 0.5) * 0.85;
+      caster.set(new THREE.Vector3(side * (Math.abs(box.max.x) + Math.abs(box.min.x) + 1), mid.y, mid.z), new THREE.Vector3(-side, 0, 0));
+      const hit = caster.intersectObject(probe, false)[0];
+      if (!hit?.face || size <= 0) continue;
+      const normal = hit.face.normal.clone();
+      if (normal.dot(caster.ray.direction) > 0) normal.negate();
+      const top = new THREE.Vector3(0, 1, 0).addScaledVector(normal, -normal.y).normalize();
+      const across = new THREE.Vector3().crossVectors(top, normal);
+      const decal = new THREE.Mesh(quad, markingMaterial);
+      decal.matrixAutoUpdate = false;
+      decal.matrix.makeBasis(across, top, normal).scale(new THREE.Vector3(size, size, 1)).setPosition(hit.point.addScaledVector(normal, 0.01));
+      into.add(decal);
+    }
+  };
+  registerMarkings(root, insignia, new THREE.Color(paint));
+
   const parts = battleTankParts();
   if (parts) dress(parts);
   else void loadBattleTankParts().then(dress, (error) => console.warn(error));
@@ -124,6 +191,21 @@ export function buildBattleTank(paint: string, _accent?: string): MechModel {
     roofGun: { mount: roofGun, muzzle: roofMuzzle },
     cannon: { body, travel: CANNON_RECOIL },
   };
+}
+
+const armyTextures = new Map<InsigniaKey, THREE.CanvasTexture>();
+function armyTexture(key: InsigniaKey) {
+  let texture = armyTextures.get(key);
+  if (!texture) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    drawArmyInsignia(canvas.getContext('2d')!, key, 256);
+    texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    armyTextures.set(key, texture);
+  }
+  return texture;
 }
 
 // ---- the running gear ----

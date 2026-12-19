@@ -79,14 +79,18 @@ const BASE_NEAR_M = 3000;
 const BASES_MANNED = 4;
 /** an area smaller than this (m²) is a guard post or a depot: nothing stands there */
 const BASE_MIN_AREA = 4000;
-/** one this big (m²) has room for jets as well as tanks */
-const AIRBASE_MIN_AREA = 15000;
-/** jets side by side in the middle, the fighter about 10 m across; a row of tanks off to the south */
+/**
+ * Jets take the big bases, tanks the small: a base of AIRBASE_AREA m² is an airbase by even odds, the
+ * odds falling off as (AIRBASE_AREA / area)^AIRBASE_STEEP. On the bases of the cached city tiles this
+ * leaves about 60% of them to tanks (the 60th percentile there is ~52 000 m²).
+ */
+const AIRBASE_AREA = 50_000;
+const AIRBASE_STEEP = 3;
+/** jets side by side in the middle, the fighter about 10 m across; or a row of tanks there */
 const JETS_PER_BASE = 2;
 const JET_GAP_M = 22;
 const TANKS_PER_BASE = 3;
 const TANK_GAP_M = 12;
-const TANK_ROW_M = 40;
 
 /** Military areas from the `landuse` layer (polygons of class military), the ones big enough to hold something. */
 export function basesFromFeatures(features: Feature[]): Base[] {
@@ -113,8 +117,21 @@ export function basesFromFeatures(features: Feature[]): Base[] {
 }
 
 /**
- * What stands on the military bases near `here`: on each, a row of tanks, and on a big one a pair of
- * jets beside them. The same everywhere for everybody (only the map data decides).
+ * Whether a base keeps tanks or jets, never both: the bigger it is the likelier jets (see AIRBASE_AREA),
+ * drawn from its id so that only the map data decides and every player sees the same.
+ */
+export function baseKind(base: Base): 'tank' | 'jet' {
+  let h = 2166136261;
+  for (let i = 0; i < base.id.length; i++) h = Math.imul(h ^ base.id.charCodeAt(i), 16777619);
+  h = Math.imul(h ^ h >>> 15, 2246822507);
+  h ^= h >>> 13;
+  const jetOdds = 1 / (1 + (AIRBASE_AREA / base.area) ** AIRBASE_STEEP);
+  return (h >>> 0) / 4294967296 < jetOdds ? 'jet' : 'tank';
+}
+
+/**
+ * What stands on the military bases near `here`: on a tank base a row of tanks, on an airbase a pair of
+ * jets (see baseKind). The same everywhere for everybody (only the map data decides).
  */
 export function militaryStands(here: Position, bases: Iterable<Base>, ids: { jet: string; tank: string }): MilitaryStand[] {
   const near = [...bases].map((base) => ({ base, d: kilometres(here, base.position) * 1000 }))
@@ -125,13 +142,14 @@ export function militaryStands(here: Position, bases: Iterable<Base>, ids: { jet
   for (const { base } of near) {
     const kx = 111_320 * Math.cos(base.position[1] * Math.PI / 180), ky = 110_540;
     const at = (east: number, north: number): Position => [base.position[0] + east / kx, base.position[1] + north / ky];
-    const jets = base.area >= AIRBASE_MIN_AREA ? JETS_PER_BASE : 0;
-    for (let k = 0; k < jets; k++) {
-      out.push({ id: `jet:${base.id}:${k}`, position: at((k - (jets - 1) / 2) * JET_GAP_M, 0), heading: 0, carId: ids.jet });
-    }
-    for (let k = 0; k < TANKS_PER_BASE; k++) {
-      out.push({ id: `tank:${base.id}:${k}`, position: at((k - (TANKS_PER_BASE - 1) / 2) * TANK_GAP_M, jets ? -TANK_ROW_M : 0),
-        heading: 0, carId: ids.tank });
+    if (baseKind(base) === 'jet') {
+      for (let k = 0; k < JETS_PER_BASE; k++) {
+        out.push({ id: `jet:${base.id}:${k}`, position: at((k - (JETS_PER_BASE - 1) / 2) * JET_GAP_M, 0), heading: 0, carId: ids.jet });
+      }
+    } else {
+      for (let k = 0; k < TANKS_PER_BASE; k++) {
+        out.push({ id: `tank:${base.id}:${k}`, position: at((k - (TANKS_PER_BASE - 1) / 2) * TANK_GAP_M, 0), heading: 0, carId: ids.tank });
+      }
     }
   }
   return out;
