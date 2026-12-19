@@ -485,8 +485,8 @@
 @keyframes car-preview-spin{to{transform:rotate(360deg)}}
 .car-arrow{position:absolute;top:50%;transform:translateY(-50%);width:34px;height:34px;border-radius:50%;background:#ffffffcc;border:1.5px solid var(--ui-line);color:var(--ui-ink);font:600 22px/1 var(--ui-font);display:flex;align-items:center;justify-content:center;padding:0 0 3px}
 .car-arrow:hover{border-color:var(--ui-accent);color:var(--ui-accent)}
-.car-arrow.is-prev{left:8px}
-.car-arrow.is-next{right:8px}
+.car-arrow.is-prev{left:calc(-2.6% - 46px)}
+.car-arrow.is-next{right:calc(-2.6% - 46px)}
 /* the arrows' straight layer: the picture's own box (the card's border, 1.65 wide to high, its cap), not slanted with the card */
 .car-arrows{position:absolute;inset:0;z-index:4;padding:2.6% 2.6% 0;pointer-events:none}
 .car-arrows-box{position:relative;width:100%;aspect-ratio:1.65;max-height:var(--car-preview-height)}

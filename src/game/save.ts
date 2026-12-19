@@ -133,7 +133,8 @@ export function onCarInsignia(listener: (id: string, key?: string) => void) {
 
 // How the player last left each car on its card in the showroom: turned about its upright axis,
 // the camera's height over the ground (radians), the zoom, and the frame round it then.
-export type CarPose = { turn: number; elevation: number; zoom: number; view: { x: number; y: number; w: number; h: number } };
+/** how a card shows its car: turned, seen from above, zoomed, and moved about the card (`pan`, fractions of it) */
+export type CarPose = { turn: number; elevation: number; zoom: number; view: { x: number; y: number; w: number; h: number }; pan?: { x: number; y: number } };
 const POSE_STORE = 'cityRider.pose';
 
 export function loadCarPose(id: string): CarPose | undefined {
@@ -141,6 +142,7 @@ export function loadCarPose(id: string): CarPose | undefined {
     const pose = JSON.parse(localStorage.getItem(POSE_STORE) ?? '{}')?.[id];
     const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
     if (!pose || ![pose.turn, pose.elevation, pose.zoom, pose.view?.x, pose.view?.y, pose.view?.w, pose.view?.h].every(n)) return undefined;
+    if (pose.pan && !(n(pose.pan.x) && n(pose.pan.y))) delete pose.pan;
     return pose;
   } catch { return undefined; }
 }

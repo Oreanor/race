@@ -13,9 +13,12 @@ import { rollWheels } from '@/rendering/vehicleLayer/wheel/carWheels';
 import { SERVICE_IDS, type Car } from '@/config/vehicle.config';
 import { t } from '@/i18n';
 import { useLang } from '@/i18n/react';
-import { outlineMiddle } from './outlineMiddle';
+import { cardFrame, cardShot, cardStage, castShadows, clampPan, measureCar, paintFloor, setCardStage, viewOf as outlineView, type CarFit, type Pan } from './cardScene';
 
-/** Car preview: drag to spin, scroll to zoom, hold A/D to steer the front wheels. */
+/**
+ * Car preview, on its floor with its shadow (cardScene): drag to spin, drag with the right button (or
+ * Shift) to move it about the card, scroll to zoom, hold A/D to steer the front wheels.
+ */
 export default function CarPreview({ car, cars, onTools, look, seed }: {
   car: Car; cars: Car[];
   /** a showroom's own colour for a car it sells, in place of the one saved for it */
@@ -58,17 +61,16 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.domElement.style.display = 'block';
+    renderer.domElement.style.position = 'relative';
+    // the floor, painted under the car over the card's tone
+    const backdrop = document.createElement('canvas');
+    backdrop.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block';
+    el.appendChild(backdrop);
     el.appendChild(renderer.domElement);
     el.style.cursor = 'grab';
     el.style.touchAction = 'none';
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x6a6558, 1.8));
-    const key = new THREE.DirectionalLight(0xffffff, 3.2);
-    key.position.set(3.2, 5.5, 4);
-    scene.add(key);
-    // soft rim — light lacquer catch without a hard glare
-    const rim = new THREE.DirectionalLight(0xdfe8ff, 1.2);
-    rim.position.set(-4, 3, -2.5);
-    scene.add(rim);
+    const stage = cardStage(scene, renderer);
+    let pan: Pan = { x: 0, y: 0 };
 
     let model: THREE.Object3D | undefined;
     let reach = 2.3;
@@ -83,27 +85,13 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
     // reach far round, and framing every turn left it small. After it is turned by hand the frame
     // follows, easing. `points` are its outline's vertices (a sample) about its middle.
     type View = { x: number; y: number; w: number; h: number };
-    let points: Float32Array | undefined;
+    let fit: CarFit | undefined;
     let rideLift = 0;
     let view: View | undefined;
     let target: View | undefined;
-    const viewOf = (turn: number): View => {
-      if (!points || !points.length) return { x: 0, y: lift, w: reach, h: projectedHeight };
-      const c = Math.cos(turn), s = Math.sin(turn);
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (let i = 0; i < points.length; i += 3) {
-        const x = points[i], y = points[i + 1], z = points[i + 2];
-        const across = x * c + z * s, toward = -x * s + z * c;
-        const up = y * level - toward * rise;
-        if (across < minX) minX = across;
-        if (across > maxX) maxX = across;
-        if (up < minY) minY = up;
-        if (up > maxY) maxY = up;
-      }
-      return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 + rideLift, w: (maxX - minX) / 2, h: (maxY - minY) / 2 };
-    };
+    const viewOf = (turn: number): View => fit ? outlineView(fit, turn, rise, level, rideLift) : { x: 0, y: lift, w: reach, h: projectedHeight };
     const scope = el.parentElement?.classList.contains('car-pick') ? el.parentElement : el;
-    let dragging = false;
+    let dragging: false | 'turn' | 'move' = false;
     let lastX = 0;
     let lastY = 0;
     let elevation = THREE.MathUtils.degToRad(14);
@@ -119,21 +107,29 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
     const onKeyUp = (e: KeyboardEvent) => { steerKeys.delete(e.code); };
     const clearSteer = () => { steerKeys.clear(); };
 
+    const aspectOf = () => Math.max(1, el.clientWidth) / Math.max(1, el.clientHeight);
     const frameCar = () => {
-      const width = Math.max(1, el.clientWidth);
-      const aspect = width / Math.max(1, el.clientHeight);
-      const clearWidth = scope === el ? 0.94 : Math.max(0.65, 1 - 92 / width);
       const shown = view ?? { x: 0, y: lift, w: reach, h: projectedHeight };
-      const halfHeight = Math.max(shown.h / 0.86, shown.w / (aspect * clearWidth * 0.94)) * zoom.current;
+      const b = cardFrame(shown, aspectOf(), zoom.current, pan);
       const distance = 2 * reach + height + 1;
-      camera.left = shown.x - halfHeight * aspect;
-      camera.right = shown.x + halfHeight * aspect;
-      camera.top = shown.y + halfHeight;
-      camera.bottom = shown.y - halfHeight;
+      camera.left = b.left;
+      camera.right = b.right;
+      camera.top = b.top;
+      camera.bottom = b.bottom;
       camera.far = Math.max(100, distance + 2 * reach);
       camera.updateProjectionMatrix();
       camera.position.set(0, center.y + rise * distance, level * distance);
       camera.lookAt(center);
+    };
+    // the floor is painted again only when the car moves on its card
+    let painted = '';
+    const paintBackdrop = () => {
+      if (!fit || !model || !view) return;
+      const b = { left: camera.left, right: camera.right, top: camera.top, bottom: camera.bottom };
+      const sign = [b.left, b.right, b.top, b.bottom, model.rotation.y, elevation, backdrop.width, backdrop.height].map(v => v.toFixed(3)).join();
+      if (sign === painted) return;
+      painted = sign;
+      paintFloor(backdrop, cardShot(fit, model.rotation.y, elevation, b, aspectOf()));
     };
     // Keep the WebGL context, programs and the two neighbouring previews across clicks.
     const cache = new Map<Car, Promise<THREE.Object3D>>();
@@ -151,67 +147,15 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       cache.get(spec)?.then(disposeObject, () => {});
       cache.delete(spec);
     };
-    const fits = new WeakMap<THREE.Object3D, { reach: number; projectedHeight: number; lift: number; height: number; y: number; points: Float32Array }>();
+    const fits = new WeakMap<THREE.Object3D, CarFit>();
     const measure = (m: THREE.Object3D) => {
       const known = fits.get(m);
       if (known) return known;
       applyBeaconPower(m, false);
-      m.updateMatrixWorld(true);
-      const box = new THREE.Box3();
-      m.traverseVisible((part) => {
-        if (part instanceof THREE.Mesh) box.expandByObject(part);
-      });
-      const mid = box.getCenter(new THREE.Vector3());
-      const size = box.getSize(new THREE.Vector3());
-      const point = new THREE.Vector3();
-      // It turns about the middle of its outline seen from above, not of its box: a jet's long thin
-      // nose drew the box's middle two metres ahead of the wings, and it swung round its nose root.
-      // Along its length only: across, a vehicle is its own mirror, so the box's middle is it.
-      mid.z = outlineMiddle(m, mid.z);
-      // the silhouette's top and bottom on screen through the spin: the far side rises, the near side sinks
-      let reach = 0, top = -Infinity, bottom = Infinity;
-      const sample: number[] = [];
-      let total = 0;
-      m.traverseVisible((part) => {
-        if (part instanceof THREE.Mesh) total += part.geometry.getAttribute('position')?.count ?? 0;
-      });
-      // some 30 000 vertices are enough for an outline
-      const stride = Math.max(1, Math.ceil(total / 30000));
-      // Fit the model throughout its spin, using the silhouette instead of empty box corners.
-      m.traverseVisible((part) => {
-        if (!(part instanceof THREE.Mesh)) return;
-        if (part instanceof THREE.InstancedMesh || part instanceof THREE.SkinnedMesh) {
-          const bounds = new THREE.Box3().setFromObject(part);
-          const x = Math.max(Math.abs(bounds.min.x - mid.x), Math.abs(bounds.max.x - mid.x));
-          const z = Math.max(Math.abs(bounds.min.z - mid.z), Math.abs(bounds.max.z - mid.z));
-          const radius = Math.hypot(x, z);
-          reach = Math.max(reach, radius);
-          top = Math.max(top, (bounds.max.y - mid.y) * level + radius * rise);
-          bottom = Math.min(bottom, (bounds.min.y - mid.y) * level - radius * rise);
-          for (const x of [bounds.min.x, bounds.max.x]) for (const y of [bounds.min.y, bounds.max.y]) for (const z of [bounds.min.z, bounds.max.z]) {
-            sample.push(x - mid.x, y - mid.y, z - mid.z);
-          }
-          return;
-        }
-        const vertices = part.geometry.getAttribute('position');
-        if (!vertices) return;
-        for (let i = 0; i < vertices.count; i++) {
-          part.getVertexPosition(i, point).applyMatrix4(part.matrixWorld).sub(mid);
-          const radius = Math.hypot(point.x, point.z);
-          reach = Math.max(reach, radius);
-          top = Math.max(top, point.y * level + radius * rise);
-          bottom = Math.min(bottom, point.y * level - radius * rise);
-          if (i % stride === 0) sample.push(point.x, point.y, point.z);
-        }
-      });
-      m.position.x -= mid.x;
-      m.position.z -= mid.z;
-      reach ||= Math.max(0.1, Math.hypot(size.x, size.z) / 2);
-      if (!Number.isFinite(top)) { top = size.y / 2; bottom = -size.y / 2; }
-      // framed on the silhouette's own middle, not the box's (a car shows more below its middle than above)
-      const fit = { reach, projectedHeight: (top - bottom) / 2, lift: (top + bottom) / 2, height: size.y, y: mid.y, points: new Float32Array(sample) };
-      fits.set(m, fit);
-      return fit;
+      castShadows(m);
+      const measured = measureCar(m, rise, level);
+      fits.set(m, measured);
+      return measured;
     };
     // How the car stands on its card: as the player last left it, kept between visits, or else
     // the card's own pose, as photographed: a three-quarter view from the front, from either side,
@@ -227,6 +171,7 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       level = Math.cos(elevation);
       model.rotation.y = look.turn;
       zoom.current = kept?.zoom ?? 1;
+      pan = kept?.pan ?? { x: 0, y: 0 };
       // the frame from the model as it is now, for the kept turn: a kept frame was measured on the
       // model of its day (rebuilt since) or before a turn, and left cars off the middle
       view = target = viewOf(model.rotation.y);
@@ -234,7 +179,7 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
     };
     const keepPose = () => {
       if (!model || !shownId || !view || seedOf.current !== undefined) return;
-      writeCarPose(shownId, { turn: model.rotation.y, elevation, zoom: zoom.current, view: { ...(target ?? view) } });
+      writeCarPose(shownId, { turn: model.rotation.y, elevation, zoom: zoom.current, view: { ...(target ?? view) }, pan: { ...pan } });
     };
     const display = (m: THREE.Object3D, car: Car) => {
       const paint = garagePaint(m);
@@ -248,7 +193,7 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       }
       // a car on sale is shown as it is sold: nothing to change on it yet
       setFinish(paint && !lookOf.current?.(car) ? { car, paint } : undefined);
-      const fit = measure(m);
+      fit = measure(m);
       // measured at the factory height, so the camera does not follow the body down
       const range = carStance(m);
       range?.set(lookOf.current?.(car) ? { ride: 0, track: 0 } : loadCarStance(car.id));
@@ -259,13 +204,14 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       const ride = range && !lookOf.current?.(car) ? loadCarStance(car.id).ride : 0;
       lift = fit.lift + ride * level / 2;
       rideLift = ride * level / 2;
-      points = fit.points;
       center.y = fit.y;
       const pivot = new THREE.Group();
       pivot.add(m);
       model = pivot;
       scene.add(pivot);
       shownId = car.id;
+      setCardStage(stage, fit, pivot, renderer);
+      painted = '';
       posed();
       setLoading(false);
     };
@@ -275,6 +221,9 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       const neighbours = [list[(i + 1) % list.length], list[(i + list.length - 1) % list.length]];
       if (selected !== spec) {
         if (model) { scene.remove(model); renderer.clear(); }
+        fit = undefined;
+        painted = '';
+        backdrop.getContext('2d')?.clearRect(0, 0, backdrop.width, backdrop.height);
         setFinish(undefined);
         setStance(undefined);
         model = undefined;
@@ -321,8 +270,8 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
 
     const pointerX = (e: PointerEvent) => e.clientX;
     const onDown = (e: PointerEvent) => {
-      if (e.button !== 0 || !model) return;
-      dragging = true;
+      if ((e.button !== 0 && e.button !== 2) || !model) return;
+      dragging = e.button === 2 || e.shiftKey ? 'move' : 'turn';
       lastX = pointerX(e);
       lastY = e.clientY;
       el.style.cursor = 'grabbing';
@@ -332,6 +281,14 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
     const onMove = (e: PointerEvent) => {
       if (!dragging || !model) return;
       const x = pointerX(e);
+      if (dragging === 'move') {
+        // moved by hand about the card, within bounds; the place stays where it is
+        pan = clampPan({ x: pan.x + (x - lastX) / Math.max(1, el.clientWidth), y: pan.y - (e.clientY - lastY) / Math.max(1, el.clientHeight) });
+        lastX = x;
+        lastY = e.clientY;
+        frameCar();
+        return;
+      }
       model.rotation.y += (x - lastX) * 0.01;
       lastX = x;
       // up and down: the camera goes over or under it, from just above the ground to well above,
@@ -368,6 +325,8 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       clearTimeout(keepTimer);
       keepTimer = window.setTimeout(keepPose, 300);
     };
+    const noMenu = (e: Event) => e.preventDefault();
+    el.addEventListener('contextmenu', noMenu);
     el.addEventListener('pointerdown', onDown);
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
@@ -383,6 +342,9 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       visibleSize = el.clientWidth > 0 && el.clientHeight > 0;
       if (!visibleSize) return;
       renderer.setSize(el.clientWidth, el.clientHeight);
+      const ratio = renderer.getPixelRatio();
+      backdrop.width = Math.round(el.clientWidth * ratio);
+      backdrop.height = Math.round(el.clientHeight * ratio);
       frameCar();
     };
     resize();
@@ -410,6 +372,7 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       }
       const steer = Number(steerKeys.has('KeyD')) - Number(steerKeys.has('KeyA'));
       rollWheels(model, 0, 0, dt, steer);
+      paintBackdrop();
       renderer.render(scene, camera);
     };
     frame = requestAnimationFrame(draw);
@@ -418,6 +381,7 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       select.current = () => {};
       cancelAnimationFrame(frame);
       observer.disconnect();
+      el.removeEventListener('contextmenu', noMenu);
       el.removeEventListener('pointerdown', onDown);
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
@@ -429,9 +393,11 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       window.removeEventListener('blur', clearSteer);
       document.removeEventListener('visibilitychange', clearSteer);
       for (const key of cache.keys()) release(key);
+      stage.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();
+      backdrop.remove();
     };
   }, []);
   useEffect(() => { select.current(car, cars); }, [car, cars]);
