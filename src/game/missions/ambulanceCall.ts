@@ -8,6 +8,7 @@ import {
   AMBULANCE_VICTIM_MIN,
 } from '../tuning.ts';
 import type { RideOffer } from '../offers.ts';
+import type { JobHooks, JobSpot } from '../jobs/jobBoard.ts';
 
 export type AmbulanceSite = 'crash' | 'burn';
 
@@ -18,6 +19,8 @@ export type AmbulancePending = {
 };
 
 export type AmbulanceCallState = {
+  /** the call on the board we drive to */
+  job: JobSpot | null;
   /** pin at the crash / burned house */
   pickup: [number, number] | null;
   site: AmbulanceSite | null;
@@ -29,11 +32,11 @@ export type AmbulanceCallState = {
   active: boolean;
   goal: [number, number] | null;
   victims: number;
-  offerAt: number;
 };
 
-export function createAmbulanceCallState(offerDelayMs = 22000): AmbulanceCallState {
+export function createAmbulanceCallState(): AmbulanceCallState {
   return {
+    job: null,
     pickup: null,
     site: null,
     cars: 1,
@@ -41,11 +44,10 @@ export function createAmbulanceCallState(offerDelayMs = 22000): AmbulanceCallSta
     active: false,
     goal: null,
     victims: 0,
-    offerAt: performance.now() + offerDelayMs,
   };
 }
 
-export type AmbulanceCallWorld = {
+export type AmbulanceCallWorld = JobHooks & {
   position: Position;
   heading: number;
   mode: 'roam' | 'arena' | 'race';
@@ -53,15 +55,13 @@ export type AmbulanceCallWorld = {
   bountyFight: boolean;
   errand: boolean;
   onMission: boolean;
-  avoid: [number, number][];
-  pickBeaconSpot: (here: [number, number], heading: number, seed: number, avoid: [number, number][]) => [number, number];
   /** nearest hospital to `from`, or null */
   nearestHospital: (from: Position) => Position | null;
   /**
    * Plant the call scene. `burn` = house fire only. `crash` = 1–2 wrecks (roadside /
-   * into a house / pile-up). Clear with null. May fall back burn→crash if no façade.
+   * into a house / pile-up), as the call's seed says. Clear with null. May fall back burn→crash if no façade.
    */
-  setScene: (kind: AmbulanceSite | null, at: Position | null) => { site: AmbulanceSite; cars: number } | null;
+  setScene: (kind: AmbulanceSite | null, at: Position | null, seed?: number) => { site: AmbulanceSite; cars: number } | null;
   syncMissionVisuals: (show?: boolean) => void;
   say: (text: string, toast?: boolean) => void;
   addMoney: (amount: number) => void;
@@ -88,9 +88,8 @@ function pickVictims(seed: number, cars: number) {
   return min + (((seed >>> 0) * 2654435761) >>> 0) % span;
 }
 
-/** Spawn / arrive at the call; while active, check hospital drop-off. */
+/** The nearest call on the board; arrive at it; while active, check hospital drop-off. */
 export function updateAmbulanceCall(state: AmbulanceCallState, world: AmbulanceCallWorld) {
-  const now = performance.now();
   const here = world.position;
   if (state.active && state.goal) {
     if (metersBetween(here, state.goal) <= AMBULANCE_HOSPITAL_M) completeAmbulanceCall(state, world);
@@ -102,22 +101,18 @@ export function updateAmbulanceCall(state: AmbulanceCallState, world: AmbulanceC
       && metersBetween(here, state.pickup) <= AMBULANCE_ARRIVE_M) offerAmbulancePickup(state, world);
     return;
   }
-  if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission) return;
-  if (world.busy || now < state.offerAt) return;
-  // No hospital within 10 km → no victim calls (don't plant a crash / burned house).
-  if (!world.nearestHospital(here)) {
-    state.offerAt = now + 20000;
-    return;
-  }
-  const seed = Math.round(here[0] * 1e5) ^ Math.round(here[1] * 1e5) ^ (now | 0);
-  const site: AmbulanceSite = (seed & 1) === 0 ? 'crash' : 'burn';
-  const spot = world.pickBeaconSpot(here as [number, number], world.heading, seed ^ 0xa11e, world.avoid);
-  const scene = world.setScene(site, spot);
+  if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission || world.busy) return;
+  // a call with no hospital within 10 km is not one of ours (no crash / burned house planted)
+  const job = world.nextJob((candidate) => world.nearestHospital(candidate.position) != null);
+  if (!job) return;
+  const site: AmbulanceSite = (job.seed & 1) === 0 ? 'crash' : 'burn';
+  const spot = [...job.position] as [number, number];
+  const scene = world.setScene(site, spot, job.seed);
+  state.job = job;
   state.pickup = spot;
   state.site = scene?.site ?? site;
   state.cars = Math.max(1, scene?.cars ?? 1);
   world.syncMissionVisuals(true);
-  world.say(t('mission.new', { label: t(state.site === 'burn' ? 'ambulance.goal.burn' : 'ambulance.goal.crash') }), true);
 }
 
 /** At the scene: show how many injured you load. */
@@ -125,12 +120,12 @@ function offerAmbulancePickup(state: AmbulanceCallState, world: AmbulanceCallWor
   if (!state.pickup || state.active || state.pending) return;
   const hospital = world.nearestHospital(state.pickup);
   if (!hospital) {
-    clearCall(state, world, 8000);
+    if (state.job) world.pass(state.job);
+    clearCall(state, world);
     world.say(t('ambulance.unavailable'), true);
     return;
   }
-  const seed = Math.round(state.pickup[0] * 1e5) ^ Math.round(state.pickup[1] * 1e5) ^ (performance.now() | 0);
-  const victims = pickVictims(seed, state.site === 'crash' ? state.cars : 1);
+  const victims = pickVictims(state.job?.seed ?? 0, state.site === 'crash' ? state.cars : 1);
   state.pending = {
     victims,
     reward: victims * AMBULANCE_VICTIM_COIN,
@@ -149,6 +144,8 @@ export function acceptAmbulanceCall(state: AmbulanceCallState, world: AmbulanceC
     world.say(t('ambulance.unavailable'), true);
     return;
   }
+  if (state.job) world.take(state.job);
+  state.job = null;
   state.active = true;
   state.goal = [...hospital] as [number, number];
   state.victims = pending.victims;
@@ -169,7 +166,8 @@ export function acceptAmbulanceCall(state: AmbulanceCallState, world: AmbulanceC
 export function declineAmbulanceCall(state: AmbulanceCallState, world: AmbulanceCallWorld) {
   if (!state.pending) return;
   state.pending = null;
-  clearCall(state, world, 14000);
+  if (state.job) world.pass(state.job);
+  clearCall(state, world);
   world.onOffer(null);
   world.say(t('ambulance.declined'), true);
 }
@@ -182,7 +180,6 @@ function completeAmbulanceCall(state: AmbulanceCallState, world: AmbulanceCallWo
   state.goal = null;
   state.victims = 0;
   world.addMoney(payout);
-  state.offerAt = performance.now() + 40000;
   world.syncMissionVisuals(true);
   world.say(t('ambulance.done', { n: formatNumber(victims), reward: formatNumber(payout) }), true);
   world.onResult(payout, victims);
@@ -198,17 +195,16 @@ export function suspendAmbulanceCall(state: AmbulanceCallState, world: Ambulance
     state.active = false;
     state.goal = null;
     state.victims = 0;
-    state.offerAt = performance.now() + 12000;
     world.say(t('ambulance.aborted'), true);
   }
-  clearCall(state, world, state.offerAt - performance.now());
+  clearCall(state, world);
 }
 
-function clearCall(state: AmbulanceCallState, world: AmbulanceCallWorld, retryMs: number) {
+function clearCall(state: AmbulanceCallState, world: AmbulanceCallWorld) {
+  state.job = null;
   state.pickup = null;
   state.site = null;
   state.cars = 1;
   world.setScene(null, null);
-  state.offerAt = performance.now() + Math.max(0, retryMs);
   world.syncMissionVisuals(true);
 }

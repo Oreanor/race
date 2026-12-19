@@ -154,7 +154,8 @@ export type ServerMessage =
   | { t: 'trains'; at: number; cars: CarPose[] }
   | { t: 'world-damage'; changes: WorldChange[] };
 
-export const SHARED_MISSION_ID = /^m:(arena|race|delivery|collect|invasion|ufo|battle|future|dragon):\d{1,2}\/\d{1,7}\/\d{1,7}:\d{1,2}$/;
+/** A mission's or a special car's job's place on the board all players share (taken ones are gone for good). */
+export const SHARED_MISSION_ID = /^m:(arena|race|delivery|collect|invasion|ufo|battle|future|dragon|fire|taxi|ambulance|tour|impound|wanted):\d{1,2}\/\d{1,7}\/\d{1,7}:\d{1,2}$/;
 
 const plain = (raw: unknown, max: number) => String(raw ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 

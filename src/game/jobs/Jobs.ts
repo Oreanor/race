@@ -3,7 +3,8 @@ import { FIGHTER_ID } from '../Fighter.ts';
 import { isWallWalker } from '../Spider.ts';
 import { SAUCER_ID } from '../Saucer.ts';
 import { DINO_ID, DRAGON_ID, MECH_ID, TANK_ID, trackedOf, WORM_ID } from '../mech/MechSpec.ts';
-import { type Position } from '../VehicleController.ts';
+import { offsetPosition, type Position } from '../VehicleController.ts';
+import { missionRoadSpotInTiles } from '../missionPopulation.ts';
 import { completeFireCall, createFireCallState, onFireWindowOut as noteFireWindowOut, startFireCall, suspendFireCall, updateFireCall, type FireCallWorld } from '../missions/fireCall.ts';
 import { acceptTaxiFare, createTaxiFareState, declineTaxiFare, suspendTaxiFare, updateTaxiFare, type TaxiFareWorld } from '../missions/taxiFare.ts';
 import { acceptAmbulanceCall, createAmbulanceCallState, declineAmbulanceCall, suspendAmbulanceCall, updateAmbulanceCall, type AmbulanceCallWorld } from '../missions/ambulanceCall.ts';
@@ -17,9 +18,17 @@ import { JobPin } from '../hud/mapPins.ts';
 import type { RideOffer as RideOfferType } from '../offers.ts';
 import { AMBULANCE_HOSPITAL_M, isAmbulanceWreckId, BUS_ID, FIRE_TRUCK_ID, HAULER_ID, IMPOUND_ARRIVE_M, IMPOUND_REWARD, MISSION_PICKUP_M, POLICE_IDS, TOW_CAR_ID } from '../tuning.ts';
 import type { GameEngine } from '../GameEngine.ts';
+import type { MapFeature } from '../WaterCollisionController.ts';
+import { jobRandom, tileJobs, type JobHooks, type JobKind, type JobSpot } from './jobBoard.ts';
+import { tileCorner, tileSpan, latFromMercator, lngFromMercator } from '@/world3d/mercator';
+
+/** how far round us the board's jobs are looked for (m) */
+const JOB_LOOK_M = 2500;
+/** a job we passed on is put to us again once we are this far from it (m) */
+const JOB_PASSED_M = 150;
 
 /** What this part reads and drives in the game. */
-export type JobsGame = Pick<GameEngine, 'board' | 'canFightFires' | 'combat' | 'combatLayer' | 'dialogOpen' | 'driving' | 'hauler' | 'isAmbulance' | 'isBus' | 'isHauler' | 'isMech' | 'isTaxi' | 'map' | 'mode' | 'onEventResult' | 'pickBeaconSpot' | 'places' | 'playerMoney' | 'say' | 'setAmbulanceScene' | 'trafficBots' | 'trafficNetwork' | 'vehicle' | 'wanted'>;
+export type JobsGame = Pick<GameEngine, 'board' | 'canFightFires' | 'combat' | 'combatLayer' | 'dialogOpen' | 'driving' | 'hauler' | 'isAmbulance' | 'isBus' | 'isHauler' | 'isMech' | 'isTaxi' | 'map' | 'mode' | 'onEventResult' | 'places' | 'playerMoney' | 'say' | 'setAmbulanceScene' | 'trafficBots' | 'trafficNetwork' | 'vehicle' | 'wanted'>;
 
 /**
  * The special cars' jobs: fire calls for the fire truck, fares for the taxi, crash and fire
@@ -28,6 +37,59 @@ export type JobsGame = Pick<GameEngine, 'board' | 'canFightFires' | 'combat' | '
  */
 export class Jobs {
   constructor(private game: JobsGame) {}
+
+  /** jobs we passed on, and where they stand */
+  private passed = new Map<string, Position>();
+
+  /** The board's hooks for one kind of job; `lost`: somebody took the job before our claim got through. */
+  hooks(kind: JobKind, lost: (job: JobSpot) => void): JobHooks {
+    return {
+      nextJob: (fits) => this.nearestJob(kind, fits),
+      take: (job) => {
+        void this.game.board.takeJob(job.id, job.position).then((ok) => {
+          if (ok) return;
+          lost(job);
+          this.game.say(t('job.taken'), true);
+        });
+      },
+      pass: (job) => { this.passed.set(job.id, [...job.position] as Position); },
+    };
+  }
+
+  /** The nearest job of a kind on the board round us, free and not passed on, the first that `fits`. */
+  nearestJob(kind: JobKind, fits?: (job: JobSpot) => boolean): JobSpot | null {
+    const here = this.game.vehicle.position;
+    for (const [id, at] of this.passed) if (metersBetween(here, at) > JOB_PASSED_M) this.passed.delete(id);
+    const world = this.game.map.world;
+    const found: { job: JobSpot; d: number }[] = [];
+    for (const tile of world.tileKeys()) {
+      const [z, x, y] = tile.split('/').map(Number);
+      const [cornerX, cornerY] = tileCorner({ z, x, y }), span = tileSpan(z);
+      const center: Position = [lngFromMercator(cornerX + span / 2), latFromMercator(cornerY - span / 2)];
+      const half = metersBetween(center, [lngFromMercator(cornerX), latFromMercator(cornerY)]);
+      if (metersBetween(here, center) > JOB_LOOK_M + half) continue;
+      for (const job of tileJobs(tile, world.featuresOf(tile, 'transportation') as MapFeature[])) {
+        if (job.kind !== kind || this.game.board.isTaken(job.id) || this.passed.has(job.id)) continue;
+        const d = metersBetween(here, job.position);
+        if (d <= JOB_LOOK_M) found.push({ job, d });
+      }
+    }
+    found.sort((a, b) => a.d - b.d || (a.job.id < b.job.id ? -1 : 1));
+    // a test of the place may be dear (a house's windows): only the nearest few
+    for (const { job } of found.slice(0, 6)) if (!fits || fits(job)) return job;
+    return null;
+  }
+
+  /** The nearest road to a point on the tiles loaded (the same for everybody who has them), or null. */
+  roadNear(at: Position, radius = 400) {
+    const world = this.game.map.world;
+    return missionRoadSpotInTiles(world.tileKeys().map((tile) => world.featuresOf(tile, 'transportation') as MapFeature[]), at, radius, () => true);
+  }
+
+  /** A job we were going to is taken by somebody else: its pin goes. */
+  private takenAway(job: JobSpot | null, active: boolean) {
+    return Boolean(job && !active && this.game.board.isTaken(job.id));
+  }
 
   /** fire call (fire truck only): marker → burning house → put out every window */
   fire = createFireCallState();
@@ -53,7 +115,8 @@ export class Jobs {
 
   impoundSpot: [number, number] | null = null;
 
-  impoundOfferAt = performance.now() + 25000;
+  /** the car on the board we drive to, or carry */
+  impoundJob: JobSpot | null = null;
 
   impoundDeliveredAt = 0;
 
@@ -69,9 +132,8 @@ export class Jobs {
   onRideOffer: (offer: RideOfferType | null) => void = () => {};
 
   fireWorld(): FireCallWorld {
-    const avoid = this.game.board.missions.map((mission) => mission.position);
-    if (this.game.wanted.pickup) avoid.push(this.game.wanted.pickup);
     return {
+      ...this.hooks('fire', (job) => { if (this.fire.job?.id === job.id) this.suspendFire(); }),
       position: this.game.vehicle.position,
       heading: this.game.vehicle.heading,
       mode: this.game.mode,
@@ -79,9 +141,7 @@ export class Jobs {
       bountyFight: this.game.wanted.fight,
       errand: Boolean(this.game.board.errand),
       onMission: this.game.board.onMission(),
-      avoid,
       fireFacadesNear: (at, radius) => this.game.map.fireFacadesNear(at, radius),
-      pickBeaconSpot: (here, heading, seed, spots) => this.game.pickBeaconSpot(here, heading, seed, spots),
       setFireHouse: (site) => this.game.combatLayer?.setFireHouse(site),
       syncMissionVisuals: (show) => this.game.board.syncMissionVisuals(show),
       say: (text, toast) => this.game.say(text, toast),
@@ -97,6 +157,7 @@ export class Jobs {
    */
   updateFire() {
     if (!this.game.canFightFires()) return;
+    if (this.takenAway(this.fire.job, this.fire.active)) this.suspendFire();
     const world = this.fireWorld();
     updateFireCall(this.fire, world, true);
     if (this.fire.pickup && !world.onMission && !world.busy
@@ -121,11 +182,8 @@ export class Jobs {
   }
 
   taxiWorld(): TaxiFareWorld {
-    const avoid = this.game.board.missions.map((mission) => mission.position);
-    if (this.game.wanted.pickup) avoid.push(this.game.wanted.pickup);
-    if (this.fire.pickup) avoid.push(this.fire.pickup);
-    if (this.impoundPickup) avoid.push(this.impoundPickup);
     return {
+      ...this.hooks('taxi', (job) => { if (this.taxi.job?.id === job.id) this.suspendTaxi(); }),
       position: this.game.vehicle.position,
       heading: this.game.vehicle.heading,
       mode: this.game.mode,
@@ -133,10 +191,7 @@ export class Jobs {
       bountyFight: this.game.wanted.fight,
       errand: Boolean(this.game.board.errand),
       onMission: this.game.board.onMission(),
-      avoid,
-      pickBeaconSpot: (here, heading, seed, spots) => this.game.pickBeaconSpot(here, heading, seed, spots),
-      pickDropoff: (from, minM, maxM, seed) =>
-        this.game.trafficNetwork.randomAway(from, new Set(), minM, maxM, seed)?.position ?? null,
+      pickDropoff: (from, meters, bearing) => this.roadNear(offsetPosition(from, Math.sin(bearing) * meters, Math.cos(bearing) * meters)),
       syncMissionVisuals: (show) => this.game.board.syncMissionVisuals(show),
       say: (text, toast) => this.game.say(text, toast),
       addMoney: (amount) => { this.game.playerMoney += amount; },
@@ -147,6 +202,7 @@ export class Jobs {
 
   updateTaxi() {
     if (!this.game.isTaxi()) return;
+    if (this.takenAway(this.taxi.job, this.taxi.active)) this.suspendTaxi();
     updateTaxiFare(this.taxi, this.taxiWorld());
   }
 
@@ -168,12 +224,8 @@ export class Jobs {
   }
 
   ambulanceWorld(): AmbulanceCallWorld {
-    const avoid = this.game.board.missions.map((mission) => mission.position);
-    if (this.game.wanted.pickup) avoid.push(this.game.wanted.pickup);
-    if (this.fire.pickup) avoid.push(this.fire.pickup);
-    if (this.impoundPickup) avoid.push(this.impoundPickup);
-    if (this.taxi.pickup) avoid.push(this.taxi.pickup);
     return {
+      ...this.hooks('ambulance', () => { if (this.ambulance.active || this.ambulance.pending) this.suspendAmbulance(); }),
       position: this.game.vehicle.position,
       heading: this.game.vehicle.heading,
       mode: this.game.mode,
@@ -181,8 +233,6 @@ export class Jobs {
       bountyFight: this.game.wanted.fight,
       errand: Boolean(this.game.board.errand),
       onMission: this.game.board.onMission(),
-      avoid,
-      pickBeaconSpot: (here, heading, seed, spots) => this.game.pickBeaconSpot(here, heading, seed, spots),
       nearestHospital: (from) => {
         // Victim calls need a hospital within 10 km. Prefer a 2–8 km drive when
         // one exists; otherwise the nearest inside 10 km (even if closer).
@@ -204,7 +254,7 @@ export class Jobs {
         }
         return band ?? near;
       },
-      setScene: (kind, at) => this.game.setAmbulanceScene(kind, at),
+      setScene: (kind, at, seed) => this.game.setAmbulanceScene(kind, at, seed),
       syncMissionVisuals: (show) => this.game.board.syncMissionVisuals(show),
       say: (text, toast) => this.game.say(text, toast),
       addMoney: (amount) => { this.game.playerMoney += amount; },
@@ -215,6 +265,7 @@ export class Jobs {
 
   updateAmbulance() {
     if (!this.game.isAmbulance()) return;
+    if (this.takenAway(this.ambulance.job, this.ambulance.active)) this.suspendAmbulance();
     // keep crash wrecks planted (same as the impound wait car)
     if (this.ambulance.pickup && this.ambulance.cars > 0) {
       for (const wreck of this.game.trafficBots) {
@@ -250,12 +301,8 @@ export class Jobs {
   }
 
   busTourWorld(): BusTourWorld {
-    const avoid = this.game.board.missions.map((mission) => mission.position);
-    if (this.game.wanted.pickup) avoid.push(this.game.wanted.pickup);
-    if (this.fire.pickup) avoid.push(this.fire.pickup);
-    if (this.impoundPickup) avoid.push(this.impoundPickup);
-    if (this.taxi.pickup) avoid.push(this.taxi.pickup);
     return {
+      ...this.hooks('tour', () => { if (this.busTour.active) this.suspendBusTour(); }),
       position: this.game.vehicle.position,
       heading: this.game.vehicle.heading,
       mode: this.game.mode,
@@ -263,9 +310,7 @@ export class Jobs {
       bountyFight: this.game.wanted.fight,
       errand: Boolean(this.game.board.errand),
       onMission: this.game.board.onMission(),
-      avoid,
       landmarks: [...this.game.places.landmarks.values()],
-      pickBeaconSpot: (here, heading, seed, spots) => this.game.pickBeaconSpot(here, heading, seed, spots),
       syncMissionVisuals: (show) => this.game.board.syncMissionVisuals(show),
       say: (text, toast) => this.game.say(text, toast),
       addMoney: (amount) => { this.game.playerMoney += amount; },
@@ -280,6 +325,7 @@ export class Jobs {
       this.bus.at = null;
       return;
     }
+    if (this.takenAway(this.busTour.job, this.busTour.active)) this.suspendBusTour();
     updateBusTour(this.busTour, this.busTourWorld());
     updateBusStops(this.bus, this.busWorld());
   }
@@ -307,6 +353,11 @@ export class Jobs {
     if (!this.game.isHauler()) return;
     const now = performance.now();
     const here = this.game.vehicle.position;
+    if (this.takenAway(this.impoundJob, this.impoundActive)) {
+      this.impoundJob = null;
+      this.impoundPickup = null;
+      this.game.board.syncMissionVisuals(true);
+    }
     if (this.impoundActive) {
       // car wrecked / gone: cancel and try again later
       if (!this.game.trafficBots.some((b) => b.id === TOW_CAR_ID) && this.game.hauler.haul?.id !== TOW_CAR_ID) {
@@ -333,25 +384,24 @@ export class Jobs {
       return;
     }
     if (this.game.mode !== 'roam' || this.game.wanted.fight || this.game.board.errand || this.game.board.onMission()) return;
-    const busy = this.game.dialogOpen();
-    if (busy || now < this.impoundOfferAt) return;
-    const seed = Math.round(here[0] * 1e5) ^ Math.round(here[1] * 1e5) ^ (now | 0);
-    const avoid = this.game.board.missions.map((mission) => mission.position);
-    if (this.game.wanted.pickup) avoid.push(this.game.wanted.pickup);
-    if (this.fire.pickup) avoid.push(this.fire.pickup);
-    if (this.taxi.pickup) avoid.push(this.taxi.pickup);
-    this.impoundPickup = this.game.pickBeaconSpot(here as [number, number], this.game.vehicle.heading, seed ^ 0x70a1, avoid);
+    if (this.game.dialogOpen()) return;
+    const job = this.nearestJob('impound');
+    if (!job) return;
+    this.impoundJob = job;
+    this.impoundPickup = [...job.position] as [number, number];
     this.game.board.syncMissionVisuals(true);
-    this.game.say(t('mission.new', { label: t('impound.goal') }), true);
   }
 
   startImpound() {
-    if (!this.impoundPickup || this.impoundActive) return;
+    if (!this.impoundPickup || !this.impoundJob || this.impoundActive) return;
+    const job = this.impoundJob;
+    this.hooks('impound', () => { if (this.impoundJob?.id === job.id) this.suspendImpound(); }).take(job);
     this.impoundActive = true;
     this.impoundSpot = this.impoundPickup;
     this.impoundPickup = null;
-    const heading = this.game.vehicle.heading;
-    const seed = Math.round(this.impoundSpot[0] * 1e5) ^ Math.round(this.impoundSpot[1] * 1e5);
+    // the car and the way it stands are the job's own
+    const heading = jobRandom(job.seed, 0) * Math.PI * 2;
+    const seed = job.seed;
     const choices = carsConfig.filter((car) => car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== MECH_ID && car.id !== FIGHTER_ID && !isWallWalker(car.id) && car.id !== SAUCER_ID && !trackedOf(car.id) && car.id !== DINO_ID && car.id !== DRAGON_ID && car.id !== WORM_ID && !POLICE_IDS.has(car.id));
     const car = choices[Math.abs(seed) % choices.length] ?? carsConfig[0];
     // plant a still car exactly on the pin (createTrafficBot would wander off)
@@ -381,7 +431,7 @@ export class Jobs {
       this.game.combatLayer?.setTargets(this.game.combat.targetVehicles());
     }
     this.game.playerMoney += IMPOUND_REWARD;
-    this.impoundOfferAt = performance.now() + 50000;
+    this.impoundJob = null;
     this.game.board.syncMissionVisuals(true);
     this.game.onEventResult({ kind: 'impound', won: true, cash: IMPOUND_REWARD });
   }
@@ -391,7 +441,7 @@ export class Jobs {
     this.impoundSpot = null;
     this.game.trafficBots = this.game.trafficBots.filter((b) => b.id !== TOW_CAR_ID);
     this.game.combatLayer?.setTargets(this.game.combat.targetVehicles());
-    this.impoundOfferAt = performance.now() + 20000;
+    this.impoundJob = null;
     this.game.board.syncMissionVisuals(true);
     this.game.say(t('impound.lost'), true);
   }
@@ -403,9 +453,10 @@ export class Jobs {
       this.impoundSpot = null;
       this.game.trafficBots = this.game.trafficBots.filter((b) => b.id !== TOW_CAR_ID);
       this.game.combatLayer?.setTargets(this.game.combat.targetVehicles());
-      this.impoundOfferAt = performance.now() + 12000;
       this.game.say(t('impound.aborted'), true);
     }
+    this.impoundJob = null;
+    this.impoundPickup = null;
     this.game.board.syncMissionVisuals(true);
   }
 

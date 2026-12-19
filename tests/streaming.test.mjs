@@ -6298,12 +6298,14 @@ test('mechs can fight city fires and take the invasion mission', () => {
   assert.equal(GameEngine.prototype.canFightFires.call(mech), true);
   assert.equal(GameEngine.prototype.canFightFires.call(mech, 'other'), false);
   assert.ok(new Missions(mech).missionKinds().includes('invasion'));
-  const state = createFireCallState(-1);
+  const state = createFireCallState();
   const spot = [-8.8, 40.15];
   let fires = 0;
+  const taken = [];
   const world = {
-    mode: 'roam', position: spot, heading: 0, avoid: [],
-    pickBeaconSpot: () => spot,
+    mode: 'roam', position: spot, heading: 0,
+    nextJob: () => ({ id: 'm:fire:14/7808/6190:3', kind: 'fire', position: spot, seed: 7 }),
+    take: (job) => taken.push(job.id), pass() {},
     fireFacadesNear: () => ({ panes: [{ at: spot, altitude: 4, oe: 1, on: 0 }] }),
     setFireHouse: ({ panes }) => { fires += panes.length; },
     say() {}, syncMissionVisuals() {},
@@ -6311,10 +6313,11 @@ test('mechs can fight city fires and take the invasion mission', () => {
   updateFireCall(state, world, true);
   assert.equal(fires, 0);
   assert.equal(state.active, false);
-  assert.equal(state.pickup, spot);
+  assert.deepEqual(state.pickup, spot);
   startFireCall(state, world);
   assert.equal(state.active, true);
   assert.equal(fires, 1);
+  assert.deepEqual(taken, ['m:fire:14/7808/6190:3'], 'a call taken is out of the game for everybody');
 });
 
 test('the fighter reaches takeoff speed, banks, stays under the ceiling and lands on approach', () => {

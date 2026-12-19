@@ -84,6 +84,22 @@ export class Missions {
     if (was && was !== id) this.handBack(was, true);
   }
 
+  /** Somebody (we among them) took this mission or job: it is out of the game. */
+  isTaken(id: string) { return this.claimed.has(id); }
+
+  /**
+   * Take a special car's job: out of the game for everybody, for good. Off line it is simply ours.
+   * False when somebody else was quicker (the job is then called off).
+   */
+  async takeJob(id: string, at: Position) {
+    this.claimed.add(id);
+    if (this.game.players?.id() == null) return true;
+    const ok = await this.game.players.claimMission(id, at);
+    // ours for good: nothing to hand back later (a job is never "not started after all")
+    if (ok) this.game.players.missionDone(id, true);
+    return ok;
+  }
+
   /** Tell the server a mission of ours is over (`hold`: gone for everybody, for good) or was never started. */
   private handBack(id: string, hold: boolean) {
     if (!this.ownClaims.delete(id)) return;
@@ -553,10 +569,9 @@ export class Missions {
     }
     if (this.game.wanted.fight || this.game.wanted.bounty) {
       if (this.game.wanted.fight) this.game.wanted.end(false);
-      // the job is off: a new one is offered in a while
+      // the job is off (taken, so gone for good): the next on the board is for us
       this.game.wanted.bounty = null;
       saveBounty(null);
-      this.game.wanted.offerAt = performance.now() + 60000;
       return true;
     }
     if (this.invasionActive) { this.endInvasion(false); return true; }
@@ -567,7 +582,7 @@ export class Missions {
       this.game.jobs.taxi.active = false;
       this.game.jobs.taxi.goal = null;
       this.game.jobs.taxi.meters = 0;
-      this.game.jobs.taxi.offerAt = performance.now() + 20000;
+      this.game.jobs.taxi.job = null;
       this.syncMissionVisuals(true);
       return true;
     }

@@ -2,26 +2,22 @@ import { facadeMarker, pickBurningCount, pickBurningPanes, type FirePaneSpec } f
 import { formatNumber, t } from '@/i18n';
 import type { Position } from '../VehicleController.ts';
 import { FIRE_WINDOW_COIN } from '../tuning.ts';
+import type { JobHooks, JobSpot } from '../jobs/jobBoard.ts';
 
 export type FireCallState = {
+  /** the call on the board we drive to, or are on */
+  job: JobSpot | null;
   pickup: [number, number] | null;
   active: boolean;
   spot: [number, number] | null;
   windowTotal: number;
-  offerAt: number;
 };
 
-export function createFireCallState(offerDelayMs = 20000): FireCallState {
-  return {
-    pickup: null,
-    active: false,
-    spot: null,
-    windowTotal: 0,
-    offerAt: performance.now() + offerDelayMs,
-  };
+export function createFireCallState(): FireCallState {
+  return { job: null, pickup: null, active: false, spot: null, windowTotal: 0 };
 }
 
-export type FireCallWorld = {
+export type FireCallWorld = JobHooks & {
   position: Position;
   heading: number;
   mode: 'roam' | 'arena' | 'race';
@@ -29,9 +25,7 @@ export type FireCallWorld = {
   bountyFight: boolean;
   errand: boolean;
   onMission: boolean;
-  avoid: [number, number][];
   fireFacadesNear: (at: [number, number], radius: number) => { panes: { at: Position; altitude: number; oe: number; on: number; hw?: number; hh?: number }[] } | null;
-  pickBeaconSpot: (here: [number, number], heading: number, seed: number, avoid: [number, number][]) => [number, number];
   setFireHouse: (site: { panes: FirePaneSpec[]; available?: number } | null) => void;
   syncMissionVisuals: (show?: boolean) => void;
   say: (text: string, toast?: boolean) => void;
@@ -39,77 +33,58 @@ export type FireCallWorld = {
   onResult: (cash: number, windows: number) => void;
 };
 
-/** Find a fire call. A mech accepts it by reaching its marker. */
-export function updateFireCall(state: FireCallState, world: FireCallWorld, requireArrival = false) {
-  const now = performance.now();
-  if (state.active || state.pickup) return;
-  if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission) return;
-  if (world.busy || now < state.offerAt) return;
-  const here = world.position;
-  const seed = Math.round(here[0] * 1e5) ^ Math.round(here[1] * 1e5) ^ (now | 0);
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const spot = world.pickBeaconSpot(here as [number, number], world.heading, seed ^ 0x51f3 ^ (attempt * 17), world.avoid);
-    const facades = world.fireFacadesNear(spot, 70);
-    if (!facades?.panes.length) continue;
-    if (requireArrival) {
-      state.pickup = spot;
-      world.syncMissionVisuals(true);
-      return;
-    }
-    const specs: FirePaneSpec[] = facades.panes.map((p) => ({
-      at: p.at as [number, number],
-      altitude: p.altitude,
-      oe: p.oe,
-      on: p.on,
-      hw: p.hw,
-      hh: p.hh,
-    }));
-    const n = pickBurningCount(specs.length, seed ^ (attempt * 9137));
-    const burning = pickBurningPanes(specs, n, seed ^ 0x9e3779b9 ^ (attempt * 17));
-    if (!burning.length) continue;
-    state.active = true;
-    state.pickup = null;
-    state.spot = facadeMarker(burning, spot) as [number, number];
-    state.windowTotal = burning.length;
-    world.setFireHouse({ panes: burning, available: specs.length });
-    world.syncMissionVisuals(true);
-    world.say(t('fire.start', { n: state.windowTotal, coin: formatNumber(FIRE_WINDOW_COIN) }), true);
-    return;
-  }
-  state.offerAt = now + 8000;
+/** The house of a call: its windows round the pin, those on fire picked by the call's own seed. */
+function burningHouse(job: JobSpot, world: FireCallWorld, radius: number) {
+  const facades = world.fireFacadesNear(job.position as [number, number], radius);
+  if (!facades?.panes.length) return null;
+  const specs: FirePaneSpec[] = facades.panes.map((p) => ({
+    at: p.at as [number, number],
+    altitude: p.altitude,
+    oe: p.oe,
+    on: p.on,
+    hw: p.hw,
+    hh: p.hh,
+  }));
+  const burning = pickBurningPanes(specs, pickBurningCount(specs.length, job.seed), job.seed ^ 0x9e3779b9);
+  return burning.length ? { burning, available: specs.length } : null;
 }
 
-/** Accept a fire call at its marker. */
+/**
+ * The nearest call on the board by a house. A truck that only comes near does not start it:
+ * it is taken by driving to its pin (`requireArrival`), the truck as the mech.
+ */
+export function updateFireCall(state: FireCallState, world: FireCallWorld, requireArrival = false) {
+  if (state.active || state.pickup) return;
+  if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission || world.busy) return;
+  const job = world.nextJob((candidate) => Boolean(world.fireFacadesNear(candidate.position as [number, number], 70)?.panes.length));
+  if (!job) return;
+  state.job = job;
+  state.pickup = [...job.position] as [number, number];
+  if (requireArrival) world.syncMissionVisuals(true);
+  else startFireCall(state, world);
+}
+
+/** Take a fire call at its marker: the house lights up, and the call is out of the game for everybody. */
 export function startFireCall(state: FireCallState, world: FireCallWorld) {
-  if (state.active) return;
-  if (state.pickup) {
-    const site = state.pickup;
-    const facades = world.fireFacadesNear(site, 80);
-    if (!facades?.panes.length) {
-      state.pickup = null;
-      state.offerAt = performance.now() + 6000;
-      world.syncMissionVisuals(true);
-      return;
-    }
-    const specs: FirePaneSpec[] = facades.panes.map((p) => ({
-      at: p.at as [number, number],
-      altitude: p.altitude,
-      oe: p.oe,
-      on: p.on,
-      hw: p.hw,
-      hh: p.hh,
-    }));
-    const seed = Math.round(site[0] * 1e5) ^ Math.round(site[1] * 1e5) ^ (performance.now() | 0);
-    const n = pickBurningCount(specs.length, seed);
-    const burning = pickBurningPanes(specs, n, seed ^ 0x9e3779b9);
-    state.active = true;
-    state.spot = facadeMarker(burning, site) as [number, number];
+  if (state.active || !state.pickup || !state.job) return;
+  const job = state.job;
+  const house = burningHouse(job, world, 80);
+  if (!house) {
+    // the house is not there (tiles still coming): another time
+    world.pass(job);
+    state.job = null;
     state.pickup = null;
-    state.windowTotal = burning.length;
-    world.setFireHouse({ panes: burning, available: specs.length });
     world.syncMissionVisuals(true);
-    world.say(t('fire.start', { n: state.windowTotal, coin: formatNumber(FIRE_WINDOW_COIN) }), true);
+    return;
   }
+  world.take(job);
+  state.active = true;
+  state.spot = facadeMarker(house.burning, job.position) as [number, number];
+  state.pickup = null;
+  state.windowTotal = house.burning.length;
+  world.setFireHouse({ panes: house.burning, available: house.available });
+  world.syncMissionVisuals(true);
+  world.say(t('fire.start', { n: state.windowTotal, coin: formatNumber(FIRE_WINDOW_COIN) }), true);
 }
 
 export function onFireWindowOut(state: FireCallState, world: FireCallWorld, left: number) {
@@ -130,9 +105,9 @@ export function completeFireCall(state: FireCallState, world: FireCallWorld, win
   state.active = false;
   state.spot = null;
   state.windowTotal = 0;
+  state.job = null;
   world.setFireHouse(null);
   world.addMoney(payout);
-  state.offerAt = performance.now() + 45000;
   world.syncMissionVisuals(true);
   world.onResult(payout, windows);
 }
@@ -144,9 +119,9 @@ export function suspendFireCall(state: FireCallState, world: FireCallWorld) {
     state.spot = null;
     state.windowTotal = 0;
     world.setFireHouse(null);
-    state.offerAt = performance.now() + 12000;
     world.say(t('fire.aborted'), true);
   }
+  state.job = null;
   state.pickup = null;
   world.syncMissionVisuals(true);
 }

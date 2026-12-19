@@ -37,7 +37,7 @@ import { formatNumber, onLangChange, t } from '@/i18n';
 import { ThreeMap } from '@/world3d/map/ThreeMap';
 import { EVACUATION_COST, FuelTank } from './Fuel.ts';
 import { atStation, nearestStation, SERVICE_REACH, type CivicKind, type Station } from './poi.ts';
-import { metersBetween, offsetMeters } from './meters.ts';
+import { metersBetween } from './meters.ts';
 import { GRAVITY, kmhToMs, msToKmh } from './units.ts';
 import { fuelStationsLayer } from '@/rendering/FuelStationsLayer';
 import { landmarksLayer } from '@/rendering/LandmarksLayer';
@@ -1665,7 +1665,9 @@ export class GameEngine {
       jobOn: () => Boolean(game.board.errand || game.jobs.fire.active || game.jobs.impoundActive || game.jobs.taxi.active || game.jobs.busTour.active),
       get city() { return game.city; },
       get missions() { return game.board.missions; },
-      pickBeaconSpot: (here, heading, seed, avoid, band) => game.pickBeaconSpot(here, heading, seed, avoid, band),
+      wantedJobs: (lost) => game.jobs.hooks('wanted', lost),
+      isTaken: (id) => game.board.isTaken(id),
+      roadNear: (at, radius) => game.jobs.roadNear(at, radius),
       placeTargetIndicator: (marker, target, pinMeters) => game.placeTargetIndicator(marker, target, pinMeters),
     };
   }
@@ -1717,24 +1719,6 @@ export class GameEngine {
     if (this.canHuntBounty(prev) && !this.canHuntBounty(next)) {
       // hide bounty offer UI; keep the saved hunt for when we're back in a cruiser
       if (this.wanted.offerShown) { this.wanted.offerShown = false; this.wanted.onOffer(null); }
-    }
-    if (this.canFightFires(next) && !this.jobs.fire.active && !this.jobs.fire.pickup) {
-      this.jobs.fire.offerAt = Math.min(this.jobs.fire.offerAt, performance.now() + 4000);
-    }
-    if (this.isHauler(next) && !this.jobs.impoundActive && !this.jobs.impoundPickup) {
-      this.jobs.impoundOfferAt = Math.min(this.jobs.impoundOfferAt, performance.now() + 4000);
-    }
-    if (this.isTaxi(next) && !this.jobs.taxi.active && !this.jobs.taxi.pickup) {
-      this.jobs.taxi.offerAt = Math.min(this.jobs.taxi.offerAt, performance.now() + 4000);
-    }
-    if (this.isAmbulance(next) && !this.jobs.ambulance.active && !this.jobs.ambulance.pickup) {
-      this.jobs.ambulance.offerAt = Math.min(this.jobs.ambulance.offerAt, performance.now() + 4000);
-    }
-    if (this.isBus(next) && !this.jobs.busTour.active && !this.jobs.busTour.pickup) {
-      this.jobs.busTour.offerAt = Math.min(this.jobs.busTour.offerAt, performance.now() + 4000);
-    }
-    if (this.canHuntBounty(next) && !this.wanted.bounty && !this.wanted.pending) {
-      this.wanted.offerAt = Math.min(this.wanted.offerAt, performance.now() + 4000);
     }
     this.board.syncArenaAvailability(prev, next);
     this.board.syncMissionVisuals(true);
@@ -1991,55 +1975,6 @@ export class GameEngine {
     this.emergency.reset();
     this.combatLayer?.setTargets([]);
     this.combat.ensureTrafficMarkers();
-  }
-
-  pickBeaconSpot(
-    position: [number, number],
-    heading: number,
-    seed: number,
-    avoid: [number, number][],
-    band: { min: number; max: number } = { min: 220, max: 1100 },
-  ): [number, number] {
-    const dry = (spot: [number, number]) => !this.water.inSea(spot, this.cachedWater);
-    const farEnough = (spot: [number, number], fromPlayer: number, fromOthers: number) =>
-      metersBetween(spot, position) >= fromPlayer
-      && !avoid.some(other => metersBetween(spot, other) < fromOthers);
-    for (let attempt = 0; attempt < 36; attempt++) {
-      const min = band.min + (attempt % 4) * 40;
-      const max = band.max + (attempt % 5) * 80;
-      const node = this.trafficNetwork.randomAway(position, new Set(), min, max, seed + attempt * 97)
-        ?? this.trafficNetwork.randomAway(position, new Set(), Math.max(120, min * 0.6), max * 1.25, seed + attempt * 97 + 13);
-      if (!node) continue;
-      const spot = [...node.position] as [number, number];
-      if (!dry(spot)) continue;
-      // later missions have a fuller avoid list — ease spacing after many misses
-      const gap = attempt < 20 ? 280 : attempt < 28 ? 160 : 90;
-      if (!farEnough(spot, band.min * 0.75, gap)) continue;
-      return spot;
-    }
-    const ahead = this.trafficNetwork.destinationAhead(position, heading, seed);
-    if (ahead) {
-      const spot = [...ahead] as [number, number];
-      if (dry(spot) && farEnough(spot, 160, 90)) return spot;
-    }
-    // Last road fallback: any dry node away from the player — never pin a mission on spawn.
-    for (let attempt = 0; attempt < 24; attempt++) {
-      const node = this.trafficNetwork.randomAway(position, new Set(), 300, 2000, seed ^ (0x51f3 + attempt * 41));
-      if (!node) continue;
-      const spot = [...node.position] as [number, number];
-      if (!dry(spot) || metersBetween(spot, position) < 200) continue;
-      return spot;
-    }
-    // Few roads round here: a ring of spots 0.5–0.9 km out, the first dry one clear of the
-    // other events (a single "420 m ahead" stacked every event on one spot)
-    const turn = (Math.abs(seed) % 360) * Math.PI / 180;
-    for (let n = 0; n < 24; n++) {
-      const angle = heading + turn + n * (Math.PI * 2 / 12);
-      const r = 500 + (n % 3) * 200;
-      const spot = offsetMeters(position, Math.sin(angle) * r, Math.cos(angle) * r) as [number, number];
-      if (dry(spot) && !avoid.some((other) => metersBetween(spot, other) < 150)) return spot;
-    }
-    return offsetMeters(position, Math.sin(heading + turn) * 420, Math.cos(heading + turn) * 420);
   }
 
   /** parked cars to shoot at (?testcars=N), and the giants beside them (?testgiants) */
@@ -2301,7 +2236,8 @@ export class GameEngine {
    * `crash` — 1–2 wrecks: roadside (often overturned), or nosed into a house with the
    * car on fire (house itself is not burning). Clear with null.
    */
-  setAmbulanceScene(kind: AmbulanceSite | null, at: Position | null): { site: AmbulanceSite; cars: number } | null {
+  /** Plant an ambulance call's scene; all its details (cars, which way they lie) come from the call's `seed`. */
+  setAmbulanceScene(kind: AmbulanceSite | null, at: Position | null, seed = 0): { site: AmbulanceSite; cars: number } | null {
     this.trafficBots = this.trafficBots.filter((b) => !isAmbulanceWreckId(b.id));
     // clear smolder unless the fire truck owns a live call
     if (!this.jobs.fire.active) this.combatLayer?.setFireHouse(null);
@@ -2327,9 +2263,9 @@ export class GameEngine {
         return { site: 'burn', cars: 0 };
       }
       // no façade nearby — fall back to a roadside crash at the same pin
-      return this.setAmbulanceScene('crash', at);
+      return this.setAmbulanceScene('crash', at, seed);
     }
-    const seed = (Math.round(at[0] * 1e5) ^ Math.round(at[1] * 1e5) ^ (performance.now() | 0)) >>> 0;
+    seed >>>= 0;
     const roll = (salt: number) => ((Math.imul(seed ^ salt, 2654435761) >>> 0) / 4294967296);
     // ~30% two-car pile-up; singles are the common roadside call
     const cars = roll(0xc1) < 0.3 ? 2 : 1;
@@ -2339,7 +2275,7 @@ export class GameEngine {
     const intoHouse = cars === 1 && canHouse && roll(0xc2) < 0.4;
     const choices = carsConfig.filter((car) =>
       car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== AMBULANCE_ID && !this.isWalker(car.id) && car.id !== FIGHTER_ID && !isWallWalker(car.id) && car.id !== SAUCER_ID && !trackedOf(car.id) && !POLICE_IDS.has(car.id));
-    const baseHeading = this.vehicle.heading + ((seed & 1) ? Math.PI / 2 : -Math.PI / 2);
+    const baseHeading = roll(0xc3) * Math.PI * 2;
     const bots: { bot: TrafficBot; overturned: boolean; burning: boolean }[] = [];
     for (let i = 0; i < cars; i++) {
       const car = choices[Math.abs(seed + i * 97) % choices.length] ?? carsConfig[0];

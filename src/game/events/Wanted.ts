@@ -9,6 +9,8 @@ import type { VehicleController } from '../VehicleController.ts';
 import { makeMapLabel, makeOffscreenIndicator, newMarker, paintMissionIndicator, type MapMarker } from '../hud/mapPins.ts';
 import { metersBetween } from '../meters.ts';
 import { MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
+import { jobRandom, type JobHooks, type JobSpot } from '../jobs/jobBoard.ts';
+import { offsetPosition, type Position } from '../VehicleController.ts';
 
 type Indicator = { element: HTMLElement; arrow: HTMLElement; title: HTMLElement; distance: HTMLElement };
 
@@ -29,7 +31,6 @@ export interface WantedHost {
   readonly map: ThreeMap;
   readonly city: City;
   readonly missions: { position: [number, number] }[];
-  pickBeaconSpot(position: [number, number], heading: number, seed: number, avoid: [number, number][], band?: { min: number; max: number }): [number, number];
   readonly trafficNetwork: TrafficRoadNetwork;
   trafficBots: TrafficBot[];
   /** mission bots came or went: their markers and the shooting layer's targets */
@@ -45,6 +46,12 @@ export interface WantedHost {
   syncMissionVisuals(showWorld?: boolean): void;
   indicatorLayer(): HTMLElement;
   placeTargetIndicator(marker: Indicator, target: [number, number], pinMeters?: number): void;
+  /** the board's wanted jobs; `lost`: somebody took ours before our claim got through */
+  wantedJobs(lost: (job: JobSpot) => void): JobHooks;
+  /** somebody (we among them) took this job: it is out of the game */
+  isTaken(id: string): boolean;
+  /** the nearest road to a point on the tiles loaded, or null */
+  roadNear(at: Position, radius?: number): Position | null;
   onEventResult(result: EventResult | null): void;
   say(text: string, toast?: boolean): void;
 }
@@ -60,9 +67,9 @@ export class Wanted {
   /** a job on offer at its pin, not taken yet */
   pending: Bounty | null = null;
   pickup: [number, number] | null = null;
-  offerAt = performance.now() + 45000;
+  /** the board's job behind the pin */
+  private job: JobSpot | null = null;
   private retryAt = 0;
-  private approachCooldown = 0;
   offerShown = false;
   /** fighting the wanted car now */
   fight = false;
@@ -72,18 +79,27 @@ export class Wanted {
 
   constructor(private host: WantedHost) {}
 
-  /** Spawn a local wanted pin now and then; take the job and hunt within 10 km. Police cars only. */
+  private hooks() {
+    return this.host.wantedJobs((job) => {
+      if (this.bounty?.id !== `bounty-${job.id}`) return;
+      this.bounty = null;
+      saveBounty(null);
+      this.host.syncMissionVisuals(true);
+    });
+  }
+
+  /** The wanted on the board nearest us; take the job and hunt within 10 km. Police cars only. */
   update() {
     if (!this.host.canHuntBounty()) return;
     const now = performance.now();
     const here = this.host.vehicle.position;
+    if (this.pending && !this.bounty && this.job && this.host.isTaken(this.job.id)) this.drop();
     if (this.pending && !this.bounty) {
       if (this.host.mode !== 'roam' || this.fight || this.host.errandOrFire()) return;
       if (
         this.pickup
         && !this.offerShown
         && !this.host.dialogOpen()
-        && now > this.approachCooldown
         && metersBetween(here, this.pickup) <= MISSION_PICKUP_M
       ) {
         this.offerShown = true;
@@ -93,32 +109,28 @@ export class Wanted {
     }
     if (!this.bounty) {
       const busy = this.host.mode !== 'roam' || this.pending || this.host.dialogOpen() || this.host.jobOn();
-      if (busy || now < this.offerAt) return;
-      const seed = Math.round(here[0] * 1e5) ^ Math.round(here[1] * 1e5) ^ (now | 0);
-      const avoid = this.host.missions.map(mission => mission.position);
-      this.pickup = this.host.pickBeaconSpot(
-        here as [number, number],
-        this.host.vehicle.heading,
-        seed,
-        avoid,
-      );
-      // Fight spot farther out, but never beyond 10 km.
-      const huntSpot = this.host.pickBeaconSpot(
-        here as [number, number],
-        this.host.vehicle.heading,
-        seed + 31,
-        [...avoid, this.pickup],
-        { min: 2500, max: BOUNTY_RANGE_KM * 1000 },
-      );
-      this.pending = makeBounty(
-        here,
-        huntSpot,
+      if (busy) return;
+      const job = this.hooks().nextJob();
+      if (!job) return;
+      this.job = job;
+      this.pickup = [...job.position] as [number, number];
+      // where the wanted car waits: its own way and distance off, 2.5 to 10 km
+      const meters = 2500 + jobRandom(job.seed, 0) * (BOUNTY_RANGE_KM * 1000 - 2500);
+      const bearing = jobRandom(job.seed, 1) * Math.PI * 2;
+      const lair = offsetPosition(job.position, Math.sin(bearing) * meters, Math.cos(bearing) * meters);
+      const road = this.host.roadNear(lair);
+      const bounty = makeBounty(
+        job.position,
+        road ?? lair,
         { name: this.host.city.name, country: this.host.city.country, coords: this.host.city.coords },
-        ((seed >>> 0) % 1_000_000) / 1_000_000,
+        jobRandom(job.seed, 2),
       );
+      bounty.id = `bounty-${job.id}`;
+      // its road not loaded yet: pinned on the nearest one once it is
+      if (!road) delete bounty.spot;
+      this.pending = bounty;
       this.offerShown = false;
       this.host.syncMissionVisuals(true);
-      this.host.say(t('mission.new', { label: t('bounty.goal') }), true);
       return;
     }
     const bounty = this.bounty;
@@ -150,6 +162,8 @@ export class Wanted {
 
   accept() {
     if (!this.pending) return;
+    if (this.job) this.hooks().take(this.job);
+    this.job = null;
     this.bounty = this.pending;
     this.pending = null;
     this.pickup = null;
@@ -165,10 +179,22 @@ export class Wanted {
   }
 
   decline() {
-    // leave the pin; approach again after a short cooldown
-    this.offerShown = false;
-    this.approachCooldown = performance.now() + 14000;
+    // it stays on the board for everybody; put to us again once we have driven off
+    if (this.job) this.hooks().pass(this.job);
     this.onOffer(null);
+    this.drop();
+  }
+
+  /** Forget the wanted on offer (passed on, or taken by somebody else). */
+  private drop() {
+    if (this.offerShown) this.onOffer(null);
+    this.job = null;
+    this.pending = null;
+    this.pickup = null;
+    this.offerShown = false;
+    this.marker?.remove();
+    this.marker = null;
+    this.host.syncMissionVisuals(true);
   }
 
   /** The wanted car shows up at its spot and comes for the player. */
@@ -202,7 +228,6 @@ export class Wanted {
       this.host.onEventResult({ kind: 'bounty', won: true, cash: bounty.reward, name: bounty.name });
       this.bounty = null;
       saveBounty(null);
-      this.offerAt = performance.now() + 60000;
     } else {
       this.host.say(t('bounty.escaped', { name: bounty?.name ?? '' }), true);
       this.host.onEventResult({ kind: 'bounty', won: false, name: bounty?.name ?? '' });

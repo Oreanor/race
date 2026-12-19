@@ -9,6 +9,7 @@ import {
   taxiFareReward,
 } from '../tuning.ts';
 import type { RideOffer } from '../offers.ts';
+import { jobRandom, type JobHooks, type JobSpot } from '../jobs/jobBoard.ts';
 
 export type TaxiFarePending = {
   goal: [number, number];
@@ -17,6 +18,8 @@ export type TaxiFarePending = {
 };
 
 export type TaxiFareState = {
+  /** the passenger on the board we drive to, or carry */
+  job: JobSpot | null;
   /** pin where the passenger waits */
   pickup: [number, number] | null;
   /** prepared fare waiting on the NPC modal */
@@ -26,21 +29,20 @@ export type TaxiFareState = {
   goal: [number, number] | null;
   /** great-circle metres pickup → goal (pay is based on this) */
   meters: number;
-  offerAt: number;
 };
 
-export function createTaxiFareState(offerDelayMs = 18000): TaxiFareState {
+export function createTaxiFareState(): TaxiFareState {
   return {
+    job: null,
     pickup: null,
     pending: null,
     active: false,
     goal: null,
     meters: 0,
-    offerAt: performance.now() + offerDelayMs,
   };
 }
 
-export type TaxiFareWorld = {
+export type TaxiFareWorld = JobHooks & {
   position: Position;
   heading: number;
   mode: 'roam' | 'arena' | 'race';
@@ -48,10 +50,8 @@ export type TaxiFareWorld = {
   bountyFight: boolean;
   errand: boolean;
   onMission: boolean;
-  avoid: [number, number][];
-  pickBeaconSpot: (here: [number, number], heading: number, seed: number, avoid: [number, number][]) => [number, number];
-  /** road spot between min..max metres from `from`, or null if the graph has nothing */
-  pickDropoff: (from: Position, minM: number, maxM: number, seed: number) => Position | null;
+  /** a road spot about `meters` from `from` in the direction `bearing` (rad), or null if none is loaded there */
+  pickDropoff: (from: Position, meters: number, bearing: number) => Position | null;
   syncMissionVisuals: (show?: boolean) => void;
   say: (text: string, toast?: boolean) => void;
   addMoney: (amount: number) => void;
@@ -69,9 +69,8 @@ function rideOf(pending: TaxiFarePending): RideOffer {
   };
 }
 
-/** Spawn / arrive at the taxi pin; while active, check drop-off. */
+/** The nearest passenger on the board; arrive at the pin; while active, check drop-off. */
 export function updateTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
-  const now = performance.now();
   const here = world.position;
   if (state.active && state.goal) {
     if (metersBetween(here, state.goal) <= TAXI_REACH_M) completeTaxiFare(state, world);
@@ -83,35 +82,38 @@ export function updateTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
       && metersBetween(here, state.pickup) <= TAXI_ARRIVE_M) offerTaxiFare(state, world);
     return;
   }
-  if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission) return;
-  if (world.busy || now < state.offerAt) return;
-  const seed = Math.round(here[0] * 1e5) ^ Math.round(here[1] * 1e5) ^ (now | 0);
-  state.pickup = world.pickBeaconSpot(here as [number, number], world.heading, seed ^ 0x7a21, world.avoid);
+  if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission || world.busy) return;
+  const job = world.nextJob();
+  if (!job) return;
+  state.job = job;
+  state.pickup = [...job.position] as [number, number];
   world.syncMissionVisuals(true);
-  world.say(t('mission.new', { label: t('taxi.goal') }), true);
+}
+
+/** Where a passenger goes: their own distance and direction, the nearest road there. */
+function dropoffOf(job: JobSpot, world: TaxiFareWorld) {
+  for (let n = 0; n < 6; n++) {
+    const meters = TAXI_MIN_M + jobRandom(job.seed, n * 2) * (TAXI_MAX_M - TAXI_MIN_M);
+    const drop = world.pickDropoff(job.position, meters, jobRandom(job.seed, n * 2 + 1) * Math.PI * 2);
+    if (drop && metersBetween(job.position, drop) >= TAXI_MIN_M * 0.55) return drop;
+  }
+  return null;
 }
 
 /** Arrive at the passenger: show the NPC modal; accept starts the fare. */
 function offerTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
-  if (!state.pickup || state.active || state.pending) return;
+  if (!state.pickup || !state.job || state.active || state.pending) return;
   const from = state.pickup;
-  const seed = Math.round(from[0] * 1e5) ^ Math.round(from[1] * 1e5) ^ (performance.now() | 0);
-  const drop = world.pickDropoff(from, TAXI_MIN_M, TAXI_MAX_M, seed);
+  const drop = dropoffOf(state.job, world);
   if (!drop) {
+    world.pass(state.job);
+    state.job = null;
     state.pickup = null;
-    state.offerAt = performance.now() + 6000;
     world.syncMissionVisuals(true);
     world.say(t('taxi.unavailable'), true);
     return;
   }
   const meters = metersBetween(from, drop);
-  if (meters < TAXI_MIN_M * 0.55) {
-    state.pickup = null;
-    state.offerAt = performance.now() + 6000;
-    world.syncMissionVisuals(true);
-    world.say(t('taxi.unavailable'), true);
-    return;
-  }
   state.pending = {
     goal: [...drop] as [number, number],
     meters,
@@ -123,6 +125,7 @@ function offerTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
 export function acceptTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
   if (!state.pending || state.active) return;
   const pending = state.pending;
+  if (state.job) world.take(state.job);
   state.active = true;
   state.goal = pending.goal;
   state.meters = pending.meters;
@@ -139,9 +142,10 @@ export function acceptTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
 
 export function declineTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
   if (!state.pending) return;
+  if (state.job) world.pass(state.job);
+  state.job = null;
   state.pending = null;
   state.pickup = null;
-  state.offerAt = performance.now() + 12000;
   world.onOffer(null);
   world.syncMissionVisuals(true);
   world.say(t('taxi.declined'), true);
@@ -155,8 +159,8 @@ function completeTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
   state.active = false;
   state.goal = null;
   state.meters = 0;
+  state.job = null;
   world.addMoney(payout);
-  state.offerAt = performance.now() + 25000;
   world.syncMissionVisuals(true);
   world.say(t('taxi.done', { reward: formatNumber(payout) }), true);
   world.onResult(payout, km);
@@ -172,9 +176,9 @@ export function suspendTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
     state.active = false;
     state.goal = null;
     state.meters = 0;
-    state.offerAt = performance.now() + 12000;
     world.say(t('taxi.aborted'), true);
   }
+  state.job = null;
   state.pickup = null;
   world.syncMissionVisuals(true);
 }

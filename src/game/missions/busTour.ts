@@ -11,6 +11,7 @@ import {
   busTourReward,
 } from '../tuning.ts';
 import type { RideOffer } from '../offers.ts';
+import { jobRandom, type JobHooks, type JobSpot } from '../jobs/jobBoard.ts';
 import type { Landmark, LandmarkKind } from '../poi.ts';
 
 export type BusTourPending = {
@@ -23,6 +24,8 @@ export type BusTourPending = {
 };
 
 export type BusTourState = {
+  /** the group on the board we drive to, or carry */
+  job: JobSpot | null;
   /** pin where the group waits */
   pickup: [number, number] | null;
   /** prepared fare waiting on the NPC modal */
@@ -34,11 +37,11 @@ export type BusTourState = {
   passengers: number;
   /** road distance used for the fare (pickup → drop-off) */
   meters: number;
-  offerAt: number;
 };
 
-export function createBusTourState(offerDelayMs = 16000): BusTourState {
+export function createBusTourState(): BusTourState {
   return {
+    job: null,
     pickup: null,
     pending: null,
     active: false,
@@ -47,11 +50,10 @@ export function createBusTourState(offerDelayMs = 16000): BusTourState {
     place: '',
     passengers: 0,
     meters: 0,
-    offerAt: performance.now() + offerDelayMs,
   };
 }
 
-export type BusTourWorld = {
+export type BusTourWorld = JobHooks & {
   position: Position;
   heading: number;
   mode: 'roam' | 'arena' | 'race';
@@ -59,9 +61,7 @@ export type BusTourWorld = {
   bountyFight: boolean;
   errand: boolean;
   onMission: boolean;
-  avoid: [number, number][];
   landmarks: readonly Landmark[];
-  pickBeaconSpot: (here: [number, number], heading: number, seed: number, avoid: [number, number][]) => [number, number];
   syncMissionVisuals: (show?: boolean) => void;
   say: (text: string, toast?: boolean) => void;
   addMoney: (amount: number) => void;
@@ -90,9 +90,8 @@ function rideOf(pending: BusTourPending): RideOffer {
   };
 }
 
-/** Spawn / board the group; while active, check hotel/museum drop-off. */
+/** The nearest group on the board; board it; while active, check hotel/museum drop-off. */
 export function updateBusTour(state: BusTourState, world: BusTourWorld) {
-  const now = performance.now();
   const here = world.position;
   if (state.active && state.goal) {
     if (metersBetween(here, state.goal) <= BUS_TOUR_REACH_M) completeBusTour(state, world);
@@ -104,32 +103,29 @@ export function updateBusTour(state: BusTourState, world: BusTourWorld) {
       && metersBetween(here, state.pickup) <= BUS_TOUR_ARRIVE_M) offerBusTour(state, world);
     return;
   }
-  if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission) return;
-  if (world.busy || now < state.offerAt) return;
-  if (!world.landmarks.length) {
-    state.offerAt = now + 12000;
-    return;
-  }
-  const seed = Math.round(here[0] * 1e5) ^ Math.round(here[1] * 1e5) ^ (now | 0);
-  state.pickup = world.pickBeaconSpot(here as [number, number], world.heading, seed ^ 0xb051, world.avoid);
+  if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission || world.busy) return;
+  if (!world.landmarks.length) return;
+  const job = world.nextJob();
+  if (!job) return;
+  state.job = job;
+  state.pickup = [...job.position] as [number, number];
   world.syncMissionVisuals(true);
-  world.say(t('mission.new', { label: t('bus.tour') }), true);
 }
 
 /** Arrive at the group: show the NPC modal; accept starts the tour. */
 function offerBusTour(state: BusTourState, world: BusTourWorld) {
-  if (!state.pickup || state.active || state.pending) return;
+  if (!state.pickup || !state.job || state.active || state.pending) return;
   const from = state.pickup;
-  const seed = Math.round(from[0] * 1e5) ^ Math.round(from[1] * 1e5) ^ (performance.now() | 0);
-  const dest = pickLandmark(from, world.landmarks, seed ^ 0x51a7);
+  const dest = pickLandmark(from, world.landmarks, state.job.seed ^ 0x51a7);
   if (!dest) {
+    world.pass(state.job);
+    state.job = null;
     state.pickup = null;
-    state.offerAt = performance.now() + 8000;
     world.syncMissionVisuals(true);
     world.say(t('bus.unavailable'), true);
     return;
   }
-  const passengers = BUS_GROUP_MIN + Math.floor(Math.random() * (BUS_GROUP_MAX - BUS_GROUP_MIN + 1));
+  const passengers = BUS_GROUP_MIN + Math.floor(jobRandom(state.job.seed, 0) * (BUS_GROUP_MAX - BUS_GROUP_MIN + 1));
   const meters = metersBetween(from, dest.place ?? dest.position);
   const place = t(`poi.${dest.kind}`);
   state.pending = {
@@ -146,6 +142,8 @@ function offerBusTour(state: BusTourState, world: BusTourWorld) {
 export function acceptBusTour(state: BusTourState, world: BusTourWorld) {
   if (!state.pending || state.active) return;
   const pending = state.pending;
+  if (state.job) world.take(state.job);
+  state.job = null;
   state.active = true;
   state.goal = pending.goal;
   state.kind = pending.kind;
@@ -167,9 +165,10 @@ export function acceptBusTour(state: BusTourState, world: BusTourWorld) {
 
 export function declineBusTour(state: BusTourState, world: BusTourWorld) {
   if (!state.pending) return;
+  if (state.job) world.pass(state.job);
+  state.job = null;
   state.pending = null;
   state.pickup = null;
-  state.offerAt = performance.now() + 14000;
   world.onOffer(null);
   world.syncMissionVisuals(true);
   world.say(t('bus.declined'), true);
@@ -188,7 +187,6 @@ function completeBusTour(state: BusTourState, world: BusTourWorld) {
   state.passengers = 0;
   state.meters = 0;
   world.addMoney(payout);
-  state.offerAt = performance.now() + 28000;
   world.syncMissionVisuals(true);
   world.say(t('bus.done', { n: formatNumber(passengers), place, reward: formatNumber(payout) }), true);
   world.onResult(payout, passengers, kind, place);
@@ -207,9 +205,9 @@ export function suspendBusTour(state: BusTourState, world: BusTourWorld) {
     state.place = '';
     state.passengers = 0;
     state.meters = 0;
-    state.offerAt = performance.now() + 14000;
     world.say(t('bus.aborted'), true);
   }
+  state.job = null;
   state.pickup = null;
   world.syncMissionVisuals(true);
 }
