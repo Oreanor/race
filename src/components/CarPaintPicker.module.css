@@ -34,11 +34,11 @@
 @media(max-height:680px){
   .panel{gap:7px}
 }
-/* The menu's, in the left half beside the numbers: a row of titled squares (body, wheels,
-   decals), each dropping its choices, and the wheels' sliders under them; nothing stretched. */
+/* The menu's, in the left half beside the numbers: a row of titled squares (body with its
+   decals under the colour, wheels), each dropping its choices, and the wheels' sliders under them; nothing stretched. */
 .open{
   position:relative;min-width:0;flex-shrink:0;display:grid;justify-content:start;align-content:start;gap:8px 14px;
-  grid-template-areas:"body wheels decals";
+  grid-template-areas:"body wheels";
   color:var(--ui-ink);font:13px/1.2 var(--ui-font);
 }
 .section{display:grid;justify-items:start;align-content:start;gap:4px}
@@ -47,6 +47,8 @@
 .open .slide{grid-template-columns:5.8em 84px 3.2em;gap:6px}
 .wheels{display:flex;align-items:center;gap:10px}
 .open .wheels .squares{flex-direction:column;align-items:start}
+.open .bodySquares{flex-direction:column;align-items:start}
+.open .bodySquares .decals{align-self:start}
 .open .squares{gap:6px;align-items:center}
 .open .squareButton{padding:2px 4px 2px 2px}
 .noInsignia{display:block;box-sizing:border-box;border-radius:50%;border:2px dashed var(--ui-muted);opacity:.6}

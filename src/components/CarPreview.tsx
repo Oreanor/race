@@ -226,12 +226,14 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
       level = Math.cos(elevation);
       model.rotation.y = look.turn;
       zoom.current = kept?.zoom ?? 1;
-      view = target = kept ? { ...kept.view } : viewOf(model.rotation.y);
+      // the frame from the model as it is now, for the kept turn: a kept frame was measured on the
+      // model of its day (rebuilt since) or before a turn, and left cars off the middle
+      view = target = viewOf(model.rotation.y);
       frameCar();
     };
     const keepPose = () => {
       if (!model || !shownId || !view || seedOf.current !== undefined) return;
-      writeCarPose(shownId, { turn: model.rotation.y, elevation, zoom: zoom.current, view: { ...view } });
+      writeCarPose(shownId, { turn: model.rotation.y, elevation, zoom: zoom.current, view: { ...(target ?? view) } });
     };
     const display = (m: THREE.Object3D, car: Car) => {
       const paint = garagePaint(m);
@@ -344,9 +346,11 @@ export default function CarPreview({ car, cars, onTools, look, seed }: {
     const onUp = (e: PointerEvent) => {
       if (!dragging) return;
       dragging = false;
-      keepPose();
       el.style.cursor = 'grab';
-      // the frame stays where it was: the player turned the car and frames it as they like
+      // the frame follows the car to where it was turned, easing (the zoom stays the player's):
+      // a frame kept from before the turn cut a car turned side on at its ends
+      if (model) target = viewOf(model.rotation.y);
+      keepPose();
       try { el.releasePointerCapture(e.pointerId); } catch { /* already released */ }
     };
     const onWheel = (e: WheelEvent) => {

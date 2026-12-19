@@ -17,20 +17,22 @@ import styles from './CarPaintPicker.module.css';
 export function CarTools({ carId, paint, decals, stance, open }: {
   carId: string; paint?: GaragePaint; decals?: Stripes; stance?: StanceRange; open?: boolean;
 }) {
-  // in the menu: a row of titled squares (the body's colour, the rims, what is stuck on), each
+  // in the menu: a row of titled squares (the body's colour with what is stuck on it, the rims), each
   // dropping its choices, and the wheels' three short sliders under them
   if (open) return (
     <div className={styles.open}>
-      {paint && <Section title={t('tools.body')} area="body"><BodyMenu carId={carId} paint={paint} /></Section>}
-      {stance && <OpenStance carId={carId} range={stance} />}
-      {paint && (decals || paint.insignia) && (
-        <Section title={t('tools.decals')} area="decals">
-          <div className={styles.squares}>
+      {/* the body's colour, and under it what is stuck on the body (stripes, markings), as the
+          wheels' column has the rims over their colour */}
+      {paint && (
+        <Section title={t('tools.body')} area="body">
+          <div className={`${styles.squares} ${styles.bodySquares}`}>
+            <BodyMenu carId={carId} paint={paint} />
             {decals && <Decals carId={carId} paint={paint} decals={decals} />}
             {paint.insignia && <InsigniaMenu carId={carId} paint={paint} />}
           </div>
         </Section>
       )}
+      {stance && <OpenStance carId={carId} range={stance} />}
     </div>
   );
   return (

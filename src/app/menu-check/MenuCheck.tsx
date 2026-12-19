@@ -10,7 +10,7 @@ import { useDragLayout } from './useDragLayout';
  * The menu's car card and trip plaque as the game shows them before setting off, without the
  * city, the map or the save: for laying out the card, the paint and the wheels quickly.
  * Every car is ours here. What is changed is saved like in the game (it is the same storage).
- * ?car=<id or model file> opens on that car; ?night=1 the night theme; ?bg=#hex the backdrop.
+ * ?car=<id or model file> opens on that car; ?tools=1 the paint and the wheels under it; ?night=1 the night theme; ?bg=#hex the backdrop.
  * "Move" (or the M key) drags the plaques and the controls in them instead of using them
  * (Shift: the one around); the offsets are listed to copy into the CSS, and kept over reloads.
  */
@@ -50,6 +50,8 @@ function Menu({ params }: { params: URLSearchParams }) {
                 <CarShowroom cars={line} index={index} onIndex={setIndex} money={1_000_000} owned={owned} onBuy={() => {}}
                   // ?lot=<id>: dealt as a showroom in town is, each card by chance
                   lotId={params.get('lot') ?? undefined}
+                  // ?tools=1: the paint and the wheels open under the card, as on a new game's menu
+                  toolsOpen={params.get('tools') === '1'}
                   top={
                     <div className="intro-trip">
                       <label className="intro-field">
