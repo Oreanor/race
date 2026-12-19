@@ -1412,6 +1412,8 @@ export default function Game() {
       {!driving && (
         <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>
           <div className="map-loader-bg" aria-hidden={brandRising} />
+          {/* on the dev server only: the check stands, a click away from the menu */}
+          {process.env.NODE_ENV === 'development' && introIn && <a className="dev-stands-link" href="/stands">Стенды</a>}
           <div className="brand-stage-stack">
             <a ref={loadingLogo} className="brand stage-brand" href="/" aria-label="Omni Rider"
               onClick={(e) => { if (e.target instanceof Element && e.target.closest('.brand-icon')) e.preventDefault(); }}>
