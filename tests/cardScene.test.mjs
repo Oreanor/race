@@ -5,7 +5,7 @@ import * as THREE from 'three';
 
 const { cardControls, cardPose } = await import('../src/components/cardControls.ts');
 const { measureCar, viewOf, frameCamera, cardFrame } = await import('../src/components/cardScene.ts');
-const { nightCard } = await import('../src/components/cardPlace.ts');
+const { cardPlace, nightCard, SCENERY_DISTANCE } = await import('../src/components/cardPlace.ts');
 const { cardFire } = await import('../src/components/cardFire.ts');
 const { cars } = await import('../src/config/vehicle.config.ts');
 const { writeCarPose } = await import('../src/game/save.ts');
@@ -26,11 +26,16 @@ test('only the walker, tracked tank and Hunter get night cards', () => {
   assert.deepEqual(cars.filter(c => nightCard(c.id)).map(c => c.id).sort(), ['30', '34', '40']);
 });
 
-test('the volley follows the gun sockets, lasts one burst and leaves the cached model clean', t => {
+function mockCanvas(t) {
   globalThis.document = { createElement: () => ({ getContext: () => ({
     createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+    getImageData: () => ({ data: new Uint8ClampedArray(512 * 512 * 4) }), putImageData() {},
   }) }) };
   t.after(() => { delete globalThis.document; });
+}
+
+test('the volley follows the gun sockets, lasts one burst and leaves the cached model clean', t => {
+  mockCanvas(t);
   const pivot = new THREE.Group();
   const guns = ['muzzle-laser', 'muzzle-mg', 'muzzle-rocket'].map(name => {
     const gun = new THREE.Object3D();
@@ -106,6 +111,31 @@ test('older poses keep their angles and a new scene angle belongs to just one ve
   assert.equal(cardPose('15').sceneTurn, -1.25);
   assert.equal(cardPose('22').sceneTurn, 0);
   assert.equal(cardPose('15', 'dealer').sceneTurn, 0);
+});
+
+test('the dragon stands on all four feet with its tail on dry sand through a full turn', async t => {
+  const { DRAGON_ID } = await import('../src/game/mech/MechSpec.ts');
+  const { loadCar, disposeObject } = await import('../src/rendering/vehicleLayer/carModel.ts');
+  const model = await loadCar(cars.find(car => car.id === DRAGON_ID));
+  t.after(() => disposeObject(model));
+  const fit = measureCar(model);
+  const floor = fit.y + fit.foot.floor;
+  const feet = model.getObjectsByProperty('name', 'dragon-foot');
+  assert.equal(feet.length, 4);
+  for (const foot of feet) {
+    const sole = new THREE.Box3().setFromObject(foot, true).min.y;
+    assert.ok(Math.abs(sole - floor) < 0.01 * model.scale.y, `sole ${sole}, floor ${floor}`);
+  }
+  const tail = new THREE.Box3().setFromObject(model.getObjectByName('dragon-tail'), true);
+  assert.ok(tail.min.y >= floor && tail.min.y - floor < 0.05 * model.scale.y);
+
+  mockCanvas(t);
+  const place = cardPlace(DRAGON_ID);
+  t.after(() => place.dispose());
+  const ocean = place.world.getObjectByName('ocean');
+  assert.ok(ocean);
+  const shore = new THREE.Box3().setFromObject(ocean).max.z;
+  assert.ok(shore < -fit.reach * SCENERY_DISTANCE / fit.distance);
 });
 
 test('the perspective frame fits both ends of a long vehicle through a full turn', () => {

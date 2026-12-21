@@ -1,7 +1,7 @@
 import { loadCarDecals, loadCarInsignia, loadCarPaint, loadCarStance } from '@/game/save';
 import { TONES, toneId } from '@/rendering/vehicleLayer/garagePaint';
 import { COPTER_CUT, TANK_CUT } from '@/rendering/mech/walkerParts';
-import { HUNTER_ID, TANK_ID } from '@/game/mech/MechSpec';
+import { DRAGON_ID, HUNTER_ID, TANK_ID } from '@/game/mech/MechSpec';
 import { cars, decalsByDefault } from '@/config/vehicle.config';
 import { cardPose } from '../cardControls.ts';
 import { nightCard } from '../cardPlace.ts';
@@ -20,7 +20,8 @@ export function stickerKey(id: string, pose = cardPose(id)) {
   const { turn, sceneTurn, elevation, zoom, pan } = pose;
   const { ride, track, rim, tint, tyre } = loadCarStance(id);
   const version = id === HUNTER_ID ? `night-copter-${COPTER_CUT}`
-    : id === TANK_ID ? `night-tank-${TANK_CUT}` : nightCard(id) ? 2 : 1;
+    : id === TANK_ID ? `night-tank-${TANK_CUT}`
+    : id === DRAGON_ID ? 'dragon-beach-1' : nightCard(id) ? 2 : 1;
   const visual = visuals.get(id);
   return JSON.stringify([version, visual?.model, visual?.paint, turn, sceneTurn, elevation, zoom, pan.x, pan.y, ride, track, rim, tint, tyre,
     loadCarPaint(id), ...TONES.map(k => loadCarPaint(toneId(id, k))), loadCarDecals(id, visual?.stripes), loadCarInsignia(id)]);

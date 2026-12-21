@@ -86,6 +86,15 @@ test('the Hunter and tracked tank photos follow their respective sculpture revis
   }
 });
 
+test('the album replaces a saved dragon photo from before the standing pose', async () => {
+  const { DRAGON_ID } = await import('../src/game/mech/MechSpec.ts');
+  const old = JSON.parse(stickerKey(DRAGON_ID));
+  old[0] = 1;
+  album.set(DRAGON_ID, { key: JSON.stringify(old), blob: await shot() });
+  assert.equal(await savedSticker(DRAGON_ID), undefined);
+  album.delete(DRAGON_ID);
+});
+
 test('a stolen vehicle is only filed once it joins the garage and reuses its reward picture', async () => {
   const preview = await picture('15', shot, false);
   assert.equal(await savedSticker('15', false), preview);

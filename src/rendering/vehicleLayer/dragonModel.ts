@@ -178,7 +178,7 @@ function dragonMaterials() {
   return mats;
 }
 
-export function buildDragon(_paint?: string, _accent?: string): DragonModel {
+export function buildDragon(_paint?: string, _accent?: string, { standing = false } = {}): DragonModel {
   const mats = dragonMaterials();
   const root = new THREE.Group();
   root.name = 'car-model';
@@ -1627,7 +1627,6 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
       piston.rod.scale.y = Math.max(0.1, Math.min(Math.max(1, (reach - sleeve + 0.15) / piston.rodLength), (reach - 0.1) / piston.rodLength));
     }
   };
-  legs.forEach(({ spec }, index) => pose(index, spec.home.clone().applyMatrix4(spiderPartMatrix(spec.frame ?? hull, hull)), up));
 
   // Give at the joint just enough for the posed limb to clear the ground. Measure
   // the mesh since a rotated wing's bounding box can reach metres below its tip.
@@ -1642,6 +1641,17 @@ export function buildDragon(_paint?: string, _accent?: string): DragonModel {
     }
     joint.rotation[axis] = raised;
   };
+  // The showroom has no SpiderRig to settle the body, feet and tail on the street.
+  if (standing) {
+    hull.position.y = -STAND_DROP;
+    clearGround(tail[0], 'x', 0, 0);
+  }
+  legs.forEach(({ spec }, index) => {
+    const home = spec.home.clone().applyMatrix4(spiderPartMatrix(spec.frame ?? hull, hull));
+    if (standing) home.y = 0;
+    pose(index, home, up);
+  });
+
   let limp: { position: THREE.Vector3; rotation: THREE.Quaternion; feet: { point: THREE.Vector3; normal: THREE.Vector3 }[];
     rear: THREE.Euler; necks: THREE.Euler[][]; heads: THREE.Euler[]; jaws: number[]; tail: THREE.Euler[];
     wings: { x: number; y: number; z: number; swing: number; twist: THREE.Quaternion; upper: number; fore: number; fingers: number[]; whip: number; arch: number }[] } | undefined;

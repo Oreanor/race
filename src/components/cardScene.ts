@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { outlineMiddle } from './outlineMiddle.ts';
-import { cardPlace } from './cardPlace.ts';
+import { cardPlace, SCENERY_DISTANCE } from './cardPlace.ts';
 import { cardFire } from './cardFire.ts';
 
 export type View = { x: number; y: number; w: number; h: number };
@@ -26,7 +26,9 @@ export function measureCar(m: THREE.Object3D): CarFit {
   // nose drew the box's middle two metres ahead of the wings, and it swung round its nose root.
   // Along its length only: across, a vehicle is its own mirror, so the box's middle is it.
   mid.z = outlineMiddle(m, mid.z);
-  let reach = 0;
+  // A rotated shin's bounding box can reach below the sole. Measure the floor
+  // from the same vertices as the silhouette, before sampling it.
+  let reach = 0, floor = Infinity;
   const sample: number[] = [];
   let total = 0;
   m.traverseVisible(part => { if (part instanceof THREE.Mesh) total += part.geometry.getAttribute('position')?.count ?? 0; });
@@ -36,6 +38,7 @@ export function measureCar(m: THREE.Object3D): CarFit {
     if (!(part instanceof THREE.Mesh)) return;
     if (part instanceof THREE.InstancedMesh || part instanceof THREE.SkinnedMesh) {
       const bounds = new THREE.Box3().setFromObject(part);
+      floor = Math.min(floor, bounds.min.y - mid.y);
       const x = Math.max(Math.abs(bounds.min.x - mid.x), Math.abs(bounds.max.x - mid.x));
       const z = Math.max(Math.abs(bounds.min.z - mid.z), Math.abs(bounds.max.z - mid.z));
       const radius = Math.hypot(x, z);
@@ -49,6 +52,7 @@ export function measureCar(m: THREE.Object3D): CarFit {
     if (!vertices) return;
     for (let i = 0; i < vertices.count; i++) {
       part.getVertexPosition(i, point).applyMatrix4(part.matrixWorld).sub(mid);
+      floor = Math.min(floor, point.y);
       const radius = Math.hypot(point.x, point.z);
       reach = Math.max(reach, radius);
       if (i % stride === 0) sample.push(point.x, point.y, point.z);
@@ -57,12 +61,13 @@ export function measureCar(m: THREE.Object3D): CarFit {
   m.position.x -= mid.x;
   m.position.z -= mid.z;
   reach ||= Math.max(0.1, Math.hypot(size.x, size.z) / 2);
+  if (!Number.isFinite(floor)) floor = box.min.y - mid.y;
   const empty = box.isEmpty();
   return {
     // The same lens for the car and its surroundings. Even a tall mech fits inside the orbit.
     reach, height: size.y, y: mid.y, distance: 2.85 * Math.max(reach, size.y * 0.75), points: new Float32Array(sample),
     foot: empty ? { minX: -1, maxX: 1, minZ: -1, maxZ: 1, floor: -0.5 }
-      : { minX: box.min.x - mid.x, maxX: box.max.x - mid.x, minZ: box.min.z - mid.z, maxZ: box.max.z - mid.z, floor: box.min.y - mid.y },
+      : { minX: box.min.x - mid.x, maxX: box.max.x - mid.x, minZ: box.min.z - mid.z, maxZ: box.max.z - mid.z, floor },
   };
 }
 
@@ -235,7 +240,7 @@ export function renderCard(st: CardStage, renderer: THREE.WebGLRenderer, scene: 
     scenery.setSize(w, h);
     lens.copy(camera);
     lens.position.y -= fit.y + fit.foot.floor;
-    lens.position.multiplyScalar(9.4 / fit.distance);
+    lens.position.multiplyScalar(SCENERY_DISTANCE / fit.distance);
     place.turn(angle, key.position, lens);
     key.position.multiplyScalar(Math.max(1, fit.reach * 2, fit.height) * 2).add(key.target.position);
     renderer.setRenderTarget(scenery);

@@ -544,7 +544,7 @@ export const sculptureOf = (path: string) => SCULPTURES[path];
  */
 export async function loadCar(car: Car, withFar = false, accent?: string, nearLater = false) {
   if (car.path === DINO_PATH) return buildDinoMech(car.color, accent).root;
-  if (car.path === DRAGON_PATH) return buildDragon(car.color, accent).root;
+  if (car.path === DRAGON_PATH) return buildDragon(car.color, accent, { standing: true }).root;
   if (car.path === WORM_PATH) return buildWorm().root;
   if (car.path === FIGHTER_PATH) return buildFighter(car.color, accent);
   if (car.path === SPIDER_PATH) return buildSpider(car.color, accent).root;

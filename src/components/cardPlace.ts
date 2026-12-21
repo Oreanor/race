@@ -12,7 +12,7 @@ import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, HUNTER_ID, POLICE_COPTER_ID, MECH_I
 
 // A small, self-contained location for each photograph. A full ring around the subject, so
 // the photographer can look in any direction without loading the map or any of its tiles.
-type Place = 'quay' | 'riviera' | 'square' | 'alpine' | 'paris' | 'desert' | 'runway' | 'skyline' | 'night';
+type Place = 'quay' | 'riviera' | 'square' | 'alpine' | 'paris' | 'desert' | 'runway' | 'skyline' | 'night' | 'beach';
 type Sight = 'lighthouse' | 'bridge' | 'clock' | 'wheel' | 'windmill' | 'torii' | 'volcano' | 'castle'
   | 'kremlin' | 'stonehenge' | 'ostankino' | 'circuit' | 'mesa' | 'station' | 'peaks' | 'viaduct';
 
@@ -55,7 +55,7 @@ const PLACES: Record<string, [Place, Sight?, number?, boolean?]> = {
   [TANK_ID]: ['night', undefined, -0.07],
   [DINO_ID]: ['alpine', 'volcano', 0.05, true],
   [LIZARD_ID]: ['quay', 'torii', -0.4, true],
-  [DRAGON_ID]: ['alpine', 'castle', -0.42, true],
+  [DRAGON_ID]: ['beach', undefined, 0, true],
   [BATTLE_TANK_ID]: ['alpine', 'peaks', 0.36, true],
   [WORM_ID]: ['desert', undefined, -0.1, true],
   [HUNTER_ID]: ['night', undefined, 0.08],
@@ -65,6 +65,9 @@ const PLACES: Record<string, [Place, Sight?, number?, boolean?]> = {
 };
 
 export const nightCard = (id: string) => PLACES[id]?.[0] === 'night';
+
+/** Radius of the camera's orbit in the miniature landscape. */
+export const SCENERY_DISTANCE = 9.4;
 
 /** Repeated solids, including the windows and their trim, cost one draw per shape. */
 class Scenery {
@@ -114,7 +117,7 @@ class Scenery {
 }
 
 function trees(place: Place) {
-  const palm = place === 'riviera' || place === 'desert';
+  const palm = place === 'riviera' || place === 'desert' || place === 'beach';
   const g = createFloraModel(palm ? 'tree_palm' : place === 'alpine' ? 'tree_spruce' : 'tree_round', 'far');
   const { aPart, aCenter } = g.attributes;
   const colors = new THREE.BufferAttribute(new Float32Array(aPart.count * 3), 3);
@@ -131,7 +134,7 @@ function trees(place: Place) {
 // A small tile in world space. Even looking straight down the surface turns with its street.
 function street(place: Place, random: () => number) {
   const stone = place === 'square' || place === 'paris' || place === 'quay';
-  const sand = place === 'desert';
+  const sand = place === 'desert' || place === 'beach';
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
@@ -221,6 +224,71 @@ function waterfront(s: Scenery, random: () => number, sunset: boolean, lighthous
   s.post(0x404552, 8, 4.39, -27, 1.95, 0.16, 1.95);
   s.post(0xffde89, 8, 4.82, -27, 1.26, 0.7, 1.26);
   s.peak(0xb5392d, 8, 5.52, -27, 2.4, 0.73, 2.4, 0.78);
+}
+
+function beach(s: Scenery, random: () => number) {
+  // Cross section from the horizon through two breakers to the wet sand. The
+  // nearest wash stays outside the full turning circle of the dragon's tail.
+  const bands = [
+    [130, 0.01, 0x9b839f], [55, 0.01, 0x526993], [23, 0.01, 0x317d9d],
+    [14, 0.01, 0x459fae], [11, 0.12, 0x76c7c9], [10.8, 0.13, 0xffefd8],
+    [10.45, 0.08, 0xbce6d8], [10.1, 0.01, 0x4398a1], [7, 0.01, 0x73c1bc],
+    [6, 0.08, 0xa2dcd1], [5.8, 0.08, 0xfff6df], [5.4, 0.02, 0xffebce],
+    [5.3, 0.01, 0xbd9284], [4.3, 0.01, 0xe7b48c],
+  ];
+  const steps = 240;
+  const sea = new THREE.PlaneGeometry(1, 1, steps, bands.length - 1);
+  const points = sea.attributes.position;
+  const colors = new THREE.BufferAttribute(new Float32Array(points.count * 3), 3);
+  const color = new THREE.Color();
+  for (let i = 0; i <= steps; i++) {
+    const u = 2 * i / steps - 1;
+    const x = 16 * u + 114 * u ** 3;
+    const wash = 0.33 * Math.sin(x * 1.4) + 0.12 * Math.sin(x * 4.1) + random() * 0.13;
+    for (const [j, [distance, height, tint]] of bands.entries()) {
+      const k = j * (steps + 1) + i;
+      const z = -distance + wash + 0.24 * Math.sin(x + distance) + 0.15 * Math.cos(3 * x + 2.8 * distance);
+      points.setXYZ(k, x, height, z);
+      color.setHex(tint);
+      colors.setXYZ(k, color.r, color.g, color.b);
+    }
+  }
+  sea.setAttribute('color', colors);
+  const water = new THREE.Mesh(sea, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, toneMapped: false }));
+  water.name = 'ocean';
+  s.root.add(water);
+
+  // Sunlight breaks up into short glints on the water.
+  const sunX = -10.5, sunZ = -66;
+  skyDisc(s, 'sun', sunX, 3.8, sunZ, 18);
+  const reflection = sunX / (SCENERY_DISTANCE - sunZ);
+  for (let i = 0; i < 720; i++) {
+    const d = 6.8 + random() ** 2 * 51;
+    const gold = i % 4 === 0;
+    const x = gold ? (d + SCENERY_DISTANCE) * (reflection + (random() - 0.5) * 0.09) : (random() - 0.5) * (d + 36);
+    const tint = gold ? (i % 8 ? 0xffb370 : 0xfff5c2) : (i % 3 ? 0x85cbce : 0xffe6ce);
+    s.lit(tint, x, 0.022, -d, (0.12 + random() * 0.62) * d / 16, 0.012, 0.04 + random() * d * 0.01, random() * 0.2 - 0.1);
+  }
+  // Thin banks of clouds leave a clear strip of sky at the horizon.
+  for (const [x, y] of [[-13, 2.6], [0.8, 4.6], [11, 2.1], [22, 6], [-39, 3]]) {
+    for (let i = -3; i <= 3; i++) {
+      const h = (4 - Math.abs(i)) * (0.12 + 0.18 * random());
+      s.hill(0xffc1a8, x + i * 1.45, y + h * 0.3, -48, 3 + random() * 3, h, 1.5);
+    }
+  }
+  // The headlands and palms come into view when looking along the beach or inland.
+  const palm = trees('beach');
+  for (let i = -5; i <= 5; i++) {
+    const x = i * 6;
+    s.hill(0x507673, x, -1, 27 + random() * 3, 16, 6 + random() * 11, 15, random());
+    s.hill(0xe4b286, x, -0.6, 18 + random() * 3, 13, 2.4 + random() * 3, 8, random());
+    const scale = 0.28 + random() * 0.17;
+    s.add(palm, 0xffffff, x + random() * 3, 0, 12 + random() * 3, scale, scale, scale, random() * 6);
+  }
+  for (const side of [-1, 1]) for (let i = 0; i < 8; i++) {
+    const h = 1 + random() * 4;
+    s.hill(0x595c72, side * (21 + random() * 9), -0.6, 6 - i * 2.7, h * 1.6, h, h, random());
+  }
 }
 
 function monument(s: Scenery, parts: Map<string, THREE.BufferGeometry>, palette: Record<string, string>,
@@ -385,6 +453,27 @@ function airfield(s: Scenery) {
   s.post(0xc04236, 6, 9.5, -26, 0.12, 3, 0.12);
 }
 
+function skyDisc(s: Scenery, kind: 'sun' | 'moon', x: number, y: number, z: number, size: number) {
+  const disc = document.createElement('canvas');
+  disc.width = disc.height = 256;
+  const pen = disc.getContext('2d')!;
+  const glow = pen.createRadialGradient(128, 128, 0, 128, 128, 128);
+  const warm = kind === 'sun';
+  glow.addColorStop(0, '#fff');
+  glow.addColorStop(0.255, warm ? '#ffefac' : '#c6e8ff');
+  glow.addColorStop(0.26, warm ? '#ffbb6599' : '#8fbaff8c');
+  glow.addColorStop(0.49, warm ? '#ff92403d' : '#648dff35');
+  glow.addColorStop(1, warm ? '#ff763300' : '#325fff00');
+  pen.fillStyle = glow;
+  pen.fillRect(0, 0, 256, 256);
+  const map = new THREE.CanvasTexture(disc);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map, fog: false, toneMapped: false, depthWrite: false }));
+  sprite.position.set(x, y, z);
+  sprite.scale.setScalar(size);
+  s.root.add(sprite);
+}
+
 /** A ring of dark towers, with a different foreground for each of the three machines. */
 function nightDistrict(s: Scenery, id: string, random: () => number) {
   const amber = 0xff7629, ice = 0x59dfff, alarm = 0xff283a;
@@ -407,23 +496,7 @@ function nightDistrict(s: Scenery, id: string, random: () => number) {
     }
   }
   // Moon, with a blue halo above the roofline.
-  const disc = document.createElement('canvas');
-  disc.width = disc.height = 256;
-  const pen = disc.getContext('2d')!;
-  const glow = pen.createRadialGradient(128, 128, 0, 128, 128, 128);
-  glow.addColorStop(0, '#fff');
-  glow.addColorStop(0.255, '#c6e8ff');
-  glow.addColorStop(0.26, '#8fbaff8c');
-  glow.addColorStop(0.49, '#648dff35');
-  glow.addColorStop(1, '#325fff00');
-  pen.fillStyle = glow;
-  pen.fillRect(0, 0, 256, 256);
-  const map = new THREE.CanvasTexture(disc);
-  map.colorSpace = THREE.SRGBColorSpace;
-  const moon = new THREE.Sprite(new THREE.SpriteMaterial({ map, fog: false, toneMapped: false, depthWrite: false }));
-  moon.position.set(id === TANK_ID ? 18 : -16, id === MECH_ID ? 14 : 9.5, -63);
-  moon.scale.setScalar(16);
-  s.root.add(moon);
+  skyDisc(s, 'moon', id === TANK_ID ? 18 : -16, id === MECH_ID ? 14 : 9.5, -63, 16);
   for (let i = 0; i < 600; i++) {
     const a = random() * Math.PI * 2;
     s.lit(0xbde2ff, 62 * Math.cos(a), 4 + random() * 16, 62 * Math.sin(a), 0.1, 0.1, 0.1);
@@ -461,6 +534,7 @@ function nightDistrict(s: Scenery, id: string, random: () => number) {
 
 export function cardPlace(id: string) {
   const [place, sight, angle, dusk] = PLACES[id] ?? ['skyline'];
+  const ocean = place === 'beach';
   const coast = place === 'quay' || place === 'riviera' || place === 'skyline';
   const city = place === 'square' || place === 'paris';
   let seed = 193;
@@ -468,25 +542,26 @@ export function cardPlace(id: string) {
   const random = () => ((seed = Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
   const night = place === 'night';
   const sunset = !night && (dusk ?? (place === 'skyline' || random() < 0.23));
-  const haze = night ? 0x375692 : sunset ? 0xffc7a2 : 0xe9f3f5;
+  const haze = night ? 0x375692 : ocean ? 0xffb58b : sunset ? 0xffc7a2 : 0xe9f3f5;
   const s = new Scenery();
   const world = new THREE.Scene();
   world.fog = new THREE.FogExp2(haze, 0.016);
-  const sky = new THREE.SphereGeometry(130, 48, 36);
+  const sky = new THREE.SphereGeometry(130, 48, ocean ? 96 : 36);
   const colors = new THREE.BufferAttribute(new Float32Array(sky.attributes.position.count * 3), 3);
   const horizon = new THREE.Color(haze), zenith = new THREE.Color(night ? 0x03051a : sunset ? 0x706baa : 0x4185d7);
   const color = new THREE.Color();
   for (let i = 0; i < colors.count; i++) {
     const y = sky.attributes.position.getY(i);
-    color.lerpColors(horizon, zenith, THREE.MathUtils.smoothstep(y, -4, night ? 19 : 25));
+    color.lerpColors(horizon, zenith, THREE.MathUtils.smoothstep(y, -4, ocean ? 17 : night ? 19 : 25));
     colors.setXYZ(i, color.r, color.g, color.b);
   }
   sky.setAttribute('color', colors);
   s.root.add(new THREE.Mesh(sky, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.BackSide })));
   const road = street(place, random);
-  if (coast) road.position.z = 70;
+  if (coast || ocean) road.position.z = 70;
   s.root.add(road);
   if (night) nightDistrict(s, id, random);
+  else if (ocean) beach(s, random);
   else for (let i = 0; i < 38; i++) {
     const a = i * 2 * Math.PI / 38;
     const height = (place === 'alpine' ? 9 : 4) * (0.6 + random());
@@ -523,7 +598,8 @@ export function cardPlace(id: string) {
     }
   }
   if (place === 'square' && (!sight || sight === 'ostankino')) shops(s, random, sight ? -38 : -14, 7);
-  if (!night && place !== 'runway' && place !== 'desert') {
+  const roadside = !night && !ocean && place !== 'runway';
+  if (roadside && place !== 'desert') {
     // The row across the street faces the camera from the opposite direction.
     const opposite = new Scenery();
     shops(opposite, random, -16, 7);
@@ -531,7 +607,7 @@ export function cardPlace(id: string) {
     opposite.root.rotation.y = Math.PI;
     s.root.add(opposite.root);
   }
-  if (!night && place !== 'runway') {
+  if (roadside) {
     const tree = trees(place);
     for (const side of [-1, 1]) {
       if (place !== 'desert') {
@@ -559,7 +635,8 @@ export function cardPlace(id: string) {
   // Place the landmark beside the subject in the opening view.
   const yaw = angle ?? (place === 'paris' ? 0.055 : 0);
   const sun = new THREE.DirectionalLight(night ? 0x759cff : sunset ? 0xffd0a6 : 0xfff1de, night ? 0.72 : 2.1);
-  sun.position.set(random() < 0.5 ? -4 : 4, sunset ? 3 : 6, 4).multiplyScalar(5);
+  if (ocean) sun.position.set(-4, 3.5, -2.5).multiplyScalar(5);
+  else sun.position.set(random() < 0.5 ? -4 : 4, sunset ? 3 : 6, 4).multiplyScalar(5);
   sun.castShadow = true;
   sun.shadow.mapSize.set(1024, 1024);
   Object.assign(sun.shadow.camera, { left: -24, right: 24, bottom: -24, top: 24, far: 85 });
