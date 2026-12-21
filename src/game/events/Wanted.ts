@@ -16,7 +16,7 @@ type Indicator = { element: HTMLElement; arrow: HTMLElement; title: HTMLElement;
 
 /** What the hunt for a wanted car needs from the game. */
 export interface WantedHost {
-  /** we drive a car that takes wanted jobs (the police, the Batmobile) */
+  /** we drive a car that takes wanted jobs (police vehicles, the Batmobile) */
   canHuntBounty(): boolean;
   mode: 'roam' | 'arena' | 'race';
   /** some dialog is up */
@@ -57,7 +57,7 @@ export interface WantedHost {
 }
 
 /**
- * A wanted car (for the police and the Batmobile): now and then a pin offers the job; take
+ * A wanted car (for the police and the Batmobile): a fixed pin offers the job; take
  * it and the wanted car waits at its spot within 10 km — get close and it comes for us.
  * Wreck it for the reward; lose and it waits there for another go.
  */
@@ -69,7 +69,8 @@ export class Wanted {
   pickup: [number, number] | null = null;
   /** the board's job behind the pin */
   private job: JobSpot | null = null;
-  private retryAt = 0;
+  private leftFight: string | null = null;
+  private checkedRoads = -1;
   offerShown = false;
   /** fighting the wanted car now */
   fight = false;
@@ -81,17 +82,13 @@ export class Wanted {
 
   private hooks() {
     return this.host.wantedJobs((job) => {
-      if (this.bounty?.id !== `bounty-${job.id}`) return;
-      this.bounty = null;
-      saveBounty(null);
-      this.host.syncMissionVisuals(true);
+      if (this.job === job) this.drop();
     });
   }
 
-  /** The wanted on the board nearest us; take the job and hunt within 10 km. Police cars only. */
+  /** The wanted on the board nearest us; take the job and hunt within 10 km. Police vehicles and the Batmobile. */
   update() {
     if (!this.host.canHuntBounty()) return;
-    const now = performance.now();
     const here = this.host.vehicle.position;
     if (this.pending && !this.bounty && this.job && this.host.isTaken(this.job.id)) this.drop();
     if (this.pending && !this.bounty) {
@@ -121,13 +118,14 @@ export class Wanted {
       const road = this.host.roadNear(lair);
       const bounty = makeBounty(
         job.position,
-        road ?? lair,
+        lair,
         { name: this.host.city.name, country: this.host.city.country, coords: this.host.city.coords },
         jobRandom(job.seed, 2),
       );
       bounty.id = `bounty-${job.id}`;
       // its road not loaded yet: pinned on the nearest one once it is
-      if (!road) delete bounty.spot;
+      if (road) bounty.spot = [...road];
+      else { delete bounty.spot; bounty.origin = [...job.position]; }
       this.pending = bounty;
       this.offerShown = false;
       this.host.syncMissionVisuals(true);
@@ -135,21 +133,39 @@ export class Wanted {
     }
     const bounty = this.bounty;
     if (this.fight || this.host.mode !== 'roam') return;
-    // Old saves without a spot: pin one nearby once roads are loaded.
-    if (!bounty.spot && kilometres(here, bounty.place.coords) <= BOUNTY_RANGE_KM) {
-      const node = this.host.trafficNetwork.nearest(bounty.place.coords, new Set(), 0, BOUNTY_RANGE_KM * 1000);
-      if (node) {
-        bounty.spot = [...node.position] as [number, number];
+    // An unloaded destination must not snap to the first road by the player.
+    if (!bounty.spot && metersBetween(here, bounty.place.coords) <= 2500
+        && this.checkedRoads !== this.host.map.world.revision) {
+      this.checkedRoads = this.host.map.world.revision;
+      // A fully mapped lake or field is different from a missing tile. Work
+      // back towards the fixed pickup in 400 m steps until a road is found.
+      const target: Position = [...bounty.place.coords];
+      let road = this.host.roadNear(target, 400);
+      while (!road && bounty.origin && this.host.map.areTilesLoadedAround(target, 400)) {
+        const d = metersBetween(target, bounty.origin);
+        if (d <= 400) { road = bounty.origin; break; }
+        target[0] += (bounty.origin[0] - target[0]) * 400 / d;
+        target[1] += (bounty.origin[1] - target[1]) * 400 / d;
+        road = this.host.roadNear(target, 400);
+      }
+      if (road) {
+        bounty.spot = [...road];
+        delete bounty.origin;
+      }
+      if (road || target[0] !== bounty.place.coords[0] || target[1] !== bounty.place.coords[1]) {
+        bounty.place.coords = target;
         saveBounty(bounty);
         this.host.syncMissionVisuals(true);
       }
     }
-    if (bounty.spot && now > this.retryAt && metersBetween(here, bounty.spot) < 650) this.startFight(bounty);
+    if (!bounty.spot) return;
+    if (metersBetween(here, bounty.spot) >= 650) this.leftFight = null;
+    else if (this.leftFight !== bounty.id) this.startFight(bounty);
   }
 
   private offerOf(bounty: Bounty): BountyOffer {
     const car = carsConfig.find(entry => entry.id === bounty.car);
-    const target = bounty.spot ?? bounty.place.coords;
+    const target = bounty.place.coords;
     return {
       name: bounty.name,
       car: car ? vehicleName(car) : '',
@@ -161,10 +177,15 @@ export class Wanted {
   }
 
   accept() {
+    if (!this.pending || !this.job) return;
+    this.hooks().take(this.job, () => this.begin());
+  }
+
+  private begin() {
     if (!this.pending) return;
-    if (this.job) this.hooks().take(this.job);
     this.job = null;
     this.bounty = this.pending;
+    this.checkedRoads = -1;
     this.pending = null;
     this.pickup = null;
     this.offerShown = false;
@@ -173,7 +194,7 @@ export class Wanted {
     saveBounty(this.bounty);
     this.onOffer(null);
     this.host.syncMissionVisuals(true);
-    const target = this.bounty.spot ?? this.bounty.place.coords;
+    const target = this.bounty.place.coords;
     const km = Math.max(1, Math.round(kilometres(this.host.vehicle.position, target)));
     this.host.say(t('bounty.accepted', { place: placeLabel(this.bounty.place).name, km: formatNumber(km) }), true);
   }
@@ -186,7 +207,7 @@ export class Wanted {
   }
 
   /** Forget the wanted on offer (passed on, or taken by somebody else). */
-  private drop() {
+  drop() {
     if (this.offerShown) this.onOffer(null);
     this.job = null;
     this.pending = null;
@@ -231,7 +252,7 @@ export class Wanted {
     } else {
       this.host.say(t('bounty.escaped', { name: bounty?.name ?? '' }), true);
       this.host.onEventResult({ kind: 'bounty', won: false, name: bounty?.name ?? '' });
-      this.retryAt = performance.now() + 20000;
+      this.leftFight = bounty?.id ?? null;
     }
   }
 
@@ -249,7 +270,7 @@ export class Wanted {
       : pending
         ? t('bounty.goal')
         : t('bounty.marker', { name: bounty!.name });
-    const pin = pending ? this.pickup : (bounty?.spot && !this.fight ? bounty.spot : null);
+    const pin = pending ? this.pickup : bounty && !this.fight ? bounty.spot ?? bounty.place.coords : null;
     if (pin) {
       if (!this.marker) {
         this.marker = newMarker({ element: makeMapLabel('bounty-map-marker', title, title, MISSION_COLORS.bounty), anchor: 'bottom' }).setLngLat(pin).addTo(this.host.map);

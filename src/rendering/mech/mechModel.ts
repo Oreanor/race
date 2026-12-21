@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registerBeastPaint } from '../vehicleLayer/garagePaint.ts';
-import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { solveTwoBone, type V3 } from '@/game/mech/legIK';
 import {
   DINO_CHASSIS, DINO_SCALE, resolveLoadout, standHeight,
@@ -8,12 +8,13 @@ import {
 } from '@/game/mech/MechSpec';
 import { cityHaze } from '../cityHaze.ts';
 import { armorMaterial } from './mechMaterial.ts';
+import { eyeGlow } from './eyeSockets.ts';
 import { walkerFinishSwitch } from './nightSteel.ts';
 import { metalSheen } from '../metalSheen.ts';
 import { facet } from './facets.ts';
 import {
-  arcRound, bandTile, extruded, faceTile, headLoop, skinOver, fuse, hingeHub, pieceAt, ringAt, ringSkin, SIDES, slitEye, slot, spun, talon, taperDown,
-  slitLampPosition, skullPlates, type HubPieces, type Ring,
+  arcRound, bandTile, extruded, faceTile, headLoop, skinOver, fuse, hingeHub, pieceAt, ringAt, ringSkin, SIDES, footPlate, slot, spun, talon, taperDown,
+  lipHeight, skullPlates, snoutHalf, type HubPieces, type Ring,
 } from './dinoParts.ts';
 import type { JetFlame } from '../effects/JetFlame.ts';
 import { setEyeBeams } from '../effects/eyeHeadlights.ts';
@@ -263,6 +264,15 @@ export type MechModel = {
    * again, and rocks `body` (the whole tank under the root) away from the shot
    */
   cannon?: { body: THREE.Object3D; travel: number };
+  /**
+   * the Hunter's flight: `tilt` leans the whole body about a point `pivot` metres up, `pose` sets
+   * the lean, the rotors' turn and the legs (copterModel.ts)
+   */
+  copter?: {
+    tilt: THREE.Group; pivot: number; rings: THREE.Group[]; lastSpin?: number; readonly legs: number;
+    pose: (pose: { pitch: number; roll: number; spin: number; legs: number }) => void;
+    aim?: (local: THREE.Vector3 | null, night: number) => void;
+  };
   /** the battle tank's searchlight: its swivel (turned to the sight) and its lens, where the world's lamp light comes from */
   searchlight?: { mount: THREE.Object3D; lens: THREE.Object3D };
   dino?: {
@@ -393,9 +403,7 @@ function taperedArmor(sections: readonly [z: number, width: number, lower: numbe
  * dragon's are light grey), black joints, orange glow in the slits and red slit eyes.
  */
 export const DINO_COLORS = { hull: '#2a2c30', dark: '#3a3d43', joint: '#151619', under: '#7d838c', trim: '#ffb11c', steel: '#b6bec6' };
-/** The eyes' red glow (past 1, so the bloom takes it); lit as headlamps they go on toward white, as the dragon's. */
-const DINO_EYE_GLOW = [4.6, 0.02, 0.008] as const;
-export const DINO_JAW_REST = 0.205;
+export const DINO_JAW_REST = 0.34;
 
 /** The T-rex's materials: plain polished paint as the dragon's (no painted seams), under the walker's names
  * (`panel` is the amber trim, `visor` the orange glow), with the gunmetal underside and the eyes' glass. */
@@ -420,7 +428,7 @@ export function dinoMaterials() {
     lamp: new THREE.MeshBasicMaterial({ color: '#ffe2a0' }),
     // the glow in the slits: orange, brighter than white so the bloom takes it
     visor: new THREE.MeshBasicMaterial({ color: new THREE.Color(3.0, 0.58, 0.07) }),
-    redLamp: new THREE.MeshBasicMaterial({ color: new THREE.Color(...DINO_EYE_GLOW) }),
+    redLamp: new THREE.MeshBasicMaterial({ color: eyeGlow() }),
   });
   const belly = metalSheen(phong(DINO_COLORS.under, { shininess: 46 }), 0.45);
   // one Color a paint, shared by every material wearing it, so the garage repaints them all at once
@@ -440,7 +448,6 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   const build = { ...loadout, chassis: DINO_CHASSIS, shoulders: { ...loadout.shoulders, rocketScale: DINO_ROCKET_SCALE, rocketPaint: 'black' as const } };
   /** `belly`: the underside, jaw to tail tip, in gunmetal */
   const { mats, belly, eye: eyeMaterial } = dinoMaterials();
-  const warhead = mats.warhead;
   const c = build.chassis;
   // the walker's bones, bare: the dinosaur dresses them its own way
   const { pelvis, mount, legs, jets } = chassisBones();
@@ -468,26 +475,6 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   const lay = (at: THREE.Object3D, into: Pieces) => {
     for (const name of Object.keys(into) as (keyof Pieces)[]) if (into[name].length) put(at, fuse(into[name]), PIECE_MATERIAL[name]);
   };
-  /** The meshes of `part` (not yet on anything) put straight on `at` with their places in their geometry, to bake with the rest. */
-  const flatten = (part: THREE.Object3D, at: THREE.Object3D) => {
-    part.updateMatrixWorld(true);
-    part.traverse(child => {
-      if (!(child instanceof THREE.Mesh)) return;
-      const geometry = (child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone()).applyMatrix4(child.matrixWorld);
-      if (child.matrixWorld.determinant() < 0) {
-        // mirrored: each triangle turned back the right way out
-        for (const attribute of Object.values(geometry.attributes) as THREE.BufferAttribute[]) {
-          for (let i = 0; i < attribute.count; i += 3) for (let k = 0; k < attribute.itemSize; k++) {
-            const second = attribute.getComponent(i + 1, k);
-            attribute.setComponent(i + 1, k, attribute.getComponent(i + 2, k));
-            attribute.setComponent(i + 2, k, second);
-          }
-        }
-      }
-      at.add(new THREE.Mesh(geometry, child.material));
-    });
-  };
-
   // ── the body, one beast from the head to the tail: a chain of twelve-sided armour sleeves, each reaching in under
   // the flared lip of the one before it, a black gasket showing where they part as it bends: the rump between the
   // legs, the chest out ahead of it on the waist, the neck rising off the chest's front, the head on its end and the
@@ -519,7 +506,7 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
       for (let j = 0; j < n; j++) {
         const z = THREE.MathUtils.lerp(z0 + 0.1, z1 - 0.1, n === 1 ? 0.5 : j / (n - 1));
         const [rx, ry, yc] = at(z);
-        into.glow.push(pieceAt(facet(0.06, ry * 0.34, 0.07, 0.02), side * (rx * Math.cos(Math.PI / SIDES) + 0.06), yc, z));
+        into.glow.push(pieceAt(facet(0.06, ry * 0.34, 0.045, 0.014), side * (rx * Math.cos(Math.PI / SIDES) + 0.06), yc, z));
       }
     }
   };
@@ -551,20 +538,20 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   // It stands upright, as the city-wrecking lizards of the films do: the rump round about the hips, leaning back
   // toward the ground behind; the trunk rising steeply off it on the waist, the belly heavy in front; the tail hanging
   // off the rump's back and dragging. Each is built along its own axis and then tilted up (forward up, back down).
-  const RUMP_TILT = 0.6, CHEST_TILT = 1.0;
+  const RUMP_TILT = 0.6, CHEST_TILT = 0.81;
   const rumpAxis = new THREE.Matrix4().makeRotationX(-RUMP_TILT);
   const chestAxis = new THREE.Matrix4().makeRotationX(-CHEST_TILT);
 
   // the rump, the legs coming out of the middle of it, the hip joints in round housings on its flanks
   // Carry the belly arc through the waist. Deepen the lower faces without
   // moving the spine, which seats the neck and tail.
-  const RUMP: Ring[] = [[-1.42, 0.96, 0.88, 0.0], [-0.95, 1.14, 1.08, 0.0], [-0.25, 1.24, 1.3, -0.12], [0.45, 1.24, 1.37, -0.21],
-    [0.85, 1.16, 1.335, -0.245]];
+  const RUMP: Ring[] = [[-1.42, 1.35, 1.3, 0], [-0.95, 1.36, 1.38, -0.035], [-0.25, 1.35, 1.48, -0.14],
+    [0.45, 1.36, 1.55, -0.22], [0.85, 1.32, 1.54, -0.25]];
   {
     const into = pieces();
     into.armor.push(ringSkin(RUMP));
     dress(into, RUMP);
-    gills(into, RUMP, 0, -1.32, -1.02, 3);
+    gills(into, RUMP, 0, -1.37, -1, 3);
     place(into, rumpAxis);
     for (const side of [-1, 1]) {
       // the hip's housing: domed inside the rump, its face just inside the thigh, an amber rim round the face studded with bolts
@@ -589,8 +576,8 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   const cabin = new THREE.Group();
   cabin.name = 'dino-waist';
   mount.add(cabin);
-  const CHEST: Ring[] = [[-0.41, 1.18, 1.32, -0.22], [-0.25, 1.26, 1.425, -0.285], [0.45, 1.44, 1.46, -0.3], [1.1, 1.46, 1.435, -0.255],
-    [1.7, 1.3, 1.24, -0.1], [2.2, 1.0, 0.94, 0.14], [2.5, 0.82, 0.76, 0.22]];
+  const CHEST: Ring[] = [[-0.41, 1.25, 1.4, -0.16], [-0.25, 1.35, 1.52, -0.22], [0.45, 1.51, 1.66, -0.32],
+    [1.1, 1.55, 1.63, -0.29], [1.7, 1.53, 1.5, -0.18], [2.2, 1.17, 1.1, 0.09], [2.5, 0.96, 0.91, 0.17]];
   /** a point along the trunk's own axis (x across, y toward the back, z up it), in the waist's frame */
   const onTrunk = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyMatrix4(chestAxis);
   {
@@ -653,11 +640,11 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   neck.name = 'dino-neck';
   neck.position.copy(onTrunk(0, 0.2, 2.4));
   cabin.add(neck);
-  const NECK_RISE = 0.65;
+  const NECK_RISE = 0.632;
   let neckLength = 0;
   {
     const into = pieces();
-    for (const { length, rx, ry } of [{ length: 0.69, rx: 0.84, ry: 0.8 }, { length: 0.63, rx: 0.76, ry: 0.72 }]) {
+    for (const { length, rx, ry } of [{ length: 0.69, rx: 0.96, ry: 0.91 }, { length: 0.63, rx: 0.86, ry: 0.82 }]) {
       const part = pieces();
       sleeve(part, length, rx, ry);
       // built back along −z from its pivot: turned to run forward, set on along the neck and raised
@@ -669,44 +656,24 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
     lay(neck, into);
   }
 
-  // ── head: low crown, sloping bridge and a rounded, downturned nose.
+  // ── head: broad wedge of armour riding above the flame axis.
   const head = new THREE.Group();
   head.name = 'dino-head';
   const throatY = -0.30;
   head.position.set(0, 0, neckLength + 0.04).applyAxisAngle(new THREE.Vector3(1, 0, 0), -NECK_RISE);
-  head.scale.setScalar(0.88);
+  head.scale.setScalar(0.936);
   neck.add(head);
   // The head pivots around the flame's axis while the skull sits above it.
   const skull = new THREE.Group();
   skull.position.y = -throatY;
   head.add(skull);
-  /** the skull's sections from the back of the head to the snout: [z, half across, underside, top] */
-  const SKULL = [
-    [-0.81, 0.31, 0.16, 0.72], [-0.66, 0.58, 0.01, 0.96], [-0.42, 0.74, -0.12, 1.12], [-0.1, 0.82, -0.17, 1.2],
-    [0.3, 0.85, -0.13, 1.19], [0.63, 0.8, -0.055, 1.1], [0.95, 0.695, -0.035, 0.97], [1.25, 0.61, -0.075, 0.855],
-    [1.68, 0.55, -0.145, 0.765], [2, 0.525, -0.19, 0.68], [2.22, 0.5, -0.2, 0.585], [2.4, 0.445, -0.17, 0.455],
-    [2.53, 0.36, -0.135, 0.285], [2.59, 0.245, -0.1, 0.105], [2.6, 0.17, -0.05, 0.035],
-  ];
-  const headAt = (z: number) => {
-    z = Math.min(z, SKULL[SKULL.length - 1][0]);
-    const i = Math.max(1, SKULL.findIndex(([at]) => at >= z));
-    const [z0, ...a] = SKULL[i - 1], [z1, ...b] = SKULL[i], t = THREE.MathUtils.clamp((z - z0) / (z1 - z0), 0, 1);
-    const [half, bottom, top] = a.map((value, j) => THREE.MathUtils.lerp(value, b[j], t));
-    return { half, bottom, top };
-  };
-  {
-    const into = pieces();
-    const rings = SKULL.map(([z, half, bottom, top]) => headLoop(12, half, bottom, top, z, 0.3));
-    into.armor.push(skinOver(rings, 0.42));
-    skullPlates(into, rings, z => headAt(z).half);
-    // A continuous rim beds the tooth roots all the way around the tip.
-    into.dark.push(skinOver(SKULL.slice(5, -1).map(([z, half, bottom]) =>
-      headLoop(10, half * 0.97, bottom - 0.065, bottom + 0.14, z, 0.65, 0.8)), 0.4));
-    // where the neck goes in under the back of the skull: a black gasket round its end
-    into.joint.push(ringSkin([[-0.55, 0.66, 0.62, 0], [0.05, 0.66, 0.62, 0]])
-      .applyMatrix4(new THREE.Matrix4().makeTranslation(0, throatY, 0).multiply(new THREE.Matrix4().makeRotationX(-NECK_RISE))));
-    lay(skull, into);
-  }
+  const faceParts = pieces();
+  const sockets = skullPlates(faceParts);
+  put(skull, sockets.glass, eyeMaterial);
+  // A black gasket under the back of the skull where the neck ends.
+  faceParts.joint.push(ringSkin([[-0.55, 0.8, 0.76, 0], [0.05, 0.8, 0.76, 0]])
+    .applyMatrix4(new THREE.Matrix4().makeTranslation(0, throatY, 0).multiply(new THREE.Matrix4().makeRotationX(-NECK_RISE))));
+  lay(skull, faceParts);
   skull.add(mesh(taperedArmor([
     [0.55, 1.02, -0.19, -0.08], [1.42, 0.84, -0.19, -0.08], [2.34, 0.35, -0.16, -0.03],
   ]), mats.tube));
@@ -714,15 +681,14 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   const jaw = new THREE.Group();
   jaw.name = 'dino-jaw';
   jaw.position.set(0, -0.16, 0.35);
-  jaw.rotation.x = DINO_JAW_REST;
   skull.add(jaw);
   // A deep hinge, a scooped lower tooth line and a raised chin.
-  const mandible = [[-0.38, 0.36, -0.19, 0.12], [-0.13, 0.68, -0.4, 0.14], [0.23, 0.69, -0.5, -0.02],
-    [0.67, 0.55, -0.45, -0.14], [1.36, 0.48, -0.45, -0.13], [1.84, 0.44, -0.44, -0.06],
-    [2.03, 0.37, -0.38, 0.01], [2.12, 0.25, -0.23, -0.025]];
+  const mandible = [[-0.45, 0.46, -0.24, 0.11], [-0.14, 0.86, -0.47, 0.17], [0.26, 0.87, -0.53, 0.07],
+    [0.76, 0.72, -0.48, -0.13], [1.35, 0.59, -0.43, -0.15], [1.78, 0.52, -0.4, -0.1],
+    [2.05, 0.46, -0.34, -0.035], [2.2, 0.35, -0.25, 0.025], [2.26, 0.21, -0.14, 0.005]];
   put(jaw, skinOver(mandible.map(([z, half, bottom, top]) => headLoop(12, half, bottom, top, z, 0.7)), 0.35), belly);
-  put(jaw, taperedArmor([[0.24, 1.06, -0.17, 0], [0.72, 0.94, -0.22, -0.1],
-    [1.45, 0.79, -0.2, -0.09], [1.98, 0.61, -0.17, 0]]), mats.joint);
+  put(jaw, taperedArmor([[0.24, 1.5, -0.17, 0.07], [0.76, 1.34, -0.22, -0.09],
+    [1.4, 1.09, -0.2, -0.11], [1.98, 0.85, -0.17, -0.015], [2.2, 0.63, -0.13, 0.04]]), mats.joint);
   const mouth = new THREE.Object3D();
   mouth.name = 'muzzle-dino-mouth';
   mouth.position.z = 0.70;
@@ -730,56 +696,50 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   {
     // the jaw's hinges: round hubs on the cheeks
     const hinges = pieces();
-    hingeHub(hinges, -0.12, 0.4, 0.24, headAt(0.4).half * 0.86, true, true, 0.6);
+    hingeHub(hinges, jaw.position.y, jaw.position.z, 0.26, 0.9, true, true, 0.6);
     lay(skull, hinges);
   }
 
-  const claws: THREE.Group[] = [];
   const eyes: THREE.Object3D[] = [];
   const eyeLamps: ReturnType<typeof headlampBeam>[] = [];
-  for (const side of [-1, 1]) {
-    // a red slit eye in a black frame, set into the flank under the brow
-    const eyeZ = 0.62, eyeY = 0.65, eyeX = headAt(eyeZ).half, eyeSize = 0.84;
-    const eye = new THREE.Group();
-    eye.name = 'dino-eye';
-    // Clear the widest skull ring under the glass on both sides.
-    eye.position.set(side * (headAt(0.3).half + 0.01), eyeY, 0.46);
-    eye.rotation.y = -side * 0.03;
-    eye.add(slitEye(mats.joint, eyeMaterial, side, eyeSize));
-    flatten(eye, skull);
+  for (const lamp of sockets.lamps) {
     const eyeMuzzle = new THREE.Object3D();
     eyeMuzzle.name = 'muzzle-dino-eye';
-    eyeMuzzle.position.set(0, 0, 0.25).applyEuler(new THREE.Euler(0.1, -side * 0.1, 0)).add(new THREE.Vector3(side * (eyeX + 0.04), eyeY, eyeZ + 0.02));
+    eyeMuzzle.position.copy(lamp);
     skull.add(eyeMuzzle);
     eyes.push(eyeMuzzle);
     const beam = headlampBeam(6);
     beam.name = 'dino-eye-headlight';
-    beam.position.copy(slitLampPosition(eye, side, eyeSize)).sub(eyeMuzzle.position);
-    beam.rotation.x = 0.47;
     // as wide as the light it casts on the ground (the shader's cone: ~24° across, ~20° up and down)
     beam.scale.set(3.56, 2.9, 1.3);
     eyeMuzzle.add(beam);
     eyeLamps.push(beam);
+  }
+
+  const claws: THREE.Group[] = [];
+  for (const side of [-1, 1]) {
     // Recurved upper teeth; the shorter lower ones sit between them, inside the upper row.
-    const teeth = [0.2, 0.25, 0.32, 0.36, 0.31, 0.39, 0.33, 0.29, 0.24];
+    const teeth = [0.29, 0.37, 0.44, 0.39, 0.42, 0.47, 0.41, 0.38, 0.35];
     teeth.forEach((length, i) => {
-      const z = 0.78 + i * 0.199;
-      const { half, bottom } = headAt(z);
-      put(skull, talon(length, 0.094, 0.5, 8, 3).rotateX(1.46), mats.steel, side * half * 0.72, bottom + 0.025, z);
-      put(jaw, talon(length * 0.7, 0.07, -0.42, 8, 3).rotateX(-1.51), mats.steel,
-        side * half * 0.6, -0.13 + 0.08 * Math.abs(i - 3) / 5, z - 0.44);
+      const z = 0.76 + i * 0.201;
+      put(skull, talon(length, 0.105, 0.48, 8, 3).rotateX(1.47), mats.steel, side * (snoutHalf(z) - 0.15), lipHeight(z) + 0.045, z);
+      const along = z - 0.44;
+      const gum = -0.15 + 0.4 * Math.max(0, 0.76 - along) + 0.22 * Math.max(0, along - 1.61);
+      put(jaw, talon(length * 0.73, 0.094, -0.42, 8, 3).rotateX(-1.51), mats.steel,
+        side * (0.67 - along * 0.16), gum, along);
     });
-    for (const x of [0.085, 0.25]) {
-      put(skull, talon(0.24, 0.081, 0.42, 8, 3).rotateX(1.42), mats.steel, side * x, -0.125, 2.48 - x * 0.1);
-      put(jaw, talon(0.16, 0.067, -0.36, 8, 3).rotateX(-1.5), mats.steel, side * x * 0.88, -0.035, 2.04 - x * 0.1);
+    for (const x of [0.08, 0.24, 0.4]) {
+      const z = 2.62 - x * x * 0.85;
+      put(skull, talon(0.33, 0.088, 0.42, 8, 3).rotateX(1.42), mats.steel, side * x, lipHeight(z) + 0.05, z);
+      put(jaw, talon(0.22, 0.07, -0.36, 8, 3).rotateX(-1.5), mats.steel, side * x * 0.8, -0.025, 2.17 - x * x * 0.65);
     }
 
     // ── arms, small under the chest: a round shoulder hub, an upper arm hanging to a round elbow, a forearm
     // reaching forward with an amber plate on it, three steel claws hooked down
     const claw = new THREE.Group();
-    claw.position.copy(onTrunk(side * 1.28, -0.7, 1.5));
+    claw.position.copy(onTrunk(side * 1.51, -0.85, 1.66));
     claw.rotation.x = -0.27;
-    claw.scale.setScalar(0.85);
+    claw.scale.setScalar(1.04);
     cabin.add(claw);
     claws.push(claw);
     const arm = pieces();
@@ -801,7 +761,7 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   // knee and ankle. The foot three splayed toes with amber knuckle caps and steel talons, a dewclaw inside.
   // (Built in the legs' frames as poseLeg turns them: down −y from the joint, the knee bending to +z.)
   const tl = c.thigh, sl = c.shin, sole = -c.ankle;
-  const THIGH = { top: 0.64, end: 0.48, wide: 1.15, narrow: 0.9 };
+  const THIGH = { top: 0.86, end: 0.53, wide: 1.34, narrow: 0.95 };
   /** the shin's struts: their middles this far out, this thick; round this much about the knee and the ankle */
   const STRUT = { x: 0.6, thick: 0.22, top: 0.46, end: 0.36 };
   for (const [index, leg] of legs.entries()) {
@@ -812,9 +772,9 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
     const upper = pieces();
     upper.armor.push(taperDown(extruded([
       ...arcRound(0, THIGH.top, 0, Math.PI, 16),
-      [-0.74, -0.45], [-0.76, -0.95], [-0.64, -1.45], [-0.5, -1.82],
+      [-0.97, -0.45], [-0.92, -0.95], [-0.73, -1.45], [-0.5, -1.82],
       ...arcRound(-tl, THIGH.end, Math.PI, 2 * Math.PI, 12),
-      [0.6, -1.72], [0.82, -1.3], [0.9, -0.8], [0.8, -0.32],
+      [0.67, -1.72], [0.94, -1.3], [1.03, -0.8], [0.98, -0.32],
     ], THIGH.wide, 0.12), THIGH.wide, THIGH.narrow, tl));
     // on both flanks an amber plate over the front of the thigh, a gunmetal one behind with three glowing slits
     const amber = extruded([[0.1, -0.74], [0.84, -0.64], [0.8, -1.3], [0.52, -1.66], [0.1, -1.5]], 0.08, 0.03);
@@ -828,7 +788,7 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
       }
     }
     // the hip's hub on the thigh's flanks
-    hingeHub(upper, 0, 0, 0.58, THIGH.wide / 2 + 0.04);
+    hingeHub(upper, 0, 0, 0.73, THIGH.wide / 2 + 0.04);
     lay(thigh, upper);
 
     const lower = pieces();
@@ -863,9 +823,12 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
     paw.armor.push(extruded([...arcRound(0, 0.32, 0, Math.PI, 12), [-0.52, -0.36], [0.48, -0.36]], STRUT.x * 2 - STRUT.thick - 0.04, 0.05));
     paw.steel.push(new THREE.CylinderGeometry(0.12, 0.12, STRUT.x * 2 - STRUT.thick + 0.02, 14).rotateZ(Math.PI / 2));
     // the body of the foot, a gunmetal cap over the heel, a black sole
-    paw.dark.push(extruded([[-0.78, sole + 0.04], [0.56, sole + 0.04], [0.64, -0.32], [0.36, -0.14], [-0.34, -0.14], [-0.66, -0.26], [-0.84, -0.46]], 1.3, 0.1));
-    paw.armor.push(extruded([[-0.88, -0.44], [-0.68, -0.13], [-0.34, -0.07], [-0.32, -0.2], [-0.62, -0.27], [-0.76, -0.44]], 1.1, 0.04));
-    paw.joint.push(extruded([[-0.9, sole], [0.64, sole], [0.7, sole + 0.1], [-0.94, sole + 0.1]], 1.42, 0.04));
+    paw.dark.push(footPlate([[-0.85, 0.3, sole + 0.08, -0.37], [-0.62, 0.57, sole + 0.04, -0.22],
+      [-0.34, 0.66, sole + 0.04, -0.14], [0.35, 0.67, sole + 0.04, -0.14], [0.64, 0.56, sole + 0.09, -0.32]], 0.085));
+    paw.armor.push(footPlate([[-0.9, 0.26, -0.47, -0.36], [-0.73, 0.48, -0.39, -0.17],
+      [-0.56, 0.59, -0.27, -0.095], [-0.34, 0.46, -0.19, -0.07]], 0.045));
+    paw.joint.push(footPlate([[-0.94, 0.27, sole, sole + 0.1], [-0.72, 0.56, sole, sole + 0.12],
+      [-0.39, 0.7, sole, sole + 0.13], [0.36, 0.71, sole, sole + 0.13], [0.69, 0.58, sole, sole + 0.1]], 0.036));
     // three toes splayed out, each of two joints, an amber cap over its knuckle and a steel talon hooked down off its end
     for (const toe of [-1, 0, 1]) {
       const yaw = toe * 0.3, x = toe * 0.4, long = toe ? 0.9 : 1;
@@ -884,11 +847,11 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   // ── tail: sleeves of the body's make going on from the rump, each smaller than the last, held up behind as a
   // counterweight to the head, drooping a little and coming to an amber point
   const tail: THREE.Group[] = [];
-  const TAIL_PITCH = [-0.68, -0.72, -0.63, -0.43, -0.18, -0.03, 0];
+  const TAIL_PITCH = [-0.62, -0.58, -0.5, -0.39, -0.29, -0.2, -0.09];
   let parent: THREE.Object3D = pelvis, previous = 0, previousPitch = 0;
   for (const [i, pitch] of TAIL_PITCH.entries()) {
     const last = i === TAIL_PITCH.length - 1;
-    const length = 1.17 - i * 0.06, rx = 0.9 * (1 - i * 0.09), ry = rx * (0.85 + i * 0.03);
+    const length = 1.17 - i * 0.06, rx = 1.36 - i * 0.17, ry = rx * 0.94;
     const segment = new THREE.Group();
     segment.name = 'dino-tail';
     // the first off the rump's back, under the lip of its last ring
@@ -913,28 +876,29 @@ export function buildDinoMech(paint: string, _accent?: string): MechModel {
   for (const part of [pelvis, cabin, neck, skull, jaw, ...claws, ...pods, ...legs.flatMap(leg => [leg.thigh, leg.shin, leg.foot])]) bake(part);
   root.traverse(part => { if (part instanceof THREE.Mesh && !part.userData.beacon) part.castShadow = true; });
   root.userData.width = (build.chassis.hipWidth + build.chassis.footWidth) * DINO_SCALE;
-  const eyesOff = new THREE.Color(...DINO_EYE_GLOW);
   const model: MechModel = {
     root, build, pelvis, legs, cabin, arms: claws, pods: [],
     mgMuzzles: [mouth], rocketMuzzles: interleave(podTubes[0], podTubes[1]), jets, beams: [],
     mats, dino: { neck, head, jaw, eyes, tail, tailSkid, tailRestPitch: TAIL_PITCH[0], eyeLamps,
       setJaw(angle) {
         jaw.rotation.x = angle;
-        // The hinge sits 0.14 model units above the throat. Centre the
-        // opening on the throat axis two units forward, keeping the hinge fixed.
-        const opening = THREE.MathUtils.smoothstep(angle, DINO_JAW_REST, .35);
-        skull.rotation.x = (Math.atan2(-throatY + jaw.position.y, 2) - angle * .5) * opening;
+        // Share every degree of gape about the flame axis, including at rest.
+        // The hinge is above the throat, so the upper jaw stops first as the mouth closes.
+        skull.rotation.x = Math.min(0, Math.atan2(jaw.position.y - throatY, 2) - angle * 0.5);
         skull.position.copy(jaw.position).applyQuaternion(skull.quaternion).negate().add(jaw.position);
         skull.position.y -= throatY;
+        // The beam starts at the eye but keeps the head's aim as the jaw opens.
+        for (const lamp of eyeLamps) lamp.rotation.x = 0.47 - skull.rotation.x;
       },
       setHeadlights(night) {
         // lit as headlamps the red goes on toward white, as the dragon's
         const level = THREE.MathUtils.smoothstep(night, 0.03, 0.45);
-        eyeMaterial.color.setRGB(eyesOff.r + 5.2 * level, eyesOff.g + 4.2 * level, eyesOff.b + 3.2 * level);
+        eyeGlow(level, eyeMaterial.color);
         setEyeBeams(eyeLamps, night, 0.09);
       },
     },
   };
+  model.dino!.setJaw(DINO_JAW_REST);
   standPose(model);
   // the probe under the tail's tip, on the ground (y 0 in the root's frame) as it stands
   root.updateMatrixWorld(true);

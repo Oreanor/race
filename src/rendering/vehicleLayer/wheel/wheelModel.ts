@@ -457,6 +457,22 @@ function face(parts: Parts, style: WheelStyle, width: number) {
         ]);
       }
       const dome = Math.max(0.015, 0.06 + style.cone * width);
+      if (style.centreBadge) {
+        const crown = seat + 0.014 + dome;
+        parts.cap.lathe([
+          { r: radius + 0.004, z: seat - 0.012, c: capSide, hard: true },
+          { r: radius, z: seat + 0.018, c: cap },
+          { r: radius * 0.94, z: seat + 0.023, c: cap },
+          { r: radius * 0.90, z: seat + 0.012, c: capSide, hard: true },
+          { r: radius * 0.83, z: seat + 0.014 + dome * 0.48, c: cap },
+          { r: radius * 0.62, z: crown - dome * 0.14, c: cap },
+          { r: radius * 0.33, z: crown, c: cap },
+          { r: radius * 0.29, z: crown + 0.006, c: cap },
+          { r: radius * 0.27, z: crown - 0.004, c: capSide },
+        ]);
+        parts.dark.disc(0, 0, crown - 0.004, radius * 0.272, HOLE, 32);
+        break;
+      }
       parts.cap.lathe([
         { r: radius + (full ? 0.025 : 0.004), z: seat - 0.012, c: capSide, hard: true },
         { r: radius, z: seat + 0.014, c: cap },

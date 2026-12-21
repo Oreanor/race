@@ -13,6 +13,12 @@
 .game-shell{--hud-left:24px;--hud-width:370px;--roster-health-width:62px}
 .game-shell:not(.is-driving) header{display:none}
 .game-shell.is-driving .brand{display:none}.game-shell.is-driving header{justify-content:flex-end}.game-shell.is-driving .header-right{margin-left:auto}.roster-hud{position:absolute;z-index:45;top:18px;left:var(--hud-left);width:230px;display:grid;gap:2px;padding:5px 12px;border:0;border-radius:12px;background:var(--ui-bg);color:var(--ui-ink);box-shadow:var(--ui-shadow);box-sizing:border-box}.roster-hud:empty{display:none}.roster-entry{position:relative;display:block;min-width:0;padding:2px 0;border:0;background:transparent}.roster-heading{display:grid;align-items:center;gap:6px;min-width:0}.roster-color{display:none}.roster-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;font-size:12px;font-weight:700}.roster-hp-group{display:flex;align-items:center;min-width:0}.roster-health,.roster-hp-group .roster-health{display:block;grid-column:auto;width:var(--roster-health-width);height:6px;overflow:hidden;flex:none;border:0;border-radius:999px;background:#00000014}.roster-health i,.roster-hp-group .roster-health i{display:block;height:100%;min-width:2px;border-radius:inherit;background:#25c25a;transition:width .15s,background-color .15s}.roster-health i.low{background:#e8c65c}.roster-health i.critical{background:#e76a5b}.roster-hp{font-size:11px;color:#5a6870;font-variant-numeric:tabular-nums}.speed-hud{position:absolute;z-index:6;bottom:112px;left:24px;display:flex;align-items:baseline;gap:9px;color:#f8f6e8;text-shadow:0 2px 6px #000b}.speed-hud strong{font-size:52px;line-height:1;font-weight:600;letter-spacing:-2px;font-variant-numeric:tabular-nums}.speed-hud>span{font-size:10px;font-weight:700;letter-spacing:1.6px}
+.speed-value{display:flex;align-items:baseline;gap:inherit;min-width:124px}
+.speed-hud:has(.altimeter:not([hidden])){text-shadow:0 0 2px #000,0 1px 3px #000,0 1px 8px #000b}
+.altimeter:not([hidden]){display:grid;align-self:center;gap:3px;position:relative;margin-left:8px;padding-left:20px;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}
+.altimeter::before{content:"";position:absolute;left:0;top:50%;transform:translateY(-50%);width:10px;height:42px;background:repeating-linear-gradient(currentColor 0 2px,transparent 2px 20px),repeating-linear-gradient(currentColor 0 2px,transparent 2px 10px) left/5px 100% no-repeat;filter:drop-shadow(0 1px 2px #000b)}
+.altimeter b{font-size:26px;font-weight:700}
+.altimeter small{font-size:13px;font-weight:600}
 /* nitro under the speedometer: fills by itself, Space burns what is in it */
 .nitro-bar{position:absolute;left:2px;top:100%;margin-top:7px;width:118px;height:6px;border-radius:3px;background:#0f182080;box-shadow:0 1px 4px #0008;overflow:hidden}
 .nitro-bar i{display:block;height:100%;width:calc(var(--nitro,1) * 100%);border-radius:3px;background:linear-gradient(90deg,#3a8cff,#6ad7ff);transition:filter .2s}
@@ -184,7 +190,10 @@
   position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:6px;
   width:min(var(--hud-width),calc(100vw - 24px));
 }
-.brand-stage-stack:has(.car-pick){width:min(608px,100%)}
+/* with the car card: the plaque wider by the arrows beside the card (each 46px out from it, see
+   .car-arrow), so they stand inside it, and never narrower than that */
+.brand-stage-stack:has(.car-pick){width:696px;min-width:696px}
+.intro .car-stack{margin-inline:44px}
 .brand-stage .map-loader-bg{
   position:absolute;inset:0;z-index:0;
   background:var(--shell-bg,#e5e8dc);pointer-events:none;
@@ -481,6 +490,10 @@
 .car-under{position:absolute;inset:0;z-index:-1;background:#f3f1e8;box-shadow:0 1px 3px #0000001c,inset 0 0 0 1px #0000000f}
 .car-photo{position:relative;overflow:hidden;width:100%;aspect-ratio:1.65;max-height:var(--car-preview-height);box-shadow:0 0 0 1px #00000014;background:linear-gradient(180deg,#e2ecef 0%,#eef1ea 62%,#e5e2d6 100%)}
 .car-pick .car-preview{position:relative;height:100%;width:100%}
+.car-raster,.car-activate{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.car-activate{padding:0;background:transparent}
+.car-3d{position:absolute;bottom:10px;right:10px;padding:4px 8px;border-radius:5px;color:white;background:#202632aa;font:700 13px/1 system-ui}
+.car-activate:hover .car-3d{background:#202632}
 .car-preview-spinner{position:absolute;inset:0;margin:auto;width:22px;height:22px;border:2px solid var(--ui-line,#c4d2da);border-top-color:var(--ui-accent,#3b5f78);border-radius:50%;pointer-events:none;animation:car-preview-spin .7s linear infinite}
 @keyframes car-preview-spin{to{transform:rotate(360deg)}}
 .car-arrow{position:absolute;top:50%;transform:translateY(-50%);width:34px;height:34px;border-radius:50%;background:#ffffffcc;border:1.5px solid var(--ui-line);color:var(--ui-ink);font:600 22px/1 var(--ui-font);display:flex;align-items:center;justify-content:center;padding:0 0 3px}
@@ -596,6 +609,8 @@
 .clock-hud{position:absolute;z-index:12;top:8px;left:50%;transform:translateX(-50%);padding:4px 14px 5px;border-radius:var(--ui-radius-sm);background:var(--ui-bg);color:var(--ui-ink);box-shadow:var(--ui-shadow);pointer-events:none;font-family:var(--ui-font);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);text-align:center;line-height:1.08}
 .clock-hud{opacity:1;visibility:visible;transition:opacity .45s ease,visibility 0s}
 .clock-hud.is-hidden{opacity:0;visibility:hidden;transition:opacity .45s ease,visibility 0s .45s}
+.game-shell:has(.survival-hud:not([hidden])) .clock-hud{visibility:hidden}
+.survival-hud{position:absolute;z-index:12;top:10px;left:50%;transform:translateX(-50%);white-space:nowrap;pointer-events:none;padding:8px 15px;border-radius:var(--ui-radius-sm);background:#241c1bf2;border-bottom:2px solid #fe6939;color:#ffe7c0;box-shadow:var(--ui-shadow);font:700 14px/1.2 var(--ui-font);font-variant-numeric:tabular-nums}
 .clock-hud .local-place{display:block;margin:0;min-width:0;max-width:60vw;color:inherit;text-shadow:none;font-size:22px;font-weight:750;letter-spacing:.2px;line-height:1.15;white-space:normal}
 .clock-hud .local-district{display:block;margin:0;min-width:0;max-width:60vw;color:inherit;text-shadow:none;font-size:13px;font-weight:650;letter-spacing:.2px;line-height:1.35;white-space:normal;opacity:.75}
 .clock-hud .local-district[hidden]{display:none}

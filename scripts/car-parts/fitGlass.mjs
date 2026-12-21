@@ -1116,7 +1116,7 @@ function outermost(body, axis, sign, a, b) {
 }
 
 /** Gaussian elimination for a small square system (a singular one gives zeros where it cannot say). */
-function solveSmall(A, B) {
+export function solveSmall(A, B) {
   const n = B.length, M = A.map((row, i) => [...row, B[i]]);
   for (let c = 0; c < n; c++) {
     let pivot = c;

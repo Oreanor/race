@@ -6,6 +6,53 @@ const clamp = (x: number, limit = 1) => Math.max(-limit, Math.min(limit, x));
 const smooth = (t: number) => t * t * (3 - 2 * t);
 const angle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
+/** Centres must stay a bumper apart until the captured car clears the truck. */
+export function loadingDistance(length: number, heading: number, carLength: number, facing: number, bearing: number) {
+  const edge = (l: number, yaw: number) =>
+    (Math.abs(Math.cos(yaw - bearing)) * l + Math.abs(Math.sin(yaw - bearing)) * vehicleWidth(l)) / 2;
+  return edge(length, heading) + edge(carLength, facing) + 0.7;
+}
+
+/** The end nearest the hook rises first. Clear the cab for a frontal pickup, or skim
+ * the bed rail when approaching from behind. The bed can move while the line reels in. */
+export function bedPull(from: Position, facing: number, altitude: number, length: number, mass: number,
+  truck: Position, heading: number, speed: number, approach: number) {
+  const d = eastNorth(from, truck);
+  const bearing = Math.atan2(d.east, d.north);
+  const distance = Math.hypot(d.east, d.north);
+  const front = Math.max(0, -Math.cos(bearing - heading));
+  const duration = 0.74 + Math.max(0, distance - 6) * 0.043 + clamp((mass - 1200) / 8000, 0.16);
+  const lead = Math.cos(bearing - facing), side = Math.sin(bearing - facing);
+  // Keep the relative velocity along the cable as the wheels leave the road.
+  const entry = clamp(approach * duration / Math.max(distance, 1), 0.7);
+  const drift = clamp(speed * Math.sin(facing - bearing) * duration, 4);
+  return (elapsed: number, deck: Position, deckAltitude: number, yaw: number, pitch: number, roll: number) => {
+    const t = Math.max(0, Math.min(1, elapsed / duration));
+    const ramp = (start: number, end: number) => smooth(Math.min(1, Math.max(0, (t - start) / (end - start))));
+    const lift = ramp(0.055, 0.5);
+    const seated = ramp(0.61, 0.93);
+    const tug = t * (1 - t) ** 2;
+    const move = ramp(0.17, 0.945);
+    const end = eastNorth(from, deck);
+    const reach = distance * entry * tug, across = drift * tug;
+    const position = offsetMeters(from, end.east * move + Math.sin(bearing) * reach + Math.cos(bearing) * across,
+      end.north * move + Math.cos(bearing) * reach - Math.sin(bearing) * across);
+    const turn = ramp(0.14, 0.86);
+    const tip = ramp(0, 0.27) * (1 - ramp(0.32, 0.81));
+    const rock = Math.sin(Math.PI * ramp(0.89, 1));
+    const tilt = 0.24 * lead * tip, bank = -0.2 * side * tip;
+    const axle = (Math.abs(tilt) * length + Math.abs(bank) * vehicleWidth(length)) * 0.43;
+    const peak = Math.max(altitude, deckAltitude) + 0.48 + 1.94 * front;
+    const high = altitude + axle * (1 - lift) + (peak - altitude) * lift;
+    return {
+      position, heading: facing + angle(yaw - facing) * turn,
+      altitude: high + (deckAltitude - high) * seated + 0.055 * rock,
+      pitch: tilt + pitch * seated - 0.029 * rock, roll: bank + roll * seated,
+      tension: 1 - seated, arrived: t === 1,
+    };
+  };
+}
+
 /** Freeze the contact plane and the nearest face of the car when the winch starts. */
 export function wallPull(body: VehicleController, length: number, altitude: number, hook: Position,
   hookAltitude: number, normal?: readonly [number, number, number]) {

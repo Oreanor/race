@@ -4,6 +4,8 @@
 // several sides at once.
 //
 //   ?pose=rear|fly|hover|stand  reared up and held (wings flung up), on the wing, hovering, or on all fours
+//   ?pose=fall|collapse&t=2     time from the final hit in flight (180 m) or standing
+//   &play                       play the death sequence from t (default 0)
 //   &t=3                         seconds of motion run before the picture (the beat's phase moves with it)
 //   &views=orbit:az:el[:dist[:x:y:z]],…  (degrees; azimuth 0 looks at its noses, 90 at its right side; model units)
 //   &cols=2                      cells per row
@@ -14,6 +16,9 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { buildDragon } from '@/rendering/vehicleLayer/dragonModel';
+import { DragonDeath } from '@/rendering/effects/dragonDeath';
+import { SpiderRig } from '@/rendering/vehicleLayer/spiderModel';
+import { disposeObject } from '@/rendering/vehicleLayer/carModel';
 
 const deg = Math.PI / 180;
 
@@ -47,12 +52,54 @@ export default function DragonCheck() {
       scene.add(ground);
       for (const flag of params.getAll('flag')) (globalThis as Record<string, unknown>)[`__${flag}`] = true;
 
-      const model = buildDragon();
-      const root = model.root;
+      let model = buildDragon();
+      let root = model.root;
       scene.add(root);
       const hull = model.hull, hullAt = hull.position.clone(), hullTurn = hull.rotation.clone();
       const kind = params.get('pose') ?? 'rear';
+      const dying = kind === 'fall' || kind === 'collapse';
+      const play = dying && params.has('play');
+      if (dying) {
+        ground.material.color.set('#788591');
+        ground.scale.setScalar(65);
+        const shadow = new THREE.ShadowMaterial({ opacity: 0.32 });
+        const receiver = new THREE.Mesh(ground.geometry, shadow);
+        receiver.receiveShadow = true;
+        ground.add(receiver);
+        renderer.shadowMap.enabled = true;
+        sun.castShadow = true;
+        sun.position.multiplyScalar(800);
+        Object.assign(sun.shadow.camera, { left: -450, right: 450, bottom: -450, top: 450, far: 1800 });
+        sun.shadow.camera.updateProjectionMatrix();
+        sun.shadow.mapSize.set(1024, 1024);
+        sun.shadow.bias = -0.001;
+      }
+      let death: DragonDeath | undefined;
+      let elapsed = 0;
       const pose = (seconds: number) => {
+        if (dying) {
+          if (death && seconds < elapsed) {
+            scene.remove(root);
+            disposeObject(root);
+            model = buildDragon();
+            root = model.root;
+            scene.add(root);
+            if (window.__dragonCheck) window.__dragonCheck.model = root;
+            death = undefined;
+          }
+          if (!death) {
+            const air = kind === 'fall';
+            const rig = new SpiderRig(model);
+            model.fly(air, 0);
+            for (let i = 0; i < 120; i++) rig.update(1 / 60, [0, 0], 0, 0, 0, () => null, null,
+              { airborne: air, crouch: 0 });
+            death = new DragonDeath(model, air ? 180 : 0, Number(params.get('side')) < 0 ? -1 : 1);
+            elapsed = 0;
+          }
+          root.position.y = death.step(seconds - elapsed).clearance;
+          elapsed = seconds;
+          return;
+        }
         model.holdRear(kind === 'rear');
         model.fly(kind === 'fly' || kind === 'hover', 0, kind === 'hover');
         const dt = 1 / 60;
@@ -64,7 +111,7 @@ export default function DragonCheck() {
         }
         ground.visible = kind === 'rear' || kind === 'stand';
       };
-      pose(Number(params.get('t') ?? 3));
+      pose(Number(params.get('t') ?? (play ? 0 : 3)));
 
       const box = new THREE.Box3(), size = new THREE.Vector3(), center = new THREE.Vector3();
       const cells = (aspect: number) => views.map(view => {
@@ -86,9 +133,14 @@ export default function DragonCheck() {
         const rows = Math.ceil(views.length / cols);
         const w = Math.floor(width / cols), h = Math.floor(height / rows);
         root.updateWorldMatrix(true, true);
-        box.setFromObject(root);
-        box.getSize(size);
-        box.getCenter(center);
+        if (dying) {
+          size.set(38, 14, 38).multiplyScalar(root.scale.x);
+          center.set(0, 5 * root.scale.x + root.position.y, 0);
+        } else {
+          box.setFromObject(root);
+          box.getSize(size);
+          box.getCenter(center);
+        }
         renderer.setScissorTest(false);
         renderer.clear();
         renderer.setScissorTest(true);
@@ -104,12 +156,24 @@ export default function DragonCheck() {
         setLabels(placed);
       };
       draw();
+      let frame = 0, previous = performance.now();
+      const animate = (now: number) => {
+        pose(elapsed + THREE.MathUtils.clamp((now - previous) / 1000, 0, 0.1));
+        previous = now;
+        draw();
+        if (!death?.done) frame = requestAnimationFrame(animate);
+      };
+      if (play) frame = requestAnimationFrame(animate);
       window.__dragonCheck = { ready: true, model: root, draw, THREE, pose: (t: number) => { pose(t); draw(); } };
       document.title = 'dragon-ready';
       const resize = () => draw();
       window.addEventListener('resize', resize);
       return () => {
+        cancelAnimationFrame(frame);
+        sun.shadow.dispose();
         window.removeEventListener('resize', resize);
+        disposeObject(root);
+        disposeObject(ground);
         renderer.dispose();
         renderer.domElement.remove();
       };

@@ -46,12 +46,12 @@ export type NetHost = {
   chat(line: ChatLine): void;
   notice(notice: NetNotice): void;
   /** another player's bullet hit us; true when it blew us up */
-  hitBy(name: string, damage: number, from: string): boolean;
+  hitBy(name: string, damage: number, from: string, lightning?: boolean): boolean;
   /** a line for the screen: who blew up whom */
   news(text: string): void;
   /** the traffic another player drives; a bullet hit one of ours */
   traffic(from: string, cars: TrafficCar[]): void;
-  trafficHit(id: string, from: string, damage: number): void;
+  trafficHit(id: string, from: string, damage: number, lightning?: boolean): void;
   /** somebody hijacked a car we parked */
   trafficTaken(id: string): void;
   /** shared missions somebody took (`reset`: the server's whole list starts here), and ones free again */
@@ -84,12 +84,12 @@ export class NetPlayers {
     if (!this.net) return;
     this.net.onChat = (line) => this.game.chat(line);
     this.net.onNotice = (notice) => this.game.notice(notice);
-    this.net.onHit = (from, name, damage) => {
+    this.net.onHit = (from, name, damage, lightning) => {
       if (this.busy) return; // on a mission: out of the fight between players
-      if (this.game.hitBy(name, damage, from)) this.net?.down(from);
+      if (this.game.hitBy(name, damage, from, lightning)) this.net?.down(from);
     };
     this.net.onTraffic = (from, cars) => this.game.traffic(from, cars);
-    this.net.onTrafficHit = (id, from, damage) => this.game.trafficHit(id, from, damage);
+    this.net.onTrafficHit = (id, from, damage, lightning) => this.game.trafficHit(id, from, damage, lightning);
     this.net.onTake = (id) => this.game.trafficTaken(id);
     this.net.onMissionClaimed = (ids, reset) => this.game.missionsClaimed(ids, reset);
     this.net.onMissionOpen = (ids) => this.game.missionsOpen(ids);
@@ -108,8 +108,8 @@ export class NetPlayers {
 
   /** Our id on the server (null offline or not yet connected). */
   id() { return this.net?.id ?? null; }
-  /** A shared mission is ours to start: the server's word online; offline there is nobody to take it first. */
-  claimMission(id: string, p: Position) { return this.net?.online ? this.net.claimMission(id, p) : Promise.resolve(true); }
+  /** Only the board can choose offline play. Losing a connection while claiming does not grant a job. */
+  claimMission(id: string, p: Position) { return this.net?.online ? this.net.claimMission(id, p) : Promise.resolve(null); }
   missionDone(id: string, hold: boolean) { this.net?.missionDone(id, hold); }
   /** the server's clock (ms); our own while not connected */
   serverNow() { return this.net?.online ? this.net.serverNow() : Date.now(); }
@@ -122,14 +122,14 @@ export class NetPlayers {
   others(): readonly RemotePlayer[] { return this.remotes; }
   /** Send the traffic we drive; report a hit on somebody else's. */
   sendTraffic(cars: TrafficCar[]) { this.net?.traffic(cars); }
-  hitTraffic(id: string, damage: number) { this.net?.trafficHit(id, damage); }
+  hitTraffic(id: string, damage: number, lightning?: boolean) { this.net?.trafficHit(id, damage, lightning); }
   takeTraffic(id: string) { this.net?.take(id); }
 
   /** Our bullet hit another player's car (not one on a mission). True when it counts. */
-  shot(id: string) {
+  shot(id: string, lightning?: boolean) {
     const remote = this.remotes.find((r) => r.id === id);
     if (!this.net || !remote || remote.busy || this.busy) return false;
-    this.net.hit(id);
+    this.net.hit(id, lightning);
     return true;
   }
 
@@ -217,6 +217,13 @@ export class NetPlayers {
       marker.name.textContent = player.busy ? `${player.name} · ${t('net.busy')}` : player.name;
       placeIndicator(this.game.view, marker, this.game.vehicle.position, player.position, undefined, this.game.mapView());
     }
+  }
+
+  goOffline() {
+    this.dispose();
+    this.remotes = [];
+    this.game.layer()?.setRemotes([]);
+    this.game.online([]);
   }
 
   dispose() {

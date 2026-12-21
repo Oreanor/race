@@ -18,7 +18,7 @@ export function introSeen() {
 
 const EPIGRAPH_MS = EPIGRAPH_SECONDS * 1000;
 const SOUND_WAIT_MS = 18000;
-type Props = { onClose: () => void; volume: number; preview?: Lang; take?: 'straight' | 'runway' | 'engine'; loadingLogo?: RefObject<HTMLAnchorElement | null> };
+type Props = { onClose: () => void; volume: number; preview?: Lang; take?: 'straight' | 'runway' | 'engine'; loadingLogo?: RefObject<HTMLDivElement | null> };
 
 /** Rewatch without starting the game or setting its first-run flag. */
 export function IntroReplay() {

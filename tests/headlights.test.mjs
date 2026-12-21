@@ -107,6 +107,27 @@ test('moving rig lights stay on the lenses as the cabin turns', async () => {
   }
 });
 
+test('eye lenses sit behind the armour and the bevel joins both skins without cracks', async () => {
+  const { insetEyes } = await import('../src/rendering/mech/eyeSockets.ts');
+  // Cut across several facets. Each edge must still meet exactly one other edge.
+  const skull = new THREE.BoxGeometry(2, 2, 2, 1, 3, 3).toNonIndexed();
+  const { shell, frame, glass, lamps } = insetEyes(skull,
+    [[-0.58, 0.45], [0.61, 0.1], [0.27, -0.3], [-0.28, -0.21]], 0.08, 0.75);
+  for (const [i, lamp] of lamps.entries()) assert.ok(Math.abs(lamp.x - (i ? 0.92 : -0.92)) < 1e-6);
+  const edges = new Map();
+  for (const part of [shell, frame, glass]) {
+    const p = part.getAttribute('position');
+    const key = i => [p.getX(i), p.getY(i), p.getZ(i)].map(x => Math.round(x * 1e6)).join(',');
+    for (let i = 0; i < p.count; i += 3) {
+      for (let j = 0; j < 3; j++) {
+        const edge = [key(i + j), key(i + (j + 1) % 3)].sort().join('/');
+        edges.set(edge, (edges.get(edge) ?? 0) + 1);
+      }
+    }
+  }
+  for (const [edge, count] of edges) assert.equal(count, 2, edge);
+});
+
 test('all eye beams start on the luminous glass, including all three dragon heads', async () => {
   const { buildSpider } = await import('../src/rendering/vehicleLayer/spiderModel.ts');
   const { buildLizard } = await import('../src/rendering/vehicleLayer/lizardModel.ts');

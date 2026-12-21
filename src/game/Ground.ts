@@ -1,15 +1,16 @@
 import { roadStart } from './roadStart.ts';
 import { contactOverlap, groundBoxes, isLorry, recoil, tipsTrain } from './vehicleContact.ts';
-import { leavesSupport, supportAltitude, type GroundSample } from './groundSupport.ts';
+import { carAxles, leavesSupport, roadCarPose, supportAltitude, type GroundSample } from './groundSupport.ts';
 import { offsetPosition, type Position } from './VehicleController.ts';
 import { t } from '@/i18n';
 import { isVintageTrain } from '@/rendering/TrainsLayer';
-import type { Car } from '@/config/vehicle.config';
+import { isWheeledCar, type Car } from '@/config/vehicle.config';
 import type { CarPose, TrainAction } from './Trains.ts';
 import { GRAVITY, MECH_JET_SWING, METERS_PER_DEGREE, RAMP } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 import type { WallClearance } from './BuildingCollisions.ts';
-import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_ID, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, drownDepth, fordDepth, giantOf, hullHeight, trackedOf } from './mech/MechSpec.ts';
+import type { CarSideRide } from './CarSideRide.ts';
+import { DINO_BOUND_AIR, DINO_BOUND_FROM, DINO_BOUND_STANCE, DINO_RUN_MAX, DINO_RUN_S, DINO_CHASSIS, DINO_JUMP_GRAVITY, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, drownDepth, fordDepth, giantOf, hullHeight, trackCeiling, trackedOf } from './mech/MechSpec.ts';
 import { LIZARD_ID, LIZARD_SWIM, LIZARD_WADE, SPIDER_ID, SPIDER_WADE } from './Spider.ts';
 
 /** What this part reads and drives in the game. */
@@ -43,7 +44,7 @@ export class Ground {
 
   lastGround: number | null = null;
 
-  wheelTargets = { altitude: 0, pitch: 0, roll: 0, ready: false };
+  wheelTargets = { altitude: 0, pitch: 0, roll: 0, ready: false, road: false };
 
   /** vertical motion: the car flies off crests and ramps under gravity */
   climb = 0;
@@ -163,9 +164,9 @@ export class Ground {
   wasOnRamp = false;
 
   /** fell in the river: splash → sink → respawn on the nearest shore road */
-  plunge: { at: number; waterAlt: number; from: number; depth: number; ms: number } | null = null;
+  plunge: { at: number; waterAlt: number; from: number; pitch: number; roll: number; depth: number; ms: number } | null = null;
   /** In water over the sills (s): it drives the bed and has UNDER_WATER_S to get out before it sinks. */
-  private underFor: number | null = null;
+  private underFor = 0;
   /** the last dry land under us (driving or flying over it): out at sea, where we come back up */
   lastDry: Position | null = null;
   private dryAt = 0;
@@ -214,17 +215,15 @@ export class Ground {
   }
 
   /** The body has gone under: its top is at or below the surface. Still up in the air, it has not. */
-  bodyUnder() {
-    const water = this.waterAt(this.game.vehicle.position);
+  bodyUnder(water = this.waterAt(this.game.vehicle.position)) {
     if (!water || this.game.altitude > water.level + 0.35) return false;
     return this.game.altitude + this.bodyTop() <= water.level + 0.2;
   }
 
   /** In the water, not yet under: it drags. */
-  dragWade(dt: number) {
-    const water = this.waterAt(this.game.vehicle.position);
+  dragWade(dt: number, water = this.waterAt(this.game.vehicle.position)) {
     if (!water || this.game.altitude > water.level) return;
-    const drag = Math.min(1, water.depth / Math.max(0.3, this.bodyTop()));
+    const drag = Math.min(1, (water.level - this.game.altitude) / Math.max(0.3, this.bodyTop()));
     const keep = Math.exp(-dt * WADE_DRAG * drag);
     this.game.vehicle.speed *= keep;
     this.game.vehicle.strafe *= keep;
@@ -232,10 +231,15 @@ export class Ground {
 
   private ringAt = -Infinity;
   private wading = false;
-  /** it was in the air the step before: what it lands in now it has jumped or fallen into */
-  private fellIn = false;
   /** hauling itself out of the water up a bank higher than a kerb */
   private climbingOut = false;
+
+  /** A new chassis or a new spawn cannot inherit the last one's time under water. */
+  resetWading() {
+    this.underFor = 0;
+    this.wading = this.climbingOut = false;
+    this.ringAt = -Infinity;
+  }
 
   /** A ring runs out over the water from where we are in it, the bigger we are the wider. */
   private ring(now: number, level: number) {
@@ -246,9 +250,8 @@ export class Ground {
   }
 
   /** The bed under the water at `at` for someone standing there at `altitude`; null on land and on a bridge. */
-  bedAt(at: Position, altitude: number): number | null {
+  bedAt(at: Position, altitude: number, level = this.game.map.waterLevelAt(at)): number | null {
     const { map, water } = this.game;
-    const level = map.waterLevelAt(at);
     if (level == null || map.isDeckAt(at, altitude)) return null;
     const depth = water.depthAt(at);
     return depth == null ? null : level - depth;
@@ -256,30 +259,42 @@ export class Ground {
 
   /** Where the lizard at `altitude` swims at `at`: the height it floats at; null where its feet reach the bed (or on land). */
   lizardFloat(at: Position, altitude: number): number | null {
-    const bed = this.bedAt(at, altitude);
-    const level = bed == null ? null : this.game.map.waterLevelAt(at);
+    const level = this.game.map.waterLevelAt(at);
+    const bed = this.bedAt(at, altitude, level);
     return level == null || bed == null || level - bed <= LIZARD_SWIM ? null : level - LIZARD_SWIM;
   }
 
-  /** In shallow water: it holds us back. Going in, a ring runs out (a walker's feet make their own,
-   * unless it jumped in), and at speed there is a splash. */
-  private wade(dt: number, now: number, water: { level: number; depth: number } | null) {
-    const inWater = water != null && this.game.altitude < water.level;
-    if (inWater) {
-      const speed = Math.abs(this.game.vehicle.speed);
-      if (!this.wading) {
-        if (speed > 4 || this.fellIn) this.game.audio.splash();
-        if (this.fellIn || !this.game.isMech() && !giantOf(this.game.car.id)) this.ring(now, water.level);
-      }
-      if (water.depth <= this.wadeDepth()) this.game.vehicle.speed *= Math.exp(-dt * WADE_DRAG * water.depth / this.wadeDepth());
-      else {
-        // under the surface on the bed: it still drives, at most half its top speed
-        const top = this.game.car.maxSpeed * UNDER_SPEED;
-        if (speed > top) this.game.vehicle.speed *= Math.max(top / speed, Math.exp(-dt * WADE_DRAG * 2));
+  /** Use actual immersion: a bumper or a track may still be supported by the bank.
+   * Resistance stays continuous as water passes the sills, also when backing or strafing. */
+  private wade(dt: number, now: number, level: number | null, giant: boolean) {
+    const depth = level == null ? 0 : level - this.game.altitude;
+    if (level == null || depth <= 0) {
+      this.underFor = 0;
+      this.wading = false;
+      return;
+    }
+    const { car, vehicle } = this.game;
+    const speed = Math.hypot(vehicle.speed, vehicle.strafe);
+    if (!this.wading) {
+      if (speed > 4 || this.airborne) this.game.audio.splash();
+      if (this.airborne || !this.game.isMech() && !giant) this.ring(now, level);
+      if (this.airborne && this.climb < -2) {
+        this.game.combatLayer?.plungeSplash(0, Math.max(1, Math.sqrt(this.plungeHeight() / 3.2)), true, level);
       }
     }
-    this.wading = inWater;
-    this.fellIn = false;
+    this.wading = true;
+    const limit = this.wadeDepth();
+    this.underFor = !giant && depth > limit ? this.underFor + dt : 0;
+    if (this.underFor >= UNDER_WATER_S || giant && depth >= this.bodyTop() - 0.2) {
+      this.beginPlunge(level, true);
+      return;
+    }
+    if (this.airborne) return; // the fall has its own drag
+    let keep = Math.exp(-dt * WADE_DRAG * Math.min(1, depth / limit));
+    const top = car.maxSpeed * UNDER_SPEED;
+    if (depth > limit && speed > top) keep = Math.min(keep, Math.max(top / speed, keep * keep));
+    vehicle.speed *= keep;
+    vehicle.strafe *= keep;
   }
 
   /** Every half second: if there is dry land under us, remember it (see tickPlunge). */
@@ -303,6 +318,19 @@ export class Ground {
     if (this.climb > 0) this.airborne = true;
   }
 
+  /** Either axle can touch before the centre lands. Limit the tilt relative
+   * to the road by the space left along its normal, without changing flight. */
+  private clearRoad(ground: number) {
+    const { pitch, roll } = this.wheelTargets;
+    const dp = this.game.modelPitch - pitch, dr = this.game.modelRoll - roll;
+    const clearance = Math.max(0, this.game.altitude - ground) * Math.cos(pitch) * Math.cos(roll);
+    const travel = Math.hypot(dp, dr) * this.game.car.length / 2;
+    if (travel > clearance) {
+      this.game.modelPitch = pitch + dp * (clearance / travel);
+      this.game.modelRoll = roll + dr * (clearance / travel);
+    }
+  }
+
   plantWheels(dt: number, now = performance.now(), pose: { position: Position; heading: number } = this.game.renderVehicle) {
     const hauler = this.game.hauler;
     if (hauler.hangAltitude != null) {
@@ -314,8 +342,10 @@ export class Ground {
       this.wheelTargets.ready = false;
       return;
     }
+    if (this.plunge) return;
     const tank = trackedOf(this.game.car.id);
     const giant = giantOf(this.game.car.id);
+    const centerWater = this.waterAt(pose.position);
     const dino = giant != null;
     const settle = (current: number, target: number) => {
       const gap = target - current;
@@ -334,42 +364,56 @@ export class Ground {
       const rightNorth = -Math.sin(heading);
       // Two overlapping discs cover the heel and toe of each broad sole.
       const soleRadius = giant?.soleRadius ?? 0;
+      const axles = this.game.settings.terrain && !centerWater && isWheeledCar(this.game.car.id)
+        ? this.game.combatLayer?.playerAxles ?? carAxles(this.game.car.length) : null;
       const reach = giant ? giant.reach : this.game.car.length * 0.38;
-      const track = giant ? giant.track : tank ? tank.trackHalf : 0.85;
+      const track = giant ? giant.track : tank ? tank.trackHalf : axles?.track ?? 0.85;
+      const nose = axles?.front ?? reach, tail = axles?.rear ?? reach;
+      // Five touching patches along each track and under the belly keep even a narrow kerb
+      // under the hull between the front and rear wheels.
+      const patch = tank ? Math.max(tank.trackWidth / 2, reach / 4) : 0;
       let dinoRoof: number | null = null;
-      const inWater = this.waterAt(pose.position) != null;
       // terrain and roofs both support the car; clear a building only above its skin
       const sample = (along: number, side: number) => {
         const at = offsetPosition(pose.position, forwardEast * along + rightEast * side, forwardNorth * along + rightNorth * side);
         // pass altitude so overpass seams keep the deck (bare groundAt drops to the road below)
         const drawn = this.game.map.groundAt(at, this.game.altitude);
         // in the water the wheels go down to its bed
-        const water = drawn == null ? null : this.waterAt(at);
+        const water = drawn == null ? null : along === 0 && side === 0 ? centerWater : this.waterAt(at);
         const terrain = drawn != null && water ? Math.min(drawn, water.level - water.depth) : drawn;
         // down in the water off a quay: the quay behind us (or beside us as we fall) no longer holds us up
-        if (inWater && !water && terrain != null && terrain > this.game.altitude + 1
+        if (centerWater && !water && terrain != null && terrain > this.game.altitude + 1
           && (this.airborne || along * this.game.vehicle.speed < 0)) return null;
         // a roof carries the car only if it came from above (a jump, a landing): one far above
         // its wheels is a wall it is touching — long cars' bumpers reach past the wall
         // test, and taking that roof as ground used to lift them onto houses like a ramp
-        const limit = tank ? Math.max(this.game.altitude + 0.05, (terrain ?? this.game.altitude) + tank.step)
+        // A projecting bumper can touch the road, but only the tracks lift the hull onto a ledge.
+        if (tank && Math.abs(along) > reach) return terrain;
+        const limit = tank ? trackCeiling(tank, this.airborne ? null : terrain, this.game.altitude)
           : this.game.altitude + (giant && !this.airborne ? giant.step : 0.6);
-        const top = this.game.collisions.supportAt(at, dino ? limit : Infinity, dino && side !== 0 ? soleRadius : 0);
+        const top = this.game.collisions.supportAt(at, dino || tank ? limit : Infinity, dino && side !== 0 ? soleRadius : patch);
         const roof = top != null && top <= limit ? top : null;
         if (dino && roof != null) dinoRoof = Math.max(dinoRoof ?? -Infinity, roof);
         const wreck = tank ? this.game.combatLayer?.tankWreckSupport(at, this.game.altitude) : null;
         // a parapet or a low retaining wall it steps over: the track rides up over it, all its width
-        const guard = tank ? this.game.collisions.wallTopAt(at, limit, tank.trackWidth / 2) : null;
+        const guard = tank ? this.game.collisions.wallTopAt(at, limit, patch) : null;
         if (terrain == null && roof == null && wreck == null && guard == null) return null;
         return Math.max(terrain ?? -Infinity, roof ?? -Infinity, wreck ?? -Infinity, guard ?? -Infinity);
       };
-      const frontLeft = sample(reach, -track);
-      const frontRight = sample(reach, track);
-      const rearLeft = sample(-reach, -track);
-      const rearRight = sample(-reach, track);
+      const frontLeft = sample(nose, -track);
+      const frontRight = sample(nose, track);
+      const rearLeft = sample(-tail, -track);
+      const rearRight = sample(-tail, track);
       const center = sample(0, 0);
+      const road = axles && roadCarPose(center, axles, frontLeft, frontRight, rearLeft, rearRight);
       const known = [frontLeft, frontRight, rearLeft, rearRight].filter((value): value is number => value != null);
-      if (known.length || dino && center != null) {
+      if (road) {
+        const bumper = this.game.car.length * 0.5;
+        const altitude = Math.max(road.altitude,
+          (sample(bumper, 0) ?? -Infinity) - bumper * road.grade,
+          (sample(-bumper, 0) ?? -Infinity) + bumper * road.grade);
+        this.wheelTargets = { altitude, pitch: road.pitch, roll: road.roll, ready: true, road: true };
+      } else if (known.length || dino && center != null) {
         const pair = (a: number | null, b: number | null) => a != null && b != null ? (a + b) / 2 : a ?? b;
         const frontCenter = tank ? sample(reach, 0) : null;
         const rearCenter = tank ? sample(-reach, 0) : null;
@@ -378,20 +422,27 @@ export class Ground {
         const left = pair(frontLeft, rearLeft);
         const right = pair(frontRight, rearRight);
         const clamp = (value: number) => Math.max(-0.42, Math.min(0.42, value));
-        const pitch = front != null && rear != null ? clamp(Math.atan2(front - rear, reach * 2)) : this.game.modelPitch;
+        const pitch = front != null && rear != null ? clamp(Math.atan2(front - rear, nose + tail)) : this.game.modelPitch;
         const roll = left != null && right != null ? clamp(Math.atan2(left - right, track * 2)) : this.game.modelRoll;
         const supports: GroundSample[] = [];
         const add = (along: number, side: number, height: number | null) => {
           if (height != null) supports.push({ along, side, height });
         };
-        add(reach, -track, frontLeft);
-        add(reach, track, frontRight);
-        add(-reach, -track, rearLeft);
-        add(-reach, track, rearRight);
+        add(nose, -track, frontLeft);
+        add(nose, track, frontRight);
+        add(-tail, -track, rearLeft);
+        add(-tail, track, rearRight);
         add(reach, 0, frontCenter);
         add(-reach, 0, rearCenter);
         // Include the belly and bumpers when crossing a crest or a sharp bank.
         add(0, 0, center);
+        if (tank) {
+          for (const side of [-track, 0, track]) {
+            if (side !== 0) add(0, side, sample(0, side));
+            add(reach / 2, side, sample(reach / 2, side));
+            add(-reach / 2, side, sample(-reach / 2, side));
+          }
+        }
         if (!dino) {
           const bumper = this.game.car.length * 0.5;
           add(bumper, 0, sample(bumper, 0));
@@ -406,49 +457,23 @@ export class Ground {
           pitch: this.game.settings.terrain ? pitch : 0,
           roll: this.game.settings.terrain ? roll : 0,
           ready: true,
+          road: false,
         };
       }
     }
     if (!this.wheelTargets.ready) return;
     const clamp = (value: number) => Math.max(-0.5, Math.min(0.5, value));
     const lift = this.game.driving ? this.game.rampTool.lift(pose.position) : null;
-    let ground = this.wheelTargets.altitude + (lift ?? 0);
+    const ground = this.wheelTargets.altitude + (lift ?? 0);
+    const onRoad = this.wheelTargets.road && lift == null;
     const speed = Math.abs(this.game.vehicle.speed);
+    this.wade(dt, now, lift == null ? centerWater?.level ?? null : null, !!giant);
     if (this.plunge) return;
-    // A giant walks the bed and sinks only once its body is under. A car in over its sills goes
-    // down to the bed and has UNDER_WATER_S to drive out along it; then it sinks.
-    const water = lift == null ? this.waterAt(this.game.vehicle.position) : null;
-    if (water && giant && this.bodyUnder()) {
-      this.beginPlunge(water.level);
-      return;
-    }
-    const under = !giant && water && water.depth > this.wadeDepth() && this.game.altitude < water.level ? water : null;
-    if (!under) this.underFor = null;
-    else {
-      if (this.underFor == null) {
-        this.underFor = 0;
-        // fallen in: the splash is now, as it hits the water
-        if (this.airborne) {
-          this.game.audio.splash();
-          this.game.combatLayer?.plungeSplash(600, Math.max(1, Math.sqrt(this.plungeHeight() / 3.2)));
-          this.ring(now, under.level);
-        }
-      }
-      this.underFor += dt;
-      if (this.underFor > UNDER_WATER_S) {
-        this.beginPlunge(under.level, true);
-        return;
-      }
-    }
-    if (!this.airborne) this.wade(dt, now, water);
     if (this.airborne) {
-      // in the water it is no longer a flight: the water takes the fall and the speed
-      this.wading = under != null;
-      this.fellIn = under == null;
       // Apply gravity after any jet impulse. The nose follows the flight path.
       const gravity = this.dinoLeaping || this.dinoBounding ? DINO_JUMP_GRAVITY : GRAVITY * (this.game.isMech() ? MECH_FALL : 1);
       const change = gravity * dt;
-      if (under) {
+      if (this.wading) {
         this.climb = this.climb * Math.exp(-dt * WATER_FALL_DRAG) - change * WATER_GRAVITY;
         this.game.vehicle.speed *= Math.exp(-dt * WATER_FALL_DRAG * 0.7);
         this.game.vehicle.strafe *= Math.exp(-dt * WATER_FALL_DRAG * 0.7);
@@ -457,11 +482,18 @@ export class Ground {
       // (a bound only rocks it a little: it runs level, nose a touch up off the push, down to land)
       this.game.modelPitch = settle(this.game.modelPitch, clamp(Math.atan2(this.climb, Math.max(4, speed)) * (this.dinoBounding ? 0.3 : 0.8)));
       this.game.modelRoll = settle(this.game.modelRoll, 0);
+      if (onRoad) this.clearRoad(ground);
       if (this.game.altitude <= ground && (!dino || this.climb <= 0)) {
         // touchdown: a thump as hard as the fall (climb is the vertical speed, m/s)
         // (each footfall of a run in bounds is a thud, not a landing from a leap)
-        if (this.game.isMech() || dino) this.game.mechTouchdown(-this.climb, this.dinoBounding);
-        else if (this.climb < -2) this.game.audio.land(-this.climb / 14);
+        const wet = centerWater != null && ground < centerWater.level;
+        if (wet && !this.wading) {
+          // A fast fall can cross the entire shallows in one step.
+          this.game.altitude = ground;
+          this.wade(0, now, centerWater.level, !!giant);
+        }
+        if (this.game.isMech() || dino) this.game.mechTouchdown(-this.climb, this.dinoBounding, wet);
+        else if (!wet && this.climb < -2) this.game.audio.land(-this.climb / 14);
         this.game.altitude = ground;
         this.airborne = false;
         if (this.dinoLeaping) {
@@ -495,6 +527,7 @@ export class Ground {
     if (lift == null && !smallTrackDrop && leavesSupport(this.game.altitude, ground, this.climb, dt, speed, this.wasOnRamp)) {
       this.airborne = true;
       this.game.altitude = predicted;
+      if (onRoad) this.clearRoad(ground);
       this.climb -= GRAVITY * dt;
       if (this.wasOnRamp && this.game.rampTool.ramp) this.game.rampTool.ramp.usedAt = now;
       this.wasOnRamp = false;
@@ -521,28 +554,83 @@ export class Ground {
       this.climb = Math.min(kick, this.game.vehicle.speed * Math.cos(this.game.vehicle.heading - ramp.heading) * RAMP.grade);
       this.game.modelPitch = settle(this.game.modelPitch, Math.atan2(ramp.height, ramp.length));
     } else {
-      this.game.altitude = Math.max(ground, settle(this.game.altitude, ground));
+      // Ease the nose up a step instead of jumping several metres in a single frame.
+      const climbingStep = tank && rise > 0.05 && rise <= tank.step + 0.35;
+      // Easing downhill leaves the car suspended above a steady grade and
+      // eventually trips leavesSupport. Follow the road in the same frame.
+      this.game.altitude = onRoad || rise > 0 && !climbingStep ? ground : settle(before, ground);
       // a step in the surface (deck seam, curb) is not a launch: the car only gains as much
       // upward speed as a steep road could give it, else a 5 m seam threw it ~90 m up
       const measured = Math.min((this.game.altitude - before) / Math.max(dt, 1e-3), 1 + speed * 0.3);
       this.climb += (measured - this.climb) * (1 - Math.exp(-dt * 8));
-      this.game.modelPitch = settle(this.game.modelPitch, this.wheelTargets.pitch);
+      this.game.modelPitch = onRoad ? this.wheelTargets.pitch : settle(this.game.modelPitch, this.wheelTargets.pitch);
     }
-    this.game.modelRoll = settle(this.game.modelRoll, this.wheelTargets.roll);
+    this.game.modelRoll = onRoad ? this.wheelTargets.roll : settle(this.game.modelRoll, this.wheelTargets.roll);
     this.wasOnRamp = lift != null;
   }
 
-  wallClearance(scale: number, stepAltitude = this.game.altitude): WallClearance {
+  wallClearance(scale: number, stepAltitude = this.game.altitude, tilted?: { width: number; height: number }): WallClearance {
     const { car, altitude, modelPitch } = this.game;
     const tank = trackedOf(car.id);
     const giant = giantOf(car.id);
     return {
-      altitude, stepAltitude, pitch: modelPitch,
+      altitude, stepAltitude, pitch: modelPitch, tracked: !!tank && !this.airborne,
       driveHeight: this.airborne ? undefined : at => this.game.map.groundAt(at, altitude),
-      height: tank?.height ?? (giant ? giant.step * 2.3 : this.game.isMech() ? 4.5 : isLorry(car) ? 3.2 * scale : 1.8 * scale),
-      length: tank?.length ?? (car.length >= 7 ? car.length : undefined),
-      width: tank?.width,
+      height: tilted?.height ?? tank?.height ?? (giant ? giant.step * 2.3 : this.game.isMech() ? 4.5 : isLorry(car) ? 3.2 * scale : 1.8 * scale),
+      // The usual three probes span 2 × (1.1 + 1.2) m. Narrowing their radius
+      // must not pull the bumpers in with the sides.
+      length: tank?.length ?? (car.length >= 7 ? car.length : tilted ? 4.6 : undefined),
+      width: tilted?.width ?? tank?.width,
     };
+  }
+
+  /** In a slot a turn or the usual wall slide can put the other bumper
+   * through the opposite wall. Keep the last clear heading and let the car
+   * drive straight out (in either gear) if the requested pose won't fit. */
+  resolveSideRide(ride: CarSideRide, from: Position, oldHeading: number, dt: number) {
+    const { vehicle, collisions } = this.game;
+    const shape = this.wallClearance(1, this.game.altitude, ride.clearance);
+    const move = collisions.resolve(from, vehicle.position, vehicle.heading, 1, shape);
+    if (!move.stopped && !move.slid && vehicle.heading === oldHeading) return move;
+    if (!move.stopped) {
+      // When steering away the rear bumper swings towards the wall. Let it
+      // push the car clear if there is space on the other side.
+      const clear = collisions.fitLean(move.position, vehicle.heading, shape, vehicle.heading !== oldHeading);
+      if (clear === move.position) return move;
+      if (clear) {
+        vehicle.position = clear;
+        return { position: clear, stopped: false, slid: false };
+      }
+    }
+    vehicle.heading = oldHeading;
+    vehicle.slip = 0;
+    const travel = vehicle.speed * dt;
+    const straight = offsetPosition(from, Math.sin(oldHeading) * travel, Math.cos(oldHeading) * travel);
+    const retry = collisions.resolve(from, straight, oldHeading, 1, shape);
+    if (retry.stopped || retry.slid && collisions.blocked(retry.position, retry.position, oldHeading, 1, shape)) {
+      const path = collisions.alongWall(from, oldHeading, travel, shape);
+      if (path) {
+        vehicle.heading = path.heading;
+        vehicle.position = path.position;
+        return { position: path.position, stopped: false, slid: false };
+      }
+      if (retry.stopped) return retry;
+      return { position: from, stopped: true, slid: false };
+    }
+    if (!retry.slid) vehicle.position = retry.position;
+    return retry;
+  }
+
+  /** Only lower after the drive step, at the heading and position we actually reached. */
+  stepSideRide(ride: CarSideRide, keys: ReadonlySet<string>, dt: number) {
+    const { vehicle, collisions } = this.game;
+    ride.step(dt, keys, canSlide => {
+      const shape = this.wallClearance(1, this.game.altitude, ride.clearance);
+      const at = collisions.fitLean(vehicle.position, vehicle.heading, shape, canSlide);
+      if (!at) return true;
+      vehicle.position = at;
+      return false;
+    });
   }
 
   /** A jump clears roofs below the car, but its horizontal sweep still hits walls. */
@@ -586,11 +674,12 @@ export class Ground {
     if (this.plunge) return;
     if (this.game.hauler?.towed) this.game.hauler.release(null);
     if (!splashed) this.game.audio.splash();
-    this.underFor = null;
+    this.underFor = 0;
     const height = this.plungeHeight();
     const depth = drownDepth(this.game.car.id, isLorry(this.game.car));
     // (from where it is: waded or fallen in, it is under the surface already)
     this.plunge = { at: performance.now(), waterAlt, from: Math.min(waterAlt, this.game.altitude), depth,
+      pitch: this.game.modelPitch, roll: this.game.modelRoll,
       ms: Math.min(5000, 3000 + Math.max(0, depth - 3.2) * 50) };
     this.airborne = false;
     this.dinoLeaping = false;
@@ -598,7 +687,7 @@ export class Ground {
     this.game.vehicle.speed = 0;
     this.game.vehicle.strafe = 0;
     this.game.vehicle.throttle = 0;
-    this.game.combatLayer?.plungeSplash(this.plunge.ms + 100, Math.max(1, Math.sqrt(height / 3.2)), !splashed);
+    this.game.combatLayer?.plungeSplash(this.plunge.ms + 100, Math.max(1, Math.sqrt(height / 3.2)), !splashed, waterAlt);
   }
 
   tickPlunge(now: number) {
@@ -607,11 +696,12 @@ export class Ground {
     const age = now - plunge.at;
     // nose down and drop below the surface, slow at first and faster as the water comes in
     const big = plunge.depth > 3.2;
-    const k = Math.min(1, age / plunge.ms);
-    this.game.altitude = plunge.from + (Math.min(plunge.from, plunge.waterAlt - plunge.depth) - plunge.from) * k * k * (2 - k);
+    const k = Math.max(0, Math.min(1, age / plunge.ms));
+    const drop = k * k * (3 - 2 * k);
+    this.game.altitude = plunge.from + Math.min(0, plunge.waterAlt - plunge.depth - plunge.from) * drop;
     this.ring(now, plunge.waterAlt);
-    this.game.modelPitch = (big ? 0.35 : 0.55) * k;
-    this.game.modelRoll = (big ? 0.3 : 0.22) * Math.sin(k * Math.PI) * (k > 0.15 ? 1 : 0);
+    this.game.modelPitch = plunge.pitch * (1 - drop) - (big ? 0.35 : 0.55) * drop;
+    this.game.modelRoll = plunge.roll * (1 - drop) + (big ? 0.3 : 0.22) * Math.sin(drop * Math.PI);
     if (age < plunge.ms + 100) return true;
     this.game.say(t('hint.sank'), true);
     // wide rivers: search farther than a normal wreck drop
@@ -619,10 +709,11 @@ export class Ground {
     // out in the open sea none of these is near: back where we last had land under us (the
     // spawn if we never had), not on the same spot of sea to sink again and again
     const here = this.game.vehicle.position;
-    const coast = this.coastNear(here);
-    const start = this.game.spawn.findFreeRoad(here, 280)
+    const road = this.game.spawn.findFreeRoad(here, 280);
+    const coast = road ? null : this.coastNear(here);
+    const start = road
       ?? (coast && (this.game.spawn.findFreeRoad(coast, 280) ?? this.game.spawn.dryLand(coast, 120) ?? { position: coast }))
-      ?? roadStart(this.game.map, here, () => false, 800);
+      ?? roadStart(this.game.map, here, p => this.game.map.waterLevelAt(p) != null, 800);
     this.game.placeCarAt(start?.position ?? this.lastDry ?? this.game.city.coords);
     this.game.modelPitch = 0;
     this.game.modelRoll = 0;

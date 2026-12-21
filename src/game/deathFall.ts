@@ -1,5 +1,5 @@
 import { kmhToMs } from './units.ts';
-import { DINO_ID, DRAGON_ID, MECH_ID, WORM_ID } from './mech/MechSpec.ts';
+import { DINO_ID, MECH_ID, WORM_ID } from './mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from './Spider.ts';
 import { FIGHTER_ID } from './Fighter.ts';
 
@@ -30,7 +30,6 @@ export function deathCourse(moveE: number, moveN: number, shotE: number, shotN: 
 
 /** How long to leave the fight up after the last enemy dies, so the fall and the blasts can be seen. */
 export function deathWatchMs(carId: string) {
-  if (carId === DRAGON_ID) return 4600;
   if (carId === DINO_ID) return 3000;
   if (carId === MECH_ID || carId === SPIDER_ID || carId === LIZARD_ID || carId === WORM_ID) return 2600;
   if (carId === FIGHTER_ID) return 2400;

@@ -7,6 +7,8 @@ import { loadImportedLandmark } from './importedModels.ts';
 import type { Landmark } from './registry.ts';
 import { buildStonehenge, STONEHENGE_PALETTE } from './stonehenge.ts';
 import { buildKremlin, KREMLIN_PALETTE } from './kremlin.ts';
+import { buildCoimbraTower, COIMBRA_PALETTE } from './coimbraTower.ts';
+import { buildBrooklynBridge, BROOKLYN_PALETTE } from './brooklynBridge.ts';
 
 // The landmarks' models by id (registry: where they stand). Each builds its three LODs when
 // asked, one at a time (a host spreads them over frames), one mesh per material (a handful of
@@ -23,6 +25,8 @@ export const LANDMARK_MODELS: Record<string, ModelSource> = {
   ostankino_tower: { build: buildOstankinoTower, palette: OSTANKINO_PALETTE },
   stonehenge: { build: buildStonehenge, palette: STONEHENGE_PALETTE },
   moscow_kremlin: { build: buildKremlin, palette: KREMLIN_PALETTE },
+  coimbra_university_tower: { build: buildCoimbraTower, palette: COIMBRA_PALETTE },
+  brooklyn_bridge: { build: buildBrooklynBridge, palette: BROOKLYN_PALETTE },
 };
 
 export type LandmarkModel = {
@@ -69,9 +73,9 @@ export function createLandmarkModel(landmark: Landmark, uniforms: SimpleLitUnifo
     return model;
   }
   const materials = new Map<string, THREE.Material>();
-  const material = (key: string) => {
+  const material = (key: string, glow: boolean) => {
     let found = materials.get(key);
-    if (!found) materials.set(key, found = simpleLit(source.palette[key] ?? '#ff00ff', uniforms));
+    if (!found) materials.set(key, found = simpleLit(source.palette[key] ?? '#ff00ff', uniforms, { glow }));
     return found;
   };
   const geometries: THREE.BufferGeometry[] = [];
@@ -86,7 +90,7 @@ export function createLandmarkModel(landmark: Landmark, uniforms: SimpleLitUnifo
       group.name = `${id}:lod${detail}`;
       let count = 0;
       for (const [key, geometry] of source.build(detail)) {
-        const mesh = new THREE.Mesh(geometry, material(key));
+        const mesh = new THREE.Mesh(geometry, material(key, geometry.hasAttribute('aLamp')));
         mesh.name = `${id}:${key}`;
         mesh.matrixAutoUpdate = false;
         // the near and middle models cast the sun's shadow (the far one is past the shadow map)

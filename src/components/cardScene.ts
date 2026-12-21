@@ -1,31 +1,13 @@
 import * as THREE from 'three';
-import { outlineMiddle } from './outlineMiddle';
-
-/**
- * A car's card, the same wherever it is shown (the menu, a showroom, the album, a new car's card):
- * how the car is framed on it, the floor it stands on and its shadow, over the card's own tone.
- * The car turns about the middle of its outline; the camera looks down on it from `elevation`.
- */
-
-/** the logical height of a card's picture: the floor is painted to it, whatever its pixels */
-export const CARD_H = 400;
-
-/** Where the car came out on the card, in card units. */
-export interface Shot {
-  w: number; h: number;
-  /** units a metre across the card */
-  ppm: number;
-  /** the camera's elevation: ground depth shows by sin, height by cos */
-  sinE: number; cosE: number;
-  /** the nearest and the farthest ground under the car */
-  frontY: number; backY: number;
-}
+import { outlineMiddle } from './outlineMiddle.ts';
+import { cardPlace } from './cardPlace.ts';
+import { cardFire } from './cardFire.ts';
 
 export type View = { x: number; y: number; w: number; h: number };
 export type Pan = { x: number; y: number };
 
 export interface CarFit {
-  reach: number; projectedHeight: number; lift: number; height: number; y: number;
+  reach: number; height: number; y: number; distance: number;
   /** the outline's vertices (a sample) about its middle */
   points: Float32Array;
   /** the footprint about the middle, its floor below it */
@@ -33,7 +15,7 @@ export interface CarFit {
 }
 
 /** Measures a car and sets it about its outline's middle (moves it across, never up). */
-export function measureCar(m: THREE.Object3D, rise: number, level: number): CarFit {
+export function measureCar(m: THREE.Object3D): CarFit {
   m.updateMatrixWorld(true);
   const box = new THREE.Box3();
   m.traverseVisible(part => { if (part instanceof THREE.Mesh) box.expandByObject(part); });
@@ -44,7 +26,7 @@ export function measureCar(m: THREE.Object3D, rise: number, level: number): CarF
   // nose drew the box's middle two metres ahead of the wings, and it swung round its nose root.
   // Along its length only: across, a vehicle is its own mirror, so the box's middle is it.
   mid.z = outlineMiddle(m, mid.z);
-  let reach = 0, top = -Infinity, bottom = Infinity;
+  let reach = 0;
   const sample: number[] = [];
   let total = 0;
   m.traverseVisible(part => { if (part instanceof THREE.Mesh) total += part.geometry.getAttribute('position')?.count ?? 0; });
@@ -58,8 +40,6 @@ export function measureCar(m: THREE.Object3D, rise: number, level: number): CarF
       const z = Math.max(Math.abs(bounds.min.z - mid.z), Math.abs(bounds.max.z - mid.z));
       const radius = Math.hypot(x, z);
       reach = Math.max(reach, radius);
-      top = Math.max(top, (bounds.max.y - mid.y) * level + radius * rise);
-      bottom = Math.min(bottom, (bounds.min.y - mid.y) * level - radius * rise);
       for (const x of [bounds.min.x, bounds.max.x]) for (const y of [bounds.min.y, bounds.max.y]) for (const z of [bounds.min.z, bounds.max.z]) {
         sample.push(x - mid.x, y - mid.y, z - mid.z);
       }
@@ -71,39 +51,41 @@ export function measureCar(m: THREE.Object3D, rise: number, level: number): CarF
       part.getVertexPosition(i, point).applyMatrix4(part.matrixWorld).sub(mid);
       const radius = Math.hypot(point.x, point.z);
       reach = Math.max(reach, radius);
-      top = Math.max(top, point.y * level + radius * rise);
-      bottom = Math.min(bottom, point.y * level - radius * rise);
       if (i % stride === 0) sample.push(point.x, point.y, point.z);
     }
   });
   m.position.x -= mid.x;
   m.position.z -= mid.z;
   reach ||= Math.max(0.1, Math.hypot(size.x, size.z) / 2);
-  if (!Number.isFinite(top)) { top = size.y / 2; bottom = -size.y / 2; }
   const empty = box.isEmpty();
   return {
-    reach, projectedHeight: (top - bottom) / 2, lift: (top + bottom) / 2, height: size.y, y: mid.y, points: new Float32Array(sample),
+    // The same lens for the car and its surroundings. Even a tall mech fits inside the orbit.
+    reach, height: size.y, y: mid.y, distance: 2.85 * Math.max(reach, size.y * 0.75), points: new Float32Array(sample),
     foot: empty ? { minX: -1, maxX: 1, minZ: -1, maxZ: 1, floor: -0.5 }
       : { minX: box.min.x - mid.x, maxX: box.max.x - mid.x, minZ: box.min.z - mid.z, maxZ: box.max.z - mid.z, floor: box.min.y - mid.y },
   };
 }
 
 /** The outline's middle and half sizes on the camera's plane, for the car turned by `turn`. */
-export function viewOf(fit: CarFit, turn: number, rise: number, level: number, rideLift = 0): View {
+export function viewOf(fit: CarFit, turn: number, elevation: number, ride = 0): View {
   const points = fit.points;
-  if (!points.length) return { x: 0, y: fit.lift, w: fit.reach, h: fit.projectedHeight };
+  if (!points.length) return { x: 0, y: 0, w: fit.reach, h: fit.height / 2 };
   const c = Math.cos(turn), s = Math.sin(turn);
+  const rise = Math.sin(elevation), level = Math.cos(elevation);
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (let i = 0; i < points.length; i += 3) {
     const x = points[i], y = points[i + 1], z = points[i + 2];
-    const across = x * c + z * s, toward = -x * s + z * c;
-    const up = y * level - toward * rise;
+    const toward = -x * s + z * c;
+    // Project onto the plane through the pivot. The nearer end of a long vehicle is larger.
+    const magnification = fit.distance / (fit.distance - y * rise - toward * level);
+    const across = (x * c + z * s) * magnification;
+    const up = (y * level - toward * rise) * magnification;
     if (across < minX) minX = across;
     if (across > maxX) maxX = across;
     if (up < minY) minY = up;
     if (up > maxY) maxY = up;
   }
-  return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 + rideLift, w: (maxX - minX) / 2, h: (maxY - minY) / 2 };
+  return { x: (minX + maxX) / 2, y: (minY + maxY + ride * level) / 2, w: (maxX - minX) / 2, h: (maxY - minY) / 2 };
 }
 
 /**
@@ -112,9 +94,10 @@ export function viewOf(fit: CarFit, turn: number, rise: number, level: number, r
  * of the card's width and height, + right and up).
  */
 export function cardFrame(view: View, aspect: number, zoom: number, pan: Pan = { x: 0, y: 0 }) {
-  const half = Math.max(view.h / 0.86, view.w / (aspect * 0.94 * 0.94)) * zoom;
+  const half = Math.max(view.h / 0.76, view.w / (aspect * 0.84)) * zoom;
   const left = view.x - half * aspect - pan.x * half * aspect * 2;
-  const bottom = view.y - half - pan.y * half * 2;
+  // Leave a little more room for the skyline than the road in front of the wheels.
+  const bottom = view.y - half * 0.88 - pan.y * half * 2;
   return { left, right: left + half * aspect * 2, bottom, top: bottom + half * 2 };
 }
 export type Bounds = ReturnType<typeof cardFrame>;
@@ -126,21 +109,16 @@ export const clampPan = (pan: Pan): Pan => ({
   y: Math.max(-PAN_LIMIT.y, Math.min(PAN_LIMIT.y, pan.y)),
 });
 
-/** Where the car came out on a card `CARD_H` high and `CARD_H * aspect` wide: for its floor. */
-export function cardShot(fit: CarFit, turn: number, elevation: number, b: Bounds, aspect: number): Shot {
-  const w = CARD_H * aspect, h = CARD_H;
-  const rise = Math.sin(elevation), level = Math.cos(elevation);
-  const py = (y: number) => (b.top - y) / (b.top - b.bottom) * h;
-  const c = Math.cos(turn), s = Math.sin(turn);
-  let frontY = -Infinity, backY = Infinity;
-  const f = fit.foot;
-  for (const x of [f.minX, f.maxX]) for (const z of [f.minZ, f.maxZ]) {
-    const toward = -x * s + z * c;
-    const y = py(f.floor * level - toward * rise);
-    frontY = Math.max(frontY, y);
-    backY = Math.min(backY, y);
-  }
-  return { w, h, ppm: h / (b.top - b.bottom), sinE: rise, cosE: level, frontY, backY };
+/** Off-axis framing keeps the pivot and floor in the same place when panning or zooming. */
+export function frameCamera(camera: THREE.PerspectiveCamera, fit: CarFit, elevation: number, b: Bounds) {
+  const d = fit.distance;
+  const w = b.right - b.left, h = b.top - b.bottom;
+  camera.near = Math.min(0.1, d / 100);
+  camera.far = Math.max(150, d * 3);
+  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(h / (2 * d)));
+  camera.setViewOffset(w, h, b.left + w / 2, h / 2 - b.top, w, h);
+  camera.position.set(0, fit.y + Math.sin(elevation) * d, Math.cos(elevation) * d);
+  camera.lookAt(0, fit.y, 0);
 }
 
 /** The lights, the shadow-taking ground and the soft dark under the car, in a card's scene. */
@@ -148,6 +126,12 @@ export interface CardStage {
   hemi: THREE.HemisphereLight; key: THREE.DirectionalLight; rim: THREE.DirectionalLight;
   ground: THREE.Mesh<THREE.PlaneGeometry, THREE.ShadowMaterial>;
   blob: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  place?: ReturnType<typeof cardPlace>;
+  fire?: ReturnType<typeof cardFire>;
+  scenery: THREE.WebGLRenderTarget;
+  lens: THREE.PerspectiveCamera;
+  angle?: number;
+  cameraY?: number;
   dispose(): void;
 }
 
@@ -163,7 +147,7 @@ export function cardStage(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Ca
   key.shadow.normalBias = 0.02;
   const rim = new THREE.DirectionalLight(0xdfe8ff, 1.2);
   scene.add(hemi, key, key.target, rim);
-  // the ground takes only the shadow: the floor under it is painted
+  // the ground takes only the shadow: the street itself is in the background
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.4 }));
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
@@ -182,9 +166,17 @@ export function cardStage(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Ca
   }));
   blob.rotation.x = -Math.PI / 2;
   blob.renderOrder = -1;
+  // A soft background like the printed cards. It only needs another exposure when the
+  // scenery or camera moves, even while the player turns the wheels or changes the paint.
+  const scenery = new THREE.WebGLRenderTarget(1, 1, { colorSpace: THREE.SRGBColorSpace, samples: 4 });
+  scene.background = scenery.texture;
   return {
-    hemi, key, rim, ground, blob,
+    hemi, key, rim, ground, blob, scenery, lens: new THREE.PerspectiveCamera(),
     dispose() {
+      this.place?.dispose();
+      this.fire?.dispose();
+      scenery.dispose();
+      key.shadow.dispose();
       ground.geometry.dispose();
       ground.material.dispose();
       blob.geometry.dispose();
@@ -194,33 +186,29 @@ export function cardStage(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Ca
   };
 }
 
-/**
- * Lights a car as the card always lit it and lays its ground: `pivot` is what turns (the blob goes
- * into it), the car's middle at (0, fit.y, 0).
- */
-export function setCardStage(st: CardStage, fit: CarFit, pivot: THREE.Object3D, renderer: THREE.WebGLRenderer) {
-  renderer.toneMappingExposure = 1.05;
-  st.hemi.color.set(0xffffff);
-  st.hemi.groundColor.set(0x6a6558);
-  st.hemi.intensity = 1.8;
-  st.key.color.set(0xffffff);
-  st.key.intensity = 3.2;
-  const mid = new THREE.Vector3(0, fit.y, 0);
-  const reach = Math.max(1, fit.reach * 2);
-  const towards = new THREE.Vector3(3.2, 5.5, 4).normalize();
-  st.key.position.copy(mid).addScaledVector(towards, reach * 2);
-  st.key.target.position.copy(mid);
+/** Change locations only when changing cards. The car's pivot also carries its contact shadow. */
+export function setCardStage(st: CardStage, fit: CarFit, pivot: THREE.Object3D, id: string) {
+  st.place?.dispose();
+  st.place = cardPlace(id);
+  st.fire?.dispose();
+  const { night, sunset } = st.place;
+  st.fire = night ? cardFire(pivot, fit.distance / 2.85) : undefined;
+  st.angle = undefined;
+  st.hemi.color.set(night ? 0x7394df : sunset ? 0xffefe3 : 0xffffff);
+  st.hemi.groundColor.set(night ? 0x291e34 : 0x6a6558);
+  st.key.color.set(night ? 0x88bbff : sunset ? 0xffd5a4 : 0xfff5e7);
+  st.rim.color.set(night ? 0xff562e : 0xdfe8ff);
+  st.rim.intensity = night ? 3.8 : 1.2;
+  st.key.target.position.set(0, fit.y, 0);
   st.key.target.updateMatrixWorld();
+  const reach = Math.max(1, fit.reach * 2, fit.height);
   const sc = st.key.shadow.camera;
   sc.left = sc.bottom = -reach;
   sc.right = sc.top = reach;
   sc.near = 0.1;
   sc.far = reach * 5;
   sc.updateProjectionMatrix();
-  // soft rim: a light lacquer catch without a hard glare
-  st.rim.color.set(0xdfe8ff);
-  st.rim.intensity = 1.2;
-  st.rim.position.copy(mid).add(new THREE.Vector3(-4, 3, -2.5));
+  st.rim.position.set(-4, 3, -2.5);
   const f = fit.foot;
   st.ground.material.opacity = 0.32;
   st.ground.position.set(0, fit.y + f.floor + 0.002, 0);
@@ -235,22 +223,27 @@ export function castShadows(model: THREE.Object3D) {
   model.traverse(part => { if (part instanceof THREE.Mesh) part.castShadow = true; });
 }
 
-/**
- * Paints the floor on a 2D canvas of any pixel size, over the card's tone: lighter where it meets
- * the tone a little behind the car, a touch darker toward the card's foot.
- */
-export function paintFloor(canvas: HTMLCanvasElement, shot: Shot) {
-  const ctx = canvas.getContext('2d')!;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const k = canvas.height / CARD_H;
-  const { h } = shot;
-  const top = Math.max(h * 0.3, Math.min(shot.backY, shot.frontY) - 1.6 * shot.sinE * shot.ppm - 6);
-  const soft = 14;
-  const g = ctx.createLinearGradient(0, (top - soft) * k, 0, h * k);
-  g.addColorStop(0, 'rgba(255,255,255,0)');
-  g.addColorStop(Math.min(0.5, soft * 2 / (h - top + soft)), 'rgba(255,255,255,0.3)');
-  g.addColorStop(1, 'rgba(30,24,18,0.2)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, (top - soft) * k, canvas.width, canvas.height);
+/** The scenery has its own metre scale, so the same street can frame a Beetle or a giant.
+ * Both cameras look through exactly the same window and stand on the same ground plane. */
+export function renderCard(st: CardStage, renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, fit: CarFit, angle: number, time?: number) {
+  const { place, lens, scenery, key } = st;
+  if (!place) return;
+  const { width, height } = renderer.domElement;
+  const w = Math.round(width * 0.66), h = Math.round(height * 0.66);
+  if (st.angle !== angle || st.cameraY !== camera.position.y || !lens.projectionMatrix.equals(camera.projectionMatrix)
+    || w !== scenery.width || h !== scenery.height) {
+    scenery.setSize(w, h);
+    lens.copy(camera);
+    lens.position.y -= fit.y + fit.foot.floor;
+    lens.position.multiplyScalar(9.4 / fit.distance);
+    place.turn(angle, key.position, lens);
+    key.position.multiplyScalar(Math.max(1, fit.reach * 2, fit.height) * 2).add(key.target.position);
+    renderer.setRenderTarget(scenery);
+    renderer.render(place.world, lens);
+    renderer.setRenderTarget(null);
+    st.angle = angle;
+    st.cameraY = camera.position.y;
+  }
+  st.fire?.draw(time);
+  renderer.render(scene, camera);
 }

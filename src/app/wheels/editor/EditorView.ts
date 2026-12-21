@@ -54,7 +54,6 @@ export class EditorView {
   private spinners: { spin: THREE.Object3D; steer: THREE.Object3D; side: number; axle: number; radius: number }[] = [];
   private resultStale = true;
 
-  private hover: { triangle: number; at: [number, number, number]; chunk: number[] | null } | null = null;
   private down: { x: number; y: number; moved: boolean } | null = null;
   private grab: Grab | null = null;
   private paint: { from: number; to: number } | null = null;
@@ -162,7 +161,6 @@ export class EditorView {
   setDoc(doc: CarDoc | null) {
     this.clearModel();
     this.doc = doc;
-    this.hover = null;
     this.showHover(null, 0);
     if (!doc) { this.draw(); return; }
     const { soup, topology } = doc;
@@ -273,7 +271,7 @@ export class EditorView {
     this.draw();
   }
 
-  setMode(mode: ViewMode) { this.mode = mode; this.hover = null; this.showHover(null, 0); this.apply(); }
+  setMode(mode: ViewMode) { this.mode = mode; this.showHover(null, 0); this.apply(); }
   setTool(tool: Tool, brush: number) { this.tool = tool; this.brush = brush; }
   setSelected(wheel: number) { this.selected = wheel; this.buildRings(); this.draw(); }
   setSpin(on: boolean) { this.spinning = on; this.loop(); }
@@ -514,9 +512,8 @@ export class EditorView {
   private updateHover() {
     const { doc } = this;
     const hit = this.pick();
-    if (!doc || !hit) { this.hover = null; this.showHover(null, 0); this.draw(); return; }
+    if (!doc || !hit) { this.showHover(null, 0); this.draw(); return; }
     const chunk = doc.chunk(hit.triangle, this.tool, hit.at, this.brush);
-    this.hover = { ...hit, chunk };
     this.showHover(chunk, doc.targetOf(hit.triangle));
     this.draw();
   }
@@ -603,7 +600,6 @@ export class EditorView {
 
   private onLeave = () => {
     if (this.grab || this.paint) return;
-    this.hover = null;
     this.showHover(null, 0);
     this.draw();
   };

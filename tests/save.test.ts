@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { FORMER_SHOP_IDS } from '../src/config/vehicle.config.ts';
+import { FORMER_SHOP_IDS, NISSAN_NOTE_ID, STARTING_CASH } from '../src/config/vehicle.config.ts';
+import { POLICE_COPTER_ID } from '../src/game/mech/MechSpec.ts';
+import {
+  loadCarStance, writeCarStance, loadCarDecals, writeCarDecals, loadCarInsignia, writeCarInsignia,
+  loadCarPose, writeCarPose, savedCarry, startingCarry,
+} from '../src/game/save.ts';
 import { type GameSave, loadCarPaint, loadSave, onCarPaint, savedHealthRatio, wipeProgress, writeCarPaint, writeSave } from '../src/game/save.ts';
 
 const run: GameSave = {
@@ -23,6 +28,27 @@ function storage(t: TestContext) {
   });
   return values;
 }
+
+test('only local development adds the Note and the police helicopter to new and existing garages', t => {
+  const env = process.env;
+  t.after(() => { process.env = env; });
+  process.env = { ...env, NODE_ENV: 'development' };
+  const fresh = startingCarry(null, 'localhost')!;
+  assert.deepEqual(new Set(fresh.garage), new Set([NISSAN_NOTE_ID, POLICE_COPTER_ID]));
+  assert.deepEqual(fresh.earnedTransport, [POLICE_COPTER_ID]);
+  assert.equal(fresh.money, STARTING_CASH);
+  assert.equal(fresh.at, undefined);
+  const save = { ...run, earnedTransport: [FORMER_SHOP_IDS[0]] };
+  const loaded = startingCarry(save, '127.0.0.1')!;
+  assert.deepEqual(loaded, savedCarry({
+    ...save, garage: ['15', NISSAN_NOTE_ID], earnedTransport: [FORMER_SHOP_IDS[0], POLICE_COPTER_ID],
+  }));
+  assert.deepEqual(startingCarry({ ...save, garage: loaded.garage, earnedTransport: loaded.earnedTransport }, '[::1]'), loaded);
+  assert.deepEqual(startingCarry(run, 'example.org'), savedCarry(run));
+  process.env = { ...env, NODE_ENV: 'production' };
+  assert.equal(startingCarry(null, 'localhost'), null);
+  assert.deepEqual(startingCarry(run, 'localhost'), savedCarry(run));
+});
 
 test('progress survives reload and starting over clears the run, bounty and upgrades but keeps language', t => {
   const values = storage(t);
@@ -127,4 +153,36 @@ test('broken JSON and malformed progress are ignored and a new run can still be 
   }
   writeSave(run);
   assert.deepEqual(loadSave(), run);
+});
+
+test('only legacy saves without a garage grant the current car, job history survives a city transfer', t => {
+  const values = storage(t);
+  const job = 'm:fire:14/7808/6190:1';
+  values.set('cityRider.save', JSON.stringify({ ...run, garage: undefined }));
+  assert.deepEqual(savedCarry(loadSave()!).garage, [run.carId]);
+  values.set('cityRider.save', JSON.stringify({ ...run, garage: [], taken: [job, false, job] }));
+  const restored = loadSave()!;
+  assert.deepEqual(savedCarry(restored).garage, []);
+  writeSave(restored);
+  assert.deepEqual(savedCarry(loadSave()!).taken, [job]);
+});
+
+test('reset clears the cached stance, insignia, stripes and pose as well as storage', t => {
+  const values = storage(t);
+  const id = run.carId;
+  const pose = { turn: 1, elevation: 0.1, zoom: 1, view: { x: 0, y: 0, w: 1, h: 1 } };
+  writeCarStance(id, { ride: 0.03, track: 0 });
+  writeCarInsignia(id, 'flag');
+  writeCarDecals(id, false, true);
+  writeCarPose(id, pose);
+  assert.equal(loadCarStance(id).ride, 0.03);
+  assert.equal(loadCarInsignia(id), 'flag');
+  assert.equal(loadCarDecals(id, true), false);
+  assert.equal(loadCarPose(id)?.turn, 1);
+  wipeProgress();
+  assert.equal(values.size, 0);
+  assert.equal(loadCarStance(id).ride, 0);
+  assert.equal(loadCarInsignia(id), undefined);
+  assert.equal(loadCarDecals(id, true), true);
+  assert.equal(loadCarPose(id), undefined);
 });

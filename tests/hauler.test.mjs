@@ -35,6 +35,62 @@ function fixture(target, heading = 0) {
   return host;
 }
 
+test('Howler takes up slack, draws a car in, lifts the near axle and seats it without a half turn', () => {
+  for (const [e, n, heading] of [[0, 14, Math.PI], [14, 0, 0], [0, -14, 0]]) {
+    const position = point(e, n);
+    const host = fixture({ position, altitude: 0 });
+    const target = { id: 'taxi', car: cars.find(c => c.id === '10'), position, heading,
+      controller: new VehicleController(position, heading) };
+    host.trafficBots.push(target);
+    host.combatLayer.isTargetAlive = () => true;
+    host.combatLayer.setCarried = pose => { host.carried = pose; };
+    const { hauler } = host;
+    hauler.haul = { id: target.id, kind: 'bot', car: target.car, phase: 'hooked',
+      at: 0, dragAt: 0, from: position, fromHeading: heading, fromUp: 0 };
+    hauler.update(40);
+    const start = metersBetween(position, target.position);
+    assert.ok(start < 0.03 && host.cable.slack > 0.05);
+    for (let ms = 80; ms <= 400; ms += 40) hauler.update(ms);
+    assert.ok(metersBetween(position, target.position) > 1 && host.cable.slack < 0.01);
+    let lift = 0, tip = 0, bank = 0;
+    for (let ms = 420; ms <= 5000 && hauler.haul.phase !== 'carry'; ms += 20) {
+      hauler.update(ms);
+      const pose = host.carried;
+      lift = Math.max(lift, pose.up);
+      tip = Math.max(tip, Math.abs(pose.pitch));
+      bank = Math.max(bank, Math.abs(pose.roll));
+      assert.ok(Math.cos(pose.heading - heading) > 0.99);
+      assert.ok(pose.up >= 0);
+    }
+    assert.equal(hauler.haul.phase, 'carry');
+    assert.equal(host.cable, null);
+    assert.ok(e ? bank > 0.15 : tip > 0.2);
+    assert.ok(n > 0 ? lift > 3 : lift < 2.3);
+    const landed = host.carried;
+    assert.ok(Math.abs(landed.up - 0.175 * car.length) < 1e-6);
+    assert.ok(Math.abs(landed.pitch) < 1e-6 && Math.abs(landed.roll) < 1e-6);
+    hauler.update(5100);
+    assert.ok(metersBetween(landed.position, host.carried.position) < 0.001);
+    assert.ok(Math.abs(host.carried.up - landed.up) < 0.001);
+    assert.ok(Math.abs(host.carried.pitch - landed.pitch) < 0.001);
+    assert.ok(Math.cos(target.heading - heading) > 0.99);
+    // On a hill the load's contact patch rotates with the tracks, including
+    // their fore/aft offset. Check either orientation in truck coordinates.
+    host.modelPitch = .16;
+    host.modelRoll = -.09;
+    hauler.update(5150);
+    const mounted = host.carried;
+    const o = eastNorth(origin, mounted.position);
+    const contact = new THREE.Vector3(-o.east, mounted.up, o.north);
+    const rotation = new THREE.Euler(-host.modelPitch, 0, host.modelRoll, 'YXZ');
+    const bed = new THREE.Vector3(0, .175, -.215).multiplyScalar(car.length).applyEuler(rotation);
+    assert.ok(contact.distanceTo(bed) < .001);
+    const normal = new THREE.Vector3(0, 1, 0).applyEuler(rotation);
+    const loadNormal = new THREE.Vector3(0, 1, 0).applyEuler(new THREE.Euler(-mounted.pitch, -mounted.heading, mounted.roll, 'YXZ'));
+    assert.ok(normal.distanceTo(loadNormal) < .001);
+  }
+});
+
 test('an oblique wall pull seats a bumper or a sill on the plane, then drops on click', () => {
   const target = { position: point(8, 10), altitude: 10, wall: true };
   for (const facing of [21, 179, 68, -105]) {

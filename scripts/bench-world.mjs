@@ -24,7 +24,7 @@ const game = Object.assign(Object.create(GameEngine.prototype), {
       featuresOf: (_,name)=>layers[name], buildingsNear:()=>[]}},
   collisions: { *updateSteps() {} }, trafficNetwork: new TrafficRoadNetwork(),
   rails: {prune:noop, addFeatures:noop}, water:new WaterCollisionController(),
-  coins:{syncRoadPickups:noop}, travel:{refreshMarkers:noop},
+  coins:{ *syncRoadPickupSteps() {} }, travel:{refreshMarkers:noop},
   places:{ *collectStationsSteps() {}, paintFuelStations:noop, labelServices:noop},
 });
 game.feed = new WorldFeed(game);

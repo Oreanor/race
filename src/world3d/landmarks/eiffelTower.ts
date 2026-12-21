@@ -14,10 +14,10 @@ import { MeshKit, v3, type V3 } from './meshKit.ts';
 // outer faces braced only; 2 (across the city): the girders and the floors.
 
 export const EIFFEL_PALETTE: Record<string, string> = {
-  ironLow: '#6b5240',
-  ironMid: '#775b45',
-  ironHigh: '#82654b',
-  deck: '#5a4536',
+  ironLow: '#a3927e',
+  ironMid: '#b2a18c',
+  ironHigh: '#c0b09b',
+  deck: '#877866',
   glass: '#56636d',
   stone: '#b9b0a0',
   mast: '#d6d3cb',

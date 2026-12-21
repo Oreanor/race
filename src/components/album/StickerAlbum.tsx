@@ -1,35 +1,40 @@
 'use client';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { cardNumber, cars, compareCards, displayTopKmh, vehicleName, type Car } from '@/config/vehicle.config';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { cardNumber, cardSeries, cars, displayTopKmh, vehicleName, type Car } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
 import { formatNumber, t } from '@/i18n';
 import { useLang } from '@/i18n/react';
 import { BrandWheel } from '../BrandWheel';
-import { backdrop } from '../CarCarousel';
-import { closeStudio, sticker } from './stickerShots';
+import { closeStudio, interactiveSticker, sticker } from './stickerShots';
+import { savedSticker, warmPictures } from './stickerCache';
 import styles from './StickerAlbum.module.css';
 
 /**
  * Settings → Garage: the comic's last pages, an album of the cards. Every vehicle has its place,
- * by its card number, two to a row and five rows to a page; the ones in the garage are stuck in
+ * by its card number, two to a row and four rows to a page; the ones in the garage are stuck in
  * as the menu's cards (a picture of the car as it is painted and posed there), the rest are
  * empty frames with all their writing, faded. The cover is the comic's own. A click on a page,
  * the arrows or the keys turn one leaf over: a single CSS animation, nothing redrawn meanwhile.
  */
 
 const COLUMNS = 2;
-const ROWS = 5;
+const ROWS = 4;
 const PER_PAGE = COLUMNS * ROWS;
 /** the width the menu's card is laid out at (StickerAlbum.module.css .card) */
 const CARD_WIDTH = 560;
 
-const album = [...cars].sort(compareCards);
-const PAGES = Math.ceil(album.length / PER_PAGE / 2) * 2;
-/** 0 is the cover, then the spreads */
-const VIEWS = 1 + PAGES / 2;
+const byId = new Map(cars.map(car => [car.id, car]));
+// Start every series on a fresh page. Unused slots have no sticker number.
+const pages = cardSeries.flatMap(({ title, ids }) =>
+  Array.from({ length: Math.ceil(ids.length / PER_PAGE) }, (_, i) => ({
+    title,
+    cards: ids.slice(i * PER_PAGE, (i + 1) * PER_PAGE).map(id => byId.get(id)!),
+  })));
+const album = pages.flatMap(page => page.cards);
+const VIEWS = 1 + Math.ceil(pages.length / 2);
 
 /** how long a leaf takes to turn over */
-const TURN_MS = 620;
+const TURN_MS = 400;
 
 type Flip = { from: number; to: number };
 
@@ -43,10 +48,57 @@ export default function StickerAlbum({ owned, onClose, open = 0 }: {
   const found = album.filter(car => have.has(car.id)).length;
   const [view, setView] = useState(() => Math.max(0, Math.min(VIEWS - 1, open)));
   const [flip, setFlip] = useState<Flip | null>(null);
-  // the pictures wait while a leaf is in the air: taking one holds the page up for a moment
   const turning = useRef(false);
   turning.current = flip !== null;
-  const photos = usePhotos(have, flip?.to ?? view, turning);
+  const pictures = useStickers();
+  const { update } = pictures;
+  const spread = flip?.to ?? view;
+  const reads = useRef(new Map<string, Promise<string | undefined>>());
+  const [restoring, setRestoring] = useState<{ done: number; total: number }>();
+  useEffect(() => {
+    setRestoring(undefined);
+    if (!spread) {
+      if (!flip) return warmPictures(album.filter(car => have.has(car.id)), sticker, closeStudio);
+      return;
+    }
+    let live = true;
+    const start = (spread - 1) * 2;
+    const shown = pages.slice(start, start + 2).flatMap(page => page.cards).filter(car => have.has(car.id));
+    void (async () => {
+      const missing: Car[] = [];
+      await Promise.all(shown.map(async car => {
+        // The turning leaf and the settled spread share one lookup.
+        let read = reads.current.get(car.id);
+        if (!read) {
+          read = savedSticker(car.id).catch(() => undefined);
+          reads.current.set(car.id, read);
+        }
+        const url = await read;
+        if (live && !flip) reads.current.delete(car.id);
+        if (!url) missing.push(car);
+        else if (live) update(car.id, url);
+      }));
+      // Old saves and cleared browser storage: repair this spread once. Never start a
+      // hidden page's remaining pictures or stall a page turn to build another model.
+      if (!live || flip || !missing.length) return;
+      const total = missing.length;
+      setRestoring({ done: 0, total });
+      for (let i = 0; i < total; i++) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (!live) return;
+        const car = missing[i];
+        try {
+          const url = await sticker(car);
+          if (live) update(car.id, url);
+        } catch (error) {
+          console.warn('Album picture', car.id, error);
+        }
+        if (!live) return;
+        setRestoring(i + 1 < total ? { done: i + 1, total } : undefined);
+      }
+    })();
+    return () => { live = false; };
+  }, [have, spread, flip, update]);
 
   const go = useCallback((step: number) => {
     if (turning.current) return;
@@ -76,7 +128,7 @@ export default function StickerAlbum({ owned, onClose, open = 0 }: {
     const fit = () => {
       // a ruler a card wide: there is no card to measure on the cover
       const ruler = el.querySelector<HTMLElement>('.' + styles.ruler);
-      if (ruler) el.style.setProperty('--z', String(ruler.clientWidth / CARD_WIDTH));
+      if (ruler) el.style.setProperty('--z', String(ruler.getBoundingClientRect().width / CARD_WIDTH));
     };
     fit();
     window.addEventListener('resize', fit);
@@ -107,8 +159,8 @@ export default function StickerAlbum({ owned, onClose, open = 0 }: {
     return () => { window.clearTimeout(late); turn.cancel(); shades.forEach(a => a.cancel()); };
   }, [flip]);
 
-  const left = (v: number) => v === 0 ? null : <Page n={2 * v - 2} have={have} photos={photos} />;
-  const right = (v: number) => v === 0 ? <Cover onOpen={() => go(1)} /> : <Page n={2 * v - 1} have={have} photos={photos} />;
+  const left = (v: number) => v === 0 ? null : <Page n={2 * v - 2} have={have} {...pictures} />;
+  const right = (v: number) => v === 0 ? <Cover onOpen={() => go(1)} /> : <Page n={2 * v - 1} have={have} {...pictures} />;
   // while a leaf turns: the pages it uncovers lie under it, its own two sides are the leaf
   const lo = flip ? Math.min(flip.from, flip.to) : view;
   const hi = flip ? Math.max(flip.from, flip.to) : view;
@@ -118,7 +170,7 @@ export default function StickerAlbum({ owned, onClose, open = 0 }: {
     <div ref={root} className={styles.backdrop} role="presentation" onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <i className={styles.ruler} aria-hidden />
       <section className={styles.shell} role="dialog" aria-label={t('album.title')}>
-        <div className={`${styles.book}${shut ? ' ' + styles.shut : ''}`}
+        <div className={`${styles.book}${shut ? ' ' + styles.shut : ''}`} style={{ transitionDuration: TURN_MS + 'ms' }}
           onClick={e => { if (!(e.target as HTMLElement).closest('button')) go(e.clientX > e.currentTarget.getBoundingClientRect().left + e.currentTarget.clientWidth / 2 ? 1 : -1); }}>
           <div className={styles.half}>{left(lo)}</div>
           <div className={styles.half}>{right(hi)}</div>
@@ -131,7 +183,9 @@ export default function StickerAlbum({ owned, onClose, open = 0 }: {
         </div>
         <footer className={styles.bar}>
           <button type="button" className={styles.arrow} onClick={() => go(-1)} disabled={view === 0} aria-label={t('album.prev')}>‹</button>
-          <span className={styles.where}>{where} · {t('album.found', { n: found, of: album.length })}</span>
+          <span className={styles.where}>{restoring
+            ? <><progress value={restoring.done} max={restoring.total} aria-label={t('album.title')} /> {restoring.done} / {restoring.total}</>
+            : <>{where} · {t('album.found', { n: found, of: album.length })}</>}</span>
           <button type="button" className={styles.arrow} onClick={() => go(1)} disabled={view === VIEWS - 1} aria-label={t('album.next')}>›</button>
           <button type="button" className={styles.close} onClick={onClose}>{t('album.close')}</button>
         </footer>
@@ -148,62 +202,44 @@ function Cover({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-/** The pictures of the cars we have, taken one by one as the album opens: the pages in view first. */
-function usePhotos(have: ReadonlySet<string>, view: number, turning: RefObject<boolean>) {
+export function useStickers() {
   const [photos, setPhotos] = useState<Record<string, string>>({});
-  const open = useRef(view);
-  open.current = view;
-  useEffect(() => {
-    let live = true;
-    const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-    (async () => {
-      const left = album.filter(car => have.has(car.id));
-      while (left.length && live) {
-        // never while a leaf turns, and a breath between pictures for the page to answer
-        while (turning.current && live) await pause(80);
-        await pause(30);
-        if (!live) return;
-        const shown = open.current === 0 ? [0, 1] : [2 * open.current - 2, 2 * open.current - 1];
-        const far = (car: Car) => Math.min(...shown.map(n => Math.abs(Math.floor(album.indexOf(car) / PER_PAGE) - n)));
-        const car = left.reduce((best, next) => far(next) < far(best) ? next : best);
-        left.splice(left.indexOf(car), 1);
-        try {
-          const url = await sticker(car);
-          if (!live) return;
-          setPhotos(p => p[car.id] === url ? p : { ...p, [car.id]: url });
-        } catch (error) {
-          console.warn('No picture for the card of', car.id, error);
-        }
-      }
-      if (live) closeStudio();
-    })();
-    return () => { live = false; closeStudio(); };
-  }, [have, turning]);
-  return photos;
+  const update = useCallback((id: string, url: string) => {
+    setPhotos(p => p[id] === url ? p : { ...p, [id]: url });
+  }, []);
+  useEffect(() => closeStudio, []);
+  return { photos, update };
 }
 
-function Page({ n, have, photos }: { n: number; have: ReadonlySet<string>; photos: Record<string, string> }) {
-  const slots = Array.from({ length: PER_PAGE }, (_, i) => album[n * PER_PAGE + i]);
+function Page({ n, have, photos, update }: { n: number; have: ReadonlySet<string> } & ReturnType<typeof useStickers>) {
+  const page = pages[n];
   return (
     <div className={`${styles.page} ${n % 2 ? styles.right : styles.left}`}>
       <div className={styles.grid}>
-        {slots.map((car, i) => car
-          ? <Card key={car.id} car={car} have={have.has(car.id)} photo={photos[car.id]} />
-          : <i key={'none' + i} />)}
+        {page?.cards.map(car => (
+          <Card key={car.id} car={car} have={have.has(car.id)} photo={photos[car.id]} update={update} />
+        ))}
       </div>
-      <span className={styles.folio}>{n + 1}</span>
+      <span className={styles.folio}>{n + 1}{page && ` · ${t(page.title)}`}</span>
     </div>
   );
 }
 
-/** A card as the menu's: the car on its tone, the plate with its name, numbers and number. */
-export function Card({ car, have, photo }: { car: Car; have: boolean; photo?: string }) {
+/** Only owned stickers can be turned. An empty frame remains part of the page. */
+export const Card = memo(function Card({ car, have, photo, update, owned = true }: { car: Car; have: boolean; photo?: string; owned?: boolean; update: (id: string, url: string) => void }) {
+  useLang();
+  const card = useRef<HTMLDivElement>(null);
+  const picture = useRef<HTMLDivElement>(null);
+  const ready = have && !!photo;
+  useEffect(() => {
+    if (ready && card.current && picture.current) return interactiveSticker(card.current, picture.current, car, url => update(car.id, url), owned);
+  }, [car, ready, update, owned]);
   const [make, ...model] = vehicleName(car).split(' ');
   return (
     <div className={`${styles.slot}${have ? '' : ' ' + styles.missing}`}>
-      <div className={`car-pick ${styles.card}`}>
+      <div ref={card} tabIndex={ready ? -1 : undefined} className={`car-pick ${styles.card}`}>
         <div className="car-face">
-          <div className="car-photo" style={have ? { background: backdrop(car) } : { background: 'transparent' }}>
+          <div className="car-photo" ref={picture} title={have ? t('car.rotate') : undefined} style={have ? undefined : { background: 'transparent' }}>
             {have && (photo ? <img className={styles.photo} src={photo} alt="" draggable={false} /> : <i className="car-preview-spinner" />)}
           </div>
           <div className="car-plate">
@@ -225,4 +261,4 @@ export function Card({ car, have, photo }: { car: Car; have: boolean; photo?: st
       </div>
     </div>
   );
-}
+});

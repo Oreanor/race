@@ -22,7 +22,7 @@ import { SUN_RADIUS, SkyBodies } from './sky.ts';
 import { CityGlow, skyGlow } from './cityGlow.ts';
 import type { CloudCover } from '../cloudCover.ts';
 import { skyDirection } from '../astro.ts';
-import { SKIN_DATA, type SkinId } from '../buildings/skins.ts';
+import { SKINS, type SkinId } from '../buildings/skins.ts';
 import { kmhToMs } from '@/game/units';
 import { eastNorth, metersBetween, METERS_PER_DEGREE } from '@/game/meters';
 import { PROP_KIND } from '../tiles/propKind.ts';
@@ -451,6 +451,8 @@ export class ThreeMap {
 
     retryBuildingTextures();
     this.uniforms = baseUniforms(SKY);
+    const [lng, lat] = options.cityCenter ?? options.center;
+    this.uniforms.uLimestone.value = /^Asia\/(Jerusalem|Gaza|Hebron|Beirut|Amman|Damascus)$/.test(placeZone(lat, lng));
     this.sunShadow = new SunShadow(this.uniforms);
     this.nearShadow = new SunShadow(this.uniforms, 'near');
     this.movingShadow = new SunShadow(this.uniforms, 'moving');
@@ -949,7 +951,10 @@ export class ThreeMap {
   }
 
   /** Load a transfer destination while keeping the old camera and car visible. */
-  private flightStream: { at: LngLat; radius: number; visualOnly: true } | null = null;
+  private flightStream: { at: LngLat; radius: number; visualOnly: true; heading?: number } | null = null;
+  /** A fast camera turn exposes a new sector of the city and the combat group together. */
+  private fastTurn = false;
+  get flightTurning() { return this.fastTurn; }
   private flightView = 0;
   private lastFlightBearing = NaN;
   private lastFlightPitch = NaN;
@@ -984,8 +989,8 @@ export class ThreeMap {
 
   setFlightView(amount: number) { this.flightView = amount; }
 
-  setFlightStream(at: LngLat | null) {
-    this.flightStream = at ? { at, radius: 1800, visualOnly: true } : null;
+  setFlightStream(at: LngLat | null, heading?: number) {
+    this.flightStream = at ? { at, radius: 1800, visualOnly: true, heading } : null;
   }
 
   setStreamDestination(at: LngLat | null, radius = this.loadRadius) {
@@ -1449,7 +1454,7 @@ export class ThreeMap {
     if (this.skinId !== id) this.shadowTouched();
     this.skinId = id;
     this.world.setStreetSkin(id);
-    u.uSkin.value = id === 'original' ? 0 : id === 'mixed' ? 4 : SKIN_DATA[id].index;
+    u.uSkin.value = SKINS.indexOf(id);
     this.triggerRepaint();
   }
 
@@ -2036,7 +2041,9 @@ export class ThreeMap {
     if (mapOrder !== this.gpuWarmMapOrder) { this.gpuWarmMapOrder = mapOrder; this.gpuWarmSortedLength = -1; }
     // (and at once when the queue has doubled since: in a long fast flight it only grew)
     const overgrown = this.gpuWarmQueue.length > 2 * Math.max(1000, this.gpuWarmSortedLength);
-    if (this.gpuWarmSortedLength < 0 || overgrown || (nowWarm - this.gpuWarmSortedAt > 250 && this.gpuWarmQueue.length !== this.gpuWarmSortedLength)) {
+    // Keep draining the previous order during the snap; sorting thousands
+    // of queued props can wait until the camera has caught up.
+    if (!this.fastTurn && (this.gpuWarmSortedLength < 0 || overgrown || (nowWarm - this.gpuWarmSortedAt > 250 && this.gpuWarmQueue.length !== this.gpuWarmSortedLength))) {
       const focus = this.streamDestination?.at ?? (mapOrder ? null : this.focusCar?.at) ?? this.camera.state.center;
       const detailLate = mapOrder || this.flightStream ? 1e6 : 400;
       const groupRank = new Map<THREE.Object3D, number>();
@@ -2064,18 +2071,19 @@ export class ThreeMap {
     const warmTarget = this.compileTarget();
     // driving: several small uploads a frame (one a frame left a 10 000 mesh backlog)
     // (the open map stands still: twice the uploads a frame there, as for the tile installs)
-    const deadline = performance.now() + (this.starting ? 5 : this.streamBurst ? 4 : mapOrder ? 3 : 1.25);
+    const deadline = performance.now() + (this.starting ? 5 : this.streamBurst ? 4 : mapOrder ? 3 : this.fastTurn ? 0.5 : 1.25);
     // slots: a big upload takes one, a small batch of plants or props a quarter (most of the
     // queue is those, and the draw call round them cost more than their bytes); the deadline
     // is what bounds the frame
-    let remaining = this.starting ? 12 : this.streamBurst ? 6 : mapOrder ? 10 : this.busyFrame ? 1 : 6;
+    const limited = this.busyFrame || this.fastTurn;
+    let remaining = this.starting ? 12 : this.streamBurst ? 6 : mapOrder ? 10 : limited ? 1 : 6;
     // The driver can defer the cost of buffer uploads until the scene draw.
     // During travel, don't submit several multi-MiB chunks together.
     // A visible frame must not hand the driver several multi-MiB uploads: it pays
     // them on the scene draw, which was the hitch at the end of the fly-in.
     // The loader is covered, so it may move more per frame; the map, standing
     // still, a little more than a drive.
-    const byteBudget = this.starting ? 6 * 1048576 : mapOrder ? 4 * 1048576 : this.busyFrame ? 524288 : 2 * 1048576;
+    const byteBudget = this.starting ? 6 * 1048576 : mapOrder ? 4 * 1048576 : limited ? 524288 : 2 * 1048576;
     let uploaded = 0;
     let consumed = 0;
     const deferred: THREE.Mesh[] = [];
@@ -2177,7 +2185,7 @@ export class ThreeMap {
     cam.update();
     // stream ahead of travel so the first lap hitches behind the car, not under it.
     // boot burst: isotropic ring + faster uploads until the map is revealed.
-    const streamHeading = this.focusCar?.heading
+    const streamHeading = this.flightStream?.heading ?? this.focusCar?.heading
       ?? (-cam.state.bearing * Math.PI / 180);
     // top-down map: stream the whole screen rectangle so corners don't go black
     // (circular load/unload drops tiles while they are still on screen)
@@ -2197,6 +2205,13 @@ export class ThreeMap {
     const screen = mapView ? this.screenGroundBounds() : null;
     const focus = this.focusCar;
     const inFlightView = !mapView && this.flightView > 0.03 && focus;
+    // Measure camera catch-up before scheduling tile installs and GPU uploads.
+    const swing = Math.max(Math.abs(wrapDegrees(cam.state.bearing - this.lastFlightBearing)),
+      Math.abs(cam.state.pitch - this.lastFlightPitch));
+    this.lastFlightBearing = inFlightView ? cam.state.bearing : NaN;
+    this.lastFlightPitch = inFlightView ? cam.state.pitch : NaN;
+    this.fastTurn = !!inFlightView && swing > 2 && !this.streamDestination && !this.streamBurst;
+    const sweeping = !!inFlightView && swing > 0.5;
     const terrain = inFlightView ? this.groundAt(focus.at, null) : null;
     const flightHeight = terrain != null && focus ? Math.max(0, focus.altitude - terrain) : 0;
     const flightDetail = inFlightView && terrain == null ? this.uniforms.uFlightDetail.value
@@ -2217,7 +2232,7 @@ export class ThreeMap {
       this.streamDestination ?? this.flightStream ?? undefined,
       flightDetail,
       this.starting || this.coveredDraws,
-      this.busyFrame,
+      this.busyFrame || this.fastTurn,
     );
     if (this.starting) {
       // The DOM loader covers the canvas. Stream and upload assets without drawing
@@ -2315,12 +2330,10 @@ export class ThreeMap {
     // Cull after positioning effects and the car, so a newly intersected batch
     // immediately gets the full shader. The overhead map keeps the entire screen.
     const buildingFar = mapView ? Infinity : fogNear + (fogFar - fogNear) * 0.85;
-    // Measure the actual camera, including free look and the chase camera's catch-up.
-    const sweeping = !!inFlightView && (Math.abs(wrapDegrees(cam.state.bearing - this.lastFlightBearing)) > 0.5
-      || Math.abs(cam.state.pitch - this.lastFlightPitch) > 0.5);
-    this.lastFlightBearing = inFlightView ? cam.state.bearing : NaN;
-    this.lastFlightPitch = inFlightView ? cam.state.pitch : NaN;
-    this.world.cullBuildings(clip, this.uniforms.uCameraPos.value, buildingFar, !mapView && !inFlightView, sweeping);
+    // Index changes happen during the main draw, outside warmGpu's budget.
+    // Defer optional terrain trims only through the fastest part of a turn.
+    const trimBytes = this.fastTurn ? 0 : inFlightView ? 512 * 1024 : Infinity;
+    this.world.cullBuildings(clip, this.uniforms.uCameraPos.value, buildingFar, !mapView && !inFlightView, sweeping, trimBytes);
 
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     const args = { defaultProjectionData: { mainMatrix: cam.mainMatrix.elements, fallbackMatrix: cam.mainMatrix.elements, tileMercatorCoords: [0, 0, 1, 1] }, shaderData: { variantName: 'mercator' } };

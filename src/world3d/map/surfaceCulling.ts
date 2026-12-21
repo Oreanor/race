@@ -21,7 +21,7 @@ export class SurfaceSelection {
 
   /** Return the change in resident CPU buffer bytes for this tile. */
   update(geometry: THREE.BufferGeometry, frustum: THREE.Frustum, box: THREE.Box3,
-    origin: THREE.Vector3, scale: number, relief: number, margin?: THREE.Frustum) {
+    origin: THREE.Vector3, scale: number, relief: number, margin?: THREE.Frustum, compact = true) {
     const { boxes, ends } = this.cells;
     const { visible, next, source } = this;
     let changed = false, entering = false, all = true, any = false;
@@ -41,10 +41,13 @@ export class SurfaceSelection {
       if (!next[cell]) all = false;
       if (visible[cell] !== next[cell]) changed = true;
     }
-    // In a fast turn keep the last upload until a genuinely visible cell is
-    // missing. Then include the fringe in the same ordered copy. The GPU clips
-    // the excess, and the first settled view restores the tight selection.
-    if (!changed || (margin && !entering)) {
+    // Use the original index until there's time to trim a newly exposed tile.
+    // For a partial buffer, always restore missing visible cells immediately.
+    if (!compact && !this.partial) {
+      geometry.setDrawRange(0, any ? source.length : 0);
+      return 0;
+    }
+    if (!changed || ((margin || !compact) && !entering)) {
       geometry.setDrawRange(0, any ? this.count : 0);
       return 0;
     }

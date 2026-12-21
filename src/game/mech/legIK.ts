@@ -435,7 +435,7 @@ export class Gait {
         // A high-stepping gait does not give the leg more time to change
         // from a roof to the street during the descent.
         const far = Math.min(c.lift, (c.thigh + c.shin) * 0.16) * (0.5 + 6 * left);
-        const spot = this.landing(i, body, left + (foot.beyond ?? 0), foot.from);
+        const spot = this.landing(i, body, left + this.stanceLead(body, foot.beyond ?? 0), foot.from);
         // the body asks for somewhere else by now: the foothold there, and the way to it, looked at afresh
         const offset = foot.shift;
         const crowded = offset && (offset.e !== 0 || offset.n !== 0) &&
@@ -583,7 +583,10 @@ export class Gait {
         // The outer foot lands farther ahead on a turn. Only step with it
         // twice if it has really fallen behind, not just because it is farther out.
         if (!giant && needs[1 - pick] > needs[pick] + 0.5 && behind(this.feet[1 - pick]) < behind(this.feet[pick])) pick = 1 - pick;
-        best = pick;
+        // At a crawl let the stance open between steps. Still take the first
+        // step on cue, and never hold a foot back on a turn or a reversal.
+        if (this.lastStep < 0 || reversed || Math.abs(this.yawRate) > 0.12
+          || speed * duration >= c.stride * 0.65 || needs[pick] > this.stanceLag(speed)) best = pick;
       }
       if (giant && best >= 0 && best === this.lastStep) {
         const other = 1 - best;
@@ -683,13 +686,14 @@ export class Gait {
     foot.over = 0;
     foot.kept = false;
     foot.land = undefined;
-    this.aimAt(foot, this.landing(i, body, lead, foot.from), body, ground, true);
+    const ahead = this.stanceLead(body, lead - duration);
+    this.aimAt(foot, this.landing(i, body, duration + ahead, foot.from), body, ground, true);
     const land = foot.land!, shift = foot.shift!, aim = foot.aim!;
     foot.to = { e: aim.e + shift.e, n: aim.n + shift.n, u: land.u, yaw: body.heading, pitch: land.pitch, roll: land.roll };
     foot.clear = foot.clearTo ?? 0;
     foot.beyond = Math.max(0, lead - duration);
     // A small correction on level ground is quicker than a full stride.
-    if (foot.clear < 0) duration *= Math.sqrt(1 + foot.clear / this.chassis.lift);
+    if (foot.clear < 0 && this.idle > 0.25) duration *= Math.sqrt(1 + foot.clear / this.chassis.lift);
     foot.duration = duration;
     foot.swing = 0;
   }
@@ -709,11 +713,19 @@ export class Gait {
     return ((e - other.e) * Math.cos(heading) - (n - other.n) * Math.sin(heading)) * (left ? -1 : 1);
   }
 
-  /**
-   * Where foot `i`, lifted at `from`, should come down for the body as it will be `lead` s from
-   * now: its rest spot then, never further than a step from where it stood, never across the
-   * other foot (the body shoved sideways, it stepped over its own standing leg).
-   */
+  private stanceLag(speed: number) {
+    return this.chassis.stride * (0.28 + 0.2 * Math.min(1, speed / (0.1 * this.chassis.speed)));
+  }
+
+  /** At a crawl leave about as much room ahead of the hip as the planted foot can lag
+   * behind it. Otherwise two short steps bunch up, followed by a long pause. */
+  private stanceLead(body: GaitBody, seconds: number) {
+    const speed = Math.hypot(body.ve, body.vn);
+    if (speed <= 0.2 || seconds <= 0 || Math.abs(this.yawRate) > 0.12 || Math.abs(body.accel ?? 0) >= 2) return seconds;
+    return Math.max(seconds, this.stanceLag(speed) / speed);
+  }
+
+  /** Where foot `i` should come down, within reach and without crossing the planted leg. */
   private landing(i: number, body: GaitBody, lead: number, from: { e: number; n: number }) {
     const c = this.chassis;
     const side = i === 0 ? -1 : 1;
@@ -762,7 +774,8 @@ export class Gait {
     const held = foot.hold ?? { lift: 0, place: 0 };
     // Lower a short settling step, retaining enough lift to clear the entire path.
     const distance = Math.hypot(hold.e - foot.from.e, hold.n - foot.from.n, rise);
-    const settling = this.idle > 0.25 && Math.abs(this.yawRate) < 0.12;
+    const settling = Math.abs(this.yawRate) < 0.12 &&
+      (this.idle > 0.25 || Math.hypot(body.ve, body.vn) < c.speed * 0.3);
     let clear = settling ? c.lift * (Math.max(0.35, Math.min(1, distance / c.stride)) - 1) : 0;
     SCAN.forEach((sample, i) => {
       const terrain = way[i];

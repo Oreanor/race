@@ -47,13 +47,15 @@ test('distant traffic keeps independent time across three frames and a near tran
   assert.deepEqual(calls.find(([id])=>String(id)===pending.bot.id),[Number(pending.bot.id),0.04]);
 });
 
-test('mission tile index keeps ties, rejected candidates and long crossing segments in order', () => {
+test('mission tile ties are independent of load order and respect filters and long segments', () => {
   const road = coordinates => ({geometry:{type:'MultiLineString',coordinates},properties:{class:'minor'}});
   const first = [road([[[0.001, -1], [0.001, 1]]])];
   const second = [road([[[-0.001, -1], [-0.001, 1]]])];
   const find = (tiles,allowed=()=>true) => missionRoadSpotInTiles(tiles,[0,0],200,allowed);
-  assert.ok(find([first,second])[0]>0);
-  assert.ok(find([first,second],p=>p[0]<0)[0]<0);
+  const tied = find([first,second]);
+  assert.deepEqual(tied, find([second,first]));
+  assert.equal(Math.abs(tied[0]), 0.001);
+  assert.equal(find([first,second], p => p[0] !== tied[0])[0], -tied[0]);
   const line = Array.from({length:9},(_,i)=>[-1,i-8]);
   line.push([1,0]);
   assert.deepEqual(find([first,[road([line])]]),[0,0]);

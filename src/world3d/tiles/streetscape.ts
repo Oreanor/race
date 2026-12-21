@@ -11,6 +11,7 @@ import { MONUMENTS, monumentAt } from './monuments.ts';
 import { builtUpAt, type BuiltUp } from './roadside.ts';
 import { segmentDistance } from './roadNetwork.ts';
 import type { Lane } from './buildTile.ts';
+import type { MeshData } from './worldTile.ts';
 import { PARAPET_WIDTH } from './parapets.ts';
 import { surfaceHeight, type RoadSurfaceData } from './roadSurface.ts';
 import { WALK_WIDTH, ZEBRA_HALF } from './streetKerbs.ts';
@@ -36,6 +37,8 @@ export type StreetPlant = {
 export const HEDGE_SECTION = 6.8, HEDGE_HALF = 3.6;
 /** Leave the paving and its sloped back clear, including the edge of the lawn. */
 export const LAWN_HALF = 0.75;
+// Three free metres past a courtyard bed (1.25 m half-width, sampled every metre).
+const BED_CLEARANCE = 3 + Math.hypot(1.25, .5);
 const HEDGE_OUT = 2 * WALK_WIDTH + LAWN_HALF + 0.12;
 export type Lamp = { x: number; z: number; yaw: number };
 
@@ -240,7 +243,7 @@ export function planStreets(
   const railAccess = new Set<Pt[]>();
   const paved = (features.transportation ?? []).filter(f => f.geometry.type.endsWith('Polygon'));
   const facilities = (features.landuse ?? []).filter(f => /^(pitch|playground|stadium|parking)$/.test(String(f.properties?.class)));
-  for (const f of [...(features.building ?? []), ...(features.water ?? []), ...paved, ...facilities]) {
+  const blockArea = (f: MapFeature) => {
     const g = f.geometry;
     const polys = g.type === 'Polygon' ? [g.coordinates as number[][][]] : g.type === 'MultiPolygon' ? g.coordinates as number[][][][] : [];
     for (const poly of polys) {
@@ -252,10 +255,11 @@ export function planStreets(
       if (tags && (tags.subclass === 'platform' || tags.hide_3d || poly.length === 1 && context.stationCover?.(tags, ring))) railAccess.add(ring);
       let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
       for (const [x, z] of ring) { x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z); }
-      const pad = 2 * toMerc;
+      const pad = BED_CLEARANCE * toMerc;
       blocks.addBox(x0 - pad, z0 - pad, x1 + pad, z1 + pad, ring);
     }
-  }
+  };
+  for (const f of [...(features.building ?? []), ...(features.water ?? []), ...paved, ...facilities]) blockArea(f);
 
   // roads: lines with their half width (mercator meters)
   const roads: Road[] = [];
@@ -298,7 +302,7 @@ export function planStreets(
       // footpaths and pavements from turning a side wall into a frontage.
       const pedestrianStreet = !bridge && !ramp && (cls === 'pedestrian' || sub === 'pedestrian');
       const walk = !ramp && foot && isPedestrianPaving(p);
-      const pad = half + (frontage || pedestrianStreet ? 18 : 5) * toMerc;
+      const pad = half + (frontage || pedestrianStreet ? 18 : walk ? 11 : 5) * toMerc;
       for (let i = 1; i < line.length; i++) {
         const a = line[i - 1], b = line[i];
         segs.addBox(Math.min(a[0], b[0]) - pad, Math.min(a[1], b[1]) - pad, Math.max(a[0], b[0]) + pad, Math.max(a[1], b[1]) + pad, { a, b, half, street: frontage, pedestrianStreet, foot, walk });
@@ -629,13 +633,47 @@ export function planStreets(
     reserve(p, 0.65);
     return true;
   };
+  // Only connect to sidewalks actually built. Follow the back of their
+  // flat top (streetKerbs.profile), so the join is hidden under its slope.
+  const sidewalks = new Grid<{ a: Pt; b: Pt; half: number; walk: boolean }>(24 * toMerc);
+  const prepareCourts = ({ positions: p, index, colors }: MeshData) => {
+    // Special uses take precedence over a residential district underneath.
+    // Apply this only after the station, street and park plans are complete.
+    for (const f of features.landuse ?? []) {
+      if (/^(industrial|commercial|retail|railway|military|construction|cemetery|track)$/.test(String(f.properties?.class))
+          || f.properties?.subclass === 'parking') blockArea(f);
+    }
+    for (const { properties, geometry: g } of features.waterway ?? []) {
+      if (properties?.brunnel === 'tunnel') continue;
+      const lines = g.type === 'LineString' ? [g.coordinates as number[][]] : g.type === 'MultiLineString' ? g.coordinates as number[][][] : [];
+      for (const line of lines) for (let i = 1; i < line.length; i++) {
+        reserveLine(local(line[i-1]), local(line[i]), properties?.class === 'canal' ? 4 : 1.3);
+      }
+    }
+    if (!colors) return;
+    const pad = 11 * toMerc;
+    for (let i = 0; i < index.length; i += 3) {
+      for (let j = i + 2, k = i; k < i + 3; j = k++) {
+        const u = index[j] * 3, v = index[k] * 3;
+        if (colors[u] !== 128 || colors[v] !== 128 || colors[u+1] < 252 || colors[v+1] < 252 || colors[u+2] || colors[v+2] ||
+            p[u+1] < .07 || p[v+1] < .07) continue;
+        // The level walk and the slope share this edge. Index the slope only.
+        if (colors[index[3 * i + 3 - j - k] * 3] <= 128) continue;
+        const a: Pt = [p[u], p[u+2]], b: Pt = [p[v], p[v+2]];
+        sidewalks.addBox(Math.min(a[0], b[0]) - pad, Math.min(a[1], b[1]) - pad,
+          Math.max(a[0], b[0]) + pad, Math.max(a[1], b[1]) + pad, { a, b, half: 0, walk: true });
+      }
+    }
+  };
   // Connect an actual entrance to a nearby mapped footway. A path must meet
   // the full width of the landing. Stop beneath its near edge, never at the
   // road centreline, and skip ground that is already paved or obstructed.
-  const entranceWalk = (x: number, z: number, nx: number, nz: number, width: number) => {
+  const entranceWalk = (x: number, z: number, nx: number, nz: number, width: number, court = false) => {
     const half = width * .5 * toMerc;
     let end = Infinity, edge = Infinity;
-    for (const { a, b, walk, half: radius } of segs.at(x, z)) {
+    const nearby = segs.at(x, z);
+    const targets = court ? [...nearby, ...sidewalks.at(x, z)] : nearby;
+    for (const { a, b, walk, half: radius } of targets) {
       if (!walk) continue;
       const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz);
       const cross = nx * dz - nz * dx;
@@ -644,12 +682,13 @@ export function planStreets(
       const t = (ax * nz - az * nx) / cross;
       if (Math.min(t, 1 - t) * Math.abs(cross) < half) continue;
       const dist = (ax * dz - az * dx) / cross;
-      if (dist <= 0 || dist > 5 * toMerc || dist >= end) continue;
+      if (dist <= 0 || dist > (court ? 11 : 5) * toMerc || dist >= end) continue;
       const skew = Math.abs(nx * dx + nz * dz) * half;
       edge = dist - (radius * len + skew) / Math.abs(cross);
-      end = dist - Math.max(0, (radius * len - skew) / Math.abs(cross) - .08 * toMerc);
+      end = radius ? dist - Math.max(0, (radius * len - skew) / Math.abs(cross) - .08 * toMerc)
+        : dist + skew / Math.abs(cross);
     }
-    if (!Number.isFinite(end) || edge <= .38 * toMerc) return null;
+    if (!Number.isFinite(end) || edge <= (court ? 1.4 : .38) * toMerc) return null;
     const step = .35 * toMerc;
     for (let d = step; d < end + step; d += step) {
       const px = x + nx * Math.min(end, d), pz = z + nz * Math.min(end, d);
@@ -658,10 +697,17 @@ export function planStreets(
       for (const side of [-half, 0, half]) {
         const qx = px + nz * side, qz = pz - nx * side;
         if (!inTile(qx, qz) || blocks.at(qx, qz).some(ring => insideRing(qx, qz, ring))) return null;
+        if (court && d < edge && pavedAt?.(qx, qz)) return null;
       }
     }
     return { x: x + nx * end, z: z + nz * end, half };
   };
+  // A continuous strip with room to pass on both sides, even in an
+  // unmapped alley. Distances include half a sampling interval.
+  const bedFits = (x: number, z: number) =>
+    x > 4 * toMerc && x < span - 4 * toMerc && z > 4 * toMerc && z < span - 4 * toMerc
+    && clear(x, z, 4.5 * toMerc, BED_CLEARANCE * toMerc, undefined, false, 2.4 * toMerc)
+    && clearOfRails(x, z, 3) && available(x, z, 2.1);
   return { plants, lamps, shelters, bins, dumpsters, monuments, fountains,
-    clearOfRails, available, reserveLine, placeMast, fenceFits, facesStreet, entranceWalk };
+    clearOfRails, available, reserveLine, placeMast, fenceFits, facesStreet, entranceWalk, prepareCourts, bedFits };
 }

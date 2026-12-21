@@ -42,6 +42,10 @@ const LIZARD_JUMP_DURATION = 1.27;
 const LIZARD_JUMP_GRAVITY = 8 * LIZARD_JUMP_HEIGHT / LIZARD_JUMP_DURATION ** 2;
 const LIZARD_JUMP_LAUNCH = LIZARD_JUMP_GRAVITY * LIZARD_JUMP_DURATION / 2;
 const LIZARD_JUMP_SPREAD_HEIGHT = 5;
+// Keep the twelve-metre apex, but let the spider push off and come down
+// faster than a wall release. At full stride it clears about 27 metres.
+const SPIDER_JUMP_DURATION = 1.6;
+const SPIDER_JUMP_GRAVITY = 8 * 12 / SPIDER_JUMP_DURATION ** 2;
 
 export const isWallWalker = (id: string) => id === SPIDER_ID || id === LIZARD_ID;
 
@@ -71,7 +75,7 @@ export const LIZARD_GRIP_TIME = 0.44;
 const LIZARD_WALL_REACH = 4.8 + LIZARD_BODY_EXTENSION * LIZARD_SCALE / 2 - (1 - LIZARD_BODY_LENGTH) * 2.8 - 0.9;
 export const SPIDER_WALL_STANDOFF = 1.1;
 const TURN_DISTANCE = 6;
-const CROUCH_TIME = 0.16;
+const CROUCH_TIME = 0.20;
 /** How far the body hangs below the root (m), measured from the mesh.
  * Head-up, the tail tip is 10.09 m down and the flat tail sags 0.63 m; head-down, the nose is 4.29 m down.
  * The old blend stood her upright over about 4 m, so backing down a wall left the tail in the street. */
@@ -116,7 +120,7 @@ export class Spider {
   private fallSpeed = 0;
   private jumpHeld = false;
   private launch: { left: number; east: number; north: number } | null = null;
-  private flight: { east: number; north: number } | null = null;
+  private flight: { east: number; north: number; gravity: number } | null = null;
   private wallRelease = 0;
   private jumpClearance = 0;
 
@@ -128,7 +132,7 @@ export class Spider {
     return { elapsed, edge, heading, base, top, entryAltitude, hangAltitude };
   }
   get airborne() { return this.flight !== null || this.fallSpeed !== 0; }
-  get crouch() { return this.launch ? smooth(1 - this.launch.left / CROUCH_TIME) : 0; }
+  get crouch() { return this.launch ? smooth((CROUCH_TIME - this.launch.left) / (CROUCH_TIME * 0.76)) : 0; }
   get jumpSpread() { return this.flight ? smooth(this.jumpClearance / LIZARD_JUMP_SPREAD_HEIGHT) : 0; }
 
   reset() {
@@ -181,7 +185,8 @@ export class Spider {
         this.climb = null;
         const side = lateral * 12;
         const east = Math.sin(climb.heading), north = Math.cos(climb.heading);
-        this.flight = { east: -east * 12 + north * side, north: -north * 12 - east * side };
+        this.flight = { east: -east * 12 + north * side, north: -north * 12 - east * side,
+          gravity: lizard ? LIZARD_JUMP_GRAVITY : 19 };
         this.fallSpeed = lizard ? -LIZARD_JUMP_LAUNCH : -7;
         this.wallRelease = lizard ? 0.2 : 0;
         return altitude;
@@ -262,7 +267,8 @@ export class Spider {
     if (jumping && !this.flight && !this.fallSpeed && !this.launch && floor != null && Math.abs(altitude - floor) < 0.35) {
       const east = Math.sin(body.heading), north = Math.cos(body.heading);
       if (lizard) {
-        this.flight = { east: east * body.speed + north * body.strafe, north: north * body.speed - east * body.strafe };
+        this.flight = { east: east * body.speed + north * body.strafe, north: north * body.speed - east * body.strafe,
+          gravity: LIZARD_JUMP_GRAVITY };
         this.fallSpeed = -LIZARD_JUMP_LAUNCH;
         this.wallRelease = 0;
       } else {
@@ -275,9 +281,9 @@ export class Spider {
       body.speed = body.strafe = 0;
       this.launch.left -= dt;
       if (this.launch.left > 0) return altitude;
-      this.flight = this.launch;
+      this.flight = { east: this.launch.east, north: this.launch.north, gravity: SPIDER_JUMP_GRAVITY };
       this.launch = null;
-      this.fallSpeed = -21.6;
+      this.fallSpeed = -SPIDER_JUMP_GRAVITY * SPIDER_JUMP_DURATION / 2;
     }
     if (this.flight) {
       this.pitch *= Math.exp(-dt * 7);
@@ -326,9 +332,9 @@ export class Spider {
       body.speed = lizard ? motion.east * Math.sin(body.heading) + motion.north * Math.cos(body.heading)
         : Math.hypot(motion.east, motion.north);
       body.strafe = lizard ? motion.east * Math.cos(body.heading) - motion.north * Math.sin(body.heading) : 0;
-      const acceleration = (lizard ? LIZARD_JUMP_GRAVITY : 19) * dt;
+      const acceleration = motion.gravity * dt;
       this.fallSpeed += acceleration;
-      const height = altitude - (this.fallSpeed - (lizard ? acceleration * 0.5 : 0)) * dt;
+      const height = altitude - (this.fallSpeed - acceleration * 0.5) * dt;
       const support = floorAt(body.position);
       if (lizard) this.jumpClearance = support == null ? LIZARD_JUMP_SPREAD_HEIGHT : height - support;
       if (support == null || height > support) return height;

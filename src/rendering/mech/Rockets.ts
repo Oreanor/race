@@ -5,11 +5,10 @@ import { flicker as fireFlicker, glowLights } from '../effects/glowLights.ts';
 import { JUDGMENT_DAY } from '../../world3d/map/judgmentDay.ts';
 import { kmhToMs } from '@/game/units';
 import { offsetPosition, type Position } from '@/game/VehicleController';
-import type { ShouldersPart } from '@/game/mech/MechSpec';
+import { HUNTER_ROCKETS, type ShouldersPart } from '@/game/mech/MechSpec';
 import { eastNorth } from '../vehicleLayer/geo.ts';
 import type { Enu, WorldParticles } from '../effects/WorldParticles.ts';
 import { walkerHitRay } from '@/game/WalkerHitbox';
-import { cityHaze } from '../cityHaze.ts';
 import { buildFighterRocket, buildMechRocket, FIGHTER_ROCKET_TAIL, MECH_ROCKET_TAIL, type MechRocketPaint } from '../vehicleLayer/fighterRocketModel.ts';
 
 export type RocketWalker = {
@@ -50,7 +49,7 @@ type Rocket = {
   along: number;
   speed: number;
   topSpeed: number;
-  /** a big walker's (the T-rex's): one smooth curve from the tube onto the target, instead of the climb and dive */
+  /** One smooth curve from the launcher to the target (T-rex and Hunter). */
   glide?: Glide;
   /** its paint, so it goes back to the right pool */
   paint?: MechRocketPaint;
@@ -120,9 +119,12 @@ const CAR_RADIUS = 2.1;
 
 const zeroVec: Vec = { e: 0, n: 0, u: 0 };
 
-const bezier = (a: Vec, b: Vec, c: Vec, d: Vec, t: number): Vec => {
+const bezier = (a: Vec, b: Vec, c: Vec, d: Vec, t: number, out: Vec = { e: 0, n: 0, u: 0 }): Vec => {
   const s = 1 - t, k0 = s * s * s, k1 = 3 * s * s * t, k2 = 3 * s * t * t, k3 = t * t * t;
-  return { e: a.e * k0 + b.e * k1 + c.e * k2 + d.e * k3, n: a.n * k0 + b.n * k1 + c.n * k2 + d.n * k3, u: a.u * k0 + b.u * k1 + c.u * k2 + d.u * k3 };
+  out.e = a.e * k0 + b.e * k1 + c.e * k2 + d.e * k3;
+  out.n = a.n * k0 + b.n * k1 + c.n * k2 + d.n * k3;
+  out.u = a.u * k0 + b.u * k1 + c.u * k2 + d.u * k3;
+  return out;
 };
 
 /**
@@ -135,6 +137,22 @@ const GLIDE_START = 55;
 const GLIDE_TOP = 260;
 const GLIDE_BOOST = 260;
 const GLIDE_SAMPLES = 32;
+
+/** Leave along the pylon, then bend all the way to the sight. Keep the salvo's
+ * lateral spread on the second control point so it cannot kick the nose aside. */
+function hunterCurve(dir: Vec, goal: Vec, fan: number, wall: boolean): Glide {
+  const reach = Math.hypot(goal.e, goal.n, goal.u);
+  const out = Math.min(95, reach * 0.34);
+  const side = fan * Math.min(9, reach * 0.07);
+  const rise = Math.min(wall ? 3 : 24, reach * (wall ? 0.03 : 0.14));
+  const p: Glide['p'] = [
+    zeroVec,
+    { e: dir.e * out, n: dir.n * out, u: dir.u * out },
+    { e: goal.e * 0.66 + dir.n * side, n: goal.n * 0.66 - dir.e * side, u: goal.u * 0.66 + rise },
+    { ...goal },
+  ];
+  return { p, lengths: glideLengths(p), s: 0, goal };
+}
 
 /**
  * The curve (m, from the launch point) from `from` setting off along `heading` to `goal`, bowed out by `aside`.
@@ -161,14 +179,14 @@ export function glideCurve(from: Vec, heading: Vec, goal: Vec, aside: Vec, wall 
   return { p, lengths: glideLengths(p), s: 0, goal: { ...goal } };
 }
 
-/** How far along its curve each of its samples is (m). */
-function glideLengths(p: Glide['p']) {
-  const lengths = [0];
-  let last = p[0];
+/** Cumulative metres. Reuse the rocket's table as its target moves. */
+function glideLengths(p: Glide['p'], lengths = new Array<number>(GLIDE_SAMPLES + 1)) {
+  lengths[0] = 0;
+  const q = { ...p[0] };
   for (let i = 1; i <= GLIDE_SAMPLES; i++) {
-    const q = bezier(p[0], p[1], p[2], p[3], i / GLIDE_SAMPLES);
-    lengths.push(lengths[i - 1] + Math.hypot(q.e - last.e, q.n - last.n, q.u - last.u));
-    last = q;
+    const { e, n, u } = q;
+    bezier(p[0], p[1], p[2], p[3], i / GLIDE_SAMPLES, q);
+    lengths[i] = lengths[i - 1] + Math.hypot(q.e - e, q.n - n, q.u - u);
   }
   return lengths;
 }
@@ -363,7 +381,8 @@ export class Rockets {
     mesh.visible = true;
     // a walker's rocket at its own size (the pool's are shared, so set every time)
     // a jet's at the launcher's size (the Batmobile's smaller)
-    mesh.scale.setScalar(fromAircraft ? shape?.scale ?? 1 : warhead.rocketScale ?? 1);
+    // (a jet rocket off a launcher of its own size, the Hunter's pylons, by its warhead)
+    mesh.scale.setScalar(fromAircraft ? shape?.scale ?? warhead.rocketScale ?? 1 : warhead.rocketScale ?? 1);
     const exhaust = mesh.children[1];
     if (exhaust) exhaust.scale.z = 0.12;
     // slid out first (the Batmobile's): the flight starts from where it lights
@@ -398,10 +417,15 @@ export class Rockets {
       c1, c2, apex, climb: fromAircraft ? AIRCRAFT_CLIMB : 0.55 + rise / 70, dive, reach, along: 0,
       speed: fromAircraft ? AIRCRAFT_START + carried : DIVE_START, topSpeed: fromAircraft ? AIRCRAFT_TOP + carried : TOP_SPEED,
       target: { position: [...target.position] as Position, altitude: target.altitude, wall: target.wall },
-      born: now + (pop ? pop.seconds * 1000 : 0), position: [...launchFrom] as Position, altitude: launchAlt, pop, scale: fromAircraft ? shape?.scale : undefined, mesh, warhead, exhaust, aircraft: fromAircraft, launchDirection: fromAircraft ? dir : undefined, launchBank: bank, homing,
+      born: now + (pop ? pop.seconds * 1000 : 0), position: [...launchFrom] as Position, altitude: launchAlt, pop, scale: fromAircraft ? shape?.scale ?? warhead.rocketScale : undefined, mesh, warhead, exhaust, aircraft: fromAircraft, launchDirection: fromAircraft ? dir : undefined, launchBank: bank, homing,
       paint: fromAircraft ? undefined : paint,
     });
-    if (shape) {
+    if (fromAircraft && warhead.id === HUNTER_ROCKETS.id) {
+      const r = this.flying[this.flying.length - 1];
+      r.glide = hunterCurve(dir, goal, fan, !!target.wall);
+      r.speed = 155 + Math.max(0, carrierSpeed);
+      r.climb = 0;
+    } else if (shape) {
       // its own flight: nose on the target already as it slides out, straight at it once lit
       const r = this.flying[this.flying.length - 1];
       const k = Math.hypot(goal.e, goal.n, goal.u) || 1;
@@ -535,15 +559,15 @@ export class Rockets {
           const shift: Vec = { e: o.east - g.goal.e, n: o.north - g.goal.n, u: r.target.altitude - r.originAlt - g.goal.u };
           if (Math.hypot(shift.e, shift.n, shift.u) > 0.05) {
             for (const p of [g.p[2], g.p[3], g.goal]) { p.e += shift.e; p.n += shift.n; p.u += shift.u; }
-            g.lengths = glideLengths(g.p);
+            glideLengths(g.p, g.lengths);
           }
         }
-        const glide = g;
-        r.speed = Math.min(r.topSpeed, r.speed + GLIDE_BOOST * dt);
-        glide.s += r.speed * dt;
-        const length = glide.lengths[GLIDE_SAMPLES];
-        arrived = glide.s >= length;
-        at = arrived ? { ...glide.p[3] } : glideAt(glide, glide.s).at;
+        // A player salvo can be launched and drawn during the same frame.
+        const step = Math.min(dt, Math.max(0, age));
+        r.speed = Math.min(r.topSpeed, r.speed + GLIDE_BOOST * step);
+        g.s += r.speed * step;
+        arrived = g.s >= g.lengths[GLIDE_SAMPLES];
+        at = arrived ? g.p[3] : glideAt(g, g.s).at;
       } else if (r.lob) {
         const { v, g } = r.lob;
         at = { e: v.e * age, n: v.n * age, u: v.u * age - g * age * age / 2 };
@@ -622,7 +646,7 @@ export class Rockets {
           const he = off.east - move.e * t, hn = off.north - move.n * t;
           const hitAlt = fromAlt + move.u * t;
           const hit = car.ufo ? ufoHullDistance(he, hn, hitAlt - car.altitude) <= 0
-            : car.radius != null ? Math.hypot(he, hn, hitAlt - car.altitude) <= car.radius
+            : car.radius != null ? Math.hypot(he, hn, hitAlt - car.altitude) <= car.radius + (r.radius ?? 0)
             : Math.hypot(he, hn) < CAR_RADIUS + (r.radius ?? 0) * 0.6 && hitAlt > car.altitude - 0.3 - (r.radius ?? 0) && hitAlt < car.altitude + 2.4 + (r.radius ?? 0);
           if (hit && (!burst || moved * t < closest)) {
             burst = { at: t === 1 ? next : offsetPosition(from, move.e * t, move.n * t), altitude: hitAlt, on: 'car' };

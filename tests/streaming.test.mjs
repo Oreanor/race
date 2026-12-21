@@ -40,11 +40,11 @@ const { BuildingCollisions } = await import('../src/game/BuildingCollisions.ts')
 const { Spawn } = await import('../src/game/world/Spawn.ts');
 const { Heist } = await import('../src/game/crime/Heist.ts');
 const { Race } = await import('../src/game/events/Race.ts');
-const { Missions } = await import('../src/game/events/Missions.ts');
+const { Missions, sharedKind } = await import('../src/game/events/Missions.ts');
 const { Jobs } = await import('../src/game/jobs/Jobs.ts');
 const { measureMapScale } = await import('../src/game/hud/mapScale.ts');
 const { advanceLightning, InvasionFlight, UFO_BEAM_RADIUS, UFO_HP, UFO_RADIUS, intersectUfo } = await import('../src/game/events/Invasion.ts');
-const { BATMOBILE_ID, MECH_JET_SWING } = await import('../src/game/tuning.ts');
+const { BATMOBILE_ID, FIRE_TRUCK_ID, MECH_JET_SWING } = await import('../src/game/tuning.ts');
 const { buildUfo, buildUfoShadow } = await import('../src/rendering/mech/Ufo.ts');
 const { Rockets } = await import('../src/rendering/mech/Rockets.ts');
 const { Fighter, FIGHTER_CEILING, FIGHTER_ID, FIGHTER_ROLL_AXIS, FIGHTER_WIDTH_SCALE, LANDING_MAX, TAKEOFF_SPEED, fighterCameraPitch } = await import('../src/game/Fighter.ts');
@@ -60,6 +60,7 @@ const { seededRandom } = await import('../src/world3d/map/sharedRandom.ts');
 const { buildSpider, SpiderRig } = await import('../src/rendering/vehicleLayer/spiderModel.ts');
 const { buildLizard } = await import('../src/rendering/vehicleLayer/lizardModel.ts');
 const { LizardShadow, prepareSilhouette } = await import('../src/rendering/vehicleLayer/lizardShadow.ts');
+const { JetDebris } = await import('../src/rendering/effects/JetDebris.ts');
 const { buildFighter, placeFighterRollPivot, updateFighterJets } = await import('../src/rendering/vehicleLayer/fighterModel.ts');
 const { FIGHTER_ROCKET_TAIL } = await import('../src/rendering/vehicleLayer/fighterRocketModel.ts');
 const { eastNorth, metersBetween } = await import('../src/game/meters.ts');
@@ -73,12 +74,12 @@ const { raceCourse, RaceProgress } = await import('../src/game/RaceCourse.ts');
 const { Combat } = await import('../src/game/Combat.ts');
 const { MissionBotDriver } = await import('../src/game/traffic/MissionBots.ts');
 const { EmergencyResponse } = await import('../src/game/traffic/EmergencyResponse.ts');
-const { BEAST_BODY_PAINT, DRAGON_ID, DRAGON_SCALE, WORM_ID, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, DINO_SCALE, MECH_FLAME_RANGE, MECH_ID, TANK_ID, BATTLE_TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
+const { BEAST_BODY_PAINT, DRAGON_ID, DRAGON_SCALE, WORM_ID, POLICE_COPTER_ID, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_JUMP_HEIGHT, DINO_JUMP_RANGE, DINO_JUMP_SPEED, DINO_SCALE, MECH_FLAME_RANGE, MECH_ID, TANK_ID, HUNTER_ID, BATTLE_TANK_ID, TANK_SPEED, mechRocketDamage, resolveLoadout } = await import('../src/game/mech/MechSpec.ts');
 const { MechRig } = await import('../src/rendering/mech/MechRig.ts');
 const { DINO_COLORS, buildDinoMech, buildMech, replaceArms } = await import('../src/rendering/mech/mechModel.ts');
 // Read the articulated models from disk before building any of them.
-const { loadSculptureParts } = await import('../src/rendering/mech/walkerParts.ts');
-for (const [body, file] of Object.entries({ walker: 'walker', tank: 'tank', battleTank: 'battle-tank' })) {
+const { loadSculptureParts, sculptureParts } = await import('../src/rendering/mech/walkerParts.ts');
+for (const [body, file] of Object.entries({ walker: 'walker', tank: 'tank', battleTank: 'battle-tank', copter: 'copter' })) {
   await loadSculptureParts(body, async () => {
     const bytes = readFileSync(new URL(`../public/models/mech/${file}.glb`, import.meta.url));
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
@@ -311,7 +312,7 @@ test('the city dragon takes wing now and then, and lands near a player who is cl
   assert.ok(landedNear < 300, `with the player 500 m off it comes down near them (${landedNear.toFixed(0)} m)`);
 });
 
-test('on the wing the dragon gathers a strike and puts it down on the city, not on the player', async () => {
+test('on the wing the dragon telegraphs a targeted strike at the player', async () => {
   const { DRAGON_ARRIVAL_MS, DRAGON_ID: DRAGON } = await import('../src/game/mech/MechSpec.ts');
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
@@ -328,9 +329,9 @@ test('on the wing the dragon gathers a strike and puts it down on the city, not 
   }
   assert.ok(gathered > 0.5, 'the balls grow at its mouths before they go');
   assert.ok(strike, 'it lets the strike go');
-  assert.equal(strike.victim, undefined);
+  assert.equal(strike.victim, 'player');
   assert.ok(strike.altitude < 5, 'it comes down onto the street');
-  assert.ok(metersBetween(strike.point, player.position) > 80, `the block it burns is not the player (${metersBetween(strike.point, player.position).toFixed(0)} m)`);
+  assert.ok(metersBetween(strike.point, player.position) < 1);
 });
 
 const flatWorld = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
@@ -358,7 +359,7 @@ test('a wounded dragon waits to land before winding up its next spiral and never
   assert.equal(step(firstVolley + 3000), 0);
 });
 
-test('close in, the dragon breathes fire two or three times and then leaves the player be', () => {
+test('close in, the dragon pauses between short bursts and re-engages', () => {
   const DRAGON = DRAGON_ID;
   const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
   const world = { ground: () => 0, roof: () => null, wall: () => null, breakProps() {} };
@@ -376,7 +377,42 @@ test('close in, the dragon breathes fire two or three times and then leaves the 
     else later++;
   }
   assert.equal(burst, 2);
-  assert.equal(later, 0);
+  assert.equal(later, 4);
+});
+
+test('the opening attack picks the player over a nearby tank and follows a jet into the air', async () => {
+  const { DRAGON_ARRIVAL_MS } = await import('../src/game/mech/MechSpec.ts');
+  const origin = [-8.8, 40.15], network = new TrafficRoadNetwork();
+  const tank = { id: 'army', position: offsetPosition(origin, 0, 120), altitude: 2 };
+  for (const airborne of [false, true]) {
+    const bot = characterBot(DRAGON_ID, origin, 7);
+    const patrol = new CityPatrol(bot, 0, true, { start: 0, height: 450 });
+    const player = { id: 'player', player: true, airborne, altitude: airborne ? 175 : 2,
+      heading: Math.PI / 2, speed: airborne ? 125 : 0, position: offsetPosition(origin, 0, airborne ? 1250 : 550) };
+    const shots = [];
+    for (let ms = -100; ms < (airborne ? 11000 : 4000); ms += 50) {
+      if (airborne) player.position = offsetPosition(player.position, player.speed * 0.05, 0);
+      const now = DRAGON_ARRIVAL_MS + ms;
+      const action = patrol.step(0.05, now, network, flatWorld, [tank], id => id === 'player' ? player : tank);
+      if (ms < 1800) {
+        assert.equal(patrol.pose.look?.position, player.position);
+        assert.ok(!patrol.pose.shot && !patrol.pose.flying);
+      }
+      if (patrol.pose.shot?.seq !== now) continue;
+      const shot = patrol.pose.shot;
+      assert.equal(shot.victim, 'player');
+      if (airborne) {
+        assert.ok(patrol.pose.flying);
+        assert.equal(action.hit, undefined, 'no instant damage at release');
+        assert.equal(shot.kind, 'fireball');
+        assert.equal(shot.altitude, player.altitude);
+        assert.ok(eastNorth(player.position, shot.point).east > 30);
+      } else assert.equal(action.hit, player);
+      shots.push(ms);
+    }
+    assert.ok(shots.length >= 2);
+    assert.ok(shots[0] <= (airborne ? 6500 : 3000));
+  }
 });
 
 test('swarm and future fights receive the ground and air support assigned to each side', (t) => {
@@ -412,7 +448,7 @@ test('swarm and future fights receive the ground and air support assigned to eac
   }
   assert.equal(robots.jets.length, 0);
   assert.equal(robots.army.length, 6);
-  assert.ok(robots.army.every(({ bot }) => bot.car.id === MECH_ID || bot.car.id === TANK_ID));
+  assert.ok(robots.army.every(({ bot }) => bot.car.id === MECH_ID || bot.car.id === TANK_ID || bot.car.id === HUNTER_ID));
 
   const future = new RaiderInvasion('future', origin, 0, 0, network, world, 42);
   const dead = new Set();
@@ -441,7 +477,7 @@ test('swarm and future fights receive the ground and air support assigned to eac
 test('robomonsters never stand with the military or the visitors, and a faction stays on one side', () => {
   const monsters = new Set([SPIDER_ID, LIZARD_ID, WORM_ID, DINO_ID, DRAGON_ID]);
   const military = new Set([BATTLE_TANK_ID, FIGHTER_ID]);
-  const robots = new Set([MECH_ID, TANK_ID]);
+  const robots = new Set([MECH_ID, TANK_ID, HUNTER_ID]);
   const encounters = ['swarm1', 'worm', 'swarm2', 'dino', 'swarm3', 'dragon', 'future'];
   for (const variant of encounters) {
     const { ground, jets } = reliefForce(variant);
@@ -458,7 +494,7 @@ test('robomonsters never stand with the military or the visitors, and a faction 
     }
   }
   const dragon = reliefForce('dragon');
-  assert.ok([MECH_ID, TANK_ID, BATTLE_TANK_ID].every(id => dragon.ground.includes(id)));
+  assert.ok([MECH_ID, TANK_ID, HUNTER_ID, BATTLE_TANK_ID].every(id => dragon.ground.includes(id)));
   assert.ok(dragon.jets > 0);
   assert.equal(fightRelief('future'), 'military');
 });
@@ -556,7 +592,7 @@ test('the army comes to fight the dragon once it lands and keeps its numbers up'
   assert.equal(raid.army.length, 0);
   run(25);
   assert.equal(raid.army.length, 8);
-  assert.deepEqual(new Set(raid.army.map(({ bot }) => bot.car.id)), new Set([MECH_ID, TANK_ID, BATTLE_TANK_ID]));
+  assert.deepEqual(new Set(raid.army.map(({ bot }) => bot.car.id)), new Set([MECH_ID, TANK_ID, HUNTER_ID, BATTLE_TANK_ID]));
   // they turn up some way off, not on top of it
   assert.equal(arrivals.size, 8);
   for (const distance of arrivals.values()) assert.ok(distance > 120 && distance < 515);
@@ -676,8 +712,12 @@ test('the visitors from the future give their mech and tank, and the story its b
   mission.completeActiveMission = () => {};
   mission.showEventBeacons = () => {};
   const name = id => cars.find(car => car.id === id).name;
-  for (const [variant, ids, count] of [['future', [MECH_ID, TANK_ID], 7]]) {
-    const raid = new RaiderInvasion(variant, origin, 0, 0, network, world, 42);
+  // the visitors come as two of their three kinds or all three, by the mission's own number; a win gives one of each
+  for (const [variant, ids, count, key] of [['future', [MECH_ID, TANK_ID], 7, 0], ['future', [MECH_ID, HUNTER_ID], 7, 1],
+    ['future', [TANK_ID, HUNTER_ID], 7, 2], ['future', [MECH_ID, TANK_ID, HUNTER_ID], 7, 3]]) {
+    engine.earnedTransport.clear?.();
+    const raid = new RaiderInvasion(variant, origin, 0, 0, network, world, 42, undefined, 0, key);
+    assert.deepEqual(new Set(raid.units.map(unit => unit.bot.car.id)), new Set(ids));
     assert.equal(raid.units.length, count);
     mission.raiderInvasion = raid;
     mission.endInvasion(false);
@@ -712,7 +752,7 @@ test('the visitors from the future give their mech and tank, and the story its b
   assert.ok(dealershipCars.some(car => car.id === '15'));
   assert.deepEqual(ownedVehicles([], []), []);
   assert.deepEqual(new Set(ownedVehicles(['15', SAUCER_ID], [...engine.earnedTransport])),
-    new Set(['15', MECH_ID, TANK_ID, SPIDER_ID, LIZARD_ID, WORM_ID, DINO_ID, DRAGON_ID]));
+    new Set(['15', MECH_ID, TANK_ID, HUNTER_ID, SPIDER_ID, LIZARD_ID, WORM_ID, DINO_ID, DRAGON_ID]));
 });
 
 test('city bounty credits the recorded finisher once and ignores allies and observers', () => {
@@ -867,7 +907,8 @@ test('buses skip the Arena and the robomonsters won have no missions', () => {
   const mission = new Missions(game);
   assert.deepEqual(mission.missionKinds(), ['race', 'delivery', 'collect']);
   assert.deepEqual(mission.missionKinds(MECH_ID), ['arena', 'invasion']);
-  for (const id of [DINO_ID, SPIDER_ID, LIZARD_ID, WORM_ID, DRAGON_ID]) assert.deepEqual(mission.missionKinds(id), []);
+  for (const id of [DINO_ID, SPIDER_ID, LIZARD_ID, WORM_ID]) assert.deepEqual(mission.missionKinds(id), []);
+  assert.deepEqual(mission.missionKinds(DRAGON_ID), ['purgatory']);
   assert.deepEqual(mission.missionKinds('01'), ['race', 'arena', 'delivery', 'collect']);
 
   let declined = 0;
@@ -889,7 +930,7 @@ test('the fighter, the mech, both tanks and the Batmobile take the current story
   };
   const mission = new Missions(game);
   const available = cars.filter(car => mission.missionKinds(car.id).includes('invasion')).map(car => car.id);
-  assert.deepEqual(new Set(available), new Set([FIGHTER_ID, MECH_ID, TANK_ID, BATTLE_TANK_ID, BATMOBILE_ID]));
+  assert.deepEqual(new Set(available), new Set([FIGHTER_ID, MECH_ID, TANK_ID, HUNTER_ID, BATTLE_TANK_ID, BATMOBILE_ID]));
 
   mission.missions = [{ id: 'invasion-3', kind: 'invasion', label: 'Robomonsters 3', n: 3, position }];
   const launches = [];
@@ -1537,7 +1578,7 @@ test('tank support follows a low crushed car and keeps the tank grounded on the 
 });
 const { WindowFires } = await import('../src/rendering/WindowFires.ts');
 const { BurningHouse } = await import('../src/rendering/BurningHouse.ts');
-const { aimedHose, hosePoint, manualHose } = await import('../src/rendering/effects/hoseTrajectory.ts');
+const { aimedHose, hosePoint } = await import('../src/rendering/effects/hoseTrajectory.ts');
 const { WorldParticles } = await import('../src/rendering/effects/WorldParticles.ts');
 
 test('cloned emergency beacons double flash, alternate and go completely dark between bursts', async () => {
@@ -1805,6 +1846,34 @@ test('one emergency crew leaves after 25 seconds and fresh damage adds one patro
   assert.equal(host.trafficBots.length, 4);
 });
 
+test('the fire truck lands water at the sight on a road, a window or a car in front of the road', t => {
+  const { here, layer, render } = fallScene(t, undefined, { groundAt: () => 40 }, { altitude: 40 });
+  const path = cars.find(car => car.id === MECH_ID).path; // in-memory model, no GLB fetch in Node
+  layer.setCar({ ...cars.find(car => car.id === FIRE_TRUCK_ID), path });
+  const hose = t.mock.method(WorldParticles.prototype, 'hose', () => 0);
+  layer.setFiring(true);
+  for (const [e, n, u] of [[-4, 9, -1], [6, 25, 11]]) {
+    layer.setAim({ screen: [400, 300], ground: offsetPosition(here, e, n), altitude: 40 + u, wall: u > 0 });
+    render(50);
+    const [, jet, duration, , key, splash] = hose.mock.calls.at(-1).arguments;
+    assert.equal(key, 'truck');
+    const end = hosePoint(jet.from, jet.velocity, duration);
+    for (const point of [end, splash.at]) {
+      assert.ok(Math.hypot(point.e - e, point.n - n, point.u - u) < 0.01, JSON.stringify(point));
+    }
+  }
+
+  const car = { ...cars.find(c => c.id === BATMOBILE_ID), path };
+  layer.setTargets([{ id: 'traffic', car, driver: '', heading: 0, position: offsetPosition(here, 0, 51.3) }]);
+  const shoved = [];
+  layer.onCarShove = id => shoved.push(id);
+  layer.setAim({ screen: [400, 300], ground: offsetPosition(here, 0, 50), altitude: 40 });
+  render(50);
+  const impact = hose.mock.calls.at(-1).arguments[1].impact;
+  assert.ok(impact.n > 49 && impact.n < 50 && impact.u > 0 && impact.u < 2.6, JSON.stringify(impact));
+  assert.deepEqual(shoved, ['traffic']);
+});
+
 test('both mech hoses converge at the sight on the ground and on an elevated façade', () => {
   const nozzles = [{ e: -3, n: 1, u: 5 }, { e: 3, n: 1, u: 5 }];
   const targets = [{ e: 0, n: 7, u: 0 }, { e: 5, n: 26, u: 11 }, { e: -3, n: 1, u: 0 }];
@@ -1819,9 +1888,6 @@ test('both mech hoses converge at the sight on the ground and on an elevated fa�
   }
   const distant = aimedHose(nozzles[0], { e: -3, n: 120, u: 0 });
   assert.ok(distant.impact.n < 120 && distant.impact.u < 5);
-  const manual = manualHose({ e: 0, n: 0, u: 1.15 }, 0, 1, 0, 0);
-  assert.equal(manual.velocity.u, 0);
-  assert.ok(Math.abs(hosePoint(manual.from, manual.velocity, manual.duration).u) < 1e-8);
 });
 
 test('aimed water follows the downward path in the particle renderer', () => {
@@ -2077,6 +2143,29 @@ test('each pod applies its configured direct-hit damage and splash radius', () =
   assert.ok(mechRocketDamage(rk9, 6.5, 0) > 0);
 });
 
+test('walkers keep their stride across sparse pose updates and plant their feet at a crawl', () => {
+  for (const kind of ['strider', 'trekker', 'dino']) {
+    const walk = (interval, throttle) => {
+      const rig = new MechRig(kind === 'dino' ? buildDinoMech('#8795a3') : buildMech({ chassis: kind }));
+      let steps = 0, afterStop = 0;
+      const speed = rig.gaitChassis.speed * throttle;
+      for (let frame = 0; frame < 900; frame++) {
+        const at = Math.min(720, frame - frame % interval);
+        rig.update(1 / 60, offsetPosition([0, 0], 0, speed * at / 60), 0, 0, frame <= 720 ? speed : 0, () => 0, null);
+        if (rig.stomp && frame > 60 && frame <= 720) steps++;
+        if (rig.stomp && frame > 840) afterStop++;
+      }
+      assert.equal(afterStop, 0, kind + ' still stepping after stopping');
+      return steps;
+    };
+    const normal = walk(1, 1);
+    assert.ok(normal > 8);
+    assert.ok(Math.abs(walk(6, 1) - normal) <= 1, kind + ' takes extra steps between position updates');
+    const crawl = walk(1, 0.04);
+    assert.ok(crawl >= 1 && crawl < normal * 0.4, kind + ' shuffles at low speed');
+  }
+});
+
 test('wrecked bipeds lower their hips and both T-rex feet settle on the ground', () => {
   for (const [model, side, forward = false] of [
     [buildMech(), -1], [buildMech(), 1], [buildDinoMech('#8795a3'), -1], [buildDinoMech('#8795a3'), 1],
@@ -2094,6 +2183,8 @@ test('wrecked bipeds lower their hips and both T-rex feet settle on the ground',
     model.root.position.y += 22 - floor;
     assert.ok(Math.abs(rig.wreckFloor() - 22) < 1e-8);
     if (model.dino) {
+      const chin = visibleBodyBounds(model.dino.head).min.y - 22;
+      assert.ok(chin >= -1e-6 && chin < 0.8, `T-rex head stopped ${chin} m above the ground`);
       for (const { foot } of model.legs) {
         const gap = visibleBodyBounds(foot).min.y - 22;
         assert.ok(Math.abs(gap) < 0.1, `T-rex fall (side ${side}, forward ${forward}) left a foot ${gap} m above ground`);
@@ -2455,7 +2546,7 @@ test('a destroyed dinosaur stays on its roof after the fight, and the invasion s
   }
 });
 
-function fallScene(t, prepareObject = () => {}, map = {}) {
+function fallScene(t, prepareObject = () => {}, map = {}, player = {}) {
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
     createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
@@ -2468,19 +2559,114 @@ function fallScene(t, prepareObject = () => {}, map = {}) {
   let now = 1000;
   t.mock.method(performance, 'now', () => now);
   const here = [0, 0];
-  const layer = vehicleLayer(cars.find(car => car.id === MECH_ID), new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
+  const vehicle = new VehicleController(here, 0);
+  const layer = vehicleLayer(cars.find(car => car.id === (player.id ?? MECH_ID)), vehicle, () => player.altitude ?? 0, () => 0, () => 0, () => {},
+    ...Array(3), player.spiderMotion, ...Array(6), player.hunterMotion);
   t.after(() => layer.onRemove());
   layer.fuse();
-  layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, pavedAt: () => true, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject, ...map, shadowSun: () => null,
+  layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, pavedAt: () => true, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject, prepareTrafficBuffers() {}, ...map, shadowSun: () => null,
     getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
-    project: () => ({ x: -1, y: -1 }), viewSize: () => ({ width: 800, height: 600 }),
-    castMovingShadow: () => false, sightRange: () => 2000, world: { raycastBuildings: () => null, roofAt: () => null, scorchTrees() {} } });
+    project: map.project ?? (() => ({ x: -1, y: -1 })), viewSize: () => ({ width: 800, height: 600 }),
+    castMovingShadow: () => false, sightRange: () => 2000, world: { raycastBuildings: () => null, roofAt: () => null, scorchTrees() {}, ...map.world } });
   const render = (ms = 0) => {
     now += ms;
     layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
   };
-  return { here, layer, render };
+  return { here, layer, render, vehicle };
 }
+
+test('traffic tyres follow a sloped deck in both directions, including parked cars', async t => {
+  const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+  const { wheelSpots } = await import('../src/rendering/vehicleLayer/wheel/carWheels.ts');
+  globalThis.self = globalThis;
+  globalThis.createImageBitmap = async () => ({ width: 1, height: 1 });
+  t.after(() => { delete globalThis.self; delete globalThis.createImageBitmap; });
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', function (url) {
+    const data = readFileSync(new URL('../public' + url.slice(url.indexOf('/models/')), import.meta.url));
+    return this.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), '');
+  });
+  const car = cars.find(c => c.path.endsWith('/chevy-taxi.glb'));
+  await loadCar(car, true);
+  const position = offsetPosition([0, 0], 0, 12);
+  const deck = (east, north) => 8 - 0.2 * north + 0.08 * east;
+  const { layer, render } = fallScene(t, undefined, { exaggeration: 1, groundAt(p, hint) {
+    const { east, north } = eastNorth(position, p);
+    return hint > 6 ? deck(east, north) : 0;
+  } });
+  for (const heading of [0, Math.PI, 1.2]) {
+    layer.setTargets([{ id: 'taxi', car, driver: '', position, heading, roadAltitude: 8,
+      speed: heading ? 0 : 12, parked: !!heading }]);
+    await new Promise(resolve => setImmediate(resolve));
+    render(20);
+    await new Promise(resolve => setImmediate(resolve));
+    render(20);
+    const root = layer.scene.children.find(group => group.children[0]?.userData.roadModel === car.path);
+    const tyres = wheelSpots(root);
+    assert.equal(tyres.length, 4);
+    for (const tyre of tyres) {
+      const p = new THREE.Vector3(tyre.x, 0, tyre.z).applyQuaternion(root.quaternion);
+      const gap = root.position.y + p.y - deck(-p.x, p.z);
+      assert.ok(Math.abs(gap) < 0.001, 'axle ' + tyre.axle + ' at heading ' + heading + ' gap ' + gap);
+    }
+  }
+});
+
+test('player tyres stay on a continuous grade at speed and still leave a drop', () => {
+  const origin = [-8, 40];
+  for (const grade of [-0.2, 0.2]) for (const speed of [4, 16, 30]) {
+    const vehicle = new VehicleController(origin, 0);
+    vehicle.speed = speed;
+    const surface = north => 20 + grade * Math.max(0, north);
+    const game = {
+      vehicle, renderVehicle: vehicle, car: cars.find(c => c.id === '10'), altitude: 20,
+      modelPitch: 0, modelRoll: 0, settings: { terrain: true }, hauler: {}, isMech: () => false,
+      water: { covers: () => false }, collisions: { supportAt: () => null },
+      map: { groundAt: p => surface(eastNorth(origin, p).north) },
+      combatLayer: { playerAxles: { front: 1.5, rear: 1.1, track: 0.8 } },
+    };
+    const ground = new Ground(game);
+    for (let frame = 0; frame < 180; frame++) {
+      const north = speed * frame / 60 - 4;
+      vehicle.position = offsetPosition(origin, 0, north);
+      ground.plantWheels(1 / 60, frame * 1000 / 60);
+      assert.equal(ground.airborne, false);
+      for (const along of [1.5, -1.1]) {
+        const gap = game.altitude + along * Math.sin(game.modelPitch) - surface(north + along * Math.cos(game.modelPitch));
+        assert.ok(gap > -0.01, 'wheel sunk by ' + -gap);
+        if (north > 3) assert.ok(Math.abs(gap) < 0.001, 'wheel floating by ' + gap);
+      }
+    }
+    game.map.groundAt = () => game.altitude - 5;
+    ground.plantWheels(1 / 60, 3000);
+    assert.equal(ground.airborne, true);
+  }
+});
+
+test('a bus clears both axles as it lands on a downhill road or a flat runout', () => {
+  for (const grade of [-0.25, 0]) {
+    const vehicle = new VehicleController([0, 0], 0);
+    vehicle.speed = 25;
+    const game = {
+      vehicle, renderVehicle: vehicle, car: cars.find(c => c.id === '19'), altitude: 0.4,
+      modelPitch: grade ? 0 : -0.3, modelRoll: 0, settings: { terrain: true }, hauler: {},
+      water: { covers: () => false }, collisions: { supportAt: () => null }, audio: { land() {} },
+      map: { groundAt: p => grade * eastNorth(vehicle.position, p).north }, isMech: () => false,
+      combatLayer: { playerAxles: { front: 4.3, rear: 2.54, track: 1.08 } },
+    };
+    const ground = new Ground(game);
+    ground.airborne = true;
+    ground.climb = -8;
+    for (let frame = 0; frame < 5; frame++) {
+      ground.plantWheels(1 / 60, frame * 1000 / 60);
+      if (!frame) assert.ok(ground.airborne);
+      for (const along of [4.3, -2.54]) {
+        const gap = game.altitude + along * (Math.sin(game.modelPitch) - grade * Math.cos(game.modelPitch));
+        assert.ok(gap > -0.001);
+      }
+    }
+    assert.equal(ground.airborne, false);
+  }
+});
 
 test('an arena mech can raise the player shield before a rocket, block lasers, then take damage again', t => {
   const { here, layer, render } = fallScene(t);
@@ -2873,6 +3059,52 @@ test('all six boss headlights fade together for seven seconds on the ground and 
   assert.ok(dark());
 });
 
+test('Purgatory uses the positions of the planted dragon feet during a walk', t => {
+  const hits = [];
+  const { render, vehicle } = fallScene(t, undefined, {
+    world: { destruction: { collapses: [], hit: impact => hits.push(impact) }, updateDestruction() {} },
+  }, { id: DRAGON_ID });
+  render();
+  vehicle.speed = 15;
+  for (let i = 0; i < 80; i++) {
+    vehicle.position = offsetPosition(vehicle.position, 0, 0.75);
+    render(50);
+  }
+  const feet = hits.filter(h => h.contact?.kind === 'foot');
+  assert.ok(feet.some(h => h.at[0] < 0));
+  assert.ok(feet.some(h => h.at[0] > 0));
+});
+
+for (const flying of [false, true]) test(`Purgatory samples the animated dragon tail ${flying ? 'in flight' : 'on the ground'}`, t => {
+  const hits = [];
+  const { layer, render } = fallScene(t, undefined, {
+    knockDown() {}, world: { destruction: { collapses: [], hit: impact => hits.push(impact) }, updateDestruction() {} },
+  }, { id: DRAGON_ID, altitude: flying ? 140 : 0, spiderMotion: () => ({ flying, airborne: flying, crouch: 0 }) });
+  render();
+  assert.equal(layer.dragonTail(1, flying), true);
+  for (let i = 0; i < 16; i++) render(50);
+  const sweep = hits.filter(h => h.contact?.kind === 'tail');
+  assert.ok(sweep.length > 3);
+  assert.ok(sweep.every(h => h.contact.bottom < h.altitude && h.contact.top > h.altitude));
+  assert.ok(sweep.some(h => metersBetween(sweep[0].at, h.at) > 40), 'the tail describes an arc');
+});
+
+test('a dragon volley can hit a jet only after crossing the space between them', t => {
+  const { here, layer, render } = fallScene(t, async () => {}, { raycastBuildings: () => null }, { id: FIGHTER_ID, altitude: 180 });
+  const hits = [];
+  layer.onEnemyRocketHit = damage => hits.push(damage);
+  const city = { pitch: 0, altitude: 110, flying: { bank: 0 },
+    shot: { point: here, altitude: 181.5, seq: 1, kind: 'fireball', charge: 1, victim: 'player' } };
+  layer.setTargets([{ id: 'dragon', car: cars.find(c => c.id === DRAGON_ID), driver: 'Dragon',
+    position: offsetPosition(here, 0, 900), heading: Math.PI, city }]);
+  render();
+  for (let i = 0; i < 8; i++) render(50);
+  assert.equal(hits.length, 0);
+  for (let i = 0; i < 16; i++) render(50);
+  assert.equal(hits.length, 1);
+  assert.ok(hits[0] > 0 && hits[0] <= cityDamage(DRAGON_ID, 'fireball'));
+});
+
 test('the dragon draws only the latest simulated spiral volley after a stall', t => {
   const { here, layer, render } = fallScene(t);
   const spiral = { seq: 1, round: 0 };
@@ -2887,7 +3119,7 @@ test('the dragon draws only the latest simulated spiral volley after a stall', t
   assert.deepEqual(sounds, ['dragonSpiralRoar', 'fireball']);
 });
 
-test('the allied walker and tanks are prepared under the loader as they are drawn in battle', async t => {
+test('the allied walker, tanks and Hunter are prepared under the loader as they are drawn in battle', async t => {
   const prepared = [], frames = [];
   const { layer } = fallScene(t, object => { prepared.push(object); },
     { prepareTrafficBuffers() {}, prepareSkinnedDraw: async () => false });
@@ -2904,11 +3136,142 @@ test('the allied walker and tanks are prepared under the loader as they are draw
     assert.ok(prepared.length <= before + 2);
   }
   await work;
-  // the walker and the tank; the battle tank is put together of its parts
+  // The walker, tank and Hunter use a shared skin per model. The battle tank is assembled from parts.
   const skins = prepared.filter(object => object instanceof THREE.SkinnedMesh);
-  assert.equal(new Set(skins.map(mesh => mesh.geometry)).size, 2);
+  const geometries = new Set(skins.map(mesh => mesh.geometry));
+  assert.equal(geometries.size, 3);
+  for (const body of ['walker', 'tank', 'copter']) {
+    assert.ok([...sculptureParts(body).parts.values()].some(part => geometries.has(part.geometry)), body);
+  }
   // they fade in as they arrive: the shader of the fade is the one to have ready
   assert.ok(skins.every(mesh => mesh.material.every(mat => mat.alphaHash)));
+});
+
+test('a walker falls away from the shooter, keeps the chest and settles without twisting', t => {
+  const { here, layer, render, vehicle } = fallScene(t);
+  const car = cars.find(c => c.id === MECH_ID);
+  const position = offsetPosition(here, 0, 50);
+  let seed = 0.9;
+  t.mock.method(Math, 'random', () => seed);
+  for (const side of [-1, 1]) {
+    const id = 'walker-' + side;
+    const before = new Set(layer.scene.children);
+    layer.setTargets([{ id, car, driver: '', position, heading: 0, speed: 0, roadAltitude: 0 }]);
+    render(20);
+    const root = layer.scene.children.find(group => !before.has(group) && group.getObjectByName('mech-cabin'));
+    const chest = root.getObjectByName('mech-cabin'), parent = chest.parent;
+    seed = side < 0 ? 0.9 : 0.1;
+    layer.damageTarget(id, car.maxHp, true, offsetPosition(position, -50 * side, 0));
+    const mounts = root.children.length;
+    render(400);
+    render(780);
+    assert.equal(chest.parent, parent);
+    assert.equal(Math.sign(root.rotation.z), side);
+    assert.ok(Math.abs(root.rotation.z) <= 1.75);
+    assert.ok(Math.abs(visibleBodyBounds(root).min.y) < 0.08);
+    assert.ok(Math.abs(visibleBodyBounds(chest).min.y) < 0.08);
+    assert.equal(mounts, side < 0 ? 1 : 2);
+    const q = root.quaternion.clone();
+    vehicle.heading += 0.46;
+    render(4100);
+    assert.equal(root.children.length, mounts);
+    assert.ok(q.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.46)).angleTo(root.quaternion) < 0.001);
+    vehicle.heading = 0;
+  }
+});
+
+test('fighter wrecks carry the actual wings, canopy and engines, cool off and stay on the ground', () => {
+  const scene = new THREE.Scene();
+  const jet = buildFighter('#b3bcca');
+  const debris = new JetDebris(scene);
+  const here = [0, 0], smoke = [];
+  const step = (ms, yaw = 0) => debris.update(ms, 0.05, here, yaw, 30, () => 32, (...p) => smoke.push(p));
+  try {
+    debris.burst(here, 32, 0, 65, undefined, jet, -0.3, 0.2);
+    const parts = ['nose', 'tail', 'wing-left', 'wing-right'].map(name => scene.getObjectByName('fighter-' + name));
+    const sizes = parts.map(part => {
+      part.geometry.computeBoundingBox();
+      return part.geometry.boundingBox.getSize(new THREE.Vector3());
+    });
+    assert.ok(sizes[0].z > 8 && sizes[0].y > 1.5);
+    assert.ok(sizes[1].x > 6 && sizes[1].y > 2.5);
+    assert.ok(sizes.slice(2).every(size => size.x > 5 && size.z > 5));
+    for (let ms = 0; ms < 5000; ms += 50) step(ms);
+    assert.ok(smoke.length > 0);
+    const count = smoke.length;
+    step(5050, 1.2);
+    assert.equal(smoke.length, count);
+    for (const part of parts) {
+      assert.ok(part.material.color.r < 0.3);
+      assert.ok(Math.abs(new THREE.Box3().setFromObject(part, true).min.y - 2) < 0.001);
+    }
+    assert.ok(jet.userData.airframe.parent === jet);
+    debris.clear();
+    assert.equal(debris.active, false);
+    assert.equal(scene.getObjectByName('fighter-nose'), undefined);
+  } finally { debris.dispose(); }
+});
+
+test('fighter debris keeps spreading with impact speed above 300 km/h and rebounds from a wall', t => {
+  const scene = new THREE.Scene(), jet = buildFighter('#b3bcca');
+  const debris = new JetDebris(scene);
+  t.mock.method(Math, 'random', () => 0.5);
+  function travel(kmh, wall) {
+    debris.clear();
+    debris.burst([0, 0], 0, 0, kmh / 3.6, wall, jet, -0.3, 0.2);
+    const centres = ['nose', 'tail', 'wing-left', 'wing-right'].map(name => scene.getObjectByName('fighter-' + name).parent);
+    const start = centres.map(part => part.getWorldPosition(new THREE.Vector3()));
+    for (let ms = 50; ms <= 3000; ms += 50) debris.update(ms, 0.05, [0, 0], 0, 0, () => 0, () => {});
+    return centres.map((part, i) => part.getWorldPosition(new THREE.Vector3()).sub(start[i]));
+  }
+  try {
+    const cruise = travel(300), fast = travel(800);
+    assert.ok(cruise[0].z > 15 && cruise[1].z > 8);
+    assert.ok(cruise[2].x > 7 && cruise[3].x < -7);
+    assert.ok(fast.every((part, i) => part.z > cruise[i].z * 1.3));
+    assert.ok(fast[2].x > cruise[2].x && fast[3].x < cruise[3].x);
+    assert.ok(travel(400, [0, -1]).every(part => part.z < -3));
+  } finally { debris.dispose(); }
+});
+
+test('a Hunter loses altitude without jumping when rotor wash switches off', t => {
+  const { here, layer, render } = fallScene(t);
+  const car = cars.find(c => c.id === HUNTER_ID);
+  layer.setTargets([{ id: 'falling-hunter', car, driver: '', heading: 0, speed: 0,
+    position: offsetPosition(here, 0, 60), city: { altitude: 12, pitch: 0 } }]);
+  for (let frame = 0; frame < 10; frame++) render(30);
+  const rotor = layer.scene.getObjectByName('copter-tilt');
+  const height = () => rotor.getWorldPosition(new THREE.Vector3()).y;
+  const start = height();
+  const left = rotor.getObjectByName('rotor-left');
+  const before = left.getWorldPosition(new THREE.Vector3());
+  const hull = rotor.getObjectByName('hull');
+  const intact = hull.geometry;
+  t.mock.method(Math, 'random', () => 0.3);
+  layer.setTargetHp('falling-hunter', 0);
+  render();
+  assert.ok(Math.abs(height() - start) < 0.1);
+  assert.ok(left.getWorldPosition(new THREE.Vector3()).distanceTo(before) < 0.01);
+  const skins = [hull, layer.scene.getObjectByName('hunter-tail'), ...layer.scene.getObjectsByProperty('name', 'hunter-ring')];
+  assert.equal(skins.length, 4);
+  assert.equal(skins.reduce((sum, mesh) => sum + mesh.geometry.attributes.position.count, 0), intact.index.count);
+  assert.ok(left.getObjectByName('hunter-ring'));
+  assert.ok(left.parent !== hull.parent);
+  for (let frame = 0; frame < 18; frame++) {
+    render(50);
+    assert.ok(height() <= start + 0.15, 'a rotor effect lifted the hull');
+  }
+  assert.ok(height() < start - 5);
+  render(1100);
+  assert.equal(left.getObjectByName('copter-downwash').visible, false);
+  assert.equal(left.getObjectByName('copter-rotor-disc').visible, false);
+  assert.ok(left.getWorldPosition(new THREE.Vector3()).x > before.x + 1);
+  // The headless scene has no WebGL render pass to propagate the last ground correction to the skins.
+  layer.scene.updateMatrixWorld(true);
+  for (const skin of skins) {
+    const gap = new THREE.Box3().setFromObject(skin, true).min.y;
+    assert.ok(gap > -0.02 && gap < 0.75, skin.name + ' ground clearance ' + gap);
+  }
 });
 
 test('a destroyed tank in the dragon fight sheds its turret without tearing the chassis apart', t => {
@@ -2945,6 +3308,8 @@ test('a T-rex knocked backwards folds onto a flank without vaulting off its tail
     const wreck = layer.scene.children.find(root => !before.has(root) && root.getObjectByName('dino-waist'));
     const hip = wreck.getObjectByName('mech-chassis');
     const standing = hip.getWorldPosition(new THREE.Vector3()).y;
+    const joints = [];
+    wreck.traverse(part => { if (part.isGroup && part !== wreck) joints.push([part, part.parent]); });
     layer.setTargetHp(id, 0);
     let lowest = standing;
     for (let frame = 0; frame < 50; frame++) {
@@ -2959,10 +3324,11 @@ test('a T-rex knocked backwards folds onto a flank without vaulting off its tail
     render(4000);
     assert.ok(Math.abs(visibleBodyBounds(wreck).min.y) < 0.1);
     assert.ok(Math.abs(visibleBodyBounds(wreck.getObjectByName('dino-waist')).min.y) < 0.1);
+    for (const [part, parent] of joints) assert.ok(part.parent === parent, part.name + ' broke off after landing');
   }
 });
 
-test('a dragon gives at the shoulders and settles on its belly from a bank or a standstill', t => {
+test('a dragon lands belly first, rolls onto its side and folds its wings from a bank or a standstill', t => {
   const { here, layer, render } = fallScene(t);
   const car = cars.find(c => c.id === DRAGON_ID);
   for (const [bank, height] of [[0, 0], [-0.4, 12], [0.4, 12], [-0.5, 1.25]]) {
@@ -2982,17 +3348,25 @@ test('a dragon gives at the shoulders and settles on its belly from a bank or a 
     assert.equal(heads.length, 3);
     layer.setTargetHp(id, 0);
     const shoulders = chest.getObjectByName('dragon-neck-root');
+    const fall = Math.sqrt(altitude / 45);
     let low = shoulders.getWorldPosition(new THREE.Vector3()).y;
-    for (let frame = 0; frame <= 36; frame++) {
-      render(frame ? 100 : 0);
+    // Through belly contact the wings cannot jack up the chest. Once it rolls
+    // onto a hip the upper shoulder and its folded wing come up with the ribs.
+    for (let frame = 0; frame <= Math.round((fall + .56) * 20); frame++) {
+      render(frame ? 50 : 0);
       const height = shoulders.getWorldPosition(new THREE.Vector3()).y;
-      assert.ok(height <= low + 0.15 * DRAGON_SCALE, 'chest lifted by a wing at ' + frame * 100 + ' ms');
+      assert.ok(height <= low + 0.15 * DRAGON_SCALE, 'chest lifted by a wing at ' + frame * 50 + ' ms');
       low = Math.min(low, height);
     }
-    assert.ok(low < 3 * DRAGON_SCALE);
-    assert.ok(Math.abs(visibleBodyBounds(wreck).min.y) < 0.1);
-    for (const part of [...wings, ...heads]) {
-      assert.ok(visibleBodyBounds(part).min.y < 0.1 * DRAGON_SCALE, part.name + ' still in the air');
+    assert.ok(low < 3 * DRAGON_SCALE, 'shoulders at ' + low / DRAGON_SCALE + ' for bank ' + bank);
+    assert.ok(Math.abs(chest.rotation.z) < .15);
+    for (let i = 0; i < 23; i++) render(50);
+    assert.ok(Math.abs(chest.rotation.z) > .8);
+    const bounds = visibleBodyBounds(wings[0]).union(visibleBodyBounds(wings[1]));
+    assert.ok(bounds.getSize(new THREE.Vector3()).z < 24 * DRAGON_SCALE, 'wings have folded');
+    assert.ok(Math.abs(bounds.min.y) < .1 * DRAGON_SCALE);
+    for (const part of [...heads, ...chest.parent.getObjectsByProperty('name', 'dragon-foot')]) {
+      assert.ok(Math.abs(visibleBodyBounds(part).min.y) < .15 * DRAGON_SCALE, part.name + ' lost contact');
     }
   }
 });
@@ -3341,7 +3715,7 @@ test('switches after flight use the new vehicle size and keep manual zoom, tilt 
     car: car(FIGHTER_ID), driving: true, fighter: new Fighter(), fighterView: 1, fighterSteadyView: 1,
     flightDrawAltitude: 180, cameraEyeLift: 12, mouseSkyEdge: 1,
     distance: 22, pitch: 69, orbit: 23, bearing: 23, altitude: 45,
-    vehicle: new VehicleController(here, 0), ground: { wheelTargets: {} }, board: {}, hauler: {},
+    vehicle: new VehicleController(here, 0), ground: { wheelTargets: {}, resetWading() {} }, board: {}, hauler: {},
     fuel: { changeSpec() {} }, onSpecialVehicleChange() {}, keys: new Set(), settings: { sensitivity: 1 },
     map: { viewSize: () => ({ width: 1895, height: 980 }), groundAt: () => 0, setFlightStream() {}, setMinimumViewDistance() {} },
   });
@@ -3574,6 +3948,41 @@ test('the flight haze is pulled in last, and only for a frame under 30 a second'
   assert.equal(frames(230, 16).haze, 0.55);
   assert.equal(frames(165, 16).haze, 1);
   assert.equal(resolution.scale, 0.76);
+});
+
+test('a flight sweep draws newly revealed terrain immediately and staggers index uploads after the turn', async () => {
+  const { surfaceMetadata } = await import('../src/world3d/tiles/surfaceGeometry.ts');
+  const { SurfaceSelection } = await import('../src/world3d/map/surfaceCulling.ts');
+  const positions = new Float32Array([0, 40, 80, 120].flatMap(x => [x,0,0, x+1,0,0, x,0,1]));
+  const source = Uint32Array.from({ length: 65536 * 3 }, (_, i) => i % 12);
+  const { cells } = surfaceMetadata(positions, new Float32Array(12), source);
+  const surfaces = Array.from({ length: 12 }, () => {
+    const geometry = new THREE.BufferGeometry().setIndex(new THREE.BufferAttribute(source, 1));
+    geometry.boundingBox = new THREE.Box3(new THREE.Vector3(), new THREE.Vector3(121,1,1));
+    geometry.userData.groundSpan = [0,0];
+    geometry.userData.selection = new SurfaceSelection(cells, source);
+    return geometry;
+  });
+  const group = new THREE.Group();
+  const live = { group, buildings: [], surfaces, bytes: 0 };
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    frustum: new THREE.Frustum(), buildingBox: new THREE.Box3(), sceneScale: 1,
+    sweepFrustum: new THREE.Frustum(), sweepClip: new THREE.Matrix4(),
+    uniforms: { uExag: { value: 1 } }, tiles: new Map([['test', live]]),
+  });
+  const view = turning => world.cullBuildings(new THREE.Matrix4(), new THREE.Vector3(), Infinity, false, turning, turning ? 0 : 512 * 1024);
+  view(true);
+  assert.ok(surfaces.every(g => g.index.version === 0 && g.drawRange.count === source.length));
+  view(false);
+  assert.equal(surfaces.filter(g => g.index.version > 0).length, 3);
+  for (let i = 0; i < 3; i++) view(false);
+  assert.ok(surfaces.every(g => g.drawRange.count === source.length / 4));
+  group.position.x = -120;
+  view(true);
+  assert.ok(surfaces.every(g => g.index.array[0] === 9 && g.drawRange.count > 0), 'even a partial buffer reveals the new cell immediately');
+  group.position.x = 200;
+  view(false);
+  assert.equal(live.bytes, 0);
 });
 
 test('building culling preserves shadows, terrain lift and pending uploads', async () => {
@@ -3900,6 +4309,7 @@ test('bridge geometry blocks parapets and piers, and checks vehicle height under
   const origin = [lngFromMercator(data.corner[0] + middle), latFromMercator(data.corner[1] - middle)];
   const world = Object.assign(Object.create(WorldTiles.prototype), {
     tiles: new Map([['bridge', { tile, data }]]), eachFootprint() {},
+    landmarkGrounds: new Map(), groundAt: () => 0,
   });
   const obstacles = world.buildingsNear(origin, 180, 1);
   const slab = obstacles.find(solid => solid.bridge.bottom.every(height => height > 2.5)
@@ -4425,7 +4835,7 @@ test('service counters cap purchases at capacity and available money, and stop c
   const { Shops } = await import('../src/game/economy/Shops.ts');
   const { FUEL_PRICE, REPAIR_PRICE } = await import('../src/game/Fuel.ts');
   const host = {
-    car: cars[0], keys: new Set(['KeyW']), vehicle: { speed: 5 }, fuel: { level: 37, spec: { tank: 40 } },
+    car: cars[0], garage: new Set([cars[0].id]), keys: new Set(['KeyW']), vehicle: { speed: 5 }, fuel: { level: 37, spec: { tank: 40 } },
     playerHp: 80, playerMaxHp: 100, playerMoney: 3 * FUEL_PRICE + 4 * REPAIR_PRICE,
   };
   const shops = new Shops(host);
@@ -4437,7 +4847,11 @@ test('service counters cap purchases at capacity and available money, and stop c
   shops.buyFuel();
   assert.equal(host.fuel.level, 40);
   assert.equal(host.playerMoney, 4 * REPAIR_PRICE);
+  let quote;
+  shops.onServiceOffer = offer => { quote = offer; };
   shops.openService('repair');
+  assert.equal(quote.currentId, host.car.id);
+  assert.deepEqual(quote.owned, [host.car.id]);
   shops.repairCar();
   assert.equal(host.playerHp, 84);
   assert.equal(host.playerMoney, 0);
@@ -4461,8 +4875,8 @@ test('stations follow the current vehicle and quote the same units after a parti
     host.car = car;
     host.fuel = new FuelTank(car.fuel, 0.5);
     const before = host.fuel.level;
-    const expected = [MECH_ID, SPIDER_ID, LIZARD_ID, DINO_ID, WORM_ID, DRAGON_ID, SAUCER_ID].includes(car.id)
-      ? 'battery' : [TANK_ID, BATTLE_TANK_ID].includes(car.id) ? 'tank' : car.id === FIGHTER_ID ? 'kerosene' : 'fuel';
+    const expected = [MECH_ID, HUNTER_ID, SPIDER_ID, LIZARD_ID, DINO_ID, WORM_ID, DRAGON_ID, SAUCER_ID].includes(car.id)
+      ? 'battery' : [TANK_ID, BATTLE_TANK_ID].includes(car.id) ? 'tank' : car.id === FIGHTER_ID || car.id === POLICE_COPTER_ID ? 'kerosene' : 'fuel';
     shops.openService('fuel');
     assert.equal(offer.service, expected, car.name);
     const money = host.playerMoney;
@@ -4510,7 +4924,7 @@ test('a paused tow commits the loaded camera, car and payment together', () => {
     vehicle: { position: origin, heading: 0, speed: 0, throttle: 0 },
     distance: 21, pitch: 68, orbit: -16,
     settings: { terrain: true }, keys: new Set(), renderVehicle: { reset() {} },
-    ground: { wheelTargets: { ready: true } }, paused: true,
+    ground: { wheelTargets: { ready: true }, resetWading() {} }, paused: true,
     map: {
       loadRadius: 2800, areTilesLoadedAround: () => ready,
       setStreamDestination: p => { streamAt = p; }, features: () => [], groundAt: () => 20,
@@ -4602,7 +5016,7 @@ test('every successful hijack calls police and slower cars get a proportional he
 test('hijacked aircraft, tanks and service vehicles stay active until the trophy decision', () => {
   const place = { name: 'Test city', country: '', coords: [0, 0] };
   const original = cars.find(car => car.id === '15');
-  for (const id of [FIGHTER_ID, BATTLE_TANK_ID, '18']) {
+  for (const id of [FIGHTER_ID, POLICE_COPTER_ID, BATTLE_TANK_ID, '18']) {
     const target = cars.find(car => car.id === id);
     for (const outcome of ['keep', 'sell', 'leave chase', 'leave trophy']) {
       const selected = [], rendered = [], taken = [];
@@ -4611,7 +5025,7 @@ test('hijacked aircraft, tanks and service vehicles stay active until the trophy
         car: original, driving: true, mode: 'roam', runReady: true, garage: new Set([original.id]),
         earnedTransport: new Set(), playerMoney: 500, playerHealthRatio: 1,
         vehicle: new VehicleController(place.coords, 0), altitude: 0,
-        fighter: new Fighter(), fuel: new FuelTank(original.fuel, 0.4), board: {},
+        fighter: new Fighter(), saucer: new Saucer(), fuel: new FuelTank(original.fuel, 0.4), board: {},
         hauler: { haul: null }, renderVehicle: { reset() {} },
         map: { setFlightStream() {}, setMinimumViewDistance() {} },
         trafficNetwork: new TrafficRoadNetwork(), collisions: new BuildingCollisions(), water: { covers: () => false },
@@ -4625,6 +5039,7 @@ test('hijacked aircraft, tanks and service vehicles stay active until the trophy
         onMission: () => false, clearEventBots() {}, onEventResult() {},
         forgetContacts() {}, hideEventBeacons() {}, showEventBeacons() {}, botsChanged() {}, say() {},
       });
+      engine.ground = new Ground(engine);
       engine.map.world = { buildingsNear: () => [] };
       engine.crime = new Heist(engine);
       engine.crime.tryHijack(1);
@@ -4868,8 +5283,12 @@ test('paused map population follows the inspected area, keeps starts apart and p
   const engine = new Missions(game);
   Object.assign(engine, { onMission: () => active, syncMissionVisuals() {} });
   engine.refillMissions();
-  assert.equal(engine.missions.length, 16);
-  assert.deepEqual(new Set(engine.missions.map(m => m.kind)), new Set(['race', 'arena', 'delivery', 'collect']));
+  assert.ok(engine.missions.length);
+  for (const { id, kind } of engine.missions) {
+    const [, , tile, slot] = id.split(':');
+    const [, x, y] = tile.split('/').map(Number);
+    assert.equal(kind, sharedKind(x, y, Number(slot)));
+  }
   const originalIds = engine.missions.map(m => m.id);
   engine.missionPopulationAt = 0;
   engine.refillMissions();
@@ -4878,7 +5297,7 @@ test('paused map population follows the inspected area, keeps starts apart and p
   game.vehicle.position = focus;
   engine.missionPopulationAt = 0;
   engine.refillMissions();
-  assert.equal(engine.missions.length, 16);
+  assert.ok(engine.missions.length);
   assert.ok(engine.missions.every(m => !originalIds.includes(m.id)));
   const movedIds = engine.missions.map(m => m.id);
   active = true;
@@ -4925,7 +5344,7 @@ test('online players share fixed mission slots and lose a marker after somebody 
   assert.ok(!air.missions.some(mission => mission.id === claimed));
 });
 
-test('switching mission types keeps shared starts when their population cap drops', () => {
+test('switching vehicle types preserves every compatible fixed slot', () => {
   const here = [-8.8, 40.15];
   const sw = offsetPosition(here, -2000, -1600), ne = offsetPosition(here, 2000, 1600);
   const bounds = { west: sw[0], south: sw[1], east: ne[0], north: ne[1] };
@@ -4946,18 +5365,18 @@ test('switching mission types keeps shared starts when their population cap drop
   Object.assign(board, { onMission: () => false, syncMissionVisuals() {} });
   board.refillMissions();
   const original = [...board.missions];
-  assert.equal(original.length, 16);
-  assert.ok(original.filter(m => m.kind === 'arena').length > 4);
+  assert.ok(original.length);
+  assert.ok(original.some(m => m.kind === 'arena'));
 
   game.car = { id: FIGHTER_ID };
   board.syncArenaAvailability(MECH_ID, FIGHTER_ID);
   board.refillMissions();
-  assert.ok(original.every(m => board.missions.includes(m)));
+  assert.deepEqual(board.missions.filter(m => m.kind !== 'future' && m.kind !== 'ufo'), original);
   assert.ok(board.missions.some(m => m.kind === 'future'));
   board.missionPopulationAt = 0;
   board.missionPopulationKey = '';
   board.refillMissions();
-  assert.ok(original.every(m => board.missions.includes(m)));
+  assert.deepEqual(board.missions.filter(m => m.kind !== 'future' && m.kind !== 'ufo'), original);
 
   game.car = { id: MECH_ID };
   board.syncArenaAvailability(FIGHTER_ID, MECH_ID);
@@ -4965,39 +5384,26 @@ test('switching mission types keeps shared starts when their population cap drop
   assert.deepEqual(board.missions, original);
 });
 
-test('a dragon mission is a twelfth as common: one on a screen a couple of kilometres across', () => {
-  const here = [-8.8, 40.15];
-  const sw = offsetPosition(here, -1800, -1400), ne = offsetPosition(here, 1800, 1400);
-  const bounds = { west: sw[0], south: sw[1], east: ne[0], north: ne[1] };
-  const roads = missionAreas(bounds).flatMap(({ at }) => [0, 320].map(north => ({
-    properties: { class: 'minor' }, geometry: {
-      type: 'LineString', coordinates: [offsetPosition(at, -120, north), offsetPosition(at, 120, north)],
-    },
-  })));
+test('a declined start waits for departure, even when the clock jumps while parked', () => {
+  const marker = { id: 'm:collect:14/7808/6190:1', kind: 'collect', position: [-8.42, 40.2] };
+  let offers = 0;
   const game = {
-    mode: 'roam', vehicle: { position: here }, car: { id: MECH_ID }, transfer: new PreparedTransfer(),
-    storyOpen: () => true, futureOpen: () => true, storyWins: STORY.indexOf('dragon'),
-    isMech: id => id === MECH_ID, isFighter: () => false,
-    mapInspecting: () => true,
-    map: { visibleGroundBounds: () => bounds, groundAt: () => 10, waterLevelAt: () => null,
-      world: { tileKeys: () => tilesAround(here, 6000, 14).map(t => t.key), featuresOf: () => roads } },
+    driving: true, mode: 'roam', vehicle: { position: [...marker.position] }, crime: {}, wanted: { update() {} },
+    jobs: { updateTaxi() {}, updateAmbulance() {}, updateFire() {}, updateImpound() {}, updateBus() {} },
+    isFighter: () => false, race: { cancelPreparation() {} }, onEventOffer(offer) { if (offer) offers++; },
   };
   const board = new Missions(game);
-  Object.assign(board, { onMission: () => false, syncMissionVisuals() {} });
-  board.refillMissions();
-  assert.equal(board.missions.filter(m => m.kind === 'dragon').length, 1);
-  assert.ok(board.missions.filter(m => m.kind === 'arena').length > 1);
-  // three already planted stay as the nearest one
-  const planted = missionAreas(bounds).slice(0, 3).map((area, n) => ({
-    id: `dragon-planted-${n}`, kind: 'dragon', n, label: 'Dragon', position: area.at,
-  }));
-  board.missions = planted;
-  board.missionPopulationAt = 0;
-  board.missionPopulationKey = '';
-  board.refillMissions();
-  const dragons = board.missions.filter(m => m.kind === 'dragon');
-  assert.equal(dragons.length, 1);
-  assert.equal(dragons[0].id, 'dragon-planted-1');
+  Object.assign(board, { missions: [marker], onMission: () => false, refillMissions() {} });
+  board.updateEvents(1 / 60);
+  assert.equal(offers, 1);
+  board.declineEvent();
+  board.updateEvents(60);
+  assert.equal(offers, 1);
+  game.vehicle.position = offsetPosition(marker.position, 100, 0);
+  board.updateEvents(1 / 60);
+  game.vehicle.position = [...marker.position];
+  board.updateEvents(1 / 60);
+  assert.equal(offers, 2);
 });
 
 test('garage cycling during a mission skips incompatible vehicles without dropping the active mission', () => {
@@ -5842,7 +6248,7 @@ test('Battle spawns spread groups that close on each other, allies nearer the pl
   assert.ok([DINO_ID, SPIDER_ID, LIZARD_ID].every(id => red.some(unit => unit.carId === id)));
   assert.ok(red.every(unit => unit.carId === DINO_ID || unit.carId === SPIDER_ID || unit.carId === LIZARD_ID));
   assert.ok([MECH_ID, TANK_ID, FIGHTER_ID].every(id => blue.some(unit => unit.carId === id)));
-  assert.ok(blue.every(unit => unit.carId === MECH_ID || unit.carId === TANK_ID || unit.carId === FIGHTER_ID));
+  assert.ok(blue.every(unit => unit.carId === MECH_ID || unit.carId === TANK_ID || unit.carId === HUNTER_ID || unit.carId === FIGHTER_ID));
   assert.ok(groupSpan(red) >= 150 && groupSpan(red) <= 700);
   assert.ok(groupSpan(blue) >= 150 && groupSpan(blue) <= 700);
   const fromPlayer = unit => metersBetween(unit.position, player.position);
@@ -5895,6 +6301,45 @@ test('an air battle is one nearby fight, allies closer, fighters spread inside t
   assert.ok(fighters.every(unit => unit.altitude >= 40));
 });
 
+test('the altimeter shows height over terrain or water only for flying vehicles', () => {
+  const engine = Object.assign(Object.create(GameEngine.prototype), {
+    car: { id: SAUCER_ID }, vehicle: new VehicleController([0, 0], 0), altitude: 145,
+    map: { groundAt: () => 110, waterLevelAt: () => null },
+    saucer: new Saucer(), dragonFlight: new DragonFlight(), ground: { airborne: false, climb: 0 },
+  });
+  engine.saucer.reset(110, engine.altitude);
+  assert.deepEqual(engine.flightReadout(), { height: 35, verticalSpeed: 0 });
+  engine.altitude = 110;
+  engine.saucer.reset(110);
+  assert.equal(engine.flightReadout(), null);
+
+  engine.car.id = DRAGON_ID;
+  assert.equal(engine.flightReadout(), null);
+  engine.dragonFlight.takeOff(engine.vehicle);
+  engine.altitude = 145;
+  engine.dragonFlight.climb = 12;
+  assert.deepEqual(engine.flightReadout(), { height: 35, verticalSpeed: 12 });
+  engine.map.groundAt = () => null;
+  engine.map.waterLevelAt = () => 80;
+  assert.equal(engine.flightReadout().height, 65);
+
+  engine.car.id = MECH_ID;
+  assert.equal(engine.flightReadout(), null);
+  engine.ground.airborne = true;
+  engine.ground.climb = -4;
+  assert.deepEqual(engine.flightReadout(), { height: 65, verticalSpeed: -4 });
+  engine.car.id = '15';
+  assert.equal(engine.flightReadout(), null, 'a car jumping off a ramp');
+
+  engine.car.id = FIGHTER_ID;
+  engine.fighter = new Fighter();
+  assert.equal(engine.flightReadout(), null);
+  engine.fighter.airborne = true;
+  engine.fighter.ground = 100;
+  engine.fighter.climb = -8;
+  assert.deepEqual(engine.flightReadout(), { height: 45, verticalSpeed: -8 });
+});
+
 test('a player saucer lifts with Space and brakes to a stationary hover', () => {
   const saucer = new Saucer(), body = new VehicleController([-8.8, 40.15], 0);
   let altitude = 0;
@@ -5924,6 +6369,7 @@ test('a player saucer lifts with Space and brakes to a stationary hover', () => 
   ticks(0.1);
   ticks(1, 'Space');
   assert.equal(altitude, SAUCER_CEILING, 'Space held again climbs on, it does not turn down');
+  assert.equal(saucer.climb, 0, 'holding Space at the ceiling shows a level hover');
   ticks(15, 'Space', 'ShiftLeft');
   assert.equal(altitude, 0);
   assert.equal(saucer.airborne, false);
@@ -6035,6 +6481,7 @@ test('the time machine takes off gently, hovers, and approaches its road speed i
   assert.equal(engine.altitude, 0);
   step(60, 'Space');
   assert.ok(engine.altitude > 7 && engine.altitude < 12);
+  assert.equal(engine.flightReadout().height, engine.altitude);
   assert.ok(engine.timeMachineThrust() > 0);
   step(60, 'KeyW');
   assert.ok(engine.vehicle.speed > 11 && engine.vehicle.speed <= 12.01);
@@ -6108,26 +6555,47 @@ test('the time machine holds height above rolling terrain independently of roofs
   assert.ok(Math.abs(falling - (altitude - 9.81 / 3600)) < 1e-8);
 });
 
-test('the time machine has four vertical exhaust streams under its floor, clear of the wheels and the road', () => {
+test('time machine wheels fold outwards face down, each jet tracks its hub and landing restores the tyres', () => {
   const model = new THREE.Group();
   model.rotation.y = Math.PI / 2;
-  mountTimeMachineJets(model, 4, 1.82);
-  const jets = model.getObjectByName('time-machine-jets');
-  assert.equal(jets.children.length, 4);
-  updateTimeMachineJets(model, 0.6);
-  for (const nozzle of jets.children) {
-    const position = nozzle.getWorldPosition(new THREE.Vector3());
-    // the tyres' inner faces are 0.60 m from the middle, the axles at +1.14 and -0.97 m
-    assert.ok(Math.abs(position.x) + 0.22 < 0.6);
-    assert.ok(position.z + 0.22 < 1.14 - 0.3 && position.z - 0.22 > -0.97 + 0.3);
-    // the lip (0.11 m under the mount, 0.04 m thick) stays over the road the wheels stand on
-    assert.ok(position.y - 0.15 > 0.08);
-    assert.ok(nozzle.children.slice(-2).every(part => part.visible));
-    const down = new THREE.Vector3(0, -1, 0).applyQuaternion(nozzle.getWorldQuaternion(new THREE.Quaternion()));
-    assert.ok(down.distanceTo(new THREE.Vector3(0, -1, 0)) < 1e-8);
+  const body = new THREE.Group();
+  body.scale.setScalar(0.5);
+  model.add(body);
+  const wheels = [];
+  for (const x of [-2.28, 1.94]) for (const side of [-1, 1]) {
+    const holder = new THREE.Group(), steer = new THREE.Group(), spin = new THREE.Group(), tyre = new THREE.Group();
+    holder.position.set(x, 0.6, side * 1.4);
+    holder.rotation.y = side < 0 ? Math.PI : 0;
+    steer.rotation.y = 0.26;
+    spin.userData.wheel = { radius: 0.3, side };
+    tyre.scale.setScalar(0.6);
+    tyre.userData.wheelShape = { width: 0.7 };
+    body.add(holder); holder.add(steer); steer.add(spin); spin.add(tyre);
+    wheels.push({ holder, steer, spin, side });
+  }
+  mountTimeMachineJets(model);
+  updateTimeMachineJets(model, 0.6, 0.16);
+  for (const { steer } of wheels) assert.ok(Math.abs(steer.rotation.x - Math.PI / 4) < 1e-6);
+  updateTimeMachineJets(model, 0.6, 0.16);
+  const down = new THREE.Vector3(0, -1, 0);
+  for (const { holder, steer, spin, side } of wheels) {
+    holder.position.z += 0.16 * side;
+    spin.rotation.z = 1.2;
+    const nozzle = holder.getObjectByName('time-machine-nozzle');
+    const hub = steer.getWorldPosition(new THREE.Vector3());
+    const jet = nozzle.getWorldPosition(new THREE.Vector3());
+    assert.ok(new THREE.Vector3(0, 0, 1).applyQuaternion(spin.getWorldQuaternion(new THREE.Quaternion())).distanceTo(down) < 1e-6);
+    assert.ok(Math.hypot(jet.x - hub.x, jet.z - hub.z) < 1e-6);
+    assert.ok(jet.y < hub.y - 0.105);
+    assert.ok(nozzle.visible && nozzle.children.slice(-2).every(part => part.visible));
+    assert.ok(down.clone().applyQuaternion(nozzle.getWorldQuaternion(new THREE.Quaternion())).distanceTo(down) < 1e-6);
   }
   updateTimeMachineJets(model, 0);
-  assert.ok(jets.children.every(nozzle => nozzle.children.slice(-2).every(part => !part.visible)));
+  for (const { steer, holder } of wheels) {
+    assert.equal(steer.rotation.x, 0);
+    assert.ok(steer.position.y === 0);
+    assert.equal(holder.getObjectByName('time-machine-nozzle').visible, false);
+  }
 });
 
 test('a saucer starts airborne with clearance over the tallest nearby roof', () => {
@@ -6211,6 +6679,23 @@ test('a cloak flickers out, hides wholly, and flickers back in quicker', async (
   cloak.set(false, 20);
   assert.equal(cloak.hidden(20), false);
   assert.equal(cloak.visible(20 + CLOAK_IN_S), true);
+});
+
+test('a fast lightning sphere cannot skip the player or hit through a wall between frames', () => {
+  const here = [0, 0], flight = new InvasionFlight(here, 0, () => 0, 0, () => 0.5);
+  const fire = () => flight.pose.lightning.push({ position: offsetPosition(here, -5, 0), altitude: 3,
+    diameter: 1, age: 0, velocity: { e: 85, n: 0, u: 0 }, phase: 0, target: null, coasting: true });
+  const hits = [];
+  const step = collision => flight.updateLightning(0.12, here, 3, () => assert.fail('unexpected shot'), collision, hit => hits.push(hit));
+  fire();
+  assert.equal(step(() => null), 1);
+  assert.equal(hits.length, 1);
+  assert.ok(Math.abs(hits[0].position[0]) < 1e-8);
+  assert.equal(flight.pose.lightning.length, 0);
+  const wall = { position: offsetPosition(here, -4, 0), altitude: 3 };
+  fire();
+  assert.equal(step(() => wall), 0);
+  assert.equal(hits.at(-1), wall);
 });
 
 test('lightning prefers a city target and breaks player homing before impact', () => {
@@ -6305,7 +6790,7 @@ test('mechs can fight city fires and take the invasion mission', () => {
   const world = {
     mode: 'roam', position: spot, heading: 0,
     nextJob: () => ({ id: 'm:fire:14/7808/6190:3', kind: 'fire', position: spot, seed: 7 }),
-    take: (job) => taken.push(job.id), pass() {},
+    take: (job, start) => { taken.push(job.id); start(); }, pass() {},
     fireFacadesNear: () => ({ panes: [{ at: spot, altitude: 4, oe: 1, on: 0 }] }),
     setFireHouse: ({ panes }) => { fires += panes.length; },
     say() {}, syncMissionVisuals() {},
@@ -6506,10 +6991,12 @@ test('SS reverses course after a half loop and WW makes a full loop on the origi
     body.speed = 95;
     fighter.tap(key, 0);
     fighter.tap(key, 180);
+    assert.equal(fighter.reverseAhead, key === 'KeyS');
     let altitude = 140, maxAltitude = altitude, maxPitch = 0, maxRoll = 0;
     const world = { surface: () => ({ ground: 0, water: false }), blocked: () => false };
     for (let i = 0; i < 200; i++) {
       altitude = fighter.step(1 / 60, body, altitude, new Set(), { x: 0, y: 0 }, world).altitude;
+      assert.equal(body.heading + (fighter.reverseAhead ? Math.PI : 0), heading + (key === 'KeyS' ? Math.PI : 0));
       maxAltitude = Math.max(maxAltitude, altitude);
       maxPitch = Math.max(maxPitch, fighter.pitch);
       maxRoll = Math.max(maxRoll, fighter.roll);
@@ -6835,6 +7322,37 @@ test('coin instances follow camera changes, retain rim intersections and upload 
   }
 });
 
+test('returning to a formation behind roofs spreads the jet lock rays without skipping the first clear target', async t => {
+  const car = cars.find(c => c.id === FIGHTER_ID);
+  let forward = false;
+  const rays = [];
+  const { here, layer, render } = fallScene(t, async () => {}, {
+    world: { raycastBuildings: (_from, _altitude, to, _height, _relief, shadow) => {
+      if (shadow) return null;
+      const x = Math.round(eastNorth(here, to).east);
+      rays.push(x);
+      return x < 50 ? {} : null;
+    } },
+    project: position => ({ x: forward ? 400 + eastNorth([0, 0], position).east : NaN, y: 200 }),
+  }, { id: FIGHTER_ID, altitude: 100 });
+  const group = Array.from({ length: 6 }, (_, i) => ({
+    id: 'formation-' + i, car, driver: '', heading: 0, position: offsetPosition(here, 10 * i, 800 + i * 50),
+    fighter: { altitude: 100, pitch: 0, roll: 0 }, battle: { team: 'red', altitude: 100, aim: null },
+  }));
+  layer.setTargets(group);
+  for (let i = 0; i < group.length; i++) { render(16); await new Promise(resolve => setImmediate(resolve)); }
+  forward = true;
+  render(125);
+  assert.deepEqual(rays, [0, 10]);
+  render(16);
+  assert.deepEqual(rays, [0, 10, 20, 30]);
+  render(16);
+  assert.deepEqual(rays, [0, 10, 20, 30, 40, 50]);
+  assert.equal(layer.rocketLock()?.locked, false);
+  render(850);
+  assert.ok(Math.abs(layer.rocketLock()?.x - 450) < 0.001);
+});
+
 test('fighter rocket lock reacquires visible enemies and Tab can hold a neutral', async (t) => {
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
@@ -6865,7 +7383,7 @@ test('fighter rocket lock reacquires visible enemies and Tab can hold a neutral'
     layer.onAdd({
       groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000,
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
-      viewSize: () => ({ width: 800, height: 600 }), triggerRepaint() {}, prepareObject() {}, project,
+      viewSize: () => ({ width: 800, height: 600 }), triggerRepaint() {}, prepareObject() {}, prepareTrafficBuffers() {}, project,
       world: { roofAt: () => null, raycastBuildings: (_from, _altitude, to) => screenX(to) === blocked ? {} : null },
     });
     layer.setTargets([ally, neutral, first, second, behind, offscreen]);
@@ -7067,6 +7585,174 @@ test('a fast fighter dive into rising ground shatters the jet at impact speed', 
   assert.equal(game.playerHp, 0);
   assert.equal(vehicle.speed, 0);
   assert.deepEqual(impacts, [speed]);
+});
+
+test('both stages of each Hunter rotor fill their duct with clearance through a full turn', async () => {
+  const { buildCopter } = await import('../src/rendering/mech/copterModel.ts');
+  const model = buildCopter('#abcdef');
+  const hull = model.root.getObjectByName('hull');
+  // Measure both sides of the metal, including the recessed faces behind the brackets.
+  hull.material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  model.root.updateMatrixWorld(true);
+  const ray = new THREE.Raycaster();
+  assert.equal(model.copter.rings.length, 2);
+  for (const ring of model.copter.rings) {
+    const stages = ring.children.filter(part => part.name === 'copter-rotor');
+    assert.equal(stages.length, 2);
+    for (const stage of stages) {
+      const vertices = stage.geometry.getAttribute('position');
+      let radius = 0;
+      for (let i = 0; i < vertices.count; i++) radius = Math.max(radius, Math.hypot(vertices.getX(i), vertices.getZ(i)));
+      const center = stage.getWorldPosition(new THREE.Vector3());
+      let close = 0;
+      for (let i = 0; i < 48; i++) {
+        const angle = i * Math.PI / 24;
+        ray.set(center, new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle)));
+        const gap = ray.intersectObject(hull, false)[0].distance - radius;
+        assert.ok(gap > 0.035, ring.name + ' blade touches wall at ' + angle);
+        if (gap < 0.16) close++;
+      }
+      assert.ok(close >= 44, ring.name + ' should leave only a narrow gap around the blades');
+    }
+  }
+});
+
+test('police helicopter keeps its skids on the roof, spins both rotors and fires alternately from the side guns', async t => {
+  const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', function (url) {
+    const data = readFileSync(new URL('../public' + url.slice(url.indexOf('/models/')), import.meta.url));
+    return this.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), '');
+  });
+  const car = cars.find(c => c.id === POLICE_COPTER_ID);
+  const preview = await loadCar(car);
+  assert.equal(preview.getObjectByName('airframe').material.map, null);
+  assert.ok(preview.getObjectByName('airframe').geometry.getAttribute('color'));
+  assert.ok(preview.getObjectByName('windows').material.roughness < 0.2);
+  assert.equal(preview.getObjectsByProperty('name', 'muzzle-mg').length, 2);
+  assert.equal(preview.getObjectByName('muzzle-rocket'), undefined);
+  const player = { id: car.id, altitude: 20, hunterMotion: () => ({ rotor: 1, legs: 1 }) };
+  const { here, layer, render } = fallScene(t, undefined, {}, player);
+  const main = layer.scene.getObjectByName('main-shaft');
+  const tail = layer.scene.getObjectByName('tail-rotor');
+  const lamp = layer.scene.getObjectByName('searchlight');
+  const beam = lamp.getObjectsByProperty('isMesh', true).find(m => m.userData.beacon);
+  const shots = [], sounds = [];
+  layer.onWorldEffect = e => { if (e.kind === 'trace') shots.push(e); };
+  layer.onShot = sound => sounds.push(sound);
+  layer.setAim({ ground: offsetPosition(here, 0, 60), altitude: 1, air: true, screen: [400, 300] });
+  layer.setHeadlights(0);
+  render();
+  assert.ok(!beam.visible);
+  layer.setHeadlights(1);
+  layer.setFiring(true);
+  render(70);
+  render(70);
+  layer.setFiring(false);
+  assert.deepEqual(sounds, ['gun', 'gun']);
+  assert.equal(shots.length, 2);
+  const ports = shots.map(s => eastNorth(here, s.at));
+  assert.ok(ports[0].east < -0.9 && ports[1].east > 0.9);
+  assert.ok(ports.every(p => p.north > 3.1 && p.north < 3.35));
+  assert.ok(main.rotation.y > 0 && tail.rotation.x < -main.rotation.y);
+  assert.ok(beam.visible && layer.focusLamps().dip > 0.2 && layer.focusLamps().up < 0.4);
+  const pad = { id: 'pad', car, driver: '', heading: 0, position: offsetPosition(here, 10, 30), parked: true, roadAltitude: 32 };
+  layer.setTargets([pad]);
+  for (let i = 0; i < 15; i++) render(50);
+  const parked = layer.scene.getObjectsByProperty('name', 'main-shaft').find(n => n !== main);
+  assert.equal(parked.rotation.y, 0);
+  assert.ok(Math.abs(parked.parent.getWorldPosition(new THREE.Vector3()).y - 12) < 0.01);
+});
+
+test('Hunter lasers stay at both nose sockets and the rotor wash follows the wet side only', t => {
+  const player = { id: HUNTER_ID, altitude: 10, hunterMotion: () => ({ rotor: 1, legs: 0 }) };
+  let river = false;
+  const wash = [], rings = [], shots = [];
+  t.mock.method(WorldParticles.prototype, 'rotorWash', (_, at, strength) => wash.push({ at, strength }));
+  t.mock.method(WorldParticles.prototype, 'waterRing', () => rings.push(1));
+  const { here, layer, render } = fallScene(t, undefined, {
+    waterLevelAt: p => river && p[0] <= 0 ? 0 : null, drawnGroundAt: () => 0, isDeckAt: () => false,
+  }, player);
+  const shadow = layer.scene.children.find(mesh => mesh.isMesh && mesh.renderOrder === 1);
+  layer.setAim({ ground: offsetPosition(here, 0, 100), altitude: 12, screen: [400, 300], air: true });
+  layer.onWorldEffect = effect => { if (effect.kind === 'trace') shots.push(effect); };
+  layer.setFiring(true);
+  render(20);
+  layer.setFiring(false);
+  assert.equal(shots.length, 2);
+  for (const shot of shots) {
+    const { north, east } = eastNorth(here, shot.at);
+    assert.ok(Math.abs(north - 6.96) < 0.02 && Math.abs(Math.abs(east) - 0.85) < 0.02);
+    assert.ok(Math.abs(shot.altitude - 12.55) < 0.02);
+  }
+  assert.ok(shadow.visible && shadow.scale.x > 20 && shadow.scale.z > 19, 'aircraft shadow while hovering over land');
+  river = true;
+  player.altitude = 9;
+  render(200);
+  assert.equal(shadow.visible, false);
+  assert.equal(wash.length, 1);
+  const socket = sculptureParts('copter').parts.get('hull').points['rotor-left'];
+  assert.ok(Math.abs(wash[0].at.e + socket.x) < 0.01 && Math.abs(wash[0].at.n - socket.z) < 0.01 && wash[0].at.u === -9);
+  player.altitude = 30;
+  render(200);
+  assert.equal(wash.length, 1);
+  assert.equal(rings.length, 0);
+});
+
+test('Hunter rotor wash uses at most six instances and only a water ring activates refraction', async t => {
+  const { placeRefractors, refractionScene } = await import('../src/rendering/effects/refraction.ts');
+  const fx = new WorldParticles(new THREE.Scene()), here = [0, 0], eye = new THREE.Vector3(0, 8, -20);
+  t.after(() => fx.dispose());
+  const twin = refractionScene.children.find(mesh => mesh.geometry === fx.soft.mesh.geometry);
+  for (let now = 0; now <= 1800; now += 180) {
+    for (const e of [-6.6, 6.6]) fx.rotorWash(here, { e, n: 0, u: 0 }, 1, now);
+    fx.update(now + 20, 0.18, here, 0, eye);
+    placeRefractors();
+    assert.ok(fx.soft.count > 0 && fx.soft.count <= 6);
+    assert.equal(twin.visible, false);
+  }
+  fx.waterRing(here, 0, 3, 1900);
+  fx.update(2000, 0.18, here, 0, eye);
+  placeRefractors();
+  assert.equal(twin.visible, true);
+  fx.rotorWash(here, { e: 6.6, n: 0, u: 0 }, 1, 3800);
+  fx.update(3900, 0.18, here, 0, eye);
+  placeRefractors();
+  assert.equal(twin.visible, false);
+});
+
+test('Hunter rockets release at the pylon and turn continuously from the first metre, also under lock', async () => {
+  const { buildCopter } = await import('../src/rendering/mech/copterModel.ts');
+  const model = buildCopter('#abcdef'), rig = new MechRig(model);
+  model.copter.pose({ pitch: 0.13, roll: -0.2, spin: 1, legs: 0 });
+  const scene = new THREE.Scene(), rockets = new Rockets(scene);
+  const here = [0, 0];
+  for (const [i, tube] of model.rocketMuzzles.entries()) {
+    const target = { position: offsetPosition(here, 90, 165), altitude: 5 };
+    const mount = rig.muzzleEnu(tube, 0), direction = rig.muzzleDir(tube, 0);
+    assert.deepEqual(mount, rig.muzzleEnu(tube.userData.warhead, 0));
+    const start = offsetPosition(here, mount.e, mount.n);
+    rockets.launch(start, 37 + mount.u, direction, target, 0, model.build.shoulders, i % 2 ? 1 : -1,
+      true, 0, i < 2 ? undefined : () => target);
+    const missile = scene.children[0], hits = [];
+    const world = { ground: () => 0, wall: () => null, cars: () => [], explode: at => hits.push(at) };
+    const step = frame => rockets.update(1 / 120, frame * 1000 / 120, here, 0, 37, world, { jetRocketSmoke() {} });
+    step(0);
+    assert.ok(missile.position.distanceTo(new THREE.Vector3(-mount.e, mount.u, mount.n)) < 1e-5);
+    let last = new THREE.Vector3(-direction.e, direction.u, direction.n);
+    for (let frame = 1; frame < 180 && rockets.count; frame++) {
+      const before = missile.position.clone();
+      if (i >= 2) target.position = offsetPosition(target.position, 0.15, 0);
+      step(frame);
+      if (!rockets.count) break;
+      const movement = missile.position.clone().sub(before);
+      assert.ok(movement.length() > 1, 'never stalls before the dive');
+      assert.ok(movement.angleTo(last) < 0.06, 'smooth heading at frame ' + frame);
+      if (frame === 1) assert.ok(movement.angleTo(last) > 0.0001, 'already turning');
+      last = movement;
+    }
+    assert.deepEqual(hits, [target.position]);
+  }
+  rockets.dispose();
 });
 
 test('aircraft rockets leave at the size they hang on the pylon, carry a lit exhaust and still hit', () => {
@@ -7506,7 +8192,83 @@ test('cancelling distant tiles aborts unused network requests but preserves a ne
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test('the saucer beam lifts a car into the saucer for cash, drops one let go, and cannot lift a tank', async () => {
+test('ball lightning shocks every nearby hull once, freezes robots only and leaves no burning wreck on collection', async (t) => {
+  const { TractorBeam } = await import('../src/game/TractorBeam.ts');
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
+  }) }) };
+  let now = 1000, layer;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Math, 'random', () => 0.95);
+  try {
+    const here = [0, 0], position = offsetPosition(here, 0, 80);
+    const mech = cars.find(c => c.id === MECH_ID), car = cars.find(c => c.id === '15');
+    layer = vehicleLayer(mech, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
+    layer.fuse();
+    layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {},
+      prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000,
+      project: () => ({ x: -1, y: -1 }), viewSize: () => ({ width: 1440, height: 900 }),
+      world: { raycastBuildings: () => null } });
+    const battle = { team: 'red', altitude: 0, aim: null };
+    layer.setTargets([
+      { id: 'enemy', car: mech, position, heading: 0, driver: 'Mech', battle },
+      { id: 'friend', car: mech, position, heading: 0, driver: 'Ally', battle: { ...battle, team: 'blue' } },
+      { id: 'car', car, position: offsetPosition(position, 4, 0), heading: 0, driver: 'Car' },
+      { id: 'far', car, position: offsetPosition(position, 20, 0), heading: 0, driver: 'Far' },
+    ]);
+    const initial = ['enemy', 'friend', 'car', 'far'].map(id => layer.targetHp(id));
+    assert.equal(layer.strikeLightning(position, 2, true), false);
+    assert.deepEqual(['enemy', 'friend', 'car', 'far'].map(id => layer.targetHp(id)),
+      [initial[0] - 30, initial[1], initial[2] - 30, initial[3]]);
+    assert.equal(layer.isShocked('friend', now), false);
+    assert.equal(layer.isShocked('far', now), false);
+    assert.equal(layer.immobilized('car', now), false);
+    now += 2999;
+    layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
+    assert.equal(layer.immobilized('enemy', now), true);
+    assert.equal(layer.isShocked('car', now), true);
+    assert.equal(layer.targetHp('car'), initial[2] - 30);
+    now++;
+    assert.equal(layer.immobilized('enemy', now), false);
+    assert.equal(layer.isShocked('car', now), false);
+    assert.equal(layer.strikeLightning(here, 2), true);
+    assert.deepEqual(layer.tractorTargets(position, 3).map(u => u.id), ['enemy']);
+    const host = { vehicle: { position }, altitude: 60, playerMoney: 0, trafficBots: [], map: { groundAt: () => 0 },
+      sharedTraffic: { holdable: () => [] }, combatLayer: layer, say() {} };
+    const beam = new TractorBeam(host);
+    beam.update(now, 0.05, true);
+    assert.equal(beam.holding, 'enemy');
+    assert.equal(layer.immobilized('enemy', now), true, 'the beam holds on after the stun');
+    for (let i = 0; i < 160; i++) beam.update(now += 50, 0.05, true);
+    assert.equal(host.playerMoney, 3200);
+    assert.equal(layer.carriedPose(), null);
+    assert.equal(layer.isTargetAlive('enemy'), false);
+    assert.deepEqual(layer.tractorTargets(position, 3), []);
+  } finally { layer?.onRemove(); globalThis.document = savedDocument; }
+});
+
+test('lightning sparks follow the carried hull in the scene and vanish on expiry', async () => {
+  const { HullSparks } = await import('../src/rendering/effects/HullSparks.ts');
+  const hull = new THREE.Group(), eye = new THREE.Vector3(8, 0, 4);
+  hull.add(new THREE.Mesh(new THREE.BoxGeometry(4, 2, 1)));
+  const sparks = new HullSparks(hull, 3000);
+  const draw = now => {
+    const points = [];
+    sparks.draw(now, eye, (from, to) => points.push(from.clone(), to.clone()));
+    return points;
+  };
+  const first = draw(100);
+  assert.ok(first.length > 10);
+  hull.position.set(1, 2, 3);
+  const next = draw(100);
+  assert.ok(next.every((v, i) => v.sub(first[i]).distanceTo(hull.position) < 1e-6));
+  assert.ok(draw(120).some((v, i) => v.distanceTo(first[i].add(hull.position)) > 0.01));
+  assert.deepEqual(draw(3000), []);
+});
+
+test('the saucer pays for stolen cars and scrap, drops released cargo and loses oversized beasts', async () => {
   const { TractorBeam } = await import('../src/game/TractorBeam.ts');
   const { carPrice } = await import('../src/config/vehicle.config.ts');
   const { BLACK_MARKET_SHARE } = await import('../src/game/tuning.ts');
@@ -7520,7 +8282,7 @@ test('the saucer beam lifts a car into the saucer for cash, drops one let go, an
     const host = {
       vehicle: { position: here }, altitude: 60, playerMoney: 0, trafficBots: [],
       map: { groundAt: () => 10 },
-      combatLayer: { isTargetAlive: () => true, setCarried: (pose) => carried.push(pose) },
+      combatLayer: { isTargetAlive: () => true, setFiring() {}, setCarried: (pose) => carried.push(pose) },
       sharedTraffic: {
         held: null,
         holdable: () => [...parked.values()].map((c) => ({ ...c, speed: 0 })),
@@ -7556,13 +8318,149 @@ test('the saucer beam lifts a car into the saucer for cash, drops one let go, an
     assert.equal(host.sharedTraffic.held, null);
     assert.equal(host.playerMoney, 0);
   }
-  // a tank is too heavy
-  {
-    const { beam, said } = make([{ id: 't1', car: tank, position: here, heading: 0 }]);
+  // A tank and a walking mech both fit. Their scrap price follows mass, not showroom value.
+  for (const car of [tank, cars.find(c => c.id === MECH_ID)]) {
+    const { host, beam, said, parked } = make([{ id: 't1', car, position: here, heading: 0 }]);
     beam.update(0, 0.05, true);
+    assert.equal(beam.holding, 't1');
+    for (let i = 0; i < 200 && beam.holding; i++) beam.update(i * 50, 0.05, true);
     assert.equal(beam.holding, null);
+    assert.equal(parked.size, 0);
+    assert.equal(host.playerMoney, car.mass / 10);
     assert.equal(said.length, 1);
   }
+  const slip = (id, up) => {
+    const car = cars.find(c => c.id === id);
+    const { host, beam, parked, carried } = make([{ id, car, heading: 0, position: here }]);
+    host.altitude = 10 + up;
+    for (let i = 0; i < 300; i++) beam.update(i * 50, 0.05, true);
+    const poses = carried.filter(Boolean);
+    assert.ok(poses.length > 0 && poses.some(p => p.struggle > 0));
+    assert.equal(beam.holding, null, 'holding LMB does not immediately catch the dropped beast again');
+    assert.equal(parked.size, 1);
+    assert.equal(host.playerMoney, 0);
+    assert.equal(carried.filter(p => p === null).length, 1);
+    return { peak: Math.max(...poses.map(p => p.up + up)), frames: poses.length };
+  };
+  const rex = slip(DINO_ID, 240), worm = slip(WORM_ID, 240), dragon = slip(DRAGON_ID, 240);
+  assert.ok(rex.peak > worm.peak && worm.peak > dragon.peak);
+  assert.ok(rex.frames > worm.frames && worm.frames > dragon.frames);
+  assert.ok(slip(DINO_ID, 50).peak >= 15, 'a tall beast gets a visible tug even under a low saucer');
+  assert.ok(slip(DINO_ID, 5).peak < 5);
+  for (const [height, kind] of [[145, 'bite'], [275, 'fire']]) {
+    const dragon = cars.find(c => c.id === DRAGON_ID);
+    const { host, beam, carried, parked } = make([{ id: 'boss', car: dragon, position: here, heading: 0 }]);
+    host.altitude = height;
+    const firing = [];
+    host.combatLayer.setFiring = value => firing.push(value);
+    for (let i = 0; i < 12; i++) beam.update(i * 50, 0.05, true);
+    assert.equal(carried.at(-1).retort.kind, kind);
+    assert.equal(beam.interrupted, true);
+    assert.equal(beam.lifted, null);
+    assert.deepEqual(firing, [false]);
+    parked.set('closer', { id: 'closer', car: sedan, position: here, heading: 0 });
+    for (let i = 12; i < 140; i++) beam.update(i * 50, 0.05, true);
+    assert.equal(beam.holding, null);
+    assert.equal(host.playerMoney, 0);
+    beam.update(7050, 0.05, false);
+    beam.update(7100, 0.05, true);
+    assert.equal(beam.holding, 'boss');
+  }
+  // The invader gives the pilot back, even when the vehicle would otherwise fit.
+  const { host } = make([]);
+  const enemy = new TractorBeam(host, {
+    source: () => ({ position: here, altitude: 60 }), reach: 26,
+    pilot: () => ({ id: 'player', car: sedan, position: here, heading: 0, altitude: 10 }),
+    taken: () => assert.fail('a player must not be sold'),
+  });
+  let peak = 0;
+  for (let i = 0; i < 180; i++) {
+    enemy.update(i * 50, 0.05, true);
+    peak = Math.max(peak, enemy.pilotAltitude ?? 0);
+  }
+  assert.ok(peak >= 55);
+  assert.equal(enemy.pilotAltitude, null);
+  assert.equal(host.playerMoney, 0);
+});
+
+test('dragon jaws reach a fixed 3D point in any direction and stop at each neck’s own sphere', async () => {
+  const { buildDragon, DRAGON_BITE_SNAP } = await import('../src/rendering/vehicleLayer/dragonModel.ts');
+  const { biteAt, BITE_INSET } = await import('../src/rendering/vehicleLayer/dragonBite.ts');
+  const { DRAGON_BITE_MS, DRAGON_BITE_REACH, dragonCanBite } = await import('../src/game/mech/MechSpec.ts');
+  const model = buildDragon(), rig = new SpiderRig(model), here = [0, 0];
+  const used = new Set();
+  for (const [left, up, forward, inside] of [
+    [0, 5, 129, true], [0, 177, 44, true], [110, 60, 55, true], [-110, 70, 50, true],
+    [37, 44, -26, true], [0, 78, 57, true], [0, 15, 250, false], [0, 240, 57, false],
+  ]) {
+    const heading = used.size * 0.43, sin = Math.sin(heading), cos = Math.cos(heading);
+    const east = forward * sin - left * cos, north = forward * cos + left * sin;
+    const point = offsetPosition(here, east, north);
+    const update = dt => rig.update(dt, here, heading, 23, 0,
+      position => ({ position, altitude: 23, normal: new THREE.Vector3(0, 1, 0) }), model.biteState()?.target ?? null);
+    for (let i = 0; i < 50; i++) update(1 / 60);
+    assert.equal(dragonCanBite(left, up, forward), inside);
+    biteAt(model, rig, here, heading, 23, point, 23 + up);
+    point[0] += 1; // Moving the cursor after the click must not steer the strike.
+    const { index } = model.biteState();
+    used.add(index);
+    for (let i = 0; i < 15; i++) update(DRAGON_BITE_MS * DRAGON_BITE_SNAP / 15000);
+    const head = model.heads[index], jaws = rig.partEnu(head.mouth, heading, BITE_INSET);
+    const base = rig.partEnu(head.base, heading);
+    const distance = Math.hypot(east - base.e, north - base.n, up - base.u);
+    assert.ok(Math.abs(model.biteReach(index) - DRAGON_BITE_REACH) < 0.001);
+    const fraction = Math.min(1, DRAGON_BITE_REACH / distance);
+    const error = Math.hypot(jaws.e - base.e - (east - base.e) * fraction,
+      jaws.n - base.n - (north - base.n) * fraction, jaws.u - base.u - (up - base.u) * fraction);
+    assert.ok(error < 0.02, `missed ${[left, up, forward]} by ${error} m`);
+  }
+  assert.equal(used.size, 3);
+});
+
+test('all six neck joints share the dragon’s saucer bite and release back to the gait', async () => {
+  const { buildDragon } = await import('../src/rendering/vehicleLayer/dragonModel.ts');
+  const { dragonRetort } = await import('../src/rendering/vehicleLayer/dragonRetort.ts');
+  const { DRAGON_BREAK_AT } = await import('../src/game/mech/MechSpec.ts');
+  const model = buildDragon(), rig = new SpiderRig(model), here = [0, 0];
+  const step = (age, kind = 'bite') => {
+    rig.update(1 / 60, here, 0, 0, 0, () => 0, null, { airborne: true, crouch: 0, struggle: 1 });
+    if (age != null) dragonRetort(rig, { kind, age, position: here, altitude: 168 }, here, 0, 0,
+      { flameJet() {} }, here, 0, age * 1000, 1 / 60);
+  };
+  const middle = model.heads[1], neck = middle.segments;
+  // Extract twist around each link's longitudinal axis, independent of its bend.
+  const twist = ({ quaternion: q }) => 2 * Math.atan2(q.z, q.w);
+  step(0.21);
+  assert.ok(twist(neck[0]) > twist(neck.at(-1)));
+  step(DRAGON_BREAK_AT);
+  assert.equal(neck.length, 6);
+  for (const joint of neck) assert.ok(Math.abs(twist(joint) - Math.PI / 6) < 1e-6);
+  assert.ok(middle.head.quaternion.angleTo(new THREE.Quaternion()) < 0.35, 'no abrupt swivel at the skull');
+  const face = middle.head.getWorldQuaternion(new THREE.Quaternion());
+  const teeth = rig.partEnu(middle.mouth, 0, -0.9);
+  assert.ok(Math.abs(teeth.n - 41) < 1 && Math.abs(teeth.u - 174) < 1, 'the teeth reach the rim');
+  assert.ok(new THREE.Vector3(0, 0, 1).applyQuaternion(face).z < 0, 'the snout faces back at the rim');
+  assert.ok(Math.abs(new THREE.Vector3(1, 0, 0).applyQuaternion(face).y) < 0.1, 'jaw hinge stays level');
+  const still = new THREE.Quaternion().copy(face);
+  model.biteUp(0);
+  assert.ok(still.angleTo(middle.head.getWorldQuaternion(face)) < 1e-6, 'reposing never accumulates twist');
+  step();
+  assert.ok(neck.every(part => Math.abs(part.rotation.z) < 1e-6));
+  step(DRAGON_BREAK_AT, 'fire');
+  assert.ok(model.heads.every(h => h.segments.every(part => Math.abs(part.rotation.z) < 1e-6)));
+});
+
+test('a T-rex in the saucer beam waves its two little arms in turn and relaxes on release', () => {
+  const model = buildDinoMech('#b69a65'), rig = new MechRig(model);
+  const step = struggle => rig.update(1 / 60, [0, 0], 0, 10, 0, () => 0, null,
+    { boost: 0, up: 0, night: 0, airborne: true, struggle });
+  const spread = () => model.arms[0].rotation.x - model.arms[1].rotation.x;
+  for (let i = 0; i < 9; i++) step(1);
+  assert.ok(spread() < -1);
+  for (let i = 0; i < 17; i++) step(1);
+  assert.ok(spread() > 1);
+  step(0);
+  assert.ok(Math.abs(spread()) < 1e-6);
 });
 
 test('the walking dinosaur stays on its feet over uneven frames: setting off, at pace, turning, strafing and stopping', () => {
@@ -7840,6 +8738,83 @@ test('whoever does not fit in a river stands in it: the dragon and the dinosaur 
   assert.ok(tank.sank && car.sank && tank.north > car.north + 4, 'the tank wades farther than a car: ' + tank.north + ' against ' + car.north);
 });
 
+test('Hunter hovers on spawn over water and sinks nose first only on touching down off a bridge', () => {
+  const { game } = riverGame(HUNTER_ID, 60);
+  const engine = Object.assign(Object.create(GameEngine.prototype), game, {
+    saucer: new Saucer(), combat: { dying: false }, fuel: { empty: false },
+  });
+  engine.ground = new Ground(engine);
+  engine.vehicle.position = offsetPosition([-8.8, 40.15], 0, 30);
+  engine.map.setFlightStream = () => {};
+  engine.map.world = { roofSupportAt: () => -Infinity };
+  engine.spawnHunter();
+  engine.sinkInWater();
+  assert.ok(engine.altitude > 0 && !engine.ground.plunge);
+  const down = new Set(['ShiftLeft']);
+  for (let i = 0; i < 120 && !engine.saucer.landed; i++) engine.stepHover(1 / 60, down);
+  assert.ok(engine.saucer.landed);
+  engine.map.isDeckAt = () => true;
+  engine.sinkInWater();
+  assert.equal(engine.ground.plunge, null);
+  engine.map.isDeckAt = () => false;
+  engine.sinkInWater();
+  const { at, ms } = engine.ground.plunge;
+  engine.ground.tickPlunge(at + ms);
+  assert.ok(engine.modelPitch < 0 && engine.altitude < -10);
+});
+
+test('a fast landing in a ford makes one splash at the surface and no ground impact', () => {
+  const { game, ground, rings } = riverGame('15', 7);
+  const sounds = [], sprays = [];
+  game.audio = { splash: () => sounds.push('water'), land: () => sounds.push('road') };
+  game.combatLayer.plungeSplash = (ms, size, splash, level) => sprays.push({ ms, splash, level });
+  game.vehicle.position = offsetPosition([-8.8, 40.15], 0, 3.5);
+  game.altitude = 0.02;
+  ground.airborne = true;
+  ground.climb = -30;
+  for (let i = 0; i < 10; i++) ground.plantWheels(1 / 30, 1000 + i * 1000 / 30);
+  assert.equal(ground.airborne, false);
+  assert.equal(ground.plunge, null);
+  assert.deepEqual(sounds, ['water']);
+  assert.deepEqual(sprays, [{ ms: 0, splash: true, level: 0 }]);
+  assert.deepEqual(rings.map(ring => ring.level), [0]);
+});
+
+test('a truck fords water over a car’s sills and water drag also slows sideways and reverse travel', () => {
+  for (const id of ['15', '18', '19', BATTLE_TANK_ID]) {
+    const { game, ground } = riverGame(id, 12);
+    game.vehicle.position = offsetPosition([-8.8, 40.15], 0, 6);
+    game.altitude = -0.8;
+    game.vehicle.speed = -4;
+    game.vehicle.strafe = 3;
+    ground.plantWheels(1 / 60, 1000);
+    assert.ok(game.vehicle.speed > -4 && game.vehicle.speed < 0 && game.vehicle.strafe < 3);
+    assert.equal(ground.underFor > 0, id === '15');
+    ground.resetWading();
+    assert.equal(ground.underFor, 0);
+  }
+});
+
+test('tanks trail a wedge at the waterline and stop making one once their roof goes under', t => {
+  const player = { id: BATTLE_TANK_ID, altitude: -1 };
+  const { vehicle, render, layer } = fallScene(t, undefined, {
+    waterLevelAt: () => 0, drawnGroundAt: () => 0, isDeckAt: () => false,
+  }, player);
+  const wake = layer.scene.children.find(mesh => mesh.geometry?.getAttribute('aAcross'));
+  vehicle.speed = 8;
+  for (let i = 0; i < 10; i++) {
+    vehicle.position = offsetPosition(vehicle.position, 0, 0.8);
+    render(100);
+  }
+  assert.ok(wake.visible);
+  player.altitude = -5;
+  vehicle.position = offsetPosition(vehicle.position, 0, 0.8);
+  render(2500);
+  vehicle.position = offsetPosition(vehicle.position, 0, 0.8);
+  render(100);
+  assert.equal(wake.visible, false);
+});
+
 test('a walker walks into the water without a ring from its body, jumping in makes one', () => {
   const walked = riverGame(MECH_ID, 14);
   walked.drive(4, 12);
@@ -7872,6 +8847,21 @@ test('two waves run apart behind a body moving through the water and die away wh
   assert.ok(slope > 0.25 && slope < 0.45, 'at an angle: ' + slope);
   wake.update(at(200), 0, -0.5, 0, 2, 4, 0, 200 * 1000 / 60 + 3000);
   assert.equal(mesh.visible, false);
+});
+
+test('reversing in water starts a fresh wedge at the stern without a strip through the car', () => {
+  const scene = new THREE.Scene(), wake = new WaterWake(scene), mesh = scene.children[0];
+  const origin = [-8.8, 40.15];
+  const step = (north, dir, ms) => wake.update(offsetPosition(origin, 0, north), 0, -0.5, 0, 2, 4, dir * 6, ms);
+  for (let i = 0; i <= 3; i++) step(i, 1, i * 160);
+  const forward = mesh.geometry.drawRange.count;
+  assert.ok(forward > 0);
+  step(3, -1, 500);
+  step(2, -1, 660);
+  assert.equal(mesh.geometry.drawRange.count, forward);
+  step(1, -1, 820);
+  assert.ok(mesh.geometry.drawRange.count > forward);
+  wake.dispose();
 });
 
 test('a wake stops at the shore instead of running up the bank', () => {
@@ -8265,6 +9255,7 @@ test('a ray into a house still hits it with the box pre-check, and a box miss is
   const data = buildTile(pbf, tile, { chunks: 4, windows: false, detailed: { region: 'Portugal' } });
   const world = Object.assign(Object.create(WorldTiles.prototype), {
     tiles: new Map([['t', { data: { buildings: data } }]]), footprintQuery: 0,
+    landmarkGrounds: new Map(), groundAt: () => 0,
   });
   const f = data.footprints, [cx, cy] = data.corner;
   const at = (x, z) => [lngFromMercator(cx + x), latFromMercator(cy - z)];
@@ -8418,4 +9409,56 @@ test('a relocated start keeps the map still until ready or the active wait expir
     if (prior === undefined) delete globalThis.document;
     else globalThis.document = prior;
   }
+});
+
+for (const id of [HUNTER_ID, POLICE_COPTER_ID]) test(`helicopter ${id} spins up for a second, flies at 450 km/h, banks, brakes and lands`, () => {
+  const car = cars.find(entry => entry.id === id);
+  assert.equal(Math.round(car.maxSpeed * 3.6), 450);
+  const said = [];
+  const engine = Object.assign(Object.create(GameEngine.prototype), {
+    car, vehicle: new VehicleController([0, 0], 0), altitude: 0, driving: true,
+    keys: new Set(), fuel: { empty: false }, hauler: {}, nitro: new Nitro(), combat: { dying: false },
+    ground: { wheelTargets: { ready: true } }, saucer: new Saucer(),
+    audio: { robotLine: (voice, line) => said.push([voice, line]) },
+    map: { groundAt: () => 0, waterLevelAt: () => null, world: { roofAt: () => null, roofSupportAt: () => null }, setFlightStream() {} },
+    collisions: { blocked: () => false }, modelPitch: 0, modelRoll: 0,
+  });
+  engine.resetHunter(false);
+  const step = (frames, ...keys) => {
+    for (let frame = 0; frame < frames; frame++) engine.stepHover(1 / 60, new Set(keys));
+  };
+  // Space on the ground: a second of the rotors winding up, "systems activated", only then off the ground
+  step(50, 'Space');
+  assert.equal(engine.altitude, 0);
+  assert.equal(engine.flightReadout(), null);
+  assert.deepEqual(said, id === HUNTER_ID ? [['hunter', 'online']] : []);
+  assert.ok(engine.hunterMotion().rotor > 0.8 && engine.hunterMotion().rotor < 1);
+  step(90, 'Space');
+  assert.ok(engine.altitude > 5, `${engine.altitude}`);
+  assert.equal(engine.flightReadout().height, engine.altitude);
+  assert.ok(engine.flightReadout().verticalSpeed > 0);
+  step(240, 'Space');
+  assert.equal(engine.hunterMotion().legs, 0);
+  // W: it gathers speed, not at once, the nose going down (the model's pitch is nose up +)
+  step(60, 'KeyW');
+  assert.ok(engine.vehicle.speed > 10 && engine.vehicle.speed < 30, `${engine.vehicle.speed}`);
+  assert.ok(engine.modelPitch < -0.05);
+  step(60 * 14, 'KeyW');
+  assert.ok(engine.vehicle.speed > car.maxSpeed * 0.97 && engine.vehicle.speed <= car.maxSpeed + 1e-6, `${engine.vehicle.speed}`);
+  // S: braked hard, the nose comes up
+  step(30, 'KeyS');
+  assert.ok(engine.modelPitch > 0.02, `${engine.modelPitch}`);
+  step(240, 'KeyS');
+  assert.ok(engine.vehicle.speed <= 0.01, `${engine.vehicle.speed}`);
+  // banked into a turn: D puts the right side down
+  step(30, 'KeyW', 'KeyD');
+  assert.ok(engine.modelRoll > 0.05);
+  // Shift down to the ground: it sets down, its legs come out again
+  step(60 * 20, 'ShiftLeft');
+  assert.equal(engine.altitude, 0);
+  assert.equal(engine.flightReadout(), null);
+  assert.equal(engine.ground.airborne, false);
+  step(60);
+  assert.equal(engine.hunterMotion().legs, 1);
+  assert.ok(engine.hunterMotion().rotor < 1);
 });

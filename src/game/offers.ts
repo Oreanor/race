@@ -32,6 +32,8 @@ export type PlayerCarry = {
   at?: { position: [number, number]; heading: number; roadAltitude?: number; roofAltitude?: number; jetParked?: boolean };
   /** road coins already collected (reload only) */
   collected?: string[];
+  /** Jobs and missions taken on this profile, including when offline. */
+  taken?: string[];
   /** what we owe the bank (one network, one loan at a time) */
   loan?: number;
   /** ids of every car we own (the garage); C swaps between them on the road */
@@ -111,8 +113,6 @@ export type Theme = 'light' | 'night';
 
 export type Settings = {
   terrain: boolean;
-  /** Major street names drawn along the road (L). */
-  streetNames: boolean;
   sensitivity: number;
   quality: Quality;
   buildingDetail: BuildingDetail;

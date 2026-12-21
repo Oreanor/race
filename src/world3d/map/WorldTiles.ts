@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { liftSphere, plainSphere } from './cullSphere.ts';
 import { SurfaceSelection } from './surfaceCulling.ts';
+import { GroundContact } from './groundContact.ts';
+import { DamagedTile, Destruction, type Impact } from './destruction.ts';
 import { tileBuildingOrder } from './drawOrder.ts';
 import { installFacadeIndex, selectFacadeSkin } from './facadeIndex.ts';
 import { insideFootprint, roofProfileOf } from './footprintQuery.ts';
@@ -30,7 +32,7 @@ import { hipClearance, roofClearanceAt, type FaceScan, type RoofProfile } from '
 import { METERS_PER_DEGREE } from '@/game/meters';
 import { RAIL_MAST_KIND, roadStyle } from '../tiles/roadStyle.ts';
 import { FENCE_PARTS, MILITARY_FENCE_HALF_DEPTH, MILITARY_FENCE_HEIGHT, MILITARY_FENCE_STRIDE } from '../tiles/fenceStyle.ts';
-import { SKIN_DATA, type SkinId } from '../buildings/skins.ts';
+import { SKINS, SOUTHERN, type SkinId } from '../buildings/skins.ts';
 import { eachFacadeWindow, facadeGlassAt, type FacadeWindow } from './facadeGlass.ts';
 import { SHADOW_LAYER } from './sunShadow.ts';
 import { fadesByInstance, propInView } from './propCulling.ts';
@@ -133,6 +135,7 @@ function tileBytes(data: WorldTileData) {
 const ROAD_DETAIL = 400;
 
 type Live = {
+  damage?: DamagedTile;
   key: string;
   tile: TileId;
   /** about how much memory it holds (bytes), worked out once */
@@ -364,6 +367,8 @@ export class WorldTiles {
   private template: string | null = null;
   private disposed = false;
   private roadMat: THREE.ShaderMaterial;
+  destruction?: Destruction;
+  private rubbleMat?: THREE.ShaderMaterial;
   private standMat: THREE.ShaderMaterial;
   /** the railway beds: the road shader with the track texture */
   private railMat: THREE.ShaderMaterial;
@@ -371,6 +376,7 @@ export class WorldTiles {
   readonly airportMat: THREE.ShaderMaterial;
   readonly distantMat: THREE.ShaderMaterial;
   private groundMat: THREE.ShaderMaterial;
+  private readonly groundContact = new GroundContact();
   private overlayMats: THREE.ShaderMaterial[];
   private waterMat: THREE.ShaderMaterial;
   private vegetation: VegetationRenderer;
@@ -409,7 +415,7 @@ export class WorldTiles {
 
   constructor(private uniforms: BaseUniforms, readonly options: WorldTilesOptions = defaultWorldOptions) {
     this.root.matrixAutoUpdate = false;
-    this.roadMat = roadMaterial(uniforms);
+    this.roadMat = roadMaterial(uniforms, false, this.groundContact);
     this.railMat = roadMaterial(uniforms, true);
     this.standMat = standMaterial(uniforms);
     this.farMat = farBuildingMaterial(uniforms);
@@ -421,10 +427,10 @@ export class WorldTiles {
       vertexShader: this.farMat.vertexShader, fragmentShader: this.farMat.fragmentShader,
     });
     this.distantMat = distantFacadeMaterial(this.farMat);
-    this.groundMat = groundMaterial(uniforms);
+    this.groundMat = groundMaterial(uniforms, this.groundContact);
     // landuse, landcover, park, and the airfields' paving on top
     // the land-use overlays are one mesh a tile (groundVector), in order inside it
-    this.overlayMats = [overlayMaterial(uniforms)];
+    this.overlayMats = [overlayMaterial(uniforms, this.groundContact)];
     this.waterMat = waterMaterial(uniforms);
     this.vegetation = new VegetationRenderer(uniforms);
     tileTemplate().then((t) => { this.template = t; });
@@ -538,6 +544,7 @@ export class WorldTiles {
    * origin latitude, so custom layers and this world share one metric.
    */
   setOrigin(x01: number, y01: number, metersPer01: number) {
+    this.groundContact.invalidate();
     this.origin01.set(x01, y01);
     this.metersPer01 = metersPer01;
     this.sceneScale = metersPer01 / WORLD_SIZE;
@@ -1142,6 +1149,7 @@ export class WorldTiles {
     this.byGroup.set(group, live);
     this.root.add(group);
     this.tiles.set(key, live);
+    if (this.destruction?.tiles.has(key)) this.damageTile(live);
     this.memoX = -1;
 
     // Ground first, then water/roads — one waiting slot used to hitch a whole frame.
@@ -1156,6 +1164,7 @@ export class WorldTiles {
         if (!layer.index.length) return;
         const mesh = this.lampLit(this.mesh(layer, this.overlayMats[i], false), live);
         if (layer.edge) mesh.geometry.setAttribute('aEdge', new THREE.BufferAttribute(layer.edge, 1, true));
+        if (layer.yard) mesh.geometry.setAttribute('aYard', new THREE.BufferAttribute(layer.yard, 1));
         live.surfaces.push(mesh.geometry);
         mesh.renderOrder = -3.9 + i * 0.1; // after the terrain, before water and roads
         group.add(mesh);
@@ -1231,6 +1240,7 @@ export class WorldTiles {
         mesh.updateMatrixWorld(true);
         const list = live.props.get(mesh.name);
         if (list) list.push(mesh); else live.props.set(mesh.name, [mesh]);
+        if (live.damage && mesh.name in data.buildings.accents) live.damage.clearProps(mesh);
         if (mesh.name.startsWith('flora')) {
           live.floraMeshes!.push(mesh);
           for (const index of this.charredTrees.get(live.key) ?? []) this.charTreeMesh(live, index, mesh);
@@ -1307,6 +1317,13 @@ export class WorldTiles {
       const uniforms = (material as THREE.ShaderMaterial).uniforms;
       if (!uniforms) return;
       let changed = false;
+      if (uniforms.uBrokenStreet) {
+        const texture = live.damage?.streets?.texture ?? null;
+        if (texture !== uniforms.uBrokenStreet.value) {
+          uniforms.uBrokenStreet.value = texture;
+          changed = true;
+        }
+      }
       if (uniforms.uTileFade && uniforms.uTileFade.value !== live.fade) {
         uniforms.uTileFade.value = live.fade;
         changed = true;
@@ -1405,7 +1422,7 @@ export class WorldTiles {
   }
 
   /** Cull only the main pass. Off-camera buildings can still cast visible shadows. */
-  cullBuildings(clip: THREE.Matrix4, eye: THREE.Vector3, far: number, allowDistant = false, sweeping = false) {
+  cullBuildings(clip: THREE.Matrix4, eye: THREE.Vector3, far: number, allowDistant = false, sweeping = false, trimBytes = Infinity) {
     const u = this.uniforms;
     // The full shader can cut away any wall between the camera and the car.
     const keepFull = allowDistant && u.uXray.value > 0.5 ? eye.distanceTo(u.uCar.value) + 8 : 0;
@@ -1438,7 +1455,13 @@ export class WorldTiles {
         const hit = this.frustum.intersectsBox(box);
         const selection = geometry.userData.selection as SurfaceSelection | undefined;
         if (hit && selection) {
-          live.bytes += selection.update(geometry, this.frustum, box, origin, scale, relief, margin);
+          const index = geometry.index!;
+          const version = index.version;
+          live.bytes += selection.update(geometry, this.frustum, box, origin, scale, relief, margin, trimBytes > 0);
+          if (index.version !== version) {
+            // A partial copy uploads its written prefix; restoring the source uploads all of it.
+            trimBytes -= (index.updateRanges[0]?.count ?? index.count) * index.array.BYTES_PER_ELEMENT;
+          }
         } else {
           if (selection && !sweeping) live.bytes += selection.release(geometry);
           geometry.setDrawRange(0, hit ? Infinity : 0);
@@ -1470,12 +1493,20 @@ export class WorldTiles {
     }
   }
 
+  private *contactTiles() {
+    for (const live of this.tiles.values()) {
+      const shown = live.retire ?? live;
+      if (shown.core) yield shown;
+    }
+  }
+
   /**
    * Trees' level of detail per tile, from the camera: `eye` in scene space,
    * `above` the camera's height over the ground (m). The distance is to the
    * nearest point of the tile, so the tile under the car is always detailed.
    */
   updateFloraDetail(eye: THREE.Vector3, above: number, flight = 0) {
+    this.groundContact.update(eye, above, this.sceneScale, this.contactTiles());
     // only after 4 m of camera travel (or a new tile, the lamps going on, half a second):
     // the thresholds are hundreds of metres, and the walk over every batch took ~6% of a frame
     const d = this.detailAt, now = performance.now(), beams = this.vegetation.beamsShown;
@@ -1692,9 +1723,10 @@ export class WorldTiles {
     const water = waterLevelIn(live.data.ground.waterAreas, x, z);
     const ground = driveTerrainHeight(visual, water);
     // Graded ground roads can bridge a dip in the terrain without creating an underpass.
-    const pavement = surfaceHeight(live.data.roadSurface, x, z, undefined, 'ground');
+    const broken = live.damage?.streets?.broken(x, z);
+    const pavement = broken ? null : surfaceHeight(live.data.roadSurface, x, z, undefined, 'ground');
     const base = Math.max(ground + roadTop, pavement ?? -Infinity);
-    const deck = surfaceHeight(live.data.roadSurface, x, z, atAltitude === 'top' ? undefined : atAltitude ?? base, 'deck');
+    const deck = broken ? null : surfaceHeight(live.data.roadSurface, x, z, atAltitude === 'top' ? undefined : atAltitude ?? base, 'deck');
     const value = atAltitude === 'top' ? Math.max(base, deck ?? -Infinity) : pickDriveHeight(base, deck, atAltitude);
     if (sample) {
       sample.lng = lng; sample.lat = lat; sample.hint = atAltitude; sample.top = roadTop; sample.value = value;
@@ -1713,6 +1745,7 @@ export class WorldTiles {
     const x = mercatorX(lng) - cx, z = cy - mercatorY(lat);
     const span = tileSpan(live.tile.z);
     const u = x / span, v = z / span;
+    if (live.damage?.streets?.broken(x, z)) return false;
     // At the shoreline a grid cell may still sample dry ground above the bed.
     // The footprint test already found the water polygon, so use its level here.
     const water = waterContact ? waterLevelIn(live.data.ground.waterAreas, x, z) : null;
@@ -2098,6 +2131,7 @@ export class WorldTiles {
           const z0 = bridges[i + 1], z1 = bridges[i + 3], z2 = bridges[i + 5], z3 = triangle ? z0 : bridges[i + 7];
           if (x + reach < Math.min(x0, x1, x2, x3) || x - reach > Math.max(x0, x1, x2, x3)
             || z + reach < Math.min(z0, z1, z2, z3) || z - reach > Math.max(z0, z1, z2, z3)) continue;
+          if (live.damage?.streets?.broken((x0 + x1 + x2 + x3) / 4, (z0 + z1 + z2 + z3) / 4)) continue;
           const corners = [[x0, z0], [x1, z1], [x2, z2]];
           if (!triangle) corners.push([x3, z3]);
           const ring = corners.map(([px, pz]): LngLat => [lngFromMercator(cx + px), latFromMercator(cy - pz)]);
@@ -2252,6 +2286,94 @@ export class WorldTiles {
     return floor;
   }
 
+  /** This world is discarded on leaving the offline mission. No shared tile buffers
+   * or damage packets are written back to the server or the source cache. */
+  beginDestruction(changed: () => void) {
+    this.destruction = new Destruction(changed);
+    this.rubbleMat = standMaterial(this.uniforms);
+    this.rubbleMat.side = THREE.DoubleSide;
+    for (const material of [this.roadMat, this.railMat]) {
+      material.defines.BROKEN_STREETS = 1;
+      material.uniforms.uBrokenStreet = { value: null };
+      material.needsUpdate = true;
+    }
+  }
+
+  private damageTile(live: Live) {
+    if (!live.damage) {
+      live.damage = new DamagedTile(live.data.buildings, this.destruction!.data(live.key), live.group, live.buildings, this.rubbleMat!);
+      live.disposables.push(live.damage);
+    }
+    return live.damage;
+  }
+
+  private strike({ at, altitude, radius, power, contact }: Impact) {
+    const mx = mercatorX(at[0]), my = mercatorY(at[1]), exag = this.uniforms.uExag.value;
+    this.eachFootprint(at, radius, (_rings, height, _roof, crest, _base, live, b) => {
+      const ground = crest * exag;
+      if (ground + height < (contact?.bottom ?? altitude - radius)) return;
+      const [cx, cy] = live.data.corner;
+      this.burning!.push({ live, b, x: mx - cx, z: cy - my, ground });
+    });
+    if (contact && contact.kind !== 'tail') return false;
+    const ground = this.groundAt(at[0], at[1], altitude);
+    if (ground == null || Math.abs(altitude - ground) >= radius) return false;
+    const reach = Math.sqrt(radius * radius - (altitude - ground) ** 2);
+    let changed = false;
+    for (const live of this.tiles.values()) {
+      const x = mx - live.data.corner[0], z = live.data.corner[1] - my;
+      const span = tileSpan(live.tile.z), r = reach / live.data.metersScale;
+      if (x < -r || z < -r || x > span + r || z > span + r) continue;
+      if (this.damageTile(live).scorch({ x, z, radius: r, power })) {
+        live.groundSamples = undefined;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private burning?: { live: Live; b: number; x: number; z: number; ground: number }[];
+  private impact?: Impact;
+
+  /** A large hit can cover a whole block. Yield between individual buildings.
+   * Repack props and invalidate the shadow and collision caches once per batch. */
+  updateDestruction(now: number) {
+    const run = this.destruction;
+    if (!run || !run.pending.length && !this.impact) return;
+    const until = performance.now() + 2;
+    const changed = new Map<Live, number[]>();
+    let streets = false;
+    do {
+      if (!this.impact) {
+        const i = run.pending.findIndex(hit => hit.arrival <= now);
+        if (i < 0) break;
+        this.impact = run.pending.splice(i, 1)[0];
+        this.burning ??= [];
+        if (this.strike(this.impact)) streets = true;
+      }
+      const next = this.burning!.pop();
+      if (!next) { this.impact = undefined; continue; }
+      const { live, b, x, z, ground } = next;
+      if (this.tiles.get(live.key) !== live) continue;
+      const { altitude, radius, power, contact } = this.impact;
+      const collapse = this.damageTile(live).burn(b, x, z, altitude, ground, radius, power, contact);
+      if (!collapse) continue;
+      if (collapse.full) run.ruins++;
+      if (run.collapses.length < 8) run.collapses.push(collapse);
+      const ids = changed.get(live);
+      if (ids) ids.push(b);
+      else changed.set(live, [b]);
+    } while (performance.now() < until);
+    for (const [live, ids] of changed) {
+      for (const kind of Object.keys(live.data.buildings.accents)) {
+        for (const mesh of live.props.get(kind) ?? []) live.damage!.clearProps(mesh, ids);
+      }
+      if (live.spires) live.damage!.clearProps(live.spires, ids);
+      this.onShape(live.group);
+    }
+    if (streets || changed.size) run.changed();
+  }
+
   private footprintQuery = 0;
 
   /** Every building whose box comes within `radius` m of `center`, through the tile's bucket index. */
@@ -2317,7 +2439,7 @@ export class WorldTiles {
 
   private selectFacadeProgram(skin: number) {
     // Mixed districts use the style selected in the vertex shader.
-    const fixed = skin === 4 ? undefined : skin;
+    const fixed = skin === 4 ? undefined : skin === SOUTHERN ? 0 : skin;
     if (this.farMat.defines.FACADE_SKIN === fixed) return;
     if (fixed === undefined) delete this.farMat.defines.FACADE_SKIN;
     else this.farMat.defines.FACADE_SKIN = fixed;
@@ -2328,7 +2450,7 @@ export class WorldTiles {
   setStreetSkin(id: SkinId) {
     this.vegetation.setStreetSkin(id);
     this.detailAt.revision = -1;
-    const skin = id === 'original' ? 0 : id === 'mixed' ? 4 : SKIN_DATA[id].index;
+    const skin = SKINS.indexOf(id);
     this.selectFacadeProgram(skin);
     for (const live of this.tiles.values()) {
       for (const mesh of live.buildings) selectFacadeSkin(mesh.geometry, skin);
@@ -2384,6 +2506,7 @@ export class WorldTiles {
     live.group.add(mesh);
     live.group.updateMatrixWorld(true);
     live.spires = mesh;
+    live.damage?.clearProps(mesh);
     live.disposables.push(geometry);
   }
 
@@ -2622,6 +2745,30 @@ export class WorldTiles {
     const snap = change.cut != null ? { cut: change.cut, force: change.force ?? 0.2 } : null;
     this.topple({ t: 0, point: change.at, altitude: 0, key, live, index, dirX, dirZ, side: change.side }, now, change.speed, false, snap);
     return this.fallen.has(key);
+  }
+
+  /** Static clearance for vehicle stands. A player knocking a tree down must
+   * not change which spot the next player gets. */
+  mapPropNear(center: LngLat, radius: number, floor: number) {
+    const mx = mercatorX(center[0]), my = mercatorY(center[1]);
+    for (const live of this.tiles.values()) {
+      const fell = live.data.vegetation.fell;
+      if (!fell.length) continue;
+      const [cx, cy] = live.data.corner;
+      const x = mx - cx, z = cy - my, scale = live.data.metersScale;
+      const span = tileSpan(live.tile.z), r = radius / scale;
+      if (x + r < 0 || z + r < 0 || x - r > span || z - r > span) continue;
+      const cell = PROP_CELL / scale, cells = this.propIndex(live, cell);
+      for (let j = Math.floor((z - r) / cell); j <= Math.floor((z + r) / cell); j++) {
+        for (let i = Math.floor((x - r) / cell); i <= Math.floor((x + r) / cell); i++) {
+          for (const k of cells.get(cellKey(i, j)) ?? []) {
+            if (fell[k + 3] + fell[k + 4] > floor
+              && (fell[k + 1] - x) ** 2 + (fell[k + 2] - z) ** 2 <= r * r) return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   /** The tile's trees and lamps by bucket (tile-local mercator cells of `cell`). */
@@ -3263,11 +3410,13 @@ export class WorldTiles {
     const p: LngLat = [0, 0];
     // each house only over the stretch of the ray above its box: every house at every step was
     // millions of looks for a target two kilometres off
-    let struck: { c: Cand; s: number; roofHere: number } | null = null;
+    // All buildings first entered in the same sampling interval compete on exact distance.
+    let firstStep = steps + 1;
+    const hits: { c: Cand; roofHere: number }[] = [];
     for (const c of candidates) {
       const stretch = segmentInBox(from[0], from[1], to[0], to[1], c.box);
       if (!stretch) continue;
-      const last = Math.min(Math.floor(stretch[1] * steps) + 1, struck ? struck.s - 1 : steps);
+      const last = Math.min(Math.floor(stretch[1] * steps) + 1, Math.min(firstStep, steps));
       step: for (let s = Math.max(1, Math.ceil(stretch[0] * steps) - 1); s <= last; s++) {
         const t = s / steps;
         p[0] = from[0] + (to[0] - from[0]) * t;
@@ -3281,46 +3430,55 @@ export class WorldTiles {
         const roofHere = c.crest + (c.roof.hip ? hipAt(p, c.rings, c.roof.peak, c.roof.hip)
           : roofClearanceAt(0, 0, roofInMeters(c.roof, p[0], p[1])));
         if (altitude > roofHere) continue;
-        struck = { c, s, roofHere };
+        if (s < firstStep) { firstStep = s; hits.length = 0; }
+        hits.push({ c, roofHere });
         break;
       }
     }
-    if (!struck) return null;
-    const { c, s, roofHere } = struck;
+    if (!hits.length) return null;
+    const s = firstStep;
     const t = s / steps;
     p[0] = from[0] + (to[0] - from[0]) * t;
     p[1] = from[1] + (to[1] - from[1]) * t;
     const prevT = (s - 1) / steps;
     const q: LngLat = [from[0] + (to[0] - from[0]) * prevT, from[1] + (to[1] - from[1]) * prevT];
     const prevAlt = fromAlt + (toAlt - fromAlt) * prevT;
-    // came in through the roof, or through a wall: find the crossed edge
-    if (prevAlt > roofHere + 0.05) return {
-      point: p, altitude: roofHere, normal: [0, 1, 0],
-      shadowBoundary: shadowReceiver ? c.rings.map(ring => ring.map(point => ({ point, altitude: roofHere }))) : undefined,
-    };
     const qx = (q[0] - from[0]) * METERS_PER_DEGREE * cos, qz = (q[1] - from[1]) * METERS_PER_DEGREE;
     const px = (p[0] - from[0]) * METERS_PER_DEGREE * cos, pz = (p[1] - from[1]) * METERS_PER_DEGREE;
-    let best: { t: number; nx: number; nz: number; a: LngLat; b: LngLat } | null = null;
-    for (const ring of c.rings) {
-      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-        const ax = (ring[j][0] - from[0]) * METERS_PER_DEGREE * cos, az = (ring[j][1] - from[1]) * METERS_PER_DEGREE;
-        const bx = (ring[i][0] - from[0]) * METERS_PER_DEGREE * cos, bz = (ring[i][1] - from[1]) * METERS_PER_DEGREE;
-        const den = (px - qx) * (bz - az) - (pz - qz) * (bx - ax);
-        if (Math.abs(den) < 1e-9) continue;
-        const u = ((ax - qx) * (bz - az) - (az - qz) * (bx - ax)) / den;
-        const v = ((ax - qx) * (pz - qz) - (az - qz) * (px - qx)) / den;
-        if (u < 0 || u > 1 || v < 0 || v > 1 || (best && u >= best.t)) continue;
-        const ex = bx - ax, ez = bz - az, len = Math.hypot(ex, ez) || 1;
-        let nx = -ez / len, nz = ex / len;
-        if (nx * (qx - px) + nz * (qz - pz) < 0) { nx = -nx; nz = -nz; } // face the shooter
-        best = { t: u, nx, nz, a: ring[j], b: ring[i] };
+    let best: { c: Cand; t: number; nx: number; nz: number; a: LngLat; b: LngLat } | null = null;
+    let roof: { c: Cand; t: number; altitude: number } | null = null;
+    for (const { c, roofHere } of hits) {
+      if (prevAlt > roofHere + 0.05) {
+        const u = (prevAlt - roofHere) / (prevAlt - (fromAlt + (toAlt - fromAlt) * t));
+        if (!roof || u < roof.t) roof = { c, t: u, altitude: roofHere };
+        continue;
+      }
+      for (const ring of c.rings) {
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+          const ax = (ring[j][0] - from[0]) * METERS_PER_DEGREE * cos, az = (ring[j][1] - from[1]) * METERS_PER_DEGREE;
+          const bx = (ring[i][0] - from[0]) * METERS_PER_DEGREE * cos, bz = (ring[i][1] - from[1]) * METERS_PER_DEGREE;
+          const den = (px - qx) * (bz - az) - (pz - qz) * (bx - ax);
+          if (Math.abs(den) < 1e-9) continue;
+          const u = ((ax - qx) * (bz - az) - (az - qz) * (bx - ax)) / den;
+          const v = ((ax - qx) * (pz - qz) - (az - qz) * (px - qx)) / den;
+          if (u < 0 || u > 1 || v < 0 || v > 1 || (best && u >= best.t)) continue;
+          const ex = bx - ax, ez = bz - az, len = Math.hypot(ex, ez) || 1;
+          let nx = -ez / len, nz = ex / len;
+          if (nx * (qx - px) + nz * (qz - pz) < 0) { nx = -nx; nz = -nz; } // face the shooter
+          best = { c, t: u, nx, nz, a: ring[j], b: ring[i] };
+        }
       }
     }
+    if (roof && (!best || roof.t < best.t)) return {
+      point: p, altitude: roof.altitude, normal: [0, 1, 0],
+      shadowBoundary: shadowReceiver ? roof.c.rings.map(ring => ring.map(point => ({ point, altitude: roof!.altitude }))) : undefined,
+    };
     const hitT = best ? prevT + (t - prevT) * best.t : t;
     const point: LngLat = [from[0] + (to[0] - from[0]) * hitT, from[1] + (to[1] - from[1]) * hitT];
     // east, up, north
     let shadowBoundary;
     if (shadowReceiver && best) {
+      const c = best.c;
       const base = Math.max(c.crest, c.under);
       const top = (at: LngLat) => c.crest + roofClearanceAt(0, 0, roofInMeters(c.roof, at[0], at[1]));
       shadowBoundary = [[{ point: best.a, altitude: base }, { point: best.b, altitude: base },
@@ -3417,6 +3575,8 @@ export class WorldTiles {
 
   dispose() {
     this.disposed = true;
+    this.rubbleMat?.dispose();
+    this.destruction = undefined;
     for (const entry of this.fetching.values()) entry.controller.abort();
     this.fetching.clear();
     this.bytes.clear();
@@ -3431,6 +3591,7 @@ export class WorldTiles {
     this.workers = [];
     for (const m of [this.roadMat, this.railMat, this.standMat, this.farMat, this.airportMat, this.distantMat, this.groundMat, this.waterMat, ...this.overlayMats]) m.dispose();
     this.farMat.uniforms.uSigns.value.dispose();
+    this.groundContact.texture.dispose();
     this.vegetation.dispose();
     this.spireGeometry?.dispose();
     this.spireMaterial?.dispose();

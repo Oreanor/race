@@ -14,6 +14,7 @@
 //   &views=orbit:az:el[:dist[:x:y:z]],…  (degrees; azimuth 0 looks at its front, 90 at its left side; metres)
 //   &cols=2                      cells per row
 //   &sky=%23eef1f4               the background
+//   &body=copter                 the Hunter (metres; &pitch=, &roll= rad, &spin= rad, &legs=0…1)
 //   &body=tank                   the tracked tank instead (unscaled, its model units; both: 9 units apart);
 //   &body=battle                 the battle tank instead (unscaled, its model units);
 //                                &walk drives it north
@@ -32,6 +33,7 @@ import { offsetPosition, type Position } from '@/game/VehicleController';
 import { buildMech } from '@/rendering/mech/mechModel';
 import { buildTank } from '@/rendering/mech/tankModel';
 import { buildBattleTank } from '@/rendering/mech/battleTankModel';
+import { buildCopter } from '@/rendering/mech/copterModel';
 import { loadSculptureParts } from '@/rendering/mech/walkerParts';
 import { MechRig } from '@/rendering/mech/MechRig';
 import { nightPanorama } from '@/rendering/mech/nightSteel';
@@ -54,7 +56,7 @@ export default function MechCheck() {
     let stop: (() => void) | null = null, gone = false;
     // the walker's parts read before it is built, so the first picture has it dressed
     const body = new URLSearchParams(window.location.search).get('body');
-    void loadSculptureParts(body === 'tank' ? 'tank' : body === 'battle' ? 'battleTank' : 'walker').then(() => { if (!gone) stop = stand(); }, (error) => setFailure(String(error)));
+    void loadSculptureParts(body === 'copter' ? 'copter' : body === 'tank' ? 'tank' : body === 'battle' ? 'battleTank' : 'walker').then(() => { if (!gone) stop = stand(); }, (error) => setFailure(String(error)));
     return () => { gone = true; stop?.(); };
   }, []);
 
@@ -103,7 +105,9 @@ export default function MechCheck() {
       };
       const tank = params.get('body') === 'tank';
       const battle = params.get('body') === 'battle';
+      const copter = params.get('body') === 'copter';
       const make = () => {
+        if (copter) return buildCopter('#4f5c2e');
         if (battle) {
           const built = buildBattleTank('#4f5c2e');
           built.root.scale.setScalar(1);
@@ -151,6 +155,9 @@ export default function MechCheck() {
       });
       const draw = () => {
         model.setNightSteel?.(env);
+        // the Hunter: &pitch= &roll= (rad) &spin= (rad) &legs=0…1
+        model.copter?.pose({ pitch: Number(params.get('pitch') ?? 0), roll: Number(params.get('roll') ?? 0),
+          spin: Number(params.get('spin') ?? 0.4), legs: Number(params.get('legs') ?? 1) });
         if (env) {
           glowLights.begin();
           glowLights.lightJets(model.jets, scene, 1, boost, clock * 1000);

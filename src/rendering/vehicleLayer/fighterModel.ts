@@ -235,6 +235,10 @@ function buildRoundedShell(sections: Section[], profile: number[][], intake?: { 
   return geometry;
 }
 
+/** Panel ownership survives batching by paint. These are CPU ranges, not additional draw calls. */
+type WingRange = { start: number; end: number; side: number };
+const wings = new WeakMap<THREE.BufferGeometry, WingRange[]>();
+
 export function buildFighter(color: string, accent?: string) {
   const root = new THREE.Group();
   const jets: JetFlame[] = [];
@@ -261,6 +265,7 @@ export function buildFighter(color: string, accent?: string) {
   const glass = fighterCanopy();
   const stencil = new THREE.MeshBasicMaterial({ color: '#c4cbd0', side: THREE.DoubleSide });
   const panels = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  let wing = 0;
   const mesh = (verts: Point[], faces: number[][], material: THREE.Material, underside?: boolean) => {
     const positions: number[] = [], belly: number[] = [];
     // every face wound to look out of its piece (away from the piece's middle): the outlines
@@ -280,6 +285,7 @@ export function buildFighter(color: string, accent?: string) {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('aBelly', new THREE.Float32BufferAttribute(belly, 1));
     geometry.computeVertexNormals();
+    if (wing) wings.set(geometry, [{ start: 0, end: positions.length / 3, side: wing }]);
     const group = panels.get(material);
     if (group) group.push(geometry);
     else panels.set(material, [geometry]);
@@ -393,7 +399,9 @@ export function buildFighter(color: string, accent?: string) {
       [x + dx, wingY, z + 0.24], [x + dx, wingY, z - 0.70],
       [x + dx, y + 0.14, z - 0.54], [x + dx, y + 0.14, z + 0.04],
     ]);
+    wing = Math.sign(x);
     mesh(pylon, [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]], frame);
+    wing = 0;
     return rocket;
   });
   wingRockets.set(root, missiles);
@@ -457,11 +465,13 @@ export function buildFighter(color: string, accent?: string) {
       }
       const tip = rings[rings.length - 1].map((_, i) => (rings.length - 1) * airfoil.length + i);
       const vertices = rings.flat();
+      wing = main ? side : 0;
       if (painted.length) mesh(vertices, painted, skin, false);
       mesh(vertices, [...edging, tip], trim, false);
       mesh(vertices, hinges, barrel);
       mesh(vertices, trailing, trailingPaint, false);
       mesh(vertices, lower, skin, true);
+      wing = 0;
     }
     const finPoints = (profile: number[][], offset: number) => s(profile.map(([y, z]) => {
       // Move the tip and its markings together, blending into the fixed root.
@@ -519,6 +529,7 @@ export function buildFighter(color: string, accent?: string) {
     jets.push(jet);
     const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 5), new THREE.MeshBasicMaterial({ color: side < 0 ? '#ff5343' : '#40f5a0' }));
     lamp.position.set(...wingPoint(wingSections[wingSections.length - 1], 0.45, 0.16));
+    for (const part of [engine, nozzle, throat, hot]) part.userData.nozzle = true;
     airframe.add(engine, nozzle, throat, hot, exhaust, lamp);
     for (let petal = 0; petal < 12; petal++) {
       const angle = petal * Math.PI / 6;
@@ -533,6 +544,15 @@ export function buildFighter(color: string, accent?: string) {
     if (geometry.length === 1) airframe.add(new THREE.Mesh(geometry[0], material));
     else {
       const merged = mergeGeometries(geometry)!;
+      const ranges: WingRange[] = [];
+      let start = 0;
+      for (const part of geometry) {
+        const end = start + part.getAttribute('position').count;
+        const range = wings.get(part)?.[0];
+        if (range) ranges.push({ start, end, side: range.side });
+        start = end;
+      }
+      if (ranges.length) wings.set(merged, ranges);
       airframe.add(new THREE.Mesh(merged, material));
       for (const part of geometry) part.dispose();
     }
@@ -542,6 +562,50 @@ export function buildFighter(color: string, accent?: string) {
 }
 
 const insigniaTextures = new Map<InsigniaKey, THREE.CanvasTexture>();
+/** Recover both swept wings with their pylons, the glazed nose and the twin-fin engine section
+ * from the painted aircraft. Exclude animated gear, exhaust, lights and live ordnance. */
+export function fighterFragments(model: THREE.Object3D) {
+  const airframe = model.userData.airframe as THREE.Group | undefined;
+  if (!airframe) return [];
+  const bins = ['nose', 'tail', 'wing-left', 'wing-right'].map(name => ({
+    name, positions: [] as number[], colors: [] as number[],
+  }));
+  const point = new THREE.Vector3(), transform = new THREE.Matrix4();
+  airframe.updateMatrix();
+  for (const part of airframe.children) {
+    if (!(part instanceof THREE.Mesh) || part instanceof THREE.InstancedMesh) continue;
+    const geometry: THREE.BufferGeometry = part.geometry;
+    if (!geometry.hasAttribute('aBelly') && !part.userData.nozzle) continue;
+    part.updateMatrix();
+    transform.multiplyMatrices(airframe.matrix, part.matrix);
+    const color: THREE.Color = part.material.color;
+    const p = geometry.getAttribute('position'), index = geometry.getIndex();
+    const ranges = wings.get(geometry);
+    for (let i = 0; i < (index?.count ?? p.count); i += 3) {
+      const side = ranges?.find(range => i >= range.start && i < range.end)?.side;
+      // Break at the fuselage ring just behind the canopy. Keep both triangles of each strip together.
+      const tail = part.userData.nozzle || Math.min(p.getZ(i), p.getZ(i + 1), p.getZ(i + 2)) < -2;
+      const bin = bins[side ? (side > 0 ? 2 : 3) : tail ? 1 : 0];
+      for (let j = i; j < i + 3; j++) {
+        point.fromBufferAttribute(p, index ? index.getX(j) : j).applyMatrix4(transform);
+        bin.positions.push(point.x, point.y, point.z);
+        bin.colors.push(color.r, color.g, color.b);
+      }
+    }
+  }
+  return bins.filter(bin => bin.positions.length).map(bin => {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(bin.positions, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(bin.colors, 3));
+    geometry.computeVertexNormals();
+    const mesh = new THREE.Mesh(geometry, cityHaze(new THREE.MeshPhongMaterial({
+      vertexColors: true, side: THREE.DoubleSide, shininess: 12, specular: 0x151515,
+    })));
+    mesh.name = 'fighter-' + bin.name;
+    return mesh;
+  });
+}
+
 function insigniaTexture(key: InsigniaKey) {
   let texture = insigniaTextures.get(key);
   if (!texture) {

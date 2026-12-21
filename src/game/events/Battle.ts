@@ -1,7 +1,7 @@
 import { FIGHTER_ID, FIGHTER_PAINT } from '../Fighter.ts';
 import { SAUCER_ID } from '../Saucer.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
-import { BEAST_BODY_PAINT, BEAST_PAINT, DINO_GROWTH, DINO_ID, DRAGON_ID, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
+import { BEAST_BODY_PAINT, BEAST_PAINT, DINO_GROWTH, DINO_ID, DRAGON_ID, HUNTER_ID, MECH_ID, MILITARY_PAINT, TANK_ID, TANK_SCALE } from '../mech/MechSpec.ts';
 import { eastNorth, metersBetween, offsetMeters } from '../meters.ts';
 import { seededRandom } from '../../world3d/map/sharedRandom.ts';
 import { FIELD_DIAMETER_M, FIELD_EDGE_M, nearestOpen } from './combatField.ts';
@@ -10,10 +10,10 @@ import type { Position } from '../VehicleController.ts';
 export const BATTLE_PAY_MIN = 25_000;
 export const BATTLE_PAY_MAX = 50_000;
 const BEASTS = [DINO_ID, SPIDER_ID, LIZARD_ID];
-const MILITARY = [MECH_ID, TANK_ID, FIGHTER_ID];
+const MILITARY = [MECH_ID, TANK_ID, HUNTER_ID, FIGHTER_ID];
 const UNIT_POWER: Record<string, number> = {
   [SPIDER_ID]: 1, [LIZARD_ID]: 1.6, [DINO_ID]: 3.2,
-  [MECH_ID]: 1.6, [TANK_ID]: 2.2, [FIGHTER_ID]: 2,
+  [MECH_ID]: 1.6, [TANK_ID]: 2.2, [HUNTER_ID]: 2.4, [FIGHTER_ID]: 2,
 };
 
 /** Missions that already field a plane get two more, so the air side is part of the fight. */
@@ -53,7 +53,7 @@ export function isBeast(id: string | undefined) {
   return id === DINO_ID || id === SPIDER_ID || id === LIZARD_ID || id === DRAGON_ID;
 }
 export const BATTLE_VIEW_DISTANCE = 2300;
-export const BATTLE_UNITS = new Set([MECH_ID, TANK_ID, SPIDER_ID, FIGHTER_ID, SAUCER_ID, DINO_ID, LIZARD_ID]);
+export const BATTLE_UNITS = new Set([MECH_ID, TANK_ID, HUNTER_ID, SPIDER_ID, FIGHTER_ID, SAUCER_ID, DINO_ID, LIZARD_ID]);
 export type BattleTeam = 'blue' | 'red';
 /** team colours for the HUD only (bars, roster, markers): the units themselves keep their own paint */
 export const BATTLE_PAINT = { blue: MILITARY_PAINT, red: BEAST_PAINT };
@@ -61,7 +61,7 @@ export const BATTLE_PAINT = { blue: MILITARY_PAINT, red: BEAST_PAINT };
 /** The units keep their body paint in battle, with team colors on the markers. */
 export function factionPaint(id: string) {
   if (id === FIGHTER_ID) return FIGHTER_PAINT;
-  if (id === MECH_ID || id === TANK_ID) return MILITARY_PAINT;
+  if (id === MECH_ID || id === TANK_ID || id === HUNTER_ID) return MILITARY_PAINT;
   if (id === SPIDER_ID || id === LIZARD_ID || id === DINO_ID) return BEAST_BODY_PAINT;
   return null;
 }
@@ -90,7 +90,10 @@ const along = (p: Position, heading: number, forward: number, side = 0) =>
   offsetMeters(p, Math.sin(heading) * forward + Math.cos(heading) * side, Math.cos(heading) * forward - Math.sin(heading) * side);
 const wrapped = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle));
 const air = (unit: BattleUnit) => unit.carId === FIGHTER_ID;
-const centerUp = (unit: BattleUnit) => air(unit) ? 1.5 : unit.carId === TANK_ID ? 3.2 * TANK_SCALE
+/** the Hunter hangs over the fight: this high over the ground or the roofs (m), this fast (m/s), this far off its foe (m) */
+const hovers = (unit: BattleUnit) => unit.carId === HUNTER_ID;
+const HOVER_UP = 30, HOVER_SPEED = 26, HOVER_HOLD = 150;
+const centerUp = (unit: BattleUnit) => air(unit) ? 1.5 : hovers(unit) ? 3 : unit.carId === TANK_ID ? 3.2 * TANK_SCALE
   : unit.carId === DINO_ID ? 30 * DINO_GROWTH : unit.carId === MECH_ID ? 3.2 : 2.65;
 
 /** Square patch of `span` metres (160–300): a group spread out, not a crowd to shoot into. */
@@ -148,11 +151,11 @@ export class Battle {
       const face = this.axis + (team === 'red' ? Math.PI : 0);
       types.forEach((carId, i) => {
         const slot = patchSlot(i, types.length, this.span);
-        const home = { ...slot, up: carId === FIGHTER_ID ? 42 + i * 32 : 0 };
+        const home = { ...slot, up: carId === FIGHTER_ID ? 42 + i * 32 : carId === HUNTER_ID ? HOVER_UP + (i % 3) * 6 : 0 };
         const position = this.openNear(along(anchor, this.axis, home.forward, home.side), face, world);
         const ground = world.airFloor(position) ?? origin.altitude - 4;
         this.units.push({ id: `battle-${team}-${i}`, team, carId, position, home, heading: face, speed: 0,
-          altitude: carId === FIGHTER_ID ? ground + home.up : world.ground(position) ?? ground,
+          altitude: carId === FIGHTER_ID || carId === HUNTER_ID ? ground + home.up : world.ground(position) ?? ground,
           pitch: 0, roll: 0, aim: null, nextShot: 1 + this.random(), nextRocket: 4 + this.random() * 4 });
       });
     }
@@ -232,6 +235,21 @@ export class Battle {
         unit.altitude += climb * dt;
         unit.pitch += (Math.atan2(climb, Math.max(unit.speed, 8)) - unit.pitch) * Math.min(1, dt * 4);
         unit.roll += (yaw * 0.45 - unit.roll) * Math.min(1, dt * 4);
+      } else if (hovers(unit)) {
+        // over the houses straight to its place, then it hangs at its range from the foe, sliding round it
+        const goal = marching ? slot : target.position;
+        const gap = metersBetween(unit.position, goal);
+        const side = unit.sidestep ??= unit.home.side < 0 ? -1 : 1;
+        const near = !marching && distance < HOVER_HOLD + 40;
+        const wanted = marching ? bearing(unit.position, goal) : near
+          ? desired + side * (Math.PI / 2 + Math.max(-0.7, Math.min(0.7, (HOVER_HOLD - distance) / 50))) : desired;
+        unit.speed = marching && gap < 6 ? 0 : near ? HOVER_SPEED * 0.3 : HOVER_SPEED;
+        // it flies with its nose where it goes, and turns it to the foe once it holds
+        const facing = near ? desired : wanted;
+        unit.heading += wrapped(facing - unit.heading) * Math.min(1, dt * 1.6);
+        unit.position = along(unit.position, wanted, unit.speed * dt);
+        const floor = world.airFloor(unit.position) ?? unit.altitude - unit.home.up;
+        unit.altitude += (floor + unit.home.up - unit.altitude) * Math.min(1, dt * 0.9);
       } else {
         const goal = marching ? slot : target.position;
         const retreat = distance < 45;
@@ -266,7 +284,7 @@ export class Battle {
           }
         } else unit.heading += wrapped(desired - unit.heading) * Math.min(1, dt * 3);
       }
-      if (this.time < unit.nextShot || distance > (air(unit) ? 360 : GROUND_RANGE_M) || air(unit) && Math.cos(desired - unit.heading) < 0.58) continue;
+      if (this.time < unit.nextShot || distance > (air(unit) || hovers(unit) ? 360 : GROUND_RANGE_M) || air(unit) && Math.cos(desired - unit.heading) < 0.58) continue;
       unit.nextShot = this.time + 0.29 + this.random() * 0.31;
       const firePoint = { position: unit.position, altitude: unit.altitude + centerUp(unit) };
       unit.hidden = !world.clear(firePoint, target);
@@ -286,7 +304,7 @@ export class Battle {
       const chance = enemy ? 0.5 : Math.max(0.16, 0.48 - distance / 700);
       const kind = rocket ? 'rocket' : unit.carId === DINO_ID ? (distance > 135 || this.random() < 0.55 ? 'eyes' : 'flame')
         : unit.carId === LIZARD_ID ? 'fireball'
-        : unit.carId === TANK_ID || unit.carId === MECH_ID || unit.carId === SPIDER_ID ? 'laser' : 'gun';
+        : unit.carId === TANK_ID || unit.carId === MECH_ID || unit.carId === HUNTER_ID || unit.carId === SPIDER_ID ? 'laser' : 'gun';
       shots.push({ from: unit, to: enemy, target, kind, hit: this.random() < chance });
     }
     return shots;

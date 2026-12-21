@@ -49,7 +49,10 @@ test('pickups use the original coin at its native pitch and crashes scale withou
 });
 
 function param() {
-  return { value: 0, setTargetAtTime(v) { assert.ok(Number.isFinite(v)); this.value = v; } };
+  return {
+    value: 0, setTargetAtTime(v) { assert.ok(Number.isFinite(v)); this.value = v; },
+    setValueAtTime(v) { this.value = v; }, linearRampToValueAtTime(v) { this.value = v; }, cancelScheduledValues() {},
+  };
 }
 
 // Keep the real sample selection, timing and spatial mix. The fake context only records targets.
@@ -67,6 +70,85 @@ class Context {
   createBufferSource() { return { ...this.node, playbackRate: param(), start() {}, stop() { this.stopped = true; } }; }
   close() {}
 }
+
+function musicPlayer(t) {
+  globalThis.document = Object.assign(new EventTarget(), { hidden: false });
+  globalThis.window = { setTimeout() {} };
+  globalThis.Audio = class extends EventTarget {
+    constructor(src) { super(); this.src = src; }
+    paused = true;
+    plays = 0;
+    pause() { this.paused = true; }
+    async play() {
+      this.plays++;
+      if (this.blocked) throw Error('Playback needs a gesture');
+      this.paused = false;
+    }
+  };
+  const sound = new GameAudio();
+  sound.ctx = Object.assign(new Context(), {
+    state: 'running',
+    suspend() { this.state = 'suspended'; }, resume() { this.state = 'running'; },
+    createMediaElementSource() { return this.node; },
+  });
+  t.after(() => {
+    sound.dispose();
+    delete globalThis.Audio;
+    delete globalThis.window;
+    delete globalThis.document;
+  });
+  return { sound, hide(hidden) {
+    document.hidden = hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  } };
+}
+
+test('a fight resumes the same track only when the game is unpaused and visible', t => {
+  const { sound, hide } = musicPlayer(t);
+  sound.fightMusic('future');
+  const track = sound.music.element;
+  track.currentTime = 42;
+  hide(true);
+  assert.ok(track.paused);
+  sound.setMusicPaused(true);
+  hide(false);
+  sound.unlock();
+  assert.ok(track.paused);
+  sound.setMusicPaused(false);
+  assert.equal(sound.music.element, track);
+  assert.equal(track.currentTime, 42);
+  assert.equal(track.paused, false);
+  sound.setMusicPaused(true);
+  assert.ok(track.paused);
+  hide(true);
+  sound.setMusicPaused(false);
+  assert.ok(track.paused);
+  hide(false);
+  sound.unlock();
+  assert.equal(track.paused, false);
+  assert.equal(track.plays, 3);
+});
+
+test('a playlist waits through pause and retries a blocked return on the next input', t => {
+  const { sound, hide } = musicPlayer(t);
+  sound.fightMusic('robomonsters');
+  const track = sound.music.element, first = track.src;
+  sound.setMusicPaused(true);
+  track.dispatchEvent(new Event('ended'));
+  assert.notEqual(track.src, first);
+  assert.ok(track.paused);
+  track.blocked = true;
+  sound.setMusicPaused(false);
+  assert.ok(track.paused);
+  track.blocked = false;
+  sound.unlock();
+  assert.equal(track.paused, false);
+  hide(true);
+  sound.fightMusic(null);
+  hide(false);
+  sound.unlock();
+  assert.ok(track.paused, 'a finished fight stays silent');
+});
 
 test('only active police start radio, even when the voice bank finishes loading after they leave', async t => {
   const sound = new GameAudio(), ctx = new Context();

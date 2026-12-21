@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import type { Position } from '@/game/VehicleController';
 import { HOSE_GRAVITY, type HosePath } from './hoseTrajectory.ts';
 import { WaterStreams } from './waterStreams.ts';
-import { addRefractor, removeRefractor, ringRefraction } from './refraction.ts';
+import { addRefractor, removeRefractor, ringRefraction, SWELL_GLSL } from './refraction.ts';
 import { blastLight, glowLights } from './glowLights.ts';
+import type { HullSparks } from './HullSparks.ts';
 import { JUDGMENT_DAY } from '../../world3d/map/judgmentDay.ts';
 
 // Small GPU particle system for weapon and explosion effects.
@@ -25,12 +26,15 @@ function eastNorth(origin: Position, point: Position) {
 /** World offset relative to the car, meters. */
 export type Enu = { e: number; n: number; u: number };
 
-type Kind = 'flash' | 'flame' | 'spark' | 'chipspark' | 'clod' | 'fire' | 'smoke' | 'jetSmoke' | 'dust' | 'slideDust' | 'ring' | 'ember' | 'tracer' | 'tiresmoke' | 'grit' | 'water' | 'mist' | 'drop' | 'ripple' | 'swell' | 'bubble';
+type Kind = 'flash' | 'flame' | 'spark' | 'chipspark' | 'clod' | 'fire' | 'smoke' | 'jetSmoke' | 'dust' | 'slideDust' | 'ring' | 'ember' | 'tracer' | 'tiresmoke' | 'grit' | 'water' | 'mist' | 'drop' | 'ripple' | 'swell' | 'bubble' | 'wash';
 
 /** What the rear wheels are on: asphalt and pavements smoke, the rest throws dust and grit. */
 export type Surface = 'paved' | 'dirt' | 'grass' | 'sand';
 /** what a bullet hits: metal (sparks), hard (sparks and chips), soil (clods, no sparks) */
 export type HitMaterial = 'metal' | 'hard' | 'soil';
+
+/** Live centreline shared by one continuous breath. Detached when that mouth stops. */
+type Breath = { at: number; from: Enu; velocity: Enu; life: number };
 
 type Particle = {
   kind: Kind;
@@ -46,6 +50,7 @@ type Particle = {
   /** a fixed streak (world metres e, n, u) in place of one from the velocity: a smoke band along a trail */
   axis?: [number, number, number];
   ballistic?: boolean;
+  breath?: Breath;
   opacity?: number;
   /** ms to full opacity (jetSmoke defaults to 18) */
   fadeIn?: number;
@@ -58,8 +63,8 @@ type Particle = {
   e0: number; n0: number; u0: number;
 };
 
-const SHAPE: Record<Kind, number> = { flash: 0, flame: 0, spark: 0, chipspark: 0, clod: 4, ember: 0, fire: 0, smoke: 2, jetSmoke: 2.25, dust: 2, slideDust: 2, ring: 1, tracer: 0, tiresmoke: 2, grit: 0, water: 3, mist: 2, drop: 5, ripple: 6, swell: 7, bubble: 8 };
-const ADDITIVE: Record<Kind, boolean> = { flash: true, flame: true, spark: true, chipspark: true, clod: false, ember: true, fire: true, smoke: false, jetSmoke: false, dust: false, slideDust: false, ring: true, tracer: true, tiresmoke: false, grit: false, water: false, mist: false, drop: false, ripple: false, swell: false, bubble: false };
+const SHAPE: Record<Kind, number> = { flash: 0, flame: 0, spark: 0, chipspark: 0, clod: 4, ember: 0, fire: 0, smoke: 2, jetSmoke: 2.25, dust: 2, slideDust: 2, ring: 1, tracer: 0, tiresmoke: 2, grit: 0, water: 3, mist: 2, drop: 5, ripple: 6, swell: 7, bubble: 8, wash: 9 };
+const ADDITIVE: Record<Kind, boolean> = { flash: true, flame: true, spark: true, chipspark: true, clod: false, ember: true, fire: true, smoke: false, jetSmoke: false, dust: false, slideDust: false, ring: true, tracer: true, tiresmoke: false, grit: false, water: false, mist: false, drop: false, ripple: false, swell: false, bubble: false, wash: false };
 
 /** dust cloud, grit and tyre-smoke colours per surface (linear) */
 const SURFACE_FX: Record<Surface, { dust: [number, number, number]; grit: [number, number, number] }> = {
@@ -164,6 +169,7 @@ function shade(p: Particle, t: number): [number, number, number, number] {
     // (a bubble stays as it is and bursts)
     case 'bubble': return [0.86, 0.96, 1.02, 0.8 * Math.min(1, t * 8) * (t > 0.9 ? (1 - t) * 10 : 1)];
     case 'swell': return [0.86, 0.95, 1.02, 0.28 * (1 - t) * (1 - t)];
+    case 'wash': return [0.81, 0.97, 1.05, (p.opacity ?? 1) * Math.min(1, t * 5) * (1 - t)];
   }
 }
 
@@ -186,7 +192,7 @@ const VERTEX = /* glsl */ `
     vColor = iColor;
     vMeta = iMeta.yz;
     // rings lie flat on the ground: a shockwave's (1) and a ripple's (6), a wave's (7)
-    bool lying = (iMeta.y > 0.5 && iMeta.y < 1.5) || (iMeta.y > 5.5 && iMeta.y < 7.5);
+    bool lying = (iMeta.y > 0.5 && iMeta.y < 1.5) || (iMeta.y > 5.5 && iMeta.y < 7.5) || iMeta.y > 8.5;
     if (dot(iAxis, iAxis) > 1e-6 && !lying) {
       // streak: a band between its two ends (centre -/+ half the axis), each end in its own
       // perspective and the width across the band as seen from there. A camera-facing quad
@@ -206,6 +212,8 @@ const VERTEX = /* glsl */ `
       // ground ring: flat, horizontal
       side = vec3(1.0, 0.0, 0.0);
       up = vec3(0.0, 0.0, 1.0);
+      // Keep the broken wavelets fixed on the water as the camera turns.
+      if (iMeta.y > 8.5) vUv = mat2(iAxis.x, -iAxis.z, iAxis.z, iAxis.x) * vUv;
     } else {
       side = normalize(cross(vec3(0.0, 1.0, 0.0), forward));
       up = cross(forward, side);
@@ -222,6 +230,7 @@ const VERTEX = /* glsl */ `
 `;
 
 const FRAGMENT = /* glsl */ `
+  ${SWELL_GLSL}
   uniform float uAdditive;
   varying vec2 vUv;
   varying vec4 vColor;
@@ -230,13 +239,18 @@ const FRAGMENT = /* glsl */ `
     float r = length(vUv);
     float a;
     vec3 rgb = vColor.rgb;
-    if (vMeta.x > 7.5) {
+    if (vMeta.x > 8.5) {
+      // Rotor wash breaks into short, overlapping wavelets across the footprint.
+      float seed = vMeta.y * 6.28;
+      float chop = sin(dot(vUv, vec2(17., 11.)) + seed) + sin(dot(vUv, vec2(-9., 21.)) - seed);
+      float streak = smoothstep(0.15, 0.95, sin(r * 26.0 + chop * 1.55 + seed));
+      a = (0.17 + streak * 0.83) * smoothstep(0.06, 0.35, r) * (1.0 - smoothstep(0.52, 1.0, r));
+    } else if (vMeta.x > 7.5) {
       // a bubble: a thin skin, nearly clear inside, with a glint up on one side
       float glint = 1.0 - smoothstep(0.1, 0.26, length(vUv - vec2(-0.32, 0.36)));
       a = max(smoothstep(0.55, 0.88, r) * (1.0 - smoothstep(0.9, 1.0, r)), glint) + 0.16 * (1.0 - smoothstep(0.85, 0.95, r));
     } else if (vMeta.x > 6.5) {
-      // a low wave running out from a body in the water: a broad ring with no edge to it
-      a = smoothstep(0.5, 0.8, r) * (1.0 - smoothstep(0.8, 1.0, r));
+      a = swellBand(r);
     } else if (vMeta.x > 5.5) {
       // a ripple where water lands: a thin ring
       a = smoothstep(0.76, 0.84, r) * (1.0 - smoothstep(0.93, 1.0, r));
@@ -288,6 +302,7 @@ class Batch {
   private color: Float32Array;
   private meta: Float32Array;
   private geometry: THREE.InstancedBufferGeometry;
+  private hasRings = false;
   count = 0;
 
   constructor(readonly capacity: number, additive: boolean, eye: { value: THREE.Vector3 }) {
@@ -318,13 +333,14 @@ class Batch {
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = additive ? 14 : 13;
     // the rings on the water bend the picture under them (only the soft batch has them)
-    if (!additive) addRefractor(this.mesh, ringRefraction());
+    if (!additive) addRefractor(this.mesh, ringRefraction(), () => this.hasRings);
   }
 
-  begin() { this.count = 0; }
+  begin() { this.count = 0; this.hasRings = false; }
 
   push(x: number, y: number, z: number, ax: number, ay: number, az: number, c: [number, number, number, number], size: number, shape: number, seed: number) {
     if (this.count >= this.capacity) return;
+    if (shape === SHAPE.swell || shape === SHAPE.ripple) this.hasRings = true;
     const i = this.count++;
     this.pos.set([x, y, z], i * 3);
     this.axis.set([ax, ay, az], i * 3);
@@ -354,6 +370,7 @@ const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
 export class WorldParticles {
   private particles: Particle[] = [];
+  private breaths = new WeakMap<object, Breath>();
   private anchor: Position | null = null;
   private eye = { value: new THREE.Vector3() };
   private glow: Batch;
@@ -516,15 +533,6 @@ export class WorldParticles {
     this.add(here, { e: from.e + ue * half, n: from.n + un * half, u: from.u + uu * half }, {
       kind: 'tracer', ve: ue * speed, vn: un * speed, vu: uu * speed,
       life, size0: 0.1, size1: 0.1, drag: 0, gravity: 0, stretch: streak / Math.max(speed, 1e-3),
-    }, now);
-  }
-
-  private spark(here: Position, at: Enu, dir: Enu, spread: number, speed: number, now: number, life = 380, snap = false, fiery = false) {
-    const ve = dir.e + rand(-spread, spread), vn = dir.n + rand(-spread, spread), vu = dir.u + rand(-spread * 0.5, spread);
-    const l = Math.hypot(ve, vn, vu) || 1;
-    this.add(here, at, {
-      kind: fiery ? 'chipspark' : 'spark', ve: ve / l * speed, vn: vn / l * speed, vu: vu / l * speed,
-      life: rand(life * 0.6, life * 1.25), size0: rand(0.05, 0.08), size1: 0.03, drag: snap ? 3 : 1.6, gravity: 9.8, stretch: snap ? 0.022 : 0.035,
     }, now);
   }
 
@@ -695,7 +703,7 @@ export class WorldParticles {
   }
 
   /** Emit a stream from the muzzle, then let it travel and spread up to the impact. */
-  flameJet(here: Position, from: Enu, to: Enu, now: number, elapsed = 0.055, speed = 72, power = 1, widthScale = 1, surface?: Enu, throat?: Enu) {
+  flameJet(here: Position, from: Enu, to: Enu, now: number, elapsed = 0.055, speed = 72, power = 1, widthScale = 1, surface?: Enu, throat?: Enu, mouth?: object) {
     const de = to.e - from.e, dn = to.n - from.n, du = to.u - from.u;
     const length = Math.hypot(de, dn, du);
     if (length < 0.05) return;
@@ -721,20 +729,40 @@ export class WorldParticles {
         }, now);
       }
     }
-    const spread = Math.min(speed * 0.034, 0.85 * speed / length) * width;
+    // Keep the flame's travel time and turbulence. Only the centreline follows
+    // the moving jaws, so older puffs cannot leave an elbow in a fast sweep.
+    let breath: Breath | undefined;
+    if (mouth) {
+      const o = this.fromAnchor(here);
+      const start = { e: o.east + from.e, n: o.north + from.n, u: this.altitude + from.u };
+      const velocity = { e: ue * speed, n: un * speed, u: uu * speed };
+      breath = this.breaths.get(mouth);
+      if (!breath || now - breath.at > Math.max(90, elapsed * 1500) || now < breath.at) {
+        breath = { at: now, from: start, velocity, life };
+        this.breaths.set(mouth, breath);
+      } else {
+        breath.at = now;
+        breath.from = start;
+        breath.velocity = velocity;
+        breath.life = life;
+      }
+    }
+    const spread = Math.min(speed * 0.034, (breath ? 0.55 : 0.85) * speed / length) * width;
+    const travel = breath ? 0 : speed;
     for (let i = 0; i < count; i++) {
       const side = rand(-spread, spread), lift = rand(-spread, spread);
       this.add(here, from, {
         // A fraction of the full lifetime leaves a long, dim gap on a giant's breath.
         kind: 'fire', ballistic: true, fadeIn: throat ? Math.min(9, life / 12) : undefined,
-        ve: ue * speed + sideE * side + liftE * lift,
-        vn: un * speed + sideN * side + liftN * lift,
-        vu: uu * speed + liftU * lift,
+        breath,
+        ve: ue * travel + sideE * side + liftE * lift,
+        vn: un * travel + sideN * side + liftN * lift,
+        vu: uu * travel + liftU * lift,
         life, size0: rand(0.32, 0.46) * width, size1: rand(1.45, 1.9) * width, drag: 0, gravity: 0, stretch: 0,
       }, now - span * i / count);
     }
     if (surface) {
-      const jetWidth = 1.9 * width + 2 * spread * length / speed;
+      const jetWidth = (breath ? 1.25 : 1.9) * width + 2 * spread * length / speed;
       this.flameImpact(here, to, surface, jetWidth, now + life, span);
     }
     return now + life;
@@ -840,12 +868,20 @@ export class WorldParticles {
     this.bubbles(here, at, Math.min(3, 0.3 * s), Math.min(14, 3 + Math.round(s * 2)), now + 120);
   }
 
-  /** A ring running out over the water (its surface at `up`) from a body `width` m across. */
+  /** One short-lived patch per rotor in the existing soft batch. */
+  rotorWash(here: Position, at: Enu, strength: number, now: number) {
+    this.add(here, { ...at, u: at.u + 0.08 }, {
+      kind: 'wash', ve: 0, vn: 0, vu: 0, axis: [1, 0, 0], opacity: 0.68 * strength,
+      life: 480, size0: 4.4, size1: 8 + 2 * strength, growth: 0.85, drag: 0, gravity: 0, stretch: 0,
+    }, now);
+  }
+
+  /** A ring running out from the contact point at the water's surface. */
   waterRing(here: Position, up: number, width: number, now: number, east = 0, north = 0) {
     // (a giant is seen from far off, where a few cm over the water are lost in the depth buffer)
-    this.add(here, { e: east + rand(-0.08, 0.08) * width, n: north + rand(-0.08, 0.08) * width, u: up + Math.max(0.08, width * 0.025) }, {
+    this.add(here, { e: east, n: north, u: up + Math.max(0.08, width * 0.025) }, {
       kind: 'swell', ve: 0, vn: 0, vu: 0,
-      life: rand(1500, 2000) * Math.sqrt(Math.max(1, width / 3)), size0: width * 0.8, size1: width * rand(3, 3.8),
+      life: 1750 * Math.sqrt(Math.max(1, width / 3)), size0: width * 0.8, size1: width * 3.4, growth: 0.82,
       drag: 0, gravity: 0, stretch: 0,
     }, now);
   }
@@ -1315,10 +1351,16 @@ export class WorldParticles {
    * Advance and draw. `heading` and `here` define the vehicle layer's local frame;
    * `eye` is the camera position in that frame.
    */
-  update(now: number, dt: number, here: Position, heading: number, eye: THREE.Vector3) {
+  update(now: number, dt: number, here: Position, heading: number, eye: THREE.Vector3, sparks?: Iterable<HullSparks>) {
     this.eye.value.copy(eye);
     this.glow.begin();
     this.soft.begin();
+    if (sparks) for (const body of sparks) {
+      body.draw(now, eye, (a, b, width, power) => {
+        this.glow.push((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2, b.x - a.x, b.y - a.y, b.z - a.z,
+          [0.48, 2.45, 5.8, power], width, SHAPE.spark, 0);
+      });
+    }
     const sin = Math.sin(heading), cos = Math.cos(heading);
     this.waves = this.waves.filter(({ mesh, position, altitude, radius, born, life }) => {
       const t = (now - born) / life;
@@ -1360,6 +1402,7 @@ export class WorldParticles {
       const p = this.particles[i];
       const age = now - p.born;
       if (age < 0) { alive.push(p); continue; } // delayed (smoke after the fireball)
+      if (p.breath) p.life = p.breath.life;
       let t = age / p.life;
       if (p.toSmoke && t >= 0.78) {
         const grow = p.growth === undefined ? Math.sqrt(Math.min(1, t)) : Math.min(1, t) ** p.growth;
@@ -1383,7 +1426,12 @@ export class WorldParticles {
       if (t >= 1) continue;
       alive.push(p);
       const seconds = age / 1000;
-      if (p.kind === 'tracer' || p.ballistic) {
+      if (p.breath) {
+        const { from, velocity } = p.breath;
+        p.e = from.e + (velocity.e + p.ve) * seconds;
+        p.n = from.n + (velocity.n + p.vn) * seconds;
+        p.u = from.u + (velocity.u + p.vu) * seconds;
+      } else if (p.kind === 'tracer' || p.ballistic) {
         // Evaluate the path at the particle's age, so a slow frame cannot move it past the hit.
         p.e = p.e0 + p.ve * seconds;
         p.n = p.n0 + p.vn * seconds;

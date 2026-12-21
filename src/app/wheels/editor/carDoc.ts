@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { BODY, cutAll, detectRing, fitCutters, type Cutter, type Ring } from '../core/autoCut.ts';
 import { symmetryPlane, type Soup } from '../core/body.ts';
 import { guessCutters } from '../core/seeds.ts';
-import { buildTopology, patch, weld, type Topology } from '../core/topology.ts';
+import { patch, type Topology } from '../core/topology.ts';
 import { eachOfRuns, frameOf, ringFromFile, ringToFile, runs, type Mirror, type WheelsFile } from '../core/wheelsFile.ts';
 import { defaultWheelStyle, type WheelStyle } from '../../../rendering/vehicleLayer/wheel/wheelStyle.ts';
 import { stylePresets } from '../stylePresets.ts';

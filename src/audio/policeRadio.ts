@@ -125,8 +125,8 @@ export function chase(random = Math.random): Call[] {
 }
 
 // Two-pole Butterworth filters, with an optional resonant peak for the PA horn.
-function filter(hz: number, high: boolean, q = Math.SQRT1_2) {
-  const k = Math.tan(Math.PI * hz / rate);
+function filter(hz: number, high: boolean, q = Math.SQRT1_2, sampleRate = rate) {
+  const k = Math.tan(Math.PI * hz / sampleRate);
   const norm = 1 / (1 + k / q + k * k);
   const b = (high ? 1 : k * k) * norm;
   const a1 = 2 * (k * k - 1) * norm, a2 = (1 - k / q + k * k) * norm;
@@ -218,6 +218,49 @@ export function transmission(bank: Float32Array, { voice, line }: Call, settings
   for (let i = 0; i < samples.length; i++) {
     const edge = clamp(Math.min(i, samples.length - 1 - i) / 90);
     samples[i] = edge * .86 * Math.tanh(samples[i] * (pa ? .66 : .88));
+  }
+  return samples;
+}
+
+/**
+ * Any voice keyed over the patrol's handset, as transmission() sends a radio line: the same band,
+ * compressed drive, squelch bursts, key chirp, static and dropouts, at the voice's own sample rate.
+ * `seed` fixes the noise (the same line sounds the same), `chirp` is the key's tone in Hz.
+ */
+export function overRadio(clip: Float32Array, sampleRate: number, chirp: number, seed: number, r = defaults.radio) {
+  const at = (s: number) => Math.round(s * sampleRate);
+  const width = r.filter / 100;
+  const hp = filter(120 + width * 600, true, undefined, sampleRate);
+  const lp = filter(5800 - width * 3600, false, undefined, sampleRate);
+  const speaker = filter(5400 - width * 3100, false, undefined, sampleRate);
+  const hiss = filter(4150, false, undefined, sampleRate), rumble = filter(680, true, undefined, sampleRate);
+  const lead = at(.127), release = lead + clip.length;
+  const samples = new Float32Array(release + at(.17));
+  const drive = 1.8 + r.drive * .115;
+  const step = Math.round(480 * sampleRate / rate), follow = rate / sampleRate;
+  const noise = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2147483648 - 1;
+  };
+  let envelope = 0, fade = 1, target = 1;
+  for (let i = 0; i < samples.length; i++) {
+    const j = i - lead;
+    const x = lp(hp(j < 0 || j >= clip.length ? 0 : clip[j]));
+    envelope += (Math.abs(x) - envelope) * (Math.abs(x) > envelope ? .021 : .0008) * follow;
+    const mic = Math.tanh(x * drive / (.52 + envelope * 2.8));
+    const t = i / sampleRate, tail = (i - release) / sampleRate;
+    const burst = (Math.exp(-t * 26) + (tail < 0 ? 0 : Math.exp(-tail * 19))) * r.squelch * .013;
+    const key = t - .034;
+    const beep = key > 0 && key < .058
+      ? Math.sin(2 * Math.PI * chirp * key) * clamp(Math.min(key, .058 - key) * 300) * r.chirp * .005 : 0;
+    if (i % step === 0) target = noise() < -.78 ? 1 - r.dropout * .01 : 1;
+    fade += (target - fade) * .018 * follow;
+    const fuzz = hiss(rumble(noise())) * (burst + r.static * .0024 + (1 - fade) * .18);
+    samples[i] = speaker(mic * fade) + fuzz + beep;
+  }
+  for (let i = 0; i < samples.length; i++) {
+    const edge = clamp(Math.min(i, samples.length - 1 - i) / 90);
+    samples[i] = edge * .86 * Math.tanh(samples[i] * .88);
   }
   return samples;
 }

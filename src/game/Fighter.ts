@@ -75,6 +75,7 @@ export class Fighter {
   climb = 0;
   /** Shot down: nose over, spinning, until the ground. */
   falling = false;
+  private fallBank = 0;
   /** shot down and come down: stuck nose first in the ground (or a wall) where it hit, till the wreck is cleared */
   buried = false;
   private ground: number | null = null;
@@ -86,6 +87,8 @@ export class Fighter {
 
   heightAboveGround(altitude: number) { return Math.max(0, altitude - (this.ground ?? altitude)); }
   get looping() { return this.maneuver?.kind === 'loop'; }
+  /** S-S has already committed to the opposite course before the body changes heading. */
+  get reverseAhead() { return this.maneuver?.kind === 'reversal' && this.maneuver.angle < Math.PI; }
   get invulnerable() { return this.airborne && this.maneuver?.kind === 'aerobatic'; }
   get steadyCamera() { return this.looping || this.invulnerable; }
   get turningOver() { return this.steadyCamera || this.maneuver?.kind === 'reversal'; }
@@ -204,6 +207,8 @@ export class Fighter {
 
   fall() {
     this.falling = true;
+    const bank = Math.atan2(Math.sin(this.roll), Math.cos(this.roll));
+    this.fallBank = this.roll + (Math.sign(bank) || (Math.random() < 0.5 ? -1 : 1)) * Math.max(0, 0.75 - Math.abs(bank));
     this.maneuver = null;
   }
 
@@ -283,7 +288,7 @@ export class Fighter {
     const pitch = pitchCommand > 0 ? pitchCommand * headroom : pitchCommand;
     if (this.falling) {
       this.pitch = approach(this.pitch, -0.95, dt, 1.1);
-      this.roll += 2.6 * dt;
+      this.roll = approach(this.roll, this.fallBank, dt, 1.65);
     } else if (!maneuver) {
       this.pitch = approach(this.pitch, pitch, dt, 3.2);
       this.roll = approach(this.roll, clamp(yaw * 0.73, -0.83, 0.83), dt, 4.5);

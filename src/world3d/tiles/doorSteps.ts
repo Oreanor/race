@@ -125,6 +125,8 @@ export type StepWall = {
   signed?: boolean;
   /** One public entry, with a separate roll-up bay only at a workshop. */
   display?: Display;
+  /** Keep the vehicle approach open even though this bay has no step. */
+  garage?: () => void;
 };
 
 export type Step = { col: number; width: number; mask: number };
@@ -142,6 +144,8 @@ export function doorSteps(w: StepWall): Step[] {
   const hf = seeded3(nc[0], nc[1], nc[2], 8.1), hg = seeded3(nc[0], nc[1], nc[2], 9.7);
   const hk = seeded3(c[0], c[1], c[2], 23.3);
   const tall = w.style[2];
+  if (w.colW >= GARAGE_PITCH && w.u0 <= .5 && w.u1 > .5 &&
+      (w.display === 'workshop' || (!w.signed && !w.display && hg < .07 && tall < 14))) w.garage?.();
   const middle = Math.floor(w.cols * 0.5);
   const kind = (col: number, style: number): Door | null => {
     if (w.signed || w.display) return publicFront && col === middle && style !== 2 ? DOOR.glass : null;

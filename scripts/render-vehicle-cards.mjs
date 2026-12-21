@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    out: { type: 'string', default: 'out/vehicle-cards' },
+    out: { type: 'string', default: 'output/vehicle-cards' },
     browser: { type: 'string' },
     manual: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
@@ -29,7 +29,7 @@ await mkdir(output, { recursive: true });
 
 async function findBrowser() {
   if (values.browser) return values.browser;
-  const cache = path.join(root, 'out', 'card-render-browser');
+  const cache = path.join(root, 'output', 'card-render-browser');
   const shells = (await readdir(cache).catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return [];

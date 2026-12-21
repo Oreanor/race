@@ -3,11 +3,13 @@ import { modelDeadline } from '../startupVehicles.ts';
 import { modelLoader } from '../modelLoader.ts';
 import type { Car } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
-import { DINO_PATH, DRAGON_PATH, MECH_PATH, TANK_PATH, BATTLE_TANK_PATH, WORM_PATH } from '@/game/mech/MechSpec';
+import { DINO_PATH, DRAGON_PATH, HUNTER_PATH, POLICE_COPTER_PATH, MECH_PATH, TANK_PATH, BATTLE_TANK_PATH, WORM_PATH } from '@/game/mech/MechSpec';
 import { buildWorm } from './wormModel.ts';
 import { buildDragon } from './dragonModel.ts';
 import { buildDinoMech, buildMech } from '../mech/mechModel.ts';
 import { buildTank } from '../mech/tankModel.ts';
+import { buildPoliceCopter, loadPoliceCopter } from '../mech/policeCopter.ts';
+import { buildCopter } from '../mech/copterModel.ts';
 import { buildBattleTank } from '../mech/battleTankModel.ts';
 import { loadSculptureParts, type Sculpture } from '../mech/walkerParts.ts';
 import { FIGHTER_PATH } from '@/game/Fighter';
@@ -20,7 +22,7 @@ import { buildUfo } from '../mech/Ufo.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen, type SheenMatte } from '../metalSheen.ts';
 import { distantWheels, fitWheels, ownWheelMaterials, scaleWheels, wheeledModel } from './wheel/carWheels.ts';
-import { partFinish, takeFittings } from './carFinishes.ts';
+import { chromeStacks, partFinish, takeFittings } from './carFinishes.ts';
 import { bodyPaint, stockBodyColor, type BodyPaint } from './bodyPaint.ts';
 import { registerPaint } from './garagePaint.ts';
 import { carFinish } from './carGlass.ts';
@@ -307,10 +309,36 @@ function glossy(material: THREE.Material, lacquer: number, matte: SheenMatte, bo
   return paint;
 }
 
+// Short inner shields where the shell opens into the trunk or engine bay.
+// Extents from the nose, half-width and height above the road, in car lengths.
+const floorShields: Record<string, number[][]> = {
+  'vw-passat-b3.glb': [[0.855, 0.961, 0.166, 0.079]],
+  'chevy-taxi.glb': [[0.682, 0.84, 0.112, 0.09], [0.09, 0.25, 0.112, 0.086]],
+  'audi-quattro-87.glb': [[0.858, 0.951, 0.134, 0.082]],
+};
+
+function sealFloor(model: THREE.Object3D, file: string, box: THREE.Box3) {
+  const panels = floorShields[file];
+  if (!panels) return;
+  const length = box.max.x - box.min.x;
+  const middle = (box.min.z + box.max.z) / 2;
+  for (const [front, rear, half, height] of panels) {
+    const panel = new THREE.Mesh(
+      new THREE.BoxGeometry((rear - front) * length, 0.01 * length, half * 2 * length),
+      cityHaze(new THREE.MeshPhongMaterial({ color: 0x121418, specular: 0x030303 })),
+    );
+    panel.name = 'underbody';
+    panel.position.set(box.min.x + (front + rear) * 0.5 * length, box.min.y + height * length, middle);
+    model.add(panel);
+  }
+}
+
 /** `object`: a car as it stands in the game, in metres, its floor at 0; `length` (m) sizes its tyres. */
 function polish(object: THREE.Object3D, length: number, path = '') {
   const file = path.slice(path.lastIndexOf('/') + 1);
   const lacquer = LACQUER_OF[file] ?? LACQUER;
+  // Both traffic Volgas use the simplified grille and window surrounds.
+  const coarsePaint = path.includes('/lod/') || (file === 'gaz-24-militia.glb' && path.includes('/mid/'));
   const top = tyreTop(length);
   object.updateMatrixWorld(true);
   object.traverse((child) => {
@@ -320,7 +348,7 @@ function polish(object: THREE.Object3D, length: number, path = '') {
     const place = child.matrixWorld.elements;
     const matte = { floor: new THREE.Vector4(place[1], place[5], place[9], place[13]), top };
     const current = Array.isArray(child.material) ? child.material : [child.material];
-    const body = bodyPaint(file, child.matrixWorld, length, path.includes('/lod/'));
+    const body = bodyPaint(file, child.matrixWorld, length, coarsePaint);
     const next = current.map((material) => partFinish(material.name) ?? glossy(material, lacquer, matte, body, METAL_OF[file]));
     child.material = Array.isArray(child.material) ? next : next[0];
   });
@@ -456,6 +484,7 @@ function build(car: Car, path: string, beacons: boolean) {
       const center = box.getCenter(new THREE.Vector3());
       const scale = car.length / Math.max(size.x, size.z);
       model.position.set(-center.x, -box.min.y, -center.z);
+      chromeStacks(path, fittings, box);
       if (fittings.length) model.add(...fittings);
       const group = new CarDetailGroup();
       group.name = 'car-model';
@@ -467,6 +496,7 @@ function build(car: Car, path: string, beacons: boolean) {
       root.add(group);
       root.rotation.y = car.yaw;
       polish(root, car.length, path);
+      if (group.userData.detail === 'near') sealFloor(model, path.slice(path.lastIndexOf('/') + 1), box);
       scaleWheels(root, scale);
       if (beacons) addBeacons(root, car, size, scale);
       root.userData.roadModel = car.path;
@@ -502,7 +532,7 @@ function ownCopy(source: THREE.Group, bodyColor?: THREE.Color) {
 }
 
 const SCULPTURES: Partial<Record<string, Sculpture>> = {
-  [MECH_PATH]: 'walker', [TANK_PATH]: 'tank', [BATTLE_TANK_PATH]: 'battleTank',
+  [MECH_PATH]: 'walker', [TANK_PATH]: 'tank', [BATTLE_TANK_PATH]: 'battleTank', [HUNTER_PATH]: 'copter',
 };
 /** The body a vehicle built in code is dressed in, if it has one in a file. */
 export const sculptureOf = (path: string) => SCULPTURES[path];
@@ -526,6 +556,17 @@ export async function loadCar(car: Car, withFar = false, accent?: string, nearLa
   if (car.path === TANK_PATH || car.path === BATTLE_TANK_PATH) {
     const model = car.path === TANK_PATH ? buildTank(car.color, accent) : buildBattleTank(car.color, accent);
     for (const beam of model.beams) beam.visible = false;
+    return model.root;
+  }
+  if (car.path === POLICE_COPTER_PATH) {
+    await loadPoliceCopter();
+    return buildPoliceCopter(car.color).root;
+  }
+  // the Hunter standing on its legs, its rotors still
+  if (car.path === HUNTER_PATH) {
+    const model = buildCopter(car.color, accent);
+    for (const beam of model.beams) beam.visible = false;
+    model.copter?.pose({ pitch: 0, roll: 0, spin: 0.4, legs: 1 });
     return model.root;
   }
   if (car.path === SAUCER_PATH) {

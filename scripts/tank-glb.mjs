@@ -6,12 +6,12 @@
 // writes public/models/mech/tank.glb. Each part is in its own frame, in the tank's model units
 // (the game scales the whole tank by TANK_SCALE), the ground at y 0 under the hull; the points the
 // rig hangs things on are empty child nodes. Fills and kinds as the walker's (sculpture.mjs): red
-// is a lamp here (the guns' rings, the lights), so it glows wherever it is; there is no chrome.
+// is a lamp here (the guns' rings, the lights), so it glows wherever it is.
 import { frameOf, isRed, KIND, readSculpture, fillsOf, V, writeParts } from './sculpture.mjs';
 
 const SOURCE = 'docs/futuretank.glb';
 const OUT = 'public/models/mech/tank.glb';
-const MARK = 'tank cut 1';
+const MARK = 'tank cut 2';
 
 // the sculpture is 0.84 tall (the tracks' soles to the antenna's tip): in the tank's model units
 // that is ~6.5, which TANK_SCALE makes twice the walker's height
@@ -107,10 +107,22 @@ const link = bounds(LINKS.find((k) => { const [a, b] = bounds(k); return b[2] - 
 
 // ---- the fills and the kinds ----
 const fills = fillsOf(s, parts, 8);
-const kindOf = (part, f, tone) => {
+// The lightest paint appears on scattered facets of the armour. Polish whole
+// fittings instead: pod struts, gun pivots and spacers, front and rear lugs.
+const chrome = new Set();
+for (const piece of [10, 11, 22, 23, 24, 25, 62, 63, 78, 79]) {
+  for (const t of s.trianglesOf.get(piece)) chrome.add(fills.fill.get(t));
+}
+// Only the flat rim around each laser, leaving the barrel dark.
+for (const piece of [28, 29]) {
+  const front = bounds(piece)[1][2];
+  for (const t of s.trianglesOf.get(piece)) {
+    if ([0, 1, 2].every(i => (front - pos[3 * s.index[t + i] + 2]) * SCALE < 0.01)) chrome.add(fills.fill.get(t));
+  }
+}
+const kindOf = (_part, f, tone) => {
   if (isRed(fills.tones[tone]) || isRed(f.colour)) return [KIND.glow, tone];
-  // no chrome: the sculpture's lightest tone is a pale paint, not bright metal
-  return [KIND.paint, tone];
+  return [chrome.has(f) ? KIND.chrome : KIND.paint, tone];
 };
 
 // each wheel's hub (in the hull's frame) and its radius

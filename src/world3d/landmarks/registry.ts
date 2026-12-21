@@ -9,6 +9,7 @@ import { OSTANKINO, coneRadius, shaftRadius } from './ostankinoProfile.ts';
 import { STONEHENGE_LAYOUT, ringPoint, stoneFootprint } from './stonehengeLayout.ts';
 import { KREMLIN_ANCHOR } from './kremlinLayout.ts';
 import { kremlinBounds, kremlinClear, kremlinSolids } from './kremlinPlan.ts';
+import { BROOKLYN, brooklynBridgeSolids } from './brooklynBridgePlan.ts';
 
 export type LandmarkStatus = 'pending' | 'in_progress' | 'awaiting_asset' | 'review_needed' | 'done';
 
@@ -48,6 +49,8 @@ export type Landmark = {
   clearRings?: [number, number][][];
   /** Leave larger structures around the replaced parts, such as Fort Wood. */
   clearMaxSpan?: number;
+  /** An attached building: keep openings on neighbouring facades outside its clear ring. */
+  attached?: boolean;
   /** OSM building parts left standing whose middle falls in this ring (model frame) are bare stone walls in this
    *  colour: no windows, doors or roof, a flat top a shade darker (Fort Wood's granite star under the statue) */
   stone?: { ring: [number, number][]; rgb: [number, number, number] };
@@ -287,6 +290,51 @@ export const LANDMARKS: readonly Landmark[] = [
     clear: [],
     clearRings: kremlinClear,
     collider: kremlinSolids,
+    status: 'review_needed',
+    assetRequests: [],
+  },
+  {
+    id: 'brooklyn_bridge',
+    name: 'Бруклинский мост',
+    city: 'New York',
+    country: 'USA',
+    sourceRefs: [
+      'OpenFreeMap tile 14/4824/6160, bridge outline 3751572622 and road 1226604500. Towers and cables stylised to fit the in-game decks.',
+    ],
+    anchor: [-73.99635715, 40.7056919],
+    heading: -0.80843,
+    dimensionsMeters: [BROOKLYN.anchors[1] - BROOKLYN.anchors[0], BROOKLYN.crown, 47],
+    bounds: [BROOKLYN.anchors[0], -4, -23.5, BROOKLYN.anchors[1], BROOKLYN.crown, 23.5],
+    lods: [780, 1900],
+    clear: [],
+    collider: brooklynBridgeSolids(),
+    status: 'review_needed',
+    assetRequests: [],
+  },
+  {
+    id: 'coimbra_university_tower',
+    name: 'Часовая башня Университета Коимбры',
+    city: 'Coimbra',
+    country: 'Portugal',
+    sourceRefs: [
+      'OpenStreetMap way 115574903, OpenFreeMap tile 14/7808/6190: footprint, orientation and 34 m height',
+      'Pátio das Escolas photo supplied by the user: stonework, belfry, dials, railing and flagpoles (proportions estimated)',
+    ],
+    // The tower shares the north-west corner of the court with the two palace wings.
+    anchor: [-8.42648, 40.207796],
+    heading: 11.3 * Math.PI / 180,
+    // 34 m to the railing. Only the thin flagpoles rise above it.
+    dimensionsMeters: [6.6, 39, 6.6],
+    bounds: [-3.3, -3, -3.3, 3.3, 39, 3.3],
+    lods: [180, 650],
+    clear: square(3),
+    clearMaxSpan: 12,
+    attached: true,
+    collider: [
+      { rings: [square(2.96)], base: 0, top: 4.2 },
+      { rings: [square(2.8)], base: 4.2, top: 22.4 },
+      { rings: [square(2.65)], base: 22.4, top: 33.2 },
+    ],
     status: 'review_needed',
     assetRequests: [],
   },

@@ -33,7 +33,44 @@ export function fallingVehicle(altitude: number, velocity: number, ground: numbe
   return { altitude: next, velocity: velocity - GRAVITY * dt, falling: true, landed: false };
 }
 
-// The car faces local -Z; local +X is its left side after the map heading transform.
+export type CarAxles = { front: number; rear: number; track: number };
+
+/** Distances from the model origin in metres. The axles need not be
+ * symmetric, especially on buses. Use estimates until the model loads. */
+export function carAxles(length: number, tyres?: readonly { x: number; z: number }[]): CarAxles {
+  let front = 0, rear = 0, width = 0;
+  if (tyres) for (const { x, z } of tyres) {
+    front = Math.max(front, z);
+    rear = Math.max(rear, -z);
+    width += Math.abs(x);
+  }
+  if (tyres && front && rear && width) return { front, rear, track: width / tyres.length };
+  return { front: length * 0.29, rear: length * 0.29, track: 0.85 };
+}
+
+/** Four road heights at horizontal offsets from the centre. A missing tile or
+ * a probe on a different storey cannot describe a continuous road. */
+export function roadCarPose(center: number | null, { front, rear, track }: CarAxles,
+  frontLeft: number | null, frontRight: number | null, rearLeft: number | null, rearRight: number | null) {
+  if (center == null || frontLeft == null || frontRight == null || rearLeft == null || rearRight == null) return null;
+  const limit = Math.tan(0.42);
+  if (Math.max(Math.abs(frontLeft - center), Math.abs(frontRight - center)) > Math.hypot(front, track) * limit ||
+      Math.max(Math.abs(rearLeft - center), Math.abs(rearRight - center)) > Math.hypot(rear, track) * limit) return null;
+  const grade = (frontLeft + frontRight - rearLeft - rearRight) / (2 * (front + rear));
+  const cross = (frontLeft + rearLeft - frontRight - rearRight) / (4 * track);
+  // Local +Z points forward, +X left. Roll is applied before pitch, so
+  // the plane's cross slope is tan(roll) / cos(pitch).
+  const pitch = Math.atan(grade);
+  const roll = Math.atan(cross * Math.cos(pitch));
+  if (Math.abs(pitch) > 0.42 || Math.abs(roll) > 0.42) return null;
+  // Lift just enough to clear all four tyres and the belly on a crest.
+  const altitude = Math.max(center,
+    Math.max(frontLeft - track * cross, frontRight + track * cross) - front * grade,
+    Math.max(rearLeft - track * cross, rearRight + track * cross) + rear * grade);
+  return { altitude, pitch, roll, grade };
+}
+
+// Local +Z is forward and +X is left after the map heading transform.
 export function supportAltitude(samples: GroundSample[], pitch: number, roll: number) {
   let minimum = -Infinity;
   for (const sample of samples) {

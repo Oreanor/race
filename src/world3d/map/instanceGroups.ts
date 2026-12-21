@@ -1,7 +1,9 @@
 import type { InstanceSet } from '../tiles/vegetationTile.ts';
 
+export const INSTANCE_CELL_METERS = 256;
+
 /** Spatial batches preserve the original slot IDs used by destruction/gameplay. */
-export function* instanceGroups(set: InstanceSet, metersScale: number, cellMeters = 256, masks?: Uint8Array) {
+export function* instanceGroups(set: InstanceSet, metersScale: number, cellMeters = INSTANCE_CELL_METERS, masks?: Uint8Array) {
   const cells = new Map<string, number[]>();
   const cell = cellMeters / metersScale;
   for (let i = 0; i < set.count; i++) {

@@ -4,8 +4,13 @@
 // and one roof tone from weighted palettes (seeded by the building), plus the
 // style's windows, trims and patterns (map/materials farBuildingMaterial).
 
-export type SkinId = 'original' | 'modern' | 'futuristic' | 'victorian' | 'mixed';
-export const SKINS: SkinId[] = ['original', 'modern', 'futuristic', 'victorian', 'mixed'];
+export const SKINS = ['original', 'modern', 'futuristic', 'victorian', 'mixed', 'southern'] as const;
+export type SkinId = (typeof SKINS)[number];
+// The southern preset uses old-city openings and flat modern roofs. It
+// has no district index and is never rolled as part of the mixed city.
+export const SOUTHERN = SKINS.indexOf('southern');
+export const COURTYARD_LIMIT = 17;
+export function roofSkin(skin: number) { return skin === SOUTHERN ? 1 : skin; }
 
 /** painted styles stored in the facade shader's three palette banks (mixed picks among them) */
 export const PAINTED_SKINS = ['modern', 'futuristic', 'victorian'] as const;

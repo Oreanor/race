@@ -3,10 +3,10 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { cardNumber, displayTopKmh, SERVICE_IDS, vehicleName, type Car } from '@/config/vehicle.config';
 import { formatNumber, t } from '@/i18n';
 import CarPreview from './CarPreview';
+import { closeStudio } from './album/stickerShots';
 import { CarTools } from './CarPaintPicker';
 import { BrandWheel } from './BrandWheel';
-import { decalsByDefault, hasDecals, stockBodyColor } from '@/rendering/vehicleLayer/bodyPaint';
-import { loadCarPaint, onCarPaint } from '@/game/save';
+import { decalsByDefault, hasDecals } from '@/rendering/vehicleLayer/bodyPaint';
 import type { GaragePaint } from '@/rendering/vehicleLayer/garagePaint';
 import type { StanceRange } from '@/rendering/vehicleLayer/carStance';
 import type { LotLook } from '@/game/economy/lotLook';
@@ -33,60 +33,15 @@ const tilt = (i: number) => {
 };
 
 /**
- * Each card's own tone behind the car, as the old cards' skies differed: one of a few soft
- * gradients, each running between two near or alike-warmth colours, lighter at the end, at a slant of its own. Picked by the
- * car's id and its paint (a card keeps its tone till repainted), but never one fighting the body's colour (no green behind a
- * red car): a saturated body skips the tones across the wheel from it.
- */
-// each gradient's two ends near on the wheel, or both warm, or both cool: never warm into cool
-const BACKDROPS: { hues: [number, number]; from: string; to: string }[] = [
-  { hues: [205, 250], from: '#9fc8e4', to: '#dcd8f2' }, // sky into lavender
-  { hues: [182, 205], from: '#9cd6d7', to: '#d6e8f5' }, // aqua into pale sky
-  { hues: [150, 182], from: '#a6dbbf', to: '#d3eeee' }, // mint into aqua
-  { hues: [250, 292], from: '#b6aee0', to: '#eedcf0' }, // lavender into lilac
-  { hues: [212, 205], from: '#aab9c9', to: '#dbe8f2' }, // steel into sky
-  { hues: [345, 26], from: '#e9afbd', to: '#f9e2cf' }, // rose into peach
-  { hues: [26, 44], from: '#f1bf98', to: '#f6ebcf' }, // peach into sand
-  { hues: [54, 26], from: '#eedd8a', to: '#f9e3cf' }, // butter into apricot
-  { hues: [44, 54], from: '#e4cf96', to: '#f8f2cf' }, // sand into butter
-  { hues: [292, 345], from: '#d6addb', to: '#f6dde4' }, // lilac into rose
-];
-
-function hueOf(hex?: string): number | undefined {
-  const m = hex && /^#?([0-9a-f]{6})$/i.exec(hex);
-  if (!m) return undefined;
-  const n = parseInt(m[1], 16), r = (n >> 16) / 255, g = (n >> 8 & 255) / 255, b = (n & 255) / 255;
-  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-  // greys, whites and blacks go with every tone
-  if (d < 0.18) return undefined;
-  const h = max === r ? (g - b) / d % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
-  return (h * 60 + 360) % 360;
-}
-
-
-export function backdrop(car: Car, sold?: LotLook, salt = '') {
-  const paint = sold?.color ?? (SERVICE_IDS.has(car.id) ? undefined : loadCarPaint(car.id)) ?? stockBodyColor(car.path);
-  // a new coat, a new tone: the colour is in the pick (and a showroom's own chance, its salt)
-  const key = car.id + (paint ?? '') + salt;
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
-  h >>>= 0;
-  const body = hueOf(paint);
-  const across = (hue: number) => body !== undefined && Math.abs(((hue - body + 540) % 360) - 180) > 110;
-  const fit = BACKDROPS.filter(tone => !tone.hues.some(across));
-  const tone = fit[h % fit.length];
-  const angle = 150 + ((h >>> 8) % 61) * (((h >>> 16) & 1) ? 1 : -1);
-  return `linear-gradient(${angle}deg, ${tone.from} 0%, ${tone.to} 100%)`;
-}
-
-/**
  * One car at a time, turning in its preview, with arrows to flip through the
  * line-up, its name and its numbers. The menu picks a car with it, the
  * showroom sells one (CarShowroom); `children` go at the end of the tools' row (the buy button).
  * `cars` is the (possibly sorted) line-up to walk through; `index` addresses it.
  */
-export default function CarCarousel({ index, onIndex, children, top, cars: items, look, toolsOpen, shuffle }: {
+export default function CarCarousel({ index, onIndex, children, top, cars: items, look, toolsOpen, shuffle, owned }: {
   index: number; onIndex: (index: number) => void; children?: ReactNode; cars: Car[];
+  /** Only a showroom can include vehicles outside the garage. */
+  owned?: readonly string[];
   /** a line over the card (the menu's: who, the purse, where to) */
   top?: ReactNode;
   /** a showroom's own colour for a car it sells (CarPreview) */
@@ -94,11 +49,17 @@ export default function CarCarousel({ index, onIndex, children, top, cars: items
   /** the paint and the wheels stand open beside the numbers (the menu); without it they are two
    *  buttons there, each opening over the card */
   toolsOpen?: boolean;
-  /** a showroom in town: the cards of cars on sale come as they come, each visit its own tone,
+  /** a showroom in town: the cards of cars on sale come as they come, each visit its own
    *  slant and pose; a car in the garage is the player's own card, as in the menu. Nothing is
    *  changed there: that is the car service's */
   shuffle?: boolean;
 }) {
+  const [lotPhotos] = useState(() => new Map<string, Promise<string>>());
+  useEffect(() => () => {
+    for (const photo of lotPhotos.values()) void photo.then(url => URL.revokeObjectURL(url), () => {});
+    lotPhotos.clear();
+    closeStudio();
+  }, [lotPhotos]);
   const car = items[index];
   // a showroom's chance, drawn once a visit for each place in its pile: flipping back finds the
   // same card again; the next visit deals anew
@@ -108,19 +69,14 @@ export default function CarCarousel({ index, onIndex, children, top, cars: items
     if (!salts.has(at)) salts.set(at, Math.random());
     return salts.get(at)!;
   };
-  const sold = look?.(car);
+  const sold = car && look?.(car);
   const dealt = shuffle && sold !== undefined;
   const slant = (i: number) => shuffle && (i !== index || dealt) ? Math.round((salt(i) * 2 - 1) * 4) * 0.3 : tilt(i);
   const seed = dealt ? salt(index).toString(36).slice(2) : undefined;
   const [tools, setTools] = useState<{ car: Car; paint?: GaragePaint; stance?: StanceRange }>();
   const shown = useCallback((found: { paint?: GaragePaint; stance?: StanceRange }) => setTools({ car, ...found }), [car]);
+  if (!car) return null;
   const mine = tools?.car === car ? tools : undefined;
-  // the card's tone is picked again on each repaint, to go with the new colour
-  const [, repainted] = useState(0);
-  useEffect(() => {
-    const stop = onCarPaint(id => { if (id === car.id) repainted(n => n + 1); });
-    return () => { stop(); };
-  }, [car.id]);
   // a service car keeps its livery: no paint, no stripes, only its wheels
   const paint = SERVICE_IDS.has(car.id) ? undefined : mine?.paint;
   // the name as a card's: the make big, the rest under it
@@ -128,15 +84,15 @@ export default function CarCarousel({ index, onIndex, children, top, cars: items
   return (
     <div className="car-pick">
       {top}
-      {/* laid out as a collector's card: the car on a plain tone, a plate with its name, its
+      {/* laid out as a collector's card: the car in its setting, a plate with its name, its
           numbers and its number in the line-up; what can be changed and the deal under it */}
       <div className="car-stack">
       {/* the cards flipped past, left in the pile under the top one, each at its own slant */}
       <i className="car-under" aria-hidden style={{ rotate: `${slant(index - 2)}deg` }} />
       <i className="car-under" aria-hidden style={{ rotate: `${slant(index - 1)}deg` }} />
       <div className="car-face" style={{ rotate: `${slant(index)}deg` }}>
-        <div className="car-photo" style={{ background: backdrop(car, sold, seed) }}>
-        <CarPreview car={car} cars={items} onTools={shown} look={look} seed={seed} />
+        <div className="car-photo">
+        <CarPreview key={car.id} car={car} lotPhotos={lotPhotos} onTools={shown} sold={sold} seed={seed} owned={owned?.includes(car.id) ?? true} />
       </div>
       <div className="car-plate">
         <div className="car-plate-name" title={vehicleName(car)}>

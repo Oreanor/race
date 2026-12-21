@@ -23,7 +23,16 @@ export const RELIEF_SURFACE = /* glsl */ `
               futureLit = printColor * rim * (0.06 + 0.4 * uNight);
             }
           } else if (kind == ${RELIEF.balcony}.0) {
-            if (y > 0.16 && abs(n.y) < 0.5) {
+            if (regional) {
+              // Perforated masonry on the same slab and returns as the railing.
+              albedo = vPigment.rgb * 0.92;
+              if (y > 0.2 && y < vWin.w - 0.085 && abs(n.y) < 0.5) {
+                float along = vFacade.x + vFacade.z;
+                vec2 hole = abs(fract(vec2(along / 0.24, (y - 0.2) / ((vWin.w - 0.285) / 3.0))) - 0.5);
+                if (hole.x + hole.y < 0.39) discard;
+                albedo *= 0.76;
+              } else if (y > vWin.w - 0.085 && courtyard) albedo = timber;
+            } else if (y > 0.16 && abs(n.y) < 0.5) {
               // Periodic alpha cutout across the front and returns in the opaque batch.
               vec2 uv = vec2((vFacade.x + vFacade.z) / 1.2, (y - 0.16) / (vWin.w - 0.16));
               vec2 iron = uTexOn > 0.5 ? texture2D(uMatC, uv).gb
@@ -43,6 +52,7 @@ export const RELIEF_SURFACE = /* glsl */ `
             } else if (skin > 0.5 && skin < 1.5) albedo = slot(0, hb);
             else albedo *= 1.0 - 0.22 * step(0.95, fract(y / 0.51));
           } else if (kind == ${RELIEF.belt}.0) {
+            if (regional) albedo = courtyard ? timber : vPigment.rgb;
             albedo *= 0.74 + 0.26 * smoothstep(0.0, 0.14, y);
             if (neon && abs(y - 0.11) < 0.052) {
               albedo = vec3(0.019, 0.13, 0.18);

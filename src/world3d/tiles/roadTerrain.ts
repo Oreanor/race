@@ -36,8 +36,8 @@ export function roadTerrain(vt: VectorTile, corner: [number, number], dem: Float
   resolveWater(surveys);
   const grids = new Map(surveys.map(({dx, dy, survey}) => [dx + ',' + dy, carveGround(survey)]));
   const prepared = (dx: number, dy: number) => grids.get(dx + ',' + dy);
-  const own = buildGround(vt, span, grid, dem, metersScale, false, corner,
-    dem && neighbours.some(n => n.dem) ? prepared : undefined);
+  const { onBeach, ...own } = buildGround(vt, span, grid, dem, metersScale, false, corner,
+    grids.size ? prepared : undefined, (dx, dy) => sources.get(dx + ',' + dy)?.vt);
   const heights = new Map<string, GroundHeights>([['0,0', own]]);
   const groundFor = (dx: number, dy: number) => {
     const key = dx + ',' + dy;
@@ -56,5 +56,5 @@ export function roadTerrain(vt: VectorTile, corner: [number, number], dem: Float
     const ground = groundFor(dx, dy);
     return ground ? { ground, u: x / span - dx, v: z / span - dy } : { ground: own, u: x / span, v: z / span };
   };
-  return { ground: own, terrainAt, groundFor };
+  return { ground: own, terrainAt, groundFor, onBeach };
 }

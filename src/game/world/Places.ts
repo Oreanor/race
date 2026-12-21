@@ -1,3 +1,4 @@
+import { policeStand, type PoliceStand } from './policeStand.ts';
 import { roadStart } from '../roadStart.ts';
 import { type MapFeature } from '../WaterCollisionController.ts';
 import { t } from '@/i18n';
@@ -5,7 +6,6 @@ import { banksFromFeatures, busStopsFromFeatures, courtsFromFeatures, dealership
 import { metersBetween } from '../meters.ts';
 import { NearIndex } from '../nearIndex.ts';
 import { defaultMapLabelFilters, type MapLabelFilters, type MapLabelKind } from '../mapLabels.ts';
-import { Heist } from '../crime/Heist.ts';
 import { makeMapLabel, newMarker, type MapMarker } from '../hud/mapPins.ts';
 import { AreaNames } from '../hud/areaNames.ts';
 import { basesFromFeatures, hubsFromFeatures, militaryStands, type Base } from '../Travel.ts';
@@ -44,7 +44,8 @@ export class Places {
   baseSpots = new Map<string, Station>();
 
   /** Police stations, prisons, courts, hospitals — arrest drop-off points. */
-  civics = new Map<string, Station & { kind: CivicKind }>();
+  civics = new Map<string, Station & { kind: CivicKind; site: [number, number] }>();
+  private pads = new Map<string, ReturnType<typeof policeStand>>();
 
   serviceMarkers = new Map<string, MapMarker>();
 
@@ -150,7 +151,7 @@ export class Places {
     ];
     for (const [kind, list] of civics) {
       const rivals = [...this.civics.values()].filter((known) => known.kind === kind);
-      yield* this.placeNew(list.map((station) => ({ ...station, kind })), this.civics, 35, rivals);
+      yield* this.placeNew(list.map((station) => ({ ...station, kind, site: station.position })), this.civics, 35, rivals);
     }
     yield* this.placeNew(busStopsFromFeatures(pois), this.game.jobs.busStops, 25);
     if (this.game.jobs.busStops.size > 400) {
@@ -300,6 +301,25 @@ export class Places {
       this.bases.set(base.id, base);
       this.baseSpots.set(base.id, { id: base.id, position: base.position });
     }
+  }
+
+  /** The actual POI stays fixed even if the road pin or the label moves. */
+  policeStands(): PoliceStand[] {
+    const { map, vehicle } = this.game;
+    const stands: PoliceStand[] = [];
+    for (const { id, kind, site } of this.civics.values()) {
+      if (kind !== 'police' || metersBetween(vehicle.position, site) > 900) continue;
+      if (!this.pads.has(id)) {
+        if (!map.world.loadedAround(site, 46)) continue;
+        this.pads.set(id, policeStand(site, map.world));
+      }
+      const pad = this.pads.get(id);
+      if (!pad) continue;
+      const { position, heading, roof } = pad;
+      const altitude = roof ? map.world.roofAt(...position, map.exaggeration) : map.groundAt(position, null);
+      if (altitude != null) stands.push({ id, position, heading, altitude });
+    }
+    return stands;
   }
 
   /** What stands on the military bases about us: jets and tanks to steal (see militaryStands). */

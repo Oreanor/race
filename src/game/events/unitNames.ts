@@ -1,6 +1,6 @@
 import { t } from '../../i18n/index.ts';
 import { FIGHTER_ID } from '../Fighter.ts';
-import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, MECH_ID, TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
+import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, HUNTER_ID, MECH_ID, TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
 import { SAUCER_ID } from '../Saucer.ts';
 import { LIZARD_ID, SPIDER_ID } from '../Spider.ts';
 import { POLICE_IDS } from '../tuning.ts';
@@ -10,6 +10,7 @@ export function unitKind(carId: string) {
   if (carId === MECH_ID) return 'mech';
   if (carId === TANK_ID || carId === BATTLE_TANK_ID) return 'tank';
   if (carId === FIGHTER_ID) return 'jet';
+  if (carId === HUNTER_ID) return 'hunter';
   if (carId === SAUCER_ID) return 'saucer';
   if (carId === SPIDER_ID) return 'spider';
   if (carId === LIZARD_ID) return 'lizard';

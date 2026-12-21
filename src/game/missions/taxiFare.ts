@@ -125,19 +125,21 @@ function offerTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
 export function acceptTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {
   if (!state.pending || state.active) return;
   const pending = state.pending;
-  if (state.job) world.take(state.job);
-  state.active = true;
-  state.goal = pending.goal;
-  state.meters = pending.meters;
-  state.pending = null;
-  state.pickup = null;
-  world.onOffer(null);
-  world.syncMissionVisuals(true);
-  world.say(t('taxi.start', {
-    km: formatNumber(Math.round(pending.meters / 100) / 10),
-    rate: formatNumber(TAXI_PER_KM),
-    reward: formatNumber(pending.reward),
-  }), true);
+  if (!state.job) return;
+  world.take(state.job, () => {
+    state.active = true;
+    state.goal = pending.goal;
+    state.meters = pending.meters;
+    state.pending = null;
+    state.pickup = null;
+    world.onOffer(null);
+    world.syncMissionVisuals(true);
+    world.say(t('taxi.start', {
+      km: formatNumber(Math.round(pending.meters / 100) / 10),
+      rate: formatNumber(TAXI_PER_KM),
+      reward: formatNumber(pending.reward),
+    }), true);
+  });
 }
 
 export function declineTaxiFare(state: TaxiFareState, world: TaxiFareWorld) {

@@ -34,8 +34,8 @@ const skins: SkinId[] = ['original', 'modern', 'futuristic', 'victorian'];
 /** cityWindow archetypes (shader). Not the same 0…4 as CITY_PANE or MODERN_USE. */
 const CITY_ARCH = { stucco: 0, italian: 1, portuguese: 2, southern: 3, oldEuropean: 4 } as const;
 type CityArch = (typeof CITY_ARCH)[keyof typeof CITY_ARCH];
-/** cityWindow pane: 0 plain, 1 tall/narrow, 2 framed, 3 shutters, 4 French to the floor. */
-const CITY_PANE = { plain: 0, tall: 1, framed: 2, shutters: 3, french: 4 } as const;
+/** cityWindow pane: 0 plain, 1 tall/narrow, 2 framed, 3 shutters, 4 French to the floor, 8 recessed. */
+const CITY_PANE = { plain: 0, tall: 1, framed: 2, shutters: 3, french: 4, recessed: 8 } as const;
 type CityPane = (typeof CITY_PANE)[keyof typeof CITY_PANE];
 /** blank bays: 0 none, 1 every other, 2 after pairs, 3 after threes. */
 type CityRhythm = (typeof CITY_RHYTHM)[keyof typeof CITY_RHYTHM];
@@ -117,7 +117,8 @@ function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin
   wall.plan = Math.floor(flags / OPENING_PLAN);
   wall.tall = chunk.style[a + 2];
   // an airport's buildings are futuristic under every skin (as the facade shader)
-  const style = wall.style = isAirportStyle(chunk.style[a + 1]) ? FUTURISTIC : skin === 'mixed' ? chunk.style[a] as FacadeSkin : skins.indexOf(skin) as FacadeSkin;
+  const style = wall.style = isAirportStyle(chunk.style[a + 1]) ? FUTURISTIC
+    : skin === 'mixed' ? chunk.style[a] as FacadeSkin : skin === 'southern' ? ORIGINAL : skins.indexOf(skin) as FacadeSkin;
   if (style === FUTURISTIC) {
     futureLayout(chunk, a, futureTextures);
     return;
@@ -149,6 +150,11 @@ function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin
     hx = Math.min(hx, cellW * 0.42);
     hy = Math.min(hy, cellH * 0.42);
     wall.rhythm = rhythm; wall.kind = kind;
+    if (skin === 'southern') {
+      wall.kind = CITY_PANE.recessed;
+      hx = Math.min(paneW * .5, cellW * .36);
+      hy = Math.min(paneH * .5, cellH * .31);
+    }
     if (textured) wall.hp = seeded(colors, a, 57.3);
   } else if (style === MODERN) {
     const r = seeded(colors, a, 51.7), hs = seeded(colors, a, 61.3);
@@ -285,6 +291,7 @@ function paneIn(column: number, row: number) {
   } else if (style === ORIGINAL) {
     const { rhythm, kind } = wall;
     if (rhythm === CITY_RHYTHM.everyOther && c % 2 !== 0 || rhythm === CITY_RHYTHM.skipThird && c % 3 === 2 || rhythm === CITY_RHYTHM.skipFourth && c % 4 === 3) return false;
+    if (kind === CITY_PANE.recessed) return true;
     if (kind === CITY_PANE.french && row > 0) {
       // French window: from just above the floor to the usual head height
       const bottom = -cellH * 0.5 + 0.12;

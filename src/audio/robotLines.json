@@ -17,5 +17,8 @@
   "signal": "Signal fading.",
   "reboot": "Rebooting.",
   "offline": "Powering down.",
-  "clear": "Sector clear."
+  "clear": "Sector clear.",
+  "sight": "Target in sight.",
+  "terminated": "Target terminated.",
+  "activated": "Systems activated."
 }

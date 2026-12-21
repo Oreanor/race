@@ -19,18 +19,20 @@ async function loadBody(file) {
   return scene;
 }
 
-test('procedural body paint ships without an atlas or UVs at either detail level', () => {
+test('procedural body paint ships without an atlas or UVs at every detail level', () => {
   for (const file of [
     'ferrari-diaboro.glb', 'gt40.glb', 'chevy-taxi.glb', 'fleetline-police.glb', 'lada-niva.glb',
     'ford-32-tudor.glb', 'cadillac-ambulance.glb', 'ferrari-f40.glb', 'laferrari.glb',
     'gaz-24-militia.glb', 'family-car.glb', 'datsun-280zx-turbo.glb', 'howler.glb',
     'mclaren-f1-gtr.glb', 'gallardo-police.glb', 'batmobile.glb', 'ford-31.glb',
     'double-decker.glb', 'fire-truck-no5.glb', 'optimus.glb',
+    'mustang-65.glb', 'mustang-2018.glb', 'haval-f7.glb', 'nissan-note.glb',
   ]) {
-    for (const far of [false, true]) {
+    for (const tier of ['', 'mid/', 'lod/']) {
+      const far = tier === 'lod/';
       const paint = bodyPaint(file, new THREE.Matrix4(), 4, far);
       assert.ok(paint.procedural, file);
-      const { json } = readGlb(new URL('../public/models/' + (far ? 'lod/' : '') + file, import.meta.url));
+      const { json } = readGlb(new URL('../public/models/' + tier + file, import.meta.url));
       assert.equal(json.images, undefined, file);
       assert.equal(json.textures, undefined, file);
       for (const mesh of json.meshes) for (const p of mesh.primitives) {
@@ -87,6 +89,114 @@ test('prepared wheels attach without rebuilding the body and use one mesh at a d
   const tyres = distantWheels(far, 'car');
   assert.equal(tyres.index.count / 3, 4 * 48);
   assert.equal(tyres.attributes.color.count, tyres.attributes.position.count);
+});
+
+// The hatch shares its edge with the rear screen. Test the packed files:
+// doubling a surface or losing even one triangle breaks the edge pairing.
+for (const name of ['haval-f7', 'nissan-note']) test(name + ' has a closed shell, glazed hatch and clean wheel wells at all distances', async () => {
+  for (const tier of ['', 'mid/', 'lod/']) {
+    const file = tier + name + '.glb';
+    const model = await loadBody(file);
+    model.updateMatrixWorld(true);
+    const edges = new Map(), p = new THREE.Vector3();
+    model.traverse(mesh => {
+      if (!mesh.isMesh) return;
+      const { index, attributes } = mesh.geometry;
+      const vertices = Array.from({ length: attributes.position.count }, (_, i) =>
+        p.fromBufferAttribute(attributes.position, i).applyMatrix4(mesh.matrixWorld).toArray().join());
+      for (let t = 0; t < index.count; t += 3) {
+        for (let k = 0; k < 3; k++) {
+          const a = vertices[index.getX(t+k)], b = vertices[index.getX(t+(k+1)%3)];
+          const key = a < b ? a+'|'+b : b+'|'+a;
+          const edge = edges.get(key) ?? { count: 0, winding: 0 };
+          edge.count++;
+          edge.winding += a < b ? 1 : -1;
+          edges.set(key, edge);
+        }
+      }
+    });
+    for (const [key, edge] of edges) {
+      assert.ok(edge.count === 2 && edge.winding === 0, file + ' unpaired edge ' + key);
+    }
+    const ray = new THREE.Raycaster();
+    if (name === 'nissan-note') {
+      const rear = y => {
+        ray.set(new THREE.Vector3(1100,y,0), new THREE.Vector3(-1,0,0));
+        return ray.intersectObject(model)[0];
+      };
+      for (const y of [291, 325, 347]) assert.equal(rear(y).object.name, 'glass', file);
+      const plate = rear(184).point.x;
+      assert.ok(rear(214).point.x - plate > 10 && rear(165).point.x - plate > 8, file + ' recessed plate in hatch');
+      assert.ok(rear(118).point.x > rear(214).point.x, file + ' bumper below the hatch');
+      for (const side of [-1, 1]) {
+        const pane = (x, y) => {
+          ray.set(new THREE.Vector3(x, y, side * 260), new THREE.Vector3(0, 0, -side));
+          return ray.intersectObject(model)[0].object.name;
+        };
+        // All three panes follow the arch under the roof, up to the rear corner.
+        for (const [x, top] of [[420,329], [480,348], [515,353], [600,355], [680,353],
+          [735,349], [798,342], [825,338], [848,334]]) {
+          assert.equal(pane(x, top - 1), 'glass', file + ' side glass at ' + x);
+          assert.notEqual(pane(x, top + 2), 'glass', file + ' upper seal');
+        }
+        assert.equal(pane(828, 279), 'glass', file + ' lower rear corner');
+        assert.notEqual(pane(840, 279), 'glass', file + ' rear pillar');
+      }
+    } else {
+      for (const x of [770, 820, 870, 910]) {
+        ray.set(new THREE.Vector3(x,400,0), new THREE.Vector3(0,-1,0));
+        const hit = ray.intersectObject(model)[0];
+        assert.equal(hit.object.name, 'glass', file);
+      }
+    }
+    assert.equal(model.userData.wheelMounts.length, 4);
+    for (const { x, y, r, face, width, side } of model.userData.wheelMounts) {
+      for (let i = 0; i <= 16; i++) {
+        const a = Math.PI*i/16;
+        ray.set(new THREE.Vector3(x+Math.cos(a)*r,y+Math.sin(a)*r,side*260),new THREE.Vector3(0,0,-side));
+        const hit = ray.intersectObject(model)[0];
+        assert.ok(hit && side*hit.point.z < Math.abs(face)-width, file + ' tyre clearance at ' + x);
+      }
+    }
+  }
+});
+
+test('Nissan Note is sold with plain paint and four rolling wheels, steering the front pair', async () => {
+  const { dealershipCars } = await import('../src/config/vehicle.config.ts');
+  const { decalsByDefault, hasDecals, stockBodyColor } = await import('../src/rendering/vehicleLayer/bodyPaint.ts');
+  const car = dealershipCars.find(c => c.id === '43');
+  assert.equal(car.path, '/models/nissan-note.glb');
+  assert.ok(hasDecals(car.path) && !decalsByDefault(car.path));
+  assert.equal(stockBodyColor(car.path), car.color);
+  const model = await loadBody('nissan-note.glb');
+  await fitWheels(model, 'nissan-note');
+  const wheels = model.getObjectsByProperty('name', 'wheel-steer');
+  assert.equal(wheels.length, 4);
+  rollWheels(new THREE.Group().add(model), 3, 0, 0.1, 1);
+  for (const [k, pivot] of wheels.entries()) {
+    const { wheelStyle } = pivot.getObjectByProperty('isMesh', true).userData;
+    assert.equal(wheelStyle.count, 6);
+    assert.equal(wheelStyle.lugs, 4);
+    assert.notEqual(pivot.children[0].rotation.z, 0);
+    assert.equal(pivot.rotation.y !== 0, k < 2);
+  }
+});
+
+test('Haval takes four five-spoke chrome wheels', async () => {
+  const { dealershipCars } = await import('../src/config/vehicle.config.ts');
+  const { decalsByDefault, hasDecals } = await import('../src/rendering/vehicleLayer/bodyPaint.ts');
+  const car = dealershipCars.find(c => c.id === '41');
+  assert.ok(hasDecals(car.path) && decalsByDefault(car.path));
+  const model = await loadBody('haval-f7.glb');
+  await fitWheels(model, 'haval-f7');
+  const wheels = model.getObjectsByProperty('name','wheel-steer');
+  assert.equal(wheels.length,4);
+  for (const pivot of wheels) {
+    const { wheelStyle } = pivot.getObjectByProperty('isMesh',true).userData;
+    assert.equal(wheelStyle.kind,'spokes');
+    assert.equal(wheelStyle.count,5);
+    assert.equal(wheelStyle.finish,'chrome');
+  }
 });
 
 test('both fire engine ladders have straight rails, seven spaced rungs and seated beacons at each detail level', async t => {
@@ -219,6 +329,14 @@ test('Diaboro has a single roof scoop, closed wheel wells and two banks of hollo
       const depth = (y) => hit(fittings, 1100, y, side*z, -1,0,0);
       assert.ok(depth(60) - depth(72) > 18, 'the bore is recessed behind the rim');
     }
-    for (const z of [132,181]) assert.ok(hit(fittings, 1100,168,side*z, -1,0,0) < 110, 'raised lens');
+    // Both lenses stand proud of the curved inset but sit inside the
+    // body reveal. Measure against the panel directly above each lens.
+    for (const z of [132,181]) {
+      const lens = hit(fittings, 1100,168,side*z, -1,0,0);
+      const panel = hit(fittings, 1100,190,side*z, -1,0,0);
+      const reveal = hit(model, 1100,199,side*z, -1,0,0);
+      assert.ok(panel - lens > 6 && panel - lens < 9, 'raised lens');
+      assert.ok(lens - reveal > 3 && lens - reveal < 9, 'lens inside the lip');
+    }
   }
 });

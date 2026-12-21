@@ -73,9 +73,9 @@ function pickLandmark(from: Position, list: readonly Landmark[], seed: number): 
   const candidates = list
     .map((spot) => ({ spot, d: metersBetween(from, spot.place ?? spot.position) }))
     .filter((item) => item.d >= BUS_TOUR_MIN_M && item.d <= BUS_TOUR_MAX_M)
-    .sort((a, b) => a.d - b.d);
+    .sort((a, b) => a.d - b.d || (a.spot.id < b.spot.id ? -1 : a.spot.id > b.spot.id ? 1 : 0));
   if (!candidates.length) return null;
-  const pick = candidates[Math.abs(seed) % Math.min(candidates.length, 8)];
+  const pick = candidates[Math.floor(jobRandom(seed, 1) * Math.min(candidates.length, 8))];
   return pick.spot;
 }
 
@@ -116,7 +116,7 @@ export function updateBusTour(state: BusTourState, world: BusTourWorld) {
 function offerBusTour(state: BusTourState, world: BusTourWorld) {
   if (!state.pickup || !state.job || state.active || state.pending) return;
   const from = state.pickup;
-  const dest = pickLandmark(from, world.landmarks, state.job.seed ^ 0x51a7);
+  const dest = pickLandmark(from, world.landmarks, state.job.seed);
   if (!dest) {
     world.pass(state.job);
     state.job = null;
@@ -142,25 +142,27 @@ function offerBusTour(state: BusTourState, world: BusTourWorld) {
 export function acceptBusTour(state: BusTourState, world: BusTourWorld) {
   if (!state.pending || state.active) return;
   const pending = state.pending;
-  if (state.job) world.take(state.job);
-  state.job = null;
-  state.active = true;
-  state.goal = pending.goal;
-  state.kind = pending.kind;
-  state.place = pending.place;
-  state.passengers = pending.passengers;
-  state.meters = pending.meters;
-  state.pending = null;
-  state.pickup = null;
-  world.onOffer(null);
-  world.syncMissionVisuals(true);
-  world.say(t('bus.start', {
-    n: formatNumber(pending.passengers),
-    kind: pending.place,
-    km: formatNumber(Math.round(pending.meters / 100) / 10),
-    rate: formatNumber(BUS_PER_PERSON_KM),
-    reward: formatNumber(pending.reward),
-  }), true);
+  if (!state.job) return;
+  world.take(state.job, () => {
+    state.job = null;
+    state.active = true;
+    state.goal = pending.goal;
+    state.kind = pending.kind;
+    state.place = pending.place;
+    state.passengers = pending.passengers;
+    state.meters = pending.meters;
+    state.pending = null;
+    state.pickup = null;
+    world.onOffer(null);
+    world.syncMissionVisuals(true);
+    world.say(t('bus.start', {
+      n: formatNumber(pending.passengers),
+      kind: pending.place,
+      km: formatNumber(Math.round(pending.meters / 100) / 10),
+      rate: formatNumber(BUS_PER_PERSON_KM),
+      reward: formatNumber(pending.reward),
+    }), true);
+  });
 }
 
 export function declineBusTour(state: BusTourState, world: BusTourWorld) {

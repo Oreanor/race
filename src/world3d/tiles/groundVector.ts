@@ -45,10 +45,12 @@ export type GroundMesh = {
   index: Uint16Array | Uint32Array;
   bounds?: SurfaceBounds;
   cells?: SurfaceCells;
-  /** water only: distance to the shore (m). The colours carry its kind: red 1 in a pool, green the surf (surfOn) */
+  /** Water only: distance to the shore (m). Red marks pools, green the surf, blue a low sandy seabed. */
   shore?: Float32Array;
   /** overlays only: how far into a soft edge a vertex is, 0 (solid) … 255 (gone) */
   edge?: Uint8Array;
+  /** Urban overlays: 0 ordinary, 1 residential, 2 service, 3 retail, 4 civic. */
+  yard?: Uint8Array;
 };
 
 export type GroundData = {
@@ -70,6 +72,8 @@ export type GroundData = {
   water: GroundMesh;
 };
 export type GroundHeights = Pick<GroundData, 'heights' | 'driveHeights' | 'waterLevel' | 'waterAreas'>;
+/** The planting pass uses the same coastline as the ground, before the tile leaves the worker. */
+type BuiltGround = GroundData & { onBeach?: (x: number, z: number) => boolean };
 
 /**
  * A big outline's edges (a river: thousands of them) sorted into bands of z, once an outline:
@@ -184,10 +188,15 @@ const BACKGROUND = '#93c272';
 const DESERT = '#dcc597';
 const BANK = '#cdc4ad';
 const BANK_SOIL = '#a48a6c';
+const EXPOSED_SOIL = '#bca27b';
 /** a beach strip: lighter than the stony lip of a cliff */
-const BEACH = '#efe3c2';
+export const BEACH = '#efe3c2';
+/** Metres of uninterrupted sand before grass can start to blend in. */
+const SEA_SAND_M = 8;
 /** land this close to the water (m) is a slope, not a step. A higher lip is a cliff and stays one. */
 const GENTLE_BANK = 0.9;
+/** Shore samples below this rise are pulled down to the sea in carveGround. */
+const BANK_SNAP = 1.5;
 /** A bank's lip is chamfered: a bank this high (m) over the water or more gets one. */
 const LIP_MIN = 0.35;
 /** the chamfer takes this share of the bank's height, at most LIP_MAX m */
@@ -208,8 +217,12 @@ const LIP_PIECE = 12;
 const PATH_CLEAR = 0.5;
 const GREEN = '#93c272';
 const WOOD = '#68a25e';
+const WETLAND = '#8dbf88';
+const EARTH = '#b8a07e';
 /** A wood's edge fades out over this many metres past its outline, not cut off as with a knife. */
 export const WOOD_FADE_M = 12;
+const GRASS_FADE_M = 6;
+const EARTH_FADE_M = 4;
 /** an airfield's ground, its aprons and its strips (grey keeps the plain colour in the ground shader) */
 const CONCRETE = '#cfcdc6';
 const APRON = '#bdbbb3';
@@ -232,24 +245,37 @@ function hex(c: string): Rgb {
   return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
 }
 
+const DISTRICT = /^(residential|neighbourhood|suburb|quarter)$/;
+const COURT = '#d6c6ad';
+const PLAZA = '#c9baa6';
+const CAMPUS = '#e0cab5';
+const SERVICE = '#b7bab8';
+const PARKING = '#acadab';
+
+function isParking(cls: string, sub: string) {
+  return cls === 'parking' || sub === 'parking';
+}
+
 export function landColor(layer: string, cls: string, sub: string): string | null {
   // a historic site or a protected area (Giza's plateau, a UNESCO zone) says nothing of what grows there
   if (layer === 'park') return cls === 'historic' || cls === 'protected_area' ? null : GREEN;
   if (layer === 'landcover') {
     if (cls === 'wood') return WOOD;
-    if (cls === 'sand') return '#efe3c2';
+    if (cls === 'sand' || cls === 'beach') return BEACH;
     if (cls === 'rock') return '#d6d2c8';
     if (cls === 'ice') return '#f3f6f6';
-    if (cls === 'wetland') return '#8dbf88';
+    if (cls === 'wetland') return WETLAND;
     return GREEN;
   }
-  if (/park|grass|cemetery|pitch|playground|garden/.test(cls) || /park|garden/.test(sub)) return GREEN;
-  if (/residential|neighbourhood|suburb|quarter/.test(cls)) return '#e5e2da';
-  if (/school|hospital|university|college|kindergarten|library/.test(cls)) return '#f8dfda';
-  if (/commercial|retail|industrial|railway|military/.test(cls)) return '#e3e0d8';
+  if (isParking(cls, sub)) return PARKING;
+  if (/park(?!ing)|grass|cemetery|pitch|playground|garden/.test(cls) || /park(?!ing)|garden/.test(sub)) return GREEN;
+  if (DISTRICT.test(cls)) return COURT;
+  if (/school|hospital|university|college|kindergarten|library/.test(cls)) return CAMPUS;
+  if (/commercial|retail/.test(cls)) return PLAZA;
+  if (/industrial|railway|military/.test(cls)) return SERVICE;
   if (/stadium|track/.test(cls)) return '#d5d3c9';
   // bare earth: building sites, waste ground, tips and pits (the ground shader gives it soil)
-  if (/construction|brownfield|greenfield|landfill|quarry/.test(cls)) return '#b8a07e';
+  if (/construction|brownfield|greenfield|landfill|quarry/.test(cls)) return EARTH;
   return null;
 }
 
@@ -262,14 +288,14 @@ class Builder {
   /** by vertex, only those of a soft edge */
   edge = new Map<number, number>();
   /** Convex polygon (x, z, height), fan-triangulated, facing up. `fade`: 0 … 1, how far a point is into a soft edge. */
-  polygon(points: [number, number, number][], rgb: Rgb, shore?: number[], tint?: (x: number, z: number) => Rgb, fade?: (x: number, z: number) => number) {
+  polygon(points: [number, number, number][], rgb: Rgb, shore?: number[], tint?: (x: number, z: number, h: number) => Rgb, fade?: (x: number, z: number) => number) {
     if (points.length < 3) return;
     const start = this.positions.length / 3;
     for (let i = 0; i < points.length; i++) {
       const [x, z, h] = points[i];
       this.positions.push(x, 0, z);
       this.ground.push(h);
-      const color = tint ? tint(x, z) : rgb;
+      const color = tint ? tint(x, z, h) : rgb;
       this.colors.push(color[0], color[1], color[2]);
       if (shore) this.shore.push(shore[i]);
       if (fade) this.edge.set(start + i, Math.round(255 * Math.max(0, Math.min(1, fade(x, z)))));
@@ -335,7 +361,7 @@ export { roadSegments };
  * side). Edges along the line the source cut the wood at, on or past the tile's border, get none:
  * the next tile draws the wood on from there. A real edge just past the border still fades into this tile.
  */
-export function featherBands(rings: Pt[][], width: number, span: number): { band: Pt[]; fade: (x: number, z: number) => number }[] {
+export function featherBands(rings: Pt[][], width: number, span: number, include?: (p: Pt, q: Pt) => boolean): { band: Pt[]; fade: (x: number, z: number) => number }[] {
   const out: { band: Pt[]; fade: (x: number, z: number) => number }[] = [];
   const eps = span * 1e-4;
   rings.forEach((ring, r) => {
@@ -374,6 +400,7 @@ export function featherBands(rings: Pt[][], width: number, span: number): { band
       const nrm = normals[i];
       if (!nrm) return;
       const q = pts[(i + 1) % count];
+      if (include && !include(p, q)) return;
       let band: Pt[] = [p, q, [q[0] + nrm[0] * width, q[1] + nrm[1] * width], [p[0] + nrm[0] * width, p[1] + nrm[1] * width]];
       band = splitInner(splitInner(band, (i - 1 + count) % count, q), i, p);
       if (band.length >= 3) out.push({ band, fade: (x, z) => ((x - p[0]) * nrm[0] + (z - p[1]) * nrm[1]) / width });
@@ -495,14 +522,17 @@ class SegmentGrid {
         if (list) list.push(index); else this.cells.set(k, [index]);
       }
   }
-  /** Distance to the nearest segment, capped at the grid's reach. */
-  distance(x: number, z: number) {
+  /** Distance to the nearest segment. Only hits inside the reach write a closest point. */
+  distance(x: number, z: number, closest?: Pt) {
     let best = this.reach;
     for (const index of this.cells.get(this.key(Math.floor(x / this.size), Math.floor(z / this.size))) ?? []) {
       const [a, b] = this.segs[index];
       const dx = b[0] - a[0], dz = b[1] - a[1];
       const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1)));
-      best = Math.min(best, Math.hypot(x - a[0] - t * dx, z - a[1] - t * dz));
+      const d = Math.hypot(x - a[0] - t * dx, z - a[1] - t * dz);
+      if (d >= best) continue;
+      best = d;
+      if (closest) { closest[0] = a[0] + t * dx; closest[1] = a[1] + t * dz; }
     }
     return best;
   }
@@ -581,16 +611,9 @@ export function surfOn(sand: number) {
   return Math.round(255 * (0.4 + 0.6 * t * t * (3 - 2 * t)));
 }
 
-/** Intermediate grids are immutable once shared with another tile's filter. */
-export function surveyGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number) {
-  const n = grid + 1;
-  const cs = span / grid;
-  const H = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) H[j * n + i] = dem ? sampleDem(dem, i / grid * DEM_SIZE, j / grid * DEM_SIZE) : 0;
-  const heightAt = terrainSampler(H, grid, cs);
-
-  // polygons of a layer, in tile-local mercator meters
-  const polygonsOf = (name: string, only?: string) => {
+/** Polygons of a layer in tile-local Mercator metres. */
+function polygonReader(vt: VectorTile, span: number) {
+  return (name: string, only?: string) => {
     const layer = vt.layers[name];
     const out: { rings: Pt[][]; props: Record<string, unknown> }[] = [];
     if (!layer) return out;
@@ -605,6 +628,16 @@ export function surveyGround(vt: VectorTile, span: number, grid: number, dem: Fl
     }
     return out;
   };
+}
+
+/** Intermediate grids are immutable once shared with another tile's filter. */
+export function surveyGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number) {
+  const n = grid + 1;
+  const cs = span / grid;
+  const H = new Float32Array(n * n);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) H[j * n + i] = dem ? sampleDem(dem, i / grid * DEM_SIZE, j / grid * DEM_SIZE) : 0;
+  const heightAt = terrainSampler(H, grid, cs);
+  const polygonsOf = polygonReader(vt, span);
   const onRoad = roadMask(grid, cs, roadSegments(vt, span, metersScale));
 
   // ---- water: level from the banks, carve the bed --------------------------
@@ -824,10 +857,12 @@ export function carveGround(survey: Survey) {
           waterLevel[j * n + i] = Number.isFinite(waterLevel[j * n + i])
             ? Math.max(waterLevel[j * n + i], level)
             : level;
-        } else if (!w.pool && Math.abs(H[j * n + i] - level) < 1.5 && nearShore(i * cs, j * cs)) {
+        } else if (!w.pool && Math.abs(H[j * n + i] - level) < BANK_SNAP && nearShore(i * cs, j * cs)) {
           // Only the low bank shares the water's height range. A hillside or a lower
           // terrace beside the pond keeps its own elevation.
-          H[j * n + i] = Math.min(H[j * n + i], level - 0.08);
+          // A level beach meets the sea exactly. Dipping it like a riverbank
+          // exposes an 8 cm vertical face through the last wash of the waves.
+          H[j * n + i] = Math.min(H[j * n + i], w.ocean ? level : level - 0.08);
           // remember the water next door so roads can stay above it
           waterLevel[j * n + i] = Number.isFinite(waterLevel[j * n + i])
             ? Math.max(waterLevel[j * n + i], level)
@@ -842,6 +877,7 @@ export function carveGround(survey: Survey) {
 type Prepared = ReturnType<typeof carveGround>;
 
 type GroundContext = (dx: number, dy: number) => Prepared | undefined;
+type VectorContext = (dx: number, dy: number) => VectorTile | undefined;
 
 // A repeated local fit spreads with the square root of the pass count.
 // Keep at least the reach of three passes on a 24 m grid as Mercator
@@ -907,9 +943,9 @@ function smoothRoads(own: Prepared, grid: number, cell: number, north?: number, 
   return { H, waterLevel, halo: { field, blocked, pad, stride } };
 }
 
-export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly?: false, corner?: [number, number], context?: GroundContext): GroundData;
+export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly?: false, corner?: [number, number], context?: GroundContext, vectors?: VectorContext): BuiltGround;
 export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly: true, corner?: [number, number], context?: GroundContext): GroundHeights;
-export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly = false, corner?: [number, number], context?: GroundContext): GroundData | GroundHeights {
+export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly = false, corner?: [number, number], context?: GroundContext, vectors?: VectorContext): BuiltGround | GroundHeights {
   const n = grid + 1, cs = span / grid;
   let prepared = context?.(0, 0);
   if (!prepared) {
@@ -988,7 +1024,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   // rounded top of a cupcake, flattened. Two faces cut along lines parallel to each shore
   // segment, in the cells within reach of it (cut like shore cells, so nothing cracks).
   // A low bank gets a small chamfer, a pool none. The car drives on the grid, not on it.
-  type Lip = { a: Pt; b: Pt; c: number; d: number; nx: number; nz: number; box: readonly [number, number, number, number] };
+  type Lip = { a: Pt; b: Pt; c: number; d: number; nx: number; nz: number; water: WaterArea };
   const lips = new Map<number, Lip[]>();
   {
     const nudge = cs * 1e-3, wetAt = (x: number, z: number) => waterAreaIn(waterAreas, x, z);
@@ -1080,22 +1116,23 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
           if (wetAt(mx + px * nudge, mz + pz * nudge)) { px = -px; pz = -pz; } // towards the land
           if (wetAt(mx + px * nudge, mz + pz * nudge)) continue; // water on both sides
           if (nx * px + nz * pz < 0) { nx = -nx; nz = -nz; }
-          const rise = bankAt(mx + px * nudge, mz + pz * nudge) - surfaceAt(waterAreas[k], mx, mz);
-          if (!(rise > LIP_MIN)) continue;
-          const full = Math.min(LIP_SHARE * rise, LIP_MAX);
-          // a long run in short lengths, so a road by one end narrows the chamfer only there
+          // Use local heights and road clearance. A straight run can have
+          // a bluff at one end and a flat beach or a quay at the other.
           const count = Math.max(1, Math.ceil(len * metersScale / LIP_PIECE));
           for (let s = 0; s < count; s++) {
             const a1: Pt = [a[0] + dx * s / count, a[1] + dz * s / count];
             const b1: Pt = [a[0] + dx * (s + 1) / count, a[1] + dz * (s + 1) / count];
-            let c = full, d = c * LIP_WIDTH / metersScale;
+            const x = (a1[0] + b1[0]) / 2, z = (a1[1] + b1[1]) / 2;
+            const rise = bankAt(x + nx * nudge, z + nz * nudge) - surfaceAt(waterAreas[k], x, z);
+            if (!(rise > LIP_MIN)) continue;
+            let c = Math.min(LIP_SHARE * rise, LIP_MAX), d = c * LIP_WIDTH / metersScale;
             const room = roomBy(a1, b1);
             if (room < d) { d = Math.max(0, room); c = d * metersScale / LIP_WIDTH; }
             if (c < LIP_SHARE * LIP_MIN) continue;
             // the real shore lies within the tolerance of the run
             const reach = d * 1.02 + tolerance;
             const box = [Math.min(a1[0], b1[0]) - reach, Math.min(a1[1], b1[1]) - reach, Math.max(a1[0], b1[0]) + reach, Math.max(a1[1], b1[1]) + reach] as const;
-            const lip: Lip = { a: a1, b: b1, c, d, nx, nz, box };
+            const lip: Lip = { a: a1, b: b1, c, d, nx, nz, water: waterAreas[k] };
             const i0 = Math.max(0, Math.floor(box[0] / cs)), i1 = Math.min(grid - 1, Math.floor(box[2] / cs));
             const j0 = Math.max(0, Math.floor(box[1] / cs)), j1 = Math.min(grid - 1, Math.floor(box[3] / cs));
             for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) {
@@ -1112,15 +1149,18 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     });
   }
   /** how far the land at (x, z) sinks under the chamfer of the banks reaching that cell */
-  const lipDrop = (x: number, z: number, key: number) => {
+  const lipDrop = (x: number, z: number, key: number, height: number) => {
     let drop = 0;
-    for (const { a, b, c, d } of lips.get(key) ?? []) {
+    for (const { a, b, c, d, water } of lips.get(key) ?? []) {
       const dx = b[0] - a[0], dz = b[1] - a[1];
       const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz)));
       const s = Math.hypot(x - a[0] - t * dx, z - a[1] - t * dz) / d;
       if (s >= 1) continue;
       const f = s < LIP_KNEE ? 1 - (1 - LIP_BEND) * s / LIP_KNEE : LIP_BEND * (1 - s) / (1 - LIP_KNEE);
-      drop = Math.max(drop, c * f);
+      // One straight run may descend from a cliff all the way to a beach.
+      // Taper its bevel with the local rise, so it cannot cut under the surf.
+      const rise = height - surfaceAt(water, x, z);
+      drop = Math.max(drop, Math.min(c, rise * LIP_SHARE) * f);
     }
     return drop;
   };
@@ -1156,25 +1196,45 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   // of sand. Include the neighbouring shores even on a completely dry tile.
   const bankWidth = 1.8 * cs;
   const banks = new SegmentGrid(cs, bankWidth);
+  const sandWidth = SEA_SAND_M / metersScale;
+  const coastReach = sandWidth + cs * Math.SQRT2;
+  const reach = Math.max(bankWidth, coastReach);
+  let coastline: SegmentGrid | undefined;
   for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
     const source = dx || dy ? context?.(dx, dy) : prepared;
-    if (!source) continue;
+    // A missing DEM leaves no prepared grid. The vector coastline alone is
+    // enough for a beach, without feeding invented heights to the road solver.
+    const raw = !source && vectors?.(dx, dy);
+    const nearby = source?.waters ?? (raw && polygonReader(raw, span)('water', 'ocean')
+      .map(({ rings }) => ({ rings, ocean: true, box: null })));
+    if (!nearby) continue;
     const ox = dx * span, oz = dy * span;
-    const x0 = -ox - bankWidth, x1 = span - ox + bankWidth;
-    const z0 = -oz - bankWidth, z1 = span - oz + bankWidth;
-    for (const { rings, box } of source.waters) {
-      if (box[0] > x1 || box[2] < x0 || box[1] > z1 || box[3] < z0) continue;
+    const x0 = -ox - reach, x1 = span - ox + reach;
+    const z0 = -oz - reach, z1 = span - oz + reach;
+    for (const { rings, box, ocean } of nearby) {
+      if (box && (box[0] > x1 || box[2] < x0 || box[1] > z1 || box[3] < z0)) continue;
       for (const ring of rings) for (let i = 0; i < ring.length; i++) {
         const a = ring[i], b = ring[(i + 1) % ring.length];
         if (Math.min(a[0], b[0]) > x1 || Math.max(a[0], b[0]) < x0 ||
             Math.min(a[1], b[1]) > z1 || Math.max(a[1], b[1]) < z0) continue;
         // Clip each tile's padded vector data to its own square.
         const edge = clipSegment(a[0], a[1], b[0], b[1], span);
-        if (edge) banks.add([edge[0] + ox, edge[1] + oz], [edge[2] + ox, edge[3] + oz]);
+        if (!edge) continue;
+        const segments = ocean ? (coastline ??= new SegmentGrid(cs, coastReach)) : banks;
+        segments.add([edge[0] + ox, edge[1] + oz], [edge[2] + ox, edge[3] + oz]);
       }
     }
   }
   const base = hex(BACKGROUND), bank = hex(BANK), sand = hex(DESERT), beach = hex(BEACH);
+  const exposed = hex(EXPOSED_SOIL);
+  // Follow the existing fold. Only the steep outer face loses its turf,
+  // with the same earth colour at the top of the wall and on every lawn.
+  const rimColor = (cover: Rgb, drop: number): Rgb => {
+    const t = (drop - GENTLE_BANK * LIP_SHARE) / (2 * LIP_SHARE);
+    if (t <= 0) return cover;
+    if (t >= 1) return exposed;
+    return cover.map((c, i) => Math.round(c + (exposed[i] - c) * t)) as Rgb;
+  };
   const pools = waters.filter((w) => w.pool);
   const inPool = (x: number, z: number) => pools.some((w) => x >= w.box[0] && x <= w.box[2] && z >= w.box[1] && z <= w.box[3] && inside(x, z, w.rings));
   /** the water beside a land point, and how high the bank there stands over it. Pools are not shores. */
@@ -1200,6 +1260,23 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     const stand = Number.isFinite(lip) ? lip : bankAt(x, z);
     return Number.isFinite(level) && stand - level < GENTLE_BANK;
   };
+  // Where a beach ends against a bluff the triangles interpolate between
+  // sea level and the first unsnapped bank. Fade up that short slope too.
+  const seaBlend = (x: number, z: number) => {
+    if (!coastline) return 1;
+    const d = coastline.distance(x, z);
+    if (d >= coastReach) return 1;
+    const h = bankAt(x, z);
+    if (h >= BANK_SNAP) return 1;
+    const inland = Math.max(0, (d - sandWidth) / (coastReach - sandWidth));
+    const uphill = Math.max(0, (h - GENTLE_BANK) / (BANK_SNAP - GENTLE_BANK));
+    return inland + uphill * (1 - inland);
+  };
+  const onBeach = coastline && ((x: number, z: number) => seaBlend(x, z) === 0);
+  const landBlend = (x: number, z: number, sea = seaBlend(x, z)) => {
+    const t = banks.distance(x, z) / bankWidth;
+    return Math.min(sea, t < 1 && gentleAt(x, z) ? t : 1);
+  };
   const deg = 180 / Math.PI / EARTH_RADIUS;
   const polar = corner && (Math.abs(latFromMercator(corner[1])) >= POLAR || Math.abs(latFromMercator(corner[1] - span)) >= POLAR);
   const moss = (x: number, z: number): Rgb => {
@@ -1211,13 +1288,11 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     const t = tundraCover(corner![0] + x, corner![1] - z);
     return [Math.round(184 - 78 * t), Math.round(187 - 48 * t), Math.round(137 - 61 * t)];
   };
+  let hasDesert = false;
   const landColorAt = (x: number, z: number): Rgb => {
-    let t = banks.distance(x, z) / bankWidth;
-    // a beach is sand, feathered back into the land; a high bank keeps the land's own
-    // cover right over its chamfered lip, and only the cut wall shows the soil
-    const gentle = t < 1 && gentleAt(x, z);
-    if (!gentle) t = 1;
-    const lip = !polar && gentle ? beach : bank;
+    // Sand gives way to the local ground both inland and up a rising bank.
+    const sea = seaBlend(x, z), t = landBlend(x, z, sea);
+    const lip = polar && sea === 1 ? bank : beach;
     if (t === 0) return lip;
     if (polar) {
       const cover = moss(x, z);
@@ -1225,16 +1300,64 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       return cover.map((c, i) => Math.round(lip[i] + t * (c - lip[i]))) as Rgb;
     }
     const arid = corner ? desertness((corner[0] + x) * deg, latFromMercator(corner[1] - z)) : 0;
+    if (arid) hasDesert = true;
     if (t === 1 && !arid) return base;
     const channel = (k: number) => Math.round(lip[k] + t * (base[k] + arid * (sand[k] - base[k]) - lip[k]));
     return [channel(0), channel(1), channel(2)];
   };
   /** grass and woods thin out over a beach, so the sand shows; a cliff's cover stays */
   const beachFade = (x: number, z: number) => {
-    const u = banks.distance(x, z) / bankWidth;
-    if (u >= 1 || !gentleAt(x, z)) return 0;
-    const s = u * u * (3 - 2 * u);
-    return 1 - s;
+    const u = landBlend(x, z);
+    return 1 - u * u * (3 - 2 * u);
+  };
+
+  // A terrain cell can be much wider than the sand. Put vertices at its
+  // inland edge, or interpolation brings the grass right back to the water.
+  const beachCells = new Set<number>();
+  if (coastline) for (let j = 0; j < grid; j++) for (let i = 0; i < grid; i++) {
+    const k = j * n + i;
+    if (Math.min(driveHeights[k], driveHeights[k + 1], driveHeights[k + n], driveHeights[k + n + 1]) >= BANK_SNAP) continue;
+    if (coastline.distance((i + 0.5) * cs, (j + 0.5) * cs) > sandWidth + cs * Math.SQRT1_2) continue;
+    const key = j * grid + i;
+    beachCells.add(key);
+    if (!shoreCells.has(key)) shoreCells.set(key, []);
+  }
+  const cutContour = (piece: Pt[], d: number[]): Pt[][] => {
+    if (!d.some(v => v < 0) || !d.some(v => v > 0)) return [piece];
+    // At a bend the contour can cross a polygon more than twice. Keep
+    // the same triangle fan as the ground, so every cut stays convex.
+    if (piece.length > 3) {
+      const out: Pt[][] = [];
+      for (let i = 1; i + 1 < piece.length; i++) {
+        out.push(...cutContour([piece[0], piece[i], piece[i + 1]], [d[0], d[i], d[i + 1]]));
+      }
+      return out;
+    }
+    const inner: Pt[] = [], outer: Pt[] = [];
+    for (let i = 0; i < piece.length; i++) {
+      const j = (i + 1) % piece.length, a = piece[i], b = piece[j];
+      if (d[i] <= 0) inner.push(a);
+      if (d[i] >= 0) outer.push(a);
+      if (d[i] * d[j] >= 0) continue;
+      const t = d[i] / (d[i] - d[j]);
+      const p: Pt = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+      inner.push(p);
+      outer.push(p);
+    }
+    return [inner, outer];
+  };
+  const cutBeach = (piece: Pt[], wet: boolean): Pt[][] => {
+    // Both ends of the uphill fade must follow the same contours on
+    // terrain, lawns and the wall emitted from the wet side.
+    const top = piece.map(p => bankAt(...p) - BANK_SNAP);
+    if (top.every(h => h >= 0)) return [piece];
+    return cutContour(piece, top).flatMap(slope => {
+      const rise = slope.map(p => bankAt(...p) - (GENTLE_BANK - 1e-6));
+      if (rise.every(h => h >= 0)) return [slope];
+      const parts = cutContour(slope, rise);
+      return wet ? parts : parts.flatMap(part =>
+        cutContour(part, part.map(([x, z]) => coastline!.distance(x, z) - sandWidth)));
+    });
   };
 
   // ---- terrain: grid with a stony bank colour next to water ----------------
@@ -1353,38 +1476,39 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       return positions.length / 3 - 1;
     };
     const wall = (p: Pt, q: Pt, bottomP: number, bottomQ: number, topP: number, topQ: number) => {
-      const a = vertex(p, bottomP, soil), b = vertex(q, bottomQ, soil);
-      const c = vertex(p, topP), d = vertex(q, topQ);
+      const sandP = onBeach?.(...p), sandQ = onBeach?.(...q);
+      const a = vertex(p, bottomP, sandP ? beach : soil), b = vertex(q, bottomQ, sandQ ? beach : soil);
+      const c = vertex(p, topP, sandP ? beach : exposed), d = vertex(q, topQ, sandQ ? beach : exposed);
       index.push(a, b, c, b, d, c, a, c, b, b, c, d);
     };
     const nudge = cs * 1e-3;
     // the land side sees no river bed: a wet grid point stands at the height of the dry
     // ones round it, so the bank runs level to the shoreline and drops there in one wall
     // (not a slope into the water first, and a second step at the shore)
-    const dry = driveHeights;
-    const dryPlane = (p: Pt, ci: number, cj: number, upper: boolean) => {
-      const u = p[0] / cs - ci, v = p[1] / cs - cj;
-      const ha = dry[cj * n + ci], hb = dry[cj * n + ci + 1], hc = dry[(cj + 1) * n + ci], hd = dry[(cj + 1) * n + ci + 1];
-      return upper ? hd + (hc - hd) * (1 - u) + (hb - hd) * (1 - v) : ha + (hb - ha) * u + (hc - ha) * v;
+    const landHeight = (p: Pt, key: number) => {
+      const h = bankAt(...p);
+      return h - lipDrop(...p, key, h);
     };
     const wetPiece = (piece: Pt[]) => {
       let cx = 0, cz = 0;
       for (const p of piece) { cx += p[0]; cz += p[1]; }
       return !!waterAt(cx / piece.length, cz / piece.length);
     };
-    const flat = overlay;
-    overlay = (piece, ci, cj, upper, emit) => {
-      const segments = shoreCells.get(cj * grid + ci);
-      if (!segments) return flat(piece, ci, cj, upper, emit);
-      let pieces: Pt[][] = [piece];
-      const key = cj * grid + ci;
+    const shorePieces = (piece: Pt[], key: number, segments: [Pt, Pt][]) => {
+      let pieces = [piece];
       for (const segment of segments) pieces = split(pieces, segment);
       pieces = lipCut(pieces, key, wetPiece);
-      for (const part of pieces) {
-        let cx = 0, cz = 0;
-        for (const p of part) { cx += p[0]; cz += p[1]; }
-        if (waterAt(cx / part.length, cz / part.length)) continue;
-        emit(part.map((p) => [p[0], p[1], dryPlane(p, ci, cj, upper) - lipDrop(p[0], p[1], key)]));
+      if (!beachCells.has(key)) return pieces;
+      return pieces.flatMap(part => cutBeach(part, wetPiece(part)));
+    };
+    const flat = overlay;
+    overlay = (piece, ci, cj, upper, emit) => {
+      const key = cj * grid + ci;
+      const segments = shoreCells.get(key);
+      if (!segments) return flat(piece, ci, cj, upper, emit);
+      for (const part of shorePieces(piece, key, segments)) {
+        if (wetPiece(part)) continue;
+        emit(part.map((p) => [p[0], p[1], landHeight(p, key)]));
       }
     };
     for (const [key, segments] of shoreCells) {
@@ -1395,18 +1519,15 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
         [[[x0 + cs, z0], [x0, z0 + cs], [x0 + cs, z0 + cs]], true],
       ];
       for (const [triangle, upper] of halves) {
-        let pieces: Pt[][] = [triangle];
-        for (const segment of segments) pieces = split(pieces, segment);
-        pieces = lipCut(pieces, key, wetPiece);
-        for (const piece of pieces) {
+        for (const piece of shorePieces(triangle, key, segments)) {
           let cx = 0, cz = 0;
           for (const p of piece) { cx += p[0]; cz += p[1]; }
           const water = waterAt(cx / piece.length, cz / piece.length);
           const surface = water && piece.map((p) => surfaceAt(water, ...p));
           // the land lowered by the chamfer, and the wall's top with it
-          const land = piece.map((p) => dryPlane(p, ci, cj, upper) - lipDrop(p[0], p[1], key));
+          const land = piece.map(p => landHeight(p, key));
           const heights = surface ? piece.map((p, i) => Math.min(plane(p, ci, cj, upper), surface[i] - 0.05)) : land;
-          const ids = piece.map((p, i) => vertex(p, heights[i], surface ? bank : landColorAt(p[0], p[1])));
+          const ids = piece.map((p, i) => vertex(p, heights[i], surface ? bank : rimColor(landColorAt(...p), bankAt(...p) - land[i])));
           for (let i = 1; i + 1 < ids.length; i++) index.push(ids[0], ids[i], ids[i + 1]);
           if (!surface) continue;
           for (let i = 0; i < piece.length; i++) {
@@ -1439,23 +1560,75 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   // upload of the ground material's uniforms, were one)
   const layers: GroundMesh[] = [];
   const b = new Builder();
-  // the tiles give a field before the stadium or the quarter it lies in: the field goes over them
-  const rank = (cls: unknown) => ['stadium', 'track', 'pitch'].indexOf(String(cls));
+  // Broad zoning first, then specific plots, gardens and marked surfaces.
+  // Never rely on the order in which the map server supplied the features.
+  const rank = (props: Record<string, unknown>) => {
+    const cls = String(props.class ?? '');
+    if (isParking(cls, String(props.subclass ?? ''))) return 7;
+    if (DISTRICT.test(cls)) return 0;
+    if (/commercial|industrial|railway|military/.test(cls)) return 1;
+    if (/retail|school|hospital|university|college|kindergarten|library/.test(cls)) return 2;
+    return 4 + ['stadium', 'track', 'pitch'].indexOf(cls);
+  };
+  const yards: [number, number, number][] = [];
+  const seaFade = (x: number, z: number) => 1 - seaBlend(x, z);
+  // A meadow can spread several metres into other natural ground. Across
+  // paving only allow tufts at the very edge, keeping paths and lots clear.
+  const contrast = new Set(beachCells);
+  const urban = new Set<number>();
+  const grassWidth = GRASS_FADE_M / metersScale;
+  const nearCells = (cells: Set<number>, p: Pt, q: Pt) => {
+    const x0 = Math.max(0, Math.floor((Math.min(p[0], q[0]) - grassWidth) / cs));
+    const z0 = Math.max(0, Math.floor((Math.min(p[1], q[1]) - grassWidth) / cs));
+    const x1 = Math.min(grid - 1, Math.floor((Math.max(p[0], q[0]) + grassWidth) / cs));
+    const z1 = Math.min(grid - 1, Math.floor((Math.max(p[1], q[1]) + grassWidth) / cs));
+    for (let j = z0; j <= z1; j++) for (let i = x0; i <= x1; i++) if (cells.has(j * grid + i)) return true;
+    return false;
+  };
   for (const name of ['landuse', 'landcover', 'park']) {
     const areas = polygonsOf(name);
-    if (name === 'landuse') areas.sort((p, q) => rank(p.props.class) - rank(q.props.class));
+    if (name === 'landuse') areas.sort((p, q) => rank(p.props) - rank(q.props));
     for (const { rings, props } of areas) {
       const color = landColor(name, String(props.class ?? ''), String(props.subclass ?? ''));
       if (!color) continue;
       const rgb = hex(color);
+      const yard = color === COURT ? 1 : color === SERVICE ? 2 : color === PLAZA ? 3 : color === CAMPUS ? 4 : 0;
+      const hard = yard !== 0 || color === PARKING;
+      const verdant = color === GREEN || color === WOOD || color === WETLAND;
+      const contrasting = color === WOOD || color === WETLAND || color === EARTH || color === BEACH;
       const tint = polar && (color === GREEN || color === WOOD) ? moss : undefined;
-      // grass and woods give way to a sand strip on a low shore; a cliff keeps its cover
-      const verdant = color === GREEN || color === WOOD || color === '#8dbf88';
-      const fade = verdant ? beachFade : undefined;
-      drape(rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb, undefined, tint, fade)));
-      if (color !== WOOD) continue;
-      for (const { band, fade } of featherBands(rings, WOOD_FADE_M / metersScale, span)) {
-        drape([band], (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb, undefined, tint, fade)));
+      const rim = (x: number, z: number, h: number) => rimColor(tint ? tint(x, z) : rgb, bankAt(x, z) - h);
+      const fade = verdant ? beachFade : coastline && color !== BEACH ? seaFade : undefined;
+      const draw = (outline: Pt[][], edge?: (x: number, z: number) => number) =>
+        drape(outline, (piece, ci, cj, upper) => {
+          const key = cj * grid + ci;
+          if (contrasting) contrast.add(key);
+          if (hard) urban.add(key);
+          const paint = verdant && lips.has(key) ? rim : tint;
+          overlay(piece, ci, cj, upper, points => b.polygon(points, rgb, undefined, paint, edge));
+        });
+      const feather = (metres: number, include?: (p: Pt, q: Pt) => boolean) => {
+        for (const { band, fade: outward } of featherBands(rings, metres / metersScale, span, include)) {
+          draw([band], fade ? (x, z) => Math.max(outward(x, z), fade(x, z)) : outward);
+        }
+      };
+      const start = b.ground.length;
+      draw(rings, fade);
+      // Narrow transition at the edge of a district. Individual lots
+      // within it keep their own boundaries and their own material.
+      if (color === COURT) feather(0.32);
+      if (yard && b.ground.length > start) yards.push([start, b.ground.length, yard]);
+      // The top polygon needs its own fade even if a wood under it already
+      // has one. Keep playing fields, paving and airfield markings crisp.
+      const width = color === WOOD ? WOOD_FADE_M : color === EARTH || color === BEACH ? EARTH_FADE_M
+        : verdant && props.class !== 'pitch' && props.class !== 'playground' ? GRASS_FADE_M : 0;
+      if (!width) continue;
+      if (color === GREEN) {
+        const byPaving = (p: Pt, q: Pt) => urban.size > 0 && nearCells(urban, p, q);
+        if (urban.size) feather(0.44, byPaving);
+        if (contrast.size || hasDesert) feather(width, (p, q) => !byPaving(p, q) && (hasDesert || nearCells(contrast, p, q)));
+      } else {
+        feather(width);
       }
     }
   }
@@ -1491,7 +1664,12 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       }
     }
   }
-  layers.push(b.done());
+  const cover = b.done();
+  if (yards.length) {
+    cover.yard = new Uint8Array(cover.ground.length);
+    for (const [start, end, yard] of yards) cover.yard.fill(yard, start, end);
+  }
+  layers.push(cover);
 
   // ---- water: at the local bank level, with the distance to the shore -------------
   const water = new Builder();
@@ -1505,43 +1683,66 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     const shore = new SegmentGrid(reach, reach), sands = new SegmentGrid(far, far);
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       const source = dx || dy ? context?.(dx, dy) : prepared;
-      if (!source) continue;
+      const raw = !source && vectors?.(dx, dy);
+      const read = source?.polygonsOf ?? (raw && polygonReader(raw, span));
+      if (!read) continue;
       const ox = dx * span, oz = dy * span;
+      // The coast can run exactly along a tile edge. Only treat that
+      // edge as a beach when the tile opposite it is known to be dry.
+      const facesLand = (a: Pt, b: Pt) => {
+        const side = (i: number) => a[i] !== b[i] ? 0 : a[i] === 0 ? -1 : a[i] === span ? 1 : 0;
+        const x = side(0), z = side(1);
+        if (!x && !z) return false;
+        const other = context?.(dx + x, dy + z);
+        if (other) return !other.waters.length;
+        const tile = vectors?.(dx + x, dy + z);
+        return !!tile && !tile.layers.water;
+      };
       const add = (to: SegmentGrid, rings: Pt[][], within: number, keep?: (a: Pt, b: Pt) => boolean) => {
         for (const ring of rings) for (let i = 0; i < ring.length; i++) {
           const a = ring[i], b = ring[(i + 1) % ring.length];
           if (Math.min(a[0], b[0]) + ox > span + within || Math.max(a[0], b[0]) + ox < -within ||
               Math.min(a[1], b[1]) + oz > span + within || Math.max(a[1], b[1]) + oz < -within) continue;
-          if (onBorder(a, b) || keep && !keep(a, b)) continue;
+          if (onBorder(a, b) && (to !== shore || !facesLand(a, b))) continue;
+          if (keep && !keep(a, b)) continue;
           // a neighbour's padding repeats what its own neighbours have
           const edge = dx || dy ? clipSegment(a[0], a[1], b[0], b[1], span) : [a[0], a[1], b[0], b[1]];
           if (edge) to.add([edge[0] + ox, edge[1] + oz], [edge[2] + ox, edge[3] + oz]);
         }
       };
-      source.waters.forEach((w, k) => { if (w.ocean) add(shore, w.rings, reach, (a, b) => source.across(k, a, b) < 0); });
-      for (const { rings } of source.polygonsOf('landcover', 'sand')) add(sands, rings, far);
+      if (source) source.waters.forEach((w, k) => { if (w.ocean) add(shore, w.rings, reach, (a, b) => source.across(k, a, b) < 0); });
+      else for (const { rings } of read('water', 'ocean')) add(shore, rings, reach);
+      for (const { rings } of read('landcover', 'sand')) add(sands, rings, far);
     }
-    return { shore, sands };
+    return { shore, sands, reach };
   };
   // tile-border edges are cuts, not shores
   const onBorder = (a: Pt, b: Pt) => (a[0] <= 0.5 && b[0] <= 0.5) || (a[0] >= span - 0.5 && b[0] >= span - 0.5) || (a[1] <= 0.5 && b[1] <= 0.5) || (a[1] >= span - 0.5 && b[1] >= span - 0.5);
   const sea = waters.some((w) => w.ocean) ? coast() : null;
   waters.forEach((w, k) => {
     if (sea && w.ocean) {
-      const shoreOf = (p: Pt) => sea.shore.distance(p[0], p[1]) * metersScale;
-      const tint = (x: number, z: number): Rgb => [0, surfOn(sea.sands.distance(x, z) * metersScale), 0];
+      // Sample the lip, not the height under the waves: offshore the grid
+      // reads zero even in front of a cliff. No mapped beach is required.
+      const lip: Pt = [0, 0];
+      const shoreAt = (x: number, z: number) => {
+        const distance = sea.shore.distance(x, z, lip);
+        return { distance, sandy: distance < sea.reach && bankAt(...lip) < GENTLE_BANK };
+      };
       // The crests follow the distance to the shore, which is only known at the vertices: over
       // a 20-odd m cell they ran in straight pieces with corners. By a beach a whole cell is
       // cut in thirds each way (the sea is level, so the finer cells leave no gaps beside the rest).
       const near = (SURF_REACH / metersScale) + cs * Math.SQRT1_2;
       const fine = new Map<number, boolean>();
-      const put = (piece: Pt[]) => water.polygon(piece.map((p) => [p[0], p[1], surfaceAt(waterAreas[k], ...p)]), [0, 0, 0], piece.map(shoreOf), tint);
+      const start = water.ground.length;
+      const put = (piece: Pt[]) => water.polygon(piece.map((p) => [p[0], p[1], surfaceAt(waterAreas[k], ...p)]), [0, 0, 0]);
       drape(w.rings, (piece, ci, cj) => {
         const key = cj * grid + ci;
         let split = fine.get(key);
         if (split === undefined) {
           const x = (ci + 0.5) * cs, z = (cj + 0.5) * cs;
-          split = sea.shore.distance(x, z) < Math.min(near, 59.9 / metersScale) && sea.sands.distance(x, z) < SURF_SAND[1] / metersScale;
+          const { distance, sandy } = shoreAt(x, z);
+          split = distance < Math.min(near, sea.reach) && (sea.sands.distance(x, z) < SURF_SAND[1] / metersScale ||
+            sandy && distance < sandWidth + cs * Math.SQRT1_2);
           fine.set(key, split);
         }
         if (!split) return put(piece);
@@ -1556,6 +1757,13 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
           }
         }
       });
+      for (let i = start; i < water.ground.length; i++) {
+        const x = water.positions[3*i], z = water.positions[3*i+2];
+        const { distance, sandy } = shoreAt(x, z);
+        water.shore.push(distance * metersScale);
+        water.colors[3*i+1] = surfOn(sea.sands.distance(x, z) * metersScale);
+        water.colors[3*i+2] = sandy ? 255 : 0;
+      }
       return;
     }
     // distance to the shore (capped at 60 m) for the water's colour and foam
@@ -1572,7 +1780,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     drape(w.rings, (piece) => water.polygon(piece.map((p) => [p[0], p[1], surfaceAt(waterAreas[k], ...p)]), rgb, piece.map(shoreOf)));
   });
 
-  return { heights: H, driveHeights, waterLevel, waterAreas, terrain: terrain.done(), layers, water: water.done(true) };
+  return { heights: H, driveHeights, waterLevel, waterAreas, terrain: terrain.done(), layers, water: water.done(true), onBeach };
 }
 
 export function groundTransferables(g: GroundData): ArrayBuffer[] {
@@ -1582,6 +1790,7 @@ export function groundTransferables(g: GroundData): ArrayBuffer[] {
     if (m.cells) out.push(m.cells.boxes.buffer as ArrayBuffer, m.cells.ends.buffer as ArrayBuffer);
     if (m.shore) out.push(m.shore.buffer as ArrayBuffer);
     if (m.edge) out.push(m.edge.buffer as ArrayBuffer);
+    if (m.yard) out.push(m.yard.buffer as ArrayBuffer);
   }
   return out;
 }

@@ -18,6 +18,7 @@ type Pt = [number, number];
 import { EARTH_RADIUS, latFromMercator, tileCorner, tileSpan, type TileId } from '../mercator.ts';
 import { buildVegetation, vegetationTransferables, type VegetationData } from './vegetationTile.ts';
 import { HEDGE_HALF, LAWN_HALF, planStreets, streetLanes } from './streetscape.ts';
+import type { Approach } from './courtyards.ts';
 import { ASPHALT, roadStyle, isPedestrian, isPedestrianPaving, roadDeckHalf, railKind, RAIL_MAST_OFFSET, RAIL_CONTACT_HEIGHT, RAIL_CATENARY_HEIGHT, TRACK_REPEAT, RAIL_HALF_GAUGE, TRACK_HALF, type RailLineKind, type RailMast } from './roadStyle.ts';
 import { CORNER_RADIUS, streetCorners, streetKerbs, WALK_CLEARANCE, WALK_WIDTH, ZEBRA_HALF, type Crossing, type KerbPlan } from './streetKerbs.ts';
 import { railBed, type RailPiece, type TrackSection } from './railBed.ts';
@@ -248,7 +249,37 @@ function hex(color: string): [number, number, number] {
   return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
 }
 
+// Equal-height streets can share a long strip at a shallow fork. Their
+// wheel paths and gutter shading disagree even when the base colour matches.
+// Give the overlap to the first face, including round ends and bend wedges.
+type AsphaltFace = { face: Pt[]; y: number; minX: number; maxX: number; minZ: number; maxZ: number };
+class AsphaltCoverage {
+  private cells = new Map<number, (AsphaltFace & { seen?: Pt[] })[]>();
+
+  uncovered(entry: AsphaltFace, i0: number, i1: number, j0: number, j1: number, grid: number) {
+    const { face, y, minX, maxX, minZ, maxZ } = entry;
+    let parts = [face];
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const key = j * grid + i;
+      const cell = this.cells.get(key);
+      if (!cell) { this.cells.set(key, [entry]); continue; }
+      for (const other of cell) {
+        if (other.y !== y || other.seen === face) continue;
+        other.seen = face; // the same pair can occupy several terrain cells
+        if (other.maxX <= minX || other.minX >= maxX || other.maxZ <= minZ || other.minZ >= maxZ) continue;
+        const next: Pt[][] = [];
+        for (const part of parts) subtractConvex(part, other.face, next);
+        parts = next;
+        if (!parts.length) return parts;
+      }
+      cell.push(entry);
+    }
+    return parts;
+  }
+}
+
 class RoadBuilder {
+  asphalt?: AsphaltCoverage;
   positions: number[] = [];
   ground: number[] = [];
   colors: number[] = [];
@@ -289,23 +320,32 @@ class RoadBuilder {
     return this.positions.length / 3 - 1;
   }
 
-  /**
-   * One triangle draped on the terrain: cut where the terrain bends (cell edges
-   * and diagonals), so each piece lies in one terrain plane and the ground can
-   * never poke through the pavement.
-   */
   tri(a: Pt, b: Pt, c: Pt, y: number, rgb: [number, number, number]) {
+    this.drape([a, b, c], y, rgb);
+  }
+
+  /** Cut a convex face at terrain edges and diagonals so each piece lies in one plane. */
+  private drape(face: Pt[], y: number, rgb: [number, number, number]) {
     const cs = this.cell, g = this.grid;
+    const [a, b, c] = face;
     // At a skewed touchdown the shared end section can reach past the
     // next station on the inside of a short bend. Clipping preserves the
     // winding, so turn the entire fan upward without moving the seam.
     const reverse = (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]);
-    const minX = Math.min(a[0], b[0], c[0]), maxX = Math.max(a[0], b[0], c[0]);
-    const minZ = Math.min(a[1], b[1], c[1]), maxZ = Math.max(a[1], b[1], c[1]);
+    let minX = a[0], maxX = a[0], minZ = a[1], maxZ = a[1];
+    for (let i = 1; i < face.length; i++) {
+      minX = Math.min(minX, face[i][0]); maxX = Math.max(maxX, face[i][0]);
+      minZ = Math.min(minZ, face[i][1]); maxZ = Math.max(maxZ, face[i][1]);
+    }
     const i0 = Math.max(0, Math.floor(minX / cs)), i1 = Math.min(g - 1, Math.floor(maxX / cs));
     const j0 = Math.max(0, Math.floor(minZ / cs)), j1 = Math.min(g - 1, Math.floor(maxZ / cs));
-    const whole: Pt[] = [a, b, c];
-    for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) {
+    // subtractConvex expects positive winding in x,z. Reverse the fan
+    // back to upward-facing when writing the render indices below.
+    if (this.asphalt && !reverse) face.reverse();
+    const parts = this.asphalt
+      ? this.asphalt.uncovered({ face, y, minX, maxX, minZ, maxZ }, i0, i1, j0, j1, g)
+      : [face];
+    for (const whole of parts) for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) {
       const x0 = ci * cs, z0 = cj * cs;
       let piece = whole;
       // cells at the tile edge keep what sticks out (round caps reach a little past it),
@@ -323,7 +363,7 @@ class RoadBuilder {
         const first = this.vertex(half[0][0], y, half[0][1], rgb);
         for (let k = 1; k < half.length; k++) this.vertex(half[k][0], y, half[k][1], rgb);
         for (let k = 1; k + 1 < half.length; k++) {
-          if (reverse) this.index.push(first, first + k + 1, first + k);
+          if (this.asphalt || reverse) this.index.push(first, first + k + 1, first + k);
           else this.index.push(first, first + k, first + k + 1);
           this.surfaceTriangle(first, first + k, first + k + 1);
         }
@@ -365,10 +405,14 @@ class RoadBuilder {
     const ux = a ? sa * a[0] : nx, uz = a ? sa * a[1] : nz;
     const vx = b ? sb * b[0] : nx, vz = b ? sb * b[1] : nz;
     const al: Pt = [ax + ux, az + uz], ar: Pt = [ax - ux, az - uz], bl: Pt = [bx + vx, bz + vz], br: Pt = [bx - vx, bz - vz];
-    // CCW seen from above
     const first = this.positions.length;
-    this.tri(al, bl, ar, y, rgb);
-    this.tri(ar, bl, br, y, rgb);
+    // Clip a straight ribbon as one rectangle. A diagonal through the
+    // overlap would split every cut again. Skew end sections can fold.
+    if (this.asphalt && !a && !b) this.drape([al, ar, br, bl], y, rgb);
+    else {
+      this.tri(al, bl, ar, y, rgb);
+      this.tri(ar, bl, br, y, rgb);
+    }
     // The shader uses the same base colour for all these vertices. Store
     // transverse position in R, distance from a junction in G (quarter m).
     if (profile) {
@@ -390,8 +434,13 @@ class RoadBuilder {
    */
   ironwork(x: number, z: number, ux: number, uz: number, y: number, toMerc: number, cover: boolean) {
     const along = (cover ? 0.41 : 0.32) * toMerc, half = (cover ? 0.41 : 0.17) * toMerc;
+    this.patch(x, z, ux, uz, y, along, half, cover ? 2 : 1);
+  }
+
+  /** Local UVs in RG. Blue 3..5 selects a tree, hedge or both. */
+  patch(x: number, z: number, ux: number, uz: number, y: number, along: number, half: number, tag: number) {
     const first = this.positions.length;
-    this.segment(x - ux * along, z - uz * along, x + ux * along, z + uz * along, half, y, [0, 0, cover ? 2 : 1]);
+    this.segment(x - ux * along, z - uz * along, x + ux * along, z + uz * along, half, y, [0, 0, tag]);
     for (let i = first; i < this.positions.length; i += 3) {
       const dx = this.positions[i] - x, dz = this.positions[i + 2] - z;
       this.colors[i] = Math.round(127.5 * (1 + (dx * ux + dz * uz) / along));
@@ -567,7 +616,7 @@ function militaryPerimeters(vt: VectorTile, span: number): [number, number, numb
  * triangle, each shaded by the GPU again. Points are matched at 0.1 mm (tile units are
  * about metres), the ground at a millimetre; a triangle that closes up on the way goes.
  */
-function meshOf(builder: RoadBuilder): MeshData {
+function meshOf(builder: RoadBuilder, roads = false): MeshData {
   const { positions, ground, colors, uvs, index } = builder;
   const count = ground.length;
   let size = 1;
@@ -609,6 +658,12 @@ function meshOf(builder: RoadBuilder): MeshData {
   for (let t = 0; t < index.length; t += 3) {
     const a = remap[index[t]], b = remap[index[t + 1]], c = remap[index[t + 2]];
     if (a === b || b === c || a === c) continue;
+    // At a shallow cut, rounding to the packed positions can turn a thin
+    // asphalt sliver inside out. Restrict this check to tagged road tops.
+    if (roads && outC[a * 3 + 2] === 0 && outC[a * 3 + 1] < 128) {
+      const u = a * 3, v = b * 3, w = c * 3;
+      if ((outP[v] - outP[u]) * (outP[w + 2] - outP[u + 2]) >= (outP[v + 2] - outP[u + 2]) * (outP[w] - outP[u])) continue;
+    }
     outI[m++] = a; outI[m++] = b; outI[m++] = c;
   }
   const vertices = outP.slice(0, n * 3), heights = outG.slice(0, n);
@@ -704,8 +759,8 @@ const PARAPET_TOP = hex('#aaa59c');
 const UNDERSIDE = hex('#4c4a46');
 
 function pavePedestrianArea(builder: RoadBuilder, feature: VectorTileFeature, k: number) {
-  // Middle of the sidewalk paving, first texture channel, without a kerb.
-  const paving: [number, number, number] = [128, 252, 0];
+  // Tag 251 distinguishes a public square from walks and door paths (252–255).
+  const paving: [number, number, number] = [128, 251, 0];
   for (const polygon of classifyRings(feature.loadGeometry())) {
     const flat: number[] = [], holes: number[] = [];
     for (const ring of polygon) {
@@ -2270,6 +2325,7 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
     marks.edgeClip = true;
     const details = lite ? null : junctionDetails(marks, layer, ways, drawn, plan, k, toMerc, builtUp, landings);
     const fadeEdge = (q: XY) => details?.junctions.has(q) || junction(q);
+    const asphalt = lite ? undefined : new AsphaltCoverage();
     // The ground arm can belong to a different feature, including the
     // other side of a tile boundary. Only join an unbranched touchdown.
     const sections = new Map<string, Pt>();
@@ -2316,6 +2372,7 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
       const out = builder;
       out.groundAt = driveAt;
       out.edgeClip = true;
+      out.asphalt = way.foot ? undefined : asphalt;
       for (const line of drawn.get(i) ?? planned?.rest ?? way.lines) {
         if (line.length < 2) continue;
         const start = sectionAt(line[0]), end = sectionAt(line[line.length - 1]);
@@ -2360,6 +2417,7 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
           if (e.x > 0 && e.y > 0 && e.x < layer.extent && e.y < layer.extent && !through.has(e.x + ',' + e.y)) out.cap(e.x * k, e.y * k, (e.x - line[last - 1].x) * k, (e.y - line[last - 1].y) * k, half, y, rgb, end ? 24 : steps);
         }
       }
+      out.asphalt = undefined;
       out.edgeClip = false;
       builder.captureSurface = false;
     }
@@ -3057,7 +3115,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
       return [{ dx, dy, dem, vt: near }];
     } catch { return []; }
   });
-  const { ground, terrainAt, groundFor } = roadTerrain(vt, corner, dem, around, span, options.grid, metersScale);
+  const { ground, terrainAt, groundFor, onBeach } = roadTerrain(vt, corner, dem, around, span, options.grid, metersScale);
   const buildingAssemblies = new Map<string, BuildingAssembly>();
   const resolved = new Map<BuildingAssembly, BuildingAssembly>();
   for (const [id, assembly] of options.buildingAssemblies ?? []) {
@@ -3179,6 +3237,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
     furniture.goals.push(...goals.filter(g => g.x >= 0 && g.z >= 0 && g.x < span && g.z < span));
   }
 
+  const doors: Approach[] = [];
   const buildings = buildTile(vt, tile, {
     stands: stadiums.length ? { replace: (id, ring) => standsReplace(stadiums, id, ring), footprints: stands.footprints } : undefined,
     stationCovers: covers,
@@ -3201,6 +3260,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
     legacyColors: true,
     detailed: { region: options.region },
     facesStreet: streets.facesStreet,
+    approach: options.lite ? undefined : (x, z, nx, nz, width, mask) => doors.push({ x, z, nx, nz, width, mask }),
     entrance: options.lite ? undefined : (x, z, nx, nz, width) => {
       const walk = streets.entranceWalk(x, z, nx, nz, width);
       if (!walk) return;
@@ -3234,6 +3294,13 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
     if (!hasEntrance(buildings.footprints, site, h)) close();
   }
   if (builder.parapets.length) buildParapets(builder, 1 / metersScale);
+  const vegetation = buildVegetation(corner, span, metersScale, { ...features, airfields: airfieldAreas(vt, tile) } as unknown as Record<string, MapFeature[]>,
+    surfaceAt, furniture, streets, masts, militaryPerimeters(vt, span), onBeach, doors.length ? {
+      doors, sidewalks: roadEdges, height: pavementAt,
+      walk: (a, b, half, mask) => builder.segment(...a, ...b, half, .055, [mask, 250, 0]),
+      lawn: (x, z, ux, uz, tree, hedge) =>
+        builder.patch(x, z, ux, uz, .03, 2.35 / metersScale, 1.25 / metersScale, tree ? hedge ? 5 : 3 : 4),
+    } : undefined);
   return {
     tile,
     corner,
@@ -3251,8 +3318,8 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
     stands: stands.mesh,
     streams,
     buildings,
-    roads: meshOf(builder),
-    vegetation: buildVegetation(corner, span, metersScale, { ...features, airfields: airfieldAreas(vt, tile) } as unknown as Record<string, MapFeature[]>, surfaceAt, furniture, streets, masts, militaryPerimeters(vt, span)),
+    roads: meshOf(builder, true),
+    vegetation,
     // the game's points of interest decoded here too: on the main thread every tile's PBF was
     // parsed again for them (thousands of POIs a tile in a big city), in one frame
     features: packSent({ ...features, poi: pois, aerodrome_label: layerFeatures(vt, 'aerodrome_label', tile) }),

@@ -12,7 +12,7 @@ export const audiPipes = { end: 993, height: 93, offsets: [47, 69], radius: 5 };
 /** The Howler's stacks behind its cab, in thousandths of its length: how far back, how far out, how high their mouths are. */
 export const howlerStacks = { x: 433, z: 104, top: 313 };
 /** Optimus's two straight stacks behind its cab, in thousandths of its length: how far back, how far out, where they stand, their mouths, how thick. */
-export const optimusStacks = { x: 347, z: 144, base: 340, top: 520, radius: 12.5 };
+export const optimusStacks = { x: 347, z: 144, base: 340, top: 498, radius: 12.5 };
 
 /**
  * Where a car's exhaust pipes open, measured off its file, in thousandths of its length: x back from the
@@ -30,7 +30,7 @@ export const exhausts: Record<string, Exhaust> = {
   'mustang-2018.glb': { pipes: mirrored(985, 50, 97, 127) },
   'audi-quattro-87.glb': { pipes: audiPipes.offsets.map(z => [audiPipes.end, audiPipes.height, z] as const) },
   'vaz2108.glb': { pipes: mirrored(998, 73, 66, 90) },
-  'gallardo-police.glb': { pipes: mirrored(983, 96, 124) },
+  'gallardo-police.glb': { pipes: mirrored(978, 90, 156) },
   'gt40.glb': { pipes: mirrored(993, 116, 11) },
   'mclaren-f1-gtr.glb': { pipes: mirrored(mclarenTail.pipes.end, mclarenTail.pipes.height, ...mclarenTail.pipes.offsets) },
   // the jet nozzle in the tail: one wide mouth
@@ -70,11 +70,63 @@ const finishes: Record<string, () => THREE.Material> = {
   bright: () => metalSheen(cityHaze(new THREE.MeshPhongMaterial({
     vertexColors: true, shininess: 85, specular: 0x999999, side: THREE.DoubleSide,
   })), 0.44, 0.22, 0.14),
+  chrome: () => metalSheen(cityHaze(new THREE.MeshPhongMaterial({
+    name: 'chrome', vertexColors: true, shininess: 150, specular: 0xffffff, side: THREE.DoubleSide,
+  })), 1, 1),
   glow: () => cityHaze(glowing(new THREE.MeshPhongMaterial({ vertexColors: true, specular: 0, side: THREE.DoubleSide }))),
 };
 
 /** The game's material for a mesh of a car's file that is not its body, or nothing for the body. */
 export const partFinish = (name: string) => finishes[name]?.();
+
+/** Optimus has just the stacks in bright. Howler shares that mesh with lamps, tanks and trim. */
+export function chromeStacks(path: string, fittings: THREE.Object3D[], box: THREE.Box3) {
+  const howler = path.endsWith('/howler.glb');
+  if (!howler && !path.endsWith('/optimus.glb')) return;
+  const mesh = fittings.find(child => child instanceof THREE.Mesh && child.material.name === 'bright');
+  if (!(mesh instanceof THREE.Mesh)) return;
+  const chrome = mesh.material.clone();
+  chrome.name = 'chrome';
+  if (!howler) {
+    mesh.material = chrome;
+    return;
+  }
+
+  // Split once on load, in the same thousandths of body length as hauler.ts.
+  const geometry: THREE.BufferGeometry = mesh.geometry;
+  const index = geometry.index;
+  if (!index) return;
+  const position = geometry.getAttribute('position');
+  const unit = (box.max.x - box.min.x) / 1000;
+  const center = box.getCenter(new THREE.Vector3());
+  // Follow connected triangles from the outboard bends back to the engine ports.
+  const parent = Uint32Array.from({ length: position.count }, (_, i) => i);
+  function root(i: number) {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+    return i;
+  }
+  for (let i = 0; i < index.count; i += 3) {
+    const a = root(index.getX(i));
+    parent[root(index.getX(i + 1))] = a;
+    parent[root(index.getX(i + 2))] = a;
+  }
+  const exhaust = new Set<number>();
+  for (let i = 0; i < position.count; i++) {
+    const x = (position.getX(i) - box.min.x) / unit;
+    const z = Math.abs(position.getZ(i) - center.z) / unit;
+    if (x > howlerStacks.x - 25 && x < 600 && z > 85 && z < 140) exhaust.add(root(i));
+  }
+  const trim: number[] = [], pipes: number[] = [];
+  for (let i = 0; i < index.count; i += 3) {
+    const a = index.getX(i);
+    (exhaust.has(root(a)) ? pipes : trim).push(a, index.getX(i + 1), index.getX(i + 2));
+  }
+  geometry.setIndex(trim.concat(pipes));
+  geometry.clearGroups();
+  geometry.addGroup(0, trim.length, 0);
+  geometry.addGroup(trim.length, pipes.length, 1);
+  mesh.material = [mesh.material, chrome];
+}
 
 /**
  * Takes the fittings (what is neither body nor glass) out of a car just loaded: they may stand

@@ -15,18 +15,18 @@ const WAVE = 0.9, PUSH = 0.15, MAX_PIXELS = 8;
 export const refractionScene = new THREE.Scene();
 refractionScene.matrixWorldAutoUpdate = false;
 
-type Link = { source: THREE.Mesh; twin: THREE.Mesh };
+type Link = { source: THREE.Mesh; twin: THREE.Mesh; active?: () => boolean };
 const links: Link[] = [];
 
 /** A twin for `source` (same geometry, so the same instances and draw range) drawn with `material`. */
-export function addRefractor(source: THREE.Mesh, material: THREE.ShaderMaterial) {
+export function addRefractor(source: THREE.Mesh, material: THREE.ShaderMaterial, active?: () => boolean) {
   const twin = new THREE.Mesh(source.geometry, material);
   twin.matrixAutoUpdate = false;
   twin.frustumCulled = false;
   twin.renderOrder = source.renderOrder;
   twin.visible = false;
   refractionScene.add(twin);
-  links.push({ source, twin });
+  links.push({ source, twin, active });
 }
 
 export function removeRefractor(source: THREE.Mesh) {
@@ -50,8 +50,8 @@ function shown(object: THREE.Object3D) {
 /** Put the twins where their sources are, after the frame's matrices are updated; false when none shows. */
 export function placeRefractors() {
   let any = false;
-  for (const { source, twin } of links) {
-    twin.visible = shown(source);
+  for (const { source, twin, active } of links) {
+    twin.visible = (!active || active()) && shown(source);
     if (!twin.visible) continue;
     twin.matrixWorld.copy(source.matrixWorld);
     any = true;
@@ -78,6 +78,15 @@ const material = (vertexShader: string, fragmentShader: string) => new THREE.Sha
   blending: THREE.AdditiveBlending,
 });
 
+/** A rounded leading crest and a softer trailing wave, both on the same quad. */
+export const SWELL_GLSL = /* glsl */ `
+float swellBand(float r) {
+  float crest = smoothstep(0.65, 0.81, r) * (1.0 - smoothstep(0.81, 0.91, r));
+  float echo = smoothstep(0.4, 0.55, r) * (1.0 - smoothstep(0.55, 0.68, r));
+  return crest + echo * 0.34;
+}
+`;
+
 /** For WorldParticles' batches: only the rings on the water (shapes 6, a ripple, and 7, a wave). */
 export function ringRefraction() {
   return material(/* glsl */ `
@@ -102,6 +111,7 @@ export function ringRefraction() {
     }
   `, /* glsl */ `
     ${PUSH_GLSL}
+    ${SWELL_GLSL}
     varying vec2 vUv;
     varying float vSize;
     varying float vShape;
@@ -111,7 +121,7 @@ export function ringRefraction() {
       if (r >= 1.0) discard;
       // the same band the ring is drawn in
       float band = vShape > 6.5
-        ? smoothstep(0.45, 0.8, r) * (1.0 - smoothstep(0.8, 1.0, r))
+        ? swellBand(r)
         : smoothstep(0.7, 0.84, r) * (1.0 - smoothstep(0.93, 1.0, r));
       gl_FragColor = vec4(ripplePush(r * vSize * 0.5, band * vStrength), 0.0, 1.0);
     }

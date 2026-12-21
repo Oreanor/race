@@ -1,7 +1,6 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { FIGHTER_ID } from '@/game/Fighter';
-import { cars, carPrice, cities, compareCards, placeLabel, compareFleet, isShopCar, ownedVehicles, SERVICE_IDS, stationService, STARTING_CASH, type City } from '@/config/vehicle.config';
+import { cars, carPrice, cities, compareCards, placeLabel, compareFleet, isShopCar, ownedVehicles, vehicleUnlockHint, stationService, STARTING_CASH, type City } from '@/config/vehicle.config';
 import { asset } from '@/config/basePath';
 import { SKINS } from '@/world3d/buildings/skins';
 import { WebGLUnavailableError } from '@/world3d/map/ThreeMap';
@@ -9,13 +8,15 @@ import { NetHud, type NetFeed } from './NetHud';
 import ServerStatus from './ServerStatus';
 import StickerAlbum from './album/StickerAlbum';
 import NewCarCards from './album/NewCarCards';
+import { clearPictures } from './album/stickerCache';
+import { closeStudio, sticker } from './album/stickerShots';
 import { findPlaces } from '@/game/findPlaces';
 import { LocalityWatch } from '@/game/locality';
 import { healthColor } from '@/game/health';
 import { GameEngine } from '@/game/GameEngine';
 import { QUALITY_LEVELS, type BountyOffer, type DealerOffer, type EventOffer, type EventResult, type FuelHud, type HudParticipant, type PlayerCarry, type BankOffer, type RideOffer, type ServiceOffer, type Settings, type Theme, type TravelOffer } from '@/game/offers';
 import { EVACUATION_COST } from '@/game/Fuel';
-import { loadSave, savedHealthRatio, savedSpot, wipeProgress, writeSave, type GameSave } from '@/game/save';
+import { loadSave, savedHealthRatio, savedCarry, startingCarry, wipeProgress, writeSave, type GameSave } from '@/game/save';
 import {
   loadMapLabelFilters,
   MAP_LABEL_KINDS,
@@ -250,7 +251,9 @@ export default function Game() {
   const shownName = playerName.trim() || defaultName;
   const nameRef = useRef(shownName);
   nameRef.current = shownName;
-  const flightRef = useRef<HTMLElement>(null);
+  const flightRef = useRef<HTMLDivElement>(null);
+  const heightRef = useRef<HTMLElement>(null);
+  const climbRef = useRef<HTMLElement>(null);
   const speedRef = useRef<HTMLElement>(null);
   const nitroRef = useRef<HTMLDivElement>(null);
   const placeRef = useRef<HTMLElement>(null);
@@ -299,6 +302,7 @@ export default function Game() {
 
   // Share one validated snapshot across the initial state and the engine carry.
   const [firstSave] = useState(bootSave);
+  const [initialCarry] = useState(() => startingCarry(firstSave, typeof location === 'undefined' ? '' : location.hostname));
   // ?at=lng,lat&heading=deg (testing): start right there instead of the first city
   const [place, setPlace] = useState<City>(() => {
     const pinned = placeFromAddress();
@@ -319,7 +323,7 @@ export default function Game() {
   // open on the cheapest car — with STARTING_CASH only beaters are affordable
   const [car, setCar] = useState(() => {
     const save = firstSave;
-    if (save && (isShopCar(save.carId) || ownedVehicles([], save.earnedTransport ?? []).includes(save.carId))) {
+    if (save && initialCarry?.garage?.includes(save.carId)) {
       const index = introCars.findIndex((entry) => entry.id === save.carId);
       if (index >= 0) return index;
     }
@@ -340,7 +344,7 @@ export default function Game() {
   const [travelLoad, setTravelLoad] = useState<'pending' | 'arrived' | null>(null);
   const [darkMap, setDarkMap] = useState(false);
   const loadingWheel = useRef<SVGSVGElement>(null);
-  const loadingLogo = useRef<HTMLAnchorElement>(null);
+  const loadingLogo = useRef<HTMLDivElement>(null);
   const [storyOpen, setStoryOpen] = useState(false);
   const wheelMotion = useRef<Animation | null>(null);
   const logoMotion = useRef<Animation | null>(null);
@@ -525,10 +529,12 @@ export default function Game() {
   const [bountyOffer, setBountyOffer] = useState<BountyOffer | null>(null);
   const [rideOffer, setRideOffer] = useState<RideOffer | null>(null);
   // Ticket / reload / menu exit: purse taken into the next engine (same intro either way)
-  const carryRef = useRef<PlayerCarry | null>(null);
+  const carryRef = useRef<PlayerCarry | null>(initialCarry);
   /** intro city pick / travel ticket — cleanup must not overwrite carry with the old road spot */
   const cityHopRef = useRef(false);
   const arriveRef = useRef(false);
+  const returnStart = useRef<string | null>(null);
+  const survivalHud = useRef<HTMLDivElement>(null);
   const [purse, setPurse] = useState(() => firstSave?.money ?? STARTING_CASH);
   // the purse is the player's own (a save at boot, or a figure from a run or a ticket since),
   // not the starting cash put there for want of one: only then does the HUD show it
@@ -541,23 +547,26 @@ export default function Game() {
     const save = firstSave;
     return save ? savedHealthRatio(save) : 1;
   });
-  const [garageIds, setGarageIds] = useState<string[]>(() => {
-    const save = firstSave;
-    if (!save) return ownedVehicles([], []);
-    const owned = Array.isArray(save.garage)
-      ? save.garage.filter((id): id is string => typeof id === 'string')
-      : [save.carId];
-    return ownedVehicles(owned, save.earnedTransport ?? []);
-  });
-  // a new game: no save yet, the menu is a showroom (it sells, and dresses up what it sells);
+  const [garageIds, setGarageIds] = useState<string[]>(initialCarry?.garage ?? []);
+  // Capture new rewards even when the menu is closed.
+  const previousGarage = useRef(garageIds);
+  useEffect(() => {
+    const added = cars.filter(car => garageIds.includes(car.id) && !previousGarage.current.includes(car.id));
+    previousGarage.current = garageIds;
+    if (!added.length) return;
+    // In a showroom the preview has usually supplied this frame already. A reward or a
+    // retained stolen vehicle can likewise reuse the picture from its result dialog.
+    void Promise.allSettled(added.map(car => sticker(car))).then(closeStudio);
+  }, [garageIds]);
+  // An empty garage still needs the starting showroom even after a change of city.
   // after the first drive it shows our cars only, as they are
-  const [fresh, setFresh] = useState(() => !firstSave);
+  const [fresh, setFresh] = useState(() => !firstSave || garageIds.length === 0);
   useEffect(() => { if (driving) setFresh(false); }, [driving]);
   // (a start's choice: the first three cars of the line-up the starting cash buys)
   const shownCars = useMemo(() => {
     const starters = introCars.filter(entry => isShopCar(entry.id) && carPrice(entry) <= STARTING_CASH).slice(0, 3);
     // shown in the cards' order, by their numbers
-    return introCars.filter(entry => garageIds.includes(entry.id) || (fresh && starters.includes(entry))).sort(compareCards);
+    return introCars.filter(entry => garageIds.includes(entry.id) || ((fresh || !garageIds.length) && starters.includes(entry))).sort(compareCards);
   }, [garageIds, fresh]);
   // the menu's plaques drag aside to show the map under them; a double click on one puts them back
   useDragPlaques(introIn && !driving);
@@ -566,64 +575,24 @@ export default function Game() {
   useEffect(() => {
     if (!driving && shownCars.length && !shownCars.includes(introCars[car])) setCar(introCars.indexOf(shownCars[0]));
   }, [car, driving, shownCars]);
-  // one-time: restore purse / garage / last spot from localStorage into the intro
-  const progressBoot = useRef(false);
-  if (!progressBoot.current) {
-    progressBoot.current = true;
-    const save = firstSave;
-    if (save) {
-      carryRef.current = {
-        money: save.money,
-        fuel: save.fuel,
-        hpRatio: savedHealthRatio(save),
-        at: savedSpot(save),
-        collected: save.collected ?? [],
-        loan: Number.isFinite(save.loan) ? save.loan : 0,
-        garage: ownedVehicles(Array.isArray(save.garage) ? save.garage : [save.carId], save.earnedTransport ?? []),
-        earnedTransport: save.earnedTransport,
-        story: save.story,
-      };
-    }
-  }
-
   /** Keep money/garage when the engine remounts (city change) or after leaving the road. */
   const stashProgress = useCallback((nextPlace?: City) => {
     const game = engine.current;
     const where = nextPlace ?? place;
     const save = game?.snapshot({ name: place.name, country: place.country, coords: place.coords });
     if (save) {
-      const heading = nextPlace ? where.heading * Math.PI / 180 : save.heading;
-      const position = nextPlace ? [...where.coords] as [number, number] : save.position;
-      const roadAltitude = nextPlace ? undefined : save.roadAltitude;
-      const roofAltitude = nextPlace ? undefined : save.roofAltitude;
-      const jetParked = nextPlace ? undefined : save.jetParked;
-      writeSave({
-        ...save,
-        place: { name: where.name, country: where.country, coords: [...where.coords] as [number, number] },
-        // new city: spawn there; same city: keep the last road position
-        position,
-        heading,
-        roadAltitude,
-        roofAltitude,
-        jetParked,
-      });
-      keepPurse(save.money);
-      setMenuHealthRatio(savedHealthRatio(save));
-      setGarageIds(save.garage ?? [save.carId]);
+      const progress: GameSave = nextPlace ? {
+        ...save, place: { name: where.name, country: where.country, coords: [...where.coords] },
+        position: [...where.coords], heading: where.heading * Math.PI / 180,
+        roadAltitude: undefined, roofAltitude: undefined, jetParked: undefined,
+      } : save;
+      writeSave(progress);
+      const carry = savedCarry(progress);
+      keepPurse(carry.money);
+      setMenuHealthRatio(carry.hpRatio);
+      setGarageIds(carry.garage ?? []);
       if (nextPlace) cityHopRef.current = true;
-      carryRef.current = {
-        money: save.money,
-        fuel: save.fuel,
-        loan: save.loan ?? 0,
-        // keep owned cars so a city hop does not re-charge the menu car (that needs `at`)
-        garage: ownedVehicles(save.garage ?? [save.carId], save.earnedTransport ?? []),
-        earnedTransport: save.earnedTransport,
-        story: save.story,
-        collected: save.collected,
-        // resume-style `at` at the destination — skips intro re-buy, map opens on the new city
-        hpRatio: savedHealthRatio(save),
-        at: { position, heading, roadAltitude, roofAltitude, jetParked },
-      };
+      carryRef.current = carry;
       return;
     }
     const prev = carryRef.current;
@@ -650,7 +619,6 @@ export default function Game() {
     } catch { /* private mode */ }
     const defaults: Settings = {
       terrain: true,
-      streetNames: false,
       sensitivity: 1,
       quality: 'high',
       buildingDetail: 'high',
@@ -717,15 +685,27 @@ export default function Game() {
         settings,
         (s, _d, _frames, drivers) => {
           const shown = Math.round(Math.abs(s));
+          const hud = survivalHud.current;
+          if (hud && game) {
+            const run = game.purgatory;
+            hud.hidden = !run;
+            if (run) {
+              const label = t('purgatory.hud', { time: run.time, kills: run.kills, ruins: game.map.world.destruction?.ruins ?? 0 });
+              if (hud.textContent !== label) hud.textContent = label;
+            }
+          }
           if (speedRef.current) {
             speedRef.current.textContent = String(shown).padStart(2, '0');
           }
           if (flightRef.current && game) {
             const flight = game.flightReadout();
             flightRef.current.hidden = !flight;
-            if (flight) {
-              const vertical = flight.verticalSpeed.toFixed(1);
-              flightRef.current.textContent = t('fighter.readout', { height: Math.round(flight.height), vertical: (flight.verticalSpeed > 0 ? '+' : '') + vertical });
+            if (flight && heightRef.current && climbRef.current) {
+              heightRef.current.textContent = t('unit.m', { n: Math.round(flight.height) });
+              const vertical = formatNumber(flight.verticalSpeed, {
+                minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: 'exceptZero',
+              });
+              climbRef.current.textContent = t('unit.mps', { n: vertical });
             }
           }
           // the nitro bar under the speedometer
@@ -807,6 +787,10 @@ export default function Game() {
       );
       carryRef.current = null;
       const live = game;
+      if (returnStart.current) {
+        live.board.skipStart(returnStart.current);
+        returnStart.current = null;
+      }
       live.map.on('webglcontextlost', () => setGraphicsIssue('webgl.lost'));
       live.map.on('webglcontextrestored', () => setGraphicsIssue(null));
       setDarkMap(live.map.isDark());
@@ -886,7 +870,10 @@ export default function Game() {
       game.travel.onOffer = (offer) => setTravelOffer(offer);
       game.shops.onServiceOffer = (offer) => setServiceOffer(offer);
       game.shops.onBankOffer = (offer) => setBankOffer(offer);
-      game.dealer.onOffer = (offer) => setDealerOffer(offer);
+      game.dealer.onOffer = (offer) => {
+        if (offer) setGarageIds(keepGarage(offer.owned));
+        setDealerOffer(offer);
+      };
       game.onCarBought = (bought) => {
         // `car` indexes the price-sorted carousel (introCars), not the config order
         const index = introCars.findIndex((entry) => entry.id === bought.id);
@@ -935,17 +922,7 @@ export default function Game() {
         const save = game.snapshot({ name: place.name, country: place.country, coords: place.coords });
         if (save) {
           writeSave(save);
-          carryRef.current = {
-            money: save.money,
-            fuel: save.fuel,
-            hpRatio: savedHealthRatio(save),
-            at: savedSpot(save),
-            collected: save.collected ?? [],
-            loan: save.loan ?? 0,
-            garage: save.garage ?? [save.carId],
-            earnedTransport: save.earnedTransport,
-            story: save.story,
-          };
+          carryRef.current = savedCarry(save);
         }
       } else if (bootCarry && !carryRef.current) {
         carryRef.current = bootCarry;
@@ -972,7 +949,7 @@ export default function Game() {
     const shell = viewport?.parentElement;
     if (!map || !viewport || !shell || !driving || approaching || mapViewOpen) return;
     const widgets = Array.from(shell.querySelectorAll<HTMLElement>(
-      '.speed-hud,.fuel-gauge,.compass,.wallet-hud,.roster-hud,.mission-toast',
+      '.speed-hud,.fuel-gauge,.compass,.wallet-hud,.roster-hud,.mission-toast,.survival-hud',
     ));
     const observer = new ResizeObserver(() => {
       const origin = viewport.getBoundingClientRect();
@@ -1112,7 +1089,7 @@ export default function Game() {
         setTowAsk((open) => !open);
         return;
       }
-      if (e.code === 'KeyC' && !e.repeat && booted && !drivingRef.current
+      if (e.code === 'KeyC' && !e.repeat && booted && shownCars.length && !drivingRef.current
         && !settingsOpen && !keysOpen && !exitConfirm && !e.ctrlKey && !e.metaKey && !e.altKey
         && !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input, select, textarea')))) {
         e.preventDefault();
@@ -1190,15 +1167,45 @@ export default function Game() {
   const askExit = () => setExitConfirm(true);
   const cancelExit = () => setExitConfirm(false);
   /** Start over: wipe the run (money, garage, position, bounty), keep preferences, reload clean. */
-  const confirmRestart = () => {
+  const confirmRestart = async () => {
     wipingRef.current = true;
     wipeProgress();
+    await clearPictures();
     window.location.reload();
+  };
+  // Rebuild from the pre-mission save just as on arrival in another city. This also
+  // discards trains, projectiles, burning windows, props and streamed-out damage.
+  const returnFromPurgatory = (drive: boolean) => {
+    const run = engine.current?.purgatory;
+    if (!run) return;
+    const { save, start } = run;
+    writeSave(save);
+    carryRef.current = savedCarry(save);
+    keepPurse(save.money);
+    setMenuHealthRatio(carryRef.current.hpRatio);
+    cityHopRef.current = true;
+    arriveRef.current = drive;
+    returnStart.current = start;
+    if (drive) {
+      setLoadRound(round => round + 1);
+      setTravelLoad('pending');
+    }
+    setCar(introCars.findIndex(car => car.id === save.carId));
+    setMapViewOpen(false);
+    setPlace({ ...place, coords: [...save.position], heading: save.heading * 180 / Math.PI });
+  };
+  const dismissResult = () => {
+    setEventResult(null);
+    if (engine.current?.purgatory) returnFromPurgatory(true);
+    else engine.current?.finishResult();
   };
   const confirmExit = () => {
     // Same intro as a reload: keep money / garage, calm map — do not wipe the run.
-    stashProgress();
-    engine.current?.leaveToMenu();
+    if (engine.current?.purgatory) returnFromPurgatory(false);
+    else {
+      stashProgress();
+      engine.current?.leaveToMenu();
+    }
     setExitConfirm(false);
     setSettingsOpen(false);
     setDriving(false);
@@ -1246,17 +1253,17 @@ export default function Game() {
   const query = search.trim().toLowerCase();
   const ownsStarter = garageIds.includes(introCars[car].id);
   // the fighter is not won but stolen off an airfield, the service cars off the kerb
-  const lockedText = (id: string) => t(id === FIGHTER_ID ? 'garage.stealOnly' : SERVICE_IDS.has(id) ? 'garage.stealService' : 'garage.missionOnly');
   /** Buy a car in the menu at the start of a game: the money and the car kept in the save there is. */
   const buyInGarage = (carId: string) => {
-    const left = engine.current?.buyFromGarage(carId);
-    if (left == null) return;
-    keepPurse(left);
-    const garage = [...new Set([...garageIds, carId])];
-    setGarageIds(garage);
-    if (carryRef.current) carryRef.current = { ...carryRef.current, money: left, garage };
-    const save = loadSave();
-    if (save) writeSave({ ...save, money: Math.floor(left), garage });
+    const game = engine.current;
+    if (!game || game.buyFromGarage(carId) == null) return;
+    const save = game.snapshot(place);
+    if (!save) return;
+    // The preview can still be switching when the click arrives.
+    save.carId = carId;
+    writeSave(save);
+    keepPurse(save.money);
+    setGarageIds(save.garage ?? []);
   };
   const chosen = (c: City) => c.name === place.name && Math.abs(c.coords[0] - place.coords[0]) < 1e-4 && Math.abs(c.coords[1] - place.coords[1]) < 1e-4;
   const option = (c: City) => (
@@ -1415,18 +1422,17 @@ export default function Game() {
           {/* on the dev server only: the check stands, a click away from the menu */}
           {process.env.NODE_ENV === 'development' && introIn && <a className="dev-stands-link" href="/stands">Стенды</a>}
           <div className="brand-stage-stack">
-            <a ref={loadingLogo} className="brand stage-brand" href="/" aria-label="Omni Rider"
-              onClick={(e) => { if (e.target instanceof Element && e.target.closest('.brand-icon')) e.preventDefault(); }}>
+            <div ref={loadingLogo} className="brand stage-brand">
               <BrandWheel ref={loadingWheel}
                 onPointerDown={grabWheel} onPointerMove={turnWheel} onPointerUp={releaseWheel} onPointerCancel={releaseWheel}
                 onDragStart={(e) => e.preventDefault()} /> omni rider
-            </a>
+            </div>
             <div className="brand-stage-slot" aria-live="polite">
               <div className={`boot-preload${booted ? ' is-out' : ''}`}>
                 <span className="live-dot" />
                 <span>{status || t('loading.city')}</span>
               </div>
-              {introIn && (
+              {introIn && !albumOpen && (
                 <section className="intro">
                   <div className={`trip-card${settingsOpen ? ' is-settings' : ''}`}>
                     {settingsOpen ? (
@@ -1443,10 +1449,10 @@ export default function Game() {
                             after it, it shows our cars: new ones come from a showroom in town or
                             off the kerb. They are dressed up at a car service, and here too, by
                             exception: the beasts fit in no car service */}
-                        {fresh ? (
+                        {fresh || !garageIds.length ? (
                           <CarShowroom cars={shownCars} index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))}
                             money={purse} owned={garageIds} onBuy={buyInGarage} toolsOpen
-                            locked={entry => isShopCar(entry.id) ? null : lockedText(entry.id)}
+                            locked={entry => isShopCar(entry.id) ? null : vehicleUnlockHint(entry.id)}
                             top={tripLine} go={goButton} />
                         ) : (
                           <CarCarousel cars={shownCars} index={shownIndex} onIndex={i => setCar(introCars.indexOf(shownCars[i]))} top={tripLine} toolsOpen>
@@ -1496,6 +1502,7 @@ export default function Game() {
         </div>
       )}
       {/* the corner plaques are the road's: in the menu the name and the purse stand on the trip plaque */}
+      {driving && !mapViewOpen && <div className="survival-hud" hidden ref={survivalHud} />}
       <div className={`roster-hud${!driving ? ' is-hidden' : ''}`} ref={rosterRef} aria-label={t('hud.racers')} />
       <WalletHud purse={purse} known={purseKnown} hidden={!driving} subscribe={subscribeWallet} />
 
@@ -1504,10 +1511,15 @@ export default function Game() {
         <>
           <FuelGauge subscribe={subscribeFuel} />
           <NetHud subscribe={subscribeNet} send={sendChat} />
-          <div className="speed-hud" aria-label={t('hud.speed')}>
-            <strong ref={speedRef}>00</strong>
-            <span>{t('hud.kmh')}</span>
-            <small ref={flightRef} hidden />
+          <div className="speed-hud">
+            <span className="speed-value" role="group" aria-label={t('hud.speed')}>
+              <strong ref={speedRef}>00</strong>
+              {t('hud.kmh')}
+            </span>
+            <div className="altimeter" ref={flightRef} role="group" aria-label={t('hud.altitude')} hidden>
+              <b ref={heightRef} />
+              <small ref={climbRef} />
+            </div>
             <div className="nitro-bar" ref={nitroRef} aria-hidden="true"><i /></div>
           </div>
           {statusToast && <div className="mission-toast" role="status">{statusToast}</div>}
@@ -1521,6 +1533,10 @@ export default function Game() {
           onBackdrop={closeSettings}
           actions={<>
             <button type="button" className="ui-btn" onClick={closeSettings}>{t('settings.resume')}</button>
+            {engine.current?.purgatory && <button type="button" className="ui-btn is-ghost" onClick={() => {
+              closeSettings();
+              engine.current?.board.endPurgatory();
+            }}>{t('purgatory.leave')}</button>}
             <button type="button" className="ui-btn is-ghost" onClick={askExit}>{t('settings.exit')}</button>
           </>}
         >
@@ -1784,17 +1800,17 @@ export default function Game() {
             title={title}
             wide={fresh.length > 1}
             tone={eventResult.won ? 'default' : 'alert'}
-            onBackdrop={() => { if (eventResult.spoils) (eventResult.spoils.owned ? sellSpoils : keepSpoils)(); else { setEventResult(null); engine.current?.finishResult(); } }}
+            onBackdrop={() => { if (eventResult.spoils) (eventResult.spoils.owned ? sellSpoils : keepSpoils)(); else dismissResult(); }}
             actions={eventResult.spoils ? (
               <>
                 {!eventResult.spoils.owned && <button type="button" className="ui-btn" autoFocus onClick={keepSpoils}>{t('hijack.keep')}</button>}
                 <button type="button" className="ui-btn" autoFocus={eventResult.spoils.owned} onClick={sellSpoils}>{t('hijack.sell')} · <Price value={eventResult.spoils.price} /></button>
               </>
             ) : (
-              <button type="button" className="ui-btn" autoFocus onClick={() => { setEventResult(null); engine.current?.finishResult(); }}>{t('event.result.ok')}</button>
+              <button type="button" className="ui-btn" autoFocus onClick={dismissResult}>{t('event.result.ok')}</button>
             )}
           >
-            {fresh.length > 0 && <NewCarCards ids={fresh} />}
+            {fresh.length > 0 && <NewCarCards ids={fresh} owned={!eventResult.spoils} />}
             <p className="ui-text">{eventResult.text ?? text}</p>
             {eventResult.unlocked && <p className="ui-text">{t('garage.reward', { car: eventResult.unlocked })}</p>}
             {eventResult.won && cash > 0 && (

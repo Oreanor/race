@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { HIGH_RISE_HEIGHT, portuguesePastel } from '@/game/buildings/BuildingStyles';
+import { COURTYARD_LIMIT, SOUTHERN } from '../buildings/skins.ts';
 import { FACADE_ARRAYS, facadeArrays, type BaseUniforms } from './shaders/uniforms.ts';
 import { AERIAL_DETAIL, COMMON, FIRE_SOOT_S, LAMP_FRAGMENT, LAMP_VERTEX, MAX_FIRES, MAX_SHOTS, hex, lampMapUniform } from './shaders/common.ts';
 import { OPENINGS, OPENING_ATLAS } from './buildingOpenings.ts';
@@ -250,6 +251,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
       precision highp int;
       uniform float uExag;
       uniform float uSkin;
+      uniform bool uLimestone;
       attribute vec3 aColor;
       attribute vec3 aFacade;
       attribute float aGround;
@@ -286,7 +288,19 @@ export function farBuildingMaterial(u: BaseUniforms) {
         bool zinc = normalY >= 0.97 && !mansard && (aStyle.z >= 18.0 || fract(house * 11.0) >= 0.35);
         float material = 1.0; // plaster
         vec3 paint;
-        if (skin < 0.5 && !zinc) {
+        if (uSkin == ${glslFloat(SOUTHERN)} && skin < 0.5 && aStyle.z < 52.0) {
+          // Carry the finish to the fragment shader in the existing material slot.
+          material = uLimestone ? -2.0 : -1.0;
+          if (aStyle.z >= ${glslFloat(COURTYARD_LIMIT)}) {
+            paint = mix(vec3(0.52, 0.5, 0.42), vec3(0.83, 0.76, 0.65), house);
+          } else if (uLimestone) {
+            paint = mix(vec3(0.63, 0.48, 0.31), vec3(0.93, 0.86, 0.73), house);
+          } else {
+            paint = house < 0.14 ? vec3(0.47, 0.54, 0.43) : house < 0.28 ? vec3(0.71, 0.33, 0.22)
+              : mix(vec3(0.65, 0.31, 0.13), vec3(0.91, 0.77, 0.53), (house - 0.28) / 0.72);
+          }
+          paint *= (roof ? 0.72 : 1.0) * (1.0 + 0.09 * shade);
+        } else if (skin < 0.5 && !zinc) {
           // A thin limewash softens the ochre on large walls without changing
           // the source colour that seeds window positions and door steps.
           vec3 original = pow(aColor, vec3(2.2));
@@ -368,19 +382,22 @@ export function farBuildingMaterial(u: BaseUniforms) {
       #endif
       #endif
       void main() {
-        // Door steps and roof shapes use the same five-bit skin mask.
-        if (aWin.y < ${glslFloat(STEP_ROWS + 0.5)} && mod(floor(aWin.z / exp2(floor(uSkin + 0.5))), 2.0) < 0.5) {
+        // Same packing as facadeIndices. Southern shares the old city's
+        // openings and relief, and the modern flat deck and parapet.
+        bool southern = uSkin == ${glslFloat(SOUTHERN)};
+        float geometrySkin = southern ? (aWin.y < ${glslFloat(STEP_ROWS - 0.5)} ? 1.0 : 0.0) : uSkin;
+        if (aWin.y < ${glslFloat(STEP_ROWS + 0.5)} && mod(floor(aWin.z / exp2(floor(geometrySkin + 0.5))), 2.0) < 0.5) {
           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           return;
         }
         // Low five bits select skins. Bay fronts also carry the original column count.
-        if (aWin.x < 0.0 && mod(floor(-aWin.x / exp2(floor(uSkin + 0.5))), 2.0) < 0.5) {
+        if (aWin.x < 0.0 && mod(floor(-aWin.x / exp2(floor(geometrySkin + 0.5))), 2.0) < 0.5) {
           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           return;
         }
         #ifndef SHADOW_PASS
         vColor = aColor;
-        float skin = aStyle.y >= 2.0 ? 2.0 : (uSkin > 3.5 ? aStyle.x : uSkin);
+        float skin = aStyle.y >= 2.0 ? 2.0 : southern ? 0.0 : (uSkin > 3.5 ? aStyle.x : uSkin);
         // A whole wall shares one opening plan. Decode it before interpolation
         // so the low bits still address exact glass insets at grazing angles.
         float plan = floor(aFacade.z / ${glslFloat(OPENING_PLAN)});
@@ -570,7 +587,8 @@ export function farBuildingMaterial(u: BaseUniforms) {
       // Archetypes: 0 plain stucco (sparse windows), 1 Italian (framed, cornice), 2 Portuguese
       // (contrasting frames, now and then shutters), 3 southern urban (wide windows, marked
       // ground floor), 4 old European (tall windows, a belt course).
-      // Window kinds: 0 plain, 1 tall and narrow, 2 framed, 3 shutters, 4 French, 5 office, 6 shop.
+      // Window kinds: 0 plain, 1 tall and narrow, 2 framed, 3 shutters, 4 French,
+      // 5 office, 6 shop, 7 balcony exit, 8 recessed with optional screen.
       struct CityWin { vec2 size; vec2 off; float open; float kind; };
       CityWin cityWindow(vec2 cell, vec2 cellM, vec2 pane, float cols, bool lobby) {
         float arch = cityArch();
@@ -602,6 +620,8 @@ export function farBuildingMaterial(u: BaseUniforms) {
         if (rhythm == 1.0) { open = 1.0 - mod(c, 2.0); widen = 1.3; }
         else if (rhythm == 2.0) open = step(0.5, abs(mod(c, 3.0) - 2.0));
         else if (rhythm == 3.0) open = mod(c, 4.0) == 3.0 ? 0.0 : 1.0;
+        // Recessed windows keep the blank bays but do not fit an atlas picture.
+        if (vPigment.a < 0.0) return CityWin(min(pane * 0.5, cellM * vec2(0.36, 0.31)), vec2(0.0), open, 8.0);
         vec2 h = pane * 0.5 * vec2(widen, 1.0);
         if (kind == 1.0) h *= vec2(0.75, 1.15);
         if (arch == 3.0) h.x *= 1.25;
@@ -976,6 +996,10 @@ export function farBuildingMaterial(u: BaseUniforms) {
         float floorM = storeys ? vWin.w : 3.4;
         bool roofFace = vNormal.y > 0.35;
         bool highRise = skin < 0.5 && vStyle.z >= ${glslFloat(HIGH_RISE_HEIGHT)};
+        bool regional = vPigment.a < 0.0;
+        bool limestone = vPigment.a < -1.5;
+        bool courtyard = regional && vStyle.z < ${glslFloat(COURTYARD_LIMIT)};
+        vec3 timber = hb2 < 0.24 ? vec3(0.038, 0.137, 0.128) : hb2 < 0.47 ? vec3(0.075, 0.12, 0.15) : vec3(0.16, 0.071, 0.038);
         bool mansard = roofFace && vWin.y < -1.5 && vWinSize.y > 0.5;
         vec3 skinGlass = vec3(0.0), skinFrame = vec3(0.0), skinTrim = vec3(0.0);
         // meters along the wall and up from its foot (window grid if any, else world)
@@ -1034,6 +1058,20 @@ export function farBuildingMaterial(u: BaseUniforms) {
             float band = (fy - 1.0) * vWin.w;
             albedo *= mix(0.94, 0.48, smoothstep(-0.2, 0.0, band));
             albedo = mix(albedo, trim, step(abs(band), 0.046) * detail);
+          } else if (regional) {
+            float course = (fract(fy + 0.5) - 0.5) * floorM;
+            if (courtyard) {
+              // A single faded wash at street level. Keep the plaster above quiet.
+              if (fy < 1.0 && hb3 < 0.48) albedo *= vec3(0.88, 0.77, 0.7);
+            } else {
+              // Concrete slab edges and shaded spandrels between the floors.
+              vec3 panel = hb2 < 0.36 ? vec3(0.17, 0.3, 0.3) : hb2 < 0.62 ? vec3(0.5, 0.23, 0.13) : albedo * 0.65;
+              if (fy > 0.7) {
+                albedo = mix(albedo, panel, (1.0 - smoothstep(0.48, 0.53, abs(course))) * detail);
+                if (course < 0.0) albedo *= 0.56 + 0.44 * smoothstep(0.07, 0.45, -course);
+                albedo = mix(albedo, vPigment.rgb * 1.12, step(abs(course), 0.105) * detail);
+              }
+            }
           } else if (highRise) {
             // A continuous stone fascia over a darker shop floor. Keep the joints at bay edges.
             float band = (fy - 1.0) * vWin.w;
@@ -1067,7 +1105,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
           float head = max(0.0, (vWin.y - vFacade.y) * floorM);
           float jamb = min(vFacade.x, vWin.x - vFacade.x) * vWin.z;
           albedo *= 0.75 + 0.25 * smoothstep(0.0, 0.55, head);
-          if (skin < 0.5 && !highRise && hb3 < 0.55 && jamb < 0.12) {
+          if (skin < 0.5 && !regional && !highRise && hb3 < 0.55 && jamb < 0.12) {
             // Pale corner return with a narrow shadow on its inner edge.
             float line = smoothstep(0.02, 0.065, jamb);
             vec3 trim = toLinear(uFrame) * (0.92 - 0.29 * line);
@@ -1081,6 +1119,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
           float edge = skin < 0.5 && !highRise ? 0.68 : 0.42;
           if (above < edge) {
             vec3 base = skin < 0.5 && !highRise ? vec3(0.73, 0.67, 0.58) : vec3(0.42, 0.45, 0.48);
+            if (regional) base = limestone ? vec3(0.76, 0.68, 0.55) : courtyard ? vec3(0.65, 0.48, 0.35) : vec3(0.56, 0.55, 0.5);
             albedo = toLinear(base) * (1.0 - 0.24 * smoothstep(edge - 0.14, edge, above));
             albedo *= 0.74 + 0.26 * smoothstep(0.0, 0.24, above) + 0.41 * smoothstep(edge - 0.055, edge - 0.04, above);
           }
@@ -1102,6 +1141,8 @@ export function farBuildingMaterial(u: BaseUniforms) {
               m = skin > 2.5 || mansard ? 7.0 : skin > 0.5 ? 8.0 : 5.0;
               at = vec2(dot(vWorld.xz, vec2(-down.y, down.x)), dot(vWorld.xz, down) / max(nn.y, 0.35));
             }
+          } else if (regional) {
+            m = courtyard ? (limestone && hb3 < 0.72 ? 2.0 : 1.0) : 6.0;
           } else if (skin > 2.5) {
             m = vicMaterial;
           } else {
@@ -1181,6 +1222,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
             float hg = seeded(vColor, 13.3);
             vec3 cityGlass = hg < 0.3 ? uGlass0 : hg < 0.6 ? uGlass1 : hg < 0.8 ? uGlass3 : uGlass2;
             vec3 glass = skin > 0.5 ? skinGlass * 0.85 : mix(toLinear(cityGlass), vec3(0.046, 0.092, 0.14), 0.51);
+            if (courtyard) frame = timber;
             if (highRise) {
               frame = mix(vec3(0.038, 0.05, 0.066), vec3(0.28, 0.29, 0.29), hb2);
               glass = mix(glass, vec3(0.046, 0.128, 0.20), 0.56);
@@ -1305,6 +1347,25 @@ export function farBuildingMaterial(u: BaseUniforms) {
                   albedo = mix(albedo, frame, max(plate, min(1.0, railing)));
                   glass = mix(glass, frame, min(1.0, railing));
                 }
+              } else if (useCity && cwAvg.kind == 8.0) {
+                vec2 halfPane = cwAvg.size;
+                vec2 reveal = halfPane + min(vec2(0.16), cellM * 0.46 - halfPane);
+                float surround = doorCell && uTexOn > 0.5 ? 0.0 : box(p, reveal, aa) * cwAvg.open;
+                float shade = smoothstep(-0.06, 0.05, max(-p.x - halfPane.x, p.y - halfPane.y));
+                albedo = mix(albedo, vPigment.rgb * (0.92 - 0.59 * shade), surround);
+                framePaint = courtyard ? timber : vec3(0.08, 0.1, 0.11);
+                f = box(p, halfPane + 0.065, aa) * cwAvg.open;
+                g = box(p, halfPane, aa) * cwAvg.open;
+                float bar = 1.0 - smoothstep(0.018 - aa.x, 0.033 + aa.x, abs(p.x));
+                if (courtyard && fract(vStyle.y * 17.0) < (limestone ? 0.18 : 0.66)) {
+                  // A diamond screen over the transom leaves the main panes clear.
+                  float y = p.y - halfPane.y * 0.43;
+                  vec2 lattice = abs(fract(vec2(p.x + y, p.x - y) / 0.225 + 0.5) - 0.5);
+                  float fine = 1.0 - smoothstep(0.014, 0.064, max(aa.x, aa.y));
+                  float screen = 1.0 - smoothstep(0.045, 0.108, min(lattice.x, lattice.y));
+                  bar = max(bar, max(1.0 - smoothstep(0.02, 0.04 + aa.y, abs(y)), step(0.0, y) * mix(0.28, screen, fine)));
+                }
+                g *= 1.0 - bar;
               } else if (useCity && uTexOn > 0.5) {
                 // the window pictures, their frames in the house's frame colour (dark on a few
                 // framed ones), the shutters in its shutter colour
@@ -1363,13 +1424,14 @@ export function farBuildingMaterial(u: BaseUniforms) {
                     g *= 1.0 - post;
                     f = max(f, post);
                   }
-                } else if (useCity && cwAvg.kind < 4.0 && openBay > 0.5) {
+                } else if (useCity && (cwAvg.kind < 4.0 || (cwAvg.kind == 8.0 && courtyard && hb > 0.38)) && openBay > 0.5) {
                   // Projecting stone sill with a sunlit lip and a soft contact shadow.
                   float width = min(extent.x + 0.16, 0.46 * cellM.x);
                   float y = p.y - max(-0.43 * cellM.y, off.y - extent.y - 0.13);
                   float shade = box(vec2(p.x + 0.035, y + 0.073), vec2(width, 0.059), aa + 0.045);
                   float sill = box(vec2(p.x, y), vec2(width, 0.049), aa);
-                  albedo = mix(albedo * (1.0 - 0.42 * shade), frame * (0.67 + 0.4 * smoothstep(0.0, 0.035, y)), sill);
+                  vec3 stone = courtyard ? vPigment.rgb * 1.12 : frame;
+                  albedo = mix(albedo * (1.0 - 0.42 * shade), stone * (0.67 + 0.4 * smoothstep(0.0, 0.035, y)), sill);
                 }
               }
               // a door at the foot of the column takes the ground-floor cell instead of its window
@@ -1417,7 +1479,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
                   pane = mix(pane, inside, transmission);
                   litPane *= mix(1.0, 0.32 + inside.r, transmission);
                 }
-                bool blind = useCity ? cwAvg.kind < 6.0 : useMod && mwAvg.kind == 0.0;
+                bool blind = useCity ? cwAvg.kind < 6.0 || cwAvg.kind == 8.0 : useMod && mwAvg.kind == 0.0;
                 if (blind && room < 0.24 && crack.z == 0.0) {
                   float fabric = smoothstep(0.34 - aa.y, 0.34 + aa.y, q.y + paneHalf.y * (0.96 - 5.0 * room));
                   float weave = cos(q.y * 85.0) * (1.0 - smoothstep(0.012, 0.036, aa.y));
@@ -1614,6 +1676,9 @@ export function farBuildingMaterial(u: BaseUniforms) {
             // a front door stands on its step (doorSteps.ts), a garage on the ground
             if (dk != OP_GARAGE) q.y -= ${glslFloat(STEP_RISE)};
             vec3 d = doorPicture(dk, q, vWin.z, tall);
+            // The door UV resets at the next bay. Bound coverage using the
+            // continuous grid derivative so it cannot leave a seam there.
+            if (abs(q.x) > (0.46 + gridPixel.x) * vWin.z) d = vec3(0.0);
             // the same glass as the house's windows (and on the glass towers their pane, mirroring the sky)
             float hg = seeded(vColor, 13.3);
             vec3 doorGlass = city ? toLinear(hg < 0.3 ? uGlass0 : hg < 0.6 ? uGlass1 : hg < 0.8 ? uGlass3 : uGlass2) * 0.85
@@ -1623,6 +1688,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
               doorGlass = mix(doorGlass, inside, paneDetail * 0.82);
             }
             vec3 trim = city ? toLinear(uFrame) : skinTrim;
+            if (regional) trim = courtyard ? vPigment.rgb * 0.79 : vec3(0.34, 0.32, 0.29);
             if (city && dk != OP_GARAGE && dk != OP_DOOR_PORTAL && q.y >= 0.0) {
               // Sandstone door jambs, scaled with the same atlas aspect and width limit.
               float w = min(tall * openingAspect(dk), vWin.z * 0.92);
@@ -1650,7 +1716,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
         // Dormer cheeks already exist on mansards. Reuse an atlas casement on the front.
         if (vWin.w == -2.0) {
           // A bright lip and a darker return into the recessed deck.
-          albedo = skinTrim * (0.32 + 0.68 * smoothstep(0.48, 0.6, vFacade.y));
+          albedo = (regional ? vPigment.rgb : skinTrim) * (0.32 + 0.68 * smoothstep(0.48, 0.6, vFacade.y));
         }
         if (vWin.w == -1.0) {
           vec2 uv = vFacade.xy;
@@ -1671,6 +1737,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
             profile -= 0.31 * step(0.65, fract(along / 0.32)) * (1.0 - smoothstep(40.0, 105.0, fogDist));
           }
           albedo = rim * profile;
+          if (regional) albedo = vPigment.rgb * (0.85 + 0.22 * step(0.84, h) - 0.27 * step(0.74, h) * step(h, 0.84));
           if (!ornate && skin > 1.5 && h > 0.14 && h < 0.38 && hb3 > 0.72) {
             albedo = stripTone();
             futureLit = albedo;

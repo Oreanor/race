@@ -7,6 +7,12 @@ src/app/_api.desktop-stash/
 *.tsbuildinfo
 .browser-render-check/
 /output/intro/
+/output/vehicle-cards/
+/output/card-render-browser/
+/.desktop-build/
+/art/cutscenes/trailer/
+/scripts/.tmp/
+/tmp/
 render-check*.png
 .env*
 .claude/

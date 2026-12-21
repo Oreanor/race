@@ -18,7 +18,7 @@ export function modelFloor(root: THREE.Object3D, precise: boolean, relativeTo?: 
   else parentInverse.identity();
   let lowest = Infinity;
   root.traverseVisible(part => {
-    if (!(part instanceof THREE.Mesh) || part.userData.beacon) return;
+    if (!(part instanceof THREE.Mesh) || part.userData.beacon || part.userData.noContact) return;
     const geometry = part.geometry;
     if (!geometry.boundingBox) geometry.computeBoundingBox();
     if (!geometry.boundingBox) return;

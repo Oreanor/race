@@ -12,7 +12,7 @@ import type { CarPose, RailSegment, TrainAction } from '../game/Trains.ts';
 // exchange the players, traffic, mission claims and changes to the world.
 
 /** bump when the messages change: an old tab is told to reload instead of sending junk */
-export const NET_VERSION = 8;
+export const NET_VERSION = 9;
 /** the relay's port: it serves the game (proxying Next) and the multiplayer socket */
 export const NET_PORT = 3001;
 /** the multiplayer socket's path on that port */
@@ -46,6 +46,8 @@ export type TrafficCar = { id: string; car: string; p: [number, number]; h: numb
 };
 
 export type WalkerPose = {
+  /** Wheeled car balancing on one side, relative to the road. */
+  sideRoll?: number;
   airborne: boolean; crouch: number; jumpSpread?: number; wallGrip?: LizardWallGrip;
   boost?: number; jetUp?: number; strafe?: number;
   /** the mech's shield is up */
@@ -66,6 +68,7 @@ export function readWalkerPose(raw: unknown): WalkerPose | undefined {
     && within(grip.base, -1000, 20000) && within(grip.top, grip.base, 20000)
     && within(grip.entryAltitude, grip.base - 1, grip.top + 1) && within(grip.hangAltitude, grip.base, grip.top);
   return { airborne: pose.airborne, crouch: pose.crouch,
+    sideRoll: within(pose.sideRoll, -1.4, 1.4) ? pose.sideRoll : undefined,
     jumpSpread: within(pose.jumpSpread, 0, 1) ? pose.jumpSpread : undefined,
     wallGrip: !pose.airborne && goodGrip ? { edge: [grip.edge[0], grip.edge[1]], elapsed: grip.elapsed, heading: grip.heading,
       base: grip.base, top: grip.top, entryAltitude: grip.entryAltitude, hangAltitude: grip.hangAltitude } : undefined,
@@ -109,17 +112,17 @@ export type ClientMessage =
   | { t: 'state'; p: [number, number]; a: number; h: number; s: number; pt: number; rl: number; car: string; busy: boolean; hp: number; walker?: WalkerPose }
   | { t: 'chat'; text: string }
   /** our bullet hit player `id` */
-  | { t: 'hit'; id: string }
+  | { t: 'hit'; id: string; lightning?: boolean }
   /** we were blown up by player `by` */
   | { t: 'down'; by: string }
   /** the traffic we drive, NET_HZ times a second */
   | { t: 'traffic'; cars: TrafficCar[] }
   /** our bullet hit a traffic car (goes to the player driving it) */
-  | { t: 'thit'; id: string; dmg: number }
+  | { t: 'thit'; id: string; dmg: number; lightning?: boolean }
   /** we hijacked a parked traffic car (goes to the player who parked it) */
   | { t: 'take'; id: string }
   /** we would start the shared mission `id` (its pin at `p`): the server says whether it is still free */
-  | { t: 'claim-mission'; id: string; p: [number, number] }
+  | { t: 'claim-mission'; id: string; attempt?: number; p: [number, number] }
   /** our mission is over (`hold`: won or lost, gone for good) or was never started after all (free again) */
   | { t: 'mission-done'; id: string; hold: boolean }
   /** tracks round us, for the trains the server runs */
@@ -134,13 +137,13 @@ export type ServerMessage =
   | { t: 'snap'; at: number; players: NetPlayer[] }
   | { t: 'chat'; id: string; name: string; text: string; at: number }
   /** a bullet of player `from` hit us */
-  | { t: 'hit'; from: string; name: string; dmg: number }
+  | { t: 'hit'; from: string; name: string; dmg: number; lightning?: boolean }
   /** player `id` was blown up by player `by` (to everybody) */
   | { t: 'down'; id: string; name: string; by: string; byName: string }
   /** the traffic player `from` drives */
   | { t: 'traffic'; from: string; at: number; cars: TrafficCar[] }
   /** somebody's bullet hit one of our traffic cars */
-  | { t: 'thit'; id: string; from: string; dmg: number }
+  | { t: 'thit'; id: string; from: string; dmg: number; lightning?: boolean }
   /** somebody hijacked one of the cars we parked */
   | { t: 'take'; id: string; from: string }
   /** the server will not take us: an outdated page, or no room */
@@ -149,7 +152,7 @@ export type ServerMessage =
   | { t: 'mission-claimed'; ids: string[]; reset?: true }
   /** missions free again */
   | { t: 'mission-open'; ids: string[] }
-  | { t: 'claim-result'; id: string; ok: boolean }
+  | { t: 'claim-result'; id: string; attempt?: number; ok: boolean; unavailable?: true }
   /** every train car near us, as the server runs them, stamped with the server's clock (ms) */
   | { t: 'trains'; at: number; cars: CarPose[] }
   | { t: 'world-damage'; changes: WorldChange[] };

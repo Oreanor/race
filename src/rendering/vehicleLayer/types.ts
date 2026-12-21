@@ -5,6 +5,7 @@ import type { Car } from '@/config/vehicle.config';
 import type { Position } from '@/game/VehicleController';
 import type { WormArch, WormSlam } from '@/game/mech/Worm';
 import type { GroundBox } from '@/game/vehicleContact';
+import type { CarAxles } from '@/game/groundSupport';
 import type { MechLoadout, RobotVoice } from '@/game/mech/MechSpec';
 import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
 import type { TrafficShot, WalkerPose } from '@/net/protocol';
@@ -85,6 +86,7 @@ export type GroundObstacle = { id: string; car: Car; position: Position; heading
   shared: boolean };
 
 export type VehicleSceneLayer = MapLayer & {
+  readonly playerAxles?: CarAxles;
   /** host-drawn mode: the host renders `scene` placed by `placement` (local → mercator) */
   scene: import('three').Scene;
   placement: import('three').Matrix4;
@@ -172,6 +174,12 @@ export type VehicleSceneLayer = MapLayer & {
   /** our police lights on (flashing) or off */
   setBeacons: (on: boolean) => void;
   strikeUfo: (position: Position, bottom: number, top: number, radius: number) => void;
+  strikeLightning: (position: Position, altitude: number, player?: boolean) => boolean;
+  shock: (id: string) => void;
+  isShocked: (id: string, now: number) => boolean;
+  immobilized: (id: string, now: number) => boolean;
+  tractorTargets: (point: Position, reach: number) => (Pick<TargetVehicle, 'id' | 'position' | 'car' | 'heading'> & { altitude: number })[];
+  abductTarget: (id: string) => void;
   ufoCityTarget: (near: Position) => { position: Position; altitude: number } | null;
   setTargets: (vehicles: TargetVehicle[]) => void;
   /** targets beside the missions' (shared traffic, test cars): by id, never counted for a mission */
@@ -188,7 +196,7 @@ export type VehicleSceneLayer = MapLayer & {
   /** the extra targets still standing, for the HUD's health meters */
   extraHealth: () => (TargetHealth & { city?: boolean })[];
   /** our bullet hit a target */
-  onTargetHit: (id: string, damage: number) => void;
+  onTargetHit: (id: string, damage: number, lightning?: boolean) => void;
   /**
    * A shot shoved a car. `push` is the shot's direction, `hit` the impact minus the car's centre
    * (m east, north). The car yaws to the side of centre that was hit and is not rolled over.
@@ -197,7 +205,7 @@ export type VehicleSceneLayer = MapLayer & {
   /** Player fire only. True for a building or road vehicle hit. */
   onPlayerShot: (propertyHit: boolean) => void;
   /** any target blew up (shot, rammed, or reported by its owner) */
-  onTargetDestroyed: (id: string, position: Position, reward?: boolean) => void;
+  onTargetDestroyed: (id: string, position: Position, reward?: boolean, dragonRoarSeconds?: number) => void;
   /** our bullet hit a vintage train here */
   onTrainCoin: (point: Position, altitude: number) => void;
   /** Family Sedan: collect road coins along this shot (muzzle → impact) */
@@ -205,10 +213,10 @@ export type VehicleSceneLayer = MapLayer & {
   /** other players, every frame; cars come and go with the list */
   setRemotes: (cars: RemoteCar[]) => void;
   /** true when the hit counts (no damage, e.g. on a player busy on a mission: no red flash) */
-  onRemoteHit: (id: string) => boolean;
+  onRemoteHit: (id: string, lightning?: boolean) => boolean;
   /** our own car blows up (another player got us): a burst on the spot */
   /** A blast on our own car; under 1 is a small burst (a falling wreck's fire trail). */
-  explodePlayer: (size?: number) => void;
+  explodePlayer: (size?: number, source?: Position) => void;
   /** our jet shot down and falling: a trail of black smoke and fire off its tail (false: stop it) */
   smokePlayer: (on: boolean) => void;
   /** our jet went into the ground, a roof or a wall (`wall`: its outward normal, east and north) at `speed` m/s: it bursts into pieces of metal and is gone till restorePlayer */
@@ -217,14 +225,16 @@ export type VehicleSceneLayer = MapLayer & {
   restorePlayer: () => void;
   /** fell in the river: big splash at the car (`scale` for how big it is; none if not `splash`),
    * then no shadow and bubbles for `ms` while it sinks */
-  plungeSplash: (ms: number, scale: number, splash?: boolean) => void;
+  plungeSplash: (ms: number, scale: number, splash?: boolean, level?: number) => void;
   /** a ring running out over the water round the car: the water's `level` and the body's `width` (m) */
   waterRing: (level: number, width: number) => void;
   updateTargets: (vehicles: TargetVehicle[]) => void;
   flashTarget: (id: string, duration: number) => void;
-  damageTarget: (id: string, amount: number, reward?: boolean) => boolean;
+  damageTarget: (id: string, amount: number, reward?: boolean, source?: Position) => boolean;
   aliveTargetCount: () => number;
   isTargetAlive: (id: string) => boolean;
+  /** True while an enemy's final animation still needs render frames before victory. */
+  playingDeath: (id: string) => boolean;
   tankRunOver: (position: Position, heading: number, speed: number, altitude: number) => boolean;
   dinoRunOver: (feet: DinoFootContact[], now: number, player?: boolean) => void;
   /** wrecks, beasts and other players' vehicles within `reach` m of us, but those `known` to the contacts already */
@@ -244,6 +254,7 @@ export type VehicleSceneLayer = MapLayer & {
   onShot: (kind: VehicleShotKind, at?: Position, gunMass?: number) => void;
   onRobotContact: (voice: RobotVoice, at: Position) => void;
   onDragonArrival: (at: Position) => void;
+  onDragonFarewell: (at: Position) => void;
   onDragonAttack: (at?: Position) => void;
   onWorldEffect: (effect: WorldEffect) => void;
   showRemoteEffect: (effect: WorldEffect) => void;
@@ -262,7 +273,7 @@ export type VehicleSceneLayer = MapLayer & {
   /** the hauler: a car of ours held at this pose (`up`: m above our car), drawn there and not on its own ground */
   /** our own vehicle drawn this frame (false: the saucer's cloak has it out of sight), and the cloak's interference over it (0…1) */
   setPlayerShown: (shown: boolean, glitch?: number) => void;
-  setCarried: (pose: { id: string; position: Position; heading: number; up: number; pitch?: number } | null) => void;
+  setCarried: (pose: { id: string; position: Position; heading: number; up: number; pitch?: number; roll?: number; struggle?: number; retort?: import('../../game/TractorBeam.ts').DragonRetort } | null) => void;
   /** the car the hauler or the saucer's beam holds now, as setCarried put it (null: none) */
   carriedPose: () => { id: string; position: Position; up: number } | null;
   /** Relative height, or world altitude for a moving train. Slack is spare cable in metres. */

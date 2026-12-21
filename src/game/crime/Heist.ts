@@ -15,6 +15,7 @@ import type { VehiclePose } from '../VehiclePose.ts';
 import { metersBetween } from '../meters.ts';
 import { kmhToMs } from '../units.ts';
 import type { ActivePickup } from '../Coins.ts';
+import { POLICE_COPTER_ID } from '../mech/MechSpec.ts';
 import { SAUCER_ID } from '../Saucer.ts';
 import {
   ARREST_COSTS, ARREST_FINE, BANK_CRACK_MS, BLACK_MARKET_SHARE, carShootsGuns, POLICE_GIVE_UP_MS, POLICE_IDS, PURSUIT_ESCAPE_M,
@@ -54,7 +55,7 @@ export type StolenCar = { carId: string; previousId: string; owned: boolean; fue
 
 /**
  * A chase in progress (mode 'arena' for the guns and contacts): cash picked up so far,
- * police to send (a downed car calls two more), a touch or a wrecked car = arrest.
+ * patrols on the way, a touch or a wrecked car = arrest.
  */
 export type HeistState = { cash: number; reinforce: number; sent: number; caught: boolean; joined?: number; joinAt?: number; stolen?: StolenCar; alarm?: boolean };
 
@@ -76,6 +77,7 @@ export interface HeistHost {
   readonly banks: Map<string, Station>;
   readonly vehicle: VehicleController;
   readonly renderVehicle: VehiclePose;
+  altitude: number;
   bearing: number;
   accumulator: number;
   readonly car: Car;
@@ -102,7 +104,6 @@ export interface HeistHost {
   hideEventBeacons(): void;
   showEventBeacons(): void;
   clearEventBots(): void;
-  eventCooldown: number;
   playerHp: number;
   readonly playerMaxHp: number;
   playerMoney: number;
@@ -260,7 +261,8 @@ export class Heist {
     if (!near) { this.host.say(t('hijack.none'), true); return; }
     if (Math.abs(this.host.vehicle.speed) > 2.5) { this.host.say(t('hijack.slow'), true); return; }
     if (this.spoils) return;
-    const outcome = hijackOutcome(roll);
+    // Reaching the helipad earns the take. The usual chase follows.
+    const outcome = near.car.id === POLICE_COPTER_ID ? 'take' : hijackOutcome(roll);
     if (outcome === 'alarm') {
       this.carAlarm = { id: near.id, position: [...near.position] as Position, until: performance.now() + HIJACK_ALARM_MS };
       this.startChase(undefined, true);
@@ -286,6 +288,7 @@ export class Heist {
     // we sit in it where it stood; our own car waits in the garage
     this.host.vehicle.position = [...near.position] as [number, number];
     this.host.vehicle.heading = near.heading;
+    if (near.altitude != null) this.host.altitude = near.altitude;
     this.host.vehicle.speed = 0;
     this.host.vehicle.throttle = 0;
     this.host.bearing = this.host.vehicle.heading * 180 / Math.PI;
@@ -299,7 +302,11 @@ export class Heist {
   private hijackTarget() {
     // Measure from the driver's vehicle centre, so a long hull needs extra reach.
     const extra = Math.max(0, (this.host.car.length - 4.5) / 2);
-    return this.host.sharedTraffic.parkedNear(this.host.vehicle.position, HIJACK_REACH + extra);
+    const at = this.host.vehicle.position;
+    const near = this.host.sharedTraffic.parkedNear(at, HIJACK_REACH + extra);
+    if (near?.car.id === POLICE_COPTER_ID && near.altitude != null
+      && this.host.map.world.raycastBuildings(at, this.host.altitude + 1, near.position, near.altitude + 1, this.host.map.exaggeration)) return null;
+    return near;
   }
 
   /** A word when we stop beside a parked car. */
@@ -390,7 +397,7 @@ export class Heist {
     heist.joinAt ??= nowJoin + POLICE_JOIN_MS;
     if (nowJoin >= heist.joinAt) {
       heist.joinAt = nowJoin + POLICE_JOIN_MS;
-      const hunters = this.host.trafficBots.filter((bot) => bot.id.startsWith('police') && this.host.combatLayer?.isTargetAlive(bot.id) !== false);
+      const hunters = this.host.trafficBots.filter((bot) => bot.car.id !== POLICE_COPTER_ID && bot.id.startsWith('police') && this.host.combatLayer?.isTargetAlive(bot.id) !== false);
       const after = hunters.length;
       // pulling away from them (the nearest well behind): nobody new takes it up
       const nearest = Math.min(...hunters.map((bot) => metersBetween(this.host.vehicle.position, bot.position)));
@@ -487,7 +494,6 @@ export class Heist {
     this.host.mode = 'roam';
     this.host.clearEventBots();
     this.host.showEventBeacons();
-    this.host.eventCooldown = performance.now() + 8000;
     // got away in a stolen car: keep it or sell it
     if (stolen) this.offerSpoils(stolen);
     else if (alarm) this.host.say(t('hijack.alarm.escaped'), true);
@@ -503,7 +509,6 @@ export class Heist {
     this.host.mode = 'roam';
     this.host.clearEventBots();
     this.host.showEventBeacons();
-    this.host.eventCooldown = performance.now() + 8000;
     // the cash still lying about goes back to the bank
     for (const [id, pickup] of this.host.pickups) if (pickup.kind === 'cash') this.host.pickups.delete(id);
     this.host.refreshPickups();

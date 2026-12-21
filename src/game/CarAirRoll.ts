@@ -1,10 +1,12 @@
-const TAP_WINDOW_MS = 330;
+export const TAP_WINDOW_MS = 330;
 const ROLL_SECONDS = 0.65;
 
 /** A wheeled car starts the roll in the air and finishes it even after touchdown. */
 export class CarAirRoll {
   private lastTap: { key: 'KeyA' | 'KeyD'; at: number } | null = null;
   private active: { side: number; elapsed: number } | null = null;
+
+  get rolling() { return this.active !== null; }
 
   tap(key: 'KeyA' | 'KeyD', at: number, airborne: boolean) {
     if (!airborne || this.active) return;

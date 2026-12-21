@@ -1,6 +1,7 @@
 import type { RoofProfile } from '@/game/buildings/RoofGenerator';
 import type { FootprintData } from '../tiles/buildTile.ts';
 import { DECK_RECESS, ROOF_STRIDE } from '../tiles/buildTile.ts';
+import { roofSkin } from '../buildings/skins.ts';
 import { latFromMercator, lngFromMercator } from '../mercator.ts';
 
 /**
@@ -28,7 +29,7 @@ export function roofProfileOf(f: Pick<FootprintData, 'roofs' | 'pitchMask'>, b: 
   const roofs = f.roofs;
   const half = roofs[o + 6];
   const eaves = roofs[o], peak = roofs[o + 1];
-  if (half > 0 && f.pitchMask && !(f.pitchMask[b] & (1 << skin))) {
+  if (half > 0 && f.pitchMask && !(f.pitchMask[b] & (1 << roofSkin(skin)))) {
     const deck = eaves - DECK_RECESS;
     return { eaves: deck, peak: deck, half: 0, ridgeA: null, ridgeB: null };
   }

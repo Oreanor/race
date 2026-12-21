@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,9 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { FIGHTER_ID } from '../src/game/Fighter.ts';
-import { MECH_ID } from '../src/game/mech/MechSpec.ts';
+import { LIGHTNING_DAMAGE, SAUCER_ID } from '../src/game/Saucer.ts';
+import { MissionStore } from '../server/MissionStore.ts';
+import { HUNTER_ID, MECH_ID } from '../src/game/mech/MechSpec.ts';
 import { offsetPosition } from '../src/game/VehicleController.ts';
 import type { CarPose, RailSegment } from '../src/game/Trains.ts';
 import { NET_PATH, NET_VERSION, type ClientMessage, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
@@ -48,7 +50,7 @@ test('nearby players share mission claims, damage, and a moving train with its f
   assert.equal(relay.exitCode, null, log);
 
   const p: [number, number] = [-8.42, 40.2];
-  const state = (at = p): ClientMessage => ({ t: 'state', p: at, a: 100, h: 0, s: 0, pt: 0, rl: 0, hp: 100, car: '01', busy: false });
+  const state = (at = p, car = '01'): ClientMessage => ({ t: 'state', p: at, a: 100, h: 0, s: 0, pt: 0, rl: 0, hp: 100, car, busy: false });
   async function connect(name: string, at = p) {
     const socket = new WebSocket(`ws://127.0.0.1:${port}${NET_PATH}`);
     const received: ServerMessage[] = [];
@@ -69,10 +71,18 @@ test('nearby players share mission claims, damage, and a moving train with its f
 
   const [a, b] = await Promise.all([connect('A'), connect('B')]);
   const marker = 'm:arena:14/7808/6190:4';
-  a.send({ t: 'claim-mission', id: marker, p });
+  a.send({ t: 'claim-mission', id: marker, p, attempt: 9 });
   b.send({ t: 'claim-mission', id: marker, p });
   const results = await Promise.all([a.next('claim-result'), b.next('claim-result')]);
   assert.equal(results.filter(result => result.ok).length, 1);
+  assert.equal(results[0].attempt, 9);
+  assert.equal(results.find(result => !result.ok)?.unavailable, undefined);
+  const farMarker = 'm:fire:14/7808/6190:9';
+  a.send({ t: 'claim-mission', id: farMarker, p: [10, 10], attempt: 10 });
+  const denied = await a.next('claim-result', msg => msg.attempt === 10);
+  assert.equal(denied.ok, false);
+  assert.equal(denied.unavailable, true, 'a distant marker stays available');
+  assert.deepEqual([...new MissionStore(data).taken], [marker], 'already durable at acknowledgement');
   const [owner, guest] = results[0].ok ? [a, b] : [b, a];
   await guest.next('mission-claimed', msg => msg.ids.includes(marker));
 
@@ -94,16 +104,27 @@ test('nearby players share mission claims, damage, and a moving train with its f
     team: 'red', fighter: { altitude: 150, pitch: 0.1, roll: -0.3 } };
   const ally: TrafficCar = { ...fighter, id: `${owner.id}:ally`, team: 'blue' };
   const mech: TrafficCar = { ...driver, id: `${owner.id}:arena-0`, car: MECH_ID, team: 'red', shield: true };
+  const hunter: TrafficCar = { ...mech, id: owner.id + ':heli', car: HUNTER_ID, city: { altitude: 132, pitch: 0.1 } };
   owner.send({ t: 'traffic', cars: [{ ...fighter, shield: true }, ally, mech,
-    { ...mech, id: `${owner.id}:down`, hp: 0 }, { ...mech, id: `${owner.id}:friend`, team: 'blue' }] });
+    { ...mech, id: `${owner.id}:down`, hp: 0 }, { ...mech, id: `${owner.id}:friend`, team: 'blue' },
+    hunter, { ...hunter, id: owner.id + ':wing', team: 'blue' }] });
   const traffic = await guest.next('traffic', msg => msg.cars.some(car => car.id === fighter.id));
   assert.deepEqual(traffic.cars[0].fighter, fighter.fighter);
   assert.equal(traffic.cars[1].team, 'blue');
-  assert.deepEqual(traffic.cars.map(car => car.shield), [undefined, undefined, true, undefined, undefined]);
+  assert.deepEqual(traffic.cars.map(car => car.shield), [undefined, undefined, true, undefined, undefined, undefined, undefined]);
+  assert.deepEqual(traffic.cars.slice(-2).map(c => [c.team, c.city]), [['red', hunter.city], ['blue', hunter.city]]);
   guest.send({ t: 'thit', id: ally.id, dmg: 240 });
   guest.send({ t: 'thit', id: fighter.id, dmg: 240 });
   const hit = await owner.next('thit');
   assert.deepEqual(hit, { t: 'thit', id: fighter.id, from: guest.id, dmg: 240 });
+  guest.send({ t: 'hit', id: owner.id, lightning: true });
+  assert.equal((await owner.next('hit')).lightning, undefined, 'only a saucer can discharge lightning');
+  guest.send(state(p, SAUCER_ID));
+  guest.send({ t: 'hit', id: owner.id, lightning: true });
+  assert.equal((await owner.next('hit', msg => !!msg.lightning)).dmg, LIGHTNING_DAMAGE);
+  guest.send({ t: 'thit', id: fighter.id, dmg: 999, lightning: true });
+  assert.equal((await owner.next('thit', msg => !!msg.lightning)).dmg, LIGHTNING_DAMAGE);
+  guest.send(state());
   owner.send({ t: 'traffic', cars: [{ ...fighter, hp: 0 }] });
   await guest.next('traffic', msg => msg.cars.some(car => car.id === fighter.id && car.hp === 0));
 
@@ -126,14 +147,15 @@ test('nearby players share mission claims, damage, and a moving train with its f
   assert.equal((await newcomer.next('claim-result', msg => msg.id === marker)).ok, true);
   // one played through is out of the game for good, kept on disk across restarts
   newcomer.send({ t: 'mission-done', id: marker, hold: true });
-  await delay(1300);
+  assert.deepEqual([...new MissionStore(data).taken], [marker]);
   assert.equal(newcomer.received.filter(msg => msg.t === 'mission-open' && msg.ids.includes(marker)).length, 1, 'opened once, when dropped unstarted; never again');
-  assert.deepEqual(JSON.parse(readFileSync(join(data, 'missions-taken.json'), 'utf8')), [marker]);
 
   assert.ok(!newcomer.received.some(msg => msg.t === 'traffic'), 'distant peers do not receive the fleet');
   assert.ok(!owner.received.some(msg => msg.t === 'trains'), 'no empty train frames at startup');
   const rail: RailSegment[] = Array.from({ length: 60 }, (_, i) =>
     ['rail', offsetPosition(p, -1500 + i * 50, -480), offsetPosition(p, -1450 + i * 50, -480)]);
+  owner.send(state());
+  guest.send(state());
   owner.send({ t: 'rail', segments: rail });
   const moving = await owner.next('trains', packet => packet.cars.length > 0);
   assert.equal(typeof moving.at, 'number');
@@ -159,4 +181,24 @@ test('nearby players share mission claims, damage, and a moving train with its f
   owner.send({ t: 'train-action', id: car.trainId, index: car.index, at: position(burning), action: 'blast' });
   await late.next('trains', packet => packet.cars.some(pose => pose.trainId === car.trainId && pose.index !== car.index
     && Math.abs(pose.wreck?.roll ?? 0) > 1 && !!pose.wreck?.burn));
+});
+
+test('mission snapshot and journal survive restarts, returns and compaction without overwriting corrupt history', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mp-history-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'missions-taken.json');
+  const marker = 'm:taxi:14/7808/6190:4';
+  const fire = 'm:fire:14/7808/6190:5';
+  writeFileSync(file, JSON.stringify([marker]));
+  const store = new MissionStore(dir);
+  assert.equal(store.change(marker, true), false);
+  assert.ok(store.change(fire, true));
+  assert.ok(store.change(marker, false));
+  assert.deepEqual([...new MissionStore(dir).taken], [fire]);
+  for (let n = 0; n < 510; n++) assert.ok(store.change(marker, n % 2 === 0));
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), [fire]);
+  assert.deepEqual([...new MissionStore(dir).taken], [fire]);
+  writeFileSync(file, 'broken');
+  assert.throws(() => new MissionStore(dir));
+  assert.equal(readFileSync(file, 'utf8'), 'broken');
 });

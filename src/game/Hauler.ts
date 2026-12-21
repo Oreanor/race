@@ -8,14 +8,14 @@ import type { TrafficBot } from './TrafficBots.ts';
 import type { CarPose, TrainTraffic } from './Trains.ts';
 import type { VehiclePose } from './VehiclePose.ts';
 import { eastNorth, metersBetween } from './meters.ts';
-import { TrainTow, wallPull } from './cableMotion.ts';
+import { bedPull, loadingDistance, TrainTow, wallPull } from './cableMotion.ts';
 import { SPIDER_BODY_DROP, SPIDER_ID, SPIDER_WALL_STANDOFF, SPIDER_WEB_RANGE } from './Spider.ts';
 import { t } from '@/i18n';
 import {
   BATMOBILE_ID, HAULER_ID, METERS_PER_DEGREE,
   HAUL_AIM_M, HAUL_COIN_PX, HAUL_COINS_MS, HAUL_DECK_BACK, HAUL_DECK_UP, HAUL_DROP_MS, HAUL_FLY_MS,
   HAUL_LOAD_M, HAUL_MISS_BACK_MS, HAUL_MISS_HOLD_MS, HAUL_MISS_OUT_MS, HAUL_PULL_MS, HAUL_REACH_M,
-  HAUL_REEL_MS, HAUL_SNAP_M, HAUL_TAUT_MS, HAUL_TILT, HAUL_WINCH_MS,
+  HAUL_REEL_MS, HAUL_SNAP_M, HAUL_TAUT_MS, HAUL_WINCH_MS,
 } from './tuning.ts';
 
 /** The Howler (LMB) and the Batmobile and Spider (RMB) carry cables. */
@@ -51,6 +51,9 @@ export type Haul = {
   tautAt?: number;
   /** last update time for hooked-car drag (ms) */
   dragAt?: number;
+  winchSpeed?: number;
+  backwards?: boolean;
+  load?: ReturnType<typeof bedPull>;
 };
 
 /** A coin or bundle of cash lying about, as far as the hook cares. */
@@ -64,6 +67,7 @@ export interface HaulHost {
   /** our height (m), and the body's pitch for a load on the bed */
   readonly altitude: number;
   readonly modelPitch: number;
+  readonly modelRoll: number;
   readonly map: ThreeMap;
   readonly combatLayer: VehicleSceneLayer | null;
   /** the crosshair on screen (px), when aiming */
@@ -512,12 +516,26 @@ export class Hauler {
       this.release(null);
       return;
     }
-    const deck = along(spider ? this.host.car.length * 0.37 : -this.host.car.length * HAUL_DECK_BACK);
-    const deckUp = spider ? 3.6 : this.host.car.length * HAUL_DECK_UP;
+    const howler = this.host.car.id === HAULER_ID;
+    // Rotate the tyre contact plane with the truck, including its offset from the axle.
+    const length = this.host.car.length;
+    const back = length * HAUL_DECK_BACK, height = length * HAUL_DECK_UP;
+    const slope = howler ? this.host.modelPitch : 0, bank = howler ? this.host.modelRoll : 0;
+    const forward = -back * Math.cos(slope) - height * Math.cos(bank) * Math.sin(slope);
+    const right = height * Math.sin(bank);
+    const deck = spider ? along(length * 0.37) : offsetPosition(here,
+      Math.sin(heading) * forward + Math.cos(heading) * right,
+      Math.cos(heading) * forward - Math.sin(heading) * right);
+    const deckUp = spider ? 3.6 : height * Math.cos(bank) * Math.cos(slope) - back * Math.sin(slope);
     const pullTime = spider ? Math.max(HAUL_PULL_MS, metersBetween(nose, haul.from) * 12) : HAUL_PULL_MS;
     const groundUp = (at: Position) => (this.host.map.groundAt(at) ?? this.host.altitude) - this.host.altitude;
     let position: Position, up: number, facing: number;
-    let heldSpeed = 0;
+    // Load whichever way is closer. Preserve that orientation over the bed and down the ramp.
+    if (howler && haul.phase === 'pull') haul.backwards ??= Math.cos(haul.fromHeading - heading) < 0;
+    const bedHeading = heading + (haul.backwards ? Math.PI : 0);
+    const bedPitch = this.host.modelPitch * (haul.backwards ? -1 : 1);
+    const bedRoll = howler ? this.host.modelRoll * (haul.backwards ? -1 : 1) : 0;
+    let pitch = 0, roll = 0, heldSpeed = 0;
     if (haul.phase === 'fly' || haul.phase === 'hooked') {
       // follow the live car while the hook flies / holds (moving targets included)
       const live = this.target(haul.id);
@@ -572,12 +590,30 @@ export class Hauler {
         } else {
           // winch wins: reel the car in; clear stretch timer
           haul.tautAt = undefined;
-          const close = (HAUL_WINCH_MS - Math.max(0, sep)) * dt;
+          const drive = HAUL_WINCH_MS - Math.max(0, sep);
+          // Take up the slack, then accelerate against the weight on the tyres.
+          const mass = Math.max(0.7, Math.min(1.7, (haul.car.mass ?? 1400) / 1400));
+          const tension = howler ? ease(Math.min(1, (now - haul.at) / (270 * mass))) : 1;
+          haul.winchSpeed = drive * tension;
+          const close = haul.winchSpeed * dt;
           const newDist = Math.max(0.5, dist - close);
           position = [nose[0] + ue * newDist / kx, nose[1] + un * newDist / ky] as Position;
           dist = newDist;
           heldSpeed = carSpeed * Math.exp(-dt * 2.2);
-          if (dist <= HAUL_LOAD_M) {
+          const bearing = Math.atan2(-ue, -un);
+          if (howler) {
+            // Let the nearest axle follow the line. A sideways catch skids before it straightens.
+            const across = Math.sin(facing - bearing) * carSpeed * dt * (1 - tension);
+            position = offsetPosition(position, un * -across, ue * across);
+            const alignment = Math.cos(bearing - facing);
+            const aim = bearing + (alignment < 0 ? Math.PI : 0);
+            facing = turn(facing, aim, 1 - Math.exp(-close * Math.abs(alignment) / Math.max(2, haul.car.length)));
+            const kick = 0.035 * Math.sin(Math.PI * tension);
+            pitch = kick * Math.cos(bearing - facing);
+            roll = -kick * Math.sin(bearing - facing);
+          }
+          const loadAt = howler ? loadingDistance(this.host.car.length, heading, haul.car.length, facing, bearing) : HAUL_LOAD_M;
+          if (dist <= loadAt) {
             haul.from = position;
             haul.fromHeading = facing;
             haul.fromUp = groundUp(position);
@@ -586,7 +622,7 @@ export class Hauler {
             heldSpeed = 0;
           }
         }
-        up = groundUp(position);
+        up = groundUp(position) + 0.4 * (Math.abs(pitch) * haul.car.length + Math.abs(roll) * vehicleWidth(haul.car.length));
         haul.from = position;
         haul.fromHeading = facing;
         haul.fromUp = up;
@@ -595,6 +631,7 @@ export class Hauler {
           position,
           up: up + 0.8,
           wave: taut ? 0.2 : quiver(haul.at),
+          slack: howler && !taut ? 0.12 * Math.exp(-(now - haul.at) / 80) : 0,
         });
         // absolute fail-safe if somehow beyond snap range
         if (dist > this.snapReach) {
@@ -603,6 +640,21 @@ export class Hauler {
           return;
         }
       }
+    } else if (haul.phase === 'pull' && howler) {
+      haul.load ??= bedPull(haul.from, haul.fromHeading, this.host.altitude + haul.fromUp, haul.car.length,
+        haul.car.mass ?? 1400, here, heading, this.target(haul.id)?.speed ?? 0, haul.winchSpeed ?? 0);
+      const load = haul.load((now - haul.at) / 1000, deck, this.host.altitude + deckUp,
+        bedHeading, bedPitch, bedRoll);
+      position = load.position;
+      up = load.altitude - this.host.altitude;
+      facing = load.heading;
+      pitch = load.pitch;
+      roll = load.roll;
+      layer?.setCable(load.tension > 0 ? { position, up: up + 0.8, slack: 0.12 * (1 - load.tension) } : null);
+      if (load.arrived) haul.phase = 'carry';
+      this.place(haul, position, facing);
+      layer?.setCarried({ id: haul.id, position, heading: facing, up, pitch, roll });
+      return;
     } else if (haul.phase === 'pull') {
       // yanked: a quick high arc, landing square on the deck
       const t = ease(k(pullTime));
@@ -615,7 +667,7 @@ export class Hauler {
         if (spider) haul.at = now;
       }
     } else if (haul.phase === 'carry') {
-      position = deck; up = deckUp; facing = heading;
+      position = deck; up = deckUp; facing = bedHeading;
     } else {
       // slides off backwards and drops onto the road behind us
       const t = k(HAUL_DROP_MS);
@@ -623,13 +675,14 @@ export class Hauler {
       const endUp = (this.host.map.groundAt(end) ?? this.host.altitude) - this.host.altitude;
       position = mix(deck, end, ease(t));
       up = deckUp + (endUp - deckUp) * t * t + (spider ? 3.1 * Math.sin(Math.PI * t) : 0);
-      facing = heading;
-      if (t >= 1) { this.release({ position: end, heading }, spider ? 11 : 0); return; }
+      facing = bedHeading;
+      if (t >= 1) { this.release({ position: end, heading: facing }, spider ? 11 : 0); return; }
     }
     this.place(haul, position, facing, heldSpeed);
-    // on the bed: tilted a little nose down (its tail would sink into the bed's raised back) and with the truck
+    // The last frame of the pull and the first frame of the slide share the same contact plane.
     const onBed = haul.phase === 'carry' ? 1 : haul.phase === 'pull' ? k(pullTime) : haul.phase === 'drop' ? 1 - k(HAUL_DROP_MS) : 0;
-    layer?.setCarried({ id: haul.id, position, heading: facing, up: up + 0.08 * onBed, pitch: (this.host.modelPitch - HAUL_TILT) * onBed });
+    layer?.setCarried({ id: haul.id, position, heading: facing, up,
+      pitch: pitch + bedPitch * onBed, roll: roll + bedRoll * onBed });
   }
 
   private updateProp(haul: Haul, now: number, nose: Position, heading: number) {

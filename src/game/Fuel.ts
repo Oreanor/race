@@ -1,4 +1,3 @@
-import type { Position } from './VehicleController.ts';
 
 // Fuel tank + pump prices. POI stations / civics live in `./poi`.
 

@@ -67,7 +67,7 @@ export type JobHooks = {
   /** the nearest free job of this kind, the first that `fits` (none round here: null) */
   nextJob: (fits?: (job: JobSpot) => boolean) => JobSpot | null;
   /** we take it: out of the game for everybody, for good (somebody quicker: the job is called off) */
-  take: (job: JobSpot) => void;
+  take: (job: JobSpot, start: () => void) => void;
   /** we pass on it: it stays for everybody, and is not put to us again till we have driven off */
   pass: (job: JobSpot) => void;
 };

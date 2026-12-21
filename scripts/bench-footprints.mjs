@@ -29,7 +29,10 @@ function configure(early, count) {
   world.eachFootprint = function(center, radius, visit, accept) {
     scan.call(this, center, radius, (rings,height,roof,crest,base,live,b) => {
       if(count) prepared++;
-      if(early || accept(live,b)) visit(rings,height,roof,crest,base,live,b);
+      const i = b * 4, bounds = live.data.buildings.footprints.bounds;
+      if (early || accept(live, bounds[i], bounds[i+1], bounds[i+2], bounds[i+3])) {
+        visit(rings,height,roof,crest,base,live,b);
+      }
     }, early ? accept : undefined);
   };
 }

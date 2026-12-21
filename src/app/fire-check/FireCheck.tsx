@@ -120,7 +120,7 @@ export default function FireCheck() {
           const height = DRAGON_PILLAR_HEIGHT * (0.5 + 0.5 * charge), width = DRAGON_PILLAR_WIDTH * (0.6 + 0.4 * charge);
           const hold = phase ?? params.get('pillar');
           let born = 0;
-          cells.push({ name: cellName, target: new THREE.Vector3(x, height * 0.5, index * 1500), distance: height * 2.6, update(now, dt) {
+          cells.push({ name: cellName, target: new THREE.Vector3(x, height * 0.5, index * 1500), distance: height * 2.6, update(now) {
             if (now - born > DRAGON_PILLAR_MS + 500) born = now;
             const age = hold != null ? Number(hold) : now - born;
             const t = age / DRAGON_PILLAR_MS;

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { diaboroPipes } from '../../src/rendering/vehicleLayer/carFinishes.ts';
 import { tinted, type Parts } from './parts.ts';
+import { tailPanel } from './f40.ts';
 
 // Dimensions in thousandths of car length, from the nose, floor and centreline.
 
@@ -52,7 +53,7 @@ function wheelWell(x: number, y: number, radius: number, width: number, side: nu
 }
 
 /** The dark recesses and the polished parts. `middle`: with fewer sides, for the middle model (45-140 m off). */
-export function diaboroParts(box: THREE.Box3, middle: boolean): Parts {
+export function diaboroParts(box: THREE.Box3, middle: boolean, inset = false): Parts {
   const dark: THREE.BufferGeometry[] = [];
   const bright = [scoop(middle ? 8 : 20)];
   dark.push(new THREE.BoxGeometry(3, 25, 129).translate(580, 263, 0));
@@ -76,16 +77,8 @@ export function diaboroParts(box: THREE.Box3, middle: boolean): Parts {
       turn(end, height, z, 0, [[13, -92], [13.5, -2], [13, 0], [11, 0], [10.5, -2]], '#c7ced5', 10);
       turn(end, height, z, 0, [[10.6, -1.5], [10.6, -23], [0, -23]], undefined, 8);
     }
-    for (const outer of [false, true]) {
-      const z = side * (outer ? 181 : 132);
-      const x = outer ? 984 : 996;
-      const yaw = -side * (outer ? 0.24 : 0.15);
-      turn(x, 168, z, yaw, [[23, -15], [23, 3], [21, 5], [0, 5]]);
-      turn(x, 168, z, yaw, [[21, 3], [21, 6], [20, 7], [17, 7], [16, 5]], '#9b2430');
-      turn(x, 168, z, yaw, [[16, 5], [15, 8], [12, 9], [11, 8], [9, 9], [0, 10]],
-        outer ? '#fff1db' : '#ff1525');
-    }
   }
+  tailPanel(dark, turn, true, inset);
 
   for (const part of dark) tinted(part, '#0b0c10');
   const unit = (box.max.x - box.min.x) / 1000;

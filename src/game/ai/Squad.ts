@@ -157,7 +157,7 @@ export class Squad {
       // from where they are, at their own range; those waiting go out round its flanks and its
       // back, further off: half of them each way, each the way it is already nearer to
       const taken: number[] = [];
-      const stand = (m: SquadReport, wanted: number, radius: number) => {
+      const stand = (wanted: number, radius: number) => {
         let angle = wanted;
         search: for (let step = 0; step < 14; step++) {
           for (const side of step ? [1, -1] : [1]) {
@@ -173,7 +173,7 @@ export class Squad {
       for (const m of pressing) {
         const angle = bearing(m);
         east += Math.sin(angle); north += Math.cos(angle);
-        this.orders.set(m.id, { attack: true, slot: stand(m, angle, m.standoff) });
+        this.orders.set(m.id, { attack: true, slot: stand(angle, m.standoff) });
       }
       const front = Math.atan2(east, north);
       const round = waiting.map(m => ({ m, off: wrap(bearing(m) - front) })).sort((a, b) => a.off - b.off);
@@ -183,7 +183,7 @@ export class Squad {
         const side = i < half ? -1 : 1;
         const nth = side < 0 ? half - 1 - i : i - half;
         const wanted = front + side * Math.min(Math.PI, Math.PI / 2 + nth * APART);
-        this.orders.set(m.id, { attack: false, slot: stand(m, wanted, Math.min(Math.max(m.standoff * 1.6, m.standoff + 22), Math.max(m.standoff, (m.reach ?? Infinity) * 0.9))) });
+        this.orders.set(m.id, { attack: false, slot: stand(wanted, Math.min(Math.max(m.standoff * 1.6, m.standoff + 22), Math.max(m.standoff, (m.reach ?? Infinity) * 0.9))) });
       });
     }
   }

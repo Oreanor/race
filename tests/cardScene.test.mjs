@@ -1,0 +1,129 @@
+import './register-game.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+
+const { cardControls, cardPose } = await import('../src/components/cardControls.ts');
+const { measureCar, viewOf, frameCamera, cardFrame } = await import('../src/components/cardScene.ts');
+const { nightCard } = await import('../src/components/cardPlace.ts');
+const { cardFire } = await import('../src/components/cardFire.ts');
+const { cars } = await import('../src/config/vehicle.config.ts');
+const { writeCarPose } = await import('../src/game/save.ts');
+
+test('album numbers cover every vehicle once, with Haval and Note closing the ordinary series', async () => {
+  const { cardSeries, cardNumber, compareCards, dealershipCars, SERVICE_IDS } = await import('../src/config/vehicle.config.ts');
+  const ids = cardSeries.flatMap(series => series.ids);
+  assert.deepEqual([...cars].sort(compareCards).map(car => car.id), ids);
+  assert.deepEqual(ids.map(id => cardNumber({ id })), cars.map((_, i) => i + 1));
+  const service = cardSeries.findIndex(series => series.title === 'album.service');
+  assert.equal(cardSeries[service - 1].title, 'album.ordinary');
+  assert.deepEqual(cardSeries[service - 1].ids, dealershipCars.map(car => car.id));
+  assert.deepEqual(new Set(cardSeries[service].ids), SERVICE_IDS);
+  assert.deepEqual(cardSeries[service - 1].ids.slice(-2), ['41', '43']);
+});
+
+test('only the walker, tracked tank and Hunter get night cards', () => {
+  assert.deepEqual(cars.filter(c => nightCard(c.id)).map(c => c.id).sort(), ['30', '34', '40']);
+});
+
+test('the volley follows the gun sockets, lasts one burst and leaves the cached model clean', t => {
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+  }) }) };
+  t.after(() => { delete globalThis.document; });
+  const pivot = new THREE.Group();
+  const guns = ['muzzle-laser', 'muzzle-mg', 'muzzle-rocket'].map(name => {
+    const gun = new THREE.Object3D();
+    gun.name = name;
+    pivot.add(gun);
+    return gun;
+  });
+  const fire = cardFire(pivot, 5);
+  const bolts = guns.slice(0, 2).map(gun => gun.children[0].children.find(child => child.isGroup));
+  assert.equal(guns[2].children.length, 0);
+  fire.draw(75);
+  assert.deepEqual(bolts.map(b => b.visible), [true, false]);
+  fire.draw(485);
+  assert.deepEqual(bolts.map(b => b.visible), [false, true]);
+  fire.draw(1100);
+  assert.ok(bolts.every(b => !b.visible));
+  fire.draw();
+  assert.deepEqual(bolts.map(b => b.visible), [true, false]);
+  fire.dispose();
+  assert.ok(guns.every(g => g.children.length === 0));
+});
+
+test('dragging a card turns the car or the location independently and never scrolls the page', t => {
+  const win = Object.assign(new EventTarget(), { setTimeout });
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true });
+  t.after(() => { delete globalThis.window; });
+  const el = Object.assign(new EventTarget(), {
+    style: {}, setPointerCapture() {}, hasPointerCapture() { return false; },
+    getBoundingClientRect() { return { width: 400, height: 200 }; },
+  });
+  const send = (type, options = {}) => el.dispatchEvent(Object.assign(new Event(type, { cancelable: true }),
+    { pointerId: 1, clientX: 0, clientY: 0 }, options));
+  const pose = cardPose('15', 'test');
+  const { turn, elevation } = pose;
+  let commits = 0;
+  const controls = cardControls(el, () => pose, () => {}, () => commits++);
+  t.after(() => controls.dispose());
+  assert.equal(send('pointerdown', { button: 1 }), false);
+  send('pointermove', { clientX: 120 });
+  send('pointerup');
+  assert.equal(pose.sceneTurn, 1.2);
+  assert.equal(pose.turn, turn);
+  send('pointerdown', { button: 0 });
+  send('pointermove', { clientX: -45, clientY: 8 });
+  win.dispatchEvent(new Event('blur'));
+  send('pointermove', { clientX: -90 });
+  assert.equal(pose.turn, turn - 0.45);
+  assert.ok(pose.elevation > elevation);
+  assert.equal(pose.sceneTurn, 1.2);
+  assert.equal(controls.dragging, false);
+  send('pointerdown', { button: 2 });
+  send('pointermove', { clientX: 20, clientY: 10 });
+  send('pointerup');
+  assert.deepEqual(pose.pan, { x: 0.05, y: -0.05 });
+  assert.equal(send('wheel', { deltaY: 250 }), false);
+  assert.equal(pose.zoom, 1.5);
+  controls.finish();
+  assert.equal(commits, 4);
+});
+
+test('older poses keep their angles and a new scene angle belongs to just one vehicle', t => {
+  let value;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: () => value, setItem: (_, v) => { value = v; },
+  } });
+  t.after(() => { delete globalThis.localStorage; });
+  const old = { turn: 1.5, elevation: 0.3, zoom: 1.1, view: { x: 0, y: 0, w: 2, h: 1 } };
+  writeCarPose('15', old);
+  assert.equal(cardPose('15').turn, old.turn);
+  assert.equal(cardPose('15').sceneTurn, 0);
+  writeCarPose('15', { ...old, sceneTurn: -1.25 });
+  writeCarPose('22', { ...old, sceneTurn: 'bad' });
+  assert.equal(cardPose('15').sceneTurn, -1.25);
+  assert.equal(cardPose('22').sceneTurn, 0);
+  assert.equal(cardPose('15', 'dealer').sceneTurn, 0);
+});
+
+test('the perspective frame fits both ends of a long vehicle through a full turn', () => {
+  const model = new THREE.Mesh(new THREE.BoxGeometry(2.5, 3.8, 11));
+  model.position.y = 1.9;
+  const fit = measureCar(model);
+  const camera = new THREE.PerspectiveCamera();
+  const axis = new THREE.Vector3(0, 1, 0);
+  for (const elevation of [0.01, 0.14, 0.86]) for (let i = 0; i < 32; i++) {
+    const turn = Math.PI * i / 16;
+    const view = viewOf(fit, turn, elevation);
+    frameCamera(camera, fit, elevation, cardFrame(view, 1.65, 1));
+    camera.updateMatrixWorld();
+    for (let k = 0; k < fit.points.length; k += 3) {
+      const p = new THREE.Vector3().fromArray(fit.points, k).applyAxisAngle(axis, turn);
+      p.y += fit.y;
+      p.project(camera);
+      assert.ok(Math.abs(p.x) < 1 && Math.abs(p.y) < 1 && Math.abs(p.z) < 1);
+    }
+  }
+});

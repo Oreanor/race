@@ -1,8 +1,4 @@
-import { cars as carsConfig, vehicleName } from '@/config/vehicle.config';
-import { FIGHTER_ID } from '../Fighter.ts';
-import { isWallWalker } from '../Spider.ts';
-import { SAUCER_ID } from '../Saucer.ts';
-import { DINO_ID, DRAGON_ID, MECH_ID, TANK_ID, trackedOf, WORM_ID } from '../mech/MechSpec.ts';
+import { cars as carsConfig, vehicleName, isWheeledCar } from '@/config/vehicle.config';
 import { offsetPosition, type Position } from '../VehicleController.ts';
 import { missionRoadSpotInTiles } from '../missionPopulation.ts';
 import { completeFireCall, createFireCallState, onFireWindowOut as noteFireWindowOut, startFireCall, suspendFireCall, updateFireCall, type FireCallWorld } from '../missions/fireCall.ts';
@@ -20,15 +16,17 @@ import { AMBULANCE_HOSPITAL_M, isAmbulanceWreckId, BUS_ID, FIRE_TRUCK_ID, HAULER
 import type { GameEngine } from '../GameEngine.ts';
 import type { MapFeature } from '../WaterCollisionController.ts';
 import { jobRandom, tileJobs, type JobHooks, type JobKind, type JobSpot } from './jobBoard.ts';
-import { tileCorner, tileSpan, latFromMercator, lngFromMercator } from '@/world3d/mercator';
+import { tilesAround } from '@/world3d/tiles/tilePlan';
 
 /** how far round us the board's jobs are looked for (m) */
 const JOB_LOOK_M = 2500;
+const towable = carsConfig.filter(car => isWheeledCar(car.id) && car.id !== HAULER_ID
+  && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && !POLICE_IDS.has(car.id));
 /** a job we passed on is put to us again once we are this far from it (m) */
 const JOB_PASSED_M = 150;
 
 /** What this part reads and drives in the game. */
-export type JobsGame = Pick<GameEngine, 'board' | 'canFightFires' | 'combat' | 'combatLayer' | 'dialogOpen' | 'driving' | 'hauler' | 'isAmbulance' | 'isBus' | 'isHauler' | 'isMech' | 'isTaxi' | 'map' | 'mode' | 'onEventResult' | 'places' | 'playerMoney' | 'say' | 'setAmbulanceScene' | 'trafficBots' | 'trafficNetwork' | 'vehicle' | 'wanted'>;
+export type JobsGame = Pick<GameEngine, 'board' | 'canFightFires' | 'combat' | 'combatLayer' | 'dialogOpen' | 'driving' | 'hauler' | 'isAmbulance' | 'isBus' | 'isHauler' | 'isMech' | 'isTaxi' | 'map' | 'mode' | 'onEventResult' | 'places' | 'playerMoney' | 'settings' | 'say' | 'setAmbulanceScene' | 'trafficBots' | 'trafficNetwork' | 'vehicle' | 'wanted'>;
 
 /**
  * The special cars' jobs: fire calls for the fire truck, fares for the taxi, crash and fire
@@ -41,49 +39,100 @@ export class Jobs {
   /** jobs we passed on, and where they stand */
   private passed = new Map<string, Position>();
 
-  /** The board's hooks for one kind of job; `lost`: somebody took the job before our claim got through. */
+  // A single outstanding attempt for the current vehicle. Identity also distinguishes
+  // a second visit to the same job from an abandoned request.
+  private attempt: { job: JobSpot } | null = null;
+  get claiming() { return this.attempt !== null; }
+  cancelClaim(kind?: JobKind) {
+    if (!kind || this.attempt?.job.kind === kind) this.attempt = null;
+  }
+
   hooks(kind: JobKind, lost: (job: JobSpot) => void): JobHooks {
     return {
       nextJob: (fits) => this.nearestJob(kind, fits),
-      take: (job) => {
-        void this.game.board.takeJob(job.id, job.position).then((ok) => {
-          if (ok) return;
+      take: (job, start) => {
+        if (this.attempt) return;
+        const attempt = this.attempt = { job };
+        const current = () => this.attempt === attempt;
+        const finish = (ok: boolean | null) => {
+          if (!current()) return;
+          this.attempt = null;
+          if (ok) { start(); return; }
+          if (ok === null) this.passed.set(job.id, [...job.position] as Position);
           lost(job);
-          this.game.say(t('job.taken'), true);
-        });
+          this.game.say(t(ok === null ? 'job.unavailable' : 'job.taken'), true);
+        };
+        const result = this.game.board.takeJob(job.id, job.position, current);
+        if (typeof result === 'boolean') finish(result);
+        else void result.then(finish, () => finish(null));
       },
-      pass: (job) => { this.passed.set(job.id, [...job.position] as Position); },
+      pass: (job) => {
+        this.cancelClaim(kind);
+        this.passed.set(job.id, [...job.position] as Position);
+      },
     };
   }
 
-  /** The nearest job of a kind on the board round us, free and not passed on, the first that `fits`. */
+  /** A wreck or a return to the menu must also remove pickups and staged vehicles. */
+  clear() {
+    const active = this.claiming || this.taxi.active || this.ambulance.active || this.busTour.active
+      || this.fire.active || this.impoundActive;
+    this.cancelClaim();
+    if (this.taxi.active || this.taxi.pending || this.taxi.pickup) this.suspendTaxi();
+    if (this.ambulance.active || this.ambulance.pending || this.ambulance.pickup) this.suspendAmbulance();
+    if (this.busTour.active || this.busTour.pending || this.busTour.pickup) this.suspendBusTour();
+    if (this.fire.active || this.fire.pickup) this.suspendFire();
+    if (this.impoundActive || this.impoundPickup) this.suspendImpound();
+    return active;
+  }
+
+  // Geometry is immutable for a tile revision. Keep a little extra around the
+  // search so a moving car can reuse it without moving the actual 2.5 km cutoff.
+  private nearby?: {
+    center: Position; revision: number; jobs: Map<JobKind, JobSpot[]>;
+    skin: JobsGame['settings']['skin']; noWindows: Set<Position>;
+  };
+  private candidates(kind: JobKind, here: Position) {
+    const world = this.game.map.world;
+    const margin = 50;
+    if (!this.nearby || this.nearby.revision !== world.revision || this.nearby.skin !== this.game.settings.skin
+        || metersBetween(here, this.nearby.center) > margin) {
+      const jobs = new Map<JobKind, JobSpot[]>();
+      for (const { key } of tilesAround(here, JOB_LOOK_M + margin, world.options.zoom)) {
+        if (!world.hasTile(key)) continue;
+        for (const job of tileJobs(key, world.featuresOf(key, 'transportation') as MapFeature[])) {
+          const list = jobs.get(job.kind);
+          if (list) list.push(job);
+          else jobs.set(job.kind, [job]);
+        }
+      }
+      this.nearby = { center: [...here], revision: world.revision, jobs, skin: this.game.settings.skin, noWindows: new Set() };
+    }
+    return this.nearby.jobs.get(kind) ?? [];
+  }
+
+  /** Availability and distance can change even when no new tiles arrive. */
   nearestJob(kind: JobKind, fits?: (job: JobSpot) => boolean): JobSpot | null {
     const here = this.game.vehicle.position;
     for (const [id, at] of this.passed) if (metersBetween(here, at) > JOB_PASSED_M) this.passed.delete(id);
-    const world = this.game.map.world;
     const found: { job: JobSpot; d: number }[] = [];
-    for (const tile of world.tileKeys()) {
-      const [z, x, y] = tile.split('/').map(Number);
-      const [cornerX, cornerY] = tileCorner({ z, x, y }), span = tileSpan(z);
-      const center: Position = [lngFromMercator(cornerX + span / 2), latFromMercator(cornerY - span / 2)];
-      const half = metersBetween(center, [lngFromMercator(cornerX), latFromMercator(cornerY)]);
-      if (metersBetween(here, center) > JOB_LOOK_M + half) continue;
-      for (const job of tileJobs(tile, world.featuresOf(tile, 'transportation') as MapFeature[])) {
-        if (job.kind !== kind || this.game.board.isTaken(job.id) || this.passed.has(job.id)) continue;
-        const d = metersBetween(here, job.position);
-        if (d <= JOB_LOOK_M) found.push({ job, d });
-      }
+    for (const job of this.candidates(kind, here)) {
+      if (this.game.board.isTaken(job.id) || this.passed.has(job.id)) continue;
+      const d = metersBetween(here, job.position);
+      if (d <= JOB_LOOK_M) found.push({ job, d });
     }
     found.sort((a, b) => a.d - b.d || (a.job.id < b.job.id ? -1 : 1));
-    // a test of the place may be dear (a house's windows): only the nearest few
-    for (const { job } of found.slice(0, 6)) if (!fits || fits(job)) return job;
+    for (const { job } of found) if (!fits || fits(job)) return job;
     return null;
   }
 
-  /** The nearest road to a point on the tiles loaded (the same for everybody who has them), or null. */
+  /** Only decide a destination using all the tiles that can contain its nearest road. */
   roadNear(at: Position, radius = 400) {
     const world = this.game.map.world;
-    return missionRoadSpotInTiles(world.tileKeys().map((tile) => world.featuresOf(tile, 'transportation') as MapFeature[]), at, radius, () => true);
+    const tiles = tilesAround(at, radius, world.options.zoom);
+    if (tiles.some(({ key }) => !world.hasTile(key))) return null;
+    const roads = tiles.map(({ key }) => world.featuresOf(key, 'transportation') as MapFeature[]);
+    return missionRoadSpotInTiles(roads, at, radius, () => true);
   }
 
   /** A job we were going to is taken by somebody else: its pin goes. */
@@ -141,7 +190,14 @@ export class Jobs {
       bountyFight: this.game.wanted.fight,
       errand: Boolean(this.game.board.errand),
       onMission: this.game.board.onMission(),
-      fireFacadesNear: (at, radius) => this.game.map.fireFacadesNear(at, radius),
+      fireFacadesNear: (at, radius, limit) => {
+        // Only the one-pane existence probe can reuse a negative result.
+        const missed = limit === 1 ? this.nearby?.noWindows : undefined;
+        if (missed?.has(at)) return null;
+        const house = this.game.map.fireFacadesNear(at, radius, limit);
+        if (!house?.panes.length) missed?.add(at);
+        return house;
+      },
       setFireHouse: (site) => this.game.combatLayer?.setFireHouse(site),
       syncMissionVisuals: (show) => this.game.board.syncMissionVisuals(show),
       say: (text, toast) => this.game.say(text, toast),
@@ -156,7 +212,7 @@ export class Jobs {
    * that was only passing through.
    */
   updateFire() {
-    if (!this.game.canFightFires()) return;
+    if (!this.game.canFightFires() || this.claiming) return;
     if (this.takenAway(this.fire.job, this.fire.active)) this.suspendFire();
     const world = this.fireWorld();
     updateFireCall(this.fire, world, true);
@@ -165,6 +221,7 @@ export class Jobs {
   }
 
   startFire() {
+    if (this.claiming) return;
     startFireCall(this.fire, this.fireWorld());
   }
 
@@ -178,6 +235,7 @@ export class Jobs {
 
   /** Leave a fire call when swapping off the truck (progress is lost). */
   suspendFire() {
+    this.cancelClaim('fire');
     suspendFireCall(this.fire, this.fireWorld());
   }
 
@@ -208,10 +266,12 @@ export class Jobs {
 
   /** Leave a fare when swapping off the taxi (progress is lost). */
   suspendTaxi() {
+    this.cancelClaim('taxi');
     suspendTaxiFare(this.taxi, this.taxiWorld());
   }
 
   acceptRide() {
+    if (this.claiming) return;
     if (this.taxi.pending) acceptTaxiFare(this.taxi, this.taxiWorld());
     else if (this.ambulance.pending) acceptAmbulanceCall(this.ambulance, this.ambulanceWorld());
     else if (this.busTour.pending) acceptBusTour(this.busTour, this.busTourWorld());
@@ -225,7 +285,7 @@ export class Jobs {
 
   ambulanceWorld(): AmbulanceCallWorld {
     return {
-      ...this.hooks('ambulance', () => { if (this.ambulance.active || this.ambulance.pending) this.suspendAmbulance(); }),
+      ...this.hooks('ambulance', job => { if (this.ambulance.job === job) this.suspendAmbulance(); }),
       position: this.game.vehicle.position,
       heading: this.game.vehicle.heading,
       mode: this.game.mode,
@@ -239,18 +299,20 @@ export class Jobs {
         const PREFER_MIN = 2000;
         const PREFER_MAX = 8000;
         const REACH = 10000;
-        const list = [...this.game.places.civics.values()].filter((s) => s.kind === 'hospital');
-        if (!list.length) return null;
+        let nearId = '', bandId = '';
         let band: Position | null = null;
         let bandD = Infinity;
         let near: Position | null = null;
         let nearD = Infinity;
-        for (const s of list) {
+        for (const s of this.game.places.civics.values()) {
+          if (s.kind !== 'hospital') continue;
           const at = (s.place ?? s.position) as Position;
           const d = metersBetween(from, at);
           if (d > REACH) continue;
-          if (d < nearD) { nearD = d; near = at; }
-          if (d >= PREFER_MIN && d <= PREFER_MAX && d < bandD) { bandD = d; band = at; }
+          if (d < nearD || (d === nearD && s.id < nearId)) { nearD = d; near = at; nearId = s.id; }
+          if (d >= PREFER_MIN && d <= PREFER_MAX && (d < bandD || (d === bandD && s.id < bandId))) {
+            bandD = d; band = at; bandId = s.id;
+          }
         }
         return band ?? near;
       },
@@ -285,6 +347,7 @@ export class Jobs {
   }
 
   suspendAmbulance() {
+    this.cancelClaim('ambulance');
     suspendAmbulanceCall(this.ambulance, this.ambulanceWorld());
   }
 
@@ -302,7 +365,7 @@ export class Jobs {
 
   busTourWorld(): BusTourWorld {
     return {
-      ...this.hooks('tour', () => { if (this.busTour.active) this.suspendBusTour(); }),
+      ...this.hooks('tour', job => { if (this.busTour.job === job) this.suspendBusTour(); }),
       position: this.game.vehicle.position,
       heading: this.game.vehicle.heading,
       mode: this.game.mode,
@@ -331,6 +394,7 @@ export class Jobs {
   }
 
   suspendBusTour() {
+    this.cancelClaim('tour');
     suspendBusTour(this.busTour, this.busTourWorld());
   }
 
@@ -350,7 +414,7 @@ export class Jobs {
 
   /** Howler: marker → load the car → deliver to any police station for a premium. */
   updateImpound() {
-    if (!this.game.isHauler()) return;
+    if (!this.game.isHauler() || this.claiming) return;
     const now = performance.now();
     const here = this.game.vehicle.position;
     if (this.takenAway(this.impoundJob, this.impoundActive)) {
@@ -393,17 +457,20 @@ export class Jobs {
   }
 
   startImpound() {
+    if (this.claiming) return;
     if (!this.impoundPickup || !this.impoundJob || this.impoundActive) return;
     const job = this.impoundJob;
-    this.hooks('impound', () => { if (this.impoundJob?.id === job.id) this.suspendImpound(); }).take(job);
+    this.hooks('impound', () => { if (this.impoundJob?.id === job.id) this.suspendImpound(); }).take(job, () => this.plantImpound(job));
+  }
+
+  private plantImpound(job: JobSpot) {
     this.impoundActive = true;
-    this.impoundSpot = this.impoundPickup;
+    this.impoundSpot = [...job.position];
     this.impoundPickup = null;
     // the car and the way it stands are the job's own
     const heading = jobRandom(job.seed, 0) * Math.PI * 2;
     const seed = job.seed;
-    const choices = carsConfig.filter((car) => car.id !== HAULER_ID && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== MECH_ID && car.id !== FIGHTER_ID && !isWallWalker(car.id) && car.id !== SAUCER_ID && !trackedOf(car.id) && car.id !== DINO_ID && car.id !== DRAGON_ID && car.id !== WORM_ID && !POLICE_IDS.has(car.id));
-    const car = choices[Math.abs(seed) % choices.length] ?? carsConfig[0];
+    const car = towable[Math.floor(jobRandom(seed, 1) * towable.length)];
     // plant a still car exactly on the pin (createTrafficBot would wander off)
     const bot = createTrafficBot(TOW_CAR_ID, t('impound.driver'), car, this.game.trafficNetwork, this.impoundSpot, heading, new Set(), 'explore', seed, { min: 0, max: 40 });
     bot.controller.position = [...this.impoundSpot] as Position;
@@ -447,6 +514,7 @@ export class Jobs {
   }
 
   suspendImpound() {
+    this.cancelClaim('impound');
     if (this.impoundActive) {
       if (this.game.hauler.haul?.id === TOW_CAR_ID) this.game.hauler.lose();
       this.impoundActive = false;

@@ -25,7 +25,7 @@ export type FireCallWorld = JobHooks & {
   bountyFight: boolean;
   errand: boolean;
   onMission: boolean;
-  fireFacadesNear: (at: [number, number], radius: number) => { panes: { at: Position; altitude: number; oe: number; on: number; hw?: number; hh?: number }[] } | null;
+  fireFacadesNear: (at: [number, number], radius: number, maxPanes?: number) => { panes: { at: Position; altitude: number; oe: number; on: number; hw?: number; hh?: number }[] } | null;
   setFireHouse: (site: { panes: FirePaneSpec[]; available?: number } | null) => void;
   syncMissionVisuals: (show?: boolean) => void;
   say: (text: string, toast?: boolean) => void;
@@ -56,7 +56,7 @@ function burningHouse(job: JobSpot, world: FireCallWorld, radius: number) {
 export function updateFireCall(state: FireCallState, world: FireCallWorld, requireArrival = false) {
   if (state.active || state.pickup) return;
   if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission || world.busy) return;
-  const job = world.nextJob((candidate) => Boolean(world.fireFacadesNear(candidate.position as [number, number], 70)?.panes.length));
+  const job = world.nextJob((candidate) => Boolean(world.fireFacadesNear(candidate.position as [number, number], 70, 1)?.panes.length));
   if (!job) return;
   state.job = job;
   state.pickup = [...job.position] as [number, number];
@@ -77,14 +77,15 @@ export function startFireCall(state: FireCallState, world: FireCallWorld) {
     world.syncMissionVisuals(true);
     return;
   }
-  world.take(job);
-  state.active = true;
-  state.spot = facadeMarker(house.burning, job.position) as [number, number];
-  state.pickup = null;
-  state.windowTotal = house.burning.length;
-  world.setFireHouse({ panes: house.burning, available: house.available });
-  world.syncMissionVisuals(true);
-  world.say(t('fire.start', { n: state.windowTotal, coin: formatNumber(FIRE_WINDOW_COIN) }), true);
+  world.take(job, () => {
+    state.active = true;
+    state.spot = facadeMarker(house.burning, job.position) as [number, number];
+    state.pickup = null;
+    state.windowTotal = house.burning.length;
+    world.setFireHouse({ panes: house.burning, available: house.available });
+    world.syncMissionVisuals(true);
+    world.say(t('fire.start', { n: state.windowTotal, coin: formatNumber(FIRE_WINDOW_COIN) }), true);
+  });
 }
 
 export function onFireWindowOut(state: FireCallState, world: FireCallWorld, left: number) {

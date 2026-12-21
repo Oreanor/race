@@ -34,7 +34,9 @@ export function contactHeight(car: ContactCar) {
 
 /** How high a thing on the ground it steps or rolls over without noticing (m). */
 export function contactStep(car: ContactCar) {
-  return giantOf(car.id)?.step ?? trackedOf(car.id)?.step ?? (car.id === MECH_ID ? 1.2 : 0.35);
+  // Only the low part of the track rolls over other vehicles, even on a hull that can climb a roof.
+  const tank = trackedOf(car.id);
+  return giantOf(car.id)?.step ?? (tank ? 0.7 * tank.scale : car.id === MECH_ID ? 1.2 : 0.35);
 }
 
 const MECH_WIDTH = 3.6;

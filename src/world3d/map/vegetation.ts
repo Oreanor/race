@@ -7,7 +7,7 @@ import { createPieceGeometries, ventTexture } from '@/game/buildings/BuildingGeo
 import { createCloseTreeModels, createFarFloraModels, createFloraModels } from './floraModels.ts';
 import { FLORA_MODELS } from '../tiles/flora.ts';
 import { COOLER } from '../tiles/facadeRelief.ts';
-import { SKINS, type SkinId } from '../buildings/skins.ts';
+import { roofSkin, SKINS, type SkinId } from '../buildings/skins.ts';
 import type { AccentData } from '../tiles/buildTile.ts';
 import { LAMP_HEAD, lampGeometry, railMastGeometry, STREET_PAINT } from './streetModels.ts';
 import { instanceGroups } from './instanceGroups.ts';
@@ -15,6 +15,10 @@ import { floraExtent } from './propCulling.ts';
 
 type RoofGroup = { mask: number; bounds: number[]; data: InstanceSet; shown: boolean };
 const roofGroups = new WeakMap<THREE.InstancedMesh, RoofGroup[]>();
+/** Alternate roof skins and the distance selector repack these matrices into the live mesh. */
+export function roofMatrices(mesh: THREE.InstancedMesh) {
+  return roofGroups.get(mesh)?.map(group => group.data.matrices) ?? [];
+}
 
 // Keep one draw per roof prop type. Repack only when a cell enters or
 // leaves the shader's range, never on a camera turn or a normal frame.
@@ -551,7 +555,7 @@ export class VegetationRenderer {
 
   /** Keep live instance slots, lighting switches and fallen transforms across a skin change. */
   setStreetSkin(id: SkinId) {
-    this.skinBit = 1 << SKINS.indexOf(id);
+    this.skinBit = 1 << roofSkin(SKINS.indexOf(id));
     let shape = this.lampShapes.get(id);
     if (!shape) {
       shape = lampGeometry(id);

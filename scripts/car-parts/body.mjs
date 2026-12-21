@@ -53,6 +53,10 @@ function split(piece, side) {
 /** the most triangles a part on its own has: bigger pieces are the body */
 const PART = 2500;
 
+// Side platform, machinery, open cockpit, time machine fittings, and
+// ladders centred on the axles instead of the bounding box, respectively.
+export const ASYMMETRIC = new Set(['double-decker', 'howler', 'ford-31', 'vaz2108', 'fire-truck-no5']);
+
 export class Body {
   constructor(glb) {
     this.glb = glb;
@@ -159,6 +163,68 @@ export class Body {
     const gone = (index.length - kept.length) / 3;
     this.index = kept;
     return gone;
+  }
+
+  /** Insert a fold across existing triangles. Both banks share the same
+   * edge positions and retain separate normals at the crease. */
+  fold(across, distance, surface, { outsideOnly = false } = {}) {
+    const { index, normal, uv } = this, ids = new Map();
+    this.index = [];
+    for (let t = 0; t < index.length; t += 3) {
+      const corners = index.slice(t, t + 3);
+      const polygon = corners.map(i => [...this.at(i), ...normal.slice(i * 3, i * 3 + 3),
+        ...(uv ? uv.slice(i * 2, i * 2 + 2) : [])]);
+      if (!polygon.some(across)) {
+        this.index.push(...corners);
+        continue;
+      }
+      split(polygon, distance).forEach((bank, k) => {
+        if (bank.length < 3 || (outsideOnly && k === 1)) return;
+        const row = bank.map(p => {
+          const [q,n] = surface(p, k === 0, !polygon.includes(p));
+          const key = [...q,...n,...p.slice(6)].map(v => v.toFixed(5)).join();
+          if (!ids.has(key)) {
+            ids.set(key, this.position.length / 3);
+            this.position.push(...q);
+            normal.push(...unit(n));
+            if (uv) uv.push(...p.slice(6));
+          }
+          return ids.get(key);
+        });
+        for (let i = 2; i < row.length; i++) this.index.push(row[0], row[i-1], row[i]);
+      });
+    }
+  }
+
+  /** Cut a convex opening, keeping the outside. Split crossing triangles at the
+   * planes of the cut so a large triangle cannot leave a spur or a gap.
+   * Each function is positive on the inside. */
+  cutVolume(...planes) {
+    const { index, position, normal, uv } = this;
+    this.index = [];
+    for (let t = 0; t < index.length; t += 3) {
+      const corners = index.slice(t, t + 3);
+      let polygon = corners.map(i => [...this.at(i), ...normal.slice(i * 3, i * 3 + 3),
+        ...(uv ? uv.slice(i * 2, i * 2 + 2) : [])]);
+      if (planes.some(side => polygon.every(p => side(p) <= 0))) {
+        this.index.push(...corners);
+        continue;
+      }
+      for (const plane of planes) {
+        const [inside, outside] = split(polygon, plane);
+        if (outside.length >= 3) {
+          const start = position.length / 3;
+          for (const p of outside) {
+            position.push(...p.slice(0, 3));
+            normal.push(...unit(p.slice(3, 6)));
+            if (uv) uv.push(...p.slice(6));
+          }
+          for (let i = 2; i < outside.length; i++) this.index.push(start, start + i - 1, start + i);
+        }
+        polygon = inside;
+        if (!polygon.length) break;
+      }
+    }
   }
 
   /** Drops the triangles whose corners all lie where `inside(x, y, z)` says. */
@@ -705,16 +771,19 @@ export class Body {
     return { holes, dents, score: holes + dents };
   }
 
-  /**
-   * Makes the car alike on both sides from its better side (see flaws). The cabin's own small
-   * pieces (a steering wheel, a seat, a lever) stay as they are: one wheel, not two.
-   */
-  mirrorBetter() {
-    const flaws = [1, -1].map(side => this.flaws(side)), side = flaws[0].score <= flaws[1].score ? 1 : -1;
+  /** Detached cabin pieces such as the steering wheel stay on their original side. */
+  cabinTriangles() {
     const half = 500 * (this.high[2] - this.low[2]) / this.size, inside = new Set();
     for (const { triangles, low, high } of this.pieces())
       // (between the axles: lamps and grilles at the ends are mirrored with the body)
       if (triangles.size < 3000 && low[0] > 150 && high[0] < 850 && Math.max(Math.abs(low[2]), Math.abs(high[2])) < 0.72 * half && high[1] > 0.25 * (this.high[1] - this.low[1]) * 1000 / this.size) for (const t of triangles) inside.add(t);
+    return inside;
+  }
+
+  /** Rebuilds the raw scan from the side with fewer open edges and dents. */
+  mirrorBetter() {
+    const flaws = [1, -1].map(side => this.flaws(side)), side = flaws[0].score <= flaws[1].score ? 1 : -1;
+    const inside = this.cabinTriangles();
     const kept = [...inside].flatMap(t => [0, 1, 2].map(k => this.index[3 * t + k]));
     const points = kept.map(v => this.at(v)), normals = kept.map(v => this.normal.slice(3 * v, 3 * v + 3));
     // a part on the side kept whose twin across is the cleaner one gives way to that twin turned over
@@ -1287,9 +1356,26 @@ export class Body {
   }
 
   /** Writes the body back, with its other files' data as they were. */
-  write(file) {
-    this.weld(this.crease ?? 50);
+  write(file, { keepNormals = false } = {}) {
+    if (!keepNormals) this.weld(this.crease ?? 50);
     const { glb, size } = this, swaps = new Map(), { attributes } = this.primitive;
+    if (keepNormals) {
+      // Check in output precision. Coincident corners in the original scan
+      // and cuts through an existing corner can both leave zero-area faces.
+      const packed = this.position.map((v, i) => Math.fround(v * size / 1000 +
+        (i % 3 === 2 ? this.middle : this.low[i % 3])));
+      const point = i => packed.slice(3*i, 3*i+3);
+      this.filter((_a, _b, _c, t) => {
+        const ids = this.index.slice(3*t, 3*t+3);
+        const [a,b,c] = ids.map(point), n = cross(sub(b,a), sub(c,a));
+        if (!dot(n,n)) return false;
+        for (const i of ids) {
+          const v = this.normal.slice(3*i, 3*i+3);
+          if (!dot(v,v)) this.normal.splice(3*i, 3, ...unit(n));
+        }
+        return true;
+      });
+    }
     const used = new Map(), index = [];
     for (const v of this.index) {
       if (!used.has(v)) used.set(v, used.size);

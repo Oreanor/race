@@ -32,27 +32,27 @@ export interface Net {
   onChat: (line: ChatLine) => void;
   onNotice: (notice: NetNotice) => void;
   /** our bullet hit player `id` */
-  hit(id: string): void;
+  hit(id: string, lightning?: boolean): void;
   /** we were blown up by player `by` */
   down(by: string): void;
   /** a bullet of another player hit us */
-  onHit: (from: string, name: string, damage: number) => void;
+  onHit: (from: string, name: string, damage: number, lightning?: boolean) => void;
   /** our id on the server, null while not connected */
   readonly id: string | null;
   /** the traffic we drive, for everybody around */
   traffic(cars: TrafficCar[]): void;
   /** our bullet hit a traffic car somebody else drives */
-  trafficHit(id: string, damage: number): void;
+  trafficHit(id: string, damage: number, lightning?: boolean): void;
   /** we hijacked a car somebody else parked */
   take(id: string): void;
   /** the traffic another player drives */
   onTraffic: (from: string, cars: TrafficCar[]) => void;
   /** a bullet hit a traffic car we drive */
-  onTrafficHit: (id: string, from: string, damage: number) => void;
+  onTrafficHit: (id: string, from: string, damage: number, lightning?: boolean) => void;
   /** somebody hijacked a car we parked */
   onTake: (id: string) => void;
-  /** we would start a shared mission: true once the server says it is ours (false: taken, or no answer) */
-  claimMission(id: string, p: [number, number]): Promise<boolean>;
+  /** we would start a shared mission: true once the server says it is ours (false: taken, null: unconfirmed) */
+  claimMission(id: string, p: [number, number]): Promise<boolean | null>;
   /** our shared mission is over (`hold`: gone for good) or was never started after all */
   missionDone(id: string, hold: boolean): void;
   /** missions somebody else took (`reset`: the server's whole list starts here) */
@@ -90,6 +90,7 @@ export function interpolateWalker(from: WalkerPose | undefined, to: WalkerPose |
   const sameGrip = a && b && a.edge[0] === b.edge[0] && a.edge[1] === b.edge[1] && b.elapsed >= a.elapsed;
   const mix = (x = 0, y = 0) => x + (y - x) * t;
   return { ...pose, crouch: mix(from.crouch, to.crouch),
+    sideRoll: pose.sideRoll === undefined ? undefined : mix(from.sideRoll, to.sideRoll),
     jumpSpread: pose.jumpSpread === undefined ? undefined : mix(from.jumpSpread, to.jumpSpread),
     boost: mix(from.boost, to.boost), jetUp: mix(from.jetUp, to.jetUp), strafe: mix(from.strafe, to.strafe),
     wallGrip: sameGrip ? { ...b, elapsed: mix(a.elapsed, b.elapsed) } : pose.wallGrip,
@@ -192,7 +193,8 @@ export class SocketNet implements Net {
   onMissionOpen: Net['onMissionOpen'] = () => {};
   onWorldDamage: Net['onWorldDamage'] = () => {};
   onTrains: Net['onTrains'] = () => {};
-  private claims = new Map<string, (ok: boolean) => void>();
+  private nextAttempt = 0;
+  private claims = new Map<string, (ok: boolean | null, reply?: number) => void>();
   private worldQueue: WorldChange[] = [];
   onDown: Net['onDown'] = () => {};
 
@@ -224,13 +226,13 @@ export class SocketNet implements Net {
         this.onChat({ id: message.id, name: message.name, text: message.text, at: message.at, mine: message.id === this.id });
         return;
       }
-      if (message.t === 'hit') { this.onHit(message.from, message.name, message.dmg); return; }
+      if (message.t === 'hit') { this.onHit(message.from, message.name, message.dmg, message.lightning); return; }
       if (message.t === 'traffic') { this.onTraffic(message.from, message.cars); return; }
-      if (message.t === 'thit') { this.onTrafficHit(message.id, message.from, message.dmg); return; }
+      if (message.t === 'thit') { this.onTrafficHit(message.id, message.from, message.dmg, message.lightning); return; }
       if (message.t === 'take') { this.onTake(message.id); return; }
       if (message.t === 'mission-claimed') { this.onMissionClaimed(message.ids, message.reset === true); return; }
       if (message.t === 'mission-open') { this.onMissionOpen(message.ids); return; }
-      if (message.t === 'claim-result') { this.claims.get(message.id)?.(message.ok); return; }
+      if (message.t === 'claim-result') { this.claims.get(message.id)?.(message.unavailable ? null : message.ok, message.attempt); return; }
       if (message.t === 'world-damage') { this.onWorldDamage(message.changes); return; }
       if (message.t === 'trains') { this.onTrains(message.cars, message.at); return; }
       if (message.t === 'down') {
@@ -248,7 +250,7 @@ export class SocketNet implements Net {
       this.id = null;
       this.playback.clear();
       this.worldQueue = [];
-      for (const claim of this.claims.values()) claim(false);
+      for (const claim of this.claims.values()) claim(null);
       if (was) this.onNotice('offline');
       this.later();
     };
@@ -283,7 +285,7 @@ export class SocketNet implements Net {
 
   rename(name: string) { this.name = name; this.send({ t: 'hello', v: NET_VERSION, name, car: this.car }); }
   say(text: string) { this.send({ t: 'chat', text }); }
-  hit(id: string) { this.send({ t: 'hit', id }); }
+  hit(id: string, lightning?: boolean) { this.send({ t: 'hit', id, lightning }); }
   traffic(cars: TrafficCar[]) {
     if (this.socket?.readyState !== WebSocket.OPEN) return;
     // the relay hangs up on a message over its limit (32 KB): a battle's units with all their poses can
@@ -304,7 +306,7 @@ export class SocketNet implements Net {
   trainAction(id: string, index: number, action: TrainAction, at: [number, number]) {
     this.send({ t: 'train-action', id, index, action, at });
   }
-  trafficHit(id: string, dmg: number) { this.send({ t: 'thit', id, dmg }); }
+  trafficHit(id: string, dmg: number, lightning?: boolean) { this.send({ t: 'thit', id, dmg, lightning }); }
   take(id: string) { this.send({ t: 'take', id }); }
   worldDamage(change: WorldChange) {
     if (!this.online) return;
@@ -312,20 +314,22 @@ export class SocketNet implements Net {
     this.worldQueue.push(change);
   }
   claimMission(id: string, p: [number, number]) {
-    if (!this.online || this.claims.has(id)) return Promise.resolve(false);
-    return new Promise<boolean>(resolve => {
-      const finish = (ok: boolean) => {
+    if (!this.online || this.claims.has(id)) return Promise.resolve(null);
+    return new Promise<boolean | null>(resolve => {
+      const attempt = ++this.nextAttempt;
+      const finish = (ok: boolean | null, reply?: number) => {
+        if (reply != null && reply !== attempt) return;
         clearTimeout(timeout);
         this.claims.delete(id);
         resolve(ok);
       };
       const timeout = setTimeout(() => {
-        finish(false);
+        finish(null);
         // a yes that comes too late would hold the mission from everybody for nothing
         this.send({ t: 'mission-done', id, hold: false });
       }, 5000);
       this.claims.set(id, finish);
-      this.send({ t: 'claim-mission', id, p });
+      this.send({ t: 'claim-mission', id, p, attempt });
     });
   }
   missionDone(id: string, hold: boolean) { this.send({ t: 'mission-done', id, hold }); }
@@ -335,6 +339,8 @@ export class SocketNet implements Net {
 
   close() {
     this.closed = true;
+    // A deliberate exit while awaiting a reply must not consume the marker.
+    for (const id of this.claims.keys()) this.missionDone(id, false);
     if (this.timer) clearTimeout(this.timer);
     this.socket?.close();
   }

@@ -1,32 +1,37 @@
 import { BurningHouse, type FirePaneSpec } from './BurningHouse.ts';
 import { WindowFires, type FireIncident } from './WindowFires.ts';
 import { TireTracks } from './TireTracks.ts';
+import { massHeight, type CarSideRide } from '@/game/CarSideRide';
 import { WaterWake } from './WaterWake.ts';
 import { createCarParachute } from './effects/CarParachute.ts';
 import { WinchCable } from './effects/WinchCable.ts';
 import { DragonPortal } from './effects/dragonPortal.ts';
+import { DragonDeath, dragonFallSeconds } from './effects/dragonDeath.ts';
 import { WorldParticles, type Enu, type Surface } from './effects/WorldParticles.ts';
+import { HullSparks } from './effects/HullSparks.ts';
 import { JetDebris } from './effects/JetDebris.ts';
-import { blackenTank, separateParts } from './mech/wreckParts.ts';
+import { modelFloor } from './vehicleLayer/modelFloor.ts';
+import { releaseParts, type WreckPiece } from './mech/wreckParts.ts';
 import { WalkerSurface } from './mech/walkerSurface.ts';
 import { RigSurface } from './mech/rigSurface.ts';
 import { DEFAULT_LOADOUT } from '@/game/mech/MechSpec';
-import { aimedHose, hosePoint, manualHose, type HosePath } from './effects/hoseTrajectory.ts';
+import { aimedHose, hosePoint, type HosePath } from './effects/hoseTrajectory.ts';
 import { WreckFire } from './effects/WreckFire.ts';
 import { blastLight, flicker, glowLights } from './effects/glowLights.ts';
 import { JUDGMENT_DAY } from '../world3d/map/judgmentDay.ts';
 import { chargeFeed, fireBall, FireBurst, FirePillarFx, FLASH_GONE, flashTop, PILLAR_GONE } from './effects/fireFx.ts';
 import * as THREE from 'three';
+import { FallingPanels } from './effects/FallingPanels.ts';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
 import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera';
-import { isLowRoadCar, isWheeledCar, SERVICE_IDS, type Car } from '@/config/vehicle.config';
+import { isLowRoadCar, isRobot, isWheeledCar, SERVICE_IDS, type Car } from '@/config/vehicle.config';
 import { METERS_PER_DEGREE, offsetPosition, resolveVehicleCollision, vehicleWidth, type Position } from '@/game/VehicleController';
 import { BATMOBILE_ID, hasEmergencySiren, isEmergencyResponse, isPatrolCar, MISSION_COLORS } from '@/game/tuning';
 import { buildJetFlame, playerJetHaze } from './effects/JetFlame.ts';
-import { advanceLightning, intersectUfo, lightningDistance, ufoHullDistance, UFO_HP, UFO_RADIUS, type BallLightning } from '@/game/events/Invasion';
+import { advanceLightning, intersectUfo, lightningContact, lightningDistance, ufoHullDistance, UFO_HP, UFO_RADIUS, type BallLightning } from '@/game/events/Invasion';
 import { FIGHTER_GUN_RANGE, FIGHTER_ID, FIGHTER_PAINT, FIGHTER_ROLL_AXIS, FIGHTER_WIDTH_SCALE, ROCKET_DOUBLE_CLICK_MS } from '@/game/Fighter';
 import { isWallWalker, LIZARD_ID, LIZARD_SCALE, SPIDER_ID } from '@/game/Spider';
-import { SAUCER_HULL_LIFT, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, TIME_MACHINE_ID, saucerBeamSurface } from '@/game/Saucer';
+import { LIGHTNING_DAMAGE, LIGHTNING_HOLD_MS, LIGHTNING_RADIUS, SAUCER_HULL_LIFT, SAUCER_ID, SAUCER_LIGHTNING_DIAMETER, SAUCER_LIGHTNING_SPEED, TIME_MACHINE_ID, saucerBeamSurface } from '@/game/Saucer';
 import { metersBetween } from '@/game/meters';
 import { buildSpider, spiderShaderSample, SpiderRig, type SpiderMotion } from './vehicleLayer/spiderModel.ts';
 import { buildLizard } from './vehicleLayer/lizardModel.ts';
@@ -34,6 +39,8 @@ import { trafficShaderSamples } from './vehicleLayer/trafficShaderSamples.ts';
 import { primeTrafficFade, useTrafficDither } from './vehicleLayer/trafficFade.ts';
 import { buildDragon, DRAGON_BITE_SNAP, DRAGON_SWEEP_PEAK, DRAGON_TAIL_HIT, type DragonModel } from './vehicleLayer/dragonModel.ts';
 import { buildCrater, buildWorm, WormRig } from './vehicleLayer/wormModel.ts';
+import { dragonRetort } from './vehicleLayer/dragonRetort.ts';
+import { biteAt, BITE_INSET } from './vehicleLayer/dragonBite.ts';
 import type { TrafficShot, WormPose } from '@/net/protocol';
 import type { WorldFire } from '@/net/worldDamage';
 import type { TrainAction } from '@/game/Trains';
@@ -55,7 +62,7 @@ import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
 import { CITY_MINE_MS, DINO_ROAR_STAMPS, DRAGON_FALL_FROM, DRAGON_LANDS, DRAGON_PORTAL_FROM, DRAGON_PORTAL_SHUT, futureShield, isCityRaider, stillArriving } from '@/game/traffic/CityPatrol';
 import { hasWalkerHull, MECH_SHIELD_HEIGHT, MECH_SHIELD_RADIUS, shieldHitRay, walkerHitRay, walkerHullDistance } from '@/game/WalkerHitbox';
 import { MechShield } from '@/game/ai/MechShield';
-import { carStepRise, fallingVehicle, tankWreckRise } from '../game/groundSupport.ts';
+import { carAxles, carStepRise, fallingVehicle, roadCarPose, tankWreckRise, type CarAxles } from '../game/groundSupport.ts';
 import { t } from '@/i18n';
 import {
   DROP_MS,
@@ -63,7 +70,6 @@ import {
   type PickupVisual,
   type MissionBeaconSpec,
   type RemoteCar,
-  type TargetHealth,
   type TargetVehicle,
   type GroundObstacle,
   type VehicleSceneLayer,
@@ -89,20 +95,23 @@ import {
 } from './vehicleLayer/carModel.ts';
 import { holdStartup } from './startupAssets.ts';
 import { StartupVehicles, modelDeadline } from './startupVehicles.ts';
-import { forgetWheels, rollWheels, wheelSpots } from './vehicleLayer/wheel/carWheels.ts';
+import { forgetWheels, placeSideRide, rollWheels, wheelSpots } from './vehicleLayer/wheel/carWheels.ts';
 import { eastNorth, puffField, smokeTexture } from './vehicleLayer/geo.ts';
 import { MECH_ARM_RANGE, MECH_COLLAPSE_MS, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, mechRocketDamage, mechShotInterval, resolveLoadout, type MechLoadout, type ShouldersPart } from '@/game/mech/MechSpec';
 import { buildDinoMech, buildMech, replaceArms } from './mech/mechModel.ts';
 import { buildTank } from './mech/tankModel.ts';
 import { buildBattleTank } from './mech/battleTankModel.ts';
+import { buildCopter } from './mech/copterModel.ts';
 import { loadSculptureParts, type Sculpture } from './mech/walkerParts.ts';
-import { BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_CHASSIS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_SCALE, DINO_STEP_HEIGHT, drownDepth, robotVoiceFor, standHeight, TANK_ID, trackedOf } from '@/game/mech/MechSpec';
+import { buildPoliceCopter } from './mech/policeCopter.ts';
+import { HUNTER_ID, POLICE_COPTER_ID, isCopter, hullHeight } from '@/game/mech/MechSpec';
+import { BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_STEP_HEIGHT, drownDepth, robotVoiceFor, standHeight, TANK_ID, trackedOf } from '@/game/mech/MechSpec';
 import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_CHARGE_BLAST, DRAGON_CHARGE_DAMAGE, DRAGON_CHARGE_MS, DRAGON_CHARGE_RANGE, DRAGON_CHARGE_SIZE, DRAGON_CHARGE_SPEED, DRAGON_PILLAR_RISE_MS, DRAGON_PILLAR_STAND,
   DRAGON_PILLAR_DAMAGE, DRAGON_PILLAR_FROM, DRAGON_PILLAR_HEIGHT, DRAGON_PILLAR_MS, DRAGON_PILLAR_TICK_MS, DRAGON_PILLAR_WIDTH, dragonBreathGlance, DRAGON_FIREBALL_MS, DRAGON_FIREBALL_RANGE, DRAGON_FIREBALL_SCALE, DRAGON_FIREBALL_SPEED,
   DRAGON_ARRIVAL_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_REAR_TOUCHDOWN_HEIGHT, DRAGON_REAR_VOLLEY_MS, DRAGON_SPIRAL_DAMAGE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_RANGE, DRAGON_SPIRAL_SCALE, DRAGON_SPIRAL_SPEED, DRAGON_SPIRAL_TICK_MS, DRAGON_FIREBALL_SPREAD, DRAGON_FLAME_RANGE, DRAGON_ID, DRAGON_SCALE, DRAGON_STEP_HEIGHT, DRAGON_TAIL_DAMAGE, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK,
   WORM_BURST_DAMAGE, WORM_BURST_RADIUS, WORM_FIREBALL_MS, WORM_FIREBALL_RANGE, WORM_FIREBALL_SCALE, WORM_FIREBALL_SPEED, WORM_ID, WORM_RADIUS, WORM_SCALE, WORM_SLAM_DAMAGE, WORM_SLAM_RADIUS } from '@/game/mech/MechSpec';
-import type { CityPose, CityShot, WebSource } from '@/game/traffic/CityPatrol';
-import { MechRig } from './mech/MechRig.ts';
+import { cityDamage, DRAGON_VOLLEY_RANGE, type CityPose, type CityShot, type WebSource } from '@/game/traffic/CityPatrol';
+import { DINO_PRONE_PITCH, MechRig } from './mech/MechRig.ts';
 import { groundBoxes, isLorry, standsOnFeet, within, type GroundBox } from '@/game/vehicleContact';
 import { groundHull, wormHull } from './vehicleLayer/groundHull.ts';
 import { deathCourse } from '@/game/deathFall';
@@ -164,8 +173,8 @@ function hullDistance(id: string, point: Enu, heading: number, pitch: number, ro
   return hasWalkerHull(id) ? walkerHullDistance(id, point, heading, pitch, roll) : null;
 }
 
-type DeathPhase = 'tumble' | 'burn' | 'wreck' | 'shattered';
-type CharMat = { material: THREE.MeshPhongMaterial | THREE.MeshBasicMaterial; r: number; g: number; b: number };
+type DeathPhase = 'tumble' | 'burn' | 'wreck' | 'debris' | 'shattered';
+type CharMat = { material: THREE.MeshPhongMaterial | THREE.MeshStandardMaterial | THREE.MeshBasicMaterial; r: number; g: number; b: number };
 /** how far up its hips the water must come before a walker trails a wake behind it, not only rings off its feet */
 const WAIST_DEEP = 0.8;
 const DINO_WRECK_MS = 90_000;
@@ -177,7 +186,6 @@ const HOUSE_FIRE_TELL_MS = 90_000;
 /** …and is told again this often while it burns here, so it never goes out there on its own */
 const HOUSE_FIRE_TOLD_MS = 60_000;
 const DINO_COLLAPSE_MS = 1850;
-const DRAGON_COLLAPSE_MS = 3400;
 const UFO_BLASTS = [
   { ms: 0, e: 31, n: -9, u: 3, size: 7 },
   { ms: 230, e: -22, n: 25, u: 0, size: 9 },
@@ -196,7 +204,6 @@ type TargetState = TargetVehicle & {
   headlights?: THREE.Group;
   /** soft shadow on the ground under it */
   shadow: THREE.Mesh;
-  explosion: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   hp: number;
   destroyed: boolean;
   deathPhase: DeathPhase | null;
@@ -208,7 +215,6 @@ type TargetState = TargetVehicle & {
   spinZ: number;
   velUp: number;
   blastsLeft: number;
-  nextBlastAt: number;
   charMats: CharMat[];
   /** Scene orientation of the wreck at landing; yaw is compensated when the player turns. */
   wreckQuat: THREE.Quaternion | null;
@@ -219,6 +225,7 @@ type TargetState = TargetVehicle & {
   lastSharedShot?: number;
   recentShot?: TrafficShot;
   cityBreathUntil?: number;
+  beamRetort?: import('../game/TractorBeam.ts').DragonRetort;
   flameSoundUntil?: number;
   rearVolley?: number;
   /** The city dragon's last spiral and volley drawn. */
@@ -230,6 +237,7 @@ type TargetState = TargetVehicle & {
   /** a dragon has come down out of its portal (its landing shook the ground) */
   dragonLanded?: boolean;
   dragonPortal?: DragonPortal;
+  dragonDeath?: DragonDeath;
   prepareShadow?: () => boolean;
   /** after the landing roar: the forepaws are down, headlights may come on */
   dragonOnPaws?: boolean;
@@ -245,12 +253,11 @@ type TargetState = TargetVehicle & {
   /** Keel-over once the legs have given way (rad): along the last movement, nudged by the shot. */
   fallPitch?: number;
   fallRoll?: number;
-  /** The chest has been lowered onto the ground; stop searching for a steeper keel. */
-  torsoSeated?: boolean;
-  settleParts?: (seconds: number) => boolean;
-  /** Parts have already started leaving: do not tear the wreck apart a second time. */
-  partsShed?: boolean;
+  wreckMotion?: { origin: Position; east: number; north: number; burst: boolean };
+  rotorStart?: { pitch: number; roll: number; spin: number; legs: number };
+  looseParts?: WreckPiece[];
   detachedWreck?: boolean;
+  axles?: CarAxles;
   /** the ground under it (m), its own: a bot under a bridge stays under it */
   altitude: number | null;
   /** knocked flying (by the dragon's tail): its speed over the ground (m/s east, north), up, since when, for how long (s) */
@@ -397,8 +404,8 @@ const LIZARD_ROCKETS: ShouldersPart = { id: 'lizard-rockets', name: 'Lizard rock
 const LIZARD_FIREBALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'lizard-fireball', damage: 85, blast: 3.5 };
 /** The dragon's fireball, spat from the air: a house-sized ball of fire that bursts on what it meets. */
 const DRAGON_FIREBALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'dragon-fireball', damage: 1800, blast: 70 };
-/** The city's dragon, letting a grown strike go down onto a block: same ball, its own warhead so the pillar is its own. */
-const CITY_TERROR_BALL: ShouldersPart = { ...DRAGON_FIREBALL, id: 'dragon-terror' };
+/** Hostile volleys use the boss's damage, without the playable dragon's fire pillars. */
+const CITY_TERROR_BALL: ShouldersPart = { ...DRAGON_FIREBALL, id: 'dragon-terror', damage: cityDamage(DRAGON_ID, 'fireball') };
 /** the fire spiral's fireballs: many, smaller, each a lighter blow */
 const DRAGON_SPIRAL_BALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'dragon-fireball', damage: DRAGON_SPIRAL_DAMAGE, blast: 40 };
 const DRAGON_ROAR_BALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'dragon-roar-ball', damage: 420, blast: 18 };
@@ -522,7 +529,29 @@ export function vehicleLayer(
   parachuteSize: () => number = () => 0,
   /** the bed of a river or a lake under a foot (null: no water there) */
   waterBed: (p: Position, altitude: number) => number | null = () => null,
+  /** the Hunter's rotors (0 still … 1 flying) and its legs (1 down … 0 folded) */
+  hunterMotion: () => { rotor: number; legs: number } = () => ({ rotor: 0, legs: 1 }),
+  sideRide?: CarSideRide,
 ): VehicleSceneLayer {
+  /** the Hunter's rotors: how far round (rad), and how fast at full speed (rad/s) */
+  let hunterRotorAngle = 0;
+  const HUNTER_ROTOR_RATE = 46;
+  /** Height of the rotor above water (m) at which its wash dies out. */
+  const HUNTER_WATER_REACH = 19;
+  /**
+   * Another player's or a bot's Hunter: its lean (nose down, right side down +), its rotors turning
+   * while it is off the ground and its legs folded once it is a few metres up (they keep no rotor
+   * speed of their own: they spin up and down in a moment)
+   */
+  const copterTracks = new WeakMap<MechRig, { heading: number; speed: number; pitch: number; roll: number }>();
+  function poseCopterRig(rig: MechRig, pitch: number, roll: number, position: Position, altitude: number, dt: number) {
+    const copter = rig.model.copter;
+    if (!copter) return;
+    const ground = map?.groundAt(position, altitude) ?? altitude;
+    const up = altitude - ground;
+    const spin = (copter.lastSpin ?? 0) + dt * HUNTER_ROTOR_RATE * Math.min(1, Math.max(0.2, up));
+    copter.pose({ pitch, roll, spin, legs: up < 7 ? 1 : 0 });
+  }
   const scene = new VehicleScene();
   const camera = new THREE.Camera();
   let renderer: THREE.WebGLRenderer | null = null;
@@ -670,6 +699,7 @@ export function vehicleLayer(
       [() => fading(buildMech().root), 'walker'],
       [() => fading(buildTank(FIGHTER_PAINT).root), 'tank'],
       [() => fading(buildBattleTank(FIGHTER_PAINT).root), 'battleTank'],
+      [() => fading(buildCopter(FIGHTER_PAINT).root), 'copter'],
       [() => dressed(beastSamples?.dino ?? buildDinoMech(FIGHTER_PAINT).root)],
       [() => dressed(buildSpider(FIGHTER_PAINT).root)],
       [() => dressed(beastSamples?.lizard ?? buildLizard(FIGHTER_PAINT).root)],
@@ -684,7 +714,7 @@ export function vehicleLayer(
       const finishes = new Set<THREE.Material>();
       model.traverse(part => { if (part instanceof THREE.Mesh && !part.userData.beacon) for (const finish of [part.material].flat()) finishes.add(finish); });
       await map.prepareObject(model); // as it's drawn until its parts are put together
-      // the walker and the tank are drawn as one articulated skin (WalkerSurface): the same finishes, another shader
+      // The walker, tank and Hunter use one articulated skin each (WalkerSurface).
       const panel = body !== 'battleTank' && model.getObjectsByProperty('isMesh', true)
         .find((part): part is THREE.Mesh => part.userData.shared && Array.isArray((part as THREE.Mesh).material));
       if (panel) await map.prepareObject(new THREE.SkinnedMesh(panel.geometry, panel.material));
@@ -937,63 +967,63 @@ export function vehicleLayer(
   let lastFrame = 0;
   const tireTracks = new TireTracks(scene);
   /** where our model's tyres stand (wheelSpots), and the model they were found on */
-  let tyreSpots: { x: number; z: number; axle: number }[] = [];
+  let tyreSpots: ReturnType<typeof wheelSpots> = [];
   let tyreSpotsOf: THREE.Object3D | undefined;
+  let playerAxles: CarAxles | undefined;
   const waterWake = new WaterWake(scene);
   /** a walker gliding on its jets: each sole cuts its own wedge */
   const soleWakes: WaterWake[] = [];
   /** the player's feet that were over the water's surface a frame ago */
-  let feetOver: boolean[] = [];
+  const feetOver: boolean[] = [];
   /** the walker is in to its waist: its body trails the wedge, and its feet make no more rings */
   let walkerWake = false;
   /** The water's surface cuts whoever is in it. A foot that comes down through it sends out a ring;
    * a body moving in it (a car, a tank, the worm, a walker in to its waist) trails two waves. */
   function wadeWaves(here: Position, heading: number, carAlt: number, now: number) {
-    const feet = mech ? mech.soles()
-      : spider && dragon ? dragon.feet.map(foot => {
-        const at = spider!.partEnu(foot, heading);
-        return { position: offsetPosition(here, at.e, at.n), altitude: carAlt + at.u, width: 2.2 * DRAGON_SCALE };
-      }) : null;
-    const over = feet?.map((foot, i) => {
-      if (!onWater(foot.position)) return true;
-      const level = map.waterLevelAt(foot.position)!;
-      if (foot.altitude > level) return true;
-      // a walker's ring comes with the footfall, so it keeps going after the sole stays under
-      if (feetOver[i] && !mech) {
-        const at = eastNorth(here, foot.position);
-        fx.altitude = carAlt;
-        fx.waterRing(here, level - carAlt, foot.width, now, at.east, at.north);
+    const walker = mech && !mech.model.tracks && !mech.model.copter ? mech : null;
+    // Mech footfalls are handled at plant time. Only the dragon needs crossing tests.
+    if (spider && dragon && now >= sinkingUntil) {
+      for (let i = 0; i < dragon.feet.length; i++) {
+        const { e, n, u } = spider.partEnu(dragon.feet[i], heading);
+        const level = openWaterLevel(offsetPosition(here, e, n));
+        const over = level == null || carAlt + u > level;
+        if (!over && feetOver[i]) {
+          fx.altitude = carAlt;
+          fx.waterRing(here, level - carAlt, 2.2 * DRAGON_SCALE, now, e, n);
+        }
+        feetOver[i] = over;
       }
-      return false;
-    });
-    feetOver = over ?? [];
+    } else feetOver.length = 0;
     // a walker's legs make rings; in to its waist its body trails the wedge instead
-    const hips = mech && !mech.model.tracks ? standHeight(mech.gaitChassis) : 0;
-    const level = !spider && now >= sinkingUntil && onWater(here) ? map.waterLevelAt(here) : null;
+    const hips = walker ? standHeight(walker.gaitChassis) : 0;
+    const level = !spider && !mech?.model.copter && now >= sinkingUntil ? openWaterLevel(here) : null;
     walkerWake = level != null && carAlt < level && hips > 0 && level - carAlt >= hips * WAIST_DEEP;
     // a body driving the bed with its roof under the surface parts no water
-    const top = playerModel?.userData.height;
-    const covered = typeof top === 'number' && level != null && level - carAlt >= top;
-    const parts = level != null && carAlt < level && !covered && (!feet || walkerWake);
+    const top = playerModel?.userData.height ?? (level != null ? hullHeight(currentCar.id, isLorry(currentCar)) : 0);
+    const parts = level != null && carAlt < level && level - carAlt < top && (!walker || walkerWake);
     waterWake.update(here, heading, carAlt, parts ? level : null,
       trackedOf(currentCar.id)?.width ?? (worm ? WORM_RADIUS * 2 : carWidth), worm ? WORM_RADIUS * 2 : currentCar.length, vehicle.speed ?? 0, now, onWater);
     // gliding on its jets it takes no steps, so no rings: in shallow water each sole trails a wedge, in to its waist the body's alone
-    const gliding = mech?.skating && !walkerWake ? mech.soles() : [];
+    const gliding = walker?.skating && !walkerWake && now >= sinkingUntil ? walker.soles() : null;
+    if (!gliding && !soleWakes.length) return;
     const footWidth = mech?.gaitChassis.footWidth ?? 1, footLength = mech?.gaitChassis.footLength ?? 2;
-    gliding.forEach((sole, i) => { soleWakes[i] ??= new WaterWake(scene); });
-    soleWakes.forEach((wake, i) => {
-      const sole = gliding[i];
-      const under = sole && onWater(sole.position) ? map.waterLevelAt(sole.position) : null;
-      wake.update(here, heading, carAlt, under != null && sole.altitude <= under + 0.15 ? under : null,
+    const count = Math.max(gliding?.length ?? 0, soleWakes.length);
+    for (let i = 0; i < count; i++) {
+      const wake = soleWakes[i] ??= new WaterWake(scene);
+      const sole = gliding?.[i];
+      const under = sole ? openWaterLevel(sole.position) : null;
+      wake.update(here, heading, carAlt, sole && under != null && sole.altitude <= under + 0.15 ? under : null,
         footWidth, footLength, vehicle.speed ?? 0, now, onWater, sole?.position);
-    });
+    }
   }
   /** water there, and not a bridge over it: wheels wading in it leave no marks and raise no dust */
-  const onWater = (p: Position) => {
-    if (map.waterLevelAt(p) == null) return false;
+  const openWaterLevel = (p: Position) => {
+    const level = map.waterLevelAt(p);
+    if (level == null) return null;
     const ground = map.drawnGroundAt(p);
-    return ground == null || !map.isDeckAt(p, ground);
+    return ground == null || !map.isDeckAt(p, ground) ? level : null;
   };
+  const onWater = (p: Position) => openWaterLevel(p) != null;
   const targets = new Map<string, TargetState>();
   let playerWreckSerial = 0;
   const pickups = new Map<string, { position: Position; mesh: THREE.Object3D; phase: number; coin: boolean; instanced: boolean; ground: number | null; drop?: { from: Position; at: number; up?: number } }>();
@@ -1047,16 +1077,28 @@ export function vehicleLayer(
   const webUp = new THREE.Vector3(0, 1, 0);
   const webEnd = new THREE.Vector3();
   let playerWeb: (WebSource & { until: number }) | null = null;
-  let carried: { id: string; position: Position; heading: number; up: number; pitch?: number } | null = null;
+  let carried: Parameters<VehicleSceneLayer['setCarried']>[0] = null;
+  const shocks = new Map<string, HullSparks>();
+  function shock(id: string) {
+    const body = id === 'player' ? root : targets.get(id)?.root ?? remotes.get(id)?.root;
+    if (body) shocks.set(id, new HullSparks(body, performance.now() + LIGHTNING_HOLD_MS));
+  }
+  const isShocked = (id: string, now: number) => now < (shocks.get(id)?.until ?? 0);
+  function immobilized(id: string, now: number) {
+    if (carried?.id === id) return true;
+    return isShocked(id, now) && isRobot(id === 'player' ? currentCar.id : targets.get(id)?.car.id ?? '');
+  }
   // muzzle flash, impact sparks and explosions
   const fx = new WorldParticles(scene);
   // a shot-down jet: the black trail it draws falling, the pieces it bursts into, the fire where it went in
   const jetDebris = new JetDebris(scene);
+  let panels: FallingPanels | undefined;
+  let collapseFxAt = 0;
   const carDebris = new JetDebris(scene, true);
   let playerSmoking = false, playerBroken = false;
   let smokeTrail: { position: Position; altitude: number; left: number; flameAt: number } | null = null;
   // where our jet went in: `hit` the height it hit at (a wall face up in the air), `ground` the ground under it
-  let crashSite: { position: Position; ground: number; hit: number; born: number } | null = null;
+
   // whatever blows up or lands hard takes the fences round it down (machine-gun fire does not:
   // see fire). Hooked in here, so every blast and stomp there is does it, and any added later.
   const fenceBlast = (here: Position, at: Enu, radius: number) => {
@@ -1066,7 +1108,6 @@ export function vehicleLayer(
   const plainExplosion = fx.explosion.bind(fx), plainStomp = fx.stomp.bind(fx);
   fx.explosion = (here, at, size, ...rest) => { fenceBlast(here, at, Math.max(1.5, size * 2.2)); plainExplosion(here, at, size, ...rest); };
   fx.stomp = (here, at, size, ...rest) => { fenceBlast(here, at, Math.max(1.2, size * 0.6)); plainStomp(here, at, size, ...rest); };
-  const explosionGeometry = new THREE.SphereGeometry(1, 10, 8);
   const targetDamagePerShot = 15;
   let currentCar = car;
   let carLoadToken = 0;
@@ -1421,10 +1462,10 @@ export function vehicleLayer(
     const mats: CharMat[] = [];
     const seen = new Set<THREE.Material>();
     root.traverse(child => {
-      if (!(child instanceof THREE.Mesh)) return;
+      if (!(child instanceof THREE.Mesh) || child.userData.beacon) return;
       const materials = Array.isArray(child.material) ? child.material : [child.material];
       for (const material of materials) {
-        if (!(material instanceof THREE.MeshPhongMaterial || includeLights && material instanceof THREE.MeshBasicMaterial)
+        if (!(material instanceof THREE.MeshPhongMaterial || includeLights && (material instanceof THREE.MeshBasicMaterial || material instanceof THREE.MeshStandardMaterial))
           || seen.has(material)) continue;
         seen.add(material);
         mats.push({ material, r: material.color.r, g: material.color.g, b: material.color.b });
@@ -1441,9 +1482,9 @@ export function vehicleLayer(
         entry.g * (1 - amount) + black * amount,
         entry.b * (1 - amount) + (black * 0.95) * amount,
       );
-      if (entry.material instanceof THREE.MeshPhongMaterial) {
+      if ('emissive' in entry.material) {
         entry.material.emissive.set(fire > 0.05 ? '#ff4a12' : '#000000');
-        entry.material.emissiveIntensity = fire > 0.05 ? fire * 1.8 : 1;
+        entry.material.emissiveIntensity = fire > 0.05 ? fire * 0.22 : 1;
       }
     }
   }
@@ -1454,6 +1495,7 @@ export function vehicleLayer(
    * under it on the road below. A wreck stays where it fell.
    */
   function targetLift(target: TargetState) {
+    if (carried?.id === target.id) return carried.up;
     if (target.ufo) return target.ufo.altitude - height();
     if (target.fighter) return target.fighter.altitude - height();
     if (target.altitude == null) {
@@ -1464,32 +1506,27 @@ export function vehicleLayer(
     return target.altitude == null ? 0 : target.altitude - height();
   }
 
+  /** Traffic keeps its centre altitude for physics and bridge selection.
+   * Fit the visible car to that same level of the road. */
+  function trafficPose(target: TargetState) {
+    const { altitude, position, heading } = target;
+    if (!target.loaded || altitude == null || target.fallVelocity || !map.exaggeration || !isWheeledCar(target.car.id)) return null;
+    if (!target.axles && showsNear(target.root)) {
+      target.axles = carAxles(target.car.length, wheelSpots(target.root));
+    }
+    const axles = target.axles ?? carAxles(target.car.length);
+    const { front, rear, track } = axles;
+    const sin = Math.sin(heading), cos = Math.cos(heading);
+    const sample = (along: number, side: number) => map.groundAt(
+      offsetPosition(position, along * sin + side * cos, along * cos - side * sin), altitude);
+    return roadCarPose(altitude, axles, sample(front, -track), sample(front, track),
+      sample(-rear, -track), sample(-rear, track));
+  }
+
   function burstExplosion(target: TargetState, here: Position, now: number, size: number) {
     const o = eastNorth(here, target.position);
     const jitter = () => (Math.random() - 0.5) * 1.6;
     fx.altitude = height();
-    if (target.car.id === DRAGON_ID) {
-      // all along the body, from the chest to the hips and out on the necks, big
-      const along = (Math.random() - 0.35) * 16 * DRAGON_SCALE, side = (Math.random() - 0.5) * 6 * DRAGON_SCALE;
-      const position = offsetPosition(target.position, Math.sin(target.heading) * along + Math.cos(target.heading) * side,
-        Math.cos(target.heading) * along - Math.sin(target.heading) * side);
-      const d = eastNorth(here, position);
-      fx.explosion(here, { e: d.east, n: d.north, u: targetLift(target) + (2 + Math.random() * 6) * DRAGON_SCALE },
-        9 * size * DINO_GROWTH, now, true, false);
-      shotHandler('rocket', position);
-      return;
-    }
-    if (target.car.id === DINO_ID) {
-      const age = Math.min(1, (now - target.explodedAt) / DINO_COLLAPSE_MS);
-      const along = jitter() * 18 * DINO_GROWTH, side = jitter() * 8 * DINO_GROWTH;
-      const position = offsetPosition(target.position, Math.sin(target.heading) * along + Math.cos(target.heading) * side,
-        Math.cos(target.heading) * along - Math.sin(target.heading) * side);
-      const d = eastNorth(here, position);
-      fx.explosion(here, { e: d.east, n: d.north, u: targetLift(target) + (28 - age * 19 + jitter() * 8) * DINO_GROWTH },
-        3.8 * size * DINO_GROWTH, now, true, false);
-      if (age > 0) shotHandler('rocket', position);
-      return;
-    }
     fx.explosion(here, { e: o.east + jitter(), n: o.north + jitter(), u: targetLift(target) + 0.6 + Math.random() * 0.8 }, 0.75 * size, now, size > 1);
   }
 
@@ -1577,10 +1614,62 @@ export function vehicleLayer(
   let lastTreeScorchAt = -Infinity;
   const flameScorches: (ShotPoint & { normal: [number, number, number]; size: number; arrival: number })[] = [];
   function putOut(target: TargetState) {
+    for (const part of target.looseParts ?? []) part.putOut();
+    if (target.wreckMotion) target.wreckMotion.burst = false;
     fires.get(target)?.dispose();
     fires.delete(target);
     vehicleFires.delete(target);
   }
+  const heatPoints = new WeakMap<TargetState, { mount: THREE.Object3D; local: THREE.Vector3 }>();
+  /** Centre of the chest panels in their own joint. On beasts this pivot can sit well below the road. */
+  function wreckHeat(target: TargetState, out: THREE.Vector3) {
+    let point = heatPoints.get(target);
+    if (!point) {
+      const model = target.rig?.model;
+      const mount = (model?.tracks ? model.pelvis : model?.copter?.tilt ?? model?.cabin)
+        ?? target.spiderRig?.model.hull ?? target.wormRig?.model.rings[0].group;
+      if (!mount) return out.copy(target.root.position);
+      const box = new THREE.Box3(), panel = new THREE.Box3();
+      for (const child of mount.children) {
+        if (!(child instanceof THREE.Mesh) || !child.visible || child.userData.beacon || child.userData.noContact) continue;
+        child.updateMatrix();
+        if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+        box.union(panel.copy(child.geometry.boundingBox).applyMatrix4(child.matrix));
+      }
+      point = { mount, local: box.getCenter(new THREE.Vector3()) };
+      heatPoints.set(target, point);
+    }
+    return scene.worldToLocal(point.mount.localToWorld(out.copy(point.local)));
+  }
+
+  function wreckFire(target: TargetState, here: Position, heading: number, now: number, strength: number) {
+    const mount = rigOf(target);
+    const scale = mount ? THREE.MathUtils.clamp(target.car.length / 14, 1, 10) : 1;
+    let fire = fires.get(target);
+    if (!fire) {
+      fire = new WreckFire(mount ? 3.8 : target.car.length);
+      fires.set(target, fire);
+      scene.add(fire.group);
+    }
+    const p = fire.group.position;
+    if (mount) {
+      wreckHeat(target, p);
+      p.y += scale * 0.3;
+    } else {
+      p.copy(target.root.position);
+      p.y -= target.wreckRestY * 0.6;
+    }
+    fire.group.rotation.y = heading - target.heading;
+    fire.group.scale.setScalar(scale * (0.45 + 0.55 * strength));
+    fire.strength = strength;
+    if (now - (fireAt.get(target) ?? 0) > 45) {
+      fireAt.set(target, now);
+      fx.altitude = height();
+      fx.burning(here, { e: p.z * Math.sin(heading) - p.x * Math.cos(heading),
+        n: p.z * Math.cos(heading) + p.x * Math.sin(heading), u: p.y }, strength, now, mount ? scale : burnScale(target));
+    }
+  }
+
   const wreckYawScratch = new THREE.Quaternion();
   const wreckEulerScratch = new THREE.Euler(0, 0, 0, 'XYZ');
 
@@ -1596,38 +1685,40 @@ export function vehicleLayer(
       restOnSurface(target, offset, rig.wreckFloor(), clearance * (1 - fold));
       return;
     }
-    for (const beam of rig.model.beams) beam.visible = false;
-    for (const jet of rig.model.jets) jet.flame.visible = jet.core.visible = false;
     const clearance = wreckClearance(target, rig);
-    const fold = THREE.MathUtils.smoothstep(t, 0, 0.55);
-    const tip = THREE.MathUtils.clamp((t - 0.12) / 0.78, 0, 1);
-    let pitch = (target.fallPitch ?? 0) * tip;
-    let roll = (target.fallRoll ?? 0) * tip;
-    const side = Math.sign(roll) || Math.sign(target.fallRoll ?? 0) || 1;
-    rig.collapse(fold, -side, pitch > 0.2, Math.sign(pitch) || Math.sign(target.fallPitch ?? 0) || 1);
+    const copter = rig.model.copter, start = target.rotorStart;
     target.root.position.copy(offset);
-    target.root.rotation.set(pitch, heading - target.heading, roll, 'YXZ');
-    // legs have folded; if the chest is still up on them, keel a little further until it touches
-    if (tip > 0.85 && target.fallPitch != null && !target.torsoSeated) {
-      target.torsoSeated = true;
-      const floor = rig.wreckFloor(true);
-      const chest = rig.cabinFloor();
-      if (Number.isFinite(floor) && Number.isFinite(chest) && chest > floor + 0.2) {
-        const scale = Math.min(1.35, 1 + (chest - floor) / 2.4);
-        target.fallPitch *= scale;
-        if (target.fallRoll) target.fallRoll *= scale;
-        pitch = target.fallPitch * tip;
-        roll = (target.fallRoll ?? 0) * tip;
-        rig.collapse(fold, -side, pitch > 0.2, Math.sign(pitch) || 1);
-        target.root.rotation.set(pitch, heading - target.heading, roll, 'YXZ');
+    target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
+    if (copter && start) {
+      const fall = THREE.MathUtils.smoothstep(t, 0, 0.8);
+      const contact = THREE.MathUtils.smoothstep(t, 0.72, 1);
+      const spin = start.spin + HUNTER_ROTOR_RATE * 0.52 * (2 * t - t * t);
+      const pose = {
+        pitch: THREE.MathUtils.lerp(start.pitch, 0.26 - 0.21 * contact, fall),
+        roll: THREE.MathUtils.lerp(start.roll, (target.fallRoll ?? 0) * (1 - 0.76 * contact), fall),
+        spin, legs: start.legs * (1 - contact),
+      };
+      copter.pose(pose);
+      if (t === 1) copter.pose(pose); // stop rotor blur even if the last frame was skipped
+    } else {
+      const axis = target.fallAxis!;
+      const fold = THREE.MathUtils.smoothstep(t, 0, 0.56);
+      const side = -Math.sign(axis.z) || 1;
+      if (fold === 1 && target.fallPitch == null) {
+        rig.collapse(1, side, axis.x > 0, axis.x);
+        target.fallPitch = rig.restTip(axis);
       }
+      rig.collapse(fold, side, axis.x > 0, axis.x, THREE.MathUtils.smoothstep(t, 0.24, 0.94));
+      const tip = t < 0.56 ? 0.4 * (t / 0.56) ** 2
+        : THREE.MathUtils.lerp(0.4, target.fallPitch!, 1 - ((1 - t) / 0.44) ** 1.45);
+      target.root.rotateOnAxis(axis, tip);
     }
-    restOnSurface(target, offset, rig.wreckFloor(tip === 1), clearance * (1 - tip));
+    restOnSurface(target, offset, rig.wreckFloor(true), clearance * (1 - t));
   }
 
   function wreckClearance(target: TargetState, rig: MechRig | SpiderRig) {
     if (target.wreckClearance == null) {
-      const floor = rig.wreckFloor();
+      const floor = rig instanceof MechRig ? rig.wreckFloor(true) : rig.wreckFloor();
       target.wreckClearance = Number.isFinite(floor) ? floor - target.root.position.y : 0;
     }
     return target.wreckClearance;
@@ -1639,15 +1730,12 @@ export function vehicleLayer(
   }
 
   function collapseWallWalker(target: TargetState, rig: SpiderRig, offset: THREE.Vector3, heading: number, t: number) {
-    const dragon = target.car.id === DRAGON_ID;
-    const air = dragon && target.wreckFall && target.altitude != null ? Math.max(0, target.altitude - target.wreckFall.to) : 0;
-    const clearance = dragon ? 0 : wreckClearance(target, rig);
+    const clearance = wreckClearance(target, rig);
     const slump = THREE.MathUtils.smoothstep(t, 0, 1);
-    rig.collapseBelly(slump, { pitch: target.fallPitch ?? 0, roll: target.fallRoll ?? 0 }, air);
+    rig.collapseBelly(slump, { pitch: target.fallPitch ?? 0, roll: target.fallRoll ?? 0 });
     target.root.position.copy(offset);
     target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
-    // A wing in flight can trail well below the body. Only the actual landing surface supports it.
-    restOnSurface(target, offset, rig.wreckFloor(), clearance * (1 - slump) - air, air > 0 ? 0 : -Infinity);
+    restOnSurface(target, offset, rig.wreckFloor(), clearance * (1 - slump));
   }
 
   function bakeWreckPose(target: TargetState, playerHeading: number) {
@@ -1736,7 +1824,10 @@ export function vehicleLayer(
     const forward = course.e * Math.sin(target.heading) + course.n * Math.cos(target.heading);
     const side = course.e * Math.cos(target.heading) - course.n * Math.sin(target.heading);
     const mag = Math.hypot(forward, side) || 1;
-    return { forward: forward / mag, side: side / mag };
+    // Friction absorbs most of the kick. Travel already underway carries the body farther.
+    const east = e * 0.72 + course.e * 0.28, north = n * 0.72 + course.n * 0.28;
+    const slide = Math.min(0.23, Math.max(0.8, target.car.length * 0.29) / (Math.hypot(east, north) || 1));
+    return { forward: forward / mag, side: side / mag, east: east * slide, north: north * slide };
   }
 
   function releaseSurface(target: TargetState) {
@@ -1753,18 +1844,23 @@ export function vehicleLayer(
   }
 
   let stitchedAt = 0;
+  // Creating a distant copy also walks and merges the entire model. Share
+  // one slot with rig preparation; keep drawing the live model meanwhile.
+  let canPrepareRig = false;
   /** Draw a bot's parts together, one call a finish. One model at a time: putting one together takes a few ms. */
   function stitchParts(target: TargetState, now: number) {
     const frame = rigFrame(target);
-    const look = now >= (target.stitchAt ?? 0);
+    const look = !map.flightTurning && now >= (target.stitchAt ?? 0);
     if (look && target.stitched) target.stitchAt = now + 2500;
     if (target.stitched && (target.stitched.stale || look && target.stitched.behind)) {
       target.stitched.release();
       target.stitched = undefined;
       target.stitchAt = 0;
     }
-    if (!target.stitched && frame && fused && target.loaded && !target.destroyed && !target.fadeMats && target.root.visible
-      && now >= (target.stitchAt ?? 0) && now - stitchedAt > 100) {
+    // Prepare rigs behind the fighter too, before they enter the camera on the return pass.
+    if (canPrepareRig && !target.stitched && frame?.visible && fused && target.loaded && !target.destroyed && !target.fadeMats
+      && (target.root.visible || target.root.userData.farCulled) && now >= (target.stitchAt ?? 0) && now - stitchedAt > 100) {
+      canPrepareRig = false;
       stitchedAt = now;
       target.stitchAt = now + 2500;
       const stitched = RigSurface.create(frame);
@@ -1778,13 +1874,16 @@ export function vehicleLayer(
     target.stitched?.follow(target.root.visible && !!frame?.visible);
   }
 
-  function destroyTarget(target: TargetState, now: number, here: Position, heading: number, reward = true, notify = true, strafe = 0, split = shatters(target.car)) {
+  function destroyTarget(target: TargetState, now: number, here: Position, heading: number, reward = true, source: Position = here, notify = true, strafe = 0, split = shatters(target.car)) {
+    if (target.car.id !== FIGHTER_ID && pendingRigs.delete(target)) installRig(target);
     putOut(target);
     releaseSurface(target);
     target.destroyed = true;
     if (hasEmergencySiren(target.id) || isPatrolCar(target.car.id)) applyBeaconPower(target.root, false);
     if (target.fighter) {
       target.explodedAt = now;
+      const keel = keelOf(target, source, strafe);
+      target.fallRoll = 0.58 * (Math.sign(target.fighter.roll || keel.side) || 1);
       const d = eastNorth(here, target.position);
       fx.altitude = height();
       fx.explosion(here, { e: d.east, n: d.north, u: targetLift(target) + 1.4 }, 4.5, now, true, false);
@@ -1800,83 +1899,110 @@ export function vehicleLayer(
     target.spiderRig?.model.setHeadlights?.(0);
     target.rig?.model.dino?.setHeadlights(0);
     target.root.traverse((child) => { if (child.userData.beacon) child.visible = false; });
-    if (notify) targetDestroyedHandler(target.id, [...target.position] as Position, reward);
+    const dragon = target.car.id === DRAGON_ID && !!target.spiderRig;
+    if (notify && !dragon) targetDestroyedHandler(target.id, [...target.position] as Position, reward);
+    const keel = keelOf(target, source, strafe);
     if (split) {
       target.deathPhase = 'shattered';
       target.explodedAt = now;
       target.root.visible = target.shadow.visible = false;
       burstExplosion(target, here, now, 1.35);
-      carDebris.burstCar(target.position, height() + targetLift(target), target.heading);
+      carDebris.burstCar(target.position, height() + targetLift(target), target.heading, target.car.color, keel);
       return;
     }
     target.deathPhase = 'tumble';
     target.root.visible = true;
     target.explodedAt = now;
     const dino = target.car.id === DINO_ID;
-    if (target.rig) {
-      let floor = map?.groundAt(target.position, target.altitude) ?? null;
-      if (dino && target.altitude != null) {
-        const roof = roofAt(target.position, target.altitude + 0.9, 6 * DINO_GROWTH)
-          ?? map?.world?.roofAt(target.position[0], target.position[1], map.exaggeration);
-        if (roof != null && roof <= target.altitude + 0.9) floor = Math.max(floor ?? -Infinity, roof);
-      }
-      const keel = keelOf(target, here, strafe);
-      if (dino) {
-        target.altitude ??= floor;
-        if (floor != null && target.altitude != null && floor !== target.altitude) {
-          target.wreckFall = { from: target.altitude, to: floor };
-        }
-        // The long tail braces the back. A backward shove topples it onto the weighted leg.
-        const forward = keel.forward > Math.abs(keel.side);
-        const side = Math.abs(keel.side) > 0.05 ? keel.side : target.rig.model.pelvis.rotation.z;
-        target.fallPitch = forward ? 0.95 : 0;
-        target.fallRoll = forward ? 0 : (Math.sign(side) || (Math.random() < 0.5 ? -1 : 1)) * Math.PI / 2;
-      } else {
-        target.altitude = floor ?? target.altitude;
-        target.spinX = target.spinY = target.spinZ = 0;
-        // Only a walker falls along this axis. Tracked hulls stay upright as the turret separates.
-        if (!target.rig.model.tracks) {
-          target.fallAxis = new THREE.Vector3(keel.forward, 0, keel.side);
-          target.fallPitch = keel.forward * 1.15;
-          target.fallRoll = keel.side * 1.15;
-        }
-      }
-    } else if (target.wormRig) {
+    const model = target.rig?.model;
+    const articulated = !!rigOf(target);
+    const burst = !dragon && (!!(model?.tracks || model?.copter) || Math.random() < (model && !dino ? 0.65 : 0.36));
+    target.wreckMotion = { origin: [...target.position], burst,
+      east: target.wormRig ? 0 : keel.east, north: target.wormRig ? 0 : keel.north };
+    if (articulated) {
       target.spinX = target.spinY = target.spinZ = 0;
-    } else if (target.spiderRig) {
-      const keel = keelOf(target, here, strafe);
-      const lean = target.car.id === DRAGON_ID ? 0.48 : 0.85;
-      target.fallPitch = keel.forward * lean;
-      target.fallRoll = keel.side * lean;
-      if (target.altitude != null) {
-        const terrain = map.groundAt(target.position, target.altitude);
-        const roof = roofAt(target.position, target.altitude + 0.6);
-        const floor = roof == null ? terrain : Math.max(terrain ?? -Infinity, roof);
+      const base = scenePoint(here, target.position, heading, targetLift(target));
+      const yaw = heading - target.heading;
+      target.root.position.copy(base);
+      target.root.rotation.set(0, yaw, 0, 'YXZ');
+      if (!target.wormRig && target.altitude != null) {
+        let landing = target.position;
+        const flight = target.city?.flying;
+        if (dragon && flight?.east != null && flight.north != null) {
+          // Keep the flight's actual course as the wings brake the horizontal motion.
+          const ground = map.groundAt(target.position, target.altitude) ?? target.altitude;
+          const coast = dragonFallSeconds(target.altitude - ground) / 2;
+          target.wreckMotion.east = flight.east * coast;
+          target.wreckMotion.north = flight.north * coast;
+          landing = offsetPosition(target.position, target.wreckMotion.east, target.wreckMotion.north);
+        }
+        const roof = roofAt(landing, target.altitude + 0.9, dino ? 6 * DINO_GROWTH : undefined)
+          ?? (dino ? map?.world?.roofAt(target.position[0], target.position[1], map.exaggeration) : null);
+        let floor = map.groundAt(landing, target.altitude);
+        if (roof != null && roof <= target.altitude + 0.9) floor = Math.max(floor ?? -Infinity, roof);
         if (floor != null && floor !== target.altitude) target.wreckFall = { from: target.altitude, to: floor };
       }
+      if (model) {
+        for (const beam of model.beams) beam.visible = false;
+        for (const jet of model.jets) jet.flame.visible = jet.core.visible = false;
+        if (dino) {
+          // A backward shove topples it onto the weighted leg. The long tail braces the back.
+          const forward = keel.forward > Math.abs(keel.side);
+          const side = Math.abs(keel.side) > 0.05 ? keel.side : model.pelvis.rotation.z;
+          target.fallPitch = forward ? DINO_PRONE_PITCH : 0;
+          target.fallRoll = forward ? 0 : (Math.sign(side) || (Math.random() < 0.5 ? -1 : 1)) * Math.PI / 2;
+        } else if (model.copter) {
+          const tilt = model.copter.tilt.rotation;
+          target.rotorStart = { pitch: tilt.x, roll: tilt.z, spin: model.copter.lastSpin ?? 0, legs: model.copter.legs };
+          target.fallRoll = keel.side * 0.34;
+        } else if (!model.tracks) {
+          target.fallAxis = new THREE.Vector3(keel.forward, 0, keel.side);
+        }
+        if (!dino && burst && (model.tracks || model.copter || Math.random() < 0.64)) {
+          const floor = target.wreckFall ? target.wreckFall.to - target.wreckFall.from : 0;
+          target.looseParts = releaseParts(target.root, model, base, yaw, keel.side, keel.forward, floor);
+        }
+      } else if (target.wormRig) {
+        target.fallRoll = Math.atan2(keel.side, keel.forward) * 0.38;
+      } else if (dragon && target.spiderRig) {
+        const fall = target.wreckFall;
+        const height = fall ? Math.max(0, fall.from - fall.to) : 0;
+        target.dragonDeath = new DragonDeath(target.spiderRig.model as DragonModel, height, Math.sign(keel.side) || 1);
+        if (notify) targetDestroyedHandler(target.id, [...target.position], reward, target.dragonDeath.roarSeconds);
+        for (const ball of target.chargeBalls ?? []) ball.visible = false;
+        dropPortal(target);
+        tintTarget(target, false);
+        return;
+      } else if (target.spiderRig) {
+        const lean = target.car.id === LIZARD_ID ? 0.12 : 0.36;
+        target.fallPitch = keel.forward * lean;
+        target.fallRoll = keel.side * lean;
+      }
     } else {
-      // a flat hull with its weight low: the blast jolts it, it does not topple onto its side
-      target.spinX = (Math.random() - 0.5) * 0.08;
-      target.spinZ = (Math.random() - 0.5) * 0.08;
-      target.spinY = (Math.random() - 0.5) * 0.2;
-      target.velUp = 0.3 + Math.random() * 0.35;
+      // A low car usually rocks on its suspension. Only a broadside blast can put it on a door.
+      target.spinZ = burst && Math.abs(keel.side) > 0.7 && Math.random() < 0.42 ? Math.sign(keel.side) * Math.PI / 2 : 0;
+      target.spinX = keel.forward * 0.12;
+      target.spinY = keel.side * 0.15;
+      target.velUp = burst ? 0.4 : 0.08;
     }
-    const dragonWreck = target.car.id === DRAGON_ID;
-    target.blastsLeft = dragonWreck ? 14 : dino || target.wormRig ? 8 : 4 + Math.floor(Math.random() * 3);
     target.wreckQuat = null;
     target.wreckBakeHeading = heading;
-    target.wreckRestY = target.wormRig ? 0 : 0.45;
-    // the beasts' glowing eyes and slits go dark with the rest
+    target.wreckRestY = 0;
     tintTarget(target, false);
-    if (target.rig?.model.tracks) blackenTank(target.rig.model);
-    else target.charMats = captureCharMats(target.root, dino || dragonWreck || Boolean(target.wormRig));
-    burstExplosion(target, here, now, 1.35);
-    target.blastsLeft -= 1;
-    target.nextBlastAt = now + (dragonWreck ? 160 : dino ? 220 : 70 + Math.random() * 90);
+    target.charMats = captureCharMats(target.root, articulated);
+    target.blastsLeft = 0;
+    if (burst) {
+      const at = articulated ? wreckHeat(target, new THREE.Vector3()) : scenePoint(here, target.position, heading, targetLift(target) + 1);
+      const size = THREE.MathUtils.clamp(target.car.length * 0.085, 1.25, 12);
+      fx.altitude = height();
+      fx.explosion(here, { e: at.z * Math.sin(heading) - at.x * Math.cos(heading),
+        n: at.z * Math.cos(heading) + at.x * Math.sin(heading), u: at.y }, size, now, true, false);
+    }
   }
 
   // ---- other players ------------------------------------------------------
   const remotes = new Map<string, { spec: RemoteCar; root: THREE.Group; body: THREE.Group; headlights?: THREE.Group; shadow: THREE.Mesh; path: string; flashUntil: number; flashing: boolean; rig?: MechRig; spiderRig?: SpiderRig;
+    tyres?: ReturnType<typeof wheelSpots>;
     wormRig?: WormRig; worm?: LiveWorm; shield?: { bubble: ShieldBubble; up: boolean; center: THREE.Vector3; radius: number; flashSeen: number } }>();
   /** Another player's shield, as their pose says: the bubble on their vehicle, white where our shots strike it. */
   function updateRemoteShield(remote: { spec: RemoteCar; root: THREE.Group; body: THREE.Group; flashUntil: number; shield?: { bubble: ShieldBubble; up: boolean; center: THREE.Vector3; radius: number; flashSeen: number } },
@@ -1933,7 +2059,7 @@ export function vehicleLayer(
     target.spawnShield.present(now, spawnShieldAt, radius, pose.size, pose.melt, pose.flash);
   }
   /** set by the game: our bullet hit another player's car */
-  let remoteHitHandler: (id: string) => boolean = () => false;
+  let remoteHitHandler: VehicleSceneLayer['onRemoteHit'] = () => false;
   /** set by the game: our bullet hit a target */
   let targetHitHandler: VehicleSceneLayer['onTargetHit'] = () => {};
 
@@ -1949,7 +2075,7 @@ export function vehicleLayer(
   }
   let carShoveHandler: VehicleSceneLayer['onCarShove'] = () => {};
   let playerShotHandler: VehicleSceneLayer['onPlayerShot'] = () => {};
-  let targetDestroyedHandler: (id: string, position: Position, reward?: boolean) => void = () => {};
+  let targetDestroyedHandler: VehicleSceneLayer['onTargetDestroyed'] = () => {};
   let enemyRocketHitHandler: (damage: number) => void = () => {};
   let shotHandler: VehicleSceneLayer['onShot'] = () => {};
   let stompHandler: (strength: number, kick?: number, wet?: boolean) => void = () => {};
@@ -2011,8 +2137,9 @@ export function vehicleLayer(
           disposeObject(mine.body);
           mine.body.clear();
           mine.body.add(model);
+          mine.tyres = undefined;
           if (spec.car.id === TIME_MACHINE_ID) {
-            mountTimeMachineJets(model, spec.car.length, model.userData.width ?? spec.car.length * 0.44);
+            mountTimeMachineJets(model);
           }
           hazeObject(model);
           applyBeaconPower(model, false); // other players' police lights stay off
@@ -2025,6 +2152,10 @@ export function vehicleLayer(
           install(mine.rig.model.root);
         } else if (spec.car.id === MECH_ID) {
           mine.rig = new MechRig(buildMech({ paint: factionPaint(spec.car.id) ?? spec.car.color }));
+          install(mine.rig.model.root);
+        } else if (isCopter(spec.car.id)) {
+          mine.rig = new MechRig(spec.car.id === POLICE_COPTER_ID ? buildPoliceCopter(spec.car.color)
+            : buildCopter(factionPaint(spec.car.id) ?? spec.car.color));
           install(mine.rig.model.root);
         } else if (trackedOf(spec.car.id)) {
           const paint = factionPaint(spec.car.id) ?? spec.car.color;
@@ -2075,6 +2206,7 @@ export function vehicleLayer(
   const extraIds = new Set<string>();
 
   function removeTarget(id: string) {
+    shocks.delete(id);
     const target = targets.get(id);
     if (!target) return;
     putOut(target);
@@ -2088,8 +2220,6 @@ export function vehicleLayer(
     scene.remove(target.shadow);
     dropLizardShadow(target.shadow);
     (target.shadow.material as THREE.Material).dispose();
-    scene.remove(target.explosion);
-    target.explosion.material.dispose();
     if (target.webLine) {
       scene.remove(target.webLine);
       target.webLine.geometry.dispose();
@@ -2123,7 +2253,7 @@ export function vehicleLayer(
     const keep = new Set(next.map((spec) => spec.id));
     for (const [id, target] of targets) {
       if (extraIds.has(id) || keep.has(id)) continue;
-      if (target.destroyed && (target.rig || target.spiderRig)) {
+      if (target.destroyed && target.deathPhase !== 'shattered' && rigOf(target)) {
         target.detachedWreck = true;
         extraIds.add(id);
       } else removeTarget(id);
@@ -2157,7 +2287,7 @@ export function vehicleLayer(
     for (const id of extraIds) {
       if (keep.has(id)) continue;
       const target = targets.get(id);
-      if (target?.destroyed && (target.rig || target.spiderRig || id.startsWith('player-wreck-'))) {
+      if (target?.destroyed && (rigOf(target) || id.startsWith('player-wreck-'))) {
         const age = now - target.explodedAt;
         const keepTime = target.car.id === DINO_ID ? DINO_WRECK_MS : 15_000;
         if (age < 8500 || age < keepTime && metersBetween(vehicle.position, target.position) < 700) continue;
@@ -2267,9 +2397,11 @@ export function vehicleLayer(
       target.loaded = true;
       return;
     }
-    if (target.car.id === MECH_ID || trackedOf(target.car.id)) {
+    if (target.car.id === MECH_ID || trackedOf(target.car.id) || isCopter(target.car.id)) {
       // built here with its rig, like ours: it walks on its own legs
       const model = target.car.id === TANK_ID ? buildTank(paint) : target.car.id === BATTLE_TANK_ID ? buildBattleTank(paint)
+        : target.car.id === POLICE_COPTER_ID ? buildPoliceCopter(paint)
+        : target.car.id === HUNTER_ID ? buildCopter(paint)
         : buildMech(target.battle || target.city ? { ...target.mechLoadout, paint } : target.mechLoadout);
       root.add(model.root);
       hazeObject(model.root);
@@ -2324,19 +2456,12 @@ export function vehicleLayer(
       // nothing until the model is in (a box first, then the car, was a jolt); then it fades in
       const root = new THREE.Group();
       scene.add(root);
-      const explosion = new THREE.Mesh(
-        explosionGeometry,
-        new THREE.MeshBasicMaterial({ color: '#ff722b', transparent: true, opacity: 0, depthWrite: false, depthTest: false }),
-      );
-      explosion.visible = false;
-      explosion.renderOrder = 12;
-      scene.add(explosion);
       const maxHp = spec.ufo ? UFO_HP : spec.car.maxHp;
       const target: TargetState = {
-        ...spec, root, explosion, shadow: makeShadow(spec.car.length, spec.car.length * 0.44),
+        ...spec, root, shadow: makeShadow(spec.car.length, spec.car.length * 0.44),
         hp: spec.sharedHp != null && spec.sharedHp > 0 ? Math.min(spec.sharedHp, maxHp) : maxHp,
         destroyed: false, deathPhase: null, explodedAt: 0, flashUntil: 0, flashing: false,
-        spinX: 0, spinY: 0, spinZ: 0, velUp: 0, blastsLeft: 0, nextBlastAt: 0, charMats: [],
+        spinX: 0, spinY: 0, spinZ: 0, velUp: 0, blastsLeft: 0, charMats: [],
         wreckQuat: null, wreckBakeHeading: 0, wreckRestY: 0.45, altitude: spec.city?.altitude ?? spec.battle?.altitude ?? spec.roadAltitude ?? null, fallVelocity: 0, waterSink: null,
         loaded: false, shownAt: null, fadeMats: null,
       };
@@ -2353,7 +2478,7 @@ export function vehicleLayer(
         return;
       }
       const id = spec.car.id;
-      if (id === DINO_ID || id === MECH_ID || trackedOf(id) || id === WORM_ID || id === DRAGON_ID || isWallWalker(id)) {
+      if (id === DINO_ID || id === MECH_ID || trackedOf(id) || isCopter(id) || id === WORM_ID || id === DRAGON_ID || isWallWalker(id)) {
         if (stagger) pendingRigs.add(target);
         else installRig(target);
         return;
@@ -2465,22 +2590,19 @@ export function vehicleLayer(
         fx.wreckFlame(here, tail, 1.25, now, Math.abs(vehicle.speed ?? 0));
       }
     }
-    if (crashSite) {
-      const age = (now - crashSite.born) / 1000;
-      const from = eastNorth(here, crashSite.position);
-      if (age > 75 || Math.hypot(from.east, from.north) > 3000) crashSite = null;
-      else {
-        // the fireball burns out where it hit (on a wall too); what fell smoulders on the ground under it
-        const at = { e: from.east, n: from.north, u: crashSite.ground - carAlt };
-        const hit = { ...at, u: crashSite.hit - carAlt };
-        if (age < 12) fx.firePillar(here, hit, 1.5 + 3 * (1 - age / 12), 3.2, now, dt, Math.min(1, age / 6));
-        if (Math.random() < 0.5) fx.burning(here, at, Math.max(0.05, 1 - age / 75), now, 2.2);
-      }
-    }
     for (const debris of [jetDebris, carDebris]) {
       if (!debris.active) continue;
-      debris.update(now, dt, here, heading, carAlt, (position, from) => map?.groundAt(position, from) ?? null,
-        (e, n, u) => fx.blackSmoke(here, { e, n, u }, now, 0.75, 3500));
+      debris.update(now, dt, here, heading, carAlt, (position, from) => {
+        const floor = map?.groundAt(position, from) ?? null;
+        if (debris === carDebris) return floor;
+        const roof = roofAt(position, from);
+        return roof != null && roof <= from ? Math.max(floor ?? -Infinity, roof) : floor;
+      },
+        (e, n, u, flame = 0) => {
+          fx.altitude = carAlt;
+          if (flame > 0) fx.wreckFlame(here, { e, n, u }, flame * 0.7, now, 0);
+          fx.blackSmoke(here, { e, n, u }, now, 0.75, 2500);
+        });
     }
   }
 
@@ -2539,7 +2661,7 @@ export function vehicleLayer(
       if (!within(position, target.position, reach + car.length * 0.6) || target.ufo || target.fighter || target.crushed
         || target.waterSink != null || carried?.id === target.id || !target.loaded || known(target.id)) continue;
       const wreck = target.destroyed;
-      if (wreck && (target.deathPhase === 'shattered' || target.deathPhase === 'tumble') || !wreck && stillArriving(target.city)) continue;
+      if (wreck && (target.deathPhase === 'shattered' || target.deathPhase === 'debris' || target.deathPhase === 'tumble') || !wreck && stillArriving(target.city)) continue;
       const altitude = target.altitude ?? map.groundAt(target.position, null);
       if (altitude == null) continue;
       const rigged = target.rig ?? target.spiderRig ?? target.wormRig;
@@ -2606,7 +2728,7 @@ export function vehicleLayer(
   const DINO_SHADOW_SIZE = 8;
   /** Bodies that cast a shadow of their own silhouette, and their size against the lizard (the probes scale with it). */
   const SILHOUETTE_SIZE: Partial<Record<string, number>> = { [LIZARD_ID]: 1, [SPIDER_ID]: 1.5, [MECH_ID]: 1.4, [TANK_ID]: 2.6, [BATTLE_TANK_ID]: 1.4, [DINO_ID]: DINO_SHADOW_SIZE,
-    [DRAGON_ID]: 25, [WORM_ID]: 6 * WORM_SCALE };
+    [DRAGON_ID]: 25, [WORM_ID]: 6 * WORM_SCALE, [HUNTER_ID]: 2, [POLICE_COPTER_ID]: 1.4 };
   /** Past this (m) a car keeps the cheap blot: a silhouette is a small picture redrawn as it moves. */
   const SHADOW_NEAR = 100;
   const silhouetteReach = (size: number) => 105 * Math.max(1, size);
@@ -2619,6 +2741,8 @@ export function vehicleLayer(
   function layLizardShadow(shadow: THREE.Mesh, root: THREE.Group,
     at: Position, altitude: number, heading: number, tilt: number, offset: THREE.Vector3, yaw: number, size = 1, high = 5.5 * size,
     animated = true) {
+    // The fallback captures the list of meshes once. Wait for the loaded hull.
+    if (root.userData.shadowPending) { shadow.visible = false; return; }
     // in reach of the sun's map of what moves: cast there, as the houses and posts do (the same
     // direction, length and darkness); this picture is only for past it, or with shadows off
     const flies = high > 5.5 * size + 0.1;
@@ -2706,11 +2830,6 @@ export function vehicleLayer(
     return { position: camPos, altitude: camAlt, east: offset.east, north: offset.north, up: camAlt - carAlt };
   }
 
-  function hoseElevation(screenY: number) {
-    const canvasHeight = map.viewSize().height || 1;
-    return (1 - Math.max(0, Math.min(1, screenY / canvasHeight))) * 52 * Math.PI / 180;
-  }
-
   /** `nozzle`: whose water it is (anything that stays the same from shot to shot): one ribbon is drawn for each.
    * `pushCars`: the player's hose (fire truck or mech) shoves a wheeled car it washes, away from us. */
   function fireHose(here: Position, carAlt: number, path: HosePath, now: number, nozzle: 'truck' | THREE.Object3D, pushCars = false) {
@@ -2721,13 +2840,12 @@ export function vehicleLayer(
       for (const target of targets.values()) {
         if (target.destroyed || target.fighter || target.ufo || !isWheeledCar(target.car.id)) continue;
         const d = eastNorth(here, target.position);
-        if (d.east * d.east + d.north * d.north > 45 * 45) continue;
         const along = Math.max(0, Math.min(1, ((d.east - ax) * dx + (d.north - ay) * dy) / len2));
         const px = ax + dx * along, py = ay + dy * along;
         const reach = target.car.length * 0.45 + 1.1;
         if ((d.east - px) * (d.east - px) + (d.north - py) * (d.north - py) > reach * reach) continue;
         const time = path.duration * along;
-        const u = path.from.u + path.velocity.u * time - 4.9 * time * time;
+        const u = hosePoint(path.from, path.velocity, time).u - targetLift(target);
         if (u > 3 || u < -0.5) continue;
         carShoveHandler(target.id, { e: d.east, n: d.north }, { e: -d.east, n: -d.north }, 'water');
       }
@@ -2836,7 +2954,7 @@ export function vehicleLayer(
     // the tank's beams are drawn twice as thick, as they hit twice as hard (TANK_LASER);
     // the battle tank's one cannon beam thicker still
     const cannonBeam = currentCar.id === BATTLE_TANK_ID && !roof;
-    const tankGuns = currentCar.id === TANK_ID || cannonBeam;
+    const tankGuns = currentCar.id === TANK_ID || currentCar.id === HUNTER_ID || cannonBeam;
     const gap = eyes ? DINO_EYE_INTERVAL_MS : roof ? BATTLE_TANK_MG_MS : mech ? mechShotInterval(mech.model.build.arms)
       : spiderLasers ? SPIDER_LASER_MS : water ? 14 : 50;
     // hose drip / guns
@@ -2861,31 +2979,11 @@ export function vehicleLayer(
       if (!flame) {
         // the tracked tank's guns are lasers and zap as lasers do; the battle tank's beam is a cannon's
         const sound = water ? 'water' : cannonBeam ? 'heavyCannon' : eyes ? 'laserEyes'
-          : laser && currentCar.id === TANK_ID ? 'tankLaser' : laser ? 'laser' : 'gun';
+          : laser && (currentCar.id === TANK_ID || currentCar.id === HUNTER_ID) ? 'tankLaser' : laser ? 'laser' : 'gun';
         shotHandler(sound);
       }
     }
     const carAlt = height();
-
-    // The fire truck's manual nozzle uses screen Y as elevation.
-    if (currentCar.id === WATER_TRUCK_ID) {
-      const gunFwd = currentCar.length * 0.28;
-      const gunUp = 1.15;
-      const p = pitch(), r = roll();
-      const cp = Math.cos(p), sp = Math.sin(p), cr = Math.cos(r), sr = Math.sin(r);
-      const f1 = gunFwd * cp - gunUp * sp, u1 = gunFwd * sp + gunUp * cp;
-      const f2 = f1, u2 = u1 * cr, r2 = u1 * sr;
-      const gunEast = Math.sin(heading) * f2 + Math.cos(heading) * r2;
-      const gunNorth = Math.cos(heading) * f2 - Math.sin(heading) * r2;
-      const muzzleAt: Enu = { e: gunEast, n: gunNorth, u: u2 };
-      const ground = eastNorth(here, aim.ground);
-      let dirE = ground.east - gunEast, dirN = ground.north - gunNorth;
-      if (Math.hypot(dirE, dirN) < 0.5) { dirE = Math.sin(heading); dirN = Math.cos(heading); }
-      const landAlt = (map.groundAt(aim.ground) ?? carAlt) - carAlt;
-      fireHose(here, carAlt, manualHose(muzzleAt, dirE, dirN, hoseElevation(aim.screen[1]), landAlt), now, 'truck', true);
-      playerWaterUntil = now + gap + 65;
-      return;
-    }
 
     const coin = !water && !laser && !flame ? aim.coin : undefined;
     const groundAlt = coin?.altitude ?? aim.altitude ?? map.groundAt(aim.ground) ?? carAlt;
@@ -2930,6 +3028,24 @@ export function vehicleLayer(
           aimGround = false;
         }
       }
+    }
+
+    if (currentCar.id === WATER_TRUCK_ID) {
+      const gunFwd = currentCar.length * 0.28;
+      const gunUp = 1.15;
+      const p = pitch(), r = roll();
+      const cp = Math.cos(p), sp = Math.sin(p), cr = Math.cos(r), sr = Math.sin(r);
+      const f1 = gunFwd * cp - gunUp * sp, u1 = gunFwd * sp + gunUp * cp;
+      const f2 = f1, u2 = u1 * cr, r2 = u1 * sr;
+      const gunEast = Math.sin(heading) * f2 + Math.cos(heading) * r2;
+      const gunNorth = Math.cos(heading) * f2 - Math.sin(heading) * r2;
+      const muzzleAt: Enu = { e: gunEast, n: gunNorth, u: u2 };
+      const path = aimedHose(muzzleAt, { e: aimE, n: aimN, u: aimU });
+      if (path) {
+        fireHose(here, carAlt, path, now, 'truck', true);
+        playerWaterUntil = now + gap + 65;
+      }
+      return;
     }
 
     if (weapon === 'water' && mech) {
@@ -3483,20 +3599,28 @@ export function vehicleLayer(
   let dragonBiteDone = true;
   const dragonTailStruck = new Set<string>();
   let dragonTailTip: ShotPoint | null = null;
+  const tailContacts: ShotPoint[] = [];
   let dragonTailDustAt = 0;
 
   /** Whatever is near `point` (ENU from us) within `reach` (plus its own size): targets and other players. */
   /** How fast the dragon's tail sends what it kills flying (m/s across, up) and how hard it comes down. */
   const DRAGON_FLING_SPEED = 70, DRAGON_FLING_UP = 32, DRAGON_FLING_GRAVITY = 16;
 
-  function dragonStrike(point: Enu, reach: number, damage: number, now: number, here: Position, heading: number, skip?: Set<string>,
-    push?: (target: TargetState) => { e: number; n: number }) {
+  function dragonStrike(point: Enu, reach: number, damage: number, now: number, here: Position, heading: number,
+    strike?: 'bite' | { skip: Set<string>; push: (target: TargetState) => { e: number; n: number } }) {
+    const bite = strike === 'bite';
+    const { skip, push } = typeof strike === 'object' ? strike : {};
     let struck = false;
     for (const target of targets.values()) {
-      if (!canBeHit(target) || target.ufo || target.battle?.team === 'blue' || skip?.has(target.id)) continue;
+      if (!canBeHit(target) || target.ufo && (!bite || target.ufo.hidden) || target.battle?.team === 'blue' || skip?.has(target.id)) continue;
       const d = eastNorth(here, target.position);
+      // An aimed bite can catch a raised head or a wing far from the footprint.
+      const at = { e: point.e - d.east, n: point.n - d.north, u: point.u - targetLift(target) };
+      const hull = !bite ? null : target.ufo ? ufoHullDistance(at.e, at.n, at.u)
+        : hullDistance(target.fighter ? FIGHTER_ID : target.car.id, at, target.heading,
+          target.fighter?.pitch ?? target.city?.pitch ?? 0, target.fighter?.roll, rigOf(target));
       const size = target.wormRig ? WORM_RADIUS * 2 : target.rig || target.spiderRig ? target.car.length * 0.3 : target.car.length * 0.5;
-      if (Math.hypot(d.east - point.e, d.north - point.n, targetLift(target) + 1 - point.u) > reach + size) continue;
+      if ((hull ?? Math.hypot(at.e, at.n, at.u - 1) - size) > reach) continue;
       skip?.add(target.id);
       if (shieldAbsorbs(target, damage, now)) { struck = true; continue; }
       targetHitHandler(target.id, damage);
@@ -3504,14 +3628,12 @@ export function vehicleLayer(
       target.hp = Math.max(0, target.hp - damage);
       if (target.hp === 0) {
         destroyTarget(target, now, here, heading);
-        if (push && !target.rig && !target.spiderRig) {
-          // off it flies, end over end, and comes down a long way off
+        if (push && !rigOf(target) && target.deathPhase === 'tumble') {
           const away = push(target);
           const speed = DRAGON_FLING_SPEED * (0.8 + Math.random() * 0.4);
           const up = DRAGON_FLING_UP * (0.8 + Math.random() * 0.4);
           target.fling = { e: away.e * speed, n: away.n * speed, up, at: now, seconds: 2 * up / DRAGON_FLING_GRAVITY };
-          target.spinX *= 2.5;
-          target.spinZ *= 2.5;
+          target.spinZ = Math.sign(target.spinY || 1) * Math.PI / 2;
         }
       } else target.flashUntil = now + 160;
       struck = true;
@@ -3519,7 +3641,9 @@ export function vehicleLayer(
     for (const remote of remotes.values()) {
       if (skip?.has(remote.spec.id)) continue;
       const d = eastNorth(here, remote.spec.position);
-      if (Math.hypot(d.east - point.e, d.north - point.n, remote.spec.altitude - height() + 1 - point.u) > reach + remote.spec.car.length * 0.4) continue;
+      const at = { e: point.e - d.east, n: point.n - d.north, u: point.u + height() - remote.spec.altitude };
+      const hull = bite ? hullDistance(remote.spec.car.id, at, remote.spec.heading, remote.spec.pitch, remote.spec.roll, rigOf(remote)) : null;
+      if ((hull ?? Math.hypot(at.e, at.n, at.u - 1) - remote.spec.car.length * 0.4) > reach) continue;
       skip?.add(remote.spec.id);
       if (remoteHitHandler(remote.spec.id)) remote.flashUntil = now + 160;
       struck = true;
@@ -3527,22 +3651,12 @@ export function vehicleLayer(
     return struck;
   }
 
-  /** A click: the head nearest the cursor lunges and bites (when none is clearly nearer, any of them). */
   function dragonBite(heading: number) {
     if (!dragon || !spider || dragon.biteState()) return;
-    let index = Math.floor(Math.random() * dragon.heads.length);
     if (aim && map) {
       const carAlt = height();
-      const goal = eastNorth(vehicle.position, aim.ground);
-      const goalUp = (aim.altitude ?? map.groundAt(aim.ground) ?? carAlt) - carAlt;
-      const reach = dragon.heads.map(head => {
-        const at = spider!.partEnu(head.head, heading);
-        return Math.hypot(at.e - goal.east, at.n - goal.north, at.u - goalUp);
-      });
-      const order = reach.map((d, i) => i).sort((a, b) => reach[a] - reach[b]);
-      if (reach[order[1]] - reach[order[0]] > 0.12 * reach[order[0]]) index = order[0];
-    }
-    dragon.bite(index);
+      biteAt(dragon, spider, vehicle.position, heading, carAlt, aim.ground, aim.altitude ?? map.groundAt(aim.ground) ?? carAlt);
+    } else dragon.bite(1);
     dragonBiteDone = false;
     sceneLayer.onDragonAttack();
     shotHandler('bite');
@@ -3582,7 +3696,7 @@ export function vehicleLayer(
    * LMB held on the wing: a ball of fire builds at each mouth with a slow, shallow pulse, a short stream of
    * flame from the jaws feeding it (fixed to the ball: no wind blows it about).
    */
-  function dragonGather(model: DragonModel, rig: SpiderRig, dt: number, now: number, here: Position, heading: number, carAlt: number, charge: number) {
+  function dragonGather(model: DragonModel, rig: SpiderRig, dt: number, now: number, heading: number, carAlt: number, charge: number) {
     const sin = Math.sin(heading), cos = Math.cos(heading);
     dragonChargeThrob += dt * (3 + 2 * charge);
     // out of nothing in a moment, not popped in whole
@@ -3724,7 +3838,7 @@ export function vehicleLayer(
   }
 
   /** Charged impacts leave a rising column of fire that turns to smoke from the top down. */
-  function updateFirePillars(dt: number, now: number, here: Position, heading: number, carAlt: number) {
+  function updateFirePillars(now: number, here: Position, heading: number, carAlt: number) {
     updateFireBursts(now, here, heading, carAlt);
     if (!firePillars.length && !pillarSmokes.length) return;
     fx.altitude = carAlt;
@@ -3844,6 +3958,11 @@ export function vehicleLayer(
     return true;
   }
 
+  function crushUnderPaw(at: Position, altitude: number, now: number) {
+    map.world.destruction?.hit({ at, altitude, radius: DRAGON_SCALE * 1.15, power: 1, arrival: now,
+      contact: { kind: 'foot', bottom: altitude - DRAGON_SCALE * 0.6, top: altitude + DRAGON_STEP_HEIGHT } });
+  }
+
   function dragonForefootDust(model: Pick<DragonModel, 'feet'>, rig: SpiderRig, heading: number, here: Position, carAlt: number,
     now: number, position: Position, altitude: number) {
     const offset = eastNorth(here, position);
@@ -3851,7 +3970,9 @@ export function vehicleLayer(
     for (const foot of model.feet.slice(0, 2)) {
       const at = rig.partEnu(foot, heading);
       const e = offset.east + at.e, n = offset.north + at.n;
-      fx.footDustCloud(here, { e, n, u: altitude - carAlt + at.u }, DRAGON_SCALE, now, map.surfaceAt(offsetPosition(here, e, n)));
+      const paw = offsetPosition(here, e, n);
+      fx.footDustCloud(here, { e, n, u: altitude - carAlt + at.u }, DRAGON_SCALE, now, map.surfaceAt(paw));
+      if (model === dragon) crushUnderPaw(paw, altitude + at.u, now);
     }
   }
 
@@ -3868,7 +3989,7 @@ export function vehicleLayer(
       // on the wing: a press spits three fireballs; held, they grow at the mouths first and go when it is let go
       model.breathe(false);
       const growing = dragonChargeAt > -Infinity && now >= dragonChargeAt;
-      if (growing && firing) dragonGather(model, rig, dt, now, here, heading, carAlt, Math.min(1, (now - dragonChargeAt) / DRAGON_CHARGE_MS));
+      if (growing && firing) dragonGather(model, rig, dt, now, heading, carAlt, Math.min(1, (now - dragonChargeAt) / DRAGON_CHARGE_MS));
       else if (growing) {
         const charge = Math.min(1, (now - dragonChargeAt) / DRAGON_CHARGE_MS);
         dragonChargeEnd();
@@ -3905,11 +4026,11 @@ export function vehicleLayer(
     if (bite && !dragonBiteDone && bite.progress >= DRAGON_BITE_SNAP) {
       dragonBiteDone = true;
       const head = model.heads[bite.index];
-      const jaws = rig.partEnu(head.mouth, heading, -0.9);
-      const struck = dragonStrike(jaws, DRAGON_BITE_RADIUS, DRAGON_BITE_DAMAGE, now, here, heading);
+      const jaws = rig.partEnu(head.mouth, heading, BITE_INSET);
+      const struck = dragonStrike(jaws, DRAGON_BITE_RADIUS, DRAGON_BITE_DAMAGE, now, here, heading, 'bite');
       const train = trainImpactHandler(offsetPosition(here, jaws.e, jaws.n), carAlt + jaws.u, DRAGON_BITE_RADIUS, 'push');
       const back = rig.partEnu(head.head, heading, -0.6);
-      const ahead = { e: jaws.e + (jaws.e - back.e) * 0.8, n: jaws.n + (jaws.n - back.n) * 0.8, u: jaws.u + (jaws.u - back.u) * 0.8 };
+      const ahead = rig.partEnu(head.mouth, heading);
       const wall = resolveShot(offsetPosition(here, back.e, back.n), carAlt + back.u, offsetPosition(here, ahead.e, ahead.n), carAlt + ahead.u, true, 9, 0);
       fx.altitude = carAlt;
       if (struck || wall || train) {
@@ -3939,10 +4060,26 @@ export function vehicleLayer(
       };
       const reach = (tail.under ? 3 : 1.7) * DRAGON_SCALE;
       let previous: Position | undefined;
-      for (const point of points) {
+      for (const [index, point] of points.entries()) {
         const at = offsetPosition(here, point.e, point.n);
         const altitude = carAlt + point.u;
-        struck = dragonStrike(point, reach, DRAGON_TAIL_DAMAGE, now, here, heading, dragonTailStruck, push) || struck;
+        if (map.world.destruction) {
+          // Sample the arc swept between frames, including a fast airborne strike.
+          const last = tailContacts[index];
+          const distance = last ? Math.hypot(metersBetween(last.position, at), altitude - last.altitude) : 0;
+          if (!last || distance >= reach * 0.45) {
+            const steps = Math.max(1, Math.min(8, Math.ceil(distance / reach)));
+            for (let i = 1; i <= steps; i++) {
+              const t = i / steps;
+              const p: Position = i === steps ? at : [last.position[0] * (1 - t) + at[0] * t, last.position[1] * (1 - t) + at[1] * t];
+              const h = i === steps ? altitude : last.altitude * (1 - t) + altitude * t;
+              map.world.destruction.hit({ at: p, altitude: h, radius: reach, power: 1.4, arrival: now,
+                contact: { kind: 'tail', bottom: h - reach, top: h + reach } });
+            }
+            tailContacts[index] = { position: at, altitude };
+          }
+        }
+        struck = dragonStrike(point, reach, DRAGON_TAIL_DAMAGE, now, here, heading, { skip: dragonTailStruck, push }) || struck;
         struck = trainImpactHandler(at, altitude, reach, 'push') || struck;
         map.blastFences?.(at, altitude, reach);
         if (previous) map.knockDown(previous, at, altitude, reach, 40);
@@ -4030,7 +4167,10 @@ export function vehicleLayer(
       const end = offsetPosition(here, hitAt.e, hitAt.n), endAlt = carAlt + hitAt.u;
       // fewer, bigger particles than the dinosaur's (the same look, thicker): three jets this long would
       // otherwise overrun the particle pool and lose their far ends
-      const arrival = fx.flameJet(here, mouth, hitAt, now, dt, 104 * DINO_GROWTH * 2.6, 0.2, 28, surface, rig.partEnu(head.throat, heading));
+      const arrival = fx.flameJet(here, mouth, hitAt, now, dt, 104 * DINO_GROWTH * 2.6, 0.2, 28, surface, rig.partEnu(head.throat, heading), head.mouth);
+      if (tick && surface && !train && map.world.destruction) {
+        map.world.destruction.hit({ at: end, altitude: endAlt, radius: Math.min(22, 9 + reach * 0.1), power: 0.18, arrival: arrival ?? now });
+      }
       if (scorchTrees) map.world.scorchTrees(from, fromAlt, end, endAlt, 9 * DINO_GROWTH, map.exaggeration);
       if (scorch && normal && arrival != null && !map.wetAt(end)) {
         flameScorches.push({ position: end, altitude: endAlt, normal, size: 40 * DINO_GROWTH, arrival });
@@ -4085,6 +4225,7 @@ export function vehicleLayer(
       if (at.u > lowest + 0.6 * DRAGON_SCALE) continue;
       const position = offsetPosition(here, at.e, at.n);
       fx.stomp(here, at, 7, now, map.surfaceAt(position));
+      if (!dragonAir) crushUnderPaw(position, carAlt + at.u, now);
       for (const target of targets.values()) {
         if (target.destroyed || !isWheeledCar(target.car.id) || target.fighter || target.ufo) continue;
         if (metersBetween(position, target.position) > 1.4 * DRAGON_SCALE + target.car.length * 0.4) continue;
@@ -4176,17 +4317,16 @@ export function vehicleLayer(
       if (!fresh) return;
       const charge = shot.charge ?? 0;
       const grown = dragonGrown(charge);
-      const warhead = charge >= DRAGON_PILLAR_FROM ? CITY_TERROR_BALL : DRAGON_FIREBALL;
-      if (charge >= DRAGON_PILLAR_FROM) dragonCharges.set(warhead, charge);
+      const rockets = shot.victim === 'player' ? enemyRockets : cityRockets;
       const to = eastNorth(target.position, shot.point);
-      const length = Math.hypot(to.east, to.north, shot.altitude - base) || 1;
-      const aimDir = { e: to.east / length, n: to.north / length, u: (shot.altitude - base) / length };
       for (const head of model.heads) {
         const mouth = dragonBallAt(rig, head, target.heading, FIREBALL_RADIUS * DRAGON_FIREBALL_SCALE * grown);
+        const e = to.east - mouth.e, n = to.north - mouth.n, u = shot.altitude - base - mouth.u;
+        const length = Math.hypot(e, n, u) || 1;
         const turn = -head.side * DRAGON_FIREBALL_SPREAD;
         const c = Math.cos(turn), s = Math.sin(turn);
-        const dir = { e: aimDir.e * c + aimDir.n * s, n: -aimDir.e * s + aimDir.n * c, u: aimDir.u };
-        cityRockets.launchFireball(offsetPosition(target.position, mouth.e, mouth.n), base + mouth.u, dir, now, warhead,
+        const dir = { e: (e * c + n * s) / length, n: (-e * s + n * c) / length, u: u / length };
+        rockets.launchFireball(offsetPosition(target.position, mouth.e, mouth.n), base + mouth.u, dir, now, CITY_TERROR_BALL,
           { scale: DRAGON_FIREBALL_SCALE * grown, range: DRAGON_FIREBALL_RANGE * (1 + (DRAGON_CHARGE_RANGE - 1) * charge),
             speed: DRAGON_FIREBALL_SPEED * (1 + (DRAGON_CHARGE_SPEED - 1) * charge) });
       }
@@ -4195,29 +4335,29 @@ export function vehicleLayer(
     }
     if (shot.kind === 'bite') {
       if (!fresh) return;
-      const goal = eastNorth(target.position, shot.point);
-      let best = 0, nearest = Infinity;
-      model.heads.forEach((head, i) => {
-        const at = rig.partEnu(head.head, target.heading);
-        const d = Math.hypot(at.e - goal.east, at.n - goal.north);
-        if (d < nearest) { nearest = d; best = i; }
-      });
-      model.bite(best);
+      biteAt(model, rig, target.position, target.heading, base, shot.point, shot.altitude);
       return;
     }
     target.flameSoundUntil = now + 90;
     fx.altitude = carAlt;
     const from0 = eastNorth(here, target.position);
-    for (const head of model.heads) {
+    const to = eastNorth(here, shot.point);
+    const de = to.east - from0.east, dn = to.north - from0.north;
+    const flat = Math.hypot(de, dn) || 1;
+    for (const [index, head] of model.heads.entries()) {
       const mouth = rig.partEnu(head.mouth, target.heading);
-      const dir = rig.partEnu(head.mouth, target.heading, 0, true);
       const origin: Enu = { e: from0.east + mouth.e, n: from0.north + mouth.n, u: base + mouth.u - carAlt };
-      const to = eastNorth(here, shot.point);
-      const length = Math.max(20, Math.hypot(to.east - origin.e, to.north - origin.n, shot.altitude - carAlt - origin.u));
+      // The turning neck trails the sight. Aim each stream at its own patch of
+      // ground, otherwise a moving jaw can leave the fire hanging above the hit.
+      const glance = dragonBreathGlance(head.side, index, rig.seconds);
+      const e = -dn / flat * glance.side, n = de / flat * glance.side;
+      const ground = map.groundAt(offsetPosition(shot.point, e, n), null);
+      const landed = ground != null && Math.abs(ground - shot.altitude) < 4;
+      const end = { e: to.east + e, n: to.north + n, u: (landed ? ground : shot.altitude + glance.up) - carAlt };
       const throat = rig.partEnu(head.throat, target.heading);
-      fx.flameJet(here, origin, { e: origin.e + dir.e * length, n: origin.n + dir.n * length, u: origin.u + dir.u * length },
-        now, dt, DINO_JET_SPEED * 1.3, DINO_JET_POWER * 0.5, DINO_JET_WIDTH * 1.8 * Math.sqrt(2), undefined,
-        { e: from0.east + throat.e, n: from0.north + throat.n, u: base + throat.u - carAlt });
+      fx.flameJet(here, origin, end,
+        now, dt, DINO_JET_SPEED * 1.3, DINO_JET_POWER * 0.5, DINO_JET_WIDTH * 1.8 * Math.sqrt(2), landed ? { e: 0, n: 0, u: 1 } : undefined,
+        { e: from0.east + throat.e, n: from0.north + throat.n, u: base + throat.u - carAlt }, head.mouth);
     }
     if (!fresh) return;
     const mouth = rig.partEnu(model.heads[1].mouth, target.heading);
@@ -4252,7 +4392,10 @@ export function vehicleLayer(
     const eyes = id === DINO_ID && shot.kind === 'eyes';
     const dragonShot = id === DRAGON_ID;
     if (!fresh && (id !== DINO_ID && !dragonShot || eyes || now >= (target.cityBreathUntil ?? 0))) return;
-    if (metersBetween(here, target.position) > (dragonShot ? 1200 : 370)) return;
+    if (metersBetween(here, target.position) > (dragonShot ? DRAGON_VOLLEY_RANGE : 370)) {
+      if (dragonShot) target.lastCityShot = shot.seq;
+      return;
+    }
     if (fresh) robotContact(target);
     // the T-rex's roar before it charges (heard, not drawn), and what its charge runs down (its feet do the rest)
     if (shot.kind === 'rocket' && fresh && target.rig && !target.enemySalvo) {
@@ -4281,7 +4424,7 @@ export function vehicleLayer(
     if (fresh) {
       target.lastCityShot = shot.seq;
       if (id === DINO_ID) target.cityBreathUntil = eyes ? 0 : now + 180;
-      if (dragonShot) target.cityBreathUntil = shot.kind === 'bite' ? 0 : now + 560;
+      if (dragonShot) target.cityBreathUntil = shot.kind == null ? now + 560 : 0;
     }
     if (dragonShot) { dragonCityFire(target, shot, fresh, here, carAlt, now, dt); return; }
     const base = target.altitude ?? carAlt;
@@ -4361,9 +4504,9 @@ export function vehicleLayer(
       return;
     }
     // mechs and the tracked tank shoot the lasers they carry; the battle tank fires its shell
-    if ((id === MECH_ID || id === TANK_ID) && target.rig) {
+    if ((id === MECH_ID || id === TANK_ID || id === HUNTER_ID) && target.rig) {
       const rig = target.rig;
-      const tank = id === TANK_ID;
+      const tank = id === TANK_ID || id === HUNTER_ID;
       const pulses = target.laserPulses ??= createLaserPulses(scene);
       const dir = { e: offset.east / length, n: offset.north / length, u: (shot.altitude - fromAlt) / length };
       rig.model.mgMuzzles.forEach((muzzle, index) => {
@@ -4464,11 +4607,52 @@ export function vehicleLayer(
       const distance = Math.hypot(d.east, d.north);
       if (distance < best) { car = target; best = distance; }
     }
-    if (car) return { position: [...car.position] as Position, altitude: height() + targetLift(car) + 1 };
+    if (car) {
+      const aim = saucerTarget(car);
+      return { position: [...aim.position] as Position, altitude: aim.altitude };
+    }
     const house = map.fireFacadesNear(near, 55, 1);
     return house ? { position: house.middle, altitude: house.top } : null;
   }
 
+  /** One short discharge. Measure to the actual hull, including a giant's head and raised limbs. */
+  function strikeLightning(point: Position, altitude: number, player = false) {
+    const now = performance.now(), here = vehicle.position, base = height();
+    fx.altitude = base;
+    fx.sphericalShockwave(point, altitude, LIGHTNING_RADIUS, now);
+    shotHandler('impact', point);
+    const touches = (position: Position, floor: number, car: Car, yaw: number, pitch: number, roll: number, rig?: HitRig) => {
+      const d = eastNorth(position, point), up = altitude - floor;
+      if (Math.hypot(d.east, d.north) > LIGHTNING_RADIUS + car.length) return false;
+      const distance = hullDistance(car.id, { e: d.east, n: d.north, u: up }, yaw, pitch, roll, rig);
+      return (distance ?? Math.hypot(d.east, d.north, up - 1)) <= LIGHTNING_RADIUS;
+    };
+    for (const target of targets.values()) {
+      if (!canBeHit(target) || stillArriving(target.city) || target.ufo?.hidden || target.ufo && !player
+        || player && target.battle?.team === 'blue') continue;
+      const at = carried?.id === target.id ? carried.position : target.position;
+      if (target.ufo) {
+        const d = eastNorth(at, point);
+        if (ufoHullDistance(d.east, d.north, altitude - target.ufo.altitude) > LIGHTNING_RADIUS) continue;
+      } else if (!touches(at, base + targetLift(target), target.car, target.heading,
+        target.fighter?.pitch ?? target.city?.pitch ?? 0, target.fighter?.roll ?? 0, rigOf(target))) continue;
+      if (shieldAbsorbs(target, LIGHTNING_DAMAGE, now, player)) continue;
+      if (player) targetHitHandler(target.id, LIGHTNING_DAMAGE, true);
+      if (target.sharedHp == null) {
+        target.hp = Math.max(0, target.hp - LIGHTNING_DAMAGE);
+        if (!target.hp) { destroyTarget(target, now, here, vehicle.heading, player, point); continue; }
+      } else if (!player) continue;
+      shock(target.id);
+    }
+    if (player) for (const remote of remotes.values()) {
+      const s = remote.spec;
+      if (touches(s.position, s.altitude, s.car, s.heading, s.pitch, s.roll, rigOf(remote))
+        && remoteHitHandler(s.id, true) && !s.walker?.shield) shock(s.id);
+    }
+    return !player && touches(here, base, currentCar, vehicle.heading, pitch(), roll(), mech ?? spider ?? worm ?? undefined);
+  }
+
+  /** A car thrown down by the invader still crashes and burns. */
   function strikeUfo(point: Position, bottom: number, top: number, radius: number, player = false) {
     const now = performance.now();
     const here = vehicle.position;
@@ -4538,7 +4722,7 @@ export function vehicleLayer(
       if (player) targetHitHandler(target.id, damage);
       if (target.sharedHp != null) continue;
       target.hp = Math.max(0, target.hp - damage);
-      if (target.hp === 0) destroyTarget(target, now, here, vehicle.heading, player);
+      if (target.hp === 0) destroyTarget(target, now, here, vehicle.heading, player, point);
       else {
         target.flashUntil = now + 200;
         if (!target.ufo) vehicleFires.set(target, { until: now + 8000, nextDamage: now + 750 });
@@ -4621,7 +4805,7 @@ export function vehicleLayer(
     const surface = saucerBeamSurface(terrain, roof, carAlt);
     const beam = firing && carAlt - surface > 0.65;
     // the beam no longer burns: it takes a car up (the game's TractorBeam)
-    saucer.update(now, surface - carAlt - SAUCER_HULL_LIFT, beam ? 'beam' : 'hover', false);
+    saucer.update(now, surface - carAlt - SAUCER_HULL_LIFT, beam ? 'beam' : 'hover', false, carried != null);
     // the cloak: the hull (its beam too) flickers out under the field's interference
     saucer.setGlitch(playerGlitch, now);
     saucer.hull.visible = playerShown;
@@ -4632,17 +4816,18 @@ export function vehicleLayer(
       const locked = ball.lock ? targets.get(ball.lock) : null;
       // (a cloaked saucer is lost: the bolt goes on to where it was aimed)
       const target = locked && canBeHit(locked) && !locked.ufo?.hidden ? saucerTarget(locked) : ball.target;
-      const distance = lightningDistance(ball, target);
       if (locked?.fighter && ball.age > 6) ball.coasting = true;
-      const next = advanceLightning(ball, target, dt, SAUCER_LIGHTNING_SPEED);
+      const step = advanceLightning(ball, target, dt, SAUCER_LIGHTNING_SPEED);
+      const contact = lightningContact(ball, step, target, Math.min(LIGHTNING_RADIUS - 1, ball.diameter / 2));
+      const next = contact ?? step;
       const wall = map.raycastBuildings(ball.position, ball.altitude, next.position, next.altitude);
       const floor = map.groundAt(next.position, next.altitude);
       const d = eastNorth(target.position, next.position);
-      const hitsHull = locked?.ufo && ufoHullDistance(d.east, d.north, next.altitude - target.altitude) <= ball.diameter / 2;
+      const hitsHull = locked?.ufo && ufoHullDistance(d.east, d.north, next.altitude - target.altitude) <= Math.min(LIGHTNING_RADIUS, ball.diameter / 2);
       const hit = wall ? { position: wall.point, altitude: wall.altitude } : (floor != null && next.altitude <= floor ? { position: next.position, altitude: floor }
-        : hitsHull || distance < ball.diameter * 0.55 ? next : null);
+        : hitsHull || contact ? next : null);
       if (hit) {
-        strikeUfo(hit.position, hit.altitude - 5, hit.altitude + 3, 9, true);
+        strikeLightning(hit.position, hit.altitude, true);
         return false;
       }
       ball.position = next.position;
@@ -4790,6 +4975,10 @@ export function vehicleLayer(
       const charge = dragonCharges.get(shoulders);
       const grown = dragonGrown(charge ?? 0);
       const dragonBall = shoulders === DRAGON_FIREBALL || charge != null;
+      if (!hostile && !wet && (dragonBall || shoulders === DRAGON_SPIRAL_BALL || shoulders === DRAGON_ROAR_BALL)) {
+        map.world.destruction?.hit({ at: point, altitude, radius: dragonBall ? Math.min(48, 23 * grown) : 16,
+          power: dragonBall ? 1.1 + (charge ?? 0) : 0.7, arrival: now });
+      }
       const wormBall = shoulders === WORM_FIREBALL;
       const size = dragonBall ? 16 * grown : wormBall ? 6 : shoulders === FIGHTER_ROCKETS ? 2.8 : on === 'wall' ? 2.2 : 1.6;
       // (one that raises a pillar bursts without smoke: that comes off the pillar as it dies, not over it as it leaps up)
@@ -4876,7 +5065,7 @@ export function vehicleLayer(
       targetHitHandler(target.id, damage);
       if (target.sharedHp != null) continue;
       target.hp = Math.max(0, target.hp - damage);
-      if (target.hp === 0) destroyTarget(target, now, here, heading);
+      if (target.hp === 0) destroyTarget(target, now, here, heading, true, point);
       else {
         target.flashUntil = now + 200;
         if (fireball && !target.ufo && !target.fighter) {
@@ -4913,6 +5102,7 @@ export function vehicleLayer(
   let rocketLock: { id: string; from: [number, number]; startedAt: number; picked: boolean; locked: boolean; x: number; y: number; distance: number } | null = null;
   let lockSeq = 0;
   let lockScanAt = 0;
+  const blockedInScan = new Set<TargetState>();
 
   /**
    * Where a lock aims on a body with a hit shape (a mech, a tank, a beast, a worm), ENU from its spot:
@@ -5025,7 +5215,7 @@ export function vehicleLayer(
   }
 
   function updateRocketLock(now: number, here: Position, altitude: number) {
-    if (!map || !canLock()) { rocketLock = null; lockCyclePending = false; lockScanAt = 0; return; }
+    if (!map || !canLock()) { rocketLock = null; lockCyclePending = false; lockScanAt = 0; blockedInScan.clear(); return; }
     // rockets lock on whatever is in sight
     const sight = map?.sightRange() ?? LOCK_RANGE_JET;
     const range = currentCar.id === FIGHTER_ID ? Math.max(LOCK_RANGE_JET, sight) : sight;
@@ -5042,11 +5232,19 @@ export function vehicleLayer(
         if (seen) near.push({ id: target.id, distance: seen.distance, enemy, target });
       }
       near.sort((a, b) => a.distance - b.distance);
-      // a look through the houses costs a millisecond or two over a couple of kilometres of city:
-      // only at those the choice hangs on, the nearest first
+      // On the return pass the entire formation can appear behind rooftops
+      // together. Continue the automatic scan next frame, skipping rejected
+      // targets, but always use current positions and honour Tab immediately.
+      let rays = !cycling && currentCar.id === FIGHTER_ID ? 2 : Infinity;
+      let resume = false;
       const open = ({ target }: Candidate) => {
+        if (!cycling && blockedInScan.has(target)) return false;
+        if (!rays) { resume = true; return false; }
+        rays--;
         const point = lockPoint(target);
-        return !map.world.raycastBuildings(here, altitude + 2, point.position, point.altitude, map.exaggeration);
+        if (!map.world.raycastBuildings(here, altitude + 2, point.position, point.altitude, map.exaggeration)) return true;
+        blockedInScan.add(target);
+        return false;
       };
       const held = near.find(c => c.id === rocketLock?.id);
       if (cycling) {
@@ -5067,6 +5265,8 @@ export function vehicleLayer(
           if (nearest) startLock(nearest.id, now, false);
         }
       }
+      if (resume) lockScanAt = now;
+      else blockedInScan.clear();
     }
     if (!rocketLock) return;
     const target = targets.get(rocketLock.id);
@@ -5219,7 +5419,7 @@ export function vehicleLayer(
     return true;
   }
 
-  function stepSalvo(now: number, here: Position, heading: number, carAlt: number) {
+  function stepSalvo(now: number, here: Position, heading: number, carAlt: number, speed = 0) {
     if (!salvo) return;
     const tubes = lizard?.rocketMuzzles ?? mech?.model.rocketMuzzles;
     const warhead = lizard ? LIZARD_ROCKETS : mech?.model.build.shoulders;
@@ -5243,7 +5443,9 @@ export function vehicleLayer(
         target = scatterRocket(here, target);
       }
       if (target) {
-        rockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, target, now, warhead, fan, false, 0, locked?.homing);
+        // the Hunter's drop off its pylons and fly as an aircraft's, the same rockets that hung there
+        const air = Boolean(mech?.model.copter);
+        rockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, target, now, warhead, fan, air, 0, locked?.homing, air ? speed : 0);
         fx.altitude = carAlt;
         fx.muzzle(here, at, dir, now);
         playerShotHandler(false);
@@ -5291,7 +5493,7 @@ export function vehicleLayer(
     const aim = scatterRocket(target.position, enemySalvo);
     aim.altitude = Math.max(aim.altitude, enemySalvo.altitude);
     const fan = enemySalvo.remaining / tubes.length * 2 - 1;
-    enemyRockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, aim, now, rig.model.build.shoulders, fan);
+    enemyRockets.launch(offsetPosition(here, at.e, at.n), carAlt + at.u, dir, aim, now, rig.model.build.shoulders, fan, Boolean(rig.model.copter), 0, undefined, target.speed ?? 0);
     fx.altitude = carAlt;
     fx.muzzle(here, at, dir, now);
     shotHandler('launch');
@@ -5441,13 +5643,17 @@ export function vehicleLayer(
     parachute.fit(currentCar, carRollHalfHeight);
     root.add(model);
     if (currentCar.id === TIME_MACHINE_ID) {
-      mountTimeMachineJets(model, currentCar.length, model.userData.width ?? currentCar.length * 0.44);
+      mountTimeMachineJets(model);
     }
     playerModel = model;
     carStance(model)?.set(loadCarStance(currentCar.id));
     applyBeacons();
     hazeObject(model);
     if (typeof model.userData.width === 'number') carWidth = model.userData.width;
+    if (sideRide && isWheeledCar(currentCar.id)) {
+      sideRide.width = carWidth;
+      sideRide.height = model.userData.height ?? carRollHalfHeight * 2;
+    }
     dropLizardShadow(playerShadow);
     playerShadow.rotation.set(0, 0, 0);
     shapeShadow(playerShadow, currentCar.id, currentCar.length, carWidth);
@@ -5617,9 +5823,11 @@ export function vehicleLayer(
     salvo = null;
     for (const laser of laserPulses) laser.pulse = null;
     const primary = factionPaint(next.id) ?? next.color;
-    if (next.id === MECH_ID || trackedOf(next.id) || next.id === DINO_ID) {
+    if (next.id === MECH_ID || trackedOf(next.id) || next.id === DINO_ID || isCopter(next.id)) {
       // built here from its parts, with its rig: it walks and turns its cabin
       const model = next.id === DINO_ID ? buildDinoMech(primary) : next.id === TANK_ID ? buildTank(primary)
+        : next.id === POLICE_COPTER_ID ? buildPoliceCopter(primary)
+        : next.id === HUNTER_ID ? buildCopter(primary)
         : next.id === BATTLE_TANK_ID ? buildBattleTank(primary)
         : buildMech({ ...mechLoadout, paint: primary });
       mech = new MechRig(model);
@@ -5674,6 +5882,7 @@ export function vehicleLayer(
   const sceneLayer: VehicleSceneLayer = {
     id: 'vehicle',
     type: 'custom',
+    get playerAxles() { return tyreSpotsOf === root.children[0] ? playerAxles : undefined; },
     setAim(next) { aim = next; },
     playerFireIncidents() {
       const byHouse = new Map(windowFires.playerIncidents().map(incident => [incident.house, incident]));
@@ -5752,6 +5961,7 @@ export function vehicleLayer(
       if (!dragon || dragon.tailState() || dragon.rearState()) return false;
       dragon.tailStrike(side, under);
       dragonTailStruck.clear();
+      tailContacts.length = 0;
       dragonTailTip = null;
       shotHandler('tail');
       // a short roar with it, on the ground or in the air
@@ -5811,6 +6021,7 @@ export function vehicleLayer(
     },
     onRobotContact() {},
     onDragonArrival() {},
+    onDragonFarewell() {},
     onDragonAttack() {},
     enemyShot(fromId, hit, secondHit) {
       const target = targets.get(fromId);
@@ -5929,8 +6140,8 @@ export function vehicleLayer(
     },
     set onEnemyRocketHit(handler: (damage: number) => void) { enemyRocketHitHandler = handler; },
     get onRemoteHit() { return remoteHitHandler; },
-    set onRemoteHit(handler: (id: string) => boolean) { remoteHitHandler = handler; },
-    explodePlayer(size = 1) {
+    set onRemoteHit(handler: VehicleSceneLayer['onRemoteHit']) { remoteHitHandler = handler; },
+    explodePlayer(size = 1, source) {
       const here = vehicle.position;
       const now = performance.now();
       if (size < 1) {
@@ -5941,7 +6152,7 @@ export function vehicleLayer(
         return;
       }
       const car = isWheeledCar(currentCar.id);
-      if (mech || spider || car && !shatters(currentCar)) {
+      if (mech || spider || worm || car && !shatters(currentCar)) {
         const id = `player-wreck-${++playerWreckSerial}`;
         addTarget({ id, car: currentCar, driver: '', position: [...here], heading: vehicle.heading,
           mechLoadout: { ...DEFAULT_LOADOUT, ...mechLoadout, paint: currentCar.color } });
@@ -5953,21 +6164,23 @@ export function vehicleLayer(
           if (mech) wreck.rig?.copyPose(mech);
           if (spider) wreck.spiderRig?.copyPose(spider);
           wreck.hp = 0;
-          if (car || mech) playerBroken = true;
-          destroyTarget(wreck, now, here, vehicle.heading, false, false, vehicle.strafe, false);
+          if (worm) wreck.wormRig?.copyPose(worm);
+          playerBroken = true;
+          destroyTarget(wreck, now, here, vehicle.heading, false, source, false, vehicle.strafe, false);
           return;
         }
       }
       fx.altitude = height();
       if (car) {
-        carDebris.burstCar(here, height(), vehicle.heading);
+        const away = eastNorth(source ?? here, here);
+        const speed = vehicle.speed ?? 0;
+        const course = deathCourse(Math.sin(vehicle.heading) * speed, Math.cos(vehicle.heading) * speed,
+          away.east, away.north, false);
+        const scale = Math.min(0.2, 1.4 / (Math.hypot(course.e, course.n) || 1));
+        carDebris.burstCar(here, height(), vehicle.heading, currentCar.color, { east: course.e * scale, north: course.n * scale });
         playerBroken = true;
       }
       fx.explosion(here, { e: 0, n: 0, u: 0.9 }, 2.2 * size, now, true);
-      fx.explosion(here, { e: 1.4, n: -1, u: 1.6 }, 1.5 * size, now + 160, true, false);
-      fx.explosion(here, { e: -1.2, n: 1.1, u: 1.2 }, 1.3 * size, now + 380, false);
-      fx.explosion(here, { e: 0.3, n: 0.6, u: 2.2 }, 1.1 * size, now + 650, false);
-      playerFlashUntil = Math.max(playerFlashUntil, now + 1400);
     },
     smokePlayer(on) {
       playerSmoking = on;
@@ -5978,29 +6191,30 @@ export function vehicleLayer(
       const ground = map?.groundAt(here, height() + 4) ?? height();
       // into a wall the jet goes to pieces up where it hit, and they come down from there
       const hit = Math.max(ground, height());
-      jetDebris.burst(here, hit, vehicle.heading, speed, wall);
-      crashSite = { position: [...here], ground, hit, born: performance.now() };
+      jetDebris.burst(here, hit, vehicle.heading, speed, wall, playerModel, pitch(), roll(), ground);
       playerBroken = true;
       playerSmoking = false;
       smokeTrail = null;
     },
     restorePlayer() {
+      shocks.delete('player');
       playerBroken = false;
       playerSmoking = false;
       smokeTrail = null;
     },
-    plungeSplash(ms, scale, splash = true) {
+    plungeSplash(ms, scale, splash = true, level = height()) {
       const here = vehicle.position;
       const now = performance.now();
       fx.altitude = height();
-      if (splash) fx.carSplash(here, { e: 0, n: 0, u: 0.25 }, now, scale);
-      sinkingUntil = now + ms;
+      if (splash) fx.carSplash(here, { e: 0, n: 0, u: level - fx.altitude + 0.25 }, now, scale);
+      if (ms > 0) sinkingUntil = now + ms;
     },
     waterRing(level, width) {
       fx.altitude = height();
       fx.waterRing(vehicle.position, level - height(), width, performance.now());
     },
     setCar(next) {
+      if (next.id !== currentCar.id) shocks.delete('player');
       if (next.id === currentCar.id && next.path === currentCar.path && next.color === currentCar.color) return;
       playerBroken = playerSmoking = false;
       smokeTrail = null;
@@ -6198,7 +6412,6 @@ export function vehicleLayer(
       target.root.traverse((child) => { if (child.userData.beacon) child.visible = false; });
       target.root.visible = true;
       target.blastsLeft = 0;
-      target.explosion.visible = false;
       target.velUp = 0;
       if (overturned) {
         const flip = (Math.random() < 0.5 ? 1 : -1) * Math.PI * (0.85 + Math.random() * 0.3);
@@ -6256,14 +6469,14 @@ export function vehicleLayer(
     get onShotCoins() { return shotCoinHandler; },
     set onShotCoins(handler: (from: Position, fromAlt: number, to: Position, toAlt: number) => void) { shotCoinHandler = handler; },
     get onTargetDestroyed() { return targetDestroyedHandler; },
-    set onTargetDestroyed(handler: (id: string, position: Position, reward?: boolean) => void) { targetDestroyedHandler = handler; },
+    set onTargetDestroyed(handler: VehicleSceneLayer['onTargetDestroyed']) { targetDestroyedHandler = handler; },
     setRemotes,
     updateTargets,
     flashTarget(id, duration) {
       const target = targets.get(id);
       if (target && canBeHit(target)) target.flashUntil = Math.max(target.flashUntil, performance.now() + duration);
     },
-    damageTarget(id, amount, reward = true) {
+    damageTarget(id, amount, reward = true, source) {
       const target = targets.get(id);
       if (!target || !canBeHit(target) || target.sharedHp != null || amount <= 0) return false;
       const now = performance.now();
@@ -6272,7 +6485,7 @@ export function vehicleLayer(
       target.flashUntil = Math.max(target.flashUntil, now + 160);
       if (target.hp === 0) {
         const here = vehicle.position;
-        destroyTarget(target, now, here, vehicle.heading, reward);
+        destroyTarget(target, now, here, vehicle.heading, reward, source);
       }
       return true;
     },
@@ -6315,6 +6528,7 @@ export function vehicleLayer(
       target.altitude = map.groundAt(position, target.altitude) ?? target.altitude;
     },
     aliveTargetCount: () => [...targets.values()].filter(target => !target.destroyed && !extraIds.has(target.id)).length,
+    playingDeath: id => !!targets.get(id)?.dragonDeath,
     isTargetAlive: id => {
       const target = targets.get(id);
       return Boolean(target && !target.destroyed);
@@ -6332,6 +6546,34 @@ export function vehicleLayer(
       arriving: stillArriving(target.city),
     })),
     cityCivilianTargets,
+    shock,
+    isShocked,
+    immobilized,
+    tractorTargets(point, reach) {
+      // The city patrols, mission units and practice targets live outside the road traffic list.
+      const out: ReturnType<VehicleSceneLayer['tractorTargets']> = [];
+      for (const target of targets.values()) {
+        if (!(target.city || target.battle || extraIds.has(target.id)) || target.ufo || target.sharedHp != null
+          || target.battle?.team === 'blue' || !canBeHit(target) || stillArriving(target.city) || target.city?.worm?.under
+          || metersBetween(point, target.position) > reach) continue;
+        out.push({ id: target.id, car: target.car, position: target.position, heading: target.heading,
+          altitude: height() + targetLift(target) });
+      }
+      return out;
+    },
+    abductTarget(id) {
+      const target = targets.get(id);
+      if (!target || !canBeHit(target)) return;
+      // Defeated for the mission, with no wreck, explosion or second reward on the street.
+      target.hp = 0;
+      target.destroyed = true;
+      target.deathPhase = 'shattered';
+      target.root.visible = target.shadow.visible = false;
+      shocks.delete(id);
+      releaseSurface(target);
+      putOut(target);
+    },
+    strikeLightning,
     strikeUfo,
     ufoCityTarget,
     setPickups,
@@ -6502,6 +6744,7 @@ export function vehicleLayer(
       if (fused) releaseStartup = holdStartup(prewarm());
     },
     render(_gl, args) {
+      canPrepareRig = !map.flightTurning && !pendingRigs.size;
       if (pendingRigs.size) buildNextRig();
       const now = performance.now();
       const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 0;
@@ -6517,6 +6760,7 @@ export function vehicleLayer(
       for (const target of targets.values()) {
         target.guard?.tick(now, dt);
         if (target.ufo || target.fighter || target.battle || target.city || carried?.id === target.id) continue;
+        if (target.car.id === POLICE_COPTER_ID) continue; // pad or flight controller supplies altitude
         if (target.waterSink != null) {
           const depth = drownDepth(target.car.id, isLorry(target.car));
           target.altitude = Math.max(target.waterSink - depth, (target.altitude ?? target.waterSink) - dt * Math.max(2, depth * 0.45));
@@ -6646,7 +6890,7 @@ export function vehicleLayer(
             fire.nextDamage = now + 750;
             if (shielded(target, now) && shieldAbsorbs(target, 45, now)) continue;
             target.hp = Math.max(0, target.hp - 45);
-            if (target.hp === 0) destroyTarget(target, now, here, heading, false);
+            if (target.hp === 0) destroyTarget(target, now, here, heading, false, target.position);
           }
         }
       }
@@ -6659,7 +6903,7 @@ export function vehicleLayer(
         const exhaust = exhaustOf(currentCar.path);
         const pipe = exhaust ? currentCar.length * Math.min(...exhaust.pipes.map(([, y]) => y)) / 1000 : 0.3;
         const tail = offsetPosition(here, -Math.sin(heading) * currentCar.length * 0.52, -Math.cos(heading) * currentCar.length * 0.52);
-        const level = onWater(tail) ? map.waterLevelAt(tail) : null;
+        const level = openWaterLevel(tail);
         if (level != null && carAlt + pipe < level) {
           fx.altitude = carAlt;
           const at = eastNorth(here, tail);
@@ -6715,12 +6959,12 @@ export function vehicleLayer(
         const motion = spiderMotion();
         if (dragon) {
           dragonAir = Boolean(motion.flying);
-          dragon.fly(dragonAir, motion.bank ?? 0);
+          dragon.fly(dragonAir, motion.bank ?? 0, Boolean(motion.hover));
         }
         const dragonLamps = !dragon || !dragonAir ? playerLights : 0;
         const clearance = dragon && dragonLamps > 0.02 ? carAlt - (map.groundAt(here, null) ?? carAlt) : 0;
         spider.model.setHeadlights?.(dragonLamps, clearance);
-        const footfall = spider.update(dt, here, heading, carAlt, pitch(), wallWalkerFooting(currentCar.id), target, motion);
+        const footfall = spider.update(dt, here, heading, carAlt, pitch(), wallWalkerFooting(currentCar.id), dragon?.biteState()?.target ?? target, motion);
         const slap = lizard && footfall && motion.swim ? spider.runFootfall : null;
         if (slap) {
           // afloat every foot slaps the water: a spray off each, more than a swimmer would raise
@@ -6752,15 +6996,45 @@ export function vehicleLayer(
           ...dinoPose,
         });
         mechSlideDust(mech, here, carAlt, dt, now, boost, jetUp);
+        if (mech.model.copter) {
+          // the Hunter: its lean (the game's, nose up and right side down +), its rotors and its legs
+          const motion = hunterMotion();
+          hunterRotorAngle += dt * motion.rotor * HUNTER_ROTOR_RATE;
+          mech.model.copter.pose({ pitch: -pitch(), roll: roll(), spin: hunterRotorAngle, legs: motion.legs });
+          // Sample each rotor separately: one can already be over land. No wash once submerged.
+          if (motion.rotor > 0.5 && now >= sinkingUntil && now - lastJetFx >= 180) {
+            lastJetFx = now;
+            fx.altitude = carAlt;
+            let wet = false;
+            for (const ring of mech.model.copter.rings) {
+              const { e, n, u } = mech.muzzleEnu(ring, heading);
+              const level = openWaterLevel(offsetPosition(here, e, n));
+              if (level == null) continue;
+              wet = true;
+              const over = carAlt + u - level;
+              if (over > 0 && over < HUNTER_WATER_REACH) {
+                const strength = (motion.rotor * 2 - 1) * (1 - over / HUNTER_WATER_REACH);
+                fx.rotorWash(here, { e, n, u: level - carAlt }, strength, now);
+              }
+            }
+            if (!wet && !onWater(here)) {
+              const under = map.groundAt(here, carAlt);
+              if (under != null && carAlt - under < 14) {
+                const a = now * 0.0071;
+                fx.stomp(here, { e: Math.sin(a) * 6, n: Math.cos(a) * 6, u: under - carAlt }, 1.8 * (1 - (carAlt - under) / 14), now, map.surfaceAt(here));
+              }
+            }
+          }
+        }
         if (mech.stomp) {
           const step = mech.stomp;
-          const level = onWater(step.position) ? map.waterLevelAt(step.position) : null;
+          const level = openWaterLevel(step.position);
           const o = eastNorth(here, step.position);
           fx.altitude = carAlt;
           // the sole stays under past the knee: a ring on every plant, not only the frame it breaks the surface;
           // in to its waist, only the wedge behind it
           const wet = level != null && step.altitude <= level + 0.15;
-          if (wet) { if (!walkerWake) fx.waterRing(here, level - carAlt, mech.soles()[0]?.width ?? 2.2, now, o.east, o.north); }
+          if (wet) { if (!walkerWake && now >= sinkingUntil) fx.waterRing(here, level - carAlt, mech.gaitChassis.footLength, now, o.east, o.north); }
           else fx.stomp(here, { e: o.east, n: o.north, u: step.altitude - carAlt },
             (1.2 + step.strength * 0.6) * (dino ? DINO_GROWTH : 1), now, map.surfaceAt(step.position));
           // a landing has its own, heavier sound (the game's touchdown): only the ring here.
@@ -6783,7 +7057,7 @@ export function vehicleLayer(
         }
       }
       updateRocketLock(now, here, carAlt);
-      stepSalvo(now, here, heading, carAlt);
+      stepSalvo(now, here, heading, carAlt, vehicle.speed ?? 0);
       stepJetSalvo(now, here, heading, carAlt, vehicle.speed ?? 0);
       stepBatSalvo(now, here, heading, carAlt, vehicle.speed ?? 0);
       {
@@ -6836,7 +7110,25 @@ export function vehicleLayer(
             }
           },
         }, fx);
-        updateFirePillars(dt, now, here, heading, carAlt);
+        updateFirePillars(now, here, heading, carAlt);
+        const damage = map.world.destruction;
+        if (damage) {
+          map.world.updateDestruction(now);
+          fx.altitude = carAlt;
+          for (const collapse of damage.collapses) {
+            panels ??= new FallingPanels(scene);
+            panels.shed(collapse);
+            if (now < collapseFxAt) continue;
+            collapseFxAt = now + 90;
+            const { east: e, north: n } = eastNorth(here, collapse.at);
+            const floor = collapse.floor - carAlt;
+            fx.explosion(here, { e, n, u: floor + Math.min(collapse.height * 0.55, 24) },
+              collapse.full ? 3.4 : 1.9, now, false, true, floor);
+            shotHandler('fireballBlast', collapse.at);
+          }
+          damage.collapses.length = 0;
+          panels?.update(dt, now, here, heading, carAlt, p => map.groundAt(p), fx);
+        }
       }
       playerFlame = 0;
       if (saucer) updatePlayerSaucer(dt, now, here, carAlt, heading);
@@ -6917,14 +7209,19 @@ export function vehicleLayer(
         car.rotation.order = 'YXZ';
         const walker = remote.rig || remote.spiderRig || remote.wormRig;
         car.rotation.set(walker ? 0 : -spec.pitch, heading - spec.heading, walker ? 0 : spec.roll);
+        if (spec.walker?.sideRoll && isWheeledCar(spec.car.id)) {
+          const model = remote.body.children[0].userData;
+          placeSideRide(car, remote.tyres ??= wheelSpots(remote.body), spec.walker.sideRoll, model.width ?? 1.9, model.height ?? 1.5);
+        }
         if (remote.rig && car.visible) {
           const pose = spec.walker;
           remote.rig.update(gaitDt, spec.position, spec.heading, spec.altitude, spec.speed ?? 0,
             remote.rig.model.dino ? dinoFooting : footing, null,
             { boost: pose?.boost ?? 0, up: pose?.jetUp ?? 0, night, strafe: pose?.strafe, crouch: pose?.crouch, airborne: pose?.airborne });
+          poseCopterRig(remote.rig, -spec.pitch, spec.roll, spec.position, spec.altitude, gaitDt);
           const size = SILHOUETTE_SIZE[spec.car.id] ?? 1;
           if (Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layLizardShadow(remote.shadow, remote.rig.model.root,
-            spec.position, spec.altitude, spec.heading, 0, offset, heading - spec.heading, size);
+            spec.position, spec.altitude, spec.heading, 0, offset, heading - spec.heading, size, remote.rig.model.copter ? 90 : undefined);
         }
         if (remote.spiderRig && car.visible) {
           const dragonLamps = spec.car.id === DRAGON_ID && spec.walker?.airborne ? 0 : night;
@@ -6949,7 +7246,7 @@ export function vehicleLayer(
         }
         if (spec.car.id === FIGHTER_ID) placeFighterRollPivot(car);
         if (spec.car.id === TIME_MACHINE_ID && car.visible) {
-          updateTimeMachineJets(remote.body.children[0], spec.walker?.boost ?? 0);
+          updateTimeMachineJets(remote.body.children[0], spec.walker?.boost ?? 0, dt);
         }
         if (headlights) {
           headlights.visible = false;
@@ -7001,10 +7298,32 @@ export function vehicleLayer(
         const held = carried && carried.id === target.id && !target.destroyed ? carried : null;
         const offset = held ? scenePoint(here, held.position, heading, held.up) : scenePoint(here, target.position, heading, targetLift(target));
         if (target.fighter) {
-          target.root.position.copy(offset);
           const age = target.destroyed ? (now - target.explodedAt) / 1000 : 0;
-          target.root.position.y -= age * age * 17;
-          target.root.rotation.set(-target.fighter.pitch + age, heading - target.heading, target.fighter.roll + age * 1.2, 'YXZ');
+          const dive = 1 - Math.exp(-age * 1.2);
+          const pitch = THREE.MathUtils.lerp(target.fighter.pitch, -0.66, dive);
+          const roll = THREE.MathUtils.lerp(target.fighter.roll, target.fallRoll ?? 0, dive);
+          if (target.destroyed) {
+            const speed = target.speed ?? 75;
+            const distance = speed * (1 - Math.exp(-age * 0.34)) / 0.34;
+            const at = offsetPosition(target.position, Math.sin(target.heading) * distance, Math.cos(target.heading) * distance);
+            const altitude = target.fighter.altitude - 17 * age ** 2;
+            const road = map.groundAt(at, altitude) ?? 0;
+            const roof = roofAt(at, altitude + 8);
+            const floor = Math.max(road, roof ?? -Infinity);
+            offset.copy(scenePoint(here, at, heading, altitude - carAlt));
+            if (altitude <= floor + 3.5 * dive) {
+              jetDebris.burst(at, Math.max(floor, altitude), target.heading, speed * Math.exp(-age * 0.34),
+                undefined, target.root.children[0], pitch, roll, floor);
+              const o = eastNorth(here, at);
+              fx.altitude = carAlt;
+              fx.explosion(here, { e: o.east, n: o.north, u: floor - carAlt + 1.2 }, 3.2, now, true, false);
+              target.deathPhase = 'shattered';
+              target.root.visible = target.shadow.visible = false;
+              continue;
+            }
+          }
+          target.root.position.copy(offset);
+          target.root.rotation.set(-pitch, heading - target.heading, roll, 'YXZ');
           placeFighterRollPivot(target.root);
           target.root.visible = target.loaded;
           const gear = fighterGear(target.root);
@@ -7015,14 +7334,14 @@ export function vehicleLayer(
           }
           if (target.fadeMats) { endFade(target.fadeMats); target.fadeMats = null; }
           updateFighterJets(target.root.children[0], target.destroyed ? 0 : 0.72);
-          tintTarget(target, now < target.flashUntil || target.destroyed);
+          tintTarget(target, now < target.flashUntil || (target.destroyed && age < 0.12));
           continue;
         }
         if (target.ufo && target.ufoModel) {
           const pose = target.ufo, model = target.ufoModel;
           target.root.position.copy(offset);
           const age = Math.max(0, now - target.explodedAt);
-          model.update(now, pose.ground - pose.altitude, target.destroyed ? 'hover' : pose.phase);
+          model.update(now, pose.ground - pose.altitude, target.destroyed ? 'hover' : pose.phase, true, carried != null);
           if (target.destroyed) {
             const progress = Math.min(1, age / UFO_BLASTS[UFO_BLASTS.length - 1].ms);
             const tilt = 0.58 * progress;
@@ -7075,37 +7394,61 @@ export function vehicleLayer(
         if (target.destroyed) {
           const age = now - target.explodedAt;
           const dino = target.car.id === DINO_ID;
-          const dragonWreck = target.car.id === DRAGON_ID;
-          if (target.wreckFall && target.altitude != null) {
+          if (target.deathPhase === 'debris') {
+            target.root.position.copy(offset);
+            target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
+            continue;
+          }
+          if (target.dragonDeath) {
+            const death = target.dragonDeath;
+            const { clearance, travel, impact, farewell, burst } = death.step(gaitDt);
+            const drift = target.wreckMotion;
+            if (travel && drift) {
+              target.position = offsetPosition(drift.origin, travel * drift.east, travel * drift.north);
+              offset.copy(scenePoint(here, target.position, heading, 0));
+            }
+            const floor = target.wreckFall?.to ?? target.altitude ?? carAlt;
+            target.altitude = floor + clearance;
+            target.root.position.set(offset.x, target.altitude - carAlt, offset.z);
+            target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
+            if (impact) {
+              dragonTouchdownHandler(target.position);
+              const rig = target.spiderRig!;
+              dragonForefootDust(rig.model as DragonModel, rig, target.heading, here, carAlt, now, target.position, floor);
+              const delta = eastNorth(here, target.position);
+              fx.stomp(here, { e: delta.east, n: delta.north, u: floor - carAlt }, 7, now, map.surfaceAt(target.position));
+            }
+            if (farewell && !target.id.startsWith('player-wreck-')) sceneLayer.onDragonFarewell(target.position);
+            if (burst) {
+              shotHandler('rocket', target.position);
+              fx.sphericalShockwave(target.position, floor + 3 * DRAGON_SCALE, 200, now);
+            }
+            if (death.done) {
+              target.dragonDeath = undefined;
+              target.deathPhase = 'debris';
+              target.explodedAt = now;
+            }
+            continue;
+          }
+          const tumbleMs = target.crushed ? 0 : target.rig?.model.tracks ? 640 : dino ? DINO_COLLAPSE_MS
+            : target.rig?.model.copter ? 1850 : target.rig ? MECH_COLLAPSE_MS
+            : target.spiderRig || target.wormRig ? 1550 : target.fling ? target.fling.seconds * 1000 : 1100;
+          const motion = target.wreckMotion;
+          if (motion && !target.fling && target.deathPhase === 'tumble') {
+            const t = tumbleMs ? Math.min(1, age / tumbleMs) : 1;
+            const slide = 1 - (1 - t) ** 2.4;
+            target.position = offsetPosition(motion.origin, slide * motion.east, slide * motion.north);
             const fall = target.wreckFall;
-            // Even from cruising height, land by the chest impact halfway through the animation.
-            const drop = dragonWreck ? Math.max(10, (fall.from - fall.to) / (DRAGON_COLLAPSE_MS / 2000) ** 2) : 10;
-            const next = fall.to <= fall.from ? Math.max(fall.to, fall.from - drop * (age / 1000) ** 2)
-              : THREE.MathUtils.lerp(fall.from, fall.to, THREE.MathUtils.smoothstep(age, 0, 450));
-            offset.y += next - target.altitude;
-            target.altitude = next;
+            if (fall) {
+              // Touch down before the last joint settles, even from cruising height.
+              const landing = tumbleMs / 1000 * 0.78;
+              const drop = Math.max(10, (fall.from - fall.to) / landing ** 2);
+              target.altitude = fall.to <= fall.from ? Math.max(fall.to, fall.from - drop * (age / 1000) ** 2)
+                : THREE.MathUtils.lerp(fall.from, fall.to, THREE.MathUtils.smoothstep(age, 0, 450));
+            }
+            offset.copy(scenePoint(here, target.position, heading, targetLift(target)));
           }
-          const tumbleMs = target.crushed || target.rig?.model.tracks ? 0 : dino ? DINO_COLLAPSE_MS : target.rig ? MECH_COLLAPSE_MS : dragonWreck ? DRAGON_COLLAPSE_MS
-            : target.spiderRig ? 1700 : target.fling ? target.fling.seconds * 1000 : 1100;
           if (target.crushed) target.root.scale.y = 1 - 0.53 * THREE.MathUtils.smoothstep(age, 0, 180);
-          if (target.blastsLeft > 0 && now >= target.nextBlastAt) {
-            burstExplosion(target, here, now, 0.75 + Math.random() * 0.55);
-            target.blastsLeft -= 1;
-            target.nextBlastAt = now + (dragonWreck ? 140 + Math.random() * 200 : dino ? 180 + Math.random() * 120 : 60 + Math.random() * 110);
-          }
-          if (target.explosion.visible) {
-            const blastAge = Math.max(0, now - (target.nextBlastAt - 120));
-            const fade = Math.min(1, blastAge / 180);
-            target.explosion.scale.setScalar(0.35 + fade * 2.4);
-            target.explosion.material.opacity = Math.max(0, 1 - fade);
-            if (fade >= 1 && target.blastsLeft <= 0) target.explosion.visible = false;
-          }
-          // Loose parts start away during the fall. The dinosaur stays articulated until impact.
-          if (target.rig && !dino && !target.crushed && !target.settleParts && !target.partsShed && target.deathPhase !== 'wreck') {
-            target.partsShed = true;
-            target.settleParts = separateParts(target.root, target.rig.model, heading - target.heading, offset.y, target.fallAxis);
-          }
-          if (target.settleParts?.((age - (dino ? tumbleMs : 0)) / 1000)) target.settleParts = undefined;
           if (target.deathPhase === 'tumble') {
             const t = tumbleMs ? Math.min(1, age / tumbleMs) : 1;
             target.root.visible = true;
@@ -7121,14 +7464,13 @@ export function vehicleLayer(
               // it slumps where it lies: the rings stop, the jaws hang open
               target.root.position.copy(offset);
               target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
-              target.wormRig.update(dt, target.position, target.heading, target.altitude ?? carAlt, { dead: true });
+              target.wormRig.update(dt, target.position, target.heading, target.altitude ?? carAlt,
+                { dead: true, fall: t, bearing: target.heading + (target.fallRoll ?? 0) });
             } else {
-              const tip = Math.max(Math.abs(Math.sin(target.spinX * t)), Math.abs(Math.sin(target.spinZ * t)));
-              const rest = 0.45 + tip * 0.85;
-              let arc = Math.max(rest, target.velUp * t - 7.2 * t * t + rest * t * t);
-              if (isWheeledCar(target.car.id)) {
-                arc = rest + target.velUp * t * (1 - t) + 0.55 * t;
-              }
+              const rock = Math.sin(t * Math.PI) * (1 - t);
+              const turn = THREE.MathUtils.smoothstep(t, 0, 0.9);
+              const roll = target.spinZ ? target.spinZ * turn : target.spinY * rock;
+              let arc = target.velUp * rock;
               const fling = target.fling;
               if (fling) {
                 // knocked flying: across the ground at its speed, up and down its arc, over the ground below it
@@ -7141,28 +7483,22 @@ export function vehicleLayer(
                   offset.copy(scenePoint(here, target.position, heading, targetLift(target)));
                 }
                 const seconds = Math.min(fling.seconds, (now - fling.at) / 1000);
-                arc = Math.max(rest, fling.up * seconds - 0.5 * DRAGON_FLING_GRAVITY * seconds * seconds);
+                arc = Math.max(0, fling.up * seconds - 0.5 * DRAGON_FLING_GRAVITY * seconds * seconds);
                 if (t >= 1) target.fling = undefined;
               }
               target.root.position.copy(offset);
-              target.root.position.y += arc;
-              target.root.rotation.set(target.spinX * t, heading - target.heading + target.spinY * t, target.spinZ * t);
+              target.root.rotation.set(target.spinX * rock, heading - target.heading + target.spinY * turn, roll, 'YXZ');
+              restOnSurface(target, offset, modelFloor(target.root, false), arc);
             }
-            applyChar(target, t * 0.25, 0.55 * (1 - t));
+            applyChar(target, t * 0.35, motion?.burst === false ? 0 : 0.55 * (1 - t));
             if (t >= 1) {
-              if (target.spiderRig || target.wormRig || target.rig) {
-                target.wreckQuat = target.root.quaternion.clone();
-                target.wreckBakeHeading = heading;
-              } else bakeWreckPose(target, heading);
+              target.wreckQuat = target.root.quaternion.clone();
+              target.wreckBakeHeading = heading;
               target.deathPhase = 'burn';
               target.root.position.copy(offset);
               target.root.position.y += target.wreckRestY;
               applyWreckPose(target, heading);
               if (dino) {
-                // Release the neck and chest in the landed pose so their slide follows the ground.
-                if (target.rig && !target.crushed) {
-                  target.settleParts = separateParts(target.root, target.rig.model, heading - target.heading, offset.y);
-                }
                 fx.altitude = carAlt;
                 const delta = eastNorth(here, target.position);
                 fx.stomp(here, { e: delta.east, n: delta.north, u: offset.y }, 4, now, map.surfaceAt(target.position));
@@ -7175,25 +7511,6 @@ export function vehicleLayer(
             target.root.position.y += target.wreckRestY;
             applyWreckPose(target, heading);
             applyChar(target, 0.35 + burn * 0.65, 0);
-            const strength = burn < 0.7 ? 1 : (1 - burn) / 0.3;
-            // flames rooted on the wreck (a shader, they flicker in place)
-            let fire = fires.get(target);
-            if (!fire) {
-              fire = new WreckFire(target.car.length);
-              fires.set(target, fire);
-              scene.add(fire.group);
-            }
-            fire.group.position.copy(target.root.position);
-            fire.group.position.y -= target.wreckRestY * 0.6;
-            fire.group.rotation.y = target.root.rotation.y;
-            fire.strength = strength;
-            // black smoke and a spark now and then, as particles
-            if (now - (fireAt.get(target) ?? 0) > 35) {
-              fireAt.set(target, now);
-              const o = eastNorth(here, target.position);
-              fx.altitude = height();
-              fx.burning(here, { e: o.east, n: o.north, u: targetLift(target) + target.wreckRestY + 0.3 }, strength, now, burnScale(target));
-            }
             if (burn >= 1) {
               putOut(target);
               target.deathPhase = 'wreck';
@@ -7204,22 +7521,56 @@ export function vehicleLayer(
             target.root.position.y += target.wreckRestY;
             applyWreckPose(target, heading);
           }
+          if (motion && target.looseParts) {
+            const fall = target.wreckFall;
+            const base = scenePoint(here, motion.origin, heading, fall ? fall.from - carAlt : offset.y);
+            for (const part of target.looseParts) {
+              part.place(base, heading - target.heading);
+              part.pose(age * 0.001, fall ? fall.to - fall.from : 0);
+              if (motion.burst) part.burn(scene, age * 0.001, p => {
+                fx.altitude = carAlt;
+                fx.blackSmoke(here, { e: p.z * Math.sin(heading) - p.x * Math.cos(heading),
+                  n: p.z * Math.cos(heading) + p.x * Math.sin(heading), u: p.y }, now, 0.55, 1800);
+              });
+            }
+            // The final relative transforms now follow the baked pose and the camera together.
+            if (age >= 4100) target.looseParts = undefined;
+          }
+          if (target.deathPhase !== 'wreck' && (motion ? motion.burst : target.deathPhase === 'burn')) {
+            const strength = 1 - THREE.MathUtils.smoothstep(age - tumbleMs, 1050, 2800);
+            wreckFire(target, here, heading, now, strength);
+          }
           continue;
         }
         target.root.position.copy(offset);
         // a held car leans with the truck under it (pitch > 0: nose up)
+        const road = held ? null : trafficPose(target);
+        if (road) target.root.position.y = road.altitude - carAlt;
         const lean = held ? 0 : target.lean ?? 0;
         if (lean) {
           const lift = Math.abs(Math.sin(lean)) * 0.4 + Math.max(0, -Math.cos(lean)) * 0.75;
           if (lift > 0.05) target.root.position.y += lift;
         }
-        target.root.rotation.order = 'YXZ';
-        target.root.rotation.set(held ? -(held.pitch ?? 0) : 0, heading - (held ? held.heading : target.heading), lean);
+        target.root.rotation.set(-(held?.pitch ?? road?.pitch ?? 0), heading - (held?.heading ?? target.heading),
+          held?.roll ?? (road?.roll ?? 0) + lean, 'YXZ');
         if (night > 0.02 && target.loaded && target.root.visible && !target.parked && !held
           // (the height counts: from a plane at 370 m every car under it had its two beams, two draws each)
           && target.root.children[0]?.userData.roadModel === target.car.path && Math.hypot(offset.x, offset.y, offset.z) < 225) {
           target.headlights ??= makeRoadHeadlights(roadBeamMaterial);
           placeRoadHeadlights(target.headlights, target.root, target.car, !showsFar(target.root));
+        }
+        if (held?.struggle != null) {
+          // The beam owns the body transform. Animate the joints in the air, without planting
+          // the feet on the street below or firing from a stale aim.
+          const at = carAlt + held.up;
+          target.wormRig?.update(dt, held.position, held.heading, target.altitude ?? at, { struggle: held.struggle });
+          target.rig?.update(gaitDt, held.position, held.heading, at, 0, target.rig.model.dino ? dinoFooting : footing, null,
+            { boost: 0, up: 0, night, airborne: true, struggle: held.struggle });
+          if (target.spiderRig) {
+            (target.spiderRig.model as Partial<DragonModel>).fly?.(false, 0);
+            target.spiderRig.update(dt, held.position, held.heading, at, 0, wallWalkerFooting(target.car.id), null,
+              { airborne: true, crouch: 0, struggle: held.struggle });
+          }
         }
         if (target.spiderRig && !held) {
           if (target.prepareShadow?.()) target.prepareShadow = undefined;
@@ -7253,7 +7604,7 @@ export function vehicleLayer(
           target.spiderRig.model.setHeadlights?.(lampLevel, clearance);
           target.spiderRig.update(dt, target.position, target.heading, targetAltitude,
             target.city?.pitch ?? 0, wallWalkerFooting(target.car.id),
-            target.city?.shot ? { position: target.city.shot.point, altitude: target.city.shot.altitude } : target.battle?.aim ?? null,
+            beast.biteState?.()?.target ?? target.city?.look ?? (target.city?.shot ? { position: target.city.shot.point, altitude: target.city.shot.altitude } : target.battle?.aim ?? null),
             target.city ? { airborne: falling || flying, crouch: 0, wallGrip: target.city.grip } : undefined);
           const rearAfter = beast.rearState?.();
           if (beast.heads) {
@@ -7277,6 +7628,19 @@ export function vehicleLayer(
             targetAltitude, target.heading, 0, offset, heading - target.heading, size);
           if (target.car.id === DRAGON_ID) { dragonArrival(target, here, heading, carAlt, now); cityDragonSpiral(target, here, carAlt, now); }
         }
+        // Even a quick tap gets a response. Finish the strike after an early release.
+        if (target.spiderRig && (held?.retort || target.beamRetort)) {
+          if (held?.retort) {
+            if (!target.beamRetort || held.retort.age < target.beamRetort.age) sceneLayer.onDragonAttack(held.position);
+            target.beamRetort = { ...held.retort };
+          } else if (target.beamRetort) target.beamRetort.age += dt;
+          const attack = target.beamRetort;
+          if (attack && !target.destroyed && attack.age < 0.88) {
+            dragonRetort(target.spiderRig, attack, held?.position ?? target.position, held?.heading ?? target.heading,
+              targetLift(target), fx, here, carAlt, now, dt);
+            if (attack.kind === 'fire' && attack.age > 0.5) target.flameSoundUntil = now + 90;
+          } else target.beamRetort = undefined;
+        }
         if (target.wormRig && !held) {
           liveWorm(target, target.wormRig, target.city?.worm, 0, dt, now, here, carAlt);
           if (!target.destroyed && !target.city?.worm?.under && Math.hypot(offset.x, offset.z) < silhouetteReach(SILHOUETTE_SIZE[WORM_ID] ?? 1)) {
@@ -7297,10 +7661,23 @@ export function vehicleLayer(
             target.rig.model.dino ? dinoFooting : footing, target.parked ? null : cityAim ? { position: cityAim.point, altitude: cityAim.altitude }
               : look ? look : target.battle ? target.battle.aim : target.city ? null : { position: here, altitude: carAlt + (mech ? 4 : 1) }, { boost: target.boost ?? 0, up: 0, night: target.parked ? 0 : night, breathing });
           mechSlideDust(target.rig, here, carAlt, dt, now, target.boost ?? 0);
+          if (target.rig.model.copter && !target.parked) {
+            // a bot's Hunter leans from how it moves: nose down as it speeds up and at speed, banked into its turns
+            const track = copterTracks.get(target.rig) ?? { heading: target.heading, speed: target.speed ?? 0, pitch: 0, roll: 0 };
+            const speedNow = target.speed ?? 0, step = Math.max(1e-3, gaitDt);
+            const turn = Math.atan2(Math.sin(target.heading - track.heading), Math.cos(target.heading - track.heading)) / step;
+            const ease = 1 - Math.exp(-step * 3);
+            track.pitch += (Math.max(-0.3, Math.min(0.3, 0.1 * speedNow / 125 + 0.012 * (speedNow - track.speed) / step)) - track.pitch) * ease;
+            track.roll += (Math.max(-0.45, Math.min(0.45, turn * Math.abs(speedNow) * 0.02)) - track.roll) * ease;
+            track.heading = target.heading;
+            track.speed = speedNow;
+            copterTracks.set(target.rig, track);
+            poseCopterRig(target.rig, track.pitch, track.roll, target.position, standsAt, gaitDt);
+          }
           const size = SILHOUETTE_SIZE[target.car.id] ?? 1;
           if (!target.destroyed && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layLizardShadow(target.shadow,
-            target.rig.model.root, target.position, standsAt, target.heading, 0, offset, heading - target.heading, size);
-          stepEnemySalvo(target, now, here, heading, carAlt);
+            target.rig.model.root, target.position, standsAt, target.heading, 0, offset, heading - target.heading, size, target.rig.model.copter ? 90 : undefined);
+          if (!immobilized(target.id, now)) stepEnemySalvo(target, now, here, heading, carAlt);
           armTubes(target.rig.model.rocketMuzzles, now);
           if (target.rig.stomp) {
             const o = eastNorth(here, target.rig.stomp.position);
@@ -7324,7 +7701,7 @@ export function vehicleLayer(
           guardBubble(target).update(now, dt, guarded, guardCenter, MECH_SHIELD_RADIUS);
         }
         tintTarget(target, !guarded && now < target.flashUntil);
-        if (target.city || target.battleBreath) cityFire(target, here, carAlt, now, dt);
+        if ((target.city || target.battleBreath) && !immobilized(target.id, now)) cityFire(target, here, carAlt, now, dt);
       }
       // Other players and enemy worms can add craters during their updates too.
       if (wormCraters.length) placeWormCraters(here, heading, carAlt);
@@ -7352,7 +7729,11 @@ export function vehicleLayer(
             if (target.surface) scene.add(target.surface);
           }
           const far = target.loaded && !target.destroyed && !target.fadeMats && away > (live.userData.farShown ? FAR_COPY_AT - 40 : FAR_COPY_AT);
-          const copy = far ? farCopyOf(target, live) : farCopies.get(target) ?? null;
+          let copy = farCopies.get(target);
+          if (far && copy === undefined && canPrepareRig) {
+            canPrepareRig = false;
+            copy = farCopyOf(target, live);
+          }
           if (copy) {
             copy.visible = far;
             if (far) { copy.position.copy(live.position); copy.quaternion.copy(live.quaternion); copy.scale.copy(live.scale); }
@@ -7479,11 +7860,15 @@ export function vehicleLayer(
       if (hasTyres && tyreSpotsOf !== root.children[0]) {
         tyreSpotsOf = root.children[0];
         tyreSpots = wheelSpots(root).sort((a, b) => b.axle - a.axle);
+        playerAxles = carAxles(currentCar.length, tyreSpots);
+        sideRide?.fitTyres(tyreSpots);
       }
+      const bank = hasTyres ? sideRide?.angle ?? 0 : 0;
+      const bankX = Math.sin(bank) * massHeight(sideRide?.height ?? 0);
       tireTracks.update(here, heading, 1, currentCar.length, carAlt, p => onWater(p) ? null : map.drawnGroundAt(p),
         tracked ? tracked.trackHalf : Math.max(0.55, carWidth / 2 - 0.2), Boolean(tracked) || hasTyres,
         tracked ? { pitch: tracked.trackPitch, shoe: tracked.trackShoe, width: tracked.trackWidth, rear: tracked.trackRear } : null,
-        hasTyres ? tyreSpots : null);
+        hasTyres ? tyreSpots : null, bank, bankX);
       let livePuffs = 0;
       for (const puff of puffs) {
         if (!puff.active) continue;
@@ -7518,11 +7903,11 @@ export function vehicleLayer(
       const ground = (map.groundAt(vehicle.position) ?? height()) - height();
       {
         // ours: on the ground under us, fading as we fly
-        const shadowHigh = currentCar.id === FIGHTER_ID || saucer || currentCar.id === TIME_MACHINE_ID ? 90 : undefined;
+        const shadowHigh = currentCar.id === FIGHTER_ID || saucer || currentCar.id === TIME_MACHINE_ID || mech?.model.copter ? 90 : undefined;
         if (lizard && spider) layLizardShadow(playerShadow, spider.model.root, here, carAlt, heading, pitch(), shadowOffset.set(0, 0, 0), 0);
         else if (spider) layLizardShadow(playerShadow, spider.model.root, here, carAlt, heading, pitch(), shadowOffset.set(0, 0, 0), 0,
           SILHOUETTE_SIZE[currentCar.id] ?? SILHOUETTE_SIZE[SPIDER_ID]);
-        else if (mech) layLizardShadow(playerShadow, mech.model.root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, SILHOUETTE_SIZE[currentCar.id] ?? 1);
+        else if (mech) layLizardShadow(playerShadow, mech.model.root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, SILHOUETTE_SIZE[currentCar.id] ?? 1, shadowHigh);
         else if (worm && wormMotion().under) playerShadow.visible = false;
         else if (worm) layLizardShadow(playerShadow, worm.model.root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, SILHOUETTE_SIZE[WORM_ID]);
         else layLizardShadow(playerShadow, root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, 1, shadowHigh);
@@ -7545,7 +7930,7 @@ export function vehicleLayer(
         const spentWaves = reloading && jetSingleStation < 0 ? 2 : jetWave;
         updateFighterRockets(root.children[0], spentWaves, reloading ? jetSingleStation : -1);
       }
-      if (currentCar.id === TIME_MACHINE_ID) updateTimeMachineJets(root.children[0], hoverThrust);
+      if (currentCar.id === TIME_MACHINE_ID) updateTimeMachineJets(root.children[0], hoverThrust, dt);
       playerJetHaze.jets = currentCar.id === FIGHTER_ID ? fighterJets(root.children[0])
         : currentCar.id === TIME_MACHINE_ID ? timeMachineFlames(root.children[0])
         : mech?.model.jets ?? [];
@@ -7559,6 +7944,7 @@ export function vehicleLayer(
       root.position.set(0, staging * (0.025 + 0.018 * Math.sin(now * 0.071) + 0.007 * Math.sin(now * 0.113)) + blip * 0.02, 0);
       root.rotation.x = -pitch() + Math.cos(now * 0.073) * staging * 0.003 - blip * 0.006;
       root.rotation.z = roll() + Math.sin(now * 0.055) * staging * 0.004 + blip * 0.016;
+      if (bank && sideRide) placeSideRide(root, tyreSpots, bank, carWidth, sideRide.height);
       const airRoll = carAirRoll();
       if (airRoll !== 0) {
         root.rotation.z += airRoll;
@@ -7602,7 +7988,10 @@ export function vehicleLayer(
       updateShotDown(now, dt, here, heading, fx.altitude);
       eyeAt.set(clipEye.x / clipEye.w, clipEye.y / clipEye.w, clipEye.z / clipEye.w);
       glowLights.eye.copy(eyeAt);
-      fx.update(now, dt, here, heading, eyeAt);
+      if (shocks.size) for (const [id, effect] of shocks) {
+        if (now >= effect.until || !effect.root.parent || targets.get(id)?.destroyed) shocks.delete(id);
+      }
+      fx.update(now, dt, here, heading, eyeAt, shocks.size ? shocks.values() : undefined);
       WreckFire.tick(now);
       lightFires(now, here, heading, fx.altitude, eyeAt);
       const steel = JUDGMENT_DAY.enabled && (worldNight?.value ?? night) >= JUDGMENT_DAY.metal.onset;
@@ -7621,6 +8010,7 @@ export function vehicleLayer(
     },
     onRemove() {
       disposed = true;
+      for (const target of targets.values()) putOut(target);
       startup.dispose();
       waterWake.dispose();
       for (const wake of soleWakes) wake.dispose();
@@ -7661,6 +8051,7 @@ export function vehicleLayer(
       cityRockets.dispose();
       fx.dispose();
       jetDebris.dispose();
+      panels?.dispose();
       carDebris.dispose();
       renderer?.dispose();
     },

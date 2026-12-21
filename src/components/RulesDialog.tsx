@@ -4,7 +4,7 @@ import { accelSecondsTo100, cars, carPrice, compareFleet, displayTopKmh, isShopC
 import { FIGHTER_ID } from '@/game/Fighter';
 import { LIZARD_ID, SPIDER_ID } from '@/game/Spider';
 import { SAUCER_ID, TIME_MACHINE_ID } from '@/game/Saucer';
-import { DINO_ID, DRAGON_ID, MECH_ID, TANK_ID, BATTLE_TANK_ID, WORM_ID } from '@/game/mech/MechSpec';
+import { DINO_ID, DRAGON_ID, HUNTER_ID, POLICE_COPTER_ID, MECH_ID, TANK_ID, BATTLE_TANK_ID, WORM_ID } from '@/game/mech/MechSpec';
 import {
   RACE_FEE, RACE_PRIZE, ARENA_FEE, ARENA_PRIZE, LOAN_LIMIT, LOAN_RATE, CASH_BUNDLE, IMPOUND_REWARD,
   FIRE_WINDOW_COIN, AMBULANCE_VICTIM_COIN, TAXI_PER_KM, BUS_FARE_MIN, BUS_FARE_MAX, BUS_PER_PERSON_KM,
@@ -79,6 +79,8 @@ const SPECIAL: Record<string, { key: MessageKey; params?: Record<string, string 
   [SAUCER_ID]: { key: 'rules.special.saucer' },
   [TIME_MACHINE_ID]: { key: 'rules.special.timeMachine' },
   [TANK_ID]: { key: 'rules.special.tank' },
+  [HUNTER_ID]: { key: 'rules.special.hunter' },
+  [POLICE_COPTER_ID]: { key: 'rules.special.policeCopter' },
   [BATTLE_TANK_ID]: { key: 'rules.special.battleTank' },
   [WORM_ID]: { key: 'rules.special.worm' },
   [DRAGON_ID]: { key: 'rules.special.dragon' },

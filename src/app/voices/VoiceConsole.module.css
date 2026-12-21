@@ -23,6 +23,7 @@
 .profile { display:flex; position:relative; isolation:isolate; flex-direction:column; justify-content:flex-end; gap:15px; padding:20px }
 .profile .face { position:absolute; inset:0; z-index:-1; background:black url('./units.png') no-repeat left center / 300% auto }
 .profile .face[data-voice=dragon] { background:black url('./dragon.png') no-repeat center 8px / 96% auto }
+.profile .face[data-voice=hunter] { background-position:right center }
 .face[data-voice=dragon]:after { background:linear-gradient(0deg,#0c0a0a 5%,#0c0a0ad9 28%,transparent 58%) }
 .face:after { content:''; position:absolute; inset:0; background:linear-gradient(15deg,#0c0a0a 2%,#0c0a0a9c 24%,transparent 55%) }
 .profile small { display:block; text-transform:uppercase; color:#ff785c; text-shadow:0 1px 5px #000 }

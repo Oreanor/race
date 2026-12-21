@@ -454,6 +454,7 @@ const BUILD: Record<FloraModel, (detail?: Detail) => THREE.BufferGeometry> = {
       t.limb(from, v(x * 0.9, y - 0.3, z * 0.9), 0.05, 0.015, 4);
       t.blob(v(x, y, z), r, r * 1.08, r * 0.95, c, 0.26);
     }
+    t.blob(v(0.06, 5.38, 0.31), 1.22, 1.42, 1.15, c, 0.24);
     return t.build();
   },
   // spruce, fir, larch: a ragged tiered cone, not a perfect pyramid

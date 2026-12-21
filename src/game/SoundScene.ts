@@ -142,7 +142,7 @@ export class SoundScene {
     }
     const alive = (id: string) => this.game.combatLayer?.isTargetAlive(id) !== false;
     const police = this.game.trafficBots.filter(bot =>
-      (isEmergencyResponse(bot.id) || this.game.crime.heist && bot.id.startsWith('police-')) && alive(bot.id))
+      (isEmergencyResponse(bot.id) || (this.game.crime.heist || this.game.board?.surviving) && bot.id.startsWith('police-')) && alive(bot.id))
       .map(bot => ({
         id: bot.id, position: bot.position, velocity: velocityOf(bot.controller.speed, bot.controller.heading),
         kind: emergencySirenKind(bot.car.id),

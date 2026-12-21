@@ -1,4 +1,4 @@
-import { cars as carsConfig, carPrice, compareCards, dealershipCars, vehicleName, type Car } from '@/config/vehicle.config';
+import { cars as carsConfig, carPrice, compareCards, dealershipCars, decalsByDefault, vehicleName, type Car } from '@/config/vehicle.config';
 import { t } from '@/i18n';
 import type { VehicleController } from '../VehicleController.ts';
 import type { DealerOffer } from '../offers.ts';
@@ -79,7 +79,7 @@ export class Dealership {
       // it comes in the colour the lot showed it in
       const look = lotLook(this.lotId, next.id);
       writeCarPaint(next.id, look.color);
-      writeCarDecals(next.id, look.decals);
+      writeCarDecals(next.id, look.decals, decalsByDefault(next.path));
     }
     this.host.setCar(next, true);
     this.host.onCarBought(next);

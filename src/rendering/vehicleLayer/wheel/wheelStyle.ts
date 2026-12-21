@@ -53,6 +53,8 @@ export type WheelStyle = {
   /** the centre cap, or the hubcap */
   cap: string;
   capFinish: Finish;
+  /** Recessed black centre with a rolled chrome edge on a domed hubcap. */
+  centreBadge?: boolean;
   /** a band on the sidewall — a whitewall, a red line: from and to as shares of the tyre's radius */
   band: { from: number; to: number; color: string } | null;
 };

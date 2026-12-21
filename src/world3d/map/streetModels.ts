@@ -5,7 +5,7 @@ import { LAMP_ARM } from '../tiles/vegetationTile.ts';
 import { RAIL_CATENARY_HEIGHT, RAIL_CONTACT_HEIGHT, RAIL_MAST_HEIGHT, RAIL_MAST_OFFSET } from '../tiles/roadStyle.ts';
 import { FenceShape } from './fenceModels.ts';
 
-// All five lights share the worker's pool centre, the beam apex and the distance fade.
+// All lights share the worker's pool centre, the beam apex and the distance fade.
 export const LAMP_HEAD = [LAMP_ARM, 6.86, 0] as const;
 
 /** Paint for the adjacent street furniture. Only the shared material changes. */
@@ -15,6 +15,7 @@ export const STREET_PAINT: Record<SkinId, { bin: string; shelter: string; railMa
   futuristic: { bin: '#628897', shelter: '#c4d9e3', railMast: '#99b1c2' },
   victorian:  { bin: '#30463d', shelter: '#354b46', railMast: '#4f5956' },
   mixed:      { bin: '#465b54', shelter: '#536668', railMast: '#667376' },
+  southern:   { bin: '#405c57', shelter: '#46716a', railMast: '#716355' },
 };
 
 /** Slim triangular stock for brackets, ends buried in the pieces they join. */
@@ -70,6 +71,13 @@ export function lampGeometry(skin: SkinId) {
     add(lens.scale(stretch, 1, 1).translate(...LAMP_HEAD), glass, true);
   }
   switch (skin) {
+    case 'southern':
+      shaft(-0.1, 0.62, 0.17, 0.13, '#594739');
+      shaft(0.61, 7.19, 0.12, 0.068, '#39605a');
+      add(strut(-0.04, 7.14, x + 0.06, 7.14, 0.073), '#39605a');
+      add(strut(0, 6.46, 0.68, 7.14, 0.045), '#a37143');
+      shade(0.1, 0.39, 0.18, 6.96, 0.19, 1.12, '#a9693e', '#ffdf9a');
+      break;
     case 'original':
       // Galvanised swan neck and an oval enamel reflector.
       shaft(-0.1, 0.48, 0.18, 0.12, '#646e72');

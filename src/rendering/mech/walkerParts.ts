@@ -24,7 +24,15 @@ export type WalkerParts = {
   doubleSided: boolean;
 };
 
-const FILES = { walker: '/models/mech/walker.glb', tank: '/models/mech/tank.glb', battleTank: '/models/mech/battle-tank.glb' } as const;
+// Match the cuts in scripts/{copter,tank}-glb.mjs. Each revision also invalidates its album photo.
+export const COPTER_CUT = 5;
+export const TANK_CUT = 2;
+const FILES = {
+  walker: '/models/mech/walker.glb',
+  tank: `/models/mech/tank.glb?v=${TANK_CUT}`,
+  battleTank: '/models/mech/battle-tank.glb',
+  copter: `/models/mech/copter.glb?v=${COPTER_CUT}`,
+} as const;
 export type Sculpture = keyof typeof FILES;
 
 const ready: Partial<Record<Sculpture, WalkerParts>> = {};

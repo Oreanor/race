@@ -271,7 +271,7 @@ export function planStadiums(sources: StadiumSource[], options: PlanOptions): St
 
   const out: Stadium[] = [];
   const used = new Set<Area>();
-  const place = (outline: Pt[][], candidates: Block[], pitch: Area | null, holes: boolean, ground: Area | null) => {
+  const place = (candidates: Block[], pitch: Area | null, holes: boolean, ground: Area | null) => {
     let field: Box | null = pitch?.box ?? null;
     let round = false;
     const scaleOf = (c: Pt) => metersAt(c[1]);
@@ -447,7 +447,7 @@ export function planStadiums(sources: StadiumSource[], options: PlanOptions): St
       // (the building is often drawn wider than the stadium's ground)
       return ring.filter(touches).length >= ring.length * 0.6 || block.rings.slice(1).some(hole => inRing(cx, cz, hole) && ringArea(hole) * metres ** 2 > 3000);
     });
-    place(ground.rings, mine, main, true, ground);
+    place(mine, main, true, ground);
   }
   // a ring building with a full-size field in its courtyard, and no stadium on the map
   for (const pitch of pitches) {
@@ -456,7 +456,7 @@ export function planStadiums(sources: StadiumSource[], options: PlanOptions): St
     const ring = blocks.find(b => b.rings.slice(1).some(hole => inRing(x, z, hole) && pitch.box.length * pitch.box.width > ringArea(hole) * 0.45));
     if (!ring) continue;
     used.add(pitch);
-    place([ring.rings[0]], blocks.filter(b => b === ring || b.rings[0].every(([a, c]) => inRing(a, c, ring.rings[0]))), pitch, false, null);
+    place(blocks.filter(b => b === ring || b.rings[0].every(([a, c]) => inRing(a, c, ring.rings[0]))), pitch, false, null);
   }
   return out;
 }

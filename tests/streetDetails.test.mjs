@@ -11,7 +11,7 @@ const { facadeWindows } = await import('../src/world3d/map/facadeGlass.ts');
 const { buildWorldTile } = await import('../src/world3d/tiles/worldTile.ts');
 const { buildRoadSurface, surfaceHeight } = await import('../src/world3d/tiles/roadSurface.ts');
 const { streetKerbs, streetCorners } = await import('../src/world3d/tiles/streetKerbs.ts');
-const { RAIL_HALF_GAUGE, TRACK_HALF, TRACK_REPEAT, RAIL_MAST_OFFSET, RAIL_CATENARY_HEIGHT } = await import('../src/world3d/tiles/roadStyle.ts');
+const { roadStyle, RAIL_HALF_GAUGE, TRACK_HALF, TRACK_REPEAT, RAIL_MAST_OFFSET, RAIL_CATENARY_HEIGHT } = await import('../src/world3d/tiles/roadStyle.ts');
 
 function transport(lines) {
   const zig = v => (v << 1) ^ (v >> 31);
@@ -47,6 +47,38 @@ function transport(lines) {
 const tile = { z: 14, x: 7808, y: 6190 };
 const k = tileSpan(tile.z) / 4096;
 const build = lines => buildWorldTile(transport(lines), tile, { dem: null, grid: 16, chunks: 1, inset: 0, region: 'Portugal' });
+
+test('a shallow merge has one continuous layer of asphalt even beyond the junction fade', () => {
+  const main = [[[1700, 2048], [2048, 2048], [2400, 2048]], 'motorway'];
+  const slip = [[[1700, 2092], [2000, 2054], [2048, 2048]], 'motorway'];
+  for (const lines of [[main, slip], [slip, main]]) {
+    const { roads, metersScale } = build(lines);
+    const { positions: p, index } = roads;
+    const half = roadStyle('motorway', '', false).width / (2 * metersScale);
+    // Sample whole transverse sections on both sides of the branch's last node.
+    for (const x of [1989.31, 2012.17, 2039.23]) {
+      const sections = [];
+      for (let t = 0; t < index.length; t += 3) {
+        const hits = [];
+        for (let j = 0; j < 3; j++) {
+          const a = 3 * index[t + j], b = 3 * index[t + (j + 1) % 3];
+          const u = p[a] - x * k, v = p[b] - x * k;
+          if (u * v < 0) hits.push(p[a + 2] + (p[b + 2] - p[a + 2]) * u / (u - v));
+        }
+        if (hits.length === 2) sections.push(hits.sort((a, b) => a - b));
+      }
+      sections.sort((a, b) => a[0] - b[0]);
+      let end = 2048 * k - half;
+      for (const [lo, hi] of sections) {
+        assert.ok(Math.abs(lo - end) < 0.001, `gap or overlap of ${lo - end} at x=${x}`);
+        end = hi;
+      }
+      const slope = x < 2000 ? 38 / 300 : 6 / 48;
+      const outside = (2054 + (2000 - x) * slope) * k + half * Math.hypot(1, slope);
+      assert.ok(Math.abs(end - outside) < 0.001, 'the outer shoulder survives the cut');
+    }
+  }
+});
 
 test('a motorway under construction contributes neither a deck nor a ramp to an open road', () => {
   const street = [[[1720, 2048], [2380, 2048]], 'minor'];

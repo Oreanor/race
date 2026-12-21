@@ -18,12 +18,12 @@ function session() {
   return Object.assign(Object.create(GameEngine.prototype), {
     car, vehicle: { position: [...place.coords], heading: 0, speed: 0 }, renderVehicle: { reset() {} }, collisions: new BuildingCollisions(),
     spawn: { spawnResolved: true, onSpawnSet() {} }, runReady: false, fuel: new FuelTank(car.fuel),
-    shops: {}, crime: { bankShut: new Map(), abandon() {} }, race: { dropFinish() {} },
+    shops: {}, crime: { bankShut: new Map(), abandon() {} }, race: { dropFinish() {}, cancelPreparation() {} },
     coins: { pickups: new Map(), syncRoadPickups() {} },
     combat: { wins: new Set(), vehicleContactTimes: new Map(), ensureTrafficMarkers() {} },
-    clearEventBots() {}, board: { placeEventBeacons() {} }, map: { features: () => [] }, feed: { indexSpawnRoads() {} },
+    clearEventBots() {}, board: { placeEventBeacons() {}, restoreTaken() {} }, map: { features: () => [] }, feed: { indexSpawnRoads() {} },
     trafficNetwork: { addFeatures() {}, flushRebuild() {} }, onFuelOut() {}, onEventOffer() {},
-    hauler: { release() {} }, jobs: { taxi: {}, busTour: {}, onRideOffer() {} },
+    hauler: { release() {} }, jobs: { clear() {}, onRideOffer() {} },
     onEventResult() {}, wanted: {}, keys: new Set(),
   });
 }
@@ -32,7 +32,7 @@ test('resume after a spawn timeout consumes saved progress once and changing the
   const game = session();
   const at = { position: [1, 2], heading: Math.PI / 2 };
   game.carry = { at, money: 321.9, hpRatio: 0, fuel: 0.25, loan: 12, story: 2,
-    garage: [], earnedTransport: [FIGHTER_ID], collected: ['a', 'a', 1] };
+    garage: [game.car.id], earnedTransport: [FIGHTER_ID], collected: ['a', 'a', 1] };
   assert.equal(game.snapshot(place), null);
   game.resumeFrom(at);
   assert.equal(game.bearing, 90);

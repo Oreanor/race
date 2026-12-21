@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { buildTile, DECK_RECESS, ROOF_STRIDE } from '../src/world3d/tiles/buildTile.ts';
 import { latFromMercator, lngFromMercator } from '../src/world3d/mercator.ts';
 import { insideFootprint, roofProfileOf } from '../src/world3d/map/footprintQuery.ts';
+import { SOUTHERN } from '../src/world3d/buildings/skins.ts';
 
 const pbf = readFileSync(new URL('./fixtures/coimbra-14-7808-6190.pbf', import.meta.url));
 const tile = { z: 14, x: 7808, y: 6190 };
@@ -62,7 +63,7 @@ test('the roof profile carries the stored eaves, peak and ridge as lng/lat', () 
       assert.deepEqual(roofProfileOf(f, b, cx, cy, 3), roof);
       const deck = roof.eaves - DECK_RECESS;
       const flat = { eaves: deck, peak: deck, half: 0, ridgeA: null, ridgeB: null };
-      for (const skin of [1, 2]) assert.deepEqual(roofProfileOf(f, b, cx, cy, skin), flat);
+      for (const skin of [1, 2, SOUTHERN]) assert.deepEqual(roofProfileOf(f, b, cx, cy, skin), flat);
       assert.deepEqual(roofProfileOf(f, b, cx, cy, 4), (f.pitchMask![b] & 16) ? roof : flat);
       assert.equal(roof.half, f.roofs[o + 6]);
       assert.equal(roof.ridgeA!.x, lngFromMercator(cx + f.roofs[o + 2]));

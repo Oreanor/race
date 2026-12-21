@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { registerBeastPaint } from './garagePaint.ts';
 import { mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORM_RADIUS, WORM_SCALE } from '../../game/mech/MechSpec.ts';
-import { WORM_RINGS, WORM_STATIONS, WormBody, type WormArch, type WormRingPose, type WormSlam } from '../../game/mech/Worm.ts';
+import { WORM_RINGS, WORM_STATIONS, WORM_SLAM_HIT, WormBody, type WormArch, type WormRingPose, type WormSlam } from '../../game/mech/Worm.ts';
 import { offsetPosition, type Position } from '../../game/VehicleController.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { dinoMaterials } from '../mech/mechModel.ts';
+import { frontEye } from '../mech/eyeSockets.ts';
 import {
   addPieces, arcRound, beastPieces, extruded, fuse, hingeHub, lathe, movePieces, pieceAt, ribbedBall, skinOver, skinPlate, type BeastPieces,
 } from '../mech/dinoParts.ts';
@@ -153,8 +154,9 @@ export class WormSilhouette {
       this.runs[i].copy(tangent);
       this.thick[i] = radius;
       this.under[i] = deep;
-      // any two directions square to the tube: it is round, so which way round them it starts does not matter
-      side.crossVectors(tangent, Math.abs(tangent.y) < 0.95 ? UP : ACROSS).normalize();
+      // Transport the cross-section down the tube. Switching axes at a steep pitch twists a strip.
+      if (i === 0) side.set(1, 0, 0).applyQuaternion(rings[0].group.quaternion);
+      side.addScaledVector(tangent, -side.dot(tangent)).normalize();
       over.crossVectors(side, tangent).normalize();
       for (let j = 0; j < SILHOUETTE_ROUND; j++) {
         const a = (j / SILHOUETTE_ROUND) * Math.PI * 2;
@@ -473,8 +475,11 @@ function mouthPieces(re: number) {
   // two red eyes on the face, over the mouth either side of the top jaw
   for (const a of [30 * DEG, 150 * DEG]) {
     const [x, y] = section(a, 0.79 * re);
-    into.joint.push(pieceAt(new THREE.BoxGeometry(0.24 * re, 0.07 * re, 0.04 * re), x, y, 0.215 * re, 0, 0, a + Math.PI / 2));
-    into.eye.push(pieceAt(new THREE.BoxGeometry(0.2 * re, 0.038 * re, 0.04 * re), x, y, 0.228 * re, 0, 0, a + Math.PI / 2));
+    const side = Math.sign(x);
+    const eye = frontEye(side, 0.33 * re);
+    const tilt = a - Math.PI / 2;
+    into.joint.push(pieceAt(eye.frame, x, y, 0.23 * re, 0, 0, tilt));
+    into.eye.push(pieceAt(eye.glass, x, y, 0.23 * re, 0, 0, tilt));
   }
   // the hinges: two lugs each, the pin's hubs outside them
   for (const angle of JAW_ANGLES) {
@@ -614,9 +619,10 @@ export function buildWorm(): WormModel {
   return { root, rings, joints, jaws, pincers, mouth, silhouette };
 }
 
-const Z = new THREE.Vector3(0, 0, 1);
 const UP = new THREE.Vector3(0, 1, 0);
 const ACROSS = new THREE.Vector3(1, 0, 0);
+const turn = new THREE.Quaternion();
+const previous = new THREE.Vector3();
 const direction = new THREE.Vector3();
 const centre = new THREE.Vector3();
 const tangent = new THREE.Vector3();
@@ -641,40 +647,94 @@ export class WormRig {
   private origin: Position | null = null;
   private base = 0;
   /** the way the head is leaning toward the sight, smoothed */
-  private aimLean: { e: number; n: number; u: number } | null = null;
-  /** underground, the outline shows (ours only; a bot's worm never goes under) */
+  private aimLean = new THREE.Vector3();
+  /** underground, the outline shows for the player's worm only */
   ghost = true;
 
+  private last = { rear: 0, peek: 0, arch: null as WormArch | null, slam: null as WormSlam | null };
+
   constructor(readonly model: WormModel) {}
+
+  copyPose(source: WormRig) {
+    this.body.copyPath(source.body);
+    this.last = structuredClone(source.last);
+    this.aimLean.copy(source.aimLean);
+    this.jawOpen = source.jawOpen;
+  }
 
   /**
    * `under`/`seq`: from the drive (into the ground and out again); `rear` 0…1 up on its tail;
    * `open` 0…1 how wide the jaws are wanted.
    */
   update(dt: number, position: Position, heading: number, altitude: number,
-    motion: { under?: boolean; seq?: number; speed?: number; rear?: number; peek?: number; open?: number; dead?: boolean;
-      arch?: WormArch | null; archSeq?: number; slam?: WormSlam | null;
+    motion: { under?: boolean; seq?: number; speed?: number; rear?: number; peek?: number; open?: number; dead?: boolean; fall?: number; bearing?: number;
+      arch?: WormArch | null; archSeq?: number; slam?: WormSlam | null; struggle?: number;
       /** where the sight is, ENU from the head's spot: the front leans a little that way */
       aim?: { e: number; n: number; u: number } | null }) {
     this.time += dt;
     this.origin = position;
     this.base = altitude;
-    if (!motion.dead) this.body.follow(dt, position, heading, altitude, Boolean(motion.under), motion.seq ?? 0, motion.speed ?? 0, motion.peek ?? 0, motion.archSeq ?? 0);
-    else if (!this.body.ready) this.body.reset(position, heading, altitude);
-    const peek = motion.dead ? 0 : motion.peek ?? 0;
-    this.poses = this.body.pose(position, altitude, heading, motion.dead ? 0 : motion.rear ?? 0, peek,
-      motion.dead ? {} : { arch: motion.arch, slam: motion.slam });
+    if (!motion.dead) {
+      this.body.follow(dt, position, heading, altitude, Boolean(motion.under), motion.seq ?? 0, motion.speed ?? 0, motion.peek ?? 0, motion.archSeq ?? 0);
+      this.last.rear = motion.rear ?? 0;
+      this.last.peek = motion.peek ?? 0;
+      this.last.arch = motion.arch ?? null;
+      this.last.slam = motion.slam ?? null;
+    } else if (!this.body.ready) this.body.reset(position, heading, altitude);
+    const { rear, peek, arch, slam } = this.last;
+    let strike = slam;
+    if (motion.dead && !arch && (rear || peek)) {
+      // Unroll from the planted end. If it was recoiling, run that same arc back to contact.
+      const p = slam?.p ?? 0;
+      strike = { bearing: slam?.bearing ?? motion.bearing ?? heading,
+        p: THREE.MathUtils.lerp(p, WORM_SLAM_HIT, motion.fall ?? 0) };
+    }
+    this.poses = this.body.pose(position, altitude, heading, rear, peek, { arch, slam: strike });
+    if (motion.dead && arch) {
+      const drop = THREE.MathUtils.smoothstep(motion.fall ?? 0, 0, 1) * WORM_RADIUS * 10;
+      for (const pose of this.poses) {
+        pose.u -= drop;
+        pose.depth = Math.max(pose.depth, -pose.u / WORM_RADIUS);
+      }
+    }
     this.leanAtAim(dt, motion);
     const sin = Math.sin(heading), cos = Math.cos(heading);
+    // The head is caught. A travelling bend runs down the loose body, with each
+    // segment attached to its neighbour at their shared joint.
+    if (motion.struggle) {
+      const strength = motion.struggle;
+      this.poses.forEach((pose, i) => {
+        const phase = this.time * 8 - WORM_STATIONS[i] * 0.092;
+        const yaw = heading + 0.58 * strength * Math.sin(phase);
+        const pitch = strength * (0.32 * Math.cos(phase) - 0.08);
+        pose.dir = { e: Math.sin(yaw) * Math.cos(pitch), n: Math.cos(yaw) * Math.cos(pitch), u: Math.sin(pitch) };
+        if (!i) return;
+        const front = this.poses[i - 1];
+        for (const axis of ['e', 'n', 'u'] as const) {
+          pose[axis] = front[axis] - (front.dir[axis] * WORM_RINGS[i - 1].length + pose.dir[axis] * WORM_RINGS[i].length) / 2;
+        }
+      });
+    }
     // ENU → the model's own frame (+z ahead along `heading`, +x to its left, +y up)
     const local = (e: number, n: number, u: number, out: THREE.Vector3) => out.set(n * sin - e * cos, u, n * cos + e * sin);
-    this.poses.forEach((pose, i) => {
+    // Keep the tail upright on turns. Carry its frame towards the head through each joint,
+    // so the stripes stay aligned even when several consecutive links point straight up.
+    for (let i = this.poses.length - 1; i >= 0; i--) {
+      const pose = this.poses[i];
       const ring = this.model.rings[i];
       local(pose.e, pose.n, pose.u, ring.group.position);
-      local(pose.dir.e, pose.dir.n, pose.dir.u, direction);
-      ring.group.quaternion.setFromUnitVectors(Z, direction.normalize());
+      local(pose.dir.e, pose.dir.n, pose.dir.u, direction).normalize();
+      const behind = this.model.rings[i + 1];
+      if (behind) {
+        turn.setFromUnitVectors(previous, direction);
+        ring.group.quaternion.multiplyQuaternions(turn, behind.group.quaternion);
+      } else {
+        const run = Math.hypot(direction.x, direction.z);
+        ring.group.rotation.set(-Math.atan2(direction.y, run), run > 1e-5 ? Math.atan2(direction.x, direction.z) : 0, 0, 'YXZ');
+      }
+      previous.copy(direction);
       ring.solid.visible = pose.depth < 0.985;
-    });
+    }
     // under the ground, see-through with its outline drawn (half way up or arching, what is still
     // under goes unseen: what stands out of the ground is the worm)
     const silhouette = this.model.silhouette;
@@ -696,36 +756,35 @@ export class WormRig {
     this.model.pincers.forEach(pincer => { pincer.rotation.x = pinch; });
   }
 
-  /**
-   * The front rings turn a little toward the sight. An arch and a slam keep the pose they were given.
-   * The share fades down the body, so the head leans and the rest of it barely follows.
-   */
-  private leanAtAim(dt: number, motion: { dead?: boolean; arch?: WormArch | null; slam?: WormSlam | null; aim?: { e: number; n: number; u: number } | null }) {
+  /** Ease the neck towards the sight and back when the sight goes away or a strike takes over.
+   * Each link rotates about its rear joint and carries the links ahead of it. */
+  private leanAtAim(dt: number, motion: { dead?: boolean; arch?: WormArch | null; slam?: WormSlam | null; aim?: Enu | null }) {
     const aim = !motion.dead && !motion.arch && !motion.slam ? motion.aim : null;
     const head = this.poses[0];
-    if (!aim || !head || head.depth > 0.85) { this.aimLean = null; return; }
-    const te = aim.e - head.e, tn = aim.n - head.n, tu = aim.u - head.u;
-    const len = Math.hypot(te, tn, tu);
-    if (len < 2) return;
-    const want = { e: te / len, n: tn / len, u: tu / len };
-    const lean = this.aimLean ?? { ...head.dir };
-    const s = 1 - Math.exp(-dt * 5);
-    lean.e += (want.e - lean.e) * s;
-    lean.n += (want.n - lean.n) * s;
-    lean.u += (want.u - lean.u) * s;
-    const leanLen = Math.hypot(lean.e, lean.n, lean.u) || 1;
-    lean.e /= leanLen; lean.n /= leanLen; lean.u /= leanLen;
-    this.aimLean = lean;
-    const share = [0.32, 0.2, 0.1, 0.04];
-    for (let i = 0; i < share.length && i < this.poses.length; i++) {
-      const pose = this.poses[i];
-      if (pose.depth > 0.9) continue;
-      const k = share[i];
-      const e = pose.dir.e + (lean.e - pose.dir.e) * k;
-      const n = pose.dir.n + (lean.n - pose.dir.n) * k;
-      const u = pose.dir.u + (lean.u - pose.dir.u) * k;
-      const d = Math.hypot(e, n, u) || 1;
-      pose.dir = { e: e / d, n: n / d, u: u / d };
+    direction.set(0, 0, 0);
+    if (aim) direction.set(aim.e - head.e, aim.n - head.n, aim.u - head.u);
+    if (direction.lengthSq() < 4) direction.set(0, 0, 0);
+    else direction.normalize().multiplyScalar(1 - THREE.MathUtils.smoothstep(head.depth, 0.05, 0.6));
+    const lean = this.aimLean.lerp(direction, 1 - Math.exp(-dt * (aim ? 6 : 16)));
+    const weight = lean.length();
+    if (weight < 1e-4) return;
+    const share = [0.29, 0.13, 0.045];
+    let de = 0, dn = 0, du = 0;
+    for (let i = share.length - 1; i >= 0; i--) {
+      const pose = this.poses[i], dir = pose.dir;
+      const k = share[i] * (1 - THREE.MathUtils.smoothstep(pose.depth, 0.1, 0.7));
+      direction.set(dir.e, dir.n, dir.u).multiplyScalar(1 - k * weight).addScaledVector(lean, k).normalize();
+      const half = WORM_RINGS[i].length / 2;
+      const e = (direction.x - dir.e) * half, n = (direction.y - dir.n) * half, u = (direction.z - dir.u) * half;
+      pose.e += de + e;
+      pose.n += dn + n;
+      pose.u += du + u;
+      de += 2 * e;
+      dn += 2 * n;
+      du += 2 * u;
+      dir.e = direction.x;
+      dir.n = direction.y;
+      dir.u = direction.z;
     }
   }
 

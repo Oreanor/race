@@ -11,6 +11,7 @@ export function driver(data, at, tile = data.tile) {
   const live = { tile, data };
   const world = Object.assign(Object.create(WorldTiles.prototype), {
     options: { grid: 64 }, liveAt: () => live, tiles: new Map([['test', live]]), footprintQuery: 0,
+    landmarkGrounds: new Map(),
   });
   if (!data.buildings) world.eachFootprint = () => {};
   const collisions = new BuildingCollisions();

@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 
 // Both the rebuilt panes and glass embedded in the body use the car's Phong
-// lighting and city reflection. An opaque, dark base hides the empty interior.
-export const glassTint = new THREE.Color('#293945');
+// lighting and city reflection. The opaque blue-grey tint conceals the hollow shell.
+export const glassTint = new THREE.Color('#577b99');
 export const carFinish = { shininess: 96, specular: new THREE.Color('#d8dde8') };
 export const glassCoat = 0.85;
 

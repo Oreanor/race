@@ -74,6 +74,7 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
   const uniform = { value: amount }, mirrored = { value: mirror }, coated = { value: coat };
   // Compile out the metal skyline and the extra point-light loop on bodies and glass.
   const lacquerOnly = () => uniform.value === 0 && mirrored.value === 0;
+  const chrome = material.name === 'chrome';
   const floor = { value: matte?.floor ?? new THREE.Vector4() }, top = { value: matte?.top ?? 0 };
   material.userData.metalSheen = uniform;
   material.userData.metalMirror = mirrored;
@@ -139,7 +140,7 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
           #else
             vec3 sheenSun = vec3(0.0, 1.0, 0.0);
           #endif
-          ${clear ? '' : metalReflection}
+          ${clear ? '' : metalReflection(chrome)}
           if (uSheenCoat > 0.0) {
             float sheenCoat = uSheenCoat * mix(${(clear ? CLEAR_FACE : COAT_FACE).toFixed(3)}, 1.0, grazing4);
             ${matte ? /* glsl */ `// rubber stays dull, and loses the lamps' glint as well
@@ -162,7 +163,7 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
         }
         #include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => priorKey() + (lacquerOnly() ? '|lacquer' : '|sheen') + (matte ? '-matte' : '');
+  material.customProgramCacheKey = () => priorKey() + (lacquerOnly() ? '|lacquer' : '|sheen') + (matte ? '-matte' : '') + (chrome ? '-chrome' : '');
   material.needsUpdate = true;
   return material;
 }
@@ -231,8 +232,17 @@ const metalSky = /* glsl */ `
   }
 `;
 
-const metalReflection = /* glsl */ `
+const metalReflection = (chrome: boolean) => /* glsl */ `
   vec3 sheenAround = sheenCity(sheenR, sheenSun);
+  ${chrome ? `// A vertical cylinder reflects a single elevation all the way around.
+  // Give the street a few vertical walls and open gaps in the reflected azimuth.
+  float wall = dot(sheenR.xz, vec2(0.8, 0.6));
+  float width = clamp(0.55 * fwidth(wall), 0.025, 0.32);
+  float shade = smoothstep(-width, width, wall + 0.32);
+  float gap = 1.0 - smoothstep(0.05, 0.15 + width, abs(wall - 0.48));
+  vec3 blocks = mix(vec3(0.035,0.043,0.06),vec3(0.72,0.78,0.86),shade);
+  blocks = mix(blocks,vec3(1.45,1.49,1.54),gap);
+  sheenAround = mix(sheenAround, blocks, 0.93 * (1.0 - smoothstep(0.67,0.95,abs(sheenR.y))));` : ''}
   outgoingLight -= (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * uSheenMirror;
   vec3 sheenTint = mix(diffuseColor.rgb, vec3(1.0), grazing4 * grazing * 0.85);
   outgoingLight = outgoingLight * (1.0 - 0.45 * uSheen) + sheenAround * sheenDay * sheenTint * uSheen;

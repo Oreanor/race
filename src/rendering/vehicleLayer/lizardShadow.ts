@@ -43,22 +43,31 @@ const DIRECTIONS: readonly (readonly [number, number, number])[] = (() => {
  * copy of a car shares it: worked out once, where every car coming within reach scanned its
  * meshes again (15-60 ms each, a long frame as traffic drove up). Read only: never change one.
  */
-const probeCache = new WeakMap<THREE.BufferGeometry, THREE.Vector3[]>();
+const probeCache = new WeakMap<THREE.BufferGeometry, THREE.Vector3[][]>();
+/** A single mesh may include a tail and wings. Project their outlines separately
+ * so a convex hull cannot fill all the empty space between them. */
+const sections = new WeakMap<THREE.BufferGeometry, (x: number, y: number, z: number) => number>();
+export function splitSilhouette(geometry: THREE.BufferGeometry, section: (x: number, y: number, z: number) => number) {
+  sections.set(geometry, section);
+}
 function probesOf(geometry: THREE.BufferGeometry) {
   let points = probeCache.get(geometry);
   if (points) return points;
   const vertices = geometry.getAttribute('position');
   const count = DIRECTIONS.length;
-  const best = new Float64Array(count).fill(-Infinity), candidate = new Int32Array(count);
+  const section = sections.get(geometry);
+  const groups: { best: Float64Array; candidate: Int32Array }[] = [];
   for (let i = 0; i < vertices.count; i++) {
     const x = vertices.getX(i), y = vertices.getY(i), z = vertices.getZ(i);
+    const index = section ? section(x, y, z) : 0;
+    const { best, candidate } = groups[index] ??= { best: new Float64Array(count).fill(-Infinity), candidate: new Int32Array(count) };
     for (let d = 0; d < count; d++) {
       const n = DIRECTIONS[d];
       const dot = n[0] * x + n[1] * y + n[2] * z;
       if (dot > best[d]) { best[d] = dot; candidate[d] = i; }
     }
   }
-  points = [...new Set(candidate)].map(i => new THREE.Vector3().fromBufferAttribute(vertices, i));
+  points = groups.map(({ candidate }) => [...new Set(candidate)].map(i => new THREE.Vector3().fromBufferAttribute(vertices, i)));
   probeCache.set(geometry, points);
   return points;
 }
@@ -135,8 +144,9 @@ export class LizardShadow {
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.generateMipmaps = false;
     shadowParts(model, mesh => {
-      const points = probesOf(mesh.geometry);
-      this.parts.push({ mesh, points, projected: points.map(() => ({ x: 0, y: 0 })), hull: [] });
+      probesOf(mesh.geometry).forEach(points => {
+        this.parts.push({ mesh, points, projected: points.map(() => ({ x: 0, y: 0 })), hull: [] });
+      });
     });
   }
 

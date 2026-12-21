@@ -5,16 +5,17 @@ import { LIZARD_BODY_EXTENSION, LIZARD_BODY_LENGTH, LIZARD_SCALE, LIZARD_TAIL_LE
 import { solveTwoBone } from '../../game/mech/legIK.ts';
 import { dinoMaterials, headlampBeam } from '../mech/mechModel.ts';
 import {
-  addPieces, arcRound, beastPieces, extruded, fuse, headLoop, hingeHub, limbHousing, movePieces,
-  pieceAt, ringAt, ringLoop, ringSkin, skinOver, skinPlate, slitEye, slitLampPosition, talon, type BeastPieces, type Ring,
+  addPieces, arcRound, beastPieces, extruded, footPlate, fuse, headLoop, hingeHub, limbHousing, movePieces,
+  pieceAt, ringAt, ringLoop, ringSkin, skinOver, skinPlate, talon, type BeastPieces, type Ring,
 } from '../mech/dinoParts.ts';
 import { spiderHip, spiderPartMatrix, type SpiderLeg, type SpiderModel } from './spiderModel.ts';
+import { beastEyes, eyeGlow } from '../mech/eyeSockets.ts';
 import { setEyeBeams } from '../effects/eyeHeadlights.ts';
 
 // The mech lizard, a gecko in the T-rex's colours: a low body of twelve-sided armour sleeves, swelling at the waist
 // and closing in to the shoulders and on into the tail's seven, which taper to a point. Its paint as it always had it:
 // one amber stripe down the spine, gunmetal under the belly and in panels on the flanks with glowing slits under them, a
-// broad stripe over the crown, amber cheeks, red slit eyes, a gunmetal jaw. The legs turn in round housings on the
+// broad stripe over the crown, amber cheeks, inset red eyes, a gunmetal jaw. The legs turn in round housings on the
 // flanks, the bones round at every joint with hubs at the knees and ankles; the feet splayed, five long slim toes
 // with pads and steel claws.
 
@@ -35,24 +36,30 @@ const SWIM_REAR_DROP = -0.12;
 
 /** The skull's sections from the back of the head to the nose: [z, half across, underside, top]. */
 const SKULL = [[-0.62, 0.55, -0.32, 0.42], [-0.5, 1.0, -0.52, 0.72], [-0.3, 1.28, -0.6, 0.85], [0.1, 1.35, -0.62, 0.88],
-  [0.86, 1.35, -0.62, 0.87], [1.25, 1.31, -0.61, 0.68], [1.75, 1.1, -0.6, 0.42], [2.2, 0.86, -0.59, 0.24],
-  [2.5, 0.66, -0.58, 0.11], [2.64, 0.48, -0.57, 0.02], [2.71, 0.26, -0.55, -0.07]];
+  [0.86, 1.35, -0.62, 0.82], [1.25, 1.31, -0.61, 0.735], [1.75, 1.1, -0.6, 0.56], [2.2, 0.86, -0.59, 0.34],
+  [2.5, 0.66, -0.58, 0.15], [2.64, 0.48, -0.57, 0.025], [2.71, 0.26, -0.55, -0.1]];
 /** how square the skull is over the top and underneath (see headLoop) */
 const SKULL_ROUND = 0.42, SKULL_FLAT = 0.75;
-/** The lower jaw's, in the head's frame: [z, half across, underside, top] (its top flush with the skull's underside). */
-const JAW = [[-0.36, 0.78, -0.96, -0.62], [0.3, 0.88, -1.02, -0.62], [1.2, 0.86, -1.02, -0.62], [1.8, 0.68, -0.93, -0.6],
-  [2.25, 0.48, -0.82, -0.59], [2.52, 0.28, -0.72, -0.58]];
-/** Where the jaw's hinge is in the head. */
-const JAW_HINGE = { y: -0.63, z: -0.2 };
+/** Both hubs and the moving jaw use this axis, in the head's frame. */
+const JAW_HINGE = { y: -0.44, z: -0.12 };
 
 /** Between the rows of a table of sections, the section at `z`. */
 const sectionAt = (table: number[][]) => (z: number) => {
-  const i = THREE.MathUtils.clamp(table.findIndex(([at]) => at > z), 1, table.length - 1);
+  const next = table.findIndex(([at]) => at >= z);
+  const i = next < 0 ? table.length - 1 : Math.max(1, next);
   const [z0, ...a] = table[i - 1], [z1, ...b] = table[i], t = THREE.MathUtils.clamp((z - z0) / (z1 - z0), 0, 1);
   const [half, bottom, top] = a.map((value, j) => THREE.MathUtils.lerp(value, b[j], t));
   return { half, bottom, top };
 };
-const headAt = sectionAt(SKULL), jawAt = sectionAt(JAW);
+const headAt = sectionAt(SKULL);
+/** A rounded chin tucked inside the upper row of teeth. Leave a narrow seam when closed. */
+const JAW = [
+  [-0.39, 0.62, -0.76, -0.53], [-0.24, 1.02, -0.91, -0.46], [JAW_HINGE.z, 1.17, -0.97, JAW_HINGE.y],
+  ...[[0.1, 1.15, -1.02], [0.48, 1.08, -1.06], [0.86, 1.07, -1.05], [1.25, 1.02, -1.01],
+    [1.75, 0.84, -0.94], [2.2, 0.64, -0.87], [2.42, 0.51, -0.83], [2.52, 0.39, -0.78], [2.56, 0.25, -0.72]]
+    .map(([z, half, bottom]) => [z, half, bottom, headAt(z).bottom - 0.038]),
+];
+const jawAt = sectionAt(JAW);
 
 /** On the twelve-sided skin over `rings` (back to front): the point at angle `a` (0 the left flank, π/2 the top), `z` along, `lift` out off its face. */
 const onSkin = (rings: Ring[]) => (a: number, z: number, lift: number) => {
@@ -154,9 +161,9 @@ function shinPieces() {
  * knuckle, a broad pad under its end and a small steel claw hooked down off it, as a gecko's. */
 function footPieces() {
   const into = beastPieces();
-  into.joint.push(extruded([[-0.44, 0], [0.42, 0], [0.45, 0.06], [-0.47, 0.06]], 0.74, 0.02));
-  into.dark.push(extruded([[-0.42, 0.04], [0.38, 0.04], [0.42, 0.15], [0.26, 0.27], [-0.22, 0.3], [-0.44, 0.17]], 0.64, 0.05));
-  into.under.push(extruded([[-0.46, 0.14], [-0.3, 0.32], [-0.08, 0.33], [-0.1, 0.26], [-0.28, 0.24], [-0.4, 0.12]], 0.56, 0.02));
+  into.joint.push(footPlate([[-0.47, 0.14, 0, 0.06], [-0.28, 0.32, 0, 0.06], [0.18, 0.37, 0, 0.06], [0.44, 0.25, 0, 0.06]], 0.02));
+  into.dark.push(footPlate([[-0.44, 0.13, 0.04, 0.17], [-0.22, 0.31, 0.04, 0.3], [0.22, 0.32, 0.04, 0.27], [0.42, 0.23, 0.04, 0.15]], 0.05));
+  into.under.push(footPlate([[-0.46, 0.12, 0.12, 0.18], [-0.3, 0.26, 0.18, 0.32], [-0.2, 0.29, 0.25, 0.35], [-0.08, 0.19, 0.26, 0.33]], 0.02));
   // the tongue: round about the ankle's hinge, flaring onto the instep, the pin through it
   into.armor.push(extruded([...arcRound(ANKLE, 0.18, 0, Math.PI, 10), [-0.28, 0.2], [0.26, 0.2]], 0.22, 0.03));
   into.steel.push(new THREE.CylinderGeometry(0.075, 0.075, 0.34, 12).rotateZ(Math.PI / 2).translate(0, ANKLE, 0));
@@ -178,6 +185,7 @@ function footPieces() {
 
 /** Every lizard's parts, by name: each material's pieces as one geometry, shared by them all (paint has no say in them). */
 const shapes = new Map<string, [keyof BeastPieces, THREE.BufferGeometry][]>();
+let face: ReturnType<typeof beastEyes> | undefined;
 
 /** The lizard keeps its own livery whatever the faction paint: the T-rex's (the team shows on its markers). */
 export function buildLizard(_paint?: string, _accent?: string) {
@@ -263,7 +271,7 @@ export function buildLizard(_paint?: string, _accent?: string) {
   });
 
   // ── neck and head: a ribbed black neck out of the chest's front; a broad flat skull, level over the brain case and
-  // sloping to a blunt nose, a broad amber stripe over the crown and down the forehead, amber cheeks, red slit eyes,
+  // sloping to a blunt nose, a broad amber stripe over the crown and down the forehead, amber cheeks, inset red eyes,
   // steel teeth over a gunmetal jaw on round hubs, a nozzle under the nose for the fire
   lay(neck, 'neck', () => {
     const into = beastPieces();
@@ -271,73 +279,84 @@ export function buildLizard(_paint?: string, _accent?: string) {
     into.joint.push(ringSkin(ribs));
     return into;
   });
+  const sockets = face ??= beastEyes(
+    skinOver(SKULL.map(([z, half, bottom, top]) => headLoop(16, half, bottom, top, z, SKULL_ROUND, SKULL_FLAT)), 0.5),
+    1.125, 0.25);
   lay(head, 'head', () => {
     const into = beastPieces();
-    into.armor.push(skinOver(SKULL.map(([z, half, bottom, top]) => headLoop(16, half, bottom, top, z, SKULL_ROUND, SKULL_FLAT)), 0.5));
+    into.armor.push(sockets.shell);
+    into.joint.push(sockets.frame);
     // the stripe over the crown and half way down the snout, narrowing to the front as the face does
     const CROWN = { back: -0.45, front: 1.75, wide: 0.95, narrow: 0.7 };
     into.stripe.push(skinPlate((u, v, lift) => {
       const z = THREE.MathUtils.lerp(CROWN.back, CROWN.front, v), wide = THREE.MathUtils.lerp(CROWN.wide, CROWN.narrow, v);
       return skull.point(skull.overAt((u - 0.5) * wide, z), z, lift);
     }, 0.07, 0.03, [0.03, 0.015], 8, 16));
+    // Wide dark lip under the curved cheek to seat the row of teeth.
+    into.joint.push(skinOver(SKULL.slice(2, -1).map(([z, half, bottom]) =>
+      headLoop(16, 0.925 * half, bottom - 0.02, bottom + 0.24, z, 0.45, 1)), 0.42));
+    const { y, z } = JAW_HINGE;
+    hingeHub(into, y, z, 0.24, skull.point(skull.flankAt(y, z), z, 0).x - 0.04, true, true, 0.5);
     for (const side of [-1, 1]) {
       // an amber plate on the cheek behind the eye
       into.stripe.push(skinPlate((u, v, lift) => {
-        const z = THREE.MathUtils.lerp(-0.08, 0.78, v), y = THREE.MathUtils.lerp(-0.3, 0.12, u);
+        const z = THREE.MathUtils.lerp(-0.045, 0.79 - 0.21 * u, v), y = THREE.MathUtils.lerp(-0.32, 0.09, u) + 0.055 * v;
         return skull.point(skull.flankAt(y, z, side), z, lift);
       }, 0.06, 0.025, [0.06, 0.03], 6, 8));
-      // the jaw's hinge: a hub low on the cheek
-      hingeHub(into, -0.44, -0.12, 0.24, skull.point(skull.flankAt(-0.44, -0.12), -0.12, 0).x - 0.04, true, true, 0.5);
       // two nostrils on top of the nose
-      into.joint.push(pieceAt(new THREE.BoxGeometry(0.07, 0.05, 0.2), side * 0.22, headAt(2.42).top - 0.005, 2.42, 0, side * 0.3, 0));
-      // steel teeth along the mouth, hanging over the jaw's flanks, two longer fangs at the front
-      for (let k = 0; k < 7; k++) {
-        const z = 0.5 + k * 0.27, tall = (k % 2 ? 0.13 : 0.17) * (1 - 0.03 * k);
-        into.steel.push(pieceAt(new THREE.ConeGeometry(0.055, tall, 4).rotateY(Math.PI / 4).rotateZ(Math.PI), side * (jawAt(z).half + 0.03), JAW_HINGE.y + 0.03 - tall / 2, z));
+      into.joint.push(skinPlate((u, v, lift) => {
+        const z = 2.26 + 0.2 * v, x = side * (0.25 + 0.09 * u - 0.08 * v);
+        return skull.point(skull.overAt(x, z), z, lift);
+      }, 0.02, 0.009, [0.1, 0.07], 2, 3));
+      // The side teeth straddle the lower jaw. The long pair closes ahead of the chin.
+      for (let k = 0; k < 8; k++) {
+        const z = 0.48 + k * 0.27, tall = (k % 2 ? 0.17 : 0.21) * (1 - 0.025 * k);
+        into.steel.push(pieceAt(new THREE.ConeGeometry(0.073, tall, 5).rotateZ(Math.PI),
+          side * (jawAt(z).half + 0.075), headAt(z).bottom + 0.04 - tall / 2, z));
       }
-      into.steel.push(pieceAt(new THREE.ConeGeometry(0.065, 0.24, 4).rotateY(Math.PI / 4).rotateZ(Math.PI), side * 0.2, JAW_HINGE.y + 0.03 - 0.12, 2.4));
+      into.steel.push(pieceAt(new THREE.ConeGeometry(0.072, 0.24, 5).rotateZ(Math.PI),
+        side * 0.23, headAt(2.62).bottom + 0.04 - 0.12, 2.62));
     }
-    // the furnace inside the mouth, seen when it opens
-    into.glow.push(new THREE.BoxGeometry(1.0, 0.05, 1.6).translate(0, JAW_HINGE.y + 0.02, 1.2));
+    // A recessed, tapered furnace, visible between the two rows only while spitting.
+    into.glow.push(skinOver([0.24, 0.55, 1.38, 1.92].map(z => {
+      const { half, bottom } = headAt(z);
+      return headLoop(8, half * 0.34, bottom - 0.037, bottom + 0.02, z);
+    }), 0.4));
     return into;
   });
   const jaw = joint(head, 'lizard-jaw', JAW_HINGE.z, JAW_HINGE.y);
   lay(jaw, 'jaw', () => {
     const into = beastPieces();
-    into.under.push(skinOver(JAW.map(([z, half, bottom, top]) => headLoop(16, half, bottom, top + 0.01, z, 0.85, 0.35)), 0.5));
-    for (const side of [-1, 1]) for (let k = 0; k < 6; k++) {
-      const z = 0.64 + k * 0.27;
-      into.steel.push(pieceAt(new THREE.ConeGeometry(0.05, 0.12, 4).rotateY(Math.PI / 4), side * (jawAt(z).half - 0.12), -0.62 + 0.06, z));
+    into.under.push(skinOver(JAW.map(([z, half, bottom, top]) => headLoop(16, half, bottom, top, z, 0.85, 0.32)), 0.42));
+    into.joint.push(skinOver(JAW.slice(3, -1).map(([z, half, , top]) =>
+      headLoop(12, half * 0.93, top - 0.08, top + 0.025, z, 0.88)), 0.4));
+    for (const side of [-1, 1]) for (let k = 0; k < 7; k++) {
+      const z = 0.615 + k * 0.27, { half, top } = jawAt(z);
+      into.steel.push(pieceAt(new THREE.ConeGeometry(0.057, 0.155, 5), side * (half - 0.15), top + 0.03, z));
     }
-    into.glow.push(new THREE.BoxGeometry(0.9, 0.05, 1.5).translate(0, -0.61, 1.1));
+    into.glow.push(skinOver([0.36, 0.6, 1.35, 1.82].map(z => {
+      const { half, top } = jawAt(z);
+      return headLoop(8, half * 0.34, top - 0.02, top + 0.03, z);
+    }), 0.4));
     movePieces(into, new THREE.Matrix4().makeTranslation(0, -JAW_HINGE.y, -JAW_HINGE.z));
     return into;
   });
   const muzzle = joint(head, 'lizard-fire-muzzle', 2.42, -0.53);
   const fireExit = joint(muzzle, 'lizard-fire-exit', 0.34);
-  const eyeOff = eye.color.clone();
-  const EYE = { z: 1.05, y: 0.3 };
-  const makeEye = (side: number) => {
-    // a red slit set flush into the flank, under the edge of the crown
-    const theta = skull.flankAt(EYE.y, EYE.z), at = skull.point(theta, EYE.z, 0), out = skull.point(theta, EYE.z, 1).sub(at);
-    const turn = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), out);
-    const socket = new THREE.Group();
-    socket.position.set(side * at.x, at.y, at.z);
-    // (the right one the left's mirror image)
-    socket.quaternion.set(turn.x, side * turn.y, side * turn.z, turn.w);
-    head.add(socket);
-    socket.add(slitEye(mats.joint, eye, side, 1.2));
+  const glass = new THREE.Mesh(sockets.glass, eye);
+  glass.userData.shared = true;
+  head.add(glass);
+  const makeEye = (lamp: THREE.Vector3) => {
     const beam = headlampBeam(6);
     beam.name = 'lizard-eye-headlight';
-    // the beam leaves the front of the eye, at its height (the head carries it, so it turns with the head)
-    beam.position.copy(slitLampPosition(socket, side, 1.2));
+    beam.position.copy(lamp);
     beam.rotation.x = 0.24;
     // as wide as the light it casts on the ground (the shader's cone: ~24° across, ~20° up and down)
     beam.scale.set(4.1, 3.36, 1.5);
     head.add(beam);
     return beam;
   };
-  const eyeLamps: [ReturnType<typeof headlampBeam>, ReturnType<typeof headlampBeam>] = [makeEye(-1), makeEye(1)];
+  const eyeLamps: [ReturnType<typeof headlampBeam>, ReturnType<typeof headlampBeam>] = [makeEye(sockets.lamps[0]), makeEye(sockets.lamps[1])];
   const rocketMuzzles: THREE.Group[] = [];
 
   // ── tail: seven sleeves going on from the hips, each smaller than the last and reaching forward under the lip of
@@ -424,16 +443,31 @@ export function buildLizard(_paint?: string, _accent?: string) {
   });
   let backPitch = 0;
   let spit = 0;
+  let fallen: THREE.Euler[] | undefined;
+  const spine = [rear, neck, head, jaw, ...tail];
   const model = {
     root, hull, armor: mats.armor, legData: legs.map(leg => leg.spec), guns: [], rocketMuzzles,
     bodyDrop: BODY_DROP, legScale: LEG_SCALE, swingLimit: 2, pitchFollow: 64, fireMuzzle: fireExit, rear, neck, head, tail, eyeLamps,
     setHeadlights(night) {
       // lit as headlamps the red goes on toward white, as the T-rex's
       const level = THREE.MathUtils.smoothstep(night, 0.03, 0.45);
-      eye.color.setRGB(eyeOff.r + 5.2 * level, eyeOff.g + 4.2 * level, eyeOff.b + 3.2 * level);
+      eyeGlow(level, eye.color);
       setEyeBeams(eyeLamps, night, 0.10);
     },
     spit() { spit = 1; },
+    slumpDrop: 2.05, slumpFootY: -0.17, slumpBodyShare: 0.76,
+    slump(amount, body) {
+      fallen ??= spine.map(link => link.rotation.clone());
+      const pitch = [0.078, -0.415, 0.345, 0, -0.11, -0.017];
+      const side = Math.sign(fallen[0].y || fallen[4].y) || 1;
+      spine.forEach((joint, i) => {
+        const from = fallen![i];
+        const delay = (i - 4) * 0.055;
+        const t = i < 4 ? body : THREE.MathUtils.smoothstep(amount, delay, 0.66 + delay);
+        const yaw = i < 4 ? 0 : side * 0.11 * Math.sin((i - 2) * 0.67);
+        joint.rotation.set(THREE.MathUtils.lerp(from.x, pitch[i] ?? 0, t), THREE.MathUtils.lerp(from.y, yaw, t), from.z * (1 - t));
+      });
+    },
     pose,
     articulate({ dt, time, travel, turn, pitch, aim, gripping, swim }) {
       const ease = (current: number, target: number, response = 9) => current + (target - current) * (1 - Math.exp(-dt * response));
@@ -467,7 +501,7 @@ export function buildLizard(_paint?: string, _accent?: string) {
       const yaw = look ? THREE.MathUtils.clamp(Math.atan2(look.x, look.z), -1.38, 1.38) : -steer * 0.58;
       const tilt = look ? THREE.MathUtils.clamp(-Math.atan2(look.y, Math.hypot(look.x, look.z)), -0.9, 0.86) : 0;
       neck.rotation.y = ease(neck.rotation.y, yaw * 0.48 - steer * 0.13, 13);
-      neck.rotation.x = ease(neck.rotation.x, tilt * 0.42 - Math.cos(wave) * pace * 0.08, 13);
+      neck.rotation.x = ease(neck.rotation.x, tilt * 0.42 - (gripping ? 0 : 0.065) - Math.cos(wave) * pace * 0.08, 13);
       head.rotation.y = ease(head.rotation.y, yaw * 0.52 + Math.sin(wave) * pace * 0.09, 15);
       head.rotation.x = ease(head.rotation.x, tilt * 0.58, 15);
       spit = Math.max(0, spit - dt * 5.5);

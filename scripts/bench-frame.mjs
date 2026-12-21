@@ -2,6 +2,7 @@
 // and the Next server launched by this script are used.
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -95,7 +96,7 @@ const port = portProbe.address().port;
 portProbe.close();
 const origin = 'http://127.0.0.1:' + port;
 const profile = await mkdtemp(join(tmpdir(), 'cityrider-frame-'));
-const server = spawn(process.execPath, ['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p',String(port)],
+const server = spawn(process.execPath, [fileURLToPath(import.meta.resolve('next/dist/bin/next')),'start','-H','127.0.0.1','-p',String(port)],
   { windowsHide:true, stdio:'inherit' });
 let browser, ws, send;
 async function until(fn, ms) {
@@ -327,6 +328,14 @@ try {
   if(indexCheck)console.log('indexCheck',JSON.stringify(await evaluate('checkChunkInstall()')));
   if(surfaceCheck)console.log('surfaceCheck',JSON.stringify(await evaluate('reportSurfaces(true)')));
   const key=type=>send('Input.dispatchKeyEvent',{type,code:'KeyW',key:'w',windowsVirtualKeyCode:87});
+  // A new profile must pay for its starter before W can leave the showroom.
+  await until(() => evaluate(`(() => {
+    const g = window.__cityRider;
+    if (g?.garage?.has(g.car.id)) return true;
+    const buy = document.querySelector('.intro .car-buy button:first-child:not(:disabled)');
+    if (g?.runStarted && buy) buy.click();
+    return false;
+  })()`), 30000);
   if (process.argv.includes('--fixed') || process.argv.includes('--fixed-pose')) await evaluate(`__cityRider.resumeFrom({
     position:[-8.429941534996033,40.21217853734595],heading:-0.604
   })`);

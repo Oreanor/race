@@ -5,12 +5,13 @@ import * as THREE from 'three';
 import { eastNorth, metersBetween } from '../../game/meters.ts';
 import { offsetPosition, type Position } from '../../game/VehicleController.ts';
 import { solveTwoBone } from '../../game/mech/legIK.ts';
-import { LIZARD_GRIP_TIME, SPIDER_BODY_DROP, type LizardWallGrip } from '../../game/Spider.ts';
+import { LIZARD_GRIP_TIME, LIZARD_SWIM, SPIDER_BODY_DROP, type LizardWallGrip } from '../../game/Spider.ts';
 import type { FocusLamps } from '@/world3d/map/ThreeMap';
 import type { Enu } from '../effects/WorldParticles.ts';
 import { boxesAim, rigToEnu } from '../mech/bodyAim.ts';
 import { eyeLampPose, setEyeBeams } from '../effects/eyeHeadlights.ts';
 import { headlampBeam } from '../mech/mechModel.ts';
+import { eyeGlow } from '../mech/eyeSockets.ts';
 import { modelFloor } from './modelFloor.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen } from '../metalSheen.ts';
@@ -31,8 +32,12 @@ export type SpiderLeg = {
 };
 
 export type SpiderMotion = { crouch: number; airborne: boolean; jumpSpread?: number; wallGrip?: LizardWallGrip;
+  /** Lifted by a tractor beam, 0 at touchdown and 1 while struggling. */
+  struggle?: number;
   /** the dragon on the wing (not a jump or a fall), rolled `bank` into its turn */
   flying?: boolean;
+  /** the dragon hanging in the air (taking off, coming down to land): its wings beat quick and deep */
+  hover?: boolean;
   /** the dragon on its run-up: its legs go round a stride by themselves (see SpiderModel.runPhases) */
   run?: { phase: number; stride: number; gallop: number }; bank?: number;
   /** the lizard afloat: its legs thrash round a run (`run`), its body and tail wave like a snake's */
@@ -60,6 +65,7 @@ export type SpiderModel = {
   /** Dead: how far the body sinks (model units, down), whether the feet stay where they stood
    * (it settles onto bent legs rather than sprawling), and what else goes limp with it (0…1). */
   slumpDrop?: number;
+  slumpFootY?: number;
   /** A four-legged animal's walk: the legs (by index) one after another in this order, each
    * setting off as the one before comes down, instead of the spider's alternating tripods. */
   gaitOrder?: number[];
@@ -125,9 +131,7 @@ export function buildSpider(color: string, _accent?: string) {
   const belly = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_PANEL, metalness: 0.35, roughness: 0.5, flatShading: true })), 0.45);
   const hardware = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: '#6a6c6e', metalness: 0.75, roughness: 0.36, flatShading: true })), 0.65);
   const black = blackMaterial();
-  const eyes = new THREE.MeshBasicMaterial({ color: '#ff4136' });
-  const eyesOff = eyes.color.clone();
-  const eyesOn = new THREE.Color().setRGB(2.8, 2.45, 1.95);
+  const eyes = new THREE.MeshBasicMaterial({ color: eyeGlow() });
   const eyeLamps: ReturnType<typeof headlampBeam>[] = [];
   const marking = metalSheen(cityHaze(new THREE.MeshStandardMaterial({ color: BEAST_TRIM, metalness: 0.3, roughness: 0.5, flatShading: true })), 0.35);
   const paints: Record<SpiderPaint, THREE.Material> = { armor, dark, belly, trim: marking, steel: hardware, black, eyes };
@@ -207,9 +211,9 @@ export function buildSpider(color: string, _accent?: string) {
     leg.hinge.quaternion.copy(leg.lower.quaternion);
   };
   legData.forEach((leg, index) => pose(index, leg.home, UP));
-  return { root, hull, armor, guns, legData, pose, eyeLamps: [eyeLamps[0], eyeLamps[1]] as const,
+  return { root, hull, armor, guns, legData, pose, slumpDrop: 2.64, slumpBodyShare: 0.78, slumpReach: 0.98, eyeLamps: [eyeLamps[0], eyeLamps[1]] as const,
     setHeadlights(night: number) {
-      eyes.color.copy(eyesOff).lerp(eyesOn, THREE.MathUtils.smoothstep(night, 0.03, 0.45));
+      eyeGlow(THREE.MathUtils.smoothstep(night, 0.03, 0.45), eyes.color);
       setEyeBeams(eyeLamps, night, 0.1);
     },
   };
@@ -244,8 +248,12 @@ export class SpiderRig {
   runFootfall: Contact | null = null;
   private grip: { edge: Position; from: Contact[]; to: Contact[]; time: number } | null = null;
   private wasAirborne = false;
+  private airTime = 0;
+  private touchdownTime = Infinity;
+  private touchdownStrength = 0;
+  private downwardSpeed = 0;
   private readonly renderedFeet: { point: THREE.Vector3; normal: THREE.Vector3 }[];
-  private collapseStart?: { position: THREE.Vector3; rotation: THREE.Quaternion };
+  private collapseStart?: { position: THREE.Vector3; rotation: THREE.Quaternion; guns: THREE.Quaternion[] };
   /** Extra drop (model units) so the belly, not the feet, is what rests on the ground. */
   private bellySink = 0;
   private bellyReady = false;
@@ -288,7 +296,8 @@ export class SpiderRig {
         this.renderedFeet[i].normal.copy(UP).applyQuaternion(sole.quaternion);
       });
     }
-    const start = this.collapseStart ??= { position: hull.position.clone(), rotation: hull.quaternion.clone() };
+    const start = this.collapseStart ??= { position: hull.position.clone(), rotation: hull.quaternion.clone(),
+      guns: this.model.guns.map(gun => gun.quaternion.clone()) };
     // At low altitude a downstroke can already reach the ground on the very first frame.
     if (amount <= 0 && !this.model.slump) return;
     const drop = this.model.slumpDrop ?? (articulate ? (this.model.bodyDrop ?? 1.12) + 0.5 : 2.96);
@@ -297,8 +306,8 @@ export class SpiderRig {
     const body = share < 1 ? THREE.MathUtils.smoothstep(amount, 0, share) : amount;
     hull.position.copy(start.position).lerp(new THREE.Vector3(0, -drop, 0), body);
     hull.position.y -= this.bellySink * body;
-    // In a staged fall the chest rolls briefly towards the impact, then lies flat
-    // while the wings and heads settle. Wall walkers keep their final lean.
+    // The impact-side legs fold first. The chest settles while the extremities are still moving.
+    this.model.guns.forEach((gun, i) => gun.quaternion.copy(start.guns[i]).slerp(new THREE.Quaternion(), body));
     const tilt = share < 1 ? 1 - body : 1;
     const tipped = new THREE.Quaternion().setFromEuler(new THREE.Euler((lean?.pitch ?? 0) * tilt, 0, (lean?.roll ?? 0) * tilt, 'YXZ'));
     hull.quaternion.copy(start.rotation).slerp(tipped, body);
@@ -315,8 +324,10 @@ export class SpiderRig {
         const along = back != null ? new THREE.Vector3(leg.side * back, 0, -1).normalize()
           : new THREE.Vector3(home.x - hip.x, 0, home.z - hip.z).normalize();
         const foot = hip.addScaledVector(along, (leg.thigh + leg.shin) * (this.model.slumpReach ?? 0.96));
-        foot.y = 0.12;
-        this.model.pose(index, point.clone().lerp(foot, body), normal.clone().lerp(UP, body).normalize());
+        foot.y = back != null ? 0.12 : this.model.slumpFootY ?? 0;
+        const delay = (leg.side * (lean?.roll ?? 0) > 0 ? 0.12 : 0) + (index % 3) * 0.04;
+        const fold = back != null ? body : THREE.MathUtils.smoothstep(amount, delay, 0.8 + delay);
+        this.model.pose(index, point.clone().lerp(foot, fold), normal.clone().lerp(UP, fold).normalize());
       });
     };
     const ground = -heightAboveGround / root.scale.y;
@@ -437,14 +448,51 @@ export class SpiderRig {
       : !leftRun;
     const pitchFollow = this.model.pitchFollow ?? 12;
     this.pitch = reset ? pitch : this.pitch + (pitch - this.pitch) * (1 - Math.exp(-dt * pitchFollow));
-    this.crouch += (motion.crouch - this.crouch) * (1 - Math.exp(-dt * 25));
+    this.crouch += (motion.crouch - this.crouch) * (1 - Math.exp(-dt * (motion.airborne ? 45 : 25)));
+    // The feet support the landing. Only the sprung body rebounds, so it
+    // neither starts another jump nor slides the contacts along the floor.
+    const walker = !('dragon' in this.model) && !motion.swim && !motion.wallGrip && Math.abs(pitch) < 0.6;
+    const lizard = !!this.model.articulate;
+    const vertical = dt > 0 ? (altitude - this.originUp) / dt : 0;
+    if (!walker || motion.airborne || motion.crouch > 0 || (reset && !landed)) {
+      this.touchdownTime = Infinity;
+    } else if (landed) {
+      this.touchdownStrength = THREE.MathUtils.smoothstep(this.downwardSpeed, 2, lizard ? 32 : 26);
+      this.touchdownTime = 0;
+    }
+    this.touchdownTime += dt;
+    const t = this.touchdownTime;
+    const spring = t < 0.6 ? this.touchdownStrength * Math.sin(t * 21) * Math.exp(-t * 9) : 0;
+    this.airTime = motion.airborne && walker ? this.airTime + dt : 0;
+    this.downwardSpeed = this.airTime > 0 ? Math.max(0, -vertical) : 0;
+    const smooth = THREE.MathUtils.smoothstep;
+    // Open the spider's legs in time for the actual surface, including
+    // landings on roofs. Stagger the pairs so the front feet reach out first.
+    let clearance = 0;
+    if (this.airTime > 0 && !lizard) {
+      // spiderFooting looks only 4.2 m either side of the probe on a roof
+      // (5 m on terrain). Centre that window on the 0–8 m reach below us.
+      const support = ground(here, altitude - 4, heading, 0);
+      clearance = support ? altitude - support.altitude : Infinity;
+    }
+    const spread = motion.jumpSpread ?? 0;
+    const kick = lizard && this.airTime > 0
+      ? smooth(this.airTime, 0, 0.12) * (1 - smooth(this.airTime, 0.48, 0.92)) * smooth(spread, 0, 0.5) : 0;
+    // The front pair extends first. The chest leads the hips up, levels
+    // at the apex, then pitches down until the toes reach for the ground.
+    const extension = this.airTime > 0 ? (1 - smooth(this.airTime, 0.04, 0.18)) * smooth(vertical, 0, 18) : 0;
+    const flightPitch = this.airTime > 0 ? THREE.MathUtils.clamp(vertical / 32, -1, 1)
+      * (lizard ? 0.17 * spread : 0.14 * smooth(clearance, 0, 3)) + 0.075 * extension : 0;
     const { hull, guns, legData, root } = this.model;
     const size = root.scale.x;
     const legScale = this.model.legScale ?? 1;
     const ankleHeight = (leg: SpiderLeg) => leg.ankle ?? 0.56 * legScale;
     const stanceRotation = new THREE.Euler(-this.pitch, 0, 0);
-    hull.rotation.set(-this.pitch, 0, this.lean);
-    const drop = (this.model.bodyDrop ?? SPIDER_BODY_DROP) + this.crouch * 0.95;
+    const stroke = motion.swim && motion.run ? motion.run.phase * Math.PI * 2 : 0;
+    const buoyancy = motion.swim ? 0.20 + 0.055 * Math.sin(stroke * 2) : 0;
+    hull.rotation.set(-this.pitch - flightPitch + spring * 0.055 - (motion.swim ? 0.085 : 0),
+      0, this.lean + (motion.swim ? 0.06 * Math.sin(stroke) : 0));
+    const drop = (this.model.bodyDrop ?? SPIDER_BODY_DROP) + this.crouch * 1.06 + spring * (lizard ? 0.57 : 1.65) - buoyancy;
     hull.position.set(this.shift, -drop * Math.cos(this.pitch), drop * Math.sin(this.pitch));
     const s = Math.sin(heading), c = Math.cos(heading);
     const toLocal = (position: Position, up: number) => {
@@ -457,7 +505,7 @@ export class SpiderRig {
     if (this.model.articulate) {
       const yaw = heading - (this.heading ?? heading);
       this.model.articulate({ dt, time: this.time, travel, turn: reset ? 0 : Math.atan2(Math.sin(yaw), Math.cos(yaw)) / Math.max(dt, 0.01),
-        pitch: this.pitch, aim: aim ? toLocal(aim.position, aim.altitude) : null, gripping: motion.wallGrip !== undefined, swim: motion.swim });
+        pitch: this.pitch + flightPitch, aim: aim ? toLocal(aim.position, aim.altitude) : null, gripping: motion.wallGrip !== undefined, swim: motion.swim });
       // the tail swings to its animation; where its tip would go under the ground or a roof, lift it to lie on top
       const tail = this.model.tail;
       if (tail && !motion.airborne && !motion.wallGrip && Math.abs(this.pitch) < 0.5) {
@@ -582,7 +630,7 @@ export class SpiderRig {
       this.runFrom = null;
       if (!wallGrip && !motion.airborne) {
         // each foot from where the stride left it down onto the ground under it
-        this.feet = legData.map((leg, i) => {
+        this.feet = legData.map((_, i) => {
           const point = this.renderedFeet[i].point.clone();
           const air: Contact = { position: toWorld(point), altitude: altitude + point.y * size, normal: fallbackNormal };
           const under = ground(air.position, air.altitude + legScale * size, heading, this.pitch) ?? find(i, zero);
@@ -593,7 +641,7 @@ export class SpiderRig {
       }
     }
     if (!wallGrip && !motion.airborne && reset) {
-      this.feet = legData.map((leg, i) => {
+      this.feet = legData.map((_, i) => {
         const contact = find(i, zero) ?? { position: toWorld(homes[i]), altitude: altitude + homes[i].y * size, normal: fallbackNormal, unsupported: true };
         return { planted: contact, from: contact, target: contact, t: 1, duration: 0.2 };
       });
@@ -700,10 +748,19 @@ export class SpiderRig {
       const lift = THREE.MathUtils.lerp(0.9, 1.8, gallop) * legScale;
       const normal = UP.clone().applyEuler(stanceRotation);
       legData.forEach((leg, i) => {
-        const offset = phases ? THREE.MathUtils.lerp(phases.walk[i], phases.gallop[i], gallop) : (i % 2) * 0.5;
+        // In water each foot breaks the surface separately. Offset hind
+        // strokes by a quarter turn so the two splashes never coincide.
+        const offset = motion.swim ? (i % 2) * 0.5 + (leg.home.z < 0 ? 0.25 : 0)
+          : phases ? THREE.MathUtils.lerp(phases.walk[i], phases.gallop[i], gallop) : (i % 2) * 0.5;
         const u = ((phase - offset) % 1 + 1) % 1;
         const foot = homeAt(leg);
-        if (u < duty) foot.z += sweep / 2 - sweep * (u / duty);
+        if (motion.swim) {
+          const angle = 2 * Math.PI * u;
+          const pull = Math.sin(angle);
+          foot.z += stride * 0.48 * Math.cos(angle);
+          foot.x += leg.side * (0.25 + 0.44 * pull);
+          foot.y = LIZARD_SWIM / size - pull * (pull > 0 ? 0.95 : 0.80);
+        } else if (u < duty) foot.z += sweep / 2 - sweep * (u / duty);
         else {
           const s = (u - duty) / (1 - duty);
           foot.z += -sweep / 2 + sweep * s * s * (3 - 2 * s);
@@ -722,15 +779,32 @@ export class SpiderRig {
       const up = new THREE.Vector3(0, 1, 0).applyEuler(hull.rotation);
       legData.forEach((leg, i) => {
         const foot = homeAt(leg);
-        if (motion.jumpSpread === undefined) {
+        if (motion.struggle != null) {
+          // Opposite paws paddle past one another, reaching out, sweeping down and back.
+          const beat = this.time * 10 + leg.group * Math.PI + Math.floor(i / 2) * 0.53;
+          const reach = (leg.thigh + leg.shin) * motion.struggle * (leg.home.z > 0 ? 0.26 : 0.17);
+          foot.x += leg.side * reach * 0.35 * Math.sin(beat + 0.8);
+          foot.y += reach * (0.65 + 0.85 * Math.sin(beat));
+          foot.z += reach * Math.cos(beat);
+        } else if (walker && !lizard) {
+          const row = Math.abs(leg.home.z) < 1 ? 0 : Math.sign(leg.home.z);
+          const tuck = smooth(this.airTime, 0.055 - row * 0.03, 0.38 - row * 0.055) * smooth(clearance, 0.35, 6.5 + row * 1.5);
+          foot.x *= 1 - 0.58 * tuck;
+          foot.z *= 1 - 0.45 * tuck;
+          foot.y += 0.66 * tuck - (row < 0 ? 0.3 : 0) * extension;
+        } else if (motion.jumpSpread === undefined) {
           foot.x *= 0.77;
           foot.y += 1.2;
         } else {
-          foot.x += leg.side * 0.85 * motion.jumpSpread;
-          foot.y += 1.05 * motion.jumpSpread;
-          foot.z += Math.sign(leg.home.z) * 0.85 * motion.jumpSpread;
+          // The hind pair trails after the push, then fans out to land.
+          const hind = leg.home.z < 0;
+          foot.x += leg.side * (0.85 * spread - (hind ? 1.15 : 0.20) * kick);
+          foot.y += 1.05 * spread - (hind ? 0.52 : 0) * kick;
+          foot.z += Math.sign(leg.home.z) * 0.85 * spread - (hind ? 1.75 : 0.32) * kick;
         }
-        pose(i, foot.applyEuler(hull.rotation), up);
+        foot.applyEuler(hull.rotation);
+        if (walker && !lizard) foot.y = Math.max(foot.y, -Math.max(0, clearance) / size);
+        pose(i, foot, up);
       });
     }
     let supportSide = 0, supports = 0;

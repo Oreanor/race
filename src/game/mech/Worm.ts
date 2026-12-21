@@ -1,6 +1,6 @@
 import { eastNorth } from '../meters.ts';
 import { offsetPosition, type Position, type VehicleController } from '../VehicleController.ts';
-import { WORM_CREEP, WORM_DEPTH, WORM_LENGTH, WORM_RAMP, WORM_REAR_S, WORM_SCALE, WORM_SPEED, WORM_TURN_RATE } from './MechSpec.ts';
+import { WORM_CREEP, WORM_DEPTH, WORM_LENGTH, WORM_RADIUS, WORM_RAMP, WORM_REAR_S, WORM_SCALE, WORM_SPEED, WORM_TURN_RATE } from './MechSpec.ts';
 
 // The mech worm. Its rings do not move on their own: each lies on the path the head has crawled
 // (so turning, the body follows the head round, and every ring rests on the ground under it),
@@ -24,18 +24,20 @@ export const WORM_STATIONS = WORM_RINGS.reduce<number[]>((at, ring, i) => {
   return at;
 }, []);
 /** How much of the body stands up when it rears on its tail (m from the jaws): all but the last two segments, which it stands on. */
-const REAR_PIVOT = WORM_STATIONS[WORM_RINGS.length - 2] - WORM_RINGS[WORM_RINGS.length - 2].length / 2;
+const FOOT = WORM_RINGS.length - 2;
+const REAR_PIVOT = WORM_STATIONS[FOOT] - WORM_RINGS[FOOT].length / 2;
 /** The bend at the bottom of the reared column (m). */
-const REAR_BEND = 5 * WORM_SCALE;
+const REAR_BEND = 12 * WORM_SCALE;
+const BELLY = 0.9 * WORM_RADIUS;
 /** The contraction wave: its length along the body (m) and how far a ring slides with it (m). */
 const WAVE = 24 * WORM_SCALE;
-const SLIDE = 0.48 * WORM_SCALE;
+const SLIDE = 0.32 * WORM_SCALE;
 /** Up out of the ground half way (S under the ground): this much of it, from the jaws, stands up out of the hole (m). */
 const PEEK_SPAN = 18 * WORM_SCALE;
 /** how long it takes to come up out of the ground half way, or to sink back (s) */
 export const WORM_PEEK_S = 0.55;
 /** stood up half way, the rings close up on one another (no gaps between them): of their spacing */
-const PEEK_PRESS = 0.86;
+const PEEK_PRESS = 0.92;
 /**
  * LMB half way up: it arches forward over the top and bites back into the ground ahead, the whole of
  * it pouring through the arch into the new hole. How far it rises out of the old hole before the
@@ -43,6 +45,7 @@ const PEEK_PRESS = 0.86;
  */
 const ARCH_RISE = 6 * WORM_SCALE;
 const ARCH_R = 6 * WORM_SCALE;
+const SHAFT_RADIUS = WORM_DEPTH * 0.72;
 /** where the new hole is: this far ahead of the one it stood up out of (m) */
 export const WORM_ARCH_SPAN = 2 * ARCH_R;
 /** the arch's length over the ground, hole to hole (m) */
@@ -52,22 +55,32 @@ const archAlong = (c: number, q: number) => (PEEK_SPAN - c) * PEEK_PRESS + q;
 /** the jaws reach the ground ahead once this much has poured through (m): the new hole opens */
 export const WORM_ARCH_BITE = ARCH_OVER - archAlong(0, 0);
 /** all of it has gone down the new hole (m poured through) */
-const ARCH_END = ARCH_OVER + 6 * WORM_SCALE - archAlong(WORM_STATIONS[WORM_STATIONS.length - 1], 0);
-/** then its head's spot (under the ground, crawling on as before) is this far ahead of the old hole (m) */
-const ARCH_ADVANCE = WORM_ARCH_SPAN + Math.max(0, archAlong(WORM_STATIONS[0], ARCH_END) - ARCH_OVER - ARCH_RISE - WORM_DEPTH) + WORM_STATIONS[0];
+const ARCH_END = ARCH_OVER + 9 * WORM_SCALE - archAlong(WORM_STATIONS[WORM_STATIONS.length - 1], 0);
+/** The drive resumes about 60 m past the bite. Keep the steering and water checks independent
+ * of how far the tail needs to sink before its pincers clear the surface. */
+const ARCH_ADVANCE = WORM_ARCH_SPAN + 0.6 * WORM_LENGTH;
 /** how long the column takes to bow over into the arch (s), and how fast the body pours through it (m/s): as long a pour however big it is */
 const ARCH_BEND_S = 0.3;
 const ARCH_FLOW = 26 * WORM_SCALE;
-/** On the arch, `a` m from the old hole: how far ahead of it (x) and how high (y, from the ground there) — under the ground on both sides. */
-function archPoint(a: number) {
-  if (a < ARCH_RISE) return { x: 0, y: a };
-  if (a < ARCH_RISE + Math.PI * ARCH_R) {
-    const turn = (a - ARCH_RISE) / ARCH_R;
-    return { x: ARCH_R - ARCH_R * Math.cos(turn), y: ARCH_RISE + ARCH_R * Math.sin(turn) };
+/** Turn from a vertical shaft into the horizontal tunnel at depth. */
+function shaftPoint(down: number, side: number) {
+  const radius = SHAFT_RADIUS;
+  const along = Math.max(0, down - (WORM_DEPTH - radius));
+  const turn = Math.min(Math.PI / 2, along / radius);
+  return { x: side * (radius * (1 - Math.cos(turn)) + along - radius * turn),
+    y: -down + along - radius * Math.sin(turn) };
+}
+/** The standing column and its arch are the same path. Increase curvature while bowing, keeping arc length. */
+function archPoint(a: number, bow: number) {
+  if (a < 0) return shaftPoint(-a, -1);
+  if (a > ARCH_OVER) {
+    const below = shaftPoint(a - ARCH_OVER, 1);
+    return { x: WORM_ARCH_SPAN + below.x, y: below.y };
   }
-  const down = a - ARCH_RISE - Math.PI * ARCH_R;
-  if (down < ARCH_RISE + WORM_DEPTH) return { x: WORM_ARCH_SPAN, y: ARCH_RISE - down };
-  return { x: WORM_ARCH_SPAN + down - ARCH_RISE - WORM_DEPTH, y: -WORM_DEPTH };
+  if (a <= ARCH_RISE || bow < 1e-6) return { x: 0, y: a };
+  if (a >= ARCH_OVER - ARCH_RISE) return { x: WORM_ARCH_SPAN, y: ARCH_OVER - a };
+  const radius = ARCH_R / bow, turn = (a - ARCH_RISE) / radius;
+  return { x: radius * (1 - Math.cos(turn)), y: ARCH_RISE + radius * Math.sin(turn) };
 }
 /** an arch dive under way: how far the column has bowed over (0…1), how much has poured through (m), from where and which way */
 export type WormArch = { bend: number; q: number; at: Position; heading: number };
@@ -82,24 +95,23 @@ export const WORM_SLAM_S = 0.6;
 export const WORM_SLAM_HIT = 0.42;
 /** a slam under way: how far through it (0…1) and which way it falls (rad, like a heading) */
 export type WormSlam = { p: number; bearing: number };
-/** the column, from its foot to the jaws (m along it) */
-const SLAM_REACH = REAR_PIVOT - WORM_STATIONS[0];
-/** over its first this many metres the struck line turns from the way it faces to the way it strikes */
-const SLAM_TURN = 14 * WORM_SCALE;
-/** How much of the column lies on the ground, `p` through a slam (0…1): lashed down faster and faster till the jaws hit, then straight back up. */
+/** The strike gathers speed, rests briefly on impact and curls back up. */
 function slamLaid(p: number) {
-  if (p < WORM_SLAM_HIT) return (p / WORM_SLAM_HIT) ** 2.2;
-  return 1 - smooth((p - WORM_SLAM_HIT) / (1 - WORM_SLAM_HIT));
+  if (p < WORM_SLAM_HIT) return smooth(p / WORM_SLAM_HIT);
+  const release = WORM_SLAM_HIT + 0.05;
+  return 1 - smooth((p - release) / (1 - release));
 }
-/** The struck line, `s` m out from the column's foot (m east, north) and its heading there: it sets off `from` and turns by `turn` over SLAM_TURN m. */
-function slamLine(s: number, from: number, turn: number) {
-  const k = turn / SLAM_TURN;
-  const bent = Math.min(s, SLAM_TURN);
-  const way = from + k * bent;
-  const e = Math.abs(k) < 1e-4 ? Math.sin(from) * bent : (Math.cos(from) - Math.cos(way)) / k;
-  const n = Math.abs(k) < 1e-4 ? Math.cos(from) * bent : (Math.sin(way) - Math.sin(from)) / k;
-  const rest = Math.max(0, s - SLAM_TURN);
-  return { e: e + Math.sin(way) * rest, n: n + Math.cos(way) * rest, way };
+/** A boss strikes from its hole. Roll the exposed neck down, feeding the bend from below. */
+function peekStrike(a: number, laid: number) {
+  const start = SHAFT_RADIUS - WORM_DEPTH;
+  const radius = BELLY - start;
+  const turn = laid * Math.PI / 2;
+  const along = a - start + laid * radius * (Math.PI / 2 - 1);
+  if (along < 0) return shaftPoint(-start - along, -1);
+  const angle = Math.min(turn, along / radius);
+  const rest = along - radius * angle;
+  return { x: radius * (1 - Math.cos(angle)) + rest * Math.sin(angle),
+    y: start + radius * Math.sin(angle) + rest * Math.cos(angle) };
 }
 /** What the body is doing beyond crawling, rearing and standing up half way: arching into the ground, slamming it. */
 export type WormMoves = { arch?: WormArch | null; slam?: WormSlam | null };
@@ -127,6 +139,8 @@ export class WormDrive {
   private sHeld = false;
   /** W was down last step: half way up only a fresh press of W pulls it out, so W still held from crawling does not */
   private wHeld = false;
+  /** A fresh W during the rise carries it straight through the top of the shaft. */
+  private pullingOut = false;
   /** it crawls on its own until it has gone this far (the car's distance): all of it through the hole */
   private forceUntil = -Infinity;
   /** the count of dives and surfacings, so the body that draws it sees each one once */
@@ -145,6 +159,7 @@ export class WormDrive {
     this.rear = 0;
     this.peek = 0;
     this.peeking = false;
+    this.pullingOut = false;
     this.arch = null;
     this.slam = null;
     this.forceUntil = -Infinity;
@@ -165,10 +180,11 @@ export class WormDrive {
    */
   archDive(body: VehicleController, open: (p: Position) => boolean = () => true) {
     if (!this.under || !this.peeking || this.peek < 0.5 || this.arch) return false;
-    for (let m = 4; m <= ARCH_ADVANCE + 1; m += 4) {
-      const along = Math.min(m, ARCH_ADVANCE);
+    for (let m = 0; m < ARCH_ADVANCE; m += 4) {
+      const along = Math.min(m + 4, ARCH_ADVANCE);
       if (!open(offsetPosition(body.position, Math.sin(body.heading) * along, Math.cos(body.heading) * along))) return false;
     }
+    this.pullingOut = false;
     this.arch = { bend: 0, q: 0, at: [...body.position] as Position, heading: body.heading };
     return true;
   }
@@ -176,17 +192,18 @@ export class WormDrive {
   /** The arch under way: it bows over, then pours through, its head's spot moving on ahead under the ground. */
   private stepArch(dt: number, body: VehicleController, arch: WormArch, open: (p: Position) => boolean) {
     body.strafe = body.slip = body.throttle = 0;
-    if (arch.bend < 1) {
-      arch.bend = Math.min(1, arch.bend + dt / ARCH_BEND_S);
-      body.speed = 0;
-      return;
-    }
-    const flow = Math.min(ARCH_FLOW * dt, ARCH_END - arch.q);
+    this.peek = Math.min(1, this.peek + dt / WORM_PEEK_S);
+    // Feed the body into the bend as it forms. Integrate the linear speed ramp even
+    // on a frame that straddles the end of the bow.
+    const before = arch.bend;
+    arch.bend = Math.min(1, before + dt / ARCH_BEND_S);
+    const bending = (arch.bend - before) * ARCH_BEND_S;
+    const flow = Math.min(ARCH_FLOW * (dt - bending + bending * (before + arch.bend) / 2), ARCH_END - arch.q);
     const move = flow * ARCH_ADVANCE / ARCH_END;
     const next = offsetPosition(body.position, Math.sin(arch.heading) * move, Math.cos(arch.heading) * move);
     if (!open(next)) { body.speed = 0; return; }
     arch.q += flow;
-    body.speed = ARCH_FLOW * ARCH_ADVANCE / ARCH_END;
+    body.speed = arch.bend * ARCH_FLOW * ARCH_ADVANCE / ARCH_END;
     body.distance += move;
     body.position = next;
     if (arch.q >= ARCH_END) {
@@ -224,6 +241,7 @@ export class WormDrive {
     const fromPeek = this.peeking;
     this.under = false;
     this.peeking = false;
+    this.pullingOut = false;
     this.seq++;
     this.forceUntil = body.distance + WORM_LENGTH + WORM_RAMP * (fromPeek ? 1 : 2);
     return true;
@@ -246,7 +264,11 @@ export class WormDrive {
     }
     const pull = keys.has('KeyW') && !this.wHeld;
     this.wHeld = keys.has('KeyW');
-    if (this.under && this.peeking && pull) this.surface(body);
+    // Both the tunnel and its exit ramp meet the vertical pose. Switching paths before it
+    // gets there would move the partly raised head by the full depth of the tunnel in one frame.
+    if (!this.peeking) this.pullingOut = false;
+    else if (pull) this.pullingOut = true;
+    if (this.pullingOut && this.peek === 1) this.surface(body);
     if (!this.under) this.peeking = false;
     this.peek = Math.max(0, Math.min(1, this.peek + (this.peeking ? 1 : -1) * dt / WORM_PEEK_S));
     const steer = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
@@ -296,22 +318,11 @@ const HOLE_ALONG = (() => {
   for (let i = 0; i < 30; i++) { const mid = (lo + hi) / 2; if (smooth(mid) < wanted) lo = mid; else hi = mid; }
   return lo * WORM_RAMP;
 })();
-/**
- * Along a curve that heads `angle(t)` above the horizontal (rad, ahead) after `t` m of it: how far
- * ahead and how high it is after `length` m. Measured along the curve, so the rings on it keep
- * their spacing however it bends: the neck never stretches.
- */
-function alongCurve(length: number, angle: (t: number) => number) {
-  let x = 0, y = 0;
-  for (let t = 0; t < length; t += 0.5) {
-    const d = Math.min(0.5, length - t);
-    const a = angle(t + d / 2);
-    x += Math.cos(a) * d;
-    y += Math.sin(a) * d;
-  }
-  return { x, y };
-}
-
+type SpinePoint = { e: number; n: number; u: number; depth: number };
+const JOINTS = [0, ...WORM_RINGS.map((ring, i) => WORM_STATIONS[i] + ring.length / 2)];
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+const shaftDepth = (u: number) => smooth(-u / (WORM_RADIUS * 1.6));
 
 /**
  * The path the head has crawled and where the body lies on it. Feed it where the head is every
@@ -322,7 +333,7 @@ export class WormBody {
   private trail: TrailPoint[] = [];
   private head = 0;
   /** spans of the path that run underground: from where it went in to where it came up (open: Infinity) */
-  private tunnels: { from: number; to: number }[] = [];
+  private tunnels: { from: number; to: number; shaft?: number }[] = [];
   private phase = 0;
   private stir = 0;
   private seq = -1;
@@ -336,6 +347,15 @@ export class WormBody {
   ground: ((p: Position) => number | null | undefined) | null = null;
   /** the body is still only laid out behind the head (it has not crawled yet): laid again as the head settles */
   private laid = false;
+
+  /** A player wreck keeps its own path when the driver respawns. */
+  copyPath(source: WormBody) {
+    this.trail = structuredClone(source.trail);
+    this.tunnels = structuredClone(source.tunnels);
+    this.head = source.head;
+    this.phase = source.phase;
+    this.stir = source.stir;
+  }
 
   /** Lay the body out straight behind the head, on the ground under it (or, `under`, all of it in a tunnel under the ground). */
   reset(position: Position, heading: number, altitude: number, under = false) {
@@ -368,16 +388,18 @@ export class WormBody {
     }
     // not crawled yet (the car is still being put down, turned, the ground streaming in): lay it out
     // again where the head is now, so it never has to catch up with a body left lying the old way
-    if (this.laid && !under && !this.tunnels.length && Math.hypot(eastNorth(this.trail[0].p, position).east, eastNorth(this.trail[0].p, position).north) <= 0.35) {
+    const d = eastNorth(this.trail[0].p, position);
+    const step = Math.hypot(d.east, d.north);
+    if (this.laid && !under && !this.tunnels.length && step < 1e-5) {
       this.reset(position, heading, altitude);
     }
     const last = this.trail[0];
-    const d = eastNorth(last.p, position);
-    const step = Math.hypot(d.east, d.north);
-    if (step > 60 * WORM_SCALE) { this.reset(position, heading, altitude); this.seq = seq; return; }
-    if (step > 0.35) {
+    if (step > 60 * WORM_SCALE) { this.reset(position, heading, altitude, under); this.seq = seq; return; }
+    if (step >= 1e-5) {
       this.laid = false;
       this.head += step;
+      // Keep the tip current even at a crawl, without saving a point for every fraction of a metre.
+      if (last.s - this.trail[1].s < 0.35) this.trail.shift();
       this.trail.unshift({ p: [...position] as Position, s: this.head, u: altitude });
     } else {
       // standing: the head turns on the spot, and its last point moves with it
@@ -390,9 +412,13 @@ export class WormBody {
         this.tunnels.push({ from: this.head, to: Infinity });
         this.coming.push({ s: this.head + HOLE_ALONG, out: false });
       } else if (!under && open) {
-        // pulled out from half way up, the front is out already: the rest follows it up out of the same hole
-        if (peek > 0.3) this.tunnels[this.tunnels.length - 1].to = this.head;
-        else {
+        if (peek > 0.3) {
+          // A boss can turn to face the opposite way while standing in the shaft. Its submerged
+          // approach no longer defines the exit ramp, which runs in the new direction.
+          this.reset(position, heading, altitude, true);
+          this.tunnels[0].shaft = this.head;
+          this.tunnels[0].to = this.head + HOLE_ALONG;
+        } else {
           this.tunnels[this.tunnels.length - 1].to = this.head + WORM_RAMP;
           this.coming.push({ s: this.head + WORM_RAMP - HOLE_ALONG, out: true });
         }
@@ -416,7 +442,13 @@ export class WormBody {
   /** How far underground the path is at `s` (0…1). */
   depthAt(s: number) {
     let deep = 0;
-    for (const { from, to } of this.tunnels) deep = Math.max(deep, smooth((s - from) / WORM_RAMP) * smooth((to - s) / WORM_RAMP));
+    for (const { from, to, shaft } of this.tunnels) {
+      // Roll out of a standing peek with the nose above ground, even if stopped. As it
+      // advances, settle the ramp at the existing crater so the tail comes through it too.
+      const remaining = shaft == null ? 0 : Math.max(0, 1 - (this.head - shaft) / (2 * HOLE_ALONG));
+      const end = to - HOLE_ALONG * remaining * remaining;
+      deep = Math.max(deep, smooth((s - from) / WORM_RAMP) * smooth((end - s) / WORM_RAMP));
+    }
     return deep;
   }
 
@@ -439,88 +471,142 @@ export class WormBody {
   }
 
   /**
-   * The rings, head first: each on the path at its place, resting on the ground (or sunk where the
-   * path goes under), its front part stood up into a column by `rear` (0…1). Measured from
-   * `origin` (the head's spot) and `base` (the ground there).
+   * Walk backwards along the recorded trail once, measuring the distance in 3D. A metre of
+   * horizontal travel can cost considerably more than a metre of body on a tunnel ramp.
+   * Use a common spine for the whole animal. The tapered shells sit lower on it at the ends.
    */
+  private crawlSpine(origin: Position, base: number, strength: number): SpinePoint[] {
+    const trail = this.trail;
+    let index = 0, distance = 0;
+    const height = (p: TrailPoint) => p.u - base + BELLY - this.depthAt(p.s) * (BELLY + WORM_DEPTH);
+    let front = trail[0], back = trail[1];
+    let u0 = height(front), u1 = height(back);
+    let span = Math.hypot(front.s - back.s, u0 - u1);
+    return JOINTS.map(c => {
+      const wave = SLIDE * strength * Math.sin(this.phase - c * Math.PI * 2 / WAVE);
+      const wanted = c + (c === 0 ? 0 : wave);
+      while (distance + span < wanted && index + 2 < trail.length) {
+        distance += span;
+        front = back;
+        u0 = u1;
+        index++;
+        back = trail[index + 1];
+        u1 = height(back);
+        span = Math.hypot(front.s - back.s, u0 - u1);
+      }
+      const t = Math.min(1, (wanted - distance) / Math.max(1e-6, span));
+      const a = eastNorth(origin, front.p), b = eastNorth(origin, back.p);
+      return { e: mix(a.east, b.east, t), n: mix(a.north, b.north, t), u: mix(u0, u1, t),
+        depth: this.depthAt(mix(front.s, back.s, t)) };
+    });
+  }
+
+  /** Lift the links from the foot up. Rotate each link through its share of the bend, so
+   * even midway through rising from a turn the column keeps its length. */
+  private rearSpine(points: SpinePoint[], rise: number, slam: WormSlam | null, laid: number) {
+    const foot = points[FOOT], tail = points[FOOT + 1];
+    const facing = Math.atan2(foot.e - tail.e, foot.n - tail.n);
+    const swing = slam ? wrap(slam.bearing - facing) : 0;
+    let original = foot;
+    for (let i = FOOT - 1; i >= 0; i--) {
+      const front = points[i], back = points[i + 1];
+      const e = front.e - original.e, n = front.n - original.n, u = front.u - original.u;
+      original = front;
+      const t = REAR_PIVOT - WORM_STATIONS[i];
+      const yaw = Math.atan2(e, n);
+      const strike = facing + swing * Math.min(1, t / (REAR_PIVOT * 0.8)) * Math.sin(laid * Math.PI / 2);
+      const way = yaw + wrap(strike - yaw) * rise;
+      // The base rolls down first and the tip follows it, last to touch and first to lift.
+      const bend = Math.min(Math.PI / 2, t / REAR_BEND) * (1 - laid ** (0.8 + 0.6 * t / REAR_PIVOT));
+      const pitch = mix(Math.atan2(u, Math.hypot(e, n)), bend, rise);
+      const length = mix(Math.hypot(e, n, u), WORM_RINGS[i].length, rise);
+      points[i] = { e: back.e + Math.sin(way) * Math.cos(pitch) * length,
+        n: back.n + Math.cos(way) * Math.cos(pitch) * length,
+        u: back.u + Math.sin(pitch) * length, depth: front.depth };
+    }
+  }
+
+  /** The peek, the boss's bite and the arch all start from the same vertical shaft. */
+  private peekPath(origin: Position, base: number, heading: number, arch: WormArch | null, slam: WormSlam | null, laid: number) {
+    const from = arch ? eastNorth(origin, arch.at) : { east: 0, north: 0 };
+    const bow = arch ? smooth(arch.bend) : 0;
+    const way = arch?.heading ?? (slam ? heading + wrap(slam.bearing - heading) * laid : heading);
+    const east = Math.sin(way), north = Math.cos(way);
+    // Span the ground between the two holes. A bump under the arch must not kink it midair.
+    const start = arch ? this.ground?.(arch.at) ?? base : base;
+    const end = arch ? this.ground?.(offsetPosition(arch.at, east * WORM_ARCH_SPAN, north * WORM_ARCH_SPAN)) ?? base : base;
+    return (c: number) => {
+      const a = archAlong(c, arch?.q ?? 0);
+      const { x, y } = slam ? peekStrike(a, laid) : archPoint(a, bow);
+      const e = from.east + east * x, n = from.north + north * x;
+      const ground = slam ? this.ground?.(offsetPosition(origin, e, n)) ?? base : mix(start, end, smooth(x / WORM_ARCH_SPAN));
+      return { e, n, u: y + (ground - base), depth: shaftDepth(y) };
+    };
+  }
+
+  /** Unfold from the head down. Blending positions directly would collapse a link that
+   * turns from horizontal to vertical and leave the last visible one pointing into the hole. */
+  private liftSpine(flat: SpinePoint[], raised: SpinePoint[], lift: number) {
+    return flat.reduce<SpinePoint[]>((points, p, i) => {
+      const q = raised[i];
+      const depth = mix(p.depth, q.depth, lift);
+      if (i === 0) {
+        points.push({ e: mix(p.e, q.e, lift), n: mix(p.n, q.n, lift), u: mix(p.u, q.u, lift), depth });
+      } else {
+        const a = flat[i - 1], b = raised[i - 1], tip = points[i - 1];
+        const e = mix(p.e - a.e, q.e - b.e, lift);
+        const n = mix(p.n - a.n, q.n - b.n, lift);
+        const u = mix(p.u - a.u, q.u - b.u, lift);
+        const length = mix(Math.hypot(p.e - a.e, p.n - a.n, p.u - a.u), Math.hypot(q.e - b.e, q.n - b.n, q.u - b.u), lift);
+        const k = length / Math.max(1e-6, Math.hypot(e, n, u));
+        points.push({ e: tip.e + e * k, n: tip.n + n * k, u: tip.u + u * k, depth });
+      }
+      return points;
+    }, []);
+  }
+
+  /** Each shell runs from one shared joint to the next. The same pose drives rendering,
+   * firing and collision tests, including during transitions. */
   pose(origin: Position, base: number, heading: number, rear: number, peek = 0, { arch = null, slam = null }: WormMoves = {}): WormRingPose[] {
     if (!this.trail.length) return [];
-    const rise = smooth(rear);
-    const lift = smooth(peek);
-    const pivotS = this.head - REAR_PIVOT;
-    const pivot = this.at(pivotS);
-    const behind = this.at(pivotS - 3 * WORM_SCALE);
-    const pd = eastNorth(behind.p, pivot.p);
-    const pl = Math.hypot(pd.east, pd.north) || 1;
-    const fwd = { e: pd.east / pl, n: pd.north / pl };
-    const pivotAt = eastNorth(origin, pivot.p);
-    // arching over into the ground ahead: the arch stands where the column was, wherever the head's spot has got to
-    const bow = arch ? smooth(arch.bend) : 0;
-    const archFrom = arch ? eastNorth(origin, arch.at) : null;
-    const archAhead = arch ? { e: Math.sin(arch.heading), n: Math.cos(arch.heading) } : null;
-    // slamming down from up on its tail: this much of the column lies on the ground, along a line
-    // that sets off the way the body faces and turns to the way it strikes
+    const lift = smooth(peek), rise = lift > 0 ? 0 : smooth(rear);
     const laid = slam ? slamLaid(slam.p) : 0;
-    const facing = Math.atan2(fwd.e, fwd.n);
-    const swing = slam ? Math.atan2(Math.sin(slam.bearing - facing), Math.cos(slam.bearing - facing)) : 0;
-    // a ring's middle at station `c` (m back from the jaws), radius `r`: crawling, under the ground, stood up
-    const stance = (c: number, r: number, slide: number) => {
-      const s = this.head - c - slide;
-      const spot = this.at(s);
-      const o = eastNorth(origin, spot.p);
-      const depth = this.depthAt(s);
-      const flat = { e: o.east, n: o.north, u: spot.u - base + r * 0.9 - depth * (r * 0.9 + WORM_DEPTH) };
-      if (lift > 0 && c < PEEK_SPAN) {
-        // half way up out of the ground: a column straight up out of the hole where the head is, like a
-        // palm's trunk, pressed together (no gaps showing), the jaws spread open over the top
-        const t = archAlong(c, 0);
-        const up = { e: 0, n: 0, u: t - 1 };
-        const shown = up.u > -r * 0.6 ? 0 : 1;
-        return { e: flat.e + (up.e - flat.e) * lift, n: flat.n + (up.n - flat.n) * lift, u: flat.u + (up.u - flat.u) * lift,
-          depth: depth + (shown - depth) * lift };
+    const strength = (0.3 + 0.7 * this.stir) * (1 - rise) * (1 - lift);
+    const path = lift > 0 ? this.peekPath(origin, base, heading, arch, slam, laid) : null;
+    const raised = path && JOINTS.map(path);
+    let points: SpinePoint[];
+    if (raised && lift === 1) points = raised;
+    else {
+      points = this.crawlSpine(origin, base, strength);
+      if (raised) points = this.liftSpine(points, raised, lift);
+      else if (rise > 0) this.rearSpine(points, rise, slam, laid);
+    }
+    return WORM_RINGS.map(({ radius }, i) => {
+      const front = points[i], back = points[i + 1];
+      const de = front.e - back.e, dn = front.n - back.n, du = front.u - back.u;
+      const length = Math.hypot(de, dn, du) || 1;
+      const dir = { e: de / length, n: dn / length, u: du / length };
+      // The chord aims the shell, but its centre rides on the outside of a tight bend.
+      // Placing it halfway along the chord would bury the armour in the adjacent rings.
+      let e = (front.e + back.e) / 2, n = (front.n + back.n) / 2;
+      let u = (front.u + back.u) / 2, depth = (front.depth + back.depth) / 2;
+      if (path && raised) {
+        const mid = path(WORM_STATIONS[i]), a = raised[i], b = raised[i + 1];
+        e += (mid.e - (a.e + b.e) / 2) * lift;
+        n += (mid.n - (a.n + b.n) / 2) * lift;
+        u += (mid.u - (a.u + b.u) / 2) * lift;
+        depth = mix(depth, mid.depth, lift);
       }
-      if (rise <= 0 || c >= REAR_PIVOT) return { ...flat, depth };
-      // up on its tail: out along the ground from the pivot, round the bend and up
-      const t = REAR_PIVOT - c;
-      // what is down lies along the struck line; the rest rises from where that has got to, round the
-      // bend and up, straight up like a palm's trunk when none of it is down, lower the more of it is
-      const down = Math.min(t, laid * (SLAM_REACH + 1));
-      const line = slamLine(down, facing, swing);
-      const { x, y } = alongCurve(t - down, a => Math.min(a / REAR_BEND, Math.PI / 2 * (1 - laid)));
-      const up = { e: pivotAt.east + line.e + Math.sin(line.way) * x, n: pivotAt.north + line.n + Math.cos(line.way) * x,
-        u: pivot.u - base + r * 0.9 + y };
-      // on a slope the struck line runs into the hill, or off it: what lies down rests on the ground under it,
-      // and nothing of the rest dips into the ground
-      if (this.ground && laid > 0) {
-        const g = this.ground(offsetPosition(origin, up.e, up.n));
-        if (g != null) {
-          const rest = g - base + r * 0.9;
-          up.u = t <= down ? rest : Math.max(up.u, rest);
+      const resting = (1 - depth) * (1 - lift * (1 - laid)) * Math.hypot(dir.e, dir.n);
+      u += (radius * 0.9 - BELLY) * resting;
+      if (rise && laid && i < FOOT && this.ground) {
+        const ground = this.ground(offsetPosition(origin, e, n));
+        if (ground != null) {
+          const rest = ground - base + radius * 0.9;
+          u = Math.max(rest, u + (ground - base - (points[FOOT].u - BELLY)) * laid);
         }
       }
-      return { e: flat.e + (up.e - flat.e) * rise, n: flat.n + (up.n - flat.n) * rise, u: flat.u + (up.u - flat.u) * rise, depth };
-    };
-    const centre = (c: number, r: number, slide: number) => {
-      const stood = stance(c, r, slide);
-      if (!arch || !archFrom || !archAhead) return stood;
-      const { x, y } = archPoint(archAlong(c, arch.q));
-      const over = { e: archFrom.east + archAhead.e * x, n: archFrom.north + archAhead.n * x, u: y - 1 };
-      const shown = over.u > -r * 0.6 ? 0 : 1;
-      return { e: stood.e + (over.e - stood.e) * bow, n: stood.n + (over.n - stood.n) * bow, u: stood.u + (over.u - stood.u) * bow,
-        depth: stood.depth + (shown - stood.depth) * bow };
-    };
-    const wave = (c: number) => SLIDE * Math.sin(this.phase - c * Math.PI * 2 / WAVE) * Math.min(1, c / (8 * WORM_SCALE)) * (0.3 + 0.7 * this.stir);
-    return WORM_RINGS.map((ring, i) => {
-      const c = WORM_STATIONS[i];
-      const slide = wave(c);
-      // the segments themselves keep their shape: only the gaps between them open and close
-      const r = ring.radius;
-      const mid = centre(c, r, slide);
-      const ahead = centre(Math.max(-1.5 * WORM_SCALE, c - 1.5 * WORM_SCALE), r, slide), back = centre(c + 1.5 * WORM_SCALE, r, slide);
-      const de = ahead.e - back.e, dn = ahead.n - back.n, du = ahead.u - back.u;
-      const length = Math.hypot(de, dn, du) || 1;
-      return { e: mid.e, n: mid.n, u: mid.u, dir: { e: de / length, n: dn / length, u: du / length },
-        radius: ring.radius, depth: mid.depth };
+      return { e, n, u, dir, radius, depth };
     });
   }
 }

@@ -4,7 +4,7 @@
   "version": "0.1.1",
   "identifier": "com.cityrider.desktop",
   "build": {
-    "frontendDist": "../out",
+    "frontendDist": "../.desktop-build/out",
     "devUrl": "http://localhost:3000",
     "beforeDevCommand": "npm run dev",
     "beforeBuildCommand": "npm run build:desktop"

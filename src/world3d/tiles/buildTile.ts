@@ -20,7 +20,7 @@ import { buildingStyleKey, primaryTileSeam } from '../../game/buildings/wallOver
 import { clusterBuildingStyleKeys, ringArea } from '../../game/buildings/buildingStyleCluster.ts';
 import { assembledWall, type BuildingAssembly } from './buildingAssembly.ts';
 import { buildingPoints, displayGrid, partTop, plazaPavilions, solidPart, stationCovers } from './buildingForm.ts';
-import { clearedByLandmark, stoneOfLandmark } from '../landmarks/registry.ts';
+import { clearedByLandmark, fromLandmarkFrame, LANDMARKS, landmarkReach, stoneOfLandmark } from '../landmarks/registry.ts';
 import { cutCoveredWalls } from './wallCut.ts';
 import { cutCoveredRoofs, type FlatRoof } from './roofCut.ts';
 import { addFacadeRelief, COOLER, coolerMount } from './facadeRelief.ts';
@@ -31,7 +31,7 @@ import { basementBays, CITY_RHYTHM, cityRhythm, DISPLAY, doorRoom, doorSteps, en
 import { segmentDistance as laneDistance } from './roadNetwork.ts';
 import { addSign, entrySignFits, fasciaCenter, roofSign, signBottom, signFronts, type StreetTest } from './frontageSigns.ts';
 import type { PoiFeature, SignKind } from '../../game/poi.ts';
-import { tileCorner, tileSpan, latFromMercator, type TileId } from '../mercator.ts';
+import { tileCorner, tileSpan, latFromMercator, mercatorX, mercatorY, type TileId } from '../mercator.ts';
 import { DEM_SIZE, sampleDem } from './dem.ts';
 import { desertness } from './desertGround.ts';
 
@@ -65,6 +65,9 @@ export type ChunkData = {
   /** Tile-local vertex bounds and terrain interval, computed off the render thread. */
   bounds?: [number, number, number, number, number, number, number, number];
   buildings: number;
+  /** Runs of vertices owned by one footprint, packed [footprint, exclusive end].
+   * Facades, trim and roofs are emitted in different passes into the same chunk. */
+  buildingRuns?: Uint32Array;
   positions: Float32Array;
   normals: Int8Array;
   colors: Uint8Array;
@@ -182,6 +185,8 @@ export type BuildOptions = {
   facesStreet?: StreetTest;
   /** Ground paving can only follow doors present in every architectural skin. */
   entrance?: (x: number, z: number, nx: number, nz: number, width: number) => void;
+  /** A ground-floor approach. A zero mask only reserves space (shop or garage). */
+  approach?: (x: number, z: number, nx: number, nz: number, width: number, mask: number) => void;
   /** Ground pavement only. A bridge above the entrance is not its doorstep. */
   pavingAt?: (x: number, z: number) => number | null;
   laneAt?: (x: number, z: number) => Lane | undefined;
@@ -315,6 +320,13 @@ class ChunkBuilder {
   firstWindowRow = 0;
   index: number[] = [];
   relief: number[] = [];
+  buildingRuns: number[] = [];
+  finishPart(fp: number) {
+    const runs = this.buildingRuns;
+    if ((runs.at(-1) ?? 0) === this.count) return;
+    if (runs.at(-2) === fp) runs[runs.length - 1] = this.count;
+    else runs.push(fp, this.count);
+  }
   /** window grid applied to the vertices being written */
   grid: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
   /** the ground in window rows at the wall's ends A and B, and its change per column */
@@ -844,7 +856,7 @@ function startBuildings(tile: TileId, options: BuildOptions) {
   const fpBases: number[] = [];
   const fpRoofs: number[] = [];
   const pitchMasks: number[] = [];
-  const flatRoofs: (FlatRoof & { chunk: ChunkBuilder; rgb: Pt3; style: Pt3 })[] = [];
+  const flatRoofs: (FlatRoof & { chunk: ChunkBuilder; rgb: Pt3; style: Pt3; fp: number })[] = [];
   /** Per footprint: how far its roof's trim stands up over the roof (a parapet) and out past its walls (eaves, a cornice), in metres. */
   const fpTrim: number[] = [];
   const faces: Face[] = [];
@@ -1876,7 +1888,7 @@ function buildRoofGeometry(volume: Volume, shell: BuildingShell, k: number, batc
   else if (triangles.length) {
     const surface = {
       flat, triangles, height: Math.fround(flatY), crest: Math.fround(crest),
-      x0: bx0, z0: bz0, x1: bx1, z1: bz1, chunk, rgb: roof, style: chunk.styleValues,
+      x0: bx0, z0: bz0, x1: bx1, z1: bz1, chunk, rgb: roof, style: chunk.styleValues, fp: fpHeights.length - 1,
     };
     flatRoofs.push(surface);
     if (trim.mode === 'cornice') trim.deck = surface;
@@ -1884,6 +1896,25 @@ function buildRoofGeometry(volume: Volume, shell: BuildingShell, k: number, batc
   buildRoofRim(volume, shell, plan, k);
   buildRoofSlopes(volume, shell, plan, span);
   placeRoofProps(volume, shell, plan, batch);
+}
+
+// An attached landmark replaces its mapped building, so it no longer appears
+// in the footprint index. Keep its shared walls for window placement only.
+function attachedBuildings({ corner, span, toMerc, terrainAt }: BuildingBatch) {
+  const neighbours = [];
+  for (const l of LANDMARKS) {
+    if (!l.attached) continue;
+    const x = mercatorX(l.anchor[0]) - corner[0], z = corner[1] - mercatorY(l.anchor[1]);
+    const r = landmarkReach(l) * toMerc;
+    if (x < -r || z < -r || x > span + r || z > span + r) continue;
+    const ring = l.clear.map(([u, v]) => {
+      const [lng, lat] = fromLandmarkFrame(l, u, v);
+      return { x: mercatorX(lng) - corner[0], y: corner[1] - mercatorY(lat) };
+    });
+    const top = terrainAt(x, z) + Math.max(...l.collider.map(s => s.top));
+    neighbours.push({ x, z, r, ring, top });
+  }
+  return neighbours;
 }
 
 /** Resolve shared walls, storefronts and roof heights before laying out bays. */
@@ -1915,7 +1946,8 @@ function planFacades(batch: BuildingBatch) {
     }
     return fpRoofs[b * ROOF_STRIDE + 7] + roof + fpTrim[b * 2];
   };
-  return { pieces, reachesTop, fronts, storefronts, standingNear, insideFp, roofOver, footprintToSegment, corniceTurn };
+  return { pieces, reachesTop, fronts, storefronts, standingNear, insideFp, roofOver, footprintToSegment, corniceTurn,
+    attached: attachedBuildings(batch) };
 }
 type FacadePlan = ReturnType<typeof planFacades>;
 type WallSpan = FacadePlan['pieces'][number];
@@ -2039,7 +2071,7 @@ function visibleBays({ wall: face, t0, t1 }: WallSpan, { full, ceiling, near }: 
       if ((t0 > 0 && c < ua - 1e-6) || (t1 < 1 && c + 1 > ub + 1e-6)) { skip.push(rowEnd); continue; }
       if (hi <= ua || lo >= ub) { skip.push(0); continue; }
       let floor = foot;
-      if (near.length) {
+      if (near.length || plan.attached.length) {
         // the column's strip on the wall: a building counts when its volume
         // stands outside the bay, not when it only shares the wall line
         const ta = tAt(lo), tb = tAt(hi), mid = 0.125 * toMerc;
@@ -2050,6 +2082,14 @@ function visibleBays({ wall: face, t0, t1 }: WallSpan, { full, ceiling, near }: 
         const pad = Math.max(PARTY_GAP, TRIM_REACH + 0.1) * toMerc;
         const x0 = Math.min(px, qx, px + ox, qx + ox) - pad, x1 = Math.max(px, qx, px + ox, qx + ox) + pad;
         const z0 = Math.min(pz, qz, pz + oz, qz + oz) - pad, z1 = Math.max(pz, qz, pz + oz, qz + oz) + pad;
+        for (const { x, z, r, ring, top } of plan.attached) {
+          if (x < x0 - r || x > x1 + r || z < z0 - r || z > z1 + r) continue;
+          // Check both jambs and the full span: even a sliver of overlap cuts a shutter.
+          if (insideAny(mx, mz, [[ring]]) || ring.some((a, i) => {
+            const b = ring[(i + 1) % ring.length];
+            return segmentDistance(px, pz, qx, qz, a.x, a.y, b.x, b.y) < WINDOW_CLEAR * toMerc;
+          })) floor = Math.max(floor, top - face.crest);
+        }
         for (const b of near) {
           // a part standing on this roof or higher (a setback, a tower on a podium) begins
           // above every window here, even where its wall runs on in line with this one
@@ -2173,7 +2213,9 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
     let glass = face.glass;
     let signed = false;
     let grade = 0, bend = 0;
+    let garage = false;
     const stepsFor = (g: NonNullable<typeof grid>, entry: boolean) => doorSteps({
+      garage: () => { garage = true; },
       rgb: face.wall, nx: Math.round(face.nx * 127), nz: Math.round(face.nz * 127), style: face.styleValues,
       cols: g.n, colW: g.step, rowStep: g.rowStep, foot0: chunk.feet[0], u0, u1, slope: chunk.feet[2], bend, signed: entry, display,
     });
@@ -2264,6 +2306,24 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
     if (grid && !rowSkip && face.base <= 0.3) {
       const [fa, , slope] = chunk.feet;
       const steps = planned && signed === !!business ? planned : stepsFor(grid, signed);
+      if (options.approach) {
+        const approach = (col: number, width: number, mask: number) => {
+          const t = (grid.u0 + (col + .5) * grid.step - face.facadeOffset) / face.length;
+          options.approach!(face.ax + (face.bx - face.ax) * t, face.az + (face.bz - face.az) * t,
+            face.nx, face.nz, width, mask);
+        };
+        if (garage) approach(0, Math.max(4, grid.step), 0);
+        // Several skins can share a doorway but use different step widths.
+        for (let i = 0; i < steps.length;) {
+          const { col } = steps[i];
+          let width = 0, mask = 0;
+          do {
+            width = Math.max(width, steps[i].width);
+            mask |= steps[i++].mask;
+          } while (steps[i]?.col === col);
+          approach(col, width, signed || display ? 0 : mask);
+        }
+      }
       if (steps.length) {
         const len = Math.hypot(face.bx - face.ax, face.bz - face.az) || 1;
         const ux = (face.bx - face.ax) / len, uz = (face.bz - face.az) / len;
@@ -2358,9 +2418,10 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
     fpHeights, fpBases, fpRoofs, pitchMasks, chimneys, vents, antennas, dishes, coolers,
     tile, corner, metersScale } = batch;
   cutCoveredRoofs(flatRoofs);
-  for (const { chunk, style, flat, triangles, height, rgb, crest } of flatRoofs) {
+  for (const { chunk, style, flat, triangles, height, rgb, crest, fp } of flatRoofs) {
     chunk.styleValues = style;
     chunk.flatRoof(flat, triangles, height, rgb, crest);
+    chunk.finishPart(fp);
   }
 
   const chunkSpan = span / n;
@@ -2397,6 +2458,7 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
       radius: chunkSpan / 2,
       maxHeight: b.maxHeight,
       buildings: b.buildings,
+      buildingRuns: Uint32Array.from(b.buildingRuns),
       // (a copy cut to size: the buffers go to the main thread as they are)
       positions: b.positions.slice(0, b.count * 3),
       normals: b.normals.slice(0, b.count * 3),
@@ -2420,7 +2482,7 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
     }
     stats.triangles += chunk.index.length / 3;
     stats.windows += windows.count;
-    stats.bytes += chunk.positions.byteLength + chunk.normals.byteLength + chunk.colors.byteLength
+    stats.bytes += chunk.buildingRuns!.byteLength + chunk.positions.byteLength + chunk.normals.byteLength + chunk.colors.byteLength
       + chunk.facade.byteLength + chunk.ground.byteLength + chunk.wallQuads.byteLength + chunk.center.byteLength
       + chunk.style.byteLength + chunk.win.byteLength + chunk.winSize.byteLength
       + chunk.windowStart.byteLength + chunk.index.byteLength + windows.offsets.byteLength + windows.axes.byteLength;
@@ -2473,6 +2535,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       if (!volume) continue;
       const shell = buildWallRings(volume, plan, batch);
       buildRoofGeometry(volume, shell, plan.k, batch);
+      volume.chunk.finishPart(batch.fpBuildings.length - 1);
     }
   }
 
@@ -2487,6 +2550,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       const layout = layoutFacade(piece, plan, batch);
       emitFacade(piece, layout, plan, batch);
       emitTrim(piece, layout, plan, batch.toMerc);
+      piece.wall.chunk.finishPart(piece.wall.fp);
     }
   }
   return finishBuildings(batch, started);
@@ -2500,6 +2564,7 @@ export function transferables(data: TileData): ArrayBuffer[] {
   for (const set of Object.values(data.accents)) if (set.skinMask) out.push(set.skinMask.buffer as ArrayBuffer);
   for (const set of [data.accents.chimney, data.accents.vent, data.accents.antenna, data.accents.dish, data.accents.ac]) out.push(set.matrices.buffer as ArrayBuffer, set.ground.buffer as ArrayBuffer, set.colors!.buffer as ArrayBuffer);
   for (const c of data.chunks) {
+    if (c.buildingRuns) out.push(c.buildingRuns.buffer as ArrayBuffer);
     if (c.facadeIndex) out.push(c.facadeIndex.array.buffer as ArrayBuffer, c.facadeIndex.ranges.buffer as ArrayBuffer);
     out.push(c.positions.buffer as ArrayBuffer, c.normals.buffer as ArrayBuffer, c.colors.buffer as ArrayBuffer,
       c.facade.buffer as ArrayBuffer, c.ground.buffer as ArrayBuffer, c.wallQuads.buffer as ArrayBuffer,

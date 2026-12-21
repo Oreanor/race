@@ -42,7 +42,7 @@ export class Awareness {
 
   constructor(senses: Senses) { this.senses = senses; }
 
-  private note(now: number, who: Sensed) {
+  private note(who: Sensed) {
     let contact = this.contacts.get(who.id);
     if (!contact) {
       contact = { ...who, position: [...who.position] as Position, seenAt: -Infinity, heardAt: -Infinity, visible: false, hurt: 0, hurtAt: -Infinity };
@@ -88,7 +88,7 @@ export class Awareness {
     const seen = new Set<string>();
     for (const { who } of looks) {
       if (!through && blocked(who)) continue;
-      const contact = this.note(now, who);
+      const contact = this.note(who);
       this.place(contact, who);
       contact.seenAt = now;
       contact.visible = true;
@@ -101,7 +101,7 @@ export class Awareness {
   hear(now: number, at: Position, noise: Noise) {
     if (metersBetween(at, noise.position) > noise.reach * this.senses.hearing) return false;
     if (!noise.source) { this.noise = { position: [...noise.position] as Position, at: now }; return true; }
-    const contact = this.note(now, noise.source);
+    const contact = this.note(noise.source);
     if (!contact.visible) this.place(contact, { ...noise.source, position: noise.position });
     contact.heardAt = now;
     return true;
@@ -111,7 +111,7 @@ export class Awareness {
   hurt(now: number, by: Sensed, share: number) {
     // (what it took before fades first: the new hit counts whole)
     this.fade(now);
-    const contact = this.note(now, by);
+    const contact = this.note(by);
     if (!contact.visible) this.place(contact, by);
     contact.hurt += share;
     contact.hurtAt = now;
@@ -119,10 +119,10 @@ export class Awareness {
   }
 
   /** Told of somebody by its squad: taken if that is newer than what it has itself. */
-  told(now: number, theirs: Contact) {
+  told(theirs: Contact) {
     const mine = this.contacts.get(theirs.id);
     if (mine && (mine.visible || fresh(mine) >= fresh(theirs))) return;
-    const contact = this.note(now, theirs);
+    const contact = this.note(theirs);
     this.place(contact, theirs);
     contact.heardAt = Math.max(contact.heardAt, theirs.seenAt, theirs.heardAt);
   }

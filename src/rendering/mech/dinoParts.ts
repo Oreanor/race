@@ -1,9 +1,10 @@
 import * as THREE from 'three';
+import { beastEyes } from './eyeSockets.ts';
 import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // The T-rex mech's round parts, in the dragon's make (dragonModel builds its own): hinge hubs with a
 // yellow ring, solids turned about an axis, bones extruded from their side outline, tiles laid on a
-// tapering plate, ribbed ball joints, hooked claws and the slit eye in its black frame.
+// tapering plate, ribbed ball joints, hooked claws and a plated skull with recessed eyes.
 // Frame as the mech's: +z forward, +y up, +x the beast's left.
 
 /**
@@ -295,91 +296,79 @@ export const talon = (length: number, r: number, bend: number, sides = 12, segme
 /** Pieces of one material as one geometry. */
 export const fuse = (pieces: THREE.BufferGeometry[]) => mergeGeometries(pieces.map(piece => pieceAt(piece)));
 
-/** How far the eye's ends lean (along per unit up): the back edge forward at the top, the front edge back. */
-const EYE_LEAN = { back: 0.55, front: 0.9 };
-
-// On the outer face of the glass, just inside the front rim, in the head's frame.
-export const EYE_GLASS_FACE = 0.012;
-export function slitLampPosition(socket: THREE.Object3D, flank: number, size = 1) {
-  return new THREE.Vector3(flank * EYE_GLASS_FACE, 0, 0.24).multiplyScalar(size)
-    .applyQuaternion(socket.quaternion).add(socket.position);
-}
-
-/**
- * A red slit eye as the dragon has it: a pane of glass set into the head's left flank (out along +x; `flank` -1
- * mirrors it to the right), a black frame sunk into the flank with only its rim standing proud, the glowing pane
- * down inside it. Both narrow toward the nose and lean, so the eye reads as a slit. `size` scales it.
- */
-export function slitEye(frame: THREE.Material, glow: THREE.Material, flank: number, size = 1) {
-  const outline = (d: number, h: number, front: number, at = 0) => [[-d / 2 - h / 2 * EYE_LEAN.back, -h / 2],
-    [d / 2 + h / 2 * front * EYE_LEAN.front, -h / 2 * front], [d / 2 - h / 2 * front * EYE_LEAN.front, h / 2 * front],
-    [-d / 2 + h / 2 * EYE_LEAN.back, h / 2]].map(([z, y]) => new THREE.Vector2((z + at) * size, y * size));
-  /** a slab of the outline (less `hole`) from `from` to `to` out of the flank */
-  const pane = (edge: THREE.Vector2[], hole: THREE.Vector2[] | null, from: number, to: number, bevel: number) => {
-    const shape = new THREE.Shape(edge);
-    if (hole) shape.holes.push(new THREE.Path([...hole].reverse()));
-    const depth = Math.max(0.002, to - from - 2 * bevel);
-    const geometry = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 1, curveSegments: 1 });
-    return toCreasedNormals(geometry.translate(0, 0, bevel - to).rotateY(-Math.PI / 2), Math.PI / 7);
-  };
-  const glass = outline(0.56, 0.26, 0.5, 0.02);
-  const lens = new THREE.Group();
-  lens.scale.x = flank;
-  lens.add(new THREE.Mesh(pane(outline(0.72, 0.38, 0.65), glass, -0.12 * size, 0.035 * size, 0.015), frame));
-  lens.add(new THREE.Mesh(pane(glass, null, -0.12 * size, EYE_GLASS_FACE * size, 0), glow));
-  return lens;
-}
-
 // ── Pieces gathered by material on each rigid part, laid as one mesh each (the lizard builds this way too).
 
 /** A part's pieces by material: armour, amber trim, black joints, steel, dark grey, the gunmetal underside, the glow. */
 export type BeastPieces = HubPieces & Record<'dark' | 'under' | 'glow', THREE.BufferGeometry[]>;
 
-/** The T-rex's paired dorsal stripes follow the actual skull surface down to the nose. */
-export function skullPlates(into: BeastPieces, rings: THREE.Vector3[][], halfWidth: (z: number) => number) {
-  for (const side of [-1, 1]) {
-    const crown = rings.slice(0, -2);
-    into.stripe.push(skinOver(crown.map((ring, i) => {
-      // The two sloping faces on either side of the dark central ridge.
-      const outer = ring[side > 0 ? 1 : 4], inner = ring[side > 0 ? 2 : 3];
-      const tip = i === 0 || i === crown.length - 1;
-      const at = (t: number, rise: number) => {
-        const v = outer.clone().lerp(inner, tip ? 0.6 + (t - 0.6) * 0.55 : t);
-        v.y += rise;
-        return v;
-      };
-      const section = [at(0.94, -0.035), at(0.22, -0.035), at(0.22, 0.012),
-        at(0.27, 0.028), at(0.89, 0.028), at(0.94, 0.012)];
-      return side > 0 ? section : section.reverse();
-    }), 0.45));
-
-    // The brow sits below the crown and flows down to the bridge of the nose.
-    const plate = (outline: number[][], x: number, width: number, bevel = 0.035) =>
-      pieceAt(extruded(outline, width, bevel), side * x);
-    into.joint.push(plate([[-0.06, 0.76], [0.25, 0.98], [0.87, 0.75], [0.79, 0.43],
-      [0.43, 0.31], [0.05, 0.42]], 0.78, 0.15));
-    into.dark.push(plate([[-0.6, 0.55], [-0.38, 0.92], [-0.08, 1.075], [0.35, 1.085], [0.69, 0.95],
-      [0.89, 0.77], [0.79, 0.7], [0.32, 0.84], [0.11, 0.74], [-0.17, 0.46]], 0.68, 0.46, 0.045));
-    into.under.push(plate([[-0.54, 0.42], [-0.21, 0.73], [0.12, 0.53], [0.26, 0.4],
-      [0.65, 0.34], [0.82, 0.14], [0.56, -0.03], [0.08, -0.16], [-0.37, 0.04]], 0.75, 0.3, 0.055));
-    into.dark.push(plate([[-0.41, 0.4], [-0.22, 0.59], [0.2, 0.26], [0.05, 0.03], [-0.26, 0.12]], 0.895, 0.06, 0.02));
-
-    // Low relief on the side of the snout, with a larger hollow in front of the orbit.
-    const snout = (outline: number[][], depth: number, holes: number[][][] = []) => {
-      const geo = extruded(outline, 0.14, 0.016, holes);
-      const p = geo.getAttribute('position');
-      for (let i = 0; i < p.count; i++) p.setX(i, p.getX(i) + side * (halfWidth(p.getZ(i)) + depth - 0.07));
-      return toCreasedNormals(geo.deleteAttribute('normal'), 0.5);
-    };
-    const hollow = [[0.98, 0.38], [1.1, 0.57], [1.37, 0.53], [1.68, 0.35], [1.52, 0.16], [1.24, 0.12], [1.05, 0.2]];
-    const nostril = [[2.02, 0.26], [2.16, 0.415], [2.31, 0.36], [2.19, 0.25], [2.08, 0.21]];
-    into.joint.push(snout(hollow, 0.006), snout(nostril, 0.006));
-    into.dark.push(snout([[0.79, 0.49], [0.94, 0.71], [1.32, 0.65], [1.78, 0.46],
-      [1.86, 0.24], [1.58, 0.025], [1.16, 0.01], [0.9, 0.14]], 0.048, [hollow]));
-    into.armor.push(snout([[1.86, 0.45], [2.12, 0.52], [2.34, 0.41], [2.43, 0.2],
-      [2.17, 0.11], [1.98, 0.15]], 0.036, [nostril]));
-  }
+// The orbit is flat. Beyond the brow the flanks taper faster and curl around the front teeth.
+const cheekX = (z: number) => 1.02 - 0.145 * z + 0.125 * THREE.MathUtils.clamp((0.05 - z) / 0.5, 0, 1);
+export const snoutHalf = (z: number) => cheekX(z) - 0.1 * Math.max(0, z - 1.4) - 0.75 * Math.max(0, z - 2.42);
+export const lipHeight = (z: number) => -0.105 + 0.04 * Math.cos((z - 1.13) * 2.2);
+function cheekPlate(side: number, outline: number[][], depth: number, rise: number, bevel = 0.022, half = cheekX) {
+  const geo = extruded(outline, depth, bevel);
+  const p = geo.getAttribute('position');
+  for (let i = 0; i < p.count; i++) p.setX(i, p.getX(i) + side * (half(p.getZ(i)) + rise - depth / 2));
+  return toCreasedNormals(geo.deleteAttribute('normal'), 0.5);
 }
+
+/** A continuous convex arch from the brow to the nose, shared by the shell and both amber plates. */
+export function skullPlates(into: BeastPieces) {
+  // [z, half width, roof height]
+  const crown = [
+    [-0.84, 0.59, 0.84], [-0.66, 0.98, 1.21], [-0.39, 1.16, 1.36], [-0.13, cheekX(-0.13), 1.36],
+    [0.05, cheekX(0.05), 1.32],
+    [0.35, cheekX(0.35), 1.23], [0.88, cheekX(0.88), 1.12], [1.4, snoutHalf(1.4), 0.975],
+    [1.76, snoutHalf(1.76), 0.85], [2.14, snoutHalf(2.14), 0.69], [2.42, snoutHalf(2.42), 0.55],
+    [2.56, snoutHalf(2.56), 0.435], [2.65, snoutHalf(2.65), 0.29], [2.7, 0.22, 0.12],
+  ].map(([z, x, y]) => {
+    const low = lipHeight(z) + 0.065 + 0.6 * Math.max(0, -z - 0.33);
+    return { z, x, y, low, bevel: Math.min(0.24, (y - low) * 0.35) };
+  });
+  const skull = skinOver(crown.map(({ z, x, y, low, bevel }) => {
+    return [[-x * 0.79, low], [x * 0.79, low], [x, low + bevel * 0.54], [x, y - bevel],
+      [x - bevel * 0.38, y - bevel * 0.4], [x - bevel, y - 0.025], [0, y + 0.025],
+      [-x + bevel, y - 0.025], [-x + bevel * 0.38, y - bevel * 0.4], [-x, y - bevel], [-x, low + bevel * 0.54]]
+      .map(([u, v]) => new THREE.Vector3(u, v, z));
+  }), 0.46);
+  const sockets = beastEyes(skull, 0.48, 0.64, 0.96);
+  into.armor.push(sockets.shell);
+  into.joint.push(sockets.frame);
+  into.dark.push(skinOver(crown.slice(5, -1).map(({ z, x }) => {
+    const y = lipHeight(z);
+    return headLoop(12, x * 0.95, y, y + 0.23, z, 0.7, 0.85);
+  }), 0.4));
+  into.joint.push(extruded([[-0.74, 0.82], [-0.52, 1.26], [-0.32, 1.45], [-0.12, 1.45],
+    [0.63, 1.16], [1.4, 0.86], [1.2, 0.75]], 0.34, 0.045));
+  for (const side of [-1, 1]) {
+    into.stripe.push(skinOver(crown.slice(1, -1).map(({ z, x, y, bevel: b }) => {
+      // Narrow bands follow the slope of the roof, leaving the bevel bare.
+      const roof = x - b, band = Math.min(roof, 0.8 - z * 0.1);
+      const inner = band * 0.38, outer = band * 0.88;
+      const section = [[inner, -0.035], [outer, -0.035], [outer, 0.012], [outer - 0.018, 0.03],
+        [inner + 0.018, 0.03], [inner, 0.012]]
+        .map(([u, v]) => new THREE.Vector3(side * u, y + 0.025 - 0.05 * u / roof + v, z));
+      return side > 0 ? section : section.reverse();
+    }), 0.4));
+    // The brow casts a hard diagonal over the red lens. Keep the snout solid ahead of it.
+    into.dark.push(cheekPlate(side, [[-0.44, 1.065], [0.08, 1.12], [0.65, 1.01], [1.38, 0.77], [1.22, 0.55],
+      [-0.06, 1], [-0.37, 0.6]], 0.23, 0.135, 0.035));
+    into.armor.push(cheekPlate(side, [[-0.49, 1.02], [-0.17, 0.95], [0.24, 0.31], [0.14, 0.05],
+      [-0.46, 0.06], [-0.65, 0.49]], 0.34, 0.085, 0.045));
+    into.stripe.push(cheekPlate(side, [[-0.45, 0.215], [-0.05, 0.215], [-0.09, 0.12], [-0.45, 0.12]], 0.09, 0.107));
+    into.joint.push(cheekPlate(side, [[2.03, 0.39], [2.24, 0.33], [2.31, 0.19], [2.14, 0.22]], 0.075, 0.016, 0.012, snoutHalf));
+  }
+  return sockets;
+}
+
+/** A sole, saddle or heel guard lofted from back to front. Each section gives z, half width, bottom, top.
+ * The changing widths clip the rear corners and the bevel follows the slope of the guard. */
+export const footPlate = remembered((sections: number[][], bevel: number) => skinOver(
+  sections.map(([z, x, low, high]) => {
+    const b = Math.min(bevel, (high - low) * 0.38);
+    return [[-x + b, low], [x - b, low], [x, low + b], [x, high - b], [x - b, high],
+      [-x + b, high], [-x, high - b], [-x, low + b]].map(([u, v]) => new THREE.Vector3(u, v, z));
+  }), 0.32));
 
 export const beastPieces = (): BeastPieces => ({ armor: [], stripe: [], joint: [], steel: [], dark: [], under: [], glow: [] });
 

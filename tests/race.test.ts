@@ -70,15 +70,23 @@ function finishPlan(plan: Generator<null, RaceCourse | null>) {
 
 test('city-road courses are connected, 5 km or longer, and bend through five checkpoints', () => {
   const network = new TrafficRoadNetwork();
+  const reverse = new TrafficRoadNetwork();
+  const lines: Position[][] = [];
   for (let v = -2400; v <= 2400; v += 300) {
     const horizontal: Position[] = [], vertical: Position[] = [];
     for (let u = -2400; u <= 2400; u += 300) { horizontal.push(at(u, v)); vertical.push(at(v, u)); }
-    network.addFeatures([horizontal, vertical].map(coordinates => ({ properties: { class: 'minor' }, geometry: { type: 'LineString', coordinates } })));
+    lines.push(horizontal, vertical);
   }
+  const features = lines.map(coordinates => ({ properties: { class: 'minor' }, geometry: { type: 'LineString', coordinates } }));
+  network.addFeatures(features);
+  reverse.addFeatures([...features].reverse());
   for (const seed of [1, 2, 3, 4]) {
     const plan = finishPlan(network.planRace(center, 0, seed));
     assert.ok(plan, `seed ${seed} should find a winding course`);
     verify(plan);
+    const other = finishPlan(reverse.planRace(center, 0, seed));
+    assert.deepEqual(other?.checkpoints, plan.checkpoints, 'road load order');
+    assert.deepEqual(other?.finish, plan.finish);
   }
   assert.equal(finishPlan(network.planRace(center, 0, 1, () => false)), null, 'no invented gates in unloaded places');
   const straight = new TrafficRoadNetwork();

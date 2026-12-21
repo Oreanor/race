@@ -7,7 +7,7 @@ import type { TravelOffer } from '@/game/offers';
 import Dialog from './ui/Dialog';
 import { formatNumber, t } from '@/i18n';
 import { useLang } from '@/i18n/react';
-import { Price, priced } from './Price';
+import { Price } from './Price';
 
 const COPY: Record<HubKind, { title: 'travel.airport' | 'travel.port' | 'travel.station'; go: 'travel.fly' | 'travel.sail' | 'travel.ride'; icon: string }> = {
   airport: { title: 'travel.airport', go: 'travel.fly', icon: '✈' },

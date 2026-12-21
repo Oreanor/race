@@ -18,6 +18,7 @@ test('walker and tank previews and the first player frame share the parts, with 
   const { loadCar, disposeObject } = await import('../src/rendering/vehicleLayer/carModel.ts');
   const { buildMech } = await import('../src/rendering/mech/mechModel.ts');
   const { buildTank } = await import('../src/rendering/mech/tankModel.ts');
+  const { TANK_CUT } = await import('../src/rendering/mech/walkerParts.ts');
   const { buildBattleTank } = await import('../src/rendering/mech/battleTankModel.ts');
   const requests = [];
   t.mock.method(globalThis, 'fetch', async url => {
@@ -42,7 +43,7 @@ test('walker and tank previews and the first player frame share the parts, with 
     assert.equal(body.geometry, mesh.geometry);
     disposeObject(player);
   }
-  assert.deepEqual(requests.sort(), ['/models/mech/battle-tank.glb', '/models/mech/tank.glb', '/models/mech/walker.glb']);
+  assert.deepEqual(requests.sort(), ['/models/mech/battle-tank.glb', `/models/mech/tank.glb?v=${TANK_CUT}`, '/models/mech/walker.glb']);
   for (const file of ['walker', 'tank', 'battle-tank']) {
     const bytes = readFileSync(new URL('../public/models/mech/' + file + '.glb', import.meta.url));
     const json = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString());

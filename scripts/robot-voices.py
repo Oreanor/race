@@ -35,7 +35,7 @@ def speech(key, text):
     voice = b'en-gb-x-rp' if key in {'order', 'die', 'kneel', 'doom', 'begone', 'dust'} else b'en-us'
     if engine.espeak_SetVoiceByName(voice):
         raise ValueError(f'Missing voice {voice}')
-    engine.espeak_SetParameter(1, 150, 0)  # words per minute
+    engine.espeak_SetParameter(1, 128 if key == 'return' else 150, 0)  # words per minute
     engine.espeak_SetParameter(4, 10, 0)   # narrow pitch range
     chunks.clear()
     data = text.encode('utf-8')
@@ -80,6 +80,13 @@ def dragon_growl():
 with (out / 'en.bin').open('wb') as bank:
     for key, text in lines.items():
         clip = analyze(*speech(key, text))
+        if key == 'return':
+            # Hold the vowel in "back" for another 120 ms. Preserve both consonants.
+            frames = np.frombuffer(clip, dtype='uint8').reshape(-1, 40)
+            vowel = frames[68:98]
+            stretched = np.stack([np.interp(np.linspace(0, 29, 45), np.arange(30), band)
+                                  for band in vowel.T], axis=1)
+            clip = np.vstack((frames[:68], stretched, frames[98:])).round().astype('uint8').tobytes()
         print(key, len(clip)/5000)
         bank.write(struct.pack('<I', len(clip)))
         bank.write(clip)

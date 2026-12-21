@@ -574,12 +574,19 @@ export class TrafficRoadNetwork {
     this.ensureBuilt();
     const start = this.nearest(position, new Set(), 0, 120);
     if (!start) return null;
-    // Sample across the entire graph: randomAway's first few hits can all lie
-    // along one street, making a curved course impossible despite nearby roads.
-    const stride = Math.max(1, Math.ceil(this.nodes.size / 1800));
-    const pool: RoadNode[] = [];
-    let index = 0;
-    for (const node of this.nodes.values()) if (index++ % stride === 0) pool.push(node);
+    // Pick one representative per 100 m square. A graph's insertion order
+    // depends on streaming, and must not choose the checkpoints of a race.
+    const cells = new Map<number, RoadNode>();
+    const sx = METERS_PER_DEGREE * Math.cos(position[1] * Math.PI / 180);
+    for (const node of this.nodes.values()) {
+      const x = Math.floor(node.position[0] * sx / 100);
+      const y = Math.floor(node.position[1] * METERS_PER_DEGREE / 100);
+      const key = cellId(x, y);
+      const prev = cells.get(key);
+      if (!prev || node.position[0] < prev.position[0] ||
+          (node.position[0] === prev.position[0] && node.position[1] < prev.position[1])) cells.set(key, node);
+    }
+    const pool = [...cells].map(([key, node]) => ({ node, noise: keySeed(seed + ':' + key) / 2 ** 32 }));
     const network = this;
     let searches = 0;
     function* extend(cursor: RoadNode, incoming: number, legs: Position[][], gates: Position[], zigzag: boolean, bend: number): Generator<null, RaceCourse | null> {
@@ -588,17 +595,16 @@ export class TrafficRoadNetwork {
       const sign = zigzag && leg % 2 === 0 ? -bend : bend;
       const desired = leg === 0 ? heading : incoming + sign * (zigzag ? 1.95 : 1.15);
       const ranked: { node: RoadNode; score: number }[] = [];
-      pool.forEach((node, i) => {
+      pool.forEach(({ node, noise }) => {
         const d = metersBetween(cursor.position, node.position);
         if (d < 900 || d > 1400 || gates.some(p => metersBetween(p, node.position) < 300)) return;
         const bearing = headingTo(cursor.position, node.position);
         const turn = angleDifference(bearing, incoming) * sign;
         if (leg === 0 ? Math.cos(angleDifference(bearing, heading)) < 0.1
           : turn < (zigzag ? 1.35 : 0.5) || turn > (zigzag ? 2.55 : 2.15)) return;
-        const noise = ((Math.imul(i + 1, seed | 1) >>> 0) % 997) / 997;
         ranked.push({ node, score: Math.abs(angleDifference(bearing, desired)) * 2 + Math.abs(d - 1050) / 900 + noise * 0.25 });
       });
-      ranked.sort((a, b) => a.score - b.score);
+      ranked.sort((a, b) => a.score - b.score || a.node.position[0] - b.node.position[0] || a.node.position[1] - b.node.position[1]);
       const tried: Position[] = [];
       for (const { node: goal } of ranked) {
         if (searches >= 160 || tried.length >= 10) break;
@@ -606,7 +612,9 @@ export class TrafficRoadNetwork {
         tried.push(goal.position);
         searches++;
         yield null;
-        const route = network.route(cursor.id, incoming, seed, goal.position, performance.now() + 4);
+        // route already caps expansions. Time-based cutoffs would change a
+        // checkpoint on a slower machine. Yield between searches instead.
+        const route = network.route(cursor.id, incoming, seed, goal.position);
         const end = route[route.length - 1];
         if (!end || metersBetween(end, goal.position) > 40 || metersBetween(cursor.position, end) < 850 || !route.every(available)) continue;
         const next = network.nearest(end, new Set(), 0, 10);
@@ -655,7 +663,7 @@ export class TrafficRoadNetwork {
       // Priority is f = g+h; skip stale heap entries.
       if (current.distance !== g + heuristic(node)) continue;
       if (g > maxDist || ++expanded > maxExpand) break;
-      if ((expanded & 31) === 0 && performance.now() >= deadline) break;
+      if (deadline !== Infinity && (expanded & 31) === 0 && performance.now() >= deadline) break;
 
       if (destination) {
         if (current.id !== startId) {

@@ -26,6 +26,8 @@ export type BuildingSolid = {
  */
 export type WallClearance = number | { ground: number } | {
   stepAltitude: number;
+  /** Grounded tracks must be able to sample every ledge the sweep lets them climb. */
+  tracked?: boolean;
   altitude: number;
   height: number;
   pitch: number;
@@ -249,10 +251,11 @@ export class BuildingCollisions {
       }
       const surface = top[0] + (top[1] - top[0]) * t + (third ? (third[1] - top[0]) * u : 0);
       if (!bottom) return altitude >= surface;
+      const underside = bottom[0] + (bottom[1] - bottom[0]) * t + (third ? (third[0] - bottom[0]) * u : 0);
+      if (!deck && body?.tracked) return surface <= body.stepAltitude || altitude + body.height <= underside;
       // A tank or a giant steps over a guard as over a kerb: a parapet, or a retaining wall no
       // higher than its step. A car's step is its altitude: the wall stops it.
       if (!deck && body && body.stepAltitude > body.altitude && body.stepAltitude >= surface - 0.06) return true;
-      const underside = bottom[0] + (bottom[1] - bottom[0]) * t + (third ? (third[0] - bottom[0]) * u : 0);
       const height = body ? body.height : 1.8;
       // Across the rest of the contact patch a continuous uphill surface
       // can rise by its grade. This applies only to the drivable plate.
@@ -304,7 +307,8 @@ export class BuildingCollisions {
     // under a raised part (a building on posts, a passage through a block): room to drive below it
     // (no altitude given: we are on the ground it stands on)
     if (polygon.base > 0 && polygon.crest + polygon.base > (Number.isFinite(altitude) ? altitude : polygon.crest) + UNDER_CLEARANCE) return true;
-    return altitude > this.wallAlt(point, polygon) - 0.05;
+    const top = this.wallAlt(point, polygon);
+    return body?.tracked ? altitude >= top : altitude > top - 0.05;
   }
 
   /**
@@ -506,6 +510,36 @@ export class BuildingCollisions {
     if (candidates?.length === 0) return false;
     const depth = this.depth(start, heading, scale, altitude, candidates);
     return this.hits(start, end, heading, scale, altitude, depth, candidates);
+  }
+
+  /** Fit the next lean of a stationary car. Below the tipping point it may
+   * slide a few cm away from one face, never into the opposite wall. */
+  fitLean(at: Position, heading: number, shape: WallClearance, canSlide: boolean): Position | null {
+    const center = this.local(at);
+    const hit = this.contact(center, heading, 1, shape);
+    if (!hit) return at;
+    if (!canSlide || hit.depth > 0.08) return null;
+    const [nx, ny] = this.outward(hit.point, hit.polygon);
+    const push = hit.depth + 0.003;
+    const eased: Point = [center[0] + nx * push, center[1] + ny * push];
+    return this.depth(eased, heading, 1, shape) === 0 ? this.world(eased) : null;
+  }
+
+  /** A normal wall slide needs a little lateral space. In a tight channel
+   * travel parallel to the contacted face instead, in the same gear. */
+  alongWall(from: Position, heading: number, travel: number, shape: WallClearance) {
+    const start = this.local(from);
+    const end: Point = [start[0] + Math.sin(heading) * travel, start[1] + Math.cos(heading) * travel];
+    const hit = this.contact(end, heading, 1, shape);
+    if (!hit) return null;
+    const [nx, ny] = this.outward(hit.point, hit.polygon);
+    // The tangent has two directions. Take the small correction only.
+    const turn = Math.atan(Math.tan(Math.atan2(-ny, nx) - heading));
+    if (Math.abs(turn) > Math.PI / 12) return null;
+    const aligned = heading + turn;
+    const to = this.world([start[0] + Math.sin(aligned) * travel, start[1] + Math.cos(aligned) * travel]);
+    if (this.depth(start, aligned, 1, shape) > 0 || this.blocked(from, to, aligned, 1, shape)) return null;
+    return { position: to, heading: aligned };
   }
 
   /** One grid query covers all three probes through a short, straight move.

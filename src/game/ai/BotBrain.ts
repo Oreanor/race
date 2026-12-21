@@ -174,7 +174,7 @@ export class BotBrain {
     this.thinkAt = now + THINK_MS + this.seed % 40;
     const { awareness, temper, squad } = this;
     awareness.fade(now, alive, this.targetId);
-    for (const word of squad?.heard(now, self.position) ?? []) if (alive(word.id)) awareness.told(now, word);
+    for (const word of squad?.heard(now, self.position) ?? []) if (alive(word.id)) awareness.told(word);
     // (what only passes by is not gone after: out of sight, out of mind)
     for (const contact of awareness.contacts.values()) {
       if (contact.fleeting && !contact.visible && now - Math.max(contact.seenAt, contact.hurtAt) > LOST_MS) awareness.forget(contact.id);

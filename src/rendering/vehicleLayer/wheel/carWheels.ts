@@ -2,6 +2,7 @@
 // steer. Distant wheels are a single low-poly mesh shared by copies of the car.
 
 import * as THREE from 'three';
+import { massHeight } from '../../../game/CarSideRide.ts';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { asset } from '../../../config/basePath.ts';
 import { BODY, cutAll, fitCutters, type Cutter, type Ring } from '../../../app/wheels/core/autoCut.ts';
@@ -255,7 +256,7 @@ const spotScratch = new THREE.Matrix4(), spotInverse = new THREE.Matrix4(), spot
  * right in the order the wheels were made; none when the model has no wheels of its own.
  */
 export function wheelSpots(holder: THREE.Object3D) {
-  const spots: { x: number; z: number; axle: number; side: number }[] = [];
+  const spots: { x: number; z: number; axle: number; side: number; shoulder: number }[] = [];
   let last = 0;
   holder.updateMatrixWorld();
   spotInverse.copy(holder.matrixWorld).invert();
@@ -265,10 +266,23 @@ export function wheelSpots(holder: THREE.Object3D) {
     const mount = mark && node.parent?.parent;
     if (!mark || !mount) return;
     spotPoint.setFromMatrixPosition(spotScratch.multiplyMatrices(spotInverse, mount.matrixWorld));
-    spots.push({ x: spotPoint.x, z: spotPoint.z, axle: mark.axle, side: mark.side });
+    // At a steep lean the load is on the outside shoulder, just inside the sidewall.
+    const shoulder = (node.children[0]?.userData.wheelShape?.width ?? 0) * mark.radius * 0.46;
+    spots.push({ x: spotPoint.x, z: spotPoint.z, axle: mark.axle, side: mark.side, shoulder });
     last = Math.max(last, mark.axle);
   });
   return last ? spots.filter(spot => spot.axle === 0 || spot.axle === last) : [];
+}
+
+/** Centre the mass on the driving line and rest the low tyres on
+ * their shoulders. Translate in the road frame before adding the bank. */
+export function placeSideRide(root: THREE.Object3D, tyres: ReturnType<typeof wheelSpots>, bank: number, width: number, height: number) {
+  const s = Math.sin(bank);
+  let lift = 0;
+  for (const tyre of tyres) lift = Math.max(lift, -tyre.x * s + tyre.shoulder * Math.abs(s));
+  root.translateX(s * massHeight(height));
+  root.translateY(tyres.length ? lift : Math.abs(s) * width / 2);
+  root.rotation.z += bank;
 }
 
 /** Look for the wheels in `holder` again on the next rollWheels (a model came into it). */
@@ -313,4 +327,5 @@ export function rollWheels(holder: THREE.Object3D, speed: number, heading: numbe
     wheel.spin.rotation.z = (state.rolled / wheel.mark.radius % (2 * Math.PI)) * wheel.mark.side;
     wheel.steer.rotation.y = wheel.mark.axle === 0 ? state.steer : 0;
   }
+  return Math.abs(state.steer - wanted) > 0.0001;
 }

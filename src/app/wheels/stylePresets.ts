@@ -29,7 +29,7 @@ export const stylePresets: Record<string, Preset> = {
   'datsun-280zx-turbo': { kind: 'disc', count: 0, rim: 0.7, dish: 0.12, hub: 0.34, lugs: 5, inset: 0.22, metal: '#1c1c1b', finish: 'matte', lip: '#eeefef', lipFinish: 'polished', cap: '#b9bab6', capFinish: 'polished' },
   'ford-31': { kind: 'cap', hub: 0.3, rim: 0.62, inset: 0.1, metal: '#14212a', finish: 'paint', cap: '#56616a', capFinish: 'paint' },
   'family-car': fiveSpoke,
-  'gaz-24-militia': chromeCap,
+  'gaz-24-militia': { ...chromeCap, rim: 0.62, hub: 0.77, cone: 0.055, metal: '#e5e5de', finish: 'satin', cap: '#d8d5ca', centreBadge: true },
   'ford-32-tudor': { kind: 'wire', count: 20, spoke: 0.5, rim: 0.58, hub: 0.44, lugs: 0, inset: 0.1, cone: 0.06, metal: '#d1aa48', finish: 'polished', lip: '#e3e5e7', lipFinish: 'chrome', cap: '#e4e6e8', capFinish: 'chrome' },
   'chevy-taxi': { kind: 'cap', hub: 0.56, rim: 0.62, inset: 0.08, metal: '#d2a233', finish: 'paint', cap: '#d3d7db', capFinish: 'chrome' },
   'vaz2108': gt40,
@@ -52,4 +52,6 @@ export const stylePresets: Record<string, Preset> = {
   'lada-niva': { kind: 'disc', count: 10, spoke: 0.15, rim: 0.68, hub: 0.36, lugs: 5, inset: 0.1, metal: '#d2d2d4', finish: 'paint', cap: '#c1c1c2', capFinish: 'paint' },
   'bmw-m3-e30': goldMesh,
   'vw-passat-b3': gt40,
+  'haval-f7': fiveSpoke,
+  'nissan-note': { ...fiveSpoke, count: 6, spoke: 0.92, lugs: 4, hub: 0.34, rim: 0.65, finish: 'satin' },
 };

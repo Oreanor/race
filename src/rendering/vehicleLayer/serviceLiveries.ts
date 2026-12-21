@@ -14,7 +14,17 @@ const cadillac = livery(/* glsl */ `
   base = mix(base,chrome,flank*max(max(spear,skirts),handle));
   base = mix(base,chrome,max(nose,tail)*paintBand(y,53.0,112.0));
   float grille = panel(end,vec2(0,97),vec2(109,25),6.0);
-  base = mix(base,mix(black,chrome,max(slats(y/9.0,0.42),slats(z/14.0,0.3))),nose*grille);
+  base = mix(base,mix(black,chrome,max(slats(y/9.0,0.42),slats(z/14.0,0.3))),uFarBody*nose*grille);
+  // The detailed grille has real bars. Follow the bowed recess so the
+  // painted grid can't cross the teeth or the trim between the lamps.
+  float h = y-38.47;
+  float depth = x-0.00118*z*z;
+  float metal = (1.0-uFarBody)*nose*paintBand(h,36.0,94.5)*paintBand(z,-1.0,105.5);
+  base = mix(base,mix(chrome,black,smoothstep(34.0,39.0,depth)),metal);
+  float badge = metal*paintBand(h,68.0,86.5)*paintBand(z,-1.0,99.0)*fillShape(depth-27.5);
+  base = mix(base,vec3(0.85,0.74,0.49),badge);
+  float enamel = badge*panel(vec2(z,h),vec2(0,79.9),vec2(5.1,3.0),1.25);
+  base = mix(base,mix(black,red,step(0.0,vBody.x*(h-79.9))),enamel);
   float lamps = length(vec2(min(abs(z-121.0),abs(z-157.0)),y-120.0));
   base = mix(base,chrome,nose*fillShape(lamps-21.0));
   base = mix(base,ivory,nose*fillShape(lamps-16.0));
@@ -31,6 +41,9 @@ const cadillac = livery(/* glsl */ `
 
 const bus = livery(/* glsl */ `
   vec3 cream = vec3(0.90,0.64,0.30);
+  // The detailed saloon is offset from the wheel track on this chassis.
+  z = abs(1000.0*vBody.x + 5.92*(1.0-uFarBody));
+  end.x = z;
   float flank = paintBand(z,81.0,150.0);
   float nose = paintBand(x,-10.0,93.0);
   float rear = paintBand(x,937.0,1010.0);
@@ -40,9 +53,9 @@ const bus = livery(/* glsl */ `
   float upper = paintBand(y,352.0,414.0)*paintBand(x,72.0,952.0);
   float lower = paintBand(y,161.0,229.0)*paintBand(x,216.0,807.0);
   float posts = slats((x-76.0)/149.0,0.07);
-  base = mix(base,uGlassTint,flank*max(upper,lower)*(1.0-posts));
+  base = mix(base,uGlassTint,uFarBody*flank*max(upper,lower)*(1.0-posts));
   // Shade the doorway behind the cab: what lies in from the side wall.
-  float doorway = paintBand(x,203.0,289.0)*paintBand(y,36.0,232.0)*step(z,104.0);
+  float doorway = paintBand(x,203.0,289.0)*paintBand(y,36.0,243.0)*step(z,104.0);
   base = mix(base,vec3(0.035,0.033,0.032),doorway);
   float banner = panel(side,vec2(489,310),vec2(314,30),3.0)*flank;
   base = mix(base,cream,panel(side,vec2(489,310),vec2(317,33),4.0)*flank);
@@ -51,16 +64,19 @@ const bus = livery(/* glsl */ `
   base = mix(base,mix(vec3(0.009,0.022,0.05),ivory,fillShape(name-3.6)),banner);
   float route = flank*panel(side,vec2(910,300),vec2(47,20),3.0);
   base = mix(base,black,route);
-  vec2 routePanel = vec2(1000.0*vBody.x,y-322.0);
-  float board = nose*panel(routePanel,vec2(0),vec2(62,19),2.0);
+  vec2 routePanel = vec2(z,y-mix(302.5,322.0,uFarBody));
+  float board = nose*panel(routePanel,vec2(0),mix(vec2(35,20),vec2(62,19),uFarBody),4.0);
   base = mix(base,black,board);
   // Keep the printed panels readable across the large opposing wall facets.
   paintMatte = 0.9*max(board,max(banner,route));
   float badge = abs(length(side-vec2(473,120))-29.0);
   base = mix(base,cream,flank*max(fillShape(badge-4.0),panel(side,vec2(473,120),vec2(53,5),2.0)));
   float grille = panel(end,vec2(0,94),vec2(56,42),6.0);
-  base = mix(base,chrome,nose*grille);
-  base = mix(base,mix(black,chrome,0.25*slats(z/5.0,0.25)),nose*panel(end,vec2(29,94),vec2(25,36),4.0));
+  base = mix(base,chrome,uFarBody*nose*grille);
+  base = mix(base,mix(black,chrome,0.25*slats(z/5.0,0.25)),uFarBody*nose*panel(end,vec2(29,94),vec2(25,36),4.0));
+  float radiator = (1.0-uFarBody)*paintBand(x,-1.0,18.0)*panel(end,vec2(0,92.8),vec2(56,43.5),12.0);
+  base = mix(base,mix(chrome,black,smoothstep(5.5,14.0,x)),radiator);
+  base = mix(base,chrome,(1.0-uFarBody)*paintBand(x,0.0,7.0)*paintBand(y,37.0,50.0));
   float lamp = length(end-vec2(86,97));
   base = mix(base,chrome,nose*fillShape(lamp-18.0));
   base = mix(base,ivory,nose*fillShape(lamp-13.0));
@@ -148,7 +164,9 @@ const optimus = livery(/* glsl */ `
   float windowX = x-0.09*(y-330.0);
   float glass = max(screen,flank*max(panel(vec2(windowX,y),vec2(61,366),vec2(17,40),4.0),
                                      panel(side,vec2(121,366),vec2(17,40),4.0)));
-  base = mix(base,uGlassTint,glass);
+  base = mix(base,uGlassTint,uFarBody*glass);
+  float truckMirror = paintBand(z,181.0,210.0)*paintBand(y,314.0,421.0)*paintBand(x,31.0,57.0);
+  base = mix(base,mix(black,chrome,step(48.9,x)),truckMirror);
   base = mix(base,chrome,flank*panel(side,vec2(127,306),vec2(13,3),2.0));
   float marker = max(paintBand(abs(z-18.0),-1.0,6.0),paintBand(abs(z-61.0),-1.0,7.0));
   marker = max(marker,max(paintBand(abs(z-97.0),-1.0,7.0),paintBand(abs(z-125.0),-1.0,7.0)));

@@ -366,6 +366,26 @@ test('facade windows are those of the house asked for, added to the list', () =>
   }
 });
 
+test('southern screens preserve the glass bounds and leave mixed old-city bays alone', () => {
+  for (const rgb of TONES) {
+    const chunk = wallChunk([{ ...WALL, rgb }]);
+    const windows = (skin: 'original' | 'southern' | 'mixed') => {
+      const out: FacadeWindow[] = [];
+      facadeWindows(chunk, 8, -5, .01, 1, 1, skin, true, out);
+      return out;
+    };
+    const original = windows('original'), recessed = windows('southern');
+    assert.equal(recessed.length, original.length);
+    for (const pane of recessed) {
+      assert.ok(near(pane.hw, WALL.paneW / 2) && near(pane.hh, WALL.paneH / 2));
+      assert.ok(facadeGlassAt(chunk, pane.x, pane.z, pane.y, [0, 0, -1], 1, 1, 'southern'));
+    }
+    assert.deepEqual(windows('mixed'), original);
+    for (let i = 2; i < chunk.style.length; i += 3) chunk.style[i] = 60;
+    assert.deepEqual(windows('southern'), windows('original'));
+  }
+});
+
 test('high rises have a full row of office windows and taller shopfronts in the original skin', () => {
   for (const rgb of TONES) {
     const wall = { ...WALL, rgb, cellW: 3.2 };

@@ -6,6 +6,55 @@ import * as THREE from 'three';
 const { buildDinoMech } = await import('../src/rendering/mech/mechModel.ts');
 const { buildDragon } = await import('../src/rendering/vehicleLayer/dragonModel.ts');
 const { WorldParticles } = await import('../src/rendering/effects/WorldParticles.ts');
+const { DRAGON_SCALE, dragonBreathGlance } = await import('../src/game/mech/MechSpec.ts');
+const { SpiderRig } = await import('../src/rendering/vehicleLayer/spiderModel.ts');
+const { offsetMeters } = await import('../src/game/meters.ts');
+
+test('a sweeping dragon keeps three separate rays lined up with its jaws', () => {
+  const dragon = buildDragon();
+  const rig = new SpiderRig(dragon), here = [0, 0];
+  const floor = position => ({ position, altitude: 0, normal: new THREE.Vector3(0, 1, 0) });
+  dragon.breathe(true);
+  for (let frame = 0; frame < 110; frame++) {
+    const time = (frame + 1) / 24;
+    const aim = new THREE.Vector3(Math.sin(time * 1.4) * 55, 0, 190).divideScalar(DRAGON_SCALE);
+    const position = offsetMeters(here, -aim.x * DRAGON_SCALE, aim.z * DRAGON_SCALE);
+    rig.update(1 / 24, here, 0, 0, 0, floor, { position, altitude: 0 });
+    if (frame < 20) continue;
+    const left = new THREE.Vector3(aim.z, 0, -aim.x).normalize();
+    const hits = [];
+    for (const [index, head] of dragon.heads.entries()) {
+      const { side, up } = dragonBreathGlance(head.side, index, time);
+      const hit = aim.clone().addScaledVector(left, side / DRAGON_SCALE);
+      hit.y += up / DRAGON_SCALE;
+      const local = part => dragon.root.worldToLocal(part.getWorldPosition(new THREE.Vector3()));
+      const from = local(head.mouth);
+      const forward = from.clone().sub(local(head.throat)).normalize();
+      assert.ok(forward.dot(hit.sub(from).normalize()) > .995, 'the fire leaves along the open jaw');
+      hits.push(side);
+    }
+    assert.ok(Math.abs(hits[0] - hits[2]) > 110 && Math.abs(hits[1]) < 3);
+  }
+});
+
+test('fire in flight follows a turning mouth and leaves the other jets alone', t => {
+  const scene = new THREE.Scene(), fx = new WorldParticles(scene);
+  t.after(() => fx.dispose());
+  const here = [0, 0], mouth = {}, other = {};
+  const jet = (key, e, de, dn, now) => fx.flameJet(here, { e, n: 0, u: 12 },
+    { e: e + de, n: dn, u: 12 }, now, .05, 200, 1, 1, undefined, undefined, key);
+  for (let now = 0; now <= 300; now += 50) {
+    jet(mouth, 0, 0, 180, now);
+    jet(other, 80, 0, 180, now);
+  }
+  jet(mouth, 3, 180, 0, 350);
+  fx.update(360, .05, here, 0, new THREE.Vector3(0, 5, -12));
+  const glow = scene.children[1].geometry, pos = glow.getAttribute('iPos');
+  const points = Array.from({ length: glow.instanceCount }, (_, i) => [Math.abs(pos.getX(i)), pos.getZ(i)]);
+  assert.ok(points.some(([x,z]) => x > 45 && Math.abs(z) < 2));
+  assert.ok(points.some(([x,z]) => x > 78 && z > 45));
+  assert.ok(points.every(([x,z]) => x > 78 || Math.abs(z) < 2));
+});
 
 test('breathing opens both jaws around the same axis without moving the hinge or the gameplay marker', () => {
   const dino = buildDinoMech('#637585');

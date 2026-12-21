@@ -1,17 +1,21 @@
 import * as THREE from 'three';
+import { SOUTHERN } from '../buildings/skins.ts';
 import { seasonWeights, snowCover } from './simpleLit.ts';
 import {
   AERIAL_DETAIL,
   COMMON,
   LAMP_FRAGMENT,
   LAMP_VERTEX,
+  hex,
   lampMapUniform,
 } from './shaders/common.ts';
 import type { BaseUniforms } from './shaders/uniforms.ts';
 import { ASPHALT, RAIL_HALF_GAUGE, SLEEPER_PITCH, TRACK_HALF, TRACK_REPEAT } from '../tiles/roadStyle.ts';
+import { BEACH } from '../tiles/groundVector.ts';
 import { asset } from '../../config/basePath.ts';
 import { ATLAS, ATLAS_GLSL, buildingAtlas } from './buildingAtlas.ts';
 import { SURFACE_REPEAT, surfaceNoise } from './surfaceNoise.ts';
+import { CONTACT_GLSL, contactUniforms, type GroundContact } from './groundContact.ts';
 
 export type { BaseUniforms } from './shaders/uniforms.ts';
 export { baseUniforms } from './shaders/uniforms.ts';
@@ -87,6 +91,7 @@ const ANCHOR = /* glsl */ `
 let groundTexture: THREE.Texture | null = null;
 // Share the neutral 1x1 texel until the four pavement patterns have loaded.
 const pavingTexture = { value: groundDetail.uDetail.value };
+const yardTexture = { value: groundDetail.uDetail.value };
 /** Load the packed ground and sidewalk patterns once, shared across world tiles. */
 export function useGroundTexture(anisotropy = 4, onLoad?: () => void) {
   if (!groundTexture) {
@@ -102,6 +107,10 @@ export function useGroundTexture(anisotropy = 4, onLoad?: () => void) {
     groundTexture = load('/textures/ground-realistic.webp', () => onLoad?.());
     load('/textures/paving.webp', t => {
       pavingTexture.value = t;
+      onLoad?.();
+    });
+    load('/textures/yards.webp', t => {
+      yardTexture.value = t;
       onLoad?.();
     });
   }
@@ -132,8 +141,10 @@ const GROUND_VERTEX = /* glsl */ `
   uniform float uExag;
   attribute float aGround;
   attribute vec3 aColor;
-  /** overlays: 0 solid … 1 gone, across a wood's soft edge (absent: 0) */
+  /** overlays: 0 solid … 1 gone across a soft edge (absent: 0) */
   attribute float aEdge;
+  attribute float aYard;
+  varying float vYard;
   varying vec3 vColor;
   varying vec3 vWorld;
   varying float vEdge;
@@ -141,6 +152,7 @@ const GROUND_VERTEX = /* glsl */ `
   void main() {
     vColor = aColor;
     vEdge = aEdge;
+    vYard = aYard;
     vLampUv = position.xz / uTileSpan;
     vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
     vWorld = world.xyz;
@@ -150,12 +162,17 @@ const GROUND_VERTEX = /* glsl */ `
 
 const GROUND_FRAGMENT = /* glsl */ `
   ${COMMON}
+  ${CONTACT_GLSL}
   ${LAMP_FRAGMENT}
   ${DETAIL}
   ${AERIAL_DETAIL}
   uniform vec4 uSeason;
   uniform float uSnow;
   uniform float uMown;
+  uniform sampler2D uYard;
+  uniform sampler2D uPaving;
+  uniform float uSkin;
+  varying float vYard;
   varying vec3 vColor;
   varying vec3 vWorld;
   varying float vEdge;
@@ -195,7 +212,35 @@ const GROUND_FRAGMENT = /* glsl */ `
       * 0.042 * (1.0 - smoothstep(50.0, 155.0, distance(vWorld, uCameraPos)));
     float detail = 1.0;
     if (aerial < 1.0) {
-      if (cutFace < 1.0 && greenish + warm + paved > 0.0) {
+      if (vYard > 0.5) {
+        // The periods must divide the 576 m origin wrap. Keep a little
+        // variation at block scale after the joints fade into the distance.
+        bool service = abs(vYard - 2.0) < 0.5;
+        bool modern = uSkin == 1.0 || uSkin == 2.0;
+        vec2 at = vWorld.xz * uDetailScale + uDetailShift;
+        float near = 1.0 - smoothstep(25.0, 105.0, distance(vWorld, uCameraPos));
+        float finish;
+        if (service) {
+          vec2 uv = at / 6.0;
+          finish = (texture2D(uYard, uv).g - 0.5) * 0.34;
+          // Saw cuts every three metres. Reduce contrast below a pixel.
+          vec2 seam = abs(fract(uv * 2.0 + 0.5) - 0.5) * 3.0;
+          vec2 pixel = max(fwidth(uv) * 6.0, vec2(0.012));
+          vec2 line = (1.0 - smoothstep(vec2(0.0), pixel, seam)) * (0.012 / pixel);
+          finish -= 0.24 * max(line.x, line.y);
+        } else if (modern || uSkin == 3.0 || vYard > 2.5) {
+          // A whole lot uses one pattern. Retain the industrial concrete
+          // under every skin; use fan cobbles on traditional civic grounds.
+          vec4 tiles = texture2D(uPaving, at / (modern ? 4.0 : 3.0)) - 0.5;
+          finish = (modern ? (uSkin == 2.0 ? tiles.b : tiles.r)
+            : (uSkin == 3.0 || vYard < 3.5 ? tiles.a : tiles.g)) * 0.46;
+          if (modern) tint *= vec3(0.90, 0.95, 1.045);
+          else if (uSkin == 3.0) tint *= vec3(0.93, 0.81, 0.78);
+        } else {
+          finish = (texture2D(uYard, at / 4.5).r - 0.5) * 0.48;
+        }
+        detail += (finish * near + 0.105 * pattern.r + 0.055 * pattern.a) * (1.0 - aerial);
+      } else if (cutFace < 1.0 && greenish + warm + paved > 0.0) {
         vec4 grain = groundGrain(vWorld);
         float wear = 0.075 * pattern.r + 0.045 * pattern.a;
         detail += (grain.r * greenish * (grain.r > 0.0 ? 0.3 : 0.6) + grain.g * sandy * 0.5 + grain.b * (warm - sandy) * 0.55
@@ -214,6 +259,13 @@ const GROUND_FRAGMENT = /* glsl */ `
       }
     }
     vec3 albedo = mix(vColor * tint * detail, snow, snowShare);
+    vec2 contact = groundContact(vWorld);
+    // Grass thins into soil at a verge; masonry has a much narrower
+    // accumulation of dust. Preserve snow, sand, ice and the steep banks.
+    float verge = smoothstep(0.08, 0.96, contact.g * (1.0 + 0.7 * pattern.a));
+    float soil = lawn * verge;
+    albedo = mix(albedo, vec3(0.62, 0.51, 0.35) * detail, soil * 0.78);
+    if (vYard > 0.5 || paved > 0.5) albedo *= 1.0 - vec3(0.18, 0.205, 0.225) * verge;
     // sky light plus sunlight on the slope (hillshade comes from the real sun)
     // Soften the small facets along the bank. Its sand is less red than
     // desert sand, and the land-use overlays keep their own lighting.
@@ -225,21 +277,22 @@ const GROUND_FRAGMENT = /* glsl */ `
     sunOn *= cloudSun(vWorld) * sunSeen;
     vec3 light = uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * sunOn;
     vec3 pigment = toLinear(albedo);
-    vec3 groundLit = moonSurface(pigment) * light / 0.91 + pigment * (headlight(vWorld, n) + lampLight());
-    // a wood's soft edge: the cover thins out unevenly, in the ground's own broad patches
+    vec3 groundLit = moonSurface(pigment) * light * wallShade(contact.r) / 0.91 + pigment * (headlight(vWorld, n) + lampLight());
+    // Break up straight outlines with both broad and tuft-sized variations.
+    // Their influence vanishes at each end, including the bare beach.
     float solid = 1.0 - vEdge;
-    solid = clamp(solid + pattern.r * 0.9 * (1.0 - abs(2.0 * solid - 1.0)), 0.0, 1.0);
+    solid += (0.54 * pattern.r + 0.48 * pattern.a) * (4.0 * solid * (1.0 - solid));
     gl_FragColor = linearToOutputTexel(vec4(fogged(groundLit, vWorld), smoothstep(0.0, 1.0, solid)));
   }
 `;
 
-/** A mesh without aEdge reads 0 there (solid), whatever another program left in that attribute slot. */
-const SOLID_GROUND = { color: [1, 1, 1] as [number, number, number], uv: [0, 0] as [number, number], uv1: [0, 0] as [number, number], aEdge: [0] };
+/** Reset missing attributes to solid, ordinary ground after drawing a city tile. */
+const SOLID_GROUND = { color: [1, 1, 1] as [number, number, number], uv: [0, 0] as [number, number], uv1: [0, 0] as [number, number], aEdge: [0], aYard: [0] };
 
 /** Terrain: vertex-coloured ground (bank colour next to water). */
-export function groundMaterial(u: BaseUniforms) {
+export function groundMaterial(u: BaseUniforms, contact?: GroundContact) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, ...lampMapUniform(), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 0 }, uSurface: { value: surfaceNoise() }, ...groundDetail },
+    uniforms: { ...u, ...lampMapUniform(), ...contactUniforms(contact), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 0 }, uSurface: { value: surfaceNoise() }, uYard: yardTexture, uPaving: pavingTexture, ...groundDetail },
     vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT, defaultAttributeValues: SOLID_GROUND,
   });
 }
@@ -248,15 +301,15 @@ export function groundMaterial(u: BaseUniforms) {
  * Land-use polygons lying exactly on the terrain triangles; their layers are
  * stacked in draw order (landuse < landcover < park < airfield paving).
  */
-export function overlayMaterial(u: BaseUniforms) {
+export function overlayMaterial(u: BaseUniforms, contact?: GroundContact) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, ...lampMapUniform(), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 1 }, uSurface: { value: surfaceNoise() }, ...groundDetail },
+    uniforms: { ...u, ...lampMapUniform(), ...contactUniforms(contact), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 1 }, uSurface: { value: surfaceNoise() }, uYard: yardTexture, uPaving: pavingTexture, ...groundDetail },
     vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT, defaultAttributeValues: SOLID_GROUND,
     // overlapping land-use polygons lie in the same plane: no depth writes, so they never
     // fight each other; the draw order (renderOrder per layer) decides which is on top
     depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
-    // a wood's soft edge blends into what lies under it; kept in the opaque pass (renderOrder)
+    // soft ground edges blend into what lies under them; kept in the opaque pass (renderOrder)
     // and the canvas's own alpha left as it is
     blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
     blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -272,8 +325,9 @@ export function overlayMaterial(u: BaseUniforms) {
  */
 export function waterMaterial(u: BaseUniforms) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, uWorldShift: groundDetail.uWorldShift, uDetailScale: groundDetail.uDetailScale },
+    uniforms: { ...u, ...groundDetail, ...lampMapUniform(), uSand: { value: hex(BEACH) } },
     vertexShader: /* glsl */ `
+      ${LAMP_VERTEX}
       uniform float uExag;
       attribute float aGround;
       attribute float aShore;
@@ -281,11 +335,14 @@ export function waterMaterial(u: BaseUniforms) {
       varying float vShore;
       varying float vPool;
       varying float vSurf;
+      varying float vSand;
       varying vec3 vWorld;
       void main() {
+        vLampUv = position.xz / uTileSpan;
         vShore = aShore;
         vPool = aColor.r * 255.0;
         vSurf = aColor.g; // the sea: 0.4 (quays, rocks) … 1 (sand); other water 0
+        vSand = aColor.b;
         vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
         vWorld = world.xyz;
         gl_Position = projectionMatrix * viewMatrix * world;
@@ -293,11 +350,15 @@ export function waterMaterial(u: BaseUniforms) {
     `,
     fragmentShader: /* glsl */ `
       ${COMMON}
+      ${LAMP_FRAGMENT}
+      ${DETAIL}
+      ${AERIAL_DETAIL}
+      uniform vec3 uSand;
       varying float vShore;
       varying float vPool;
       varying float vSurf;
+      varying float vSand;
       varying vec3 vWorld;
-      ${ANCHOR}
 
       vec2 hash22(vec2 p) {
         vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -419,18 +480,19 @@ export function waterMaterial(u: BaseUniforms) {
         // foam: noisy broken lace along the bank — never sin(x)*sin(y)
         float near = 1.0 - smoothstep(60.0, 420.0, dist);
         float edge = 1.0 - smoothstep(0.05, 1.15, vShore);
+        float sand = smoothstep(0.1, 0.9, vSand) * (1.0 - smoothstep(7.0, 11.0, vShore));
         // the surf: how far out it starts (a beach 38 m, a quay 7 m), seen from farther than the lace
         float beach = clamp((vSurf - 0.4) / 0.6, 0.0, 1.0);
         float reach = mix(7.0, 38.0, beach);
         float surf = step(0.2, vSurf) * (1.0 - smoothstep(0.7, 1.0, vShore / reach)) * (1.0 - smoothstep(450.0, 1100.0, dist));
-        if (surf > 0.0 || near > 0.0 && edge > 0.0) {
+        if (surf > 0.0 || near > 0.0 && edge > 0.0 || sand > 0.0) {
           float lace = vnoise(p * 0.55 + t * 0.12) * 0.55 + vnoise(p * 1.4 - t * 0.2) * 0.45;
           float foam = edge * smoothstep(0.35, 0.72, lace) * (vPool > 0.5 ? 0.25 : 0.55) * near;
+          float phase = t / 7.0 + 1.5 * vnoise(p * 0.021 + 5.3);
           if (surf > 0.0) {
             // Crests come in every 7 s. They crowd together and slow down as the water gets
             // shallow (the root of the distance), and some stretches of a crest run ahead.
-            float ahead = vnoise(p * 0.021 + 5.3);
-            float ph = 0.62 * sqrt(vShore + 1.0) + t / 7.0 + 1.5 * ahead + 0.2;
+            float ph = 0.62 * sqrt(vShore + 1.0) + phase + 0.2;
             float wave = floor(ph), g = ph - wave; // g: 0.2 on the crest, less before it, more behind
             // each crest has its own strong and weak stretches, with gaps between
             float power = smoothstep(0.22, 0.62, vnoise(p * 0.035 + wave * vec2(7.31, 3.77)));
@@ -445,6 +507,32 @@ export function waterMaterial(u: BaseUniforms) {
             float left = smoothstep(0.2, 0.24, g) * (1.0 - smoothstep(0.3, 1.0, g)) * breaking;
             float trail = left * smoothstep(0.62 - 0.3 * left, 0.7 - 0.2 * left, lace);
             foam = max(foam, power * max(crest * mix(0.45, 0.95, breaking), 0.6 * trail));
+          }
+          if (sand > 0.0) {
+            // The crest reaches the last two metres at phase zero. A quick
+            // run up the beach, then a slower return over the wet sand.
+            float cycle = fract(phase);
+            float run = smoothstep(0.0, 0.32, cycle) * (1.0 - smoothstep(0.32, 1.0, cycle));
+            float line = mix(1.95, 0.35, run) + (lace - 0.5) * 0.55 + 0.35 * (vnoise(p * 0.14) - 0.5);
+            float wash = vShore - line;
+            float wet = smoothstep(0.0, 1.65, vShore);
+            float depthM = max(0.0, wash + 3.0 * height);
+
+            // Continue the beach's grain and light into the water. As the
+            // water deepens, its ripples distort the bed and red fades first.
+            vec3 bed = vWorld;
+            bed.xz += slope * min(depthM, 2.0) * 0.32;
+            float grain = groundGrain(bed).g * (1.0 - aerialDetail(dist, 160.0, 430.0));
+            vec3 pigment = toLinear(uSand * (1.0 + 0.5 * grain));
+            vec3 light = uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * sunAmt * sunVis;
+            vec3 bottom = moonSurface(pigment) * light / 0.91 + pigment * (headlight(vWorld, vec3(0, 1, 0)) + lampLight());
+            bottom *= mix(vec3(1.0), vec3(0.68, 0.73, 0.78), wet);
+            color = mix(color, bottom, sand * exp(-vec3(0.52, 0.23, 0.14) * depthM));
+
+            // A broken fringe follows the water instead of outlining the polygon.
+            float fringe = 1.0 - smoothstep(0.04, 0.35 + min(shoreW, 0.4), abs(wash));
+            float froth = fringe * smoothstep(0.3, 0.74, lace) * near * (0.45 + 0.5 * run);
+            foam = mix(foam, max(foam * smoothstep(0.0, 0.65, wash), froth) * smoothstep(0.0, 0.4, vShore), sand);
           }
           color = mix(color, toLinear(vec3(0.93, 0.97, 0.98)) * (uAmbient * shadeSky(sunSeen) + uSunColor * 0.35 * sunVis), foam);
         }
@@ -509,15 +597,16 @@ function trackMap() {
  * Roads (vertex colours), or with `track` the railway bed: one textured strip instead of
  * a shoulder, a bed, a ribbon a sleeper and four for the rails: a few times fewer triangles.
  */
-export function roadMaterial(u: BaseUniforms, track = false) {
+export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundContact) {
   const asphaltRGB = new THREE.Color().setStyle(ASPHALT, THREE.NoColorSpace).toArray().join(', ');
   return new THREE.ShaderMaterial({
     uniforms: {
-      ...u, ...lampMapUniform(), ...groundDetail, ...buildingAtlas(),
+      ...u, ...lampMapUniform(), ...contactUniforms(contact), ...groundDetail, ...buildingAtlas(),
       ...(track ? { uTrack: { value: trackMap() } } : { uSurface: { value: surfaceNoise() }, uPaving: pavingTexture }),
     },
     defines: track ? { TRACK: 1 } : {},
     vertexShader: /* glsl */ `
+      uniform float uSkin;
       uniform float uExag;
       attribute float aGround;
       attribute vec3 aColor;
@@ -541,12 +630,25 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         if (aColor.b == 0.0) {
           bool kerb = aColor.g > 0.9;
           vAcross = aColor.r + (kerb ? 2.0 : 0.0);
-          // Paving channel on a sidewalk, distance to a junction on asphalt.
+          // Paving channel on a sidewalk (-1 for a square), junction distance on asphalt.
           vRoadData = kerb ? aColor.g * 255.0 - 252.0 : aColor.g * (255.0 / 4.0);
+          // A courtyard walk carries the step's skin mask in red (G=250).
+          if (kerb && abs(vRoadData + 2.0) < 0.5) {
+            int skin = uSkin == ${SOUTHERN}.0 ? 0 : int(uSkin + 0.5);
+            if ((int(aColor.r * 255.0 + 0.5) & (1 << skin)) == 0) {
+              gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+              return;
+            }
+            vAcross = 2.5;
+            vRoadData = 0.0;
+          }
           vColor = kerb ? (position.y < 0.0 ? vec3(0.26, 0.25, 0.23) : vec3(0.79, 0.775, 0.74))
             : vec3(${asphaltRGB});
+          if (vRoadData < -0.5) vColor = vec3(0.815, 0.765, 0.68);
         } else if (aColor.b < 2.5 / 255.0) {
           vAcross = aColor.b < 1.5 / 255.0 ? -2.0 : -3.0;
+        } else if (aColor.b < 5.5 / 255.0) {
+          vAcross = -4.0;
         }
         vLampUv = position.xz / uTileSpan;
         vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
@@ -558,11 +660,15 @@ export function roadMaterial(u: BaseUniforms, track = false) {
       ${COMMON}
       ${LAMP_FRAGMENT}
       ${DETAIL}
+      ${CONTACT_GLSL}
       ${ATLAS_GLSL}
       varying vec3 vColor;
       varying float vAcross;
       varying float vRoadData;
       uniform sampler2D uPaving;
+      #ifdef BROKEN_STREETS
+        uniform sampler2D uBrokenStreet;
+      #endif
       varying vec3 vWorld;
       ${AERIAL_DETAIL}
       /**
@@ -584,9 +690,18 @@ export function roadMaterial(u: BaseUniforms, track = false) {
           vec2 offset = abs(fract(at) - 0.5);
           float joint = 1.0 - smoothstep(0.0, 0.014, min(offset.x, offset.y));
           float close = 1.0 - smoothstep(8.0, 29.0, distance(vWorld, uCameraPos));
-          vec4 tiles = texture2D(uPaving, (vWorld.xz * uDetailScale + uDetailShift) / 2.0);
+          vec2 pavingAt = vWorld.xz * uDetailScale + uDetailShift;
+          vec4 tiles = texture2D(uPaving, pavingAt / 2.0);
+          if (vRoadData < -0.5) {
+            // One darker course every twelve half-metre tiles, aligned to the joints.
+            vec2 d = abs(mod(pavingAt + 2.75, 6.0) - 3.0);
+            vec2 aa = clamp(fwidth(pavingAt) * 0.5, 0.002, 0.25);
+            vec2 band = 1.0 - smoothstep(0.25 - aa, 0.25 + aa, d);
+            float inlay = (band.x + band.y) * (1.0 - smoothstep(28.0, 80.0, distance(vWorld, uCameraPos)));
+            return 1.0 + near * ((tiles.r - 0.5) * 0.9 - 0.20 * inlay + 0.18 * surfacePattern(vWorld).r);
+          }
           float stone = (vRoadData < 0.5 ? tiles.r : vRoadData < 1.5 ? tiles.g : vRoadData < 2.5 ? tiles.b : tiles.a) - 0.5;
-          float top = 0.16 * rim + stone * (1.1 - rim * 0.85);
+          float top = 0.16 * rim + stone * (1.1 - rim * 0.85) - 0.23 * smoothstep(1.63, 2.0, width);
           return 1.0 + near * (mix(top, -0.21, wall) - close * (0.42 * seam + 0.45 * joint * rim));
         }
         if (uAtlasOn < 0.5) return 1.0;
@@ -606,6 +721,26 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         uniform sampler2D uTrack;
         varying vec2 vTrack;
       #endif
+      // Local contact shadows and a flush stone surround, in the existing
+      // road batch. The tree and hedge share a bed on layout 5.
+      vec3 garden(vec3 data, float dist) {
+        vec2 p = (data.rg - 0.5) * vec2(4.7, 2.5);
+        float kind = floor(data.b * 255.0 + 0.5);
+        bool both = kind > 4.5;
+        float trunk = length(p - vec2(both ? 1.25 : 0.0, 0.0));
+        float row = length(vec2(max(0.0, abs(p.x + (both ? 0.65 : 0.0)) - 0.78), p.y));
+        float root = min(kind == 4.0 ? 5.0 : trunk, kind == 3.0 ? 5.0 : row);
+        vec2 edge = vec2(2.35, 1.25) - abs(p);
+        float rim = min(edge.x, edge.y);
+        float near = 1.0 - smoothstep(25.0, 95.0, dist);
+        float grain = groundGrain(vWorld).r;
+        vec3 grass = vec3(0.53, 0.71, 0.34) * (1.0 + grain * 0.45);
+        vec3 soil = vec3(0.44, 0.35, 0.22) * (1.0 + grain * 0.4);
+        vec3 bed = mix(soil, grass, smoothstep(0.18, 0.55, root + 0.24 * grain));
+        bed *= 0.63 + 0.37 * smoothstep(0.0, 1.05, root);
+        bed *= 0.81 + 0.19 * smoothstep(0.09, 0.21, rim);
+        return mix(bed, vec3(0.74, 0.69, 0.58) * (1.0 + 0.22 * grain), near * (1.0 - smoothstep(0.07, 0.1, rim)));
+      }
       // Recessed grates and round covers in a rectangular repair, in the
       // existing paint batch. Fade the narrow slots before they shimmer.
       vec3 ironwork(vec2 uv, float dist) {
@@ -625,6 +760,20 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         return mix(vec3(grey), vec3(${asphaltRGB}), smoothstep(40.0, 85.0, dist));
       }
       void main() {
+        #ifdef BROKEN_STREETS
+          float burn = texture2D(uBrokenStreet, vLampUv).r;
+          if (burn > 0.015) {
+            // Irregular broken concrete, with a thin hot edge above the exposed river or soil.
+            vec2 cell = floor(vLampUv * 1480.0);
+            float chip = fract(sin(dot(mod(cell, 197.0), vec2(12.9898, 78.233))) * 43758.5453);
+            float edge = burn + (chip - 0.5) * 0.15;
+            if (edge >= 0.706) discard;
+            vec3 coal = vec3(0.033, 0.024, 0.020) * (0.4 + chip);
+            coal += vec3(1.0, 0.19, 0.018) * smoothstep(0.57, 0.71, edge) * (0.3 + chip);
+            gl_FragColor = linearToOutputTexel(vec4(fogged(coal, vWorld), 1.0));
+            return;
+          }
+        #endif
         float sunSeen = sunShadow(vWorld, vec3(0.0, 1.0, 0.0));
         vec3 light = (uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * max(uSun.y, 0.0) * cloudSun(vWorld) * sunSeen) / 0.91 + headlight(vWorld, vec3(0.0, 1.0, 0.0)) + lampLight();
         #ifdef TRACK
@@ -634,7 +783,8 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         #endif
         float dist = distance(vWorld, uCameraPos);
         if (vAcross < -1.5) {
-          gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(ironwork(vColor.rg, dist)) * light, vWorld), 1.0));
+          vec3 patchColor = vAcross < -3.5 ? garden(vColor, dist) : ironwork(vColor.rg, dist);
+          gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(patchColor) * light, vWorld), 1.0));
           return;
         }
         float aerial = aerialDetail(dist, 230.0, 620.0);
@@ -644,6 +794,7 @@ export function roadMaterial(u: BaseUniforms, track = false) {
         }
         if (vAcross > 1.5) {
           float surface = pavedSurface(0.0, 0.0, 0.78, aerial);
+          surface *= wallShade(groundContact(vWorld).r);
           gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * mix(surface, 0.98, aerial) * light, vWorld), 1.0));
           return;
         }

@@ -3,12 +3,14 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import { eastNorth } from '../vehicleLayer/geo.ts';
 
-/**
- * A shot-down jet going into the ground: it bursts into pieces of metal — skin torn off in
- * plates, a length of tail pipe, lumps of engine — that fly out, tumble, bounce and lie where
- * they come to rest. The big ones trail black smoke on the way. Drawn as four instanced meshes
- * in the vehicle layer's local frame; positions kept in metres round an anchor, like WorldParticles.
- */
+import { FIGHTER_ROLL_AXIS } from '@/game/Fighter';
+import { fighterFragments } from '../vehicleLayer/fighterModel.ts';
+import { WreckPiece } from '../mech/wreckParts.ts';
+
+type AircraftWreck = {
+  group: THREE.Group; at: Position; heading: number; height: number; age: number;
+  parts: { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshPhongMaterial>; piece: WreckPiece; floor: number }[];
+};
 
 const PER_KIND = 28;
 const GRAVITY = 9.8;
@@ -133,14 +135,16 @@ export class JetDebris {
   private up = new THREE.Vector3();
   private static readonly Y = new THREE.Vector3(0, 1, 0);
 
-  constructor(scene: THREE.Scene, cars = false) {
+  private aircraft: AircraftWreck[] = [];
+
+  constructor(private scene: THREE.Scene, cars = false) {
     this.material = cars
       ? new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })
       : new THREE.MeshStandardMaterial({ metalness: 0.45, roughness: 0.55, side: THREE.DoubleSide });
-    // two plates of skin, a length of tail pipe, a lump of engine
+    // The main airframe comes from its own geometry. Only the small skin fragments are instanced.
     const geometries = cars
       ? [plateGeometry(5), plateGeometry(7), carChunk('wheel'), lumpGeometry(), carChunk('front'), carChunk('rear')]
-      : [plateGeometry(5), plateGeometry(7), new THREE.CylinderGeometry(0.42, 0.5, 1.1, 10, 1, true), lumpGeometry()];
+      : [plateGeometry(5), plateGeometry(7)];
     this.meshes = geometries.map(geometry => {
       if (cars && !geometry.hasAttribute('color')) sootColors(geometry);
       const mesh = new THREE.InstancedMesh(geometry, this.material, PER_KIND);
@@ -154,18 +158,19 @@ export class JetDebris {
     });
   }
 
-  get active() { return this.pieces.length > 0; }
+  get active() { return this.pieces.length > 0 || this.aircraft.length > 0; }
 
-  /**
-   * The jet goes in at `at`, `ground` (m) the height it hit at (the ground, a roof, a wall up in
-   * the air), flying along `heading` at `speed` m/s: forty-odd pieces fly out, the most of them on
-   * along its way. Into a wall (`wall`: its outward normal, east and north) nothing goes on into
-   * the house: the pieces fly back off its face and along it, and fall from where it hit.
-   */
-  burst(at: Position, ground: number, heading: number, speed: number, wall?: [number, number]) {
-    this.clear();
-    this.anchor = [...at];
-    const carry = Math.min(48, speed * 0.48);
+  /** Break the actual skin while the plane still has its bank and pitch. The heavy sections
+   * keep more forward speed, the wings peel sideways. A wall redirects the impulse. */
+  burst(at: Position, height: number, heading: number, speed: number, wall?: [number, number],
+    model?: THREE.Object3D, pitch = 0, roll = 0, ground = height) {
+    if (!this.active) this.anchor = [...at];
+    const origin = eastNorth(this.anchor!, at);
+    // Keep 40% of impact speed through 80 m/s, then 9% of the excess.
+    // Fast dives still throw the wreck farther without sending it several blocks away.
+    const impact = Math.abs(speed);
+    const carry = Math.min(impact, 80) * 0.4 + Math.max(0, impact - 80) * 0.09;
+    const spread = 1 + carry / 22;
     let fe = Math.sin(heading), fn = Math.cos(heading);
     // off a wall: what went along it keeps going, what went into it comes back a little
     const we = wall?.[0] ?? 0, wn = wall?.[1] ?? 0;
@@ -176,40 +181,79 @@ export class JetDebris {
       const d = e * we + n * wn;
       return d < 0 ? [e - 2 * d * we, n - 2 * d * wn] : [e, n];
     };
-    const counts = [12, 12, 2, 4];
-    const spawn = (kind: DebrisKind, big: boolean) => {
-      const flat = isPlate(kind);
-      const size = big ? rand(3, 5.5) : flat ? rand(0.8, 2.2) : kind === DEBRIS_KIND.pipe ? rand(1.7, 2.5) : rand(1.15, 2.1);
-      const a = Math.random() * Math.PI * 2;
-      // The larger panels still flutter, but have enough speed to clear the wreck.
-      const out = big ? rand(12, 23) : rand(18, 36) / Math.sqrt(size);
-      const ahead = carry * rand(0.3, 1) / (big ? 1.4 : 1);
-      const scale = flat
-        ? new THREE.Vector3(size * rand(0.8, 1.3), big ? 1.2 : 0.8, size * rand(0.7, 1.2))
-        : new THREE.Vector3(size, size, size);
-      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rand(0, 6.3), rand(0, 6.3), rand(0, 6.3)));
-      const lift = flat ? 0.05 * scale.y : kind === DEBRIS_KIND.pipe ? 0.46 * size : 0.3 * size;
-      const [se, sn] = outOfWall(rand(-1.5, 1.5), rand(-1.5, 1.5));
-      const [de, dn] = outOfWall(Math.cos(a), Math.sin(a));
+    const segments = model ? fighterFragments(model) : [];
+    if (segments.length) {
+      const group = new THREE.Group();
+      const wreck: AircraftWreck = { group, at: [...at], height, heading, age: 0, parts: [] };
+      const bank = new THREE.Quaternion().setFromEuler(new THREE.Euler(-pitch, 0, roll, 'YXZ'));
+      const centre = new THREE.Vector3(0, FIGHTER_ROLL_AXIS, 0);
+      const sin = Math.sin(heading), cos = Math.cos(heading);
+      for (const mesh of segments) {
+        const side = mesh.name === 'fighter-wing-left' ? 1 : mesh.name === 'fighter-wing-right' ? -1 : 0;
+        const nose = mesh.name === 'fighter-nose';
+        mesh.quaternion.copy(bank);
+        mesh.position.copy(centre).applyQuaternion(bank).negate().add(centre);
+        group.add(mesh);
+        const across = spread * (side ? side * rand(3.2, 5.2) : rand(-1.6, 1.6));
+        const ahead = carry * (side ? rand(0.35, 0.55) : nose ? 0.85 : 0.46);
+        const out = spread * (nose ? 2 : side ? 0 : -2);
+        // Reflect the separation impulse before adding drift so the nose cannot cancel its rebound.
+        const [de, dn] = outOfWall(-across * cos + out * sin, across * sin + out * cos);
+        const e = fe * ahead + de, n = fn * ahead + dn;
+        const velocity = new THREE.Vector3(n * sin - e * cos, rand(2.4, side ? 5 : 3.4), n * cos + e * sin);
+        const rest = new THREE.Quaternion().setFromEuler(new THREE.Euler(side ? 0 : rand(-0.06, 0.06),
+          side ? side * rand(0.2, 0.84) : rand(-0.36, 0.36), side ? side * 0.04 : rand(-0.18, 0.18), 'YXZ'));
+        // An inverted plane stays on its back. Never turn a full somersault to reach the ground.
+        if (Math.cos(roll) < 0) rest.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI));
+        const turn = rest.multiply(bank.clone().invert());
+        const piece = new WreckPiece(mesh, group, new THREE.Vector3(), 0, velocity, turn, ground - height);
+        if (wall) {
+          const p = piece.pivot.position;
+          const depth = (p.z * sin - p.x * cos) * we + (p.z * cos + p.x * sin) * wn;
+          const back = Math.max(0, 2.5 - depth);
+          piece.frame.position.set(back * (wn * sin - we * cos), 0, back * (wn * cos + we * sin));
+        }
+        wreck.parts.push({ mesh, piece, floor: ground });
+      }
+      this.scene.add(group);
+      this.aircraft.push(wreck);
+      if (this.aircraft.length > 4) this.removeWreck(this.aircraft.shift()!);
+    }
+    // A few light flecks of skin, subordinate to the four recognisable parts.
+    for (let i = 0; i < 10; i++) {
+      const kind = i % 2 as DebrisKind;
+      const size = rand(0.24, 0.82), a = Math.random() * Math.PI * 2;
+      const [de, dn] = outOfWall(Math.cos(a) * 6 * spread + fe * carry * 0.63, Math.sin(a) * 6 * spread + fn * carry * 0.63);
+      this.recycle(kind);
       this.pieces.push({
-        kind, size, flat, lift,
-        e: se + (wall ? we * 1.5 : fe * 2), n: sn + (wall ? wn * 1.5 : fn * 2), u: ground + lift + rand(0.4, 1.8),
-        ve: de * out + fe * ahead, vn: dn * out + fn * ahead, vu: big ? rand(10, 18) : rand(12, 23),
-        q, axis: new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize(), spin: rand(3, 11) / Math.sqrt(size),
-        scale, color: COLORS[kind === DEBRIS_KIND.lump || Math.random() < 0.3 ? 3 + Math.floor(Math.random() * 3) : Math.floor(Math.random() * 3)],
-        drag: flat ? (big ? 0.55 : 0.3) : 0.08, resting: false, age: 0,
-        ground: null, groundE: Infinity, groundN: Infinity, groundAge: 0,
-        smoke: big || kind === DEBRIS_KIND.lump ? rand(4, 8) : 0, puffAt: 0,
+        kind, size, flat: true, lift: 0.065,
+        e: origin.east + we, n: origin.north + wn, u: height + rand(0.4, 1.8),
+        ve: de, vn: dn, vu: rand(2, 6), q: new THREE.Quaternion().setFromAxisAngle(JetDebris.Y, a),
+        axis: new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize(), spin: rand(0.8, 2.8),
+        scale: new THREE.Vector3(size, 0.55, size), color: COLORS[Math.floor(Math.random() * COLORS.length)],
+        drag: 0.8, resting: false, age: 0,
+        ground: null, groundE: Infinity, groundN: Infinity, groundAge: 0, smoke: 0, puffAt: 0,
       });
-    };
-    for (let kind = 0; kind < counts.length; kind++) for (let i = 0; i < counts[kind]; i++) spawn(kind as DebrisKind, false);
-    // a wing, a fin and a stabiliser, whole or near enough
-    for (let i = 0; i < 3; i++) spawn((i % 2 === 0 ? DEBRIS_KIND.plateA : DEBRIS_KIND.plateB), true);
-    for (let i = 0; i < 10; i++) spawn(Math.random() < 0.5 ? DEBRIS_KIND.plateA : DEBRIS_KIND.plateB, false);
+    }
+  }
+
+  private removeWreck(wreck: AircraftWreck) {
+    for (const { piece, mesh } of wreck.parts) {
+      piece.putOut();
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    wreck.group.removeFromParent();
+  }
+
+  private recycle(kind: DebrisKind) {
+    if (this.pieces.filter(p => p.kind === kind).length >= PER_KIND) {
+      this.pieces.splice(this.pieces.findIndex(p => p.kind === kind), 1);
+    }
   }
 
   /** Cars collapse locally. Keep nearby wrecks in the same instanced batches. */
-  burstCar(at: Position, ground: number, heading: number) {
+  burstCar(at: Position, ground: number, heading: number, paint: string, drift: { east: number; north: number }) {
     if (!this.pieces.length) this.anchor = [...at];
     const origin = eastNorth(this.anchor!, at);
     const large = Math.random() < 0.5 ? 2 : 3;
@@ -224,18 +268,15 @@ export class JetDebris {
       // Clear the flash, then settle 3–4 m from the car including the bounce.
       const out = big ? rand(2.28, 2.55) : rand(2.5, 2.68);
       const e = Math.sin(a), n = Math.cos(a);
-      // Recycle the oldest instance of this shape when the batch fills.
-      if (this.pieces.filter(p => p.kind === kind).length >= PER_KIND) {
-        this.pieces.splice(this.pieces.findIndex(p => p.kind === kind), 1);
-      }
+      this.recycle(kind);
       this.pieces.push({
         kind, size, flat, lift: flat ? 0.06 : kind === DEBRIS_KIND.pipe ? 0.35 : 0.74,
         e: origin.east + e * 0.45, n: origin.north + n * 0.45, u: ground + rand(0.8, 1.1),
-        ve: e * out, vn: n * out, vu: big ? rand(7.2, 7.6) : rand(7.55, 7.95),
+        ve: e * out + drift.east, vn: n * out + drift.north, vu: big ? rand(4.4, 5.2) : rand(5.2, 6),
         q: new THREE.Quaternion().setFromAxisAngle(JetDebris.Y, -heading),
-        axis: new THREE.Vector3(n, rand(-0.5, 0.5), e).normalize(), spin: big ? rand(2, 5) : rand(5, 10),
+        axis: new THREE.Vector3(n, rand(-0.5, 0.5), e).normalize(), spin: big ? rand(0.5, 1.05) : rand(1.2, 2.8),
         scale: flat ? new THREE.Vector3(size, 1, size) : new THREE.Vector3(1, 1, 1),
-        color: CAR_SOOT,
+        color: kind === DEBRIS_KIND.pipe ? CAR_SOOT.clone() : new THREE.Color(paint),
         drag: 0.45, resting: false, age: 0,
         ground: null, groundE: Infinity, groundN: Infinity, groundAge: 0,
         smoke: big ? rand(2, 4) : 0, puffAt: 0,
@@ -244,6 +285,8 @@ export class JetDebris {
   }
 
   clear() {
+    for (const wreck of this.aircraft) this.removeWreck(wreck);
+    this.aircraft.length = 0;
     this.pieces = [];
     for (const mesh of this.meshes) { mesh.count = 0; mesh.visible = false; }
   }
@@ -254,11 +297,36 @@ export class JetDebris {
    * from a burning piece (in metres from `here`, u relative to `altitude`).
    */
   update(now: number, dt: number, here: Position, heading: number, altitude: number,
-    groundAt: (position: Position, from: number) => number | null, smoke: (e: number, n: number, u: number) => void) {
-    if (!this.anchor || !this.pieces.length) return;
+    groundAt: (position: Position, from: number) => number | null, smoke: (e: number, n: number, u: number, flame?: number) => void) {
+    if (!this.anchor || !this.active) return;
     const anchor = this.anchor;
     const o = eastNorth(here, anchor);
     const sin = Math.sin(heading), cos = Math.cos(heading);
+    for (let i = this.aircraft.length - 1; i >= 0; i--) {
+      const wreck = this.aircraft[i];
+      wreck.age += dt;
+      const { group, height, age } = wreck;
+      if (age > LIE_S + SINK_S) {
+        this.removeWreck(wreck);
+        this.aircraft.splice(i, 1);
+        continue;
+      }
+      const d = eastNorth(here, wreck.at);
+      const sink = Math.max(0, age - LIE_S) / SINK_S;
+      group.position.set(d.north * sin - d.east * cos, height - altitude - 5 * sink, d.north * cos + d.east * sin);
+      group.rotation.y = heading - wreck.heading;
+      for (const part of wreck.parts) {
+        const { piece, mesh } = part;
+        if (age < 6) {
+          this.local.copy(piece.pivot.position).add(piece.frame.position).applyQuaternion(group.quaternion);
+          const at = offsetPosition(wreck.at, this.local.z * sin - this.local.x * cos, this.local.z * cos + this.local.x * sin);
+          part.floor = groundAt(at, height + this.local.y + 1) ?? part.floor;
+          piece.pose(age, part.floor - height);
+          piece.burn(this.scene, age, p => smoke(p.z * sin - p.x * cos, p.z * cos + p.x * sin, p.y));
+          mesh.material.color.setScalar(1 - 0.81 * THREE.MathUtils.smoothstep(age, 0, 3.2));
+        }
+      }
+    }
     this.headingQ.setFromAxisAngle(JetDebris.Y, heading);
     const counts = this.meshes.map(() => 0);
     const kept: Piece[] = [];
@@ -305,11 +373,12 @@ export class JetDebris {
           }
         }
       }
+      if (this.material.vertexColors && p.age < 5) p.color.lerp(CAR_SOOT, 1 - Math.exp(-1.6 * dt));
       if (p.smoke > 0) {
         p.smoke -= dt;
         if (now >= p.puffAt) {
           p.puffAt = now + (p.resting ? 65 : 22);
-          smoke(o.east + p.e, o.north + p.n, p.u - altitude + (p.resting ? 0.3 : 0));
+          smoke(o.east + p.e, o.north + p.n, p.u - altitude + (p.resting ? 0.3 : 0), Math.min(1, p.smoke - 0.4));
         }
       }
       const sink = Math.max(0, p.age - LIE_S) / SINK_S;
@@ -342,6 +411,7 @@ export class JetDebris {
   }
 
   dispose() {
+    this.clear();
     for (const mesh of this.meshes) {
       mesh.removeFromParent();
       mesh.geometry.dispose();

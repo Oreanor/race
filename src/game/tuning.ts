@@ -1,6 +1,7 @@
 import type { SirenKind } from '../audio/siren.ts';
 import type { CivicKind } from './poi.ts';
 
+import { POLICE_COPTER_ID } from './mech/MechSpec.ts';
 import { kmhToMs } from './units.ts';
 
 export { METERS_PER_DEGREE } from './meters.ts';
@@ -82,7 +83,7 @@ export const isPatrolCar = (id: string) => POLICE_IDS.has(id) || id === '21';
 /** Batmobile — night crusader, same wanted hunts as police */
 export const BATMOBILE_ID = '06';
 /** Cars that get bounty / wanted missions */
-export const BOUNTY_CAR_IDS = new Set([...POLICE_IDS, BATMOBILE_ID]);
+export const BOUNTY_CAR_IDS = new Set([...POLICE_IDS, BATMOBILE_ID, POLICE_COPTER_ID]);
 
 /** Cars with no gun damage (cable / hose / ambulance) — arena fights are unavailable. */
 export const UNARMED_IDS = new Set([HAULER_ID, FIRE_TRUCK_ID, AMBULANCE_ID]);
@@ -166,13 +167,11 @@ export const HAUL_TAUT_MS = 2000;
 /** close enough: yank the car up onto the deck */
 export const HAUL_LOAD_M = 4.5;
 /**
- * The Howler's flatbed, as shares of its length (measured on the model): the bed's top is
- * 0.177 of the length up, its middle 0.23 of the length behind the truck's middle.
+ * The Howler's level tyre tracks in scripts/car-parts/hauler.ts run from 500 to 930
+ * at height 175, in thousandths of truck length from the nose.
  */
-export const HAUL_DECK_UP = 0.177;
-export const HAUL_DECK_BACK = 0.23;
-/** the load sits this much nose down on the bed (rad, ~3.5°): its tail clears the bed */
-export const HAUL_TILT = 0.06;
+export const HAUL_DECK_UP = 0.175;
+export const HAUL_DECK_BACK = 0.215;
 export const HAUL_FLY_MS = 80;
 export const HAUL_PULL_MS = 520;
 export const HAUL_REEL_MS = 650;
@@ -208,6 +207,7 @@ export const MISSION_COLORS = {
   ufo: { main: '#5ec8ff', soft: '#bfe8ff' },
   future: { main: '#d487ff', soft: '#efc3ff' },
   dragon: { main: '#ff5a1f', soft: '#ffb08a' },
+  purgatory: { main: '#ff4532', soft: '#ffd098' },
   race: { main: '#ff7a1a', soft: '#ffb86b' },
   bounty: { main: '#ff3b4a', soft: '#ff8a96' },
   fire: { main: '#ff2bd6', soft: '#ff8ae8' },

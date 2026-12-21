@@ -14,6 +14,7 @@ import { optimusParts } from './optimusLettering.ts';
 import { timeMachineParts } from './timeMachine.ts';
 import { tudorParts } from './tudorRear.ts';
 import { windowPanes } from './windows.ts';
+import { e30Windows } from './e30Windows.mjs';
 import { readGlb, writeGlb } from '../glb.mjs';
 
 // (CAR_ROOT: build into another folder, to look at a car while the game's files are being rebuilt)
@@ -62,9 +63,9 @@ function faceOutwards({ attributes: { position, normal }, index }, box) {
 /** panes fitted to this run's bodies (fitGlass.mjs), by name/level; others are drawn from windows.ts */
 export const fittedGlass = new Map();
 
-export function partsOf(name, box, level) {
+export function partsOf(name, box, level, inset = false) {
   // the time machine's gear makes its outline: even the far model has some of it
-  const made = name === 'vaz2108' ? timeMachineParts(level) : level === 'far' ? null : fittings[name]?.(box, level === 'mid');
+  const made = name === 'vaz2108' ? timeMachineParts(level) : level === 'far' ? null : fittings[name]?.(box, level === 'mid', inset);
   const glass = fittedGlass.get(`${name}/${level}`) ?? windowPanes(name, box);
   for (const pane of glass) faceOutwards(pane, box);
   return { glass, matte: made?.matte ?? [], bright: made?.bright ?? [], glow: made?.glow ?? [], spare: made?.spare };
@@ -96,7 +97,17 @@ function joined(geometries, colored) {
       if (colored) color.push(c.getX(i), c.getY(i), c.getZ(i));
     }
     const count = geometry.index?.count ?? p.count;
-    for (let i = 0; i < count; i++) index.push(base + (geometry.index?.getX(i) ?? i));
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), edge = new THREE.Vector3();
+    const at = i => geometry.index?.getX(i) ?? i;
+    for (let i = 0; i < count; i += 3) {
+      const u = at(i), v = at(i + 1), w = at(i + 2);
+      // When a lathe profile ends on its axis both corners of the last
+      // quad meet at the pole. Only one triangle has area.
+      a.fromBufferAttribute(p, u);
+      b.fromBufferAttribute(p, v).sub(a);
+      edge.fromBufferAttribute(p, w).sub(a);
+      if (b.cross(edge).lengthSq()) index.push(base + u, base + v, base + w);
+    }
   }
   return { position, normal, color, index };
 }
@@ -126,16 +137,43 @@ const extent = (position, pick) => [0, 1, 2].map(k => {
 /** Puts the parts of `name` into its file at `level`. Parts written before are replaced. */
 export async function bakeParts(name, level) {
   const file = `${ROOT}/${LEVELS[level]}${name}.glb`;
-  const parts = partsOf(name, await gameBox(file, name, level), level);
   const glb = readGlb(file), { json } = glb, swaps = new Map();
+  // The F7 panes share their edges with the body. Only its builder has the matching cuts.
+  if (name === 'haval-f7' && !fittedGlass.has(`${name}/${level}`)) return `${LEVELS[level]}${name}.glb`;
+  if (json.asset.extras?.fittedCabin && !fittedGlass.has(`${name}/${level}`)) return `${LEVELS[level]}${name}.glb`;
+  // The near E30's upper shell and its glass form a single fitted assembly.
+  // Only cut an original scan. Running the parts pass twice must be a no-op.
+  const cabin = name === 'bmw-m3-e30' && level === 'near';
+  if (cabin && json.asset.extras?.e30Cabin) return `${name}.glb`;
+  const box = await gameBox(file, name, level);
+  const parts = partsOf(name, box, level, !!json.asset.extras?.tailRecess);
   const had = dropParts(glb);
+  if (cabin) {
+    const { body, glass, seal } = e30Windows(glb, box);
+    const shell = json.meshes[0].primitives[0];
+    const p = body.attributes.position.array;
+    shell.attributes.POSITION = pushAccessor(glb, swaps, p, 3, Float32Array, 1, {
+      componentType: 5126, type: 'VEC3', min: extent(p, Math.min), max: extent(p, Math.max),
+    });
+    shell.attributes.NORMAL = pushAccessor(glb, swaps, body.attributes.normal.array, 3, Int8Array, 127,
+      { componentType: 5120, type: 'VEC3', normalized: true });
+    shell.indices = pushAccessor(glb, swaps, body.index.array, 1, Uint32Array, 1, { componentType: 5125, type: 'SCALAR' });
+    parts.glass = [glass];
+    parts.matte.push(seal);
+    (json.asset.extras ??= {}).e30Cabin = true;
+  }
   let added = false;
   for (const finish of FINISHES) {
     if (!parts[finish].length) continue;
     const { position, normal, color, index } = joined(parts[finish], finish !== 'glass');
+    // On a shallow pane 8-bit slopes quantise large areas to a single
+    // direction. The resulting highlight shows every triangle in the fan.
+    const pane = finish === 'glass' && level === 'near' && json.asset.extras?.refined;
     const attributes = {
       POSITION: pushAccessor(glb, swaps, position, 3, Float32Array, 1, { componentType: 5126, type: 'VEC3', min: extent(position, Math.min), max: extent(position, Math.max) }),
-      NORMAL: pushAccessor(glb, swaps, normal, 3, Int8Array, 127, { componentType: 5120, type: 'VEC3', normalized: true }),
+      NORMAL: pane
+        ? pushAccessor(glb, swaps, normal, 3, Int16Array, 32767, { componentType: 5122, type: 'VEC3', normalized: true })
+        : pushAccessor(glb, swaps, normal, 3, Int8Array, 127, { componentType: 5120, type: 'VEC3', normalized: true }),
     };
     if (color.length) attributes.COLOR_0 = pushAccessor(glb, swaps, color, 3, Uint16Array, 65535, { componentType: 5123, type: 'VEC3', normalized: true });
     const indices = pushAccessor(glb, swaps, index, 1, Uint32Array, 1, { componentType: 5125, type: 'SCALAR' });

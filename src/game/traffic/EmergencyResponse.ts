@@ -1,15 +1,17 @@
-import { cars } from '@/config/vehicle.config';
+import { cars, isWheeledCar } from '@/config/vehicle.config';
+import { t } from '@/i18n';
+import { flightFloor } from './policeFlight.ts';
 import type { FireIncident } from '@/rendering/WindowFires';
 import type { GameEngine } from '../GameEngine.ts';
-import { metersBetween } from '../meters.ts';
-import { BATTLE_TANK_ID, MECH_ID, resolveLoadout, trackedOf, type MechLoadout } from '../mech/MechSpec.ts';
+import { eastNorth, metersBetween } from '../meters.ts';
+import { BATTLE_TANK_ID, MECH_ID, POLICE_COPTER_ID, resolveLoadout, trackedOf, type MechLoadout } from '../mech/MechSpec.ts';
 import { isCityRaider } from './CityPatrol.ts';
 import { createTrafficBot, type TrafficBot } from '../TrafficBots.ts';
 import { AMBULANCE_ID, FIRE_TRUCK_ID, isPatrolCar, POLICE_IDS, PURSUIT_ESCAPE_M } from '../tuning.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
 
 type Host = Pick<GameEngine, 'trafficBots' | 'vehicle' | 'trafficNetwork' | 'combatLayer' | 'combat'
-  | 'car' | 'mechLoadout' | 'driving' | 'playerHp' | 'sharedTraffic' | 'mode' | 'crime'>;
+  | 'car' | 'mechLoadout' | 'driving' | 'playerHp' | 'sharedTraffic' | 'mode' | 'crime' | 'map' | 'altitude' | 'say' | 'places'>;
 type Call = { windows: number; approach: number; rerouteAt?: number };
 const DISPATCH_DELAY_MS = 25_000;
 const SERVICE_LINGER_MS = 12_000;
@@ -22,6 +24,9 @@ const PATROL_NOTICE_M = 150;
 const MECH_WAVE_MS = 3_000;
 const MECH_REINFORCEMENT_MS = 15_000;
 const MECH_PATROL_LIMIT = 8;
+const AIR_PATROLS = 3;
+const AIR_WRECKS = 6;
+const AIR_HOUSES = 3;
 
 /** Persistent upgrades count, switching the active arm mode or paint does not. */
 function mechPatrolCount(loadout: MechLoadout) {
@@ -46,6 +51,10 @@ export class EmergencyResponse {
   private lastDamage = -Infinity;
   private mechWaveAt?: number;
   private mechExtra = 0;
+  private wrecks = new Set<string>();
+  private patrolsLost = 0;
+  private airSent = false;
+  private airHeist: Host['crime']['heist'] = null;
   /**
    * A fight in the city (the arena, an invasion, the visitors, the dragon): the
    * shooting is the mission. While it is on, and for the fires it left, none of that calls a patrol.
@@ -110,7 +119,57 @@ export class EmergencyResponse {
     if (this.nextReinforcementAt != null) this.additionalDamage = true;
   }
 
+  private clearLosses() {
+    this.wrecks.clear();
+    this.patrolsLost = 0;
+    this.airSent = false;
+    this.airHeist = this.host.crime?.heist ?? null;
+  }
+
+  // This is the player's lethal hit, before the layer subtracts HP. A remote
+  // wreck may take several packets to settle. Count it once, never a collision.
+  recordPlayerWreck(id: string, now: number) {
+    const { driving, playerHp, mode, crime, trafficBots, sharedTraffic } = this.host;
+    if (this.quiet || !driving || playerHp <= 0 || (mode !== 'roam' && !crime.heist)) return;
+    const car = trafficBots.find(bot => bot.id === id)?.car ?? sharedTraffic.trafficCar(id);
+    if (!car || !isWheeledCar(car.id)) return;
+    if (this.airHeist !== (crime.heist ?? null) || (!crime.heist && now - this.lastDamage >= PURSUIT_MS)) this.clearLosses();
+    if (this.wrecks.has(id)) return;
+    this.wrecks.add(id);
+    if (isPatrolCar(car.id)) this.patrolsLost++;
+    this.recordDamage(now);
+  }
+
+  private sendHelicopter() {
+    const { vehicle, trafficBots, map, altitude, places } = this.host;
+    const car = cars.find(c => c.id === POLICE_COPTER_ID)!;
+    const serial = ++this.serial;
+    // Come from a precinct when one is in range. Otherwise use a distant
+    // approach over the road network, as for the other response units.
+    const bot = createTrafficBot(`police-response-${serial}`, t('vehicle.policeCopter'), car, this.host.trafficNetwork,
+      vehicle.position, 0, new Set(), 'hunt', serial * 7919, { min: 350, max: 520 });
+    let nearest = 950;
+    for (const site of places.civics.values()) {
+      if (site.kind !== 'police') continue;
+      const d = metersBetween(site.site, vehicle.position);
+      if (d >= 250 && d < nearest) {
+        nearest = d;
+        bot.position = [...site.site];
+      }
+    }
+    if (metersBetween(bot.position, vehicle.position) < 220)
+      bot.position = offsetPosition(vehicle.position, -320, 260);
+    const { east, north } = eastNorth(bot.position, vehicle.position);
+    bot.controller.position = bot.position;
+    bot.controller.heading = bot.heading = Math.atan2(east, north);
+    bot.roadAltitude = Math.max(altitude + 54, flightFloor(map, bot.position, 16) + 35);
+    trafficBots.push(bot);
+    this.airSent = true;
+    this.host.say(t('heist.airSupport'), true);
+  }
+
   reset() {
+    this.clearLosses();
     this.calls.clear();
     this.parked.clear();
     this.fire = this.medical = undefined;
@@ -164,13 +223,29 @@ export class EmergencyResponse {
 
   update(now: number) {
     const layer = this.host.combatLayer;
-    if (!layer || now < this.nextScan) return;
+    if (!layer) return;
+    const heist = this.host.crime?.heist ?? null;
+    if (heist !== this.airHeist || (!heist && now - this.lastDamage >= PURSUIT_MS && (this.airSent || this.wrecks.size))) this.clearLosses();
+    // Check losses before the heist can end on the last patrol's death.
+    const heavyLosses = !this.airSent && (this.patrolsLost >= AIR_PATROLS || this.wrecks.size >= AIR_WRECKS);
+    if (!heavyLosses && now < this.nextScan) return;
     this.nextScan = now + 650;
     const incidents = layer.playerFireIncidents()
       .filter(incident => metersBetween(this.host.vehicle.position, incident.pane.at) <= 1600)
       .sort((a, b) => a.started - b.started);
     const retire = new Set<string>();
     let changed = false;
+    const fires = incidents.filter(i => !this.excused(i.started) && i.started > now - PURSUIT_MS);
+    const spread = fires.length >= AIR_HOUSES && new Set(fires.map(i => i.house)).size >= AIR_HOUSES;
+    if (!this.airSent && !this.quiet && this.host.driving && this.host.playerHp > 0 && (heavyLosses || spread)) {
+      this.sendHelicopter();
+      this.recordDamage(now);
+      changed = true;
+    }
+    if (heist) {
+      if (changed) layer.setTargets(this.host.combat.targetVehicles());
+      return;
+    }
 
     for (const incident of incidents) {
       let call = this.calls.get(incident.house);
@@ -238,7 +313,7 @@ export class EmergencyResponse {
     for (const bot of this.host.trafficBots) {
       if (!bot.id.startsWith('police-response-')) continue;
       if (pursuitExpired || metersBetween(bot.position, this.host.vehicle.position) > PURSUIT_ESCAPE_M) retire.add(bot.id);
-      else if (size && layer.isTargetAlive(bot.id)) activePolice++;
+      else if (size && bot.car.id !== POLICE_COPTER_ID && layer.isTargetAlive(bot.id)) activePolice++;
     }
     if (this.mechWaveAt != null) {
       // Bring patrols in from the road network in pairs. A lost unit is replaced

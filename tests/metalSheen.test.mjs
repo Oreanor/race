@@ -7,6 +7,16 @@ const { metalSheen } = await import('../src/rendering/metalSheen.ts');
 const { bindCityHaze, cityHaze, cityHazeUniforms } = await import('../src/rendering/cityHaze.ts');
 const { trafficShaderSamples } = await import('../src/rendering/vehicleLayer/trafficShaderSamples.ts');
 
+test('exhaust chrome has its own reflection program even at full mirror strength', async () => {
+  const { partFinish } = await import('../src/rendering/vehicleLayer/carFinishes.ts');
+  bindCityHaze(cityHazeUniforms());
+  const chrome = partFinish('chrome');
+  const plain = metalSheen(cityHaze(new THREE.MeshPhongMaterial()), 1, 1);
+  assert.notEqual(chrome.customProgramCacheKey(), plain.customProgramCacheKey());
+  assert.equal(compile(chrome).uniforms.uSheenMirror.value, 1);
+  assert.notEqual(compile(chrome).fragmentShader, compile(plain).fragmentShader);
+});
+
 test('traffic prewarm covers textured metal and instanced vertex colours without uploading a skin', () => {
   bindCityHaze(cityHazeUniforms());
   const [body, wheels, recess] = trafficShaderSamples().children;

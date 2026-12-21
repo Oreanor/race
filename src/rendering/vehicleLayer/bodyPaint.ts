@@ -1,3 +1,4 @@
+import { decalsByDefault } from '../../config/vehicle.config.ts';
 import * as THREE from 'three';
 import { glassTint, paintedWindows, windowMask } from './carGlass.ts';
 import { liveries, liveryTools } from './vehicleLiveries.ts';
@@ -7,6 +8,8 @@ import { sportsLiveries } from './sportsLiveries.ts';
 import { raceLiveries } from './raceLiveries.ts';
 import { eightiesLiveries } from './eightiesLiveries.ts';
 import { timeMachineLivery } from './timeMachineLivery.ts';
+import { havalLivery } from './havalLivery.ts';
+import { noteLivery } from './noteLivery.ts';
 import { markingTools } from './vehicleMarkings.ts';
 import { decalSwitch } from './garagePaint.ts';
 import { howlerArt, howlerArtTools } from './howlerArt.ts';
@@ -23,10 +26,7 @@ export function hasDecals(path: string): boolean {
   return !!schemes[path.slice(path.lastIndexOf('/') + 1)]?.decals;
 }
 
-/** Whether a car with the makers' stripes as a layer of their own wears them unless told not to. */
-export function decalsByDefault(path: string): boolean {
-  return schemes[path.slice(path.lastIndexOf('/') + 1)]?.decals === 'on';
-}
+export { decalsByDefault };
 
 // Coverage of a band over the projected pixel, including subpixel stripes.
 const bands = /* glsl */ `
@@ -66,7 +66,8 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
   const frame = placement.clone().multiplyScalar(1 / length);
   const windows = paintedWindows(file);
   const f40 = file === 'ferrari-f40.glb';
-  const matte = file === 'optimus.glb' || file === 'fire-truck-no5.glb' || file === 'howler.glb'
+  const matte = file === 'optimus.glb' || file === 'fire-truck-no5.glb' || file === 'howler.glb' || file === 'supra-82.glb'
+    || file === 'haval-f7.glb' || file === 'nissan-note.glb' || file === 'gaz-24-militia.glb'
     ? 'diffuse' : f40 || file === 'double-decker.glb';
   return {
     key: file,
@@ -77,6 +78,9 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
       if (file in projected) {
         shader.fragmentShader = paneEdges + liveryTools + shader.fragmentShader;
         shader.uniforms.uFarBody = { value: far ? 1 : 0 };
+      } else if (scheme.paint.includes('uFarBody')) {
+        shader.fragmentShader = 'uniform float uFarBody;\n' + shader.fragmentShader;
+        shader.uniforms.uFarBody = { value: far ? 1 : 0 };
       }
       if (scheme.paint.includes('stamp(')) shader.fragmentShader = markingTools + shader.fragmentShader;
       if (scheme.paint.includes('howlerPicture(')) {
@@ -84,10 +88,53 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
         Object.assign(shader.uniforms, howlerArt());
       }
       installFrame(shader, frame);
+      // Use the physical face in car coordinates. Smoothed vertex normals
+      // would smear the black finish over the painted sill during a roll.
+      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', /* glsl */ `
+        {
+          vec3 face = cross(dFdx(vBody), dFdy(vBody));
+          // Several two-sided shells have reversed triangles on the floor.
+          float slope = abs(face.y) / max(length(face), 1e-14);
+          float floorMask = smoothstep(0.38, 0.72, slope) * (1.0 - smoothstep(0.087, 0.113, vBody.y));
+          // Keep the lower inner walls dark as well, short of the painted ends and sills.
+          float inset = (1.0 - smoothstep(0.123, 0.14, abs(vBody.x)))
+                      * (1.0 - smoothstep(0.412, 0.437, abs(vBody.z)));
+          floorMask = max(floorMask, inset * (1.0 - smoothstep(0.103, 0.125, vBody.y)));
+          ${file === 'gaz-24-militia.glb' ? `// The axle tunnels rise above the main floor.
+          float axle = min(abs(vBody.z - 0.345), abs(vBody.z + 0.25));
+          float tunnel = (1.0 - smoothstep(0.134, 0.151, abs(vBody.x)))
+                       * (1.0 - smoothstep(0.115, 0.126, axle));
+          floorMask = max(floorMask, tunnel * (1.0 - smoothstep(0.166, 0.18, vBody.y)));
+          // The front arch turns inwards almost to the tyre face.
+          float well = 1.0 - smoothstep(0.093, 0.097, abs(vBody.z - 0.347));
+          float returnFace = 1.0 - smoothstep(0.08, 0.34, abs(face.x) / max(length(face), 1e-14));
+          floorMask = max(floorMask, well * returnFace * paintBand(vBody.y, 0.069, 0.153)
+                                     * paintBand(abs(vBody.x), 0.106, 0.186));
+          float trunk = smoothstep(0.31, 0.34, -vBody.z) * (1.0 - smoothstep(0.46, 0.478, -vBody.z));
+          floorMask = max(floorMask, trunk * (1.0 - smoothstep(0.145, 0.16, vBody.y))
+                                     * (1.0 - smoothstep(0.145, 0.161, abs(vBody.x))));` : ''}
+          ${file === 'nissan-note.glb' ? `// Both rounded bumper corners slope under the car above the dark tray.
+          floorMask *= 1.0 - smoothstep(0.420, 0.430, abs(vBody.z)) * smoothstep(0.057, 0.067, vBody.y);` : ''}
+          ${f40 ? `// The rear diffuser rises nearly vertically behind the axle.
+          float tray = (1.0 - smoothstep(0.179, 0.193, abs(vBody.x)))
+                     * smoothstep(0.22, 0.26, -vBody.z) * (1.0 - smoothstep(0.449, 0.463, -vBody.z));
+          floorMask = max(floorMask, tray * (1.0 - smoothstep(0.086, 0.095, vBody.y)));
+          float arch = min(abs(vBody.z - 0.270), abs(vBody.z + 0.296));
+          float liner = (1.0 - smoothstep(0.087, 0.095, arch))
+                      * (1.0 - smoothstep(0.184, 0.195, abs(vBody.x)));
+          floorMask = max(floorMask, liner * (1.0 - smoothstep(0.14, 0.16, vBody.y)));
+          float exhaust = smoothstep(0.452, 0.458, -vBody.z)
+                        * (1.0 - smoothstep(0.038, 0.042, abs(vBody.x))) * smoothstep(0.061, 0.068, vBody.y);
+          floorMask *= 1.0 - exhaust;` : ''}
+          // The later matte pass would otherwise restore the original body colour.
+          ${matte ? 'paintMatte *= 1.0 - floorMask;' : ''}
+          outgoingLight = mix(outgoingLight, vec3(0.004, 0.005, 0.006) * (0.65 + 0.35 * slope), floorMask);
+        }
+        #include <opaque_fragment>`);
       shader.uniforms.uGlassTint = { value: glassTint };
       shader.uniforms.uBodyColor = { value: color ?? new THREE.Color(scheme.color) };
       // The stripes as the garage sets them; traffic wears them where they are the car's own look.
-      shader.uniforms.uDecals = color ? decalSwitch(color) : { value: scheme.decals === 'on' ? 1 : 0 };
+      shader.uniforms.uDecals = color ? decalSwitch(color) : { value: decalsByDefault(file) ? 1 : 0 };
       const paint = (matte ? 'float paintMatte = 0.0;\n' : '') + scheme.paint;
       if (!windows) return paint;
       Object.assign(shader.uniforms, windows);
@@ -208,10 +255,10 @@ const classicPaint = /* glsl */ `
   float frontGlass = spanEdge(x - 1.18*bow, 0.342, 0.438);
   float rearGlass = spanEdge(x + 0.72*bow, 0.702, 0.881);
   float pane = max(min(frontGlass, rearGlass), max(z + 0.27*(y-0.20) - 0.149, 0.184-y));
-  base = trimWindow(base, pane, 0.0028, chrome, glass);
+  base = mix(base, trimWindow(base, pane, 0.0028, chrome, glass), uFarBody);
   float side = max(spanEdge(y, 0.178 + 0.02*(x-0.39), 0.251 - 0.54*(x-0.54)*(x-0.54)),
                    max((0.388 + 1.22*(y-0.18) - x)*0.65, x - 0.12*(y-0.18) - 0.638));
-  base = trimWindow(base, max(side, 0.139-z), 0.005, chrome, glass);
+  base = mix(base, trimWindow(base, max(side, 0.139-z), 0.005, chrome, glass), uFarBody);
   base = mix(base, chrome, flank * paintBand(x, 0.579, 0.612) * paintBand(y, 0.170, 0.176));
 
   float nose = paintBand(x, -0.1, 0.071);
@@ -235,20 +282,36 @@ const modernPaint = /* glsl */ `
 
   float frontGlass = spanEdge(x - 1.55*bow, 0.307, 0.466);
   float rearGlass = spanEdge(x + 1.2*bow, 0.683, 0.871);
-  float pane = max(min(frontGlass, rearGlass), max(z + 0.32*(y-0.19) - 0.147, 0.182-y));
+  // Only the rear screen of the detailed fastback is part of the painted shell.
+  float pane = max(min(mix(1.0, frontGlass, uFarBody), rearGlass), max(z + 0.32*(y-0.19) - 0.147, 0.182-y));
   base = trimWindow(base, pane, 0.0038, black, glass);
   float side = max(spanEdge(y, 0.178 + 0.019*(x-0.40), 0.241 - 0.88*(x-0.55)*(x-0.55)),
                    max((0.39 + 1.93*(y-0.18) - x)*0.5, (x + 1.4*(y-0.19) - 0.752)*0.6));
   vec3 quarter = mix(glass, black, paintBand(x - 0.32*(y-0.19), 0.624, 0.638));
-  base = trimWindow(base, max(side, 0.125-z), 0.005, black, quarter);
+  base = mix(base, trimWindow(base, max(side, 0.125-z), 0.005, black, quarter), uFarBody);
   base = mix(base, black, flank * paintBand(x, 0.566, 0.618) * paintBand(y, 0.157, 0.164));
 
   float nose = paintBand(x, -0.1, 0.083);
   float tail = paintBand(x, 0.907, 1.1);
   float grille = paintBand(z - 0.39*(y-0.11), -1.0, 0.114) * paintBand(y, 0.055, 0.139);
   base = mix(base, black, nose * grille);
+  float lowerMesh = paintBand(z,-1.0,0.102+0.003*smoothstep(0.048,0.075,y)) * paintBand(y,0.045,0.080);
+  base = mix(base, black, nose * lowerMesh * (1.0-uFarBody));
   float lamp = paintBand(z, 0.119, 0.174) * paintBand(y - 0.13*(z-0.12), 0.119, 0.136);
-  base = mix(base, ivory, lamp * paintBand(x, -0.1, 0.126));
+  float face = paintBand(x, -0.1, 0.132);
+  float projector = length(vec2(z-0.158, y-0.12635));
+  float bezel = paintBand(z + 0.55*(y-0.119), 0.115, 0.173)
+              * paintBand(y, 0.113, 0.1365 + 0.045*(z-0.13));
+  float housing = max(bezel,paintBand(projector,-1.0,0.0145));
+  float daylight = z - 0.46*(y-0.123);
+  float fins = paintBand(daylight,0.121,0.124) + paintBand(daylight,0.129,0.132)
+             + paintBand(daylight,0.137,0.140);
+  float led = fins * paintBand(y,0.117,0.132);
+  float nearLamp = face * (1.0-uFarBody);
+  base = mix(base, black, housing * nearLamp);
+  base = mix(base, chrome, paintBand(projector,0.0108,0.0132) * nearLamp);
+  base = mix(base, ivory, nearLamp * max(led,paintBand(projector,-1.0,0.0103)));
+  base = mix(base, ivory, uFarBody * lamp * paintBand(x, -0.1, 0.126));
   // A narrow black panel joins the lights. Leave the recessed number plate
   // surround and bumper in body colour down to the lower diffuser.
   float slant = z + 0.23*(y-0.15);
@@ -297,6 +360,15 @@ const beetlePaint = /* glsl */ `{
   float roofEdge = 0.142 - 0.085*smoothstep(0.73, 1.0, x);
   float roof = paintBand(x - 0.65*z*z, 0.388, 1.05) * paintBand(z-roofEdge, -1.0, 0.0)
              * paintBand(y, 0.10, 0.45);
+  // The gutter drops with the crown. A fixed width leaves a black
+  // triangle on the gold window surround at the rear quarter.
+  float gutter = 0.380 - 0.88*(x-0.54)*(x-0.54) - 2.0*pow(max(x-0.65,0.0),2.0);
+  float cap = paintBand(x - 0.8*z*z, 0.388, 1.05) * paintBand(y,gutter,0.45);
+  roof = mix(cap,roof,max(uFarBody,smoothstep(0.745,0.825,x)));
+  float frontTub = length(vec2(x-0.183,y-0.0904));
+  float rearTub = length(vec2(x-0.784,(y-0.0894)/1.055));
+  float tub = paintBand(min(frontTub,rearTub),-1.0,0.111)*paintBand(z,0.082,0.179);
+  wings = max(wings,(1.0-uFarBody)*tub);
   float sideStripe = paintBand(y, 0.1, 0.144) * paintBand(x, 0.304, 0.648) * paintBand(z, 0.135, 0.28);
   float hoodStripe = paintBand(vBody.x, 0.008, 0.071) * paintBand(x, 0.0, 0.341);
   base = mix(base, red, uDecals * max(sideStripe, hoodStripe));
@@ -321,15 +393,19 @@ const beetlePaint = /* glsl */ `{
   float sideGlass = max(min(door, quarter), 0.14-z);
   float back = length(vec2((x-0.797)/0.035, z/0.091));
   float rearGlass = max((back-1.0)*0.046, 0.25-y);
-  base = trimWindow(base, min(min(windscreen, sideGlass), rearGlass), 0.0028, chrome, glass);
+  // The detailed Beetle has recessed panes. The approximate painted outlines
+  // on the traffic model would cross their corners and run onto the pillars.
+  base = mix(base, trimWindow(base, min(min(windscreen, sideGlass), rearGlass), 0.0028, chrome, glass), uFarBody);
   float handle = paintBand(x, 0.514, 0.553) * paintBand(y, 0.226, 0.233) * paintBand(z, 0.175, 0.24);
   base = mix(base, chrome, handle);
 
   float nose = paintBand(x, -0.05, 0.10);
   float tail = paintBand(x, 0.88, 1.05);
   float headlight = length(vec2(z-0.14, y-0.163));
-  base = mix(base, chrome, nose * paintBand(headlight, -1.0, 0.039));
-  base = mix(base, vec3(0.97,0.94,0.82), nose * paintBand(headlight, -1.0, 0.029));
+  // Match the rolled bezel and its inner seal on the detailed shell.
+  base = mix(base, chrome, nose * paintBand(headlight, -1.0, mix(0.034, 0.039, uFarBody)));
+  base = mix(base, black, (1.0-uFarBody) * nose * paintBand(headlight, 0.0265, 0.0279));
+  base = mix(base, vec3(0.97,0.94,0.82), nose * paintBand(headlight, -1.0, mix(0.0265, 0.029, uFarBody)));
   float taillight = length(vec2(z-0.144, y-0.177));
   base = mix(base, chrome, tail * paintBand(taillight, -1.0, 0.023));
   base = mix(base, red, tail * paintBand(taillight, -1.0, 0.018));
@@ -359,17 +435,18 @@ const supraPaint = /* glsl */ `{
   float mirror = paintBand(x, 0.38, 0.444) * paintBand(y, 0.188, 0.221) * paintBand(z, 0.166, 0.24);
   base = mix(base, black, max(handle * paintBand(z, 0.15, 0.24), mirror));
 
-  float front = max(spanEdge(x - 1.9*z*z, 0.323, 0.472), max(0.205-y, z + 0.39*(y-0.21)-0.15));
+  float front = max(max(0.333 + 1.55*z*z - x, x - 0.461 - 0.66*z*z),
+                    max(0.207-y, z + 0.40*(y-0.21)-0.146));
   base = trimWindow(base, front, 0.004, black, uGlassTint);
-  float door = max(spanEdge(y, 0.195, 0.281), max(0.413 + 1.33*(y-0.195)-x, x-0.646));
-  float quarter = max(spanEdge(y, 0.199, 0.277), max(0.667-x, (x+2.25*(y-0.214)-0.819)*0.43));
-  base = trimWindow(base, max(min(door, quarter), 0.112-z), 0.006, black, uGlassTint);
-  float pillar = paintBand(x, 0.641, 0.668) * paintBand(y, 0.19, 0.28) * paintBand(z, 0.109, 0.19);
+  // The door and quarter panes are separate meshes. Keep the seal on
+  // the B-pillar and off the roof and the painted rear quarter.
+  float pillar = paintBand(x, 0.642, 0.666) * paintBand(y, 0.198, 0.277) * paintBand(z, 0.115, 0.167);
   base = mix(base, black, pillar);
 
-  float louvres = paintBand(x, 0.705, 0.96) * paintBand(z, -1.0, 0.104+0.052*(x-0.705))
-                * paintBand(y, 0.199, 0.35);
+  float louvres = paintBand(x, 0.725, 0.963) * paintBand(z, -1.0, 0.111+0.057*(x-0.726))
+                * paintBand(y, 0.192, 0.30);
   base = mix(base, black, louvres);
+  paintMatte = 0.94*louvres;
   float grille = paintBand(x, -0.02, 0.049) * paintBand(y, 0.119, 0.143);
   float lights = paintBand(z, 0.084, 0.156);
   vec3 lens = mix(vec3(0.79,0.82,0.79), vec3(1.0,0.26,0.012), paintBand(z, 0.128, 0.17));
@@ -380,13 +457,12 @@ const supraPaint = /* glsl */ `{
   diffuseColor.rgb *= base;
 }`;
 
-const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries, ...timeMachineLivery };
-/** decals: the stripes are a layer of their own, worn unless told not to ('on') or only when asked (true) */
-const schemes: Record<string, { color: string; paint: string; decals?: boolean | 'on' }> = {
+const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries, ...timeMachineLivery, ...havalLivery, ...noteLivery };
+const schemes: Record<string, { color: string; paint: string; decals?: boolean }> = {
   ...projected,
-  'mustang-65.glb': { color: '#0a3984', paint: mustangPaint(true), decals: 'on' },
-  'mustang-2018.glb': { color: '#101972', paint: mustangPaint(false), decals: 'on' },
-  'vw-bug.glb': { color: '#eea319', paint: beetlePaint, decals: 'on' },
+  'mustang-65.glb': { color: '#0a3984', paint: mustangPaint(true), decals: true },
+  'mustang-2018.glb': { color: '#101972', paint: mustangPaint(false), decals: true },
+  'vw-bug.glb': { color: '#eea319', paint: beetlePaint, decals: true },
   'supra-82.glb': { color: '#dc1412', paint: supraPaint },
 };
 

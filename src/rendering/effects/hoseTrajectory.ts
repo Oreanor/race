@@ -13,18 +13,6 @@ export function hosePoint(from: Enu, velocity: Enu, seconds: number): Enu {
   };
 }
 
-/** The fire truck still takes a manual elevation and splashes where its arc lands. */
-export function manualHose(from: Enu, dirE: number, dirN: number, elevation: number, ground: number): HosePath {
-  const flat = Math.hypot(dirE, dirN) || 1;
-  const horizontal = SPEED * Math.cos(elevation);
-  const up = SPEED * Math.sin(elevation);
-  const velocity = { e: dirE / flat * horizontal, n: dirN / flat * horizontal, u: up };
-  const discriminant = up * up + 2 * HOSE_GRAVITY * (from.u - ground);
-  const landing = discriminant >= 0 ? (up + Math.sqrt(discriminant)) / HOSE_GRAVITY : 0;
-  const duration = Math.min(2.2, landing > 0.05 ? landing : Math.max(0.2, 2 * SPEED * Math.max(0.05, Math.sin(elevation)) / HOSE_GRAVITY));
-  return { from, velocity, duration, impact: { ...hosePoint(from, velocity, duration), u: ground } };
-}
-
 /** Aim the low arc at a point, or at the farthest reachable point along that direction. */
 export function aimedHose(from: Enu, target: Enu, speed = SPEED): HosePath | null {
   let e = target.e - from.e, n = target.n - from.n, u = target.u - from.u;

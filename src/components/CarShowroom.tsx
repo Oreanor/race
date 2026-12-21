@@ -24,7 +24,8 @@ export default function CarShowroom({ cars, index, onIndex, money, owned, curren
   /** the menu's way out, under the buy button */
   go?: ReactNode;
 }) {
-  const car = cars[index];
+  const car = cars[index] ?? cars[0];
+  if (!car) return null;
   const price = carPrice(car);
   const isCurrent = car.id === current;
   const isOwned = owned.includes(car.id);
@@ -42,7 +43,7 @@ export default function CarShowroom({ cars, index, onIndex, money, owned, curren
   else if (!affordable) button = { label: buy, title: t('dialog.broke') };
   else button = { label: buy, title: t('dealer.buy', { car: name }), run: () => onBuy(car.id) };
   return (
-    <CarCarousel index={index} onIndex={onIndex} cars={cars} toolsOpen={toolsOpen} top={top} shuffle={!!lotId}
+    <CarCarousel index={index} onIndex={onIndex} cars={cars} owned={owned} toolsOpen={toolsOpen} top={top} shuffle={!!lotId}
       look={lotId ? (shown: Car) => owned.includes(shown.id) ? undefined : lotLook(lotId, shown.id) : undefined}>
       <div className="car-buy">
         <button type="button" className="ui-btn" disabled={!button.run} title={button.title} onClick={button.run}>

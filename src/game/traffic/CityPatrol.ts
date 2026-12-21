@@ -1,6 +1,7 @@
 import { eastNorth, metersBetween } from '../meters.ts';
+import { dragonCanBite, DRAGON_CHARGE_SPEED, DRAGON_FIREBALL_SPEED, DRAGON_FLAME_RANGE } from '../mech/MechSpec.ts';
 import { Spider, LIZARD_ID, LIZARD_WADE, SPIDER_ID, SPIDER_WADE, SPIDER_WALL_STANDOFF, type LizardWallGrip } from '../Spider.ts';
-import { BATTLE_TANK_CANNON, BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ARRIVAL_STEPS, DRAGON_CHARGE_MS, DRAGON_EMERGE, DRAGON_ID, DRAGON_SCALE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_EVERY_MS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_TICK_MS, DRAGON_SPEED, DRAGON_STEP_HEIGHT, hullHeight, MECH_ID, TANK_ID, trackedOf, WORM_ID, WORM_RADIUS, WORM_SCALE, WORM_SLAM_DAMAGE, WORM_SPEED, WORM_TURN_RATE } from '../mech/MechSpec.ts';
+import { BATTLE_TANK_CANNON, BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_CHASSIS, DINO_GROWTH, DINO_ID, DRAGON_ARRIVAL_MS, DRAGON_ARRIVAL_STEPS, DRAGON_CHARGE_MS, DRAGON_EMERGE, DRAGON_ID, DRAGON_SCALE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_EVERY_MS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_TICK_MS, DRAGON_SPEED, DRAGON_STEP_HEIGHT, hullHeight, HUNTER_ID, MECH_ID, TANK_ID, trackCeiling, trackedOf, WORM_ID, WORM_RADIUS, WORM_SCALE, WORM_SLAM_DAMAGE, WORM_SPEED, WORM_TURN_RATE } from '../mech/MechSpec.ts';
 import { WORM_PEEK_S, WORM_SLAM_HIT, WORM_SLAM_S, type WormSlam } from '../mech/Worm.ts';
 import { DinoFootContacts } from '../mech/DinoFootContacts.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
@@ -18,7 +19,7 @@ export const isCityRaider = (car: string) => car === SPIDER_ID || car === LIZARD
 export type CityShotKind = 'eyes' | 'bite' | 'web' | 'roar' | 'ram' | 'rocket' | 'mine' | 'tail' | 'mg' | 'fireball' | 'slam';
 export type CityShot = { point: Position; altitude: number; seq: number; victim?: string;
   kind?: CityShotKind;
-  /** a terror strike let go fully grown: the balls were aimed down onto the city, not at anyone */
+  /** Charge at release. A targeted volley resolves on projectile contact. */
   charge?: number };
 /**
  * `arrival`: 0…1 through a drop — a dragon out of its portal, or the visitors from the future inside
@@ -28,13 +29,13 @@ export type CityPose = { altitude: number; pitch: number; shot?: CityShot; grip?
   arrival?: number; portal?: { position: Position; altitude: number };
   /** The current spiral and its latest volley. The renderer follows the same clock as the hits. */
   spiral?: { seq: number; round: number };
-  /** a dragon on the wing (a hop across town or after the player): how it banks */
-  flying?: { bank: number };
-  /** a terror strike growing at its mouths (0…1) while it flies; gone once the balls are let go onto the city */
+  /** A flying dragon can face the player while travelling sideways. Velocity in m/s. */
+  flying?: { bank: number; east?: number; north?: number };
+  /** A strike growing at its mouths (0…1) while it flies. */
   gather?: number;
   /** a worm's burrowing: under the ground, a count of its dives and surfacings, how far it is up out of a hole (0…1) and a count of those */
   worm?: { under: boolean; seq: number; peek: number; peekSeq: number; slam?: WormSlam | null; slamSeq?: number };
-  /** a mech or tank with nobody to fight: where its turret looks while it sweeps */
+  /** Idle turret sweep or the dragon's gaze while it tracks a player. */
   look?: { position: Position; altitude: number } };
 /** How long one full idle turret sweep takes (s); each unit swings about 100…130° across. */
 const TURRET_SWEEP_S = 5.2;
@@ -92,7 +93,7 @@ export function stillArriving(pose?: Pick<CityPose, 'arrival' | 'portal'> | null
 /** A fireball of a dragon's fire spiral, as the game flies it: from where, which way (unit ENU). */
 export type SpiralBall = { position: Position; altitude: number; dir: { e: number; n: number; u: number } };
 /** `heading`, `speed` (m/s): which way it faces and how fast it goes, where the game can tell (the player) */
-export type CityThreat = { id: string; position: Position; altitude: number; player?: boolean; heading?: number; speed?: number; hp?: number };
+export type CityThreat = { id: string; position: Position; altitude: number; player?: boolean; airborne?: boolean; heading?: number; speed?: number; hp?: number };
 export type WebSource = Pick<CityThreat, 'id' | 'position' | 'altitude'>;
 /** A unit sent in on the player's side (the army against the dragon): it goes for its enemies from this far
  * (m), fires from `reach`, closes no nearer than `standoff`, and fires every `fireMs`. */
@@ -104,23 +105,13 @@ type Wall = { point: Position; altitude: number; normal: readonly [number, numbe
  * how fast it flies (m/s), how long the climb and the landing each take (s), and the
  * tallest roof it has to clear on the way, plus this much (m).
  */
-export const DRAGON_FLY_FIRST_MS = 16000;
-export const DRAGON_FLY_EVERY_MS = 30000;
-const DRAGON_FLY_SPEED = 38;
+export const DRAGON_FLY_FIRST_MS = 12000;
+export const DRAGON_FLY_EVERY_MS = 18000;
+const DRAGON_FLY_SPEED = 65;
 const DRAGON_FLY_RISE_S = 3;
-const DRAGON_FLY_FOLLOW = { near: 180, far: 900, short: 170 };
-/**
- * On the wing it gathers a strike and puts it down on the city, off to one side of the way it flies
- * (m ahead, m aside). Not a shot at the player: a block of the town. `clear`: if that block is where
- * somebody is standing, it is shifted further aside.
- */
-const DRAGON_TERROR = { ahead: 140, aside: 160, clear: 90 };
-/**
- * With the player already in reach of its breath it locks on for two or three breaths, then leaves
- * them be for a while. It does not chase them across the city to do it. `stand`: where it stops,
- * fire reaching, the tail not.
- */
-const DRAGON_LATCH = { near: 330, stand: 220, windowMs: 5500, gapMs: 16000 };
+const DRAGON_FLY_FOLLOW = { near: 180, far: 2600, short: 170, stride: 850 };
+export const DRAGON_VOLLEY_RANGE = 1800;
+const DRAGON_LATCH = { near: DRAGON_FLAME_RANGE, stand: 220, windowMs: 4000, gapMs: 5000 };
 /**
  * The dragon by its health: under two thirds it takes wing and turns its spiral more often; under a
  * third it is in a rage: faster on its feet, its breath and its spirals faster still.
@@ -181,6 +172,11 @@ const wadeLimit = (id: string) => id === LIZARD_ID ? LIZARD_WADE : id === SPIDER
   : id === WORM_ID || id === DINO_ID || id === DRAGON_ID ? hullHeight(id) : 0;
 const footing = (world: CityWorld, id: string, p: Position, altitude: number) =>
   world.ground(p, altitude) ?? world.ford?.(p, altitude, wadeLimit(id)) ?? null;
+/**
+ * A bot Hunter flies: this high over the ground or the roof under it (m), eased in at this rate (1/s),
+ * this fast at most (m/s). It flies straight at whoever it fights, over the houses, and shoots down at them.
+ */
+const HUNTER_HOVER = 32, HUNTER_CLIMB = 0.9, HUNTER_BOT_SPEED = 38;
 const ahead = (p: Position, angle: number, m: number) => offsetPosition(p, Math.sin(angle) * m, Math.cos(angle) * m);
 const unit = (v: number) => Math.max(0, Math.min(1, v));
 
@@ -250,11 +246,9 @@ export class CityPatrol {
   private roamSeq = 0;
   /** it was striding on (not turning on the spot) last step */
   private roamPush = false;
-  /** the dragon on the wing: from where to where, when it took off, how long it takes, the ground at
-   * both ends and the height it flies at; when the terror strike started gathering, and whether it
-   * has been let go; and when it may next take off */
+  /** Fixed landing path and the charge cycle of the three heads during this flight. */
   private flight: { from: Position; to: Position; start: number; ms: number; ground0: number; ground1: number; top: number;
-    gatherAt?: number; dropped?: boolean } | null = null;
+    gatherAt?: number; nextVolley: number; burnedBlock?: boolean } | null = null;
   private flyAt = Infinity;
   /** locked onto the player for a few breaths; and when it may next (a gap, so they can breathe) */
   private latch: { left: number; until: number } | null = null;
@@ -288,18 +282,19 @@ export class CityPatrol {
     const giant = this.feet != null || this.dragon || this.worm;
     this.hunt = ally?.hunt ?? (this.dragon ? 420 : invasion ? 215 : 160);
     // (the worm feels a car driving a long way off through the ground)
-    this.playerRange = !invasion ? 0 : !isCityRaider(bot.car.id) ? 440 : this.dragon ? 520 : this.worm ? 400 : giant ? 230 : 140;
+    this.playerRange = !invasion ? 0 : !isCityRaider(bot.car.id) ? 440 : this.dragon ? DRAGON_VOLLEY_RANGE : this.worm ? 400 : giant ? 230 : 140;
     const sight = Math.max(this.hunt, this.playerRange);
     // the giants look over the houses and all round them; our side is sent to where the enemy is.
     // The rest see what is before them and not behind a house, and hear the rest
-    const through = giant || ally != null;
+    // (the Hunter looks down from the air over them all)
+    const through = giant || ally != null || bot.car.id === HUNTER_ID;
     const blocked = (from: Position, to: Position) => Boolean(this.world?.wall(from, to, this.pose.altitude + 2));
     const open = (at: Position) => !this.world || (this.world.ground(at, this.pose.altitude) != null && this.world.roof(at) == null);
     this.brain = new BotBrain(bot.id,
       { sight, near: through ? sight : 45, cone: through ? Math.PI : 1.9, hearing: this.worm ? 1.5 : giant ? 0.6 : 1, memoryMs: 12000, through },
       // the giants never run; the small ones fall back to their own when it goes badly, and come again
       { courage: giant ? 1 : ally ? 0.6 : bot.car.id === LIZARD_ID ? 0.45 : 0.5,
-        reach: ally?.reach ?? (this.dragon ? 330 : giant ? 210 : 130),
+        reach: ally?.reach ?? (this.dragon ? DRAGON_FLAME_RANGE : giant ? 210 : 130),
         // (the T-rex keeps far enough off to breathe at them, not down at its own feet)
         standoff: this.dragon ? 9 * DRAGON_SCALE : this.worm ? 45 * WORM_SCALE : ally?.standoff ??
           (this.feet ? DINO_CLOSE.back - 5 : this.spider ? 19 : trackedOf(bot.car.id) ? 96 : 85),
@@ -336,7 +331,7 @@ export class CityPatrol {
    */
   idleLook(now: number) {
     const id = this.bot.car.id;
-    if (id !== MECH_ID && id !== TANK_ID) { this.pose.look = undefined; return; }
+    if (id !== MECH_ID && id !== TANK_ID && id !== HUNTER_ID) { this.pose.look = undefined; return; }
     const body = this.bot.controller;
     const seed = this.bot.routeSeed || 0;
     // each unit its own reach (100…130° across, so about ±50…65°) and phase
@@ -527,9 +522,10 @@ export class CityPatrol {
     const toPlayer = player ? metersBetween(here, player.position) : Infinity;
     if (player && toPlayer > DRAGON_FLY_FOLLOW.near && toPlayer < DRAGON_FLY_FOLLOW.far) {
       // down a little short of the player, on the side it comes from (a few tries round about)
-      const back = eastNorth(player.position, here);
-      const angle = Math.atan2(back.east, back.north);
-      for (const turn of [0, 0.5, -0.5, 1, -1]) goals.push(ahead(player.position, angle + turn, DRAGON_FLY_FOLLOW.short));
+      const toward = eastNorth(here, player.position);
+      const angle = Math.atan2(toward.east, toward.north);
+      const stride = Math.min(DRAGON_FLY_FOLLOW.stride, toPlayer - DRAGON_FLY_FOLLOW.short);
+      for (const turn of [0, 0.35, -0.35, 0.7, -0.7]) goals.push(ahead(here, angle + turn, stride));
     }
     for (let k = 0; k < 6; k++) goals.push(ahead(here, body.heading + (seed(k) - 0.5) * 3.4, 400 + seed(k + 11) * 300));
     for (const to of goals) {
@@ -544,7 +540,7 @@ export class CityPatrol {
       }
       const distance = Math.hypot(d.east, d.north);
       this.flight = { from: [...here], to, start: now, ms: (distance / DRAGON_FLY_SPEED + 2 * DRAGON_FLY_RISE_S) * 1000,
-        ground0, ground1, top: highest + 10 * DRAGON_SCALE };
+        ground0, ground1, top: highest + 10 * DRAGON_SCALE, nextVolley: now + DRAGON_FLY_RISE_S * 1000 };
       this.roam = null;
       this.flyAt = Infinity;
       return;
@@ -553,66 +549,70 @@ export class CityPatrol {
   }
 
   /** Up on its wings, across, and down: a climb, a level glide well over the roofs, a settling descent. */
-  private dragonFlies(now: number, dt: number) {
+  private dragonFlies(now: number, dt: number, player?: CityThreat) {
     const flight = this.flight!;
     const body = this.bot.controller;
     const t = unit((now - flight.start) / flight.ms);
     const rise = DRAGON_FLY_RISE_S * 1000 / flight.ms;
     const smooth = (v: number) => v * v * (3 - 2 * v);
     // it gets going only once it is off the ground, and is over the spot before it settles
-    const across = smooth(unit((t - rise * 0.5) / (1 - rise)));
+    const progress = unit((t - rise * 0.5) / (1 - rise));
+    const across = smooth(progress);
+    const rate = 6 * progress * (1 - progress) / ((1 - rise) * flight.ms / 1000);
     const d = eastNorth(flight.from, flight.to);
     body.position = offsetPosition(flight.from, d.east * across, d.north * across);
     const ground = flight.ground0 + (flight.ground1 - flight.ground0) * across;
     const up = smooth(unit(t / rise)) * (1 - smooth(unit((t - (1 - rise)) / rise)));
     this.pose.altitude = ground + (flight.top - ground) * up;
-    // turns to face where it is going as it lifts off
-    const want = Math.atan2(d.east, d.north);
+    // Keep the landing site fixed, but turn on a jet even after it passes overhead.
+    const distance = player ? metersBetween(body.position, player.position) : Infinity;
+    const target = distance < DRAGON_VOLLEY_RANGE ? player : undefined;
+    this.pose.look = target;
+    const face = target ? eastNorth(body.position, target.position) : d;
+    const want = Math.atan2(face.east, face.north);
     const turn = Math.atan2(Math.sin(want - body.heading), Math.cos(want - body.heading));
     body.heading += turn * Math.min(1, dt * 1.6);
     body.speed = 0;
     this.pose.pitch = 0;
-    this.pose.flying = { bank: Math.max(-0.5, Math.min(0.5, turn * 0.8)) };
+    this.pose.flying = { bank: Math.max(-0.5, Math.min(0.5, turn * 0.8)), east: d.east * rate, north: d.north * rate };
     this.bot.position = body.position;
     this.bot.heading = body.heading;
     if (t >= 1) {
       this.flight = null;
+      this.pose.look = undefined;
       this.pose.flying = undefined;
       this.pose.altitude = flight.ground1;
       // (hurt, it is up again sooner: passes from the air, not a stand on the ground)
-      this.flyAt = now + (DRAGON_FLY_EVERY_MS + this.bot.routeSeed % 10000) * (this.hp < DRAGON_WOUNDED ? 0.45 : 1);
-      this.latchAt = Math.max(this.latchAt, now + 2500);
+      this.flyAt = now + (player?.airborne ? 5000 : DRAGON_FLY_EVERY_MS + this.bot.routeSeed % 6000) * (this.hp < DRAGON_WOUNDED ? 0.45 : 1);
       this.pose.gather = undefined;
       this.fireAt = now + 1200;
     }
-    return {};
+    return this.dragonVolley(now, target, distance);
   }
 
-  /**
-   * The flight's one strike: once it is up, the balls grow at the mouths, then go down onto a block
-   * beside the way it is flying. Whoever happens to be standing there is not who it was aimed at.
-   */
-  private dragonTerror(now: number, world: CityWorld, player: CityThreat | undefined) {
+  /** Telegraph each volley, lead at release, then leave the projectiles free to miss. */
+  private dragonVolley(now: number, target: CityThreat | undefined, distance: number) {
     const flight = this.flight;
-    if (!flight || flight.dropped) { this.pose.gather = undefined; return {}; }
-    const rise = DRAGON_FLY_RISE_S * 1000 / flight.ms;
-    if ((now - flight.start) / flight.ms < rise) return {};
+    if (!flight || now < flight.nextVolley) return {};
+    const body = this.bot.controller;
+    if (flight.gatherAt == null && ((!target && flight.burnedBlock) || now + DRAGON_CHARGE_MS >= flight.start + flight.ms)) return {};
     flight.gatherAt ??= now;
     const charge = Math.min(1, (now - flight.gatherAt) / DRAGON_CHARGE_MS);
     if (charge < 1) { this.pose.gather = charge; return {}; }
-    flight.dropped = true;
+    flight.gatherAt = undefined;
+    flight.nextVolley = now + 2200;
     this.pose.gather = undefined;
-    const body = this.bot.controller;
-    const side = this.bot.routeSeed % 2 ? 1 : -1;
-    const ahead = DRAGON_TERROR.ahead, aside = DRAGON_TERROR.aside;
-    let spot = offsetPosition(body.position,
-      Math.sin(body.heading) * ahead + Math.cos(body.heading) * side * aside,
-      Math.cos(body.heading) * ahead - Math.sin(body.heading) * side * aside);
-    if (player && metersBetween(spot, player.position) < DRAGON_TERROR.clear) {
-      spot = offsetPosition(spot, Math.cos(body.heading) * side * aside, -Math.sin(body.heading) * side * aside);
+    if (target) {
+      const lead = (target.speed ?? 0) * distance / (DRAGON_FIREBALL_SPEED * DRAGON_CHARGE_SPEED);
+      const point = target.heading == null ? target.position : ahead(target.position, target.heading, lead);
+      this.pose.shot = { point, altitude: target.altitude, seq: Math.floor(now), kind: 'fireball', charge: 1, victim: target.id };
+      this.hasThreatenedPlayer = true;
+    } else {
+      flight.burnedBlock = true;
+      const point = ahead(body.position, body.heading + this.side * 0.85, 210);
+      const ground = this.world?.ground(point, this.pose.altitude) ?? flight.ground1;
+      this.pose.shot = { point, altitude: ground + 0.5, seq: Math.floor(now), kind: 'fireball', charge: 1 };
     }
-    const ground = world.ground(spot, this.pose.altitude) ?? flight.ground1;
-    this.pose.shot = { point: spot, altitude: ground + 0.5, seq: Math.floor(now), kind: 'fireball', charge: 1 };
     return { noise: 500 };
   }
 
@@ -637,7 +637,7 @@ export class CityPatrol {
     const lizard = bot.car.id === LIZARD_ID, webber = bot.car.id === SPIDER_ID;
     const rage = dragon && hp < DRAGON_RAGE, wounded = dragon && hp < DRAGON_WOUNDED;
     // out of the portal: it opens, the dragon sinks out of it upright on slow beats of its wings,
-    // straight down, easing off as it nears the ground, and lands on all fours; nothing else meanwhile.
+    // straight down, watching the player but holding its fire through the landing roar.
     // Visitors from the future: their shield inflates around an empty spot, they appear inside, it melts.
     if (this.arrival) {
       const { start, ground, height } = this.arrival;
@@ -656,32 +656,30 @@ export class CityPatrol {
       const fall = unit((t - DRAGON_FALL_FROM) / (DRAGON_LANDS - DRAGON_FALL_FROM));
       // from over the portal (hidden above it), out through it and down to the street
       this.pose.altitude = ground + (height + DRAGON_EMERGE) * (1 - fall * fall * (3 - 2 * fall));
+      const arrivingTarget = fall > 0 ? threat('player') : undefined;
+      this.pose.look = arrivingTarget;
       if (t >= 1) {
         this.arrival = null; this.pose.portal = undefined; this.fireAt = now + 3000; this.spinAt = now + 9000; this.roarUntil = now + 1800;
-        this.flyAt = now + DRAGON_FLY_FIRST_MS + bot.routeSeed % 6000;
-        this.latchAt = now + 4000;
+        this.flyAt = arrivingTarget?.airborne ? this.roarUntil : now + DRAGON_FLY_FIRST_MS + bot.routeSeed % 3000;
       }
       return {};
     }
     // landed, it stands its ground and roars (reared up) before it goes about the city
-    if (now < this.roarUntil) { body.speed = 0; return {}; }
+    if (now < this.roarUntil) { body.speed = 0; this.pose.look = threat('player'); return {}; }
     // the fire spiral: now and then, with something to aim it at, it stops and turns a whole circle on the
     // spot, all three heads spitting fireballs out round it
+    const player = this.invasion ? threat('player') : undefined;
     if (dragon && !this.flight && !this.spin && !this.latch && now >= this.spinAt) {
-      const player = this.invasion ? threat('player') : undefined;
       const near = (player && metersBetween(before, player.position) < 700) || enemies.some(e => metersBetween(before, e.position) < 600);
       if (near) {
+        this.pose.look = undefined;
         this.spin = { start: now, heading: body.heading };
         this.pose.spiral = { seq: (this.pose.spiral?.seq ?? 0) + 1, round: 0 };
         this.spinAt = now + (DRAGON_SPIRAL_EVERY_MS + bot.routeSeed % 8000) * (rage ? 0.45 : wounded ? 0.7 : 1);
       } else this.spinAt = now + 2000;
     }
-    // on the wing: nothing else till it is down again, save the terror strike it puts down on the city.
-    // a short string of breaths at the player holds it on the ground until those are done
-    const flyer = this.invasion ? threat('player') : undefined;
-    if (dragon && this.flight) { this.dragonFlies(now, dt); return this.dragonTerror(now, world, flyer); }
-    if (dragon && !this.spin && !this.latch && now >= this.flyAt) this.takeWing(now, world, flyer);
-    if (dragon && this.flight) { this.dragonFlies(now, dt); return this.dragonTerror(now, world, flyer); }
+    if (dragon && !this.flight && !this.spin && !this.latch && now >= this.flyAt) this.takeWing(now, world, player);
+    if (this.flight) return this.dragonFlies(now, dt, player);
     if (this.spin && this.pose.spiral) {
       const elapsed = now - this.spin.start;
       body.speed = 0;
@@ -704,6 +702,7 @@ export class CityPatrol {
       return { spiral };
     }
     const giant = feet != null || dragon || worm;
+    const hunter = bot.car.id === HUNTER_ID;
     const raider = isCityRaider(bot.car.id);
     // (its nerve gone, it is up the nearest wall at once)
     if (spider && this.brain.state === 'retreat') this.lookAt = Math.min(this.lookAt, now);
@@ -749,7 +748,6 @@ export class CityPatrol {
       bot.heading = body.heading;
       return {};
     }
-    const player = this.invasion ? threat('player') : undefined;
     const find = (id: string) => (id === 'player' ? player : undefined) ?? enemies.find(e => e.id === id) ?? threat(id);
     // (what flies by high overhead it fights while it is there, and does not go looking for after)
     const sensed = (e: CityThreat) => !dragon && e.altitude > this.pose.altitude + 60 ? { ...e, fleeting: true } : e;
@@ -787,26 +785,30 @@ export class CityPatrol {
     // where it takes them to be: where they are while it sees them, else where it last had them
     let aim: Pick<CityThreat, 'position' | 'altitude'> | undefined = enemy && known
       ? known.visible ? enemy : { position: known.position, altitude: known.altitude } : undefined;
-    // two or three breaths at the player when they are already close, then a gap: no chase across town
+    // The opening burst takes priority over the army. Between bursts keep pursuing
+    // the player if there is nobody else to fight, without firing continuously.
+    let recovering = false;
+    if (dragon && !player) this.latch = null;
     if (dragon && player) {
-      if (this.latch && (now >= this.latch.until || metersBetween(before, player.position) > DRAGON_LATCH.near + 40)) {
+      const gap = Math.hypot(metersBetween(before, player.position), player.altitude - this.pose.altitude - 9 * DRAGON_SCALE);
+      if (this.latch && (now >= this.latch.until || gap > DRAGON_LATCH.near + 40)) {
         this.latch = null; this.latchAt = now + DRAGON_LATCH.gapMs;
       }
-      const gap = metersBetween(before, player.position);
       if (!this.latch && now >= this.latchAt && gap >= 13 * DRAGON_SCALE && gap < DRAGON_LATCH.near)
         this.latch = { left: 2 + (bot.routeSeed % 2), until: now + DRAGON_LATCH.windowMs };
       if (this.latch) { enemy = player; aim = player; }
-      // the gap: it does not follow the player off. The army, if that is who it was fighting, it keeps.
       else if (now < this.latchAt && enemy?.id === 'player') {
         const other = [...this.brain.awareness.contacts.values()].find(c => c.visible && !c.player);
-        enemy = other && find(other.id);
-        aim = enemy;
+        const alternative = other && find(other.id);
+        if (alternative) { enemy = alternative; aim = alternative; }
+        else recovering = true;
       }
     }
-    const fighting = order.state === 'combat' || order.state === 'reposition';
+    const fighting = !!this.latch || order.state === 'combat' || order.state === 'reposition';
     if (raider && fighting && enemy?.id === 'player') this.hasThreatenedPlayer = true;
     // nobody particular in its sights: the turret sweeps so the lamps walk the street
-    if (!fighting || !aim) this.idleLook(now);
+    if (dragon && enemy === player && player) this.pose.look = aim;
+    else if (!fighting || !aim) this.idleLook(now);
     else this.pose.look = undefined;
     // the worm hunts under the ground and comes up out of it; crawling, it goes about like the rest
     // (after what it felt: it comes up ahead of prey on the move, and where it lost prey that stopped)
@@ -822,7 +824,8 @@ export class CityPatrol {
     // where its fight sends it: at its target, to its place round it, to where it lost it, back out of sight
     let dest = order.goTo, stop = order.stop, mayFire = order.fire, leap = false;
     if (dragon && this.latch && player) { dest = player.position; stop = DRAGON_LATCH.stand; mayFire = true; }
-    else if (dragon && now < this.latchAt && known?.id === 'player') dest = aim?.position ?? null;
+    else if (recovering) { dest = aim?.position ?? null; stop = DRAGON_LATCH.stand; mayFire = false; }
+    else if (dragon && known?.id === 'player' && enemy !== player) dest = aim?.position ?? null;
     // the lizard: round to its prey's back, in, a bite, and away
     if (lizard && order.state === 'combat' && enemy && aim && enemy.heading != null) {
       const dart = this.dart;
@@ -923,7 +926,9 @@ export class CityPatrol {
       if (this.backAway && (this.rush || !fighting || !aim || range > DINO_CLOSE.back || (now >= this.backAway.until && !close))) this.backAway = null;
       if (close) mayFire = false;
     }
-    const height = this.pose.altitude + (feet || worm ? 3 : 0.8);
+    const tank = trackedOf(bot.car.id);
+    const height = tank ? trackCeiling(tank, footing(world, bot.car.id, before, this.pose.altitude), this.pose.altitude) + 0.01
+      : this.pose.altitude + (feet || worm ? 3 : 0.8);
     const terrain: TacticalWorld = {
       blocked: (from, to) => world.wall(from, to, height) != null,
       open: at => world.ground(at, this.pose.altitude) != null && (world.roof(at) ?? -Infinity) < height,
@@ -999,6 +1004,8 @@ export class CityPatrol {
     }
     // the dragon steps over the houses: it goes straight for whoever it fights, however far
     else if (dragon && dest) keys = this.keysToward(dest, stop);
+    // the Hunter flies over it all straight to where it goes, and keeps its distance up there
+    else if (hunter && dest) keys = this.keysToward(dest, Math.max(stop, order.fire ? 90 : 0));
     else if (dragon) keys = this.dragonRoams(dt, world, civilians);
     else keys = dest ? this.approach(now, dest, stop, terrain, network) : trafficBotKeys(bot, network);
     if (leap && keys.has('KeyW')) keys.add('Space');
@@ -1019,19 +1026,29 @@ export class CityPatrol {
         this.lookAt = now + 4000;
       }
     } else if (!burrowing) {
-      if (trackedOf(bot.car.id)) body.driveTracks(dt, keys, bot.car.id === TANK_ID ? 8 : 10, bot.car.acceleration);
+      if (tank) body.driveTracks(dt, keys, bot.car.id === TANK_ID ? 8 : 10, bot.car.acceleration);
+      else if (hunter) body.walk(dt, keys, HUNTER_BOT_SPEED, 0.9, 1, 0, false, 0.8);
       else if (dragon) body.walk(dt, keys, DRAGON_SPEED * (rage ? 1.35 : 1), 0.45, 1, 0, false, 1.1);
       else if (worm) body.walk(dt, keys, WORM_SPEED * 0.55, WORM_TURN_RATE, 1, 0, false, 2);
       else body.walk(dt, keys, feet ? DINO_CHASSIS.speed * (this.rush?.runUntil ? CHARGE.pace : 1) : 5, 1.15, 1, 0, false, 4);
-      const wall = metersBetween(before, body.position) > 0.0001
-        ? world.wall(before, body.position, this.pose.altitude + (dragon ? DRAGON_STEP_HEIGHT : feet || worm ? 3 : 0.8)) : null;
-      const ground = footing(world, bot.car.id, body.position, this.pose.altitude);
+      // (the Hunter flies over the water too: it keeps its height there)
+      const ground = footing(world, bot.car.id, body.position, this.pose.altitude) ?? (hunter ? this.pose.altitude - HUNTER_HOVER : null);
+      const wall = !hunter && metersBetween(before, body.position) > 0.0001
+        ? world.wall(before, body.position, dragon ? this.pose.altitude + DRAGON_STEP_HEIGHT : height) : null;
       if (wall || ground == null) {
         body.position = before;
         body.speed = 0;
         if (now >= this.retreatUntil) this.blocked(now);
         // (a charge ends against a house)
         if (this.rush?.runUntil) this.rush.runUntil = now;
+      } else if (hunter) {
+        // up over the ground or the roof under it, eased (it rises at a house, comes down past it)
+        const floor = Math.max(ground, world.roof(body.position) ?? -Infinity);
+        this.pose.altitude += (floor + HUNTER_HOVER - this.pose.altitude) * Math.min(1, dt * HUNTER_CLIMB);
+      } else if (tank) {
+        const roof = world.roof(body.position);
+        const floor = roof != null && roof < height ? Math.max(ground, roof) : ground;
+        this.pose.altitude += (floor - this.pose.altitude) * Math.min(1, dt * 10);
       } else if (dragon) {
         // it walks over the houses: onto any roof within a step, eased so the body does not jump
         const roof = world.roof(body.position);
@@ -1101,7 +1118,7 @@ export class CityPatrol {
       // (it shoots at where it takes them to be)
       const at = priority && priority === foe && aim ? aim : priority;
       const priorityRange = at ? metersBetween(body.position, at.position) : Infinity;
-      const reach = this.ally?.reach ?? (dragon ? 330 : feet || worm ? 210 : 130);
+      const reach = this.ally?.reach ?? (dragon ? DRAGON_FLAME_RANGE : feet || worm ? 210 : 130);
       const cover = at && priorityRange < reach && !dragon ? world.wall(body.position, at.position, muzzle, at.altitude) : null;
       // (the T-rex does not breathe fire down at its own feet)
       const mark = priority && at && priorityRange < reach && !(feet && priorityRange < DINO_CLOSE.near) && (!cover || metersBetween(cover.point, at.position) < 2)
@@ -1130,9 +1147,10 @@ export class CityPatrol {
         const point = gone ? spot.position : miss ? offsetPosition(mark.position, 5, -4) : mark.position;
         // the dragon bites what its necks reach, strikes with its tail a little farther, and breathes fire at the rest.
         // a latch is fire only: the breaths it promised, not a bite that walks it onto them
-        const biteReach = 13 * DRAGON_SCALE;
         const melee = dragon && !this.latch;
-        const close = melee && range < biteReach;
+        const to = melee && eastNorth(body.position, point);
+        const close = to && dragonCanBite(to.north * Math.sin(body.heading) - to.east * Math.cos(body.heading),
+          spot.altitude - this.pose.altitude, to.north * Math.cos(body.heading) + to.east * Math.sin(body.heading));
         const tail = melee && range < 17 * DRAGON_SCALE && (!close || this.tailShot);
         if (close) this.tailShot = !this.tailShot;
         const bite = close && !tail;
@@ -1144,7 +1162,7 @@ export class CityPatrol {
         const web = webber && !miss && mark === foe && mark.player && now >= this.webAt && Math.abs(mark.speed ?? 0) > 6
           && Math.hypot(range, mark.altitude - muzzle) < WEB_REACH;
         if (web) this.webAt = now + WEB_EVERY_MS + (bot.routeSeed % 3000);
-        const rocketeer = bot.car.id === MECH_ID || bot.car.id === TANK_ID || Boolean(feet);
+        const rocketeer = bot.car.id === MECH_ID || bot.car.id === TANK_ID || hunter || Boolean(feet);
         const rocket = !web && !bite && !tail && rocketeer && mark === foe && range > 80 && now >= this.rocketAt;
         if (rocket) this.rocketAt = now + 6200 + bot.routeSeed % 2800;
         if (cannon) this.tankRound++;
@@ -1185,5 +1203,5 @@ export function cityDamage(id: string, kind?: CityShot['kind']) {
   if (id === DRAGON_ID) return 150;
   if (id === WORM_ID) return 110;
   // the giant tank's lasers hit twice as hard as a walker's (the 48 below)
-  return id === DINO_ID ? 70 : id === TANK_ID ? 96 : id === BATTLE_TANK_ID ? 60 : id === LIZARD_ID ? 44 : id === SPIDER_ID ? 32 : 48;
+  return id === DINO_ID ? 70 : id === TANK_ID || id === HUNTER_ID ? 96 : id === BATTLE_TANK_ID ? 60 : id === LIZARD_ID ? 44 : id === SPIDER_ID ? 32 : 48;
 }

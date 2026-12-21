@@ -1,3 +1,4 @@
+import { jobRandom } from '../game/jobs/jobBoard.ts';
 import type { Position } from '@/game/VehicleController';
 import { offsetPosition } from '@/game/VehicleController';
 
@@ -190,8 +191,7 @@ export class BurningHouse {
 /** Pick how many panes burn: from 1 up to all candidates. */
 export function pickBurningCount(available: number, seed: number) {
   if (available <= 1) return available;
-  const r = ((seed >>> 0) * 2654435761) >>> 0;
-  return 1 + (r % available);
+  return 1 + Math.floor(jobRandom(seed, 0) * available);
 }
 
 /** Shuffle-copy then take the first `n` panes (deterministic from seed). */

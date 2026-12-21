@@ -58,8 +58,8 @@ const groups: { title: string; stands: Stand[] }[] = [
       {
         path: '/mech-check', title: 'Шагающий мех',
         about: 'Мех из набора деталей на своей оснастке, с нескольких сторон сразу. Также танки.',
-        links: [['Стоит', ''], ['Идёт', '?walk=4&t=2'], ['Залп', '?salvo=1'], ['Ночь', '?night=1'], ['Танк', '?body=tank'], ['Боевой танк', '?body=battle']],
-        params: 'chassis, cabin, arms, shoulders (детали MechSpec) · walk=м/с · t=с · aim=x:y:z · salvo=1 · night=1 · judgment=1 · jets=1&up=1 · body=tank|battle · raw=/models/mech/x.glb (&solo=1, &pieces=1, &only=3,4) · views=orbit:аз:угол[:дист] · cols · sky',
+        links: [['Стоит', ''], ['Идёт', '?walk=4&t=2'], ['Залп', '?salvo=1'], ['Ночь', '?night=1'], ['Танк', '?body=tank'], ['Боевой танк', '?body=battle'], ['Hunter', '?body=copter'], ['Hunter в полёте', '?body=copter&legs=0&pitch=0.25&roll=0.2&spin=0.4']],
+        params: 'chassis, cabin, arms, shoulders (детали MechSpec) · walk=м/с · t=с · aim=x:y:z · salvo=1 · night=1 · judgment=1 · jets=1&up=1 · body=tank|battle|copter (&pitch=, &roll= рад, &spin=, &legs=0…1) · raw=/models/mech/x.glb (&solo=1, &pieces=1, &only=3,4) · views=orbit:аз:угол[:дист] · cols · sky',
       },
       {
         path: '/mech-walk', title: 'Походка меха',
@@ -153,7 +153,7 @@ const groups: { title: string; stands: Stand[] }[] = [
     title: 'Звук',
     stands: [
       { path: '/radio', title: 'Полицейская рация', about: 'Лаборатория переговоров полицейской рации.' },
-      { path: '/voices', title: 'Голоса', about: 'Лаборатория голосов роботов и дракона.' },
+      { path: '/voices', title: 'Голоса', about: 'Лаборатория голосов роботов, вертолёта и дракона. Настройка сохраняется в браузере, и игра говорит ею.', links: [['Мех', '?voice=mech'], ['Танк', '?voice=tank'], ['Hunter', '?voice=hunter'], ['Дракон', '?voice=dragon']] },
     ],
   },
 ];
@@ -162,7 +162,7 @@ const linkStyle = { color: '#1f5fa8', textDecoration: 'none' };
 
 export default function Page() {
   return (
-    <main style={{ maxWidth: 980, margin: '0 auto', padding: '28px 20px 60px', font: '15px/1.45 system-ui, sans-serif', color: '#1d2329', background: '#f6f7f9', minHeight: '100vh' }}>
+    <main style={{ maxWidth: 980, margin: '0 auto', padding: '28px 20px 60px', font: '15px/1.45 system-ui, sans-serif', color: '#1d2329', background: '#f6f7f9', minHeight: '100vh', height: 'auto', overflow: 'visible' }}>
       <h1 style={{ margin: '0 0 4px', fontSize: 26 }}>Стенды</h1>
       <p style={{ margin: '0 0 24px', color: '#5b6570' }}>
         Страницы для осмотра моделей, эффектов и звуков без игры. <Link href="/" style={linkStyle}>В игру</Link>

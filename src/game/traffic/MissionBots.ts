@@ -8,7 +8,8 @@ import { roadUser, type RoadUser } from '../ai/TrafficYield.ts';
 import { offsetPosition, type Position, type VehicleController } from '../VehicleController.ts';
 import { eastNorth, metersBetween } from '../meters.ts';
 import { policePace } from '../crime/Heist.ts';
-import { MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, resolveLoadout, type MechLoadout } from '../mech/MechSpec.ts';
+import { flyPolice } from './policeFlight.ts';
+import { POLICE_COPTER_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, resolveLoadout, type MechLoadout } from '../mech/MechSpec.ts';
 import { Nitro, NITRO_BURN_S } from '../Nitro.ts';
 
 /** a racer looks this far (m) straight toward the flag: clear of houses and water → it cuts across */
@@ -158,6 +159,7 @@ export class MissionBotDriver {
     for (let i = 0; i < this.host.trafficBots.length; i++) {
       if (!peers[i + 1].alive) continue;
       const bot = this.host.trafficBots[i];
+      if (bot.car.id === POLICE_COPTER_ID) continue;
       followRoad(bot, ground);
       traffic.push(roadUser(bot));
     }
@@ -165,6 +167,10 @@ export class MissionBotDriver {
     for (const bot of this.host.trafficBots) {
       if (skip(bot)) continue;
       if (this.host.combatLayer && !this.host.combatLayer.isTargetAlive(bot.id)) continue;
+      if (bot.car.id === POLICE_COPTER_ID) {
+        flyPolice(bot, this.host.map, this.host.vehicle.position, this.host.altitude, now);
+        continue;
+      }
       const previous: [number, number] = [...bot.position];
       const police = bot.id.startsWith('police');
       const arenaMech = this.host.mode === 'arena' && bot.car.id === MECH_ID;

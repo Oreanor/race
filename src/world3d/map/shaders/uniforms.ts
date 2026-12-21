@@ -61,8 +61,9 @@ export type BaseUniforms = {
   uFireInfo: { value: THREE.Vector4[] };
   uFireCount: { value: number };
   uFireBounds: { value: THREE.Vector4 };
-  /** architecture skin (buildings/skins): 0 city, 1 modern, 2 futuristic, 3 victorian, 4 mixed (per building) */
+  /** Index in SKINS. The southern preset has a lighter limestone variant in the Levant. */
   uSkin: { value: number };
+  uLimestone: { value: boolean };
   /** weighted palettes × 3 banks (modern/futuristic/victorian): rgb (linear) + cumulative weight 0..1 */
   uSkinWall: { value: THREE.Vector4[] };
   uSkinRoof: { value: THREE.Vector4[] };
@@ -135,6 +136,7 @@ export function baseUniforms(fogColor: string): BaseUniforms {
     uFireCount: { value: 0 },
     uFireBounds: { value: new THREE.Vector4() },
     uSkin: { value: 0 },
+    uLimestone: { value: false },
     ...skinUniforms(),
     ...shadowUniforms(),
     ...skyUniforms,

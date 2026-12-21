@@ -227,7 +227,7 @@ export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2)
       glitchTime.value = now / 1000;
       aura.visible = amount < 0.5 || Math.sin(now * 0.09) > 0;
     },
-    update(now: number, ground: number, phase: UfoPhase, showRing = true) {
+    update(now: number, ground: number, phase: UfoPhase, showRing = true, carrying = false) {
       hull.rotation.y = now * 0.00014;
       core.color.setRGB(phase === 'hover' ? 0.6 : 1.6, 1.4 + 0.14 * Math.sin(now * 0.006), 2.6);
       const lightPower = 1 + 0.12 * Math.sin(now * 0.0035);
@@ -238,8 +238,9 @@ export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2)
       shaft.visible = inner.visible = phase === 'beam';
       const length = Math.max(1, -ground - 12);
       for (const column of [shaft, inner]) { column.position.y = -12; column.scale.y = length; }
-      halo.opacity = 0.17 + 0.04 * Math.sin(now * 0.025);
-      bright.opacity = 0.32 + 0.08 * Math.sin(now * 0.033);
+      // Both sides of the additive cone overlap. Keep the captive's limbs visible inside.
+      halo.opacity = (0.17 + 0.04 * Math.sin(now * 0.025)) * (carrying ? 0.63 : 1);
+      bright.opacity = (0.32 + 0.08 * Math.sin(now * 0.033)) * (carrying ? 0.33 : 1);
       ring.position.y = ground + 0.3;
       ring.visible = showRing;
       ring.material.opacity = phase === 'charge' ? 0.48 + 0.28 * Math.sin(now * 0.011) : 0.85;

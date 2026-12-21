@@ -48,7 +48,7 @@ for (const lite of [true, false]) test('pedestrian paving respects islands and t
   for (const i of roads.index) {
     const [x, y, z] = roads.positions.subarray(i * 3, i * 3 + 3);
     assert.ok(x >= 0 && x <= span && z >= 0 && z <= span);
-    assert.deepEqual([...roads.colors.subarray(i * 3, i * 3 + 3)], [128, 252, 0]);
+    assert.deepEqual([...roads.colors.subarray(i * 3, i * 3 + 3)], [128, 251, 0]);
     triangles.push(x, roads.ground[i] + y, z);
   }
   let area = 0;

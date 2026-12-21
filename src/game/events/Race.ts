@@ -1,3 +1,4 @@
+import { keySeed } from '../../world3d/map/sharedRandom.ts';
 import type { Car } from '@/config/vehicle.config';
 import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import type { ThreeMap } from '@/world3d/map/ThreeMap';
@@ -20,7 +21,6 @@ const RACE_TIME_LIMIT_MS = 10 * 60_000;
 export interface RaceHost {
   mode: 'roam' | 'arena' | 'race';
   eventOffer: MissionKind | null;
-  eventCooldown: number;
   playerMoney: number;
   readonly disposed: boolean;
   readonly driving: boolean;
@@ -153,14 +153,15 @@ export class Race {
     this.end(leader?.id ?? '', leader?.driver ?? '');
   }
 
-  async prepare() {
+  async prepare(mission?: { id: string; position: Position } | null) {
     if (this.preparing) return;
     const token = ++this.preparation;
     this.preparing = true;
     this.host.onEventOffer({ kind: 'race', reward: RACE_PRIZE, preparing: true });
-    const center: Position = [...this.host.vehicle.position];
-    const seed = Math.round(center[0] * 1e5) ^ Math.round(center[1] * 1e5) ^ (performance.now() | 0);
-    const plan = this.host.trafficNetwork.planRace(center, this.host.vehicle.heading, seed, p => this.host.map.groundAt(p) != null);
+    const center: Position = [...(mission?.position ?? this.host.vehicle.position)];
+    const seed = keySeed('race:' + (mission?.id ?? center.join()));
+    const bearing = (seed >>> 0) / 2 ** 32 * 2 * Math.PI;
+    const plan = this.host.trafficNetwork.planRace(center, bearing, seed, p => this.host.map.groundAt(p) != null);
     let course: RaceCourse | null = null;
     while (token === this.preparation && !this.host.disposed && this.host.driving && this.host.eventOffer === 'race') {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
@@ -189,13 +190,12 @@ export class Race {
     this.host.playerMoney -= RACE_FEE;
     this.host.eventOffer = null;
     this.host.onEventOffer(null);
-    this.start(course);
+    this.start(course, seed);
   }
 
-  start(course: RaceCourse) {
+  start(course: RaceCourse, seedBase = keySeed(course.finish.join())) {
     const center = this.host.vehicle.position as [number, number];
     const heading = this.host.vehicle.heading;
-    const seedBase = Math.round(center[0] * 1e5) ^ Math.round(center[1] * 1e5) ^ (performance.now() | 0);
     this.course = course;
     this.goal = [...course.finish];
     const usedStarts = new Set<string>();
@@ -274,7 +274,6 @@ export class Race {
   end(winnerId: string, winnerName: string) {
     if (this.host.mode !== 'race') return;
     this.host.mode = 'roam';
-    this.host.eventCooldown = performance.now() + 8000;
     const won = winnerId === 'player';
     this.deadline = 0;
     if (won) {

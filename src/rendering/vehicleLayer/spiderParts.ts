@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { axleDrum, drum, facet, wedge, wedgeTaper } from '../mech/facets.ts';
+import { frontEye } from '../mech/eyeSockets.ts';
 
 // The spider's parts, built once and shared by every spider: each part's pieces merged into one
 // geometry per paint. A heavy machine: a faceted egg of an abdomen with twin yellow bands down its
@@ -174,8 +175,8 @@ function thorax(): SpiderShape {
 
 const HEAD = { back: 2.0, length: 2.75, width: 3.0, height: 1.65, floor: 3.4,
   frontWidth: 0.62, frontHeight: 0.66, holdWidth: 0.25, holdTop: 0.3 };
-/** The front surface of the eye at its centre, accounting for the lens yaw. */
-export const SPIDER_EYE = { x: 0.42, y: 4.18, z: HEAD.back + HEAD.length + 0.08 + 0.05 / Math.cos(0.15) };
+/** The glass is just ahead of the dark mask. */
+export const SPIDER_EYE = { x: 0.42, y: 4.18, z: HEAD.back + HEAD.length + 0.1 };
 const headAt = (z: number) => {
   const t = THREE.MathUtils.clamp((z - HEAD.back) / HEAD.length, 0, 1);
   return { half: HEAD.width / 2 * wedgeTaper(t, HEAD.holdWidth, HEAD.frontWidth),
@@ -204,7 +205,10 @@ function head(): SpiderShape {
   add(into, 'dark', F(0.95, 0.3, 0.1, 0.04), at(0, 3.72, front));
   for (const x of [-0.3, -0.1, 0.1, 0.3]) add(into, 'black', box(0.08, 0.22, 0.05), at(x, 3.72, front + 0.05));
   for (const side of [-1, 1]) {
-    add(into, 'eyes', F(0.56, 0.17, 0.1, 0.04, 1, 1), at(side * SPIDER_EYE.x, SPIDER_EYE.y, front + 0.08, 0, side * 0.15, side * 0.32));
+    const eye = frontEye(side, 0.69);
+    const mount = at(side * SPIDER_EYE.x, SPIDER_EYE.y, SPIDER_EYE.z, 0, 0, side * 0.1);
+    add(into, 'black', eye.frame, mount);
+    add(into, 'eyes', eye.glass, mount);
     // the cheeks: a dark plate on each, three yellow slats on it
     const z = 3.35;
     const cheek = at(side * (headAt(z).half + 0.03), 4.0, z, 0, -side * 0.27);

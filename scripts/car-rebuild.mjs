@@ -43,7 +43,7 @@ function coarseGlass(panes, share, error) {
 }
 const { roundLamps, lampsOf, placeLamps, measuredLamps } = await import('./car-parts/roundLamps.mjs');
 const lampsFound = new Map();
-const { Body } = await import('./car-parts/body.mjs');
+const { Body, ASYMMETRIC } = await import('./car-parts/body.mjs');
 const { repairs } = await import('./car-parts/repairs.mjs');
 
 const args = process.argv.slice(2);
@@ -73,9 +73,6 @@ const MID_TRIANGLES = 4500, MID_DRIFT = 4;
  */
 const CREASE = { near: 60, mid: 70, far: 90 };
 /** far models made from the near scan, where the far one is too rough to repair: their triangles and drift */
-/** the ones not alike on both sides */
-// (the fire engine: its ladders are rebuilt in code about its wheels' middle, which is not its body's)
-const ASYMMETRIC = new Set(['double-decker', 'howler', 'ford-31', 'vaz2108', 'fire-truck-no5']);
 const FAR_FROM_NEAR = { vaz2108: [1500, 12] };
 /** how far a far stand-in may move while it is brought back to its triangles before the panes were cut in */
 const FAR_DRIFT = 8;
@@ -178,6 +175,12 @@ for (const name of names) {
       console.log(`${LEVELS[level]}${name}: ${before} → ${body.index.length / 3} triangles, ${torn} cut at the panes, ${hidden} out of sight`);
     }
   }
-  for (const level of onlyNear ? ['near'] : ['near', 'mid', 'far']) written.push(await bakeParts(name, level));
+  for (const level of onlyNear ? ['near'] : ['near', 'mid', 'far']) {
+    // On a repeat build the refined body already includes its own fitted
+    // panes. Do not replace them with the default window profiles.
+    if (!onlyParts && level === 'near' && readGlb(path.join(ROOT, name + '.glb')).json.asset.extras?.refined) continue;
+    written.push(await bakeParts(name, level));
+  }
 }
-execFileSync(process.execPath, ['scripts/optimize-models.mjs', ...written, '--write'], { stdio: 'inherit' });
+if (written.length) execFileSync(process.execPath, ['scripts/optimize-models.mjs', ...written, '--write'], { stdio: 'inherit' });
+if (!onlyParts && written.length) execFileSync(process.execPath, ['scripts/car-refine.mjs', ...(onlyNear ? ['--near'] : []), ...names], { stdio: 'inherit' });

@@ -13,6 +13,8 @@ export type Bounty = {
   car: string;
   place: WantedPlace;
   reward: number;
+  /** Board start, retained until the road at the hideout has been resolved. */
+  origin?: Position;
   /** exact road spot for the fight */
   spot?: Position;
 };

@@ -85,6 +85,16 @@ test('the roar adds bass to the opening words without covering consonants or fil
   assert.deepEqual(synthesizeLine(clips, 'locked', patch), synthesize(clips.locked, patch));
 });
 
+test('the farewell keeps the low dragon voice and follows pitch changes below 64 Hz', () => {
+  const patch = defaultPatch('dragon', 'abyss');
+  const line = synthesizeLine(clips, 'return', patch);
+  const raised = synthesizeLine(clips, 'return', { ...patch, pitch: 50 });
+  assert.equal(raised.length, line.length);
+  assert.notDeepEqual(raised, line);
+  const dry = { ...patch, drive: 50 };
+  assert.deepEqual(synthesizeLine(clips, 'return', dry), synthesize(clips.return, dry, undefined, true));
+});
+
 test('the carrier is repeatable and tuning pitch does not change speech speed', () => {
   const clip = clips.locked;
   const a = synthesize(clip, presets.standard);
@@ -120,11 +130,14 @@ test('the dragon has its own vocabulary and Abyss tuning', () => {
   });
   assert.equal(linesFor('mech').length, 19);
   assert.deepEqual(linesFor('mech'), linesFor('tank'));
+  // the Hunter says all of theirs, and its own three over the radio
+  assert.deepEqual(linesFor('hunter').filter(id => !linesFor('mech').includes(id)).map(id => lines[id]),
+    ['Target in sight.', 'Target terminated.', 'Systems activated.']);
   assert.ok(linesFor('dragon').every(id => !linesFor('mech').includes(id)));
   assert.deepEqual(linesFor('dragon').map(id => lines[id]), [
     'Purging fire.', 'Death to humans.', 'Destroy.', 'I am the order.', 'Pathetic.',
     'Obey.', 'Silence.', 'Burn.', 'Only ashes remain.',
-    'Thou shalt die.', 'Bend thy knee.', 'Thy doom is nigh.', 'Begone.', 'Dust thou art.',
+    'Thou shalt die.', 'Bend thy knee.', 'Thy doom is nigh.', 'Begone.', 'Dust thou art.', "I'll be back.",
   ]);
 });
 
@@ -155,7 +168,7 @@ test('game and lab share independent, range-checked voice settings', t => {
 
 test('the game MP3s contain a cut for every line of both Voice Lab presets', () => {
   for (const [name, table] of Object.entries(cuts)) {
-    const voice = name.startsWith('dragon') ? 'dragon' : name === 'tank' ? 'tank' : 'mech';
+    const voice = name.startsWith('dragon') ? 'dragon' : name === 'tank' || name === 'hunter' ? name : 'mech';
     const patch = defaultPatch(voice, name.endsWith('standard') ? 'standard' : 'abyss');
     const track = renderVoiceTrack(clips, voice, patch);
     assert.deepEqual(table, track.cuts);
@@ -232,7 +245,7 @@ test('the descending dragon takes the radio once and lands with a full roar', as
   assert.equal(played.length, 2);
 });
 
-test('the entrance stays fixed and the combat rotations include every dragon line', t => {
+test('the entrance stays fixed and the farewell is reserved for the last hit', t => {
   const { sound } = radioFixture(t);
   const heard = new Set();
   sound.speak = (voice, line) => {
@@ -252,6 +265,9 @@ test('the entrance stays fixed and the combat rotations include every dragon lin
     }
     if (cue === 'attack') assert.ok(heard.has('die'));
   }
+  assert.ok(!heard.has('return'));
+  assert.ok(sound.dragonLine('attack'));
+  assert.ok(sound.dragonLine('death'), 'farewell overrides the combat cooldown');
   assert.deepEqual(heard, new Set(linesFor('dragon')));
 });
 

@@ -24,7 +24,9 @@ export class VoiceTracks {
       const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
       return { buffer, cuts: clips[name] };
     };
-    const track = tuning === JSON.stringify(defaultPatch(voice, preset))
+    // the Standard recording is the walker's: the Hunter has its own words and its radio, so its Standard is rendered
+    const ownRecording = preset === 'abyss' || voice !== 'hunter';
+    const track = ownRecording && tuning === JSON.stringify(defaultPatch(voice, preset))
       ? recording()
       : this.custom(ctx, voice, patch).catch(recording);
     this.tracks.set(voice, { tuning, track });

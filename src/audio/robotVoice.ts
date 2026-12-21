@@ -1,6 +1,7 @@
 import robotLines from './robotLines.json' with { type: 'json' };
 import dragonLines from './dragonLines.json' with { type: 'json' };
 import { asset } from '../config/basePath.ts';
+import { overRadio } from './policeRadio.ts';
 import type { RobotVoice } from '@/game/mech/MechSpec';
 
 export type Voice = RobotVoice | 'dragon';
@@ -11,8 +12,11 @@ export type Line = keyof typeof lines;
 const atlasIds = Object.keys(robotLines) as RobotLine[];
 const dragonIds = Object.keys(dragonLines) as DragonLine[];
 export const lineIds = [...atlasIds, ...dragonIds];
+/** the Hunter's own words over its radio (GameAudio's HUNTER_SAYS): the walker and the tank do not say them */
+export const hunterOnly: readonly RobotLine[] = ['sight', 'terminated', 'activated'];
+const walkerIds = atlasIds.filter(id => !hunterOnly.includes(id));
 export function linesFor(voice: Voice): readonly Line[] {
-  return voice === 'dragon' ? dragonIds : atlasIds;
+  return voice === 'dragon' ? dragonIds : voice === 'hunter' ? atlasIds : walkerIds;
 }
 export const rate = 24000;
 const bands = 40, hop = 192; // 8 ms, see scripts/robot-voices.py
@@ -49,6 +53,10 @@ export function defaultPatch(voice: Voice, preset: Preset): Patch {
   }
   if (preset === 'abyss' && voice === 'mech') {
     return { bass: 98, hall: 25, pitch: 44, speed: 100, formant: 70, brightness: 100, sub: 18, metal: 0, drive: 41, echo: 46, accent: 10 };
+  }
+  // the Hunter: a clipped machine voice, dry; the radio (radioVoice) takes its lows and highs away
+  if (preset === 'abyss' && voice === 'hunter') {
+    return { bass: 100, hall: 0, pitch: 47, speed: 105, formant: 71, brightness: 92, sub: 24, metal: 38, drive: 63, echo: 0, accent: 4 };
   }
   return { ...presets[preset] };
 }
@@ -101,7 +109,7 @@ export function parseBank(data: ArrayBuffer): Bank {
 
 let bank: Promise<Bank> | undefined;
 export function loadVoice() {
-  return bank ??= fetch(asset('/sfx/voices/en.bin') + '?v=3').then(async r => {
+  return bank ??= fetch(asset('/sfx/voices/en.bin') + '?v=4').then(async r => {
     if (!r.ok) throw Error('Missing voice bank');
     return parseBank(await r.arrayBuffer());
   }).catch(error => {
@@ -134,10 +142,12 @@ function voicedLayer(clip: Uint8Array, stride: number, shape: number, sample: (i
   return out;
 }
 
-function bassLayer(clip: Uint8Array, stride: number, pitch: number) {
+function bassLayer(clip: Uint8Array, stride: number, pitch: number, contour?: (i: number) => number) {
   const step = 2 * Math.PI * (pitch > 95 ? pitch / 2 : pitch) / rate;
+  let phase = 0;
   return voicedLayer(clip, stride, .68, (i, level) => {
-    const w = step * i;
+    const w = contour ? phase : step * i;
+    if (contour) phase += step * contour(i);
     return level * (Math.sin(w) + .75 * Math.sin(2*w) + .55 * Math.sin(3*w) + .3 * Math.sin(4*w));
   });
 }
@@ -221,8 +231,8 @@ function stressCurve(frames: number, marks: readonly number[]) {
 
 // A channel vocoder. The speech supplies only band levels. Two fixed-frequency
 // pulse trains supply the harmonics, with noise for fricatives and plosives.
-// Pitch is fixed except for Accent, which lifts the main stressed syllable. No vibrato or drift.
-export function synthesize(clip: Uint8Array, patch: Patch, stressAt?: readonly number[]) {
+// Accent lifts the main stresses. The final threat has its own continuous descent.
+export function synthesize(clip: Uint8Array, patch: Patch, stressAt?: readonly number[], descending = false) {
   const frames = clip.length / bands;
   const stride = Math.round(hop * 100 / patch.speed);
   const length = frames * stride;
@@ -232,9 +242,11 @@ export function synthesize(clip: Uint8Array, patch: Patch, stressAt?: readonly n
   const pulse = new Float32Array(length);
   const noise = new Float32Array(length);
   const stress = patch.accent && stressAt?.length ? stressCurve(frames, stressAt) : null;
+  // Start at the speaker's usual pitch and fall two semitones into the held vowel.
+  const contour = descending ? (i: number) => 2 ** (-2 * Math.min(1, i / (length * .8)) / 12) : undefined;
   const push = (i: number) => stress ? patch.accent / 100 * stress[Math.min(frames - 1, Math.floor(i / stride))] : 0;
   for (let t = 0, n = 0, period = 0; t < length - 1; t += period, n++) {
-    period = rate / (patch.pitch * 2 ** (push(t) * 3 / 12));
+    period = rate / (patch.pitch * (contour ? contour(t) : 2 ** (push(t) * 3 / 12)));
     const i = Math.floor(t), f = t - i;
     const strength = Math.sqrt(period) * (1 + (n % 2 ? -1 : 1) * patch.sub / 110);
     pulse[i] = strength * (1 - f);
@@ -272,7 +284,7 @@ export function synthesize(clip: Uint8Array, patch: Patch, stressAt?: readonly n
   for (let i = 0; i < length; i++) energy += out[i] ** 2;
   const gain = (.16 + patch.drive / 180) / Math.max(.001, Math.sqrt(energy / length));
   const depth = patch.metal / 120, echo = patch.echo / 155;
-  const bass = patch.bass ? bassLayer(clip, stride, patch.pitch) : null;
+  const bass = patch.bass ? bassLayer(clip, stride, patch.pitch, contour) : null;
   for (let i = 0; i < length; i++) {
     const ring = 1 - depth + depth * Math.cos(i * 2 * Math.PI * 37 / rate);
     out[i] = Math.tanh(out[i] * ring * gain * (1 + .9 * push(i))) * (.93 - patch.drive * .004);
@@ -290,13 +302,13 @@ export function synthesize(clip: Uint8Array, patch: Patch, stressAt?: readonly n
 
 /** Restore articulation lost to heavy overdrive. Both paths use the same pulse train and timing. */
 export function synthesizeLine(bank: Bank, line: Line, patch: Patch) {
-  const voice = synthesize(bank[line], patch, stressFrame[line]);
+  const voice = synthesize(bank[line], patch, stressFrame[line], line === 'return');
   if (!(line in dragonLines) || patch.drive <= 50) return voice;
 
   // Use the original speech bands for the dry detail. Keep the dragon's bass and reverb tail.
   const detail = synthesize(bank[line], {
     ...patch, bass: 0, hall: 0, formant: 100, brightness: 62, metal: 0, drive: 16, echo: 0,
-  }, stressFrame[line]);
+  }, stressFrame[line], line === 'return');
   const mix = (patch.drive - 50) / 50;
   const bass = mix * patch.bass / 100;
   const growl = dragonGrowl(bank[line], Math.round(hop * 100 / patch.speed), bank.growl);
@@ -325,13 +337,22 @@ export function voiceBuffer(ctx: AudioContext, samples: Float32Array) {
   return buffer;
 }
 
+/** The voices that come over a radio: the machine's own, then a handset's narrow band. */
+export const radioVoices: ReadonlySet<Voice> = new Set<Voice>(['hunter']);
+
+/** A line keyed over the same handset as the police patrols (overRadio), with the Hunter's own chirp. */
+export function radioVoice(line: Float32Array) {
+  return overRadio(line, rate, 1480, 977);
+}
+
 /** One track per voice, with cuts in native samples. Keep MP3 padding clear of the next word. */
 export function renderVoiceTrack(bank: Bank, voice: Voice, patch: Patch) {
   const cuts: Partial<Record<Line, [number, number]>> = {};
   const gap = Math.round(rate * 0.08);
   let length = 0;
   const parts = linesFor(voice).map(line => {
-    const part = synthesizeLine(bank, line, patch);
+    const said = synthesizeLine(bank, line, patch);
+    const part = radioVoices.has(voice) ? radioVoice(said) : said;
     cuts[line] = [length, part.length];
     length += part.length + gap;
     return part;

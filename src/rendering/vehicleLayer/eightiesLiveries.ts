@@ -147,16 +147,21 @@ const bmw = livery(/* glsl */ `
   base = mix(base,navy,stripes*paintBand(lean,830.0,868.0));
   base = mix(base,red,stripes*paintBand(lean,868.0,895.0));
   ${wells(189, 786, 75, 87, 77)}
-  // black B-pillars and bumper strips
-  base = mix(base,black,flank*paintBand(x,582.0,620.0)*paintBand(y,205.0,290.0));
+  // Match the parallel edges of the physical B-pillar on the simpler traffic meshes.
+  float post = paintBand(x - 0.06*(y-198.0),584.0,609.0)
+    *paintBand(y,198.0,287.0)*paintBand(z,118.0,173.0);
+  float mirror = paintBand(z,175.0-0.32*(y-200.0),212.0)*paintBand(x,366.0,427.0)*paintBand(y,197.0,235.0);
+  base = mix(base,black,max(post,mirror));
+  // bumper strips
   base = mix(base,black,paintBand(x,-10.0,105.0)*paintBand(y,98.0,106.0));
   base = mix(base,black,paintBand(x,860.0,1010.0)*paintBand(y,113.0,120.0));
   // kidney grille between four round lamps
-  float face = nose*paintBand(z,-1.0,166.0)*paintBand(y,113.0,161.0);
+  float face = nose*panel(end,vec2(0,136),vec2(164,22),3.0);
   base = mix(base,mix(black,chrome,0.35*slats(y/6.0,0.22)),face);
-  float lamp = length(vec2(min(abs(z-92.0),abs(z-135.0)),y-138.0));
+  float lamp = length(vec2(min(abs(z-94.0),abs(z-141.0)),y-136.35));
   base = mix(base,black,face*fillShape(lamp-23.0));
-  base = mix(base,ivory,face*fillShape(lamp-19.0));
+  base = mix(base,chrome,face*paintBand(lamp,18.55,20.65));
+  base = mix(base,ivory,face*fillShape(lamp-17.35));
   float kidney = nose*panel(end,vec2(16,138),vec2(15,22),6.0);
   base = mix(base,chrome,kidney);
   base = mix(base,mix(black,chrome,0.4*slats(z/5.0,0.3)),nose*panel(end,vec2(16,138),vec2(11,18),5.0));
@@ -172,7 +177,6 @@ const bmw = livery(/* glsl */ `
   base = mix(base,black,lamps*paintBand(y,167.0,169.0));
   ${plate('tail', 'vec2(0,161)', 'vec2(51,13)')}
   base = mix(base,black,tail*paintBand(y,-10.0,68.0));
-  base = mix(base,black,paintBand(x,385.0,415.0)*paintBand(z,155.0,260.0)*paintBand(y,200.0,234.0));
 `);
 
 export const eightiesLiveries = {

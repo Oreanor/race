@@ -1,4 +1,4 @@
-import { DINO_GROWTH, DINO_ID, TANK_ID, TANK_SCALE, BATTLE_TANK_ID, BATTLE_TANK_SCALE } from './mech/MechSpec.ts';
+import { DINO_GROWTH, DINO_ID, HUNTER_ID, POLICE_COPTER_ID, POLICE_COPTER_PIVOT, TANK_ID, TANK_SCALE, BATTLE_TANK_ID, BATTLE_TANK_SCALE } from './mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from './Spider.ts';
 import { FIGHTER_FIN_TIP_RISE, FIGHTER_FIN_TIP_SETBACK, FIGHTER_ID, FIGHTER_ROLL_AXIS, FIGHTER_WIDTH_SCALE, FIGHTER_WING_SETBACK } from './Fighter.ts';
 
@@ -30,6 +30,11 @@ const volumes: Record<string, readonly Volume[]> = {
   [TANK_ID]: scaled(TANK_SCALE, [[0, 1.35, 2.65, 1.35, 3.2], [0, 4.1, 2.35, 1.35, 1.8], [-0.5, 5.85, 2.3, 0.62, 1.25]]),
   // the hull over its tracks, the turret on it (its model's measures, scripts/battle-tank-glb.mjs)
   [BATTLE_TANK_ID]: scaled(BATTLE_TANK_SCALE, [[0, 0.87, 1.64, 0.87, 3.32], [-0.6, 2.22, 1.48, 0.56, 2.2]]),
+  // Police helicopter. The origin is under the rotor, well ahead of the tail.
+  [POLICE_COPTER_ID]: [[0.65, 1.38, 0.92, 1.03, 2.65], [-4.3, 1.85, 0.36, 0.36, 3.55], [-7.95, 1.77, 0.24, 1.49, 0.7]],
+  // the Hunter: its hull and tail boom, the wings out to the rotor rings, the rings (scripts/copter-glb.mjs)
+  [HUNTER_ID]: [[1.5, 3, 1.7, 1.35, 6.5], [-7.5, 3.1, 0.9, 0.9, 4], [-0.6, 2.9, 1.9, 0.4, 1.6, 3.2], [-0.6, 2.9, 1.9, 0.4, 1.6, -3.2],
+    [0, 3.3, 1.65, 0.55, 1.65, 6.6], [0, 3.3, 1.65, 0.55, 1.65, -6.6]],
   [FIGHTER_ID]: ([
     [-2.7, 1.63, 1.83, 0.83, 4.48], [2.78, 1.77, 1.16, 1.33, 2.1], [6.11, 1.5, 0.46, 0.38, 1.38],
     ...[-1, 1].flatMap((side): Volume[] => [
@@ -66,7 +71,7 @@ function local(v: Vector, heading: number, pitch: number, roll: number, pivot: n
 export function walkerHitRay(id: string, origin: Vector, direction: Vector, heading: number, pitch: number, min: number, max: number, padding = 0, roll = 0) {
   const body = volumes[id];
   if (!body) return null;
-  const o = local(origin, heading, pitch, roll, id === FIGHTER_ID ? FIGHTER_ROLL_AXIS : 0);
+  const o = local(origin, heading, pitch, roll, id === FIGHTER_ID ? FIGHTER_ROLL_AXIS : id === POLICE_COPTER_ID ? POLICE_COPTER_PIVOT : 0);
   const d = local(direction, heading, pitch, roll, 0);
   let first = Infinity;
   for (const [z, y, width, tall, length, x = 0] of body) {
@@ -89,7 +94,7 @@ export function walkerHitRay(id: string, origin: Vector, direction: Vector, head
 }
 
 export function walkerHullDistance(id: string, point: Vector, heading: number, pitch: number, roll = 0) {
-  const p = local(point, heading, pitch, roll, id === FIGHTER_ID ? FIGHTER_ROLL_AXIS : 0);
+  const p = local(point, heading, pitch, roll, id === FIGHTER_ID ? FIGHTER_ROLL_AXIS : id === POLICE_COPTER_ID ? POLICE_COPTER_PIVOT : 0);
   let nearest = Infinity;
   for (const [z, y, width, tall, length, x = 0] of volumes[id] ?? []) {
     nearest = Math.min(nearest, Math.hypot(Math.max(0, Math.abs(p.x - x) - width),

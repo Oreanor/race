@@ -12,19 +12,18 @@
 // Env: MP_PORT (3001), MP_NEXT_PORT / MP_NEXT_HOST (127.0.0.1:3000), MP_MAX_PLAYERS (100);
 // MP_TUNNEL=1 opens a Cloudflare tunnel and tells the public site (server/tunnel.ts).
 
-import fs from 'node:fs';
+import { MissionStore } from './MissionStore.ts';
 import http from 'node:http';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { startTunnel } from './tunnel.ts';
 import { BASE_PATH } from '../src/config/basePath.ts';
 import { isWheeledCar, vehicleMaxHp } from '../src/config/vehicle.config.ts';
-import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, MECH_ID, TANK_ID, WORM_ID } from '../src/game/mech/MechSpec.ts';
+import { BATTLE_TANK_ID, DINO_ID, DRAGON_ID, HUNTER_ID, MECH_ID, TANK_ID, WORM_ID } from '../src/game/mech/MechSpec.ts';
 import { LIZARD_ID, SPIDER_ID } from '../src/game/Spider.ts';
 import { FIGHTER_ID } from '../src/game/Fighter.ts';
-import { SAUCER_ID } from '../src/game/Saucer.ts';
+import { LIGHTNING_DAMAGE, SAUCER_ID } from '../src/game/Saucer.ts';
 import { RailNetwork, TrainTraffic, trainContact, type CarPose } from '../src/game/Trains.ts';
 import { lasting, readWorldDamage, WORLD_KEEP_MS, type WorldChange, type WorldDamage, type WorldFire } from '../src/net/worldDamage.ts';
 import { BATTLE_WEAPONS, cleanChat, cleanName, readWalkerPose, HIT_DAMAGE, HIT_RANGE, NET_HZ, NET_IDLE_MS, NET_PATH, NET_PORT, NET_VERSION, SHARED_MISSION_ID, TRAFFIC_MAX, TRAFFIC_PEER_RANGE, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
@@ -35,7 +34,7 @@ const MAX_PLAYERS = Number(process.env.MP_MAX_PLAYERS) || 100;
 /** Includes the owner prefix and the serial number of a dispatched vehicle. */
 const TRAFFIC_ID_MAX = 48;
 /** Traffic that may carry a city pose (altitude, wall grip, shots): the walkers, the tanks and the beasts (on a mission too). */
-const CITY_CARS = new Set([MECH_ID, SPIDER_ID, TANK_ID, BATTLE_TANK_ID, DINO_ID, LIZARD_ID, DRAGON_ID, WORM_ID]);
+const CITY_CARS = new Set([HUNTER_ID, MECH_ID, SPIDER_ID, TANK_ID, BATTLE_TANK_ID, DINO_ID, LIZARD_ID, DRAGON_ID, WORM_ID]);
 /** connections from one address at most (a few tabs, not a flood) */
 const MAX_PER_ADDRESS = 8;
 /** a page that has not said hello within this long is dropped */
@@ -77,31 +76,9 @@ type Client = {
 };
 
 const clients = new Map<string, Client>();
-/**
- * Missions taken are out of the game for everybody, for good: the world does not grow new ones,
- * so players have to drive on. `by`: the player who may still hand back one never started
- * (empty once it is under way, done, or its player gone). Kept on disk across restarts.
- */
-const claimedMissions = new Map<string, { by: string }>();
-const MISSIONS_FILE = path.join(process.env.MP_DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url)), 'missions-taken.json');
-try {
-  const ids: unknown = JSON.parse(fs.readFileSync(MISSIONS_FILE, 'utf8'));
-  if (Array.isArray(ids)) for (const mission of ids) if (typeof mission === 'string' && SHARED_MISSION_ID.test(mission)) claimedMissions.set(mission, { by: '' });
-} catch { /* none taken yet */ }
-let missionsSaving: ReturnType<typeof setTimeout> | null = null;
-/** Write the taken list a moment later, once for a burst of claims. */
-function saveTakenMissions() {
-  if (missionsSaving) return;
-  missionsSaving = setTimeout(() => {
-    missionsSaving = null;
-    const temp = `${MISSIONS_FILE}.tmp`;
-    try {
-      fs.mkdirSync(path.dirname(MISSIONS_FILE), { recursive: true });
-      fs.writeFileSync(temp, JSON.stringify([...claimedMissions.keys()]));
-      fs.renameSync(temp, MISSIONS_FILE);
-    } catch (error) { console.error('[mp] could not save the taken missions', error); }
-  }, 1000);
-}
+const history = new MissionStore(process.env.MP_DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url)));
+// Only uncommitted starts can still be returned by their owner.
+const reservations = new Map<string, string>();
 const rails = new RailNetwork();
 const trains = new TrainTraffic(rails);
 let trainsAt = Date.now();
@@ -197,7 +174,7 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
       else {
         client.player = { id, name, car, p: [0, 0], a: 0, h: 0, s: 0, pt: 0, rl: 0, busy: false, hp: vehicleMaxHp(car) };
         // the whole list, in parts: the first replaces whatever the page kept from an earlier connection
-        const claimed = [...claimedMissions.keys()];
+        const claimed = [...history.taken];
         for (let i = 0; i === 0 || i < claimed.length; i += 100) {
           send(socket, { t: 'mission-claimed', ids: claimed.slice(i, i + 100), ...(i === 0 ? { reset: true as const } : {}) });
         }
@@ -256,9 +233,12 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
       const at = client.player.p;
       const valid = Array.isArray(p) && finite(p[0], -180, 180) && finite(p[1], -85.1, 85.1)
         && (at[0] !== 0 || at[1] !== 0) && meters(at, p) <= 120;
-      const ok = valid && !claimedMissions.has(mission);
-      if (ok) { claimedMissions.set(mission, { by: id }); saveTakenMissions(); }
-      send(socket, { t: 'claim-result', id: mission, ok });
+      const ok = valid && history.change(mission, true);
+      if (ok) reservations.set(mission, id);
+      const attempt = Number.isSafeInteger(message.attempt) ? message.attempt : undefined;
+      // An invalid position or a failed write says nothing about who owns the job.
+      const unavailable = !ok && !history.taken.has(mission) ? true : undefined;
+      send(socket, { t: 'claim-result', id: mission, ok, attempt, unavailable });
       if (ok) for (const [other, c] of clients) {
         if (other !== id && c.player) send(c.socket, { t: 'mission-claimed', ids: [mission] });
       }
@@ -266,13 +246,9 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
     }
     if (message.t === 'mission-done') {
       const mission = String(message.id);
-      const claim = claimedMissions.get(mission);
-      if (!claim || claim.by !== id) return;
-      // done (won or lost): gone for good; never started after all: free again now
-      if (message.hold === true) claim.by = '';
-      else {
-        claimedMissions.delete(mission);
-        saveTakenMissions();
+      if (reservations.get(mission) !== id) return;
+      reservations.delete(mission);
+      if (message.hold === false && history.change(mission, false)) {
         broadcast({ t: 'mission-open', ids: [mission] });
       }
       return;
@@ -309,7 +285,8 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
       if (meters(shooter.p, victim.player.p) > HIT_RANGE) return;
       victim.lastHitBy = id;
       victim.lastHitAt = now;
-      send(victim.socket, { t: 'hit', from: id, name: shooter.name, dmg: HIT_DAMAGE });
+      const lightning = shooter.car === SAUCER_ID && message.lightning === true || undefined;
+      send(victim.socket, { t: 'hit', from: id, name: shooter.name, dmg: lightning ? LIGHTNING_DAMAGE : HIT_DAMAGE, lightning });
       // a line in the log now and then: who is shooting whom
       if (now - (loggedHits.get(id + '>' + victim.player.id) ?? 0) > 5000) {
         loggedHits.set(id + '>' + victim.player.id, now);
@@ -409,7 +386,8 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
         || meters(client.player.p, car.p) > 3000) return;
       owner.trafficHits.set(carId, { shooter: id, at: now });
       if (owner.trafficHits.size > 256) owner.trafficHits.delete(owner.trafficHits.keys().next().value!);
-      send(owner.socket, { t: 'thit', id: carId, from: id, dmg: message.dmg });
+      const lightning = client.player.car === SAUCER_ID && message.lightning === true || undefined;
+      send(owner.socket, { t: 'thit', id: carId, from: id, dmg: lightning ? LIGHTNING_DAMAGE : message.dmg, lightning });
       return;
     }
     if (message.t === 'down') {
@@ -432,7 +410,7 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
   socket.on('close', (code) => {
     clients.delete(id);
     // a player gone mid-mission: the mission stays taken, like any other
-    for (const claim of claimedMissions.values()) if (claim.by === id) claim.by = '';
+    for (const [mission, owner] of reservations) if (owner === id) reservations.delete(mission);
     for (const pair of loggedHits.keys()) if (pair.startsWith(id + '>') || pair.endsWith('>' + id)) loggedHits.delete(pair);
     // 1001: tab closed; 1006: connection lost; 1009: message too big
     console.log(`[mp] ${id} left (${clients.size} online)${code === 1000 || code === 1001 ? '' : `, code ${code}`}`);

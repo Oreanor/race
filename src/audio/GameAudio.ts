@@ -35,6 +35,8 @@ type MusicSet = keyof typeof MUSIC_TRACKS;
 const MUSIC_LEVEL = 0.55;
 const MUSIC_FADE_S = 2;
 const POLICE_GAIN = 0.8; // sirens, radio and loudspeaker
+/** The Hunter says its own words for some of the machines' reports. */
+const HUNTER_SAYS: Partial<Record<RobotLine, RobotLine>> = { destroyed: 'terminated', spotted: 'sight', contact: 'sight', online: 'activated' };
 const MACHINE_GUN_SAMPLES = ['machine-gun-1', 'machine-gun-2', 'machine-gun-3'] as const;
 const STOP_CRASHES = ['stop-crash-1', 'stop-crash-2', 'stop-crash-3', 'stop-crash-4'] as const;
 const BUMPS = ['bump-1', 'bump-2'] as const;
@@ -52,9 +54,10 @@ const DRAGON_LINES = {
   tail: ['obey', 'begone', 'pathetic', 'silence'],
   attack: ['destroy', 'die', 'burn', 'doom', 'humans'],
   kill: ['pathetic', 'dust', 'ashes', 'silence'],
+  death: ['return'],
 } as const satisfies Record<string, readonly DragonLine[]>;
 type DragonCue = keyof typeof DRAGON_LINES;
-const DRAGON_TAUNTS = [...new Set(Object.values(DRAGON_LINES).flat())] as DragonLine[];
+const DRAGON_TAUNTS = [...new Set(Object.values(DRAGON_LINES).flat())].filter(line => line !== 'return');
 
 /** Run when the page has a spare moment (a timer where idle callbacks are missing). */
 function idle(fn: () => void) {
@@ -180,12 +183,14 @@ export class GameAudio {
   private bankLoads = new Map<Bank, Promise<void>>();
   private samplePending = new Map<Sample, symbol>();
   private hidden = false;
+  private musicPaused = false;
   private music: { set: MusicSet; element: HTMLAudioElement; gain: GainNode } | null = null;
   /** the last track picked, so a random set never plays the same one twice running */
   private lastTrack: string | null = null;
 
   constructor() {
     if (typeof document !== 'undefined') {
+      this.hidden = document.hidden;
       document.addEventListener('visibilitychange', this.onVisibility);
     }
   }
@@ -195,7 +200,25 @@ export class GameAudio {
     if (!this.ctx) return;
     if (document.hidden) void this.ctx.suspend();
     else void this.ctx.resume();
+    this.syncMusic();
   };
+
+  setMusicPaused(paused: boolean) {
+    this.musicPaused = paused;
+    this.syncMusic();
+  }
+
+  // Suspending Web Audio alone doesn't stop the media element's playback clock.
+  private syncMusic() {
+    const element = this.music?.element;
+    if (!element) return;
+    if (this.hidden || this.musicPaused) {
+      if (!element.paused) element.pause();
+    } else if (element.paused) {
+      // If the browser requires a gesture, unlock retries on the next key or click.
+      element.play().catch(() => {});
+    }
+  }
 
   /** 0 … 1 (0: off) */
   setVolume(v: number) {
@@ -252,7 +275,7 @@ export class GameAudio {
       element.addEventListener('ended', () => {
         if (this.music?.element !== element) return;
         element.src = pick();
-        element.play().catch(() => {});
+        this.syncMusic();
       });
     }
     const gain = ctx.createGain();
@@ -261,14 +284,15 @@ export class GameAudio {
     gain.connect(ctx.destination);
     gain.gain.setValueAtTime(0, ctx.currentTime);
     gain.gain.linearRampToValueAtTime(this.volume * MUSIC_LEVEL, ctx.currentTime + 1.2);
-    element.play().catch(() => {});
     this.music = { set, element, gain };
+    this.syncMusic();
   }
 
   /** Call from a key / click: makes (or wakes) the audio context. */
   unlock() {
     if (this.ctx) {
       if (this.ctx.state === 'suspended' && !this.hidden) void this.ctx.resume();
+      this.syncMusic();
       return;
     }
     const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -763,7 +787,7 @@ export class GameAudio {
   private botReady = 0;
   private contactIndex = 0;
   private dragonReady = 0;
-  private dragonIndex = { arrival: 0, spiral: 0, rear: 0, tail: 0, attack: 0, kill: 0 };
+  private dragonIndex = { arrival: 0, spiral: 0, rear: 0, tail: 0, attack: 0, kill: 0, death: 0 };
   private lastReport = new Map<Line, number>();
 
   private stopRadio() {
@@ -835,7 +859,7 @@ export class GameAudio {
     if (!this.ctx || this.ctx.currentTime < this.botReady || this.ctx.currentTime < this.radioReady) return;
     const { gain, pan } = this.placed(at, 190);
     if (gain < 0.1) return;
-    const reports: RobotLine[] = ['spotted', 'contact', 'locked'];
+    const reports: RobotLine[] = voice === 'hunter' ? ['sight', 'locked'] : ['spotted', 'contact', 'locked'];
     if (this.robotLine(voice, reports[this.contactIndex % reports.length], Math.sqrt(gain), pan)) {
       this.contactIndex++;
       this.botReady = this.ctx.currentTime + 11;
@@ -843,19 +867,20 @@ export class GameAudio {
   }
 
   robotLine(voice: RobotVoice, line: RobotLine, gain = 1, pan = 0) {
-    return this.speak(voice, line, gain, pan);
+    return this.speak(voice, voice === 'hunter' ? HUNTER_SAYS[line] ?? line : line, gain, pan);
   }
 
   dragonLine(cue: DragonCue, at: Position | null = null) {
     const ctx = this.ctx;
-    const priority = cue === 'arrival' || cue === 'spiral';
+    const story = cue === 'arrival' || cue === 'death';
+    const priority = story || cue === 'spiral';
     if (!ctx || (!priority && ctx.currentTime < this.dragonReady)) return false;
-    const { gain, pan } = at ? this.placed(at, cue === 'arrival' ? 4000 : 1200) : { gain: 1, pan: 0 };
+    const { gain, pan } = at ? this.placed(at, story ? 4000 : 1200) : { gain: 1, pan: 0 };
     if (!gain) return false;
     const lines = DRAGON_LINES[cue];
     const line = lines[this.dragonIndex[cue] % lines.length];
-    // The opening line has to carry over the score while the dragon is still far away.
-    const level = Math.min(1, (cue === 'arrival' ? 3.5 : 2) * Math.sqrt(gain));
+    // Both story lines have to carry over the score from far away.
+    const level = Math.min(1, (story ? 3.5 : 2) * Math.sqrt(gain));
     if (!this.speak('dragon', line, level, pan, priority)) return false;
     this.dragonIndex[cue]++;
     this.dragonReady = ctx.currentTime + 8;
@@ -875,7 +900,7 @@ export class GameAudio {
     return true;
   }
 
-  /** The dragon's entrance and spiral warning take priority over radio chatter. */
+  /** The dragon's entrance, farewell and spiral warning take priority over radio chatter. */
   private speak(voice: Voice, line: Line, gain: number, pan: number, priority = false) {
     const ctx = this.ctx, out = this.master;
     if (!ctx || !out || this.hidden || !this.volume || !this.heard?.active) return false;

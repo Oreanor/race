@@ -1,5 +1,6 @@
-import type { MechLoadout } from './mech/MechSpec.ts';
-import { FORMER_SHOP_IDS } from '../config/vehicle.config.ts';
+import { POLICE_COPTER_ID, type MechLoadout } from './mech/MechSpec.ts';
+import type { PlayerCarry } from './offers.ts';
+import { FORMER_SHOP_IDS, NISSAN_NOTE_ID, ownedVehicles, STARTING_CASH } from '../config/vehicle.config.ts';
 
 /** Progress: survives a reload and a return to the intro (money, garage, last spot). */
 export type GameSave = {
@@ -21,6 +22,7 @@ export type GameSave = {
   place: { name: string; country: string; coords: [number, number] };
   /** road coin ids already taken — stay gone after reload */
   collected?: string[];
+  taken?: string[];
   /** owed to the bank */
   loan?: number;
   /** ids of the cars we own */
@@ -104,25 +106,46 @@ export function writeCarDecals(id: string, on: boolean, byDefault = false) {
   for (const listener of decalListeners) listener(id, on);
 }
 
+// Use a single parsed dictionary for all the cards in the same session.
+function dictionary<T>(key: string) {
+  let cache: Record<string, T> | undefined;
+  function entries() {
+    if (!cache) {
+      cache = Object.create(null) as Record<string, T>;
+      try {
+        const saved = JSON.parse(localStorage.getItem(key) ?? '{}');
+        if (saved && typeof saved === 'object' && !Array.isArray(saved)) Object.assign(cache, saved);
+      } catch { /* missing, unreadable or private storage */ }
+    }
+    return cache;
+  }
+  return {
+    get: (id: string) => entries()[id],
+    set(id: string, value?: T) {
+      const data = entries();
+      if (value) data[id] = value;
+      else delete data[id];
+      try {
+        if (Object.keys(data).length) localStorage.setItem(key, JSON.stringify(data));
+        else localStorage.removeItem(key);
+      } catch { /* session only */ }
+    },
+    reset() { cache = undefined; },
+  };
+}
+
 const INSIGNIA_STORE = 'cityRider.insignia';
+const insignias = dictionary<string>(INSIGNIA_STORE);
 const insigniaListeners = new Set<(id: string, key?: string) => void>();
 
 /** The national markings a car (the fighter) wears, if any: their key in insignia.ts. */
 export function loadCarInsignia(id: string): string | undefined {
-  try {
-    const saved = JSON.parse(localStorage.getItem(INSIGNIA_STORE) ?? '{}');
-    return typeof saved?.[id] === 'string' ? saved[id] : undefined;
-  } catch { return undefined; }
+  const value = insignias.get(id);
+  return typeof value === 'string' ? value : undefined;
 }
 
 export function writeCarInsignia(id: string, key?: string) {
-  try {
-    const saved = JSON.parse(localStorage.getItem(INSIGNIA_STORE) ?? '{}') ?? {};
-    if (key) saved[id] = key;
-    else delete saved[id];
-    if (Object.keys(saved).length) localStorage.setItem(INSIGNIA_STORE, JSON.stringify(saved));
-    else localStorage.removeItem(INSIGNIA_STORE);
-  } catch { /* private mode: this session only */ }
+  insignias.set(id, key);
   for (const listener of insigniaListeners) listener(id, key);
 }
 
@@ -133,28 +156,30 @@ export function onCarInsignia(listener: (id: string, key?: string) => void) {
 
 // How the player last left each car on its card in the showroom: turned about its upright axis,
 // the camera's height over the ground (radians), the zoom, and the frame round it then.
-/** how a card shows its car: turned, seen from above, zoomed, and moved about the card (`pan`, fractions of it) */
-export type CarPose = { turn: number; elevation: number; zoom: number; view: { x: number; y: number; w: number; h: number }; pan?: { x: number; y: number } };
+/** Vehicle and scenery turn independently. Cards from before the scenery start at sceneTurn = 0. */
+export type CarPose = { turn: number; sceneTurn?: number; elevation: number; zoom: number; view: { x: number; y: number; w: number; h: number }; pan?: { x: number; y: number } };
 const POSE_STORE = 'cityRider.pose';
+const poses = dictionary<CarPose>(POSE_STORE);
+const poseListeners = new Set<(id: string, pose?: CarPose) => void>();
+
+export function onCarPose(listener: (id: string, pose?: CarPose) => void) {
+  poseListeners.add(listener);
+  return () => poseListeners.delete(listener);
+}
 
 export function loadCarPose(id: string): CarPose | undefined {
-  try {
-    const pose = JSON.parse(localStorage.getItem(POSE_STORE) ?? '{}')?.[id];
-    const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
-    if (!pose || ![pose.turn, pose.elevation, pose.zoom, pose.view?.x, pose.view?.y, pose.view?.w, pose.view?.h].every(n)) return undefined;
-    if (pose.pan && !(n(pose.pan.x) && n(pose.pan.y))) delete pose.pan;
-    return pose;
-  } catch { return undefined; }
+  const pose = poses.get(id);
+  const n = Number.isFinite;
+  if (!pose || ![pose.turn, pose.elevation, pose.zoom, pose.view?.x, pose.view?.y, pose.view?.w, pose.view?.h].every(n)) return undefined;
+  const copy = structuredClone(pose);
+  if (!n(copy.sceneTurn)) delete copy.sceneTurn;
+  if (copy.pan && !(n(copy.pan.x) && n(copy.pan.y))) delete copy.pan;
+  return copy;
 }
 
 export function writeCarPose(id: string, pose?: CarPose) {
-  try {
-    const saved = JSON.parse(localStorage.getItem(POSE_STORE) ?? '{}') ?? {};
-    if (pose) saved[id] = pose;
-    else delete saved[id];
-    if (Object.keys(saved).length) localStorage.setItem(POSE_STORE, JSON.stringify(saved));
-    else localStorage.removeItem(POSE_STORE);
-  } catch { /* private mode: this session only */ }
+  poses.set(id, pose && structuredClone(pose));
+  for (const listener of poseListeners) listener(id, pose);
 }
 
 export function onCarDecals(listener: (id: string, on: boolean) => void) {
@@ -217,6 +242,28 @@ export const savedSpot = ({ position, heading, roadAltitude, roofAltitude, jetPa
 export function savedHealthRatio(save: GameSave) {
   const ratio = save.hpRatio ?? (save.hp ?? 1000) / 1000;
   return Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 1;
+}
+
+/** One conversion for initial boot, travel to a new map and remounts. */
+export function savedCarry(save: GameSave): PlayerCarry {
+  return {
+    money: save.money, fuel: save.fuel, hpRatio: savedHealthRatio(save), at: savedSpot(save),
+    collected: save.collected, taken: save.taken, loan: save.loan ?? 0,
+    garage: ownedVehicles(save.garage ?? [save.carId], save.earnedTransport ?? []),
+    earnedTransport: save.earnedTransport, story: save.story,
+  };
+}
+
+/** Local test fleet. The intro and engine must agree on both purchases and earned vehicles. */
+export function startingCarry(save: GameSave | null, hostname: string): PlayerCarry | null {
+  const carry = save && savedCarry(save);
+  if (process.env.NODE_ENV !== 'development' || !['localhost', '127.0.0.1', '[::1]'].includes(hostname)) return carry;
+  const earnedTransport = [...new Set([...(carry?.earnedTransport ?? []), POLICE_COPTER_ID])];
+  return {
+    ...(carry ?? { money: STARTING_CASH, fuel: 1, hpRatio: 1 }),
+    garage: ownedVehicles([...(carry?.garage ?? []), NISSAN_NOTE_ID], earnedTransport),
+    earnedTransport,
+  };
 }
 
 export function loadMechLoadout(): Partial<MechLoadout> | null {
@@ -284,7 +331,8 @@ export function loadSave(): GameSave | null {
     if (!Number.isFinite(data.hpRatio)) delete data.hpRatio;
     if (data.collected) data.collected = ids(data.collected);
     if (Array.isArray(data.garage)) data.garage = ids(data.garage);
-    else delete data.garage;
+    else data.garage = [data.carId]; // old saves had no garage, an explicit [] means no purchase yet
+    if (data.taken != null) data.taken = [...new Set(ids(data.taken))];
     // (the list was earnedMilitary once, before cars were stolen into it as well)
     const old = (data as { earnedMilitary?: unknown }).earnedMilitary;
     if (Array.isArray(old) || Array.isArray(data.earnedTransport)) {
@@ -302,14 +350,16 @@ export function loadSave(): GameSave | null {
 
 /** Start over: forget the run (save + active bounty); preferences keep their own keys. */
 export function wipeProgress() {
-  paints = undefined;
+  paints = decalCars = stances = undefined;
+  poses.reset();
+  insignias.reset();
   try {
     localStorage.removeItem(STORE);
     localStorage.removeItem(RECOVERY);
     unreadable = null;
     localStorage.removeItem('cityRider.bounty');
     localStorage.removeItem(MECH_STORE);
-    localStorage.removeItem(PAINT_STORE);
+    for (const key of [PAINT_STORE, DECAL_STORE, STANCE_STORE, POSE_STORE, INSIGNIA_STORE]) localStorage.removeItem(key);
   } catch { /* private mode: nothing stored */ }
 }
 

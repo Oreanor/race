@@ -8,7 +8,7 @@ import {
   AMBULANCE_VICTIM_MIN,
 } from '../tuning.ts';
 import type { RideOffer } from '../offers.ts';
-import type { JobHooks, JobSpot } from '../jobs/jobBoard.ts';
+import { jobRandom, type JobHooks, type JobSpot } from '../jobs/jobBoard.ts';
 
 export type AmbulanceSite = 'crash' | 'burn';
 
@@ -85,7 +85,7 @@ function pickVictims(seed: number, cars: number) {
   const min = AMBULANCE_VICTIM_MIN * scale;
   const max = AMBULANCE_VICTIM_MAX * scale;
   const span = max - min + 1;
-  return min + (((seed >>> 0) * 2654435761) >>> 0) % span;
+  return min + Math.floor(jobRandom(seed, 1) * span);
 }
 
 /** The nearest call on the board; arrive at it; while active, check hospital drop-off. */
@@ -103,9 +103,13 @@ export function updateAmbulanceCall(state: AmbulanceCallState, world: AmbulanceC
   }
   if (world.mode !== 'roam' || world.bountyFight || world.errand || world.onMission || world.busy) return;
   // a call with no hospital within 10 km is not one of ours (no crash / burned house planted)
-  const job = world.nextJob((candidate) => world.nearestHospital(candidate.position) != null);
+  let hospital: Position | null = null;
+  const job = world.nextJob((candidate) => (hospital = world.nearestHospital(candidate.position)) != null);
   if (!job) return;
-  const site: AmbulanceSite = (job.seed & 1) === 0 ? 'crash' : 'burn';
+  const destination = hospital ?? world.nearestHospital(job.position);
+  if (!destination) return;
+  state.goal = [...destination];
+  const site: AmbulanceSite = jobRandom(job.seed, 0) < 0.5 ? 'crash' : 'burn';
   const spot = [...job.position] as [number, number];
   const scene = world.setScene(site, spot, job.seed);
   state.job = job;
@@ -118,13 +122,6 @@ export function updateAmbulanceCall(state: AmbulanceCallState, world: AmbulanceC
 /** At the scene: show how many injured you load. */
 function offerAmbulancePickup(state: AmbulanceCallState, world: AmbulanceCallWorld) {
   if (!state.pickup || state.active || state.pending) return;
-  const hospital = world.nearestHospital(state.pickup);
-  if (!hospital) {
-    if (state.job) world.pass(state.job);
-    clearCall(state, world);
-    world.say(t('ambulance.unavailable'), true);
-    return;
-  }
   const victims = pickVictims(state.job?.seed ?? 0, state.site === 'crash' ? state.cars : 1);
   state.pending = {
     victims,
@@ -137,30 +134,25 @@ function offerAmbulancePickup(state: AmbulanceCallState, world: AmbulanceCallWor
 export function acceptAmbulanceCall(state: AmbulanceCallState, world: AmbulanceCallWorld) {
   if (!state.pending || state.active) return;
   const pending = state.pending;
-  const from = state.pickup ?? world.position;
-  const hospital = world.nearestHospital(from);
-  if (!hospital) {
-    declineAmbulanceCall(state, world);
-    world.say(t('ambulance.unavailable'), true);
-    return;
-  }
-  if (state.job) world.take(state.job);
-  state.job = null;
-  state.active = true;
-  state.goal = [...hospital] as [number, number];
-  state.victims = pending.victims;
-  state.pending = null;
-  state.pickup = null;
-  state.site = null;
-  state.cars = 1;
-  world.setScene(null, null);
-  world.onOffer(null);
-  world.syncMissionVisuals(true);
-  world.say(t('ambulance.start', {
-    n: formatNumber(pending.victims),
-    coin: formatNumber(AMBULANCE_VICTIM_COIN),
-    reward: formatNumber(pending.reward),
-  }), true);
+  if (!state.goal) return;
+  if (!state.job) return;
+  world.take(state.job, () => {
+    state.job = null;
+    state.active = true;
+    state.victims = pending.victims;
+    state.pending = null;
+    state.pickup = null;
+    state.site = null;
+    state.cars = 1;
+    world.setScene(null, null);
+    world.onOffer(null);
+    world.syncMissionVisuals(true);
+    world.say(t('ambulance.start', {
+      n: formatNumber(pending.victims),
+      coin: formatNumber(AMBULANCE_VICTIM_COIN),
+      reward: formatNumber(pending.reward),
+    }), true);
+  });
 }
 
 export function declineAmbulanceCall(state: AmbulanceCallState, world: AmbulanceCallWorld) {
@@ -202,6 +194,7 @@ export function suspendAmbulanceCall(state: AmbulanceCallState, world: Ambulance
 
 function clearCall(state: AmbulanceCallState, world: AmbulanceCallWorld) {
   state.job = null;
+  state.goal = null;
   state.pickup = null;
   state.site = null;
   state.cars = 1;

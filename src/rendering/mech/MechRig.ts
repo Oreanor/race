@@ -25,8 +25,19 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const REANCHOR_M = 1500;
 /** a jump further than this in one frame (m) is a teleport: the feet start again under the body */
 const TELEPORT_M = 25;
+export const DINO_PRONE_PITCH = 0.95;
 /** Relative hinge angles as the rump tips forward. The tail sweeps down and flattens at its tip. */
 const DINO_PRONE_TAIL = [-1.12, -0.42, -0.33, -0.18, 0.09, 0.28, 0.32];
+
+/** Furthest angle before the next point of support takes the weight. */
+function contactAngle(low: number, high: number, touches: (angle: number) => boolean) {
+  for (let i = 0; i < 7; i++) {
+    const mid = (low + high) / 2;
+    if (touches(mid)) high = mid;
+    else low = mid;
+  }
+  return low;
+}
 
 const scratch = new THREE.Vector3();
 const scratchQ = new THREE.Quaternion();
@@ -89,6 +100,7 @@ export class MechRig {
   private last: { e: number; n: number } | null = null;
   private motion = { e: 0, n: 0 };
   private motionTime = 0;
+  private sampleInterval = 0;
   /** speeding up or slowing down (m/s², from the drive's speed, smoothed), and that speed last frame */
   private accel = 0;
   private lastSpeed: number | null = null;
@@ -125,7 +137,9 @@ export class MechRig {
   /** a salvo is going out (or just went): the pods point up */
   launching = false;
   private collapseStart?: { hips: THREE.Vector3; rotation: THREE.Euler; feet: THREE.Vector3[]; footRotation: THREE.Euler[];
+    arms: THREE.Euler[]; elbows?: THREE.Euler[];
     dino?: { waist: THREE.Euler; neck: THREE.Euler; head: THREE.Euler; jaw: number; tail: THREE.Euler[] } };
+  private neckDrop?: number;
   private trackPose: { at: Position; heading: number } | null = null;
   private tailHeading: number | null = null;
   private dinoAimYaw = 0;
@@ -261,6 +275,10 @@ export class MechRig {
   }
 
   copyPose(source: MechRig) {
+    if (source.model.copter && this.model.copter) {
+      const { tilt, lastSpin, legs } = source.model.copter;
+      this.model.copter.pose({ pitch: tilt.rotation.x, roll: tilt.rotation.z, spin: lastSpin ?? 0, legs });
+    }
     const parts = [...source.hitParts()];
     [...this.hitParts()].forEach((part, i) => {
       part.position.copy(parts[i].position);
@@ -268,59 +286,40 @@ export class MechRig {
     });
   }
 
-  fallAxis(heading: number, speed: number, strafe: number) {
-    const { e, n } = this.motion;
-    if (Math.hypot(e, n) > 0.6) {
-      speed = e * Math.sin(heading) + n * Math.cos(heading);
-      strafe = e * Math.cos(heading) - n * Math.sin(heading);
-    }
-    // The guns and the cockpit sit ahead of the mass, so it overbalances onto its back,
-    // not forward onto the barrels. At rest the lean of the hips only picks the side.
-    if (Math.hypot(speed, strafe) < 0.6) {
-      speed = -1;
-      strafe = this.model.pelvis.rotation.z * 3;
-    } else speed = -Math.abs(speed);
-    return new THREE.Vector3(speed, 0, strafe).normalize();
-  }
-
-  /** Height of the hips above the contact point in the final pose. */
-  collapseRestHeight(pitch: number, roll: number) {
-    const root = this.model.root;
-    const rotation = root.quaternion.clone();
-    const pose = [...this.hitParts()].map(part => ({ part, point: part.position.clone(), rotation: part.quaternion.clone() }));
-    this.collapse(1, -Math.sign(roll), pitch > 0);
-    root.rotation.set(pitch, 0, roll, 'YXZ');
-    const floor = this.wreckFloor();
-    // the floor is in the frame of the layer's scene: the hips too
-    const hips = this.model.pelvis.getWorldPosition(scratch);
-    let scene = root.parent;
-    while (scene && !(scene as THREE.Scene).isScene) scene = scene.parent;
-    scene?.worldToLocal(hips);
-    const rest = hips.y - floor;
-    root.quaternion.copy(rotation);
-    for (const { part, point, rotation: facing } of pose) {
-      part.position.copy(point);
-      part.quaternion.copy(facing);
-    }
-    return rest;
-  }
-
   /** Recent travel over the ground (m/s, east and north), from the last steps. */
   velocity() {
     return { e: this.motion.e, n: this.motion.n };
   }
 
-  /** Lowest point of the torso (the cabin on the hips), not a foot or a gun sticking out. */
-  cabinFloor() {
-    return modelFloor(this.model.cabin, true);
+  /** The hips drop and the knees fold before the whole chassis tips over. */
+  collapse(amount: number, side: number, forward = false, direction = 1, arms = amount) {
+    const { dino, root, legs } = this.model;
+    if (dino && amount > 0 && this.neckDrop == null) {
+      // Sample the final pose once. Stop the chin just above the plane of the feet, so a
+      // different snout or lower jaw can neither lift the hips nor hang in the air.
+      this.fold(1, side, forward, direction, 1);
+      const original = root.quaternion.clone();
+      root.rotation.set(forward ? DINO_PRONE_PITCH : 0, 0, forward ? 0 : -side * Math.PI / 2);
+      const frame = root.parent ?? undefined;
+      const floor = Math.min(...legs.map(leg => modelFloor(leg.foot, true, frame)));
+      const axis = forward ? 'x' : 'y';
+      const rest = dino.neck.rotation[axis];
+      this.neckDrop = contactAngle(0, 0.55, angle => {
+        dino.neck.rotation[axis] = rest + (forward ? angle : side * angle);
+        return modelFloor(dino.head, true, frame) <= floor + 0.06;
+      });
+      root.quaternion.copy(original);
+    }
+    this.fold(amount, side, forward, direction, arms);
   }
 
-  /** The hips drop and the knees fold before the whole chassis tips over. */
-  collapse(amount: number, side: number, forward = false, direction = 1) {
+  private fold(amount: number, side: number, forward: boolean, direction: number, arms: number) {
     const { pelvis, legs, dino, build: { chassis } } = this.model;
     const start = this.collapseStart ??= {
       hips: pelvis.position.clone(), rotation: pelvis.rotation.clone(),
       feet: legs.map((leg) => leg.foot.position.clone()),
+      arms: this.model.arms.map(arm => arm.rotation.clone()),
+      elbows: this.model.elbows?.map(elbow => elbow.rotation.clone()),
       footRotation: legs.map((leg) => leg.foot.rotation.clone()),
       dino: dino && {
         waist: this.model.cabin.rotation.clone(), neck: dino.neck.rotation.clone(), head: dino.head.rotation.clone(),
@@ -328,13 +327,23 @@ export class MechRig {
       },
     };
     if (amount <= 0) return;
-    // A walker sits down: the hips come down and the feet tuck in, so the torso, not a planted
-    // boot, is what meets the ground when the body keels over.
-    const crouch = dino ? 0.68 : 0.24;
+    // The hands trail the shoulders. Keep a released arm in its initial pose in the debris frame.
+    if (!dino) this.model.arms.forEach((arm, i) => {
+      if (arm.parent?.parent !== this.model.cabin) return;
+      const s = i ? -1 : 1;
+      const relax = arms ** (s === side ? 1 : 1.5);
+      const from = start.arms[i];
+      const outward = s === side ? Math.max(0, direction) ** 2 : 1;
+      arm.rotation.set(THREE.MathUtils.lerp(from.x, -0.61 * direction, relax), from.y * (1 - relax), s * 0.18 * outward * relax);
+      const elbow = this.model.elbows?.[i], bent = start.elbows?.[i];
+      if (elbow && bent) elbow.rotation.set(THREE.MathUtils.lerp(bent.x, -0.8 * direction, relax),
+        THREE.MathUtils.lerp(bent.y, s * (0.74 * outward - 0.16), relax), 0);
+    });
+    const crouch = dino ? 0.68 : 0.49;
     pelvis.position.copy(start.hips).lerp(new THREE.Vector3(side * (dino ? 0.24 : 0.2), standHeight(chassis) * crouch, (dino ? 0.15 : 0.12) * direction), amount);
     // On a flank, roll the rump back a little to let the upper hip swing clear of the belly.
-    const lean = dino ? (forward ? 0.15 : -0.59) : 0.12;
-    pelvis.rotation.set(start.rotation.x * (1 - amount) + (dino ? 0.24 : 0.2) * direction * amount, start.rotation.y * (1 - amount), start.rotation.z * (1 - amount) - side * lean * amount);
+    const lean = dino ? (forward ? 0.15 : -0.59) : 0;
+    pelvis.rotation.set(start.rotation.x * (1 - amount) + (dino ? 0.24 : 0.015) * direction * amount, start.rotation.y * (1 - amount), start.rotation.z * (1 - amount) - side * lean * amount);
     pelvis.updateMatrix();
     legs.forEach((leg, i) => {
       const x = (i === 0 ? 1 : -1) * chassis.hipWidth / 2;
@@ -355,8 +364,8 @@ export class MechRig {
       }
       const rest = dino
         ? new THREE.Vector3(x * 1.12, chassis.ankle, -0.38)
-        : new THREE.Vector3(x * 0.62, chassis.ankle, forward ? 0.15 : near ? 0.12 : -0.18);
-      const ankle = start.feet[i].clone().lerp(rest, amount);
+        : new THREE.Vector3(x * 0.97, chassis.ankle, -Math.abs(direction) * (near ? 0.84 : 0.48));
+      const ankle = start.feet[i].clone().lerp(rest, dino || near ? amount : amount ** 1.4);
       poseLeg(leg, chassis, hip, ankle, yaw, pitch, roll);
     });
     if (dino && start.dino) {
@@ -365,9 +374,15 @@ export class MechRig {
       const relax = (joint: THREE.Group, from: THREE.Euler, pitch: number, roll = 0) => {
         joint.rotation.set(THREE.MathUtils.lerp(from.x, pitch, amount), from.y * (1 - amount), THREE.MathUtils.lerp(from.z, roll, amount));
       };
-      // Let the shoulders finish falling even as the pelvis turns back.
-      relax(this.model.cabin, waist, 0, forward ? 0 : -side * 0.92);
-      relax(dino.neck, neck, forward ? 0.12 : 0);
+      // Fold the claws back alongside the deeper chest. Let the breastplate meet the ground
+      // between the feet, with the jaw and the shoulder pods clear of it.
+      this.model.arms.forEach((arm, i) => relax(arm, start.arms[i], forward ? 1.05 : -0.27, forward ? (i ? -0.52 : 0.52) : 0));
+      relax(this.model.cabin, waist, forward ? -0.15 : 0, forward ? 0 : -side * 0.868);
+      relax(dino.neck, neck, forward ? 0.02 : 0);
+      // The weight of the head takes up the last bit of slack after the shoulders give.
+      const sag = (this.neckDrop ?? 0) * amount ** 2;
+      if (forward) dino.neck.rotation.x += sag;
+      else dino.neck.rotation.y += side * sag;
       relax(dino.head, head, forward ? -0.94 : 0);
       dino.setJaw(THREE.MathUtils.lerp(jaw, 0.13, amount));
       for (const [i, from] of tail.entries()) {
@@ -375,6 +390,24 @@ export class MechRig {
         relax(dino.tail[i], from, pitch);
       }
     }
+  }
+
+  /** Find simultaneous contact under the folded legs and the upper body, including any
+   * weapons still attached. Sample once, after the knees have finished folding. */
+  restTip(axis: THREE.Vector3) {
+    const { root, cabin, legs } = this.model;
+    const original = root.quaternion.clone();
+    const angle = contactAngle(0.75, 1.74, tilt => {
+      root.quaternion.copy(original);
+      root.rotateOnWorldAxis(axis, tilt);
+      let bottom = Infinity;
+      for (const leg of legs) {
+        bottom = Math.min(bottom, modelFloor(leg.foot, true), modelFloor(leg.shin, true), modelFloor(leg.thigh, true));
+      }
+      return modelFloor(cabin, true) < bottom;
+    });
+    root.quaternion.copy(original);
+    return angle;
   }
 
   /** Lowest point of the collapsed frame, excluding the lamp cones and exhaust. */
@@ -408,13 +441,20 @@ export class MechRig {
     };
   }
 
+  private struggleTime = 0;
+
   update(
     dt: number, here: Position, heading: number, carAlt: number, speed: number,
     groundAt: (point: Position, hint: number, radius?: number) => number | null,
     aim: { position: Position; altitude: number } | null,
-    jets: { boost: number; up: number; night: number; strafe?: number; breathing?: boolean; crouch?: number; airborne?: boolean } = { boost: 0, up: 0, night: 0 },
+    jets: { boost: number; up: number; night: number; strafe?: number; breathing?: boolean; crouch?: number; airborne?: boolean; struggle?: number } = { boost: 0, up: 0, night: 0 },
   ) {
     const { model } = this;
+    // the Hunter flies: no legs to plant, only its guns to aim (its lean and rotors are the flight's)
+    if (model.copter) {
+      this.aimWeapons(dt, here, carAlt, heading, aim, jets.night);
+      return;
+    }
     if (model.tracks) {
       if (this.trackPose) {
         const move = eastNorth(this.trackPose.at, here);
@@ -458,13 +498,17 @@ export class MechRig {
     if (teleported) {
       this.motion = { e: 0, n: 0 };
       this.motionTime = 0;
+      this.sampleInterval = 0;
     } else if (displacement > 0.001 && dt > 0) {
-      const elapsed = this.motion.e || this.motion.n ? this.motionTime : dt;
+      // Some bots move only once every few draws. Dividing the whole jump by
+      // one draw, then reading a stop, repeatedly cut the swing short.
+      const elapsed = this.last && this.motionTime <= 0.2 ? this.motionTime : dt;
+      this.sampleInterval = elapsed;
       this.motion = { e: de / elapsed, n: dn / elapsed };
       this.motionTime = 0;
-    } else if (this.motionTime > 0.05) {
+    } else if (this.motionTime > (Math.abs(speed) > 0.2 ? Math.max(0.05, this.sampleInterval + dt) : 0.05)) {
       this.motion = { e: 0, n: 0 };
-      this.motionTime = 0;
+      this.sampleInterval = 0;
     }
     this.last = { e: at.east, n: at.north };
     const pace = Math.hypot(this.motion.e, this.motion.n);
@@ -561,9 +605,15 @@ export class MechRig {
     }
     // the hip joints ride with the pelvis as it shifts, rolls and leans
     model.pelvis.updateMatrix();
+    const struggle = model.dino ? jets.struggle ?? 0 : 0;
+    this.struggleTime = struggle ? this.struggleTime + dt : 0;
     gait.feet.forEach((foot, i) => {
       const side = i === 0 ? 1 : -1;
       const sole = local(foot.e, foot.n, foot.u);
+      if (struggle) {
+        sole.z += side * Math.sin(this.struggleTime * 7) * struggle * c.stride * 0.66;
+        sole.y += (1 + side * Math.cos(this.struggleTime * 7)) * struggle * c.lift * 0.33;
+      }
       const hip = new THREE.Vector3(side * c.hipWidth / 2, 0, 0).applyMatrix4(model.pelvis.matrix);
       poseLeg(model.legs[i], c,
         { x: hip.x, y: hip.y, z: hip.z },
@@ -605,6 +655,11 @@ export class MechRig {
       const off = aim ? eastNorth(here, aim.position) : null;
       const target = off && aim ? new THREE.Vector3(off.north * sin - off.east * cos, aim.altitude - carAlt, off.north * cos + off.east * sin) : null;
       this.aimDino(dt, target, dino, jets.breathing ?? false, display);
+      if (struggle) for (const [i, claw] of model.arms.entries()) {
+        const beat = this.struggleTime * 11 + i * Math.PI;
+        claw.rotation.x -= struggle * (0.7 + 0.74 * Math.sin(beat));
+        claw.rotation.z += (i ? -1 : 1) * struggle * (0.34 + 0.3 * Math.cos(beat));
+      }
       dino.setHeadlights(jets.night);
     } else this.aimWeapons(dt, here, carAlt, heading, aim, jets.night);
   }
@@ -682,6 +737,12 @@ export class MechRig {
       target = new THREE.Vector3(off.north * sin - off.east * cos, aim.altitude - carAlt, off.north * cos + off.east * sin);
     } else this.aimError = 0;
     model.cabin.rotation.y = -wrap(this.cabinHeading - heading);
+    // The Hunter's guns are fixed sockets in the nose. Only its virtual sight slews.
+    // A walker's recoil below resets arm.position.z to zero on every frame.
+    if (model.copter) {
+      model.copter.aim?.(target?.applyMatrix4(inScene(model.pelvis, scratchM, model.root.parent).invert()) ?? null, night);
+      return;
+    }
     // jets on the turning torso's back stay turned to the chassis: they blow along the way it goes
     for (const jet of model.jets) if (jet.pivot.userData.chassisYaw) jet.pivot.rotation.y = -model.cabin.rotation.y;
 

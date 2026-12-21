@@ -8,12 +8,11 @@ import { HealthMeters, meterAnchor, type Meter } from './hud/HealthMeters.ts';
 import { bumpedPlayer, honk, isHeistPursuer, ROAD_HUNTER_RANGE, type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, t } from '@/i18n';
 import { METERS_PER_DEGREE, metersBetween } from './meters.ts';
-import { DINO_ID, DRAGON_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout, robotVoiceFor } from './mech/MechSpec.ts';
+import { DINO_ID, DRAGON_ID, POLICE_COPTER_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout, robotVoiceFor } from './mech/MechSpec.ts';
 import { FIGHTER_ID, type FighterImpact } from './Fighter.ts';
 import { UFO_ID } from './events/Invasion.ts';
 import { BATTLE_PAINT } from './events/Battle.ts';
 import { LIZARD_ID } from './Spider.ts';
-import { Wanted } from './events/Wanted.ts';
 import type { HudParticipant } from './offers.ts';
 import { AMBULANCE_ID, FIRE_TRUCK_ID, isEmergencyResponse, isPatrolCar, MISSION_COLORS, PARKED_ATTACK_MS, POLICE_IDS, PURSUIT_ESCAPE_M, TRAFFIC_MARKER_COLORS, WRECK_COSTS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
@@ -138,7 +137,7 @@ export class Combat {
     if (haulId !== 'player') movers.push({ id: 'player', controller: vehicle, car: this.game.car });
     for (const body of this.game.sharedTraffic.drivenBodies()) if (body.id !== haulId) movers.push(body);
     for (const bot of this.game.trafficBots) {
-      if (bot.id === haulId || (combatLayer && !combatLayer.isTargetAlive(bot.id))) continue;
+      if (bot.car.id === POLICE_COPTER_ID || bot.id === haulId || (combatLayer && !combatLayer.isTargetAlive(bot.id))) continue;
       movers.push({ id: bot.id, controller: bot.controller, car: bot.car, ram: bot.ram, bot });
     }
     const standing = this.game.sharedTraffic.parkedBodies();
@@ -251,11 +250,11 @@ export class Combat {
         const rammed = impact > 6 && (ram || isHeistPursuer(attacker.id));
         if (!slower && !rammed) return;
         const amount = rammed ? Math.max(bumpDamage(impact), Math.min(55, 12 + impact * 2.2)) : bumpDamage(impact);
-        if (victim.id === 'player') this.damagePlayer(amount, 180);
+        if (victim.id === 'player') this.damagePlayer(amount, 180, undefined, attacker.controller.position);
         else {
           // (a light one that ran into us while we stood has itself to blame)
           const ours = attacker.id === 'player' && (drove || blow == null);
-          this.game.combatLayer?.damageTarget(victim.id, amount, ours);
+          this.game.combatLayer?.damageTarget(victim.id, amount, ours, attacker.controller.position);
           // we hit them — they leave the route and come after us
           if (ours) this.provoke(victim.id);
         }
@@ -403,9 +402,10 @@ export class Combat {
    * Another player's bullet. Only while roaming (a mission is our own fight); at
    * zero we blow up, stop dead and come back with full health. True when it got us.
    */
-  hitByPlayer(name: string, damage: number, from?: string): boolean {
+  hitByPlayer(name: string, damage: number, from?: string, lightning = false): boolean {
     if (!this.game.driving || this.game.mode !== 'roam' || this.game.wanted.fight || this.game.playerHp <= 0 || this.game.evadesProjectiles()) return false;
     if (this.game.shieldAbsorbs(damage)) return false;
+    if (lightning) this.game.combatLayer?.shock('player');
     this.game.playerHp = Math.max(0, this.game.playerHp - damage);
     this.game.combatLayer?.flashPlayer(160);
     const now = performance.now();
@@ -456,19 +456,21 @@ export class Combat {
     for (const bot of hunters) {
       if (bot.mood !== 'hunt' || !this.game.carShoots(bot.car.id)) continue;
       if (!this.game.combatLayer.isTargetAlive(bot.id)) continue;
+      if (this.game.combatLayer.immobilized?.(bot.id, now)) continue;
       // (a driver that has lost sight of us, or is waiting its turn at us, holds its fire)
       if (!this.game.sharedTraffic.mayFire(bot.id)) continue;
       const mech = bot.car.id === MECH_ID ? build : null;
       const arms = mech?.arms;
       const d = metersBetween(bot.position, me);
       const isJet = this.game.car.id === FIGHTER_ID;
-      const ground = isJet || bot.id.startsWith('police-response-') ? this.game.map.groundAt(bot.position) : null;
+      const copter = bot.car.id === POLICE_COPTER_ID;
+      const ground = copter ? bot.roadAltitude : isJet || this.game.board?.surviving || bot.id.startsWith('police-response-') ? this.game.map.groundAt(bot.position) : null;
       const reach = ground == null ? d : Math.hypot(d, this.game.altitude - ground);
-      if (reach > (arms ? MECH_ARM_RANGE : ROAD_HUNTER_RANGE) || d < (arms ? 8 : 15)) continue;
+      if (reach > (copter ? 170 : arms ? MECH_ARM_RANGE : ROAD_HUNTER_RANGE) || d < (arms ? 8 : 15)) continue;
       if (!arms) {
         const toMe = Math.atan2((me[0] - bot.position[0]) * Math.cos(me[1] * Math.PI / 180), me[1] - bot.position[1]);
         const off = Math.abs(((toMe - bot.heading) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI);
-        if (off > 0.7) continue;
+        if (off > (copter ? 0.5 : 0.7)) continue;
       }
       let gun = this.hunterGuns.get(bot.id);
       if (!gun) {
@@ -483,6 +485,8 @@ export class Combat {
       }
       if (now >= gun.burstUntil || now < gun.nextShot) continue;
       gun.nextShot = now + (arms ? mechShotInterval(arms) + 40 + Math.random() * 60 : 105);
+      // A building can come between the helicopter and its target mid-burst.
+      if (copter && (ground == null || this.game.map.raycastBuildings(bot.position, ground + 1, me, this.game.altitude + 1))) continue;
       if (mech) {
         const fromAlt = this.game.map.groundAt(bot.position, null);
         const targetHeight = this.game.car.id === MECH_ID ? 4 : 0.9;
@@ -520,8 +524,8 @@ export class Combat {
       const secondHit = arms ? Math.random() < chance : undefined;
       if (this.game.combatLayer.enemyShot(bot.id, hit, secondHit) && (hit || secondHit)) {
         const damage = arms ? arms.damage * (Number(hit) + Number(secondHit ?? false)) : wanted ? 11 : police ? 15 : 6;
-        if (arms?.weapon === 'flame' || arms?.weapon === 'laser') this.damagePlayer(damage);
-        else this.projectileHit(damage);
+        if (arms?.weapon === 'flame' || arms?.weapon === 'laser') this.damagePlayer(damage, 220, undefined, bot.position);
+        else this.projectileHit(damage, bot.position);
       }
     }
   }
@@ -530,14 +534,15 @@ export class Combat {
    * Health off our car. In a fight (arena, bounty, chase) zero ends it there; anywhere
    * else at zero we blow up, stop dead and come back with full health.
    */
-  projectileHit(amount: number) {
-    if (!this.game.evadesProjectiles()) this.damagePlayer(amount);
+  projectileHit(amount: number, source?: Position) {
+    if (!this.game.evadesProjectiles()) this.damagePlayer(amount, 220, undefined, source);
   }
 
-  damagePlayer(amount: number, flash = 220, jetImpact?: FighterImpact) {
+  damagePlayer(amount: number, flash = 220, jetImpact?: FighterImpact, source?: Position, lightning = false) {
     if (!this.game.driving || amount <= 0 || this.game.playerHp <= 0 || this.game.fighterInvulnerable) return;
     // the shield takes the blow (not a jet's crash into the ground or a wall)
     if (jetImpact == null && this.game.shieldAbsorbs(amount)) return;
+    if (lightning) this.game.combatLayer?.shock('player');
     const hp = this.game.playerHp;
     this.game.playerHp = Math.max(0, hp - amount);
     const critical = this.game.playerMaxHp * 0.25;
@@ -548,17 +553,17 @@ export class Combat {
     this.game.combatLayer?.flashPlayer(flash);
     // a bank job ends in an arrest (updateHeist), with its own place and bill
     if (this.game.playerHp > 0 || this.game.crime.heist) return;
-    this.wreck(jetImpact);
+    this.wreck(jetImpact, source);
   }
 
   /**
    * Our car blew up: the mission we were on is lost, and we come to at the nearest
    * hospital or filling station, whichever is closer, with the bill for it.
    */
-  wreck(jetImpact?: FighterImpact) {
+  wreck(jetImpact?: FighterImpact, source?: Position) {
     if (this.death) return;
     if (jetImpact == null) {
-      this.game.combatLayer?.explodePlayer();
+      this.game.combatLayer?.explodePlayer(1, source);
       this.game.audio.explosion(null);
     }
     this.game.hauler.release(null);
@@ -605,6 +610,7 @@ export class Combat {
   }
 
   private finishWreck(death: { jet: boolean; crash: Position | null }) {
+    if (this.game.board.surviving) { this.game.board.endPurgatory(); return; }
     const failed = this.game.board.failMission();
     this.game.playerHp = this.game.playerMaxHp;
     // a jet shot down stands whole on a road near where it came down (looked for back along its
@@ -660,7 +666,7 @@ export class Combat {
         ...at(bot.id, bot.car.id, bot.position, h?.altitude) });
     });
     for (const e of layer?.extraHealth() ?? []) {
-      if (e.id.includes(':k') && e.hp >= e.maxHp) continue; // a parked car shows no meter until it is hit
+      if ((this.game.board?.surviving || e.id.includes(':k')) && e.hp >= e.maxHp) continue;
       out.push({ id: e.id, name: driverLabel(e), hp: e.hp, maxHp: e.maxHp,
         color: e.city ? e.color : undefined, ...at(e.id, e.car.id, e.position, e.altitude, e.id === UFO_ID) });
     }

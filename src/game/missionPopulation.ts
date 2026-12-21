@@ -3,7 +3,7 @@ import type { MapFeature } from './WaterCollisionController.ts';
 
 export type MissionBounds = { west: number; south: number; east: number; north: number };
 
-/** Sixteen evenly spaced search areas, covering the inspected map or driving area. */
+/** Sixteen evenly spaced search areas within one tile. */
 export function missionAreas(bounds: MissionBounds) {
   const dx = (bounds.east - bounds.west) / 4, dy = (bounds.north - bounds.south) / 4;
   const width = dx * METERS_PER_DEGREE * Math.cos((bounds.north + bounds.south) * Math.PI / 360);
@@ -18,8 +18,7 @@ export function missionAreas(bounds: MissionBounds) {
 const roads = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service', 'track']);
 
 // WorldTiles returns the same immutable array until the tile is replaced.
-// Keep consecutive segments together so equal distances and rejected candidates
-// are resolved in source order, including across tile boundaries.
+// Group consecutive segments for quick bounding box rejection.
 type RoadRun = MissionBounds & { line: Position[]; start: number; end: number };
 const runsByTile = new WeakMap<readonly MapFeature[], RoadRun[]>();
 
@@ -67,8 +66,10 @@ export function missionRoadSpotInTiles(tiles: readonly (readonly MapFeature[])[]
       const dx = bx - ax, dy = by - ay;
       const u = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
       const x = ax + dx * u, y = ay + dy * u, d = x * x + y * y;
-      if (d >= distance) continue;
+      if (d > distance || d === distance && !best) continue;
       const p: Position = [at[0] + x / sx, at[1] + y / sy];
+      // Equidistant roads on a tile seam cannot depend on load order.
+      if (d === distance && best && (p[0] > best[0] || p[0] === best[0] && p[1] >= best[1])) continue;
       if (!allowed(p)) continue;
       best = p; distance = d;
     }

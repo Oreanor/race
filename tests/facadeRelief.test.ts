@@ -8,6 +8,7 @@ import { OPENING_PLAN, DISPLAY } from '../src/world3d/tiles/doorSteps.ts';
 import * as THREE from 'three';
 import { installFacadeIndex, selectFacadeSkin } from '../src/world3d/map/facadeIndex.ts';
 import { eachFacadeWindow } from '../src/world3d/map/facadeGlass.ts';
+import { SOUTHERN } from '../src/world3d/buildings/skins.ts';
 
 test('facade indices match vertex shader masks for all styles, near and far, including a return to the original', () => {
   const built = buildTile(readFileSync('tests/fixtures/coimbra-14-7808-6190.pbf'),
@@ -31,7 +32,7 @@ test('facade indices match vertex shader masks for all styles, near and far, inc
     assert.equal(bytes, 0, 'transferred storage is already counted by the worker');
     assert.equal(gpu.array, c.facadeIndex?.array ?? c.index);
     assert.ok(gpu.array.byteLength <= source.byteLength);
-    for (const skin of [0, 3, 4, 1, 2, 0]) {
+    for (const skin of [0, 3, 4, SOUTHERN, 4, 1, 2, 0]) {
       geometry.userData.facadeFar = skin === 1;
       selectFacadeSkin(geometry, skin);
       assert.equal(geometry.index, gpu);
@@ -51,7 +52,8 @@ test('facade indices match vertex shader masks for all styles, near and far, inc
           if (rim) rims++;
           else pitched++;
         }
-        if (Math.floor(mask / 2 ** skin) % 2 < 0.5) continue;
+        const bit = skin === SOUTHERN ? (c.win[w + 1] === -2 ? 1 : 0) : skin;
+        if (Math.floor(mask / 2 ** bit) % 2 < 0.5) continue;
         expected.push(source[i]);
         if (i < c.baseIndexCount!) base++;
       }
@@ -74,7 +76,7 @@ test('a style changed during loading reuses the received buffer and handles a ru
   for (let v = 6; v < 9; v++) win[v * 4] = -1;
   for (let v = 9; v < 12; v++) win[v * 4] = -16;
   const facadeIndex = prepareFacadeIndex(index, win, 6, 0)!;
-  assert.deepEqual([...facadeIndex.ranges], [3, 9, 1, 9, 12, 16]);
+  assert.deepEqual([...facadeIndex.ranges], [3, 9, 1 | (1 << SOUTHERN), 9, 12, 16]);
   const geometry = new THREE.BufferGeometry();
   const received = facadeIndex.array;
   const bytes = installFacadeIndex(geometry, { index, win, baseIndexCount: 6, facadeIndex }, 4);

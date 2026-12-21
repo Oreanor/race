@@ -16,10 +16,34 @@ export const MECH_ID = '30';
 export const MECH_PATH = 'mech:walker';
 export const TANK_ID = '34';
 export const TANK_PATH = 'mech:tracked';
-/** Only the walker and the giant tracked tank speak on the radio. */
-export type RobotVoice = 'mech' | 'tank';
+/**
+ * The Hunter: the machines' gunship, on the walker's and the giant tank's side, in their chrome.
+ * A generated sculpture cut by scripts/copter-glb.mjs (public/models/mech/copter.glb, in metres);
+ * two rings on its wing tips, each with two three-bladed rotors one over the other, built in code.
+ * It flies like the saucer (Space up, Shift down) with its own speed, leaning into it; its
+ * lasers are the giant tank's, a rocket hangs under each of its four pylons.
+ */
+export const HUNTER_ID = '40';
+export const HUNTER_PATH = 'mech:hunter';
+export const HUNTER_SPEED = kmhToMs(450);
+/** nose to tail, wing tip to wing tip (the cut's measures) */
+export const HUNTER_LENGTH = 20.15;
+export const HUNTER_WIDTH = 22;
+export const HUNTER_HEIGHT = 6.07;
+/** the rotors spin up this long before it leaves the ground (s) */
+export const HUNTER_SPIN_UP_S = 1;
+
+export const POLICE_COPTER_ID = '42';
+export const POLICE_COPTER_PATH = 'mech:police-copter';
+export const POLICE_COPTER_LENGTH = 12.4;
+export const POLICE_COPTER_HEIGHT = 3.35;
+export const POLICE_COPTER_PIVOT = 1.55;
+export const isCopter = (id: string) => id === HUNTER_ID || id === POLICE_COPTER_ID;
+
+/** Only the walker, the giant tracked tank and the Hunter speak on the radio. */
+export type RobotVoice = 'mech' | 'tank' | 'hunter';
 export function robotVoiceFor(carId: string): RobotVoice | null {
-  return carId === MECH_ID ? 'mech' : carId === TANK_ID ? 'tank' : null;
+  return carId === MECH_ID ? 'mech' : carId === TANK_ID ? 'tank' : carId === HUNTER_ID ? 'hunter' : null;
 }
 /** Olive drab: mechs, tanks and the fighter, in battle and out of it. */
 export const MILITARY_PAINT = '#4f5c2e';
@@ -39,7 +63,9 @@ export const TANK_SCALE = 2.54;
 export const TANK_LENGTH = 7.72 * TANK_SCALE;
 export const TANK_WIDTH = 6.49 * TANK_SCALE;
 export const TANK_TRACK_HALF = 2.06 * TANK_SCALE;
-export const TANK_STEP_HEIGHT = 0.7 * TANK_SCALE;
+// A ledge can reach just below the hull roof (2.70 and 1.74 model units respectively).
+export const TANK_STEP_HEIGHT = 6;
+export const BATTLE_TANK_STEP_HEIGHT = 2.4;
 /** The battle tank: a generated model cut by scripts/battle-tank-glb.mjs, its tracks and wheels
  * built in code (battleTankModel), about two cars long, one long cannon with a thick laser and a
  * remote machine gun on the turret roof. */
@@ -72,14 +98,17 @@ const TRACKED: Record<string, Tracked> = {
   // the turret's roof 2.76 up, the tracks 1.2 off the middle
   // cleats: asset extras.gear (width 0.4964, pitch 0.2044, link 0.1318)
   [BATTLE_TANK_ID]: { scale: BATTLE_TANK_SCALE, length: 6.63 * BATTLE_TANK_SCALE, width: 3.28 * BATTLE_TANK_SCALE,
-    // its step: a metre, as a real tank climbs, over the road's 0.75 m parapets
-    height: 2.76 * BATTLE_TANK_SCALE, trackHalf: 1.2 * BATTLE_TANK_SCALE, step: 0.7 * BATTLE_TANK_SCALE,
+    height: 2.76 * BATTLE_TANK_SCALE, trackHalf: 1.2 * BATTLE_TANK_SCALE, step: BATTLE_TANK_STEP_HEIGHT,
     trackWidth: 0.4964 * BATTLE_TANK_SCALE, trackPitch: 0.2044 * BATTLE_TANK_SCALE, trackShoe: 0.1318 * BATTLE_TANK_SCALE,
     // the rear road wheel is at z=-2.20; the belt is still on the ground there (the sprocket is up behind it)
     trackRear: 2.15 * BATTLE_TANK_SCALE },
 };
 /** The giant tank or the battle tank: their measures; anything else: null. */
 export function trackedOf(id: string): Tracked | null { return TRACKED[id] ?? null; }
+/** Measure from the road so a roof under one track cannot grant another full step. */
+export function trackCeiling(tank: Tracked, ground: number | null, altitude: number) {
+  return ground == null ? altitude : Math.max(altitude, ground + tank.step);
+}
 export function isTracked(id: string) { return id in TRACKED; }
 export const DINO_ID = '35';
 export const DINO_PATH = 'mech:dinosaur';
@@ -120,17 +149,10 @@ export const DRAGON_LENGTH = DRAGON_SIZE * 12.5 * DINO_SCALE;
 export const DRAGON_SCALE = DRAGON_LENGTH / DRAGON_MODEL_LENGTH;
 /** What it steps onto without slowing down: most houses (its feet find the roofs). */
 export const DRAGON_STEP_HEIGHT = 3.3 * DRAGON_SCALE;
-/** Its walk; held W, it breaks into a gallop, and past DRAGON_TAKEOFF it is in the air. */
+/** Its walk; Space takes it straight up into the air, no run-up. */
 export const DRAGON_SPEED = kmhToMs(55);
-/** The run-up from a standstill: its steps quicken and lengthen from a walk into a gallop over
- * DRAGON_RUN_S, and at DRAGON_TAKEOFF it goes up. */
-export const DRAGON_RUN_S = 4;
-export const DRAGON_TAKEOFF = kmhToMs(600);
-/** How far it goes in one stride of all four legs, at the start and at the end of the run-up (model units). */
-export const DRAGON_STRIDE = [4, 12];
-/** In the air: the slowest it flies (it sinks to land), its cruise, its top speed (m/s). */
+/** In the air: below DRAGON_FLY_MIN it hangs, beating hard, and turns on the spot; its top speed (m/s). */
 export const DRAGON_FLY_MIN = kmhToMs(100);
-export const DRAGON_FLY_CRUISE = kmhToMs(350);
 export const DRAGON_FLY_MAX = kmhToMs(650);
 /** Rearing up on the hind legs and roaring (RMB held this long): how long from rising to back on all fours. */
 export const DRAGON_REAR_MS = 2850;
@@ -209,9 +231,9 @@ export const DRAGON_FLAME_RANGE = 5 * DINO_FLAME_RANGE;
  * The breath is a flat broom on the sight, not three jets into one point. The outer heads sit this far
  * to their own side of it (m); each then wanders on its own, mostly across and only a little up.
  */
-export const DRAGON_FLAME_FAN_M = 20;
-export const DRAGON_FLAME_WANDER_M = 7;
-export const DRAGON_FLAME_NOD_M = 3.5;
+export const DRAGON_FLAME_FAN_M = 64;
+export const DRAGON_FLAME_WANDER_M = 2.5;
+export const DRAGON_FLAME_NOD_M = 1.5;
 
 /** Where this head's breath goes relative to the sight (m): `side` along the dragon's left, `up` above it. */
 export function dragonBreathGlance(side: number, index: number, time: number) {
@@ -221,11 +243,19 @@ export function dragonBreathGlance(side: number, index: number, time: number) {
     + Math.sin(time * (1.25 + index * 0.14) + 0.4) * 0.4;
   return { side: side * DRAGON_FLAME_FAN_M + sway * DRAGON_FLAME_WANDER_M, up: nod * DRAGON_FLAME_NOD_M };
 }
-/** How far a neck lunges past its rest for a bite (m), and what the jaws do to whatever they close on. */
-export const DRAGON_BITE_REACH = 5 * DRAGON_SCALE;
+/** From the neck socket to the contact point between the teeth. The patrol
+ * uses the standing rig. Rendered bites read the posed socket and link lengths. */
+export const DRAGON_BITE_REACH = (5 * 1.3 + Math.hypot(1.5, 0.1) + Math.hypot(1.65, 0.6)) * DRAGON_SCALE;
+export function dragonCanBite(left: number, up: number, forward: number) {
+  const middle = Math.hypot(left, up - 6.45 * DRAGON_SCALE, forward - 4.75 * DRAGON_SCALE);
+  const side = Math.hypot(Math.abs(left) - 1.15 * DRAGON_SCALE, up - 6.2 * DRAGON_SCALE, forward - 4.5 * DRAGON_SCALE);
+  return Math.min(middle, side) <= DRAGON_BITE_REACH;
+}
 export const DRAGON_BITE_RADIUS = 1.6 * DRAGON_SCALE;
 export const DRAGON_BITE_DAMAGE = 2500;
 export const DRAGON_BITE_MS = 520;
+/** Seconds from a tractor lock to snapping at the emitter or breathing fire. */
+export const DRAGON_BREAK_AT = 0.56;
 /** The tail strike (an RMB click): it swings a quarter turn about itself and the tail sweeps that
  * side; one at a time, so this is also how often it can strike. */
 export const DRAGON_TAIL_MS = 650;
@@ -258,7 +288,7 @@ export const WORM_CREEP = 0.4;
 export const WORM_TURN_RATE = 0.5;
 /** How deep it runs underground (m to the ring's middle), and over how much of its path it goes down or comes up. */
 export const WORM_DEPTH = 11 * WORM_SCALE;
-export const WORM_RAMP = 20 * WORM_SCALE;
+export const WORM_RAMP = 18 * WORM_SCALE;
 /** Rearing up on its tail (S held): how long to rise or settle. */
 export const WORM_REAR_S = 0.7;
 /** Its fireballs (RMB): how often while held, how big, how fast and how far. */
@@ -333,7 +363,7 @@ export interface CabinPart {
 export interface ArmsPart {
   id: string;
   name: string;
-  weapon: typeof MECH_ARM_MODES[number];
+  weapon: typeof MECH_ARM_MODES[number] | 'mg';
   /** barrel length out of the forearm */
   barrel: number;
   /** ms between shots of each arm */
@@ -346,7 +376,7 @@ export function mechShotInterval(arms: ArmsPart) {
 }
 
 export function nextMechArmMode(weapon: ArmsPart['weapon']) {
-  return MECH_ARM_MODES[(MECH_ARM_MODES.indexOf(weapon) + 1) % MECH_ARM_MODES.length];
+  return MECH_ARM_MODES[(MECH_ARM_MODES.findIndex(mode => mode === weapon) + 1) % MECH_ARM_MODES.length];
 }
 
 /** The shoulder pods: one part for the pair, the secondary weapon. */
@@ -407,6 +437,8 @@ export function hullHeight(id: string, lorry = false) {
   const tracked = trackedOf(id);
   if (tracked) return tracked.height;
   if (id === MECH_ID) return 8.8;
+  if (id === HUNTER_ID) return HUNTER_HEIGHT;
+  if (id === POLICE_COPTER_ID) return POLICE_COPTER_HEIGHT;
   if (id === WORM_ID) return WORM_RADIUS * 2;
   return lorry ? 4.5 : 3.2;
 }
@@ -414,6 +446,9 @@ export function hullHeight(id: string, lorry = false) {
 /** Metres below the surface once it has gone under. A body no taller than a car shares the car's 3.2 m. */
 export function drownDepth(id: string, lorry = false) {
   const height = hullHeight(id, lorry);
+  // With the nose pitched down the tall fins rise another four metres.
+  if (id === HUNTER_ID) return height + HUNTER_LENGTH * 0.25;
+  if (id === POLICE_COPTER_ID) return height + POLICE_COPTER_LENGTH * 0.25;
   return height <= 3.2 ? 3.2 : height + 2;
 }
 
@@ -445,6 +480,11 @@ export const ARMS: ArmsPart[] = [
   { id: 'flame', name: 'Fire jets', weapon: 'flame', barrel: 1.5, fireMs: 65, damage: 46 },
   { id: 'water', name: 'Water jets', weapon: 'water', barrel: 1.5, fireMs: 28, damage: 0 },
 ];
+
+/** The Hunter's four rockets, one under each pylon: a salvo of four, then the racks reload. */
+/** the Hunter's pylon rockets against the jet's: the same rocket hangs and flies at this size */
+export const HUNTER_ROCKET_SCALE = 1.275;
+export const HUNTER_ROCKETS: ShouldersPart = { id: 'hunter-rockets', name: 'Pylon rockets ×4', weapon: 'rockets', tubes: [2, 2], damage: 260, blast: 8, reload: 3200, rocketScale: HUNTER_ROCKET_SCALE };
 
 export const SHOULDERS: ShouldersPart[] = [
   { id: 'rk6', name: 'Rocket pods ×6', weapon: 'rockets', tubes: [2, 3], damage: 200, blast: 6, reload: 2600 },

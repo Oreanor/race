@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 const { JOB_KINDS, jobKind, jobSeed, tileJobs } = await import('../src/game/jobs/jobBoard.ts');
+const { Jobs } = await import('../src/game/jobs/Jobs.ts');
 const { sharedKind } = await import('../src/game/events/Missions.ts');
 const { SHARED_MISSION_ID } = await import('../src/net/protocol.ts');
 const { tileCorner, tileSpan, latFromMercator, lngFromMercator } = await import('../src/world3d/mercator.ts');
@@ -23,9 +24,9 @@ test('the special cars\' jobs stand on the board the same for everybody, every k
   assert.ok(same < 8);
 });
 
-test('a tile\'s jobs lie on its roads in their cells, with ids the server takes', () => {
-  const tile = '14/7808/6190';
-  const [cornerX, cornerY] = tileCorner({ z: 14, x: 7808, y: 6190 }), span = tileSpan(14);
+function grid(tile) {
+  const [z, x, y] = tile.split('/').map(Number);
+  const [cornerX, cornerY] = tileCorner({ z, x, y }), span = tileSpan(z);
   const west = lngFromMercator(cornerX), east = lngFromMercator(cornerX + span);
   const north = latFromMercator(cornerY), south = latFromMercator(cornerY - span);
   // a grid of streets every eighth of the tile, both ways, off the cells' edges
@@ -35,6 +36,12 @@ test('a tile\'s jobs lie on its roads in their cells, with ids the server takes'
     roads.push({ properties: { class: 'minor' }, geometry: { type: 'LineString', coordinates: [[lng, south], [lng, north]] } });
     roads.push({ properties: { class: 'minor' }, geometry: { type: 'LineString', coordinates: [[west, lat], [east, lat]] } });
   }
+  return { roads, west, east, north, south };
+}
+
+test("a tile's jobs lie on its roads in their cells, with ids the server takes", () => {
+  const tile = '14/7808/6190';
+  const { roads, west, east, north, south } = grid(tile);
   const jobs = tileJobs(tile, roads);
   assert.equal(jobs.length, 16);
   assert.equal(tileJobs(tile, roads), jobs, 'worked out once per tile');
@@ -45,4 +52,52 @@ test('a tile\'s jobs lie on its roads in their cells, with ids the server takes'
     assert.ok(job.position[0] >= cellWest && job.position[0] < cellWest + (east - west) / 8, job.id);
     assert.ok(job.position[1] >= cellSouth && job.position[1] < cellSouth + (north - south) / 8, job.id);
   }
+});
+
+test('job search can reach the seventh candidate and reuses roads until the tile revision changes', () => {
+  const { west, east, north, south } = grid('14/7808/6190');
+  const position = [(west + east) / 2, (south + north) / 2];
+  const taken = new Set();
+  let reads = 0;
+  const world = {
+    options: { zoom: 14 }, revision: 1, hasTile: () => true,
+    featuresOf(key) { reads++; return grid(key).roads; },
+  };
+  const service = new Jobs({ settings: { skin: 'original' }, map: { world }, vehicle: { position }, board: { isTaken: id => taken.has(id) } });
+  const seen = [];
+  const match = service.nearestJob('fire', job => seen.push(job) === 7);
+  assert.ok(match);
+  assert.equal(match, seen[6]);
+  const first = reads;
+  taken.add(seen[0].id);
+  assert.equal(service.nearestJob('fire'), seen[1]);
+  taken.clear();
+  assert.equal(service.nearestJob('fire'), seen[0]);
+  assert.equal(reads, first);
+  world.revision++;
+  assert.equal(service.nearestJob('fire').id, seen[0].id);
+  assert.ok(reads > first);
+});
+
+test('empty fire searches reuse one-pane probes until a tile or building style changes', () => {
+  const { west, east, north, south } = grid('14/7808/6190');
+  const position = [(west + east) / 2, (south + north) / 2];
+  const world = { options: { zoom: 14 }, revision: 1, hasTile: () => true, featuresOf: key => grid(key).roads };
+  let probes = 0;
+  const settings = { skin: 'original' };
+  const jobs = new Jobs({
+    settings, vehicle: { position }, mode: 'roam', wanted: {}, dialogOpen: () => false, canFightFires: () => true,
+    board: { isTaken: () => false, onMission: () => false },
+    map: { world, fireFacadesNear(_at, _radius, limit) { assert.equal(limit, 1); probes++; return null; } },
+  });
+  jobs.updateFire();
+  const first = probes;
+  assert.ok(first > 0);
+  for (let i = 0; i < 60; i++) jobs.updateFire();
+  assert.equal(probes, first);
+  world.revision++;
+  jobs.updateFire();
+  settings.skin = 'different';
+  jobs.updateFire();
+  assert.equal(probes, first * 3);
 });

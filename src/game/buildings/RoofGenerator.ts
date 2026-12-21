@@ -3,7 +3,7 @@ import { PYRAMID_FACE_RISE, PYRAMID_FACE_SIZE, PYRAMID_FACE_STEP } from './pyram
 export type RoofPoint = { x: number; z: number };
 export type RoofKind = 'gable' | 'hip' | 'tile' | 'mansard' | 'gableFront' | 'compound';
 
-export function simplifyRing(points: RoofPoint[], tolerance = 0.45): RoofPoint[] {
+export function simplifyRing(points: RoofPoint[]): RoofPoint[] {
   if (points.length <= 3) return points.slice();
   const kept: RoofPoint[] = [];
   for (let i = 0; i < points.length; i++) {

@@ -13,7 +13,10 @@ const datsun = livery(/* glsl */ `
   base = mix(base,ivory,wrap*paintBand(y,belt-9.0,belt+17.0));
   base = mix(base,blue,paintBand(y,77.0,mix(109.0,belt-9.0,wrap)));
   base = mix(base,ivory,paintBand(y,25.0,76.0));
-  base = mix(base,black,paintBand(z,109.0,173.0)*paintBand(x,641.0,672.0)*paintBand(y,181.0,267.0));
+  float stockPost = paintBand(x,641.0,672.0)*paintBand(y,181.0,267.0);
+  float post = paintBand(x,637.0,654.0)*paintBand(y,195.5,265.5-0.15*(x-637.0));
+  float quarter = paintBand(x,653.0,788.0)*paintBand(y,193.5+0.072*(x-637.0)+0.4*max(x-779.0,0.0),258.5-0.27*(x-683.0));
+  base = mix(base,black,paintBand(z,109.0,173.0)*mix(max(post,quarter),stockPost,uFarBody));
   vec2 door = vec2(x-503.0-0.18*(y-117.0),y-117.0);
   float plaque = panel(door,vec2(0),vec2(78,44),7.0)*flank;
   door.x = door.x*sign(vBody.x)-0.07*door.y;
@@ -119,6 +122,10 @@ const patrol = livery(/* glsl */ `
   base = mix(base,ivory,lamp*paintBand(z,165.0,173.0));
   base = mix(base,red,rear*panel(end,vec2(139,168),vec2(38,13),4.0));
   base = mix(base,black,rear*panel(end,vec2(0,123),vec2(153,20),5.0));
+  float mouth = length(end-vec2(156,89.73));
+  float socket = panel(end,vec2(156,89.0),vec2(22.0+0.12*(y-89.0),15.8),4.0);
+  float tip = paintBand(mouth,10.15,12.7)*paintBand(x,945.0,980.0);
+  base = mix(base,mix(black,chrome,tip),rear*socket*(1.0-uFarBody));
 `);
 
 export const raceLiveries = {

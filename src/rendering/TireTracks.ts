@@ -11,7 +11,7 @@ const WHEELS = 4;
 function local(origin: Position, p: Position) { return { x: (p[0] - origin[0]) * METERS_PER_DEGREE * Math.cos(origin[1] * Math.PI / 180), y: (p[1] - origin[1]) * METERS_PER_DEGREE }; }
 
 /** A tyre's place under the car in the scene frame (x across, z forward), in scene units. */
-export type TyreSpot = { x: number; z: number };
+export type TyreSpot = { x: number; z: number; shoulder?: number };
 
 /** A tank's mark: metres between cleats, how long each cleat is along the run, how wide the belt is,
  * and how far behind the origin the belt leaves the ground. */
@@ -42,6 +42,7 @@ export class TireTracks {
   private last: Position | null = null;
   private direction: { x: number; y: number } | null = null;
   private stroke = 0;
+  private groundedSide = 0;
   /** heading at the last mark, and the smoothed turn (1/m, + to the right) it gives */
   private markHeading = NaN;
   private curve = 0;
@@ -73,7 +74,7 @@ export class TireTracks {
    * `tyres`: where the model's own tyres stand (scene frame, rear axle first): each prints under
    * itself. Without them the tyres are guessed from the car's length and `halfTrack`. */
   update(here: Position, heading: number, scale: number, carLength: number, carAltitude: number, ground: (p: Position) => number | null, halfTrack = 0.85, record = true, tread: TreadMark | null = null,
-    tyres: TyreSpot[] | null = null) {
+    tyres: TyreSpot[] | null = null, bank = 0, bankX = 0) {
     // The scene follows the active vehicle. Keep transforming old marks even when
     // the new vehicle has no tyres, or the last mesh pose will move with it.
     let cleared = false;
@@ -90,6 +91,11 @@ export class TireTracks {
         cleared = true;
       }
     }
+    const groundedSide = Math.abs(bank) > 0.05 ? -Math.sign(bank) : 0;
+    if (this.groundedSide !== groundedSide) {
+      this.groundedSide = groundedSide;
+      this.stroke++;
+    }
     const pose = this.pose;
     if (!cleared && pose[0] === here[0] && pose[1] === here[1] && pose[2] === heading && pose[3] === carAltitude && pose[4] === scale) return;
     pose[0] = here[0]; pose[1] = here[1]; pose[2] = heading; pose[3] = carAltitude; pose[4] = scale;
@@ -100,7 +106,8 @@ export class TireTracks {
     /** where the model's tyre `wheel` stands now */
     const ownSpot = (wheel: number) => {
       // the scene frame turned back to east and north (scenePoint's turn is its own inverse)
-      const x = own![wheel].x * scale, z = own![wheel].z * scale;
+      const tyre = own![wheel];
+      const x = (bankX + (tyre.x + groundedSide * (tyre.shoulder ?? 0)) * Math.cos(bank)) * scale, z = tyre.z * scale;
       return offsetPosition(here, -x * Math.cos(heading) + z * Math.sin(heading), x * Math.sin(heading) + z * Math.cos(heading));
     };
     if (record && (!this.last || distance > 6 * scale || scale !== this.lastScale)) { this.stroke++; this.last = [...here]; this.direction = null; this.lastScale = scale; this.markHeading = heading; this.curve = 0; }
@@ -121,6 +128,7 @@ export class TireTracks {
       const swing = Math.sign(this.curve) * (Math.hypot(radius, back - front) - radius);
       for (let wheel = 0; wheel < (tread ? 2 : WHEELS); wheel++) {
         const side = (wheel % 2 === 0 ? -halfTrack : halfTrack) * scale - (wheel < 2 ? 0 : swing);
+        if (groundedSide && groundedSide * (own ? own[wheel].x : -side) < 0) continue;
         const along = wheel < 2 ? back : front;
         const position = own ? ownSpot(wheel)
           : offsetPosition(here, -Math.sin(heading) * along + Math.cos(heading) * side, -Math.cos(heading) * along - Math.sin(heading) * side);

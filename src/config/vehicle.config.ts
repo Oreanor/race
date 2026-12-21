@@ -1,7 +1,7 @@
 import { FIGHTER_ID, FIGHTER_MAX_SPEED, FIGHTER_PAINT, FIGHTER_PATH } from '../game/Fighter.ts';
 import { isWallWalker, LIZARD_ID, LIZARD_LENGTH, LIZARD_PATH, LIZARD_SPEED, SPIDER_ID, SPIDER_LENGTH, SPIDER_PAINT, SPIDER_PATH, SPIDER_SPEED } from '../game/Spider.ts';
-import { SAUCER_ID, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_SPEED } from '../game/Saucer.ts';
-import { BATTLE_TANK_ID, BATTLE_TANK_PATH, BATTLE_TANK_SPEED, trackedOf, DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, DRAGON_ID, DRAGON_LENGTH, DRAGON_PATH, DRAGON_FLY_MAX, MECH_ID, MILITARY_PAINT, WORM_ID, WORM_LENGTH, WORM_PATH, WORM_SPEED, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED } from '../game/mech/MechSpec.ts';
+import { SAUCER_ID, SAUCER_MASS, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_SPEED } from '../game/Saucer.ts';
+import { BATTLE_TANK_ID, BATTLE_TANK_PATH, BATTLE_TANK_SPEED, trackedOf, DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, DRAGON_ID, DRAGON_LENGTH, DRAGON_PATH, DRAGON_FLY_MAX, MECH_ID, MILITARY_PAINT, WORM_ID, WORM_LENGTH, WORM_PATH, WORM_SPEED, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED, HUNTER_ID, HUNTER_LENGTH, HUNTER_PATH, HUNTER_SPEED, POLICE_COPTER_ID, POLICE_COPTER_PATH, POLICE_COPTER_LENGTH } from '../game/mech/MechSpec.ts';
 import { t, type MessageKey } from '../i18n/index.ts';
 import { ACCEL_TEST_KMH, kmhToMs, msToKmh } from '../game/units.ts';
 
@@ -9,6 +9,7 @@ export const vehicleConfig = { maxSpeed: 25, reverseSpeed: kmhToMs(25), accelera
 
 /** GLB cars face +X; the sim faces +north. */
 const CAR_MODEL_YAW = Math.PI / 2;
+export const NISSAN_NOTE_ID = '43';
 
 export function accelSecondsTo100(acceleration: number) {
   return Math.round(kmhToMs(ACCEL_TEST_KMH) / acceleration * 10) / 10;
@@ -19,13 +20,18 @@ export function displayTopKmh(maxSpeedMps: number) {
 }
 
 export function isWheeledCar(id: string) {
-  return id !== MECH_ID && id !== DINO_ID && id !== DRAGON_ID && id !== WORM_ID && !trackedOf(id) && !isWallWalker(id) && id !== FIGHTER_ID && id !== SAUCER_ID;
+  return !isRobot(id) && id !== POLICE_COPTER_ID && id !== BATTLE_TANK_ID && id !== FIGHTER_ID && id !== SAUCER_ID;
+}
+
+/** The visitors from the future and the mechanical beasts have electric drives. */
+export function isRobot(id: string) {
+  return id === MECH_ID || id === HUNTER_ID || id === TANK_ID || id === DINO_ID || id === DRAGON_ID || id === WORM_ID || isWallWalker(id);
 }
 
 /** Station wording and units. Every vehicle still uses the same reserve and pricing. */
 export function stationService(id: string) {
   if (trackedOf(id)) return 'tank';
-  if (id === FIGHTER_ID) return 'kerosene';
+  if (id === FIGHTER_ID || id === POLICE_COPTER_ID) return 'kerosene';
   return isWheeledCar(id) ? 'fuel' : 'battery';
 }
 
@@ -34,9 +40,9 @@ export function stationService(id: string) {
  * They stand parked about town; one stolen with H stays in the garage, like the fighter.
  */
 export const SERVICE_IDS: ReadonlySet<string> = new Set(['09', '16', '18', '19', '20', '10', '03']);
-/** stolen, not bought or won: the fighter and the battle tank off a military base, the service cars off the kerb */
+/** Stolen at a police station, military base or kerb. */
 export function isStealOnly(id: string) {
-  return id === FIGHTER_ID || id === BATTLE_TANK_ID || SERVICE_IDS.has(id);
+  return id === POLICE_COPTER_ID || id === FIGHTER_ID || id === BATTLE_TANK_ID || SERVICE_IDS.has(id);
 }
 /**
  * Sold for coins: the ordinary cars and trucks. The fighter and the battle tank are stolen off a
@@ -44,6 +50,11 @@ export function isStealOnly(id: string) {
  */
 export function isShopCar(id: string) {
   return isWheeledCar(id) && !SERVICE_IDS.has(id);
+}
+
+export function vehicleUnlockHint(id: string) {
+  if (id === POLICE_COPTER_ID) return t('garage.stealCopter');
+  return t(id === FIGHTER_ID ? 'garage.stealOnly' : SERVICE_IDS.has(id) ? 'garage.stealService' : 'garage.missionOnly');
 }
 
 /** Once on the dealership lot: a save that bought one keeps it. */
@@ -84,13 +95,18 @@ const carSpecs = [
   { id: '29', name: 'VW Passat B3', path: '/models/vw-passat-b3.glb', length: 4.5, yaw: CAR_MODEL_YAW, color: '#1a3a6b', acceleration: 4.5, maxSpeed: kmhToMs(240), mass: 1050, engine: 2.0, fuel: { tank: 65, perKm: 0.09 } },
   { id: FIGHTER_ID, name: 'Kestrel Fighter', path: FIGHTER_PATH, length: 15, yaw: 0, color: FIGHTER_PAINT, acceleration: 18, maxSpeed: FIGHTER_MAX_SPEED, maxHp: 2500, mass: 13000, engine: 0, fuel: { tank: 1200, perKm: 2.5 } },
   { id: SPIDER_ID, name: 'Spider Walker', path: SPIDER_PATH, length: SPIDER_LENGTH, yaw: 0, color: SPIDER_PAINT, acceleration: 8, maxSpeed: SPIDER_SPEED, maxHp: 2000, mass: 96000, engine: 0, fuel: { tank: 650, perKm: 1.6 } },
-  { id: SAUCER_ID, name: 'Flying Saucer', path: SAUCER_PATH, length: SAUCER_RADIUS * 2, yaw: 0, color: '#bccad3', acceleration: 80, maxSpeed: SAUCER_SPEED, maxHp: 10000, mass: 180000, engine: 0, fuel: { tank: 1500, perKm: 2 } },
+  { id: SAUCER_ID, name: 'Flying Saucer', path: SAUCER_PATH, length: SAUCER_RADIUS * 2, yaw: 0, color: '#bccad3', acceleration: 80, maxSpeed: SAUCER_SPEED, maxHp: 10000, mass: SAUCER_MASS, engine: 0, fuel: { tank: 1500, perKm: 2 } },
   { id: TANK_ID, name: 'Tracked Tank', path: TANK_PATH, length: TANK_LENGTH, yaw: 0, color: TANK_PAINT, acceleration: 5.2, maxSpeed: TANK_SPEED, maxHp: 6000, mass: 43000, engine: 19.2, fuel: { tank: 450, perKm: 1.25 } },
+  // the machines' gunship: rotors in two rings, lasers on the nose, four rockets under the wings
+  { id: POLICE_COPTER_ID, name: 'Police Helicopter', path: POLICE_COPTER_PATH, length: POLICE_COPTER_LENGTH, yaw: 0, color: '#edf2f7', acceleration: 16, maxSpeed: HUNTER_SPEED, maxHp: 1800, mass: 2800, engine: 0, fuel: { tank: 450, perKm: 1.2 } },
+  { id: HUNTER_ID, name: 'Hunter', path: HUNTER_PATH, length: HUNTER_LENGTH, yaw: 0, color: '#c7ccd2', acceleration: 16, maxSpeed: HUNTER_SPEED, maxHp: 4000, mass: 14000, engine: 0, fuel: { tank: 1200, perKm: 1.8 } },
   { id: BATTLE_TANK_ID, name: 'Battle Tank', path: BATTLE_TANK_PATH, length: trackedOf(BATTLE_TANK_ID)!.length, yaw: 0, color: MILITARY_PAINT, acceleration: 6, maxSpeed: BATTLE_TANK_SPEED, maxHp: 3500, mass: 30000, engine: 12, fuel: { tank: 300, perKm: 0.9 } },
   { id: DINO_ID, name: 'Tyrexosaur Mech', path: DINO_PATH, length: DINO_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 5, maxSpeed: DINO_CHASSIS.speed, maxHp: 8000, mass: 48000, engine: 0, fuel: { tank: 500, perKm: 1.25 } },
   { id: DRAGON_ID, name: 'Purgatron', path: DRAGON_PATH, length: DRAGON_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 4, maxSpeed: DRAGON_FLY_MAX, maxHp: 32000, mass: 400000, engine: 0, fuel: { tank: 2000, perKm: 4 } },
   { id: WORM_ID, name: 'Devorator', path: WORM_PATH, length: WORM_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 6, maxSpeed: WORM_SPEED, maxHp: 14000, mass: 260000, engine: 0, fuel: { tank: 1400, perKm: 2.4 } },
   { id: LIZARD_ID, name: 'Lizard Mech', path: LIZARD_PATH, length: LIZARD_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 12, maxSpeed: LIZARD_SPEED, maxHp: 2000, mass: 28000, engine: 0, fuel: { tank: 420, perKm: 0.95 } },
+  { id: '41', name: 'Haval F7 2023', path: '/models/haval-f7.glb', length: 4.62, yaw: CAR_MODEL_YAW, color: '#f3f2ef', acceleration: 7.8, maxSpeed: kmhToMs(195), mass: 1720, engine: 2.0, fuel: { tank: 56, perKm: 0.09 } },
+  { id: NISSAN_NOTE_ID, name: 'Nissan Note', path: '/models/nissan-note.glb', length: 4.1, yaw: CAR_MODEL_YAW, color: '#c2c8ce', acceleration: 6.8, maxSpeed: kmhToMs(183), mass: 1182, engine: 1.6, fuel: { tank: 46, perKm: 0.066 } },
 ];
 
 type CarSpec = typeof carSpecs[number];
@@ -146,6 +162,8 @@ const vehicleNameKeys: Partial<Record<string, Extract<MessageKey, `vehicle.${str
   [SPIDER_ID]: 'vehicle.spider',
   [SAUCER_ID]: 'vehicle.saucer',
   [TANK_ID]: 'vehicle.tank',
+  [HUNTER_ID]: 'vehicle.hunter',
+  [POLICE_COPTER_ID]: 'vehicle.policeCopter',
   [BATTLE_TANK_ID]: 'vehicle.battleTank',
   [DINO_ID]: 'vehicle.dino',
   [DRAGON_ID]: 'vehicle.dragon',
@@ -171,7 +189,7 @@ export function isLowRoadCar(car: Car) {
 export const STARTING_CASH = 5000;
 
 /** Cars by price, then the fighter and the battle tank. Mechs, beasts and the saucer are not for sale. */
-const FLEET_AFTER_CARS = [FIGHTER_ID, BATTLE_TANK_ID, MECH_ID, TANK_ID, SPIDER_ID, LIZARD_ID, DINO_ID, WORM_ID, DRAGON_ID, SAUCER_ID];
+const FLEET_AFTER_CARS = [POLICE_COPTER_ID, FIGHTER_ID, BATTLE_TANK_ID, MECH_ID, TANK_ID, HUNTER_ID, SPIDER_ID, LIZARD_ID, DINO_ID, WORM_ID, DRAGON_ID, SAUCER_ID];
 
 export function fleetRank(id: string) {
   if (isWheeledCar(id)) return 0;
@@ -189,31 +207,23 @@ export function compareFleet(a: { id: string }, b: { id: string }) {
   return carPrice(left) - carPrice(right);
 }
 
-/**
- * Each car's number in the collection: fixed, and shuffled inside its group, so a car's card
- * does not tell its price or its place among the cars.
- */
-const NUMBERS = (() => {
-  // the line-up's groups keep their order (cars, then the fighter, the tanks, the mechs and the
-  // beasts); inside a group the numbers are dealt out of order, the same for everyone
-  const ids = cars.map(car => car.id).sort((x, y) => fleetRank(x) - fleetRank(y) || (x < y ? -1 : x > y ? 1 : 0));
-  let h = 0x9e3779b9;
-  const next = () => { h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d); h = Math.imul(h ^ (h >>> 12), 0x297a2d39); h ^= h >>> 15; return (h >>> 0) / 2 ** 32; };
-  const numbers = ids.map((_, i) => i + 1);
-  for (let start = 0; start < ids.length;) {
-    let end = start;
-    while (end < ids.length && fleetRank(ids[end]) === fleetRank(ids[start])) end++;
-    for (let i = end - 1; i > start; i--) {
-      const j = start + Math.floor(next() * (i - start + 1));
-      [numbers[i], numbers[j]] = [numbers[j], numbers[i]];
-    }
-    start = end;
-  }
-  return new Map(ids.map((id, i) => [id, numbers[i]]));
-})();
+// Printed numbers follow the album. Saves, models and photos keep their vehicle IDs.
+export const cardSeries = [
+  { title: 'album.ordinary', ids: cars.filter(car => isShopCar(car.id)).map(car => car.id) },
+  { title: 'album.service', ids: [...SERVICE_IDS] },
+  { title: 'album.combat', ids: [POLICE_COPTER_ID, FIGHTER_ID, BATTLE_TANK_ID, MECH_ID, TANK_ID, HUNTER_ID] },
+  { title: 'album.visitors', ids: [SPIDER_ID, LIZARD_ID, DINO_ID, WORM_ID, DRAGON_ID, SAUCER_ID] },
+] satisfies { title: MessageKey; ids: string[] }[];
+
+const NUMBERS = new Map(cardSeries.flatMap(series => series.ids).map((id, i) => [id, i + 1]));
 export const cardNumber = (car: { id: string }) => NUMBERS.get(car.id) ?? 0;
-/** The order of the cards: by their numbers (the groups in order, out of order inside each). */
 export const compareCards = (a: { id: string }, b: { id: string }) => cardNumber(a) - cardNumber(b);
+
+/** Liveries delivered with their switchable stripes enabled. */
+const factoryStripes = new Set(['mustang-65.glb', 'mustang-2018.glb', 'vw-bug.glb', 'haval-f7.glb']);
+export function decalsByDefault(path: string) {
+  return factoryStripes.has(path.slice(path.lastIndexOf('/') + 1));
+}
 
 export const dealershipCars = cars.filter(car => isShopCar(car.id)).sort(compareCards);
 
@@ -227,10 +237,12 @@ export function ownedVehicles(saved: readonly string[], earned: readonly string[
  * cost disproportionately more (luxury curve), no hardcoded pins.
  */
 export function carPrice(car: CarSpec): number {
+  if (car.id === POLICE_COPTER_ID) return 45_000;
   if (car.id === FIGHTER_ID) return 85_000;
   if (car.id === SPIDER_ID) return 95_000;
   if (car.id === SAUCER_ID) return 100_000;
   if (car.id === TANK_ID) return 77_000;
+  if (car.id === HUNTER_ID) return 90_000;
   if (car.id === BATTLE_TANK_ID) return 65_000;
   if (car.id === DINO_ID) return 82_000;
   if (car.id === DRAGON_ID) return 150_000;

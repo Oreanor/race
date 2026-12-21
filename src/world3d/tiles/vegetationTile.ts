@@ -10,6 +10,7 @@ import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import { latFromMercator, lngFromMercator, mercatorX, mercatorY } from '../mercator.ts';
 import { PROP_KIND } from './propKind.ts';
 import { hash, planStreets, type StreetTreeSpecies } from './streetscape.ts';
+import { plantCourts, type Courts, type Scatter } from './courtyards.ts';
 import { MONUMENTS, PLINTH_TONES, STATUE_TONES, monumentAt, monumentBaseTop, monumentHeight, monumentTones } from './monuments.ts';
 import { emptyFurniture, type Furniture } from './furniture.ts';
 import { isPedestrianPaving, RAIL_MAST_HEIGHT, RAIL_MAST_KIND, RAIL_MAST_OFFSET, type RailMast } from './roadStyle.ts';
@@ -200,6 +201,8 @@ export function buildVegetation(
   planned?: ReturnType<typeof planStreets>,
   masts: RailMast[] = [],
   militaryEdges: readonly [number, number, number, number][] = [],
+  onBeach?: (x: number, z: number) => boolean,
+  courts?: Courts,
 ): VegetationData {
   const toMerc = 1 / metersScale;
   const center: [number, number] = [lngFromMercator(corner[0] + span / 2), latFromMercator(corner[1] - span / 2)];
@@ -256,7 +259,7 @@ export function buildVegetation(
    */
   const plant = (id: string, x: number, z: number, yaw: number, s: number, seed: number, w = 1, h = 1, shape?: FloraModel, long?: number) => {
     const variant = VARIANTS[id];
-    if (!variant) return;
+    if (!variant || variant.model === 'grass_tuft' && onBeach?.(x, z)) return;
     const m = FLORA_MODELS.indexOf(shape ?? variant.model);
     const set = flora[m];
     const ground = groundAt(x, z);
@@ -285,6 +288,7 @@ export function buildVegetation(
 
   // parks, woods, green areas: the preset's mix, species in patches
   const plants = drain(planVegetation(input));
+  const scattered: Scatter[] = [];
   const patch = PATCH * toMerc;
   for (const p of plants) {
     const x = mercatorX(p.position[0]) - corner[0];
@@ -309,9 +313,14 @@ export function buildVegetation(
     }
     const id = p.bush ? pickMix(preset.under, roll) : pickMix(preset.trees, roll) ?? pickMix(preset.under, roll);
     if (!id) continue;
-    const boost = VARIANTS[id].model === 'grass_tuft' ? 1.4 : 1; // tufts would vanish at a bush's spot
-    plant(id, x, z, p.seed * Math.PI * 2, (0.75 + p.seed * 0.55) * boost, p.seed);
+    const model = VARIANTS[id].model;
+    const size = (0.75 + p.seed * 0.55) * (model === 'grass_tuft' ? 1.4 : 1);
+    if (courts && zone !== 'tundra' && (model.startsWith('tree') || model.startsWith('bush'))) {
+      scattered.push({ id, x, z, seed: p.seed, yaw: p.seed * Math.PI * 2, size });
+    } else plant(id, x, z, p.seed * Math.PI * 2, size, p.seed);
   }
+  if (courts) plantCourts(courts, streets, metersScale, scattered);
+  for (const p of scattered) if (p.size) plant(p.id, p.x, p.z, p.yaw, p.size, p.seed, p.width, p.height, undefined, p.long);
 
   // Planted streets: one species per street from the preset's urban list.
   const slot: Record<StreetTreeSpecies, number> = { plane: 0, jacaranda: 1, pine: 2, cypress: 3 };

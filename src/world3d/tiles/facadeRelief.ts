@@ -23,7 +23,7 @@ const profiles = {
   modern:     { balcony: .52, pier: .45, belt: .24, bay: 0 },
   futuristic: { balcony: 0, pier: .88, belt: .72, bay: 0 },
   victorian:  { balcony: 0, pier: .29, belt: .57, bay: .49 },
-} satisfies Record<Exclude<SkinId, 'mixed'>, Record<string, number>>;
+} satisfies Record<Exclude<SkinId, 'mixed' | 'southern'>, Record<string, number>>;
 
 export const RELIEF = { balcony: 1, pier: 2, belt: 3, bay: 4 } as const;
 type Feature = keyof typeof RELIEF;

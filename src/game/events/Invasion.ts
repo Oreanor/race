@@ -29,6 +29,16 @@ export function lightningDistance(ball: VecTarget, target: VecTarget) {
   return Math.hypot(east, north, target.altitude - ball.altitude);
 }
 
+/** Closest point on this frame's path, so a fast bolt cannot skip a small target. */
+export function lightningContact(from: VecTarget, to: VecTarget, target: VecTarget, radius: number) {
+  const step = eastNorth(from.position, to.position), up = to.altitude - from.altitude;
+  const aim = eastNorth(from.position, target.position), rise = target.altitude - from.altitude;
+  const length2 = step.east ** 2 + step.north ** 2 + up ** 2;
+  const t = length2 ? Math.max(0, Math.min(1, (step.east * aim.east + step.north * aim.north + up * rise) / length2)) : 0;
+  if (Math.hypot(aim.east - step.east * t, aim.north - step.north * t, rise - up * t) > radius) return null;
+  return { position: offsetPosition(from.position, step.east * t, step.north * t), altitude: from.altitude + up * t };
+}
+
 export function advanceLightning(ball: BallLightning, target: VecTarget, dt: number, cruise = 29) {
   const { east, north } = eastNorth(ball.position, target.position);
   const up = target.altitude - ball.altitude;
@@ -88,7 +98,8 @@ const HOVER = 74;
 const CHARGE = 1.1;
 const BEAM = 1.65;
 /** it goes after a car within this (m) of it, at up to this speed (m/s), to take it up */
-const PREY_REACH = 450, PREY_SPEED = 14;
+export const UFO_PREY_REACH = 450;
+const PREY_SPEED = 14;
 /** its lightning: a shot like a rocket's, aimed once where the target will be, straight on at this speed (m/s) */
 const BOLT_SPEED = 85;
 /** a shot every this many seconds and a random share of as many again, at most this many in the air */
@@ -148,6 +159,7 @@ export class InvasionFlight {
 
   /** A car is in its beam: the beam stays on until it is taken in. */
   holdBeam() { this.beamEnd = Math.max(this.beamEnd, this.elapsed + 0.25); }
+  breakBeam() { this.beamEnd = this.elapsed; this.pose.phase = 'hover'; }
 
   /**
    * True once at the start of each beam. `prey`: a car near it, which it drifts over (slowly
@@ -196,7 +208,7 @@ export class InvasionFlight {
       driftN = d > 0.5 ? to.north / d * speed : 0;
     } else if (prey && !this.cloak.on) {
       const to = eastNorth(pose.position, prey), d = Math.hypot(to.east, to.north);
-      if (d < PREY_REACH && d > 0.5) {
+      if (d < UFO_PREY_REACH && d > 0.5) {
         const speed = Math.min(PREY_SPEED, d * 1.5);
         driftE = to.east / d * speed;
         driftN = to.north / d * speed;
@@ -252,16 +264,15 @@ export class InvasionFlight {
       ball.age += dt;
       if (ball.age > 8) return false;
       const controlled = { position: player, altitude: playerAltitude };
-      if (lightningDistance(ball, controlled) <= 2 + ball.diameter / 2) {
-        hits++; impact(ball); return false;
-      }
       const target = ball.target ?? controlled;
-      const distance = lightningDistance(ball, target);
-      if (ball.target && distance <= 2) { impact(ball); return false; }
-      if (!ball.target && (distance < 28 || ball.age > 2.5)) ball.coasting = true;
+      if (!ball.target && (lightningDistance(ball, target) < 28 || ball.age > 2.5)) ball.coasting = true;
       const next = advanceLightning(ball, target, dt);
-      const struck = collision(ball, next);
+      const pilot = lightningContact(ball, next, controlled, 2 + ball.diameter / 2);
+      const city = ball.target && lightningContact(ball, pilot ?? next, target, 2);
+      const struck = collision(ball, city ?? pilot ?? next);
       if (struck) { impact(struck); return false; }
+      if (city) { impact(city); return false; }
+      if (pilot) { hits++; impact(pilot); return false; }
       ball.position = next.position;
       ball.altitude = next.altitude;
       return true;

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { activePreset, controls, defaultPatch, linesFor, lines, loadVoice, rate, readPatch, savePatch, synthesizeLine, voiceBuffer, type Line, type Patch, type Preset, type Voice } from '@/audio/robotVoice';
+import { activePreset, controls, defaultPatch, linesFor, lines, loadVoice, radioVoice, radioVoices, rate, readPatch, savePatch, synthesizeLine, voiceBuffer, type Line, type Patch, type Preset, type Voice } from '@/audio/robotVoice';
 import { asset } from '@/config/basePath';
 import { download, fill, Icon, num, Waveform } from './LabTools';
 import styles from './VoiceConsole.module.css';
@@ -29,10 +29,12 @@ export default function VoiceLab() {
   const frame = useRef(0);
   const request = useRef(0);
   const looping = useRef(false);
+  const voiceRef = useRef<Voice>('mech');
+  voiceRef.current = voice;
   const timer = useRef<number | undefined>(undefined);
   const lineIds = linesFor(voice);
   const line = lineIds[index];
-  const name = voice === 'dragon' ? 'Dragon' : 'Atlas';
+  const name = voice === 'dragon' ? 'Dragon' : voice === 'hunter' ? 'Hunter' : 'Atlas';
 
   function stop() {
     request.current++;
@@ -65,7 +67,9 @@ export default function VoiceLab() {
       }
       const bank = await loadVoice();
       if (id !== request.current) return;
-      const pcm = synthesizeLine(bank, idLine, p);
+      // a radio voice is heard as the game plays it: through the handset (renderVoiceTrack does the same)
+      const said = synthesizeLine(bank, idLine, p);
+      const pcm = radioVoices.has(voiceRef.current) ? radioVoice(said) : said;
       setSamples(pcm);
       if (!play) return;
       const audio = ctx.current!;
@@ -117,9 +121,10 @@ export default function VoiceLab() {
 
   useEffect(() => {
     const requested = new URLSearchParams(window.location.search).get('voice');
-    const unit = requested === 'dragon' || requested === 'tank' ? requested : 'mech';
+    const unit = requested === 'dragon' || requested === 'tank' || requested === 'hunter' ? requested : 'mech';
     const mode = activePreset(unit);
     const initial = readPatch(unit, mode);
+    voiceRef.current = unit;
     setVoice(unit);
     setPreset(mode);
     setPatch(initial);
@@ -173,6 +178,7 @@ export default function VoiceLab() {
     setIndex(next);
     setSaved(savePatch(unit, p, mode));
     setCopyStatus('idle');
+    voiceRef.current = unit;
     setVoice(unit);
     setPreset(mode);
     setPatch(p);
@@ -211,6 +217,7 @@ export default function VoiceLab() {
           <div className={styles.vehicles} role="group" aria-label="Vehicle">
             <button aria-pressed={voice === 'mech'} onClick={() => select('mech')}>Mech</button>
             <button aria-pressed={voice === 'tank'} onClick={() => select('tank')}>Heavy tank</button>
+            <button aria-pressed={voice === 'hunter'} onClick={() => select('hunter')}>Hunter</button>
             <button aria-pressed={voice === 'dragon'} onClick={() => select('dragon')}>Dragon</button>
           </div>
         </section>
