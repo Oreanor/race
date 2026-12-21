@@ -21,7 +21,7 @@ const lenses: Record<string, Lenses> = {
   '/models/mustang-65.glb': [153, 133, 462.6, 462.6, 466.8, 466.7],
   '/models/mustang-2018.glb': [161, 132, 406, 405.9, 402, 402],
   '/models/optimus.glb': [133, 165, 499.7, 499.9, 489.1, 488.9],
-  '/models/vw-bug.glb': [140, 163, 456, 456, 444.3, 426.8],
+  '/models/vw-bug.glb': [135, 156, 442, 442, 426, 426],
   '/models/gaz-24-militia.glb': [145, 156, 473.2, 473.2, 473.2, 473.2],
   '/models/family-car.glb': [169, 145, 489, 489, 485.2, 485.1],
   '/models/fire-truck-no5.glb': [104, 232, 305, 306, 306, 303],

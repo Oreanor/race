@@ -68,12 +68,12 @@ test('the detailed bodies have usable normals and nonempty triangles after cutti
 
 // Shoot at the packed body and glass in the same coordinates used by the
 // body builder, without a renderer or a particular paint scheme.
-async function surface(name) {
+async function surface(name, fittings = false) {
   const { Body } = await import('../scripts/car-parts/body.mjs');
   const glb = readGlb(new URL(name + '.glb', root)), body = new Body(glb);
   const { scale, translation } = body.node;
   const meshes = glb.json.meshes.flatMap((m, i) => {
-    if (i && m.name !== 'glass') return [];
+    if (i && m.name !== 'glass' && !fittings) return [];
     const p = m.primitives[0], geometry = new THREE.BufferGeometry();
     const points = i === 0 ? body.position : readAccessor(glb, p.attributes.POSITION).map((value, j) => {
       const k = j % 3, q = (value - (translation?.[k] ?? 0)) / (scale?.[k] ?? 1);
@@ -349,15 +349,28 @@ test('Howler has inset panes on the front, back and both sides of the cab', asyn
   }
 });
 
-test('Beetle bezels have a circular tilted rim and a continuous return to the wing', async () => {
+test('Beetle headlamps have circular chrome bezels around the projecting lenses', async () => {
+  const hit = await surface('vw-bug', true);
+  for (const sign of [-1,1]) for (let i=0;i<24;i++) {
+    const a = i*Math.PI/12;
+    // Start behind the bumper rail. The shell bottom is 41.51 above ground.
+    const ring = r => hit([55,156-41.51+r*Math.sin(a),sign*(135+r*Math.cos(a))],[1,0,0]);
+    assert.equal(ring(29).object.name,'bright');
+    assert.ok(Math.abs(ring(29).point.x-64)<0.05);
+    assert.ok(ring(20).point.x<64);
+    assert.ok(ring(36).point.x<110);
+  }
+});
+
+test('Beetle roof follows the crown across the former hatch', async () => {
   const hit = await surface('vw-bug');
-  for (const sign of [-1,1]) for (let i=0;i<12;i++) {
-    const a = i*Math.PI/6;
-    for (const r of [31.3,36,42]) {
-      const dy = r*Math.sin(a), z = sign*(140+r*Math.cos(a));
-      const x = hit([-100,120.586+dy,z],[1,0,0])?.point.x;
-      if (r===31.3) assert.ok(Math.abs(x-0.425*dy-51)<0.05);
-      else assert.ok(x>30 && x<90);
+  for(let z=-100;z<=100;z+=5) {
+    let last;
+    for(let x=445;x<=570;x+=5) {
+      const y=hit([x,500,z],[0,-1,0])?.point.y;
+      assert.ok(y>316 && y<342,'roof at '+[x,z]);
+      if(last) assert.ok(Math.abs(y-last)<3);
+      last=y;
     }
   }
 });
@@ -460,14 +473,14 @@ test('Volga front arch clears the tyre and has a continuous inner wall on both s
   }
 });
 
-test('Beetle wheel tubs are clear below the lip, including the bottom of the inner wall',async()=>{
+test('Beetle wheel wells clear the separate tyres on both axles',async()=>{
   const hit=await surface('vw-bug');
-  for(const s of [-1,1]){
-    for(const [centre,wall] of [[183,94],[784,99]]){
-      for(const dx of [-68,-38,2,42,71])for(const y of [26,44,78,105]){
-        const x=centre+dx,aim=hit([x,y,s*300],[0,0,-s]);
-        assert.ok(aim && Math.abs(aim.point.z*s-wall)<1,'debris at '+[s,x,y]);
-      }
+  for(const s of [-1,1]) for(const centre of [182,774]){
+    for(const dx of [-68,-38,2,42,71])for(const y of [26,44,78,105]){
+      if(Math.hypot(dx,y-38.49)>80) continue;
+      const x=centre+dx,aim=hit([x,y,s*300],[0,0,-s]);
+      if(y>=44) assert.ok(aim && aim.point.z*s>95);
+      if(aim) assert.ok(aim.point.z*s<118,'debris at '+[s,x,y]);
     }
   }
 });

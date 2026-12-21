@@ -333,86 +333,29 @@ const modernPaint = /* glsl */ `
   base = mix(base, black, spoiler);
 `;
 
-// VW Beetle. Only the hood stripe uses the signed lateral coordinate.
-// The remaining panels and lamps are mirrored about the centreline.
+// Twin Mustang stripes continue over the crown and engine cover.
 const beetlePaint = /* glsl */ `{
   float x = 0.5 - vBody.z;
   float y = vBody.y;
   float z = abs(vBody.x);
-  vec3 black = vec3(0.008, 0.009, 0.012);
-  vec3 red = vec3(0.76, 0.009, 0.008);
-  vec3 glass = uGlassTint;
   vec3 chrome = vec3(0.53, 0.58, 0.64);
-  vec3 base = uBodyColor;
-
-  // Rounded front wings widen from the nose towards the A-pillars.
-  // Follow the crease beside the bonnet in front elevation. A length-only
-  // cutoff cuts through the crown of the bonnet where it curves down.
-  float frontEdge = 0.068 + 0.46*(y-0.10);
-  float rearEdge = 0.136 - 0.098*smoothstep(0.70, 1.0, x);
-  // Follow the arch all the way down to the sill, stretching the outer
-  // halves of the ellipses over the headlamp and tail lamp housings.
-  float frontArc = length(vec2(max(x-0.18, 0.46*(0.18-x)), y-0.09));
-  float rearArc = length(vec2(max(0.784-x, 0.44*(x-0.784)), y-0.09));
-  float frontWing = paintBand(frontArc, -1.0, 0.147) * paintBand(z-frontEdge, 0.0, 0.3);
-  float rearWing = paintBand(rearArc, -1.0, 0.154) * paintBand(z-rearEdge, 0.0, 0.3);
-  float wings = max(frontWing, rearWing);
-  float sill = paintBand(y, -0.1, 0.100) * paintBand(x, 0.14, 1.05);
-  float roofEdge = 0.142 - 0.085*smoothstep(0.73, 1.0, x);
-  float roof = paintBand(x - 0.65*z*z, 0.388, 1.05) * paintBand(z-roofEdge, -1.0, 0.0)
-             * paintBand(y, 0.10, 0.45);
-  // The gutter drops with the crown. A fixed width leaves a black
-  // triangle on the gold window surround at the rear quarter.
-  float gutter = 0.380 - 0.88*(x-0.54)*(x-0.54) - 2.0*pow(max(x-0.65,0.0),2.0);
-  float cap = paintBand(x - 0.8*z*z, 0.388, 1.05) * paintBand(y,gutter,0.45);
-  roof = mix(cap,roof,max(uFarBody,smoothstep(0.745,0.825,x)));
-  float frontTub = length(vec2(x-0.183,y-0.0904));
-  float rearTub = length(vec2(x-0.784,(y-0.0894)/1.055));
-  float tub = paintBand(min(frontTub,rearTub),-1.0,0.111)*paintBand(z,0.082,0.179);
-  wings = max(wings,(1.0-uFarBody)*tub);
-  float sideStripe = paintBand(y, 0.1, 0.144) * paintBand(x, 0.304, 0.648) * paintBand(z, 0.135, 0.28);
-  float hoodStripe = paintBand(vBody.x, 0.008, 0.071) * paintBand(x, 0.0, 0.341);
-  base = mix(base, red, uDecals * max(sideStripe, hoodStripe));
-  base = mix(base, black, max(max(wings, sill), roof));
-
-  // Curved panes and a narrow gold pillar between the two side windows.
-  // Follow the recessed screen in front elevation. The upper corners turn
-  // into the roof in a much wider arc than the two corners by the bonnet.
-  float sillY = 0.305 - 0.55*z*z;
-  float crownY = 0.369 - 0.34*z*z;
-  float sideEdge = z - 0.140 + 0.24*(y-0.30);
-  float radius = mix(0.008, 0.035, smoothstep(0.301, 0.332, y));
-  vec2 corner = vec2(sideEdge, spanEdge(y, sillY, crownY)) + radius;
-  float windscreen = length(max(corner, 0.0)) + min(max(corner.x, corner.y), 0.0) - radius;
-  windscreen = max(windscreen, spanEdge(x, 0.30, 0.396));
-  vec2 frontPane = abs(vec2((x-0.46)/0.086, (y-0.312)/0.042));
-  vec2 rearPane = abs(vec2((x-0.655)/0.073, (y-0.309)/0.037));
-  float door = max((dot(frontPane*frontPane, frontPane*frontPane)-1.0)*0.014,
-                   0.365-x+0.62*(y-0.27));
-  float quarter = max((dot(rearPane*rearPane, rearPane*rearPane)-1.0)*0.013,
-                      (x+1.1*(y-0.30)-0.72)*0.7);
-  float sideGlass = max(min(door, quarter), 0.14-z);
-  float back = length(vec2((x-0.797)/0.035, z/0.091));
-  float rearGlass = max((back-1.0)*0.046, 0.25-y);
-  // The detailed Beetle has recessed panes. The approximate painted outlines
-  // on the traffic model would cross their corners and run onto the pillars.
-  base = mix(base, trimWindow(base, min(min(windscreen, sideGlass), rearGlass), 0.0028, chrome, glass), uFarBody);
-  float handle = paintBand(x, 0.514, 0.553) * paintBand(y, 0.226, 0.233) * paintBand(z, 0.175, 0.24);
-  base = mix(base, chrome, handle);
-
-  float nose = paintBand(x, -0.05, 0.10);
-  float tail = paintBand(x, 0.88, 1.05);
-  float headlight = length(vec2(z-0.14, y-0.163));
-  // Match the rolled bezel and its inner seal on the detailed shell.
-  base = mix(base, chrome, nose * paintBand(headlight, -1.0, mix(0.034, 0.039, uFarBody)));
-  base = mix(base, black, (1.0-uFarBody) * nose * paintBand(headlight, 0.0265, 0.0279));
-  base = mix(base, vec3(0.97,0.94,0.82), nose * paintBand(headlight, -1.0, mix(0.0265, 0.029, uFarBody)));
-  float taillight = length(vec2(z-0.144, y-0.177));
-  base = mix(base, chrome, tail * paintBand(taillight, -1.0, 0.023));
-  base = mix(base, red, tail * paintBand(taillight, -1.0, 0.018));
-  float bumper = paintBand(x, -0.02, 0.058) * paintBand(y, 0.052, 0.081)
-               + paintBand(x, 0.942, 1.05) * paintBand(y, 0.087, 0.11);
-  base = mix(base, chrome, bumper);
+  float stripes = paintBand(z,0.008,0.040)*paintBand(y,0.095,0.45);
+  vec3 base = mix(uBodyColor,vec3(0.97,0.94,0.82),uDecals*stripes);
+  float vents = paintBand(x,0.78,0.91)*paintBand(y+0.65*z*z,0.244,0.264)*paintBand(z,-1.0,0.104);
+  float slots = mix(smoothstep(-0.2,0.35,cos(950.0*vBody.x)),0.5,smoothstep(0.002,0.006,fwidth(vBody.x)));
+  base = mix(base,vec3(0.009),slots*vents);
+  float handle = paintBand(x,0.515,0.565)*paintBand(y,0.213,0.221)*paintBand(z,0.177,0.24);
+  float mirror = paintBand(x,0.35,0.373)*paintBand(z,0.168,0.23)*paintBand(y,0.247,0.28);
+  base = mix(base,chrome,max(handle,mirror));
+  float signal = paintBand(x,0.143,0.182)*paintBand(z,0.124,0.142)*paintBand(y,0.212,0.224);
+  base = mix(base,vec3(1.0,0.24,0.008),signal);
+  float bumper = paintBand(x,-0.02,0.031+0.58*max(z-0.09,0.0))
+               + paintBand(x,0.973-0.61*max(z-0.09,0.0),1.05);
+  base = mix(base,chrome,bumper*paintBand(y,0.076,0.148));
+  float headlight = length(vec2(z-0.135,y-0.156));
+  base = mix(base,vec3(0.97,0.94,0.82),uFarBody*paintBand(x,-0.05,0.11)*paintBand(headlight,-1.0,0.03));
+  float taillight = length(vec2(z-0.144,(y-0.161)*0.71));
+  base = mix(base,vec3(0.76,0.009,0.008),uFarBody*paintBand(x,0.855,1.05)*paintBand(taillight,-1.0,0.018));
   diffuseColor.rgb *= base;
 }`;
 
