@@ -1,5 +1,5 @@
 import { FIGHTER_ID, FIGHTER_MAX_SPEED, FIGHTER_PAINT, FIGHTER_PATH } from '../game/Fighter.ts';
-import { isWallWalker, LIZARD_ID, LIZARD_LENGTH, LIZARD_PATH, LIZARD_SPEED, SPIDER_ID, SPIDER_LENGTH, SPIDER_PAINT, SPIDER_PATH, SPIDER_SPEED } from '../game/Spider.ts';
+import { LIZARD_ID, LIZARD_LENGTH, LIZARD_PATH, LIZARD_SPEED, SPIDER_ID, SPIDER_LENGTH, SPIDER_PAINT, SPIDER_PATH, SPIDER_SPEED } from '../game/Spider.ts';
 import { SAUCER_ID, SAUCER_MASS, SAUCER_PATH, SAUCER_RADIUS, SAUCER_SPEED, TIME_MACHINE_ID, TIME_MACHINE_SPEED } from '../game/Saucer.ts';
 import { BATTLE_TANK_ID, BATTLE_TANK_PATH, BATTLE_TANK_SPEED, trackedOf, DINO_CHASSIS, DINO_ID, DINO_LENGTH, DINO_PAINT, DINO_PATH, DRAGON_ID, DRAGON_LENGTH, DRAGON_PATH, DRAGON_FLY_MAX, MECH_ID, MILITARY_PAINT, WORM_ID, WORM_LENGTH, WORM_PATH, WORM_SPEED, TANK_ID, TANK_LENGTH, TANK_PAINT, TANK_PATH, TANK_SPEED, HUNTER_ID, HUNTER_LENGTH, HUNTER_PATH, HUNTER_SPEED, POLICE_COPTER_ID, POLICE_COPTER_PATH, POLICE_COPTER_LENGTH } from '../game/mech/MechSpec.ts';
 import { t, type MessageKey } from '../i18n/index.ts';
@@ -23,9 +23,12 @@ export function isWheeledCar(id: string) {
   return !isRobot(id) && id !== POLICE_COPTER_ID && id !== BATTLE_TANK_ID && id !== FIGHTER_ID && id !== SAUCER_ID;
 }
 
+/** The dragon's garage reward and the playable beasts in survival. */
+export const STORY_BEAST_IDS: readonly string[] = [SPIDER_ID, LIZARD_ID, WORM_ID, DINO_ID, DRAGON_ID];
+
 /** The visitors from the future and the mechanical beasts have electric drives. */
 export function isRobot(id: string) {
-  return id === MECH_ID || id === HUNTER_ID || id === TANK_ID || id === DINO_ID || id === DRAGON_ID || id === WORM_ID || isWallWalker(id);
+  return id === MECH_ID || id === HUNTER_ID || id === TANK_ID || STORY_BEAST_IDS.includes(id);
 }
 
 /** Station wording and units. Every vehicle still uses the same reserve and pricing. */
@@ -102,11 +105,12 @@ const carSpecs = [
   { id: HUNTER_ID, name: 'Hunter', path: HUNTER_PATH, length: HUNTER_LENGTH, yaw: 0, color: '#c7ccd2', acceleration: 16, maxSpeed: HUNTER_SPEED, maxHp: 4000, mass: 14000, engine: 0, fuel: { tank: 1200, perKm: 1.8 } },
   { id: BATTLE_TANK_ID, name: 'Battle Tank', path: BATTLE_TANK_PATH, length: trackedOf(BATTLE_TANK_ID)!.length, yaw: 0, color: MILITARY_PAINT, acceleration: 6, maxSpeed: BATTLE_TANK_SPEED, maxHp: 3500, mass: 30000, engine: 12, fuel: { tank: 300, perKm: 0.9 } },
   { id: DINO_ID, name: 'Tyrexosaur Mech', path: DINO_PATH, length: DINO_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 5, maxSpeed: DINO_CHASSIS.speed, maxHp: 8000, mass: 48000, engine: 0, fuel: { tank: 500, perKm: 1.25 } },
-  { id: DRAGON_ID, name: 'Purgatron', path: DRAGON_PATH, length: DRAGON_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 4, maxSpeed: DRAGON_FLY_MAX, maxHp: 32000, mass: 400000, engine: 0, fuel: { tank: 2000, perKm: 4 } },
+  { id: DRAGON_ID, name: 'Purgatron', path: DRAGON_PATH, length: DRAGON_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 4, maxSpeed: DRAGON_FLY_MAX, maxHp: 64000, mass: 400000, engine: 0, fuel: { tank: 2000, perKm: 4 } },
   { id: WORM_ID, name: 'Devorator', path: WORM_PATH, length: WORM_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 6, maxSpeed: WORM_SPEED, maxHp: 14000, mass: 260000, engine: 0, fuel: { tank: 1400, perKm: 2.4 } },
   { id: LIZARD_ID, name: 'Lizard Mech', path: LIZARD_PATH, length: LIZARD_LENGTH, yaw: 0, color: DINO_PAINT, acceleration: 12, maxSpeed: LIZARD_SPEED, maxHp: 2000, mass: 28000, engine: 0, fuel: { tank: 420, perKm: 0.95 } },
   { id: '41', name: 'Haval F7 2023', path: '/models/haval-f7.glb', length: 4.62, yaw: CAR_MODEL_YAW, color: '#f3f2ef', acceleration: 7.8, maxSpeed: kmhToMs(195), mass: 1720, engine: 2.0, fuel: { tank: 56, perKm: 0.09 } },
   { id: NISSAN_NOTE_ID, name: 'Nissan Note', path: '/models/nissan-note.glb', length: 4.1, yaw: CAR_MODEL_YAW, color: '#c2c8ce', acceleration: 6.8, maxSpeed: kmhToMs(183), mass: 1182, engine: 1.6, fuel: { tank: 46, perKm: 0.066 } },
+  { id: '44', name: 'Dodge Challenger SRT Hellcat', path: '/models/dodge-hellcat.glb', length: 5.02, yaw: CAR_MODEL_YAW, color: '#f12c20', acceleration: 15.5, maxSpeed: kmhToMs(320), mass: 2020, engine: 6.2, fuel: { tank: 70, perKm: 0.19 } },
 ];
 
 type CarSpec = typeof carSpecs[number];

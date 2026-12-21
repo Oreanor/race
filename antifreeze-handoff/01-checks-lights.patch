@@ -1,0 +1,87 @@
+diff --git a/scripts/bench-purgatory.mjs b/scripts/bench-purgatory.mjs
+--- a/scripts/bench-purgatory.mjs
++++ b/scripts/bench-purgatory.mjs
+@@ -1,5 +1,6 @@
+-// CPU cost of charged impacts vs. sustained breath in a real Coimbra tile.
+-// Run with node scripts/bench-purgatory.mjs. Excludes GPU, shadow passes, AI and ordinary traffic.
++// CPU cost of synthetic area hits on a real Coimbra tile. "breath" models the
++// ground hit only. It does not simulate window fires or the dragon's aiming.
++// Run with node scripts/bench-purgatory.mjs. Excludes particles, GPU, shadows, AI and traffic.
+ import '../tests/register-game.mjs';
+ import { readFileSync } from 'node:fs';
+ import * as THREE from 'three';
+@@ -30,7 +31,7 @@ for (const [weapon, radius, power] of [['breath', 18, 0.18], ['charged', 48, 1.6
+     groundAt: () => 0, onShape() {}, rubbleMat: new THREE.MeshBasicMaterial(),
+   });
+   const panels = new FallingPanels(new THREE.Scene());
+-  const times = [], debris = [], fx = {footDustCloud() {}};
++  const times = [], debris = [], fx = { footDustCloud() {}, scorchSmoke() {} };
+   let peak = 0, now = 0, queued = 0;
+   const shots = 360;
+   for (let k = 0; k < shots || run.pending.length || world.impact; k++) {
+diff --git a/src/rendering/VehicleLayer.ts b/src/rendering/VehicleLayer.ts
+--- a/src/rendering/VehicleLayer.ts
++++ b/src/rendering/VehicleLayer.ts
+@@ -586,6 +586,7 @@ export function vehicleLayer(
+    * programs shared by the player, traffic and effects.
+    */
+   const warmKept: THREE.Object3D[] = [];
++  let warmFire: WreckFire | undefined;
+   const startup = new StartupVehicles();
+   async function warmCars(near: readonly Car[], far: readonly Car[], needed = 1) {
+     const group = new THREE.Group();
+@@ -731,13 +732,13 @@ export function vehicleLayer(
+   async function prewarm() {
+     const group = new THREE.Group();
+     if (disposed) return;
+-    const fire = new WreckFire(4);
++    warmFire = new WreckFire(4);
+     const samples = trafficShaderSamples();
+     primeTrafficFade(samples);
+     group.add(spiderShaderSample(), samples);
+     if (JUDGMENT_DAY.enabled) group.add(nightSteelSamples(panorama ??= nightPanorama()));
+     // The rocket samples include the round ball. Its feed from the jaws has a separate shader.
+-    group.add(fire.group, rocketWarmMeshes(), chargeFeed(0), new FireBurst().group, new FirePillarFx().group);
++    group.add(warmFire.group, rocketWarmMeshes(), chargeFeed(0), new FireBurst().group, new FirePillarFx().group);
+     const jet = buildJetFlame();
+     jet.flame.visible = jet.core.visible = true; // built unlit; only what shows is drawn below
+     group.add(jet.flame, jet.core);
+@@ -8081,6 +8082,10 @@ export function vehicleLayer(
+       unsubscribeInsignia();
+       unsubscribeStance();
+       releaseStartup?.();
++      // WreckFire also registers its light outside the scene graph.
++      warmFire?.dispose();
++      for (const { fire } of trainFires.values()) fire.dispose();
++      trainFires.clear();
+       for (const object of warmKept) disposeObject(object);
+       warmKept.length = 0;
+       fighterShadow?.dispose();
+diff --git a/tests/streaming.test.mjs b/tests/streaming.test.mjs
+--- a/tests/streaming.test.mjs
++++ b/tests/streaming.test.mjs
+@@ -5,6 +5,7 @@ import { test } from 'node:test';
+ import * as THREE from 'three';
+ import { PbfWriter } from 'pbf';
+ const { WorldTiles, defaultWorldOptions } = await import('../src/world3d/map/WorldTiles.ts');
++const { WreckFire } = await import('../src/rendering/effects/WreckFire.ts');
+ const { Destruction } = await import('../src/world3d/map/destruction.ts');
+ const { buildWorldTile } = await import('../src/world3d/tiles/worldTile.ts');
+ const { RAIL_CONTACT_HEIGHT, RAIL_CATENARY_HEIGHT, RAIL_MAST_KIND } = await import('../src/world3d/tiles/roadStyle.ts');
+@@ -3114,6 +3115,16 @@ test('all six boss headlights fade together for seven seconds on the ground and
+   assert.ok(dark());
+ });
+ 
++test('removing the vehicle layer releases warm-up flames and active train fires', async t => {
++  const before = new Set(WreckFire.live);
++  await t.test('leave a city with a burning train', sub => {
++    const { layer, here } = fallScene(sub);
++    layer.setTrainFires([{ id: 'train', position: here, altitude: 0, heading: 0, strength: 1, length: 14 }]);
++    assert.ok(WreckFire.live.size > before.size);
++  });
++  assert.deepEqual(WreckFire.live, before);
++});
++
+ // Keep the real destruction queue, including ground fires, but defer the
+ // tile update so each test can inspect the impacts scheduled by a frame.
+ function destructionScene(t, player, map = {}) {

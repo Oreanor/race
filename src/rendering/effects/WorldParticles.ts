@@ -341,11 +341,11 @@ class Batch {
   push(x: number, y: number, z: number, ax: number, ay: number, az: number, c: [number, number, number, number], size: number, shape: number, seed: number) {
     if (this.count >= this.capacity) return;
     if (shape === SHAPE.swell || shape === SHAPE.ripple) this.hasRings = true;
-    const i = this.count++;
-    this.pos.set([x, y, z], i * 3);
-    this.axis.set([ax, ay, az], i * 3);
-    this.color.set(c, i * 4);
-    this.meta.set([size, shape, seed], i * 3);
+    const i = this.count++, j = i*3, k = i*4;
+    this.pos[j]=x; this.pos[j+1]=y; this.pos[j+2]=z;
+    this.axis[j]=ax; this.axis[j+1]=ay; this.axis[j+2]=az;
+    this.color[k]=c[0]; this.color[k+1]=c[1]; this.color[k+2]=c[2]; this.color[k+3]=c[3];
+    this.meta[j]=size; this.meta[j+1]=shape; this.meta[j+2]=seed;
   }
 
   end() {
@@ -1395,13 +1395,15 @@ export class WorldParticles {
     const o = eastNorth(this.anchor, here);
     this.streams.update(now, o.east, o.north, this.altitude, sin, cos, eye, this.light);
     if (!this.particles.length) { this.glow.end(); this.soft.end(); return; }
-    const alive: Particle[] = [];
+    // Pack survivors towards the end while visiting newest first. Moving
+    // them back once keeps emission order without building a fresh array.
+    let first = this.particles.length;
     // newest first: a full batch drops the oldest particles, never a fresh tracer or flash
     // (near a burning wreck the embers filled it and new shots went undrawn)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       const age = now - p.born;
-      if (age < 0) { alive.push(p); continue; } // delayed (smoke after the fireball)
+      if (age < 0) { this.particles[--first] = p; continue; } // delayed (smoke after the fireball)
       if (p.breath) p.life = p.breath.life;
       let t = age / p.life;
       if (p.toSmoke && t >= 0.78) {
@@ -1424,7 +1426,7 @@ export class WorldParticles {
         t = 0;
       }
       if (t >= 1) continue;
-      alive.push(p);
+      this.particles[--first] = p;
       const seconds = age / 1000;
       if (p.breath) {
         const { from, velocity } = p.breath;
@@ -1473,7 +1475,7 @@ export class WorldParticles {
       const batch = ADDITIVE[p.kind] ? this.glow : this.soft;
       batch.push(x, p.u - this.altitude, z, ax, ay, az, c, size, SHAPE[p.kind], p.seed);
     }
-    this.particles = alive.reverse();
+    if (first) this.particles.splice(0, first);
     this.glow.end();
     this.soft.end();
   }

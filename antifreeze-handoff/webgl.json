@@ -1,0 +1,2461 @@
+{
+  "fixed": [
+    {
+      "phase": "city",
+      "n": 189,
+      "intervals": [
+        22.1,
+        33.6,
+        43.3,
+        48.8
+      ],
+      "endIntervals": [
+        22.1,
+        33.6,
+        38.1,
+        43.3
+      ],
+      "over50": 0,
+      "over100": 0,
+      "gpu": [
+        13.76,
+        14.08,
+        14.08,
+        14.08
+      ],
+      "cpu": [
+        20.9,
+        25.1,
+        28.2,
+        28.2
+      ],
+      "calls": [
+        273,
+        275,
+        275,
+        275
+      ],
+      "vehicle": [
+        2,
+        6.4,
+        7.6,
+        8.9
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "fires": 0,
+      "collapses": 0,
+      "fxFrames": 0,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "begin",
+      "n": 113,
+      "intervals": [
+        23.6,
+        34.5,
+        50.3,
+        1708.5
+      ],
+      "endIntervals": [
+        23.6,
+        34.5,
+        50.3,
+        1708.5
+      ],
+      "over50": 2,
+      "over100": 1,
+      "gpu": [
+        15.77,
+        37.91,
+        37.91,
+        37.91
+      ],
+      "cpu": [
+        20.9,
+        26.8,
+        27.8,
+        39.2
+      ],
+      "calls": [
+        283,
+        284,
+        284,
+        284
+      ],
+      "vehicle": [
+        1.5,
+        6.1,
+        7,
+        7.4
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 4,
+      "impacts": [
+        0,
+        0.1,
+        0.1,
+        0.4
+      ],
+      "fires": 0,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 114,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "1",
+      "n": 157,
+      "intervals": [
+        24.1,
+        34.3,
+        63.2,
+        180.2
+      ],
+      "endIntervals": [
+        24,
+        33.6,
+        38.8,
+        41.5
+      ],
+      "over50": 2,
+      "over100": 1,
+      "gpu": [
+        15.21,
+        15.76,
+        15.76,
+        15.76
+      ],
+      "cpu": [
+        22,
+        26.4,
+        28.2,
+        31.8
+      ],
+      "calls": [
+        289,
+        289,
+        289,
+        289
+      ],
+      "vehicle": [
+        2.1,
+        6.8,
+        8.2,
+        8.5
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 2,
+      "impacts": [
+        0,
+        0,
+        0.1,
+        0.1
+      ],
+      "fires": 1,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 158,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "8",
+      "n": 188,
+      "intervals": [
+        25.2,
+        35.7,
+        42.5,
+        92.4
+      ],
+      "endIntervals": [
+        24.9,
+        34.4,
+        37.5,
+        37.7
+      ],
+      "over50": 1,
+      "over100": 0,
+      "gpu": [
+        16.03,
+        16.78,
+        16.78,
+        16.78
+      ],
+      "cpu": [
+        22.2,
+        26.7,
+        29,
+        29.6
+      ],
+      "calls": [
+        300,
+        302,
+        302,
+        302
+      ],
+      "vehicle": [
+        2.6,
+        7.7,
+        8.6,
+        8.7
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0.1,
+        0.1,
+        0.1
+      ],
+      "fires": 8,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 189,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "40",
+      "n": 249,
+      "intervals": [
+        26.6,
+        39.5,
+        44.1,
+        47.5
+      ],
+      "endIntervals": [
+        26.8,
+        39.5,
+        44.1,
+        47.5
+      ],
+      "over50": 0,
+      "over100": 0,
+      "gpu": [
+        16.18,
+        17.67,
+        17.67,
+        17.67
+      ],
+      "cpu": [
+        23.7,
+        29.1,
+        30.8,
+        34.5
+      ],
+      "calls": [
+        340,
+        344,
+        344,
+        344
+      ],
+      "vehicle": [
+        2.8,
+        7.2,
+        9.5,
+        9.7
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0.1,
+        0.1,
+        0.2
+      ],
+      "fires": 40,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 250,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "cool",
+      "n": 269,
+      "intervals": [
+        27,
+        39.3,
+        44.3,
+        54.8
+      ],
+      "endIntervals": [
+        26.8,
+        37.9,
+        44.3,
+        54.8
+      ],
+      "over50": 2,
+      "over100": 0,
+      "gpu": [
+        16.13,
+        18.73,
+        18.73,
+        18.73
+      ],
+      "cpu": [
+        22.6,
+        27.5,
+        32.6,
+        50.9
+      ],
+      "calls": [
+        311,
+        348,
+        348,
+        348
+      ],
+      "vehicle": [
+        2.8,
+        8.4,
+        9.4,
+        11.2
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0,
+        0.1,
+        0.5
+      ],
+      "fires": 8.88888888888889,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 270,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "0",
+      "n": 141,
+      "intervals": [
+        27.5,
+        36.7,
+        40.5,
+        63.2
+      ],
+      "endIntervals": [
+        27.5,
+        37.2,
+        63.2,
+        63.2
+      ],
+      "over50": 1,
+      "over100": 0,
+      "gpu": [
+        16.57,
+        17.53,
+        17.53,
+        17.53
+      ],
+      "cpu": [
+        23.7,
+        29.4,
+        51.9,
+        51.9
+      ],
+      "calls": [
+        311,
+        311,
+        313,
+        313
+      ],
+      "vehicle": [
+        3.3,
+        8.9,
+        13.2,
+        13.2
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0.1,
+        0.1,
+        0.1
+      ],
+      "fires": 0,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 142,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "shot",
+      "n": 182,
+      "intervals": [
+        30.4,
+        41.8,
+        66,
+        376.8
+      ],
+      "endIntervals": [
+        30.4,
+        41.6,
+        45.9,
+        46
+      ],
+      "over50": 2,
+      "over100": 1,
+      "gpu": [
+        18.21,
+        19.22,
+        19.42,
+        19.42
+      ],
+      "cpu": [
+        24.9,
+        31.9,
+        36.3,
+        36.8
+      ],
+      "calls": [
+        364,
+        366,
+        369,
+        369
+      ],
+      "vehicle": [
+        4.7,
+        10.3,
+        11.9,
+        12.2
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 3,
+      "impacts": [
+        0,
+        0.1,
+        8.7,
+        9.5
+      ],
+      "fires": 25.601092896174862,
+      "collapses": 25,
+      "ruins": 16,
+      "fxFrames": 183,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "cool2",
+      "n": 228,
+      "intervals": [
+        29.6,
+        41.9,
+        46.3,
+        49.4
+      ],
+      "endIntervals": [
+        29.2,
+        39.7,
+        45.9,
+        46.2
+      ],
+      "over50": 0,
+      "over100": 0,
+      "gpu": [
+        17.72,
+        18.21,
+        18.42,
+        18.42
+      ],
+      "cpu": [
+        24.8,
+        31.8,
+        36.2,
+        39.5
+      ],
+      "calls": [
+        346,
+        375,
+        375,
+        375
+      ],
+      "vehicle": [
+        4.6,
+        9.5,
+        11.3,
+        13
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0,
+        0.1,
+        0.1
+      ],
+      "fires": 11.139737991266376,
+      "collapses": 0,
+      "ruins": 16,
+      "fxFrames": 229,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "end",
+      "n": 98,
+      "intervals": [
+        29.9,
+        41.4,
+        55.5,
+        55.5
+      ],
+      "endIntervals": [
+        29.4,
+        40,
+        41.6,
+        41.6
+      ],
+      "over50": 2,
+      "over100": 0,
+      "gpu": [
+        18.38,
+        20.61,
+        20.61,
+        20.61
+      ],
+      "cpu": [
+        23.3,
+        30.5,
+        33.1,
+        33.1
+      ],
+      "calls": [
+        347,
+        348,
+        348,
+        348
+      ],
+      "vehicle": [
+        3.6,
+        10.3,
+        10.8,
+        10.8
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0,
+        0.1,
+        0.1
+      ],
+      "fires": 0,
+      "collapses": 0,
+      "ruins": 16,
+      "fxFrames": 99,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "instrumented": [
+    {
+      "phase": "city",
+      "links": [],
+      "glSlow": [],
+      "slow": [
+        [
+          472,
+          83.8
+        ],
+        [
+          640,
+          55.2
+        ],
+        [
+          696,
+          88.1
+        ],
+        [
+          1444,
+          78.3
+        ],
+        [
+          2673,
+          67
+        ],
+        [
+          2794,
+          56.6
+        ]
+      ],
+      "n": 106,
+      "intervals": [
+        28.3,
+        55.2,
+        83.8,
+        88.1
+      ],
+      "endIntervals": [
+        28.8,
+        48.4,
+        78.3,
+        78.3
+      ],
+      "over50": 6,
+      "over100": 0,
+      "gpu": [
+        19.37,
+        27.68,
+        27.68,
+        27.68
+      ],
+      "cpu": [
+        19.2,
+        33.7,
+        66.6,
+        66.6
+      ],
+      "calls": [
+        277,
+        277,
+        277,
+        277
+      ],
+      "vehicle": [
+        1.7,
+        7.2,
+        29.7,
+        29.7
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "fires": 0,
+      "collapses": 0,
+      "fxFrames": 0,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "begin",
+      "links": [
+        [
+          17,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ],
+        [
+          465,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ],
+        [
+          916,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ],
+        [
+          1626,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ]
+      ],
+      "glSlow": [
+        [
+          17,
+          "getProgramParameter",
+          445.3,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ],
+        [
+          465,
+          "getProgramParameter",
+          448.8,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ],
+        [
+          916,
+          "getProgramParameter",
+          708.6,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ],
+        [
+          1626,
+          "getProgramParameter",
+          305.4,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ]
+      ],
+      "slow": [
+        [
+          1,
+          1949.7
+        ],
+        [
+          1950,
+          53.5
+        ],
+        [
+          2391,
+          69
+        ],
+        [
+          2834,
+          85.6
+        ],
+        [
+          4677,
+          75.3
+        ]
+      ],
+      "n": 94,
+      "intervals": [
+        31,
+        53.5,
+        1949.7,
+        1949.7
+      ],
+      "endIntervals": [
+        31,
+        53.5,
+        1949.7,
+        1949.7
+      ],
+      "over50": 5,
+      "over100": 1,
+      "gpu": [
+        19.77,
+        23.96,
+        23.96,
+        23.96
+      ],
+      "cpu": [
+        20.4,
+        27.8,
+        39.5,
+        39.5
+      ],
+      "calls": [
+        283,
+        285,
+        285,
+        285
+      ],
+      "vehicle": [
+        2.1,
+        6.9,
+        9.8,
+        9.8
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 4,
+      "impacts": [
+        0,
+        0.1,
+        0.3,
+        0.3
+      ],
+      "fires": 0,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 95,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "1",
+      "links": [
+        [
+          25,
+          "||"
+        ],
+        [
+          83,
+          "|:#define GROUND_FIRE|:#define GROUND_FIRE:uStrength"
+        ]
+      ],
+      "glSlow": [
+        [
+          25,
+          "getProgramParameter",
+          55,
+          "||"
+        ],
+        [
+          83,
+          "getProgramParameter",
+          98.8,
+          "|:#define GROUND_FIRE|:#define GROUND_FIRE:uStrength"
+        ]
+      ],
+      "slow": [
+        [
+          0,
+          187.9
+        ],
+        [
+          2564,
+          87.3
+        ],
+        [
+          2870,
+          97.4
+        ]
+      ],
+      "n": 92,
+      "intervals": [
+        32.4,
+        46.7,
+        187.9,
+        187.9
+      ],
+      "endIntervals": [
+        32.4,
+        46.7,
+        97.4,
+        97.4
+      ],
+      "over50": 3,
+      "over100": 1,
+      "gpu": [
+        21.18,
+        21.59,
+        21.59,
+        21.59
+      ],
+      "cpu": [
+        20.9,
+        26.8,
+        72.2,
+        72.2
+      ],
+      "calls": [
+        291,
+        295,
+        295,
+        295
+      ],
+      "vehicle": [
+        2.2,
+        7.5,
+        8.2,
+        8.2
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 2,
+      "impacts": [
+        0,
+        0.1,
+        0.1,
+        0.1
+      ],
+      "fires": 1,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 93,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "1",
+      "links": [],
+      "glSlow": [],
+      "slow": [
+        [
+          573,
+          53.9
+        ],
+        [
+          627,
+          92.3
+        ]
+      ],
+      "n": 92,
+      "intervals": [
+        34.8,
+        43.8,
+        92.3,
+        92.3
+      ],
+      "endIntervals": [
+        34.7,
+        42.8,
+        44.8,
+        44.8
+      ],
+      "over50": 2,
+      "over100": 0,
+      "gpu": [
+        22.8,
+        23.41,
+        23.41,
+        23.41
+      ],
+      "cpu": [
+        23.3,
+        27.8,
+        30.8,
+        30.8
+      ],
+      "calls": [
+        301,
+        301,
+        301,
+        301
+      ],
+      "vehicle": [
+        4.7,
+        10.4,
+        12.2,
+        12.2
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0.1,
+        0.1,
+        0.1
+      ],
+      "fires": 1,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 93,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "shot",
+      "links": [
+        [
+          78,
+          "|:aGround|:uLampMap:uFogFar"
+        ],
+        [
+          374,
+          "|:startPoint|:uFogFar"
+        ],
+        [
+          458,
+          "||"
+        ]
+      ],
+      "glSlow": [
+        [
+          78,
+          "getProgramParameter",
+          294.3,
+          "|:aGround|:uLampMap:uFogFar"
+        ],
+        [
+          374,
+          "getProgramParameter",
+          26.8,
+          "|:startPoint|:uFogFar"
+        ],
+        [
+          458,
+          "getProgramParameter",
+          62.4,
+          "||"
+        ]
+      ],
+      "slow": [
+        [
+          41,
+          369.1
+        ],
+        [
+          410,
+          120.5
+        ],
+        [
+          574,
+          52.4
+        ],
+        [
+          2010,
+          183.4
+        ],
+        [
+          3971,
+          81.7
+        ],
+        [
+          4508,
+          58.7
+        ]
+      ],
+      "n": 125,
+      "intervals": [
+        37.8,
+        49.3,
+        183.4,
+        369.1
+      ],
+      "endIntervals": [
+        37.6,
+        46.2,
+        81.7,
+        183.4
+      ],
+      "over50": 6,
+      "over100": 3,
+      "gpu": [
+        23.12,
+        25.16,
+        25.16,
+        25.16
+      ],
+      "cpu": [
+        24,
+        32.7,
+        44.9,
+        110.5
+      ],
+      "calls": [
+        333,
+        337,
+        337,
+        337
+      ],
+      "vehicle": [
+        5.4,
+        9.9,
+        11.2,
+        11.5
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 3,
+      "impacts": [
+        0,
+        0.1,
+        6.6,
+        14.8
+      ],
+      "fires": 26.404761904761905,
+      "collapses": 25,
+      "ruins": 16,
+      "fxFrames": 126,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "shot2",
+      "links": [],
+      "glSlow": [],
+      "slow": [
+        [
+          1066,
+          50.4
+        ],
+        [
+          3498,
+          55.3
+        ],
+        [
+          3636,
+          50.5
+        ],
+        [
+          3686,
+          50.9
+        ],
+        [
+          3737,
+          50.4
+        ],
+        [
+          3837,
+          50.3
+        ]
+      ],
+      "n": 145,
+      "intervals": [
+        37.8,
+        49.1,
+        50.9,
+        55.3
+      ],
+      "endIntervals": [
+        37.6,
+        49.4,
+        50.9,
+        55.3
+      ],
+      "over50": 6,
+      "over100": 0,
+      "gpu": [
+        21.99,
+        24.88,
+        24.88,
+        24.88
+      ],
+      "cpu": [
+        23.4,
+        34.1,
+        38.3,
+        39.6
+      ],
+      "calls": [
+        338,
+        341,
+        344,
+        344
+      ],
+      "vehicle": [
+        6,
+        9.6,
+        11.4,
+        12.2
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0.1,
+        4.7,
+        7.1
+      ],
+      "fires": 25.034246575342465,
+      "collapses": 9,
+      "ruins": 32,
+      "fxFrames": 146,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "shot2",
+      "links": [],
+      "glSlow": [],
+      "slow": [
+        [
+          3559,
+          82.4
+        ]
+      ],
+      "n": 166,
+      "intervals": [
+        32.4,
+        41.1,
+        46.2,
+        82.4
+      ],
+      "endIntervals": [
+        31.6,
+        38.3,
+        44.3,
+        82.4
+      ],
+      "over50": 1,
+      "over100": 0,
+      "gpu": [
+        20.67,
+        22.6,
+        23.1,
+        23.1
+      ],
+      "cpu": [
+        20.6,
+        25.9,
+        28.2,
+        29.1
+      ],
+      "calls": [
+        332,
+        332,
+        332,
+        332
+      ],
+      "vehicle": [
+        4,
+        9.6,
+        11.1,
+        11.6
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0,
+        0.1,
+        2.3
+      ],
+      "fires": 13.491017964071856,
+      "collapses": 7,
+      "ruins": 36,
+      "fxFrames": 167,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "end",
+      "links": [],
+      "glSlow": [],
+      "slow": [
+        [
+          632,
+          106.3
+        ],
+        [
+          842,
+          88.2
+        ],
+        [
+          4157,
+          52.1
+        ]
+      ],
+      "n": 179,
+      "intervals": [
+        32.8,
+        40.7,
+        88.2,
+        106.3
+      ],
+      "endIntervals": [
+        32.7,
+        38.5,
+        41.6,
+        52.1
+      ],
+      "over50": 3,
+      "over100": 1,
+      "gpu": [
+        20.73,
+        21.79,
+        21.79,
+        21.79
+      ],
+      "cpu": [
+        21.9,
+        28.2,
+        29.1,
+        41.8
+      ],
+      "calls": [
+        320,
+        320,
+        320,
+        320
+      ],
+      "vehicle": [
+        3.2,
+        8.8,
+        9.8,
+        12.7
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0.1,
+        0.1,
+        0.1
+      ],
+      "fires": 4.5777777777777775,
+      "collapses": 0,
+      "ruins": 36,
+      "fxFrames": 180,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "prewarmed": [
+    {
+      "phase": "city",
+      "links": [],
+      "glSlow": [],
+      "slow": [
+        [
+          2448,
+          65.8
+        ],
+        [
+          2775,
+          101.9
+        ],
+        [
+          2877,
+          51.2
+        ]
+      ],
+      "n": 99,
+      "intervals": [
+        30.8,
+        44.6,
+        101.9,
+        101.9
+      ],
+      "endIntervals": [
+        33.1,
+        51.2,
+        101.9,
+        101.9
+      ],
+      "over50": 3,
+      "over100": 1,
+      "gpu": [
+        20.91,
+        25.82,
+        25.82,
+        25.82
+      ],
+      "cpu": [
+        22.2,
+        44.6,
+        96.1,
+        96.1
+      ],
+      "calls": [
+        278,
+        278,
+        278,
+        278
+      ],
+      "vehicle": [
+        2.1,
+        6.3,
+        47.5,
+        47.5
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "fires": 0,
+      "collapses": 0,
+      "fxFrames": 0,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "prime",
+      "links": [
+        [
+          29,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ],
+        [
+          29,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ],
+        [
+          30,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ],
+        [
+          31,
+          "|:#define BROKEN_STREETS:aGround|:#define BROKEN_STREETS:uBrokenStreet:uLampMap:uFogFar"
+        ],
+        [
+          32,
+          "|:aGround|:uLampMap:uFogFar"
+        ]
+      ],
+      "glSlow": [],
+      "slow": [],
+      "n": 105,
+      "intervals": [
+        32,
+        38.7,
+        41.6,
+        43.7
+      ],
+      "endIntervals": [
+        31.7,
+        38.8,
+        43.7,
+        43.7
+      ],
+      "over50": 0,
+      "over100": 0,
+      "gpu": [
+        21.7,
+        22.89,
+        22.89,
+        22.89
+      ],
+      "cpu": [
+        21.5,
+        29.4,
+        31.5,
+        31.5
+      ],
+      "calls": [
+        278,
+        278,
+        278,
+        278
+      ],
+      "vehicle": [
+        2.2,
+        6.7,
+        7.7,
+        7.7
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 5,
+      "impacts": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "fires": 0,
+      "collapses": 0,
+      "fxFrames": 0,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "begin",
+      "links": [],
+      "glSlow": [
+        [
+          3122,
+          "drawElements",
+          6.9,
+          null
+        ]
+      ],
+      "slow": [
+        [
+          1599,
+          66.2
+        ]
+      ],
+      "n": 129,
+      "intervals": [
+        31.5,
+        39.2,
+        43.1,
+        66.2
+      ],
+      "endIntervals": [
+        32.7,
+        40.9,
+        66.2,
+        66.2
+      ],
+      "over50": 1,
+      "over100": 0,
+      "gpu": [
+        19.98,
+        21.04,
+        21.04,
+        21.04
+      ],
+      "cpu": [
+        21.9,
+        30.2,
+        55.1,
+        55.1
+      ],
+      "calls": [
+        289,
+        290,
+        290,
+        290
+      ],
+      "vehicle": [
+        5.9,
+        10.5,
+        13.6,
+        13.6
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0.1,
+        0.3,
+        0.3
+      ],
+      "fires": 0,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 130,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "1",
+      "links": [
+        [
+          19,
+          "||"
+        ],
+        [
+          175,
+          "|:#define GROUND_FIRE|:#define GROUND_FIRE:uStrength"
+        ]
+      ],
+      "glSlow": [
+        [
+          19,
+          "getProgramParameter",
+          153.3,
+          "||"
+        ],
+        [
+          175,
+          "getProgramParameter",
+          110.8,
+          "|:#define GROUND_FIRE|:#define GROUND_FIRE:uStrength"
+        ]
+      ],
+      "slow": [
+        [
+          1,
+          291.2
+        ]
+      ],
+      "n": 88,
+      "intervals": [
+        34.1,
+        43.9,
+        291.2,
+        291.2
+      ],
+      "endIntervals": [
+        34.8,
+        43,
+        45.8,
+        45.8
+      ],
+      "over50": 1,
+      "over100": 1,
+      "gpu": [
+        23.08,
+        23.73,
+        23.73,
+        23.73
+      ],
+      "cpu": [
+        22.8,
+        28.5,
+        49,
+        49
+      ],
+      "calls": [
+        295,
+        296,
+        296,
+        296
+      ],
+      "vehicle": [
+        5.2,
+        8.8,
+        10.5,
+        10.5
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 2,
+      "impacts": [
+        0,
+        0.1,
+        0.1,
+        0.1
+      ],
+      "fires": 1,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 89,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "1",
+      "links": [],
+      "glSlow": [
+        [
+          1406,
+          "drawElements",
+          3.8,
+          null
+        ]
+      ],
+      "slow": [],
+      "n": 97,
+      "intervals": [
+        33.8,
+        41,
+        44.9,
+        44.9
+      ],
+      "endIntervals": [
+        32.9,
+        40.7,
+        41.7,
+        41.7
+      ],
+      "over50": 0,
+      "over100": 0,
+      "gpu": [
+        22.95,
+        23.63,
+        23.63,
+        23.63
+      ],
+      "cpu": [
+        22.2,
+        28.1,
+        32,
+        32
+      ],
+      "calls": [
+        303,
+        303,
+        303,
+        303
+      ],
+      "vehicle": [
+        3.4,
+        8.7,
+        11.1,
+        11.1
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0.1,
+        0.1,
+        0.1
+      ],
+      "fires": 1,
+      "collapses": 0,
+      "ruins": 0,
+      "fxFrames": 98,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "shot",
+      "links": [
+        [
+          129,
+          "||"
+        ],
+        [
+          184,
+          "|:startPoint|:uFogFar"
+        ]
+      ],
+      "glSlow": [
+        [
+          129,
+          "getProgramParameter",
+          53,
+          "||"
+        ],
+        [
+          184,
+          "getProgramParameter",
+          25.5,
+          "|:startPoint|:uFogFar"
+        ],
+        [
+          4076,
+          "drawElements",
+          11.6,
+          null
+        ],
+        [
+          4789,
+          "drawElementsInstanced",
+          3.2,
+          null
+        ],
+        [
+          4877,
+          "drawArrays",
+          15.8,
+          null
+        ],
+        [
+          5040,
+          "drawElementsInstanced",
+          6.1,
+          null
+        ],
+        [
+          5330,
+          "drawElements",
+          3.7,
+          null
+        ]
+      ],
+      "slow": [
+        [
+          40,
+          178.9
+        ],
+        [
+          219,
+          51.6
+        ],
+        [
+          271,
+          51.9
+        ],
+        [
+          2083,
+          110.6
+        ],
+        [
+          3232,
+          59.6
+        ],
+        [
+          3292,
+          57.3
+        ],
+        [
+          3638,
+          56.3
+        ],
+        [
+          3915,
+          52.2
+        ],
+        [
+          4008,
+          99.9
+        ],
+        [
+          4108,
+          74
+        ]
+      ],
+      "n": 115,
+      "intervals": [
+        41.2,
+        74,
+        178.9,
+        245.3
+      ],
+      "endIntervals": [
+        41.5,
+        74,
+        245.3,
+        245.3
+      ],
+      "over50": 22,
+      "over100": 4,
+      "gpu": [
+        23.87,
+        34.91,
+        49.02,
+        49.02
+      ],
+      "cpu": [
+        27.7,
+        63.1,
+        146.3,
+        146.3
+      ],
+      "calls": [
+        333,
+        334,
+        337,
+        337
+      ],
+      "vehicle": [
+        6,
+        11.6,
+        73.6,
+        73.6
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 2,
+      "impacts": [
+        0,
+        1.2,
+        8.5,
+        57.1
+      ],
+      "fires": 23.413793103448278,
+      "collapses": 22,
+      "ruins": 16,
+      "fxFrames": 116,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "shot2",
+      "links": [],
+      "glSlow": [
+        [
+          130,
+          "drawElementsInstanced",
+          5.2,
+          null
+        ]
+      ],
+      "slow": [
+        [
+          -66,
+          66.3
+        ],
+        [
+          0,
+          86.7
+        ],
+        [
+          87,
+          154.3
+        ],
+        [
+          241,
+          115.8
+        ],
+        [
+          357,
+          81.6
+        ],
+        [
+          487,
+          55.4
+        ],
+        [
+          591,
+          61.7
+        ],
+        [
+          744,
+          52.1
+        ],
+        [
+          796,
+          66
+        ],
+        [
+          862,
+          50.3
+        ]
+      ],
+      "n": 146,
+      "intervals": [
+        31.8,
+        64,
+        115.8,
+        154.3
+      ],
+      "endIntervals": [
+        30.6,
+        54.3,
+        68.2,
+        68.9
+      ],
+      "over50": 23,
+      "over100": 2,
+      "gpu": [
+        19.16,
+        32.16,
+        32.16,
+        32.16
+      ],
+      "cpu": [
+        23,
+        42.4,
+        49.6,
+        60
+      ],
+      "calls": [
+        350,
+        350,
+        350,
+        350
+      ],
+      "vehicle": [
+        3.8,
+        8.4,
+        10.9,
+        10.9
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0.1,
+        3.3,
+        6.4
+      ],
+      "fires": 33.136054421768705,
+      "collapses": 16,
+      "ruins": 32,
+      "fxFrames": 147,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "shot2",
+      "links": [],
+      "glSlow": [],
+      "slow": [],
+      "n": 197,
+      "intervals": [
+        27.2,
+        35.2,
+        37.9,
+        42.8
+      ],
+      "endIntervals": [
+        27,
+        35,
+        36.5,
+        42.8
+      ],
+      "over50": 0,
+      "over100": 0,
+      "gpu": [
+        17.48,
+        18.85,
+        18.85,
+        18.85
+      ],
+      "cpu": [
+        19.9,
+        24.2,
+        26.6,
+        28.4
+      ],
+      "calls": [
+        334,
+        339,
+        339,
+        339
+      ],
+      "vehicle": [
+        2.5,
+        5.6,
+        7.7,
+        8.1
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0.1,
+        0.1,
+        1.3
+      ],
+      "fires": 16.88888888888889,
+      "collapses": 7,
+      "ruins": 36,
+      "fxFrames": 198,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "phase": "end",
+      "links": [],
+      "glSlow": [],
+      "slow": [
+        [
+          539,
+          103.9
+        ],
+        [
+          5568,
+          62.1
+        ]
+      ],
+      "n": 210,
+      "intervals": [
+        27.8,
+        37.2,
+        40.7,
+        103.9
+      ],
+      "endIntervals": [
+        27.5,
+        35.4,
+        39.8,
+        62.1
+      ],
+      "over50": 2,
+      "over100": 1,
+      "gpu": [
+        17.92,
+        20.25,
+        20.25,
+        20.25
+      ],
+      "cpu": [
+        19.6,
+        25.9,
+        31.7,
+        51.2
+      ],
+      "calls": [
+        329,
+        341,
+        341,
+        341
+      ],
+      "vehicle": [
+        2,
+        7.7,
+        9.8,
+        10.1
+      ],
+      "queue": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "scene": {
+        "renderScale": 0.88,
+        "format": "rgba16f",
+        "samples": 0,
+        "passes": 4,
+        "bloom": true
+      },
+      "uniqueLinks": 0,
+      "impacts": [
+        0,
+        0,
+        0.1,
+        0.1
+      ],
+      "fires": 4.436018957345971,
+      "collapses": 0,
+      "ruins": 36,
+      "fxFrames": 211,
+      "botCount": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

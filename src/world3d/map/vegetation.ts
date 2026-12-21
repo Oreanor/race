@@ -13,11 +13,11 @@ import { LAMP_HEAD, lampGeometry, railMastGeometry, STREET_PAINT } from './stree
 import { instanceGroups } from './instanceGroups.ts';
 import { floraExtent } from './propCulling.ts';
 
-type RoofGroup = { mask: number; bounds: number[]; data: InstanceSet; shown: boolean };
+type RoofGroup = { mask: number; bounds: number[]; data: InstanceSet; shown?: boolean; slot: number };
 const roofGroups = new WeakMap<THREE.InstancedMesh, RoofGroup[]>();
 /** Alternate roof skins and the distance selector repack these matrices into the live mesh. */
-export function roofMatrices(mesh: THREE.InstancedMesh) {
-  return roofGroups.get(mesh)?.map(group => group.data.matrices) ?? [];
+export function roofBatches(mesh: THREE.InstancedMesh) {
+  return roofGroups.get(mesh);
 }
 
 // Keep one draw per roof prop type. Repack only when a cell enters or
@@ -33,7 +33,9 @@ function selectRoofGroups(mesh: THREE.InstancedMesh, groups: RoofGroup[], reach:
   if (!changed) return;
   const ground = mesh.geometry.getAttribute('iGround') as THREE.InstancedBufferAttribute;
   let count = 0;
-  for (const { shown, data } of groups) {
+  for (const group of groups) {
+    const { shown, data } = group;
+    group.slot = shown ? count : -1;
     if (!shown) continue;
     mesh.instanceMatrix.array.set(data.matrices, count * 16);
     ground.array.set(data.ground, count);
@@ -366,7 +368,7 @@ export class VegetationRenderer {
    * the small ones shrink away before their batches are hidden at that scale.
    */
   setFloraScale(scale: number) {
-    const hide = FLORA_SMALL_HIDE / Math.max(1, scale);
+    const hide = FLORA_SMALL_HIDE / Math.max(0.75, scale);
     this.smallFade.value.set(hide * FLORA_SMALL_SHRINK, hide * 0.96);
   }
   /** the soft cone of light under every classic lamp head, shown at night */
@@ -454,12 +456,13 @@ export class VegetationRenderer {
       // Roof props are static. Only submit batches that can reach the shader's
       // fade radius. Keep interactive street props in their original slot order.
       const groups = Array.from(instanceGroups(set, metersScale, 256, set.skinMask),
-        ({ data, bounds, mask }) => ({ data, bounds, mask, shown: true }));
+        ({ data, bounds, mask }) => ({ data, bounds, mask, slot: -1 }));
       const [mesh] = this.instanced(kind, this.geometries[kind], this.materials[kind], {
         count: set.count, matrices: set.matrices.slice(), colors: set.colors?.slice(), ground: set.ground.slice(),
       });
       roofGroups.set(mesh, groups);
-      if (set.skinMask) selectRoofGroups(mesh, groups, Infinity, this.skinBit);
+      // The first upload must follow the same group order as later skin swaps.
+      selectRoofGroups(mesh, groups, Infinity, this.skinBit ?? 1);
       out.push(mesh);
     }
     return out;

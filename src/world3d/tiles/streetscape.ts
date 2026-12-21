@@ -240,10 +240,13 @@ export function planStreets(
 
   // Keep the open space of squares, platforms and sports fields clear too.
   const blocks = new Grid<Pt[]>(40 * toMerc);
+  // A mapped artwork may be a relief on a wall. Only freestanding pieces
+  // have room for the generic statue, its pedestal and their collision.
+  const buildings = new Map<Pt[], Pt[][]>();
   const railAccess = new Set<Pt[]>();
   const paved = (features.transportation ?? []).filter(f => f.geometry.type.endsWith('Polygon'));
   const facilities = (features.landuse ?? []).filter(f => /^(pitch|playground|stadium|parking)$/.test(String(f.properties?.class)));
-  const blockArea = (f: MapFeature) => {
+  const blockArea = (f: MapFeature, building = false) => {
     const g = f.geometry;
     const polys = g.type === 'Polygon' ? [g.coordinates as number[][][]] : g.type === 'MultiPolygon' ? g.coordinates as number[][][][] : [];
     for (const poly of polys) {
@@ -252,6 +255,8 @@ export function planStreets(
       // Platform paving and unoccupied station outlines reserve space
       // against street furniture, but may carry the railway's own masts.
       const tags = f.properties;
+      if (building && context.furniture?.monuments.length && !tags?.hide_3d)
+        buildings.set(ring, poly.length > 1 ? poly.slice(1).map(hole => hole.map(local)) : []);
       if (tags && (tags.subclass === 'platform' || tags.hide_3d || poly.length === 1 && context.stationCover?.(tags, ring))) railAccess.add(ring);
       let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
       for (const [x, z] of ring) { x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z); }
@@ -259,7 +264,8 @@ export function planStreets(
       blocks.addBox(x0 - pad, z0 - pad, x1 + pad, z1 + pad, ring);
     }
   };
-  for (const f of [...(features.building ?? []), ...(features.water ?? []), ...paved, ...facilities]) blockArea(f);
+  for (const f of features.building ?? []) blockArea(f, true);
+  for (const f of [...(features.water ?? []), ...paved, ...facilities]) blockArea(f);
 
   // roads: lines with their half width (mercator meters)
   const roads: Road[] = [];
@@ -391,7 +397,21 @@ export function planStreets(
     reserve(p, r);
     return true;
   };
-  const monuments = (context.furniture?.monuments ?? []).filter(p => fixed(p, Math.hypot(...MONUMENTS[monumentAt(p.seed)].half)));
+  const monuments = (context.furniture?.monuments ?? []).filter(p => {
+    const radius = Math.hypot(...MONUMENTS[monumentAt(p.seed)].half);
+    // Include projecting lintels and canopies. Keep open courtyards and
+    // pedestrian plazas available, even inside a closed outer outline.
+    const gap = (radius + 1.2) * toMerc;
+    const near = (ring: Pt[]) => ring.some((a, i) =>
+      segmentDistance(p.x, p.z, a, ring[(i + 1) % ring.length]) < gap);
+    for (const ring of blocks.at(p.x, p.z)) {
+      const holes = buildings.get(ring);
+      if (!holes) continue;
+      if (near(ring)) return false;
+      if (insideRing(p.x, p.z, ring) && !holes.some(h => insideRing(p.x, p.z, h) && !near(h))) return false;
+    }
+    return fixed(p, radius);
+  });
   const fountains = (context.furniture?.fountains ?? []).filter(p => fixed(p, 3.1));
   const fits = (p: Lamp, r: number, kerb: number, width: number, deck = false, footGap = kerb) =>
     inTile(p.x, p.z) && available(p.x, p.z, r, deck) && clearOfRails(p.x, p.z, width)
@@ -668,6 +688,37 @@ export function planStreets(
   // Connect an actual entrance to a nearby mapped footway. A path must meet
   // the full width of the landing. Stop beneath its near edge, never at the
   // road centreline, and skip ground that is already paved or obstructed.
+  // Stop at the first traffic lane. On a skew footway let the whole
+  // width meet the higher paving so no wedge of lawn cuts the exit.
+  const forecourt = (x:number,z:number,nx:number,nz:number,width:number,grade:(x:number,z:number)=>number) => {
+    const half=width*.5*toMerc, samples=Math.ceil(width/.7);
+    let end=0;
+    for(let i=1;i<=32;i++) {
+      const d=i*.25*toMerc, px=x+nx*d, pz=z+nz*d;
+      if(!clearOfRails(px,pz,width/2) || !available(px,pz,width/2,true)) break;
+      let blocked=false, traffic=false, covered=true;
+      for(let j=0;j<=samples;j++) {
+        const side=half*(2*j/samples-1);
+        const qx=px+nz*side, qz=pz-nx*side;
+        if(!inTile(qx,qz) || blocks.at(qx,qz).some(ring=>insideRing(qx,qz,ring)) ||
+          Math.abs(grade(qx,qz)-grade(x+nz*side,z-nx*side))>.05+.15*i*.25) {
+          blocked=true;
+          break;
+        }
+        let walk=false;
+        for(const s of segs.at(qx,qz)) {
+          if(segmentDistance(qx,qz,s.a,s.b)>s.half) continue;
+          if(s.walk) walk=true;
+          else traffic=true;
+        }
+        covered &&= walk;
+      }
+      if(blocked) break;
+      end=d;
+      if(traffic || covered) break;
+    }
+    return end<.5*toMerc ? null : {x:x+nx*end,z:z+nz*end,half};
+  };
   const entranceWalk = (x: number, z: number, nx: number, nz: number, width: number, court = false) => {
     const half = width * .5 * toMerc;
     let end = Infinity, edge = Infinity;
@@ -709,5 +760,5 @@ export function planStreets(
     && clear(x, z, 4.5 * toMerc, BED_CLEARANCE * toMerc, undefined, false, 2.4 * toMerc)
     && clearOfRails(x, z, 3) && available(x, z, 2.1);
   return { plants, lamps, shelters, bins, dumpsters, monuments, fountains,
-    clearOfRails, available, reserveLine, placeMast, fenceFits, facesStreet, entranceWalk, prepareCourts, bedFits };
+    clearOfRails, available, reserveLine, placeMast, fenceFits, facesStreet, entranceWalk, forecourt, prepareCourts, bedFits };
 }

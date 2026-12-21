@@ -9,6 +9,7 @@ import { raceLiveries } from './raceLiveries.ts';
 import { eightiesLiveries } from './eightiesLiveries.ts';
 import { timeMachineLivery } from './timeMachineLivery.ts';
 import { havalLivery } from './havalLivery.ts';
+import { hellcatLivery } from './hellcatLivery.ts';
 import { noteLivery } from './noteLivery.ts';
 import { markingTools } from './vehicleMarkings.ts';
 import { decalSwitch } from './garagePaint.ts';
@@ -67,7 +68,7 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
   const windows = paintedWindows(file);
   const f40 = file === 'ferrari-f40.glb';
   const matte = file === 'optimus.glb' || file === 'fire-truck-no5.glb' || file === 'howler.glb' || file === 'supra-82.glb'
-    || file === 'haval-f7.glb' || file === 'nissan-note.glb' || file === 'gaz-24-militia.glb'
+    || file === 'dodge-hellcat.glb' || file === 'haval-f7.glb' || file === 'nissan-note.glb' || file === 'gaz-24-militia.glb'
     ? 'diffuse' : f40 || file === 'double-decker.glb';
   return {
     key: file,
@@ -457,7 +458,7 @@ const supraPaint = /* glsl */ `{
   diffuseColor.rgb *= base;
 }`;
 
-const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries, ...timeMachineLivery, ...havalLivery, ...noteLivery };
+const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries, ...timeMachineLivery, ...havalLivery, ...hellcatLivery, ...noteLivery };
 const schemes: Record<string, { color: string; paint: string; decals?: boolean }> = {
   ...projected,
   'mustang-65.glb': { color: '#0a3984', paint: mustangPaint(true), decals: true },

@@ -37,6 +37,7 @@ const lenses: Record<string, Lenses> = {
   '/models/bmw-m3-e30.glb': [141, 136, 462, 462, 440.1, 440.0],
   '/models/vw-passat-b3.glb': [115, 140, 460, 460, 456.7, 456.7],
   '/models/haval-f7.glb': [143, 206, 445.8, 445.8, 444.4, 444.4],
+  '/models/dodge-hellcat.glb': [149, 138, 456, 456, 456, 456],
   '/models/nissan-note.glb': [158, 200, 417.1, 417.1, 413.5, 413.5],
 };
 

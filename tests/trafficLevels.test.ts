@@ -10,6 +10,70 @@ function road(coordinates: Position[], tags: Record<string, unknown> = {}) {
 const west = at(-150, 0), east = at(150, 0), north = at(0, 150), south = at(0, -150), origin = at(0, 0);
 const through = road([west, origin, east]);
 
+test('kerb candidates keep order at the cache edge, across uploads, pruning and changes of side', () => {
+  const network = new TrafficRoadNetwork();
+  const lines = Array.from({length: 35}, (_,i)=>road([at(i*60,-350),at(i*60,350)]));
+  network.addFeatures(lines.slice(0,30));
+  network.flushRebuild();
+  const check = (x: number, radius: number) => {
+    const actual = network.kerbSpots(at(x,0),radius);
+    network['kerbArea'] = undefined;
+    assert.deepEqual(network.kerbSpots(at(x,0),radius), actual);
+    assert.ok(actual.length);
+  };
+  for (const x of [0,85,119,124,305,1220]) check(x,700);
+  network.addFeatures(lines.slice(30));
+  check(1250,700);
+  network.side = -1;
+  check(1250,680);
+  network.prune(at(1250,0),450);
+  check(1250,700);
+});
+
+test('alternating routes and a cancelled search cannot reuse stale predecessors', () => {
+  const network = new TrafficRoadNetwork();
+  const roads = [road(Array.from({length:101},(_,i)=>at(3*i-150,0))),
+    road(Array.from({length:101},(_,i)=>at(0,3*i-150)))];
+  network.addFeatures(roads);
+  network.flushRebuild();
+  const first = route(network,west,north);
+  assert.ok(first && first.length>1);
+  for(let i=0;i<5;i++){
+    const start=network.nearest(south)!;
+    network.route(start.id,0,i,east,-Infinity);
+    network.route(start.id,0,i);
+    assert.deepEqual(route(network,west,north),first);
+    network.prune(at(5000,5000),200);
+    network.addFeatures(roads);
+    network.flushRebuild();
+    assert.deepEqual(route(network,west,north),first);
+  }
+});
+
+test('seeded traffic picks preserve graph order through pruning and a subsequent upload', () => {
+  const network = new TrafficRoadNetwork();
+  const lines = Array.from({length:42},(_,i)=>road([at(-490,i*40),at(490,i*40)]));
+  const check = () => {
+    network.flushRebuild();
+    const nodes = [...network['nodes'].values()];
+    const excluded = new Set(nodes.slice(30,60).map(n=>n.id));
+    const stride = Math.max(1,Math.floor(nodes.length/900));
+    for (let seed=-5;seed<50;seed++) {
+      const candidates = nodes.filter((n,i)=>i%stride===Math.abs(seed)%stride && !excluded.has(n.id));
+      const near = candidates.filter(n=>metersBetween(n.position,origin)<=500).slice(0,48);
+      assert.equal(network.randomAway(origin,excluded,0,500,seed),near[Math.abs(seed)%near.length]);
+      const loose = candidates.filter(n=>metersBetween(n.position,origin)>=90).slice(0,48);
+      assert.equal(network.randomAway(origin,excluded,9000,9100,seed),loose[Math.abs(seed)%loose.length]);
+    }
+  };
+  network.addFeatures(lines);
+  check();
+  network.prune(origin,600);
+  check();
+  network.addFeatures(lines.slice(25));
+  check();
+});
+
 function route(network: TrafficRoadNetwork, from: Position, to: Position) {
   const start = network.nearest(from);
   assert.ok(start);

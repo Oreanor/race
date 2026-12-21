@@ -1,0 +1,2922 @@
+{
+  "date": "2026-12-21",
+  "browser": "Edge 1440x900 DPR 1 fixed, AMD Radeon Graphics. Frame times in ms. CPU and GL probes have overhead. Runs are not synchronised.",
+  "batches": {
+    "before": [
+      {
+        "frames": 73,
+        "p95": 47,
+        "max": 49.7,
+        "cpu": 42.4,
+        "draw": 29.2,
+        "gpu": 24.52,
+        "calls": 771,
+        "bytes": 21272,
+        "groundDraws": 0,
+        "geometries": 0,
+        "first": {
+          "t": 0.8,
+          "ms": 37,
+          "cpu": 35.2,
+          "gap": 1.8,
+          "vehicle": 5.3,
+          "gpuWindow": 21.25,
+          "stages": [
+            [
+              "perf.stage.draw",
+              19.3
+            ],
+            [
+              "perf.stage.scene",
+              6.2
+            ],
+            [
+              "perf.stage.layers",
+              5.5
+            ]
+          ],
+          "uploads": [13, 21272, 0]
+        },
+        "links": 0,
+        "run": 0,
+        "count": 0
+      },
+      {
+        "frames": 65,
+        "p95": 51,
+        "max": 54.4,
+        "cpu": 45.9,
+        "draw": 29.4,
+        "gpu": 26.77,
+        "calls": 802,
+        "bytes": 23872,
+        "groundDraws": 8,
+        "geometries": 8,
+        "first": {
+          "t": 0.6,
+          "ms": 45.5,
+          "cpu": 41.4,
+          "gap": 4.1,
+          "vehicle": 7.6,
+          "gpuWindow": 23.69,
+          "stages": [
+            [
+              "perf.stage.draw",
+              20.3
+            ],
+            [
+              "perf.stage.game",
+              7.8
+            ],
+            [
+              "perf.stage.layers",
+              7.8
+            ]
+          ],
+          "uploads": [47, 132276, 0.2]
+        },
+        "links": 0,
+        "run": 0,
+        "count": 8
+      },
+      {
+        "frames": 61,
+        "p95": 54.5,
+        "max": 61.5,
+        "cpu": 47.1,
+        "draw": 31,
+        "gpu": 31.88,
+        "calls": 850,
+        "bytes": 34376,
+        "groundDraws": 40,
+        "geometries": 32,
+        "first": {
+          "t": 0.6,
+          "ms": 47.2,
+          "cpu": 40.9,
+          "gap": 6.3,
+          "vehicle": 13.6,
+          "gpuWindow": 24.06,
+          "stages": [
+            [
+              "perf.stage.draw",
+              23.8
+            ],
+            [
+              "perf.stage.layers",
+              13.6
+            ],
+            [
+              "perf.stage.game",
+              2.1
+            ]
+          ],
+          "uploads": [145, 57384, 0.3]
+        },
+        "links": 0,
+        "run": 0,
+        "count": 40
+      },
+      {
+        "frames": 66,
+        "p95": 48.2,
+        "max": 56.1,
+        "cpu": 43.6,
+        "draw": 28,
+        "gpu": 32.52,
+        "calls": 832,
+        "bytes": 21784,
+        "groundDraws": 0,
+        "geometries": 0,
+        "first": {
+          "t": 0.7,
+          "ms": 36.4,
+          "cpu": 34.9,
+          "gap": 1.5,
+          "vehicle": 11.4,
+          "gpuWindow": 28.68,
+          "stages": [
+            [
+              "perf.stage.draw",
+              17.5
+            ],
+            [
+              "perf.stage.layers",
+              11.6
+            ],
+            [
+              "perf.stage.game",
+              3.3
+            ]
+          ],
+          "uploads": [15, 21784, 0.1]
+        },
+        "links": 0,
+        "run": 1,
+        "count": 0
+      },
+      {
+        "frames": 59,
+        "p95": 56.6,
+        "max": 65.6,
+        "cpu": 50.5,
+        "draw": 35.7,
+        "gpu": 32.07,
+        "calls": 842,
+        "bytes": 24344,
+        "groundDraws": 8,
+        "geometries": 0,
+        "first": {
+          "t": 0.4,
+          "ms": 36.2,
+          "cpu": 34.6,
+          "gap": 1.6,
+          "vehicle": 11.3,
+          "gpuWindow": 24.56,
+          "stages": [
+            [
+              "perf.stage.draw",
+              19
+            ],
+            [
+              "perf.stage.layers",
+              11.4
+            ],
+            [
+              "perf.stage.game",
+              2.2
+            ]
+          ],
+          "uploads": [19, 22200, 0.1]
+        },
+        "links": 0,
+        "run": 1,
+        "count": 8
+      },
+      {
+        "frames": 64,
+        "p95": 49.2,
+        "max": 51,
+        "cpu": 45,
+        "draw": 30.3,
+        "gpu": 28.38,
+        "calls": 874,
+        "bytes": 34900,
+        "groundDraws": 40,
+        "geometries": 0,
+        "first": {
+          "t": 0.7,
+          "ms": 41.6,
+          "cpu": 35.7,
+          "gap": 5.9,
+          "vehicle": 7.2,
+          "gpuWindow": 28.38,
+          "stages": [
+            [
+              "perf.stage.draw",
+              16.7
+            ],
+            [
+              "perf.stage.layers",
+              7.6
+            ],
+            [
+              "perf.stage.scene",
+              6.4
+            ]
+          ],
+          "uploads": [19, 26216, 0.1]
+        },
+        "links": 0,
+        "run": 1,
+        "count": 40
+      },
+      {
+        "frames": 62,
+        "p95": 50.4,
+        "max": 59.2,
+        "cpu": 46.7,
+        "draw": 31.2,
+        "gpu": 27.73,
+        "calls": 886,
+        "bytes": 21848,
+        "groundDraws": 0,
+        "geometries": 0,
+        "first": {
+          "t": 0.5,
+          "ms": 48.4,
+          "cpu": 46.7,
+          "gap": 1.7,
+          "vehicle": 18.7,
+          "gpuWindow": 27.07,
+          "stages": [
+            [
+              "perf.stage.draw",
+              23.4
+            ],
+            [
+              "perf.stage.layers",
+              18.7
+            ],
+            [
+              "perf.stage.game",
+              2.5
+            ]
+          ],
+          "uploads": [15, 21848, 0.1]
+        },
+        "links": 0,
+        "run": 2,
+        "count": 0
+      },
+      {
+        "frames": 59,
+        "p95": 56.7,
+        "max": 76.4,
+        "cpu": 52.6,
+        "draw": 33.4,
+        "gpu": 31.08,
+        "calls": 896,
+        "bytes": 24536,
+        "groundDraws": 8,
+        "geometries": 0,
+        "first": {
+          "t": 0.7,
+          "ms": 38.9,
+          "cpu": 36.6,
+          "gap": 2.3,
+          "vehicle": 13.2,
+          "gpuWindow": 27.29,
+          "stages": [
+            [
+              "perf.stage.draw",
+              19.2
+            ],
+            [
+              "perf.stage.layers",
+              13.3
+            ],
+            [
+              "perf.stage.game",
+              2.1
+            ]
+          ],
+          "uploads": [19, 22264, 0.1]
+        },
+        "links": 0,
+        "run": 2,
+        "count": 8
+      },
+      {
+        "frames": 61,
+        "p95": 51.8,
+        "max": 53.3,
+        "cpu": 46.7,
+        "draw": 29.7,
+        "gpu": 28.71,
+        "calls": 926,
+        "bytes": 34884,
+        "groundDraws": 40,
+        "geometries": 0,
+        "first": {
+          "t": 0.5,
+          "ms": 45.9,
+          "cpu": 38.7,
+          "gap": 7.2,
+          "vehicle": 5.7,
+          "gpuWindow": 29.05,
+          "stages": [
+            [
+              "perf.stage.draw",
+              20.9
+            ],
+            [
+              "perf.stage.game",
+              9
+            ],
+            [
+              "perf.stage.layers",
+              5.7
+            ]
+          ],
+          "uploads": [20, 26252, 0.1]
+        },
+        "links": 0,
+        "run": 2,
+        "count": 40
+      }
+    ],
+    "firstPass": [
+      {
+        "frames": 54,
+        "p95": 57.2,
+        "max": 59.4,
+        "cpu": 50.3,
+        "draw": 32.8,
+        "gpu": 30.38,
+        "calls": 767,
+        "bytes": 23556,
+        "groundDraws": 0,
+        "geometries": 0,
+        "first": {
+          "t": 0.8,
+          "ms": 44.4,
+          "cpu": 42.8,
+          "gap": 1.6,
+          "vehicle": 5.8,
+          "gpuWindow": 29.44,
+          "stages": [
+            [
+              "perf.stage.draw",
+              32.3
+            ],
+            [
+              "perf.stage.layers",
+              5.9
+            ],
+            [
+              "perf.stage.game",
+              2
+            ]
+          ],
+          "uploads": [21, 23192, 0.6]
+        },
+        "links": 0,
+        "run": 0,
+        "count": 0
+      },
+      {
+        "frames": 45,
+        "p95": 68.4,
+        "max": 91.4,
+        "cpu": 63.9,
+        "draw": 40.5,
+        "gpu": 35.97,
+        "calls": 788,
+        "bytes": 26256,
+        "groundDraws": 1,
+        "geometries": 1,
+        "first": {
+          "t": 0.7,
+          "ms": 56.6,
+          "cpu": 53.6,
+          "gap": 3,
+          "vehicle": 7.6,
+          "gpuWindow": 28.41,
+          "stages": [
+            [
+              "perf.stage.draw",
+              27.4
+            ],
+            [
+              "perf.stage.scene",
+              12.3
+            ],
+            [
+              "perf.stage.layers",
+              7.7
+            ]
+          ],
+          "uploads": [23, 24384, 0]
+        },
+        "links": 0,
+        "run": 0,
+        "count": 8
+      },
+      {
+        "frames": 42,
+        "p95": 75,
+        "max": 91.1,
+        "cpu": 68.9,
+        "draw": 45.1,
+        "gpu": 42.68,
+        "calls": 810,
+        "bytes": 36328,
+        "groundDraws": 1,
+        "geometries": 0,
+        "first": {
+          "t": 2.4,
+          "ms": 67.5,
+          "cpu": 54.7,
+          "gap": 12.8,
+          "vehicle": 16.1,
+          "gpuWindow": 34.11,
+          "stages": [
+            [
+              "perf.stage.draw",
+              29.9
+            ],
+            [
+              "perf.stage.layers",
+              16.3
+            ],
+            [
+              "perf.stage.game",
+              6.1
+            ]
+          ],
+          "uploads": [23, 30868, 0.2]
+        },
+        "links": 0,
+        "run": 0,
+        "count": 40
+      },
+      {
+        "frames": 30,
+        "p95": 114.1,
+        "max": 114.7,
+        "cpu": 101.4,
+        "draw": 69.6,
+        "gpu": 64.57,
+        "calls": 818,
+        "bytes": 26636,
+        "groundDraws": 0,
+        "geometries": 0,
+        "first": {
+          "t": 0.9,
+          "ms": 106,
+          "cpu": 87.4,
+          "gap": 18.6,
+          "vehicle": 22.5,
+          "gpuWindow": 64.57,
+          "stages": [
+            [
+              "perf.stage.draw",
+              47
+            ],
+            [
+              "perf.stage.layers",
+              22.6
+            ],
+            [
+              "perf.stage.game",
+              12.3
+            ]
+          ],
+          "uploads": [24, 29472, 0.3]
+        },
+        "links": 0,
+        "run": 1,
+        "count": 0
+      },
+      {
+        "frames": 33,
+        "p95": 106.1,
+        "max": 110.7,
+        "cpu": 91.8,
+        "draw": 57,
+        "gpu": 49.88,
+        "calls": 821,
+        "bytes": 28736,
+        "groundDraws": 1,
+        "geometries": 0,
+        "first": {
+          "t": 2.2,
+          "ms": 106.1,
+          "cpu": 90.4,
+          "gap": 15.7,
+          "vehicle": 9.8,
+          "gpuWindow": 47.82,
+          "stages": [
+            [
+              "perf.stage.draw",
+              59
+            ],
+            [
+              "perf.stage.game",
+              18.1
+            ],
+            [
+              "perf.stage.layers",
+              10
+            ]
+          ],
+          "uploads": [26, 27008, 0.3]
+        },
+        "links": 0,
+        "run": 1,
+        "count": 8
+      },
+      {
+        "frames": 27,
+        "p95": 115,
+        "max": 132,
+        "cpu": 107.6,
+        "draw": 72.9,
+        "gpu": 62.67,
+        "calls": 821,
+        "bytes": 35896,
+        "groundDraws": 1,
+        "geometries": 0,
+        "first": {
+          "t": 1.8,
+          "ms": 100,
+          "cpu": 87.4,
+          "gap": 12.6,
+          "vehicle": 10.4,
+          "gpuWindow": 45.84,
+          "stages": [
+            [
+              "perf.stage.draw",
+              58.8
+            ],
+            [
+              "perf.stage.layers",
+              10.6
+            ],
+            [
+              "perf.stage.scene",
+              9.3
+            ]
+          ],
+          "uploads": [26, 31580, 0.4]
+        },
+        "links": 0,
+        "run": 1,
+        "count": 40
+      },
+      {
+        "frames": 35,
+        "p95": 124.9,
+        "max": 132,
+        "cpu": 109.3,
+        "draw": 60.6,
+        "gpu": 49.02,
+        "calls": 814,
+        "bytes": 33108,
+        "groundDraws": 0.11,
+        "geometries": 0,
+        "first": {
+          "t": 0.9,
+          "ms": 75.5,
+          "cpu": 67.5,
+          "gap": 8,
+          "vehicle": 19.5,
+          "gpuWindow": 40.13,
+          "stages": [
+            [
+              "perf.stage.draw",
+              40.6
+            ],
+            [
+              "perf.stage.layers",
+              19.6
+            ],
+            [
+              "perf.stage.game",
+              3.9
+            ]
+          ],
+          "uploads": [26, 36988, 0.3]
+        },
+        "links": 0,
+        "run": 2,
+        "count": 0
+      },
+      {
+        "frames": 35,
+        "p95": 98.1,
+        "max": 125.5,
+        "cpu": 84,
+        "draw": 58.4,
+        "gpu": 46.41,
+        "calls": 816,
+        "bytes": 32376,
+        "groundDraws": 1,
+        "geometries": 0,
+        "first": {
+          "t": 1,
+          "ms": 63,
+          "cpu": 60.8,
+          "gap": 2.2,
+          "vehicle": 15.4,
+          "gpuWindow": 41.72,
+          "stages": [
+            [
+              "perf.stage.draw",
+              38.4
+            ],
+            [
+              "perf.stage.layers",
+              15.6
+            ],
+            [
+              "perf.stage.game",
+              3.7
+            ]
+          ],
+          "uploads": [26, 33884, 0.1]
+        },
+        "links": 0,
+        "run": 2,
+        "count": 8
+      },
+      {
+        "frames": 37,
+        "p95": 94.2,
+        "max": 98.2,
+        "cpu": 78.6,
+        "draw": 48.6,
+        "gpu": 44.26,
+        "calls": 819,
+        "bytes": 40420,
+        "groundDraws": 1,
+        "geometries": 0,
+        "first": {
+          "t": 0.7,
+          "ms": 72,
+          "cpu": 65,
+          "gap": 7,
+          "vehicle": 7.9,
+          "gpuWindow": 40.96,
+          "stages": [
+            [
+              "perf.stage.draw",
+              39.9
+            ],
+            [
+              "perf.stage.scene",
+              11.4
+            ],
+            [
+              "perf.stage.layers",
+              8.1
+            ]
+          ],
+          "uploads": [26, 35896, 0.1]
+        },
+        "links": 0,
+        "run": 2,
+        "count": 40
+      }
+    ],
+    "afterRoofChange": [
+      {
+        "frames": 56,
+        "p95": 55.7,
+        "max": 61.1,
+        "cpu": 49.8,
+        "draw": 32.7,
+        "gpu": 28.68,
+        "calls": 815,
+        "bytes": 18852,
+        "groundDraws": 0,
+        "geometries": 0,
+        "first": {
+          "t": 1.8,
+          "ms": 47.2,
+          "cpu": 43.7,
+          "gap": 3.5,
+          "vehicle": 9.5,
+          "gpuWindow": 27.37,
+          "stages": [
+            [
+              "perf.stage.draw",
+              26.3
+            ],
+            [
+              "perf.stage.layers",
+              9.6
+            ],
+            [
+              "perf.stage.game",
+              4.5
+            ]
+          ],
+          "uploads": [16, 18788, 0]
+        },
+        "links": 0,
+        "run": 0,
+        "count": 0
+      },
+      {
+        "frames": 52,
+        "p95": 61.4,
+        "max": 64.3,
+        "cpu": 54.8,
+        "draw": 34.7,
+        "gpu": 32.69,
+        "calls": 839,
+        "bytes": 22696,
+        "groundDraws": 1,
+        "geometries": 1,
+        "first": {
+          "t": 0.3,
+          "ms": 61.5,
+          "cpu": 57.3,
+          "gap": 4.2,
+          "vehicle": 5.2,
+          "gpuWindow": 28.54,
+          "stages": [
+            [
+              "perf.stage.draw",
+              30.8
+            ],
+            [
+              "perf.stage.game",
+              18.7
+            ],
+            [
+              "perf.stage.layers",
+              5.3
+            ]
+          ],
+          "uploads": [22, 19524, 0]
+        },
+        "links": 0,
+        "run": 0,
+        "count": 8
+      },
+      {
+        "frames": 52,
+        "p95": 58.4,
+        "max": 61.1,
+        "cpu": 52.5,
+        "draw": 32.3,
+        "gpu": 32.21,
+        "calls": 856,
+        "bytes": 32872,
+        "groundDraws": 1,
+        "geometries": 0,
+        "first": {
+          "t": 0.4,
+          "ms": 54.6,
+          "cpu": 49.2,
+          "gap": 5.4,
+          "vehicle": 12.8,
+          "gpuWindow": 29.55,
+          "stages": [
+            [
+              "perf.stage.draw",
+              30.7
+            ],
+            [
+              "perf.stage.layers",
+              12.9
+            ],
+            [
+              "perf.stage.game",
+              3.6
+            ]
+          ],
+          "uploads": [26, 26424, 0.2]
+        },
+        "links": 0,
+        "run": 0,
+        "count": 40
+      },
+      {
+        "frames": 53,
+        "p95": 73.8,
+        "max": 95.6,
+        "cpu": 72.3,
+        "draw": 40,
+        "gpu": 35.92,
+        "calls": 869,
+        "bytes": 18904,
+        "groundDraws": 0,
+        "geometries": 0,
+        "first": {
+          "t": 1.2,
+          "ms": 43.6,
+          "cpu": 41.6,
+          "gap": 2,
+          "vehicle": 13.2,
+          "gpuWindow": 28.95,
+          "stages": [
+            [
+              "perf.stage.draw",
+              24.4
+            ],
+            [
+              "perf.stage.layers",
+              13.2
+            ],
+            [
+              "perf.stage.game",
+              2.7
+            ]
+          ],
+          "uploads": [20, 19528, 0.1]
+        },
+        "links": 0,
+        "run": 1,
+        "count": 0
+      },
+      {
+        "frames": 51,
+        "p95": 72.3,
+        "max": 79,
+        "cpu": 64.7,
+        "draw": 38.2,
+        "gpu": 37.17,
+        "calls": 871,
+        "bytes": 21292,
+        "groundDraws": 1,
+        "geometries": 0,
+        "first": {
+          "t": 0.2,
+          "ms": 50.9,
+          "cpu": 49.2,
+          "gap": 1.7,
+          "vehicle": 5.8,
+          "gpuWindow": 30.22,
+          "stages": [
+            [
+              "perf.stage.draw",
+              28.8
+            ],
+            [
+              "perf.stage.game",
+              10.5
+            ],
+            [
+              "perf.stage.layers",
+              6
+            ]
+          ],
+          "uploads": [22, 19472, 0]
+        },
+        "links": 0,
+        "run": 1,
+        "count": 8
+      },
+      {
+        "frames": 46,
+        "p95": 88.8,
+        "max": 140.8,
+        "cpu": 83,
+        "draw": 54.8,
+        "gpu": 42.6,
+        "calls": 872,
+        "bytes": 30532,
+        "groundDraws": 1,
+        "geometries": 0,
+        "first": {
+          "t": 0.7,
+          "ms": 49.6,
+          "cpu": 46,
+          "gap": 3.6,
+          "vehicle": 12.3,
+          "gpuWindow": 33.37,
+          "stages": [
+            [
+              "perf.stage.draw",
+              28.9
+            ],
+            [
+              "perf.stage.layers",
+              12.3
+            ],
+            [
+              "perf.stage.game",
+              3.2
+            ]
+          ],
+          "uploads": [22, 23876, 0.1]
+        },
+        "links": 0,
+        "run": 1,
+        "count": 40
+      },
+      {
+        "frames": 51,
+        "p95": 61.4,
+        "max": 70.9,
+        "cpu": 55.6,
+        "draw": 32.2,
+        "gpu": 32.8,
+        "calls": 868,
+        "bytes": 18904,
+        "groundDraws": 0,
+        "geometries": 0,
+        "first": {
+          "t": 0.6,
+          "ms": 49.4,
+          "cpu": 46.8,
+          "gap": 2.6,
+          "vehicle": 14.5,
+          "gpuWindow": 30.64,
+          "stages": [
+            [
+              "perf.stage.draw",
+              28
+            ],
+            [
+              "perf.stage.layers",
+              14.5
+            ],
+            [
+              "perf.stage.game",
+              2.1
+            ]
+          ],
+          "uploads": [20, 20308, 0]
+        },
+        "links": 0,
+        "run": 2,
+        "count": 0
+      },
+      {
+        "frames": 47,
+        "p95": 68.5,
+        "max": 93,
+        "cpu": 65,
+        "draw": 42.2,
+        "gpu": 34.7,
+        "calls": 871,
+        "bytes": 21652,
+        "groundDraws": 1,
+        "geometries": 0,
+        "first": {
+          "t": 0.4,
+          "ms": 57.1,
+          "cpu": 52,
+          "gap": 5.1,
+          "vehicle": 5.2,
+          "gpuWindow": 31.37,
+          "stages": [
+            [
+              "perf.stage.draw",
+              29.2
+            ],
+            [
+              "perf.stage.game",
+              14.5
+            ],
+            [
+              "perf.stage.sim",
+              5.6
+            ]
+          ],
+          "uploads": [28, 19804, 0.2]
+        },
+        "links": 0,
+        "run": 2,
+        "count": 8
+      },
+      {
+        "frames": 41,
+        "p95": 81.3,
+        "max": 122.8,
+        "cpu": 72.8,
+        "draw": 41.8,
+        "gpu": 44.43,
+        "calls": 873,
+        "bytes": 31892,
+        "groundDraws": 1,
+        "geometries": 0,
+        "first": {
+          "t": 2.6,
+          "ms": 68.2,
+          "cpu": 63.7,
+          "gap": 4.5,
+          "vehicle": 11.7,
+          "gpuWindow": 34.7,
+          "stages": [
+            [
+              "perf.stage.draw",
+              41.3
+            ],
+            [
+              "perf.stage.layers",
+              11.7
+            ],
+            [
+              "perf.stage.game",
+              5.7
+            ]
+          ],
+          "uploads": [24, 23988, 0.2]
+        },
+        "links": 0,
+        "run": 2,
+        "count": 40
+      }
+    ]
+  },
+  "dragon": {
+    "before": {
+      "city": {
+        "frames": 69,
+        "p95": 42.9,
+        "max": 48.1,
+        "collapses": 0,
+        "links": 0,
+        "updateMax": 0,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 908.2,
+          "ms": 48.1,
+          "cpu": 38.9,
+          "gap": 9.2,
+          "vehicle": 12.6,
+          "gpuWindow": 22.99,
+          "stages": [
+            [
+              "perf.stage.draw",
+              22.4
+            ],
+            [
+              "perf.stage.layers",
+              12.8
+            ],
+            [
+              "perf.stage.game",
+              1.9
+            ]
+          ],
+          "uploads": [14, 20708, 0.3]
+        },
+        "gl": []
+      },
+      "begin": {
+        "frames": 129,
+        "p95": 50.3,
+        "max": 55,
+        "collapses": 0,
+        "ruins": 0,
+        "links": 0,
+        "updateMax": 0.1,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 4201.6,
+          "ms": 55,
+          "cpu": 39.2,
+          "gap": 15.8,
+          "vehicle": 4.9,
+          "gpuWindow": 22.87,
+          "stages": [
+            [
+              "perf.stage.draw",
+              18
+            ],
+            [
+              "perf.stage.game",
+              13.6
+            ],
+            [
+              "perf.stage.layers",
+              5
+            ]
+          ],
+          "uploads": [13, 20644, 0]
+        },
+        "gl": [
+          [
+            "drawElements",
+            7.1,
+            {
+              "path": [],
+              "frameStart": 71977.2
+            }
+          ]
+        ]
+      },
+      "idle": {
+        "frames": 73,
+        "p95": 56.2,
+        "max": 66.3,
+        "collapses": 0,
+        "ruins": 0,
+        "links": 0,
+        "updateMax": 0.2,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 3.5,
+          "ms": 66.3,
+          "cpu": 59.7,
+          "gap": 6.6,
+          "vehicle": 6,
+          "gpuWindow": 24.5,
+          "stages": [
+            [
+              "perf.stage.draw",
+              32.4
+            ],
+            [
+              "perf.stage.game",
+              17.4
+            ],
+            [
+              "perf.stage.sim",
+              6.6
+            ]
+          ],
+          "uploads": [13, 20644, 0.1]
+        },
+        "gl": []
+      },
+      "fire": {
+        "frames": 62,
+        "p95": 63,
+        "max": 80.3,
+        "collapses": 18,
+        "ruins": 7,
+        "links": 0,
+        "updateMax": 5.7,
+        "fireMs": 1.3,
+        "newFires": 13,
+        "reused": 1,
+        "groundDraws": 525,
+        "ignition": 63.1,
+        "worst": {
+          "t": 1684,
+          "ms": 80.3,
+          "cpu": 69.8,
+          "gap": 10.5,
+          "vehicle": 17.5,
+          "gpuWindow": 29.34,
+          "stages": [
+            [
+              "perf.stage.draw",
+              31.8
+            ],
+            [
+              "perf.stage.layers",
+              17.8
+            ],
+            [
+              "perf.stage.game",
+              12
+            ]
+          ],
+          "uploads": [23, 42728, 0.1]
+        },
+        "gl": []
+      },
+      "release": {
+        "frames": 39,
+        "p95": 56.3,
+        "max": 63.1,
+        "collapses": 0,
+        "ruins": 7,
+        "links": 0,
+        "updateMax": 0.6,
+        "fireMs": 0.3,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 520,
+        "ignition": 63.1,
+        "worst": {
+          "t": 0.5,
+          "ms": 63.1,
+          "cpu": 56.6,
+          "gap": 6.5,
+          "vehicle": 17.5,
+          "gpuWindow": 28.82,
+          "stages": [
+            [
+              "perf.stage.draw",
+              30.2
+            ],
+            [
+              "perf.stage.layers",
+              17.6
+            ],
+            [
+              "perf.stage.scene",
+              4.1
+            ]
+          ],
+          "uploads": [23, 70392, 0.1]
+        },
+        "gl": []
+      },
+      "fire2": {
+        "frames": 63,
+        "p95": 57.5,
+        "max": 60.2,
+        "collapses": 3,
+        "ruins": 10,
+        "links": 0,
+        "updateMax": 1.1,
+        "fireMs": 0.5,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 832,
+        "ignition": 49.7,
+        "worst": {
+          "t": 780.3,
+          "ms": 60.2,
+          "cpu": 52.9,
+          "gap": 7.3,
+          "vehicle": 10.3,
+          "gpuWindow": 31.69,
+          "stages": [
+            [
+              "perf.stage.draw",
+              27.9
+            ],
+            [
+              "perf.stage.layers",
+              10.5
+            ],
+            [
+              "perf.stage.game",
+              7.2
+            ]
+          ],
+          "uploads": [22, 56640, 0.1]
+        },
+        "gl": []
+      },
+      "shot": {
+        "frames": 100,
+        "p95": 65.4,
+        "max": 88.8,
+        "collapses": 9,
+        "ruins": 23,
+        "links": 0,
+        "updateMax": 3.3,
+        "fireMs": 0.8,
+        "newFires": 10,
+        "reused": 0,
+        "groundDraws": 1860,
+        "ignition": 57.7,
+        "worst": {
+          "t": 422.3,
+          "ms": 88.8,
+          "cpu": 83.6,
+          "gap": 5.2,
+          "vehicle": 12.2,
+          "gpuWindow": 33.78,
+          "stages": [
+            [
+              "perf.stage.game",
+              37.8
+            ],
+            [
+              "perf.stage.sim",
+              34.3
+            ],
+            [
+              "perf.stage.draw",
+              30.5
+            ]
+          ],
+          "uploads": [23, 65196, 0]
+        },
+        "gl": []
+      },
+      "shot2": {
+        "frames": 112,
+        "p95": 59.4,
+        "max": 77.6,
+        "collapses": 9,
+        "ruins": 30,
+        "links": 0,
+        "updateMax": 8.9,
+        "fireMs": 0.4,
+        "newFires": 9,
+        "reused": 0,
+        "groundDraws": 2301,
+        "ignition": 53.3,
+        "worst": {
+          "t": 2925.2,
+          "ms": 77.6,
+          "cpu": 74.2,
+          "gap": 3.4,
+          "vehicle": 7,
+          "gpuWindow": 28.42,
+          "stages": [
+            [
+              "perf.stage.draw",
+              56.5
+            ],
+            [
+              "perf.stage.game",
+              9.4
+            ],
+            [
+              "perf.stage.layers",
+              7.1
+            ]
+          ],
+          "uploads": [19, 48012, 0]
+        },
+        "gl": []
+      }
+    },
+    "afterWithTrace": {
+      "city": {
+        "frames": 51,
+        "p95": 57,
+        "max": 58.3,
+        "collapses": 0,
+        "links": 0,
+        "updateMax": 0,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 196.3,
+          "ms": 58.3,
+          "cpu": 46.9,
+          "gap": 11.4,
+          "vehicle": 14.1,
+          "gpuWindow": 28.32,
+          "stages": [
+            [
+              "perf.stage.draw",
+              25.6
+            ],
+            [
+              "perf.stage.layers",
+              14.3
+            ],
+            [
+              "perf.stage.game",
+              4
+            ]
+          ],
+          "uploads": [13, 18740, 0]
+        },
+        "gl": []
+      },
+      "begin": {
+        "frames": 98,
+        "p95": 68.4,
+        "max": 98.7,
+        "collapses": 0,
+        "ruins": 0,
+        "links": 0,
+        "updateMax": 0.4,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 1308.7,
+          "ms": 98.7,
+          "cpu": 83.9,
+          "gap": 14.8,
+          "vehicle": 7.9,
+          "gpuWindow": 28.23,
+          "stages": [
+            [
+              "perf.stage.draw",
+              53.6
+            ],
+            [
+              "perf.stage.game",
+              19.2
+            ],
+            [
+              "perf.stage.sim",
+              8.2
+            ]
+          ],
+          "uploads": [84, 507756, 0.4]
+        },
+        "gl": []
+      },
+      "idle": {
+        "frames": 57,
+        "p95": 64.7,
+        "max": 65.3,
+        "collapses": 0,
+        "ruins": 0,
+        "links": 0,
+        "updateMax": 0.3,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 124.1,
+          "ms": 65.3,
+          "cpu": 51.9,
+          "gap": 13.4,
+          "vehicle": 14.8,
+          "gpuWindow": 34.3,
+          "stages": [
+            [
+              "perf.stage.draw",
+              31.6
+            ],
+            [
+              "perf.stage.layers",
+              14.9
+            ],
+            [
+              "perf.stage.game",
+              3.3
+            ]
+          ],
+          "uploads": [17, 19364, 0.1]
+        },
+        "gl": []
+      },
+      "fire": {
+        "frames": 49,
+        "p95": 75.1,
+        "max": 107.6,
+        "collapses": 18,
+        "ruins": 7,
+        "links": 0,
+        "updateMax": 8.7,
+        "fireMs": 0.1,
+        "newFires": 1,
+        "reused": 1,
+        "groundDraws": 40,
+        "ignition": 65.4,
+        "worst": {
+          "t": 686.3,
+          "ms": 107.6,
+          "cpu": 91.1,
+          "gap": 16.5,
+          "vehicle": 26.3,
+          "gpuWindow": 34.8,
+          "stages": [
+            [
+              "perf.stage.draw",
+              42.1
+            ],
+            [
+              "perf.stage.layers",
+              26.4
+            ],
+            [
+              "perf.stage.game",
+              20.6
+            ]
+          ],
+          "uploads": [47, 125888, 0.2]
+        },
+        "gl": []
+      },
+      "release": {
+        "frames": 27,
+        "p95": 74,
+        "max": 74.5,
+        "collapses": 0,
+        "ruins": 7,
+        "links": 0,
+        "updateMax": 0.3,
+        "fireMs": 0.1,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 28,
+        "ignition": 72.5,
+        "worst": {
+          "t": 1685.7,
+          "ms": 74.5,
+          "cpu": 62.3,
+          "gap": 12.2,
+          "vehicle": 19.4,
+          "gpuWindow": 39.66,
+          "stages": [
+            [
+              "perf.stage.draw",
+              34.5
+            ],
+            [
+              "perf.stage.layers",
+              19.5
+            ],
+            [
+              "perf.stage.game",
+              4.9
+            ]
+          ],
+          "uploads": [21, 43504, 0.1]
+        },
+        "gl": []
+      },
+      "fire2": {
+        "frames": 49,
+        "p95": 76.3,
+        "max": 82,
+        "collapses": 4,
+        "ruins": 11,
+        "links": 0,
+        "updateMax": 3.1,
+        "fireMs": 0.2,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 50,
+        "ignition": 66.1,
+        "worst": {
+          "t": 654.7,
+          "ms": 82,
+          "cpu": 67.7,
+          "gap": 14.3,
+          "vehicle": 11.9,
+          "gpuWindow": 38.34,
+          "stages": [
+            [
+              "perf.stage.draw",
+              39.1
+            ],
+            [
+              "perf.stage.layers",
+              12.1
+            ],
+            [
+              "perf.stage.scene",
+              8.1
+            ]
+          ],
+          "uploads": [25, 54112, 0.2]
+        },
+        "gl": []
+      },
+      "shot": {
+        "frames": 79,
+        "p95": 78.4,
+        "max": 89.6,
+        "collapses": 22,
+        "ruins": 23,
+        "links": 0,
+        "updateMax": 17.2,
+        "fireMs": 0.2,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 80,
+        "ignition": 79.5,
+        "worst": {
+          "t": 158.7,
+          "ms": 89.6,
+          "cpu": 76.4,
+          "gap": 13.2,
+          "vehicle": 26.3,
+          "gpuWindow": 41.96,
+          "stages": [
+            [
+              "perf.stage.draw",
+              34.4
+            ],
+            [
+              "perf.stage.layers",
+              26.4
+            ],
+            [
+              "perf.stage.scene",
+              9.2
+            ]
+          ],
+          "uploads": [93, 117242, 0.2]
+        },
+        "gl": []
+      },
+      "shot2": {
+        "frames": 90,
+        "p95": 73,
+        "max": 96,
+        "collapses": 9,
+        "ruins": 30,
+        "links": 0,
+        "updateMax": 2.9,
+        "fireMs": 0.1,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 91,
+        "ignition": 65.7,
+        "worst": {
+          "t": 5006.1,
+          "ms": 96,
+          "cpu": 86.6,
+          "gap": 9.4,
+          "vehicle": 9.3,
+          "gpuWindow": 34.06,
+          "stages": [
+            [
+              "perf.stage.draw",
+              37.3
+            ],
+            [
+              "perf.stage.game",
+              36.3
+            ],
+            [
+              "perf.stage.layers",
+              9.6
+            ]
+          ],
+          "uploads": [21, 34636, 0.1]
+        },
+        "gl": []
+      }
+    },
+    "afterNoTrace": {
+      "city": {
+        "frames": 56,
+        "p95": 53.1,
+        "max": 79,
+        "collapses": 0,
+        "links": 0,
+        "updateMax": 0,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 811.3,
+          "ms": 79,
+          "cpu": 74.7,
+          "gap": 4.3,
+          "vehicle": 12,
+          "gpuWindow": 25.76,
+          "stages": [
+            [
+              "perf.stage.draw",
+              47.8
+            ],
+            [
+              "perf.stage.layers",
+              12.2
+            ],
+            [
+              "perf.stage.scene",
+              7.4
+            ]
+          ],
+          "uploads": [13, 20800, 0.5]
+        },
+        "gl": []
+      },
+      "begin": {
+        "frames": 104,
+        "p95": 58.4,
+        "max": 119.1,
+        "collapses": 0,
+        "ruins": 0,
+        "links": 0,
+        "updateMax": 0.5,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 490.9,
+          "ms": 119.1,
+          "cpu": 95.1,
+          "gap": 24,
+          "vehicle": 8.6,
+          "gpuWindow": 26.16,
+          "stages": [
+            [
+              "perf.stage.draw",
+              65
+            ],
+            [
+              "perf.stage.game",
+              19.1
+            ],
+            [
+              "perf.stage.layers",
+              8.7
+            ]
+          ],
+          "uploads": [163, 2403968, 1.1]
+        },
+        "gl": []
+      },
+      "idle": {
+        "frames": 55,
+        "p95": 71.7,
+        "max": 71.7,
+        "collapses": 0,
+        "ruins": 0,
+        "links": 0,
+        "updateMax": 0.1,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 2212.6,
+          "ms": 71.7,
+          "cpu": 58.7,
+          "gap": 13,
+          "vehicle": 17.2,
+          "gpuWindow": 35.58,
+          "stages": [
+            [
+              "perf.stage.draw",
+              35.7
+            ],
+            [
+              "perf.stage.layers",
+              17.3
+            ],
+            [
+              "perf.stage.game",
+              4.2
+            ]
+          ],
+          "uploads": [24, 23068, 0.2]
+        },
+        "gl": []
+      },
+      "fire": {
+        "frames": 47,
+        "p95": 98.9,
+        "max": 109.9,
+        "collapses": 18,
+        "ruins": 7,
+        "links": 0,
+        "updateMax": 8,
+        "fireMs": 0.2,
+        "newFires": 1,
+        "reused": 1,
+        "groundDraws": 38,
+        "ignition": 74.2,
+        "worst": {
+          "t": 2322.7,
+          "ms": 109.9,
+          "cpu": 93.1,
+          "gap": 16.8,
+          "vehicle": 13.1,
+          "gpuWindow": 42.67,
+          "blockedGL": 23.3,
+          "stages": [
+            [
+              "perf.stage.draw",
+              56.5
+            ],
+            [
+              "perf.stage.game",
+              20.8
+            ],
+            [
+              "perf.stage.layers",
+              13.3
+            ]
+          ],
+          "uploads": [28, 48304, 0]
+        },
+        "gl": [
+          [
+            "drawElementsInstanced",
+            23.3,
+            {
+              "path": [],
+              "frameStart": 87963.1
+            }
+          ]
+        ]
+      },
+      "release": {
+        "frames": 28,
+        "p95": 75.5,
+        "max": 78.4,
+        "collapses": 0,
+        "ruins": 7,
+        "links": 0,
+        "updateMax": 0.2,
+        "fireMs": 0.1,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 29,
+        "ignition": 63.3,
+        "worst": {
+          "t": 247.1,
+          "ms": 78.4,
+          "cpu": 69.4,
+          "gap": 9,
+          "vehicle": 12.3,
+          "gpuWindow": 37.45,
+          "stages": [
+            [
+              "perf.stage.draw",
+              37.8
+            ],
+            [
+              "perf.stage.game",
+              13.5
+            ],
+            [
+              "perf.stage.layers",
+              12.5
+            ]
+          ],
+          "uploads": [28, 65184, 0.2]
+        },
+        "gl": []
+      },
+      "fire2": {
+        "frames": 49,
+        "p95": 75.2,
+        "max": 75.5,
+        "collapses": 4,
+        "ruins": 11,
+        "links": 0,
+        "updateMax": 2.6,
+        "fireMs": 0.2,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 50,
+        "ignition": 54,
+        "worst": {
+          "t": 1726.2,
+          "ms": 75.5,
+          "cpu": 70.1,
+          "gap": 5.4,
+          "vehicle": 16.1,
+          "gpuWindow": 38.55,
+          "stages": [
+            [
+              "perf.stage.draw",
+              38.1
+            ],
+            [
+              "perf.stage.layers",
+              16.3
+            ],
+            [
+              "perf.stage.game",
+              9.3
+            ]
+          ],
+          "uploads": [28, 64912, 0.2]
+        },
+        "gl": []
+      },
+      "shot": {
+        "frames": 82,
+        "p95": 72.9,
+        "max": 80,
+        "collapses": 13,
+        "ruins": 23,
+        "links": 0,
+        "updateMax": 4.7,
+        "fireMs": 0.7,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 83,
+        "ignition": 69.1,
+        "worst": {
+          "t": 3666.9,
+          "ms": 80,
+          "cpu": 66.2,
+          "gap": 13.8,
+          "vehicle": 10.5,
+          "gpuWindow": 38.26,
+          "stages": [
+            [
+              "perf.stage.draw",
+              39.4
+            ],
+            [
+              "perf.stage.game",
+              13.1
+            ],
+            [
+              "perf.stage.layers",
+              10.7
+            ]
+          ],
+          "uploads": [30, 69492, 0.1]
+        },
+        "gl": []
+      },
+      "shot2": {
+        "frames": 97,
+        "p95": 65.2,
+        "max": 66.4,
+        "collapses": 8,
+        "ruins": 30,
+        "links": 0,
+        "updateMax": 5.1,
+        "fireMs": 0.2,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 98,
+        "ignition": 55.4,
+        "worst": {
+          "t": 687.9,
+          "ms": 66.4,
+          "cpu": 59.6,
+          "gap": 6.8,
+          "vehicle": 5.8,
+          "gpuWindow": 35.4,
+          "stages": [
+            [
+              "perf.stage.draw",
+              32.2
+            ],
+            [
+              "perf.stage.game",
+              19.6
+            ],
+            [
+              "perf.stage.layers",
+              5.8
+            ]
+          ],
+          "uploads": [30, 59300, 0]
+        },
+        "gl": []
+      }
+    },
+    "afterRoofs": {
+      "city": {
+        "frames": 50,
+        "p95": 58.6,
+        "max": 62.1,
+        "collapses": 0,
+        "links": 0,
+        "updateMax": 0,
+        "refreshMax": 0,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 1907.5,
+          "ms": 62.1,
+          "cpu": 51.7,
+          "gap": 10.4,
+          "vehicle": 13.8,
+          "gpuWindow": 29.87,
+          "stages": [
+            [
+              "perf.stage.draw",
+              27.8
+            ],
+            [
+              "perf.stage.layers",
+              14
+            ],
+            [
+              "perf.stage.game",
+              6
+            ]
+          ],
+          "uploads": [21, 23816, 0.1]
+        },
+        "gl": []
+      },
+      "begin": {
+        "frames": 96,
+        "p95": 64.4,
+        "max": 99.7,
+        "collapses": 0,
+        "ruins": 0,
+        "links": 0,
+        "updateMax": 0.4,
+        "refreshMax": 0,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 3962.5,
+          "ms": 99.7,
+          "cpu": 97.4,
+          "gap": 2.3,
+          "vehicle": 50.3,
+          "gpuWindow": 31.97,
+          "stages": [
+            [
+              "perf.stage.layers",
+              50.3
+            ],
+            [
+              "perf.stage.draw",
+              33.1
+            ],
+            [
+              "perf.stage.scene",
+              7.2
+            ]
+          ],
+          "uploads": [21, 24336, 0]
+        },
+        "gl": []
+      },
+      "idle": {
+        "frames": 59,
+        "p95": 65,
+        "max": 73.9,
+        "collapses": 0,
+        "ruins": 0,
+        "links": 0,
+        "updateMax": 0.1,
+        "refreshMax": 0,
+        "fireMs": 0,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 0,
+        "worst": {
+          "t": 0.7,
+          "ms": 73.9,
+          "cpu": 66.4,
+          "gap": 7.5,
+          "vehicle": 8,
+          "gpuWindow": 30.54,
+          "stages": [
+            [
+              "perf.stage.draw",
+              31.8
+            ],
+            [
+              "perf.stage.game",
+              23.8
+            ],
+            [
+              "perf.stage.sim",
+              8.1
+            ]
+          ],
+          "uploads": [21, 24232, 0]
+        },
+        "gl": []
+      },
+      "fire": {
+        "frames": 50,
+        "p95": 81.6,
+        "max": 100.4,
+        "collapses": 18,
+        "ruins": 7,
+        "links": 0,
+        "updateMax": 7.9,
+        "refreshMax": 1,
+        "fireMs": 0.2,
+        "newFires": 1,
+        "reused": 1,
+        "groundDraws": 41,
+        "ignition": 74.5,
+        "worst": {
+          "t": 770.9,
+          "ms": 100.4,
+          "cpu": 85.8,
+          "gap": 14.6,
+          "vehicle": 18.6,
+          "gpuWindow": 33.94,
+          "stages": [
+            [
+              "perf.stage.draw",
+              34.8
+            ],
+            [
+              "perf.stage.game",
+              30
+            ],
+            [
+              "perf.stage.layers",
+              18.8
+            ]
+          ],
+          "uploads": [53, 156506, 0.2]
+        },
+        "gl": []
+      },
+      "release": {
+        "frames": 30,
+        "p95": 66,
+        "max": 75.5,
+        "collapses": 0,
+        "ruins": 7,
+        "links": 0,
+        "updateMax": 0.3,
+        "refreshMax": 0,
+        "fireMs": 0.1,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 31,
+        "ignition": 57.3,
+        "worst": {
+          "t": 1560.3,
+          "ms": 75.5,
+          "cpu": 65.7,
+          "gap": 9.8,
+          "vehicle": 20,
+          "gpuWindow": 34.89,
+          "stages": [
+            [
+              "perf.stage.draw",
+              35.8
+            ],
+            [
+              "perf.stage.layers",
+              20.2
+            ],
+            [
+              "perf.stage.game",
+              5.6
+            ]
+          ],
+          "uploads": [25, 49268, 0.3]
+        },
+        "gl": []
+      },
+      "fire2": {
+        "frames": 51,
+        "p95": 72.5,
+        "max": 76.5,
+        "collapses": 3,
+        "ruins": 10,
+        "links": 0,
+        "updateMax": 6.3,
+        "refreshMax": 0.1,
+        "fireMs": 0.1,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 52,
+        "ignition": 66.1,
+        "worst": {
+          "t": 3022.8,
+          "ms": 76.5,
+          "cpu": 67.8,
+          "gap": 8.7,
+          "vehicle": 26,
+          "gpuWindow": 37.28,
+          "stages": [
+            [
+              "perf.stage.draw",
+              30.9
+            ],
+            [
+              "perf.stage.layers",
+              26.4
+            ],
+            [
+              "perf.stage.game",
+              5.5
+            ]
+          ],
+          "uploads": [31, 79670, 0]
+        },
+        "gl": []
+      },
+      "shot": {
+        "frames": 84,
+        "p95": 74.9,
+        "max": 100.1,
+        "collapses": 23,
+        "ruins": 23,
+        "links": 0,
+        "updateMax": 3.3,
+        "refreshMax": 0.2,
+        "fireMs": 0.4,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 85,
+        "ignition": 67.8,
+        "worst": {
+          "t": 5223.7,
+          "ms": 100.1,
+          "cpu": 89.5,
+          "gap": 10.6,
+          "vehicle": 31.3,
+          "gpuWindow": 39.63,
+          "stages": [
+            [
+              "perf.stage.draw",
+              37
+            ],
+            [
+              "perf.stage.layers",
+              31.6
+            ],
+            [
+              "perf.stage.scene",
+              8.9
+            ]
+          ],
+          "uploads": [27, 60624, 0.2]
+        },
+        "gl": []
+      },
+      "shot2": {
+        "frames": 92,
+        "p95": 67,
+        "max": 71.1,
+        "collapses": 9,
+        "ruins": 30,
+        "links": 0,
+        "updateMax": 2.2,
+        "refreshMax": 0.1,
+        "fireMs": 0.1,
+        "newFires": 0,
+        "reused": 0,
+        "groundDraws": 93,
+        "ignition": 63.6,
+        "worst": {
+          "t": 4561.3,
+          "ms": 71.1,
+          "cpu": 58.4,
+          "gap": 12.7,
+          "vehicle": 13.2,
+          "gpuWindow": 38.12,
+          "stages": [
+            [
+              "perf.stage.draw",
+              30.8
+            ],
+            [
+              "perf.stage.layers",
+              13.4
+            ],
+            [
+              "perf.stage.game",
+              11.7
+            ]
+          ],
+          "uploads": [27, 45348, 0.1]
+        },
+        "gl": []
+      }
+    }
+  },
+  "visibleSurge": [
+    {
+      "count": 0,
+      "frames": 93,
+      "p95": 48.4,
+      "max": 64.6,
+      "slow": {
+        "t": 1783.4,
+        "ms": 64.6,
+        "cpu": 63.5,
+        "gap": 1.1,
+        "vehicle": 7.2,
+        "gpuWindow": 15.69,
+        "stages": [
+          [
+            "perf.stage.scene",
+            23.8
+          ],
+          [
+            "perf.stage.game",
+            16.2
+          ],
+          [
+            "perf.stage.warm",
+            8.4
+          ]
+        ],
+        "uploads": [12, 13476, 0.1]
+      },
+      "first": {
+        "t": 0.8,
+        "ms": 46.9,
+        "cpu": 33.5,
+        "gap": 13.4,
+        "vehicle": 5,
+        "gpuWindow": 12.42,
+        "stages": [
+          [
+            "perf.stage.game",
+            11.4
+          ],
+          [
+            "perf.stage.draw",
+            11
+          ],
+          [
+            "perf.stage.layers",
+            5.1
+          ]
+        ],
+        "uploads": [15, 2496144, 0.6]
+      },
+      "gl": [],
+      "submissions": 0,
+      "warmed": 0,
+      "geometries": 0,
+      "links": 0
+    },
+    {
+      "count": 40,
+      "frames": 107,
+      "p95": 38.4,
+      "max": 45.3,
+      "slow": {
+        "t": 462.8,
+        "ms": 45.3,
+        "cpu": 34.2,
+        "gap": 11.1,
+        "vehicle": 9.5,
+        "gpuWindow": 15.63,
+        "stages": [
+          [
+            "perf.stage.game",
+            10.3
+          ],
+          [
+            "perf.stage.layers",
+            9.6
+          ],
+          [
+            "perf.stage.draw",
+            8.7
+          ]
+        ],
+        "uploads": [67, 67860, 0.1]
+      },
+      "first": {
+        "t": 1.5,
+        "ms": 38.1,
+        "cpu": 26.8,
+        "gap": 11.3,
+        "vehicle": 8.1,
+        "gpuWindow": 14.23,
+        "stages": [
+          [
+            "perf.stage.layers",
+            8.3
+          ],
+          [
+            "perf.stage.game",
+            7.1
+          ],
+          [
+            "perf.stage.draw",
+            5.3
+          ]
+        ],
+        "uploads": [62, 149904, 0.3]
+      },
+      "gl": [
+        [
+          "drawArrays",
+          7.2,
+          {
+            "path": [],
+            "frameStart": 81707.3
+          }
+        ]
+      ],
+      "submissions": 108,
+      "warmed": 1,
+      "geometries": 1,
+      "links": 0
+    }
+  ],
+  "control": [
+    {
+      "enabled": true,
+      "frames": 76,
+      "p50": 25.9,
+      "p95": 33.8,
+      "max": 40.2,
+      "gpu": 11.58,
+      "draw": 5.7,
+      "slow": {
+        "t": 1077.3,
+        "ms": 40.2,
+        "cpu": 29,
+        "gap": 11.2,
+        "vehicle": 11.9,
+        "gpuWindow": 11.58,
+        "stages": [
+          [
+            "perf.stage.layers",
+            12.3
+          ],
+          [
+            "perf.stage.draw",
+            5.9
+          ],
+          [
+            "perf.stage.scene",
+            5.9
+          ]
+        ],
+        "uploads": [11, 24968, 0]
+      },
+      "gl": [],
+      "submissions": 77,
+      "fireMs": 0.1
+    },
+    {
+      "enabled": false,
+      "frames": 78,
+      "p50": 25.2,
+      "p95": 34.3,
+      "max": 42.7,
+      "gpu": 12.3,
+      "draw": 5.9,
+      "slow": {
+        "t": 71.5,
+        "ms": 42.7,
+        "cpu": 28.9,
+        "gap": 13.8,
+        "vehicle": 12.4,
+        "gpuWindow": 11.71,
+        "stages": [
+          [
+            "perf.stage.layers",
+            12.5
+          ],
+          [
+            "perf.stage.draw",
+            10.1
+          ],
+          [
+            "perf.stage.game",
+            2.8
+          ]
+        ],
+        "uploads": [11, 25904, 0.1]
+      },
+      "gl": [],
+      "submissions": 0,
+      "fireMs": 0
+    },
+    {
+      "enabled": false,
+      "frames": 71,
+      "p50": 26.7,
+      "p95": 40.5,
+      "max": 49.6,
+      "gpu": 13.26,
+      "draw": 6.2,
+      "slow": {
+        "t": 1919,
+        "ms": 49.6,
+        "cpu": 35.8,
+        "gap": 13.8,
+        "vehicle": 14.9,
+        "gpuWindow": 11.67,
+        "stages": [
+          [
+            "perf.stage.layers",
+            15.1
+          ],
+          [
+            "perf.stage.draw",
+            14.6
+          ],
+          [
+            "perf.stage.scene",
+            2.9
+          ]
+        ],
+        "uploads": [11, 25228, 0]
+      },
+      "gl": [],
+      "submissions": 0,
+      "fireMs": 0
+    },
+    {
+      "enabled": true,
+      "frames": 79,
+      "p50": 25.3,
+      "p95": 34.2,
+      "max": 36.4,
+      "gpu": 11.71,
+      "draw": 5.7,
+      "slow": {
+        "t": 1591,
+        "ms": 36.4,
+        "cpu": 25.1,
+        "gap": 11.3,
+        "vehicle": 3.4,
+        "gpuWindow": 10.94,
+        "stages": [
+          [
+            "perf.stage.draw",
+            13
+          ],
+          [
+            "perf.stage.game",
+            5.9
+          ],
+          [
+            "perf.stage.layers",
+            3.6
+          ]
+        ],
+        "uploads": [11, 25800, 0.1]
+      },
+      "gl": [],
+      "submissions": 80,
+      "fireMs": 0.1
+    },
+    {
+      "enabled": false,
+      "frames": 76,
+      "p50": 25.5,
+      "p95": 33.8,
+      "max": 38.3,
+      "gpu": 12.35,
+      "draw": 6.1,
+      "slow": {
+        "t": 655.9,
+        "ms": 38.3,
+        "cpu": 27.6,
+        "gap": 10.7,
+        "vehicle": 11.4,
+        "gpuWindow": 13.34,
+        "stages": [
+          [
+            "perf.stage.layers",
+            11.6
+          ],
+          [
+            "perf.stage.draw",
+            8.1
+          ],
+          [
+            "perf.stage.scene",
+            4.3
+          ]
+        ],
+        "uploads": [11, 25592, 0]
+      },
+      "gl": [],
+      "submissions": 0,
+      "fireMs": 0
+    },
+    {
+      "enabled": true,
+      "frames": 74,
+      "p50": 26,
+      "p95": 37.2,
+      "max": 39.6,
+      "gpu": 11.94,
+      "draw": 6.1,
+      "slow": {
+        "t": 605.4,
+        "ms": 39.6,
+        "cpu": 28.2,
+        "gap": 11.4,
+        "vehicle": 4,
+        "gpuWindow": 11.18,
+        "stages": [
+          [
+            "perf.stage.game",
+            10.3
+          ],
+          [
+            "perf.stage.draw",
+            8.8
+          ],
+          [
+            "perf.stage.layers",
+            4.1
+          ]
+        ],
+        "uploads": [11, 26164, 0.2]
+      },
+      "gl": [],
+      "submissions": 75,
+      "fireMs": 0.1
+    },
+    {
+      "enabled": true,
+      "frames": 77,
+      "p50": 24.9,
+      "p95": 34.9,
+      "max": 45.3,
+      "gpu": 11.92,
+      "draw": 5.8,
+      "slow": {
+        "t": 614.6,
+        "ms": 45.3,
+        "cpu": 32.7,
+        "gap": 12.6,
+        "vehicle": 15.3,
+        "gpuWindow": 11.3,
+        "stages": [
+          [
+            "perf.stage.layers",
+            15.6
+          ],
+          [
+            "perf.stage.draw",
+            10.7
+          ],
+          [
+            "perf.stage.scene",
+            3
+          ]
+        ],
+        "uploads": [11, 25488, 0]
+      },
+      "gl": [],
+      "submissions": 78,
+      "fireMs": 0.2
+    },
+    {
+      "enabled": false,
+      "frames": 75,
+      "p50": 25.6,
+      "p95": 36.8,
+      "max": 38.1,
+      "gpu": 11.42,
+      "draw": 5.3,
+      "slow": {
+        "t": 1567.9,
+        "ms": 38.1,
+        "cpu": 29.3,
+        "gap": 8.8,
+        "vehicle": 5.5,
+        "gpuWindow": 11.64,
+        "stages": [
+          [
+            "perf.stage.scene",
+            10.7
+          ],
+          [
+            "perf.stage.game",
+            7.6
+          ],
+          [
+            "perf.stage.layers",
+            5.7
+          ]
+        ],
+        "uploads": [11, 25904, 0.1]
+      },
+      "gl": [],
+      "submissions": 0,
+      "fireMs": 0
+    }
+  ],
+  "cpu": {
+    "order": "before, after. Medians in milliseconds per batch, paired, same data.",
+    "roof": {
+      "passes": 128,
+      "slots": 4796,
+      "cleared": 1536,
+      "median": [14.738, 2.36],
+      "times": [
+        [16.689, 10.798, 13.293, 16.467, 15.721, 12.405, 11.281, 18.054, 14.738],
+        [2.36, 1.713, 2.763, 2.574, 2.839, 2.348, 1.828, 2.785, 1.958]
+      ]
+    },
+    "spawnAndRoute": [
+      {
+        "name": "spawn",
+        "nodes": 65936,
+        "count": 160,
+        "median": [127.401, 28.223],
+        "runs": [
+          [170.306, 129.198, 124.552, 123.958, 127.401, 121.449, 125.461, 132.053, 128.58],
+          [28.348, 30.586, 28.223, 27.933, 30.442, 27.166, 28.532, 26.355, 27.339]
+        ]
+      },
+      {
+        "name": "route",
+        "nodes": 65936,
+        "count": 32,
+        "median": [31.378, 23.135],
+        "runs": [
+          [31.709, 35.699, 31.541, 30.401, 32.344, 28.866, 28.457, 29.126, 31.378],
+          [29.487, 26.218, 23.135, 24.647, 21.647, 23.742, 23.069, 21.446, 21.381]
+        ]
+      }
+    ],
+    "searchReuse": [
+      {
+        "name": "route",
+        "nodes": 65936,
+        "count": 32,
+        "median": [24.106, 21.154],
+        "runs": [
+          [28.001, 24.091, 23.543, 25.385, 29.15, 22.895, 24.302, 22.019, 24.106],
+          [41.886, 35.089, 20.242, 19.689, 20.197, 19.203, 21.349, 21.28, 21.154]
+        ]
+      },
+      {
+        "name": "race",
+        "nodes": 65936,
+        "count": 32,
+        "median": [36.37, 30.959],
+        "runs": [
+          [40.852, 30.423, 30.107, 30.61, 36.37, 53.231, 30.49, 46.425, 37.767],
+          [27.731, 33.078, 27.336, 29.742, 30.959, 34.735, 29.789, 31.63, 39.755]
+        ]
+      }
+    ],
+    "combined": [
+      {
+        "name": "spawn",
+        "nodes": 65936,
+        "count": 160,
+        "median": [159.948, 36.88],
+        "runs": [
+          [146.705, 178.201, 160.649, 139.811, 155.273, 136.415, 159.948, 167.291, 163.159],
+          [43.765, 46.022, 39.466, 37.889, 29.756, 32.3, 36.88, 31.388, 29.666]
+        ]
+      },
+      {
+        "name": "route",
+        "nodes": 65936,
+        "count": 32,
+        "median": [35.962, 24.137],
+        "runs": [
+          [97.297, 31.198, 35.962, 33.777, 33.969, 47.29, 45.176, 39.561, 33.235],
+          [30.162, 28.671, 21.277, 21.11, 24.137, 21.986, 33.038, 24.923, 22.487]
+        ]
+      },
+      {
+        "name": "race",
+        "nodes": 65936,
+        "count": 32,
+        "median": [57.445, 28.676],
+        "runs": [
+          [57.445, 29.389, 31.315, 62.37, 70.505, 71.112, 43.763, 42.736, 71.025],
+          [29.246, 26.116, 26.964, 28.375, 36.854, 65.722, 27.548, 28.676, 39.294]
+        ]
+      }
+    ]
+  },
+  "movingTrain": {
+    "frustum": [
+      {
+        "distance": 0,
+        "forward": {
+          "draws": 3,
+          "triangles": 141980,
+          "unculled": 141980
+        },
+        "back": {
+          "draws": 0,
+          "triangles": 0,
+          "unculled": 141980
+        }
+      },
+      {
+        "distance": 1100,
+        "forward": {
+          "draws": 3,
+          "triangles": 26472,
+          "unculled": 26472
+        },
+        "back": {
+          "draws": 0,
+          "triangles": 0,
+          "unculled": 26472
+        }
+      },
+      {
+        "distance": 0,
+        "forward": {
+          "draws": 3,
+          "triangles": 141980,
+          "unculled": 141980
+        },
+        "back": {
+          "draws": 0,
+          "triangles": 0,
+          "unculled": 141980
+        }
+      },
+      {
+        "frames": 180,
+        "submitted": 7975231,
+        "unculled": 25556400,
+        "empty": 113,
+        "visible": 39,
+        "misses": 0
+      }
+    ],
+    "edge": [
+      {
+        "off": "all",
+        "frames": 137,
+        "cpu": 27,
+        "draw": 12,
+        "gpuWindow": 14.15,
+        "interval": 37.3,
+        "mean": 25.74,
+        "counts": {
+          "bed": [3, 2546],
+          "masts": [0, 0],
+          "cars": [3, 141980],
+          "wires": [0, 0]
+        }
+      },
+      {
+        "off": "bed",
+        "frames": 133,
+        "cpu": 28.2,
+        "draw": 11.8,
+        "gpuWindow": 21.27,
+        "interval": 39.6,
+        "mean": 26.49,
+        "counts": {
+          "bed": [3, 2546],
+          "masts": [0, 0],
+          "cars": [3, 141980],
+          "wires": [0, 0]
+        }
+      },
+      {
+        "off": "masts",
+        "frames": 132,
+        "cpu": 28.5,
+        "draw": 10.7,
+        "gpuWindow": 14.3,
+        "interval": 40.8,
+        "mean": 26.6,
+        "counts": {
+          "bed": [3, 2546],
+          "masts": [0, 0],
+          "cars": [3, 141980],
+          "wires": [0, 0]
+        }
+      },
+      {
+        "off": "wires",
+        "frames": 147,
+        "cpu": 24.6,
+        "draw": 9.8,
+        "gpuWindow": 13.08,
+        "interval": 33.7,
+        "mean": 23.84,
+        "counts": {
+          "bed": [3, 2546],
+          "masts": [0, 0],
+          "cars": [3, 141980],
+          "wires": [0, 0]
+        }
+      },
+      {
+        "off": "cars",
+        "frames": 137,
+        "cpu": 26.8,
+        "draw": 11.8,
+        "gpuWindow": 13.77,
+        "interval": 37.4,
+        "mean": 25.63,
+        "counts": {
+          "bed": [3, 2546],
+          "masts": [0, 0],
+          "cars": [3, 141980],
+          "wires": [0, 0]
+        }
+      },
+      {
+        "off": "all",
+        "frames": 149,
+        "cpu": 26,
+        "draw": 11.5,
+        "gpuWindow": 13.74,
+        "interval": 35.2,
+        "mean": 23.53,
+        "counts": {
+          "bed": [3, 2546],
+          "masts": [0, 0],
+          "cars": [3, 141980],
+          "wires": [0, 0]
+        }
+      }
+    ]
+  },
+  "relay": {
+    "clients": 8,
+    "claims": 512,
+    "restored": 10256,
+    "p50": 61.57,
+    "p95": 69.43,
+    "max": 74.61
+  }
+}

@@ -22,6 +22,12 @@ const dpr = Number(option('--dpr', '1'));
 if (!/^[1-9]\d*x[1-9]\d*$/.test(viewport) || !Number.isFinite(dpr) || dpr <= 0) throw Error('Expected --viewport=WIDTHxHEIGHT and a positive --dpr');
 const [width, height] = viewport.split('x').map(Number);
 const allocations = process.argv.includes('--alloc');
+const destructionProbe = process.argv.includes('--destruction-probe');
+const railProbe = option('--rail-probe','');
+const traceDestruction = destructionProbe && process.argv.includes('--trace-gaps');
+const gapEvents = [];
+const dragonFire = process.argv.includes('--dragon-fire');
+const qualityCheck = process.argv.includes('--quality-check');
 const indexCheck = process.argv.includes('--index-check');
 const surfaceControl = process.argv.includes('--surface-control');
 const surfaceCheck = surfaceControl || process.argv.includes('--surface-check');
@@ -98,7 +104,7 @@ const origin = 'http://127.0.0.1:' + port;
 const profile = await mkdtemp(join(tmpdir(), 'cityrider-frame-'));
 const server = spawn(process.execPath, [fileURLToPath(import.meta.resolve('next/dist/bin/next')),'start','-H','127.0.0.1','-p',String(port)],
   { windowsHide:true, stdio:'inherit' });
-let browser, ws, send;
+let browser, ws, send, counters;
 async function until(fn, ms) {
   const end = Date.now()+ms;
   while (Date.now()<end) {
@@ -133,6 +139,8 @@ try {
     if (msg.method==='Runtime.exceptionThrown') console.warn(msg.params.exceptionDetails.exception?.description?.slice(0,240));
     if (msg.method==='Tracing.dataCollected') for (const e of msg.params.value) {
       if(e.name==='cityrider-start') mark=e;
+      if (traceDestruction && e.ph === 'X' && e.dur >= 3000)
+        gapEvents.push({pid:e.pid,tid:e.tid,name:e.name,ts:e.ts,dur:e.dur,tdur:e.tdur});
       if (e.ph==='X' && ['MinorGC','MajorGC'].includes(e.name)) gc.push(e);
     }
     if (msg.method==='Tracing.tracingComplete') gc.done=true;
@@ -153,6 +161,12 @@ try {
   await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:dpr,mobile:false});
   await send('Page.addScriptToEvaluateOnNewDocument',{source:"performance.setResourceTimingBufferSize(4000);localStorage.setItem('cityRider.introSeen','1')"});
+  if (process.argv.includes('--no-multi')) await send('Page.addScriptToEvaluateOnNewDocument',{source:`{
+    const proto=WebGL2RenderingContext.prototype, get=proto.getExtension;
+    proto.getExtension=function(name){return name==='WEBGL_multi_draw'?null:get.call(this,name);};
+  }`});
+  if (qualityCheck) await send('Page.addScriptToEvaluateOnNewDocument',{source:
+    "localStorage.setItem('cityRider.settings', JSON.stringify({quality:'high'}))"});
   if (process.argv.includes('--pinned-map')) {
     // Same map edition as scripts/city-samples.mjs. Only the manifest is pinned.
     const version='20261122_124456_pt';
@@ -237,7 +251,11 @@ try {
       return original(input,init);
     };
   }`});
-  await send('Page.navigate',{url:origin+'/?at=-8.4292,40.2082&perf'});
+  const railPose = railProbe === 'station' ? {position:[-122.38334477,37.74464440], heading:124.57*Math.PI/180}
+    : railProbe === 'line' ? {position:[-8.42516184,40.21067098], heading:5.19*Math.PI/180} : null;
+  if (railProbe && !railPose) throw Error('Expected --rail-probe=line or --rail-probe=station');
+  const at = railPose ? railPose.position.join(',')+'&heading='+railPose.heading*180/Math.PI : '-8.4292,40.2082';
+  await send('Page.navigate',{url:origin+'/?at='+at+'&perf'});
   const state = () => evaluate(`(()=>{const g=window.__cityRider;return {ready:!!g?.map?.perfMonitor,driving:g?.driving,paused:g?.paused,approach:!!g?.approachFrom,tiles:g?.map?.world?.tileKeys().length,roads:g?.cachedRoads?.length,elapsed:g&&Math.round(performance.now()-g.bootAt),streets:g?.map?.startupShare(g.vehicle.position),ui:document.body?.innerText.slice(0,24)}})()`);
   let checks=0;
   const boot = {peakQueue:0,peakTiles:0,peakMiB:0};
@@ -336,7 +354,30 @@ try {
     if (g?.runStarted && buy) buy.click();
     return false;
   })()`), 30000);
-  if (process.argv.includes('--fixed') || process.argv.includes('--fixed-pose')) await evaluate(`__cityRider.resumeFrom({
+  if (destructionProbe) {
+    await import('../tests/register-game.mjs');
+    const { cars } = await import('../src/config/vehicle.config.ts');
+    const { DINO_ID, DRAGON_ID } = await import('../src/game/mech/MechSpec.ts');
+    // Same beast and position for both runs. Only the disposable benchmark profile changes.
+    await evaluate(`(car => {
+      const g = __cityRider;
+      if (${process.argv.includes('--cold-streets')}) g.map.world.destructionSamples = undefined;
+      if (${dragonFire || process.argv.includes('--first-fire')}) {
+        const renderer = g.map.renderer, draw = renderer.renderBufferDirect;
+        window.warmFires = new WeakSet();
+        renderer.renderBufferDirect = function(camera, scene, geometry, material) {
+          if (material.defines?.GROUND_FIRE && this.getRenderTarget()) window.warmFires.add(geometry);
+          return draw.apply(this, arguments);
+        };
+        window.endWarmProbe = () => { renderer.renderBufferDirect = draw; };
+      }
+      g.garage.add(car.id);
+      g.setCar(car);
+      if (${process.argv.includes('--day')}) g.map.setTimeMode('day');
+    })(${JSON.stringify(cars.find(c => c.id === (dragonFire ? DRAGON_ID : DINO_ID)))})`);
+  }
+  if (railPose) await evaluate(`__cityRider.resumeFrom(${JSON.stringify(railPose)})`);
+  else if (process.argv.includes('--fixed') || process.argv.includes('--fixed-pose')) await evaluate(`__cityRider.resumeFrom({
     position:[-8.429941534996033,40.21217853734595],heading:-0.604
   })`);
   await key('keyDown'); await key('keyUp');
@@ -356,6 +397,29 @@ try {
     return groups;
   })()`);
   console.log('resourcesAtControl',JSON.stringify(await resources()));
+  if (qualityCheck) {
+    const report = await evaluate(`(async () => {
+      const g = __cityRider, m = g.map;
+      const snapshot = () => ({
+        preset:g.settings.quality, ratio:m.renderer.getPixelRatio(), reach:m.extraReach, sight:m.sightRange(),
+        af:m.world.farMat.uniforms.uMatA?.value?.anisotropy,
+        canvas:[m.canvas.width, m.canvas.height], details:m.world.detailBoost,
+      });
+      const old = snapshot(), maxAF = Math.max(1, m.renderer.capabilities.getMaxAnisotropy());
+      const change = async quality => {
+        g.applySettings({...g.settings,quality});
+        for(let i=0;i<5;i++) await new Promise(requestAnimationFrame);
+        return snapshot();
+      };
+      return { old, maxAF, high:await change('high'), back:await change('medium') };
+    })()`);
+    console.log('QUALITY', JSON.stringify(report));
+    const {old, maxAF, high, back} = report;
+    if (old.preset !== 'medium' || old.reach !== 1000 || high.reach !== 1750 ||
+        high.ratio !== Math.min(1.5, Math.max(1.15,dpr)) || high.af !== Math.min(16,maxAF) ||
+        back.af !== Math.min(4,maxAF) || back.ratio !== old.ratio || back.reach !== old.reach)
+      throw Error('Quality switch did not apply or restore the expected settings');
+  }
   if (process.argv.includes('--fixed')) await evaluate(`(()=>{
     __cityRider.map.flightResolution.update=()=>({scale:0.88,multisample:false,haze:1});
   })()`);
@@ -374,16 +438,31 @@ try {
   if(!drivingState.roads || !buildings)throw Error('Empty Coimbra scene: check the tile source before comparing performance');
   console.log('buildings',buildings);
   console.log(await evaluate(`(()=>{const g=window.__cityRider,m=g.map.perfMonitor,gl=m.gl;
+    // Restore the loader wrapper before installing the per-draw probes.
+    // Restoring it later silently removed material attribution for all salvos.
+    window.endWarmProbe?.();
+    delete window.endWarmProbe;
     const ext=gl.getExtension('WEBGL_debug_renderer_info');
     let frame={},last=0,vehicle=false;
+    const fences=[], watchQueue=${process.argv.includes('--salvos')};
     // reportFrame starts *after* simulation. Measure from the tick so a
     // slow update and its render are charged to the same interval.
     const note=g.noteFrame;
     g.noteFrame=function(...args){
       frame.start=performance.now();
+      if(watchQueue){
+        while(fences.length){
+          const first=fences[0];
+          if(gl.clientWaitSync(first.sync,0,0)===gl.TIMEOUT_EXPIRED)break;
+          gl.deleteSync(first.sync);
+          fences.shift();
+        }
+        frame.pendingGPU=fences.length;
+        frame.oldestGPU=fences.length?frame.start-fences[0].at:0;
+      }
       return note.apply(this,args);
     };
-    ${costs?'('+watchUpdates.toString()+')(g,()=>frame);':''}
+    ${costs||process.argv.includes('--panorama')?'('+watchUpdates.toString()+')(g,()=>frame);':''}
     if (${process.argv.includes('--geometry')}) for (const name of ['sunShadow','nearShadow','movingShadow']) {
       const shadow=g.map[name], key=name==='movingShadow'?'drawMoving':'update', original=shadow[key];
       shadow[key]=function(...args){
@@ -398,16 +477,42 @@ try {
     let activeMesh, activeMaterial, links=0;
     if (${process.argv.includes('--gl-stalls')}) {
       window.glStalls=[];
+      let slot=gl.getParameter(gl.ACTIVE_TEXTURE)-gl.TEXTURE0, prior;
+      const describe=(obj,mat,texture)=>{
+        const names=[];
+        const matches=t=>texture&&t?.isTexture&&glRenderer.properties.get(t).__webglTexture===texture;
+        if(texture&&mat){
+          for(const k of Object.keys(mat))if(matches(mat[k]))names.push(k);
+          for(const [k,v] of Object.entries(mat.uniforms??{}))if(matches(v?.value))names.push(k);
+          for(const [k,v] of Object.entries(g.map.uniforms))if(matches(v?.value))names.push(k);
+          if(matches(obj?._matricesTexture))names.push('batchMatrix');
+          if(matches(obj?._indirectTexture))names.push('batchIndex');
+        }
+        return {id:mat?.id,name:mat?.name||mat?.type,mesh:obj?.name,slot,names};
+      };
       const link=gl.linkProgram;
       gl.linkProgram=function(...args){links++;return link.apply(this,args);};
+      const multi=gl.getExtension('WEBGL_multi_draw');
       for (const name of ['drawElements','drawArrays','drawElementsInstanced','drawArraysInstanced',
+        'multiDrawElementsWEBGL','multiDrawArraysWEBGL','bindTexture','activeTexture',
+        'uniformMatrix3fv','uniform3fv','uniform4fv','uniform1i','uniform1f',
         'getParameter','getShaderParameter','getProgramParameter','getUniformLocation','getUniformBlockIndex',
         'getQueryParameter','bindFramebuffer','bufferData','bufferSubData','texImage2D','texSubImage2D',
         'uniformMatrix4fv','bindVertexArray','useProgram','clientWaitSync','flush','clear']) {
-        const method=gl[name];
-        gl[name]=function(...args){
+        const owner=name.startsWith('multiDraw')?multi:gl;
+        const method=owner?.[name];
+        if(!method)continue;
+        owner[name]=function(...args){
           const begin=performance.now(),result=method.apply(this,args);
           const ms=performance.now()-begin;
+          if(name==='activeTexture')slot=args[0]-gl.TEXTURE0;
+          if (name==='bufferSubData'||name==='bufferData') {
+            const data=args[name==='bufferData'?1:2];
+            const bytes=typeof data==='number'?data:(args[4] ? args[4]*data.BYTES_PER_ELEMENT : data?.byteLength??0);
+            frame.uploadBytes=(frame.uploadBytes??0)+bytes;
+            frame.uploadCost=(frame.uploadCost??0)+ms;
+            frame.uploadCalls=(frame.uploadCalls??0)+1;
+          }
           if (name==='bufferSubData' && activeMesh?.geometry.userData.selection) {
             frame.surfaceWrites = (frame.surfaceWrites??0) + 1;
             frame.surfaceWriteMs = (frame.surfaceWriteMs??0) + ms;
@@ -425,9 +530,12 @@ try {
               }
               const mat=activeMaterial;
               glStalls.push([name,+ms.toFixed(1),{
+                ...describe(activeMesh,mat,name==='bindTexture'?args[1]:null),prior:prior?.id,
+                pendingGPU:frame.pendingGPU,oldestGPU:frame.oldestGPU,
                 param:name==='getProgramParameter'?args[1]:undefined,
                 path,material:mat?.type,hashed:mat?.alphaHash,
-                ...(links&&mat?{layer,cache:mat.customProgramCacheKey().slice(-120),
+                layer, groundFire:mat?.defines?.GROUND_FIRE,
+                ...(links&&mat?{cache:mat.customProgramCacheKey().slice(-120),
                   geometry:activeMesh.geometry.type,attributes:Object.keys(activeMesh.geometry.attributes),
                   instances:activeMesh.isInstancedMesh?activeMesh.count:undefined,side:mat.side,
                   transparent:mat.transparent,flat:mat.flatShading,vertexColors:mat.vertexColors,color:mat.color?.getHexString(),
@@ -437,6 +545,7 @@ try {
               }]);
             }
           }
+          prior=activeMaterial??prior;
           return result;
         };
       }
@@ -499,6 +608,16 @@ try {
           return result;
         };
       }
+    }
+    if (${process.argv.includes('--gl-stalls') && !process.argv.includes('--render')}) {
+      const buffer=glRenderer.renderBufferDirect;
+      glRenderer.renderBufferDirect=function(camera,scene,geometry,mat,obj,group){
+        activeMesh=obj;
+        activeMaterial=mat;
+        links=0;
+        try { return buffer.call(this,camera,scene,geometry,mat,obj,group); }
+        finally { activeMesh=activeMaterial=undefined; }
+      };
     }
     if (${process.argv.includes('--render')}) {
       const {scene,sceneCamera,world,fused}=g.map;
@@ -569,7 +688,7 @@ try {
         }
         if(slow&&performance.now()-start>25&&slowSubmissions.length<40){
           slowSubmissions.push({ms:Math.round(performance.now()-start),main,material:mat.name||mat.type,
-            tint:mat.color?.getHexString(),name:obj.name,geometry:geometry.type,vertices:geometry.attributes.position?.count,
+            tint:mat.color?.getHexString(),name:obj.name,batch:obj.isBatchedMesh,geometry:geometry.type,vertices:geometry.attributes.position?.count,
             links:${process.argv.includes('--gl-stalls')}?links:undefined});
         }
         return result;
@@ -609,6 +728,10 @@ try {
         if(name==='reportStages')Object.assign(frame,value);
         if(name==='reportFrame'){frame.start??=value;frame.interval=last?frame.start-last:0;last=frame.start;}
         if(name==='reportCpu'){
+          if(watchQueue && fences.length<8){
+            const sync=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+            if(sync)fences.push({sync,at:performance.now()});
+          }
           if(frame.interval) samples.push({...frame,cpu:value,speed:Math.abs(g.vehicle.speed)*3.6,
             botCount:g.trafficBots.length,tiles:g.map.world.tileKeys().length,
             scale:g.map.flightResolution.current.scale,haze:g.map.flightResolution.current.haze,queue:g.map.gpuWarmQueue.length,
@@ -620,6 +743,54 @@ try {
     }
     return {gpu:ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):'unknown',scene:m.latest.scene,canvas:[gl.drawingBufferWidth,gl.drawingBufferHeight],position:g.vehicle.position,branches:window.branchCounts};
   })()`));
+  if (railProbe) {
+    const { profileRails } = await import('./profile-rails.mjs');
+    await profileRails(evaluate);
+    if (process.argv.includes('--save-probe')) {
+      const { profileSave } = await import('./profile-save.mjs');
+      console.log('SAVE', JSON.stringify(await evaluate('('+profileSave.toString()+')()')));
+    }
+  } else if (destructionProbe) {
+    const { profileDestruction } = await import('./profile-destruction.mjs');
+    if(process.argv.includes('--system-load')){
+      const {createInterface}=await import('node:readline');
+      const epoch=await evaluate('performance.timeOrigin');
+      counters=spawn('pwsh.exe',['-NoProfile','-NonInteractive','-File',
+        fileURLToPath(new URL('./frame-counters.ps1',import.meta.url))],{windowsHide:true,stdio:['ignore','pipe','inherit']});
+      createInterface({input:counters.stdout}).on('line',line=>{
+        if(!line.startsWith('{'))return;
+        const row=JSON.parse(line);
+        console.log('SYSTEM',JSON.stringify({...row,at:Math.round(row.at-epoch)}));
+      });
+    }
+    const dir = option('--destruction-shots', '');
+    if (traceDestruction) await send('Tracing.start',{categories:'devtools.timeline,blink.user_timing,toplevel',transferMode:'ReportEvents'});
+    const start = traceDestruction && await evaluate("performance.mark('cityrider-start').startTime");
+    const gaps = await profileDestruction(evaluate, dir ? async phase => {
+      const { data } = await send('Page.captureScreenshot', { format: 'jpeg', quality: 90 });
+      await writeFile(join(dir, 'destruction-' + phase + '.jpg'), Buffer.from(data, 'base64'));
+    } : undefined, dragonFire ? 'dragon' : process.argv.includes('--first-fire'),
+      process.argv.includes('--fire-cpu') ? send : undefined);
+    if (process.argv.includes('--panorama') && process.argv.includes('--gpu')) {
+      if (!process.argv.includes('--render')) throw Error('Panorama GPU probe requires --render');
+      const pair=process.argv.includes('--dragon-pair');
+      console.log('PAN_GPU',JSON.stringify(await evaluate('('+profileMain.toString()+')(false,false,false,false,'+pair+')')));
+    }
+    if (traceDestruction) {
+      await send('Tracing.end');
+      await until(()=>gc.done,20000);
+      if (!mark) throw Error('Missing trace clock marker');
+      const tasks = gapEvents.filter(e=>e.pid===mark.pid && e.tid===mark.tid);
+      console.log('MAIN',JSON.stringify(tasks.filter(e=>e.dur>12000 || /GC$/.test(e.name)).map(e=>
+        [e.name,Math.round((e.ts-mark.ts)/1000+start),+(e.dur/1000).toFixed(2),e.tdur==null?null:+(e.tdur/1000).toFixed(2)])));
+      for (const {phase,at,cpu,ms} of gaps) {
+        const left=mark.ts+(at+cpu-start)*1000,right=left+(ms-cpu)*1000;
+        const overlap = tasks.map(e=>[e.name,Math.min(right,e.ts+e.dur)-Math.max(left,e.ts)])
+          .filter(([,us])=>us>2000).sort((a,b)=>b[1]-a[1]).slice(0,8);
+        console.log('GAP',phase,Math.round(ms),Math.round(ms-cpu),JSON.stringify(overlap.map(([key,us])=>[key,Math.round(us/1000)])));
+      }
+    }
+  } else {
   const failures=[];
   const checkOpenings=async indexed=>{
     const {compareOpenings,legacyLookup}=await import('./profile-openings.mjs');
@@ -1134,7 +1305,9 @@ try {
     if(!result.calls[0]||result.calls[0]!==result.calls[1])throw Error('Warm draw count mismatch');
   }
   if(pixelMismatch)throw Error('Traffic pixel comparison failed');
+  }
 } finally {
+  counters?.kill();
   if(ws?.readyState===1) { await send('Browser.close').catch(()=>{}); ws.close(); }
   if(browser && browser.exitCode===null) {
     await Promise.race([once(browser,'exit'),sleep(2000)]);

@@ -1,3 +1,4 @@
+import { progressStore } from '../net/profile.ts';
 import type { Position } from './VehicleController.ts';
 import { kilometres } from './Travel.ts';
 
@@ -66,7 +67,7 @@ const STORE = 'cityRider.bounty';
 /** The active bounty survives trips (the game restarts in each city) and reloads. */
 export function loadBounty(): Bounty | null {
   try {
-    const raw = localStorage.getItem(STORE);
+    const raw = progressStore.getItem(STORE);
     return raw ? JSON.parse(raw) as Bounty : null;
   } catch {
     return null;
@@ -75,7 +76,7 @@ export function loadBounty(): Bounty | null {
 
 export function saveBounty(bounty: Bounty | null) {
   try {
-    if (bounty) localStorage.setItem(STORE, JSON.stringify(bounty));
-    else localStorage.removeItem(STORE);
+    if (bounty) progressStore.setItem(STORE, JSON.stringify(bounty));
+    else progressStore.removeItem(STORE);
   } catch { /* private mode: the bounty lasts this session only */ }
 }

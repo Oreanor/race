@@ -150,11 +150,11 @@ test('distant facades have independent hysteresis and preserve effect, map, flig
   }
   assert.equal(at(610), distantMat);
   assert.equal(at(610, false), farMat);
-  world.airportMat = new THREE.ShaderMaterial();
-  mesh.geometry.userData.airport = true;
+  world.perBuildingMat = new THREE.ShaderMaterial();
+  mesh.geometry.userData.perBuildingSkin = true;
   assert.equal(at(610), distantMat);
-  assert.equal(at(90), world.airportMat);
-  mesh.geometry.userData.airport = false;
+  assert.equal(at(90), world.perBuildingMat);
+  mesh.geometry.userData.perBuildingSkin = false;
   u.uShotCount.value = 1;
   assert.equal(at(610), distantMat);
   u.uFireCount.value = 1;

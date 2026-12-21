@@ -87,7 +87,7 @@ export type ShotBlow = {
   /** centre step this hit (m east, north), away from the shooter */
   de: number;
   dn: number;
-  /** heading change (rad, + clockwise). Left edge turns left, right edge turns right. */
+  /** Heading change (rad, + clockwise). */
   yaw: number;
   /** rock amplitude, or a flip rate (rad/s) when `flip` */
   roll: number;
@@ -111,7 +111,10 @@ export function shotBlow(hit: {
   const half = Math.max(0.75, hit.length * 0.2);
   // + is right of the nose. The pivot is the other side, so a full-edge hit yaws by shift/half.
   const side = hit.hitE * Math.cos(hit.heading) - hit.hitN * Math.sin(hit.heading);
-  const edge = Math.max(-1, Math.min(1, side / half));
+  // Water pushes along the jet. Its signed lever arm changes sign across the centre,
+  // including when spraying across the bonnet or the boot from the side.
+  const lever = hit.kind === 'water' ? hit.hitN * pe - hit.hitE * pn : side;
+  const edge = Math.max(-1, Math.min(1, lever / half));
   const pushSide = pe * Math.cos(hit.heading) - pn * Math.sin(hit.heading);
   const away = pushSide >= 0 ? 1 : -1;
   const flip = force >= FLIP_FORCE;

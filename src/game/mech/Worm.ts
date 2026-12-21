@@ -59,6 +59,8 @@ const ARCH_END = ARCH_OVER + 9 * WORM_SCALE - archAlong(WORM_STATIONS[WORM_STATI
 /** The drive resumes about 60 m past the bite. Keep the steering and water checks independent
  * of how far the tail needs to sink before its pincers clear the surface. */
 const ARCH_ADVANCE = WORM_ARCH_SPAN + 0.6 * WORM_LENGTH;
+/** Distance from the moving drive point to the fixed second shaft. */
+export const archBiteAhead = (q: number) => WORM_ARCH_SPAN - q * ARCH_ADVANCE / ARCH_END;
 /** how long the column takes to bow over into the arch (s), and how fast the body pours through it (m/s): as long a pour however big it is */
 const ARCH_BEND_S = 0.3;
 const ARCH_FLOW = 26 * WORM_SCALE;

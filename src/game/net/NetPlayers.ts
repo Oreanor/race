@@ -3,7 +3,7 @@ import { t } from '@/i18n';
 import { createNet, type ChatLine, type Net, type NetNotice, type RemotePlayer } from '@/net/NetClient';
 import type { TrafficCar, WalkerPose } from '@/net/protocol';
 import type { WorldChange } from '@/net/worldDamage';
-import type { CarPose, RailSegment, TrainAction } from '../Trains.ts';
+import type { CarPose, RailSegment, SharedHole, TrainAction } from '../Trains.ts';
 import type { VehicleSceneLayer } from '@/rendering/VehicleLayer';
 import { contactHeight, groundBoxes, recoil, resolveContact, standsOnFeet, within } from '../vehicleContact.ts';
 import { bumpDamage, metersBetween, outweighs, type Position, type VehicleController } from '../VehicleController.ts';
@@ -66,6 +66,7 @@ const carOf = (id: string) => carsConfig.find((c) => c.id === id) ?? carsConfig[
 
 
 export class NetPlayers {
+  sharedHoles: SharedHole[] | null = null;
   private net: Net | null = null;
   private layer: HTMLDivElement | null = null;
   private markers = new Map<string, ReturnType<typeof nameIndicator>>();
@@ -95,6 +96,8 @@ export class NetPlayers {
     this.net.onMissionOpen = (ids) => this.game.missionsOpen(ids);
     this.net.onWorldDamage = (changes) => this.game.worldDamaged(changes);
     this.net.onTrains = (cars, at) => this.game.trains?.(cars, at);
+    this.sharedHoles = null;
+    this.net.onHoles = holes => { this.sharedHoles = holes; };
     this.net.onDown = (event) => {
       const text = event.me ? t('pvp.downMe', { by: event.byName })
         : event.mine ? t('pvp.downMine', { name: event.name })

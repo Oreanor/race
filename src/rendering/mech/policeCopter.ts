@@ -97,8 +97,18 @@ export function buildPoliceCopter(paint: string): MechModel {
   const beam = headlampBeam(1, 0.115, 14, 90);
   lens.add(beam);
   mount.add(lens);
+
+  // A swivel under the chin, ahead of the lamp and clear of the skids.
+  pelvis.add(mesh(new THREE.CylinderGeometry(0.115, 0.085, 0.29, 12), mats.joint, 0, 0.76, 3.08));
+  const monitor = group(pelvis, 'water-cannon', 0, 0.61, 3.08);
+  monitor.add(mesh(new THREE.SphereGeometry(0.115, 12, 8), mats.dark),
+    barrel(0.073, 0.31, mats.steel, 0, 0, 0.07),
+    barrel(0.09, 0.075, mats.panel, 0, 0, 0.31),
+    barrel(0.061, 0.012, mats.tube, 0, 0, 0.385));
+  bake(monitor);
+  const waterNozzle = group(monitor, 'muzzle-water', 0, 0, 0.397);
   bake(pelvis);
-  const gimbals = [...arms, mount];
+  const gimbals = [...arms, mount, monitor];
   const direction = new THREE.Vector3();
 
   const model: MechModel = {
@@ -106,7 +116,7 @@ export function buildPoliceCopter(paint: string): MechModel {
     legs: [], jets: [], pods: [], rocketMuzzles: [],
     build: { ...resolveLoadout({ paint }), arms: GUNS },
     copter: {
-      tilt, pivot, rings: [main], legs: 1,
+      tilt, pivot, rings: [main], legs: 1, waterNozzle,
       pose({ pitch, roll, spin }) {
         tilt.rotation.set(pitch, 0, roll, 'YXZ');
         main.rotation.y = spin;
@@ -120,8 +130,8 @@ export function buildPoliceCopter(paint: string): MechModel {
           const d = target && direction.subVectors(target, node.position);
           const yaw = d ? Math.atan2(d.x, Math.max(0.1, d.z)) : 0;
           const dip = d ? Math.atan2(-d.y, Math.hypot(d.x, d.z)) : lamp ? 0.85 : 0;
-          const sweep = lamp ? 1.4 : 0.55;
-          node.rotation.set(THREE.MathUtils.clamp(dip, lamp ? 0.12 : -0.5, lamp ? 1.55 : 1.35),
+          const sweep = lamp || node === monitor ? 1.4 : 0.55;
+          node.rotation.set(THREE.MathUtils.clamp(dip, lamp ? 0.12 : -0.5, lamp || node === monitor ? 1.55 : 1.35),
             THREE.MathUtils.clamp(yaw, -sweep, sweep), 0, 'YXZ');
         }
       },

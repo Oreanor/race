@@ -1,0 +1,89 @@
+{
+  "speed": 200,
+  "center": 30,
+  "wall": 35,
+  "radius": 4,
+  "note": "Control with no previous target sample (old and x), versus consecutive samples (hit and now). Position in metres. ball=true for the fireball.",
+  "rows": [
+    {
+      "hz": 10,
+      "ball": true,
+      "old": "wall",
+      "x": 34.99999975058659,
+      "hit": "car",
+      "now": 26.83216142907566
+    },
+    {
+      "hz": 10,
+      "ball": false,
+      "old": "wall",
+      "x": 34.99999975058659,
+      "hit": "car",
+      "now": 27.17157268162653
+    },
+    {
+      "hz": 20,
+      "ball": true,
+      "old": "car",
+      "x": 25.51999981814199,
+      "hit": "car",
+      "now": 26.832161429075665
+    },
+    {
+      "hz": 20,
+      "ball": false,
+      "old": "car",
+      "x": 25.999999814721466,
+      "hit": "car",
+      "now": 27.171572681626532
+    },
+    {
+      "hz": 30,
+      "ball": true,
+      "old": "car",
+      "x": 27.006792683258887,
+      "hit": "car",
+      "now": 26.832161429075665
+    },
+    {
+      "hz": 30,
+      "ball": false,
+      "old": "car",
+      "x": 27.788916608403206,
+      "hit": "car",
+      "now": 27.171572681626532
+    },
+    {
+      "hz": 60,
+      "ball": true,
+      "old": "car",
+      "x": 26.666666476637396,
+      "hit": "car",
+      "now": 26.83216142907566
+    },
+    {
+      "hz": 60,
+      "ball": false,
+      "old": "car",
+      "x": 26.666666476637396,
+      "hit": "car",
+      "now": 27.17157268162653
+    },
+    {
+      "hz": 120,
+      "ball": true,
+      "old": "car",
+      "x": 26.666666476637396,
+      "hit": "car",
+      "now": 26.832161429075665
+    },
+    {
+      "hz": 120,
+      "ball": false,
+      "old": "car",
+      "x": 26.666666476637396,
+      "hit": "car",
+      "now": 27.171572681626532
+    }
+  ]
+}

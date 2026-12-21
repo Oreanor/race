@@ -10,6 +10,10 @@ import type { Position } from './VehicleController.ts';
 export type Station = {
   id: string;
   position: Position;
+  /** Direction of travel on the service road, radians clockwise from north. */
+  roadHeading?: number;
+  serviceRoad?: boolean;
+  forecourt?: Position;
   place?: Position;
   top?: number;
   /** building footprint radius (m); with SERVICE_MARGIN this is the dialog reach */
@@ -208,13 +212,14 @@ export function atStation(
   stations: readonly Station[],
   fallbackReach = STATION_REACH,
   preferPlace = false,
+  minimumReach = 0,
 ) {
   let best: Station | null = null;
   let bestDistance = Infinity;
   for (const station of stations) {
     const at = servicePoint(station, preferPlace || station.radius != null);
     const d = metersBetween(position, at);
-    const reach = serviceReach(station, fallbackReach);
+    const reach = Math.max(minimumReach, serviceReach(station, fallbackReach));
     if (d <= reach && d < bestDistance) {
       best = station;
       bestDistance = d;

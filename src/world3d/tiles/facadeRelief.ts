@@ -1,7 +1,7 @@
 import { HIGH_RISE_HEIGHT, unitRand } from '../../game/buildings/BuildingStyles.ts';
 import { DISPLAY, seeded3 } from './doorSteps.ts';
 import type { facadeGrid } from '../../game/buildings/FacadeGenerator.ts';
-import type { SkinId } from '../buildings/skins.ts';
+import { isCastleStyle, type SkinId } from '../buildings/skins.ts';
 
 type V3 = [number, number, number];
 type Grid = NonNullable<ReturnType<typeof facadeGrid>>;
@@ -74,8 +74,10 @@ export function addFacadeRelief(batch: Batch, wall: Wall, g: Grid, scale: number
   // Limit work on heavily subdivided blocks. Keep the roll independent of the tile origin.
   if (unitRand(seed ^ 0x7539) > .64) return 0;
   const mixed = styleValues[0];
+  const oldTown = isCastleStyle(styleValues[1]);
   function mask(key: Feature) {
     const r = unitRand(seed ^ Math.imul(RELIEF[key], 0x7f4a7c15));
+    if (oldTown) return r < profiles.original[key] ? 1 : 0;
     if (styleValues[1] >= 2) return r < profiles.futuristic[key] ? 31 : 0;
     const bits = Number(r < profiles.original[key]) | Number(r < profiles.modern[key]) << 1
       | Number(r < profiles.futuristic[key]) << 2 | Number(r < profiles.victorian[key]) << 3;
@@ -97,7 +99,7 @@ export function addFacadeRelief(batch: Batch, wall: Wall, g: Grid, scale: number
     if (blocked(x, z, x + ux * width * scale, z + uz * width * scale, depth + .04)) return;
     // Negative columns exclude these vertices from gameplay window scans. Local UVs in
     // metres (including depth) let the material cut out the rails without a second pass.
-    batch.grid = [-bits, 0, RELIEF[key], high - low, width, depth];
+    batch.grid = [oldTown ? -31 : -bits, 0, RELIEF[key], high - low, width, depth];
     function vertex(u: number, v: number, d: number, front = false) {
       // Narrow the bay front physically, but map the entire sash onto it.
       const column = (left + u - start) / g.step;

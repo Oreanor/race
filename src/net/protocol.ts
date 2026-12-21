@@ -6,7 +6,7 @@ import type { BattleTeam, BattleWeapon } from '../game/events/Battle.ts';
 import type { UfoPose } from '../game/events/Invasion.ts';
 import type { FighterPose } from '../rendering/vehicleLayer/types.ts';
 import type { WorldChange } from './worldDamage.ts';
-import type { CarPose, RailSegment, TrainAction } from '../game/Trains.ts';
+import type { CarPose, RailSegment, SharedHole, TrainAction } from '../game/Trains.ts';
 // Multiplayer wire format, shared by the server (server/multiplayer.ts) and
 // the client (net/NetClient). Clients build the map from the same tiles and
 // exchange the players, traffic, mission claims and changes to the world.
@@ -55,7 +55,7 @@ export type WalkerPose = {
   /** the worm: under the ground (and a count of its dives and surfacings), half way up out of it (and a count of those, a roar each) */
   worm?: WormPose;
 };
-export type WormPose = { under: boolean; seq: number; peek: number; peekSeq: number };
+export type WormPose = { under: boolean; seq: number; peek: number; peekSeq: number; archQ?: number };
 
 export function readWalkerPose(raw: unknown): WalkerPose | undefined {
   if (!raw || typeof raw !== 'object') return;
@@ -83,7 +83,8 @@ function readWormPose(raw: unknown): WormPose | undefined {
   const w = raw as Partial<WormPose>;
   const count = (x: unknown): x is number => Number.isInteger(x) && (x as number) >= 0 && (x as number) < 1e9;
   if (typeof w.under !== 'boolean' || !count(w.seq) || !count(w.peekSeq) || typeof w.peek !== 'number' || !(w.peek >= 0 && w.peek <= 1)) return;
-  return { under: w.under, seq: w.seq, peek: w.peek, peekSeq: w.peekSeq };
+  const arch = w.under && w.peek >= 0.5 && typeof w.archQ === 'number' && w.archQ >= 0 && w.archQ < 250;
+  return { under: w.under, seq: w.seq, peek: w.peek, peekSeq: w.peekSeq, ...(arch ? { archQ: w.archQ } : {}) };
 }
 
 /** One player as everybody sees them. Position is lng/lat, altitude in meters (as drawn). */
@@ -155,6 +156,7 @@ export type ServerMessage =
   | { t: 'claim-result'; id: string; attempt?: number; ok: boolean; unavailable?: true }
   /** every train car near us, as the server runs them, stamped with the server's clock (ms) */
   | { t: 'trains'; at: number; cars: CarPose[] }
+  | { t: 'worm-holes'; holes: SharedHole[] }
   | { t: 'world-damage'; changes: WorldChange[] };
 
 /** A mission's or a special car's job's place on the board all players share (taken ones are gone for good). */

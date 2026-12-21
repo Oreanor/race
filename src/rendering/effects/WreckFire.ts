@@ -11,6 +11,27 @@ import { JUDGMENT_DAY } from '../../world3d/map/judgmentDay.ts';
 
 const fireTime = { value: 0 };
 
+// Scatter once per patch, keeping the roots still while each tip flickers independently.
+function groundTongues(length: number, width: number, seed: number) {
+  let state = Math.floor(seed * 0x100000000);
+  const random = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 0x100000000;
+  const roots: { x: number; z: number; w: number; h: number }[] = [];
+  const breadth = width * (0.55 + random() * 0.55);
+  const bend = (random() - 0.5) * width;
+  for (let i = 0; i < 8; i++) {
+    let x = 0, z = 0;
+    // Keep some gaps so overlapping additive flames don't turn into a white blob.
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const t = random() * 2 - 1;
+      z = t * length * 0.62;
+      x = (random() * 2 - 1) * breadth + bend * t * t;
+      if (roots.every(p => Math.hypot(x - p.x, z - p.z) > width * 0.39)) break;
+    }
+    roots.push({ x, z, w: width * (0.45 + random() * 0.55), h: 0.95 + random() * 2.05 });
+  }
+  return roots;
+}
+
 // The camera, in the mesh's own frame: the point its projection sends to infinity.
 // The same point whether this layer draws itself or is fused into the city (there
 // the scene sits under a transform, so a layer-local eye would not match modelMatrix).
@@ -31,13 +52,36 @@ function aimBillboard(mesh: THREE.Object3D, camera: THREE.Camera, eye: THREE.Vec
 const VERTEX = /* glsl */ `
   uniform vec3 uEye;   // camera, this mesh's frame
   uniform vec3 uUp;    // world up, this mesh's frame
-  attribute vec2 aSize; // width, height (m)
+  #ifdef GROUND_FIRE
+    attribute vec4 aRoot;   // local foot xz, width and height
+    attribute vec4 aPatch;  // centre and scale, shared by eight tongues
+    attribute vec4 aBurn;   // cosine, sine, seed and remaining strength
+    varying vec2 vBurn;
+  #else
+    attribute vec2 aSize;
+  #endif
   varying vec2 vUv;
+  varying float vPhase;
   void main() {
     vUv = uv;
+    #ifdef GROUND_FIRE
+      vPhase = fract(dot(aRoot.xy, vec2(3.71, 5.13)));
+      vBurn = aBurn.zw;
+      vec2 root = mat2(aBurn.x, -aBurn.y, aBurn.y, aBurn.x) * aRoot.xy;
+      vec3 foot = aPatch.xyz + vec3(root.x, 0.04, root.y) * aPatch.w;
+      vec2 size = aRoot.zw * aPatch.w;
+    #else
+      vPhase = 0.0;
+      vec3 foot = position;
+      vec2 size = aSize;
+    #endif
     // the tongue's plane faces the camera; its up is world-up laid onto that plane,
     // so it still reads as rising, and from above it stays a tongue instead of an edge
-    vec3 forward = uEye - position;
+    #ifdef GROUND_FIRE
+      vec3 forward = uEye - aPatch.xyz;
+    #else
+      vec3 forward = uEye - position;
+    #endif
     float fl = dot(forward, forward);
     forward = fl > 1e-8 ? forward * inversesqrt(fl) : vec3(0.0, 0.0, 1.0);
     vec3 up = dot(uUp, uUp) > 1e-8 ? normalize(uUp) : vec3(0.0, 1.0, 0.0);
@@ -48,16 +92,21 @@ const VERTEX = /* glsl */ `
     }
     right = normalize(right);
     up = normalize(cross(forward, right));
-    vec3 p = position + right * (uv.x - 0.5) * aSize.x + up * uv.y * aSize.y;
+    vec3 p = foot + right * (uv.x - 0.5) * size.x + up * uv.y * size.y;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
   }
 `;
 
 const FRAGMENT = /* glsl */ `
   uniform float uTime;
-  uniform float uStrength;
-  uniform float uSeed;
+  #ifdef GROUND_FIRE
+    varying vec2 vBurn;
+  #else
+    uniform float uStrength;
+    uniform float uSeed;
+  #endif
   varying vec2 vUv;
+  varying float vPhase;
   float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
   float noise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
@@ -70,11 +119,28 @@ const FRAGMENT = /* glsl */ `
     return v;
   }
   void main() {
+    #ifdef GROUND_FIRE
+      float uSeed = vBurn.x;
+      float uStrength = vBurn.y;
+    #endif
     vec2 uv = vUv;
     // noise streaming upward, faster higher up, a little sway
-    float t = uTime * 1.6 + uSeed * 10.0;
+    float t = uTime * (1.6 + 0.55 * vPhase) + uSeed * 10.0 + 8.0 * vPhase;
     vec2 q = vec2(uv.x * 3.2 + sin(t * 0.7 + uv.y * 2.0) * 0.15, uv.y * 2.4 - t * 1.8);
-    float n = fbm(q + uSeed * 7.0);
+    float n = fbm(q + (uSeed + vPhase) * 7.0);
+    #ifdef GROUND_FIRE
+      // A curling tip over a diffuse orange base. Break the outline with moving noise.
+      float bend = sin(uv.y * 7.0 - t * 1.8) * 0.12 + (n - 0.5) * 0.65;
+      float edge = abs(uv.x - 0.5 + bend * uv.y) * 2.0;
+      float rim = 1.0 - smoothstep(0.0, 1.0, abs(uv.x - 0.5) * 2.0);
+      float body = 1.0 - smoothstep(0.0, 1.05 - uv.y * 0.75, edge);
+      float energy = (body * (1.25 - uv.y * 1.2) + (n - 0.5) * 0.85) * rim;
+      energy *= smoothstep(0.0, 0.13, uv.y) * (1.0 - smoothstep(0.72, 1.0, uv.y));
+      energy *= uStrength;
+      if (energy < 0.035) discard;
+      vec3 flame = mix(vec3(1.0, 0.16, 0.01), vec3(1.0, 0.78, 0.16), smoothstep(0.28, 1.0, energy));
+      gl_FragColor = linearToOutputTexel(sRGBTransferEOTF(vec4(flame * smoothstep(0.02, 0.68, energy), 1.0)));
+    #else
     // flame mask: full across the foot, narrowing to the tips
     float x = abs(uv.x - 0.5) * 2.0;
     float width = mix(1.0, 0.15, pow(uv.y, 0.8));
@@ -89,12 +155,106 @@ const FRAGMENT = /* glsl */ `
     float alpha = smoothstep(0.18, 0.4, heat);
     // tuned as canvas colour: to linear light, then out as the scene writes (above 1 stays)
     gl_FragColor = linearToOutputTexel(sRGBTransferEOTF(vec4(color * alpha, 1.0)));
+    #endif
   }
 `;
+
+/** Additive patches can share one draw. Roots never change, each patch
+ * uploads just two vectors regardless of the number of tongues. */
+export class GroundFires {
+  readonly group = new THREE.Group();
+  private readonly geometry = new THREE.InstancedBufferGeometry();
+  private readonly material: THREE.ShaderMaterial;
+  private readonly patches: THREE.InstancedBufferAttribute;
+  private readonly burns: THREE.InstancedBufferAttribute;
+  private readonly tongues = 8;
+  private readonly size = Math.sqrt(4.5 * 2.2 / 7.5);
+
+  constructor(limit: number) {
+    const g = this.geometry;
+    g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(12), 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute([0,0, 1,0, 1,1, 0,1], 2));
+    g.setIndex([0,1,2,0,2,3]);
+    const roots = new THREE.InstancedBufferAttribute(new Float32Array(limit * this.tongues * 4), 4);
+    const dynamic = () => new THREE.InstancedBufferAttribute(new Float32Array(limit * 4), 4, false, this.tongues)
+      .setUsage(THREE.DynamicDrawUsage);
+    this.patches = dynamic();
+    this.burns = dynamic();
+    for (let i = 0; i < limit; i++) {
+      const seed = Math.random();
+      this.burns.setXYZW(i, 1, 0, seed, 1);
+      groundTongues(4.5, 2.2, seed).forEach(({x,z,w,h}, j) => roots.setXYZW(i*this.tongues+j, x,z,w,h));
+    }
+    g.setAttribute('aRoot', roots);
+    g.setAttribute('aPatch', this.patches);
+    g.setAttribute('aBurn', this.burns);
+    // Warm up the exact buffers and program used by the first real patch.
+    this.patches.setW(0, 1);
+    g.instanceCount = this.tongues;
+    const eye = new THREE.Vector3(0,10,5), up = new THREE.Vector3(0,1,0);
+    this.material = new THREE.ShaderMaterial({
+      defines: { GROUND_FIRE: 1 }, uniforms: { uEye:{value:eye}, uUp:{value:up}, uTime:fireTime },
+      vertexShader: VERTEX, fragmentShader: FRAGMENT, transparent: true, depthWrite: false,
+      blending: THREE.AdditiveBlending, side: THREE.DoubleSide, forceSinglePass: true,
+    });
+    const mesh = new THREE.Mesh(g, this.material);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 9;
+    mesh.onBeforeRender = (_renderer, _scene, camera) => {
+      aimBillboard(mesh, camera, eye, up);
+      this.material.uniformsNeedUpdate = true;
+    };
+    this.group.add(mesh);
+  }
+
+  place(slot: number, x: number, y: number, z: number, scale: number, yaw: number, strength: number) {
+    this.patches.setXYZW(slot, x, y, z, strength > 0 ? scale : 0);
+    this.burns.setXY(slot, Math.cos(yaw), Math.sin(yaw));
+    this.burns.setW(slot, strength);
+  }
+
+  finish(slots: number) {
+    this.geometry.instanceCount = slots * this.tongues;
+    this.group.visible = slots > 0;
+    if (!slots) return;
+    for (const attr of [this.patches, this.burns]) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0, slots * 4);
+      attr.needsUpdate = true;
+    }
+  }
+
+  glow(now: number) {
+    if (!this.group.visible || !this.group.parent) return;
+    const f = JUDGMENT_DAY.fire, p = this.patches;
+    for (let i = 0; i < this.geometry.instanceCount / this.tongues; i++) {
+      const strength = this.burns.getW(i);
+      if (strength <= 0.02) continue;
+      glowLights.add(p.getX(i), p.getY(i) + 1.3*this.size, p.getZ(i), f.color,
+        strength*this.size*flicker(now,this.burns.getZ(i)), f.range*Math.sqrt(this.size));
+    }
+  }
+
+  dispose() {
+    this.group.removeFromParent();
+    this.geometry.dispose();
+    this.material.dispose();
+  }
+}
 
 export class WreckFire {
   /** every fire that is lit, for the light they throw (see glow) */
   private static live = new Set<WreckFire>();
+
+  static shaderSample() {
+    const fire = new WreckFire(4, 1.8, 0);
+    WreckFire.live.delete(fire);
+    return fire.group;
+  }
+  light(scene: THREE.Scene) {
+    WreckFire.live.add(this);
+    scene.add(this.group);
+  }
   readonly group = new THREE.Group();
   private material: THREE.ShaderMaterial;
   private geometry: THREE.BufferGeometry;

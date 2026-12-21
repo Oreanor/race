@@ -2,24 +2,27 @@ import { VectorTile, classifyRings } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 import { prepareRing } from './buildTile.ts';
 import { partTop } from './buildingForm.ts';
+import { venueAt, venuePoints, type Venue, type VenuePoint } from './venueSites.ts';
 import type { TileId } from '../mercator.ts';
 
 type Point = [number, number];
-export type BuildingAssembly = { key: string; height: number; base: number; contours: Point[][]; local?: Map<string, Point[]>; tiles?: TileId[]; outline?: Point[]; crest?: number; /** A part has a courtyard inside. */ holes?: boolean };
+export type BuildingAssembly = { key: string; height: number; base: number; contours: Point[][]; local?: Map<string, Point[]>; tiles?: TileId[]; outline?: Point[]; crest?: number; venue?: Venue; /** A part has a courtyard inside. */ holes?: boolean };
 type Part = { tile: TileId; id: string; ring: Point[]; height: number; base: number; parent: number; holes: boolean };
 export type BuildingSource = { tile: TileId; buffer: ArrayBuffer };
 // Neighbour tiles participate in several assemblies. Decode their polygons once;
 // weak keys let the worker's bounded vector cache control their lifetime.
 const decodedSources = new WeakMap<ArrayBuffer, {
   extent: number;
+  venues: VenuePoint[];
   features: { f: number; height: number; base: number; polygons: ReturnType<typeof classifyRings> }[];
 }>();
 
 function decodeSource(buffer: ArrayBuffer) {
   const cached = decodedSources.get(buffer);
   if (cached) return cached;
-  const layer = new VectorTile(new PbfReader(buffer)).layers.building;
-  const decoded = { extent: layer?.extent ?? 4096, features: [] as { f: number; height: number; base: number; polygons: ReturnType<typeof classifyRings> }[] };
+  const vt = new VectorTile(new PbfReader(buffer));
+  const layer = vt.layers.building;
+  const decoded = { extent: layer?.extent ?? 4096, venues: venuePoints(vt), features: [] as { f: number; height: number; base: number; polygons: ReturnType<typeof classifyRings> }[] };
   if (layer) for (let f = 0; f < layer.length; f++) {
     const feature = layer.feature(f), props = feature.properties;
     if (feature.type !== 3 || props.hide_3d === true || props.hide_3d === 'true') continue;
@@ -73,10 +76,12 @@ export function assembledWall(assembly: BuildingAssembly, a: Point, b: Point) {
  */
 export function assembleBuildings(sources: BuildingSource[], target: TileId, needed?: TileId[]): Map<string, BuildingAssembly> {
   const parts: Part[] = [];
+  const venues: VenuePoint[] = [];
   const seams = new Map<string, { part: number; lo: number; hi: number; side: number }[]>();
   for (const { tile, buffer } of sources) {
     if (!buffer.byteLength) continue;
     const decoded = decodeSource(buffer);
+    for (const p of decoded.venues) venues.push({x:tile.x*4096+p.x,y:tile.y*4096+p.y,kind:p.kind});
     const extent = decoded.extent, scale = 4096 / extent;
     for (const { f, height, base, polygons } of decoded.features) {
       polygons.forEach((polygon, pi) => {
@@ -147,7 +152,9 @@ export function assembleBuildings(sources: BuildingSource[], target: TileId, nee
     for (const p of group) if (p.tile.x === target.x && p.tile.y === target.y) local.set(p.id, p.ring);
     // Canonical global geometry, independent of which tile requested this assembly.
     const vertices = [...new Set(contours.flat().map(([x, y]) => `${Math.round(x * 16)},${Math.round(y * 16)}`))].sort();
-    const assembly = { key: `assembled:${vertices.join(';')}`, height: Math.max(...group.map(p => p.height)), base: Math.min(...group.map(p => p.base)), contours, local, outline: exterior(contours), holes: group.some(p => p.holes), tiles: group.map(p => p.tile) };
+    const outline = exterior(contours);
+    const assembly = { key: `assembled:${vertices.join(';')}`, height: Math.max(...group.map(p => p.height)), base: Math.min(...group.map(p => p.base)), contours, local, outline, holes: group.some(p => p.holes), tiles: group.map(p => p.tile),
+      venue: outline && venueAt(venues,outline) };
     for (const p of group) if (p.tile.x === target.x && p.tile.y === target.y && p.tile.z === target.z) result.set(p.id, assembly);
   }
   return result;

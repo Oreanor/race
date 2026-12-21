@@ -11,7 +11,9 @@ import WebSocket from 'ws';
 import { FIGHTER_ID } from '../src/game/Fighter.ts';
 import { LIGHTNING_DAMAGE, SAUCER_ID } from '../src/game/Saucer.ts';
 import { MissionStore } from '../server/MissionStore.ts';
-import { HUNTER_ID, MECH_ID } from '../src/game/mech/MechSpec.ts';
+import { HUNTER_ID, MECH_ID, WORM_ID } from '../src/game/mech/MechSpec.ts';
+import { WormHoles } from '../server/WormHoles.ts';
+import { archBiteAhead, WORM_ARCH_BITE } from '../src/game/mech/Worm.ts';
 import { offsetPosition } from '../src/game/VehicleController.ts';
 import type { CarPose, RailSegment } from '../src/game/Trains.ts';
 import { NET_PATH, NET_VERSION, type ClientMessage, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
@@ -166,6 +168,18 @@ test('nearby players share mission claims, damage, and a moving train with its f
   await guest.next('trains', packet => packet.cars.some(pose =>
     sameCar(pose) && pose.front[0] === moved.front[0] && pose.front[1] === moved.front[1]));
   const position = (pose: CarPose): [number, number] => [(pose.front[0] + pose.back[0]) / 2, (pose.front[1] + pose.back[1]) / 2];
+  const worm = (peekSeq: number): ClientMessage => ({
+    t: 'state', p: position(moved), a: 100, h: 0, s: 0, pt: 0, rl: 0, hp: 100, car: WORM_ID, busy: false,
+    walker: { airborne: false, crouch: 0, worm: { under: true, seq: 1, peek: peekSeq, peekSeq } },
+  });
+  guest.send(worm(0));
+  guest.send(worm(1));
+  const [cut, seen] = await Promise.all([owner, guest].map(peer => peer.next('worm-holes', msg => msg.holes.length > 0)));
+  assert.deepEqual(cut, seen);
+  assert.deepEqual(cut.holes[0].position, position(moved));
+  const atRest = await guest.next('trains', packet => packet.at > later.at + 200 && packet.cars.some(sameCar));
+  const stopped = await owner.next('trains', packet => packet.at > atRest.at + 200 && packet.cars.some(sameCar));
+  assert.deepEqual(atRest.cars.find(sameCar)?.front, stopped.cars.find(sameCar)?.front);
   guest.send({ t: 'train-action', id: car.trainId, index: car.index, at: position(moved), action: 'fire' });
   const [fire] = await Promise.all([owner, guest].map(peer =>
     peer.next('trains', packet => packet.cars.some(pose => sameCar(pose) && !!pose.wreck?.burn && !pose.wreck.roll))));
@@ -175,12 +189,38 @@ test('nearby players share mission claims, damage, and a moving train with its f
   const [wreck] = await Promise.all([owner, guest].map(peer =>
     peer.next('trains', packet => packet.cars.some(pose => sameCar(pose) && Math.abs(pose.wreck?.roll ?? 0) > 1))));
   const late = await connect('D', position(burning));
+  assert.deepEqual(await late.next('worm-holes', msg => msg.holes.length > 0), cut);
   await late.next('trains', packet => packet.cars.some(pose => sameCar(pose) && !!pose.wreck?.burn && Math.abs(pose.wreck.roll) > 1));
   late.send({ t: 'train-action', id: car.trainId, index: car.index, at: position(wreck.cars.find(sameCar)!), action: 'douse' });
   await owner.next('trains', packet => packet.cars.some(pose => sameCar(pose) && Math.abs(pose.wreck?.roll ?? 0) > 1 && pose.wreck?.burn === 0));
   owner.send({ t: 'train-action', id: car.trainId, index: car.index, at: position(burning), action: 'blast' });
   await late.next('trains', packet => packet.cars.some(pose => pose.trainId === car.trainId && pose.index !== car.index
     && Math.abs(pose.wreck?.roll ?? 0) > 1 && !!pose.wreck?.burn));
+});
+
+test('a skipped arch frame opens the second shaft once at the jaw, not the drive point', () => {
+  const shafts = new WormHoles();
+  const bite: [number,number] = [0,0];
+  const pose = (ms: number, q: number) => shafts.follow('w',ms,offsetPosition(bite,0,-archBiteAhead(q)),12,0,
+    {under:true,seq:1,peek:1,peekSeq:1,archQ:q});
+  assert.equal(pose(100,WORM_ARCH_BITE-6),false);
+  assert.equal(pose(400,WORM_ARCH_BITE+7),true);
+  assert.equal(pose(700,WORM_ARCH_BITE+7),false);
+  assert.equal(shafts.holes.length,1);
+  assert.ok(Math.abs(shafts.holes[0].position[1])<1e-8);
+});
+
+test('worm pose replay, teleport and joining underground cannot dig new shafts', () => {
+  const shafts = new WormHoles();
+  const sample = (ms: number, x: number, peekSeq: number) => shafts.follow('w', ms,
+    offsetPosition([0, 0], x, 0), 55, 0, { under: true, seq: 1, peek: 1, peekSeq });
+  assert.equal(sample(0, 0, 1), false);
+  assert.equal(sample(200, 0, 1), false);
+  assert.equal(sample(400, 900, 2), false);
+  for (let i = 0; i < 17; i++) assert.ok(sample(700 + i * 300, 900 + i * 10, i + 3));
+  assert.equal(shafts.holes.length, 16);
+  assert.equal(shafts.holes[0].id, 2);
+  assert.equal(shafts.holes[15].altitude, 55);
 });
 
 test('mission snapshot and journal survive restarts, returns and compaction without overwriting corrupt history', t => {

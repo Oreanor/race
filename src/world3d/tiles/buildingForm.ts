@@ -1,6 +1,9 @@
 import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
 import { isPedestrianArea, isPedestrianPaving, railKind } from './roadStyle.ts';
 import { GARAGE_PITCH, type Display } from './doorSteps.ts';
+import { civicKind, type CivicPoint } from './civicSites.ts';
+import { industrialPoint, type IndustrialPoint } from './industrialSites.ts';
+import { venueKind, type VenuePoint } from './venueSites.ts';
 
 type Tags = Record<string, unknown>;
 type Point = [number, number];
@@ -133,17 +136,45 @@ export function partTop(reported: number, base: number) {
  * features once, in building coordinates, for matching compact outlines. */
 export function buildingPoints(tile: VectorTile, extent: number) {
   const monuments: Point[] = [], kiosks: Point[] = [];
+  const civic: CivicPoint[] = [];
+  const industry: IndustrialPoint[] = [];
+  const venues: VenuePoint[] = [];
+  const gates: Point[] = [];
   const layer = tile.layers.poi;
   if (layer) for (let i = 0; i < layer.length; i++) {
     const feature = layer.feature(i), p = feature.properties;
-    if (feature.type !== 1 || (p.indoor && p.indoor !== 'no') || Number(p.level ?? 0) !== 0) continue;
+    if (feature.type !== 1) continue;
+    if ((p.subclass || p.class) === 'sally_port') {
+      const pos=feature.loadGeometry()[0]?.[0];
+      if (pos) gates.push([pos.x*extent/layer.extent,pos.y*extent/layer.extent]);
+      continue;
+    }
+    const venue = venueKind(p);
+    if (venue) {
+      const pos = feature.loadGeometry()[0]?.[0];
+      if (pos && pos.x >= 0 && pos.y >= 0 && pos.x < layer.extent && pos.y < layer.extent)
+        venues.push({x:pos.x*extent/layer.extent, y:pos.y*extent/layer.extent, kind:venue});
+      continue;
+    }
+    if ((p.indoor && p.indoor !== 'no') || Number(p.level ?? 0) !== 0) continue;
     const kind = String(p.subclass || p.class);
+    const special = civicKind(p);
+    const use = industrialPoint(p);
+    if (special || use) {
+      const pos = feature.loadGeometry()[0]?.[0];
+      if (pos && pos.x >= 0 && pos.y >= 0 && pos.x < layer.extent && pos.y < layer.extent) {
+        const x = pos.x * extent / layer.extent, y = pos.y * extent / layer.extent;
+        if (special) civic.push({ x, y, kind: special, viewpoint: kind === 'viewpoint' || kind === 'museum' });
+        else if (use) industry.push({ x, y, use });
+      }
+      continue;
+    }
     const points = kind === 'newsagent' || kind === 'kiosk' ? kiosks : monuments;
     if (points === monuments && !BASE.test(kind) && kind !== 'artwork') continue;
     const pos = feature.loadGeometry()[0]?.[0];
     if (pos) points.push([pos.x * extent / layer.extent, pos.y * extent / layer.extent]);
   }
-  return { monuments, kiosks };
+  return { monuments, kiosks, civic, industry, venues, gates };
 }
 
 /** Infer construction parts conservatively, in metres in the footprint's

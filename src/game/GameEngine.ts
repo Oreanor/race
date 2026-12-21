@@ -1,6 +1,7 @@
 import { roadStart } from './roadStart.ts';
+import { graphicsQuality } from './graphicsQuality.ts';
 import { cameraTransition, chaseEyeLift, chaseSlant, pivotChaseView, wrapDegrees, type CameraView } from './cameraTransition.ts';
-import { CarAirRoll } from './CarAirRoll.ts';
+import { CarAirRoll, TAP_WINDOW_MS } from './CarAirRoll.ts';
 import { CarSideRide } from './CarSideRide.ts';
 import { PreparedTransfer } from './PreparedTransfer.ts';
 import { VehiclePose } from './VehiclePose.ts';
@@ -13,7 +14,7 @@ import type { SpiderMotion } from '@/rendering/vehicleLayer/spiderModel';
 import { HUNTER_MOTION, Saucer, SAUCER_ID, TIME_MACHINE_ID, TIME_MACHINE_MOTION, saucerHullClearance, saucerSpawnAltitude } from './Saucer.ts';
 import { INVASION_VIEW_DISTANCE, UFO_BEAM_RADIUS, UFO_HALF_HEIGHT, UFO_RADIUS } from './events/Invasion.ts';
 import { saucerCamera } from '@/world3d/map/camera';
-import { mapConfig, cars as carsConfig, carPrice, compareFleet, isShopCar, isWheeledCar, ownedVehicles, vehicleUnlockHint, stationService, STARTING_CASH, type City, type Car, vehicleConfig, vehicleName } from '@/config/vehicle.config';
+import { mapConfig, cars as carsConfig, carPrice, compareFleet, isShopCar, isWheeledCar, ownedVehicles, vehicleUnlockHint, stationService, STARTING_CASH, STORY_BEAST_IDS, type City, type Car, vehicleConfig, vehicleName } from '@/config/vehicle.config';
 import { cameraConfig, lookAheadFor, zoomForDistance } from '@/config/camera.config';
 import { VehicleController, offsetPosition, type Position } from './VehicleController.ts';
 import { GameAudio } from '@/audio/GameAudio';
@@ -35,7 +36,7 @@ import { createTrafficBot, TrafficRoadNetwork, type TrafficBot } from './Traffic
 import { formatNumber, onLangChange, t } from '@/i18n';
 import { ThreeMap } from '@/world3d/map/ThreeMap';
 import { EVACUATION_COST, FuelTank } from './Fuel.ts';
-import { atStation, nearestStation, SERVICE_REACH, type CivicKind, type Station } from './poi.ts';
+import { atStation, nearestStation, servicePoint, SERVICE_REACH, type CivicKind, type Station } from './poi.ts';
 import { metersBetween } from './meters.ts';
 import { GRAVITY, kmhToMs, msToKmh } from './units.ts';
 import { fuelStationsLayer } from '@/rendering/FuelStationsLayer';
@@ -76,8 +77,8 @@ import { kilometres, nearestHub } from './Travel.ts';
 import { BOUNTY_RANGE_KM, saveBounty } from './Bounty.ts';
 import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
-import { DragonFlight } from './mech/DragonFlight.ts';
-import { HUNTER_ID, HUNTER_SPIN_UP_S, POLICE_COPTER_ID, isCopter, robotVoiceFor } from './mech/MechSpec.ts';
+import { DragonFlight, dragonLift } from './mech/DragonFlight.ts';
+import { HUNTER_ID, HUNTER_SPIN_UP_S, POLICE_COPTER_ID, POLICE_SWING_ANGLE, POLICE_SWING_REPEAT_DELAY, POLICE_SWING_SECONDS, isCopter, robotVoiceFor } from './mech/MechSpec.ts';
 import { WormDrive } from './mech/Worm.ts';
 import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackCeiling, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, WORM_SCALE, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
@@ -147,7 +148,6 @@ function savedCamera(): { distance: number; pitch: number; orbit: number } | nul
     return null;
   }
 }
-const NO_FUEL_KEYS = new Set(['KeyW', 'Space']);
 
 /** One line of the "who is online" list. Distance in meters from our car. */
 export type { OnlinePlayer };
@@ -186,6 +186,9 @@ export class GameEngine {
   private hunterLean = { pitch: 0, roll: 0 };
   private hunterLegs = 1;
   private hunterSpeedBefore = 0;
+  private copterTap: { key: 'KeyA' | 'KeyD'; at: number; heading: number } | null = null;
+  private copterSwing: { key: 'KeyA' | 'KeyD'; elapsed: number } | null = null;
+  private copterWater = false;
   private timeMachineFlight = false;
   private saucerPreviousAltitude = 0;
   private saucerCameraGround: number | null = null;
@@ -371,7 +374,7 @@ export class GameEngine {
       return pose ? { position: pose.position, altitude: pose.altitude - UFO_HALF_HEIGHT } : { position: this.vehicle.position, altitude: -Infinity };
     },
     reach: UFO_BEAM_RADIUS,
-    pilot: () => this.playerHidden() || this.combat.dying || this.ground.plunge ? null : {
+    pilot: () => this.playerHidden() || this.copterDodging || this.combat.dying || this.ground.plunge ? null : {
       id: 'player', car: this.car, position: this.vehicle.position, heading: this.vehicle.heading, altitude: this.altitude,
     },
     taken: car => this.say(t('invasion.abducted', { car: vehicleName(car) }), true),
@@ -538,7 +541,8 @@ export class GameEngine {
         if (this.isDino()) return { airborne: this.ground.airborne, crouch: this.ground.dinoCrouch };
         if (this.isDragon()) return this.dragonMotion();
         if (this.isWorm()) return { airborne: false, crouch: this.worm.rear,
-          worm: { under: this.worm.under, seq: this.worm.seq, peek: this.worm.peek, peekSeq: this.worm.peekSeq } };
+          worm: { under: this.worm.under, seq: this.worm.seq, peek: this.worm.peek, peekSeq: this.worm.peekSeq,
+            archQ: this.worm.arch?.q } };
         if (this.isMech()) return { airborne: this.ground.airborne, crouch: 0, boost: this.vehicle.boost,
           jetUp: this.vehicle.jetUp, strafe: this.vehicle.strafe, shield: this.shieldOn || undefined };
         if (this.timeMachineFlight) return { airborne: true, crouch: 0, boost: this.timeMachineThrust() };
@@ -764,10 +768,22 @@ export class GameEngine {
         else if (kind === 'gun') this.audio.machineGun(gunMass ?? this.car.mass, at ?? null);
         else this.audio.shot(kind);
       };
-      this.combatLayer.setRoofs((point, ceiling, radius) => this.collisions.supportAt(point, ceiling, radius));
+      let lastPose = -1;
+      let walls: ReturnType<ThreeMap['world']['footWalls']> | undefined;
+      this.combatLayer.setRoofs((point, ceiling, radius) => this.collisions.supportAt(point, ceiling, radius),
+        (from, to, altitude, pose) => {
+          if (!walls || pose !== lastPose) {
+            walls = this.map.world.footWalls(from, this.map.exaggeration);
+            lastPose = pose;
+          }
+          return this.climbWall(from, to, altitude, walls);
+        });
       // a rocket going off by the line knocks the train there off its rails
       this.combatLayer.onBlast = (point, altitude, reach) => { this.ground.trainImpact(point, altitude, reach, 'blast'); };
       this.combatLayer.onTrainImpact = (point, altitude, reach, action) => this.ground.trainImpact(point, altitude, reach, action);
+      this.combatLayer.onTrackHoles = holes => this.trainTraffic.setTrackHoles(holes);
+      this.trainTraffic.trackAltitude = (point, id, lead) =>
+        this.map.groundAt(point, this.trainLayer?.carAltitude(id, lead) ?? null);
       this.combatLayer.onEnemyRocketHit = (damage) => {
         if (this.mode === 'arena' && !this.paused) this.combat.projectileHit(damage);
       };
@@ -852,6 +868,8 @@ export class GameEngine {
             this.lastRocketClick = 0;
             this.combatLayer?.setHoldFire(true);
           }
+        } else if ((e.code === 'KeyA' || e.code === 'KeyD') && this.isCopter()) {
+          this.tapCopter(e.code, performance.now());
         } else if ((e.code === 'KeyA' || e.code === 'KeyD') && isWheeledCar(this.car.id)
             && !this.timeMachineFlight && !this.ground.plunge && !this.combat.dying && !this.approaching) {
           this.carAirRoll.tap(e.code, performance.now(), this.ground.airborne);
@@ -904,6 +922,8 @@ export class GameEngine {
     const clear = () => {
       this.keys.clear();
       this.fighter.clearTaps();
+      this.copterTap = null;
+      this.copterWater = false;
       this.sideRide.clearInput();
       if (this.rampTool.charging) this.rampTool.commit();
       if (!this.fighterAirborne()) this.vehicle.speed = 0;
@@ -967,6 +987,11 @@ export class GameEngine {
       const y = e.clientY - bounds.top;
       this.aimScreen = [x, y];
       this.updateAim(this.car.id === SPIDER_ID ? SPIDER_WEB_RANGE + 100 : this.isSaucer() ? 1500 : undefined);
+      if (this.car.id === POLICE_COPTER_ID) {
+        this.copterWater = true;
+        this.aimHud(x, y, true, true);
+        return;
+      }
       if (this.car.id === BATTLE_TANK_ID) {
         // the battle tank: its roof gun fires while RMB is held, a click at least a short burst
         this.roofGunPress();
@@ -1065,6 +1090,10 @@ export class GameEngine {
       if (e.button === 0 && (e.buttons & 6)) releasePrimary();
       if (e.button === 2) this.combatLayer?.dinoSecondaryUp();
       if (e.button === 2) {
+        if (this.copterWater) {
+          this.copterWater = false;
+          if (this.aimScreen) this.aimHud(...this.aimScreen, true, this.aimingFire);
+        }
         this.roofHeld = false;
         // a click's burst runs its length out
         if (this.roofBurst == null) this.combatLayer?.setRoofGun(false);
@@ -1225,7 +1254,7 @@ export class GameEngine {
       if ((this.isWalker() || this.isSpider() || this.isSaucer() || this.isTank() || this.isCopter() || this.isWorm()) && this.lookPointer == null && !this.dragging) {
         this.aimScreen = [x, y];
         this.updateAim();
-        this.aimHud(x, y, true, false);
+        this.aimHud(x, y, true, this.copterWater);
       }
     }) as EventListener);
     listen(el, 'pointerleave', () => {
@@ -1235,6 +1264,7 @@ export class GameEngine {
       this.stopGun();
     });
     listen(window, 'pointercancel', ((e: PointerEvent) => {
+      this.copterWater = false;
       if (e.pointerId === this.lookPointer) this.endLookPointer(true);
       this.combatLayer?.dinoSecondaryUp(true);
       this.dragging = false;
@@ -1258,11 +1288,12 @@ export class GameEngine {
 
   stopGun(cancelSecondary = true) {
     this.aimingFire = false;
+    if (cancelSecondary) this.copterWater = false;
     this.combatLayer?.setFiring(false);
     if (cancelSecondary) this.combatLayer?.dinoSecondaryUp(true);
     // the mech keeps its sight on the cursor when the trigger is let go (not on the map)
     if ((this.isWalker() || this.isFighter() || this.isSpider() || this.isSaucer() || this.isTank() || this.isCopter() || this.isWorm()) && this.driving && this.aimScreen && !this.overviewTarget) {
-      this.aimHud(this.aimScreen[0], this.aimScreen[1], true, false);
+      this.aimHud(this.aimScreen[0], this.aimScreen[1], true, this.copterWater);
       return;
     }
     this.aimScreen = null;
@@ -1421,7 +1452,7 @@ export class GameEngine {
   /** Police vehicles and the Batmobile — wanted hunts. */
   canHuntBounty(id = this.car.id) { return BOUNTY_CAR_IDS.has(id); }
   isFireTruck(id = this.car.id) { return id === FIRE_TRUCK_ID; }
-  canFightFires(id = this.car.id) { return this.isFireTruck(id) || this.isMech(id); }
+  canFightFires(id = this.car.id) { return id === POLICE_COPTER_ID || this.isFireTruck(id) || this.isMech(id); }
   /** Fit a part to the mech (an upgrade): kept, and swapped on the spot if we are in it. */
   setMechPart(slot: MechSlot | 'paint', id: string) {
     this.mechLoadout = { ...this.mechLoadout, [slot]: id };
@@ -1489,8 +1520,13 @@ export class GameEngine {
   isFighter(id = this.car.id) { return id === FIGHTER_ID; }
   fighterAirborne() { return this.isFighter() && this.fighter.airborne; }
   get fighterInvulnerable() { return this.isFighter() && this.fighter.invulnerable; }
-  /** underground in the worm, nothing reaches it */
-  evadesProjectiles() { return this.isFighter() && this.fighter.evadesProjectiles || this.isWorm() && this.worm.under && this.worm.peek < 0.5; }
+  get copterDodging() {
+    return this.car.id === POLICE_COPTER_ID && this.copterSwing != null && this.copterSwing.elapsed < POLICE_SWING_SECONDS;
+  }
+  evadesProjectiles() {
+    return this.copterDodging || this.isFighter() && this.fighter.evadesProjectiles
+      || this.isWorm() && this.worm.under && this.worm.peek < 0.5;
+  }
   flightReadout() {
     if (this.fighterAirborne()) return { height: this.fighter.heightAboveGround(this.altitude), verticalSpeed: this.fighter.climb };
     if (this.hoverFlight()) return { height: this.saucer.heightAboveGround(this.altitude), verticalSpeed: this.saucer.climb };
@@ -1512,7 +1548,7 @@ export class GameEngine {
   private isCopter(id = this.car.id) { return isCopter(id); }
   private hoverFlight() { return (this.isSaucer() || this.timeMachineFlight || this.isCopter()) && this.saucer.airborne; }
   /** the Hunter's rotors (0 still … 1 flying) and its legs (1 down … 0 folded away), for its model */
-  hunterMotion() { return { rotor: this.hunterRotor, legs: this.hunterLegs }; }
+  hunterMotion() { return { rotor: this.hunterRotor, legs: this.hunterLegs, dodging: this.copterDodging, water: this.copterWater }; }
   timeMachineThrust() {
     return this.timeMachineFlight && this.nitro.active
       ? Math.min(1, 0.36 + this.vehicle.throttle * 0.28 + Math.max(0, this.saucer.verticalSpeed) / 100)
@@ -1786,19 +1822,13 @@ export class GameEngine {
     if (skinChanged && this.jobs.fire.active) this.remeshFireForSkin();
     if (!this.mapLoaded) return;
     this.map.setRelief(settings.terrain);
-    // fill-rate first: high ≤1.25, medium 1, low 0.85 (was 1 / 1.25 / ≤1.5)
-    const dpr = window.devicePixelRatio || 1;
-    const ratio = settings.quality === 'low' ? 0.85 : settings.quality === 'medium' ? 1 : Math.min(dpr, 1.25);
-    this.map.setPixelRatio(ratio);
-    // bloom (three small passes) off on low quality; the frame in half floats on high only,
-    // elsewhere in a float format as light on memory traffic as the old 8-bit canvas
-    this.map.setPostFx(settings.quality !== 'low');
-    this.map.setFramePrecision(settings.quality === 'high');
-    // the sun's shadows: soft on high, hard edged on medium (one read a pixel), none on low
-    this.map.setShadows(settings.quality === 'high' ? 'soft' : settings.quality === 'medium' ? 'hard' : 'off');
-    // how far the city reaches before the haze: high 1 km further, low 400 m nearer
-    this.map.setReach(settings.quality === 'high' ? 1000 : settings.quality === 'medium' ? 0 : -400);
-    this.map.useGroundTexture();
+    const graphics = graphicsQuality(settings.quality, window.devicePixelRatio || 1);
+    this.map.setPixelRatio(graphics.pixelRatio);
+    this.map.setPostFx(graphics.bloom);
+    this.map.setFramePrecision(graphics.precise);
+    this.map.setShadows(graphics.shadows);
+    this.map.setReach(graphics.reach);
+    this.map.useGroundTexture(graphics.anisotropy);
     if (terrainChanged || skinChanged) { this.collisionDirty = true; this.syncedAt = null; }
   }
 
@@ -1904,13 +1934,17 @@ export class GameEngine {
 
   beginPurgatory(id: string) {
     const save = this.snapshot(this.city);
-    if (!save || !this.isDragon() || this.purgatory) return false;
+    if (!save || !STORY_BEAST_IDS.includes(this.car.id) || this.purgatory) return false;
     this.purgatory = new PurgatoryRun(id, save);
     this.players.goOffline();
     this.sharedTraffic.goOffline();
     this.combatLayer?.setPickups?.([]);
     this.trafficBots = [];
-    this.map.world.beginDestruction(() => { this.collisionDirty = true; });
+    this.map.world.beginDestruction(streets => {
+      // The collision grid reads current building heights. Only broken roads change its layout.
+      this.ground.wheelTargets.ready = false;
+      if (streets) this.collisionDirty = true;
+    });
     return true;
   }
 
@@ -2424,15 +2458,19 @@ export class GameEngine {
 
   /** Down on the street, where a pump or a door is: not in the air, on a roof or on a bridge over it. */
   private atStreetLevel() {
-    if (this.fighterAirborne() || this.hoverFlight() || this.isDragon() && this.dragonFlight.aloft) return false;
+    // The dragon can be standing with its feet on several different roofs.
+    if (this.isDragon()) return !this.dragonFlight.aloft && !this.ground.airborne && !this.ground.plunge;
+    if (this.fighterAirborne() || this.hoverFlight()) return false;
     const ground = this.map.groundAt(this.vehicle.position, null);
     return ground == null || this.altitude - ground < STREET_LEVEL;
   }
 
   private updateFuel(_dt: number) {
     const herePos = this.vehicle.position;
+    const dragon = this.isDragon() ? giantOf(this.car.id) : null;
+    const reachLimit = dragon ? dragon.track + dragon.soleRadius : 0;
     const at = (places: Iterable<Station>, reach: number) => {
-      const place = atStation(herePos, [...places], reach);
+      const place = atStation(herePos, [...places], reach, false, reachLimit);
       return place && this.atStreetLevel() ? place : null;
     };
     const station = at(this.places.stations.values(), SERVICE_REACH.fuel);
@@ -2442,14 +2480,19 @@ export class GameEngine {
     const bank = at([...this.places.banks.values()].filter((b) => (this.crime.bankShut.get(b.id) ?? 0) <= now), SERVICE_REACH.bank);
     this.refuelling = false;
     // arriving (slowly) at a station, service, showroom or bank opens its dialog once per visit
-    const here = station ?? shop ?? dealer ?? bank;
+    let here = station ?? shop ?? dealer ?? bank;
+    if (dragon && here) {
+      for (const other of [shop, dealer, bank]) {
+        if (other && metersBetween(herePos, servicePoint(other)) < metersBetween(herePos, servicePoint(here))) here = other;
+      }
+    }
     if (!here) this.offeredService = null;
     // not before the saved run (purse, garage, health) is in: a dialog would show it empty
     else if (this.runReady && !this.resultOpen && here.id !== this.offeredService && Math.abs(this.vehicle.speed) < 7 && !this.eventOffer && !this.shops.serviceOpen && !this.dealer.open && !this.shops.bankOpen && !this.travel.open && !this.fuelOut && this.mode === 'roam') {
       this.offeredService = here.id;
-      if (dealer && here.id === dealer.id) this.dealer.tryOpen();
+      if (dealer && here.id === dealer.id) this.dealer.tryOpen(dealer);
       else if (bank && here.id === bank.id) this.shops.openBank();
-      else this.shops.openService(station ? 'fuel' : 'repair');
+      else this.shops.openService(here === station ? 'fuel' : 'repair');
     }
     // (not in a chase: dry, we sit there for the police; the tow would only carry us off)
     if (this.fuel.empty && Math.abs(this.vehicle.speed) < 0.3 && !this.fuelOut && !this.resultOpen && !station && !this.crime.heist) {
@@ -2503,6 +2546,8 @@ export class GameEngine {
     // Pause simulation, never the world streamer (including a paused map blend).
     this.map.setStreamCalm(false);
     this.keys.clear();
+    this.copterTap = null;
+    this.copterWater = false;
     this.sideRide?.clearInput();
     this.dragging = false;
     this.mouseSkyEdge = 0;
@@ -2545,6 +2590,8 @@ export class GameEngine {
       this.race.cancelPreparation();
       if (this.driving) this.crime.abandon();
       this.carAirRoll.reset();
+      this.copterTap = this.copterSwing = null;
+      this.copterWater = false;
       this.sideRide.reset();
       this.parachuteOpen = false;
       this.parachuteSize = 0;
@@ -2821,6 +2868,10 @@ export class GameEngine {
   private stepWorm(keys: ReadonlySet<string>) {
     this.worm.peekOk = !this.worm.under || this.wormCanSurface();
     const wet = this.worm.under && this.wormOverWater(this.vehicle.position);
+    if (this.purgatory && !this.worm.peekOk && !wet && !this.worm.peek && !this.combat.dying) {
+      this.map.world.destruction?.hit({ at: [...this.vehicle.position], altitude: this.altitude, radius: 1,
+        power: 1, arrival: 0, direct: 'dig' });
+    }
     this.worm.step(1 / 60, this.vehicle, keys, p => !this.worm.under || wet || !this.wormOverWater(p));
   }
 
@@ -2874,6 +2925,19 @@ export class GameEngine {
     this.lizardSwim.phase += dt * (going ? LIZARD_SWIM_RATE.going : LIZARD_SWIM_RATE.idle);
   }
 
+  /** Body and feet use the same nearest surface. A pier can end at the
+   * underside of a deck, in which case climb up to the pavement above it. */
+  private climbWall(from: Position, to: Position, altitude: number, walls?: ReturnType<ThreeMap['world']['footWalls']>) {
+    const house = walls ? walls(from, to, altitude)
+      : this.map.world.raycastBuildings(from, altitude, to, altitude, this.map.exaggeration);
+    const bridge = this.collisions.bridgeWall(from, house?.point ?? to, altitude);
+    if (!bridge) return house;
+    const inside = offsetPosition(bridge.point, -bridge.normal[0] * 0.3, -bridge.normal[2] * 0.3);
+    const deck = this.map.groundAt(inside, bridge.top);
+    if (deck != null && deck > bridge.top && deck <= bridge.top + 4 && this.map.isDeckAt(inside, deck)) bridge.top = deck;
+    return bridge;
+  }
+
   /** The spider's or the lizard's motion for its legs (the dragon has its own). */
   private spiderMotion(): SpiderMotion {
     const swim = this.car.id === LIZARD_ID ? this.lizardSwim : null;
@@ -2901,15 +2965,10 @@ export class GameEngine {
   /** The dragon on the wing, one step. */
   private stepDragonFlight(dt: number, keys: ReadonlySet<string>) {
     this.saucerPreviousAltitude = this.altitude;
-    // the cursor in the top or bottom third of the screen climbs or dives, harder toward the edge;
-    // the middle is left to aim in
-    const { height } = this.map.viewSize();
-    const y = this.aimScreen && !this.mapInspecting() && height > 0 ? 1 - this.aimScreen[1] / height * 2 : 0;
-    const mouse = Math.sign(y) * Math.min(1, Math.max(0, (Math.abs(y) - 0.38) / 0.45));
     const result = this.dragonFlight.step(dt, this.vehicle, this.altitude, keys, {
       ground: p => this.map.groundAt(p, null) ?? this.map.waterLevelAt(p),
       roof: p => this.purgatory ? null : this.map.world.roofAt(p[0], p[1], this.map.exaggeration),
-    }, mouse);
+    });
     this.altitude = result.altitude;
     this.modelPitch = this.dragonFlight.pitch;
     if (result.event === 'landing') {
@@ -3103,10 +3162,31 @@ export class GameEngine {
   }
 
   private resetHunter(flying: boolean) {
+    this.copterTap = this.copterSwing = null;
+    this.copterWater = false;
     this.hunterRotor = flying ? 1 : 0;
     this.hunterLegs = flying ? 0 : 1;
     this.hunterLean = { pitch: 0, roll: 0 };
     this.hunterSpeedBefore = this.vehicle.speed;
+  }
+
+  private tapCopter(key: 'KeyA' | 'KeyD', at: number) {
+    if (this.car.id !== POLICE_COPTER_ID || this.copterDodging || !this.saucer.airborne
+      || this.approaching || this.ground.plunge || this.combat.dying || this.fuel.empty
+      || this.ufoBeam?.pilotAltitude != null || this.combatLayer?.immobilized?.('player', at)) return;
+    // Keep only the last direction locked for three seconds after levelling out.
+    if (key === this.copterSwing?.key) {
+      this.copterTap = null;
+      return;
+    }
+    if (this.copterTap?.key !== key || at - this.copterTap.at > TAP_WINDOW_MS) {
+      this.copterTap = { key, at, heading: this.vehicle.heading };
+      return;
+    }
+    // Undo the first tap's turn. The cabin hangs below the hub, so positive roll swings it left.
+    this.vehicle.heading = this.copterTap.heading;
+    this.copterTap = null;
+    this.copterSwing = { key, elapsed: 0 };
   }
 
   /**
@@ -3129,6 +3209,9 @@ export class GameEngine {
       : Math.max(0, this.hunterRotor - dt * 0.3);
     // on the ground it does not move off till they are up to speed
     if (landed && this.hunterRotor < 1) keys = new Set([...keys].filter((key) => key !== 'Space'));
+    if (this.copterDodging && (keys.has('KeyA') || keys.has('KeyD'))) {
+      keys = new Set([...keys].filter(key => key !== 'KeyA' && key !== 'KeyD'));
+    }
     this.altitude = this.saucer.step(dt, this.vehicle, this.altitude, keys, (p, at) => ({
       ground: this.map.groundAt(p, at) ?? this.map.waterLevelAt(p),
       roof: this.map.world.roofSupportAt(p, HUNTER_FOOTPRINT, this.map.exaggeration, () => 0),
@@ -3152,6 +3235,26 @@ export class GameEngine {
     // the model's lean as the layer reads it: nose up and right side down (+)
     this.modelPitch = -this.hunterLean.pitch;
     this.modelRoll = this.hunterLean.roll;
+    const canSwing = powered && this.saucer.airborne;
+    if (!canSwing) this.copterTap = null;
+    const swing = this.copterSwing;
+    if (swing) {
+      const active = this.copterDodging;
+      swing.elapsed += dt;
+      if (swing.elapsed >= POLICE_SWING_SECONDS + POLICE_SWING_REPEAT_DELAY - 1e-9) {
+        this.copterSwing = null;
+      } else if (active && (!canSwing || swing.elapsed >= POLICE_SWING_SECONDS - 1e-9)) {
+        // A touchdown ends protection and starts the same repeat delay as levelling out.
+        swing.elapsed = POLICE_SWING_SECONDS;
+        this.modelRoll = this.hunterLean.roll = 0;
+      } else if (active) {
+        // Ease into the full bank and settle back on course. Leave room for the low blade near a roof.
+        const t = swing.elapsed / POLICE_SWING_SECONDS;
+        const weight = Math.sin(Math.PI * t) ** 2 * Math.min(1, this.saucer.clearance / 3);
+        const peak = swing.key === 'KeyA' ? POLICE_SWING_ANGLE : -POLICE_SWING_ANGLE;
+        this.modelRoll += (peak - this.modelRoll) * weight;
+      }
+    }
     // the legs: folded away once it is up past a few metres, down again on the way in
     const height = this.saucer.heightAboveGround(this.altitude);
     const legs = !flying || height < 7 ? 1 : 0;
@@ -3325,9 +3428,11 @@ export class GameEngine {
         if (!stunned && !this.isFighter() && !this.isSpider() && !hover && !this.isTank() && !giant && !timeMachine && !worm) this.tickNitro(1 / 60);
         const held = hover || this.isSpider() || (!timeMachine && this.nitro.active) || !this.keys.has('Space')
           ? this.keys : new Set([...this.keys].filter(key => key !== 'Space'));
-        const walking = giant && !dragonAir;
-        const driveKeys = this.combat.dying ? new Set<string>() : this.fuel.empty || walking && held.has('Space')
-          ? new Set([...held].filter(key => !(this.fuel.empty && NO_FUEL_KEYS.has(key)) && !(walking && key === 'Space')))
+        // The dragon can still land on an empty charge. Shift+Space uses no boost.
+        const dragonDown = dragonAir && dragonLift(held) < 0;
+        const blockSpace = giant && !dragonAir || this.fuel.empty && !dragonDown;
+        const driveKeys = this.combat.dying ? new Set<string>() : this.fuel.empty || blockSpace && held.has('Space')
+          ? new Set([...held].filter(key => !(this.fuel.empty && key === 'KeyW') && !(blockSpace && key === 'Space')))
           : held;
         if (this.ground.plunge || this.ground.airborne || this.hauler.onCable || hover || lifted || stunned || gridded || this.combat.dying) {
           this.sideRide.reset();
@@ -3359,8 +3464,9 @@ export class GameEngine {
               // the bed, so they walk the bottom; sinkInWater takes them once the body is under.
               // The lizard, out of its depth, floats instead
               ground: (p, at) => (lizard ? this.ground.lizardFloat(p, at) : null) ?? this.ground.bedAt(p, at) ?? this.map.groundAt(p, at),
-              roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration),
-              wall: (from, to, at) => this.map.world.raycastBuildings(from, at, to, at, this.map.exaggeration),
+              roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration)
+                ?? (this.map.isDeckAt(p, this.altitude) ? this.map.groundAt(p, this.altitude) : null),
+              wall: (from, to, at) => this.climbWall(from, to, at),
               carSupport: (p, at) => this.combatLayer?.lizardCarSupport(p, at) ?? null,
             }, lizard, this.lizardSwim ? LIZARD_SWIM_SPEED : Infinity, this.lizardSwim != null);
             this.stepLizardSwim(1 / 60, lizard, driveKeys);
@@ -3378,7 +3484,7 @@ export class GameEngine {
           const reared = dragon && (now < this.dragonRearUntil || this.dragonSpin > 0);
           const legKeys = reared ? new Set<string>()
             : dragon && this.dragonTurn !== 0 ? new Set([...driveKeys].filter(key => key !== 'KeyA' && key !== 'KeyD')) : driveKeys;
-          if (dino && this.ground.dinoInLeap) this.vehicle.leap(1 / 60, driveKeys, this.ground.dinoLeapPace, takeoff, this.ground.dinoLeapRemaining);
+          if (dino && this.ground.dinoInLeap) this.vehicle.leap(1 / 60, driveKeys, this.ground.dinoLeapPace, takeoff, this.ground.dinoLeapRemaining, legs.turnRate);
           else {
             // the dinosaur's run-up: W held on, faster and longer strides, then bounds; the faster
             // it runs, the wider it has to turn
@@ -3389,7 +3495,7 @@ export class GameEngine {
             const turnRate = dino ? legs.turnRate * Math.max(0.3, Math.min(1, legs.speed * 1.6 / Math.max(1, Math.abs(this.vehicle.speed)))) : legs.turnRate;
             const response = dino ? this.dinoPaceResponse(pace, legKeys) : dragon ? 3.2 : giant ? 1.1 : 0;
             this.vehicle.walk(1 / 60, legKeys, pace, turnRate, jet?.jet ?? 1, jet?.thrust ?? 0,
-              this.ground.airborne, response, this.nitro.active);
+              this.ground.airborne && !dino, response, this.nitro.active);
           }
           if (dragon && this.dragonSpin > 0) {
             const turn = Math.min(this.dragonSpin, Math.PI * 2 / (DRAGON_SPIRAL_MS / 1000) / 60);
@@ -3402,9 +3508,8 @@ export class GameEngine {
             this.vehicle.heading += turn;
             this.dragonTurn -= turn;
           }
-          // Space on its feet: straight up, no run-up, and it hangs there (user, 2026-12-19)
-          if (dragon && !reared && this.dragonTurn === 0 && !gridded && !this.fuel.empty && !this.combat.dying && this.keys.has('Space')
-            && this.hauler.hangAltitude == null && !this.hauler.towed && this.dragonFlight.takeOff(this.vehicle)) {
+          if (dragon && !reared && this.dragonTurn === 0 && !gridded && !this.fuel.empty && !this.combat.dying
+            && this.hauler.hangAltitude == null && !this.hauler.towed && this.dragonFlight.takeOff(this.vehicle, this.keys)) {
             this.ground.airborne = true;
             this.saucerPreviousAltitude = this.altitude;
             this.flightDrawAltitude = this.altitude;
@@ -3426,8 +3531,8 @@ export class GameEngine {
           this.vehicle.speed = 0;
         }
         // consumption follows the car's own distance (scale-independent)
-        if (!this.purgatory) this.fuel.burn(this.vehicle.distance - travelled, 1 / 60, this.isMech() ? this.nitro.active : driveKeys.has('Space'));
-        else if (!this.ground.plunge && !this.combat.dying && this.map.world.destruction) {
+        if (!this.purgatory) this.fuel.burn(this.vehicle.distance - travelled, 1 / 60, this.isMech() ? this.nitro.active : driveKeys.has('Space') && !dragonDown);
+        else if (this.isDragon() && !this.ground.plunge && !this.combat.dying && this.map.world.destruction) {
           this.purgatory.ram(this.map.world.destruction, this.vehicle, this.altitude, dragonAir, now);
         }
         // knock trees/lamps on the bumper sweep — before walls/water rewrite the segment.
@@ -3466,7 +3571,7 @@ export class GameEngine {
         // In Purgatory the chest and feet break the obstacles they touch. The
         // normal bumper sweep would stop the dragon before that contact, even
         // on a bridge. Ground.plantWheels still resolves support under each foot.
-        const checksStreetCollisions = !this.purgatory && !this.isFighter() && !this.isSpider() && !hover
+        const checksStreetCollisions = !(this.purgatory && this.isDragon()) && !this.isFighter() && !this.isSpider() && !hover
           && !this.ground.plunge && !this.hauler.onCable && !(worm && this.worm.under);
         if (this.wallHeld > 0) this.wallHeld--;
         if (checksStreetCollisions && this.ground.airborne) {
@@ -3490,7 +3595,7 @@ export class GameEngine {
           const stuck = building.slid && !building.stopped && metersBetween(previous as [number, number], building.position as [number, number]) < 0.02;
           this.wedgedSteps = stuck ? this.wedgedSteps + 1 : 0;
           // faster than 100 km/h into a wall (not a graze): three coins jump out of it
-          if (fast && wallHit > WALL_COIN_HIT && now - this.coins.wallCoinsAt > 1500) {
+          if (!this.purgatory && fast && wallHit > WALL_COIN_HIT && now - this.coins.wallCoinsAt > 1500) {
             this.coins.wallCoinsAt = now;
             // the faster, the more: 100 km/h → 3, 150 → 5, 200 → 10
             const kmh = msToKmh(Math.abs(this.vehicle.speed));
@@ -3541,8 +3646,9 @@ export class GameEngine {
         // These controllers resolve support on fixed ticks. A render-only frame
         // immediately after a swap must not cancel the chute before the first tick.
         if (giant || this.isSpider()) this.stepParachute(1 / 60);
-        if ((!this.isFighter() || !this.fighter.airborne) && (!this.isSpider() || !this.spider.climbing) && !hover && !(worm && this.worm.under)) {
-          this.combat.resolveVehicleContacts(now);
+        const roadContact = !this.fighterAirborne() && (!this.isSpider() || !this.spider.climbing) && !hover && !(worm && this.worm.under);
+        this.combat.resolveVehicleContacts(now, roadContact);
+        if (roadContact) {
           this.players.bump(now);
           if (!this.purgatory) this.coins.collectRoadPickups();
         }

@@ -1,5 +1,6 @@
 import { OPENINGS } from '../map/buildingOpenings.ts';
 import { HIGH_RISE_HEIGHT } from '../../game/buildings/BuildingStyles.ts';
+import { isCastleStyle } from '../buildings/skins.ts';
 
 /**
  * The step under a front door: which columns of a wall's window grid get one, the same way the
@@ -141,7 +142,8 @@ export function doorSteps(w: StepWall): Step[] {
   // the shader's vNormal: the stored normal, normalised (the tile's scale is the same in x and z)
   const nl = Math.hypot(w.nx, w.nz) || 1;
   const nc: [number, number, number] = [c[0] + w.nx / nl * 0.37, c[1], c[2] + w.nz / nl * 0.37];
-  const hf = seeded3(nc[0], nc[1], nc[2], 8.1), hg = seeded3(nc[0], nc[1], nc[2], 9.7);
+  const oldTown = isCastleStyle(w.style[1]);
+  const hf = seeded3(nc[0], nc[1], nc[2], 8.1), hg = oldTown ? 1 : seeded3(nc[0], nc[1], nc[2], 9.7);
   const hk = seeded3(c[0], c[1], c[2], 23.3);
   const tall = w.style[2];
   if (w.colW >= GARAGE_PITCH && w.u0 <= .5 && w.u1 > .5 &&
@@ -173,7 +175,7 @@ export function doorSteps(w: StepWall): Step[] {
     const g = w.foot0 + (col + 0.5 - w.u0) * w.slope + pavementBend(w.cols, col + .5, w.bend ?? 0);
     const room = doorRoom(g, w.rowStep, false, w.signed && col === middle);
     if (g * w.rowStep < -2.2 || room < 1.9) continue;
-    for (const style of [0, 1, 3, 4]) {
+    for (const style of oldTown ? [0] : [0, 1, 3, 4]) {
       const k = kind(col, style === 4 ? mixed : style);
       if (!k) continue;
       const want = k === DOOR.portal ? 3 : k === DOOR.vic ? 2.9 : k === DOOR.double ? 2.8 : SHOP_DOOR_HEIGHT;
@@ -183,7 +185,7 @@ export function doorSteps(w: StepWall): Step[] {
       // one step under the doors of several skins in a column where their widths are close
       const same = steps.find((s) => s.col === col && Math.abs(s.width - width) <= STEP_SHARE);
       if (same) { same.mask |= 1 << style; same.width = Math.max(same.width, width); }
-      else steps.push({ col, width, mask: 1 << style });
+      else steps.push({ col, width, mask: oldTown ? 31 : 1 << style });
     }
   }
   return steps;

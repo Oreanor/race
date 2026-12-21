@@ -1,0 +1,1238 @@
+{
+  "schema": {
+    "live": "min, median, p95, max, mean. Times in ms, calls per frame. GPU window from desktop HUD. Different runs have different system load and traffic.",
+    "frozen": "CPU median ms, GPU median ms, valid query count. In the two paired runs toggle only the local dragon batches and their source parts in one frozen pose. Pixel diff threshold 0.02 in any RGB channel.",
+    "traffic": "Interleaved same-graph batches. Reference is pre-change, exact route and parking IDs checked. Time per batch in ms."
+  },
+  "flags": {
+    "base": "node scripts/bench-frame.mjs --fixed --viewport=1440x900 --dpr=1 --destruction-probe",
+    "controls": "--dragon-fire --panorama --gl-stalls --destruction-shots=tmp",
+    "profile": "--panorama --dragon-fire --render --gpu --trace-gaps --fire-cpu",
+    "paired": "--dragon-fire --panorama --gl-stalls --destruction-shots=tmp --render --gpu --dragon-pair",
+    "additionalDiagnostics": "--dragon-fire --panorama --gl-stalls --destruction-shots=tmp --render --gpu --dragon-pair --slow --trace-gaps"
+  },
+  "conditions": {
+    "pan-before": "control before",
+    "pan-gpu": "profile before",
+    "pan-batch2-edge": "profile after batch and first route changes plus screenshots",
+    "pan-after": "control after batch and first route changes",
+    "pan-paired": "full graph changes, terrain coefficient 0.15",
+    "pan-release-edge": "extra GL instrumentation, temporary terrain coefficient 0.30 since reverted, before emergency dispatch optimization",
+    "pan-finish": "Final terrain coefficient 0.15, emergency dispatch, glow reuse, extra GL instrumentation. Paired flags."
+  },
+  "traffic": {
+    "kerb": {
+      "name": "kerb",
+      "nodes": 65936,
+      "count": 20,
+      "median": [19.545,3.353],
+      "runs": [
+        [21.266,22.552,22.607,16.477,16.662,19.72,19.545,16.844,13.914],
+        [5.991,5.315,3.321,2.162,3.1,3.353,4.073,2.601,3.452]
+      ]
+    },
+    "route": {
+      "name": "route",
+      "nodes": 65936,
+      "count": 32,
+      "median": [45.579,41.724],
+      "runs": [
+        [48.511,48.375,44.391,59.963,72.086,45.579,43.207,43.495,37.17],
+        [54.527,66.146,42.957,41.724,59.805,34.527,31.814,39.658,27.373]
+      ]
+    },
+    "race": {
+      "name": "race",
+      "nodes": 65936,
+      "count": 32,
+      "median": [53.478,35.6],
+      "runs": [
+        [61.201,53.478,60.668,40.998,48.629,54.301,51.396,48.481,53.58],
+        [37.132,35.927,23.792,25.417,39.298,34.975,35.6,32.068,38.594]
+      ]
+    },
+    "dispatch": {
+      "name": "dispatch",
+      "nodes": 65936,
+      "count": 2,
+      "pairs": 31,
+      "quantiles": [
+        "median",
+        "p95",
+        "max"
+      ],
+      "ms": [
+        [2.916,5.767,14.288],
+        [0.592,0.856,1.241]
+      ]
+    }
+  },
+  "lighting": {
+    "houses": 4361,
+    "queries": 100,
+    "median": [10.723,0.015]
+  },
+  "relay": {
+    "clients": 8,
+    "claims": 512,
+    "restored": 10256,
+    "cities": 4,
+    "claimDelayEachWay": 35,
+    "retries": 4,
+    "p50": 100.17,
+    "p95": 145.86,
+    "max": 282.76
+  },
+  "live": {
+    "pan-before": {
+      "frames": 739,
+      "cost": {
+        "time": [25.5,39.7,57,93.5,41.01],
+        "game": [1.4,3,9.8,17.3,3.9],
+        "sim": [0.2,0.9,3.6,10.7,1.27],
+        "draw": [9.6,19,30,67.8,19.62],
+        "layers": [1.5,10.8,14.6,24.7,9.74],
+        "gpu": [20.87,25.32,33.29,39.83,25.78],
+        "gl": [0,0,0,0,0],
+        "calls": [737,831,854,856,816.37],
+        "trafficNetwork.route": [0,0,0,9.4,0.1],
+        "sharedTraffic.drive": [0,0.7,2.7,10.7,0.94],
+        "combat.syncExtraTargets": [0,0.8,3.2,11,1.13],
+        "world.cullBuildings": [0.5,0.8,2.9,8.6,1.08],
+        "renderer.render": [8.9,18.2,29,66.6,18.75],
+        "sound.updateTrains": [0,0,0.6,2.1,0.08],
+        "trafficNetwork.kerbSpots": [0,0,0,4.1,0.03],
+        "sharedTraffic.park": [0,0,0,8,0.04]
+      },
+      "phases": {
+        "city": {
+          "time": [26,48.9,75.6,93.5,49.48],
+          "game": [1.7,4.1,14.5,16.9,5.29],
+          "gpu": [21.28,33.29,39.83,39.83,31.93],
+          "refreshMax": 0,
+          "updateMax": 0,
+          "stalls": 0,
+          "links": 0
+        },
+        "begin": {
+          "time": [25.5,36.9,50.8,70.3,37.85],
+          "game": [1.4,2.6,7.5,11.1,3.26],
+          "gpu": [20.87,22.3,27.05,27.05,23.25],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.3,
+          "stalls": 0,
+          "links": 0
+        },
+        "idle": {
+          "time": [28.2,34.8,43.9,49.2,35.41],
+          "game": [1.4,2.5,5.8,10.6,2.91],
+          "gpu": [20.97,22.2,25.18,25.18,22.73],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire": {
+          "time": [28.6,42.3,69.4,78.7,45.46],
+          "game": [2,3.7,14.3,16.7,5.01],
+          "gpu": [22.24,25.8,33.98,33.98,26.18],
+          "ruins": 7,
+          "refreshMax": 0.7,
+          "updateMax": 5.3,
+          "stalls": 0,
+          "links": 0
+        },
+        "release": {
+          "time": [29.9,40.6,47.9,51.9,40.57],
+          "game": [2.1,3.4,9.8,17.3,4.35],
+          "gpu": [26.43,26.85,27.42,27.42,26.81],
+          "ruins": 8,
+          "refreshMax": 0.1,
+          "updateMax": 1.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire2": {
+          "time": [32.5,39.5,45.2,47.4,39.74],
+          "game": [1.9,2.7,9.6,13.7,3.54],
+          "gpu": [24.14,24.8,26.74,26.74,25.03],
+          "ruins": 9,
+          "refreshMax": 0.1,
+          "updateMax": 0.7,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot": {
+          "time": [32.9,41.2,55,76.8,42.97],
+          "game": [1.7,3.3,11.5,16.3,4.4],
+          "gpu": [24.14,26.22,31.6,31.6,26.94],
+          "ruins": 23,
+          "refreshMax": 0.4,
+          "updateMax": 7.5,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot2": {
+          "time": [32.3,40.8,49.6,62.6,41.55],
+          "game": [1.8,3.1,8.4,12.6,3.71],
+          "gpu": [24.01,27.02,30.24,30.24,26.9],
+          "ruins": 30,
+          "refreshMax": 0.3,
+          "updateMax": 2.4,
+          "stalls": 0,
+          "links": 0
+        }
+      }
+    },
+    "pan-gpu": {
+      "frames": 513,
+      "cost": {
+        "time": [34.1,58.2,76,140.8,59.41],
+        "game": [2.6,5.3,14.4,42.9,6.52],
+        "sim": [0.4,1.9,4,21.1,2.11],
+        "draw": [15.2,27.1,38.2,68.9,27.64],
+        "layers": [4.4,11.8,17.7,47.2,12.16],
+        "gpu": [28.8,36.06,45.9,51.05,36.58],
+        "gl": [0,0,0,0,0],
+        "calls": [725,838,856,857,809.74],
+        "sound.updateTrains": [0,0,0.5,3,0.12],
+        "sharedTraffic.drive": [0,0.9,4.1,39.2,1.31],
+        "combat.syncExtraTargets": [0.4,1,5,39.5,1.66],
+        "world.cullBuildings": [0.6,1.5,4.6,8.9,2.08],
+        "renderer.render": [14.4,26.1,37.3,66.6,26.69],
+        "trafficNetwork.kerbSpots": [0,0,0,6.5,0.07],
+        "sharedTraffic.park": [0,0,0,9.5,0.12],
+        "trafficNetwork.route": [0,0,2.1,37.7,0.3]
+      },
+      "phases": {
+        "city": {
+          "time": [43.2,56.5,66.9,81.6,56.94],
+          "game": [2.7,5.3,14.8,19.6,7.02],
+          "gpu": [33.96,35.88,39.32,39.32,36.15],
+          "refreshMax": 0,
+          "updateMax": 0,
+          "stalls": 0,
+          "links": 0
+        },
+        "begin": {
+          "time": [38.8,52,70.3,80.4,53.51],
+          "game": [2.6,3.9,12.8,15.1,5.23],
+          "gpu": [28.8,30.46,33.96,33.96,30.69],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.4,
+          "stalls": 0,
+          "links": 0
+        },
+        "idle": {
+          "time": [34.1,52.8,75.7,86.7,55.27],
+          "game": [2.8,4.4,14.2,42.9,6.13],
+          "gpu": [30.51,45.07,51.05,51.05,42.34],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire": {
+          "time": [35.1,59.1,107.9,140.8,63.16],
+          "game": [3.1,6.1,17.3,27.3,7.7],
+          "gpu": [32.65,35.75,40.11,42.79,35.78],
+          "ruins": 7,
+          "refreshMax": 1.2,
+          "updateMax": 9.2,
+          "stalls": 0,
+          "links": 0
+        },
+        "release": {
+          "time": [52.2,65.4,84.8,89.7,65.75],
+          "game": [5.1,6.4,15.9,19.2,8.99],
+          "gpu": [35.49,38.7,42.79,42.79,38.59],
+          "ruins": 9,
+          "refreshMax": 0,
+          "updateMax": 0.4,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire2": {
+          "time": [52.8,59.2,73.3,99.5,61],
+          "game": [3.9,5.3,12.6,15.6,5.99],
+          "gpu": [34.71,37.56,39.58,39.58,37.54],
+          "ruins": 11,
+          "refreshMax": 0.1,
+          "updateMax": 1.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot": {
+          "time": [51.5,58.9,72.1,79.6,59.88],
+          "game": [3.3,5.3,14.7,18.2,6.67],
+          "gpu": [34.71,36.06,38.07,38.34,36.37],
+          "ruins": 23,
+          "refreshMax": 0.2,
+          "updateMax": 4.4,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot2": {
+          "time": [47.7,61.9,86,131.8,64.11],
+          "game": [3.5,5.9,12.2,27,6.58],
+          "gpu": [34.41,38.51,45.9,45.9,38.66],
+          "ruins": 30,
+          "refreshMax": 0.1,
+          "updateMax": 2.2,
+          "stalls": 0,
+          "links": 0
+        }
+      }
+    },
+    "pan-batch2-edge": {
+      "frames": 779,
+      "cost": {
+        "time": [16.3,38.1,54.5,101.7,39.04],
+        "game": [1.4,3.9,12.2,47.6,4.89],
+        "sim": [0.2,1.1,3.9,40.4,1.52],
+        "draw": [7.1,14,26.4,54.5,15.39],
+        "layers": [1.5,8.6,16.2,37.7,8.98],
+        "gpu": [17.9,24.31,33.97,39.65,25.42],
+        "gl": [0,0,0,0,0],
+        "calls": [339,496,505,507,464.66],
+        "sharedTraffic.drive": [0,0.7,3.7,21.3,1.17],
+        "combat.syncExtraTargets": [0,0.9,4.2,21.9,1.37],
+        "world.cullBuildings": [0.6,1,3.5,7.8,1.3],
+        "renderer.render": [6.6,12.6,25.5,53.6,14.29],
+        "sound.updateTrains": [0,0,0.8,4.1,0.19],
+        "trafficNetwork.route": [0,0,1.3,7.7,0.12],
+        "sharedTraffic.park": [0,0,0,2.7,0.01]
+      },
+      "phases": {
+        "city": {
+          "time": [16.3,33.6,56.6,78.8,35.3],
+          "game": [1.4,3.2,9.1,30.4,4.36],
+          "gpu": [17.9,23.37,27.78,27.78,23.73],
+          "refreshMax": 0,
+          "updateMax": 0,
+          "stalls": 0,
+          "links": 0
+        },
+        "begin": {
+          "time": [17.2,31.9,48.3,101.7,34.06],
+          "game": [1.7,3.4,12.4,25,4.65],
+          "gpu": [18.96,22.24,24.05,24.05,21.61],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "idle": {
+          "time": [24.6,34.3,45.4,47.4,34.3],
+          "game": [1.8,2.9,10.7,16.3,4.19],
+          "gpu": [19.56,21.66,29.5,29.5,22.51],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire": {
+          "time": [26.7,44,77.2,92.7,45.99],
+          "game": [2.3,4.8,12.9,47.6,6.17],
+          "gpu": [21.66,27.26,39.65,39.65,29.72],
+          "ruins": 7,
+          "refreshMax": 1,
+          "updateMax": 5.7,
+          "stalls": 0,
+          "links": 0
+        },
+        "release": {
+          "time": [32.8,38.2,49.4,68.4,40.26],
+          "game": [2.1,3.3,12.3,14.1,4.54],
+          "gpu": [24.57,26.72,28.66,28.66,26.62],
+          "ruins": 9,
+          "refreshMax": 0,
+          "updateMax": 0.3,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire2": {
+          "time": [29,45.3,59.9,64.9,45.07],
+          "game": [2.4,4.1,12.8,19.4,5.43],
+          "gpu": [25.77,26.61,29.16,29.16,26.73],
+          "ruins": 10,
+          "refreshMax": 0.1,
+          "updateMax": 1.2,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot": {
+          "time": [30.1,44.6,58.2,74.2,45.57],
+          "game": [2.5,4.2,12.3,17,4.95],
+          "gpu": [25.82,29.15,31.95,33.97,29.5],
+          "ruins": 23,
+          "refreshMax": 0.7,
+          "updateMax": 3.7,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot2": {
+          "time": [21.9,36.1,48.6,75.8,36.97],
+          "game": [2,4,11.8,15.4,5.01],
+          "gpu": [21.08,23.99,35.19,35.19,25.55],
+          "ruins": 30,
+          "refreshMax": 0.1,
+          "updateMax": 2,
+          "stalls": 0,
+          "links": 0
+        }
+      }
+    },
+    "pan-after": {
+      "frames": 526,
+      "cost": {
+        "time": [24.8,57.2,83.8,168.1,57.93],
+        "game": [1.7,5.9,16,74.3,7.36],
+        "sim": [0.3,1.8,5.8,15.7,2.44],
+        "draw": [9.6,27.2,44.8,63.9,28.25],
+        "layers": [1.8,11.1,19.7,35.2,11.22],
+        "gpu": [20.86,35.27,43.16,47.89,34.47],
+        "gl": [0,0,0,0,0],
+        "calls": [337,487,520,523,453.58],
+        "sound.updateTrains": [0,0.3,1.2,31.7,0.44],
+        "combat.syncExtraTargets": [0.3,1.3,5.5,29.9,1.86],
+        "world.cullBuildings": [0.6,1.4,4.2,7.3,1.83],
+        "renderer.render": [8.8,25.9,43.6,62.6,27.02],
+        "sharedTraffic.drive": [0,1.1,4.8,27.3,1.6],
+        "trafficNetwork.route": [0,0,2.1,14.4,0.24],
+        "sharedTraffic.park": [0,0,0,0.8,0.01]
+      },
+      "phases": {
+        "city": {
+          "time": [26,38.6,49.2,57.4,39.22],
+          "game": [1.7,3.7,11,14.2,4.58],
+          "gpu": [20.86,26.07,27.61,27.61,25.27],
+          "refreshMax": 0,
+          "updateMax": 0,
+          "stalls": 0,
+          "links": 0
+        },
+        "begin": {
+          "time": [24.8,47.1,71.5,168.1,50.08],
+          "game": [1.8,4.2,11.5,74.3,5.89],
+          "gpu": [20.86,30.02,33.66,34.12,29.03],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.5,
+          "stalls": 0,
+          "links": 0
+        },
+        "idle": {
+          "time": [46.5,66.9,86.2,87.9,68.03],
+          "game": [3.2,6.4,18.3,20.6,8.41],
+          "gpu": [34.07,38.25,41.54,41.54,38.26],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire": {
+          "time": [43.2,64.6,99.4,103.5,66.17],
+          "game": [3.2,6.5,19.8,20.6,8.75],
+          "gpu": [34.07,36.92,41.98,41.98,37.65],
+          "ruins": 7,
+          "refreshMax": 0.8,
+          "updateMax": 15.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "release": {
+          "time": [45.5,58.2,80.6,80.7,60.68],
+          "game": [2.6,7.4,13.4,18.9,8.03],
+          "gpu": [32.8,33.95,42.06,42.06,35.62],
+          "ruins": 7,
+          "refreshMax": 0,
+          "updateMax": 0.7,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire2": {
+          "time": [48.1,71.9,96.7,101.6,71.46],
+          "game": [4,8.7,22.5,23.7,10.16],
+          "gpu": [36.31,40.75,47.89,47.89,40.79],
+          "ruins": 11,
+          "refreshMax": 0.1,
+          "updateMax": 1.4,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot": {
+          "time": [40.8,60.8,87.2,100.1,61.92],
+          "game": [3,6.7,16.1,25.9,7.64],
+          "gpu": [31.94,38.76,44.11,44.11,38.57],
+          "ruins": 23,
+          "refreshMax": 0.8,
+          "updateMax": 6.4,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot2": {
+          "time": [40.7,57.5,74.7,89,58.2],
+          "game": [3.2,6.5,14.5,20.9,7.66],
+          "gpu": [30.07,35.61,40.78,40.78,35.6],
+          "ruins": 30,
+          "refreshMax": 0.3,
+          "updateMax": 4,
+          "stalls": 0,
+          "links": 0
+        }
+      }
+    },
+    "pan-paired": {
+      "frames": 502,
+      "cost": {
+        "time": [35.1,59.7,79.5,218.8,60.78],
+        "game": [2,6.6,13.2,23.1,7.12],
+        "sim": [0.4,2.1,4.5,9.6,2.39],
+        "draw": [13,27,39.5,172.1,28.04],
+        "layers": [4.7,12.3,18.1,32.4,12.44],
+        "gpu": [26.01,42.23,57.26,63.09,43.38],
+        "gl": [0,0,0,0,0],
+        "calls": [347,439,462,470,422.1],
+        "sharedTraffic.drive": [0,1.3,4.2,11.8,1.69],
+        "combat.syncExtraTargets": [0.5,1.5,4.6,12.4,1.95],
+        "world.cullBuildings": [0.8,1.4,4,6.6,1.67],
+        "renderer.render": [12.1,25.5,38.2,167.6,26.59],
+        "sound.updateTrains": [0,0.3,0.7,3.3,0.26],
+        "trafficNetwork.route": [0,0,2.1,9.6,0.26],
+        "sharedTraffic.park": [0,0,0,0.9,0.01]
+      },
+      "phases": {
+        "city": {
+          "time": [44.5,55.1,68.3,83.3,56],
+          "game": [2,5.3,15.2,18,6.36],
+          "gpu": [35.47,37.04,40.45,42.22,37.91],
+          "refreshMax": 0,
+          "updateMax": 0,
+          "stalls": 0,
+          "links": 0
+        },
+        "begin": {
+          "time": [35.1,49.6,70.6,108.6,51.54],
+          "game": [2.4,4.2,13.6,17.8,5.48],
+          "gpu": [26.01,31.53,40.38,41.43,31.93],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.4,
+          "stalls": 0,
+          "links": 0
+        },
+        "idle": {
+          "time": [37.3,56.3,96,99.6,58.69],
+          "game": [3.1,5.3,15.9,23.1,6.27],
+          "gpu": [40.63,42.91,49.8,49.8,43.3],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire": {
+          "time": [42.9,58,75.4,79,59],
+          "game": [4.3,6.6,10.8,18.2,7.04],
+          "gpu": [41.9,44.02,47.26,47.26,44.32],
+          "ruins": 7,
+          "refreshMax": 1.2,
+          "updateMax": 10.6,
+          "stalls": 0,
+          "links": 0
+        },
+        "release": {
+          "time": [55.5,64.9,107.2,218.8,72.26],
+          "game": [6.2,8.5,12.7,14,9.15],
+          "gpu": [44.21,48.9,57.26,57.26,51.36],
+          "ruins": 8,
+          "refreshMax": 0,
+          "updateMax": 0.3,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire2": {
+          "time": [57.8,70.8,82.9,89.1,71.29],
+          "game": [6.2,9.1,16,20.2,9.62],
+          "gpu": [51.78,56.81,63.09,63.09,56.6],
+          "ruins": 11,
+          "refreshMax": 0.2,
+          "updateMax": 2.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot": {
+          "time": [49.2,64.8,77.7,99.2,64.86],
+          "game": [5.4,7.9,10.9,15.1,8.18],
+          "gpu": [47.41,51.41,56.45,56.45,51.47],
+          "ruins": 22,
+          "refreshMax": 0.3,
+          "updateMax": 5.3,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot2": {
+          "time": [47.5,62.7,79.1,95.1,63.13],
+          "game": [3.8,6,13,17.7,7],
+          "gpu": [36.72,39.88,56.97,56.97,41.21],
+          "ruins": 29,
+          "refreshMax": 0.2,
+          "updateMax": 2.4,
+          "stalls": 0,
+          "links": 0
+        }
+      }
+    },
+    "pan-release-edge": {
+      "frames": 455,
+      "cost": {
+        "time": [35.2,63.6,88,454,66.95],
+        "game": [2.8,6.3,15.9,100.8,7.99],
+        "sim": [0.5,2.1,6.8,30.6,2.54],
+        "draw": [15.9,30.3,47.5,132.6,31.65],
+        "layers": [5.2,12.9,19.9,138,13.64],
+        "gpu": [28.03,39.18,53.23,170.4,40.72],
+        "gl": [0,0,0,0,0],
+        "calls": [357,464,475,476,440.2],
+        "sound.updateTrains": [0,0.3,1.3,5.5,0.37],
+        "sharedTraffic.drive": [0.6,1.3,5.4,24,1.98],
+        "combat.syncExtraTargets": [0.7,1.5,5.7,25.2,2.23],
+        "world.cullBuildings": [0.6,1.3,4.2,9.2,1.76],
+        "renderer.render": [15.3,29.2,46.3,128.1,30.55],
+        "trafficNetwork.route": [0,0,2.1,33.5,0.34],
+        "sharedTraffic.park": [0,0,0,0.6,0.01]
+      },
+      "phases": {
+        "city": {
+          "time": [35.2,52.6,78.7,89,55.01],
+          "game": [2.8,4.6,15.1,19.3,6.84],
+          "gpu": [30.69,31.07,32.9,32.9,31.6],
+          "refreshMax": 0,
+          "updateMax": 0,
+          "stalls": 0,
+          "links": 0
+        },
+        "begin": {
+          "time": [37.4,57,75.3,153.6,59.25],
+          "game": [2.8,4.7,12.3,18.2,6.04],
+          "gpu": [28.03,32.91,59.4,59.4,35.26],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.4,
+          "stalls": 0,
+          "links": 0
+        },
+        "idle": {
+          "time": [43.9,61.5,99.9,111.6,64.19],
+          "game": [3.5,5.6,15,19.2,7.16],
+          "gpu": [33.25,36.34,44.49,44.49,37.51],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire": {
+          "time": [44.4,68.1,357.8,454,95.35],
+          "game": [3.2,6.4,54.7,100.8,12.51],
+          "gpu": [34.14,45.4,170.4,170.4,66.7],
+          "ruins": 6,
+          "refreshMax": 1.6,
+          "updateMax": 13,
+          "stalls": 0,
+          "links": 0
+        },
+        "release": {
+          "time": [46.4,67.8,87.7,107.4,68.93],
+          "game": [4.4,6.7,18.1,22.3,9.04],
+          "gpu": [40.67,44.57,53.23,53.23,47.54],
+          "ruins": 7,
+          "refreshMax": 0,
+          "updateMax": 0.3,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire2": {
+          "time": [53.3,71.3,83.5,91.1,70.86],
+          "game": [4.5,8,16.9,19.2,8.95],
+          "gpu": [38.72,40.4,43.83,43.83,40.93],
+          "ruins": 9,
+          "refreshMax": 0.1,
+          "updateMax": 1.2,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot": {
+          "time": [51.9,67,82.9,149.1,68.12],
+          "game": [3.7,6.9,14.5,17.1,8.31],
+          "gpu": [36.44,39.26,46.51,46.51,40.11],
+          "ruins": 22,
+          "refreshMax": 0.3,
+          "updateMax": 3.4,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot2": {
+          "time": [53.6,65.5,81.9,108.7,67.35],
+          "game": [3.7,6.6,17.3,19.8,8.07],
+          "gpu": [35.82,40.01,46.67,46.67,40.78],
+          "ruins": 28,
+          "refreshMax": 0.4,
+          "updateMax": 9.3,
+          "stalls": 0,
+          "links": 0
+        }
+      }
+    },
+    "pan-finish": {
+      "frames": 646,
+      "cost": {
+        "time": [16.4,43.6,74.2,127.5,47.01],
+        "game": [1.4,5.3,13.2,37.4,6.01],
+        "sim": [0,1.6,5,32.6,2.08],
+        "draw": [7.7,20.6,40.2,78.6,22.26],
+        "layers": [1.4,8.5,17,43.7,8.96],
+        "gpu": [21.05,30.25,53.01,68.12,33.17],
+        "gl": [0,0,0,50.4,0.08],
+        "calls": [397,489,498,500,463.12],
+        "sharedTraffic.drive": [0.3,1,3.7,13.6,1.44],
+        "combat.syncExtraTargets": [0.3,1.2,4,14.1,1.66],
+        "world.cullBuildings": [0.5,1.1,3.2,10.5,1.36],
+        "renderer.render": [7.2,19.4,38.7,77.1,20.97],
+        "trafficNetwork.route": [0,0,1.6,10.9,0.17],
+        "sound.updateTrains": [0,0,0.8,2.7,0.2],
+        "sharedTraffic.park": [0,0,0,1,0.01]
+      },
+      "phases": {
+        "city": {
+          "time": [18.7,37.4,55.7,63.9,38.42],
+          "game": [1.7,3.9,9.4,37.4,4.95],
+          "gpu": [21.96,26.97,28.49,28.49,25.38],
+          "refreshMax": 0,
+          "updateMax": 0,
+          "stalls": 0,
+          "links": 0
+        },
+        "begin": {
+          "time": [16.4,35.2,51.6,64.6,35.83],
+          "game": [1.4,3.7,10.8,21.4,4.86],
+          "gpu": [21.05,22.36,25.44,25.44,22.63],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 1.6,
+          "stalls": 0,
+          "links": 0
+        },
+        "idle": {
+          "time": [25.2,36.4,58.7,74.8,39.16],
+          "game": [1.5,3.5,10.3,18.2,4.61],
+          "gpu": [21.97,22.92,27.3,27.3,23.83],
+          "ruins": 0,
+          "refreshMax": 0,
+          "updateMax": 0.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire": {
+          "time": [42.3,67.6,102.7,115.8,70.87],
+          "game": [4.4,7.7,16.8,19.9,8.24],
+          "gpu": [32.46,48.53,68.12,68.12,51.41],
+          "ruins": 7,
+          "refreshMax": 1.5,
+          "updateMax": 10.9,
+          "stalls": 0,
+          "links": 0
+        },
+        "release": {
+          "time": [29.4,50.2,70.4,75.6,51.78],
+          "game": [3.3,6.2,10.8,13.6,6.7],
+          "gpu": [43.66,47.95,49.45,49.45,46.74],
+          "ruins": 7,
+          "refreshMax": 0,
+          "updateMax": 0.2,
+          "stalls": 0,
+          "links": 0
+        },
+        "fire2": {
+          "time": [35.7,60.9,95.9,127.5,64.99],
+          "game": [4,7.5,14.7,16.5,8.23],
+          "gpu": [37.1,48.92,61.61,61.61,48.95],
+          "ruins": 11,
+          "refreshMax": 0.2,
+          "updateMax": 1.1,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot": {
+          "time": [25.8,47.3,70.2,120.1,49.75],
+          "game": [2.3,5.4,9.7,20.8,6.01],
+          "gpu": [26.73,40.41,47.69,48.2,39.26],
+          "ruins": 22,
+          "refreshMax": 0.2,
+          "updateMax": 2.5,
+          "stalls": 0,
+          "links": 0
+        },
+        "shot2": {
+          "time": [33.3,47.5,65.2,73.3,49.71],
+          "game": [2.3,5.2,17.7,26.2,7],
+          "gpu": [28.95,32.06,38.08,38.08,32.96],
+          "ruins": 29,
+          "refreshMax": 0.1,
+          "updateMax": 2.2,
+          "stalls": 0,
+          "links": 0
+        }
+      }
+    }
+  },
+  "frozen": {
+    "pan-gpu": {
+      "groups": {
+        "Other": {
+          "calls": 18,
+          "triangles": 1588,
+          "empty": 1
+        },
+        "Terrain": {
+          "calls": 22,
+          "triangles": 331511,
+          "empty": 6
+        },
+        "Props": {
+          "calls": 118,
+          "triangles": 139395,
+          "empty": 2
+        },
+        "Road": {
+          "calls": 14,
+          "triangles": 307504,
+          "empty": 3
+        },
+        "Vehicle": {
+          "calls": 655,
+          "triangles": 483072,
+          "empty": 0
+        },
+        "Buildings": {
+          "calls": 27,
+          "triangles": 227858,
+          "empty": 0
+        }
+      },
+      "commands": {
+        "useProgram": 204,
+        "bindTexture": 119,
+        "bindVertexArray": 632,
+        "drawElements": 342,
+        "drawArrays": 391,
+        "drawElementsInstanced": 120,
+        "uniform3fv": 331,
+        "uniform4fv": 68,
+        "activeTexture": 77,
+        "uniformMatrix4fv": 1195,
+        "uniform1f": 52,
+        "uniformMatrix3fv": 496,
+        "texSubImage2D": 2
+      },
+      "pixels": {},
+      "results": {
+        "base": [33.4,32.54,11],
+        "reset": [32.6,30.54,11],
+        "tiny": [29.3,24.42,11],
+        "noTerrain": [26.2,25.98,11],
+        "noRoad": [32.7,25.92,11],
+        "noBuildings": [34.4,21.85,11],
+        "noVehicle": [8.6,9.41,11],
+        "noProps": [38.1,35.24,11]
+      },
+      "distantMeshes": 0,
+      "width": 1267,
+      "height": 792,
+      "samples": 0,
+      "night": 1,
+      "skin": 0
+    },
+    "pan-batch2-edge": {
+      "groups": {
+        "Other": {
+          "calls": 18,
+          "triangles": 1652,
+          "empty": 1
+        },
+        "Terrain": {
+          "calls": 22,
+          "triangles": 330710,
+          "empty": 6
+        },
+        "Props": {
+          "calls": 118,
+          "triangles": 139395,
+          "empty": 2
+        },
+        "Road": {
+          "calls": 14,
+          "triangles": 308619,
+          "empty": 3
+        },
+        "Vehicle": {
+          "calls": 309,
+          "triangles": 428239,
+          "empty": 0
+        },
+        "Buildings": {
+          "calls": 27,
+          "triangles": 227858,
+          "empty": 0
+        }
+      },
+      "commands": {
+        "useProgram": 203,
+        "bindTexture": 192,
+        "bindVertexArray": 427,
+        "drawElements": 321,
+        "drawArrays": 50,
+        "drawElementsInstanced": 119,
+        "uniform3fv": 331,
+        "uniform4fv": 68,
+        "activeTexture": 151,
+        "uniformMatrix4fv": 544,
+        "uniform1f": 63,
+        "uniformMatrix3fv": 203,
+        "texSubImage2D": 2
+      },
+      "pixels": {},
+      "results": {
+        "base": [17.5,19.34,11],
+        "reset": [21,19.27,11],
+        "tiny": [18,14.4,11],
+        "noTerrain": [14.8,16.99,11],
+        "noRoad": [17.5,19,11],
+        "noBuildings": [19.2,14.08,11],
+        "noVehicle": [6,11.18,11],
+        "noProps": [23.4,20.1,11]
+      },
+      "distantMeshes": 0,
+      "width": 1267,
+      "height": 792,
+      "samples": 0,
+      "night": 1,
+      "skin": 0
+    },
+    "pan-paired": {
+      "groups": {
+        "Other": {
+          "calls": 22,
+          "triangles": 55210,
+          "empty": 1
+        },
+        "Terrain": {
+          "calls": 22,
+          "triangles": 330725,
+          "empty": 6
+        },
+        "Props": {
+          "calls": 118,
+          "triangles": 139447,
+          "empty": 2
+        },
+        "Road": {
+          "calls": 14,
+          "triangles": 307826,
+          "empty": 3
+        },
+        "Vehicle": {
+          "calls": 273,
+          "triangles": 474895,
+          "empty": 0
+        },
+        "Buildings": {
+          "calls": 27,
+          "triangles": 227625,
+          "empty": 0
+        }
+      },
+      "commands": {
+        "useProgram": 199,
+        "bindTexture": 176,
+        "bindVertexArray": 409,
+        "drawElements": 325,
+        "drawArrays": 8,
+        "drawElementsInstanced": 125,
+        "uniform3fv": 330,
+        "uniform4fv": 66,
+        "activeTexture": 133,
+        "uniformMatrix4fv": 452,
+        "uniform1f": 53,
+        "uniformMatrix3fv": 157,
+        "texSubImage2D": 2,
+        "uniform1i": 4
+      },
+      "pixels": {
+        "before": {
+          "diff": 0,
+          "max": 0,
+          "mean": 0,
+          "above": 0,
+          "count": 1003464,
+          "calls": 842,
+          "triangles": 1535728
+        },
+        "after": {
+          "diff": 21944,
+          "max": 0.4130859375,
+          "mean": 0.000061011669989466944,
+          "above": 720,
+          "count": 1003464,
+          "calls": 476,
+          "triangles": 1535728
+        }
+      },
+      "results": {
+        "before": [37.1,30.17,31],
+        "after": [32.6,27.57,31]
+      },
+      "distantMeshes": 0,
+      "width": 1267,
+      "height": 792,
+      "samples": 0,
+      "night": 1,
+      "skin": 0
+    },
+    "pan-release-edge": {
+      "groups": {
+        "Other": {
+          "calls": 20,
+          "triangles": 27934,
+          "empty": 1
+        },
+        "Terrain": {
+          "calls": 22,
+          "triangles": 330710,
+          "empty": 6
+        },
+        "Props": {
+          "calls": 118,
+          "triangles": 139359,
+          "empty": 2
+        },
+        "Road": {
+          "calls": 14,
+          "triangles": 309086,
+          "empty": 3
+        },
+        "Vehicle": {
+          "calls": 288,
+          "triangles": 463411,
+          "empty": 0
+        },
+        "Buildings": {
+          "calls": 27,
+          "triangles": 227444,
+          "empty": 0
+        }
+      },
+      "commands": {
+        "useProgram": 206,
+        "bindTexture": 172,
+        "bindVertexArray": 417,
+        "drawElements": 340,
+        "drawArrays": 8,
+        "drawElementsInstanced": 123,
+        "uniform3fv": 330,
+        "uniform4fv": 66,
+        "activeTexture": 125,
+        "uniformMatrix4fv": 478,
+        "uniform1f": 61,
+        "uniformMatrix3fv": 168,
+        "texSubImage2D": 2,
+        "uniform1i": 2
+      },
+      "pixels": {
+        "before": {
+          "diff": 0,
+          "max": 0,
+          "mean": 0,
+          "above": 0,
+          "count": 1003464,
+          "calls": 855,
+          "triangles": 1497944
+        },
+        "after": {
+          "diff": 22233,
+          "max": 0.224853515625,
+          "mean": 0.00005987511226158516,
+          "above": 743,
+          "count": 1003464,
+          "calls": 489,
+          "triangles": 1497944
+        }
+      },
+      "results": {
+        "before": [40.1,32.42,31],
+        "after": [34.3,27.92,31]
+      },
+      "distantMeshes": 0,
+      "width": 1267,
+      "height": 792,
+      "samples": 0,
+      "night": 1,
+      "skin": 0
+    },
+    "pan-finish": {
+      "groups": {
+        "Other": {
+          "calls": 20,
+          "triangles": 24029,
+          "empty": 1
+        },
+        "Terrain": {
+          "calls": 22,
+          "triangles": 331290,
+          "empty": 6
+        },
+        "Props": {
+          "calls": 118,
+          "triangles": 139447,
+          "empty": 2
+        },
+        "Road": {
+          "calls": 14,
+          "triangles": 307920,
+          "empty": 3
+        },
+        "Vehicle": {
+          "calls": 307,
+          "triangles": 409883,
+          "empty": 0
+        },
+        "Buildings": {
+          "calls": 27,
+          "triangles": 227571,
+          "empty": 0
+        }
+      },
+      "commands": {
+        "useProgram": 197,
+        "bindTexture": 211,
+        "bindVertexArray": 427,
+        "drawElements": 311,
+        "drawArrays": 58,
+        "drawElementsInstanced": 121,
+        "uniform3fv": 330,
+        "uniform4fv": 66,
+        "activeTexture": 167,
+        "uniformMatrix4fv": 537,
+        "uniform1f": 67,
+        "uniformMatrix3fv": 199,
+        "texSubImage2D": 2,
+        "uniform1i": 3
+      },
+      "pixels": {
+        "before": {
+          "diff": 0,
+          "max": 0,
+          "mean": 0,
+          "above": 0,
+          "count": 1003464,
+          "calls": 874,
+          "triangles": 1440140
+        },
+        "after": {
+          "diff": 22103,
+          "max": 0.3822021484375,
+          "mean": 0.00005599791334866651,
+          "above": 647,
+          "count": 1003464,
+          "calls": 508,
+          "triangles": 1440140
+        }
+      },
+      "results": {
+        "before": [27,23.08,31],
+        "after": [20.8,20.39,31]
+      },
+      "distantMeshes": 0,
+      "width": 1267,
+      "height": 792,
+      "samples": 0,
+      "night": 1,
+      "skin": 0
+    }
+  },
+  "tower": {
+    "buildings": 23599,
+    "raised": 309,
+    "overlaps": 248,
+    "matchingBounds": 20,
+    "tile": "14/7807/6189",
+    "parts": [315,316],
+    "center": [-8.44576388581049,40.22795265044125],
+    "skins": [
+      "original",
+      "modern"
+    ],
+    "before": [5,8.2],
+    "after": [0,0]
+  },
+  "bridge": {
+    "noise": 0.15,
+    "extremeDeltaMeters": [0.002603,0.002603,0.002603,0.002603],
+    "initialAltitude": "One half-step before first sample, from groundAt, both arms in both directions."
+  },
+  "diagnostics": {
+    "pan-release-edge": {
+      "time": 454,
+      "draw": 132.6,
+      "game": 100.8,
+      "layers": 81.8,
+      "gap": 111.8,
+      "layout": 29,
+      "updateLayoutTree": 31,
+      "emergency": 34.3,
+      "route": 33.5,
+      "links": 0,
+      "glOver5": 0
+    },
+    "pan-paired": {
+      "time": 218.8,
+      "draw": 172.1,
+      "game": 12.1,
+      "layers": 14.4,
+      "gap": 15.3,
+      "links": 0
+    },
+    "pan-finish": {
+      "phase": "fire2",
+      "worstFrame": 127.5,
+      "worstFrameSubmit": 74.1,
+      "glStallFrame": 109.2,
+      "glStalls": [
+        [
+          "bindTexture",
+          39.8,
+          {
+            "path": [],
+            "frameStart": 100149.3
+          }
+        ],
+        [
+          "drawElementsInstanced",
+          10.6,
+          {
+            "path": [],
+            "frameStart": 100149.3
+          }
+        ]
+      ]
+    }
+  }
+}

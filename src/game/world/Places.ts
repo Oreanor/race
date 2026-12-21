@@ -134,7 +134,7 @@ export class Places {
     }
     yield null;
     const pos = () => this.game.vehicle.position;
-    yield* this.placeNew(stationsFromFeatures(pois), this.stations, 35);
+    yield* this.placeNew(stationsFromFeatures(pois).map(s => ({ ...s, forecourt: s.position })), this.stations, 35);
     // keep the nearest few hundred; far ones come back when we drive there again
     if (this.stations.size > 300) {
       const keep = [...this.stations.values()].sort((a, b) => metersBetween(a.position, pos()) - metersBetween(b.position, pos())).slice(0, 300);
@@ -256,6 +256,9 @@ export class Places {
     return {
       id: station.id,
       position: start ? [...start.position] : station.position,
+      ...(station.forecourt ? {
+        roadHeading: start?.heading, serviceRoad: start?.serviceRoad,
+      } : {}),
       place,
       top: house?.top,
       radius: house?.radius,

@@ -5,6 +5,7 @@
 // place, mountain_peak, names…) can be decoded later for visualisation.
 
 import { PbfReader } from 'pbf';
+import { gridGround } from './gridGround.ts';
 import { VectorTile, classifyRings, type VectorTileFeature } from '@mapbox/vector-tile';
 import earcut from 'earcut';
 import { buildTile, FLOOR, transferables as buildingTransferables, type TileData } from './buildTile.ts';
@@ -133,19 +134,7 @@ export type WorldBuildOptions = {
   lite?: boolean;
 };
 
-/**
- * Height of the terrain grid at tile fraction (u, v) ∈ [0,1]², exactly as the
- * terrain mesh draws it (two planar triangles per cell, diagonal u + v = 1).
- * Roads, plants and the car use this, so they sit on the visible ground.
- */
-export function gridGround(heights: Float32Array, grid: number, u: number, v: number) {
-  const n = grid + 1;
-  const x = Math.min(grid, Math.max(0, u * grid)), y = Math.min(grid, Math.max(0, v * grid));
-  const i = Math.min(grid - 1, Math.floor(x)), j = Math.min(grid - 1, Math.floor(y));
-  const fu = x - i, fv = y - j;
-  const ha = heights[j * n + i], hb = heights[j * n + i + 1], hc = heights[(j + 1) * n + i], hd = heights[(j + 1) * n + i + 1];
-  return fu + fv <= 1 ? ha + (hb - ha) * fu + (hc - ha) * fv : hd + (hc - hd) * (1 - fu) + (hb - hd) * (1 - fv);
-}
+export { gridGround };
 
 /** Nearest water surface level at tile fraction (u, v), or null on dry land. */
 export function gridWaterLevel(levels: Float32Array, grid: number, u: number, v: number): number | null {
@@ -616,7 +605,7 @@ function militaryPerimeters(vt: VectorTile, span: number): [number, number, numb
  * triangle, each shaded by the GPU again. Points are matched at 0.1 mm (tile units are
  * about metres), the ground at a millimetre; a triangle that closes up on the way goes.
  */
-function meshOf(builder: RoadBuilder, roads = false): MeshData {
+function meshOf(builder: RoadBuilder, roads = false, texturedTrack = false): MeshData {
   const { positions, ground, colors, uvs, index } = builder;
   const count = ground.length;
   let size = 1;
@@ -625,7 +614,9 @@ function meshOf(builder: RoadBuilder, roads = false): MeshData {
   const STRIDE = 7;
   const keys = new Int32Array(count * STRIDE);
   const remap = new Uint32Array(count);
-  const outP = new Float32Array(count * 3), outG = new Float32Array(count), outC = new Uint8Array(count * 3);
+  const outP = new Float32Array(count * 3), outG = new Float32Array(count);
+  // The railway bed gets all its colour from the track texture.
+  const outC = texturedTrack && uvs ? null : new Uint8Array(count * 3);
   const outUv = uvs ? new Float32Array(count * 2) : null;
   let n = 0;
   for (let v = 0; v < count; v++) {
@@ -647,7 +638,9 @@ function meshOf(builder: RoadBuilder, roads = false): MeshData {
       keys[o] = qx; keys[o + 1] = qy; keys[o + 2] = qz; keys[o + 3] = qg; keys[o + 4] = rgb; keys[o + 5] = qu; keys[o + 6] = qv;
       outP[at * 3] = positions[v * 3]; outP[at * 3 + 1] = positions[v * 3 + 1]; outP[at * 3 + 2] = positions[v * 3 + 2];
       outG[at] = ground[v];
-      outC[at * 3] = colors[v * 3]; outC[at * 3 + 1] = colors[v * 3 + 1]; outC[at * 3 + 2] = colors[v * 3 + 2];
+      if (outC) {
+        outC[at * 3] = colors[v * 3]; outC[at * 3 + 1] = colors[v * 3 + 1]; outC[at * 3 + 2] = colors[v * 3 + 2];
+      }
       if (outUv) { outUv[at * 2] = uvs![v * 2]; outUv[at * 2 + 1] = uvs![v * 2 + 1]; }
     }
     remap[v] = at;
@@ -660,7 +653,7 @@ function meshOf(builder: RoadBuilder, roads = false): MeshData {
     if (a === b || b === c || a === c) continue;
     // At a shallow cut, rounding to the packed positions can turn a thin
     // asphalt sliver inside out. Restrict this check to tagged road tops.
-    if (roads && outC[a * 3 + 2] === 0 && outC[a * 3 + 1] < 128) {
+    if (roads && outC && outC[a * 3 + 2] === 0 && outC[a * 3 + 1] < 128) {
       const u = a * 3, v = b * 3, w = c * 3;
       if ((outP[v] - outP[u]) * (outP[w + 2] - outP[u + 2]) >= (outP[v + 2] - outP[u + 2]) * (outP[w] - outP[u])) continue;
     }
@@ -670,7 +663,7 @@ function meshOf(builder: RoadBuilder, roads = false): MeshData {
   const triangles = m === outI.length ? outI : outI.slice(0, m);
   return {
     positions: vertices, ground: heights, ...surfaceMetadata(vertices, heights, triangles),
-    colors: outC.slice(0, n * 3),
+    colors: outC?.slice(0, n * 3),
     index: triangles,
     ...(outUv ? { uvs: outUv.slice(0, n * 2) } : {}),
   };
@@ -3181,7 +3174,7 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
   const railBed = new RoadBuilder(pavementAt, span / options.grid, options.grid, true);
   const builtUp = builtUpAt(features, corner, span, 1 / metersScale, around);
   const { builder, edges: roadEdges, marks: roadMarks, masts, landings, trackBanks, lanes, repairedRoads, bridgeSolids } = roadMesh(vt, span, options.grid, { driveAt, groundAt, waterAt, metersAtZ, toMerc: 1 / metersScale, cell: span / options.grid }, pavementAt, bridgeList, groundSurface, deckSurface, furniture, around, railBed, features.transportation, builtUp, options.lite === true);
-  const rails = meshOf(railBed);
+  const rails = meshOf(railBed, false, true);
   // Follow the drawn bank until the stream actually enters a water polygon.
   // The coarse grid can pick up a pond on a higher terrace across the street.
   const streamAt = (x: number, z: number) => {
@@ -3261,6 +3254,12 @@ export function buildWorldTile(buffer: ArrayBuffer, tile: TileId, options: World
     detailed: { region: options.region },
     facesStreet: streets.facesStreet,
     approach: options.lite ? undefined : (x, z, nx, nz, width, mask) => doors.push({ x, z, nx, nz, width, mask }),
+    forecourt: options.lite ? undefined : (x,z,nx,nz,width) => {
+      const apron=streets.forecourt(x,z,nx,nz,width,pavementAt);
+      if (!apron) return;
+      builder.segment(x,z,apron.x,apron.z,apron.half,.055,[128,252,0]);
+      streets.reserveLine([x,z],[apron.x,apron.z],width/2);
+    },
     entrance: options.lite ? undefined : (x, z, nx, nz, width) => {
       const walk = streets.entranceWalk(x, z, nx, nz, width);
       if (!walk) return;

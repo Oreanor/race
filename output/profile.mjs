@@ -1,0 +1,11 @@
+import '../tests/register-game.mjs';
+import {modelLoader} from '../src/rendering/modelLoader.ts';
+import * as T from 'three';
+import fs from 'node:fs';
+const b=fs.readFileSync(process.argv[2]??'output/hcbefore.glb'),{scene}=await modelLoader().parseAsync(b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength),'');
+scene.updateMatrixWorld(true);
+let ray=(x,y,z,dx,dy,dz)=>new T.Raycaster(new T.Vector3(x,y,z),new T.Vector3(dx,dy,dz)).intersectObject(scene)[0]?.point;
+const zz=[0,80,110,120,130,140,150,160,165,170,175,180,185,190,195,200];
+console.log('x',zz.join(' '));
+for(let x of [10,30,50,80,110,150,194,225,250,275,290,300,310,320,330,340,350,360,375,400,425,450,475,500,550,600,625,650,675,700,725,750,775,800,825,850,875,900,925,950,965,980,990])console.log(x,zz.map(z=>Math.round(ray(x,400,z,0,-1,0)?.y)||'-').join(' '));
+for(let d of [1,-1])for(let y of [35,40,45,50,60,70,80,90,100,110,120,130,140,150,160,170,180,190,200,210,215,220])console.log(d,y,[0,80,120,145,160,170,180,185].map(z=>Math.round(ray(d>0?-10:1100,y,z,d,0,0)?.x)||'-').join(' '));

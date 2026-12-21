@@ -58,12 +58,29 @@ test('the roof profile carries the stored eaves, peak and ridge as lng/lat', () 
     assert.equal(roof.eaves, f.roofs[o]);
     assert.equal(roof.peak, f.roofs[o + 1]);
     if (f.roofs[o + 6] > 0) {
-      pitched++;
-      assert.equal(f.pitchMask![b] & 15, 9);
+      // A purpose-built roof may keep its ridge across skins. Require its
+      // owner to actually draw that peak in all five geometry variants.
+      const permanent = f.pitchMask![b] === 31;
+      if (permanent) {
+        let visible = 0;
+        for (const { buildingRuns: runs, positions, win } of data.chunks) {
+          if (!runs) continue;
+          for (let i = 0; i < runs.length; i += 2) {
+            if (runs[i] !== b) continue;
+            for (let v = runs[i - 1] ?? 0; v < runs[i + 1]; v++) {
+              if (Math.abs(positions[v*3+1] - roof.peak) < 0.001 && win[v*4+1] < 0) visible |= win[v*4+2];
+            }
+          }
+        }
+        assert.equal(visible, 31);
+      } else {
+        pitched++;
+        assert.equal(f.pitchMask![b] & 15, 9);
+      }
       assert.deepEqual(roofProfileOf(f, b, cx, cy, 3), roof);
       const deck = roof.eaves - DECK_RECESS;
       const flat = { eaves: deck, peak: deck, half: 0, ridgeA: null, ridgeB: null };
-      for (const skin of [1, 2, SOUTHERN]) assert.deepEqual(roofProfileOf(f, b, cx, cy, skin), flat);
+      for (const skin of [1, 2, SOUTHERN]) assert.deepEqual(roofProfileOf(f, b, cx, cy, skin), permanent ? roof : flat);
       assert.deepEqual(roofProfileOf(f, b, cx, cy, 4), (f.pitchMask![b] & 16) ? roof : flat);
       assert.equal(roof.half, f.roofs[o + 6]);
       assert.equal(roof.ridgeA!.x, lngFromMercator(cx + f.roofs[o + 2]));

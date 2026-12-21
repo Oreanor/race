@@ -2,7 +2,7 @@ import { ROWS_FROM_FOOT, isAirportStyle, type ChunkData } from '../tiles/buildTi
 import { basementBays, CITY_RHYTHM, cityRhythm, DISPLAY, DOOR_HEADROOM, doorRoom, GARAGE_PITCH, GRADE_SCALE, HUMP_STEPS, OPENING_PLAN, pavementBend, seeded3, SHOP_DOOR_HEIGHT, SIGNED_ENTRY } from '../tiles/doorSteps.ts';
 import { balconyAt, BALCONY_DOOR } from '../tiles/facadeRelief.ts';
 import { OPENINGS } from './buildingOpenings.ts';
-import type { SkinId } from '../buildings/skins.ts';
+import { isCastleStyle, type SkinId } from '../buildings/skins.ts';
 import { HIGH_RISE_HEIGHT } from '../../game/buildings/BuildingStyles.ts';
 
 /**
@@ -116,9 +116,11 @@ function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin
   wall.signed = !!(flags & SIGNED_ENTRY);
   wall.plan = Math.floor(flags / OPENING_PLAN);
   wall.tall = chunk.style[a + 2];
-  // an airport's buildings are futuristic under every skin (as the facade shader)
+  // Match the fixed local styles in the vertex shader, including southern.
+  const oldTown = isCastleStyle(chunk.style[a + 1]);
+  if (oldTown) skin = 'original';
   const style = wall.style = isAirportStyle(chunk.style[a + 1]) ? FUTURISTIC
-    : skin === 'mixed' ? chunk.style[a] as FacadeSkin : skin === 'southern' ? ORIGINAL : skins.indexOf(skin) as FacadeSkin;
+    : skin === 'mixed' ? (chunk.style[a] < 0 ? -1 - chunk.style[a] : chunk.style[a]) as FacadeSkin : skin === 'southern' ? ORIGINAL : skins.indexOf(skin) as FacadeSkin;
   if (style === FUTURISTIC) {
     futureLayout(chunk, a, futureTextures);
     return;
@@ -129,7 +131,7 @@ function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin
   const fb = colors[a + 2] / 255 + normals[a + 2] / nl * 0.37;
   if (doors) {
     wall.hb = seeded(colors, a, 0);
-    if (textured) { wall.hf = seeded3(fr, fg, fb, 8.1); wall.hg = seeded3(fr, fg, fb, 9.7); }
+    if (textured) { wall.hf = seeded3(fr, fg, fb, 8.1); wall.hg = oldTown ? 1 : seeded3(fr, fg, fb, 9.7); }
   }
   let hx = paneW * 0.5, hy = paneH * 0.5;
   if (style === ORIGINAL && wall.tall >= HIGH_RISE_HEIGHT) {
@@ -138,11 +140,11 @@ function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin
     if (textured) wall.hp = seeded(colors, a, 57.3);
   } else if (style === ORIGINAL) {
     const r = seeded(colors, a, 31.3), hr = seeded(colors, a, 17.9), hk = seeded(colors, a, 23.3);
-    const arch: CityArch = r < 0.3 ? CITY_ARCH.stucco : r < 0.5 ? CITY_ARCH.italian : r < 0.7 ? CITY_ARCH.portuguese : r < 0.85 ? CITY_ARCH.southern : CITY_ARCH.oldEuropean;
+    const arch: CityArch = oldTown ? CITY_ARCH.oldEuropean : r < 0.3 ? CITY_ARCH.stucco : r < 0.5 ? CITY_ARCH.italian : r < 0.7 ? CITY_ARCH.portuguese : r < 0.85 ? CITY_ARCH.southern : CITY_ARCH.oldEuropean;
     let kind: CityPane = arch === CITY_ARCH.italian ? CITY_PANE.framed : arch === CITY_ARCH.oldEuropean ? CITY_PANE.tall : CITY_PANE.plain;
     if (arch === CITY_ARCH.portuguese) kind = hk < 0.83 ? CITY_PANE.shutters : CITY_PANE.framed;
     if ((arch === CITY_ARCH.italian || arch === CITY_ARCH.stucco) && hk < 0.43) kind = CITY_PANE.shutters;
-    if (hk > 0.88 && arch !== CITY_ARCH.stucco) kind = CITY_PANE.french;
+    if (!oldTown && hk > 0.88 && arch !== CITY_ARCH.stucco) kind = CITY_PANE.french;
     const rhythm = cityRhythm(arch === CITY_ARCH.stucco, hr, cols, cellW);
     if (rhythm === CITY_RHYTHM.everyOther) hx *= 1.3;
     if (kind === CITY_PANE.tall) { hx *= 0.75; hy *= 1.15; }

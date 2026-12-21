@@ -1309,6 +1309,27 @@ test('road smoothing keeps an even grade exact at a road end and evens out DEM n
   assert.ok(err() < before * 0.6, `noise ${before.toFixed(2)} -> ${err().toFixed(2)}`);
 });
 
+test('road smoothing preserves a broad hill and valley without restoring isolated bumps', async () => {
+  const { flattenUnderRoads, roadMask } = await import('../src/world3d/tiles/groundVector.ts');
+  const grid = 64, n = grid + 1, mid = 32 * n + 32;
+  const wet = new Uint8Array(n * n);
+  const road = roadMask(grid, 30, [0, 960, 1920, 960, 3]);
+  for (const sign of [-1, 1]) {
+    const hill = Float32Array.from({ length: n * n }, (_, k) => {
+      const r2 = (k % n - 32) ** 2 + (Math.floor(k / n) - 32) ** 2;
+      return sign * 45 * Math.exp(-r2 / 35);
+    });
+    flattenUnderRoads(hill, grid, new Uint8Array(n * n).fill(1), wet, 3);
+    assert.ok(sign * hill[mid] > 42 && sign * hill[mid] <= 45);
+
+    const spike = new Float32Array(n * n);
+    spike[mid] = sign * 2;
+    flattenUnderRoads(spike, grid, road, wet, 3);
+    assert.ok(Math.abs(spike[mid]) < .13);
+    assert.ok(Math.abs(spike[mid] - spike[mid - 1]) < .03);
+  }
+});
+
 test('a pair of isolated dry samples inside a road block follow the surrounding grade', async () => {
   const { flattenUnderRoads } = await import('../src/world3d/tiles/groundVector.ts');
   const grid = 12, n = grid + 1;

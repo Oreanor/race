@@ -3,6 +3,7 @@ import type { FireIncident } from '../WindowFires.ts';
 import type { MapLayer } from '@/world3d/map/ThreeMap';
 import type { Car } from '@/config/vehicle.config';
 import type { Position } from '@/game/VehicleController';
+import type { WallHit } from '@/game/Spider';
 import type { WormArch, WormSlam } from '@/game/mech/Worm';
 import type { GroundBox } from '@/game/vehicleContact';
 import type { CarAxles } from '@/game/groundSupport';
@@ -10,7 +11,7 @@ import type { MechLoadout, RobotVoice } from '@/game/mech/MechSpec';
 import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
 import type { TrafficShot, WalkerPose } from '@/net/protocol';
 import type { WorldEffect } from '@/net/worldDamage';
-import type { TrainAction } from '@/game/Trains';
+import type { SharedHole, TrackHole, TrainAction } from '@/game/Trains';
 import type { CityPose, CityThreat, WebSource } from '@/game/traffic/CityPatrol';
 
 import type { UfoPose } from '@/game/events/Invasion';
@@ -156,10 +157,13 @@ export type VehicleSceneLayer = MapLayer & {
   /** a rocket went off here */
   onBlast: (point: Position, altitude: number, radius: number) => void;
   onTrainImpact: (point: Position, altitude: number, radius: number, action: TrainAction) => boolean;
+  onTrackHoles?: (holes: TrackHole[]) => void;
+  setSharedCraters: (holes: SharedHole[] | null) => void;
   /** derailed train cars on fire now (by id; one missing from the list goes out) */
   setTrainFires: (fires: { id: string; position: Position; altitude: number; heading: number; strength: number; length: number }[]) => void;
   /** roof heights (m) where a building carries what stands on it, for the mech's feet */
-  setRoofs: (roofAt: (point: Position, ceiling?: number, radius?: number) => number | null) => void;
+  setRoofs: (roofAt: (point: Position, ceiling?: number, radius?: number) => number | null,
+    wallAt?: (from: Position, to: Position, altitude: number, pose: number) => WallHit | null) => void;
   /** the mech came down off its jets (0…1): its knees give */
   mechLanded: (strength: number) => void;
   /** the mech's parts (an upgrade); undefined: the stock ones */
@@ -214,9 +218,8 @@ export type VehicleSceneLayer = MapLayer & {
   setRemotes: (cars: RemoteCar[]) => void;
   /** true when the hit counts (no damage, e.g. on a player busy on a mission: no red flash) */
   onRemoteHit: (id: string, lightning?: boolean) => boolean;
-  /** our own car blows up (another player got us): a burst on the spot */
-  /** A blast on our own car; under 1 is a small burst (a falling wreck's fire trail). */
-  explodePlayer: (size?: number, source?: Position) => void;
+  /** A player blast. The dragon returns its wreck and roar duration and explodes later in the animation. */
+  explodePlayer: (size?: number, source?: Position) => { id: string; roarSeconds: number } | undefined;
   /** our jet shot down and falling: a trail of black smoke and fire off its tail (false: stop it) */
   smokePlayer: (on: boolean) => void;
   /** our jet went into the ground, a roof or a wall (`wall`: its outward normal, east and north) at `speed` m/s: it bursts into pieces of metal and is gone till restorePlayer */
@@ -233,7 +236,7 @@ export type VehicleSceneLayer = MapLayer & {
   damageTarget: (id: string, amount: number, reward?: boolean, source?: Position) => boolean;
   aliveTargetCount: () => number;
   isTargetAlive: (id: string) => boolean;
-  /** True while an enemy's final animation still needs render frames before victory. */
+  /** True while the final animation still needs render frames before the result. */
   playingDeath: (id: string) => boolean;
   tankRunOver: (position: Position, heading: number, speed: number, altitude: number) => boolean;
   dinoRunOver: (feet: DinoFootContact[], now: number, player?: boolean) => void;

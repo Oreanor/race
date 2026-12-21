@@ -443,9 +443,10 @@ export class SunShadow {
             if (drawn.isSprite || drawn.isPoints || drawn.isLine) hide(object);
             return;
           }
+          if (!mesh.layers.test(this.camera.layers)) return;
           const material = mesh.material;
           if (mesh.userData.halo || mesh.userData.beacon) { hide(mesh); return; }
-          if (!(mesh as THREE.InstancedMesh).isInstancedMesh) {
+          if (!(mesh as THREE.InstancedMesh).isInstancedMesh && !(mesh instanceof THREE.BatchedMesh)) {
             const geometry = mesh.geometry;
             if (!geometry.boundingSphere) geometry.computeBoundingSphere();
             if (geometry.boundingSphere!.radius * mesh.matrixWorld.getMaxScaleOnAxis() < SMALL_PART) { hide(mesh); return; }
@@ -685,10 +686,12 @@ export class SunShadow {
   /** The linked shader for a caster as drawn here; asked for (linking in parallel) on first sight. */
   private program(renderer: THREE.WebGLRenderer, mesh: THREE.Mesh, variant: THREE.Material) {
     const instanced = mesh instanceof THREE.InstancedMesh;
-    const key = `${variant.uuid}:${instanced ? (mesh.instanceColor ? 2 : 1) : 0}`;
+    const batched = mesh instanceof THREE.BatchedMesh;
+    const key = `${variant.uuid}:${batched ? 3 : instanced ? (mesh.instanceColor ? 2 : 1) : 0}`;
     let program = this.programs.get(key);
     if (program) return program;
-    const proxy = instanced ? new THREE.InstancedMesh(mesh.geometry, variant, 0) : new THREE.Mesh(mesh.geometry, variant);
+    const proxy = batched ? new THREE.BatchedMesh(1, 3, 3, variant)
+      : instanced ? new THREE.InstancedMesh(mesh.geometry, variant, 0) : new THREE.Mesh(mesh.geometry, variant);
     if (proxy instanceof THREE.InstancedMesh && mesh instanceof THREE.InstancedMesh) {
       proxy.instanceMatrix = mesh.instanceMatrix;
       proxy.instanceColor = mesh.instanceColor;
@@ -704,6 +707,7 @@ export class SunShadow {
       program = { isReady: () => true };
     } finally {
       this.compileScene.remove(proxy);
+      if (proxy instanceof THREE.BatchedMesh) proxy.dispose();
     }
     this.programs.set(key, program);
     return program;

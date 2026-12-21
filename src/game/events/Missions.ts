@@ -6,20 +6,20 @@ import { latFromMercator, lngFromMercator, mercatorX, mercatorY, tileCorner, til
 import { createTrafficBot, hornSignal } from '../TrafficBots.ts';
 import { stillArriving } from '../traffic/CityPatrol.ts';
 import { formatNumber, t } from '@/i18n';
-import { metersBetween } from '../meters.ts';
-import { DINO_ID, DRAGON_ID, HUNTER_ID, POLICE_COPTER_ID, TANK_ID, BATTLE_TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
+import { eastNorth, metersBetween } from '../meters.ts';
+import { DINO_ID, DRAGON_ID, DRAGON_SCALE, HUNTER_ID, POLICE_COPTER_ID, TANK_ID, BATTLE_TANK_ID, WORM_ID } from '../mech/MechSpec.ts';
 import { deathWatchMs } from '../deathFall.ts';
 import { makeMapLabel, makeOffscreenIndicator, newMarker, paintMissionIndicator, type MapMarker } from '../hud/mapPins.ts';
 import { saveBounty } from '../Bounty.ts';
 import { BOX_REACH_M, COLLECT_BOXES, COLLECT_REWARD, deliveryReward, DELIVERY_MAX_M, DELIVERY_MIN_M, DELIVERY_REACH_M, randomItem, scatterBoxes, type DeliveryItem, type Errand } from '../Errands.ts';
 import type { EventOffer, EventResult, MissionKind } from '../offers.ts';
-import { ARENA_FEE, ARENA_PRIZE, BATMOBILE_ID, BUS_ID, RACE_FEE, RACE_PRIZE, randomDriverNames, ERRAND_BEACONS, MISSION_AIR_REACH_M, MISSION_AIR_VERTICAL_M, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
+import { ARENA_FEE, ARENA_PRIZE, BATMOBILE_ID, BUS_ID, RACE_FEE, RACE_PRIZE, SURVIVAL_PAY_PER_MINUTE, randomDriverNames, ERRAND_BEACONS, MISSION_AIR_REACH_M, MISSION_AIR_VERTICAL_M, MISSION_COLORS, MISSION_PICKUP_M } from '../tuning.ts';
 import { InvasionFlight, INVASION_PRIZE, INVASION_VIEW_DISTANCE, UFO_HP, UFO_ID, UFO_PREY_REACH, UFO_THROW_LIFT, UFO_THROW_REACH, UFO_WRECK_SECONDS } from './Invasion.ts';
 import { DRAGON_AHEAD_IN_AIR, DRAGON_PRIZE, FUTURE_PRIZE, futureLineupIndex, RaiderInvasion, STORY, storyFight, storyReward, storyWave, type GroundEncounter, type StoryFight } from './RaiderInvasion.ts';
 import { fieldSlot } from './combatField.ts';
 import { PurgatoryChase } from './PurgatoryChase.ts';
 import { BATTLE_UNITS } from './Battle.ts';
-import { cars, vehicleName } from '@/config/vehicle.config';
+import { cars, STORY_BEAST_IDS, vehicleName } from '@/config/vehicle.config';
 import { FIGHTER_ID } from '../Fighter.ts';
 import { UnitNames } from './unitNames.ts';
 import { LIGHTNING_DAMAGE, SAUCER_ID } from '../Saucer.ts';
@@ -170,8 +170,8 @@ export class Missions {
     // both tanks take the visitors from the future and the robomonsters' story
     if (id === TANK_ID || id === BATTLE_TANK_ID) return [...future, ...story];
     if (id === SAUCER_ID) return [...future];
-    if (id === DRAGON_ID) return ['purgatory'];
-    if (id === WORM_ID || id != null && BATTLE_UNITS.has(id)) return [];
+    if (id != null && STORY_BEAST_IDS.includes(id)) return ['purgatory'];
+    if (id != null && BATTLE_UNITS.has(id)) return [];
     if (id === BUS_ID) return ['race', 'delivery', 'collect'];
     if (id === BATMOBILE_ID) return ['race', 'arena', 'delivery', 'collect', ...future, ...story];
     return this.game.carShoots(id)
@@ -517,6 +517,16 @@ export class Missions {
   }
 
   private reachesMission(position: Position) {
+    if (this.game.car?.id === DRAGON_ID) {
+      // Ground projection from the hind feet to the heads, excluding the swinging tail.
+      const { east, north } = eastNorth(this.game.vehicle.position, position);
+      const { heading } = this.game.vehicle;
+      const sin = Math.sin(heading), cos = Math.cos(heading);
+      const forward = east * sin + north * cos;
+      const side = east * cos - north * sin;
+      const beyond = Math.max(0, -4 * DRAGON_SCALE - forward, forward - 10 * DRAGON_SCALE);
+      return side * side + beyond * beyond <= (5 * DRAGON_SCALE) ** 2;
+    }
     const horizontal = metersBetween(this.game.vehicle.position, position);
     if (this.game.car?.id === SAUCER_ID) {
       const height = this.missionAltitude(position);
@@ -760,7 +770,7 @@ export class Missions {
         keySeed(id));
       this.raiderInvasion = raid;
       if (variant === 'purgatory') {
-        this.game.audio?.fightMusic('dragon');
+        this.game.audio?.fightMusic('dragon', this.game.car.id === DRAGON_ID);
         this.game.combatLayer?.setTargets([]);
         return;
       }
@@ -789,10 +799,12 @@ export class Missions {
 
   endPurgatory() {
     const run = this.game.purgatory;
-    if (!run || run.finished) return;
-    run.finished = true;
+    if (!run) return;
+    const cash = run.finish();
+    if (cash == null) return;
+    this.game.playerMoney = run.save.money;
     this.game.audio?.fightMusic(null);
-    this.game.onEventResult({ kind: 'purgatory', won: false,
+    this.game.onEventResult({ kind: 'purgatory', won: this.game.playerHp > 0, cash,
       text: t('purgatory.result', { time: run.time, kills: run.kills, ruins: this.game.map.world.destruction?.ruins ?? 0 }) });
   }
 
@@ -952,7 +964,8 @@ export class Missions {
       if (now - raid.endedAt >= this.watchMs(raid.units.map(({ bot }) => bot.car.id))) this.endInvasion(true);
       return;
     }
-    const player = { id: 'player', position: vehicle.position, altitude: altitude + (run ? 17 : this.game.isMech() ? 3 : this.game.car.id === WORM_ID ? 4 : 1.5), player: true,
+    const giant = run && (this.game.car.id === DRAGON_ID || this.game.car.id === DINO_ID);
+    const player = { id: 'player', position: vehicle.position, altitude: altitude + (giant ? 17 : this.game.isMech() ? 3 : this.game.car.id === WORM_ID ? 4 : 1.5), player: true,
       heading: vehicle.heading, speed: vehicle.speed, airborne: this.game.fighterAirborne() };
     const { actions, armyChanged, shots } = raid.step(dt, now, trafficNetwork, this.raiderWorld(), player, run ? [] : combatLayer.cityCivilianTargets(), alive,
       id => combatLayer.targetHp(id), id => combatLayer.immobilized?.(id, now));
@@ -1127,6 +1140,7 @@ export class Missions {
     }
     if (mission.kind === 'collect') return { kind: 'collect', boxes: COLLECT_BOXES, reward: COLLECT_REWARD };
     if (mission.kind === 'arena') return { kind: mission.kind, reward: ARENA_PRIZE };
+    if (mission.kind === 'purgatory') return { kind: mission.kind, reward: SURVIVAL_PAY_PER_MINUTE };
     if (mission.kind === 'invasion') return { kind: 'invasion', reward: INVASION_PRIZE, invasionVariant: this.storyStep() };
     if (mission.kind === 'ufo') return { kind: 'ufo', reward: INVASION_PRIZE };
     if (mission.kind === 'future') return { kind: 'future', reward: FUTURE_PRIZE };

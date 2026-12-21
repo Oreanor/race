@@ -60,14 +60,14 @@ test('makers\' stripes go on only by the garage switch of their own copy; traffi
   });
   // The Mustangs, Beetle and Haval wear theirs unless the garage takes them off.
   assert.deepEqual(cars.filter(c => hasDecals(c.path)).map(c => c.path).sort(),
-    ['/models/audi-quattro-87.glb', '/models/bmw-m3-e30.glb', '/models/haval-f7.glb', '/models/mustang-2018.glb', '/models/mustang-65.glb', '/models/nissan-note.glb', '/models/vw-bug.glb']);
+    ['/models/audi-quattro-87.glb', '/models/bmw-m3-e30.glb', '/models/dodge-hellcat.glb', '/models/haval-f7.glb', '/models/mustang-2018.glb', '/models/mustang-65.glb', '/models/nissan-note.glb', '/models/vw-bug.glb']);
   const compile = root => {
     const shader = { ...THREE.ShaderLib.phong, uniforms: {} };
     const body = root.getObjectByName('car-model').getObjectByProperty('isMesh', true);
     body.material.onBeforeCompile(shader, {});
     return shader;
   };
-  for (const file of ['bmw-m3-e30.glb', 'nissan-note.glb']) {
+  for (const file of ['bmw-m3-e30.glb', 'nissan-note.glb', 'dodge-hellcat.glb']) {
     const car = cars.find(c => c.path.endsWith('/' + file));
     const [preview, other, traffic] = await Promise.all([loadCar(car), loadCar(car), loadCar(car, true)]);
     t.after(() => [preview, other, traffic].forEach(disposeObject));

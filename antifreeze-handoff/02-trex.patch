@@ -1,0 +1,100 @@
+diff --git a/src/game/VehicleController.ts b/src/game/VehicleController.ts
+--- a/src/game/VehicleController.ts
++++ b/src/game/VehicleController.ts
+@@ -223,10 +223,13 @@ export class VehicleController {
+     this.travelOnFoot(dt);
+   }
+ 
+-  /** Holding a direction drives the leap horizontally. Releasing it brakes in the air. */
+-  leap(dt: number, keys: ReadonlySet<string>, pace: number, takeoff: boolean, remaining: number) {
++  /** Keep the dinosaur's walking controls during the leap, including Shift to strafe. */
++  leap(dt: number, keys: ReadonlySet<string>, pace: number, takeoff: boolean, remaining: number, turnRate: number) {
+     const forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
+-    const right = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
++    const steer = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
++    const sideways = keys.has('ShiftLeft') || keys.has('ShiftRight');
++    if (!sideways) this.heading += steer * turnRate * dt;
++    const right = sideways ? steer : 0;
+     const direction = Math.hypot(forward, right);
+     const targetPace = pace / Math.max(1, direction);
+     const blend = takeoff ? 1 : 1 - Math.exp(-dt * (direction > 0 ? 3.75 : 11.25));
+diff --git a/src/game/GameEngine.ts b/src/game/GameEngine.ts
+--- a/src/game/GameEngine.ts
++++ b/src/game/GameEngine.ts
+@@ -3462,7 +3462,7 @@ export class GameEngine {
+           const reared = dragon && (now < this.dragonRearUntil || this.dragonSpin > 0);
+           const legKeys = reared ? new Set<string>()
+             : dragon && this.dragonTurn !== 0 ? new Set([...driveKeys].filter(key => key !== 'KeyA' && key !== 'KeyD')) : driveKeys;
+-          if (dino && this.ground.dinoInLeap) this.vehicle.leap(1 / 60, driveKeys, this.ground.dinoLeapPace, takeoff, this.ground.dinoLeapRemaining);
++          if (dino && this.ground.dinoInLeap) this.vehicle.leap(1 / 60, driveKeys, this.ground.dinoLeapPace, takeoff, this.ground.dinoLeapRemaining, legs.turnRate);
+           else {
+             // the dinosaur's run-up: W held on, faster and longer strides, then bounds; the faster
+             // it runs, the wider it has to turn
+@@ -3473,7 +3473,7 @@ export class GameEngine {
+             const turnRate = dino ? legs.turnRate * Math.max(0.3, Math.min(1, legs.speed * 1.6 / Math.max(1, Math.abs(this.vehicle.speed)))) : legs.turnRate;
+             const response = dino ? this.dinoPaceResponse(pace, legKeys) : dragon ? 3.2 : giant ? 1.1 : 0;
+             this.vehicle.walk(1 / 60, legKeys, pace, turnRate, jet?.jet ?? 1, jet?.thrust ?? 0,
+-              this.ground.airborne, response, this.nitro.active);
++              this.ground.airborne && !dino, response, this.nitro.active);
+           }
+           if (dragon && this.dragonSpin > 0) {
+             const turn = Math.min(this.dragonSpin, Math.PI * 2 / (DRAGON_SPIRAL_MS / 1000) / 60);
+diff --git a/tests/streaming.test.mjs b/tests/streaming.test.mjs
+--- a/tests/streaming.test.mjs
++++ b/tests/streaming.test.mjs
+@@ -1138,6 +1138,23 @@ test('the dinosaur sweeps fire and shakes the camera during its roar', () => {
+   assert.equal(model.arms[0].rotation.x, -0.27);
+ });
+ 
++test('the dinosaur turns in a jump and only strafes with Shift', () => {
++  for (const [key, sign] of [['KeyA', -1], ['KeyD', 1]]) {
++    const body = new VehicleController([0,0], 0);
++    const leap = keys => body.leap(1 / 60, new Set(keys), DINO_JUMP_SPEED, true, DINO_JUMP_RANGE, DINO_CHASSIS.turnRate);
++    leap([key]);
++    assert.ok(body.heading * sign > 0);
++    assert.equal(body.distance, 0);
++    leap(['KeyW', key]);
++    assert.ok(body.position[0] * sign > 0 && body.position[1] > 0);
++    assert.equal(body.strafe, 0);
++    const heading = body.heading;
++    leap(['ShiftRight', key]);
++    assert.equal(body.heading, heading);
++    assert.ok(body.strafe * sign > 0);
++  }
++});
++
+ test('the dinosaur springs eighty-four metres from a crouch and controls range by holding a direction', () => {
+   const origin = [-8.8, 40.15];
+   const run = (directionFrames, downhill = false) => {
+@@ -1151,11 +1168,11 @@ test('the dinosaur springs eighty-four metres from a crouch and controls range b
+       rampTool: { lift: () => null }, wheelSampleTime: 0, isMech: () => false, mechTouchdown: () => landings++,
+     };
+     const ground = new Ground(game);
+-    const diagonal = new Set(['KeyW', 'KeyD']), neutral = new Set();
++    const diagonal = new Set(['KeyW', 'ShiftLeft', 'KeyD']), neutral = new Set();
+     let peak = 0, crouch = 0, airborneFrames = 0;
+     for (let frame = 0; frame < 600; frame++) {
+       const takeoff = ground.dinoJump(1 / 60, true, true);
+-      if (ground.dinoInLeap) vehicle.leap(1 / 60, airborneFrames < directionFrames ? diagonal : neutral, DINO_JUMP_SPEED, takeoff, ground.dinoLeapRemaining);
++      if (ground.dinoInLeap) vehicle.leap(1 / 60, airborneFrames < directionFrames ? diagonal : neutral, DINO_JUMP_SPEED, takeoff, ground.dinoLeapRemaining, DINO_CHASSIS.turnRate);
+       ground.plantWheels(1 / 60, frame * (1000 / 60));
+       airborneFrames += Number(ground.airborne);
+       peak = Math.max(peak, game.altitude);
+@@ -8675,7 +8692,7 @@ test('the dinosaur jumps at a run: Space mid-bound goes off at the next footfall
+     t += 1 / 60;
+     const takeoff = ground.dinoJump(1 / 60, space, true);
+     if (takeoff) leapFrom = vehicle.distance;
+-    if (ground.dinoInLeap) vehicle.leap(1 / 60, keys, ground.dinoLeapPace, takeoff, ground.dinoLeapRemaining);
++    if (ground.dinoInLeap) vehicle.leap(1 / 60, keys, ground.dinoLeapPace, takeoff, ground.dinoLeapRemaining, DINO_CHASSIS.turnRate);
+     else {
+       const pace = ground.dinoRun(1 / 60, true, true);
+       vehicle.walk(1 / 60, keys, pace, 0.85, 1, 0, ground.airborne, Math.abs(vehicle.speed) > DINO_CHASSIS.speed * 1.1 && pace < Math.abs(vehicle.speed) ? 1.1 : 5.5);
+@@ -8724,7 +8741,7 @@ test('the dinosaur\'s legs hold still in the air of its bounds and its running l
+     while (physics < clock) {
+       physics += 1 / 60;
+       const takeoff = ground.dinoJump(1 / 60, physics > 11 && physics < 11.05, true);
+-      if (ground.dinoInLeap) vehicle.leap(1 / 60, keys, ground.dinoLeapPace, takeoff, ground.dinoLeapRemaining);
++      if (ground.dinoInLeap) vehicle.leap(1 / 60, keys, ground.dinoLeapPace, takeoff, ground.dinoLeapRemaining, DINO_CHASSIS.turnRate);
+       else vehicle.walk(1 / 60, keys, ground.dinoRun(1 / 60, true, true), 0.85, 1, 0, ground.airborne, 5.5);
+       ground.plantWheels(1 / 60, physics * 1000, vehicle);
+     }

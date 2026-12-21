@@ -1,0 +1,92 @@
+[
+  {
+    "restoreBuildings": 10,
+    "ms": [
+      5.676,
+      6.426,
+      3.58,
+      3.932,
+      3.502
+    ],
+    "median": 3.932
+  },
+  {
+    "restoreBuildings": 100,
+    "ms": [
+      4.318,
+      4.699,
+      4.466,
+      3.758,
+      3.388
+    ],
+    "median": 4.318
+  },
+  {
+    "restoreBuildings": 500,
+    "ms": [
+      9.664,
+      6.208,
+      6.381,
+      6.228,
+      5.453
+    ],
+    "median": 6.228
+  },
+  {
+    "restoreBuildings": 1000,
+    "ms": [
+      11.677,
+      9.571,
+      10.031,
+      10.237,
+      8.715
+    ],
+    "median": 10.031
+  },
+  {
+    "weapon": "breath",
+    "shots": 360,
+    "frames": 360,
+    "peakQueue": 0,
+    "damageMs": {
+      "first": 1.963,
+      "median": 0.048,
+      "p95": 0.188,
+      "p99": 0.53,
+      "max": 2.571
+    },
+    "panelMs": {
+      "first": 0.149,
+      "median": 0.029,
+      "p95": 0.155,
+      "p99": 0.279,
+      "max": 2.271
+    },
+    "ruins": 140,
+    "peakPanels": 60,
+    "rubbleTriangles": 5683
+  },
+  {
+    "weapon": "charged",
+    "shots": 360,
+    "frames": 360,
+    "peakQueue": 1,
+    "damageMs": {
+      "first": 3.831,
+      "median": 0.195,
+      "p95": 0.601,
+      "p99": 2.054,
+      "max": 3.831
+    },
+    "panelMs": {
+      "first": 0.011,
+      "median": 0.031,
+      "p95": 0.092,
+      "p99": 0.335,
+      "max": 0.513
+    },
+    "ruins": 2916,
+    "peakPanels": 60,
+    "rubbleTriangles": 59897
+  }
+]

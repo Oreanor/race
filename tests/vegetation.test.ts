@@ -172,6 +172,17 @@ test('hedges leave the walk and the crossing open, sharing endpoints through a b
   assert.ok(joined);
 });
 
+test('a work on a facade needs room for a freestanding pedestal, while open squares and courtyards allow statues', () => {
+  const building = [feature([ring(-30,-30,60,60),ring(-17,-17,34,34).reverse()], 'building')];
+  const transportation = [feature([ring(-100,-100,200,200)], 'pedestrian')];
+  const spot = (x: number) => ({x,z:100,yaw:0,seed:7});
+  const furniture = {monuments:[69,70,75,84,100,150].map(spot), fountains:[]};
+  const plan = planStreets([-100,100],200,1,{building,transportation},[],[],undefined,{furniture});
+  assert.deepEqual(plan.monuments.map(p=>p.x),[100,150]);
+  assert.equal(plan.available(69,100,.1),true);
+  assert.equal(plan.available(100,100,.1),false);
+});
+
 test('park trees and hedges respect a pedestal and the full length of a fence', () => {
   const center: [number, number] = [-100, 100];
   const features = { landcover: [feature([ring(-100, -100, 200, 200)], 'park')] };

@@ -147,7 +147,7 @@ export class EmergencyResponse {
     // Come from a precinct when one is in range. Otherwise use a distant
     // approach over the road network, as for the other response units.
     const bot = createTrafficBot(`police-response-${serial}`, t('vehicle.policeCopter'), car, this.host.trafficNetwork,
-      vehicle.position, 0, new Set(), 'hunt', serial * 7919, { min: 350, max: 520 });
+      vehicle.position, 0, new Set(), 'hunt', serial * 7919, { min: 350, max: 520, departToward: vehicle.position });
     let nearest = 950;
     for (const site of places.civics.values()) {
       if (site.kind !== 'police') continue;
@@ -186,7 +186,8 @@ export class EmergencyResponse {
     const car = cars.find(entry => entry.id === (kind === 'fire' ? FIRE_TRUCK_ID : kind === 'medical' ? AMBULANCE_ID : POLICE_CARS[serial % POLICE_CARS.length]));
     if (!car) return undefined;
     const bot = createTrafficBot(`${kind}-response-${serial}`, car.name, car, this.host.trafficNetwork, at,
-      this.host.vehicle.heading, new Set(), kind === 'police' ? 'hunt' : 'explore', serial * 7919, { min: 280, max: 470 });
+      this.host.vehicle.heading, new Set(), kind === 'police' ? 'hunt' : 'explore', serial * 7919,
+      { min: 280, max: 470, departToward: goal });
     const distance = metersBetween(bot.position, at);
     if (distance < 160 || distance > 900 || this.host.trafficBots.some(other => metersBetween(other.position, bot.position) < 12)) return undefined;
     if (goal) this.route(bot, goal);

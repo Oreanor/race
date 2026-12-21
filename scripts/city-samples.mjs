@@ -27,7 +27,10 @@ export function area([,lng,lat], halo=0) {
 if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await mkdir(cache,{ recursive:true });
   const jobs = [];
-  for (const city of cities) for (const t of area(city,1)) for (const ext of ['pbf','png']) {
+  const tiles = process.argv.includes('--tower')
+    ? Array.from({length:9},(_,i)=>({x:4577+i%3,y:5978+Math.floor(i/3)}))
+    : cities.flatMap(city=>area(city,1));
+  for (const t of tiles) for (const ext of ['pbf','png']) {
     const path = cache+key(t)+'.'+ext;
     if (existsSync(path)) continue;
     const base = ext === 'pbf' ? 'https://tiles.openfreemap.org/planet/'+version : 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';

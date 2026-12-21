@@ -440,7 +440,8 @@ export class SharedTraffic {
     const heading = this.host.vehicle.heading;
     const cos = Math.cos(here[1] * Math.PI / 180);
     /** metres ahead of us along our heading (negative: behind) */
-    const ahead = (p: Position) => (p[0] - here[0]) * METERS_PER_DEGREE * cos * Math.sin(heading) + (p[1] - here[1]) * METERS_PER_DEGREE * Math.cos(heading);
+    const sinH = Math.sin(heading), cosH = Math.cos(heading);
+    const ahead = (p: Position) => (p[0] - here[0]) * METERS_PER_DEGREE * cos * sinH + (p[1] - here[1]) * METERS_PER_DEGREE * cosH;
     const pads = this.host.policeStands?.() ?? [];
     const nearPad = (at: Position) => pads.some(p => metersBetween(p.position, at) < 9);
     this.parked = this.parked.filter((p) => {
@@ -502,10 +503,16 @@ export class SharedTraffic {
       this.parked.push({ id: `${me}:k${this.serial++}`, spot: stand.id, car, controller: new VehicleController(position, stand.heading * 180 / Math.PI), plane: true });
     }
     // the nearest spots ahead of us first: the cars stand where we are going
-    const spots = this.host.network.kerbSpots(here, PARK_FAR).filter((spot) => spotHash(spot.id) < PARK_SHARE);
-    const score = (p: Position) => metersBetween(p, here) - Math.max(0, ahead(p)) * 0.7 + Math.max(0, -ahead(p));
-    spots.sort((a, b) => score(a.position) - score(b.position));
-    for (const spot of spots) {
+    this.parkedOnce = true;
+    if (this.parked.length >= PARK_MAX) return;
+    const spots = [];
+    for (const spot of this.host.network.kerbSpots(here, PARK_FAR)) {
+      if (used.has(spot.id) || this.spent.has(spot.id) || spotHash(spot.id) >= PARK_SHARE) continue;
+      const front = ahead(spot.position);
+      spots.push({ spot, score: metersBetween(spot.position, here) - Math.max(0, front) * 0.7 + Math.max(0, -front) });
+    }
+    spots.sort((a, b) => a.score - b.score);
+    for (const { spot } of spots) {
       if (this.parked.length >= PARK_MAX) break;
       // a narrow street: the kerb is nearer the middle (else the spot lands in a house)
       let position = spot.position;
@@ -516,6 +523,7 @@ export class SharedTraffic {
       add(spot.id, position, spot.heading);
     }
     // parking lots: two or three in a row
+    if (this.parked.length >= PARK_MAX) return;
     this.host.lots().forEach((lot, n) => {
       const count = 2 + Math.floor(spotHash(`${lot[0].toFixed(5)}:${lot[1].toFixed(5)}`) * 2);
       for (let k = 0; k < count; k++) {
@@ -523,7 +531,6 @@ export class SharedTraffic {
         add(`lot${n}:${lot[0].toFixed(4)}:${lot[1].toFixed(4)}:${k}`, at, 0);
       }
     });
-    this.parkedOnce = true;
   }
 
   /** Send our emergency vehicles even when someone else drives the ordinary traffic. */

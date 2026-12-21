@@ -1,0 +1,82 @@
+diff --git a/src/world3d/map/ThreeMap.ts b/src/world3d/map/ThreeMap.ts
+--- a/src/world3d/map/ThreeMap.ts
++++ b/src/world3d/map/ThreeMap.ts
+@@ -53,9 +53,11 @@ function scorchTexture() {
+   c.width = c.height = size;
+   const g = c.getContext('2d')!;
+   const mid = size / 2;
+-  const core = g.createRadialGradient(mid, mid, 0, mid, mid, mid * 0.75);
++  const core = g.createRadialGradient(mid, mid, 0, mid, mid, mid);
+   core.addColorStop(0, 'rgba(0,0,0,0.85)');
+-  core.addColorStop(0.45, 'rgba(0,0,0,0.6)');
++  core.addColorStop(0.35, 'rgba(0,0,0,0.6)');
++  core.addColorStop(0.68, 'rgba(0,0,0,0.19)');
++  core.addColorStop(0.9, 'rgba(0,0,0,0.025)');
+   core.addColorStop(1, 'rgba(0,0,0,0)');
+   g.fillStyle = core;
+   g.fillRect(0, 0, size, size);
+diff --git a/src/rendering/effects/FallingPanels.ts b/src/rendering/effects/FallingPanels.ts
+--- a/src/rendering/effects/FallingPanels.ts
++++ b/src/rendering/effects/FallingPanels.ts
+@@ -60,7 +60,7 @@ export class FallingPanels {
+     const fire = spot?.fire ?? new WreckFire(4.5, 2.2, Math.random(), true);
+     if (!spot) this.scene.add(fire.group);
+     fire.group.visible = true;
+-    fire.group.scale.setScalar(Math.min(6, Math.max(1.5, hit.width / 4)));
++    fire.group.scale.setScalar(Math.min(6, Math.max(1.5, hit.width / (hit.site ? 3.4 : 4))));
+     this.spots.push({ fire, hit, age: 0, smokeAt: 0 });
+   }
+ 
+@@ -100,7 +100,8 @@ export class FallingPanels {
+       fire.group.visible = spot.age < FLAME_SECONDS;
+       fire.strength = Math.max(0, Math.min(1, (FLAME_SECONDS - spot.age) / 4));
+       if (spot.age >= spot.smokeAt && spot.age < SMOKE_SECONDS) {
+-        spot.smokeAt = spot.age + 0.14 + 0.13 * spot.age / SMOKE_SECONDS;
++        const close = hit.site && e * e + n * n + u * u < 100 * 100;
++        spot.smokeAt = spot.age + (close ? 0.11 : 0.14) + 0.13 * spot.age / SMOKE_SECONDS;
+         fx.scorchSmoke(here, { e, n, u }, { e: 0.15, n: 0 }, now, (SMOKE_SECONDS - spot.age) * 1000, fire.group.scale.x);
+       }
+     }
+diff --git a/src/world3d/map/destruction.ts b/src/world3d/map/destruction.ts
+--- a/src/world3d/map/destruction.ts
++++ b/src/world3d/map/destruction.ts
+@@ -132,7 +132,7 @@ class Soot {
+ 
+   constructor(material: THREE.Material, scale: number) {
+     const shader = new THREE.ShaderMaterial({
+-      uniforms: { ...(material instanceof THREE.ShaderMaterial ? material.uniforms : {}), radius: { value: 5.5 / scale } },
++      uniforms: { ...(material instanceof THREE.ShaderMaterial ? material.uniforms : {}), radius: { value: 10 / scale } },
+       transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+       vertexShader: `
+         uniform float uExag, radius;
+@@ -145,7 +145,7 @@ class Soot {
+           vec2 axis = delta / len;
+           float along = mix(-radius, len + radius, position.x);
+           vec2 p = startPoint.xz + axis * along + vec2(-axis.y, axis.x) * position.y * radius;
+-          float ground = mix(startPoint.y, endPoint.y, along / len);
++          float ground = mix(startPoint.y, endPoint.y, clamp(along / len, 0.0, 1.0));
+           vEdge = vec3(along / radius, position.y, len / radius);
+           vec4 world = modelMatrix * vec4(p.x, ground * uExag + 0.16, p.y, 1.0);
+           vWorld = world.xyz;
+@@ -159,7 +159,8 @@ class Soot {
+         void main() {
+           float d = length(vec2(vEdge.x - clamp(vEdge.x, 0.0, vEdge.z), vEdge.y));
+           float visible = (1.0 - smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos))) * uTileFade;
+-          gl_FragColor = vec4(0.0, 0.0, 0.0, 0.84 * (1.0 - smoothstep(0.0, 1.0, d)) * visible);
++          float fade = 1.0 - smoothstep(0.0, 1.0, d);
++          gl_FragColor = vec4(0.0, 0.0, 0.0, 0.8 * fade * fade * visible);
+         }`,
+     });
+     this.mesh = new THREE.Mesh(new THREE.InstancedBufferGeometry(), shader);
+diff --git a/tests/purgatory.test.mjs b/tests/purgatory.test.mjs
+--- a/tests/purgatory.test.mjs
++++ b/tests/purgatory.test.mjs
+@@ -337,7 +337,7 @@ test('ruins fill the footprint black on sloping terrain and leave the courtyard
+   assert.equal(soot.geometry.instanceCount, 8, 'both the outer walls and the courtyard cast soot');
+   assert.equal(soot.material.transparent, true);
+   assert.equal(soot.material.depthWrite, false);
+-  assert.ok(soot.material.uniforms.radius.value > 0.6);
++  assert.equal(soot.material.uniforms.radius.value, 10);
+   for (const point of ['startPoint', 'endPoint']) {
+     const edge = soot.geometry.attributes[point];
+     for (let i = 0; i < 8; i++) assert.ok(edge.getY(i) > 4 && edge.getY(i) < 6);

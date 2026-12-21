@@ -1,0 +1,2 @@
+for(let x of [194,780])console.log(tier,x,Array.from({length:17},(_,i)=>{let a=i*Math.PI/16;return Math.round(new T.Raycaster(new T.Vector3(x+73*Math.cos(a),73+73*Math.sin(a),260),new T.Vector3(0,0,-1)).intersectObject(scene)[0]?.point.z)}))
+}

@@ -77,6 +77,9 @@ export type RoofProfile = {
   half: number;
   ridgeA: RoofPoint | null;
   ridgeB: RoofPoint | null;
+  /** A walk following the hillside. Triangles of (x, z, height) in the
+   * same frame as the ridge points. Heights include the wall clearance. */
+  surface?: Float64Array;
   /**
    * A pyramid: its faces climb from the eaves all along the outline (a box, its corners in the model's x, z
    * order) to the peak over ridgeA, and are stood on just where the model draws its steps and worn blocks.
@@ -137,8 +140,32 @@ export function smoothHipClearance(x: number, z: number, outline: readonly (read
   return roof.peak - (roof.peak - roof.eaves) * Math.min(1, 1 / reach);
 }
 
+/** Interpolate on the very triangles that cover the walk. A wheel or a
+ * stone can sit slightly across the boundary, so clamp to its nearest face. */
+export function surfaceHeight(surface: Float32Array | Float64Array, x: number, z: number) {
+  let best=Infinity, height=0;
+  for(let i=0;i<surface.length;i+=9) {
+    const ax=surface[i], az=surface[i+1], dx=x-ax, dz=z-az;
+    const ux=surface[i+3]-ax, uz=surface[i+4]-az, vx=surface[i+6]-ax, vz=surface[i+7]-az;
+    const det=ux*vz-uz*vx;
+    if (!det) continue;
+    const u=(dx*vz-dz*vx)/det, v=(dz*ux-dx*uz)/det;
+    if (u>=0 && v>=0 && u+v<=1) return surface[i+2]*(1-u-v)+surface[i+5]*u+surface[i+8]*v;
+    for(let j=i;j<i+9;j+=3) {
+      const k=j===i+6 ? i : j+3;
+      const a=surface[k]-surface[j], b=surface[k+1]-surface[j+1];
+      const p=x-surface[j], q=z-surface[j+1];
+      const t=Math.max(0,Math.min(1,(p*a+q*b)/(a*a+b*b)));
+      const d=(p-t*a)**2+(q-t*b)**2;
+      if (d<best) { best=d; height=surface[j+2]+t*(surface[k+2]-surface[j+2]); }
+    }
+  }
+  return height;
+}
+
 /** Height of the roof skin above the building base at (x, z); a pyramid roof's here is its eaves (see hipClearance). */
 export function roofClearanceAt(x: number, z: number, roof: RoofProfile) {
+  if (roof.surface) return surfaceHeight(roof.surface,x,z);
   if (roof.hip) return roof.eaves;
   if (roof.half <= 0 || !roof.ridgeA || !roof.ridgeB) return roof.peak;
   const ax = roof.ridgeA.x, az = roof.ridgeA.z;

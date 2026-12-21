@@ -13,13 +13,22 @@ import { createRecipe, HIGH_RISE_HEIGHT, HOUSE_PALETTE, indexFor, MAP_STOREY, po
 import { keySeed } from '../map/sharedRandom.ts';
 import { simpleFootprint } from '../../game/buildings/footprintForm.ts';
 import { facadeGrid, facadeRows } from '../../game/buildings/FacadeGenerator.ts';
-import { buildRoof, canPitch, simplifyRing, ROOF_DORMER, ROOF_GABLE, ROOF_TRIM, type RoofKind as PitchedKind, type RoofPoint } from '../../game/buildings/RoofGenerator.ts';
+import { buildRoof, canPitch, simplifyRing, surfaceHeight, ROOF_DORMER, ROOF_GABLE, ROOF_TRIM, type RoofKind as PitchedKind, type RoofPoint } from '../../game/buildings/RoofGenerator.ts';
 import { PIECES, ROOF_LIP } from '../../game/buildings/pieces.ts';
 import type { InstanceSet } from './vegetationTile.ts';
 import { buildingStyleKey, primaryTileSeam } from '../../game/buildings/wallOverlap.ts';
 import { clusterBuildingStyleKeys, ringArea } from '../../game/buildings/buildingStyleCluster.ts';
 import { assembledWall, type BuildingAssembly } from './buildingAssembly.ts';
 import { buildingPoints, displayGrid, partTop, plazaPavilions, solidPart, stationCovers } from './buildingForm.ts';
+import { planCivicSites, profile, type CivicSite } from './civicSites.ts';
+import { civicModel } from './civicModels.ts';
+import { industrialUse, shaftFrame } from './industrialSites.ts';
+import { hallColour, hallPanels, shedRoof, headframe } from './industrialModels.ts';
+import { venueUse, venueAt, type Venue } from './venueSites.ts';
+import { isPublicUse, PUBLIC_HEIGHT, publicSites } from './publicSites.ts';
+import { battlements, castleBands, MERLON_HEIGHT, venueColours, venueWall, venueRoof, PALACE_ROOF_MATERIAL } from './venueModels.ts';
+import { attachedTowers, castleGrounds, courtRuns, curtainRuns, innerTower, planCastles, wallTowers } from './castlePlan.ts';
+import { CASTLE_STYLE, isCastleStyle } from '../buildings/skins.ts';
 import { clearedByLandmark, fromLandmarkFrame, LANDMARKS, landmarkReach, stoneOfLandmark } from '../landmarks/registry.ts';
 import { cutCoveredWalls } from './wallCut.ts';
 import { cutCoveredRoofs, type FlatRoof } from './roofCut.ts';
@@ -115,6 +124,10 @@ export type TileStats = {
  * halfWidth (true m; 0 = flat), crest (raw DEM under the footprint).
  */
 export type FootprintData = {
+  /** Only volumes joined across tile cuts by assembleBuildings. Never a source feature id. */
+  welds?: Map<number, string>;
+  /** Fragment count for raised volumes, including unloaded tiles. */
+  weldParts?: Map<number, number>;
   coords: Float32Array;
   ringStart: Uint32Array;
   buildingStart: Uint32Array;
@@ -123,6 +136,8 @@ export type FootprintData = {
   /** how high (m) each building's underside is off the ground: a raised part (min_height) has open space under it */
   bases: Float32Array;
   roofs: Float32Array;
+  /** Ground triangles (tile x, tile z, raw elevation) for sloping wall walks. */
+  walks?: Map<number, Float32Array>;
   /** Skins that show the ridge instead of the recessed deck, per footprint. */
   pitchMask?: Uint8Array;
 };
@@ -185,6 +200,7 @@ export type BuildOptions = {
   facesStreet?: StreetTest;
   /** Ground paving can only follow doors present in every architectural skin. */
   entrance?: (x: number, z: number, nx: number, nz: number, width: number) => void;
+  forecourt?: (x: number, z: number, nx: number, nz: number, width: number) => void;
   /** A ground-floor approach. A zero mask only reserves space (shop or garage). */
   approach?: (x: number, z: number, nx: number, nz: number, width: number, mask: number) => void;
   /** Ground pavement only. A bridge above the entrance is not its doorstep. */
@@ -402,10 +418,10 @@ class ChunkBuilder {
     this.face(p.map(([x, z]) => [x, y, z] as Pt3), [0, up ? 1 : -1, 0], rgb, glass, ground);
   }
 
-  flatRoof(flat: number[], triangles: number[], height: number, rgb: Pt3, crest: number) {
+  flatRoof(flat: number[], triangles: number[], height: number, rgb: Pt3, crest: number, fixedMaterial?: number) {
     if (!triangles.length) return;
     const start = this.count;
-    this.grid = [0, 0, 0, 0, 0, 0];
+    this.grid = fixedMaterial !== undefined ? [0, STEP_ROWS, 31, fixedMaterial, 0, 0] : [0, 0, 0, 0, 0, 0];
     for (let i = 0; i < flat.length; i += 2) {
       this.vertex(flat[i], height, flat[i + 1], 0, 1, 0, rgb, SOLID_U, SOLID_V, ROOF_SHADE, crest);
     }
@@ -648,6 +664,7 @@ class Props {
 const WINDOW_W = 1.2;
 const WINDOW_H = 1.5;
 const WINDOW_SPACING = 2.7;
+const COURT_PLASTER = ['#E7D4B5', '#EDDABD', '#DDBB97', '#DFC6A4'];
 
 /**
  * What a building part's recipe is chosen from: the whole building's, never the part's own.
@@ -731,6 +748,10 @@ type Face = {
   facadeLength: number; facadeOffset: number;
   windows: boolean; street: boolean; rounded: boolean; allowRelief: boolean;
   pavilion?: 'front' | 'side';
+  special: 'works' | 'tank' | Venue | undefined;
+  fireLevels?: number;
+  courtyard: boolean;
+  curtain?: boolean;
   trim: Trim;
   /** its building in the footprint arrays */
   fp: number;
@@ -856,7 +877,7 @@ function startBuildings(tile: TileId, options: BuildOptions) {
   const fpBases: number[] = [];
   const fpRoofs: number[] = [];
   const pitchMasks: number[] = [];
-  const flatRoofs: (FlatRoof & { chunk: ChunkBuilder; rgb: Pt3; style: Pt3; fp: number })[] = [];
+  const flatRoofs: (FlatRoof & { chunk: ChunkBuilder; rgb: Pt3; style: Pt3; fp: number; fixedMaterial?: number })[] = [];
   /** Per footprint: how far its roof's trim stands up over the roof (a parapet) and out past its walls (eaves, a cornice), in metres. */
   const fpTrim: number[] = [];
   const faces: Face[] = [];
@@ -872,12 +893,13 @@ function startBuildings(tile: TileId, options: BuildOptions) {
   };
   return { tile, options, span, corner, metersScale, toMerc, terrain, terrainAt, builders, n, stats,
     chimneys, vents, antennas, dishes, coolers, faces, flatRoofs, pitchMasks,
-    fpCoords, fpRings, fpBuildings, fpBounds, fpHeights, fpBases, fpRoofs, fpTrim };
+    fpCoords, fpRings, fpBuildings, fpBounds, fpHeights, fpBases, fpRoofs, fpTrim,
+    welds: new Map<number, string>(), weldParts: new Map<number, number>(), walks: new Map<number, Float32Array>() };
 }
 type BuildingBatch = ReturnType<typeof startBuildings>;
 
 type Point = { x: number; y: number };
-type Candidate = {
+export type Candidate = {
   id: string; order: number; height: number; base: number;
   props: Record<string, number | string | boolean>;
   polygon: Point[][]; ring: Point[]; cx: number; cy: number;
@@ -935,7 +957,7 @@ function readBuildingParts(layer: VectorTile['layers'][string], tile: TileId, me
   return candidates;
 }
 
-function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: BuildingBatch, k: number) {
+function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: BuildingBatch, k: number, courtyard: Set<string>) {
   const { tile, span, corner, options } = batch;
   const extent = vt.layers.building.extent;
   const styleParts = candidates.map((c) => {
@@ -961,7 +983,14 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
       styleKey: buildingStyleKey(c.height, c.base, ll, seam), assembly: options.buildingAssemblies?.get(c.id) };
   });
   // Shared walls / overlapping parts only: proximity alone recolours unrelated houses.
-  const styleKeys = clusterBuildingStyleKeys(styleParts, { pxToMeters: k * batch.metersScale, proximityM: 0, softQuant: 1, maxHeightDelta: Infinity });
+  const cluster = (list: typeof styleParts) => clusterBuildingStyleKeys(list,
+    { pxToMeters: k * batch.metersScale, proximityM: 0, softQuant: 1, maxHeightDelta: Infinity });
+  // The wall's outer ring encloses the whole court. Cluster the houses
+  // separately so their windows never inherit the tallest turret's height.
+  const styleKeys = cluster(courtyard.size ? styleParts.filter(p => !courtyard.has(p.id)) : styleParts);
+  if (courtyard.size) for (const [id,key] of cluster(styleParts.filter(p => courtyard.has(p.id)))) {
+    styleKeys.set(id, 'court:' + key);
+  }
   for (const part of styleParts) {
     const { assembly } = part;
     if (assembly) {
@@ -998,10 +1027,18 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
     }
   }
   for (const [key, style] of styles) {
-    const district = districts(style[0], style[1], style[2], keySeed(key));
-    style[0] = airport.has(key) ? 2 : district.style;
-    style[1] = keySeed(`roof:${key}`) / 4294967296;
-    if (airport.has(key)) style[1] += AIRPORT_STYLE;
+    const roll = keySeed(`roof:${key}`) / 4294967296;
+    if (key.startsWith('court:')) {
+      style[0] = 0;
+      style[1] = roll + CASTLE_STYLE;
+      // Only the facade classifier uses this height. Keep sash windows
+      // even in a tall hall. The mesh and collision height stay surveyed.
+      style[2] = Math.min(style[2], HIGH_RISE_HEIGHT - 1);
+    } else {
+      const district = districts(style[0], style[1], style[2], keySeed(key));
+      style[0] = airport.has(key) ? 2 : district.style;
+      style[1] = airport.has(key) ? roll + AIRPORT_STYLE : roll;
+    }
   }
   // Style ties use group order. Emit walls in source order, even when two
   // separated features contributed to the same footprint.
@@ -1010,7 +1047,7 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
   return { parts, styleKeys, styles };
 }
 
-function buildingNeighbours(candidates: Candidate[], metresPerPixel: number) {
+function buildingNeighbours(candidates: Candidate[], metresPerPixel: number, courtyard: Set<string>) {
   const crowded = new Set<string>();
   const buried = new Set<string>();
   const cell = 64;
@@ -1056,6 +1093,10 @@ function buildingNeighbours(candidates: Candidate[], metresPerPixel: number) {
         for (const b of grid.get(`${gx},${gy}`) ?? []) {
           if (b === a || b.cx < a.box[0] || b.cx > a.box[2] || b.cy < a.box[1] || b.cy > a.box[3]) continue;
           if (!insideRing({ x: b.cx, y: b.cy }, a.ring)) continue;
+          // A freestanding house in a mapped open court has room for a
+          // roof. A part that straddles the wall still needs a level deck.
+          if (a.polygon.length>1 && courtyard.has(b.id)
+            && a.polygon.slice(1).some(hole=>b.ring.every(q=>insideRing(q,hole)))) continue;
           crowded.add(a.id);
           crowded.add(b.id);
           const larger = a.area > b.area || a.base < b.base - 0.05 || a.height > b.height + 0.05 || a.id < b.id;
@@ -1107,22 +1148,197 @@ function buildingNeighbours(candidates: Candidate[], metresPerPixel: number) {
   return { crowded, buried, backsFacade, unsupportedTrim };
 }
 
+/** Draw the whole structure in the existing building batch. The solid-colour
+ * material used for entrance steps keeps its own paint in all city styles. */
+function addCivic(site: CivicSite, batch: BuildingBatch) {
+  const { span, n, builders, toMerc, terrainAt, options, tile, fpBuildings, fpRings, fpCoords,
+    fpBounds, fpHeights, fpBases, fpRoofs, fpTrim, pitchMasks } = batch;
+  const { x, z, radius, height, aspect, axis } = site;
+  if (clearedByLandmark(...lngLatOf(tile, span, x, z))) return false;
+  const reach = radius*toMerc;
+  const c = Math.cos(axis), s = Math.sin(axis);
+  const world = (u: number,v: number): Pt => [x+c*u*aspect-s*v,z+s*u*aspect+c*v];
+  let crest = terrainAt(x,z), front = Math.PI/2, score = -Infinity;
+  const samples: Pt[] = [];
+  const sides = Math.max(16,Math.ceil(2*Math.PI*radius*aspect));
+  for (let i=0; i<sides; i++) {
+    const a = i*2*Math.PI/sides, nx = Math.cos(a), nz = Math.sin(a);
+    const [u,v] = world(nx*reach,nz*reach);
+    crest = Math.max(crest,terrainAt(u,v));
+    samples.push([u,v]);
+  }
+  if (options.laneAt?.(x,z) || options.onElevatedBridge?.(x,z,crest,crest,crest+height)) return false;
+  for (let i=0; i<sides; i++) {
+    const [u,v] = samples[i], a = i*2*Math.PI/sides;
+    if (options.laneAt?.(u,v) || options.onElevatedBridge?.(u,v,crest,crest,crest+height)) return false;
+    const grade = terrainAt(u,v);
+    const nx = Math.cos(a)/aspect, nz = Math.sin(a), len = Math.hypot(nx,nz);
+    const street = options.facesStreet?.(u,v,(c*nx-s*nz)/len,(s*nx+c*nz)/len);
+    // Keep the doorway on the upper side of a slope, directly on the grade.
+    const rank = grade + (street ? .15 : 0);
+    if (rank > score) {
+      score = rank;
+      front = a;
+    }
+  }
+
+  const chunk = builders[Math.floor(z/span*n)*n+Math.floor(x/span*n)];
+  chunk.grid = [0,STEP_ROWS,31,0,0,0];
+  chunk.styleValues = [0,0,height];
+  chunk.maxHeight = Math.max(chunk.maxHeight,height);
+  chunk.buildings++;
+  batch.stats.buildings++;
+  civicModel(site,front,(points,normal,rgb) => {
+    const start = chunk.count;
+    const vertices = points.map(([u,y,v]): Pt3 => {
+      const [px,pz] = world(u*toMerc,v*toMerc);
+      return [px,y,pz];
+    });
+    const nx = normal[0]/aspect, ny = normal[1], nz = normal[2];
+    const length = Math.hypot(nx,ny,nz);
+    chunk.face(vertices,[(c*nx-s*nz)/length,ny/length,(s*nx+c*nz)/length],rgb,0,crest);
+    // The foundation follows the ground even on a headland. Keep the rest
+    // level, including when relief is turned off or exaggerated.
+    for (let i=0; i<vertices.length; i++) {
+      const [u,y,v] = vertices[i];
+      if (y === -WALL_SKIRT) chunk.ground[start+i] = terrainAt(u,v);
+    }
+  }, (base,r,eaves,peak,count) => {
+    const fp = fpBuildings.length;
+    fpBuildings.push(fpRings.length);
+    fpRings.push(fpCoords.length/2);
+    const size = r*toMerc;
+    for (let i=0; i<count; i++) {
+      const a = front+(i-.5)*Math.PI*2/count;
+      fpCoords.push(...world(Math.cos(a)*size,Math.sin(a)*size));
+    }
+    const rx = size*Math.hypot(c*aspect,s), rz = size*Math.hypot(s*aspect,c);
+    fpBounds.push(x-rx,z-rz,x+rx,z+rz);
+    fpBases.push(base);
+    fpHeights.push(peak);
+    const ridge = size*(aspect-1);
+    fpRoofs.push(eaves,peak,x-c*ridge,z-s*ridge,x+c*ridge,z+s*ridge,r,crest);
+    fpTrim.push(0,0);
+    pitchMasks.push(31);
+    chunk.finishPart(fp);
+  }, WALL_SKIRT, mask => { chunk.grid[2] = mask; });
+  chunk.grid = [0,0,0,0,0,0];
+  return true;
+}
+
 function planBuildings(vt: VectorTile, batch: BuildingBatch) {
   const { span, toMerc, tile, options, terrainAt, metersScale } = batch;
   const layer = vt.layers.building;
-  const extent = layer.extent;
+  const extent = layer?.extent ?? vt.layers.poi.extent;
   const k = span / extent; // tile pixels → mercator meters
   // Prefer the same height field the ground mesh uses (carved/flattened); raw DEM
   // sits above plazas and road beds and leaves houses hanging in the air.
   const groundAt = (p: Pt) => terrainAt(p[0] * k, p[1] * k);
   const inset = (options.inset ?? 0) * toMerc / k; // meters → tile pixels
   const metresPerPixel = k * metersScale;
-  const { monuments, kiosks } = buildingPoints(vt, extent);
+  const { monuments, kiosks, civic, industry, venues, gates } = buildingPoints(vt, extent);
+  let candidates = layer ? readBuildingParts(layer, tile, metresPerPixel, options.stands) : [];
+  if (civic.length) {
+    const sites: CivicSite[] = [];
+    const taken = planCivicSites(civic,candidates,extent,k,metersScale,site => {
+      if (sites.some(p => Math.hypot(site.x-p.x,site.z-p.z)*metersScale < p.radius+site.radius)) return false;
+      if (!addCivic(site,batch)) return false;
+      sites.push(site);
+      return true;
+    });
+    if (taken.size) candidates = candidates.filter(part => !taken.has(part.id));
+  }
+  if (!layer) return;
+  const uses = new Map<string, 'works' | 'shaft' | 'tank' | Venue>();
+  const courtyard = new Set<string>();
+  if (options.detailed) {
+    const castles=planCastles(candidates,venues,gates,extent,metresPerPixel,(x,z,h)=>{
+      const u=x*k,v=z*k,g=terrainAt(u,v);
+      return !!options.laneAt?.(u,v) || !!options.onElevatedBridge?.(u,v,g,g,g+h);
+    },monuments);
+    candidates=castles.parts;
+    for (const id of castles.ids) uses.set(id,'castle');
+    const courts: Candidate[]=[];
+    const identify = industrialUse(vt, extent, metresPerPixel, industry);
+    const publicHints = publicSites(vt,candidates,venues,extent,metresPerPixel);
+    candidates = candidates.filter(part => {
+      if (uses.has(part.id)) return true;
+      const assembly = options.buildingAssemblies?.get(part.id);
+      if (assembly && !assembly.outline) return true;
+      const whole = assembly?.outline?.map(([x,y]): Pt => [(x/4096-tile.x)*extent,(y/4096-tile.y)*extent]);
+      if (!part.base) {
+        const [l,t,r,b] = part.box;
+        const local = !assembly && l>0 && t>0 && r<extent && b<extent;
+        const area = (whole ? Math.abs(signedArea(whole)) : part.area)*metresPerPixel**2;
+        if ((local || whole) && area >= 120) {
+          const label = assembly ? assembly.venue : venues.length
+            ? venueAt(venues.filter(p=>p.x>=l && p.x<=r && p.y>=t && p.y<=b),part.ring.map(p=>[p.x,p.y]))
+            : undefined;
+          const hint = !assembly ? publicHints.get(part.id) : undefined;
+          const venue = venueUse(part.props,label ?? hint,area,part.height);
+          if (venue === 'castle') {
+            // A lone keep is not a miniature castle. Only use a complete
+            // mapped court or a confirmed ring of towers (above).
+            if (local && area>=700 && part.polygon.length>1 && part.height<=35
+              && part.polygon.slice(1).some(h=>ringArea(h)>=part.area*.08)) {
+              uses.set(part.id,venue);
+              courts.push(part);
+            }
+            return true;
+          }
+          if (venue) {
+            uses.set(part.id,venue);
+            return true;
+          }
+        }
+      }
+      if (assembly?.holes) return true;
+      const use = identify(part,whole);
+      if (!use) return true;
+      if (use !== 'stack') {
+        uses.set(part.id, use);
+        return true;
+      }
+      const [l,t,r,b] = part.box, x = (l+r)/2, y = (t+b)/2;
+      const shape = profile(part,x,y,false,metresPerPixel);
+      return !shape || !addCivic({kind:'stack', x:x*k, z:y*k, ...shape, height:part.height,
+        deck:0, deckHeight:0, deckRadius:0},batch);
+    });
+    for (const court of courts) for (const tower of attachedTowers(court,candidates,metresPerPixel,venues,monuments)) {
+      if (uses.has(tower.id) || options.buildingAssemblies?.has(tower.id)) continue;
+      tower.props={...tower.props,castleEdge:'tower'};
+      uses.set(tower.id,'castle');
+    }
+    if (courts.length || castles.perimeters.length) {
+      const inside = castleGrounds(castles.perimeters, courts);
+      // Round halls were fitted first, before their footprints could be
+      // mistaken for towers. Keep their original roofs inside the walls.
+      if (civic.some(p=>p.kind==='circus')) for (const chunk of batch.builders) {
+        let start=0;
+        for (let i=0;i<chunk.buildingRuns.length;i+=2) {
+          const b=chunk.buildingRuns[i]*4, end=chunk.buildingRuns[i+1], bounds=batch.fpBounds;
+          if (inside((bounds[b]+bounds[b+2])/(2*k),(bounds[b+1]+bounds[b+3])/(2*k))) {
+            for(let v=start;v<end;v++) chunk.win[4*v+2]=chunk.win[4*v+2]&1 ? 31 : 0;
+          }
+          start=end;
+        }
+      }
+      for (const part of candidates) {
+        const {id, box:[l,t,r,b]} = part;
+        if (uses.get(id) === 'castle' || options.buildingAssemblies?.has(id)) continue;
+        if (!inside((l+r)/2,(t+b)/2)) continue;
+        courtyard.add(id);
+        if (!uses.has(id) && innerTower(part,courts,metresPerPixel,venues,monuments)) {
+          part.props={...part.props,castleEdge:'inner'};
+          uses.set(id,'castle');
+        }
+      }
+    }
+  }
   const coversStation = options.stationCovers === undefined ? stationCovers(vt, span, metersScale) : options.stationCovers;
   const isPavilion = options.detailed && plazaPavilions(vt, extent, kiosks);
-  const candidates = readBuildingParts(layer, tile, metresPerPixel, options.stands);
-  const { parts, styleKeys, styles } = planBuildingStyles(candidates, vt, batch, k);
-  const { buried, crowded, backsFacade, unsupportedTrim } = buildingNeighbours(candidates, metresPerPixel);
+  const { parts, styleKeys, styles } = planBuildingStyles(candidates, vt, batch, k, courtyard);
+  const { buried, crowded, backsFacade, unsupportedTrim } = buildingNeighbours(candidates, metresPerPixel, courtyard);
   // A building on a historic site in a desert is a ruin (Giza's mastabas and temples, untagged in
   // the tiles): bare stone, no windows, roofs or mouldings. Not in the cities' historic sites,
   // where they are whole houses (a kremlin, an old town).
@@ -1130,11 +1346,11 @@ function planBuildings(vt: VectorTile, batch: BuildingBatch) {
   const ruinAt = (x: number, y: number) => sites.length > 0 && insideAny(x, y, sites) && desertness(...lngLatOf(tile, extent, x, y)) >= 0.5;
   // Filtering also removes empty slots left by discarded duplicate volumes.
   return { parts: parts.filter(p => !buried.has(p.id)), k, extent, groundAt, inset, metresPerPixel,
-    styleKeys, styles, crowded, backsFacade, unsupportedTrim, ruinAt, monuments, coversStation, isPavilion,
+    styleKeys, styles, crowded, backsFacade, unsupportedTrim, ruinAt, monuments, coversStation, isPavilion, uses,
     /** Houses across a tile edge, trimmed once for all their parts. */
     cleared: new Map<BuildingAssembly, BuildingAssembly>() };
 }
-type BuildingPlan = ReturnType<typeof planBuildings>;
+type BuildingPlan = NonNullable<ReturnType<typeof planBuildings>>;
 
 /** A straight piece of a drawn street, with the half width a car needs along it. */
 export type Lane = { a: Pt; b: Pt; carriage: number; main?: boolean; passage?: boolean };
@@ -1324,7 +1540,22 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
   // a landmark's stonework (Fort Wood): bare walls as a ruin's
   const landmarkStone = stoneOfLandmark(...lngLatOf(tile, extent, cx, cy));
   const ruin = landmarkStone !== null || ruinAt(cx, cy);
-  const height = assembly?.height ?? measured;
+  const key = styleKeys.get(buildingId)!;
+  const style = styles.get(key)!;
+  const use = (local || assembly?.outline) && !base && !ruin
+    && (!isAirportStyle(style[1]) || plan.uses.get(buildingId)==='terminal')
+    ? plan.uses.get(buildingId) : undefined;
+  const mine = use === 'shaft' && !crowded.has(buildingId) ? shaftFrame(outer,metresPerPixel,measured) : undefined;
+  // The vector source uses five metres for an unknown height. Only infer
+  // headroom on a single volume, never through an upper storey.
+  const levels=Number(props['building:levels']);
+  const extra = measured === 5 && local && !crowded.has(buildingId)
+    ? use==='fire' && Number.isInteger(levels) && levels>=2 && levels<=6
+      ? 5.5+3*(levels-1)
+      : use && isPublicUse(use) ? PUBLIC_HEIGHT[use]
+      : use === 'theatre' ? 13 : use === 'museum' || use === 'palace' ? 11 : use === 'mall' || use === 'castle' ? 9 : 0
+    : 0;
+  const height = mine?.roof ?? assembly?.height ?? (extra || measured);
   const footprint: Pt[] = assembly?.outline?.map(([x,y]) =>
     [(x/4096-tile.x)*extent, (y/4096-tile.y)*extent] as Pt) ?? outer;
   // The entire elevation uses one scale, including a wall crossing
@@ -1357,8 +1588,6 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
     assembly ? undefined : (a, b) => backsFacade(a, b, base, height));
   if (solid === 'panel' && local && base >= 3 && height - base < 2.2
     && !props['building:part'] && !props.building && unsupportedTrim(outer, base)) return;
-  const key = styleKeys.get(buildingId)!;
-  const style = styles.get(key)!;
   const seed = keySeed(key);
   const glassIndex = indexFor(GLASS_VARIANTS, seed ^ 0x6d2b79f5);
   const cellIndex = (v: number) => Math.min(n - 1, Math.max(0, Math.floor(v / extent * n)));
@@ -1435,17 +1664,48 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
     const capHeight = height + (options.detailed && !ruin && !solid ? ROOF_LIP : 0);
     if (hitsBridge(capHeight)) return;
   }
+  const oldTown = isCastleStyle(style[1]);
   const wallRecipe = options.detailed && !ruin
-    ? createRecipe(recipeFacts(key, assembly, style, measured, base), HOUSE_PALETTE, 'auto', options.detailed.region)
+    ? createRecipe(recipeFacts(key, assembly, style, measured, base), oldTown ? COURT_PLASTER : HOUSE_PALETTE,
+      oldTown ? 'european' : 'auto', options.detailed.region)
     : null;
-  const recipe = solid ? null : wallRecipe;
-  const pavilion = recipe && !base && local && rings.length === 1
+  const recipe = solid && use !== 'tank' && use !== 'castle' ? null : wallRecipe;
+  const pavilion = recipe && !oldTown && !base && local && rings.length === 1
     && !isAirportStyle(chunk.styleValues[1]) && isPavilion?.(props, outer, metresPerPixel, height);
+  let special: Face['special'];
+  if (recipe && !pavilion) {
+    if (use === 'tank') special = 'tank';
+    else if (use === 'works' || mine) special = 'works';
+    else if (use !== 'shaft') special = use;
+  }
   return { chunk, height, rings, base, ruin, solid, recipe, footprint, roofScale,
+    special, mine: mine && !hitsBridge?.(mine.top) ? mine : undefined,
     pavilion, props, landmarkStone, wallRecipe, seed, assembly, internalCut, crest, buildingId,
     glassIndex, hitsBridge, roofMerc, freeRoof: assembly ? !!assembly.outline : !crowded.has(buildingId) };
 }
 type Volume = NonNullable<ReturnType<typeof planVolume>>;
+
+/** Keep collision bounds local on a long descent. A run's crest is only a
+ * reference for queries. Its two ends meet adjacent runs at terrain height. */
+function curtainVolumes(volume: Volume, plan: BuildingPlan): Volume[] {
+  const {metresPerPixel:m,groundAt}=plan;
+  const closed=volume.rings.length>1;
+  const {wall,towers}=closed ? {wall:[],towers:[]} : wallTowers(volume.rings[0],m);
+  const runs=closed ? courtRuns(volume.rings,m,groundAt) : curtainRuns(wall,m,groundAt);
+  if (!runs) return [volume];
+  const props=closed ? {...volume.props,castleEdge:'wall'} : volume.props;
+  const parts: Volume[]=runs.map(({ring,crest},i)=>({
+    ...volume, props, rings:[ring], footprint:ring, crest, buildingId:volume.buildingId+'/wall/'+i,
+  }));
+  for (const ring of towers) {
+    const height=volume.height+Math.min(7,2+Math.sqrt(Math.abs(signedArea(ring)))*m*.5);
+    const crest=Math.max(...ring.map(groundAt));
+    const blocked=volume.hitsBridge?.(height+MERLON_HEIGHT);
+    parts.push({...volume,rings:[ring],footprint:ring,crest,height:blocked ? volume.height : height,
+      props:{...volume.props,castleEdge:blocked ? 'wall' : 'tower'},buildingId:volume.buildingId+'/tower/'+parts.length});
+  }
+  return parts;
+}
 
 /** Write collision outlines in the same order as the walls they support. */
 function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch) {
@@ -1460,6 +1720,10 @@ function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch
   stats.buildings++;
   chunk.maxHeight = Math.max(chunk.maxHeight, height);
 
+  if (assembly?.tiles?.some(t => t.x !== tile.x || t.y !== tile.y)) {
+    batch.welds.set(fpBuildings.length, base ? assembly.key + '/' + base : assembly.key);
+    if (base > 0) batch.weldParts.set(fpBuildings.length,assembly.tiles.length);
+  }
   fpBuildings.push(fpRings.length);
   let bx0 = Infinity, bz0 = Infinity, bx1 = -Infinity, bz1 = -Infinity;
   for (const ring of rings) {
@@ -1524,8 +1788,12 @@ function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch
       : wallRecipe ? rgbBytes(wallRecipe.colors.wall) : wall;
     roof = wall.map(c => Math.round(c * 0.9)) as Pt3;
   }
+  if (volume.special === 'works') { wall = hallColour(seed); roof = [134,151,154]; }
+  else if (volume.special === 'tank') { wall = [217,217,201]; roof = [173,185,180]; }
+  else if (volume.special === 'castle' && props.castleEdge==='inner') { wall=[154,119,99]; roof=[135,122,103]; }
+  else if (volume.special) [wall,roof] = venueColours(volume.special,seed);
   wall = jitterRgb(wall, seed);
-  const trim: Trim = { mode: 'lip', depth: 0, height: solid ? 0 : ROOF_LIP, rgb: roof, top: 0 };
+  const trim: Trim = { mode: 'lip', depth: 0, height: solid || volume.special ? 0 : ROOF_LIP, rgb: roof, top: 0 };
   const shrunk: Pt[][] = [];
   for (let r = 0; r < rings.length; r++) {
     const source = rings[r];
@@ -1565,11 +1833,15 @@ function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch
           facadeOffset: frame && facadeLength !== length ? frame.offset * span / 4096 * roofScale : 0,
           // a wall standing on the ground reaches down to it whatever its crest (neighbours
           // on a slope have different crests): only a raised part (min_height) starts higher
-          owner: buildingId, ax, az, bx, bz, y0: base > 0.3 ? crest + base : -1e6, y1: crest + top, order: faces.length,
+          owner: buildingId, ax, az, bx, bz, y0: base > 0.3 ? crest + base : -1e6,
+          y1: (props.castleEdge==='wall' ? (g[0]+g[1])/2 : crest) + top, order: faces.length,
           chunk, cx: chunk.cx, cz: chunk.cz, styleValues: chunk.styleValues, nx, nz, length, ground: [g[0], g[1]],
           crest, base, top, wall, roof, glass: glassIndex, recipe: wallRecipe,
           trim, prev: -1, next: -1, ma: null, mb: null, fp: fpBuildings.length - 1, street,
           pavilion: pavilion ? 'side' : undefined,
+          special: volume.special, courtyard:r>0 || props.castleEdge==='wall' || props.castleEdge==='tower',
+          fireLevels: volume.special==='fire' ? Number(props['building:levels']) : undefined,
+          curtain: volume.special==='castle' && props.castleEdge==='wall',
           windows: false, rounded: false,
           allowRelief: !irregular || facadeLength * facadeLength >= longestSq * .81,
         };
@@ -1631,7 +1903,11 @@ function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch
       if (after && after !== face) { face.next = after.order; face.mb = miter(face, after); }
       face.rounded = r === 0 && !pavilion && !!before && !!after && face.length === face.facadeLength
         && (before.street || face.street || after.street) && turnsOut(before, face) && turnsOut(face, after);
-      face.windows = hasWindows && (face.street || face.rounded || face.facadeLength >= minRun);
+      // Only a freestanding keep or tower has slits. A mapped courtyard
+      // and the spans joining towers are solid on both sides.
+      face.windows = face.special === 'castle'
+        ? rings.length === 1 && props.castleEdge !== 'wall'
+        : !face.special && hasWindows && (face.street || face.rounded || face.facadeLength >= minRun);
       // Choose a single public side for the kiosk, preferring the street.
       if (pavilion && face.windows && face.length >= 4.5
         && (!front || (face.street !== front.street ? face.street : face.length > front.length))) front = face;
@@ -1647,22 +1923,24 @@ type BuildingShell = ReturnType<typeof buildWallRings>;
 function planRoof(volume: Volume, shell: BuildingShell) {
   const { pavilion, recipe, chunk, freeRoof, hitsBridge } = volume;
   const { points, top, clear, trim, wall, roof } = shell;
-  const roofKind = pavilion ? 'flat' : recipe?.roofKind ?? 'flat';
+  const oldTown = isCastleStyle(chunk.styleValues[1]);
+  const roofKind = oldTown ? 'hip' : pavilion ? 'flat' : recipe?.roofKind ?? 'flat';
   const mixed = chunk.styleValues[0];
-  const period = isAirportStyle(chunk.styleValues[1]) ? 0 : 0b01001 | (mixed === 0 || mixed === 3 ? 0b10000 : 0);
+  const period = oldTown ? 31 : isAirportStyle(chunk.styleValues[1]) ? 0 : 0b01001 | (mixed === 0 || mixed === 3 ? 0b10000 : 0);
   const contemporary = 0b11111 ^ period;
-  const canShape = recipe && freeRoof;
+  const canShape = recipe && freeRoof && !volume.special;
   const pitched = canShape && period !== 0 && roofKind !== 'flat' && roofKind !== 'parapet'
     && (roofKind === 'compound' || canPitch(simplifyRing(points)));
   // eaves standing 30–50 cm out past the walls, the gable ends 25 cm
-  const eaves = pitched ? 0.3 + Math.floor(trimRoll(recipe.seed, 0x7a11) * 3) * 0.1 : 0;
+  // Court houses can butt against the towers. End the hip at its own wall.
+  const eaves = pitched && !oldTown ? 0.3 + Math.floor(trimRoll(recipe.seed, 0x7a11) * 3) * 0.1 : 0;
   let ridge = pitched ? buildRoof(points, top + ROOF_LIP - 0.04, roofKind as PitchedKind, recipe.seed, { eaves, rake: 0.25 }) : null;
   // A low building can fit below a viaduct while its generated ridge
   // pokes through the asphalt. Keep the flat roof and its collider.
   if (ridge && hitsBridge?.(ridge.ridgeY)) ridge = null;
   const parapet = canShape && !ridge && (roofKind === 'parapet' || (clear >= 12 && recipe.seed % 5 < 2))
     ? parapetHeight(recipe.seed) : 0;
-  const capY = recipe ? top + ROOF_LIP : top;
+  const capY = recipe && !volume.special ? top + ROOF_LIP : top;
   const flatY = ridge ? ridge.eavesY - DECK_RECESS : capY;
   // light stone or stucco for mouldings and the boards under the eaves
   const trimRgb: Pt3 = [0, 1, 2].map((c) => Math.round(wall[c] * 0.45 + [238, 232, 220][c] * 0.55)) as Pt3;
@@ -1673,7 +1951,7 @@ function planRoof(volume: Volume, shell: BuildingShell) {
     Object.assign(trim, { mode: 'parapet', top: capY + parapet });
   } else if (pavilion) {
     Object.assign(trim, { mode: 'cornice', depth: .24, height: ROOF_LIP + .09, rgb: roof });
-  } else if (recipe && clear >= 4 && clear <= 45 && trimRoll(recipe.seed, 0x2c1b) < 0.7) {
+  } else if (recipe && !volume.special && clear >= 4 && clear <= 45 && trimRoll(recipe.seed, 0x2c1b) < 0.7) {
     // a cornice on most houses and middle blocks (towers and sheds keep a plain edge):
     // 16–32 cm out, its face down to just past the wall's top
     const depth = [0.16, 0.24, 0.32][Math.floor(trimRoll(recipe.seed, 0x5e3d) * 3)];
@@ -1687,7 +1965,7 @@ type RoofPlan = ReturnType<typeof planRoof>;
 /** Follow the same inset and artificial tile cuts for both kinds of rim. */
 function buildRoofRim(volume: Volume, shell: BuildingShell, plan: RoofPlan, k: number) {
   const { ridge, parapet, capY, flatY, contemporary } = plan;
-  if (!ridge && !parapet) return;
+  if ((!ridge || !contemporary) && !parapet) return;
   const { chunk, crest, assembly, rings, internalCut, roofMerc, glassIndex } = volume;
   const { wall, shrunk, trim } = shell;
   const ring = shrunk[0], outline = rings[0], sign = signedArea(outline) > 0 ? 1 : -1;
@@ -1807,7 +2085,7 @@ function buildRoofSlopes(volume: Volume, shell: BuildingShell, plan: RoofPlan, s
 
 function placeRoofProps(volume: Volume, shell: BuildingShell, plan: RoofPlan, batch: BuildingBatch) {
   const { recipe, pavilion, assembly, chunk, rings, seed, roofMerc, crest } = volume;
-  if (!recipe || pavilion) return;
+  if (!recipe || pavilion || volume.special) return;
   const { span, toMerc, chimneys, vents, antennas, dishes } = batch;
   const { points, longZ, longX, longestSq } = shell;
   const { ridge, period, contemporary, flatY } = plan;
@@ -1827,6 +2105,7 @@ function placeRoofProps(volume: Volume, shell: BuildingShell, plan: RoofPlan, ba
     const [x, z] = at(spot);
     if (owns(x, z) && (ridge || (rings.length === 1 && fitsCabinet(points, spot, .5)))) chimneys.push(x, y, z, toMerc, crest, linearRgb(recipe.colors.roof), yaw, period, scale, scale);
   }
+  if (isCastleStyle(chunk.styleValues[1])) return;
   // A low plant room or HVAC cabinet on the flat deck. Keep the existing
   // instanced vent batch, aligned to the long wall, and away from courtyards.
   if ((recipe.features.vent || unitRand(seed ^ 0x55ab) < .54) && rings.length === 1 && longestSq > 25) {
@@ -1866,7 +2145,7 @@ function buildRoofGeometry(volume: Volume, shell: BuildingShell, k: number, batc
     for (const p of shrunk[r]) flat.push(p[0] * k, p[1] * k);
   }
   const triangles = earcut(flat, holes, 2);
-  pitchMasks.push(ridge ? period : 0);
+  pitchMasks.push(volume.special === 'castle' || isCastleStyle(chunk.styleValues[1]) ? 31 : ridge ? period : 0);
   // collision roof: pitched falls from the ridge to the eaves; flat is a slab
   const eavesY = ridge ? ridge.eavesY : capY;
   const peakY = ridge ? ridge.ridgeY : capY;
@@ -1884,11 +2163,25 @@ function buildRoofGeometry(volume: Volume, shell: BuildingShell, k: number, batc
   fpTrim.push(parapet, projection);
   // A switchable roof can move independently of the neighbour above it.
   // Only permanent flat decks can safely share a surface across all skins.
-  if (ridge) chunk.flatRoof(flat, triangles, flatY, roof, crest);
+  if (volume.special==='castle' && volume.props.castleEdge==='wall' && triangles.length) {
+    // Both sides of each join sample exactly the same endpoint, including
+    // when the terrain is switched off. Keep the deck out of flat roof cuts.
+    const start=chunk.count;
+    chunk.flatRoof(flat,triangles,flatY,roof,crest,0);
+    for(let i=0;i<flat.length;i+=2) chunk.ground[start+i/2]=batch.terrainAt(flat[i],flat[i+1]);
+    const walk=new Float32Array(triangles.length*3);
+    for(let i=0;i<triangles.length;i++) {
+      const v=triangles[i];
+      walk[3*i]=flat[2*v]; walk[3*i+1]=flat[2*v+1]; walk[3*i+2]=chunk.ground[start+v];
+    }
+    batch.walks.set(fpHeights.length-1,walk);
+  } else if (ridge) chunk.flatRoof(flat, triangles, flatY, roof, crest);
   else if (triangles.length) {
     const surface = {
       flat, triangles, height: Math.fround(flatY), crest: Math.fround(crest),
       x0: bx0, z0: bz0, x1: bx1, z1: bz1, chunk, rgb: roof, style: chunk.styleValues, fp: fpHeights.length - 1,
+      // The palace and the roof of its portico share the metal panel atlas.
+      fixedMaterial: volume.special === 'palace' ? PALACE_ROOF_MATERIAL : volume.special ? 0 : undefined,
     };
     flatRoofs.push(surface);
     if (trim.mode === 'cornice') trim.deck = surface;
@@ -1922,6 +2215,16 @@ function planFacades(batch: BuildingBatch) {
   const { faces, toMerc, fpBuildings, fpRings, fpCoords, fpBounds, metersScale,
     options, corner, span, fpBases, fpRoofs, fpHeights, fpTrim } = batch;
   const { pieces, reachesTop, corniceTurn } = visibleWalls(faces, toMerc);
+  const loading = new Map<number, typeof pieces[number]>();
+  const width = (p: typeof pieces[number]) => p.wall.length * (p.t1-p.t0);
+  for (const piece of pieces) {
+    const { wall } = piece;
+    if (!wall.special || wall.special === 'tank' || wall.courtyard || !reachesTop(wall,piece.top)
+      || width(piece) < (wall.special === 'castle' ? 5 : wall.special === 'works' ? 6.3 : 9)) continue;
+    const other = loading.get(wall.fp);
+    if (!other || (wall.street !== other.wall.street ? wall.street : width(piece) > width(other)))
+      loading.set(wall.fp,piece);
+  }
   const { atPoint, insideFp, standingNear, footprintToSegment } =
     footprintIndex(fpBuildings, fpRings, fpCoords, fpBounds, metersScale);
   const fronts = options.pois?.length && options.facesStreet ? signFronts(options.pois, corner, span,
@@ -1947,7 +2250,7 @@ function planFacades(batch: BuildingBatch) {
     return fpRoofs[b * ROOF_STRIDE + 7] + roof + fpTrim[b * 2];
   };
   return { pieces, reachesTop, fronts, storefronts, standingNear, insideFp, roofOver, footprintToSegment, corniceTurn,
-    attached: attachedBuildings(batch) };
+    loading, attached: attachedBuildings(batch) };
 }
 type FacadePlan = ReturnType<typeof planFacades>;
 type WallSpan = FacadePlan['pieces'][number];
@@ -1974,7 +2277,7 @@ function layoutFacade(piece: WallSpan, plan: FacadePlan, batch: BuildingBatch) {
   const display: Display | undefined = !storefront ? face.pavilion
     : office ? (business ? 'officeFront' : 'officeSide')
     : !business ? 'side' : business === 'repair' ? 'workshop' : 'front';
-  const wantsUnit = !display && face.trim.height > 0 && face.length * (t1 - t0) > 5 && ceiling - face.base > 6 && roll(0xac) < .15;
+  const wantsUnit = !display && !isCastleStyle(face.styleValues[1]) && face.trim.height > 0 && face.length * (t1 - t0) > 5 && ceiling - face.base > 6 && roll(0xac) < .15;
   const near = face.windows || wantsUnit ? standingNear(face) : [];
   // Only a whole facade has local ends. Tile fragments share one unmodified grid.
   const edges = face.facadeLength === face.length ? {
@@ -2017,7 +2320,8 @@ function layoutFacade(piece: WallSpan, plan: FacadePlan, batch: BuildingBatch) {
     }
     const sash = face.styleValues[2] < HIGH_RISE_HEIGHT;
     const roll = (salt: number) => seeded3(face.wall[0] / 255, face.wall[1] / 255, face.wall[2] / 255, salt);
-    const pair = sash && cityRhythm(roll(31.3) < .3, roll(17.9), full.n, full.step) === CITY_RHYTHM.skipThird;
+    const stucco = !isCastleStyle(face.styleValues[1]) && roll(31.3) < .3;
+    const pair = sash && cityRhythm(stucco, roll(17.9), full.n, full.step) === CITY_RHYTHM.skipThird;
     const bays = basementBays(full.n, full.step, pair);
     const run = Math.min(1, (full.u0 + bays * full.step) / face.facadeLength);
     const sill = sash ? .15 * full.rowStep : 0;
@@ -2149,6 +2453,92 @@ function visibleBays({ wall: face, t0, t1 }: WallSpan, { full, ceiling, near }: 
   return stretches;
 }
 
+function emitSpecialWall(piece: WallSpan, plan: FacadePlan, batch: BuildingBatch) {
+  const { wall:face, t0, t1 } = piece;
+  const { chunk, crest, nx, nz } = face;
+  const { toMerc, terrainAt, span, terrain } = batch;
+  const ax = face.ax+t0*(face.bx-face.ax), az = face.az+t0*(face.bz-face.az);
+  const bx = face.ax+t1*(face.bx-face.ax), bz = face.az+t1*(face.bz-face.az);
+  const width = face.length*(t1-t0), tx = (bx-ax)/width, tz = (bz-az)/width;
+  const top = piece.top == null ? face.top : Math.max(-WALL_SKIRT+.1,Math.min(face.top,piece.top-crest));
+  const cell = span/(terrain?.grid ?? DEM_SIZE);
+  const { high, dip } = wallGrade(ax,az,bx,bz,cell,terrainAt);
+  chunk.cx = face.cx;
+  chunk.cz = face.cz;
+  chunk.styleValues = face.styleValues;
+  chunk.firstWindowRow = 0;
+  chunk.feet = [0,0,0];
+  chunk.grid = [0,STEP_ROWS,31,0,0,0];
+  if (face.special==='castle') chunk.grid[3]=isCastleStyle(face.styleValues[1]) ? 3 : 2;
+  if (face.curtain) {
+    // Height above local ground is also the vertical texture coordinate.
+    // Cut pieces interpolate the original edge, matching the deck above.
+    const [a,b]=face.ground, ga=a+(b-a)*t0, gb=a+(b-a)*t1;
+    chunk.grid[4]=1;
+    chunk.quad(ax,az,bx,bz,Math.min(-WALL_SKIRT,-dip-STEP_SINK),top,nx,nz,face.wall,0,0,0,0,false,[ga,gb,gb,ga]);
+    chunk.grid[3]=0;
+    castleBands(top,0,(lo,hi,depth,colour)=>{
+      const x=nx*depth*toMerc, z=nz*depth*toMerc;
+      chunk.quad(ax+x,az+z,bx+x,bz+z,lo,hi,nx,nz,colour,0,0,0,0,false,[ga,gb,gb,ga]);
+    });
+    chunk.grid = [0,0,0,0,0,0];
+    return;
+  }
+  chunk.quad(ax,az,bx,bz,Math.min(-WALL_SKIRT,-dip-STEP_SINK),top,nx,nz,face.wall,0,0,0,0,false,
+    [terrainAt(ax,az),terrainAt(bx,bz),crest,crest]);
+  chunk.grid[3]=0;
+  if (face.special === 'tank') {
+    // Narrow rolled-steel seams follow the actual cylinder, including
+    // either piece of a tank spanning a tile edge.
+    const band = (lo: number,hi: number,rgb: Pt3) => {
+      const x = nx*.028*toMerc, z = nz*.028*toMerc;
+      chunk.quad(ax+x,az+z,bx+x,bz+z,lo,hi,nx,nz,rgb,0,0,0,0,false,[crest,crest,crest,crest]);
+    };
+    if (top+crest-high > 1.1) {
+      band(top-.24,top,[77,96,98]);
+      band(top-.94,top-.46,[181,79,51]);
+      for (let y=top-2.6; y>high-crest; y-=3.5) band(y,y+.09,[133,150,149]);
+    }
+    chunk.grid = [0,0,0,0,0,0];
+    return;
+  }
+  const near = plan.standingNear(face).filter(b => batch.fpBases[b]+batch.fpRoofs[b*ROOF_STRIDE+7] < top+crest-.01);
+  const front=plan.loading.get(face.fp) === piece;
+  const right=tx*nz-tz*nx>0 ? 1 : -1;
+  const at=(u:number) => right>0 ? u : width-u;
+  const clear=(from:number,to:number,gate:boolean) => {
+    const limit = gate ? 1.2 : .17;
+    return !near.some(b => plan.footprintToSegment(b,ax+tx*at(from),az+tz*at(from),ax+tx*at(to),az+tz*at(to),limit) <= limit);
+  };
+  const floorAt=(from:number,to:number) => {
+    const grade = wallGrade(ax+tx*at(from),az+tz*at(from),ax+tx*at(to),az+tz*at(to),cell,terrainAt);
+    if (grade.high-grade.low+grade.dip > .38 || top+crest-grade.high < 4) return null;
+    const garage=face.special==='workshop' || face.special==='fire';
+    const mid=at(garage ? to-1.75 : (from+to)/2), x=ax+tx*mid, z=az+tz*mid;
+    const axis=at((from+to)/2);
+    batch.options.approach?.(ax+tx*axis,az+tz*axis,nx,nz,garage ? to-from : 5,0);
+    if (face.special==='fire' && to-from>3.5) {
+      const bays=at((from+to-3.5)/2);
+      batch.options.forecourt?.(ax+tx*bays,az+tz*bays,nx,nz,to-from-3.5);
+    }
+    if (face.special!=='works') batch.options.entrance?.(x,z,nx,nz,garage ? 2.2 : Math.min(4,to-from));
+    return grade.high-crest;
+  };
+  if (face.special === 'works') {
+    hallPanels(width,top,high-crest,front,(from,to,lo,hi,depth,rgb) => {
+      const x = ax+nx*depth*toMerc, z = az+nz*depth*toMerc;
+      chunk.quad(x+tx*at(from),z+tz*at(from),x+tx*at(to),z+tz*at(to),lo,hi,nx,nz,rgb,0,0,0,0,false,[crest,crest,crest,crest]);
+    },clear,floorAt);
+  } else if (face.special) {
+    venueWall(face.special,width,top,high-crest,front,face,(points,[u,y,v],rgb,material=0)=>{
+      const vertices=points.map(([s,h,d]):Pt3=>[ax+tx*at(s)+nx*d*toMerc,h,az+tz*at(s)+nz*d*toMerc]);
+      chunk.grid[3]=material;
+      chunk.face(vertices,[nz*u+nx*v,y,-nx*u+nz*v],rgb,0,crest);
+    },clear,floorAt,bits=>{chunk.grid[2]=isCastleStyle(face.styleValues[1]) ? (bits&1 ? 31 : 0) : bits;});
+  }
+  chunk.grid = [0,0,0,0,0,0];
+}
+
 function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, batch: BuildingBatch) {
   const { wall: face } = piece;
   const { terrainAt, terrain, toMerc, options, coolers } = batch;
@@ -2276,7 +2666,7 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
           && !!options.facesStreet?.(x, z, face.nx, face.nz, true);
         if (signed) {
           glass += SIGNED_ENTRY;
-          const lobby = grid.n % 2 ? 0 : 4 | (face.styleValues[0] === 2 ? 16 : 0);
+          const lobby = grid.n % 2 || isCastleStyle(face.styleValues[1]) ? 0 : 4 | (face.styleValues[0] === 2 ? 16 : 0);
           if (highSign) {
             const rim = face.trim.mode === 'parapet' ? face.trim.top : face.top + ROOF_LIP;
             addSign(chunk, face, business, toMerc, face.length / 2, fascia ?? rim, fascia !== null ? 'fascia' : 'roof', face.length - 1);
@@ -2418,9 +2808,9 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
     fpHeights, fpBases, fpRoofs, pitchMasks, chimneys, vents, antennas, dishes, coolers,
     tile, corner, metersScale } = batch;
   cutCoveredRoofs(flatRoofs);
-  for (const { chunk, style, flat, triangles, height, rgb, crest, fp } of flatRoofs) {
+  for (const { chunk, style, flat, triangles, height, rgb, crest, fp, fixedMaterial } of flatRoofs) {
     chunk.styleValues = style;
-    chunk.flatRoof(flat, triangles, height, rgb, crest);
+    chunk.flatRoof(flat, triangles, height, rgb, crest, fixedMaterial);
     chunk.finishPart(fp);
   }
 
@@ -2490,6 +2880,9 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
   });
   stats.decodeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
   const footprints: FootprintData = {
+    welds: batch.welds.size ? batch.welds : undefined,
+    weldParts: batch.weldParts.size ? batch.weldParts : undefined,
+    walks: batch.walks.size ? batch.walks : undefined,
     coords: new Float32Array(fpCoords),
     ringStart: new Uint32Array(fpRings),
     buildingStart: new Uint32Array(fpBuildings),
@@ -2503,12 +2896,13 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
     + footprints.bounds.byteLength + footprints.heights.byteLength + footprints.bases.byteLength + footprints.roofs.byteLength;
   const accents = { chimney: chimneys.done(), vent: vents.done(), antenna: antennas.done(), dish: dishes.done(), ac: coolers.done() };
   stats.bytes += pitchMasks.length;
+  for (const walk of batch.walks.values()) stats.bytes+=walk.byteLength;
   for (const set of Object.values(accents)) stats.bytes += set.skinMask?.byteLength ?? 0;
   return { tile, corner, metersScale, chunks, footprints, accents, stats };
 }
 
-/** A stand's sectors go in as roofs sloping from the rim to the field, the same under every skin. */
-function addStands(sectors: StandFootprint[], { fpBuildings, fpRings, fpCoords, fpBounds, fpHeights, fpBases, fpRoofs, fpTrim, pitchMasks }: BuildingBatch) {
+/** Permanent roof profiles for grandstands and industrial structures. */
+function addSolids(sectors: StandFootprint[], { fpBuildings, fpRings, fpCoords, fpBounds, fpHeights, fpBases, fpRoofs, fpTrim, pitchMasks }: BuildingBatch) {
   for (const { ring, eaves, peak, ridge: [a, b], half, base, crest } of sectors) {
     fpBuildings.push(fpRings.length);
     fpRings.push(fpCoords.length / 2);
@@ -2523,23 +2917,92 @@ function addStands(sectors: StandFootprint[], { fpBuildings, fpRings, fpCoords, 
   }
 }
 
+function buildSpecialTop(volume: Volume, shell: BuildingShell, k: number, batch: BuildingBatch) {
+  const { chunk, roofScale, crest, mine } = volume;
+  chunk.grid = [0,STEP_ROWS,31,0,0,0];
+  const draw = (points: Pt3[], normal: Pt3, colour: Pt3) => chunk.face(points,normal,colour,0,crest);
+  const owner = batch.fpBuildings.length-1;
+  const solid = (s: StandFootprint) => {
+    addSolids([s],batch);
+    chunk.finishPart(batch.fpBuildings.length-1);
+    chunk.maxHeight = Math.max(chunk.maxHeight,s.peak);
+  };
+  if (mine) headframe({...mine,roof:shell.top},k,roofScale,crest,draw,solid);
+  else {
+    const rings=shell.shrunk.map(r=>r.map(([x,z]): Pt => [x*k,z*k]));
+    if (volume.special==='works') shedRoof(rings[0],roofScale,shell.top,crest,shell.wall,volume.hitsBridge,draw,solid);
+    else if (volume.special==='castle') {
+      const top=shell.top+MERLON_HEIGHT;
+      if (volume.props.castleEdge!=='inner' && !volume.hitsBridge?.(top)) {
+        const ring=rings[0];
+        // A step can start on either short end or on a long side.
+        const mid=(a:Pt,b:Pt):Pt=>[(a[0]+b[0])/2,(a[1]+b[1])/2];
+        let path=insetRing(ring,Math.sign(signedArea(ring)),.72/roofScale);
+        if (volume.props.castleEdge==='wall' && ring.length===4) {
+          const span=(i:number)=>Math.hypot(ring[i][0]-ring[1][0],ring[i][1]-ring[1][1]);
+          path=span(0)>span(2) ? [mid(ring[0],ring[3]),mid(ring[1],ring[2])]
+            : [mid(ring[0],ring[1]),mid(ring[2],ring[3])];
+        }
+        const walk=batch.walks.get(owner);
+        battlements(rings,path,roofScale,shell.top,(points,normal,centre)=>{
+          chunk.grid[3]=normal[1]===0 ? 2 : 0;
+          const start=chunk.count;
+          draw(points,normal,shell.wall);
+          if (walk) {
+            // Each merlon stays plumb with a level cap. Its foot is cut to
+            // the incline of the walk, even with relief toggled off.
+            const level=surfaceHeight(walk,...centre);
+            for(let i=0;i<points.length;i++) {
+              const [x,y,z]=points[i];
+              chunk.ground[start+i]=y===shell.top ? surfaceHeight(walk,x,z) : level;
+            }
+          }
+        });
+        chunk.maxHeight=Math.max(chunk.maxHeight,top);
+        chunk.finishPart(owner);
+      }
+    }
+    else if (volume.special && volume.special!=='tank') {
+      const roof = venueRoof(volume.special,rings,roofScale,shell.top,volume.hitsBridge,draw);
+      if (roof) {
+        // The lantern is the only ridge. At distances beyond its half-span
+        // the collision surface returns to the surrounding flat deck.
+        const {a,b,peak,half} = roof;
+        const i=owner*ROOF_STRIDE;
+        batch.fpRoofs.splice(i,ROOF_STRIDE,shell.top,peak,...a,...b,half,crest);
+        batch.fpHeights[owner]=peak;
+        batch.pitchMasks[owner]=31;
+        chunk.maxHeight=Math.max(chunk.maxHeight,peak);
+      }
+      chunk.finishPart(owner);
+    }
+  }
+  chunk.grid = [0,0,0,0,0,0];
+}
+
 export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: TileId, options: BuildOptions): TileData {
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const batch = startBuildings(tile, options);
   const vt = buffer instanceof VectorTile ? buffer : new VectorTile(new PbfReader(buffer));
-  if (vt.layers.building) {
-    batch.stats.features = vt.layers.building.length;
+  if (vt.layers.building || vt.layers.poi) {
+    batch.stats.features = vt.layers.building?.length ?? 0;
     const plan = planBuildings(vt, batch);
-    for (const part of plan.parts) {
-      const volume = planVolume(part, plan, batch);
-      if (!volume) continue;
-      const shell = buildWallRings(volume, plan, batch);
-      buildRoofGeometry(volume, shell, plan.k, batch);
-      volume.chunk.finishPart(batch.fpBuildings.length - 1);
+    if (plan) for (const part of plan.parts) {
+      const source = planVolume(part, plan, batch);
+      if (!source) continue;
+      const curtain = source.special==='castle' && (source.props.castleEdge==='wall' ||
+        (!source.props.castleEdge && source.rings.length>1));
+      for (const volume of curtain ? curtainVolumes(source,plan) : [source]) {
+        const shell = buildWallRings(volume, plan, batch);
+        buildRoofGeometry(volume, shell, plan.k, batch);
+        volume.chunk.finishPart(batch.fpBuildings.length - 1);
+        if (volume.special && volume.special !== 'tank' && (volume.freeRoof || volume.special==='castle') && !volume.assembly)
+          buildSpecialTop(volume,shell,plan.k,batch);
+      }
     }
   }
 
-  if (options.stands) addStands(options.stands.footprints, batch);
+  if (options.stands) addSolids(options.stands.footprints, batch);
 
   // Close the last ring and building before indexing, including empty tiles.
   batch.fpRings.push(batch.fpCoords.length / 2);
@@ -2547,9 +3010,12 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
   if (batch.faces.length) {
     const plan = planFacades(batch);
     for (const piece of plan.pieces) {
-      const layout = layoutFacade(piece, plan, batch);
-      emitFacade(piece, layout, plan, batch);
-      emitTrim(piece, layout, plan, batch.toMerc);
+      if (piece.wall.special) emitSpecialWall(piece,plan,batch);
+      else {
+        const layout = layoutFacade(piece, plan, batch);
+        emitFacade(piece, layout, plan, batch);
+        emitTrim(piece, layout, plan, batch.toMerc);
+      }
       piece.wall.chunk.finishPart(piece.wall.fp);
     }
   }
@@ -2561,6 +3027,7 @@ export function transferables(data: TileData): ArrayBuffer[] {
   const f = data.footprints;
   const out: ArrayBuffer[] = [f.coords.buffer, f.ringStart.buffer, f.buildingStart.buffer, f.bounds.buffer, f.heights.buffer, f.bases.buffer, f.roofs.buffer] as ArrayBuffer[];
   if (f.pitchMask) out.push(f.pitchMask.buffer as ArrayBuffer);
+  if (f.walks) for (const walk of f.walks.values()) out.push(walk.buffer as ArrayBuffer);
   for (const set of Object.values(data.accents)) if (set.skinMask) out.push(set.skinMask.buffer as ArrayBuffer);
   for (const set of [data.accents.chimney, data.accents.vent, data.accents.antenna, data.accents.dish, data.accents.ac]) out.push(set.matrices.buffer as ArrayBuffer, set.ground.buffer as ArrayBuffer, set.colors!.buffer as ArrayBuffer);
   for (const c of data.chunks) {

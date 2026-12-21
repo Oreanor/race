@@ -26,6 +26,7 @@ export const exhausts: Record<string, Exhaust> = {
   'ferrari-diaboro.glb': { pipes: mirrored(diaboroPipes.end, diaboroPipes.height, ...diaboroPipes.offsets) },
   'ferrari-f40.glb': { pipes: mirrored(1006, 75, 0, 25) },
   'laferrari.glb': { pipes: mirrored(990, 47, 23) },
+  'dodge-hellcat.glb': { pipes: mirrored(985, 64, 106) },
   'mustang-65.glb': { pipes: mirrored(991, 90, 123) },
   'mustang-2018.glb': { pipes: mirrored(985, 50, 97, 127) },
   'audi-quattro-87.glb': { pipes: audiPipes.offsets.map(z => [audiPipes.end, audiPipes.height, z] as const) },
@@ -77,7 +78,14 @@ const finishes: Record<string, () => THREE.Material> = {
 };
 
 /** The game's material for a mesh of a car's file that is not its body, or nothing for the body. */
-export const partFinish = (name: string) => finishes[name]?.();
+export function partFinish(name: string, file?: string) {
+  const material = finishes[name]?.();
+  if (name === 'glass' && file === 'dodge-hellcat.glb' && material instanceof THREE.MeshPhongMaterial) {
+    material.color.set('#1c3547');
+    material.specular.set('#657682');
+  }
+  return material;
+}
 
 /** Optimus has just the stacks in bright. Howler shares that mesh with lamps, tanks and trim. */
 export function chromeStacks(path: string, fittings: THREE.Object3D[], box: THREE.Box3) {

@@ -13,6 +13,9 @@ import { useEffect, useRef } from 'react';
 import { ThreeMap } from '@/world3d/map/ThreeMap';
 import type { TimeMode } from '@/world3d/map/lighting';
 import { mapConfig } from '@/config/vehicle.config';
+import { stationsFromFeatures, type Station } from '@/game/poi';
+import { roadStart } from '@/game/roadStart';
+import { fuelStationsLayer } from '@/rendering/FuelStationsLayer';
 
 const SPOTS: [string, number, number][] = [
   ['Лужники', 37.5537, 55.7158], ['Локомотив', 37.7414, 55.8036], ['Спартак', 37.4404, 55.8178], ['Лужники, малый', 37.551, 55.7196],
@@ -20,7 +23,7 @@ const SPOTS: [string, number, number][] = [
   ['Уэмбли', -0.2795, 51.556], ['Янки-стэдиум', -73.9262, 40.8296],
 ];
 type View = { zoom?: number; pitch?: number; bearing?: number; up?: number; center?: [number, number] };
-declare global { interface Window { __stadiumCheck?: { map: ThreeMap; view: (view: View) => void } } }
+declare global { interface Window { __stadiumCheck?: { map: ThreeMap; view: (view: View) => void; fuel: () => Station[] } } }
 
 export default function StadiumCheck() {
   const host = useRef<HTMLDivElement>(null);
@@ -44,7 +47,19 @@ export default function StadiumCheck() {
     const closer = (e: WheelEvent) => view({ zoom: Math.max(14, Math.min(21, at.zoom - e.deltaY * 0.002)) });
     container.addEventListener('pointermove', turn);
     container.addEventListener('wheel', closer, { passive: true });
-    window.__stadiumCheck = { map, view };
+    let layer: ReturnType<typeof fuelStationsLayer> | undefined;
+    const fuel = () => {
+      if (!layer) { layer = fuelStationsLayer(); map.addLayer(layer); }
+      const stations = stationsFromFeatures(map.features('poi', at.center)).filter(s =>
+        Math.abs(s.position[0]-at.center[0])<.009 && Math.abs(s.position[1]-at.center[1])<.007);
+      for (const s of stations) {
+        const road = roadStart(map,s.position,pos=>!!map.houseAt(pos,0),60);
+        if (road) { s.forecourt = s.position; s.position = road.position; s.roadHeading = road.heading; s.serviceRoad = road.serviceRoad; }
+      }
+      layer.setStations(stations,true);
+      return stations;
+    };
+    window.__stadiumCheck = { map, view, fuel };
     return () => {
       clearInterval(timer);
       container.removeEventListener('pointermove', turn);

@@ -12,6 +12,7 @@ export const RACE_FEE = 1000;
 export const RACE_PRIZE = 4000;
 export const ARENA_FEE = 2500;
 export const ARENA_PRIZE = 10000;
+export const SURVIVAL_PAY_PER_MINUTE = 10_000;
 
 /** the most the bank lends, and its interest (one-off, no term) */
 export const LOAN_LIMIT = 10000;

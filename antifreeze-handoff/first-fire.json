@@ -1,0 +1,450 @@
+{
+  "description": "Edge desktop, Coimbra, 1440x900 DPR 1 fixed. Times in ms. Peaks within each phase exclude the frame crossing the phase boundary. A jet frame contains the first rendered dragon breath after the hold threshold. Ground frames include the entire scene. After the first fire ground frames can include fires already lit. Single runs with variable system load. Missing firstGroundFrame means there was no ground draw or the older probe could not locate its frame.",
+  "isolatedBefore": {
+    "begin": {
+      "peakFrame": 73,
+      "peakAt": 183.7,
+      "peakCPU": 71.3,
+      "peakGap": 1.7,
+      "slowestGroundDrawCPU": 0,
+      "collapses": 0,
+      "groundDraws": 0,
+      "newFires": 0,
+      "programLinks": 0,
+      "shaderStalls": 0
+    },
+    "idle": {
+      "peakFrame": 73,
+      "peakAt": 2303.6,
+      "peakCPU": 64.7,
+      "peakGap": 8.3,
+      "slowestGroundDrawCPU": 0,
+      "collapses": 0,
+      "groundDraws": 0,
+      "newFires": 0,
+      "programLinks": 0,
+      "shaderStalls": 0
+    },
+    "fire": {
+      "peakFrame": 102.4,
+      "peakAt": 1007,
+      "peakCPU": 97.4,
+      "peakGap": 5,
+      "firstGroundFrame": 46.5,
+      "slowestGroundDrawCPU": 0.6,
+      "collapses": 0,
+      "groundDraws": 64,
+      "newFires": 1,
+      "programLinks": 0,
+      "shaderStalls": 0
+    },
+    "fire2": {
+      "peakFrame": 89.5,
+      "peakAt": 1712.7,
+      "peakCPU": 86.6,
+      "peakGap": 2.9,
+      "firstGroundFrame": 53.9,
+      "slowestGroundDrawCPU": 0.3,
+      "collapses": 0,
+      "groundDraws": 56,
+      "newFires": 0,
+      "programLinks": 0,
+      "shaderStalls": 0
+    },
+    "shot": {
+      "peakFrame": 131.3,
+      "peakAt": 1272.3,
+      "peakCPU": 127.4,
+      "peakGap": 3.9,
+      "firstGroundFrame": 113.9,
+      "slowestGroundDrawCPU": 2.6,
+      "collapses": 32,
+      "groundDraws": 2419,
+      "newFires": 33,
+      "programLinks": 0,
+      "shaderStalls": 0
+    }
+  },
+  "isolatedFinal": {
+    "begin": {
+      "peakFrame": 65.9,
+      "peakAt": 738.5,
+      "peakCPU": 53.9,
+      "peakGap": 12,
+      "slowestGroundDrawCPU": 0,
+      "collapses": 0,
+      "groundDraws": 0,
+      "newFires": 0,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {}
+    },
+    "idle": {
+      "peakFrame": 68.8,
+      "peakAt": 2271.4,
+      "peakCPU": 65.4,
+      "peakGap": 3.4,
+      "slowestGroundDrawCPU": 0,
+      "collapses": 0,
+      "groundDraws": 0,
+      "newFires": 0,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {}
+    },
+    "fire": {
+      "peakFrame": 170,
+      "peakAt": 323.8,
+      "peakCPU": 31.5,
+      "peakGap": 138.5,
+      "firstGroundFrame": 55.7,
+      "slowestGroundDrawCPU": 0.9,
+      "collapses": 0,
+      "groundDraws": 71,
+      "newFires": 1,
+      "reused": 1,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {}
+    },
+    "fire2": {
+      "peakFrame": 94.2,
+      "peakAt": 1650.9,
+      "peakCPU": 85.5,
+      "peakGap": 8.7,
+      "firstGroundFrame": 63,
+      "slowestGroundDrawCPU": 0.2,
+      "collapses": 0,
+      "groundDraws": 63,
+      "newFires": 0,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {}
+    },
+    "shot": {
+      "peakFrame": 115.1,
+      "peakAt": 4332.4,
+      "peakCPU": 76.2,
+      "peakGap": 38.9,
+      "firstGroundFrame": 79,
+      "slowestGroundDrawCPU": 0.9,
+      "collapses": 26,
+      "groundDraws": 2468,
+      "newFires": 27,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {}
+    }
+  },
+  "dragonBefore": {
+    "begin": {
+      "peakFrame": 68.4,
+      "peakAt": 85.2,
+      "peakCPU": 63.7,
+      "peakGap": 4.7,
+      "slowestGroundDrawCPU": 0,
+      "collapses": 0,
+      "groundDraws": 0,
+      "newFires": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {}
+    },
+    "idle": {
+      "peakFrame": 247.8,
+      "peakAt": 1983.2,
+      "peakCPU": 209.9,
+      "peakGap": 37.9,
+      "slowestGroundDrawCPU": 0,
+      "collapses": 0,
+      "groundDraws": 0,
+      "newFires": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 0.6
+      }
+    },
+    "fire": {
+      "peakFrame": 126.2,
+      "peakAt": 3035.9,
+      "peakCPU": 57.6,
+      "peakGap": 68.6,
+      "firstJetFrame": 57.1,
+      "slowestGroundDrawCPU": 0.4,
+      "collapses": 18,
+      "groundDraws": 552,
+      "newFires": 13,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 2.5,
+        "scorchTrees": 0.8,
+        "smallHouse": 0.7,
+        "fireFacadesNear": 2,
+        "markFlameScorch": 0.2
+      }
+    },
+    "fire2": {
+      "peakFrame": 93.1,
+      "peakAt": 50.6,
+      "peakCPU": 68.1,
+      "peakGap": 25,
+      "firstJetFrame": 54.7,
+      "firstGroundFrame": 50.4,
+      "slowestGroundDrawCPU": 0.2,
+      "collapses": 3,
+      "groundDraws": 715,
+      "newFires": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 1.8,
+        "scorchTrees": 0.2,
+        "smallHouse": 0.1,
+        "fireFacadesNear": 1,
+        "markFlameScorch": 0.1
+      }
+    },
+    "shot": {
+      "peakFrame": 113.6,
+      "peakAt": 4822.8,
+      "peakCPU": 95.1,
+      "peakGap": 18.5,
+      "firstGroundFrame": 65.4,
+      "slowestGroundDrawCPU": 1.1,
+      "collapses": 26,
+      "groundDraws": 3111,
+      "newFires": 27,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "markFlameScorch": 0,
+        "fireFacadesNear": 0.3,
+        "raycastBuildings": 0.6
+      }
+    }
+  },
+  "dragonWarm": {
+    "begin": {
+      "peakFrame": 78.8,
+      "peakAt": 1638.3,
+      "peakCPU": 71.6,
+      "peakGap": 7.2,
+      "slowestGroundDrawCPU": 0,
+      "collapses": 0,
+      "groundDraws": 0,
+      "newFires": 0,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 0.5,
+        "fireFacadesNear": 1.3
+      }
+    },
+    "idle": {
+      "peakFrame": 280.7,
+      "peakAt": 2173.7,
+      "peakCPU": 240.9,
+      "peakGap": 39.8,
+      "slowestGroundDrawCPU": 0,
+      "collapses": 0,
+      "groundDraws": 0,
+      "newFires": 0,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 0.4
+      }
+    },
+    "fire": {
+      "peakFrame": 113.7,
+      "peakAt": 824.8,
+      "peakCPU": 99.2,
+      "peakGap": 14.5,
+      "firstJetFrame": 63.9,
+      "firstGroundFrame": 71.3,
+      "slowestGroundDrawCPU": 0.5,
+      "collapses": 20,
+      "groundDraws": 413,
+      "newFires": 13,
+      "reused": 1,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 0.7,
+        "scorchTrees": 0.7,
+        "smallHouse": 0.9,
+        "markFlameScorch": 0.4,
+        "fireFacadesNear": 6.8
+      }
+    },
+    "fire2": {
+      "peakFrame": 89.9,
+      "peakAt": 448.3,
+      "peakCPU": 75.5,
+      "peakGap": 14.4,
+      "firstJetFrame": 58.5,
+      "firstGroundFrame": 69.1,
+      "slowestGroundDrawCPU": 0.2,
+      "collapses": 1,
+      "groundDraws": 637,
+      "newFires": 0,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 0.5,
+        "scorchTrees": 0.3,
+        "smallHouse": 0.1,
+        "fireFacadesNear": 1.1,
+        "markFlameScorch": 0.1
+      }
+    },
+    "shot": {
+      "peakFrame": 90.2,
+      "peakAt": 1587.5,
+      "peakCPU": 70.3,
+      "peakGap": 19.9,
+      "firstGroundFrame": 75.7,
+      "slowestGroundDrawCPU": 0.3,
+      "collapses": 18,
+      "groundDraws": 2312,
+      "newFires": 19,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 0.6,
+        "markFlameScorch": 0,
+        "fireFacadesNear": 1.2
+      }
+    }
+  },
+  "dragonFinal": {
+    "begin": {
+      "peakFrame": 80.6,
+      "peakAt": 1.2,
+      "peakCPU": 72.3,
+      "peakGap": 8.3,
+      "calls": {
+        "raycastBuildings": 56
+      },
+      "slowestGroundDrawCPU": 0,
+      "collapses": 0,
+      "groundDraws": 0,
+      "newFires": 0,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 0.3
+      }
+    },
+    "idle": {
+      "peakFrame": 75.6,
+      "peakAt": 2993.1,
+      "peakCPU": 68.8,
+      "peakGap": 6.8,
+      "calls": {
+        "raycastBuildings": 230
+      },
+      "slowestGroundDrawCPU": 0,
+      "collapses": 0,
+      "groundDraws": 0,
+      "newFires": 0,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 0.2
+      }
+    },
+    "fire": {
+      "peakFrame": 106.1,
+      "peakAt": 1623.3,
+      "peakCPU": 77.7,
+      "peakGap": 28.4,
+      "calls": {
+        "raycastBuildings": 2433,
+        "scorchTrees": 48,
+        "smallHouse": 42,
+        "markFlameScorch": 50,
+        "fireFacadesNear": 1
+      },
+      "firstJetFrame": 70.3,
+      "firstGroundFrame": 67.9,
+      "slowestGroundDrawCPU": 0.6,
+      "collapses": 19,
+      "groundDraws": 397,
+      "newFires": 13,
+      "reused": 1,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 0.9,
+        "scorchTrees": 0.7,
+        "smallHouse": 2.1,
+        "markFlameScorch": 0.4,
+        "fireFacadesNear": 8.4
+      }
+    },
+    "fire2": {
+      "peakFrame": 89.9,
+      "peakAt": 2767.9,
+      "peakCPU": 72.9,
+      "peakGap": 17,
+      "calls": {
+        "raycastBuildings": 4119,
+        "scorchTrees": 48,
+        "smallHouse": 41,
+        "markFlameScorch": 49,
+        "fireFacadesNear": 4
+      },
+      "firstJetFrame": 82,
+      "firstGroundFrame": 69.4,
+      "slowestGroundDrawCPU": 0.2,
+      "collapses": 3,
+      "groundDraws": 637,
+      "newFires": 0,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 0.5,
+        "scorchTrees": 0.1,
+        "smallHouse": 0.1,
+        "markFlameScorch": 0.1,
+        "fireFacadesNear": 0.6
+      }
+    },
+    "shot": {
+      "peakFrame": 94.5,
+      "peakAt": 4253.1,
+      "peakCPU": 81.8,
+      "peakGap": 12.7,
+      "calls": {
+        "raycastBuildings": 7854,
+        "markFlameScorch": 4
+      },
+      "firstGroundFrame": 59.7,
+      "slowestGroundDrawCPU": 3.1,
+      "collapses": 23,
+      "groundDraws": 3632,
+      "newFires": 24,
+      "reused": 0,
+      "programLinks": 0,
+      "shaderStalls": 0,
+      "peaks": {
+        "raycastBuildings": 1.1,
+        "markFlameScorch": 0
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+// node scripts/dodge-hellcat.mjs [docs/dodge_hellcat.glb]
+import '../tests/register-game.mjs';
+import { readGlb, readAccessor } from './glb.mjs';
+
+const { Body } = await import('./car-parts/body.mjs');
+const { buildShell, grid, split } = await import('./car-parts/fittedShell.mjs');
+const source = process.argv[2] ?? 'docs/dodge_hellcat.glb';
+
+function scan() {
+  const body = new Body(readGlb(source));
+  const raw = readAccessor(body.glb, body.primitive.attributes.POSITION);
+  // Nose along +Z, centre row within a few steps of the quantised midpoint.
+  const scale = 1000 / body.high[2];
+  const points = Array.from({ length: raw.length / 3 }, (_, i) => {
+    const z = (raw[i*3] - body.high[0]/2) * scale;
+    const p = grid([1000 - raw[i*3+2]*scale, raw[i*3+1]*scale, Math.abs(z)<0.3 ? 0 : z]);
+    // Collapse the pinched fold at the outer edge of the headlamp.
+    return p[0]===47.85 && p[1]===148.51 && p[2]>0 ? [48.34,141.67,169.78] : p;
+  });
+  // The scanned tyres and their inner discs are separate from the wells.
+  body.position = points.flat();
+  body.dropPieces(({ low, high, triangles }) => triangles.size < 5 || (low[1] < 15 && high[1] < 155));
+  const faces = [];
+  for (let i=0; i<body.index.length; i+=3) {
+    const tri = body.index.slice(i,i+3).map(v => points[v]);
+    if (!tri.some(p => p[2] > 0)) continue;
+    const poly = split(tri, p => -p[2])[0];
+    for (let k=2; k<poly.length; k++) faces.push([poly[0],poly[k-1],poly[k]]);
+  }
+  const skin = new Map();
+  for (const tri of faces) {
+    const key = tri.map(p => p.join()).sort().join();
+    if (!skin.delete(key)) skin.set(key,tri);
+  }
+  return [...skin.values()];
+}

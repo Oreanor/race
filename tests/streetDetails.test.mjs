@@ -827,6 +827,7 @@ test('bridges carry the sleeper texture, while tram grooves stay in the pavement
   assert.ok(bridge.bridges.length > 0);
   assert.ok(bridge.rails.index.length > 0);
   assert.equal(bridge.rails.uvs.length, bridge.rails.ground.length * 2);
+  assert.equal(bridge.rails.colors, undefined, 'the track shader uses only its texture');
   assert.ok(bridge.rails.uvs.every(Number.isFinite));
   const tram = build([[route, 'transit', 'tram']]);
   assert.equal(tram.rails.index.length, 0);

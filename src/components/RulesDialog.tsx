@@ -6,7 +6,7 @@ import { LIZARD_ID, SPIDER_ID } from '@/game/Spider';
 import { SAUCER_ID, TIME_MACHINE_ID } from '@/game/Saucer';
 import { DINO_ID, DRAGON_ID, HUNTER_ID, POLICE_COPTER_ID, MECH_ID, TANK_ID, BATTLE_TANK_ID, WORM_ID } from '@/game/mech/MechSpec';
 import {
-  RACE_FEE, RACE_PRIZE, ARENA_FEE, ARENA_PRIZE, LOAN_LIMIT, LOAN_RATE, CASH_BUNDLE, IMPOUND_REWARD,
+  RACE_FEE, RACE_PRIZE, ARENA_FEE, ARENA_PRIZE, SURVIVAL_PAY_PER_MINUTE, LOAN_LIMIT, LOAN_RATE, CASH_BUNDLE, IMPOUND_REWARD,
   FIRE_WINDOW_COIN, AMBULANCE_VICTIM_COIN, TAXI_PER_KM, BUS_FARE_MIN, BUS_FARE_MAX, BUS_PER_PERSON_KM,
   HAULER_ID, FIRE_TRUCK_ID, AMBULANCE_ID, TAXI_ID, BUS_ID, BATMOBILE_ID, POLICE_IDS, UNARMED_IDS,
 } from '@/game/tuning';
@@ -14,7 +14,7 @@ import { COLLECT_REWARD, COLLECT_BOXES } from '@/game/Errands';
 import { FUEL_PRICE, REPAIR_PRICE, EVACUATION_COST } from '@/game/Fuel';
 import { BATTLE_PAY_MAX, BATTLE_PAY_MIN } from '@/game/events/Battle';
 import { INVASION_PRIZE } from '@/game/events/Invasion';
-import { FUTURE_PRIZE } from '@/game/events/RaiderInvasion';
+import { DRAGON_PRIZE, FUTURE_PRIZE } from '@/game/events/RaiderInvasion';
 import { formatNumber, t, type MessageKey } from '@/i18n';
 import { useLang } from '@/i18n/react';
 import { Price, copy } from './Price';
@@ -41,8 +41,9 @@ const SECTIONS: { title: MessageKey; items: Line[] }[] = [
     { key: 'rules.missions.arena', money: { fee: ARENA_FEE, prize: ARENA_PRIZE } },
     { key: 'rules.missions.delivery' },
     { key: 'rules.missions.boxes', money: { reward: COLLECT_REWARD }, params: { n: COLLECT_BOXES } },
-    { key: 'rules.missions.invasion', money: { prize: INVASION_PRIZE } },
+    { key: 'rules.missions.invasion', money: { prize: INVASION_PRIZE, dragonPrize: DRAGON_PRIZE } },
     { key: 'rules.missions.future', money: { prize: FUTURE_PRIZE } },
+    { key: 'rules.missions.purgatory', money: { rate: SURVIVAL_PAY_PER_MINUTE } },
     { key: 'rules.missions.battle', money: { min: BATTLE_PAY_MIN, max: BATTLE_PAY_MAX } },
     { key: 'rules.missions.jobs' },
   ] },

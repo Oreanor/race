@@ -21,6 +21,8 @@ export type RocketWalker = {
 
 type ImpactNormal = [number, number, number];
 export type RocketSurface = 'ground' | 'wall' | 'car' | 'air';
+/** How far the struck body moved after contact, up to the end of this tick. */
+export type RocketContact = { body: object; e: number; n: number; u: number };
 
 /** What a rocket needs to know about the world it flies through. */
 export type RocketWorld = {
@@ -28,9 +30,9 @@ export type RocketWorld = {
   /** the first wall (or a train car) on a segment, if any */
   wall: (from: Position, fromAlt: number, to: Position, toAlt: number) => { point: Position; altitude: number; normal?: ImpactNormal } | null;
   /** cars a rocket bursts on when it touches one: where they stand (their ground) */
-  cars: () => { position: Position; altitude: number; ufo?: boolean; radius?: number; walker?: RocketWalker }[];
+  cars: () => { body?: object; position: Position; altitude: number; ufo?: boolean; radius?: number; walker?: RocketWalker; dodging?: boolean }[];
   /** it went off here; `on`: what it hit; `from`: where it flew in from (the frame before) */
-  explode: (point: Position, altitude: number, on: RocketSurface, warhead: ShouldersPart, from: { position: Position; altitude: number }, normal?: ImpactNormal) => void;
+  explode: (point: Position, altitude: number, on: RocketSurface, warhead: ShouldersPart, from: { position: Position; altitude: number; contact?: RocketContact }, normal?: ImpactNormal) => void;
 };
 
 type Vec = { e: number; n: number; u: number };
@@ -116,6 +118,55 @@ const LIFE_MS = 8000;
 const ARM_MS = 120;
 /** it bursts on touching a car (m round it) */
 const CAR_RADIUS = 2.1;
+
+/** First entry into the car's vertical cylinder, or the aircraft's sphere. */
+function bodyEntry(move: Vec, east: number, north: number, up: number, sphere: number | undefined, padding: number) {
+  const spherical = sphere != null;
+  const radius = spherical ? sphere + padding : CAR_RADIUS + padding * 0.6;
+  let enter = 0, exit = 1;
+  if (!spherical) {
+    const bottom = up - 0.3 - padding, top = up + 2.4 + padding;
+    if (Math.abs(move.u) < 1e-8) {
+      if (bottom > 0 || top < 0) return null;
+    } else {
+      enter = Math.max(0, (move.u > 0 ? bottom : top) / move.u);
+      exit = Math.min(1, (move.u > 0 ? top : bottom) / move.u);
+      if (enter > exit) return null;
+    }
+  }
+  const a = move.e ** 2 + move.n ** 2 + (spherical ? move.u ** 2 : 0);
+  const c = east ** 2 + north ** 2 + (spherical ? up ** 2 : 0) - radius ** 2;
+  if (a < 1e-12) return c <= 0 ? enter : null;
+  const b = move.e * east + move.n * north + (spherical ? move.u * up : 0);
+  const disc = b * b - a * c;
+  if (disc < -1e-8 * a) return null;
+  const root = Math.sqrt(Math.max(0, disc));
+  enter = Math.max(enter, (b - root) / a);
+  return enter <= Math.min(exit, (b + root) / a) ? enter : null;
+}
+
+/** Find a bracket before refining. Interpolating ground heights across a ledge
+ * used to put the impact on the flat road metres in front of it. */
+function groundEntry(world: RocketWorld, from: Position, altitude: number, move: Vec, end: Position, limit: number) {
+  const steps = Math.max(1, Math.min(32, Math.ceil(Math.hypot(move.e, move.n) * limit / 2.5)));
+  for (let i = 1; i <= steps; i++) {
+    let high = i / steps * limit;
+    let point = high === 1 ? end : offsetPosition(from, high * move.e, high * move.n);
+    const y = altitude + move.u * high;
+    let ground = world.ground(point, y);
+    if (ground == null || y > ground) continue;
+    let low = (i - 1) / steps * limit;
+    for (let n = 0; n < 8; n++) {
+      const t = (low + high) / 2;
+      const at = offsetPosition(from, move.e * t, move.n * t), alt = altitude + move.u * t;
+      const h = world.ground(at, alt);
+      if (h == null || alt > h) low = t;
+      else { high = t; point = at; ground = h; }
+    }
+    return { point, altitude: ground, t: high };
+  }
+  return null;
+}
 
 const zeroVec: Vec = { e: 0, n: 0, u: 0 };
 
@@ -331,6 +382,7 @@ export function rocketWarmMeshes() {
 /** The mech's rockets in flight. */
 export class Rockets {
   private flying: Rocket[] = [];
+  private lastBodies = new WeakMap<object, { position: Position; altitude: number; frame: number }>();
   /** frames flown, to share the smoke out (each rocket puffs every other frame) */
   private frame = 0;
   /** walkers' rockets put by, by paint */
@@ -508,6 +560,23 @@ export class Rockets {
     plumeTime.value = (now / 1000) % 1000;
     const sin = Math.sin(heading), cos = Math.cos(heading);
     const cars = world.cars();
+    // Sample once for the volley. A new target, missed tick or teleport
+    // must not sweep an imaginary path through the scene.
+    const shifts = cars.map(car => {
+      if (!car.body || car.walker || car.ufo || car.dodging) return;
+      const last = this.lastBodies.get(car.body);
+      let shift;
+      if (last && last.frame === this.frame - 1 && dt > 0) {
+        const { east: e, north: n } = eastNorth(last.position, car.position), u = car.altitude - last.altitude;
+        const length2 = e * e + n * n + u * u;
+        if (length2 > 1e-10 && length2 <= (2 + dt * 350) ** 2) shift = { e, n, u };
+      }
+      if (last) {
+        last.position[0] = car.position[0]; last.position[1] = car.position[1];
+        last.altitude = car.altitude; last.frame = this.frame;
+      } else this.lastBodies.set(car.body, { position: [...car.position], altitude: car.altitude, frame: this.frame });
+      return shift;
+    });
     const zero: Vec = { e: 0, n: 0, u: 0 };
     const forward = new THREE.Vector3(0, 0, 1);
     const bank = new THREE.Quaternion();
@@ -594,16 +663,23 @@ export class Rockets {
         arrived = r.along >= r.reach - 1e-3;
         at = { e: r.apex.e + r.dive.e * r.along, n: r.apex.n + r.dive.n * r.along, u: r.apex.u + r.dive.u * r.along };
       }
-      const from = r.position, fromAlt = r.altitude;
+      const previous = r.position, previousAlt = r.altitude;
       const next = offsetPosition(r.origin, at.e, at.n) as Position;
       const nextAlt = r.originAlt + at.u;
-      const step = eastNorth(from, next);
-      const move = { e: step.east, n: step.north, u: nextAlt - fromAlt };
+      const step = eastNorth(previous, next);
+      // The first armed frame can straddle the safety delay. Test only its armed part.
+      const armAt = r.fireball || dt <= 0 ? 0 : THREE.MathUtils.clamp(1 - (now - r.born - ARM_MS) / (dt * 1000), 0, 1);
+      const from = armAt ? offsetPosition(previous, step.east * armAt, step.north * armAt) : previous;
+      const fromAlt = previousAlt + (nextAlt - previousAlt) * armAt;
+      const move = { e: step.east * (1 - armAt), n: step.north * (1 - armAt), u: nextAlt - fromAlt };
       const moved = Math.hypot(move.e, move.n, move.u);
-      const dir = popping && r.launchDirection ? r.launchDirection : moved > 1e-4 ? { e: move.e / moved, n: move.n / moved, u: move.u / moved } : r.launchDirection ?? r.dive;
+      const distance = Math.hypot(step.east, step.north, nextAlt - previousAlt);
+      const dir = popping && r.launchDirection ? r.launchDirection : distance > 1e-4
+        ? { e: step.east / distance, n: step.north / distance, u: (nextAlt - previousAlt) / distance } : r.launchDirection ?? r.dive;
       // what it meets on the way: a wall, a car, the ground; else its target, or it runs out
-      let burst: { at: Position; altitude: number; on: RocketSurface; normal?: ImpactNormal } | null = null;
+      let burst: { at: Position; altitude: number; on: RocketSurface; normal?: ImpactNormal; contact?: RocketContact } | null = null;
       const armed = r.fireball || now - r.born > ARM_MS;
+      let dodged = false;
       const wall = armed && moved > 0.01 ? world.wall(from, fromAlt, next, nextAlt) : null;
       let closest = moved;
       if (wall) {
@@ -612,20 +688,19 @@ export class Rockets {
         closest = Math.min(moved, Math.hypot(w.east, w.north, wall.altitude - fromAlt));
       }
       if (armed) {
-        const ground = world.ground(next, nextAlt);
-        if (ground != null && nextAlt <= ground) {
-          const previousGround = world.ground(from, fromAlt);
-          const above = previousGround == null ? 0 : Math.max(0, fromAlt - previousGround);
-          const t = above > 0 ? above / (above + ground - nextAlt) : 1;
-          if (!burst || moved * t < closest) {
-            const point = offsetPosition(from, move.e * t, move.n * t);
-            const altitude = fromAlt + move.u * t;
-            burst = { at: point, altitude: world.ground(point, altitude) ?? ground, on: 'ground' };
-            closest = moved * t;
-          }
+        const ground = groundEntry(world, from, fromAlt, move, next, moved ? closest / moved : 1);
+        if (ground && (!burst || moved * ground.t < closest)) {
+          burst = { at: ground.point, altitude: ground.altitude, on: 'ground' };
+          closest = moved * ground.t;
         }
-        for (const car of cars) {
+        for (let j = 0; j < cars.length; j++) {
+          const car = cars[j];
           const off = eastNorth(from, car.position);
+          if (car.dodging) {
+            if (arrived && !r.fireball && !r.target.wall
+              && Math.hypot(off.east - move.e, off.north - move.n, car.altitude - nextAlt) < r.warhead.blast + 3) dodged = true;
+            continue;
+          }
           if ((car.walker || car.ufo) && moved > 0.001) {
             const origin = { e: -off.east, n: -off.north, u: fromAlt - car.altitude };
             const padding = r.fireball ? r.radius ?? FIREBALL_RADIUS : 0;
@@ -640,21 +715,25 @@ export class Rockets {
             }
             continue;
           }
-          const centerAlt = car.altitude + (car.ufo || car.radius != null ? 0 : 1);
-          const t = r.fireball && moved > 0.001
-            ? THREE.MathUtils.clamp((dir.e * off.east + dir.n * off.north + dir.u * (centerAlt - fromAlt)) / moved, 0, 1) : 1;
-          const he = off.east - move.e * t, hn = off.north - move.n * t;
-          const hitAlt = fromAlt + move.u * t;
-          const hit = car.ufo ? ufoHullDistance(he, hn, hitAlt - car.altitude) <= 0
-            : car.radius != null ? Math.hypot(he, hn, hitAlt - car.altitude) <= car.radius + (r.radius ?? 0)
-            : Math.hypot(he, hn) < CAR_RADIUS + (r.radius ?? 0) * 0.6 && hitAlt > car.altitude - 0.3 - (r.radius ?? 0) && hitAlt < car.altitude + 2.4 + (r.radius ?? 0);
-          if (hit && (!burst || moved * t < closest)) {
-            burst = { at: t === 1 ? next : offsetPosition(from, move.e * t, move.n * t), altitude: hitAlt, on: 'car' };
+          const shift = shifts[j];
+          const e = (shift?.e ?? 0) * (1 - armAt), n = (shift?.n ?? 0) * (1 - armAt), u = (shift?.u ?? 0) * (1 - armAt);
+          const relative = shift ? { e: move.e - e, n: move.n - n, u: move.u - u } : move;
+          const t = bodyEntry(relative, off.east - e, off.north - n, car.altitude - fromAlt - u, car.radius, r.radius ?? 0);
+          if (t != null && (!burst || moved * t < closest)) {
+            burst = { at: t === 1 ? next : offsetPosition(from, move.e * t, move.n * t), altitude: fromAlt + move.u * t, on: 'car' };
+            if (shift && car.body) burst.contact = { body: car.body, e: e * (1 - t), n: n * (1 - t), u: u * (1 - t) };
             closest = moved * t;
           }
         }
       }
-      if (!burst && arrived) {
+      if (!burst && dodged) {
+        // The target swung clear. Continue straight past the aim point until terrain or expiry.
+        r.glide = r.chase = r.homing = undefined;
+        r.apex = at;
+        r.dive = dir;
+        r.along = 0;
+        r.reach = Infinity;
+      } else if (!burst && arrived) {
         const ground = world.ground(r.target.position, r.target.altitude);
         if (r.fireball) {
           r.mesh.visible = false;
@@ -662,11 +741,16 @@ export class Rockets {
           this.flying.splice(i, 1);
           continue;
         }
-        burst = { at: r.target.position, altitude: r.target.altitude, on: r.target.wall ? 'wall' : ground != null && Math.abs(ground - r.target.altitude) < 0.6 ? 'ground' : 'air' };
+        // A wall selected at launch can be gone now. Allow for endpoint roundoff,
+        // and for a close target reached before the rocket armed.
+        const face = r.target.wall && distance > 0.001 ? world.wall(previous, previousAlt,
+          offsetPosition(next, dir.e * 0.05, dir.n * 0.05), nextAlt + dir.u * 0.05) : null;
+        burst = face ? { at: face.point, altitude: face.altitude, on: 'wall', normal: face.normal }
+          : { at: r.target.position, altitude: r.target.altitude, on: ground != null && Math.abs(ground - r.target.altitude) < 0.6 ? 'ground' : 'air' };
       }
       if (!burst && now - r.born > LIFE_MS) burst = { at: next, altitude: nextAlt, on: 'air' };
       if (burst) {
-        world.explode(burst.at, burst.altitude, burst.on, r.warhead, { position: from, altitude: fromAlt }, burst.normal);
+        world.explode(burst.at, burst.altitude, burst.on, r.warhead, { position: from, altitude: fromAlt, contact: burst.contact }, burst.normal);
         r.mesh.visible = false;
         this.poolFor(r).push(r.mesh);
         this.flying.splice(i, 1);
@@ -690,9 +774,9 @@ export class Rockets {
       } else if ((r.radius ?? 0) > 2) {
         // a dragon's fireball: its flame streams back behind it in its own shape (fireBall), no trail of puffs
       } else if (r.exhaust) {
-        const prior = eastNorth(here, from);
+        const prior = eastNorth(here, previous);
         const previousTail = {
-          e: prior.east - dir.e * tailBack, n: prior.north - dir.n * tailBack, u: fromAlt - carAlt - dir.u * tailBack,
+          e: prior.east - dir.e * tailBack, n: prior.north - dir.n * tailBack, u: previousAlt - carAlt - dir.u * tailBack,
         };
         // the flame is the exhaust mesh; behind it only smoke
         r.smokeOffset = fx.jetRocketSmoke(here, previousTail, tail, now, age, r.smokeOffset ?? 0, r.aircraft ? size : 0.6 * Math.sqrt(size));
@@ -712,9 +796,11 @@ export class Rockets {
         r.mesh.quaternion.multiply(bank.setFromAxisAngle(forward, r.launchBank * (1 - age / r.climb)));
       }
     }
+    if (!this.flying.length) this.lastBodies = new WeakMap();
   }
 
   dispose() {
+    this.lastBodies = new WeakMap();
     for (const r of this.flying) this.poolFor(r).push(r.mesh);
     this.flying = [];
     for (const mesh of [...[...this.pools.values()].flat(), ...this.aircraftPool, ...this.firePool, ...this.roundPool]) {

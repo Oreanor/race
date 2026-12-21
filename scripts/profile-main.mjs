@@ -1,16 +1,28 @@
 // Executed in the benchmark page. All samples use one frozen pose. Query results
 // are read asynchronously once WebGL has run the commands, outside the timings.
-export async function profileMain(flora=false,facades=false,distant=false,probe=false) {
-  const compare=flora||facades||distant;
+export async function profileMain(flora=false,facades=false,distant=false,probe=false,dragon=false,trial='') {
+  const compare=flora||facades||distant||dragon||trial;
   const m=window.__cityRider.map;
   const {renderer:r,scene,sceneCamera:camera,world}=m;
   const gl=r.getContext(), timer=gl.getExtension('EXT_disjoint_timer_query_webgl2');
   const target=window.sceneTarget, prev=r.getRenderTarget();
   const vehicle=m.fused.find(l=>l.id==='vehicle').scene;
+  const productionOrder=trial && trial(r);
+  const dragonParts=[], dragonDraws=[];
+  if(dragon){
+    let rig;
+    vehicle.traverseVisible(o=>{if(o.isBatchedMesh)rig=o.parent.parent;});
+    if(!rig)throw Error('Missing dragon batches');
+    rig.traverseVisible(o=>{
+      if(o.isBatchedMesh)dragonDraws.push(o);
+      else if(o.isMesh && !o.layers.mask)dragonParts.push(o);
+    });
+    if(!dragonParts.length)throw Error('Missing source meshes');
+  }
   const scissor=target.scissor.clone(), scissorTest=target.scissorTest;
   const variants=compare?['before','after']:['base','reset','tiny','noTerrain','noRoad','noBuildings','noVehicle','noProps'];
   if(probe)variants.push('hideFar');
-  const gpu=[], results={}, groups={};
+  const gpu=[], results={}, groups={}, details={};
   for(const name of variants)results[name]={cpu:[],gpu:[]};
   const buffer=r.renderBufferDirect;
   const original=new Map(),commands={};
@@ -50,8 +62,11 @@ export async function profileMain(flora=false,facades=false,distant=false,probe=
   const cull=()=>world.cullBuildings(camera.projectionMatrix,uCameraPos.value,uFogNear.value*.15+uFogFar.value*.85);
   const shown=vehicle.visible;
   const select=name=>{
+    if(trial)r.setOpaqueSort(name==='before'?null:productionOrder);
     for(const [obj,key] of meshes)obj.visible=name!=='no'+key;
     vehicle.visible=shown&&name!=='noVehicle';
+    for (const mesh of dragonParts)mesh.layers.mask=name==='before'?1:0;
+    for (const mesh of dragonDraws)mesh.visible=name!=='before';
     target.scissor.copy(scissor);
     target.scissorTest=scissorTest;
     if(name==='tiny'){target.scissor.set(0,0,1,1);target.scissorTest=true;}
@@ -88,11 +103,16 @@ export async function profileMain(flora=false,facades=false,distant=false,probe=
       while(p&&p!==world.root&&p!==vehicle)p=p.parent;
       const key=p===world.root?classify(mat):p===vehicle?'Vehicle':'Other';
       const stat=groups[key]??={calls:0,triangles:0,empty:0};
+      const family=key+'/'+(obj.name||mat.name||mat.type)+'/'+(obj.isBatchedMesh?'batch':obj.isInstancedMesh?'instances':'mesh');
+      const row=details[family]??={calls:0,triangles:0,empty:0,refresh:0};
+      if(mat.uniformsNeedUpdate)row.refresh++;
       const before=this.info.render.triangles;
       buffer.call(this,cam,root,geo,mat,obj,group);
       const n=this.info.render.triangles-before;
       stat.triangles+=n; stat.calls++;
       if(!n)stat.empty++;
+      row.calls++; row.triangles+=n;
+      if(!n)row.empty++;
     };
     draw();
     r.renderBufferDirect=buffer;
@@ -102,9 +122,17 @@ export async function profileMain(flora=false,facades=false,distant=false,probe=
       for(const name of variants){
         select(name);
         if(flora)cull();
-        m.nearShadow.draw(r,scene);
-        m.sunShadow.draw(r,world.root);
-        draw();
+        if(!dragon&&!trial){
+          m.nearShadow.draw(r,scene);
+          m.sunShadow.draw(r,world.root);
+        }
+        const changes={};
+        const ops=['bindTexture','useProgram','bindVertexArray','activeTexture','uniformMatrix4fv'];
+        if(trial)for(const op of ops)gl[op]=function(...args){
+          changes[op]=(changes[op]??0)+1;
+          return original.get(op).apply(this,args);
+        };
+        try{draw();}finally{if(trial)for(const op of ops)gl[op]=original.get(op);}
         const data=new Float32Array(target.viewport.z*target.viewport.w*4);
         gl.readPixels(0,0,target.viewport.z,target.viewport.w,gl.RGBA,gl.FLOAT,data);
         if(!data.some((v,i)=>i%4!==3 && v>0))throw Error('Empty frame readback');
@@ -117,7 +145,7 @@ export async function profileMain(flora=false,facades=false,distant=false,probe=
           if(d>0.02)above++;
           max=Math.max(max,d);
         }
-        pixels[name]={diff,max,mean:total*4/data.length,above,count:data.length/4,calls:r.info.render.calls,triangles:r.info.render.triangles};
+        pixels[name]={diff,max,mean:total*4/data.length,above,count:data.length/4,calls:r.info.render.calls,triangles:r.info.render.triangles,changes};
       }
     }
     for(let i=-2;i<(compare?31:11);i++)for(let j=0;j<variants.length;j++){
@@ -155,6 +183,6 @@ export async function profileMain(flora=false,facades=false,distant=false,probe=
   }finally{for(const [q] of gpu)gl.deleteQuery(q);}
   const median=a=>a.length?+a.sort((a,b)=>a-b)[Math.floor(a.length/2)].toFixed(2):null;
   for(const [name,{cpu,gpu}] of Object.entries(results))results[name]=[median(cpu),median(gpu),gpu.length];
-  return {groups,commands,pixels,results,distantMeshes:distantMeshes.length,
+  return {groups,commands,pixels,results,details,distantMeshes:distantMeshes.length,
     width:target.viewport.z,height:target.viewport.w,samples:target.samples,night:m.uniforms.uNight.value,skin:m.uniforms.uSkin.value};
 }

@@ -115,6 +115,7 @@ const CALLOUTS: Callout[] = [
   { keys: ['KeyF'], rows: [['keys.beacons', 'keys.beacons.what']] },
   { keys: ['KeyL'], rows: [['keys.headlights', 'keys.headlights.what']] },
   { keys: ['KeyG'], rows: [['keys.horn', 'keys.horn.what']] },
+  { keys: ['KeyV'], rows: [['keys.photo', 'keys.photo.what']], side: 'bottom' },
   { keys: ['KeyK'], rows: [['keys.help', 'keys.help.what']], side: 'bottom' },
   { keys: ['KeyM'], rows: [['keys.map', 'keys.map.what']] },
   { keys: ['Enter'], rows: [['keys.chat', 'keys.chat.what']] },

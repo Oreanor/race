@@ -65,7 +65,7 @@ export function restoreSummits(vt: VectorTile, heights: Float32Array, grid: numb
   // Keep the entire blend inside one tile. Buffered copies in other tiles
   // must never modify a seam or independently reconstruct half a summit.
   const radius = Math.max(5, 180 / cellMeters);
-  const candidates: { x: number; y: number; elevation: number; terrace: boolean }[] = [];
+  const candidates: { x: number; y: number; elevation: number; terrace: boolean; strength: number }[] = [];
   for (let f = 0; f < peaks.length; f++) {
     const feature = peaks.feature(f);
     const elevation = Number(feature.properties.ele);
@@ -75,12 +75,15 @@ export function restoreSummits(vt: VectorTile, heights: Float32Array, grid: numb
     const x = p.x * grid / peaks.extent, y = p.y * grid / peaks.extent;
     if (Math.min(x, y, grid - x, grid - y) <= radius) continue;
     let high = -Infinity, low = Infinity, atPeak = -Infinity, terrace = false;
+    let samples = 0, roadSamples = 0;
     for (let j = Math.ceil(y - radius); j <= y + radius; j++) {
       for (let i = Math.ceil(x - radius); i <= x + radius; i++) {
         const d = Math.hypot(i - x, j - y);
         if (d >= radius) continue;
         const k = j * n + i;
         if (Number.isFinite(waterLevel[k])) { high = Infinity; continue; }
+        samples++;
+        if (onRoad[k]) roadSamples++;
         high = Math.max(high, heights[k]);
         low = Math.min(low, heights[k]);
         if (d <= 1) {
@@ -91,14 +94,20 @@ export function restoreSummits(vt: VectorTile, heights: Float32Array, grid: numb
     }
     // Ignore flat land, minor discrepancies, neighbouring higher ridges and
     // implausible tags. A missing summit must have a substantial hill below it.
-    if (high - low < 60 || elevation - high < 10 || elevation - high > 120 ||
+    if (!samples || elevation - high < 10 || elevation - high > 120 ||
         elevation - atPeak < 35 || elevation - atPeak > 220) continue;
-    candidates.push({ x, y, elevation, terrace });
+    // Ease in over 60–80 m of local relief so a small change in the DEM
+    // cannot switch on an entire summit. The mask includes a one-cell margin
+    // around streets and paths. Leave an isolated approach alone, but keep
+    // the smoothed hillside where a dense street network fills the footprint.
+    const t = Math.min(1, (high - low - 60) / 20, (0.9 - roadSamples / samples) / 0.4);
+    if (t <= 0) continue;
+    candidates.push({ x, y, elevation, terrace, strength: t * t * (3 - 2 * t) });
   }
   if (!candidates.length) return;
   // Evaluate overlapping footprints against the same surface, in any feature order.
   const original = heights.slice();
-  for (const { x, y, elevation, terrace } of candidates) {
+  for (const { x, y, elevation, terrace, strength } of candidates) {
     const inner = terrace ? Math.SQRT2 : 0.5;
     for (let j = Math.ceil(y - radius); j <= y + radius; j++) {
       for (let i = Math.ceil(x - radius); i <= x + radius; i++) {
@@ -107,7 +116,7 @@ export function restoreSummits(vt: VectorTile, heights: Float32Array, grid: numb
         const k = j * n + i;
         const t = Math.max(0, (d - inner) / (radius - inner));
         const h = elevation + (original[k] - elevation) * t * t * (3 - 2 * t);
-        heights[k] = Math.max(heights[k], h);
+        heights[k] = Math.max(heights[k], original[k] + (h - original[k]) * strength);
       }
     }
   }

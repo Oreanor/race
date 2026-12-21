@@ -33,7 +33,7 @@ export function roadStart(
 ) {
   const scaleX = METERS_PER_DEGREE * Math.cos(origin[1] * Math.PI / 180);
   const scaleY = METERS_PER_DEGREE;
-  let best: { position: Position; heading: number; distance: number } | undefined;
+  let best: { position: Position; heading: number; distance: number; serviceRoad: boolean } | undefined;
 
   const reachX = maxDistance / scaleX, reachY = maxDistance / scaleY;
   for (const feature of map.features('transportation', origin)) {
@@ -69,7 +69,7 @@ export function roadStart(
           const distance = Math.hypot(x, y);
           if (distance > maxDistance || (best && distance >= best.distance)) break;
           const position: Position = [origin[0] + x / scaleX, origin[1] + y / scaleY];
-          if (!blocked(position, heading)) { best = { position, heading, distance }; break; }
+          if (!blocked(position, heading)) { best = { position, heading, distance, serviceRoad: roadClass === 'service' }; break; }
           if (!way) break;
         }
       }

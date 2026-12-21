@@ -1,0 +1,416 @@
+{
+  "notes": [
+    "1440x900 Edge, fixed resolution, synthetic 6-car consist. off=all means full baseline. Counts = [submitted or skipped draws, triangles] per frame. Wires share road draws.",
+    "CPU and interval p95 in ms. GPU is p95 of sampled rolling windows. Other work and streaming may vary. Line sampled under heavy load.",
+    "visibility: Node real models, forward and reverse frusta, 0m and 1100m origin offset. Save: browser copy with 4000 pickups. Journal: synthetic temporary directory."
+  ],
+  "station": [
+    {
+      "off": "all",
+      "frames": 115,
+      "cpu": 38.7,
+      "draw": 19.2,
+      "gpuWindow": 25.85,
+      "interval": 45.5,
+      "mean": 30.88,
+      "counts": {
+        "bed": [
+          2,
+          8994
+        ],
+        "masts": [
+          1,
+          7656
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          4976
+        ]
+      }
+    },
+    {
+      "off": "bed",
+      "frames": 99,
+      "cpu": 30.6,
+      "draw": 16.3,
+      "gpuWindow": 34.56,
+      "interval": 48.9,
+      "mean": 33.21,
+      "counts": {
+        "bed": [
+          2,
+          8994
+        ],
+        "masts": [
+          1,
+          7656
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          4976
+        ]
+      }
+    },
+    {
+      "off": "masts",
+      "frames": 124,
+      "cpu": 29.3,
+      "draw": 17,
+      "gpuWindow": 23.7,
+      "interval": 38.9,
+      "mean": 28.57,
+      "counts": {
+        "bed": [
+          2,
+          8994
+        ],
+        "masts": [
+          1,
+          7656
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          4976
+        ]
+      }
+    },
+    {
+      "off": "wires",
+      "frames": 120,
+      "cpu": 32.5,
+      "draw": 18.8,
+      "gpuWindow": 23.06,
+      "interval": 40.8,
+      "mean": 29.42,
+      "counts": {
+        "bed": [
+          2,
+          8994
+        ],
+        "masts": [
+          1.02,
+          7744.8
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          4976
+        ]
+      }
+    },
+    {
+      "off": "cars",
+      "frames": 127,
+      "cpu": 27.7,
+      "draw": 15.7,
+      "gpuWindow": 21.68,
+      "interval": 37.9,
+      "mean": 27.86,
+      "counts": {
+        "bed": [
+          2,
+          8994
+        ],
+        "masts": [
+          1,
+          7656
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          4976
+        ]
+      }
+    },
+    {
+      "off": "all",
+      "frames": 128,
+      "cpu": 28.9,
+      "draw": 15.9,
+      "gpuWindow": 21.71,
+      "interval": 40.1,
+      "mean": 27.49,
+      "counts": {
+        "bed": [
+          2,
+          8994
+        ],
+        "masts": [
+          1,
+          7656
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          4976
+        ]
+      }
+    }
+  ],
+  "line": [
+    {
+      "off": "all",
+      "frames": 77,
+      "cpu": 101.6,
+      "draw": 46.9,
+      "gpuWindow": 44.68,
+      "interval": 97.5,
+      "mean": 45.4,
+      "counts": {
+        "bed": [
+          3,
+          2546
+        ],
+        "masts": [
+          0,
+          0
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "off": "bed",
+      "frames": 75,
+      "cpu": 75.4,
+      "draw": 35.3,
+      "gpuWindow": 50.21,
+      "interval": 112.1,
+      "mean": 47,
+      "counts": {
+        "bed": [
+          3,
+          2546
+        ],
+        "masts": [
+          0,
+          0
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "off": "masts",
+      "frames": 89,
+      "cpu": 62,
+      "draw": 28.4,
+      "gpuWindow": 36.44,
+      "interval": 68.8,
+      "mean": 39.16,
+      "counts": {
+        "bed": [
+          3,
+          2546
+        ],
+        "masts": [
+          0,
+          0
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "off": "wires",
+      "frames": 100,
+      "cpu": 78.8,
+      "draw": 47.7,
+      "gpuWindow": 67.21,
+      "interval": 98.7,
+      "mean": 62.58,
+      "counts": {
+        "bed": [
+          3,
+          2546
+        ],
+        "masts": [
+          0,
+          0
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "off": "cars",
+      "frames": 84,
+      "cpu": 43.3,
+      "draw": 23.3,
+      "gpuWindow": 291.19,
+      "interval": 65.5,
+      "mean": 43.37,
+      "counts": {
+        "bed": [
+          3,
+          2546
+        ],
+        "masts": [
+          0,
+          0
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "off": "all",
+      "frames": 109,
+      "cpu": 34.2,
+      "draw": 18.4,
+      "gpuWindow": 28.18,
+      "interval": 43.8,
+      "mean": 32.59,
+      "counts": {
+        "bed": [
+          3,
+          2546
+        ],
+        "masts": [
+          0,
+          0
+        ],
+        "cars": [
+          3,
+          141980
+        ],
+        "wires": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "save": {
+    "runs": 32,
+    "chars": 99220,
+    "ms": [
+      "snapshot",
+      "encode",
+      "write",
+      "total"
+    ],
+    "median": [
+      0.1,
+      0.2,
+      0.4,
+      0.7
+    ],
+    "p95": [
+      0.2,
+      0.5,
+      0.9,
+      1.4
+    ],
+    "max": [
+      0.2,
+      0.6,
+      1,
+      1.4
+    ]
+  },
+  "visibility": [
+    {
+      "distance": 0,
+      "forward": {
+        "draws": 3,
+        "triangles": 141980,
+        "unculled": 141980
+      },
+      "back": {
+        "draws": 0,
+        "triangles": 0,
+        "unculled": 141980
+      }
+    },
+    {
+      "distance": 1100,
+      "forward": {
+        "draws": 3,
+        "triangles": 26472,
+        "unculled": 26472
+      },
+      "back": {
+        "draws": 0,
+        "triangles": 0,
+        "unculled": 26472
+      }
+    },
+    {
+      "distance": 0,
+      "forward": {
+        "draws": 3,
+        "triangles": 141980,
+        "unculled": 141980
+      },
+      "back": {
+        "draws": 0,
+        "triangles": 0,
+        "unculled": 141980
+      }
+    }
+  ],
+  "journal": {
+    "initial": 10000,
+    "updates": 1025,
+    "p50": 1.342,
+    "p95": 1.897,
+    "max": 6.597,
+    "compact": [
+      8.132,
+      8.314
+    ],
+    "recovered": 8975
+  }
+}

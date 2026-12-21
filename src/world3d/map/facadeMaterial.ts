@@ -137,6 +137,11 @@ const FACADE_HASH = /* glsl */ `
 const WINDOW_GRID = /* glsl */ `
       ${FACADE_HASH}
       flat in vec3 vColor;
+      flat in float vBurnt;
+      vec3 charred(vec3 color) {
+        if (vBurnt < 0.5) return color;
+        return vec3(0.006, 0.005, 0.004) + min(color, vec3(0.48)) * vec3(0.065, 0.052, 0.045);
+      }
       flat in vec4 vStyle;
       varying vec3 vFacade;
       flat in vec4 vWin;
@@ -150,7 +155,11 @@ const WINDOW_GRID = /* glsl */ `
       }
       float pavement(float along) { return gradeAt(along, vFoot.z); }
 
-      float cityArch() { float r = seeded(vColor, 31.3); return r < 0.3 ? 0.0 : r < 0.5 ? 1.0 : r < 0.7 ? 2.0 : r < 0.85 ? 3.0 : 4.0; }
+      float cityArch() {
+        if (vStyle.y < 0.0) return 4.0; // old European casements in castle courts
+        float r = seeded(vColor, 31.3);
+        return r < 0.3 ? 0.0 : r < 0.5 ? 1.0 : r < 0.7 ? 2.0 : r < 0.85 ? 3.0 : 4.0;
+      }
       float cityRhythm(float arch, float cols, float widthM) {
         if (cols < 3.0) return 0.0;
         float hr = seeded(vColor, 17.9);
@@ -262,6 +271,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
       // Flat inputs keep the per-building hashes constant across rasterized triangles.
       flat out vec4 vStyle;
       flat out vec3 vColor;
+      flat out float vBurnt;
       flat out vec4 vPigment;
       varying vec3 vFacade;
       flat out vec3 vNormal;
@@ -285,27 +295,33 @@ export function farBuildingMaterial(u: BaseUniforms) {
         float house = fract(aStyle.y);
         float shade = fract(house * 379.0) * 2.0 - 1.0;
         bool mansard = aWin.y < -1.5 && aWinSize.y > 0.5;
-        bool zinc = normalY >= 0.97 && !mansard && (aStyle.z >= 18.0 || fract(house * 11.0) >= 0.35);
+        bool zinc = aStyle.y >= 0.0 && normalY >= 0.97 && !mansard && (aStyle.z >= 18.0 || fract(house * 11.0) >= 0.35);
         float material = 1.0; // plaster
         vec3 paint;
-        if (uSkin == ${glslFloat(SOUTHERN)} && skin < 0.5 && aStyle.z < 52.0) {
+        if (aStyle.y >= 0.0 && uSkin == ${glslFloat(SOUTHERN)} && skin < 0.5 && aStyle.z < 52.0) {
           // Carry the finish to the fragment shader in the existing material slot.
           material = uLimestone ? -2.0 : -1.0;
-          if (aStyle.z >= ${glslFloat(COURTYARD_LIMIT)}) {
-            paint = mix(vec3(0.52, 0.5, 0.42), vec3(0.83, 0.76, 0.65), house);
+          if (roof) {
+            // Clay terraces with occasional glazed tile, independent of the stucco.
+            float terrace = fract(house * 17.0);
+            paint = mix(vec3(0.58, 0.20, 0.10), vec3(0.80, 0.48, 0.24), terrace);
+            if (uLimestone) paint = mix(paint, vec3(0.80, 0.63, 0.42), 0.50);
+            if (terrace < 0.14) paint = vec3(0.23, 0.49, 0.51);
+          } else if (aStyle.z >= ${glslFloat(COURTYARD_LIMIT)}) {
+            paint = mix(vec3(0.56, 0.50, 0.36), vec3(0.89, 0.82, 0.68), house);
           } else if (uLimestone) {
             paint = mix(vec3(0.63, 0.48, 0.31), vec3(0.93, 0.86, 0.73), house);
           } else {
-            paint = house < 0.14 ? vec3(0.47, 0.54, 0.43) : house < 0.28 ? vec3(0.71, 0.33, 0.22)
-              : mix(vec3(0.65, 0.31, 0.13), vec3(0.91, 0.77, 0.53), (house - 0.28) / 0.72);
+            paint = house < 0.14 ? vec3(0.34, 0.64, 0.55) : house < 0.28 ? vec3(0.84, 0.35, 0.21)
+              : mix(vec3(0.81, 0.42, 0.15), vec3(0.96, 0.86, 0.65), (house - 0.28) / 0.72);
           }
-          paint *= (roof ? 0.72 : 1.0) * (1.0 + 0.09 * shade);
+          paint *= 1.0 + 0.11 * shade;
         } else if (skin < 0.5 && !zinc) {
           // A thin limewash softens the ochre on large walls without changing
           // the source colour that seeds window positions and door steps.
           vec3 original = pow(aColor, vec3(2.2));
           if (!roof) {
-            float lime = 0.09 + 0.17 * smoothstep(7.0, 27.0, aStyle.z);
+            float lime = 0.06 + 0.15 * smoothstep(7.0, 27.0, aStyle.z);
             paint = mix(original, vec3(1.0, 0.88, 0.84), lime);
             if (aStyle.z >= ${glslFloat(HIGH_RISE_HEIGHT)}) {
               // Stone and precast cladding, consistent from podium to parapet and across LODs.
@@ -313,9 +329,9 @@ export function farBuildingMaterial(u: BaseUniforms) {
               paint = mix(paint, stone * (1.0 + 0.18 * shade), 0.68);
             }
           } else if (mansard) {
-            paint = vec3(0.115, 0.12, 0.16) * (1.0 + 0.16 * shade);
+            paint = mix(vec3(0.13, 0.26, 0.37), vec3(0.22, 0.41, 0.42), house);
           } else {
-            paint = mix(original, vec3(0.52, 0.17, 0.11), 0.35);
+            paint = mix(original, vec3(0.79, 0.24, 0.10), 0.28) * (1.0 + 0.12 * shade);
           }
         } else {
           // Large flat decks share the zinc finishes of the modern palette.
@@ -397,7 +413,10 @@ export function farBuildingMaterial(u: BaseUniforms) {
         }
         #ifndef SHADOW_PASS
         vColor = aColor;
-        float skin = aStyle.y >= 2.0 ? 2.0 : southern ? 0.0 : (uSkin > 3.5 ? aStyle.x : uSkin);
+        vBurnt = aStyle.x < 0.0 ? 1.0 : 0.0;
+        float originalSkin = aStyle.x < 0.0 ? -1.0 - aStyle.x : aStyle.x;
+        // A negative roof roll locks the old city inside castle grounds.
+        float skin = aStyle.y >= 2.0 ? 2.0 : (aStyle.y < 0.0 || southern) ? 0.0 : (uSkin > 3.5 ? originalSkin : uSkin);
         // A whole wall shares one opening plan. Decode it before interpolation
         // so the low bits still address exact glass insets at grazing angles.
         float plan = floor(aFacade.z / ${glslFloat(OPENING_PLAN)});
@@ -611,7 +630,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
         float kind = arch == 1.0 ? 2.0 : arch == 4.0 ? 1.0 : 0.0;
         if (arch == 2.0) kind = hk < 0.83 ? 3.0 : 2.0;
         if ((arch == 1.0 || arch == 0.0) && hk < 0.43) kind = 3.0;
-        if (hk > 0.88 && arch != 0.0) kind = 4.0;
+        if (hk > 0.88 && arch != 0.0 && vStyle.y >= 0.0) kind = 4.0;
         // rhythm, symmetric about the middle of the wall: all bays, every other bay with
         // wider windows, pairs, or groups of three; the plain stucco houses never get all bays
         float c = min(cell.x, cols - 1.0 - cell.x);
@@ -729,7 +748,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
         float hk = seeded(vColor, 23.3);
         if (style > 2.5) return hf < 0.48 && mod(cell.x - floor(cols * 0.5), 12.0) == 0.0 ? (hk < 0.75 ? OP_DOOR_VIC : OP_DOOR_DOUBLE) : -1.0;
         if (style > 1.5) return -1.0; // the futuristic lobby follows the panel run
-        if (cell.x == 0.0 && vWin.z >= ${glslFloat(GARAGE_PITCH)} && hg < 0.07 && vStyle.z < 14.0) return OP_GARAGE;
+        if (cell.x == 0.0 && vWin.z >= ${glslFloat(GARAGE_PITCH)} && hg < 0.07 && vStyle.z < 14.0 && vStyle.y >= 0.0) return OP_GARAGE;
         if (hf > 0.38 || cell.x != floor(cols * 0.5)) return -1.0;
         if (style < 0.5) {
           if (vStyle.z >= ${glslFloat(HIGH_RISE_HEIGHT)}) return OP_DOOR_GLASS;
@@ -1705,10 +1724,17 @@ export function farBuildingMaterial(u: BaseUniforms) {
             mirror *= 1.0 - d.b * (1.0 - d.g);
           }
         }
-        // a door step: its own stone or concrete whatever the skin, faintly textured
+        // Fixed finishes on steps and custom buildings, independent of the skin.
         if (vWin.y == ${glslFloat(STEP_ROWS)}) {
           vec2 at = abs(vNormal.y) > 0.5 ? vWorld.xz : vec2(vWorld.x + vWorld.z, vWorld.y);
-          albedo = toLinear(vColor) * mix(1.0, materialShade(1.0, at * 2.0), 1.0 - aerial);
+          // Castle walls and the brickwork of interior towers follow their own tangent.
+          bool brick = vWin.w == 3.0;
+          bool masonry = vWin.w == 2.0 || brick;
+          // Courses follow the hillside on a curtain. Towers retain level courses.
+          if (masonry) at = vec2(dot(vWorld.xz, vec2(vNormal.z, -vNormal.x)), vWinSize.x > 0.5 ? vHeight : vWorld.y);
+          bool metal = vWin.w == 8.0;
+          float finish = metal ? 8.0 : brick ? 0.0 : masonry ? 2.0 : 1.0;
+          albedo = toLinear(vColor) * mix(1.0, materialShade(finish, at * (metal || brick ? 1.0 : masonry ? .62 : 2.0)), 1.0 - aerial);
           mirror = 0.0;
           futureLit = vec3(0.0);
         }
@@ -1802,7 +1828,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
             }
           }
         }
-        gl_FragColor = linearToOutputTexel(vec4(fogged(color, vWorld), 1.0));
+        gl_FragColor = linearToOutputTexel(vec4(fogged(charred(color), vWorld), 1.0));
       }
     `,
   });
@@ -1834,7 +1860,7 @@ export function distantFacadeMaterial(base: THREE.ShaderMaterial) {
           if (uNight > 0.01) glass += vDistantGlow.rgb * windowLight(windowSeed(floor(uv)), vDistantGlow.a, footprint);
           color = mix(color, glass, windowCoverage(uv, vDistantSpan, footprint));
         }
-        gl_FragColor = linearToOutputTexel(vec4(fogged(color, vWorld), 1.0));
+        gl_FragColor = linearToOutputTexel(vec4(fogged(charred(color), vWorld), 1.0));
       }
     `,
   });

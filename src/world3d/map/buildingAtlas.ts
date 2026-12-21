@@ -47,6 +47,7 @@ export function makeBuildingTextures(load: TextureLoad = threeLoad, enabled = ()
   let atlasRun: Promise<TexturesOutcome> | null = null;
   let facadeRun: Promise<TexturesOutcome> | null = null;
   let atlasFailed = false, facadeFailed = false;
+  let anisotropy = 4;
 
   /** One texture into its uniform (kept if already in): null when it loaded, its file when not. */
   const one = (uniform: TextureUniform, file: string, setup: (texture: THREE.Texture) => void) => {
@@ -76,13 +77,13 @@ export function makeBuildingTextures(load: TextureLoad = threeLoad, enabled = ()
     texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
     texture.colorSpace = THREE.NoColorSpace;
     texture.flipY = false;
-    texture.anisotropy = 4;
+    texture.anisotropy = anisotropy;
   };
   const setupOpenings = (texture: THREE.Texture) => {
     texture.colorSpace = THREE.NoColorSpace;
     texture.flipY = false;
     texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
-    texture.anisotropy = 4;
+    texture.anisotropy = anisotropy;
   };
 
   const loadAtlas = () => {
@@ -118,6 +119,15 @@ export function makeBuildingTextures(load: TextureLoad = threeLoad, enabled = ()
   return {
     atlas,
     facade,
+    setAnisotropy(level: number) {
+      if (level === anisotropy) return;
+      anisotropy = level;
+      for (const { value } of [atlas.uMatA, atlas.uMatB, atlas.uMatC, facade.uOpenings]) {
+        if (!value) continue;
+        value.anisotropy = level;
+        if (value.image) value.needsUpdate = true;
+      }
+    },
     /** The atlases' uniforms, loading them if they are not yet (synchronous: filled in later). */
     loadAtlas,
     /** The facades' uniforms (the atlases and the openings), loading what is not yet in. */
@@ -136,6 +146,7 @@ export function makeBuildingTextures(load: TextureLoad = threeLoad, enabled = ()
 }
 
 const shared = makeBuildingTextures();
+export const setBuildingAnisotropy = shared.setAnisotropy;
 export const atlasUniforms = shared.atlas;
 /** The facades' textures: the shared atlases and the windows and doors atlas. */
 export const buildingTextureUniforms = shared.facade;

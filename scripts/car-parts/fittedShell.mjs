@@ -114,7 +114,7 @@ function mesh(body, faces, crease, mirror = true) {
 
 // First two panes are the screens, followed by one side's door and quarter panes.
 export async function buildShell({ name, source, faces, panes, glassNormal, wheelMounts,
-  details, fittings, extras, tiers = [['near', Infinity, 0], ['mid', 1230, 5], ['far', 650, 12]] }) {
+  details, fittings, extras, preserve, tiers = [['near', Infinity, 0], ['mid', 1230, 5], ['far', 650, 12]] }) {
   const files = [];
   for (const [level, limit, tolerance] of tiers) {
     const file = LEVELS[level] + name + '.glb', dest = path.join(ROOT,file);
@@ -122,14 +122,14 @@ export async function buildShell({ name, source, faces, panes, glassNormal, whee
     const body = new Body(readGlb(source)), { json } = body.glb;
     body.dropPicture();
     mesh(body, faces, 80, false);
-    for (let i=2; i<body.position.length; i+=3) if (!body.position[i]) body.fixed.add((i-2)/3);
+    for (let i=2; i<body.position.length; i+=3) if (!body.position[i] || preserve?.(body.at((i-2)/3))) body.fixed.add((i-2)/3);
     body.simplify(limit, tolerance);
     const half = [];
     for (let i = 0; i < body.index.length; i += 3) {
       const tri = body.index.slice(i,i+3).map(v => body.at(v));
       if (tri.some(p => p[2])) half.push(tri);
     }
-    const { shell, glass } = glaze(half, panes);
+    const { shell, glass } = typeof panes === 'function' ? panes(half, level) : glaze(half, panes);
     if (level === 'near') details?.(shell);
     const windows = glass.flatMap((surface, id) => {
       mesh(body, surface, 60);
@@ -159,6 +159,7 @@ export async function buildShell({ name, source, faces, panes, glassNormal, whee
     body.node.scale = [1,1,1];
     body.node.translation = [0,0,0];
     json.materials = [{ doubleSided:true, pbrMetallicRoughness:{ metallicFactor:0 } }];
+    body.primitive.material = 0;
     json.nodes = [body.node];
     json.scenes = [{ nodes: [0], extras: { wheelMounts } }];
     json.asset.extras = { packed: 1, rebuilt: 1, refined: 1, masterSide: 1, ...extras };

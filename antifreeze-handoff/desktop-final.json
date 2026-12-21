@@ -1,0 +1,180 @@
+{
+  "viewport": "1440x900",
+  "gpu": "AMD Radeon(TM) Graphics",
+  "scale": 0.88,
+  "phase": {
+    "city": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 0,
+      "updateMax": 0,
+      "frames": 79,
+      "p95": 48.3,
+      "max": 59.5
+    },
+    "begin": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 3,
+      "groundDraws": 385,
+      "updateMax": 5.5,
+      "frames": 129,
+      "p95": 61.6,
+      "max": 98.6,
+      "ruins": 3
+    },
+    "fire": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 264,
+      "updateMax": 0.1,
+      "frames": 66,
+      "p95": 148.4,
+      "max": 192.7,
+      "ruins": 3
+    },
+    "fire2": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 236,
+      "updateMax": 0.1,
+      "frames": 109,
+      "p95": 46.4,
+      "max": 61.6,
+      "ruins": 3
+    },
+    "shot": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 20,
+      "groundDraws": 3669,
+      "updateMax": 12.1,
+      "frames": 170,
+      "p95": 45,
+      "max": 67,
+      "ruins": 20
+    },
+    "shot2": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 8,
+      "groundDraws": 3700,
+      "updateMax": 2.3,
+      "frames": 175,
+      "p95": 43.4,
+      "max": 73.8,
+      "ruins": 36
+    }
+  },
+  "cpu": [
+    {
+      "restoreBuildings": 10,
+      "ms": [
+        27.793,
+        7.538,
+        6.525,
+        8.479,
+        9.097
+      ],
+      "median": 8.479
+    },
+    {
+      "restoreBuildings": 100,
+      "ms": [
+        10.206,
+        10.96,
+        10.234,
+        9.922,
+        10.303
+      ],
+      "median": 10.234
+    },
+    {
+      "restoreBuildings": 500,
+      "ms": [
+        25.486,
+        15.614,
+        13.954,
+        16.607,
+        21.469
+      ],
+      "median": 16.607
+    },
+    {
+      "restoreBuildings": 1000,
+      "ms": [
+        30.376,
+        22.468,
+        30.298,
+        27.183,
+        28.003
+      ],
+      "median": 28.003
+    },
+    {
+      "weapon": "breath",
+      "shots": 360,
+      "frames": 360,
+      "peakQueue": 0,
+      "damageMs": {
+        "first": 5.949,
+        "median": 0.101,
+        "p95": 0.547,
+        "p99": 0.727,
+        "max": 5.949
+      },
+      "panelMs": {
+        "first": 0.48,
+        "median": 0.075,
+        "p95": 0.452,
+        "p99": 1.262,
+        "max": 3.162
+      },
+      "ruins": 140,
+      "peakPanels": 60,
+      "rubbleTriangles": 5683
+    },
+    {
+      "weapon": "charged",
+      "shots": 360,
+      "frames": 360,
+      "peakQueue": 3,
+      "damageMs": {
+        "first": 2.936,
+        "median": 0.617,
+        "p95": 2.243,
+        "p99": 3.054,
+        "max": 11.109
+      },
+      "panelMs": {
+        "first": 0.021,
+        "median": 0.109,
+        "p95": 0.512,
+        "p99": 1.079,
+        "max": 1.496
+      },
+      "ruins": 2916,
+      "peakPanels": 60,
+      "rubbleTriangles": 59897
+    }
+  ],
+  "boot": {
+    "peakQueue": 247,
+    "peakTiles": 23,
+    "peakMiB": 488.952,
+    "menuMs": 71201,
+    "controlMs": 85753,
+    "queueAtControl": 0,
+    "viewport": "1440x900",
+    "dpr": 1
+  }
+}

@@ -909,14 +909,17 @@ class Builder {
     const t = thick * M / 2;
     for (let i = 0; i <= count; i++) this.pier(w0 + span * i, thick, () => -SLAB);
     for (let i = 0; i < count; i++) {
-      const ua = w0 + span * i + t, ub = w0 + span * (i + 1) - t, um = (ua + ub) / 2, half = (ub - ua) / 2;
+      // Seat the end faces just inside the pier. Its cutwaters taper away
+      // from the outside wall, so part of each end is visible from the river.
+      const seat = t - 0.04 * M;
+      const ua = w0 + span * i + seat, ub = w0 + span * (i + 1) - seat, um = (ua + ub) / 2, half = (ub - ua) / 2;
       const ext = this.across(um);
       if (!ext) continue;
       const [mx, mz] = this.at(um, (ext[0] + ext[1]) / 2);
       const water = this.w.waterAt(mx, mz) ?? this.w.groundAt(mx, mz);
       const rise = Math.max(1, Math.min(0.45 * (ub - ua) / M, this.br.H(mx, mz) - SLAB - water - 0.6));
       const arch = (u: number) => -SLAB - rise * (1 - Math.sqrt(Math.max(0, 1 - ((u - um) / half) ** 2)));
-      const steps = Math.max(6, Math.ceil((ub - ua) / (2 * M)));
+      const steps = Math.max(6, Math.ceil((span - 2 * t) / (2 * M)));
       for (let k = 0; k < steps; k++) {
         const ka = ua + (ub - ua) * k / steps, kb = ua + (ub - ua) * (k + 1) / steps;
         const ea = this.across(ka), eb = this.across(kb);
@@ -924,16 +927,30 @@ class Builder {
         const [ox, oz] = this.at((ka + kb) / 2, (ea[0] + eb[0]) / 2);
         if (!this.own(ox, oz)) continue;
         const ya = arch(ka), yb = arch(kb);
+        if (k === 0 || k === steps - 1) {
+          const u = k === 0 ? ka : kb, e = k === 0 ? ea : eb, y = k === 0 ? ya : yb;
+          this.b.quad([this.on(u, e[0], y), this.on(u, e[1], y),
+            this.on(u, e[1], -SLAB), this.on(u, e[0], -SLAB)], STONE_DARK);
+        }
         for (const s of [0, 1]) {
           const va = ea[s], vb = eb[s], out = s ? 1 : -1;
           const f = lit(this.br.n[0] * out, this.br.n[1] * out);
           const pa = this.on(ka, va, ya), pb = this.on(kb, vb, yb);
-          // the spandrel: from the arch up to the slab's face
-          this.b.quad([pa, pb, [pb[0], pb[1], pb[2], -SLAB], [pa[0], pa[1], pa[2], -SLAB]], shade(STONE, f));
-          // the ring of voussoirs: a band round the arch, a hand proud of the wall
-          const o = 0.06 * out;
-          const ra = this.on(ka, va + o * M, ya), rb = this.on(kb, vb + o * M, yb);
-          this.b.quad([ra, rb, [rb[0], rb[1], rb[2], Math.min(-SLAB, yb + 0.9)], [ra[0], ra[1], ra[2], Math.min(-SLAB, ya + 0.9)]], shade(STONE_DARK, f));
+          // Split the face at the stone band instead of floating a second
+          // skin above it. Use one panel at the springing and at the crown.
+          const a: Corner = [pa[0], pa[1], pa[2], -SLAB], b: Corner = [pb[0], pb[1], pb[2], -SLAB];
+          const band = shade(STONE_DARK, f);
+          if (k === 0 || k === steps - 1) this.b.quad([pa, pb, b, a], shade(STONE, f));
+          else if (ya >= -SLAB - 1e-6) this.b.triangle([pa, pb, b], band);
+          else if (yb >= -SLAB - 1e-6) this.b.triangle([pa, pb, a], band);
+          else {
+            const ra: Corner = [pa[0], pa[1], pa[2], Math.min(-SLAB, ya + 0.9)];
+            const rb: Corner = [pb[0], pb[1], pb[2], Math.min(-SLAB, yb + 0.9)];
+            this.b.quad([pa, pb, rb, ra], band);
+            if (ra[3] < -SLAB && rb[3] < -SLAB) this.b.quad([ra, rb, b, a], shade(STONE, f));
+            else if (ra[3] < -SLAB) this.b.triangle([ra, b, a], shade(STONE, f));
+            else if (rb[3] < -SLAB) this.b.triangle([a, rb, b], shade(STONE, f));
+          }
         }
         // the soffit, across from face to face
         this.b.quad([this.on(ka, ea[0], ya), this.on(kb, eb[0], yb), this.on(kb, eb[1], yb), this.on(ka, ea[1], ya)], STONE_SOFFIT, 'down');

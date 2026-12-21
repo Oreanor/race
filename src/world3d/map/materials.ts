@@ -89,6 +89,7 @@ const ANCHOR = /* glsl */ `
 `;
 
 let groundTexture: THREE.Texture | null = null;
+const groundPatterns: THREE.Texture[] = [];
 // Share the neutral 1x1 texel until the four pavement patterns have loaded.
 const pavingTexture = { value: groundDetail.uDetail.value };
 const yardTexture = { value: groundDetail.uDetail.value };
@@ -101,6 +102,7 @@ export function useGroundTexture(anisotropy = 4, onLoad?: () => void) {
       texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
       texture.colorSpace = THREE.NoColorSpace; // data, not colour
       texture.anisotropy = anisotropy;
+      groundPatterns.push(texture);
       texture.premultiplyAlpha = false;
       return texture;
     };
@@ -113,6 +115,11 @@ export function useGroundTexture(anisotropy = 4, onLoad?: () => void) {
       yardTexture.value = t;
       onLoad?.();
     });
+  }
+  for (const texture of groundPatterns) {
+    if (texture.anisotropy === anisotropy) continue;
+    texture.anisotropy = anisotropy;
+    if (texture.image) texture.needsUpdate = true;
   }
   groundDetail.uDetail.value = groundTexture;
   groundDetail.uDetailOn.value = 1;
@@ -166,6 +173,9 @@ const GROUND_FRAGMENT = /* glsl */ `
   ${LAMP_FRAGMENT}
   ${DETAIL}
   ${AERIAL_DETAIL}
+  #ifdef BROKEN_STREETS
+    uniform sampler2D uBrokenStreet;
+  #endif
   uniform vec4 uSeason;
   uniform float uSnow;
   uniform float uMown;
@@ -278,6 +288,12 @@ const GROUND_FRAGMENT = /* glsl */ `
     vec3 light = uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * sunOn;
     vec3 pigment = toLinear(albedo);
     vec3 groundLit = moonSurface(pigment) * light * wallShade(contact.r) / 0.91 + pigment * (headlight(vWorld, n) + lampLight());
+    #ifdef BROKEN_STREETS
+      // Keep the ground solid under torn asphalt, with a wider scorched fringe.
+      float burn = texture2D(uBrokenStreet, vLampUv).r;
+      vec3 ash = vec3(0.018, 0.013, 0.011) * light * (0.8 + pattern.r * 0.5);
+      groundLit = mix(groundLit, ash, smoothstep(0.01, 0.23, burn));
+    #endif
     // Break up straight outlines with both broad and tuft-sized variations.
     // Their influence vanishes at each end, including the bare beach.
     float solid = 1.0 - vEdge;
@@ -621,7 +637,7 @@ export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundCon
       void main() {
         #ifdef TRACK
           vTrack = uv;
-        #endif
+        #else
         vColor = aColor;
         // The street strips store their transverse coordinate in red.
         // Decode tags per vertex so the fragment sees one interpolant.
@@ -650,6 +666,7 @@ export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundCon
         } else if (aColor.b < 5.5 / 255.0) {
           vAcross = -4.0;
         }
+        #endif
         vLampUv = position.xz / uTileSpan;
         vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
         vWorld = world.xyz;
@@ -759,43 +776,51 @@ export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundCon
         }
         return mix(vec3(grey), vec3(${asphaltRGB}), smoothstep(40.0, 85.0, dist));
       }
+      vec3 coal = vec3(0.0);
+      float charAmount = 0.0;
+      vec4 roadPixel(vec3 color) {
+        return linearToOutputTexel(vec4(fogged(mix(color, coal, charAmount), vWorld), 1.0));
+      }
       void main() {
         #ifdef BROKEN_STREETS
           float burn = texture2D(uBrokenStreet, vLampUv).r;
-          if (burn > 0.015) {
+          if (burn > 0.01) {
             // Irregular broken concrete, with a thin hot edge above the exposed river or soil.
             vec2 cell = floor(vLampUv * 1480.0);
             float chip = fract(sin(dot(mod(cell, 197.0), vec2(12.9898, 78.233))) * 43758.5453);
             float edge = burn + (chip - 0.5) * 0.15;
             if (edge >= 0.706) discard;
-            vec3 coal = vec3(0.033, 0.024, 0.020) * (0.4 + chip);
+            coal = vec3(0.033, 0.024, 0.020) * (0.4 + chip);
             coal += vec3(1.0, 0.19, 0.018) * smoothstep(0.57, 0.71, edge) * (0.3 + chip);
-            gl_FragColor = linearToOutputTexel(vec4(fogged(coal, vWorld), 1.0));
-            return;
+            charAmount = smoothstep(0.01, 0.23, burn);
+            if (burn >= 0.23) {
+              gl_FragColor = roadPixel(coal);
+              return;
+            }
           }
         #endif
         float sunSeen = sunShadow(vWorld, vec3(0.0, 1.0, 0.0));
         vec3 light = (uAmbient * 0.9 * shadeSky(sunSeen) + uSunColor * 0.55 * max(uSun.y, 0.0) * cloudSun(vWorld) * sunSeen) / 0.91 + headlight(vWorld, vec3(0.0, 1.0, 0.0)) + lampLight();
         #ifdef TRACK
           vec3 bed = texture2D(uTrack, vec2(vTrack.x * 0.5 + 0.5, vTrack.y)).rgb;
-          gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(bed) * light, vWorld), 1.0));
+          gl_FragColor = roadPixel(toLinear(bed) * light);
           return;
         #endif
         float dist = distance(vWorld, uCameraPos);
         if (vAcross < -1.5) {
           vec3 patchColor = vAcross < -3.5 ? garden(vColor, dist) : ironwork(vColor.rg, dist);
-          gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(patchColor) * light, vWorld), 1.0));
+          gl_FragColor = roadPixel(toLinear(patchColor) * light);
           return;
         }
         float aerial = aerialDetail(dist, 230.0, 620.0);
         if (aerial > 0.99) {
-          gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * 0.98 * light, vWorld), 1.0));
+          gl_FragColor = roadPixel(toLinear(vColor) * 0.98 * light);
           return;
         }
         if (vAcross > 1.5) {
           float surface = pavedSurface(0.0, 0.0, 0.78, aerial);
           surface *= wallShade(groundContact(vWorld).r);
-          gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * mix(surface, 0.98, aerial) * light, vWorld), 1.0));
+          gl_FragColor = roadPixel(toLinear(vColor) * mix(surface, 0.98, aerial) * light);
           return;
         }
         // asphalt is worn unevenly: broad lighter and darker stretches, and darker patched spots
@@ -829,7 +854,7 @@ export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundCon
         }
         // the rest at the neutral tone the far road has, so nothing steps where detail fades out
         float worn = mix(0.98, wear - mend, asphalt);
-        gl_FragColor = linearToOutputTexel(vec4(fogged(toLinear(vColor) * mix(worn * detail, 0.98, aerial) * light, vWorld), 1.0));
+        gl_FragColor = roadPixel(toLinear(vColor) * mix(worn * detail, 0.98, aerial) * light);
       }
     `,
     polygonOffset: true,

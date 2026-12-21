@@ -10,7 +10,7 @@ const { cardFire } = await import('../src/components/cardFire.ts');
 const { cars } = await import('../src/config/vehicle.config.ts');
 const { writeCarPose } = await import('../src/game/save.ts');
 
-test('album numbers cover every vehicle once, with Haval and Note closing the ordinary series', async () => {
+test('album numbers cover every vehicle once, with Haval, Note and Hellcat closing the ordinary series', async () => {
   const { cardSeries, cardNumber, compareCards, dealershipCars, SERVICE_IDS } = await import('../src/config/vehicle.config.ts');
   const ids = cardSeries.flatMap(series => series.ids);
   assert.deepEqual([...cars].sort(compareCards).map(car => car.id), ids);
@@ -19,7 +19,7 @@ test('album numbers cover every vehicle once, with Haval and Note closing the or
   assert.equal(cardSeries[service - 1].title, 'album.ordinary');
   assert.deepEqual(cardSeries[service - 1].ids, dealershipCars.map(car => car.id));
   assert.deepEqual(new Set(cardSeries[service].ids), SERVICE_IDS);
-  assert.deepEqual(cardSeries[service - 1].ids.slice(-2), ['41', '43']);
+  assert.deepEqual(cardSeries[service - 1].ids.slice(-3), ['41', '43', '44']);
 });
 
 test('only the walker, tracked tank and Hunter get night cards', () => {

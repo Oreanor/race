@@ -5,18 +5,28 @@ import { DRAGON_SCALE, DRAGON_STEP_HEIGHT } from '../mech/MechSpec.ts';
 import { offsetPosition, type Position, type VehicleController } from '../VehicleController.ts';
 import type { Destruction } from '../../world3d/map/destruction.ts';
 import { createTrafficBot } from '../TrafficBots.ts';
-import { POLICE_IDS } from '../tuning.ts';
+import { POLICE_IDS, SURVIVAL_PAY_PER_MINUTE } from '../tuning.ts';
 import type { MissionsGame } from './Missions.ts';
 import type { GameSave } from '../save.ts';
 
-/** Everything after entry belongs to a disposable, offline city. */
+/** Only the time prize comes back from the offline city. */
 export class PurgatoryRun {
   seconds = 0;
   kills = 0;
   finished = false;
   private lastRam?: { at: Position; bottom: number; flying: boolean };
 
-  constructor(readonly start: string, readonly save: GameSave) {}
+  constructor(readonly start: string, public save: GameSave) {}
+
+  get reward() { return Math.round(this.seconds * SURVIVAL_PAY_PER_MINUTE / 60); }
+
+  finish() {
+    if (this.finished) return;
+    this.finished = true;
+    const cash = this.reward;
+    this.save = { ...this.save, money: this.save.money + cash };
+    return cash;
+  }
 
   /** Sweep the chest as the dragon advances. The space under a walking
    * dragon stays open for low houses until an actual paw lands on them. */

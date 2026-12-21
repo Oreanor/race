@@ -1,0 +1,7 @@
+if(!tier){
+let g=scene.children[0].geometry,ix=g.index.array,p=i=>new T.Vector3().fromBufferAttribute(g.attributes.position,i).applyMatrix4(scene.children[0].matrixWorld);
+for(let i=0;i<ix.length;i+=3){
+let t=Array.from(ix.slice(i,i+3),p);
+if(t.some(({x,y,z})=>z>125 && Math.hypot(Math.min(Math.abs(x-194),Math.abs(x-780)),y-72)<76))console.log(t.map(q=>q.toArray().map(n=>n.toFixed(1)).join()).join(' '))
+}}
+}

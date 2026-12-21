@@ -1,6 +1,7 @@
 import type { Position } from '@/game/VehicleController';
 import type { FireMarker, FirePaneSpec, HouseFx } from './BurningHouse.ts';
 import type { WorldFire } from '@/net/worldDamage';
+import { floorCut, floorIndex, type BuildingRef, type Destruction, type Storeys } from '../world3d/map/destruction.ts';
 
 /**
  * Fires started by rockets or fire jets in a house's windows: the window hit burns —
@@ -21,6 +22,8 @@ const HIT_REACH = 5;
 const MAX_PANES = 400;
 /** the soot a window lays is all there after this long (ms; the shader's FIRE_SOOT_S) */
 const SOOT_GROW_MS = 40000;
+const BURN_THROUGH_MS = 2500;
+const FLOOR_FAILURE = 0.8;
 
 type FirePane = FirePaneSpec & {
   house?: string;
@@ -34,6 +37,9 @@ type FirePane = FirePaneSpec & {
   /** when it went out (soot clock) */
   doneAt: number;
 };
+
+type Structure = BuildingRef & { grid: Storeys };
+type FloorFire = { structure: Structure; rows: FirePane[][]; next: number; height: number };
 
 export type FireIncident = { house: string; pane: FirePaneSpec; started: number; windows: number; roof?: boolean };
 
@@ -49,10 +55,14 @@ function metres(a: Position, b: Position) {
 
 export class WindowFires {
   private panes: FirePane[] = [];
+  // Only for the offline survival city. Never broadcast these fires or count
+  // a truncated set of shader markers as all the windows in a tower.
+  private buildings = new Map<string, FloorFire>();
+  private flames: FirePane[] = [];
   onChange?: (effect: WorldFire) => void;
 
   /** windows burning now */
-  get burning() { return this.panes.reduce((n, p) => n + (p.state === 'lit' ? 1 : 0), 0); }
+  get burning() { return this.flames.length + this.panes.reduce((n, p) => n + (p.state === 'lit' ? 1 : 0), 0); }
 
   private light(pane: FirePane, now: number, relight = false, player = false, remote?: WorldFire) {
     if (!remote && (pane.state === 'lit' || (pane.state === 'out' && !relight))) return;
@@ -73,14 +83,105 @@ export class WindowFires {
   }
 
   /** the known window nearest a point (m), with how far */
-  private nearest(at: Position, altitude: number) {
+  private nearest(at: Position, altitude: number, panes: FirePane[] = this.panes) {
     let best: { pane: FirePane; d: number } | null = null;
-    for (const pane of this.panes) {
+    for (const pane of panes) {
       const o = metres(at, pane.at);
       const d = Math.hypot(o.e, o.n, pane.altitude - altitude);
       if (!best || d < best.d) best = { pane, d };
     }
     return best;
+  }
+
+  /** Fire climbs about one floor per second and travels sideways at 2 m/s.
+   * Extra hits start new fronts. No front travels down or into another footprint. */
+  igniteBuilding(house: { structure?: Structure; panes: FirePaneSpec[]; crest: number }, at: Position, altitude: number, now: number) {
+    const { structure, crest } = house;
+    if (!structure) return false;
+    const { grid } = structure, id = structure.tile + ':' + structure.key;
+    let fire = this.buildings.get(id);
+    if (!fire) {
+      const rows: FirePane[][] = Array.from({ length: grid.count }, () => []);
+      for (const w of house.panes) {
+        rows[floorIndex(grid, w.altitude - crest)].push({ ...w, state: 'idle', litAt: Infinity,
+          sootAt: 0, outAt: 0, doneAt: 0, steamUntil: 0 });
+      }
+      fire = { structure, rows, next: Infinity, height: Infinity };
+    }
+    return this.igniteRows(id, fire, at, altitude, now);
+  }
+
+  /** Repeated jets already have an exact, revalidated owner. Its rows track
+   * lost floors and are removed along with the fire. */
+  hitBurningBuilding(owner: BuildingRef, at: Position, altitude: number, now: number) {
+    const id = owner.tile + ':' + owner.key;
+    const fire = this.buildings.get(id);
+    if (!fire) return false;
+    this.igniteRows(id, fire, at, altitude, now);
+    return true; // resolved even if the impact fell between windows
+  }
+
+  private igniteRows(id: string, fire: FloorFire, at: Position, altitude: number, now: number) {
+    let start = -1, seed: FirePane | undefined, best = HIT_REACH;
+    for (let i = 0; i < fire.rows.length; i++) {
+      const hit = this.nearest(at, altitude, fire.rows[i]);
+      if (hit && hit.d <= best) { start = i; seed = hit.pane; best = hit.d; }
+    }
+    if (!seed) return false;
+    if (seed.litAt <= now) return true;
+    for (let i = start; i < fire.rows.length; i++) for (const pane of fire.rows[i]) {
+      const { e, n } = metres(seed.at, pane.at);
+      const delay = Math.hypot(e * 500, n * 500, (i - start) * 950);
+      pane.litAt = Math.min(pane.litAt, now + delay);
+    }
+    fire.next = now;
+    this.buildings.set(id, fire);
+    return true;
+  }
+
+  private spread(now: number, damage: Destruction) {
+    let changed = false;
+    for (const [id, fire] of this.buildings) {
+      const { structure, rows } = fire;
+      const height = damage.remaining(structure);
+      if (height === fire.height && now < fire.next) continue;
+      fire.height = height;
+      fire.next = Infinity;
+      // Resolve the lowest failed floor first, even after a long frame.
+      for (let i = 0; i < rows.length; i++) {
+        const cut = floorCut(structure.grid, i);
+        const row = rows[i];
+        if (height <= cut + 0.01) { rows.length = i; changed = true; break; }
+        let burnt = 0;
+        for (const pane of row) {
+          if (pane.litAt > now) { fire.next = Math.min(fire.next, pane.litAt); continue; }
+          if (pane.state === 'idle') {
+            pane.state = 'lit';
+            pane.sootAt = pane.litAt;
+            pane.outAt = pane.litAt + 90_000;
+            changed = true;
+          }
+          const through = pane.litAt + BURN_THROUGH_MS;
+          if (now >= through) burnt++;
+          else fire.next = Math.min(fire.next, through);
+        }
+        if (!row.length || burnt < row.length * FLOOR_FAILURE) continue;
+        const { at, altitude } = row[0];
+        if (!damage.hit({ at, altitude, radius: 1, power: 1, arrival: now,
+          direct: { tile: structure.tile, key: structure.key, ...(structure.weld && { weld: structure.weld }), cut } })) { fire.next = now; break; }
+        rows.length = i;
+        changed = true;
+        break;
+      }
+      if (!rows.some(row => row.some(p => p.litAt < Infinity))) this.buildings.delete(id);
+    }
+    if (changed) {
+      this.flames.length = 0;
+      for (const { rows } of this.buildings.values()) for (const row of rows) for (const pane of row) {
+        if (pane.state === 'lit' && this.flames.length < MAX_PANES) this.flames.push(pane);
+      }
+    }
+    return changed;
   }
 
   /**
@@ -147,8 +248,8 @@ export class WindowFires {
   }
 
   /** Burn out, forget old soot. True when what the façades show changed. */
-  update(now: number) {
-    let changed = false;
+  update(now: number, damage?: Destruction) {
+    let changed = damage ? this.spread(now, damage) : false;
     for (const pane of this.panes) {
       if (pane.state !== 'lit') continue;
       if (now >= pane.outAt) {
@@ -177,7 +278,7 @@ export class WindowFires {
    * (flames catching and dying down, soot gathering), so these change only when a window does.
    */
   markers(): FireMarker[] {
-    return this.panes.filter((p) => p.state !== 'idle').map((p) => ({
+    return this.panes.filter((p) => p.state !== 'idle').concat(this.flames).map((p) => ({
       at: p.at, altitude: p.altitude, oe: p.oe, on: p.on, hw: p.hw, hh: p.hh,
       lit: p.state === 'lit', litAt: p.litAt, sootAt: p.sootAt, endAt: p.state === 'lit' ? p.outAt : p.doneAt,
     }));
@@ -214,7 +315,7 @@ export class WindowFires {
   /** A few puffs: black smoke off burning windows, steam off ones just put out. */
   fxEmitters(here: Position, carAlt: number, now: number, out: HouseFx[] = []): HouseFx[] {
     out.length = 0;
-    const live = this.panes.filter((p) => p.state === 'lit' || p.steamUntil > now);
+    const live = this.panes.filter((p) => p.state === 'lit' || p.steamUntil > now).concat(this.flames.slice(0, 16));
     // every burning window smokes every time (sixteen at most: the particle budget): thick and steady
     for (const pane of live.slice(0, 16)) {
       const burning = pane.state === 'lit';

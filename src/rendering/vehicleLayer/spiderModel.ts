@@ -447,7 +447,10 @@ export class SpiderRig {
       ? metersBetween(this.origin, here) > Math.max(30, 4 * scale) || Math.abs(this.originUp - altitude) > Math.max(18, 3 * scale)
       : !leftRun;
     const pitchFollow = this.model.pitchFollow ?? 12;
-    this.pitch = reset ? pitch : this.pitch + (pitch - this.pitch) * (1 - Math.exp(-dt * pitchFollow));
+    // The lizard's distance from the wall already follows its pitch.
+    // A second delay here drives the snout through the concrete.
+    const climbing = this.model.articulate && !motion.airborne && (motion.wallGrip || Math.abs(pitch) > 0.1);
+    this.pitch = reset || climbing ? pitch : this.pitch + (pitch - this.pitch) * (1 - Math.exp(-dt * pitchFollow));
     this.crouch += (motion.crouch - this.crouch) * (1 - Math.exp(-dt * (motion.airborne ? 45 : 25)));
     // The feet support the landing. Only the sprung body rebounds, so it
     // neither starts another jump nor slides the contacts along the floor.
@@ -571,7 +574,8 @@ export class SpiderRig {
         end.z += turn;
         const start = inner.clone();
         start.z += turn * 0.7;
-        const edge = probe(end);
+        // The unshifted end already failed the direct probe above.
+        const edge = turn === 0 ? null : probe(end);
         let contact = edge ?? probe(start);
         if (!contact) continue;
         if (!edge) {

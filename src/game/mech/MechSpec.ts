@@ -37,7 +37,11 @@ export const POLICE_COPTER_ID = '42';
 export const POLICE_COPTER_PATH = 'mech:police-copter';
 export const POLICE_COPTER_LENGTH = 12.4;
 export const POLICE_COPTER_HEIGHT = 3.35;
-export const POLICE_COPTER_PIVOT = 1.55;
+/** Main rotor hub in police-copter.glb. The hull and its hit boxes swing together under it. */
+export const POLICE_COPTER_PIVOT = 2.987;
+export const POLICE_SWING_SECONDS = 1.5;
+export const POLICE_SWING_REPEAT_DELAY = 3;
+export const POLICE_SWING_ANGLE = 78 * Math.PI / 180;
 export const isCopter = (id: string) => id === HUNTER_ID || id === POLICE_COPTER_ID;
 
 /** Only the walker, the giant tracked tank and the Hunter speak on the radio. */
@@ -150,10 +154,10 @@ export const DRAGON_SCALE = DRAGON_LENGTH / DRAGON_MODEL_LENGTH;
 /** What it steps onto without slowing down: most houses (its feet find the roofs). */
 export const DRAGON_STEP_HEIGHT = 3.3 * DRAGON_SCALE;
 /** Its walk; Space takes it straight up into the air, no run-up. */
-export const DRAGON_SPEED = kmhToMs(55);
+export const DRAGON_SPEED = kmhToMs(60);
 /** In the air: below DRAGON_FLY_MIN it hangs, beating hard, and turns on the spot; its top speed (m/s). */
 export const DRAGON_FLY_MIN = kmhToMs(100);
-export const DRAGON_FLY_MAX = kmhToMs(650);
+export const DRAGON_FLY_MAX = kmhToMs(715);
 /** Rearing up on the hind legs and roaring (RMB held this long): how long from rising to back on all fours. */
 export const DRAGON_REAR_MS = 2850;
 export const DRAGON_REAR_ROAR_MS = DRAGON_REAR_MS * 0.83;
@@ -224,7 +228,7 @@ export const DRAGON_PILLAR_TICK_MS = 250;
 export const DRAGON_PILLAR_DAMAGE = 500;
 export const DRAGON_PILLAR_HEIGHT = 494;
 export const DRAGON_PILLAR_WIDTH = 110;
-export const DRAGON_TURN_RATE = 0.55;
+export const DRAGON_TURN_RATE = 0.6;
 /** Its breath: three jets, each as strong as the dinosaur's and as much bigger as the dragon is. */
 export const DRAGON_FLAME_RANGE = 5 * DINO_FLAME_RANGE;
 /**
@@ -282,6 +286,9 @@ export const WORM_SCALE = 2;
 export const WORM_LENGTH = 50 * WORM_SCALE;
 /** The thickest ring's radius (m): the body is about eighteen metres high at its middle. */
 export const WORM_RADIUS = 4.4 * WORM_SCALE;
+export const WORM_CRATER_RADIUS = WORM_RADIUS * 1.15;
+export const WORM_CRATER_SIDES = 18;
+export const WORM_CRATERS = 16;
 /** One pace while W is held (m/s); A/D alone it creeps on at this share of it while it turns. */
 export const WORM_SPEED = kmhToMs(144);
 export const WORM_CREEP = 0.4;

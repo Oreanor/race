@@ -8,6 +8,23 @@ const { offsetMeters } = await import('../src/game/meters.ts');
 const { setRangeText, formatRange } = await import('../src/game/hud/indicators.ts');
 const { getLang, setLang } = await import('../src/i18n/index.ts');
 
+test('a full parking set skips the road scan until a slot opens', () => {
+  const vehicle = { position: [0,0], heading: 0 };
+  let roads=0,lots=0;
+  const traffic = new SharedTraffic({
+    vehicle, layer:()=>null, myId:()=>null, militaryStands:()=>[],
+    network:{kerbSpots:()=>{roads++;return [];}},
+    lots:()=>{lots++;return [];}, canPark:()=>true,
+  });
+  traffic.parked=Array.from({length:24},(_,i)=>({id:String(i),spot:String(i),
+    controller:{position:offsetMeters(vehicle.position,i*5,350),heading:0}}));
+  traffic.park(1);
+  assert.deepEqual([roads,lots],[0,0]);
+  traffic.parked.pop();
+  traffic.park(3200);
+  assert.deepEqual([roads,lots],[1,1]);
+});
+
 test('parked cars are checked again when nearby obstacles load', () => {
   const vehicle = { position: [0, 0], heading: 0 };
   const lot = offsetMeters(vehicle.position, 0, 400);

@@ -20,7 +20,16 @@ const compare = (a: Point, b: Point) => a.x - b.x || a.y - b.y;
 
 /** Lower and upper chains of the convex hull, reusing the previous pose's storage. */
 function silhouette(points: Point[], hull: Point[]) {
-  points.sort(compare);
+  // At most 26 points per part. Avoid allocating a sort buffer per joint.
+  for (let i=1; i<points.length; i++) {
+    const p = points[i];
+    let j=i;
+    while (j>0 && compare(p,points[j-1])<0) {
+      points[j]=points[j-1];
+      j--;
+    }
+    points[j]=p;
+  }
   hull.length = 0;
   for (let direction = 1; direction >= -1; direction -= 2) {
     const start = hull.length;
@@ -33,11 +42,7 @@ function silhouette(points: Point[], hull: Point[]) {
   }
 }
 
-const DIRECTIONS: readonly (readonly [number, number, number])[] = (() => {
-  const list: [number, number, number][] = [];
-  for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) if (x || y || z) list.push([x, y, z]);
-  return list;
-})();
+const DIRECTIONS = 26;
 /**
  * A geometry's outermost corners in the 26 directions. They are the geometry's alone, and every
  * copy of a car shares it: worked out once, where every car coming within reach scanned its
@@ -54,17 +59,25 @@ function probesOf(geometry: THREE.BufferGeometry) {
   let points = probeCache.get(geometry);
   if (points) return points;
   const vertices = geometry.getAttribute('position');
-  const count = DIRECTIONS.length;
+  const count = DIRECTIONS;
+  const dots = new Float64Array(count/2);
   const section = sections.get(geometry);
   const groups: { best: Float64Array; candidate: Int32Array }[] = [];
   for (let i = 0; i < vertices.count; i++) {
     const x = vertices.getX(i), y = vertices.getY(i), z = vertices.getZ(i);
     const index = section ? section(x, y, z) : 0;
     const { best, candidate } = groups[index] ??= { best: new Float64Array(count).fill(-Infinity), candidate: new Int32Array(count) };
-    for (let d = 0; d < count; d++) {
-      const n = DIRECTIONS[d];
-      const dot = n[0] * x + n[1] * y + n[2] * z;
+    // The second half of {-1,0,1}³ excluding zero is the negated first
+    // half in reverse order. Keep the same indices and first-vertex ties.
+    const a=-x-y, b=-x+y;
+    dots[0]=a-z; dots[1]=a; dots[2]=a+z;
+    dots[3]=-x-z; dots[4]=-x; dots[5]=-x+z;
+    dots[6]=b-z; dots[7]=b; dots[8]=b+z;
+    dots[9]=-y-z; dots[10]=-y; dots[11]=-y+z; dots[12]=-z;
+    for (let d = 0; d < dots.length; d++) {
+      const dot = dots[d], reverse = count-1-d;
       if (dot > best[d]) { best[d] = dot; candidate[d] = i; }
+      if (-dot > best[reverse]) { best[reverse] = -dot; candidate[reverse] = i; }
     }
   }
   points = groups.map(({ candidate }) => [...new Set(candidate)].map(i => new THREE.Vector3().fromBufferAttribute(vertices, i)));
@@ -77,7 +90,7 @@ function shadowParts(model: THREE.Group, visit: (part: THREE.Mesh) => void) {
   const dimensions = new THREE.Vector3();
   model.traverse(mesh => {
     // An instanced track link at the origin is not the outline of its band.
-    if (!(mesh instanceof THREE.Mesh) || mesh instanceof THREE.InstancedMesh) return;
+    if (!(mesh instanceof THREE.Mesh) || mesh instanceof THREE.InstancedMesh || mesh instanceof THREE.BatchedMesh) return;
     if (mesh.userData.halo || mesh.userData.beacon) return;
     if (!mesh.castShadow && (Array.isArray(mesh.material)
       ? mesh.material.every(material => material.transparent) : mesh.material.transparent)) return;

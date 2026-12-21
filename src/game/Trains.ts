@@ -1,4 +1,5 @@
 import { METERS_PER_DEGREE, metersBetween } from './meters.ts';
+import { WORM_CRATER_RADIUS, WORM_CRATER_SIDES } from './mech/MechSpec.ts';
 import type { Position } from './VehicleController.ts';
 
 
@@ -9,11 +10,49 @@ import type { Position } from './VehicleController.ts';
 
 type Feature = { geometry: { type: string; coordinates: unknown }; properties?: Record<string, unknown> | null };
 export type TrackKind = 'rail' | 'tram';
-export type RailSegment = [TrackKind, Position, Position];
-type Node = { id: string; position: Position; kind: TrackKind; links: Set<string> };
+export type RailSegment = [TrackKind, Position, Position, number?, number?];
+export type TrackHole = { position: Position; altitude: number; radius: number; rim?: Position[]; rimRise?: number[] };
+export type SharedHole = { id: number; position: Position; altitude: number };
+// The relay clips this default fan only where it has trusted deck geometry.
+const deckRim: Position[] = Array.from({length: WORM_CRATER_SIDES}, (_,i) => {
+  const a = i * Math.PI * 2 / WORM_CRATER_SIDES;
+  return [-Math.cos(a) * WORM_CRATER_RADIUS, -Math.sin(a) * WORM_CRATER_RADIUS];
+});
+export function sharedTrackHole(hole: SharedHole): TrackHole {
+  return { ...hole, radius: WORM_CRATER_RADIUS, rim: deckRim };
+}
+
+// Barycentric height in the fitted fan, including a cut already under the train.
+function fanRise(rim: Position[], heights: number[], x: number, y: number) {
+  for (let i = 0, j = rim.length - 1; i < rim.length; j = i++) {
+    const [ax,ay] = rim[j], [bx,by] = rim[i], det = ax*by - ay*bx;
+    if (Math.abs(det) < 1e-8) continue;
+    const u = (x*by - y*bx)/det, v = (y*ax - x*ay)/det;
+    if (u >= -1e-6 && v >= -1e-6 && u+v <= 1.000001) return u*heights[j] + v*heights[i];
+  }
+  return null;
+}
+type Node = { id: string; position: Position; kind: TrackKind; links: Set<string>; altitude?: number; provisional?: Set<string> };
+const TRACK_LEVEL_TOLERANCE = 1.5;
 
 function meters(a: Position, b: Position) {
   return metersBetween(a, b);
+}
+
+/** Entry along the track, in metres. The rim is the actual fitted fan in
+ * east/north metres about the shaft. Its shape may be concave at a fork. */
+function rimEntry(rim: Position[], x: number, y: number, ux: number, uy: number, from: number, to: number) {
+  let inside = false, first = Infinity;
+  for (let i = 0, j = rim.length - 1; i < rim.length; j = i++) {
+    const ax = x + rim[j][0], ay = y + rim[j][1], bx = x + rim[i][0], by = y + rim[i][1];
+    const a = ax * uy - ay * ux, b = bx * uy - by * ux;
+    if ((a > 0) === (b > 0)) continue;
+    const t = a / (a - b);
+    const d = (ax + (bx - ax) * t) * ux + (ay + (by - ay) * t) * uy;
+    if (d < from) inside = !inside;
+    else if (d <= to) first = Math.min(first, d);
+  }
+  return inside ? from : first;
 }
 
 /** Track kind of a transportation feature, or null when trains don't run there. */
@@ -44,6 +83,7 @@ export class RailNetwork {
         let prev: Node | null = null;
         for (const point of line) {
           const node = this.node(kind, point);
+          if (!node) { prev = null; continue; }
           const { id } = node;
           if (prev && prev !== node) { prev.links.add(id); node.links.add(prev.id); }
           prev = node;
@@ -52,17 +92,44 @@ export class RailNetwork {
     }
   }
 
-  private node(kind: TrackKind, position: Position) {
+  private node(kind: TrackKind, position: Position, altitude?: number) {
     // At a shared vertex a tram can cross a railway, but cannot take its track.
-    const id = (kind === 'tram' ? 'tram:' : '') + this.key(position);
+    const key = (kind === 'tram' ? 'tram:' : '') + this.key(position);
+    let id = key;
     let node = this.nodes.get(id);
-    if (!node) this.nodes.set(id, node = { id, position, kind, links: new Set() });
+    // A crossing in plan is not a switch between the bridge and the line below.
+    // Keep the original id for tracks uploaded before terrain was available.
+    if (altitude != null) {
+      for (let layer = 1; node?.altitude != null && Math.abs(altitude-node.altitude) > TRACK_LEVEL_TOLERANCE; layer++) {
+        // Bound work on conflicting uploads at a single coordinate.
+        if (layer >= 4) return;
+        id = key + '/' + layer;
+        node = this.nodes.get(id);
+      }
+    }
+    if (!node) this.nodes.set(id, node = { id, position, kind, links: new Set(), altitude });
+    else node.altitude ??= altitude;
     return node;
   }
 
-  addSegment([kind, a, b]: RailSegment) {
-    const start = this.node(kind, a), end = this.node(kind, b);
-    if (start === end) return;
+  addSegment([kind, a, b, low, high]: RailSegment) {
+    const start = this.node(kind, a, low), end = this.node(kind, b, high);
+    if (!start || !end || start === end) return;
+    if (low == null || high == null) {
+      if (start.links.has(end.id)) return;
+      (start.provisional ??= new Set()).add(end.id);
+      (end.provisional ??= new Set()).add(start.id);
+    } else {
+      // When late terrain assigns a different level, retire the temporary
+      // edge. Keeping both would still create a switch to the deck below.
+      const base = (n: Node) => n.id.includes('/') ? this.nodes.get(n.id.split('/')[0]) : n;
+      const x = base(start), y = base(end);
+      if (x && y && x.provisional?.delete(y.id)) {
+        y.provisional?.delete(x.id);
+        x.links.delete(y.id);
+        y.links.delete(x.id);
+      }
+    }
     start.links.add(end.id);
     end.links.add(start.id);
   }
@@ -85,7 +152,11 @@ export class RailNetwork {
   pruneOutside(centers: Position[], radius: number) {
     for (const [id, node] of this.nodes) {
       if (centers.some(center => meters(center, node.position) <= radius)) continue;
-      for (const link of node.links) this.nodes.get(link)?.links.delete(id);
+      for (const link of node.links) {
+        const other = this.nodes.get(link);
+        other?.links.delete(id);
+        other?.provisional?.delete(id);
+      }
       this.nodes.delete(id);
     }
   }
@@ -246,6 +317,13 @@ export class TrainTraffic {
   private serial = 0;
   private spawnClock = 0;
   private trafficClock = 0;
+  private holes: readonly TrackHole[] = [];
+  trackAltitude?: (position: Position, trainId: string, lead: number) => number | null;
+
+  setTrackHoles(holes: readonly TrackHole[]) {
+    this.holes = holes;
+    this.trafficClock = 0;
+  }
   /** online: the server's cars as drawn now (null: we run our own trains) */
   private remote: CarPose[] | null = null;
   /** the server's last packets, by its clock (ms) */
@@ -509,11 +587,86 @@ export class TrainTraffic {
   /** derailed trains still ablaze, for the sound and the like */
   get wrecks() { return this.trains.filter((t) => t.wreck).length; }
 
+  /** Distance from the leading nose to the first cut rail, including a hole
+   * that just opened under the consist. Use the actual track through bends. */
+  private holeClearance(train: Train) {
+    if (!this.holes.length) return Infinity;
+    const tail = train.head - this.length(train);
+    const lead = train.reversed ? train.cars - 1 : 0;
+    for (let k = 1; k < train.cum.length; k++) {
+      const start = train.cum[k - 1], end = train.cum[k];
+      if (end < tail || end <= start) continue;
+      if (start - train.head > LOOK) break;
+      const a = train.points[k - 1], b = train.points[k];
+      const scale = METERS_PER_DEGREE * Math.cos(a[1] * Math.PI / 180);
+      const dx = (b[0] - a[0]) * scale, dy = (b[1] - a[1]) * METERS_PER_DEGREE;
+      const length = Math.hypot(dx, dy);
+      if (!length) continue;
+      let first = Infinity;
+      for (const hole of this.holes) {
+        const x = (hole.position[0] - a[0]) * scale, y = (hole.position[1] - a[1]) * METERS_PER_DEGREE;
+        const side = (x * dy - y * dx) / length;
+        const half2 = hole.radius ** 2 - side ** 2;
+        if (half2 <= 0) continue;
+        const along = (x * dx + y * dy) / length, half = Math.sqrt(half2);
+        let enter = Math.max(0, tail - start, along - half);
+        let leave = Math.min(length, along + half);
+        if (enter > leave) continue;
+        // Intersect the actual length of rail inside the cut with the height band.
+        // On a grade the closest point to the centre may be on the wrong level.
+        const fitted = hole.rim && hole.rimRise;
+        if (!this.trackAltitude && !fitted) {
+          const low = this.network.nodes.get(train.path[k - 1])?.altitude;
+          const high = this.network.nodes.get(train.path[k])?.altitude;
+          if (low != null && high != null) {
+            const delta = hole.altitude - low, rise = high - low;
+            if (!rise) {
+              if (Math.abs(delta) > TRACK_LEVEL_TOLERANCE) continue;
+            } else {
+              const center = length * delta / rise, reach = length * TRACK_LEVEL_TOLERANCE / Math.abs(rise);
+              enter = Math.max(enter, center - reach);
+              leave = Math.min(leave, center + reach);
+              if (enter > leave) continue;
+            }
+          }
+        }
+        if (hole.rim) {
+          enter = rimEntry(hole.rim, x, y, dx / length, dy / length, enter, leave);
+          if (!Number.isFinite(enter)) continue;
+        }
+        if (!this.trackAltitude && !fitted) {
+          first = Math.min(first, start + enter - train.head);
+          continue;
+        }
+        // Usually one sample at the lip suffices. If the track crosses a
+        // different grade, look inside the fitted fan up to the far edge.
+        const steps = fitted ? Math.ceil(leave - enter) : 0;
+        for (let i = 0; i <= steps; i++) {
+          const d = steps ? enter + (leave - enter) * i / steps : enter;
+          const t = (fitted ? d : Math.max(enter, Math.min(leave, along))) / length;
+          const rise = fitted ? fanRise(hole.rim!, fitted, dx*t-x, dy*t-y) : 0;
+          if (rise == null) continue;
+          let level = this.trackAltitude?.([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], train.id, lead);
+          if (level == null) {
+            const aHeight = this.network.nodes.get(train.path[k - 1])?.altitude;
+            const bHeight = this.network.nodes.get(train.path[k])?.altitude;
+            if (aHeight != null && bHeight != null) level = aHeight + (bHeight - aHeight) * t;
+          }
+          if (level != null && Math.abs(level - hole.altitude - rise) > TRACK_LEVEL_TOLERANCE) continue;
+          first = Math.min(first, start + d - train.head);
+          break;
+        }
+      }
+      if (first < Infinity) return Math.max(0, first - 2);
+    }
+    return Infinity;
+  }
+
   /** Only prepare geometry for trains close enough to interact, a few times a second. */
   private checkTraffic() {
     const trains = this.trains;
     for (const train of trains) {
-      train.clearance = Infinity;
+      train.clearance = this.holeClearance(train);
       train.giveWay = false;
     }
     if (trains.length < 2) return;
@@ -668,11 +821,13 @@ export class TrainTraffic {
     this.extend(train, length + 120);
     if (train.cum[train.cum.length - 1] < length + 60) return; // too short a stretch
     train.head = length;
+    if (this.holeClearance(train) === 0) return;
     // the whole train must start out of sight, clear of other trains
     const body = [this.at(train, 0), this.at(train, length / 2), this.at(train, length)];
     if (!body.every((p) => meters(player, p) >= HIDDEN || (meters(player, p) > 350 && meters(player, p) < HIDDEN_SPAWN && hidden(p)))) return;
     for (const p of body) if (poses.some((car) => meters(car.front, p) < 400 || meters(car.back, p) < 400)) return;
     this.trains.push(train);
+    this.trafficClock = 0;
     return true;
   }
 

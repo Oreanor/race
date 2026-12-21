@@ -175,11 +175,17 @@ test('one pitched roof in world coordinates, including the visible ridge and col
   const whole = buildTile(rectangle('building',4076,1000,4116,1026,8192), parent, opts);
   const reference = whole.footprints.roofs;
   assert.ok(reference[6] > 0);
+  assert.equal(whole.footprints.welds,undefined);
+  let weld;
   for (const [i,part] of parts.entries()) {
     const data = buildTile(part.buffer, part.tile, {
       ...opts, buildingAssemblies:assembleBuildings(i ? parts.slice().reverse() : parts, part.tile),
     });
     const roof = data.footprints.roofs;
+    const key = data.footprints.welds?.get(0);
+    assert.ok(key);
+    if (i===0) weld=key;
+    else assert.equal(key,weld,'both orders of the source tiles must preserve the shared damage key');
     for (let j=0; j<8; j++) {
       const world = roof[j] + (j===2 || j===4 ? i*tileSpan(14) : 0);
       assert.ok(Math.abs(world-reference[j])<0.005, JSON.stringify({i,j,world,ref:reference[j]}));

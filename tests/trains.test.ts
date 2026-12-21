@@ -1,6 +1,9 @@
 import { test } from 'node:test';
+import { TrackDecks } from '../server/TrackDecks.ts';
+import { buildRoadSurface } from '../src/world3d/tiles/roadSurface.ts';
+import { tileAt, tileCorner, tileSpan, mercatorX, mercatorY } from '../src/world3d/mercator.ts';
 import assert from 'node:assert/strict';
-import { RailNetwork, TrainTraffic, trackKind } from '../src/game/Trains.ts';
+import { RailNetwork, TrainTraffic, trackKind, sharedTrackHole, type TrackHole } from '../src/game/Trains.ts';
 
 const M = 111319.49;
 const point = (x: number, y = 0): [number, number] => [x / M, y / M];
@@ -32,7 +35,9 @@ test('trains on one track never run into each other', () => {
       closest = Math.min(closest, d);
     }
   }
-  assert.ok(traffic.trains.length >= 2, 'several trains were running');
+  // Trains leave the simulation in the haze. Require an actual pair of
+  // different trains in the distance checks, even if one has since left.
+  assert.ok(Number.isFinite(closest), 'several trains were running together');
   assert.ok(closest > 10, `trains came ${closest.toFixed(1)} m close`);
 });
 
@@ -92,6 +97,132 @@ test('a tram on a short loop keeps running, including across a railway vertex', 
     assert.ok(!tram.reversed && traffic.trains[0].speed > 8);
     assert.ok(Math.abs(tram.front[1] * M) <= 40.01);
   }
+});
+
+test('server track heights separate a bridge from the switch below and stop only the cut line', t => {
+  t.mock.method(Math,'random',()=>0);
+  for (const height of [0,12]) {
+    const network = new RailNetwork();
+    const mid = point(0);
+    network.addSegment(['rail', point(-700), mid, height, height]);
+    // Load the lower/upper crossing before its terrain. The first spawn
+    // remains the west end of the horizontal line in both scenarios.
+    network.addSegment(['rail', point(0,-700), mid]);
+    network.addSegment(['rail', mid, point(700), height, height]);
+    network.addSegment(['rail', point(0,-700), mid, 12-height, 12-height]);
+    network.addSegment(['rail', mid, point(0,700), 12-height, 12-height]);
+    network.addSegment(['rail', mid, point(0,700), 12-height, 12-height]);
+    const crossing = [...network.nodes.values()].filter(n=>n.position === mid);
+    assert.deepEqual(crossing.map(n=>n.links.size), [2,2]);
+    const traffic = new TrainTraffic(network,{rail:1,tram:0});
+    traffic.setTrackHoles([{position:mid,altitude:12,radius:10}]);
+    for (let i=0;i<420;i++) traffic.update(.1,point(0),()=>true);
+    const [x,y] = traffic.poses()[0].front;
+    assert.equal(y,0);
+    if (height === 12) assert.ok(Math.abs(x*M+12)<.1);
+    else assert.ok(x*M>20);
+  }
+});
+
+test('a grade, a fitted rim and a parallel track outside the untrimmed deck fan', t => {
+  t.mock.method(Math,'random',()=>0);
+  const stop = (hole: TrackHole, terrain?: (p:[number,number])=>number) => {
+    const network = new RailNetwork();
+    // At x=-340 the grade is at 8 m. It climbs 1 m per 10 m.
+    network.addSegment(['rail', point(-700), point(700), -28,112]);
+    const traffic = new TrainTraffic(network,{rail:1,tram:0});
+    traffic.trackAltitude = terrain;
+    traffic.setTrackHoles([hole]);
+    for (let i=0;i<420;i++) traffic.update(.1,point(0),()=>true);
+    return traffic.poses()[0].front[0]*M;
+  };
+  const upper = sharedTrackHole({id:1,position:point(-340),altitude:10});
+  assert.ok(Math.abs(stop(upper)+337)<.1,'first matching height at x=-335, 2 m stopping margin');
+  assert.ok(stop({...upper,altitude:12})>-300,'whole chord below the upper level');
+  assert.ok(stop({...upper,position:point(-340,10.05),altitude:8})>-300,'outside the polygon but inside the circle');
+  const deck: TrackHole = {position:point(-340),altitude:8,radius:11,
+    rim:[[-9,-4],[9,-4],[9,4],[-9,4]],rimRise:[-1.8,1.8,1.8,-1.8]};
+  assert.ok(Math.abs(stop(deck,p=>8+.2*(p[0]*M+340))+351)<.1);
+  assert.ok(Math.abs(stop({...deck,altitude:10})+351)<.1,'relay uses lip height on a sloped deck');
+  assert.ok(stop({...deck,altitude:13})>-300,'relay clears a parallel lower line');
+  const crossing = stop(deck,()=>8);
+  assert.ok(crossing>=-349.6 && crossing<-348.4,'the level first matches inside the fan');
+  assert.ok(stop(deck,()=>13)>-300,'the rail never reaches the fitted cut');
+});
+
+test('parallel decks at one elevation only block the track on the fitted deck', t => {
+  t.mock.method(Math,'random',()=>0);
+  const hole = {id:1,position:point(-340,100),altitude:8};
+  const decks = new TrackDecks();
+  assert.deepEqual(decks.fit(hole),sharedTrackHole(hole));
+  const tile=tileAt(...hole.position,14), [cx,cy]=tileCorner(tile);
+  const x=mercatorX(hole.position[0])-cx, z=cy-mercatorY(hole.position[1]);
+  function deck(offset: number) {
+    const a=z-offset-3, b=z-offset+3;
+    return [x-50,8,a, x+50,8,a, x+50,8,b, x-50,8,a, x+50,8,b, x-50,8,b];
+  }
+  decks.add(tile.x,tile.y,buildRoadSurface(Float32Array.of(...deck(0),...deck(7))));
+  const fitted=decks.fit(hole);
+  assert.ok(fitted.rimRise && fitted.rim!.every(p=>Math.abs(p[1])<=3.01));
+  assert.equal(decks.fit({...hole,altitude:0}).rimRise,undefined);
+  function run(offset: number, hole: TrackHole) {
+    const network = new RailNetwork();
+    network.addSegment(['rail', point(-700,100+offset),point(700,100+offset),8,8]);
+    const traffic = new TrainTraffic(network,{rail:1,tram:0});
+    traffic.setTrackHoles([hole]);
+    const tick = () => traffic.update(.1,point(0),()=>true);
+    for (let i=0;i<420;i++) tick();
+    const front = traffic.poses()[0].front[0]*M;
+    traffic.setTrackHoles([]);
+    for (let i=0;i<140;i++) tick();
+    assert.ok(traffic.poses()[0].front[0]*M > -330);
+    return front;
+  }
+  assert.ok(Math.abs(run(0,fitted)+342+fitted.radius)<.1);
+  assert.ok(run(7,fitted)>-300);
+  assert.ok(run(7,sharedTrackHole(hole))<-340);
+});
+
+test('a crater crosses a trusted tile seam but stops at a mapped gap or a deck on another level', () => {
+  const decks = new TrackDecks(), span = tileSpan(14);
+  const slab = (x: number, y: number) => buildRoadSurface(Float32Array.of(
+    x,y,90, x+30,y,90, x+30,y,110, x,y,90, x+30,y,110, x,y,110));
+  const hole = {id:1,position:point(-2,-100),altitude:8};
+  decks.add(8191,8192,slab(span-30,8));
+  assert.equal(decks.fit(hole).rimRise,undefined);
+  decks.add(8192,8192,slab(0,8));
+  const through=decks.fit(hole);
+  assert.ok(through.rimRise && Math.abs(through.rim![9][0]-through.radius)<.001);
+  for (const other of [slab(0,18),slab(.9,8),buildRoadSurface(new Float32Array())]) {
+    decks.add(8192,8192,other);
+    const clipped=decks.fit(hole);
+    assert.ok(clipped.rimRise && Math.abs(clipped.rim![9][0]-2)<.03);
+  }
+});
+
+test('a worm crater cuts a track between nodes until removed, only at the same level', t => {
+  t.mock.method(Math, 'random', () => 0);
+  const network = new RailNetwork();
+  network.addSegment(['rail', point(-700), point(700)]);
+  const traffic = new TrainTraffic(network, { rail: 1, tram: 0 });
+  traffic.trackAltitude = () => 8;
+  const tick = (dt: number) => traffic.update(dt, point(0), () => true);
+  tick(0);
+  assert.equal(traffic.trains.length, 1);
+  const front = () => traffic.poses()[0].front[0] * M;
+  const hole = { position: point(-340), altitude: 8, radius: 10 };
+  traffic.setTrackHoles([hole, { ...hole, position: point(-500), altitude: 0 },
+    { ...hole, position: point(-440, 6), rim: [[-8, -3], [8, -3], [8, 3], [-8, 3]] }]);
+  for (let i = 0; i < 460; i++) tick(0.1);
+  assert.ok(Math.abs(front() + 352) < 0.1, 'stops short of the near rim, ignoring the hole below');
+  assert.equal(traffic.trains[0].speed, 0);
+  traffic.setTrackHoles([]);
+  for (let i = 0; i < 140; i++) tick(0.1);
+  assert.ok(front() > -330);
+  const stopped = front();
+  traffic.setTrackHoles([{ ...hole, position: point(stopped - 15) }]);
+  tick(0.1);
+  assert.equal(front(), stopped, 'a new crater under a car takes effect on the next step');
 });
 
 test('two trains clear merges, crossings and opposing traffic without blocking adjacent tracks', t => {

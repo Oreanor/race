@@ -103,6 +103,21 @@ function musicPlayer(t) {
   } };
 }
 
+test('Chaos loops the finale track without loading dragon lines for other beasts', t => {
+  const { sound } = musicPlayer(t);
+  const voice = t.mock.method(sound, 'prepareVoice', () => {});
+  sound.fightMusic('dragon', false);
+  const track = sound.music.element;
+  assert.match(track.src, /\/music\/warehouse-ostinato\.mp3$/);
+  assert.equal(track.loop, true);
+  assert.equal(track.paused, false);
+  assert.equal(voice.mock.callCount(), 0);
+  sound.fightMusic(null);
+  sound.fightMusic('dragon');
+  assert.equal(sound.music.element.src, track.src);
+  assert.equal(voice.mock.callCount(), 1);
+});
+
 test('a fight resumes the same track only when the game is unpaused and visible', t => {
   const { sound, hide } = musicPlayer(t);
   sound.fightMusic('future');

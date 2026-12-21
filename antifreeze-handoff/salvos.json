@@ -1,0 +1,1206 @@
+{
+  "flags": "--panorama --dragon-fire --salvos --render --gpu --gl-stalls --slow --destruction-shots=tmp",
+  "nightControl": "--salvo-trials runs after fire4 and before shot, excluded from frame statistics.",
+  "units": "ms. frame, submit and gpu are [median,p95,max]. gpu is a moving measurement. switches is material transitions on the third frame. queue counts prior frames with outstanding fence at tick start, not duration blocked.",
+  "trial": "Alternating on the same scene. results are [median CPU submit, median GPU time, queries]. changes.useProgram counts actual program switches. HDR pixels above 0.02 in any RGB channel. Different live runs are not paired.",
+  "entries": [
+    {
+      "run": "before night",
+      "idle": {
+        "n": 55,
+        "frame": [
+          60.3,
+          71.8,
+          90.9
+        ],
+        "gpu": [
+          47.39,
+          50.38,
+          50.38
+        ],
+        "submit": [
+          31.9,
+          37.3,
+          39.3
+        ],
+        "queue": {
+          "1": 53,
+          "2": 2
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 108,
+        "switches": 222
+      },
+      "fire": {
+        "n": 41,
+        "frame": [
+          81.5,
+          104.1,
+          118.1
+        ],
+        "gpu": [
+          57.43,
+          65.57,
+          65.57
+        ],
+        "submit": [
+          37.2,
+          43.9,
+          46.1
+        ],
+        "queue": {
+          "1": 41
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 48,
+        "switches": 249
+      },
+      "fire2": {
+        "n": 43,
+        "frame": [
+          77.4,
+          89.2,
+          91.4
+        ],
+        "gpu": [
+          59.31,
+          62.81,
+          62.81
+        ],
+        "submit": [
+          37.7,
+          43.4,
+          46.1
+        ],
+        "queue": {
+          "1": 43
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 16.9,
+        "switches": 285
+      },
+      "fire3": {
+        "n": 37,
+        "frame": [
+          87.3,
+          122.9,
+          132.9
+        ],
+        "gpu": [
+          58.45,
+          61.05,
+          61.05
+        ],
+        "submit": [
+          41.9,
+          58.2,
+          79.7
+        ],
+        "queue": {
+          "1": 37
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 58.3,
+        "switches": 287
+      },
+      "fire4": {
+        "n": 35,
+        "frame": [
+          96.8,
+          116.9,
+          117.1
+        ],
+        "gpu": [
+          53.41,
+          64.13,
+          64.13
+        ],
+        "submit": [
+          44.6,
+          64.2,
+          66.7
+        ],
+        "queue": {
+          "1": 35
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 23.6,
+        "switches": 284
+      },
+      "repeats": {
+        "n": 115,
+        "frame": [
+          85.1,
+          113.5,
+          132.9
+        ],
+        "gpu": [
+          57.47,
+          64.13,
+          64.13
+        ],
+        "submit": [
+          39.6,
+          61.6,
+          79.7
+        ],
+        "queue": {
+          "1": 115
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 58.3,
+        "switches": 285
+      },
+      "slow": [
+        {
+          "phase": "fire3",
+          "time": 132.9,
+          "draw": 79.7,
+          "layers": 20.2,
+          "game": 18.5,
+          "gap": 11.2,
+          "pending": 1,
+          "oldest": 19.6,
+          "gl": 0
+        },
+        {
+          "phase": "fire3",
+          "time": 122.9,
+          "draw": 37.5,
+          "layers": 16.8,
+          "game": 7.5,
+          "gap": 58.4,
+          "pending": 1,
+          "oldest": 10.5,
+          "gl": 0
+        },
+        {
+          "phase": "fire",
+          "time": 118.1,
+          "draw": 42.3,
+          "layers": 15.6,
+          "game": 8.9,
+          "gap": 48.1,
+          "pending": 1,
+          "oldest": 11.7,
+          "gl": 0
+        },
+        {
+          "phase": "fire4",
+          "time": 117.1,
+          "draw": 66.7,
+          "layers": 19.2,
+          "game": 12.6,
+          "gap": 13.8,
+          "pending": 1,
+          "oldest": 12.9,
+          "gl": 0
+        }
+      ],
+      "glOver5": []
+    },
+    {
+      "run": "after night with trace-gaps",
+      "idle": {
+        "n": 58,
+        "frame": [
+          55.7,
+          81.9,
+          100
+        ],
+        "gpu": [
+          30.87,
+          32.83,
+          32.83
+        ],
+        "submit": [
+          29.2,
+          44,
+          65.2
+        ],
+        "queue": {
+          "0": 3,
+          "1": 55
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 17.2,
+        "switches": 213
+      },
+      "fire": {
+        "n": 40,
+        "frame": [
+          65.6,
+          113.5,
+          365.5
+        ],
+        "gpu": [
+          38.95,
+          101.88,
+          101.88
+        ],
+        "submit": [
+          32.1,
+          42.9,
+          124.8
+        ],
+        "queue": {
+          "0": 1,
+          "1": 39
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 215.3,
+        "switches": 242
+      },
+      "fire2": {
+        "n": 47,
+        "frame": [
+          70.1,
+          91.6,
+          103
+        ],
+        "gpu": [
+          39.14,
+          41.62,
+          41.62
+        ],
+        "submit": [
+          34.5,
+          46.2,
+          48.5
+        ],
+        "queue": {
+          "0": 4,
+          "1": 43
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 20.4,
+        "switches": 276
+      },
+      "fire3": {
+        "n": 47,
+        "frame": [
+          70.6,
+          84.6,
+          96.1
+        ],
+        "gpu": [
+          39.95,
+          47.45,
+          47.45
+        ],
+        "submit": [
+          33.6,
+          44.2,
+          51.9
+        ],
+        "queue": {
+          "0": 1,
+          "1": 46
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 19.3,
+        "switches": 284
+      },
+      "fire4": {
+        "n": 47,
+        "frame": [
+          71.5,
+          82.2,
+          132.8
+        ],
+        "gpu": [
+          39.29,
+          43.85,
+          43.85
+        ],
+        "submit": [
+          32.9,
+          43.2,
+          78.7
+        ],
+        "queue": {
+          "0": 2,
+          "1": 45
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 18.1,
+        "switches": 285
+      },
+      "repeats": {
+        "n": 141,
+        "frame": [
+          70.6,
+          85.3,
+          132.8
+        ],
+        "gpu": [
+          39.14,
+          46.93,
+          47.45
+        ],
+        "submit": [
+          33.8,
+          43.9,
+          78.7
+        ],
+        "queue": {
+          "0": 7,
+          "1": 134
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 20.4,
+        "switches": 276
+      },
+      "slow": [
+        {
+          "phase": "fire",
+          "time": 365.5,
+          "draw": 118,
+          "layers": 136.4,
+          "game": 36.6,
+          "gap": 56.2,
+          "pending": 1,
+          "oldest": 215.3,
+          "gl": 0
+        },
+        {
+          "phase": "fire",
+          "time": 240.3,
+          "draw": 124.8,
+          "layers": 61.6,
+          "game": 24.8,
+          "gap": 21.1,
+          "pending": 1,
+          "oldest": 56,
+          "gl": 0
+        },
+        {
+          "phase": "fire4",
+          "time": 132.8,
+          "draw": 78.7,
+          "layers": 8.1,
+          "game": 25.9,
+          "gap": 17.2,
+          "pending": 1,
+          "oldest": 11.3,
+          "gl": 0
+        },
+        {
+          "phase": "fire",
+          "time": 113.5,
+          "draw": 42.9,
+          "layers": 36.6,
+          "game": 10.9,
+          "gap": 16.6,
+          "pending": 1,
+          "oldest": 21.1,
+          "gl": 0
+        }
+      ],
+      "trial": {
+        "pixels": {
+          "before": {
+            "diff": 0,
+            "max": 0,
+            "mean": 0,
+            "above": 0,
+            "count": 1003464,
+            "calls": 545,
+            "triangles": 1494585,
+            "changes": {
+              "useProgram": 219,
+              "bindTexture": 196,
+              "bindVertexArray": 449,
+              "activeTexture": 143,
+              "uniformMatrix4fv": 570
+            }
+          },
+          "after": {
+            "diff": 792,
+            "max": 0.2420654296875,
+            "mean": 0.000007336562770099531,
+            "above": 92,
+            "count": 1003464,
+            "calls": 545,
+            "triangles": 1494585,
+            "changes": {
+              "useProgram": 93,
+              "bindTexture": 196,
+              "bindVertexArray": 423,
+              "activeTexture": 143,
+              "uniformMatrix4fv": 570
+            }
+          }
+        },
+        "results": {
+          "before": [
+            38.3,
+            32.53,
+            31
+          ],
+          "after": [
+            37.9,
+            29.75,
+            31
+          ]
+        }
+      },
+      "glOver5": [
+        {
+          "phase": "begin",
+          "name": "drawElements",
+          "ms": 6.4,
+          "layer": "vehicle",
+          "slot": 2,
+          "names": [],
+          "material": "MeshPhongMaterial",
+          "prior": 2458,
+          "pending": 1
+        },
+        {
+          "phase": "shot2",
+          "name": "bindTexture",
+          "ms": 6.4,
+          "layer": "vehicle",
+          "slot": 0,
+          "names": [
+            "batchMatrix"
+          ],
+          "material": "MeshPhongMaterial",
+          "prior": 2131,
+          "pending": 1
+        }
+      ]
+    },
+    {
+      "run": "after night repeat",
+      "idle": {
+        "n": 97,
+        "frame": [
+          33.7,
+          43.7,
+          51.6
+        ],
+        "gpu": [
+          19.04,
+          21.72,
+          21.72
+        ],
+        "submit": [
+          10.1,
+          21.6,
+          31.8
+        ],
+        "queue": {
+          "1": 97
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 15.8,
+        "switches": 230
+      },
+      "fire": {
+        "n": 85,
+        "frame": [
+          39.5,
+          51.3,
+          60.8
+        ],
+        "gpu": [
+          20.65,
+          21.77,
+          22.79
+        ],
+        "submit": [
+          10.7,
+          22.2,
+          30.2
+        ],
+        "queue": {
+          "0": 2,
+          "1": 83
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 15.7,
+        "switches": 249
+      },
+      "fire2": {
+        "n": 81,
+        "frame": [
+          41.1,
+          50.3,
+          62.1
+        ],
+        "gpu": [
+          22.27,
+          26.69,
+          26.69
+        ],
+        "submit": [
+          12.3,
+          19.3,
+          23.5
+        ],
+        "queue": {
+          "0": 2,
+          "1": 79
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 19,
+        "switches": 282
+      },
+      "fire3": {
+        "n": 51,
+        "frame": [
+          43.7,
+          212.2,
+          239.9
+        ],
+        "gpu": [
+          26.6,
+          103.29,
+          103.29
+        ],
+        "submit": [
+          13,
+          92.5,
+          113.1
+        ],
+        "queue": {
+          "0": 3,
+          "1": 47,
+          "2": 1
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 65.5,
+        "switches": 281
+      },
+      "fire4": {
+        "n": 78,
+        "frame": [
+          41.9,
+          60.2,
+          77
+        ],
+        "gpu": [
+          26.83,
+          35.77,
+          41.11
+        ],
+        "submit": [
+          15.5,
+          30.6,
+          35.9
+        ],
+        "queue": {
+          "1": 69,
+          "2": 3,
+          "3": 4,
+          "4": 2
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 93.5,
+        "switches": 280
+      },
+      "repeats": {
+        "n": 210,
+        "frame": [
+          41.7,
+          77,
+          239.9
+        ],
+        "gpu": [
+          26.13,
+          41.11,
+          103.29
+        ],
+        "submit": [
+          13.2,
+          36,
+          113.1
+        ],
+        "queue": {
+          "0": 5,
+          "1": 195,
+          "2": 4,
+          "3": 4,
+          "4": 2
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 93.5,
+        "switches": 282
+      },
+      "slow": [
+        {
+          "phase": "fire3",
+          "time": 239.9,
+          "draw": 113.1,
+          "layers": 44,
+          "game": 28.8,
+          "gap": 41.9,
+          "pending": 1,
+          "oldest": 37.9,
+          "gl": 0
+        },
+        {
+          "phase": "fire3",
+          "time": 231.6,
+          "draw": 89.4,
+          "layers": 62.7,
+          "game": 28.6,
+          "gap": 38.2,
+          "pending": 1,
+          "oldest": 34.7,
+          "gl": 0
+        },
+        {
+          "phase": "fire3",
+          "time": 212.2,
+          "draw": 95.3,
+          "layers": 37.9,
+          "game": 33.9,
+          "gap": 37.3,
+          "pending": 1,
+          "oldest": 41.7,
+          "gl": 0
+        },
+        {
+          "phase": "fire3",
+          "time": 186,
+          "draw": 78.1,
+          "layers": 38.7,
+          "game": 23.7,
+          "gap": 32.3,
+          "pending": 1,
+          "oldest": 37,
+          "gl": 0
+        }
+      ],
+      "trial": {
+        "pixels": {
+          "before": {
+            "diff": 0,
+            "max": 0,
+            "mean": 0,
+            "above": 0,
+            "count": 1003464,
+            "calls": 486,
+            "triangles": 1501602,
+            "changes": {
+              "useProgram": 200,
+              "bindTexture": 165,
+              "bindVertexArray": 414,
+              "activeTexture": 111,
+              "uniformMatrix4fv": 465
+            }
+          },
+          "after": {
+            "diff": 805,
+            "max": 0.3758544921875,
+            "mean": 0.00000815576180779701,
+            "above": 91,
+            "count": 1003464,
+            "calls": 486,
+            "triangles": 1501602,
+            "changes": {
+              "useProgram": 77,
+              "bindTexture": 165,
+              "bindVertexArray": 385,
+              "activeTexture": 111,
+              "uniformMatrix4fv": 465
+            }
+          }
+        },
+        "results": {
+          "before": [
+            25.1,
+            23.94,
+            31
+          ],
+          "after": [
+            24.8,
+            23.49,
+            31
+          ]
+        }
+      },
+      "glOver5": []
+    },
+    {
+      "run": "after day without WEBGL_multi_draw",
+      "idle": {
+        "n": 61,
+        "frame": [
+          54.4,
+          66.3,
+          78.4
+        ],
+        "gpu": [
+          40.54,
+          43.56,
+          43.56
+        ],
+        "submit": [
+          28.2,
+          33.4,
+          35.6
+        ],
+        "queue": {
+          "1": 58,
+          "2": 3
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 74.1,
+        "switches": 214
+      },
+      "fire": {
+        "n": 48,
+        "frame": [
+          70.9,
+          82.3,
+          92.6
+        ],
+        "gpu": [
+          48.66,
+          50.55,
+          50.55
+        ],
+        "submit": [
+          35,
+          41.4,
+          45.4
+        ],
+        "queue": {
+          "0": 1,
+          "1": 47
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 13.5,
+        "switches": 236
+      },
+      "fire2": {
+        "n": 48,
+        "frame": [
+          69.1,
+          78.9,
+          85.1
+        ],
+        "gpu": [
+          50.16,
+          52.14,
+          52.14
+        ],
+        "submit": [
+          35.3,
+          40.2,
+          41.2
+        ],
+        "queue": {
+          "0": 2,
+          "1": 46
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 14.5,
+        "switches": 272
+      },
+      "fire3": {
+        "n": 48,
+        "frame": [
+          69.6,
+          82,
+          89.3
+        ],
+        "gpu": [
+          49.03,
+          50.88,
+          50.88
+        ],
+        "submit": [
+          34.7,
+          39.8,
+          40.2
+        ],
+        "queue": {
+          "1": 48
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 14.1,
+        "switches": 270
+      },
+      "fire4": {
+        "n": 46,
+        "frame": [
+          71.5,
+          87.7,
+          97.3
+        ],
+        "gpu": [
+          49.47,
+          52.12,
+          53.34
+        ],
+        "submit": [
+          34,
+          45.5,
+          50.1
+        ],
+        "queue": {
+          "0": 3,
+          "1": 43
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 19.9,
+        "switches": 267
+      },
+      "repeats": {
+        "n": 142,
+        "frame": [
+          70.3,
+          83.8,
+          97.3
+        ],
+        "gpu": [
+          49.28,
+          52.14,
+          53.34
+        ],
+        "submit": [
+          34.6,
+          41.5,
+          50.1
+        ],
+        "queue": {
+          "0": 5,
+          "1": 137
+        },
+        "waitCount": 0,
+        "waitMs": 0,
+        "maxPendingAge": 19.9,
+        "switches": 272
+      },
+      "slow": [
+        {
+          "phase": "fire4",
+          "time": 97.3,
+          "draw": 41.5,
+          "layers": 22.7,
+          "game": 14.8,
+          "gap": 9.3,
+          "pending": 1,
+          "oldest": 9.7,
+          "gl": 0
+        },
+        {
+          "phase": "fire",
+          "time": 92.6,
+          "draw": 45,
+          "layers": 24.6,
+          "game": 4.2,
+          "gap": 5.5,
+          "pending": 1,
+          "oldest": 2.3,
+          "gl": 0
+        },
+        {
+          "phase": "fire",
+          "time": 91.4,
+          "draw": 35.6,
+          "layers": 14.2,
+          "game": 20.5,
+          "gap": 10.1,
+          "pending": 1,
+          "oldest": 5.4,
+          "gl": 0
+        },
+        {
+          "phase": "fire4",
+          "time": 90.8,
+          "draw": 42.8,
+          "layers": 10.2,
+          "game": 9.8,
+          "gap": 18.7,
+          "pending": 1,
+          "oldest": 4.7,
+          "gl": 0
+        }
+      ],
+      "trial": {
+        "pixels": {
+          "before": {
+            "diff": 0,
+            "max": 0,
+            "mean": 0,
+            "above": 0,
+            "count": 1003464,
+            "calls": 874,
+            "triangles": 1473205,
+            "changes": {
+              "useProgram": 209,
+              "bindTexture": 150,
+              "bindVertexArray": 432,
+              "activeTexture": 135,
+              "uniformMatrix4fv": 537
+            }
+          },
+          "after": {
+            "diff": 782,
+            "max": 0.109619140625,
+            "mean": 0.000004454965947177726,
+            "above": 55,
+            "count": 1003464,
+            "calls": 874,
+            "triangles": 1473205,
+            "changes": {
+              "useProgram": 80,
+              "bindTexture": 144,
+              "bindVertexArray": 404,
+              "activeTexture": 129,
+              "uniformMatrix4fv": 537
+            }
+          }
+        },
+        "results": {
+          "before": [
+            37,
+            32.89,
+            31
+          ],
+          "after": [
+            34.4,
+            30.28,
+            31
+          ]
+        }
+      },
+      "glOver5": []
+    }
+  ],
+  "experiments": {
+    "opaque": {
+      "pixels": {
+        "before": {
+          "diff": 0,
+          "max": 0,
+          "mean": 0,
+          "above": 0,
+          "count": 1003464,
+          "calls": 534,
+          "triangles": 1425353,
+          "changes": {
+            "useProgram": 215,
+            "bindTexture": 184,
+            "bindVertexArray": 456,
+            "activeTexture": 135,
+            "uniformMatrix4fv": 574
+          }
+        },
+        "after": {
+          "diff": 858,
+          "max": 0.3759765625,
+          "mean": 0.000007754601682817595,
+          "above": 97,
+          "count": 1003464,
+          "calls": 534,
+          "triangles": 1425353,
+          "changes": {
+            "useProgram": 77,
+            "bindTexture": 173,
+            "bindVertexArray": 421,
+            "activeTexture": 125,
+            "uniformMatrix4fv": 574
+          }
+        }
+      },
+      "results": {
+        "before": [
+          39.5,
+          32.13,
+          31
+        ],
+        "after": [
+          38.1,
+          27.48,
+          31
+        ]
+      }
+    },
+    "cars": {
+      "pixels": {
+        "before": {
+          "diff": 0,
+          "max": 0,
+          "mean": 0,
+          "above": 0,
+          "count": 1003464,
+          "calls": 543,
+          "triangles": 1424783,
+          "changes": {
+            "useProgram": 224,
+            "bindTexture": 187,
+            "bindVertexArray": 467,
+            "activeTexture": 135,
+            "uniformMatrix4fv": 582
+          }
+        },
+        "after": {
+          "diff": 786,
+          "max": 0.3759765625,
+          "mean": 0.00000794091460783362,
+          "above": 82,
+          "count": 1003464,
+          "calls": 543,
+          "triangles": 1424783,
+          "changes": {
+            "useProgram": 89,
+            "bindTexture": 187,
+            "bindVertexArray": 432,
+            "activeTexture": 135,
+            "uniformMatrix4fv": 582
+          }
+        }
+      },
+      "results": {
+        "before": [
+          38.2,
+          30.72,
+          31
+        ],
+        "after": [
+          35.9,
+          28.04,
+          31
+        ]
+      }
+    },
+    "simple": {
+      "pixels": {
+        "before": {
+          "diff": 0,
+          "max": 0,
+          "mean": 0,
+          "above": 0,
+          "count": 1003464,
+          "calls": 538,
+          "triangles": 1424431,
+          "changes": {
+            "useProgram": 219,
+            "bindTexture": 186,
+            "bindVertexArray": 450,
+            "activeTexture": 135,
+            "uniformMatrix4fv": 578
+          }
+        },
+        "after": {
+          "diff": 838,
+          "max": 0.4898681640625,
+          "mean": 0.000007911156240622327,
+          "above": 96,
+          "count": 1003464,
+          "calls": 538,
+          "triangles": 1424431,
+          "changes": {
+            "useProgram": 220,
+            "bindTexture": 186,
+            "bindVertexArray": 450,
+            "activeTexture": 135,
+            "uniformMatrix4fv": 580
+          }
+        }
+      },
+      "results": {
+        "before": [
+          38.1,
+          27.38,
+          31
+        ],
+        "after": [
+          37.7,
+          27.4,
+          31
+        ]
+      }
+    },
+    "noGlow": {
+      "pixels": {
+        "before": {
+          "diff": 0,
+          "max": 0,
+          "mean": 0,
+          "above": 0,
+          "count": 1003464,
+          "calls": 540,
+          "triangles": 1424373,
+          "changes": {
+            "useProgram": 218,
+            "bindTexture": 184,
+            "bindVertexArray": 458,
+            "activeTexture": 135,
+            "uniformMatrix4fv": 580
+          }
+        },
+        "after": {
+          "diff": 3649,
+          "max": 15.19482421875,
+          "mean": 0.007871293379231242,
+          "above": 2860,
+          "count": 1003464,
+          "calls": 539,
+          "triangles": 1424173,
+          "changes": {
+            "useProgram": 218,
+            "bindTexture": 184,
+            "bindVertexArray": 457,
+            "activeTexture": 135,
+            "uniformMatrix4fv": 580
+          }
+        }
+      },
+      "results": {
+        "before": [
+          37.8,
+          32.05,
+          31
+        ],
+        "after": [
+          37.5,
+          33.15,
+          31
+        ]
+      }
+    }
+  },
+  "dayDragonFallback": {
+    "before": [
+      40.7,
+      32.95,
+      31
+    ],
+    "after": [
+      36.2,
+      32.22,
+      31
+    ]
+  }
+}

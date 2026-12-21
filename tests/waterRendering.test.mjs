@@ -98,8 +98,12 @@ test('a high sea cliff keeps its green top and exposes soil only across the oute
   assert.deepEqual(rgb(terrain, 5 * (grid + 1) + 5), [147, 194, 114]);
   assert.ok(cover.ground.length && cover.edge.every(e => e === 0));
   const at = x => cover.ground.findIndex((_, i) => Math.abs(cover.positions[3*i] - x) < 0.001);
-  const lip = at(43), knee = at(45.4), top = at(49);
-  assert.ok(lip >= 0 && knee >= 0 && top >= 0);
+  // The 5 m bank loses 1.8 m over 7.2 m, in three quadratic steps.
+  const lip = at(43), knee = at(45.4), inner = at(47.8), top = at(50.2);
+  assert.ok(lip >= 0 && knee >= 0 && inner >= 0 && top >= 0);
+  for (const [i, height] of [[lip, 3.2], [knee, 4.2], [inner, 4.8], [top, 5]]) {
+    assert.ok(Math.abs(cover.ground[i] - height) < 0.001);
+  }
   assert.deepEqual(rgb(cover, top), [147, 194, 114]);
   assert.ok(rgb(cover, lip)[0] > rgb(cover, lip)[1], 'earth at the edge');
   assert.ok(rgb(cover, knee)[1] > rgb(cover, lip)[1] && rgb(cover, knee)[1] < rgb(cover, top)[1]);
@@ -123,7 +127,7 @@ test('a beach and a cliff can meet in the same terrain cell', () => {
   assert.equal(cover.edge[top], 0);
   assert.ok(cover.edge.some((a, i) => a > 0 && a < 255 && cover.positions[3*i] <= 51), 'grass fades uphill');
   assert.ok(cover.ground.every(h => h >= -1e-5), 'the bevel never cuts the beach below the sea');
-  const wall = terrain.index.filter(i => terrain.positions[3*i] === 43 && Math.abs(terrain.ground[i] - 0.63) < 0.001);
+  const wall = terrain.index.filter(i => terrain.positions[3*i] === 43 && Math.abs(terrain.ground[i] - 0.9 * (1 - 0.36)) < 0.001);
   assert.ok(wall.length > 0, 'wall follows the 0.9 m contour down the bevel');
   for (const i of wall) assert.deepEqual(rgb(terrain, i), [239, 227, 194]);
 });

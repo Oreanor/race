@@ -1,0 +1,25 @@
+.badge, .notice {
+  position: absolute;
+  top: 16px;
+  left: 18px;
+  z-index: 20;
+  pointer-events: auto;
+  background: var(--ui-bg);
+  color: var(--ui-ink);
+  box-shadow: var(--ui-shadow);
+  padding: 8px 14px;
+  border-radius: 22px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font: 600 14px var(--ui-font);
+}
+.badge svg { width: 18px; height: 18px; }
+.badge:hover { background: var(--ui-soft); }
+.notice { left: 50%; transform: translateX(-50%); top: 10px; z-index: 11; pointer-events: none; }
+.badge span, .notice, .error { color: #b04a27; }
+:global([data-theme='night']) :is(.badge span, .notice, .error) { color: #ffb897; }
+.dialog { margin: auto; padding: 0; border: 0; background: transparent; overflow: visible; }
+.dialog::backdrop { background: #10172599; backdrop-filter: blur(4px); }
+.dialog h2 { overflow-wrap: anywhere; }
+.error { margin: 0; font: 600 14px var(--ui-font); }

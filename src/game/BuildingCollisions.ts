@@ -10,6 +10,8 @@ export type BuildingSolid = {
   rings: Polygon;
   crest: number;
   roof: RoofProfile;
+  /** Tile damage can lower a roof before the next rebuild of the local collision grid. */
+  footprint?: { heights: Float32Array; index: number };
   /** a raised part (min_height): open below this height over the crest (m) */
   base?: number;
   /**
@@ -50,9 +52,33 @@ type CollisionPolygon = {
   bounds: number[];
   crest: number;
   roof: RoofProfile;
+  footprint?: BuildingSolid['footprint'];
+  walkHeight?: number;
   base: number;
   bridge?: NonNullable<BuildingSolid['bridge']> & { origin: Point; gradient: Point; across?: Point };
 };
+
+/** Damage flattens the roof, or leaves only a passable outline at zero height. */
+function standing(polygon: CollisionPolygon) {
+  const source = polygon.footprint;
+  if (!source) return true;
+  const height = source.heights[source.index];
+  if (height === 0) return false;
+  if (polygon.roof.surface && polygon.walkHeight != null) {
+    // The highest end is above the nominal wall height even when undamaged.
+    const drop = polygon.walkHeight - height;
+    if (drop > 0) {
+      polygon.walkHeight = height;
+      polygon.roof.eaves -= drop;
+      polygon.roof.peak -= drop;
+      for (let i=2;i<polygon.roof.surface.length;i+=3) polygon.roof.surface[i]-=drop;
+    }
+  } else if (height < polygon.roof.peak) {
+    polygon.roof = { eaves: height, peak: height, half: 0, ridgeA: null, ridgeB: null };
+    polygon.base = 0;
+  }
+  return true;
+}
 
 function inside(point: Point, ring: Point[]) {
   let hit = false;
@@ -208,6 +234,7 @@ export class BuildingCollisions {
 
   /** Belly clears this building at `point` (small margin so we don't clip the skin). */
   private clears(point: Point, polygon: CollisionPolygon, clearance: WallClearance, shift: number, heading: number) {
+    if (!standing(polygon)) return true;
     const body = bare(clearance) ? null : clearance;
     const flat = typeof clearance === 'number' ? clearance : 'ground' in clearance ? clearance.ground : 0;
     if (polygon.bridge) {
@@ -322,7 +349,7 @@ export class BuildingCollisions {
     const gone = new Set<CollisionPolygon>();
     for (const polygon of this.polygons) {
       const [x0, y0, x1, y1] = polygon.bounds;
-      if (polygon.bridge || polygon.base > 0 || polygon.roof.half > 0 || Math.max(x1 - x0, y1 - y0) > 8) continue;
+      if (polygon.bridge || polygon.base > 0 || polygon.roof.half > 0 || polygon.roof.surface || Math.max(x1 - x0, y1 - y0) > 8) continue;
       if (Math.hypot((x0 + x1) / 2 - px, (y0 + y1) / 2 - py) <= radius) gone.add(polygon);
     }
     if (!gone.size) return false;
@@ -374,7 +401,11 @@ export class BuildingCollisions {
       if (x > x1) x1 = x;
       if (y > y1) y1 = y;
     }
-    const roof: RoofProfile = building.roof.hip
+    const surface = building.roof.surface?.slice();
+    if (surface) for (let i=0;i<surface.length;i+=3) {
+      [surface[i],surface[i+1]]=this.local([surface[i],surface[i+1]]);
+    }
+    const roof: RoofProfile = surface ? { ...building.roof, surface } : building.roof.hip
       ? { ...building.roof, ridgeA: building.roof.ridgeA && this.localXZ(building.roof.ridgeA), ridgeB: null }
       : building.roof.half > 0 && building.roof.ridgeA && building.roof.ridgeB
       ? {
@@ -398,7 +429,8 @@ export class BuildingCollisions {
       const length2 = dx * dx + dy * dy || 1;
       bridge = { ...building.bridge, origin, gradient: [dx / length2, dy / length2] };
     }
-    return { rings: localRings, bounds: [x0, y0, x1, y1], crest: building.crest, roof, base: building.base ?? 0, bridge };
+    const walkHeight=surface && building.footprint?.heights[building.footprint.index];
+    return { rings: localRings, bounds: [x0, y0, x1, y1], crest: building.crest, roof, walkHeight, footprint: building.footprint, base: building.base ?? 0, bridge };
   }
 
   /** Highest roof within the contact patch and below the given altitude. */
@@ -409,7 +441,7 @@ export class BuildingCollisions {
       if (polygon.bridge) continue; // decks have road support, and fences are too thin to land on
       const [x0, y0, x1, y1] = polygon.bounds;
       if (point[0] + radius < x0 || point[0] - radius > x1 || point[1] + radius < y0 || point[1] - radius > y1) continue;
-      if (polygon.crest + polygon.roof.eaves > ceiling) continue;
+      if (!standing(polygon) || polygon.crest + polygon.roof.eaves > ceiling) continue;
       const covered = insideSolid(point, polygon.rings);
       let contact = covered ? point : null;
       if (!contact && radius > 0) {
@@ -432,6 +464,42 @@ export class BuildingCollisions {
       if (top <= ceiling && (best == null || top > best)) best = top;
     }
     return best;
+  }
+
+  /** Horizontal contacts for climbing bodies and individual feet. Test the
+   * actual edge and its local height, even for a hand-width parapet. */
+  bridgeWall(from: Position, to: Position, altitude: number) {
+    const [x, y] = this.local(from), [u, v] = this.local(to);
+    const dx = u - x, dy = v - y;
+    let best = Infinity;
+    let hit: { point: Position; altitude: number; top: number; normal: [number, number, number] } | null = null;
+    for (const polygon of this.near([(x + u) / 2, (y + v) / 2], Math.max(Math.abs(dx), Math.abs(dy)) / 2)) {
+      const bridge = polygon.bridge;
+      if (!bridge?.bottom) continue; // excludes fences
+      const [x0, y0, x1, y1] = polygon.bounds;
+      if (Math.max(x, u) < x0 || Math.min(x, u) > x1 || Math.max(y, v) < y0 || Math.min(y, v) > y1) continue;
+      const ring = polygon.rings[0];
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const ax = ring[j][0], ay = ring[j][1], ex = ring[i][0] - ax, ey = ring[i][1] - ay;
+        const det = dx * ey - dy * ex;
+        if (Math.abs(det) < 1e-9) continue;
+        const t = ((ax - x) * ey - (ay - y) * ex) / det;
+        if (t < 0 || t > 1 || t >= best) continue;
+        const s = ((ax - x) * dy - (ay - y) * dx) / det;
+        if (s < 0 || s > 1) continue;
+        const px = x + t * dx, py = y + t * dy;
+        const { origin, gradient, across, third, bottom, top } = bridge;
+        const a = Math.max(0, Math.min(1, (px - origin[0]) * gradient[0] + (py - origin[1]) * gradient[1]));
+        const b = across ? (px - origin[0]) * across[0] + (py - origin[1]) * across[1] : 0;
+        const roof = top[0] + a * (top[1] - top[0]) + (third ? b * (third[1] - top[0]) : 0);
+        const base = bottom[0] + a * (bottom[1] - bottom[0]) + (third ? b * (third[0] - bottom[0]) : 0);
+        if (altitude < base || altitude > roof) continue;
+        const inv = Math.sign(det) / Math.hypot(ex, ey);
+        hit = { point: this.world([px, py]), altitude, top: roof, normal: [-ey * inv, 0, ex * inv] };
+        best = t;
+      }
+    }
+    return hit;
   }
 
   /**
@@ -463,7 +531,7 @@ export class BuildingCollisions {
     const point = this.local(position);
     const parts: { bottom: number; top: number }[] = [];
     for (const polygon of this.near(point, 0)) {
-      if (polygon.bridge || !insideSolid(point, polygon.rings)) continue;
+      if (polygon.bridge || !standing(polygon) || !insideSolid(point, polygon.rings)) continue;
       parts.push({ bottom: polygon.base > 0 ? polygon.crest + polygon.base : -Infinity, top: this.roofAlt(point, polygon) });
     }
     if (!parts.length) return null;
@@ -498,7 +566,7 @@ export class BuildingCollisions {
         if (polygon.bridge) continue;
         const [x0, y0, x1, y1] = polygon.bounds;
         if (point[0] < x0 || point[0] > x1 || point[1] < y0 || point[1] > y1) continue;
-        if (insideSolid(point, polygon.rings)) return true;
+        if (standing(polygon) && insideSolid(point, polygon.rings)) return true;
       }
     }
     return false;

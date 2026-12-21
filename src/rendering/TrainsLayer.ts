@@ -15,6 +15,27 @@ import { asset } from '@/config/basePath';
 // per model part; until a model loads, cars fall back to instanced boxes.
 
 const MAX = 80;
+
+/** Only the live prefix of the train batch changed. An off-screen frame
+ * can skip the upload entirely, so replace any pending range. */
+function updateCars(mesh: THREE.InstancedMesh, count: number) {
+  mesh.count = count;
+  mesh.visible = count > 0;
+  if (!count) return;
+  // The matrices are relative to the moving camera origin. A stale bound
+  // can hide a train after a turn or an LOD swap. Include only live cars.
+  mesh.computeBoundingSphere();
+  const matrix = mesh.instanceMatrix;
+  matrix.clearUpdateRanges();
+  matrix.addUpdateRange(0, count * matrix.itemSize);
+  matrix.needsUpdate = true;
+  const color = mesh.instanceColor;
+  if (color) {
+    color.clearUpdateRanges();
+    color.addUpdateRange(0, count * color.itemSize);
+    color.needsUpdate = true;
+  }
+}
 /** every rail car model is scaled to this height (they keep their proportions; lengths differ) */
 const RAIL_CAR_HEIGHT = 4.3;
 /**
@@ -131,7 +152,6 @@ export function trainsLayer(): MapLayer & {
   const boxes = PARTS.map((part) => {
     const mesh = new THREE.InstancedMesh(box, simpleLit(part.color, uniforms), MAX);
     mesh.count = 0;
-    mesh.frustumCulled = false;
     if (part.tint) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
     scene.add(mesh);
     return mesh;
@@ -192,7 +212,6 @@ export function trainsLayer(): MapLayer & {
         modelMaterials.push(material);
         const instanced = new THREE.InstancedMesh(mesh.geometry, material, MAX);
         instanced.count = 0;
-        instanced.frustumCulled = false;
         scene.add(instanced);
         parts.meshes.push(instanced);
         parts.base.push(normalise.clone().multiply(mesh.matrixWorld));
@@ -307,21 +326,11 @@ export function trainsLayer(): MapLayer & {
       heights = seen;
       // an empty batch is hidden and not re-sent: ~22 of them (5 KB each) went up every frame
       // with no train near, and three still set up a draw for each
-      for (const mesh of boxes) {
-        mesh.count = boxCount;
-        mesh.visible = boxCount > 0;
-        if (!boxCount) continue;
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      }
+      for (const mesh of boxes) updateCars(mesh, boxCount);
       for (const [loaded, tally] of [[models, counts], [distant, farCounts]] as const) {
         for (const [name, { meshes }] of loaded) {
           const count = tally.get(name) ?? 0;
-          for (const mesh of meshes) {
-            mesh.count = count;
-            mesh.visible = count > 0;
-            if (count) mesh.instanceMatrix.needsUpdate = true;
-          }
+          for (const mesh of meshes) updateCars(mesh, count);
         }
       }
     },

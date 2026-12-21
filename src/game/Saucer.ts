@@ -71,6 +71,8 @@ export class Saucer {
   private timeMachineReleased = false;
   private ground: number | null = null;
   get airborne() { return this.lift > 0.25; }
+  /** Metres above the landing surface, including roofs. */
+  get clearance() { return this.lift; }
   get landed() { return this.lift <= 0.001; }
   heightAboveGround(altitude: number) { return Math.max(0, altitude - (this.ground ?? altitude)); }
   /** Lift requested by the controls, used for the time machine's exhaust even at the ceiling. */

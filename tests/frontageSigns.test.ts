@@ -94,6 +94,23 @@ test('a shop walk reaches a real footway without crossing traffic, another build
   assert.equal(walk(streets({ transportation: [line(53), line(51, { class: 'minor', subclass: '' })] })), null);
 });
 
+test('a fire apron covers all gates but stops before traffic, obstructions and steep ground', () => {
+  const street = { properties: { class: 'minor' },
+    geometry: { type: 'LineString', coordinates: [xy(10, 57), xy(90, 57)] } };
+  const site = planStreets([0, 0], 100, 1, { transportation: [street] });
+  const pad = site.forecourt(50, 50, 0, 1, 18.6, () => 0)!;
+  assert.equal(pad.half, 9.3);
+  assert.ok(pad.z > 50 && pad.z < 57);
+  assert.equal(site.forecourt(50, 50, 0, 1, 4.65, (_, z) => z), null);
+  site.reserveLine([49, 51], [51, 51], .2);
+  assert.equal(site.forecourt(50, 50, 0, 1, 4.65, () => 0), null);
+  const path = { properties: { class: 'path', subclass: 'footway' },
+    geometry: { type: 'LineString', coordinates: [xy(10, 49), xy(90, 57)] } };
+  const skew = planStreets([0, 0], 100, 1, { transportation: [path] });
+  const edge = skew.forecourt(50, 50, 0, 1, 4.65, () => 0)!;
+  assert.ok(edge.z >= 52.75 && edge.z <= 53.3);
+});
+
 test('Coimbra has signed shop doors and roof signs, all in the near facade batch', () => {
   const bytes = readFileSync('tests/fixtures/coimbra-14-7808-6190.pbf');
   const { buildings } = buildWorldTile(Uint8Array.from(bytes).buffer, { x: 7808, y: 6190, z: 14 },

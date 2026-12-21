@@ -200,13 +200,12 @@ const BANK_SNAP = 1.5;
 /** A bank's lip is chamfered: a bank this high (m) over the water or more gets one. */
 const LIP_MIN = 0.35;
 /** the chamfer takes this share of the bank's height, at most LIP_MAX m */
-const LIP_SHARE = 0.3;
-export const LIP_MAX = 1.5;
+const LIP_SHARE = 0.36;
+export const LIP_MAX = 1.8;
 /** it reaches this many times its depth into the land: flattened, not a round bead */
 const LIP_WIDTH = 4;
-/** the fold between its two faces: this far in (share of the width), this deep (share of the depth) */
-const LIP_KNEE = 0.4;
-const LIP_BEND = 0.2;
+/** Sample a quadratic slope in three faces, flattening towards dry land. */
+const LIP_FACES = 3;
 /** past a road's half width (m): its shoulder and walks, where the bank is not chamfered */
 const ROAD_CLEAR = 4;
 /** a shore's pieces this close (m) to a straight run are chamfered along the run */
@@ -474,11 +473,17 @@ export function flattenUnderRoads(H: Float32Array, grid: number, mask: Uint8Arra
     }
     support[k] = Math.min(8, weight);
   }
-  for (let pass = 0; pass < passes; pass++) {
-    const next = Float32Array.from(H);
+  // Estimate the remaining loss of broad relief only after the road has
+  // been smoothed. A bump in the raw samples must never be added back.
+  const restore = passes >= 3;
+  const noise = 0.15; // metres of residual movement after road smoothing
+  const next = new Float32Array(H.length);
+  for (let pass = 0; pass < passes + Number(restore); pass++) {
+    const correcting = pass === passes;
+    next.set(H);
     for (let j = 1; j < grid; j++) for (let i = 1; i < grid; i++) {
       const k = j * n + i;
-      if (!support[k] || rowPasses && pass >= rowPasses[j]) continue;
+      if (!support[k] || (!correcting && rowPasses && pass >= rowPasses[j])) continue;
       // weighted least squares h = a + b·di + c·dj, solved at the point (a)
       let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0, sh = 0, sxh = 0, syh = 0;
       for (let dj = -R; dj <= R; dj++) for (let di = -R; di <= R; di++) {
@@ -497,7 +502,13 @@ export function flattenUnderRoads(H: Float32Array, grid: number, mask: Uint8Arra
       const det = sw * (sxx * syy - sxy * sxy) - sx * (sx * syy - sxy * sy) + sy * (sx * sxy - sxx * sy);
       if (Math.abs(det) < 1e-6) continue;
       const fitted = (sh * (sxx * syy - sxy * sxy) - sx * (sxh * syy - sxy * syh) + sy * (sxh * sxy - sxx * syh)) / det;
-      next[k] = H[k] + support[k] / 8 * (fitted - H[k]);
+      // On a broad hill each pass removes almost the same amount. Undo
+      // that trend for the three baseline passes. Extra smoothing on
+      // small Mercator cells still suppresses short road undulations.
+      const shift = support[k] / 8 * (fitted - H[k]);
+      // Fade the correction out continuously on nearly level roads.
+      const gain = correcting ? -3 * shift * shift / (shift * shift + noise * noise) : 1;
+      next[k] = H[k] + gain * shift;
     }
     H.set(next);
   }
@@ -890,8 +901,9 @@ function smoothRoads(own: Prepared, grid: number, cell: number, north?: number, 
     const metres = cell / Math.cosh((north - row * cell) / EARTH_RADIUS);
     return Math.max(3, Math.min(maxPasses, Math.floor(grid / 2), Math.round(3 * (24 / metres) ** 2)));
   };
-  // Two cells per pass, including the dependency cone outside this tile.
-  const passes = Math.max(count(-2 * maxPasses), count(grid + 2 * maxPasses));
+  // Two cells per fit, including the final estimate of lost relief.
+  const reach = 2 * (maxPasses + 1);
+  const passes = Math.max(count(-reach), count(grid + reach));
   const limits = (pad: number) => passes === 3 ? undefined
     : Uint8Array.from({ length: grid + 2 * pad + 1 }, (_, j) => count(j - pad));
   const H = own.H.slice();
@@ -899,7 +911,7 @@ function smoothRoads(own: Prepared, grid: number, cell: number, north?: number, 
     flattenUnderRoads(H, grid, own.onRoad, own.wet, passes, limits(0));
     return { H };
   }
-  const pad = 2 * passes, size = grid + 2 * pad, stride = size + 1, n = grid + 1;
+  const pad = 2 * (passes + 1), size = grid + 2 * pad, stride = size + 1, n = grid + 1;
   const field = new Float32Array(stride ** 2);
   const banks = new Float32Array(field.length).fill(NaN);
   const waterLevel = own.waterLevel.slice();
@@ -1021,7 +1033,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
 
   // ---- the lip of a bank over the water is chamfered, not cut off as with a knife ----
   // The land dips a little over the last metres, then a steeper face, then the wall: the
-  // rounded top of a cupcake, flattened. Two faces cut along lines parallel to each shore
+  // rounded top of a cupcake, flattened. Faces cut along lines parallel to each shore
   // segment, in the cells within reach of it (cut like shore cells, so nothing cracks).
   // A low bank gets a small chamfer, a pool none. The car drives on the grid, not on it.
   type Lip = { a: Pt; b: Pt; c: number; d: number; nx: number; nz: number; water: WaterArea };
@@ -1156,7 +1168,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz)));
       const s = Math.hypot(x - a[0] - t * dx, z - a[1] - t * dz) / d;
       if (s >= 1) continue;
-      const f = s < LIP_KNEE ? 1 - (1 - LIP_BEND) * s / LIP_KNEE : LIP_BEND * (1 - s) / (1 - LIP_KNEE);
+      const f = (1 - s) ** 2;
       // One straight run may descend from a cliff all the way to a beach.
       // Taper its bevel with the local rise, so it cannot cut under the surf.
       const rise = height - surfaceAt(water, x, z);
@@ -1165,7 +1177,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     return drop;
   };
   /**
-   * Land pieces cut along the chamfer's two fold lines of every bank reaching the cell, only
+   * Land pieces cut along the chamfer's fold lines of every bank reaching the cell, only
    * beside the bank's own run (a fold line goes on past it). Pieces under water stay whole.
    */
   const lipCut = (pieces: Pt[][], key: number, wet: (piece: Pt[]) => boolean) => {
@@ -1177,7 +1189,8 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     for (const { a, b, d, nx, nz } of list) {
       const ux = b[0] - a[0], uz = b[1] - a[1], len = Math.hypot(ux, uz);
       const along = (p: Pt) => ((p[0] - a[0]) * ux + (p[1] - a[1]) * uz) / len;
-      for (const off of [LIP_KNEE * d, d]) {
+      for (let face = 1; face <= LIP_FACES; face++) {
+        const off = d * face / LIP_FACES;
         const c0 = -(nx * a[0] + nz * a[1]) - off, next: Pt[][] = [];
         for (const piece of land) {
           let lo = Infinity, hi = -Infinity;

@@ -46,10 +46,9 @@ export class Dealership {
   }
 
   /** Open the showroom on arriving (slowly) at a dealership lot, once per visit. */
-  tryOpen() {
+  tryOpen(lot = atStation(this.host.vehicle.position, [...this.host.dealerships.values()], SERVICE_REACH.dealer)) {
     if (!this.host.runReady) return false;
     if (!this.host.driving || this.host.mode !== 'roam' || this.open || this.host.counterOpen()) return false;
-    const lot = atStation(this.host.vehicle.position, [...this.host.dealerships.values()], SERVICE_REACH.dealer);
     if (!lot) return false;
     this.host.offered(lot.id);
     this.lotId = lot.id;

@@ -1,0 +1,40 @@
+{
+  "platform": "Edge, AMD Radeon(TM) Graphics, 1440x900, DPR 1, driving in Coimbra. The initial setting was legacy High. The switch was sampled after five animation frames. Reach is the visual offset in metres. Sight is the absolute gameplay range in metres.",
+  "old": {
+    "preset": "medium",
+    "ratio": 1,
+    "reach": 1000,
+    "sight": 2658.295718412512,
+    "af": 4,
+    "canvas": [
+      1440,
+      900
+    ],
+    "details": false
+  },
+  "maxAF": 16,
+  "high": {
+    "preset": "high",
+    "ratio": 1.15,
+    "reach": 1750,
+    "sight": 2658.295711625874,
+    "af": 16,
+    "canvas": [
+      1655,
+      1035
+    ],
+    "details": false
+  },
+  "back": {
+    "preset": "medium",
+    "ratio": 1,
+    "reach": 1000,
+    "sight": 2658.295718412512,
+    "af": 4,
+    "canvas": [
+      1440,
+      900
+    ],
+    "details": false
+  }
+}

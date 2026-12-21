@@ -208,18 +208,25 @@ export class SkyBodies {
     for (const name of ['uSunDir', 'uSunDisc', 'uMoonDir', 'uMoon']) clouds[name] = dome[name];
   }
 
-  update(view: SkyView, light: Lighting) {
+  /** A photo can reframe the sky without moving the clouds or advancing the light. */
+  frame(unproject: THREE.Matrix4, rows: number) {
     const u = this.dome.material.uniforms;
     // a corner's ray, from the near plane to one further out: linear over the screen between them
     // (not from `eye`, which the map keeps on the near plane: too close for a direction)
     const [a, b, c] = this.corner;
     const ray = (out: THREE.Vector3, x: number, y: number) =>
-      out.set(x, y, 0.5).applyMatrix4(view.unproject).sub(this.near.set(x, y, -1).applyMatrix4(view.unproject));
+      out.set(x, y, 0.5).applyMatrix4(unproject).sub(this.near.set(x, y, -1).applyMatrix4(unproject));
     ray(a, -1, -1); ray(b, 1, -1); ray(c, -1, 1);
     u.uRayX.value.subVectors(b, a).multiplyScalar(0.5);
     u.uRayY.value.subVectors(c, a).multiplyScalar(0.5);
     u.uRay.value.copy(a).add(u.uRayX.value).add(u.uRayY.value);
+    this.stars.material.uniforms.uPixel.value = rows / 900;
+  }
 
+  update(view: SkyView, light: Lighting) {
+    this.frame(view.unproject, view.rows);
+    const [a, b, c] = this.corner;
+    const u = this.dome.material.uniforms;
     u.uFogColor.value.copy(light.sky);
     const horizon = this.horizon.setRGB(light.sky.r ** 2.2, light.sky.g ** 2.2, light.sky.b ** 2.2);
     const h = light.sunPos.altitude * 180 / Math.PI;
@@ -262,7 +269,6 @@ export class SkyBodies {
     s.uEye.value.copy(view.eye);
     s.uFaintest.value = faintestStar(glow);
     s.uNight.value = dark;
-    s.uPixel.value = view.rows / 900;
     s.uTime.value = view.seconds % 3600;
     s.uMoonDir.value.copy(light.moonDir);
     u.uGalactic.value.copy(GALACTIC).multiply(this.inverse.copy(this.turn).transpose());

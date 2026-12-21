@@ -1,0 +1,325 @@
+diff --git a/src/game/Trains.ts b/src/game/Trains.ts
+--- a/src/game/Trains.ts
++++ b/src/game/Trains.ts
+@@ -10,6 +10,7 @@ import type { Position } from './VehicleController.ts';
+ type Feature = { geometry: { type: string; coordinates: unknown }; properties?: Record<string, unknown> | null };
+ export type TrackKind = 'rail' | 'tram';
+ export type RailSegment = [TrackKind, Position, Position];
++export type TrackHole = { position: Position; altitude: number; radius: number };
+ type Node = { id: string; position: Position; kind: TrackKind; links: Set<string> };
+ 
+ function meters(a: Position, b: Position) {
+@@ -246,6 +247,13 @@ export class TrainTraffic {
+   private serial = 0;
+   private spawnClock = 0;
+   private trafficClock = 0;
++  private holes: readonly TrackHole[] = [];
++  trackAltitude?: (position: Position, trainId: string, lead: number) => number | null;
++
++  setTrackHoles(holes: readonly TrackHole[]) {
++    this.holes = holes;
++    this.trafficClock = 0;
++  }
+   /** online: the server's cars as drawn now (null: we run our own trains) */
+   private remote: CarPose[] | null = null;
+   /** the server's last packets, by its clock (ms) */
+@@ -509,11 +517,46 @@ export class TrainTraffic {
+   /** derailed trains still ablaze, for the sound and the like */
+   get wrecks() { return this.trains.filter((t) => t.wreck).length; }
+ 
++  /** Distance from the leading nose to the first cut rail, including a hole
++   * that just opened under the consist. Use the actual track through bends. */
++  private holeClearance(train: Train) {
++    if (!this.holes.length) return Infinity;
++    const tail = train.head - this.length(train);
++    const lead = train.reversed ? train.cars - 1 : 0;
++    for (let k = 1; k < train.cum.length; k++) {
++      const start = train.cum[k - 1], end = train.cum[k];
++      if (end < tail || end <= start) continue;
++      if (start - train.head > LOOK) break;
++      const a = train.points[k - 1], b = train.points[k];
++      const scale = METERS_PER_DEGREE * Math.cos(a[1] * Math.PI / 180);
++      const dx = (b[0] - a[0]) * scale, dy = (b[1] - a[1]) * METERS_PER_DEGREE;
++      const length = Math.hypot(dx, dy);
++      if (!length) continue;
++      let first = Infinity;
++      for (const hole of this.holes) {
++        const x = (hole.position[0] - a[0]) * scale, y = (hole.position[1] - a[1]) * METERS_PER_DEGREE;
++        const side = (x * dy - y * dx) / length;
++        const half2 = hole.radius ** 2 - side ** 2;
++        if (half2 <= 0) continue;
++        const along = (x * dx + y * dy) / length, half = Math.sqrt(half2);
++        const enter = Math.max(0, along - half), leave = Math.min(length, along + half);
++        if (enter > leave || start + leave < tail) continue;
++        const t = Math.max(0, Math.min(1, along / length));
++        const point: Position = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
++        const level = this.trackAltitude?.(point, train.id, lead);
++        if (level != null && Math.abs(level - hole.altitude) > 1.5) continue;
++        first = Math.min(first, start + enter - train.head);
++      }
++      if (first < Infinity) return Math.max(0, first - 2);
++    }
++    return Infinity;
++  }
++
+   /** Only prepare geometry for trains close enough to interact, a few times a second. */
+   private checkTraffic() {
+     const trains = this.trains;
+     for (const train of trains) {
+-      train.clearance = Infinity;
++      train.clearance = this.holeClearance(train);
+       train.giveWay = false;
+     }
+     if (trains.length < 2) return;
+@@ -668,11 +711,13 @@ export class TrainTraffic {
+     this.extend(train, length + 120);
+     if (train.cum[train.cum.length - 1] < length + 60) return; // too short a stretch
+     train.head = length;
++    if (this.holeClearance(train) === 0) return;
+     // the whole train must start out of sight, clear of other trains
+     const body = [this.at(train, 0), this.at(train, length / 2), this.at(train, length)];
+     if (!body.every((p) => meters(player, p) >= HIDDEN || (meters(player, p) > 350 && meters(player, p) < HIDDEN_SPAWN && hidden(p)))) return;
+     for (const p of body) if (poses.some((car) => meters(car.front, p) < 400 || meters(car.back, p) < 400)) return;
+     this.trains.push(train);
++    this.trafficClock = 0;
+     return true;
+   }
+ 
+diff --git a/src/rendering/vehicleLayer/wormModel.ts b/src/rendering/vehicleLayer/wormModel.ts
+--- a/src/rendering/vehicleLayer/wormModel.ts
++++ b/src/rendering/vehicleLayer/wormModel.ts
+@@ -240,8 +240,9 @@ const toFlatFaces = (geometry: THREE.BufferGeometry) => { const flat = geometry.
+ 
+ let craterParts: { hole: THREE.BufferGeometry; slabs: THREE.BufferGeometry[]; clods: THREE.BufferGeometry[];
+   dark: THREE.Material; earth: THREE.Material; clay: THREE.Material; asphalt: THREE.Material; kerb: THREE.Material } | null = null;
++export const CRATER_RADIUS = WORM_RADIUS * 1.15;
+ export function buildCrater(seed: number, paved: boolean) {
+-  const r = WORM_RADIUS * 1.15;
++  const r = CRATER_RADIUS;
+   craterParts ??= {
+     hole: new THREE.CircleGeometry(r, 18).rotateX(-Math.PI / 2),
+     slabs: Array.from({ length: 6 }, (_, i) => shapelessSlab(i + 3)),
+@@ -285,6 +286,40 @@ export function buildCrater(seed: number, paved: boolean) {
+   return group;
+ }
+ 
++/** Fit the existing fan to the deck, in the unrotated vehicle scene.
++ * The deck ends at a drop to another level. Only the fitted pit is private. */
++export function fitCraterToDeck(group: THREE.Group, height: (east: number, north: number) => number | null) {
++  const pit = group.children[0] as THREE.Mesh;
++  const geometry = pit.geometry = pit.geometry.clone();
++  const pos = geometry.attributes.position;
++  for (let i = 1; i < pos.count; i++) {
++    const x = pos.getX(i), z = pos.getZ(i);
++    let y = 0, t = 0;
++    for (let step = 1; step <= 3; step++) {
++      let end = step / 3;
++      const sample = height(-x * end, z * end);
++      if (sample != null) { y = sample; t = end; continue; }
++      for (let j = 0; j < 5; j++) {
++        const mid = (t + end) / 2;
++        const h = height(-x * mid, z * mid);
++        if (h == null) end = mid;
++        else { y = h; t = mid; }
++      }
++      break;
++    }
++    pos.setXYZ(i, x * t, y, z * t);
++  }
++  geometry.computeVertexNormals();
++  geometry.computeBoundingSphere();
++  for (const piece of group.children.slice(1)) {
++    const { x, z } = piece.position;
++    const y = height(-x, z);
++    if (y == null) piece.visible = false;
++    else piece.position.y += y;
++  }
++  return geometry;
++}
++
+ /** The worm's outline from the side, [how far back from the jaws' tips, how round]: its own round at the outer ends of
+  * the end segments and along the biggest ones, a straight line between, across the segments and the gaps alike. */
+ const OUTLINE: [number, number][] = (() => {
+diff --git a/tests/trains.test.ts b/tests/trains.test.ts
+--- a/tests/trains.test.ts
++++ b/tests/trains.test.ts
+@@ -96,6 +96,30 @@ test('a tram on a short loop keeps running, including across a railway vertex',
+   }
+ });
+ 
++test('a worm crater cuts a track between nodes until removed, only at the same level', t => {
++  t.mock.method(Math, 'random', () => 0);
++  const network = new RailNetwork();
++  network.addSegment(['rail', point(-700), point(700)]);
++  const traffic = new TrainTraffic(network, { rail: 1, tram: 0 });
++  traffic.trackAltitude = () => 8;
++  const tick = (dt: number) => traffic.update(dt, point(0), () => true);
++  tick(0);
++  assert.equal(traffic.trains.length, 1);
++  const front = () => traffic.poses()[0].front[0] * M;
++  const hole = { position: point(-340), altitude: 8, radius: 10 };
++  traffic.setTrackHoles([hole, { ...hole, position: point(-500), altitude: 0 }]);
++  for (let i = 0; i < 460; i++) tick(0.1);
++  assert.ok(Math.abs(front() + 352) < 0.1, 'stops short of the near rim, ignoring the hole below');
++  assert.equal(traffic.trains[0].speed, 0);
++  traffic.setTrackHoles([]);
++  for (let i = 0; i < 140; i++) tick(0.1);
++  assert.ok(front() > -330);
++  const stopped = front();
++  traffic.setTrackHoles([{ ...hole, position: point(stopped - 15) }]);
++  tick(0.1);
++  assert.equal(front(), stopped, 'a new crater under a car takes effect on the next step');
++});
++
+ test('two trains clear merges, crossings and opposing traffic without blocking adjacent tracks', t => {
+   t.mock.method(Math, 'random', () => 0);
+   const routes = {
+diff --git a/src/rendering/vehicleLayer/types.ts b/src/rendering/vehicleLayer/types.ts
+--- a/src/rendering/vehicleLayer/types.ts
++++ b/src/rendering/vehicleLayer/types.ts
+@@ -10,7 +10,7 @@ import type { MechLoadout, RobotVoice } from '@/game/mech/MechSpec';
+ import type { DinoFootContact } from '@/game/mech/DinoFootContacts';
+ import type { TrafficShot, WalkerPose } from '@/net/protocol';
+ import type { WorldEffect } from '@/net/worldDamage';
+-import type { TrainAction } from '@/game/Trains';
++import type { TrackHole, TrainAction } from '@/game/Trains';
+ import type { CityPose, CityThreat, WebSource } from '@/game/traffic/CityPatrol';
+ 
+ import type { UfoPose } from '@/game/events/Invasion';
+@@ -156,6 +156,7 @@ export type VehicleSceneLayer = MapLayer & {
+   /** a rocket went off here */
+   onBlast: (point: Position, altitude: number, radius: number) => void;
+   onTrainImpact: (point: Position, altitude: number, radius: number, action: TrainAction) => boolean;
++  onTrackHoles?: (holes: TrackHole[]) => void;
+   /** derailed train cars on fire now (by id; one missing from the list goes out) */
+   setTrainFires: (fires: { id: string; position: Position; altitude: number; heading: number; strength: number; length: number }[]) => void;
+   /** roof heights (m) where a building carries what stands on it, for the mech's feet */
+diff --git a/src/game/GameEngine.ts b/src/game/GameEngine.ts
+--- a/src/game/GameEngine.ts
++++ b/src/game/GameEngine.ts
+@@ -770,6 +770,9 @@ export class GameEngine {
+       // a rocket going off by the line knocks the train there off its rails
+       this.combatLayer.onBlast = (point, altitude, reach) => { this.ground.trainImpact(point, altitude, reach, 'blast'); };
+       this.combatLayer.onTrainImpact = (point, altitude, reach, action) => this.ground.trainImpact(point, altitude, reach, action);
++      this.combatLayer.onTrackHoles = holes => this.trainTraffic.setTrackHoles(holes);
++      this.trainTraffic.trackAltitude = (point, id, lead) =>
++        this.map.groundAt(point, this.trainLayer?.carAltitude(id, lead) ?? null);
+       this.combatLayer.onEnemyRocketHit = (damage) => {
+         if (this.mode === 'arena' && !this.paused) this.combat.projectileHit(damage);
+       };
+diff --git a/src/rendering/VehicleLayer.ts b/src/rendering/VehicleLayer.ts
+--- a/src/rendering/VehicleLayer.ts
++++ b/src/rendering/VehicleLayer.ts
+@@ -39,7 +39,7 @@ import { buildLizard } from './vehicleLayer/lizardModel.ts';
+ import { trafficShaderSamples } from './vehicleLayer/trafficShaderSamples.ts';
+ import { primeTrafficFade, useTrafficDither } from './vehicleLayer/trafficFade.ts';
+ import { buildDragon, DRAGON_BITE_SNAP, DRAGON_SWEEP_PEAK, DRAGON_TAIL_HIT, type DragonModel } from './vehicleLayer/dragonModel.ts';
+-import { buildCrater, buildWorm, WormRig } from './vehicleLayer/wormModel.ts';
++import { buildCrater, buildWorm, CRATER_RADIUS, fitCraterToDeck, WormRig } from './vehicleLayer/wormModel.ts';
+ import { dragonRetort } from './vehicleLayer/dragonRetort.ts';
+ import { biteAt, BITE_INSET } from './vehicleLayer/dragonBite.ts';
+ import type { TrafficShot, WormPose } from '@/net/protocol';
+@@ -1153,7 +1153,12 @@ export function vehicleLayer(
+   let wormDustAt = 0;
+   const wormRing = buildEmergeRing();
+   /** the craters it leaves where it goes in and comes out (the oldest go first) */
+-  const wormCraters: { position: Position; altitude: number; yaw: number; normal: { e: number; n: number; u: number }; mesh: THREE.Group }[] = [];
++  const wormCraters: { position: Position; altitude: number; yaw: number; normal: { e: number; n: number; u: number }; mesh: THREE.Group; pit?: THREE.BufferGeometry }[] = [];
++  function removeCrater() {
++    const crater = wormCraters.shift()!;
++    scene.remove(crater.mesh);
++    crater.pit?.dispose();
++  }
+   const craterTilt = new THREE.Quaternion();
+   const craterTurn = new THREE.Quaternion();
+   const craterUp = new THREE.Vector3();
+@@ -1244,19 +1249,31 @@ export function vehicleLayer(
+   }
+   /** A crater where a worm went in or came out (none in water), laid on the slope of the ground there. */
+   function addWormCrater(position: Position, altitude: number, now: number) {
+-    if (map.wetAt(position)) return;
+-    const mesh = buildCrater(wormCraters.length + Math.floor(now), map.surfaceAt(position) === 'paved');
++    const ground = map.groundAt(position, altitude) ?? altitude;
++    const deck = map.isDeckAt(position, ground);
++    if (!deck && map.wetAt(position)) return;
++    const mesh = buildCrater(wormCraters.length + Math.floor(now), deck || map.surfaceAt(position) === 'paved');
+     hazeObject(mesh);
+     scene.add(mesh);
+-    // the ground's slope there, from its height a few metres round the hole
+-    const step = 3 * WORM_SCALE;
+-    const ground = map.groundAt(position, altitude) ?? altitude;
+-    const near = (east: number, north: number) => map.groundAt(offsetPosition(position, east, north), ground) ?? ground;
+-    const gE = (near(step, 0) - near(-step, 0)) / (2 * step), gN = (near(0, step) - near(0, -step)) / (2 * step);
+-    const tilt = Math.hypot(gE, gN, 1);
+-    wormCraters.push({ position: [...position] as Position, altitude: ground, yaw: Math.random() * Math.PI * 2,
+-      normal: { e: -gE / tilt, n: -gN / tilt, u: 1 / tilt }, mesh });
+-    if (wormCraters.length > WORM_CRATERS) scene.remove(wormCraters.shift()!.mesh);
++    const anchor: Position = [...position];
++    if (deck) {
++      const pit = fitCraterToDeck(mesh, (east, north) => {
++        const p = offsetPosition(position, east, north);
++        const h = map.groundAt(p, ground);
++        if (h == null || Math.abs(h - ground) > 0.4 + 0.25 * Math.hypot(east, north) || !map.isDeckAt(p, h)) return null;
++        return h - ground;
++      });
++      wormCraters.push({ position: anchor, altitude: ground, yaw: 0, normal: { e: 0, n: 0, u: 1 }, mesh, pit });
++    } else {
++      const step = 3 * WORM_SCALE;
++      const near = (east: number, north: number) => map.groundAt(offsetPosition(position, east, north), ground) ?? ground;
++      const gE = (near(step, 0) - near(-step, 0)) / (2 * step), gN = (near(0, step) - near(0, -step)) / (2 * step);
++      const tilt = Math.hypot(gE, gN, 1);
++      wormCraters.push({ position: anchor, altitude: ground, yaw: Math.random() * Math.PI * 2,
++        normal: { e: -gE / tilt, n: -gN / tilt, u: 1 / tilt }, mesh });
++    }
++    if (wormCraters.length > WORM_CRATERS) removeCrater();
++    sceneLayer.onTrackHoles?.(wormCraters.map(({ position, altitude }) => ({ position, altitude, radius: CRATER_RADIUS })));
+   }
+   function placeWormCraters(here: Position, heading: number, carAlt: number) {
+     for (const crater of wormCraters) {
+@@ -8081,6 +8098,8 @@ export function vehicleLayer(
+       unsubscribeInsignia();
+       unsubscribeStance();
+       releaseStartup?.();
++      while (wormCraters.length) removeCrater();
++      sceneLayer.onTrackHoles?.([]);
+       for (const object of warmKept) disposeObject(object);
+       warmKept.length = 0;
+       fighterShadow?.dispose();
+diff --git a/tests/streaming.test.mjs b/tests/streaming.test.mjs
+--- a/tests/streaming.test.mjs
++++ b/tests/streaming.test.mjs
+@@ -2471,7 +2471,7 @@ test('an enemy worm crater opens on the ground where its body breaks through, on
+     const car = cars.find(car => car.id === MECH_ID), worm = cars.find(car => car.id === WORM_ID);
+     layer = vehicleLayer(car, new VehicleController(here, 0), () => 50, () => 0, () => 0, () => {});
+     layer.fuse();
+-    layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'dirt', wetAt: () => false, triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false,
++    layer.onAdd({ isDeckAt: () => false, groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'dirt', wetAt: () => false, triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false,
+       sightRange: () => 2000, world: { raycastBuildings: () => null } });
+     const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
+     const setWorm = (under, seq) => layer.setExtraTargets([{ id: 'enemy-worm', position, heading: 0, car: worm, driver: 'Worm',
+@@ -5796,6 +5796,25 @@ test('a lizard climbs over a parked car without shoving it and can plant a foot
+   assert.deepEqual(parked.controller.position, parkedAt);
+ });
+ 
++test('a worm crater fits the slope and the open edges of a viaduct without changing shared geometry', async () => {
++  const { buildCrater, fitCraterToDeck } = await import('../src/rendering/vehicleLayer/wormModel.ts');
++  const group = buildCrater(172, true), other = buildCrater(173, true);
++  const shared = other.children[0].geometry, original = shared.attributes.position.array.slice();
++  const fit = fitCraterToDeck(group, (east, north) => east < -2 || east > 4 ? null : north * 0.1);
++  assert.notEqual(fit, shared);
++  assert.equal(fit.index.count, shared.index.count);
++  const p = fit.attributes.position;
++  for (let i = 0; i < p.count; i++) {
++    assert.ok(p.getX(i) >= -4.001 && p.getX(i) <= 2.001);
++    assert.ok(Math.abs(p.getY(i) - p.getZ(i) * 0.1) < 1e-5);
++  }
++  for (const piece of group.children.slice(1)) {
++    if (piece.visible) assert.ok(piece.position.x >= -4 && piece.position.x <= 2);
++  }
++  assert.deepEqual(shared.attributes.position.array, original);
++  fit.dispose();
++});
++
+ test('the lizard finds the edge of a one-storey roof when the forward wall ray misses', () => {
+   const here = [-8.8, 40.15], edge = offsetPosition(here, 0, 2.7)[1];
+   const body = new VehicleController(here, 0), lizard = new Spider();

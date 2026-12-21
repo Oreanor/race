@@ -1,0 +1,43 @@
+✔ album numbers cover every vehicle once, with Haval, Note and Hellcat closing the ordinary series (5.2589ms)
+✔ only the walker, tracked tank and Hunter get night cards (0.6624ms)
+✔ the volley follows the gun sockets, lasts one burst and leaves the cached model clean (14.7972ms)
+✔ dragging a card turns the car or the location independently and never scrolls the page (7.0655ms)
+✔ older poses keep their angles and a new scene angle belongs to just one vehicle (2.423ms)
+✔ the dragon stands on all four feet with its tail on dry sand through a full turn (4272.2055ms)
+✔ the perspective frame fits both ends of a long vehicle through a full turn (11.1332ms)
+(node:30048) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ factory colours and both stripe settings match the model in every showroom (12.2192ms)
+✔ a live paint uniform belongs to one preview, including after shader recompilation (177.3546ms)
+✔ makers' stripes go on only by the garage switch of their own copy; traffic stays plain (171.1569ms)
+✔ models with a dedicated material expose only the colour of their own copy (301.5729ms)
+✔ both road beams touch the front surface on every detailed and simplified car (896.7371ms)
+✔ the shader uses the actual cone origins and direction under pitch, roll and heave (3.192ms)
+✔ moving rig lights stay on the lenses as the cabin turns (1361.0863ms)
+✔ eye lenses sit behind the armour and the bevel joins both skins without cracks (12.1743ms)
+✔ all eye beams start on the luminous glass, including all three dragon heads (1379.053ms)
+✔ they drive on the left where they do, also just over a border (3.2438ms)
+✔ a driver keeps to the side of the country, and parked cars stand by that kerb (33.0166ms)
+✔ ordinary cars make up the traffic, supercars are a sight, and a roll gives everybody the same car (22.7048ms)
+✔ snow lies by the climate, not by the latitude alone (1.2007ms)
+✔ procedural body paint ships without an atlas or UVs at every detail level (165.8423ms)
+✔ taxi glazing closes the door and quarter panes without covering the pillars or roof at either LOD (2829.4625ms)
+✔ prepared wheels attach without rebuilding the body and use one mesh at a distance (38.2115ms)
+✔ haval-f7 has a closed shell, glazed hatch and clean wheel wells at all distances (294.4315ms)
+✔ nissan-note has a closed shell, glazed hatch and clean wheel wells at all distances (334.0184ms)
+✔ dodge-hellcat has a closed shell, glazed hatch and clean wheel wells at all distances (220.0642ms)
+✔ Nissan Note is sold with plain paint and four rolling wheels, steering the front pair (16.3604ms)
+✔ Haval takes four five-spoke chrome wheels (9.5045ms)
+✔ both fire engine ladders have straight rails, seven spaced rungs and seated beacons at each detail level (579.869ms)
+✔ Optimus has planar cargo panels at both detail levels and one mesh for both inscriptions (56.8669ms)
+✔ Optimus steers the front discs and rolls both pairs of recessed rear wheels (13.8018ms)
+✔ the wheel editor keeps a prepared body intact on open, undo and reload (72.7714ms)
+✔ Diaboro has a single roof scoop, closed wheel wells and two banks of hollow tips (38.2717ms)
+ℹ tests 33
+ℹ suites 0
+ℹ pass 33
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 14052.8291

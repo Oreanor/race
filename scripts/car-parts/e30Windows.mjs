@@ -15,7 +15,10 @@ function cutShell(glb, box, body, trim) {
   const unit = (box.max.x - box.min.x) / 1000;
   const scale = new Vector3().fromArray(node.scale);
   const offset = new Vector3().fromArray(node.translation);
-  const origin = vec(box.min.x, box.min.y, (box.min.z + box.max.z)/2);
+  // The wheel mounts can shift the full car's bounds sideways. Align the
+  // cabin, seals and glass to the painted shell's own plane of symmetry.
+  const { min, max } = glb.json.accessors[mesh.attributes.POSITION];
+  const origin = vec(box.min.x, box.min.y, (min[2]+max[2])/2 * scale.z + offset.z);
   const model = p => p.clone().multiplyScalar(unit).add(origin);
   const local = p => model(p).sub(offset).divide(scale);
   const pos = readAccessor(glb, mesh.attributes.POSITION);

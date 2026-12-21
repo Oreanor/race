@@ -223,10 +223,13 @@ export class VehicleController {
     this.travelOnFoot(dt);
   }
 
-  /** Holding a direction drives the leap horizontally. Releasing it brakes in the air. */
-  leap(dt: number, keys: ReadonlySet<string>, pace: number, takeoff: boolean, remaining: number) {
+  /** Keep the dinosaur's walking controls during the leap, including Shift to strafe. */
+  leap(dt: number, keys: ReadonlySet<string>, pace: number, takeoff: boolean, remaining: number, turnRate: number) {
     const forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
-    const right = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
+    const steer = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
+    const sideways = keys.has('ShiftLeft') || keys.has('ShiftRight');
+    if (!sideways) this.heading += steer * turnRate * dt;
+    const right = sideways ? steer : 0;
     const direction = Math.hypot(forward, right);
     const targetPace = pace / Math.max(1, direction);
     const blend = takeoff ? 1 : 1 - Math.exp(-dt * (direction > 0 ? 3.75 : 11.25));

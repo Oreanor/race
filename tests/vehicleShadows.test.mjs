@@ -37,6 +37,7 @@ async function trafficScene(t) {
     uniforms, nearShadow: near, movingShadow: moving, sunShadow: new SunShadow(uniforms),
     casterAt: new THREE.Vector3(), movingCasters: new Set(),
     groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {},
+    prepareTrafficBuffers() {}, // CPU-only fixture has no GPU warm-up scene
     world: { raycastBuildings: () => null },
   });
   const here = [0, 0], still = new THREE.Vector3(), sun = new THREE.Vector3(0, 1, 0);

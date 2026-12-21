@@ -61,6 +61,7 @@ const PLACES: Record<string, [Place, Sight?, number?, boolean?]> = {
   [HUNTER_ID]: ['night', undefined, 0.08],
   [POLICE_COPTER_ID]: ['skyline', 'bridge', -0.15, true],
   '41': ['quay', 'lighthouse', 0.32, true],
+  '44': ['desert', undefined, 0.18, true],
   [NISSAN_NOTE_ID]: ['square', 'clock', -0.22, false],
 };
 

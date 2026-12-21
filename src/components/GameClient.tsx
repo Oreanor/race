@@ -1,10 +1,14 @@
 'use client';
 import dynamic from 'next/dynamic';
 import { useEffect, useState } from 'react';
+import { startProfile } from '@/net/profile';
 import { serverHealth, tunnelAddress } from '@/net/homeServer';
 
 // The game runs in the browser only (WebGL, workers).
-const Root = dynamic(() => import('./Game'), { ssr: false });
+const Root = dynamic(async () => {
+  const [, game] = await Promise.all([startProfile(), import('./Game')]);
+  return game.default;
+}, { ssr: false });
 
 /**
  * With NEXT_PUBLIC_FOLLOW_TUNNEL=1 (the copy on Vercel): when the home server is up

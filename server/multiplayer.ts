@@ -9,10 +9,11 @@
 //   npm run server                                  → open http://localhost:3001
 //   tunnel port 3001, e.g.  cloudflared tunnel --url http://localhost:3001
 //
-// Env: MP_PORT (3001), MP_NEXT_PORT / MP_NEXT_HOST (127.0.0.1:3000), MP_MAX_PLAYERS (100);
+// Env: MP_HOST (all interfaces), MP_PORT (3001), MP_NEXT_PORT / MP_NEXT_HOST (127.0.0.1:3000), MP_MAX_PLAYERS (100);
 // MP_TUNNEL=1 opens a Cloudflare tunnel and tells the public site (server/tunnel.ts).
 
 import { MissionStore } from './MissionStore.ts';
+import { WormHoles } from './WormHoles.ts';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
@@ -25,6 +26,7 @@ import { LIZARD_ID, SPIDER_ID } from '../src/game/Spider.ts';
 import { FIGHTER_ID } from '../src/game/Fighter.ts';
 import { LIGHTNING_DAMAGE, SAUCER_ID } from '../src/game/Saucer.ts';
 import { RailNetwork, TrainTraffic, trainContact, type CarPose } from '../src/game/Trains.ts';
+import { TrackDecks } from './TrackDecks.ts';
 import { lasting, readWorldDamage, WORLD_KEEP_MS, type WorldChange, type WorldDamage, type WorldFire } from '../src/net/worldDamage.ts';
 import { BATTLE_WEAPONS, cleanChat, cleanName, readWalkerPose, HIT_DAMAGE, HIT_RANGE, NET_HZ, NET_IDLE_MS, NET_PATH, NET_PORT, NET_VERSION, SHARED_MISSION_ID, TRAFFIC_MAX, TRAFFIC_PEER_RANGE, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
 
@@ -73,6 +75,7 @@ type Client = {
   stateAt: number;
   railAt?: number;
   hasTrains?: boolean;
+  holesSent?: string;
 };
 
 const clients = new Map<string, Client>();
@@ -81,6 +84,16 @@ const history = new MissionStore(process.env.MP_DATA_DIR ?? fileURLToPath(new UR
 const reservations = new Map<string, string>();
 const rails = new RailNetwork();
 const trains = new TrainTraffic(rails);
+const shafts = new WormHoles();
+const decks = TrackDecks.load();
+const fittedHoles = new WeakMap<typeof shafts.holes[number],ReturnType<TrackDecks['fit']>>();
+function refreshHoles() {
+  trains.setTrackHoles(shafts.holes.map(hole => {
+    let fitted = fittedHoles.get(hole);
+    if (!fitted) fittedHoles.set(hole,fitted=decks.fit(hole));
+    return fitted;
+  }));
+}
 let trainsAt = Date.now();
 const RAIL_RANGE = 5200;
 const worldDamage = new Map<number, { at: number; change: WorldDamage | WorldFire }>();
@@ -200,6 +213,9 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
       player.walker = player.busy ? undefined : readWalkerPose(message.walker);
       const maxHp = vehicleMaxHp(player.car);
       player.hp = finite(message.hp, 0, maxHp) ? message.hp : (player.hp / previousMaxHp) * maxHp;
+      if (player.car === WORM_ID && player.hp > 0 && player.walker?.worm && !player.walker.airborne) {
+        if (shafts.follow(id, now, player.p, player.a, player.h, player.walker.worm)) refreshHoles();
+      } else shafts.forget(id);
       return;
     }
     if (message.t === 'rail') {
@@ -211,7 +227,10 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
         const [kind, a, b] = segment;
         if ((kind !== 'rail' && kind !== 'tram') || !point(a) || !point(b) || meters(a, b) > 2500
           || meters(client.player.p, a) > RAIL_RANGE || meters(client.player.p, b) > RAIL_RANGE) continue;
-        rails.addSegment([kind, a, b]);
+        const [, , , ha, hb] = segment;
+        if (finite(ha, -1000, 20000) && finite(hb, -1000, 20000) && Math.abs(ha - hb) < 3 + meters(a, b) * 0.3) {
+          rails.addSegment([kind, a, b, ha, hb]);
+        } else rails.addSegment([kind, a, b]);
       }
       return;
     }
@@ -352,7 +371,15 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
           horn: (c.horn === 'double' || c.horn === 'insistent') && hp > 0 && c.pk !== 1 && isWheeledCar(car) ? c.horn : undefined,
           s: finite(c.s, -200, 200) ? c.s : 0, hp, ...(c.pk === 1 ? { pk: 1 as const } : {}), city, by, team, fighter, ufo, shot: battleShot });
       }
+      const previous = client.traffic;
       client.traffic = new Map(cars.map(car => [car.id, car]));
+      for (const car of previous.values()) {
+        if (car.city?.worm && !client.traffic.get(car.id)?.city?.worm) shafts.forget(id + '/' + car.id);
+      }
+      for (const car of client.traffic.values()) {
+        if (!car.city?.worm || car.hp <= 0 || car.pk) continue;
+        if (shafts.follow(id + '/' + car.id, now, car.p, car.city.altitude, car.h, car.city.worm)) refreshHoles();
+      }
       let out: string | undefined;
       for (const [other, c] of clients) {
         if (other === id || !c.player || c.socket.readyState !== c.socket.OPEN || now - c.stateAt >= 6000) continue;
@@ -408,6 +435,8 @@ players.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
     }
   });
   socket.on('close', (code) => {
+    shafts.forget(id);
+    for (const car of client.traffic.values()) shafts.forget(id + '/' + car.id);
     clients.delete(id);
     // a player gone mid-mission: the mission stays taken, like any other
     for (const [mission, owner] of reservations) if (owner === id) reservations.delete(mission);
@@ -454,6 +483,12 @@ setInterval(() => {
     const { player, socket, stateAt } = client;
     if (!player || now - stateAt >= 6000) continue;
     const nearby = cars.filter(car => meters(player.p, car.front) < 2400);
+    const holes = shafts.holes.filter(hole => meters(player.p, hole.position) < 2400);
+    const signature = holes.map(hole => hole.id).join(',');
+    if (client.holesSent !== signature) {
+      send(socket, { t: 'worm-holes', holes });
+      client.holesSent = signature;
+    }
     // Send the transition to empty once, so the last consist disappears immediately.
     if (nearby.length || client.hasTrains) send(socket, { t: 'trains', at: now, cars: nearby });
     client.hasTrains = nearby.length > 0;
@@ -536,7 +571,7 @@ server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => upstream.destroy());
 });
 
-server.listen(port, () => { // all addresses, IPv4 and IPv6 (localhost may be ::1)
-  console.log(`[mp] game + multiplayer on http://0.0.0.0:${port} (multiplayer at ${NET_PATH}, game from Next on ${next.host}:${next.port})`);
+server.listen(port, process.env.MP_HOST, () => {
+  console.log(`[mp] game + multiplayer on http://${process.env.MP_HOST || '0.0.0.0'}:${port} (multiplayer at ${NET_PATH}, game from Next on ${next.host}:${next.port})`);
   if (process.env.MP_TUNNEL === '1' || process.argv.includes('--tunnel')) startTunnel(port);
 });

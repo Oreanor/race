@@ -8,7 +8,8 @@ const { TravelDesk } = await import('../src/game/economy/TravelDesk.ts');
 const { ticketPrice } = await import('../src/game/Travel.ts');
 const { cars, dealershipCars } = await import('../src/config/vehicle.config.ts');
 const { FIGHTER_ID } = await import('../src/game/Fighter.ts');
-const { MECH_ID, TANK_ID } = await import('../src/game/mech/MechSpec.ts');
+const { DRAGON_ID, MECH_ID, TANK_ID } = await import('../src/game/mech/MechSpec.ts');
+const { offsetMeters } = await import('../src/game/meters.ts');
 const { BuildingCollisions } = await import('../src/game/BuildingCollisions.ts');
 
 const place = { name: 'Coimbra', country: 'Portugal', coords: [-8.42, 40.2] };
@@ -133,6 +134,26 @@ test('empty tank at a station offers fuel once per visit and only requests a tow
   game.updateFuel(0);
   game.updateFuel(0);
   assert.deepEqual(events, ['fuel', 'fuel', true]);
+});
+
+test('a dragon standing across roofs can use the nearest service under its feet only after landing', () => {
+  const game = session(), events = [];
+  game.setTargetVehicles(place.coords, 0);
+  game.car = cars.find(c => c.id === DRAGON_ID);
+  game.altitude = 23;
+  game.map.groundAt = () => 0;
+  game.ground = { airborne: false };
+  game.dragonFlight = { aloft: true };
+  const station = (id, x) => new Map([[id, { id, position: offsetMeters(place.coords, x, 0), radius: 5 }]]);
+  game.places = { stations: station('fuel', 50), repairShops: station('repair', 40), banks: new Map(), dealerships: new Map() };
+  game.travel = game.dealer = { open: false };
+  game.shops.openService = kind => events.push(kind);
+  game.updateFuel(0);
+  assert.deepEqual(events, []);
+  game.dragonFlight.aloft = false;
+  game.updateFuel(0);
+  game.updateFuel(0);
+  assert.deepEqual(events, ['repair']);
 });
 
 function stationVisit() {

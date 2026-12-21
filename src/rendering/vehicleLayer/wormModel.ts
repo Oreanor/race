@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { registerBeastPaint } from './garagePaint.ts';
 import { mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { WORM_RADIUS, WORM_SCALE } from '../../game/mech/MechSpec.ts';
+import { clipCraterSpoke } from '../../game/mech/craterRim.ts';
+import { WORM_CRATER_RADIUS, WORM_CRATER_SIDES, WORM_RADIUS, WORM_SCALE } from '../../game/mech/MechSpec.ts';
 import { WORM_RINGS, WORM_STATIONS, WORM_SLAM_HIT, WormBody, type WormArch, type WormRingPose, type WormSlam } from '../../game/mech/Worm.ts';
 import { offsetPosition, type Position } from '../../game/VehicleController.ts';
 import { cityHaze } from '../cityHaze.ts';
@@ -241,9 +242,9 @@ const toFlatFaces = (geometry: THREE.BufferGeometry) => { const flat = geometry.
 let craterParts: { hole: THREE.BufferGeometry; slabs: THREE.BufferGeometry[]; clods: THREE.BufferGeometry[];
   dark: THREE.Material; earth: THREE.Material; clay: THREE.Material; asphalt: THREE.Material; kerb: THREE.Material } | null = null;
 export function buildCrater(seed: number, paved: boolean) {
-  const r = WORM_RADIUS * 1.15;
+  const r = WORM_CRATER_RADIUS;
   craterParts ??= {
-    hole: new THREE.CircleGeometry(r, 18).rotateX(-Math.PI / 2),
+    hole: new THREE.CircleGeometry(r, WORM_CRATER_SIDES).rotateX(-Math.PI / 2),
     slabs: Array.from({ length: 6 }, (_, i) => shapelessSlab(i + 3)),
     clods: Array.from({ length: 6 }, (_, i) => shapelessClod(i + 5)),
     dark: cityHaze(new THREE.MeshPhongMaterial({ color: '#17110c', shininess: 0 })),
@@ -283,6 +284,28 @@ export function buildCrater(seed: number, paved: boolean) {
   }
   group.traverse(part => { if (part instanceof THREE.Mesh) part.receiveShadow = true; });
   return group;
+}
+
+/** Fit the existing fan to the deck, in the unrotated vehicle scene.
+ * The deck ends at a drop to another level. Only the fitted pit is private. */
+export function fitCraterToDeck(group: THREE.Group, height: (east: number, north: number) => number | null) {
+  const pit = group.children[0] as THREE.Mesh;
+  const geometry = pit.geometry = pit.geometry.clone();
+  const pos = geometry.attributes.position;
+  for (let i = 1; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const { t, y } = clipCraterSpoke(-x, z, height);
+    pos.setXYZ(i, x * t, y, z * t);
+  }
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  for (const piece of group.children.slice(1)) {
+    const { x, z } = piece.position;
+    const y = height(-x, z);
+    if (y == null) piece.visible = false;
+    else piece.position.y += y;
+  }
+  return geometry;
 }
 
 /** The worm's outline from the side, [how far back from the jaws' tips, how round]: its own round at the outer ends of

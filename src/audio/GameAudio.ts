@@ -16,7 +16,7 @@ import { keySeed } from '../world3d/map/sharedRandom.ts';
 import { PROP_KIND } from '@/world3d/tiles/propKind';
 
 /**
- * The visitors from the future loop MAP- (public/music/map.mp3), the dragon loops Warehouse Ostinato.
+ * The visitors from the future loop MAP- (public/music/map.mp3). The dragon finale and Chaos in the City loop Warehouse Ostinato.
  * Robomonster fights shuffle their playlist.
  * The intro's theme (public/intro/theme.mp3, Fixed Mechanical Ostinato) is the intro's alone: no fight plays it.
  */
@@ -27,8 +27,10 @@ export const FIGHT_MUSIC = {
 } as const satisfies Record<string, readonly string[]>;
 export type FightMusic = keyof typeof FIGHT_MUSIC;
 
-/** Peaceful errands take turns between Sunny Morning in the City and Dangerous Summer. */
-const MUSIC_TRACKS = { ...FIGHT_MUSIC, errands: ['sunny-morning-in-the-city', 'dangerous-summer'] } as const;
+const MUSIC_TRACKS = {
+  ...FIGHT_MUSIC,
+  errands: ['sunny-morning-in-the-city', 'dangerous-summer', 'dangerous-summer-bossa-nova'],
+} as const;
 type MusicSet = keyof typeof MUSIC_TRACKS;
 
 /** The music's loudness against the game's own volume, and how long it takes to die away. */
@@ -235,9 +237,9 @@ export class GameAudio {
   }
 
   /** A fight starts from a key press, so it can also wake the audio context. */
-  fightMusic(set: FightMusic | null) {
+  fightMusic(set: FightMusic | null, dragonPresent = set === 'dragon') {
     if (set) this.unlock();
-    if (set === 'dragon') this.prepareVoice();
+    if (dragonPresent) this.prepareVoice();
     if (set || this.music?.set !== 'errands') this.playMusic(set);
   }
 

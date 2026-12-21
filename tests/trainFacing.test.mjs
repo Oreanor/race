@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { Frustum, PerspectiveCamera, Matrix4 } from 'three';
 
 const { trainsLayer } = await import('../src/rendering/TrainsLayer.ts');
 const { startupAssetsReady } = await import('../src/rendering/startupAssets.ts');
@@ -60,4 +61,23 @@ test('changing travel direction keeps the loaded locomotive facing the same way 
   const after = draw({ ...car, reversed: true, front: car.back, back: car.front });
   assert.equal(layer.carAltitude(car.trainId, car.index, 1), 1);
   assert.deepEqual(after, before);
+  const camera = new PerspectiveCamera(65,1,0.1,2000);
+  const frustum = new Frustum();
+  const visible = () => {
+    camera.updateMatrixWorld();
+    frustum.setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+    const active = layer.scene.children.filter(mesh=>mesh.count);
+    assert.ok(active.length && active.every(mesh=>mesh.frustumCulled));
+    return active.some(mesh=>frustum.intersectsObject(mesh));
+  };
+  const from = y => layer.setCars([car],[0,y],true);
+  from(-.001);
+  assert.ok(visible());
+  from(.001);
+  assert.ok(!visible());
+  camera.rotation.y=Math.PI;
+  assert.ok(visible());
+  from(-.001);
+  assert.ok(!visible());
+  assert.equal(layer.carAltitude(car.trainId, car.index),0.5);
 });

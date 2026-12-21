@@ -187,8 +187,13 @@ test('both arms of a riverside Y lead to a smooth, dry, rideable bridge', () => 
   for (const side of [-1, 1]) for (const direction of [1, -1]) {
     const position = x => point(data, x, 2048 + side * Math.max(0, 1860 - x) * 68 / 260);
     const start = direction > 0 ? 1700 : 2420;
-    const { game, ground } = driver(data, position(start));
-    game.water.update(position(start), [[channel.map(([x, y]) => point(data, x, y))]], []);
+    // Include a real first step. The fixture's nominal 10.18 m altitude
+    // need not be the height of the smoothed bank at the start of the run.
+    const approach = position(start - direction / 2);
+    const { game, ground } = driver(data, approach);
+    game.altitude = game.map.groundAt(approach);
+    assert.ok(Number.isFinite(game.altitude));
+    game.water.update(approach, [[channel.map(([x, y]) => point(data, x, y))]], []);
     let min = Infinity, max = -Infinity;
     for (let i = 0; i <= 1440; i++) {
       const x = start + i * direction / 2, at = position(x);
@@ -410,6 +415,31 @@ test('a bumper touching a rectangular deck samples the pavement inside its lip',
   game.map.groundAt = () => 22.4;
   game.collisions.update(at, [{ ...slab, bridge: { ...slab.bridge, deck: false } }]);
   assert.ok(hit().stopped || hit().slid);
+});
+
+test('stone arches have closed ends at every pier without more triangles or floating bands', () => {
+  for (const [id, spans, limit] of [[4,3,2530], [7,4,2540]]) {
+    let triangles = 0, ends = 0;
+    const face = (corners, _, facing) => {
+      triangles += (corners.length - 2) * (facing ? 1 : 2);
+      if (facing || !corners.every(([, , h, y]) => h === 18 && y <= -0.9)) return;
+      const xs = corners.map(c => c[0]), zs = corners.map(c => c[1]);
+      assert.ok(Math.min(...zs) >= 30 && Math.max(...zs) <= 50);
+      if (Math.max(...xs) - Math.min(...xs) < 1e-6 && Math.max(...zs) - Math.min(...zs) > 19.99) {
+        assert.equal(Math.max(...corners.map(c => c[3])), -0.9);
+        assert.ok(Math.min(...corners.map(c => c[3])) < -5);
+        ends++;
+      }
+    };
+    const mesh = { bridgeSolids: [], parapets: [], captureSurface: false, triangle: face, quad: face };
+    buildBridgeSlabs(mesh, [{ id, layer: 1, own: true, ring: rect(10,30,170,50) }],
+      [{ bridge: true, rail: false, foot: false, level: 1, deck: { pts: [[10,40],[170,40]], h: [18,18] } }], {
+        span: 900, toMerc: 1, groundAt: () => 6, waterAt: x => x >= 26 && x <= 154 ? 6 : null,
+        pierBlocked: () => false, openings: () => [],
+      });
+    assert.equal(ends, spans * 2);
+    assert.ok(triangles <= limit);
+  }
 });
 
 test('disjoint intervals of a fork leave the space between the arms entirely clear', () => {

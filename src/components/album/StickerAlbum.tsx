@@ -7,6 +7,7 @@ import { useLang } from '@/i18n/react';
 import { BrandWheel } from '../BrandWheel';
 import { closeStudio, interactiveSticker, sticker } from './stickerShots';
 import { savedSticker, warmPictures } from './stickerCache';
+import { AlbumBook, useBook } from './AlbumBook';
 import styles from './StickerAlbum.module.css';
 
 /**
@@ -33,11 +34,6 @@ const pages = cardSeries.flatMap(({ title, ids }) =>
 const album = pages.flatMap(page => page.cards);
 const VIEWS = 1 + Math.ceil(pages.length / 2);
 
-/** how long a leaf takes to turn over */
-const TURN_MS = 400;
-
-type Flip = { from: number; to: number };
-
 export default function StickerAlbum({ owned, onClose, open = 0 }: {
   owned: readonly string[]; onClose: () => void;
   /** what it opens on: 0 the cover, 1… a spread */
@@ -46,10 +42,8 @@ export default function StickerAlbum({ owned, onClose, open = 0 }: {
   useLang();
   const have = useMemo(() => new Set(owned), [owned]);
   const found = album.filter(car => have.has(car.id)).length;
-  const [view, setView] = useState(() => Math.max(0, Math.min(VIEWS - 1, open)));
-  const [flip, setFlip] = useState<Flip | null>(null);
-  const turning = useRef(false);
-  turning.current = flip !== null;
+  const book = useBook(open, VIEWS - 1);
+  const { view, flip, go } = book;
   const pictures = useStickers();
   const { update } = pictures;
   const spread = flip?.to ?? view;
@@ -100,14 +94,6 @@ export default function StickerAlbum({ owned, onClose, open = 0 }: {
     return () => { live = false; };
   }, [have, spread, flip, update]);
 
-  const go = useCallback((step: number) => {
-    if (turning.current) return;
-    const to = Math.max(0, Math.min(VIEWS - 1, view + step));
-    if (to === view) return;
-    turning.current = true;
-    setFlip({ from: view, to });
-  }, [view]);
-
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
@@ -135,52 +121,14 @@ export default function StickerAlbum({ owned, onClose, open = 0 }: {
     return () => window.removeEventListener('resize', fit);
   }, []);
 
-  // One leaf turns, nothing else moves: a CSS animation on the compositor, played once.
-  const leaf = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!flip || !leaf.current) return;
-    const forward = flip.to > flip.from;
-    const turned = [{ transform: 'rotateY(0deg)' }, { transform: 'rotateY(-180deg)' }];
-    const easing = 'cubic-bezier(.45,.05,.3,1)';
-    const turn = leaf.current.animate(forward ? turned : [...turned].reverse(), { duration: TURN_MS, easing, fill: 'forwards' });
-    // the light on it: darkest as it stands up
-    const shades = [...leaf.current.querySelectorAll('.' + styles.shade)].map(el =>
-      el.animate([{ opacity: 0 }, { opacity: .45 }, { opacity: 0 }], { duration: TURN_MS, easing }));
-    // (a timer as well: a page out of sight never finishes its animations)
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      setView(flip.to);
-      setFlip(null);
-    };
-    turn.onfinish = finish;
-    const late = window.setTimeout(finish, TURN_MS + 150);
-    return () => { window.clearTimeout(late); turn.cancel(); shades.forEach(a => a.cancel()); };
-  }, [flip]);
-
   const left = (v: number) => v === 0 ? null : <Page n={2 * v - 2} have={have} {...pictures} />;
   const right = (v: number) => v === 0 ? <Cover onOpen={() => go(1)} /> : <Page n={2 * v - 1} have={have} {...pictures} />;
-  // while a leaf turns: the pages it uncovers lie under it, its own two sides are the leaf
-  const lo = flip ? Math.min(flip.from, flip.to) : view;
-  const hi = flip ? Math.max(flip.from, flip.to) : view;
-  const shut = (flip ? flip.to : view) === 0;
   const where = view === 0 ? t('album.cover') : t('album.spread', { n: view, of: VIEWS - 1 });
   return (
     <div ref={root} className={styles.backdrop} role="presentation" onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <i className={styles.ruler} aria-hidden />
       <section className={styles.shell} role="dialog" aria-label={t('album.title')}>
-        <div className={`${styles.book}${shut ? ' ' + styles.shut : ''}`} style={{ transitionDuration: TURN_MS + 'ms' }}
-          onClick={e => { if (!(e.target as HTMLElement).closest('button')) go(e.clientX > e.currentTarget.getBoundingClientRect().left + e.currentTarget.clientWidth / 2 ? 1 : -1); }}>
-          <div className={styles.half}>{left(lo)}</div>
-          <div className={styles.half}>{right(hi)}</div>
-          {flip && (
-            <div ref={leaf} className={styles.leaf} style={{ transform: flip.to > flip.from ? undefined : 'rotateY(-180deg)' }}>
-              <div className={`${styles.face} ${styles.front}`}>{right(lo)}<i className={styles.shade} /></div>
-              <div className={`${styles.face} ${styles.back}`}>{left(hi)}<i className={styles.shade} /></div>
-            </div>
-          )}
-        </div>
+        <AlbumBook book={book} left={left} right={right} />
         <footer className={styles.bar}>
           <button type="button" className={styles.arrow} onClick={() => go(-1)} disabled={view === 0} aria-label={t('album.prev')}>‹</button>
           <span className={styles.where}>{restoring

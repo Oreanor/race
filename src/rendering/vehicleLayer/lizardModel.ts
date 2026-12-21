@@ -476,6 +476,10 @@ export function buildLizard(_paint?: string, _accent?: string) {
       const wave = swim ? time * SWIM_WAVE : time * (5.3 + pace * 3.2);
       const steer = THREE.MathUtils.clamp(turn * 0.69, -0.56, 0.56);
       backPitch = gripping ? pitch : ease(backPitch, pitch, 4);
+      // On the way over a roof the chest levels off before the hips.
+      // The hips can trail on ascent, but must follow the flattening
+      // chest or they carry the first tail links through the roof.
+      if (!swim && pitch >= 0) backPitch = Math.min(backPitch, pitch);
       if (swim) {
         rear.rotation.y = ease(rear.rotation.y, steer * 0.5 + Math.sin(wave) * 0.30, 14);
         // the hips hang a little lower than the chest, as a swimmer's do

@@ -1,0 +1,179 @@
+{
+  "fixture": "Coimbra 14/7808/6190. Full scars. 5 samples in ms. CPU only. Excludes GPU, terrain, live traffic, building fixture construction and cloning. median = mandatory restore, includingRubble = restore plus all cosmetic steps in succession without waiting. propsMedian = separate roof prop cleanup. Timings depend on system load.",
+  "before": [
+    {
+      "restoreBuildings": 10,
+      "ms": [
+        18.002,
+        10.828,
+        10.538,
+        15.624,
+        12.186
+      ],
+      "median": 12.186,
+      "propsMs": [
+        3.429,
+        1.078,
+        0.298,
+        0.269,
+        0.225
+      ],
+      "propsMedian": 0.298,
+      "cleared": 9
+    },
+    {
+      "restoreBuildings": 100,
+      "ms": [
+        14.399,
+        13.698,
+        10.242,
+        13.325,
+        10.253
+      ],
+      "median": 13.325,
+      "propsMs": [
+        2.495,
+        14.344,
+        4.105,
+        3.026,
+        2.523
+      ],
+      "propsMedian": 3.026,
+      "cleared": 119
+    },
+    {
+      "restoreBuildings": 500,
+      "ms": [
+        18.756,
+        13.153,
+        17.977,
+        25.532,
+        21.082
+      ],
+      "median": 18.756,
+      "propsMs": [
+        19.521,
+        20.456,
+        18.533,
+        17.021,
+        16.599
+      ],
+      "propsMedian": 18.533,
+      "cleared": 543
+    },
+    {
+      "restoreBuildings": 1000,
+      "ms": [
+        25.559,
+        24.11,
+        19.637,
+        15.559,
+        25.332
+      ],
+      "median": 24.11,
+      "propsMs": [
+        35.703,
+        38.287,
+        36.09,
+        76.388,
+        42.032
+      ],
+      "propsMedian": 38.287,
+      "cleared": 1111
+    }
+  ],
+  "after": [
+    {
+      "restoreBuildings": 10,
+      "ms": [
+        9.43,
+        2.818,
+        2.169,
+        3.316,
+        2.896
+      ],
+      "median": 2.896,
+      "includingRubble": 2.904,
+      "sliceP95": 0,
+      "sliceMax": 0,
+      "propsMs": [
+        3.772,
+        1.086,
+        1.211,
+        0.891,
+        0.275
+      ],
+      "propsMedian": 1.086,
+      "cleared": 9
+    },
+    {
+      "restoreBuildings": 100,
+      "ms": [
+        3.522,
+        26.381,
+        2.231,
+        1.815,
+        1.658
+      ],
+      "median": 2.231,
+      "includingRubble": 4.505,
+      "sliceP95": 1.517,
+      "sliceMax": 1.61,
+      "propsMs": [
+        5.223,
+        1.019,
+        0.259,
+        0.759,
+        0.756
+      ],
+      "propsMedian": 0.759,
+      "cleared": 119
+    },
+    {
+      "restoreBuildings": 500,
+      "ms": [
+        4.693,
+        4.145,
+        4.476,
+        3.335,
+        4.479
+      ],
+      "median": 4.476,
+      "includingRubble": 12.504,
+      "sliceP95": 1.497,
+      "sliceMax": 3.82,
+      "propsMs": [
+        1.562,
+        1.355,
+        1.482,
+        1.59,
+        1.41
+      ],
+      "propsMedian": 1.482,
+      "cleared": 543
+    },
+    {
+      "restoreBuildings": 1000,
+      "ms": [
+        7.284,
+        7.269,
+        6.342,
+        7.727,
+        6.888
+      ],
+      "median": 7.269,
+      "includingRubble": 22.968,
+      "sliceP95": 1.107,
+      "sliceMax": 6.087,
+      "propsMs": [
+        1.577,
+        1.533,
+        1.78,
+        1.923,
+        2.761
+      ],
+      "propsMedian": 1.78,
+      "cleared": 1111
+    }
+  ]
+}

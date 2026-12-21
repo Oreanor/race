@@ -26,7 +26,7 @@ test('procedural body paint ships without an atlas or UVs at every detail level'
     'gaz-24-militia.glb', 'family-car.glb', 'datsun-280zx-turbo.glb', 'howler.glb',
     'mclaren-f1-gtr.glb', 'gallardo-police.glb', 'batmobile.glb', 'ford-31.glb',
     'double-decker.glb', 'fire-truck-no5.glb', 'optimus.glb',
-    'mustang-65.glb', 'mustang-2018.glb', 'haval-f7.glb', 'nissan-note.glb',
+    'mustang-65.glb', 'mustang-2018.glb', 'haval-f7.glb', 'nissan-note.glb', 'dodge-hellcat.glb',
   ]) {
     for (const tier of ['', 'mid/', 'lod/']) {
       const far = tier === 'lod/';
@@ -93,7 +93,7 @@ test('prepared wheels attach without rebuilding the body and use one mesh at a d
 
 // The hatch shares its edge with the rear screen. Test the packed files:
 // doubling a surface or losing even one triangle breaks the edge pairing.
-for (const name of ['haval-f7', 'nissan-note']) test(name + ' has a closed shell, glazed hatch and clean wheel wells at all distances', async () => {
+for (const name of ['haval-f7', 'nissan-note', 'dodge-hellcat']) test(name + ' has a closed shell, glazed hatch and clean wheel wells at all distances', async () => {
   for (const tier of ['', 'mid/', 'lod/']) {
     const file = tier + name + '.glb';
     const model = await loadBody(file);
@@ -141,6 +141,40 @@ for (const name of ['haval-f7', 'nissan-note']) test(name + ' has a closed shell
         }
         assert.equal(pane(828, 279), 'glass', file + ' lower rear corner');
         assert.notEqual(pane(840, 279), 'glass', file + ' rear pillar');
+      }
+    } else if (name === 'dodge-hellcat') {
+      // The 5020 mm four-view drawing puts the screen edges at 291/425
+      // and 741/819 on the centreline. The outer corners sweep in plan.
+      for (const [z, front, top, rear, bottom] of [[0,291,425,741,819],[100,305,424,742,812]]) {
+        for (const [x, sign] of [[front,1],[top,-1],[rear,1],[bottom,-1]]) {
+          for (const offset of [-4,4]) {
+            ray.set(new THREE.Vector3(x+sign*offset,400,z),new THREE.Vector3(0,-1,0));
+            const hit = ray.intersectObject(model)[0];
+            assert.equal(hit.object.name === 'glass', offset > 0, file + ' screen at ' + [x,z]);
+          }
+        }
+      }
+      for (const s of [-1,1]) {
+        // Front rays meet the bonnet before the lens, and the lens
+        // before the socket wall between the two separate projectors.
+        const depth = (y,z) => {
+          ray.set(new THREE.Vector3(-10,y,s*z),new THREE.Vector3(1,0,0));
+          return ray.intersectObject(model)[0].point.x;
+        };
+        for (const z of [115,149]) {
+          const lens = depth(138,z);
+          assert.ok(lens - depth(154,z) > 7, file + ' overhang above lamp ' + z);
+          assert.ok(depth(138,132) > lens + 5, file + ' projector depth ' + z);
+        }
+        const pane = (x,y) => {
+          ray.set(new THREE.Vector3(x,y,s*260),new THREE.Vector3(0,0,-s));
+          return ray.intersectObject(model)[0].object.name === 'glass';
+        };
+        for (const [x,low,high] of [[440,199,251],[510,201,263],[580,202,264],[641,212,259],[670,219,244]]) {
+          assert.ok(!pane(x,low-3) && pane(x,low+3), file + ' sill at ' + x);
+          assert.ok(pane(x,high-3) && !pane(x,high+3), file + ' rail at ' + x);
+        }
+        assert.ok(pane(590,230) && !pane(604,230) && pane(615,230), file + ' B-pillar');
       }
     } else {
       for (const x of [770, 820, 870, 910]) {

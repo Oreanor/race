@@ -1,0 +1,116 @@
+diff --git a/scripts/bench-frame.mjs b/scripts/bench-frame.mjs
+--- a/scripts/bench-frame.mjs
++++ b/scripts/bench-frame.mjs
+@@ -620,6 +620,104 @@
+     }
+     return {gpu:ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):'unknown',scene:m.latest.scene,canvas:[gl.drawingBufferWidth,gl.drawingBufferHeight],position:g.vehicle.position,branches:window.branchCounts};
+   })()`));
++  // Only for the isolated desktop benchmark. Warm clones are not installed on the live map.
++  if (process.argv.includes('--destruction-probe')) {
++    await evaluate(`(()=>{
++      const g=__cityRider,m=g.map,w=m.world,gl=m.renderer.getContext(),link=gl.linkProgram;
++      const r=m.renderer,os=r.renderBufferDirect;
++      window.track={calls:0,tri:0,fxFrames:0,shaders:0,impact:[],n:0};
++      gl.linkProgram=function(...a){track.shaders++;return link.apply(this,a)};
++      r.renderBufferDirect=function(camera,scene,geo,mat,...rest){
++        if(mat.defines?.GROUND_FIRE){track.calls++;track.tri+=geo.index?.count/3||0;}
++        return os.call(this,camera,scene,geo,mat,...rest)
++      };
++      const f=w.updateDestruction;
++      w.updateDestruction=function(n){
++        const start=performance.now(); f.call(this,n);
++        track.impact.push(performance.now()-start);
++        track.n+=w.destruction?.collapses.length ?? 0;
++        track.fxFrames++;
++      };
++      const programInfo=new WeakMap(), sources=new WeakMap();
++      window.auditOrigin=performance.now();
++      const relative=()=>Math.round(performance.now()-auditOrigin);
++      const ss=gl.shaderSource,as=gl.attachShader;
++      gl.shaderSource=function(sh,source){
++        const name=/define SHADER_NAME ([^\\r\\n]+)/.exec(source)?.[1];
++        sources.set(sh,[name,...['#define BROKEN_STREETS','#define GROUND_FIRE','startPoint','uBrokenStreet','uStrength','aGround','uColor','uLampMap','uFogFar'].filter(x=>source.includes(x))].join(':'));
++        return ss.apply(this,arguments)
++      }
++      gl.attachShader=function(p,s){programInfo.set(p,(programInfo.get(p)||'')+'|'+sources.get(s));return as.apply(this,arguments)};
++      window.links=[];window.glSlow=[];
++      for(const k of ['linkProgram','useProgram','getProgramParameter','getUniformLocation','getActiveUniform','drawArrays','drawElements','drawElementsInstanced','bufferData','texImage2D','getAttribLocation']){
++       const old=gl[k];gl[k]=function(...args){
++        const p=programInfo.get(args[0]);
++        const start=performance.now(),at=relative(),result=old.apply(this,args),t=performance.now()-start;
++        if(k==='linkProgram')links.push([at,p]);
++        if(t>=3)glSlow.push([at,k,+t.toFixed(1),p]);
++        return result;
++       }
++      }
++
++      window.inject=(mode)=>{
++        const [x,y]=g.vehicle.position,h=g.vehicle.heading;
++        const pos=(d,side)=>[x+(Math.sin(h)*d+Math.cos(h)*side)/(111320*Math.cos(y*Math.PI/180)),y+(Math.cos(h)*d-Math.sin(h)*side)/111320];
++        if(mode==='city')return;
++        if(mode==='begin'){w.beginDestruction(()=>{});return}
++        if(mode.startsWith('shot')){
++          const at=pos(mode==='shot'?45:90,0);
++          w.destruction.hit({at,altitude:(m.groundAt(at)??g.altitude)+2,power:2.1,radius:48,fire:true,arrival:0});return;
++        }
++        for(let i=0;i<Number(mode);i++){
++          const at=pos(24+Math.floor(i/5)*14,((i%5+2)%5-2)*11);
++          w.destruction.groundFires.push({at,floor:m.groundAt(at)??g.altitude,radius:10});
++        }
++      };
++    })()`);
++    const prime=process.argv.includes('--probe-prime');
++    const stages=[['city',3300],...(prime ? [['prime',1500]] : []),['begin',prime?4200:5000],
++      ['1',3300],['1',3300],['shot',5400],['shot2',5500],['shot2',5500],['end',6000]];
++    for(const [mode,ms] of stages){
++      await evaluate(`(()=>{samples.length=0;links.length=0;glSlow.length=0;window.auditOrigin=performance.now();Object.assign(track,{calls:0,tri:0,fxFrames:0,shaders:0,impact:[],n:0});inject('${mode}')})()`);
++      if(mode==='prime'){
++        console.log("prime",await evaluate(`(async()=>{
++          const g=__cityRider,m=g.map,w=m.world;
++          const want=[w.roadMat,w.railMat,w.groundMat,...w.overlayMats,w.standMat],set=new w.root.constructor();
++          const all=[];
++          w.root.traverse(o=>{if(o.isMesh&&want.includes(o.material))all.push(o)});
++          if(!all.length) throw Error('No street mesh loaded');
++          const which=[];
++          for(const mat of want){
++            const mesh=(all.find(o=>o.material===mat)||all[0]).clone(false);
++            mesh.material=mat.clone();
++            mesh.material.uniforms={...mat.uniforms};
++            if(mat!==w.standMat){
++              mesh.material.defines={...mat.defines,BROKEN_STREETS:1};
++              mesh.material.uniforms.uBrokenStreet={value:null};
++            }else mesh.material.side=2;
++            mesh.visible=true;mesh.layers.enableAll();mesh.onBeforeRender=()=>{};
++            which.push([mat.type,all.some(o=>o.material===mat)]);
++            set.add(mesh);
++          }
++          // Keep programs alive for that browser process only.
++          window.kept=set;
++          const t=performance.now();
++          await m.prepareObject(set);
++          return {ms:performance.now()-t,which};
++        })()`))
++      }
++
++      await sleep(ms);
++      const rec=await evaluate(`(()=>{
++        const stats=a=>{a=a.filter(Number.isFinite).sort((a,b)=>a-b);return [.5,.95,.99,1].map(q=>+a[Math.ceil(a.length*q)-1]?.toFixed(2))};
++        const items=samples.slice(1), hot=items.filter(s=>s.start>samples[0].start+1200);
++        const m=__cityRider.map;
++        return {links,glSlow:glSlow.slice(0,14),slow:samples.filter(f=>f.interval>50).map(f=>[Math.round(f.start-auditOrigin-f.interval),+f.interval.toFixed(1)]).slice(0,10),n:items.length, intervals:stats(items.map(f=>f.interval)),endIntervals:stats(hot.map(f=>f.interval)),over50:items.filter(f=>f.interval>50).length,over100:items.filter(f=>f.interval>100).length,
++         gpu:stats(hot.map(f=>f.gpuWindow)),cpu:stats(hot.map(f=>f.cpu)), calls:stats(hot.map(f=>f.callsWindow)),vehicle:stats(hot.map(f=>f['layer-3-vehicle'])),queue:stats(hot.map(f=>f.queue)),scene:m.perfMonitor.latest.scene,uniqueLinks:track.shaders, impacts:stats(track.impact),fires:track.calls/Math.max(1,track.fxFrames),collapses:track.n,ruins:m.world.destruction?.ruins,fxFrames:track.fxFrames,botCount:stats(hot.map(f=>f.botCount))};
++      })()`);
++      console.log('SAMPLE',mode,JSON.stringify(rec));
++    }
++  } else {
+   const failures=[];
+   const checkOpenings=async indexed=>{
+     const {compareOpenings,legacyLookup}=await import('./profile-openings.mjs');
+@@ -1134,6 +1232,7 @@
+     if(!result.calls[0]||result.calls[0]!==result.calls[1])throw Error('Warm draw count mismatch');
+   }
+   if(pixelMismatch)throw Error('Traffic pixel comparison failed');
++  }
+ } finally {
+   if(ws?.readyState===1) { await send('Browser.close').catch(()=>{}); ws.close(); }
+   if(browser && browser.exitCode===null) {

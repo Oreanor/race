@@ -163,7 +163,7 @@ export function watchUpdates(game, frame) {
     sound:'updateTrains soundFrame',
     map:'knockDown updateDamage warmGpu updateLighting placeLamps',
     players:'update', water:'resolve collect collectSteps', travel:'update', emergency:'update',
-    trafficNetwork:'beginFrame addFeatures kerbSpots pickupLocations', botDriver:'step', vehicle:'step',
+    trafficNetwork:'beginFrame addFeatures kerbSpots pickupLocations route randomAway', botDriver:'step', vehicle:'step',
     sharedTraffic:'park drive follow trafficSnapshot', combatLayer:'setExtraTargets', trainTraffic:'update poses', places:'paintFuelStations labelServices',
     crime:'hijackHint tickAlarm', host:'canPark hitWalls sightBlocked',
     world:'update featuresOf buildingsNear updateFallen updateFloraDetail cullBuildings cullBeyond',

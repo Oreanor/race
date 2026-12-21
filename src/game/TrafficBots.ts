@@ -26,10 +26,11 @@ export function trafficLanePoint(from: Position, to: Position, offset = 1.5): Po
 
 type RoadVertex = { line: Position[]; index: number };
 /** One link in both directions. Zero owners means a join inferred from nearby tips. */
-type RoadEdge = { distance: number; owners: number };
+type RoadEdge = { distance: number; owners: number; a: RoadNode; b: RoadNode };
 type RoadNode = {
   id: string; position: Position; level: number; owners: number; end: boolean;
   edges: Map<string, RoadEdge>; vertices?: RoadVertex[];
+  searchSlot?: number;
 };
 export type RoadSource = { key: string; repaired: boolean };
 type TileRoads = { repaired: boolean; keys: Set<string>; previous?: Set<string> };
@@ -77,12 +78,14 @@ function sharedLanding(a: RoadNode, b: RoadNode) {
 
 class MinQueue {
   private items: QueueEntry[] = [];
+  private head = { id: '', distance: 0 };
+  size = 0;
 
-  get size() { return this.items.length; }
-
-  push(item: QueueEntry) {
-    this.items.push(item);
-    let index = this.items.length - 1;
+  push(id: string, distance: number) {
+    let index = this.size++;
+    const item = this.items[index] ?? { id, distance };
+    item.id = id;
+    item.distance = distance;
     while (index > 0) {
       const parent = Math.floor((index - 1) / 2);
       if (this.items[parent].distance <= item.distance) break;
@@ -92,20 +95,24 @@ class MinQueue {
     this.items[index] = item;
   }
 
-  pop(): QueueEntry | undefined {
+  // The head is valid until the next pop. Reuse the vacated slot on push.
+  pop(): QueueEntry {
     const first = this.items[0];
-    const last = this.items.pop();
-    if (!last || !this.items.length) return first;
+    this.head.id = first.id;
+    this.head.distance = first.distance;
+    const last = this.items[--this.size];
+    this.items[this.size] = first;
+    if (!this.size) return this.head;
     let index = 0;
-    while (index * 2 + 1 < this.items.length) {
+    while (index * 2 + 1 < this.size) {
       let child = index * 2 + 1;
-      if (child + 1 < this.items.length && this.items[child + 1].distance < this.items[child].distance) child++;
+      if (child + 1 < this.size && this.items[child + 1].distance < this.items[child].distance) child++;
       if (last.distance <= this.items[child].distance) break;
       this.items[index] = this.items[child];
       index = child;
     }
     this.items[index] = last;
-    return first;
+    return this.head;
   }
 }
 
@@ -154,8 +161,13 @@ function linePickups(line: Position[], spacing: number) {
 
 export class TrafficRoadNetwork {
   private lines = new Map<string, Position[]>();
+  private kerbArea?: { west: number; east: number; south: number; north: number; lines: [string, Position[]][] };
+  private readonly frontier = new MinQueue();
   private tileRoads = new Map<string, TileRoads>();
   private nodes = new Map<string, RoadNode>();
+  // Preserve the graph's insertion order for seeded spawns. Appending a
+  // streamed road is cheap, removal invalidates the order until the next pick.
+  private spawnOrder?: RoadNode[] = [];
   private scaleX = METERS_PER_DEGREE;
   /** which side they drive and park on here (the game sets it by the country) */
   side: RoadSide = 1;
@@ -168,6 +180,9 @@ export class TrafficRoadNetwork {
   private spatialCells = new Map<number, Set<RoadNode>>();
   revision = 0;
   private routeBudget = Infinity;
+  // Synchronous searches share a workspace sized by the largest search.
+  // Keep only IDs here so unloading a tile can release its nodes and edges.
+  private readonly search: { id: string; cost: number; previous: string; first: string; heuristic: number }[] = [];
 
   /** Shared by all bots and physics catch-up steps in one rendered frame. */
   beginFrame(routeBudgetMs = 2) { this.routeBudget = routeBudgetMs; }
@@ -214,6 +229,7 @@ export class TrafficRoadNetwork {
         if (this.lines.has(key)) continue;
         const copy = line.map(point => [point[0], point[1]] as Position);
         this.lines.set(key, copy);
+        this.kerbArea = undefined;
         this.pendingLines.set(key, { line: copy, level });
         changed = true;
       }
@@ -329,6 +345,7 @@ export class TrafficRoadNetwork {
 
   private removeLine(key: string, line: Position[]) {
     this.lines.delete(key);
+    this.kerbArea = undefined;
     this.pendingLines.delete(key);
     const path = this.lineNodes.get(key);
     if (!path) return;
@@ -359,6 +376,7 @@ export class TrafficRoadNetwork {
       cell?.delete(node);
       if (!cell?.size) this.spatialCells.delete(cellKey);
       this.nodes.delete(id);
+      this.spawnOrder = undefined;
     }
     this.lineNodes.delete(key);
   }
@@ -414,18 +432,20 @@ export class TrafficRoadNetwork {
     // Sample the graph instead of allocating every node in the band (race/arena maps get huge).
     const stride = Math.max(1, Math.floor(this.nodes.size / 900));
     const startAt = Math.abs(seed) % Math.max(1, stride);
+    const nodes = this.spawnOrder ??= Array.from(this.nodes.values());
+    if (!Number.isInteger(startAt)) return null;
     const pick = (minD: number, maxD: number, loose: boolean) => {
       const hits: RoadNode[] = [];
-      let i = 0;
-      for (const node of this.nodes.values()) {
-        if ((i++ - startAt) % stride !== 0) continue;
-        if (excluded.has(node.id)) continue;
-        // Prefer an unambiguous spawn at a shared landing.
-        if (node.level !== 0 && this.nodes.has(this.nodeId(node.position, 0))) continue;
+      for (let i = startAt; i < nodes.length; i += stride) {
+        const node = nodes[i];
+        if (!loose && Math.abs(node.position[1] - position[1]) * METERS_PER_DEGREE > maxD) continue;
         const distance = metersBetween(node.position, position);
         if (loose) {
           if (distance < minD) continue;
         } else if (distance < minD || distance > maxD) continue;
+        if (excluded.size && excluded.has(node.id)) continue;
+        // Prefer an unambiguous spawn at a shared landing.
+        if (node.level !== 0 && this.nodes.has(this.nodeId(node.position, 0))) continue;
         hits.push(node);
         if (hits.length >= 48) break;
       }
@@ -450,7 +470,20 @@ export class TrafficRoadNetwork {
     const ids = new Set<string>();
     // only roads whose box reaches the circle: a big city has tens of thousands of ways
     const rx = radius / this.scaleX, ry = radius / METERS_PER_DEGREE;
-    for (const [key, line] of this.lines) {
+    // Keep a conservative, insertion-ordered working set for nearby queries.
+    // Always repeat the exact box and circle checks at the current position.
+    let area = this.kerbArea;
+    if (!area || center[0]-rx < area.west || center[0]+rx > area.east ||
+        center[1]-ry < area.south || center[1]+ry > area.north) {
+      const x = (radius+120) / this.scaleX, y = (radius+120) / METERS_PER_DEGREE;
+      area = { west:center[0]-x, east:center[0]+x, south:center[1]-y, north:center[1]+y, lines:[] };
+      for (const entry of this.lines) {
+        const box = lineBox(entry[1]);
+        if (box[0] <= area.east && box[2] >= area.west && box[1] <= area.north && box[3] >= area.south) area.lines.push(entry);
+      }
+      this.kerbArea = area;
+    }
+    for (const [key, line] of area.lines) {
       const box = lineBox(line);
       if (box[0] > center[0] + rx || box[2] < center[0] - rx || box[1] > center[1] + ry || box[3] < center[1] - ry) continue;
       // a line's spots do not depend on where we are: worked out once a line (its key, a long
@@ -635,16 +668,29 @@ export class TrafficRoadNetwork {
     this.ensureBuilt();
     const start = this.nodes.get(startId);
     if (!start) return [];
-    const gScore = new Map<string, number>([[startId, 0]]);
-    const previous = new Map<string, string>();
-    const firstSteps = new Map<string, string>();
-    const queue = new MinQueue();
+    const records = this.search;
+    let used = 0;
+    const visit = (node: RoadNode) => {
+      // Old slots can be assigned to different roads on the next search.
+      const slot = node.searchSlot;
+      if (slot != null && slot < used && records[slot].id === node.id) return records[slot];
+      node.searchSlot = used;
+      const record = records[used++] ??= { id: '', cost: Infinity, previous: '', first: '', heuristic: 0 };
+      record.id = node.id;
+      record.heuristic = destination ? metersBetween(node.position, destination) : 0;
+      record.cost = Infinity;
+      record.previous = record.first = '';
+      return record;
+    };
+    const origin = visit(start);
+    origin.cost = 0;
+    const queue = this.frontier;
+    queue.size = 0;
     // With a finish line: A* toward goal in ~2 km chunks (full 5 km Dijkstra kills race FPS).
     // Without: cheap wander Dijkstra.
     const maxDist = destination ? 2200 : 4200;
     const maxExpand = destination ? 1400 : 1600;
-    const heuristic = (node: RoadNode) => (destination ? metersBetween(node.position, destination) : 0);
-    queue.push({ id: startId, distance: heuristic(start) });
+    queue.push(startId, origin.heuristic);
     const wander: string[] = [];
     let bestId: string | null = null;
     let bestScore = Infinity;
@@ -656,39 +702,47 @@ export class TrafficRoadNetwork {
 
     while (queue.size) {
       const current = queue.pop();
-      if (!current) continue;
       const node = this.nodes.get(current.id);
       if (!node) continue;
-      const g = gScore.get(current.id) ?? Infinity;
+      const state = records[node.searchSlot!];
+      const g = state.cost;
       // Priority is f = g+h; skip stale heap entries.
-      if (current.distance !== g + heuristic(node)) continue;
+      if (current.distance !== g + state.heuristic) continue;
       if (g > maxDist || ++expanded > maxExpand) break;
       if (deadline !== Infinity && (expanded & 31) === 0 && performance.now() >= deadline) break;
 
       if (destination) {
         if (current.id !== startId) {
-          const d = metersBetween(node.position, destination);
+          const d = state.heuristic;
           const score = d + g * 0.04;
           if (score < bestScore) { bestScore = score; bestId = current.id; }
           if (d <= 40) break;
         }
       } else if (current.id !== startId && (g >= 700 ? g <= 4200 && wander.length < 40 : g > farG)) {
-        const firstStep = firstSteps.get(current.id);
+        const firstStep = state.first;
         const next = firstStep ? this.nodes.get(firstStep) : undefined;
         if (!next || Math.cos(angleDifference(headingTo(start.position, next.position), heading)) > -0.55) {
-          if (g >= 700) wander.push(current.id);
+          if (g >= 700) {
+            wander.push(current.id);
+            // Only the first 40 settled destinations participate in the
+            // choice. Positive edge costs cannot improve their paths later.
+            if (wander.length === 40) break;
+          }
           else { farId = current.id; farG = g; }
         }
       }
-      for (const [neighbor, edge] of node.edges) {
+      // Iterate values directly: no temporary [id, edge] pairs or global
+      // string lookups for the thousands of links inspected per route.
+      for (const edge of node.edges.values()) {
         const nextG = g + edge.distance;
-        if (nextG >= (gScore.get(neighbor) ?? Infinity)) continue;
-        const nextNode = this.nodes.get(neighbor);
-        if (!nextNode) continue;
-        gScore.set(neighbor, nextG);
-        previous.set(neighbor, current.id);
-        firstSteps.set(neighbor, current.id === startId ? neighbor : firstSteps.get(current.id)!);
-        queue.push({ id: neighbor, distance: nextG + heuristic(nextNode) });
+        const nextNode = edge.a === node ? edge.b : edge.a;
+        const neighbor = nextNode.id;
+        const next = visit(nextNode);
+        if (nextG >= next.cost) continue;
+        next.cost = nextG;
+        next.previous = current.id;
+        next.first = current.id === startId ? neighbor : state.first;
+        queue.push(neighbor, nextG + next.heuristic);
       }
     }
 
@@ -698,7 +752,8 @@ export class TrafficRoadNetwork {
     if (!target) return [];
     const routeIds = [target];
     while (routeIds[routeIds.length - 1] !== startId) {
-      const parent = previous.get(routeIds[routeIds.length - 1]);
+      const node = this.nodes.get(routeIds[routeIds.length - 1])!;
+      const parent = records[node.searchSlot!].previous;
       if (!parent) return [];
       routeIds.push(parent);
     }
@@ -725,6 +780,7 @@ export class TrafficRoadNetwork {
     if (!node) {
       node = { id, position: [...position], level, owners: 0, end: false, edges: new Map() };
       this.nodes.set(id, node);
+      this.spawnOrder?.push(node);
       const key = this.spatialKey(position);
       let cell = this.spatialCells.get(key);
       if (!cell) this.spatialCells.set(key, cell = new Set());
@@ -753,7 +809,7 @@ export class TrafficRoadNetwork {
     const distance = metersBetween(a.position, b.position);
     if (distance < 0.1 && a.level === b.level) return;
     if (!mapped && !this.canJoin(a, b, distance)) return;
-    const edge = { distance, owners: mapped ? 1 : 0 };
+    const edge = { distance, owners: mapped ? 1 : 0, a, b };
     a.edges.set(b.id, edge);
     b.edges.set(a.id, edge);
   }
@@ -921,7 +977,7 @@ export function createTrafficBot(
   unavailable: Set<string>,
   mood: BotMood = 'explore',
   spawnSeed = 0,
-  band: { min: number; max: number } = { min: 200, max: 1600 },
+  band: { min: number; max: number; departToward?: Position } = { min: 200, max: 1600 },
 ): TrafficBot {
   const start = network.randomAway(fallbackPosition, unavailable, band.min, band.max, spawnSeed)
     ?? network.randomAway(fallbackPosition, unavailable, Math.max(60, band.min * 0.5), band.max * 1.2, spawnSeed + 17)
@@ -940,6 +996,21 @@ export function createTrafficBot(
   };
   if (start) {
     unavailable.add(start.id);
+    // Dispatch replaces a wander path immediately. Face a connected road
+    // toward the call, then let the regular frame budget plan the trip.
+    if (band.departToward) {
+      const toward = headingTo(position, band.departToward);
+      let best = -Infinity;
+      for (const edge of start.edges?.values() ?? []) {
+        const next = edge.a === start ? edge.b : edge.a;
+        if (edge.distance < 0.1) continue;
+        const angle = headingTo(position, next.position);
+        const score = Math.cos(angle - toward);
+        if (score > best) { best = score; provisional.heading = angle; }
+      }
+      provisional.controller.heading = provisional.heading;
+      return provisional;
+    }
     provisional.route = network.route(start.id, fallbackHeading, provisional.routeSeed);
     if (provisional.route.length > 1) {
       provisional.heading = headingTo(provisional.route[0], provisional.route[1]);

@@ -1,7 +1,7 @@
 import { vehicleMaxHp } from '../config/vehicle.config.ts';
 import { NET_HZ, NET_IDLE_MS, NET_PATH, NET_PORT, NET_VERSION, type ClientMessage, type NetPlayer, type ServerMessage, type TrafficCar, type WalkerPose } from './protocol.ts';
 import type { WorldChange } from './worldDamage.ts';
-import type { CarPose, RailSegment, TrainAction } from '../game/Trains.ts';
+import type { CarPose, RailSegment, SharedHole, TrainAction } from '../game/Trains.ts';
 
 // Client side of multiplayer, through our relay (server/multiplayer.ts): we
 // report motion up to ten times a second, keep the last snapshots of everybody else
@@ -67,6 +67,7 @@ export interface Net {
   trainAction(id: string, index: number, action: TrainAction, at: [number, number]): void;
   /** the train cars round us, as the server ran them at `at` (its clock, ms) */
   onTrains: (cars: CarPose[], at: number) => void;
+  onHoles?: (holes: SharedHole[]) => void;
   /** the server's clock now (ms), as well as we can tell */
   serverNow(): number;
   /** somebody was blown up by somebody (`mine`: by us) */
@@ -193,6 +194,7 @@ export class SocketNet implements Net {
   onMissionOpen: Net['onMissionOpen'] = () => {};
   onWorldDamage: Net['onWorldDamage'] = () => {};
   onTrains: Net['onTrains'] = () => {};
+  onHoles: Net['onHoles'];
   private nextAttempt = 0;
   private claims = new Map<string, (ok: boolean | null, reply?: number) => void>();
   private worldQueue: WorldChange[] = [];
@@ -235,6 +237,7 @@ export class SocketNet implements Net {
       if (message.t === 'claim-result') { this.claims.get(message.id)?.(message.unavailable ? null : message.ok, message.attempt); return; }
       if (message.t === 'world-damage') { this.onWorldDamage(message.changes); return; }
       if (message.t === 'trains') { this.onTrains(message.cars, message.at); return; }
+      if (message.t === 'worm-holes') { this.onHoles?.(message.holes); return; }
       if (message.t === 'down') {
         this.onDown({ id: message.id, name: message.name, by: message.by, byName: message.byName, mine: message.by === this.id, me: message.id === this.id });
         return;

@@ -7,7 +7,7 @@ const { advanceTrafficBot, createTrafficBot, TrafficRoadNetwork } = await import
 const { offsetPosition } = await import('../src/game/VehicleController.ts');
 const { eastNorth } = await import('../src/game/meters.ts');
 const { snowCoverAt } = await import('../src/world3d/seasons.ts');
-const { cars, vehicleConfig } = await import('../src/config/vehicle.config.ts');
+const { cars, NISSAN_NOTE_ID, vehicleConfig } = await import('../src/config/vehicle.config.ts');
 
 test('they drive on the left where they do, also just over a border', () => {
   for (const [name, lat, lng] of [['London', 51.5, -0.12], ['Dublin', 53.3, -6.2], ['Malta', 35.9, 14.5], ['Tokyo', 35.7, 139.7], ['Delhi', 28.6, 77.2],
@@ -40,7 +40,8 @@ test('ordinary cars make up the traffic, supercars are a sight, and a roll gives
   const count = new Map();
   for (let i = 0; i < 10000; i++) { const { id } = commonCar(roadTraffic, i / 10000); count.set(id, (count.get(id) ?? 0) + 1); }
   const share = (...ids) => ids.reduce((sum, id) => sum + (count.get(id) ?? 0), 0) / 10000;
-  assert.ok(share('17', '29', '25', '24', '15', '28', '10') > 0.6);
+  // The Haval F7 and Nissan Note are everyday traffic too.
+  assert.ok(share('17', '29', '25', '24', '15', '28', '10', '41', NISSAN_NOTE_ID) > 0.6);
   assert.ok(share('01', '05', '11', '22', '23') < 0.05);
   const film = share('06', '07', '14');
   assert.ok(film > 0 && film < 0.01);

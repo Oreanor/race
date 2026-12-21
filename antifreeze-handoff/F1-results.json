@@ -1,0 +1,384 @@
+{
+  "cold": {
+    "boot": {
+      "peakQueue": 234,
+      "peakTiles": 23,
+      "peakMiB": 482.3072509765625,
+      "menuMs": 55054,
+      "controlMs": 67649,
+      "queueAtControl": 0,
+      "viewport": "1440x900",
+      "dpr": 1
+    },
+    "city": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 0,
+      "updateMax": 0,
+      "frames": 77,
+      "p95": 48.20000000111759,
+      "max": 78.40000000037253
+    },
+    "begin": {
+      "car": "35",
+      "links": [
+        "#define BROKEN_STREETS USE_INSTANCING_COLOR #define BROKEN_STREETS uLampMap uFogFar",
+        "#define BROKEN_STREETS USE_INSTANCING_COLOR #define BROKEN_STREETS uLampMap uFogFar",
+        "#define BROKEN_STREETS USE_INSTANCING_COLOR #define BROKEN_STREETS uLampMap uFogFar",
+        "#define BROKEN_STREETS #define TRACK USE_INSTANCING_COLOR #define BROKEN_STREETS #define TRACK uLampMap uFogFar",
+        "USE_INSTANCING_COLOR uLampMap uFogFar",
+        "USE_INSTANCING_COLOR",
+        "startPoint USE_INSTANCING_COLOR uFogFar",
+        "#define GROUND_FIRE USE_INSTANCING_COLOR #define GROUND_FIRE"
+      ],
+      "stalls": [
+        {
+          "name": "getProgramParameter",
+          "ms": 478.19999999925494,
+          "program": "#define BROKEN_STREETS USE_INSTANCING_COLOR #define BROKEN_STREETS uLampMap uFogFar"
+        },
+        {
+          "name": "getProgramParameter",
+          "ms": 510.5,
+          "program": "#define BROKEN_STREETS USE_INSTANCING_COLOR #define BROKEN_STREETS uLampMap uFogFar"
+        },
+        {
+          "name": "getProgramParameter",
+          "ms": 1324.3999999985099,
+          "program": "#define BROKEN_STREETS USE_INSTANCING_COLOR #define BROKEN_STREETS uLampMap uFogFar"
+        },
+        {
+          "name": "getProgramParameter",
+          "ms": 383.80000000074506,
+          "program": "#define BROKEN_STREETS #define TRACK USE_INSTANCING_COLOR #define BROKEN_STREETS #define TRACK uLampMap uFogFar"
+        },
+        {
+          "name": "getProgramParameter",
+          "ms": 259.69999999925494,
+          "program": "USE_INSTANCING_COLOR uLampMap uFogFar"
+        },
+        {
+          "name": "getProgramParameter",
+          "ms": 48.5,
+          "program": "USE_INSTANCING_COLOR"
+        },
+        {
+          "name": "getProgramParameter",
+          "ms": 35.59999999962747,
+          "program": "startPoint USE_INSTANCING_COLOR uFogFar"
+        },
+        {
+          "name": "getProgramParameter",
+          "ms": 111.40000000037253,
+          "program": "#define GROUND_FIRE USE_INSTANCING_COLOR #define GROUND_FIRE"
+        }
+      ],
+      "collapses": 3,
+      "groundDraws": 151,
+      "updateMax": 15.400000000372529,
+      "frames": 51,
+      "p95": 70.5,
+      "max": 3207.10000000149,
+      "ruins": 3
+    },
+    "fire": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 396,
+      "updateMax": 0.09999999962747097,
+      "frames": 99,
+      "p95": 49,
+      "max": 61.09999999962747,
+      "ruins": 3
+    },
+    "fire2": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 324,
+      "updateMax": 0.10000000149011612,
+      "frames": 81,
+      "p95": 55.20000000111759,
+      "max": 221.7000000011176,
+      "ruins": 3
+    },
+    "shot": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 25,
+      "groundDraws": 2892,
+      "updateMax": 13.599999999627471,
+      "frames": 109,
+      "p95": 64.80000000074506,
+      "max": 86,
+      "ruins": 20
+    },
+    "shot2": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 19,
+      "groundDraws": 3948,
+      "updateMax": 8,
+      "frames": 113,
+      "p95": 60.40000000037253,
+      "max": 67.09999999962747,
+      "ruins": 36
+    }
+  },
+  "a": {
+    "boot": {
+      "peakQueue": 271,
+      "peakTiles": 23,
+      "peakMiB": 482.3072509765625,
+      "menuMs": 78685,
+      "controlMs": 105904,
+      "queueAtControl": 0,
+      "viewport": "1440x900",
+      "dpr": 1
+    },
+    "city": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 0,
+      "updateMax": 0,
+      "frames": 60,
+      "p95": 62,
+      "max": 117.90000000037253
+    },
+    "begin": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 3,
+      "groundDraws": 304,
+      "updateMax": 11.900000000372529,
+      "frames": 102,
+      "p95": 64,
+      "max": 75.80000000074506,
+      "ruins": 3
+    },
+    "fire": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 256,
+      "updateMax": 0.10000000149011612,
+      "frames": 64,
+      "p95": 65.10000000149012,
+      "max": 78.30000000074506,
+      "ruins": 3
+    },
+    "fire2": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 105,
+      "updateMax": 0.10000000149011612,
+      "frames": 37,
+      "p95": 344.40000000037253,
+      "max": 454.59999999962747,
+      "ruins": 3
+    },
+    "shot": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 36,
+      "groundDraws": 2946,
+      "updateMax": 14,
+      "frames": 82,
+      "p95": 94.40000000037253,
+      "max": 182.40000000037253,
+      "ruins": 20
+    },
+    "shot2": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 19,
+      "groundDraws": 3840,
+      "updateMax": 3.700000001117587,
+      "frames": 96,
+      "p95": 69.19999999925494,
+      "max": 84.30000000074506,
+      "ruins": 36
+    }
+  },
+  "b": {
+    "boot": {
+      "peakQueue": 306,
+      "peakTiles": 23,
+      "peakMiB": 482.3072509765625,
+      "menuMs": 76210,
+      "controlMs": 92143,
+      "queueAtControl": 0,
+      "viewport": "1440x900",
+      "dpr": 1
+    },
+    "city": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 0,
+      "updateMax": 0,
+      "frames": 74,
+      "p95": 61.79999999888241,
+      "max": 65.5
+    },
+    "begin": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 3,
+      "groundDraws": 370,
+      "updateMax": 15.900000000372529,
+      "frames": 124,
+      "p95": 61.5,
+      "max": 87,
+      "ruins": 3
+    },
+    "fire": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 364,
+      "updateMax": 0.09999999962747097,
+      "frames": 91,
+      "p95": 55,
+      "max": 78.09999999962747,
+      "ruins": 3
+    },
+    "fire2": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 176,
+      "updateMax": 0.10000000149011612,
+      "frames": 99,
+      "p95": 50.100000001490116,
+      "max": 54.5,
+      "ruins": 3
+    },
+    "shot": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 27,
+      "groundDraws": 3945,
+      "updateMax": 14.800000000745058,
+      "frames": 140,
+      "p95": 60.100000001490116,
+      "max": 78.40000000037253,
+      "ruins": 20
+    },
+    "shot2": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 16,
+      "groundDraws": 4965,
+      "updateMax": 3.400000000372529,
+      "frames": 151,
+      "p95": 55.19999999925494,
+      "max": 68,
+      "ruins": 36
+    }
+  },
+  "c": {
+    "boot": {
+      "peakQueue": 304,
+      "peakTiles": 23,
+      "peakMiB": 482.3072509765625,
+      "menuMs": 62303,
+      "controlMs": 75068,
+      "queueAtControl": 0,
+      "viewport": "1440x900",
+      "dpr": 1
+    },
+    "city": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 0,
+      "updateMax": 0,
+      "frames": 80,
+      "p95": 41.80000000074506,
+      "max": 71.80000000074506
+    },
+    "begin": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 3,
+      "groundDraws": 492,
+      "updateMax": 17.600000001490116,
+      "frames": 165,
+      "p95": 40,
+      "max": 66.59999999962747,
+      "ruins": 3
+    },
+    "fire": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 428,
+      "updateMax": 0.10000000149011612,
+      "frames": 107,
+      "p95": 42.40000000037253,
+      "max": 57.69999999925494,
+      "ruins": 3
+    },
+    "fire2": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 0,
+      "groundDraws": 146,
+      "updateMax": 0.10000000149011612,
+      "frames": 96,
+      "p95": 49,
+      "max": 76.09999999962747,
+      "ruins": 3
+    },
+    "shot": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 29,
+      "groundDraws": 4198,
+      "updateMax": 9.299999998882413,
+      "frames": 139,
+      "p95": 50.5,
+      "max": 55.70000000111759,
+      "ruins": 20
+    },
+    "shot2": {
+      "car": "35",
+      "links": [],
+      "stalls": [],
+      "collapses": 14,
+      "groundDraws": 5090,
+      "updateMax": 2.900000000372529,
+      "frames": 163,
+      "p95": 44.5,
+      "max": 52.30000000074506,
+      "ruins": 36
+    }
+  }
+}

@@ -3,8 +3,14 @@ import { eastNorth } from '../../game/meters.ts';
 import { offsetPosition, type Position } from '../../game/VehicleController.ts';
 import type { Collapse } from '../../world3d/map/destruction.ts';
 import type { WorldParticles } from './WorldParticles.ts';
+import { GroundFires } from './WreckFire.ts';
 
 const LIMIT = 60;
+const FIRE_LIMIT = 40;
+const FLAME_SECONDS = 9;
+const SMOKE_SECONDS = 11;
+type Burn = Pick<Collapse, 'at' | 'floor' | 'width' | 'yaw'> & { site?: Collapse['site'] };
+type HotSpot = { slot: number; hit: Burn; age: number; smokeAt: number };
 type Panel = {
   origin: Position; base: number; height: number; yaw: number; age: number; fall: number;
   width: number; length: number; thickness: number; speed: number; spin: number; twist: number; shade: number;
@@ -18,7 +24,21 @@ export class FallingPanels {
   private readonly pose = new THREE.Object3D();
   private readonly color = new THREE.Color();
   readonly mesh: THREE.InstancedMesh<THREE.BoxGeometry, THREE.MeshLambertMaterial>;
-  constructor(scene: THREE.Scene) {
+  private readonly spots: HotSpot[] = [];
+  private fires?: GroundFires;
+
+  /** The first live ground fire uses the same VAO, uniforms and buffers
+   * as the off-screen draw. Keep it out of the scene and the light list. */
+  prepareFire() {
+    this.fires ??= new GroundFires(FIRE_LIMIT);
+    return this.fires.group;
+  }
+
+  glow(now: number) {
+    this.fires?.glow(now);
+  }
+
+  constructor(private scene: THREE.Scene) {
     const geometry = new THREE.BoxGeometry(1, 1, 1, 2, 2);
     const p = geometry.attributes.position;
     for (let i = 0; i < p.count; i++) {
@@ -30,12 +50,45 @@ export class FallingPanels {
     this.mesh = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial(), LIMIT);
     this.mesh.frustumCulled = false;
     this.mesh.count = 0;
+    // Keep the same shader variant from the first warm-up to the last coloured slab.
+    this.mesh.setColorAt(0, this.color);
+    this.mesh.visible = false;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(this.mesh);
   }
 
-  shed({ at, floor, width, yaw, height, full }: Collapse) {
-    const count = Math.min(full ? 10 : 5, LIMIT - this.panels.length);
+  igniteGround(at: Position, floor: number, radius: number) {
+    // Refresh a stationary jet without stacking a new fire on every tick.
+    const index = this.spots.findIndex(({ hit }) => {
+      if (hit.site || Math.abs(hit.floor - floor) > 3) return false;
+      const { east, north } = eastNorth(at, hit.at);
+      return east * east + north * north < Math.min(12, radius * 0.6) ** 2;
+    });
+    this.ignite(index < 0 ? { at, floor, width: radius, yaw: Math.random() * Math.PI }
+      : this.spots[index].hit, index);
+  }
+
+  private ignite(hit: Burn, index: number) {
+    // The same building can lose several storeys in quick succession.
+    // Move its flames down with the roof and reuse the oldest fires in a crowd.
+    const spot = index >= 0 ? this.spots.splice(index, 1)[0]
+      : this.spots.length === FIRE_LIMIT ? this.spots.shift() : undefined;
+    const group = this.prepareFire();
+    if (!group.parent) this.scene.add(group);
+    this.spots.push({ slot: spot?.slot ?? this.spots.length, hit, age: 0, smokeAt: 0 });
+  }
+
+  shedBatch(hits: readonly Collapse[]) {
+    // Reserve a share for each facade in the same frame, even at the cap.
+    for (let i = 0; i < hits.length; i++) {
+      this.shed(hits[i], Math.ceil((LIMIT - this.panels.length) / (hits.length - i)));
+    }
+  }
+
+  shed(hit: Collapse, share = LIMIT) {
+    const { at, floor, width, yaw, height, full } = hit;
+    this.ignite(hit, this.spots.findIndex(s => s.hit.site === hit.site));
+    const count = Math.min(full ? 10 : 5, share, LIMIT - this.panels.length);
     const sin = Math.sin(yaw), cos = Math.cos(yaw);
     for (let i = 0; i < count; i++) {
       const along = (Math.random() - 0.5) * width * 0.85;
@@ -55,8 +108,37 @@ export class FallingPanels {
   }
 
   update(dt: number, now: number, here: Position, heading: number, altitude: number,
-    groundAt: (p: Position) => number | null, fx: WorldParticles) {
+    groundAt: (p: Position) => number | null, fx: WorldParticles, detailed = false) {
     const sin = Math.sin(heading), cos = Math.cos(heading);
+    // More detail on the same fires, with the same lifetime and light count.
+    let budget = detailed ? 10 : 6;
+    const closeRange2 = detailed ? 140 * 140 : 100 * 100;
+    let slots = 0;
+    for (let i = this.spots.length - 1; i >= 0; i--) {
+      const spot = this.spots[i];
+      const { slot, hit } = spot;
+      if (spot.age >= SMOKE_SECONDS) continue;
+      spot.age += dt;
+      const { east: e, north: n } = eastNorth(here, hit.at);
+      const u = hit.floor - altitude;
+      const distance2 = e * e + n * n + u * u;
+      const close = hit.site && budget > 0 && distance2 < closeRange2;
+      if (close) budget--;
+      const boost = close ? 0.18 * Math.min(1, (closeRange2 - distance2) / (closeRange2 * 0.36)) : 0;
+      const scale = Math.min(6, Math.max(1.5, hit.width / 4) * (1 + boost));
+      const strength = Math.max(0, Math.min(1, (FLAME_SECONDS - spot.age) / 4));
+      if (strength > 0) slots = Math.max(slots, slot + 1);
+      this.fires!.place(slot, n * sin - e * cos, u, n * cos + e * sin, scale, hit.yaw - heading - Math.PI / 2, strength);
+      if (spot.age >= spot.smokeAt && spot.age < SMOKE_SECONDS) {
+        spot.smokeAt = spot.age + (close ? (detailed ? 0.08 : 0.11) : 0.14) + 0.13 * spot.age / SMOKE_SECONDS;
+        fx.scorchSmoke(here, { e, n, u }, { e: 0.15, n: 0 }, now, (SMOKE_SECONDS - spot.age) * 1000, scale);
+      }
+    }
+    if (this.spots.length) {
+      this.fires!.finish(slots);
+      // Ordered by last ignition. Retire the entire burst once the newest smoke fades.
+      if (this.spots[this.spots.length - 1].age >= SMOKE_SECONDS) this.spots.length = 0;
+    }
     let count = 0, dust = 0;
     for (let i = this.panels.length - 1; i >= 0; i--) {
       const p = this.panels[i];
@@ -89,6 +171,7 @@ export class FallingPanels {
       this.mesh.setColorAt(count++, this.color.setRGB(p.shade, p.shade * 0.85, p.shade * 0.74));
     }
     this.mesh.count = count;
+    this.mesh.visible = count > 0;
     if (count) {
       this.mesh.instanceMatrix.needsUpdate = true;
       this.mesh.instanceColor!.needsUpdate = true;
@@ -96,6 +179,9 @@ export class FallingPanels {
   }
 
   dispose() {
+    this.fires?.dispose();
+    this.fires = undefined;
+    this.spots.length = 0;
     this.mesh.removeFromParent();
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();

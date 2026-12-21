@@ -371,7 +371,20 @@ export function joinRoadForks(plan: Map<number, PlannedRoad>, way: (id: number) 
         const t = Math.abs(d.s[i] - d.s[splitIndex]) / (2 * d.half![splitIndex]);
         if (t >= 1) break;
         const [fx, fz] = frames[i];
-        frames[i] = [nx * step * (1 - t) + fx * t, nz * step * (1 - t) + fz * t];
+        const blend: RoadPoint = [nx * step * (1 - t) + fx * t, nz * step * (1 - t) + fz * t];
+        frames[i] = blend;
+        // Blending a bend's mitre with the stem shortens the section and
+        // pulls the parapet into the lane. Preserve the mitre's length if
+        // both adjacent strips still fit. A cut at a feature end is shared.
+        if (d.runningHalf && frames[i - 1] && frames[i + 1]) {
+          const ratio = Math.hypot(fx, fz) / Math.hypot(...blend);
+          if (ratio > 1 && ratio < 1.5) {
+            const full: RoadPoint = [blend[0] * ratio, blend[1] * ratio];
+            const section = (j: number) => ({ p: d.pts[j], half: d.half![j] });
+            if (!folded(section(i - 1), section(i), frames[i - 1], full)
+              && !folded(section(i), section(i + 1), full, frames[i + 1])) frames[i] = full;
+          }
+        }
         // A feature boundary is still a single cross section. Rotate
         // the matching end with it, even for a reversed continuation.
         if (!frames[i + step]) {

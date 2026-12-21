@@ -4,29 +4,28 @@ import { test } from 'node:test';
 import * as THREE from 'three';
 
 const { vehicleLayer } = await import('../src/rendering/VehicleLayer.ts');
+const { Combat } = await import('../src/game/Combat.ts');
 const { Missions } = await import('../src/game/events/Missions.ts');
+const { PurgatoryChase, PurgatoryRun } = await import('../src/game/events/PurgatoryChase.ts');
 const { cars } = await import('../src/config/vehicle.config.ts');
 const { DRAGON_ID } = await import('../src/game/mech/MechSpec.ts');
 const { SPIDER_ID } = await import('../src/game/Spider.ts');
 const { VehicleController, offsetPosition } = await import('../src/game/VehicleController.ts');
 const { modelFloor } = await import('../src/rendering/vehicleLayer/modelFloor.ts');
 
-for (const altitude of [0, 180]) test(`dragon at ${altitude} m lands and breaks up before victory`, t => {
+function dragonScene(t, clock, player, vehicle, height = 0) {
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({
     createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
     beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {}, clip() {},
   }) }) };
-  let now = 1000, impacts = 0, bursts = 0, layer;
-  t.mock.method(performance, 'now', () => now);
+  t.mock.method(performance, 'now', clock);
   t.after(() => {
-    layer?.onRemove();
+    layer.onRemove();
     if (savedDocument === undefined) delete globalThis.document;
     else globalThis.document = savedDocument;
   });
-  const here = [0, 0], position = offsetPosition(here, altitude ? 50 : -50, 380);
-  const player = cars.find(car => car.id === SPIDER_ID), car = cars.find(car => car.id === DRAGON_ID);
-  layer = vehicleLayer(player, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
+  const layer = vehicleLayer(player, vehicle, () => height, () => 0, () => 0, () => {});
   layer.fuse();
   layer.onAdd({
     groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {},
@@ -35,10 +34,18 @@ for (const altitude of [0, 180]) test(`dragon at ${altitude} m lands and breaks 
     getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
     viewSize: () => ({ width: 1440, height: 900 }),
   });
+  const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
+  return { layer, render };
+}
+
+for (const altitude of [0, 180]) test(`dragon at ${altitude} m lands and breaks up before victory`, t => {
+  let now = 1000, impacts = 0, bursts = 0;
+  const here = [0, 0], position = offsetPosition(here, altitude ? 50 : -50, 380);
+  const player = cars.find(car => car.id === SPIDER_ID), car = cars.find(car => car.id === DRAGON_ID);
+  const { layer, render } = dragonScene(t, () => now, player, new VehicleController(here, 0));
   const bot = { id: 'boss', position, heading: 0, car, driver: 'Dragon',
     city: { altitude, pitch: 0, flying: altitude ? { bank: 0.3, east: 40, north: 0 } : undefined } };
   layer.setTargets([bot]);
-  const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
   for (let i = 0; i < 35; i++) { now += 50; render(); }
   layer.onDragonTouchdown = () => impacts++;
   const cues = [];
@@ -119,4 +126,44 @@ for (const altitude of [0, 180]) test(`dragon at ${altitude} m lands and breaks 
   now += 16000;
   layer.setExtraTargets([]);
   assert.equal(layer.scene.getObjectByName('dragon-debris'), undefined);
+});
+
+for (const altitude of [0, 180]) test(`Purgatory waits for the player's roar, farewell and blast from ${altitude} m`, t => {
+  let now = 1000;
+  const car = cars.find(car => car.id === DRAGON_ID);
+  const vehicle = new VehicleController([0, 0], 0);
+  const { layer, render } = dragonScene(t, () => now, car, vehicle, altitude);
+  const cues = [];
+  const game = {
+    car, vehicle, combatLayer: layer, driving: true, fighterAirborne: () => false,
+    purgatory: new PurgatoryRun('test', { money: 0 }), map: { world: {} }, hauler: { release() {} },
+    playerHp: 1, playerMaxHp: car.maxHp, shieldAbsorbs: () => false, crime: {},
+    audio: {
+      dragonRoar: (_, seconds) => cues.push(['roar', seconds]),
+      explosion: () => cues.push(['blast', now]), fightMusic() {},
+    },
+    onEventResult: result => cues.push([result.kind, now]),
+  };
+  game.board = new Missions(game);
+  game.board.chase = new PurgatoryChase();
+  game.board.raiderInvasion = { variant: 'purgatory' };
+  game.combat = new Combat(game);
+  layer.onTargetDestroyed = () => assert.fail('the player is not a kill');
+  layer.onDragonFarewell = () => cues.push(['voice', now]);
+  layer.onShot = kind => { if (kind === 'rocket') game.audio.explosion(); };
+  render();
+  game.combat.damagePlayer(1);
+  assert.deepEqual(cues, [['roar', altitude ? 3.65 : 1.65]]);
+  if (altitude) now += 16000; // also cover pausing mid-fall with no animation frames
+  for (let frame = 0; frame < 100; frame++) {
+    layer.setExtraTargets([]);
+    game.combat.updateDeath(now);
+    game.board.updateEvents();
+    render();
+    now += 100;
+  }
+  assert.deepEqual(cues.map(([name]) => name), ['roar', 'voice', 'blast', 'purgatory']);
+  assert.ok(Math.abs(cues[2][1] - cues[1][1] - 1260) <= 100);
+  assert.ok(cues[3][1] > cues[2][1]);
+  assert.equal(game.combat.dying, false);
 });

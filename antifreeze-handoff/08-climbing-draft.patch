@@ -1,0 +1,327 @@
+diff --git a/src/game/Spider.ts b/src/game/Spider.ts
+--- a/src/game/Spider.ts
++++ b/src/game/Spider.ts
+@@ -49,7 +49,7 @@ const SPIDER_JUMP_GRAVITY = 8 * 12 / SPIDER_JUMP_DURATION ** 2;
+ 
+ export const isWallWalker = (id: string) => id === SPIDER_ID || id === LIZARD_ID;
+ 
+-type WallHit = { point: Position; altitude: number; normal: readonly [number, number, number] };
++export type WallHit = { point: Position; altitude: number; normal: readonly [number, number, number]; top?: number };
+ type SpiderWorld = {
+   ground: (point: Position, altitude: number) => number | null;
+   roof: (point: Position) => number | null;
+@@ -70,9 +70,6 @@ type Climb = {
+ export type LizardWallGrip = { elapsed: number; edge: Position; heading: number; base: number; top: number; entryAltitude: number; hangAltitude: number };
+ const HALF_PI = Math.PI / 2;
+ export const LIZARD_GRIP_TIME = 0.44;
+-/** How far ahead a running or jumping lizard grabs a wall: the front feet's reach. The shorter torso
+- * (10%) and legs (0.8 → 0.67 of the original bones) bring it in by about a metre. */
+-const LIZARD_WALL_REACH = 4.8 + LIZARD_BODY_EXTENSION * LIZARD_SCALE / 2 - (1 - LIZARD_BODY_LENGTH) * 2.8 - 0.9;
+ export const SPIDER_WALL_STANDOFF = 1.1;
+ const TURN_DISTANCE = 6;
+ const CROUCH_TIME = 0.20;
+@@ -82,6 +79,13 @@ const CROUCH_TIME = 0.20;
+ const LIZARD_TAIL_HANG = 10.09;
+ const LIZARD_TAIL_SAG = 0.63;
+ const LIZARD_NOSE_HANG = 4.29;
++const LIZARD_WALL_REACH = LIZARD_NOSE_HANG + 0.25;
++// While the tail is still on the ground the chest cannot stand upright yet.
++// Keep the projecting end clear until the torso has rotated onto the wall.
++function wallGap(pitch: number, orientation: 1 | -1) {
++  const end = orientation > 0 ? LIZARD_WALL_REACH : LIZARD_TAIL_HANG;
++  return Math.max(SPIDER_WALL_STANDOFF * LIZARD_SCALE, end * Math.cos(pitch));
++}
+ /** A little air under the lowest point, so the tip meets the ground instead of sinking into it. */
+ const LIZARD_GROUND_MARGIN = 0.04;
+ 
+@@ -197,15 +201,15 @@ export class Spider {
+         const grip = climb.grip;
+         grip.elapsed = Math.min(LIZARD_GRIP_TIME, grip.elapsed + dt);
+         const pull = smooth((grip.elapsed - 0.09) / (LIZARD_GRIP_TIME - 0.09));
+-        const hang = along(grip.edge, grip.heading, -standoff);
+-        const travel = eastNorth(grip.start, hang);
+-        body.position = offsetPosition(grip.start, travel.east * pull, travel.north * pull);
+         body.speed = 0;
+         const hangPitch = HALF_PI * smooth((grip.hangAltitude - grip.base) / Math.min(climb.crestReach, grip.top - grip.base));
+         const rise = smooth((grip.elapsed - 0.035) / (LIZARD_GRIP_TIME - 0.035));
+         const next = grip.entryAltitude + (grip.hangAltitude - grip.entryAltitude) * pull;
+         this.pitch = grip.pitch + (hangPitch - grip.pitch) * rise;
+         if (lizard) this.pitch = lizardWallPitch(climb.orientation, next - climb.base, this.pitch);
++        const hang = along(grip.edge, grip.heading, -wallGap(this.pitch, climb.orientation));
++        const travel = eastNorth(grip.start, hang);
++        body.position = offsetPosition(grip.start, travel.east * pull, travel.north * pull);
+         if (grip.elapsed >= LIZARD_GRIP_TIME) climb.grip = undefined;
+         return next;
+       }
+@@ -213,20 +217,20 @@ export class Spider {
+         const side = along(climb.edge, climb.heading + HALF_PI, lateral * climb.orientation * 5 * dt);
+         if (lateral) {
+           const hit = world.wall(along(side, climb.heading, -2), along(side, climb.heading, 2), altitude + 0.4);
+-          const roof = hit && world.roof(along(hit.point, climb.heading, 0.9));
++          const roof = hit && (hit.top ?? world.roof(along(hit.point, climb.heading, 0.9)));
+           if (hit && roof != null && hit.normal[1] === 0 && roof > altitude) {
+             body.strafe = lateral * 5;
+             climb.edge = hit.point;
+             climb.top = roof;
+           }
+         }
+-        body.position = along(climb.edge, climb.heading, -standoff);
+         body.speed = forward * (lizard ? 16 : 7);
+         const motion = body.speed * climb.orientation;
+         const next = Math.max(climb.base, Math.min(climb.top + 0.12, altitude + motion * dt));
+         body.distance += Math.hypot(next - altitude, body.strafe * dt);
+         const wanted = climb.orientation * HALF_PI * smooth((next - climb.base) / Math.min(TURN_DISTANCE * size, climb.top - climb.base));
+         this.pitch = lizard ? lizardWallPitch(climb.orientation, next - climb.base, wanted) : wanted;
++        body.position = along(climb.edge, climb.heading, lizard ? -wallGap(this.pitch, climb.orientation) : -standoff);
+         if (motion > 0 && next >= climb.top + 0.12) climb.phase = 'crest';
+         if (motion < 0 && next <= climb.base) { this.climb = null; this.pitch = 0; }
+         return next;
+@@ -236,10 +240,14 @@ export class Spider {
+       const motion = body.speed * climb.orientation;
+       const before = climb.across;
+       climb.across = Math.max(0, Math.min(climb.crestReach, before + motion * dt));
+-      const next = along(climb.edge, climb.heading, climb.across - standoff);
++      const progress = climb.across / climb.crestReach;
++      const wallPitch = lizard ? lizardWallPitch(climb.orientation, climb.top + 0.12 - climb.base, climb.orientation * HALF_PI) : 0;
++      const gap = lizard ? wallGap(wallPitch, climb.orientation) : standoff;
++      const inset = lizard ? (climb.crestReach - standoff + gap) * smooth(progress) - gap : climb.across - standoff;
++      const next = along(climb.edge, climb.heading, inset);
+       const roof = world.roof(next);
+       // Short roofs can end before the whole stance has crossed the lip.
+-      if (motion > 0 && climb.across > standoff + 0.8 * size && (roof == null || roof < climb.top - 2)) {
++      if (motion > 0 && inset > 0.8 * size && (roof == null || roof < climb.top - 2)) {
+         climb.across = before;
+         this.climb = null;
+         this.pitch = 0;
+@@ -248,9 +256,9 @@ export class Spider {
+       }
+       body.position = next;
+       body.distance += Math.abs(climb.across - before);
+-      const height = Math.max(climb.top + 0.12, roof ?? -Infinity);
+-      const wanted = climb.orientation * HALF_PI * (1 - smooth(climb.across / climb.crestReach));
+-      this.pitch = lizard ? lizardWallPitch(climb.orientation, height - climb.base, wanted) : wanted;
++      // Lift the belly over the lip and level out before bringing the hips in.
++      const height = Math.max(climb.top + 0.12, roof ?? -Infinity) + (lizard ? 1.15 * Math.sin(Math.PI * progress) ** 2 : 0);
++      this.pitch = lizard ? wallPitch * (1 - smooth(progress / 0.8)) : climb.orientation * HALF_PI * (1 - smooth(progress));
+       if (motion < 0 && climb.across === 0) climb.phase = 'wall';
+       if (motion > 0 && climb.across >= climb.crestReach) this.climb = null;
+       return height;
+@@ -319,7 +327,7 @@ export class Spider {
+           const heading = Math.atan2(-hit.normal[0], -hit.normal[2]);
+           const approach = -(motion.east * hit.normal[0] + motion.north * hit.normal[2]) / speed;
+           if (lizard && this.wallRelease === 0 && hit.normal[1] === 0 && approach > 0.35 && Math.cos(heading - body.heading) > 0.4) {
+-            const top = world.roof(along(hit.point, heading, 0.9)) ?? world.roof(along(hit.point, heading, 0.30));
++            const top = hit.top ?? world.roof(along(hit.point, heading, 0.9)) ?? world.roof(along(hit.point, heading, 0.30));
+             const base = world.ground(along(hit.point, heading, -1.5), altitude) ?? altitude - TURN_DISTANCE;
+             if (top != null && top > Math.max(altitude + 0.3, base + 0.75)) {
+               this.grabWall(body, hit.point, heading, altitude, base, top);
+@@ -367,7 +375,7 @@ export class Spider {
+     let next = along(body.position, body.heading, body.speed * dt);
+     if (!this.fallSpeed && Math.abs(body.speed) > 0.4 && this.beginDescent(world, body, altitude, size)) return altitude;
+     if (body.speed > 0) {
+-      const reach = lizard ? LIZARD_WALL_REACH : 3.4 * size;
++      const reach = lizard ? LIZARD_WALL_REACH + body.speed * dt : 3.4 * size;
+       const probe = along(body.position, body.heading, reach);
+       const hit = world.wall(body.position, probe, altitude + 0.6)
+         ?? (lizard ? world.wall(body.position, probe, altitude + 0.25) : null);
+@@ -376,7 +384,7 @@ export class Spider {
+         const step = lizard ? Math.abs(body.speed) * dt : 0;
+         const heading = Math.atan2(-hit.normal[0], -hit.normal[2]);
+         const facing = Math.cos(heading - body.heading);
+-        const roof = world.roof(along(hit.point, heading, 0.9)) ?? (lizard ? world.roof(along(hit.point, heading, 0.30)) : null);
++        const roof = hit.top ?? world.roof(along(hit.point, heading, 0.9)) ?? (lizard ? world.roof(along(hit.point, heading, 0.30)) : null);
+         if (forward > 0 && !this.fallSpeed && floor != null && Math.abs(altitude - floor) < 1.4
+             && facing > (lizard ? 0.30 : 0.55) && roof != null && roof > altitude + (lizard ? 0.75 : 2)
+             && distance <= Math.max(lizard ? reach : 1.45 * size, step + 0.25)) {
+diff --git a/src/game/BuildingCollisions.ts b/src/game/BuildingCollisions.ts
+--- a/src/game/BuildingCollisions.ts
++++ b/src/game/BuildingCollisions.ts
+@@ -451,6 +451,42 @@ export class BuildingCollisions {
+     return best;
+   }
+ 
++  /** Horizontal contacts for climbing bodies and individual feet. Test the
++   * actual edge and its local height, even for a hand-width parapet. */
++  bridgeWall(from: Position, to: Position, altitude: number) {
++    const [x, y] = this.local(from), [u, v] = this.local(to);
++    const dx = u - x, dy = v - y;
++    let best = Infinity;
++    let hit: { point: Position; altitude: number; top: number; normal: [number, number, number] } | null = null;
++    for (const polygon of this.near([(x + u) / 2, (y + v) / 2], Math.max(Math.abs(dx), Math.abs(dy)) / 2)) {
++      const bridge = polygon.bridge;
++      if (!bridge?.bottom) continue; // excludes fences
++      const [x0, y0, x1, y1] = polygon.bounds;
++      if (Math.max(x, u) < x0 || Math.min(x, u) > x1 || Math.max(y, v) < y0 || Math.min(y, v) > y1) continue;
++      const ring = polygon.rings[0];
++      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
++        const ax = ring[j][0], ay = ring[j][1], ex = ring[i][0] - ax, ey = ring[i][1] - ay;
++        const det = dx * ey - dy * ex;
++        if (Math.abs(det) < 1e-9) continue;
++        const t = ((ax - x) * ey - (ay - y) * ex) / det;
++        if (t < 0 || t > 1 || t >= best) continue;
++        const s = ((ax - x) * dy - (ay - y) * dx) / det;
++        if (s < 0 || s > 1) continue;
++        const px = x + t * dx, py = y + t * dy;
++        const { origin, gradient, across, third, bottom, top } = bridge;
++        const a = Math.max(0, Math.min(1, (px - origin[0]) * gradient[0] + (py - origin[1]) * gradient[1]));
++        const b = across ? (px - origin[0]) * across[0] + (py - origin[1]) * across[1] : 0;
++        const roof = top[0] + a * (top[1] - top[0]) + (third ? b * (third[1] - top[0]) : 0);
++        const base = bottom[0] + a * (bottom[1] - bottom[0]) + (third ? b * (third[0] - bottom[0]) : 0);
++        if (altitude < base || altitude > roof) continue;
++        const inv = Math.sign(det) / Math.hypot(ex, ey);
++        hit = { point: this.world([px, py]), altitude, top: roof, normal: [-ey * inv, 0, ex * inv] };
++        best = t;
++      }
++    }
++    return hit;
++  }
++
+   /**
+    * The highest top of a bridge's walls (parapets, retaining walls, piers: no deck) within `radius`
+    * of `position` and no higher than `ceiling`: what a track rides up on as it crosses one.
+diff --git a/src/rendering/vehicleLayer/types.ts b/src/rendering/vehicleLayer/types.ts
+--- a/src/rendering/vehicleLayer/types.ts
++++ b/src/rendering/vehicleLayer/types.ts
+@@ -3,6 +3,7 @@ import type { FireIncident } from '../WindowFires.ts';
+ import type { MapLayer } from '@/world3d/map/ThreeMap';
+ import type { Car } from '@/config/vehicle.config';
+ import type { Position } from '@/game/VehicleController';
++import type { WallHit } from '@/game/Spider';
+ import type { WormArch, WormSlam } from '@/game/mech/Worm';
+ import type { GroundBox } from '@/game/vehicleContact';
+ import type { CarAxles } from '@/game/groundSupport';
+@@ -159,7 +160,8 @@ export type VehicleSceneLayer = MapLayer & {
+   /** derailed train cars on fire now (by id; one missing from the list goes out) */
+   setTrainFires: (fires: { id: string; position: Position; altitude: number; heading: number; strength: number; length: number }[]) => void;
+   /** roof heights (m) where a building carries what stands on it, for the mech's feet */
+-  setRoofs: (roofAt: (point: Position, ceiling?: number, radius?: number) => number | null) => void;
++  setRoofs: (roofAt: (point: Position, ceiling?: number, radius?: number) => number | null,
++    wallAt: (from: Position, to: Position, altitude: number) => WallHit | null) => void;
+   /** the mech came down off its jets (0…1): its knees give */
+   mechLanded: (strength: number) => void;
+   /** the mech's parts (an upgrade); undefined: the stock ones */
+diff --git a/src/game/GameEngine.ts b/src/game/GameEngine.ts
+--- a/src/game/GameEngine.ts
++++ b/src/game/GameEngine.ts
+@@ -766,7 +766,8 @@ export class GameEngine {
+         else if (kind === 'gun') this.audio.machineGun(gunMass ?? this.car.mass, at ?? null);
+         else this.audio.shot(kind);
+       };
+-      this.combatLayer.setRoofs((point, ceiling, radius) => this.collisions.supportAt(point, ceiling, radius));
++      this.combatLayer.setRoofs((point, ceiling, radius) => this.collisions.supportAt(point, ceiling, radius),
++        (from, to, altitude) => this.climbWall(from, to, altitude));
+       // a rocket going off by the line knocks the train there off its rails
+       this.combatLayer.onBlast = (point, altitude, reach) => { this.ground.trainImpact(point, altitude, reach, 'blast'); };
+       this.combatLayer.onTrainImpact = (point, altitude, reach, action) => this.ground.trainImpact(point, altitude, reach, action);
+@@ -2917,6 +2918,18 @@ export class GameEngine {
+     this.lizardSwim.phase += dt * (going ? LIZARD_SWIM_RATE.going : LIZARD_SWIM_RATE.idle);
+   }
+ 
++  /** Body and feet use the same nearest surface. A pier can end at the
++   * underside of a deck, in which case climb up to the pavement above it. */
++  private climbWall(from: Position, to: Position, altitude: number) {
++    const house = this.map.world.raycastBuildings(from, altitude, to, altitude, this.map.exaggeration);
++    const bridge = this.collisions.bridgeWall(from, house?.point ?? to, altitude);
++    if (!bridge) return house;
++    const inside = offsetPosition(bridge.point, -bridge.normal[0] * 0.3, -bridge.normal[2] * 0.3);
++    const deck = this.map.groundAt(inside, bridge.top);
++    if (deck != null && deck > bridge.top && deck <= bridge.top + 4 && this.map.isDeckAt(inside, deck)) bridge.top = deck;
++    return bridge;
++  }
++
+   /** The spider's or the lizard's motion for its legs (the dragon has its own). */
+   private spiderMotion(): SpiderMotion {
+     const swim = this.car.id === LIZARD_ID ? this.lizardSwim : null;
+@@ -3443,8 +3456,9 @@ export class GameEngine {
+               // the bed, so they walk the bottom; sinkInWater takes them once the body is under.
+               // The lizard, out of its depth, floats instead
+               ground: (p, at) => (lizard ? this.ground.lizardFloat(p, at) : null) ?? this.ground.bedAt(p, at) ?? this.map.groundAt(p, at),
+-              roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration),
+-              wall: (from, to, at) => this.map.world.raycastBuildings(from, at, to, at, this.map.exaggeration),
++              roof: p => this.map.world.roofAt(p[0], p[1], this.map.exaggeration)
++                ?? (this.map.isDeckAt(p, this.altitude) ? this.map.groundAt(p, this.altitude) : null),
++              wall: (from, to, at) => this.climbWall(from, to, at),
+               carSupport: (p, at) => this.combatLayer?.lizardCarSupport(p, at) ?? null,
+             }, lizard, this.lizardSwim ? LIZARD_SWIM_SPEED : Infinity, this.lizardSwim != null);
+             this.stepLizardSwim(1 / 60, lizard, driveKeys);
+diff --git a/src/rendering/VehicleLayer.ts b/src/rendering/VehicleLayer.ts
+--- a/src/rendering/VehicleLayer.ts
++++ b/src/rendering/VehicleLayer.ts
+@@ -1314,6 +1314,8 @@ export function vehicleLayer(
+   const mines: Mine[] = [];
+   /** roofs that carry us (the game's building collisions): a mech walks on them too */
+   let roofAt: (point: Position, ceiling?: number, radius?: number) => number | null = () => null;
++  let climbWall: Parameters<VehicleSceneLayer['setRoofs']>[1] =
++    (from, to, at) => map.world.raycastBuildings(from, at, to, at, map.exaggeration);
+   /**
+    * What a mech's foot stands on: the ground, or a roof no higher than a step above the body
+    * (the same rule the body keeps). Over a roof's edge the foot stays near the roof's level,
+@@ -2643,13 +2645,13 @@ export function vehicleLayer(
+     const inward = facing + (slope < 0 ? Math.PI : 0);
+     const e = Math.sin(inward), n = Math.cos(inward);
+     const from = offsetPosition(p, -e * 6.5 * size, -n * 6.5 * size), to = offsetPosition(p, e * 4.8 * size, n * 4.8 * size);
+-    let hit = map.world.raycastBuildings(from, approx, to, approx, map.exaggeration);
++    let hit = climbWall(from, to, approx);
+     if (!hit && incline > 0.55) {
+       const rim = offsetPosition(p, e * 1.6 * size, n * 1.6 * size);
+       for (const direction of [-1, 1]) {
+         const edge = offsetPosition(rim, n * direction * 4.4 * size, -e * direction * 4.4 * size);
+         const other = offsetPosition(rim, -n * direction * 2.5 * size, e * direction * 2.5 * size);
+-        const side = map.world.raycastBuildings(edge, approx, other, approx, map.exaggeration);
++        const side = climbWall(edge, other, approx);
+         if (side && side.normal[1] === 0 && (!hit || metersBetween(p, side.point) < metersBetween(p, hit.point))) hit = side;
+       }
+     }
+@@ -6391,7 +6393,7 @@ export function vehicleLayer(
+       fx.altitude = carAlt;
+       fx.landingDust(here, { e: 0, n: 0, u: 0 }, strength, performance.now(), map.surfaceAt(here));
+     },
+-    setRoofs(fn) { roofAt = fn; },
++    setRoofs(fn, wallAt) { roofAt = fn; climbWall = wallAt; },
+     walkerAim(from, altitude, direction, max) {
+       const now = performance.now();
+       let first: number | null = null;
+diff --git a/tests/streaming.test.mjs b/tests/streaming.test.mjs
+--- a/tests/streaming.test.mjs
++++ b/tests/streaming.test.mjs
+@@ -5796,6 +5796,40 @@ test('a lizard climbs over a parked car without shoving it and can plant a foot
+   assert.deepEqual(parked.controller.position, parkedAt);
+ });
+ 
++test('wall walkers catch a thin bridge support but can pass below the free span', () => {
++  const home = [0,0], p = (x,y) => offsetPosition(home,x,y);
++  const collisions = new BuildingCollisions();
++  const box = (x, y, w, d, bottom, top, deck) => ({
++    rings: [[p(x,y),p(x+w,y),p(x+w,y+d),p(x,y+d)]], crest: 0,
++    roof: {peak:0,eaves:0,half:0,ridgeA:null,ridgeB:null},
++    bridge: { bottom:[bottom,bottom], top:[top,top], deck },
++  });
++  collisions.update(home, [box(-8,18,16,40,11,12,true), box(-3,18,6,0.2,-1,11,false)]);
++  const map = { world: { raycastBuildings: () => null }, exaggeration: 1,
++    groundAt: (q,h) => q[1] >= p(0,18)[1] && h >= 9 ? 12 : 0, isDeckAt: (_,h) => h === 12 };
++  const wall = (a,b,h) => GameEngine.prototype.climbWall.call({collisions,map},a,b,h);
++  assert.equal(wall(p(5,15),p(5,22),1),null);
++  assert.equal(wall(p(5,15),p(5,22),11.5).top,12);
++  assert.equal(wall(p(0,15),p(0,22),1).normal[2],-1);
++  for (const lizard of [false,true]) {
++    const body = new VehicleController(home,0), walker = new Spider();
++    const world = { ground:map.groundAt, wall, roof:q => q[1] >= p(0,18)[1] ? 12 : null };
++    const keys = new Set(['KeyW']);
++    let altitude = 0, climbed = false;
++    for (let i = 0; i < 360; i++) {
++      altitude = walker.step(1/60,body,altitude,keys,world,lizard);
++      const north = eastNorth(home,body.position).north;
++      if (lizard && altitude + 4.29 * Math.sin(walker.pitch) < 12) {
++        assert.ok(north + 4.29 * Math.cos(walker.pitch) <= 18.01, 'nose enters concrete');
++      }
++      if (walker.climbing) climbed = true;
++      if (climbed && !walker.climbing) break;
++    }
++    assert.ok(climbed && !walker.climbing && altitude >= 12);
++    assert.ok(body.position[1] > p(0,18)[1]);
++  }
++});
++
+ test('the lizard finds the edge of a one-storey roof when the forward wall ray misses', () => {
+   const here = [-8.8, 40.15], edge = offsetPosition(here, 0, 2.7)[1];
+   const body = new VehicleController(here, 0), lizard = new Spider();

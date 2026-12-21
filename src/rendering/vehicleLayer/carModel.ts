@@ -176,6 +176,8 @@ export function addBeacons(root: THREE.Group, car: Car, size: THREE.Vector3, sca
 
 export function disposeObject(object: THREE.Object3D) {
   object.traverse((child) => {
+    // The dragon's original parts own the materials. The batch owns its packed buffers and textures.
+    if (child instanceof THREE.BatchedMesh) { child.dispose(); return; }
     if (!(child instanceof THREE.Mesh || child instanceof THREE.Line)) return;
     // a copy of a cached car model: its own materials go, the shared geometry and textures stay
     const shared = child.userData.shared === true;
@@ -349,7 +351,7 @@ function polish(object: THREE.Object3D, length: number, path = '') {
     const matte = { floor: new THREE.Vector4(place[1], place[5], place[9], place[13]), top };
     const current = Array.isArray(child.material) ? child.material : [child.material];
     const body = bodyPaint(file, child.matrixWorld, length, coarsePaint);
-    const next = current.map((material) => partFinish(material.name) ?? glossy(material, lacquer, matte, body, METAL_OF[file]));
+    const next = current.map((material) => partFinish(material.name, file) ?? glossy(material, lacquer, matte, body, METAL_OF[file]));
     child.material = Array.isArray(child.material) ? next : next[0];
   });
 }

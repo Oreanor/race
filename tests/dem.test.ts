@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { decodeTerrarium, DEM_SIZE, padDem, sampleDem } from '../src/world3d/tiles/dem.ts';
-import type { VectorTile } from '@mapbox/vector-tile';
+import { VectorTile } from '@mapbox/vector-tile';
+import { PbfReader } from 'pbf';
 import { restoreSummits } from '../src/world3d/tiles/summits.ts';
-import { buildGround } from '../src/world3d/tiles/groundVector.ts';
+import { buildGround, roadMask } from '../src/world3d/tiles/groundVector.ts';
 import { ROAD_GRADE } from '../src/world3d/tiles/roadNetwork.ts';
+import { roadSegments } from '../src/world3d/tiles/roadStyle.ts';
 
 function summitTile(x: number, y: number, ele: number | undefined, kind = 'peak') {
   return { layers: {
@@ -72,6 +75,36 @@ test('a summit above a road preserves the grade across its full width, even on s
     const k = 43 * n + x;
     assert.ok(Math.abs(crossing[k + 1] - crossing[k]) <= cell * ROAD_GRADE + 1e-4);
   }
+});
+
+test('a marginal rise in local relief cannot switch on a full summit', () => {
+  const peak = summitTile(32, 32, 560);
+  const height = (relief: number) => {
+    const h = Float32Array.from({ length: 65 ** 2 }, (_, k) => 500 - relief * Math.abs(k % 65 - 32) / 5);
+    restoreSummits(peak, h, 64, 35, new Float32Array(h.length).fill(NaN), new Uint8Array(h.length));
+    return h[32 * 65 + 32];
+  };
+  assert.equal(height(59.9), 500);
+  assert.ok(height(62.1) > 500 && height(62.1) < 502);
+  assert.equal(height(70), 530);
+  assert.equal(height(80), 560);
+});
+
+test('Coimbra street grid keeps the hillside smooth around the mapped 131 m peak', () => {
+  const pbf = readFileSync(new URL('./fixtures/coimbra-14-7808-6190.pbf', import.meta.url));
+  const vt = new VectorTile(new PbfReader(pbf));
+  const cell = 29.2;
+  const mask = roadMask(64, 1, roadSegments(vt, 64, cell));
+  // Real streets and peak, synthetic hillside steep enough to qualify for full restoration.
+  const hill = Float32Array.from({ length: 65 ** 2 }, (_, k) =>
+    95 - 15 * Math.hypot(k % 65 - 32, Math.floor(k / 65) - 18));
+  const dry = new Float32Array(hill.length).fill(NaN);
+  const open = hill.slice(), town = hill.slice();
+  const peakOnly = { layers: { mountain_peak: vt.layers.mountain_peak } } as unknown as VectorTile;
+  restoreSummits(peakOnly, open, 64, cell, dry, new Uint8Array(mask.length));
+  restoreSummits(vt, town, 64, cell, dry, mask);
+  assert.equal(open[18 * 65 + 32], 131);
+  assert.deepEqual(town, hill);
 });
 
 test('summit correction skips water, seams, ambiguous heights, flat terrain and non-peak features', () => {

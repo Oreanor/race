@@ -107,7 +107,7 @@ type Wall = { point: Position; altitude: number; normal: readonly [number, numbe
  */
 export const DRAGON_FLY_FIRST_MS = 12000;
 export const DRAGON_FLY_EVERY_MS = 18000;
-const DRAGON_FLY_SPEED = 65;
+const DRAGON_FLY_SPEED = 71.5;
 const DRAGON_FLY_RISE_S = 3;
 const DRAGON_FLY_FOLLOW = { near: 180, far: 2600, short: 170, stride: 850 };
 export const DRAGON_VOLLEY_RANGE = 1800;
@@ -1028,7 +1028,7 @@ export class CityPatrol {
     } else if (!burrowing) {
       if (tank) body.driveTracks(dt, keys, bot.car.id === TANK_ID ? 8 : 10, bot.car.acceleration);
       else if (hunter) body.walk(dt, keys, HUNTER_BOT_SPEED, 0.9, 1, 0, false, 0.8);
-      else if (dragon) body.walk(dt, keys, DRAGON_SPEED * (rage ? 1.35 : 1), 0.45, 1, 0, false, 1.1);
+      else if (dragon) body.walk(dt, keys, DRAGON_SPEED * (rage ? 1.35 : 1), 0.5, 1, 0, false, 1.1);
       else if (worm) body.walk(dt, keys, WORM_SPEED * 0.55, WORM_TURN_RATE, 1, 0, false, 2);
       else body.walk(dt, keys, feet ? DINO_CHASSIS.speed * (this.rush?.runUntil ? CHARGE.pace : 1) : 5, 1.15, 1, 0, false, 4);
       // (the Hunter flies over the water too: it keeps its height there)

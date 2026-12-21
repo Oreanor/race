@@ -53,5 +53,6 @@ export const stylePresets: Record<string, Preset> = {
   'bmw-m3-e30': goldMesh,
   'vw-passat-b3': gt40,
   'haval-f7': fiveSpoke,
+  'dodge-hellcat': { ...fiveSpoke, rim: 0.74, metal: '#39383c', cap: '#29292d', lip: '#515156', finish: 'satin', capFinish: 'satin', lipFinish: 'satin' },
   'nissan-note': { ...fiveSpoke, count: 6, spoke: 0.92, lugs: 4, hub: 0.34, rim: 0.65, finish: 'satin' },
 };

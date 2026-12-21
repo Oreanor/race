@@ -86,7 +86,11 @@ export function cityHaze<T extends THREE.Material>(material: T): T {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;')
       .replace('#include <project_vertex>', `#include <project_vertex>
-        vHazeWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+        vec4 hazePosition = vec4(transformed, 1.0);
+        #ifdef USE_BATCHING
+          hazePosition = batchingMatrix * hazePosition;
+        #endif
+        vHazeWorld = (modelMatrix * hazePosition).xyz;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;\n' + SKY_LIGHT)
       .replace('#include <common>', shadowed ? `#include <common>

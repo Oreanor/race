@@ -35,7 +35,7 @@ function driverLabel({ id, driver, car }: { id: string; driver: string; car: Car
 }
 
 /** What this part reads and drives in the game. */
-export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'crime' | 'driving' | 'evadesProjectiles' | 'fighterAirborne' | 'fighterInvulnerable' | 'resetFighterNow' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'policeHoldFire' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'shieldAbsorbs' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
+export type CombatGame = Pick<GameEngine, 'altitude' | 'audio' | 'board' | 'car' | 'carShoots' | 'collisions' | 'combatLayer' | 'copterDodging' | 'crime' | 'driving' | 'evadesProjectiles' | 'fighterAirborne' | 'fighterInvulnerable' | 'resetFighterNow' | 'ground' | 'hauler' | 'hitNoticeAt' | 'host' | 'isPropBot' | 'map' | 'mapInspecting' | 'mapLoaded' | 'mechLoadout' | 'mode' | 'nearestRescue' | 'onEventResult' | 'placeCarAt' | 'placeTargetIndicator' | 'playerHp' | 'playerMaxHp' | 'playerMoney' | 'playerName' | 'players' | 'policeHoldFire' | 'queueDrop' | 'renderVehicle' | 'say' | 'sharedTraffic' | 'shieldAbsorbs' | 'showingResult' | 'spawn' | 'targetScratch' | 'testCars' | 'trafficBots' | 'vehicle' | 'wanted' | 'water'>;
 
 /**
  * Cars against cars: who is a target, bumps and rams between them, the hunters' guns, damage
@@ -50,20 +50,18 @@ export class Combat {
   private shoves = new Map<string, Shove>();
 
   /** A hose is continuous: one push per car per this long, at two machine-guns. */
-  private waterShoveAt = new Map<string, number>();
+  private waterShoveAt = new WeakMap<VehicleController, number>();
 
   /** Same shove for every shot. The car steps away and yaws to the side that was hit. */
   shotCar(id: string, push: { e: number; n: number }, hit: { e: number; n: number }, kind: ShotKind) {
-    const bot = this.game.trafficBots.find(entry => entry.id === id);
-    // kerb cars are not traffic: they stand on their own controller until hit
-    const parked = bot ? undefined : this.game.sharedTraffic.parkedBodies().find(entry => entry.id === id);
-    const controller = bot?.controller ?? parked?.controller;
-    const car = bot?.car ?? parked?.car;
-    if (!controller || !car || !isWheeledCar(car.id)) return;
+    const body = this.game.trafficBots.find(entry => entry.id === id)
+      ?? (kind === 'water' ? this.game.sharedTraffic.bodies() : this.game.sharedTraffic.parkedBodies()).find(entry => entry.id === id);
+    if (!body || !isWheeledCar(body.car.id)) return;
+    const { controller, car } = body;
     if (kind === 'water') {
       const now = performance.now();
-      if (now - (this.waterShoveAt.get(id) ?? 0) < 50) return;
-      this.waterShoveAt.set(id, now);
+      if (now - (this.waterShoveAt.get(controller) ?? -Infinity) < 50) return;
+      this.waterShoveAt.set(controller, now);
     }
     const blow = shotBlow({
       heading: controller.heading, length: car.length,
@@ -123,9 +121,11 @@ export class Combat {
     return out;
   }
 
-  resolveVehicleContacts(now: number) {
+  resolveVehicleContacts(now: number, includePlayer = true) {
+    // Cars on the street keep sliding even when their attacker is flying above them.
+    if (!includePlayer && !this.shoves.size) return;
     const { vehicle, combatLayer } = this.game;
-    if (trackedOf(this.game.car.id) && !this.game.ground.airborne && !this.game.ground.plunge && Math.abs(vehicle.speed) > 0.5
+    if (includePlayer && trackedOf(this.game.car.id) && !this.game.ground.airborne && !this.game.ground.plunge && Math.abs(vehicle.speed) > 0.5
       && combatLayer?.tankRunOver(vehicle.position, vehicle.heading, vehicle.speed, this.game.altitude)) {
       vehicle.speed *= 0.78;
       this.game.ground.wheelTargets.ready = false;
@@ -134,7 +134,8 @@ export class Combat {
     type Body = { id: string; controller: VehicleController; car: Car; ram?: TrafficBot['ram']; bot?: TrafficBot };
     const haulId = this.game.hauler.haul?.id;
     const movers: Body[] = [];
-    if (haulId !== 'player') movers.push({ id: 'player', controller: vehicle, car: this.game.car });
+    const playerPresent = includePlayer && haulId !== 'player';
+    if (playerPresent) movers.push({ id: 'player', controller: vehicle, car: this.game.car });
     for (const body of this.game.sharedTraffic.drivenBodies()) if (body.id !== haulId) movers.push(body);
     for (const bot of this.game.trafficBots) {
       if (bot.car.id === POLICE_COPTER_ID || bot.id === haulId || (combatLayer && !combatLayer.isTargetAlive(bot.id))) continue;
@@ -265,13 +266,14 @@ export class Combat {
       if (a.id === 'player' && !b.bot && impact >= PARKED_ATTACK_MS) this.game.crime.ramParked(b.id);
     };
 
-    for (let i = 0; i < movers.length; i++) {
+    for (let i = 0; includePlayer && i < movers.length; i++) {
       for (let j = i + 1; j < movers.length; j++) pair(movers[i], movers[j]);
       for (const curb of parked) pair(movers[i], curb);
     }
-    if (haulId !== 'player') this.meetObstacles(now, id => movers.some(body => body.id === id) || parked.some(body => body.id === id));
+    if (playerPresent) this.meetObstacles(now, id => movers.some(body => body.id === id) || parked.some(body => body.id === id));
 
-    for (const bot of this.game.trafficBots) {
+    for (const { bot } of movers) {
+      if (!bot) continue;
       bot.position = [...bot.controller.position];
       bot.heading = bot.controller.heading;
     }
@@ -539,7 +541,7 @@ export class Combat {
   }
 
   damagePlayer(amount: number, flash = 220, jetImpact?: FighterImpact, source?: Position, lightning = false) {
-    if (!this.game.driving || amount <= 0 || this.game.playerHp <= 0 || this.game.fighterInvulnerable) return;
+    if (!this.game.driving || amount <= 0 || this.game.playerHp <= 0 || this.game.fighterInvulnerable || this.game.copterDodging) return;
     // the shield takes the blow (not a jet's crash into the ground or a wall)
     if (jetImpact == null && this.game.shieldAbsorbs(amount)) return;
     if (lightning) this.game.combatLayer?.shock('player');
@@ -562,10 +564,10 @@ export class Combat {
    */
   wreck(jetImpact?: FighterImpact, source?: Position) {
     if (this.death) return;
-    if (jetImpact == null) {
-      this.game.combatLayer?.explodePlayer(1, source);
-      this.game.audio.explosion(null);
-    }
+    const dragon = jetImpact == null ? this.game.combatLayer?.explodePlayer(1, source) : undefined;
+    // The dragon's blast follows its farewell, after the fall and roar.
+    if (dragon) this.game.audio.dragonRoar(null, dragon.roarSeconds);
+    else if (jetImpact == null) this.game.audio.explosion(null);
     this.game.hauler.release(null);
     this.game.vehicle.throttle = 0;
     const falling = jetImpact == null && this.game.fighterAirborne();
@@ -574,13 +576,14 @@ export class Combat {
     if (falling) this.game.combatLayer?.smokePlayer(true);
     const now = performance.now();
     // Let the blast (and a jet's fall) play before the bill and the move.
-    this.death = { until: now + (falling ? 12000 : 2600), falling, jet: falling || jetImpact != null, puffAt: now + 250, crash: null };
+    this.death = { until: now + (falling ? 12000 : 2600), falling, jet: falling || jetImpact != null,
+      puffAt: now + 250, crash: null, dragonWreck: dragon?.id };
     if (jetImpact != null) this.deathImpact(jetImpact);
   }
 
   /** Dying: the controls are dead and nothing more can hurt us. */
   get dying() { return this.death != null; }
-  private death: { until: number; falling: boolean; jet: boolean; puffAt: number; crash: Position | null } | null = null;
+  private death: { until: number; falling: boolean; jet: boolean; puffAt: number; crash: Position | null; dragonWreck?: string } | null = null;
 
   /** A jet hit the ground, a roof or a wall: it bursts into pieces, then the result. */
   deathImpact(impact: FighterImpact = { speed: 0 }) {
@@ -604,7 +607,7 @@ export class Combat {
       death.puffAt = now + 420 + Math.random() * 380;
       this.game.combatLayer?.explodePlayer(0.45);
     }
-    if (now < death.until) return;
+    if (now < death.until || death.dragonWreck && this.game.combatLayer?.playingDeath(death.dragonWreck)) return;
     this.death = null;
     this.finishWreck(death);
   }

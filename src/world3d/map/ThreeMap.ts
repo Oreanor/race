@@ -1,11 +1,14 @@
 import { PostFx, type Grade } from './postFx.ts';
+import { opaqueOrder } from './opaqueOrder.ts';
+import { PHOTO_WIDTH, PHOTO_HEIGHT } from '../../photos.ts';
 import { playerJetHaze } from '../../rendering/effects/JetFlame.ts';
 import { placeRefractors, refractionScene } from '../../rendering/effects/refraction.ts';
 import { darkDecal } from './darkDecal.ts';
-import { buildingTexturesLoaded, retryBuildingTextures } from './buildingAtlas.ts';
+import { buildingTexturesLoaded, retryBuildingTextures, setBuildingAnisotropy } from './buildingAtlas.ts';
+import { BASE_REACH } from '../../game/graphicsQuality.ts';
 import * as THREE from 'three';
 import { MapCamera, latFrom01, lngFrom01, mercatorPerMeter, mercatorX01, mercatorY01 } from './camera.ts';
-import { WorldTiles, defaultWorldOptions } from './WorldTiles.ts';
+import { WorldTiles, defaultWorldOptions, type BuildingHit } from './WorldTiles.ts';
 import { WarmBatch, WARM_BATCH_SIZE } from './WarmBatch.ts';
 import { FIRE_SOOT_S, baseUniforms, flatFromFirstVertex, setGroundDetailOrigin, useGroundTexture, type BaseUniforms } from './materials.ts';
 import type { GeoFeature } from '../tiles/worldTile.ts';
@@ -53,9 +56,11 @@ function scorchTexture() {
   c.width = c.height = size;
   const g = c.getContext('2d')!;
   const mid = size / 2;
-  const core = g.createRadialGradient(mid, mid, 0, mid, mid, mid * 0.75);
+  const core = g.createRadialGradient(mid, mid, 0, mid, mid, mid);
   core.addColorStop(0, 'rgba(0,0,0,0.85)');
-  core.addColorStop(0.45, 'rgba(0,0,0,0.6)');
+  core.addColorStop(0.35, 'rgba(0,0,0,0.6)');
+  core.addColorStop(0.68, 'rgba(0,0,0,0.19)');
+  core.addColorStop(0.9, 'rgba(0,0,0,0.025)');
   core.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = core;
   g.fillRect(0, 0, size, size);
@@ -420,6 +425,7 @@ export class ThreeMap {
     const context = this.canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, powerPreference: 'high-performance' });
     if (!context || context.isContextLost()) throw new WebGLUnavailableError('WebGL 2 unavailable');
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, context, depth: false });
+    this.renderer.setOpaqueSort(opaqueOrder(this.renderer));
     flatFromFirstVertex(context);
     // a light grade over the whole picture (world, sky, cars): richer colour, a touch more
     // contrast. In the post pass; a CSS filter only while that is off (see applyGrade)
@@ -636,7 +642,7 @@ export class ThreeMap {
    * Fire call on an existing house by a street pin: street-facing accessible
    * window centres (exaggerated altitudes) ready to ignite.
    */
-  fireFacadesNear(street: LngLatLike, radius = 55, maxPanes = Infinity) {
+  fireFacadesNear(street: LngLatLike, radius = 55, maxPanes: number | 'building' = Infinity) {
     return this.world.fireFacadesNear(toLngLat(street), this.exaggeration, radius, this.skinId, maxPanes);
   }
 
@@ -968,7 +974,7 @@ export class ThreeMap {
   private coverageFog = Infinity;
   private coverageAt = 0;
   private busyFrame = false;
-  /** metres the haze stands further off (less near) than medium quality: the quality setting (setReach) */
+  /** Metres beyond the base haze, used for rendering and streaming only. */
   private extraReach = 0;
   /**
    * The far edge of the haze as the settings put it, before a slow frame pulls it in
@@ -1339,7 +1345,7 @@ export class ThreeMap {
 
   /** First building hit along a shot (like CityBuildings.shoot); `mark` leaves a bullet hole, `holeScale` times the usual size. */
   /** `bullets`: machine-gun fire, which goes through a fence and leaves it standing (anything heavier breaks the bay it hits). */
-  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1, scorch = 0, bullets = false, treeForce?: number): { point: [number, number]; altitude: number; glass?: boolean; normal?: [number, number, number] } | null {
+  raycastBuildings(from: [number, number], fromAlt: number, to: [number, number], toAlt: number, mark = false, holeScale = 1, scorch = 0, bullets = false, treeForce?: number): { point: [number, number]; altitude: number; glass?: boolean; normal?: [number, number, number]; building?: BuildingHit } | null {
     const exaggeration = this.exaggeration;
     const hit = this.world.raycastBuildings(from, fromAlt, to, toAlt, exaggeration);
     // a tree in front of the wall breaks on the trunk (a spruce, on a cone); a lamp goes down
@@ -1347,8 +1353,9 @@ export class ThreeMap {
     // bus-shelter glass panes shatter instead of taking a wall hole
     const glass = this.world.raycastGlass(from, fromAlt, to, toAlt, exaggeration);
     const dx = to[0] - from[0], dy = to[1] - from[1];
-    const denom = dx * dx + dy * dy || 1;
-    const wallT = hit ? ((hit.point[0] - from[0]) * dx + (hit.point[1] - from[1]) * dy) / denom : Infinity;
+    const denom = dx * dx + dy * dy;
+    const wallT = !hit ? Infinity : denom ? ((hit.point[0] - from[0]) * dx + (hit.point[1] - from[1]) * dy) / denom
+      : (hit.altitude - fromAlt) / (toAlt - fromAlt);
     const propT = prop?.t ?? Infinity;
     const glassT = glass?.t ?? Infinity;
     if (glassT < wallT && glassT < propT) {
@@ -1744,8 +1751,10 @@ export class ThreeMap {
   }
 
   /** The ground texture on (grass, sand, earth, asphalt grain). */
-  useGroundTexture() {
-    useGroundTexture(Math.min(4, this.renderer.capabilities.getMaxAnisotropy()), () => this.triggerRepaint());
+  useGroundTexture(requested = 4) {
+    const level = Math.max(1, Math.min(requested, this.renderer.capabilities.getMaxAnisotropy()));
+    setBuildingAnisotropy(level);
+    useGroundTexture(level, () => this.triggerRepaint());
     this.triggerRepaint();
   }
 
@@ -1765,8 +1774,7 @@ export class ThreeMap {
     this.triggerRepaint();
   }
 
-  /** The sun's shadows: off, hard edged (one read) or soft (four). */
-  /** The quality setting's draw distance: metres the haze (and the tiles loaded) stand further off than medium. */
+  /** Offset from the base fog distance, shared by the camera and tile planner. */
   setReach(metres: number) {
     this.extraReach = metres;
   }
@@ -1878,6 +1886,56 @@ export class ThreeMap {
     return this;
   }
 
+  /** Re-draw the last posed world without advancing simulation or drawing the HUD.
+   * Crop the projection to a centred 16:9 frame, so even ultrawide and 4:3 views
+   * stay inside the region the streamer and culling prepared for this camera. */
+  async takePhoto(): Promise<Blob> {
+    if (this.contextLost || this.removed || !this.lighting) throw new Error('No frame');
+    const { renderer, sceneCamera: camera, postFx } = this;
+    const width = PHOTO_WIDTH, height = PHOTO_HEIGHT;
+    const output = new THREE.WebGLRenderTarget(width, height, { depthBuffer: false });
+    const pixels = new Uint8Array(width * height * 4);
+    const projection = camera.projectionMatrix.clone();
+    const crop = this.canvas.width / this.canvas.height / (width / height);
+    const bound = renderer.getRenderTarget(), clear = renderer.autoClear;
+    try {
+      try {
+        camera.projectionMatrix.premultiply(new THREE.Matrix4().makeScale(Math.max(1, crop), Math.max(1, 1 / crop), 1));
+        camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+        this.sky.frame(camera.projectionMatrixInverse, height);
+        this.updateFlare();
+        postFx.setHaze(playerJetHaze.jets, camera.projectionMatrix, width / height, performance.now() / 1000);
+        renderer.autoClear = true;
+        postFx.begin(renderer, 1, output);
+        renderer.render(this.scene, camera);
+        if (placeRefractors()) postFx.refract(renderer, refractionScene, camera);
+        postFx.finish(renderer, this.lighting.night, 0, output);
+      } finally {
+        // Restore the live view before yielding to the next animation frame.
+        renderer.setRenderTarget(bound);
+        renderer.autoClear = clear;
+        camera.projectionMatrix.copy(projection);
+        camera.projectionMatrixInverse.copy(projection).invert();
+        this.sky.frame(camera.projectionMatrixInverse, this.canvas.height * this.renderScale);
+        this.updateFlare();
+      }
+      await renderer.readRenderTargetPixelsAsync(output, 0, 0, width, height, pixels);
+      if (this.contextLost || this.removed || !pixels[3]) throw new Error('Frame unavailable');
+    } finally {
+      output.dispose();
+    }
+    // WebGL reads bottom to top. Flip the rows once, then let the browser encode asynchronously.
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d')!;
+    const image = ctx.createImageData(width, height);
+    const row = width * 4;
+    for (let y = 0; y < height; y++) image.data.set(pixels.subarray(y * row, (y + 1) * row), (height - y - 1) * row);
+    ctx.putImageData(image, 0, 0);
+    return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('JPEG')), 'image/jpeg', .95));
+  }
+
   /**
    * Draw now, in the caller's animation frame, and take back a frame already booked.
    * The game calls this at the end of its tick: a triggerRepaint from there found the
@@ -1900,6 +1958,7 @@ export class ThreeMap {
       ? this.flightResolution.hold(now)
       : this.flightResolution.update(now, !this.screenStream && !this.starting && !this.coveredDraws);
     this.renderScale = level.scale;
+    this.world.detailBoost = this.extraReach > BASE_REACH && level.multisample && level.scale === 1;
     this.postFx.setMultisample(level.multisample);
     // the haze comes in and goes out over a couple of seconds, not in a step
     const dt = this.hazeClock ? Math.min(0.1, (now - this.hazeClock) / 1000) : 0;
@@ -2113,7 +2172,7 @@ export class ThreeMap {
           let state = known.get(variant);
           if (!state || state.key !== key) {
             const pending = this.linkPrograms(source);
-            if (mat === this.world?.farMat || mat === this.world?.airportMat) {
+            if (mat === this.world?.farMat || mat === this.world?.perBuildingMat) {
               // Buildings enter the queue with the full material. Prepare the other
               // program against the same geometry before the first distant draw.
               pending.push(...this.linkPrograms(new THREE.Mesh(source.geometry, this.world.distantMat)));
@@ -2269,7 +2328,8 @@ export class ThreeMap {
     const dense = this.updateDensityReach(cpuStart, mapView, streamHeading, fogFar);
     fogNear += dense * 0.6;
     fogFar += dense;
-    this.sightFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView + this.extraReach;
+    // A longer view on High must not extend lock-on or gun range.
+    this.sightFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView + BASE_REACH;
     // A late worker or a slow network must not expose the end of the ground.
     // Pull haze in immediately, ease it back out once the base buffers arrive.
     // Leave gameplay sight range unchanged, and never fog out the aircraft.

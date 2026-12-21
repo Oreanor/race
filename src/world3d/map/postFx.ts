@@ -713,8 +713,9 @@ export class PostFx {
    * Bind the off-screen target the frame is drawn into: the canvas' size, its lower-left
    * `scale` share drawn this frame (the rest is not even cleared).
    */
-  begin(renderer: THREE.WebGLRenderer, scale = 1) {
-    renderer.getDrawingBufferSize(this.size);
+  begin(renderer: THREE.WebGLRenderer, scale = 1, output?: THREE.WebGLRenderTarget) {
+    if (output) this.size.set(output.width, output.height);
+    else renderer.getDrawingBufferSize(this.size);
     const width = Math.max(2, Math.floor(this.size.x)), height = Math.max(2, Math.floor(this.size.y));
     this.ensure(renderer, width, height);
     const target = this.target!;
@@ -735,7 +736,7 @@ export class PostFx {
   }
 
   /** The drawn frame onto the canvas. `night` 0 … 1: more bloom, contrast and grain after dark (Judgment Day). */
-  finish(renderer: THREE.WebGLRenderer, night: number, anamorphic = 0) {
+  finish(renderer: THREE.WebGLRenderer, night: number, anamorphic = 0, output: THREE.WebGLRenderTarget | null = null) {
     const frame = this.target, a = this.bloomA, b = this.bloomB;
     this.passes = 0;
     if (!frame) return;
@@ -773,7 +774,7 @@ export class PostFx {
     (this.final.uniforms.uNightLook.value as THREE.Vector3).set(look.contrast, look.desaturate, look.grain);
     this.final.uniforms.uFrameSeed.value = (this.final.uniforms.uFrameSeed.value + 1) % 97;
     (this.final.uniforms.uTexel.value as THREE.Vector2).set(1 / frame.width, 1 / frame.height);
-    this.pass(renderer, frame.samples > 0 ? this.final : this.finalSmooth, null);
+    this.pass(renderer, frame.samples > 0 ? this.final : this.finalSmooth, output);
     // the offsets are this frame's: the next one draws its own, or has none
     (this.final.uniforms.uRefractScale.value as THREE.Vector3).z = 0;
     renderer.autoClear = autoClear;

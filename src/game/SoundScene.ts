@@ -39,7 +39,7 @@ export class SoundScene {
   private railUploadId: string | null = null;
   private railUploadAt = 0;
   /** track the server has had from us (by its ends): sent once, again only after we drove far off (it forgets) */
-  private railSent = new Map<string, [Position, Position]>();
+  private railSent = new Map<string, [Position, Position, boolean]>();
   /** when all of it goes again (a piece lost on the way must not leave a gap in the line for good) */
   private railRefreshAt = 0;
 
@@ -58,6 +58,7 @@ export class SoundScene {
     // online in the car: the server's trains, the same for everybody round; in the menu or alone, our own
     // (the server runs trains only round players who drive)
     const shared = id != null && this.game.driving;
+    this.game.combatLayer?.setSharedCraters?.(shared ? this.game.players.sharedHoles : null);
     if (shared) {
       if (id !== this.railUploadId) {
         // a new connection (or back in the car): the server may know none of our track. It takes track only
@@ -113,16 +114,27 @@ export class SoundScene {
       this.railUpload = this.game.rails.segments(here, 4400);
     }
     const batch = [];
-    while (batch.length < 192) {
+    // Bound a pass even when every segment has already been sent or the
+    // terrain has not arrived. Resume at the same iterator on the next pass.
+    const until = performance.now() + 2;
+    for (let i=0; batch.length < 192; i++) {
+      if (i && i % 8 === 0 && performance.now() >= until) break;
       const next = this.railUpload.next();
       if (next.done) {
         this.railUpload = null;
         break;
       }
-      const [, a, b] = next.value;
-      const key = `${a[0]},${a[1]},${b[0]},${b[1]}`;
-      if (this.railSent.has(key) || Math.max(metersBetween(here, a), metersBetween(here, b)) > 5000) continue;
-      this.railSent.set(key, [a, b]);
+      const [kind, a, b] = next.value;
+      const key = `${kind}:${a[0]},${a[1]},${b[0]},${b[1]}`;
+      const sent = this.railSent.get(key);
+      if (sent?.[2] || Math.max(metersBetween(here, a), metersBetween(here, b)) > 5000) continue;
+      // Upload heights once with the segment. Trains in a different layer can
+      // still run below a broken flyover.
+      const ha = this.game.map.groundAt(a, null), hb = this.game.map.groundAt(b, ha);
+      const ready = ha != null && hb != null;
+      if (ready) next.value.push(ha, hb);
+      else if (sent) continue; // Retry missing heights without resending the same flat track.
+      this.railSent.set(key, [a, b, ready]);
       batch.push(next.value);
     }
     if (batch.length) this.game.players.rails(batch);

@@ -1,0 +1,103 @@
+diff --git a/src/rendering/VehicleLayer.ts b/src/rendering/VehicleLayer.ts
+--- a/src/rendering/VehicleLayer.ts
++++ b/src/rendering/VehicleLayer.ts
+@@ -7123,9 +7123,8 @@ export function vehicleLayer(
+             return water == null ? ground : Math.max(ground ?? -Infinity, water);
+           },
+           wall: (from, fromAlt, to, toAlt) => {
+-            const train = resolveTrain(from, fromAlt, to, toAlt);
+-            if (train) return train;
+-            return resolveShot(from, fromAlt, to, toAlt, false);
++            const wall = resolveShot(from, fromAlt, to, toAlt, false);
++            return resolveTrain(from, fromAlt, wall?.point ?? to, wall?.altitude ?? toAlt) ?? wall;
+           },
+         };
+         rockets.update(dt, now, here, heading, carAlt, {
+diff --git a/src/world3d/map/ThreeMap.ts b/src/world3d/map/ThreeMap.ts
+--- a/src/world3d/map/ThreeMap.ts
++++ b/src/world3d/map/ThreeMap.ts
+@@ -1347,8 +1347,9 @@ export class ThreeMap {
+     // bus-shelter glass panes shatter instead of taking a wall hole
+     const glass = this.world.raycastGlass(from, fromAlt, to, toAlt, exaggeration);
+     const dx = to[0] - from[0], dy = to[1] - from[1];
+-    const denom = dx * dx + dy * dy || 1;
+-    const wallT = hit ? ((hit.point[0] - from[0]) * dx + (hit.point[1] - from[1]) * dy) / denom : Infinity;
++    const denom = dx * dx + dy * dy;
++    const wallT = !hit ? Infinity : denom ? ((hit.point[0] - from[0]) * dx + (hit.point[1] - from[1]) * dy) / denom
++      : (hit.altitude - fromAlt) / (toAlt - fromAlt);
+     const propT = prop?.t ?? Infinity;
+     const glassT = glass?.t ?? Infinity;
+     if (glassT < wallT && glassT < propT) {
+diff --git a/src/world3d/map/WorldTiles.ts b/src/world3d/map/WorldTiles.ts
+--- a/src/world3d/map/WorldTiles.ts
++++ b/src/world3d/map/WorldTiles.ts
+@@ -3405,7 +3405,8 @@ export class WorldTiles {
+     const cos = Math.cos(from[1] * Math.PI / 180);
+     const dx = (to[0] - from[0]) * METERS_PER_DEGREE * cos, dy = (to[1] - from[1]) * METERS_PER_DEGREE;
+     const length = Math.hypot(dx, dy);
+-    if (length < 0.5) return null;
++    const span = Math.hypot(length, toAlt - fromAlt);
++    if (span < 1e-5) return null;
+     const mid: LngLat = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
+     type Cand = { rings: [number, number][][]; crest: number; roof: RoofProfile; peak: number; under: number; box: [number, number, number, number]; live?: Live; index?: number };
+     const candidates: Cand[] = [];
+@@ -3465,7 +3466,7 @@ export class WorldTiles {
+       candidates.push({ rings: solid.rings, crest: solid.crest, roof: solid.roof, peak, under, box });
+     }
+     if (!candidates.length) return null;
+-    const steps = Math.ceil((shadowReceiver ? Math.hypot(length, toAlt - fromAlt) : length) / 0.75);
++    const steps = Math.ceil((shadowReceiver || length < 0.5 ? span : length) / 0.75);
+     const p: LngLat = [0, 0];
+     // each house only over the stretch of the ray above its box: every house at every step was
+     // millions of looks for a target two kilometres off
+@@ -3507,7 +3508,7 @@ export class WorldTiles {
+     let best: { c: Cand; t: number; nx: number; nz: number; a: LngLat; b: LngLat } | null = null;
+     let roof: { c: Cand; t: number; altitude: number } | null = null;
+     for (const { c, roofHere } of hits) {
+-      if (prevAlt > roofHere + 0.05) {
++      if (prevAlt > roofHere) {
+         const u = (prevAlt - roofHere) / (prevAlt - (fromAlt + (toAlt - fromAlt) * t));
+         if (!roof || u < roof.t) roof = { c, t: u, altitude: roofHere };
+         continue;
+@@ -3530,10 +3531,14 @@ export class WorldTiles {
+     }
+     const owner = (c: Cand) => this.destruction && !shadowReceiver && c.live && c.index != null
+       ? { tile: c.live.key, index: c.index } : undefined;
+-    if (roof && (!best || roof.t < best.t)) return {
+-      point: p, altitude: roof.altitude, normal: [0, 1, 0], building: owner(roof.c),
+-      shadowBoundary: shadowReceiver ? roof.c.rings.map(ring => ring.map(point => ({ point, altitude: roof!.altitude }))) : undefined,
+-    };
++    if (roof && (!best || roof.t < best.t)) {
++      const hitT = prevT + (t - prevT) * roof.t;
++      return {
++        point: [from[0] + (to[0] - from[0]) * hitT, from[1] + (to[1] - from[1]) * hitT],
++        altitude: roof.altitude, normal: [0, 1, 0], building: owner(roof.c),
++        shadowBoundary: shadowReceiver ? roof.c.rings.map(ring => ring.map(point => ({ point, altitude: roof!.altitude }))) : undefined,
++      };
++    }
+     const hitT = best ? prevT + (t - prevT) * best.t : t;
+     const point: LngLat = [from[0] + (to[0] - from[0]) * hitT, from[1] + (to[1] - from[1]) * hitT];
+     // east, up, north
+diff --git a/tests/purgatory.test.mjs b/tests/purgatory.test.mjs
+--- a/tests/purgatory.test.mjs
++++ b/tests/purgatory.test.mjs
+@@ -70,6 +70,19 @@ function cottage(height = 6, width = 10, depth = 10) {
+   return scene;
+ }
+ 
++test('vertical, steep and sub-half-metre shots reach the actual roof or wall', () => {
++  const {world, at} = cottage();
++  const vertical = world.raycastBuildings(at, 11, at, -3, 1);
++  assert.equal(vertical.altitude, 6);
++  assert.deepEqual(vertical.normal, [0,1,0]);
++  assert.deepEqual(vertical.building, {tile:'test', index:0});
++  const steep = world.raycastBuildings(at, 11, offsetPosition(at, 0.3, 0), 1, 1);
++  assert.ok(Math.abs(steep.point[0] - offsetPosition(at, 0.15, 0)[0]) < 1e-10);
++  const wall = world.raycastBuildings(offsetPosition(at, -5.2, 0), 2, offsetPosition(at, -4.8, 0), 2, 1);
++  assert.equal(wall.normal[0], -1);
++  assert.equal(world.raycastBuildings(at, 2, at, 2, 1), null);
++});
++
+ test('dragon jets turn just the directly struck cottage to ash when the first flame arrives', () => {
+   const {world, at, live, destruction, roof} = cottage();
+   const f = live.data.buildings.footprints;

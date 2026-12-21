@@ -6,6 +6,9 @@ import { SKINS } from '@/world3d/buildings/skins';
 import { WebGLUnavailableError } from '@/world3d/map/ThreeMap';
 import { NetHud, type NetFeed } from './NetHud';
 import ServerStatus from './ServerStatus';
+import PlayerProfile from './PlayerProfile';
+import { progressStore, flushProfile } from '@/net/profile';
+import PhotoAlbum, { usePhotography } from './album/PhotoAlbum';
 import StickerAlbum from './album/StickerAlbum';
 import NewCarCards from './album/NewCarCards';
 import { clearPictures } from './album/stickerCache';
@@ -14,7 +17,8 @@ import { findPlaces } from '@/game/findPlaces';
 import { LocalityWatch } from '@/game/locality';
 import { healthColor } from '@/game/health';
 import { GameEngine } from '@/game/GameEngine';
-import { QUALITY_LEVELS, type BountyOffer, type DealerOffer, type EventOffer, type EventResult, type FuelHud, type HudParticipant, type PlayerCarry, type BankOffer, type RideOffer, type ServiceOffer, type Settings, type Theme, type TravelOffer } from '@/game/offers';
+import { DEFAULT_QUALITY, QUALITY_VERSION, savedQuality } from '@/game/graphicsQuality';
+import { type BountyOffer, type DealerOffer, type EventOffer, type EventResult, type FuelHud, type HudParticipant, type PlayerCarry, type BankOffer, type RideOffer, type ServiceOffer, type Settings, type Theme, type TravelOffer } from '@/game/offers';
 import { EVACUATION_COST } from '@/game/Fuel';
 import { loadSave, savedHealthRatio, savedCarry, startingCarry, wipeProgress, writeSave, type GameSave } from '@/game/save';
 import {
@@ -233,17 +237,17 @@ export default function Game() {
   const [defaultName] = useState(() => {
     // one number per browser, so the default name stays the same between visits
     let n = '';
-    try { n = localStorage.getItem('cityRider.nameNumber') ?? ''; } catch { /* private mode */ }
+    try { n = progressStore.getItem('cityRider.nameNumber') ?? ''; } catch { /* private mode */ }
     if (!/^\d{4}$/.test(n)) {
       n = String(1000 + Math.floor(Math.random() * 9000));
-      try { localStorage.setItem('cityRider.nameNumber', n); } catch { /* private mode */ }
+      try { progressStore.setItem('cityRider.nameNumber', n); } catch { /* private mode */ }
     }
     return t('net.defaultName', { n });
   });
   // saved name, else the generated default — what you see is what you play as
   const [playerName, setPlayerName] = useState(() => {
     try {
-      const saved = localStorage.getItem('cityRider.name')?.trim();
+      const saved = progressStore.getItem('cityRider.name')?.trim();
       if (saved) return saved;
     } catch { /* private mode */ }
     return '';
@@ -490,6 +494,14 @@ export default function Game() {
   const [transfer, setTransfer] = useState<'loading' | 'failed' | null>(null);
   const [status, setStatus] = useState(() => t('loading.city'));
   const [statusToast, setStatusToast] = useState('');
+  const showToast = useCallback((text: string, duration: number) => {
+    setStatusToast(text);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setStatusToast('');
+      toastTimerRef.current = null;
+    }, duration);
+  }, []);
   // performance stats: off by default, switched on in the settings (remembered)
   const [perfOn, setPerfOn] = useState(() => {
     try { return localStorage.getItem('cityRider.stats') === '1' || new URLSearchParams(window.location.search).has('perf'); } catch { return false; }
@@ -517,6 +529,7 @@ export default function Game() {
   const [keysOpen, setKeysOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   // Settings → Garage: the sticker album of the cars we have
+  const { album: photos, openAlbum: openPhotos, close: closePhotos, takePhoto } = usePhotography(showToast);
   const [albumOpen, setAlbumOpen] = useState(false);
   const closeAlbum = useCallback(() => setAlbumOpen(false), []);
   // the opening story: by itself on the very first visit, then from Settings
@@ -620,7 +633,7 @@ export default function Game() {
     const defaults: Settings = {
       terrain: true,
       sensitivity: 1,
-      quality: 'high',
+      quality: DEFAULT_QUALITY,
       buildingDetail: 'high',
       architecture: 'auto',
       skin: 'original',
@@ -629,7 +642,7 @@ export default function Game() {
     };
     // the rest of the settings: remembered as a whole, each value checked against its default
     try {
-      const saved = JSON.parse(localStorage.getItem(SETTINGS_STORE) ?? 'null') as Partial<Record<keyof Settings, unknown>> | null;
+      const saved = JSON.parse(localStorage.getItem(SETTINGS_STORE) ?? 'null') as Partial<Record<keyof Settings | 'qualityVersion', unknown>> | null;
       if (saved && typeof saved === 'object') {
         const out = { ...defaults } as Record<string, unknown>;
         for (const key of Object.keys(defaults) as (keyof Settings)[]) {
@@ -637,7 +650,7 @@ export default function Game() {
           // terrain is always on now — an old saved `false` must not switch it off
           if (key === 'theme' || key === 'terrain' || value == null || typeof value !== typeof defaults[key]) continue;
           if (key === 'skin' && !(SKINS as readonly string[]).includes(value as string)) continue;
-          if (key === 'quality' && !(QUALITY_LEVELS as readonly string[]).includes(value as string)) continue;
+          if (key === 'quality') { out.quality = savedQuality(value, saved.qualityVersion); continue; }
           if (key === 'sensitivity' && !(Number.isFinite(value) && (value as number) >= 0.3 && (value as number) <= 2)) continue;
           if (key === 'volume' && !(Number.isFinite(value) && (value as number) >= 0 && (value as number) <= 1)) continue;
           out[key] = value;
@@ -690,7 +703,7 @@ export default function Game() {
             const run = game.purgatory;
             hud.hidden = !run;
             if (run) {
-              const label = t('purgatory.hud', { time: run.time, kills: run.kills, ruins: game.map.world.destruction?.ruins ?? 0 });
+              const label = t('purgatory.hud', { time: run.time, reward: formatNumber(run.reward), kills: run.kills, ruins: game.map.world.destruction?.ruins ?? 0 });
               if (hud.textContent !== label) hud.textContent = label;
             }
           }
@@ -766,12 +779,7 @@ export default function Game() {
           setStatus(text);
           // the engine marks event news (missions, wins, tow truck) as toast-worthy
           if (!drivingRef.current || !toast) return;
-          setStatusToast(text);
-          if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-          toastTimerRef.current = setTimeout(() => {
-            setStatusToast('');
-            toastTimerRef.current = null;
-          }, 6000);
+          showToast(text, 6000);
         },
         (x, y, visible, firing) => {
           const aim = aimRef.current;
@@ -883,7 +891,7 @@ export default function Game() {
       game.jobs.onRideOffer = (offer) => setRideOffer(offer);
       game.onEventOffer = (offer) => setEventOffer(offer);
       game.setResultListener((result) => {
-        if (result?.unlocked && game) {
+        if ((result?.unlocked || result?.kind === 'purgatory') && game) {
           const save = game.snapshot(place);
           if (save) {
             setGarageIds(keepGarage(save.garage ?? []));
@@ -986,7 +994,35 @@ export default function Game() {
     return () => { clearTimeout(timer); ctrl.abort(); };
   }, [search]);
 
-  useEffect(() => engine.current?.applySettings(settings), [settings]);
+  const [visibleSkin, setVisibleSkin] = useState(settings.skin);
+  useEffect(() => {
+    const game = engine.current;
+    if (!game || game.settings.skin === settings.skin) {
+      game?.applySettings(settings);
+      setVisibleSkin(settings.skin);
+      return;
+    }
+
+    // Let the browser paint the indicator before switching facade programs.
+    // Even in the throttled settings view, wait for a real draw of the new city.
+    const drawn = () => {
+      game.map.off('render', drawn);
+      frame = requestAnimationFrame(() => {
+        setVisibleSkin(settings.skin);
+        if (drivingRef.current) showToast(t('skin.switched', { name: t(`skin.${settings.skin}`) }), 2500);
+      });
+    };
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        game.applySettings(settings);
+        game.map.on('render', drawn);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      game.map.off('render', drawn);
+    };
+  }, [settings, place, showToast]);
   useEffect(() => engine.current?.places.setMapLabelFilters(mapLabels), [mapLabels]);
   useEffect(() => {
     const game = engine.current;
@@ -1016,8 +1052,8 @@ export default function Game() {
     });
   }, []);
   useEffect(() => {
-    engine.current?.setPaused((settingsOpen || exitConfirm || Boolean(eventOffer) || Boolean(eventResult) || Boolean(bountyOffer) || Boolean(rideOffer) || fuelOut || Boolean(travelOffer) || Boolean(serviceOffer) || Boolean(dealerOffer) || towAsk || keysOpen || albumOpen || Boolean(bankOffer) || Boolean(transfer) || storyOpen || travelLoad === 'pending') && driving);
-  }, [settingsOpen, exitConfirm, eventOffer, eventResult, bountyOffer, rideOffer, fuelOut, travelOffer, serviceOffer, dealerOffer, towAsk, keysOpen, albumOpen, bankOffer, transfer, storyOpen, travelLoad, driving]);
+    engine.current?.setPaused((settingsOpen || exitConfirm || Boolean(eventOffer) || Boolean(eventResult) || Boolean(bountyOffer) || Boolean(rideOffer) || fuelOut || Boolean(travelOffer) || Boolean(serviceOffer) || Boolean(dealerOffer) || towAsk || keysOpen || albumOpen || !!photos || Boolean(bankOffer) || Boolean(transfer) || storyOpen || travelLoad === 'pending') && driving);
+  }, [settingsOpen, exitConfirm, eventOffer, eventResult, bountyOffer, rideOffer, fuelOut, travelOffer, serviceOffer, dealerOffer, towAsk, keysOpen, albumOpen, photos, bankOffer, transfer, storyOpen, travelLoad, driving]);
   useEffect(() => {
     drivingRef.current = driving;
     if (!driving) {
@@ -1045,9 +1081,27 @@ export default function Game() {
       }
     }
   }, [driving, playerName, defaultName, shownName, purse, selectedCar.maxHp, menuHealthRatio]);
+  const update = useCallback((patch: Partial<Settings>) => setSettings(s => {
+    const next = { ...s, ...patch };
+    try {
+      if (patch.theme) localStorage.setItem('cityRider.theme', patch.theme);
+      const { theme: _theme, ...rest } = next; // the theme keeps its own key
+      localStorage.setItem(SETTINGS_STORE, JSON.stringify({ ...rest, qualityVersion: QUALITY_VERSION }));
+    } catch { /* private mode */ }
+    return next;
+  }), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (arriveRef.current) return;
+      if (e.code === 'KeyV' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey &&
+          !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input,textarea,select')))) {
+        const game = engine.current;
+        if (game?.driving && !game.paused && !game.approaching && !mapViewOpen && !photos && !rulesOpen) {
+          e.preventDefault();
+          void takePhoto(game.map);
+        }
+        return;
+      }
       if (e.code === 'Escape') {
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
           (e.target as HTMLElement).blur();
@@ -1060,19 +1114,7 @@ export default function Game() {
         && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement)) {
         // Y: the next architecture style (remembered like the settings choice)
         e.preventDefault();
-        setSettings((s) => {
-          const skin = SKINS[(SKINS.indexOf(s.skin) + 1) % SKINS.length];
-          const next = { ...s, skin };
-          try {
-            const { theme: _theme, ...rest } = next;
-            localStorage.setItem(SETTINGS_STORE, JSON.stringify(rest));
-          } catch { /* private mode */ }
-          const text = t('skin.switched', { name: t(`skin.${skin}`) });
-          setStatusToast(text);
-          if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-          toastTimerRef.current = setTimeout(() => { setStatusToast(''); toastTimerRef.current = null; }, 2500);
-          return next;
-        });
+        update({ skin: SKINS[(SKINS.indexOf(settings.skin) + 1) % SKINS.length] });
         return;
       }
       if (e.code === 'KeyK' && !e.repeat
@@ -1111,7 +1153,7 @@ export default function Game() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [booted, car, garageIds, shownCars, purse, settingsOpen, keysOpen, exitConfirm]);
+  }, [booted, car, garageIds, shownCars, purse, settingsOpen, keysOpen, exitConfirm, settings.skin, update, mapViewOpen, photos, rulesOpen, takePhoto]);
   useEffect(() => () => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     window.clearTimeout(placeFlashTimer.current);
@@ -1154,15 +1196,6 @@ export default function Game() {
     return () => window.removeEventListener('keydown', onKey);
   }, [perfOn]);
 
-  const update = (patch: Partial<Settings>) => setSettings(s => {
-    const next = { ...s, ...patch };
-    try {
-      if (patch.theme) localStorage.setItem('cityRider.theme', patch.theme);
-      const { theme: _theme, ...rest } = next; // the theme keeps its own key
-      localStorage.setItem(SETTINGS_STORE, JSON.stringify(rest));
-    } catch { /* private mode */ }
-    return next;
-  });
   const closeSettings = () => setSettingsOpen(false);
   const askExit = () => setExitConfirm(true);
   const cancelExit = () => setExitConfirm(false);
@@ -1170,7 +1203,7 @@ export default function Game() {
   const confirmRestart = async () => {
     wipingRef.current = true;
     wipeProgress();
-    await clearPictures();
+    await Promise.all([clearPictures(), flushProfile()]);
     window.location.reload();
   };
   // Rebuild from the pre-mission save just as on arrival in another city. This also
@@ -1178,6 +1211,7 @@ export default function Game() {
   const returnFromPurgatory = (drive: boolean) => {
     const run = engine.current?.purgatory;
     if (!run) return;
+    run.finish(); // also settle a direct exit to the menu
     const { save, start } = run;
     writeSave(save);
     carryRef.current = savedCarry(save);
@@ -1311,6 +1345,7 @@ export default function Game() {
       <ServerStatus />
       <div className="ui-form-buttons">
         <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setAlbumOpen(true); }}>{t('album.title')}</button>
+        <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); openPhotos(); }}>{t('photo.title')}</button>
         <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setKeysOpen(true); }}>{t('keys.open')} · K</button>
         <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setRulesOpen(true); }}>{t('rules.open')}</button>
         <button type="button" className="ui-btn is-ghost" onClick={() => { setSettingsOpen(false); setStoryOpen(true); }}>{t('story.open')}</button>
@@ -1333,7 +1368,7 @@ export default function Game() {
         onChange={e => {
           const value = e.target.value;
           setPlayerName(value);
-          try { localStorage.setItem('cityRider.name', value.trim()); } catch { /* private mode */ }
+          try { progressStore.setItem('cityRider.name', value.trim()); } catch { /* private mode */ }
           engine.current?.joinNetwork(value.trim() || defaultName);
         }}
       />
@@ -1382,6 +1417,11 @@ export default function Game() {
   return (
     <main className={`game-shell${driving ? ' is-driving' : ''}`} data-theme={settings.theme}>
       <div ref={host} className="map" />
+      {visibleSkin !== settings.skin && !graphicsIssue && (
+        <div className="skin-loading" role="status">
+          {t('skin.loading', { name: t(`skin.${settings.skin}`) })}
+        </div>
+      )}
       <div ref={aimRef} className="aim-reticle" aria-hidden="true"><span /></div>
       {/* in the game and on its map only, not over the intro (hidden, not unmounted: the rose keeps its turn) */}
       <div className="map-compass" style={driving ? undefined : { display: 'none' }}>
@@ -1415,6 +1455,7 @@ export default function Game() {
           const fill = node.firstElementChild as HTMLElement | null;
           if (fill) fill.style.width = `${pct}%`;
         } }} />
+      {introIn || driving ? <PlayerProfile driving={driving} /> : null}
       {perfOn && <PerfOverlay mode={t('settings.stats')} subscribe={subscribePerf} bench={bench} onBench={runBench} />}
       {!driving && (
         <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>
@@ -1432,7 +1473,7 @@ export default function Game() {
                 <span className="live-dot" />
                 <span>{status || t('loading.city')}</span>
               </div>
-              {introIn && !albumOpen && (
+              {introIn && !albumOpen && !photos && (
                 <section className="intro">
                   <div className={`trip-card${settingsOpen ? ' is-settings' : ''}`}>
                     {settingsOpen ? (
@@ -1546,6 +1587,7 @@ export default function Game() {
 
       {keysOpen && <KeysHelp onClose={closeKeys} />}
       {rulesOpen && <RulesDialog onClose={() => setRulesOpen(false)} />}
+      {photos && <PhotoAlbum initial={photos} close={closePhotos} />}
       {albumOpen && <StickerAlbum owned={garageIds} onClose={closeAlbum} />}
       {storyOpen && <IntroMovie volume={settings.volume} loadingLogo={loadingLogo} onClose={() => setStoryOpen(false)} />}
 
@@ -1735,7 +1777,7 @@ export default function Game() {
                       : t(`event.${eventOffer.kind}.text`)}
           </p>
           {eventOffer.reward != null && (
-            <div className="ui-row ui-wallet is-reward"><span>{t('bounty.reward')}</span><Price value={eventOffer.reward} /></div>
+            <div className="ui-row ui-wallet is-reward"><span>{t(eventOffer.kind === 'purgatory' ? 'purgatory.rate' : 'bounty.reward')}</span><Price value={eventOffer.reward} /></div>
           )}
         </Dialog>
       )}
@@ -1813,7 +1855,7 @@ export default function Game() {
             {fresh.length > 0 && <NewCarCards ids={fresh} owned={!eventResult.spoils} />}
             <p className="ui-text">{eventResult.text ?? text}</p>
             {eventResult.unlocked && <p className="ui-text">{t('garage.reward', { car: eventResult.unlocked })}</p>}
-            {eventResult.won && cash > 0 && (
+            {(eventResult.won || eventResult.kind === 'purgatory') && cash > 0 && (
               <div className="ui-row ui-wallet is-payout"><span>+ <Price value={cash} /></span></div>
             )}
           </Dialog>

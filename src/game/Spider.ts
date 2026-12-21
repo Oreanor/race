@@ -49,7 +49,7 @@ const SPIDER_JUMP_GRAVITY = 8 * 12 / SPIDER_JUMP_DURATION ** 2;
 
 export const isWallWalker = (id: string) => id === SPIDER_ID || id === LIZARD_ID;
 
-type WallHit = { point: Position; altitude: number; normal: readonly [number, number, number] };
+export type WallHit = { point: Position; altitude: number; normal: readonly [number, number, number]; top?: number };
 type SpiderWorld = {
   ground: (point: Position, altitude: number) => number | null;
   roof: (point: Position) => number | null;
@@ -70,9 +70,6 @@ type Climb = {
 export type LizardWallGrip = { elapsed: number; edge: Position; heading: number; base: number; top: number; entryAltitude: number; hangAltitude: number };
 const HALF_PI = Math.PI / 2;
 export const LIZARD_GRIP_TIME = 0.44;
-/** How far ahead a running or jumping lizard grabs a wall: the front feet's reach. The shorter torso
- * (10%) and legs (0.8 → 0.67 of the original bones) bring it in by about a metre. */
-const LIZARD_WALL_REACH = 4.8 + LIZARD_BODY_EXTENSION * LIZARD_SCALE / 2 - (1 - LIZARD_BODY_LENGTH) * 2.8 - 0.9;
 export const SPIDER_WALL_STANDOFF = 1.1;
 const TURN_DISTANCE = 6;
 const CROUCH_TIME = 0.20;
@@ -82,6 +79,13 @@ const CROUCH_TIME = 0.20;
 const LIZARD_TAIL_HANG = 10.09;
 const LIZARD_TAIL_SAG = 0.63;
 const LIZARD_NOSE_HANG = 4.29;
+const LIZARD_WALL_REACH = LIZARD_NOSE_HANG + 0.25;
+// While the tail is still on the ground the chest cannot stand upright yet.
+// Keep the projecting end clear until the torso has rotated onto the wall.
+function wallGap(pitch: number, orientation: 1 | -1) {
+  const end = orientation > 0 ? LIZARD_WALL_REACH : LIZARD_TAIL_HANG;
+  return Math.max(SPIDER_WALL_STANDOFF * LIZARD_SCALE, end * Math.cos(pitch));
+}
 /** A little air under the lowest point, so the tip meets the ground instead of sinking into it. */
 const LIZARD_GROUND_MARGIN = 0.04;
 
@@ -197,15 +201,17 @@ export class Spider {
         const grip = climb.grip;
         grip.elapsed = Math.min(LIZARD_GRIP_TIME, grip.elapsed + dt);
         const pull = smooth((grip.elapsed - 0.09) / (LIZARD_GRIP_TIME - 0.09));
-        const hang = along(grip.edge, grip.heading, -standoff);
-        const travel = eastNorth(grip.start, hang);
-        body.position = offsetPosition(grip.start, travel.east * pull, travel.north * pull);
         body.speed = 0;
         const hangPitch = HALF_PI * smooth((grip.hangAltitude - grip.base) / Math.min(climb.crestReach, grip.top - grip.base));
-        const rise = smooth((grip.elapsed - 0.035) / (LIZARD_GRIP_TIME - 0.035));
+        // Rotate as the forelegs reach, then let the hind legs pull the body up.
+        const rise = smooth(grip.elapsed / (LIZARD_GRIP_TIME * 0.8));
         const next = grip.entryAltitude + (grip.hangAltitude - grip.entryAltitude) * pull;
         this.pitch = grip.pitch + (hangPitch - grip.pitch) * rise;
         if (lizard) this.pitch = lizardWallPitch(climb.orientation, next - climb.base, this.pitch);
+        const hang = along(grip.edge, grip.heading, -wallGap(this.pitch, climb.orientation));
+        const travel = eastNorth(grip.start, hang);
+        const reach = smooth(grip.elapsed / (LIZARD_GRIP_TIME * 0.4));
+        body.position = offsetPosition(grip.start, travel.east * reach, travel.north * reach);
         if (grip.elapsed >= LIZARD_GRIP_TIME) climb.grip = undefined;
         return next;
       }
@@ -213,20 +219,20 @@ export class Spider {
         const side = along(climb.edge, climb.heading + HALF_PI, lateral * climb.orientation * 5 * dt);
         if (lateral) {
           const hit = world.wall(along(side, climb.heading, -2), along(side, climb.heading, 2), altitude + 0.4);
-          const roof = hit && world.roof(along(hit.point, climb.heading, 0.9));
+          const roof = hit && (hit.top ?? world.roof(along(hit.point, climb.heading, 0.9)));
           if (hit && roof != null && hit.normal[1] === 0 && roof > altitude) {
             body.strafe = lateral * 5;
             climb.edge = hit.point;
             climb.top = roof;
           }
         }
-        body.position = along(climb.edge, climb.heading, -standoff);
         body.speed = forward * (lizard ? 16 : 7);
         const motion = body.speed * climb.orientation;
         const next = Math.max(climb.base, Math.min(climb.top + 0.12, altitude + motion * dt));
         body.distance += Math.hypot(next - altitude, body.strafe * dt);
         const wanted = climb.orientation * HALF_PI * smooth((next - climb.base) / Math.min(TURN_DISTANCE * size, climb.top - climb.base));
         this.pitch = lizard ? lizardWallPitch(climb.orientation, next - climb.base, wanted) : wanted;
+        body.position = along(climb.edge, climb.heading, lizard ? -wallGap(this.pitch, climb.orientation) : -standoff);
         if (motion > 0 && next >= climb.top + 0.12) climb.phase = 'crest';
         if (motion < 0 && next <= climb.base) { this.climb = null; this.pitch = 0; }
         return next;
@@ -236,10 +242,14 @@ export class Spider {
       const motion = body.speed * climb.orientation;
       const before = climb.across;
       climb.across = Math.max(0, Math.min(climb.crestReach, before + motion * dt));
-      const next = along(climb.edge, climb.heading, climb.across - standoff);
+      const progress = climb.across / climb.crestReach;
+      const wallPitch = lizard ? lizardWallPitch(climb.orientation, climb.top + 0.12 - climb.base, climb.orientation * HALF_PI) : 0;
+      const gap = lizard ? wallGap(wallPitch, climb.orientation) : standoff;
+      const inset = lizard ? (climb.crestReach - standoff + gap) * smooth(progress) - gap : climb.across - standoff;
+      const next = along(climb.edge, climb.heading, inset);
       const roof = world.roof(next);
       // Short roofs can end before the whole stance has crossed the lip.
-      if (motion > 0 && climb.across > standoff + 0.8 * size && (roof == null || roof < climb.top - 2)) {
+      if (motion > 0 && inset > 0.8 * size && (roof == null || roof < climb.top - 2)) {
         climb.across = before;
         this.climb = null;
         this.pitch = 0;
@@ -248,9 +258,9 @@ export class Spider {
       }
       body.position = next;
       body.distance += Math.abs(climb.across - before);
-      const height = Math.max(climb.top + 0.12, roof ?? -Infinity);
-      const wanted = climb.orientation * HALF_PI * (1 - smooth(climb.across / climb.crestReach));
-      this.pitch = lizard ? lizardWallPitch(climb.orientation, height - climb.base, wanted) : wanted;
+      // Lift the belly over the lip and level out before bringing the hips in.
+      const height = Math.max(climb.top + 0.12, roof ?? -Infinity) + (lizard ? 1.15 * Math.sin(Math.PI * progress) ** 2 : 0);
+      this.pitch = lizard ? wallPitch * (1 - smooth(progress / 0.8)) : climb.orientation * HALF_PI * (1 - smooth(progress));
       if (motion < 0 && climb.across === 0) climb.phase = 'wall';
       if (motion > 0 && climb.across >= climb.crestReach) this.climb = null;
       return height;
@@ -319,7 +329,7 @@ export class Spider {
           const heading = Math.atan2(-hit.normal[0], -hit.normal[2]);
           const approach = -(motion.east * hit.normal[0] + motion.north * hit.normal[2]) / speed;
           if (lizard && this.wallRelease === 0 && hit.normal[1] === 0 && approach > 0.35 && Math.cos(heading - body.heading) > 0.4) {
-            const top = world.roof(along(hit.point, heading, 0.9)) ?? world.roof(along(hit.point, heading, 0.30));
+            const top = hit.top ?? world.roof(along(hit.point, heading, 0.9)) ?? world.roof(along(hit.point, heading, 0.30));
             const base = world.ground(along(hit.point, heading, -1.5), altitude) ?? altitude - TURN_DISTANCE;
             if (top != null && top > Math.max(altitude + 0.3, base + 0.75)) {
               this.grabWall(body, hit.point, heading, altitude, base, top);
@@ -367,7 +377,7 @@ export class Spider {
     let next = along(body.position, body.heading, body.speed * dt);
     if (!this.fallSpeed && Math.abs(body.speed) > 0.4 && this.beginDescent(world, body, altitude, size)) return altitude;
     if (body.speed > 0) {
-      const reach = lizard ? LIZARD_WALL_REACH : 3.4 * size;
+      const reach = lizard ? LIZARD_WALL_REACH + body.speed * dt : 3.4 * size;
       const probe = along(body.position, body.heading, reach);
       const hit = world.wall(body.position, probe, altitude + 0.6)
         ?? (lizard ? world.wall(body.position, probe, altitude + 0.25) : null);
@@ -376,7 +386,7 @@ export class Spider {
         const step = lizard ? Math.abs(body.speed) * dt : 0;
         const heading = Math.atan2(-hit.normal[0], -hit.normal[2]);
         const facing = Math.cos(heading - body.heading);
-        const roof = world.roof(along(hit.point, heading, 0.9)) ?? (lizard ? world.roof(along(hit.point, heading, 0.30)) : null);
+        const roof = hit.top ?? world.roof(along(hit.point, heading, 0.9)) ?? (lizard ? world.roof(along(hit.point, heading, 0.30)) : null);
         if (forward > 0 && !this.fallSpeed && floor != null && Math.abs(altitude - floor) < 1.4
             && facing > (lizard ? 0.30 : 0.55) && roof != null && roof > altitude + (lizard ? 0.75 : 2)
             && distance <= Math.max(lizard ? reach : 1.45 * size, step + 0.25)) {
@@ -433,7 +443,7 @@ export class Spider {
   private grabWall(body: VehicleController, edge: Position, heading: number, altitude: number, base: number, top: number) {
     this.flight = null;
     this.fallSpeed = body.speed = body.strafe = 0;
-    const hangAltitude = Math.min(top, Math.max(altitude + 1.3, base + 4.2));
+    const hangAltitude = Math.min(top, Math.max(altitude + 2, base + 4.2));
     this.climb = { edge, heading, base, top, phase: 'wall', across: 0, crestReach: TURN_DISTANCE * LIZARD_SCALE, orientation: 1,
       grip: { elapsed: 0, edge, heading, base, top, entryAltitude: altitude, hangAltitude, start: body.position, pitch: this.pitch } };
   }

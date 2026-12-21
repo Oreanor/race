@@ -45,6 +45,25 @@ function heldLoader() {
 }
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+test('filtering follows quality switches before and after the atlas loads without refetching', async () => {
+  const loader = heldLoader();
+  const set = makeBuildingTextures(loader.load, () => true);
+  set.setAnisotropy(16);
+  const done = set.loaded();
+  const { uMatA, uMatB, uMatC, uOpenings } = set.facade;
+  const textures = [uMatA, uMatB, uMatC, uOpenings].map(u => u.value!);
+  assert.ok(textures.every(t => t.anisotropy === 16));
+  for (const name of FILES) loader.settle(name, true);
+  await done;
+  for (const texture of textures) texture.image = { width: 4, height: 4 };
+  set.setAnisotropy(4);
+  const updates = textures.map(t => t.version);
+  assert.ok(textures.every(t => t.anisotropy === 4 && t.version > 0));
+  set.setAnisotropy(4);
+  assert.deepEqual(textures.map(t => t.version), updates);
+  assert.equal(loader.requests.length, 4);
+});
+
 for (const order of [FILES, [...FILES].reverse()]) {
   test(`all four in (${order[0]} first): both switches on, one signal, no polling`, async () => {
     const loader = heldLoader();

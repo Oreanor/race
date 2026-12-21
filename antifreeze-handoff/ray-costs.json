@@ -1,0 +1,1501 @@
+{
+  "notes": [
+    "Node medians are per batch in ms. af-city-rays-a baseline, -f candidate. af-mirror-a baseline, -b candidate.",
+    "Edge 1440x900 fixed. af-rays-a baseline, -b and af-gaps candidate with different AI load. slowest = [CPU, gap] ms.",
+    "af-assembly baseline, af-weld candidate. Each has [before, after, reload] for the same six positions in Coimbra."
+  ],
+  "logs": {
+    "af-city-rays-a": [
+      {
+        "length": 4,
+        "rays": 600,
+        "hits": 483,
+        "medianMs": 2.56,
+        "times": [
+          1.945,
+          2.439,
+          2.441,
+          2.56,
+          2.636,
+          2.668,
+          3.542
+        ]
+      },
+      {
+        "length": 85,
+        "rays": 600,
+        "hits": 568,
+        "medianMs": 5.011,
+        "times": [
+          4.443,
+          4.73,
+          4.947,
+          5.011,
+          5.193,
+          5.56,
+          6.596
+        ]
+      },
+      {
+        "length": 1100,
+        "rays": 600,
+        "hits": 598,
+        "medianMs": 26.1,
+        "times": [
+          23.576,
+          23.917,
+          25.138,
+          26.1,
+          27.252,
+          30.318,
+          35.329
+        ]
+      }
+    ],
+    "af-city-rays-f": [
+      {
+        "length": 4,
+        "rays": 600,
+        "hits": 553,
+        "medianMs": 2.458,
+        "times": [
+          2.115,
+          2.234,
+          2.265,
+          2.458,
+          2.851,
+          3.006,
+          4.395
+        ]
+      },
+      {
+        "length": 85,
+        "rays": 600,
+        "hits": 586,
+        "medianMs": 4.802,
+        "times": [
+          4.349,
+          4.383,
+          4.475,
+          4.802,
+          5.051,
+          5.239,
+          5.534
+        ]
+      },
+      {
+        "length": 1100,
+        "rays": 600,
+        "hits": 600,
+        "medianMs": 16.051,
+        "times": [
+          15.722,
+          15.811,
+          15.906,
+          16.051,
+          16.102,
+          16.678,
+          17.229
+        ]
+      },
+      {
+        "batched": true,
+        "poses": 80,
+        "probes": 5120,
+        "hits": 945,
+        "medianMs": 3.439,
+        "times": [
+          3.081,
+          3.195,
+          3.407,
+          3.418,
+          3.439,
+          3.464,
+          3.517,
+          3.799,
+          4.241
+        ]
+      },
+      {
+        "batched": false,
+        "poses": 80,
+        "probes": 5120,
+        "hits": 945,
+        "medianMs": 7.266,
+        "times": [
+          6.772,
+          7.018,
+          7.144,
+          7.218,
+          7.266,
+          7.509,
+          7.604,
+          7.687,
+          7.796
+        ]
+      }
+    ],
+    "af-mirror-a": [
+      {
+        "retiring": 4361,
+        "ms": [
+          10.313,
+          8.114,
+          7.555,
+          9.049,
+          6.535,
+          6.867,
+          4.448,
+          6.444,
+          7.119,
+          6.521,
+          7.194,
+          5.71,
+          5.91,
+          5.612,
+          5.109
+        ],
+        "median": 6.535
+      }
+    ],
+    "af-mirror-b": [
+      {
+        "retiring": 4361,
+        "ms": [
+          1.025,
+          0.887,
+          0.599,
+          0.516,
+          0.413,
+          0.48,
+          0.399,
+          1.756,
+          0.558,
+          0.616,
+          0.518,
+          0.569,
+          0.508,
+          0.396,
+          0.37
+        ],
+        "median": 0.518
+      }
+    ],
+    "af-assembly": [
+      [
+        {
+          "ids": [
+            [
+              741,
+              1,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6189",
+            "index": 741
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              742,
+              1,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6189",
+            "index": 742
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              743,
+              3,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6189",
+            "index": 743
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              418,
+              2,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 418
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              92,
+              1,
+              7.68
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 92
+          },
+          "roof": 6.647945434562484,
+          "support": 6.647945908061782
+        },
+        {
+          "ids": [
+            [
+              93,
+              1,
+              7.68
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 93
+          },
+          "roof": 6.838014891274242,
+          "support": 6.838014491968115
+        }
+      ],
+      [
+        {
+          "ids": [
+            [
+              741,
+              1,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              742,
+              1,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6189",
+            "index": 742
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              743,
+              3,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              418,
+              2,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 418
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              92,
+              1,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              93,
+              1,
+              7.68
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 93
+          },
+          "roof": 6.838014891274242,
+          "support": 6.838014491968115
+        }
+      ],
+      [
+        {
+          "ids": [
+            [
+              741,
+              1,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              742,
+              1,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6189",
+            "index": 742
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              743,
+              3,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              418,
+              2,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 418
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              92,
+              1,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              93,
+              1,
+              7.68
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 93
+          },
+          "roof": 6.838014891274242,
+          "support": 6.838014491968115
+        }
+      ]
+    ],
+    "af-weld": [
+      [
+        {
+          "ids": [
+            [
+              741,
+              1,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6189",
+            "index": 741
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              742,
+              1,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6189",
+            "index": 742
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              743,
+              3,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6189",
+            "index": 743
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              418,
+              2,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 418
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              92,
+              1,
+              7.68
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 92
+          },
+          "roof": 6.647945434562484,
+          "support": 6.647945908061782
+        },
+        {
+          "ids": [
+            [
+              93,
+              1,
+              7.68
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 93
+          },
+          "roof": 6.838014891274242,
+          "support": 6.838014491968115
+        }
+      ],
+      [
+        {
+          "ids": [
+            [
+              741,
+              1,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              742,
+              1,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6189",
+            "index": 742
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              743,
+              3,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              418,
+              2,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              92,
+              1,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              93,
+              1,
+              7.68
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 93
+          },
+          "roof": 6.838014891274242,
+          "support": 6.838014491968115
+        }
+      ],
+      [
+        {
+          "ids": [
+            [
+              741,
+              1,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              742,
+              1,
+              5.42
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6189",
+            "index": 742
+          },
+          "roof": 5.420000076293945,
+          "support": 5.420000076293945
+        },
+        {
+          "ids": [
+            [
+              743,
+              3,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              418,
+              2,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              92,
+              1,
+              0
+            ]
+          ],
+          "roof": null,
+          "support": null
+        },
+        {
+          "ids": [
+            [
+              93,
+              1,
+              7.68
+            ]
+          ],
+          "owner": {
+            "tile": "14/7808/6190",
+            "index": 93
+          },
+          "roof": 6.838014891274242,
+          "support": 6.838014491968115
+        }
+      ]
+    ]
+  },
+  "result": {
+    "af-rays-a": {
+      "city": {
+        "frames": 52,
+        "p95": 0,
+        "max": 0,
+        "slowest": [
+          53.6,
+          9.8
+        ],
+        "jets": 0,
+        "bySource": {},
+        "mean": 0
+      },
+      "begin": {
+        "frames": 97,
+        "p95": 0.5,
+        "max": 1.6,
+        "slowest": [
+          115,
+          9.5
+        ],
+        "ruins": 0,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 255,
+            "hits": 36,
+            "ms": 20.5,
+            "horizontal": 250
+          },
+          "map": {
+            "count": 9,
+            "hits": 1,
+            "ms": 1.2,
+            "horizontal": 0
+          },
+          "mark": {
+            "count": 1,
+            "hits": 1,
+            "ms": 0.2,
+            "horizontal": 0
+          }
+        },
+        "mean": 0.22
+      },
+      "idle": {
+        "frames": 63,
+        "p95": 0.3,
+        "max": 1,
+        "slowest": [
+          71,
+          6.2
+        ],
+        "ruins": 0,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 148,
+            "hits": 12,
+            "ms": 9.2,
+            "horizontal": 144
+          }
+        },
+        "mean": 0.14
+      },
+      "fire": {
+        "frames": 51,
+        "p95": 1.3,
+        "max": 1.8,
+        "slowest": [
+          82.7,
+          19.1
+        ],
+        "ruins": 7,
+        "jets": 48,
+        "bySource": {
+          "world": {
+            "count": 93,
+            "hits": 19,
+            "ms": 8.6,
+            "horizontal": 88
+          },
+          "map": {
+            "count": 144,
+            "hits": 48,
+            "ms": 14.6,
+            "horizontal": 0
+          }
+        },
+        "mean": 0.45
+      },
+      "release": {
+        "frames": 27,
+        "p95": 6.1,
+        "max": 6.2,
+        "slowest": [
+          66.9,
+          13.1
+        ],
+        "ruins": 7,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 1405,
+            "hits": 779,
+            "ms": 49.5,
+            "horizontal": 1402
+          }
+        },
+        "mean": 1.77
+      },
+      "fire2": {
+        "frames": 57,
+        "p95": 3.1,
+        "max": 4,
+        "slowest": [
+          57.8,
+          12.9
+        ],
+        "ruins": 9,
+        "jets": 54,
+        "bySource": {
+          "world": {
+            "count": 1687,
+            "hits": 798,
+            "ms": 38.2,
+            "horizontal": 1679
+          },
+          "map": {
+            "count": 181,
+            "hits": 54,
+            "ms": 9.8,
+            "horizontal": 0
+          }
+        },
+        "stacks": [
+          [
+            "world     at sJ.climbWall (138:346848)     at 138:292701     at su (127:64957)     at sm (127:67409)     at p (1:31274)",
+            13
+          ],
+          [
+            "world     at sJ.climbWall (138:346848)     at 138:292701     at su (127:65111)     at sm (127:67409)     at p (1:31274)",
+            5
+          ],
+          [
+            "map     at tN.raycastBuildings (2488:105918)     at m.raycastBuildings (<anonymous>:59:27)     at 138:290325     at 127:158159     at 127:160191",
+            2
+          ]
+        ],
+        "mean": 0.83
+      },
+      "shot": {
+        "frames": 162,
+        "p95": 0.2,
+        "max": 0.4,
+        "slowest": [
+          55.2,
+          15.4
+        ],
+        "ruins": 25,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 150,
+            "hits": 6,
+            "ms": 6.3,
+            "horizontal": 138
+          },
+          "shadow": {
+            "count": 4,
+            "hits": 0,
+            "ms": 0.5,
+            "horizontal": 0
+          }
+        },
+        "mean": 0.04
+      },
+      "shot2": {
+        "frames": 192,
+        "p95": 0.3,
+        "max": 0.4,
+        "slowest": [
+          37.1,
+          8.9
+        ],
+        "ruins": 33,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 182,
+            "hits": 9,
+            "ms": 5.5,
+            "horizontal": 173
+          },
+          "shadow": {
+            "count": 342,
+            "hits": 0,
+            "ms": 6.2,
+            "horizontal": 0
+          },
+          "map": {
+            "count": 6,
+            "hits": 0,
+            "ms": 0.3,
+            "horizontal": 0
+          }
+        },
+        "mean": 0.06
+      }
+    },
+    "af-rays-b": {
+      "city": {
+        "frames": 130,
+        "p95": 0,
+        "max": 0,
+        "slowest": [
+          24,
+          5.8
+        ],
+        "jets": 0,
+        "bySource": {},
+        "saves": {
+          "snapshot": {
+            "count": 1,
+            "ms": 0,
+            "max": 0
+          },
+          "setItem": {
+            "count": 1,
+            "ms": 0,
+            "max": 0
+          }
+        },
+        "mean": 0
+      },
+      "begin": {
+        "frames": 223,
+        "p95": 0,
+        "max": 0,
+        "slowest": [
+          56.7,
+          23.3
+        ],
+        "ruins": 0,
+        "jets": 0,
+        "bySource": {},
+        "saves": {
+          "snapshot": {
+            "count": 2,
+            "ms": 0.1,
+            "max": 0.1
+          },
+          "setItem": {
+            "count": 2,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0
+      },
+      "idle": {
+        "frames": 75,
+        "p95": 0,
+        "max": 0,
+        "slowest": [
+          53.4,
+          182.8
+        ],
+        "ruins": 0,
+        "jets": 0,
+        "bySource": {},
+        "saves": {
+          "snapshot": {
+            "count": 2,
+            "ms": 0.4,
+            "max": 0.3
+          },
+          "setItem": {
+            "count": 2,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0
+      },
+      "fire": {
+        "frames": 61,
+        "p95": 0.4,
+        "max": 0.5,
+        "slowest": [
+          28.9,
+          264.9
+        ],
+        "ruins": 7,
+        "jets": 56,
+        "bySource": {
+          "map": {
+            "count": 168,
+            "hits": 57,
+            "ms": 10.2,
+            "horizontal": 0
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 1,
+            "ms": 0.1,
+            "max": 0.1
+          },
+          "setItem": {
+            "count": 1,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0.16
+      },
+      "release": {
+        "frames": 44,
+        "p95": 0,
+        "max": 0,
+        "slowest": [
+          42.5,
+          30.4
+        ],
+        "ruins": 7,
+        "jets": 0,
+        "bySource": {},
+        "saves": {
+          "snapshot": {
+            "count": 1,
+            "ms": 0.1,
+            "max": 0.1
+          },
+          "setItem": {
+            "count": 1,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0
+      },
+      "fire2": {
+        "frames": 64,
+        "p95": 0.3,
+        "max": 0.4,
+        "slowest": [
+          56.2,
+          72.7
+        ],
+        "ruins": 11,
+        "jets": 59,
+        "bySource": {
+          "map": {
+            "count": 177,
+            "hits": 59,
+            "ms": 7.7,
+            "horizontal": 0
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 1,
+            "ms": 0.1,
+            "max": 0.1
+          },
+          "setItem": {
+            "count": 1,
+            "ms": 0,
+            "max": 0
+          }
+        },
+        "stacks": [
+          [
+            "map     at tQ.raycastBuildings (2488:105912)     at m.raycastBuildings (<anonymous>:95:27)     at 138:290331     at 127:158192     at 127:160224",
+            2
+          ]
+        ],
+        "mean": 0.12
+      },
+      "shot": {
+        "frames": 117,
+        "p95": 0.4,
+        "max": 1.6,
+        "slowest": [
+          50.3,
+          59.2
+        ],
+        "ruins": 25,
+        "jets": 0,
+        "bySource": {
+          "shadow": {
+            "count": 4,
+            "hits": 0,
+            "ms": 0.3,
+            "horizontal": 0
+          },
+          "world": {
+            "count": 236,
+            "hits": 1,
+            "ms": 16,
+            "horizontal": 230
+          },
+          "map": {
+            "count": 9,
+            "hits": 0,
+            "ms": 0.7,
+            "horizontal": 0
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 2,
+            "ms": 0.1,
+            "max": 0.1
+          },
+          "setItem": {
+            "count": 2,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0.14
+      },
+      "shot2": {
+        "frames": 107,
+        "p95": 0.3,
+        "max": 0.8,
+        "slowest": [
+          69.7,
+          10.7
+        ],
+        "ruins": 33,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 243,
+            "hits": 6,
+            "ms": 13.9,
+            "horizontal": 234
+          },
+          "shadow": {
+            "count": 47,
+            "hits": 0,
+            "ms": 4.2,
+            "horizontal": 0
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 3,
+            "ms": 0.2,
+            "max": 0.1
+          },
+          "setItem": {
+            "count": 3,
+            "ms": 0.2,
+            "max": 0.1
+          }
+        },
+        "mean": 0.17
+      }
+    },
+    "af-gaps": {
+      "city": {
+        "frames": 93,
+        "p95": 0.2,
+        "max": 0.3,
+        "slowest": [
+          40.7,
+          7.1
+        ],
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 173,
+            "hits": 4,
+            "ms": 6.8,
+            "horizontal": 173
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 1,
+            "ms": 0.2,
+            "max": 0.2
+          },
+          "setItem": {
+            "count": 1,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0.07
+      },
+      "begin": {
+        "frames": 201,
+        "p95": 0.2,
+        "max": 0.4,
+        "slowest": [
+          40.6,
+          8.3
+        ],
+        "ruins": 0,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 418,
+            "hits": 26,
+            "ms": 10.2,
+            "horizontal": 404
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 2,
+            "ms": 0.2,
+            "max": 0.1
+          },
+          "setItem": {
+            "count": 2,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0.05
+      },
+      "idle": {
+        "frames": 147,
+        "p95": 0.1,
+        "max": 0.2,
+        "slowest": [
+          44.7,
+          1.9
+        ],
+        "ruins": 0,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 259,
+            "hits": 10,
+            "ms": 3.5,
+            "horizontal": 248
+          },
+          "map": {
+            "count": 26,
+            "hits": 1,
+            "ms": 0.3,
+            "horizontal": 0
+          },
+          "mark": {
+            "count": 1,
+            "hits": 0,
+            "ms": 0,
+            "horizontal": 0
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 2,
+            "ms": 0,
+            "max": 0
+          },
+          "setItem": {
+            "count": 2,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0.03
+      },
+      "fire": {
+        "frames": 135,
+        "p95": 0.3,
+        "max": 0.4,
+        "slowest": [
+          38.1,
+          1.8
+        ],
+        "ruins": 7,
+        "jets": 125,
+        "bySource": {
+          "world": {
+            "count": 228,
+            "hits": 10,
+            "ms": 3.9,
+            "horizontal": 214
+          },
+          "map": {
+            "count": 375,
+            "hits": 125,
+            "ms": 10.2,
+            "horizontal": 0
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 1,
+            "ms": 0,
+            "max": 0
+          },
+          "setItem": {
+            "count": 1,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0.1
+      },
+      "release": {
+        "frames": 73,
+        "p95": 0.1,
+        "max": 0.2,
+        "slowest": [
+          33.4,
+          3.2
+        ],
+        "ruins": 7,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 51,
+            "hits": 4,
+            "ms": 0.5,
+            "horizontal": 46
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 1,
+            "ms": 0,
+            "max": 0
+          },
+          "setItem": {
+            "count": 1,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0.01
+      },
+      "fire2": {
+        "frames": 128,
+        "p95": 0.2,
+        "max": 0.6,
+        "slowest": [
+          39.9,
+          3.5
+        ],
+        "ruins": 11,
+        "jets": 118,
+        "bySource": {
+          "world": {
+            "count": 230,
+            "hits": 11,
+            "ms": 3.8,
+            "horizontal": 220
+          },
+          "map": {
+            "count": 363,
+            "hits": 119,
+            "ms": 6.5,
+            "horizontal": 0
+          },
+          "mark": {
+            "count": 1,
+            "hits": 0,
+            "ms": 0,
+            "horizontal": 0
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 1,
+            "ms": 0,
+            "max": 0
+          },
+          "setItem": {
+            "count": 1,
+            "ms": 0,
+            "max": 0
+          }
+        },
+        "stacks": [
+          [
+            "map     at tQ.raycastBuildings (2488:105912)     at m.raycastBuildings (<anonymous>:95:27)     at 138:290331     at 127:158192     at 127:160224",
+            4
+          ],
+          [
+            "world     at Object.wall (138:282158)     at Object.blocked (127:252581)     at C.approach (127:236995)     at C.step (127:255039)     at es.drive (16:23216)",
+            1
+          ],
+          [
+            "world     at Object.wall (138:282158)     at z.step (1:7605)     at C.step (127:255293)     at es.drive (16:23216)     at es.update (16:12385)",
+            1
+          ],
+          [
+            "world     at Object.wall (138:282158)     at z.step (1:7635)     at C.step (127:255293)     at es.drive (16:23216)     at es.update (16:12385)",
+            1
+          ],
+          [
+            "mark     at tQ.raycastBuildings (2488:105912)     at m.raycastBuildings (<anonymous>:95:27)     at Object.explode (127:151802)     at B.update (599:11133)     at Object.render (127:151625)",
+            1
+          ]
+        ],
+        "mean": 0.08
+      },
+      "shot": {
+        "frames": 192,
+        "p95": 0.1,
+        "max": 0.2,
+        "slowest": [
+          57.5,
+          6.4
+        ],
+        "ruins": 25,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 416,
+            "hits": 5,
+            "ms": 4.5,
+            "horizontal": 406
+          },
+          "shadow": {
+            "count": 4,
+            "hits": 0,
+            "ms": 0.3,
+            "horizontal": 0
+          },
+          "map": {
+            "count": 36,
+            "hits": 2,
+            "ms": 0.6,
+            "horizontal": 0
+          },
+          "mark": {
+            "count": 2,
+            "hits": 0,
+            "ms": 0,
+            "horizontal": 0
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 2,
+            "ms": 0,
+            "max": 0
+          },
+          "setItem": {
+            "count": 2,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0.03
+      },
+      "shot2": {
+        "frames": 204,
+        "p95": 0.1,
+        "max": 0.2,
+        "slowest": [
+          42.4,
+          5.1
+        ],
+        "ruins": 33,
+        "jets": 0,
+        "bySource": {
+          "world": {
+            "count": 335,
+            "hits": 4,
+            "ms": 5.6,
+            "horizontal": 325
+          },
+          "shadow": {
+            "count": 2,
+            "hits": 0,
+            "ms": 0.1,
+            "horizontal": 0
+          },
+          "pose": {
+            "count": 2,
+            "hits": 0,
+            "ms": 0.2,
+            "horizontal": 0
+          },
+          "foot": {
+            "count": 37,
+            "hits": 11,
+            "ms": 0,
+            "horizontal": 37
+          },
+          "map": {
+            "count": 22,
+            "hits": 0,
+            "ms": 0.8,
+            "horizontal": 0
+          }
+        },
+        "saves": {
+          "snapshot": {
+            "count": 2,
+            "ms": 0.1,
+            "max": 0.1
+          },
+          "setItem": {
+            "count": 2,
+            "ms": 0.1,
+            "max": 0.1
+          }
+        },
+        "mean": 0.03
+      }
+    }
+  }
+}

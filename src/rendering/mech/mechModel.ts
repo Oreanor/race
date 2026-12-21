@@ -270,6 +270,7 @@ export type MechModel = {
    */
   copter?: {
     tilt: THREE.Group; pivot: number; rings: THREE.Group[]; lastSpin?: number; readonly legs: number;
+    waterNozzle?: THREE.Object3D;
     pose: (pose: { pitch: number; roll: number; spin: number; legs: number }) => void;
     aim?: (local: THREE.Vector3 | null, night: number) => void;
   };

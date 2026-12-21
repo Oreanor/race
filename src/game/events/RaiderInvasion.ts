@@ -1,4 +1,4 @@
-import { cars } from '../../config/vehicle.config.ts';
+import { cars, STORY_BEAST_IDS } from '../../config/vehicle.config.ts';
 import { CityPatrol, cityDamage, stillArriving, type CityAlly, type CityThreat, type CityWorld, type SpiralBall, type WebSource } from '../traffic/CityPatrol.ts';
 import { createTrafficBot, type TrafficBot, type TrafficRoadNetwork } from '../TrafficBots.ts';
 import { offsetPosition, type Position } from '../VehicleController.ts';
@@ -13,7 +13,7 @@ import type { RaidMissionKind } from './missionKind.ts';
 /** Pay for beating the mechs or the tank of a "future" mission. */
 export const FUTURE_PRIZE = 16_000;
 /** Pay for bringing down the dragon. */
-export const DRAGON_PRIZE = 40_000;
+export const DRAGON_PRIZE = 100_000;
 /**
  * Each stage has three scattered swarms, then a boss fight. The worms and T-rexes
  * fight in trios before joining the next stage's swarms. The dragon fights alone.
@@ -35,13 +35,13 @@ export const storyWave = (won: number) => {
 };
 /** A stage's three swarms, against the first: 6, then half as many again (9), then twice the first (12). */
 const swarmGrow = (wave: number) => 1 + wave * 0.5;
-/** what the story's `won`th win (counted from 0) puts in the garage: the spiders and lizards after the first three, each boss itself */
-export const storyReward = (won: number): string[] => won === 2 ? [SPIDER_ID, LIZARD_ID]
-  : STORY[won] === 'worm' ? [WORM_ID] : STORY[won] === 'dino' ? [DINO_ID] : STORY[won] === 'dragon' ? [DRAGON_ID] : [];
+/** Only the story dragon awards the whole set. Repeat fights fall outside STORY. */
+export const storyReward = (won: number): string[] =>
+  STORY[won] === 'dragon' ? [...STORY_BEAST_IDS] : [];
 export type GroundEncounter = StoryFight | 'future' | 'purgatory';
 export type StorySwarm = Extract<StoryFight, 'swarm1' | 'swarm2' | 'swarm3'>;
 const ENCOUNTERS: Record<GroundEncounter, { carId: string; count: number }[]> = {
-  purgatory: [], // the player is the dragon, the entire relief force fights it
+  purgatory: [], // the entire relief force fights the player's beast
   // a stage's three fights: 6, 9, 12 (swarmGrow)
   swarm1: [{ carId: SPIDER_ID, count: 3 }, { carId: LIZARD_ID, count: 3 }],
   worm: [{ carId: WORM_ID, count: 3 }],

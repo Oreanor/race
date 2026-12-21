@@ -1,3 +1,4 @@
+import { progressStore } from '../net/profile.ts';
 import { POLICE_COPTER_ID, type MechLoadout } from './mech/MechSpec.ts';
 import type { PlayerCarry } from './offers.ts';
 import { FORMER_SHOP_IDS, NISSAN_NOTE_ID, ownedVehicles, STARTING_CASH } from '../config/vehicle.config.ts';
@@ -47,7 +48,7 @@ function carPaints() {
   if (paints) return paints;
   paints = new Map();
   try {
-    const saved = JSON.parse(localStorage.getItem(PAINT_STORE) ?? '{}');
+    const saved = JSON.parse(progressStore.getItem(PAINT_STORE) ?? '{}');
     for (const [id, color] of Object.entries(saved)) {
       if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) paints.set(id, color);
     }
@@ -64,8 +65,8 @@ export function writeCarPaint(id: string, color?: string) {
   if (color) saved.set(id, color);
   else saved.delete(id);
   try {
-    if (saved.size) localStorage.setItem(PAINT_STORE, JSON.stringify(Object.fromEntries(saved)));
-    else localStorage.removeItem(PAINT_STORE);
+    if (saved.size) progressStore.setItem(PAINT_STORE, JSON.stringify(Object.fromEntries(saved)));
+    else progressStore.removeItem(PAINT_STORE);
   } catch { /* private mode: this session only */ }
   for (const listener of paintListeners) listener(id, color);
 }
@@ -84,7 +85,7 @@ function decalSet() {
   if (decalCars) return decalCars;
   decalCars = new Set();
   try {
-    const saved = JSON.parse(localStorage.getItem(DECAL_STORE) ?? '[]');
+    const saved = JSON.parse(progressStore.getItem(DECAL_STORE) ?? '[]');
     if (Array.isArray(saved)) for (const id of saved) if (typeof id === 'string') decalCars.add(id);
   } catch { /* missing, unreadable or private storage */ }
   return decalCars;
@@ -100,8 +101,8 @@ export function writeCarDecals(id: string, on: boolean, byDefault = false) {
   if (on !== byDefault) saved.add(id);
   else saved.delete(id);
   try {
-    if (saved.size) localStorage.setItem(DECAL_STORE, JSON.stringify([...saved]));
-    else localStorage.removeItem(DECAL_STORE);
+    if (saved.size) progressStore.setItem(DECAL_STORE, JSON.stringify([...saved]));
+    else progressStore.removeItem(DECAL_STORE);
   } catch { /* private mode: this session only */ }
   for (const listener of decalListeners) listener(id, on);
 }
@@ -113,7 +114,7 @@ function dictionary<T>(key: string) {
     if (!cache) {
       cache = Object.create(null) as Record<string, T>;
       try {
-        const saved = JSON.parse(localStorage.getItem(key) ?? '{}');
+        const saved = JSON.parse(progressStore.getItem(key) ?? '{}');
         if (saved && typeof saved === 'object' && !Array.isArray(saved)) Object.assign(cache, saved);
       } catch { /* missing, unreadable or private storage */ }
     }
@@ -126,8 +127,8 @@ function dictionary<T>(key: string) {
       if (value) data[id] = value;
       else delete data[id];
       try {
-        if (Object.keys(data).length) localStorage.setItem(key, JSON.stringify(data));
-        else localStorage.removeItem(key);
+        if (Object.keys(data).length) progressStore.setItem(key, JSON.stringify(data));
+        else progressStore.removeItem(key);
       } catch { /* session only */ }
     },
     reset() { cache = undefined; },
@@ -200,7 +201,7 @@ function carStances() {
   if (stances) return stances;
   stances = new Map();
   try {
-    const saved = JSON.parse(localStorage.getItem(STANCE_STORE) ?? '{}');
+    const saved = JSON.parse(progressStore.getItem(STANCE_STORE) ?? '{}');
     for (const [id, stance] of Object.entries(saved)) {
       if (!stance || typeof stance !== 'object') continue;
       const { ride, track, rim, tint } = stance as Record<string, unknown>;
@@ -224,8 +225,8 @@ export function writeCarStance(id: string, stance: CarStance) {
   if (stance.ride || stance.track || stance.rim || stance.tint || stance.tyre) saved.set(id, { ...stance });
   else saved.delete(id);
   try {
-    if (saved.size) localStorage.setItem(STANCE_STORE, JSON.stringify(Object.fromEntries(saved)));
-    else localStorage.removeItem(STANCE_STORE);
+    if (saved.size) progressStore.setItem(STANCE_STORE, JSON.stringify(Object.fromEntries(saved)));
+    else progressStore.removeItem(STANCE_STORE);
   } catch { /* private mode: this session only */ }
   for (const listener of stanceListeners) listener(id, stance);
 }
@@ -268,7 +269,7 @@ export function startingCarry(save: GameSave | null, hostname: string): PlayerCa
 
 export function loadMechLoadout(): Partial<MechLoadout> | null {
   try {
-    const raw = localStorage.getItem(MECH_STORE);
+    const raw = progressStore.getItem(MECH_STORE);
     const data = raw ? JSON.parse(raw) as Partial<MechLoadout> : null;
     return data && typeof data === 'object' ? data : null;
   } catch {
@@ -278,7 +279,7 @@ export function loadMechLoadout(): Partial<MechLoadout> | null {
 
 export function writeMechLoadout(loadout: MechLoadout) {
   try {
-    localStorage.setItem(MECH_STORE, JSON.stringify(loadout));
+    progressStore.setItem(MECH_STORE, JSON.stringify(loadout));
   } catch { /* private mode: this session only */ }
 }
 
@@ -306,7 +307,7 @@ function ids(value: unknown): string[] {
 
 export function loadSave(): GameSave | null {
   try {
-    const raw = localStorage.getItem(STORE);
+    const raw = progressStore.getItem(STORE);
     // Keep an unreadable record intact until a fresh run actually saves.
     unreadable = raw;
     if (!raw) return null;
@@ -354,21 +355,21 @@ export function wipeProgress() {
   poses.reset();
   insignias.reset();
   try {
-    localStorage.removeItem(STORE);
-    localStorage.removeItem(RECOVERY);
+    progressStore.removeItem(STORE);
+    progressStore.removeItem(RECOVERY);
     unreadable = null;
-    localStorage.removeItem('cityRider.bounty');
-    localStorage.removeItem(MECH_STORE);
-    for (const key of [PAINT_STORE, DECAL_STORE, STANCE_STORE, POSE_STORE, INSIGNIA_STORE]) localStorage.removeItem(key);
+    progressStore.removeItem('cityRider.bounty');
+    progressStore.removeItem(MECH_STORE);
+    for (const key of [PAINT_STORE, DECAL_STORE, STANCE_STORE, POSE_STORE, INSIGNIA_STORE]) progressStore.removeItem(key);
   } catch { /* private mode: nothing stored */ }
 }
 
 export function writeSave(save: GameSave) {
   try {
     if (unreadable !== null) {
-      if (localStorage.getItem(STORE) === unreadable) localStorage.setItem(RECOVERY, unreadable);
+      if (progressStore.getItem(STORE) === unreadable) progressStore.setItem(RECOVERY, unreadable);
       unreadable = null;
     }
-    localStorage.setItem(STORE, JSON.stringify(save));
+    progressStore.setItem(STORE, JSON.stringify(save));
   } catch { /* private mode: this session only */ }
 }

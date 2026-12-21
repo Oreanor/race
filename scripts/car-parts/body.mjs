@@ -69,7 +69,7 @@ export class Body {
     this.size = this.high[0] - this.low[0];
     this.middle = (this.low[2] + this.high[2]) / 2;
     this.position = Array.from(raw, (v, i) => 1000 * (v - (i % 3 === 2 ? this.middle : this.low[i % 3])) / this.size);
-    this.normal = Array.from(readAccessor(glb, NORMAL));
+    this.normal = NORMAL == null ? new Array(raw.length).fill(0) : Array.from(readAccessor(glb, NORMAL));
     this.uv = TEXCOORD_0 == null ? null : Array.from(readAccessor(glb, TEXCOORD_0));
     this.index = Array.from(readAccessor(glb, this.primitive.indices));
     /** corners of the bars and buttons put in: never simplified */
@@ -676,7 +676,7 @@ export class Body {
     const { json } = this.glb;
     this.uv = null;
     delete this.primitive.attributes.TEXCOORD_0;
-    for (const { pbrMetallicRoughness } of json.materials) delete pbrMetallicRoughness?.baseColorTexture;
+    for (const { pbrMetallicRoughness } of json.materials ?? []) delete pbrMetallicRoughness?.baseColorTexture;
     for (const key of ['textures', 'images', 'samplers']) delete json[key];
     for (const key of ['extensionsUsed', 'extensionsRequired']) {
       if (json[key]) json[key] = json[key].filter(name => !['EXT_texture_webp', 'KHR_texture_transform'].includes(name));

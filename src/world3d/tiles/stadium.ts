@@ -77,7 +77,7 @@ function ringArea(ring: Pt[]) {
   return Math.abs(sum / 2);
 }
 
-function convexHull(points: Pt[]): Pt[] {
+export function convexHull(points: Pt[]): Pt[] {
   const sorted = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const half = (list: Pt[]) => {
     const out: Pt[] = [];
