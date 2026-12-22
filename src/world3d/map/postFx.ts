@@ -430,6 +430,8 @@ export class PostFx {
    * the canvas). It is drawn only where the GPU can draw its targets as well (bloomActive).
    */
   bloom = true;
+  /** 4 keeps the current quarter-size glow; 2 is half size; 1 draws Ultra's bloom at full size. */
+  bloomDivisor = 4;
   /** whether the glow's half-float targets can be drawn into (null: not asked yet) */
   private bloomDrawable: boolean | null = null;
   /** passes the last finish drew: 4 with bloom, 1 without */
@@ -671,7 +673,8 @@ export class PostFx {
       this.disposeBloom();
       return;
     }
-    const qw = Math.max(1, Math.floor(width / 4)), qh = Math.max(1, Math.floor(height / 4));
+    const div = this.bloomDivisor === 1 || this.bloomDivisor === 2 ? this.bloomDivisor : 4;
+    const qw = Math.max(1, Math.floor(width / div)), qh = Math.max(1, Math.floor(height / div));
     if (!this.bloomA || this.bloomA.width !== qw || this.bloomA.height !== qh) {
       this.disposeBloom();
       const opts = { depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType };
@@ -752,10 +755,11 @@ export class PostFx {
       this.pass(renderer, this.bright, a);
       // blur: across, then down
       this.blur.uniforms.uSource.value = a.texture;
-      (this.blur.uniforms.uStep.value as THREE.Vector2).set((1 + 1.63 * anamorphic) / a.width, 0);
+      const glowStep = 4 / (this.bloomDivisor === 1 || this.bloomDivisor === 2 ? this.bloomDivisor : 4);
+      (this.blur.uniforms.uStep.value as THREE.Vector2).set(glowStep * (1 + 1.63 * anamorphic) / a.width, 0);
       this.pass(renderer, this.blur, b);
       this.blur.uniforms.uSource.value = b.texture;
-      (this.blur.uniforms.uStep.value as THREE.Vector2).set(0, 1 / a.height);
+      (this.blur.uniforms.uStep.value as THREE.Vector2).set(0, glowStep / a.height);
       this.pass(renderer, this.blur, a);
     }
     // onto the canvas, tone mapped with the glow (and the edges smoothed here if the frame

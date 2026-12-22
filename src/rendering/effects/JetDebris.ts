@@ -12,7 +12,7 @@ type AircraftWreck = {
   parts: { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshPhongMaterial>; piece: WreckPiece; floor: number }[];
 };
 
-const PER_KIND = 28;
+const PER_KIND = 48;
 const GRAVITY = 9.8;
 /**
  * Mesh slot in the debris batch. Jet: two plates, tail pipe, engine lump.
@@ -136,6 +136,12 @@ export class JetDebris {
   private static readonly Y = new THREE.Vector3(0, 1, 0);
 
   private aircraft: AircraftWreck[] = [];
+  private density = 1;
+
+  /** More of the same decorative flecks. 1 keeps Medium. */
+  setDensity(scale: number) {
+    this.density = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  }
 
   constructor(private scene: THREE.Scene, cars = false) {
     this.material = cars
@@ -220,7 +226,7 @@ export class JetDebris {
       if (this.aircraft.length > 4) this.removeWreck(this.aircraft.shift()!);
     }
     // A few light flecks of skin, subordinate to the four recognisable parts.
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < Math.round(10 * this.density); i++) {
       const kind = i % 2 as DebrisKind;
       const size = rand(0.24, 0.82), a = Math.random() * Math.PI * 2;
       const [de, dn] = outOfWall(Math.cos(a) * 6 * spread + fe * carry * 0.63, Math.sin(a) * 6 * spread + fn * carry * 0.63);
@@ -257,12 +263,12 @@ export class JetDebris {
     if (!this.pieces.length) this.anchor = [...at];
     const origin = eastNorth(this.anchor!, at);
     const large = Math.random() < 0.5 ? 2 : 3;
-    const small = Math.random() < 0.5 ? 2 : 3;
+    const small = Math.round((Math.random() < 0.5 ? 2 : 3) * this.density);
     for (let i = 0; i < large + small; i++) {
       const big = i < large;
       const index = big ? i : i - large;
       const a = heading + (big ? [0, Math.PI, -Math.PI / 2][index] : Math.PI / 2 + index * 2 * Math.PI / small) + rand(-0.25, 0.25);
-      const kind = (big ? [DEBRIS_KIND.carFront, DEBRIS_KIND.carRear, DEBRIS_KIND.plateA] : [DEBRIS_KIND.pipe, DEBRIS_KIND.plateB, DEBRIS_KIND.plateB])[index];
+      const kind = (big ? [DEBRIS_KIND.carFront, DEBRIS_KIND.carRear, DEBRIS_KIND.plateA] : [DEBRIS_KIND.pipe, DEBRIS_KIND.plateB, DEBRIS_KIND.plateB])[big ? index : index % 3];
       const flat = isPlate(kind);
       const size = kind >= DEBRIS_KIND.carFront ? 2 : kind === DEBRIS_KIND.pipe ? 0.7 : big ? 1.45 : rand(0.35, 0.65);
       // Clear the flash, then settle 3–4 m from the car including the bounce.

@@ -214,9 +214,10 @@ export function compareFleet(a: { id: string }, b: { id: string }) {
 // Printed numbers follow the album. Saves, models and photos keep their vehicle IDs.
 export const cardSeries = [
   { title: 'album.ordinary', ids: cars.filter(car => isShopCar(car.id)).map(car => car.id) },
-  { title: 'album.service', ids: [...SERVICE_IDS] },
-  { title: 'album.combat', ids: [POLICE_COPTER_ID, FIGHTER_ID, BATTLE_TANK_ID, MECH_ID, TANK_ID, HUNTER_ID] },
-  { title: 'album.visitors', ids: [SPIDER_ID, LIZARD_ID, DINO_ID, WORM_ID, DRAGON_ID, SAUCER_ID] },
+  { title: 'album.service', ids: ['09', '16', POLICE_COPTER_ID, '18', '19', '20', '10', '03'] },
+  { title: 'album.military', ids: [FIGHTER_ID, BATTLE_TANK_ID] },
+  { title: 'album.future', ids: [MECH_ID, TANK_ID, HUNTER_ID] },
+  { title: 'album.space', ids: [SPIDER_ID, LIZARD_ID, DINO_ID, WORM_ID, DRAGON_ID, SAUCER_ID] },
 ] satisfies { title: MessageKey; ids: string[] }[];
 
 const NUMBERS = new Map(cardSeries.flatMap(series => series.ids).map((id, i) => [id, i + 1]));

@@ -39,6 +39,8 @@ export const groundDetail = {
   uDetailShift: { value: new THREE.Vector2() },
   /** fixed pattern metres per scene metre (the scene's metre changes with the origin's latitude) */
   uDetailScale: { value: 1 },
+  /** Near/far metres where the ground grain fades. Medium stays 140–420. */
+  uDetailFade: { value: new THREE.Vector2(140, 420) },
   /**
    * The origin in fixed pattern metres from a fixed epoch (see setGroundDetailOrigin), for the
    * shaders' noise (grass tone, asphalt wear, water chop): on raw scene positions it jumped at every rebase
@@ -125,19 +127,26 @@ export function useGroundTexture(anisotropy = 4, onLoad?: () => void) {
   groundDetail.uDetailOn.value = 1;
 }
 
+/** Stretch the existing ground-grain mapping with the quality preset. */
+export function setGroundMapping(scale = 1) {
+  const reach = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  groundDetail.uDetailFade.value.set(140 * reach, 420 * reach);
+}
+
 /** GLSL: the four grains at a world point, -0.5 … 0.5, faded out with distance (no shimmer far off). */
 const DETAIL = /* glsl */ `
   uniform sampler2D uDetail;
   uniform sampler2D uSurface;
   uniform float uDetailOn;
   uniform vec2 uDetailShift;
+  uniform vec2 uDetailFade;
   ${ANCHOR}
   vec4 surfacePattern(vec3 world) {
     return texture2D(uSurface, (world.xz * uDetailScale + uDetailShift) / ${SURFACE_REPEAT.toFixed(1)}) - 0.5;
   }
   vec4 groundGrain(vec3 world) {
     if (uDetailOn < 0.5) return vec4(0.0);
-    float near = 1.0 - smoothstep(140.0, 420.0, distance(world, uCameraPos));
+    float near = 1.0 - smoothstep(uDetailFade.x, uDetailFade.y, distance(world, uCameraPos));
     if (near <= 0.0) return vec4(0.0);
     return (texture2D(uDetail, (world.xz * uDetailScale + uDetailShift) / ${DETAIL_REPEAT.toFixed(1)}) - 0.5) * near;
   }

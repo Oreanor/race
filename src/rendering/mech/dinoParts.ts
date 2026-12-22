@@ -331,7 +331,7 @@ export function skullPlates(into: BeastPieces) {
       [-x + bevel, y - 0.025], [-x + bevel * 0.38, y - bevel * 0.4], [-x, y - bevel], [-x, low + bevel * 0.54]]
       .map(([u, v]) => new THREE.Vector3(u, v, z));
   }), 0.46);
-  const sockets = beastEyes(skull, 0.48, 0.64, 0.96);
+  const sockets = beastEyes(skull, 0.86, 0.64, 0.96);
   into.armor.push(sockets.shell);
   into.joint.push(sockets.frame);
   into.dark.push(skinOver(crown.slice(5, -1).map(({ z, x }) => {
@@ -351,7 +351,7 @@ export function skullPlates(into: BeastPieces) {
       return side > 0 ? section : section.reverse();
     }), 0.4));
     // The brow casts a hard diagonal over the red lens. Keep the snout solid ahead of it.
-    into.dark.push(cheekPlate(side, [[-0.44, 1.065], [0.08, 1.12], [0.65, 1.01], [1.38, 0.77], [1.22, 0.55],
+    into.dark.push(cheekPlate(side, [[-0.44, 1.065], [0.08, 1.12], [0.65, 1.01], [1.38, 0.77], [1.22, 0.70],
       [-0.06, 1], [-0.37, 0.6]], 0.23, 0.135, 0.035));
     into.armor.push(cheekPlate(side, [[-0.49, 1.02], [-0.17, 0.95], [0.24, 0.31], [0.14, 0.05],
       [-0.46, 0.06], [-0.65, 0.49]], 0.34, 0.085, 0.045));

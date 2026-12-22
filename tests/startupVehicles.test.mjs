@@ -331,7 +331,7 @@ test('idle ticks and asynchronous repaints share the draw cap, pan and resume dr
   t.mock.method(performance, 'now', () => time);
   const end = Error('reached the draw');
   const map = Object.assign(Object.create(ThreeMap.prototype), {
-    flightResolution:new FlightResolution(), postFx:{setMultisample(){}}, world:{}, extraReach:1750,
+    flightResolution:new FlightResolution(), postFx:{setMultisample(){}}, world:{ lodScale: 2 }, extraReach:1750,
     camera:{state:{}}, emit(){}, triggerRepaint(){}, lastRestFrame:-Infinity,
     rebase(){ draws++; throw end; },
   });
@@ -350,10 +350,10 @@ test('idle ticks and asynchronous repaints share the draw cap, pan and resume dr
   time=70; map.streamCalm=true; tick();
   assert.equal(draws, 5);
   assert.equal(map.world.detailBoost, true);
-  map.setReach(1000);
+  map.world.lodScale = 1;
   time=90; tick(false);
   assert.equal(map.world.detailBoost, false);
-  map.setReach(1750);
+  map.world.lodScale = 2;
   for (time=140;time<2400;time+=50) tick(false);
   assert.equal(map.world.detailBoost, false, 'a sustained slow view releases High detail');
 });

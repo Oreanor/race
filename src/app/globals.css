@@ -251,7 +251,7 @@
 .game-shell[data-theme='night'] .brand-stage .live-dot{background:var(--ui-accent,#7aa8c8)}
 .game-shell[data-theme='night'] .stage-brand{color:var(--ui-ink)}
 .brand-stage.is-map-dark .stage-brand{color:#f4f7ff;text-shadow:0 1px 3px #091224,0 3px 12px #091224b3}
-.brand-stage.is-map-dark .brand-icon{filter:drop-shadow(0 1px 3px #091224)}
+.brand-stage.is-map-dark .stage-brand .brand-icon{filter:drop-shadow(0 1px 3px #091224)}
 @media(max-width:800px){
   .brand-stage{padding-top:calc(50vh - 72px)}
   .brand-stage.is-revealing,
@@ -786,7 +786,7 @@
 .brand-stage .stage-brand{transition:color .7s ease,text-shadow .7s ease,margin-bottom var(--brand-rise)}
 /* one colour for the logo in every state and theme: its shadow keeps it readable on any map */
 .brand-stage .stage-brand,.game-shell[data-theme='night'] .stage-brand,.brand-stage.is-map-dark .stage-brand{color:#fff7e0;text-shadow:0 2px 4px #000a,0 4px 18px #0008}
-.brand-stage .brand-icon,.brand-stage.is-map-dark .brand-icon{filter:drop-shadow(0 2px 4px #000a)}
+.brand-stage .stage-brand .brand-icon,.brand-stage.is-map-dark .stage-brand .brand-icon{filter:drop-shadow(0 2px 4px #000a)}
 .brand-stage.is-booting .boot-preload{visibility:hidden}
 .trip-card .search .ui-input.intro-city{background:var(--ui-soft);border:1px solid var(--ui-line);padding:0 12px}
 /* the start screen fills the window's height. The logo's line is drawn no taller than its letters

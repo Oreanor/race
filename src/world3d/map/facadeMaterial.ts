@@ -466,6 +466,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
       uniform vec3 uCar;
       uniform float uXray;
       uniform float uPaneDetail;
+      uniform float uMapReach;
       ${AERIAL_DETAIL}
       // the arrays in one block (facadeArrays): sent once a frame, not with every tile
       ${FACADE_BLOCK}
@@ -1223,7 +1224,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
           vec3 ray = vWorld - uCameraPos;
           // Horizontal range in metres, independent of the height of the window.
           float radius2 = dot(ray.xz, ray.xz);
-          paneDetail = uPaneDetail * (1.0 - smoothstep(60.0 * 60.0, 100.0 * 100.0, radius2));
+          paneDetail = uPaneDetail * (1.0 - smoothstep(60.0 * 60.0 * uMapReach * uMapReach, 100.0 * 100.0 * uMapReach * uMapReach, radius2));
           if (paneDetail > 0.0) {
             // Limit the shift at grazing angles, including when the camera clips a wall.
             float facing = max(abs(dot(ray, vNormal)), 0.26 * fogDist + 0.001);

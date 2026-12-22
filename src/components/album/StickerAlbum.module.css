@@ -94,11 +94,22 @@
   display: grid;
   grid-template-columns: repeat(2, var(--cw));
   height: 100%;
-  grid-template-rows: repeat(4, 1fr);
+  grid-auto-rows: 1fr;
   align-items: center;
+  justify-content: center;
   gap: var(--gap);
 }
-.grid > .slot:last-child:nth-child(odd) {
+
+/* Small sets follow the arrangements of pips on playing cards. */
+.grid[data-count='1'],
+.grid[data-count='2'],
+.grid[data-count='3'] {
+  --card-scale: 1.65;
+  grid-template-columns: calc(var(--cw) * var(--card-scale));
+}
+.grid[data-count='3'] { --card-scale: 1.25; }
+.grid[data-count='5'] > .slot:nth-child(3),
+.grid[data-count='7'] > .slot:nth-child(3) {
   grid-column: 1 / -1;
   justify-self: center;
 }
@@ -113,10 +124,10 @@
 .right .folio { right: var(--pad); }
 
 /* the menu's card at its own size (560 px), drawn smaller to the album's width */
-.slot { width: var(--cw); }
+.slot { width: calc(var(--cw) * var(--card-scale, 1)); }
 .card {
   width: 560px;
-  zoom: var(--z, .5);
+  zoom: calc(var(--z, .5) * var(--card-scale, 1));
   --car-preview-height: none;
 }
 .photo { display: block; width: 100%; height: 100%; object-fit: contain; }

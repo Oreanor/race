@@ -362,14 +362,26 @@ export class VegetationRenderer {
   private floraSmallMat: THREE.ShaderMaterial;
   /** metres from the camera over which a small plant shrinks to nothing (see setFloraScale) */
   private readonly smallFade = { value: new THREE.Vector2(FLORA_SMALL_HIDE * FLORA_SMALL_SHRINK, FLORA_SMALL_HIDE * 0.96) };
+  /** Multiplies existing LOD and prop-fade distances. 1 keeps Medium. */
+  private lodScale = 1;
+  private floraScale = 1;
+  private readonly fades: { uniform: THREE.Vector2; from: number; to: number }[] = [];
 
   /**
    * How much sooner the plants lose detail (WorldTiles: flying, every distance counts for more):
    * the small ones shrink away before their batches are hidden at that scale.
    */
   setFloraScale(scale: number) {
-    const hide = FLORA_SMALL_HIDE / Math.max(0.75, scale);
+    this.floraScale = scale;
+    const hide = FLORA_SMALL_HIDE * (this.lodScale || 1) / Math.max(0.75, scale);
     this.smallFade.value.set(hide * FLORA_SMALL_SHRINK, hide * 0.96);
+  }
+
+  /** Draw the same plants and props further, with the existing close and far shapes. */
+  setLodScale(scale: number) {
+    this.lodScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    this.setFloraScale(this.floraScale);
+    for (const fade of this.fades ?? []) fade.uniform.set(fade.from * this.lodScale, fade.to * this.lodScale);
   }
   /** the soft cone of light under every classic lamp head, shown at night */
   private beam: THREE.BufferGeometry;
@@ -441,6 +453,20 @@ export class VegetationRenderer {
     this.floraSmallMat = floraLit(uniforms, this.smallFade);
     this.beam = beamGeometry();
     this.beamMat = beamMaterial(uniforms);
+    this.collectFades();
+  }
+
+  private collectFades() {
+    const seen = new Set<THREE.Material>();
+    const take = (material: THREE.Material | undefined) => {
+      if (!material || seen.has(material)) return;
+      seen.add(material);
+      const fade = (material as THREE.ShaderMaterial).uniforms?.uFade?.value as THREE.Vector2 | undefined;
+      if (fade) this.fades.push({ uniform: fade, from: fade.x, to: fade.y });
+    };
+    for (const material of Object.values(this.materials)) take(material);
+    take(this.statueBronze);
+    take(this.beamMat);
   }
 
   /** Chimneys and vents of a tile (colours per instance). */
@@ -539,12 +565,14 @@ export class VegetationRenderer {
     const distance = small ? truly : Math.hypot(ground, above * FLORA_HEIGHT_WEIGHT);
     const close = this.floraClose[index];
     const was = mesh.userData.floraLevel ?? 'normal';
-    const closeRange = was === 'close' ? FLORA_CLOSE_EXIT : FLORA_CLOSE;
+    const lod = this.lodScale || 1;
+    const closeRange = (was === 'close' ? FLORA_CLOSE_EXIT : FLORA_CLOSE) * lod;
     // (a batch swapped to its stand-ins comes back a little nearer: no flicker on the line)
-    const farRange = small ? FLORA_SMALL_FAR : was === 'far' ? FLORA_FAR : FLORA_FAR_EXIT;
-    const distantRange = was === 'distant' ? FLORA_DISTANT : FLORA_DISTANT_EXIT;
+    const farRange = (small ? FLORA_SMALL_FAR : was === 'far' ? FLORA_FAR : FLORA_FAR_EXIT) * lod;
+    const distantRange = (was === 'distant' ? FLORA_DISTANT : FLORA_DISTANT_EXIT) * lod;
+    const hide = FLORA_SMALL_HIDE * lod;
     const level = close && truly < closeRange ? 'close' : distance < farRange ? 'normal'
-      : small ? (distance >= FLORA_SMALL_HIDE ? 'hidden' : 'far') : distance < distantRange ? 'far' : 'distant';
+      : small ? (distance >= hide ? 'hidden' : 'far') : distance < distantRange ? 'far' : 'distant';
     if (level === was) return;
     mesh.userData.floraLevel = level;
     mesh.visible = level !== 'hidden';
@@ -594,12 +622,13 @@ export class VegetationRenderer {
     for (const [name, meshes] of props) {
       const fade = PROP_FADE[name];
       if (!fade) continue;
-      const show = distance < fade[1] && (name !== 'lampBeam' || this.beamsLit);
+      const far = fade[1] * (this.lodScale || 1);
+      const show = distance < far && (name !== 'lampBeam' || this.beamsLit);
       const figure = nearest && fade === STATUE_FADE;
       for (const mesh of meshes) {
         const groups = roofGroups.get(mesh);
-        if (show && groups) selectRoofGroups(mesh, groups, fade[1] + 20, this.skinBit ?? 1, nearest);
-        const shown = show && (!figure || nearest!(mesh) < fade[1] + 20) && (!groups || mesh.count > 0);
+        if (show && groups) selectRoofGroups(mesh, groups, far + 20, this.skinBit ?? 1, nearest);
+        const shown = show && (!figure || nearest!(mesh) < far + 20) && (!groups || mesh.count > 0);
         if (mesh.visible !== shown) mesh.visible = shown;
       }
     }

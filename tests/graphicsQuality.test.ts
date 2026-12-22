@@ -8,19 +8,49 @@ test('the previous High stays at its current cost on first load and the new High
   assert.equal(savedQuality('high', undefined), 'medium');
   assert.equal(savedQuality('medium', undefined), 'medium');
   assert.equal(savedQuality('low', undefined), 'low');
-  assert.equal(savedQuality('ultra', QUALITY_VERSION), 'medium');
-  for (const quality of ['low','medium','high']) assert.equal(savedQuality(quality, QUALITY_VERSION), quality);
+  assert.equal(savedQuality('ultra', undefined), 'medium');
+  for (const quality of ['low', 'medium', 'high', 'ultra']) assert.equal(savedQuality(quality, QUALITY_VERSION), quality);
 });
 
 test('High extends the desktop view with extra sampling, while Medium retains the old High settings', () => {
-  assert.deepEqual(graphicsQuality('medium', 2), {
-    pixelRatio: 1.25, bloom: true, precise: true, shadows: 'soft', reach: 1000, anisotropy: 4,
-  });
+  const medium = graphicsQuality('medium', 2);
+  assert.equal(medium.pixelRatio, 1.25);
+  assert.equal(medium.bloom, true);
+  assert.equal(medium.precise, true);
+  assert.equal(medium.shadows, 'soft');
+  assert.equal(medium.reach, 1000);
+  assert.equal(medium.anisotropy, 4);
+  assert.equal(medium.lodScale, 1);
+  assert.equal(medium.facadeRelief, 180);
+  assert.equal(medium.mappingScale, 1);
+  assert.equal(medium.particleScale, 1);
+  assert.equal(medium.bloomDivisor, 4);
+  assert.equal(medium.shadow.wide.size, 3072);
   assert.equal(graphicsQuality('medium', 1).pixelRatio, 1);
   assert.equal(graphicsQuality('low', 1).pixelRatio, 0.85);
+  assert.equal(graphicsQuality('low', 1).lodScale, 1);
   const high = graphicsQuality('high', 1);
-  assert.equal(high.pixelRatio, 1.15);
-  assert.equal(graphicsQuality('high', 2).pixelRatio, 1.5);
+  assert.equal(high.pixelRatio, 1.5);
+  assert.equal(graphicsQuality('high', 2).pixelRatio, 1.75);
   assert.equal(high.anisotropy, 16);
-  assert.equal(bootReach(high.reach, 1920, 1080).full, 3350);
+  assert.equal(high.reach, 2200);
+  assert.equal(high.lodScale, 2);
+  assert.equal(bootReach(high.reach, 1920, 1080).full, 3800);
+});
+
+test('Ultra is a heavier desktop preset and stays visual-only', () => {
+  const ultra = graphicsQuality('ultra', 1);
+  const high = graphicsQuality('high', 1);
+  const medium = graphicsQuality('medium', 1);
+  assert.equal(ultra.pixelRatio, 2.5);
+  assert.equal(graphicsQuality('ultra', 2).pixelRatio, 2.5);
+  assert.equal(graphicsQuality('ultra', 3).pixelRatio, 3);
+  assert.equal(ultra.reach, 4000);
+  assert.equal(ultra.lodScale, 3.5);
+  assert.equal(ultra.bloomDivisor, 1);
+  assert.equal(ultra.shadow.taps, 8);
+  assert.equal(ultra.shadow.wide.size, 8192);
+  assert.ok(ultra.reach > high.reach && high.reach > medium.reach);
+  assert.ok(ultra.lodScale > high.lodScale && high.lodScale > medium.lodScale);
+  assert.equal(bootReach(ultra.reach, 1920, 1080).full, 5600);
 });

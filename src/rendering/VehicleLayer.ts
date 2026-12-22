@@ -97,6 +97,7 @@ import {
   retryFailedModel,
   onNearModel,
   sculptureOf,
+  setCarLodScale,
 } from './vehicleLayer/carModel.ts';
 import { holdStartup } from './startupAssets.ts';
 import { StartupVehicles, modelDeadline } from './startupVehicles.ts';
@@ -6887,6 +6888,12 @@ export function vehicleLayer(
       night = level;
       playerLights = player;
       fx.light = 1 - 0.75 * Math.min(1, level); // smoke and dust are not lit by the scene: dim them at night
+    },
+    setGraphicsLook(carLodScale, particleScale, debrisScale) {
+      setCarLodScale(carLodScale);
+      fx.setDensity(particleScale);
+      jetDebris.setDensity(debrisScale);
+      carDebris.setDensity(debrisScale);
     },
     onAdd(nextMap, gl) {
       map = nextMap;

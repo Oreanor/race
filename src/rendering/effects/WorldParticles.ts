@@ -375,6 +375,7 @@ export class WorldParticles {
   private eye = { value: new THREE.Vector3() };
   private glow: Batch;
   private soft: Batch;
+  private density = 1;
   private streams = new WaterStreams();
   private waveGeometry?: THREE.SphereGeometry;
   private waves: { mesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>; position: Position; altitude: number;
@@ -393,6 +394,19 @@ export class WorldParticles {
     scene.add(this.soft.mesh, this.glow.mesh, this.streams.mesh);
   }
 
+  /** More of the same sparks, smoke and debris. 1 keeps Medium. */
+  setDensity(scale: number) {
+    this.density = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    const drawn = Math.round(PARTICLES_DRAWN * Math.max(1, this.density));
+    if (drawn === this.glow.capacity) return;
+    this.scene.remove(this.soft.mesh, this.glow.mesh);
+    this.glow.dispose();
+    this.soft.dispose();
+    this.glow = new Batch(drawn, true, this.eye);
+    this.soft = new Batch(drawn, false, this.eye);
+    this.scene.add(this.soft.mesh, this.glow.mesh);
+  }
+
   /** Clear the particle pool before rebuilding a shot at a different time. */
   clearParticles() { this.particles.length = 0; }
 
@@ -406,7 +420,19 @@ export class WorldParticles {
     const o = this.fromAnchor(here);
     const e = o.east + at.e, n = o.north + at.n, u = this.altitude + at.u;
     this.particles.push({ ...p, e, n, u, e0: e, n0: n, u0: u, born: now, seed: p.seed ?? Math.random() });
-    if (this.particles.length > PARTICLES_KEPT) this.particles.splice(0, this.particles.length - PARTICLES_KEPT);
+    if (this.density > 1) {
+      const extra = this.density - 1;
+      const copies = Math.floor(extra) + (Math.random() < extra - Math.floor(extra) ? 1 : 0);
+      for (let i = 0; i < copies; i++) {
+        this.particles.push({
+          ...p, e: e + rand(-0.08, 0.08), n: n + rand(-0.08, 0.08), u: u + rand(-0.04, 0.04),
+          e0: e, n0: n, u0: u, born: now, seed: Math.random(),
+          ve: p.ve * rand(0.92, 1.08), vn: p.vn * rand(0.92, 1.08), vu: p.vu * rand(0.92, 1.08),
+        });
+      }
+    }
+    const kept = Math.round(PARTICLES_KEPT * Math.max(1, this.density));
+    if (this.particles.length > kept) this.particles.splice(0, this.particles.length - kept);
   }
 
   /** Muzzle flash: a hot core, flame tongues along the shot, a couple of sparks. */

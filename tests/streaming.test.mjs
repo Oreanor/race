@@ -1235,7 +1235,7 @@ test('both dinosaur eye lenses are clear from rim to rim', () => {
   const panels = skull.children.filter(part => part.isMesh);
   for (const side of [-1, 1]) {
     const direction = new THREE.Vector3(-side, 0, 0).transformDirection(skull.matrixWorld);
-    for (const z of [0.28, 0.32, 0.4, 0.48, 0.56, 0.64]) {
+    for (const z of [0.66, 0.7, 0.78, 0.86, 0.94, 1.02]) {
       const origin = skull.localToWorld(new THREE.Vector3(side * 2, 0.65, z));
       const [hit] = new THREE.Raycaster(origin, direction).intersectObjects(panels, false);
       assert.ok(hit?.object.material === model.mats.redLamp, `eye occluded on side ${side} at z=${z}`);

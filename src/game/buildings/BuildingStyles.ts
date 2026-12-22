@@ -3,7 +3,7 @@ import { keySeed } from '../../world3d/map/sharedRandom.ts';
 
 export type StyleId = 'european' | 'portuguese' | 'modern' | 'brick' | 'commercial';
 export type ArchitectureSetting = 'auto' | StyleId | 'mixed';
-export const QUALITY_LEVELS = ['low', 'medium', 'high'] as const;
+export const QUALITY_LEVELS = ['low', 'medium', 'high', 'ultra'] as const;
 export type Quality = (typeof QUALITY_LEVELS)[number];
 export type BuildingDetail = 'off' | Quality;
 export type RoofKind = 'flat' | 'parapet' | 'gable' | 'hip' | 'tile' | 'mansard' | 'gableFront' | 'compound';

@@ -18,8 +18,18 @@ test('album numbers cover every vehicle once, with Haval, Note and Hellcat closi
   const service = cardSeries.findIndex(series => series.title === 'album.service');
   assert.equal(cardSeries[service - 1].title, 'album.ordinary');
   assert.deepEqual(cardSeries[service - 1].ids, dealershipCars.map(car => car.id));
-  assert.deepEqual(new Set(cardSeries[service].ids), SERVICE_IDS);
+  const { POLICE_COPTER_ID, BATTLE_TANK_ID, MECH_ID, TANK_ID, HUNTER_ID, DINO_ID, WORM_ID, DRAGON_ID } = await import('../src/game/mech/MechSpec.ts');
+  const { FIGHTER_ID } = await import('../src/game/Fighter.ts');
+  const { SPIDER_ID, LIZARD_ID } = await import('../src/game/Spider.ts');
+  const { SAUCER_ID } = await import('../src/game/Saucer.ts');
+  assert.deepEqual(new Set(cardSeries[service].ids), new Set([...SERVICE_IDS, POLICE_COPTER_ID]));
+  assert.deepEqual(cardSeries[service].ids.slice(0, 3), ['09', '16', POLICE_COPTER_ID]);
   assert.deepEqual(cardSeries[service - 1].ids.slice(-3), ['41', '43', '44']);
+  assert.deepEqual(cardSeries.slice(service + 1), [
+    { title: 'album.military', ids: [FIGHTER_ID, BATTLE_TANK_ID] },
+    { title: 'album.future', ids: [MECH_ID, TANK_ID, HUNTER_ID] },
+    { title: 'album.space', ids: [SPIDER_ID, LIZARD_ID, DINO_ID, WORM_ID, DRAGON_ID, SAUCER_ID] },
+  ]);
 });
 
 test('only the walker, tracked tank and Hunter get night cards', () => {

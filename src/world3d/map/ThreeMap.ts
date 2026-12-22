@@ -5,12 +5,12 @@ import { playerJetHaze } from '../../rendering/effects/JetFlame.ts';
 import { placeRefractors, refractionScene } from '../../rendering/effects/refraction.ts';
 import { darkDecal } from './darkDecal.ts';
 import { buildingTexturesLoaded, retryBuildingTextures, setBuildingAnisotropy } from './buildingAtlas.ts';
-import { BASE_REACH } from '../../game/graphicsQuality.ts';
+import { BASE_REACH, type GraphicsLook } from '../../game/graphicsQuality.ts';
 import * as THREE from 'three';
 import { MapCamera, latFrom01, lngFrom01, mercatorPerMeter, mercatorX01, mercatorY01 } from './camera.ts';
 import { WorldTiles, defaultWorldOptions, type BuildingHit } from './WorldTiles.ts';
 import { WarmBatch, WARM_BATCH_SIZE } from './WarmBatch.ts';
-import { FIRE_SOOT_S, baseUniforms, flatFromFirstVertex, setGroundDetailOrigin, useGroundTexture, type BaseUniforms } from './materials.ts';
+import { FIRE_SOOT_S, baseUniforms, flatFromFirstVertex, setGroundDetailOrigin, setGroundMapping, useGroundTexture, type BaseUniforms } from './materials.ts';
 import type { GeoFeature } from '../tiles/worldTile.ts';
 import { bootReach, tilesCovering } from '../tiles/tilePlan.ts';
 import type { LngLat } from '../mercator.ts';
@@ -1779,6 +1779,26 @@ export class ThreeMap {
     this.extraReach = metres;
   }
 
+  /** High and Ultra stretch existing view, LOD, shadows and mapping. Sight range stays on Medium. */
+  applyLook(look: GraphicsLook) {
+    this.setPixelRatio(look.pixelRatio);
+    this.setPostFx(look.bloom);
+    this.setFramePrecision(look.precise);
+    this.setShadows(look.shadows);
+    this.setReach(look.reach);
+    this.useGroundTexture(look.anisotropy);
+    this.postFx.bloomDivisor = look.bloomDivisor;
+    this.uniforms.uMapReach.value = look.mappingScale;
+    setGroundMapping(look.mappingScale);
+    this.world.setLook(look);
+    const maxShadow = this.renderer.capabilities.maxTextureSize || 4096;
+    const fitShadow = (map: GraphicsLook['shadow']['wide']) => ({ ...map, size: Math.min(map.size, maxShadow) });
+    this.sunShadow.setLook(fitShadow(look.shadow.wide), look.shadow.taps);
+    this.nearShadow.setLook(fitShadow(look.shadow.near), look.shadow.taps);
+    this.movingShadow.setLook(fitShadow(look.shadow.moving), look.shadow.taps);
+    this.triggerRepaint();
+  }
+
   /**
    * A static caster changed (a tree fell or a tile arrived). Redraw the maps that cover it.
    */
@@ -1958,7 +1978,7 @@ export class ThreeMap {
       ? this.flightResolution.hold(now)
       : this.flightResolution.update(now, !this.screenStream && !this.starting && !this.coveredDraws);
     this.renderScale = level.scale;
-    this.world.detailBoost = this.extraReach > BASE_REACH && level.multisample && level.scale === 1;
+    this.world.detailBoost = (this.world.lodScale ?? 1) > 1 && level.multisample && level.scale === 1;
     this.postFx.setMultisample(level.multisample);
     // the haze comes in and goes out over a couple of seconds, not in a step
     const dt = this.hazeClock ? Math.min(0.1, (now - this.hazeClock) / 1000) : 0;

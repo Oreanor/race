@@ -96,6 +96,8 @@ export type VehicleSceneLayer = MapLayer & {
   warmCars: (near: readonly Car[], far: readonly Car[], needed?: number) => Promise<void>;
   /** headlamp glow, 0 off … 1 full (night) */
   setHeadlights: (night: number, player?: number) => void;
+  /** Visual LOD and effect density. Traffic, hits and destruction stay the same. */
+  setGraphicsLook?: (carLodScale: number, particleScale: number, debrisScale: number) => void;
   setAim: (aim: AimPoint | null) => void;
   playerFireIncidents: () => FireIncident[];
   sprayFire: (from: Position, incident: FireIncident, now: number) => boolean;

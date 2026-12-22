@@ -7,7 +7,7 @@
  */
 export const INSIGNIA = ['red-star', 'usaf', 'raf', 'germany', 'france', 'japan', 'canada', 'portugal', 'russia',
   'italy', 'spain', 'netherlands', 'poland', 'sweden', 'belgium', 'greece', 'finland', 'denmark', 'switzerland', 'ukraine',
-  'turkey', 'india', 'china', 'south-korea', 'north-korea', 'indonesia', 'pakistan', 'iran', 'egypt', 'brazil', 'argentina', 'mexico'] as const;
+  'turkey', 'india', 'china', 'south-korea', 'north-korea', 'indonesia', 'pakistan', 'iran', 'egypt', 'israel', 'brazil', 'argentina', 'mexico'] as const;
 export type InsigniaKey = (typeof INSIGNIA)[number];
 
 export const isInsignia = (key: unknown): key is InsigniaKey => INSIGNIA.includes(key as InsigniaKey);
@@ -52,6 +52,12 @@ function star(g: Ctx, cx: number, cy: number, r: number) {
     g.lineTo(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius);
   }
   g.closePath();
+}
+
+/** The Star of David: two equilateral triangles, one point up and one down. */
+function starOfDavid(g: Ctx, c: number, r: number) {
+  polygon(g, c, r, 3); g.fill();
+  polygon(g, c, r, 3, true); g.fill();
 }
 
 /** A cross whose four arms flare out to their ends. */
@@ -192,6 +198,11 @@ export function drawInsignia(g: Ctx, key: InsigniaKey, size: number) {
       break;
     case 'egypt':
       disc(g, c, r, RED); disc(g, c, r * 0.66, WHITE); disc(g, c, r * 0.33, BLACK);
+      break;
+    case 'israel':
+      disc(g, c, r, WHITE);
+      g.fillStyle = BLUE;
+      starOfDavid(g, c, r * 0.74);
       break;
     case 'iran':
       disc(g, c, r, GREEN); disc(g, c, r * 0.66, WHITE); disc(g, c, r * 0.33, RED);
@@ -365,6 +376,16 @@ export function drawArmyInsignia(g: Ctx, key: InsigniaKey, size: number) {
     case 'indonesia': bands(g, size, 1.5, ['#ff0000', WHITE], false); break;
     case 'iran': bands(g, size, 1.75, ['#239f40', WHITE, '#da0000'], false); break;
     case 'egypt': bands(g, size, 1.5, ['#ce1126', WHITE, BLACK], false); break;
+    case 'israel': {
+      // the flag: two blue stripes and the Star of David, as on the tanks
+      const b = bands(g, size, 11 / 8, [WHITE], false);
+      const stripe = b.h * 15 / 160, inset = b.h * 25 / 160;
+      g.fillStyle = BLUE;
+      g.fillRect(b.x, b.y + inset, b.w, stripe);
+      g.fillRect(b.x, b.y + b.h - inset - stripe, b.w, stripe);
+      starOfDavid(g, c, b.h * 0.22);
+      break;
+    }
     case 'portugal': bands(g, size, 1.5, ['#006600', '#ff0000'], true, [2, 3]); break;
     case 'india': {
       const b = bands(g, size, 1.5, [SAFFRON, WHITE, '#138808'], false);

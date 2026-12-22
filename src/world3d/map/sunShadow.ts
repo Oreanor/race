@@ -119,7 +119,19 @@ vec2 shadowRead(sampler2DShadow map, mat4 toMap, vec4 area, vec4 params, vec3 wo
   if (reach <= 0.0 || s.z >= 1.0) return vec2(1.0, 0.0);
   float z = s.z - params.z;
   float lit;
-  if (uShadowParams.w > 0.5) {
+  if (uShadowParams.w > 1.5) {
+    // eight filtered reads: the same soft edge as the four-tap kernel, with a denser rotated grid
+    vec2 t = 1.0 / vec2(textureSize(map, 0));
+    lit = 0.125 * (
+      texture(map, vec3(s.xy + vec2(-0.4, -1.2) * t, z)) +
+      texture(map, vec3(s.xy + vec2(1.2, -0.4) * t, z)) +
+      texture(map, vec3(s.xy + vec2(0.4, 1.2) * t, z)) +
+      texture(map, vec3(s.xy + vec2(-1.2, 0.4) * t, z)) +
+      texture(map, vec3(s.xy + vec2(-1.0, -0.2) * t, z)) +
+      texture(map, vec3(s.xy + vec2(0.2, -1.0) * t, z)) +
+      texture(map, vec3(s.xy + vec2(1.0, 0.2) * t, z)) +
+      texture(map, vec3(s.xy + vec2(-0.2, 1.0) * t, z)));
+  } else if (uShadowParams.w > 0.5) {
     // four filtered reads on a rotated grid: a soft edge about two texels wide, without the
     // texels' stair steps an axis-aligned square of reads leaves along a slanted edge
     vec2 t = 1.0 / vec2(textureSize(map, 0));
@@ -168,7 +180,7 @@ const FLORA_DEPTH_FRAGMENT = /* glsl */ `
 type Program = { isReady: () => boolean };
 
 /** each map's size, how much it covers and how far up the sun its light looks from */
-type MapKind = { size: number; half: number; steps: number; reach: number };
+export type MapKind = { size: number; half: number; steps: number; reach: number };
 /** the wide one: the city round the car, the houses' and trees' shadows (a texel ~22 cm) */
 const WIDE: MapKind = { size: 3072, half: 340, steps: 6, reach: 1200 };
 /**
@@ -219,7 +231,10 @@ function shown(object: THREE.Object3D) {
 export class SunShadow {
   private target: THREE.WebGLRenderTarget | null = null;
   private readonly camera: THREE.OrthographicCamera;
-  private readonly kind: MapKind;
+  private kind: MapKind;
+  private readonly role: 'wide' | 'near' | 'moving';
+  private taps: 1 | 4 | 8 = 4;
+  private tapFlag() { return this.taps === 8 ? 2 : this.taps === 4 ? 1 : 0; }
   /** the covered square's half side now (m), and its step over the kind's own */
   private half: number;
   private step = 0;
@@ -260,23 +275,43 @@ export class SunShadow {
    */
   constructor(uniforms: ShadowUniforms, kind: 'wide' | 'near' | 'moving' | boolean = 'wide') {
     if (kind === true) kind = 'near';
-    this.kind = kind === 'near' ? NEAR : kind === 'moving' ? MOVING : WIDE;
-    this.uniforms = kind === 'near' ? nearOf(uniforms) : kind === 'moving' ? moveOf(uniforms) : uniforms;
+    this.role = kind === 'near' || kind === 'moving' ? kind : 'wide';
+    this.kind = { ...(this.role === 'near' ? NEAR : this.role === 'moving' ? MOVING : WIDE) };
+    this.uniforms = this.role === 'near' ? nearOf(uniforms) : this.role === 'moving' ? moveOf(uniforms) : uniforms;
     this.soft = uniforms.uShadowParams;
     this.half = this.kind.half;
     const { half, reach } = this.kind;
     this.camera = new THREE.OrthographicCamera(-half, half, half, -half, 0, reach * 2);
     // the moving map draws only what it is handed, whatever layer that is on
-    if (this.kind === MOVING) this.camera.layers.enableAll(); else this.camera.layers.set(SHADOW_LAYER);
+    if (this.role === 'moving') this.camera.layers.enableAll(); else this.camera.layers.set(SHADOW_LAYER);
     this.camera.matrixAutoUpdate = true;
   }
 
   get enabled() { return this.mode !== 'off'; }
 
+  /** Size, coverage and filter taps of this map. Medium keeps the built-in defaults. */
+  setLook(kind: MapKind, taps: 1 | 4 | 8 = 4) {
+    const sizeChanged = kind.size !== this.kind.size || kind.reach !== this.kind.reach;
+    this.kind = { ...kind };
+    this.taps = taps;
+    this.half = this.kind.half;
+    this.step = 0;
+    this.camera.near = 0;
+    this.camera.far = this.kind.reach * 2;
+    this.camera.updateProjectionMatrix();
+    if (this.mode === 'soft') this.soft.value.w = this.tapFlag();
+    if (sizeChanged) {
+      this.target?.dispose();
+      this.target = null;
+      this.placed = false;
+      this.uniforms.uShadowMap.value = NO_SHADOW_MAP;
+    }
+  }
+
   setMode(mode: ShadowMode) {
     if (mode === this.mode) return;
     this.mode = mode;
-    this.soft.value.w = mode === 'soft' ? 1 : 0;
+    this.soft.value.w = mode === 'soft' ? this.tapFlag() : 0;
     if (mode === 'off') {
       this.live = 0;
       this.uniforms.uShadowParams.value.x = 0;
@@ -357,7 +392,7 @@ export class SunShadow {
     if (!moved && !turned && !changed && !linked) return false;
     // Streaming often dirties both maps together. Keep the current near map
     // for at most one extra frame, only while its placement is still valid.
-    if (this.kind === NEAR && wideDrawn && !this.deferred && !moved && !turned) {
+    if (this.role === 'near' && wideDrawn && !this.deferred && !moved && !turned) {
       this.deferred = true;
       return false;
     }
@@ -528,7 +563,7 @@ export class SunShadow {
     ).multiply(this.scratch);
     // the shadows fade out well inside the square, wherever the sun stands
     // (the moving map's casters come and go each frame: it is read nearly to its edge)
-    if (this.kind === MOVING) this.uniforms.uShadowArea.value.set(at.x, at.z, half * 0.85, half * 0.97);
+    if (this.role === 'moving') this.uniforms.uShadowArea.value.set(at.x, at.z, half * 0.85, half * 0.97);
     else this.uniforms.uShadowArea.value.set(at.x, at.z, half * 0.7, half * 0.95);
     this.placed = true;
   }
@@ -567,7 +602,7 @@ export class SunShadow {
         if (!mesh.isMesh || !mesh.visible || !mesh.layers.isEnabled(SHADOW_LAYER)) return;
         // Most casters are outside the map. Reject them before inspecting their names and materials.
         if (mesh.frustumCulled && !this.frustum.intersectsObject(mesh)) return;
-        if (this.kind === NEAR && WIDE_ONLY.has(mesh.name.replace(/\d+$/, ''))) {
+        if (this.role === 'near' && WIDE_ONLY.has(mesh.name.replace(/\d+$/, ''))) {
           mesh.visible = false;
           skipped.push(mesh);
           return;

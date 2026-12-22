@@ -1826,12 +1826,8 @@ export class GameEngine {
     if (!this.mapLoaded) return;
     this.map.setRelief(settings.terrain);
     const graphics = graphicsQuality(settings.quality, window.devicePixelRatio || 1);
-    this.map.setPixelRatio(graphics.pixelRatio);
-    this.map.setPostFx(graphics.bloom);
-    this.map.setFramePrecision(graphics.precise);
-    this.map.setShadows(graphics.shadows);
-    this.map.setReach(graphics.reach);
-    this.map.useGroundTexture(graphics.anisotropy);
+    this.map.applyLook(graphics);
+    this.combatLayer?.setGraphicsLook?.(graphics.carLodScale, graphics.particleScale, graphics.debrisScale);
     if (terrainChanged || skinChanged) { this.collisionDirty = true; this.syncedAt = null; }
   }
 

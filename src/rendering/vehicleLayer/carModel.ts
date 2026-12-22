@@ -393,6 +393,11 @@ const CLOSE_AT = 38;
 /** a model not yet in starts loading this much nearer (m) than it is shown: it takes a moment to come */
 const MID_LOAD_AT = FAR_AT + 60;
 const NEAR_LOAD_AT = MID_AT + 30;
+/** Multiplies the existing car LOD distances. 1 keeps Medium. */
+let lodScale = 1;
+export function setCarLodScale(scale: number) {
+  lodScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
 /** 0 the car's own model, 1 the middle one, 2 the far stand-in */
 type Level = 0 | 1 | 2;
 type Detail = {
@@ -412,8 +417,8 @@ type Detail = {
 
 /** The level for `distance` (m), with some slack round each swap so that it does not flicker. */
 function wantedLevel(was: Level, distance: number): Level {
-  if (was === 2 ? distance > NEAR_AT : distance > FAR_AT) return 2;
-  return (was === 0 ? distance > MID_AT : distance > CLOSE_AT) ? 1 : 0;
+  if (was === 2 ? distance > NEAR_AT * lodScale : distance > FAR_AT * lodScale) return 2;
+  return (was === 0 ? distance > MID_AT * lodScale : distance > CLOSE_AT * lodScale) ? 1 : 0;
 }
 
 /** Of the models loaded, the one nearest to the level wanted: rather more detail than less. */
@@ -426,7 +431,7 @@ function shownLevel(lod: Detail): Level {
 /** The model still missing that the car's distance (m) asks to load, if any. */
 function missingLevel(lod: Detail, distance: number): Level | null {
   if (!lod.car || lod.loading || performance.now() < (lod.retryAt ?? 0)) return null;
-  const near = !lod.near && distance < NEAR_LOAD_AT, mid = !lod.mid && distance < MID_LOAD_AT;
+  const near = !lod.near && distance < NEAR_LOAD_AT * lodScale, mid = !lod.mid && distance < MID_LOAD_AT * lodScale;
   // the one wanted now first
   if (mid && lod.wanted !== 0) return 1;
   return near ? 0 : mid ? 1 : null;

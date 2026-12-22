@@ -150,6 +150,8 @@ type Live = {
   waiting: (() => void)[];
   /** the upload steps of what is only drawn near (NEAR_DETAIL_M), held back while the tile is far; null once released */
   deferred: (() => void)[] | null;
+  /** Gameplay still treats lamps, shelters and glass as far until the original near ring. */
+  playHold: boolean;
   /** wall meshes — hidden on M-map (Manhattan fill-rate) */
   buildings: THREE.Mesh[];
   /** Rigid, ground-lifted surfaces. */
@@ -410,6 +412,25 @@ export class WorldTiles {
   reachMore = 0;
   /** Draw existing detail further out. Never changes the tile or its colliders. */
   detailBoost = false;
+  /** Multiplies existing LOD distances. 1 keeps Medium. */
+  lodScale = 1;
+  facadeRelief = 180;
+  facadeKeep = 450;
+  facadeSwap = 550;
+  residentBudget = RESIDENT_BUDGET;
+  nearDetail = NEAR_DETAIL_M;
+
+  /** Visual LOD, façade relief and cache size. Tile contents and colliders stay the same. */
+  setLook(look: { lodScale: number; facadeRelief: number; facadeKeep: number; facadeSwap: number; residentMb: number; nearDetail: number }) {
+    this.lodScale = look.lodScale;
+    this.detailBoost = look.lodScale > 1;
+    this.facadeRelief = look.facadeRelief;
+    this.facadeKeep = look.facadeKeep;
+    this.facadeSwap = look.facadeSwap;
+    this.residentBudget = look.residentMb * 1048576;
+    this.nearDetail = look.nearDetail;
+    this.vegetation.setLodScale(look.lodScale);
+  }
   /**
    * metres the haze stands further off (less than 0: nearer) for how built up the land is
    * (ThreeMap, densityReach.ts): the tiles load that much wider in 250 m steps: a step
@@ -739,7 +760,7 @@ export class WorldTiles {
     // the small props of the tiles near the car (and near where it is going) go up now; on the
     // map the middle of the view is not the car, and from up there none of them is drawn
     this.detailAnchors = [player, destination?.visualOnly ? undefined : destination?.at, screen && player ? undefined : focus].filter((at): at is LngLat => !!at);
-    for (const live of this.tiles.values()) if (live.deferred) this.releaseDetail(live);
+    for (const live of this.tiles.values()) if (live.deferred || live.playHold) this.releaseDetail(live);
     // Loaded tiles stay as long as there is memory for them: what is wanted now (in view, round
     // the car) is never let go, the rest goes oldest-needed first once the budget is full —
     // pan the map back, drive back, and it is still there. (Unloading everything outside the
@@ -751,14 +772,14 @@ export class WorldTiles {
       resident += live.bytes + (live.retire?.bytes ?? 0);
     }
     this.freeDoomed(calm || busyFrame ? 0.3 : 1);
-    if (resident > RESIDENT_BUDGET || this.uploadBacklog > 200) this.compactUntil = nowUse + 30000;
-    if (resident > RESIDENT_BUDGET && !calm) {
+    if (resident > this.residentBudget || this.uploadBacklog > 200) this.compactUntil = nowUse + 30000;
+    if (resident > this.residentBudget && !calm) {
       // The unload ring is a cache, not a dependency. Never evict a wanted
       // tile, including arrivals and the player's ring on the overhead map.
       const protectedKeys = screen || starting || burst ? keep : this.streamPlan!.wantedKeys;
       const spare = [...this.tiles.values()].filter((l) => !protectedKeys.has(l.key)).sort((a, b) => a.usedAt - b.usedAt);
       // a few a frame: dumping a map's worth at once hitches
-      for (let n = 0; n < spare.length && n < 1 && resident > RESIDENT_BUDGET; n++) {
+      for (let n = 0; n < spare.length && n < 1 && resident > this.residentBudget; n++) {
         resident -= spare[n].bytes + (spare[n].retire?.bytes ?? 0);
         this.unload(spare[n].key, spare[n]);
       }
@@ -1131,9 +1152,11 @@ export class WorldTiles {
   private releaseDetail(live: Live) {
     // a lite tile is always past FULL_NEAR_M of the car, where none of this is drawn, and the full
     // tile that replaces it releases its own: uploaded and warmed here they were thrown away
-    if (!live.deferred || live.data.lite) return;
+    if (live.data.lite) return;
     for (const at of this.detailAnchors) {
-      if (distanceToTile(mercatorX(at[0]), mercatorY(at[1]), live.tile, Math.cos(at[1] * Math.PI / 180)) >= NEAR_DETAIL_M) continue;
+      const distance = distanceToTile(mercatorX(at[0]), mercatorY(at[1]), live.tile, Math.cos(at[1] * Math.PI / 180));
+      if (live.playHold && distance < NEAR_DETAIL_M) live.playHold = false;
+      if (!live.deferred || distance >= (this.nearDetail ?? NEAR_DETAIL_M)) continue;
       live.waiting.push(...live.deferred);
       live.deferred = null;
       return;
@@ -1154,7 +1177,7 @@ export class WorldTiles {
     lampMap.generateMipmaps = false;
     lampMap.needsUpdate = true;
     const live: Live = {
-      key, bytes: tileBytes(data), usedAt: performance.now(), tile: data.tile, data, group, waiting: [], deferred: null, buildings: [], surfaces: [], roads: null, roadDetail: [],
+      key, bytes: tileBytes(data), usedAt: performance.now(), tile: data.tile, data, group, waiting: [], deferred: null, playHold: false, buildings: [], surfaces: [], roads: null, roadDetail: [],
       disposables: [lampMap], extra: new Map(), props: new Map(), floraMeshes: null, propCells: null,
       footprintCells: null, footprintSeen: null, lampMap, spires: null, fade: 0, base: 2,
     };
@@ -1289,6 +1312,7 @@ export class WorldTiles {
     // what is only drawn near (the small plants, fences, lamps, street and roof clutter) waits
     // until the tile is near the car: see NEAR_DETAIL_M
     live.deferred = [propUpload('near', () => addProps(this.vegetation.buildAccents(data.buildings.accents, data.metersScale)))];
+    live.playHold = true;
     this.releaseDetail(live);
     // Gameplay may read this tile now: features and DEM are final.
     this.revision++;
@@ -1423,6 +1447,7 @@ export class WorldTiles {
     this.onShape(live.group);
     live.waiting.length = 0; // never uploaded
     live.deferred = null;
+    live.playHold = false;
     live.buildings.length = 0;
     // its buffers and textures are freed a few a frame (see freeDoomed): a tile's worth at once
     // was up to 9.5 ms in one frame; out of the scene already, nothing draws them meanwhile
@@ -1500,13 +1525,13 @@ export class WorldTiles {
         box.max.set(origin.x + max.x * scale, max.y + hi * relief, origin.z + max.z * scale);
         box.expandByScalar(2);
         const distance = box.distanceToPoint(eye);
-        userData.facadeFar = distance >= 180;
+        userData.facadeFar = distance >= (this.facadeRelief ?? 180);
         mesh.geometry.setDrawRange(0, userData.facadeFar ? userData.baseIndexCount : userData.fullIndexCount ?? Infinity);
         if (this.frustum.intersectsBox(box) && distance <= far) {
           mesh.layers.enable(0);
           // Independent of the 180 m relief cut. Use the closest point of the
           // entire batch and hysteresis so the shader won't flap at the boundary.
-          const threshold = mesh.material === this.distantMat ? 450 : 550;
+          const threshold = mesh.material === this.distantMat ? (this.facadeKeep ?? 450) : (this.facadeSwap ?? 550);
           const distant = allowDistant && distance > Math.max(keepFull, threshold)
             && !(u.uFireCount.value && intersectsFacadeEffect(box, u.uFireBounds.value))
             && !(u.uShotCount.value && intersectsFacadeEffect(box, u.uShotBounds.value));
@@ -1540,9 +1565,9 @@ export class WorldTiles {
       if (travel < 4 && climb < 4 && Math.abs(flight - d.flight) < 0.03 && now - d.time < 500) return;
     }
     Object.assign(d, { x: eye.x, z: eye.z, above, flight, revision: this.revision, beams, time: now });
-    const detail = this.detailBoost ? 1.3 : 1;
+    const detail = this.lodScale ?? 1;
     const roadReach = ROAD_DETAIL * (1 - 0.44 * flight) * detail;
-    const floraScale = (1 + 0.75 * flight) / detail;
+    const floraScale = (1 + 0.75 * flight);
     this.vegetation.setFloraScale(floraScale);
     for (const live of this.tiles.values()) {
       if (!live.group.visible) continue;
@@ -2919,7 +2944,7 @@ export class WorldTiles {
     if (!live) return false;
     const { index } = change;
     if (change.kind === 'glass') {
-      if (live.deferred) return false;
+      if (live.playHold) return false;
       if (index * GLASS_STRIDE >= live.data.vegetation.glass.length) return true;
       this.shatterGlass({ live, index, key: `${live.key}:glass#${index}`, point: change.at, altitude: 0, t: 0 }, false);
       return true;
@@ -3169,7 +3194,7 @@ export class WorldTiles {
     const kind = fell[index];
     // a far tile's lamps, shelters and bins are not up yet (NEAR_DETAIL_M): nothing to knock
     // over, so their light and their solids stay as well (its trees are up, and fall)
-    if (live.deferred && (kind === PROP_KIND.lamp || kind === PROP_KIND.shelter || kind === PROP_KIND.dumpster)) return 0;
+    if (live.playHold && (kind === PROP_KIND.lamp || kind === PROP_KIND.shelter || kind === PROP_KIND.dumpster)) return 0;
     if (kind === PROP_KIND.tree && snap && speed <= 0 && this.snapTree(hit, now, snap, report)) return 50;
     const parts: Fallen['parts'] = [];
     const take = (kinds: string[], slot: number) => {

@@ -163,7 +163,7 @@ function Page({ n, have, photos, update }: { n: number; have: ReadonlySet<string
   const page = pages[n];
   return (
     <div className={`${styles.page} ${n % 2 ? styles.right : styles.left}`}>
-      <div className={styles.grid}>
+      <div className={styles.grid} data-count={page?.cards.length}>
         {page?.cards.map(car => (
           <Card key={car.id} car={car} have={have.has(car.id)} photo={photos[car.id]} update={update} />
         ))}
